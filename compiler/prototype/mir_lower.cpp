@@ -1302,7 +1302,13 @@ private:
         }
 
         if (meta.builtin == B::CellNew) return expression(e.args.front(), scope);
-        if (meta.builtin == B::StringFrom) return expression(e.args.front(), scope, true);
+        if (meta.builtin == B::StringFrom) {
+            const Index source = expression(e.args.front(), scope, true);
+            if (!live_) return none;
+            const Index owned = slot(type);
+            copy(owned, source, e.pos);
+            return owned;
+        }
         if (e.kind == K::Unary && e.text == "&") {
             if (meta.type.kind == detail::Kind::Text || meta.type.shared_structure)
                 return expression(e.args.front(), scope, true);

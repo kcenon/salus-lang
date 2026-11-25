@@ -262,7 +262,7 @@ bool widens_to_i64(Kind kind) {
 
 const Type* literal_context(const Type& t) {
     return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) ||
-        is_checked_result(t) || is_option(t) ? &t : nullptr;
+        (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) ? &t : nullptr;
 }
 
 bool same_type(const Type& a, const Type& b) {
@@ -4016,9 +4016,7 @@ private:
             require_arity(e, path, 1, e.args.size());
             const Type input = check_expr(e.args.front(), scope);
             require_assignable(simple_type(Kind::Text), input, e.args.front().pos, "String::from argument");
-            info.builtin = Builtin::StringFrom;
-            info.type = input.kind == Kind::Never ? input : owned_string_type();
-            return record(e, std::move(info));
+            return check_owned_text_copy(e, input);
         }
         if (it == analysis_.functions.end() && !owner && path == "Cell::new") {
             require_arity(e, path, 1, e.args.size());
@@ -4443,6 +4441,13 @@ private:
         }
     }
 
+    Type check_owned_text_copy(const Expr& e, const Type& input) {
+        ExprInfo info;
+        info.builtin = Builtin::StringFrom;
+        info.type = input.kind == Kind::Never ? input : owned_string_type();
+        return record(e, std::move(info));
+    }
+
     Type check_method(const Expr& e, const Scope& scope, const Type* expect) {
         if (e.args.empty()) {
             fail(e.pos, "E_TYPE", "malformed method call without a receiver");
@@ -4516,6 +4521,8 @@ private:
         if (receiver.kind == Kind::Never) return record(e, receiver);
         if (name == "clone") {
             require_arity(e, "." + name, 0, args.size());
+            if (receiver.kind == Kind::Text && receiver.owned_text)
+                return check_owned_text_copy(e, receiver);
             if (is_owned(receiver)) fail(e.pos, "E_MOVE", "cannot clone move-only " + type_text(receiver));
             info.method = Method::Clone;
             info.type = receiver;
@@ -4552,6 +4559,11 @@ private:
         }
         if (name == "into") {
             require_arity(e, ".into", 0, args.size());
+            if (receiver.kind == Kind::Text && !receiver.owned_text) {
+                if (!expect || expect->kind != Kind::Text || !expect->owned_text)
+                    fail(e.pos, "E_TYPE", ".into() on str needs an expected String type");
+                return check_owned_text_copy(e, receiver);
+            }
             if (!expect || expect->kind != Kind::Int64)
                 fail(e.pos, "E_TYPE", ".into() needs an expected i64 type");
             if (!widens_to_i64(receiver.kind))
@@ -6437,7 +6449,7 @@ private:
         case Builtin::VecNew:
             co_return own(meta.type.structure, {});
         case Builtin::StringFrom:
-            co_return co_await eval(e.args.front(), env);
+            co_return co_await borrow(e.args.front(), env);
         case Builtin::TryFromU8: {
             const Value input = co_await eval(e.args.front(), env);
             co_return checked_byte(input.integer, e.pos, meta.type.structure);
@@ -6615,6 +6627,7 @@ private:
             co_return co_await eval_spawn(e, env);
         }
         Value receiver = co_await borrow(e.args[0], env); // 수신자는 빌려 쓰며 결코 이동하지 않는다.
+        if (meta.builtin == Builtin::StringFrom) co_return receiver;
         if (meta.method == Method::VecRetain) {
             auto& object = *receiver.object;
             object.retain_gap.finish(object.slots);

@@ -1,6 +1,8 @@
 """설계 문법 검사와 별도로 문서 예제의 실제 컴파일러 검사를 검증한다."""
 
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -361,9 +363,11 @@ class CompilerExamples(unittest.TestCase):
 
         command = [SALUS, "check", "--library", "--stdin", path]
 
+        def render(rows):
+            return "\n".join([*(rows.get(i, "") for i in range(1, max(rows) + 1)), ""])
+
         def check(rows):
-            source = "\n".join([*(rows.get(i, "") for i in range(1, max(rows) + 1)), ""])
-            return subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
+            return subprocess.run(command, input=render(rows), text=True, capture_output=True, timeout=10)
 
         signature, take, copy, end = pattern.lines[192 - pattern.line:196 - pattern.line]
         signature_head, option_result = signature.split(" -> ", 1)
@@ -387,38 +391,47 @@ class CompilerExamples(unittest.TestCase):
         accepted = check({1: "module sample;", 219: signature,
                           220: '    if id == 0 { Ok(None) } else { Ok(Some(String::from("ward"))) }', 222: "}"})
         self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
-        chain_rows = {
+        rows = {
             1: "module sample;",
             2: "struct Ward { name: String; }",
             3: "struct Admission { ward: Ward; }",
             4: "struct Patient { admission: Admission?; }",
-            219: signature, 220: "    let p: Patient? = None;", 221: optional.lines[2], 222: "}",
+            5: "struct Id { number: i32; }",
+            6: "fn find(id: &Id) -> Result<Patient?> {",
+            7: "    if id.number == 0 { Ok(None) }",
+            8: "    else if id.number == 1 { Ok(Some(Patient { admission: None })) }",
+            9: '    else if id.number == 2 { Ok(Some(Patient { admission: Some(Admission { ward: '
+               'Ward { name: String::from("ward") } }) })) }',
+            10: "    else { Err(Error::OutOfRange(0, 0, 0)) }",
+            11: "}",
+            219: optional.lines[0].replace("&PatientId", "&Id".ljust(len("&PatientId"))),
+            220: "    let p = find(id)?;",
+            221: optional.lines[221 - optional.line],
+            222: "}",
+            223: "fn lookup(id: Id) -> Result<String> {",
+            224: optional.lines[224 - optional.line],
+            225: "    Ok(name)",
+            226: "}",
+            227: "fn main() {",
+            228: '    for n in 0..4 { match lookup(Id { number: n }) { Ok(name) => io::println(name), '
+                 'Err(_) => io::println("failed") }; }',
+            229: "}",
         }
-        chain = check(chain_rows)
-        self.assertEqual((chain.returncode, chain.stdout), (1, ""))
-        self.assertIn(f"{path}:221:32: [E_MOVE] cannot clone move-only str", chain.stderr)
-        chain_rows[2] = "struct Ward { name: Label; }"
-        chain_rows[5] = 'struct Label { fn clone(&self) -> String { String::from("ward") } }'
-        passed = check(chain_rows)
-        self.assertEqual((passed.returncode, passed.stdout, passed.stderr), (0, "", ""))
-
-        coalescing_line = optional.lines[224 - optional.line]
-        rows = {
-            1: "module sample;",
-            2: "struct Id { number: i32; }",
-            3: "fn ward_name(id: &Id) -> Result<String?> { Ok(None) }",
-            223: "fn lookup(id: Id) -> Result<void> {",
-            224: coalescing_line,
-            225: "}",
-        }
-        original_coalescing = check(rows)
-        self.assertEqual((original_coalescing.returncode, original_coalescing.stdout), (1, ""))
-        self.assertIn(f"{path}:224:37: [E_TYPE] .into() needs an expected i64 type", original_coalescing.stderr)
-        rows[224] = coalescing_line.replace('"미배정".into()', 'String::from("미배정")')
-        self.assertIn("ward_name(&id)? ?? ", rows[224])
-        supported_coalescing = check(rows)
-        self.assertEqual((supported_coalescing.returncode, supported_coalescing.stdout, supported_coalescing.stderr),
-                         (0, "", ""))
+        supported = check(rows)
+        self.assertEqual((supported.returncode, supported.stdout, supported.stderr), (0, "", ""))
+        program = self.put("optional.sal", render(rows))
+        expected = (0, "미배정\n미배정\nward\nfailed\n", "")
+        for engine in ("ast", "mir"):
+            run = subprocess.run([SALUS, "run", "--engine", engine, program], text=True, capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), expected, engine)
+        with self.subTest(engine="native"):
+            if not (os.environ.get("SALUS_CLANGXX") or shutil.which("clang++")):
+                self.skipTest("clang++ is not available: AST and MIR were compared")
+            native = self.root / "optional"
+            build = subprocess.run([SALUS, "build", "-o", native, program], text=True, capture_output=True, timeout=20)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([native], text=True, capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_gateway_result_patterns_in_comparable_typed_contexts(self):

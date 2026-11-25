@@ -436,7 +436,8 @@ private:
                                                     callee.associated_type);
             }
             use(name_pos(e.pos), last_name(e.text), target,
-                target < 0 && type ? e.text + " -> " + detail::type_spelling(*type) : "", definition);
+                target < 0 && type ? e.text + " -> " + (info->builtin == detail::Builtin::StringFrom ?
+                    "String" : detail::type_spelling(*type)) : "", definition);
         } else if (type && (e.kind == K::Number || e.kind == K::Boolean)) {
             use(e.pos, e.text, -1, detail::type_spelling(*type));
         }

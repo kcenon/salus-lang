@@ -6070,6 +6070,108 @@ fn main() {
             with self.subTest(body=body):
                 self.assertIn(message, self.reject("module demo;\nfn main() { " + body + " }\n", code, 2))
 
+    def test_owned_string_clone_reads_fields_and_keeps_an_independent_value(self):
+        self.write('''module demo;
+struct Record {
+    text: String;
+    ~Record() { io::println(self.text); }
+}
+fn copy_field(record: &Record) -> String { record.text.clone() }
+fn take(value: String) { io::println(value); }
+fn main() {
+    var source = String::from("before");
+    let copy = source.clone();
+    source = String::from("after");
+    take(copy);
+    take(source);
+    let released = {
+        let record = Record { text: String::from("scope") };
+        copy_field(&record)
+    };
+    take(released);
+    take(Record { text: String::from("temporary") }.text.clone());
+    let batch: [String; 2] = [String::from("left"), String::from("right")];
+    take(batch[1].clone());
+    io::println(batch[1]);
+}
+''')
+        self.assert_engines((0, "before\nafter\nscope\nscope\ntemporary\ntemporary\nright\nright\n", ""))
+
+    def test_str_into_owned_string_uses_expected_type_without_extending_the_borrow(self):
+        self.write('''module demo;
+struct Display {
+    fn into(&self) -> i32 { 17 }
+    fn clone(&self) -> i32 { 19 }
+}
+struct Data { text: String; }
+fn result() -> Result<String> {
+    let owner = String::from("borrowed");
+    let view: &str = &owner;
+    Ok(view.into())
+}
+fn take(value: String) { io::println(value); }
+fn main() {
+    let typed: String = "코드".into();
+    take(typed.clone());
+    take(typed);
+    take("argument".into());
+    let data = Data { text: "field".into() };
+    io::println(data.text);
+    match result() { Ok(text) => take(text), Err(_) => assert(false) };
+    let empty: String? = None;
+    take(empty ?? "fallback".into());
+    var owner: String = "original".into();
+    let copied: String = (&owner).into();
+    owner = "replacement".into();
+    take(copied);
+    take(owner);
+    let shown = Display {};
+    io::println(shown.into());
+    io::println(shown.clone());
+    let n: i32 = -5;
+    let wide: i64 = n.into();
+    io::println(wide);
+}
+''')
+        self.assert_engines((0, "코드\n코드\nargument\nfield\nborrowed\nfallback\noriginal\nreplacement\n17\n19\n-5\n", ""))
+
+    def test_string_clone_and_into_preserve_move_and_borrow_diagnostics(self):
+        for body, code, message in (
+                ('let _ = "value".into();', "E_TYPE", ".into() on str needs an expected String type"),
+                ('let s: str = "value".into();', "E_TYPE", ".into() on str needs an expected String type"),
+                ('let n: i64 = "value".into();', "E_TYPE", ".into() on str needs an expected String type"),
+                ('let s: String = 42.into();', "E_TYPE", ".into() needs an expected i64 type"),
+                ('let owner = String::from("moved"); let taken = owner; io::println(owner.clone());',
+                 "E_MOVE", "owner"),
+                ('let owner = String::from("owned"); let copy = owner.clone(); '
+                 'let first = copy; let second = copy;', "E_MOVE", "copy"),
+                ('var owner = String::from("before"); let view = &owner; '
+                 'let snapshot = owner.clone(); owner = String::from("after"); io::println(view);',
+                 "E_BORROW", "shared string reference is live")):
+            with self.subTest(body=body):
+                self.assertIn(message, self.reject("module demo;\nfn main() { " + body + " }\n", code, 2))
+
+    def test_string_clone_and_into_navigation_and_repl(self):
+        source = '''module demo;
+fn independent(value: String) -> String { value.clone() }
+fn make() -> String { "demo".into() }
+'''
+        self.write(source)
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        entries = json.loads(inspected.stdout)["occurrences"]
+        for member in ("clone", "into"):
+            item = next(entry for entry in entries if entry.get("detail") == member + " -> String")
+            self.assertNotIn("definition", item)
+            span = item["range"]
+            line = source.splitlines()[span["start"]["line"]]
+            self.assertEqual(line[span["start"]["character"]:span["end"]["character"]], member)
+        for args in [(), ("--engine", "native")] if sys.platform in ("darwin", "linux") else [()]:
+            with self.subTest(args=args):
+                run = self.repl('make()\ntext::byte_len(make())\ntext::byte_len(independent("prompt".into()))\n:quit\n',
+                                *args, self.source)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "<masked>\n4\n6\n", ""))
+
     def test_nominal_result_layout_limits_name_the_first_linked_type_use(self):
         self.write("module sample;\nimport layout;\nfn main() {}\n")
         library = self.source.with_name("layout.sal")

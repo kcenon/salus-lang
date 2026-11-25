@@ -648,3 +648,18 @@ python3 -IB tools/verify.py --hazard HZ-P0-13 --json
 python3 -IB tools/verify.py --json
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 소유 문자열 복제와 변환
+
+`String.clone()`은 수신자를 공유 읽기해 독립적으로 소유하는 값을 만든다. 원래 이름, 구조체 필드 또는 배열 원소는 읽은 뒤에도 쓸 수 있다. `str`·`&str`의 `.into()`는 기대 타입이 소유 `String`인 자리에서 `String::from`과 같은 변환을 한다. 결과에는 원래 대여 수명이 붙지 않는다. 네이티브 실행기는 불변 텍스트를 참조 계수로 보관하고, 복제본과 원본의 소유 슬롯을 따로 관리한다. 원본의 재대입·범위 종료 뒤에도 복제본을 사용한다. 대입과 소유 함수 인자는 기존 이동 규칙을 따른다. [세 실행기·REPL 회귀](../../tests/prototype/test_cli.py)
+
+§2.8의 **221행** 체인과 **224행** 기본값을 같은 합성 모듈에 원문 텍스트와 줄 번호 그대로 넣었다. `Ward.name`은 소유 `String`이며 조회는 합성 `Id`를 받는다. 바깥 `None`과 중간 `None`은 `미배정`, 값이 있는 경우는 `ward`를 출력했다. 오류 경로는 기본값을 계산하지 않고 오류를 전파했다. 세 실행기가 같은 결과를 냈다. 전체 원문의 최초 진단은 **219행 18열**의 `&PatientId` 매개변수에서 `E_TYPE`이다. 내장 보호 타입의 대여 및 실제 조회 라이브러리는 축소 실행의 전제에 들어 있지 않다. [§2.8 원문](../02-syntax.md#28-오류와-옵셔널) · [원문 위치와 실행 대조](../../tests/doc/test_compiler_examples.py)
+
+설계 문법 129건은 모두 통과했다. 원문 98건과 안내서 31건의 컴파일러 분류는 직전 기록과 같다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_owned_string_clone -k test_str_into_owned -k test_string_clone_and_into
+python3 -IB tests/doc/test_compiler_examples.py -k original_optional
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
