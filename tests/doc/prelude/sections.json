@@ -6,7 +6,8 @@
     "project": "tests/doc/prelude/ownership.salproj",
     "module": "med.doc_ownership",
     "source": "tests/doc/prelude/med/doc_ownership.sal",
-    "parameters": "series: Series",
+    "parameters": "initial_series: Series",
+    "body_prelude": "var series = initial_series;",
     "prelude_members": ["Series", "Volume", "RenderJob"]
   },
   {

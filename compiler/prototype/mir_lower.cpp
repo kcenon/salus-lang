@@ -591,6 +591,49 @@ private:
         return none;
     }
 
+    Index vector_retain(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
+        const Index vector = expression(e.args.front(), scope, true);
+        if (!live_) return none;
+        const auto& predicate = info.closure->body;
+        const Type element = types_.lower(analysis_.signatures.at(&predicate).params.front(), e.pos);
+        const Index index = slot(Type::I32);
+        const Index one = slot(Type::I32);
+        const Index end = slot(Type::I32);
+        fn_.code[append(Op::Integer, e.pos, index)].integer = 0;
+        fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
+        append(Op::VecLen, e.pos, end, {vector});
+
+        const Index head = fn_.code.size();
+        const Index more = slot(Type::Bool);
+        fn_.code[append(Op::Binary, e.pos, more, {index, end})].text = "<";
+        const Index test = append(Op::Branch, e.pos, none, {more});
+        fn_.code[test].target = fn_.code.size();
+        const Index item = slot(element, true);
+        append(Op::VecElement, e.pos, item, {vector, index});
+        const Index kept = slot(Type::Bool);
+        auto& call = fn_.code[append(Op::Call, e.pos, kept, {item})];
+        call.target = ids_.at(&predicate);
+        call.local_closure_call = true;
+        call.predicate_call = info.predicate_call;
+
+        const Index choose = append(Op::Branch, e.pos, none, {kept});
+        fn_.code[choose].target = fn_.code.size();
+        append(Op::VecRetainKeep, e.pos, none, {vector, index});
+        const Index advance = append(Op::Jump, e.pos);
+        fn_.code[choose].otherwise = fn_.code.size();
+        const Index mark = active_.size();
+        const Index removed = types_.owns(element) ? slot(element) : none;
+        append(Op::VecRetainReject, e.pos, removed, {vector, index});
+        close(mark, e.pos);
+
+        fn_.code[advance].target = fn_.code.size();
+        fn_.code[append(Op::Binary, e.pos, index, {index, one})].text = "+";
+        fn_.code[append(Op::Jump, e.pos)].target = head;
+        fn_.code[test].otherwise = fn_.code.size();
+        append(Op::VecRetainFinish, e.pos, none, {vector});
+        return none;
+    }
+
     void finish_return(Position pos, Index value) {
         std::vector<Index> params;
         for (Index i : fn_.owners) {
@@ -883,6 +926,7 @@ private:
 
     Index match(const Expr& e, Scope& scope, Type type) {
         const bool conditional = e.kind == Expr::Kind::IfLet;
+        const bool shared = analysis_.exprs.at(&e.args.front()).type.shared_structure;
         Index result = conditional ? slot(type) : none;
         const Index head = active_.size();
         const Index subject = expression(e.args.front(), scope);
@@ -920,8 +964,8 @@ private:
                 const Visible restore(visible_);
                 Scope local{&scope, {}};
                 const Index mark = active_.size();
-                const auto slots = binding_slots(arm.patterns.front());
-                project(arm.patterns, slots, subject, tag, false);
+                const auto slots = binding_slots(arm.patterns.front(), shared, subject);
+                project(arm.patterns, slots, subject, tag, shared);
                 publish_bindings(arm.patterns.front(), slots, local);
                 const Expr& body = e.args[arm.value];
                 if (!(e.implicit_else && fallback)) site(body.pos);
@@ -1175,6 +1219,7 @@ private:
             }
             return none;
         }
+        if (meta.method == detail::Method::VecRetain) return vector_retain(e, scope, meta);
 
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.

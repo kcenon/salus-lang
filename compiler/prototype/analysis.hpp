@@ -143,7 +143,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
-                    AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove };
+                    AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove, VecRetain };
 
 struct ExprInfo {
     Type type;

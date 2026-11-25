@@ -1,4 +1,5 @@
 #include "mir.hpp"
+#include "vector_retain.hpp"
 #include "mir_reload.hpp"
 
 #include "i32.hpp"
@@ -68,6 +69,7 @@ struct Object {
     std::vector<Value> children; // 선언 순서대로 나열한 구조체 필드 또는 배열 요소이다.
     bool released = false;
     std::unique_ptr<live_io::Resource> resource;
+    VectorRetainGap retain_gap{};
 };
 
 struct Frame {
@@ -870,9 +872,12 @@ void Machine::step() {
     case Op::MakeStruct:
         make_struct(frame, inst);
         break;
-    case Op::VecLen:
-        store(frame, inst.dst, static_cast<std::int32_t>(as<ObjectHandle>(arg(frame, inst, 0))->children.size()));
+    case Op::VecLen: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        vector.retain_gap.finish(vector.children);
+        store(frame, inst.dst, static_cast<std::int32_t>(vector.children.size()));
         break;
+    }
     case Op::VecElement: {
         const auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
         const auto index = as<std::int32_t>(arg(frame, inst, 1));
@@ -880,7 +885,9 @@ void Machine::step() {
         break;
     }
     case Op::VecPush: {
-        auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        auto& entries = vector.children;
+        vector.retain_gap.finish(entries);
         const auto growth_failed = [&] {
             hit("panic.vector", inst.pos);
             fail("vector", inst.pos, std::string(vector_growth_error));
@@ -893,7 +900,9 @@ void Machine::step() {
         break;
     }
     case Op::VecRemove: {
-        auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        auto& entries = vector.children;
+        vector.retain_gap.finish(entries);
         const auto index = static_cast<std::size_t>(as<std::int32_t>(arg(frame, inst, 1)));
         if (index >= entries.size()) {
             hit("panic.index", inst.pos);
@@ -903,6 +912,17 @@ void Machine::step() {
         Value value = std::move(*entry);
         entries.erase(entry);
         store(frame, inst.dst, std::move(value));
+        break;
+    }
+    case Op::VecRetainKeep: case Op::VecRetainReject: case Op::VecRetainFinish: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        if (inst.op == Op::VecRetainFinish) {
+            vector.retain_gap.finish(vector.children);
+        } else {
+            const auto index = static_cast<std::size_t>(as<std::int32_t>(arg(frame, inst, 1)));
+            if (inst.op == Op::VecRetainKeep) vector.retain_gap.keep(vector.children, index);
+            else store(frame, inst.dst, vector.retain_gap.reject(vector.children, index));
+        }
         break;
     }
     case Op::Field:

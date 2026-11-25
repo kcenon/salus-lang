@@ -91,6 +91,8 @@ Markdown 블록에만 `check --library --doc-omissions --stdin NAME`을 사용�
 
 외부 값이나 아직 구현하지 않은 모듈이 필요한 본문에는 파일·시작 행·본문 SHA-256으로 시험 문맥을 지정한다. §3.5의 검사기는 래퍼에 `sensor: Sensor` 매개변수를 추가하고 `check --library --project … --doc-prelude med.units=…`로 합성 센서 선언을 연결한다. 수신자의 명목 타입과 선택한 함수가 모두 지정 모듈에 속할 때만 `sensor.read_f64()`를 일반 함수 시그니처로 검사한다. 이 함수의 합성 본문도 타입 검사한다. 이 옵션은 라이브러리 검사에서만 쓸 수 있다. 원본 블록의 위치나 내용이 달라지거나 지정한 문맥 파일이 없으면 검사기가 오류를 낸다. [섹션 문맥](../../tests/doc/prelude/sections.json) · [합성 센서 선언](../../tests/doc/prelude/med/units.sal)
 
+§3.2는 `body_prelude`에서 선언한 `var series = initial_series;`로 원문이 사용하는 가변 소유자를 준비한다. 합성 입력과 이 문장은 감싸는 코드의 위치로 분류된다. [섹션 문맥](../../tests/doc/prelude/sections.json)
+
 `import_prelude`를 지정한 §6.6에서는 래퍼가 합성 입력의 모듈도 가져와 `slice`와 `nifti`의 매개변수 타입을 해석한다. 표준 `med.geometry`는 원문과 합성 입력 모듈이 각각 평소의 로더로 가져온다. [좌표 입력 선언](../../tests/doc/prelude/med/doc_coordinates.sal)
 
 `compiler.items`의 `diagnostics`는 물리적 원본 행·열, 감싸는 코드 또는 연결된 파일의 위치를 구별한다. `expectations`는 행과 ID가 일치했는지, 다른 코드가 나왔는지, 그 행의 진단을 관측하지 못했는지 적는다. 지정 진단과 별도로 나온 오류가 있으면 항목을 통과시키지 않는다. 마지막 식이 없는 본문은 `async fn … -> Result<void>`(`async-result-void`)로 감싼다. 마지막 식이 있으면 그 식을 `Result::Ok(…)`의 인자로 두고 `async fn … -> Result<_>`(`async-result-inferred`)에서 검사한다. 시제품은 함수 반환 위치의 `Result<_>`에서 성공 타입을 추론하고 기본 `Error`를 사용한다. 문서별 매개변수와 합성 모듈은 두 래퍼에 적용된다.

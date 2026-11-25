@@ -301,7 +301,8 @@ private:
             return;
         }
         case K::Match: case K::IfLet: {
-            expr(e.args.front(), Mode::Move);
+            const bool shared = facts_(e.args.front()).shared_structure;
+            expr(e.args.front(), shared ? Mode::Borrow : Mode::Move);
             State completed{false, {}};
             for (const MatchArm& arm : e.arms) {
                 if (e.kind == K::IfLet && &arm == &e.arms.back() && facts_(e.args.front()).pattern_exhaustive) break;
@@ -310,7 +311,7 @@ private:
                     arm_expression(arm, e.args[*arm.guard], true, &e.args.front());
                     next = merge(std::move(next), state_); // 거짓인 가드는 그 이동을 유지한다.
                 }
-                arm_expression(arm, e.args[arm.value], false, &e.args.front());
+                arm_expression(arm, e.args[arm.value], shared, &e.args.front());
                 completed = merge(std::move(completed), state_);
                 state_ = std::move(next);
             }

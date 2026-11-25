@@ -3,6 +3,7 @@
 #include "native_cell.hpp"
 #include "live_io.hpp"
 #include "syntax.hpp"
+#include "vector_retain.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +34,7 @@ struct Object {
     std::unique_ptr<live_io::Resource> resource{};
 
     std::unique_ptr<DestructorIdentity> repl_destructor{};
+    VectorRetainGap retain_gap{};
 
     template<class Drop>
     void drop_children(std::size_t& remaining, Drop drop) {
@@ -51,6 +53,9 @@ extern "C" salus::native::Object* salus_owned_new(std::int32_t count, salus::nat
                                                  salus::native::DropHit hit, std::int32_t line, std::int32_t col);
 extern "C" void* salus_owned_cell(salus::native::Object* object, std::int32_t i);
 extern "C" void salus_owned_tag(salus::native::Object* object, std::int32_t i, std::int32_t kind);
-extern "C" std::int32_t salus_vector_len(const salus::native::Object* object);
+extern "C" std::int32_t salus_vector_len(salus::native::Object* object);
 extern "C" void* salus_vector_append(salus::native::Object* object, std::int32_t kind);
 extern "C" void salus_vector_erase(salus::native::Object* object, std::int32_t index);
+extern "C" void salus_vector_retain_keep(salus::native::Object* object, std::int32_t index);
+extern "C" void salus_vector_retain_reject(salus::native::Object* object, std::int32_t index);
+extern "C" void salus_vector_retain_finish(salus::native::Object* object);

@@ -261,27 +261,33 @@ fn main() {
     var samples = Vec::<Sample>::new();
     samples.push(Sample { label: "a" });
     samples.push(Sample { label: "b" });
+    samples.push(Sample { label: "c" });
     io::println(samples.len());
     for sample in &samples {
         io::println(sample.label);
     }
     samples.remove(1);
+    samples.retain(|sample| sample.label == "a");
     io::println(samples.len());
 }
 ```
 
 ```text
-2
+3
 a
 b
+c
 audit:b
+audit:c
 1
 audit:a
 ```
 
-`push`와 `remove`는 `var`로 선언한 컬렉션이나 그 필드에 쓸 수 있다. `for sample in &samples`는 원소의 소유권을 컬렉션에 두고 앞에서부터 읽는다. 복사할 수 없는 원소는 반복 본문에서 빌려 쓴다. 순회가 끝나면 변경할 수 있다.
+`push`, `remove`, `retain`은 `var`로 선언한 컬렉션이나 그 필드에 쓸 수 있다. `for sample in &samples`는 원소의 소유권을 컬렉션에 두고 앞에서부터 읽는다. 복사할 수 없는 원소는 반복 본문에서 빌려 쓴다. 순회가 끝나면 변경할 수 있다.
 
 `remove(index)`는 0부터 시작하는 `i32` 첨자에 놓인 원소를 반환한다. 나머지 원소의 순서는 유지된다. 범위 밖 첨자는 `E_RUNTIME`이다. 위 예제처럼 반환값을 쓰지 않으면 꺼낸 원소가 문장 끝에 소멸한다. 컬렉션이 해제될 때는 남은 원소가 역순으로 소멸한다.
+
+`retain`은 동기 비캡처 클로저를 원소마다 앞에서부터 한 번씩 호출한다. 복사할 수 없는 원소는 클로저 안에서 빌려 쓴다. `true`인 원소는 기존 순서대로 남고, `false`인 원소는 그 자리에서 소멸한다. 클로저나 소멸자가 패닉하면 남은 원소는 기존 패닉 정리 규칙을 따른다.
 
 ## 실패를 값으로: Result와 ?
 

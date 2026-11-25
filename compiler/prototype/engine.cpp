@@ -25,6 +25,7 @@
 #include "spatial.hpp"
 #include "syntax.hpp"
 #include "units.hpp"
+#include "vector_retain.hpp"
 
 #include <algorithm>
 #include <array>
@@ -768,7 +769,8 @@ public:
             const auto end = analysis_.exprs.at(&expr.args[1]).i32_literal;
             if (first && end) iterations = I32Range::bounded(*first, *end, is_inclusive_range(expr.text)).count();
         }
-        const bool writes_vector = info.method == Method::VecPush || info.method == Method::VecRemove;
+        const bool writes_vector = info.method == Method::VecPush || info.method == Method::VecRemove ||
+                                   info.method == Method::VecRetain;
         return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
                          t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
                          expr.kind == Expr::Kind::MoveClosure ? &info.closure->captures : nullptr,
@@ -1834,6 +1836,19 @@ private:
             fail(pos, "E_BORROW", "a borrowed string cannot be stored here. Use String::from to make an owned copy");
     }
 
+    static void borrow_vector_element(Type& type, const FieldName& binding, std::size_t level) {
+        const Kind leaf = leaf_type(type).kind;
+        if (leaf == Kind::Channel || leaf == Kind::Atomic)
+            fail(binding.pos, "E_BORROW", "a shared Vec element cannot expose a mutable shared handle");
+        if (type.owned_text) {
+            type.owned_text = false;
+            type.text_view = true;
+            type.text_loans.push_back({TextLoan::Origin::Local, level, binding.pos, binding.name});
+        } else if (is_owned(type)) {
+            type.shared_structure = true;
+        }
+    }
+
     // String과 &str은 둘 다 Kind::Text다. 일반 대입 가능성만 확인하면 명시적인
     // 대여나 소유 복사가 필요한 변환까지 통과하므로 텍스트 표현도 대조한다.
     static void require_text_representation(const Type& expected, const Type& actual, Position pos) {
@@ -1944,7 +1959,7 @@ private:
 
     // move 클로저가 받은 Cell은 호출마다 숨은 매개변수로 공유 대여한다. 일반 클로저는
     // 캡처 없이 검사하며, 즉시 호출에서만 실제 인자의 타입으로 생략한 매개변수 타입을 채운다.
-    const ClosureInfo& check_closure(const Expr& e, const Scope& outer) {
+    const ClosureInfo& check_closure(const Expr& e, const Scope& outer, const Type* retain_element = nullptr) {
         const bool moving = e.kind == Expr::Kind::MoveClosure;
         if (current_function_->parameter_default)
             fail(e.pos, "E_TYPE", moving ? "a parameter default expression cannot define a move closure"
@@ -1955,7 +1970,8 @@ private:
         auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
         auto& fn = closure.body;
         fn.pos = e.pos;
-        fn.result = e.closure_result.name.empty() ? TypeRef{e.pos, "void"} : e.closure_result;
+        fn.result = retain_element ? TypeRef{e.pos, "bool"} :
+            e.closure_result.name.empty() ? TypeRef{e.pos, "void"} : e.closure_result;
         fn.name = std::string(moving ? "<move@" : "<closure@") +
                   std::to_string(e.pos.line) + ":" + std::to_string(e.pos.column) + ">";
         fn.local = !moving;
@@ -1982,7 +1998,21 @@ private:
         for (std::size_t i = 0; i < e.params.size(); ++i) {
             Parameter p = e.params[i];
             Type param;
-            if (p.type.name.empty()) {
+            if (retain_element) {
+                param = *retain_element;
+                borrow_vector_element(param, {p.pos, p.name}, 0);
+                if (!p.type.name.empty()) {
+                    Type annotated;
+                    if (param.shared_structure && is_shared_structure_parameter(p.type.name)) {
+                        annotated = resolve_type({p.type.pos, p.type.name.substr(1)});
+                        annotated.shared_structure = true;
+                    } else {
+                        annotated = resolve_type(p.type);
+                    }
+                    require_signature_type(param, annotated, p.type.pos, "Vec.retain predicate parameter");
+                }
+                p.type = {p.pos, type_text(param)};
+            } else if (p.type.name.empty()) {
                 if (!e.closure_invocation)
                     fail(p.pos, "E_TYPE", "closure parameter `" + p.name + "` needs a type annotation");
                 param = check_expr(e.args[i], outer);
@@ -2005,16 +2035,25 @@ private:
         {
             FunctionBodyContext boundary(*this, fn, true);
             for (std::size_t i = 0; i < fn.params.size(); ++i)
-                note_drops(checked_signature.params[i], fn.params[i].pos);
-            const bool annotated = !e.closure_result.name.empty();
-            if (annotated) checked_signature.result = resolve_type(e.closure_result);
+                if (!checked_signature.params[i].shared_structure)
+                    note_drops(checked_signature.params[i], fn.params[i].pos);
+            const bool annotated = retain_element || !e.closure_result.name.empty();
+            if (retain_element) {
+                checked_signature.result = simple_type(Kind::Bool);
+                if (!e.closure_result.name.empty())
+                    require_signature_type(checked_signature.result, resolve_type(e.closure_result),
+                                           e.closure_result.pos, "Vec.retain predicate result");
+            } else if (annotated) {
+                checked_signature.result = resolve_type(e.closure_result);
+            }
             const Type result = check_statements(fn.body, scope,
                                                  annotated && checked_signature.result.kind == Kind::Int32, annotated,
                                                  annotated ? literal_context(checked_signature.result) : nullptr);
             if (annotated) {
                 if (result.kind == Kind::Void && checked_signature.result.kind != Kind::Void &&
                     !is_unit_result(checked_signature.result))
-                    fail(e.closure_result.pos, "E_TYPE", "the closure can reach its end without a result");
+                    fail(retain_element ? e.pos : e.closure_result.pos, "E_TYPE",
+                         "the closure can reach its end without a result");
             } else {
                 checked_signature.result = result;
                 reject_local_text_escape(result, 0, e.pos);
@@ -2823,7 +2862,7 @@ private:
     }
 
     Scope check_alternatives(const std::vector<Pattern>& patterns, PatternDomain& domain,
-                             const Scope& outer, bool guarded, bool& reachable, bool shared_iteration = false) {
+                             const Scope& outer, bool guarded, bool& reachable, bool borrowed_subject = false) {
         Scope common{&outer, {}};
         for (const Pattern& p : patterns) {
             Scope names{&outer, {}};
@@ -2843,19 +2882,10 @@ private:
                     hi = p.hi;
                 }
             }
-            if (shared_iteration && !names.locals.empty()) {
+            if (borrowed_subject && !names.locals.empty()) {
                 for (auto& binding : analysis_.patterns.at(&p).bindings) {
                     auto& local = names.locals.at(binding.name);
-                    const Kind leaf = leaf_type(local).kind;
-                    if (leaf == Kind::Channel || leaf == Kind::Atomic)
-                        fail(local.position, "E_BORROW", "shared Vec iteration cannot expose a mutable shared handle");
-                    if (local.owned_text) {
-                        local.owned_text = false;
-                        local.text_view = true;
-                        local.text_loans.push_back({TextLoan::Origin::Local, scope_level(names), local.position, binding.name});
-                    } else if (is_owned(local)) {
-                        local.shared_structure = true;
-                    }
+                    borrow_vector_element(local, {local.position, binding.name}, scope_level(names));
                     binding.type = local;
                 }
             }
@@ -2982,7 +3012,11 @@ private:
 
     Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
         const bool conditional = e.kind == Expr::Kind::IfLet;
-        const Type subject = check_expr(e.args.front(), scope, !conditional || integer_patterns(e.arms.front().patterns));
+        const Expr& input = e.args.front();
+        const auto* bound = input.kind == Expr::Kind::Name ? scope.find(input.text) : nullptr;
+        const bool shared = bound && bound->shared_structure && is_enum(*bound);
+        const Type subject = shared ? check_name(input, scope, true) :
+            check_expr(input, scope, !conditional || integer_patterns(e.arms.front().patterns));
         if (!conditional && is_protected(subject) && !is_enum(subject))
             fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
         if (!conditional && subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Text &&
@@ -2999,7 +3033,7 @@ private:
         std::vector<Scope> scopes;
         for (const MatchArm& arm : e.arms) {
             bool reachable = false;
-            scopes.push_back(check_alternatives(arm.patterns, domain, scope, arm.guard.has_value(), reachable));
+            scopes.push_back(check_alternatives(arm.patterns, domain, scope, arm.guard.has_value(), reachable, shared));
             if (conditional && &arm == &e.arms.front())
                 analysis_.exprs.at(&e.args.front()).pattern_exhaustive = !domain.missing();
             if (!reachable && !conditional) fail(arm.patterns.front().pos, "E_MATCH", "unreachable match arm");
@@ -4031,7 +4065,7 @@ private:
         require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
         const std::string& name = e.text;
         if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
-            (name == "len" || name == "push" || name == "remove"))
+            (name == "len" || name == "push" || name == "remove" || name == "retain"))
             return check_vector_method(e, scope, receiver);
         if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
             return check_channel_method(e, scope);
@@ -4146,9 +4180,12 @@ private:
                     fail(target.pos, "E_BORROW", "cannot change a Vec while it is borrowed for iteration");
             }
         }
-        if (shared_structure_place(target, scope))
+        if (shared_structure_place(target, scope)) {
+            if (e.text == "retain")
+                fail(target.pos, "E_BORROW", "cannot retain Vec elements through a shared structure reference");
             fail(target.pos, "E_BORROW", remove ? "cannot remove from a Vec through a shared structure reference" :
                  "cannot push into a Vec through a shared structure parameter");
+        }
         if (!binding || !binding->is_mutable)
             fail(target.pos, "E_TYPE", "Vec." + e.text + " requires a named var or a field of a named var");
         if (in_contract_ && predicate_outer_->find(root->text) == binding)
@@ -4156,6 +4193,21 @@ private:
         const Type& element = *vector.structure->vector_element;
         const auto& argument = e.args[1];
         note_drops(element, e.pos);
+        if (e.text == "retain") {
+            if (argument.kind != Expr::Kind::Closure || argument.params.size() != 1)
+                fail(argument.pos, "E_TYPE", "Vec.retain requires a non-capturing closure with one parameter");
+            const ClosureInfo& predicate = check_closure(argument, scope, &element);
+            ExprInfo closure_info;
+            closure_info.type = simple_type(Kind::Closure);
+            closure_info.type.closure = &predicate;
+            closure_info.closure = &predicate;
+            record(argument, std::move(closure_info));
+            note_call(predicate.body, e.pos);
+            info.method = Method::VecRetain;
+            info.closure = &predicate;
+            info.predicate_call = in_contract_;
+            return record(e, std::move(info));
+        }
         if (remove) {
             const Type index = simple_type(Kind::Int32);
             require_signature_type(index, check_expected(argument, scope, index), argument.pos, "Vec.remove index");
@@ -4976,6 +5028,7 @@ struct Object {
     std::uint64_t children = 0;            // 슬롯에 보관된 객체들의 소유자 토큰이다.
     bool released = false;
     std::unique_ptr<live_io::Resource> resource;
+    VectorRetainGap retain_gap{};
 };
 
 // 소유권을 등록할 때의 토큰을 보관한다. 소유자가 바뀌면 기존 토큰으로 객체를 해제할 수 없다.
@@ -5561,6 +5614,7 @@ private:
         drain(iteration);
         const auto& patterns = e.arms.front().patterns;
         const bool range = type.kind == Kind::Range;
+        if (shared) sequence.object->retain_gap.finish(sequence.object->slots);
         const std::int64_t past = range ? sequence.range.past : shared ?
             static_cast<std::int64_t>(sequence.object->slots.size()) : type.length;
         for (std::int64_t i = range ? sequence.range.first : 0; i < past; ++i) {
@@ -5596,6 +5650,7 @@ private:
         const std::size_t head = owned_.size();
         Value subject = co_await eval(e.args.front(), env);
         const bool conditional = e.kind == Expr::Kind::IfLet;
+        const bool shared = info(e.args.front()).type.shared_structure;
         for (const MatchArm& arm : e.arms) {
             const Pattern* p = selected(arm.patterns, subject);
             if (!p) continue;
@@ -5607,7 +5662,7 @@ private:
                 if (!guard.boolean) continue;
             }
             const std::size_t mark = conditional ? head : owned_.size();
-            project(*p, subject, local, owned_.size(), false);
+            project(*p, subject, local, owned_.size(), shared);
             Value result = co_await eval(e.args[arm.value], local);
             // 바인딩이 없는 arm에는 기존 match arm 임시값 수명을 유지한다.
             const auto info = analysis_.patterns.find(p);
@@ -6096,6 +6151,24 @@ private:
             co_return co_await eval_spawn(e, env);
         }
         Value receiver = co_await borrow(e.args[0], env); // 수신자는 빌려 쓰며 결코 이동하지 않는다.
+        if (meta.method == Method::VecRetain) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            const auto& predicate = meta.closure->body;
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input{object.slots[i]};
+                const Value kept = co_await call(predicate, std::move(input), e.pos);
+                if (kept.boolean) {
+                    object.retain_gap.keep(object.slots, i);
+                } else {
+                    const std::size_t mark = owned_.size();
+                    adopt(object.retain_gap.reject(object.slots, i));
+                    drain(mark);
+                }
+            }
+            object.retain_gap.finish(object.slots);
+            co_return Value{};
+        }
         std::vector<Value> args;
         for (std::size_t i = 1; i < e.args.size(); ++i) {
             Value value = co_await eval(e.args[i], env);
@@ -6103,12 +6176,14 @@ private:
         }
         switch (meta.method) {
         case Method::VecLen: {
+            receiver.object->retain_gap.finish(receiver.object->slots);
             Value length;
             length.integer = static_cast<std::int32_t>(receiver.object->slots.size());
             co_return length;
         }
         case Method::VecPush: {
             auto& entries = receiver.object->slots;
+            receiver.object->retain_gap.finish(entries);
             if (entries.size() >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
                 fail(e.pos, "E_RUNTIME", std::string(vector_growth_error));
             try { entries.push_back(std::move(args.front())); }
@@ -6118,6 +6193,7 @@ private:
         }
         case Method::VecRemove: {
             auto& entries = receiver.object->slots;
+            receiver.object->retain_gap.finish(entries);
             const auto index = static_cast<std::size_t>(args.front().integer);
             if (index >= entries.size()) fail(e.pos, "E_RUNTIME", std::string(vector_index_error));
             const auto entry = entries.begin() + static_cast<std::ptrdiff_t>(index);
@@ -6179,7 +6255,8 @@ private:
         case Method::Clone:
         case Method::None:
             break;
-        case Method::Spawn: case Method::SpawnJob: // 그 인수들은 자식을 위해 캡처된다.
+        case Method::Spawn: case Method::SpawnJob: case Method::VecRetain:
+            // 별도 실행 경로에서 인수를 처리한다.
             break;
         }
         co_return receiver;

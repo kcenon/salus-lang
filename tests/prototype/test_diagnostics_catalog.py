@@ -1278,10 +1278,11 @@ MIR_CASES = (
          "    io::println(a.len());\n    io::println(z[1]);\n}\n",
          (0, "5\n3\n0.5\n", ""), MIR,
          mir=(("type.kind", "Array"), ("e.kind", "Array Repeat Index Method"), ("meta.method", "Len"))),
-    Case("OK-mir-vector", "Vec의 빈 생성과 원소 추가·길이 읽기·삭제를 MIR이 낮춘다", MIR_BASIS,
+    Case("OK-mir-vector", "Vec의 빈 생성과 원소 추가·길이 읽기·삭제·보존을 MIR이 낮춘다", MIR_BASIS,
          "module m;\nfn main() { var values = Vec::<i32>::new(); values.push(7); io::println(values.len()); "
-         "io::println(values.remove(0)); }\n",
-         (0, "1\n7\n", ""), MIR, mir=(("meta.builtin", "VecNew"), ("meta.method", "VecPush VecLen VecRemove"))),
+         "values.retain(|value| value > 0); io::println(values.remove(0)); }\n",
+         (0, "1\n7\n", ""), MIR,
+         mir=(("meta.builtin", "VecNew"), ("meta.method", "VecPush VecLen VecRemove VecRetain"))),
     Case("OK-mir-channel-task", "채널 생성·송수신, task::scope와 s.spawn(메서드 switch 앞의 Spawn 분기), .await를 MIR이 낮춘다",
          f"{MIR_BASIS}, :835 (Spawn·SpawnJob 분기); docs/usage.md#채널의-수신-순서-확인하기",
          "module m;\nasync fn give(out: Channel<i32>) { out.send(7).await; }\nasync fn main() {\n"

@@ -277,6 +277,7 @@ struct RuntimeUse {
     bool vector_len = false;
     bool vector_append = false;
     bool vector_erase = false;
+    bool vector_retain = false;
     bool raise = false;
     bool check_call = false;
     bool try_main = false;
@@ -368,6 +369,9 @@ struct RuntimeUse {
             {vector_len, "declare i32 @salus_vector_len(ptr)"},
             {vector_append, "declare ptr @salus_vector_append(ptr, i32)"},
             {vector_erase, "declare void @salus_vector_erase(ptr, i32)"},
+            {vector_retain, "declare void @salus_vector_retain_keep(ptr, i32)"},
+            {vector_retain, "declare void @salus_vector_retain_reject(ptr, i32)"},
+            {vector_retain, "declare void @salus_vector_retain_finish(ptr)"},
             {raise, "declare void @salus_raise(ptr, i32, i32, ptr) noreturn"},
             {check_call, "declare void @salus_check_call(i32, ptr, ptr, i32, i32)"},
             {try_main, "declare i32 @salus_try_main(ptr)"},
@@ -1056,6 +1060,9 @@ private:
         case Op::VecPush:
         case Op::VecElement:
         case Op::VecRemove:
+        case Op::VecRetainKeep:
+        case Op::VecRetainReject:
+        case Op::VecRetainFinish:
             vector_operation(ins);
             return;
         case Op::Field:
@@ -1646,10 +1653,23 @@ private:
             store(ins.dst, Type::I32, vector_length(object));
             return;
         }
+        if (ins.op == Op::VecRetainFinish) {
+            ctx_.runtime.vector_retain = true;
+            line("call void @salus_vector_retain_finish(ptr " + object + ")");
+            return;
+        }
         const Type element = *shape.vector_element;
         const Index src = arg(ins, 1);
-        if (ins.op == Op::VecElement || ins.op == Op::VecRemove) {
-            if (slot_type(src) != Type::I32 || slot_type(ins.dst) != element)
+        if (ins.op == Op::VecRetainKeep) {
+            if (slot_type(src) != Type::I32) invalid("vector retain index type mismatch");
+            ctx_.runtime.vector_retain = true;
+            line("call void @salus_vector_retain_keep(ptr " + object + ", i32 " + load(src) + ")");
+            return;
+        }
+        const bool reject = ins.op == Op::VecRetainReject;
+        if (ins.op == Op::VecElement || ins.op == Op::VecRemove || reject) {
+            if (slot_type(src) != Type::I32 ||
+                ((ins.dst != none || !reject || owns_type(element)) && slot_type(ins.dst) != element))
                 invalid("vector index or element type mismatch");
             const bool remove = ins.op == Op::VecRemove;
             const std::string index = load(src);
@@ -1665,9 +1685,13 @@ private:
             if (remove) {
                 ctx_.runtime.vector_erase = true;
                 line("call void @salus_vector_erase(ptr " + object + ", i32 " + index + ")");
+            } else if (reject) {
+                ctx_.runtime.vector_retain = true;
+                line("call void @salus_vector_retain_reject(ptr " + object + ", i32 " + index + ")");
             }
-            if (remove && owns_type(element)) place_owned(ins.dst, element, value);
-            else assign(ins.dst, element, value, remove);
+            const bool moves = remove || reject;
+            if (moves && owns_type(element)) place_owned(ins.dst, element, value);
+            else assign(ins.dst, element, value, moves);
             return;
         }
         if (slot_type(src) != element) invalid("vector element type mismatch");
@@ -2845,6 +2869,9 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_vector_len", "i32", "ptr %object"},
         {"salus_vector_append", "ptr", "ptr %object, i32 %kind"},
         {"salus_vector_erase", "void", "ptr %object, i32 %index"},
+        {"salus_vector_retain_keep", "void", "ptr %object, i32 %index"},
+        {"salus_vector_retain_reject", "void", "ptr %object, i32 %index"},
+        {"salus_vector_retain_finish", "void", "ptr %object"},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_runtime(";
@@ -2949,7 +2976,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
     runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = false;
     runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
-    runtime.vector_len = runtime.vector_append = runtime.vector_erase = false;
+    runtime.vector_len = runtime.vector_append = runtime.vector_erase = runtime.vector_retain = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 

@@ -248,16 +248,15 @@ class CompilerExamples(unittest.TestCase):
                                           for n, text in enumerate(iteration.lines, iteration.line)])
         retain_item = audit.check_snippet(ROOT, SALUS, retain, dict(marker, expectations=[]),
                                           self.grammar, [], {}, section)
-        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in retain_item["diagnostics"]],
-                         [(51, 25, "E_TYPE", "source")])
-        self.assertIn("call a closure directly", retain_item["diagnostics"][0]["message"])
+        self.assertEqual((retain_item["status"], retain_item["check_exit"], retain_item["diagnostics"]),
+                         ("accepted", 0, []), retain_item)
 
-        retain_lookup = retain._replace(lines=[text.replace("|i| !i.is_duplicate()", "0") for text in retain.lines])
-        lookup_item = audit.check_snippet(ROOT, SALUS, retain_lookup, dict(marker, expectations=[]),
-                                          self.grammar, [], {}, section)
-        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in lookup_item["diagnostics"]],
-                         [(51, 18, "E_NAME", "source")])
-        self.assertIn("has no method `.retain()`", lookup_item["diagnostics"][0]["message"])
+        immutable = dict(section, parameters="series: Series", body_prelude="")
+        immutable_item = audit.check_snippet(ROOT, SALUS, retain, dict(marker, expectations=[]),
+                                             self.grammar, [], {}, immutable)
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"])
+                          for d in immutable_item["diagnostics"]], [(51, 8, "E_TYPE", "source")])
+        self.assertIn("requires a named var", immutable_item["diagnostics"][0]["message"])
 
         source = "module closure_example;\nfn main() {\n" + lines[50] + "\n}\n"
         parsed = subprocess.run([SALUS, "fmt", "--stdin"], input=source, text=True, capture_output=True, timeout=10)

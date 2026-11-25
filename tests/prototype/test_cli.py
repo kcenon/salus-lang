@@ -4213,6 +4213,115 @@ fn take() -> i32 {
                 result = self.repl("take()\n", *args, self.source)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "51\n", ""))
 
+    def test_vector_retain_borrows_each_element_and_keeps_encounter_order(self):
+        self.write('''module work;
+struct Token {
+    value: i32;
+    fn selected(&self) -> bool { io::println(self.value); self.value != 2 }
+    ~Token() { io::println(self.value + 100); }
+}
+enum Entry { Ready(Token), Empty }
+fn main() {
+    var tokens = Vec::<Entry>::new();
+    tokens.retain(|_| false);
+    tokens.push(Entry::Ready(Token { value: 1 }));
+    tokens.push(Entry::Ready(Token { value: 2 }));
+    tokens.push(Entry::Empty);
+    tokens.push(Entry::Ready(Token { value: 3 }));
+    tokens.retain(|entry| match entry {
+        Entry::Ready(token) => token.selected(),
+        Entry::Empty => false,
+    });
+    io::println(tokens.len());
+    for entry in &tokens {
+        match entry { Entry::Ready(token) => io::println(token.value), Entry::Empty => {} };
+    }
+    var words = Vec::<String>::new();
+    words.push(String::from("second"));
+    words.push(String::from(f"word {tokens.len()}"));
+    words.retain(|word: &str| word != "second");
+    for word in &words { io::println(word); }
+    words.retain(|_| false);
+    io::println(words.len());
+}
+''')
+        self.assert_engines((0, "1\n2\n102\n3\n2\n1\n3\nword 2\n0\n103\n101\n", ""))
+
+    def test_vector_retain_panic_preserves_the_remaining_elements_for_unwind(self):
+        for panic_in_drop in (False, True):
+            with self.subTest(panic_in_drop=panic_in_drop):
+                drop_flag = str(panic_in_drop).lower()
+                predicate_limit = "0" if panic_in_drop else "4"
+                source = f'''module work;
+struct Token {{
+    value: i32;
+    drop_fails: bool;
+    ~Token() {{ io::println(self.value + 100); assert(!self.drop_fails); }}
+}}
+struct Bucket {{
+    values: Vec<Token>;
+    ~Bucket() {{
+        io::println(self.values.len() + 200);
+        for value in &self.values {{ io::println(value.value + 300); }}
+    }}
+}}
+fn keep(token: &Token) -> bool {{
+    io::println(token.value);
+    assert(token.value != {predicate_limit});
+    token.value != 2
+}}
+fn main() {{
+    var bucket = Bucket {{ values: Vec::<Token>::new() }};
+    for n in 1..=4 {{ bucket.values.push(Token {{ value: n, drop_fails: {drop_flag} && n == 2 }}); }}
+    bucket.values.retain(|token| keep(token));
+}}
+'''
+                self.write(source)
+                printed = "1\n2\n102\n" + ("" if panic_in_drop else "3\n4\n") + "203\n301\n303\n304\n104\n103\n101\n"
+                line = 5 if panic_in_drop else 16
+                column = source.splitlines()[line - 1].index("assert") + 1
+                self.assert_engines((1, printed, f"{self.source}:{line}:{column}: [E_RUNTIME] assertion failed\n"))
+
+    def test_vector_retain_rejects_captures_mutation_and_missing_predicate_types(self):
+        cases = (
+            ("let items = Vec::<i32>::new(); items.retain(|_| true);", "E_TYPE", "requires a named var"),
+            ("var items = Vec::<i32>::new(); items.retain(3);", "E_TYPE", "non-capturing closure"),
+            ("var items = Vec::<i32>::new(); items.retain(|a, b| true);", "E_TYPE", "one parameter"),
+            ("var items = Vec::<i32>::new(); items.retain(|n| n);", "E_TYPE", "expects bool but receives i32"),
+            ("var items = Vec::<i32>::new(); let lower: i32 = 3; items.retain(|n| n > lower);",
+             "E_BORROW", "cannot capture `lower`"),
+            ("var items = Vec::<i32>::new(); for n in &items { items.retain(|_| false); }",
+             "E_BORROW", "borrowed for iteration"),
+            ("var items = Vec::<Token>::new(); items.retain(|token| { take(token); true });",
+             "E_BORROW", "shared structure parameter"),
+            ("assert({ var items = Vec::<i32>::new(); items.retain(|n| { io::println(n); true }); true });",
+             "E_TYPE", "write output"),
+        )
+        for body, code, message in cases:
+            with self.subTest(body=body):
+                self.write(f"module work;\nstruct Token;\nfn take(token: Token) {{}}\nfn main() {{ {body} }}\n")
+                checked = invoke("check", self.source)
+                self.assertEqual((checked.returncode, checked.stdout), (1, ""))
+                self.assertIn(f"[{code}]", checked.stderr)
+                self.assertIn(message, checked.stderr)
+
+    def test_vector_retain_in_loaded_repl_functions(self):
+        self.write('''module work;
+fn retained() -> i32 {
+    var values = Vec::<i32>::new();
+    for n in 1..=3 { values.push(n); }
+    values.retain(|n| n >= 2);
+    values.remove(0) * 10 + values.len()
+}
+''')
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for args in modes:
+            with self.subTest(args=args):
+                result = self.repl("retained()\n", *args, self.source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "21\n", ""))
+
     def test_vector_push_argument_failure_cleans_up_once(self):
         self.write('''module work;
 struct Token {

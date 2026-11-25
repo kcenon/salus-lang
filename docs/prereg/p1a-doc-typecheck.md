@@ -474,3 +474,9 @@ make -C compiler/prototype
 python3 -IB tests/doc/test_compiler_examples.py
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## Vec 조건부 보존
+
+`retain(|value| …)`은 가변 컬렉션의 원소를 앞에서부터 동기 비캡처 클로저에 한 번씩 전달한다. 스칼라는 복사하고, 소유 값은 빌린다. `true`인 원소는 순서대로 남고 `false`인 원소는 즉시 소멸한다. 빈 구간에 남길 원소를 한 번씩 옮겨 컬렉션 정리에 원소 수에 비례한 시간이 든다. 클로저나 소멸자가 패닉해도 이미 제거한 원소는 다시 해제되지 않는다. 컬렉션을 가진 상위 구조체 소멸자는 검사하지 않은 원소까지 올바른 길이와 순서로 읽는다. AST·MIR·네이티브와 로드한 함수를 부르는 REPL에서 대조했다. [실행 회귀](../../tests/prototype/test_cli.py) · [사용자 예제](../guide/safety.md#소유하는-컬렉션-vec)
+
+문서 검사의 §3.2 프렐류드는 `initial_series: Series`를 받아 합성 서두에서 `var series = initial_series;`를 선언한다. 원문 블록과 위치를 유지한 전체 검사에서는 **37행 1열 `E_MOVE`**, **42행 5열 `E_LIFETIME`**, **48행 16열 `E_BORROW`**가 그대로 일치했다. 앞의 세 결함을 비운 사본의 **51행 `series.instances.retain(|i| !i.is_duplicate());`**는 타입 검사를 통과했다. 같은 사본에 불변 매개변수 `series: Series`를 주면 **51행 8열**에서 가변 소유자가 필요하다는 `E_TYPE`을 낸다. 원문 98건과 안내서 31건의 감사 분류는 이전과 같다. [원문](../03-safety.md#32-소유권과-대여) · [합성 서두](../../tests/doc/prelude/sections.json) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)

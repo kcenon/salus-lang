@@ -101,7 +101,7 @@ def section_for(snippet, sections):
 
 # 합성 코드에는 원문 위치를 배정하지 않는다. Markdown에서 꺼낸 꼬리 식의 텍스트는
 # 그대로 두고 Result::Ok로 감싸 실제 성공 타입을 검사한다.
-def compiler_pieces(layout, parameters="", prelude_import=""):
+def compiler_pieces(layout, parameters="", prelude_import="", body_prelude=""):
     if layout.wrapper != "async-body":
         return layout.pieces
     *prefix, (body, offset) = layout.pieces
@@ -109,6 +109,8 @@ def compiler_pieces(layout, parameters="", prelude_import=""):
         prefix.append((f"import {prelude_import};\n", -1))
     result = "_" if layout.value_tail else "void"
     prefix.append((f"async fn __doc_example({parameters}) -> Result<{result}> {{\n", -1))
+    if body_prelude:
+        prefix.append((body_prelude + "\n", -1))
     if not layout.value_tail:
         return [*prefix, (body, offset), ("\n}", -1)]
     tail = layout.tail_offset
@@ -211,7 +213,8 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
         prelude_import = section["module"] if section and section.get("import_prelude") else ""
         if section and section.get("prelude_members"):
             prelude_import = section["module"] + ".{" + ", ".join(section["prelude_members"]) + "}"
-        pieces = compiler_pieces(layout, section["parameters"] if section else "", prelude_import)
+        pieces = compiler_pieces(layout, section["parameters"] if section else "", prelude_import,
+                                 section.get("body_prelude", "") if section else "")
         source = "".join(part for part, _ in pieces).encode("utf-8")
         wrapper = layout.wrapper
         if wrapper == "async-body":
