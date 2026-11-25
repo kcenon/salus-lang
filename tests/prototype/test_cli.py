@@ -4468,8 +4468,8 @@ fn consume(value: Volume) -> i32 { 1 }
              "E_TYPE", "request(); }", "expects 1 argument but 0 were given"),
             ("struct Count { fn request(&self, extra: i32) {} } fn main() { let v = Count {}; v.request(false); }",
              "E_TYPE", "false", "argument 1 (`extra`)"),
-            ("struct Bad { fn invalid(&mut self) {} } fn main() {}", "E_SYNTAX", "&mut self", "only the shared &self"),
-            ("struct Bad { fn invalid(self) {} } fn main() {}", "E_SYNTAX", "self)", "only the shared &self"),
+            ("struct Bad { async fn invalid(&mut self) {} } fn main() {}", "E_BORROW", "&mut self", "requires a synchronous function"),
+            ("struct Bad { fn invalid(self) {} } fn main() {}", "E_SYNTAX", "self)", "must be &self or &mut self"),
         )
         for body, code, token, message in cases:
             with self.subTest(body=body):
@@ -4477,19 +4477,161 @@ fn consume(value: Volume) -> i32 { 1 }
                 self.assertIn(f":5:{body.rindex(token) + 1}: [{code}]", error)
                 self.assertIn(message, error)
 
+    def test_mutable_receiver_changes_fields_and_supports_disjoint_reborrows(self):
+        self.modules({"assets.sal": '''module assets;
+export struct Dial {
+    amount: i32;
+    label: String;
+    export fn new(n: i32) -> Dial { Dial { amount: n, label: String::from("old") } }
+    export fn read(&self) -> i32 { self.amount }
+    export fn rename(&mut self, label: String) { self.label = label; }
+    export fn label_bytes(&self) -> i32 { text::byte_len(self.label) }
+    export fn add(&mut self, step: i32 = 2) pre(step > 0) post(self.amount > 0) {
+        self.amount += step;
+    }
+}
+'''})
+        self.write('''module work;
+import assets.{Dial};
+struct Setup {
+    left: Dial;
+    right: Dial;
+    log: Vec<i32>;
+    fn read(&self) -> i32 { self.left.read() }
+    fn update(&mut self) {
+        self.left.add(observe(&self.right));
+        self.right.add(step: 3);
+        self.left.rename(String::from("next!"));
+        self.log.push(self.read());
+        for n in &self.log { self.right.add(step: n); }
+        self.log.retain(|n| n > 0);
+    }
+}
+fn observe(dial: &Dial) -> i32 { dial.read() }
+fn main() {
+    var setup = Setup { left: Dial::new(4), right: Dial::new(6), log: Vec::<i32>::new() };
+    setup.update();
+    setup.left.add();
+    io::println(setup.left.read());
+    io::println(setup.right.read());
+    io::println(setup.left.label_bytes());
+    io::println(setup.log.len());
+}
+''')
+        self.assert_engines((0, "12\n19\n5\n1\n", ""))
+        asset = self.source.with_name("assets.sal")
+        formatted = invoke("fmt", asset)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.assertIn("fn add(&mut self, step: i32 = 2)", formatted.stdout)
+
+    def test_mutable_receiver_rejects_overlaps_and_escaping_access(self):
+        prefix = '''module work;
+struct Dial {
+    amount: i32;
+    fn read(&self) -> i32 { self.amount }
+    fn replace(&mut self, amount: i32) -> i32 { self.amount = amount; amount }
+    fn by_peer(&mut self, peer: &Dial) { self.amount = peer.read(); }
+}
+struct Setup { dial: Dial; values: Vec<i32>; fn update(&mut self) {} }
+fn use_dial(dial: Dial) -> i32 { dial.amount }
+fn read_first(dial: &Dial, n: i32) -> i32 { n }
+async fn later() -> i32 { 1 }
+'''
+        for body, code, message in (
+            ("fn main() { let dial = Dial { amount: 1 }; dial.replace(2); }",
+             "E_BORROW", "requires a named var"),
+            ("fn test(dial: &Dial) { dial.replace(2); } fn main() {}",
+             "E_BORROW", "requires a named var"),
+            ("fn main() { var dial = Dial { amount: 1 }; dial.replace(dial.amount); }",
+             "E_BORROW", "borrowed as a mutable method receiver"),
+            ("fn main() { var dial = Dial { amount: 1 }; dial.replace(dial.read()); }",
+             "E_BORROW", "borrowed as a mutable method receiver"),
+            ("fn main() { var dial = Dial { amount: 1 }; dial.replace(use_dial(dial)); }",
+             "E_BORROW", "borrowed as a mutable method receiver"),
+            ("fn main() { var dial = Dial { amount: 1 }; dial.by_peer(&dial); }",
+             "E_BORROW", "borrowed as a mutable method receiver"),
+            ("fn main() { var dial = Dial { amount: 1 }; read_first(&dial, dial.replace(2)); }",
+             "E_BORROW", "shared structure reference is live"),
+            ("async fn main() { var dial = Dial { amount: 1 }; dial.replace(later().await); }",
+             "E_BORROW", "receiver cannot live across a suspension"),
+            ("fn main() { var setup = Setup { dial: Dial { amount: 1 }, values: Vec::<i32>::new() }; "
+             "for n in &setup.values { setup.update(); } }", "E_BORROW", "borrowed for iteration"),
+            ("fn main() { var dial = Dial { amount: 1 }; assert(dial.replace(2) > 1); }",
+             "E_TYPE", "predicate cannot call a mutable method"),
+            ("struct Wrap { dial: Dial; fn escape(&mut self) -> Dial { self.dial } } fn main() {}",
+             "E_MOVE", "it is only borrowed here"),
+            ("struct Wrap { n: i32; fn bad(&mut self) post({ self.n = 3; true }) {} } fn main() {}",
+             "E_TYPE", "predicate cannot assign"),
+        ):
+            with self.subTest(body=body):
+                self.write(prefix + body + "\n")
+                checked = invoke("check", self.source)
+                self.assertEqual((checked.returncode, checked.stdout), (1, ""))
+                self.assertIn(f"[{code}]", checked.stderr)
+                self.assertIn(message, checked.stderr)
+
+    def test_mutable_receiver_replacement_installs_new_field_before_a_panicking_drop(self):
+        source = '''module work;
+struct Payload {
+    value: i32;
+    ~Payload() { io::println(self.value + 100); assert(self.value != 1); }
+}
+struct Wrapper {
+    payload: Payload;
+    fn replace(&mut self, payload: Payload) { self.payload = payload; }
+    ~Wrapper() { io::println(self.payload.value + 200); }
+}
+fn main() {
+    var wrapper = Wrapper { payload: Payload { value: 1 } };
+    wrapper.replace(Payload { value: 2 });
+}
+'''
+        self.write(source)
+        column = source.splitlines()[3].index("assert") + 1
+        self.assert_engines((1, "101\n202\n102\n", f"{self.source}:4:{column}: [E_RUNTIME] assertion failed\n"))
+
+    def test_mutable_receiver_in_loaded_repl_functions(self):
+        self.write('''module work;
+struct Dial {
+    value: i32;
+    fn advance(&mut self) { self.value += 2; }
+    fn read(&self) -> i32 { self.value }
+}
+struct Box {
+    dial: Dial;
+    fn advance(&mut self) { self.dial.advance(); }
+}
+fn amount() -> i32 {
+    var box = Box { dial: Dial { value: 5 } };
+    box.advance();
+    box.dial.read() + box.dial.value
+}
+''')
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for args in modes:
+            with self.subTest(args=args):
+                result = self.repl("amount()\n{ var dial = Dial { value: 20 }; dial.advance(); dial.read(); dial.value }\n",
+                                   *args, self.source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "14\n22\n", ""))
+
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_shared_method_reload_preserves_the_receiver_interface(self):
         source = '''module sample;
 struct Volume { value: i32; fn dims(&self) -> i32 { self.value + 1 } }
-fn inspect() -> i32 { let volume = Volume { value: 5 }; volume.dims() }
+fn inspect() -> i32 { var volume = Volume { value: 5 }; volume.dims() }
 fn main() { io::println(inspect()); }
 '''
         static = (source.replace("dims(&self)", "dims(v: &Volume)").replace("self.value", "v.value")
                   .replace("volume.dims()", "Volume::dims(&volume)"))
+        exclusive = source.replace("dims(&self)", "dims(&mut self)")
         changed = source.replace("self.value + 1", "self.value + 4")
         self.write(source)
         with self.live_debugger() as (child, prompt):
             self.write(static)
+            self.assertIn("type layout changed", prompt("reload"))
+            self.write(exclusive)
             self.assertIn("type layout changed", prompt("reload"))
             self.write(changed)
             self.assertIn("updated function bodies", prompt("reload"))
@@ -4500,6 +4642,9 @@ fn main() { io::println(inspect()); }
             with self.live_native_repl(self.source) as (child, console, _, _):
                 self.native_pause(child, ":break Volume::dims\ninspect()\n", "sample::Volume::dims", 2)
                 self.write(static)
+                rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+                self.assertIn(b"interface", rejected)
+                self.write(exclusive)
                 rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
                 self.assertIn(b"interface", rejected)
                 self.write(changed)

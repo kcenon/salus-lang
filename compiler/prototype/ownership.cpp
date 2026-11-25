@@ -69,7 +69,8 @@ public:
         std::vector<int> params;
         for (const Parameter& p : fn.params)
             params.push_back(declare(p.name, p.name == "self" || is_live_handle_borrow(p.type.name) ||
-                                            is_shared_structure_parameter(p.type.name), p.pos));
+                                            is_shared_structure_parameter(p.type.name), p.pos,
+                                            p.name == "self" && fn.mutable_receiver()));
         parameter_count_ = static_cast<int>(bindings_.size());
 
         const State initial = state_;
@@ -118,6 +119,7 @@ private:
         bool reassigned = false;
         int loan_owner = -1; // 현재 함수의 어휘적 소유자 ID다. 참조 인자는 외부에 소유자가 있다.
         Position declared{};
+        bool exclusive = false;
     };
     std::vector<Binding> bindings_;
     struct Scope {
@@ -134,7 +136,8 @@ private:
     std::vector<TimedFlow> timeouts_;
     std::vector<Place> call_borrows_;
     std::vector<int> shared_call_loans_;
-    std::vector<int> structure_call_loans_;
+    std::vector<Place> structure_call_loans_;
+    std::vector<Place> exclusive_receivers_;
     std::vector<int> text_call_loans_;
     std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
     std::vector<Place> iterated_vectors_;
@@ -149,9 +152,9 @@ private:
     int parameter_count_ = 0;
     int borrowed_until_ = 0; // assert 술어 시작 시점에 이미 스코프에 있는 바인딩들이다.
 
-    int declare(const std::string& name, bool borrowed_only, Position declared = {}) {
+    int declare(const std::string& name, bool borrowed_only, Position declared = {}, bool exclusive = false) {
         int id = static_cast<int>(bindings_.size());
-        bindings_.push_back({.name = name, .borrowed = borrowed_only, .declared = declared});
+        bindings_.push_back({.name = name, .borrowed = borrowed_only, .declared = declared, .exclusive = exclusive});
         scopes_.back().names.emplace(name, id);
         return id;
     }
@@ -248,6 +251,7 @@ private:
             if (!state_.live) return;
             const Place place = *place_of(target);
             require_writable(place, target.pos);
+            if (!place.path.empty()) break; // 배타 수신자 안의 필드는 이동으로 비울 수 없다.
             bindings_[place.var].reassigned = true;
             state_.moved.erase(place.var); // 완전한 새 값은 모든 필드를 복원한다.
             break;
@@ -264,7 +268,8 @@ private:
             const auto base = call_borrows_.size();
             if (facts_(e).holds_receiver) {
                 const Place receiver = *place_of(e.args[0]);
-                if (bindings_.at(receiver.var).borrowed)
+                const auto& binding = bindings_.at(receiver.var);
+                if (binding.borrowed && !binding.exclusive)
                     fail(e.pos, "cannot change '" + receiver.root + "': it is only borrowed here");
                 if (facts_(e).writes_owned_receiver) require_writable(receiver, e.pos);
                 call_borrows_.push_back(receiver);
@@ -384,6 +389,7 @@ private:
         const auto exclusive_base = call_borrows_.size();
         const auto shared_base = shared_call_loans_.size();
         const auto structure_base = structure_call_loans_.size();
+        const auto receiver_base = exclusive_receivers_.size();
         const auto checked = facts_(e);
         const auto* borrowed = checked.borrowed_args;
         const auto text_base = text_call_loans_.size();
@@ -391,9 +397,22 @@ private:
             const Expr& argument = e.args[i];
             const bool exclusive = borrowed && !borrowed->empty() && borrowed->at(i);
             const bool shared_structure = facts_(argument).shared_structure;
-            const bool shared_receiver = i == 0 && checked.shared_receiver;
-            expr(argument, exclusive || shared_structure || shared_receiver || checked.reads_text ? Mode::Borrow : Mode::Move);
+            const bool receiver = i == 0 && checked.method_receiver;
+            expr(argument, exclusive || shared_structure || receiver || checked.reads_text ? Mode::Borrow : Mode::Move);
             if (!state_.live) break;
+            if (receiver && checked.exclusive_receiver) {
+                const Place place = *place_of(argument);
+                require_writable(place, argument.pos, true);
+                exclusive_receivers_.push_back(place);
+            } else if (receiver || shared_structure) {
+                const Expr* projection = &argument;
+                if (projection->kind == Expr::Kind::Unary) projection = &projection->args.front();
+                std::optional<Place> place;
+                while (!(place = place_of(*projection)) &&
+                       (projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index))
+                    projection = &projection->args.front();
+                if (place) structure_call_loans_.push_back(std::move(*place));
+            }
             if (exclusive) {
                 const Place place = *place_of(argument);
                 for (const Place& held : call_borrows_)
@@ -406,19 +425,12 @@ private:
                 const int owner = cell_loan_owner(argument);
                 if (owner >= 0) shared_call_loans_.push_back(owner);
             }
-            if (shared_receiver) {
-                const Expr* root = &argument;
-                while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
-                    root = &root->args.front();
-                structure_call_loans_.push_back(root->kind == Expr::Kind::Name ? lookup(root->text) : -1);
-            } else if (shared_structure && argument.kind == Expr::Kind::Unary) {
-                structure_call_loans_.push_back(lookup(argument.args.front().text));
-            }
             text_loan_owners(facts_(argument), text_call_loans_);
         }
         call_borrows_.resize(exclusive_base);
         shared_call_loans_.resize(shared_base);
         structure_call_loans_.resize(structure_base);
+        exclusive_receivers_.resize(receiver_base);
         text_call_loans_.resize(text_base);
     }
 
@@ -507,6 +519,8 @@ private:
         if (!state_.live) return;
         if (!iterated_vectors_.empty())
             throw Diagnostic{pos, "E_BORROW", "a shared Vec iteration cannot live across a suspension"};
+        if (!exclusive_receivers_.empty())
+            throw Diagnostic{pos, "E_BORROW", "a mutable method receiver cannot live across a suspension"};
         if (!structure_call_loans_.empty())
             throw Diagnostic{pos, "E_BORROW", "a shared structure call argument cannot live across a suspension"};
         for (auto& timeout : timeouts_) {
@@ -576,13 +590,18 @@ private:
         if (held) indexed_.pop_back();
     }
 
-    void require_writable(const Place& place, Position pos) const {
+    void require_writable(const Place& place, Position pos, bool exclusive_borrow = false) const {
+        require_receiver_access(place, pos);
+        const auto conflict = [&](std::string message) {
+            throw Diagnostic{pos, exclusive_borrow ? "E_BORROW" : "E_MOVE", std::move(message)};
+        };
         for (const Place& held : iterated_vectors_)
             if (held.var == place.var && overlaps(held.path, place.path))
                 throw Diagnostic{pos, "E_BORROW", "cannot move or change '" + describe(place.root, place.path) +
                                     "' while its Vec is borrowed for iteration"};
-        if (std::ranges::find(structure_call_loans_, place.var) != structure_call_loans_.end())
-            fail(pos, "cannot move or change '" + place.root + "' while a shared structure reference is live");
+        for (const Place& held : structure_call_loans_)
+            if (held.var == place.var && overlaps(held.path, place.path))
+                conflict("cannot move or change '" + describe(place.root, place.path) + "' while a shared structure reference is live");
         const auto holds_text = [&](const auto& owners) {
             return std::ranges::find(owners, place.var) != owners.end();
         };
@@ -592,7 +611,7 @@ private:
             throw Diagnostic{pos, "E_BORROW", "cannot change '" + place.root + "' while a shared string reference is live"};
         }
         const auto loan_error = [&] {
-            fail(pos, "cannot change '" + place.root + "' while a shared Cell reference is live");
+            conflict("cannot change '" + place.root + "' while a shared Cell reference is live");
         };
         for (const auto& scope : scopes_)
             for (const int owner : scope.loan_owners)
@@ -601,12 +620,10 @@ private:
             if (owner == place.var) loan_error();
         for (const Place& held : call_borrows_)
             if (held.var == place.var && overlaps(held.path, place.path))
-                fail(pos, "cannot change '" + describe(place.root, place.path) +
-                          "' while it is borrowed by this call");
+                conflict("cannot change '" + describe(place.root, place.path) + "' while it is borrowed by this call");
         for (const Place& held : indexed_)
             if (held.var == place.var && overlaps(held.path, place.path))
-                fail(pos, "cannot change '" + describe(place.root, place.path) +
-                          "' while evaluating an index into its owned value");
+                conflict("cannot change '" + describe(place.root, place.path) + "' while evaluating an index into its owned value");
     }
 
     void projection(const Expr& e, Mode mode) {
@@ -633,6 +650,7 @@ private:
 
     void use_place(const Place& p, const Expr& e) const {
         if (!state_.live || p.var < 0) return;
+        require_receiver_access(p, e.pos);
         auto it = state_.moved.find(p.var);
         if (it == state_.moved.end()) return;
         for (const Path& m : it->second) {
@@ -643,6 +661,13 @@ private:
             const Position moved_at = m.size() < p.receivers.size() ? p.receivers[m.size()]->pos : e.pos;
             fail(moved_at, "use of moved value '" + describe(p.root, m) + "'");
         }
+    }
+
+    void require_receiver_access(const Place& place, Position pos) const {
+        for (const Place& held : exclusive_receivers_)
+            if (held.var == place.var && overlaps(held.path, place.path))
+                throw Diagnostic{pos, "E_BORROW", "cannot access '" + describe(place.root, place.path) +
+                                    "' while it is borrowed as a mutable method receiver"};
     }
 
     void move_place(const Place& p, const Expr& e) {

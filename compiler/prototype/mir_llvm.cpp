@@ -1069,6 +1069,9 @@ private:
         case Op::TakeField:
             field(ins);
             return;
+        case Op::StoreField:
+            store_field(ins);
+            return;
         case Op::Drop:
             drop(ins);
             return;
@@ -1736,6 +1739,29 @@ private:
             place_owned(ins.dst, type, value);
         } else {
             assign(ins.dst, type, value, false); // 이동 전용 필드를 빌리거나 공유 복사 배열을 retain한다.
+        }
+    }
+
+    void store_field(const Instruction& ins) {
+        const Index receiver = arg(ins, 0);
+        const Index source = arg(ins, 1);
+        const Type type = structure_of(ctx_.module, slot_type(receiver)).fields.at(ins.target);
+        if (slot_type(source) != type) invalid("field assignment type mismatch");
+        const std::string cell = owned_cell(load(receiver), std::to_string(ins.target));
+        const std::string next = load(source);
+        std::string old;
+        if (owns_type(type) || is_counted(type)) {
+            old = temp();
+            line(old + " = load ptr, ptr " + cell);
+        }
+        if (is_counted(type)) retain(next, type);
+        hit("mir.bind", ins.pos);
+        line("store " + llvm_type(type) + ' ' + next + ", ptr " + cell);
+        if (owns_type(type)) {
+            clear(source);
+            drop_owned(old);
+        } else if (is_counted(type)) {
+            release(old, type);
         }
     }
 
@@ -2942,9 +2968,10 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
                  << (owned ? repl_owner_field : repl_value_field(module, type)) << '\n'
                  << "  %arg" << p << " = load " << repl_value_type(type) << ", ptr %addr" << p << '\n';
             if (owned) {
-                // 중단점이나 취소로 진입하지 않을 수 있다. 호출 래퍼가 실제로 진입해야 소유권을 얻는다.
-                body << "  %object" << p << " = load ptr, ptr %arg" << p << '\n'
-                     << "  store ptr null, ptr %arg" << p << '\n';
+                // 객체 인수는 슬롯의 주소로 받는다. 래퍼 진입에서 소유 매개변수만 그 슬롯을 비운다.
+                body << "  %object" << p << " = load ptr, ptr %arg" << p << '\n';
+                if (std::find(fn.owners.begin(), fn.owners.end(), p) != fn.owners.end())
+                    body << "  store ptr null, ptr %arg" << p << '\n';
                 arguments += ", ptr %object" + std::to_string(p);
             } else if (repl_widen_bit(type)) {
                 body << "  %bit" << p << " = trunc i32 %arg" << p << " to i1\n";

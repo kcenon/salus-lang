@@ -73,6 +73,7 @@ struct Type {
     bool text_view = false; // 명시한 &str 타입 또는 String의 명시적 공유 대여다.
     std::vector<TextLoan> text_loans{};
     bool shared_structure = false; // 구조체의 소유권을 넘기지 않는 동기 매개변수다.
+    bool exclusive_structure = false; // 호출하는 동안 배타 대여한 메서드 수신자다.
 };
 
 struct FieldLayout {

@@ -480,3 +480,16 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 `retain(|value| …)`은 가변 컬렉션의 원소를 앞에서부터 동기 비캡처 클로저에 한 번씩 전달한다. 스칼라는 복사하고, 소유 값은 빌린다. `true`인 원소는 순서대로 남고 `false`인 원소는 즉시 소멸한다. 빈 구간에 남길 원소를 한 번씩 옮겨 컬렉션 정리에 원소 수에 비례한 시간이 든다. 클로저나 소멸자가 패닉해도 이미 제거한 원소는 다시 해제되지 않는다. 컬렉션을 가진 상위 구조체 소멸자는 검사하지 않은 원소까지 올바른 길이와 순서로 읽는다. AST·MIR·네이티브와 로드한 함수를 부르는 REPL에서 대조했다. [실행 회귀](../../tests/prototype/test_cli.py) · [사용자 예제](../guide/safety.md#소유하는-컬렉션-vec)
 
 문서 검사의 §3.2 프렐류드는 `initial_series: Series`를 받아 합성 서두에서 `var series = initial_series;`를 선언한다. 원문 블록과 위치를 유지한 전체 검사에서는 **37행 1열 `E_MOVE`**, **42행 5열 `E_LIFETIME`**, **48행 16열 `E_BORROW`**가 그대로 일치했다. 앞의 세 결함을 비운 사본의 **51행 `series.instances.retain(|i| !i.is_duplicate());`**는 타입 검사를 통과했다. 같은 사본에 불변 매개변수 `series: Series`를 주면 **51행 8열**에서 가변 소유자가 필요하다는 `E_TYPE`을 낸다. 원문 98건과 안내서 31건의 감사 분류는 이전과 같다. [원문](../03-safety.md#32-소유권과-대여) · [합성 서두](../../tests/doc/prelude/sections.json) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+
+## 동기 메서드의 배타 수신자
+
+`&mut self`는 `var` 또는 그 필드를 수신자로 받는다. 수신자 평가 뒤부터 호출이 끝날 때까지 겹치는 필드의 읽기·이동·변경을 검사한다. 메서드 안에서는 별개의 필드를 배타 대여하거나 공유로 다시 빌릴 수 있다. 공유 대여와 겹치는 변경 및 인자의 `.await`는 `E_BORROW`다. 수신자 필드의 교체는 새 값을 설치한 뒤 이전 소유 값을 소멸시키므로 패닉 정리에서도 상위 소멸자가 새 필드를 읽는다. 공유와 배타 수신자 사이를 바꾼 리로드는 인터페이스 변경으로 거부한다. 일반 `&mut` 구조체 참조, 첨자로 지정하는 가변 수신자, 값 수신자와 비동기 수신자는 후속 범위다. [실행·계약·리로드 회귀](../../tests/prototype/test_cli.py)
+
+§2.5의 **146행** `echo(&mut self)`를 그대로 최소 `Association` 안에 두면 시그니처 검사를 통과한다. 원문 전체는 **148행 20열** `close(self)`의 값 수신자에서 `E_SYNTAX`로 중단된다. 148행만 비운 사본은 **139행 11열** `TlsStream`에서 `E_TYPE`을 내며, 뒤의 의료 프로토콜 타입과 API는 검사하지 않는다. §3.4의 원문은 수신자가 있는 독립 함수이므로 **82행 13열**에서 `E_SYNTAX`다. 원문 메서드를 `rate: f64[mL/h]` 필드가 있는 합성 구조체 안에 그대로 두면 **82행 41열**의 사용자 정의 `PumpError` 결과 타입에서 `E_TYPE`을 낸다. `MAX_RATE`와 계약까지 도달하려면 그 문맥이 더 필요하다. 설계 문법 129건은 모두 통과했고 컴파일러 집계는 앞과 같다. [§2.5 원문](../02-syntax.md#25-구조체-소멸자-메서드) · [§3.4 원문](../03-safety.md#34-계약) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k mutable_receiver -k shared_method_reload
+python3 -IB tests/doc/test_compiler_examples.py
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

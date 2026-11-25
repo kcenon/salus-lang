@@ -268,7 +268,7 @@ bool same_type(const Type& a, const Type& b) {
     case Kind::Array:
         return a.length == b.length && same_type(*a.element, *b.element);
     case Kind::Struct:
-        if (a.shared_structure != b.shared_structure) return false;
+        if (a.shared_structure != b.shared_structure || a.exclusive_structure != b.exclusive_structure) return false;
         if (a.structure == b.structure) return true;
         if (a.structure->result_kind != StructInfo::ResultKind::Concrete ||
             b.structure->result_kind != StructInfo::ResultKind::Concrete) return false;
@@ -359,7 +359,7 @@ std::string type_text(const Type& t) {
     case Kind::Array:
         return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
     case Kind::Struct: {
-        const std::string prefix = t.shared_structure ? "&" : "";
+        const std::string prefix = t.exclusive_structure ? "&mut " : t.shared_structure ? "&" : "";
         if (t.structure->coordinate_marker && t.structure->coordinate_marker->local)
             return prefix + t.structure->coordinate_marker->qualified_name;
         // 가져온 모듈의 타입은 정의 모듈의 전체 이름을 붙인다. 이름이 같은 다른 선언과 진단에서 구별된다.
@@ -782,7 +782,8 @@ public:
                          info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
                          info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::Println ||
                          info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
-                         info.callee && info.callee->shared_receiver(), writes_vector};
+                         info.callee && info.callee->has_receiver(), writes_vector,
+                         info.callee && info.callee->mutable_receiver()};
     }
 
 private:
@@ -1341,12 +1342,15 @@ private:
                 if (fn.is_async) fail(type.pos, "E_TYPE", "a shared Cell parameter requires a synchronous function");
                 t = cell_reference_type(type);
             } else if (is_shared_structure_parameter(type.name)) {
-                if (fn.is_async) fail(type.pos, "E_BORROW", "a shared structure parameter requires a synchronous function");
-                type.name.erase(0, 1);
+                const bool exclusive = param.name == "self" && fn.mutable_receiver();
+                if (fn.is_async) fail(type.pos, "E_BORROW", exclusive ? "a mutable method receiver requires a synchronous function" :
+                                      "a shared structure parameter requires a synchronous function");
+                type.name.erase(0, exclusive ? 5 : 1);
                 t = resolve_type(type);
                 if (t.kind != Kind::Struct || is_enum(t))
                     fail(type.pos, "E_TYPE", "a shared structure parameter needs a named struct type");
                 t.shared_structure = true;
+                t.exclusive_structure = exclusive;
             } else {
                 t = resolve_type(type);
             }
@@ -1873,24 +1877,42 @@ private:
     }
 
     Type check_shared_structure_argument(const Expr& e, const Scope& scope) {
-        if (e.kind == Expr::Kind::Name) return check_name(e, scope, true);
-        if (!cell_address(e) || e.args.front().kind != Expr::Kind::Name)
+        if (e.kind == Expr::Kind::Name) {
+            Type type = check_name(e, scope, true);
+            type.exclusive_structure = false;
+            return type;
+        }
+        if (!cell_address(e))
             fail(e.pos, "E_BORROW", "a shared structure argument needs &owner or a shared parameter name");
         const auto& owner = e.args.front();
-        Type type = check_name(owner, scope, true);
-        if (type.shared_structure)
+        const Expr& root = field_root(owner);
+        if (root.kind != Expr::Kind::Name)
+            fail(e.pos, "E_BORROW", "a shared structure argument needs &owner, a field of &owner or a shared parameter name");
+        Type type = owner.kind == Expr::Kind::Name ? check_name(owner, scope, true) : check_expr(owner, scope);
+        if (type.shared_structure && !type.exclusive_structure)
             fail(e.pos, "E_BORROW", "pass an already shared structure parameter by name");
         if (type.kind != Kind::Struct || is_enum(type))
             fail(owner.pos, "E_TYPE", "a shared structure reference needs a named struct owner");
         type.shared_structure = true;
+        type.exclusive_structure = false;
         return record(e, type);
     }
 
-    static bool shared_structure_place(const Expr& e, const Scope& scope) {
+    static const Expr& field_root(const Expr& e) {
+        const Expr* root = &e;
+        while (root->kind == Expr::Kind::Field) root = &root->args.front();
+        return *root;
+    }
+
+    static const BindingType* place_binding(const Expr& e, const Scope& scope) {
         const Expr* root = &e;
         while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
             root = &root->args.front();
-        const auto* binding = root->kind == Expr::Kind::Name ? scope.find(root->text) : nullptr;
+        return root->kind == Expr::Kind::Name ? scope.find(root->text) : nullptr;
+    }
+
+    static bool shared_structure_place(const Expr& e, const Scope& scope) {
+        const auto* binding = place_binding(e, scope);
         return binding && binding->shared_structure;
     }
 
@@ -3175,7 +3197,7 @@ private:
                 fail(pos, "E_MODULE_PRIVATE", "associated function `" + path + "` is private to its defining module");
             require_imported_signature(fn, pos, path);
         }
-        if (fn.shared_receiver())
+        if (fn.has_receiver())
             fail(pos, "E_TYPE", "`" + path + "` needs a receiver; write value." + member + "(...)");
         return &fn;
     }
@@ -3686,7 +3708,7 @@ private:
             if (old != compiled_cell_->exprs.end() && !old->second.default_arguments.empty()) frozen = &old->second;
         }
         if (!named && ((!frozen && fn.defaults.empty()) || e.args.size() >= count)) {
-            const std::size_t receiver = fn.shared_receiver() ? 1 : 0;
+            const std::size_t receiver = fn.has_receiver() ? 1 : 0;
             require_arity(e, path, count - receiver, e.args.size() - receiver);
             return;
         }
@@ -3758,7 +3780,7 @@ private:
                 expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
                 expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
                                                : check_expected(e.args[i], scope, expected);
-            const bool method = fn.shared_receiver();
+            const bool method = fn.has_receiver();
             const std::string argument = method && i == 0 ? "receiver" :
                 "argument " + std::to_string(i + 1 - (method ? 1 : 0)) + " (`" + fn.params[param].name + "`)";
             require_signature_type(expected, t, e.args[i].pos, argument + " of `" + path + "`");
@@ -4081,7 +4103,7 @@ private:
         if (receiver.kind == Kind::Struct && !is_enum(receiver)) {
             const auto& decl = *receiver.structure->decl;
             const auto member = analysis_.functions.find(scoped_name(decl.pos.file, decl.name + "::" + name));
-            if (member != analysis_.functions.end() && member->second->shared_receiver() &&
+            if (member != analysis_.functions.end() && member->second->has_receiver() &&
                 analysis_.signatures.at(member->second).params.front().structure == receiver.structure) {
                 const Function& method = *member->second;
                 if (decl.pos.file != e.pos.file) {
@@ -4091,6 +4113,15 @@ private:
                 }
                 Type reference = receiver;
                 reference.shared_structure = true;
+                reference.exclusive_structure = method.mutable_receiver();
+                if (reference.exclusive_structure) {
+                    const Expr& root = field_root(target);
+                    const auto* owner = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+                    if (!owner || !(owner->is_mutable || owner->exclusive_structure))
+                        fail(target.pos, "E_BORROW", "a mutable method receiver requires a named var or a mutable receiver field");
+                    if (in_contract_ && predicate_outer_->find(root.text) == owner)
+                        fail(target.pos, "E_TYPE", "a contract or assert predicate cannot call a mutable method on an enclosing binding");
+                }
                 return check_user_call(e, method, "." + name, scope, nullptr, &reference);
             }
         }
@@ -4170,9 +4201,8 @@ private:
         const bool remove = e.text == "remove";
         require_arity(e, "." + e.text, 1, e.args.size() - 1);
         const Expr& target = e.args.front();
-        const Expr* root = &target;
-        while (root->kind == Expr::Kind::Field) root = &root->args.front();
-        const auto* binding = root->kind == Expr::Kind::Name ? scope.find(root->text) : nullptr;
+        const Expr& root = field_root(target);
+        const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
         if (vector_loan_) {
             const VectorLoan place = vector_place(target, scope);
             for (auto* loan = vector_loan_; loan; loan = loan->outer) {
@@ -4180,15 +4210,15 @@ private:
                     fail(target.pos, "E_BORROW", "cannot change a Vec while it is borrowed for iteration");
             }
         }
-        if (shared_structure_place(target, scope)) {
+        if (binding && binding->shared_structure && !binding->exclusive_structure) {
             if (e.text == "retain")
                 fail(target.pos, "E_BORROW", "cannot retain Vec elements through a shared structure reference");
             fail(target.pos, "E_BORROW", remove ? "cannot remove from a Vec through a shared structure reference" :
                  "cannot push into a Vec through a shared structure parameter");
         }
-        if (!binding || !binding->is_mutable)
+        if (!binding || !(binding->is_mutable || binding->exclusive_structure))
             fail(target.pos, "E_TYPE", "Vec." + e.text + " requires a named var or a field of a named var");
-        if (in_contract_ && predicate_outer_->find(root->text) == binding)
+        if (in_contract_ && predicate_outer_->find(root.text) == binding)
             fail(target.pos, "E_TYPE", "a contract or assert predicate cannot change an enclosing Vec");
         const Type& element = *vector.structure->vector_element;
         const auto& argument = e.args[1];
@@ -4506,15 +4536,19 @@ private:
 
     Type check_assign(const Expr& e, const Scope& scope) {
         const Expr& target = e.args.front();
-        if (shared_structure_place(target, scope))
+        const bool field = target.kind == Expr::Kind::Field;
+        const Expr& root = field_root(target);
+        const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+        if (shared_structure_place(target, scope) && !(field && binding && binding->exclusive_structure))
             fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
-        if (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos)
+        if (!field && (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos))
             fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
+        if (field && !(binding && binding->exclusive_structure))
+            fail(target.pos, "E_TYPE", "field assignment requires a field of the &mut self receiver");
         const Type expected = check_expr(target, scope);
-        const auto* binding = scope.find(target.text);
-        if (!binding->is_mutable)
+        if (!field && !binding->is_mutable)
             fail(target.pos, "E_TYPE", "cannot assign to immutable binding `" + target.text + "`; declare it with `var`");
-        if (in_contract_ && predicate_outer_->find(target.text) == binding)
+        if (in_contract_ && predicate_outer_->find(root.text) == binding)
             fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
         const Type actual = e.text == "=" ? check_expected(e.args[1], scope, expected) :
             check_binary(e, scope, expected.kind == Kind::Int32, e.text.substr(0, 1));
@@ -4524,6 +4558,7 @@ private:
         require_signature_type(expected, actual, e.pos, label);
         if (actual.kind == Kind::Number && actual.quantity && !expected.quantity)
             fail(e.pos, "E_UNIT", label + " would erase a dimensionless unit; declare the binding as f64[1]");
+        if (field) note_drops(expected, e.pos);
         return record(e, actual.kind == Kind::Never ? actual : void_type());
     }
 
@@ -5829,6 +5864,14 @@ private:
             Value next;
             if (e.text == "=") next = co_await eval(e.args[1], env);
             else next = co_await eval_binary(e, env, e.text.substr(0, 1), info(target).type.kind);
+            if (target.kind == Expr::Kind::Field) {
+                const Value receiver = co_await borrow(target.args.front(), env);
+                auto& parent = *receiver.object;
+                if (next.object) next.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
+                if (old.object) release(Owned{old.object, parent.children});
+                co_return Value{};
+            }
             Local& local = *env.find(target.text);
             if (next.object) {
                 // 기존 소멸자가 성공할 때까지 RHS를 임시값으로 등록된 상태로 유지한다.
@@ -6133,7 +6176,7 @@ private:
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const Expr& arg = e.args[i];
             Value value;
-            if ((i == 0 && meta.callee->shared_receiver()) ||
+            if ((i == 0 && meta.callee->has_receiver()) ||
                 (i < meta.borrowed_args.size() && meta.borrowed_args[i])) value = co_await borrow(arg, env);
             else value = co_await eval(arg, env);
             args[hidden + meta.argument_slot(i)] = std::move(value);

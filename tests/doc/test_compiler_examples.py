@@ -264,6 +264,46 @@ class CompilerExamples(unittest.TestCase):
         self.assertIn("retain(|i| !i.is_duplicate());", parsed.stdout)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_mutable_receiver_declarations_keep_their_context_boundaries(self):
+        snippets = {(item.path, item.line): item for item in scan(ROOT)[1]}
+        association = snippets["docs/02-syntax.md", 138]
+        pump = snippets["docs/03-safety.md", 82]
+
+        def diagnostics(snippet):
+            marker = {"path": snippet.path, "line": snippet.line, "kind": snippet.kind,
+                      "mode": "normal", "detail": "normal", "expectations": []}
+            result = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+            self.assertEqual(result["status"], "blocked", result)
+            self.assertEqual(len(result["diagnostics"]), 1, result)
+            report = result["diagnostics"][0]
+            return (report["line"], report["column"], report["code"], report["origin"]), report["message"]
+
+        location, diagnostic = diagnostics(association)
+        self.assertEqual(location, (148, 20, "E_SYNTAX", "source"))
+        self.assertIn("a method receiver must be &self or &mut self", diagnostic)
+        location, diagnostic = diagnostics(pump)
+        self.assertEqual(location, (82, 13, "E_SYNTAX", "source"))
+        self.assertIn("expected a parameter name", diagnostic)
+
+        without_close = association._replace(lines=["" if n == 148 else row
+            for n, row in enumerate(association.lines, association.line)])
+        location, diagnostic = diagnostics(without_close)
+        self.assertEqual(location, (139, 11, "E_TYPE", "source"))
+        self.assertIn("unsupported type `TlsStream`", diagnostic)
+
+        def check_method(path, line, owner, rows):
+            source = "\n".join(["module receiver;", *([""] * (line - 3)), owner, *rows, "}", ""])
+            return subprocess.run([SALUS, "check", "--library", "--doc-omissions", "--stdin", path],
+                                  input=source, text=True, capture_output=True, timeout=10)
+
+        echo = check_method(association.path, 146, "struct Association {", [association.lines[146 - association.line]])
+        self.assertEqual((echo.returncode, echo.stdout, echo.stderr), (0, "", ""))
+        rate = check_method(pump.path, 82, "struct Pump { rate: f64[mL/h];", pump.lines)
+        self.assertEqual((rate.returncode, rate.stdout), (1, ""))
+        self.assertIn(f"{pump.path}:82:41: [E_TYPE]", rate.stderr)
+        self.assertIn("built-in Error", rate.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_omissions_are_limited_to_the_explicit_document_prelude(self):
         fixture = ROOT / "tests/doc/prelude/med/doc_ownership.sal"
         entry = self.root / "proof.sal"

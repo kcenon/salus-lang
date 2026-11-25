@@ -173,11 +173,16 @@ struct Order {
     fn label(&self) -> str {                // &self를 받는 메서드. order.label()로 부른다
         if self.urgent { "urgent" } else { "routine" }
     }
+
+    fn expedite(&mut self) {
+        self.urgent = true;
+    }
 }
 
 fn main() {
     let first = Order::routine(7);
-    let second = Order { id: 8, urgent: true };
+    var second = Order::routine(8);
+    second.expedite();
     io::println(f"{first.id} {first.label()}");
     io::println(f"{second.id} {second.label()}");
 }
@@ -189,7 +194,7 @@ fn main() {
 ```
 
 - 필드는 `이름: 타입;`으로 선언하고 `타입 { 필드: 값 }`으로 만든다.
-- 메서드의 수신자는 현재 `&self`(읽기 전용)만 지원한다. 값을 바꾸는 `&mut self`는 아직 구현하지 않았다.
+- 동기 메서드는 `&self`로 읽거나 `&mut self`로 필드를 바꾼다. `&mut self` 메서드는 `var`로 만든 이름이나 그 필드에서 부른다. 메서드 안에서 다시 `self`나 그 필드를 수신자로 쓸 수 있다.
 - 소멸자 `~타입() { … }`는 [안전을 위한 타입](safety.md#소유권과-이동)에서 다룬다.
 
 ## 열거형과 match
@@ -432,7 +437,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 
 - 제네릭 함수·구조체, `concept`, `constexpr`
 - 선택 타입 `T?`와 `?.` 체이닝, 사용자 정의 오류 타입
-- `&mut` 대여와 `&mut self` 메서드, 참조를 구조체에 보관하기
+- 일반 구조체 `&mut` 참조와 비동기 수신자, 참조를 구조체에 보관하기
 - `loop`, `for await`, 파이프라인 연산자, 클로저를 인자로 받는 함수
 - 범위 타입(`type HeartRate = u16 in 0..=350;`), `Code<Loinc>` 같은 코드 체계 타입
 - `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)

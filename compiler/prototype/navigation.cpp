@@ -49,7 +49,8 @@ std::string signature(const Function& fn) {
     std::string s = std::string(fn.is_async ? "async fn " : "fn ") + fn.name + "(";
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         if (i) s += ", ";
-        s += i == 0 && fn.shared_receiver() ? "&self" : fn.params[i].name + ": " + fn.params[i].type.name;
+        s += i == 0 && fn.has_receiver() ? (fn.mutable_receiver() ? "&mut self" : "&self") :
+            fn.params[i].name + ": " + fn.params[i].type.name;
     }
     return s + ") -> " + fn.result.name;
 }
@@ -245,7 +246,7 @@ private:
     }
     void add_function(const Function& fn, int parent) {
         const bool associated = !fn.associated_type.empty();
-        const bool method = fn.shared_receiver() || fn.name.starts_with('~');
+        const bool method = fn.has_receiver() || fn.name.starts_with('~');
         const int id = add(associated ? last_name(fn.name) : fn.name, signature(fn),
                            method ? Method : FunctionSymbol, fn.pos, parent);
         symbols[id].test = fn.is_test;

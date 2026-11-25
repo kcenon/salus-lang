@@ -931,6 +931,13 @@ void Machine::step() {
     case Op::TakeField:
         take_field(frame, inst);
         break;
+    case Op::StoreField: {
+        Object& object = struct_operand(frame, inst);
+        Value value = transfer(frame, inst.args.at(1));
+        hit("mir.bind", inst.pos);
+        drop_value(std::exchange(object.children[inst.target], std::move(value)));
+        break;
+    }
     case Op::Drop:
         // 각 슬롯의 값을 해제하기 직전에 그 슬롯을 비운다.
         cleanup(inst.args.size(), [&](std::size_t i) { drop_value(take(frame, inst.args[i])); });

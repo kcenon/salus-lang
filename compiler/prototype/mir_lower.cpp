@@ -1140,8 +1140,10 @@ private:
         }
         case K::Assign: {
             const Expr& target = e.args.front();
-            const Index local = *scope.find(target.text);
-            const Type bound = fn_.slots.at(local);
+            const bool field = target.kind == K::Field;
+            const auto& checked = analysis_.exprs.at(&target);
+            const Index local = field ? none : *scope.find(target.text);
+            const Type bound = field ? types_.lower(checked.type, target.pos) : fn_.slots.at(local);
             const Index left = e.text == "=" ? none : expression(target, scope);
             Index value = expression(e.args[1], scope);
             if (!live_) return none;
@@ -1150,8 +1152,13 @@ private:
                 fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, 1);
                 value = result;
             }
-            if (types_.owns(bound)) append(Op::Drop, e.pos, none, {local});
-            append(Op::Bind, e.pos, local, {value});
+            if (field) {
+                const Index receiver = expression(target.args.front(), scope, true);
+                fn_.code[append(Op::StoreField, e.pos, none, {receiver, value})].target = checked.field_index;
+            } else {
+                if (types_.owns(bound)) append(Op::Drop, e.pos, none, {local});
+                append(Op::Bind, e.pos, local, {value});
+            }
             return none;
         }
         case K::If: return branch(e, scope, type);

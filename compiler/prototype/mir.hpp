@@ -74,7 +74,7 @@ struct StructShape {
 enum class Op {
     Integer, Float, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
     Scale, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
-    MakeArray, RepeatArray, IndexArray, TakeElement, MakeStruct, Field, TakeField, Drop,
+    MakeArray, RepeatArray, IndexArray, TakeElement, MakeStruct, Field, TakeField, StoreField, Drop,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
@@ -88,6 +88,7 @@ enum class Op {
 // Copy와 Bind는 이동 전용 값을 옮기고 원본을 비운다. MakeStruct는
 // 필드 표현식이 실행된 뒤 선언 순서대로 필드를 받는다.
 // Field와 IndexArray는 소유된 자식을 빌리고, TakeField와 TakeElement는 그것을 밖으로 이동한다.
+// StoreField는 새 값을 설치한 뒤 이전 소유 필드를 정리한다.
 // VecElement는 순회에서 검사한 인덱스의 원소를 빌리고, VecRemove는 범위를 검사하고 원소를 꺼낸다.
 // VecRetainKeep는 빈 구간을 앞으로 옮기고, VecRetainReject는 원소의 소유권을 꺼낸다.
 // VecRetainFinish는 남은 빈 구간을 없앤다.
@@ -446,7 +447,7 @@ struct NativeReplValue {
     std::array<double, 3> point{};
     native::Array* array = nullptr;
     native::Object* object = nullptr;       // 반환한 이동 전용 값이다.
-    native::Object** owner_slot = nullptr;  // 피호출자가 진입했을 때에만 이 인자의 소유권을 얻는다.
+    native::Object** owner_slot = nullptr;  // 객체 인자의 슬롯이며 소유 매개변수만 진입 시 비운다.
 };
 static_assert(std::is_standard_layout_v<NativeReplValue>);
 static_assert(sizeof(std::array<double, 3>) == 3 * sizeof(double) &&

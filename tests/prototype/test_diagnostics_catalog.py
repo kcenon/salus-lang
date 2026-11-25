@@ -174,9 +174,9 @@ PARSER_CASES = (
          "module m;\nstruct Dose(f64);\nfn main() {}\n",
          (1, "", "$SRC:2:12: [E_SYNTAX] tuple structs are not supported; declare named fields as "
                  "'struct Dose { name: T; }'\n")),
-    Case("E_SYNTAX-struct-method", "구조체 메서드의 배타 수신자는 아직 지원하지 않는다",
-         "compiler/prototype/parse.cpp (연관 함수 매개변수)", "module m;\nstruct S { x: i32; fn get(&mut self) -> i32 { 1 } }\nfn main() {}\n",
-         (1, "", "$SRC:2:27: [E_SYNTAX] only the shared &self method receiver is supported\n")),
+    Case("E_SYNTAX-struct-method", "값 수신자는 시제품 범위 밖이다",
+         "compiler/prototype/parse.cpp (연관 함수 매개변수)", "module m;\nstruct S { x: i32; fn get(self) -> i32 { 1 } }\nfn main() {}\n",
+         (1, "", "$SRC:2:27: [E_SYNTAX] a method receiver must be &self or &mut self\n")),
     Case("E_SYNTAX-field-default", "필드 기본값은 거부한다",
          "compiler/prototype/parse.cpp:1228", "module m;\nstruct S { x: i32 = 1; }\nfn main() {}\n",
          (1, "", "$SRC:2:19: [E_SYNTAX] default field values are not supported; initialise every field in the "

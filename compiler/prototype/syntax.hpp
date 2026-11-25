@@ -196,9 +196,11 @@ struct Function {
     bool local = false;
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
 
-    bool shared_receiver() const {
+    bool has_receiver() const {
         return !associated_type.empty() && !params.empty() && params.front().name == "self";
     }
+
+    bool mutable_receiver() const { return has_receiver() && params.front().type.name.starts_with("&mut "); }
 
     const Expr& default_expression() const { return body.front().values.front(); }
 };

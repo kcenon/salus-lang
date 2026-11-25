@@ -127,7 +127,7 @@ bool same_module_header(const ast::Program& a, const ast::Program& b) {
 // 이름, async·수신자 여부, 위치별 매개변수 타입, 결과 타입, 계약(종류, 바인더, 술어).
 bool same_signature(const ast::Function& a, const ast::Function& b) {
     return a.name == b.name
-        && a.shared_receiver() == b.shared_receiver()
+        && a.has_receiver() == b.has_receiver() && a.mutable_receiver() == b.mutable_receiver()
         && a.exported == b.exported && a.is_async == b.is_async && a.is_test == b.is_test && a.trace == b.trace
         && std::ranges::equal(a.params, b.params, same_parameter_type)
         && same_type(a.result, b.result)
