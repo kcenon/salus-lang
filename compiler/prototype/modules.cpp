@@ -68,17 +68,21 @@ Probe probe_file(const std::string&, const std::string& path, bool declarations)
 struct MemberDeclarations {
     const Function* function;
     const Structure* type;
+    const Constant* constant;
 
-    bool exists() const { return function || type; }
+    bool exists() const { return function || type || constant; }
     bool public_function() const { return function && function->exported; }
     bool public_type() const { return type && type->exported; }
-    unsigned public_count() const { return public_function() + public_type(); }
+    bool public_constant() const { return constant && constant->exported; }
+    unsigned public_count() const { return public_function() + public_type() + public_constant(); }
 };
 
 MemberDeclarations member_declarations(const Program& source, const std::string& name) {
     const auto fn = std::ranges::find(source.functions, name, &Function::name);
     const auto type = std::ranges::find(source.structures, name, &Structure::name);
-    return {fn == source.functions.end() ? nullptr : &*fn, type == source.structures.end() ? nullptr : &*type};
+    const auto constant = std::ranges::find(source.constants, name, &Constant::name);
+    return {fn == source.functions.end() ? nullptr : &*fn, type == source.structures.end() ? nullptr : &*type,
+            constant == source.constants.end() ? nullptr : &*constant};
 }
 
 class Linker {
@@ -103,6 +107,7 @@ public:
         for (auto& library : libraries_) {
             std::ranges::move(library->functions, std::back_inserter(entry_.functions));
             std::ranges::move(library->structures, std::back_inserter(entry_.structures));
+            std::ranges::move(library->constants, std::back_inserter(entry_.constants));
         }
         if (uses_geometry_) append_geometry();
         entry_.modules = std::move(modules_);
@@ -193,7 +198,7 @@ private:
         const bool exported_fn = declarations.public_function();
         const bool exported_type = declarations.public_type();
         if (child && child->public_child) {
-            if (exported_fn || exported_type) child_conflict(item.member, linked_target.name);
+            if (declarations.public_count()) child_conflict(item.member, linked_target.name);
             const auto owner = resolve(child_name, item.member.pos);
             link.imports.emplace(binding.name, owner);
             bindings.emplace(binding.name, LinkedExport{LinkedExport::Kind::Module, owner, name, target, item.member, binding.pos});
@@ -201,15 +206,18 @@ private:
         }
         if (exported_fn && exported_type)
             fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` exports both a function and a type named `" + name + "`");
-        if (!exported_fn && !exported_type) {
+        if (declarations.public_constant() && (exported_fn || exported_type))
+            fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` exports conflicting declarations named `" + name + "`");
+        if (!declarations.public_count()) {
             if (child || declarations.exists())
                 fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + linked_target.name +
                      (publish ? "` and cannot be re-exported" : "` and cannot be imported"));
             fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` has no member `" + name +
                  (publish ? "` to re-export" : "` to import"));
         }
-        bindings.emplace(binding.name, LinkedExport{exported_fn ? LinkedExport::Kind::Function : LinkedExport::Kind::Type,
-                                                          target, name, target, item.member, binding.pos});
+        const auto kind = exported_fn ? LinkedExport::Kind::Function :
+            exported_type ? LinkedExport::Kind::Type : LinkedExport::Kind::Constant;
+        bindings.emplace(binding.name, LinkedExport{kind, target, name, target, item.member, binding.pos});
     }
 
     [[noreturn]] static void child_conflict(const FieldName& member, const std::string& parent) {
@@ -233,6 +241,8 @@ private:
             if (fn.exported && fn.associated_type.empty()) names.insert(fn.name);
         for (const auto& type : imported.structures)
             if (type.exported) names.insert(type.name);
+        for (const auto& constant : imported.constants)
+            if (constant.exported) names.insert(constant.name);
         for (const auto& [name, item] : module(target).reexports) names.insert(name);
         if (doc_modules_) {
             const std::string prefix = imported.module_name + ".";
@@ -277,7 +287,8 @@ private:
             auto peeked = probe_(parent, candidate.path, true);
             if (!peeked.text) return false;
             candidate.text = std::move(*peeked.text);
-            declarations = parse(candidate.text, 0, is_provided(parent) && doc_omissions_, doc_modules_);
+            const bool provided = is_provided(parent) && doc_omissions_;
+            declarations = parse(candidate.text, 0, provided, doc_modules_, provided);
             if (declarations.module_name != parent) return false;
             if (!member_declarations(declarations, name).public_count() &&
                 std::ranges::none_of(declarations.imports, [&](const Import& imported) {
@@ -375,6 +386,9 @@ private:
                      "the qualifier `" + qualifier + "` of " + import_text(imported) +
                          " is also a struct or enum declared in this file; choose another import alias with `as`");
             }
+            if (std::ranges::find(source.constants, qualifier, &Constant::name) != source.constants.end())
+                fail(qualifier_pos, "E_MODULE_QUALIFIER",
+                     "the module qualifier `" + qualifier + "` is also a constant declared in this file");
             if (!is_provided(name) && name != standard_geometry_module) require_root(imported);
             const auto target = resolve(name, imported.pos);
             if (parent_exists) check_child_ambiguity(parent, {imported.member_pos, member});
@@ -429,8 +443,9 @@ private:
         }
         const auto index = static_cast<std::uint32_t>(files_.size());
         files_.push_back({path, std::move(*text), name});
+        const bool documentation = (prelude || fixture) && doc_omissions_;
         libraries_.push_back(std::make_unique<Program>(parse(files_.back().text, index,
-                                                              (prelude || fixture) && doc_omissions_, doc_modules_)));
+                                                            documentation, doc_modules_, documentation)));
         modules_.emplace_back();
         states_.push_back(State::New);
         const Program& library = *libraries_.back();

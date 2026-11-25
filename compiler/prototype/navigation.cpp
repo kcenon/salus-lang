@@ -13,7 +13,8 @@ namespace salus::navigation {
 namespace {
 
 // LSP SymbolKind 값이다. ID는 이 단일 소스 스냅샷에만 한정된다.
-enum SymbolKind { Method = 6, Field = 8, Enum = 10, FunctionSymbol = 12, Variable = 13, EnumMember = 22, Struct = 23 };
+enum SymbolKind { Method = 6, Field = 8, Enum = 10, FunctionSymbol = 12, Variable = 13, ConstantSymbol = 14,
+                  EnumMember = 22, Struct = 23 };
 struct Symbol {
     std::string name, detail;
     SymbolKind kind;
@@ -74,6 +75,12 @@ class Index {
 public:
     Index(const Program& program, const Syntax& syntax, const detail::Analysis& analysis)
         : program_(program), syntax_(syntax), analysis_(analysis) {
+        for (const Constant& constant : program.constants) {
+            if (constant.pos.file != 0) continue;
+            const int id = add(constant.name, "const " + constant.name + ": " + constant.type.name,
+                               ConstantSymbol, constant.pos);
+            declare(constants_, constant.name, id);
+        }
         for (const Structure& s : program.structures) {
             if (s.pos.file != 0) continue;
             const int id = add(s.name, (s.variants ? "enum " : "struct ") + s.name, s.variants ? Enum : Struct, s.pos);
@@ -135,7 +142,12 @@ public:
                         const auto origin = nominal_types.find({item.owner, item.member});
                         if (builtin) detail = "struct med.geometry::" + item.member;
                         else if (origin != nominal_types.end()) definition = token(origin->second->decl->pos, item.member.size());
-                    } else {
+                    } else if (item.kind == LinkedExport::Kind::Constant) {
+                        const auto constant = std::ranges::find_if(program.constants, [&](const Constant& c) {
+                            return c.exported && c.pos.file == item.owner && c.name == item.member;
+                        });
+                        if (constant != program.constants.end()) definition = token(constant->pos, item.member.size());
+                    } else if (item.kind == LinkedExport::Kind::Function) {
                         const auto fn = std::ranges::find_if(program.functions, [&](const Function& f) {
                             return f.exported && f.pos.file == item.owner && f.name == item.member;
                         });
@@ -176,6 +188,9 @@ public:
             }
         };
         if (syntax_.local_type_ends.empty()) type_occurrences();
+        for (const Constant& constant : program.constants)
+            if (constant.pos.file == 0 && constant.initializer)
+                expression(*constant.initializer, Scope{}, lookup(constants_, constant.name));
         for (const Function& fn : program.functions) if (fn.pos.file == 0) body(fn);
         for (const Structure& s : program.structures) if (s.pos.file == 0 && s.destructor) body(*s.destructor);
         if (!syntax_.local_type_ends.empty()) type_occurrences();
@@ -403,7 +418,14 @@ private:
             use_variant(e.text, e.pos, name_pos(e.pos));
             for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
         } else if (e.kind == K::Name) {
-            if (const int* id = scope.find(e.text))
+            if (info && info->constant) {
+                const Constant& constant = *info->constant;
+                if (constant.pos.file == 0) use(e.pos, e.text, lookup(constants_, constant.name));
+                else
+                    use(name_pos(e.pos), last_name(e.text), -1,
+                        "const " + program_.modules.at(constant.pos.file).name + "::" + constant.name + ": " +
+                        detail::type_spelling(info->type), foreign_definition(e.text, constant.pos, constant.name));
+            } else if (const int* id = scope.find(e.text))
                 use(e.pos, e.text, *id, e.text == "self" && type ? "self: " + detail::type_spelling(*type) : "");
         } else if (e.kind == K::Construct) {
             const int local = local_marker(e.pos, e.text);
@@ -457,7 +479,7 @@ private:
     const Program& program_;
     const Syntax& syntax_;
     const detail::Analysis& analysis_;
-    Names functions_, structures_, variants_;
+    Names functions_, structures_, variants_, constants_;
     std::set<std::uint32_t> direct_;
     std::map<std::string, Names> fields_;
     std::map<std::string, std::vector<std::pair<Span, int>>> marker_symbols_;

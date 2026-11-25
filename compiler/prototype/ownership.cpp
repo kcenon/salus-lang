@@ -242,7 +242,8 @@ private:
         case K::Boolean:
             return; // 일반 리터럴: 소유권도 사실 정보도 필요 없다.
         case K::Name:
-            if (e.text.find("::") != std::string::npos || (e.text == "None" && facts_(e).constructs_variant)) break;
+            if (e.text.find("::") != std::string::npos || facts_(e).constant_value ||
+                (e.text == "None" && facts_(e).constructs_variant)) break;
             [[fallthrough]];
         case K::Field:
             projection(e, mode);
@@ -609,7 +610,10 @@ private:
 
     // 이름과 필드 접근만 장소로 인정하며, path는 변수에 가까운 필드부터 쌓인다.
     std::optional<Place> place_of(const Expr& e) const {
-        if (e.kind == Expr::Kind::Name) return Place{lookup(e.text), e.text, {}, {}};
+        if (e.kind == Expr::Kind::Name) {
+            if (facts_(e).constant_value) return std::nullopt;
+            return Place{lookup(e.text), e.text, {}, {}};
+        }
         if (e.kind != Expr::Kind::Field) return std::nullopt;
         auto p = place_of(e.args[0]);
         if (!p) return std::nullopt;

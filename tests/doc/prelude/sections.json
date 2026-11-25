@@ -44,6 +44,7 @@
     "line": 47,
     "snippet_sha256": "efb7e238a261df92bd24bbf48842b3843fb1b61a01aa7ce697c6ee0a29482cb3",
     "doc_modules": [
+      {"module": "std.env", "source": "tests/doc/prelude/std/env.sal"},
       {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
       {"module": "med.pacs", "source": "tests/doc/prelude/med/pacs.sal"},
       {"module": "med.pacs.sop", "source": "tests/doc/prelude/med/pacs/sop.sal", "public": true},

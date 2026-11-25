@@ -299,7 +299,7 @@ struct DocModule {
 using DocModules = std::map<std::string, DocModule, std::less<>>;
 
 struct LinkedExport {
-    enum class Kind { Function, Type, Module };
+    enum class Kind { Function, Type, Module, Constant };
     Kind kind;
     std::uint32_t owner;
     std::string member;
@@ -322,9 +322,18 @@ struct LinkedModule {
     std::map<std::string, LinkedExport> selections{};
 };
 
+struct Constant {
+    std::string name;
+    Position pos; // 이름의 위치.
+    TypeRef type;
+    std::optional<Expr> initializer; // 명시 등록된 문서 모듈의 불투명 선언만 비어 있다.
+    bool exported = false;
+};
+
 struct Program {
     std::vector<Function> functions;
     std::vector<Structure> structures;
+    std::vector<Constant> constants;
     std::string module_name;
     std::vector<Import> imports;
     Position module_pos{};                // 모듈 이름의 첫 성분 위치다.
@@ -429,7 +438,7 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
 Program parse(std::string_view source);
 // 연결할 모듈 소스를 파싱한다. 모든 위치에 소스 번호 file을 기록한다.
 Program parse(std::string_view source, std::uint32_t file, bool doc_omissions = false,
-              const DocModules* doc_modules = nullptr);
+              const DocModules* doc_modules = nullptr, bool doc_constants = false);
 // 편집기 검사: 유효한 소스에서는 parse()와 같은 Program을 반환한다. 그렇지 않으면 최대 `limit`개의
 // 진단을 소스 순서대로 덧붙이며, 첫 진단은 parse()가 던지는 것이고, 다음 문장·import·선언에서
 // 재개한다. 진단과 함께 반환된 Program은 분석하면 안 된다.

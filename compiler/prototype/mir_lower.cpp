@@ -1245,6 +1245,16 @@ private:
                 ? static_cast<std::int64_t>(*meta.unsigned_literal) : *meta.i32_literal;
             return dst;
         }
+        if (meta.constant) {
+            const Index dst = slot(type);
+            if (const auto* number = std::get_if<double>(&meta.constant_scalar))
+                fn_.code[append(Op::Float, e.pos, dst)].number = *number;
+            else if (const auto* boolean = std::get_if<bool>(&meta.constant_scalar))
+                fn_.code[append(Op::Boolean, e.pos, dst)].integer = *boolean;
+            else
+                fn_.code[append(Op::String, e.pos, dst)].text = std::get<std::string>(meta.constant_scalar);
+            return dst;
+        }
         switch (e.kind) {
         case K::Block: {
             Scope local{&scope, {}};

@@ -775,3 +775,25 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_c
 python3 -IB tests/doc/test_compiler_examples.py -k external_module
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 모듈 상수와 PACS 문서 문맥
+
+모듈 `const`는 타입을 명시하며 초기자는 컴파일할 때 평가한다. 스칼라 상수는 자기 모듈과 직접 가져온 모듈의 공개 상수를 참조할 수 있다. 별칭, 단일·선택·와일드카드 import, 재수출은 정의의 값과 타입을 유지한다. 단위 불일치, 순환 초기자, 산술 범위 오류, 비공개 접근, 대입과 호출을 검사한다. `examples/infusion_rate.sal`의 27행 `export const MAX_RATE: f64[mL/h] = 999.9[mL/h];`를 같은 줄에 둔 별도 모듈을 가져오고 세 실행기에서 `999.9 mL/h`를 확인했다. 독립 주입 예제 전체는 기존 장기 과제 유보다. [언어 안내](../guide/language.md#값과-변수) · [실행 대조](../../tests/doc/test_compiler_examples.py)
+
+README의 문서 등록에만 `std.env.get(key: str) -> Result<String>`을 추가했다. 60·61행의 두 `?`를 대조하기 위해 `Quarantine.open`과 `WorkflowDb.open`은 소유 `String`을 받는다고 가정했다. 환경 조회 본문은 생략했다. PACS의 공개 상수는 등록된 문서 모듈에서만 `= ...;`를 쓰며 검사에는 선언한 타입만 준다. README 64행은 `CT_IMAGE_STORAGE`, `MR_IMAGE_STORAGE` 두 `SopClass`를 직접 배열로 구성한다. §6.2는 89행과 90행의 `STORAGE_ALL`, `PREFERRED_LOSSLESS`를 서로 다른 불투명 명목 목록 타입으로 읽는다. UID, 전체 목록의 길이, 값이나 제품 메서드 서명은 정하지 않았다. [문서 모듈 등록](../../tests/doc/prelude/sections.json)
+
+원문 전체와 축소 대조를 별도로 검사했다. 축소 문맥은 원문의 호출 줄을 같은 행에 두고 시험용 수신자가 두 원소 배열 또는 각 불투명 타입을 받게 했다. 이 수신자를 사용한 검사는 통과했고, 배열 길이나 명목 타입을 바꾼 대조는 같은 줄에 `E_TYPE`을 냈다. 전체 원문의 실제 첫 진단은 다음과 같다.
+
+| 원문 | `0330773`의 첫 진단 | 지금의 첫 진단 |
+|---|---|---|
+| README | 60행 39열 `E_NAME`, `env::get` | 64행 10열 `E_NAME`, `Scp`에 `.accept()` 없음 |
+| §6.2 | 89행 17열 `E_SYNTAX`, `sop::STORAGE_ALL` 뒤 인자 목록 요구 | 같은 행의 더 왼쪽인 10열 `E_NAME`, `Scp`에 `.accept()` 없음 |
+
+전체 검사에서 수신자의 메서드를 찾지 못하면 그 호출의 인자를 타입 검사하지 않는다. 축소 대조에서 qualified 상수의 타입을 확인했다. §5.2의 첫 진단은 138행 13열 `async move`다. 원문 해시는 그대로이며, 설계 문법은 안내서 포함 129/129다. 원문 98건 중 일반 통과 58건, 기대 진단 일치 4건, 차단 29건, 불일치 0건, 유보 7건이다. 차단 원문의 최초 구문 오류는 19건에서 18건이 됐다. [원문 검사와 축소 대조](../../tests/doc/test_compiler_examples.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k module_constants
+python3 -IB tests/doc/test_compiler_examples.py -k external_module -k infusion_rate_module_constant
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

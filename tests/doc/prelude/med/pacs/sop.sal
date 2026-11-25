@@ -1,4 +1,8 @@
 module med.pacs.sop;
 
-// SOP 이름공간을 연결하는 문서 대조용 타입이다.
+// 문서 대조용 SOP 타입과 목록이다. UID나 전체 목록 길이는 선언하지 않는다.
 export struct SopClass;
+export struct StorageSopClasses;
+export const CT_IMAGE_STORAGE: SopClass = ...;
+export const MR_IMAGE_STORAGE: SopClass = ...;
+export const STORAGE_ALL: StorageSopClasses = ...;

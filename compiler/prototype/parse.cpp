@@ -632,9 +632,9 @@ public:
     explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr,
                     formatting::Pieces* pieces = nullptr, std::uint32_t file = 0,
                     std::vector<formatting::SyntaxNode>* items = nullptr, bool doc_omissions = false,
-                    const DocModules* doc_modules = nullptr)
+                    const DocModules* doc_modules = nullptr, bool doc_constants = false)
         : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items), doc_omissions_(doc_omissions),
-          doc_modules_(doc_modules) {
+          doc_modules_(doc_modules), doc_constants_(doc_constants) {
         advance();
     }
 
@@ -885,6 +885,8 @@ private:
         } else if (is_word("enum")) {
             program.structures.push_back(parse_enum(start));
             program.structures.back().exported = exported;
+        } else if (is_word("const")) {
+            program.constants.push_back(parse_module_constant(start, exported));
         } else {
             unexpected("'fn', 'struct' or 'enum' to begin a declaration");
         }
@@ -892,7 +894,27 @@ private:
 
     bool begins_item() const {
         return is_punct("#[") || is_word("fn") || is_word("struct") || is_word("enum") ||
-               is_word("export") || is_word("async");
+               is_word("const") || is_word("export") || is_word("async");
+    }
+
+    Constant parse_module_constant(Position start, bool exported) {
+        advance();
+        const Position at = cur_.pos;
+        auto name = expect_name("the constant name");
+        expect_punct(":", "before the constant type");
+        auto type = parse_type();
+        expect_punct("=", "to initialise the constant");
+        std::optional<Expr> initializer;
+        if (doc_constants_ && exported && is_punct("..")) {
+            advance();
+            if (!is_punct(".") || cur_.spaced) unexpected("an adjacent '.' in the omitted constant value");
+            advance();
+        } else {
+            initializer = parse_expression();
+        }
+        expect_punct(";", "after the constant declaration");
+        extent(at, start, last_end_);
+        return {std::move(name), at, std::move(type), std::move(initializer), exported};
     }
 
     void skip_document_token() {
@@ -1004,7 +1026,7 @@ private:
         } catch (const Diagnostic&) { return false; }
     }
 
-    // 새 줄에서 바깥 선언과 같은 열이나 그 왼쪽에 fn이나 async fn이 나오면 현재 블록을
+    // 새 줄에서 바깥 선언과 같은 열이나 그 왼쪽에 fn, async fn, const가 나오면 현재 블록을
     // 닫을 중괄호가 있는지 확인한다. 리터럴과 주석 안의 중괄호는 세지 않는다. 같은 탐색에서
     // 만난 중첩 블록의 결과도 기록한다. 토큰을 건너뛰지 못하면 실제 파서가 진단하도록 맡긴다.
     bool block_can_close(Position opening) {
@@ -1027,9 +1049,9 @@ private:
         return false;
     }
 
-    // 줄과 열은 복구 단서다. 닫는 중괄호가 있으면 이 위치의 지역 함수도 블록에 속한다.
+    // 줄과 열은 복구 단서다. 닫는 중괄호가 있으면 지역 함수와 상수도 블록에 속한다.
     bool at_block_item_boundary(Position opening) {
-        return at_item_boundary() && (!(is_word("fn") || is_word("async")) || !block_can_close(opening));
+        return at_item_boundary() && (!(is_word("fn") || is_word("async") || is_word("const")) || !block_can_close(opening));
     }
 
     // `inside`는 복구 중인 블록의 여는 중괄호 바로 뒤의 중첩 상태이다.
@@ -3251,6 +3273,7 @@ private:
     bool lost_ = false;        // 렉서가 서식 리터럴 안에 있는 채로 그 리터럴이 실패했다
     bool doc_omissions_ = false;
     const DocModules* doc_modules_ = nullptr;
+    bool doc_constants_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -3314,9 +3337,10 @@ Program parse(std::string_view source) {
     return program;
 }
 
-Program parse(std::string_view source, std::uint32_t file, bool doc_omissions, const DocModules* doc_modules) {
+Program parse(std::string_view source, std::uint32_t file, bool doc_omissions, const DocModules* doc_modules,
+              bool doc_constants) {
     Program program;
-    Parser(source, nullptr, nullptr, file, nullptr, doc_omissions, doc_modules).parse_program(program);
+    Parser(source, nullptr, nullptr, file, nullptr, doc_omissions, doc_modules, doc_constants).parse_program(program);
     return program;
 }
 

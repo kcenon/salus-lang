@@ -2,3 +2,5 @@ module med.pacs.ts;
 
 // 전송 구문 이름공간을 연결하는 문서 대조용 타입이다.
 export struct TransferSyntax;
+export struct PreferredLosslessSyntaxes;
+export const PREFERRED_LOSSLESS: PreferredLosslessSyntaxes = ...;

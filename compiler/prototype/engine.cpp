@@ -652,6 +652,7 @@ public:
         mm_ = parse_unit("mm", Position{});
         collect_structures();
         collect_signatures();
+        collect_constants();
         for (const Function& fn : program_.functions) check_parameter_defaults(fn);
     }
 
@@ -824,7 +825,7 @@ public:
                          info.callee && info.callee->is_async && info.callee->borrowed_receiver() &&
                              !info.callee->mutable_receiver(), info.variant != nullptr, info.propagation_result != nullptr,
                          expr.kind == Expr::Kind::Binary && is_comparison(expr.text) &&
-                             is_option(analysis_.exprs.at(&expr.args.front()).type)};
+                             is_option(analysis_.exprs.at(&expr.args.front()).type), info.constant != nullptr};
     }
 
 private:
@@ -1020,6 +1021,137 @@ private:
         if (selected && selected->kind == LinkedExport::Kind::Type)
             return &analysis_.structures.at(scoped_name(selected->owner, selected->member));
         return nullptr;
+    }
+
+    const Constant* named_constant(const Expr& e) const {
+        const auto sep = e.text.find("::");
+        std::string key;
+        if (sep == std::string::npos) {
+            const auto* selected = modules::selected_member(program_.modules, e.pos.file, e.text);
+            key = selected && selected->kind == LinkedExport::Kind::Constant
+                ? scoped_name(selected->owner, selected->member) : scoped_name(e.pos.file, e.text);
+        } else {
+            if (e.text.find("::", sep + 2) != std::string::npos) return nullptr;
+            const auto target = imported_module(e.text.substr(0, sep), e.text, e.pos);
+            if (!target) return nullptr;
+            key = member_key(*target, e.text.substr(sep + 2), LinkedExport::Kind::Constant);
+        }
+        const auto found = constants_.find(key);
+        if (found == constants_.end()) return nullptr;
+        const Constant& constant = *found->second;
+        if (!constant.exported && constant.pos.file != e.pos.file)
+            fail(e.pos, "E_MODULE_PRIVATE", "`" + constant.name + "` is private to module `" +
+                 program_.modules.at(constant.pos.file).name + "`; declare it `export const` to use it from another module");
+        return &constant;
+    }
+
+    void collect_constants() {
+        for (const Constant& constant : program_.constants) {
+            const auto key = scoped_name(constant.pos.file, constant.name);
+            if (constant.name == "assert" || analysis_.functions.contains(key) || analysis_.structures.contains(key) ||
+                !constants_.emplace(key, &constant).second)
+                fail(constant.pos, "E_NAME", "constant `" + constant.name + "` conflicts with another declaration in this module");
+        }
+        for (const Constant& constant : program_.constants) evaluate_constant(constant, constant.pos);
+    }
+
+    ExprInfo evaluate_constant(const Constant& constant, Position use) {
+        if (const auto it = constant_values_.find(&constant); it != constant_values_.end()) return it->second;
+        if (!pending_constants_.insert(&constant).second)
+            fail(use, "E_TYPE", "cyclic initializer for constant `" + constant.name + "`");
+        const Type type = resolve_type(constant.type);
+        ExprInfo value;
+        if (!constant.initializer) {
+            if (!doc_omissions_)
+                fail(constant.pos, "E_SYNTAX", "an omitted constant value is only allowed in a documentation module");
+            if (!storable_option_payload(type))
+                fail(constant.type.pos, "E_TYPE", "a documentation constant requires a storable value type");
+        } else {
+            const Expr& expr = *constant.initializer;
+            if (is_unsigned_integer(type.kind)) {
+                check_const_unsigned(expr, type, true);
+                value = analysis_.exprs.at(&expr);
+            } else {
+                if (type.kind != Kind::Int32 && type.kind != Kind::Int64 && type.kind != Kind::Number &&
+                    type.kind != Kind::Bool && (type.kind != Kind::Text || type.owned_text || type.text_view))
+                    fail(constant.type.pos, "E_TYPE", "a module const requires i32, i64, u8, u16, u32, f64, bool or str");
+                require_constant_expression(expr);
+                const Type actual = check_expected(expr, Scope{}, type);
+                require_signature_type(type, actual, expr.pos, "constant `" + constant.name + "`");
+                if (actual.kind == Kind::Number && actual.quantity && !type.quantity)
+                    fail(expr.pos, "E_UNIT", "a constant cannot erase a dimensionless unit; declare f64[1]");
+                value = fold_constant(expr);
+            }
+        }
+        value.type = type;
+        value.constant = &constant;
+        pending_constants_.erase(&constant);
+        return constant_values_.emplace(&constant, std::move(value)).first->second;
+    }
+
+    void require_constant_expression(const Expr& e) const {
+        using K = Expr::Kind;
+        if (e.kind == K::Name) {
+            const auto* constant = named_constant(e);
+            if (!constant) fail(e.pos, "E_NAME", "unknown constant `" + e.text + "`");
+            if (!constant->initializer) fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
+            return;
+        }
+        if (e.kind == K::Number || e.kind == K::Boolean || e.kind == K::String) return;
+        const bool unary = e.kind == K::Unary && (e.text == "+" || e.text == "-" || e.text == "!");
+        const bool binary = e.kind == K::Binary &&
+            (e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/" || is_short_circuit(e.text));
+        if (!unary && !binary)
+            fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
+        for (const Expr& arg : e.args) require_constant_expression(arg);
+    }
+
+    ExprInfo fold_constant(const Expr& e) const {
+        using K = Expr::Kind;
+        ExprInfo info = analysis_.exprs.at(&e);
+        if (info.constant) {
+            if (!info.constant->initializer)
+                fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
+            return info;
+        }
+        if (info.i32_literal || info.i64_literal) return info;
+        if (e.kind == K::String) info.constant_scalar = e.text;
+        else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
+        else if (e.kind == K::Number) info.constant_scalar = info.number;
+        else if (e.kind == K::Unary || e.kind == K::Binary) {
+            const auto left = fold_constant(e.args.front());
+            const char op = e.text.front();
+            const bool unary = e.kind == K::Unary;
+            if (info.type.kind == Kind::Bool) {
+                const bool lhs = std::get<bool>(left.constant_scalar);
+                if (unary) info.constant_scalar = !lhs;
+                else if ((op == '&' && !lhs) || (op == '|' && lhs)) info.constant_scalar = lhs;
+                else info.constant_scalar = std::get<bool>(fold_constant(e.args[1]).constant_scalar);
+            } else if (info.type.kind == Kind::Int32) {
+                try {
+                    const auto lhs = *left.i32_literal;
+                    if (!unary) info.i32_literal = eval_i32(op, lhs, *fold_constant(e.args[1]).i32_literal, e.pos);
+                    else info.i32_literal = op == '-' ? eval_i32('-', 0, lhs, e.pos) : lhs;
+                } catch (const Diagnostic& diagnostic) {
+                    fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
+                }
+            } else {
+                const auto lhs = std::get<double>(left.constant_scalar);
+                if (unary) info.constant_scalar = op == '-' ? -lhs : lhs;
+                else {
+                    const auto rhs = std::get<double>(fold_constant(e.args[1]).constant_scalar);
+                    if (op == '/' && rhs == 0)
+                        fail(e.pos, "E_TYPE", "division by zero in const initializer");
+                    info.constant_scalar = op == '+' ? lhs + rhs : op == '-' ? lhs - rhs :
+                                           op == '*' ? lhs * rhs : lhs / rhs;
+                }
+            }
+        } else {
+            fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
+        }
+        if (const auto* number = std::get_if<double>(&info.constant_scalar); number && !std::isfinite(*number))
+            fail(e.pos, "E_TYPE", "non-finite value in const initializer");
+        return info;
     }
 
     static GenericEnumKey generic_enum_key(const Type& payload, const StructInfo* error = nullptr) {
@@ -2646,7 +2778,7 @@ private:
     // -- 식 --------------------------------------------------------
 
     Type record(const Expr& e, ExprInfo info) {
-        info.parameter_default = current_function_->parameter_default;
+        info.parameter_default = current_function_ && current_function_->parameter_default;
         uses_owned_ = uses_owned_ || is_owned(info.type) || info.type.shared_structure;
         // 이 구문들은 값을 만들기 전에 모든 인자의 평가를 끝내야 한다.
         if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
@@ -2741,13 +2873,24 @@ private:
         return record(e, std::move(info));
     }
 
-    std::uint32_t check_const_unsigned(const Expr& e, const Type& expected) {
+    std::uint32_t check_const_unsigned(const Expr& e, const Type& expected, bool module_constant = false) {
         if (check_unsigned_literal(e, expected)) return *analysis_.exprs.at(&e).unsigned_literal;
+        if (module_constant && e.kind == Expr::Kind::Name) {
+            const auto* constant = named_constant(e);
+            if (!constant)
+                fail(e.pos, "E_NAME", "unknown constant `" + e.text + "`");
+            const auto value = evaluate_constant(*constant, e.pos);
+            require_signature_type(expected, value.type, e.pos, "const initializer");
+            if (!value.unsigned_literal)
+                fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
+            record(e, value);
+            return *value.unsigned_literal;
+        }
         if (e.kind != Expr::Kind::Binary || (e.text != "+" && e.text != "-" && e.text != "*"))
             fail(e.pos, "E_TYPE", "const initializer requires a compile-time unsigned integer expression");
         // 두 u32 이하 값의 곱까지 uint64_t 범위에 들어간다.
-        const std::uint64_t lhs = check_const_unsigned(e.args[0], expected);
-        const std::uint64_t rhs = check_const_unsigned(e.args[1], expected);
+        const std::uint64_t lhs = check_const_unsigned(e.args[0], expected, module_constant);
+        const std::uint64_t rhs = check_const_unsigned(e.args[1], expected, module_constant);
         const auto max = unsigned_max(expected.kind);
         if ((e.text == "-" && lhs < rhs) ||
             (e.text == "+" && lhs + rhs > max) ||
@@ -3760,7 +3903,7 @@ private:
                 !associated_callee(e.text, e.pos);
         if (e.text != "None") return false;
         capture_contextual_none(e, scope);
-        return !scope.find(e.text) && !function_name(e);
+        return !scope.find(e.text) && !function_name(e) && !named_constant(e);
     }
 
     bool function_name(const Expr& e) const {
@@ -3797,6 +3940,12 @@ private:
             return record(e, std::move(info));
         }
         if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Unit);
+        if (!scope.find(e.text))
+            if (const auto* constant = named_constant(e)) {
+                const auto value = evaluate_constant(*constant, e.pos);
+                if (constant->pos.file != e.pos.file) require_visible(value.type, e.pos, "constant `" + e.text + "`");
+                return record(e, value);
+            }
         if (e.text == "Option::None" && !imported_module("Option", e.text, e.pos) && !associated_callee(e.text, e.pos))
             return check_none(e, scope, expect);
         if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
@@ -4079,6 +4228,8 @@ private:
         if (local_functions_)
             if (const auto* local = local_functions_->find(path))
                 return check_user_call(e, **local, path, scope);
+        if (e.text.find("::") == e.text.rfind("::") && named_constant(e))
+            fail(e.pos, "E_NAME", "`" + e.text + "` is a constant and cannot be called");
         if (const Function* associated = associated_callee(path, e.pos))
             return check_user_call(e, *associated, path, scope);
         const auto* owner = enum_owner(path, e.pos);
@@ -5186,6 +5337,8 @@ private:
         const Expr& root = field_root(target);
         if (root.kind == Expr::Kind::Name) capture_contextual_none(root, scope);
         const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+        if (!binding && root.kind == Expr::Kind::Name && named_constant(root))
+            fail(root.pos, "E_TYPE", "cannot assign to constant `" + root.text + "`");
         if (shared_structure_place(target, scope) && !(field && binding && binding->exclusive_structure))
             fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
         if (!field && (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos))
@@ -5637,6 +5790,9 @@ private:
     }
 
     const Program& program_;
+    std::map<std::string, const Constant*> constants_;
+    std::map<const Constant*, ExprInfo> constant_values_;
+    std::set<const Constant*> pending_constants_;
     const Function* current_function_ = nullptr;
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
@@ -6156,7 +6312,7 @@ private:
     // 소유권을 가져가지 않고 수신자를 평가한다. 바인딩, 필드,
     // 원소는 제자리에서 대여하고, 다른 표현식은 임시값을 낸다.
     coop::Routine<Value> borrow(const Expr& e, Env& env) {
-        if (info(e).variant) co_return co_await eval(e, env);
+        if (info(e).variant || info(e).constant) co_return co_await eval(e, env);
         switch (e.kind) {
         case Expr::Kind::Name:
             if (const Local* local = env.find(e.text)) {
@@ -6398,6 +6554,13 @@ private:
         if (meta.i32_literal) {
             Value v;
             v.integer = *meta.i32_literal;
+            co_return v;
+        }
+        if (meta.constant) {
+            Value v;
+            if (const auto* number = std::get_if<double>(&meta.constant_scalar)) v.number = *number;
+            else if (const auto* boolean = std::get_if<bool>(&meta.constant_scalar)) v.boolean = *boolean;
+            else v.text = std::get<std::string>(meta.constant_scalar);
             co_return v;
         }
         switch (e.kind) {

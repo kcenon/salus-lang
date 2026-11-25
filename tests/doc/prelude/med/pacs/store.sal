@@ -1,9 +1,10 @@
 module med.pacs.store;
 
-// README와 §6.2의 단일 텍스트 인자 호출을 검사하는 문서 문맥이다.
+// README의 env::get 성공값을 소유 String으로 전달하는 문서 문맥이다.
 export struct Quarantine {
-    export fn open(path: str) -> Result<Quarantine> { ... }
+    export fn open(path: String) -> Result<Quarantine> { ... }
 }
+// §6.2는 문자열 리터럴을 전달한다.
 export struct Archive {
     export fn open(path: str) -> Result<Archive> { ... }
 }

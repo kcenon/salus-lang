@@ -189,8 +189,15 @@ bool same_function_definition(const ast::Function& a, const ast::Function& b) {
         });
 }
 
+bool same_constant(const Constant& a, const Constant& b) {
+    return a.type.name == b.type.name && a.exported == b.exported &&
+        a.initializer.has_value() == b.initializer.has_value() &&
+        (!a.initializer || same_expr(*a.initializer, *b.initializer));
+}
+
 bool same_module_layout(const Program& a, const Program& b) {
-    return same_module_header(a, b) && compare_by_name(a.structures, b.structures, same_structure_layout);
+    return same_module_header(a, b) && compare_by_name(a.structures, b.structures, same_structure_layout) &&
+        compare_by_name(a.constants, b.constants, same_constant);
 }
 
 bool accepts_named_parameters(const Program& program, const NamedParameters& labels) {
@@ -241,7 +248,8 @@ ReloadChanges compare_reload(const salus::Program& running, const salus::Program
     if (!same_module_header(running, fresh)) return {false, {}};
     std::set<std::string> changed;
     const bool compatible =
-        compare_by_name(running.functions, fresh.functions,
+        compare_by_name(running.constants, fresh.constants, same_constant)
+        && compare_by_name(running.functions, fresh.functions,
                         [&changed](const ast::Function& a, const ast::Function& b) {
                             return compare_function(a, b, changed);
                         })

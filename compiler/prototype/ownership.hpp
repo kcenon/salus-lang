@@ -48,6 +48,7 @@ struct MoveFacts {
     bool constructs_variant = false;
     bool propagates_error = false;
     bool compares_option = false;
+    bool constant_value = false;
 };
 
 struct MoveQueries {

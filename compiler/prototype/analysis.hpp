@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 
 namespace salus::detail {
 
@@ -185,6 +186,8 @@ struct ExprInfo {
     std::optional<std::int64_t> i64_literal;
     std::optional<std::uint32_t> unsigned_literal;
     std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
+    const Constant* constant = nullptr;
+    std::variant<std::monostate, double, bool, std::string> constant_scalar;
 };
 
 struct PatternStep {

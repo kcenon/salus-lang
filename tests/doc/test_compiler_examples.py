@@ -575,8 +575,8 @@ class CompilerExamples(unittest.TestCase):
         sections = audit.documented_sections(ROOT)
         snippets = scan(ROOT)[1]
         for path, line, before, after in (
-            ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (60, 39, "E_NAME")),
-            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (89, 17, "E_SYNTAX")),
+            ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (64, 10, "E_NAME")),
+            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (89, 10, "E_NAME")),
             ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (138, 13, "E_SYNTAX")),
         ):
             with self.subTest(path=path):
@@ -638,8 +638,8 @@ class CompilerExamples(unittest.TestCase):
         cases = (
             ("README.md", 47, 50, 55,
              "fn observe(keys: MatchKeys, event: Event) -> Result<void> {\n"
-             "    let quarantine: Quarantine = Quarantine::open(\"/data/quarantine\")?;\n"
-             "    let workflow: WorkflowDb = WorkflowDb::open(\"test\")?;\n"
+             "    let quarantine: Quarantine = Quarantine::open(env::get(\"QUARANTINE_DIR\")?)?;\n"
+             "    let workflow: WorkflowDb = WorkflowDb::open(env::get(\"WORKFLOW_DB\")?)?;\n"
              "    let scp: Scp = Scp::bind(\"0.0.0.0:11112\", ae: \"SALUS_GW\", tls: Tls::from_env()?)?;\n"
              "    Ok()\n}\n"),
             ("docs/06-pacs-3d.md", 77, 80, 82,
@@ -799,6 +799,83 @@ async fn handle() -> Result<void> {
         self.assertEqual((without_await.returncode, without_await.stdout), (1, ""))
         self.assertIn(f"{snippet.path}:{line}:{call.index('upsert') + 1}: [E_TYPE]", without_await.stderr)
         self.assertIn("await the call directly", without_await.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_external_module_constants_keep_original_pacs_lines_and_opaque_types(self):
+        sections = audit.documented_sections(ROOT)
+        snippets = scan(ROOT)[1]
+        for path, line, start, end, declaration in (
+            ("README.md", 47, 64, 64,
+             "struct Probe { fn accept(self, value: [sop::SopClass; 2]) {} }"),
+            ("docs/06-pacs-3d.md", 77, 89, 90,
+             "struct Probe { fn accept(self, value: sop::StorageSopClasses) -> Probe { self } "
+             "fn accept_transfer_syntaxes(self, options: ts::PreferredLosslessSyntaxes) {} }"),
+        ):
+            with self.subTest(path=path):
+                fragment = next(block for block in snippets if (block.path, block.line) == (path, line))
+                section = sections[(path, line)]
+                args = [SALUS, "check", "--library", "--doc-omissions"]
+                imports = [row for row in fragment.lines if row.startswith("import ")]
+                for module in section["doc_modules"]:
+                    args.extend(("--doc-module", f'{module["module"]}={ROOT / module["source"]}'))
+                    if module.get("public"):
+                        args.extend(("--doc-public", module["module"]))
+                prefix = ["module proof;", *imports, declaration]
+                if path == "README.md":
+                    prefix.append("fn openings() -> Result<void> {")
+                    prefix += [""] * (59 - len(prefix))
+                    prefix.extend(fragment.lines[60 - line:62 - line])
+                    prefix.append("}")
+                prefix += [""] * (start - 2 - len(prefix))
+                prefix.append("fn probe() { Probe {}")
+                exact = fragment.lines[start - line:end - line + 1]
+                project = "\n".join([*prefix, *exact, "; }", ""])
+                for control, status, diagnostic in (
+                    (project, 0, ""),
+                    (project.replace("sop::SopClass; 2", "sop::SopClass; 3")
+                     .replace("value: sop::StorageSopClasses", "value: sop::SopClass"), 1, "[E_TYPE]"),
+                ):
+                    check = subprocess.run([*args, "--stdin", "projection.sal"], input=control,
+                                           text=True, capture_output=True, timeout=10)
+                    self.assertEqual((check.returncode, check.stdout), (status, ""), check.stderr)
+                    self.assertIn(diagnostic, check.stderr)
+                    if status == 0:
+                        self.assertEqual(check.stderr, "")
+                    else:
+                        self.assertIn(f"projection.sal:{start}:", check.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_external_module_opaque_constant_is_only_for_registered_document_source(self):
+        fixture = self.root / "opaque.sal"
+        fixture.write_text("module med.opaque; export struct Shape; export const VALUE: Shape = ...;\n")
+        entry = self.root / "proof.sal"
+        flags = [SALUS, "check", "--library", "--doc-omissions", "--doc-module", f"med.opaque={fixture}"]
+        consumer = ("module proof; import med.opaque.{Shape, VALUE as X}; "
+                    "fn take(value: Shape) {} fn use_value() { take(X); }\n")
+        allowed = subprocess.run([*flags, "--stdin", entry], input=consumer, text=True, capture_output=True, timeout=10)
+        self.assertEqual((allowed.returncode, allowed.stdout, allowed.stderr), (0, "", ""), allowed.stderr)
+        for argv, text in (([SALUS, "check", "--library", fixture], None),
+                           ([*flags, "--stdin", entry], fixture.read_text())):
+            rejected = subprocess.run(argv, input=text, text=True, capture_output=True, timeout=10)
+            self.assertEqual((rejected.returncode, rejected.stdout), (1, ""), rejected.stderr)
+            self.assertIn("[E_SYNTAX]", rejected.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_infusion_rate_module_constant_uses_original_typed_declaration(self):
+        original = (ROOT / "examples/infusion_rate.sal").read_text().splitlines()[26]
+        self.assertEqual(original, "export const MAX_RATE: f64[mL/h] = 999.9[mL/h];")
+        (self.root / "limit.sal").write_text("module limit;\n" + "\n" * 25 + original + "\n")
+        entry = self.root / "entry.sal"
+        entry.write_text("module proof; import limit; fn main() { io::println(limit::MAX_RATE); }\n")
+        expected = (0, "999.9 mL/h\n", "")
+        for engine in ("ast", "mir"):
+            ran = subprocess.run([SALUS, "run", "--engine", engine, entry], text=True, capture_output=True, timeout=10)
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), expected)
+        binary = self.root / "main"
+        built = subprocess.run([SALUS, "build", "-o", binary, entry], text=True, capture_output=True, timeout=30)
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""))
+        ran = subprocess.run([binary], text=True, capture_output=True, timeout=10)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), expected)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_omissions_are_limited_to_the_explicit_document_prelude(self):

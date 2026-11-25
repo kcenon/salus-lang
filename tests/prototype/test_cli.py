@@ -914,6 +914,82 @@ fn main() {
         self.assertIn(f"{self.source}:9:{operator}: [E_UNIT]", run.stderr)
         self.assertIn("the units measure different quantities", run.stderr)
 
+    def test_module_constants_run_linked_typed_values_on_all_engines(self):
+        self.modules({
+            "lib/limits.sal": """module lib.limits;
+export const RATE: f64[mL/h] = 999.9[mL/h];
+export const TOTAL: u32 = WIDTH * 4;
+const WIDTH: u32 = 12;
+export const LABEL: str = "private-value";
+export const READY: bool = !false && true;
+export const OFFSET: i32 = -8 / 2;
+export const WIDE: i64 = -9223372036854775808;
+""",
+            "lib/api.sal": "module lib.api; export import lib.limits.{TOTAL as Cap};",
+        })
+        body = """module experiment;
+import lib.limits as limits;
+import lib.limits.{LABEL, READY};
+import lib.api.Cap as selected;
+import lib.api.*;
+const SUM: f64[mL/h] = limits::RATE + 0.1[mL/h];
+const WIDE: i64 = limits::WIDE;
+enum Status { Idle }
+fn main() {
+    io::println(limits::RATE);
+    io::println(SUM);
+    io::println(selected == Cap);
+    io::println(text::byte_len(LABEL));
+    io::println(READY);
+    io::println(limits::OFFSET);
+    io::println(WIDE);
+    const Cap: u32 = 2 + 3;
+    io::println(Cap);
+    let state = Status::Idle;
+}
+"""
+        self.write(body)
+        self.assert_engines((0, "999.9 mL/h\n1000 mL/h\ntrue\n13\ntrue\n-4\n-9223372036854775808\n5\n", ""))
+        formatted = self.fmt(body.encode())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        inspected = invoke("inspect", self.source)
+        self.assertEqual((inspected.returncode, inspected.stderr), (0, ""))
+        index = json.loads(inspected.stdout)
+        self.assertTrue(any(s["name"] == "SUM" and s["kind"] == 14 for s in index["symbols"]))
+        rates = [item for item in index["occurrences"] if item.get("detail") == "const lib.limits::RATE: f64[mL/h]"]
+        self.assertEqual(len(rates), 2)
+        self.assertTrue(all(index["definitionSources"][str(item["definition"]["source"])]["path"] == "lib/limits.sal"
+                            for item in rates), rates)
+        self.assertNotIn("private-value", inspected.stdout)
+
+    def test_module_constants_reject_invalid_initializers_collisions_and_mutation(self):
+        self.modules({
+            "lib/values.sal": "module lib.values; export const Public: i32 = 3; const Private: u32 = 2;",
+            "lib/values/Public.sal": "module lib.values.Public; export fn other() {}",
+        })
+        for imports, declarations, code, hint in (
+            ("", "const N: u8 = 200 + 60; fn main() {}", "E_TYPE", "const expression is out of range"),
+            ("", "const N: i32 = 2147483647 + 1; fn main() {}", "E_TYPE", "const initializer"),
+            ("", "const N: f64 = 1.0 / 0.0; fn main() {}", "E_TYPE", "division by zero"),
+            ("", "const N: f64[mg] = 1.0[mL]; fn main() {}", "E_UNIT", "constant `N`"),
+            ("", "const N: str = io::read_line(); fn main() {}", "E_TYPE", "compile-time scalar"),
+            ("", "const N: i32 = Other; const Other: i32 = N; fn main() {}", "E_TYPE", "cyclic initializer"),
+            ("", "const N: i32 = 1; fn N() {} fn main() {}", "E_NAME", "conflicts"),
+            ("", "const N: i32 = 1; fn main() { N = 2; }", "E_TYPE", "cannot assign to constant"),
+            ("", "const N: i32 = 1; fn main() { N(); }", "E_NAME", "cannot be called"),
+            ("import lib.values;", "fn main() { io::println(values::Private); }", "E_MODULE_PRIVATE", "Private"),
+            ("import lib.values.{Private};", "fn main() {}", "E_MODULE_PRIVATE", "Private"),
+            ("import lib.values.{Public as N};", "const N: i32 = 0; fn main() {}", "E_NAME", "conflicts"),
+            ("import lib.values.Public;", "fn main() {}", "E_NAME", "both a member and a submodule"),
+        ):
+            with self.subTest(declarations=declarations, imports=imports):
+                self.write(f"module experiment;\n{imports}\n{declarations}\n")
+                checked = invoke("check", self.source)
+                self.assertEqual((checked.returncode, checked.stdout), (1, ""))
+                self.assertIn(f"[{code}]", checked.stderr)
+                self.assertIn(hint, checked.stderr)
+
     def test_dotted_single_import_links_types_functions_enum_variants_and_modules(self):
         self.modules({
             "lib/api.sal": "module lib.api; export struct Ticket; export enum State { Ready(i32) } "
