@@ -336,6 +336,8 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 G1의 Salus·Rust 비교용 A·B 후보를 각각 네 범주로 구성했다. `python3 -IB review/g1-comparison/prepare.py verify`는 현재 Salus와 잠근 Rust 비교판으로 시작 진단, 참조 수정과 공개 입력만 맞히는 오수정을 검사한다. 이 리허설에서는 과제·언어 조합 16개 모두 참조 수정이 두 입력 단계를 통과했고 오수정이 비공개에서 걸렸다. 실제 참가자 시험 전에는 비교 구성과 채점 환경의 동결을 확인한다. [검토 및 개별 과제 배포](docs/prereg/g1-comparison.md)
 
+비동기 `&self` 메서드는 `item.read().await`처럼 직접 기다린다. 메서드가 중단되어도 호출자가 수신자를 소유하며, 정상 반환이나 취소 뒤 다시 쓸 수 있다. `make -C compiler/prototype` 뒤 `python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k async_shared_receiver`로 AST·MIR·네이티브의 대기·취소 후 정리와 수신자 이동 거부를 확인할 수 있다. [대여와 호출 범위](docs/guide/safety.md#빌려주기)
+
 동기와 비동기 메서드는 값 수신자 `self`로 구조체를 넘겨받는다. 비동기 메서드는 `item.close().await`처럼 부른다. `make -C compiler/prototype` 뒤 `python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k owned_receiver`를 실행하면 세 실행기의 수신자 이동과 타임아웃 뒤 소멸이 일치하는지 확인할 수 있다. [구조체 예제](docs/guide/language.md#구조체)
 
 동기 `&mut self` 메서드는 `var`로 선언한 구조체와 그 필드에서 부른다. 인자를 계산하는 동안 수신자와 겹치는 경로를 사용하면 `E_BORROW`다. `make -C compiler/prototype` 뒤 `python3 -IB tests/doc/test_guide_examples.py`로 `Order.expedite()`가 주문 8의 표시를 `urgent`로 바꾸는지 세 실행기에서 확인할 수 있다. [구조체 예제](docs/guide/language.md#구조체)

@@ -44,6 +44,7 @@ struct MoveFacts {
     bool borrowed_receiver = false;
     bool writes_owned_receiver = false;
     bool exclusive_receiver = false;
+    bool awaited_shared_receiver = false;
 };
 
 // 일반 함수나 소멸자 하나에 대한 흐름 민감 아핀 이동 분석이다.

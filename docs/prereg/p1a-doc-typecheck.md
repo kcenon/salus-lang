@@ -510,3 +510,21 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k owned_
 python3 -IB tests/doc/test_compiler_examples.py
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 직접 기다리는 비동기 공유 수신자
+
+§8.5의 비동기 `&self` 메서드를 `value.read().await` 형태로 부른다. 소유권은 호출자에 있으며, 수신자를 먼저 빌리고 다른 인자를 평가한다. 뒤 인자에서 직접 기다리는 동안에도 같은 장소나 겹치는 필드를 이동하거나 바꿀 수 없다. 별개 필드는 읽거나 바꿀 수 있으며, 메서드 본문의 공유 수신자는 다른 공유 메서드에 다시 빌려줄 수 있다. 일반 비동기 구조체 공유 인자와 `&mut self`, 별도 태스크로 보내거나 저장하는 퓨처는 후속 범위다. [§8.5 규칙](../08-roadmap.md#85-p1a의-핵심-난제-대여-검사기)
+
+AST·MIR·네이티브에서 이름, 필드, 임시 수신자를 대조했다. 뒤 인자와 메서드 본문의 대기 중 각각 타임아웃을 일으켜 호출자의 소유권이 유지되는지 확인했다. 인자에서 조기 반환·패닉하거나, 메서드 본문이 대기 뒤 패닉한 경우에는 호출자와 피호출자의 소멸 순서가 일치했다. 술어와 계약에서 `.await`를 쓰면 정적 진단을 낸다. AST REPL에서 셀 사이에 소유자가 남는다. 네이티브 REPL은 동기 모듈을 받는다. 디버거는 수신자 종류를 바꾼 리로드와 살아 있는 비동기 호출 본문의 교체를 거부한다. 호출 반환 뒤의 본문 변경은 이후 호출에 반영된다. [실행·리로드 회귀](../../tests/prototype/test_cli.py)
+
+§5.2 MLLP 서버의 전체 원문은 **127행 27열**의 외부 모듈 별칭 `E_MODULE_UNSUPPORTED`와 **138행 13열**의 `async move` 식 `E_SYNTAX`에서 막힌다. 원문 **141행** `fhir.upsert(adt_to_patient(&adt)?).await?;`만 같은 행 번호로 유지하고, 전달할 환자와 클라이언트를 합성 명목 타입으로 정의하면 타입 검사를 통과한다. 이 최소 문맥은 §5.2의 동기 `adt_to_patient` 공유 인자와 비동기 메서드 호출 형태를 검증한다. `.await`만 없앤 대조의 `upsert`는 **141행 30열**에서 `E_TYPE`을 낸다. 원문의 `Arc`·TLS·MLLP·FHIR 구현은 이 대조의 범위 밖이다. [§5.2 원문](../05-network-hl7.md#mllp-서버와-자동-ack) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+
+설계 원문 98건과 사용자 안내서 31건은 모두 설계 문법을 통과했다. 원문 컴파일러 분류는 일반 통과 57건, 지정 진단 일치 4건, 차단 27건, 지정 진단 불일치 3건, 유보 7건이다. 차단·불일치의 첫 `E_SYNTAX`는 20건이다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k async_shared_receiver
+python3 -IB tests/doc/test_compiler_examples.py
+python3 -IB tests/doc/test_guide_examples.py
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

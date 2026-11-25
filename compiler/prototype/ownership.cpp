@@ -137,7 +137,11 @@ private:
     std::vector<TimedFlow> timeouts_;
     std::vector<Place> call_borrows_;
     std::vector<int> shared_call_loans_;
-    std::vector<Place> structure_call_loans_;
+    struct StructureCallLoan {
+        Place place;
+        bool may_suspend;
+    };
+    std::vector<StructureCallLoan> structure_call_loans_;
     std::vector<Place> exclusive_receivers_;
     std::vector<int> text_call_loans_;
     std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
@@ -412,7 +416,10 @@ private:
                 while (!(place = place_of(*projection)) &&
                        (projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index))
                     projection = &projection->args.front();
-                if (place) structure_call_loans_.push_back(std::move(*place));
+                // 직접 기다리는 공유 메서드에서는 뒤 인자도 같은 태스크에서
+                // 잠시 멈출 수 있다. 그동안 이 장소의 이동과 변경은 계속 막는다.
+                if (place)
+                    structure_call_loans_.push_back({std::move(*place), receiver && checked.awaited_shared_receiver});
             }
             if (exclusive) {
                 const Place place = *place_of(argument);
@@ -522,7 +529,7 @@ private:
             throw Diagnostic{pos, "E_BORROW", "a shared Vec iteration cannot live across a suspension"};
         if (!exclusive_receivers_.empty())
             throw Diagnostic{pos, "E_BORROW", "a mutable method receiver cannot live across a suspension"};
-        if (!structure_call_loans_.empty())
+        if (std::ranges::any_of(structure_call_loans_, [](const StructureCallLoan& loan) { return !loan.may_suspend; }))
             throw Diagnostic{pos, "E_BORROW", "a shared structure call argument cannot live across a suspension"};
         for (auto& timeout : timeouts_) {
             for (const auto& [id, paths] : state_.moved) {
@@ -600,7 +607,7 @@ private:
             if (held.var == place.var && overlaps(held.path, place.path))
                 throw Diagnostic{pos, "E_BORROW", "cannot move or change '" + describe(place.root, place.path) +
                                     "' while its Vec is borrowed for iteration"};
-        for (const Place& held : structure_call_loans_)
+        for (const auto& [held, may_suspend] : structure_call_loans_)
             if (held.var == place.var && overlaps(held.path, place.path))
                 conflict("cannot move or change '" + describe(place.root, place.path) + "' while a shared structure reference is live");
         const auto holds_text = [&](const auto& owners) {

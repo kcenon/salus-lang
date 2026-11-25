@@ -174,6 +174,11 @@ struct Order {
         if self.urgent { "urgent" } else { "routine" }
     }
 
+    async fn label_after_wait(&self) -> str {
+        time::sleep_until(1).await;
+        self.label()
+    }
+
     fn expedite(&mut self) {
         self.urgent = true;
     }
@@ -183,11 +188,12 @@ struct Order {
     }
 }
 
-fn main() {
+async fn main() {
     let first = Order::routine(7);
     var second = Order::routine(8);
     second.expedite();
-    io::println(f"{first.id} {first.label()}");
+    let label = first.label_after_wait().await;
+    io::println(f"{first.id} {label}");
     io::println(second.finish());
 }
 ```
@@ -199,6 +205,7 @@ fn main() {
 
 - 필드는 `이름: 타입;`으로 선언하고 `타입 { 필드: 값 }`으로 만든다.
 - 동기 메서드는 `&self`로 읽거나 `&mut self`로 필드를 바꾼다. `&mut self` 메서드는 `var`로 만든 이름이나 그 필드에서 부른다. 메서드 안에서 다시 `self`나 그 필드를 수신자로 쓸 수 있다.
+- 비동기 `&self` 메서드는 `first.label_after_wait().await`처럼 부른 자리에서 직접 기다린다. 대기 중에도 `first`는 호출자가 소유하며 그 뒤에 다시 쓸 수 있다.
 - `self`는 수신자를 메서드에 옮긴다. 예제의 `second.finish()`가 끝난 뒤에는 `second`를 쓸 수 없다. 비동기 값 수신자 메서드는 `item.close().await`처럼 직접 기다린다.
 - 소멸자 `~타입() { … }`는 [안전을 위한 타입](safety.md#소유권과-이동)에서 다룬다.
 
@@ -442,7 +449,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 
 - 제네릭 함수·구조체, `concept`, `constexpr`
 - 선택 타입 `T?`와 `?.` 체이닝, 사용자 정의 오류 타입
-- 일반 구조체 `&mut` 참조와 비동기 대여 수신자, 참조를 구조체에 보관하기
+- 일반 구조체 `&mut` 참조, 비동기 `&mut self`와 일반 비동기 구조체 대여 매개변수, 참조를 구조체에 보관하기
 - `loop`, `for await`, 파이프라인 연산자, 클로저를 인자로 받는 함수
 - 범위 타입(`type HeartRate = u16 in 0..=350;`), `Code<Loinc>` 같은 코드 체계 타입
 - `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)

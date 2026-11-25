@@ -300,6 +300,41 @@ class CompilerExamples(unittest.TestCase):
         self.assertIn("built-in Error", rate.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_fhir_await_line_in_a_minimal_shared_receiver_context(self):
+        snippet = next(item for item in scan(ROOT)[1] if item.path == "docs/05-network-hl7.md" and item.line == 121)
+        marker = {"path": snippet.path, "line": snippet.line, "kind": snippet.kind,
+                  "mode": "normal", "detail": "normal", "expectations": []}
+        original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(original["status"], "blocked", original)
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in original["diagnostics"]],
+                         [(127, 27, "E_MODULE_UNSUPPORTED", "source"), (138, 13, "E_SYNTAX", "source")])
+
+        prefix = '''module interface.adt;
+struct AdtA01 { n: i32; }
+struct Patient { n: i32; }
+struct Client {
+    async fn upsert(&self, patient: Patient) -> Result<void> {
+        time::sleep_until(1).await;
+    }
+}
+fn adt_to_patient(adt: &AdtA01) -> Result<Patient> { Result::Ok(Patient { n: adt.n }) }
+async fn handle() -> Result<void> {
+    let fhir = Client {};
+    let adt = AdtA01 { n: 1 };
+'''.splitlines()
+        line = 141
+        call = snippet.lines[line - snippet.line]
+        source = "\n".join([*prefix, *([""] * (line - len(prefix) - 1)), call, "}", ""])
+        command = [SALUS, "check", "--library", "--stdin", snippet.path]
+        accepted = subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
+        self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
+        without_await = subprocess.run(command, input=source.replace(").await?;", ")?;"),
+                                       text=True, capture_output=True, timeout=10)
+        self.assertEqual((without_await.returncode, without_await.stdout), (1, ""))
+        self.assertIn(f"{snippet.path}:{line}:{call.index('upsert') + 1}: [E_TYPE]", without_await.stderr)
+        self.assertIn("await the call directly", without_await.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_omissions_are_limited_to_the_explicit_document_prelude(self):
         fixture = ROOT / "tests/doc/prelude/med/doc_ownership.sal"
         entry = self.root / "proof.sal"

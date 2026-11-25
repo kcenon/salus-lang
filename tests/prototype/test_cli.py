@@ -4788,6 +4788,203 @@ struct Token {
         result = self.repl("(Token { n: 5 }).take().await\n", self.source)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "5\n", ""))
 
+    def test_async_shared_receiver_survives_nested_await_and_retains_its_owner(self):
+        self.modules({"meters.sal": '''module meters;
+export struct Meter {
+    value: i32;
+    export fn new(n: i32) -> Meter { Meter { value: n } }
+    export fn instant(&self) -> i32 { self.value }
+    export async fn read(&self, add: i32 = 1) -> i32 pre(self.value > 0) post(r: r > 0) {
+        let before = self.instant();
+        time::sleep_until(time::now() + 1).await;
+        before + self.instant() + add
+    }
+    export async fn twice(&self) -> i32 { self.read().await + self.read().await }
+    ~Meter() { io::println(self.value + 100); }
+}
+'''})
+        self.write('''module sample;
+import meters.{Meter};
+struct Setup {
+    meter: Meter;
+    sibling: Counter;
+}
+struct Counter {
+    value: i32;
+    fn adjust(&mut self) -> i32 { self.value += 1; self.value }
+}
+async fn argument() -> i32 { time::sleep_until(time::now() + 1).await; 2 }
+async fn main() {
+    let meter = Meter::new(5);
+    io::println(meter.read(add: argument().await).await);
+    io::println(meter.instant());
+    var setup = Setup { meter: Meter::new(8), sibling: Counter { value: 1 } };
+    io::println(setup.meter.read(setup.sibling.value).await);
+    io::println(setup.meter.read(setup.sibling.adjust()).await);
+    io::println((Setup { meter: Meter::new(7), sibling: Counter { value: 0 } }).meter.twice().await);
+}
+''')
+        self.assert_engines((0, "12\n5\n17\n18\n30\n107\n108\n105\n", ""))
+        inspected = invoke("inspect", self.source.with_name("meters.sal"))
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        method = next(symbol for symbol in json.loads(inspected.stdout)["symbols"] if symbol["name"] == "read")
+        self.assertIn("async fn Meter::read(&self, add: i32)", method["detail"])
+
+    def test_async_shared_receiver_rejects_overlaps_and_escaping_futures(self):
+        declarations = '''module sample;
+struct Meter {
+    value: i32;
+    async fn read(&self, n: i32 = 0) -> i32 { self.value + n }
+    fn sync_read(&self, n: i32) -> i32 { self.value + n }
+    fn change(&mut self) -> i32 { self.value += 1; self.value }
+}
+fn consume(meter: Meter) -> i32 { meter.value }
+async fn next() -> i32 { 1 }
+'''
+        for body, code, token, message in (
+                ("async fn main() { let meter = Meter { value: 1 }; meter.read(consume(meter)).await; }",
+                 "E_MOVE", "meter)).", "shared structure reference is live"),
+                ("async fn main() { var meter = Meter { value: 1 }; meter.read(meter.change()).await; }",
+                 "E_BORROW", "meter.change", "shared structure reference is live"),
+                ("async fn main() { let meter = Meter { value: 1 }; meter.read({ next().await; consume(meter) }).await; }",
+                 "E_MOVE", "meter) }", "shared structure reference is live"),
+                ("async fn main() { var meter = Meter { value: 1 }; meter.read({ meter = Meter { value: 2 }; 0 }).await; }",
+                 "E_MOVE", "meter = Meter { value: 2", "shared structure reference is live"),
+                ("async fn main() { let meter = Meter { value: 1 }; meter.sync_read(next().await); }",
+                 "E_BORROW", "await", "shared structure call argument cannot live across a suspension"),
+                ("async fn main() { let meter = Meter { value: 1 }; let future = meter.read(); future.await; }",
+                 "E_TYPE", "read()", "futures are not values"),
+                ("async fn escaped(meter: Meter) -> i32 { return meter.read(); } fn main() {}",
+                 "E_TYPE", "read()", "futures are not values"),
+                ("async fn main() { let meter = Meter { value: 1 }; task::scope(async |s| { s.spawn(meter.read()); }).await; }",
+                 "E_TYPE", "read()", "needs a direct call"),
+                ("async fn invalid(meter: &Meter) {} fn main() {}",
+                 "E_BORROW", "&Meter", "a shared structure parameter requires a synchronous function"),
+                ("async fn main() { let meter = Meter { value: 1 }; assert(meter.read().await > 0); }",
+                 "E_TYPE", "await", "a contract or assert predicate cannot use"),
+                ("struct Fault { async fn invalid(&mut self) {} } fn main() {}",
+                 "E_BORROW", "&mut self", "a mutable method receiver requires a synchronous function")):
+            with self.subTest(body=body):
+                error = self.reject(declarations + body + "\n", code, 10)
+                self.assertIn(f":10:{body.rindex(token) + 1}: [{code}]", error)
+                self.assertIn(message, error)
+
+        for body, code, message in (
+                ("let n = self.change();", "E_BORROW", "requires a named var"),
+                ("consume(self);", "E_BORROW", "shared structure"),
+                ("let n = self.read();", "E_TYPE", "await the call directly")):
+            with self.subTest(body=body):
+                source = declarations.replace("    fn sync_read", f"    async fn invalid(&self) {{ {body} }}\n    fn sync_read")
+                error = self.reject(source + "fn main() {}\n", code, 5)
+                self.assertIn(message, error)
+
+    def test_async_shared_receiver_releases_borrow_after_cancel_or_argument_exit(self):
+        self.write('''module sample;
+struct Local {
+    label: str;
+    ~Local() { trace::audit(self.label); }
+}
+struct Guard {
+    label: str;
+    async fn park(&self, n: i32 = 0) {
+        let local = Local { label: "callee" };
+        io::println(self.label);
+        time::sleep_until(9).await;
+        io::println(n);
+    }
+    fn finish(self) -> str { self.label }
+    ~Guard() { trace::audit(self.label); }
+}
+struct Pair { guard: Guard; }
+async fn side() -> i32 { time::sleep_until(9).await; 7 }
+async fn leave(early: bool, guard: Guard) {
+    guard.park(if early { return; } else { 3 }).await;
+}
+async fn main() {
+    let shared = Guard { label: "still owned" };
+    let called = task::timeout_at(1, async |s| { shared.park().await; }).await;
+    io::println(called);
+    io::println(shared.finish());
+    let pending = task::timeout_at(2, async |s| {
+        (Pair { guard: Guard { label: "temporary" } }).guard.park(side().await).await;
+    }).await;
+    io::println(pending);
+    leave(true, Guard { label: "early argument" }).await;
+}
+''')
+        self.assert_engines((0, "still owned\nfalse\nstill owned\nfalse\n",
+                             "audit:callee\naudit:still owned\naudit:temporary\naudit:early argument\n"),
+                            schedule=("--schedule", "deadline-first"))
+
+    def test_async_shared_receiver_drops_in_caller_after_argument_or_method_panic(self):
+        declarations = '''module sample;
+struct Guard {
+    label: str;
+    async fn read(&self, n: i32) {
+        let inside = Guard { label: "callee" };
+        time::sleep_until(1).await;
+        assert(false);
+    }
+    ~Guard() { trace::audit(self.label); }
+}
+fn bad(n: i32) -> i32 { 8 / n }
+'''
+        for argument, line, site, message, drops in (
+                ("bad(0)", 11, "/", "i32 division by zero", "audit:receiver\naudit:caller\n"),
+                ("0", 7, "assert", "assertion failed", "audit:callee\naudit:receiver\naudit:caller\n")):
+            with self.subTest(argument=argument):
+                source = declarations + f'''async fn main() {{
+    let caller = Guard {{ label: "caller" }};
+    (Guard {{ label: "receiver" }}).read({argument}).await;
+}}
+'''
+                self.write(source)
+                column = source.splitlines()[line - 1].index(site) + 1
+                self.assert_engines((1, "", f"{drops}{self.source}:{line}:{column}: [E_RUNTIME] {message}\n"))
+
+    def test_async_shared_receiver_repl_keeps_owner_between_cells(self):
+        self.write('''module sample;
+struct Token {
+    n: i32;
+    async fn read(&self) -> i32 { time::sleep_until(1).await; self.n }
+    fn consume(self) -> i32 { self.n }
+}
+''')
+        result = self.repl("let token = Token { n: 5 }\ntoken.read().await\ntoken.read().await\ntoken.consume()\n", self.source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "token : Token\n5\n5\n5\n", ""))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_async_shared_receiver_reload_blocks_live_method_and_preserves_its_signature(self):
+        source = '''module sample;
+struct Meter {
+    n: i32;
+    async fn read(&self) -> i32 {
+        time::sleep_until(1).await;
+        self.n + 1
+    }
+}
+async fn main() {
+    let first = Meter { n: 2 };
+    io::println(first.read().await);
+    let second = Meter { n: 4 };
+    io::println(second.read().await);
+}
+'''
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 6")
+            prompt("b 12")
+            self.assertIn("Meter::read", prompt("c"))
+            self.write(source.replace("read(&self)", "read(self)"))
+            self.assertIn("type layout changed", prompt("reload"))
+            self.write(source.replace("self.n + 1", "self.n + 5"))
+            self.assertIn("live or queued future", prompt("reload"))
+            self.assertIn(":12:", prompt("c"))
+            self.assertIn("updated function bodies", prompt("reload"))
+            self.assertIn("Meter::read", prompt("c"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"3\n9\n"), err)
+
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_shared_method_reload_preserves_the_receiver_interface(self):
         source = '''module sample;

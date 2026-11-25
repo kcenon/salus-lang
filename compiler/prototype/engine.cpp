@@ -783,7 +783,9 @@ public:
                          info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::Println ||
                          info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
                          info.callee && info.callee->borrowed_receiver(), writes_vector,
-                         info.callee && info.callee->mutable_receiver()};
+                         info.callee && info.callee->mutable_receiver(),
+                         info.callee && info.callee->is_async && info.callee->borrowed_receiver() &&
+                             !info.callee->mutable_receiver()};
     }
 
 private:
@@ -1342,9 +1344,11 @@ private:
                 if (fn.is_async) fail(type.pos, "E_TYPE", "a shared Cell parameter requires a synchronous function");
                 t = cell_reference_type(type);
             } else if (is_shared_structure_parameter(type.name)) {
-                const bool exclusive = param.name == "self" && fn.mutable_receiver();
-                if (fn.is_async) fail(type.pos, "E_BORROW", exclusive ? "a mutable method receiver requires a synchronous function" :
-                                      "a shared structure parameter requires a synchronous function");
+                const bool receiver = param.name == "self" && fn.borrowed_receiver();
+                const bool exclusive = receiver && fn.mutable_receiver();
+                if (fn.is_async && (!receiver || exclusive))
+                    fail(type.pos, "E_BORROW", exclusive ? "a mutable method receiver requires a synchronous function" :
+                         "a shared structure parameter requires a synchronous function");
                 type.name.erase(0, exclusive ? 5 : 1);
                 t = resolve_type(type);
                 if (t.kind != Kind::Struct || is_enum(t))
