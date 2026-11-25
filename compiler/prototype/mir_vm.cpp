@@ -1,4 +1,5 @@
 #include "mir.hpp"
+#include "arc_storage.hpp"
 #include "vector_retain.hpp"
 #include "mir_reload.hpp"
 
@@ -70,6 +71,7 @@ struct Object {
     bool released = false;
     std::unique_ptr<live_io::Resource> resource;
     VectorRetainGap retain_gap{};
+    std::shared_ptr<ArcStorage<ObjectHandle>> arc{};
 };
 
 struct Frame {
@@ -374,6 +376,7 @@ private:
         }
         object->released = true;
         object->resource.reset();
+        if (auto arc = std::exchange(object->arc, {}); arc && arc->release()) release(arc->box);
         Index destructor = none;
         if (object->type.kind == Type::Struct) {
             destructor = object->origin->structures.at(object->type.shape).destructor;
@@ -872,6 +875,26 @@ void Machine::step() {
         break;
     case Op::MakeStruct:
         make_struct(frame, inst);
+        break;
+    case Op::ArcWrap: case Op::ArcClone: {
+        const auto& input = as<ObjectHandle>(arg(frame, inst, 0));
+        auto handle = std::make_shared<Object>();
+        handle->origin = frame.image;
+        handle->retained = frame.retained;
+        handle->type = frame.function->slots.at(inst.dst);
+        handle->created = inst.pos;
+        if (inst.op == Op::ArcWrap) {
+            handle->arc = std::make_shared<ArcStorage<ObjectHandle>>(input);
+            frame.slots.at(inst.args.front()) = Value{};
+        } else {
+            handle->arc = input->arc;
+            handle->arc->retain();
+        }
+        store(frame, inst.dst, std::move(handle));
+        break;
+    }
+    case Op::ArcBorrow:
+        store(frame, inst.dst, as<ObjectHandle>(arg(frame, inst, 0))->arc->box);
         break;
     case Op::VecLen: {
         auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));

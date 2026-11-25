@@ -98,6 +98,7 @@ struct StructInfo : FieldLayout {
     enum class ResultKind { None, Inferred, Concrete } result_kind = ResultKind::None;
     bool optional = false;
     bool tuple = false;
+    bool arc = false; // 감춘 fields[0]은 공유 상자의 페이로드다.
     const ClosureInfo* owned_future = nullptr;
     std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
     std::vector<VariantInfo> variants;
@@ -147,13 +148,13 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
-                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew };
+                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
-                    AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove, VecRetain };
+                    AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove, VecRetain, ArcClone };
 
 struct ExprInfo {
     Type type;
@@ -177,6 +178,7 @@ struct ExprInfo {
     const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
     const Function* method_template = nullptr; // 특수화의 소스 선언이다.
+    bool arc_receiver = false; // Arc 핸들에서 공유 수신자를 얻는다.
     const StructInfo* propagation_result = nullptr; // ?가 Err를 돌려줄 함수의 Result다.
     bool chain_lifted = false; // 같은 후위 연쇄에 Option 관문이 있다.
     bool chain_wraps = false;  // 이 관문에서 성공 값을 Option으로 감싼다.
@@ -265,6 +267,7 @@ struct Analysis {
     StructTable structures;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> explicit_results;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> options;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> arcs;
     std::unordered_map<std::vector<GenericEnumKey>, SyntheticStructure, TupleHash> tuples;
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;
     std::vector<std::unique_ptr<SyntheticStructure>> local_structures;

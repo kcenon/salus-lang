@@ -1400,7 +1400,7 @@ private:
         if (meta.closure && !meta.closure->captures.empty()) {
             const auto& storage = closure_slots_.at(meta.closure);
             for (std::size_t i = 0; i < storage.size(); ++i) {
-                if (meta.closure->captures[i].owned) {
+                if (analysis_.signatures.at(meta.callee).params[i].kind == detail::Kind::CellRef) {
                     const Index address = slot(Type::CellRef);
                     append(Op::CellAddress, e.pos, address, {storage[i]});
                     args.push_back(address);
@@ -1451,8 +1451,19 @@ private:
         for (Index n = 0; n < e.args.size(); ++n) {
             const bool receiver = n == 0 && (projection || borrowed_method);
             const bool borrowed = n < meta.borrowed_args.size() && meta.borrowed_args[n];
-            args[hidden + meta.argument_slot(n)] = expression(e.args[n], scope, receiver || borrowed);
+            Index value = expression(e.args[n], scope, receiver || borrowed);
             if (!live_) return none;
+            if (n == 0 && meta.arc_receiver) {
+                const detail::Type* inside = &analysis_.exprs.at(&e.args.front()).type;
+                while (inside->kind == detail::Kind::Struct && inside->structure->arc) {
+                    const Index box = slot(fn_.slots.at(value), true);
+                    append(Op::ArcBorrow, e.pos, box, {value});
+                    inside = &inside->structure->fields.front();
+                    value = slot(types_.lower(*inside, e.pos), true);
+                    fn_.code[append(Op::Field, e.pos, value, {box})].target = 0;
+                }
+            }
+            args[hidden + meta.argument_slot(n)] = value;
         }
         for (const auto& [slot, value] : meta.default_arguments) {
             args[hidden + slot] = default_argument(*value, meta.predicate_call);
@@ -1492,6 +1503,7 @@ private:
         } else if (e.kind == K::Method && !meta.callee) {
             switch (meta.method) {
             case detail::Method::Clone: return args.front();
+            case detail::Method::ArcClone: op = Op::ArcClone; break;
             case detail::Method::Into: {
                 const Type source = fn_.slots.at(args.front());
                 if (source == type) return args.front();
@@ -1516,6 +1528,13 @@ private:
         } else {
             switch (meta.builtin) {
             case B::VecNew: op = Op::MakeStruct; break;
+            case B::ArcNew: {
+                const Index box = slot(type);
+                append(Op::MakeStruct, e.pos, box, std::move(args));
+                const Index handle = slot(type);
+                append(Op::ArcWrap, e.pos, handle, {box});
+                return handle;
+            }
             case B::Println: case B::LogInfo: op = Op::Print; break;
             case B::TraceAudit: op = Op::Audit; break;
             case B::Assert: op = Op::Guard; break;

@@ -1578,7 +1578,7 @@ void test_move_closure() {
                 "2:67: [E_MOVE] use of moved value 'c'",
                 diagnostic("fn main() { let c = Cell::new(0); let read = move || { c.get() }; c.get(); }"));
     table.check("move-closure/capture-shared-ref", "지역 대여를 소유 캡처에 보관할 수 없다",
-                "2:68: [E_TYPE] a move closure cannot capture &Cell<i32>; supported captures are owned Cell<i32>, i32 and bool",
+                "2:68: [E_TYPE] a move closure cannot capture &Cell<i32>; supported captures are owned Cell<i32>, Arc<T>, i32 and bool",
                 diagnostic("fn main() { let c = Cell::new(0); let r = &c; let read = move || { r.get() }; }"));
     table.check("move-closure/capture-borrowed-owner", "공유 대여 중인 소유 셀을 옮길 수 없다",
                 "2:58: [E_MOVE] cannot change 'c' while a shared Cell reference is live",

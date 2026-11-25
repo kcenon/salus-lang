@@ -274,6 +274,7 @@ struct RuntimeUse {
     bool owned_cell = false;
     bool owned_tag = false;
     bool owned_drop = false;
+    bool arc = false;
     bool vector_len = false;
     bool vector_append = false;
     bool vector_erase = false;
@@ -370,6 +371,9 @@ struct RuntimeUse {
             {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
             {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
             {owned_drop, "declare void @salus_owned_drop(ptr, i32)"},
+            {arc, "declare ptr @salus_arc_wrap(ptr)"},
+            {arc, "declare ptr @salus_arc_clone(ptr)"},
+            {arc, "declare ptr @salus_arc_borrow(ptr)"},
             {vector_len, "declare i32 @salus_vector_len(ptr)"},
             {vector_append, "declare ptr @salus_vector_append(ptr, i32)"},
             {vector_erase, "declare void @salus_vector_erase(ptr, i32)"},
@@ -1062,6 +1066,22 @@ private:
         case Op::MakeStruct:
             make_struct(ins);
             return;
+        case Op::ArcWrap: case Op::ArcClone: case Op::ArcBorrow: {
+            const Index src = arg(ins, 0);
+            const Type type = slot_type(ins.dst);
+            ctx_.runtime.arc = true;
+            if (ins.op == Op::ArcBorrow) {
+                const std::string box = temp();
+                line(box + " = call ptr @salus_arc_borrow(ptr " + load(src) + ")");
+                store(ins.dst, type, box);
+            } else {
+                const auto operation = ins.op == Op::ArcWrap ? "@salus_arc_wrap" : "@salus_arc_clone";
+                const std::string handle = throwing_call("ptr", operation, "ptr " + load(src));
+                if (ins.op == Op::ArcWrap) clear(src);
+                place_owned(ins.dst, type, handle);
+            }
+            return;
+        }
         case Op::VecLen:
         case Op::VecPush:
         case Op::VecElement:
@@ -2911,6 +2931,9 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_vector_retain_keep", "void", "ptr %object, i32 %index"},
         {"salus_vector_retain_reject", "void", "ptr %object, i32 %index"},
         {"salus_vector_retain_finish", "void", "ptr %object"},
+        {"salus_arc_wrap", "ptr", "ptr %box"},
+        {"salus_arc_clone", "ptr", "ptr %source"},
+        {"salus_arc_borrow", "ptr", "ptr %source"},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_runtime(";
@@ -3016,6 +3039,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
     runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = false;
     runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
+    runtime.arc = false;
     runtime.vector_len = runtime.vector_append = runtime.vector_erase = runtime.vector_retain = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");

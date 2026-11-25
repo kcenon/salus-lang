@@ -15,6 +15,7 @@
 // 타입, 단위, 프레임 및 식별자만 언급한다.
 
 #include "analysis.hpp"
+#include "arc_storage.hpp"
 #include "i32.hpp"
 #include "modules.hpp"
 #include "ownership.hpp"
@@ -166,6 +167,16 @@ bool is_enum(const Type& type) {
     return type.kind == Kind::Struct && type.structure->decl->variants.has_value();
 }
 
+bool is_arc(const Type& type) {
+    return type.kind == Kind::Struct && type.structure->arc;
+}
+
+const Type& arc_receiver_type(const Type& receiver) {
+    const Type* type = &receiver;
+    while (is_arc(*type)) type = &type->structure->fields.front();
+    return *type;
+}
+
 const Type& leaf_type(const Type& type) {
     const Type* t = &type;
     while (t->kind == Kind::Array) t = t->element.get();
@@ -262,7 +273,7 @@ bool widens_to_i64(Kind kind) {
 
 const Type* literal_context(const Type& t) {
     return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) ||
-        (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) ||
+        (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
         (t.kind == Kind::Struct && t.structure->tuple) ? &t : nullptr;
 }
 
@@ -483,7 +494,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         fail(pos, "E_TYPE", "a shared structure reference is only allowed as a synchronous parameter");
     const std::string s = compact(raw);
     if (binding && s == binding->parameter) return binding->argument;
-    const std::string name = raw.starts_with("Result<") || raw.starts_with("Option<") || raw.starts_with('(')
+    const std::string name = raw.starts_with("Result<") || raw.starts_with("Option<") || raw.starts_with("Arc<") || raw.starts_with('(')
         ? std::string(raw) : s;
     if (const StructInfo* info = named(name, pos, TypeLookup::Ordinary)) return struct_type(*info);
     if (s.empty() || s == "void") {
@@ -1260,7 +1271,7 @@ private:
         const Type success = scoped_type(args.substr(0, comma), pos);
         const Type error = comma == args.npos ? checked_error_type() :
             scoped_type(args.substr(comma + 1), pos);
-        if (error.kind != Kind::Struct || is_checked_result(error) || is_option(error) || error.structure->vector_element ||
+        if (error.kind != Kind::Struct || is_checked_result(error) || is_option(error) || is_arc(error) || error.structure->vector_element ||
             error.structure->tuple)
             fail(pos, "E_TYPE", "a Result error type must be a named struct or enum");
         const auto& leaf = leaf_type(success);
@@ -1332,7 +1343,8 @@ private:
         const Type element = scoped_type(spelling, pos);
         const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
             widens_to_i64(element.kind) || (element.kind == Kind::Text && !element.text_view);
-        const bool nominal_element = element.kind == Kind::Struct && !element.structure->vector_element && !element.structure->tuple &&
+        const bool nominal_element = element.kind == Kind::Struct && !is_arc(element) &&
+            !element.structure->vector_element && !element.structure->tuple &&
             !is_checked_result(element) && !is_option(element) && element.structure != checked_error_type().structure &&
             !(element.structure->coordinate_marker && element.structure->coordinate_marker->local);
         if (!scalar && !nominal_element)
@@ -1358,6 +1370,25 @@ private:
         return &vector.info;
     }
 
+    const StructInfo& arc_type(const Type& payload, Position pos) const {
+        if (!storable_option_payload(payload) || payload.shared_structure || payload.exclusive_structure)
+            fail(pos, "E_TYPE", "an Arc payload must be a storable value type");
+        const auto [entry, added] = analysis_.arcs.try_emplace(generic_enum_key(payload));
+        auto& arc = entry->second;
+        if (added) {
+            arc.declaration.pos = pos;
+            arc.declaration.name = "Arc<" + payload_spelling(payload) + ">";
+            arc.declaration.exported = true;
+            arc.declaration.fields.push_back({pos, "", {pos, payload_spelling(payload)}});
+            arc.info.decl = &arc.declaration;
+            arc.info.arc = true;
+            arc.info.fields.push_back(payload);
+        }
+        const Type& leaf = leaf_type(payload);
+        if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) resolve_layout(arc.info, 0);
+        return arc.info;
+    }
+
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const {
         if (path.starts_with('(') && path.ends_with(')'))
@@ -1368,6 +1399,8 @@ private:
             return &option_type(scoped_type(std::string_view(path).substr(7, path.size() - 8), pos), pos);
         if (path.starts_with("Vec<") && path.ends_with('>'))
             return vector_type(std::string_view(path).substr(4, path.size() - 5), pos);
+        if (path.starts_with("Arc<") && path.ends_with('>'))
+            return &arc_type(scoped_type(std::string_view(path).substr(4, path.size() - 5), pos), pos);
         const auto sep = path.find("::");
         if (sep == std::string::npos) {
             if (local_types_)
@@ -1459,6 +1492,10 @@ private:
             require_visible(*structure->vector_element, at, what);
             return;
         }
+        if (structure && structure->arc) {
+            require_visible(structure->fields.front(), at, what);
+            return;
+        }
         if (leaf.kind == Kind::Point && leaf.frame.marker) {
             const CoordinateMarker& marker = *leaf.frame.marker;
             if (marker.local) {
@@ -1506,6 +1543,8 @@ private:
                 if (child.state != StructInfo::State::Ready) {
                     if (child.tuple) {
                         resolve_layout(analysis_.tuples.at(tuple_key(child.fields)).info, nesting + 1);
+                    } else if (child.arc) {
+                        resolve_layout(analysis_.arcs.at(generic_enum_key(child.fields.front())).info, nesting + 1);
                     } else if (child.vector_element) {
                         resolve_layout(analysis_.vectors.at(detail::type_identity(*child.vector_element)).info, nesting + 1);
                     } else if (is_checked_result(leaf)) {
@@ -1655,7 +1694,7 @@ private:
                 static const std::unordered_set<std::string_view> reserved = {
                     "_", "void", "i32", "i64", "u8", "u16", "u32", "f64", "bool", "str", "String",
                     "PatientId", "Phi", "Range", "Cell", "Channel", "AtomicI32", "Point3", "Affine",
-                    "Vec", "Result", "Option", "Error"};
+                    "Vec", "Arc", "Result", "Option", "Error"};
                 if (reserved.contains(fn.type_parameter->name) || is_live_handle_name(fn.type_parameter->name))
                     fail(fn.type_parameter->pos, "E_NAME", "choose a method type parameter distinct from built-in types");
             }
@@ -2540,8 +2579,9 @@ private:
                         borrow_arg = borrowed || (selected && !is_owned(*selected));
                     } else if (e.kind == Expr::Kind::Method) {
                         if (const Type* receiver = place_type(place_type, e.args.front())) {
-                            const auto* method = receiver_method(*receiver, e.text);
+                            const auto* method = receiver_method(arc_receiver_type(*receiver), e.text);
                             borrow_arg = method ? method->borrowed_receiver() :
+                                (is_arc(*receiver) && e.text == "clone") ||
                                 (receiver->kind == Kind::Text && e.text == "clone") ||
                                 (receiver->kind == Kind::Cell && (e.text == "get" || e.text == "set")) ||
                                 (receiver->kind == Kind::Array && e.text == "len") ||
@@ -2603,14 +2643,19 @@ private:
                        source.kind == Kind::TaskScope || borrowed_live_capture(source, *context.future_parent)))
             fail(context.closure.body.pos, "E_BORROW", "an async move block cannot capture a borrow of `" + use.name + "`");
         require_storable_text(source, use.pos);
-        const bool owned = future ? is_owned(source) : source.kind == Kind::Cell;
+        const bool owned = future ? is_owned(source) : source.kind == Kind::Cell || is_arc(source);
         if (future && !storable_option_payload(source))
             fail(context.closure.body.pos, "E_TYPE", "an async move block cannot capture " + type_text(source));
         if (!future && !owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
             fail(use.pos, "E_TYPE", "a move closure cannot capture " + type_text(source) +
-                 "; supported captures are owned Cell<i32>, i32 and bool");
-        const bool borrowed_cell = owned && !future;
-        const Type param = borrowed_cell ? simple_type(Kind::CellRef) : static_cast<const Type&>(source);
+                 "; supported captures are owned Cell<i32>, Arc<T>, i32 and bool");
+        const bool borrowed_cell = source.kind == Kind::Cell && !future;
+        Type param = borrowed_cell ? simple_type(Kind::CellRef) : static_cast<const Type&>(source);
+        if (!future && is_arc(source)) {
+            if (source.shared_structure)
+                fail(use.pos, "E_BORROW", "a move closure must own its captured Arc handle");
+            param.shared_structure = true;
+        }
         auto& closure = context.closure;
         const auto insertion = closure.captures.size();
         closure.captures.push_back({use.name, owned});
@@ -2846,6 +2891,8 @@ private:
                      ? "a move closure requires an unannotated local let binding in a function"
                      : "a closure requires an unannotated local let binding in a function");
             const auto& closure = check_closure(value, scope);
+            for (const auto& capture : closure.captures)
+                if (capture.owned) note_drops(*scope.find(capture.name), value.pos);
             ExprInfo info;
             info.type = simple_type(Kind::Closure);
             info.type.closure = &closure;
@@ -4531,6 +4578,29 @@ private:
             return check_some(e, scope, want_i32, expect, path);
         ExprInfo info;
 
+        constexpr std::string_view arc_open = "Arc::<", arc_close = ">::new";
+        const bool arc_explicit = path.starts_with(arc_open) && path.ends_with(arc_close);
+        if (!owner && (path == "Arc::new" || arc_explicit) && !imported_module("Arc", path, e.pos)) {
+            require_arity(e, path, 1, e.args.size());
+            const Expr& arg = e.args.front();
+            std::optional<Type> explicit_type;
+            if (arc_explicit) explicit_type = scoped_type(std::string_view(path).substr(arc_open.size(),
+                path.size() - arc_open.size() - arc_close.size()), e.pos);
+            const Type* expected = explicit_type ? &*explicit_type : expect && is_arc(*expect)
+                ? &expect->structure->fields.front() : nullptr;
+            const Type actual = expected ? check_expected(arg, scope, *expected) : check_expr(arg, scope);
+            if (actual.kind == Kind::Never) return record(e, actual);
+            if (actual.shared_structure || actual.exclusive_structure)
+                fail(arg.pos, "E_BORROW", "Arc::new needs an owned value");
+            if (expected) require_signature_type(*expected, actual, arg.pos, "Arc payload");
+            require_storable_text(actual, arg.pos);
+            const Type& payload = expected ? *expected : actual;
+            info.builtin = Builtin::ArcNew;
+            info.type = struct_type(arc_type(payload, arg.pos));
+            note_drops(info.type, e.pos);
+            return record(e, std::move(info));
+        }
+
         if (path == "u8::try_from" && !imported_module("u8", path, e.pos)) {
             require_arity(e, path, 1, e.args.size());
             const auto input = simple_type(Kind::Int32);
@@ -5168,7 +5238,16 @@ private:
             : check_expr(target, scope);
         require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
         const std::string& name = e.text;
-        const Function* selected = receiver_method(receiver, name);
+        const bool shared_owner = is_arc(receiver);
+        if (shared_owner && name == "clone" && !e.method_type_argument) {
+            require_arity(e, ".clone", 0, e.args.size() - 1);
+            ExprInfo info;
+            info.method = Method::ArcClone;
+            info.type = struct_type(*receiver.structure);
+            return record(e, std::move(info));
+        }
+        const Type& target_type = arc_receiver_type(receiver);
+        const Function* selected = receiver_method(target_type, name);
         if (e.method_type_argument && !selected)
             fail(e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`");
         if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
@@ -5186,7 +5265,7 @@ private:
                 fail(e.pos, "E_TYPE", "a shared Cell reference supports only .get() and .set()");
         }
         if (selected) {
-            const auto& decl = *receiver.structure->decl;
+            const auto& decl = *target_type.structure->decl;
             if (decl.pos.file != e.pos.file) {
                 if (!decl.exported || !selected->exported)
                     fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
@@ -5201,14 +5280,20 @@ private:
                 ? specialize_method(*selected, *e.method_type_argument, e.pos) : *selected;
             if (decl.pos.file != e.pos.file)
                 require_imported_signature(method, e.pos, "." + name);
+            if (shared_owner && (!method.borrowed_receiver() || method.mutable_receiver()))
+                fail(e.pos, "E_BORROW", "an Arc payload supports only shared receiver methods");
             const auto invoke = [&](const Type& value) {
                 const Type result = check_user_call(e, method, "." + name, scope, nullptr, &value);
-                if (e.method_type_argument) analysis_.exprs.at(&e).method_template = selected;
+                auto& checked = analysis_.exprs.at(&e);
+                checked.arc_receiver = shared_owner;
+                if (e.method_type_argument) checked.method_template = selected;
+                if (shared_owner && (result.text_view || result.shared_structure || !result.text_loans.empty()))
+                    fail(e.pos, "E_BORROW", "a borrow may not escape an Arc receiver method");
                 return result;
             };
             if (!method.borrowed_receiver())
                 return invoke(receiver);
-            Type reference = receiver;
+            Type reference = target_type;
             reference.shared_structure = true;
             reference.exclusive_structure = method.mutable_receiver();
             if (reference.exclusive_structure) {
@@ -6165,7 +6250,6 @@ struct Value {
     std::uint16_t u16 = 0;
     std::uint32_t u32 = 0;
     std::int64_t i64 = 0;
-    std::shared_ptr<std::vector<Value>> closure;
     std::int32_t* cell_ref = nullptr; // 어휘적 대여는 소유 셀의 저장 위치를 넘지 않는다.
     I32Range range{};
     bool boolean = false;
@@ -6194,6 +6278,7 @@ struct Object {
     bool released = false;
     std::unique_ptr<live_io::Resource> resource;
     VectorRetainGap retain_gap{};
+    std::shared_ptr<ArcStorage<std::shared_ptr<Object>>> arc{};
 };
 
 // 소유권을 등록할 때의 토큰을 보관한다. 소유자가 바뀌면 기존 토큰으로 객체를 해제할 수 없다.
@@ -6422,6 +6507,8 @@ private:
         object.released = true;
         object.owner = 0;
         object.resource.reset();
+        if (auto arc = std::exchange(object.arc, {}); arc && arc->release())
+            release(Owned{arc->box, object.children});
         const Function* destructor = nullptr;
         if (object.structure && object.structure->decl->destructor) {
             destructor = &*object.structure->decl->destructor;
@@ -6894,12 +6981,14 @@ private:
         switch (e.kind) {
         case Expr::Kind::Closure:
         case Expr::Kind::MoveClosure: {
-            Value value;
-            value.closure = std::make_shared<std::vector<Value>>();
-            value.closure->reserve(meta.closure->captures.size());
-            for (const auto& capture : meta.closure->captures)
-                value.closure->push_back(env.find(capture.name)->value);
-            co_return value;
+            std::vector<Value> captures;
+            captures.reserve(meta.closure->captures.size());
+            for (const auto& capture : meta.closure->captures) {
+                Value& current = env.find(capture.name)->value;
+                captures.push_back(capture.owned ? take_field(current) : current);
+            }
+            if (captures.empty()) co_return Value{};
+            co_return own(nullptr, std::move(captures));
         }
         case Expr::Kind::AsyncMove: {
             std::vector<Value> captures;
@@ -7210,6 +7299,16 @@ private:
         switch (meta.builtin) {
         case Builtin::VecNew:
             co_return own(meta.type.structure, {});
+        case Builtin::ArcNew: {
+            Value payload = co_await eval(e.args.front(), env);
+            Value box = own(meta.type.structure, {std::move(payload)});
+            auto arc = std::make_shared<ArcStorage<std::shared_ptr<Object>>>(box.object);
+            Value handle = own(meta.type.structure, {});
+            // 상자의 소유자 토큰은 마지막 핸들을 정리할 때까지 공유한다.
+            box.object->owner = handle.object->children;
+            handle.object->arc = std::move(arc);
+            co_return handle;
+        }
         case Builtin::StringFrom:
             co_return co_await borrow(e.args.front(), env);
         case Builtin::TryFromU8: {
@@ -7355,12 +7454,12 @@ private:
             break;
         }
         if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
-        const auto captures = meta.closure && !meta.closure->captures.empty() ? env.find(e.text)->value.closure : nullptr;
-        const std::size_t hidden = captures ? captures->size() : 0;
+        const auto captures = meta.closure && !meta.closure->captures.empty() ? env.find(e.text)->value.object : nullptr;
+        const std::size_t hidden = captures ? captures->slots.size() : 0;
         std::vector<Value> args(hidden + e.args.size() + meta.default_arguments.size());
         for (std::size_t i = 0; i < hidden; ++i) {
-            auto& captured = captures->at(i);
-            if (meta.closure->captures[i].owned) {
+            auto& captured = captures->slots[i];
+            if (analysis_.signatures.at(meta.callee).params[i].kind == Kind::CellRef) {
                 Value reference;
                 reference.cell_ref = &captured.integer;
                 args[i] = std::move(reference);
@@ -7374,6 +7473,12 @@ private:
             if ((i == 0 && meta.callee->borrowed_receiver()) ||
                 (i < meta.borrowed_args.size() && meta.borrowed_args[i])) value = co_await borrow(arg, env);
             else value = co_await eval(arg, env);
+            if (i == 0 && meta.arc_receiver) {
+                while (value.object->arc) {
+                    Value payload = value.object->arc->box->slots.front();
+                    value = std::move(payload);
+                }
+            }
             args[hidden + meta.argument_slot(i)] = std::move(value);
         }
         for (const auto& [slot, value] : meta.default_arguments) {
@@ -7389,6 +7494,13 @@ private:
             co_return co_await eval_spawn(e, env);
         }
         Value receiver = co_await borrow(e.args[0], env); // 수신자는 빌려 쓰며 결코 이동하지 않는다.
+        if (meta.method == Method::ArcClone) {
+            Value clone = own(meta.type.structure, {});
+            clone.object->children = receiver.object->children;
+            clone.object->arc = receiver.object->arc;
+            clone.object->arc->retain();
+            co_return clone;
+        }
         if (meta.builtin == Builtin::StringFrom) co_return receiver;
         if (meta.method == Method::VecRetain) {
             auto& object = *receiver.object;
@@ -7492,7 +7604,7 @@ private:
             co_return Value{};
         }
         case Method::Clone:
-        case Method::None:
+        case Method::None: case Method::ArcClone:
             break;
         case Method::Spawn: case Method::SpawnJob: case Method::VecRetain:
             // 별도 실행 경로에서 인수를 처리한다.
@@ -7630,6 +7742,7 @@ struct CellMetadata {
         if (leaf.structure == marker) return true;
         if (leaf.structure->tuple)
             return std::ranges::any_of(leaf.structure->fields, [&](const Type& field) { return keeps_marker(field, marker); });
+        if (leaf.structure->arc) return keeps_marker(leaf.structure->fields.front(), marker);
         if (is_option(leaf)) return keeps_marker(option_payload(*leaf.structure), marker);
         if (!is_checked_result(leaf)) return false;
         return keeps_marker(result_success_type(*leaf.structure), marker) ||
@@ -7659,10 +7772,12 @@ struct CellMetadata {
         };
         collect_expired(analysis.explicit_results);
         collect_expired(analysis.options);
+        collect_expired(analysis.arcs);
         collect_expired(analysis.tuples);
         const auto is_expired = [&](const auto& entry) { return expired.contains(&entry.second.info); };
         std::erase_if(analysis.explicit_results, is_expired);
         std::erase_if(analysis.options, is_expired);
+        std::erase_if(analysis.arcs, is_expired);
         std::erase_if(analysis.tuples, is_expired);
         std::erase_if(markers, [&](const auto& marker) {
             return unused.contains(&marker->info);
@@ -7954,6 +8069,7 @@ std::string detail::type_identity(const Type& type) {
             return identity + ")";
         }
         if (structure.vector_element) return "Vec<" + type_identity(*structure.vector_element) + ">";
+        if (structure.arc) return "Arc<" + type_identity(structure.fields.front()) + ">";
         if (structure.coordinate_marker) return "struct:" + structure.coordinate_marker->qualified_name;
         return "nominal:" + scoped_name(structure.decl->pos.file, structure.decl->name);
     }

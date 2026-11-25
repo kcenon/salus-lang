@@ -586,7 +586,7 @@ class CompilerExamples(unittest.TestCase):
         for path, line, before, after in (
             ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (64, 10, "E_NAME")),
             ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (89, 10, "E_NAME")),
-            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (133, 16, "E_NAME")),
+            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (136, 21, "E_TYPE")),
         ):
             with self.subTest(path=path):
                 snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
@@ -608,7 +608,7 @@ class CompilerExamples(unittest.TestCase):
                     self.assertEqual((first["line"], first["column"], first["code"]), expected, first)
                     self.assertEqual(first["origin"], "source")
                 if path == "docs/05-network-hl7.md":
-                    self.assertIn("unknown function `Arc::new`", linked["diagnostics"][0]["message"])
+                    self.assertIn("bind a move closure to a local let", linked["diagnostics"][0]["message"])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_graph_resolves_original_pacs_and_hl7_imports(self):
@@ -689,6 +689,45 @@ fn main() {{}}
         ordinary = check(doc_omissions=False)
         self.assertEqual((ordinary.returncode, ordinary.stdout), (1, ""), ordinary)
         self.assertIn("[E_SYNTAX]", ordinary.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_mllp_arc_construction_and_gateway_fields_with_registered_types(self):
+        snippets = scan(ROOT)[1]
+        hl7 = next(block for block in snippets if (block.path, block.line) == ("docs/05-network-hl7.md", 121))
+        gateway = next(block for block in snippets if block.path == "examples/radiology_gateway.sal")
+        sections = audit.documented_sections(ROOT)
+        hl7_modules = sections[(hl7.path, hl7.line)]["doc_modules"]
+        imports = hl7.lines[123 - hl7.line:129 - hl7.line]
+        prefix = ["module proof;", *imports, "fn connect() -> Result<Arc<Client>> {"]
+        line = hl7.lines[133 - hl7.line]
+        source = "\n".join([*prefix, *([""] * (132 - len(prefix))), line, "Ok(fhir)", "}", ""])
+        self.assertEqual(source.splitlines()[132], line)
+
+        def check(path, context, source):
+            return subprocess.run([SALUS, "check", "--library", "--doc-omissions", *self.doc_module_options(context),
+                                   "--stdin", path], input=source, text=True, capture_output=True, timeout=10)
+
+        result = check(hl7.path, hl7_modules, source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+        pacs_modules = sections[("README.md", 47)]["doc_modules"]
+        modules = [m for m in [*pacs_modules, *hl7_modules]
+                   if m["module"] in ("med.pacs.store", "med.workflow", "med.fhir")]
+        prefix = ["module proof;", gateway.lines[35 - gateway.line], gateway.lines[43 - gateway.line],
+                  "import med.workflow.WorkflowDb;", "import med.fhir.Client;", "struct Ctx {"]
+        fields = gateway.lines[55 - gateway.line:59 - gateway.line]
+        source = "\n".join([*prefix, *([""] * (54 - len(prefix))), *fields, "}", '''
+fn wrap(db: WorkflowDb, quarantine: Quarantine, archive: Archive, fhir: Client) -> Ctx {
+    Ctx { db: Arc::new(db), quarantine: Arc::new(quarantine), archive: Arc::new(archive), fhir: Arc::new(fhir) }
+}
+fn client(ctx: &Ctx) -> Arc<Client> { ctx.fhir.clone() }
+'''])
+        self.assertEqual(source.splitlines()[54:58], fields)
+        result = check(gateway.path, modules, source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        wrong = check(gateway.path, modules, source.replace("-> Arc<Client>", "-> Arc<WorkflowDb>"))
+        self.assertEqual((wrong.returncode, wrong.stdout), (1, ""), wrong)
+        self.assertIn("expects Arc<med.workflow::WorkflowDb> but receives Arc<med.fhir::Client>", wrong.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_original_pacs_imports_resolve_documented_signatures_without_values(self):

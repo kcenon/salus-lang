@@ -1934,15 +1934,17 @@ private:
 
         if (is_punct("&")) {
             advance();
+            Lexer after_name = lexer_;
             if (is_word("mut")) {
                 advance();
                 if (cur_.kind != Tok::Ident || !is_live_handle_name(cur_.text))
                     unexpected("Bytes, TcpListener or TcpStream after '&mut'");
                 type.name = "&mut " + cur_.text;
-            } else if (is_word("Cell")) {
+            } else if (is_word("Cell") || (is_word("Arc") && after_name.next().text == "<")) {
+                const std::string name = cur_.text;
                 DepthGuard guard(*this, type.pos);
                 TypeRef referent = parse_type_atom(in_cast);
-                if (!referent.name.starts_with("Cell<")) unexpected("a type argument after '&Cell'");
+                if (!referent.name.starts_with(name + "<")) unexpected("a type argument after '&" + name + "'");
                 type.name = "&" + referent.name;
                 return type;
             } else if (is_word("str")) {
@@ -2013,7 +2015,7 @@ private:
             skip_trailing_comma();
             expect_close_angle("to close the Affine frame arguments");
             type.name = "Affine<" + from + "," + to + ">";
-        } else if (name == "Channel" || name == "Range" || name == "Cell" || name == "Vec" || name == "Option") {
+        } else if (name == "Channel" || name == "Range" || name == "Cell" || name == "Vec" || name == "Option" || name == "Arc") {
             advance();
             type.name = name;
             if (is_punct("<") && (name == "Channel" || !in_cast || single_type_cast_argument())) {
@@ -3096,14 +3098,14 @@ private:
             qualified = true;
             advance();
             if (is_punct("<")) {
-                const bool vector = path == "Vec";
-                if (generic_pending || (!vector && last_segment != "Point3" && last_segment != "Affine")) {
+                const bool element_type = path == "Vec" || path == "Arc";
+                if (generic_pending || (!element_type && last_segment != "Point3" && last_segment != "Affine")) {
                     syntax_error(cur_.pos, "generic arguments are only supported as "
-                                           "Vec::<T>, Point3::<Frame> and Affine::<Ras,Lps>");
+                                           "Vec::<T>, Arc::<T>, Point3::<Frame> and Affine::<Ras,Lps>");
                 }
                 mark(formatting::Role::GenericOpen);
                 advance();
-                std::string generics = vector ? parse_type().name : expect_frame();
+                std::string generics = element_type ? parse_type().name : expect_frame();
                 if (last_segment == "Affine") {
                     expect_punct(",", "between the Affine frame arguments");
                     generics += "," + expect_frame();

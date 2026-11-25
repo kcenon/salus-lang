@@ -3346,6 +3346,129 @@ export import helper.{Stats as PublicStats};
                 self.assertEqual(definition["range"], {"start": {"line": 1, "character": 31},
                                                        "end": {"line": 1, "character": 42}})
 
+    def test_arc_handles_share_one_payload_and_release_it_at_last_owner(self):
+        self.write('''module shared;
+import std.sync.Arc;
+struct Counter {
+    count: i32;
+    ~Counter() { trace::audit("counter released"); }
+    fn read(&self) -> i32 { self.count }
+}
+fn clone_borrowed(value: &Arc<Counter>) -> Arc<Counter> { value.clone() }
+fn main() {
+    let first: Arc<Counter> = Arc::new(Counter { count: 8 });
+    let remaining = {
+        let second = clone_borrowed(&first);
+        let nested = Arc::new(second);
+        io::println(nested.read());
+        first
+    };
+    trace::audit("first scope exited");
+    io::println(remaining.read());
+    let scalar: Arc<i32> = Arc::new(9);
+    let _ = scalar.clone();
+}
+''')
+        self.assert_engines((0, "8\n8\n", "audit:first scope exited\naudit:counter released\n"))
+
+    def test_arc_move_closure_can_supply_owned_futures_and_cancel_temporary_borrows(self):
+        source = '''module shared;
+struct Payload {
+    id: i32;
+    label: str;
+    ~Payload() { trace::audit(self.label); }
+    async fn read(&self, tick: i32) -> i32 {
+        time::sleep_until(tick).await;
+        self.id
+    }
+}
+fn arc(id: i32, label: str) -> Arc<Payload> { Arc::new(Payload { id, label }) }
+async fn main() {
+    let owner = arc(31, "shared");
+    let handler = move |delay: i32| {
+        let owner = owner.clone();
+        async move { owner.read(delay).await + 1 }
+    };
+    let first = handler(1);
+    let second = handler(2);
+    let _ = first;
+    io::println(second.await);
+    let cancelled = task::timeout_at(3, async |scope| {
+        let temp = arc(21, "cancelled").read(9).await;
+        io::println(temp);
+    }).await;
+    io::println(cancelled);
+    io::println(handler(4).await);
+}
+'''
+        self.write(source)
+        self.assert_engines((0, "32\nfalse\n32\n", "audit:cancelled\naudit:shared\n"))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.assertIn("-> Arc<Payload>", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+        navigation = self.inspect(source)
+        target = next(i for i, symbol in enumerate(navigation["symbols"]) if symbol["name"] == "read")
+        self.assertGreaterEqual(sum(o.get("symbol") == target for o in navigation["occurrences"]), 3)
+
+    def test_arc_panic_unwinds_only_the_final_handle_and_preserves_runtime_repl(self):
+        prefix = '''module shared;
+struct Held { label: str; ~Held() { trace::audit(self.label); }
+    fn tag(&self) -> i32 { 9 }
+    fn fail(&self, divisor: i32) -> i32 { 12 / divisor }
+}
+fn test() -> i32 { Arc::<Held>::new(Held { label: "ephemeral" }).clone().tag() }
+'''
+        self.write(prefix + '''fn main() {
+    let outer = Held { label: "outer" };
+    let owner = Arc::new(Held { label: "once" });
+    let another = owner.clone();
+    let dead = another.fail(0);
+}
+''')
+        self.assert_engines((1, "", "audit:once\naudit:outer\n" +
+                             f"{self.source}:4:46: [E_RUNTIME] i32 division by zero\n"))
+        self.write(prefix)
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for args in modes:
+            with self.subTest(args=args):
+                repl = self.repl("test()\n:quit\n", *args, self.source)
+                self.assertEqual((repl.returncode, repl.stdout, repl.stderr), (0, "9\n", "audit:<masked>\n"))
+
+    def test_arc_rejects_unsafe_access_moves_phi_and_task_arguments(self):
+        library = '''module shared;
+struct Record {
+    code: i32;
+    fn get(&self, extra: i32) -> i32 { self.code + extra }
+    fn take(self) -> i32 { self.code }
+    fn change(&mut self) { self.code = 7; }
+    async fn wait(&self) -> i32 { time::sleep_until(1).await; self.code }
+}
+fn own(payload: Arc<Record>) {}
+fn job(payload: (i32, Arc<Record>)) -> i32 { 0 }
+async fn child(payload: Arc<Record>) {}
+'''
+        for fragment, code, message in (
+            ("let duplicate = original; original.get(0);", "E_MOVE", "moved"),
+            ("let n = original.take();", "E_BORROW", "only shared receiver methods"),
+            ("original.change();", "E_BORROW", "only shared receiver methods"),
+            ("let n = original.code;", "E_NAME", "has no field"),
+            ("let delayed = original.wait();", "E_TYPE", "await the call directly"),
+            ("let closure = move || { own(original); };", "E_BORROW", "shared"),
+            ('let hidden = Arc::new(Phi::new("PRIVATE-SENTINEL")); io::println(hidden);', "E_PHI", "protected"),
+            ('let hidden = Arc::new(Phi::new("PRIVATE-SENTINEL")); io::println(f"{hidden}");', "E_PHI", "protected"),
+            ("task::scope(async |s| { s.spawn(child(original)); }).await;", "E_MOVE", "spawned task"),
+            ("task::scope(async |s| { s.spawn_parallel(job((1, original))); }).await;", "E_MOVE", "CPU job"),
+            ("let n = original.get({ original = Arc::new(Record { code: 5 }); 0 });", "E_MOVE", "shared"),
+        ):
+            with self.subTest(fragment=fragment):
+                diagnostic = self.reject(library + "async fn main() { var original = Arc::new(Record { code: 3 }); " +
+                                         fragment + " }\n", code)
+                self.assertIn(message, diagnostic)
+
     def test_explicit_generic_methods_preserve_nominal_types_and_ownership(self):
         self.modules({
             "lib/left.sal": "module lib.left; export struct Value { export code: i32; }\n",
