@@ -238,11 +238,11 @@ PARSER_CASES = (
     Case("E_SYNTAX-string-range-pattern", "범위 패턴의 경계는 i32 리터럴이어야 한다",
          "compiler/prototype/parse.cpp:2055", in_main('match "a" { "a".."b" => {}, _ => {} }'),
          (1, "", "$SRC:3:16: [E_SYNTAX] range patterns require i32 literals\n")),
-    Case("E_SYNTAX-bare-variant-pattern", "변형 패턴은 열거형 이름으로 한정해야 한다",
-         "compiler/prototype/parse.cpp:2105",
-         "module m;\nenum E { A, B }\nfn main() { let e = E::A; match e { A => {}, _ => {} } }\n",
-         (1, "", "$SRC:3:37: [E_SYNTAX] expected a qualified variant pattern such as 'A::Variant'; bare name "
-                 "patterns are not supported (use '_' to match any value)\n")),
+    Case("E_SYNTAX-bare-variant-pattern", "일반 페이로드 변형 패턴은 열거형 이름으로 한정해야 한다",
+         "compiler/prototype/parse.cpp:2528",
+         "module m;\nenum E { A(i32), B }\nfn main() { let e = E::A(1); match e { A(x) => {}, _ => {} } }\n",
+         (1, "", "$SRC:3:40: [E_SYNTAX] a variant pattern must be qualified with its enum type, "
+                 "as in Type::Variant; a bare name binds the whole value\n")),
     Case("E_SYNTAX-rest-not-last", "레코드 패턴의 '..'은 마지막에만 온다",
          "spec/grammar.ebnf (field_pats); compiler/prototype/parse.cpp:2163",
          "module m;\nenum E { A { x: i32, y: i32 } }\n"

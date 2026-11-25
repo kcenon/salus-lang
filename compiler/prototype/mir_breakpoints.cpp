@@ -26,12 +26,12 @@ void inspect_condition(const Expr& expr, std::set<std::string>& names) {
             expr.text != "*" && expr.text != "/") throw RuleError{"unsupported"};
         break;
     case Expr::Kind::Match:
-        break; // 대상과 모든 가드/본문은 이와 동일한 순수 스칼라 검사를 통과해야 한다.
     case Expr::Kind::IfLet: {
         inspect_condition(expr.args.front(), names);
         for (const MatchArm& arm : expr.arms) {
             const Expr& branch = expr.args[arm.value];
             std::set<std::string> free;
+            if (arm.guard) inspect_condition(expr.args[*arm.guard], free);
             if (branch.kind == Expr::Kind::Block) {
                 if (branch.body.size() != 1 || branch.body.front().kind != Statement::Kind::Tail)
                     throw RuleError{"unsupported"};

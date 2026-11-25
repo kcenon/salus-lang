@@ -577,7 +577,7 @@ class CompilerExamples(unittest.TestCase):
         for path, line, before, after in (
             ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (64, 10, "E_NAME")),
             ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (89, 10, "E_NAME")),
-            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (144, 21, "E_SYNTAX")),
+            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (126, 8, "E_MODULE_UNSUPPORTED")),
         ):
             with self.subTest(path=path):
                 snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
@@ -773,7 +773,7 @@ class CompilerExamples(unittest.TestCase):
         original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
         self.assertEqual(original["status"], "blocked", original)
         self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in original["diagnostics"]],
-                         [(127, 27, "E_MODULE_UNSUPPORTED", "source"), (144, 21, "E_SYNTAX", "source")])
+                         [(127, 27, "E_MODULE_UNSUPPORTED", "source")])
 
         prefix = '''module interface.adt;
 struct AdtA01 { n: i32; }
@@ -799,6 +799,44 @@ async fn handle() -> Result<void> {
         self.assertEqual((without_await.returncode, without_await.stdout), (1, ""))
         self.assertIn(f"{snippet.path}:{line}:{call.index('upsert') + 1}: [E_TYPE]", without_await.stderr)
         self.assertIn("await the call directly", without_await.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_match_binding_lines_and_their_separate_contexts(self):
+        snippets = scan(ROOT)[1]
+        hl7 = next(block for block in snippets if (block.path, block.line) == ("docs/05-network-hl7.md", 121))
+        gateway = next(block for block in snippets if block.path == "examples/radiology_gateway.sal")
+        version = ROOT / "tests/doc/prelude/med/hl7/v2/v251.sal"
+        declarations = '''struct Envelope;
+struct Ack { fn reject(msg: &Envelope, reason: str) -> Ack { Ack {} } }
+'''
+        head = ("module proof;\nimport med.hl7.v2.v251 as v251;\n" + declarations + '''
+fn event(message: v251::Message) -> str { "event" }
+fn decide(msg: Envelope, message: v251::Message) -> Result<Ack> {
+    match message {
+''').splitlines()
+        original = hl7.lines[144 - hl7.line]
+        source = "\n".join([*head, *([""] * (143 - len(head))), original, "    }", "}", ""])
+        command = [SALUS, "check", "--library", "--doc-module", f"med.hl7.v2.v251={version}", "--stdin", hl7.path]
+        missing_method = subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
+        self.assertEqual((missing_method.returncode, missing_method.stdout), (1, ""), missing_method)
+        self.assertIn(f"{hl7.path}:144:{original.index('event()') + 1}: [E_NAME]", missing_method.stderr)
+        typed = subprocess.run(command, input=source.replace("other.event()", "event(other)"),
+                               text=True, capture_output=True, timeout=10)
+        self.assertEqual((typed.returncode, typed.stdout, typed.stderr), (0, "", ""))
+
+        head = ("module proof;\n" + declarations + '''
+fn decide(msg: Envelope, code: i32) -> Result<Ack> {
+    match code {
+''').splitlines()
+        original = gateway.lines[134 - gateway.line]
+        source = "\n".join([*head, *([""] * (133 - len(head))), original, "    }", "}", ""])
+        command = [SALUS, "check", "--library", "--stdin", gateway.path]
+        missing_block = subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
+        self.assertEqual((missing_block.returncode, missing_block.stdout), (1, ""), missing_block)
+        self.assertIn(f"{gateway.path}:134:{original.index('return') + 1}: [E_SYNTAX]", missing_block.stderr)
+        wrapped = source.replace("=> return ", "=> { return ").replace('")),   //', '")); },   //')
+        accepted = subprocess.run(command, input=wrapped, text=True, capture_output=True, timeout=10)
+        self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_hl7_and_fhir_explicit_method_calls_with_nominal_context(self):

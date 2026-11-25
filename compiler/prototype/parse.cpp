@@ -1756,7 +1756,7 @@ private:
             const std::string keyword = cur_.text;
             stmt.is_mutable = keyword == "var";
             advance();
-            std::vector<Pattern> patterns = parse_alternatives(true);
+            std::vector<Pattern> patterns = parse_alternatives();
             reject_pattern_guard("a " + keyword + " statement");
             stmt.annotation.pos = stmt.pos;
             if (is_punct(":")) {
@@ -2323,7 +2323,7 @@ private:
         Expr node = make_node(kind, pos, {});
         if (patterned) {
             advance();
-            auto patterns = parse_alternatives(true);
+            auto patterns = parse_alternatives();
             reject_pattern_guard(loop ? "a while-let" : "an if-let");
             expect_punct("=", loop ? "after the while-let pattern" : "after the if-let pattern");
             node.arms.push_back(MatchArm{std::move(patterns), std::nullopt, 1});
@@ -2368,7 +2368,7 @@ private:
                                    "prototype; iterate a fixed array with 'for pattern in array'");
         }
         Expr node = make_node(Expr::Kind::For, pos, {});
-        auto patterns = parse_alternatives(true);
+        auto patterns = parse_alternatives();
         reject_pattern_guard("a for loop");
         if (!is_word("in")) unexpected("'in' after the for pattern");
         advance();  // 'in'
@@ -2424,15 +2424,14 @@ private:
         return false;
     }
 
-    // `pattern { '|' pattern }`를 구문 분석한다.  조건(let / if-let) 패턴은
-    // 값 전체를 바인딩하는 단순 이름도 추가로 받는다.
-    std::vector<Pattern> parse_alternatives(bool conditional) {
+    // `pattern { '|' pattern }`를 구문 분석한다.
+    std::vector<Pattern> parse_alternatives() {
         std::vector<Pattern> patterns;
-        patterns.push_back(parse_pattern(conditional));
+        patterns.push_back(parse_pattern());
         while (is_punct("|")) {
             mark(formatting::Role::PatternOr);
             advance();
-            patterns.push_back(parse_pattern(conditional));
+            patterns.push_back(parse_pattern());
         }
         return patterns;
     }
@@ -2457,7 +2456,7 @@ private:
         return value;
     }
 
-    Pattern parse_pattern(bool conditional = false, int depth = 0) {
+    Pattern parse_pattern(int depth = 0) {
         const Position pos = cur_.pos;
         if (is_punct("(")) {
             DepthGuard guard(*this, pos);
@@ -2494,13 +2493,11 @@ private:
         }
         if (cur_.kind == Tok::FormatStart)
             syntax_error(pos, "use a plain string literal in a pattern");
-        if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(conditional, depth);
-        if (conditional && cur_.kind == Tok::Ident) expect_name("a variable name");  // 예약어
+        if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(depth);
+        if (cur_.kind == Tok::Ident) expect_name("a variable name");  // 예약어
         if (cur_.kind != Tok::Number && !is_punct("-"))
-            unexpected(conditional ? "a variable name, boolean, string literal, signed i32 literal, "
-                                     "i32 range, qualified variant or '_' pattern"
-                                   : "a boolean, string literal, signed i32 literal, i32 range, "
-                                     "qualified variant or '_' pattern");
+            unexpected("a variable name, boolean, string literal, signed i32 literal, "
+                       "i32 range, qualified variant or '_' pattern");
         const auto lo = pattern_integer();
         if (!is_range_op()) return {.kind = Pattern::Kind::Integer, .pos = pos, .lo = lo, .hi = lo, .fields = {}};
         const bool inclusive = is_punct("..=");
@@ -2517,7 +2514,7 @@ private:
     // `Type::Variant { field, field: name, field: _, .. }`를 구문 분석한다.  패턴은
     // 타입 이름 위치에 놓이고 변형 이름을 따로 기록하며,
     // 둘의 해석은 검사기에 맡긴다.
-    Pattern parse_variant_pattern(bool conditional, int depth = 0) {
+    Pattern parse_variant_pattern(int depth) {
         Pattern pattern{.kind = Pattern::Kind::Variant, .pos = cur_.pos, .fields = {}};
         const std::string type = expect_name("an enum type name in the pattern");
         if (is_punct("<")) {
@@ -2526,7 +2523,7 @@ private:
         const bool qualified = is_punct("::");
         const bool bare_tuple = (type == "Ok" || type == "Err" || type == "Some") && is_punct("(");
         const bool bare_none = type == "None" && !is_punct("(") && !is_punct("{");
-        if (!qualified && !bare_tuple && conditional) {
+        if (!qualified && !bare_tuple) {
             if (is_punct("(") || is_punct("{")) {
                 syntax_error(pattern.pos, "a variant pattern must be qualified with its enum "
                                           "type, as in Type::Variant; a bare name binds the "
@@ -2537,11 +2534,6 @@ private:
             pattern.contextual_none = bare_none;
             pattern.variant_pos = pattern.pos;
             return pattern;
-        }
-        if (!qualified && !bare_tuple && !bare_none) {
-            syntax_error(pattern.pos, "expected a qualified variant pattern such as '" + type +
-                                          "::Variant'; bare name patterns are not supported "
-                                          "(use '_' to match any value)");
         }
         if (depth >= kMaxNesting)
             syntax_error(pattern.pos, "pattern nesting is too deep; bind the payload and match it separately");
@@ -2641,7 +2633,7 @@ private:
             syntax_error(cur_.pos, "'..' is only supported as the last entry of a record "
                                    "pattern, e.g. Type::Variant { field, .. }");
         }
-        return parse_pattern(true, depth);
+        return parse_pattern(depth);
     }
 
     Expr parse_match() {
@@ -2658,7 +2650,7 @@ private:
         while (!is_punct("}")) {
             start_line(formatting::Before::Line);
             MatchArm arm{};
-            arm.patterns = parse_alternatives(false);
+            arm.patterns = parse_alternatives();
             if (is_word("if")) {
                 advance();
                 arm.guard = node.args.size();

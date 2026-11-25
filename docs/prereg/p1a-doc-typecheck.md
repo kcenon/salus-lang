@@ -844,3 +844,12 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 - **영상 게이트웨이** · 후속 진단 가운데 **107행 55열** 제네릭 메서드 호출의 `E_SYNTAX`가 없어졌다. 최초 진단은 **29행 1열** 모듈 속성의 `E_SYNTAX`다. [독립 파일](../../examples/radiology_gateway.sal)
 
 세 원문의 바이트와 등록된 전체 문서 문맥은 동일하다. 축소 검사는 제품 MLLP·FHIR 구현 없이 호출과 패턴의 명목 타입을 검사한다. 설계 문법은 안내서 포함 129/129다. 원문 98건의 시제품 판정은 통과 58, 기대 진단 일치 4, 차단 29, 불일치 0, 유보 7이며 최초 구문 오류 17건도 유지된다. [원문과 축소 대조 시험](../../tests/doc/test_compiler_examples.py) · [감사 명령](../../tools/doccheck/README.md)
+
+## `match`의 전체 값 바인딩
+
+`match value { other if condition(other) => first(other), remaining => second(remaining) }`에서 두 이름은 각각 자기 분기의 전체 값에 붙는다. 대상 식은 한 번 평가한다. 가드에서 소유 값을 읽거나 빌릴 수 있으며 가드가 거짓이면 다음 분기에 원래 값이 남는다. 선택한 분기 본문은 소유 값과 소유 필드를 이동할 수 있다. 가드 없는 이름 분기는 나머지 경우를 모두 덮고, 이후 분기는 도달 불가로 진단한다. `|`의 각 대안은 같은 이름을 같은 타입으로 바인딩한다. `Option`의 `None`은 대상 타입에 따라 변형으로 해석하고 다른 대상에서는 일반 이름으로 쓴다. `Some(…)`, `Ok(…)`, `Err(…)`, 한정자 있는 변형과 기존 대상 타입 범위를 유지했다. AST·MIR·네이티브에서 분기 선택, 단일 평가, 소유 값 해제가 일치했다. REPL, 서식, 정의 이동과 디버거의 순수 스칼라 중단 조건에서 분기 범위를 확인했다. [CLI 회귀](../../tests/prototype/test_cli.py)
+
+- **§5.2 MLLP 서버** · 바이트를 유지한 전체 원문은 등록된 문맥에서 **126행 8열** `med.hl7.v2` 선택 import의 `E_MODULE_UNSUPPORTED`에서 먼저 멈춘다. 등록을 끄면 **127행 27열**의 모듈 별칭 진단이 먼저다. **144행**만 실제 문서용 `v251::Message` 및 합성 `Ack` 문맥에 옮긴 대조는 **144행 72열**의 미지원 `other.event()`에서 `E_NAME`을 냈다. 그 호출만 `event(other)`로 바꾼 대조는 `other`를 명목 `v251::Message` 인자로 전달한다. [§5.2 원문](../05-network-hl7.md#mllp-서버와-자동-ack)
+- **영상 게이트웨이** · 전체 원문의 최초 진단은 **29행 1열** 모듈 속성의 `E_SYNTAX`다. **134행 21열** 이름 패턴의 후속 오류가 없어졌고 같은 줄 **30열**에서 식 자리의 `return`이 `E_SYNTAX`다. 같은 줄을 합성 `i32` 대상에 둔 대조도 동일한 구문 진단을 내며, `return`을 블록으로 감싸면 `other`를 보간하는 분기가 타입 검사를 통과한다. [게이트웨이 원문](../../examples/radiology_gateway.sal#L134)
+
+`eb66673` 대비 두 원문 바이트와 문서 등록, 98건의 분류는 같다. 통과 58건, 기대 진단 일치 4건, 차단 29건, 불일치 0건, 유보 7건이다. 최초 진단이 `E_SYNTAX`인 원문은 17건에서 16건으로 줄었고 설계 문법은 안내서 포함 129/129다. 축소 검사의 합성 선언은 제품 HL7 응답과 연결하지 않는다. [원문과 축소 대조 시험](../../tests/doc/test_compiler_examples.py) · [문서 감사](../../tools/doccheck/README.md)

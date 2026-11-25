@@ -13326,6 +13326,115 @@ fn main() { io::println(f(7)); }''', "3\n")
                 diagnostic = self.reject(program(f"match {subject} {{ {arms} }};"), "E_MATCH", 3)
                 self.assertIn(reason, diagnostic)
 
+    def test_match_whole_binding_guards_preserve_single_evaluation_and_ownership(self):
+        self.write('''module proof;
+struct Token { id: i32; label: str; ~Token() { trace::audit(self.label); } }
+enum Packet { Data(Token), Missing }
+fn load(n: i32, label: str) -> Packet {
+    trace::audit("evaluated");
+    Packet::Data(Token { id: n, label: label })
+}
+fn take(packet: Packet) -> i32 {
+    match packet { Packet::Data(token) => token.id, Packet::Missing => -1 }
+}
+fn inspect(id: i32) -> bool { io::println(id); id == 1 }
+fn route(n: i32, label: str) -> i32 {
+    match (n, load(n, label)) {
+        whole if inspect(whole.0) => take(whole.1) + 10,
+        whole if inspect(whole.0 + 1) => take(whole.1) + 20,
+        remaining => take(remaining.1),
+    }
+}
+fn main() {
+    io::println(route(1, "first"));
+    io::println(route(0, "second"));
+    io::println(route(4, "fallback"));
+    let message = load(7, "enum");
+    io::println(match message { Packet::Missing => -1, whole => take(whole) });
+}
+''')
+        self.assert_engines((0, "1\n11\n0\n1\n20\n4\n5\n4\n7\n",
+                             "audit:evaluated\naudit:first\naudit:evaluated\naudit:second\n"
+                             "audit:evaluated\naudit:fallback\naudit:evaluated\naudit:enum\n"))
+
+    def test_match_whole_binding_shadows_only_its_arm_and_preserves_variant_lookup(self):
+        source = '''module proof;
+enum Response { Status(i32), Closed }
+fn outcome() -> Result<i32> { Ok(4) }
+fn choose(n: i32) -> i32 {
+    let item: i32 = 20;
+    let chosen = match n { item if item > 0 => item, item | item => item + 100 };
+    chosen + item
+}
+fn main() {
+    let absent: i32? = None;
+    let result: i32 = match absent { None => 1, Some(n) => n };
+    let same: i32 = match Response::Status(5) { None => match None {
+        Response::Status(n) => n,
+        Response::Closed => 0,
+    } };
+    let success: i32 = match outcome() { Ok(n) => n, Err(_) => 0 };
+    let local: i32 = match 8 { Ok => Ok };
+    io::println(result + same + success + local);
+    io::println(choose(2));
+    io::println(choose(-1));
+}
+'''
+        self.write(source)
+        self.assert_engines((0, "18\n22\n119\n", ""))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.assertIn("item | item => item + 100", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+        report = self.inspect(source)
+        guarded = next(i for i, item in enumerate(report["symbols"])
+                       if item["name"] == "item" and item["selectionRange"]["start"] == {"line": 5, "character": 27})
+        self.assertEqual(sum(1 for hit in report["occurrences"] if hit.get("symbol") == guarded), 3)
+        self.assertEqual([hit["detail"] for hit in report["occurrences"] if hit.get("detail") == "Option::None"],
+                         ["Option::None"])
+
+        for expression, code, message in (
+            ("match true { name if true => name }", "E_MATCH", "non-exhaustive"),
+            ("match true { name => name, false => true }", "E_MATCH", "unreachable"),
+            ("match true { name | _ => name }", "E_MATCH", "same names and types"),
+            ("match true { name | other => name }", "E_MATCH", "same names and types"),
+            ("{ match true { name => name }; name }", "E_NAME", "unknown name"),
+            ('match Phi::new("PRIVATE-SENTINEL") { whole => whole }', "E_PHI", "protected subject"),
+        ):
+            with self.subTest(expression=expression):
+                self.assertIn(message, self.reject(program(expression + ";"), code))
+        self.assertIn("only borrowed here", self.reject(GUARDS + '''
+enum Packet { Data(Guard), Missing }
+fn consume(packet: Packet) -> bool { false }
+fn route(packet: Packet) -> bool {
+    match packet { whole if consume(whole) => true, rest => consume(rest) }
+}
+fn main() {}
+''', "E_MOVE"))
+
+    def test_match_whole_binding_is_visible_in_debugger_conditions_and_repl(self):
+        self.write('''module proof;
+fn main() {
+    let source: i32 = 7;
+    io::println(source);
+}
+''')
+        run = invoke("debug", self.source,
+                     stdin="b 4 if match source { local if local < 1 => false, result => result == 7 }\nc\nlocals\nc\n")
+        self.assertEqual((run.returncode, run.stdout), (0, "7\n"), run.stderr)
+        self.assertIn("source: i32 = 7", run.stderr)
+        self.assertNotIn("not in scope", run.stderr)
+        self.write("module proof; fn source() -> i32 { 7 }")
+        expression = "match source() { n if n < 1 => 0, rest => rest + 1 }\n"
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for options in modes:
+            with self.subTest(options=options):
+                repl = self.repl(expression + ":type " + expression + ":quit\n", *options, self.source)
+                self.assertEqual((repl.returncode, repl.stdout, repl.stderr), (0, "8\ni32\n", ""))
+
     def test_match_checks_patterns_guards_types_and_moves(self):
         for expr, code in [
             ("match 0 { true => 0, _ => 1 }", "E_TYPE"),
