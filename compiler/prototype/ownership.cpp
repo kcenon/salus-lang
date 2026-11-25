@@ -393,9 +393,12 @@ private:
         case K::Range:
         case K::Array:
         case K::Repeat:
-        case K::Construct:
         case K::Tuple:
             for (const Expr& a : e.args) expr(a, Mode::Move);
+            break;
+        case K::Construct:
+            if (e.update_base) struct_update(e);
+            else for (const Expr& a : e.args) expr(a, Mode::Move);
             break;
         }
         if (state_.live && facts_(e).diverges) state_.live = false;
@@ -680,27 +683,53 @@ private:
             return;
         }
         // 임시 값이나 인덱싱된 요소에서 프로젝션한 필드다.
-        if (moving) {
-            const Expr* cur = &e.args[0];
-            while (true) {
-                if (cur->kind == Expr::Kind::Index)
-                    fail(e.pos, "cannot move field '" + e.text + "' out of an indexed array element");
-                if (facts_(*cur).has_destructor)
-                    fail(e.pos, "cannot move field '" + e.text + "' out of a value whose type has a destructor");
-                if (cur->kind != Expr::Kind::Field) break;
-                cur = &cur->args[0];
-            }
-        }
+        if (moving) require_movable_projection(e.args.front(), e.text, e.pos);
         expr(e.args[0], Mode::Borrow);
     }
 
-    void use_place(const Place& p, const Expr& e) const {
+    void require_movable_projection(const Expr& receiver, std::string_view field, Position pos) const {
+        const Expr* cur = &receiver;
+        while (true) {
+            if (cur->kind == Expr::Kind::Index)
+                fail(pos, "cannot move field '" + std::string(field) + "' out of an indexed array element");
+            if (facts_(*cur).has_destructor)
+                fail(pos, "cannot move field '" + std::string(field) + "' out of a value whose type has a destructor");
+            if (cur->kind != Expr::Kind::Field) break;
+            cur = &cur->args.front();
+        }
+    }
+
+    void struct_update(const Expr& e) {
+        for (std::size_t i = 0; i < e.fields.size(); ++i) expr(e.args[i], Mode::Move);
+        if (!state_.live) return;
+        const Expr& base = e.args.back();
+        auto place = place_of(base);
+        if (!place) expr(base, Mode::Borrow);
+        if (!state_.live) return;
+        const auto inherited = queries_.update_fields(e);
+        if (place) {
+            if (inherited.empty()) use_place(*place, base, false);
+            place->receivers.push_back(&base);
+            for (const auto& field : inherited) {
+                place->path.emplace_back(field.name);
+                if (field.owned) move_place(*place, base);
+                else use_place(*place, base);
+                place->path.pop_back();
+            }
+        } else {
+            for (const auto& field : inherited)
+                if (field.owned) require_movable_projection(base, field.name, base.pos);
+        }
+    }
+
+    void use_place(const Place& p, const Expr& e, bool check_children = true) const {
         if (!state_.live || p.var < 0) return;
         require_receiver_access(p, e.pos);
         auto it = state_.moved.find(p.var);
         if (it == state_.moved.end()) return;
         for (const Path& m : it->second) {
             if (!overlaps(m, p.path)) continue;
+            if (!check_children && m.size() > p.path.size()) continue;
             if (m.size() > p.path.size())
                 fail(e.pos, "use of partially moved value '" + describe(p.root, p.path) + "': field '" +
                                 describe(p.root, m) + "' was moved");

@@ -52,8 +52,13 @@ struct MoveFacts {
 };
 
 struct MoveQueries {
+    struct UpdateField {
+        std::string_view name;
+        bool owned;
+    };
     std::function<MoveFacts(const Expr&)> expression;
     std::function<bool(const Pattern&)> variant_pattern;
+    std::function<std::vector<UpdateField>(const Expr&)> update_fields;
 };
 
 // 일반 함수나 소멸자 하나에 대한 흐름 민감 아핀 이동 분석이다.

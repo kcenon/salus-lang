@@ -797,3 +797,23 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k module
 python3 -IB tests/doc/test_compiler_examples.py -k external_module -k infusion_rate_module_constant
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 구조체 갱신 리터럴
+
+`Type { field: value, ..base }`는 명시 필드를 쓴 순서대로 평가하고, 같은 명목 타입의 기반 식을 한 번 평가한다. 명시 필드가 모든 자리를 채울 때도 기반 식은 실행한다. 가져올 필드는 선언 순서로 읽는다. 소유 필드는 이동하고 복사 가능한 필드는 복사한다. 이름이나 투영 경로로 준 기반의 덮어쓴 자리에는 원래 값이 남는다. 앞서 이동한 필드가 모두 명시 필드로 덮이면 기반의 아직 살아 있는 필드를 가져올 수 있다. 공유 대여·배열 첨자·소멸자 규칙은 일반 필드 투영과 같고, 외부 모듈의 비공개 필드도 그대로 막는다. 명시한 값 뒤에 기반을 붙이면 쉼표로 구분한다. `field: a..b`는 종전과 같은 범위 식이다. [설계 §2.5](../02-syntax.md#25-구조체-소멸자-메서드) · [CLI 대조](../../tests/prototype/test_cli.py)
+
+세 실행기에서 명시 필드 `?`와 기반 식 `?`·조기 반환·패닉의 정리를 대조했다. 탈출 전 만든 명시 필드는 만든 순서의 역순으로 해제한다. 임시 기반의 남은 필드와 새 구조체로 이동한 필드는 각자의 수명에 한 번씩 해제된다. 서식 검사와 정의 이동에서도 기반 식을 일반 식으로 처리한다.
+
+| 원문 | 전체 검사 | 별도 축소 실행 |
+|---|---|---|
+| §5.2 FHIR 변환 | **172행 9열** `..`의 `E_SYNTAX`가 사라졌다. 현재 첫 진단은 **167행 24열** `v251::AdtA01`의 `E_NAME`이다. 이 블록에는 `v251`을 연결하는 import가 없다. | 172행의 `..r4::Patient::default()` 원문을 같은 행에 두고 합성 `Patient`에서 명시 값 `12`와 물려받은 `inherited`를 확인했다. |
+| §6.7 볼륨 생성 | 원래 표지에 따라 장기 과제로 유보한다. | 194–196행의 명시 필드와 `..VolumeOptions::default()`를 원래 행에 두고, 합성 타입으로 `0.01 mm`, `Resample`, 물려받은 불리언 `true`를 확인했다. |
+
+합성 실행에 쓰인 선언은 제품 FHIR·HL7 변환이나 볼륨 처리 서명을 확정하지 않는다. `6f00ce4`와 비교해 전체 감사의 원문 해시 및 98건 분류는 같고, 전체 검사에서 진단이 달라진 원문은 FHIR 변환 한 건이다. 차단 원문의 최초 구문 오류는 18건에서 17건, 안내서 포함 설계 문법은 129/129다. [원문 줄 실행 대조](../../tests/doc/test_compiler_examples.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k struct_update
+python3 -IB tests/doc/test_compiler_examples.py -k struct_update
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

@@ -1218,15 +1218,29 @@ private:
         }
         if (meta.variant || e.kind == K::Construct || e.kind == K::Tuple) {
             const Index header = meta.variant ? 1 : 0;
-            std::vector<Index> fields(header + e.args.size());
+            const Index explicit_count = e.args.size() - e.update_base.has_value();
+            std::vector<Index> fields(header + explicit_count + meta.inherited_fields.size());
             if (meta.variant) {
                 fields[0] = slot(Type::I32);
                 fn_.code[append(Op::Integer, e.pos, fields[0])].integer = meta.variant->tag;
             }
-            for (Index i = 0; i < e.args.size(); ++i) {
+            for (Index i = 0; i < explicit_count; ++i) {
                 const Index value = expression(e.args[i], scope);
                 if (!live_) return none;
                 fields.at(header + meta.field_indices.at(i)) = value;
+            }
+            if (e.update_base) {
+                const Expr& base = e.args.back();
+                const Index source = expression(base, scope, true);
+                if (!live_) return none;
+                const auto& layout = analysis_.exprs.at(&base).type.structure->fields;
+                for (const auto index : meta.inherited_fields) {
+                    const Type field_type = types_.lower(layout.at(index), base.pos);
+                    const Index field = slot(field_type);
+                    const auto op = types_.owns(field_type) ? Op::TakeField : Op::Field;
+                    fn_.code[append(op, base.pos, field, {source})].target = index;
+                    fields.at(index) = field;
+                }
             }
             const Index dst = slot(type);
             const Index at = append(Op::MakeStruct, e.pos, dst, std::move(fields));

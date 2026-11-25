@@ -181,6 +181,7 @@ struct ExprInfo {
     const VariantInfo* variant = nullptr; // 단위, 튜플 또는 이름 있는 열거형 생성자다.
     Method method = Method::None;     // Method 표현식의 해석된 메서드다.
     std::size_t field_index = 0;      // 필드 투영이다.
+    std::vector<std::size_t> inherited_fields; // 구조체 갱신에서 기반 값으로부터 읽는 선언 순서의 필드다.
     std::vector<std::size_t> field_indices; // 소스 순서의 초기화자다.
     bool unit_result_argument = false; // 값 없는 Ok 인자도 효과를 평가한다.
     std::optional<std::int64_t> i64_literal;

@@ -3100,6 +3100,9 @@ fn consume(value: Bytes) { ... }
     def test_documentation_control_omissions_preserve_the_surrounding_checks(self):
         cases = (
             ("fn f(b: bool) { if b { ... } else if b { ... } else { ... } }", None, ""),
+            ("struct Flag { ready: bool; } fn f(base: Flag) { if (Flag { ..base }).ready { ... } }", None, ""),
+            ("struct Flag { ready: bool; } fn f(base: Flag) { if Flag { ..base }.ready { ... } }",
+             "E_SYNTAX", "wrap it in parentheses"),
             ("fn f(b: bool) { while b { /* brief */ ... } while let true = b { ... } }", None, ""),
             ("fn f() { for n in 0..3 { ... } for n in [1, 2] { ... } }", None, ""),
             ("fn f(b: bool) { if let flag = b { ... } else { ... } }", None, ""),
@@ -3138,6 +3141,7 @@ fn consume(value: Bytes) { ... }
         for program in (
             "fn f() { if true { ...; io::println(4); } }",
             "fn f() { while true { .. . } }",
+            "fn f(b: bool) { if b { ...; io::println(4); } }",
             "fn f() { match true { ... } }",
             "fn f() { for await n in [1, 2] { ... } }",
             "fn f() { loop { ... } }",
@@ -3149,7 +3153,7 @@ fn consume(value: Bytes) { ... }
                                         input="module sample;\n" + program, capture_output=True, text=True, timeout=10)
                 self.assertEqual((result.returncode, result.stdout), (1, ""), result)
                 self.assertIn("[E_SYNTAX]", result.stderr)
-        self.write("module sample; fn main() { if true { ... } }")
+        self.write("module sample; fn main() { let b = true; if b { ... } }")
         executable = self.source.with_suffix(".bin")
         for args in (("check", "--library"), ("run",), ("run", "--engine", "mir"),
                      ("build", "-o", executable)):
@@ -3157,6 +3161,7 @@ fn consume(value: Bytes) { ... }
                 result = invoke(*args, self.source)
                 self.assertEqual((result.returncode, result.stdout), (1, ""), result)
                 self.assertIn("[E_SYNTAX]", result.stderr)
+                self.assertNotIn("wrap it in parentheses", result.stderr)
         self.assertFalse(executable.exists())
         self.source.with_name("helper.sal").write_text("module helper; export fn f() { while false { ... } }", encoding="utf-8")
         linked = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
@@ -3340,6 +3345,133 @@ export import helper.{Stats as PublicStats};
                 self.assertEqual(report["definitionSources"][str(definition["source"])]["path"], "bridge.sal")
                 self.assertEqual(definition["range"], {"start": {"line": 1, "character": 31},
                                                        "end": {"line": 1, "character": 42}})
+
+    def test_struct_update_keeps_named_replacements_and_moves_only_inherited_fields(self):
+        source = '''module update_test;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+struct Pair { first: Token; second: Token; serial: i32; }
+struct Box { pair: Pair; }
+fn token(label: str) -> Token { io::println(label); Token { label } }
+fn base() -> Pair {
+    io::println("base");
+    Pair { first: token("old first"), second: token("old second"), serial: 7 }
+}
+fn only_copy(old: &Pair) -> Pair {
+    Pair { second: token("new copy second"), first: token("new copy first"), ..old }
+}
+fn main() {
+    {
+        let holder = Box { pair: base() };
+        let fresh = Pair { serial: 0, first: token("new first"), ..holder.pair };
+        io::println(holder.pair.first.label);
+        io::println(fresh.second.label);
+        let rescued = holder.pair.first;
+        let rebuilt = Pair { first: token("rebuilt first"), second: token("rebuilt second"), ..holder.pair };
+        let copied = only_copy(&rebuilt);
+        io::println(copied.serial);
+    };
+    let next = Pair { first: token("temporary first"), ..base() };
+    io::println(next.second.label);
+    let full = Pair { serial: 42, second: token("full second"), first: token("full first"), ..base() };
+    io::println(full.serial);
+}
+'''
+        self.write(source)
+        self.assert_engines((0,
+                             "base\nold first\nold second\nnew first\nold first\nold second\n"
+                             "rebuilt first\nrebuilt second\nnew copy second\nnew copy first\n7\n"
+                             "temporary first\nbase\nold first\nold second\nold second\n"
+                             "full second\nfull first\nbase\nold first\nold second\n42\n",
+                             "audit:new copy second\naudit:new copy first\naudit:rebuilt second\naudit:rebuilt first\n"
+                             "audit:old first\naudit:old second\naudit:new first\n"
+                             "audit:old first\naudit:old second\naudit:old first\naudit:full second\naudit:full first\n"
+                             "audit:old second\naudit:temporary first\n"))
+        parsed = self.inspect(source)
+        names = {i for i, s in enumerate(parsed["symbols"]) if s["name"] == "holder"}
+        self.assertEqual(len(names), 1)
+        self.assertGreaterEqual(sum(o.get("symbol") in names for o in parsed["occurrences"]), 4)
+        formatted = invoke("fmt", self.source)
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertIn("..holder.pair", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+
+    def test_struct_update_unwinds_explicit_fields_on_return_error_and_panic(self):
+        prelude = '''module update_test;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+struct Packet { first: Token; second: Token; third: Token; }
+fn token(label: str) -> Token { io::println(label); Token { label } }
+fn base() -> Packet {
+    io::println("base");
+    Packet { first: token("old first"), second: token("old second"), third: token("old third") }
+}
+fn failed() -> Result<Packet> {
+    let inside = token("base local");
+    Err(Error::OutOfRange(3, 0, 1))
+}
+fn try_token() -> Result<Token> { Err(Error::OutOfRange(3, 0, 1)) }
+'''
+        for initializer, out, audit in (
+            ('first: token("first"), second: token("second"), third: try_token()?, ..base()',
+             "first\nsecond\n", "audit:second\naudit:first\n"),
+            ('first: token("first"), second: token("second"), ..failed()?',
+             "first\nsecond\nbase local\n", "audit:base local\naudit:second\naudit:first\n"),
+            ('first: token("first"), second: token("second"), ..{ return Ok(0); }',
+             "first\nsecond\n", "audit:second\naudit:first\n"),
+        ):
+            with self.subTest(initializer=initializer):
+                self.write(prelude + f"fn run() -> Result<i32> {{ let made = Packet {{ {initializer} }}; Ok(1) }}\n"
+                           "fn main() { let _ = run(); }\n")
+                self.assert_engines((0, out, audit))
+        panic = '    let made = Packet { first: token("first"), second: token("second"), ..{ assert(false); base() } };'
+        self.write(prelude + f'fn main() {{\n    let outer = token("outer");\n{panic}\n}}\n')
+        line = prelude.count("\n") + 3
+        column = panic.index("assert") + 1
+        self.assert_engines((1, "outer\nfirst\nsecond\n", "audit:second\naudit:first\naudit:outer\n"
+                             f"{self.source}:{line}:{column}: [E_RUNTIME] assertion failed\n"))
+
+    def test_struct_update_checks_same_identity_privacy_and_partial_move_limits(self):
+        self.modules({
+            "lib/alpha.sal": ("module lib.alpha; export struct Data { export value: i32; } "
+                              "export struct Secret { export value: i32; private_value: i32; } "
+                              "export fn secret() -> Secret { Secret { value: 1, private_value: 2 } }"),
+            "lib/beta.sal": "module lib.beta; export struct Data { export value: i32; }",
+            "lib/bridge.sal": "module lib.bridge; export import lib.alpha.{Data as Renamed};",
+        })
+        prefix = '''module proof;
+import lib.alpha;
+import lib.beta;
+import lib.bridge.Renamed;
+struct Token { value: i32; }
+struct Pair { token: Token; copy: i32; }
+struct Guard { token: Token; copy: i32; ~Guard() {} }
+struct Share { handle: AtomicI32; copy: i32; }
+enum Variant { Data { value: i32 } }
+'''
+        self.write(prefix + 'fn main() { let base = Renamed { value: 4 }; let result = alpha::Data { ..base }; io::println(result.value); }')
+        self.assert_engines((0, "4\n", ""))
+        for signature, statement, code, phrase in (
+            ("base: beta::Data", "let result = alpha::Data { value: 1, ..base };", "E_TYPE", "struct update base"),
+            ("base: alpha::Secret", "let result = alpha::Secret { value: 1, ..base };", "E_MODULE_PRIVATE", "private_value"),
+            ("base: Variant", "let result = Variant::Data { ..base };", "E_TYPE", "enum variant"),
+            ("base: Pair", "let result = Pair { copy: 1, copy: 2, ..base };", "E_NAME", "initialized twice"),
+            ("base: Pair", "let result = Pair { absent: 1, ..base };", "E_NAME", "no field"),
+            ("base: Pair", "let taken = base.token; let result = Pair { ..base };", "E_MOVE", "base.token"),
+            ("base: Pair", "let taken = base; let result = Pair { token: Token { value: 0 }, copy: 1, ..base };",
+             "E_MOVE", "moved value"),
+            ("base: &Pair", "let result = Pair { ..base };", "E_MOVE", "only borrowed here"),
+            ("base: &Share", "let result = Share { ..base };", "E_BORROW", "mutable shared handle"),
+            ("base: Guard", "let result = Guard { copy: 1, ..base };", "E_MOVE", "has a destructor"),
+            ("base: [Pair; 1]", "let result = Pair { ..base[0] };", "E_MOVE", "indexed array element"),
+            ("base: Pair", "let result = Pair { ..base, };", "E_SYNTAX", "struct update base"),
+        ):
+            with self.subTest(statement=statement):
+                source = prefix + f"fn demo({signature}) {{ {statement} }}\nfn main() {{}}"
+                self.write(source)
+                check = invoke("check", self.source)
+                self.assertEqual((check.returncode, check.stdout), (1, ""), check.stderr)
+                self.assertIn(f"[{code}]", check.stderr)
+                self.assertIn(phrase, check.stderr)
 
     def test_anonymous_tuples_context_patterns_projection_and_tools(self):
         source = '''module proof;

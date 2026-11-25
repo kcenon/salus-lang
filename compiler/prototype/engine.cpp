@@ -790,6 +790,16 @@ public:
         return {
             [this](const Expr& expr) { return move_facts(expr); },
             [this](const Pattern& pattern) { return analysis_.pattern_variant(pattern) != nullptr; },
+            [this](const Expr& update) {
+                const auto& base = analysis_.exprs.at(&update.args.back()).type;
+                std::vector<MoveQueries::UpdateField> fields;
+                if (base.kind == Kind::Struct) {
+                    for (const auto index : analysis_.exprs.at(&update).inherited_fields)
+                        fields.push_back({base.structure->decl->fields.at(index).name,
+                                          is_owned(base.structure->fields.at(index))});
+                }
+                return fields;
+            },
         };
     }
 
@@ -2381,6 +2391,19 @@ private:
                     borrow_arg = e.kind == Expr::Kind::Format ||
                         (e.kind == Expr::Kind::Binary && is_comparison(e.text)) ||
                         (e.kind == Expr::Kind::Call && borrows_call_arguments(e));
+                    if (e.update_base && i + 1 == e.args.size()) {
+                        if (const Type* base = place_type(place_type, e.args[i]); base && base->kind == Kind::Struct) {
+                            const auto& structure = *base->structure;
+                            borrow_arg = true;
+                            for (std::size_t field = 0; field < structure.fields.size(); ++field) {
+                                if (is_owned(structure.fields[field]) &&
+                                    std::ranges::find(e.fields, structure.decl->fields[field].name, &FieldName::name) == e.fields.end()) {
+                                    borrow_arg = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
                 if (closure.closure_async && i == 0) {
                     borrow_arg |= (e.kind == Expr::Kind::Unary && e.text == "&") || e.kind == Expr::Kind::Assign;
@@ -4007,6 +4030,23 @@ private:
         if (structure.decl->omitted_body && !e.fields.empty())
             omitted_field(structure, e.fields.front().name, e.fields.front().pos);
         check_initializers(e, scope, structure, structure.decl->fields, info);
+        if (e.update_base) {
+            if (structure.decl->omitted_body)
+                fail(*e.update_base, "E_DOC_FRAGMENT", "a struct update needs the omitted fields of `" + e.text + "`");
+            const Expr& base = e.args.back();
+            const bool shared = shared_structure_place(base, scope);
+            Type base_type = shared && base.kind == Expr::Kind::Name
+                ? check_name(base, scope, true) : check_expected(base, scope, info.type);
+            base_type.shared_structure = base_type.exclusive_structure = false;
+            require_signature_type(info.type, base_type, base.pos, "struct update base");
+            if (shared) {
+                for (const auto index : info.inherited_fields) {
+                    const Kind kind = leaf_type(structure.fields.at(index)).kind;
+                    if (kind == Kind::Atomic || kind == Kind::Channel)
+                        fail(base.pos, "E_BORROW", "a shared structure parameter cannot expose a mutable shared handle");
+                }
+            }
+        }
         note_drops(info.type, e.pos);
         return record(e, std::move(info));
     }
@@ -4048,6 +4088,7 @@ private:
     Type check_variant(const Expr& e, const Scope& scope, const StructInfo& owner, VariantForm form) {
         const VariantInfo& variant = lookup_variant(owner, e.text, e.pos);
         if (variant.decl->form != form) fail(e.pos, "E_TYPE", "constructor form does not match variant `" + e.text + "`");
+        if (e.update_base) fail(*e.update_base, "E_TYPE", "a struct update is not available for an enum variant");
         if (owner.decl->pos.file != e.pos.file) {
             for (std::size_t i = 0; i < variant.fields.size(); ++i) {
                 const std::string& field = variant.decl->fields[i].name;
@@ -4068,7 +4109,8 @@ private:
                             const std::vector<Parameter>& fields, ExprInfo& info) {
         if (e.kind == Expr::Kind::Call) require_arity(e, e.text, layout.fields.size(), e.args.size());
         std::vector<bool> initialized(layout.fields.size());
-        for (std::size_t i = 0; i < e.args.size(); ++i) {
+        const std::size_t explicit_count = e.args.size() - e.update_base.has_value();
+        for (std::size_t i = 0; i < explicit_count; ++i) {
             std::size_t index = i;
             if (e.kind == Expr::Kind::Construct) {
                 const FieldName& field = e.fields.at(i);
@@ -4090,7 +4132,9 @@ private:
             info.field_indices.push_back(index);
         }
         for (std::size_t i = 0; i < initialized.size(); ++i) {
-            if (!initialized[i]) {
+            if (initialized[i]) continue;
+            if (e.update_base) info.inherited_fields.push_back(i);
+            else {
                 fail(e.pos, "E_TYPE", "missing field `" + fields[i].name + "` in `" + e.text + "`");
             }
         }
@@ -6347,12 +6391,15 @@ private:
         return own(structure, std::move(payload));
     }
 
-    Value take_first_payload(Value& carrier) {
-        Value& slot = carrier.object->slots.at(1);
+    Value take_field(Value& slot) {
         if (!slot.object) return slot;
         Value moved = std::exchange(slot, Value{});
         adopt(moved);
         return moved;
+    }
+
+    Value take_first_payload(Value& carrier) {
+        return take_field(carrier.object->slots.at(1));
     }
 
     [[noreturn]] void propagate_error(Value value, const StructInfo* target) {
@@ -6373,16 +6420,23 @@ private:
 
     coop::Routine<Value> construct(const Expr& e, const ExprInfo& meta, Env& env) {
         std::vector<Value> values;
-        for (const Expr& arg : e.args) {
-            Value value = co_await eval(arg, env); // 부분 생성은 소스의 평가 순서를 유지한다.
+        const std::size_t explicit_count = e.args.size() - e.update_base.has_value();
+        for (std::size_t i = 0; i < explicit_count; ++i) {
+            Value value = co_await eval(e.args[i], env); // 부분 생성은 소스의 평가 순서를 유지한다.
             if (!meta.unit_result_argument) values.push_back(std::move(value));
         }
+        // 이름이나 필드 경로의 기반 값은 제자리에서 읽는다. 옮기지 않은 필드는
+        // 원본에 남고 임시 기반 값은 일반 임시값 수명 규칙으로 정리한다.
+        Value base;
+        if (e.update_base) base = co_await borrow(e.args.back(), env);
         const auto* structure = meta.type.structure;
         const std::size_t header = meta.variant ? 1 : 0;
-        std::vector<Value> slots(header + values.size());
+        std::vector<Value> slots(header + values.size() + meta.inherited_fields.size());
         if (meta.variant) slots.front().integer = meta.variant->tag;
         for (std::size_t i = 0; i < values.size(); ++i)
             slots.at(header + meta.field_indices.at(i)) = std::move(values[i]);
+        for (const auto index : meta.inherited_fields)
+            slots.at(index) = take_field(base.object->slots.at(index));
         co_return own(structure, std::move(slots));
     }
 
@@ -6623,15 +6677,7 @@ private:
         }
         case Expr::Kind::Field: {
             const Value receiver = co_await borrow(e.args[0], env);
-            Value& slot = receiver.object->slots.at(meta.field_index);
-            if (!slot.object) {
-                Value copy = slot;
-                co_return copy;
-            }
-            // 일반 구조체에서 소유 필드를 이동해 내면 그 슬롯을 비운다.
-            Value moved = std::exchange(slot, Value{});
-            adopt(moved);
-            co_return moved;
+            co_return take_field(receiver.object->slots.at(meta.field_index));
         }
         case Expr::Kind::Await: {
             // 검사된 async 호출이나 메서드는 일반 평가 경로에서 실행된다.

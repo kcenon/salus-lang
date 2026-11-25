@@ -3143,17 +3143,21 @@ private:
         return node;
     }
 
-    // cur_가 '{'에 있을 때, 뒤따르는 토큰이 `ident :`인지 알려 준다
-    // (이름 있는 필드 초기화로, 블록 문장을 시작할 수 없다).
+    // 이름 있는 필드나 기반 식을 가진 리터럴과 조건의 블록을 구별한다.
+    // 문서의 `{ ... }` 표지에서 세 번째 점은 갱신의 기반 식이 될 수 없다.
     bool brace_opens_named_initializer() const {
         Lexer probe = lexer_;
         const Token first = probe.next();
+        if (first.kind == Tok::Punct && first.text == "..") {
+            const Token base = probe.next();
+            return base.kind != Tok::End && !(base.kind == Tok::Punct && (base.text == "." || base.text == "}"));
+        }
         if (first.kind != Tok::Ident || is_reserved(first.text)) return false;
         const Token second = probe.next();
         return second.kind == Tok::Punct && second.text == ":";
     }
 
-    // `Name { field: expr, shorthand, }`를 구문 분석한다.  현재 토큰은
+    // `Name { field: expr, shorthand, ..base }`를 구문 분석한다. 현재 토큰은
     // 여는 중괄호이고, `pos`는 구조체 이름의 위치다.
     Expr parse_construct(Position pos, std::string name) {
         DepthGuard guard(*this, cur_.pos);
@@ -3162,6 +3166,14 @@ private:
         advance();  // '{'
         while (!is_punct("}")) {
             if (cur_.kind == Tok::End) unexpected("'}' to close the struct literal");
+            if (is_punct("..")) {
+                node.update_base = cur_.pos;
+                mark(formatting::Role::Prefix);
+                advance();
+                node.args.push_back(parse_expression());
+                if (!is_punct("}")) unexpected("'}' after the struct update base");
+                break;
+            }
             FieldName field;
             field.pos = cur_.pos;
             field.name = expect_name("a field name in the struct literal");
@@ -3177,7 +3189,7 @@ private:
                 advance();
                 continue;
             }
-            if (!is_punct("}")) unexpected("',' or '}' in the struct literal");
+            if (!is_punct("}") && !is_punct("..")) unexpected("',' or '}' in the struct literal");
         }
         advance();  // '}'
         seal(node);

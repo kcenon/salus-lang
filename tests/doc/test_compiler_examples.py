@@ -878,6 +878,59 @@ async fn handle() -> Result<void> {
         self.assertEqual((ran.returncode, ran.stdout, ran.stderr), expected)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_struct_update_preserves_the_original_fhir_and_volume_lines(self):
+        snippets = scan(ROOT)[1]
+        fhir = next(s for s in snippets if (s.path, s.line) == ("docs/05-network-hl7.md", 165))
+        volume = next(s for s in snippets if (s.path, s.line) == ("docs/06-pacs-3d.md", 192))
+        (self.root / "probe").mkdir()
+        (self.root / "probe/r4.sal").write_text(
+            "module probe.r4; export struct Patient { export index: i32; export label: str; "
+            "export fn default() -> Patient { Patient { index: 0, label: \"inherited\" } } }\n")
+        for snippet, first, last, header, tail, expected in (
+            (fhir, 172, 172,
+             ["module witness;", "import probe.r4;", "fn main() {", "    let patient = r4::Patient { index: 12,"],
+             ["    };", "    io::println(patient.index);", "    io::println(patient.label);", "}"],
+             "12\ninherited\n"),
+            (volume, 194, 196,
+             ["module witness;", "enum TiltPolicy { Resample, Keep }",
+              "struct VolumeOptions { spacing_tolerance: f64[mm]; gantry_tilt: TiltPolicy; inherited: bool;",
+              "    fn default() -> VolumeOptions { "
+              "VolumeOptions { spacing_tolerance: 1[mm], gantry_tilt: TiltPolicy::Keep, inherited: true } }",
+              "}", "fn main() {", "    let options = VolumeOptions {"],
+             ["    };", "    io::println(options.spacing_tolerance);",
+              "    match options.gantry_tilt { TiltPolicy::Resample => io::println(true), "
+              "TiltPolicy::Keep => io::println(false) };", "    io::println(options.inherited);", "}"],
+             "0.01 mm\ntrue\ntrue\n"),
+        ):
+            with self.subTest(path=snippet.path):
+                prefix = [*header[:-1], *([""] * (first - 1 - len(header))), header[-1]]
+                exact = snippet.lines[first - snippet.line:last - snippet.line + 1]
+                source = "\n".join([*prefix, *exact, *tail, ""])
+                self.assertEqual(source.splitlines()[first - 1:last], exact)
+                entry = self.root / "entry.sal"
+                entry.write_text(source)
+                for engine in ("ast", "mir"):
+                    run = subprocess.run([SALUS, "run", "--engine", engine, entry], text=True,
+                                         capture_output=True, timeout=10)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
+                native = self.root / "native"
+                build = subprocess.run([SALUS, "build", "-o", native, entry], text=True, capture_output=True, timeout=30)
+                self.assertEqual((build.returncode, build.stdout, build.stderr), (0, "", ""))
+                run = subprocess.run([native], text=True, capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_struct_update_does_not_hide_the_next_fhir_original_diagnostic(self):
+        snippet = next(s for s in scan(ROOT)[1] if (s.path, s.line) == ("docs/05-network-hl7.md", 165))
+        marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line,
+                  "mode": "normal", "detail": "normal", "expectations": []}
+        result = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(result["status"], "blocked", result)
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in result["diagnostics"]],
+                         [(167, 24, "E_NAME", "source")])
+        self.assertIn("unknown type `v251::AdtA01`", result["diagnostics"][0]["message"])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_omissions_are_limited_to_the_explicit_document_prelude(self):
         fixture = ROOT / "tests/doc/prelude/med/doc_ownership.sal"
         entry = self.root / "proof.sal"
