@@ -1,0 +1,11 @@
+module med.hl7.v2;
+
+// §5.2의 수신 메시지와 ACK 서명이다. 버전별 메시지는 별도 모듈에서 선언한다.
+export struct Message {
+    export fn typed<T>(&self) -> Result<T> { ... }
+}
+
+export struct Ack {
+    export fn accept(msg: &Message) -> Ack { ... }
+    export fn reject(msg: &Message, reason: str) -> Ack { ... }
+}

@@ -39,6 +39,15 @@ class CompilerExamples(unittest.TestCase):
         self.assertEqual(len(snippets), 1)
         return snippets[0]
 
+    @staticmethod
+    def doc_module_options(modules):
+        args = []
+        for module in modules:
+            args.extend(("--doc-module", f'{module["module"]}={ROOT / module["source"]}'))
+            if module.get("public"):
+                args.extend(("--doc-public", module["module"]))
+        return args
+
     def test_hoisted_token_and_korean_column_map_to_physical_source(self):
         raw = '> let label = "한글"; let value: i32 = true;'
         snippet = self.snippet("# 문서\n> ~~~salus\n> let a: i32 = 0;\n"
@@ -577,7 +586,7 @@ class CompilerExamples(unittest.TestCase):
         for path, line, before, after in (
             ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (64, 10, "E_NAME")),
             ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (89, 10, "E_NAME")),
-            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (126, 8, "E_MODULE_UNSUPPORTED")),
+            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (133, 16, "E_NAME")),
         ):
             with self.subTest(path=path):
                 snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
@@ -598,6 +607,8 @@ class CompilerExamples(unittest.TestCase):
                     first = item["diagnostics"][0]
                     self.assertEqual((first["line"], first["column"], first["code"]), expected, first)
                     self.assertEqual(first["origin"], "source")
+                if path == "docs/05-network-hl7.md":
+                    self.assertIn("unknown function `Arc::new`", linked["diagnostics"][0]["message"])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_graph_resolves_original_pacs_and_hl7_imports(self):
@@ -612,11 +623,7 @@ class CompilerExamples(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
-                module_args = []
-                for module in sections[(path, line)]["doc_modules"]:
-                    module_args.extend(("--doc-module", f'{module["module"]}={ROOT / module["source"]}'))
-                    if module.get("public"):
-                        module_args.extend(("--doc-public", module["module"]))
+                module_args = self.doc_module_options(sections[(path, line)]["doc_modules"])
                 original_import = snippet.lines[import_line - snippet.line]
                 others = {"README.md": "import med.pacs.sop as direct;",
                           "docs/05-network-hl7.md": "fn accept(value: &v251::AdtA01) {}"}.get(path, "")
@@ -630,6 +637,58 @@ class CompilerExamples(unittest.TestCase):
                 self.assertEqual((unsupported.returncode, unsupported.stdout), (1, ""), unsupported)
                 self.assertIn(f"{entry}:{import_line}:", unsupported.stderr)
                 self.assertIn("[E_MODULE_UNSUPPORTED]", unsupported.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_external_hl7_fhir_context_resolves_original_imports_and_connection_signatures(self):
+        path = "docs/05-network-hl7.md"
+        snippet = next(block for block in scan(ROOT)[1] if (block.path, block.line) == (path, 121))
+        modules = audit.documented_sections(ROOT)[(path, 121)]["doc_modules"]
+        imports = snippet.lines[123 - snippet.line:129 - snippet.line]
+        opening = snippet.lines[133 - snippet.line].split("Arc::new(", 1)[1].removesuffix(");")
+        binding = snippet.lines[135 - snippet.line].strip()
+        acceptance = snippet.lines[142 - snippet.line]
+        source = "\n".join(["module proof;", *imports, "import med.hl7.v2.mllp as direct;", f'''
+fn connect() -> Result<Client> {{
+    let fhir: Client = {opening};
+    Ok(fhir)
+}}
+fn bind() -> Result<direct::Server> {{
+    let server: mllp::Server = {binding};
+    Ok(server)
+}}
+fn accept(msg: Message) -> Result<Ack> {{
+{acceptance}
+}}
+fn reject(msg: Message) -> Ack {{ Ack::reject(&msg, "synthetic reason") }}
+fn main() {{}}
+'''])
+
+        def check(code=source, configured=modules, doc_omissions=True):
+            flags = ["--doc-omissions"] if doc_omissions else []
+            return subprocess.run([SALUS, "check", "--library", *flags, *self.doc_module_options(configured),
+                                   "--stdin", path], input=code, text=True, capture_output=True, timeout=10)
+
+        positive = check()
+        self.assertEqual((positive.returncode, positive.stdout, positive.stderr), (0, "", ""))
+        child = "med.hl7.v2.mllp"
+        for configured, message in (
+            ([entry for entry in modules if entry["module"] != child], "[E_NAME] module `med.hl7.v2` has no member `mllp`"),
+            ([dict(entry, public=False) if entry["module"] == child else entry for entry in modules],
+             "[E_MODULE_PRIVATE] `mllp`"),
+            ([entry for entry in modules if entry["module"] != "med.fhir"], "[E_MODULE_UNSUPPORTED] selected imports"),
+            ([], "[E_MODULE_UNSUPPORTED] import aliases"),
+        ):
+            with self.subTest(message=message):
+                result = check(configured=configured)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertIn(message, result.stderr)
+        invalid = check(source.replace("auth: Smart::from_env()", "auth: Tls::from_env()"))
+        self.assertEqual((invalid.returncode, invalid.stdout), (1, ""), invalid)
+        self.assertIn("[E_TYPE]", invalid.stderr)
+        self.assertIn("expects med.fhir::Smart but receives std.net::Tls", invalid.stderr)
+        ordinary = check(doc_omissions=False)
+        self.assertEqual((ordinary.returncode, ordinary.stdout), (1, ""), ordinary)
+        self.assertIn("[E_SYNTAX]", ordinary.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_original_pacs_imports_resolve_documented_signatures_without_values(self):
@@ -805,18 +864,18 @@ async fn handle() -> Result<void> {
         snippets = scan(ROOT)[1]
         hl7 = next(block for block in snippets if (block.path, block.line) == ("docs/05-network-hl7.md", 121))
         gateway = next(block for block in snippets if block.path == "examples/radiology_gateway.sal")
-        version = ROOT / "tests/doc/prelude/med/hl7/v2/v251.sal"
-        declarations = '''struct Envelope;
-struct Ack { fn reject(msg: &Envelope, reason: str) -> Ack { Ack {} } }
-'''
-        head = ("module proof;\nimport med.hl7.v2.v251 as v251;\n" + declarations + '''
+        modules = audit.documented_sections(ROOT)[(hl7.path, hl7.line)]["doc_modules"]
+        head = '''module proof;
+import med.hl7.v2.{Message, Ack};
+import med.hl7.v2.v251 as v251;
 fn event(message: v251::Message) -> str { "event" }
-fn decide(msg: Envelope, message: v251::Message) -> Result<Ack> {
+fn decide(msg: Message, message: v251::Message) -> Result<Ack> {
     match message {
-''').splitlines()
+'''.splitlines()
         original = hl7.lines[144 - hl7.line]
         source = "\n".join([*head, *([""] * (143 - len(head))), original, "    }", "}", ""])
-        command = [SALUS, "check", "--library", "--doc-module", f"med.hl7.v2.v251={version}", "--stdin", hl7.path]
+        command = [SALUS, "check", "--library", "--doc-omissions", *self.doc_module_options(modules),
+                   "--stdin", hl7.path]
         missing_method = subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
         self.assertEqual((missing_method.returncode, missing_method.stdout), (1, ""), missing_method)
         self.assertIn(f"{hl7.path}:144:{original.index('event()') + 1}: [E_NAME]", missing_method.stderr)
@@ -824,10 +883,12 @@ fn decide(msg: Envelope, message: v251::Message) -> Result<Ack> {
                                text=True, capture_output=True, timeout=10)
         self.assertEqual((typed.returncode, typed.stdout, typed.stderr), (0, "", ""))
 
-        head = ("module proof;\n" + declarations + '''
+        head = '''module proof;
+struct Envelope;
+struct Ack { fn reject(msg: &Envelope, reason: str) -> Ack { Ack {} } }
 fn decide(msg: Envelope, code: i32) -> Result<Ack> {
     match code {
-''').splitlines()
+'''.splitlines()
         original = gateway.lines[134 - gateway.line]
         source = "\n".join([*head, *([""] * (133 - len(head))), original, "    }", "}", ""])
         command = [SALUS, "check", "--library", "--stdin", gateway.path]
@@ -843,18 +904,19 @@ fn decide(msg: Envelope, code: i32) -> Result<Ack> {
         path = "docs/05-network-hl7.md"
         snippets = {block.line: block for block in scan(ROOT)[1] if block.path == path}
         call = snippets[121].lines[139 - 121]
-        witness = self.put("med/hl7/typed_witness.sal", '''module med.hl7.typed_witness;
-export struct Envelope { export fn typed<T>(&self) -> Result<T> { ... } }
+        modules = audit.documented_sections(ROOT)[(path, 121)]["doc_modules"]
+        alternative = self.put("med/hl7/v2/v231.sal", '''module med.hl7.v2.v231;
+export struct AdtA01;
+export enum Message { AdtA01(AdtA01) }
 ''')
-        version = ROOT / "tests/doc/prelude/med/hl7/v2/v251.sal"
-        commands = [SALUS, "check", "--library", "--doc-omissions", "--doc-module",
-                    f"med.hl7.typed_witness={witness}", "--doc-module", f"med.hl7.v2.v251={version}"]
+        commands = [SALUS, "check", "--library", "--doc-omissions", *self.doc_module_options(modules),
+                    "--doc-module", f"med.hl7.v2.v231={alternative}"]
         prefix = '''module proof;
-import med.hl7.typed_witness.Envelope;
+import med.hl7.v2.Message;
 import med.hl7.v2.v251 as v251;
-enum LocalMessage { AdtA01(v251::AdtA01) }
+import med.hl7.v2.v231 as v231;
 fn accept(adt: &v251::AdtA01) {}
-fn check(msg: &Envelope) -> Result<void> {
+fn check(msg: &Message) -> Result<void> {
 '''.splitlines()
         body = "\n".join([*prefix, *([""] * (138 - len(prefix))), call,
                           "v251::Message::AdtA01(adt) => accept(&adt)", "}", "Ok(())", "}", ""])
@@ -866,14 +928,21 @@ fn check(msg: &Envelope) -> Result<void> {
         typed_result = subprocess.run([*commands, "--stdin", path], input=result_pattern, text=True,
                                       capture_output=True, timeout=10)
         self.assertEqual((typed_result.returncode, typed_result.stdout, typed_result.stderr), (0, "", ""))
-        for arm, message in (("LocalMessage::AdtA01(adt)", "expected a variant of `v251::Message`"),
+        for arm, message in (("v231::Message::AdtA01(adt)", "expected a variant of `v251::Message`"),
                              ("Result::Ok(adt)", "expected a variant of `v251::Message`")):
             invalid = subprocess.run([*commands, "--stdin", path], text=True, capture_output=True, timeout=10,
                                      input=body.replace("v251::Message::AdtA01(adt)", arm))
             self.assertEqual((invalid.returncode, invalid.stdout), (1, ""), invalid)
             self.assertIn(f"{path}:140:1: [E_TYPE]", invalid.stderr)
             self.assertIn(message, invalid.stderr)
-        denied = subprocess.run([SALUS, "check", "--library", witness], capture_output=True, text=True, timeout=10)
+        wrong_result = body + "fn mismatched(msg: &Message) -> Result<Message> { msg.typed::<v251::Message>() }\n"
+        invalid = subprocess.run([*commands, "--stdin", path], input=wrong_result, text=True,
+                                 capture_output=True, timeout=10)
+        self.assertEqual((invalid.returncode, invalid.stdout), (1, ""), invalid)
+        self.assertIn("[E_TYPE]", invalid.stderr)
+        self.assertIn("expects Result<med.hl7.v2::Message> but receives Result<med.hl7.v2.v251::Message>", invalid.stderr)
+        denied = subprocess.run([SALUS, "check", "--library", ROOT / "tests/doc/prelude/med/hl7/v2.sal"],
+                                capture_output=True, text=True, timeout=10)
         self.assertEqual(denied.returncode, 1, denied.stderr)
         self.assertIn("[E_SYNTAX]", denied.stderr)
 

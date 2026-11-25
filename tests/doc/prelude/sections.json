@@ -70,7 +70,12 @@
     "line": 121,
     "snippet_sha256": "a1049002f2a91e2d618c5351d326bba4f469b827f492ecfcf2ae5227243082b4",
     "doc_modules": [
-      {"module": "med.hl7.v2.v251", "source": "tests/doc/prelude/med/hl7/v2/v251.sal"}
+      {"module": "std.env", "source": "tests/doc/prelude/std/env.sal"},
+      {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
+      {"module": "med.hl7.v2", "source": "tests/doc/prelude/med/hl7/v2.sal"},
+      {"module": "med.hl7.v2.mllp", "source": "tests/doc/prelude/med/hl7/v2/mllp.sal", "public": true},
+      {"module": "med.hl7.v2.v251", "source": "tests/doc/prelude/med/hl7/v2/v251.sal"},
+      {"module": "med.fhir", "source": "tests/doc/prelude/med/fhir.sal"}
     ]
   }
 ]

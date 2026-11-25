@@ -853,3 +853,13 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 - **영상 게이트웨이** · 전체 원문의 최초 진단은 **29행 1열** 모듈 속성의 `E_SYNTAX`다. **134행 21열** 이름 패턴의 후속 오류가 없어졌고 같은 줄 **30열**에서 식 자리의 `return`이 `E_SYNTAX`다. 같은 줄을 합성 `i32` 대상에 둔 대조도 동일한 구문 진단을 내며, `return`을 블록으로 감싸면 `other`를 보간하는 분기가 타입 검사를 통과한다. [게이트웨이 원문](../../examples/radiology_gateway.sal#L134)
 
 `eb66673` 대비 두 원문 바이트와 문서 등록, 98건의 분류는 같다. 통과 58건, 기대 진단 일치 4건, 차단 29건, 불일치 0건, 유보 7건이다. 최초 진단이 `E_SYNTAX`인 원문은 17건에서 16건으로 줄었고 설계 문법은 안내서 포함 129/129다. 축소 검사의 합성 선언은 제품 HL7 응답과 연결하지 않는다. [원문과 축소 대조 시험](../../tests/doc/test_compiler_examples.py) · [문서 감사](../../tools/doccheck/README.md)
+
+## MLLP 문서 모듈 연결
+
+§8.6 등록은 §5.2 MLLP 서버 블록의 원문 해시 `a1049002f2a91e2d618c5351d326bba4f469b827f492ecfcf2ae5227243082b4`에 묶여 있다. 기존 `std.env`, `std.net`, `med.hl7.v2.v251`과 새 `med.hl7.v2`, 공개 자식 `med.hl7.v2.mllp`, `med.fhir`를 연결한다. `mllp`는 모듈이고 `Message`와 `Ack`는 부모의 명목 타입이다. 원래 선택 import와 별도의 직접 별칭은 같은 `mllp::Server` 타입을 가리킨다. [등록 목록](../../tests/doc/prelude/sections.json)
+
+- **133행**의 `Client::connect`를 바깥 `Arc::new`에서 분리한 대조는 기존 `env::get`의 소유 `String`과 `Smart::from_env()?`로 얻은 `Smart`를 전달한다. 이 매개변수 타입과 `Result<Client>`는 해당 호출을 검사하는 문맥이다. **135행**의 `Server::bind`는 원문 주소와 `tls: Tls::from_env()?`로 `Result<Server>`를 검사한다. FHIR 인증 인자에 `Tls`를 보내는 대조는 `E_TYPE`이다. [원문과 타입 대조](../../tests/doc/test_compiler_examples.py)
+- **139–142행**의 별도 대조는 수신 메시지의 동기 `typed<T>(&self) -> Result<T>`에 기존 `v251::Message`를 명시하고, `?` 뒤의 `AdtA01` 패턴과 `Ack::accept(&msg)`를 검사한다. `Ack::reject(&msg, reason)`는 수신 메시지와 문구를 받는다. `v251::Message`를 원래 수신 `Message`의 결과로 반환하면 `E_TYPE`이며, 시험에서만 추가한 동명 `v231::Message::AdtA01` 패턴도 `E_TYPE`이다. [HL7 선언](../../tests/doc/prelude/med/hl7/v2.sal) · [버전별 선언](../../tests/doc/prelude/med/hl7/v2/v251.sal)
+- 등록에서 `mllp`를 빼면 `E_NAME`, 공개 표지를 빼면 `E_MODULE_PRIVATE`다. `med.fhir` 등록을 빼면 선택 import에서 `E_MODULE_UNSUPPORTED`다. 모든 새 함수 본문은 생략했으며 문서 생략 모드를 끄면 이 본문은 거부된다. 이 등록은 환경 조회, TLS 연결, FHIR 요청, ACK 생성 및 전송, 콜백이나 `Arc<T>`의 실행을 검증하는 문맥으로 쓰이지 않는다. [누락과 공개 범위 대조](../../tests/doc/test_compiler_examples.py)
+
+전체 원문에서는 **126행 8열**의 `E_MODULE_UNSUPPORTED`가 없어졌고, 지금 첫 진단은 **133행 16열** `Arc::new`의 `E_NAME`이다. 등록 없이 실행한 문서 검사는 **127행 27열**의 별칭 진단을 유지한다. `6ad9132`와 비교해 진단이 바뀐 원문은 이 블록 한 건이다. 98건의 분류는 통과 58, 기대 진단 일치 4, 차단 29, 불일치 0, 유보 7이며 첫 구문 오류는 16건이다. 설계 문법은 안내서 포함 129/129다. [§5.2 원문](../05-network-hl7.md#mllp-서버와-자동-ack) · [감사 명령](../../tools/doccheck/README.md)
