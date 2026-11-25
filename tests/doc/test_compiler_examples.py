@@ -795,7 +795,8 @@ struct audit { fn recoveries() -> Feed { feed() } }
         original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
         self.assertEqual(original["status"], "blocked", original)
         self.assertEqual([(d["line"], d["column"], d["code"]) for d in original["diagnostics"]],
-                         [(130, 11, "E_SYNTAX")])
+                         [(119, 50, "E_TYPE")])
+        self.assertIn("unsupported type `Duration`", original["diagnostics"][0]["message"])
         bmi = "\n".join(snippet.lines[:3])
         self.assertEqual(sha256(bmi.encode()).hexdigest(), "f7e8763811e808afd57b0c06f2f1321fa1a764ecdf0e6a3b7c998efcc8077c19")
         source = self.put("bmi.sal", "module bmi_witness;\n" + "\n" * 112 + bmi +
@@ -808,6 +809,27 @@ struct audit { fn recoveries() -> Feed { feed() } }
         for command in ([SALUS, "run", "--engine", "ast", source], [SALUS, "run", "--engine", "mir", source], [output]):
             result = subprocess.run(command, capture_output=True, text=True, timeout=10)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "20 kg/m/m\n", ""), result)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_constexpr_crc_signature_is_checked_without_a_compile_time_value(self):
+        path = "docs/02-syntax.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 114))
+        declaration = snippet.lines[130 - snippet.line]
+        self.assertEqual(sha256(declaration.encode()).hexdigest(),
+                         "4904a59f71f6cca42cd16649fda91bd207576fdc51dd65a60e801796900fb83d")
+        source = "module constexpr_witness;\n" + "\n" * 128 + declaration + "\n"
+        doc = [SALUS, "check", "--library", "--doc-omissions", "--stdin", path]
+        signature = subprocess.run(doc, input=source, text=True, capture_output=True, timeout=10)
+        self.assertEqual((signature.returncode, signature.stdout, signature.stderr), (0, "", ""))
+        ordinary = subprocess.run([SALUS, "check", "--library", "--stdin", path], input=source,
+                                  text=True, capture_output=True, timeout=10)
+        self.assertEqual((ordinary.returncode, ordinary.stdout), (1, ""))
+        self.assertIn(f"{path}:130:42: [E_SYNTAX]", ordinary.stderr)
+        no_value = subprocess.run(doc, input=source + "const NO: u32 = crc_table();\n",
+                                  text=True, capture_output=True, timeout=10)
+        self.assertEqual((no_value.returncode, no_value.stdout), (1, ""))
+        self.assertIn(f"{path}:131:17: [E_TYPE] an omitted constexpr function body has no compile-time value",
+                      no_value.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_order_example_in_comparable_typed_context(self):

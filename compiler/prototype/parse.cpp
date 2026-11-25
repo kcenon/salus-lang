@@ -197,7 +197,7 @@ bool is_reserved(std::string_view word) {
         "module", "import", "fn",     "export", "let",    "var", "return", "as",
         "if",     "else",   "while",  "for",    "loop",   "match",  "mut",
         "true",   "false",  "struct", "enum",   "impl",   "pub",    "use",
-        "const",  "static", "break",  "continue", "self", "Self",   "type",
+        "const",  "constexpr", "static", "break",  "continue", "self", "Self",   "type",
         "where",  "in",     "trait",  "unsafe", "async",  "await",  "move",
         "ref",    "dyn",    "crate",  "super",  "extern",
     };
@@ -888,6 +888,11 @@ private:
             advance();
             if (!is_word("fn")) unexpected("'fn' after 'async' (only functions can be async)");
         }
+        if (is_word("constexpr")) {
+            function.is_constexpr = true;
+            advance();
+            if (!is_word("fn")) unexpected("'fn' after 'constexpr'");
+        }
         if (is_word("fn")) {
             function.is_async = async;
             function.exported = exported;
@@ -913,7 +918,7 @@ private:
 
     bool begins_item() const {
         return is_punct("#[") || is_word("fn") || is_word("struct") || is_word("enum") ||
-               is_word("const") || is_word("export") || is_word("async");
+               is_word("const") || is_word("export") || is_word("async") || is_word("constexpr");
     }
 
     Constant parse_module_constant(Position start, bool exported) {
@@ -957,7 +962,7 @@ private:
             advance();
         }
         if (is_word("export")) advance();
-        if (is_word("async")) advance();
+        if (is_word("async") || is_word("constexpr")) advance();
         if (is_word("fn") || is_word("struct") || is_word("enum")) advance();
         int braces = 0;
         while (cur_.kind != Tok::End) {
@@ -1070,7 +1075,8 @@ private:
 
     // 줄과 열은 복구 단서다. 닫는 중괄호가 있으면 지역 함수와 상수도 블록에 속한다.
     bool at_block_item_boundary(Position opening) {
-        return at_item_boundary() && (!(is_word("fn") || is_word("async") || is_word("const")) || !block_can_close(opening));
+        return at_item_boundary() &&
+            (!(is_word("fn") || is_word("async") || is_word("constexpr") || is_word("const")) || !block_can_close(opening));
     }
 
     // `inside`는 복구 중인 블록의 여는 중괄호 바로 뒤의 중첩 상태이다.
@@ -1128,7 +1134,7 @@ private:
             skip_advance();
         }
         if (is_word("export")) skip_advance();
-        if (is_word("async")) skip_advance();
+        if (is_word("async") || is_word("constexpr")) skip_advance();
         if (is_word("fn") || is_word("struct") || is_word("enum")) skip_advance();
         while (cur_.kind != Tok::End && !(groups_.empty() ? begins_item() : at_item_boundary()))
             skip_token();
@@ -1727,7 +1733,8 @@ private:
                 if (cur_.kind == Tok::End) {
                     unexpected("'}' to close the " + std::string(what));
                 }
-                if (!probe_ && (is_word("fn") || is_word("async")) && at_block_item_boundary(opening))
+                if (!probe_ && (is_word("fn") || is_word("async") || is_word("constexpr")) &&
+                    at_block_item_boundary(opening))
                     unexpected("'}' to close the " + std::string(what));
                 start_line(formatting::Before::Line);
                 if (is_punct(";")) {  // 빈 문장
@@ -1754,12 +1761,16 @@ private:
         Statement stmt;
         stmt.pos = cur_.pos;
 
-        if (!cell && (is_word("fn") || local_async_function())) {
+        if (!cell && (is_word("fn") || is_word("constexpr") || local_async_function())) {
             DepthGuard guard(*this, stmt.pos);
             auto function = std::make_shared<Function>();
             function->local = true;
             function->is_async = is_word("async");
-            if (function->is_async) advance();
+            function->is_constexpr = is_word("constexpr");
+            if (function->is_async || function->is_constexpr) {
+                advance();
+                if (!is_word("fn")) unexpected("'fn' after the function qualifier");
+            }
             parse_function(stmt.pos, *function);
             stmt.kind = Statement::Kind::LocalFunction;
             stmt.pos = function->pos;

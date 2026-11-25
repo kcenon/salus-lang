@@ -990,6 +990,136 @@ fn main() {
                 self.assertIn(f"[{code}]", checked.stderr)
                 self.assertIn(hint, checked.stderr)
 
+    def test_constexpr_scalar_calls_use_checked_arguments_in_constants_and_at_runtime(self):
+        root = self.modules({
+            "math/seed.sal": """module math.seed;
+const STEP: i32 = 7;
+constexpr fn increase(n: i32) -> i32 { n + STEP }
+export constexpr fn choose(n: i32, use_second: bool) -> i32 {
+    if use_second {
+        let result: i32 = increase(n);
+        return result * 2;
+    }
+    n
+}
+""",
+            "math/api.sal": "module math.api; export import math.seed.{choose as pick};",
+        })
+        source = """module experiment;
+import math.seed as seed;
+import math.api.pick as select;
+const STEP: i32 = 100;
+const VALUE: i32 = select(use_second: true, n: seed::choose(8, false)) + 1;
+const OK: bool = is_same("constant", label());
+const FLOAT: f64[mg] = amount(4.5[mg]);
+const COUNT: u32 = width(12) * 2;
+const WIDE: i64 = widen(-9223372036854775808);
+const TIME: i32[ms] = elapsed(2[s]);
+constexpr fn is_same(a: str, b: str) -> bool { a == b }
+constexpr fn label() -> str { "constant" }
+constexpr fn amount(x: f64[mg]) -> f64[mg] { x + 0.5[mg] }
+constexpr fn width(n: u32) -> u32 { n }
+constexpr fn widen(n: i64) -> i64 { n }
+constexpr fn elapsed(t: i32[s]) -> i32[ms] { t as i32[ms] }
+fn main() {
+    constexpr fn width(n: u32) -> u32 { if false { return 2; } n }
+    const LOCAL: u32 = width(3);
+    const TICK: i32[ms] = elapsed(1[s]);
+    io::println(VALUE);
+    io::println(seed::choose(8, true));
+    io::println(OK);
+    io::println(FLOAT);
+    io::println(COUNT);
+    io::println(LOCAL);
+    io::println(WIDE);
+    io::println(TIME);
+    io::println(TICK);
+}
+"""
+        self.write(source)
+        self.assert_engines((0, "31\n30\ntrue\n5 mg\n24\n3\n-9223372036854775808\n2000 ms\n1000 ms\n", ""))
+        formatted = self.fmt(source.encode())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertIn(b"constexpr fn amount", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines((0, "31\n30\ntrue\n5 mg\n24\n3\n-9223372036854775808\n2000 ms\n1000 ms\n", ""))
+        inspected = invoke("inspect", self.source)
+        self.assertEqual((inspected.returncode, inspected.stderr), (0, ""))
+        index = json.loads(inspected.stdout)
+        symbols = index["symbols"]
+        lines = formatted.stdout.decode().splitlines()
+        for initializer, name, detail in (
+            ("COUNT:", "width(12)", "constexpr fn width(n: u32) -> u32"),
+            ("LOCAL:", "width(3)", "constexpr fn width(n: u32) -> u32"),
+            ("TICK:", "elapsed", "constexpr fn elapsed(t: i32[s]) -> i32[ms]"),
+        ):
+            with self.subTest(initializer=initializer):
+                line, text = next((i, line) for i, line in enumerate(lines) if initializer in line)
+                at = {"line": line, "character": text.index(name)}
+                call = next(x for x in index["occurrences"] if x["range"]["start"] == at and "symbol" in x)
+                symbol = symbols[call["symbol"]]
+                self.assertEqual(symbol["detail"], detail)
+                if initializer == "LOCAL:":
+                    self.assertGreater(symbol["selectionRange"]["start"]["line"], lines.index("fn main() {"))
+
+        self.write("""module experiment;
+import math.seed as seed;
+const BAD: i32 = seed::choose(2147483647, true);
+fn main() { io::println(BAD); }
+""")
+        checked = invoke("check", self.source)
+        self.assertEqual((checked.returncode, checked.stdout), (1, ""))
+        self.assertIn(f"{root / 'math/seed.sal'}:3:42: [E_TYPE] i32 overflow", checked.stderr)
+
+    def test_constexpr_rejects_effects_and_bounds_evaluation_without_changing_runtime_errors(self):
+        negatives = (
+            ("constexpr fn f(n: i32) -> i32 { n + 1 }\nconst X: i32 = f(2147483647);", "overflow", 2),
+            ("constexpr fn f(n: f64) -> f64 { 2.0 / n }\nconst X: f64 = f(0.0);", "division by zero", 2),
+            ("fn plain() -> i32 { 1 }\nconst X: i32 = plain();", "only call a constexpr fn", 3),
+            ('constexpr fn f() -> i32 { if false { io::println("never"); } 1 }', "visible constexpr fn", 2),
+            ("constexpr fn f() -> i32 { time::now() }", "visible constexpr fn", 2),
+            ("constexpr fn f(n: i32 = 0) -> i32 { n }", "contracts or default arguments", 2),
+            ("constexpr fn f(n: i32) -> i32 pre(n >= 0) { n }", "contracts or default arguments", 2),
+            ("constexpr fn f() -> [i32; 2] { [1, 2] }", "requires a scalar result", 2),
+            ("enum Status { Idle }\nconstexpr fn f() -> i32 { let x = Status::Idle; 1 }", "requires a scalar value", 3),
+            ("constexpr fn f(n: i32) -> i32 { if n > 0 { f(n - 1) } else { n } }", "cyclic constexpr", 2),
+            ("constexpr fn a() -> i32 { b() }\nconstexpr fn b() -> i32 { a() }", "cyclic constexpr", 3),
+            ("const K: i32 = get();\nconstexpr fn get() -> i32 { K }", "cyclic initializer", 3),
+        )
+        for code, reason, line in negatives:
+            with self.subTest(code=code):
+                stderr = self.reject("module experiment;\n" + code + "\nfn main() {}\n", "E_TYPE", line)
+                self.assertIn(reason, stderr)
+        for reverse in (False, True):
+            chain = ["constexpr fn f0(x: i32) -> i32 { x }", *(
+                f"constexpr fn f{i}(x: i32) -> i32 {{ f{i - 1}(x) }}" for i in range(1, 65))]
+            with self.subTest(reverse=reverse):
+                below = "\n".join(reversed(chain[:-1]) if reverse else chain[:-1])
+                decls = "\n".join(reversed(chain) if reverse else chain)
+                self.valid(f"module experiment;\nconst K: i32 = f63(7);\n{below}\n"
+                           "fn main() { io::println(K); }", "7\n")
+                stderr = self.reject("module experiment;\n" + decls + "\nfn main() {}\n", "E_TYPE")
+                self.assertIn("constexpr call depth exceeds 64", stderr)
+        branching = "\n".join(["constexpr fn f0() -> i32 { 1 }", *(
+            f"constexpr fn f{i}() -> i32 {{ f{i - 1}() + f{i - 1}() }}" for i in range(1, 17))])
+        stderr = self.reject(f"module experiment;\nconst K: i32 = f16();\n{branching}\nfn main() {{}}",
+                             "E_TYPE")
+        self.assertIn("constexpr evaluation exceeds 100000 expressions", stderr)
+
+        self.write("""module experiment;
+constexpr fn quotient(d: i32) -> i32 { 10 / d }
+constexpr fn choose(ok: bool) -> i32 {
+    if ok || quotient(0) == 0 { return 4; }
+    5
+}
+const K: i32 = choose(true);
+fn main() { io::println(K); io::println(quotient(0)); }
+""")
+        checked = invoke("check", self.source)
+        self.assertEqual((checked.returncode, checked.stderr), (0, ""))
+        self.assert_engines((1, "4\n", f"{self.source}:2:43: [E_RUNTIME] i32 division by zero\n"))
+
     def test_dotted_single_import_links_types_functions_enum_variants_and_modules(self):
         self.modules({
             "lib/api.sal": "module lib.api; export struct Ticket; export enum State { Ready(i32) } "

@@ -47,7 +47,7 @@ Span token(Position p, std::size_t length) {
 
 std::string signature(const Function& fn) {
     if (fn.name.starts_with('~')) return fn.name + "()";
-    std::string s = std::string(fn.is_async ? "async fn " : "fn ") + fn.name;
+    std::string s = std::string(fn.is_constexpr ? "constexpr fn " : fn.is_async ? "async fn " : "fn ") + fn.name;
     if (fn.type_parameter && !fn.uses_receiver_type_parameter) {
         s += "<" + fn.type_parameter->name;
         if (fn.type_bound) s += ": " + fn.type_bound->name;

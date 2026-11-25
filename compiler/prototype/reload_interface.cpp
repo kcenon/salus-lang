@@ -142,7 +142,7 @@ bool same_signature(const ast::Function& a, const ast::Function& b) {
         && a.type_bound.has_value() == b.type_bound.has_value()
         && (!a.type_bound || same_field_name(*a.type_bound, *b.type_bound))
         && a.has_receiver() == b.has_receiver() && a.mutable_receiver() == b.mutable_receiver()
-        && a.exported == b.exported && a.is_async == b.is_async && a.is_test == b.is_test && a.trace == b.trace
+        && a.exported == b.exported && a.is_async == b.is_async && a.is_constexpr == b.is_constexpr && a.is_test == b.is_test && a.trace == b.trace
         && std::ranges::equal(a.params, b.params, same_parameter_type)
         && same_type(a.result, b.result)
         && std::ranges::equal(a.contracts, b.contracts, same_contract);
@@ -176,6 +176,9 @@ bool compare_function(const ast::Function& running, const ast::Function& fresh,
     if (!same_signature(running, fresh)) {
         return false;
     }
+    // 상수 호출은 검사 시점에 값이 고정된다. 새 본문과 옛 호출자가 같은 값을 본다고
+    // 보장하려면 constexpr 본문을 바꾼 뒤에는 다시 컴파일해야 한다.
+    if (fresh.is_constexpr && !same_body(running, fresh)) return false;
     if (fresh.result.name == "Result<_>" && (contains_future(running.body) || contains_future(fresh.body)) &&
         !same_body(running, fresh)) {
         // 추론 결과를 통해 이름 없는 퓨처가 이전 판의 호출자에게 전달될 수 있다.

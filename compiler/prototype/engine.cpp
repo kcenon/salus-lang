@@ -666,6 +666,16 @@ std::optional<double> parse_number(std::string_view spelling) {
     return value;
 }
 
+template<class T>
+static bool compare_numbers(std::string_view op, T left, T right) {
+    if (op == "==") return left == right;
+    if (op == "!=") return left != right;
+    if (op == "<") return left < right;
+    if (op == "<=") return left <= right;
+    if (op == ">") return left > right;
+    return left >= right;
+}
+
 // ---------------------------------------------------------------------------
 // 검사기와 인터프리터가 공유하는 분석 결과
 // ---------------------------------------------------------------------------
@@ -1188,7 +1198,7 @@ private:
                     type.kind != Kind::Bool && (type.kind != Kind::Text || type.owned_text || type.text_view))
                     fail(constant.type.pos, "E_TYPE", "a module const requires i32, i64, u8, u16, u32, f64, bool or str");
                 require_constant_expression(expr);
-                const Type actual = check_expected(expr, Scope{}, type);
+                const Type actual = check_constant_value(expr, Scope{}, type);
                 require_signature_type(type, actual, expr.pos, "constant `" + constant.name + "`");
                 if (actual.kind == Kind::Number && actual.quantity && !type.quantity)
                     fail(expr.pos, "E_UNIT", "a constant cannot erase a dimensionless unit; declare f64[1]");
@@ -1203,6 +1213,14 @@ private:
 
     bool builtin_nan(const Expr& e) const {
         return e.text == "f64::NAN" && !imported_module("f64", e.text, e.pos);
+    }
+
+    static bool constexpr_arithmetic(std::string_view op) {
+        return op == "+" || op == "-" || op == "*" || op == "/";
+    }
+
+    static bool constexpr_cast(const Expr& e) {
+        return e.kind == Expr::Kind::Cast && e.text.starts_with("i32[");
     }
 
     void require_constant_expression(const Expr& e, const Scope* locals = nullptr) const {
@@ -1220,12 +1238,102 @@ private:
         }
         if (e.kind == K::Number || e.kind == K::Boolean || e.kind == K::String) return;
         const bool unary = e.kind == K::Unary && (e.text == "+" || e.text == "-" || e.text == "!");
-        const bool binary = e.kind == K::Binary &&
-            (e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/" || is_short_circuit(e.text));
-        const bool quantity_cast = e.kind == K::Cast && e.text.starts_with("i32[");
-        if (!unary && !binary && !quantity_cast)
+        const bool binary = e.kind == K::Binary && (constexpr_arithmetic(e.text) || is_short_circuit(e.text));
+        const bool call = e.kind == K::Call && !e.closure_invocation;
+        if (!unary && !binary && !constexpr_cast(e) && !call)
             fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
         for (const Expr& arg : e.args) require_constant_expression(arg, locals);
+    }
+
+    static bool constexpr_scalar(const Type& type) {
+        return type.kind == Kind::Int32 || type.kind == Kind::Int64 || is_unsigned_integer(type.kind) ||
+               type.kind == Kind::Bool || type.kind == Kind::Number ||
+               (type.kind == Kind::Text && !type.owned_text && !type.text_view);
+    }
+
+    void require_constexpr_statements(const std::vector<Statement>& body) const {
+        for (const Statement& statement : body) {
+            using S = Statement::Kind;
+            if ((statement.kind == S::Let && !statement.is_mutable && !statement.is_const) ||
+                statement.kind == S::Return || statement.kind == S::Tail || statement.kind == S::Expression) {
+                for (const auto& value : statement.values) require_constexpr_expression(value);
+            } else {
+                fail(statement.pos, "E_TYPE", "constexpr fn supports immutable let bindings, return and pure expressions");
+            }
+        }
+    }
+
+    void require_constexpr_expression(const Expr& e) const {
+        using K = Expr::Kind;
+        switch (e.kind) {
+        case K::Name: case K::Number: case K::Boolean: case K::String: case K::Unit:
+        case K::If: case K::Return:
+            break;
+        case K::Block:
+            if (e.omitted_block) fail(*e.omitted_block, "E_TYPE", "an omitted block has no constexpr value");
+            require_constexpr_statements(e.body);
+            break;
+        case K::Call:
+            if (!e.closure_invocation) break;
+            fail(e.pos, "E_TYPE", "constexpr fn can only call a named constexpr function");
+        case K::Unary:
+            if (e.text == "+" || e.text == "-" || e.text == "!") break;
+            fail(e.pos, "E_TYPE", "unsupported unary operator in constexpr fn");
+        case K::Binary:
+            if (constexpr_arithmetic(e.text) || is_comparison(e.text) || is_short_circuit(e.text)) break;
+            fail(e.pos, "E_TYPE", "unsupported binary operator in constexpr fn");
+        case K::Cast:
+            if (constexpr_cast(e)) break;
+            fail(e.pos, "E_TYPE", "constexpr fn supports only i32 unit casts");
+        default:
+            fail(e.pos, "E_TYPE", "constexpr fn requires a pure scalar expression");
+        }
+        for (const auto& arg : e.args) require_constexpr_expression(arg);
+    }
+
+    void check_constant_call(const Function& fn, Position at) {
+        constexpr std::size_t max_depth = 64;
+        if (!fn.is_constexpr)
+            fail(at, "E_TYPE", "a constant expression can only call a constexpr fn");
+        if (fn.omitted_body)
+            fail(at, "E_TYPE", "an omitted constexpr function body has no compile-time value");
+        if (std::ranges::find(constexpr_active_, &fn, &ConstexprBody::function) != constexpr_active_.end())
+            fail(at, "E_TYPE", "cyclic constexpr call to `" + fn.name + "`");
+        if (constexpr_active_.size() == max_depth)
+            fail(at, "E_TYPE", "constexpr call depth exceeds 64 functions");
+        auto depth = constexpr_depth_.find(&fn);
+        if (depth == constexpr_depth_.end()) {
+            constexpr_active_.push_back({&fn, 1});
+            try {
+                require_constexpr_statements(fn.body);
+                check_body(fn);
+            } catch (const Diagnostic&) {
+                constexpr_active_.pop_back();
+                remember_diagnostic_origin(fn);
+                throw;
+            }
+            const auto checked_depth = constexpr_active_.back().depth;
+            constexpr_active_.pop_back();
+            depth = constexpr_depth_.emplace(&fn, checked_depth).first;
+        }
+        if (constexpr_active_.size() + depth->second > max_depth)
+            fail(at, "E_TYPE", "constexpr call depth exceeds 64 functions");
+        if (!constexpr_active_.empty()) {
+            auto& caller = constexpr_active_.back();
+            caller.depth = std::max(caller.depth, 1 + depth->second);
+        }
+    }
+
+    Type check_constant_value(const Expr& expr, const Scope& scope, const Type& expected) {
+        const bool previous = std::exchange(checking_constant_value_, true);
+        try {
+            const auto actual = check_expected(expr, scope, expected);
+            checking_constant_value_ = previous;
+            return actual;
+        } catch (...) {
+            checking_constant_value_ = previous;
+            throw;
+        }
     }
 
     bool i32_constant_tree(const Expr& e) const {
@@ -1236,40 +1344,132 @@ private:
             std::ranges::all_of(e.args, [&](const Expr& arg) { return i32_constant_tree(arg); });
     }
 
+    struct ConstantScope {
+        const ConstantScope* parent = nullptr;
+        std::map<std::string, ExprInfo> locals;
+
+        const ExprInfo* find(const std::string& name) const {
+            if (const auto local = locals.find(name); local != locals.end()) return &local->second;
+            return parent ? parent->find(name) : nullptr;
+        }
+    };
+
+    struct ConstantReturn {
+        ExprInfo value;
+    };
+
     ExprInfo fold_constant(const Expr& e) const {
+        std::size_t remaining = 100'000;
+        return fold_constant(e, ConstantScope{}, remaining);
+    }
+
+    ExprInfo fold_constant_call(const Expr& e, const ExprInfo& info,
+                                const ConstantScope& scope, std::size_t& remaining) const {
+        const auto& fn = *info.callee;
+        ConstantScope parameters;
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const auto slot = info.argument_slot(i);
+            parameters.locals.emplace(fn.params[slot].name, fold_constant(e.args[i], scope, remaining));
+        }
+        ExprInfo value;
+        try {
+            value = fold_constant_body(fn.body, parameters, remaining);
+        } catch (ConstantReturn& returned) {
+            value = std::move(returned.value);
+        }
+        ExprInfo folded = info;
+        folded.i32_literal = value.i32_literal;
+        folded.i64_literal = value.i64_literal;
+        folded.unsigned_literal = value.unsigned_literal;
+        folded.constant_scalar = std::move(value.constant_scalar);
+        folded.explicit_nan = value.explicit_nan;
+        return folded;
+    }
+
+    ExprInfo fold_constant_body(const std::vector<Statement>& body, ConstantScope& scope,
+                                std::size_t& remaining) const {
+        for (const auto& statement : body) {
+            using S = Statement::Kind;
+            auto value = statement.values.empty() ? ExprInfo{} : fold_constant(statement.values.front(), scope, remaining);
+            if (statement.kind == S::Return) throw ConstantReturn{std::move(value)};
+            if (statement.kind == S::Tail) return value;
+            if (statement.kind == S::Let) scope.locals.emplace(statement.name, std::move(value));
+        }
+        return {};
+    }
+
+    static bool constant_compare(std::string_view op, const ExprInfo& left, const ExprInfo& right) {
+        if (left.i32_literal) return compare_numbers(op, *left.i32_literal, *right.i32_literal);
+        if (left.i64_literal) return compare_numbers(op, *left.i64_literal, *right.i64_literal);
+        if (left.unsigned_literal) return compare_numbers(op, *left.unsigned_literal, *right.unsigned_literal);
+        if (const auto* number = std::get_if<double>(&left.constant_scalar))
+            return compare_numbers(op, *number, std::get<double>(right.constant_scalar));
+        return (left.constant_scalar == right.constant_scalar) == (op == "==");
+    }
+
+    ExprInfo fold_constant(const Expr& e, const ConstantScope& scope, std::size_t& remaining) const {
         using K = Expr::Kind;
+        if (remaining == 0) fail(e.pos, "E_TYPE", "constexpr evaluation exceeds 100000 expressions");
+        --remaining;
         ExprInfo info = analysis_.exprs.at(&e);
         if (info.constant) {
             if (!info.constant->initializer)
                 fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
             return info;
         }
-        if (info.i32_literal || info.i64_literal || info.explicit_nan) return info;
+        if (info.i32_literal || info.i64_literal || info.unsigned_literal || info.explicit_nan) return info;
         if (e.kind == K::String) info.constant_scalar = e.text;
         else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
         else if (e.kind == K::Number) info.constant_scalar = info.number;
-        else if (e.kind == K::Unary || e.kind == K::Binary) {
-            const auto left = fold_constant(e.args.front());
+        else if (e.kind == K::Name) {
+            if (const auto* value = scope.find(e.text)) return *value;
+            fail(e.pos, "E_NAME", "unknown name in constant expression `" + e.text + "`");
+        } else if (e.kind == K::Unit) {
+            return info;
+        } else if (e.kind == K::Call && info.callee) {
+            return fold_constant_call(e, info, scope, remaining);
+        } else if (e.kind == K::Block) {
+            ConstantScope block{&scope, {}};
+            return fold_constant_body(e.body, block, remaining);
+        } else if (e.kind == K::If) {
+            const auto condition = fold_constant(e.args.front(), scope, remaining);
+            const std::size_t branch = std::get<bool>(condition.constant_scalar) ? 1 : 2;
+            return branch < e.args.size() ? fold_constant(e.args[branch], scope, remaining) : info;
+        } else if (e.kind == K::Return) {
+            throw ConstantReturn{e.args.empty() ? ExprInfo{} : fold_constant(e.args.front(), scope, remaining)};
+        } else if (constexpr_cast(e)) {
+            const auto input = fold_constant(e.args.front(), scope, remaining);
+            try {
+                info.i32_literal = eval_i32_scale(*input.i32_literal, info.i32_scale, e.pos);
+            } catch (const Diagnostic& diagnostic) {
+                fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in constant expression");
+            }
+        } else if (e.kind == K::Unary || e.kind == K::Binary) {
+            const auto left = fold_constant(e.args.front(), scope, remaining);
             const char op = e.text.front();
             const bool unary = e.kind == K::Unary;
-            if (info.type.kind == Kind::Bool) {
+            const auto eval_right = [&] { return fold_constant(e.args[1], scope, remaining); };
+            if (!unary && is_comparison(e.text)) {
+                info.constant_scalar = constant_compare(e.text, left, eval_right());
+            } else if (info.type.kind == Kind::Bool) {
                 const bool lhs = std::get<bool>(left.constant_scalar);
                 if (unary) info.constant_scalar = !lhs;
                 else if ((op == '&' && !lhs) || (op == '|' && lhs)) info.constant_scalar = lhs;
-                else info.constant_scalar = std::get<bool>(fold_constant(e.args[1]).constant_scalar);
+                else info.constant_scalar = std::get<bool>(eval_right().constant_scalar);
             } else if (info.type.kind == Kind::Int32) {
                 try {
                     const auto lhs = *left.i32_literal;
-                    if (!unary) info.i32_literal = eval_i32(op, lhs, *fold_constant(e.args[1]).i32_literal, e.pos);
+                    if (!unary) info.i32_literal = eval_i32(op, lhs, *eval_right().i32_literal, e.pos);
                     else info.i32_literal = op == '-' ? eval_i32('-', 0, lhs, e.pos) : lhs;
                 } catch (const Diagnostic& diagnostic) {
+                    if (diagnostic.code != "E_RUNTIME") throw;
                     fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
                 }
             } else {
                 const auto lhs = std::get<double>(left.constant_scalar);
                 if (unary) info.constant_scalar = op == '-' ? -lhs : lhs;
                 else {
-                    const auto rhs = std::get<double>(fold_constant(e.args[1]).constant_scalar);
+                    const auto rhs = std::get<double>(eval_right().constant_scalar);
                     if (op == '/' && rhs == 0)
                         fail(e.pos, "E_TYPE", "division by zero in const initializer");
                     info.constant_scalar = op == '+' ? lhs + rhs : op == '-' ? lhs - rhs :
@@ -1941,6 +2141,15 @@ private:
             if (leaf_type(sig.result).kind == Kind::Closure)
                 fail(fn.result.pos, "E_TYPE", "a Fn callback cannot be returned from a method");
         }
+        if (fn.is_constexpr) {
+            if (!fn.contracts.empty() || !fn.defaults.empty())
+                fail(fn.pos, "E_TYPE", "constexpr fn does not support contracts or default arguments");
+            if (!fn.omitted_body && !constexpr_scalar(sig.result))
+                fail(fn.result.pos, "E_TYPE", "constexpr fn requires a scalar result");
+            for (std::size_t i = 0; i < sig.params.size(); ++i)
+                if (!constexpr_scalar(sig.params[i]))
+                    fail(fn.params[i].type.pos, "E_TYPE", "constexpr fn requires scalar parameters");
+        }
         if (fn.is_test && (!sig.params.empty() || is_i32_quantity(sig.result) ||
                            (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
             fail(fn.pos, "E_TYPE", "#[test] functions must take no parameters and return void or i32");
@@ -2050,6 +2259,10 @@ private:
     // 문자열을 반환하는 피호출자는 그 결과의 대여 출처가 필요할 때 먼저 검사할 수 있다.
     // 검사 도중의 재귀 호출이나 문서에서 생략한 본문은 출처 미확인 상태로 남긴다.
     void check_function_body(const Function& fn) {
+        if (fn.is_constexpr && !fn.omitted_body) {
+            check_constant_call(fn, fn.pos);
+            return;
+        }
         if (analysis_.signatures.at(&fn).result.kind != Kind::Text) {
             check_body(fn);
             return;
@@ -2270,7 +2483,7 @@ private:
     void note_call(const Function& callee, Position at, std::string display_name = {}) {
         if (in_cell_) restricted_calls_.push_back({at, &callee, "REPL call", display_name});
         // 콘솔 셀에는 호출자가 없다. 검사된 모듈의 효과 그래프를 셀 간에 유지한다.
-        if (!in_cell_) callers_[&callee].push_back(current_function_);
+        if (!in_cell_ && current_function_) callers_[&callee].push_back(current_function_);
         if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate", std::move(display_name)});
     }
 
@@ -3148,13 +3361,13 @@ private:
             bound = resolve_type(st.annotation);
             if (is_i32_quantity(bound)) {
                 require_constant_expression(value, &scope);
-                require_signature_type(bound, check_expected(value, scope, bound), value.pos, "const initializer");
+                require_signature_type(bound, check_constant_value(value, scope, bound), value.pos, "const initializer");
                 auto folded = fold_constant(value);
                 constant_i32 = folded.i32_literal;
                 analysis_.exprs.at(&value) = std::move(folded);
             } else if (!is_unsigned_integer(bound.kind)) {
                 fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16, u32 or i32[unit]");
-            } else check_const_unsigned(value, bound);
+            } else check_const_unsigned(value, bound, false, &scope);
         } else if (value.kind == Expr::Kind::MoveClosure || value.kind == Expr::Kind::Closure) {
             if (st.is_mutable || in_cell_ || !st.annotation.name.empty())
                 fail(st.pos, "E_TYPE", value.kind == Expr::Kind::MoveClosure
@@ -3429,6 +3642,12 @@ private:
         }
         const Type result = resolve_expr(e, scope, want_i32, expect);
         ExprInfo& info = analysis_.exprs.at(&e);
+        if (current_function_ && current_function_->is_constexpr) {
+            if (result.kind != Kind::Never && result.kind != Kind::Void && !constexpr_scalar(result))
+                fail(e.pos, "E_TYPE", "constexpr fn requires a scalar value");
+            if (info.constant && !info.constant->initializer)
+                fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
+        }
         info.i32_context = want_i32;
         info.had_literal_context = expect != nullptr;
         return result;
@@ -3458,7 +3677,17 @@ private:
         return record(e, std::move(info));
     }
 
-    std::uint32_t check_const_unsigned(const Expr& e, const Type& expected, bool module_constant = false) {
+    std::uint32_t check_const_unsigned(const Expr& e, const Type& expected, bool module_constant = false,
+                                       const Scope* locals = nullptr) {
+        if (e.kind == Expr::Kind::Call) {
+            require_constant_expression(e, locals);
+            const auto actual = check_constant_value(e, locals ? *locals : Scope{}, expected);
+            require_signature_type(expected, actual, e.pos, "const initializer");
+            auto folded = fold_constant(e);
+            const auto value = *folded.unsigned_literal;
+            analysis_.exprs.at(&e) = std::move(folded);
+            return value;
+        }
         if (check_unsigned_literal(e, expected)) return *analysis_.exprs.at(&e).unsigned_literal;
         if (module_constant && e.kind == Expr::Kind::Name) {
             const auto* constant = named_constant(e);
@@ -3474,8 +3703,8 @@ private:
         if (e.kind != Expr::Kind::Binary || (e.text != "+" && e.text != "-" && e.text != "*"))
             fail(e.pos, "E_TYPE", "const initializer requires a compile-time unsigned integer expression");
         // 두 u32 이하 값의 곱까지 uint64_t 범위에 들어간다.
-        const std::uint64_t lhs = check_const_unsigned(e.args[0], expected, module_constant);
-        const std::uint64_t rhs = check_const_unsigned(e.args[1], expected, module_constant);
+        const std::uint64_t lhs = check_const_unsigned(e.args[0], expected, module_constant, locals);
+        const std::uint64_t rhs = check_const_unsigned(e.args[1], expected, module_constant, locals);
         const auto max = unsigned_max(expected.kind);
         if ((e.text == "-" && lhs < rhs) ||
             (e.text == "+" && lhs + rhs > max) ||
@@ -4906,6 +5135,14 @@ private:
         if (const Function* associated = associated_callee(path, e.pos))
             return check_user_call(e, *associated, path, scope);
         const auto* owner = enum_owner(path, e.pos);
+        if (checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) {
+            if (const Function* imported = module_callee(e, path, owner))
+                return check_user_call(e, *imported, path, scope);
+            const auto local = analysis_.functions.find(scoped_name(e.pos.file, path));
+            if (!owner && local != analysis_.functions.end() && local->second->associated_type.empty())
+                return check_user_call(e, *local->second, path, scope);
+            fail(e.pos, "E_TYPE", "a compile-time scalar expression can only call a visible constexpr fn");
+        }
         if (owner && owner->variant_indices.contains(variant_name(path)))
             return check_variant(e, scope, *owner, VariantForm::Tuple);
         if (!owner && (path == "Result::Ok" || path == "Result::Err") &&
@@ -5233,6 +5470,9 @@ private:
     // 인자와 결과는 같은 모듈 안의 호출과 같은 규칙으로 검사한다. path는 작성한 호출 경로이며 진단에 그대로 쓴다.
     Type check_user_call(const Expr& e, const Function& fn, const std::string& path, const Scope& scope,
                          const ClosureInfo* closure = nullptr, const Type* checked_receiver = nullptr) {
+        const bool constant_call = checking_constant_value_ || (current_function_ && current_function_->is_constexpr);
+        if (constant_call && !fn.is_constexpr)
+            fail(e.pos, "E_TYPE", "a constant expression can only call a constexpr fn");
         ExprInfo info;
         const std::size_t hidden = closure ? closure->captures.size() : 0;
         const Signature& sig = analysis_.signatures.at(&fn);
@@ -5279,6 +5519,7 @@ private:
                 info.borrowed_args[i] = true;
             }
         }
+        if (constant_call) check_constant_call(fn, e.pos);
         info.callee = &fn;
         info.closure = closure;
         info.predicate_call = in_contract_;
@@ -6599,6 +6840,13 @@ private:
     std::map<std::string, const Constant*> constants_;
     std::map<const Constant*, ExprInfo> constant_values_;
     std::set<const Constant*> pending_constants_;
+    struct ConstexprBody {
+        const Function* function;
+        std::size_t depth;
+    };
+    std::vector<ConstexprBody> constexpr_active_;
+    std::map<const Function*, std::size_t> constexpr_depth_;
+    bool checking_constant_value_ = false;
     const Function* current_function_ = nullptr;
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
@@ -8068,16 +8316,6 @@ private:
             break;
         }
         co_return receiver;
-    }
-
-    template<class T>
-    static bool compare_numbers(std::string_view op, T left, T right) {
-        if (op == "==") return left == right;
-        if (op == "!=") return left != right;
-        if (op == "<") return left < right;
-        if (op == "<=") return left <= right;
-        if (op == ">") return left > right;
-        return left >= right;
     }
 
     coop::Routine<Value> eval_binary(const Expr& e, Env& env, std::string op, Kind result) {

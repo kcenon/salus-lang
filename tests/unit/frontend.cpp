@@ -1797,9 +1797,9 @@ fn main() {
         });
         return result.find(expected) == std::string::npos ? result : std::string("rejected");
     };
-    table.check("block-const/runtime-init", "함수 호출을 상수 초기식으로 실행하지 않는다",
+    table.check("block-const/runtime-init", "효과 호출을 상수 초기식에서 거부한다",
                 "rejected", diagnosis("const VALUE: u32 = io::println(7);",
-                                      "[E_TYPE] const initializer requires a compile-time unsigned integer expression"));
+                                      "[E_TYPE] a compile-time scalar expression can only call a visible constexpr fn"));
     table.check("block-const/overflow", "중간 결과가 타입 범위를 벗어나면 검사에서 거부한다",
                 "rejected", diagnosis("const VALUE: u32 = (4294967295 + 1) - 1;",
                                       "[E_TYPE] u32 const expression is out of range [0, 4294967295]"));

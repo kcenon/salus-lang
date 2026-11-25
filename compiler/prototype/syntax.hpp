@@ -211,6 +211,7 @@ struct Function {
     std::optional<FieldName> type_parameter{};
     std::optional<FieldName> type_bound{};
     bool uses_receiver_type_parameter = false;
+    bool is_constexpr = false;
 
     bool has_receiver() const {
         return !associated_type.empty() && !params.empty() && params.front().name == "self";
