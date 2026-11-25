@@ -1,0 +1,9 @@
+module med.dicom;
+
+// §6.1의 파일 경로와 Dataset 결과만 타입 검사한다.
+export struct Dataset {
+    export fn read_file(path: str) -> Result<Dataset> { ... }
+}
+
+// 선택 import의 타입 이름을 확인하기 위한 표지다.
+export struct Tag;

@@ -247,6 +247,88 @@ fn main() -> Result<void> {
         self.assertIn("med.dicom", raw["diagnostics"][0]["message"])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_dicom_read_file_with_registered_document_modules(self):
+        path = "docs/06-pacs-3d.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 14))
+        sections = audit.documented_sections(ROOT)
+        section = audit.section_for(snippet, sections)
+        changed = snippet._replace(lines=[*snippet.lines, "// changed"])
+        with self.assertRaisesRegex(ValueError, "document fixture source has changed"):
+            audit.section_for(changed, sections)
+        modules = section["doc_modules"]
+        parent, child = modules
+        self.assertEqual((parent["module"], child["module"], child["public"]), ("med.dicom", "med.dicom.tag", True))
+        imports, load = snippet.lines[0], snippet.lines[2]
+        prefix = ["module witness;", *([""] * 12), imports, "fn load() -> Result<Dataset> {"]
+        source = "\n".join([*prefix, load, "    let checked: Dataset = ds;", "    Ok(checked)", "}",
+                            "fn keep_tag(value: Tag) -> Tag { value }", ""])
+        self.assertEqual(source.splitlines()[13:16:2], [imports, load])
+        entry = self.root / "witness.sal"
+
+        def check(code=source, config=modules):
+            return subprocess.run([SALUS, "check", "--library", "--doc-omissions", *self.doc_module_options(config),
+                                   "--stdin", entry], input=code, text=True, capture_output=True, timeout=10)
+
+        linked = check()
+        self.assertEqual((linked.returncode, linked.stdout, linked.stderr), (0, "", ""))
+        typed_load = check(source.replace(load, 'let ds: Tag = Dataset::read_file("synthetic-path")?;'))
+        self.assertEqual((typed_load.returncode, typed_load.stdout), (1, ""))
+        self.assertIn("[E_TYPE] let ds expects med.dicom::Tag but receives med.dicom::Dataset", typed_load.stderr)
+        wrong_path = check(source.replace('"CT.1.2.410.200001.1.dcm"', "false"))
+        self.assertEqual((wrong_path.returncode, wrong_path.stdout), (1, ""))
+        path_column = load.index('"') + 1
+        self.assertIn(f"{entry}:16:{path_column}: [E_TYPE]", wrong_path.stderr)
+        self.assertIn("expects str but receives bool", wrong_path.stderr)
+
+        namespace = check(source + "fn patient_name() { let n = tag::PatientName; }\n")
+        self.assertEqual((namespace.returncode, namespace.stdout), (1, ""))
+        self.assertIn("[E_SYNTAX] qualified function path `tag::PatientName` requires an argument list", namespace.stderr)
+        hidden = check(source + "fn use_internal(value: tag::DocNamespace) {}\n")
+        self.assertEqual((hidden.returncode, hidden.stdout), (1, ""))
+        self.assertIn("[E_MODULE_PRIVATE]", hidden.stderr)
+        generic = check(source.replace("value: Tag", "value: Tag<PN>"))
+        self.assertEqual((generic.returncode, generic.stdout), (1, ""))
+        self.assertIn("[E_SYNTAX] generic type arguments are not supported on struct", generic.stderr)
+
+        parent_source = (ROOT / parent["source"]).read_text(encoding="utf-8")
+        private_read = self.put("private-read.sal", parent_source.replace("export fn read_file", "fn read_file"))
+        private_tag = self.put("private-tag-type.sal", parent_source.replace("export struct Tag", "struct Tag"))
+        for config, line, message in (
+            ([], 14, "[E_MODULE_UNSUPPORTED] selected imports"),
+            ([parent], 14, "[E_NAME] module `med.dicom` has no member `tag`"),
+            ([parent, dict(child, public=False)], 14, "[E_MODULE_PRIVATE] `tag`"),
+            ([dict(parent, source=private_read), child], 16, "[E_MODULE_PRIVATE]"),
+            ([dict(parent, source=private_tag), child], 14, "[E_MODULE_PRIVATE]"),
+        ):
+            with self.subTest(message=message, config=config):
+                rejected = check(config=config)
+                self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+                self.assertIn(f"{entry}:{line}:", rejected.stderr)
+                self.assertIn(message, rejected.stderr)
+
+        for module in modules:
+            self.put(module["module"].replace(".", "/") + ".sal",
+                     (ROOT / module["source"]).read_text(encoding="utf-8"))
+        self.put(entry.name, source + "fn main() {}\n")
+        binary = self.root / "witness"
+        for command in (("check",), ("run",), ("run", "--engine", "mir"), ("build", "-o", binary)):
+            with self.subTest(command=command):
+                rejected = subprocess.run([SALUS, *command, entry], text=True, capture_output=True, timeout=10)
+                self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+                self.assertIn(f"{entry}:14:8: [E_MODULE_UNSUPPORTED]", rejected.stderr)
+        self.assertFalse(binary.exists())
+
+        marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        configured = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
+        self.assertEqual(configured["status"], "blocked", configured)
+        self.assertEqual(configured["doc_modules"], modules)
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in configured["diagnostics"]],
+                         [(18, 23, "E_SYNTAX", "source")])
+        self.assertIn("qualified function path `tag::PatientName` requires an argument list",
+                      configured["diagnostics"][0]["message"])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_for_await_heads_in_separate_contexts(self):
         feed = '''module witness;
 struct Feed {

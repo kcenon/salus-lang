@@ -31,6 +31,15 @@
   },
   {
     "path": "docs/06-pacs-3d.md",
+    "line": 14,
+    "snippet_sha256": "ec89983e109d6f2fedfd3773eb9afc88647f3b6f65514a51f6fde3f68c4939be",
+    "doc_modules": [
+      {"module": "med.dicom", "source": "tests/doc/prelude/med/dicom.sal"},
+      {"module": "med.dicom.tag", "source": "tests/doc/prelude/med/dicom/tag.sal", "public": true}
+    ]
+  },
+  {
+    "path": "docs/06-pacs-3d.md",
     "line": 173,
     "snippet_sha256": "185532c051812f748bf761793434da9a2f447670e70cb204d8c9bb1d6d4eca5e",
     "project": "tests/doc/prelude/coordinates.salproj",

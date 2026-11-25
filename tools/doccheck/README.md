@@ -95,7 +95,7 @@ Markdown 블록에만 `check --library --doc-omissions --stdin NAME`을 사용�
 
 `import_prelude`를 지정한 §6.6에서는 래퍼가 합성 입력의 모듈도 가져와 `slice`와 `nifti`의 매개변수 타입을 해석한다. 표준 `med.geometry`는 원문과 합성 입력 모듈이 각각 평소의 로더로 가져온다. [좌표 입력 선언](../../tests/doc/prelude/med/doc_coordinates.sal)
 
-자체 `module` 선언이 있는 블록에는 `doc_modules`로 외부 모듈 이름과 `.sal` 선언 파일을 각각 지정할 수 있다. 원문 import와 본문은 그대로 컴파일러에 넘긴다. 자식 항목에 `"public": true`를 지정하면 같은 목록에 직접 부모가 있어야 한다. 부모에서 그 이름을 선택하면 자식 모듈이 한정자로 연결된다. 타입·함수는 기존 선택 가져오기로 해석하며, 공개 자식과 공개 멤버가 같은 이름을 쓰면 충돌 진단을 낸다. 전체 경로의 모듈 별칭은 그 모듈 자체가 등록되어 있어야 한다.
+Salus 문서 블록에서 `doc_modules`로 외부 모듈 이름과 `.sal` 선언 파일을 각각 지정할 수 있다. 문서 래퍼가 필요한 블록은 import를 모듈 수준에 배치하며 원문의 import와 본문 텍스트를 유지한다. 자식 항목에 `"public": true`를 지정하면 같은 목록에 직접 부모가 있어야 한다. 부모에서 그 이름을 선택하면 자식 모듈이 한정자로 연결된다. 타입·함수는 기존 선택 가져오기로 해석하며, 공개 자식과 공개 멤버가 같은 이름을 쓰면 충돌 진단을 낸다. 전체 경로의 모듈 별칭은 그 모듈 자체가 등록되어 있어야 한다.
 
 검사기는 `check --library --stdin`에만 `--doc-module MODULE=FILE.sal`과 `--doc-public MODULE`을 전달한다. JSON의 `doc_modules`에서 해당 블록의 목록을 확인할 수 있다. 미등록 외부 모듈은 접두사나 디스크의 위치로 찾아내지 않으며, `med.geometry`는 내장 선언을 유지한다. [블록별 모듈 등록](../../tests/doc/prelude/sections.json) · [원문 대조](../../docs/prereg/p1a-doc-typecheck.md#블록별-외부-모듈-문맥)
 

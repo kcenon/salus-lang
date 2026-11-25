@@ -912,3 +912,11 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 §6.1의 **21행**을 같은 줄에 놓고, 그 호출의 값을 돌려주는 합성 `Dataset.get_private`에 `u16`과 `u8` 인자 문맥을 부여했다. `0x0029`는 41, `0x10`은 16으로 AST·MIR·네이티브에서 일치했다. 전체 원문의 첫 진단은 **21:54**의 16진수 `E_SYNTAX`에서 **14:8** `med.dicom` 선택 import의 `E_MODULE_UNSUPPORTED`로 이동했다. 합성 함수는 받은 두 정수만 반환한다. [§6.1 원문](../06-pacs-3d.md#61-dicom-데이터-모델) · [원문 위치 대조 시험](../../tests/doc/test_compiler_examples.py)
 
 `114572a`와 비교해 원문 98건의 해시와 분류가 같다. 통과 58, 기대 진단 일치 4, 차단 29, 불일치 0, 유보 7이다. 첫 구문 오류는 15건에서 14건으로 줄었다. 안내서를 포함한 설계 문법은 129/129다. HZ-P0-04의 기존 범위·오버플로·정수 문맥 검수도 유지된다. [문서 감사](../../tools/doccheck/README.md) · [HZ-P0-04 검수 대장](../../spec/p0-hazards.md)
+
+## DICOM 문서 모듈 연결
+
+§6.1의 **14행** 블록에 `med.dicom`과 공개 자식 `med.dicom.tag`를 원문 SHA-256에 묶어 등록했다. **16행**의 호출에서 `Dataset::read_file(path: str) -> Result<Dataset>`를 사용한다. 문서 픽스처의 본문은 생략되어 있으며 검사는 문자열 경로의 타입과 `?`가 꺼내는 명목 `Dataset`을 확인한다. `Tag`는 선택 import의 이름과 타입만 확인하는 비제네릭 표지다. 공개 자식 `tag`는 한정자를 제공하고 사전 항목을 정의하지 않는다. `Tag<PN>`이 `get`의 보호된 결과 타입을 결정하는 원문의 계약은 남아 있다. [§6.1 원문](../06-pacs-3d.md#61-dicom-데이터-모델) · [블록별 등록](../../tests/doc/prelude/sections.json)
+
+원문의 **14·16행**을 같은 위치에 놓은 축소 검사는 등록 문맥에서 통과했다. 문자열 대신 `bool`을 전달하거나 조회 결과에 `Tag`를 요구하면 `E_TYPE`이다. 공개 자식이 빠지거나 비공개이면 선택 import가 실패하고, `read_file`을 비공개로 바꾸면 16행을 거부한다. 파일 경로에 문서 선언 파일을 두어도 일반 검사·실행·빌드는 미등록 외부 모듈 진단을 유지한다. [원문 위치와 음성 대조](../../tests/doc/test_compiler_examples.py)
+
+전체 원문의 첫 진단은 **14:8** `med.dicom` 선택 import의 `E_MODULE_UNSUPPORTED`에서 **18:23** `tag::PatientName`의 `E_SYNTAX`로 이동했다. 상수 선언이 없는 한정 경로를 함수로 읽어 인자 목록을 요구하는 진단이다. `5aea54d`와 비교해 원문 98건의 해시와 분류는 같다. 통과 58, 기대 진단 일치 4, 차단 29, 불일치 0, 유보 7이다. 처음에 구문 오류로 멈춘 원문은 14건에서 15건으로 바뀌었다. 안내서를 포함한 설계 문법은 129/129다. [문서 감사](../../tools/doccheck/README.md)
