@@ -1521,6 +1521,16 @@ private:
             locations_->incomplete_tests.emplace(cur_.pos, navigation::TestHeader{cur_.text, function.trace.verifies});
         function.name = expect_name("a function name");
         if (!function.associated_type.empty()) function.name = function.associated_type + "::" + function.name;
+        if (is_punct("<") && !function.associated_type.empty() && !function.is_async) {
+            const Position opening = cur_.pos;
+            expect_punct("<", "to open the method type parameter");
+            const Position parameter = cur_.pos;
+            function.type_parameter = FieldName{parameter, expect_name("a method type parameter")};
+            skip_trailing_comma();
+            expect_close_angle("after the single method type parameter");
+            if (function.type_parameter->name == function.associated_type)
+                syntax_error(opening, "the type parameter cannot shadow the receiver type");
+        }
 
         expect_punct("(", "to open the parameter list");
         if (!is_punct(")")) {
@@ -1587,6 +1597,8 @@ private:
             function.contracts.push_back(parse_contract());
         }
 
+        if (function.type_parameter && !function.has_receiver())
+            syntax_error(function.type_parameter->pos, "a generic method requires a receiver");
         if (const auto omitted = omitted_block()) {
             function.omitted_body = omitted;
             extent(function.pos, start, consume_omitted_block());
@@ -2827,9 +2839,19 @@ private:
             return await;
         }
         std::string member = expect_name("a field or method name after '.'");
-        const bool call = is_punct("(");
+        std::optional<TypeRef> type_argument;
+        if (is_punct("::")) {
+            advance();
+            const DepthGuard generic(*this, cur_.pos);
+            expect_punct("<", "after '::' in an explicit method type argument");
+            type_argument = parse_type();
+            skip_trailing_comma();
+            expect_close_angle("after the single method type argument");
+        }
+        const bool call = type_argument || is_punct("(");
         Expr access = make_node(call ? Expr::Kind::Method : Expr::Kind::Field, pos, std::move(member));
         access.args.push_back(std::move(receiver));
+        access.method_type_argument = std::move(type_argument);
         if (call) parse_arguments(access);
         seal(access);
         return access;

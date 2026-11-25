@@ -159,6 +159,13 @@ struct CallRequirements {
     FunctionNames pure_targets;
 
     bool empty() const { return named.empty() && excluded_text.empty() && pure_targets.empty(); }
+    void include(const CallRequirements& inherited) {
+        for (const auto& [callee, slots] : inherited.named)
+            named[callee].insert(slots.begin(), slots.end());
+        for (const auto& [callee, slots] : inherited.excluded_text)
+            excluded_text[callee].insert(slots.begin(), slots.end());
+        pure_targets.insert(inherited.pure_targets.begin(), inherited.pure_targets.end());
+    }
 };
 
 bool accepts_named_parameters(const salus::Program& program, const NamedParameters& labels);
@@ -178,6 +185,7 @@ struct Function {
     std::vector<Index> debug_scopes; // 각 명령어의 렉시컬 스코프이며, 일반 로워링에서는 비어 있다.
     CallRequirements call_requirements{}; // 이 프레임과 고정된 클로저가 검사한 호출 전제다.
     bool block_local = false;
+    bool method_specialization = false;
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적

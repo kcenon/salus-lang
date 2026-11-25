@@ -834,3 +834,13 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_a
 python3 -IB tests/doc/test_compiler_examples.py -k owned_async_move -k registered_external_modules
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 명시적 타입 인자를 받는 동기 메서드
+
+명목 구조체의 동기 수신자 메서드에 타입 매개변수 하나를 선언하고, `value.echo::<T>(…)`에서 구체 타입을 명시한다. 호출 위치에서 구체 타입의 별칭과 공개 범위를, 선언 위치에서 본문의 다른 이름을 해석한다. 같은 선언의 재수출 별칭은 같은 특수화를 사용하고 같은 이름의 다른 명목 타입은 다른 특수화를 만든다. 일반 수신자 규칙과 인자 소유권을 그대로 적용한다. 사용한 특수화의 서명·기본식·계약·지역 선언과 본문을 검사하고, 검사 중에 같은 메서드를 다시 부르면 같은 타입을 사용해야 한다. 동기 수신자 세 종류와 소유 `String`, 동명 명목 타입, 중첩 `Result<T>`를 세 실행기로 대조했다. 타입 인자 생략, 비동기·독립 제네릭 선언, 수신자 없는 제네릭 선언은 지원하지 않는다. REPL에서는 로드한 모듈의 함수 본문이나 기본식에 구체 호출을 두고 그 함수를 부른다. 프롬프트에서 직접 명시 타입 인자로 메서드를 호출하면 `E_TYPE`이다. 네이티브 셀이 기본식을 평가하는 동안 리로드하면 기존 셀은 이전 특수화, 다음 셀은 새 특수화를 부른다. [언어 안내](../guide/language.md#구조체) · [CLI 회귀](../../tests/prototype/test_cli.py)
+
+- **§5.2 MLLP 서버** · 139행의 `match msg.typed::<v251::Message>()? {`를 같은 위치에 두고, 별도로 등록한 문서용 `Envelope.typed<T>() -> Result<T>` 서명에 연결했다. 구체 타입은 기존 문서용 `med.hl7.v2.v251`에 선언한 `Message`다. `?` 다음에는 그 열거형의 `AdtA01` 패턴으로 실제 `&v251::AdtA01` 인자를 검사했다. `?` 전에는 `Result::Ok` 안에서 같은 버전 패턴을 쓸 수 있다. `?` 뒤의 `Result::Ok` 또는 동명 변형이 있는 다른 열거형 패턴은 140행 1열에서 `E_TYPE`이다. 전체 원문은 등록 문맥에서 **144행 21열** `other` 이름 바인딩 패턴의 `E_SYNTAX`가 처음이다. 등록을 끄면 **127행 27열** `E_MODULE_UNSUPPORTED`가 먼저다. [§5.2 원문](../05-network-hl7.md#mllp-서버와-자동-ack)
+- **§5.3 REST 클라이언트** · **200행**의 `fhir.search::<r4::Observation>()`에 구분용 세미콜론을 덧붙여 별도의 합성 메서드와 명목 타입으로 검사했다. 합성 메서드의 `Result<T?>`로 해당 타입이 전달되는지 대조했다. 전체 원문은 **202행 25열**에서 `loinc!`의 `!`를 만나 `E_SYNTAX`를 내고, **206행 5열**의 비동기 반복에도 `E_SYNTAX`를 낸다. [§5.3 원문](../05-network-hl7.md#rest-클라이언트)
+- **영상 게이트웨이** · 후속 진단 가운데 **107행 55열** 제네릭 메서드 호출의 `E_SYNTAX`가 없어졌다. 최초 진단은 **29행 1열** 모듈 속성의 `E_SYNTAX`다. [독립 파일](../../examples/radiology_gateway.sal)
+
+세 원문의 바이트와 등록된 전체 문서 문맥은 동일하다. 축소 검사는 제품 MLLP·FHIR 구현 없이 호출과 패턴의 명목 타입을 검사한다. 설계 문법은 안내서 포함 129/129다. 원문 98건의 시제품 판정은 통과 58, 기대 진단 일치 4, 차단 29, 불일치 0, 유보 7이며 최초 구문 오류 17건도 유지된다. [원문과 축소 대조 시험](../../tests/doc/test_compiler_examples.py) · [감사 명령](../../tools/doccheck/README.md)

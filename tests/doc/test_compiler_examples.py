@@ -577,7 +577,7 @@ class CompilerExamples(unittest.TestCase):
         for path, line, before, after in (
             ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (64, 10, "E_NAME")),
             ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (89, 10, "E_NAME")),
-            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (139, 32, "E_SYNTAX")),
+            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (144, 21, "E_SYNTAX")),
         ):
             with self.subTest(path=path):
                 snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
@@ -773,7 +773,7 @@ class CompilerExamples(unittest.TestCase):
         original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
         self.assertEqual(original["status"], "blocked", original)
         self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in original["diagnostics"]],
-                         [(127, 27, "E_MODULE_UNSUPPORTED", "source"), (139, 32, "E_SYNTAX", "source")])
+                         [(127, 27, "E_MODULE_UNSUPPORTED", "source"), (144, 21, "E_SYNTAX", "source")])
 
         prefix = '''module interface.adt;
 struct AdtA01 { n: i32; }
@@ -799,6 +799,67 @@ async fn handle() -> Result<void> {
         self.assertEqual((without_await.returncode, without_await.stdout), (1, ""))
         self.assertIn(f"{snippet.path}:{line}:{call.index('upsert') + 1}: [E_TYPE]", without_await.stderr)
         self.assertIn("await the call directly", without_await.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_hl7_and_fhir_explicit_method_calls_with_nominal_context(self):
+        path = "docs/05-network-hl7.md"
+        snippets = {block.line: block for block in scan(ROOT)[1] if block.path == path}
+        call = snippets[121].lines[139 - 121]
+        witness = self.put("med/hl7/typed_witness.sal", '''module med.hl7.typed_witness;
+export struct Envelope { export fn typed<T>(&self) -> Result<T> { ... } }
+''')
+        version = ROOT / "tests/doc/prelude/med/hl7/v2/v251.sal"
+        commands = [SALUS, "check", "--library", "--doc-omissions", "--doc-module",
+                    f"med.hl7.typed_witness={witness}", "--doc-module", f"med.hl7.v2.v251={version}"]
+        prefix = '''module proof;
+import med.hl7.typed_witness.Envelope;
+import med.hl7.v2.v251 as v251;
+enum LocalMessage { AdtA01(v251::AdtA01) }
+fn accept(adt: &v251::AdtA01) {}
+fn check(msg: &Envelope) -> Result<void> {
+'''.splitlines()
+        body = "\n".join([*prefix, *([""] * (138 - len(prefix))), call,
+                          "v251::Message::AdtA01(adt) => accept(&adt)", "}", "Ok(())", "}", ""])
+        positive = subprocess.run([*commands, "--stdin", path], input=body, text=True, capture_output=True, timeout=10)
+        self.assertEqual((positive.returncode, positive.stdout, positive.stderr), (0, "", ""))
+        result_pattern = body.replace("()? {", "() {").replace(
+            "v251::Message::AdtA01(adt) => accept(&adt)",
+            "Result::Ok(v251::Message::AdtA01(adt)) => accept(&adt), Result::Err(_) => {}")
+        typed_result = subprocess.run([*commands, "--stdin", path], input=result_pattern, text=True,
+                                      capture_output=True, timeout=10)
+        self.assertEqual((typed_result.returncode, typed_result.stdout, typed_result.stderr), (0, "", ""))
+        for arm, message in (("LocalMessage::AdtA01(adt)", "expected a variant of `v251::Message`"),
+                             ("Result::Ok(adt)", "expected a variant of `v251::Message`")):
+            invalid = subprocess.run([*commands, "--stdin", path], text=True, capture_output=True, timeout=10,
+                                     input=body.replace("v251::Message::AdtA01(adt)", arm))
+            self.assertEqual((invalid.returncode, invalid.stdout), (1, ""), invalid)
+            self.assertIn(f"{path}:140:1: [E_TYPE]", invalid.stderr)
+            self.assertIn(message, invalid.stderr)
+        denied = subprocess.run([SALUS, "check", "--library", witness], capture_output=True, text=True, timeout=10)
+        self.assertEqual(denied.returncode, 1, denied.stderr)
+        self.assertIn("[E_SYNTAX]", denied.stderr)
+
+        rest = snippets[197]
+        call = rest.lines[200 - 197]
+        self.put("r4.sal", "module r4; export struct Observation;\n")
+        prefix = '''module proof;
+import r4;
+struct Client {
+    fn search<T>(&self) -> Result<T?> { Ok(None) }
+}
+fn check(fhir: &Client) -> Result<void> {
+'''.splitlines()
+        source = "\n".join([*prefix, *([""] * (199 - len(prefix))), call + ";",
+                            "let typed: Result<r4::Observation?> = labs;", "Ok(())", "}", ""])
+        linked = subprocess.run([SALUS, "check", "--library", "--stdin", self.root / "rest.sal"], input=source,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual((linked.returncode, linked.stdout, linked.stderr), (0, "", ""))
+        marker = {"path": path, "line": rest.line, "kind": rest.kind, "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        original = audit.check_snippet(ROOT, SALUS, rest, marker, self.grammar, [], {})
+        self.assertEqual(original["status"], "blocked", original)
+        self.assertEqual([(d["line"], d["column"], d["code"]) for d in original["diagnostics"]],
+                         [(202, 25, "E_SYNTAX"), (206, 5, "E_SYNTAX")])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_constants_keep_original_pacs_lines_and_opaque_types(self):

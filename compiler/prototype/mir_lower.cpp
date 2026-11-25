@@ -243,13 +243,7 @@ void inherit_local_requirements(Module& module) {
             if (inst.local_closure_call && inst.op != Op::SpawnJob) pinned_calls.push_back(inst.target);
         auto& requirements = function.call_requirements;
         visit_local_code(std::move(pinned_calls), [&](Index target, const Function& local) {
-            if (target == index) return;
-            const auto& inherited = local.call_requirements;
-            for (const auto& [callee, slots] : inherited.named)
-                requirements.named[callee].insert(slots.begin(), slots.end());
-            for (const auto& [callee, slots] : inherited.excluded_text)
-                requirements.excluded_text[callee].insert(slots.begin(), slots.end());
-            requirements.pure_targets.insert(inherited.pure_targets.begin(), inherited.pure_targets.end());
+            if (target != index) requirements.include(local.call_requirements);
         });
     }
 }
@@ -1562,7 +1556,9 @@ private:
             remember_call_requirements(fn_, e, meta);
             i.target = ids_.at(meta.callee);
             i.predicate_call = meta.predicate_call || default_predicate_;
-            i.local_closure_call = meta.closure != nullptr || meta.callee->local;
+            // 셀로 복제된 기본식은 검사한 모듈 판의 특수화로 디스패치한다.
+            i.local_closure_call = meta.closure != nullptr ||
+                (meta.callee->local && !(repl_root_ && meta.method_template));
             i.direct_repl_call = repl_root_ && repl_root_->kind == Statement::Kind::Tail &&
                                  &e == &repl_root_->values.front();
         }
@@ -1620,6 +1616,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     FunctionIds ids;
     std::vector<const salus::Function*> declarations;
     for (const auto& f : program.functions) {
+        if (f.type_parameter) continue;
         ids.emplace(&f, declarations.size());
         declarations.push_back(&f);
     }
@@ -1668,6 +1665,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
                 module.returned_text[{f.pos.file, f.name}].insert(loan.index);
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
         fn.block_local = f.local;
+        fn.method_specialization = f.type_parameter.has_value();
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);
@@ -1689,8 +1687,13 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
     FunctionIds ids{{&cell, 0}};
     std::vector<const salus::Function*> declarations{&cell};
     for (const auto& [name, fn] : analysis.functions) {
+        if (fn->type_parameter) continue;
         ids.emplace(fn, declarations.size());
         declarations.push_back(fn);
+    }
+    for (const auto& instance : analysis.method_instances) {
+        ids.emplace(&instance->body, declarations.size());
+        declarations.push_back(&instance->body);
     }
     Types types(module, ids, declarations);
     for (Index index = 0; index < declarations.size(); ++index) {
@@ -1698,6 +1701,7 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
         const auto& signature = analysis.signatures.at(decl);
         Function fn{decl->name, decl->pos, types.lower(signature.result, decl->result.pos),
                     signature.params.size(), {}, {}, {}, none, {}, {}};
+        fn.method_specialization = decl->type_parameter.has_value();
         for (Index i = 0; i < fn.parameters; ++i)
             fn.slots.push_back(types.lower(signature.params[i], decl->params[i].type.pos));
         // 가져온 함수 본문은 현재 실행 중인 판에 남는다. 셀은 해당 함수의 서명만 사용한다.

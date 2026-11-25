@@ -3346,6 +3346,122 @@ export import helper.{Stats as PublicStats};
                 self.assertEqual(definition["range"], {"start": {"line": 1, "character": 31},
                                                        "end": {"line": 1, "character": 42}})
 
+    def test_explicit_generic_methods_preserve_nominal_types_and_ownership(self):
+        self.modules({
+            "lib/left.sal": "module lib.left; export struct Value { export code: i32; }\n",
+            "lib/right.sal": "module lib.right; export struct Value { export name: String; }\n",
+            "lib/bridge.sal": "module lib.bridge; export import lib.left.{Value as PublicValue};\n",
+            "lib/echo.sal": '''module lib.echo;
+fn offset(n: i32) -> i32 { n + 1 }
+export struct Echo {
+    export n: i32;
+    export fn echo<T>(&self, v: T) -> T {
+        fn nested(value: T) -> T { value }
+        let copied: T = nested(v);
+        copied
+    }
+    export fn checked<T>(&mut self, v: T, maybe: Option<T> = None) -> Result<T>
+        pre(self.n >= 0) {
+        self.n = offset(self.n);
+        Ok(maybe ?? v)
+    }
+    export fn finish<T>(self, v: T, count: i32) -> T {
+        if count == 0 { v } else { self.finish::<T>(v, count - 1) }
+    }
+}
+''',
+        })
+        source = '''module experiment;
+import lib.left;
+import lib.right;
+import lib.bridge.PublicValue as Item;
+import lib.echo.Echo;
+fn offset(n: i32) -> i32 { n + 100 }
+fn main() -> Result<void> {
+    var echo = Echo { n: 0 };
+    io::println(echo.echo::<i32>(41));
+    io::println(echo.echo::<left::Value>(Item { code: 19 }).code);
+    io::println(echo.echo::<Item>(left::Value { code: 20 }).code);
+    let owned = echo.echo::<right::Value>(right::Value { name: String::from("owned") });
+    io::println(owned.name);
+    let text = echo.checked::<String>(String::from("fallback"))?;
+    io::println(echo.n);
+    let wrapped: Result<String> = Ok(text);
+    io::println(echo.finish::<Result<String>>(wrapped, 2)?);
+    Ok(())
+}
+'''
+        self.write(source)
+        self.assert_engines((0, "41\n19\n20\nowned\n1\nfallback\n", ""))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        declaration = invoke("fmt", self.source.parent / "lib/echo.sal")
+        self.assertEqual((declaration.returncode, declaration.stderr), (0, ""))
+        self.assertIn("fn echo<T>(", declaration.stdout)
+        self.assertIn("echo.finish::<Result<String>>(wrapped, 2)?", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+        report = json.loads(invoke("inspect", self.source).stdout)
+        method = next(item for item in report["occurrences"] if item.get("detail") == "echo::<i32> -> i32")
+        self.assertEqual(report["definitionSources"][str(method["definition"]["source"])]["path"], "lib/echo.sal")
+
+    def test_explicit_generic_method_diagnostics_and_repl_wrapper(self):
+        prefix = '''module experiment;
+struct Echo {
+    fn echo<T>(&self, v: T) -> T { v }
+    fn plain(&self) -> i32 { 2 }
+    fn output<T>(&self, value: T) -> bool { io::println(0); true }
+    fn fixed<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed::<i32>(n - 1) } }
+}
+'''
+        for fragment, code, message in (
+            ("let n = echo.echo(9);", "E_TYPE", "requires an explicit type argument"),
+            ("let n = echo.plain::<i32>();", "E_TYPE", "does not take a type argument"),
+            ("let n = echo.echo::<i32, bool>(9);", "E_SYNTAX", "single method type argument"),
+            ("let n = echo.echo::<i32>(true);", "E_TYPE", "expects i32"),
+            ("struct Echo; let other = Echo {}; let n = other.echo::<i32>(9);", "E_NAME", "has no generic method"),
+            ("let n = echo.fixed::<String>(1);", "E_TYPE", "must reuse the same type argument"),
+            ("let first = echo.fixed::<i32>(1); let n = echo.fixed::<String>(1);", "E_TYPE",
+             "must reuse the same type argument"),
+            ("assert(echo.output::<i32>(3));", "E_TYPE", "write output"),
+            ('let owner = String::from("owned"); let used = echo.echo::<String>(owner); io::println(owner);',
+             "E_MOVE", "moved"),
+        ):
+            with self.subTest(fragment=fragment):
+                self.write(prefix + "fn main() { let echo = Echo {}; " + fragment + " }\n")
+                rejection = invoke("check", self.source)
+                self.assertEqual(rejection.returncode, 1, rejection.stderr)
+                self.assertIn(f"[{code}]", rejection.stderr)
+                self.assertIn(message, rejection.stderr)
+        self.write(prefix + "fn with_default(n: i32 = Echo {}.echo::<i32>(9)) -> i32 { n }\n"
+                   "fn exercise() -> i32 { with_default() }\n")
+        for options in ((), ("--engine", "native")):
+            with self.subTest(options=options):
+                result = invoke("repl", *options, self.source,
+                                stdin="exercise()\nEcho {}.echo::<i32>(1)\n:type exercise()\n:quit\n")
+                self.assertEqual((result.returncode, result.stdout), (0, "9\ni32\n"), result.stderr)
+                self.assertEqual(result.stderr, "cell:1:9: [E_TYPE] static check failed\n")
+                default = invoke("repl", *options, self.source, stdin="with_default()\n:quit\n")
+                self.assertEqual((default.returncode, default.stdout, default.stderr), (0, "9\n", ""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_explicit_generic_method_default_keeps_loaded_specialization_across_reload(self):
+        source = '''module experiment;
+struct Echo { fn offset<T>(&self, n: i32) -> i32 { n + 3 } }
+fn gate() -> i32 { 0 }
+fn value(n: i32 = Echo {}.offset::<i32>(gate())) -> i32 { n }
+'''
+        self.write(source)
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            self.native_pause(child, ":break gate\nvalue()\n", "experiment::gate", 1)
+            self.write(source.replace("n + 3", "n + 4").replace("offset::<i32>", "offset::<String>"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_repl_diagnostic(child, ":clear gate\n", b"Native breakpoint cleared:")
+            console(":continue\n", "3")
+            console("value()\n", "4")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
     def test_async_move_owns_delayed_reusable_handler_results(self):
         source = '''module async_move_test;
 struct Token { label: str; ~Token() { trace::audit(self.label); } }

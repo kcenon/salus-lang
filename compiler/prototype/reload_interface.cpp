@@ -65,6 +65,8 @@ bool same_expr(const ast::Expr& a, const ast::Expr& b) {
         && a.closure_invocation == b.closure_invocation
         && a.closure_async == b.closure_async
         && a.update_base.has_value() == b.update_base.has_value()
+        && a.method_type_argument.has_value() == b.method_type_argument.has_value()
+        && (!a.method_type_argument || same_type(*a.method_type_argument, *b.method_type_argument))
         && same_type(a.closure_result, b.closure_result)
         && a.implicit_else == b.implicit_else
         && std::ranges::equal(a.arms, b.arms, [](const ast::MatchArm& x, const ast::MatchArm& y) {
@@ -131,6 +133,8 @@ bool same_module_header(const ast::Program& a, const ast::Program& b) {
 // 이름, async·수신자 여부, 위치별 매개변수 타입, 결과 타입, 계약(종류, 바인더, 술어).
 bool same_signature(const ast::Function& a, const ast::Function& b) {
     return a.name == b.name
+        && a.type_parameter.has_value() == b.type_parameter.has_value()
+        && (!a.type_parameter || same_field_name(*a.type_parameter, *b.type_parameter))
         && a.has_receiver() == b.has_receiver() && a.mutable_receiver() == b.mutable_receiver()
         && a.exported == b.exported && a.is_async == b.is_async && a.is_test == b.is_test && a.trace == b.trace
         && std::ranges::equal(a.params, b.params, same_parameter_type)

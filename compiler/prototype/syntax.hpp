@@ -163,6 +163,7 @@ struct Expr {
     bool closure_invocation = false; // 즉시 호출한 클로저는 Call의 params와 body에 남는다.
     bool closure_async = false;
     std::optional<Position> update_base{}; // Construct의 '..' 위치이며, 기반 식은 args의 마지막이다.
+    std::optional<TypeRef> method_type_argument{};
 };
 
 struct Statement {
@@ -205,6 +206,7 @@ struct Function {
     bool local = false;
     bool owned_future_body = false;
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
+    std::optional<FieldName> type_parameter{};
 
     bool has_receiver() const {
         return !associated_type.empty() && !params.empty() && params.front().name == "self";

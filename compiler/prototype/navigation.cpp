@@ -47,7 +47,9 @@ Span token(Position p, std::size_t length) {
 
 std::string signature(const Function& fn) {
     if (fn.name.starts_with('~')) return fn.name + "()";
-    std::string s = std::string(fn.is_async ? "async fn " : "fn ") + fn.name + "(";
+    std::string s = std::string(fn.is_async ? "async fn " : "fn ") + fn.name;
+    if (fn.type_parameter) s += "<" + fn.type_parameter->name + ">";
+    s += "(";
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         if (i) s += ", ";
         s += i == 0 && fn.has_receiver() ?
@@ -456,22 +458,28 @@ private:
             }
         } else if (e.kind == K::Call || e.kind == K::Method) {
             int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
-            if (info && info->callee) {
-                const auto it = function_ids_.find(info->callee);
+            const Function* source = info ? (info->method_template ? info->method_template : info->callee) : nullptr;
+            if (source) {
+                const auto it = function_ids_.find(source);
                 if (it != function_ids_.end()) target = it->second;
             }
             std::optional<Span> definition;
-            if (info && info->callee && info->callee->exported) {
-                const Function& callee = *info->callee;
+            if (source && source->exported) {
+                const Function& callee = *source;
                 definition = foreign_definition(e.text, callee.pos, last_name(callee.name));
                 // 간접 공개된 연관 함수는 실제 모듈 대신 접근에 사용한 타입 재수출을 보여 준다.
                 if (!definition && !callee.associated_type.empty())
                     definition = foreign_definition(e.text.substr(0, e.text.rfind("::")), callee.pos,
                                                     callee.associated_type);
             }
-            use(name_pos(e.pos), last_name(e.text), target,
-                target < 0 && type ? e.text + " -> " + (info->builtin == detail::Builtin::StringFrom ?
-                    "String" : detail::type_spelling(*type)) : "", definition);
+            std::string description;
+            if (type && (target < 0 || info->method_template)) {
+                description = e.text;
+                if (e.method_type_argument) description += "::<" + e.method_type_argument->name + ">";
+                description += " -> " + (info->builtin == detail::Builtin::StringFrom ?
+                    "String" : detail::type_spelling(*type));
+            }
+            use(name_pos(e.pos), last_name(e.text), target, std::move(description), definition);
         } else if (type && (e.kind == K::Number || e.kind == K::Boolean)) {
             use(e.pos, e.text, -1, detail::type_spelling(*type));
         }

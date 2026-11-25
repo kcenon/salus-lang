@@ -234,7 +234,10 @@ struct NativePrompt {
     }
 };
 
+struct NativeSession;
+
 struct ActiveNativeCell {
+    const NativeSession& loaded;
     const Function& expression;
     const detail::CellBindings& prior_bindings;
     const detail::Analysis& checked;
@@ -248,8 +251,6 @@ bool changes_required_effects(const detail::Effects& effects, const PureFunction
             if (!fn->local && required.contains({fn->pos.file, fn->name})) return true;
     return false;
 }
-
-struct NativeSession;
 
 // 호출 중 중단점에서 리로드해도 아직 실행하지 않은 이전 코드가 남는다.
 // 활성 호출의 조건을 스택에 빌려 두고 복귀·언와인드가 끝나면 제거한다.
@@ -368,6 +369,7 @@ extern "C" void native_repl_drop_object(void* context, native::Object* ptr, std:
 struct NativeSession {
     std::vector<modules::File> files;
     Program program;
+    detail::Analysis checked;
     detail::Effects effects;
     detail::MarkerIdentities markers;
     std::vector<Program> interfaces;
@@ -375,12 +377,13 @@ struct NativeSession {
     mir::NativeReplLibrary library;
     PureFunctions predicate_destructors;
     std::map<std::pair<std::uint32_t, std::string_view>, mir::Index> functions;
+    std::map<std::pair<std::uint32_t, std::string_view>, mir::Index> specializations;
 
     NativeSession(std::vector<modules::File> sources, Program declarations, std::vector<Program> parts,
-                  detail::Effects checked_effects, detail::MarkerIdentities identities, mir::Module code,
+                  detail::Analysis analysis, detail::Effects checked_effects, detail::MarkerIdentities identities, mir::Module code,
                   void* context, mir::NativeReplLibrary::Dispatch dispatch,
                   mir::NativeReplLibrary::Write write, mir::NativeReplLibrary::Read read, bool sanitize_native)
-        : files(std::move(sources)), program(std::move(declarations)), effects(std::move(checked_effects)),
+        : files(std::move(sources)), program(std::move(declarations)), checked(std::move(analysis)), effects(std::move(checked_effects)),
           markers(std::move(identities)),
           interfaces(std::move(parts)),
           module(std::move(code)), library(module, context, dispatch, write, read, native_repl_panic, native_repl_check_call,
@@ -388,7 +391,9 @@ struct NativeSession {
         add_predicate_destructors(predicate_destructors, effects);
         for (mir::Index i = 0; i < module.functions.size(); ++i) {
             const auto& function = module.functions[i];
-            if (!function.block_local)
+            if (function.method_specialization)
+                specializations.emplace(std::pair{function.pos.file, std::string_view(function.name)}, i);
+            else if (!function.block_local)
                 functions.emplace(std::pair{function.pos.file, std::string_view(function.name)}, i);
         }
     }
@@ -399,6 +404,14 @@ struct NativeSession {
         });
         if (fn == program.functions.end()) throw std::logic_error("missing native declaration");
         return &*fn;
+    }
+
+    const Function* specialization_declaration(std::uint32_t file, std::string_view name) const {
+        const auto instance = std::ranges::find_if(checked.method_instances, [&](const auto& item) {
+            return item->body.pos.file == file && item->body.name == name;
+        });
+        if (instance == checked.method_instances.end()) throw std::logic_error("missing native method specialization");
+        return &(*instance)->body;
     }
 
     std::optional<mir::Index> resolve_associated(std::string_view path, Position pos) const {
@@ -531,8 +544,16 @@ struct NativeSession {
         if (direct) {
             result_type = *direct;
         } else {
-            const auto code = mir::lower_repl_cell(cell, analysis);
-            result_type = code.functions.front().result;
+            auto code = mir::lower_repl_cell(cell, analysis);
+            auto& entry = code.functions.front();
+            for (const auto& instruction : entry.code) {
+                if (instruction.op != mir::Op::Call) continue;
+                const auto& target = code.functions[instruction.target];
+                if (!target.method_specialization) continue;
+                const auto index = specializations.at({target.pos.file, target.name});
+                entry.call_requirements.include(module.functions[index].call_requirements);
+            }
+            result_type = entry.result;
             if (result_type == mir::Type::Range)
                 throw Diagnostic{cell.pos, "E_TYPE", "native cells cannot return ranges"};
             if (type_only) {
@@ -546,7 +567,7 @@ struct NativeSession {
                 const mir::NativeReplLibrary compiled(code, &callbacks, dispatch, write, read,
                     native_repl_panic, native_repl_check_call, native_repl_new_object, native_repl_drop_object,
                     sanitize_native, true);
-                ActiveNativeCell active{cell, prompt.bindings, analysis, code.functions.front().call_requirements, {}};
+                ActiveNativeCell active{*this, cell, prompt.bindings, analysis, entry.call_requirements, {}};
                 add_pure_functions(active.required_pure, required_pure);
                 callbacks.active = &active;
                 const auto clear_cell = [](NativeCallbacks* context) { context->active = nullptr; };
@@ -689,7 +710,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             if (callbacks.active) confirm_labels(callbacks.active->calls.named);
         }
         detail::Effects effects;
-        const auto analysis = detail::analyze(declarations, false, nullptr, &effects, previous ? &previous->markers : nullptr);
+        auto analysis = detail::analyze(declarations, false, nullptr, &effects, previous ? &previous->markers : nullptr);
         detail::MarkerIdentities markers;
         if (!analysis.inferred_results.empty()) {
             for (const auto& marker : analysis.local_structures) {
@@ -733,7 +754,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         if (files.size() > 1 || project_file)
             for (const auto& file : files) code.sources.push_back(file.path);
         auto candidate = std::make_shared<NativeSession>(
-            std::move(files), std::move(declarations), std::move(interfaces), std::move(effects), std::move(markers),
+            std::move(files), std::move(declarations), std::move(interfaces), std::move(analysis), std::move(effects), std::move(markers),
             std::move(code),
             &callbacks, dispatch_native_call, write_native_output, read_native_input, sanitize_native);
         if (callbacks.active) callbacks.active->required_pure = std::move(required_pure);
@@ -837,6 +858,9 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     };
     callbacks.dispatch = [&](std::uint32_t file, std::string_view name, std::int32_t depth, bool predicate,
                              const mir::NativeReplValue* args, std::uint64_t arity, mir::NativeReplValue* result) {
+        const auto key = std::pair{file, name};
+        const NativeSession* pinned = callbacks.active && callbacks.active->loaded.specializations.contains(key)
+            ? &callbacks.active->loaded : nullptr;
         std::optional<ActiveNativePredicate> restricted;
         if (predicate || callbacks.predicate) {
             restricted.emplace(callbacks.predicate);
@@ -848,7 +872,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             throw NativePredicateEffect{};
         // 깊이 0은 프롬프트의 최외곽 호출을 디스패치한다는 표시다. 실제 함수 깊이는 1부터 시작한다.
         const auto stopped = breakpoints.find(file);
-        if (!callbacks.cleanup_depth && depth != 0 && stopped != breakpoints.end() && stopped->second.contains(name)) {
+        if (!pinned && !callbacks.cleanup_depth && depth != 0 && stopped != breakpoints.end() && stopped->second.contains(name)) {
             if (!output.flush()) throw NativeCallInterrupted{true};
             diagnostics << "Paused before native call: " << session->program.modules.at(file).name << "::" << name
                         << " (depth " << depth << ").\n" << std::flush;
@@ -871,15 +895,16 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         }
         // 멈춤이 끝난 뒤 호출할 판을 고정해 대기 중이던 호출에 최신 코드를 쓴다. 복귀하거나 언와인드할 때에도
         // 호출자가 자신이 실행 중인 판을 보관하므로 중단됐던 네이티브 명령과 데이터가 살아 있다.
-        const auto generation = session;
-        const auto index = generation->functions.at({file, name});
+        const auto current = session;
+        const auto* generation = pinned ? pinned : current.get();
+        const auto index = pinned ? generation->specializations.at(key) : generation->functions.at(key);
         if (generation->module.functions[index].parameters != arity)
             throw std::logic_error("native REPL call signature changed");
         if (restricted) {
-            restricted->generation = generation.get();
-            if (!restricted->outer || restricted->outer->generation != generation.get()) {
+            restricted->generation = generation;
+            if (!restricted->outer || restricted->outer->generation != generation) {
                 // 새 판에 중단된 프레임의 호출 그래프에는 없던 피호출자가 생길 수 있다.
-                const auto* fn = generation->declaration(file, name);
+                const auto* fn = pinned ? generation->specialization_declaration(file, name) : generation->declaration(file, name);
                 add_pure_functions(restricted->required_pure,
                                    detail::reaching_callers(generation->effects.callees, {fn}));
             }

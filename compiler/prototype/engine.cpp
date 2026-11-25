@@ -444,7 +444,8 @@ std::string scoped_name(std::uint32_t file, std::string_view name) {
 
 // 타입 표기를 파싱한다. `void`는 Kind::Void로 반환하며, 호출자가 자기 위치에서
 // void를 허용할지 결정한다. 구조체 이름은 표기가 있는 소스(pos.file)를 기준으로 named가 찾는다.
-Type parse_type(std::string_view raw, Position pos, const NamedType& named, int rank = 0) {
+Type parse_type(std::string_view raw, Position pos, const NamedType& named,
+                const MethodTypeBinding* binding = nullptr, int rank = 0) {
     if (raw.starts_with('[')) {
         if (rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
         // 파서는 배열을 [T;N]으로 표기한다. T가 다른 배열이거나 단위 식을 포함하더라도
@@ -453,7 +454,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
         if (semi == std::string_view::npos || !raw.ends_with(']')) {
             fail(pos, "E_TYPE", "malformed array type; write `[T;N]`, e.g. `[f64[mg];3]`");
         }
-        Type element = parse_type(raw.substr(1, semi - 1), pos, named, rank + 1);
+        Type element = parse_type(raw.substr(1, semi - 1), pos, named, binding, rank + 1);
         if (element.kind == Kind::Void) {
             fail(pos, "E_TYPE", "array elements cannot have type void; use a value type such as f64");
         }
@@ -481,6 +482,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (is_shared_structure_parameter(raw))
         fail(pos, "E_TYPE", "a shared structure reference is only allowed as a synchronous parameter");
     const std::string s = compact(raw);
+    if (binding && s == binding->parameter) return binding->argument;
     const std::string name = raw.starts_with("Result<") || raw.starts_with("Option<") || raw.starts_with('(')
         ? std::string(raw) : s;
     if (const StructInfo* info = named(name, pos, TypeLookup::Ordinary)) return struct_type(*info);
@@ -653,7 +655,8 @@ public:
         collect_structures();
         collect_signatures();
         collect_constants();
-        for (const Function& fn : program_.functions) check_parameter_defaults(fn);
+        for (const Function& fn : program_.functions)
+            if (!fn.type_parameter) check_parameter_defaults(fn);
     }
 
     void prepare_cell_signatures() {
@@ -721,6 +724,7 @@ public:
             independent([&] { check_main(); });
         for (const Function& fn : program_.functions) {
             if (full()) return;
+            if (fn.type_parameter) continue;
             independent([&] {
                 if (!analysis_.inferred_results.contains(&fn)) check_function_body(fn);
                 else if (!inference_.contains(&fn)) infer_result(fn, fn.result.pos);
@@ -892,6 +896,7 @@ private:
         const Scope* predicate;
         const LocalTypes* local_types;
         const LocalFunctions* local_functions;
+        const MethodTypeBinding* type_binding;
         ClosureCaptureContext* captures;
         bool* loop;
         int depth;
@@ -903,11 +908,12 @@ private:
             : checker(c), function(std::exchange(c.current_function_, &fn)),
               immediate(std::exchange(c.immediate_, nullptr)), predicate(std::exchange(c.predicate_outer_, nullptr)),
               local_types(c.local_types_), local_functions(c.local_functions_),
+              type_binding(std::exchange(c.type_binding_, c.body_type_binding(fn, is_closure || local_default))),
               captures(std::exchange(c.closure_captures_, nullptr)),
               loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
               contract(std::exchange(c.in_contract_, false)), owns(std::exchange(c.uses_owned_, false)),
               closure(std::exchange(c.in_closure_, is_closure)), cell(std::exchange(c.in_cell_, false)) {
-            if (!is_closure && !fn.local && !local_default) {
+            if (!is_closure && (!fn.local || fn.type_parameter) && !local_default) {
                 c.local_types_ = nullptr;
                 c.local_functions_ = nullptr;
             }
@@ -918,6 +924,7 @@ private:
             checker.predicate_outer_ = predicate;
             checker.local_types_ = local_types;
             checker.local_functions_ = local_functions;
+            checker.type_binding_ = type_binding;
             checker.closure_captures_ = captures;
             checker.loop_break_ = loop;
             checker.scope_depth_ = depth;
@@ -939,8 +946,20 @@ private:
 
     // -- 선언 -------------------------------------------------------
 
+    const MethodTypeBinding* body_type_binding(const Function& fn, bool nested) const {
+        const auto found = analysis_.method_bindings.find(&fn);
+        if (found != analysis_.method_bindings.end()) return found->second;
+        return nested || fn.local ? type_binding_ : nullptr;
+    }
+
+    Type scoped_type(std::string_view name, Position pos) const {
+        const auto* binding = type_binding_;
+        if (binding && local_types_ && local_types_->find(binding->parameter)) binding = nullptr;
+        return parse_type(name, pos, named_type(), binding);
+    }
+
     Type resolve_type(const TypeRef& ref) const {
-        return parse_type(ref.name, ref.pos, named_type());
+        return scoped_type(ref.name, ref.pos);
     }
 
     NamedType named_type() const {
@@ -1225,7 +1244,7 @@ private:
         std::vector<Type> fields;
         while (!args.empty()) {
             const auto comma = type_comma(args);
-            const Type field = parse_type(args.substr(0, comma), pos, named_type());
+            const Type field = scoped_type(args.substr(0, comma), pos);
             if (!storable_option_payload(field))
                 fail(pos, "E_TYPE", "a tuple element must be a storable value type");
             fields.push_back(field);
@@ -1238,9 +1257,9 @@ private:
     // Result의 바깥 구분자만 찾는다. 안쪽 타입 인자와 단위의 표기를 보존한다.
     const StructInfo* explicit_result(std::string_view args, Position pos) const {
         const auto comma = type_comma(args);
-        const Type success = parse_type(args.substr(0, comma), pos, named_type());
+        const Type success = scoped_type(args.substr(0, comma), pos);
         const Type error = comma == args.npos ? checked_error_type() :
-            parse_type(args.substr(comma + 1), pos, named_type());
+            scoped_type(args.substr(comma + 1), pos);
         if (error.kind != Kind::Struct || is_checked_result(error) || is_option(error) || error.structure->vector_element ||
             error.structure->tuple)
             fail(pos, "E_TYPE", "a Result error type must be a named struct or enum");
@@ -1310,7 +1329,7 @@ private:
     }
 
     const StructInfo* vector_type(std::string_view spelling, Position pos) const {
-        const Type element = parse_type(spelling, pos, named_type());
+        const Type element = scoped_type(spelling, pos);
         const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
             widens_to_i64(element.kind) || (element.kind == Kind::Text && !element.text_view);
         const bool nominal_element = element.kind == Kind::Struct && !element.structure->vector_element && !element.structure->tuple &&
@@ -1346,7 +1365,7 @@ private:
         if (path.starts_with("Result<") && path.ends_with('>'))
             return explicit_result(std::string_view(path).substr(7, path.size() - 8), pos);
         if (path.starts_with("Option<") && path.ends_with('>'))
-            return &option_type(parse_type(std::string_view(path).substr(7, path.size() - 8), pos, named_type()), pos);
+            return &option_type(scoped_type(std::string_view(path).substr(7, path.size() - 8), pos), pos);
         if (path.starts_with("Vec<") && path.ends_with('>'))
             return vector_type(std::string_view(path).substr(4, path.size() - 5), pos);
         const auto sep = path.find("::");
@@ -1630,7 +1649,16 @@ private:
                          position_text(existing->second->pos) + "); rename or remove one of them");
             }
 
-            collect_signature(fn);
+            if (!fn.type_parameter) {
+                collect_signature(fn);
+            } else {
+                static const std::unordered_set<std::string_view> reserved = {
+                    "_", "void", "i32", "i64", "u8", "u16", "u32", "f64", "bool", "str", "String",
+                    "PatientId", "Phi", "Range", "Cell", "Channel", "AtomicI32", "Point3", "Affine",
+                    "Vec", "Result", "Option", "Error"};
+                if (reserved.contains(fn.type_parameter->name) || is_live_handle_name(fn.type_parameter->name))
+                    fail(fn.type_parameter->pos, "E_NAME", "choose a method type parameter distinct from built-in types");
+            }
             analysis_.functions.emplace(scoped_name(fn.pos.file, fn.name), &fn);
         }
     }
@@ -2315,9 +2343,81 @@ private:
         if (type.kind != Kind::Struct || is_enum(type)) return nullptr;
         const auto& decl = *type.structure->decl;
         const auto member = analysis_.functions.find(scoped_name(decl.pos.file, decl.name + "::" + name));
-        if (member == analysis_.functions.end() || !member->second->has_receiver() ||
-            analysis_.signatures.at(member->second).params.front().structure != type.structure) return nullptr;
+        if (member == analysis_.functions.end() || !member->second->has_receiver()) return nullptr;
+        if (member->second->type_parameter) {
+            const auto owner = analysis_.structures.find(scoped_name(decl.pos.file, decl.name));
+            if (owner == analysis_.structures.end() || &owner->second != type.structure) return nullptr;
+        } else if (analysis_.signatures.at(member->second).params.front().structure != type.structure) return nullptr;
         return member->second;
+    }
+
+    // 인스턴스마다 표현식·지역 함수·기본식의 주소가 달라야 서로 다른 타입 검사가 겹치지 않는다.
+    void bind_method_tree(Function& function, const MethodTypeBinding& binding) {
+        analysis_.method_bindings.emplace(&function, &binding);
+        for (auto& parameter_default : function.defaults) {
+            if (!parameter_default) continue;
+            auto clone = std::make_shared<Function>(*parameter_default);
+            bind_method_tree(*clone, binding);
+            parameter_default = std::move(clone);
+        }
+        for (auto& clause : function.contracts) bind_method_expr(clause.predicate, binding);
+        bind_method_statements(function.body, binding);
+    }
+
+    void bind_method_expr(Expr& expr, const MethodTypeBinding& binding) {
+        for (auto& child : expr.args) bind_method_expr(child, binding);
+        bind_method_statements(expr.body, binding);
+    }
+
+    void bind_method_statements(std::vector<Statement>& statements, const MethodTypeBinding& binding) {
+        for (auto& statement : statements) {
+            if (statement.function) {
+                auto clone = std::make_shared<Function>(*statement.function);
+                bind_method_tree(*clone, binding);
+                statement.function = std::move(clone);
+            }
+            for (auto& value : statement.values) bind_method_expr(value, binding);
+        }
+    }
+
+    const Function& specialize_method(const Function& declaration, const TypeRef& syntax, Position call) {
+        const Type argument = resolve_type(syntax); // 호출 모듈과 바깥 매개변수 범위에서 해석한다.
+        if (argument.kind != Kind::Void && !storable_option_payload(argument))
+            fail(syntax.pos, "E_TYPE", "a method type argument must be a storable value type or void");
+        const auto key = generic_enum_key(argument);
+        const MethodInstance* same = nullptr;
+        for (const auto& existing : analysis_.method_instances) {
+            if (existing->origin != &declaration) continue;
+            if (existing->key == key) same = existing.get();
+            else if (existing->checking)
+                fail(call, "E_TYPE", "recursive method specialization must reuse the same type argument");
+        }
+        if (same) {
+            if (same->failed) fail(call, "E_TYPE", "invalid specialization of `" + declaration.name + "`");
+            return same->body;
+        }
+        auto& instance = *analysis_.method_instances.emplace_back(std::make_unique<MethodInstance>(
+            MethodInstance{&declaration, key, {declaration.type_parameter->name, argument}, declaration}));
+        auto& fn = instance.body;
+        fn.name += "::<" + type_identity(argument) + ">";
+        fn.local = true; // 특수화는 MIR 호출자의 소스 판에 함께 고정한다.
+        bind_method_tree(fn, instance.binding);
+        analysis_.local_functions.push_back(&fn);
+        try {
+            {
+                FunctionBodyContext context(*this, fn);
+                collect_signature(fn);
+                check_parameter_defaults(fn);
+            }
+            if (analysis_.inferred_results.contains(&fn)) infer_result(fn, call);
+            else check_function_body(fn);
+        } catch (const Diagnostic&) {
+            instance.checking = false;
+            instance.failed = true;
+            throw;
+        }
+        instance.checking = false;
+        return fn;
     }
 
     struct CaptureUse {
@@ -4026,7 +4126,7 @@ private:
         if (decl.pos.file != pos.file) {
             if (!fn.exported)
                 fail(pos, "E_MODULE_PRIVATE", "associated function `" + path + "` is private to its defining module");
-            require_imported_signature(fn, pos, path);
+            if (!fn.type_parameter) require_imported_signature(fn, pos, path);
         }
         if (fn.has_receiver())
             fail(pos, "E_TYPE", "`" + path + "` needs a receiver; write value." + member + "(...)");
@@ -5058,12 +5158,19 @@ private:
         const Expr& target = e.args[0];
         if (target.kind == Expr::Kind::Name) capture_contextual_none(target, scope);
         const auto* bound = target.kind == Expr::Kind::Name ? scope.find(target.text) : nullptr;
-        if (bound && bound->kind == Kind::TaskScope) return check_scope_method(e, scope, *bound);
+        if (bound && bound->kind == Kind::TaskScope) {
+            if (e.method_type_argument)
+                fail(e.method_type_argument->pos, "E_TYPE", "a task scope method does not take a type argument");
+            return check_scope_method(e, scope, *bound);
+        }
         const Type receiver = bound && (bound->kind == Kind::CellRef || bound->shared_structure)
             ? check_name(target, scope, true)
             : check_expr(target, scope);
         require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
         const std::string& name = e.text;
+        const Function* selected = receiver_method(receiver, name);
+        if (e.method_type_argument && !selected)
+            fail(e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`");
         if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
             (name == "len" || name == "push" || name == "remove" || name == "retain"))
             return check_vector_method(e, scope, receiver);
@@ -5078,16 +5185,29 @@ private:
             if (receiver.kind == Kind::CellRef)
                 fail(e.pos, "E_TYPE", "a shared Cell reference supports only .get() and .set()");
         }
-        if (const Function* selected = receiver_method(receiver, name)) {
+        if (selected) {
             const auto& decl = *receiver.structure->decl;
-            const Function& method = *selected;
             if (decl.pos.file != e.pos.file) {
-                if (!decl.exported || !method.exported)
+                if (!decl.exported || !selected->exported)
                     fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
-                require_imported_signature(method, e.pos, "." + name);
             }
+            if (selected->type_parameter && !e.method_type_argument)
+                fail(e.pos, "E_TYPE", "generic method `." + name + "` requires an explicit type argument");
+            if (!selected->type_parameter && e.method_type_argument)
+                fail(e.method_type_argument->pos, "E_TYPE", "method `." + name + "()` does not take a type argument");
+            if (e.method_type_argument && in_cell_)
+                fail(e.pos, "E_TYPE", "call an explicit generic method from a function in the loaded module");
+            const Function& method = e.method_type_argument
+                ? specialize_method(*selected, *e.method_type_argument, e.pos) : *selected;
+            if (decl.pos.file != e.pos.file)
+                require_imported_signature(method, e.pos, "." + name);
+            const auto invoke = [&](const Type& value) {
+                const Type result = check_user_call(e, method, "." + name, scope, nullptr, &value);
+                if (e.method_type_argument) analysis_.exprs.at(&e).method_template = selected;
+                return result;
+            };
             if (!method.borrowed_receiver())
-                return check_user_call(e, method, "." + name, scope, nullptr, &receiver);
+                return invoke(receiver);
             Type reference = receiver;
             reference.shared_structure = true;
             reference.exclusive_structure = method.mutable_receiver();
@@ -5099,7 +5219,7 @@ private:
                 if (in_contract_ && predicate_outer_->find(root.text) == owner)
                     fail(target.pos, "E_TYPE", "a contract or assert predicate cannot call a mutable method on an enclosing binding");
             }
-            return check_user_call(e, method, "." + name, scope, nullptr, &reference);
+            return invoke(reference);
         }
         if (receiver.shared_structure)
             fail(e.pos, "E_NAME", type_text(receiver) + " has no shared method `." + name + "()`");
@@ -5851,7 +5971,7 @@ private:
         }
         // `as i32`는 리터럴 산술에 정수 문맥을 제공하고,
         // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
-        const Type target = parse_type(e.text, e.pos, named_type());
+        const Type target = scoped_type(e.text, e.pos);
         const Type source = check_expected(e.args[0], scope, target);
         if (target.kind == Kind::Void) {
             fail(e.pos, "E_TYPE", "cannot cast to void");
@@ -5987,6 +6107,7 @@ private:
     }
 
     const Program& program_;
+    const MethodTypeBinding* type_binding_ = nullptr;
     std::map<std::string, const Constant*> constants_;
     std::map<const Constant*, ExprInfo> constant_values_;
     std::set<const Constant*> pending_constants_;

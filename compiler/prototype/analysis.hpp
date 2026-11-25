@@ -176,6 +176,7 @@ struct ExprInfo {
     bool predicate_call = false;
     const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
+    const Function* method_template = nullptr; // 특수화의 소스 선언이다.
     const StructInfo* propagation_result = nullptr; // ?가 Err를 돌려줄 함수의 Result다.
     bool chain_lifted = false; // 같은 후위 연쇄에 Option 관문이 있다.
     bool chain_wraps = false;  // 이 관문에서 성공 값을 Option으로 감싼다.
@@ -241,6 +242,20 @@ struct GenericEnumHash {
     std::size_t operator()(const GenericEnumKey& key) const;
 };
 
+struct MethodTypeBinding {
+    std::string parameter;
+    Type argument;
+};
+
+struct MethodInstance {
+    const Function* origin;
+    GenericEnumKey key;
+    MethodTypeBinding binding;
+    Function body;
+    bool checking = true;
+    bool failed = false;
+};
+
 struct TupleHash {
     std::size_t operator()(const std::vector<GenericEnumKey>& key) const;
 };
@@ -256,6 +271,8 @@ struct Analysis {
     std::map<std::string, SyntheticStructure> vectors;
     std::vector<std::unique_ptr<ClosureInfo>> closures;
     std::vector<const Function*> local_functions;
+    std::vector<std::unique_ptr<MethodInstance>> method_instances;
+    std::unordered_map<const Function*, const MethodTypeBinding*> method_bindings;
     std::map<std::string, const Function*> functions;
     std::unordered_map<const Function*, Signature> signatures;
     std::unordered_map<const Expr*, ExprInfo> exprs;
