@@ -758,14 +758,14 @@ public:
                          t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
                          expr.kind == Expr::Kind::MoveClosure ? &info.closure->captures : nullptr,
                          info.builtin == Builtin::Assert, t.kind == Kind::CellRef,
-                         info.method == Method::CellSet &&
-                             analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell,
+                         info.method == Method::VecPush || (info.method == Method::CellSet &&
+                             analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell),
                          iterations, expr.kind == Expr::Kind::Method && info.callee != nullptr, &t.text_loans,
                          info.builtin == Builtin::StringFrom || info.builtin == Builtin::TextField ||
                          info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
                          info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::Println ||
                          info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
-                         info.callee && info.callee->shared_receiver()};
+                         info.callee && info.callee->shared_receiver(), info.method == Method::VecPush};
     }
 
 private:
@@ -961,6 +961,36 @@ private:
         return &result.info;
     }
 
+    const StructInfo* vector_type(std::string_view spelling, Position pos) const {
+        const Type element = parse_type(spelling, pos, named_type());
+        const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
+            widens_to_i64(element.kind) || (element.kind == Kind::Text && !element.text_view);
+        const bool nominal_element = element.kind == Kind::Struct && !element.structure->vector_element &&
+            !is_checked_result(element) && element.structure != checked_error_type().structure &&
+            !(element.structure->coordinate_marker && element.structure->coordinate_marker->local);
+        if (!scalar && !nominal_element)
+            fail(pos, "E_TYPE", "Vec requires a scalar or a module-declared struct or enum element type");
+        // 같은 타입을 가리키는 모듈 경로·별칭은 하나의 Vec를 공유한다. 원소가
+        // 같은 철자의 다른 명목 선언이면 서로 다른 컨테이너가 된다.
+        auto [entry, added] = analysis_.vectors.try_emplace(detail::type_identity(element));
+        auto& vector = entry->second;
+        if (added) {
+            vector.declaration.pos = pos;
+            vector.declaration.name = "Vec<" + (element.owned_text ? std::string("String") : type_text(element)) + ">";
+            vector.declaration.exported = true;
+            vector.info.decl = &vector.declaration;
+            vector.info.vector_element = element;
+        }
+        if (!element.structure || element.structure->state == StructInfo::State::Ready) {
+            try { resolve_layout(vector.info, 0); }
+            catch (...) {
+                if (added) analysis_.vectors.erase(entry);
+                throw;
+            }
+        }
+        return &vector.info;
+    }
+
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const {
         if (path == "Result<u8>" || path == "Result<void>")
@@ -971,6 +1001,8 @@ private:
             return checked_result_type(path == "Result<u8,Error>").structure;
         if (path.starts_with("Result<") && path.ends_with('>'))
             return nominal_result(std::string_view(path).substr(7, path.size() - 8), pos);
+        if (path.starts_with("Vec<") && path.ends_with('>'))
+            return vector_type(std::string_view(path).substr(4, path.size() - 5), pos);
         const auto sep = path.find("::");
         if (sep == std::string::npos) {
             if (local_types_)
@@ -1050,6 +1082,10 @@ private:
             return;
         }
         const auto* structure = leaf.kind == Kind::Struct ? leaf.structure : nullptr;
+        if (structure && structure->vector_element) {
+            require_visible(*structure->vector_element, at, what);
+            return;
+        }
         if (leaf.kind == Kind::Point && leaf.frame.marker) {
             const CoordinateMarker& marker = *leaf.frame.marker;
             if (marker.local) {
@@ -1095,7 +1131,9 @@ private:
             if (leaf.kind == Kind::Struct) {
                 const StructInfo& child = *leaf.structure;
                 if (child.state != StructInfo::State::Ready) {
-                    if (is_checked_result(leaf)) {
+                    if (child.vector_element) {
+                        resolve_layout(analysis_.vectors.at(detail::type_identity(*child.vector_element)).info, nesting + 1);
+                    } else if (is_checked_result(leaf)) {
                         const auto* payload = child.variants.front().fields.front().structure;
                         resolve_layout(analysis_.nominal_results.at(payload).info, nesting + 1);
                     } else {
@@ -1115,6 +1153,7 @@ private:
             }
         };
         for (const Type& field : info.fields) include(field);
+        if (info.vector_element) include(*info.vector_element);
         for (const VariantInfo& variant : info.variants)
             for (const Type& field : variant.fields) include(field);
         info.state = StructInfo::State::Ready;
@@ -1197,7 +1236,7 @@ private:
             scope.locals.emplace(statement.name, definition->second);
             return;
         }
-        auto& marker = *analysis_.local_structures.emplace_back(std::make_unique<LocalStructure>());
+        auto& marker = *analysis_.local_structures.emplace_back(std::make_unique<SyntheticStructure>());
         marker.declaration.pos = statement.pos;
         marker.declaration.name = statement.name;
         marker.declaration.marker = is_marker;
@@ -2054,6 +2093,12 @@ private:
     // 같은 이름의 다른 선언이다. 레이아웃이 같아도 섞지 않으며, 두 정의 위치를 알려 준다.
     std::string distinct_note(const StructInfo& expected, const StructInfo& actual) const {
         if (&expected == &actual || expected.decl->name != actual.decl->name) return {};
+        if (expected.vector_element && actual.vector_element) {
+            const Type& want = *expected.vector_element;
+            const Type& have = *actual.vector_element;
+            return want.kind == Kind::Struct && have.kind == Kind::Struct
+                ? distinct_note(*want.structure, *have.structure) : std::string();
+        }
         return "; these are distinct types declared in " + module_of(expected) + " (line " +
                std::to_string(expected.decl->pos.line) + ") and " + module_of(actual) + " (line " +
                std::to_string(actual.decl->pos.line) + ")";
@@ -3386,6 +3431,13 @@ private:
         std::string base;
         std::string rest;
         std::vector<std::string> params;
+        if (path.starts_with("Vec::<") && path.ends_with(">::new")) {
+            require_arity(e, path, 0, e.args.size());
+            constexpr std::string_view prefix = "Vec::", suffix = "::new";
+            info.type = resolve_type({e.pos, "Vec" + path.substr(prefix.size(), path.size() - prefix.size() - suffix.size())});
+            info.builtin = Builtin::VecNew;
+            return record(e, std::move(info));
+        }
         if (split_generic(path, base, params, rest)) {
             if (base == "Phi" && rest == "::new" && params.size() == 1 &&
                 (params[0] == "str" || params[0] == "&str" || params[0] == "String")) {
@@ -3875,6 +3927,8 @@ private:
             : check_expr(target, scope);
         require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
         const std::string& name = e.text;
+        if (receiver.kind == Kind::Struct && receiver.structure->vector_element && (name == "len" || name == "push"))
+            return check_vector_method(e, scope, receiver);
         if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
             return check_channel_method(e, scope);
         }
@@ -3965,6 +4019,37 @@ private:
             return record(e, std::move(info));
         }
         fail(e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`");
+    }
+
+    Type check_vector_method(const Expr& e, const Scope& scope, const Type& vector) {
+        ExprInfo info;
+        if (e.text == "len") {
+            require_arity(e, ".len", 0, e.args.size() - 1);
+            info.method = Method::VecLen;
+            info.type = simple_type(Kind::Int32);
+            return record(e, std::move(info));
+        }
+        require_arity(e, ".push", 1, e.args.size() - 1);
+        const Expr& target = e.args.front();
+        const Expr* root = &target;
+        while (root->kind == Expr::Kind::Field) root = &root->args.front();
+        const auto* binding = root->kind == Expr::Kind::Name ? scope.find(root->text) : nullptr;
+        if (shared_structure_place(target, scope))
+            fail(target.pos, "E_BORROW", "cannot push into a Vec through a shared structure parameter");
+        if (!binding || !binding->is_mutable)
+            fail(target.pos, "E_TYPE", "Vec.push requires a named var or a field of a named var");
+        if (in_contract_ && predicate_outer_->find(root->text) == binding)
+            fail(target.pos, "E_TYPE", "a contract or assert predicate cannot change an enclosing Vec");
+        const Type& element = *vector.structure->vector_element;
+        const auto& argument = e.args[1];
+        const Type value = check_expected(argument, scope, element);
+        require_storable_text(value, argument.pos);
+        require_signature_type(element, value, argument.pos, "argument of `.push()`");
+        if (element.kind == Kind::Number && value.quantity && !element.quantity)
+            fail(argument.pos, "E_UNIT", "Vec element type must retain its dimensionless unit; declare Vec<f64[1]>");
+        info.method = Method::VecPush;
+        note_drops(element, e.pos);
+        return record(e, std::move(info));
     }
 
     // -- 태스크와 채널 ---------------------------------------------------
@@ -5703,6 +5788,8 @@ private:
 
     coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
         switch (meta.builtin) {
+        case Builtin::VecNew:
+            co_return own(meta.type.structure, {});
         case Builtin::StringFrom:
             co_return co_await eval(e.args.front(), env);
         case Builtin::TryFromU8: {
@@ -5888,6 +5975,20 @@ private:
             args.push_back(std::move(value));
         }
         switch (meta.method) {
+        case Method::VecLen: {
+            Value length;
+            length.integer = static_cast<std::int32_t>(receiver.object->slots.size());
+            co_return length;
+        }
+        case Method::VecPush: {
+            auto& entries = receiver.object->slots;
+            if (entries.size() >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+                fail(e.pos, "E_RUNTIME", std::string(vector_growth_error));
+            try { entries.push_back(std::move(args.front())); }
+            catch (const std::bad_alloc&) { fail(e.pos, "E_RUNTIME", std::string(vector_growth_error)); }
+            if (entries.back().object) entries.back().object->owner = receiver.object->children;
+            co_return Value{};
+        }
         case Method::Into:
             receiver.i64 = to_i64(receiver, info(e.args[0]).type.kind);
             co_return receiver;
@@ -6296,6 +6397,7 @@ std::string detail::type_identity(const Type& type) {
         return "[" + type_identity(*type.element) + ";" + std::to_string(type.length) + "]";
     if (type.kind == Kind::Struct) {
         const StructInfo& structure = *type.structure;
+        if (structure.vector_element) return "Vec<" + type_identity(*structure.vector_element) + ">";
         if (structure.coordinate_marker) return "struct:" + structure.coordinate_marker->qualified_name;
         return "nominal:" + scoped_name(structure.decl->pos.file, structure.decl->name);
     }

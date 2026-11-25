@@ -431,3 +431,13 @@ python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 소유 컬렉션 `Vec<T>`
+
+`Vec::<T>::new()`는 비어 있는 가변 길이 컬렉션을 만든다. `push(value)`는 `var` 또는 그 필드의 컬렉션에 원소를 하나 추가한다. `len()`은 소유권을 유지하며 현재 길이를 `i32`로 반환한다. 복사 불가 원소는 평가와 공간 확보를 마친 뒤 컬렉션으로 옮긴다. 컬렉션이 해제될 때 원소는 삽입 역순으로 한 번씩 소멸한다. AST·MIR·네이티브에서 빈 길이, 수입 명목 타입, 공유 매개변수의 필드 길이, 삽입 후 이동 오류, 뒤 원소 평가 실패의 해제 순서를 대조했다. 고정 배열의 길이와 첨자 의미는 그대로다. [세 엔진 및 진단 회귀](../../tests/prototype/test_cli.py)
+
+이번 시제품 범위는 지원 스칼라·소유 `String`과 모듈에 선언한 구조체·열거형 원소다. 공유 참조 원소, 중첩 `Vec` 및 `Vec`를 거치는 재귀 레이아웃은 아직 지원하지 않는다. 이 결과는 일반 프로그램의 소유·실행 근거다. 안전등급별 동적 할당 제한, 공유 순회, `remove`, `retain`은 후속 범위다. [할당 규칙](../07-regulatory.md)
+
+§3.2의 합성 `Series`가 `Vec<Instance>` 필드를 갖게 했다. **원문 전체**는 이전과 같은 37행 1열 `E_MOVE`, 42행 5열 `E_LIFETIME` 두 진단을 낸다. 앞의 두 결함만 비운 사본은 46행 13열 `&series.instances`에서 `E_BORROW`를 낸다. 현재 공유 구조체 참조는 동기 호출로만 전달할 수 있어 이 진단은 공유 순회가 시작되기 전에 발생한다. 48행의 목표 변경 충돌은 미관측이다. [§3.2 원문](../03-safety.md#32-소유권과-대여) · [합성 컬렉션 선언](../../tests/doc/prelude/med/doc_ownership.sal) · [원문 대조](../../tests/doc/test_compiler_examples.py)
+
+`473938b` 전후의 원문 98건은 설계 문법을 모두 통과했다. §2.5는 `Vec` 타입 구문 대신 146행의 가변 수신자에서 멈추고, §2.10은 282행의 `Vec` 구문 진단 없이 292행의 `for await` 진단을 유지한다. `examples/radiology_gateway.sal`에서는 `Vec` 타입 구문 진단 두 개가 사라졌다. 다른 항목의 진단과 전체 분류·표지 집계는 동일하다. [동결 UI 표본](../../tests/ui/p1a-baseline.json)

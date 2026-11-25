@@ -94,6 +94,7 @@ struct StructInfo : FieldLayout {
     std::shared_ptr<const CoordinateMarker> coordinate_marker;
     std::optional<Frame::Builtin> standard_frame;
     enum class ResultKind { None, Inferred, Concrete } result_kind = ResultKind::None;
+    std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
@@ -104,7 +105,7 @@ struct StructInfo : FieldLayout {
 
 using StructTable = std::map<std::string, StructInfo>;
 
-struct LocalStructure {
+struct SyntheticStructure {
     Structure declaration;
     StructInfo info;
 };
@@ -136,13 +137,13 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
-                     FromAbsolute, LiveIo, LiveDrop, TryFromU8 };
+                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
-                    AtomicLoad, AtomicStore, CellGet, CellSet, Into };
+                    AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush };
 
 struct ExprInfo {
     Type type;
@@ -209,7 +210,8 @@ struct Analysis {
     StructTable structures;
     std::unordered_map<const StructInfo*, BuiltinEnum> nominal_results;
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;
-    std::vector<std::unique_ptr<LocalStructure>> local_structures;
+    std::vector<std::unique_ptr<SyntheticStructure>> local_structures;
+    std::map<std::string, SyntheticStructure> vectors;
     std::vector<std::unique_ptr<ClosureInfo>> closures;
     std::vector<const Function*> local_functions;
     std::map<std::string, const Function*> functions;

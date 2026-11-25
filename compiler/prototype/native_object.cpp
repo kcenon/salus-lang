@@ -1,5 +1,8 @@
 #include "native_object.hpp"
 
+#include <limits>
+#include <new>
+
 using salus::native::Destructor;
 using salus::native::DropHit;
 using salus::native::Member;
@@ -16,6 +19,20 @@ void* salus_owned_cell(Object* object, std::int32_t i) { return &object->members
 
 void salus_owned_tag(Object* object, std::int32_t i, std::int32_t kind) {
     object->members.at(i).kind = static_cast<OwnedChild>(kind);
+}
+
+std::int32_t salus_vector_len(const Object* object) {
+    return static_cast<std::int32_t>(object->members.size());
+}
+
+void* salus_vector_append(Object* object, std::int32_t kind) {
+    if (object->members.size() >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+        return nullptr;
+    try { object->members.emplace_back(); }
+    catch (const std::bad_alloc&) { return nullptr; }
+    Member& entry = object->members.back();
+    entry.kind = static_cast<OwnedChild>(kind);
+    return &entry.cell;
 }
 
 } // extern "C"

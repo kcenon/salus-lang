@@ -36,6 +36,7 @@ inline std::optional<JobPriority> job_priority_named(std::string_view variant) {
 
 inline constexpr int call_limit = 256; // 모든 실행 엔진에서 진입 프레임을 포함한다.
 inline constexpr int cleanup_call_reserve = 32; // 소멸자와 그 피호출자가 쓸 수 있는 추가 프레임이다.
+inline constexpr std::string_view vector_growth_error = "cannot grow Vec";
 
 // 진단과 관측에 쓰는 소스의 행·열이다. 편집기의 UTF-16 위치로 바꾸는 일은 편집기와 통신하는 경계에서 한다.
 // file은 연결한 프로그램 안의 소스 번호다. 0은 시작 소스이고, 단일 파일 프로그램의 위치는 모두 0이다.

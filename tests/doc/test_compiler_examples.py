@@ -234,6 +234,14 @@ class CompilerExamples(unittest.TestCase):
                                                self.grammar, [], {}, section)
         self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in without_dims_item["diagnostics"]],
                          [(42, 5, "E_LIFETIME", "source")])
+        before_iteration = {37, 40, 41, 42, 43}
+        iteration = snippet._replace(lines=["" if n in before_iteration else text
+                                            for n, text in enumerate(snippet.lines, snippet.line)])
+        iteration_item = audit.check_snippet(ROOT, SALUS, iteration, dict(marker, expectations=[]),
+                                             self.grammar, [], {}, section)
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in iteration_item["diagnostics"]],
+                         [(46, 13, "E_BORROW", "source")])
+        self.assertIn("only allowed as a synchronous call argument", iteration_item["diagnostics"][0]["message"])
         source = "module closure_example;\nfn main() {\n" + lines[50] + "\n}\n"
         parsed = subprocess.run([SALUS, "fmt", "--stdin"], input=source, text=True, capture_output=True, timeout=10)
         self.assertEqual((parsed.returncode, parsed.stderr), (0, ""))

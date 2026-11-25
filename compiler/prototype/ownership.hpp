@@ -42,6 +42,7 @@ struct MoveFacts {
     bool reads_text = false;
     bool shared_structure = false;
     bool shared_receiver = false;
+    bool writes_owned_receiver = false;
 };
 
 // 일반 함수나 소멸자 하나에 대한 흐름 민감 아핀 이동 분석이다.

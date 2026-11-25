@@ -65,6 +65,7 @@ struct StructShape {
     std::vector<Type> fields; // 선언 순서이다.
     Index destructor = none;  // 빌린 self를 받는 하향 변환된 함수이다.
     std::vector<std::vector<Type>> variants; // 열거형 레이아웃: i32 태그 뒤에 활성 페이로드가 온다.
+    std::optional<Type> vector_element{}; // Vec의 길이는 프레임 타입이 아닌 객체에 있다.
     const std::vector<Type>& layout(std::int32_t tag) const {
         return variants.empty() ? fields : variants.at(tag);
     }
@@ -78,7 +79,8 @@ enum class Op {
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
     LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
-    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8
+    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
+    VecLen, VecPush
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는

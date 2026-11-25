@@ -271,9 +271,9 @@ PARSER_CASES = (
          "compiler/prototype/parse.cpp:2590",
          "module m;\nasync fn main() { task::scope(async |s| -> i32 { 1 }).await; }\n",
          (1, "", "$SRC:2:41: [E_SYNTAX] the task::scope body must return void\n")),
-    Case("E_SYNTAX-generic-call", "제네릭 인자는 Point3와 Affine에만 쓴다",
+    Case("E_SYNTAX-generic-call", "제네릭 인자는 Vec, Point3, Affine에 쓴다",
          "compiler/prototype/parse.cpp:2516", in_main("let x = f::<i32>(1);"),
-         (1, "", "$SRC:3:12: [E_SYNTAX] generic arguments are only supported as Point3::<Frame> and "
+         (1, "", "$SRC:3:12: [E_SYNTAX] generic arguments are only supported as Vec::<T>, Point3::<Frame> and "
                  "Affine::<Ras,Lps>\n")),
     Case("E_SYNTAX-missing-semicolon", "let 뒤 ';' 누락은 다음 줄의 토큰을 가리킨다",
          "compiler/prototype/parse.cpp:1100 (unexpected)", in_main("let x = 1\nlet y = 2;"),
@@ -1278,6 +1278,9 @@ MIR_CASES = (
          "    io::println(a.len());\n    io::println(z[1]);\n}\n",
          (0, "5\n3\n0.5\n", ""), MIR,
          mir=(("type.kind", "Array"), ("e.kind", "Array Repeat Index Method"), ("meta.method", "Len"))),
+    Case("OK-mir-vector", "Vec의 빈 생성과 원소 추가·길이 읽기를 MIR이 낮춘다", MIR_BASIS,
+         "module m;\nfn main() { var values = Vec::<i32>::new(); values.push(7); io::println(values.len()); }\n",
+         (0, "1\n", ""), MIR, mir=(("meta.builtin", "VecNew"), ("meta.method", "VecPush VecLen"))),
     Case("OK-mir-channel-task", "채널 생성·송수신, task::scope와 s.spawn(메서드 switch 앞의 Spawn 분기), .await를 MIR이 낮춘다",
          f"{MIR_BASIS}, :835 (Spawn·SpawnJob 분기); docs/usage.md#채널의-수신-순서-확인하기",
          "module m;\nasync fn give(out: Channel<i32>) { out.send(7).await; }\nasync fn main() {\n"

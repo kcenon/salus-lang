@@ -265,6 +265,7 @@ private:
                 const Place receiver = *place_of(e.args[0]);
                 if (bindings_.at(receiver.var).borrowed)
                     fail(e.pos, "cannot change '" + receiver.root + "': it is only borrowed here");
+                if (facts_(e).writes_owned_receiver) require_writable(receiver, e.pos);
                 call_borrows_.push_back(receiver);
             }
             for (std::size_t i = 1; i < e.args.size(); ++i) expr(e.args[i], Mode::Move);

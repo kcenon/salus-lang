@@ -3999,6 +3999,117 @@ fn wrapper(value: i32) -> i32 { gate(value); rank(last: 2, first: value) }
             out, err = child.communicate(timeout=12)
         self.assertEqual((child.returncode, out, err), (0, b"", b""))
 
+    def test_vector_owns_pushed_elements_and_observes_dynamic_length(self):
+        self.source.with_name("assets.sal").write_text('''module assets;
+export struct Token {
+    export value: i32;
+    ~Token() { io::println(self.value + 100); }
+}
+export enum Entry { Saved(Token) }
+''', encoding="utf-8")
+        self.write('''module work;
+import assets.{Token, Entry};
+struct Bucket { values: Vec<Entry>; }
+fn observe(bucket: &Bucket) -> i32 { bucket.values.len() }
+fn make() -> Bucket {
+    var bucket = Bucket { values: Vec::<Entry>::new() };
+    io::println(observe(&bucket));
+    let first = Token { value: 1 };
+    bucket.values.push(Entry::Saved(first));
+    bucket.values.push(Entry::Saved(Token { value: 2 }));
+    bucket
+}
+fn main() {
+    let bucket = make();
+    io::println(observe(&bucket));
+    var numbers = Vec::<i32>::new();
+    numbers.push(3);
+    io::println(numbers.len());
+    var strings = Vec::<String>::new();
+    strings.push(String::from("hi"));
+    io::println(strings.len());
+    io::println([1, 2, 3].len());
+}
+''')
+        self.assert_engines((0, "0\n2\n1\n1\n3\n102\n101\n", ""))
+
+    def test_vector_push_argument_failure_cleans_up_once(self):
+        self.write('''module work;
+struct Token {
+    value: i32;
+    ~Token() { io::println(self.value); }
+}
+fn broken() -> Token {
+    let temporary = Token { value: 2 };
+    let zero: i32 = 0;
+    let quotient: i32 = 1 / zero;
+    Token { value: quotient }
+}
+fn main() {
+    var items = Vec::<Token>::new();
+    items.push(Token { value: 1 });
+    items.push(broken());
+    io::println(items.len());
+}
+''')
+        self.assert_engines((1, "2\n1\n", f"{self.source}:9:27: [E_RUNTIME] i32 division by zero\n"))
+
+    def test_vector_type_and_move_diagnostics_keep_user_positions(self):
+        cases = (
+            ("struct Item { value: i32; }", "var items = Vec::<Item>::new(); let item = Item { value: 7 }; "
+             "items.push(item); io::println(item.value);", "item.value", "E_MOVE"),
+            ("struct Item { value: i32; } struct Other { value: i32; }",
+             "var items = Vec::<Item>::new(); items.push(Other { value: 7 });", "Other {", "E_TYPE"),
+            ("", "let items = Vec::<i32>::new(); items.push(7);", "items.push", "E_TYPE"),
+            ("", "var items = Vec::<f64>::new(); items.push(7[1]);", "7[1]", "E_UNIT"),
+            ("", "[1, 2].push(3);", "push", "E_NAME"),
+        )
+        for declarations, body, token, code in cases:
+            with self.subTest(body=body):
+                line = f"fn main() {{ {body} }}"
+                self.write(f"module work;\n{declarations}\n{line}\n")
+                result = invoke("check", self.source)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertIn(f":3:{line.index(token) + 1}: [{code}]", result.stderr)
+        for signature, code in (
+            ("struct Wrapper { values: Vec<i32>; } fn write(holder: &Wrapper) { holder.values.push(1); }", "E_BORROW"),
+            ("struct Recursive { children: Vec<Recursive>; }", "E_TYPE"),
+            ("fn observe(x: Vec<Vec<i32>>) {}", "E_TYPE"),
+        ):
+            with self.subTest(signature=signature):
+                self.write(f"module work;\n{signature}\nfn main() {{}}\n")
+                result = invoke("check", self.source)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertIn(":2:", result.stderr)
+                self.assertIn(f"[{code}]", result.stderr)
+        self.source.with_name("assets.sal").write_text('''module assets;
+struct Private { value: i32; }
+export fn expose() -> Vec<Private> { Vec::<Private>::new() }
+''', encoding="utf-8")
+        self.write("module work; import assets;\nfn main() { assets::expose(); }\n")
+        result = invoke("check", self.source)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+        self.assertIn(":2:13: [E_MODULE_PRIVATE]", result.stderr)
+        self.source.with_name("assets.sal").write_text('module assets; export struct Item;\n', encoding="utf-8")
+        self.write('''module work;
+import assets;
+struct Item;
+fn consume(values: Vec<Item>) {}
+fn main() { consume(Vec::<assets::Item>::new()); }
+''')
+        result = invoke("check", self.source)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+        self.assertIn(":5:21: [E_TYPE]", result.stderr)
+        self.assertIn("expects Vec<Item> but receives Vec<assets::Item>", result.stderr)
+
+        self.write('''module work;
+fn transfer(values: Vec<i32>) -> i32 { values.len() }
+fn main() { var values = Vec::<i32>::new(); values.push(transfer(values)); }
+''')
+        result = invoke("check", self.source)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+        self.assertIn(":3:66: [E_MOVE] cannot change 'values' while it is borrowed by this call", result.stderr)
+
     def test_shared_methods_use_the_nominal_receiver_without_moving_in_every_engine(self):
         asset = self.source.with_name("assets.sal")
         asset.write_text('''module assets;

@@ -870,6 +870,22 @@ void Machine::step() {
     case Op::MakeStruct:
         make_struct(frame, inst);
         break;
+    case Op::VecLen:
+        store(frame, inst.dst, static_cast<std::int32_t>(as<ObjectHandle>(arg(frame, inst, 0))->children.size()));
+        break;
+    case Op::VecPush: {
+        auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
+        const auto growth_failed = [&] {
+            hit("panic.vector", inst.pos);
+            fail("vector", inst.pos, std::string(vector_growth_error));
+        };
+        if (entries.size() >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) growth_failed();
+        // 확장이 성공하기 전에는 원래 프레임의 원소를 비우지 않는다.
+        try { entries.push_back(arg(frame, inst, 1)); }
+        catch (const std::bad_alloc&) { growth_failed(); }
+        if (frame.image->owns(frame.function->slots.at(inst.args[1]))) take(frame, inst.args[1]);
+        break;
+    }
     case Op::Field:
         field(frame, inst);
         break;

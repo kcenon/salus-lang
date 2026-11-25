@@ -274,6 +274,8 @@ struct RuntimeUse {
     bool owned_cell = false;
     bool owned_tag = false;
     bool owned_drop = false;
+    bool vector_len = false;
+    bool vector_append = false;
     bool raise = false;
     bool check_call = false;
     bool try_main = false;
@@ -362,6 +364,8 @@ struct RuntimeUse {
             {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
             {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
             {owned_drop, "declare void @salus_owned_drop(ptr, i32)"},
+            {vector_len, "declare i32 @salus_vector_len(ptr)"},
+            {vector_append, "declare ptr @salus_vector_append(ptr, i32)"},
             {raise, "declare void @salus_raise(ptr, i32, i32, ptr) noreturn"},
             {check_call, "declare void @salus_check_call(i32, ptr, ptr, i32, i32)"},
             {try_main, "declare i32 @salus_try_main(ptr)"},
@@ -1046,6 +1050,10 @@ private:
         case Op::MakeStruct:
             make_struct(ins);
             return;
+        case Op::VecLen:
+        case Op::VecPush:
+            vector_operation(ins);
+            return;
         case Op::Field:
         case Op::TakeField:
             field(ins);
@@ -1623,6 +1631,40 @@ private:
             store_child(object, static_cast<std::int32_t>(i), fields[i], ins.args[i]);
         }
         place_owned(ins.dst, type, object);
+    }
+
+    void vector_operation(const Instruction& ins) {
+        const Index receiver = arg(ins, 0);
+        const auto& shape = structure_of(ctx_.module, slot_type(receiver));
+        if (!shape.vector_element) invalid("vector operation requires a Vec receiver");
+        const std::string object = load(receiver);
+        if (ins.op == Op::VecLen) {
+            ctx_.runtime.vector_len = true;
+            const std::string length = temp();
+            line(length + " = call i32 @salus_vector_len(ptr " + object + ")");
+            store(ins.dst, Type::I32, length);
+            return;
+        }
+        const Type element = *shape.vector_element;
+        const Index src = arg(ins, 1);
+        if (slot_type(src) != element) invalid("vector element type mismatch");
+        using salus::native::OwnedChild;
+        OwnedChild kind = OwnedChild::Scalar;
+        if (owns_type(element)) kind = OwnedChild::Owned;
+        else if (is_copy_array(element)) kind = OwnedChild::SharedArray;
+        else if (is_counted_text(element)) kind = OwnedChild::SharedText;
+        ctx_.runtime.vector_append = true;
+        const std::string cell = temp();
+        line(cell + " = call ptr @salus_vector_append(ptr " + object + ", i32 " +
+             std::to_string(static_cast<std::int32_t>(kind)) + ")");
+        const std::string ok = temp();
+        line(ok + " = icmp ne ptr " + cell + ", null");
+        // 할당에 실패하면 원래 슬롯이 원소를 계속 소유한다.
+        check(ok, ins.pos, "panic.vector", vector_growth_error);
+        const std::string value = load(src);
+        if (is_counted(element)) retain(value, element);
+        line("store " + llvm_type(element) + ' ' + value + ", ptr " + cell);
+        if (owns_type(element)) clear(src);
     }
 
     // Field는 이동 전용 자식은 빌리고 복사 가능한 자식은 복사한다. TakeField는
@@ -2770,6 +2812,8 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_owned_tag", "void", "ptr %object, i32 %field, i32 %kind"},
         {"salus_repl_owned_drop", "void", "ptr %object, i32 %depth, i32 %unwind", true},
         {"salus_check_call", "void", "i32 %depth, ptr %name, ptr %source, i32 %line, i32 %col", true},
+        {"salus_vector_len", "i32", "ptr %object"},
+        {"salus_vector_append", "ptr", "ptr %object, i32 %kind"},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_runtime(";
@@ -2874,6 +2918,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
     runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = false;
     runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
+    runtime.vector_len = runtime.vector_append = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 

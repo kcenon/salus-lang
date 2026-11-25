@@ -1900,7 +1900,7 @@ private:
             skip_trailing_comma();
             expect_close_angle("to close the Affine frame arguments");
             type.name = "Affine<" + from + "," + to + ">";
-        } else if (name == "Channel" || name == "Range" || name == "Cell") {
+        } else if (name == "Channel" || name == "Range" || name == "Cell" || name == "Vec") {
             advance();
             type.name = name;
             if (is_punct("<") && (name == "Channel" || !in_cast || single_type_cast_argument())) {
@@ -2872,13 +2872,14 @@ private:
             qualified = true;
             advance();
             if (is_punct("<")) {
-                if (generic_pending || (last_segment != "Point3" && last_segment != "Affine")) {
+                const bool vector = path == "Vec";
+                if (generic_pending || (!vector && last_segment != "Point3" && last_segment != "Affine")) {
                     syntax_error(cur_.pos, "generic arguments are only supported as "
-                                           "Point3::<Frame> and Affine::<Ras,Lps>");
+                                           "Vec::<T>, Point3::<Frame> and Affine::<Ras,Lps>");
                 }
                 mark(formatting::Role::GenericOpen);
                 advance();
-                std::string generics = expect_frame();
+                std::string generics = vector ? parse_type().name : expect_frame();
                 if (last_segment == "Affine") {
                     expect_punct(",", "between the Affine frame arguments");
                     generics += "," + expect_frame();

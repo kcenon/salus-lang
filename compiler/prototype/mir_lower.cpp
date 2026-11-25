@@ -95,6 +95,7 @@ public:
             if (added) {
                 module_.structures.emplace_back();
                 StructShape layout;
+                if (info.vector_element) layout.vector_element = lower(*info.vector_element, pos);
                 for (Index i = 0; i < info.fields.size(); ++i)
                     layout.fields.push_back(lower(info.fields[i], info.decl->fields[i].pos));
                 for (const detail::VariantInfo& v : info.variants) {
@@ -176,6 +177,7 @@ void inherit_local_requirements(Module& module) {
                     pending_calls.push_back(shape.destructor);
                 }
                 pending.insert(pending.end(), shape.fields.begin(), shape.fields.end());
+                if (shape.vector_element) pending.push_back(*shape.vector_element);
                 for (const auto& variant : shape.variants)
                     pending.insert(pending.end(), variant.begin(), variant.end());
             }
@@ -1278,10 +1280,13 @@ private:
                 op = Op::Integer; // 수신자와 그 효과는 이미 평가되었다.
                 args.clear();
                 break;
+            case detail::Method::VecLen: op = Op::VecLen; break;
+            case detail::Method::VecPush: op = Op::VecPush; break;
             default: unsupported(e.pos, "this method");
             }
         } else {
             switch (meta.builtin) {
+            case B::VecNew: op = Op::MakeStruct; break;
             case B::Println: case B::LogInfo: op = Op::Print; break;
             case B::TraceAudit: op = Op::Audit; break;
             case B::Assert: op = Op::Guard; break;
