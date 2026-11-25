@@ -6,7 +6,7 @@
 dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dimension at a different scale and Salus never converts implicitly; convert explicitly with `as f64[mg]`
 ```
 
-- `check`는 기본으로 첫 오류 하나만 보고한다. 여러 개를 보려면 `--max-errors N`을 준다.
+- `check`는 기본으로 첫 오류 하나만 보고한다. `--max-errors N`을 주면 독립된 오류를 최대 N개 보고한다. 서명이 확정된 지역 함수의 본문에 오류가 있으면 그 뒤 문장도 검사한다.
 - 정적 진단(아래 "검사 단계")이 있으면 프로그램은 실행되지 않는다. 종료 코드는 1이다.
 - `E_RUNTIME`만 실행 중에 난다. 그 전까지의 출력은 그대로 남고 종료 코드는 1이다.
 

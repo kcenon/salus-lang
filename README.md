@@ -151,6 +151,8 @@ Salus 확장 0.33.0에는 AST·MIR 인터프리터와 CPU 잡 워커 풀을 지�
 
 VS Code에서 `examples/fibonacci.sal`을 열고 `main`의 두 대입문에서 `fib(10)`과 `fib(46)`을 지워 세미콜론만 남긴다. **보기 → 문제**에 두 줄의 `E_SYNTAX`가 표시된다. 한 식을 복원하면 남은 오류만 보인다. 두 식을 모두 복원하고 **▶ 현재 파일 실행**을 누르면 `fib(10) = 55`와 `fib(46) = 1836311903`이 차례로 출력된다. 편집기는 한 번에 최대 50개의 진단을 요청한다. [피보나치 예제](examples/fibonacci.sal) · [린트 설정](editors/vscode/README.md#편집-중-오류-확인하기)
 
+`check --max-errors N`은 서명이 확정된 지역 함수의 본문에 오류가 있어도 뒤 문장을 검사한다. `python3 -IB tests/doc/test_compiler_examples.py`에서 §3.2 원문 전체의 37행 `E_MOVE`, 42행 `E_LIFETIME`, 48행 `E_BORROW`를 한 번에 확인한다. [원문 감사 결과](docs/prereg/p1a-doc-typecheck.md#지역-함수-본문의-진단-복구)
+
 저장소 루트에서 아래 명령으로 같은 파일을 검사하고 재귀 호출·구조체·`match`를 AST·MIR·네이티브에서 대조할 수 있다. 예제에 포함된 세 테스트의 기대 결과는 `3 passed, 0 failed, 0 errors`다. [터미널에서 오류 두 개 재현하기](docs/usage.md#여러-진단을-한-번에-확인하기)
 
 ```sh

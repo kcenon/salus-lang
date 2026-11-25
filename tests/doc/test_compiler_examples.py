@@ -222,10 +222,11 @@ class CompilerExamples(unittest.TestCase):
 
         section = audit.section_for(snippet, audit.documented_sections(ROOT))
         configured = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
-        self.assertEqual(configured["status"], "blocked", configured)
-        self.assertEqual([e["status"] for e in configured["expectations"]], ["matched", "matched", "missing"])
+        self.assertEqual(configured["status"], "expected-errors", configured)
+        self.assertEqual([e["status"] for e in configured["expectations"]], ["matched", "matched", "matched"])
         self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in configured["diagnostics"]],
-                         [(37, 1, "E_MOVE", "source"), (42, 5, "E_LIFETIME", "source")])
+                         [(37, 1, "E_MOVE", "source"), (42, 5, "E_LIFETIME", "source"),
+                          (48, 16, "E_BORROW", "source")])
         self.assertIn("use of moved value 'vol'", configured["diagnostics"][0]["message"])
 
         dim = 37 - snippet.line
@@ -233,7 +234,7 @@ class CompilerExamples(unittest.TestCase):
         without_dims_item = audit.check_snippet(ROOT, SALUS, without_dims, dict(marker, expectations=[]),
                                                self.grammar, [], {}, section)
         self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in without_dims_item["diagnostics"]],
-                         [(42, 5, "E_LIFETIME", "source")])
+                         [(42, 5, "E_LIFETIME", "source"), (48, 16, "E_BORROW", "source")])
         before_iteration = {37, 40, 41, 42, 43}
         iteration = snippet._replace(lines=["" if n in before_iteration else text
                                             for n, text in enumerate(snippet.lines, snippet.line)])
@@ -242,6 +243,22 @@ class CompilerExamples(unittest.TestCase):
         self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in iteration_item["diagnostics"]],
                          [(48, 16, "E_BORROW", "source")])
         self.assertIn("cannot change a Vec while it is borrowed for iteration", iteration_item["diagnostics"][0]["message"])
+
+        retain = iteration._replace(lines=["" if n == 48 else text
+                                          for n, text in enumerate(iteration.lines, iteration.line)])
+        retain_item = audit.check_snippet(ROOT, SALUS, retain, dict(marker, expectations=[]),
+                                          self.grammar, [], {}, section)
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in retain_item["diagnostics"]],
+                         [(51, 25, "E_TYPE", "source")])
+        self.assertIn("call a closure directly", retain_item["diagnostics"][0]["message"])
+
+        retain_lookup = retain._replace(lines=[text.replace("|i| !i.is_duplicate()", "0") for text in retain.lines])
+        lookup_item = audit.check_snippet(ROOT, SALUS, retain_lookup, dict(marker, expectations=[]),
+                                          self.grammar, [], {}, section)
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in lookup_item["diagnostics"]],
+                         [(51, 18, "E_NAME", "source")])
+        self.assertIn("has no method `.retain()`", lookup_item["diagnostics"][0]["message"])
+
         source = "module closure_example;\nfn main() {\n" + lines[50] + "\n}\n"
         parsed = subprocess.run([SALUS, "fmt", "--stdin"], input=source, text=True, capture_output=True, timeout=10)
         self.assertEqual((parsed.returncode, parsed.stderr), (0, ""))

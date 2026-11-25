@@ -11680,6 +11680,76 @@ fn main() {
         self.assertEqual([line.split(": [")[0] for line in errors],
                          [f"{self.source}:3:11", f"{self.source}:6:12"])
 
+    def test_check_recovers_local_function_bodies_in_source_order_within_the_limit(self):
+        self.write('''module edits;
+struct Token { value: i32; }
+fn main() {
+    fn first() -> bool { 1 }
+    let token = Token { value: 7 };
+    let moved = token;
+    io::println(token.value);
+    fn second() -> i32 { false }
+    let flag: bool = 2;
+}
+''')
+        expected = [(4, "E_TYPE"), (7, "E_MOVE"), (8, "E_TYPE"), (9, "E_TYPE")]
+        for limit in range(1, len(expected) + 1):
+            with self.subTest(limit=limit):
+                checked = invoke("check", "--max-errors", str(limit), self.source)
+                self.assertEqual((checked.returncode, checked.stdout), (1, ""))
+                errors = re.findall(r":(\d+):\d+: \[(E_[A-Z_]+)\]", checked.stderr)
+                self.assertEqual([(int(line), code) for line, code in errors], expected[:limit])
+        first = invoke("check", self.source).stderr
+        self.assertIn(":4:", first)
+        self.assertEqual(len(first.splitlines()), 1)
+        executable = self.source.with_suffix(".bin")
+        for command in (("run",), ("run", "--engine", "mir"), ("build", "-o", executable)):
+            with self.subTest(command=command):
+                rejected = invoke(*command, self.source)
+                self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr), (1, "", first))
+        self.assertFalse(executable.exists())
+
+    def test_check_keeps_errors_from_nested_local_bodies_when_following_statements_are_valid(self):
+        self.write('''module edits;
+fn main() {
+    fn parent() -> i32 {
+        fn child() -> i32 { false }
+        child()
+    }
+    io::println(parent());
+}
+fn next() -> bool { 5 }
+''')
+        checked = invoke("check", "--max-errors", "3", self.source)
+        self.assertEqual((checked.returncode, checked.stdout), (1, ""))
+        self.assertEqual([line.split(": [")[0] for line in checked.stderr.splitlines()],
+                         [f"{self.source}:4:29", f"{self.source}:9:21"])
+
+    def test_check_does_not_recover_failed_local_function_signatures_and_defaults(self):
+        for declaration in ("fn bad(a: Missing) {}", "fn bad(a: i32 = false) {}",
+                            "fn bad() -> Result<_> { missing; }"):
+            for local in (declaration, f"fn enclosing() -> i32 {{ {declaration} 0 }}"):
+                with self.subTest(local=local):
+                    self.write(f"module edits;\nfn main() {{\n    {local}\n    let flag: bool = 5;\n}}\n")
+                    checked = invoke("check", "--max-errors", "9", self.source)
+                    self.assertEqual((checked.returncode, checked.stdout), (1, ""))
+                    self.assertEqual(len(checked.stderr.splitlines()), 1, checked.stderr)
+                    self.assertIn(":3:", checked.stderr)
+
+    def test_check_does_not_recover_a_local_call_to_failed_module_inference(self):
+        self.write('''module edits;
+fn main() {
+    fn local() { let x = invalid(); }
+    let flag: bool = 5;
+}
+fn invalid() -> Result<_> { missing; }
+''')
+        checked = invoke("check", "--max-errors", "9", self.source)
+        self.assertEqual((checked.returncode, checked.stdout), (1, ""))
+        self.assertEqual(checked.stderr, invoke("check", self.source).stderr)
+        self.assertEqual(len(checked.stderr.splitlines()), 1)
+        self.assertIn(":6:29: [E_NAME]", checked.stderr)
+
     def test_check_keeps_prior_errors_when_lexing_cannot_continue(self):
         for tail, message in (('/* fn fake() { let z = ; }', "unterminated block comment"),
                               ('"fn fake() { let z = ; }', "unterminated string literal"),

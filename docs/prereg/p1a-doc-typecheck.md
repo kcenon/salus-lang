@@ -460,3 +460,17 @@ python3 -IB tests/doc/test_guide_examples.py
 `remove(index)`는 가변 컬렉션의 0부터 시작하는 `i32` 첨자를 검사한다. 범위 안이면 원소를 호출자에게 옮기고 나머지 원소의 순서를 보존한다. 범위 밖이면 컬렉션을 변경하기 전에 패닉한다. AST·MIR·네이티브에서 중간 원소를 꺼낸 결과, 명목 원소와 `String`의 소유권, 범위 실패와 다음 인자에서 패닉한 경우의 정리 순서를 대조했다. [회귀 시험](../../tests/prototype/test_cli.py) · [안내서 예제](../guide/safety.md#소유하는-컬렉션-vec)
 
 §3.2의 앞 두 결함만 비운 사본은 **48행 16열** `instances`에서 `E_BORROW`를 낸다. 수신 컬렉션을 바로 위 루프에서 빌렸다는 진단이다. 원문 전체에서는 지역 함수 `tag_label`의 검사 오류에서 멈춰 **37행 1열 `E_MOVE`와 42행 5열 `E_LIFETIME`**을 보고한다. 따라서 원문 전체의 분류와 집계는 이전과 같다. 51행의 `retain`은 후속 범위다. [원문](../03-safety.md#32-소유권과-대여) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+
+## 지역 함수 본문의 진단 복구
+
+`check --max-errors N`은 진단 한도에 여유가 있으면 서명과 기본식 검사를 마친 지역 함수의 본문 오류를 보존하고 뒤 문장으로 진행한다. 지역 본문과 바깥 범위의 이동 오류는 원문 순으로 보고한다. 서명·기본식·결과 타입 추론의 진단에서는 계속하지 않으며, 실행·빌드에 필요한 분석은 첫 진단에서 끝난다. [상한·중첩·실행 회귀](../../tests/prototype/test_cli.py)
+
+문서 프렐류드를 연결한 §3.2 **원문 전체**에서 **37행 1열 `E_MOVE`**, **42행 5열 `E_LIFETIME`**, **48행 16열 `E_BORROW`**를 차례로 관측했다. 원문 위치와 세 기대 표지가 하나씩 일치해 블록이 지정 진단 일치로 분류된다. 세 결함만 비운 사본은 **51행 25열**의 클로저 인자에 `E_TYPE`을 낸다. 인자만 정수로 바꾼 대조는 **51행 18열**의 `retain` 이름에 `E_NAME`을 내므로 그 메서드와 콜백 인자 지원은 후속 범위다. [원문](../03-safety.md#32-소유권과-대여) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+
+설계 원문 98건의 타입 감사 결과는 일반 통과 57건, 지정 진단 일치 4건, 차단 27건, 지정 진단 불일치 3건, 유보 7건이다. 진단 표지 21개 중 일치 6개, 미관측 5개, 다른 코드 4개, 유보 6개다. 사용자 안내서를 더한 전체 129건은 설계 문법을 통과했고, 컴파일러 집계는 일반 통과 82건, 지정 진단 일치 10건, 차단 27건, 지정 진단 불일치 3건, 유보 7건이다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/doc/test_compiler_examples.py
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

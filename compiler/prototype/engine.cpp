@@ -43,6 +43,7 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -655,18 +656,31 @@ public:
         collect_declarations();
         const auto independent = [&](auto inspect) {
             prefix_diagnostics_.clear();
+            // 뒤의 오류 하나를 보고할 자리를 남긴다. 분석·실행 경로에서는 즉시 중단한다.
+            local_body_recovery_limit_ = diagnostics && diagnostics->size() < limit ? limit - diagnostics->size() - 1 : 0;
+            recovered_local_body_ = false;
+            diagnostic_origin_ = nullptr;
             try { inspect(); }
             catch (const Diagnostic& diagnostic) {
                 if (diagnostics) {
-                    for (const auto& earlier : prefix_diagnostics_) {
-                        if (diagnostics->size() == limit) break;
-                        diagnostics->push_back(earlier);
-                    }
-                    if (diagnostics->size() < limit) diagnostics->push_back(diagnostic);
+                    prefix_diagnostics_.push_back(diagnostic);
                 } else if (mode != ModuleCheck::Editor) {
                     if (!prefix_diagnostics_.empty()) throw prefix_diagnostics_.front();
                     throw;
                 }
+            }
+            if (!diagnostics) return;
+            if (recovered_local_body_) {
+                // 지역 본문과 바깥 본문의 이동 검사는 서로 다른 시점에 진단한다.
+                const auto location = [](const Diagnostic& diagnostic) {
+                    const auto& p = diagnostic.pos;
+                    return std::tuple{p.file, p.line, p.column};
+                };
+                std::ranges::stable_sort(prefix_diagnostics_, {}, location);
+            }
+            for (auto& diagnostic : prefix_diagnostics_) {
+                if (diagnostics->size() == limit) break;
+                diagnostics->push_back(std::move(diagnostic));
             }
         };
         const auto full = [&] { return diagnostics && diagnostics->size() >= limit; };
@@ -1354,7 +1368,7 @@ private:
 
     // 본문과 기본식을 검사하기 전에 이름을 넣어 자기 재귀를 허용한다. 뒤따르는 선언은
     // 아직 이름 표에 없으며, 호출되지 않는 지역 함수도 선언에 도달하면 검사한다.
-    void declare_local_function(const Function& fn, LocalFunctions& names) {
+    void declare_local_function(const Function& fn, LocalFunctions& names) try {
         if (current_function_->parameter_default || in_cell_)
             fail(fn.pos, "E_TYPE", "a local function declaration needs a function body");
         if (fn.omitted_body && !doc_omissions_)
@@ -1366,8 +1380,23 @@ private:
         collect_signature(fn);
         analysis_.local_functions.push_back(&fn);
         check_parameter_defaults(fn);
-        if (analysis_.inferred_results.contains(&fn)) infer_result(fn, fn.result.pos);
-        else check_function_body(fn);
+        if (analysis_.inferred_results.contains(&fn)) {
+            infer_result(fn, fn.result.pos);
+            return;
+        }
+        try { check_function_body(fn); }
+        catch (const Diagnostic& diagnostic) {
+            // 확인한 서명만 남기고 다음 문장을 검사한다. 인자 기본식·추론 실패나 다른 파일의
+            // 오류로는 여기서 복구하지 않는다.
+            if (prefix_diagnostics_.size() >= local_body_recovery_limit_ ||
+                diagnostic_origin_ != &fn || diagnostic.pos.file != fn.pos.file) throw;
+            prefix_diagnostics_.push_back(diagnostic);
+            recovered_local_body_ = true;
+            diagnostic_origin_ = nullptr;
+        }
+    } catch (const Diagnostic&) {
+        remember_diagnostic_origin(fn);
+        throw;
     }
 
     void check_main() {
@@ -1401,7 +1430,7 @@ private:
 
     // 기본식은 선언의 이름 공간에서 인자 없는 합성 함수로 검사한다. 슬롯 타입을 먼저
     // 고정하고 검사 중인 식을 별도로 표시해 생략 호출 사이의 순환을 이미 검사한 값과 구별한다.
-    void check_default(const Function& value, const Function& owner, std::size_t slot, Position at) {
+    void check_default(const Function& value, const Function& owner, std::size_t slot, Position at) try {
         if (checking_defaults_.contains(&value))
             fail(at, "E_TYPE", "cyclic evaluation of " + value.name + "; supply an explicit argument in the default expression");
         if (analysis_.signatures.contains(&value)) return;
@@ -1423,6 +1452,9 @@ private:
         if (uses_owned_ || !analysis_.structures.empty())
             check_moves(value, [this](const Expr& expr) { return move_facts(expr); });
         checking_defaults_.erase(&value);
+    } catch (const Diagnostic&) {
+        remember_diagnostic_origin(value);
+        throw;
     }
 
     // -- 본문 -------------------------------------------------------------
@@ -1446,7 +1478,7 @@ private:
         text_bodies_.at(&fn) = !fn.omitted_body;
     }
 
-    void check_body(const Function& fn) {
+    void check_body(const Function& fn) try {
         const FunctionBodyContext boundary(*this, fn);
         const Signature& sig = analysis_.signatures.at(&fn);
         uses_owned_ = std::any_of(sig.params.begin(), sig.params.end(), is_owned);
@@ -1500,6 +1532,13 @@ private:
         if (uses_owned_ || !analysis_.structures.empty()) {
             check_moves(fn, [this](const Expr& e) { return move_facts(e); });
         }
+    } catch (const Diagnostic&) {
+        remember_diagnostic_origin(fn);
+        throw;
+    }
+
+    void remember_diagnostic_origin(const Function& fn) {
+        if (!diagnostic_origin_) diagnostic_origin_ = &fn;
     }
 
     static bool unresolved_result(const Type& type) {
@@ -1561,7 +1600,7 @@ private:
 
     enum class Inference { Checking, Complete, Failed };
 
-    void infer_result(const Function& fn, Position at) {
+    void infer_result(const Function& fn, Position at) try {
         auto [phase, added] = inference_.try_emplace(&fn, Inference::Checking);
         if (!added) {
             if (phase->second == Inference::Failed) fail(at, "E_TYPE", "cannot use the invalid inferred result of `" + fn.name + "`");
@@ -1572,6 +1611,9 @@ private:
         try { check_body(fn); }
         catch (const Diagnostic&) { inference_.at(&fn) = Inference::Failed; throw; }
         inference_.at(&fn) = Inference::Complete;
+    } catch (const Diagnostic&) {
+        remember_diagnostic_origin(fn);
+        throw;
     }
 
     void check_predicate(const Expr& predicate, const Scope& scope) {
@@ -4872,6 +4914,9 @@ private:
     std::unordered_set<const Function*> cell_writes_;
     std::vector<RestrictedCall> restricted_calls_;
     std::vector<Diagnostic> prefix_diagnostics_;
+    std::size_t local_body_recovery_limit_ = 0;
+    bool recovered_local_body_ = false;
+    const Function* diagnostic_origin_ = nullptr; // 실패한 가장 안쪽의 선언 또는 본문이다.
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
     int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
     const LocalTypes* local_types_ = nullptr;
