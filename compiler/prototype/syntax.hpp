@@ -210,6 +210,7 @@ struct Function {
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
     std::optional<FieldName> type_parameter{};
     std::optional<FieldName> type_bound{};
+    bool uses_receiver_type_parameter = false;
 
     bool has_receiver() const {
         return !associated_type.empty() && !params.empty() && params.front().name == "self";

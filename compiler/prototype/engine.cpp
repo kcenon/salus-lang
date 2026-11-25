@@ -2551,7 +2551,10 @@ private:
         if (member == analysis_.functions.end() || !member->second->has_receiver()) return nullptr;
         if (member->second->type_parameter) {
             const auto owner = analysis_.structures.find(scoped_name(decl.pos.file, decl.name));
-            if (owner == analysis_.structures.end() || &owner->second != type.structure) return nullptr;
+            if (owner == analysis_.structures.end()) return nullptr;
+            if (member->second->uses_receiver_type_parameter) {
+                if (!type.structure->type_argument || owner->second.decl != type.structure->decl) return nullptr;
+            } else if (&owner->second != type.structure) return nullptr;
         } else if (analysis_.signatures.at(member->second).params.front().structure != type.structure) return nullptr;
         return member->second;
     }
@@ -5573,13 +5576,16 @@ private:
             }
             if (selected->type_bound && e.method_type_argument)
                 fail(e.method_type_argument->pos, "E_TYPE", "a Fn method infers the callback type from its argument");
-            if (selected->type_parameter && !selected->type_bound && !e.method_type_argument)
+            if (selected->uses_receiver_type_parameter && e.method_type_argument)
+                fail(e.method_type_argument->pos, "E_TYPE", "this method uses the receiver's type argument");
+            if (selected->type_parameter && !selected->type_bound && !selected->uses_receiver_type_parameter && !e.method_type_argument)
                 fail(e.pos, "E_TYPE", "generic method `." + name + "` requires an explicit type argument");
             if (!selected->type_parameter && e.method_type_argument)
                 fail(e.method_type_argument->pos, "E_TYPE", "method `." + name + "()` does not take a type argument");
             if (selected->type_parameter && in_cell_)
                 fail(e.pos, "E_TYPE", "call a generic method from a function in the loaded module");
             const Function& method = selected->type_bound ? specialize_callback_method(*selected, e, scope) :
+                selected->uses_receiver_type_parameter ? specialize_method(*selected, *target_type.structure->type_argument, e.pos) :
                 e.method_type_argument ? specialize_explicit_method(*selected, *e.method_type_argument, e.pos) : *selected;
             if (decl.pos.file != e.pos.file)
                 require_imported_signature(method, e.pos, "." + name);

@@ -136,6 +136,7 @@ bool same_module_header(const ast::Program& a, const ast::Program& b) {
 // 이름, async·수신자 여부, 위치별 매개변수 타입, 결과 타입, 계약(종류, 바인더, 술어).
 bool same_signature(const ast::Function& a, const ast::Function& b) {
     return a.name == b.name
+        && a.uses_receiver_type_parameter == b.uses_receiver_type_parameter
         && a.type_parameter.has_value() == b.type_parameter.has_value()
         && (!a.type_parameter || same_field_name(*a.type_parameter, *b.type_parameter))
         && a.type_bound.has_value() == b.type_bound.has_value()

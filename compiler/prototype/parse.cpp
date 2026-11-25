@@ -1384,12 +1384,16 @@ private:
                 continue;
             }
             if (associated && (is_word("fn") || is_word("async"))) {
-                if (structure.type_parameter)
-                    syntax_error(cur_.pos, "a generic struct cannot declare methods in this prototype");
                 Function function;
                 function.exported = exported;
                 function.is_async = is_word("async");
                 function.associated_type = structure.name;
+                if (structure.type_parameter) {
+                    if (function.is_async)
+                        syntax_error(cur_.pos, "a generic struct method must be synchronous in this prototype");
+                    function.type_parameter = structure.type_parameter;
+                    function.uses_receiver_type_parameter = true;
+                }
                 if (function.is_async) advance();
                 if (!is_word("fn")) unexpected("'fn' after 'async' in a struct");
                 parse_function(member_start, function);
@@ -1551,6 +1555,8 @@ private:
         function.name = expect_name("a function name");
         if (!function.associated_type.empty()) function.name = function.associated_type + "::" + function.name;
         if (is_punct("<") && !function.associated_type.empty() && !function.is_async) {
+            if (function.uses_receiver_type_parameter)
+                syntax_error(cur_.pos, "a generic struct method cannot declare an additional type parameter");
             const Position opening = cur_.pos;
             expect_punct("<", "to open the method type parameter");
             const Position parameter = cur_.pos;
@@ -1587,6 +1593,8 @@ private:
                     name_at(param.pos);
                     param.name = "self";
                     param.type = {param.pos, prefix + function.associated_type};
+                    if (function.uses_receiver_type_parameter)
+                        param.type.name += "<" + function.type_parameter->name + ">";
                     advance();
                     if (is_punct("=")) syntax_error(cur_.pos, "a method receiver cannot have a default value");
                 } else {
@@ -1632,7 +1640,8 @@ private:
         }
 
         if (function.type_parameter && !function.has_receiver())
-            syntax_error(function.type_parameter->pos, "a generic method requires a receiver");
+            syntax_error(function.uses_receiver_type_parameter ? function.pos : function.type_parameter->pos,
+                         "a generic method requires a receiver");
         if (const auto omitted = omitted_block()) {
             function.omitted_body = omitted;
             extent(function.pos, start, consume_omitted_block());

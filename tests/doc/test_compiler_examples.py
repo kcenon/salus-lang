@@ -545,6 +545,63 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual(first(section, wrong_parameter), (83, 11, "E_UNIT", "source"))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_deidentify_yields_its_nominal_pseudonymized_dataset(self):
+        path = "docs/06-pacs-3d.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 141))
+        marker = {"path": path, "line": 141, "kind": "block", "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        sections = audit.documented_sections(ROOT)
+        section = audit.section_for(snippet, sections)
+        imports = section["module"] + ".{" + ", ".join(section["prelude_members"]) + "}"
+        pieces = audit.compiler_pieces(snippet_layout(self.grammar, snippet), section["parameters"], imports)
+        self.assertEqual([piece for piece in pieces if piece[1] >= 0], [("\n".join(snippet.lines), 0)])
+
+        def check(context, example=snippet):
+            return audit.check_snippet(ROOT, SALUS, example, marker, self.grammar, [], {}, context)
+
+        def reject(report, location, message):
+            self.assertEqual((report["status"], len(report["diagnostics"])), ("blocked", 1), report)
+            diagnostic = report["diagnostics"][0]
+            self.assertEqual(tuple(diagnostic[key] for key in ("line", "column", "code", "origin")),
+                             (*location, "source"), report)
+            self.assertIn(message, diagnostic["message"])
+
+        exact = check(section)
+        self.assertEqual((exact["status"], exact["diagnostics"]), ("accepted", []))
+        reject(check(None), (141, 14, "E_NAME"), "unknown name `ds`")
+        no_extension = dict(section, prelude_members=section["prelude_members"][:-1])
+        reject(check(no_extension), (143, 10, "E_NAME"), "has no method `.with()`")
+
+        expected_states = dict(section, prelude_members=[*section["prelude_members"], "Pseudonymized", "Anonymized"])
+        for tag, declaration, column in (("Pseudonymized", "", None), ("Original", "", 34),
+                                         ("Anonymized", "", 36), ("Pseudonymized", "struct Pseudonymized; ", 61)):
+            with self.subTest(tag=tag, declaration=declaration):
+                line = declaration + f"let witness: Dataset<{tag}> = pseudo;"
+                extended = snippet._replace(lines=[*snippet.lines, line], column_offsets=(*snippet.column_offsets, 0))
+                with self.assertRaisesRegex(ValueError, "document fixture source has changed"):
+                    audit.section_for(extended, sections)
+                witness = check(expected_states, extended)
+                if column is None:
+                    self.assertEqual((witness["status"], witness["diagnostics"]), ("accepted", []))
+                else:
+                    reject(witness, (148, column, "E_TYPE"), "the struct type arguments must match")
+
+        source = (ROOT / section["source"]).read_text(encoding="utf-8")
+        for original, changed, location, message in (
+            ("    CleanPixelData,", "", (144, 15, "E_NAME"), "unknown enum variant `DeidOption::CleanPixelData`"),
+            ("option: DeidOption) -> Profile", "option: Profile) -> Profile", (143, 15, "E_TYPE"), "of `.with` expects"),
+            ("option: DeidOption) -> Profile", "option: DeidOption) -> DeidOption", (143, 10, "E_TYPE"), "of `.with` expects"),
+            ("uid_map: &UidMap", "uid_map: &Original", (146, 5, "E_TYPE"), "receives &med.doc_deid::UidMap"),
+            ("uid_map: &UidMap", "uid_map: UidMap", (146, 5, "E_BORROW"), "shared structure reference"),
+            ("-> Result<Dataset<Pseudonymized>>", "-> Dataset<Pseudonymized>", (147, 2, "E_TYPE"), "expects a Result"),
+            ("-> Result<Dataset<Pseudonymized>>", "-> Result<Dataset<Pseudonymized>, Original>",
+             (147, 2, "E_TYPE"), "error type expects Error"),
+        ):
+            with self.subTest(changed=changed):
+                alternative = self.put("doc_deid.sal", source.replace(original, changed))
+                reject(check(dict(section, source=str(alternative))), location, message)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_patient_audit_event_checks_fields_and_propagates_errors(self):
         path = "docs/05-network-hl7.md"
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 238))

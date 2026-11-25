@@ -3735,6 +3735,102 @@ fn main() {}
         self.assertIn("peer : State<", result.stdout)
         self.assertIn("[E_TYPE]", result.stderr)
 
+    def test_generic_struct_receiver_methods_inherit_the_actual_type_and_ownership(self):
+        self.modules({
+            "lib/slot.sal": '''module lib.slot;
+fn helper(value: i32) -> i32 { value + 1 }
+export struct Slot<T> {
+    export data: T;
+    export count: i32;
+    export fn carry(&self, value: T) -> Result<T> {
+        fn local(data: T) -> T { data }
+        Ok(local(value))
+    }
+    export fn total(&self, delta: i32 = helper(2)) -> i32 pre(delta >= 0) { self.count + delta }
+    export fn change(&mut self, data: T) { self.data = data; self.count = self.total(1); }
+    export fn take(self) -> T { self.data }
+    fn private(&self) -> i32 { self.count }
+}
+''',
+            "lib/relay.sal": "module lib.relay; export import lib.slot.{Slot as Alias};\n",
+        })
+        self.write('''module proof;
+import lib.relay.{Alias};
+import lib.slot;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn default_total(n: i32 = Alias::<i32> { data: 1, count: 4 }.total()) -> i32 { n }
+fn demo() -> Result<void> {
+    let n = Alias::<i32>{ data: 5, count: 1 };
+    io::println(n.carry(8)?);
+    io::println(n.take());
+    let text = Alias::<String>{ data: "old", count: 2 };
+    io::println(text.carry(String::from("new"))?);
+    io::println(text.take());
+    var guard = Alias::<Guard>{ data: Guard { label: "displaced" }, count: 3 };
+    guard.change(Guard { label: "retained" });
+    io::println(guard.total());
+    let kept = guard.take();
+    io::println(default_total());
+    Ok(())
+}
+fn main() -> Result<void> { demo() }
+''')
+        self.assert_engines((0, "8\n5\nnew\nold\n7\n7\n", "audit:displaced\naudit:retained\n"))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", self.source).stdout, formatted.stdout)
+        inspected = invoke("inspect", self.source)
+        self.assertEqual((inspected.returncode, inspected.stderr), (0, ""))
+        methods = [item for item in json.loads(inspected.stdout)["occurrences"]
+                   if item.get("detail") in ("carry -> Result<String>", "carry -> Result<i32>")]
+        self.assertEqual(len(methods), 2)
+        self.assertEqual(methods[0]["definition"], methods[1]["definition"])
+        self.write('''module proof;
+struct Slot<T> { count: i32; fn total(&self) -> i32 { self.count + 3 } }
+fn default_total(n: i32 = Slot::<i32> { count: 4 }.total()) -> i32 { n }
+''')
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for args in modes:
+            with self.subTest(args=args):
+                console = self.repl("default_total()\n:quit\n", *args, self.source)
+                self.assertEqual((console.returncode, console.stdout, console.stderr), (0, "7\n", ""))
+
+    def test_generic_struct_receiver_methods_preserve_borrowed_and_private_boundaries(self):
+        declaration = '''module lib.slot;
+export struct Slot<T> {
+    export data: T;
+    export fn carry(&self, value: T) -> T { value }
+    export fn change(&mut self, value: T) { self.data = value; }
+    export fn take(self) -> T { self.data }
+    fn private(&self) {}
+}
+'''
+        self.modules({"lib/slot.sal": declaration})
+        prefix = 'module proof;\nimport lib.slot.{Slot};\n'
+        for body, code, message in (
+            ("x.carry(true);", "E_TYPE", "expects i32"),
+            ("x.carry::<i32>(7);", "E_TYPE", "uses the receiver's type argument"),
+            ("x.private();", "E_MODULE_PRIVATE", "is private"),
+            ("x.change(7);", "E_BORROW", "requires a named var"),
+            ("x.take(); x.take();", "E_MOVE", "moved"),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(message, self.reject(prefix +
+                    "fn main() { let x = Slot::<i32> { data: 2 }; " + body + " }\n", code))
+        self.assertIn("receives &lib.slot::Slot<String>", self.reject(prefix +
+            "fn refuse(x: &Slot<String>) -> String { x.take() } fn main() {}\n", "E_TYPE"))
+        for member, message in (
+            ("async fn get(&self) {}", "must be synchronous"),
+            ("fn get<U>(&self, v: U) {}", "cannot declare an additional type parameter"),
+            ("fn get(v: T) {}", "requires a receiver"),
+        ):
+            with self.subTest(member=member):
+                self.assertIn(message, self.reject(f"module proof; struct Slot<T> {{ {member} }} fn main() {{}}",
+                                                   "E_SYNTAX"))
+
     def test_explicit_generic_methods_preserve_nominal_types_and_ownership(self):
         self.modules({
             "lib/left.sal": "module lib.left; export struct Value { export code: i32; }\n",

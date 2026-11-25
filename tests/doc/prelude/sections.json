@@ -54,6 +54,16 @@
   },
   {
     "path": "docs/06-pacs-3d.md",
+    "line": 141,
+    "snippet_sha256": "8fffd3c95b9be402fc73d989601a9821fc3d6d0c5f377cada743c3019313e281",
+    "project": "tests/doc/prelude/deid.salproj",
+    "module": "med.doc_deid",
+    "source": "tests/doc/prelude/med/doc_deid.sal",
+    "parameters": "ds: Dataset<Original>, uid_map: UidMap",
+    "prelude_members": ["Dataset", "Original", "Profile", "DeidOption", "UidMap", "with"]
+  },
+  {
+    "path": "docs/06-pacs-3d.md",
     "line": 173,
     "snippet_sha256": "185532c051812f748bf761793434da9a2f447670e70cb204d8c9bb1d6d4eca5e",
     "project": "tests/doc/prelude/coordinates.salproj",
