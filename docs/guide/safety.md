@@ -306,8 +306,8 @@ enum CountError { OutOfRange(i32) }
 
 fn to_byte(value: i32) -> Result<u8, CountError> {
     match u8::try_from(value) {
-        Result::Ok(byte) => Ok(byte),
-        Result::Err(_) => Err(CountError::OutOfRange(value)),
+        Ok(byte) => Ok(byte),
+        Err(_) => Err(CountError::OutOfRange(value)),
     }
 }
 
@@ -318,8 +318,8 @@ fn print_byte(value: i32) -> Result<void, CountError> {
 
 fn report(value: i32) {
     match print_byte(value) {
-        Result::Ok => {},
-        Result::Err(CountError::OutOfRange(_)) => io::println("out of range"),
+        Ok(()) => {},
+        Err(CountError::OutOfRange(_)) => io::println("out of range"),
     }
 }
 
@@ -338,7 +338,8 @@ out of range
 - `?`는 오류 타입이 같은 `Result`를 돌려주는 함수 안에서 쓴다. 성공 타입은 달라도 된다. 다른 오류 타입으로 바꿀 때는 예제처럼 `match`로 변환한다.
 - 기대 타입이 `Result`인 반환식·타입 주석·함수 인자에서는 `Ok(value)`와 `Err(error)`로 값을 만든다. 같은 이름의 함수·클로저·가져온 함수가 있으면 그 이름을 먼저 해석한다. `Result::Ok(…)`와 `Result::Err(…)`는 `Result`가 내장 이름공간을 가리킬 때 내장 생성자를 뜻한다. `Result`라는 모듈 별칭이나 같은 이름의 타입이 있으면 일반 한정 이름 규칙을 따른다.
 - 오류에는 선언한 구조체·열거형을 쓸 수 있다. `Err(error)`에 소유 값을 넣으면 결과가 소유권을 받는다.
-- `Result<void, E>`의 성공 값은 `Ok()`로 만든다. 패턴에는 `Result::Ok`나 `Result::Err(_)`처럼 타입 이름을 붙인다.
+- `match`, `if let`, `while let`, `let … else`에서는 대상의 `Result` 타입에 맞춰 `Ok(value)`와 `Err(error)`를 분해한다. 괄호를 붙이지 않은 `Ok`나 `Err`는 일반 바인딩을 받는 자리에서 이름을 바인딩한다. 다른 열거형의 변형은 `Type::Variant`로 적는다.
+- `Result<void, E>`의 성공은 `Ok(())` 또는 `Ok()`로 만들고, `Ok(())`, `Ok()`, `Result::Ok`로 분해한다. `()`는 `void` 식이며, 성공 값 안에 저장할 페이로드가 없다.
 - 성공에는 스칼라, 구조체, 열거형 등 값 타입을 쓸 수 있다. `Result<void, E>`가 정상적으로 끝나면 `Result::Ok`를 돌려준다. `Result<_>`는 기본 `Error`를 두고 성공 타입을 추론한다.
 
 ## 패닉: 계속할 수 없는 오류

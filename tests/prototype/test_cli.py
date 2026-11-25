@@ -5509,7 +5509,7 @@ fn main() {
 ''')
                 self.assert_engines((0, "9\n10\n11\n12\n", ""))
 
-    def test_bare_result_constructors_require_context_and_keep_qualified_patterns(self):
+    def test_bare_result_constructors_require_context(self):
         prefix = "module sample; enum Issue { Failed }\n"
         for body, code, message in (
                 ("fn main() { let value = Ok(1); }", "E_TYPE", "needs an expected Result type"),
@@ -5523,13 +5523,140 @@ fn main() {
                 ("fn make() -> Result<void, Issue> { let Ok = 1; Ok() } fn main() {}", "E_TYPE", "is not callable"),
                 ("fn Ok() -> i32 { 1 } fn make() -> Result<u8, Issue> { Ok(1) } fn main() {}",
                  "E_TYPE", "`Ok` expects 0 arguments"),
-                ("fn make() -> Result<void, Issue> { Ok(()) } fn main() {}", "E_SYNTAX", "expression"),
-                ("fn make() -> Result<void, Issue> { Ok() } fn main() { match make() { Err(_) => {}, _ => {} }; }",
-                 "E_SYNTAX", "expected a qualified variant pattern"),
+                ("fn make() -> Result<i32, Issue> { Ok(()) } fn main() {}", "E_TYPE", "produces no value (void)"),
+                ("fn make() -> Result<void, Issue> { Err(()) } fn main() {}", "E_TYPE", "produces no value (void)"),
+                ("fn main() { let unit = (); }", "E_TYPE", "cannot bind a void value"),
+                ("fn Ok() {} fn make() -> Result<void, Issue> { Ok(()) } fn main() {}",
+                 "E_TYPE", "`Ok` expects 0 arguments"),
                 ("fn make() -> Result<void, Issue> { Ok() } fn main() { let _ = make() == make(); }",
                  "E_TYPE", "comparison `==` is not defined")):
             with self.subTest(body=body):
                 self.assertIn(message, self.reject(prefix + body + "\n", code, 2))
+
+    def test_result_patterns_and_unit_success_in_all_engines(self):
+        self.write('''module sample;
+struct Trouble { n: i32; ~Trouble() { io::println(self.n + 10); } }
+enum Other { Ok(i32), Err }
+fn Ok(n: i32) -> i32 { n + 1 }
+fn Err(n: i32) -> i32 { n + 2 }
+fn nested() -> Result<Result<void, Trouble>, Trouble> { Result::Ok(Result::Ok(())) }
+fn inferred() -> Result<_> { Result::Ok(()) }
+fn no_value() { () }
+fn failed() -> Result<void, Trouble> { Result::Err(Trouble { n: 6 }) }
+fn numbers(n: i32) -> Result<i32, Trouble> {
+    if n < 2 { Result::Ok(n) } else { Result::Err(Trouble { n }) }
+}
+async fn unit_done() -> Result<void, Trouble> { Result::Ok(()) }
+async fn main() {
+    if let Ok = 3 { io::println(Ok); }
+    io::println(Err(2));
+    match Other::Ok(4) { Other::Ok(n) => io::println(Ok(n)), Other::Err => assert(false) };
+    if let Err(t) = failed() { io::println(t.n); }
+    match nested() {
+        Ok(Ok(())) => io::println(7),
+        Ok(Err(_)) | Err(_) => assert(false),
+    };
+    var index: i32 = 0;
+    while let Ok(n) = numbers(index) { io::println(n + 8); index = index + 1; }
+    let Ok(()) = unit_done().await else { assert(false); };
+    match inferred() {
+        Result::Ok(()) if false => assert(false),
+        Ok() => io::println(12),
+        Err(_) => assert(false),
+    };
+    no_value();
+}
+''')
+        self.assert_engines((0, "3\n4\n5\n6\n16\n7\n8\n9\n12\n12\n", ""))
+
+    def test_result_patterns_check_the_subject_and_payload(self):
+        prefix = "module sample; enum Other { Ok(i32), Err } enum Issue { Broken }\n"
+        for body, message, marked in (
+                ("fn main() { if let Ok(_) = Other::Ok(1) {} }", "requires a Result subject", "Ok(_)"),
+                ("fn main() { while let Err(_) = 1 {} }", "requires a Result subject", "Err(_)"),
+                ("fn f(x: Result<i32, Issue>) { if let Ok(Err(_)) = x {} }", "requires a Result subject", "Err(_)"),
+                ("fn f(x: Result<i32, Issue>) { let Ok(()) = x else { return; }; }",
+                 "unit payload pattern `()` requires", "()"),
+                ("fn f(x: Result<void, Issue>) { if let Err(()) = x {} }",
+                 "unit payload pattern `()` requires", "()"),
+                ("fn f(x: Other) { if let Other::Ok(()) = x {} }", "unit payload pattern `()` requires", "()"),
+                ("fn f(x: Result<i32, Issue>) { if let Ok() = x {} }", "missing payload", "Ok()"),
+                ("fn f(x: Result<void, Issue>) { if let Err() = x {} }", "missing payload", "Err()"),
+                ("fn f(x: Other) { if let Other::Err() = x {} }", "pattern form does not match", "Other::Err"),
+                ("fn f(x: Result<void, Issue>) { if let Ok(_) = x {} }", "pattern form does not match", "Ok(_)")):
+            with self.subTest(body=body):
+                diagnostic = self.reject(prefix + body + ("\nfn main() {}\n" if not body.startswith("fn main") else "\n"),
+                                         "E_TYPE", 2)
+                self.assertIn(message, diagnostic)
+                self.assertIn(f":2:{body.index(marked) + 1}: [E_TYPE]", diagnostic)
+
+    def test_result_patterns_and_unit_success_navigation_format_and_repl(self):
+        source = '''module sample;
+enum Issue { Broken(i32) }
+fn plain() -> Result<void, Issue> { Ok(()) }
+fn code(result: Result<void, Issue>) -> i32 {
+    match result { Ok(()) => 4, Err(Issue::Broken(n)) => n }
+}
+'''
+        self.write(source)
+        result = invoke("inspect", self.source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        variants = [entry for entry in json.loads(result.stdout)["occurrences"]
+                    if entry.get("detail") in ("Result::Ok", "Result::Err")]
+        self.assertEqual([entry["detail"] for entry in variants], ["Result::Ok", "Result::Err"])
+        for entry, word in zip(variants, ("Ok", "Err")):
+            self.assertNotIn("definition", entry)
+            span = entry["range"]
+            self.assertEqual(span["start"]["line"], 4)
+            self.assertEqual(source.splitlines()[4][span["start"]["character"]:span["end"]["character"]], word)
+        formatted = invoke("fmt", self.source)
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertIn("Ok(()) => 4", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", self.source).stdout, formatted.stdout)
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for args in modes:
+            with self.subTest(args=args):
+                run = self.repl("code(Ok(()))\ncode(Err(Issue::Broken(9)))\ncode(plain())\n", *args, self.source)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "4\n9\n4\n", ""))
+
+    def test_result_patterns_navigate_the_checked_builtin_or_nominal_owner(self):
+        source = '''module sample;
+enum Result { Ok, Err(i32) }
+enum Issue { Broken }
+fn builtin(value: Result<void, Issue>) -> i32 {
+    match value { Result::Ok(()) => 4, Result::Err(_) => 0 }
+}
+fn nominal(value: Result) -> i32 {
+    match value { Result::Ok => 6, Result::Err(n) => n }
+}
+'''
+        self.write(source)
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        index = json.loads(inspected.stdout)
+        names = ["Result", "Ok", "Result", "Err"]
+        for row in (4, 7):
+            pieces = []
+            for entry in index["occurrences"]:
+                start = entry["range"]["start"]
+                if start["line"] != row:
+                    continue
+                end = entry["range"]["end"]
+                name = source.splitlines()[row][start["character"]:end["character"]]
+                if name in names:
+                    pieces.append((name, entry))
+            self.assertEqual([name for name, _ in pieces], names)
+            for name, occurrence in pieces:
+                if row == 4:
+                    self.assertNotIn("definition", occurrence)
+                    self.assertNotIn("symbol", occurrence)
+                    self.assertEqual(occurrence["detail"], "Result" if name == "Result" else "Result::" + name)
+                else:
+                    symbol = index["symbols"][occurrence["symbol"]]
+                    self.assertEqual((symbol["name"], symbol["selectionRange"]["start"]["line"]), (name, 1))
 
     def test_bare_result_constructors_run_in_ast_and_native_repl_contexts(self):
         self.write('''module sample;

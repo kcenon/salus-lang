@@ -83,6 +83,7 @@ struct Pattern {
     std::vector<PatternField> fields; // 여기서는 PatternField가 불완전한 타입이다. 생략하면 빈 벡터로 초기화한다.
     bool rest = false; // 레코드 패턴 안의 '..'이다.
     std::string literal{}; // 문자열 패턴을 디코딩한 바이트이며, 내장된 NUL도 포함한다.
+    std::optional<Position> unit_payload{}; // 명시한 `()`이며, 런타임 슬롯은 없다.
 
     bool tests_value() const { return kind != Kind::Wildcard && kind != Kind::Binding; }
 };
@@ -107,7 +108,7 @@ struct Parameter {
 
 struct Expr {
     enum class Kind {
-        Number, String, Name, Format, Call, Method, Unary, Binary, Cast,
+        Number, String, Unit, Name, Format, Call, Method, Unary, Binary, Cast,
         Boolean, // text는 정확히 "true" 또는 "false"이고, pos는 키워드 위치다.
         If,      // args = 조건, 그다음 Block, 선택적 else(Block 또는 중첩된 If)이며, pos는 'if' 위치다.
         Match,   // args[0]은 대상이고, 그 뒤에 가드와 값이 소스 순서대로 온다.

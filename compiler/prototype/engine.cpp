@@ -2521,6 +2521,8 @@ private:
         switch (e.kind) {
         case Expr::Kind::Number:
             return check_number(e, want_i32);
+        case Expr::Kind::Unit:
+            return record(e, void_type());
         case Expr::Kind::Boolean:
             return record(e, simple_type(Kind::Bool));
         case Expr::Kind::If:
@@ -2666,6 +2668,11 @@ private:
         return record(e, condition.kind == Kind::Never ? condition : result);
     }
 
+    void require_result_pattern(const Pattern& p, const Type& type) const {
+        if (p.kind == Pattern::Kind::Variant && bare_result_variant(p.path) && !is_checked_result(type))
+            fail(p.pos, "E_TYPE", "pattern `" + p.path + "` requires a Result subject or payload, got " + type_text(type));
+    }
+
     void check_scalar_pattern(const Pattern& p, const Type& t) {
         if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
             (t.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
@@ -2673,6 +2680,7 @@ private:
             (t.kind == Kind::Text && p.kind == Pattern::Kind::String)) return;
         if (is_protected(t) && !is_enum(t))
             fail(p.pos, "E_PHI", "a pattern cannot inspect a protected value");
+        require_result_pattern(p, t);
         fail(p.pos, "E_TYPE", is_enum(t) ? "expected a variant of `" + type_text(t) + "` or `_`" :
              t.kind == Kind::Bool ? "expected a bool pattern" :
              t.kind == Kind::Int32 ? "expected an i32 pattern" :
@@ -2681,7 +2689,10 @@ private:
 
     // 이름 있는 변형은 필드 이름으로, 튜플 변형은 순서로 슬롯을 결정한다. 같은 필드를 두 번 바인딩하는 패턴도 검사한다.
     PatternInfo resolve_variant_pattern(const Pattern& p, const StructInfo& owner, Scope& names) {
-        const bool builtin_pattern = p.path.starts_with("Result::") && is_checked_result(struct_type(owner));
+        const Type owner_type = struct_type(owner);
+        require_result_pattern(p, owner_type);
+        const bool builtin_pattern = is_checked_result(owner_type) &&
+            (bare_result_variant(p.path) || p.path.starts_with("Result::"));
         const auto* written = builtin_pattern ? &owner : enum_owner(p.path, p.pos);
         if (written != &owner) {
             // 경로를 이 파일에서 열거형으로 해석하지 못했고 고칠 import·한정이 있으면 식의 변형 경로와 같은 이름
@@ -2695,8 +2706,12 @@ private:
         }
         const VariantInfo& v = lookup_variant(owner, p.path, p.variant_pos);
         const bool foreign = owner.decl->pos.file != p.pos.file;
-        if (p.form != v.decl->form) fail(p.pos, "E_TYPE", "pattern form does not match variant `" + p.path + "`");
-        PatternInfo info{&v, {}, {}};
+        const bool unit_success = is_unit_result(owner_type) && v.tag == 0;
+        if (p.unit_payload && !unit_success)
+            fail(*p.unit_payload, "E_TYPE", "the unit payload pattern `()` requires the Ok variant of Result<void>");
+        if (p.form != v.decl->form && !(unit_success && p.form == VariantForm::Tuple && p.fields.empty()))
+            fail(p.pos, "E_TYPE", "pattern form does not match variant `" + p.path + "`");
+        PatternInfo info{&v, {}, {}, builtin_pattern};
         if (p.fields.size() > v.fields.size() && p.form == VariantForm::Tuple)
             fail(p.pos, "E_TYPE", "too many slots in tuple pattern `" + p.path + "`");
         std::vector<bool> seen(v.fields.size());
@@ -2721,6 +2736,7 @@ private:
                 info.bindings.push_back({child.path, {{&v, index}}, type});
             } else if (child.kind == Pattern::Kind::Variant) {
                 if (foreign) require_visible(type, child.pos, "nested pattern");
+                if (!is_protected(type)) require_result_pattern(child, type);
                 if (!is_enum(type))
                     fail(child.pos, is_protected(type) ? "E_PHI" : "E_TYPE",
                          "a nested variant pattern needs an enum payload, got " + type_text(type));
@@ -3511,7 +3527,8 @@ private:
             fail(e.pos, "E_TYPE", "Result construction needs an expected Result type");
         const bool success = path == "Ok" || path == "Result::Ok";
         if (success && (unresolved_result(*expect) ||
-            (is_unit_result(*expect) && e.args.size() == 1 && analysis_.inferred_results.contains(current_function_)))) {
+            (is_unit_result(*expect) && e.args.size() == 1 &&
+             (e.args.front().kind == Expr::Kind::Unit || analysis_.inferred_results.contains(current_function_))))) {
             if (e.args.size() > 1) require_arity(e, path, 1, e.args.size());
             const Position at = e.args.empty() ? e.pos : e.args.front().pos;
             const Type payload = e.args.empty() ? void_type() : check_expr(e.args.front(), scope);
@@ -5836,6 +5853,8 @@ private:
                 value.closure->push_back(env.find(capture.name)->value);
             co_return value;
         }
+        case Expr::Kind::Unit:
+            co_return Value{};
         case Expr::Kind::Boolean: {
             Value v;
             v.boolean = e.text == "true";

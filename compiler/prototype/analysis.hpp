@@ -195,6 +195,7 @@ struct PatternInfo {
     const VariantInfo* variant = nullptr;
     std::vector<PatternBinding> bindings;
     std::vector<std::size_t> fields; // 원문 순서로 나열한 페이로드 인덱스다.
+    bool builtin_result = false;
 };
 
 struct Signature {

@@ -347,6 +347,62 @@ class CompilerExamples(unittest.TestCase):
         self.assertEqual((reduced.returncode, reduced.stdout, reduced.stderr), (0, "", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_gateway_result_patterns_in_comparable_typed_contexts(self):
+        path = "examples/radiology_gateway.sal"
+        snippet = next(item for item in scan(ROOT)[1] if item.path == path)
+        marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "requires",
+                  "detail": "requires borrowck-2", "expectations": [{"line": 106, "code": "E_BORROW"},
+                                                                  {"line": 151, "code": "E_BORROW"}]}
+        original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(original["status"], "diagnostic-mismatch", original)
+        diagnostics = {(item["line"], item["column"], item["code"]) for item in original["diagnostics"]}
+        self.assertIn((29, 1, "E_SYNTAX"), diagnostics)
+        self.assertIn((180, 9, "E_SYNTAX"), diagnostics)
+        self.assertIn((366, 9, "E_SYNTAX"), diagnostics)
+        self.assertFalse({197, 216, 254, 383, 436} & {line for line, _, _ in diagnostics}, original)
+
+        self.put("alert.sal", "module alert; export struct Alert; "
+                 "export enum Issue { Unavailable } export fn raise(a: Alert) -> Result<void, Issue> { Ok(()) }\n")
+        self.put("diag.sal", 'module diag; export fn count(name: str, n: i32) {}\n')
+        entry = self.root / "radiology_gateway.sal"
+        command = [SALUS, "check", "--library", "--stdin", entry]
+
+        def original_line(number):
+            return snippet.lines[number - snippet.line]
+
+        def check(rows):
+            source = "\n".join([*(rows.get(i, "") for i in range(1, max(rows) + 1)), ""])
+            return subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
+
+        rows = {1: "module radiology.gateway;", 2: "import alert.{Alert}; import alert; import diag;",
+                3: "enum Issue { Broken(i32) }", 4: "enum Claim { Ready(i32), Pending }",
+                179: "fn journal(result: Result<void, Issue>) {", 182: "let _ = e; } }",
+                196: "fn step(flag: bool) -> Result<void> { match flag { true => Ok(),",
+                197: original_line(197), 198: "} }",
+                212: "fn decision(result: Result<i32, Issue>) { match result {", 222: "} }",
+                253: "fn archive(result: Claim) -> Result<void> {", 255: "let _ = claimed; Ok() }",
+                365: "fn outbox(result: Result<void, Issue>) {", 368: "let _ = e; } }",
+                382: "fn submit(result: Claim) -> Result<void> {", 384: "let _ = batch; Ok() }"}
+        for line in (181, 367):
+            rows[line] = original_line(line).split(" = ", 1)[0] + " = result {"
+        for line, payload in ((216, "io::println(d)"), (221, "{}")):
+            rows[line] = original_line(line).split(" => ", 1)[0] + " => " + payload + ","
+        for line in (254, 383):
+            pattern, subject = original_line(line).split(" = ", 1)
+            call, otherwise = subject.split(" else ", 1)
+            rows[line] = pattern + " = " + "result".ljust(len(call)) + " else " + otherwise
+        rows.update({line: original_line(line) for line in range(434, 440)})
+        accepted = check(rows)
+        self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
+
+        alert = self.root / "alert.sal"
+        alert.write_text(alert.read_text(encoding="utf-8").replace("Result<void, Issue> { Ok(()) }",
+                                                                  "Result<i32, Issue> { Ok(1) }"), encoding="utf-8")
+        rejected = check(rows)
+        self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+        self.assertIn(f"{entry}:436:12: [E_TYPE] the unit payload pattern", rejected.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_fhir_await_line_in_a_minimal_shared_receiver_context(self):
         snippet = next(item for item in scan(ROOT)[1] if item.path == "docs/05-network-hl7.md" and item.line == 121)
         marker = {"path": snippet.path, "line": snippet.line, "kind": snippet.kind,

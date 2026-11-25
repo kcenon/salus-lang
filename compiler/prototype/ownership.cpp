@@ -236,6 +236,7 @@ private:
         switch (e.kind) {
         case K::Number:
         case K::String:
+        case K::Unit:
         case K::Boolean:
             return; // 일반 리터럴: 소유권도 사실 정보도 필요 없다.
         case K::Name:

@@ -1181,6 +1181,7 @@ private:
             }
             return *local;
         }
+        case K::Unit: return none;
         case K::Number: case K::String: case K::Boolean: {
             const Index dst = slot(type);
             const Op op = e.kind == K::Number ? Op::Float : e.kind == K::String ? Op::String : Op::Boolean;

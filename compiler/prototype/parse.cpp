@@ -2389,7 +2389,9 @@ private:
         if (is_punct("<")) {
             syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
         }
-        if (!is_punct("::") && conditional) {
+        const bool qualified = is_punct("::");
+        const bool bare_result = (type == "Ok" || type == "Err") && is_punct("(");
+        if (!qualified && !bare_result && conditional) {
             if (is_punct("(") || is_punct("{")) {
                 syntax_error(pattern.pos, "a variant pattern must be qualified with its enum "
                                           "type, as in Type::Variant; a bare name binds the "
@@ -2399,46 +2401,59 @@ private:
             pattern.path = type;
             return pattern;
         }
-        if (!is_punct("::")) {
+        if (!qualified && !bare_result) {
             syntax_error(pattern.pos, "expected a qualified variant pattern such as '" + type +
                                           "::Variant'; bare name patterns are not supported "
                                           "(use '_' to match any value)");
         }
         if (depth >= kMaxNesting)
             syntax_error(pattern.pos, "pattern nesting is too deep; bind the payload and match it separately");
-        advance();  // '::'
-        if (is_punct("<")) {
-            syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
-        }
-        pattern.variant_pos = cur_.pos;
-        const std::string variant = expect_name("a variant name after '::' in the pattern");
-        if (type == "task" && variant == "Priority" && is_punct("::")) {
-            advance();
-            pattern.variant_pos = cur_.pos;
-            const auto level = job_priority_named(expect_name("a job priority"));
-            if (!level) syntax_error(pattern.variant_pos, "expected Low, Normal or High in a job priority pattern");
-            pattern.kind = Pattern::Kind::JobPriority;
-            pattern.lo = pattern.hi = static_cast<std::int32_t>(*level);
-            return pattern;
-        }
-        pattern.path = type + "::" + variant;
-        // `한정자::열거형::변형`은 직접 가져온 모듈의 공개 열거형이다. 해석은 검사기가 한다.
-        if (is_punct("::")) {
+        pattern.path = type;
+        pattern.variant_pos = pattern.pos;
+        if (qualified) {
             advance();  // '::'
             if (is_punct("<")) {
                 syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
             }
             pattern.variant_pos = cur_.pos;
-            pattern.path += "::" + expect_name("a variant name after '::' in the pattern");
-        }
-        if (is_punct("::")) {
-            syntax_error(cur_.pos, "a variant pattern is written Type::Variant or "
-                                   "module::Type::Variant; longer paths are not supported in patterns");
+            const std::string variant = expect_name("a variant name after '::' in the pattern");
+            if (type == "task" && variant == "Priority" && is_punct("::")) {
+                advance();
+                pattern.variant_pos = cur_.pos;
+                const auto level = job_priority_named(expect_name("a job priority"));
+                if (!level) syntax_error(pattern.variant_pos, "expected Low, Normal or High in a job priority pattern");
+                pattern.kind = Pattern::Kind::JobPriority;
+                pattern.lo = pattern.hi = static_cast<std::int32_t>(*level);
+                return pattern;
+            }
+            pattern.path += "::" + variant;
+            // `한정자::열거형::변형`은 직접 가져온 모듈의 공개 열거형이다. 해석은 검사기가 한다.
+            if (is_punct("::")) {
+                advance();  // '::'
+                if (is_punct("<")) {
+                    syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
+                }
+                pattern.variant_pos = cur_.pos;
+                pattern.path += "::" + expect_name("a variant name after '::' in the pattern");
+            }
+            if (is_punct("::")) {
+                syntax_error(cur_.pos, "a variant pattern is written Type::Variant or "
+                                       "module::Type::Variant; longer paths are not supported in patterns");
+            }
         }
 
         if (is_punct("(")) {
             pattern.form = VariantForm::Tuple;
             advance();  // '('
+            if (is_punct("(")) {
+                pattern.unit_payload = cur_.pos;
+                mark(formatting::Role::GroupOpen);
+                advance();
+                expect_punct(")", "to close the unit payload pattern");
+                if (is_punct(",")) advance();
+                expect_punct(")", "after the unit payload pattern");
+                return pattern;
+            }
             while (!is_punct(")")) {
                 auto child = payload_pattern(depth + 1);
                 pattern.fields.push_back({{}, std::move(child)});
@@ -2810,6 +2825,10 @@ private:
                     LiteralScope scope(*this, true);
                     mark(formatting::Role::GroupOpen);
                     advance();
+                    if (is_punct(")")) {
+                        advance();
+                        return make_node(Expr::Kind::Unit, pos, {});
+                    }
                     Expr inner = parse_expression();
                     expect_punct(")", "to close the parenthesised expression");
                     return inner;

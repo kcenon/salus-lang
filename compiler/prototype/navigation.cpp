@@ -329,7 +329,13 @@ private:
             local(scope, p.path, writable ? "var " + description : description, p.pos, parent);
         }
         const bool shadowed = p.kind == Pattern::Kind::Variant && variant_shadowed(p.path, p.pos);
-        if (p.kind == Pattern::Kind::Variant && !shadowed) use_variant(p.path, p.pos, p.variant_pos);
+        if (checked != analysis_.patterns.end() && checked->second.builtin_result) {
+            if (p.path.starts_with("Result::")) use(p.pos, "Result", -1, "Result");
+            const auto& name = checked->second.variant->decl->name.name;
+            use(p.variant_pos, name, -1, "Result::" + name);
+        } else if (p.kind == Pattern::Kind::Variant && !shadowed && p.path.find("::") != p.path.npos) {
+            use_variant(p.path, p.pos, p.variant_pos);
+        }
         for (std::size_t i = 0; i < p.fields.size(); ++i) {
             const auto& f = p.fields[i];
             if (!shadowed && !f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
