@@ -628,3 +628,23 @@ python3 -IB tests/doc/test_compiler_examples.py
 python3 -IB tests/doc/test_guide_examples.py
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 옵셔널 체이닝과 동등성
+
+`?.`의 `Option` 수신자는 한 번 평가한다. `None`이면 연속 후위 연산과 인자 식을 건너뛴다. `Some`이면 페이로드에서 계속하고 결과를 감싼다. 같은 체인에서 중간 `None`도 남은 경로를 건너뛴다. 괄호로 끊은 체인은 독립 식이다. 평범한 마지막 접근이 `Option<T>`를 돌려주면 바깥 체인의 성공 안에 그 값을 보존한다. `Result` 수신자의 `Err`는 함수로 전파하고 `Ok`는 페이로드에서 후위를 이어간다. 타입의 `T?`와 식의 단독 `?`는 기존 규칙을 따른다. `Option` 체인은 저장할 수 있는 값을 요구한다. [세 실행기의 첨자·인자 평가 및 소유 값 해제 회귀](../../tests/prototype/test_cli.py)
+
+`Option`에서 `==`와 `!=`는 두 값을 관찰한다. 태그가 다르면 페이로드를 읽지 않는다. 두 `Some`은 같은 타입의 비교 가능한 페이로드로 비교한다. 오른쪽을 평가하는 동안 왼쪽 피연산자가 가리키는 값을 이동하거나 변경할 수 없다. [동등성·대여 회귀](../../tests/prototype/test_cli.py)
+
+- **§2.8** · 전체 원문의 최초 진단은 **219행 18열**의 `&PatientId` 매개변수 `E_TYPE`이다. 합성 `Patient?`로 **221행**의 체인 전체를 검사했다. `Ward.name`이 실제 소유 `String`이면 **221행 32열**의 `.clone()`에서 `E_MOVE`다. 같은 줄을 그대로 두고 합성 `Label.clone() -> String`을 갖춘 대조는 통과한다. **224행**의 문자열 `.into()` 제약도 남아 있다. [원문](../02-syntax.md#28-오류와-옵셔널) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+- **HZ-P0-13** · 이전 파일의 **18행 22열**은 단언에서 바깥 `packet`을 이동해 `E_MOVE`다. 등록 파일은 그 `read` 호출만 단언 앞 지역 바인딩으로 옮겼다. **12행** 체인, 두 분기의 입력, 첨자 안의 단언과 기대값을 그대로 뒀다. AST·MIR·네이티브에서 수정한 파일을 실행했고, `None`일 때 첨자를 건너뛰는 단언과 `Some`일 때 값 7을 얻는 단언이 통과했다. [실행 파일](../../tests/run/p0-optional-chain.sal) · [위해 통제 HZ-P0-13](../../spec/p0-hazards.md)
+
+설계 문법 129건은 모두 통과했다. 기본 검수 43/43, 위해 소스 문법 6/6이다. 위해 통제 23건 중 실행 사례에 연결해 통과한 항목은 8건이다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_optional_chain_ -k test_option_equality
+python3 -IB tests/doc/test_compiler_examples.py
+python3 -IB tools/verify.py --hazard HZ-P0-13 --json
+python3 -IB tools/verify.py --json
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

@@ -387,15 +387,20 @@ class CompilerExamples(unittest.TestCase):
         accepted = check({1: "module sample;", 219: signature,
                           220: '    if id == 0 { Ok(None) } else { Ok(Some(String::from("ward"))) }', 222: "}"})
         self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
-        chain = check({
+        chain_rows = {
             1: "module sample;",
             2: "struct Ward { name: String; }",
             3: "struct Admission { ward: Ward; }",
             4: "struct Patient { admission: Admission?; }",
             219: signature, 220: "    let p: Patient? = None;", 221: optional.lines[2], 222: "}",
-        })
+        }
+        chain = check(chain_rows)
         self.assertEqual((chain.returncode, chain.stdout), (1, ""))
-        self.assertIn(f"{path}:221:9: [E_TYPE] `?` expects a Result operand", chain.stderr)
+        self.assertIn(f"{path}:221:32: [E_MOVE] cannot clone move-only str", chain.stderr)
+        chain_rows[2] = "struct Ward { name: Label; }"
+        chain_rows[5] = 'struct Label { fn clone(&self) -> String { String::from("ward") } }'
+        passed = check(chain_rows)
+        self.assertEqual((passed.returncode, passed.stdout, passed.stderr), (0, "", ""))
 
         coalescing_line = optional.lines[224 - optional.line]
         rows = {

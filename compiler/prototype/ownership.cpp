@@ -238,6 +238,7 @@ private:
         case K::Number:
         case K::String:
         case K::Unit:
+        case K::ChainValue:
         case K::Boolean:
             return; // 일반 리터럴: 소유권도 사실 정보도 필요 없다.
         case K::Name:
@@ -289,6 +290,8 @@ private:
         case K::Binary:
             if (is_short_circuit(e.text)) {
                 conditional(e); // 오른쪽의 이동이나 반환은 그 경로를 택한 경우에만 영향을 준다.
+            } else if (facts_(e).compares_option) {
+                compare_options(e);
             } else {
                 text_operands(e, is_comparison(e.text) ? Mode::Borrow : Mode::Move);
             }
@@ -296,6 +299,15 @@ private:
         case K::Propagate:
             expr(e.args.front(), Mode::Move);
             if (state_.live) record_return(); // Err 간선이고, Ok 간선에서는 실행이 이어진다.
+            break;
+        case K::OptionalChain:
+            if (facts_(e).propagates_error) {
+                expr(e.args.front(), Mode::Move);
+                if (state_.live) record_return();
+                expr(e.args.back(), Mode::Move);
+            } else {
+                conditional(e);
+            }
             break;
         case K::If: case K::Coalesce:
             conditional(e);
@@ -454,6 +466,23 @@ private:
             text_loan_owners(facts_(arg), text_call_loans_);
         }
         text_call_loans_.resize(base);
+    }
+
+    void compare_options(const Expr& e) {
+        const Expr& left = e.args.front();
+        expr(left, Mode::Borrow);
+        if (!state_.live) return;
+        const auto base = structure_call_loans_.size();
+        // 배열 원소의 인덱스를 다시 계산하지 않는다. 필요한 경우 배열 장소 전체를 대여한다.
+        const Expr* projection = &left;
+        auto place = place_of(*projection);
+        while (!place && (projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index)) {
+            projection = &projection->args.front();
+            place = place_of(*projection);
+        }
+        if (place) structure_call_loans_.push_back({std::move(*place), true});
+        expr(e.args.back(), Mode::Borrow);
+        structure_call_loans_.resize(base);
     }
 
     void while_loop(const Expr& e) {

@@ -1062,28 +1062,32 @@ private:
         const Expr& operand = e.args.front();
         const Index value = expression(operand, scope);
         if (!live_) return none;
+        return unwrap_result(operand, value, type, e.pos);
+    }
+
+    Index unwrap_result(const Expr& operand, Index value, Type type, Position pos) {
         const Index tag = pattern_tag(operand, value);
-        const Index ok = integer(Type::I32, 0, e.pos);
-        const Index test = compare_branch(tag, ok, e.pos, "==");
+        const Index ok = integer(Type::I32, 0, pos);
+        const Index test = compare_branch(tag, ok, pos, "==");
 
         fn_.code[test].otherwise = fn_.code.size();
         const Index mark = active_.size();
         Index err = value;
         if (fn_.slots.at(value) != fn_.result) {
             const auto& result = *analysis_.exprs.at(&operand).type.structure;
-            const Index error = slot(types_.lower(detail::result_error_type(result), e.pos));
-            auto& field = fn_.code[append(Op::TakeField, e.pos, error, {value})];
+            const Index error = slot(types_.lower(detail::result_error_type(result), pos));
+            auto& field = fn_.code[append(Op::TakeField, pos, error, {value})];
             field.target = 1;
             field.integer = 1;
-            err = make_variant(fn_.result, 1, {error}, e.pos);
+            err = make_variant(fn_.result, 1, {error}, pos);
         }
-        exit(err, e.pos);
+        exit(err, pos);
         active_.resize(mark);
 
         fn_.code[test].target = fn_.code.size();
         live_ = true;
         if (type == Type::Unit) return none;
-        return take_first_payload(value, type, e.pos);
+        return take_first_payload(value, type, pos);
     }
 
     Index take_first_payload(Index value, Type type, Position pos) {
@@ -1113,6 +1117,71 @@ private:
         return result;
     }
 
+    Index optional_chain(const Expr& e, Scope& scope, Type type) {
+        const Expr& receiver = e.args.front();
+        const Index carrier = expression(receiver, scope);
+        if (!live_) return none;
+        const auto& checked = analysis_.exprs.at(&e);
+        const auto& input = *analysis_.exprs.at(&receiver).type.structure;
+        Scope active{&scope, {}};
+        if (checked.propagation_result) {
+            const Type payload = types_.lower(detail::result_success_type(input), e.pos);
+            active.locals.emplace(std::string(), unwrap_result(receiver, carrier, payload, e.pos));
+            return expression(e.args.back(), active);
+        }
+        const Type payload = types_.lower(detail::option_payload(input), e.pos);
+        const Index result = slot(type);
+        const Index tag = pattern_tag(receiver, carrier);
+        const Index some = integer(Type::I32, 0, e.pos);
+        const Index test = compare_branch(tag, some, e.pos, "==");
+        fn_.code[test].target = fn_.code.size();
+        active.locals.emplace(std::string(), take_first_payload(carrier, payload, e.pos));
+        Index value = expression(e.args.back(), active);
+        Index skip = none;
+        if (live_) {
+            if (checked.chain_wraps) value = make_variant(type, 0, {value}, e.pos);
+            copy(result, value, e.pos);
+            skip = append(Op::Jump, e.pos);
+        }
+        fn_.code[test].otherwise = fn_.code.size();
+        live_ = true; // None 간선은 성공 갈래의 탈출과 무관하다.
+        copy(result, make_variant(type, 1, {}, e.pos), e.pos);
+        if (skip != none) fn_.code[skip].target = fn_.code.size();
+        return result;
+    }
+
+    Index option_comparison(const Expr& e, Scope& scope) {
+        Index left = expression(e.args.front(), scope, true);
+        if (!live_) return none;
+        Index right = expression(e.args.back(), scope, true);
+        if (!live_) return none;
+        const Index result = slot(Type::Bool);
+        const Index some = integer(Type::I32, 0, e.pos);
+        std::vector<Index> differing_tags, both_none;
+        const detail::Type* payload = &analysis_.exprs.at(&e.args.front()).type;
+        while (detail::is_option(*payload)) {
+            const Index a = pattern_tag(*payload, left, e.pos);
+            const Index b = pattern_tag(*payload, right, e.pos);
+            differing_tags.push_back(compare_branch(a, b, e.pos, "=="));
+            fn_.code[differing_tags.back()].target = fn_.code.size();
+            both_none.push_back(compare_branch(a, some, e.pos, "=="));
+            fn_.code[both_none.back()].target = fn_.code.size();
+            const detail::PatternStep step{&payload->structure->variants.front(), 0};
+            left = borrowed_payload(left, step, e.pos);
+            right = borrowed_payload(right, step, e.pos);
+            payload = &detail::option_payload(*payload->structure);
+        }
+        fn_.code[append(Op::Binary, e.pos, result, {left, right})].text = e.text;
+        const Index scalar_end = append(Op::Jump, e.pos);
+        for (const Index test : both_none) fn_.code[test].otherwise = fn_.code.size();
+        fn_.code[append(Op::Boolean, e.pos, result)].integer = e.text == "==";
+        const Index none_end = append(Op::Jump, e.pos);
+        for (const Index test : differing_tags) fn_.code[test].otherwise = fn_.code.size();
+        fn_.code[append(Op::Boolean, e.pos, result)].integer = e.text == "!=";
+        fn_.code[scalar_end].target = fn_.code[none_end].target = fn_.code.size();
+        return result;
+    }
+
     Index default_argument(const salus::Function& value, bool predicate) {
         Scope declared;
         const bool previous = std::exchange(default_predicate_, default_predicate_ || predicate);
@@ -1130,6 +1199,10 @@ private:
         const Type type = types_.lower(meta.type, e.pos);
         if (e.kind == K::Propagate) return propagate(e, scope, type);
         if (e.kind == K::Coalesce) return coalesce(e, scope, type);
+        if (e.kind == K::OptionalChain) return optional_chain(e, scope, type);
+        if (e.kind == K::ChainValue) return *scope.find(e.text);
+        if (e.kind == K::Binary && is_comparison(e.text) && detail::is_option(analysis_.exprs.at(&e.args.front()).type))
+            return option_comparison(e, scope);
         if (meta.builtin == B::TryFromU8) return checked_byte(e, scope, type);
         if (meta.unit_result_argument) {
             const Index value = expression(e.args.front(), scope);

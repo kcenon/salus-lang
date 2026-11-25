@@ -134,6 +134,7 @@ CASES = (
     Case("panic-cleanup", "tests/run/p0-panic-cleanup.sal", merge=True,
          check=(0, "", None), run=(1, "begin\n", (10, 5, "E_RUNTIME", "assertion failed")),
          effects=("stdout:begin", "audit:worker", "audit:caller")),
+    Case("optional-chain", "tests/run/p0-optional-chain.sal", check=(0, "", None), run=(0, "", None)),
     Case("channel-ready", "examples/channel.sal", check=(0, "", None), run=(0, "7\n", None),
          schedule="sender-first", trace=Trace(RECEIVE_TRACE, ("task=0 await-ready op=receive",))),
     Case("channel-suspend", "examples/channel.sal", check=(0, "", None), run=(0, "7\n", None),

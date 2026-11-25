@@ -348,7 +348,11 @@ out of range
 
 `option ?? fallback`은 왼쪽의 `Option<T>`를 한 번 읽고, `Some`이면 안의 값을 꺼낸다. `None`일 때만 오른쪽의 `T` 값을 계산한다. `a ?? b ?? c`는 `a ?? (b ?? c)`로 묶이며, `opt ?? 0 > 5`는 `(opt ?? 0) > 5`다. 중첩 선택 타입의 `Some(None)`은 바깥 값이 있으므로 안쪽 `None`을 그대로 돌려준다.
 
-`Result<String?>`를 돌려주는 함수는 `Ok(Some(text))`, `Ok(None)`, `Err(error)`를 구별한다. `lookup()? ?? String::from("default")`에서 `?`는 `Err`를 먼저 전파하고 `??`는 성공한 선택 값에 적용된다. 타입 자리의 `T??`는 중첩 선택 타입을 뜻한다. `?.` 선택 체이닝은 설계 문법의 후속 범위다.
+`Result<String?>`를 돌려주는 함수는 `Ok(Some(text))`, `Ok(None)`, `Err(error)`를 구별한다. `lookup()? ?? String::from("default")`에서 `?`는 `Err`를 먼저 전파하고 `??`는 성공한 선택 값에 적용된다. 타입 자리의 `T??`는 중첩 선택 타입을 뜻한다.
+
+`packet?.payload.values[index()]`는 `packet`이 `None`이면 이어지는 후위 연산 전부를 건너뛴다. `Some`이면 실제 페이로드에서 이어서 계산한다. `packet?.payload?.values[index()]`에서 중간의 `None`도 남은 첨자와 인자 계산을 건너뛴다. 괄호는 체인을 끝내며, 평범한 마지막 접근의 결과가 이미 선택 값이면 한 겹 더 감싼다. `Result`에 붙인 `?.`는 `Err`를 전파하고 `Ok` 페이로드에서 후위 연산을 이어간다. `Option` 체인의 결과에는 저장 가능한 값이 필요하다.
+
+페이로드가 기존 동등성 비교를 지원하면 `Option`도 `==`와 `!=`를 쓸 수 있다. 두 `None`은 같고, 두 `Some`은 페이로드를 비교한다. 두 피연산자의 소유권을 유지한다. [옵셔널 체인 실행 검증](../../tests/run/p0-optional-chain.sal)
 
 ## 패닉: 계속할 수 없는 오류
 

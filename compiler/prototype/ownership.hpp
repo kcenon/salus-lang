@@ -46,6 +46,8 @@ struct MoveFacts {
     bool exclusive_receiver = false;
     bool awaited_shared_receiver = false;
     bool constructs_variant = false;
+    bool propagates_error = false;
+    bool compares_option = false;
 };
 
 struct MoveQueries {

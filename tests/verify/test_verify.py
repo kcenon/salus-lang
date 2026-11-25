@@ -102,7 +102,7 @@ class VerificationCLI(unittest.TestCase):
                     "pattern-bindings", "let-else-exit", "string-patterns", "string-pattern-gap", "precondition", "postcondition",
                     "mutable-batch", "mutable-immutable", "mutable-unit",
                     "while-stream", "while-eof", "while-repeated-move",
-                    "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "channel-ready",
+                    "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "optional-chain", "channel-ready",
                     "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
                     "local-modules", "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}

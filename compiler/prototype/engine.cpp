@@ -245,6 +245,17 @@ bool is_unsigned_integer(Kind kind) {
     return kind == Kind::UInt8 || kind == Kind::UInt16 || kind == Kind::UInt32;
 }
 
+bool ordered_scalar(Kind kind) {
+    return kind == Kind::Int32 || kind == Kind::Int64 || kind == Kind::Number || is_unsigned_integer(kind);
+}
+
+bool equatable(const Type& type) {
+    const Type* payload = &type;
+    while (is_option(*payload)) payload = &option_payload(*payload->structure);
+    return ordered_scalar(payload->kind) || payload->kind == Kind::Bool ||
+        payload->kind == Kind::Text || payload->kind == Kind::JobPriority;
+}
+
 bool widens_to_i64(Kind kind) {
     return kind == Kind::Int32 || kind == Kind::Int64 || is_unsigned_integer(kind);
 }
@@ -801,7 +812,9 @@ public:
                          info.callee && info.callee->borrowed_receiver(), writes_vector,
                          info.callee && info.callee->mutable_receiver(),
                          info.callee && info.callee->is_async && info.callee->borrowed_receiver() &&
-                             !info.callee->mutable_receiver(), info.variant != nullptr};
+                             !info.callee->mutable_receiver(), info.variant != nullptr, info.propagation_result != nullptr,
+                         expr.kind == Expr::Kind::Binary && is_comparison(expr.text) &&
+                             is_option(analysis_.exprs.at(&expr.args.front()).type)};
     }
 
 private:
@@ -2503,7 +2516,7 @@ private:
     Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
                     const Type* expect = nullptr) {
         using K = Expr::Kind;
-        if (expect && e.kind != K::Coalesce && e.kind != K::If && e.kind != K::Match &&
+        if (expect && e.kind != K::Coalesce && e.kind != K::OptionalChain && e.kind != K::If && e.kind != K::Match &&
             e.kind != K::IfLet && e.kind != K::Block)
             expect = literal_context(*expect);
         // 노드는 항상 같은 어휘적 바인딩을 가진다. 정수 문맥에서 분기를 다시 방문할 때는
@@ -2672,6 +2685,10 @@ private:
             return check_call(e, scope, want_i32, expect);
         case Expr::Kind::Propagate:
             return check_propagation(e, scope);
+        case Expr::Kind::OptionalChain:
+            return check_optional_chain(e, scope, want_i32, expect, false);
+        case Expr::Kind::ChainValue:
+            return record(e, *scope.find(e.text));
         case Expr::Kind::Coalesce:
             return check_coalesce(e, scope, want_i32, expect);
         case Expr::Kind::Method:
@@ -2696,7 +2713,7 @@ private:
 
     // 성공 값은 피연산자의 Ok에서 꺼낸다. Err일 때는 같은 오류 값을 현재 함수의
     // 반환 레이아웃으로 다시 감싸므로 피연산자와 반환형의 성공 타입이 달라도 된다.
-    Type check_propagation(const Expr& e, const Scope& scope) {
+    const Type& propagation_target(const Expr& e) const {
         if (current_function_->parameter_default)
             fail(e.pos, "E_TYPE", "`?` cannot leave a parameter default expression");
         if (in_cell_ || in_closure_ || in_contract_ || scope_depth_ > 0)
@@ -2704,6 +2721,11 @@ private:
         const Type& returned = analysis_.signatures.at(current_function_).result;
         if (!is_checked_result(returned))
             fail(e.pos, "E_TYPE", "`?` requires a function returning Result");
+        return returned;
+    }
+
+    Type check_propagation(const Expr& e, const Scope& scope) {
+        const Type& returned = propagation_target(e);
         const Type target = check_expr(e.args.front(), scope);
         if (target.kind == Kind::Never) return record(e, target);
         if (!is_checked_result(target))
@@ -2713,6 +2735,44 @@ private:
         ExprInfo info;
         info.type = result_success_type(*target.structure);
         info.propagation_result = returned.structure;
+        return record(e, std::move(info));
+    }
+
+    Type check_optional_chain(const Expr& e, const Scope& scope, bool want_i32, const Type* expect, bool outer_option) {
+        const Expr& receiver = e.args.front();
+        const Type input = check_expr(receiver, scope);
+        if (input.kind == Kind::Never) return record(e, input);
+        const bool optional = is_option(input);
+        ExprInfo info;
+        if (!optional) {
+            if (!is_checked_result(input))
+                fail(e.pos, "E_TYPE", "`?.` expects an Option or Result receiver, got " + type_text(input));
+            const Type& returned = propagation_target(e);
+            require_signature_type(result_error_type(*returned.structure), result_error_type(*input.structure), e.pos,
+                                   "`?.` error type");
+            info.propagation_result = returned.structure;
+        }
+        const Type& payload = optional ? option_payload(*input.structure) : result_success_type(*input.structure);
+        const Expr& continuation = e.args.back();
+        Scope active{&scope, {}};
+        active.locals.emplace(std::string(), BindingType(payload, false, e.pos));
+        const bool nested = continuation.kind == Expr::Kind::OptionalChain;
+        const bool lifted = outer_option || optional;
+        const Type* expected_payload = expect && lifted && is_option(*expect) ? &option_payload(*expect->structure) : expect;
+        Type value = nested ? check_optional_chain(continuation, active, want_i32, expect, lifted) :
+            check_expr(continuation, active, want_i32, expected_payload);
+        const bool inner_lifted = nested && analysis_.exprs.at(&continuation).chain_lifted;
+        info.chain_lifted = optional || inner_lifted;
+        info.chain_wraps = optional && !inner_lifted;
+        if (info.chain_wraps) {
+            if (value.kind == Kind::Never && expect && is_option(*expect)) value = option_payload(*expect->structure);
+            require_storable_text(value, continuation.pos);
+            if (!storable_option_payload(value))
+                fail(continuation.pos, "E_TYPE", "an Option chain must produce a storable value");
+            info.type = struct_type(option_type(value, e.pos));
+        } else {
+            info.type = std::move(value);
+        }
         return record(e, std::move(info));
     }
 
@@ -3481,10 +3541,25 @@ private:
     }
 
     bool function_name(const Expr& e) const {
-        const auto* selected = e.text == "None" ? modules::selected_member(program_.modules, e.pos.file, e.text) : nullptr;
+        const bool option_variant = e.text == "None" || e.text == "Some";
+        const auto* selected = option_variant ? modules::selected_member(program_.modules, e.pos.file, e.text) : nullptr;
         return (local_functions_ && local_functions_->find(e.text)) ||
             analysis_.functions.contains(scoped_name(e.pos.file, e.text)) ||
             (selected && selected->kind == LinkedExport::Kind::Function);
+    }
+
+    int option_literal_context(const Expr& e, const Scope& scope) {
+        if (is_builtin_none(e, scope)) return 2;
+        if (e.kind != Expr::Kind::Call || e.closure_invocation || e.args.size() != 1) return 0;
+        if (e.text == "Some") {
+            if (scope.find(e.text) || function_name(e)) return 0;
+        } else if (e.text == "Option::Some") {
+            if (associated_callee(e.text, e.pos) || enum_owner(e.text, e.pos) || imported_module("Option", e.text, e.pos))
+                return 0;
+        } else return 0;
+        const Expr& payload = e.args.front();
+        if (payload.kind == Expr::Kind::String || is_integer_literal_tree(payload)) return 1;
+        return option_literal_context(payload, scope);
     }
 
     Type check_name(const Expr& e, const Scope& scope, bool shared_observation = false, const Type* expect = nullptr) {
@@ -4878,11 +4953,17 @@ private:
             return record(e, left.kind == Kind::Never ? left : boolean);
         }
         const bool comparison = is_comparison(op);
+        const bool equality = op == "==" || op == "!=";
         const bool integer_context = want_i32 && !comparison;
-        Type left = check_expr(lhs, scope, integer_context);
-        const Type right = comparison && (left.kind == Kind::Int64 || is_unsigned_integer(left.kind))
-            ? check_expected(rhs, scope, left)
-            : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32);
+        const bool right_first = equality && option_literal_context(lhs, scope) > option_literal_context(rhs, scope);
+        Type right;
+        if (right_first) right = check_expr(rhs, scope);
+        Type left = right_first && is_option(right) ? check_expected(lhs, scope, right) :
+            check_expr(lhs, scope, integer_context);
+        if (!right_first)
+            right = comparison && (left.kind == Kind::Int64 || is_unsigned_integer(left.kind) || (equality && is_option(left)))
+                ? check_expected(rhs, scope, left)
+                : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32);
         if (comparison && (right.kind == Kind::Int64 || is_unsigned_integer(right.kind)) &&
             left.kind == Kind::Number)
             left = check_expected(lhs, scope, right);
@@ -4907,11 +4988,13 @@ private:
         if (left.kind == Kind::Never || right.kind == Kind::Never) return record(e, simple_type(Kind::Never));
 
         if (comparison) {
+            if (equality && is_option(left) && is_option(right)) {
+                // 동등성은 값을 관찰한다. 바깥 대여 방식과 페이로드의 타입은 별개다.
+                left.shared_structure = left.exclusive_structure = false;
+                right.shared_structure = right.exclusive_structure = false;
+            }
             require_assignable(left, right, e.pos, "comparison `" + op + "`");
-            const bool equality = op == "==" || op == "!=";
-            if (left.kind != Kind::Int32 && left.kind != Kind::Int64 && left.kind != Kind::Number &&
-                !is_unsigned_integer(left.kind) &&
-                !(equality && (left.kind == Kind::Bool || left.kind == Kind::Text || left.kind == Kind::JobPriority))) {
+            if (!ordered_scalar(left.kind) && !(equality && equatable(left))) {
                 fail(e.pos, "E_TYPE", "comparison `" + op + "` is not defined for " + type_text(left));
             }
             return record(e, simple_type(Kind::Bool));
@@ -5843,6 +5926,12 @@ private:
         return moved;
     }
 
+    [[noreturn]] void propagate_error(Value value, const StructInfo* target) {
+        if (value.object->structure == target) return_value(std::move(value));
+        Value error = std::exchange(value.object->slots.at(1), Value{});
+        return_value(make_variant(target, 1, {std::move(error)}));
+    }
+
     Value checked_byte(std::int32_t input, Position pos, const StructInfo* result) {
         if (input >= 0 && input <= std::numeric_limits<std::uint8_t>::max())
             return make_variant(result, 0, {make_unsigned(static_cast<std::uint8_t>(input), Kind::UInt8)});
@@ -6143,10 +6232,26 @@ private:
                 if (meta.type.kind == Kind::Void) co_return Value{};
                 co_return take_first_payload(value);
             }
-            if (object.structure == meta.propagation_result) return_value(std::move(value));
-            Value error = std::exchange(object.slots.at(1), Value{});
-            return_value(make_variant(meta.propagation_result, 1, {std::move(error)}));
+            propagate_error(std::move(value), meta.propagation_result);
         }
+        case Expr::Kind::OptionalChain: {
+            Value receiver = co_await eval(e.args.front(), env);
+            if (receiver.object->slots.front().integer != 0) {
+                if (meta.propagation_result) propagate_error(std::move(receiver), meta.propagation_result);
+                co_return make_variant(meta.type.structure, 1, {});
+            }
+            Env active{&env, {}};
+            const Type& input = info(e.args.front()).type;
+            if (is_option(input) || result_success_type(*input.structure).kind != Kind::Void)
+                active.locals.emplace(std::string(), take_first_payload(receiver));
+            else
+                active.locals.emplace(std::string(), Value{});
+            Value value = co_await eval(e.args.back(), active);
+            if (meta.chain_wraps) co_return make_variant(meta.type.structure, 0, {std::move(value)});
+            co_return value;
+        }
+        case Expr::Kind::ChainValue:
+            co_return env.find(e.text)->value;
         case Expr::Kind::Coalesce: {
             Value optional = co_await eval(e.args.front(), env);
             if (optional.object->slots.front().integer == 0) co_return take_first_payload(optional);
@@ -6632,6 +6737,14 @@ private:
     }
 
     coop::Routine<Value> eval_binary(const Expr& e, Env& env, std::string op, Kind result) {
+        const Type& operand_type = info(e.args[0]).type;
+        if (is_option(operand_type)) {
+            const Value left = co_await borrow(e.args[0], env);
+            const Value right = co_await borrow(e.args[1], env);
+            Value out;
+            out.boolean = equal_options(operand_type, left, right) == (op == "==");
+            co_return out;
+        }
         const Value left = co_await eval(e.args[0], env);
         if (is_short_circuit(op)) {
             if ((op == "&&" && !left.boolean) || (op == "||" && left.boolean)) co_return left;
@@ -6639,7 +6752,7 @@ private:
         }
         const Value right = co_await eval(e.args[1], env);
 
-        const Kind operand = info(e.args[0]).type.kind;
+        const Kind operand = operand_type.kind;
         if (operand == Kind::Affine) {
             Value p;
             p.xyz = {-right.xyz[0], -right.xyz[1], right.xyz[2]};
@@ -6648,17 +6761,7 @@ private:
 
         Value v;
         if (result == Kind::Bool) {
-            if (operand == Kind::Int32 || operand == Kind::JobPriority)
-                v.boolean = compare_numbers(op, left.integer, right.integer);
-            else if (operand == Kind::Int64)
-                v.boolean = compare_numbers(op, left.i64, right.i64);
-            else if (is_unsigned_integer(operand))
-                v.boolean = compare_numbers(op, unsigned_value(left, operand), unsigned_value(right, operand));
-            else if (operand == Kind::Number) v.boolean = compare_numbers(op, left.number, right.number);
-            else {
-                const bool equal = operand == Kind::Bool ? left.boolean == right.boolean : left.text == right.text;
-                v.boolean = op == "==" ? equal : !equal;
-            }
+            v.boolean = compare_scalar(op, operand, left, right);
             co_return v;
         }
         if (result == Kind::Int32) {
@@ -6679,6 +6782,30 @@ private:
         }
         v.number = finite(v.number, e.pos, "the result of `" + op + "`");
         co_return v;
+    }
+
+    static bool compare_scalar(std::string_view op, Kind kind, const Value& left, const Value& right) {
+        if (kind == Kind::Int32 || kind == Kind::JobPriority) return compare_numbers(op, left.integer, right.integer);
+        if (kind == Kind::Int64) return compare_numbers(op, left.i64, right.i64);
+        if (is_unsigned_integer(kind)) return compare_numbers(op, unsigned_value(left, kind), unsigned_value(right, kind));
+        if (kind == Kind::Number) return compare_numbers(op, left.number, right.number);
+        const bool equal = kind == Kind::Bool ? left.boolean == right.boolean : left.text == right.text;
+        return equal == (op == "==");
+    }
+
+    static bool equal_options(const Type& type, const Value& left, const Value& right) {
+        const Type* payload = &type;
+        const Value* a = &left;
+        const Value* b = &right;
+        while (is_option(*payload)) {
+            const auto tag = a->object->slots.front().integer;
+            if (tag != b->object->slots.front().integer) return false;
+            if (tag != 0) return true;
+            a = &a->object->slots.at(1);
+            b = &b->object->slots.at(1);
+            payload = &option_payload(*payload->structure);
+        }
+        return compare_scalar("==", payload->kind, *a, *b);
     }
 
     const Analysis& analysis_;

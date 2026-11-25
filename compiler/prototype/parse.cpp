@@ -335,6 +335,7 @@ public:
             return token;
         }
         if ((c == ':' && peek(1) == ':') || ((c == '-' || c == '=') && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
+            (c == '?' && peek(1) == '.') ||
             ((c == '&' || c == '|' || c == '?') && peek(1) == c) ||
             (peek(1) == '=' && std::string_view("=!<>+-*/").find(c) != std::string_view::npos)) {
             token.text = std::string(src_.substr(index_, 2));
@@ -2649,7 +2650,7 @@ private:
             cast.args.push_back(std::move(value));
             seal(cast);
             value = std::move(cast);
-            if (is_punct("?")) value = parse_question(std::move(value));
+            if (is_punct("?") || is_punct("?.")) value = parse_postfix_tail(std::move(value));
         }
         return value;
     }
@@ -2679,7 +2680,10 @@ private:
     }
 
     Expr parse_postfix() {
-        Expr receiver = parse_primary();
+        return parse_postfix_tail(parse_primary());
+    }
+
+    Expr parse_postfix_tail(Expr receiver) {
         for (;;) {
             if (receiver.kind == Expr::Kind::Closure && is_punct("(")) {
                 receiver.kind = Expr::Kind::Call;
@@ -2708,38 +2712,42 @@ private:
                 receiver = parse_question(std::move(receiver));
                 continue;
             }
+            if (is_punct("?.")) {
+                const Position pos = cur_.pos;
+                DepthGuard guard(*this, pos);
+                Expr chain = make_node(Expr::Kind::OptionalChain, pos, {});
+                advance();
+                chain.args.push_back(std::move(receiver));
+                chain.args.push_back(parse_postfix_tail(parse_member(make_node(Expr::Kind::ChainValue, pos, {}))));
+                seal(chain);
+                return chain;
+            }
             if (!is_punct(".")) break;
             advance();
-            const Position pos = cur_.pos;
-            if (is_word("await")) {
-                advance();
-                if (is_punct("(")) {
-                    syntax_error(cur_.pos, "'.await' is not a method; write 'expr.await' without "
-                                           "parentheses");
-                }
-                Expr await = make_node(Expr::Kind::Await, pos, {});
-                await.args.push_back(std::move(receiver));
-                seal(await);
-                receiver = std::move(await);
-                continue;
-            }
-            std::string member = expect_name("a field or method name after '.'");
-            if (!is_punct("(")) {
-                Expr field = make_node(Expr::Kind::Field, pos, std::move(member));
-                field.args.push_back(std::move(receiver));
-                seal(field);
-                receiver = std::move(field);
-                continue;
-            }
-            Expr call = make_node(Expr::Kind::Method, pos, std::move(member));
-            call.args.push_back(std::move(receiver));
-            parse_arguments(call);
-            seal(call);
-            receiver = std::move(call);
+            receiver = parse_member(std::move(receiver));
         }
         return receiver;
     }
 
+    Expr parse_member(Expr receiver) {
+        const Position pos = cur_.pos;
+        if (is_word("await")) {
+            advance();
+            if (is_punct("("))
+                syntax_error(cur_.pos, "'.await' is not a method; write 'expr.await' without parentheses");
+            Expr await = make_node(Expr::Kind::Await, pos, {});
+            await.args.push_back(std::move(receiver));
+            seal(await);
+            return await;
+        }
+        std::string member = expect_name("a field or method name after '.'");
+        const bool call = is_punct("(");
+        Expr access = make_node(call ? Expr::Kind::Method : Expr::Kind::Field, pos, std::move(member));
+        access.args.push_back(std::move(receiver));
+        if (call) parse_arguments(access);
+        seal(access);
+        return access;
+    }
     bool argument_label() const {
         if (cur_.kind != Tok::Ident || is_reserved(cur_.text)) return false;
         Lexer lookahead = lexer_;

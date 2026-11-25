@@ -25,8 +25,8 @@ fn make(label: str) -> Guard { Guard { label } }
 '''
 
 
-def invoke(*args):
-    return subprocess.run([str(BINARY), *map(str, args)], capture_output=True, text=True, timeout=12)
+def invoke(*args, stdin=None):
+    return subprocess.run([str(BINARY), *map(str, args)], input=stdin, capture_output=True, text=True, timeout=12)
 
 
 def program(body):
@@ -497,15 +497,15 @@ class PrototypeCLI(unittest.TestCase):
         self.write("module experiment;\nimport lib.ops;\nimport lib.left;\nimport lib.right;\nasync fn main() {\n"
                    "    io::println(\"before\");\n    " + body + "\n}\n")
 
-    def assert_engines(self, expected, *native_modes, schedule=()):
+    def assert_engines(self, expected, *native_modes, schedule=(), stdin=None):
         """AST, MIR와 네이티브(각 실행 인수 묶음)가 같은 종료 상태·출력·오류를 내는지 대조한다."""
         for engine in ("ast", "mir"):
-            run = invoke("run", "--engine", engine, *schedule, self.source)
+            run = invoke("run", "--engine", engine, *schedule, self.source, stdin=stdin)
             self.assertEqual((run.returncode, run.stdout, run.stderr), expected, engine)
         binary = self.source.parent / "native-tasks"
         self.assertEqual(invoke("build", "-o", binary, self.source).returncode, 0)
         for args in native_modes or ((),):
-            run = subprocess.run([binary, *schedule, *args], capture_output=True, text=True, timeout=10)
+            run = subprocess.run([binary, *schedule, *args], input=stdin, capture_output=True, text=True, timeout=10)
             self.assertEqual((run.returncode, run.stdout, run.stderr), expected, args)
 
     def test_task_operations_in_imported_modules_fail_at_their_own_file_in_every_engine(self):
@@ -5935,6 +5935,140 @@ fn both() -> Result<i32> { Ok(wrapped()? ? + 1) }
             with self.subTest(args=args):
                 run = self.repl("n(None)\nn(Some(None))\nn(Some(Some(8)))\n:quit\n", *args, self.source)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "4\n5\n8\n", ""))
+
+    def test_optional_chain_skips_all_suffixes_and_later_arguments(self):
+        self.write('''module demo;
+struct Item {
+    values: [i32; 1];
+    fn at(&self, index: i32) -> i32 { self.values[index] }
+}
+struct Holder { item: Item?; }
+fn read_index() -> i32 { io::println(io::read_line()); 0 }
+fn rows(value: Holder?) -> i32? { value?.item?.values[read_index()] }
+fn call(value: Holder?) -> i32? { value?.item?.at(read_index()) }
+fn preserve(value: Holder?) -> Item?? { value?.item }
+fn main() {
+    io::println(rows(None) ?? 10);
+    io::println(call(Some(Holder { item: None })) ?? 20);
+    io::println(rows(Some(Holder { item: Some(Item { values: [7] }) })) ?? 30);
+    io::println(call(Some(Holder { item: Some(Item { values: [8] }) })) ?? 40);
+    if let Some(None) = preserve(Some(Holder { item: None })) { io::println("nested"); }
+    io::println(io::read_line());
+}
+''')
+        self.assert_engines((0, "10\n20\nfirst\n\n7\nsecond\n\n8\nnested\nuntouched\n\n", ""),
+                            stdin="first\nsecond\nuntouched\n")
+
+    def test_optional_chain_propagates_result_before_later_option_gates(self):
+        self.write('''module demo;
+struct Issue { n: i32; ~Issue() { io::println(self.n + 10); } }
+struct Item { n: i32; }
+struct Container { item: Item?; }
+fn lookup(n: i32) -> Result<Container, Issue> {
+    if n == 0 { Err(Issue { n }) }
+    else if n == 1 { Ok(Container { item: None }) }
+    else { Ok(Container { item: Some(Item { n }) }) }
+}
+fn read(n: i32) -> Result<i32, Issue> {
+    let value = lookup(n)?.item?.n ?? 7;
+    Ok(value)
+}
+fn raw(n: i32) -> Result<Item> { Ok(Item { n }) }
+fn cast_chain() -> Result<i32> { Ok(raw(11) as Result<Item>?.n) }
+fn main() {
+    for i in 0..3 { match read(i) { Err(e) => io::println(e.n), Ok(n) => io::println(n) }; }
+    match cast_chain() { Ok(n) => io::println(n), Err(_) => assert(false) };
+}
+''')
+        self.assert_engines((0, "0\n10\n7\n2\n11\n", ""))
+
+    def test_optional_chain_keeps_payloads_alive_through_wait_and_unwind(self):
+        source = '''module demo;
+struct Entry {
+    n: i32;
+    ~Entry() { io::println(self.n); }
+    async fn read(&self, flag: bool) -> i32 { time::sleep_until(1).await; assert(flag); self.n }
+}
+async fn get(value: Entry?, flag: bool) -> i32? { value?.read(flag).await }
+async fn main() {
+    let outer = Entry { n: 3 };
+    io::println(get(None, false).await ?? 4);
+    io::println(get(Some(Entry { n: 5 }), true).await ?? 6);
+    let _ = get(Some(Entry { n: 7 }), false).await;
+}
+'''
+        self.write(source)
+        col = source.splitlines()[4].index("assert") + 1
+        self.assert_engines((1, "4\n5\n5\n7\n3\n", f"{self.source}:5:{col}: [E_RUNTIME] assertion failed\n"))
+
+    def test_optional_chain_preserves_grouping_and_unrelated_type_rules(self):
+        for body, code, message in (
+                ("let x = 1; let _ = x?.n;", "E_TYPE", "expects an Option or Result receiver"),
+                ("let x: Item? = None; let _ = (x?.child).n;", "E_NAME", "has no field `n`"),
+                ("let x: Item? = None; let _ = x?.done();", "E_TYPE", "Option chain must produce a storable value"),
+                ("let x: Result<Item> = Ok(Item { child: Child { n: 1 } }); let _ = x?.child;",
+                 "E_TYPE", "requires a function returning Result"),
+                ("let x: Item? = None; let value = String::from(\"text\"); "
+                 "let _ = x?.accept(value); io::println(value);", "E_MOVE", "value")):
+            with self.subTest(body=body):
+                source = ("module demo;\nstruct Child { n: i32; }\n"
+                          "struct Item { child: Child; fn done(&self) {} "
+                          "fn accept(&self, ignored: String) -> i32 { 1 } }\nfn main() { " + body + " }\n")
+                self.assertIn(message, self.reject(source, code, 4))
+
+    def test_optional_chain_formatter_navigation_and_repl(self):
+        self.write('''module demo;
+struct Item { n: i32; }
+fn get(value: Item?) -> i32? { value ?. n }
+fn number(value: Item?) -> i32 { (value?.n) ?? 3 }
+''')
+        formatted = invoke("fmt", self.source)
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertIn("value?.n", formatted.stdout)
+        self.assertIn("(value?.n) ?? 3", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", self.source).stdout, formatted.stdout)
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        data = json.loads(inspected.stdout)
+        member = next(i for i, sym in enumerate(data["symbols"]) if sym["name"] == "n")
+        self.assertEqual(sum(x.get("symbol") == member and not x.get("declaration", False)
+                             for x in data["occurrences"]), 2)
+        for args in [(), ("--engine", "native")] if sys.platform in ("darwin", "linux") else [()]:
+            with self.subTest(args=args):
+                run = self.repl("number(None)\nnumber(Some(Item { n: 8 }))\n:quit\n", *args, self.source)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "3\n8\n", ""))
+
+    def test_option_equality_compares_tags_and_payloads_without_moving(self):
+        self.write('''module demo;
+struct Label { text: String?; }
+fn compares(label: &Label, other: String?) -> bool { label.text == other && other == label.text }
+fn main() {
+    let absent: u8? = None;
+    let present: u8? = Some(255);
+    assert(None == absent && absent != present && Some(255) == present && present != Some(254));
+    let inner: u8?? = Some(None);
+    assert(inner != None && Some(None) == inner && inner != Some(Some(255)));
+    let title = Label { text: Some(String::from("demo")) };
+    let label: String? = Some(String::from("demo"));
+    assert(title.text == label && label == title.text);
+    io::println(compares(&title, label));
+    if let Some(text) = title.text { io::println(text); }
+}
+''')
+        self.assert_engines((0, "true\ndemo\n", ""))
+        for body, code, message in (
+            ("let x: i32? = None; let _ = x < None;", "E_TYPE", "expected Option type"),
+            ("let x: i32? = None; let y: i64? = None; let _ = x == y;", "E_TYPE", "comparison `==` expects"),
+            ("let x: [i32; 1]? = None; let _ = x == None;", "E_TYPE", "comparison `==` is not defined"),
+            ("let x: Phi<str>? = None; let _ = x == None;", "E_PHI", "patient data must stay opaque"),
+            ("var x: i32? = Some(1); let _ = x == { x = Some(2); None };",
+             "E_MOVE", "while a shared structure reference is live"),
+            ("let x: i32? = Some(1); let _ = x == { let y = x; y };",
+             "E_MOVE", "while a shared structure reference is live"),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(message, self.reject("module demo;\nfn main() { " + body + " }\n", code, 2))
 
     def test_nominal_result_layout_limits_name_the_first_linked_type_use(self):
         self.write("module sample;\nimport layout;\nfn main() {}\n")

@@ -1269,9 +1269,12 @@ MIR_CASES = (
          "    let d = Dose { mg: 5, label: \"a\" };\n    let copy = d.label.clone();\n    io::println(f\"{d.mg} {copy}\");\n"
          "    let k = Kind::Bolus(d.mg);\n"
          "    let text = match k { Kind::Bolus(n) if n > 3 => \"big\", Kind::Bolus(n) => \"small\", Kind::Drip => \"drip\" };\n"
-         "    io::println(text);\n    if let Kind::Drip = Kind::Drip { io::println(\"drip\"); }\n}\n",
+         "    io::println(text);\n    if let Kind::Drip = Kind::Drip { io::println(\"drip\"); }\n"
+         "    let maybe: Dose? = Some(Dose { mg: 5, label: \"a\" });\n"
+         "    if let Some(5) = maybe?.mg {}\n}\n",
          (0, "5 a\nbig\ndrip\n", ""), MIR,
-         mir=(("type.kind", "Struct"), ("e.kind", "Match IfLet Construct Field"), ("meta.method", "Clone"))),
+         mir=(("type.kind", "Struct"), ("e.kind", "Match IfLet Construct Field OptionalChain ChainValue"),
+              ("meta.method", "Clone"))),
     Case("OK-mir-arrays", "배열 리터럴·반복 배열·첨자와 .len() 메서드 식을 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md#고정-길이-배열에서-원소-읽기",
          "module m;\nfn main() {\n    let a = [3, 4, 5];\n    let z = [0.5; 2];\n    io::println(a[2]);\n"

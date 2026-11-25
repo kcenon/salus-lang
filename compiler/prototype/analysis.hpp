@@ -173,6 +173,8 @@ struct ExprInfo {
     const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
     const StructInfo* propagation_result = nullptr; // ?가 Err를 돌려줄 함수의 Result다.
+    bool chain_lifted = false; // 같은 후위 연쇄에 Option 관문이 있다.
+    bool chain_wraps = false;  // 이 관문에서 성공 값을 Option으로 감싼다.
     const VariantInfo* variant = nullptr; // 단위, 튜플 또는 이름 있는 열거형 생성자다.
     Method method = Method::None;     // Method 표현식의 해석된 메서드다.
     std::size_t field_index = 0;      // 필드 투영이다.
