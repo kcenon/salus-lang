@@ -297,7 +297,7 @@ private:
             expr(e.args.front(), Mode::Move);
             if (state_.live) record_return(); // Err 간선이고, Ok 간선에서는 실행이 이어진다.
             break;
-        case K::If:
+        case K::If: case K::Coalesce:
             conditional(e);
             break;
         case K::While: case K::WhileLet:

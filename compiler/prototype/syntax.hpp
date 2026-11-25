@@ -140,6 +140,7 @@ struct Expr {
         Closure,     // params와 body를 가진 일반 동기 클로저다.
         MoveClosure, // params와 body를 가진 지역 소유 캡처 클로저다.
         Propagate, // args[0]은 Result이며, Err이면 이 함수에서 반환한다.
+        Coalesce,  // args[0]은 Option이며, None이면 args[1]을 평가한다.
     };
     Kind kind;
     Position pos;

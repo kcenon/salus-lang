@@ -318,7 +318,7 @@ class CompilerExamples(unittest.TestCase):
             return result["diagnostics"][0]
 
         optional = check(snippets["docs/02-syntax.md", 219])
-        self.assertEqual((optional["line"], optional["column"], optional["code"]), (224, 31, "E_SYNTAX"))
+        self.assertEqual((optional["line"], optional["column"], optional["code"]), (219, 18, "E_TYPE"))
         rate = snippets["docs/07-regulatory.md", 114]
         raw = check(rate)
         self.assertEqual((raw["line"], raw["column"], raw["code"]), (116, 39, "E_TYPE"))
@@ -396,6 +396,24 @@ class CompilerExamples(unittest.TestCase):
         })
         self.assertEqual((chain.returncode, chain.stdout), (1, ""))
         self.assertIn(f"{path}:221:9: [E_TYPE] `?` expects a Result operand", chain.stderr)
+
+        coalescing_line = optional.lines[224 - optional.line]
+        rows = {
+            1: "module sample;",
+            2: "struct Id { number: i32; }",
+            3: "fn ward_name(id: &Id) -> Result<String?> { Ok(None) }",
+            223: "fn lookup(id: Id) -> Result<void> {",
+            224: coalescing_line,
+            225: "}",
+        }
+        original_coalescing = check(rows)
+        self.assertEqual((original_coalescing.returncode, original_coalescing.stdout), (1, ""))
+        self.assertIn(f"{path}:224:37: [E_TYPE] .into() needs an expected i64 type", original_coalescing.stderr)
+        rows[224] = coalescing_line.replace('"미배정".into()', 'String::from("미배정")')
+        self.assertIn("ward_name(&id)? ?? ", rows[224])
+        supported_coalescing = check(rows)
+        self.assertEqual((supported_coalescing.returncode, supported_coalescing.stdout, supported_coalescing.stderr),
+                         (0, "", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_gateway_result_patterns_in_comparable_typed_contexts(self):

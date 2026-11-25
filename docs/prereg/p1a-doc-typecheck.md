@@ -610,3 +610,21 @@ python3 -IB tests/doc/test_compiler_examples.py
 python3 -IB tests/doc/test_guide_examples.py
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 선택 값의 기본값 연산
+
+`Option<T> ?? T`의 결과는 `T`다. 왼쪽을 한 번 평가하고 `Some`이면 페이로드를 꺼내며, `None`일 때 오른쪽을 한 번 평가한다. 소유 페이로드는 이동하므로 원래 변형에 남아 다시 해제되지 않는다. 우변의 반환과 패닉은 우변을 평가한 경로에만 적용된다. 우변의 리터럴은 페이로드 타입을 따르며, 단위가 다르면 기존 단위 진단을 낸다. 좌변의 단독 `None`은 바깥 기대 타입이나 우변에서 페이로드 타입을 구한다. [평가 순서·타입·해제 회귀](../../tests/prototype/test_cli.py)
+
+병합은 오른쪽으로 결합하고 비교보다 강하게, 산술보다 약하게 결합한다. `T??`와 `T? ?`는 타입 자리에서 중첩 선택 타입이다. 식에서는 `expr? ?? fallback`의 후위 `?`가 먼저 적용되며, 연속 전파 `expr? ?`의 구분 공백을 서식 도구가 유지한다. 전체 설계 문법의 비트 연산자 계층은 이 시제품의 별도 범위다. [결합과 우선순위](../../spec/grammar.ebnf) · [서식과 REPL 회귀](../../tests/prototype/test_cli.py)
+
+§2.8 전체 원문에서 **224행 31열**의 병합 구문 오류가 사라졌다. 최초 진단은 **219행 18열** `&PatientId` 매개변수의 `E_TYPE`이다. 합성 `Id`와 `Result<String?>`를 돌려주는 `ward_name`으로 **224행 전체**를 검사하면 **37열**의 `.into()`에서 `E_TYPE`이다. 현재 이 변환은 정수에서 `i64`로의 변환을 지원한다. 기본값을 `String::from("미배정")`으로 바꾼 대조는 통과한다. **221행**의 선택 체이닝은 후속 구현 범위다. [§2.8 원문](../02-syntax.md#28-오류와-옵셔널) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+
+설계 문법 129건은 모두 통과했다. 원문 98건과 안내서 31건의 컴파일러 분류는 직전 기록과 같다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_coalesce_
+python3 -IB tests/doc/test_compiler_examples.py
+python3 -IB tests/doc/test_guide_examples.py
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

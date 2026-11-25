@@ -346,7 +346,9 @@ out of range
 
 `Option<T>`와 `T?`는 같은 타입이다. `Some(value)`는 값을 담는다. `None`은 반환 타입이나 변수 주석처럼 `Option` 타입을 정할 문맥이 필요하다. `let label: String? = Some(String::from("ready"));`처럼 소유 값도 넣을 수 있다. `let Some(text) = label else { return; };`는 성공하면 `text`로 값을 옮긴다. `match label { Some(text) => …, None => … }`처럼 두 변형을 모두 처리할 수 있다. `if let None` 등은 대상이 `Option`일 때 빈 변형과 일치하고, 다른 타입에서 기존 이름 바인딩으로 쓰인다.
 
-`Result<String?>`를 돌려주는 함수는 `Ok(Some(text))`, `Ok(None)`, `Err(error)`를 구별한다. 호출에 붙인 식의 `?`는 `Result`만 전파한다. `T??`는 중첩 타입을 뜻한다. `??` 병합과 `?.` 선택 체이닝은 설계 문법의 후속 범위다.
+`option ?? fallback`은 왼쪽의 `Option<T>`를 한 번 읽고, `Some`이면 안의 값을 꺼낸다. `None`일 때만 오른쪽의 `T` 값을 계산한다. `a ?? b ?? c`는 `a ?? (b ?? c)`로 묶이며, `opt ?? 0 > 5`는 `(opt ?? 0) > 5`다. 중첩 선택 타입의 `Some(None)`은 바깥 값이 있으므로 안쪽 `None`을 그대로 돌려준다.
+
+`Result<String?>`를 돌려주는 함수는 `Ok(Some(text))`, `Ok(None)`, `Err(error)`를 구별한다. `lookup()? ?? String::from("default")`에서 `?`는 `Err`를 먼저 전파하고 `??`는 성공한 선택 값에 적용된다. 타입 자리의 `T??`는 중첩 선택 타입을 뜻한다. `?.` 선택 체이닝은 설계 문법의 후속 범위다.
 
 ## 패닉: 계속할 수 없는 오류
 

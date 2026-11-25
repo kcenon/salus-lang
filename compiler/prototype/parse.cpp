@@ -335,7 +335,7 @@ public:
             return token;
         }
         if ((c == ':' && peek(1) == ':') || ((c == '-' || c == '=') && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
-            ((c == '&' || c == '|') && peek(1) == c) ||
+            ((c == '&' || c == '|' || c == '?') && peek(1) == c) ||
             (peek(1) == '=' && std::string_view("=!<>+-*/").find(c) != std::string_view::npos)) {
             token.text = std::string(src_.substr(index_, 2));
             bump();
@@ -1828,7 +1828,7 @@ private:
             if (after.kind == Tok::End) return false;
             after = probe.next();
         }
-        while (after.kind == Tok::Punct && after.text == "?") after = probe.next();
+        while (after.kind == Tok::Punct && (after.text == "?" || after.text == "??")) after = probe.next();
         if (after.kind == Tok::Punct && after.text == ",") after = probe.next();
         return after.kind == Tok::Punct && (after.text == ">" || after.text == ">=" || after.text == "<");
     }
@@ -1836,16 +1836,19 @@ private:
     TypeRef parse_type(bool in_cast = false) {
         TypeRef type = parse_type_atom(in_cast);
         if (in_cast) return type; // 'x as T?' means '(x as T)?'.
-        if (!is_punct("?")) return type;
+        if (!is_punct("?") && !is_punct("??")) return type;
         int nesting = 0, max_nesting = 0;
         for (const char ch : type.name) {
             if (ch == '<' || ch == '[') max_nesting = std::max(max_nesting, ++nesting);
             if (ch == '>' || ch == ']') --nesting;
         }
-        while (is_punct("?")) {
-            if (++max_nesting > kMaxNesting) syntax_error(cur_.pos, "optional type nesting is too deep");
+        while (is_punct("?") || is_punct("??")) {
+            for (std::size_t i = 0; i < cur_.text.size(); ++i) {
+                if (++max_nesting > kMaxNesting) syntax_error(cur_.pos, "optional type nesting is too deep");
+                type.name = "Option<" + type.name + ">";
+            }
+            mark(formatting::Role::OptionalTypeSuffix);
             advance();
-            type.name = "Option<" + type.name + ">";
         }
         return type;
     }
@@ -2190,20 +2193,32 @@ private:
         return cur_.kind == Tok::Punct && is_comparison(cur_.text);
     }
 
-    // 비교는 산술보다 느슨하게 결합하며 비결합적이다.
+    // 비교는 병합보다 느슨하게 결합하며 비결합적이다.
     Expr parse_comparison() {
-        Expr left = parse_additive();
+        Expr left = parse_coalesce();
         if (!is_comparison_op()) return left;
         std::string op = cur_.text;
         const Position pos = cur_.pos;
         advance();
-        Expr right = parse_additive();
+        Expr right = parse_coalesce();
         left = make_binary(std::move(op), pos, std::move(left), std::move(right));
         if (is_comparison_op()) {
             syntax_error(cur_.pos, "comparison operators cannot be chained; add parentheses, "
                                    "e.g. (a < b) == c");
         }
         return left;
+    }
+
+    Expr parse_coalesce() {
+        Expr left = parse_additive();
+        if (!is_punct("??")) return left;
+        DepthGuard guard(*this, cur_.pos);
+        Expr coalesce = make_node(Expr::Kind::Coalesce, cur_.pos, {});
+        advance();
+        coalesce.args.push_back(std::move(left));
+        coalesce.args.push_back(parse_coalesce());
+        seal(coalesce);
+        return coalesce;
     }
 
     // `{ statements }`를 중괄호 위치에 놓인 Block 식으로 구문 분석한다.

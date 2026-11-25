@@ -74,7 +74,8 @@ bool space(std::string_view source, const Pieces& pieces, std::size_t i) {
     if (b == "." && a.front() >= '0' && a.front() <= '9' && i + 1 < pieces.size() &&
         (comment(pieces[i + 1].role) || breaks(gap(source, pieces, i + 1)))) return true;
     if (cur.role == Role::GenericOpen || cur.role == Role::GenericClose || cur.role == Role::BinderClose ||
-        cur.role == Role::IndexOpen || cur.role == Role::Unit) return false;
+        cur.role == Role::IndexOpen || cur.role == Role::Unit || cur.role == Role::OptionalTypeSuffix) return false;
+    if (a == "?" && b == "?") return true; // 연속 전파를 하나의 병합 토큰으로 붙이지 않는다.
     if (b == ")" || b == "]" || b == "," || b == ";" || b == ":" || b == "." || b == "::" || b == "?") return false;
     if (b == "(" && cur.role != Role::GroupOpen) return false;
     if (prev.role == Role::GenericOpen || prev.role == Role::Prefix ||

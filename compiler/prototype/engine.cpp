@@ -1055,12 +1055,17 @@ private:
         return &result.info;
     }
 
-    const StructInfo& option_type(const Type& payload, Position pos) const {
+    static bool storable_option_payload(const Type& payload) {
         const Type& leaf = leaf_type(payload);
-        if (leaf.kind == Kind::Void || leaf.kind == Kind::Never || leaf.kind == Kind::CellRef ||
-            leaf.kind == Kind::Closure || leaf.kind == Kind::TaskScope || leaf.text_view ||
-            leaf.shared_structure || leaf.exclusive_structure)
+        return leaf.kind != Kind::Void && leaf.kind != Kind::Never && leaf.kind != Kind::CellRef &&
+            leaf.kind != Kind::Closure && leaf.kind != Kind::TaskScope && !leaf.text_view &&
+            !leaf.shared_structure && !leaf.exclusive_structure && !unresolved_result(leaf);
+    }
+
+    const StructInfo& option_type(const Type& payload, Position pos) const {
+        if (!storable_option_payload(payload))
             fail(pos, "E_TYPE", "an Option payload must be a storable value type");
+        const Type& leaf = leaf_type(payload);
         const auto key = generic_enum_key(payload);
         if (const auto existing = analysis_.options.find(key); existing != analysis_.options.end())
             return existing->second.info;
@@ -1602,7 +1607,7 @@ private:
             Type result;
             try {
                 result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
-                                          literal_context(sig.result), &checked_prefix);
+                                          &sig.result, &checked_prefix);
             } catch (const Diagnostic&) {
                 // 뒤 문장의 오류도 보존한다. 완전히 검사된 앞 문장에는 기존 이동 규칙을 적용한다.
                 if (checked_prefix && (uses_owned_ || !analysis_.structures.empty())) {
@@ -2229,7 +2234,7 @@ private:
             }
             const Type result = check_statements(fn.body, scope,
                                                  annotated && checked_signature.result.kind == Kind::Int32, annotated,
-                                                 annotated ? literal_context(checked_signature.result) : nullptr);
+                                                 annotated ? &checked_signature.result : nullptr);
             if (annotated) {
                 if (result.kind == Kind::Void && checked_signature.result.kind != Kind::Void &&
                     !is_unit_result(checked_signature.result))
@@ -2493,10 +2498,14 @@ private:
     // `want_i32`는 정수 문맥이다. 설정되면 태그 없는 10진 정수
     // 리터럴(및 그것만으로 된 리터럴 산술)은 i32 타입이 된다. 그 밖의
     // 모든 식은 자기가 확정한 타입을 유지한다.
-    // `expect`는 배열, 넓거나 부호 없는 정수 리터럴 및 .into()의 문맥이다. 이미 계산했거나
-    // 타입이 있는 값을 다른 폭으로 바꾸지 않는다.
+    // 결합 식과 분기는 전체 기대 타입을 자식 문맥으로 전한다. 다른 식에는 리터럴에
+    // 필요한 기대 타입만 적용하며 이미 타입이 있는 값을 다른 폭으로 바꾸지 않는다.
     Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
                     const Type* expect = nullptr) {
+        using K = Expr::Kind;
+        if (expect && e.kind != K::Coalesce && e.kind != K::If && e.kind != K::Match &&
+            e.kind != K::IfLet && e.kind != K::Block)
+            expect = literal_context(*expect);
         // 노드는 항상 같은 어휘적 바인딩을 가진다. 정수 문맥에서 분기를 다시 방문할 때는
         // 문맥이 바뀐 결과만 타입을 다시 매기면 된다.
         // 특히 조건과 지역 let 초기화식은 확정된 상태로 유지된다.
@@ -2517,7 +2526,7 @@ private:
     }
 
     Type check_expected(const Expr& e, const Scope& scope, const Type& expected) {
-        return check_expr(e, scope, expected.kind == Kind::Int32, literal_context(expected));
+        return check_expr(e, scope, expected.kind == Kind::Int32, &expected);
     }
 
     static std::uint32_t unsigned_max(Kind kind) {
@@ -2660,9 +2669,11 @@ private:
         case Expr::Kind::Format:
             return check_format(e, scope);
         case Expr::Kind::Call:
-            return check_call(e, scope, expect);
+            return check_call(e, scope, want_i32, expect);
         case Expr::Kind::Propagate:
             return check_propagation(e, scope);
+        case Expr::Kind::Coalesce:
+            return check_coalesce(e, scope, want_i32, expect);
         case Expr::Kind::Method:
             return check_method(e, scope, expect);
         case Expr::Kind::Unary:
@@ -2705,6 +2716,34 @@ private:
         return record(e, std::move(info));
     }
 
+    Type check_coalesce(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+        const Expr& left = e.args.front();
+        const Expr& right = e.args.back();
+        const Type* context = expect;
+        std::optional<Type> fallback;
+        if ((!context || !storable_option_payload(*context)) && is_builtin_none(left, scope)) {
+            fallback = check_expr(right, scope, want_i32, expect);
+            require_storable_text(*fallback, right.pos);
+            if (!storable_option_payload(*fallback))
+                fail(left.pos, "E_TYPE", "cannot infer an Option payload for `None ?? …`; give the expression a value type");
+            context = &*fallback;
+        }
+        std::optional<Type> expected_option;
+        if (context && storable_option_payload(*context))
+            expected_option = struct_type(option_type(*context, left.pos));
+        const Type optional = check_expr(left, scope, want_i32, expected_option ? &*expected_option : nullptr);
+        if (optional.kind == Kind::Never) {
+            if (!fallback) check_expr(right, scope, want_i32, expect);
+            return record(e, optional);
+        }
+        if (!is_option(optional))
+            fail(left.pos, "E_TYPE", "the left operand of `??` must be an Option, got " + type_text(optional));
+        const Type& payload = option_payload(*optional.structure);
+        if (!fallback) fallback = check_expected(right, scope, payload);
+        require_signature_type(payload, *fallback, right.pos, "the fallback of `??`");
+        return record(e, join_types(payload, *fallback));
+    }
+
     Type check_if(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
         const Type condition = check_expr(e.args[0], scope);
         require_assignable(simple_type(Kind::Bool), condition, e.args[0].pos, "`if` condition");
@@ -2728,7 +2767,7 @@ private:
             Type first = check_arm(then_arm, want_i32, expect);
             // 바깥 문맥이 없으면 배열 타입인 첫 분기가 둘째 분기를 안내한다.
             if (!else_first) second = check_arm(else_arm, want_i32 || first.kind == Kind::Int32,
-                                               expect ? expect : literal_context(first));
+                                               expect ? expect : &first);
             if (!want_i32 && first.kind == Kind::Number && second.kind == Kind::Int32 &&
                 is_integer_literal_tree(then_arm)) {
                 first = check_expr(then_arm, scope, true);
@@ -3431,6 +3470,23 @@ private:
         return check_variant(e, scope, *expect->structure, VariantForm::Unit);
     }
 
+    bool is_builtin_none(const Expr& e, const Scope& scope) {
+        if (e.kind != Expr::Kind::Name) return false;
+        if (e.text == "Option::None")
+            return !enum_owner(e.text, e.pos) && !imported_module("Option", e.text, e.pos) &&
+                !associated_callee(e.text, e.pos);
+        if (e.text != "None") return false;
+        capture_contextual_none(e, scope);
+        return !scope.find(e.text) && !function_name(e);
+    }
+
+    bool function_name(const Expr& e) const {
+        const auto* selected = e.text == "None" ? modules::selected_member(program_.modules, e.pos.file, e.text) : nullptr;
+        return (local_functions_ && local_functions_->find(e.text)) ||
+            analysis_.functions.contains(scoped_name(e.pos.file, e.text)) ||
+            (selected && selected->kind == LinkedExport::Kind::Function);
+    }
+
     Type check_name(const Expr& e, const Scope& scope, bool shared_observation = false, const Type* expect = nullptr) {
         capture_contextual_none(e, scope);
         constexpr std::string_view prefix = "task::Priority::";
@@ -3466,10 +3522,7 @@ private:
             info.mutable_binding = type->is_mutable;
             return record(e, std::move(info));
         }
-        const auto* selected = e.text == "None" ? modules::selected_member(program_.modules, e.pos.file, e.text) : nullptr;
-        if ((local_functions_ && local_functions_->find(e.text)) ||
-            analysis_.functions.contains(scoped_name(e.pos.file, e.text)) ||
-            (selected && selected->kind == LinkedExport::Kind::Function)) {
+        if (function_name(e)) {
             fail(e.pos, "E_NAME",
                  "`" + e.text + "` is a function, not a value; call it with `" + e.text + "(...)`");
         }
@@ -3659,13 +3712,13 @@ private:
         return check_variant(e, scope, *expect->structure, form);
     }
 
-    Type check_some(const Expr& e, const Scope& scope, const Type* expect, const std::string& path) {
+    Type check_some(const Expr& e, const Scope& scope, bool want_i32, const Type* expect, const std::string& path) {
         require_positional(e, path);
         require_arity(e, path, 1, e.args.size());
         if (expect && is_option(*expect))
             return check_variant(e, scope, *expect->structure, VariantForm::Tuple);
         const Expr& arg = e.args.front();
-        const Type payload = check_expr(arg, scope);
+        const Type payload = check_expr(arg, scope, want_i32);
         require_storable_text(payload, arg.pos);
         const StructInfo& owner = option_type(payload, arg.pos);
         ExprInfo info;
@@ -3676,7 +3729,7 @@ private:
         return record(e, std::move(info));
     }
 
-    Type check_call(const Expr& e, const Scope& scope, const Type* expect) {
+    Type check_call(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
         if (e.closure_invocation) {
             const auto& closure = check_closure(e, scope);
             return check_user_call(e, closure.body, "closure", scope, &closure);
@@ -3697,7 +3750,7 @@ private:
             !imported_module("Result", path, e.pos))
             return check_result_constructor(e, scope, expect, path);
         if (!owner && path == "Option::Some" && !imported_module("Option", path, e.pos))
-            return check_some(e, scope, expect, path);
+            return check_some(e, scope, want_i32, expect, path);
         ExprInfo info;
 
         if (path == "u8::try_from" && !imported_module("u8", path, e.pos)) {
@@ -3906,7 +3959,7 @@ private:
             if (bare_result_variant(path) || path == "Some") {
                 if (const auto* local = scope.find(path))
                     fail(e.pos, "E_TYPE", "binding `" + path + "` of type " + type_text(*local) + " is not callable");
-                return path == "Some" ? check_some(e, scope, expect, path) :
+                return path == "Some" ? check_some(e, scope, want_i32, expect, path) :
                     check_result_constructor(e, scope, expect, path);
             }
             if (const std::string hint = enum_path_hint(path, e.pos); !hint.empty())
@@ -5782,6 +5835,14 @@ private:
         return own(structure, std::move(payload));
     }
 
+    Value take_first_payload(Value& carrier) {
+        Value& slot = carrier.object->slots.at(1);
+        if (!slot.object) return slot;
+        Value moved = std::exchange(slot, Value{});
+        adopt(moved);
+        return moved;
+    }
+
     Value checked_byte(std::int32_t input, Position pos, const StructInfo* result) {
         if (input >= 0 && input <= std::numeric_limits<std::uint8_t>::max())
             return make_variant(result, 0, {make_unsigned(static_cast<std::uint8_t>(input), Kind::UInt8)});
@@ -6080,15 +6141,16 @@ private:
             auto& object = *value.object;
             if (object.slots.front().integer == 0) {
                 if (meta.type.kind == Kind::Void) co_return Value{};
-                Value& slot = object.slots.at(1);
-                if (!slot.object) co_return slot;
-                Value moved = std::exchange(slot, Value{});
-                adopt(moved);
-                co_return moved;
+                co_return take_first_payload(value);
             }
             if (object.structure == meta.propagation_result) return_value(std::move(value));
             Value error = std::exchange(object.slots.at(1), Value{});
             return_value(make_variant(meta.propagation_result, 1, {std::move(error)}));
+        }
+        case Expr::Kind::Coalesce: {
+            Value optional = co_await eval(e.args.front(), env);
+            if (optional.object->slots.front().integer == 0) co_return take_first_payload(optional);
+            co_return co_await eval(e.args.back(), env);
         }
         case Expr::Kind::Unary: {
             if (e.text == "&") {

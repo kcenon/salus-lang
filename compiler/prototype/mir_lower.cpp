@@ -1083,11 +1083,34 @@ private:
         fn_.code[test].target = fn_.code.size();
         live_ = true;
         if (type == Type::Unit) return none;
+        return take_first_payload(value, type, e.pos);
+    }
+
+    Index take_first_payload(Index value, Type type, Position pos) {
         const Index success = slot(type);
-        auto& extract = fn_.code[append(types_.owns(type) ? Op::TakeField : Op::Field, e.pos, success, {value})];
+        auto& extract = fn_.code[append(types_.owns(type) ? Op::TakeField : Op::Field, pos, success, {value})];
         extract.target = 1;
         extract.integer = 0;
         return success;
+    }
+
+    Index coalesce(const Expr& e, Scope& scope, Type type) {
+        const Expr& operand = e.args.front();
+        const Index value = expression(operand, scope);
+        if (!live_) return none;
+        const Index result = slot(type);
+        const Index tag = pattern_tag(operand, value);
+        const Index some = integer(Type::I32, 0, e.pos);
+        const Index test = compare_branch(tag, some, e.pos, "==");
+        fn_.code[test].target = fn_.code.size();
+        copy(result, take_first_payload(value, type, e.pos), e.pos);
+        const Index skip = append(Op::Jump, e.pos);
+        fn_.code[test].otherwise = fn_.code.size();
+        const Index fallback = expression(e.args.back(), scope);
+        if (live_) copy(result, fallback, e.pos);
+        fn_.code[skip].target = fn_.code.size();
+        live_ = true; // 우변이 언제나 반환해도 Some 간선은 계산을 이어 간다.
+        return result;
     }
 
     Index default_argument(const salus::Function& value, bool predicate) {
@@ -1106,6 +1129,7 @@ private:
         const detail::ExprInfo& meta = analysis_.exprs.at(&e);
         const Type type = types_.lower(meta.type, e.pos);
         if (e.kind == K::Propagate) return propagate(e, scope, type);
+        if (e.kind == K::Coalesce) return coalesce(e, scope, type);
         if (meta.builtin == B::TryFromU8) return checked_byte(e, scope, type);
         if (meta.unit_result_argument) {
             const Index value = expression(e.args.front(), scope);

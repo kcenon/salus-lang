@@ -1249,10 +1249,10 @@ MIR_CASES = (
          "module m;\nfn twice(n: i32) -> i32 { n * 2 }\nfn main() {\n    var total: i32 = 0;\n    total += twice(3);\n"
          "    let ratio = 1.5 * 2.0;\n    let flag = !(total > 5);\n    let label = \"n\";\n"
          "    if flag { io::println(\"small\"); } else { io::println(f\"{label}={total}\"); }\n"
-         "    io::println(total as f64 / ratio);\n    io::println(true);\n    ()\n}\n",
+         "    io::println(total as f64 / ratio);\n    io::println(Some(true) ?? false);\n    ()\n}\n",
          (0, "n=6\n2\ntrue\n", ""), MIR,
          mir=(("type.kind", "Void Number Int32 Bool Text"),
-              ("e.kind", "Number String Unit Name Format Call Unary Binary Cast Boolean If Assign"),
+              ("e.kind", "Number String Unit Name Format Call Unary Binary Cast Boolean If Assign Coalesce"),
               ("meta.builtin", "None Println"))),
     Case("OK-mir-loops", "while·while let·for, break·continue, 범위 식과 Range 타입을 MIR이 낮춘다",
          f"{MIR_BASIS}; examples/loops.sal",

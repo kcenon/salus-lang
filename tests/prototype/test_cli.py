@@ -5822,6 +5822,120 @@ fn code(x: i32?) -> i32 { match x { Some(n) => n, None => 0 } }
             native = self.repl("code(Some(8))\ncode(None)\n", "--engine", "native", self.source)
             self.assertEqual((native.returncode, native.stdout, native.stderr), (0, "8\n0\n", ""))
 
+    def test_coalesce_precedence_context_and_lazy_evaluation_in_all_engines(self):
+        self.write('''module sample;
+fn observe(id: i32, present: bool) -> i32? {
+    io::println(id);
+    if present { Some(id) } else { None }
+}
+fn fallback(id: i32) -> i32 { io::println(id); id }
+fn typed(flag: bool) -> u8 {
+    if flag { Some(255) ?? 1 } else { None ?? 254 }
+}
+fn main() {
+    io::println(observe(1, true) ?? observe(2, true) ?? fallback(3));
+    io::println(observe(4, false) ?? observe(5, false) ?? fallback(6));
+    let missing: i32? = None;
+    let present: i32? = Some(5);
+    io::println(3 == missing ?? 2 + 1 && present ?? 0 > 4);
+    io::println(typed(true));
+    io::println(typed(false));
+    io::println(Option::None ?? None ?? 7);
+    match Some(true) ?? false { true => io::println("boolean"), false => assert(false) };
+    let None: i32? = Some(8);
+    io::println(None ?? fallback(9));
+}
+''')
+        self.assert_engines((0, "1\n1\n4\n5\n6\n6\ntrue\n255\n254\n7\nboolean\n8\n", ""))
+
+    def test_coalesce_result_propagation_nested_options_and_owned_values(self):
+        self.write('''module sample;
+struct Token { id: i32; ~Token() { io::println(self.id + 10); } }
+enum Fault { Down }
+fn find(id: i32) -> Result<String?, Fault> {
+    if id == 2 { Err(Fault::Down) }
+    else if id == 1 { Ok(None) }
+    else { Ok(Some(String::from("present"))) }
+}
+fn default_label() -> String { io::println("default"); String::from("absent") }
+fn name(id: i32) -> Result<String, Fault> { Ok(find(id)? ?? default_label()) }
+fn token(id: i32) -> Token? {
+    if id == 0 { None } else { Some(Token { id }) }
+}
+fn main() {
+    for n in 0..3 {
+        match name(n) { Ok(label) => io::println(label), Err(_) => io::println("error") };
+    }
+    let nested: i32?? = Some(None);
+    let inner: i32? = nested ?? Some(42);
+    io::println(inner ?? 9);
+    {
+        let selected = token(1) ?? Token { id: 2 };
+        io::println(selected.id);
+    }
+    {
+        let selected = token(0) ?? Token { id: 3 };
+        io::println(selected.id);
+    }
+}
+''')
+        self.assert_engines((0, "present\ndefault\nabsent\nerror\n9\n1\n11\n3\n13\n", ""))
+
+    def test_coalesce_cleanup_on_panic_and_conditional_return(self):
+        source = '''module sample;
+struct Token { id: i32; ~Token() { io::println(self.id); } }
+fn choose(present: bool) -> Token {
+    let item: Token? = if present { Some(Token { id: 1 }) } else { None };
+    item ?? { let temporary = Token { id: 2 }; assert(false); temporary }
+}
+fn answer(value: i32?) -> i32 {
+    let n = value ?? { return 6; };
+    n + 1
+}
+fn main() {
+    let guard = Token { id: 3 };
+    { let first = choose(true); }
+    io::println(answer(Some(4)));
+    io::println(answer(None));
+    let second = choose(false);
+}
+'''
+        self.write(source)
+        col = source.splitlines()[4].index("assert") + 1
+        self.assert_engines((1, "1\n5\n6\n2\n3\n", f"{self.source}:5:{col}: [E_RUNTIME] assertion failed\n"))
+
+    def test_coalesce_types_and_conditional_moves_are_checked(self):
+        for body, code, message in (
+                ("let _ = true ?? false;", "E_TYPE", "left operand of `??` must be an Option"),
+                ("let opt: i32? = None; let _ = opt ?? false;", "E_TYPE", "fallback of `??` expects i32"),
+                ("let opt: f64[mg]? = None; let _ = opt ?? 1[mL];", "E_UNIT", "fallback of `??` expects f64[mg]"),
+                ("let opt: i32? = None; let _ = opt ?? ();", "E_TYPE", "expression produces no value"),
+                ("let _ = None ?? None;", "E_TYPE", "needs an expected Option type"),
+                ("let text: String? = None; let base = String::from(\"x\"); "
+                 "let _ = text ?? base; io::println(base);", "E_MOVE", "base"),
+                ("let opt: String? = None; let _ = opt ?? String::from(\"x\"); "
+                 "let _ = opt;", "E_MOVE", "opt")):
+            with self.subTest(body=body):
+                self.assertIn(message, self.reject("module sample;\nfn main() { " + body + " }\n", code, 2))
+
+    def test_coalesce_repl_and_formatter_preserve_question_tokens(self):
+        self.write('''module sample;
+fn n(input: i32 ? ?) -> i32 { (input??Some(4))??5 }
+fn wrapped() -> Result<Result<i32>> { Ok(Ok(9)) }
+fn both() -> Result<i32> { Ok(wrapped()? ? + 1) }
+''')
+        formatted = invoke("fmt", self.source)
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertIn("input: i32??", formatted.stdout)
+        self.assertIn("(input ?? Some(4)) ?? 5", formatted.stdout)
+        self.assertIn("wrapped()? ?", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", self.source).stdout, formatted.stdout)
+        for args in [(), ("--engine", "native")] if sys.platform in ("darwin", "linux") else [()]:
+            with self.subTest(args=args):
+                run = self.repl("n(None)\nn(Some(None))\nn(Some(Some(8)))\n:quit\n", *args, self.source)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "4\n5\n8\n", ""))
+
     def test_nominal_result_layout_limits_name_the_first_linked_type_use(self):
         self.write("module sample;\nimport layout;\nfn main() {}\n")
         library = self.source.with_name("layout.sal")
