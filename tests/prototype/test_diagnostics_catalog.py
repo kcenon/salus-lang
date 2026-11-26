@@ -197,7 +197,7 @@ PARSER_CASES = (
                  "such as [i32; 3]\n")),
     Case("E_SYNTAX-unit-on-u32", "단위 표기는 f64, i32와 i64에 붙는다",
          "compiler/prototype/parse.cpp:2051", "module m;\nfn f(x: u32[mg]) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:12: [E_SYNTAX] unit annotations in this prototype require f64[unit], i32[unit] or i64[unit]\n")),
+         (1, "", "$SRC:2:12: [E_SYNTAX] unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]\n")),
     Case("E_SYNTAX-reserved-primitive-type", "예약된 기본 타입(i128)은 지원 타입 목록과 함께 거부한다",
          "spec/diagnostics.md (E_TYPE: 서로 다른 정수 폭은 기능 구현 뒤); compiler/prototype/parse.cpp:1665",
          "module m;\nfn f(x: i128) {}\nfn main() {}\n",
@@ -1300,6 +1300,9 @@ MIR_CASES = (
          "module m;\nstruct Held { fn code(&self) -> i32 { 7 } }\n"
          "fn main() { let first = Arc::new(Held {}); let second = first.clone(); io::println(second.code()); }\n",
          (0, "7\n", ""), MIR, mir=(("meta.builtin", "ArcNew"), ("meta.method", "ArcClone"))),
+    Case("OK-mir-f32", "binary32의 리터럴과 산술은 float 슬롯을 사용한다", MIR_BASIS,
+         "module m;\nfn inc(x: f32) -> f32 { x + 1 }\nfn main() { io::println(inc(16777216)); }\n",
+         (0, "16777216\n", ""), MIR, mir=(("type.kind", "Float32"),)),
     Case("OK-mir-integer-range-type", "범위 타입의 검사 생성자와 Copy 스칼라 페이로드를 낮춘다", MIR_BASIS,
          "module m;\ntype Window = u16 in 1..=7;\n"
          "fn main() { if let Ok(n) = Window::new(7) { io::println(n); } }\n",

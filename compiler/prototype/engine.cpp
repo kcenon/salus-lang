@@ -47,6 +47,7 @@
 #include <ostream>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -265,7 +266,7 @@ bool is_unsigned_integer(Kind kind) {
 }
 
 bool ordered_scalar(Kind kind) {
-    return kind == Kind::Int32 || kind == Kind::Int64 || kind == Kind::Number || is_unsigned_integer(kind);
+    return kind == Kind::Int32 || kind == Kind::Int64 || kind == Kind::Number || kind == Kind::Float32 || is_unsigned_integer(kind);
 }
 
 bool equatable(const Type& type) {
@@ -297,7 +298,8 @@ const Type& duration_type() {
 }
 
 const Type* literal_context(const Type& t) {
-    return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
+    return t.kind == Kind::Array || t.kind == Kind::Int64 || t.kind == Kind::Float32 ||
+        is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
         (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
         (t.kind == Kind::Struct && t.structure->tuple) ? &t : nullptr;
 }
@@ -309,7 +311,7 @@ bool same_type(const Type& a, const Type& b) {
     switch (a.kind) {
     case Kind::Number:
         return a.unit == b.unit;
-    case Kind::Int32: case Kind::Int64:
+    case Kind::Int32: case Kind::Int64: case Kind::Float32:
         return a.quantity == b.quantity && a.unit == b.unit;
     case Kind::Point:
         return a.frame == b.frame;
@@ -399,6 +401,8 @@ std::string type_text(const Type& t) {
             return "f64";
         }
         return "f64[" + unit_text(t.unit) + "]";
+    case Kind::Float32:
+        return t.quantity ? "f32[" + unit_text(t.unit) + "]" : "f32";
     case Kind::Int32:
         return t.quantity ? "i32[" + unit_text(t.unit) + "]" : "i32";
     case Kind::Int64: return t.quantity ? "i64[" + unit_text(t.unit) + "]" : "i64";
@@ -517,7 +521,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     const std::size_t open = raw.find('[');
     const std::size_t close = raw.rfind(']');
     const auto quantity_kind = compact(raw.substr(0, open));
-    if (close != std::string_view::npos && open < close && (quantity_kind == "f64" || quantity_kind == "i32" || quantity_kind == "i64") &&
+    if (close != std::string_view::npos && open < close && (quantity_kind == "f64" || quantity_kind == "f32" || quantity_kind == "i32" || quantity_kind == "i64") &&
         is_blank(raw.substr(close + 1))) {
         const std::string_view inner = raw.substr(open + 1, close - open - 1);
         if (is_blank(inner)) {
@@ -526,6 +530,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         Type type = number_type(parse_unit(inner, pos), true);
         if (quantity_kind == "i32") type.kind = Kind::Int32;
         else if (quantity_kind == "i64") type.kind = Kind::Int64;
+        else if (quantity_kind == "f32") type.kind = Kind::Float32;
         return type;
     }
 
@@ -552,6 +557,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     if (s == "i32") {
         return simple_type(Kind::Int32);
     }
+    if (s == "f32") return simple_type(Kind::Float32);
     if (s == "i64") return simple_type(Kind::Int64);
     if (s == "Duration") return duration_type();
     if (s == "u8") return simple_type(Kind::UInt8);
@@ -624,7 +630,14 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
 
 // 진법 정수의 모든 자릿수를 한 번에 반올림한다. 2진수도 정확한 16진
 // 철자로 옮긴 뒤 지수 0을 붙이며, 로캘에 의존하는 소수점은 쓰지 않는다.
-double parse_radix_number(std::string_view digits, int base) {
+template<class Float>
+Float parse_host_float(const char* spelling, char** end) {
+    if constexpr (std::is_same_v<Float, float>) return std::strtof(spelling, end);
+    else return std::strtod(spelling, end);
+}
+
+template<class Float>
+Float parse_radix_number(std::string_view digits, int base) {
     std::string spelling = "0x";
     if (base == 16) {
         for (char c : digits) if (c != '_') spelling += c;
@@ -641,17 +654,18 @@ double parse_radix_number(std::string_view digits, int base) {
         }
     }
     spelling += "p0";
-    return std::strtod(spelling.c_str(), nullptr);
+    return parse_host_float<Float>(spelling.c_str(), nullptr);
 }
 
-// 숫자 리터럴 표기를 double로 파싱한다. 잘못된 표기에는 std::nullopt를 반환한다.
+// 숫자 리터럴 표기를 대상 부동소수점 폭으로 직접 파싱한다. 잘못된 표기에는 std::nullopt를 반환한다.
 // 범위를 벗어난 리터럴은 무한대가 되며, 이는 리터럴을 평가할 때
 // 런타임 오류로 보고된다.
-std::optional<double> parse_number(std::string_view spelling) {
+template<class Float = double>
+std::optional<Float> parse_number(std::string_view spelling) {
     const int base = integer_base(spelling);
     if (base != 10) {
         if (!is_integer_literal(spelling)) return std::nullopt;
-        return parse_radix_number(spelling.substr(2), base);
+        return parse_radix_number<Float>(spelling.substr(2), base);
     }
     std::string digits;
     for (char c : spelling) {
@@ -680,7 +694,7 @@ std::optional<double> parse_number(std::string_view spelling) {
         }
     }
     char* end = nullptr;
-    const double value = std::strtod(digits.c_str(), &end);
+    const Float value = parse_host_float<Float>(digits.c_str(), &end);
     if (end != digits.c_str() + digits.size()) {
         return std::nullopt;
     }
@@ -1216,7 +1230,7 @@ private:
                 value = analysis_.exprs.at(&expr);
             } else {
                 if (type.kind != Kind::Int32 && type.kind != Kind::Int64 && type.kind != Kind::Number &&
-                    type.kind != Kind::Bool && type.kind != Kind::IntegerRange &&
+                    type.kind != Kind::Bool && type.kind != Kind::Float32 && type.kind != Kind::IntegerRange &&
                     (type.kind != Kind::Text || type.owned_text || type.text_view))
                     fail(constant.type.pos, "E_TYPE", "a module const requires a supported scalar value type");
                 require_constant_expression(expr);
@@ -1277,7 +1291,8 @@ private:
 
     static bool constexpr_scalar(const Type& type) {
         return type.kind == Kind::Int32 || type.kind == Kind::Int64 || is_unsigned_integer(type.kind) ||
-               type.kind == Kind::Bool || type.kind == Kind::Number || type.kind == Kind::IntegerRange ||
+               type.kind == Kind::Bool || type.kind == Kind::Number || type.kind == Kind::Float32 ||
+               type.kind == Kind::IntegerRange ||
                (type.kind == Kind::Text && !type.owned_text && !type.text_view);
     }
 
@@ -1432,6 +1447,8 @@ private:
         if (left.i32_literal) return compare_numbers(op, *left.i32_literal, *right.i32_literal);
         if (left.i64_literal) return compare_numbers(op, *left.i64_literal, *right.i64_literal);
         if (left.unsigned_literal) return compare_numbers(op, *left.unsigned_literal, *right.unsigned_literal);
+        if (const auto* number = std::get_if<float>(&left.constant_scalar))
+            return compare_numbers(op, *number, std::get<float>(right.constant_scalar));
         if (const auto* number = std::get_if<double>(&left.constant_scalar))
             return compare_numbers(op, *number, std::get<double>(right.constant_scalar));
         return (left.constant_scalar == right.constant_scalar) == (op == "==");
@@ -1450,7 +1467,10 @@ private:
         if (info.i32_literal || info.i64_literal || info.unsigned_literal || info.explicit_nan) return info;
         if (e.kind == K::String) info.constant_scalar = e.text;
         else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
-        else if (e.kind == K::Number) info.constant_scalar = info.number;
+        else if (e.kind == K::Number) {
+            if (info.type.kind == Kind::Float32) info.constant_scalar = info.number32;
+            else info.constant_scalar = info.number;
+        }
         else if (e.kind == K::Name) {
             if (const auto* value = scope.find(e.text)) return *value;
             fail(e.pos, "E_NAME", "unknown name in constant expression `" + e.text + "`");
@@ -1498,6 +1518,15 @@ private:
                     if (diagnostic.code != "E_RUNTIME") throw;
                     fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
                 }
+            } else if (info.type.kind == Kind::Float32) {
+                const auto lhs = std::get<float>(left.constant_scalar);
+                if (unary) info.constant_scalar = op == '-' ? -lhs : lhs;
+                else {
+                    const auto rhs = std::get<float>(eval_right().constant_scalar);
+                    if (op == '/' && rhs == 0)
+                        fail(e.pos, "E_TYPE", "division by zero in const initializer");
+                    info.constant_scalar = float32_arithmetic(op, lhs, rhs);
+                }
             } else {
                 const auto lhs = std::get<double>(left.constant_scalar);
                 if (unary) info.constant_scalar = op == '-' ? -lhs : lhs;
@@ -1514,6 +1543,8 @@ private:
         }
         if (const auto* number = std::get_if<double>(&info.constant_scalar); number && !std::isfinite(*number))
             fail(e.pos, "E_TYPE", "non-finite value in const initializer");
+        if (const auto* number = std::get_if<float>(&info.constant_scalar); number && !std::isfinite(*number))
+            fail(e.pos, "E_TYPE", "non-finite f32 value in const initializer");
         return info;
     }
 
@@ -1780,7 +1811,7 @@ private:
             if (lookup == TypeLookup::CoordinateFrame && (path == "Lps" || path == "Ras")) return nullptr;
             // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
             static const std::unordered_set<std::string_view> builtin = {
-                "void", "f64", "i32", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel", atomic_name};
+                "void", "f64", "f32", "i32", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel", atomic_name};
             if (is_identifier(path) && !builtin.contains(path) && !is_live_handle_name(path)) {
                 if (const std::string hint = imported_type_hint(pos.file, path); !hint.empty())
                     fail(pos, "E_NAME", "unknown type `" + path + "` in this file" + hint);
@@ -1969,7 +2000,7 @@ private:
 
     static void require_user_structure_name(const std::string& name, Position pos) {
         static const std::unordered_set<std::string> builtin_names = {
-            "void", "f64", "i32", "i64", "u8", "u16", "u32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
+            "void", "f64", "f32", "i32", "i64", "u8", "u16", "u32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
             atomic_name, "Bytes", "TcpListener", "TcpStream"
         };
         if (builtin_names.contains(name))
@@ -3538,6 +3569,8 @@ private:
                     "; conversion between integer units must be explicit";
                 fail(pos, "E_UNIT", what + " expects " + type_text(expected) + " but receives " + type_text(actual) + advice);
             }
+            case Kind::Float32:
+                fail(pos, "E_UNIT", what + " expects " + type_text(expected) + " but receives " + type_text(actual));
             case Kind::Number:
                 fail(pos, "E_UNIT",
                      what + " expects " + type_text(expected) + " but receives " +
@@ -3855,7 +3888,7 @@ private:
         }
         switch (e.kind) {
         case Expr::Kind::Number:
-            return check_number(e, want_i32);
+            return check_number(e, want_i32, expect && expect->kind == Kind::Float32);
         case Expr::Kind::Unit:
             return record(e, void_type());
         case Expr::Kind::Boolean:
@@ -4735,15 +4768,23 @@ private:
         return record(e, subject.kind == Kind::Never ? subject : result);
     }
 
-    Type check_number(const Expr& e, bool want_i32) {
+    Type check_number(const Expr& e, bool want_i32, bool want_f32) {
         if (want_i32 && is_bare_integer(e)) {
             return record_i32_literal(e, e.text, false);
         }
-        const std::optional<double> value = parse_number(e.text);
-        if (!value) {
+        const auto malformed = [&] {
             fail(e.pos, "E_TYPE", "malformed numeric literal; use a decimal such as 1.5 or 2e3");
-        }
+        };
         ExprInfo info;
+        if (want_f32) {
+            const auto value = parse_number<float>(e.text);
+            if (!value) malformed();
+            info.number32 = *value;
+        } else {
+            const auto value = parse_number(e.text);
+            if (!value) malformed();
+            info.number = *value;
+        }
         if (e.unit.empty()) {
             info.type = number_type(Unit{}, false); // 단위 대괄호가 없는 f64 리터럴이다.
         } else {
@@ -4753,7 +4794,7 @@ private:
             // `1[m L]`이 mL로 읽히지 않고 거부되도록 그대로 전달한다.
             info.type = number_type(parse_unit(e.unit, e.pos), true);
         }
-        info.number = *value;
+        if (want_f32) info.type.kind = Kind::Float32;
         return record(e, std::move(info));
     }
 
@@ -6531,7 +6572,7 @@ private:
             fail(e.pos, "E_PHI",
                  "arithmetic on protected " + type_text(t) + " is not allowed; patient data must stay opaque");
         }
-        if (t.kind != Kind::Number && t.kind != Kind::Int32) {
+        if (t.kind != Kind::Number && t.kind != Kind::Float32 && t.kind != Kind::Int32) {
             fail(e.pos, "E_TYPE",
                  "unary `" + op + "` requires an f64 or i32 operand but got " + type_text(t));
         }
@@ -6545,6 +6586,8 @@ private:
                      "or subtract points to get a " + type_text(number_type(difference_unit(t.unit), true)) +
                      " difference and negate that");
         }
+        if (negate && t.kind == Kind::Float32 && is_affine_unit(t.unit) && operand.kind != Expr::Kind::Number)
+            fail(e.pos, "E_UNIT", "cannot negate a computed f32 temperature point");
         if (negate && is_i32_quantity(t) && is_affine_unit(t.unit))
             fail(e.pos, "E_UNIT", "cannot negate a computed integer temperature point");
         return record(e, t);
@@ -6603,14 +6646,18 @@ private:
         const bool right_first = equality && option_literal_context(lhs, scope) > option_literal_context(rhs, scope);
         Type right;
         if (right_first) right = check_expr(rhs, scope);
-        const Type* quantity_context = expect && is_i32_quantity(*expect) ? expect : nullptr;
+        const Type* quantity_context = expect && (is_i32_quantity(*expect) || expect->kind == Kind::Float32) ? expect : nullptr;
         Type left = right_first && is_option(right) ? check_expected(lhs, scope, right) :
             check_expr(lhs, scope, integer_context, quantity_context);
         if (!right_first)
-            right = is_i32_quantity(left) || (comparison &&
+            right = is_i32_quantity(left) || left.kind == Kind::Float32 || (comparison &&
                     (left.kind == Kind::Int64 || is_unsigned_integer(left.kind) || (equality && is_option(left))))
                 ? check_expected(rhs, scope, left)
                 : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32, quantity_context);
+        if (right.kind == Kind::Float32 && left.kind == Kind::Number &&
+            (lhs.kind == Expr::Kind::Number || (lhs.kind == Expr::Kind::Unary &&
+             (lhs.text == "+" || lhs.text == "-") && lhs.args.front().kind == Expr::Kind::Number)))
+            left = check_expected(lhs, scope, right);
         if (is_i32_quantity(right) && left.kind == Kind::Number && integer_quantity_literal(lhs))
             left = check_expected(lhs, scope, right);
         if (comparison && (right.kind == Kind::Int64 || is_unsigned_integer(right.kind)) &&
@@ -6649,6 +6696,19 @@ private:
             return record(e, simple_type(Kind::Bool));
         }
 
+        if (left.kind == Kind::Float32 || right.kind == Kind::Float32) {
+            if (left.kind != right.kind)
+                fail(e.pos, "E_TYPE", "f32 arithmetic requires two f32 operands");
+            if ((left.quantity && is_affine_unit(left.unit)) || (right.quantity && is_affine_unit(right.unit)))
+                fail(e.pos, "E_UNIT", "arithmetic on f32 temperature points is not supported");
+            if (op == "+" || op == "-") {
+                require_assignable(left, right, e.pos, "operator `" + op + "`");
+                return record(e, left);
+            }
+            Type result = number_type(combine_units(left.unit, right.unit, op == "/", e.pos), left.quantity || right.quantity);
+            result.kind = Kind::Float32;
+            return record(e, result);
+        }
         if (left.kind == Kind::Int64 || right.kind == Kind::Int64)
             fail(e.pos, "E_TYPE", "i64 arithmetic is not supported");
         if (left.kind == Kind::UInt32 || right.kind == Kind::UInt32)
@@ -6919,6 +6979,17 @@ private:
                  "a cast cannot create protected data from " + type_text(source) +
                      "; construct it with `Phi::new(...)`");
         }
+        if (source.kind == Kind::Float32 || target.kind == Kind::Float32) {
+            if (source.kind == Kind::Float32 && (target.kind == Kind::Float32 || target.kind == Kind::Number)) {
+                if (source.unit == target.unit && source.quantity == target.quantity)
+                    return record(e, std::move(info));
+                if (target.kind == Kind::Float32 && !source.quantity)
+                    return record(e, std::move(info));
+                fail(e.pos, "E_UNIT", "an f32 cast cannot remove or change a unit");
+            }
+            fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target) +
+                 " without losing values");
+        }
         if (source.kind == Kind::IntegerRange || target.kind == Kind::IntegerRange) {
             require_assignable(target, source, e.pos, "range type cast");
             return record(e, std::move(info));
@@ -7127,6 +7198,7 @@ struct Object;
 
 struct Value {
     double number = 0.0;
+    float number32 = 0.0f;
     std::int32_t integer = 0; // i32 값이며 절대 double을 거치지 않는다.
     std::uint8_t u8 = 0;
     std::uint16_t u16 = 0;
@@ -7195,6 +7267,8 @@ using coop::Halt;
 // 한 줄에 감사 이벤트 하나다. 백슬래시와 모든 제어 바이트를 이스케이프한다.
 std::string display(const Value& value, const Type& type) {
     switch (type.kind) {
+    case Kind::Float32:
+        return format_float32(value.number32) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
     case Kind::Number: {
         std::string s = format_number(value.number);
         if (!type.unit.symbols.empty()) {
@@ -7229,7 +7303,7 @@ std::string display(const Value& value, const Type& type) {
 std::string console_value(const Value& value, const Type& type) {
     switch (type.kind) {
     case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::Int64: case Kind::IntegerRange:
-    case Kind::Number: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
+    case Kind::Number: case Kind::Float32: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
         return display(value, type);
     case Kind::Void: return {};
     case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
@@ -7296,9 +7370,11 @@ private:
 
     const ExprInfo& info(const Expr& e) const { return analysis_.exprs.at(&e); }
 
-    static double finite(double value, Position pos, const std::string& what) {
+    template<class Float>
+    static Float finite(Float value, Position pos, const std::string& what) {
         if (!std::isfinite(value)) {
-            fail(pos, "E_RUNTIME", "numeric overflow: " + what + " is not a finite f64");
+            fail(pos, "E_RUNTIME", "numeric overflow: " + what +
+                 (std::is_same_v<Float, float> ? " is not a finite f32" : " is not a finite f64"));
         }
         return value;
     }
@@ -7896,6 +7972,7 @@ private:
         if (meta.constant || meta.explicit_nan) {
             Value v;
             if (const auto* number = std::get_if<double>(&meta.constant_scalar)) v.number = *number;
+            else if (const auto* number = std::get_if<float>(&meta.constant_scalar)) v.number32 = *number;
             else if (const auto* boolean = std::get_if<bool>(&meta.constant_scalar)) v.boolean = *boolean;
             else v.text = std::get<std::string>(meta.constant_scalar);
             co_return v;
@@ -7958,7 +8035,8 @@ private:
         }
         case Expr::Kind::Number: {
             Value v;
-            v.number = finite(meta.number, e.pos, "the numeric literal");
+            if (meta.type.kind == Kind::Float32) v.number32 = finite(meta.number32, e.pos, "the numeric literal");
+            else v.number = finite(meta.number, e.pos, "the numeric literal");
             co_return v;
         }
         case Expr::Kind::String: {
@@ -8059,6 +8137,8 @@ private:
             } else if (e.text == "-") {
                 if (meta.type.kind == Kind::Int32) {
                     v.integer = eval_i32('-', 0, v.integer, e.pos);
+                } else if (meta.type.kind == Kind::Float32) {
+                    v.number32 = -v.number32;
                 } else {
                     v.number = -v.number;
                 }
@@ -8093,6 +8173,10 @@ private:
         case Expr::Kind::Cast: {
             Value v = co_await eval(e.args[0], env);
             const Kind source = info(e.args[0]).type.kind;
+            if (source == Kind::Float32) {
+                if (meta.type.kind == Kind::Number) v.number = v.number32;
+                co_return v;
+            }
             if (meta.i32_scale != 1) {
                 v.integer = eval_i32_scale(v.integer, meta.i32_scale, e.pos);
                 co_return v;
@@ -8600,6 +8684,12 @@ private:
             v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
             co_return v;
         }
+        if (result == Kind::Float32) {
+            if (op == "/" && right.number32 == 0.0f) fail(e.pos, "E_RUNTIME", "division by zero");
+            v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), e.pos,
+                                "the result of `" + op + "`");
+            co_return v;
+        }
         if (op == "+") {
             v.number = left.number + right.number;
         } else if (op == "-") {
@@ -8621,6 +8711,7 @@ private:
         if (kind == Kind::Int64) return compare_numbers(op, left.i64, right.i64);
         if (is_unsigned_integer(kind)) return compare_numbers(op, unsigned_value(left, kind), unsigned_value(right, kind));
         if (kind == Kind::Number) return compare_numbers(op, left.number, right.number);
+        if (kind == Kind::Float32) return compare_numbers(op, left.number32, right.number32);
         const bool equal = kind == Kind::Bool ? left.boolean == right.boolean : left.text == right.text;
         return equal == (op == "==");
     }

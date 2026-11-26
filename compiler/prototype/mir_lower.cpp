@@ -60,6 +60,7 @@ public:
         case Kind::Phi: return Type::Phi;
         case Kind::PatientId: return Type::PatientId;
         case Kind::Number: return Type::F64;
+        case Kind::Float32: return Type::F32;
         case Kind::Channel: module_.tasks = true; return Type::Channel;
         case Kind::TaskScope: return Type::TaskScope;
         case Kind::Atomic: module_.tasks = true; return Type::Atomic;
@@ -1364,6 +1365,8 @@ private:
             const Index dst = slot(type);
             if (const auto* number = std::get_if<double>(&meta.constant_scalar))
                 fn_.code[append(Op::Float, e.pos, dst)].number = *number;
+            else if (const auto* number = std::get_if<float>(&meta.constant_scalar))
+                fn_.code[append(Op::Float, e.pos, dst)].number32 = *number;
             else if (const auto* boolean = std::get_if<bool>(&meta.constant_scalar))
                 fn_.code[append(Op::Boolean, e.pos, dst)].integer = *boolean;
             else
@@ -1426,7 +1429,10 @@ private:
             const Index dst = slot(type);
             const Op op = e.kind == K::Number ? Op::Float : e.kind == K::String ? Op::String : Op::Boolean;
             Instruction& i = fn_.code[append(op, e.pos, dst)];
-            if (op == Op::Float) i.number = meta.number;
+            if (op == Op::Float) {
+                i.number = meta.number;
+                i.number32 = meta.number32;
+            }
             if (op == Op::String) i.text = e.text;
             if (op == Op::Boolean) i.integer = e.text == "true";
             return dst;

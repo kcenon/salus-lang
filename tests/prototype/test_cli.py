@@ -15915,6 +15915,84 @@ fn main() {
                 self.reject(program(body), "E_UNIT")
         self.valid(program("let x: f64[mg / h] = 10[mg / h]; io::println(x);"), "10 mg/h\n")
 
+    def test_binary32_preserves_decimal_rounding_and_values_across_engines(self):
+        self.modules({"math.sal": "module math; export fn inc(x: f32) -> f32 { x + 1 }"})
+        source = """module proof;
+import math;
+const MID: f32[%] = 100.000003814697265625[%];
+const ABOVE: f32[%] = 100.00000381469726562500000000000001[%];
+const NEXT: f32[%] = 100.000011444091796875[%];
+const SUM: f32 = 16777216 + 1;
+constexpr fn round_once(x: f32) -> f32 { x + 1 }
+const COMPUTED: f32 = round_once(16777216);
+fn identity(x: f32[%]) -> f32[%] { x }
+fn main() {
+    io::println(MID as f64[%]);
+    io::println(ABOVE as f64[%]);
+    io::println(NEXT as f64[%]);
+    io::println(identity(ABOVE));
+    io::println(100[%] < ABOVE && MID == 100[%]);
+    io::println(math::inc(16777216) == SUM && SUM == COMPUTED);
+    let ratio: f32[1] = 99.0[1];
+    io::println(ratio == 99[1]);
+    let arr: [f32; 3] = [0x1000001, 1.401298464324817e-45, -0.0];
+    io::println(f"{arr[0]} {arr[1]} {arr[2]}");
+    let option: Option<f32[%]> = Some(ABOVE);
+    io::println(option != Some(MID));
+}
+"""
+        self.write(source)
+        expected = (0, "100 %\n100.00000762939453 %\n100.00001525878906 %\n100.00001 %\n"
+                       "true\ntrue\ntrue\n16777216 1e-45 0\ntrue\n", "")
+        self.assert_engines(expected)
+        formatted = self.fmt(source.encode())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines(expected)
+        ir = invoke("emit-llvm", self.source)
+        self.assertEqual((ir.returncode, ir.stderr), (0, ""))
+        self.assertIn("fadd float", ir.stdout)
+        self.assertIn("fpext float", ir.stdout)
+        for bits in (0x42c80000, 0x42c80001, 0x42c80002, 0x00000001):
+            self.assertIn(f"bitcast (i32 {bits} to float)", ir.stdout)
+
+    def test_binary32_rejects_implicit_width_or_unit_changes_and_nonfinite_values(self):
+        for statement, code, hint in (
+            ("let d: f64 = 0.5; let n: f32 = d;", "E_TYPE", "expects f32 but receives f64"),
+            ("let n: f32 = 0.5; let d: f64 = n;", "E_TYPE", "expects f64 but receives f32"),
+            ("let d: f64 = 0.5; let n = d as f32;", "E_TYPE", "without losing values"),
+            ("let n: f32[%] = 50[1];", "E_UNIT", "expects f32[%] but receives f32[1]"),
+            ("let n: f32[1] = 50[%];", "E_UNIT", "expects f32[1] but receives f32[%]"),
+            ("let n: f32 = 50[1];", "E_UNIT", "expects f32 but receives f32[1]"),
+            ("let n: f32[%] = 50[%]; let _ = n as f32[1];", "E_UNIT", "cannot remove or change a unit"),
+            ("let n: f32[%] = 50[%]; let _ = n as f64;", "E_UNIT", "cannot remove or change a unit"),
+            ("let n: f32 = 1; let m: f64 = 2; let _ = n + m;", "E_TYPE", "requires two f32"),
+        ):
+            with self.subTest(statement=statement):
+                self.assertIn(hint, self.reject(program(statement), code))
+        for initializer, hint in (
+            ("1e39", "non-finite f32 value"),
+            ("3e38 * 2", "non-finite f32 value"),
+            ("1.0 / 0.0", "division by zero"),
+        ):
+            with self.subTest(initializer=initializer):
+                self.assertIn(hint, self.reject(f"module proof; const BAD: f32 = {initializer}; fn main() {{}}", "E_TYPE"))
+        for statement, hint in (
+            ("let _: f32 = 1e39;", "the numeric literal is not a finite f32"),
+            ("let n: f32 = 3e38; let _ = n * 2;", "the result of `*` is not a finite f32"),
+            ("let n: f32 = 1; let _ = n / 0;", "division by zero"),
+        ):
+            with self.subTest(statement=statement):
+                self.write(program(f"io::println(\"before\"); {statement}"))
+                ran = invoke("run", self.source)
+                self.assertIn(hint, ran.stderr)
+                self.assert_engines((1, "before\n", ran.stderr))
+
+        self.modules({"custom.sal": "module custom; export struct Measurement;"})
+        self.assertIn("conflicts with a built-in", self.reject(
+            "module proof; import custom.Measurement as f32; fn main() {}", "E_NAME"))
+
     def test_integer_range_types_keep_nominal_identity_and_checked_copy_values(self):
         root = self.modules({
             "limits.sal": """module limits;

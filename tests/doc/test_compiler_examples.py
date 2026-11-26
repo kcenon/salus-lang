@@ -841,10 +841,13 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual(full["status"], "blocked", full)
         first = full["diagnostics"][0]
         self.assertEqual((first["line"], first["column"], first["code"], first["origin"]),
-                         (130, 18, "E_SYNTAX", "source"))
-        self.assertIn("unsupported type 'f32'", first["message"])
-        self.assertIn((135, 34, "E_SYNTAX"),
-                      [(d["line"], d["column"], d["code"]) for d in full["diagnostics"]])
+                         (135, 34, "E_SYNTAX", "source"))
+        self.assertIn("found '!'", first["message"])
+        spo2 = self.put("spo2.sal", "module spo2_witness;\n" + "\n" * 128 +
+                        snippet.lines[130 - snippet.line] + "\n")
+        rejected = subprocess.run([SALUS, "check", "--library", spo2], capture_output=True, text=True, timeout=10)
+        self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+        self.assertIn(f"{spo2}:130:18: [E_TYPE] a range type requires a bare", rejected.stderr)
         lines = [snippet.lines[row - snippet.line] for row in (129, 132, 133)]
         self.assertEqual(sha256("\n".join(lines).encode()).hexdigest(),
                          "836ea90e301a5d0664c46bdd343ab65d5e1ddefaf5291cce369e89d299552224")

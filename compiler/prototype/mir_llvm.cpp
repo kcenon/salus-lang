@@ -111,6 +111,7 @@ std::string llvm_type(Type type) {
     case Type::U16: return "i16";
     case Type::Range: return "[3 x i64]";
     case Type::F64: return "double";
+    case Type::F32: return "float";
     case Type::Bool: return "i1";
     case Type::Text:
     case Type::Phi:
@@ -168,6 +169,10 @@ std::string double_bits(double value) {
         out += kHexDigits[(bits >> shift) & 0xF];
     }
     return out;
+}
+
+std::string float32_bits(float value) {
+    return "bitcast (i32 " + std::to_string(std::bit_cast<std::uint32_t>(value)) + " to float)";
 }
 
 std::string function_symbol(Index index) {
@@ -257,6 +262,7 @@ struct RuntimeUse {
     bool duration_from_seconds = false;
     bool write_range = false;
     bool write_f64 = false;
+    bool write_f32 = false;
     bool write_quantity = false;
     bool write_bool = false;
     bool write_text = false;
@@ -362,6 +368,7 @@ struct RuntimeUse {
             {duration_from_seconds, "declare i32 @salus_duration_from_secs(double, ptr)"},
             {write_range, "declare void @salus_write_range(ptr)"},
             {write_f64, "declare void @salus_write_f64(double)"},
+            {write_f32, "declare void @salus_write_f32(float, ptr, i64)"},
             {write_quantity, "declare void @salus_write_quantity(double, ptr, i64)"},
             {write_bool, "declare void @salus_write_bool(i32)"},
             {write_text, "declare void @salus_write_text(ptr, i64)"},
@@ -949,6 +956,16 @@ private:
         check(finite, pos, "", message);
     }
 
+    void require_finite32(const std::string& value, Position pos, std::string_view message) {
+        const std::string bits = temp();
+        const std::string exponent = temp();
+        const std::string finite = temp();
+        line(bits + " = bitcast float " + value + " to i32");
+        line(exponent + " = and i32 " + bits + ", 2139095040"); // IEEE binary32 exponent bits
+        line(finite + " = icmp ne i32 " + exponent + ", 2139095040");
+        check(finite, pos, "", message);
+    }
+
     std::string extend_unsigned(Index src, Type target) {
         const Type source = slot_type(src);
         const bool widens = target == Type::I64 ||
@@ -968,6 +985,13 @@ private:
             store(ins.dst, slot_type(ins.dst), std::to_string(ins.integer));
             return;
         case Op::Float:
+            if (slot_type(ins.dst) == Type::F32) {
+                if (!std::isfinite(ins.number32))
+                    fail(ins.pos, "numeric overflow: the numeric literal is not a finite f32");
+                else
+                    store(ins.dst, Type::F32, float32_bits(ins.number32));
+                return;
+            }
             if (!std::isfinite(ins.number)) {
                 fail(ins.pos, "numeric overflow: the numeric literal is not a finite f64");
                 return;
@@ -1036,11 +1060,12 @@ private:
         case Op::ToFloat: {
             const Index src = arg(ins, 0);
             const Type source = slot_type(src);
-            if (source != Type::I32 && !is_unsigned_integer(source))
-                invalid("ToFloat operand must be an integer");
+            if (source != Type::I32 && !is_unsigned_integer(source) && source != Type::F32)
+                invalid("ToFloat requires an integer or f32 operand");
             const std::string value = load(src);
             const std::string result = temp();
-            line(result + (source == Type::I32 ? " = sitofp " : " = uitofp ") +
+            const std::string opcode = source == Type::F32 ? "fpext" : source == Type::I32 ? "sitofp" : "uitofp";
+            line(result + " = " + opcode + " " +
                  llvm_type(source) + ' ' + value + " to double");
             store(ins.dst, Type::F64, result);
             return;
@@ -1335,7 +1360,7 @@ private:
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
         const std::string value = load(src);
-        if (ins.text == "+" && (type == Type::I32 || type == Type::F64)) {
+        if (ins.text == "+" && (type == Type::I32 || type == Type::F64 || type == Type::F32)) {
             store(ins.dst, type, value);
         } else if (ins.text == "-" && type == Type::I32) {
             const std::string ok = temp();
@@ -1344,9 +1369,9 @@ private:
             const std::string result = temp();
             line(result + " = sub i32 0, " + value);
             store(ins.dst, type, result);
-        } else if (ins.text == "-" && type == Type::F64) {
+        } else if (ins.text == "-" && (type == Type::F64 || type == Type::F32)) {
             const std::string result = temp();
-            line(result + " = fneg double " + value);
+            line(result + " = fneg " + llvm_type(type) + " " + value);
             store(ins.dst, type, result);
         } else if (ins.text == "!" && type == Type::Bool) {
             const std::string result = temp();
@@ -1370,8 +1395,8 @@ private:
             hit("mir.arithmetic", ins.pos);
             if (type == Type::I32) {
                 i32_arithmetic(ins, a, b);
-            } else if (type == Type::F64) {
-                f64_arithmetic(ins, a, b);
+            } else if (type == Type::F64 || type == Type::F32) {
+                float_arithmetic(ins, type, a, b);
             } else {
                 invalid("arithmetic on non-numeric operands");
             }
@@ -1442,20 +1467,24 @@ private:
         store(ins.dst, Type::F64, result);
     }
 
-    void f64_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+    void float_arithmetic(const Instruction& ins, Type type, const std::string& a, const std::string& b) {
+        const auto floating = llvm_type(type);
         std::string opcode;
         if (ins.text == "/") {
             const std::string nonzero = temp();
-            line(nonzero + " = fcmp une double " + b + ", " + double_bits(0.0));
+            line(nonzero + " = fcmp une " + floating + " " + b + ", " +
+                 (type == Type::F32 ? float32_bits(0.0f) : double_bits(0.0)));
             check(nonzero, ins.pos, "", "division by zero");
             opcode = "fdiv";
         } else {
             opcode = ins.text == "+" ? "fadd" : ins.text == "-" ? "fsub" : "fmul";
         }
         const std::string result = temp();
-        line(result + " = " + opcode + " double " + a + ", " + b);
-        require_finite(result, ins.pos, "numeric overflow: the result of `" + ins.text + "` is not a finite f64");
-        store(ins.dst, Type::F64, result);
+        line(result + " = " + opcode + " " + floating + " " + a + ", " + b);
+        const auto message = "numeric overflow: the result of `" + ins.text + "` is not a finite ";
+        if (type == Type::F32) require_finite32(result, ins.pos, message + "f32");
+        else require_finite(result, ins.pos, message + "f64");
+        store(ins.dst, type, result);
     }
 
     // 단위 변환: 상수 계수를 곱한 뒤 아핀 오프셋을 더하며, 산술 적중은
@@ -1511,10 +1540,10 @@ private:
             line(result + " = icmp " + pred + ' ' + llvm_type(type) + ' ' + a + ", " + b);
             break;
         }
-        case Type::F64: {
+        case Type::F64: case Type::F32: {
             const std::string pred = op == "==" ? "oeq" : op == "!=" ? "une" : op == "<" ? "olt"
                                    : op == "<=" ? "ole" : op == ">" ? "ogt" : "oge";
-            line(result + " = fcmp " + pred + " double " + a + ", " + b);
+            line(result + " = fcmp " + pred + " " + llvm_type(type) + " " + a + ", " + b);
             break;
         }
         case Type::Bool:
@@ -2129,7 +2158,7 @@ private:
     void print(const Instruction& ins) {
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
-        if (!ins.text.empty() && type != Type::F64 && type != Type::I32 && type != Type::I64) {
+        if (!ins.text.empty() && type != Type::F64 && type != Type::F32 && type != Type::I32 && type != Type::I64) {
             invalid("unit suffix on a non-quantity print");
         }
         switch (type.kind) {
@@ -2167,6 +2196,13 @@ private:
             ctx_.runtime.write_range = true;
             line("call void @salus_write_range(ptr " + slot_name(src) + ")");
             return;
+        case Type::F32: {
+            ctx_.runtime.write_f32 = true;
+            const std::string unit = ins.text.empty() ? "null" : ctx_.pool.bytes(ins.text);
+            print_call("@salus_write_f32", "float " + load(src) + ", ptr " + unit + ", i64 " +
+                       std::to_string(ins.text.size()));
+            return;
+        }
         case Type::F64: {
             const std::string value = load(src);
             if (ins.text.empty()) {
@@ -2250,7 +2286,7 @@ private:
             const Index slot = arg(ins, i);
             const Type type = slot_type(slot);
             std::string label = ins.format_units[i];
-            if (!label.empty() && type != Type::F64 && type != Type::I32 && type != Type::I64) invalid("format unit on a non-quantity operand");
+            if (!label.empty() && type != Type::F64 && type != Type::F32 && type != Type::I32 && type != Type::I64) invalid("format unit on a non-quantity operand");
             FormatKind kind;
             switch (type.kind) {
             case Type::Text: kind = FormatKind::Text; break;
@@ -2261,6 +2297,7 @@ private:
             case Type::I64: kind = FormatKind::I64; break;
             case Type::Range: kind = FormatKind::Range; break;
             case Type::F64: kind = FormatKind::F64; break;
+            case Type::F32: kind = FormatKind::F32; break;
             case Type::Bool: kind = FormatKind::Bool; break;
             case Type::PointLps: case Type::PointRas: case Type::PointSpace:
                 kind = FormatKind::Point;

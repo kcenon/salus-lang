@@ -6,6 +6,15 @@
 
 namespace salus {
 
+static_assert(std::numeric_limits<float>::is_iec559 && std::numeric_limits<float>::digits == 24);
+
+inline float float32_arithmetic(char op, float left, float right) {
+    if (op == '+') return left + right;
+    if (op == '-') return left - right;
+    if (op == '*') return left * right;
+    return left / right;
+}
+
 inline constexpr double quiet_nan = std::numeric_limits<double>::quiet_NaN();
 
 // IEEE minimum/maximum을 따르며, NaN인 결과는 정규 quiet NaN으로 낸다.

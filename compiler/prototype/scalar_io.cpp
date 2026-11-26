@@ -27,7 +27,8 @@ void report_entry_outcome(EntryOutcome result, std::ostream& audit, std::ostream
 
 // 크기를 서식화한다. 정확한 정수는 소수부 없이, 그 밖에는 왕복 변환이 보장되는
 // 가장 짧은 일반형 표현으로 나타낸다. 로캘과 무관하다.
-std::string format_number(double value) {
+template<class Float>
+std::string format_floating(Float value) {
     if (value == 0.0) {
         return "0"; // 음의 영(예: flip_xy에서 생긴 것)도 정규화한다.
     }
@@ -38,14 +39,14 @@ std::string format_number(double value) {
         return os.str();
     }
     std::string candidate;
-    for (int precision = 1; precision <= 17; ++precision) {
+    for (int precision = 1; precision <= std::numeric_limits<Float>::max_digits10; ++precision) {
         std::ostringstream os;
         os.imbue(std::locale::classic());
         os << std::setprecision(precision) << value;
         candidate = os.str();
         std::istringstream in(candidate);
         in.imbue(std::locale::classic());
-        double back = 0.0;
+        Float back = 0;
         in >> back;
         // libc++는 올바른 비정규 수를 읽었어도 언더플로에서 failbit를 설정한다.
         // 최대 유한값으로 고정될 수 있는 오버플로를 위해 실패 검사를 유지한다.
@@ -55,6 +56,9 @@ std::string format_number(double value) {
     }
     return candidate;
 }
+
+std::string format_number(double value) { return format_floating(value); }
+std::string format_float32(float value) { return format_floating(value); }
 
 std::string format_point(std::string_view type_name, const std::array<double, 3>& mm) {
     return std::string(type_name) + "(" + format_number(mm[0]) + " mm, " +

@@ -33,7 +33,7 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, I64, PointSpace };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, I64, PointSpace, F32 };
     Kind kind;
     Index shape; // 배열, 명목 구조체 또는 선언된 점 좌표계의 모듈 내 인덱스다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
@@ -125,6 +125,7 @@ struct Instruction {
     std::string text;      // 문자열 바이트, 연산자, 출력 단위 접미사 또는 Guard 종류이다.
     std::int64_t integer = 0; // 정수/불리언 상수, ScaleI32 척도, 또는 열거형의 활성 레이아웃이다.
     std::uint64_t i64_scale = 1; // ScaleI64는 부호 있는 최솟값의 절댓값보다 큰 인수도 저장한다.
+    float number32 = 0.0f; // Float 명령의 binary32 리터럴이다.
     double number = 0;     // f64 리터럴 또는 Scale 변환 계수이다.
     // Scale 전용: 아핀(온도 지점) 변환의 덧셈 오프셋이다.
     // Scale은 number * x를 계산한 뒤 offset을 더하며, 이는 별도로 반올림되는 두 번의

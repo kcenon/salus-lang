@@ -104,6 +104,10 @@ void salus_format_append(Text* output, std::int32_t kind, const void* source_slo
     case FormatKind::Range:
         result += read_slot<salus::I32Range>(source_slot).text();
         break;
+    case FormatKind::F32:
+        result += salus::format_float32(read_slot<float>(source_slot));
+        if (!name.empty()) { result += ' '; result += name; }
+        break;
     case FormatKind::F64:
         result += salus::format_number(read_slot<double>(source_slot));
         if (!name.empty()) {

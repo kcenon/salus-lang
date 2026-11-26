@@ -55,7 +55,7 @@ using ArrayHandle = std::shared_ptr<const ArrayValue>;
 struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
-using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected,
+using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
                            ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t, std::uint32_t, std::int64_t>;
 
 // 불변 복사 배열이다. 반복 배열은 논리적 길이와 관계없이 물리적 요소를
@@ -200,7 +200,7 @@ private:
         case Type::U8: case Type::U16: case Type::U32:
         case Type::Range:
         case Type::Bool:
-        case Type::F64:
+        case Type::F64: case Type::F32:
         case Type::PointLps:
         case Type::PointRas:
         case Type::PointSpace:
@@ -264,7 +264,7 @@ private:
         for (Index index : predicate.inputs) {
             const Value& value = slot(frame, index);
             if (!std::holds_alternative<std::int32_t>(value) && !std::holds_alternative<double>(value) &&
-                !std::holds_alternative<bool>(value)) throw Diagnostic{{}, "E_DEBUG", "scalar unavailable"};
+                !std::holds_alternative<float>(value) && !std::holds_alternative<bool>(value)) throw Diagnostic{{}, "E_DEBUG", "scalar unavailable"};
             arguments.push_back(value);
         }
         std::ostringstream sink;
@@ -476,7 +476,8 @@ private:
             return !as<bool>(operand);
         }
         if (inst.text == "+") {
-            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<double>(operand)) {
+            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<double>(operand) ||
+                std::holds_alternative<float>(operand)) {
                 return operand;
             }
             throw std::logic_error("mir::run: unary + on non-numeric operand");
@@ -485,6 +486,7 @@ private:
             if (const auto* i = std::get_if<std::int32_t>(&operand)) {
                 return checked_i32('-', 0, *i, inst.pos);
             }
+            if (const auto* f32 = std::get_if<float>(&operand)) return -*f32;
             return -as<double>(operand);
         }
         throw std::logic_error("mir::run: unsupported unary operator " + inst.text);
@@ -510,7 +512,7 @@ private:
     static Value compare(std::string_view op, const T& a, const T& b) {
         if (op == "==") return a == b;
         if (op == "!=") return a != b;
-        if constexpr ((std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_same_v<T, double>) {
+        if constexpr ((std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_floating_point_v<T>) {
             if (op == "<") return a < b;
             if (op == "<=") return a <= b;
             if (op == ">") return a > b;
@@ -530,6 +532,14 @@ private:
             const char c = op.front();
             if (const auto* a = std::get_if<std::int32_t>(&left)) {
                 return checked_i32(c, *a, as<std::int32_t>(right), inst.pos);
+            }
+            if (const auto* a = std::get_if<float>(&left)) {
+                const auto b = as<float>(right);
+                if (c == '/' && b == 0.0f) fail("division", inst.pos, "division by zero");
+                const auto result = float32_arithmetic(c, *a, b);
+                if (!std::isfinite(result))
+                    fail("overflow", inst.pos, "numeric overflow: the result of `" + op + "` is not a finite f32");
+                return result;
             }
             const double a = as<double>(left);
             const double b = as<double>(right);
@@ -556,7 +566,7 @@ private:
         return std::visit(
             [&](const auto& a) -> Value {
                 using T = std::decay_t<decltype(a)>;
-                if constexpr (std::is_integral_v<T> || std::is_same_v<T, double> || std::is_same_v<T, std::string>) {
+                if constexpr (std::is_integral_v<T> || std::is_floating_point_v<T> || std::is_same_v<T, std::string>) {
                     return compare<T>(op, a, as<T>(right));
                 } else {
                     throw std::logic_error("mir::run: operands cannot be compared");
@@ -569,7 +579,7 @@ private:
     // 타입이 렌더링 방식을 고른다. 보호 바이트, 집합체, 핸들,
     // unit 값은 절대 렌더링하지 않는다. 텍스트 바이트는 그대로 덧붙인다.
     static void display(const Module& module, std::string& text, Type type, std::string_view unit, const Value& value) {
-        if (!unit.empty() && type != Type::F64 && type != Type::I32 && type != Type::I64)
+        if (!unit.empty() && type != Type::F64 && type != Type::F32 && type != Type::I32 && type != Type::I64)
             throw std::logic_error("mir::run: unit suffix on a non-quantity display");
         switch (type.kind) {
         case Type::I32: case Type::I64:
@@ -580,8 +590,8 @@ private:
         case Type::Range: text += as<I32Range>(value).text(); return;
         case Type::Bool: text += as<bool>(value) ? "true" : "false"; return;
         case Type::Text: text += as<std::string>(value); return;
-        case Type::F64:
-            text += salus::format_number(as<double>(value));
+        case Type::F64: case Type::F32:
+            text += type == Type::F32 ? salus::format_float32(as<float>(value)) : salus::format_number(as<double>(value));
             if (!unit.empty()) {
                 text += ' ';
                 text += unit;
@@ -811,6 +821,12 @@ void Machine::step() {
         store(frame, inst.dst, integer_slot(frame.function->slots.at(inst.dst), inst.integer));
         break;
     case Op::Float:
+        if (frame.function->slots.at(inst.dst) == Type::F32) {
+            if (!std::isfinite(inst.number32))
+                fail("overflow", inst.pos, "numeric overflow: the numeric literal is not a finite f32");
+            store(frame, inst.dst, inst.number32);
+            break;
+        }
         if (!std::isfinite(inst.number)) {
             fail("overflow", inst.pos, "numeric overflow: the numeric literal is not a finite f64");
         }
@@ -844,9 +860,12 @@ void Machine::step() {
     case Op::Binary:
         store(frame, inst.dst, binary(inst, arg(frame, inst, 0), arg(frame, inst, 1)));
         break;
-    case Op::ToFloat:
-        store(frame, inst.dst, static_cast<double>(integer_value(arg(frame, inst, 0))));
+    case Op::ToFloat: {
+        const auto& operand = arg(frame, inst, 0);
+        const auto* binary32 = std::get_if<float>(&operand);
+        store(frame, inst.dst, binary32 ? static_cast<double>(*binary32) : static_cast<double>(integer_value(operand)));
         break;
+    }
     case Op::WidenSigned:
     case Op::WidenUnsigned:
         store(frame, inst.dst, integer_slot(frame.function->slots.at(inst.dst), integer_value(arg(frame, inst, 0))));

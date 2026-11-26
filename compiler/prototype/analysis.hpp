@@ -50,7 +50,7 @@ struct Frame {
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, UInt8, UInt16, UInt32, Int64, IntegerRange };
+                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, UInt8, UInt16, UInt32, Int64, IntegerRange, Float32 };
 
 struct StructInfo;
 struct ClosureInfo;
@@ -58,8 +58,8 @@ struct ClosureInfo;
 // 같은 수치라도 단위·좌표계·배열 요소가 다르면 다른 타입이다. 분류값과 그에 딸린 정보를 함께 비교한다.
 struct Type {
     Kind kind = Kind::Void;
-    Unit unit;                  // Number와 부호 있는 정수에 쓰며 비어 있으면 무차원이다.
-    // Number와 부호 있는 정수에서 양(quantity)이면 참이다. 즉 단위와 함께 작성되었거나(f64[1]과 0.25[1]
+    Unit unit;                  // 부동소수점과 부호 있는 정수에 쓰며 비어 있으면 무차원이다.
+    // 부동소수점과 부호 있는 정수에서 양(quantity)이면 참이다. 즉 단위와 함께 작성되었거나(f64[1]과 0.25[1]
     // 포함) 그러한 값에서 유도된 경우다. 태그가 없는 순수 f64이면 거짓이며, 이 값의
     // 크기에는 척도가 없고 `as`로 어떤 단위든 그대로 붙일 수 있다.
     bool quantity = false;
@@ -181,6 +181,7 @@ struct ExprInfo {
     bool i32_context = false;
     bool had_literal_context = false;
     bool parameter_default = false;
+    float number32 = 0.0f;           // 원문에서 binary32로 직접 읽은 값이다.
     double number = 1.0;              // 리터럴 값, 또는 숫자 캐스트 / FromAbsolute의 척도 계수다.
     double offset = 0.0;              // 숫자 캐스트 / FromAbsolute의 덧셈 오프셋이다(아핀 단위).
     std::uint64_t i64_scale = 1;       // i64 수량의 정확한 척도 계수 또는 범위 상한이다.
@@ -214,7 +215,7 @@ struct ExprInfo {
     std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
     bool explicit_nan = false; // f64::NAN 또는 같은 값을 담은 모듈 상수다.
     const Constant* constant = nullptr;
-    std::variant<std::monostate, double, bool, std::string> constant_scalar;
+    std::variant<std::monostate, double, float, bool, std::string> constant_scalar;
 };
 
 struct PatternStep {

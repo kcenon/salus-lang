@@ -211,7 +211,7 @@ bool is_reserved(std::string_view word) {
 bool is_unsupported_primitive(std::string_view word) {
     static constexpr std::string_view kNames[] = {
         "i8", "i16", "i128", "isize",
-        "u64", "u128", "usize", "f32", "char",
+        "u64", "u128", "usize", "char",
     };
     for (std::string_view n : kNames) {
         if (n == word) return true;
@@ -1346,7 +1346,7 @@ private:
         advance(); // type
         Structure declaration;
         declaration.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || is_unsupported_primitive(cur_.text)))
+        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text)))
             syntax_error(cur_.pos, "a range type name must be distinct from primitive types");
         declaration.name = expect_name("a range type name");
         expect_punct("=", "after the range type name");
@@ -1367,7 +1367,7 @@ private:
         advance();  // 'struct'
         Structure structure;
         structure.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || is_unsupported_primitive(cur_.text))) {
+        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as a struct name; choose another name");
         }
@@ -1458,7 +1458,7 @@ private:
         advance();  // 'enum'
         Structure enumeration;
         enumeration.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || is_unsupported_primitive(cur_.text))) {
+        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as an enum name; choose another name");
         }
@@ -1955,7 +1955,7 @@ private:
             if (probe.next().kind != Tok::Ident) return false;
             after = probe.next();
         }
-        if ((first.text == "f64" || first.text == "i32" || first.text == "i64") && after.kind == Tok::Punct && after.text == "[") {
+        if ((first.text == "f64" || first.text == "f32" || first.text == "i32" || first.text == "i64") && after.kind == Tok::Punct && after.text == "[") {
             int brackets = 1;
             while (brackets && after.kind != Tok::End) {
                 after = probe.next(nullptr, true);
@@ -2065,7 +2065,7 @@ private:
         // 내장 타입 철자여도 되므로, 예약어와 내장 이름공간(`task::Priority` 등)이 아니면 모듈 경로다.
         if (next_is_path_separator() && !is_reserved(name) && !is_builtin_namespace(name)) {
             parse_named_type(type, in_cast);
-        } else if (name == "f64" || name == "i32" || name == "i64") {
+        } else if (name == "f64" || name == "f32" || name == "i32" || name == "i64") {
             advance();
             type.name = name;
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
@@ -2074,7 +2074,7 @@ private:
             advance();
             type.name = name;
             if ((name == "u8" || name == "u16" || name == "u32" || name == "bool") && is_punct("[")) {
-                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], i32[unit] or i64[unit]");
+                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]");
             }
         } else if (name == "Point3") {
             advance();
@@ -2181,7 +2181,7 @@ private:
     void parse_named_type(TypeRef& type, bool in_cast, std::string_view context = "a type name") {
         type.name = expect_type_path(context);
         if (is_punct("[")) {
-            syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], i32[unit] or i64[unit]");
+            syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]");
         }
         if (is_punct("<") && (!in_cast || single_type_cast_argument())) {
             DepthGuard guard(*this, type.pos);
