@@ -12,6 +12,20 @@
   },
   {
     "path": "docs/02-syntax.md",
+    "line": 138,
+    "snippet_sha256": "daa5114e92c64b28ac70494bf27ada9dab295671e2967a0e649f47959f5a9580",
+    "doc_modules": [
+      {"module": "med.doc_association", "source": "tests/doc/prelude/med/doc_association.sal"}
+    ],
+    "extend_structure": {
+      "name": "Association",
+      "module": "med.doc_association",
+      "members": ["TlsStream", "PresentationContext", "SocketAddr", "AeTitle"],
+      "shared_void_methods": ["abort_quietly"]
+    }
+  },
+  {
+    "path": "docs/02-syntax.md",
     "line": 219,
     "snippet_sha256": "80ee33aaa169c272178cb6b0bedad25ddf043ce5d519ed6cf04e6e0ae10766d6",
     "project": "tests/doc/prelude/db.salproj",

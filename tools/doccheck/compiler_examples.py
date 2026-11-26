@@ -9,7 +9,7 @@ import subprocess
 
 from design_examples import coordinates, snippet_layout
 from design_lexer import Problem
-from design_syntax import DesignGrammar
+from design_syntax import DesignGrammar, Source
 from scan import issue
 
 
@@ -157,6 +157,16 @@ def documented_sections(root):
                     or not isinstance(receiver["module"], str) or receiver["module"] not in names
                     or not selected_members(receiver["members"])):
                 raise ValueError(f"invalid document receiver fixture for {key}: {receiver}")
+        if "extend_structure" in section:
+            extension = section["extend_structure"]
+            if (set(section) != {"path", "line", "snippet_sha256", "doc_modules", "extend_structure"}
+                    or not isinstance(extension, dict)
+                    or set(extension) != {"name", "module", "members", "shared_void_methods"}
+                    or not identifier(extension["name"])
+                    or not isinstance(extension["module"], str) or extension["module"] not in names
+                    or not selected_members(extension["members"])
+                    or not selected_members(extension["shared_void_methods"])):
+                raise ValueError(f"invalid document structure extension for {key}: {extension}")
         sections[key] = section
     return sections
 
@@ -193,6 +203,28 @@ def compiler_pieces(layout, parameters="", prelude_import="", body_prelude="", r
     tail = layout.tail_offset
     return [*prefix, (body[:tail], offset), ("Result::Ok(", -1),
             (body[tail:], offset + tail), ("\n)\n}", -1)]
+
+
+def extend_structure_pieces(grammar, layout, extension):
+    *prefix, (body, offset) = layout.pieces
+    if layout.wrapper != "module" or layout.hoisted_imports or offset != 0:
+        raise ValueError("a document structure extension needs a standalone structure block")
+    source = Source(grammar, body, doc=True)
+    start = source.lexer.skip(0)
+    if source.lexer.token(start).text == "export":
+        start = source.lexer.skip(source.lexer.token(start).end)
+    keyword = source.lexer.token(start)
+    name = source.lexer.token(source.lexer.skip(keyword.end))
+    if keyword.text != "struct" or name.text != extension["name"]:
+        raise ValueError(f"document structure extension needs struct {extension['name']}")
+    source.parse("struct_decl", start)
+    closing = source.previous[len(body)] - 1
+    if body[closing] != "}":
+        raise ValueError("a document structure extension requires a structure body")
+    members = ", ".join(extension["members"])
+    selected = f'import {extension["module"]}.{{{members}}};\n'
+    methods = "".join(f"    fn {name}(&self) -> void {{ ... }}\n" for name in extension["shared_void_methods"])
+    return [*prefix, (selected, -1), (body[:closing], 0), ("\n" + methods, -1), (body[closing:], closing)]
 
 
 # 컴파일러가 보고한 합성 소스 좌표를 조각의 원문 오프셋에 투영한다.
@@ -294,11 +326,18 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
             prelude_import = section["module"] + ".{" + ", ".join(section["prelude_members"]) + "}"
         receiver = section.get("receiver") if section else None
         doc_imports = section.get("doc_imports") if section else None
+        extension = section.get("extend_structure") if section else None
         if receiver is not None and (layout.wrapper != "module" or layout.hoisted_imports
                                      or layout.pieces[-1] != ("\n".join(snippet.lines), 0)):
             raise ValueError(f"document fixture needs a standalone method block at {snippet.path}:{snippet.line}")
         pieces = compiler_pieces(layout, section.get("parameters", "") if section else "", prelude_import,
                                  section.get("body_prelude", "") if section else "", receiver, doc_imports)
+        if extension is not None:
+            if layout.pieces[-1] != ("\n".join(snippet.lines), 0):
+                raise ValueError(f"document structure extension needs contiguous source at {snippet.path}:{snippet.line}")
+            pieces = extend_structure_pieces(grammar, layout, extension)
+            item["extend_structure"] = extension
+            item["snippet_sha256"] = sha256(layout.pieces[-1][0].encode("utf-8")).hexdigest()
         source = "".join(part for part, _ in pieces).encode("utf-8")
         wrapper = layout.wrapper
         if receiver is not None:

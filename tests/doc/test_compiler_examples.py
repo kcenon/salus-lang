@@ -500,6 +500,66 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual((signature.returncode, signature.stdout, signature.stderr), (0, "", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_association_checks_with_registered_declarations(self):
+        path = "docs/02-syntax.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 138))
+        raw = "\n".join(snippet.lines)
+        digest = "daa5114e92c64b28ac70494bf27ada9dab295671e2967a0e649f47959f5a9580"
+        self.assertEqual(sha256(raw.encode()).hexdigest(), digest)
+        section = audit.section_for(snippet, audit.documented_sections(ROOT))
+        declaration = section["extend_structure"]
+        layout = snippet_layout(self.grammar, snippet)
+        pieces = audit.extend_structure_pieces(self.grammar, layout, declaration)
+        self.assertEqual("".join(text for text, offset in pieces if offset >= 0).encode(), raw.encode())
+        line, column = 1, 1
+        for text, offset in pieces:
+            for i, char in enumerate(text):
+                self.assertEqual(audit.mapped_position(snippet, pieces, line, column),
+                                 audit.coordinates(snippet, offset + i) if offset >= 0 else None)
+                line, column = (line + 1, 1) if char == "\n" else (line, column + 1)
+        self.assertEqual(audit.mapped_position(snippet, pieces, line, column), (151, 2))
+        with self.assertRaisesRegex(ValueError, "fixture source has changed"):
+            audit.section_for(snippet._replace(lines=[snippet.lines[0] + " ", *snippet.lines[1:]]),
+                              {(path, snippet.line): section})
+
+        marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        accepted = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
+        self.assertEqual((accepted["status"], accepted["snippet_sha256"], accepted["diagnostics"]),
+                         ("accepted", digest, []), accepted)
+        self.assertNotEqual(accepted["source_sha256"], digest)
+
+        def verify_diagnostic(diagnostic, line, column, code, origin, message):
+            self.assertEqual((diagnostic["line"], diagnostic["column"], diagnostic["code"], diagnostic["origin"]),
+                             (line, column, code, origin))
+            self.assertIn(message, diagnostic["message"])
+
+        no_context = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        [absent] = no_context["diagnostics"]
+        verify_diagnostic(absent, 139, 11, "E_TYPE", "source", "unsupported type `TlsStream`")
+        no_method = dict(section, extend_structure=dict(declaration, shared_void_methods=[]))
+        [absent] = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, no_method)["diagnostics"]
+        verify_diagnostic(absent, 150, 27, "E_NAME", "source", ".abort_quietly")
+
+        [module] = section["doc_modules"]
+        command = ("check", "--library", "--doc-omissions", "--doc-module",
+                   f'{module["module"]}={module["source"]}', "--stdin", path)
+        for old, replacement, expected in (
+            ("abort_quietly(&self)", "abort_quietly(&mut self)",
+             (150, 22, "E_BORROW", "source", "mutable method receiver")),
+            ("-> void", "-> MissingAbortResult", (17, 32, "E_TYPE", "wrapper", "MissingAbortResult")),
+        ):
+            with self.subTest(replacement=replacement):
+                altered = [(text.replace(old, replacement) if offset < 0 else text, offset)
+                           for text, offset in pieces]
+                result = audit.run(SALUS, ROOT, command, "".join(text for text, _ in altered).encode())
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                diagnostics, other = audit.read_diagnostics(ROOT, snippet, altered, result.stderr.decode())
+                self.assertEqual(other, [])
+                [diagnostic] = diagnostics
+                verify_diagnostic(diagnostic, *expected)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_pump_contracts_with_registered_receiver(self):
         path = "docs/03-safety.md"
         pump = next(snippet for snippet in scan(ROOT)[1] if (snippet.path, snippet.line) == (path, 82))

@@ -97,6 +97,8 @@ Markdown 블록에만 `check --library --doc-omissions --stdin NAME`을 사용�
 
 §3.4처럼 독립 메서드를 보여 주는 블록에는 `receiver`로 구조체 `name`, 필드 이름과 타입의 `fields`, `doc_modules`에 등록한 `module`, 가져올 `members`를 지정한다. 원문의 메서드 조각은 그대로 두고 구조체와 import만 감싼다. JSON의 `snippet_sha256`은 원문 조각의 해시이고 `source_sha256`은 합성 검사 입력의 해시다. 합성 선언의 위치는 `wrapper`, 연결 파일의 위치는 `linked`, 원문 조각의 위치는 `source`로 보고된다. [섹션 문맥](../../tests/doc/prelude/sections.json) · [펌프 계약 대조](../../docs/prereg/p1a-doc-typecheck.md#펌프-계약의-문서-타입-검사)
 
+§2.5처럼 완전한 구조체에 외부 선언과 생략된 공유 메서드가 필요한 경우 `extend_structure`를 쓴다. 대상 구조체 `name`, 등록한 외부 `module`과 선택할 `members`, 생략할 `shared_void_methods` 이름을 지정한다. 검사기는 한 구조체로 된 블록에서 문법에 맞는 닫는 괄호를 찾고, 그 앞에 공유 `&self`·`void` 서명만 추가한다. 선택 import와 메서드는 `wrapper`에, 원문은 원래 행과 열에 대응한다. [문서 섹션 등록](../../tests/doc/prelude/sections.json) · [원문 대조](../../docs/prereg/p1a-doc-typecheck.md#association-소멸자의-문서-타입-검사)
+
 `import_prelude`를 지정한 §6.6에서는 래퍼가 합성 입력의 모듈도 가져와 `slice`와 `nifti`의 매개변수 타입을 해석한다. 표준 `med.geometry`는 원문과 합성 입력 모듈이 각각 평소의 로더로 가져온다. [좌표 입력 선언](../../tests/doc/prelude/med/doc_coordinates.sal)
 
 Salus 문서 블록에서 `doc_modules`로 외부 모듈 이름과 `.sal` 선언 파일을 각각 지정할 수 있다. 문서 래퍼가 필요한 블록은 import를 모듈 수준에 배치하며 원문의 import와 본문 텍스트를 유지한다. 자식 항목에 `"public": true`를 지정하면 같은 목록에 직접 부모가 있어야 한다. 부모에서 그 이름을 선택하면 자식 모듈이 한정자로 연결된다. 타입·함수는 기존 선택 가져오기로 해석하며, 공개 자식과 공개 멤버가 같은 이름을 쓰면 충돌 진단을 낸다. 전체 경로의 모듈 별칭은 그 모듈 자체가 등록되어 있어야 한다.
