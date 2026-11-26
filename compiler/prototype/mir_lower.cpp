@@ -1380,9 +1380,11 @@ private:
             return dst;
         }
         if (meta.f32_literal) return float32(*meta.f32_literal, e.pos);
-        if (meta.explicit_nan) {
+        if (meta.explicit_nonfinite) {
             const Index dst = slot(type);
-            append(Op::QuietNaN, e.pos, dst);
+            auto& value = fn_.code[append(Op::ExplicitNonfinite, e.pos, dst)];
+            if (type == Type::F32) value.number32 = std::get<float>(meta.constant_scalar);
+            else value.number = std::get<double>(meta.constant_scalar);
             return dst;
         }
         if (meta.constant) {
@@ -1659,6 +1661,7 @@ private:
             case detail::Method::FloatMin: op = Op::FloatMin; break;
             case detail::Method::FloatMax: op = Op::FloatMax; break;
             case detail::Method::FloatIsNan: op = Op::FloatIsNan; break;
+            case detail::Method::FloatIsFinite: op = Op::FloatIsFinite; break;
             case detail::Method::Len:
                 op = Op::Integer; // 수신자와 그 효과는 이미 평가되었다.
                 args.clear();

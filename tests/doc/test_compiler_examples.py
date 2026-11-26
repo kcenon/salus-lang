@@ -1753,6 +1753,87 @@ async fn handle() -> Result<void> {
         self.assertIn("await the call directly", without_await.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_finite_checks_with_comparable_test_helpers(self):
+        def original_lines(path, *rows):
+            lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+            return {row: lines[row - 1] for row in rows}
+
+        def source_at(prefix, fragments):
+            lines = prefix.strip().splitlines()
+            for row, fragment in fragments.items():
+                self.assertLess(len(lines), row)
+                lines.extend([""] * (row - len(lines) - 1))
+                lines.extend(fragment.splitlines())
+            return "\n".join(lines) + "\n"
+
+        regulatory = original_lines("docs/07-regulatory.md", 120, 139, 140)
+        infusion = original_lines("examples/infusion_rate.sal", 50, 87, 88)
+        helpers = """module proof;
+struct Observation {
+    invalid: bool;
+    fn is_err(&self) -> bool { self.invalid }
+}
+"""
+        regulatory_source = source_at(helpers + "fn check_rate(r: f64[mL/h]) -> Observation {", {
+            120: regulatory[120] + """
+        return Observation { invalid: true };
+    }
+    Observation { invalid: false }
+}
+fn main() {
+""",
+            139: regulatory[139],
+            140: regulatory[140] + """
+    assert(check_rate(-f64::INFINITY as f64[mL/h]).is_err());
+    assert(check_rate(-1.0[mL/h]).is_err());
+    assert(!check_rate(0.0[mL/h]).is_err());
+    assert(!check_rate(-0.0[mL/h]).is_err());
+}
+""",
+        })
+        infusion_source = source_at(helpers + """
+struct Dose {
+    fn new(r: f64[mg/kg/h]) -> Observation {
+        Observation { invalid: !r.is_finite() || r < 0.0[mg/kg/h] }
+    }
+}
+""", {
+            49: "fn raw_rate(r: f64[mL/h]) -> f64[mL/h]",
+            50: infusion[50] + """
+{
+    r
+}
+fn main() {
+    assert(raw_rate(-0.0[mL/h]) == 0.0[mL/h]);
+    assert(raw_rate(1.0[mL/h]) == 1.0[mL/h]);
+""",
+            87: infusion[87],
+            88: infusion[88] + """
+    assert(Dose::new(-f64::INFINITY as f64[mg/kg/h]).is_err());
+    assert(!Dose::new(0.0[mg/kg/h]).is_err());
+}
+""",
+        })
+        for label, source, original in (
+            ("regulatory", regulatory_source, regulatory),
+            ("infusion", infusion_source, infusion),
+        ):
+            with self.subTest(example=label):
+                for row, line in original.items():
+                    self.assertEqual(source.splitlines()[row - 1], line)
+                entry = self.put(label + ".sal", source)
+                for engine in ("ast", "mir"):
+                    result = subprocess.run([SALUS, "run", "--engine", engine, entry],
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""), result)
+                binary = self.root / label
+                build = subprocess.run([SALUS, "build", "-o", binary, entry],
+                                       capture_output=True, text=True, timeout=30)
+                self.assertEqual((build.returncode, build.stdout, build.stderr), (0, "", ""), build)
+                result = subprocess.run([binary], capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""), result)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_match_binding_lines_and_their_separate_contexts(self):
         snippets = scan(ROOT)[1]
         hl7 = next(block for block in snippets if (block.path, block.line) == ("docs/05-network-hl7.md", 121))

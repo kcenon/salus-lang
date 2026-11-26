@@ -945,15 +945,19 @@ private:
         start_block(pass);
     }
 
-    // `value`가 유한한 f64가 아니면 실패한다.
-    void require_finite(const std::string& value, Position pos, std::string_view message) {
+    std::string finite_f64(const std::string& value) {
         ctx_.runtime.fabs = true;
         const std::string magnitude = temp();
         const std::string finite = temp();
         line(magnitude + " = call double @llvm.fabs.f64(double " + value + ")");
         line(finite + " = fcmp olt double " + magnitude + ", " +
              double_bits(std::numeric_limits<double>::infinity()));
-        check(finite, pos, "", message);
+        return finite;
+    }
+
+    // `value`가 유한한 f64가 아니면 실패한다.
+    void require_finite(const std::string& value, Position pos, std::string_view message) {
+        check(finite_f64(value), pos, "", message);
     }
 
     void require_finite32(const std::string& value, Position pos, std::string_view message) {
@@ -998,9 +1002,9 @@ private:
             }
             store(ins.dst, Type::F64, double_bits(ins.number));
             return;
-        case Op::QuietNaN:
-            if (slot_type(ins.dst) == Type::F32) store(ins.dst, Type::F32, float32_bits(quiet_nan32));
-            else store(ins.dst, Type::F64, double_bits(quiet_nan));
+        case Op::ExplicitNonfinite:
+            if (slot_type(ins.dst) == Type::F32) store(ins.dst, Type::F32, float32_bits(ins.number32));
+            else store(ins.dst, Type::F64, double_bits(ins.number));
             return;
         case Op::FloatMin:
         case Op::FloatMax:
@@ -1013,6 +1017,9 @@ private:
             store(ins.dst, Type::Bool, result);
             return;
         }
+        case Op::FloatIsFinite:
+            store(ins.dst, Type::Bool, finite_f64(load(arg(ins, 0))));
+            return;
         case Op::Boolean:
             store(ins.dst, Type::Bool, ins.integer != 0 ? "true" : "false");
             return;
@@ -2998,12 +3005,12 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     RuntimeUse runtime;
     runtime.located = !module.sources.empty();
     bool dynamic_text = false;
-    bool explicit_nan = false;
+    bool explicit_nonfinite = false;
     std::set<Index> spawn_targets;
     std::vector<Index> job_targets;
     for (const Function& function : module.functions) {
         for (const Instruction& ins : function.code) {
-            if (ins.op == Op::QuietNaN) explicit_nan = true;
+            if (ins.op == Op::ExplicitNonfinite) explicit_nonfinite = true;
             if (ins.op == Op::Spawn || ins.op == Op::SpawnJob) spawn_targets.insert(ins.target);
             if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
@@ -3016,9 +3023,9 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     const auto ahead = ahead_kernels(module, std::move(job_targets));
     const bool self_contained = recording && recording->self_contained;
     // 무런타임 실행 파일은 외부에서 f64 값을 받고 들어오는 경로가 없다. 명시
-    // NaN도 없으면 항등 변환은 실패하지 않으므로 종전처럼 진단 호출을 생성하지 않는다.
+    // 비유한 값도 없으면 항등 변환은 실패하지 않으므로 종전처럼 진단 호출을 생성하지 않는다.
     const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead,
-                          sanitize_native ? " sanitize_address" : "", false, self_contained && !explicit_nan};
+                          sanitize_native ? " sanitize_address" : "", false, self_contained && !explicit_nonfinite};
 
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {

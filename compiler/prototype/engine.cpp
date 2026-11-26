@@ -1347,10 +1347,24 @@ private:
         return constant_values_.emplace(&constant, std::move(value)).first->second;
     }
 
-    std::optional<Kind> builtin_nan(const Expr& e) const {
-        if (e.text == "f64::NAN" && !imported_module("f64", e.text, e.pos)) return Kind::Number;
+    std::optional<Kind> builtin_nonfinite(const Expr& e) const {
+        if ((e.text == "f64::NAN" || e.text == "f64::INFINITY") && !imported_module("f64", e.text, e.pos))
+            return Kind::Number;
         if (e.text == "f32::NAN" && !imported_module("f32", e.text, e.pos)) return Kind::Float32;
         return std::nullopt;
+    }
+
+    std::optional<double> explicit_f64_nonfinite(const Expr& expression) const {
+        const Expr* value = &expression;
+        bool negative = false;
+        while (value->kind == Expr::Kind::Unary && value->text == "-") {
+            negative = !negative;
+            value = &value->args.front();
+        }
+        if (value->kind != Expr::Kind::Name || builtin_nonfinite(*value) != Kind::Number)
+            return std::nullopt;
+        const double bits = value->text == "f64::INFINITY" ? std::numeric_limits<double>::infinity() : quiet_nan;
+        return negative ? -bits : bits;
     }
 
     bool builtin_duration_constructor(const Expr& e) const {
@@ -1362,10 +1376,11 @@ private:
         return op == "+" || op == "-" || op == "*" || op == "/";
     }
 
-    static bool constexpr_cast(const Expr& e) {
+    bool constexpr_cast(const Expr& e) const {
         return e.kind == Expr::Kind::Cast &&
             (e.text.starts_with("i32[") || e.text.starts_with("i64[") || e.text == "Duration" ||
-             e.text == "f32" || e.text.starts_with("f32["));
+             e.text == "f32" || e.text.starts_with("f32[") ||
+             (e.text.starts_with("f64[") && explicit_f64_nonfinite(e.args.front())));
     }
 
     void require_constant_expression(const Expr& e, const Scope* locals = nullptr) const {
@@ -1375,7 +1390,7 @@ private:
                 if (local->constant_i32 || local->constant_unsigned || local->constant_i64 || local->constant_f32) return;
                 fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
             }
-            if (builtin_nan(e)) return;
+            if (builtin_nonfinite(e)) return;
             const auto* constant = named_constant(e);
             if (!constant) fail(e.pos, "E_NAME", "unknown constant `" + e.text + "`");
             if (!constant->initializer) fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
@@ -1531,7 +1546,7 @@ private:
         folded.f32_literal = value.f32_literal;
         folded.unsigned_literal = value.unsigned_literal;
         folded.constant_scalar = std::move(value.constant_scalar);
-        folded.explicit_nan = value.explicit_nan;
+        folded.explicit_nonfinite = value.explicit_nonfinite;
         return folded;
     }
 
@@ -1569,7 +1584,7 @@ private:
                 fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
             return info;
         }
-        if (info.i32_literal || info.i64_literal || info.unsigned_literal || info.f32_literal || info.explicit_nan) return info;
+        if (info.i32_literal || info.i64_literal || info.unsigned_literal || info.f32_literal || info.explicit_nonfinite) return info;
         if (e.kind == K::String) info.constant_scalar = e.text;
         else if (e.kind == K::CodeLiteral) info.constant_scalar = e.args.front().text;
         else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
@@ -1597,7 +1612,7 @@ private:
             const auto input = fold_constant(e.args.front(), scope, remaining);
             if (info.type.kind == Kind::Float32) {
                 info.constant_scalar = std::get<float>(input.constant_scalar);
-                info.explicit_nan = input.explicit_nan;
+                info.explicit_nonfinite = input.explicit_nonfinite;
                 return info;
             }
             try {
@@ -5140,12 +5155,12 @@ private:
                 if (constant->pos.file != e.pos.file) require_visible(value.type, e.pos, "constant `" + e.text + "`");
                 return record(e, value);
             }
-        if (const auto kind = builtin_nan(e)) {
+        if (const auto kind = builtin_nonfinite(e)) {
             ExprInfo info;
             info.type = simple_type(*kind);
-            info.explicit_nan = true;
+            info.explicit_nonfinite = true;
             if (*kind == Kind::Float32) info.constant_scalar = quiet_nan32;
-            else info.constant_scalar = quiet_nan;
+            else info.constant_scalar = *explicit_f64_nonfinite(e);
             return record(e, std::move(info));
         }
         if (e.text == "Option::None" && !imported_module("Option", e.text, e.pos) && !associated_callee(e.text, e.pos))
@@ -6254,9 +6269,10 @@ private:
 
     Type check_float_method(const Expr& e, const Scope& scope, const Type& receiver) {
         const std::string path = "." + e.text + "()";
-        const bool observe = e.text == "is_nan";
+        const bool finite = e.text == "is_finite";
+        const bool observe = finite || e.text == "is_nan";
         require_arity(e, path, observe ? 0 : 1, e.args.size() - 1);
-        if (receiver.quantity)
+        if (receiver.quantity && !finite)
             fail(e.args.front().pos, "E_UNIT", path + " requires a receiver of f64 without a unit");
         if (!observe) {
             const Expr& argument = e.args[1];
@@ -6267,7 +6283,8 @@ private:
         }
         ExprInfo info;
         info.type = observe ? simple_type(Kind::Bool) : receiver;
-        info.method = observe ? Method::FloatIsNan : e.text == "min" ? Method::FloatMin : Method::FloatMax;
+        info.method = finite ? Method::FloatIsFinite :
+            observe ? Method::FloatIsNan : e.text == "min" ? Method::FloatMin : Method::FloatMax;
         return record(e, std::move(info));
     }
 
@@ -6301,7 +6318,7 @@ private:
         const Function* selected = receiver_method(target_type, name);
         if (e.method_type_argument && !selected)
             fail(e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`");
-        if (receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan"))
+        if (receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite"))
             return check_float_method(e, scope, receiver);
         if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
             (name == "len" || name == "push" || name == "remove" || name == "retain"))
@@ -6792,6 +6809,13 @@ private:
             fail(e.pos, "E_UNIT", "cannot negate a computed f32 temperature point");
         if (negate && is_i32_quantity(t) && is_affine_unit(t.unit))
             fail(e.pos, "E_UNIT", "cannot negate a computed integer temperature point");
+        if (const auto special = explicit_f64_nonfinite(e); t.kind == Kind::Number && special) {
+            ExprInfo info;
+            info.type = t;
+            info.explicit_nonfinite = true;
+            info.constant_scalar = *special;
+            return record(e, std::move(info));
+        }
         return record(e, t);
     }
 
@@ -7151,10 +7175,12 @@ private:
         // `as i32`는 리터럴 산술에 정수 문맥을 제공하고,
         // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
         const Type target = scoped_type(e.text, e.pos);
-        if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
-            !is_i32_quantity(target) && !is_i64_quantity(target) && target.kind != Kind::Float32)
-            fail(e.pos, "E_TYPE", "constexpr evaluation supports only integer unit casts and f32 identity or unit attachment");
         const Expr& operand = e.args.front();
+        const auto special = target.kind == Kind::Number && target.quantity
+            ? explicit_f64_nonfinite(operand) : std::nullopt;
+        if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
+            !is_i32_quantity(target) && !is_i64_quantity(target) && target.kind != Kind::Float32 && !special)
+            fail(e.pos, "E_TYPE", "constexpr evaluation supports only integer unit casts and f32 identity or unit attachment");
         const Type source = is_i64_quantity(target) && integer_quantity_literal(operand)
             ? *check_i64_literal(operand, target, false) : check_expected(operand, scope, target);
         if (target.kind == Kind::Void) {
@@ -7328,6 +7354,11 @@ private:
                 info.offset = conversion.offset;
             }
             info.type.quantity = source.quantity || target.quantity;
+            // 명시 특수값의 단위 표기만 비트를 그대로 보존한다. 일반 환산은 계속 검사한다.
+            if (special && !source.quantity) {
+                info.explicit_nonfinite = true;
+                info.constant_scalar = *special;
+            }
             return record(e, std::move(info));
         }
 
@@ -7887,7 +7918,7 @@ private:
     // 소유권을 가져가지 않고 수신자를 평가한다. 바인딩, 필드,
     // 원소는 제자리에서 대여하고, 다른 표현식은 임시값을 낸다.
     coop::Routine<Value> borrow(const Expr& e, Env& env) {
-        if (info(e).variant || info(e).constant || info(e).explicit_nan) co_return co_await eval(e, env);
+        if (info(e).variant || info(e).constant || info(e).explicit_nonfinite) co_return co_await eval(e, env);
         switch (e.kind) {
         case Expr::Kind::Name:
             if (const Local* local = env.find(e.text)) {
@@ -8185,7 +8216,7 @@ private:
             v.integer = *meta.i32_literal;
             co_return v;
         }
-        if (meta.constant || meta.explicit_nan) {
+        if (meta.constant || meta.explicit_nonfinite) {
             Value v;
             if (const auto* number = std::get_if<double>(&meta.constant_scalar)) v.number = *number;
             else if (const auto* number = std::get_if<float>(&meta.constant_scalar)) v.number32 = *number;
@@ -8784,9 +8815,10 @@ private:
             value.number = float_bound(receiver.number, args.front().number, meta.method == Method::FloatMin);
             co_return value;
         }
-        case Method::FloatIsNan: {
+        case Method::FloatIsNan:
+        case Method::FloatIsFinite: {
             Value value;
-            value.boolean = std::isnan(receiver.number);
+            value.boolean = meta.method == Method::FloatIsFinite ? std::isfinite(receiver.number) : std::isnan(receiver.number);
             co_return value;
         }
         case Method::VecLen: {

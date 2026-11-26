@@ -182,7 +182,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
                     AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove, VecRetain, ArcClone,
-                    FloatMin, FloatMax, FloatIsNan };
+                    FloatMin, FloatMax, FloatIsNan, FloatIsFinite };
 
 struct ExprInfo {
     Type type;
@@ -224,7 +224,7 @@ struct ExprInfo {
     std::optional<float> f32_literal; // 컴파일할 때 검사를 마친 범위 값이다.
     std::optional<std::uint32_t> unsigned_literal;
     std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
-    bool explicit_nan = false; // f64::NAN 또는 같은 값을 담은 모듈 상수다.
+    bool explicit_nonfinite = false; // 명시 특수값이나 그 값을 담은 모듈 상수다.
     const Constant* constant = nullptr;
     std::variant<std::monostate, double, float, bool, std::string> constant_scalar;
 };

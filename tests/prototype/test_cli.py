@@ -15986,7 +15986,10 @@ fn main() {
             ("1e308 * 2.0", "the result of `*` is not a finite f64"),
             ("f64::NAN + 1.0", "the result of `+` is not a finite f64"),
             ("f64::NAN as f64", "the unit conversion result is not a finite f64"),
-            ("f64::NAN as f64[mg]", "the unit conversion result is not a finite f64"),
+            ("(f64::NAN as f64[mg]) as f64[mg]", "the unit conversion result is not a finite f64"),
+            ("(f64::INFINITY as f64[g]) as f64[mg]", "the unit conversion result is not a finite f64"),
+            ("f64::INFINITY + 1.0", "the result of `+` is not a finite f64"),
+            ("{ let raw = -f64::INFINITY; raw as f64[mg] }", "the unit conversion result is not a finite f64"),
             ("1e308[g] as f64[mg]", "the unit conversion result is not a finite f64"),
         ):
             with self.subTest(expression=expression):
@@ -15995,6 +15998,69 @@ fn main() {
                 self.assertEqual((ast.returncode, ast.stdout), (1, ""))
                 self.assertIn(f"[E_RUNTIME] numeric overflow: {message}\n", ast.stderr)
                 self.assert_engines((1, "", ast.stderr))
+
+    def test_f64_is_finite_observes_explicit_values_and_units(self):
+        self.write("""module proof;
+const MEASURED_NAN: f64[mL/h] = f64::NAN as f64[mL/h];
+constexpr fn infinity() -> f64[mL/h] { f64::INFINITY as f64[mL/h] }
+const MEASURED_INF: f64[mL/h] = infinity();
+fn measure() -> f64[mL/h] { io::println("once"); -f64::INFINITY as f64[mL/h] }
+struct Observer { fn is_finite(&self) -> bool { false } }
+
+fn main() {
+    assert(0.0.is_finite());
+    assert((-0.0).is_finite());
+    assert(4.9406564584124654e-324.is_finite());
+    assert((-4.9406564584124654e-324[mL/h]).is_finite());
+    assert(1.7976931348623157e308[mL/h].is_finite());
+    assert((-1.7976931348623157e308).is_finite());
+    assert((-0.0[mL/h]).is_finite());
+    assert(!f64::NAN.is_finite());
+    assert(!f64::INFINITY.is_finite());
+    assert(!(-f64::INFINITY).is_finite());
+    assert(!MEASURED_NAN.is_finite());
+    assert(!MEASURED_INF.is_finite());
+    assert(!(f64::INFINITY as f64[1]).is_finite());
+    assert(!(-f64::INFINITY as f64[Cel]).is_finite());
+    let observed = measure().is_finite();
+    assert(!observed);
+    assert(!Observer {}.is_finite());
+}
+""")
+        self.assert_engines((0, "once\n", ""))
+        ir = invoke("emit-llvm", self.source)
+        self.assertEqual((ir.returncode, ir.stderr), (0, ""), ir)
+        self.assertIn("call double @llvm.fabs.f64", ir.stdout)
+        self.assertIn("fcmp olt double", ir.stdout)
+        self.assertNotRegex(ir.stdout, r"\b(?:fcmp|call) (?:fast|nnan|ninf|nsz)\b")
+
+    def test_f64_is_finite_preserves_width_unit_and_qualifier_boundaries(self):
+        for statement, code, message in (
+            ("let _ = 1.0[mg].is_finite(2.0);", "E_TYPE", "expects 0 arguments"),
+            ("let value: f32 = 1.0; let _ = value.is_finite();", "E_NAME", "has no method"),
+            ("let value: i32 = 1; let _ = value.is_finite();", "E_NAME", "has no method"),
+            ("let _ = (f64::INFINITY as f64[mg]) as f64[s];", "E_UNIT", "units measure different quantities"),
+            ("let measured: f64[mg] = f64::INFINITY;", "E_UNIT", "expects"),
+        ):
+            with self.subTest(statement=statement):
+                self.assertIn(message, self.reject(program(statement), code))
+
+        root = self.modules({"numeric.sal": """module numeric;
+export const INFINITY: f64 = 42.0;
+export const NAN: f64 = 7.0;
+"""})
+        entry = root / "entry.sal"
+        entry.write_text("""module proof;
+import numeric as f64;
+fn main() {
+    assert(f64::INFINITY == 42.0);
+    assert(f64::NAN == 7.0);
+    assert((f64::INFINITY as f64[mg]).is_finite());
+}
+""", encoding="utf-8")
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, entry)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "", ""), run)
 
     def test_f64_nan_keeps_finite_identity_casts_available_without_the_runtime(self):
         root = self.modules({"numbers.sal": """module numbers;
@@ -16015,7 +16081,8 @@ fn main() -> i32 {
 fn main() -> i32 { if f64::NAN.min(2.0).is_nan() { 0 } else { 1 } }
 """
         clang = os.environ.get("SALUS_CLANGXX") or "clang++"
-        for name, text in (("finite-single", finite.replace("import numbers;\n", "")),
+        for name, text in (("inf-observer", "module proof; fn main() -> i32 { if (f64::INFINITY as f64[1]).is_finite() { 1 } else { 0 } }"),
+                           ("finite-single", finite.replace("import numbers;\n", "")),
                            ("finite-linked", finite), ("nan-selection", nan)):
             with self.subTest(name=name):
                 entry.write_text(text, encoding="utf-8")
@@ -16034,6 +16101,7 @@ fn main() -> i32 { if f64::NAN.min(2.0).is_nan() { 0 } else { 1 } }
 
         for text in (
             "module proof; fn main() { let _ = f64::NAN as f64; }",
+            "module proof; fn main() { let _ = f64::INFINITY as f64; }",
             "module proof; fn main() { let _ = 1e309 as f64; }",
             "module proof; fn main() { let _ = 1.0[g] as f64[mg]; }",
             "module proof; import numbers; fn main() { let _ = numbers::keep(2.0); }",

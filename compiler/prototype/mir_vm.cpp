@@ -832,9 +832,9 @@ void Machine::step() {
         }
         store(frame, inst.dst, inst.number);
         break;
-    case Op::QuietNaN:
-        if (frame.function->slots.at(inst.dst) == Type::F32) store(frame, inst.dst, quiet_nan32);
-        else store(frame, inst.dst, quiet_nan);
+    case Op::ExplicitNonfinite:
+        if (frame.function->slots.at(inst.dst) == Type::F32) store(frame, inst.dst, inst.number32);
+        else store(frame, inst.dst, inst.number);
         break;
     case Op::FloatMin:
     case Op::FloatMax:
@@ -843,6 +843,9 @@ void Machine::step() {
         break;
     case Op::FloatIsNan:
         store(frame, inst.dst, std::isnan(as<double>(arg(frame, inst, 0))));
+        break;
+    case Op::FloatIsFinite:
+        store(frame, inst.dst, std::isfinite(as<double>(arg(frame, inst, 0))));
         break;
     case Op::Boolean:
         store(frame, inst.dst, inst.integer != 0);
