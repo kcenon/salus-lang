@@ -54,9 +54,39 @@ open: 4 of 8
 - 타입은 `이름: 타입`으로 적고, 지역에서는 대부분 생략해도 추론한다. 다만 타입을 적지 않은 숫자 리터럴은 `f64`가 되므로, 정수로 쓸 값에는 `: i32`를 적는다(아래 [정수와 실수](#정수와-실수)).
 - `if`는 값을 내는 식이다. 두 갈래의 타입이 같아야 한다.
 
-모듈의 `const`는 타입을 명시하고 컴파일할 때 값을 정한다. 예를 들어 `export const MAX_RATE: f64[mL/h] = 999.9[mL/h];`로 공개하면 다른 소스에서 모듈을 직접 가져와 `limits::MAX_RATE`처럼 읽거나 이름을 선택해서 가져올 수 있다. 지역 바인딩은 같은 이름의 모듈 상수를 가릴 수 있다.
+### 상수와 컴파일 시 계산
 
-시제품 모듈 상수는 `i32`·`i64`·`f32`·`f64`의 단위 없는 형태와 수량형, `u8`, `u16`, `u32`, `bool`, `str`, `Code<Loinc>`, `Code<Snomed>`, `Code<Kcd<8>>`·`Code<Kcd<9>>`의 리터럴과 이미 선언된 타입의 상수 참조를 받는다. `f32`·`f64`와 무단위 `i32`의 사칙 연산과 단항 부호, 작은 부호 없는 정수의 `+`·`-`·`*`, `bool`의 `!`·`&&`·`||`도 평가한다. `i32[단위]`와 `i64[단위]` 상수의 환산도 컴파일 시점에 평가한다. `type HeartRate = u16 in 0..=350;`은 범위가 지정된 별도의 타입이다. `HeartRate::new(350)`은 `Result<HeartRate>`를 돌려주고, `HeartRate::of(300)`은 상수에서 값이 범위 안에 드는지 검사한다. `0..350`은 350을 제외한다. `type SpO2 = f32[%] in 0.0..=100.0;`의 경계는 기반 단위 `%`를 따른다. `SpO2::new(99.0[%])`처럼 입력에는 기반 타입과 단위가 필요하다. 같은 모듈 뒤쪽 선언을 참조할 수 있으며 순환 참조는 진단한다. 지역 `const`는 작은 부호 없는 정수와 `i32[단위]`의 상수식을 받는다. `constexpr fn twice(n: i32) -> i32 { n * 2 }`를 선언하면 `const WIDTH: i32 = twice(8);`을 컴파일할 때 16으로 평가한다. 같은 함수는 런타임에도 호출할 수 있다. 스칼라 인자·결과와 불변 지역 바인딩, 조건 분기, 조기 반환, 순수 스칼라 연산 및 다른 `constexpr fn` 호출이 가능하다. 모듈 상수 선언이나 모듈의 `constexpr fn` 본문을 수정하려면 다시 컴파일한다. [상수 함수의 실행과 제약](../prereg/p1a-doc-typecheck.md#상수-함수)
+모듈의 `const`는 타입을 적고, 값은 컴파일할 때 정해진다. `constexpr fn`으로 선언한 함수는 상수 초기자에서 부를 수 있다.
+
+```salus
+module constants;
+
+constexpr fn twice(n: i32) -> i32 { n * 2 }
+
+const BEDS_PER_WARD: i32 = 8;
+const CAPACITY: i32 = twice(BEDS_PER_WARD);     // 컴파일할 때 16으로 계산한다
+const MAX_RATE: f64[mL/h] = 999.9[mL/h];
+
+fn main() {
+    io::println(CAPACITY);
+    io::println(MAX_RATE);
+    io::println(twice(21));                     // 같은 함수를 실행 중에도 부를 수 있다
+}
+```
+
+```text
+16
+999.9 mL/h
+42
+```
+
+- 상수에는 정수·실수와 그 단위 수량, `bool`, `str`, [코드 값](safety.md#코드-체계), [범위 타입](safety.md#범위를-가진-타입)의 값을 둘 수 있다. 초기자에는 리터럴, 다른 상수, 사칙 연산과 논리 연산, 정수 수량의 단위 환산, `constexpr fn` 호출을 쓴다.
+- 같은 모듈의 뒤쪽 상수를 참조할 수 있다. 서로를 참조하는 순환은 진단한다.
+- `constexpr fn`은 스칼라 인자와 결과, 불변 지역 바인딩, 조건 분기, 조기 반환, 다른 `constexpr fn` 호출을 쓸 수 있다. 실행 중에도 보통 함수처럼 부른다.
+- `export const MAX_RATE: …`로 공개하면 다른 모듈에서 `limits::MAX_RATE`처럼 읽거나 이름을 골라 가져온다. 지역 바인딩은 같은 이름의 모듈 상수를 가린다.
+- 함수 안의 지역 `const`는 작은 부호 없는 정수와 `i32[단위]`의 상수식을 받는다.
+
+[상수 함수의 실행과 제약](../prereg/p1a-doc-typecheck.md#상수-함수)
 
 ### 기본 타입
 
@@ -95,7 +125,21 @@ fn main() {
 3000000000
 ```
 
-정수 철자는 10진수와 `0x` 16진수, `0b` 2진수를 지원한다. 첫 자릿수 뒤에 `_`를 쓸 수 있다. 10진 실수의 가수에도 구분자를 쓸 수 있으며 지수의 선택적 부호 뒤에는 10진 숫자만 적는다. `let n: i32 = 2147483648;`처럼 범위를 벗어난 리터럴은 `check`가 `E_TYPE`으로 거부한다. 실행 중에 범위를 넘는 계산(`2147483647 + 1`)은 그 연산자 위치에서 `E_RUNTIME`으로 멈춘다. 조용히 넘쳐 돌아가는 일은 없다. 단위 없는 `f64`는 `f64::NAN`과 `f64::INFINITY`를 명시할 수 있다. `a.min(b)`와 `a.max(b)`는 어느 쪽이 NaN이어도 NaN을 돌려주며, `a.is_nan()`으로 확인한다. 단위가 있거나 없는 `f64`의 `a.is_finite()`는 두 부호의 0과 유한값에 참, NaN과 두 부호의 무한에 거짓을 돌려준다. `f64::NAN as f64[mg]`처럼 직접 쓴 특수값에는 명시적으로 단위를 붙일 수 있다. 산술과 단위 환산은 기존 유한성 검사를 적용한다. [NaN 검수](../../spec/p0-hazards.md#검증-id-읽기)
+정수 철자는 10진수와 `0x` 16진수, `0b` 2진수를 지원하고, 첫 자릿수 뒤에 `_`로 자리를 구분할 수 있다(`1_000_000`, `0xFF_FF`). 실수의 가수에도 구분자를 쓸 수 있다.
+
+- `let n: i32 = 2147483648;`처럼 범위를 벗어난 리터럴은 `check`가 `E_TYPE`으로 거부한다.
+- 실행 중에 범위를 넘는 계산(`2147483647 + 1`)은 그 연산자 위치에서 `E_RUNTIME`으로 멈춘다. 조용히 넘쳐 돌아가는 일은 없다.
+- 나머지 연산자 `%`는 아직 없다. `total - (total / size) * size`로 구한다.
+
+`f64`의 특수값은 이름으로만 쓴다. 단위 없는 `f64`에는 `f64::NAN`과 `f64::INFINITY`가 있고, 단위를 붙이려면 `f64::NAN as f64[mg]`처럼 명시한다.
+
+| 메서드 | 결과 |
+|---|---|
+| `a.is_nan()` | NaN이면 참 |
+| `a.is_finite()` | 유한값과 두 부호의 0에 참, NaN과 무한에 거짓. 단위 수량에도 쓸 수 있다 |
+| `a.min(b)`, `a.max(b)` | 어느 한쪽이 NaN이면 NaN을 돌려준다. NaN이 조용히 사라지지 않는다 |
+
+산술과 단위 환산에는 따로 유한성 검사가 적용된다. [NaN 검수](../../spec/p0-hazards.md#검증-id-읽기)
 
 ## 제어 흐름
 
@@ -135,7 +179,7 @@ fn main() {
 1
 ```
 
-`for`는 고정 길이 배열, 정수 범위(`a..b`, `a..=b`), 공유 대여한 `Vec`를 순회한다. `Vec`는 `for value in &values`로 빌린다. `for await item in producer { … }`는 비동기 함수에서 소유 생산자 식을 한 번 평가한다. 생산자의 `async fn next(&self) -> Option<T>`를 차례로 직접 기다려 `Some`의 항목으로 본문을 실행하고 `None`에서 끝난다. 항목이 `Result`면 본문에서 `?`나 패턴으로 처리한다.
+`for`는 고정 길이 배열, 정수 범위(`a..b`, `a..=b`), 공유 대여한 `Vec`(`for value in &values`)를 순회한다. 기다림이 있는 생산자를 순회하는 `for await`는 [동시성](concurrency.md#비동기-순회)에서 다룬다.
 
 ## 배열
 
@@ -165,7 +209,39 @@ fn main() {
 
 ## 튜플
 
-`(i32, bool)`은 첫 원소가 `i32`이고 둘째가 `bool`인 튜플 타입이다. `(count, ready)`로 값을 만들고 `pair.0`, `pair.1`로 원소를 고르거나 `let (count, ready) = pair;`로 분해한다. 원소 순서와 개수, 각 타입이 모두 일치해야 한다. 중첩 튜플은 `nested.0.1`로 접근하고 `let ((x, y), _) = nested;`처럼 분해한다. `_`는 남기지 않는 자리이고 `_issues`는 읽을 수 있는 이름이다. 한 원소 타입은 `(T)` 또는 `(T,)`, 값은 `(value,)`, 패턴은 `(value)`로 적는다. `(value)` 식은 괄호식이며, `()`는 값 없는 `void`다. 현재 튜플 패턴의 슬롯은 이름, `_`, 중첩 튜플을 받는다.
+이름을 붙일 만큼은 아닌 값 몇 개를 묶을 때 튜플을 쓴다. 함수가 값 두 개를 돌려줄 때 흔히 쓴다.
+
+```salus
+module pairs;
+
+fn split(total: i32, size: i32) -> (i32, i32) {
+    (total / size, total - (total / size) * size)
+}
+
+fn main() {
+    let (full, rest) = split(17, 5);
+    io::println(f"{full} full, {rest} left");
+    let reading = (36.5[Cel], true);
+    io::println(reading.0);
+    let nested = ((1, 2), "tag");
+    io::println(nested.0.1);
+    let ((x, _), label) = nested;
+    io::println(f"{label} {x}");
+}
+```
+
+```text
+3 full, 2 left
+36.5 Cel
+2
+tag 1
+```
+
+- 타입은 `(i32, bool)`처럼 원소 타입을 차례로 적는다. 원소의 순서와 개수, 각 타입이 모두 맞아야 같은 타입이다.
+- 원소는 `pair.0`, `pair.1`로 고르고, 중첩 튜플은 `nested.0.1`처럼 이어 쓴다.
+- `let (a, b) = pair;`로 분해한다. 자리에는 이름, `_`(버림), 중첩 튜플 패턴을 쓴다. `_issues`처럼 밑줄로 시작하는 이름은 읽을 수 있는 보통 이름이다.
+- 분해는 튜플의 소유권을 옮긴다. 위 예제에서 `nested.0.1`을 분해 뒤에 읽으면 `E_MOVE`다.
+- 원소가 하나인 튜플은 타입 `(T,)`, 값 `(value,)`로 적는다. `(value)`는 괄호식이고 `()`는 값 없는 `void`다.
 
 ## 구조체
 
@@ -213,15 +289,63 @@ async fn main() {
 8 urgent
 ```
 
-- 필드는 `이름: 타입;`으로 선언하고 `타입 { 필드: 값 }`으로 만든다. 모듈에서 `struct Box<T> { value: T; }`처럼 타입 매개변수 하나를 선언하면 `Box::<i32> { value: 7 }`로 구체 값 `Box<i32>`를 만든다. `struct State<T>;`에서처럼 필드가 없어도 인자가 다르면 별개 타입이다. 구체 필드는 일반 구조체의 공개성, 이동과 정리 규칙을 따른다. [타입 특수화와 검증](../prereg/p1a-doc-typecheck.md#단일-타입-인자를-받는-명목-구조체)
-- `Order { urgent: true, ..first }`는 명시한 필드의 값을 소스 순서대로 평가한 뒤 같은 명목 타입의 기반 식을 한 번 평가한다. 생략한 필드는 선언 순서대로 복사하거나 이동한다. 명시로 덮어쓴 자리의 옛 값은 이름이나 필드 경로로 준 원본에 남는다. 기반이 임시값이면 남은 필드는 일반 임시값 수명에 따라 해제된다. 값이 있는 명시 필드 뒤에는 쉼표를 쓰며 `field: a..b`는 범위 필드로 해석한다.
-- 공유 대여나 배열 첨자의 값, 소멸자가 있는 구조체에서 소유 필드를 이동할 수 없다. 다른 모듈의 구조체를 갱신할 때는 기반에서 가져오는 필드까지 모두 공개여야 한다. [동작과 원문 대조](../prereg/p1a-doc-typecheck.md#구조체-갱신-리터럴)
-- 동기 메서드는 `&self`로 읽거나 `&mut self`로 필드를 바꾼다. `&mut self` 메서드는 `var`로 만든 이름이나 그 필드에서 부른다. 메서드 안에서 다시 `self`나 그 필드를 수신자로 쓸 수 있다.
-- 일반 구조체의 동기 수신자 메서드는 `fn echo<T>(&self, value: T) -> T { value }`처럼 타입 매개변수 하나를 선언하고 `order.echo::<i32>(7)`처럼 호출한다. `Box<T>`의 동기 수신자 메서드는 `T`를 수신자가 이미 가진 타입 인자로 결정한다. 두 경우 모두 본문은 구체 타입마다 검사하며, 별칭은 원래 선언과 같은 타입이다. 수신자와 인자의 이동·대여 규칙은 일반 메서드와 같다. [명시 타입 인자](../prereg/p1a-doc-typecheck.md#명시적-타입-인자를-받는-동기-메서드) · [제네릭 수신자](../prereg/p1a-doc-typecheck.md#제네릭-수신자와-비식별화-타입-상태)
-- `fn apply<F: Fn>(&self, callback: F, value: i32) -> i32 { callback(value) }`는 동기 클로저의 타입을 인자에서 얻는다. `apply(|n: i32| n + 1, 7)`처럼 직접 넘기거나 지역 이름으로 전달한다. 메서드는 호출 중에 콜백을 빌려 여러 번 부를 수 있다. [콜백 범위와 소유 퓨처](../prereg/p1a-doc-typecheck.md#동기-메서드의-fn-콜백)
-- 비동기 `&self` 메서드는 `first.label_after_wait().await`처럼 부른 자리에서 직접 기다린다. 대기 중에도 `first`는 호출자가 소유하며 그 뒤에 다시 쓸 수 있다.
-- `self`는 수신자를 메서드에 옮긴다. 예제의 `second.finish()`가 끝난 뒤에는 `second`를 쓸 수 없다. 비동기 값 수신자 메서드는 `item.close().await`처럼 직접 기다린다.
+- 필드는 `이름: 타입;`으로 선언하고 `타입 { 필드: 값 }`으로 만든다.
+- 수신자가 없는 함수는 연관 함수이고 `Order::routine(…)`으로 부른다.
+- 동기 메서드는 `&self`로 읽거나 `&mut self`로 필드를 바꾼다. `&mut self` 메서드는 `var`로 만든 이름이나 그 필드에서 부른다.
+- `self`(값 수신자)는 수신자를 메서드로 옮긴다. 예제의 `second.finish()`가 끝난 뒤에는 `second`를 쓸 수 없다.
+- 비동기 `&self` 메서드는 `first.label_after_wait().await`처럼 부른 자리에서 바로 기다린다. 기다리는 동안에도 `first`는 호출자가 소유하고, 끝난 뒤 다시 쓸 수 있다. 비동기 값 수신자 메서드도 `item.close().await`처럼 바로 기다린다.
 - 소멸자 `~타입() { … }`는 [안전을 위한 타입](safety.md#소유권과-이동)에서 다룬다.
+
+### 갱신 리터럴과 타입 매개변수
+
+```salus
+module settings;
+
+struct Alarm {
+    low: i32;
+    high: i32;
+    muted: bool;
+}
+
+struct Tagged<T> {
+    value: T;
+    source: str;
+
+    fn get(&self) -> T { self.value }
+}
+
+fn main() {
+    let base = Alarm { low: 40, high: 120, muted: false };
+    let night = Alarm { muted: true, ..base };
+    io::println(f"{night.low}..{night.high} muted={night.muted}");
+
+    let count = Tagged::<i32> { value: 7, source: "manual" };
+    let flag = Tagged::<bool> { value: true, source: "sensor" };
+    io::println(f"{count.get()} from {count.source}");
+    io::println(f"{flag.get()} from {flag.source}");
+}
+```
+
+```text
+40..120 muted=true
+7 from manual
+true from sensor
+```
+
+**갱신 리터럴** `Alarm { muted: true, ..base }`는 적은 필드만 새 값으로 하고 나머지를 `base`에서 가져온다.
+
+- 적은 필드를 소스 순서대로 먼저 평가하고, 그 뒤에 기반 식을 한 번 평가한다. 기반은 같은 타입이어야 한다.
+- 가져오는 필드가 소유 값이면 기반에서 이동한다. 대여한 값이나 소멸자가 있는 구조체에서는 소유 필드를 가져올 수 없다.
+- 다른 모듈의 구조체를 갱신하려면 기반에서 가져오는 필드까지 모두 공개여야 한다. [동작과 원문 대조](../prereg/p1a-doc-typecheck.md#구조체-갱신-리터럴)
+
+**타입 매개변수**는 구조체에 하나 둘 수 있다.
+
+- `Tagged::<i32> { … }`처럼 타입 인자를 적어 만든다. `Tagged<i32>`와 `Tagged<bool>`은 다른 타입이다. 필드가 없는 `struct State<T>;`도 인자가 다르면 다른 타입이어서, 값의 상태를 타입으로 구분하는 데 쓸 수 있다.
+- 메서드 안의 `T`는 수신자의 타입 인자로 정해진다. 본문은 구체 타입마다 검사한다.
+- 보통 구조체의 동기 메서드도 `fn echo<T>(&self, value: T) -> T`처럼 타입 매개변수 하나를 받을 수 있다. 부를 때 `order.echo::<i32>(7)`로 타입을 적는다.
+- `fn apply<F: Fn>(&self, callback: F, value: i32) -> i32 { callback(value) }`는 클로저를 인자로 받는 메서드다. `apply(|n: i32| n + 1, 7)`처럼 넘기고, 메서드는 호출 중에 콜백을 여러 번 부를 수 있다.
+
+[타입 특수화](../prereg/p1a-doc-typecheck.md#단일-타입-인자를-받는-명목-구조체) · [명시 타입 인자](../prereg/p1a-doc-typecheck.md#명시적-타입-인자를-받는-동기-메서드) · [콜백 범위](../prereg/p1a-doc-typecheck.md#동기-메서드의-fn-콜백)
 
 ## 열거형과 match
 
@@ -277,8 +401,8 @@ high
 - `_`는 남은 값을 무시하고, `other => …`는 남은 값 전체를 `other`에 바인딩한다. 이 이름은 해당 분기의 가드와 본문에서만 보인다. 소유 값은 가드에서 읽고 분기가 선택되면 본문에서 옮길 수 있다.
 - `|`의 각 대안은 같은 이름을 같은 타입으로 바인딩한다. `..`으로 나머지 필드를 무시한다.
 - 정수는 리터럴과 범위(`1..=3`), 문자열은 리터럴로 맞춘다.
-- 변형은 `Job::Queued`처럼 열거형 이름을 붙여 쓴다.
-- `Option`의 `None`·`Some(…)`와 `Result`의 `Ok(…)`·`Err(…)`는 한정자를 생략할 수 있다.
+- 변형은 `Job::Queued`처럼 열거형 이름을 붙여 쓴다. 이름 없이 `Idle =>`이라고 쓰면 변형이 아니라 남은 값 전체를 `Idle`이라는 이름에 바인딩하는 분기가 되어, 뒤 분기에 `unreachable match arm`이 난다.
+- `Option`의 `None`·`Some(…)`와 `Result`의 `Ok(…)`·`Err(…)`만 한정자를 생략할 수 있다. [선택 값과 Result](safety.md#값이-있을-수도-있을-때)
 
 ### 패턴으로 값 꺼내기
 
@@ -350,8 +474,64 @@ fn main() {
 
 - 위치 인자를 먼저 쓰고 나머지를 `이름: 값`으로 줄 수 있다. 인자 식은 적은 순서대로 한 번씩 평가한다.
 - 매개변수에 `= 식`으로 기본값을 둔다.
-- 지역 함수와 일반 클로저는 바깥 지역을 캡처하지 않는다. 일반 비동기 클로저의 대여 캡처는 `async` 위치에서 `E_BORROW`로 거부한다.
-- 비동기 함수에서 `let next = async |n: i32| -> i32 { n + 1 };`를 정의하고 `next(2).await`로 직접 부를 수 있다. 식 본문도 쓸 수 있다. `(async |n| n + 1)(input).await`와 같은 즉시 호출은 인자에서 타입을 얻는다. 일반 비동기 클로저를 콜백으로 전달·등록하거나 독립 태스크로 보낼 수 없으며, 기존 `task::scope(async |scope| { … })`는 별도의 구조적 태스크 본문이다.
+- 지역 함수와 `|x| …` 클로저는 바깥 지역 변수를 쓰지 않는다. 쓰면 `E_BORROW`(`a non-capturing closure cannot capture …`)다. 필요한 값은 매개변수로 넘기거나, 아래의 `move` 클로저로 소유권을 넘긴다.
+
+### 값을 소유하는 클로저와 파이프
+
+```salus
+module tally;
+
+struct Counter {
+    total: i32;
+
+    fn add(&mut self, amount: i32) { self.total += amount; }
+    fn value(&self) -> i32 { self.total }
+}
+
+fn double(n: i32) -> i32 { n * 2 }
+fn add(n: i32, amount: i32) -> i32 { n + amount }
+
+fn main() {
+    let counter = Counter { total: 0 };
+    var bump = move |amount: i32| -> i32 {
+        counter.add(amount);
+        counter.value()
+    };
+    io::println(bump(3));
+    io::println(bump(4));
+
+    io::println(5 |> double() |> add(1));
+}
+```
+
+```text
+3
+7
+11
+```
+
+**`move` 클로저**는 본문이 쓰는 바깥 값을 자기 것으로 가져간다. 복사되는 값은 복사하고, 구조체나 `Vec` 같은 소유 값은 이동한다. 위 예제에서 `counter`는 `bump` 안으로 옮겨져 그 뒤로는 `bump`를 통해서만 쓸 수 있다.
+
+| 클로저가 캡처한 값으로 하는 일 | 바인딩 | 호출 |
+|---|---|---|
+| 읽기만 한다 | `let` | 여러 번 |
+| 필드를 바꾸거나 `&mut self` 메서드를 부른다 | `var` | 여러 번 |
+| 소유 값을 소비한다(다른 곳으로 옮긴다) | `let` | 한 번 |
+
+캡처한 바인딩 전체를 다시 대입하는 것은 아직 지원하지 않는다. [소유권 검증](../prereg/p1a-doc-typecheck.md#동기-소유-클로저의-식-본문과-호출-모드)
+
+**파이프 연산자** `x |> f(a)`는 `f(x, a)`와 같다. 왼쪽 값을 오른쪽 호출의 첫 인자로 넣으므로, 여러 단계를 읽는 순서대로 적을 수 있다.
+
+- `x |> t.run(a)`는 `t.run(x, a)`다. 오른쪽은 반드시 호출로 끝나야 한다.
+- 왼쪽부터 묶인다. `5 |> double() |> add(1)`은 `add(double(5), 1)`이다.
+- 호출 결과에 `?`를 쓰려면 `(x |> f(a))?`처럼 괄호로 묶는다.
+- `x |> opt?.run(a)`에서 `opt`가 `None`이면 `x`와 `a`를 평가하지 않는다.
+
+[파이프 원문 대조](../prereg/p1a-doc-typecheck.md#파이프-연산자와-직접-호출)
+
+### 비동기 클로저
+
+비동기 함수 안에서 `let next = async |n: i32| -> i32 { n + 1 };`를 정의하고 `next(2).await`로 바로 부를 수 있다. 이 클로저도 바깥 값을 빌려 쓸 수 없고(`E_BORROW`), 콜백으로 넘기거나 독립 태스크로 보낼 수 없다. 바깥 값을 가지고 나중에 실행할 일은 [`async move { … }` 소유 퓨처](concurrency.md#소유-퓨처)로 만든다. `task::scope(async |scope| { … })`의 본문은 이와 별개인 구조적 태스크 본문이다.
 
 ### 계약
 
@@ -467,31 +647,12 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 
 설계 문서에는 있지만 시제품이 아직 받지 못하는 것들이다. 쓰면 대개 `E_SYNTAX`나 `E_NAME`, `E_TYPE`이 난다.
 
-- 제네릭 독립 함수·비동기 메서드, 제네릭 구조체의 다중 타입 인자, `concept`, 배열의 컴파일 시 계산
+- 제네릭 독립 함수·열거형·비동기 메서드, 제네릭 구조체의 다중 타입 인자·연관 함수·소멸자, `concept`, 배열의 컴파일 시 계산
 - 일반 구조체 `&mut` 참조, 비동기 `&mut self`와 일반 비동기 구조체 대여 매개변수, 참조를 구조체에 보관하기
-- `loop`, 스트림 처리 API, 독립 함수의 클로저 매개변수, 제네릭 `FnMut`·`FnOnce` 제약 및 비동기 `async move |…|` 클로저
-- `f64` 기반 범위 타입, 추가 코드 체계와 일반 매크로
+- `loop`, 나머지 연산자 `%`, `Vec`의 첨자 읽기, 스트림 처리 API
+- 독립 함수의 클로저 매개변수, 제네릭 `FnMut`·`FnOnce` 제약, 비동기 `async move |…|` 클로저
+- `f64` 기반 범위 타입, LOINC·SNOMED CT·KCD 밖의 코드 체계, 일반 매크로
 - `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)
-- 안전 등급 프로파일(`#![safety_class(B)]`)
+- 안전 등급 프로파일(`#![safety_class(B)]`), `unsafe`와 FFI
 
 무엇이 어느 단계에 계획되어 있는지는 [현재 상태](status.md)에서 볼 수 있다.
-
-### LOINC 리터럴
-
-`loinc!("2345-7")`는 문자열 리터럴의 ASCII 숫자 본체, 하이픈, 한 자리 Mod 10 체크 숫자를 컴파일할 때 검사한다. 결과는 코드 철자를 보존하는 `Code<Loinc>`다. 이 타입은 복사, 같은 타입끼리의 `==`·`!=` 비교, 상수와 함수 인자·반환에 쓸 수 있다. 일반 문자열이나 별개 명목 타입은 코드 인자에 전달할 수 없다. 체크 숫자 검사는 용어집 등재 여부를 확인하는 별도 절차를 대신하지 않는다. [공식 Mod 10 규칙](https://loinc.org/kb/users-guide/calculating-mod-10-check-digits) · [원문 시험](../prereg/p1a-doc-typecheck.md#loinc-리터럴과-명목-코드)
-
-### SNOMED CT 리터럴
-
-`snomed!("22298006")`는 선행 0이 없는 6–18자리 ASCII 숫자와 Verhoeff 체크 숫자를 컴파일할 때 검사한다. `Code<Snomed>`에는 국제 개념 식별자(partition `00`)와 확장 개념 식별자(partition `10`)를 쓸 수 있다. 확장 식별자는 항목 뒤에 7자리 네임스페이스를 포함한다. 두 코드 체계와 일반 문자열은 타입이 다르다. 네임스페이스의 배정 여부, 릴리스에 실제로 포함되는지, 그 릴리스에서 활성인지 여부는 별도로 확인한다. [SNOMED CT 식별자 명세](https://docs.snomed.org/snomed-ct-specifications/snomed-ct-release-file-specification/snomed-ct-identifiers) · [원문 시험](../prereg/p1a-doc-typecheck.md#snomed-ct-개념-리터럴)
-
-### 한국표준질병·사인분류 리터럴
-
-`kcd!("I21.9", edition: 9)`는 `Code<Kcd<9>>`를 만든다. `edition: 8`의 결과인 `Code<Kcd<8>>`에는 별도의 타입이 적용된다. 두 판 모두 ASCII 대문자 한 자와 숫자 두 자리로 시작하며, 점을 쓰면 뒤에 숫자 1–3자리가 필요하다. `H26.0`, `H26.00`, `H26.000`의 후행 0은 각각 보존한다. 본분류의 단일 코드 철자를 검사하며 특정 판의 분류표 등재는 별도다. [통계청 제9차 개정 자료 붙임 1](https://kostat.go.kr/boardDownload.es?bid=246&list_no=437418&seq=1#page=4) · [원문 시험](../prereg/p1a-doc-typecheck.md#kcd-판-구분과-원문-타입-검사)
-
-### 동기 소유 클로저
-
-`var sender = move |msg: Message| queue.push(msg);`처럼 동기 `move` 클로저는 식이나 블록을 본문으로 쓴다. 소유한 구조체나 `Vec`는 클로저로 이동한다. 원래 `queue`가 `let`이어도 새 클로저의 소유 상태는 제자리에서 바꿀 수 있다. 필드를 바꾸거나 배타 메서드를 부르는 `FnMut`는 `var`로 바인딩하고 여러 번 호출한다. 읽기만 하는 `Fn`은 `let`에서 반복 호출할 수 있고, 소유 캡처를 소비하는 `FnOnce`는 한 번만 호출할 수 있다. 전체 캡처 바인딩을 다시 대입하는 연산은 아직 지원하지 않는다. [원문과 소유권 검증](../prereg/p1a-doc-typecheck.md#동기-소유-클로저의-식-본문과-호출-모드)
-
-### 파이프 연산자
-
-`x |> f(a)`는 `f(x, a)`로, `x |> t.run(a)`는 `t.run(x, a)`로 검사하고 실행한다. 수신자 식과 각 인자의 실행 순서는 직접 호출과 같다. `x |> opt?.run(a)`는 `opt`가 `None`일 때 `x`와 `a`를 평가하지 않는다. 파이프는 왼쪽부터 묶이며 범위 연산보다 느슨하고 대입보다 강하게 결합한다. 오른쪽은 호출로 끝나야 한다. 전체 호출 결과에 `?`를 쓰려면 `(x |> f(a))?`처럼 괄호로 묶는다. `(deadline |> task::timeout_at(async |s| { … })).await`와 `(async |s| { … } |> task::scope()).await`도 기존 구조적 태스크를 실행한다. [파이프 원문 대조](../prereg/p1a-doc-typecheck.md#파이프-연산자와-직접-호출)

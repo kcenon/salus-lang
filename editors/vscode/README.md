@@ -6,7 +6,7 @@
 
 ## 설치
 
-VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
+VSIX는 Git으로 추적하지 않는다. 새로 받은 저장소에서는 `npm ci`와 `npm run package`로 직접 만들며, 파일 이름에는 `package.json`의 버전(현재 소스는 0.39.0)이 붙는다. 아래 설명은 설치본을 마지막으로 검수한 0.33.0의 파일 이름을 쓴다. 이 문서에서 `(0.34.0)`~`(0.38.1)`로 표시한 기능은 소스에서 만든 패키지에 들어 있다. [소스에서 패키지 만들기](#소스에서-패키지-만들기) VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
 code --install-extension editors/vscode/salus-darwin-arm64-0.33.0.vsix

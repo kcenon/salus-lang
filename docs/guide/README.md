@@ -1,6 +1,6 @@
 # Salus 사용자 안내서
 
-Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위한 안내서다. **지금 실제로 동작하는 것**만 다루며, 여기 실린 Salus 예제 31건은 모두 시제품으로 검사했다(2026-11-25, 커밋 `8272d7b`). 실행 예제 25건은 AST·MIR·네이티브 세 실행기의 결과가 같음을 확인했고, 오류 예제 6건은 표시한 줄에서 그 진단이 나는 것을 확인했다.
+Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위한 안내서다. **지금 실제로 동작하는 것**만 다루며, 여기 실린 Salus 예제 43건은 모두 시제품으로 검사했다(2026-11-26, 커밋 `f8a1582`의 시제품). 실행 예제 35건은 AST·MIR·네이티브 세 실행기의 결과가 같음을 확인했고, 오류 예제 8건은 표시한 줄에서 그 진단이 나는 것을 확인했다.
 
 > Salus는 설계 초안과 시제품 단계다. 의료기기 소프트웨어나 실제 환자 데이터에 쓸 수 없다. 무엇이 구현되었고 무엇이 계획인지는 [현재 상태](status.md)에 있다.
 
@@ -9,9 +9,9 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 | 순서 | 문서 | 내용 |
 |---|---|---|
 | 1 | [시작하기](getting-started.md) | 빌드, 첫 프로그램, 검사·실행·테스트·빌드, 오류 읽기 |
-| 2 | [언어 둘러보기](language.md) | 변수와 타입, 제어 흐름, 구조체·열거형·`match`, 함수와 계약, 입출력, 모듈 |
-| 3 | [안전을 위한 타입](safety.md) | 단위, 좌표계, 보호 값, 소유권과 대여, `Result`, 패닉 |
-| 4 | [동시성](concurrency.md) | 태스크와 채널, CPU 잡, 가상 시계, 실행 순서 탐색 |
+| 2 | [언어 둘러보기](language.md) | 변수·상수와 타입, 제어 흐름, 배열·튜플·구조체·열거형·`match`, 함수·클로저·파이프·계약, 입출력, 모듈 |
+| 3 | [안전을 위한 타입](safety.md) | 단위, 좌표계, 범위 타입, 코드 체계, 보호 값, 소유권과 대여, `Result`와 선택 값, 패닉 |
+| 4 | [동시성](concurrency.md) | 태스크와 채널, 비동기 순회, 소유 퓨처와 `Arc`, CPU 잡, 가상 시계, 실행 순서 탐색 |
 | 5 | [도구 사용하기](tools.md) | 명령 요약, 테스트, 요구사항 추적, 프로젝트 파일, 서식, REPL |
 | 6 | [디버깅과 실행 기록](debugging.md) | 디버거, 실행 기록과 재생 |
 | — | [진단 해결하기](diagnostics.md) | 오류 코드별 원인과 고치는 법(찾아보기용) |
@@ -25,6 +25,8 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 | C++이나 Rust를 안다. 무엇이 다른지만 보고 싶다 | [안전을 위한 타입](safety.md), 그다음 [02-syntax의 대응표](../02-syntax.md) |
 | 오류 메시지를 만났다 | [진단 해결하기](diagnostics.md) |
 | 프로젝트를 믿고 써도 되는지 판단해야 한다 | [현재 상태](status.md) |
+| 전에 써 봤다. 무엇이 늘었는지만 보고 싶다 | [현재 상태: 최근에 달라진 것](status.md#최근에-달라진-것) |
+| 검사 코드·진단 코드나 측정값 범위를 타입으로 다루고 싶다 | [코드 체계](safety.md#코드-체계), [범위를 가진 타입](safety.md#범위를-가진-타입) |
 | VS Code에서 쓰고 싶다 | [확장 설명서](../../editors/vscode/README.md) |
 | AI에게 Salus 코드를 맡기려 한다 | [도구 사용하기](tools.md#ai에게-코드를-맡길-때) |
 
@@ -49,6 +51,7 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 | `match`, 열거형, 패턴 바인딩 | [`match.sal`](../../examples/match.sal), [`enum.sal`](../../examples/enum.sal), [`pattern_bindings.sal`](../../examples/pattern_bindings.sal) |
 | 소유권과 해제 순서 | [`examples/guards.sal`](../../examples/guards.sal) |
 | 계약, 배열 | [`contracts.sal`](../../examples/contracts.sal), [`arrays.sal`](../../examples/arrays.sal) |
+| 선택 값, 범위 타입, 코드 체계, 튜플, 클로저 | 저장소 예제는 아직 없다. 안내서 본문의 예제를 파일로 저장해 실행한다: [안전을 위한 타입](safety.md), [언어 둘러보기](language.md) |
 | 채널, CPU 잡, 타임아웃 | [`channel.sal`](../../examples/channel.sal), [`cpu_jobs.sal`](../../examples/cpu_jobs.sal), [`timeout.sal`](../../examples/timeout.sal) |
 | 여러 파일 프로젝트 | [`examples/modules/`](../../examples/modules/), [`examples/bag_timer/`](../../examples/bag_timer/) |
 | 요구사항 추적 | [`traceability.sal`](../../examples/traceability.sal), [`traceability.salproj`](../../examples/traceability.salproj) |

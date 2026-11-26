@@ -18,7 +18,8 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 |---|---|
 | 파일 첫 줄에 `module 이름;`이 없다 | 첫 선언으로 모듈 이름을 적는다 |
 | 식이나 세미콜론이 빠졌다(`total += ;`) | 가리킨 열에서 빠진 것을 채운다 |
-| `match`에서 `Ok(v)`처럼 열거형 이름 없이 변형을 썼다 | `Result::Ok(v)`, `Job::Idle`처럼 이름을 붙인다 |
+| 구조체 리터럴을 `if`·`for` 머리에 바로 썼다 | `(Feed { … })`처럼 괄호로 감싼다 |
+| 나머지 연산자 `%`나 `loop`를 썼다 | 아직 없다. 나머지는 `a - (a / b) * b`, 무한 반복은 `while true`로 쓴다 |
 | 아직 구현하지 않은 문법을 썼다 | [아직 쓸 수 없는 문법](language.md#아직-쓸-수-없는-문법)을 확인한다 |
 
 ### E_NAME — 이름을 찾을 수 없다
@@ -35,6 +36,11 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | `array index expects i32` | 첨자가 `i32`가 아니다 |
 | `contract predicate expects bool` | `pre`/`post`/`assert`의 조건이 `bool`이 아니다 |
 | 범위 밖 정수 리터럴 | `i32`에 `2147483648`, `u8`에 `256` 같은 값을 줬다 |
+| ``constant is outside `HeartRate` range 0..=350`` | 범위 타입의 상수(`HeartRate::of(400)`)가 범위 밖이다. 값을 고치거나, 실행 중에 정해지는 값이면 `HeartRate::new(…)`로 `Result`를 받는다 |
+| `expects Code<Loinc> but receives Code<Snomed>` | 코드 체계를 섞었다. 그 자리가 요구하는 체계의 코드를 넘긴다 |
+| `a LOINC literal has an invalid Mod 10 check digit` | 코드 철자가 틀렸다. 옮겨 적다 생긴 오타일 가능성이 크니 원본 용어집에서 다시 확인한다 |
+| `… is an async function; await the call directly …` | 비동기 함수를 부르고 기다리지 않았다. `.await`를 붙이거나 태스크 스코프에서 `spawn`한다 |
+| `expects F but receives G`(범위가 같은 두 범위 타입) | 범위 타입은 이름이 다르면 다른 타입이다. 받는 쪽의 타입으로 다시 만든다 |
 | 계약·CPU 잡에서의 출력·입력 | 계약 조건과 `spawn_parallel`로 제출한 함수는 외부 효과를 쓸 수 없다 |
 
 ### E_UNIT — 단위가 맞지 않는다
@@ -46,6 +52,8 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | 반환 타입의 단위와 다르다 | 본문의 결과를 반환 단위로 `as` 환산하거나 시그니처를 고친다 |
 | 온도점 두 개를 더했다 | 점에는 차이(`K`)를 더한다. 두 점의 차이는 뺄셈으로 구한다 |
 | 배열 원소의 단위가 서로 다르다 | 원소를 같은 단위로 맞춘다 |
+| `integer unit conversion would divide and could lose a remainder` | 정수 수량을 큰 단위로 환산했다(`i32[ms]` → `i32[s]`). 작은 단위에 맞춰 계산하거나, 반올림을 받아들일 수 있으면 `f64` 수량을 쓴다 |
+| `forbidden unit abbreviation 'cc' …; use 'mL' instead` | 금지 약어다. 제안한 UCUM 단위로 바꾼다 |
 
 ### E_SPACE — 좌표계가 맞지 않는다
 
@@ -59,7 +67,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 
 | 메시지 | 해결 |
 |---|---|
-| `use of moved value 'x'` | `x`를 함수에 넘기거나 다른 이름에 대입한 뒤 다시 썼다. 읽기만 필요하면 `&x`로 빌려주고, 함수가 값을 돌려주게 하거나, 이동 전에 필요한 필드를 꺼내 둔다 |
+| `use of moved value 'x'` | `x`를 함수에 넘기거나, 다른 이름에 대입하거나, `self`를 받는 메서드를 부르거나, 튜플을 분해하거나, `move` 클로저가 가져간 뒤 다시 썼다. 읽기만 필요하면 `&x`로 빌려주고, 함수가 값을 돌려주게 하거나, 이동 전에 필요한 필드를 꺼내 둔다 |
 | `loop may move 'x' more than once` | 반복문 안에서 같은 값을 매번 넘긴다. 회차마다 새 값을 만들거나 빌려준다 |
 
 ### E_BORROW · E_LIFETIME — 빌린 참조의 규칙을 어겼다
@@ -68,7 +76,9 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 |---|---|---|
 | `E_LIFETIME` | 지역 값의 참조를 함수 밖으로 돌려주거나 소유자의 블록 밖으로 내보냈다 | 참조 대신 소유하는 값(`String`)을 돌려준다 |
 | `E_BORROW` `cannot change … while a shared … reference is live` | 빌려준 동안 소유자를 옮기거나 다시 대입했다 | 참조를 다 쓴 뒤에 옮긴다 |
-| `E_BORROW`(클로저) | 클로저나 지역 함수가 바깥 지역 변수를 썼다 | 필요한 값을 매개변수로 넘긴다 |
+| `E_BORROW` `a non-capturing closure cannot capture …` | 클로저나 지역 함수가 바깥 지역 변수를 썼다 | 필요한 값을 매개변수로 넘기거나, `move \|…\| …` 클로저로 값을 넘겨준다 |
+| `E_BORROW`(메서드 인자) | `&mut self` 메서드의 인자를 계산하면서 같은 수신자의 필드를 읽거나 바꿨다 | 필요한 값을 먼저 지역 변수에 읽어 둔 뒤 호출한다 |
+| `E_BORROW` `cannot change a Vec while it is borrowed for iteration` | `for x in &values` 안에서 같은 `Vec`를 `push`·`remove`했다 | 순회가 끝난 뒤에 바꾸거나 `retain`을 쓴다 |
 | `E_BORROW`(그 밖) | 참조를 구조체에 보관하거나 태스크에 넘기는 등 1차 대여 검사가 아직 받지 않는 형태다 | 값을 넘기거나 소유권을 이동한다 |
 
 ### E_MATCH — 패턴이 모든 경우를 다루지 않는다
@@ -77,7 +87,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 |---|---|
 | `non-exhaustive match: missing 5` · `missing Job::Held` | 알려 준 값이나 변형을 처리하는 분기를 더한다. 가드(`if`)가 붙은 분기는 가드가 거짓일 때를 따로 받아야 한다 |
 | `missing other strings` | 문자열 `match`에는 `_ =>` 분기가 필요하다 |
-| `unreachable match arm` | 앞 분기가 이미 다 받는다. 순서를 바꾸거나 지운다 |
+| `unreachable match arm` | 앞 분기가 이미 다 받는다. 순서를 바꾸거나 지운다. 앞 분기에 `Idle =>`처럼 열거형 이름 없는 변형을 썼다면 그것이 모든 값을 받는 이름 바인딩이 된 것이다. `Job::Idle`로 고친다(`Some`·`None`·`Ok`·`Err`만 이름을 생략할 수 있다) |
 | `the else block of a pattern binding must exit` | `let … else { }`의 블록이 `return`·`break`·`continue`로 끝나야 한다 |
 
 ### E_MIR — MIR 변환기가 아직 지원하지 않는다
@@ -123,6 +133,16 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | `double panic while unwinding` | 패닉 정리 중에 소멸자가 다시 패닉을 냈다 | 소멸자에서 실패할 수 있는 연산을 뺀다 |
 
 패닉의 원인을 찾을 때는 `salus debug`에서 `panic on`, `c`를 입력하면 정리가 시작되기 전의 상태에서 멈춘다. [디버깅과 실행 기록](debugging.md)
+
+## main이 Err를 돌려줬을 때
+
+`main() -> Result<void>`가 `Err`로 끝나거나 `?`가 오류를 `main` 밖으로 넘기면, 정리 작업 뒤 표준 오류에 다음 한 줄을 쓰고 종료 코드 1로 끝난다.
+
+```text
+salus: [E_MAIN_ERR] main returned Err
+```
+
+문구는 고정이고 오류의 내용과 위치는 나오지 않는다. 원인을 알리려면 `main` 안에서 `match`로 받아 직접 출력한다.
 
 ## 도구가 내는 메시지
 

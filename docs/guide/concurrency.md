@@ -9,6 +9,9 @@ Salus의 동시성은 **스코프에 묶인 태스크**를 기본으로 한다. 
 | 태스크끼리 값을 주고받기 | `Channel<i32>` |
 | 기한을 넘기면 취소 | `task::timeout_at(틱, …)` |
 | 여러 태스크가 함께 보는 정수 | `AtomicI32` |
+| 차례로 도착하는 항목을 하나씩 처리 | `for await 항목 in 생산자` |
+| 값을 가지고 나중에 실행할 일 | `async move { … }` |
+| 값 하나를 여러 소유자가 함께 쓰기 | `Arc<T>` |
 
 ## 태스크와 채널
 
@@ -38,6 +41,47 @@ async fn main() {
 - 채널은 현재 `i32` 값을 나른다(`Channel<i32>`). 다른 타입을 보내면 `E_TYPE`이다.
 - 기다리는 태스크를 깨울 실행이 하나도 남지 않으면(교착) 실행 중 `E_RUNTIME`으로 알린다.
 
+## 비동기 순회
+
+`for await`는 생산자의 `async fn next(&self) -> Option<T>`를 차례로 기다려, `Some`의 항목으로 본문을 실행하고 `None`에서 끝난다.
+
+```salus
+module feed;
+
+struct Ticks {
+    start: i32;
+    limit: i32;
+
+    async fn next(&self) -> Option<i32> {
+        let now = time::now();
+        let n = now - self.start;
+        time::sleep_until(now + 1).await;       // 다음 항목이 준비될 때까지 기다린다
+        if n == self.limit { None } else { Some(n) }
+    }
+}
+
+async fn main() {
+    var total: i32 = 0;
+    for await n in (Ticks { start: time::now(), limit: 3 }) {
+        total += n;
+        io::println(n);
+    }
+    io::println(f"total {total} at tick {time::now()}");
+}
+```
+
+```text
+0
+1
+2
+total 3 at tick 4
+```
+
+- 생산자 식은 한 번만 평가하고, 순회가 끝나면 해제한다. 구조체 리터럴을 바로 쓸 때는 예제처럼 괄호로 감싼다.
+- 한 항목의 본문이 끝난 뒤에 다음 항목을 기다린다. 항목을 동시에 처리하지 않는다.
+- 항목이 `Result`면 본문에서 `?`나 패턴으로 처리한다. `break`, `continue`, `return`도 쓸 수 있다.
+- `(item, n)`처럼 튜플 패턴으로 항목을 바로 분해할 수 있다.
+
 ## 소유 퓨처
 
 `let pending = async move { time::sleep_until(3).await; value };`는 본문이 사용할 바깥 바인딩만 캡처한다. 소유 값은 블록을 만들 때 이동하고 복사 가능한 값은 그 시점에 복사한다. 본문은 `pending.await`가 실행될 때 시작한다. 퓨처는 한 번만 기다릴 수 있다. `let _ = pending;`으로 아직 실행하지 않은 퓨처를 폐기하는 경우 캡처만 해제한다. 본문에서 `return`과 `?`는 그 퓨처에서 반환한다.
@@ -49,6 +93,40 @@ async fn main() {
 `Arc::new(value)`는 값을 공유 상자로 옮긴다. `handle.clone()`은 같은 상자를 가리키는 별도 소유 핸들을 만든다. `let moved = handle`은 핸들 하나를 이동하며, 마지막 핸들을 해제할 때 페이로드를 한 번 소멸시킨다. `Arc<T>`의 타입 인자는 값의 명목 타입을 유지한다.
 
 핸들에서 페이로드의 `&self` 메서드를 호출할 수 있다. 비동기 공유 메서드는 호출 자리에서 곧바로 기다리며, 임시 핸들도 대기가 끝날 때까지 유지된다. 페이로드의 직접 필드 접근, 값 수신자, `&mut self`, 메서드에서 빠져나가는 대여는 지원 범위 밖이다. 동기 `move` 클로저는 Arc 핸들을 소유하고 호출마다 `clone()`으로 새 핸들을 만들 수 있다. `async move`는 자신이 사용할 핸들을 소유한다.
+
+```salus
+module shared;
+
+struct Config {
+    name: str;
+    ~Config() { trace::audit("drop-config"); }
+
+    fn label(&self) -> str { self.name }
+}
+
+async fn main() {
+    let first = Arc::new(Config { name: "ward-a" });
+    let second = first.clone();
+    io::println(first.label());
+    let pending = async move {
+        time::sleep_until(2).await;
+        second.label()
+    };
+    io::println("created");
+    io::println(pending.await);
+    io::println("done");
+}
+```
+
+```text
+ward-a
+created
+ward-a
+done
+audit:drop-config
+```
+
+`second`는 `async move` 블록이 가져갔고, `first`는 `main`이 끝날 때 해제된다. 두 핸들이 모두 사라진 뒤에 `Config`의 소멸자가 한 번 실행된다.
 
 이 시제품의 태스크 제출은 기존 전달 규칙을 적용한다. `s.spawn`과 `s.spawn_parallel`에 Arc 핸들이나 Arc를 포함한 집합체를 보낼 수 없다. [소유권·스레드 경계와 원문 대조](../prereg/p1a-doc-typecheck.md#arc의-공유-소유권)
 
@@ -195,6 +273,8 @@ salus debug --schedule-path "$path" examples/lost_update.sal                # �
 ## 지금의 한계
 
 - 채널이 나르는 값은 `i32`뿐이다.
+- `Arc` 핸들은 태스크(`s.spawn`, `s.spawn_parallel`)로 넘길 수 없다. 한 태스크 안에서 소유권을 나누는 데까지만 쓴다.
+- 비동기 함수를 부르고 기다리지 않으면 `E_TYPE`이다. 바로 `.await`하거나 스코프에서 `spawn`한다. 일부러 버릴 때는 `let _ = f(…);`로 적으며, 이때 함수 본문은 실행되지 않는다.
 - 시간은 가상 틱이다. 실제 시계, 네트워크, 파일 입출력과 연결한 비동기는 아직 없다.
 - 태스크에 참조(`&`)를 넘길 수 없다. 값이나 채널·`AtomicI32` 같은 공유 핸들을 넘긴다.
 - 스케줄 탐색은 협력 태스크의 선택 지점을 다룬다. 네이티브 워커 스레드의 실제 타이밍을 모두 탐색하는 것은 아니다. CPU 잡은 외부 효과를 금지하고 결과를 제출 순서로 돌려주는 규칙으로 결과가 워커 수에 따라 달라지지 않게 한다.

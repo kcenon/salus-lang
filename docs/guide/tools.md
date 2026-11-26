@@ -17,6 +17,10 @@
 | `salus debug FILE` | MIR 소스 디버거를 연다 |
 | `salus replay REC.salrec` | 기록한 실행을 재생한다 |
 | `salus inspect FILE` | 편집기용 심볼·타입·참조 정보를 JSON으로 낸다 |
+| `salus project FILE.salproj` | 프로젝트 파일이 가리키는 시작 소스·검사 범위·요구사항 목록의 경로를 JSON으로 낸다 |
+| `salus sources DIR --keep REC.salrec` | 기록 재생에 쓰는 원문 저장소에서 어느 기록에도 필요 없는 원문을 찾는다(`--prune`을 줄 때만 지운다) |
+
+전체 옵션은 `salus --help`가 보여 준다.
 
 `FILE` 자리에는 `.sal` 소스나 `.salproj` 프로젝트 파일을 줄 수 있다.
 

@@ -1,6 +1,6 @@
 # 안전을 위한 타입
 
-Salus가 다른 언어와 가장 다른 부분이다. 단위가 다른 값을 섞거나, 좌표계를 혼동하거나, 환자 식별자를 로그에 쓰거나, 이미 넘겨준 자원을 다시 쓰는 실수를 **실행하기 전에** `check`가 거부한다. 이 문서는 시제품이 지금 실제로 검사하는 범위만 다룬다. 설계 전체는 [03-safety](../03-safety.md)에 있다.
+Salus가 다른 언어와 가장 다른 부분이다. 단위가 다른 값을 섞거나, 좌표계를 혼동하거나, 환자 식별자를 로그에 쓰거나, 이미 넘겨준 자원을 다시 쓰는 실수를 **실행하기 전에** `check`가 거부한다. 이 문서는 시제품이 지금 실제로 검사하는 범위만 다룬다. 단위, 좌표계, 범위 타입, 코드 체계, 보호 값, 소유권과 대여, `Result`와 선택 값, 패닉 순서로 본다. 설계 전체는 [03-safety](../03-safety.md)에 있다.
 
 이 문서에서 오류가 나는 예제는 해당 줄에 `// expect-error: 코드`를 달았다. 그 줄에서 그 진단이 나는 것을 시제품으로 확인했다.
 
@@ -36,7 +36,7 @@ fn main() {
 
 1. **차원이 다르면 더하거나 비교하거나 대입할 수 없다.** `5[mg] + 2[mL]`은 `E_UNIT`이다.
 2. **차원이 같아도 배율이 다르면 자동으로 환산하지 않는다.** `250[mg] + 0.75[g]`도 `E_UNIT`이다. 어느 쪽을 환산할지 `as f64[mg]`로 직접 적는다.
-3. **`f64`의 곱셈과 나눗셈은 단위를 조합한다.** `500[mL] / 4[h]`의 타입은 `f64[mL/h]`다. `kg/m2`는 `kg/m/m`과 같은 단위이고 `s-1`은 `1/s`다. `let t: i32[s] = 2[s];`는 정수 수량이다. `t as i32[ms]`는 정확한 정수 곱셈으로 `2000 ms`를 만들고, `i32[ms]`에서 `i32[s]`로 바꾸는 `as`는 나머지를 잃을 수 있어 거부한다. `i32` 수량은 같은 비율 단위의 덧셈·뺄셈도 지원한다. `let t: i64[s] = 2[s];`는 `t as i64[ns]`로 정확히 `2000000000 ns`가 된다. `i64` 수량은 같은 단위의 값 비교와 명시적 환산을 지원한다. `Duration`은 `i64[ns]`의 별칭이다. 두 철자가 요구되는 자리에 `500[ms]` 같은 무손실 정수 리터럴을 넣을 수 있다. 실수 초에는 `Duration::from_secs_f64(0.5, round: Nearest)`로 반올림을 정한다. [정수 환산과 오버플로 시험](../prereg/p1a-doc-typecheck.md#손실-없는-i32-단위-환산) · [단위 지수와 BMI](../prereg/p1a-doc-typecheck.md#단위-지수와-bmi)
+3. **곱셈과 나눗셈은 단위를 조합한다.** `500[mL] / 4[h]`의 타입은 `f64[mL/h]`다. 지수도 쓸 수 있어서 `kg/m2`는 `kg/m/m`과 같고 `s-1`은 `1/s`다.
 
 ```salus
 module mixed;
@@ -52,12 +52,64 @@ fn main() {
 
 | 종류 | 단위 |
 |---|---|
-| 질량 | `ug`, `mg`, `g`, `kg` |
+| 질량 | `ug`(별칭 `mcg`), `mg`, `g`, `kg` |
 | 길이·부피 | `mm`, `cm`, `m`, `mL`, `L` |
 | 시간 | `ns`, `ms`, `s`, `min`, `h` |
 | 압력 | `mm[Hg]` |
 | 온도 | `K`, `Cel`, `[degF]`, `[degR]` |
 | 비율 | `%` |
+
+`mcg`는 `ug`의 별칭이어서 `250[mcg]`는 `250 ug`로 출력된다. 부피를 `cc`로 적으면 `E_UNIT`(`forbidden unit abbreviation 'cc' …; use 'mL' instead`)이다. `cc`는 ISMP가 오독 위험 때문에 쓰지 말라고 한 약어다. 그 밖의 금지 약어(`U`, `IU` 등)를 막는 것은 설계에만 있다.
+
+### 정수 수량과 Duration
+
+수량의 바탕 타입은 `f64` 말고도 `f32`, `i32`, `i64`가 될 수 있다. 정수 수량은 반올림이 끼어들면 안 되는 시간·횟수에 쓴다.
+
+```salus
+module timing;
+
+fn wait_for(timeout: Duration) -> i64[ns] { timeout }  // Duration은 i64[ns]의 별칭이다
+
+fn main() {
+    let short: i32[s] = 2[s];
+    io::println(short as i32[ms]);              // 큰 단위에서 작은 단위로: 정확한 곱셈
+    let long: i64[s] = 2[s];
+    io::println(long as i64[ns]);
+    io::println(wait_for(500[ms]));             // 손실 없는 정수 리터럴은 그대로 받는다
+    io::println(Duration::from_secs_f64(0.5, round: Nearest));
+
+    let dose = 250[mcg];                        // mcg는 ug의 별칭이다
+    io::println(dose);
+    let bmi: f64[kg/m2] = 70[kg] / (1.75[m] * 1.75[m]);
+    io::println(bmi);
+}
+```
+
+```text
+2000 ms
+2000000000 ns
+500000000 ns
+500000000 ns
+250 ug
+22.857142857142858 kg/m/m
+```
+
+- 정수 수량의 `as` 환산은 **정확한 곱셈이 되는 방향만** 허용한다. 초를 밀리초로 바꾸는 것은 되지만 반대 방향은 나머지를 잃을 수 있어 `E_UNIT`이다. 곱셈이 범위를 넘으면 실행 중에 멈춘다.
+- `Duration`은 `i64[ns]`의 별칭이다. `Duration`을 받는 자리에는 `500[ms]`처럼 손실 없이 나노초가 되는 정수 리터럴을 바로 넣을 수 있다.
+- 실수 초에서 `Duration`을 만들 때는 `Duration::from_secs_f64(0.5, round: Nearest)`처럼 반올림 방식을 적어야 한다.
+- `i32` 수량은 같은 단위끼리의 덧셈·뺄셈을, `i64` 수량은 같은 단위끼리의 비교와 환산을 지원한다.
+- `f32` 수량(`let p: f32[%] = 98.5[%];`)은 원문 리터럴을 단정밀도로 바로 반올림한다. `f32`와 `f64` 값은 암묵적으로 섞이지 않는다.
+
+```salus
+module lossy;
+
+fn main() {
+    let elapsed: i32[ms] = 1500[ms];
+    io::println(elapsed as i32[s]); // expect-error: E_UNIT
+}
+```
+
+[정수 환산과 오버플로 시험](../prereg/p1a-doc-typecheck.md#손실-없는-i32-단위-환산) · [단위 지수와 BMI](../prereg/p1a-doc-typecheck.md#단위-지수와-bmi)
 
 ### 온도: 점과 차이
 
@@ -106,6 +158,103 @@ fn main() {
 ```
 
 변환을 빼고 `lps.distance(ras)`라고 쓰면 `E_SPACE`가 난다. 이 검사는 코드에서 좌표계를 섞는 실수를 막는다. 영상 헤더의 값이 틀렸거나 화면 표시 단계에서 뒤집히는 경우는 막지 못한다.
+
+## 범위를 가진 타입
+
+`type 이름 = 바탕타입 in 범위;`는 값이 그 범위 안에 있음을 타입으로 보장한다. 범위 밖의 값으로는 이 타입의 값을 만들 수 없으므로, 받는 쪽은 다시 검사하지 않아도 된다.
+
+```salus
+module vitals;
+
+type HeartRate = u16 in 0..=350;            // 장치가 낼 수 있는 값의 범위
+type SpO2 = f32[%] in 0.0..=100.0;
+
+const RESTING: HeartRate = HeartRate::of(60);   // 상수는 컴파일할 때 범위를 검사한다
+
+fn describe(raw: u16) -> str {
+    match HeartRate::new(raw) {             // 실행 중의 값은 Result로 받는다
+        Ok(rate) => f"rate {rate}",
+        Err(_) => "rejected",
+    }
+}
+
+fn main() {
+    io::println(RESTING);
+    io::println(describe(72));
+    io::println(describe(400));
+    match SpO2::new(99.0[%]) {
+        Ok(value) => io::println(value),
+        Err(_) => io::println("rejected"),
+    }
+}
+```
+
+```text
+60
+rate 72
+rejected
+99 %
+```
+
+- `HeartRate::new(값)`은 `Result<HeartRate>`를 돌려준다. 범위 밖이면 `Err`다.
+- `HeartRate::of(값)`은 상수 자리에서 쓰고, 범위 밖이면 컴파일되지 않는다(`E_TYPE`, ``constant is outside `HeartRate` range 0..=350``).
+- `0..=350`은 350을 포함하고 `0..350`은 제외한다.
+- 바탕 타입은 정수(`u8`·`u16`·`u32`·`i32`·`i64`)와 `f32`, `f32[단위]`다. 단위가 있으면 `SpO2::new(99.0[%])`처럼 단위를 붙인 값을 준다. NaN은 거부한다.
+- 범위가 같아도 이름이 다르면 다른 타입이다. 바탕 타입의 값을 그대로 넘길 수 없다.
+
+범위는 **장치가 낼 수 있는 값**으로 정한다. 임상 정상 범위로 좁히면 실제로 위급한 측정값을 버리게 된다.
+
+## 코드 체계
+
+검사 코드와 진단 코드는 체계마다 다른 타입이다. LOINC 코드를 받는 함수에 SNOMED CT 코드를 넘길 수 없다.
+
+```salus
+module codes;
+
+const GLUCOSE: Code<Loinc> = loinc!("2345-7");
+
+fn is_glucose(code: Code<Loinc>) -> bool {
+    code == GLUCOSE
+}
+
+fn main() {
+    let infarction = snomed!("22298006");           // Code<Snomed>
+    let diagnosis = kcd!("I21.9", edition: 9);      // Code<Kcd<9>>
+    io::println(is_glucose(loinc!("2345-7")));
+    io::println(GLUCOSE);
+    io::println(infarction);
+    io::println(diagnosis);
+}
+```
+
+```text
+true
+2345-7
+22298006
+I21.9
+```
+
+| 리터럴 | 타입 | 컴파일할 때 검사하는 것 |
+|---|---|---|
+| `loinc!("2345-7")` | `Code<Loinc>` | 숫자 본체, 하이픈, Mod 10 체크 숫자 |
+| `snomed!("22298006")` | `Code<Snomed>` | 선행 0이 없는 6~18자리, Verhoeff 체크 숫자, 개념 식별자 파티션(`00`, `10`) |
+| `kcd!("I21.9", edition: 9)` | `Code<Kcd<9>>` | 대문자 한 자 + 숫자 두 자리, 점 뒤 숫자 1~3자리. 8판(`edition: 8`)은 다른 타입 `Code<Kcd<8>>`이다 |
+
+```salus
+module codes_mixed;
+
+fn order(test: Code<Loinc>) -> bool { true }
+
+fn main() {
+    io::println(order(snomed!("22298006"))); // expect-error: E_TYPE
+}
+```
+
+- 코드 값은 복사되고, 같은 타입끼리 `==`·`!=`로 비교한다. 상수, 함수 인자와 반환에 쓸 수 있다.
+- 일반 문자열은 코드 인자에 넘길 수 없다. 체크 숫자가 틀린 리터럴(`loinc!("2345-8")`)은 `E_TYPE`이다.
+- 검사하는 것은 **철자**까지다. 그 코드가 용어집에 실제로 등재되어 있는지, 현재 릴리스에서 유효한지는 확인하지 않는다.
+
+[LOINC Mod 10 규칙](https://loinc.org/kb/users-guide/calculating-mod-10-check-digits) · [SNOMED CT 식별자 명세](https://docs.snomed.org/snomed-ct-specifications/snomed-ct-release-file-specification/snomed-ct-identifiers) · [통계청 KCD 제9차 개정 자료](https://kostat.go.kr/boardDownload.es?bid=246&list_no=437418&seq=1#page=4) · [원문 시험](../prereg/p1a-doc-typecheck.md#loinc-리터럴과-명목-코드)
 
 ## 보호 값(PHI)
 
@@ -347,6 +496,58 @@ out of range
 
 ## 값이 있을 수도 있을 때
 
+Salus에는 null이 없다. 값이 없을 수 있으면 타입에 `?`를 붙여 드러내고, 쓰는 쪽이 없는 경우를 처리해야 한다.
+
+```salus
+module lookup;
+
+struct Bed {
+    ward: str;
+    number: i32;
+}
+
+fn find(code: str) -> Bed? {
+    match code {
+        "A1" => Some(Bed { ward: "A", number: 1 }),
+        _ => None,
+    }
+}
+
+fn number_of(code: str) -> i32 {
+    find(code)?.number ?? 0
+}
+
+fn main() {
+    io::println(number_of("A1"));
+    io::println(number_of("Z9"));
+    if let Some(bed) = find("A1") {
+        io::println(bed.ward);
+    }
+    let Some(bed) = find("Z9") else {
+        io::println("no bed");
+        return;
+    };
+    io::println(bed.ward);
+}
+```
+
+```text
+1
+0
+A
+no bed
+```
+
+| 표기 | 뜻 |
+|---|---|
+| `Bed?` | `Option<Bed>`와 같은 타입 |
+| `Some(값)`, `None` | 값이 있음, 없음 |
+| `a ?? b` | `a`가 `Some`이면 그 값, `None`이면 `b`. `b`는 필요할 때만 계산한다 |
+| `a?.field` | `a`가 `None`이면 뒤따르는 접근·호출·첨자를 모두 건너뛰고 `None` |
+| `if let Some(x) = a`, `let Some(x) = a else { … }` | 값이 있을 때만 꺼낸다 |
+
+자세한 규칙은 다음과 같다.
+
 `Option<T>`와 `T?`는 같은 타입이다. `Some(value)`는 값을 담는다. `None`은 반환 타입이나 변수 주석처럼 `Option` 타입을 정할 문맥이 필요하다. `let label: String? = Some(String::from("ready"));`처럼 소유 값도 넣을 수 있다. `let Some(text) = label else { return; };`는 성공하면 `text`로 값을 옮긴다. `match label { Some(text) => …, None => … }`처럼 두 변형을 모두 처리할 수 있다. `if let None` 등은 대상이 `Option`일 때 빈 변형과 일치하고, 다른 타입에서 기존 이름 바인딩으로 쓰인다.
 
 `option ?? fallback`은 왼쪽의 `Option<T>`를 한 번 읽고, `Some`이면 안의 값을 꺼낸다. `None`일 때만 오른쪽의 `T` 값을 계산한다. `a ?? b ?? c`는 `a ?? (b ?? c)`로 묶이며, `opt ?? 0 > 5`는 `(opt ?? 0) > 5`다. 중첩 선택 타입의 `Some(None)`은 바깥 값이 있으므로 안쪽 `None`을 그대로 돌려준다.
@@ -374,7 +575,7 @@ out of range
 
 | 실수 | 잡는 시점 | 진단 |
 |---|---|---|
-| 단위·차원 불일치, 암묵 환산 | `check` | `E_UNIT` |
+| 단위·차원 불일치, 암묵 환산, 손실 있는 정수 환산, 금지 약어 `cc` | `check` | `E_UNIT` |
 | 좌표계 혼용 | `check` | `E_SPACE` |
 | 보호 값의 출력·로그 | `check` | `E_PHI` |
 | 이동한 값 다시 쓰기 | `check` | `E_MOVE` |
@@ -382,6 +583,8 @@ out of range
 | 빌려준 동안의 이동·변경 | `check` | `E_BORROW` |
 | 처리하지 않은 `match` 경우 | `check` | `E_MATCH` |
 | 버린 `Result`, 타입 불일치, 범위 밖 리터럴 | `check` | `E_TYPE` |
+| 코드 체계 혼용, 체크 숫자가 틀린 코드, 범위 타입의 범위 밖 상수 | `check` | `E_TYPE` |
+| 범위 타입의 범위 밖 입력 | 실행 중 | `Result`의 `Err`(값으로 처리) |
 | 오버플로, 0 나눗셈, 범위 밖 첨자, 계약 위반 | 실행 중 | `E_RUNTIME` |
 
 이 표는 시제품이 구현한 범위에서의 동작이다. 언어 전체에 대한 보장(예: "safe 코드에는 정의되지 않은 동작이 없다")은 아직 **설계 목표**이며, 항목별 조건과 검증 상태는 [주장 대장](../../spec/claims.md)에 있다.
