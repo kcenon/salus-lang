@@ -264,6 +264,7 @@ struct ClosureInfo {
     SyntheticStructure environment; // 동기 호출과 콜백 인자가 공유하는 캡처 저장소다.
     std::optional<SyntheticStructure> future;
     Type future_result;
+    CaptureAccess access = CaptureAccess::Read;
 };
 
 struct GenericEnumKey {
@@ -359,6 +360,7 @@ struct BindingType : Type {
         : Type(std::move(type)), is_mutable(writable), position(declared) {}
     bool is_mutable;
     Position position;
+    bool closure_capture = false;
     bool captured_cell = false; // 내부 매개변수는 참조지만 소스의 바인딩은 소유한 캡처다.
     std::optional<std::int32_t> constant_i32{};
     std::optional<std::uint32_t> constant_unsigned{};

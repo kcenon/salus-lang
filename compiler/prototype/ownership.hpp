@@ -11,6 +11,8 @@ namespace salus {
 
 // 타입 검사기가 한 표현식에 대해 확정한 사실 정보다.
 // 타입 검사 결과 중 이동 분석에 필요한 사실만 전달한다. 소유 구조체나 그 배열은 경로별로 추적해야 이중 해제를 막을 수 있다.
+enum class CaptureAccess { Read, Mutate, Consume };
+
 struct MoveCapture {
     std::string name;
     bool owned;
@@ -49,6 +51,7 @@ struct MoveFacts {
     bool propagates_error = false;
     bool compares_option = false;
     bool constant_value = false;
+    CaptureAccess closure_call = CaptureAccess::Read;
 };
 
 struct MoveQueries {
@@ -59,6 +62,7 @@ struct MoveQueries {
     std::function<MoveFacts(const Expr&)> expression;
     std::function<bool(const Pattern&)> variant_pattern;
     std::function<std::vector<UpdateField>(const Expr&)> update_fields;
+    std::function<void(std::size_t, CaptureAccess)> parameter_access{};
 };
 
 // 일반 함수나 소멸자 하나에 대한 흐름 민감 아핀 이동 분석이다.

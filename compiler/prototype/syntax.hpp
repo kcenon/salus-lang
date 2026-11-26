@@ -213,6 +213,7 @@ struct Function {
     std::optional<Position> omitted_body{}; // 문서의 시그니처 검사 전용이다.
     bool local = false;
     bool owned_future_body = false;
+    bool annotated_move_closure = false;
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
     std::optional<FieldName> type_parameter{};
     std::optional<FieldName> type_bound{};

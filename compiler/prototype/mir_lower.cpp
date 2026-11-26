@@ -754,7 +754,7 @@ private:
             Index local = none;
             if (st.kind == Statement::Kind::Let && analysis_.locals.at(&st).kind == detail::Kind::Closure) {
                 const auto* closure = analysis_.locals.at(&st).closure;
-                if (!analysis_.passed_callbacks.contains(closure)) {
+                if (closure->access != CaptureAccess::Consume && !analysis_.passed_callbacks.contains(closure)) {
                     auto& storage = closure_slots_[closure];
                     storage.clear();
                     for (const auto& capture : closure->captures) {
@@ -1516,25 +1516,6 @@ private:
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.
         std::vector<Index> args;
-        if (meta.closure && !meta.closure->captures.empty()) {
-            const bool boxed = analysis_.passed_callbacks.contains(meta.closure);
-            const Index environment = boxed ? *scope.find(e.text) : none;
-            const auto* storage = boxed ? nullptr : &closure_slots_.at(meta.closure);
-            const auto& signatures = analysis_.signatures.at(meta.callee).params;
-            for (std::size_t i = 0; i < meta.closure->captures.size(); ++i) {
-                if (signatures[i].kind == detail::Kind::CellRef) {
-                    const Index address = slot(Type::CellRef);
-                    fn_.code[append(Op::CellAddress, e.pos, address, {boxed ? environment : (*storage)[i]})].target = boxed ? i : none;
-                    args.push_back(address);
-                } else if (boxed) {
-                    const Index value = slot(types_.lower(signatures[i], e.pos), true);
-                    fn_.code[append(Op::Field, e.pos, value, {environment})].target = i;
-                    args.push_back(value);
-                } else {
-                    args.push_back((*storage)[i]);
-                }
-            }
-        }
         if (meta.method == detail::Method::Spawn || meta.method == detail::Method::SpawnJob) {
             args.push_back(expression(e.args.front(), scope, true));
             const Expr& call = e.args.at(1);
@@ -1567,7 +1548,7 @@ private:
             check(e.pos);
             return none;
         }
-        const Index hidden = args.size();
+        const Index hidden = meta.closure ? meta.closure->captures.size() : 0;
         // 명령에 담는 순서는 매개변수 슬롯 순서다. 인자 식은 그와 별개로 소스 순서로
         // 낮추고, 탈출한 식 뒤에 있는 인자나 호출 명령을 만들지 않는다.
         args.resize(hidden + e.args.size() + meta.default_arguments.size());
@@ -1595,6 +1576,33 @@ private:
         for (const auto& [slot, value] : meta.default_arguments) {
             args[hidden + slot] = default_argument(*value, meta.predicate_call);
             if (!live_) return none;
+        }
+        if (hidden != 0) {
+            const bool consume = meta.closure->access == CaptureAccess::Consume;
+            const bool boxed = consume || analysis_.passed_callbacks.contains(meta.closure);
+            Index environment = boxed ? *scope.find(e.text) : none;
+            if (consume) {
+                const Index moved = slot(fn_.slots.at(environment));
+                append(Op::Bind, e.pos, moved, {environment});
+                environment = moved;
+            }
+            const auto* storage = boxed ? nullptr : &closure_slots_.at(meta.closure);
+            const auto& signatures = analysis_.signatures.at(meta.callee).params;
+            for (Index i = 0; i < hidden; ++i) {
+                if (signatures[i].kind == detail::Kind::CellRef) {
+                    const Index address = slot(Type::CellRef);
+                    fn_.code[append(Op::CellAddress, e.pos, address, {boxed ? environment : (*storage)[i]})].target = boxed ? i : none;
+                    args[i] = address;
+                } else if (boxed) {
+                    const Type parameter = types_.lower(signatures[i], e.pos);
+                    const bool take = consume && types_.owns(parameter) && !signatures[i].shared_structure;
+                    const Index value = slot(parameter, !take);
+                    fn_.code[append(take ? Op::TakeField : Op::Field, e.pos, value, {environment})].target = i;
+                    args[i] = value;
+                } else {
+                    args[i] = (*storage)[i];
+                }
+            }
         }
         if (meta.discarded_async_call) return none;
         Op op;

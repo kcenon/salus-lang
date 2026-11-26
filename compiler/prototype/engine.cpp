@@ -1046,7 +1046,8 @@ public:
                          info.callee && info.callee->is_async && info.callee->borrowed_receiver() &&
                              !info.callee->mutable_receiver(), info.variant != nullptr, info.propagation_result != nullptr,
                          expr.kind == Expr::Kind::Binary && is_comparison(expr.text) &&
-                             is_option(analysis_.exprs.at(&expr.args.front()).type), info.constant != nullptr};
+                             is_option(analysis_.exprs.at(&expr.args.front()).type), info.constant != nullptr,
+                         expr.kind == Expr::Kind::Call && info.closure ? info.closure->access : CaptureAccess::Read};
     }
 
 private:
@@ -2790,7 +2791,7 @@ private:
         const Signature& sig = analysis_.signatures.at(&fn);
         if (fn.parameter_default) fail(pos, "E_TYPE", "return cannot leave a parameter default expression");
         if (in_cell_) fail(pos, "E_TYPE", "return requires a function");
-        if (in_closure_ && !fn.owned_future_body) fail(pos, "E_TYPE", fn.local
+        if (in_closure_ && !fn.owned_future_body && !fn.annotated_move_closure) fail(pos, "E_TYPE", fn.local
             ? "use a tail expression to return a closure result"
             : "use a tail expression to return a move closure result");
         if (in_contract_) fail(pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
@@ -3298,12 +3299,14 @@ private:
                        source.kind == Kind::TaskScope || borrowed_live_capture(source, *context.future_parent)))
             fail(context.closure.body.pos, "E_BORROW", "an async move block cannot capture a borrow of `" + use.name + "`");
         require_storable_text(source, use.pos);
-        const bool owned = future ? is_owned(source) : source.kind == Kind::Cell || is_arc(source);
+        if (!future && source.kind == Kind::Struct && (source.shared_structure || source.exclusive_structure))
+            fail(use.pos, "E_BORROW", "a move closure must own its captured structure");
+        const bool owned = future ? is_owned(source) : source.kind == Kind::Cell || source.kind == Kind::Struct;
         if (future && !storable_option_payload(source))
             fail(context.closure.body.pos, "E_TYPE", "an async move block cannot capture " + type_text(source));
         if (!future && !owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
             fail(use.pos, "E_TYPE", "a move closure cannot capture " + type_text(source) +
-                 "; supported captures are owned Cell<i32>, Arc<T>, i32 and bool");
+                 "; supported captures are owned Cell<i32>, Arc<T>, i32, bool and owned structures");
         const bool borrowed_cell = source.kind == Kind::Cell && !future;
         Type param = borrowed_cell ? simple_type(Kind::CellRef) : static_cast<const Type&>(source);
         if (!future && is_arc(source)) {
@@ -3320,7 +3323,11 @@ private:
             closure.environment.info.fields.push_back(source);
             closure.environment.declaration.fields.push_back({use.pos, use.name, {use.pos, type_text(source)}});
         }
-        context.locals.locals.emplace(use.name, param).first->second.captured_cell = borrowed_cell;
+        // 이동한 값의 제자리 변경은 바깥 이름을 바꾸지 않는다. 배타성은 새 클로저의 var에서 얻는다.
+        const bool mutable_capture = !future && source.kind == Kind::Struct && !is_arc(source);
+        auto& local = context.locals.locals.emplace(use.name, BindingType(param, mutable_capture)).first->second;
+        local.closure_capture = !future;
+        local.captured_cell = borrowed_cell;
     }
 
     // None이 실제 변형이면 구문상의 바인딩은 사라진다. 바깥 값을 정말로 읽는
@@ -3455,6 +3462,7 @@ private:
         closure.environment.info.state = StructInfo::State::Ready;
         fn.local = !moving;
         fn.is_async = e.closure_async;
+        fn.annotated_move_closure = moving && !e.closure_result.name.empty();
         fn.body = e.body;
         Signature signature;
         Scope captured;
@@ -3511,7 +3519,7 @@ private:
         {
             FunctionBodyContext boundary(*this, fn, true);
             closure_captures_ = &capture_context;
-            for (std::size_t i = 0; i < fn.params.size(); ++i)
+            for (std::size_t i = closure.captures.size(); i < fn.params.size(); ++i)
                 if (!checked_signature.params[i].shared_structure)
                     note_drops(checked_signature.params[i], fn.params[i].pos);
             const bool annotated = retain_element || !e.closure_result.name.empty();
@@ -3537,8 +3545,22 @@ private:
                 checked_signature.result = result;
                 reject_local_text_escape(result, 0, e.pos);
             }
-            if (uses_owned_ || !analysis_.structures.empty())
-                check_moves(fn, move_queries());
+            if (uses_owned_ || !analysis_.structures.empty() || !closure.captures.empty()) {
+                auto queries = move_queries();
+                queries.parameter_access = [&](std::size_t i, CaptureAccess access) {
+                    if (i < closure.captures.size() && checked_signature.params[i].kind == Kind::Struct)
+                        closure.access = std::max(closure.access, access);
+                };
+                check_moves(fn, queries);
+            }
+            for (std::size_t i = 0; i < closure.captures.size(); ++i) {
+                auto& capture = checked_signature.params[i];
+                if (capture.kind != Kind::Struct || capture.shared_structure) continue;
+                if (closure.access == CaptureAccess::Consume)
+                    note_drops(capture, fn.params[i].pos);
+                else
+                    capture.shared_structure = true;
+            }
         }
         return closure;
     }
@@ -3555,6 +3577,8 @@ private:
         if (e.kind == Expr::Kind::Name) {
             capture_contextual_none(e, scope);
             if (const auto* bound = scope.find(e.text); bound && bound->kind == Kind::Closure && !bound->closure->body.is_async) {
+                if (bound->closure->access != CaptureAccess::Read)
+                    fail(e.pos, "E_TYPE", "a Fn callback must not mutate or consume its captures");
                 Type borrowed = *bound;
                 borrowed.shared_structure = true;
                 analysis_.passed_callbacks.insert(borrowed.closure);
@@ -3566,6 +3590,8 @@ private:
             const bool fresh = previous == analysis_.exprs.end();
             Type type = fresh
                 ? record_closure(e, check_closure(e, scope)) : previous->second.type;
+            if (type.closure->access != CaptureAccess::Read)
+                fail(e.pos, "E_TYPE", "a Fn callback must not mutate or consume its captures");
             type.shared_structure = true;
             analysis_.passed_callbacks.insert(type.closure);
             if (fresh) {
@@ -3607,11 +3633,13 @@ private:
                 fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16, u32, i32[unit] or a range type");
             } else constant.unsigned_literal = check_const_unsigned(value, bound, false, &scope);
         } else if (value.kind == Expr::Kind::MoveClosure || value.kind == Expr::Kind::Closure) {
-            if (st.is_mutable || in_cell_ || !st.annotation.name.empty())
+            if ((st.is_mutable && value.kind != Expr::Kind::MoveClosure) || in_cell_ || !st.annotation.name.empty())
                 fail(st.pos, "E_TYPE", value.kind == Expr::Kind::MoveClosure
-                     ? "a move closure requires an unannotated local let binding in a function"
+                     ? "a move closure requires an unannotated local let or var binding in a function"
                      : "a closure requires an unannotated local let binding in a function");
             const auto& closure = check_closure(value, scope);
+            if (closure.access == CaptureAccess::Mutate && !st.is_mutable)
+                fail(st.pos, "E_TYPE", "a FnMut closure must be bound with var");
             for (const auto& capture : closure.captures)
                 if (capture.owned) note_drops(*scope.find(capture.name), value.pos);
             bound = record_closure(value, closure);
@@ -4100,7 +4128,7 @@ private:
             if (e.closure_async) check_async_captures(e, scope);
             fail(e.pos, "E_TYPE", "call a closure directly or bind it to a local let before calling it");
         case Expr::Kind::MoveClosure:
-            fail(e.pos, "E_TYPE", "bind a move closure to a local let before calling it");
+            fail(e.pos, "E_TYPE", "bind a move closure to a local let or var before calling it");
         case Expr::Kind::AsyncMove:
             return check_async_move(e, scope);
         case Expr::Kind::Name:
@@ -5422,8 +5450,11 @@ private:
         }
         const std::string path = compact(e.text);
         capture_contextual_none(e, scope);
-        if (const auto* local = scope.find(path); local && local->closure)
+        if (const auto* local = scope.find(path); local && local->closure) {
+            if (in_contract_ && local->closure->access != CaptureAccess::Read && predicate_outer_->find(path) == local)
+                fail(e.pos, "E_TYPE", "a contract or assert cannot call a FnMut or FnOnce closure");
             return check_user_call(e, local->closure->body, path, scope, local->closure);
+        }
         if (local_functions_)
             if (const auto* local = local_functions_->find(path))
                 return check_user_call(e, **local, path, scope);
@@ -6769,7 +6800,10 @@ private:
             fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
         if (!field && (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos))
             fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
-        if (field && !(binding && binding->exclusive_structure))
+        if (!field && binding && binding->closure_capture)
+            fail(target.pos, "E_TYPE", "reassignment of a captured binding is not supported");
+        if (field && !(binding && (binding->exclusive_structure ||
+                                 (binding->closure_capture && binding->is_mutable))))
             fail(target.pos, "E_TYPE", "field assignment requires a field of the &mut self receiver");
         const Type expected = check_expr(target, scope);
         if (!field && !binding->is_mutable)
@@ -8658,19 +8692,11 @@ private:
             break;
         }
         if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
-        const auto captures = meta.closure && !meta.closure->captures.empty() ? env.find(e.text)->value.object : nullptr;
+        const bool consume = meta.closure && meta.closure->access == CaptureAccess::Consume;
+        Value* environment = meta.closure && !meta.closure->captures.empty() ? &env.find(e.text)->value : nullptr;
+        const auto captures = environment ? environment->object : nullptr;
         const std::size_t hidden = captures ? captures->slots.size() : 0;
         std::vector<Value> args(hidden + e.args.size() + meta.default_arguments.size());
-        for (std::size_t i = 0; i < hidden; ++i) {
-            auto& captured = captures->slots[i];
-            if (analysis_.signatures.at(meta.callee).params[i].kind == Kind::CellRef) {
-                Value reference;
-                reference.cell_ref = &captured.integer;
-                args[i] = std::move(reference);
-            } else {
-                args[i] = captured;
-            }
-        }
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const Expr& arg = e.args[i];
             Value value;
@@ -8689,6 +8715,19 @@ private:
         for (const auto& [slot, value] : meta.default_arguments) {
             Env declared;
             args[hidden + slot] = co_await eval(value->default_expression(), declared);
+        }
+        if (consume) take_field(*environment);
+        const auto& signature = analysis_.signatures.at(meta.callee);
+        for (std::size_t i = 0; i < hidden; ++i) {
+            auto& captured = captures->slots[i];
+            const Type& parameter = signature.params[i];
+            if (parameter.kind == Kind::CellRef) {
+                Value reference;
+                reference.cell_ref = &captured.integer;
+                args[i] = std::move(reference);
+            } else {
+                args[i] = consume && !parameter.shared_structure ? take_field(captured) : captured;
+            }
         }
         if (meta.discarded_async_call) co_return Value{};
         co_return co_await call(*meta.callee, std::move(args), e.pos);

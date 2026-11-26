@@ -4520,6 +4520,105 @@ fn main() { report(maker::pair(5)); }
         self.assertIn("[E_TYPE]", repl.stderr)
         self.assertTrue(repl.stdout.endswith("true\nflag : bool\ntrue\n"), repl.stdout)
 
+    def test_owned_move_closures_preserve_mutation_and_distinguish_read_and_consume(self):
+        self.write("""module proof;
+struct Item {
+    label: str;
+    ~Item() { trace::audit(self.label); }
+}
+struct Queue {
+    items: Vec<Item>;
+    count: i32;
+    fn push(&mut self, item: Item) -> i32 {
+        self.count += 1;
+        self.items.push(item);
+        self.count
+    }
+    fn size(&self) -> i32 { self.count }
+    ~Queue() { trace::audit("queue"); }
+}
+fn main() {
+    {
+        let queue = Queue { items: Vec::<Item>::new(), count: 0 };
+        var sender = move |msg: Item| queue.push(msg);
+        io::println(sender(Item { label: "first" }));
+        io::println(sender(Item { label: "second" }));
+    }
+    {
+        var queue = Queue { items: Vec::<Item>::new(), count: 10 };
+        var update = move |step: i32| -> i32 {
+            queue.count += step;
+            if step == 1 { return queue.size(); }
+            queue.count += 1;
+            queue.size()
+        };
+        io::println(update(1));
+        io::println(update(2));
+    }
+    {
+        let queue = Queue { items: Vec::<Item>::new(), count: 7 };
+        let read = move || queue.size();
+        io::println(read());
+        io::println(read());
+    }
+    {
+        let queue = Queue { items: Vec::<Item>::new(), count: 9 };
+        let consume = move || queue;
+        let returned = consume();
+        io::println(returned.size());
+    }
+}
+""")
+        self.assert_engines((0, "1\n2\n11\n14\n7\n7\n9\n",
+                             "audit:queue\naudit:second\naudit:first\naudit:queue\naudit:queue\naudit:queue\n"))
+
+    def test_owned_move_closure_arguments_finish_before_fn_once_consumes_capture(self):
+        self.write("""module proof;
+struct Guard { name: str; ~Guard() { trace::audit(self.name); } }
+fn fail() -> Result<i32> { Err(Error::OutOfRange(0, 0, 0)) }
+fn test() -> Result<void> {
+    let captured = Guard { name: "capture" };
+    let consume = move |argument: Guard, code: i32| { io::println("body"); captured };
+    let _ = consume(Guard { name: "argument" }, fail()?);
+    Ok()
+}
+fn main() { let _ = test(); }
+""")
+        self.assert_engines((0, "", "audit:argument\naudit:capture\n"))
+        self.write("""module proof;
+struct Guard { name: str; ~Guard() { trace::audit(self.name); } }
+struct Bag { item: Guard; }
+fn main() {
+    var bag = Bag { item: Guard { name: "old" } };
+    var update = move |value: Guard, n: i32| {
+        bag.item = value;
+        let _ = 100 / n;
+    };
+    update(Guard { name: "new" }, 0);
+}
+""")
+        self.assert_engines((1, "", "audit:old\naudit:new\n" +
+                             f"{self.source}:8:21: [E_RUNTIME] i32 division by zero\n"))
+
+    def test_owned_move_closure_rejects_move_reentrancy_and_unimplemented_rebinding(self):
+        prefix = """module proof;
+struct Queue {
+    n: i32;
+    fn push(&mut self, n: i32) -> i32 { self.n += n; self.n }
+    fn count(&self) -> i32 { self.n }
+}
+"""
+        for body, code, hint in (
+            ("var q = Queue { n: 0 }; let f = move |n: i32| q.push(n);", "E_TYPE", "FnMut closure"),
+            ("var q = Queue { n: 0 }; var f = move |n: i32| q.push(n); f(f(1));", "E_BORROW", "borrowed"),
+            ("var q = Queue { n: 0 }; var f = move |n: i32| q.push(n); q.count();", "E_MOVE", "moved value"),
+            ("let q = Queue { n: 0 }; let f = move || q; let _ = f(); let _ = f();", "E_MOVE", "moved value"),
+            ("var q = Queue { n: 0 }; var f = move || { q = Queue { n: 1 }; };", "E_TYPE", "reassignment of a captured binding"),
+            ("var n: i32 = 0; var f = move || { n += 1; };", "E_TYPE", "reassignment of a captured binding"),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(hint, self.reject(prefix + "fn main() { " + body + " }", code))
+
     def test_general_closures_use_annotations_and_call_argument_context_in_every_engine(self):
         self.write("""module proof;
 struct Item { duplicate: bool; }

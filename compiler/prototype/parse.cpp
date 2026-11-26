@@ -3054,11 +3054,11 @@ private:
             mark(formatting::Role::BinderClose);
             expect_punct("|", "to close the capture closure's parameters");
         }
-        if (!moving && is_punct("->")) {
+        if (is_punct("->")) {
             advance();
             closure.closure_result = parse_type();
         }
-        if (moving || (!asynchronous && !closure.closure_result.name.empty()) || is_punct("{")) {
+        if ((!asynchronous && !closure.closure_result.name.empty()) || is_punct("{")) {
             parse_block(closure.body, moving ? "move closure body" : "closure body");
         } else {
             Expr tail = parse_expression();

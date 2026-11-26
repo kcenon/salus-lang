@@ -469,7 +469,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 
 - 제네릭 독립 함수·비동기 메서드, 제네릭 구조체의 다중 타입 인자, `concept`, 배열의 컴파일 시 계산
 - 일반 구조체 `&mut` 참조, 비동기 `&mut self`와 일반 비동기 구조체 대여 매개변수, 참조를 구조체에 보관하기
-- `loop`, 파이프라인 연산자, 독립 함수의 클로저 매개변수, `FnMut`·`FnOnce` 제약 및 비동기 `async move |…|` 클로저
+- `loop`, 파이프라인 연산자, 독립 함수의 클로저 매개변수, 제네릭 `FnMut`·`FnOnce` 제약 및 비동기 `async move |…|` 클로저
 - `f64` 기반 범위 타입, 추가 코드 체계와 일반 매크로
 - `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)
 - 안전 등급 프로파일(`#![safety_class(B)]`)
@@ -487,3 +487,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 ### 한국표준질병·사인분류 리터럴
 
 `kcd!("I21.9", edition: 9)`는 `Code<Kcd<9>>`를 만든다. `edition: 8`의 결과인 `Code<Kcd<8>>`에는 별도의 타입이 적용된다. 두 판 모두 ASCII 대문자 한 자와 숫자 두 자리로 시작하며, 점을 쓰면 뒤에 숫자 1–3자리가 필요하다. `H26.0`, `H26.00`, `H26.000`의 후행 0은 각각 보존한다. 본분류의 단일 코드 철자를 검사하며 특정 판의 분류표 등재는 별도다. [통계청 제9차 개정 자료 붙임 1](https://kostat.go.kr/boardDownload.es?bid=246&list_no=437418&seq=1#page=4) · [원문 시험](../prereg/p1a-doc-typecheck.md#kcd-판-구분과-원문-타입-검사)
+
+### 동기 소유 클로저
+
+`var sender = move |msg: Message| queue.push(msg);`처럼 동기 `move` 클로저는 식이나 블록을 본문으로 쓴다. 소유한 구조체나 `Vec`는 클로저로 이동한다. 원래 `queue`가 `let`이어도 새 클로저의 소유 상태는 제자리에서 바꿀 수 있다. 필드를 바꾸거나 배타 메서드를 부르는 `FnMut`는 `var`로 바인딩하고 여러 번 호출한다. 읽기만 하는 `Fn`은 `let`에서 반복 호출할 수 있고, 소유 캡처를 소비하는 `FnOnce`는 한 번만 호출할 수 있다. 전체 캡처 바인딩을 다시 대입하는 연산은 아직 지원하지 않는다. [원문과 소유권 검증](../prereg/p1a-doc-typecheck.md#동기-소유-클로저의-식-본문과-호출-모드)

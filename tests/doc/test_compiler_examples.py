@@ -500,6 +500,42 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual((signature.returncode, signature.stdout, signature.stderr), (0, "", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_move_closure_expression_runs_with_owned_queue(self):
+        path = "docs/02-syntax.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 245))
+        original = snippet.lines[246 - snippet.line]
+        context = """module witness;
+struct Message { number: i32; }
+struct Queue {
+    sum: i32;
+    fn push(&mut self, msg: Message) -> i32 { self.sum += msg.number; self.sum }
+}
+fn main() {
+    let queue = Queue { sum: 0 };
+"""
+        padded = context + "\n" * (245 - len(context.splitlines()))
+        source = self.put("sender.sal", padded + original + """
+    io::println(sender(Message { number: 3 }));
+    io::println(sender(Message { number: 5 }));
+}
+""")
+        self.assertEqual(source.read_text().splitlines()[245], original)
+        binary = self.root / "sender"
+        built = subprocess.run([SALUS, "build", "-o", binary, source], capture_output=True, text=True, timeout=10)
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""), built)
+        for command in ([SALUS, "run", "--engine", "ast", source],
+                        [SALUS, "run", "--engine", "mir", source], [binary]):
+            ran = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "3\n8\n", ""))
+
+        marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        full = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(full["status"], "blocked", full)
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in full["diagnostics"]],
+                         [(250, 5, "E_SYNTAX", "source"), (256, 5, "E_SYNTAX", "source")])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_association_checks_with_registered_declarations(self):
         path = "docs/02-syntax.md"
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 138))
@@ -1304,7 +1340,7 @@ export struct Search {
                     self.assertEqual((first["line"], first["column"], first["code"]), expected, first)
                     self.assertEqual(first["origin"], "source")
                 if path == "docs/05-network-hl7.md":
-                    self.assertIn("bind a move closure to a local let", linked["diagnostics"][0]["message"])
+                    self.assertIn("bind a move closure to a local let or var", linked["diagnostics"][0]["message"])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_graph_resolves_original_pacs_and_hl7_imports(self):

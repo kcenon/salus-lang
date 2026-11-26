@@ -261,6 +261,7 @@ private:
             if (!state_.live) return;
             const Place place = *place_of(target);
             require_writable(place, target.pos);
+            observe_parameter(place, CaptureAccess::Mutate);
             if (!place.path.empty()) break; // 배타 수신자 안의 필드는 이동으로 비울 수 없다.
             bindings_[place.var].reassigned = true;
             state_.moved.erase(place.var); // 완전한 새 값은 모든 필드를 복원한다.
@@ -281,7 +282,10 @@ private:
                 const auto& binding = bindings_.at(receiver.var);
                 if (binding.borrowed && !binding.exclusive)
                     fail(e.pos, "cannot change '" + receiver.root + "': it is only borrowed here");
-                if (facts_(e).writes_owned_receiver) require_writable(receiver, e.pos);
+                if (facts_(e).writes_owned_receiver) {
+                    require_writable(receiver, e.pos);
+                    observe_parameter(receiver, CaptureAccess::Mutate);
+                }
                 call_borrows_.push_back(receiver);
             }
             for (std::size_t i = 1; i < e.args.size(); ++i) expr(e.args[i], Mode::Move);
@@ -424,6 +428,13 @@ private:
         const auto checked = facts_(e);
         const auto* borrowed = checked.borrowed_args;
         const auto text_base = text_call_loans_.size();
+        std::optional<Place> closure;
+        if (checked.closure_call != CaptureAccess::Read) {
+            closure.emplace(lookup(e.text), e.text, std::vector<std::string>{}, std::vector<const Expr*>{});
+            use_place(*closure, e);
+            require_writable(*closure, e.pos, true);
+            exclusive_receivers_.push_back(*closure);
+        }
         for (std::size_t i = 0; i < e.args.size() && state_.live; ++i) {
             const Expr& argument = e.args[i];
             const bool exclusive = borrowed && !borrowed->empty() && borrowed->at(i);
@@ -434,6 +445,7 @@ private:
             if (receiver && checked.exclusive_receiver) {
                 const Place place = *place_of(argument);
                 require_writable(place, argument.pos, true);
+                observe_parameter(place, CaptureAccess::Mutate);
                 exclusive_receivers_.push_back(place);
             } else if (receiver || shared_structure) {
                 const Expr* projection = &argument;
@@ -466,6 +478,8 @@ private:
         structure_call_loans_.resize(structure_base);
         exclusive_receivers_.resize(receiver_base);
         text_call_loans_.resize(text_base);
+        if (closure && state_.live && checked.closure_call == CaptureAccess::Consume)
+            move_place(*closure, e);
     }
 
     // 먼저 평가한 피연산자의 참조는 연산이 소비할 때까지 살아 있다. 뒤 피연산자를
@@ -753,6 +767,11 @@ private:
                                     "' while it is borrowed as a mutable method receiver"};
     }
 
+    void observe_parameter(const Place& place, CaptureAccess access) const {
+        if (queries_.parameter_access && place.var >= 0 && place.var < parameter_count_)
+            queries_.parameter_access(static_cast<std::size_t>(place.var), access);
+    }
+
     void move_place(const Place& p, const Expr& e) {
         const std::string what = describe(p.root, p.path);
         if (p.var < 0 || p.var < borrowed_until_ || bindings_[p.var].borrowed)
@@ -762,6 +781,7 @@ private:
                 fail(e.pos, "cannot move field '" + what + "' out of a value whose type has a destructor");
         require_writable(p, e.pos);
         use_place(p, e);
+        observe_parameter(p, CaptureAccess::Consume);
         state_.moved[p.var].insert(p.path);
     }
 };
