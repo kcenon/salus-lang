@@ -7472,6 +7472,156 @@ fn main() {
         col = source.splitlines()[4].index("assert") + 1
         self.assert_engines((1, "1\n5\n6\n2\n3\n", f"{self.source}:5:{col}: [E_RUNTIME] assertion failed\n"))
 
+    def test_pipe_reuses_call_order_named_arguments_defaults_and_optional_suppression(self):
+        self.modules({
+            "steps.sal": """module steps;
+export fn encode(input: i32, delta: i32 = 4) -> i32 { input * 10 + delta }
+""",
+        })
+        self.write("""module proof;
+import steps as selected;
+import steps.{encode as encode_again};
+struct Offset {
+    value: i32;
+    fn apply(&self, a: i32, b: i32) -> i32 { self.value + a + b }
+    fn add<T>(&self, value: T) -> T { value }
+}
+struct Tree { step: Offset?; }
+fn visit(n: i32) -> i32 { io::println(n); n }
+fn make() -> Offset { io::println(1); Offset { value: 10 } }
+fn count(input: Range<i32>) -> i32 {
+    var n: i32 = 0;
+    for ignored in input { n += 1; }
+    n
+}
+fn local(value: i32) -> Result<i32> { Ok(value + 6) }
+fn optional(step: Tree?) -> i32? {
+    visit(7) |> step?.step?.apply(b: visit(8))
+}
+fn question() -> Result<i32> { Ok((3 |> local())?) }
+fn main() {
+    io::println(visit(2)|>make().apply(b:visit(3)));
+    io::println(2 + 3 |> selected::encode() |> encode_again(delta: 7));
+    io::println(0..=4 |> count());
+    var n: i32 = 0;
+    n = 2 |> selected::encode();
+    io::println(n);
+    let offset = Offset { value: 0 };
+    io::println(3 |> offset.add::<i32>());
+    io::println(3 |> (|x: i32| x + 1)());
+    io::println((false || true) |> (|x: bool| x)());
+    io::println(match (3 as i32) { 1 | 3 => true, _ => false });
+    io::println(optional(None) ?? 40);
+    io::println(optional(Some(Tree { step: None })) ?? 50);
+    io::println(optional(Some(Tree { step: Some(offset) })) ?? 60);
+    if let Ok(answer) = question() { io::println(answer); }
+}
+""")
+        expected = (0, "1\n2\n3\n15\n547\n5\n24\n3\n4\ntrue\ntrue\n40\n50\n7\n8\n15\n9\n", "")
+        self.assert_engines(expected)
+        formatted = self.fmt(self.source.read_bytes())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertIn(b"visit(2) |> make().apply(b: visit(3))", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines(expected)
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        self.assertIn("apply", inspected.stdout)
+        self.assertIn("encode_again", inspected.stdout)
+
+    def test_pipe_evaluates_owned_input_once_and_preserves_short_circuit_and_result(self):
+        self.write("""module proof;
+struct Item { name: str; ~Item() { trace::audit(self.name); } }
+struct Receiver {
+    fn take(&self, item: Item, value: i32) -> i32 { value }
+}
+fn value(may_fail: bool) -> Result<i32> {
+    if may_fail { Err(Error::OutOfRange(0, 0, 0)) } else { Ok(7) }
+}
+fn delayed(receiver: Receiver?, may_fail: bool) -> Result<i32> {
+    let result = Item { name: "input" } |> receiver?.take(value(may_fail)?);
+    Ok(result ?? 3)
+}
+fn main() {
+    if let Ok(code) = delayed(None, true) { io::println(code); }
+    if let Err(_) = delayed(Some(Receiver {}), true) { io::println(4); }
+    if let Ok(code) = delayed(Some(Receiver {}), false) { io::println(code); }
+}
+""")
+        self.assert_engines((0, "3\n4\n7\n", "audit:input\naudit:input\n"))
+
+    def test_pipe_uses_real_task_scope_and_timeout_arguments(self):
+        source = """module proof;
+fn deadline() -> i32 { io::println("deadline"); 1 }
+async fn park() { time::sleep_until(3).await; io::println("scope"); }
+async fn main() {
+    let done = (deadline() |> task::timeout_at(async |s| {
+        time::sleep_until(2).await;
+        io::println("late");
+    })).await;
+    io::println(done);
+    (async |s| { s.spawn(park()); } |> task::scope()).await;
+    let now = (async |n: i32| { n })(5).await;
+    io::println((now |> task::timeout_at(async |s| {})).await);
+}
+"""
+        expected = (0, "deadline\nfalse\nscope\ntrue\n", "")
+        self.write(source)
+        self.assert_engines(expected)
+        formatted = self.fmt(self.source.read_bytes())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines(expected)
+        self.write(source.replace("(deadline() |> task::timeout_at(async", "task::timeout_at(deadline(), async")
+                   .replace("})).await;", "}).await;", 1)
+                   .replace("(async |s| { s.spawn(park()); } |> task::scope()).await;",
+                            "task::scope(async |s| { s.spawn(park()); }).await;")
+                   .replace("(now |> task::timeout_at(async |s| {})).await",
+                            "task::timeout_at(now, async |s| {}).await"))
+        self.assert_engines(expected)
+
+        for body, message in (
+            ("let _ = 1 |> task::scope();", "requires 'async |name| { ... }'"),
+            ("1 |> task::scope(async |s| {});", "already has a body"),
+            ("let _ = 1 |> task::timeout_at(2, async |s| {});", "already has a deadline"),
+            ("let _ = 1 |> task::timeout_at(async |s| {}).await;", "must be the final pipe target"),
+            ("let _ = 1 |> task::timeout_at(2, async |s| {}).await;", "must end with a call"),
+            ("let _ = (async |s| {}) |> task::scope();", "requires 'async |name| { ... }'"),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(message, self.reject("module proof; async fn main() { " + body + " }", "E_SYNTAX"))
+
+    def test_pipe_rejects_noncall_endings_and_preserves_call_ownership(self):
+        prefix = """module proof;
+struct Item {}
+struct Receiver {
+    fn take(&self, item: Item) {}
+    fn exclusive(&mut self, n: i32) {}
+}
+fn value(input: i32) -> i32 { input }
+fn result(input: i32) -> Result<i32> { Ok(input) }
+fn boxed(input: i32) -> [i32; 1] { [input] }
+"""
+        for body, code, message in (
+            ("let _ = 1 |> value;", "E_SYNTAX", "must end with a call"),
+            ("let _ = 1 |> (value(0));", "E_SYNTAX", "must end with a call"),
+            ('let _ = 1 |> loinc!("2345-7");', "E_SYNTAX", "must end with a call"),
+            ("let _ = 1 |> boxed(0)[0];", "E_SYNTAX", "must end with a call"),
+            ("let _ = 1 |> result()?;", "E_SYNTAX", "must end with a call"),
+            ("let _ = 1 |> value() + 2;", "E_SYNTAX", "found '+'"),
+            ("let _ = 1 | > value();", "E_SYNTAX", "found '|'"),
+            ("let _ = 1 | 2;", "E_SYNTAX", "found '|'"),
+            ("var n: i32 = 0; n |= 1;", "E_SYNTAX", "found '|'"),
+            ("let _ = 1 |> value(input: 2);", "E_TYPE", "more than once"),
+            ("let _ = true |> value();", "E_TYPE", "expects i32"),
+            ("let r = Receiver {}; let x = Item {}; x |> r.take(); x |> r.take();", "E_MOVE", "moved value"),
+            ("var r = Receiver {}; { r.exclusive(1); 0 } |> r.exclusive();", "E_BORROW", "mutable method receiver"),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(message, self.reject(prefix + "fn main() { " + body + " }", code))
+
     def test_coalesce_types_and_conditional_moves_are_checked(self):
         for body, code, message in (
                 ("let _ = true ?? false;", "E_TYPE", "left operand of `??` must be an Option"),

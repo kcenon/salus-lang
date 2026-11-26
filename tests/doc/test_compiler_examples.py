@@ -528,12 +528,78 @@ fn main() {
             ran = subprocess.run(command, capture_output=True, text=True, timeout=10)
             self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "3\n8\n", ""))
 
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_pipe_chain_runs_with_concrete_inputs_and_keeps_stream_unresolved(self):
+        path = "docs/02-syntax.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 245))
+        lines = snippet.lines
+        chain = "\n".join(lines[249 - snippet.line:253 - snippet.line])
+        stream = "\n".join(lines[255 - snippet.line:259 - snippet.line])
+        self.assertEqual(sha256(chain.encode()).hexdigest(),
+                         "46760e4b43fc0806e4d8f092f46f9bbb579f0e9715f7602fc838f830f081db03")
+        self.assertEqual(sha256(stream.encode()).hexdigest(),
+                         "9ea804b0feab20cf729bd04e4ace9c80aec7259a5832bc88ebb4d5d7b11b1cb9")
+        context = """module witness;
+fn sort_by_position(p: [f64[mm]; 2]) -> [f64[mm]; 2] {
+    if p[0] > p[1] { [p[1], p[0]] } else { p }
+}
+fn check_spacing(p: [f64[mm]; 2], tolerance: f64[mm] = 10[mm]) -> [f64[mm]; 2] {
+    assert(p[1] - p[0] > tolerance);
+    p
+}
+fn summarize(p: [f64[mm]; 2]) -> str { f"{p[0]} to {p[1]}" }
+fn main() {
+    let instances = [5[mm], 2[mm]];
+"""
+        prefix = context + "\n" * (248 - len(context.splitlines()))
+        source = self.put("pipe.sal", prefix + chain + "\nio::println(report);\n}\n")
+        self.assertEqual("\n".join(source.read_text().splitlines()[248:252]), chain)
+        binary = self.root / "pipe"
+        built = subprocess.run([SALUS, "build", "-o", binary, source], capture_output=True, text=True, timeout=10)
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""), built)
+        for command in ([SALUS, "run", "--engine", "ast", source],
+                        [SALUS, "run", "--engine", "mir", source], [binary]):
+            ran = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "2 mm to 5 mm\n", ""))
+
         marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
                   "detail": "normal", "expectations": []}
         full = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
         self.assertEqual(full["status"], "blocked", full)
-        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in full["diagnostics"]],
-                         [(250, 5, "E_SYNTAX", "source"), (256, 5, "E_SYNTAX", "source")])
+        [diagnostic] = full["diagnostics"]
+        self.assertEqual((diagnostic["line"], diagnostic["column"], diagnostic["code"], diagnostic["origin"]),
+                         (245, 15, "E_NAME", "source"))
+        self.assertIn("unknown name `values`", diagnostic["message"])
+        stream_source = "module witness;\nfn main() {\n" + "\n" * 252 + stream + "\n}\n"
+        self.assertEqual("\n".join(stream_source.splitlines()[254:258]), stream)
+        rejected = subprocess.run([SALUS, "check", "--library", "--stdin", path],
+                                  input=stream_source, capture_output=True, text=True, timeout=10)
+        self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+        self.assertIn(f"{path}:258:8: [E_NAME] unknown function `stream::sink`", rejected.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_piped_task_scope_block_omissions_match_direct_documentation_calls(self):
+        for body in (
+            "task::scope(async |s| { ... }).await;",
+            "(async |s| { ... } |> task::scope()).await;",
+            "let ok = task::timeout_at(4, async |s| { ... }).await;",
+            "let ok = (4 |> task::timeout_at(async |s| { ... })).await;",
+        ):
+            with self.subTest(body=body):
+                source = "module witness; async fn probe() { " + body + " }"
+                command = [SALUS, "check", "--library"]
+                doc = subprocess.run([*command, "--doc-omissions", "--stdin", "doc.sal"],
+                                     input=source, capture_output=True, text=True, timeout=10)
+                self.assertEqual((doc.returncode, doc.stdout, doc.stderr), (0, "", ""), doc)
+                ordinary = subprocess.run([*command, "--stdin", "doc.sal"],
+                                          input=source, capture_output=True, text=True, timeout=10)
+                self.assertEqual((ordinary.returncode, ordinary.stdout), (1, ""))
+                self.assertIn("[E_SYNTAX]", ordinary.stderr)
+        ordinary_closure = subprocess.run([SALUS, "check", "--library", "--doc-omissions", "--stdin", "doc.sal"],
+            input="module witness; async fn probe() { let f = async |s| { ... }; }",
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual((ordinary_closure.returncode, ordinary_closure.stdout), (1, ""))
+        self.assertIn("[E_SYNTAX] an omitted closure body is only allowed as a task scope body", ordinary_closure.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_association_checks_with_registered_declarations(self):

@@ -163,6 +163,7 @@ struct Expr {
     TypeRef closure_result{}; // 일반 클로저에서 명시한 결과 타입이다.
     bool closure_invocation = false; // 즉시 호출한 클로저는 Call의 params와 body에 남는다.
     bool closure_async = false;
+    std::optional<Position> task_binder_block{}; // async |name| { ... } 위치다.
     std::optional<Position> for_await{}; // For의 암묵적 중단 지점이다.
     std::optional<Position> update_base{}; // Construct의 '..' 위치이며, 기반 식은 args의 마지막이다.
     std::optional<TypeRef> method_type_argument{};

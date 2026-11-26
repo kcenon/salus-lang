@@ -469,7 +469,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 
 - 제네릭 독립 함수·비동기 메서드, 제네릭 구조체의 다중 타입 인자, `concept`, 배열의 컴파일 시 계산
 - 일반 구조체 `&mut` 참조, 비동기 `&mut self`와 일반 비동기 구조체 대여 매개변수, 참조를 구조체에 보관하기
-- `loop`, 파이프라인 연산자, 독립 함수의 클로저 매개변수, 제네릭 `FnMut`·`FnOnce` 제약 및 비동기 `async move |…|` 클로저
+- `loop`, 스트림 처리 API, 독립 함수의 클로저 매개변수, 제네릭 `FnMut`·`FnOnce` 제약 및 비동기 `async move |…|` 클로저
 - `f64` 기반 범위 타입, 추가 코드 체계와 일반 매크로
 - `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)
 - 안전 등급 프로파일(`#![safety_class(B)]`)
@@ -491,3 +491,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 ### 동기 소유 클로저
 
 `var sender = move |msg: Message| queue.push(msg);`처럼 동기 `move` 클로저는 식이나 블록을 본문으로 쓴다. 소유한 구조체나 `Vec`는 클로저로 이동한다. 원래 `queue`가 `let`이어도 새 클로저의 소유 상태는 제자리에서 바꿀 수 있다. 필드를 바꾸거나 배타 메서드를 부르는 `FnMut`는 `var`로 바인딩하고 여러 번 호출한다. 읽기만 하는 `Fn`은 `let`에서 반복 호출할 수 있고, 소유 캡처를 소비하는 `FnOnce`는 한 번만 호출할 수 있다. 전체 캡처 바인딩을 다시 대입하는 연산은 아직 지원하지 않는다. [원문과 소유권 검증](../prereg/p1a-doc-typecheck.md#동기-소유-클로저의-식-본문과-호출-모드)
+
+### 파이프 연산자
+
+`x |> f(a)`는 `f(x, a)`로, `x |> t.run(a)`는 `t.run(x, a)`로 검사하고 실행한다. 수신자 식과 각 인자의 실행 순서는 직접 호출과 같다. `x |> opt?.run(a)`는 `opt`가 `None`일 때 `x`와 `a`를 평가하지 않는다. 파이프는 왼쪽부터 묶이며 범위 연산보다 느슨하고 대입보다 강하게 결합한다. 오른쪽은 호출로 끝나야 한다. 전체 호출 결과에 `?`를 쓰려면 `(x |> f(a))?`처럼 괄호로 묶는다. `(deadline |> task::timeout_at(async |s| { … })).await`와 `(async |s| { … } |> task::scope()).await`도 기존 구조적 태스크를 실행한다. [파이프 원문 대조](../prereg/p1a-doc-typecheck.md#파이프-연산자와-직접-호출)

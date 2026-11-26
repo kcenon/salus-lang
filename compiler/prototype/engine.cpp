@@ -3440,7 +3440,13 @@ private:
         return record(e, std::move(info));
     }
 
+    static void reject_omitted_closure(const Expr& e) {
+        if (e.omitted_block)
+            fail(*e.omitted_block, "E_SYNTAX", "an omitted closure body is only allowed as a task scope body");
+    }
+
     const ClosureInfo& check_closure(const Expr& e, const Scope& outer, const Type* retain_element = nullptr) {
+        reject_omitted_closure(e);
         const bool moving = e.kind == Expr::Kind::MoveClosure;
         if (current_function_->parameter_default)
             fail(e.pos, "E_TYPE", moving ? "a parameter default expression cannot define a move closure"
@@ -4125,6 +4131,7 @@ private:
             return record(e, simple_type(*kind));
         }
         case Expr::Kind::Closure:
+            reject_omitted_closure(e);
             if (e.closure_async) check_async_captures(e, scope);
             fail(e.pos, "E_TYPE", "call a closure directly or bind it to a local let before calling it");
         case Expr::Kind::MoveClosure:

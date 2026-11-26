@@ -340,7 +340,7 @@ public:
             return token;
         }
         if ((c == ':' && peek(1) == ':') || ((c == '-' || c == '=') && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
-            (c == '?' && peek(1) == '.') ||
+            (c == '?' && peek(1) == '.') || (c == '|' && peek(1) == '>') ||
             ((c == '&' || c == '|' || c == '?') && peek(1) == c) ||
             (peek(1) == '=' && std::string_view("=!<>+-*/").find(c) != std::string_view::npos)) {
             token.text = std::string(src_.substr(index_, 2));
@@ -2305,7 +2305,7 @@ private:
     // 보호된 진입점을 거쳐 재귀하므로 대입 연쇄도 제한된다.
     Expr parse_expression() {
         DepthGuard guard(*this, cur_.pos);
-        Expr target = parse_range();
+        Expr target = parse_pipe();
         if (!is_assignment_op()) return target;
         Expr assign = make_node(Expr::Kind::Assign, cur_.pos, cur_.text);
         advance();
@@ -2315,9 +2315,46 @@ private:
         return assign;
     }
 
+    Expr parse_pipe() {
+        Expr input = parse_range();
+        while (is_punct("|>")) {
+            const Position pipe = cur_.pos;
+            advance();
+            bool ends_in_call = false;
+            Expr target = parse_postfix(&ends_in_call);
+            if (!ends_in_call)
+                syntax_error(pipe, "the right side of '|>' must end with a call, e.g. x |> f(a)");
+            insert_pipe_argument(target, std::move(input));
+            input = std::move(target);
+        }
+        return input;
+    }
+
+    // The receiver remains first. Reuse the normal call AST so argument evaluation,
+    // effects, name resolution and ownership checks follow ordinary calls.
+    void insert_pipe_argument(Expr& target, Expr input) {
+        if (target.kind == Expr::Kind::OptionalChain) {
+            insert_pipe_argument(target.args.back(), std::move(input));
+        } else if (target.kind == Expr::Kind::Scope) {
+            if (!target.args.empty())
+                syntax_error(target.pos, "task::scope already has a body and takes only one argument");
+            if (!inline_task_binder(input))
+                syntax_error(input.pos, "task::scope requires 'async |name| { ... }' as its body");
+            append_task_body(target, std::move(input));
+        } else {
+            if (target.kind == Expr::Kind::Timeout && target.args.size() != 1)
+                syntax_error(target.pos, "task::timeout_at already has a deadline; omit it to pipe one in");
+            const int first = target.kind == Expr::Kind::Method ? 1 : 0;
+            target.args.insert(target.args.begin() + first, std::move(input));
+            if (!target.argument_labels.empty())
+                target.argument_labels.insert(target.argument_labels.begin() + first, FieldName{});
+        }
+        seal(target);
+    }
+
     bool is_range_op() const { return cur_.kind == Tok::Punct && is_range_operator(cur_.text); }
 
-    // 범위는 '||'보다 느슨하고 대입보다 강하게 결합한다.  비결합적이며
+    // 범위는 '||'보다 느슨하고 파이프보다 강하게 결합한다.  비결합적이며
     // 두 경계가 모두 필요하다. 경계를 생략한 형태는 잘못 구문 분석하지 않고
     // 여기서(상한) 그리고 parse_primary에서(하한) 거부한다.
     Expr parse_range() {
@@ -2874,20 +2911,33 @@ private:
         return propagate;
     }
 
-    Expr parse_postfix() {
-        return parse_postfix_tail(parse_primary());
+    Expr parse_postfix(bool* ends_in_call = nullptr) {
+        const bool named_primary = cur_.kind == Tok::Ident;
+        Expr primary = parse_primary(ends_in_call != nullptr);
+        const auto kind = primary.kind;
+        const bool needs_pipe_argument = (kind == Expr::Kind::Scope && primary.args.empty()) ||
+            (kind == Expr::Kind::Timeout && primary.args.size() == 1);
+        // 괄호 안의 호출만으로는 여기서 요구하는 마지막 호출 후위가 되지 않는다.
+        if (ends_in_call) *ends_in_call = named_primary && (kind == Expr::Kind::Call ||
+                                                           kind == Expr::Kind::Scope || kind == Expr::Kind::Timeout);
+        Expr result = parse_postfix_tail(std::move(primary), ends_in_call);
+        if (needs_pipe_argument && result.kind != kind)
+            syntax_error(result.pos, "a task call missing an argument must be the final pipe target");
+        return result;
     }
 
-    Expr parse_postfix_tail(Expr receiver) {
+    Expr parse_postfix_tail(Expr receiver, bool* ends_in_call = nullptr) {
         for (;;) {
             if (receiver.kind == Expr::Kind::Closure && is_punct("(")) {
                 receiver.kind = Expr::Kind::Call;
                 receiver.closure_invocation = true;
                 parse_arguments(receiver);
+                if (ends_in_call) *ends_in_call = true;
                 seal(receiver);
                 continue;
             }
             if (is_punct("[")) {
+                if (ends_in_call) *ends_in_call = false;
                 const Position pos = cur_.pos;
                 mark(formatting::Role::IndexOpen);
                 advance();  // '['
@@ -2904,6 +2954,7 @@ private:
                 continue;
             }
             if (is_punct("?")) {
+                if (ends_in_call) *ends_in_call = false;
                 receiver = parse_question(std::move(receiver));
                 continue;
             }
@@ -2913,13 +2964,16 @@ private:
                 Expr chain = make_node(Expr::Kind::OptionalChain, pos, {});
                 advance();
                 chain.args.push_back(std::move(receiver));
-                chain.args.push_back(parse_postfix_tail(parse_member(make_node(Expr::Kind::ChainValue, pos, {}), false)));
+                Expr member = parse_member(make_node(Expr::Kind::ChainValue, pos, {}), false);
+                if (ends_in_call) *ends_in_call = member.kind == Expr::Kind::Method;
+                chain.args.push_back(parse_postfix_tail(std::move(member), ends_in_call));
                 seal(chain);
                 return chain;
             }
             if (!is_punct(".")) break;
             advance(true);
             receiver = parse_member(std::move(receiver));
+            if (ends_in_call) *ends_in_call = receiver.kind == Expr::Kind::Method;
         }
         return receiver;
     }
@@ -3030,6 +3084,7 @@ private:
         if (moving || asynchronous) advance();
         Expr closure = make_node(moving ? Expr::Kind::MoveClosure : Expr::Kind::Closure, pos, {});
         closure.closure_async = asynchronous;
+        bool trailing_parameter_comma = false;
         if (is_punct("||")) {
             advance();
         } else {
@@ -3048,7 +3103,10 @@ private:
                     closure.params.push_back(std::move(param));
                     if (!is_punct(",")) break;
                     advance();
-                    if (is_punct("|")) break;
+                    if (is_punct("|")) {
+                        trailing_parameter_comma = true;
+                        break;
+                    }
                 }
             }
             mark(formatting::Role::BinderClose);
@@ -3059,7 +3117,13 @@ private:
             closure.closure_result = parse_type();
         }
         if ((!asynchronous && !closure.closure_result.name.empty()) || is_punct("{")) {
-            parse_block(closure.body, moving ? "move closure body" : "closure body");
+            if (asynchronous && closure.params.size() == 1 && closure.params.front().type.name.empty() &&
+                closure.closure_result.name.empty() && !trailing_parameter_comma) {
+                closure.task_binder_block = cur_.pos;
+                closure.omitted_block = omitted_block();
+            }
+            if (closure.omitted_block) consume_omitted_block();
+            else parse_block(closure.body, moving ? "move closure body" : "closure body");
         } else {
             Expr tail = parse_expression();
             closure.body.push_back({Statement::Kind::Tail, tail.pos, {}, {}, {std::move(tail)}});
@@ -3068,7 +3132,7 @@ private:
         return closure;
     }
 
-    Expr parse_primary() {
+    Expr parse_primary(bool pipe_target = false) {
         const Position pos = cur_.pos;
         switch (cur_.kind) {
             case Tok::Number: {
@@ -3112,14 +3176,10 @@ private:
                     syntax_error(pos, "keyword '" + cur_.text + "' cannot start an expression; "
                                       "this construct is not supported in the Salus subset");
                 }
-                return parse_path();
+                return parse_path(pipe_target);
             case Tok::Punct:
                 if (is_punct("||")) return parse_closure(false);
-                if (is_punct("|")) {
-                    // 파이프라인은 아직 지원하지 않는다. 복구 중 '|>'를 매개변수 시작으로 소비하지 않는다.
-                    Lexer lookahead = lexer_;
-                    if (!lookahead.take_char('>')) return parse_closure(false);
-                }
+                if (is_punct("|")) return parse_closure(false);
                 if (is_punct("(")) {
                     LiteralScope scope(*this, true);
                     mark(formatting::Role::GroupOpen);
@@ -3142,6 +3202,7 @@ private:
                         return tuple;
                     }
                     expect_punct(")", "to close the parenthesised expression");
+                    inner.task_binder_block.reset();
                     return inner;
                 }
                 if (is_punct("[")) return parse_array();
@@ -3196,7 +3257,7 @@ private:
     // 전체 텍스트를 유지하며 Call(`Shape::Circle(r)`), 단위 변형이면 Name
     // (`Shape::Empty`), 레코드 변형이면 Construct
     // (`Shape::Box { w, h }`)가 된다. 탐색은 노드를 마지막 세그먼트에 대응시킨다.
-    Expr parse_path() {
+    Expr parse_path(bool pipe_target) {
         const Position pos = cur_.pos;
         std::string path = expect_name("a name");
         if ((path == "loinc" || path == "snomed" || path == "kcd") && is_punct("!")) {
@@ -3268,7 +3329,7 @@ private:
             unexpected("'::' and a function name after the generic arguments");
         }
         if (is_punct("(")) {
-            if (path == "task::scope" || path == "task::timeout_at") return parse_task_scope(pos, path);
+            if (path == "task::scope" || path == "task::timeout_at") return parse_task_scope(pos, path, pipe_target);
             if (locations_ && qualified) locations_->names.emplace(pos, last_pos);
             Expr call = make_node(Expr::Kind::Call, pos, std::move(path));
             parse_arguments(call);
@@ -3297,15 +3358,41 @@ private:
         return make_node(Expr::Kind::Name, pos, std::move(path));
     }
 
+    static bool inline_task_binder(const Expr& expr) {
+        return expr.kind == Expr::Kind::Closure && expr.task_binder_block.has_value();
+    }
+
+    void append_task_body(Expr& node, Expr binder) {
+        node.text = binder.params.front().name;
+        if (locations_) locations_->names.emplace(node.pos, binder.params.front().pos);
+        Expr body = make_node(Expr::Kind::Block, *binder.task_binder_block, {});
+        body.body = std::move(binder.body);
+        body.omitted_block = binder.omitted_block;
+        seal(body);
+        node.args.push_back(std::move(body));
+    }
+
     // 시간 제한 범위에는 클로저 앞에 일반 마감 시한 식이 있다.
-    Expr parse_task_scope(Position pos, const std::string& path) {
+    Expr parse_task_scope(Position pos, const std::string& path, bool pipe_target) {
         DepthGuard guard(*this, pos);
         LiteralScope literals(*this, true);
         advance(); // '('
         const bool timed = path == "task::timeout_at";
         Expr node = make_node(timed ? Expr::Kind::Timeout : Expr::Kind::Scope, pos, {});
+        if (pipe_target && !timed && is_punct(")")) {
+            advance();
+            return node;
+        }
         if (timed) {
-            node.args.push_back(parse_expression());
+            Expr deadline = parse_expression();
+            if (pipe_target && inline_task_binder(deadline)) {
+                append_task_body(node, std::move(deadline));
+                skip_trailing_comma();
+                expect_punct(")", "to close " + path + "(...)");
+                seal(node);
+                return node;
+            }
+            node.args.push_back(std::move(deadline));
             expect_punct(",", "between the deadline and the task scope body");
         }
         if (!is_word("async")) unexpected("'async |name| { ... }' as the " + path + " body");

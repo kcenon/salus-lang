@@ -128,12 +128,12 @@ class SyntaxTests(unittest.TestCase):
 
     def test_expression_heads_calls_and_match_separators(self):
         for text in ("if (P { n: 1 }) {}", "if f(P { n: 1 }) {}", "let x = a |> t.run(2);",
-                     "let y = f(1, opt: 2,);", "let x = (if b {}) else {};",
+                     "let x = a |> opt?.run(2);", "let y = (x |> f(1))?;", "let y = f(1, opt: 2,);", "let x = (if b {}) else {};",
                      "match n { -3..=0 => 1, 1 => {} 2 => 3 }"):
             with self.subTest(text=text):
                 self.snippet(text)
         for text in ("if x == P { n: 1 } {}", "let x = if a {} else {} else {};",
-                     "a |> f;", "a |> f(1) + 2;", "f(opt: 1, 2);",
+                     "a |> f;", "a |> (f(1));", "a |> f(1)?;", "a |> f(1) + 2;", "f(opt: 1, 2);",
                      "match n { 1 => 1 2 => 2 }", "let x = a == b == c;", "fn var() {}"):
             with self.subTest(text=text), self.assertRaises(Problem):
                 self.snippet(text)
