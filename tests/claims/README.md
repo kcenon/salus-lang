@@ -42,7 +42,7 @@ python3 -IB tests/claims/test_claims_harness.py
 | 목록 | 뜻 |
 |---|---|
 | `PROMOTED` | 대장에서 "시험함"인 주장 |
-| `OBSERVED` | 사례는 통과하지만 올리지 않은 주장. 지금은 CL-08이며, 이름에 묶고 쓰지 않은 `Result`가 통과하는 반례가 있어 주장 문장의 범위를 먼저 정해야 한다 |
+| `OBSERVED` | 사례는 통과하지만 올리지 않은 주장. 지금은 없다. CL-08이 여기 있었고, 이름에 묶고 쓰지 않은 `Result`가 통과하는 반례를 처리계에서 고친 뒤 `PROMOTED`로 옮겼다 |
 
 ## 사례를 더할 때
 

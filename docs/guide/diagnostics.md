@@ -33,6 +33,9 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | `cannot assign to immutable binding … declare it with var` | `let`으로 만든 이름에 대입했다. `var`로 선언한다 |
 | `operator … needs two i32 operands … got f64 and i32` | 타입을 적지 않은 숫자는 `f64`다. `let n: i32 = 8;`처럼 타입을 적는다 |
 | `unused Result; handle it or bind it with let _ =` | `Result`를 받고 버렸다. `match`나 `?`로 처리하거나 `let _ = …;`으로 적는다 |
+| ``unused Result bound to `saved` `` · `unused owned future bound to …` | 이름에 묶어 두고 한 번도 읽지 않았다. 그 이름을 `match`·`?`·`.await`로 처리한다. 일부러 버리는 것이면 이름 대신 `let _ = …;`으로 적는다 |
+| ``discard with `let _ =` `` | `var _ = …;`, `let _ \| _ = …;`처럼 다른 철자로 `Result`나 퓨처를 버렸다. `let _ = …;`으로 적는다 |
+| `cannot cast … without losing values` | 원본 타입에 대상이 담지 못하는 값이 있다(`i32 as f32`, `i64 as f64`, `u32 as i32`). 지금 값이 작아도 타입으로 판정한다. 더 넓은 대상(`f64`)을 쓰거나 `try_from`으로 검사한다 |
 | `array index expects i32` | 첨자가 `i32`가 아니다 |
 | `contract predicate expects bool` | `pre`/`post`/`assert`의 조건이 `bool`이 아니다 |
 | 범위 밖 정수 리터럴 | `i32`에 `2147483648`, `u8`에 `256` 같은 값을 줬다 |
