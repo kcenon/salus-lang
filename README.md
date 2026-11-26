@@ -97,7 +97,7 @@ $ salus build --release
 
 | 문서 | 내용 |
 |---|---|
-| [사용자 안내서](docs/guide/README.md) | 지금 동작하는 기능의 입문서: 시작하기, 언어 둘러보기, 안전 타입, 동시성, 도구, 디버깅, 진단 해결, 현재 상태. 예제 43건을 CI가 세 실행기에서 실행한다 |
+| [사용자 안내서](docs/guide/README.md) | 지금 동작하는 기능의 입문서: 시작하기, 언어 둘러보기, 안전 타입, 동시성, 도구, 디버깅, [실습](docs/guide/tutorial.md), [빠른 참조](docs/guide/cheatsheet.md), [C++·Rust 대응](docs/guide/from-cpp-rust.md), 진단 해결, [자주 묻는 질문](docs/guide/faq.md), [용어집](docs/guide/glossary.md), 현재 상태. 예제 49건을 CI가 세 실행기에서 실행한다 |
 | [01-concept](docs/01-concept.md) | 왜 만드는가, 설계 원칙과 우선순위, 책에서 가져온 것 |
 | [02-syntax](docs/02-syntax.md) | 문법 투어, C++/Rust 대응표 |
 | [03-safety](docs/03-safety.md) | 소유권, UB 제거, 계약, 단위·범위·PHI 타입, 실패 모델 |
@@ -117,7 +117,7 @@ $ salus build --release
 
 개발 작업 하나를 완료할 때마다 루트 `README.md`의 해당 절에 변경 내용과 확인 방법을 함께 반영한다. 세부 사용법이나 검증 기록이 별도 문서에 있으면 그 위치를 연결한다.
 
-문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-26 기준 블록 90개와 파일 60개의 통과 결과는 `design syntax: 150/150 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
+문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-26 기준 블록 96개와 파일 60개의 통과 결과는 `design syntax: 156/156 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
 
@@ -333,6 +333,8 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 ## 6. 상태
 
 개발 작업을 하나 마칠 때마다 같은 커밋에서 루트 `README.md`를 갱신한다. 달라진 동작과 직접 확인할 명령이나 예제, 기대 결과를 해당 절에 적는다.
+
+사용자 안내서에 다섯 문서를 더했다. [실습](docs/guide/tutorial.md)은 수액 주입 점검기 하나를 처음부터 만들며 단위, 범위 타입, `Result`, 입력 처리, 테스트, 요구사항 추적, 프로젝트 파일, 디버거를 차례로 쓴다. [C++·Rust 개발자를 위한 안내](docs/guide/from-cpp-rust.md)는 두 언어의 습관이 시제품에서 어떻게 달라지는지를 실측한 동작으로 적었고, [빠른 참조](docs/guide/cheatsheet.md)는 문법·명령·진단 코드를 한 장에 모았다. [자주 묻는 질문](docs/guide/faq.md)과 [용어집](docs/guide/glossary.md)은 쓸 수 있는 범위와 문서의 용어를 정리한다. 새 예제 6건을 더해 안내서 예제는 49건(실행 40, 오류 9)이다. `make -C compiler/prototype` 뒤 `python3 -IB tests/doc/test_guide_examples.py`가 실습 완성본의 출력 `1 of 4 accepted`와 오버플로 예제의 종료 코드 1을 AST·MIR·네이티브에서 대조하고, `python3 -B tools/doccheck/check.py --syntax`는 `design syntax: 156/156 passed`를 낸다.
 
 DICOM 루프백 실습에 Study Root 조회·전송을 더했다. `qr_scp.sal`이 보관 파일의 경로 목록을 색인해 C-FIND·C-MOVE·C-GET 요청을 처리하고, `find_scu.sal`·`move_scu.sal`·`get_scu.sal`이 요청을 보낸다. `make -C compiler/prototype` 뒤 `compiler/prototype/build/salus test --engines=both examples/dicom`이 식별자 코덱·매칭·명령 인코딩과 소켓 없는 프로토콜 왕복을 세 실행기에서 확인한다. 실제 통신은 `tests/dicom`이 Salus끼리와 pynetdicom 3.0.4 양방향으로 확인하고(가상 환경 준비는 실습 안내에 있다), `tests/dicom/test_dcmtk.sh`가 `kcenon/dcmtk-docker`의 DCMTK 3.6.9와 Linux 컨테이너에서 세 실행기 양방향으로 확인한다. DCMTK와 붙였을 때 나온 C-GET 연결 협상의 두 문제(16,384바이트를 넘는 연결 요청의 거절, 중복된 Role Selection 응답의 거절)를 고쳤다. 꺼진 목적지로의 C-MOVE는 `failed-uids …`와 `status 49153`(`C001H`)을 출력하고 수신기는 계속 동작한다. 이를 위해 연결 실패를 값으로 받는 내장 `tcp::try_connect_loopback_plaintext`와 `tcp::connect_status`를 더했다. 제품의 미니 PACS는 P4 범위이며 이것은 합성 데이터와 평문 루프백 전용의 선행 실습이다. [실행 방법과 지원 프로필](examples/dicom/README.md#queryretrieve-지원-프로필) · [표준 원문 확인과 검증 기록](docs/prereg/dicom-network.md#queryretrieve-루프백-실습)
 
