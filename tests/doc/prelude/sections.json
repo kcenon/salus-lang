@@ -1,6 +1,17 @@
 [
   {
     "path": "docs/02-syntax.md",
+    "line": 114,
+    "snippet_sha256": "618864074a76d4b2d77f5c0d814c2e70674903fcc95caa621b0366e5ab1cf881",
+    "doc_modules": [
+      {"module": "med.doc_connect", "source": "tests/doc/prelude/med/doc_connect.sal"}
+    ],
+    "doc_imports": {
+      "med.doc_connect": ["Conn"]
+    }
+  },
+  {
+    "path": "docs/02-syntax.md",
     "line": 219,
     "snippet_sha256": "80ee33aaa169c272178cb6b0bedad25ddf043ce5d519ed6cf04e6e0ae10766d6",
     "project": "tests/doc/prelude/db.salproj",

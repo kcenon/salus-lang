@@ -792,11 +792,32 @@ struct audit { fn recoveries() -> Feed { feed() } }
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 114))
         marker = {"path": path, "line": 114, "kind": "block", "mode": "normal",
                   "detail": "normal", "expectations": []}
-        original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
-        self.assertEqual(original["status"], "blocked", original)
-        self.assertEqual([(d["line"], d["column"], d["code"]) for d in original["diagnostics"]],
-                         [(119, 50, "E_TYPE")])
-        self.assertIn("unsupported type `Duration`", original["diagnostics"][0]["message"])
+        section = audit.section_for(snippet, audit.documented_sections(ROOT))
+        original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
+        self.assertEqual((original["status"], original["wrapper"], original["diagnostics"]),
+                         ("accepted", "async-result-void", []), original)
+        raw = "\n".join(snippet.lines)
+        self.assertEqual(original["snippet_sha256"], sha256(raw.encode()).hexdigest())
+        self.assertEqual([piece for piece in audit.compiler_pieces(snippet_layout(self.grammar, snippet),
+                          doc_imports=section["doc_imports"]) if piece[1] >= 0], [(raw, 0)])
+        unregistered = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(unregistered["status"], "blocked", unregistered)
+        [error] = unregistered["diagnostics"]
+        self.assertEqual((error["line"], error["column"], error["origin"], error["code"]),
+                         (119, 71, "source", "E_TYPE"))
+        self.assertIn("unsupported type `Conn`", error["message"])
+        for needle, replacement, location, description in (
+            ("30[s]", "0.5[s]", (119, 61), "default for parameter `timeout`"),
+            ("port: 11112", "port: true", (120, 37), "argument 2 (`port`)"),
+        ):
+            with self.subTest(replacement=replacement):
+                altered = snippet._replace(lines=[row.replace(needle, replacement) for row in snippet.lines])
+                result = audit.check_snippet(ROOT, SALUS, altered, marker, self.grammar, [], {}, section)
+                self.assertEqual(result["status"], "blocked", result)
+                [diagnostic] = result["diagnostics"]
+                self.assertEqual((diagnostic["line"], diagnostic["column"]), location)
+                self.assertEqual((diagnostic["origin"], diagnostic["code"]), ("source", "E_TYPE"))
+                self.assertIn(description, diagnostic["message"])
         bmi = "\n".join(snippet.lines[:3])
         self.assertEqual(sha256(bmi.encode()).hexdigest(), "f7e8763811e808afd57b0c06f2f1321fa1a764ecdf0e6a3b7c998efcc8077c19")
         source = self.put("bmi.sal", "module bmi_witness;\n" + "\n" * 112 + bmi +
@@ -1743,7 +1764,7 @@ fn check(fhir: &Client) -> Result<void> {
         self.assertIn("[E_SYNTAX]", linked.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
-    def test_nominal_result_signatures_do_not_remove_the_original_duration_error(self):
+    def test_original_connect_signature_checks_nominal_result_and_duration(self):
         path = ROOT / "docs/02-syntax.md"
         connect = path.read_text(encoding="utf-8").splitlines()[118]
         self.assertIn("-> Result<Conn> { ... }", connect)
@@ -1751,8 +1772,7 @@ fn check(fhir: &Client) -> Result<void> {
         prefix = "module connection_example;\nstruct Conn;\n"
         original = subprocess.run(args, input=prefix + "\n" * 116 + connect + "\n", text=True,
                                   capture_output=True, timeout=10)
-        self.assertEqual((original.returncode, original.stdout), (1, ""))
-        self.assertIn(f"{path}:119:50: [E_TYPE] unsupported type `Duration`", original.stderr)
+        self.assertEqual((original.returncode, original.stdout, original.stderr), (0, "", ""))
 
         scoped = prefix + '''fn connect(host: &str, port: u16 = 104) -> Result<Conn> { ... }
 fn read() -> Result<Conn> { connect("pacs.local", port: 11112) }

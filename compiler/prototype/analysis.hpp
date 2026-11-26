@@ -149,7 +149,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
-                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew };
+                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, DurationFromSeconds };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /

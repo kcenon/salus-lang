@@ -73,7 +73,7 @@ struct StructShape {
 
 enum class Op {
     Integer, Float, QuietNaN, FloatMin, FloatMax, FloatIsNan, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
-    Scale, ScaleI32, ScaleI64, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
+    Scale, ScaleI32, ScaleI64, DurationFromSeconds, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
     MakeArray, RepeatArray, IndexArray, TakeElement, MakeStruct, Field, TakeField, StoreField, Drop,
     ArcWrap, ArcClone, ArcBorrow,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,

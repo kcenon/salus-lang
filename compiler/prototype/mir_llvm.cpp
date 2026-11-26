@@ -60,6 +60,7 @@
 // 실패 시 null을 반환하고 호출 지점이 런타임 패닉을 일으킨다.
 
 #include "mir.hpp"
+#include "duration.hpp"
 #include "float_bounds.hpp"
 #include "schedule_path.hpp"
 #include "replay_fingerprint.hpp"
@@ -253,6 +254,7 @@ struct RuntimeUse {
     bool write_u32 = false;
     bool write_i64 = false;
     bool write_i64_quantity = false;
+    bool duration_from_seconds = false;
     bool write_range = false;
     bool write_f64 = false;
     bool write_quantity = false;
@@ -357,6 +359,7 @@ struct RuntimeUse {
             {write_u32, "declare void @salus_write_u32(i32)"},
             {write_i64, "declare void @salus_write_i64(i64)"},
             {write_i64_quantity, "declare void @salus_write_i64_quantity(i64, ptr, i64)"},
+            {duration_from_seconds, "declare i32 @salus_duration_from_secs(double, ptr)"},
             {write_range, "declare void @salus_write_range(ptr)"},
             {write_f64, "declare void @salus_write_f64(double)"},
             {write_quantity, "declare void @salus_write_quantity(double, ptr, i64)"},
@@ -1099,6 +1102,22 @@ private:
             line(ok + " = icmp eq i128 " + back + ", " + product);
             check(ok, ins.pos, "panic.integer-overflow", "i64 unit conversion overflow");
             store(ins.dst, Type::I64, result);
+            return;
+        }
+        case Op::DurationFromSeconds: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::F64 || slot_type(ins.dst) != Type::I64)
+                invalid("invalid Duration conversion types");
+            ctx_.runtime.duration_from_seconds = true;
+            const std::string seconds = load(src);
+            const std::string status = temp();
+            const std::string finite = temp();
+            const std::string in_range = temp();
+            line(status + " = call i32 @salus_duration_from_secs(double " + seconds + ", ptr " + slot_name(ins.dst) + ")");
+            line(finite + " = icmp ne i32 " + status + ", " + std::to_string(static_cast<int>(DurationError::NonFinite)));
+            check(finite, ins.pos, "panic.float-overflow", duration_error(DurationError::NonFinite));
+            line(in_range + " = icmp eq i32 " + status + ", 0");
+            check(in_range, ins.pos, "panic.integer-overflow", duration_error(DurationError::Overflow));
             return;
         }
         case Op::Protect: {

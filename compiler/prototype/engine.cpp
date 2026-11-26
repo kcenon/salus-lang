@@ -16,6 +16,7 @@
 
 #include "analysis.hpp"
 #include "arc_storage.hpp"
+#include "duration.hpp"
 #include "float_bounds.hpp"
 #include "i32.hpp"
 #include "modules.hpp"
@@ -286,6 +287,15 @@ bool is_i64_quantity(const Type& type) {
     return type.kind == Kind::Int64 && type.quantity;
 }
 
+const Type& duration_type() {
+    static const Type type = [] {
+        Type result = number_type(parse_unit("ns", Position{}), true);
+        result.kind = Kind::Int64;
+        return result;
+    }();
+    return type;
+}
+
 const Type* literal_context(const Type& t) {
     return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
         (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
@@ -538,6 +548,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         return simple_type(Kind::Int32);
     }
     if (s == "i64") return simple_type(Kind::Int64);
+    if (s == "Duration") return duration_type();
     if (s == "u8") return simple_type(Kind::UInt8);
     if (s == "u16") return simple_type(Kind::UInt16);
     if (s == "u32") return simple_type(Kind::UInt32);
@@ -1220,12 +1231,18 @@ private:
         return e.text == "f64::NAN" && !imported_module("f64", e.text, e.pos);
     }
 
+    bool builtin_duration_constructor(const Expr& e) const {
+        return e.kind == Expr::Kind::Call && !e.closure_invocation && e.text == "Duration::from_secs_f64" &&
+               !imported_module("Duration", e.text, e.pos) && !nominal("Duration", e.pos);
+    }
+
     static bool constexpr_arithmetic(std::string_view op) {
         return op == "+" || op == "-" || op == "*" || op == "/";
     }
 
     static bool constexpr_cast(const Expr& e) {
-        return e.kind == Expr::Kind::Cast && (e.text.starts_with("i32[") || e.text.starts_with("i64["));
+        return e.kind == Expr::Kind::Cast &&
+            (e.text.starts_with("i32[") || e.text.starts_with("i64[") || e.text == "Duration");
     }
 
     void require_constant_expression(const Expr& e, const Scope* locals = nullptr) const {
@@ -1245,6 +1262,8 @@ private:
         const bool unary = e.kind == K::Unary && (e.text == "+" || e.text == "-" || e.text == "!");
         const bool binary = e.kind == K::Binary && (constexpr_arithmetic(e.text) || is_short_circuit(e.text));
         const bool call = e.kind == K::Call && !e.closure_invocation;
+        if (builtin_duration_constructor(e))
+            fail(e.pos, "E_TYPE", "a constant expression can only call a constexpr fn");
         if (!unary && !binary && !constexpr_cast(e) && !call)
             fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
         for (const Expr& arg : e.args) require_constant_expression(arg, locals);
@@ -1751,7 +1770,7 @@ private:
             if (lookup == TypeLookup::CoordinateFrame && (path == "Lps" || path == "Ras")) return nullptr;
             // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
             static const std::unordered_set<std::string_view> builtin = {
-                "void", "f64", "i32", "bool", "str", "String", "PatientId", "Range", "Channel", atomic_name};
+                "void", "f64", "i32", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel", atomic_name};
             if (is_identifier(path) && !builtin.contains(path) && !is_live_handle_name(path)) {
                 if (const std::string hint = imported_type_hint(pos.file, path); !hint.empty())
                     fail(pos, "E_NAME", "unknown type `" + path + "` in this file" + hint);
@@ -3727,7 +3746,7 @@ private:
         return static_cast<std::uint32_t>(result);
     }
 
-    std::optional<Type> check_i64_literal(const Expr& e, const Type& expected) {
+    std::optional<Type> check_i64_literal(const Expr& e, const Type& expected, bool contextual_duration = true) {
         const bool negative = e.kind == Expr::Kind::Unary && e.text == "-";
         const Expr& literal = negative ? e.args.front() : e;
         const Expr* quantity = expected.quantity ? integer_quantity_literal(e) : nullptr;
@@ -3749,6 +3768,14 @@ private:
         else {
             const auto value = static_cast<std::int64_t>(*magnitude);
             info.i64_literal = negative ? -value : value;
+        }
+        // 나노초 별칭 문맥에서는 끝까지 정수인 단위 리터럴만 환산한다. 이름이나
+        // 계산으로 얻은 다른 척도의 값은 check_i64_literal에 들어오지 않는다.
+        if (quantity && contextual_duration && same_type(expected, duration_type()) && info.type.unit != expected.unit) {
+            const auto factor = i64_unit_scale(info.type.unit, expected.unit, e.pos, IntegerUnitContext::DurationLiteral);
+            try { info.i64_literal = eval_i64_scale(*info.i64_literal, factor, e.pos); }
+            catch (const Diagnostic& error) { fail(error.pos, "E_TYPE", error.message + " in duration literal"); }
+            info.type = expected;
         }
         return record(e, std::move(info));
     }
@@ -5165,6 +5192,9 @@ private:
             return check_some(e, scope, want_i32, expect, path);
         ExprInfo info;
 
+        if (builtin_duration_constructor(e))
+            return check_duration_conversion(e, path, scope);
+
         constexpr std::string_view arc_open = "Arc::<", arc_close = ">::new";
         const bool arc_explicit = path.starts_with(arc_open) && path.ends_with(arc_close);
         if (!owner && (path == "Arc::new" || arc_explicit) && !imported_module("Arc", path, e.pos)) {
@@ -5422,6 +5452,36 @@ private:
 
     // 인자 목록은 소스 순서 그대로 두고 슬롯 대응만 만든다. 생략된 슬롯에는 선언에서
     // 검사한 기본식을 연결한다. 클로저 캡처의 숨은 슬롯은 이름 인자에서 접근할 수 없다.
+    Type check_duration_conversion(const Expr& e, const std::string& path, const Scope& scope) {
+        static const Function signature = [] {
+            Function fn{};
+            fn.params.resize(2);
+            fn.params[0].name = "seconds";
+            fn.params[1].name = "round";
+            return fn;
+        }();
+        if (e.argument_labels.empty())
+            fail(e.pos, "E_TYPE", "`Duration::from_secs_f64` requires explicit `round: Nearest`");
+        ExprInfo info;
+        bind_arguments(e, signature, path, 0, info, false);
+        const auto seconds_slot = info.argument_slot(0) == 0 ? 0 : 1;
+        const auto mode_slot = 1 - seconds_slot;
+        const Expr& mode = e.args[mode_slot];
+        if (e.argument_labels[mode_slot].name != "round" || mode.kind != Expr::Kind::Name ||
+            mode.text != "Nearest" || scope.find(mode.text) || named_constant(mode))
+            fail(mode.pos, "E_TYPE", "the rounding mode must be explicitly written as `round: Nearest`");
+        record(mode, void_type()); // 모드는 런타임에 평가하는 값이 아니다.
+        const Expr& seconds = e.args[seconds_slot];
+        const Type input = check_expr(seconds, scope);
+        const Type expected = number_type(Unit{}, false);
+        require_signature_type(expected, input, seconds.pos, "seconds");
+        if (input.quantity)
+            fail(seconds.pos, "E_UNIT", "seconds must be an f64 without a unit");
+        info.type = input.kind == Kind::Never ? input : duration_type();
+        info.builtin = Builtin::DurationFromSeconds;
+        return record(e, std::move(info));
+    }
+
     void bind_arguments(const Expr& e, const Function& fn, const std::string& path,
                         std::size_t hidden, ExprInfo& info, bool resolve_defaults = true) {
         const std::size_t count = fn.params.size() - hidden;
@@ -6695,8 +6755,12 @@ private:
         // `as i32`는 리터럴 산술에 정수 문맥을 제공하고,
         // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
         const Type target = scoped_type(e.text, e.pos);
+        if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
+            !is_i32_quantity(target) && !is_i64_quantity(target))
+            fail(e.pos, "E_TYPE", "constexpr evaluation supports only integer unit casts");
         const Expr& operand = e.args.front();
-        const Type source = check_expected(operand, scope, target);
+        const Type source = is_i64_quantity(target) && integer_quantity_literal(operand)
+            ? *check_i64_literal(operand, target, false) : check_expected(operand, scope, target);
         if (target.kind == Kind::Void) {
             fail(e.pos, "E_TYPE", "cannot cast to void");
         }
@@ -8031,6 +8095,14 @@ private:
             box.object->owner = handle.object->children;
             handle.object->arc = std::move(arc);
             co_return handle;
+        }
+        case Builtin::DurationFromSeconds: {
+            const auto seconds = co_await eval(e.args[meta.argument_slot(0) == 0 ? 0 : 1], env);
+            Value value;
+            const auto error = round_duration_seconds(seconds.number, value.i64);
+            if (error != DurationError::None)
+                fail(e.pos, "E_RUNTIME", std::string(duration_error(error)));
+            co_return value;
         }
         case Builtin::StringFrom:
             co_return co_await borrow(e.args.front(), env);

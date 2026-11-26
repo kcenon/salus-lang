@@ -4,6 +4,7 @@
 #include "mir_reload.hpp"
 
 #include "i32.hpp"
+#include "duration.hpp"
 #include "float_bounds.hpp"
 #include "mir_breakpoints.hpp"
 #include "scalar_io.hpp"
@@ -880,6 +881,16 @@ void Machine::step() {
             fail("overflow", inst.pos, error.message);
         }
         break;
+    case Op::DurationFromSeconds: {
+        std::int64_t value = 0;
+        const auto error = round_duration_seconds(as<double>(arg(frame, inst, 0)), value);
+        if (error != DurationError::None) {
+            hit(error == DurationError::NonFinite ? "panic.float-overflow" : "panic.integer-overflow", inst.pos);
+            fail("overflow", inst.pos, std::string(duration_error(error)));
+        }
+        store(frame, inst.dst, value);
+        break;
+    }
     case Op::Protect:
         store(frame, inst.dst, Protected{as<std::string>(arg(frame, inst, 0))});
         break;

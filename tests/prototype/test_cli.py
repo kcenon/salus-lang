@@ -15915,6 +15915,138 @@ fn main() {
                 self.reject(program(body), "E_UNIT")
         self.valid(program("let x: f64[mg / h] = 10[mg / h]; io::println(x);"), "10 mg/h\n")
 
+    def test_duration_alias_and_context_use_exact_integer_literals_in_all_engines(self):
+        source = """module proof;
+const EXACT: Duration = 9007199254740993[ns];
+const MILLIS: i64[ns] = in_nanos(500[ms]);
+constexpr fn in_nanos(t: i64[ms]) -> Duration { t as Duration }
+fn from_ns(t: i64[ns]) -> Duration { t }
+fn from_duration(t: Duration) -> i64[ns] { t }
+fn timeout(t: Duration = 30[s]) -> i64[ns] { t }
+fn main() {
+    let a: Option<Duration> = Some(500[ms]);
+    let b: Option<i64[ns]> = a;
+    let c: [Duration; 2] = [30[s], 500[ms]];
+    let elapsed: i64[ms] = 500[ms];
+    io::println(from_duration(from_ns(EXACT)));
+    io::println(timeout());
+    io::println(timeout(t: 500[ms]));
+    io::println(from_ns(1[min]));
+    io::println(elapsed as Duration);
+    io::println(MILLIS == c[1]);
+    if let Some(n) = b { io::println(n); }
+}
+"""
+        self.write(source)
+        expected = (0, "9007199254740993 ns\n30000000000 ns\n500000000 ns\n60000000000 ns\n"
+                       "500000000 ns\ntrue\n500000000 ns\n", "")
+        self.assert_engines(expected)
+        formatted = self.fmt(source.encode())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines(expected)
+
+        for code, text, hint in (
+            ("E_TYPE", "0.5[s]", "expects i64[ns]"),
+            ("E_TYPE", "0.5", "expects i64[ns]"),
+            ("E_UNIT", "500", "but receives i64"),
+            ("E_UNIT", "1[mg]", "the units measure different quantities"),
+            ("E_UNIT", "1[ns.ms/s]", "could lose a remainder"),
+            ("E_TYPE", "9223372037[s]", "overflow in duration literal"),
+            ("E_TYPE", "-9223372037[s]", "overflow in duration literal"),
+        ):
+            with self.subTest(text=text):
+                self.assertIn(hint, self.reject(f"module proof; const D: Duration = {text}; fn main() {{}}", code))
+        self.assertIn("must be explicit", self.reject(
+            "module proof; fn f(t: i64[s]) -> Duration { t } fn main() {}", "E_UNIT"))
+
+    def test_duration_explicit_nearest_rounds_exact_binary64_and_diagnoses_errors(self):
+        samples = (
+            "0.5", "-0.5", "-0.0", "0.0009765625", "-0.0009765625", "0.0000000004999999999",
+            "0.0000000005", "-0.0000000005", "5e-324", "-5e-324",
+            "9223372036.854774", "-9223372036.854774",
+        )
+        expected = []
+        for literal in samples:
+            ns = Fraction.from_float(float(literal)) * 10 ** 9
+            magnitude = int(abs(ns) + Fraction(1, 2))
+            expected.append(f"{-magnitude if ns < 0 else magnitude} ns\n")
+        body = "\n".join(f"io::println(convert({literal}));" for literal in samples)
+        self.write("module proof;\n"
+                   "fn convert(x: f64) -> Duration { Duration::from_secs_f64(x, round: Nearest) }\n"
+                   "fn once() -> f64 { io::println(\"once\"); 0.5 }\n"
+                   f"fn main() {{ {body}\n"
+                   "io::println(Duration::from_secs_f64(round: Nearest, seconds: once())); }")
+        self.assert_engines((0, "".join(expected) + "once\n500000000 ns\n", ""))
+        for args, code, hint in (
+            ("0.5", "E_TYPE", "requires explicit"),
+            ("0.5, Nearest", "E_TYPE", "requires explicit"),
+            ("0.5, round: Down", "E_TYPE", "must be explicitly written"),
+            ("0.5, round: true", "E_TYPE", "must be explicitly written"),
+            ("0.5, mode: Nearest", "E_NAME", "no parameter named"),
+            ("0.5[s], round: Nearest", "E_UNIT", "expects f64"),
+            ("0.5[1], round: Nearest", "E_UNIT", "without a unit"),
+            ("true, round: Nearest", "E_TYPE", "expects f64"),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(hint, self.reject(program(f"let _ = Duration::from_secs_f64({args});"), code))
+        for value, hint in (
+            ("f64::NAN", "Duration conversion requires finite seconds"),
+            ("9223372036.854776", "Duration conversion is outside the signed 64-bit nanosecond range"),
+            ("-9223372036.854776", "Duration conversion is outside the signed 64-bit nanosecond range"),
+        ):
+            with self.subTest(value=value):
+                self.write("module proof;\nfn convert(x: f64) -> Duration { Duration::from_secs_f64(x, round: Nearest) }\n"
+                           f"fn main() {{ io::println(\"before\"); io::println(convert({value})); }}")
+                self.assert_engines((1, "before\n", f"{self.source}:2:34: [E_RUNTIME] {hint}\n"))
+        self.assertIn("can only call", self.reject(
+            "module proof; const D: Duration = Duration::from_secs_f64(0.5, round: Nearest); fn main() {}",
+            "E_TYPE"))
+
+    def test_duration_builtin_preserves_user_function_and_type_lookup(self):
+        self.modules({"policy.sal": """module policy;
+export fn from_secs_f64(v: i32) -> i32 { v + 1 }
+export struct Duration;
+"""})
+        self.write("""module proof;
+import policy;
+fn main() {
+    let d: Duration = 500[ms];
+    let local: policy::Duration = policy::Duration {};
+    io::println(d);
+    io::println(Duration::from_secs_f64(0.5, round: Nearest));
+}
+""")
+        self.assert_engines((0, "500000000 ns\n500000000 ns\n", ""))
+        self.write("""module proof;
+import policy as Duration;
+fn main() {
+    let d: i64[ns] = 500[ms];
+    io::println(d);
+    io::println(Duration::from_secs_f64(9));
+}
+""")
+        self.assert_engines((0, "500000000 ns\n10\n", ""))
+        self.write("""module proof;
+struct Duration { fn from_secs_f64(v: i32) -> i32 { v } }
+fn main() {
+    let subject: Duration = Duration {};
+    io::println(Duration::from_secs_f64(9));
+}
+""")
+        self.assert_engines((0, "9\n", ""))
+        message = self.reject("""module proof;
+struct Box {
+    fn evaluate<Duration>(&self, input: Duration) -> i32 {
+        constexpr fn convert(x: f64) -> i32 { let converted = x as Duration; 1 }
+        convert(0.5)
+    }
+}
+fn main() { let b = Box {}; let _ = b.evaluate::<f64>(0.5); }
+""", "E_TYPE", 4)
+        self.assertIn("only integer unit casts", message)
+
     def test_i64_quantity_uses_full_width_at_compile_time_and_runtime(self):
         source = """module proof;
 const EXACT: i64[ns] = 9007199254740993[ns];

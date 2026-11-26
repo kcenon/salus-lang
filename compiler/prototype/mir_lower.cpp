@@ -1527,6 +1527,7 @@ private:
         const bool borrowed_method = e.kind == K::Method &&
             (!meta.callee || !meta.callee->has_receiver() || meta.callee->borrowed_receiver());
         for (Index n = 0; n < e.args.size(); ++n) {
+            if (meta.builtin == B::DurationFromSeconds && meta.argument_slot(n) == 1) continue;
             const bool receiver = n == 0 && (projection || borrowed_method);
             const bool borrowed = n < meta.borrowed_args.size() && meta.borrowed_args[n];
             Index value = expression(e.args[n], scope, receiver || borrowed);
@@ -1613,6 +1614,10 @@ private:
             }
         } else {
             switch (meta.builtin) {
+            case B::DurationFromSeconds:
+                args.resize(1); // 나머지 슬롯은 검사한 반올림 표기다.
+                op = Op::DurationFromSeconds;
+                break;
             case B::VecNew: op = Op::MakeStruct; break;
             case B::ArcNew: {
                 const Index box = slot(type);

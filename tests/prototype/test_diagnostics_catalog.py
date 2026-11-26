@@ -1300,6 +1300,9 @@ MIR_CASES = (
          "module m;\nstruct Held { fn code(&self) -> i32 { 7 } }\n"
          "fn main() { let first = Arc::new(Held {}); let second = first.clone(); io::println(second.code()); }\n",
          (0, "7\n", ""), MIR, mir=(("meta.builtin", "ArcNew"), ("meta.method", "ArcClone"))),
+    Case("OK-mir-duration", "명시적 초 변환은 반올림 후 i64[ns]를 반환한다", MIR_BASIS,
+         "module m;\nfn main() { io::println(Duration::from_secs_f64(0.5, round: Nearest)); }\n",
+         (0, "500000000 ns\n", ""), MIR, mir=(("meta.builtin", "DurationFromSeconds"),)),
     Case("OK-mir-channel-task", "채널 생성·송수신, task::scope와 s.spawn(메서드 switch 앞의 Spawn 분기), .await를 MIR이 낮춘다",
          f"{MIR_BASIS}, :835 (Spawn·SpawnJob 분기); docs/usage.md#채널의-수신-순서-확인하기",
          "module m;\nasync fn give(out: Channel<i32>) { out.send(7).await; }\nasync fn main() {\n"

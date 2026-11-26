@@ -1,3 +1,4 @@
+#include "duration.hpp"
 #include "native_record.hpp"
 #include "scalar_io.hpp"
 
@@ -9,6 +10,10 @@
 // 정수/부동소수점 연산, 제어 흐름, 호출은 생성된 LLVM 모듈에 있다.
 // 이 호스트 호출은 바이트 문자열, I/O, 프로세스 종료를 처리한다.
 extern "C" {
+
+std::int32_t salus_duration_from_secs(double seconds, std::int64_t* nanos) {
+    return static_cast<std::int32_t>(salus::round_duration_seconds(seconds, *nanos));
+}
 
 void salus_write_i32(std::int32_t n) { std::cout << std::to_string(n) << '\n'; }
 void salus_write_i32_quantity(std::int32_t n, const char* unit, std::int64_t size) {

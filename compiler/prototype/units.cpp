@@ -3,7 +3,7 @@
 // 지원하는 단위 기호는 아래와 같고 대소문자를 구분한다.
 //   무차원        : 1, %                     (% = 1/100)
 //   질량          : ug, mg, g, kg
-//   시간          : ms, s, min, h            (min = 60 s, h = 3600 s)
+//   시간          : ns, ms, s, min, h            (min = 60 s, h = 3600 s)
 //   길이/부피     : mm, cm, m, mL, L         (mL = 1e-6 m^3, L = 1e-3 m^3)
 //   압력          : mm[Hg]                   (UCUM 2.2: 133322 g/(m·s²))
 //   온도          : K, [degR]                비율 단위 ([degR] = 5/9 K)
@@ -585,9 +585,10 @@ UnitConversion unit_conversion(const Unit& from, const Unit& to, Position pos,
 }
 
 static std::uint64_t integer_unit_scale(const Unit& from, const Unit& to, Position pos,
-                                        std::uint64_t limit, std::string_view type) {
+                                        std::uint64_t limit, std::string_view type, IntegerUnitContext context) {
     const auto typed = [&](const Unit& unit) { return std::string(type) + "[" + unit_text(unit) + "]"; };
-    const auto prefix = "cannot convert " + typed(from) + " to " + typed(to) + " with `as`: ";
+    const auto prefix = "cannot convert " + typed(from) + " to " + typed(to) +
+        (context == IntegerUnitContext::Cast ? " with `as`: " : " in a duration literal: ");
     const Analysis source = analyse(from), target = analyse(to);
     if (!(source.dim == target.dim)) fail(pos, prefix + "the units measure different quantities");
     const Atom* from_point = point_atom(from);
@@ -611,11 +612,11 @@ static std::uint64_t integer_unit_scale(const Unit& from, const Unit& to, Positi
 }
 
 std::int64_t i32_unit_scale(const Unit& from, const Unit& to, Position pos) {
-    return static_cast<std::int64_t>(integer_unit_scale(from, to, pos, i32_unit_scale_limit, "i32"));
+    return static_cast<std::int64_t>(integer_unit_scale(from, to, pos, i32_unit_scale_limit, "i32", IntegerUnitContext::Cast));
 }
 
-std::uint64_t i64_unit_scale(const Unit& from, const Unit& to, Position pos) {
-    return integer_unit_scale(from, to, pos, i64_unit_scale_limit, "i64");
+std::uint64_t i64_unit_scale(const Unit& from, const Unit& to, Position pos, IntegerUnitContext context) {
+    return integer_unit_scale(from, to, pos, i64_unit_scale_limit, "i64", context);
 }
 
 double convert_unit_value(double value, double scale, double offset) {
