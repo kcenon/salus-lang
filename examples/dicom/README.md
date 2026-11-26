@@ -151,8 +151,12 @@ printf '%s\nSALUS\n%s\nSERIES\n2.25.902.1\n2.25.903.1\n' 12345 "$work/received" 
 ## 프로토콜과 오류
 
 - UL 헤더·아이템 길이는 big endian이다. 명령 집합의 필드는 협상 값과 별개의 Implicit VR Little Endian이다. [PS3.8 §9.3](https://dicom.nema.org/medical/dicom/current/output/chtml/part08/sect_9.3.html) · [PS3.7 §9.3.5](https://dicom.nema.org/medical/dicom/current/output/chtml/part07/sect_9.3.5.html)
-- SCP는 Verification SOP Class와 기본 전송 구문 Implicit VR Little Endian을 협상한다. 제안한 문맥마다 수락 또는 거절 결과를 보낸다. 요청 하나에 여러 PDV가 들어오거나 여러 PDU에 걸쳐 명령이 들어와도 같은 문맥에서 재조립한다. 송신할 때는 상대가 협상에서 광고한 P-DATA 본문 크기를 지킨다. [PS3.8 Annex D](https://dicom.nema.org/medical/dicom/current/output/chtml/part08/chapter_D.html) · [PS3.8 Annex E](https://dicom.nema.org/medical/dicom/current/output/chtml/part08/chapter_E.html)
-- SCP는 PDU 본문을 최대 16,384바이트, 명령을 최대 1,024바이트로 받는다. `peer-eof`는 새 PDU가 시작하기 전의 EOF, `truncated-pdu`는 프레임 중간의 EOF다. 형식 위반은 A-ABORT를 보내고 `protocol-error`를 출력한다. 피어가 A-ABORT를 보내면 `peer-abort`를 출력하고 닫는다. 예제는 10초 동안 연결을 기다리고, 연결 뒤 읽기와 쓰기에는 각 요청에서 3초 제한을 사용한다.
+- SCP는 A-ASSOCIATE-RQ 본문을 최대 65,536바이트까지 받고, 본문에 메모리를 배정하기 전에 헤더의 길이를 확인한다. 홀수 ID 1~255로 최대 128개 표현 문맥을 제안할 수 있다. 제안한 모든 문맥에 수락(0), 미지원 추상 구문(3), 미지원 전송 구문(4) 중 하나로 응답한다.
+- SCU는 A-ASSOCIATE-AC의 표현 문맥 결과를 ID로 대응시킨다. 제안하지 않은 ID, 중복 ID 또는 제안하지 않은 전송 구문의 수락은 프로토콜 오류다. User Information 하위 항목은 순서에 관계없이 읽고, 올바른 길이를 가진 미인식 항목은 건너뛴다.
+- SCP와 SCU는 모든 Role Selection(54H) 항목에서 본문 길이가 5바이트 이상이고 UID 길이 값과 4바이트를 합한 값이 본문 길이와 일치하는지, 두 역할 바이트가 각각 0 또는 1인지 검사한다. CT Image Storage의 동일한 역할 항목은 하나로 처리하고 서로 다른 역할 항목은 프로토콜 오류로 처리한다. 그 밖의 SOP Class는 구조만 검사하며, 역할 값과 중복은 무시한다.
+- Q/R SCP는 CT Storage 문맥을 수락하고 요청자가 CT SCP 역할(`SCP=1`)을 제안한 경우에 역할 응답을 보낸다. `SCP=0`이면 연결을 수락해도 역방향 C-STORE 역할은 협상되지 않는다. Echo SCP와 Storage SCP는 `(SCU=0, SCP=0)`을 포함한 유효한 역할 제안에 기존과 같은 연결 수락 응답을 보낸다. C-GET SCU가 제안하는 CT 역할은 SCP뿐이며, CT SCU 역할을 부여하는 응답은 프로토콜 오류다.
+- P-DATA-TF 본문 수신 한도는 16,384바이트이고, 명령 수신 한도는 1,024바이트다. 여러 PDV나 PDU에 걸친 명령은 같은 문맥에서 재조립한다. 송신할 때는 상대가 Maximum Length(51H)로 광고한 P-DATA-TF 본문 한도를 지킨다. [PS3.8 Annex D](https://dicom.nema.org/medical/dicom/current/output/chtml/part08/chapter_D.html) · [PS3.8 Annex E](https://dicom.nema.org/medical/dicom/current/output/chtml/part08/chapter_E.html)
+- `peer-eof`는 새 PDU가 시작하기 전의 EOF, `truncated-pdu`는 프레임 중간의 EOF다. 형식 위반은 A-ABORT를 보내고 `protocol-error`를 출력한다. 피어가 A-ABORT를 보내면 `peer-abort`를 출력하고 닫는다. 예제는 10초 동안 연결을 기다리고, 연결 뒤 읽기와 쓰기에는 각 요청에서 3초 제한을 사용한다.
 - [바이트 경계](dicom/wire.sal), [Association과 문맥 협상](dicom/ul.sal), [Command Set과 PDV](dicom/dimse.sal), [Verification 흐름](dicom/verification.sal)을 각각 Salus 모듈로 나눴다.
 
 ## 독립 피어와 양방향 검증
@@ -166,7 +170,7 @@ python3 -m venv "$work/venv"
 "$work/venv/bin/python" -IB -m unittest discover -s tests/dicom -v
 ```
 
-DCMTK 검증은 [kcenon/dcmtk-docker](https://github.com/kcenon/dcmtk-docker)의 Test SCU와 PACS 역할을 사용한다. 외부 저장소의 검증 리비전은 `3ff75935d622039c0317ffb44fdd7df96c10cfbd`이며, 해당 Dockerfile에서 만든 이미지를 지정한다. Salus 빌드용 이미지에는 C++20을 지원하는 GCC, Clang, Make와 Python 3를 설치한다. 두 피어는 같은 컨테이너 네트워크 네임스페이스의 루프백에서만 통신한다. 호스트에 DICOM 포트를 게시하지 않는다.
+DCMTK 검증은 [kcenon/dcmtk-docker](https://github.com/kcenon/dcmtk-docker)의 Test SCU와 PACS 역할을 사용한다. DCMTK를 따로 설치하지 않는다. 외부 저장소의 검증 리비전은 `3ff75935d622039c0317ffb44fdd7df96c10cfbd`이며, 해당 Dockerfile에서 만든 이미지를 지정한다. Salus 빌드용 이미지에는 C++20을 지원하는 GCC, Clang, Make와 Python 3를 설치한다. 두 피어는 같은 컨테이너 네트워크 네임스페이스의 루프백에서만 통신한다. 호스트에 DICOM 포트를 게시하지 않는다.
 
 ```sh
 peer=$(mktemp -d)
@@ -185,4 +189,4 @@ SALUS_DOCKER_TOOLCHAIN=salus-test-toolchain:trixie \
   bash tests/dicom/test_dcmtk.sh
 ```
 
-Linux 컨테이너에서 DCMTK 3.6.9로 C-ECHO를 세 Salus 엔진과 양방향으로 확인했다. C-STORE는 엔진 세 개와 전송 구문 두 종류를 양방향으로 대조해 12건 모두 성공과 정상 release를 확인했다. 양쪽 수신 파일은 `dcmdump`로 다시 열어 파일 메타와 데이터셋의 SOP UID, 전송 구문, LPS 위치·방향, 2×2 치수와 원시 픽셀 8바이트를 비교했다. 기본 실행과 Salus 컴파일에는 독립 시험 피어가 필요 없다. [Docker 상호운용 검사](../../tests/dicom/test_dcmtk.sh)
+Linux 컨테이너에서 DCMTK 3.6.9로 C-ECHO를 세 Salus 엔진과 양방향으로 확인했다. C-STORE는 엔진 세 개와 전송 구문 두 종류를 양방향으로 대조해 12건 모두 성공과 정상 release를 확인했다. 양쪽 수신 파일은 `dcmdump`로 다시 열어 파일 메타와 데이터셋의 SOP UID, 전송 구문, LPS 위치·방향, 2×2 치수와 원시 픽셀 8바이트를 비교했다. Study Root 조회·전송도 같은 스크립트가 세 엔진에서 양방향으로 확인한다. DCMTK `findscu`·`movescu`·`getscu`가 Salus `qr_scp`에 붙고, Salus `find_scu`·`get_scu`·`move_scu`가 DCMTK PACS(`dcmqrscp`)에 붙는다. PACS의 C-MOVE 목적지는 dcmtk-docker의 `EXTRA_PEERS`로 등록한 DCMTK `storescp`다. C-FIND 응답의 Retrieve AE Title, 미등록 목적지의 `A801H`, 받은 파일의 UID와 픽셀을 확인한다. `getscu`가 기본으로 보내는 큰 연결 요청(표현 문맥 121개)과 `dcmqrscp`의 수락 응답은 [캡처](../../tests/dicom/captures)해 pynetdicom 쪽 시험에서도 재생한다. 기본 실행과 Salus 컴파일에는 독립 시험 피어가 필요 없다. [Docker 상호운용 검사](../../tests/dicom/test_dcmtk.sh)

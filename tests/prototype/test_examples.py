@@ -746,7 +746,7 @@ PROJECT_COMMANDS = (
                 "passed converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un ($ROOT/examples/dicom/dicom/dataset.sal:452)\n"
                 "passed distinguishes_disallowed_and_unsupported_undefined_lengths ($ROOT/examples/dicom/dicom/dataset.sal:477)\n"
                 "passed correlates_echo_command_and_response_by_message_id ($ROOT/examples/dicom/dicom/dimse.sal:383)\n"
-                "passed exchanges_get_and_store_in_memory ($ROOT/examples/dicom/dicom/qr.sal:235)\n"
+                "passed exchanges_get_and_store_in_memory ($ROOT/examples/dicom/dicom/qr.sal:242)\n"
                 "passed round_trips_all_query_retrieve_commands ($ROOT/examples/dicom/dicom/qr_command.sal:191)\n"
                 "passed rejects_inconsistent_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:234)\n"
                 "passed accepts_optional_retrieve_failure_fields ($ROOT/examples/dicom/dicom/qr_command.sal:279)\n"
@@ -759,12 +759,22 @@ PROJECT_COMMANDS = (
                 "passed finalizes_retrieve_totals ($ROOT/examples/dicom/dicom/retrieve.sal:175)\n"
                 "passed parses_store_command_and_optional_response_uids ($ROOT/examples/dicom/dicom/storage.sal:318)\n"
                 "passed encodes_suboperation_priority ($ROOT/examples/dicom/dicom/storage.sal:337)\n"
-                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:656)\n"
-                "passed round_trips_ct_role_selection ($ROOT/examples/dicom/dicom/ul.sal:676)\n"
-                "passed selects_implicit_for_a_qr_storage_context_offering_both_syntaxes ($ROOT/examples/dicom/dicom/ul.sal:692)\n"
-                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:258)\n"
-                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:287)\n"
-                "22 passed, 0 failed, 0 errors\n", "")),
+                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:654)\n"
+                "passed round_trips_ct_role_selection ($ROOT/examples/dicom/dicom/ul.sal:674)\n"
+                "passed rejects_short_role_selection_before_a_valid_subitem ($ROOT/examples/dicom/dicom/ul.sal:703)\n"
+                "passed rejects_non_binary_roles_even_for_other_sop_classes ($ROOT/examples/dicom/dicom/ul.sal:721)\n"
+                "passed keeps_echo_and_store_accepts_for_zero_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:740)\n"
+                "passed accepts_qr_requests_without_reverse_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:785)\n"
+                "passed selects_implicit_for_a_qr_storage_context_offering_both_syntaxes ($ROOT/examples/dicom/dicom/ul.sal:810)\n"
+                "passed answers_all_contexts_in_a_large_associate_request ($ROOT/examples/dicom/dicom/ul.sal:851)\n"
+                "passed accepts_unordered_get_contexts_and_identical_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:953)\n"
+                "passed rejects_conflicting_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:966)\n"
+                "passed rejects_unproposed_and_duplicate_get_context_ids ($ROOT/examples/dicom/dicom/ul.sal:976)\n"
+                "passed prefers_primary_storage_context_in_unordered_accept ($ROOT/examples/dicom/dicom/ul.sal:991)\n"
+                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:284)\n"
+                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:313)\n"
+                "passed bounds_associate_request_length_before_reading_the_body ($ROOT/examples/dicom/dicom/wire.sal:326)\n"
+                "32 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------

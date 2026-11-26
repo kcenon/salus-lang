@@ -75,72 +75,74 @@ fn append_user_information(output: &mut Bytes, ct_scp: bool) {
 }
 
 fn append_ct_role(output: &mut Bytes) {
-    let uid = bytes::from_text(dataset::ct_sop_class(), 64);
+    // 요청자는 CT Storage SCP 역할만 맡는다.
+    append_role(output, dataset::ct_sop_class(), 0, 1);
+}
+
+fn append_role(output: &mut Bytes, sop_class: str, scu: i32, scp: i32) {
+    let uid = bytes::from_text(sop_class, 64);
     let value = bytes::new(68);
     let count = bytes::len(uid);
     wire::append_integer(value, count, 2, false);
     wire::append_slice(value, uid, 0, count);
-    bytes::push(value, 0); // 요청자는 CT Storage SCP 역할만 맡는다.
-    bytes::push(value, 1);
+    bytes::push(value, scu);
+    bytes::push(value, scp);
     append_item(output, 84, value);
     bytes::drop(uid);
     bytes::drop(value);
 }
 
-// -1은 잘못된 역할 항목, 0은 역방향 CT Storage 역할 없음, 1은 CT SCP 역할 제안 또는 수락이다.
-fn ct_role(input: &mut Bytes, start: i32, end: i32, response: bool) -> i32 {
-    var offset = start;
-    var role: i32 = 0;
-    var ct_seen = false;
-    while offset < end {
-        let subitem = item(input, offset, end);
-        if subitem.kind < 0 {
-            return -1;
-        }
-        if subitem.kind == 84 {
-            let count = wire::integer(input, subitem.start, 2, false, 64);
-            if count < 1 || subitem.length != count + 4 {
-                return -1;
-            }
-            let scu = bytes::get(input, subitem.end - 2);
-            let scp = bytes::get(input, subitem.end - 1);
-            if scu > 1 || scp > 1 || (!response && scu == 0 && scp == 0) {
-                return -1;
-            }
-            if wire::matches_text(input, subitem.start + 2, count, dataset::ct_sop_class()) {
-                if ct_seen || (response && scu != 0) {
-                    return -1;
-                }
-                ct_seen = true;
-                role = scp;
-            }
-        }
-        offset = subitem.end;
-    }
-    role
+struct UserInformation {
+    maximum: i32;
+    ct_scp: bool;
 }
 
-fn maximum_received(input: &mut Bytes, start: i32, end: i32) -> i32 {
+fn user_information(input: &mut Bytes, start: i32, end: i32, ct_proposed: bool,
+    response: bool) -> UserInformation {
+    let invalid = UserInformation { maximum: -1, ct_scp: false };
     var offset = start;
     var maximum: i32 = -1;
+    var ct_role: i32 = -1;
     while offset < end {
         let subitem = item(input, offset, end);
         if subitem.kind < 0 {
-            return -1;
+            return invalid;
         }
         if subitem.kind == 81 {
             if maximum >= 0 || subitem.length != 4 {
-                return -1;
+                return invalid;
             }
             maximum = wire::integer(input, subitem.start, 4, false, 2147483647);
             if maximum < 0 {
-                return -1;
+                return invalid;
+            }
+        }
+        if subitem.kind == 84 {
+            if subitem.length < 5 {
+                return invalid;
+            }
+            let count = wire::integer(input, subitem.start, 2, false, 64);
+            if count < 1 || subitem.length != count + 4 {
+                return invalid;
+            }
+            let scu = bytes::get(input, subitem.end - 2);
+            let scp = bytes::get(input, subitem.end - 1);
+            if scu > 1 || scp > 1 {
+                return invalid;
+            }
+            if wire::matches_text(input, subitem.start + 2, count, dataset::ct_sop_class()) {
+                let role = scu * 2 + scp;
+                // 같은 CT 역할은 한 번 받은 것으로 본다. C-GET은 CT의 SCP 역할만 제안한다.
+                if (ct_role >= 0 && ct_role != role) || (response && ct_proposed && scu != 0) {
+                    return invalid;
+                }
+                ct_role = role;
             }
         }
         offset = subitem.end;
     }
-    // 값 0은 송신자가 적용할 상대 피어의 한도가 없다는 뜻이다.
-    maximum
+    // 최대 길이 0은 상대 피어가 P-DATA-TF 송신 길이에 상한을 지정하지 않았다는 뜻이다.
+    UserInformation { maximum, ct_scp: ct_proposed && (ct_role == 1 || ct_role == 3) }
 }
 
 fn contains_context(contexts: &mut Bytes, id: i32) -> bool {
@@ -282,52 +284,53 @@ export fn parse_request(input: &mut Bytes, contexts: &mut Bytes, storage: bool) 
     };
     let result = parse_proposals(input, contexts, services, profile);
     bytes::drop(services);
-    result
+    result.maximum
 }
 
-fn parse_proposals(input: &mut Bytes, contexts: &mut Bytes, services: &mut Bytes, profile: i32) -> i32 {
+fn parse_proposals(input: &mut Bytes, contexts: &mut Bytes, services: &mut Bytes, profile: i32) -> UserInformation {
+    let invalid = UserInformation { maximum: -1, ct_scp: false };
     let size = bytes::len(input);
     if size < 68 {
-        return -1;
+        return invalid;
     }
     if wire::remainder(bytes::get(input, 1), 2) != 1 {
-        return -2;
+        return UserInformation { maximum: -2, ct_scp: false };
     }
     if !called_title_matches(input) {
-        return -4;
+        return UserInformation { maximum: -4, ct_scp: false };
     }
     if !valid_calling_title(input) {
-        return -5;
+        return UserInformation { maximum: -5, ct_scp: false };
     }
 
     var offset: i32 = 68;
     var application_seen = false;
-    var maximum: i32 = -1;
+    var user = UserInformation { maximum: -1, ct_scp: false };
     while offset < size {
         let entry = item(input, offset, size);
         if entry.kind < 0 {
-            return -1;
+            return invalid;
         }
         if entry.kind == 16 {
             if application_seen {
-                return -1;
+                return invalid;
             }
             if !wire::matches_text(input, entry.start, entry.length, application_context()) {
-                return -3;
+                return UserInformation { maximum: -3, ct_scp: false };
             }
             application_seen = true;
         }
         if entry.kind == 32 {
-            if !application_seen || maximum >= 0 || entry.length < 4 {
-                return -1;
+            if !application_seen || user.maximum >= 0 || entry.length < 4 {
+                return invalid;
             }
             let id = bytes::get(input, entry.start);
             if wire::remainder(id, 2) != 1 || contains_context(contexts, id) {
-                return -1;
+                return invalid;
             }
             let proposal = request_result(input, entry.start, entry.end, profile);
             if proposal.result < 0 {
-                return -1;
+                return invalid;
             }
             bytes::push(contexts, id);
             bytes::push(contexts, proposal.result);
@@ -335,21 +338,22 @@ fn parse_proposals(input: &mut Bytes, contexts: &mut Bytes, services: &mut Bytes
             bytes::push(services, proposal.service);
         }
         if entry.kind == 80 {
-            if maximum >= 0 {
-                return -1;
+            if user.maximum >= 0 {
+                return invalid;
             }
-            maximum = maximum_received(input, entry.start, entry.end);
-            if maximum < 0 {
-                return -1;
+            let ct_accepted = profile == 2 && storage_context(contexts, services, true) > 0;
+            user = user_information(input, entry.start, entry.end, ct_accepted, false);
+            if user.maximum < 0 {
+                return invalid;
             }
         }
         offset = entry.end;
     }
     let count = bytes::len(contexts);
     if !application_seen || count == 0 {
-        return -1;
+        return invalid;
     }
-    maximum
+    user
 }
 
 fn append_title(output: &mut Bytes, value: str) {
@@ -410,21 +414,26 @@ export fn accept_with_role(output: &mut Bytes, input: &mut Bytes, contexts: &mut
     let presentation = bytes::new(32);
     let count = bytes::len(contexts);
     for offset in 0..count / 2 {
-        bytes::clear(presentation);
-        bytes::push(presentation, bytes::get(contexts, offset * 2));
-        bytes::push(presentation, 0);
+        let id = bytes::get(contexts, offset * 2);
         let result = bytes::get(contexts, offset * 2 + 1);
-        if result < 2 {
-            bytes::push(presentation, 0);
-        } else {
-            bytes::push(presentation, result);
-        }
-        bytes::push(presentation, 0);
-        append_text_item(presentation, 64, dataset::transfer_syntax(result == 1));
-        append_item(output, 33, presentation);
+        append_result(output, presentation, id, result);
     }
     bytes::drop(presentation);
     append_user_information(output, ct_scp);
+}
+
+fn append_result(output: &mut Bytes, presentation: &mut Bytes, id: i32, result: i32) {
+    bytes::clear(presentation);
+    bytes::push(presentation, id);
+    bytes::push(presentation, 0);
+    bytes::push(presentation, if result < 2 {
+        0
+    } else {
+        result
+    });
+    bytes::push(presentation, 0);
+    append_text_item(presentation, 64, dataset::transfer_syntax(result == 1));
+    append_item(output, 33, presentation);
 }
 
 fn accepted_transfer(input: &mut Bytes, start: i32, end: i32, explicit: bool) -> bool {
@@ -491,7 +500,8 @@ export fn parse_accept(input: &mut Bytes, expected_id: i32, proposed_explicit: b
             if maximum >= 0 {
                 return invalid;
             }
-            maximum = maximum_received(input, entry.start, entry.end);
+            let user = user_information(input, entry.start, entry.end, false, true);
+            maximum = user.maximum;
             if maximum < 0 {
                 return invalid;
             }
@@ -556,27 +566,14 @@ export fn storage_context(contexts: &mut Bytes, services: &mut Bytes, explicit: 
 }
 
 export fn parse_qr_request(input: &mut Bytes, contexts: &mut Bytes, services: &mut Bytes) -> QrAssociation {
-    let maximum = parse_proposals(input, contexts, services, 2);
+    let user = parse_proposals(input, contexts, services, 2);
+    let maximum = user.maximum;
     if maximum < 0 {
         return QrAssociation { maximum, ct_scp: false, calling_title: "", called_title: "" };
     }
-    let size = bytes::len(input);
-    var offset: i32 = 68;
-    var role: i32 = 0;
-    while offset < size {
-        let entry = item(input, offset, size);
-        if entry.kind == 80 {
-            role = ct_role(input, entry.start, entry.end, false);
-        }
-        offset = entry.end;
-    }
-    if role < 0 {
-        return QrAssociation { maximum: -1, ct_scp: false, calling_title: "", called_title: "" };
-    }
-    let accepted = role == 1 && storage_context(contexts, services, true) > 0;
     let calling_title = wire::ae_title(input, 20, 16);
     let called_title = wire::ae_title(input, 4, 16);
-    QrAssociation { maximum, ct_scp: accepted, calling_title, called_title }
+    QrAssociation { maximum, ct_scp: user.ct_scp, calling_title, called_title }
 }
 
 export fn parse_qr_accept(input: &mut Bytes, contexts: &mut Bytes, service: i32) -> QrAssociation {
@@ -588,7 +585,7 @@ export fn parse_qr_accept(input: &mut Bytes, contexts: &mut Bytes, service: i32)
     var offset: i32 = 68;
     var application_seen = false;
     var maximum: i32 = -1;
-    var role: i32 = 0;
+    var ct_scp = false;
     while offset < size {
         let entry = item(input, offset, size);
         if entry.kind < 0 {
@@ -626,9 +623,10 @@ export fn parse_qr_accept(input: &mut Bytes, contexts: &mut Bytes, service: i32)
             if maximum >= 0 {
                 return invalid;
             }
-            maximum = maximum_received(input, entry.start, entry.end);
-            role = ct_role(input, entry.start, entry.end, true);
-            if maximum < 0 || role < 0 || (role == 1 && service != 16) {
+            let user = user_information(input, entry.start, entry.end, service == 16, true);
+            maximum = user.maximum;
+            ct_scp = user.ct_scp;
+            if maximum < 0 {
                 return invalid;
             }
         }
@@ -638,7 +636,7 @@ export fn parse_qr_accept(input: &mut Bytes, contexts: &mut Bytes, service: i32)
     (service == 16 && (!contains_context(contexts, 3) || !contains_context(contexts, 5))) {
         return invalid;
     }
-    QrAssociation { maximum, ct_scp: role == 1, calling_title: "", called_title: "" }
+    QrAssociation { maximum, ct_scp, calling_title: "", called_title: "" }
 }
 
 export fn send_control(stream: &mut TcpStream, kind: i32, second: i32, third: i32, fourth: i32) -> bool {
@@ -681,11 +679,131 @@ fn round_trips_ct_role_selection() {
     let uid_size = wire::integer(encoded, entry.start, 2, false, 64);
     let scu = bytes::get(encoded, entry.end - 2);
     let scp = bytes::get(encoded, entry.end - 1);
-    let rq = ct_role(encoded, 0, size, false);
-    let ac = ct_role(encoded, 0, size, true);
-    let truncated = ct_role(encoded, 0, size - 1, true);
+    let maximum = bytes::new(4);
+    wire::append_integer(maximum, 16384, 4, false);
+    append_item(encoded, 81, maximum);
+    let end = bytes::len(encoded);
+    let rq = user_information(encoded, 0, end, true, false);
+    let ac = user_information(encoded, 0, end, true, true);
+    let truncated = user_information(encoded, 0, end - 1, true, true);
     assert(entry.kind == 84 && entry.length == uid_size + 4 && scu == 0 && scp == 1);
-    assert(rq == 1 && ac == 1 && truncated == -1);
+    assert(rq.ct_scp && ac.ct_scp && truncated.maximum == -1);
+
+    append_ct_role(encoded);
+    let repeated_end = bytes::len(encoded);
+    let repeated = user_information(encoded, 0, repeated_end, true, false);
+    assert(repeated.maximum == 16384 && repeated.ct_scp);
+    append_role(encoded, dataset::ct_sop_class(), 0, 0);
+    let conflicting_end = bytes::len(encoded);
+    let conflicting = user_information(encoded, 0, conflicting_end, true, false);
+    assert(conflicting.maximum == -1);
+}
+
+#[test]
+fn rejects_short_role_selection_before_a_valid_subitem() {
+    let user = bytes::new(32);
+    let role = bytes::new(4);
+    let maximum = bytes::new(4);
+    wire::append_integer(maximum, 16384, 4, false);
+    for _ in 1..5 {
+        bytes::push(role, 0);
+        bytes::clear(user);
+        append_item(user, 84, role);
+        append_item(user, 81, maximum);
+        let end = bytes::len(user);
+        let rq = user_information(user, 0, end, false, false);
+        let ac = user_information(user, 0, end, false, true);
+        assert(rq.maximum == -1 && ac.maximum == -1);
+    }
+}
+
+#[test]
+fn rejects_non_binary_roles_even_for_other_sop_classes() {
+    let user = bytes::new(64);
+    let maximum = bytes::new(4);
+    wire::append_integer(maximum, 16384, 4, false);
+    let invalid_scu: [i32; 2] = [0, 2];
+    for scu in invalid_scu {
+        let scp = 2 - scu;
+        bytes::clear(user);
+        append_role(user, verification_sop_class(), scu, scp);
+        append_item(user, 81, maximum);
+        let end = bytes::len(user);
+        let rq = user_information(user, 0, end, false, false);
+        let ac = user_information(user, 0, end, false, true);
+        assert(rq.maximum == -1 && ac.maximum == -1);
+    }
+}
+
+// Echo와 Storage의 AC는 CT 역할 (0,0)을 추가하기 전과 바이트 단위로 같다.
+#[test]
+fn keeps_echo_and_store_accepts_for_zero_ct_roles() {
+    let proposal = bytes::new(512);
+    let contexts = bytes::new(256);
+    let baseline = bytes::new(512);
+    let answer = bytes::new(512);
+    let user = bytes::new(64);
+    let roles = bytes::new(64);
+    let maximum = bytes::new(4);
+    wire::append_integer(maximum, 16384, 4, false);
+    append_item(user, 81, maximum);
+    append_item(roles, 81, maximum);
+    append_role(roles, dataset::ct_sop_class(), 0, 0);
+    for storage in [false, true] {
+        bytes::clear(proposal);
+        bytes::clear(contexts);
+        bytes::clear(baseline);
+        bytes::clear(answer);
+        request_header(proposal, "SALUS");
+        let sop_class = if storage {
+            dataset::ct_sop_class()
+        } else {
+            verification_sop_class()
+        };
+        append_proposal(proposal, 1, sop_class, false);
+        append_item(proposal, 80, user);
+        let original = parse_request(proposal, contexts, storage);
+        assert(original == 16384);
+        accept(baseline, proposal, contexts);
+
+        bytes::clear(proposal);
+        bytes::clear(contexts);
+        request_header(proposal, "SALUS");
+        append_proposal(proposal, 1, sop_class, false);
+        append_item(proposal, 80, roles);
+        let augmented = parse_request(proposal, contexts, storage);
+        let syntax = negotiated_syntax(contexts, 1);
+        assert(augmented == 16384 && syntax == 0);
+        accept(answer, proposal, contexts);
+        let length = bytes::len(answer);
+        let same = wire::equals_slice(answer, 0, length, baseline);
+        assert(length == 198 && same);
+    }
+}
+
+#[test]
+fn accepts_qr_requests_without_reverse_ct_roles() {
+    let proposal = bytes::new(512);
+    let user = bytes::new(64);
+    let maximum = bytes::new(4);
+    let contexts = bytes::new(256);
+    let services = bytes::new(256);
+    wire::append_integer(maximum, 16384, 4, false);
+    for scu in 0..2 {
+        bytes::clear(proposal);
+        bytes::clear(user);
+        bytes::clear(contexts);
+        bytes::clear(services);
+        request_header(proposal, "SALUS");
+        append_proposal(proposal, 1, qr_sop_class(16), false);
+        append_proposal(proposal, 3, dataset::ct_sop_class(), false);
+        append_item(user, 81, maximum);
+        append_role(user, dataset::ct_sop_class(), scu, 0);
+        append_item(proposal, 80, user);
+        let agreed = parse_qr_request(proposal, contexts, services);
+        let ct = storage_context(contexts, services, false);
+        assert(agreed.maximum == 16384 && !agreed.ct_scp && ct == 3);
+    }
 }
 
 #[test]
@@ -720,10 +838,163 @@ fn selects_implicit_for_a_qr_storage_context_offering_both_syntaxes() {
     let result = bytes::get(answer, ct.start + 2);
     let transfer = accepted_transfer(answer, ct.start, ct.end, false);
     let user = item(answer, ct.end, size);
-    let role = ct_role(answer, user.start, user.end, true);
-    assert(ct.kind == 33 && id == 3 && result == 0 && transfer && user.kind == 80 && role == 1);
+    let role = user_information(answer, user.start, user.end, true, true);
+    assert(ct.kind == 33 && id == 3 && result == 0 && transfer && user.kind == 80 && role.ct_scp);
 
     let storage_maximum = parse_request(proposal, storage_contexts, true);
     let storage_syntax = negotiated_syntax(storage_contexts, 3);
     assert(storage_maximum == 16384 && storage_syntax == 1);
+}
+
+// 128개 문맥을 담은 큰 요청에서 문맥별 거절 사유와 수락한 CT의 역할 응답을 확인한다.
+#[test]
+fn answers_all_contexts_in_a_large_associate_request() {
+    let proposal = bytes::new(32768);
+    let presentation = bytes::new(256);
+    let user = bytes::new(2048);
+    let payload = bytes::new(4);
+    let contexts = bytes::new(256);
+    let services = bytes::new(256);
+    let answer = bytes::new(wire::maximum_pdu());
+    let unsupported = "1.2.840.10008.5.1.4.1.1.4";
+    request_header(proposal, "SALUS");
+    append_proposal(proposal, 1, qr_sop_class(16), false);
+    append_proposal(proposal, 3, dataset::ct_sop_class(), false);
+    for index in 2..128 {
+        bytes::clear(presentation);
+        bytes::push(presentation, index * 2 + 1);
+        wire::append_zeros(presentation, 3);
+        let sop_class = if index == 2 {
+            dataset::ct_sop_class()
+        } else {
+            unsupported
+        };
+        append_text_item(presentation, 48, sop_class);
+        append_text_item(presentation, 64, "1.2.840.10008.1.2.4.50");
+        append_text_item(presentation, 64, "1.2.840.10008.1.2.4.51");
+        append_text_item(presentation, 64, "1.2.840.10008.1.2.4.57");
+        append_text_item(presentation, 64, "1.2.840.10008.1.2.4.70");
+        append_text_item(presentation, 64, "1.2.840.10008.1.2.4.90");
+        append_item(proposal, 32, presentation);
+    }
+    wire::append_integer(payload, 16384, 4, false);
+    append_item(user, 81, payload);
+    append_text_item(user, 82, "2.25.123");
+    append_ct_role(user);
+    append_role(user, unsupported, 0, 1);
+    append_item(user, 86, payload);
+    append_item(proposal, 80, user);
+    let request_size = bytes::len(proposal);
+    assert(request_size > wire::maximum_pdu());
+
+    let agreed = parse_qr_request(proposal, contexts, services);
+    assert(agreed.maximum == 16384 && agreed.ct_scp);
+    accept_with_role(answer, proposal, contexts, agreed.ct_scp);
+
+    let size = bytes::len(answer);
+    let app = item(answer, 68, size);
+    var offset = app.end;
+    for index in 0..128 {
+        let entry = item(answer, offset, size);
+        let id = bytes::get(answer, entry.start);
+        let result = bytes::get(answer, entry.start + 2);
+        let expected: i32 = if index < 2 {
+            0
+        } else if index == 2 {
+            4
+        } else {
+            3
+        };
+        assert(entry.kind == 33 && id == index * 2 + 1 && result == expected);
+        offset = entry.end;
+    }
+    let info = item(answer, offset, size);
+    assert(info.kind == 80 && info.end == size);
+    var roles: i32 = 0;
+    offset = info.start;
+    while offset < info.end {
+        let subitem = item(answer, offset, info.end);
+        if subitem.kind == 84 {
+            let count = wire::integer(answer, subitem.start, 2, false, 64);
+            let ct = wire::matches_text(answer, subitem.start + 2, count, dataset::ct_sop_class());
+            let scu = bytes::get(answer, subitem.end - 2);
+            let scp = bytes::get(answer, subitem.end - 1);
+            assert(ct && scu == 0 && scp == 1);
+            roles += 1;
+        }
+        offset = subitem.end;
+    }
+    assert(roles == 1);
+}
+
+fn get_accept_fixture(answer: &mut Bytes, first_id: i32, second_scp: i32) {
+    let presentation = bytes::new(32);
+    let user = bytes::new(256);
+    let maximum = bytes::new(4);
+    request_header(answer, "SALUS");
+    append_result(answer, presentation, first_id, 0);
+    append_result(answer, presentation, 5, 1);
+    append_result(answer, presentation, 1, 0);
+
+    append_text_item(user, 85, "PEER");
+    append_role(user, dataset::ct_sop_class(), 0, 1);
+    append_role(user, dataset::ct_sop_class(), 0, second_scp);
+    // CT 외 SOP Class는 구조만 검사하므로 서로 다른 Verification 역할도 무시한다.
+    append_role(user, verification_sop_class(), 1, 0);
+    append_role(user, verification_sop_class(), 0, 1);
+    wire::append_integer(maximum, 16384, 4, false);
+    append_item(user, 89, maximum);
+    append_item(user, 81, maximum);
+    append_item(answer, 80, user);
+}
+
+// 문맥과 하위 항목의 순서가 달라도 같은 CT 역할 응답 두 개를 하나로 읽는지 확인한다.
+#[test]
+fn accepts_unordered_get_contexts_and_identical_ct_roles() {
+    let answer = bytes::new(512);
+    let contexts = bytes::new(6);
+    get_accept_fixture(answer, 3, 1);
+    let agreed = parse_qr_accept(answer, contexts, 16);
+    let get = negotiated_syntax(contexts, 1);
+    let implicit = negotiated_syntax(contexts, 3);
+    let explicit = negotiated_syntax(contexts, 5);
+    assert(agreed.maximum == 16384 && agreed.ct_scp && get == 0 && implicit == 0 && explicit == 1);
+}
+
+// 같은 CT SOP Class의 두 응답이 SCP 역할을 다르게 지정하면 협상이 실패해야 한다.
+#[test]
+fn rejects_conflicting_ct_roles() {
+    let answer = bytes::new(512);
+    let contexts = bytes::new(6);
+    get_accept_fixture(answer, 3, 0);
+    let agreed = parse_qr_accept(answer, contexts, 16);
+    assert(agreed.maximum == -1);
+}
+
+// 제안 목록 밖의 ID와 두 번 나온 ID는 각각 잘못된 문맥 대응이다.
+#[test]
+fn rejects_unproposed_and_duplicate_get_context_ids() {
+    let answer = bytes::new(512);
+    let contexts = bytes::new(6);
+    let invalid_ids: [i32; 2] = [7, 1];
+    for id in invalid_ids {
+        bytes::clear(answer);
+        bytes::clear(contexts);
+        get_accept_fixture(answer, id, 1);
+        let agreed = parse_qr_accept(answer, contexts, 16);
+        assert(agreed.maximum == -1);
+    }
+}
+
+// Storage SCU는 보조 문맥이 먼저 와도 제안했던 Explicit 주 문맥을 우선한다.
+#[test]
+fn prefers_primary_storage_context_in_unordered_accept() {
+    let answer = bytes::new(512);
+    let presentation = bytes::new(32);
+    request_header(answer, "SALUS");
+    append_result(answer, presentation, 3, 0);
+    append_result(answer, presentation, 1, 1);
+    append_user_information(answer, false);
+    let agreed = parse_accept(answer, 1, true);
+    assert(agreed.maximum == 16384 && agreed.context_id == 1 && agreed.explicit);
 }

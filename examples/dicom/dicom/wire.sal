@@ -1,5 +1,7 @@
 module dicom.wire;
 
+const MAXIMUM_ASSOCIATE_REQUEST: i32 = 65536;
+
 export fn maximum_pdu() -> i32 {
     16384
 }
@@ -107,25 +109,49 @@ fn read_exact(stream: &mut TcpStream, output: &mut Bytes, count: i32) -> i32 {
 // 결과 1..255는 PDU 종류, -1은 헤더 시작에서 EOF, -2는 미완성 프레임이다.
 // -3은 PDU 형식/길이, -4는 전송 오류, -5는 읽기 기한 초과다.
 export fn receive_pdu(stream: &mut TcpStream, body: &mut Bytes) -> i32 {
-    bytes::clear(body);
-    let header = read_exact(stream, body, 6);
-    if header < 0 {
-        return header;
+    let length = receive_header(stream, body, false);
+    if length < 0 {
+        return length;
     }
     let kind = bytes::get(body, 0);
-    let length = integer(body, 2, 4, false, maximum_pdu());
+    let result = receive_body(stream, body, length);
+    if result < 0 {
+        return result;
+    }
+    kind
+}
+
+fn pdu_length(header: &mut Bytes, awaiting_request: bool) -> i32 {
+    let kind = bytes::get(header, 0);
+    let limit = if awaiting_request && kind == 1 {
+        MAXIMUM_ASSOCIATE_REQUEST
+    } else {
+        maximum_pdu()
+    };
+    let length = integer(header, 2, 4, false, limit);
     if kind == 0 || length < 0 {
         return -3;
     }
+    length
+}
+
+// 연결 요청을 기다릴 때만 별도 상한을 적용하고 본문 버퍼를 만들기 전에 길이를 확인한다.
+export fn receive_header(stream: &mut TcpStream, header: &mut Bytes, awaiting_request: bool) -> i32 {
+    bytes::clear(header);
+    let result = read_exact(stream, header, 6);
+    if result < 0 {
+        return result;
+    }
+    pdu_length(header, awaiting_request)
+}
+
+export fn receive_body(stream: &mut TcpStream, body: &mut Bytes, length: i32) -> i32 {
     bytes::clear(body);
     let result = read_exact(stream, body, length);
     if result == -1 {
         return -2;
     }
-    if result < 0 {
-        return result;
-    }
-    kind
+    result
 }
 
 export fn send_pdu(stream: &mut TcpStream, kind: i32, body: &mut Bytes) -> bool {
@@ -293,4 +319,24 @@ fn preserves_non_text_bytes() {
     let max = bytes::get(data, 3);
     bytes::drop(data);
     assert(zero == 0 && ascii_max == 127 && high == 128 && max == 255);
+}
+
+// 큰 RQ를 허용하는 경계가 연결 대기 밖의 P-DATA-TF 한도를 높이지 않는지 확인한다.
+#[test]
+fn bounds_associate_request_length_before_reading_the_body() {
+    let header = bytes::new(6);
+    append_integer(header, 256, 2, false);
+    append_integer(header, MAXIMUM_ASSOCIATE_REQUEST, 4, false);
+    let at_limit = pdu_length(header, true);
+    let after_negotiation = pdu_length(header, false);
+    bytes::clear(header);
+    append_integer(header, 256, 2, false);
+    append_integer(header, MAXIMUM_ASSOCIATE_REQUEST + 1, 4, false);
+    let above_limit = pdu_length(header, true);
+    bytes::clear(header);
+    append_integer(header, 1024, 2, false);
+    append_integer(header, maximum_pdu() + 1, 4, false);
+    let data_above_limit = pdu_length(header, true);
+    assert(at_limit == MAXIMUM_ASSOCIATE_REQUEST && after_negotiation == -3 &&
+        above_limit == -3 && data_above_limit == -3);
 }

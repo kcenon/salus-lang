@@ -66,17 +66,23 @@ export fn serve(stream: &mut TcpStream, archive: &mut Bytes, destinations: &mut 
     let pdu = bytes::new(wire::maximum_pdu());
     let contexts = bytes::new(256);
     let services = bytes::new(256);
-    let kind = wire::receive_pdu(stream, pdu);
+    let length = wire::receive_header(stream, pdu, true);
+    if length < 0 {
+        return verification::receive_failure(stream, length);
+    }
+    let kind = bytes::get(pdu, 0);
+    let request = bytes::new(length);
+    let received = wire::receive_body(stream, request, length);
+    if received < 0 {
+        return verification::receive_failure(stream, received);
+    }
     if kind != 1 {
-        if kind == 7 && bytes::len(pdu) == 4 {
+        if kind == 7 && length == 4 {
             return "peer-abort";
-        }
-        if kind < 0 {
-            return verification::receive_failure(stream, kind);
         }
         return verification::abort_association(stream, 2);
     }
-    let association = ul::parse_qr_request(pdu, contexts, services);
+    let association = ul::parse_qr_request(request, contexts, services);
     if association.maximum == -1 {
         return verification::abort_association(stream, 6);
     }
@@ -84,7 +90,8 @@ export fn serve(stream: &mut TcpStream, archive: &mut Bytes, destinations: &mut 
         return verification::reject_association(stream, association.maximum);
     }
     let accept = bytes::new(wire::maximum_pdu());
-    ul::accept_with_role(accept, pdu, contexts, association.ct_scp);
+    ul::accept_with_role(accept, request, contexts, association.ct_scp);
+    bytes::drop(request);
     let sent = wire::send_pdu(stream, 2, accept);
     bytes::drop(accept);
     if !sent {

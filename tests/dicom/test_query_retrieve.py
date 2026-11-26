@@ -10,7 +10,7 @@ import subprocess
 from pydicom import dcmread
 from pydicom.dataset import Dataset
 from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian
-from pynetdicom import build_role, evt
+from pynetdicom import StoragePresentationContexts, build_role, evt
 from pynetdicom.sop_class import (
     CTImageStorage,
     StudyRootQueryRetrieveInformationModelFind as FIND,
@@ -20,7 +20,7 @@ from pynetdicom.sop_class import (
 
 from test_echo import (
     APP_CONTEXT, ENGINES, IMPLICIT, NetworkPrograms, ROOT, association_request, command,
-    fields_in, item, parse_pdu, pdu, pdv, receive_pdu, us,
+    fields_in, item, parse_pdu, pdu, pdv, receive_pdu, successful_release, us,
 )
 from test_store import fixture
 
@@ -31,6 +31,19 @@ SYNTAXES = [ImplicitVRLittleEndian, ExplicitVRLittleEndian]
 SYNTHETIC_PN = "SYNTHETIC^QUERY"
 SUCCESS_2 = "status 0 completed 2 failed 0 warning 0 released\n"
 ALL_FAILED = 0xC001
+CAPTURES = Path(__file__).with_name("captures")
+
+
+def association_items(body):
+    offset = 0
+    while offset < len(body):
+        kind, _, length = struct.unpack_from(">BBH", body, offset)
+        offset += 4
+        end = offset + length
+        if end > len(body):
+            raise AssertionError(f"Invalid association item length {length}")
+        yield kind, body[offset:end]
+        offset = end
 
 
 def identifier(level, *, study=None, series=None, instance=None, **keys):
@@ -95,7 +108,7 @@ class QueryRetrieveInterop(NetworkPrograms):
             server.server_close()
 
     @contextlib.contextmanager
-    def raw_server(self, handler, *, get=False):
+    def raw_server(self, handler, *, get=False, captured_association=None):
         with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as executor:
             listener.bind(("127.0.0.1", 0))
             listener.listen(1)
@@ -107,13 +120,18 @@ class QueryRetrieveInterop(NetworkPrograms):
                     peer.settimeout(5)
                     kind, body = receive_pdu(peer)
                     self.assertEqual(kind, 1)
-                    accept = body[:68] + item(16, APP_CONTEXT)
-                    accept += item(33, bytes((1, 0, 0, 0)) + item(64, IMPLICIT))
-                    if get:
-                        for context in (3, 5):
-                            accept += item(33, bytes((context, 0, 4, 0)) + item(64, IMPLICIT))
-                    accept += item(80, item(81, struct.pack(">I", 16384)))
-                    peer.sendall(pdu(2, accept))
+                    if captured_association is not None:
+                        request, accept = captured_association
+                        self.assertEqual(pdu(kind, body), request)
+                        peer.sendall(accept)
+                    else:
+                        accept = body[:68] + item(16, APP_CONTEXT)
+                        accept += item(33, bytes((1, 0, 0, 0)) + item(64, IMPLICIT))
+                        if get:
+                            for context in (3, 5):
+                                accept += item(33, bytes((context, 0, 4, 0)) + item(64, IMPLICIT))
+                        accept += item(80, item(81, struct.pack(">I", 16384)))
+                        peer.sendall(pdu(2, accept))
                     handler(peer, self.receive_raw_request(peer))
 
             result = executor.submit(serve)
@@ -243,6 +261,85 @@ class QueryRetrieveInterop(NetworkPrograms):
                     output = self.run_scu(engine, "get_scu", port, "SALUS", received, "SERIES", STUDY, SERIES)
                     self.assertEqual(output, SUCCESS_2)
                 self.compare_files(received, (0, 1), preserve_syntax=True)
+
+    def test_salus_scp_accepts_captured_dcmtk_get_request(self):
+        # DCMTK의 17,429바이트 요청에서 문맥 121개에 결과를 내고 CT 역할에만 응답한다.
+        request = (CAPTURES / "dcmtk-getscu-associate-rq.bin").read_bytes()
+        expected = {}
+        supported = {str(GET).encode(), str(CTImageStorage).encode()}
+        for kind, value in association_items(request[6 + 68:]):
+            if kind == 32:
+                sop, = (uid for subtype, uid in association_items(value[4:]) if subtype == 48)
+                expected[value[0]] = 0 if sop in supported else 3
+        self.assertEqual((len(expected), list(expected.values()).count(0)), (121, 2))
+        ct = str(CTImageStorage).encode()
+        ct_role = struct.pack(">H", len(ct)) + ct + bytes((0, 1))
+        for engine in ENGINES:
+            with self.subTest(engine=engine), self.running_scp(
+                engine, "released", self.scp_input()
+            ) as port, self.raw_peer(port) as peer:
+                peer.sendall(request)
+                kind, body = receive_pdu(peer)
+                self.assertEqual(kind, 2)
+                results = []
+                roles = []
+                for item_type, value in association_items(body[68:]):
+                    if item_type == 33:
+                        results.append((value[0], value[2]))
+                    if item_type == 80:
+                        roles.extend(role for subtype, role in association_items(value) if subtype == 84)
+                self.assertCountEqual(results, expected.items())
+                self.assertEqual(roles, [ct_role])
+                successful_release(peer)
+
+    def test_salus_get_accepts_captured_dcmqrscp_response(self):
+        # 중복 CT 역할 항목이 담긴 DCMTK 응답 뒤에 Salus가 C-GET을 보내고 정상 해제하는지 확인한다.
+        request = (CAPTURES / "salus-get-associate-rq.bin").read_bytes()
+        accept = (CAPTURES / "dcmqrscp-get-associate-ac.bin").read_bytes()
+        get_uid = str(GET).encode()
+        get_uid += b"\0" * (len(get_uid) % 2)
+
+        def get(peer, request_fields):
+            self.assertEqual(request_fields[0x0002], get_uid)
+            self.assertEqual(request_fields[0x0100], us(0x0010))
+            reply = command(((0x0002, get_uid), (0x0100, us(0x8010)), (0x0120, request_fields[0x0110]),
+                             (0x0800, us(0x0101)), (0x0900, us(0)),
+                             (0x1021, us(0)), (0x1022, us(0)), (0x1023, us(0))))
+            peer.sendall(pdu(4, pdv(1, 3, reply)))
+            self.assertEqual(receive_pdu(peer), (5, bytes(4)))
+            peer.sendall(pdu(6, bytes(4)))
+
+        for engine in ENGINES:
+            with self.subTest(engine=engine), self.raw_server(get, captured_association=(request, accept)) as port:
+                output = self.run_scu(engine, "get_scu", port, "DCMTK_PACS", self.scratch.name, "STUDY", STUDY)
+                self.assertEqual(output, "status 0 completed 0 failed 0 warning 0 released\n")
+
+    def test_pynetdicom_get_with_all_storage_contexts(self):
+        # 많은 Storage 문맥과 역할을 함께 제안해도 GET과 두 CT 하위 작업이 완료되어야 한다.
+        for engine in ENGINES:
+            with self.subTest(engine=engine):
+                received = Path(self.scratch.name) / f"peer-large-get-{engine}"
+                received.mkdir()
+                store, calls = self.storage_peer(received)
+                ae = self.ae("QUERY_PEER")
+                ae.requested_contexts = StoragePresentationContexts
+                ae.add_requested_context(GET, ImplicitVRLittleEndian)
+                roles = [build_role(context.abstract_syntax, scu_role=False, scp_role=True)
+                         for context in StoragePresentationContexts]
+                with self.running_scp(engine, "released", self.scp_input()) as port:
+                    assoc = ae.associate("127.0.0.1", port, ae_title="SALUS", ext_neg=roles,
+                                         evt_handlers=[(evt.EVT_C_STORE, store)])
+                    try:
+                        self.assertTrue(assoc.is_established)
+                        query = identifier("SERIES", study=STUDY, series=SERIES)
+                        self.assertFalse(self.final_counts(list(assoc.send_c_get(query, GET)), 0, 2))
+                        assoc.release()
+                        self.assertTrue(assoc.is_released)
+                    finally:
+                        if assoc.is_established:
+                            assoc.abort()
+                self.assertCountEqual([call[3] for call in calls], INSTANCES[:2])
+                self.compare_files(received, (0, 1), negotiated_syntax=ImplicitVRLittleEndian)
 
     def test_pynetdicom_invokes_three_services_on_one_association(self):
         # 다른 문맥의 FIND·MOVE·GET을 같은 연결에 순서대로 보내도 문맥과 Message ID가 섞이지 않는다.

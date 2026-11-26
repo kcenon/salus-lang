@@ -93,7 +93,7 @@ jobs:
           git -C "$peer" checkout --detach FETCH_HEAD
           docker build -t "$SALUS_DCMTK_IMAGE" "$peer"
 
-      - name: Verify C-ECHO and C-STORE in both directions against DCMTK
+      - name: Verify C-ECHO, C-STORE, C-FIND, C-MOVE and C-GET in both directions against DCMTK
         run: bash tests/dicom/test_dcmtk.sh
 
   native-repl-sanitizers:

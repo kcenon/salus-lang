@@ -103,10 +103,16 @@ export struct Handshake {
     export outcome: str;
 }
 
-export fn negotiate(stream: &mut TcpStream, request: &mut Bytes, contexts: &mut Bytes, storage: bool) -> Handshake {
-    let kind = wire::receive_pdu(stream, request);
-    if kind < 0 {
-        return Handshake { maximum: -1, outcome: receive_failure(stream, kind) };
+export fn negotiate(stream: &mut TcpStream, header: &mut Bytes, contexts: &mut Bytes, storage: bool) -> Handshake {
+    let length = wire::receive_header(stream, header, true);
+    if length < 0 {
+        return Handshake { maximum: -1, outcome: receive_failure(stream, length) };
+    }
+    let kind = bytes::get(header, 0);
+    let request = bytes::new(length);
+    let received = wire::receive_body(stream, request, length);
+    if received < 0 {
+        return Handshake { maximum: -1, outcome: receive_failure(stream, received) };
     }
     if kind == 7 && bytes::len(request) == 4 {
         return Handshake { maximum: -1, outcome: "peer-abort" };
@@ -125,6 +131,7 @@ export fn negotiate(stream: &mut TcpStream, request: &mut Bytes, contexts: &mut 
 
     let response = bytes::new(wire::maximum_pdu());
     ul::accept(response, request, contexts);
+    bytes::drop(request);
     let accepted = wire::send_pdu(stream, 2, response);
     bytes::drop(response);
     if !accepted {
