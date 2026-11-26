@@ -88,7 +88,7 @@ Salus는 **언어 설계 초안(v0.1.6)과 그것을 실험하는 시제품** �
 README와 설계 문서의 영상 게이트웨이·HL7·FHIR·DICOM 예제는 **제품 설계 예시**이며 지금 실행되지 않는다. `std.net`, `med.hl7`, `med.fhir`, `med.pacs`, `med.workflow`는 구현 전이다. 저장소에는 다음 실험만 있다.
 
 - HL7 ADT A01을 받아 ACK·FHIR Patient·감사 기록을 내는 리허설(Rust 구현과 대조): [M2 A01](../prereg/m2-a01-equivalence.md)
-- DICOM 루프백 실습: C-ECHO, 비압축 CT C-STORE, 그리고 Study Root 조회·전송(C-FIND·C-MOVE·C-GET). 합성 데이터와 평문 루프백 전용이다. [`examples/dicom/`](../../examples/dicom/README.md)
+- DICOM 루프백 실습: C-ECHO, 비압축 CT C-STORE, 그리고 Study Root 조회·전송(C-FIND·C-MOVE·C-GET). 합성 데이터와 평문 루프백 전용이다. pynetdicom 3.0.4와 DCMTK 3.6.9 두 구현과 양방향으로 붙여 확인했다. [`examples/dicom/`](../../examples/dicom/README.md)
 
 ### 도구에서
 
