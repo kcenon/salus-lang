@@ -12,7 +12,7 @@ Salus 시제품의 컴파일러 빌드, AST·MIR 인터프리터 실행, 네이�
 
 ## 저장소에서 Python을 사용하는 작업
 
-조사 기준은 커밋 `99df38c`다. `git ls-files -- '*.py'`로 집계한 Git 추적 파일 74개 가운데 `review/`에 39개, `tests/`에 25개, `tools/`에 10개가 있다.
+실행 관측의 조사 기준은 커밋 `99df38c`다. 파일 수는 2026-11-26 `f8a1582`에서 다시 셌다. `git ls-files -- '*.py'`로 집계한 Git 추적 파일 102개 가운데 `review/`에 55개, `tests/`에 36개, `tools/`에 11개가 있다.
 
 - **문서 검사와 저장소 검증.** `tools/doccheck/check.py`는 설계 문서의 주장 태그와 예제를 검사한다. 문서 검사에는 Python 3.9 이상과 표준 라이브러리가 필요하다. `python3 tools/verify.py`는 시제품을 빌드해 공개 CLI의 검수 사례를 확인한다. `--full`은 이어서 CLI·프런트엔드, 문서, M1·M2·G2, ASan·UBSan, Rust 비교판, 파일럿·AI 작성 실험, VS Code와 검증 스크립트 자체의 회귀 검사를 순서대로 실행한다. 전체 실행에는 Git, ASan·UBSan을 지원하는 C++ 컴파일러, `clang++`, Cargo·`rustc`, Node.js 22 이상도 필요하다. [문서 검사기 안내](../tools/doccheck/README.md) · [전체 검증 사용법](usage.md#한-번에-검증하기) · [검증 단계 정의](../tools/verify.py)
 - **연구 검증과 재현.** M1 단위 환산 스크립트는 Salus의 결과를 독립 기준값과 비교하고, G2 측정 스크립트는 MIR·네이티브 실행 결과와 커버리지를 확인한다. 게이트웨이 검토에서는 Python 모델이 상태 전이와 속성을 검사한다. [M1 단위 환산](../review/m1-units/rehearse.py) · [G2 커버리지 측정](../review/g2-coverage/measure.py) · [게이트웨이 모델](../review/gateway-model/README.md)

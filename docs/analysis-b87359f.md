@@ -1,6 +1,6 @@
 # Salus 저장소 기술 분석
 
-기준 리비전은 `b87359f5925db65cf95594d8beb66e9d5adc439a`다. `git archive`로 추출한 커밋을 macOS arm64에서 빌드하고 실행했다. 컴파일러는 Apple Clang 21.0.0, 시험 도구는 Python 3.9.6과 Node.js 26.13.1을 사용했다. 작업 트리의 미커밋 소스와 에디터 설정은 분석 범위에서 제외했다.
+기준 리비전은 `b87359f5925db65cf95594d8beb66e9d5adc439a`이며 그 시점의 기록이다. 그 뒤의 구현 범위는 [현재 상태](guide/status.md)에 있다. `git archive`로 추출한 커밋을 macOS arm64에서 빌드하고 실행했다. 컴파일러는 Apple Clang 21.0.0, 시험 도구는 Python 3.9.6과 Node.js 26.13.1을 사용했다. 작업 트리의 미커밋 소스와 에디터 설정은 분석 범위에서 제외했다.
 
 ## 현재 구현
 
