@@ -1,0 +1,12 @@
+module cl27_reject_add_points;
+// claim: CL-27
+// rule: 같은 섭씨 눈금의 절대 온도 둘도 더할 수 없다(배율이 같으므로 거부 이유는 점+점뿐이다)
+
+fn main() {
+    let body = 37.0[Cel];
+    let room = 68.0[[degF]];
+    let change = 3.0[K];
+    let rankine = 500.0[[degR]];
+    let result = body + body; // reject: E_UNIT
+    io::println(result == result);
+}

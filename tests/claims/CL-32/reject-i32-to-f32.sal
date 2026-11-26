@@ -1,0 +1,9 @@
+module cl32_reject_i32_to_f32;
+// claim: CL-32
+// rule: i32에서 f32로의 as는 2^24를 넘는 정수의 정밀도를 잃는다(16777217은 f32에 없다)
+
+fn main() {
+    let count: i32 = 16777217;
+    let result = count as f32; // reject: E_TYPE
+    io::println(result == result);
+}

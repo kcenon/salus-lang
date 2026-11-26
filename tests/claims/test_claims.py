@@ -1,0 +1,165 @@
+"""주장 대장(spec/claims.md)의 보장을 시제품에서 거부·허용 사례로 시험한다.
+
+사례는 `tests/claims/CL-NN/` 아래의 `.sal` 파일 하나이거나, `main.sal`과 모듈 파일을 가진 폴더다.
+기대값은 사례 안의 주석으로 적으며, 주장 문장과 설계 규칙에서 도출한 것이다. 시제품의 출력을 옮겨 적지 않는다.
+
+- `// claim: CL-NN`  이 사례가 시험하는 주장.
+- `// rule: 문장`     기대값을 도출한 규칙과, 이 사례가 가려내려는 결함.
+- `// reject: 코드`   이 줄에서 이 정적 진단 하나만 나야 한다. 거부 사례에는 정확히 한 번 쓴다.
+- `// out: 문자열`    허용 사례의 표준 출력 한 줄. 적은 순서가 출력 순서다.
+- `// audit: 문자열`  허용 사례의 감사 출력(표준 오류의 `audit:` 줄) 한 줄. 하나라도 적으면 감사 줄 전체를 대조한다.
+- `// fails: 코드`    검사는 통과하지만 실행 중 이 줄에서 이 진단으로 멈춘다. `out`은 멈추기 전의 출력이다.
+
+거부 사례는 `check`와 AST·MIR 실행이 모두 표지와 같은 정적 진단만 내고, 표준 출력이 없으며, 네이티브 빌드가
+실행 파일을 만들지 않아야 한다. 실행기가 프로그램에 들어간 뒤 실패한 것은 거부로 치지 않는다.
+허용 사례는 `check`가 조용히 통과하고 세 실행기의 표준 출력이 `out` 줄과 같아야 한다.
+네이티브 확인은 `clang++`가 없으면 건너뛴다.
+"""
+
+from pathlib import Path
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+CASES = Path(__file__).resolve().parent
+SALUS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
+# 대장에서 "시험함"으로 올린 주장이다. 주장마다 거부 사례와 허용 사례가 모두 있어야 한다.
+PROMOTED = ("CL-03", "CL-19", "CL-27", "CL-31", "CL-32", "CL-41", "CL-62")
+# 사례는 통과하지만 주장 문장의 범위가 정해지지 않아 올리지 않은 주장이다(docs/prereg/claims-p1a-tested.md).
+OBSERVED = ("CL-08",)
+DIAGNOSTIC = re.compile(r"^(?P<path>.*?):(?P<line>\d+):(?P<column>\d+): \[(?P<code>E_[A-Z_]+)\] ")
+REJECT = re.compile(r"//\s*reject:\s*(E_[A-Z_]+)\s*$")
+FAILS = re.compile(r"//\s*fails:\s*(E_[A-Z_]+)\s*$")
+OUT = re.compile(r"^//\s*out:\s?(.*)$")
+AUDIT = re.compile(r"^//\s*audit:\s?(.*)$")
+CLAIM = re.compile(r"^//\s*claim:\s*(CL-\d+)\s*$")
+RULE = re.compile(r"^//\s*rule:\s*\S")
+TIMEOUT = 60
+
+
+class Case:
+    def __init__(self, entry):
+        self.entry = entry
+        self.name = str(entry.relative_to(CASES))
+        self.claim = entry.relative_to(CASES).parts[0]
+        self.files = [entry] if entry.name != "main.sal" else sorted(entry.parent.rglob("*.sal"))
+        rows = entry.read_text().splitlines()
+        self.claims = [found.group(1) for found in map(CLAIM.match, rows) if found]
+        self.has_rule = any(RULE.match(row) for row in rows)
+        self.out = "".join(found.group(1) + "\n" for found in map(OUT.match, rows) if found)
+        self.audit = [found.group(1) for found in map(AUDIT.match, rows) if found]
+        self.rejects, self.fails = [], []
+        for path in self.files:
+            for number, row in enumerate(path.read_text().splitlines(), start=1):
+                for pattern, found_in in ((REJECT, self.rejects), (FAILS, self.fails)):
+                    found = pattern.search(row)
+                    if found:
+                        found_in.append((path.resolve(), number, found.group(1)))
+
+
+def collect():
+    entries = []
+    for folder in sorted(path for path in CASES.iterdir() if path.is_dir() and path.name.startswith("CL-")):
+        entries += sorted(folder.glob("*.sal")) + sorted(folder.glob("*/main.sal"))
+    return [Case(entry) for entry in entries]
+
+
+def invoke(*arguments):
+    return subprocess.run([str(SALUS), *map(str, arguments)], capture_output=True, text=True, timeout=TIMEOUT, cwd=ROOT)
+
+
+def diagnostics(stderr, base=ROOT):
+    """표준 오류의 진단 줄을 (파일, 행, 코드) 목록으로 돌려준다. 진단이 아닌 줄은 따로 돌려준다."""
+    seen, other = [], []
+    for row in stderr.splitlines():
+        found = DIAGNOSTIC.match(row)
+        if found:
+            seen.append(((base / found.group("path")).resolve(), int(found.group("line")), found.group("code")))
+        else:
+            other.append(row)
+    return seen, other
+
+
+def native_compiler():
+    return os.environ.get("SALUS_CLANGXX") or shutil.which("clang++")
+
+
+@unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+class ClaimCases(unittest.TestCase):
+    maxDiff = None
+
+    def test_every_promoted_claim_has_reject_and_accept_cases(self):
+        cases = collect()
+        self.assertEqual(sorted({case.claim for case in cases}), sorted(PROMOTED + OBSERVED))
+        for case in cases:
+            with self.subTest(case=case.name):
+                self.assertEqual(case.claims, [case.claim], "사례의 claim 표지는 폴더 이름과 같아야 한다")
+                self.assertTrue(case.has_rule, "기대값을 도출한 규칙을 // rule:로 적는다")
+                self.assertLessEqual(len(case.rejects) + len(case.fails), 1, "사례는 위반이나 실행 중 오류를 하나만 담는다")
+                self.assertFalse(case.rejects and (case.out or case.audit), "거부 사례에는 기대 출력을 적지 않는다")
+                self.assertTrue(case.rejects or case.out, "허용 사례는 기대 출력을 적는다")
+        for claim in PROMOTED + OBSERVED:
+            mine = [case for case in cases if case.claim == claim]
+            self.assertTrue(any(case.rejects for case in mine), f"{claim}: 거부 사례가 없다")
+            self.assertTrue(any(not case.rejects for case in mine), f"{claim}: 허용 사례가 없다")
+
+    def test_rejected_programs_are_diagnosed_and_never_run(self):
+        for case in (case for case in collect() if case.rejects):
+            with self.subTest(case=case.name):
+                checked = invoke("check", "--max-errors", "20", case.entry)
+                self.assertEqual((checked.returncode, checked.stdout, diagnostics(checked.stderr)),
+                                 (1, "", (case.rejects, [])), checked.stderr)
+                # 실행기도 같은 정적 진단으로 끝나야 한다. 프로그램에 들어간 뒤의 실패(E_RUNTIME 등)는 거부가 아니다.
+                for engine in ("ast", "mir"):
+                    ran = invoke("run", "--engine", engine, case.entry)
+                    self.assertEqual((ran.returncode, ran.stdout, diagnostics(ran.stderr)),
+                                     (1, "", (case.rejects, [])), (engine, ran.stderr))
+                with tempfile.TemporaryDirectory() as work:
+                    binary = Path(work) / "program"
+                    built = invoke("build", "-o", binary, case.entry)
+                    self.assertEqual((built.returncode, built.stdout, diagnostics(built.stderr), binary.exists()),
+                                     (1, "", (case.rejects, []), False), built.stderr)
+
+    def check_run(self, case, engine, ran):
+        seen, other = diagnostics(ran.stderr)
+        audits = [row[len("audit:"):] for row in other if row.startswith("audit:")]
+        expected_fail = [(line, code) for _, line, code in case.fails]
+        self.assertEqual((ran.returncode, ran.stdout, [(line, code) for _, line, code in seen]),
+                         (1 if case.fails else 0, case.out, expected_fail), (engine, ran.stderr))
+        if case.audit:
+            self.assertEqual(audits, case.audit, (engine, ran.stderr))
+
+    def test_accepted_programs_print_the_derived_output(self):
+        cases = [case for case in collect() if not case.rejects]
+        for case in cases:
+            with self.subTest(case=case.name):
+                checked = invoke("check", case.entry)
+                self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+                for engine in ("ast", "mir"):
+                    self.check_run(case, engine, invoke("run", "--engine", engine, case.entry))
+        if native_compiler() is None:
+            self.skipTest("clang++가 없어 네이티브 실행은 대조하지 않았다")
+        with tempfile.TemporaryDirectory() as work:
+            for index, case in enumerate(cases):
+                with self.subTest(case=case.name, engine="native"):
+                    binary = Path(work) / f"case{index}"
+                    built = invoke("build", "-o", binary, case.entry)
+                    self.assertEqual(built.returncode, 0, built.stderr)
+                    self.check_run(case, "native", subprocess.run([str(binary)], capture_output=True, text=True, timeout=TIMEOUT))
+
+    def test_grammar_has_no_null_or_exception_constructs(self):
+        # CL-19: null 값과 예외를 던지고 받는 구문이 설계 문법의 종결 기호에 없다.
+        # 이 시험은 그 표기가 문법에 들어오는 것만 잡는다. 값의 안전성은 CL-19의 타입 사례가 본다.
+        grammar = (ROOT / "spec/grammar.ebnf").read_text()
+        terminals = set(re.findall(r'"([A-Za-z_]+)"', grammar))
+        self.assertTrue({"match", "fn", "let"} <= terminals, "문법에서 키워드를 읽지 못했다")
+        self.assertEqual(terminals & {"null", "nil", "nullptr", "throw", "throws", "try", "catch", "finally", "raise"}, set())
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0]] + [argument for argument in sys.argv[1:] if argument.startswith("-")])

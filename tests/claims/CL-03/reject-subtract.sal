@@ -1,0 +1,9 @@
+module cl03_reject_subtract;
+// claim: CL-03
+// rule: 질량(mg)과 시간(s)은 차원이 달라 뺄 수 없다
+
+fn main() {
+    let dose = 5.0[mg];
+    let elapsed = 2.0[s];
+    io::println(dose - elapsed); // reject: E_UNIT
+}

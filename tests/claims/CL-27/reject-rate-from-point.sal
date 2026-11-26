@@ -1,0 +1,12 @@
+module cl27_reject_rate_from_point;
+// claim: CL-27
+// rule: 절대 온도를 시간으로 나눠 변화율을 만들 수 없다(변화율은 차이 K로 만든다)
+
+fn main() {
+    let body = 37.0[Cel];
+    let room = 68.0[[degF]];
+    let change = 3.0[K];
+    let rankine = 500.0[[degR]];
+    let result = body / 2.0[s]; // reject: E_UNIT
+    io::println(result == result);
+}

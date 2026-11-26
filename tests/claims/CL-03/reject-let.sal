@@ -1,0 +1,9 @@
+module cl03_reject_let;
+// claim: CL-03
+// rule: 부피로 선언한 바인딩에 질량을 넣을 수 없다
+
+fn main() {
+    let dose = 5.0[mg];
+    let volume: f64[mL] = dose; // reject: E_UNIT
+    io::println(volume == volume);
+}

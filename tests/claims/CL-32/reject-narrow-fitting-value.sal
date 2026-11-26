@@ -1,0 +1,9 @@
+module cl32_reject_narrow_fitting_value;
+// claim: CL-32
+// rule: i64에서 i32로의 as는 타입 쌍이 값을 잃을 수 있으므로, 지금 값(1)이 맞아도 거부한다
+
+fn main() {
+    let wide: i64 = 1;
+    let result = wide as i32; // reject: E_TYPE
+    io::println(result == result);
+}

@@ -109,7 +109,7 @@ $ salus build --release
 | [08-roadmap](docs/08-roadmap.md) | 구현 계획: 원칙, 두 트랙과 관문(G0~G4, G3b), 단계와 구성 요소 배정, 검증 전략, v1 범위, 장기 로드맵, GUI 지원 계획, 리스크, MVP |
 | [09-conservative-review](docs/09-conservative-review.md) | 보수적 재검토: 발견 사항, 심각도, 결정, 반영 내역, 다시 세운 계획의 재검증(9.12) |
 | [spec/grammar.ebnf](spec/grammar.ebnf) | 핵심 문법(EBNF) 초안 |
-| [spec/claims.md](spec/claims.md) | 주장 대장: 보장 문장, 조건과 한계, 검증 수단, 상태 |
+| [spec/claims.md](spec/claims.md) | 주장 대장: 보장 문장, 조건과 한계, 검증 수단, 상태. 7개는 시험함, 71개는 설계만이다 |
 | [spec/diagnostics.md](spec/diagnostics.md) | 예제에서 기대하는 진단 ID와 각 진단을 구현하는 단계 |
 | [spec/gateway-transitions.md](spec/gateway-transitions.md) | 영상 게이트웨이 전이표: 상태 × 사건, 검사 반영 기록, 고정한 반례와 기대 결과 |
 | [review/gateway-model/](review/gateway-model/README.md) | 전이표의 사전 점검 모델, 실행 스크립트, 원시 출력(시험이 아니다) |
@@ -333,6 +333,8 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 ## 6. 상태
 
 개발 작업을 하나 마칠 때마다 같은 커밋에서 루트 `README.md`를 갱신한다. 달라진 동작과 직접 확인할 명령이나 예제, 기대 결과를 해당 절에 적는다.
+
+주장 대장의 보장 일곱 개(CL-03 단위 차원, CL-19 null·예외 없음과 전수 `match`, CL-27 온도의 점과 차이, CL-31 이동과 대여, CL-32 수치 변환, CL-41 모듈 경계, CL-62 검사한 프로그램만 실행)를 범위를 적은 "시험함"으로 올렸다. `make -C compiler/prototype` 뒤 `python3 -IB tests/claims/test_claims.py`가 거부 사례의 진단 ID와 행을 `check`·`run`·`build`에서 대조하고, 허용 사례가 프로그램 안에서 비교한 값을 AST·MIR·네이티브에서 확인한다. 기대값은 주장과 규칙에서 먼저 정했고, 별도 세션의 교차 검토에서 나온 지적으로 사례와 시험을 고쳤다. 그 검토에서 반례가 나온 CL-08(버린 `Result`)은 올리지 않았고, 드러난 차이 두 가지를 이상 목록에 ANO-005·006으로 올렸다. [판정과 범위](docs/prereg/claims-p1a-tested.md) · [주장 대장](spec/claims.md) · [이상 목록](docs/anomalies.md)
 
 2026-11-26에 사용자 안내서를 `f8a1582`의 시제품에 맞췄다. 그동안 산문으로만 적었던 튜플, 상수와 `constexpr fn`, 구조체 갱신과 타입 매개변수, `move` 클로저와 파이프, 정수 수량과 `Duration`, 범위 타입, 코드 체계, 선택 값, `for await`, `Arc`에 실행 예제를 붙여 안내서 예제가 31건에서 43건(실행 35, 오류 8)이 됐다. `make -C compiler/prototype` 뒤 `python3 -IB tests/doc/test_guide_examples.py`가 실행 예제의 출력을 AST·MIR·네이티브에서, 오류 예제의 진단을 표시한 줄에서 대조한다. 같은 날 `python3 -IB tools/verify.py`는 검수 사례 55/55, 위해 통제 실행 확인 13건·설계 연결 10건이었다. [무엇이 늘었나](docs/guide/status.md#최근에-달라진-것) · [안내서](docs/guide/README.md)
 

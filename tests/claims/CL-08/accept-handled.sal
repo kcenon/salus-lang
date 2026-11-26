@@ -1,0 +1,28 @@
+module cl08_accept_handled;
+// claim: CL-08
+// rule: ?로 넘기면 호출자가 Err를 받고(300은 u8 밖), let _ =로 일부러 버리면 허용하며, Result가 아닌 값을 내는 호출은 문장으로 써도 된다
+// out: failed
+// out: done
+
+async fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+async fn outer() -> Result<void> {
+    store(300).await?;
+}
+
+fn count() -> i32 {
+    1
+}
+
+async fn main() {
+    match outer().await {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+    let _ = u8::try_from(300);
+    count();
+    io::println("done");
+}

@@ -1,0 +1,21 @@
+module cl31_reject_conditional_move;
+// claim: CL-31
+// rule: 한 갈래에서만 이동했어도 그 뒤에는 이동했을 수 있는 값이다
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn consume(guard: Guard) {
+    io::println(guard.label);
+}
+
+fn main() {
+    let guard = Guard { label: "line" };
+    let urgent = true;
+    if urgent {
+        consume(guard);
+    }
+    consume(guard); // reject: E_MOVE
+}

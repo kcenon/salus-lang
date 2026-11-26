@@ -1,0 +1,13 @@
+module cl19_reject_result;
+// claim: CL-19
+// rule: Result의 Err를 다루지 않는다
+
+fn value(outcome: Result<u8>) -> u8 {
+    match outcome { // reject: E_MATCH
+        Ok(byte) => byte,
+    }
+}
+
+fn main() {
+    io::println(value(u8::try_from(1)));
+}

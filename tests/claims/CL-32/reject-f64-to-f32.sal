@@ -1,0 +1,9 @@
+module cl32_reject_f64_to_f32;
+// claim: CL-32
+// rule: f64에서 f32로의 as는 정밀도를 잃는다
+
+fn main() {
+    let ratio: f64 = 0.1;
+    let result = ratio as f32; // reject: E_TYPE
+    io::println(result == result);
+}

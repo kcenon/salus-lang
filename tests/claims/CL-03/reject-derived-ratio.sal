@@ -1,0 +1,8 @@
+module cl03_reject_derived_ratio;
+// claim: CL-03
+// rule: 나눗셈이 만든 단위(mg/kg)는 유량(mL/h)과 차원이 다르다. 결과 단위를 계산해 대입에서 걸러야 한다
+
+fn main() {
+    let rate: f64[mL/h] = 1.0[mg] / 2.0[kg]; // reject: E_UNIT
+    io::println(rate == rate);
+}

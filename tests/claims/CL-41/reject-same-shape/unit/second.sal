@@ -1,0 +1,5 @@
+module unit.second;
+
+export struct Bed {
+    export number: i32;
+}

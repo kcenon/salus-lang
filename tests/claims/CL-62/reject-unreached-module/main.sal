@@ -1,0 +1,9 @@
+module cl62_reject_unreached_module;
+// claim: CL-62
+// rule: 가져오기만 하고 부르지 않는 모듈의 오류도 실행 전에 막는다. 진단은 그 모듈 파일을 가리킨다
+
+import lib.bad;
+
+fn main() {
+    io::println("must not print");
+}

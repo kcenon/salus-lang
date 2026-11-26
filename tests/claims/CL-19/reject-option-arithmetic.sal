@@ -1,0 +1,13 @@
+module cl19_reject_option_arithmetic;
+// claim: CL-19
+// rule: 값이 없을 수 있는 i32?로 바로 계산할 수 없다
+
+fn find(code: i32) -> i32? {
+    if code == 1 { Some(7) } else { None }
+}
+
+fn main() {
+    let found = find(1);
+    let next: i32 = found + 1; // reject: E_TYPE
+    io::println(next);
+}

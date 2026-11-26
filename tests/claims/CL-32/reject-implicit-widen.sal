@@ -1,0 +1,9 @@
+module cl32_reject_implicit_widen;
+// claim: CL-32
+// rule: i32를 i64 자리에 변환 표기 없이 넣는 것은 묵시적 변환이다(값은 맞아도 표기가 없으면 거부한다)
+
+fn main() {
+    let narrow: i32 = 7;
+    let result: i64 = narrow; // reject: E_TYPE
+    io::println(result == result);
+}

@@ -1,0 +1,12 @@
+module cl03_reject_field;
+// claim: CL-03
+// rule: 부피 필드를 질량으로 초기화할 수 없다
+
+struct Order {
+    volume: f64[mL];
+}
+
+fn main() {
+    let order = Order { volume: 1.0[mg] }; // reject: E_UNIT
+    io::println(order.volume == order.volume);
+}

@@ -22,6 +22,12 @@ jobs:
       - name: Run the user guide examples on AST, MIR and native
         run: python3 -IB tests/doc/test_guide_examples.py
 
+      # 주장 대장에서 "시험함"으로 올린 보장의 거부·허용 사례와, 그 시험이 어긋난 기대값을 잡는지를 본다.
+      - name: Test the claims promoted to tested
+        run: |
+          python3 -IB tests/claims/test_claims.py
+          python3 -IB tests/claims/test_claims_harness.py
+
       - name: Compare Salus and pynetdicom Verification and Storage peers
         run: |
           python3 -m venv "$RUNNER_TEMP/dicom-venv"

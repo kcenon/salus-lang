@@ -1,0 +1,20 @@
+module cl19_reject_enum;
+// claim: CL-19
+// rule: 열거형의 Held 변형을 다루지 않는다
+
+enum Job {
+    Idle,
+    Queued(i32),
+    Held,
+}
+
+fn label(job: Job) -> str {
+    match job { // reject: E_MATCH
+        Job::Idle => "idle",
+        Job::Queued(_) => "queued",
+    }
+}
+
+fn main() {
+    io::println(label(Job::Idle));
+}

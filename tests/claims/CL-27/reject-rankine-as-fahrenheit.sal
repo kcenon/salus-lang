@@ -1,0 +1,12 @@
+module cl27_reject_rankine_as_fahrenheit;
+// claim: CL-27
+// rule: 비율 척도의 [degR]를 as로 원점이 다른 [degF]로 바꿀 수 없다
+
+fn main() {
+    let body = 37.0[Cel];
+    let room = 68.0[[degF]];
+    let change = 3.0[K];
+    let rankine = 500.0[[degR]];
+    let result = rankine as f64[[degF]]; // reject: E_UNIT
+    io::println(result == result);
+}

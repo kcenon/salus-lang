@@ -1,0 +1,19 @@
+module cl08_reject_result_void;
+// claim: CL-08
+// rule: 성공 값이 없는 Result<void>도 버리면 실패를 놓친다. 함수 끝의 암묵 Ok(())와 겹치면 실패가 성공으로 끝난다
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    store(300); // reject: E_TYPE
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

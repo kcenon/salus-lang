@@ -1,0 +1,11 @@
+module cl03_reject_return;
+// claim: CL-03
+// rule: 부피를 돌려주는 함수가 질량을 돌려줄 수 없다
+
+fn volume() -> f64[mL] {
+    5.0[mg] // reject: E_UNIT
+}
+
+fn main() {
+    io::println(volume() == volume());
+}

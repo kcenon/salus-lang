@@ -1,0 +1,12 @@
+module cl27_reject_divide_by_point;
+// claim: CL-27
+// rule: 절대 온도가 나누는 쪽에 와도 새 단위를 만들 수 없다
+
+fn main() {
+    let body = 37.0[Cel];
+    let room = 68.0[[degF]];
+    let change = 3.0[K];
+    let rankine = 500.0[[degR]];
+    let result = 2.0[s] / body; // reject: E_UNIT
+    io::println(result == result);
+}

@@ -1,0 +1,10 @@
+module cl41_reject_private_field;
+// claim: CL-41
+// rule: export하지 않은 필드는 다른 모듈에서 읽을 수 없다
+
+import ward.bed;
+
+fn main() {
+    let made = bed::make(3);
+    io::println(made.code); // reject: E_MODULE_PRIVATE
+}

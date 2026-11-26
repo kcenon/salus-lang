@@ -1,0 +1,18 @@
+module cl31_reject_use_after_move;
+// claim: CL-31
+// rule: 함수에 넘겨 이동한 값을 다시 읽을 수 없다
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn consume(guard: Guard) {
+    io::println(guard.label);
+}
+
+fn main() {
+    let guard = Guard { label: "line" };
+    consume(guard);
+    io::println(guard.label); // reject: E_MOVE
+}

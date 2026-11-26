@@ -1,0 +1,8 @@
+module cl19_reject_null;
+// claim: CL-19
+// rule: 언어에 null 값이 없으므로 null이라는 이름은 정의되지 않았다
+
+fn main() {
+    let count: i32 = null; // reject: E_NAME
+    io::println(count);
+}

@@ -1,0 +1,11 @@
+module cl41_reject_same_shape;
+// claim: CL-41
+// rule: 이름과 모양이 같아도 다른 모듈에서 선언한 타입은 서로 대체할 수 없다
+
+import unit.first;
+import unit.second;
+
+fn main() {
+    let other = second::Bed { number: 3 };
+    io::println(first::number_of(other)); // reject: E_TYPE
+}

@@ -1,0 +1,9 @@
+module cl41_reject_private_function;
+// claim: CL-41
+// rule: export하지 않은 함수는 다른 모듈에서 부를 수 없다
+
+import ward.bed;
+
+fn main() {
+    io::println(bed::secret()); // reject: E_MODULE_PRIVATE
+}

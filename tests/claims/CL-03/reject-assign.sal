@@ -1,0 +1,10 @@
+module cl03_reject_assign;
+// claim: CL-03
+// rule: 부피 변수에 질량을 다시 대입할 수 없다
+
+fn main() {
+    let dose = 5.0[mg];
+    var volume = 2.0[mL];
+    volume = dose; // reject: E_UNIT
+    io::println(volume == volume);
+}

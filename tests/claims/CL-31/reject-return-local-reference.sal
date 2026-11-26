@@ -1,0 +1,12 @@
+module cl31_reject_return_local_reference;
+// claim: CL-31
+// rule: 함수 안에서 만든 소유자의 참조는 함수가 끝나면 가리킬 곳이 없으므로 반환할 수 없다
+
+fn pick() -> &str {
+    let local = String::from("temp");
+    &local // reject: E_LIFETIME
+}
+
+fn main() {
+    io::println(pick());
+}

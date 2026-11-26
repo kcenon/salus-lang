@@ -1,0 +1,18 @@
+module ward.bed;
+
+export struct Bed {
+    export number: i32;
+    code: i32;
+}
+
+export fn make(number: i32) -> Bed {
+    Bed { number, code: secret() }
+}
+
+export fn check(bed: Bed) -> bool {
+    bed.code == secret()
+}
+
+fn secret() -> i32 {
+    42
+}

@@ -1,0 +1,9 @@
+module cl03_reject_integer_quantity;
+// claim: CL-03
+// rule: 정수 수량도 차원이 다르면 더할 수 없다
+
+fn main() {
+    let elapsed: i32[s] = 2[s];
+    let dose: i32[mg] = 2[mg];
+    io::println(elapsed + dose); // reject: E_UNIT
+}

@@ -1,0 +1,14 @@
+module cl19_reject_guard;
+// claim: CL-19
+// rule: 가드가 붙은 분기는 가드가 거짓일 때를 다루지 않으므로 전수성에 기여하지 않는다
+
+fn label(flag: bool, ready: bool) -> str {
+    match flag { // reject: E_MATCH
+        true if ready => "on",
+        false if ready => "off",
+    }
+}
+
+fn main() {
+    io::println(label(true, true));
+}

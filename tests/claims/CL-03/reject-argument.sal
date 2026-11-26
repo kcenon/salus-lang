@@ -1,0 +1,12 @@
+module cl03_reject_argument;
+// claim: CL-03
+// rule: 부피 매개변수에 질량을 넘기는 것은 차원이 다른 대입이다
+
+fn show(volume: f64[mL]) -> bool {
+    volume == volume
+}
+
+fn main() {
+    let dose = 5.0[mg];
+    io::println(show(dose)); // reject: E_UNIT
+}

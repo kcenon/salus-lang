@@ -1,0 +1,11 @@
+module cl62_reject_unreached_type;
+// claim: CL-62
+// rule: main이 부르지 않는 함수의 타입 오류도 실행 전에 프로그램 전체를 막는다. 실행하면서 검사하는 처리계라면 출력이 먼저 나온다
+
+fn unused() -> i32 {
+    "text" // reject: E_TYPE
+}
+
+fn main() {
+    io::println("must not print");
+}

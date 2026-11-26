@@ -1,0 +1,13 @@
+module cl31_reject_return_aliased_reference;
+// claim: CL-31
+// rule: 지역 소유자의 참조를 이름에 담았다가 반환해도 같은 위반이다. 반환식이 &local 모양일 때만 막는 검사를 가려낸다
+
+fn pick() -> &str {
+    let local = String::from("temp");
+    let view = &local;
+    view // reject: E_LIFETIME
+}
+
+fn main() {
+    io::println(pick());
+}
