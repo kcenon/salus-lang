@@ -362,6 +362,7 @@ struct BindingType : Type {
     Position position;
     bool closure_capture = false;
     bool captured_cell = false; // 내부 매개변수는 참조지만 소스의 바인딩은 소유한 캡처다.
+    const Statement* checked_use = nullptr; // 읽어야 하는 지역 선언이다.
     std::optional<std::int32_t> constant_i32{};
     std::optional<std::uint32_t> constant_unsigned{};
     std::optional<std::int64_t> constant_i64{};

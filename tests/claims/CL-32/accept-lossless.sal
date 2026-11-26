@@ -1,6 +1,9 @@
 module cl32_accept_lossless;
 // claim: CL-32
-// rule: 손실 없는 확장은 명시하면 허용한다: i32→i64, i32→f64(32비트는 53비트 가수에 든다), u32→f64, u8→i32, u8→u16, f32→f64(1.5는 두 폭에서 같은 값). 좁히는 변환은 try_from이 u8의 양 끝 0과 255는 받고 −1과 256은 거절한다
+// rule: 손실 없는 확장은 명시하면 허용한다: i32→i64, i32→f64(32비트는 53비트 가수에 든다), u32→f64, u8→i32, u8→u16, f32→f64(1.5는 두 폭에서 같은 값), 그리고 모든 값이 24비트 가수에 드는 u8→f32와 u16→f32(양 끝 0, 255, 65535). 좁히는 변환은 try_from이 u8의 양 끝 0과 255는 받고 −1과 256은 거절한다
+// out: true
+// out: true
+// out: true
 // out: true
 // out: true
 // out: true
@@ -35,6 +38,17 @@ fn main() {
     io::println(medium == 200);
     let single: f32 = 1.5;
     io::println(single as f64 == 1.5);
+
+    let zero: u8 = 0;
+    let none: f32 = 0.0;
+    io::println(zero as f32 == none);
+    let top8: u8 = 255;
+    let top8_exact: f32 = 255.0;
+    io::println(top8 as f32 == top8_exact);
+    let top16: u16 = 65535;
+    let top16_exact: f32 = 65535.0;
+    io::println(top16 as f32 == top16_exact);
+
     io::println(narrow(0));
     io::println(narrow(255));
     io::println(narrow(-1));

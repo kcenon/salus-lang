@@ -52,6 +52,7 @@ struct Diagnostic {
     Position pos;
     std::string code;
     std::string message;
+    bool unused_binding = false;
 };
 
 // 파서가 읽은 타입 표기를 보존한다. 단위와 사용자 선언 등 의미에 관한 판정은 후속 타입 검사에서 이루어진다.
@@ -187,6 +188,7 @@ struct Statement {
     std::optional<Position> omitted_structure_body{};
     std::shared_ptr<const Function> function{};
     std::optional<RangeTypeDeclaration> range_type{};
+    Position name_pos{};
 };
 
 struct Contract {

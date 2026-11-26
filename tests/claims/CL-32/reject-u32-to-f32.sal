@@ -1,0 +1,9 @@
+module cl32_reject_u32_to_f32;
+// claim: CL-32
+// rule: u16까지는 f32의 24비트 가수에 모두 들지만 u32는 들지 않는다. 허용과 거부가 갈리는 타입이며, 지금 값(7)이 맞아도 거부한다
+
+fn main() {
+    let count: u32 = 7;
+    let result = count as f32; // reject: E_TYPE
+    io::println(result == result);
+}

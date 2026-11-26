@@ -898,7 +898,7 @@ public:
             prefix_diagnostics_.clear();
             // 뒤의 오류 하나를 보고할 자리를 남긴다. 분석·실행 경로에서는 즉시 중단한다.
             local_body_recovery_limit_ = diagnostics && diagnostics->size() < limit ? limit - diagnostics->size() - 1 : 0;
-            recovered_local_body_ = false;
+            sort_body_diagnostics_ = false;
             diagnostic_origin_ = nullptr;
             try { inspect(); }
             catch (const Diagnostic& diagnostic) {
@@ -910,8 +910,8 @@ public:
                 }
             }
             if (!diagnostics) return;
-            if (recovered_local_body_) {
-                // 지역 본문과 바깥 본문의 이동 검사는 서로 다른 시점에 진단한다.
+            if (sort_body_diagnostics_) {
+                // 지역 본문, 바인딩 사용 검사, 이동 검사는 서로 다른 시점에 진단한다.
                 const auto location = [](const Diagnostic& diagnostic) {
                     const auto& p = diagnostic.pos;
                     return std::tuple{p.file, p.line, p.column};
@@ -980,6 +980,7 @@ public:
     Type check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console,
                     const Effects* loaded_effects = nullptr) {
         local_declarations_.clear();
+        binding_uses_.clear();
         current_function_ = &console;
         in_cell_ = true;
         in_contract_ = false;
@@ -1054,6 +1055,7 @@ private:
     using Scope = Bindings<BindingType>;
     using LocalTypes = Bindings<const StructInfo*>;
     using LocalFunctions = Bindings<const Function*>;
+    enum class BindingUse { Unread, Read, Reported };
 
     struct ClosureCaptureContext {
         ClosureInfo& closure;
@@ -1379,7 +1381,7 @@ private:
     bool constexpr_cast(const Expr& e) const {
         return e.kind == Expr::Kind::Cast &&
             (e.text.starts_with("i32[") || e.text.starts_with("i64[") || e.text == "Duration" ||
-             e.text == "f32" || e.text.starts_with("f32[") ||
+             e.text == "f32" || e.text.starts_with("f32[") || e.text == "f64" ||
              (e.text.starts_with("f64[") && explicit_f64_nonfinite(e.args.front())));
     }
 
@@ -1447,7 +1449,7 @@ private:
             fail(e.pos, "E_TYPE", "unsupported binary operator in constexpr fn");
         case K::Cast:
             if (constexpr_cast(e)) break;
-            fail(e.pos, "E_TYPE", "constexpr fn supports only integer unit casts and f32 identity or unit attachment");
+            fail(e.pos, "E_TYPE", "constexpr fn supports only integer unit casts and supported floating-point casts");
         default:
             fail(e.pos, "E_TYPE", "constexpr fn requires a pure scalar expression");
         }
@@ -1611,17 +1613,28 @@ private:
         } else if (constexpr_cast(e)) {
             const auto input = fold_constant(e.args.front(), scope, remaining);
             if (info.type.kind == Kind::Float32) {
-                info.constant_scalar = std::get<float>(input.constant_scalar);
+                info.constant_scalar = input.unsigned_literal ? static_cast<float>(*input.unsigned_literal) :
+                                                               std::get<float>(input.constant_scalar);
                 info.explicit_nonfinite = input.explicit_nonfinite;
                 return info;
             }
-            try {
-                if (info.type.kind == Kind::Int64)
-                    info.i64_literal = eval_i64_scale(*input.i64_literal, info.i64_scale, e.pos);
+            if (info.type.kind == Kind::Number) {
+                if (input.unsigned_literal) info.constant_scalar = static_cast<double>(*input.unsigned_literal);
+                else if (input.i32_literal) info.constant_scalar = static_cast<double>(*input.i32_literal);
+                else if (input.type.kind == Kind::Float32)
+                    info.constant_scalar = static_cast<double>(std::get<float>(input.constant_scalar));
                 else
-                    info.i32_literal = eval_i32_scale(*input.i32_literal, info.i32_scale, e.pos);
-            } catch (const Diagnostic& diagnostic) {
-                fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in constant expression");
+                    info.constant_scalar = convert_unit_value(std::get<double>(input.constant_scalar),
+                                                              info.number, info.offset);
+            } else {
+                try {
+                    if (info.type.kind == Kind::Int64)
+                        info.i64_literal = eval_i64_scale(*input.i64_literal, info.i64_scale, e.pos);
+                    else
+                        info.i32_literal = eval_i32_scale(*input.i32_literal, info.i32_scale, e.pos);
+                } catch (const Diagnostic& diagnostic) {
+                    fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in constant expression");
+                }
             }
         } else if (e.kind == K::Unary || e.kind == K::Binary) {
             const auto left = fold_constant(e.args.front(), scope, remaining);
@@ -2435,7 +2448,7 @@ private:
             if (prefix_diagnostics_.size() >= local_body_recovery_limit_ ||
                 diagnostic_origin_ != &fn || diagnostic.pos.file != fn.pos.file) throw;
             prefix_diagnostics_.push_back(diagnostic);
-            recovered_local_body_ = true;
+            sort_body_diagnostics_ = true;
             diagnostic_origin_ = nullptr;
         }
     } catch (const Diagnostic&) {
@@ -2851,9 +2864,12 @@ private:
                 break;
             case Statement::Kind::Let:
                 value = check_let(st, scope);
+                track_binding_use(st, scope, st.name);
                 break;
             case Statement::Kind::LetElse:
                 value = check_pattern_let(st, scope);
+                if (const auto* name = whole_binding_pattern(st, value))
+                    track_binding_use(st, scope, name->path);
                 break;
             case Statement::Kind::Expression:
                 value = check_effect_statement(single_value(st), scope);
@@ -2877,14 +2893,60 @@ private:
             if (value.kind == Kind::Never) exits = true;
             if (checked_prefix) ++*checked_prefix;
         }
+        for (const Statement& st : statements) check_binding_use(st, scope);
         return exits ? simple_type(Kind::Never) : tail;
+    }
+
+    static bool is_owned_future(const Type& type) {
+        return type.kind == Kind::Struct && type.structure->owned_future;
+    }
+
+    static const Pattern* whole_binding_pattern(const Statement& st, const Type& type) {
+        if ((!is_checked_result(type) && !is_owned_future(type)) ||
+            !std::ranges::all_of(st.patterns, [](const Pattern& pattern) {
+            return pattern.kind == Pattern::Kind::Binding;
+        })) return nullptr;
+        return &st.patterns.front();
+    }
+
+    static bool explicit_discard(const Statement& st) {
+        return !st.is_mutable && st.annotation.name.empty() && st.values.size() == 1 &&
+               st.patterns.size() == 1 && st.patterns.front().kind == Pattern::Kind::Wildcard;
+    }
+
+    void track_binding_use(const Statement& st, Scope& scope, const std::string& name) {
+        auto& binding = scope.locals.at(name);
+        if (!is_checked_result(binding) && !is_owned_future(binding)) return;
+        // 문맥에 따라 블록을 다시 검사할 때도 같은 선언의 읽기 기록을 사용한다.
+        binding.checked_use = &st;
+        binding_uses_.try_emplace(&st, BindingUse::Unread);
+    }
+
+    void read_binding(const BindingType& binding) {
+        if (binding.checked_use) binding_uses_.at(binding.checked_use) = BindingUse::Read;
+    }
+
+    void check_binding_use(const Statement& st, const Scope& scope) {
+        const auto use = binding_uses_.find(&st);
+        if (use == binding_uses_.end() || use->second != BindingUse::Unread) return;
+        const bool patterned = st.kind == Statement::Kind::LetElse;
+        const auto& name = patterned ? st.patterns.front().path : st.name;
+        const auto pos = patterned ? st.patterns.front().pos : st.name_pos;
+        const bool result = is_checked_result(scope.locals.at(name));
+        const Diagnostic diagnostic{pos, "E_TYPE",
+            std::string(result ? "unused Result" : "unused owned future") + " bound to `" + name +
+            (result ? "`; handle it" : "`; await it") + " or bind it with `let _ =`", true};
+        if (prefix_diagnostics_.size() >= local_body_recovery_limit_) throw diagnostic;
+        prefix_diagnostics_.push_back(diagnostic);
+        sort_body_diagnostics_ = true;
+        use->second = BindingUse::Reported;
     }
 
     Type check_effect_statement(const Expr& e, const Scope& scope) {
         const Type value = check_expr(e, scope);
         if (is_checked_result(value))
             fail(e.pos, "E_TYPE", "unused Result; handle it or bind it with `let _ =`");
-        if (value.kind == Kind::Struct && value.structure->owned_future)
+        if (is_owned_future(value))
             fail(e.pos, "E_TYPE", "unused owned future; await it or bind it with `let _ =`");
         return value;
     }
@@ -2899,10 +2961,9 @@ private:
         const Expr& value = st.values.front();
         const std::string label = std::string(st.is_mutable ? "var " : "let ") + (st.name.empty() ? "pattern" : st.name);
         if (st.annotation.name.empty()) {
-            const bool explicit_discard = !st.is_mutable && st.values.size() == 1 && st.patterns.size() == 1 &&
-                                          st.patterns.front().kind == Pattern::Kind::Wildcard &&
-                                          (value.kind == Expr::Kind::Call || value.kind == Expr::Kind::Method);
-            const Expr* previous = std::exchange(discarded_call_, explicit_discard ? &value : nullptr);
+            const bool discard_call = explicit_discard(st) &&
+                                      (value.kind == Expr::Kind::Call || value.kind == Expr::Kind::Method);
+            const Expr* previous = std::exchange(discarded_call_, discard_call ? &value : nullptr);
             Type type;
             try { type = check_expr(value, scope, want_i32); }
             catch (...) { discarded_call_ = previous; throw; }
@@ -3322,6 +3383,7 @@ private:
         if (!future && !owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
             fail(use.pos, "E_TYPE", "a move closure cannot capture " + type_text(source) +
                  "; supported captures are owned Cell<i32>, Arc<T>, i32, bool and owned structures");
+        read_binding(source);
         const bool borrowed_cell = source.kind == Kind::Cell && !future;
         Type param = borrowed_cell ? simple_type(Kind::CellRef) : static_cast<const Type&>(source);
         if (!future && is_arc(source)) {
@@ -4858,6 +4920,11 @@ private:
 
     Type check_pattern_let(const Statement& st, Scope& scope) {
         Type type = binding_type(st, scope, integer_patterns(st.patterns));
+        if ((is_checked_result(type) || is_owned_future(type)) && !explicit_discard(st) &&
+            std::ranges::any_of(st.patterns, [](const Pattern& pattern) {
+                return pattern.kind == Pattern::Kind::Wildcard;
+            }))
+            fail(st.patterns.front().pos, "E_TYPE", "discard with `let _ =`");
         auto& initializer = analysis_.exprs.at(&st.values.front());
         if (initializer.discarded_async_call) {
             // 합성 퓨처 값을 만들지 않는다. 단일 와일드카드에 전달할 바인딩도 없다.
@@ -5137,7 +5204,8 @@ private:
         return option_literal_context(payload, scope);
     }
 
-    Type check_name(const Expr& e, const Scope& scope, bool shared_observation = false, const Type* expect = nullptr) {
+    Type check_name(const Expr& e, const Scope& scope, bool shared_observation = false,
+                    const Type* expect = nullptr, bool read = true) {
         capture_contextual_none(e, scope);
         constexpr std::string_view prefix = "task::Priority::";
         if (e.text.starts_with(prefix)) {
@@ -5170,6 +5238,7 @@ private:
         if (e.text.find("::") != std::string::npos)
             fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
         if (const auto* type = scope.find(e.text)) {
+            if (read) read_binding(*type);
             if (type->kind == Kind::Closure && type->shared_structure)
                 fail(e.pos, "E_BORROW", "a Fn callback can only be called or passed to a scoped Fn parameter");
             if (type->shared_structure && !shared_observation) {
@@ -6836,7 +6905,8 @@ private:
         if (field && !(binding && (binding->exclusive_structure ||
                                  (binding->closure_capture && binding->is_mutable))))
             fail(target.pos, "E_TYPE", "field assignment requires a field of the &mut self receiver");
-        const Type expected = check_expr(target, scope);
+        const Type expected = !field && e.text == "=" ? check_name(target, scope, false, nullptr, false) :
+                                                        check_expr(target, scope);
         if (!field && !binding->is_mutable)
             fail(target.pos, "E_TYPE", "cannot assign to immutable binding `" + target.text + "`; declare it with `var`");
         if (in_contract_ && predicate_outer_->find(root.text) == binding)
@@ -7179,8 +7249,9 @@ private:
         const auto special = target.kind == Kind::Number && target.quantity
             ? explicit_f64_nonfinite(operand) : std::nullopt;
         if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
-            !is_i32_quantity(target) && !is_i64_quantity(target) && target.kind != Kind::Float32 && !special)
-            fail(e.pos, "E_TYPE", "constexpr evaluation supports only integer unit casts and f32 identity or unit attachment");
+            !is_i32_quantity(target) && !is_i64_quantity(target) && target.kind != Kind::Float32 &&
+            e.text != "f64" && !special)
+            fail(e.pos, "E_TYPE", "constexpr evaluation supports only integer unit casts and supported floating-point casts");
         const Type source = is_i64_quantity(target) && integer_quantity_literal(operand)
             ? *check_i64_literal(operand, target, false) : check_expected(operand, scope, target);
         if (target.kind == Kind::Void) {
@@ -7215,6 +7286,10 @@ private:
             return record(e, std::move(info));
         }
         if (source.kind == Kind::Float32 || target.kind == Kind::Float32) {
+            // binary32의 유효 자릿수 24비트에는 u8과 u16의 모든 값이 들어간다.
+            if (target.kind == Kind::Float32 && !target.quantity &&
+                (source.kind == Kind::UInt8 || source.kind == Kind::UInt16))
+                return record(e, std::move(info));
             if (source.kind == Kind::Float32 && (target.kind == Kind::Float32 || target.kind == Kind::Number)) {
                 if (source.unit == target.unit && source.quantity == target.quantity)
                     return record(e, std::move(info));
@@ -7408,8 +7483,9 @@ private:
     std::unordered_set<const Function*> cell_writes_;
     std::vector<RestrictedCall> restricted_calls_;
     std::vector<Diagnostic> prefix_diagnostics_;
+    std::unordered_map<const Statement*, BindingUse> binding_uses_;
     std::size_t local_body_recovery_limit_ = 0;
-    bool recovered_local_body_ = false;
+    bool sort_body_diagnostics_ = false;
     const Function* diagnostic_origin_ = nullptr; // 실패한 가장 안쪽의 선언 또는 본문이다.
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
     const Expr* discarded_call_ = nullptr; // `let _ =`가 바로 폐기하는 초기화 식이다.
@@ -8437,6 +8513,7 @@ private:
                 if (is_unsigned_integer(meta.type.kind)) co_return make_unsigned(value, meta.type.kind);
                 if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(value);
                 if (meta.type.kind == Kind::Number) v.number = value;
+                if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(value);
                 co_return v;
             }
             if (source == Kind::Int32) {

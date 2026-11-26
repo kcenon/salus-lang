@@ -102,11 +102,12 @@ std::optional<Options> parse_options(int argc, char** argv, std::ostream& diagno
     return options;
 }
 
-// 진단은 사용자가 작성한 토큰을 언급할 수 있다. 범주와 위치를 표시하되
-// 셀, 파일 경로, 프로그램 입력을 콘솔 출력에 그대로 반영하지 않는다.
+// 진단은 범주와 위치를 표시한다. 읽지 않은 바인딩의 진단에는 선언 이름도 표시한다.
+// 셀의 식, 파일 경로, 프로그램 입력은 콘솔 출력에 그대로 반영하지 않는다.
 void report(std::ostream& out, const Diagnostic& d, std::string_view where) {
     out << where << ':' << d.pos.line << ':' << d.pos.column << ": [" << d.code << "] ";
-    if (d.code == "E_RUNTIME") out << "execution failed; bindings cleared";
+    if (d.unused_binding) out << d.message;
+    else if (d.code == "E_RUNTIME") out << "execution failed; bindings cleared";
     else if (d.code == "E_NAME") out << "unknown or duplicate name";
     else if (d.code == "E_MOVE") out << "invalid use of ownership";
     else if (d.code == "E_UNIT") out << "incompatible units";

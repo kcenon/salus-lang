@@ -1,0 +1,19 @@
+module cl08_unconditional_let_else;
+// claim: CL-08
+// rule: 무조건 일치하는 이름 패턴의 let … else는 Ok와 Err를 가르지 않는다. 묶은 이름을 쓰지 않으면 버린 것이다
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    let pending = store(300) else { return Ok(); }; // reject: E_TYPE
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

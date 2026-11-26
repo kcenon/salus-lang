@@ -1,7 +1,12 @@
 module cl08_accept_handled;
 // claim: CL-08
-// rule: ?로 넘기면 호출자가 Err를 받고(300은 u8 밖), let _ =로 일부러 버리면 허용하며, Result가 아닌 값을 내는 호출은 문장으로 써도 된다
+// rule: ?로 넘기면 호출자가 Err를 받는다(300은 u8 밖). 이름에 묶은 Result는 뒤에서 match로 읽거나 한 갈래에서만 읽어도 쓴 것이다. 묶어 둔 소유 퓨처는 기다리면 쓴 것이다. 변형을 가르는 let Ok(…) = … else는 처리한 것이고, 대안 이름 패턴도 뒤에서 읽으면 쓴 것이다. let _ =는 일부러 버린 것이고, Result가 아닌 값을 내는 호출은 문장으로 써도 된다
 // out: failed
+// out: between
+// out: rejected
+// out: 5
+// out: 9
+// out: alternative rejected
 // out: done
 
 async fn store(raw: i32) -> Result<void> {
@@ -13,6 +18,11 @@ async fn outer() -> Result<void> {
     store(300).await?;
 }
 
+fn parse(raw: i32) -> Result<u8> {
+    let byte = u8::try_from(raw)?;
+    Ok(byte)
+}
+
 fn count() -> i32 {
     1
 }
@@ -22,7 +32,38 @@ async fn main() {
         Ok(()) => io::println("success"),
         Err(_) => io::println("failed"),
     }
-    let _ = u8::try_from(300);
+
+    let later = parse(300);
+    io::println("between");
+    match later {
+        Ok(_) => io::println("stored"),
+        Err(_) => io::println("rejected"),
+    }
+
+    let sometimes = parse(7);
+    let urgent = false;
+    if urgent {
+        match sometimes {
+            Ok(_) => io::println("urgent stored"),
+            Err(_) => io::println("urgent rejected"),
+        }
+    }
+
+    let pending = async move { 5 };
+    io::println(pending.await);
+
+    let Ok(byte) = parse(9) else {
+        io::println("unreachable");
+        return;
+    };
+    io::println(byte);
+    let either | either = parse(300);
+    match either {
+        Ok(_) => io::println("stored"),
+        Err(_) => io::println("alternative rejected"),
+    }
+
+    let _ = parse(300);
     count();
     io::println("done");
 }

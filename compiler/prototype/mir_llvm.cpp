@@ -1068,14 +1068,20 @@ private:
         case Op::ToFloat: {
             const Index src = arg(ins, 0);
             const Type source = slot_type(src);
-            if (source != Type::I32 && !is_unsigned_integer(source) && source != Type::F32)
+            const Type target = slot_type(ins.dst);
+            if (target == Type::F32) {
+                if (source != Type::U8 && source != Type::U16)
+                    invalid("ToFloat to f32 requires u8 or u16");
+            } else if (target != Type::F64 ||
+                       (source != Type::I32 && !is_unsigned_integer(source) && source != Type::F32)) {
                 invalid("ToFloat requires an integer or f32 operand");
+            }
             const std::string value = load(src);
             const std::string result = temp();
             const std::string opcode = source == Type::F32 ? "fpext" : source == Type::I32 ? "sitofp" : "uitofp";
             line(result + " = " + opcode + " " +
-                 llvm_type(source) + ' ' + value + " to double");
-            store(ins.dst, Type::F64, result);
+                 llvm_type(source) + ' ' + value + " to " + llvm_type(target));
+            store(ins.dst, target, result);
             return;
         }
         case Op::WidenSigned: {

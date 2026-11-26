@@ -1867,6 +1867,7 @@ private:
             if (!has_else && patterns.size() == 1 && first.kind == Pattern::Kind::Binding) {
                 stmt.kind = Statement::Kind::Let;
                 stmt.name = first.path;
+                stmt.name_pos = first.pos;
                 if (locations_) locations_->names.emplace(stmt.pos, first.pos);
             } else {
                 stmt.kind = Statement::Kind::LetElse;

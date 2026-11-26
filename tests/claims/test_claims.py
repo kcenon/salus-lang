@@ -29,9 +29,9 @@ ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).resolve().parent
 SALUS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 # 대장에서 "시험함"으로 올린 주장이다. 주장마다 거부 사례와 허용 사례가 모두 있어야 한다.
-PROMOTED = ("CL-03", "CL-19", "CL-27", "CL-31", "CL-32", "CL-41", "CL-62")
-# 사례는 통과하지만 주장 문장의 범위가 정해지지 않아 올리지 않은 주장이다(docs/prereg/claims-p1a-tested.md).
-OBSERVED = ("CL-08",)
+PROMOTED = ("CL-03", "CL-08", "CL-19", "CL-27", "CL-31", "CL-32", "CL-41", "CL-62")
+# 사례는 통과하지만 올리지 않은 주장을 둔다. 지금은 없다(CL-08은 ANO-006을 고친 뒤 올렸다).
+OBSERVED = ()
 DIAGNOSTIC = re.compile(r"^(?P<path>.*?):(?P<line>\d+):(?P<column>\d+): \[(?P<code>E_[A-Z_]+)\] ")
 REJECT = re.compile(r"//\s*reject:\s*(E_[A-Z_]+)\s*$")
 FAILS = re.compile(r"//\s*fails:\s*(E_[A-Z_]+)\s*$")

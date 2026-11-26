@@ -1951,7 +1951,7 @@ struct Client {
 fn check(fhir: &Client) -> Result<void> {
 '''.splitlines()
         source = "\n".join([*prefix, *([""] * (199 - len(prefix))), call + ";",
-                            "let typed: Result<r4::Observation?> = labs;", "Ok(())", "}", ""])
+                            "let typed: Result<r4::Observation?> = labs;", "let _ = typed;", "Ok(())", "}", ""])
         linked = subprocess.run([SALUS, "check", "--library", "--stdin", self.root / "rest.sal"], input=source,
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual((linked.returncode, linked.stdout, linked.stderr), (0, "", ""))

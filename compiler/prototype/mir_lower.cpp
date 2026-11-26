@@ -1639,7 +1639,7 @@ private:
                 op = Op::Scale; // 따로 반올림되는 곱셈을 한 뒤 아핀 오프셋을 더한다.
             } else {
                 const Type source = fn_.slots.at(args.front());
-                op = type == Type::F64 ? Op::ToFloat :
+                op = type == Type::F32 || type == Type::F64 ? Op::ToFloat :
                     source == Type::I32 ? Op::WidenSigned : Op::WidenUnsigned;
             }
         } else if (e.kind == K::Method && !meta.callee) {

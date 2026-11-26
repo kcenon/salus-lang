@@ -1,0 +1,8 @@
+module cl08_reject_bound_future;
+// claim: CL-08
+// rule: 소유 퓨처를 이름에 묶고 기다리지 않으면 그 일은 실행되지 않은 채 버려진다
+
+async fn main() {
+    let pending = async move { 1 }; // reject: E_TYPE
+    io::println("done");
+}

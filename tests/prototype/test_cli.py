@@ -3091,7 +3091,7 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         source = '''module sample;
 export fn length(n: i32 = 3) -> i32 pre(n > 0) post(r: r > 0) { ... }
 fn checked() -> Result<u8> { ... }
-fn main() { io::println(length()); let result = checked(); }
+fn main() { io::println(length()); let _ = checked(); }
 '''
         self.write(source)
         result = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
@@ -4197,6 +4197,175 @@ fn main() {
             with self.subTest(body=body):
                 message_text = self.reject("module async_move_test;\n" + body, code, 2)
                 self.assertIn(message, message_text)
+
+    def test_unread_result_and_owned_future_bindings_are_rejected_before_execution(self):
+        output = self.source.parent / "unused"
+        for binding, name, diagnostic in (
+            ("let item = u8::try_from(256);", "item", "unused Result"),
+            ("let done: Result<void> = store();", "done", "unused Result"),
+            ("let job = async move { io::println(1); };", "job", "unused owned future"),
+            ("var _pending = store(); _pending = store();", "_pending", "unused Result"),
+            ("let shadow = store(); { let shadow = store(); let _ = shadow; }", "shadow", "unused Result"),
+            ("let moved = store(); let unread = moved;", "unread", "unused Result"),
+        ):
+            with self.subTest(binding=binding):
+                line = self.entry("fn store() -> Result<void> { let _ = u8::try_from(256)?; }", binding)
+                advice = "await it" if diagnostic.endswith("future") else "handle it"
+                expected = (f"{self.source}:{line}:{binding.index(name) + 5}: [E_TYPE] "
+                            f"{diagnostic} bound to `{name}`; {advice} or bind it with `let _ =`\n")
+                for args in (("check",), ("run", "--engine", "ast"), ("run", "--engine", "mir"),
+                             ("build", "-o", output), ("debug",)):
+                    result = invoke(*args, self.source, stdin="c\n")
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", expected), args)
+                self.assertFalse(output.exists())
+        for value in ("store()", "async move {}"):
+            self.assertIn("discard with `let _ =`", self.reject(
+                "module proof; fn store() -> Result<void> { Ok() } fn main() { var _ = " + value + "; }", "E_TYPE"))
+
+    def test_unread_bindings_share_the_diagnostic_budget_and_block_tests(self):
+        self.write("""module proof;
+fn store() -> Result<void> { Ok() }
+#[test] fn checked() {
+    io::println("test body");
+    let stored = store();
+    let queued = async move {};
+}
+fn independent() { unknown; }
+fn main() {}
+""")
+        checked = invoke("check", "--max-errors", "3", self.source)
+        self.assertEqual((checked.returncode, checked.stdout), (1, ""))
+        diagnostics = checked.stderr.splitlines()
+        self.assertEqual(len(diagnostics), 3, checked.stderr)
+        self.assertIn(":5:9: [E_TYPE] unused Result bound to `stored`", diagnostics[0])
+        self.assertIn(":6:9: [E_TYPE] unused owned future bound to `queued`", diagnostics[1])
+        self.assertIn(":8:20: [E_NAME] unknown name `unknown`", diagnostics[2])
+        limited = invoke("check", "--max-errors", "2", self.source)
+        self.assertEqual(limited.stderr.splitlines(), diagnostics[:2])
+        tested = invoke("test", self.source)
+        self.assertEqual(tested.returncode, 1, tested)
+        self.assertIn(diagnostics[0], tested.stdout + tested.stderr)
+        self.assertNotIn("test body", tested.stdout + tested.stderr)
+
+    def test_result_and_owned_future_bindings_can_be_read_in_expressions(self):
+        self.write("""module proof;
+fn byte() -> Result<u8> { u8::try_from(7) }
+fn pass() -> Result<u8> { let returned = byte(); return returned; }
+fn propagate() -> Result<u8> { let checked = byte(); Ok(checked?) }
+fn take(value: Result<u8>) -> bool { match value { Ok(_) => true, Err(_) => false } }
+struct Holder {
+    result: Result<u8>;
+    fn take(&self, value: Result<u8>) -> bool { take(value) }
+}
+async fn main() {
+    let matched = pass();
+    match matched { Ok(n) => assert(n == 7), Err(_) => assert(false) };
+    let conditional = propagate();
+    if let Ok(n) = conditional { assert(n == 7); }
+    let tested = byte();
+    let Ok(n) = tested else { return; };
+    assert(n == 7);
+    let argument = byte();
+    let accepted = take(argument);
+    assert(accepted);
+    let field = byte();
+    let holder = Holder { result: field };
+    let method_arg = byte();
+    let accepted_method = holder.take(method_arg);
+    assert(accepted_method);
+    let element = byte();
+    let _ = [element];
+    let captured = byte();
+    let closure = move || -> bool { take(captured) };
+    let accepted_capture = closure();
+    assert(accepted_capture);
+    let next = byte();
+    let task = async move { take(next) };
+    let accepted_future = task.await;
+    assert(accepted_future);
+    let branch = byte();
+    if false { let _ = branch; }
+    let original = byte();
+    { let original = original; let _ = original; }
+    let _ = byte();
+    let _ = async move { assert(false); };
+    io::println("read");
+}
+""")
+        self.assert_engines((0, "read\n", ""))
+
+    def test_pattern_declarations_cannot_hide_unread_results_or_owned_futures(self):
+        output = self.source.parent / "unused-pattern"
+        for binding, diagnostic in (
+            ("var _ | _ = store();", "discard with `let _ =`"),
+            ("let r | r = store();", "unused Result bound to `r`; handle it or bind it with `let _ =`"),
+            ("let r = store() else { return Ok(); };",
+             "unused Result bound to `r`; handle it or bind it with `let _ =`"),
+            ("let _ | _ = store();", "discard with `let _ =`"),
+            ("let r | _ = store();", "discard with `let _ =`"),
+            ("let _ = store() else { return Ok(); };", "discard with `let _ =`"),
+            ("let _: Result<void> = store();", "discard with `let _ =`"),
+            ("var _ | _ = async move { io::println(77); };", "discard with `let _ =`"),
+        ):
+            with self.subTest(binding=binding):
+                self.write("""module proof;
+fn store() -> Result<void> { let _ = u8::try_from(300)?; }
+fn outer() -> Result<void> {
+    """ + binding + """
+}
+#[test] fn checked() { let _ = outer(); }
+fn main() {
+    match outer() { Ok(()) => io::println("success"), Err(_) => io::println("failed") }
+}
+""")
+                for args in (("check",), ("run", "--engine", "ast"), ("run", "--engine", "mir"),
+                             ("build", "-o", output), ("test",), ("debug",)):
+                    result = invoke(*args, self.source, stdin="c\n")
+                    summary = "0 passed, 0 failed, 1 errors\n" if args == ("test",) else ""
+                    self.assertEqual((result.returncode, result.stdout), (1, summary), args)
+                    self.assertEqual(result.stderr, f"{self.source}:4:9: [E_TYPE] {diagnostic}\n", args)
+                self.assertFalse(output.exists())
+
+    def test_pattern_declarations_can_handle_or_explicitly_discard_whole_values(self):
+        self.write("""module proof;
+fn store(raw: i32) -> Result<u8> { u8::try_from(raw) }
+fn main() {
+    let _ = store(300);
+    let _ = async move { assert(false); };
+    let _ | _ = 3;
+    let absent: Option<Result<u8>> = None;
+    let None = absent else { return; };
+    let Ok(n) = store(7) else { return; };
+    let Err(_) = store(300) else { return; };
+    let r | r = store(n as i32);
+    match r { Ok(v) => io::println(v), Err(_) => assert(false) };
+}
+""")
+        self.assert_engines((0, "7\n", ""))
+
+    def test_repl_keeps_top_level_results_and_checks_bindings_in_nested_scopes(self):
+        self.write("""module librepl;
+struct Failure { code: i32; }
+fn store() -> Result<i32, Failure> { Result::Err(Failure { code: 7 }) }
+""")
+        cells = "let kept = store()\nmatch kept { Result::Ok(n) => n, Result::Err(e) => e.code }\n"
+        ast = self.repl(cells, self.source)
+        self.assertEqual((ast.returncode, ast.stdout, ast.stderr), (0, "kept : Result<i32, Failure>\n7\n", ""))
+
+        block = self.repl('{ io::println("cell body"); let pending = store(); }\n7\n', self.source)
+        self.assertEqual((block.returncode, block.stdout, block.stderr),
+                         (0, "7\n", "cell:1:33: [E_TYPE] unused Result bound to `pending`; "
+                          "handle it or bind it with `let _ =`\n"))
+
+        native = self.repl("let kept = store()\n7\n", "--engine", "native", self.source)
+        self.assertEqual((native.returncode, native.stdout, native.stderr),
+                         (0, "7\n", "cell:1:1: [E_TYPE] static check failed\n"))
+
+        with self.source.open("a", encoding="utf-8") as source:
+            source.write("fn unread() { let pending = store(); }\n")
+        loaded = self.repl("7\n", self.source)
+        self.assertEqual((loaded.returncode, loaded.stdout), (1, ""))
+        self.assertIn("unused Result bound to `pending`", loaded.stderr)
 
     def test_explicit_async_call_discard_evaluates_arguments_defaults_and_cleanup(self):
         self.write("""module proof;
@@ -6784,7 +6953,7 @@ export fn accept(value: Result<Volume>) {}
              "E_TYPE", "needs an expected Result type"),
             ("fn finish(v: Result<l::Volume>) {} fn local() { let r: Result<l::Volume> = Result::Ok(l::Volume { id: 1 }); finish(r); finish(r); }",
              "E_MOVE", "moved"),
-            ("struct Token { ~Token() { io::println(9); } } fn local() -> bool { let r: Result<Token> = Result::Ok(Token {}); true } fn main() { assert(local()); }",
+            ("struct Token { ~Token() { io::println(9); } } fn local() -> bool { let r: Result<Token> = Result::Ok(Token {}); let _ = r; true } fn main() { assert(local()); }",
              "E_TYPE", "can write output"),
             ("struct Protected { value: Phi<str>; } fn read() -> Result<Protected> { Result::Ok(Protected { value: Phi::new(\"synthetic\") }) } fn main() { io::println(read()); }",
              "E_PHI", "would output protected Result<Protected>"),
@@ -6872,7 +7041,7 @@ export fn failed() -> Result<u8, Fault> { Result::Err(Fault::Bad(1)) }
     def test_custom_result_error_drop_effect_and_postcondition_cleanup(self):
         effect = '''module proof;
 struct Failure { ~Failure() { io::println(1); } }
-fn ordinary() -> bool { let _ : Result<void, Failure> = Result::Ok(); true }
+fn ordinary() -> bool { let r: Result<void, Failure> = Result::Ok(); let _ = r; true }
 fn main() { assert(ordinary()); }
 '''
         self.assertIn("can write output", self.reject(effect, "E_TYPE", 4))
@@ -16273,6 +16442,79 @@ fn main() {
         self.assertIn("fpext float", ir.stdout)
         for bits in (0x42c80000, 0x42c80001, 0x42c80002, 0x00000001):
             self.assertIn(f"bitcast (i32 {bits} to float)", ir.stdout)
+
+    def test_integer_casts_produce_exact_f32_and_preserve_f64_widening(self):
+        self.write("""module proof;
+const BYTE: u8 = 255;
+const WIDTH: u16 = 65535;
+const BYTE_FLOAT: f32 = BYTE as f32;
+constexpr fn widen(value: u16) -> f32 { value as f32 }
+const WIDTH_FLOAT: f32 = widen(WIDTH);
+fn main() {
+    let zero: u8 = 0;
+    let byte: u8 = 255;
+    let width: u16 = 65535;
+    let low: f32 = zero as f32;
+    let high: f32 = byte as f32;
+    let wide: f32 = width as f32;
+    let expected_low: f32 = 0.0;
+    let expected_high: f32 = 255.0;
+    let expected_wide: f32 = 65535.0;
+    io::println(low == expected_low && high == expected_high && wide == expected_wide);
+    io::println(high + 0.5 == 255.5 && BYTE_FLOAT == high && WIDTH_FLOAT == wide);
+    let signed: i32 = -2147483648;
+    let unsigned: u32 = 4294967295;
+    io::println(byte as f64 == 255.0 && width as f64 == 65535.0 &&
+                signed as f64 == -2147483648.0 && unsigned as f64 == 4294967295.0);
+}
+""")
+        self.assert_engines((0, "true\ntrue\ntrue\n", ""))
+
+    def test_integer_casts_reject_lossy_type_pairs_even_for_exact_values(self):
+        for source, value, target in (
+            ("i32", 16777217, "f32"),
+            ("u32", 4294967295, "f32"),
+            ("i64", 9007199254740993, "f32"),
+            ("i64", 9007199254740993, "f64"),
+            ("i32", 1, "f32"),
+        ):
+            with self.subTest(source=source, value=value, target=target):
+                message = self.reject(program(f"let n: {source} = {value}; let _ = n as {target};"), "E_TYPE")
+                self.assertIn(f"cannot cast {source} to {target} without losing values", message)
+        message = self.reject("module proof; const N: i32 = 1; const BAD: f32 = N as f32; fn main() {}", "E_TYPE")
+        self.assertIn("cannot cast i32 to f32 without losing values", message)
+
+    def test_constant_f64_casts_match_runtime_integer_widening(self):
+        self.write("""module proof;
+const BYTE: u8 = 255;
+const WIDTH: u16 = 65535;
+const UNSIGNED: u32 = 4294967295;
+const SIGNED: i32 = -2147483648;
+const BYTE_F64: f64 = BYTE as f64;
+const WIDTH_F64: f64 = WIDTH as f64;
+const UNSIGNED_F64: f64 = UNSIGNED as f64;
+const SIGNED_F64: f64 = SIGNED as f64;
+constexpr fn widen(a: u8, b: u16, c: u32, d: i32) -> f64 {
+    a as f64 + b as f64 + c as f64 + d as f64
+}
+const SUM: f64 = widen(BYTE, WIDTH, UNSIGNED, SIGNED);
+fn main() {
+    io::println(BYTE_F64 == BYTE as f64 && BYTE_F64 == 255.0);
+    io::println(WIDTH_F64 == WIDTH as f64 && WIDTH_F64 == 65535.0);
+    io::println(UNSIGNED_F64 == UNSIGNED as f64 && UNSIGNED_F64 == 4294967295.0);
+    io::println(SIGNED_F64 == SIGNED as f64 && SIGNED_F64 == -2147483648.0);
+    io::println(SUM == widen(BYTE, WIDTH, UNSIGNED, SIGNED) &&
+                SUM == BYTE_F64 + WIDTH_F64 + UNSIGNED_F64 + SIGNED_F64);
+}
+""")
+        self.assert_engines((0, "true\n" * 5, ""))
+
+    def test_constant_f64_casts_reject_i64_in_initializers_and_constexpr_bodies(self):
+        for declaration in ("const N: i64 = 1; const BAD: f64 = N as f64;",
+                            "constexpr fn widen(n: i64) -> f64 { n as f64 }"):
+            with self.subTest(declaration=declaration):
+                message = self.reject(f"module proof; {declaration} fn main() {{}}", "E_TYPE")
+                self.assertIn("cannot cast i64 to f64 without losing values", message)
 
     def test_binary32_rejects_implicit_width_or_unit_changes_and_nonfinite_values(self):
         for statement, code, hint in (

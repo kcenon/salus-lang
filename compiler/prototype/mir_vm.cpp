@@ -866,8 +866,12 @@ void Machine::step() {
         break;
     case Op::ToFloat: {
         const auto& operand = arg(frame, inst, 0);
-        const auto* binary32 = std::get_if<float>(&operand);
-        store(frame, inst.dst, binary32 ? static_cast<double>(*binary32) : static_cast<double>(integer_value(operand)));
+        if (frame.function->slots.at(inst.dst) == Type::F32)
+            store(frame, inst.dst, static_cast<float>(integer_value(operand)));
+        else {
+            const auto* binary32 = std::get_if<float>(&operand);
+            store(frame, inst.dst, binary32 ? static_cast<double>(*binary32) : static_cast<double>(integer_value(operand)));
+        }
         break;
     }
     case Op::WidenSigned:
