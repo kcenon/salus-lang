@@ -251,7 +251,9 @@ private:
             break;
         case K::Index:
             if (mode == Mode::Move && facts_(e).owned)
-                fail(e.pos, "cannot move a non-Copy element out of an indexed array; move the whole array instead");
+                fail(e.pos, facts_(e.args.front()).iterations
+                    ? "cannot move a non-Copy element out of an indexed array; move the whole array instead"
+                    : "cannot move a non-Copy element out of an indexed Vec; take it out with `.remove(i)`");
             index(e);
             break;
         case K::Assign: {
@@ -321,10 +323,22 @@ private:
         case K::While: case K::WhileLet:
             while_loop(e);
             break;
+        case K::Loop:
+            // 조건이 없으므로 break 간선으로만 빠져나간다.
+            analyze_loop(e, true, [&](LoopFlow& flow) {
+                expr(e.args.front(), Mode::Move);
+                if (state_.live) flow.repeats = merge(std::move(flow.repeats), state_);
+            });
+            break;
         case K::For:
             for_loop(e);
             break;
         case K::Break: case K::Continue: {
+            // `break 값`의 값은 반복문 밖으로 이동한다.
+            if (!e.args.empty()) {
+                expr(e.args.front(), Mode::Move);
+                if (!state_.live) return;
+            }
             State& edge = e.kind == K::Break ? loop_->exits : loop_->repeats;
             edge = merge(std::move(edge), state_);
             state_.live = false;
@@ -713,7 +727,8 @@ private:
         const Expr* cur = &receiver;
         while (true) {
             if (cur->kind == Expr::Kind::Index)
-                fail(pos, "cannot move field '" + std::string(field) + "' out of an indexed array element");
+                fail(pos, "cannot move field '" + std::string(field) + "' out of an indexed " +
+                              (facts_(cur->args.front()).iterations ? "array" : "Vec") + " element");
             if (facts_(*cur).has_destructor)
                 fail(pos, "cannot move field '" + std::string(field) + "' out of a value whose type has a destructor");
             if (cur->kind != Expr::Kind::Field) break;

@@ -81,7 +81,7 @@ enum class Op {
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
     LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
-    VecLen, VecPush, VecElement, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
+    VecLen, VecPush, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는
@@ -91,6 +91,7 @@ enum class Op {
 // Field와 IndexArray는 소유된 자식을 빌리고, TakeField와 TakeElement는 그것을 밖으로 이동한다.
 // StoreField는 새 값을 설치한 뒤 이전 소유 필드를 정리한다.
 // VecElement는 순회에서 검사한 인덱스의 원소를 빌리고, VecRemove는 범위를 검사하고 원소를 꺼낸다.
+// VecIndex는 소스의 `v[i]`다. 범위를 검사한 뒤 VecElement처럼 원소를 빌린다.
 // VecRetainKeep는 빈 구간을 앞으로 옮기고, VecRetainReject는 원소의 소유권을 꺼낸다.
 // VecRetainFinish는 남은 빈 구간을 없앤다.
 // MakeRange는 i32 경계와 integer의 포함 플래그를 받는다. RangeTake는

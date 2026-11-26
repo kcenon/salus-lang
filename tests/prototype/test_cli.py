@@ -3237,6 +3237,7 @@ fn consume(value: Bytes) { ... }
              "E_SYNTAX", "wrap it in parentheses"),
             ("fn f(b: bool) { while b { /* brief */ ... } while let true = b { ... } }", None, ""),
             ("fn f() { for n in 0..3 { ... } for n in [1, 2] { ... } }", None, ""),
+            ("fn f() { loop { ... } }", None, ""),
             ("fn f(b: bool) { if let flag = b { ... } else { ... } }", None, ""),
             ("fn f(b: bool) { match b { true => { ... }, false => { ... } } }", None, ""),
             ("fn f() -> i32 { { ... }; 3 }", None, ""),
@@ -3275,7 +3276,7 @@ fn consume(value: Bytes) { ... }
             "fn f() { while true { .. . } }",
             "fn f(b: bool) { if b { ...; io::println(4); } }",
             "fn f() { match true { ... } }",
-            "fn f() { loop { ... } }",
+            "fn f() { loop { ...; io::println(4); } }",
             "struct Guard { ~Guard() { ... } }",
             "fn f() { let action = move |n: i32| { ... }; }",
         ):
@@ -6893,6 +6894,102 @@ fn bad(n: i32) -> i32 { 8 / n }
                 column = source.splitlines()[line - 1].index(site) + 1
                 self.assert_engines((1, "", drops + f"{self.source}:{line}:{column}: [E_RUNTIME] {message}\n"))
 
+    def test_async_shared_vector_and_arc_parameters_wait_in_place_in_every_engine(self):
+        # `&Vec<T>`와 `&Arc<T>`도 공유 구조체 매개변수다. 호출 사이의 push가 다음 퓨처의 길이에 보여야 하고,
+        # 대여는 원소를 옮기거나 해제하지 않아야 한다(원소 해제는 main 끝에서 한 번). `&Arc`를 빌린 퓨처가 끝날 때
+        # 참조 수를 줄이면 `first`의 해제와 함께 내용이 사라지므로, 감사 순서로 참조 수 보존을 구별한다.
+        self.write('''module sample;
+import std.sync.Arc;
+struct Token { value: i32; ~Token() { io::println(self.value + 100); } }
+struct Counter { count: i32; fn read(&self) -> i32 { self.count } ~Counter() { trace::audit("counter released"); } }
+async fn tick() -> i32 { time::sleep_until(time::now() + 1).await; 1 }
+async fn total(values: &Vec<Token>, extra: i32) -> i32 {
+    time::sleep_until(time::now() + 1).await;
+    var sum = extra;
+    for token in &values { sum = sum + token.value; }
+    sum * 10 + values.len()
+}
+async fn forward(values: &Vec<Token>) -> i32 { total(values, 0).await + total(values, tick().await).await }
+async fn keep(counter: &Arc<Counter>, n: i32) -> Arc<Counter> {
+    time::sleep_until(time::now() + 1).await;
+    io::println(counter.read() + n);
+    counter.clone()
+}
+async fn main() {
+    var tokens = Vec::<Token>::new();
+    tokens.push(Token { value: 1 });
+    tokens.push(Token { value: 2 });
+    io::println(total(&tokens, tick().await).await);
+    tokens.push(Token { value: 3 });
+    io::println(forward(&tokens).await);
+    let kept = {
+        let first: Arc<Counter> = Arc::new(Counter { count: 8 });
+        keep(&first, tick().await).await
+    };
+    trace::audit("first dropped");
+    io::println(kept.read());
+    io::println(time::now());
+}
+''')
+        self.assert_engines((0, "42\n136\n9\n8\n7\n103\n102\n101\n",
+                             "audit:first dropped\naudit:counter released\n"))
+
+    def test_async_method_with_shared_parameter_waits_for_later_arguments_in_every_engine(self):
+        # 수신자와 공유 매개변수가 함께 대여된 채 뒤 인자가 기다린다. 인자 순서(출력 3·4·5가 결과보다 먼저),
+        # 같은 값을 수신자와 인자로 동시에 빌리는 경우, 이름 붙인 인자의 재배치를 세 실행기에서 대조한다.
+        self.write('''module sample;
+struct Meter {
+    value: i32;
+    async fn compare(&self, other: &Meter, add: i32) -> i32 {
+        let before = other.value;
+        time::sleep_until(time::now() + 1).await;
+        self.value * 100 + before * 10 + add
+    }
+    ~Meter() { io::println(self.value + 100); }
+}
+async fn later(n: i32) -> i32 { time::sleep_until(time::now() + 1).await; io::println(n); n }
+async fn main() {
+    let a = Meter { value: 1 };
+    let b = Meter { value: 2 };
+    io::println(a.compare(&b, later(3).await).await);
+    io::println(a.compare(&a, later(4).await).await);
+    io::println(b.compare(other: &a, add: later(5).await).await);
+    io::println(time::now());
+}
+''')
+        self.assert_engines((0, "3\n123\n4\n114\n5\n215\n6\n102\n101\n", ""))
+
+    def test_async_shared_vector_arc_and_method_parameters_reject_overlaps(self):
+        declarations = '''module sample;
+import std.sync.Arc;
+struct Token { value: i32; }
+struct Counter { count: i32; fn read(&self) -> i32 { self.count } }
+async fn tick() -> i32 { 1 }
+fn consume(c: Arc<Counter>) -> i32 { c.read() }
+async fn total(values: &Vec<Token>, extra: i32) -> i32 { values.len() + extra }
+struct Meter { value: i32; async fn compare(&self, other: &Meter, add: i32) -> i32 { self.value + other.value + add } }
+fn drop_meter(m: Meter) -> i32 { m.value }
+'''
+        for body, code, token, message in (
+                ("async fn invalid(values: &Vec<Token>) { values.push(Token { value: 4 }); } fn main() {}",
+                 "E_BORROW", "values.push", "cannot push into a Vec through a shared structure parameter"),
+                ("async fn main() { var v = Vec::<Token>::new(); total(&v, { tick().await; v.push(Token { value: 9 }); 0 }).await; }",
+                 "E_MOVE", "push(Token { value: 9 })", "shared structure reference is live"),
+                ("async fn invalid(c: &Arc<Counter>) -> i32 { tick().await; consume(c) } fn main() {}",
+                 "E_BORROW", "c) }", "can only be read"),
+                ("async fn main() { let a = Meter { value: 1 }; let b = Meter { value: 2 }; "
+                 "a.compare(&b, { tick().await; drop_meter(b) }).await; }",
+                 "E_MOVE", "b) })", "shared structure reference is live"),
+                ("async fn main() { let a = Meter { value: 1 }; let b = Meter { value: 2 }; "
+                 "a.compare(&b, { tick().await; drop_meter(a) }).await; }",
+                 "E_MOVE", "a) })", "shared structure reference is live"),
+                ("async fn main() { let a = Meter { value: 1 }; let b = Meter { value: 2 }; let f = a.compare(&b, 1); f.await; }",
+                 "E_TYPE", "compare(&b, 1);", "does not produce a storable future")):
+            with self.subTest(body=body):
+                error = self.reject(declarations + body + "\n", code, 10)
+                self.assertIn(f":10:{body.rindex(token) + 1}: [{code}]", error)
+                self.assertIn(message, error)
+
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_async_shared_structure_parameter_reload_preserves_the_borrow_in_its_signature(self):
         source = '''module sample;
@@ -7046,12 +7143,12 @@ export fn private_input(s: &Hidden) {}
             ("fn main() { let s = make(); let _ = read(&s, consume(s)); }", "E_MOVE", "s));", "shared structure reference is live"),
             ("fn main() { let s = make(); let _ = read(second: consume(s), first: &s); }", "E_MOVE", "s);", "use of moved value"),
             ("fn main() { var s = make(); let _ = read(&s, { s = make(); 0 }); }", "E_MOVE", "s = make(); 0", "shared structure reference is live"),
-            ("fn main() { let s = make(); let r = &s; }", "E_BORROW", "&s;", "only allowed as a synchronous call argument"),
+            ("fn main() { let s = make(); let r = &s; }", "E_BORROW", "&s;", "only allowed as an argument for a shared parameter"),
             ("fn invalid(s: &Series) -> Series { s } fn main() {}", "E_BORROW", "s }", "can only be read"),
             ("fn invalid(s: &Series) -> String { s.label } fn main() {}", "E_MOVE", "label }", "only borrowed here"),
             ("fn invalid(s: &Series) { s.id = 9; } fn main() {}", "E_BORROW", "id =", "cannot change"),
-            ("fn invalid() -> &Series { &make() } fn main() {}", "E_TYPE", "&Series", "only allowed as a synchronous parameter"),
-            ("struct Holder { view: &Series; } fn main() {}", "E_TYPE", "&Series", "only allowed as a synchronous parameter"),
+            ("fn invalid() -> &Series { &make() } fn main() {}", "E_TYPE", "&Series", "only allowed as a function or method parameter"),
+            ("struct Holder { view: &Series; } fn main() {}", "E_TYPE", "&Series", "only allowed as a function or method parameter"),
             ("async fn invalid(s: &Series) -> Series { s } fn main() {}", "E_BORROW", "s }", "can only be read"),
             ("fn main() { let _ = read(&make(), 0); }", "E_BORROW", "&make()", "needs &owner"),
             ("fn invalid(s: &f::Series) -> i32 { read(s, 2) } fn main() {}", "E_TYPE", "s, 2", "receives &foreign::Series"),
@@ -8289,10 +8386,10 @@ fn by_value(id: PatientId) {}
                 ("fn f(id: &PatientId) { by_value(id); }", "E_BORROW", "shared PatientId parameter"),
                 ("fn f(id: &PatientId) { observe(&id, 0); }", "E_BORROW", "already shared"),
                 ("fn f(id: &PatientId) -> PatientId { id }", "E_BORROW", "shared PatientId parameter"),
-                ("fn f(id: PatientId) -> &PatientId { &id }", "E_TYPE", "only allowed as a synchronous parameter"),
-                ("fn f(id: PatientId) { let alias = &id; }", "E_BORROW", "synchronous call argument"),
+                ("fn f(id: PatientId) -> &PatientId { &id }", "E_TYPE", "only allowed as a function or method parameter"),
+                ("fn f(id: PatientId) { let alias = &id; }", "E_BORROW", "only allowed as an argument for a shared parameter"),
                 ("fn f(id: &PatientId) { let stored = [id]; }", "E_BORROW", "shared PatientId parameter"),
-                ("struct Packet { id: &PatientId; }", "E_TYPE", "only allowed as a synchronous parameter"),
+                ("struct Packet { id: &PatientId; }", "E_TYPE", "only allowed as a function or method parameter"),
                 ("fn f(id: &PatientId) { let c = move || { observe(id, 1) }; }",
                  "E_TYPE", "move closure cannot capture &PatientId"),
                 ("fn f(id: &PatientId, replacement: PatientId) { id = replacement; }",
@@ -15222,12 +15319,305 @@ fn main() { var r= 1 .. 2; r= -2 ..= 1+2; show(Range {id: 5}, r as Range<i32,>);
         self.assertIn("n: f64 = 2", debug.stderr)
         self.assertIn("n: f64 = 4", debug.stderr)
 
+    def test_remainder_truncates_toward_zero_and_panics_like_division_in_every_engine(self):
+        # 부호 격자는 버림 나머지(왼쪽 부호)와 내림·유클리드 나머지를 가른다. 최솟값 행은 넘침 검사가
+        # `MIN % -1`만 잡고 다른 최솟값 피연산자를 잘못 거부하지 않는지 본다. 세 번째 줄은 `*`와 같은
+        # 우선순위·왼쪽 결합(100 % 7 % 3은 2, 오른쪽 결합이면 0), 리터럴의 i32 문맥, 상수 접기를 본다.
+        self.write('''module numbers;
+const FOLDED: i32 = -7 % 3;
+fn rem(a: i32, b: i32) -> i32 { a % b }
+fn main() {
+    io::println(f"{rem(7, 3)} {rem(-7, 3)} {rem(7, -3)} {rem(-7, -3)}");
+    io::println(f"{rem(-2147483648, 2)} {rem(-2147483648, 7)} {rem(2147483647, -2147483648)} {rem(-2147483648, -2147483648)}");
+    io::println(f"{2 + 7 % 4 * 3} {100 % 7 % 3} {7 % 4} {FOLDED}");
+    var n: i32 = 47;
+    n %= 10;
+    io::println(n);
+}
+''')
+        self.assert_engines((0, "1 -1 1 -1\n0 -2 2147483647 0\n11 2 3 -1\n7\n", ""))
+        # 네이티브의 srem은 두 경우 모두 정의되지 않은 동작이다. 검사가 명령보다 앞서야 같은 위치의 패닉과 정리가 나온다.
+        for divisor, message in (("0", "i32 division by zero"), ("-1", "i32 overflow in `%`")):
+            with self.subTest(divisor=divisor):
+                source = f'''module numbers;
+struct Guard {{ label: str; ~Guard() {{ trace::audit(self.label); }} }}
+fn main() {{
+    let guard = Guard {{ label: "guard" }};
+    let a: i32 = -2147483648;
+    let b: i32 = {divisor};
+    io::println("before");
+    io::println(a % b);
+    io::println("after");
+}}
+'''
+                self.write(source)
+                self.assert_engines((1, "before\n", f"audit:guard\n{self.source}:8:19: [E_RUNTIME] {message}\n"))
+        for body, code, detail in (
+                ("let a = 7.5; io::println(a % 2.0);", "E_TYPE", "got f64 and f64"),
+                ("let a: f32 = 7.0; io::println(a % a);", "E_TYPE", "got f32 and f32"),
+                ("let a: i64 = 7; io::println(a % a);", "E_TYPE", "got i64 and i64"),
+                ("let a = 7.0[mg]; io::println(a % 2.0[mg]);", "E_TYPE", "got f64[mg] and f64[mg]"),
+                ("let a: i32[mg] = 7[mg]; io::println(a % 2[mg]);", "E_UNIT", "not `%`"),
+                ("var a = 7.5; a %= 2.0;", "E_TYPE", "remainder is defined only for i32")):
+            with self.subTest(body=body):
+                self.assertIn(detail, self.reject(program(body), code, 3))
+        self.assertIn("i32 division by zero in const initializer",
+                      self.reject("module m;\nconst Z: i32 = 1 % 0;\nfn main() {}\n", "E_TYPE", 2))
+
+    def test_vec_index_borrows_elements_and_panics_at_the_bracket_in_every_engine(self):
+        # 첨자는 원소를 옮기지 않는다. 소멸자는 main 끝에서 한 번씩만 실행되어야 한다(복사나 이동이면 일찍 또는 두 번).
+        # remove 뒤의 v[0]은 당겨진 원소여야 하고(지운 칸이나 이전 배치를 읽으면 다른 값), 공유 매개변수로 받은
+        # Vec도 읽는다. 받는 쪽과 첨자식의 평가 순서는 출력 순서로 본다.
+        self.write('''module vectors;
+struct Tok { v: i32; fn read(&self) -> i32 { self.v } ~Tok() { io::println(self.v + 100); } }
+fn pick(values: &Vec<Tok>, i: i32) -> i32 { values[i].v }
+fn at(n: i32) -> i32 { io::println(f"index {n}"); n }
+fn main() {
+    var toks = Vec::<Tok>::new();
+    toks.push(Tok { v: 1 });
+    toks.push(Tok { v: 2 });
+    toks.push(Tok { v: 3 });
+    io::println(toks[toks.len() - 1].v + toks[0].read());
+    let removed = toks.remove(0);
+    io::println(f"{toks[0].v} {pick(&toks, 1)} {removed.v}");
+    var nums = Vec::<i32>::new();
+    nums.push(40);
+    nums.push(50);
+    let copied = nums[1];
+    nums.push(copied + nums[at(0)]);
+    io::println(nums[2]);
+    var words = Vec::<String>::new();
+    words.push(String::from("alpha"));
+    io::println(words[0]);
+}
+''')
+        self.assert_engines((0, "4\n2 3 1\nindex 0\n90\nalpha\n101\n103\n102\n", ""))
+        # 길이와 같은 첨자(off-by-one), 음수와 최솟값(부호 있는 `i >= len`만 검사하는 결함), 빈 Vec.
+        # 각 경우 패닉은 여는 대괄호에서 나고, 그 전에 살아 있던 값은 한 번 정리된다.
+        for setup, index in (("xs.push(1); xs.push(2);", "2"), ("xs.push(1);", "-1"),
+                             ("xs.push(1);", "-2147483648"), ("", "0")):
+            with self.subTest(setup=setup, index=index):
+                source = f'''module vectors;
+struct Guard {{ label: str; ~Guard() {{ trace::audit(self.label); }} }}
+fn main() {{
+    let guard = Guard {{ label: "guard" }};
+    var xs = Vec::<i32>::new();
+    {setup}
+    let i: i32 = {index};
+    io::println(xs[i]);
+}}
+'''
+                self.write(source)
+                self.assert_engines((1, "", f"audit:guard\n{self.source}:8:19: [E_RUNTIME] Vec index out of bounds\n"))
+        declarations = "module vectors;\nstruct Tok { v: i32; }\nfn take(t: Tok) {}\nfn main() {\n"
+        for body, code, detail in (
+                ("var v = Vec::<Tok>::new(); let t = v[0];", "E_MOVE", "out of an indexed Vec"),
+                ("var v = Vec::<Tok>::new(); take(v[0]);", "E_MOVE", "out of an indexed Vec"),
+                ("var v = Vec::<String>::new(); let s = v[0];", "E_MOVE", "out of an indexed Vec"),
+                ("var v = Vec::<i32>::new(); v[0] = 3;", "E_TYPE", "named local"),
+                ("var v = Vec::<i32>::new(); let i = 0; io::println(v[i]);", "E_TYPE", "Vec index expects i32"),
+                ("var v = Vec::<Tok>::new(); io::println(v[{ v.push(Tok { v: 1 }); 0 }].v);", "E_MOVE",
+                 "while evaluating an index"),
+                ("var v = Vec::<i32>::new(); for n in &v { let k = v[0]; v.push(k); }", "E_BORROW",
+                 "borrowed for iteration")):
+            with self.subTest(body=body):
+                self.assertIn(detail, self.reject(declarations + body + "\n}\n", code, 5))
+        # 첨자로 읽은 원소의 필드를 옮기는 오류도 배열이 아니라 Vec이라고 적는다.
+        self.assertIn("cannot move field 'name' out of an indexed Vec element", self.reject(
+            "module vectors;\nstruct Named { name: String; }\nfn keep(s: String) {}\nfn main() {\n"
+            "var v = Vec::<Named>::new(); keep(v[0].name);\n}\n", "E_MOVE", 5))
+
+    def test_loop_break_values_target_the_innermost_loop_and_clean_up_in_every_engine(self):
+        # 안쪽 break가 바깥 loop까지 끝내면 합계가 달라진다. 값 있는 break는 반복의 지역값을 먼저 정리하고
+        # 결과를 바깥으로 옮긴다. 결과를 일찍 해제하면 `after loop`보다 먼저, 두 번 해제하면 감사가 두 번 남는다.
+        # break 없는 loop는 발산하므로 반환식 없이 i32 함수의 본문을 끝낼 수 있다.
+        self.write('''module loops;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn first_multiple(values: &Vec<i32>, of: i32) -> i32 {
+    var i: i32 = 0;
+    loop {
+        if values[i] % of == 0 { return values[i]; }
+        i += 1;
+    }
+}
+fn pick(n: i32) -> Guard {
+    var i: i32 = 0;
+    let chosen = loop {
+        i += 1;
+        let temp = Guard { label: "temp" };
+        if i == n { break Guard { label: "chosen" }; }
+    };
+    trace::audit("after loop");
+    chosen
+}
+fn main() {
+    var total: i32 = 0;
+    var i: i32 = 0;
+    loop {
+        i += 1;
+        var j: i32 = 0;
+        loop {
+            j += 1;
+            if j > i { break; }
+            if (i * j) % 3 == 0 { continue; }
+            total += i * j;
+        }
+        if i == 4 { break; }
+    }
+    io::println(total);
+    let nested = loop { let inner = loop { break 5; }; break inner * 2; };
+    io::println(nested);
+    var xs = Vec::<i32>::new();
+    xs.push(7);
+    xs.push(12);
+    io::println(first_multiple(&xs, 4));
+    let label = loop { break String::from("owned"); };
+    io::println(label);
+    io::println(pick(2).label);
+}
+''')
+        self.assert_engines((0, "35\n10\n12\nowned\nchosen\n",
+                             "audit:temp\naudit:temp\naudit:after loop\naudit:chosen\n"))
+        # break 값을 계산한 뒤 반복 지역값의 소멸자가 패닉하면 이미 옮긴 결과도 한 번 언와인드한다.
+        self.write('''module loops;
+struct Guard { label: str; fails: bool; ~Guard() { trace::audit(self.label); if self.fails { assert(false); } } }
+fn main() {
+    let outer = Guard { label: "outer", fails: false };
+    var n: i32 = 0;
+    let kept = loop {
+        n += 1;
+        let local = Guard { label: "iteration", fails: n == 2 };
+        if n == 2 { break Guard { label: "result", fails: false }; }
+    };
+    io::println(kept.label);
+}
+''')
+        self.assert_engines((1, "", f"audit:iteration\naudit:iteration\naudit:result\naudit:outer\n"
+                                    f"{self.source}:2:94: [E_RUNTIME] assertion failed\n"))
+        prefix = "module loops;\nstruct Guard { label: str; }\nfn take(g: Guard) {}\nfn label(s: &str) -> &str { s }\nfn main() {\n"
+        for body, code, detail in (
+                ("while true { break 1; }", "E_TYPE", "only allowed inside `loop`"),
+                ("for i in 0..3 { loop { break; } break i; }", "E_TYPE", "only allowed inside `loop`"),
+                ("loop { if true { break 1; } break; }", "E_TYPE", "this `break` needs a value"),
+                ("loop { if true { break; } break 1; }", "E_TYPE", "every `break` of a `loop`"),
+                ("let x = loop { if true { break 1; } break \"one\"; };", "E_TYPE", "`break` value"),
+                ("let x = loop { break io::println(1); };", "E_TYPE", "needs a value"),
+                ("let g = Guard { label: \"g\" }; loop { take(g); }", "E_MOVE", "loop may move 'g' more than once"),
+                ("let s = loop { let local = String::from(\"x\"); break label(&local); };", "E_LIFETIME", "outlives"),
+                ("let x = loop { break 1; }; let y: str = x;", "E_TYPE", "f64")):
+            with self.subTest(body=body):
+                self.assertIn(detail, self.reject(prefix + body + "\n}\n", code, 6))
+
+    def test_bare_break_inside_the_first_break_value_mixes_breaks_of_one_loop(self):
+        # 값 없는 break가 첫 값 있는 break의 값 식 안에 있어도 같은 loop의 break다. 값 있는 break를 값 식 검사 뒤에
+        # 기록하면 이 break가 혼용 검사를 빠져나가 실행기가 비어 있는 결과를 읽는다(AST·네이티브 SEGV, MIR 내부 오류).
+        # `break break;`는 바깥 break의 값이 발산하므로 loop를 Never로 매겨 반환식 없는 본문까지 통과시킨다.
+        prefix = "module loops;\nstruct G { label: str; ~G() { trace::audit(self.label); } }\n"
+        for function in (
+                "fn f(c: bool) -> G { loop { break { if c { break; } G { label: \"ok\" } }; } }",
+                "fn f(c: bool) -> i32 { loop { break { if c { break; } 5 }; } }",
+                "fn f(c: bool) -> i32 { loop { break break; } }"):
+            with self.subTest(function=function):
+                self.assertIn("this `break` needs a value; the `break` at 3:",
+                              self.reject(prefix + function + "\nfn main() { f(true); }\n", "E_TYPE", 3))
+        # 값 식 안의 안쪽 loop는 자기 break를 따로 센다. 안쪽의 값 없는 break를 바깥 loop의 것으로 세면 거부한다.
+        self.write(prefix + "fn f(c: bool) -> i32 { loop { break { loop { if c { break; } break; } 7 }; } }\n"
+                            "fn main() { io::println(f(true) + f(false)); }\n")
+        self.assert_engines((0, "14\n", ""))
+
+    def test_loop_break_value_survives_loops_run_by_destructors_in_every_engine(self):
+        # 값 있는 break가 블록을 빠져나가며 돌리는 소멸자 안의 loop(값 없는 것, 값 있는 것, 소멸자가 부른 함수 안의 것)가
+        # 바깥 break의 값을 가져가면 AST만 14 대신 0을, 문자열 대신 빈 줄을 내고, 소멸자 있는 결과는 일찍 해제돼
+        # 필드 접근에서 멈춘다. 결과를 두 번 해제하면 `audit:result`가 두 번 남는다.
+        self.write('''module loops;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn pick() -> i32 { var i: i32 = 0; loop { i += 1; if i == 5 { break i; } } }
+fn word() -> String { loop { break String::from("inner"); } }
+struct Bare { ~Bare() { var n: i32 = 0; loop { n += 1; if n == 2 { break; } } io::println(n); } }
+struct Valued { id: i32; ~Valued() { let s = loop { break self.id * 100; }; io::println(s); } }
+struct Calls { ~Calls() { io::println(pick()); io::println(word()); } }
+fn main() {
+    let a = loop { let d = Bare {}; break 14; };
+    io::println(a);
+    var k: i32 = 0;
+    let b = loop { k += 1; let d = Valued { id: k }; if k == 2 { break k * 7; } };
+    io::println(b);
+    let c = loop { let d = Calls {}; break String::from("kept"); };
+    io::println(c);
+    let g = loop { let d = Valued { id: 9 }; let e = Calls {}; break Guard { label: "result" }; };
+    io::println(g.label);
+}
+''')
+        self.assert_engines((0, "2\n14\n100\n200\n14\n5\ninner\nkept\n5\ninner\n900\nresult\n", "audit:result\n"))
+        # 소멸자의 loop가 값을 옮긴 뒤 같은 소멸자가 패닉하면, 바깥 break가 보관한 결과는 그 패닉의 언와인드에서
+        # 한 번 해제된다. 안쪽 loop가 결과를 가져가면 `audit:result`가 `audit:fails`보다 먼저 남는다.
+        self.write('''module loops;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+struct Fails { ~Fails() { let s = loop { break String::from("inner"); }; trace::audit("fails"); assert(false); } }
+fn main() {
+    let g = loop { let d = Fails {}; break Guard { label: "result" }; };
+    io::println(g.label);
+}
+''')
+        self.assert_engines((1, "", f"audit:fails\naudit:result\n{self.source}:3:97: [E_RUNTIME] assertion failed\n"))
+
+    def test_loop_as_break_and_return_operand_and_diverging_break_values(self):
+        # `loop`도 피연산자를 시작하므로 `break loop {…}`·`return loop {…}`를 읽는다. 모든 break 값이 발산하는
+        # loop는 발산하므로 i32 함수의 본문 끝에 둘 수 있다.
+        self.write('''module loops;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn three() -> i32 { return loop { break 3; }; }
+fn sign(n: i32) -> i32 { loop { let g = Guard { label: "sign" }; if n < 0 { break return -1; } break return 1; } }
+fn main() {
+    let r: i32 = loop { break loop { break 4; }; };
+    io::println(r + three());
+    io::println(sign(-8) + sign(2));
+    let s = loop { break loop { break String::from("nested"); }; };
+    io::println(s);
+}
+''')
+        self.assert_engines((0, "7\n0\nnested\n", "audit:sign\naudit:sign\n"))
+
+    def test_loop_remainder_and_vec_index_in_fmt_repl_and_debugger(self):
+        source = '''module tools;
+fn first_even(v: &Vec<i32>) -> i32 { var i: i32 = 0; loop { if v[i]%2==0 {break v[i];} i+=1; } }
+fn main() {
+    var n: i32 = 18;
+    let r = loop {
+        if n % 2 == 0 {
+            break n * 3;
+        }
+        n += 1;
+    };
+    io::println(r);
+}
+'''
+        formatted = self.fmt(source.encode()).stdout.decode()
+        self.assertIn("    loop {\n        if v[i] % 2 == 0 {\n            break v[i];\n        }\n        i += 1;\n    }\n",
+                      formatted)
+        self.assertEqual(self.fmt(formatted.encode()).stdout.decode(), formatted)
+        self.write(source)
+        cells = "var v = Vec::<i32>::new()\nv.push(3)\nv.push(8)\nv[1] % 3\nfirst_even(&v)\nloop { break -9 % 4; }\n"
+        result = self.repl(cells, self.source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "v : Vec<i32>\n2\n8\n-1\n", ""))
+        self.write(source.replace("fn main() {", "fn probe() -> i32 { var v = Vec::<i32>::new(); v.push(5); v.push(6); "
+                                  "first_even(&v) % 4 }\nfn main() {"))
+        native = self.repl("probe()\n10 % 4\n", "--engine", "native", self.source)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, "2\n2\n", ""))
+        # 조건부 중단점의 `%`와 loop 머리로 돌아오는 역방향 간선. n은 18에서 짝수이므로 6행에서 한 번만 멈춘다.
+        self.write(source)
+        dbg = subprocess.run([str(BINARY), "debug", str(self.source)], input="b 6 if n % 2 == 0\nc\nlocals\nc\n",
+                             text=True, capture_output=True, timeout=10)
+        self.assertEqual((dbg.returncode, dbg.stdout), (0, "54\n"), dbg)
+        self.assertEqual(dbg.stderr.count("[breakpoint]"), 1, dbg.stderr)
+        self.assertIn("n: i32 = 18", dbg.stderr)
+
     def test_while_loops_check_heads_bodies_and_jump_boundaries(self):
         for stmt, code, detail in [
             ("break;", "E_TYPE", "enclosing loop"), ("continue;", "E_TYPE", "enclosing loop"),
             ("while 1 {}", "E_TYPE", "condition"), ("while false { 3 }", "E_TYPE", "loop body"),
             ("while false { unknown; }", "E_NAME", "unknown"),
-            ("while false { break 1; }", "E_SYNTAX", "break"),
+            ("while false { break 1; }", "E_TYPE", "only allowed inside `loop`"),
             ("while let 1 if true = 1 {}", "E_SYNTAX", "guard"),
             ("while let 1 = false {}", "E_TYPE", "bool pattern"),
             ('while let "secret" = Phi::new("PRIVATE-SENTINEL") {}', "E_PHI", "protected"),

@@ -19,7 +19,6 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | 파일 첫 줄에 `module 이름;`이 없다 | 첫 선언으로 모듈 이름을 적는다 |
 | 식이나 세미콜론이 빠졌다(`total += ;`) | 가리킨 열에서 빠진 것을 채운다 |
 | 구조체 리터럴을 `if`·`for` 머리에 바로 썼다 | `(Feed { … })`처럼 괄호로 감싼다 |
-| 나머지 연산자 `%`나 `loop`를 썼다 | 아직 없다. 나머지는 `a - (a / b) * b`, 무한 반복은 `while true`로 쓴다 |
 | 아직 구현하지 않은 문법을 썼다 | [아직 쓸 수 없는 문법](language.md#아직-쓸-수-없는-문법)을 확인한다 |
 
 ### E_NAME — 이름을 찾을 수 없다
@@ -127,8 +126,9 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | 메시지 | 원인 | 해결 |
 |---|---|---|
 | `i32 overflow in +` | 정수 계산이 범위를 넘었다 | 더 넓은 타입(`i64`)을 쓰거나 입력 범위를 `pre`로 제한한다 |
-| `i32 division by zero` | 0으로 나눴다 | 나누기 전에 검사한다. `x > 0 && total / x >= 3`처럼 `&&`의 단락 평가를 쓸 수 있다 |
-| `array index out of bounds`(여는 대괄호 위치) | 첨자가 음수이거나 길이 이상이다 | `pre(index >= 0)`, `pre(index < items.len())`로 호출자에게 책임을 드러낸다 |
+| `i32 division by zero` | 0으로 나눴다. `%`의 오른쪽이 0일 때도 같다 | 나누기 전에 검사한다. `x > 0 && total / x >= 3`처럼 `&&`의 단락 평가를 쓸 수 있다 |
+| `i32 overflow in %` | `-2147483648 % -1`처럼 몫이 `i32`를 넘는 나머지다 | `/`와 같이 최솟값을 −1로 나누는 경우를 피한다 |
+| `array index out of bounds`·`Vec index out of bounds`(여는 대괄호 위치) | 배열이나 `Vec`의 첨자가 음수이거나 길이 이상이다 | `pre(index >= 0)`, `pre(index < items.len())`로 호출자에게 책임을 드러낸다 |
 | `assertion failed` | `assert`의 조건이 거짓이다 | 가정이 틀렸다. 디버거에서 `panic on` 후 값을 본다 |
 | `precondition failed in f` | `f`를 부른 쪽이 전제를 어겼다 | 호출하는 쪽을 고친다 |
 | `postcondition failed in f` | 함수 본문의 결과가 약속과 다르다 | 함수 본문을 고친다 |

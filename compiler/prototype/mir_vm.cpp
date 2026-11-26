@@ -463,7 +463,7 @@ private:
         try {
             return salus::eval_i32(op, left, right, pos);
         } catch (const Diagnostic&) {
-            const bool zero = op == '/' && right == 0;
+            const bool zero = (op == '/' || op == '%') && right == 0;
             hit(zero ? "panic.integer-div-zero" : "panic.integer-overflow", pos);
             out_.flush();
             panic(zero ? "division" : "overflow", pos);
@@ -522,7 +522,7 @@ private:
     }
 
     static bool is_arithmetic(std::string_view op) {
-        return op == "+" || op == "-" || op == "*" || op == "/";
+        return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
     }
 
     Value binary(const Instruction& inst, const Value& left, const Value& right) {
@@ -533,6 +533,8 @@ private:
             if (const auto* a = std::get_if<std::int32_t>(&left)) {
                 return checked_i32(c, *a, as<std::int32_t>(right), inst.pos);
             }
+            // 검사기는 `%`를 i32에만 허용한다. 실수 나머지는 잘못된 MIR이다.
+            if (c == '%') throw std::logic_error("mir::run: `%` requires i32 operands");
             if (const auto* a = std::get_if<float>(&left)) {
                 const auto b = as<float>(right);
                 if (c == '/' && b == 0.0f) fail("division", inst.pos, "division by zero");
@@ -975,6 +977,18 @@ void Machine::step() {
         const auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
         const auto index = as<std::int32_t>(arg(frame, inst, 1));
         store(frame, inst.dst, entries.at(static_cast<std::size_t>(index)));
+        break;
+    }
+    case Op::VecIndex: {
+        // 배열 첨자처럼 범위를 먼저 검사한다. 원소는 옮기지 않고 빌린다.
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        vector.retain_gap.finish(vector.children);
+        const auto index = as<std::int32_t>(arg(frame, inst, 1));
+        if (index < 0 || static_cast<std::size_t>(index) >= vector.children.size()) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, std::string(vector_index_error));
+        }
+        store(frame, inst.dst, vector.children[static_cast<std::size_t>(index)]);
         break;
     }
     case Op::VecPush: {

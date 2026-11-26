@@ -23,8 +23,9 @@
 | 그 밖의 기본 타입 | `bool`, `str`, `String`(`String::from("…")`, `.clone()`) |
 | 변환 | 값을 잃지 않을 때 `n as i64`, 잃을 수 있으면 `u8::try_from(n)`(`Result`) |
 | 배열 | `let a: [i32; 3] = [5, 9, 12];` · `[0; 3]` · `a[i]` · `a.len()` |
+| 나머지 | `a % b`·`n %= 10`(단위 없는 `i32`만, 부호는 왼쪽을 따른다: `-7 % 3`은 `-1`) |
 | 튜플 | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
-| 가변 길이 컬렉션 | `Vec::<T>::new()`, `push`, `len`, `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
+| 가변 길이 컬렉션 | `Vec::<T>::new()`, `push`, `len`, `v[i]`(읽기만), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
 | 선택 값 | `T?` 또는 `Option<T>` · `Some(v)`, `None` · `a ?? b` · `a?.field` |
 | 실패 | `Result<T, E>`(`E` 생략 시 `Error`) · `Ok(v)`, `Err(e)` · `f()?` · `let _ = f();` |
 | 문자열 보간 | `f"{name}: {count}"` |
@@ -37,6 +38,7 @@
 | 범위 반복 | `for i in 0..n { … }`(끝 제외) · `for i in 1..=n { … }`(끝 포함) |
 | 배열·`Vec` 반복 | `for value in samples { … }` · `for value in &values { … }` |
 | 조건 반복 | `while 조건 { … }` · `while true { … }` · `break;` · `continue;` |
+| 무한 반복 | `loop { … }` · `let found = loop { if done { break value; } };`(값 있는 `break`는 `loop`에서만) |
 | 분기 | `match x { 0 => "none", 1..=3 => "low", 4 \| 5 => "mid", _ => "high" }` |
 | 가드와 바인딩 | `Job::Queued(n) if n < 0 => …` · `other => …` |
 | 패턴으로 꺼내기 | `if let Some(x) = a { … }` · `while let … = … { … }` · `let Some(x) = a else { return; };` |
@@ -148,4 +150,4 @@
 
 ## 아직 없는 것
 
-`%`, `loop`, `Vec`의 첨자 읽기, 제네릭 함수와 `concept`, 일반 `&mut` 참조, 문자열에서 숫자 읽기, 파일·네트워크·실제 시계, `unsafe`와 FFI, 표준·의료 라이브러리(`std.net`, `med.hl7`, `med.pacs`). [현재 상태](status.md#아직-없는-것)
+배열·`Vec`의 첨자 대입, 실수의 `%`, 제네릭 함수와 `concept`, 일반 `&mut` 참조, 문자열에서 숫자 읽기, 파일·네트워크·실제 시계, `unsafe`와 FFI, 표준·의료 라이브러리(`std.net`, `med.hl7`, `med.pacs`). [현재 상태](status.md#아직-없는-것)

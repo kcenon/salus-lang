@@ -131,10 +131,12 @@ struct Expr {
                    // pos는 'while' 위치다.
         For,       // for pattern in iterable block: args = iterable, Block이며, 갈래는 하나(작성된
                    // 패턴, 가드 없음, 값 1)이고, pos는 'for' 위치다.
-        Break,     // args와 text가 없고, pos는 'break' 위치다. 루프 안에서의 적법성은 나중에 검사한다.
+        Loop,      // loop block: args = Block이며, 조건과 갈래가 없고, pos는 'loop' 위치다.
+        Break,     // args는 비었거나 `break 값`의 값 식 하나이고, text는 없으며, pos는 'break' 위치다.
+                   // 루프 안에서의 적법성과 값을 받는 `loop`인지는 나중에 검사한다.
         Continue,  // args와 text가 없고, pos는 'continue' 위치다. 루프 안에서의 적법성은 나중에 검사한다.
         Return,    // args는 생략하거나 반환할 식 하나를 담고, pos는 'return' 위치다.
-        Assign,    // args = 대상, 값이며, text = 작성된 그대로의 "=", "+=", "-=", "*=" 또는 "/="이다
+        Assign,    // args = 대상, 값이며, text = 작성된 그대로의 "=", "+=", "-=", "*=", "/=" 또는 "%="이다
                    // (복합 형태는 풀어 쓰지 않는다). pos는 연산자 위치다. 검사기가
                    // 대상을 검증하며, 대입 자체의 값은 unit이다.
         Range,     // lower..upper 또는 lower..=upper: args = lower, upper(둘 다 항상 존재한다)이고,

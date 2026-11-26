@@ -342,7 +342,7 @@ public:
         if ((c == ':' && peek(1) == ':') || ((c == '-' || c == '=') && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
             (c == '?' && peek(1) == '.') || (c == '|' && peek(1) == '>') ||
             ((c == '&' || c == '|' || c == '?') && peek(1) == c) ||
-            (peek(1) == '=' && std::string_view("=!<>+-*/").find(c) != std::string_view::npos)) {
+            (peek(1) == '=' && std::string_view("=!<>+-*/%").find(c) != std::string_view::npos)) {
             token.text = std::string(src_.substr(index_, 2));
             bump();
             bump();
@@ -1893,6 +1893,7 @@ private:
         const bool starts_with_match = is_word("match");
         const bool starts_with_while = is_word("while");
         const bool starts_with_for = is_word("for");
+        const bool starts_with_loop = is_word("loop");
         const bool starts_with_brace = is_punct("{");
         const bool starts_with_future = async_move_start();
         stmt.values.push_back(parse_expression());
@@ -1907,7 +1908,7 @@ private:
             body.push_back(std::move(stmt));
             return true;
         }
-        // 단독 'if', 'match', 'while', 'for' 또는 블록은 다음 문장 앞에 ';'가
+        // 단독 'if', 'match', 'while', 'for', 'loop' 또는 블록은 다음 문장 앞에 ';'가
         // 필요 없지만, 거기에 아무것도(후위, 연산자, 캐스트) 적용되지 않았을
         // 때만 그렇다.
         if ((starts_with_if && (stmt.values.front().kind == Expr::Kind::If ||
@@ -1916,6 +1917,7 @@ private:
             (starts_with_while && (stmt.values.front().kind == Expr::Kind::While ||
                                    stmt.values.front().kind == Expr::Kind::WhileLet)) ||
             (starts_with_for && stmt.values.front().kind == Expr::Kind::For) ||
+            (starts_with_loop && stmt.values.front().kind == Expr::Kind::Loop) ||
             (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block) ||
             (starts_with_future && stmt.values.front().kind == Expr::Kind::AsyncMove)) {
             stmt.kind = Statement::Kind::Expression;
@@ -2300,7 +2302,7 @@ private:
 
     bool is_assignment_op() const {
         return cur_.kind == Tok::Punct && (cur_.text == "=" || cur_.text == "+=" || cur_.text == "-=" ||
-                                           cur_.text == "*=" || cur_.text == "/=");
+                                           cur_.text == "*=" || cur_.text == "/=" || cur_.text == "%=");
     }
 
     // 보호된 진입점을 거쳐 재귀하므로 대입 연쇄도 제한된다.
@@ -2522,15 +2524,27 @@ private:
         return node;
     }
 
-    // 단독 'break' 또는 'continue' 잎을 구문 분석한다.  루프 안에 있는지는
-    // 검사기의 소관이다.
+    // `loop block`을 구문 분석한다. 조건이 없으므로 본문의 '{'를 바로 연다.
+    Expr parse_loop() {
+        const Position pos = cur_.pos;
+        DepthGuard guard(*this, pos);
+        advance();  // 'loop'
+        Expr node = make_node(Expr::Kind::Loop, pos, {});
+        if (!is_punct("{")) unexpected("'{' to open the loop block");
+        node.args.push_back(parse_block_expr("loop block"));
+        seal(node);
+        return node;
+    }
+
+    // 'break'(선택적인 값 하나) 또는 'continue'를 구문 분석한다. 값을 받는 반복문이 `loop`인지와
+    // 루프 안에 있는지는 검사기의 소관이다.
     Expr parse_jump() {
         const bool is_break = is_word("break");
         Expr node = make_node(is_break ? Expr::Kind::Break : Expr::Kind::Continue, cur_.pos, {});
+        DepthGuard guard(*this, cur_.pos);
         advance();
-        if (is_break && begins_break_value()) {
-            syntax_error(cur_.pos, "a loop takes a bare 'break' without a value");
-        }
+        if (is_break && begins_break_value()) node.args.push_back(parse_expression());
+        seal(node);
         return node;
     }
 
@@ -2544,8 +2558,8 @@ private:
         return node;
     }
 
-    // 'break' 뒤의 값은 지원하지 않는다.  범위 연산자도 포함되므로,
-    // `break ..5`는 break를 하한으로 하는 범위로 읽히지 않는다.
+    // 'break' 뒤에 값이 오는지 알려 준다.  범위 연산자도 포함되므로,
+    // `break ..5`는 break를 하한으로 하는 범위로 읽히지 않고 값으로 읽힌다.
     bool begins_break_value() const { return begins_operand() || is_range_op(); }
 
     // cur_가 피연산자를 시작할 수 있는지 알려 준다(parse_unary와
@@ -2562,8 +2576,9 @@ private:
             case Tok::Ident:
                 return !is_reserved(cur_.text) || cur_.text == "true" || cur_.text == "false" ||
                        cur_.text == "self" || cur_.text == "if" || cur_.text == "match" ||
-                       cur_.text == "while" || cur_.text == "for" || cur_.text == "break" ||
-                       cur_.text == "continue" || cur_.text == "return" || cur_.text == "move" ||
+                       cur_.text == "while" || cur_.text == "for" || cur_.text == "loop" ||
+                       cur_.text == "break" || cur_.text == "continue" || cur_.text == "return" ||
+                       cur_.text == "move" ||
                        async_closure_start() || async_move_start();
             case Tok::Punct:
                 return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") || is_punct("&") ||
@@ -2863,7 +2878,7 @@ private:
 
     Expr parse_multiplicative() {
         Expr left = parse_cast();
-        while (is_punct("*") || is_punct("/")) {
+        while (is_punct("*") || is_punct("/") || is_punct("%")) {
             std::string op = cur_.text;
             const Position pos = cur_.pos;
             advance();
@@ -3161,6 +3176,7 @@ private:
                 if (async_closure_start()) return parse_closure(false, true);
                 if (cur_.text == "match") return parse_match();
                 if (cur_.text == "for") return parse_for();
+                if (cur_.text == "loop") return parse_loop();
                 if (cur_.text == "return") return parse_return();
                 if (cur_.text == "break" || cur_.text == "continue") return parse_jump();
                 if (cur_.text == "self") {

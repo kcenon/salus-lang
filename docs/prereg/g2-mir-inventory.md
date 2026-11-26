@@ -10,14 +10,22 @@
 |---|---|---|---|
 | `Integer` | 간접 | — | `branch-true`의 반환값 1, 원자 연산의 초기값 0. 배열 길이와 열거형 태그 같은 내부 상수는 구별하지 않는다. |
 | `Float` | 간접 | — | `argument-order`에서 f64 매개변수에 넘긴 리터럴 2·3과 `a * 10 + b`의 결과 23. f64 특수값과 반올림 경계는 별도다. |
+| `ExplicitNonfinite` | 없음 | — | `f64::NAN`·무한대 같은 명시 특수값과 그 단위 표기의 비트를 검사 없이 그대로 싣는다. `Float`의 비유한 리터럴 패닉을 거치지 않는 유일한 상수 경로이며 등록 세트 밖이다. `test_f64_is_finite_observes_explicit_values_and_units`가 세 엔진에서 대조한다. |
+| `FloatMin` | 없음 | — | `f64`의 `min`. NaN 피연산자의 결과와 두 인자의 1회 평가는 `test_f64_nan_min_max_compare_observe_and_evaluate_operands_once` 등 별도 세 엔진 회귀에 있다. 등록 산술 적중은 내지 않는다. |
+| `FloatMax` | 없음 | — | `f64`의 `max`. `FloatMin`과 같은 실행 경로와 별도 회귀를 공유하며 등록 세트 밖이다. |
+| `FloatIsNan` | 없음 | — | NaN 판정. 결과는 `Bool`이고 적중을 내지 않는다. `test_f64_nan_min_max_preserve_type_and_finite_check_boundaries`가 경계값을 대조한다. |
+| `FloatIsFinite` | 없음 | — | 유한 판정. 명시 특수값·단위·폭 경계는 `test_f64_is_finite_preserves_width_unit_and_qualifier_boundaries`가 대조한다. 등록 세트 밖이다. |
 | `Boolean` | 간접 | — | `unwind-assert`의 리터럴 false에서 단언 실패. 비교 결과는 `Binary`가 낸다. |
 | `String` | 간접 | — | `argument-order`의 left·right 출력과 `drop-normal` 감사의 문자열 리터럴. 동적 문자열은 별도다. |
 | `Copy` | 없음 | — | 대입·피연산자 스냅숏·이동 경로의 복사를 따로 확인하지 않는다. `mir.bind`는 Bind에서만 난다. |
 | `Bind` | 직접 | `mir.bind` | `argument-order`의 결과 바인딩. 소유값·빌린 슬롯·재바인딩의 변형은 구별하지 않는다. 클로저 캡처용 슬롯 초기화는 별도 회귀다. |
 | `Unary` | 간접 | — | `timeout-cancel`의 `!completed`와 timeout 출력. 정수 부호 반전 오버플로는 등록 사례에 없다. |
-| `Binary` | 직접 | `mir.arithmetic`, `panic.integer-div-zero`, `panic.integer-overflow` | f64 덧셈·곱셈, i32 0 나눗셈·덧셈 오버플로. 비교는 산술 적중을 내지 않는다. `ApplyAffine`·`Distance`도 산술 ID를 쓰며, 정수 오버플로 ID는 `Unary`와 공유한다. |
+| `Binary` | 직접 | `mir.arithmetic`, `panic.integer-div-zero`, `panic.integer-overflow` | f64 덧셈·곱셈, i32 0 나눗셈·덧셈 오버플로. 비교는 산술 적중을 내지 않는다. `ApplyAffine`·`Distance`도 산술 ID를 쓰며, 정수 오버플로 ID는 `Unary`와 공유한다. i32 `%`도 같은 0 나눗셈·넘침 ID를 내지만 등록 사례에는 없고, `test_remainder_truncates_toward_zero_and_panics_like_division_in_every_engine`이 따로 대조한다. |
 | `ToFloat` | 없음 | — | i32에서 f64로 변환하는 캐스트에 대한 등록 지점이 없다. |
 | `Scale` | 없음 | — | 배율과 아핀 오프셋은 등록 산술 적중으로 관측하지 않는다. |
+| `ScaleI32` | 없음 | — | 정수 수량의 정확한 배율 환산. 넘치면 `panic.integer-overflow` ID를 내지만 등록 사례는 `Binary`의 덧셈이다. `test_i32_unit_conversion_reports_static_and_dynamic_overflow`가 상수식과 실행 시점의 넘침을 구별한다. |
+| `ScaleI64` | 없음 | — | `i64` 수량의 배율 환산. `ScaleI32`와 같은 넘침 ID를 쓰며 `test_i64_quantity_distinguishes_compile_and_runtime_overflow_and_unit_errors`가 컴파일 시점과 실행 시점의 넘침을 구별한다. |
+| `DurationFromSeconds` | 없음 | — | 초 단위 `f64`를 가장 가까운 정수 `Duration`으로 반올림한다. 비유한 입력은 미등록 `panic.float-overflow`, 범위 초과는 `panic.integer-overflow` ID를 낸다. `test_duration_explicit_nearest_rounds_exact_binary64_and_diagnoses_errors`가 반올림과 두 오류를 대조한다. |
 | `Protect` | 없음 | — | PHI 생성·전파 경로는 등록 세트 밖이다. |
 | `MakePoint` | 없음 | — | 좌표 생성은 등록 세트 밖이다. |
 | `AffineFlip` | 없음 | — | LPS·RAS 변환 생성은 등록 세트 밖이다. |
@@ -30,7 +38,11 @@
 | `MakeStruct` | 간접 | — | `drop-normal`에서 생성한 Guard의 필드값이 소멸 감사에 남는다. 부분 생성과 열거형 레이아웃은 별도다. |
 | `Field` | 간접 | — | `drop-normal`·`unwind-assert`의 소멸자가 `self.label`을 읽어 감사한다. |
 | `TakeField` | 없음 | — | 소유 필드 이동과 부분 이동은 등록 세트 밖이다. |
+| `StoreField` | 없음 | — | 필드 대입은 새 값을 설치한 뒤 이전 소유 필드를 해제하며 `mir.bind` ID를 낸다. 등록 사례 `argument-order`의 `mir.bind`는 지역 바인딩에서 나므로 이 명령의 근거가 아니다. 설치·해제 순서는 `test_mutable_receiver_replacement_installs_new_field_before_a_panicking_drop`이 대조한다. |
 | `Drop` | 직접 | `mir.drop.normal`, `mir.drop.unwind` | 등록 사례는 Guard의 사용자 소멸자를 본다. 적중은 객체 생성 위치를 쓰며 암묵적 패닉 언와인드에서도 난다. 모든 Drop 명령이나 참조 해제를 세지 않는다. |
+| `ArcWrap` | 없음 | — | `Arc::new`가 만든 구조체를 공유 핸들로 옮긴다. 마지막 소유자에서 한 번 해제되는지는 `test_arc_handles_share_one_payload_and_release_it_at_last_owner`가 대조한다. 등록 세트 밖이다. |
+| `ArcClone` | 없음 | — | 참조 수를 늘린 새 핸들. `ArcWrap`과 같은 별도 회귀가 핸들별 해제 순서를 본다. |
+| `ArcBorrow` | 없음 | — | 메서드 수신자를 위해 핸들 안의 상자를 빌린다. 소유권과 참조 수를 바꾸지 않으며 적중을 내지 않는다. |
 | `ChannelNew` | 간접 | — | 두 채널 사례의 용량 1 버퍼와 수신 결과 7. 잘못된 용량과 생성 실패는 별도다. |
 | `Send` | 직접 | `task.send`, `task.await-ready` | 두 채널 사례의 즉시 송신만 등록했다. 수신에 따른 대기 송신자 재개도 같은 송신 ID를 쓸 수 있다. |
 | `Receive` | 직접 | `task.receive`, `task.await-ready`, `task.await-suspend` | 같은 수신 위치에서 즉시 수신과 대기 뒤 재개를 각각 확인한다. |
@@ -74,6 +86,14 @@
 | `WidenUnsigned` | 없음 | — | 좁은 부호 없는 값의 폭 확장은 등록 세트 밖이다. 별도 세 엔진 회귀에서 최댓값을 보존하는지 대조한다. |
 | `WidenSigned` | 없음 | — | `i32 → i64` 부호 확장은 등록 세트 밖이다. 별도 세 엔진 회귀에서 음수와 경계값을 대조한다. |
 | `NarrowI32U8` | 없음 | — | 검사한 `i32 → u8`의 성공 경로에서만 실행한다. 별도 세 엔진 회귀에서 경계값과 실패 시 조기 반환을 대조한다. |
+| `VecLen` | 없음 | — | `len()`과 공유 순회·`retain`의 종료 경계. 남은 `retain` 빈 구간을 먼저 정리한다. 동적 길이는 `test_vector_owns_pushed_elements_and_observes_dynamic_length`가 대조한다. |
+| `VecPush` | 없음 | — | 확장이 성공한 뒤에만 원래 슬롯을 비운다. 길이 상한과 할당 실패는 미등록 `panic.vector` ID다. 인자 평가 실패의 정리는 `test_vector_push_argument_failure_cleans_up_once`가 대조한다. |
+| `VecElement` | 없음 | — | 순회와 `retain`이 이미 검사한 첨자의 원소를 빌린다. 이 명령 자체는 경계를 검사하지 않는다. 공유 순회의 대여 해제는 `test_vector_shared_iteration_preserves_elements_and_releases_the_loan`이 대조한다. |
+| `VecIndex` | 없음 | — | 소스의 `v[i]`. 범위를 검사한 뒤 원소를 빌리며, 범위 밖이면 `panic.index` ID를 낸다. 등록 사례 `out-of-bounds`는 배열 읽기라 이 명령의 근거가 아니다. 길이와 같은 첨자·음수·최솟값·빈 Vec과 원소를 옮기지 않는 읽기는 `test_vec_index_borrows_elements_and_panics_at_the_bracket_in_every_engine`이 세 엔진에서 대조한다. |
+| `VecRemove` | 없음 | — | 경계를 검사하고 원소를 꺼낸다. 범위 밖이면 `panic.index` ID를 내지만 등록 사례 `out-of-bounds`는 배열 읽기다. 실패 시 원소를 남기고 언와인드하는지는 `test_vector_remove_bounds_unwind_without_removing_elements`가 대조한다. |
+| `VecRetainKeep` | 없음 | — | `retain`에서 남길 원소를 빈 구간 앞으로 옮긴다. 순서 보존은 `test_vector_retain_borrows_each_element_and_keeps_encounter_order`가 대조한다. |
+| `VecRetainReject` | 없음 | — | 버릴 원소의 소유권을 꺼내 해제 경로로 넘긴다. 술어가 패닉할 때 남은 원소가 언와인드되는지는 `test_vector_retain_panic_preserves_the_remaining_elements_for_unwind`가 대조한다. |
+| `VecRetainFinish` | 없음 | — | `retain`이 끝나면 남은 빈 구간을 없앤다. `VecLen`·`VecPush`·`VecRemove`도 먼저 같은 정리를 한다. 등록 세트 밖이다. |
 
 ## 패닉 종류와 가드 변형
 

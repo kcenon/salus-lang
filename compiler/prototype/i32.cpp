@@ -98,6 +98,17 @@ std::int32_t eval_i32(char op, std::int32_t left, std::int32_t right, Position p
         }
         result = a / b; // 0 쪽으로 버림한다. min / -1은 범위 검사에서 잡힌다.
         break;
+    case '%':
+        // 나머지는 `/`와 같은 버림 나눗셈의 나머지라 부호가 왼쪽 피연산자를 따른다.
+        // 0으로 나누기와 min % -1은 `/`와 같은 조건이므로 같은 패닉으로 보고한다.
+        if (b == 0) {
+            throw Diagnostic{pos, "E_RUNTIME", "i32 division by zero"};
+        }
+        if (a == kMin && b == -1) {
+            throw Diagnostic{pos, "E_RUNTIME", "i32 overflow in `%`"};
+        }
+        result = a % b;
+        break;
     default:
         throw std::logic_error(std::string("eval_i32: unsupported operator '") + op + "'");
     }

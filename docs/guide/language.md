@@ -129,7 +129,7 @@ fn main() {
 
 - `let n: i32 = 2147483648;`처럼 범위를 벗어난 리터럴은 `check`가 `E_TYPE`으로 거부한다.
 - 실행 중에 범위를 넘는 계산(`2147483647 + 1`)은 그 연산자 위치에서 `E_RUNTIME`으로 멈춘다. 조용히 넘쳐 돌아가는 일은 없다.
-- 나머지 연산자 `%`는 아직 없다. `total - (total / size) * size`로 구한다.
+- 나머지 연산자 `%`는 단위 없는 `i32` 두 개에 쓰고, `*`·`/`와 우선순위가 같다. 몫을 0 쪽으로 버리는 `/`의 나머지라 부호가 왼쪽 피연산자를 따른다(`-7 % 3`은 `-1`, `7 % -3`은 `1`). 0으로 나누거나 `-2147483648 % -1`이면 `/`와 같이 그 연산자에서 `E_RUNTIME`으로 멈춘다. `%=`도 쓸 수 있다. `f64`·`f32`·`i64`의 `%`는 `E_TYPE`, 정수 단위 수량의 `%`는 `E_UNIT`이다.
 
 `f64`의 특수값은 이름으로만 쓴다. 단위 없는 `f64`에는 `f64::NAN`과 `f64::INFINITY`가 있고, 단위를 붙이려면 `f64::NAN as f64[mg]`처럼 명시한다.
 
@@ -181,6 +181,41 @@ fn main() {
 
 `for`는 고정 길이 배열, 정수 범위(`a..b`, `a..=b`), 공유 대여한 `Vec`(`for value in &values`)를 순회한다. 기다림이 있는 생산자를 순회하는 `for await`는 [동시성](concurrency.md#비동기-순회)에서 다룬다.
 
+조건 없이 반복하는 `loop`는 `break`로만 끝난다. `break 값`을 쓰면 그 값이 `loop` 식의 값이 된다.
+
+```salus
+module search;
+
+fn main() {
+    var readings = Vec::<i32>::new();
+    readings.push(118);
+    readings.push(95);
+    readings.push(140);
+    var i: i32 = 0;
+    let first_odd = loop {
+        if readings[i] % 2 == 1 {
+            break readings[i];      // 이 값이 loop의 값이다
+        }
+        i += 1;
+    };
+    io::println(first_odd);
+    io::println(i);
+    io::println(-7 % 3);            // 부호는 왼쪽 피연산자를 따른다
+}
+```
+
+```text
+95
+1
+-1
+```
+
+- `break`와 `continue`는 가장 가까운 반복문에 적용된다. 값 있는 `break`는 그 반복문이 `loop`일 때만 쓸 수 있고, `while`·`for`에서는 `E_TYPE`이다.
+- 한 `loop`의 `break`는 모두 값을 주거나 모두 주지 않는다. 값의 타입이 `loop` 식의 타입이고, 값 없는 `break`만 있으면 `void`다.
+- `break`가 없는 `loop`는 끝나지 않는 식이라 `return`이나 패닉으로만 빠져나간다. 그래서 `i32`를 반환하는 함수의 본문 끝에 둘 수 있다. `break return 1;`처럼 모든 `break`의 값이 끝나지 않는 식인 `loop`도 같다.
+- 값 있는 `loop`를 `loop { break 5; }`처럼 문장으로 쓰면 값은 오류 없이 버려진다. 소유 값이면 그 문장이 끝날 때 해제된다.
+- 반복마다 같은 값을 옮기면 `while`과 같이 `loop may move … more than once`로 거부한다.
+
 ## 배열
 
 고정 길이 배열의 타입은 `[원소타입; 길이]`다. 첨자는 `i32`이고, 범위 밖 첨자는 실행 중 `E_RUNTIME`으로 멈춘다.
@@ -205,7 +240,7 @@ fn main() {
 0
 ```
 
-길이가 실행 중에 정해지는 컬렉션은 `Vec<T>`다. `Vec::<T>::new()`로 만들고 `push`로 추가하고 `len()`으로 길이를 읽는다. 원소는 공유 순회로 읽으며, `remove(index)`로 원소 하나를 꺼내거나 `retain(|value| …)`으로 조건을 만족하는 원소만 남길 수 있다. 첨자 읽기는 후속 범위다. 예제는 [안전을 위한 타입](safety.md#소유하는-컬렉션-vec)에 있다.
+길이가 실행 중에 정해지는 컬렉션은 `Vec<T>`다. `Vec::<T>::new()`로 만들고 `push`로 추가하고 `len()`으로 길이를 읽는다. 원소는 공유 순회나 첨자 `values[i]`로 읽으며, `remove(index)`로 원소 하나를 꺼내거나 `retain(|value| …)`으로 조건을 만족하는 원소만 남길 수 있다. 첨자는 배열처럼 원소를 빌려 읽는다. 복사되는 원소(`i32` 등)는 값으로 꺼내고, 구조체·`String` 같은 이동 전용 원소는 `values[i].field`, `values[i].read()`, `io::println(values[i])`처럼 그 자리에서만 쓴다. 꺼내려면 `remove(i)`를 쓴다. 범위 밖 첨자는 `E_RUNTIME`(`Vec index out of bounds`)이다. 첨자에 대입하는 `values[i] = x`는 배열과 같이 아직 없다. 예제는 [안전을 위한 타입](safety.md#소유하는-컬렉션-vec)에 있다.
 
 ## 튜플
 
@@ -215,7 +250,7 @@ fn main() {
 module pairs;
 
 fn split(total: i32, size: i32) -> (i32, i32) {
-    (total / size, total - (total / size) * size)
+    (total / size, total % size)
 }
 
 fn main() {
@@ -648,8 +683,8 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 설계 문서에는 있지만 시제품이 아직 받지 못하는 것들이다. 쓰면 대개 `E_SYNTAX`나 `E_NAME`, `E_TYPE`이 난다.
 
 - 제네릭 독립 함수·열거형·비동기 메서드, 제네릭 구조체의 다중 타입 인자·연관 함수·소멸자, `concept`, 배열의 컴파일 시 계산
-- 일반 구조체 `&mut` 참조, 비동기 `&mut self`와 일반 비동기 구조체 대여 매개변수, 참조를 구조체에 보관하기
-- `loop`, 나머지 연산자 `%`, `Vec`의 첨자 읽기, 스트림 처리 API
+- 일반 구조체 `&mut` 참조, 비동기 `&mut self`, 부른 자리에서 바로 기다리지 않는 비동기 구조체 대여(퓨처의 보관·반환·태스크 전달), 참조를 구조체에 보관하기
+- 배열과 `Vec`의 첨자 대입(`v[i] = x`), 실수와 단위 수량의 나머지, 스트림 처리 API
 - 독립 함수의 클로저 매개변수, 제네릭 `FnMut`·`FnOnce` 제약, 비동기 `async move |…|` 클로저
 - `f64` 기반 범위 타입, LOINC·SNOMED CT·KCD 밖의 코드 체계, 일반 매크로
 - `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)

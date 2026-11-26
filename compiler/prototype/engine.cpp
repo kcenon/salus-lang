@@ -627,7 +627,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     if (is_live_handle_borrow(raw))
         fail(pos, "E_TYPE", "a resource borrow is only allowed as a synchronous parameter");
     if (is_shared_structure_parameter(raw))
-        fail(pos, "E_TYPE", "a shared structure reference is only allowed as a synchronous parameter");
+        fail(pos, "E_TYPE", "a shared structure reference is only allowed as a function or method parameter");
     const std::string s = compact(raw);
     if (binding && s == binding->parameter) return binding->argument;
     const std::string name = raw.find('<') != raw.npos || raw.starts_with('(') ? std::string(raw) : s;
@@ -1096,6 +1096,18 @@ private:
         ~LocalDeclarations() { active = names.parent; }
     };
 
+    // 현재 반복문을 대상으로 하는 break의 요약이다. `loop`만 `break 값`을 받고, 그 값들의 타입이 `loop` 식의 타입이 된다.
+    struct LoopBreaks {
+        bool any = false;                 // 이 반복문을 끝내는 break가 있다.
+        bool takes_value = false;         // `loop`이다.
+        bool want_i32 = false;            // 값 문맥이 정수다.
+        const Type* expect = nullptr;     // `loop` 식이 놓인 자리의 기대 타입이다.
+        std::size_t level = 0;            // 본문 블록의 스코프 깊이다. 값이 본문 지역을 빌리면 안 된다.
+        std::optional<Type> value{};      // 값 있는 break가 정한 타입이다.
+        std::optional<Position> bare{};   // 처음 만난 값 없는 break의 위치다.
+        std::optional<Position> valued{}; // 처음 만난 값 있는 break의 위치다.
+    };
+
     // 바깥 문맥의 루프·술어를 검사하는 중이어도 새 함수는 독립된 제어 흐름과 효과 검사 상태에서 시작한다.
     // 지역 함수는 선언 위치의 타입과 함수 이름을 보며, 값 바인딩은 check_body가 새 스코프에서 검사한다.
     struct FunctionBodyContext {
@@ -1108,7 +1120,7 @@ private:
         const LocalFunctions* local_functions;
         const MethodTypeBinding* type_binding;
         ClosureCaptureContext* captures;
-        bool* loop;
+        LoopBreaks* loop;
         int depth;
         bool contract;
         bool owns;
@@ -1150,9 +1162,9 @@ private:
     // 태스크 본문이나 술어는 새로운 제어 흐름 경계를 시작한다. 그 안의 루프는
     // 여전히 자신의 점프를 스스로 처리할 수 있다.
     struct LoopTarget {
-        bool*& target;
-        bool* previous;
-        LoopTarget(bool*& current, bool* next) : target(current), previous(std::exchange(current, next)) {}
+        LoopBreaks*& target;
+        LoopBreaks* previous;
+        LoopTarget(LoopBreaks*& current, LoopBreaks* next) : target(current), previous(std::exchange(current, next)) {}
         ~LoopTarget() { target = previous; }
     };
 
@@ -1375,7 +1387,7 @@ private:
     }
 
     static bool constexpr_arithmetic(std::string_view op) {
-        return op == "+" || op == "-" || op == "*" || op == "/";
+        return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
     }
 
     bool constexpr_cast(const Expr& e) const {
@@ -3997,7 +4009,7 @@ private:
             // 루프와 즉시 호출한 클로저의 결과는 주변 값 문맥과 무관하다.
             if (same_context || e.closure_invocation || e.kind == Expr::Kind::AsyncMove ||
                 e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
-                e.kind == Expr::Kind::For)
+                e.kind == Expr::Kind::For || e.kind == Expr::Kind::Loop)
                 return known->second.type;
         }
         const Type result = resolve_expr(e, scope, want_i32, expect);
@@ -4148,11 +4160,13 @@ private:
             return check_while(e, scope);
         case Expr::Kind::For:
             return check_for(e, scope);
+        case Expr::Kind::Loop:
+            return check_loop(e, scope, want_i32, expect);
         case Expr::Kind::Break: case Expr::Kind::Continue: {
             const bool stop = e.kind == Expr::Kind::Break;
             if (!loop_break_) fail(e.pos, "E_TYPE", std::string(stop ? "`break`" : "`continue`") +
                                    " requires an enclosing loop in the same function, task body or predicate");
-            if (stop) *loop_break_ = true;
+            if (stop) check_break(e, scope, *loop_break_);
             return record(e, simple_type(Kind::Never));
         }
         case Expr::Kind::Return:
@@ -4804,9 +4818,57 @@ private:
         return common;
     }
 
+    // 값 있는 break는 가장 가까운 반복문이 `loop`일 때만 쓴다. 한 `loop`의 break는 모두 값을 주거나 모두 주지 않는다.
+    void check_break(const Expr& e, const Scope& scope, LoopBreaks& target) {
+        target.any = true;
+        if (e.args.empty()) {
+            if (target.valued)
+                fail(e.pos, "E_TYPE", "this `break` needs a value; the `break` at " + position_text(*target.valued) +
+                     " gives this `loop` a value");
+            if (!target.bare) target.bare = e.pos;
+            return;
+        }
+        const Expr& value = e.args.front();
+        if (!target.takes_value)
+            fail(e.pos, "E_TYPE", "`break` with a value is only allowed inside `loop`; `while` and `for` produce no value");
+        if (target.bare)
+            fail(e.pos, "E_TYPE", "this `break` gives a value but the `break` at " + position_text(*target.bare) +
+                 " does not; every `break` of a `loop` must give a value or none must");
+        // 값 식 안의 값 없는 break(`break { if c { break; } 5 }`, `break break;`)도 같은 loop를 끝내므로,
+        // 값 식을 검사하기 전에 이 break를 기록해야 그 break가 혼용 검사에 걸린다.
+        if (!target.valued) target.valued = e.pos;
+        const Type* context = target.expect ? target.expect : target.value ? &*target.value : nullptr;
+        const Type type = context ? check_expected(value, scope, *context) : check_expr(value, scope, target.want_i32);
+        require_value(type, value.pos, "`break`");
+        if (target.expect && type.kind != Kind::Never) require_assignable(*target.expect, type, value.pos, "`break` value");
+        reject_local_text_escape(type, target.level, value.pos);
+        if (type.kind == Kind::Never) return;
+        if (target.value) {
+            require_assignable(*target.value, type, value.pos, "`break` value");
+            target.value = join_types(*target.value, type);
+        } else {
+            target.value = type;
+        }
+    }
+
+    // `loop`은 break로만 끝난다. break가 없으면 발산하고, 값 없는 break만 있으면 void, 값 있는 break가 있으면 그 값의 타입이다.
+    Type check_loop(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+        LoopBreaks breaks;
+        breaks.takes_value = true;
+        breaks.want_i32 = want_i32;
+        breaks.expect = expect && expect->kind != Kind::Void ? expect : nullptr;
+        breaks.level = scope_level(scope) + 1;
+        const LoopTarget target(loop_break_, &breaks);
+        const Expr& block = e.args.front();
+        require_assignable(void_type(), check_expr(block, scope), block.pos, "loop body");
+        // break가 없거나 모든 break 값이 발산하면(`break return 1;`) loop도 발산한다.
+        if (!breaks.any || (breaks.valued && !breaks.value)) return record(e, simple_type(Kind::Never));
+        return record(e, breaks.value ? *breaks.value : void_type());
+    }
+
     Type check_while(const Expr& e, const Scope& scope) {
-        bool has_break = false;
-        const LoopTarget target(loop_break_, &has_break);
+        LoopBreaks breaks;
+        const LoopTarget target(loop_break_, &breaks);
         const Expr& head = e.args.front();
         const bool patterned = e.kind == Expr::Kind::WhileLet;
         const Type subject = check_expr(head, scope, patterned && integer_patterns(e.arms.front().patterns));
@@ -4830,7 +4892,7 @@ private:
         }
         const Expr& block = e.args.back();
         require_assignable(void_type(), check_expr(block, body), block.pos, "loop body");
-        return record(e, !has_break && (always || subject.kind == Kind::Never) ? simple_type(Kind::Never) : void_type());
+        return record(e, !breaks.any && (always || subject.kind == Kind::Never) ? simple_type(Kind::Never) : void_type());
     }
 
     const Function& check_async_producer(const Type& producer, const Expr& source, const Scope& scope) {
@@ -4905,8 +4967,8 @@ private:
                  "refutable for pattern: missing ") + domain.witness(*missing) +
                  ". Use `if let` in the loop body to filter elements");
         }
-        bool has_break = false;
-        const LoopTarget target(loop_break_, &has_break);
+        LoopBreaks breaks;
+        const LoopTarget target(loop_break_, &breaks);
         const Expr& block = e.args.back();
         const auto* outer = vector_loan_;
         if (loan) vector_loan_ = &*loan;
@@ -6825,9 +6887,9 @@ private:
             const Expr& operand = e.args.front();
             const Type value = check_expr(operand, scope);
             if (value.kind == Kind::PatientId)
-                fail(e.pos, "E_BORROW", "a shared PatientId reference is only allowed as a synchronous call argument");
+                fail(e.pos, "E_BORROW", "a shared PatientId reference is only allowed as an argument for a shared parameter");
             if (value.kind == Kind::Struct)
-                fail(e.pos, "E_BORROW", "a shared structure reference is only allowed as a synchronous call argument");
+                fail(e.pos, "E_BORROW", "a shared structure reference is only allowed as an argument for a shared parameter");
             if (value.kind == Kind::Cell && operand.kind != Expr::Kind::Name)
                 fail(operand.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
             if (!value.owned_text)
@@ -6947,7 +7009,8 @@ private:
         }
         const bool comparison = is_comparison(op);
         const bool equality = op == "==" || op == "!=";
-        const bool integer_context = want_i32 && !comparison;
+        // `%`는 i32에만 정의하므로 리터럴 피연산자도 i32로 읽는다.
+        const bool integer_context = (want_i32 || op == "%") && !comparison;
         const bool right_first = equality && option_literal_context(lhs, scope) > option_literal_context(rhs, scope);
         Type right;
         if (right_first) right = check_expr(rhs, scope);
@@ -6975,7 +7038,7 @@ private:
             // 다시 하는 검사 자체가 정수 문맥이기 때문이다.
             left = check_expr(lhs, scope, true);
         }
-        if (!comparison && op != "+" && op != "-" && op != "*" && op != "/") {
+        if (!comparison && op != "+" && op != "-" && op != "*" && op != "/" && op != "%") {
             fail(e.pos, "E_TYPE", "unsupported operator `" + op + "`");
         }
         require_value(left, e.args[0].pos, "operator `" + op + "`");
@@ -7001,6 +7064,11 @@ private:
             return record(e, simple_type(Kind::Bool));
         }
 
+        // 설계는 실수와 단위 수량의 나머지를 정하지 않았다. 가장 보수적으로 단위 없는 i32 두 개만 받는다.
+        // 정수 수량은 아래 i32 경로에서 E_UNIT으로 거부한다.
+        if (op == "%" && (left.kind != Kind::Int32 || right.kind != Kind::Int32))
+            fail(e.pos, "E_TYPE", "operator `%` needs two i32 operands, got " + type_text(left) + " and " +
+                 type_text(right) + "; the remainder is defined only for i32");
         if (left.kind == Kind::Float32 || right.kind == Kind::Float32) {
             if (left.kind != right.kind)
                 fail(e.pos, "E_TYPE", "f32 arithmetic requires two f32 operands");
@@ -7224,24 +7292,28 @@ private:
         if (e.args.size() != 2) {
             fail(e.pos, "E_TYPE", "malformed index expression");
         }
-        // 한쪽이 일찍 반환되더라도 두 피연산자를 모두 검사한다.
-        const Type receiver = check_expr(e.args[0], scope);
+        // 한쪽이 일찍 반환되더라도 두 피연산자를 모두 검사한다. 공유 매개변수로 받은 Vec도 첨자로 읽을 수 있다.
+        const Expr& target = e.args[0];
+        const Type receiver = target.kind == Expr::Kind::Name && shared_structure_place(target, scope)
+            ? check_name(target, scope, true) : check_expr(target, scope);
         const Type index = check_expr(e.args[1], scope, true);
         require_value(receiver, e.args[0].pos, "indexing");
-        if (receiver.kind != Kind::Never && receiver.kind != Kind::Array) {
+        const bool vector = receiver.kind == Kind::Struct && receiver.structure->vector_element;
+        if (receiver.kind != Kind::Never && receiver.kind != Kind::Array && !vector) {
             if (is_protected(receiver)) {
                 fail(e.pos, "E_PHI",
                      "protected " + type_text(receiver) +
                          " cannot be indexed; patient data cannot be extracted or inspected");
             }
             fail(e.pos, "E_TYPE",
-                 "cannot index " + type_text(receiver) + "; only arrays `[T;N]` can be indexed");
+                 "cannot index " + type_text(receiver) + "; only arrays `[T;N]` and `Vec<T>` can be indexed");
         }
-        require_assignable(simple_type(Kind::Int32), index, e.args[1].pos, "array index");
+        require_assignable(simple_type(Kind::Int32), index, e.args[1].pos, vector ? "Vec index" : "array index");
         if (receiver.kind == Kind::Never || index.kind == Kind::Never) {
             return record(e, simple_type(Kind::Never));
         }
-        return record(e, *receiver.element);
+        // 배열과 같이 원소를 빌려 읽는다. 복사 가능한 원소만 값으로 꺼낼 수 있고, 이동 전용 원소의 이동은 이동 검사가 거부한다.
+        return record(e, vector ? *receiver.structure->vector_element : *receiver.element);
     }
 
     Type check_cast(const Expr& e, const Scope& scope) {
@@ -7473,7 +7545,7 @@ private:
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
     const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.
-    bool* loop_break_ = nullptr;     // break가 현재 루프를 대상으로 할 때 설정된다.
+    LoopBreaks* loop_break_ = nullptr; // break가 대상으로 하는 현재 루프다.
     Callers callers_;
     std::unordered_set<const Function*> writes_output_;
     bool uses_owned_ = false;
@@ -7867,8 +7939,26 @@ private:
         co_return co_await invoke(fn, env, frame);
     }
 
+    // 진행 중인 값 있는 break를 잠시 치워 두었다가 되돌린다. 소멸자는 break가 블록을 빠져나가며
+    // 정리하는 도중에 실행될 수 있으므로, 그 안의 `loop`가 바깥 break의 값을 가져가거나 덮지 않게 한다.
+    struct PendingBreak {
+        Value& value;
+        Owned& owner;
+        Value saved_value;
+        Owned saved_owner;
+        PendingBreak(Value& v, Owned& o)
+            : value(v), owner(o), saved_value(std::exchange(v, Value{})), saved_owner(std::exchange(o, Owned{})) {}
+        ~PendingBreak() {
+            value = std::move(saved_value);
+            owner = std::move(saved_owner);
+        }
+        PendingBreak(const PendingBreak&) = delete;
+        PendingBreak& operator=(const PendingBreak&) = delete;
+    };
+
     // 대여한 self로 소멸자를 실행한다.
     void destroy(const Function& destructor, const std::shared_ptr<Object>& self) {
+        const PendingBreak pending(break_value_, break_owner_);
         const ScopedCount cleanup_call(cleanup_calls_);
         const Depth depth(depth_, destructor, destructor.pos, call_limit + cleanup_call_reserve);
         const std::size_t frame = owned_.size();
@@ -8177,6 +8267,32 @@ private:
         co_return Value{};
     }
 
+    // break가 끝낼 때까지 본문을 반복한다. 값 있는 break의 값은 본문의 임시값을 정리한 뒤
+    // 이 식의 임시값으로 다시 등록한다. 정리 중의 패닉에서는 보관한 값도 언와인드한다.
+    coop::Routine<Value> eval_loop(const Expr& e, Env& env) {
+        const std::size_t mark = owned_.size();
+        for (;;) {
+            bool stop = false;
+            try {
+                co_await eval(e.args.front(), env);
+            } catch (LoopJump jump) {
+                drain(mark);
+                stop = jump == LoopJump::Break;
+            } catch (const Diagnostic&) {
+                const Owned pending = std::exchange(break_owner_, Owned{});
+                break_value_ = Value{};
+                if (pending.object) unwind_all({pending});
+                throw;
+            }
+            if (stop) break;
+            drain(mark);
+        }
+        Value result = std::exchange(break_value_, Value{});
+        const Owned pending = std::exchange(break_owner_, Owned{});
+        if (pending.object) owned_.push_back(pending);
+        co_return result;
+    }
+
     coop::Routine<Value> eval_for_await(const Expr& e, Env& env) {
         const std::size_t base = owned_.size();
         Value producer = co_await eval(e.args.front(), env);
@@ -8345,6 +8461,7 @@ private:
         }
         case Expr::Kind::Match: case Expr::Kind::IfLet: co_return co_await eval_match(e, env);
         case Expr::Kind::While: case Expr::Kind::WhileLet: co_return co_await eval_while(e, env);
+        case Expr::Kind::Loop: co_return co_await eval_loop(e, env);
         case Expr::Kind::For:
             if (e.for_await) co_return co_await eval_for_await(e, env);
             co_return co_await eval_for(e, env);
@@ -8355,7 +8472,14 @@ private:
             result.range = I32Range::bounded(first.integer, end.integer, is_inclusive_range(e.text));
             co_return result;
         }
-        case Expr::Kind::Break: throw LoopJump::Break;
+        case Expr::Kind::Break:
+            if (!e.args.empty()) {
+                // return과 같이 값의 소유권을 따로 보관해, 빠져나가는 블록의 정리가 값을 해제하지 않게 한다.
+                Value value = co_await eval(e.args.front(), env);
+                if (value.object) break_owner_ = Owned{value.object, claim(*value.object)};
+                break_value_ = std::move(value);
+            }
+            throw LoopJump::Break;
         case Expr::Kind::Return: co_return co_await eval_return(e.args, env);
         case Expr::Kind::Continue: throw LoopJump::Continue;
         case Expr::Kind::Block: {
@@ -8623,7 +8747,17 @@ private:
     coop::Routine<Value> eval_index(const Expr& e, Env& env) {
         const Value receiver = co_await borrow(e.args[0], env);
         const Value index = co_await eval(e.args[1], env);
-        const std::int32_t length = info(e.args[0]).type.length;
+        const Type& sequence = info(e.args[0]).type;
+        if (sequence.kind == Kind::Struct) {
+            // Vec: retain이 남긴 빈 구간을 먼저 정리하고, 원소를 옮기지 않고 빌린다.
+            auto& entries = receiver.object->slots;
+            receiver.object->retain_gap.finish(entries);
+            if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= entries.size())
+                fail(e.pos, "E_RUNTIME", std::string(vector_index_error));
+            Value element = entries[static_cast<std::size_t>(index.integer)];
+            co_return element;
+        }
+        const std::int32_t length = sequence.length;
         if (index.integer < 0 || index.integer >= length) {
             fail(e.pos, "E_RUNTIME", "array index out of bounds");
         }
@@ -9080,6 +9214,8 @@ private:
     int depth_ = 0;
     std::vector<Owned> owned_;   // 모든 활성 영역의 소유권 등록이며, 오래된 것부터 나열한다.
     std::vector<Owned> returns_; // 활성 호출마다: 반환 중인 소유 값이다.
+    Value break_value_{};        // 가장 가까운 `loop`로 전파 중인 break 값이다.
+    Owned break_owner_{};        // 그 값의 소유 부분이다. 빠져나가는 블록의 정리에서 제외된다.
     int unwinding_ = 0;         // 패닉이 되감기는 동안 0이 아니다.
     int cleanup_calls_ = 0;      // 현재 호출 스택에 있는 소멸자이다.
 };

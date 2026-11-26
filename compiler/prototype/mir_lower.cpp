@@ -464,9 +464,16 @@ private:
     struct LoopTargets {
         Index mark, head;
         std::vector<Index> exits;
+        Index result = none; // `loop`의 값 슬롯이다. 반복의 정리 영역보다 먼저 만들어 break 뒤에도 산다.
     };
 
-    Index loop_jump(const Expr& e) {
+    Index loop_jump(const Expr& e, Scope& scope) {
+        if (e.kind == Expr::Kind::Break && !e.args.empty()) {
+            // 값을 결과 슬롯으로 옮긴 뒤 반복의 임시값을 정리한다.
+            const Index value = expression(e.args.front(), scope);
+            if (!live_) return none;
+            copy(loop_->result, value, e.pos);
+        }
         drop_from(loop_->mark, e.pos);
         const Index at = append(Op::Jump, e.pos);
         if (e.kind == Expr::Kind::Break) loop_->exits.push_back(at);
@@ -527,6 +534,29 @@ private:
         loop_ = outer;
         live_ = falls_through || !targets.exits.empty();
         return none;
+    }
+
+    // `loop`은 조건 분기가 없다. break 간선만 다음 명령으로 이어지며, 값 있는 break는 결과 슬롯을 채운다.
+    Index loop_expression(const Expr& e, Scope& scope, Type type) {
+        const Index result = slot(type);
+        const Index base = active_.size();
+        const Index head = loop_site(e.pos);
+        LoopTargets targets{base, head, {}, result};
+        LoopTargets* outer = std::exchange(loop_, &targets);
+        {
+            const Visible restore(visible_);
+            Scope body{&scope, {}};
+            expression(e.args.front(), body);
+            if (live_) {
+                drop_from(base, e.pos);
+                fn_.code[append(Op::Jump, e.pos)].target = head;
+            }
+        }
+        for (Index jump : targets.exits) fn_.code[jump].target = fn_.code.size();
+        active_.resize(base);
+        loop_ = outer;
+        live_ = !targets.exits.empty();
+        return result;
     }
 
     Index for_await_loop(const Expr& e, Scope& scope) {
@@ -1430,7 +1460,8 @@ private:
         case K::If: return branch(e, scope, type);
         case K::While: case K::WhileLet: return while_loop(e, scope);
         case K::For: return for_loop(e, scope);
-        case K::Break: case K::Continue: return loop_jump(e);
+        case K::Loop: return loop_expression(e, scope, type);
+        case K::Break: case K::Continue: return loop_jump(e, scope);
         case K::Return: {
             const Index value = e.args.empty() ? none : expression(e.args.front(), scope);
             if (live_) exit(value, e.pos);
@@ -1621,7 +1652,8 @@ private:
         } else if (e.kind == K::Repeat) {
             op = Op::RepeatArray;
         } else if (e.kind == K::Index) {
-            op = Op::IndexArray;
+            const auto& sequence = analysis_.exprs.at(&e.args.front()).type;
+            op = sequence.kind == detail::Kind::Struct && sequence.structure->vector_element ? Op::VecIndex : Op::IndexArray;
         } else if (e.kind == K::Binary &&
                    analysis_.exprs.at(&e.args.front()).type.kind == detail::Kind::Affine) {
             // `transform * point`이며, 정적 왼쪽 피연산자 타입으로 선택된다. 두
@@ -1716,7 +1748,7 @@ private:
             default: unsupported(e.pos, "this built-in function");
             }
         }
-        const Index dst = slot(type, op == Op::Field || op == Op::IndexArray);
+        const Index dst = slot(type, op == Op::Field || op == Op::IndexArray || op == Op::VecIndex);
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
         if (op == Op::LiveIo) i.integer = static_cast<std::int32_t>(meta.live_op);
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;

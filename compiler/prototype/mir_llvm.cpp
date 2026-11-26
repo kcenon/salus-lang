@@ -192,7 +192,7 @@ std::string pc_label(Index pc) {
 }
 
 bool is_arithmetic(std::string_view op) {
-    return op == "+" || op == "-" || op == "*" || op == "/";
+    return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
 }
 
 std::string position_args(Position pos) {
@@ -1199,6 +1199,7 @@ private:
         case Op::VecLen:
         case Op::VecPush:
         case Op::VecElement:
+        case Op::VecIndex:
         case Op::VecRemove:
         case Op::VecRetainKeep:
         case Op::VecRetainReject:
@@ -1432,11 +1433,12 @@ private:
         return result;
     }
 
-    // LLVM의 부호 있는 나눗셈을 내보내기 전에 0인 분모와 최솟값 ÷ −1을 검사한다. 각각 Salus의 다른 패닉으로 보고할 수 있다.
+    // LLVM의 부호 있는 나눗셈과 나머지를 내보내기 전에 0인 분모와 최솟값 ÷ −1을 검사한다. 각각 Salus의 다른 패닉으로 보고할 수 있다.
+    // LLVM에서 이 두 경우의 sdiv·srem은 정의되지 않은 동작이므로 검사가 명령보다 앞서야 한다.
     void i32_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
         const std::string overflow = "i32 overflow in `" + ins.text + "`";
         std::string result;
-        if (ins.text == "/") {
+        if (ins.text == "/" || ins.text == "%") {
             const std::string nonzero = temp();
             line(nonzero + " = icmp ne i32 " + b + ", 0");
             check(nonzero, ins.pos, "panic.integer-div-zero", "i32 division by zero");
@@ -1450,7 +1452,7 @@ private:
             line(ok + " = xor i1 " + both + ", true");
             check(ok, ins.pos, "panic.integer-overflow", overflow);
             result = temp();
-            line(result + " = sdiv i32 " + a + ", " + b);
+            line(result + (ins.text == "/" ? " = sdiv i32 " : " = srem i32 ") + a + ", " + b);
         } else {
             const std::string opcode = ins.text == "+" ? "add" : ins.text == "-" ? "sub" : "mul";
             const std::string wide_a = temp();
@@ -1484,6 +1486,7 @@ private:
     void float_arithmetic(const Instruction& ins, Type type, const std::string& a, const std::string& b) {
         const auto floating = llvm_type(type);
         std::string opcode;
+        if (ins.text == "%") invalid("`%` requires i32 operands"); // 검사기가 실수 나머지를 거부한다.
         if (ins.text == "/") {
             const std::string nonzero = temp();
             line(nonzero + " = fcmp une " + floating + " " + b + ", " +
@@ -1838,13 +1841,14 @@ private:
             return;
         }
         const bool reject = ins.op == Op::VecRetainReject;
-        if (ins.op == Op::VecElement || ins.op == Op::VecRemove || reject) {
+        if (ins.op == Op::VecElement || ins.op == Op::VecIndex || ins.op == Op::VecRemove || reject) {
             if (slot_type(src) != Type::I32 ||
                 ((ins.dst != none || !reject || owns_type(element)) && slot_type(ins.dst) != element))
                 invalid("vector index or element type mismatch");
             const bool remove = ins.op == Op::VecRemove;
             const std::string index = load(src);
-            if (remove) {
+            // 부호 없는 비교라 음수 첨자도 범위 밖으로 걸린다.
+            if (remove || ins.op == Op::VecIndex) {
                 const std::string length = vector_length(object);
                 const std::string in_bounds = temp();
                 line(in_bounds + " = icmp ult i32 " + index + ", " + length);

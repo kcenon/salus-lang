@@ -37,7 +37,7 @@ BUILD_DIR = PROTOTYPE / "build"
 EXPECTED_STDOUT = (
     "format_number: 24 passed\n"
     "float_bounds: 12 passed\n"
-    "i32: 34 passed\n"
+    "i32: 38 passed\n"
     "scalar_text: 24 passed\n"
     "text_functions: 20 passed\n"
     "units: 84 passed\n"

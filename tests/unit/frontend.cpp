@@ -336,7 +336,11 @@ constexpr ArithmeticRow kArithmetic[] = {
     {"i32-div-truncates", '/', 7, -2, "-3", "나눗셈은 0 쪽으로 버린다"},
     {"i32-div-zero", '/', 1, 0, "5:6: [E_RUNTIME] i32 division by zero", "0으로 나누면 E_RUNTIME이다"},
     {"i32-div-min-by-minus-one", '/', kMin, -1, "5:6: [E_RUNTIME] i32 overflow in `/`", "최솟값 / -1은 `/` 넘침이다"},
-    {"i32-unsupported-op", '%', 7, 2, "exception: eval_i32: unsupported operator '%'",
+    {"i32-rem-sign", '%', -7, 3, "-1", "나머지는 버림 나눗셈의 나머지라 왼쪽 부호를 따른다"},
+    {"i32-rem-zero", '%', 7, 0, "5:6: [E_RUNTIME] i32 division by zero", "0으로 나머지를 구하면 `/`와 같은 E_RUNTIME이다"},
+    {"i32-rem-min-by-minus-one", '%', kMin, -1, "5:6: [E_RUNTIME] i32 overflow in `%`", "최솟값 % -1은 `/`와 같이 넘침이다"},
+    {"i32-rem-min-by-two", '%', kMin, 2, "0", "최솟값의 다른 나머지는 넘치지 않는다"},
+    {"i32-unsupported-op", '^', 7, 2, "exception: eval_i32: unsupported operator '^'",
      "지원하지 않는 연산자는 진단이 아니라 내부 오류(logic_error)다"},
 };
 
