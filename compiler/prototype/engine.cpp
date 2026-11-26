@@ -6161,6 +6161,8 @@ private:
             {"tcp::port", L::Port, Int32, {TcpListener}},
             {"tcp::accept", L::Accept, TcpStream, {TcpListener, Int32}},
             {"tcp::connect_loopback_plaintext", L::Connect, TcpStream, {Int32, Int32}},
+            {"tcp::try_connect_loopback_plaintext", L::TryConnect, TcpStream, {Int32, Int32}},
+            {"tcp::connect_status", L::ConnectStatus, Int32, {TcpStream}},
             {"tcp::read", L::Read, Int32, {TcpStream, Bytes, Int32, Int32}},
             {"tcp::write", L::Write, Int32, {TcpStream, Bytes, Int32}},
             {"tcp::close_stream", L::Write, Void, {TcpStream}, true},

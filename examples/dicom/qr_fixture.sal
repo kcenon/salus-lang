@@ -1,0 +1,53 @@
+module qr_fixture;
+
+import dicom.wire;
+import dicom.dataset;
+
+fn main() {
+    let directory = wire::input_line();
+    let syntax = wire::input_line();
+    if directory == "" || (syntax != "explicit" && syntax != "implicit") {
+        io::println("invalid directory or transfer syntax");
+        return;
+    }
+    let data = bytes::new(2048);
+    let explicit = syntax == "explicit";
+    let indices: [i32; 4] = [1, 2, 3, 4];
+    for index in indices {
+        let study = if index < 4 {
+            1
+        } else {
+            2
+        };
+        let series = if index < 3 {
+            1
+        } else {
+            index - 1
+        };
+        let series_number: i32 = if index == 3 {
+            2
+        } else {
+            1
+        };
+        let instance_number: i32 = if index == 2 {
+            2
+        } else {
+            1
+        };
+        let uid = f"2.25.901.{index}";
+        let path = f"{directory}/{uid}.dcm";
+        let keys = dataset::FixtureKeys {
+            study: f"2.25.902.{study}", series: f"2.25.903.{series}", patient_id: f"SYNTHETIC-{study}",
+            patient_name: f"SYNTHETIC^QR{study}", study_date: f"2026010{study}", accession: f"QR{study}",
+            series_number: f"{series_number}", instance_number: f"{instance_number}",
+        };
+        bytes::clear(data);
+        dataset::synthetic_ct_with_keys(data, explicit, uid, keys);
+        let status = dataset::publish(path, data, explicit, uid);
+        if status < 0 {
+            io::println(f"fixture failed {status}");
+            return;
+        }
+        io::println(path);
+    }
+}

@@ -1,0 +1,21 @@
+module find_scu;
+
+import dicom.wire;
+import dicom.query;
+import dicom.qr;
+
+fn main() {
+    let port = wire::read_port();
+    let title = wire::read_called_title();
+    let identifier = bytes::new(query::maximum_identifier());
+    if port == 0 || title == "" || !query::read_find(identifier) {
+        io::println("invalid endpoint or query");
+        return;
+    }
+    let stream = tcp::connect_loopback_plaintext(port, 3000);
+    let success = qr::send(stream, title, 32, identifier, "", "");
+    tcp::close_stream(stream);
+    if !success {
+        io::println("find failed");
+    }
+}

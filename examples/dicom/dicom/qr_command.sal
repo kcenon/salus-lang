@@ -1,0 +1,345 @@
+module dicom.qr_command;
+
+import dicom.ul;
+import dicom.wire;
+import dicom.dimse;
+import dicom.dataset;
+
+export struct Command {
+    export id: i32;
+    export status: i32;
+    export has_data: bool;
+    export destination: str;
+    export priority: i32;
+    export remaining: i32;
+    export completed: i32;
+    export failed: i32;
+    export warning: i32;
+}
+
+export fn request(output: &mut Bytes, service: i32, id: i32, destination: str) {
+    let fields = bytes::new(dimse::maximum_command());
+    dimse::append_uid(fields, 2, ul::qr_sop_class(service));
+    dimse::append_us(fields, 256, service);
+    dimse::append_us(fields, 272, id);
+    if service == 33 {
+        dimse::append_ae(fields, 1536, destination);
+    }
+    dimse::append_us(fields, 1792, 0);
+    dimse::append_us(fields, 2048, 0);
+    dimse::append_group(output, fields);
+    bytes::drop(fields);
+}
+
+export fn response(output: &mut Bytes, service: i32, id: i32, status: i32, has_data: bool,
+    remaining: i32, completed: i32, failed: i32, warning: i32) {
+    let fields = bytes::new(dimse::maximum_command());
+    dimse::append_uid(fields, 2, ul::qr_sop_class(service));
+    dimse::append_us(fields, 256, service + 32768);
+    dimse::append_us(fields, 288, id);
+    let dataset_type: i32 = if has_data {
+        0
+    } else {
+        257
+    };
+    dimse::append_us(fields, 2048, dataset_type);
+    dimse::append_us(fields, 2304, status);
+    if service != 32 {
+        if pending(status) {
+            dimse::append_us(fields, 4128, remaining);
+        }
+        dimse::append_us(fields, 4129, completed);
+        dimse::append_us(fields, 4130, failed);
+        dimse::append_us(fields, 4131, warning);
+    }
+    dimse::append_group(output, fields);
+    bytes::drop(fields);
+}
+
+export fn pending(status: i32) -> bool {
+    status == 65280 || status == 65281
+}
+
+export fn warning_status(status: i32) -> bool {
+    status >= 45056 && status <= 49151
+}
+
+export fn parse(input: &mut Bytes, service: i32, response: bool) -> Command {
+    let invalid = Command {
+        id: -1, status: -1, has_data: false, destination: "", priority: -1,
+        remaining: -1, completed: -1, failed: -1, warning: -1,
+    };
+    if !dimse::valid_group_header(input) || ul::qr_sop_class(service) == "" {
+        return invalid;
+    }
+    let field = if response {
+        service + 32768
+    } else {
+        service
+    };
+    let id_tag: i32 = if response {
+        288
+    } else {
+        272
+    };
+    let size = bytes::len(input);
+    var offset: i32 = 12;
+    var previous: i32 = 0;
+    var class_seen = false;
+    var field_seen = false;
+    var id: i32 = -1;
+    var priority: i32 = -1;
+    var dataset_type: i32 = -1;
+    var status: i32 = -1;
+    var destination = "";
+    var remaining: i32 = -1;
+    var completed: i32 = -1;
+    var failed: i32 = -1;
+    var warning: i32 = -1;
+    while offset < size {
+        if size - offset < 8 || wire::integer(input, offset, 2, true, 0) != 0 {
+            return invalid;
+        }
+        let tag = wire::integer(input, offset + 2, 2, true, 65535);
+        let start = offset + 8;
+        let length = wire::integer(input, offset + 4, 4, true, size - start);
+        if tag <= previous || length < 0 || wire::remainder(length, 2) != 0 {
+            return invalid;
+        }
+        if tag == 2 {
+            if dataset::read_uid(input, start, length) != ul::qr_sop_class(service) {
+                return invalid;
+            }
+            class_seen = true;
+        }
+        if tag == 1536 && !response && service == 33 {
+            destination = wire::ae_title(input, start, length);
+        }
+        if tag == 256 || tag == id_tag || tag == 2048 ||
+        (!response && tag == 1792) || (response && (tag == 2304 || (tag >= 4128 && tag <= 4131))) {
+            if length != 2 {
+                return invalid;
+            }
+            let numeric = wire::integer(input, start, 2, true, 65535);
+            if tag == id_tag {
+                id = numeric;
+            } else {
+                match tag {
+                    256 => {
+                        field_seen = numeric == field;
+                    },
+                    1792 => {
+                        priority = numeric;
+                    },
+                    2048 => {
+                        dataset_type = numeric;
+                    },
+                    2304 => {
+                        status = numeric;
+                    },
+                    4128 => {
+                        remaining = numeric;
+                    },
+                    4129 => {
+                        completed = numeric;
+                    },
+                    4130 => {
+                        failed = numeric;
+                    },
+                    4131 => {
+                        warning = numeric;
+                    },
+                    _ => {},
+                }
+            }
+        }
+        previous = tag;
+        offset = start + length;
+    }
+    let has_data = dataset_type != 257;
+    if !field_seen || id < 0 || dataset_type < 0 {
+        return invalid;
+    }
+    if !response && (!class_seen || !has_data || priority < 0 || priority > 2 ||
+        (service == 33 && destination == "")) {
+        return invalid;
+    }
+    if response && (status < 0 || (service == 32 && has_data != pending(status)) ||
+        (service != 32 && has_data && (pending(status) || status == 0))) {
+        return invalid;
+    }
+    if response && service != 32 {
+        let failure = (status >= 40960 && status <= 45055) || (status >= 49152 && status <= 53247);
+        let all_counts = completed >= 0 && failed >= 0 && warning >= 0;
+        let no_counts = completed < 0 && failed < 0 && warning < 0;
+        if (!all_counts && !(failure && no_counts)) || (pending(status) && remaining < 0) {
+            return invalid;
+        }
+        if !failure && !pending(status) && status != 0 && (!warning_status(status) || failed > 0) && !has_data {
+            return invalid;
+        }
+        // 일부 피어가 최종 응답에 넣는 Remaining은 값과 관계없이 무시한다.
+        if !pending(status) {
+            remaining = -1;
+        }
+    }
+    Command { id, status, has_data, destination, priority, remaining, completed, failed, warning }
+}
+
+// 세 서비스의 명령 종류와 RQ/RSP ID 필드를 구별하고 MOVE AE가 공백으로 패딩되는지 확인한다.
+#[test]
+fn round_trips_all_query_retrieve_commands() {
+    let services: [i32; 3] = [32, 33, 16];
+    let encoded = bytes::new(dimse::maximum_command());
+    for service in services {
+        bytes::clear(encoded);
+        request(encoded, service, 51966, "ODD");
+        let decoded = parse(encoded, service, false);
+        assert(decoded.id == 51966 && decoded.has_data && decoded.priority == 0);
+        if service == 33 {
+            // UID, Command Field, Message ID 뒤에 AE 길이 4와 값 ODD 공백을 둔다.
+            let uid_length = wire::integer(encoded, 16, 4, true, 64);
+            let ae_at = 20 + uid_length + 20;
+            let ae_length = wire::integer(encoded, ae_at + 4, 4, true, 16);
+            let pad = bytes::get(encoded, ae_at + 11);
+            assert(decoded.destination == "ODD" && ae_length == 4 && pad == 32);
+        }
+        bytes::clear(encoded);
+        let status: i32 = if service == 32 {
+            65280
+        } else {
+            45056
+        };
+        response(encoded, service, decoded.id, status, true, 0, 2, 3, 1);
+        let reply = parse(encoded, service, true);
+        assert(reply.id == 51966 && reply.status == status && reply.has_data && reply.remaining == -1);
+        if service == 32 {
+            assert(reply.completed == -1 && reply.failed == -1 && reply.warning == -1);
+        } else {
+            let final_remaining = dimse::command_us(encoded, 4128);
+            assert(final_remaining == -1);
+            assert(reply.completed == 2 && reply.failed == 3 && reply.warning == 1);
+            bytes::clear(encoded);
+            response(encoded, service, decoded.id, 65280, false, 4, 2, 3, 1);
+            let remaining = dimse::command_us(encoded, 4128);
+            let pending_reply = parse(encoded, service, true);
+            assert(remaining == 4 && pending_reply.id == 51966 && pending_reply.remaining == 4);
+            assert(pending_reply.completed == 2 && pending_reply.failed == 3 && pending_reply.warning == 1);
+        }
+    }
+}
+
+// 실제 명령 바이트에서 카운트를 빼거나 상태를 바꾸면 해당 응답을 거절한다.
+#[test]
+fn rejects_inconsistent_retrieve_responses() {
+    let fields = bytes::new(dimse::maximum_command());
+    let encoded = bytes::new(dimse::maximum_command());
+    let statuses: [i32; 4] = [65280, 0, 45056, 49153];
+    for status in statuses {
+        let first_count: i32 = if pending(status) {
+            4128
+        } else {
+            4129
+        };
+        for missing in first_count..4132 {
+            let has_data = status == 45056 || status == 49153;
+            bytes::clear(fields);
+            dimse::append_us(fields, 256, 32801);
+            dimse::append_us(fields, 288, 42);
+            let dataset_type: i32 = if has_data {
+                0
+            } else {
+                257
+            };
+            dimse::append_us(fields, 2048, dataset_type);
+            dimse::append_us(fields, 2304, status);
+            for tag in first_count..4132 {
+                if tag != missing {
+                    dimse::append_us(fields, tag, 1);
+                }
+            }
+            bytes::clear(encoded);
+            dimse::append_group(encoded, fields);
+            let reply = parse(encoded, 33, true);
+            assert(reply.id == -1);
+        }
+    }
+    bytes::clear(encoded);
+    response(encoded, 33, 42, 45056, false, 0, 0, 1, 0);
+    let missing_uids = parse(encoded, 33, true);
+    assert(missing_uids.id == -1);
+    bytes::clear(encoded);
+    response(encoded, 33, 42, 45056, false, 0, 0, 0, 1);
+    let warning_only = parse(encoded, 33, true);
+    assert(warning_only.id == 42 && !warning_only.has_data);
+}
+
+// MOVE·GET Failure에서 카운트 세 개와 식별자는 각각 생략할 수 있다.
+#[test]
+fn accepts_optional_retrieve_failure_fields() {
+    let fields = bytes::new(dimse::maximum_command());
+    let encoded = bytes::new(dimse::maximum_command());
+    let services: [i32; 2] = [33, 16];
+    let statuses: [i32; 3] = [43009, 43264, 49153];
+    for service in services {
+        for status in statuses {
+            bytes::clear(fields);
+            dimse::append_us(fields, 256, service + 32768);
+            dimse::append_us(fields, 288, 42);
+            dimse::append_us(fields, 2048, 257);
+            dimse::append_us(fields, 2304, status);
+            bytes::clear(encoded);
+            dimse::append_group(encoded, fields);
+            let no_counts = parse(encoded, service, true);
+            assert(no_counts.id == 42 && no_counts.status == status && !no_counts.has_data);
+            assert(no_counts.remaining == -1 && no_counts.completed == -1 && no_counts.failed == -1 &&
+                no_counts.warning == -1);
+
+            dimse::append_us(fields, 4129, 0);
+            bytes::clear(encoded);
+            dimse::append_group(encoded, fields);
+            let partial = parse(encoded, service, true);
+            assert(partial.id == -1);
+
+            bytes::clear(encoded);
+            response(encoded, service, 42, status, false, 0, 0, 1, 0);
+            let all_counts = parse(encoded, service, true);
+            assert(all_counts.id == 42 && all_counts.status == status && !all_counts.has_data);
+            assert(all_counts.completed == 0 && all_counts.failed == 1 && all_counts.warning == 0);
+        }
+    }
+}
+
+// MOVE·GET의 최종 응답에 들어온 Remaining은 0이든 양수든 무시한다.
+#[test]
+fn ignores_remaining_in_final_retrieve_responses() {
+    let fields = bytes::new(dimse::maximum_command());
+    let encoded = bytes::new(dimse::maximum_command());
+    let services: [i32; 2] = [33, 16];
+    let statuses: [i32; 3] = [0, 45056, 49153];
+    for service in services {
+        for status in statuses {
+            for remaining in 0..2 {
+                bytes::clear(fields);
+                dimse::append_us(fields, 256, service + 32768);
+                dimse::append_us(fields, 288, 42);
+                let dataset_type: i32 = if status == 49153 {
+                    0
+                } else {
+                    257
+                };
+                dimse::append_us(fields, 2048, dataset_type);
+                dimse::append_us(fields, 2304, status);
+                dimse::append_us(fields, 4128, remaining);
+                dimse::append_us(fields, 4129, 2);
+                dimse::append_us(fields, 4130, 0);
+                dimse::append_us(fields, 4131, 0);
+                bytes::clear(encoded);
+                dimse::append_group(encoded, fields);
+                let reply = parse(encoded, service, true);
+                assert(reply.id == 42 && reply.status == status && reply.remaining == -1);
+                assert(reply.completed == 2 && reply.failed == 0 && reply.warning == 0);
+            }
+        }
+    }
+}

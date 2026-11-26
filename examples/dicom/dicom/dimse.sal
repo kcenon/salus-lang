@@ -37,6 +37,18 @@ export fn append_us(output: &mut Bytes, element: i32, value: i32) {
     wire::append_integer(output, value, 2, true);
 }
 
+export fn append_ae(output: &mut Bytes, element: i32, title: str) {
+    let length = text::byte_len(title);
+    let value = bytes::from_text(title, 16);
+    let padding = wire::remainder(length, 2);
+    append_element_header(output, element, length + padding);
+    wire::append_slice(output, value, 0, length);
+    if padding == 1 {
+        bytes::push(output, 32);
+    }
+    bytes::drop(value);
+}
+
 export fn append_uid(output: &mut Bytes, element: i32, uid: str) {
     let value = bytes::from_text(uid, 64);
     let length = bytes::len(value);
@@ -161,6 +173,109 @@ export fn parse_echo(input: &mut Bytes, response: bool) -> Echo {
         return invalid;
     }
     Echo { id, status }
+}
+
+// 정렬된 명령 집합에서 공개 필드의 US 값을 읽는다.
+export fn command_us(input: &mut Bytes, element: i32) -> i32 {
+    if !valid_group_header(input) {
+        return -1;
+    }
+    let size = bytes::len(input);
+    var offset: i32 = 12;
+    while size - offset >= 8 {
+        let group = wire::integer(input, offset, 2, true, 0);
+        let number = wire::integer(input, offset + 2, 2, true, 65535);
+        let start = offset + 8;
+        let length = wire::integer(input, offset + 4, 4, true, size - start);
+        if group < 0 || length < 0 || number > element {
+            return -1;
+        }
+        if number == element {
+            if length == 2 {
+                return wire::integer(input, start, 2, true, 65535);
+            }
+            return -1;
+        }
+        offset = start + length;
+    }
+    return -1;
+}
+
+// 성공은 문맥 ID, 새 메시지 시작의 release는 0, A-ABORT는 -7이다.
+// 나머지 음수는 수신 오류(-1..-5) 또는 PDV 위반(-6)이다.
+export fn receive_message(stream: &mut TcpStream, pdu: &mut Bytes, contexts: &mut Bytes,
+    command: &mut Bytes, data: &mut Bytes, identifier_limit: i32, image_limit: i32) -> i32 {
+    bytes::clear(command);
+    bytes::clear(data);
+    var context: i32 = 0;
+    var limit = identifier_limit;
+    var command_complete = false;
+    while true {
+        let kind = wire::receive_pdu(stream, pdu);
+        if kind < 0 {
+            return kind;
+        }
+        let size = bytes::len(pdu);
+        if kind == 7 && size == 4 {
+            return -7;
+        }
+        if kind == 5 && context == 0 && size == 4 {
+            return 0;
+        }
+        if kind != 4 || size == 0 {
+            return -6;
+        }
+        var offset: i32 = 0;
+        while offset < size {
+            let part = fragment(pdu, offset, size);
+            if part.context_id < 0 || (context != 0 && part.context_id != context) ||
+            part.is_command == command_complete {
+                return -6;
+            }
+            if context == 0 {
+                if !ul::is_accepted(contexts, part.context_id) {
+                    return -6;
+                }
+                context = part.context_id;
+            }
+            let length = part.end - part.start;
+            if part.is_command {
+                let assembled = bytes::len(command);
+                if length > maximum_command() - assembled {
+                    return -6;
+                }
+                wire::append_slice(command, pdu, part.start, length);
+                if part.final {
+                    let dataset_type = command_us(command, 2048);
+                    if dataset_type < 0 {
+                        return -6;
+                    }
+                    if dataset_type == 257 {
+                        if part.end != size {
+                            return -6;
+                        }
+                        return context;
+                    }
+                    command_complete = true;
+                    let field = command_us(command, 256);
+                    if field == 1 {
+                        limit = image_limit;
+                    }
+                }
+            } else {
+                let assembled = bytes::len(data);
+                if length > limit - assembled || (part.final && part.end != size) {
+                    return -6;
+                }
+                wire::append_slice(data, pdu, part.start, length);
+                if part.final {
+                    return context;
+                }
+            }
+            offset = part.end;
+        }
+    }
+    return -6;
 }
 
 export fn fragment(input: &mut Bytes, offset: i32, size: i32) -> Fragment {

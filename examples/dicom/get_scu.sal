@@ -1,0 +1,22 @@
+module get_scu;
+
+import dicom.wire;
+import dicom.query;
+import dicom.qr;
+
+fn main() {
+    let port = wire::read_port();
+    let title = wire::read_called_title();
+    let directory = wire::input_line();
+    let identifier = bytes::new(query::maximum_identifier());
+    if port == 0 || title == "" || directory == "" || !query::read_retrieve(identifier) {
+        io::println("invalid endpoint, output directory or query");
+        return;
+    }
+    let stream = tcp::connect_loopback_plaintext(port, 3000);
+    let success = qr::send(stream, title, 16, identifier, "", directory);
+    tcp::close_stream(stream);
+    if !success {
+        io::println("get failed");
+    }
+}

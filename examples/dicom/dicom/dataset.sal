@@ -2,13 +2,13 @@ module dicom.dataset;
 
 import dicom.wire;
 
-struct Element {
-    group: i32;
-    number: i32;
-    vr: i32;
-    start: i32;
-    end: i32;
-    error: i32;
+export struct Element {
+    export group: i32;
+    export number: i32;
+    export vr: i32;
+    export start: i32;
+    export end: i32;
+    export error: i32;
 }
 
 export struct Image {
@@ -99,7 +99,7 @@ fn malformed() -> Element {
     Element { group: 0, number: 0, vr: 0, start: 0, end: 0, error: 1 }
 }
 
-fn element(input: &mut Bytes, offset: i32, end: i32, explicit: bool) -> Element {
+export fn element(input: &mut Bytes, offset: i32, end: i32, explicit: bool) -> Element {
     if end - offset < 8 {
         return malformed();
     }
@@ -196,7 +196,7 @@ export fn validate(input: &mut Bytes, explicit: bool, instance: str) -> i32 {
     }
 }
 
-fn header(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, length: i32) {
+export fn header(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, length: i32) {
     wire::append_integer(output, group, 2, true);
     wire::append_integer(output, number, 2, true);
     if !explicit {
@@ -216,9 +216,9 @@ fn header(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, 
     }
 }
 
-fn text_element(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, value: str) {
-    let data = bytes::from_text(value, 128);
-    let length = bytes::len(data);
+export fn text_element(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, value: str) {
+    let length = text::byte_len(value);
+    let data = bytes::from_text(value, length);
     let padding = wire::remainder(length, 2);
     header(output, explicit, group, number, vr, length + padding);
     wire::append_slice(output, data, 0, length);
@@ -244,26 +244,46 @@ export fn fixture_uid() -> str {
 
 // 2x2 비압축 정수 픽셀과 고정 DICOM LPS 기하 입력을 가진 합성 CT다.
 export fn synthetic_ct(output: &mut Bytes, explicit: bool, instance: str) {
+    synthetic_ct_with_keys(output, explicit, instance, FixtureKeys {
+        study: "2.25.251823734814795433188356063467571808541",
+        series: "2.25.251823734814795433188356063467571808542",
+        patient_id: "SALUS_SYNTHETIC", patient_name: "SYNTHETIC^CT",
+        study_date: "20260101", accession: "", series_number: "1", instance_number: "1",
+    });
+}
+
+export struct FixtureKeys {
+    export study: str;
+    export series: str;
+    export patient_id: str;
+    export patient_name: str;
+    export study_date: str;
+    export accession: str;
+    export series_number: str;
+    export instance_number: str;
+}
+
+export fn synthetic_ct_with_keys(output: &mut Bytes, explicit: bool, instance: str, keys: FixtureKeys) {
     text_element(output, explicit, 8, 8, "CS", "ORIGINAL\\PRIMARY\\AXIAL");
     text_element(output, explicit, 8, 22, "UI", ct_sop_class());
     text_element(output, explicit, 8, 24, "UI", instance);
-    text_element(output, explicit, 8, 32, "DA", "20260101");
+    text_element(output, explicit, 8, 32, "DA", keys.study_date);
     text_element(output, explicit, 8, 48, "TM", "120000");
-    text_element(output, explicit, 8, 80, "SH", "");
+    text_element(output, explicit, 8, 80, "SH", keys.accession);
     text_element(output, explicit, 8, 96, "CS", "CT");
     text_element(output, explicit, 8, 112, "LO", "SALUS");
     text_element(output, explicit, 8, 144, "PN", "");
-    text_element(output, explicit, 16, 16, "PN", "SYNTHETIC^CT");
-    text_element(output, explicit, 16, 32, "LO", "SALUS_SYNTHETIC");
+    text_element(output, explicit, 16, 16, "PN", keys.patient_name);
+    text_element(output, explicit, 16, 32, "LO", keys.patient_id);
     text_element(output, explicit, 16, 48, "DA", "");
     text_element(output, explicit, 16, 64, "CS", "");
     text_element(output, explicit, 24, 80, "DS", "1");
     text_element(output, explicit, 24, 96, "DS", "120");
-    text_element(output, explicit, 32, 13, "UI", "2.25.251823734814795433188356063467571808541");
-    text_element(output, explicit, 32, 14, "UI", "2.25.251823734814795433188356063467571808542");
+    text_element(output, explicit, 32, 13, "UI", keys.study);
+    text_element(output, explicit, 32, 14, "UI", keys.series);
     text_element(output, explicit, 32, 16, "SH", "1");
-    text_element(output, explicit, 32, 17, "IS", "1");
-    text_element(output, explicit, 32, 19, "IS", "1");
+    text_element(output, explicit, 32, 17, "IS", keys.series_number);
+    text_element(output, explicit, 32, 19, "IS", keys.instance_number);
     text_element(output, explicit, 32, 50, "DS", "10\\20\\30");
     text_element(output, explicit, 32, 55, "DS", "1\\0\\0\\0\\1\\0");
     text_element(output, explicit, 32, 82, "UI", "2.25.251823734814795433188356063467571808543");
@@ -426,6 +446,31 @@ fn validates_uid_in_both_transfer_syntaxes() {
         assert(valid == 0 && mismatch == 4);
     }
     bytes::drop(data);
+}
+
+#[test]
+fn converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un() {
+    let explicit = bytes::new(2048);
+    let implicit = bytes::new(2048);
+    let converted = bytes::new(2048);
+    let uid = fixture_uid();
+    synthetic_ct(explicit, true, uid);
+    synthetic_ct(implicit, false, uid);
+    let converted_ok = to_implicit(explicit, converted);
+    let size = bytes::len(converted);
+    let same = wire::equals_slice(converted, 0, size, implicit);
+    assert(converted_ok && same);
+
+    // 유효한 정의 길이 요소도 SQ 또는 UN이면 기존 변환기로 보낼 수 없다.
+    for vr in ["SQ", "UN"] {
+        bytes::clear(explicit);
+        synthetic_ct(explicit, true, uid);
+        header(explicit, true, 32765, 16, vr, 0);
+        let valid = validate(explicit, true, uid);
+        bytes::clear(converted);
+        let unsupported = to_implicit(explicit, converted);
+        assert(valid == 0 && !unsupported);
+    }
 }
 
 #[test]

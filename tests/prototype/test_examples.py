@@ -92,18 +92,29 @@ INVENTORY = {
     "dicom/dicom.salproj": "project",
     "dicom/dicom/dataset.sal": "library",
     "dicom/dicom/dimse.sal": "library",
+    "dicom/dicom/qr.sal": "library",
+    "dicom/dicom/qr_command.sal": "library",
+    "dicom/dicom/query.sal": "library",
+    "dicom/dicom/retrieve.sal": "library",
     "dicom/dicom/storage.sal": "library",
     "dicom/dicom/ul.sal": "library",
     "dicom/dicom/verification.sal": "library",
     "dicom/dicom/wire.sal": "library",
     "dicom/echo_scp.sal": "network",
     "dicom/echo_scu.sal": "network",
+    "dicom/find_scu.sal": "network",
+    "dicom/get_scu.sal": "network",
+    "dicom/move_scu.sal": "network",
+    "dicom/qr_fixture.sal": "network",
+    "dicom/qr_scp.sal": "network",
     "dicom/store_scp.sal": "network",
     "dicom/store_scu.sal": "network",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
-                   "examples/dicom/store_scp.sal", "examples/dicom/store_scu.sal")
+                   "examples/dicom/find_scu.sal", "examples/dicom/get_scu.sal", "examples/dicom/move_scu.sal",
+                   "examples/dicom/qr_fixture.sal", "examples/dicom/qr_scp.sal", "examples/dicom/store_scp.sal",
+                   "examples/dicom/store_scu.sal")
 
 # ----- 실행 가능한 예제 -----------------------------------------------------------------------------
 
@@ -493,6 +504,22 @@ LIBRARIES = (
             "examples/dicom/README.md", "examples/dicom/dicom/dimse.sal", DICOM,
             (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/dimse.sal", "dicom.wire",
                                                  "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-qr", "Q/R 연결 흐름 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/qr.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/qr.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-qr-command", "Q/R 명령 코덱 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/qr_command.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/qr_command.sal", "dicom.ul",
+                                                 "examples/dicom/dicom/dicom/ul.sal"))),
+    Library("dicom-query", "식별자와 보관소 색인 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/query.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/query.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-retrieve", "MOVE·GET 하위 작업 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/retrieve.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/retrieve.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
     Library("dicom-storage", "연결된 Storage 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
             "examples/dicom/README.md", "examples/dicom/dicom/storage.sal", DICOM,
             (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/storage.sal", "dicom.wire",
@@ -713,16 +740,31 @@ PROJECT_COMMANDS = (
                 "1 passed, 0 failed, 0 errors\n", "")),
     Command("dicom-project-check", "DICOM 실습 프로젝트를 검사한다",
             "examples/dicom/dicom.salproj", ("project", "--check", DICOM), QUIET),
-    Command("dicom-project-verify", "이진 경계, 연결 협상, 명령 및 데이터셋의 테스트 일곱 건을 세 엔진에서 대조한다",
+    Command("dicom-project-verify", "이진 경계, 연결 협상, 명령 및 데이터셋 코덱의 테스트를 세 엔진에서 대조한다",
             "examples/dicom/README.md", ("verify", DICOM),
-            (0, "passed validates_uid_in_both_transfer_syntaxes ($ROOT/examples/dicom/dicom/dataset.sal:418)\n"
-                "passed distinguishes_disallowed_and_unsupported_undefined_lengths ($ROOT/examples/dicom/dicom/dataset.sal:432)\n"
-                "passed correlates_echo_command_and_response_by_message_id ($ROOT/examples/dicom/dicom/dimse.sal:268)\n"
-                "passed parses_store_command_and_optional_response_uids ($ROOT/examples/dicom/dicom/storage.sal:291)\n"
-                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:425)\n"
-                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:201)\n"
-                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:230)\n"
-                "7 passed, 0 failed, 0 errors\n", "")),
+            (0, "passed validates_uid_in_both_transfer_syntaxes ($ROOT/examples/dicom/dicom/dataset.sal:438)\n"
+                "passed converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un ($ROOT/examples/dicom/dicom/dataset.sal:452)\n"
+                "passed distinguishes_disallowed_and_unsupported_undefined_lengths ($ROOT/examples/dicom/dicom/dataset.sal:477)\n"
+                "passed correlates_echo_command_and_response_by_message_id ($ROOT/examples/dicom/dicom/dimse.sal:383)\n"
+                "passed exchanges_get_and_store_in_memory ($ROOT/examples/dicom/dicom/qr.sal:235)\n"
+                "passed round_trips_all_query_retrieve_commands ($ROOT/examples/dicom/dicom/qr_command.sal:191)\n"
+                "passed rejects_inconsistent_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:234)\n"
+                "passed accepts_optional_retrieve_failure_fields ($ROOT/examples/dicom/dicom/qr_command.sal:279)\n"
+                "passed ignores_remaining_in_final_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:315)\n"
+                "passed encodes_sorted_identifier_with_vr_padding ($ROOT/examples/dicom/dicom/query.sal:555)\n"
+                "passed matches_exact_universal_uid_list_and_wildcards ($ROOT/examples/dicom/dicom/query.sal:596)\n"
+                "passed rejects_missing_or_multiple_ancestor_uids ($ROOT/examples/dicom/dicom/query.sal:616)\n"
+                "passed deduplicates_at_the_selected_level ($ROOT/examples/dicom/dicom/query.sal:672)\n"
+                "passed extracts_archive_keys_and_encodes_missing_values ($ROOT/examples/dicom/dicom/query.sal:693)\n"
+                "passed finalizes_retrieve_totals ($ROOT/examples/dicom/dicom/retrieve.sal:175)\n"
+                "passed parses_store_command_and_optional_response_uids ($ROOT/examples/dicom/dicom/storage.sal:318)\n"
+                "passed encodes_suboperation_priority ($ROOT/examples/dicom/dicom/storage.sal:337)\n"
+                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:656)\n"
+                "passed round_trips_ct_role_selection ($ROOT/examples/dicom/dicom/ul.sal:676)\n"
+                "passed selects_implicit_for_a_qr_storage_context_offering_both_syntaxes ($ROOT/examples/dicom/dicom/ul.sal:692)\n"
+                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:258)\n"
+                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:287)\n"
+                "22 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -735,7 +777,9 @@ CANONICAL = (
     "language/cold_storage.sal", "language/inspection_log.sal", "language/packing_plan.sal",
     "dicom/dicom/dataset.sal", "dicom/dicom/dimse.sal", "dicom/dicom/storage.sal", "dicom/dicom/ul.sal",
     "dicom/dicom/verification.sal", "dicom/dicom/wire.sal", "dicom/ct_fixture.sal",
-    "dicom/echo_scp.sal", "dicom/echo_scu.sal", "dicom/store_scp.sal", "dicom/store_scu.sal",
+    "dicom/dicom/qr.sal", "dicom/dicom/qr_command.sal", "dicom/dicom/query.sal", "dicom/dicom/retrieve.sal",
+    "dicom/echo_scp.sal", "dicom/echo_scu.sal", "dicom/find_scu.sal", "dicom/get_scu.sal", "dicom/move_scu.sal",
+    "dicom/qr_fixture.sal", "dicom/qr_scp.sal", "dicom/store_scp.sal", "dicom/store_scu.sal",
 )
 
 

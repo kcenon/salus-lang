@@ -1,0 +1,278 @@
+module dicom.qr;
+
+import dicom.wire;
+import dicom.ul;
+import dicom.dimse;
+import dicom.dataset;
+import dicom.verification;
+import dicom.storage;
+import dicom.query;
+import dicom.retrieve;
+import dicom.qr_command;
+
+fn receive_error(stream: &mut TcpStream, code: i32) -> str {
+    match code {
+        -7 => "peer-abort",
+        -6 | 0 => verification::abort_association(stream, 6),
+        _ => verification::receive_failure(stream, code),
+    }
+}
+
+fn find_matches(stream: &mut TcpStream, archive: &mut Bytes, identifier: &mut Bytes,
+    operation: &retrieve::Operation, level: i32) -> bool {
+    let seen = bytes::new(query::maximum_files() * 65);
+    let row = bytes::new(4096);
+    let reply = bytes::new(query::maximum_identifier());
+    let size = bytes::len(archive);
+    var offset: i32 = 0;
+    while offset < size {
+        let entry = query::read_row(archive, row, offset);
+        if query::matches(identifier, row) && query::first_match(seen, row, level) {
+            bytes::clear(reply);
+            query::response(reply, identifier, row, level, operation.called_title);
+            if !retrieve::respond(stream, operation, 65280, reply, 0, 0, 0) {
+                return false;
+            }
+        }
+        offset = entry.next;
+    }
+    bytes::clear(reply);
+    retrieve::respond(stream, operation, 0, reply, 0, 0, 0)
+}
+
+fn handle_request(stream: &mut TcpStream, contexts: &mut Bytes, services: &mut Bytes, archive: &mut Bytes,
+    destinations: &mut Bytes, identifier: &mut Bytes, operation: &retrieve::Operation) -> bool {
+    let level = query::parse(identifier, operation.service != 32);
+    if level == 0 {
+        bytes::clear(identifier);
+        return retrieve::respond(stream, operation, 43264, identifier, 0, 0, 0);
+    }
+    if operation.service == 32 {
+        return find_matches(stream, archive, identifier, operation, level);
+    }
+    let port = if operation.service == 33 {
+        retrieve::destination_port(destinations, operation.destination)
+    } else {
+        0
+    };
+    if operation.service == 33 && port == 0 {
+        bytes::clear(identifier);
+        return retrieve::respond(stream, operation, 43009, identifier, 0, 0, 0);
+    }
+    retrieve::perform(stream, contexts, services, archive, identifier, operation, port)
+}
+
+export fn serve(stream: &mut TcpStream, archive: &mut Bytes, destinations: &mut Bytes) -> str {
+    let pdu = bytes::new(wire::maximum_pdu());
+    let contexts = bytes::new(256);
+    let services = bytes::new(256);
+    let kind = wire::receive_pdu(stream, pdu);
+    if kind != 1 {
+        if kind == 7 && bytes::len(pdu) == 4 {
+            return "peer-abort";
+        }
+        if kind < 0 {
+            return verification::receive_failure(stream, kind);
+        }
+        return verification::abort_association(stream, 2);
+    }
+    let association = ul::parse_qr_request(pdu, contexts, services);
+    if association.maximum == -1 {
+        return verification::abort_association(stream, 6);
+    }
+    if association.maximum < 0 {
+        return verification::reject_association(stream, association.maximum);
+    }
+    let accept = bytes::new(wire::maximum_pdu());
+    ul::accept_with_role(accept, pdu, contexts, association.ct_scp);
+    let sent = wire::send_pdu(stream, 2, accept);
+    bytes::drop(accept);
+    if !sent {
+        return "transport-error";
+    }
+    let command = bytes::new(dimse::maximum_command());
+    let identifier = bytes::new(query::maximum_identifier());
+    while true {
+        let context = dimse::receive_message(stream, pdu, contexts, command, identifier,
+            query::maximum_identifier(), 0);
+        if context == 0 {
+            return verification::accept_release(stream, pdu);
+        }
+        if context < 0 {
+            return receive_error(stream, context);
+        }
+        let service = ul::context_service(services, context);
+        let request = qr_command::parse(command, service, false);
+        if request.id < 0 {
+            return verification::abort_association(stream, 6);
+        }
+        let operation = retrieve::Operation {
+            service, context, id: request.id, maximum: association.maximum, ct_scp: association.ct_scp,
+            calling_title: association.calling_title, called_title: association.called_title,
+            destination: request.destination, priority: request.priority,
+        };
+        if !handle_request(stream, contexts, services, archive, destinations, identifier, &operation) {
+            return "transport-error";
+        }
+    }
+    "protocol-error"
+}
+
+fn receive_store(stream: &mut TcpStream, contexts: &mut Bytes, command: &mut Bytes,
+    data: &mut Bytes, context: i32, maximum: i32, directory: str) -> bool {
+    let request = storage::parse_store(command, false);
+    if request.id < 0 {
+        verification::abort_association(stream, 6);
+        return false;
+    }
+    let explicit = ul::negotiated_syntax(contexts, context) == 1;
+    let status = storage::save(data, directory, request.instance, explicit);
+    bytes::clear(command);
+    storage::store_command(command, request.id, request.instance, status);
+    dimse::send_command(stream, command, context, maximum)
+}
+
+// 같은 연결에서는 GET 응답과 역방향 STORE를 문맥과 명령 필드로 함께 검사한다.
+fn receive_responses(stream: &mut TcpStream, pdu: &mut Bytes, contexts: &mut Bytes,
+    association: ul::QrAssociation, service: i32, id: i32, directory: str) -> bool {
+    let command = bytes::new(dimse::maximum_command());
+    let limit = query::maximum_identifier();
+    let image_limit = if service == 16 && association.ct_scp {
+        dataset::maximum_dataset()
+    } else {
+        0
+    };
+    let capacity = if image_limit > limit {
+        image_limit
+    } else {
+        limit
+    };
+    let data = bytes::new(capacity);
+    while true {
+        let context = dimse::receive_message(stream, pdu, contexts, command, data, limit, image_limit);
+        if context <= 0 {
+            receive_error(stream, context);
+            return false;
+        }
+        let field = dimse::command_us(command, 256);
+        if service == 16 && association.ct_scp && context != 1 && field == 1 {
+            if !receive_store(stream, contexts, command, data, context, association.maximum, directory) {
+                return false;
+            }
+        } else {
+            let reply = qr_command::parse(command, service, true);
+            if context != 1 || reply.id != id {
+                verification::abort_association(stream, 6);
+                return false;
+            }
+            let pending = qr_command::pending(reply.status);
+            if pending && service == 32 {
+                if !query::valid_find_response(data) {
+                    verification::abort_association(stream, 6);
+                    return false;
+                }
+                query::print_match(data);
+            }
+            if !pending {
+                var failed_uids = "";
+                if service != 32 && reply.has_data {
+                    failed_uids = query::failed_uids(data);
+                    if failed_uids == "" {
+                        verification::abort_association(stream, 6);
+                        return false;
+                    }
+                }
+                if !verification::initiate_release(stream, pdu) {
+                    return false;
+                }
+                if failed_uids != "" {
+                    io::println(f"failed-uids {failed_uids}");
+                }
+                if reply.completed < 0 || service == 32 {
+                    io::println(f"status {reply.status} released");
+                } else {
+                    io::println(f"status {reply.status} completed {reply.completed} failed {reply.failed} warning {reply.warning} released");
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+export fn send(stream: &mut TcpStream, title: str, service: i32, identifier: &mut Bytes,
+    destination: str, directory: str) -> bool {
+    let pdu = bytes::new(wire::maximum_pdu());
+    ul::qr_request(pdu, service, title);
+    if !wire::send_pdu(stream, 1, pdu) {
+        return false;
+    }
+    let kind = wire::receive_pdu(stream, pdu);
+    if kind != 2 {
+        if kind != 3 {
+            verification::unexpected_response(stream, kind);
+        }
+        return false;
+    }
+    let contexts = bytes::new(8);
+    let association = ul::parse_qr_accept(pdu, contexts, service);
+    if association.maximum < 0 {
+        verification::abort_association(stream, 6);
+        return false;
+    }
+    let command = bytes::new(dimse::maximum_command());
+    let id: i32 = 51966;
+    qr_command::request(command, service, id, destination);
+    if !dimse::send_command(stream, command, 1, association.maximum) ||
+    !dimse::send_fragments(stream, identifier, 1, association.maximum, false) {
+        return false;
+    }
+    receive_responses(stream, pdu, contexts, association, service, id, directory)
+}
+
+// SCU와 SCP의 실제 코덱을 이어 GET 역할·조회 식별자·역방향 STORE·최종 실패 집계를 확인한다.
+#[test]
+fn exchanges_get_and_store_in_memory() {
+    let rq = bytes::new(wire::maximum_pdu());
+    let ac = bytes::new(wire::maximum_pdu());
+    let scp_contexts = bytes::new(256);
+    let services = bytes::new(256);
+    let scu_contexts = bytes::new(8);
+    ul::qr_request(rq, 16, "SALUS");
+    let offered = ul::parse_qr_request(rq, scp_contexts, services);
+    assert(offered.ct_scp && offered.calling_title == "SALUS_SCU" && offered.called_title == "SALUS");
+    ul::accept_with_role(ac, rq, scp_contexts, offered.ct_scp);
+    let agreed = ul::parse_qr_accept(ac, scu_contexts, 16);
+    let implicit = ul::storage_context(scp_contexts, services, false);
+    let explicit = ul::storage_context(scp_contexts, services, true);
+    assert(agreed.ct_scp && agreed.maximum == 16384 && implicit == 3 && explicit == 5);
+    let syntax = ul::negotiated_syntax(scu_contexts, explicit);
+    let service = ul::context_service(services, 1);
+    assert(syntax == 1 && service == 16);
+
+    let identifier = bytes::new(256);
+    dataset::text_element(identifier, false, 8, 82, "CS", "STUDY");
+    dataset::text_element(identifier, false, 32, 13, "UI", "1.2");
+    let level = query::parse(identifier, true);
+    let command = bytes::new(dimse::maximum_command());
+    qr_command::request(command, 16, 51966, "");
+    let request = qr_command::parse(command, service, false);
+    assert(level == 1 && request.id == 51966 && request.has_data);
+    bytes::clear(command);
+    storage::store_command(command, 1, "1.2.3", -1);
+    let store = storage::parse_store(command, false);
+    assert(store.id == 1 && store.instance == "1.2.3");
+    bytes::clear(command);
+    storage::store_command(command, store.id, store.instance, 42752);
+    let rejection = storage::parse_store(command, true);
+    assert(rejection.id == 1 && rejection.status == 42752);
+
+    bytes::clear(command);
+    bytes::clear(identifier);
+    let totals = retrieve::record(retrieve::empty_totals(), rejection.status, rejection.instance);
+    let status = retrieve::finalize(&totals, identifier);
+    qr_command::response(command, service, request.id, status, true, 0, totals.completed, totals.failed, totals.warning);
+    let final = qr_command::parse(command, 16, true);
+    let failed = query::failed_uids(identifier);
+    assert(final.id == 51966 && final.status == 49153 && final.failed == 1 && failed == "1.2.3");
+}

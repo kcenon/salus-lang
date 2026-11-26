@@ -1,0 +1,43 @@
+module qr_scp;
+
+import dicom.wire;
+import dicom.dataset;
+import dicom.query;
+import dicom.retrieve;
+import dicom.qr;
+
+fn read_archive(archive: &mut Bytes) -> bool {
+    let count = wire::decimal(wire::input_line(), query::maximum_files());
+    if count < 0 {
+        return false;
+    }
+    let image = bytes::new(dataset::maximum_dataset());
+    for _ in 0..count {
+        let path = wire::input_line();
+        if !query::append_file(archive, image, path) {
+            return false;
+        }
+    }
+    true
+}
+
+fn main() {
+    let archive = bytes::new(1048576);
+    if !read_archive(archive) {
+        io::println("invalid archive");
+        return;
+    }
+    let destinations = bytes::new(1216);
+    if !retrieve::read_destinations(destinations) {
+        io::println("invalid destinations");
+        return;
+    }
+    let listener = tcp::listen_loopback_plaintext(0);
+    let port = tcp::port(listener);
+    io::println(f"ready {port}");
+    let stream = tcp::accept(listener, 10000);
+    tcp::close_listener(listener);
+    let outcome = qr::serve(stream, archive, destinations);
+    tcp::close_stream(stream);
+    io::println(outcome);
+}

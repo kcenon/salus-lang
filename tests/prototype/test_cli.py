@@ -24272,6 +24272,73 @@ fn main() {
                     if process.poll() is None:
                         process.kill()
 
+    def test_try_connect_keeps_running_and_releases_failed_descriptors(self):
+        import resource
+        import socket
+
+        source = """module test;
+fn main() {
+    for _ in 0..48 {
+        let stream = tcp::try_connect_loopback_plaintext(CLOSED_PORT, 30);
+        let status = tcp::connect_status(stream);
+        assert(status == -1);
+    }
+    io::println("continued");
+    let stream = tcp::try_connect_loopback_plaintext(OPEN_PORT, 1000);
+    io::println(tcp::connect_status(stream));
+    let data = bytes::from_text("connected", 9);
+    io::println(tcp::write(stream, data, 1000));
+    tcp::close_stream(stream);
+}
+"""
+
+        # 실패한 소켓이 새면 뒤의 성공 경로에서 새 디스크립터를 열 수 없다.
+        def limit_descriptors():
+            _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (32, hard))
+
+        # 아무도 바인드하지 않은 루프백 포트는 연결을 거부한다. 바인드만 하고 리슨하지 않는 포트는 Linux에서는
+        # 거부되지만 macOS에서는 시간 초과(-2)가 되므로, 포트 번호만 얻고 소켓을 닫아 거부를 만든다.
+        # 시간 초과는 루프백에서 환경과 무관하게 재현할 수 없어 단언하지 않는다.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            closed_port = probe.getsockname()[1]
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(3)
+            source = source.replace("CLOSED_PORT", str(closed_port))
+            source = source.replace("OPEN_PORT", str(listener.getsockname()[1]))
+            for command in self.commands(source):
+                with self.subTest(command=command):
+                    result = subprocess.run(command, text=True, capture_output=True,
+                                            preexec_fn=limit_descriptors, timeout=8)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, "continued\n0\n9\n", ""))
+                    peer, _ = listener.accept()
+                    with peer, peer.makefile("rb") as received:
+                        peer.settimeout(3)
+                        self.assertEqual(received.read(), b"connected")
+
+    def test_try_connect_obeys_live_io_effect_restrictions(self):
+        samples = (
+            ("fn f() pre(tcp::try_connect_loopback_plaintext(1, 1) == 0) {} fn main() {}",
+             "binary I/O is unavailable in a contract, assert predicate or REPL"),
+            ("fn main() { assert(tcp::try_connect_loopback_plaintext(1, 1) == 0); }",
+             "binary I/O is unavailable in a contract, assert predicate or REPL"),
+            ("fn connect() -> i32 { let stream = tcp::try_connect_loopback_plaintext(1, 1); "
+             "tcp::connect_status(stream) } async fn main() { task::scope(async |s| { "
+             "s.spawn_parallel(connect(), task::Priority::Normal); }).await; }",
+             "binary I/O"),
+        )
+        for source, diagnostic in samples:
+            with self.subTest(source=source):
+                self.source.write_text("module test; " + source, encoding="utf-8")
+                result = invoke("check", self.source)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("[E_TYPE]", result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+
     def test_live_io_lexical_release_and_bounded_file_publication(self):
         source = """module test;
 fn fill(output: &mut Bytes) {

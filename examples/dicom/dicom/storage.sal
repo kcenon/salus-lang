@@ -6,13 +6,17 @@ import dicom.dimse;
 import dicom.dataset;
 import dicom.verification;
 
-struct Store {
-    id: i32;
-    status: i32;
-    instance: str;
+export struct Store {
+    export id: i32;
+    export status: i32;
+    export instance: str;
 }
 
-fn store_command(output: &mut Bytes, id: i32, instance: str, status: i32) {
+export fn store_command(output: &mut Bytes, id: i32, instance: str, status: i32) {
+    encode_store(output, id, instance, status, "", 0, 0);
+}
+
+fn encode_store(output: &mut Bytes, id: i32, instance: str, status: i32, originator: str, move_id: i32, priority: i32) {
     let response = status >= 0;
     let elements = bytes::new(dimse::maximum_command());
     dimse::append_uid(elements, 2, dataset::ct_sop_class());
@@ -24,15 +28,19 @@ fn store_command(output: &mut Bytes, id: i32, instance: str, status: i32) {
     } else {
         dimse::append_us(elements, 256, 1); // C-STORE-RQ 0001H
         dimse::append_us(elements, 272, id);
-        dimse::append_us(elements, 1792, 0); // 보통 우선순위
+        dimse::append_us(elements, 1792, priority);
         dimse::append_us(elements, 2048, 0); // 데이터셋 있음
     }
     dimse::append_uid(elements, 4096, instance);
+    if !response && originator != "" {
+        dimse::append_ae(elements, 4144, originator);
+        dimse::append_us(elements, 4145, move_id);
+    }
     dimse::append_group(output, elements);
     bytes::drop(elements);
 }
 
-fn parse_store(input: &mut Bytes, response: bool) -> Store {
+export fn parse_store(input: &mut Bytes, response: bool) -> Store {
     let invalid = Store { id: -1, status: -1, instance: "" };
     let size = bytes::len(input);
     if !dimse::valid_group_header(input) {
@@ -111,7 +119,7 @@ fn parse_store(input: &mut Bytes, response: bool) -> Store {
     Store { id, status, instance }
 }
 
-fn save(image: &mut Bytes, directory: str, instance: str, explicit: bool) -> i32 {
+export fn save(image: &mut Bytes, directory: str, instance: str, explicit: bool) -> i32 {
     let checked = dataset::validate(image, explicit, instance);
     if checked == 4 {
         return 43264; // A900H, SOP 일치 오류
@@ -225,6 +233,16 @@ fn send_request(stream: &mut TcpStream, command: &mut Bytes, image: &mut Bytes, 
 
 export fn send(stream: &mut TcpStream, called_title: str, id: i32, image: &mut Bytes,
     instance: str, explicit: bool) -> i32 {
+    send_on_association(stream, called_title, id, image, instance, explicit, "", 0, 0, true)
+}
+
+export fn send_move(stream: &mut TcpStream, called_title: str, id: i32, image: &mut Bytes,
+    instance: str, explicit: bool, originator: str, move_id: i32, priority: i32) -> i32 {
+    send_on_association(stream, called_title, id, image, instance, explicit, originator, move_id, priority, false)
+}
+
+fn send_on_association(stream: &mut TcpStream, called_title: str, id: i32, image: &mut Bytes,
+    instance: str, explicit: bool, originator: str, move_id: i32, priority: i32, require_release: bool) -> i32 {
     let pdu = bytes::new(wire::maximum_pdu());
     let primary_context: i32 = 1;
     ul::request(pdu, primary_context, called_title, true, explicit);
@@ -243,13 +261,25 @@ export fn send(stream: &mut TcpStream, called_title: str, id: i32, image: &mut B
         ul::send_control(stream, 7, 0, 0, 0);
         return -1;
     }
+    let status = exchange(stream, pdu, handshake, id, image, instance, explicit, originator, move_id, priority);
+    if status >= 0 || status == -5 {
+        let released = verification::initiate_release(stream, pdu);
+        if require_release && !released && status >= 0 {
+            return -4;
+        }
+    }
+    status
+}
+
+// 이미 협상한 문맥의 C-STORE 한 건을 완료한다. -5는 송신 전 구문 변환 실패다.
+export fn exchange(stream: &mut TcpStream, pdu: &mut Bytes, handshake: ul::Accepted, id: i32,
+    image: &mut Bytes, instance: str, explicit: bool, originator: str, move_id: i32, priority: i32) -> i32 {
     let context_id = handshake.context_id;
     let command = bytes::new(dimse::maximum_command());
-    store_command(command, id, instance, -1);
+    encode_store(command, id, instance, -1, originator, move_id, priority);
     let sent = if explicit && !handshake.explicit {
         let converted = bytes::new(dataset::maximum_dataset());
         if !dataset::to_implicit(image, converted) {
-            verification::initiate_release(stream, pdu);
             return -5;
         }
         send_request(stream, command, converted, context_id, handshake.maximum)
@@ -281,9 +311,6 @@ export fn send(stream: &mut TcpStream, called_title: str, id: i32, image: &mut B
         verification::abort_association(stream, 6);
         return -3;
     }
-    if !verification::initiate_release(stream, pdu) {
-        return -4;
-    }
     reply.status
 }
 
@@ -303,4 +330,17 @@ fn parses_store_command_and_optional_response_uids() {
     dimse::append_group(output, fields);
     let reply = parse_store(output, true);
     assert(reply.id == 51966 && reply.instance == "" && reply.status == 0);
+}
+
+// MOVE와 GET에서 쓰는 STORE 인코더가 전달받은 HIGH 우선순위를 명령에 기록한다.
+#[test]
+fn encodes_suboperation_priority() {
+    let command = bytes::new(dimse::maximum_command());
+    for originator in ["SALUS_SCU", ""] {
+        bytes::clear(command);
+        encode_store(command, 7, "1.2.3", -1, originator, 51966, 1);
+        let priority = dimse::command_us(command, 1792);
+        let store = parse_store(command, false);
+        assert(priority == 1 && store.id == 7);
+    }
 }

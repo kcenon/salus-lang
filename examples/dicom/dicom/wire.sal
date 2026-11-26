@@ -145,27 +145,84 @@ export fn input_line() -> str {
     text::field(text::field(line, "\r\n", 0), "\n", 0)
 }
 
-export fn read_port() -> i32 {
-    let line = input_line();
+export fn slice_text(input: &mut Bytes, start: i32, count: i32) -> str {
+    let value = bytes::new(count);
+    append_slice(value, input, start, count);
+    let result = bytes::to_text(value);
+    bytes::drop(value);
+    result
+}
+
+export fn printable_ascii(input: &mut Bytes, start: i32, end: i32) -> bool {
+    for index in start..end {
+        let digit = bytes::get(input, index);
+        if digit < 32 || digit > 126 {
+            return false;
+        }
+    }
+    true
+}
+
+export fn decimal(line: str, maximum: i32) -> i32 {
     let length = text::byte_len(line);
     if length < 1 || length > 5 {
-        return 0;
+        return -1;
     }
-    let digits = bytes::from_text(line, 5);
-    var port: i32 = 0;
+    let digits = bytes::from_text(line, length);
+    var value: i32 = 0;
     for index in 0..length {
         let digit = bytes::get(digits, index);
         if digit < 48 || digit > 57 {
             bytes::drop(digits);
-            return 0;
+            return -1;
         }
-        port = port * 10 + digit - 48;
+        value = value * 10 + digit - 48;
     }
     bytes::drop(digits);
-    if port > 65535 {
+    if value > maximum {
+        return -1;
+    }
+    value
+}
+
+export fn read_port() -> i32 {
+    let value = decimal(input_line(), 65535);
+    if value < 0 {
         return 0;
     }
-    port
+    value
+}
+
+export fn ae_title(data: &mut Bytes, start: i32, size: i32) -> str {
+    if size < 1 || size > 16 || !printable_ascii(data, start, start + size) {
+        return "";
+    }
+    var first = start;
+    var end = start + size;
+    while first < end && bytes::get(data, first) == 32 {
+        first += 1;
+    }
+    while end > first && bytes::get(data, end - 1) == 32 {
+        end -= 1;
+    }
+    for index in first..end {
+        if bytes::get(data, index) == 92 {
+            return "";
+        }
+    }
+    slice_text(data, first, end - first)
+}
+
+export fn read_ae_title() -> str {
+    let title = input_line();
+    let size = text::byte_len(title);
+    if size < 1 || size > 16 {
+        return "";
+    }
+    let data = bytes::from_text(title, size);
+    let result = ae_title(data, 0, size);
+    bytes::drop(data);
+    result
 }
 
 export fn read_called_title() -> str {

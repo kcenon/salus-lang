@@ -87,6 +87,7 @@ struct Socket : Resource {
     Fd descriptor;
     std::int32_t port;
     bool failed = false;
+    std::int32_t connect_status = 0;
 };
 
 using Clock = std::chrono::steady_clock;
@@ -158,21 +159,47 @@ std::unique_ptr<Resource> accept(Socket& listener, std::int32_t timeout) {
     }
 }
 
-std::unique_ptr<Resource> connect(std::int32_t port, std::int32_t timeout) {
+struct ConnectTimeout : Error {
+    using Error::Error;
+};
+
+std::unique_ptr<Socket> connect_socket(const sockaddr_in& address, Deadline end) {
+    auto fd = configure(Fd(::socket(AF_INET, SOCK_STREAM, 0)));
+    if (::connect(fd.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) < 0) {
+        if (errno == ETIMEDOUT) throw ConnectTimeout("loopback TCP connect failed");
+        if (errno != EINPROGRESS && errno != EINTR) throw Error("loopback TCP connect failed");
+        const auto ready = wait_for(fd.get(), POLLOUT, end);
+        if (ready == io_timeout) throw ConnectTimeout("loopback TCP connect timed out");
+        if (ready != 0) throw Error("loopback TCP connect failed");
+        int status = 0;
+        socklen_t length = sizeof(status);
+        if (::getsockopt(fd.get(), SOL_SOCKET, SO_ERROR, &status, &length) < 0)
+            throw Error("loopback TCP connect failed");
+        if (status == ETIMEDOUT) throw ConnectTimeout("loopback TCP connect failed");
+        if (status != 0) throw Error("loopback TCP connect failed");
+    }
+    return std::make_unique<Socket>(Kind::Stream, std::move(fd));
+}
+
+std::unique_ptr<Resource> connect(std::int32_t port, std::int32_t timeout, bool recover) {
     if (port == 0) throw Error("TCP connect requires a nonzero port");
     const auto address = loopback(port);
     const auto end = deadline(timeout);
-    auto fd = configure(Fd(::socket(AF_INET, SOCK_STREAM, 0)));
-    if (::connect(fd.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) < 0) {
-        if (errno != EINPROGRESS && errno != EINTR) throw Error("loopback TCP connect failed");
-        const auto ready = wait_for(fd.get(), POLLOUT, end);
-        if (ready != 0) throw Error(ready == io_timeout ? "loopback TCP connect timed out" : "loopback TCP connect failed");
-        int status = 0;
-        socklen_t length = sizeof(status);
-        if (::getsockopt(fd.get(), SOL_SOCKET, SO_ERROR, &status, &length) < 0 || status != 0)
-            throw Error("loopback TCP connect failed");
+    std::int32_t status;
+    try {
+        return connect_socket(address, end);
+    } catch (const ConnectTimeout&) {
+        if (!recover) throw;
+        status = io_timeout;
+    } catch (const Error&) {
+        if (!recover) throw;
+        status = io_error;
     }
-    return std::make_unique<Socket>(Kind::Stream, std::move(fd));
+    // 실패 값도 같은 소유권 규칙을 따르며 열린 디스크립터를 갖지 않는다.
+    auto stream = std::make_unique<Socket>(Kind::Stream, Fd(-1));
+    stream->failed = true;
+    stream->connect_status = status;
+    return stream;
 }
 
 // 한 번의 성공한 recv만 뒤에 붙인다. EOF나 기한 초과에서 임시로 늘린 영역을 버려
@@ -383,7 +410,11 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
     case Op::Listen: return {0, listen(ints[0])};
     case Op::Port: return {resource<Socket>(objects[0], Kind::Listener).port, {}};
     case Op::Accept: return {0, accept(resource<Socket>(objects[0], Kind::Listener), ints[1])};
-    case Op::Connect: return {0, connect(ints[0], ints[1])};
+    case Op::Connect:
+    case Op::TryConnect:
+        return {0, connect(ints[0], ints[1], op == Op::TryConnect)};
+    case Op::ConnectStatus:
+        return {resource<Socket>(objects[0], Kind::Stream).connect_status, {}};
     case Op::Read: return {read(resource<Socket>(objects[0], Kind::Stream),
                                 resource<Buffer>(objects[1], Kind::Bytes), ints[2], ints[3]), {}};
     case Op::Write: return {write(resource<Socket>(objects[0], Kind::Stream),

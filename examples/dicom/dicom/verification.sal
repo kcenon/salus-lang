@@ -21,7 +21,7 @@ export fn receive_failure(stream: &mut TcpStream, code: i32) -> str {
     }
 }
 
-fn reject_association(stream: &mut TcpStream, result: i32) -> str {
+export fn reject_association(stream: &mut TcpStream, result: i32) -> str {
     let source: i32 = if result == -2 {
         2
     } else {
