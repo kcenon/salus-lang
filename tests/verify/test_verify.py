@@ -105,7 +105,7 @@ class VerificationCLI(unittest.TestCase):
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "optional-chain", "channel-ready",
                     "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
                     "local-modules", "literal-range", "div-zero", "overflow-add",
-                    "unit", "unit-alias", "forbidden-unit", "range-boundaries", "range-constant", "integer-unit-loss", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed",
+                    "unit", "unit-alias", "forbidden-unit", "range-boundaries", "range-constant", "f32-range-boundaries", "f32-range-constant", "integer-unit-loss", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed",
                     "explicit-discard", "unused-result", "unused-owned-future", "unused-async-call", "nan-min-max"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         rows = {row["id"]: row for row in result["hazards"]}
@@ -117,7 +117,8 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(rows["HZ-P0-09"]["planned_fixtures"], [])
         self.assertEqual(set(rows["HZ-P0-10"]["cases"]), {"unit-alias", "forbidden-unit"})
         self.assertEqual(rows["HZ-P0-10"]["planned_fixtures"], [])
-        self.assertEqual(rows["HZ-P0-11"]["cases"], ["range-boundaries", "range-constant"])
+        self.assertEqual(rows["HZ-P0-11"]["cases"],
+                         ["range-boundaries", "range-constant", "f32-range-boundaries", "f32-range-constant"])
         self.assertEqual(rows["HZ-P0-11"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-12"]["cases"], ["integer-unit-loss"])
         self.assertEqual(rows["HZ-P0-12"]["planned_fixtures"], [])

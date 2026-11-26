@@ -999,7 +999,8 @@ private:
             store(ins.dst, Type::F64, double_bits(ins.number));
             return;
         case Op::QuietNaN:
-            store(ins.dst, Type::F64, double_bits(quiet_nan));
+            if (slot_type(ins.dst) == Type::F32) store(ins.dst, Type::F32, float32_bits(quiet_nan32));
+            else store(ins.dst, Type::F64, double_bits(quiet_nan));
             return;
         case Op::FloatMin:
         case Op::FloatMax:

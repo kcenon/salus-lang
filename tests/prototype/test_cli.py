@@ -15993,6 +15993,129 @@ fn main() {
         self.assertIn("conflicts with a built-in", self.reject(
             "module proof; import custom.Measurement as f32; fn main() {}", "E_NAME"))
 
+    def test_f32_ranges_check_rounded_values_and_keep_units_and_error_locations(self):
+        self.modules({"measure.sal": """module measure;
+export type Saturation = f32[%] in 0.0..=100.0;
+export fn checked(raw: f32[%]) -> Result<Saturation> {
+    Saturation::new(raw)
+}
+"""})
+        source = """module proof;
+import measure;
+import measure.Saturation as Reading;
+type Window = f32[%] in 100.0..100.00000381469726562500000000000001;
+const UPPER: Reading = Reading::of(100.000003814697265625[%]);
+const NAN: f32[%] = f32::NAN as f32[%];
+constexpr fn upper() -> Reading { Reading::of(100.0[%]) }
+fn fetched(input: f32[%]) -> Result<Reading> { measure::checked(input) }
+fn main() {
+    if let Ok(x) = fetched(100.0[%]) {
+        let copy = x;
+        let a: Option<Reading> = Some(x);
+        let b: Option<measure::Saturation> = Some(copy);
+        io::println(x == UPPER && copy == upper() && a == b);
+        io::println(f"{copy}");
+    }
+    if let Ok(x) = Window::new(100.0[%]) { io::println(x); }
+    if let Err(Error::OutOfRange(_, _, _)) = Window::new(100.00000381469726562500000000000001[%]) {
+        io::println("outside");
+    }
+    if let Err(Error::OutOfRange(file, line, column)) = fetched(NAN) { io::println(f"{file} {line} {column}"); }
+    const LOCAL: Reading = Reading::of(-0.0[%]);
+    io::println(LOCAL == Reading::of(0.0[%]));
+}
+"""
+        self.write(source)
+        expected = (0, "true\n100 %\n100 %\noutside\n1 4 5\ntrue\n", "")
+        self.assert_engines(expected)
+        formatted = self.fmt(source.encode())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines(expected)
+        ir = invoke("emit-llvm", self.source)
+        self.assertEqual((ir.returncode, ir.stderr), (0, ""))
+        for predicate in ("oge", "ole", "olt"):
+            self.assertIn(f"fcmp {predicate} float", ir.stdout)
+        self.assertNotRegex(ir.stdout, r"fcmp (?:fast|nnan|ninf)")
+
+    def test_f32_ranges_reject_bad_bounds_constants_and_unchecked_conversions(self):
+        for declaration, expression, code, hint in (
+            ("type N = f32[%] in 0.0..=100.0;", "N::new(50.0)", "E_UNIT", "expects f32[%]"),
+            ("type N = f32[%] in 0.0..=100.0;", "N::of(50.0[1])", "E_UNIT", "receives f32[1]"),
+            ("type N = f32[%] in 0.0..=100.0;", "N::of(f32::NAN as f32[%])", "E_TYPE", "outside `N` range"),
+            ("type N = f32[%] in 0.0..=100.0;", "N::of(-1.401298464324817e-45[%])", "E_TYPE", "outside `N` range"),
+            ("type N = f32[%] in 0.0..100.0;", "N::of(100.0[%])", "E_TYPE", "outside `N` range"),
+            ("type N = f32[%] in 0.0..=100.0;", "50.0[%] as N", "E_TYPE", "range type cast"),
+            ("type N = f32[%] in 0.0..=100.0;", "N {}", "E_TYPE", "with `new` or `of`"),
+            ("type N = f32[%] in 0.0..=100.0;", "N::of(50.0[%]) as f32[%]", "E_TYPE", "range type cast"),
+            ("type N = f32[%] in 0..=100; type O = f32[%] in 0..=100;", "N::of(50[%]) as O", "E_TYPE", "range type cast"),
+            ("type N = f32[%] in 0.0[1]..=100.0;", "()", "E_UNIT", "base unit of f32[%]"),
+            ("type N = f32[%] in 100.0..100.000003814697265625;", "()", "E_TYPE", "must contain at least one"),
+            ("type N = f32[%] in 100.0..=99.0;", "()", "E_TYPE", "must contain at least one"),
+            ("type N = f32[%] in -1e39..=100.0;", "()", "E_TYPE", "bounds must be finite"),
+            ("type N = f32[%] in 0.0..=f32::NAN;", "()", "E_TYPE", "bounds must be finite"),
+        ):
+            with self.subTest(declaration=declaration, expression=expression):
+                self.assertIn(hint, self.reject(f"module proof;\n{declaration}\nfn main() {{ let _ = {expression}; }}", code))
+        for argument in ("1e39[%]", "-1e39[%]", "huge(3e38[%])"):
+            with self.subTest(argument=argument):
+                self.write("""module proof;
+type N = f32[%] in 0.0..=100.0;
+fn huge(x: f32[%]) -> f32[%] { x * 2.0 }
+fn checked(x: f32[%]) {
+    io::println("entered");
+    let _ = N::new(x);
+}
+fn main() { io::println("before"); checked(ARGUMENT); }
+""".replace("ARGUMENT", argument))
+                failed = invoke("run", "--engine", "ast", self.source)
+                self.assertIn("[E_RUNTIME] numeric overflow", failed.stderr)
+                self.assert_engines((1, "before\n", failed.stderr))
+
+    def test_range_new_preserves_argument_early_exit_and_cleanup(self):
+        self.write("""module proof;
+type Rate = u16 in 0..=350;
+type Sat = f32[%] in 0.0..=100.0;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn early_int() -> Result<Rate> { Rate::new(351) }
+fn early_f32() -> Result<Sat> { Sat::new(101.0[%]) }
+fn from_return_int() -> Result<Rate> {
+    let guard = Guard { label: "return-int" };
+    Rate::new(return early_int())
+}
+fn from_return_f32() -> Result<Sat> {
+    let guard = Guard { label: "return-f32" };
+    Sat::new(return early_f32())
+}
+fn input() -> Result<f32[%]> { Err(Error::OutOfRange(7, 8, 9)) }
+fn from_propagation() -> Result<Sat> {
+    let guard = Guard { label: "propagation" };
+    Sat::new(input()?)
+}
+fn input_int() -> Result<u16> { Err(Error::OutOfRange(10, 11, 12)) }
+fn from_propagation_int() -> Result<Rate> {
+    let guard = Guard { label: "propagation-int" };
+    Rate::new(input_int()?)
+}
+fn main() {
+    if let Err(Error::OutOfRange(file, line, column)) = from_return_int() {
+        io::println(f"{file} {line} {column}");
+    }
+    if let Err(Error::OutOfRange(file, line, column)) = from_return_f32() {
+        io::println(f"{file} {line} {column}");
+    }
+    if let Err(Error::OutOfRange(file, line, column)) = from_propagation() {
+        io::println(f"{file} {line} {column}");
+    }
+    if let Err(Error::OutOfRange(file, line, column)) = from_propagation_int() {
+        io::println(f"{file} {line} {column}");
+    }
+}
+""")
+        self.assert_engines((0, "0 5 34\n0 6 33\n7 8 9\n10 11 12\n",
+                             "audit:return-int\naudit:return-f32\naudit:propagation\naudit:propagation-int\n"))
+
     def test_integer_range_types_keep_nominal_identity_and_checked_copy_values(self):
         root = self.modules({
             "limits.sal": """module limits;
@@ -16079,7 +16202,7 @@ fn main() {
             ("type N = i32 in 2..2;", "", "must contain at least one value"),
             ("type N = i32 in 3..=2;", "", "must contain at least one value"),
             ("type N = i32 in 0..=2.5;", "", "must be integer literals"),
-            ("type N = f64 in 0.0..=5.0;", "", "requires a bare"),
+            ("type N = f64 in 0.0..=5.0;", "", "requires f32 or a bare"),
         ):
             with self.subTest(declaration=declaration, body=body):
                 self.assertIn(hint, self.reject(f"module proof;\n{declaration}\nfn main() {{ {body} }}", "E_TYPE"))

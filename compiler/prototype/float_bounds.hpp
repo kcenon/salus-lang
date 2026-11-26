@@ -16,6 +16,7 @@ inline float float32_arithmetic(char op, float left, float right) {
 }
 
 inline constexpr double quiet_nan = std::numeric_limits<double>::quiet_NaN();
+inline constexpr float quiet_nan32 = std::numeric_limits<float>::quiet_NaN();
 
 // IEEE minimum/maximum을 따르며, NaN인 결과는 정규 quiet NaN으로 낸다.
 inline double float_bound(double left, double right, bool minimum) {

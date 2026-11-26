@@ -50,7 +50,7 @@ struct Frame {
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, UInt8, UInt16, UInt32, Int64, IntegerRange, Float32 };
+                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, UInt8, UInt16, UInt32, Int64, RangeValue, Float32 };
 
 struct StructInfo;
 struct ClosureInfo;
@@ -88,15 +88,20 @@ struct VariantInfo : FieldLayout {
 };
 
 // 타입의 식별은 선언 하나(이 객체의 주소)다. 이름과 레이아웃이 같아도 다른 모듈의 선언이면 다른 타입이다.
-struct IntegerRange {
-    Kind base;
-    std::int64_t lower;
-    std::int64_t upper;
+template<class Scalar>
+struct RangeBounds {
+    Scalar lower;
+    Scalar upper;
     bool inclusive;
 
-    bool contains(std::int64_t value) const {
+    bool contains(Scalar value) const {
         return value >= lower && (inclusive ? value <= upper : value < upper);
     }
+};
+
+struct BoundedRange {
+    Type base;
+    std::variant<RangeBounds<std::int64_t>, RangeBounds<float>> bounds;
 };
 
 struct StructInfo : FieldLayout {
@@ -117,13 +122,13 @@ struct StructInfo : FieldLayout {
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
     bool protected_fields = false;
-    std::optional<IntegerRange> integer_range;
+    std::optional<BoundedRange> bounded_range;
     enum class State { New, Resolving, Ready } state = State::New;
     int depth = 0;
 };
 
 inline Kind scalar_storage_kind(const Type& type) {
-    return type.kind == Kind::IntegerRange ? type.structure->integer_range->base : type.kind;
+    return type.kind == Kind::RangeValue ? type.structure->bounded_range->base.kind : type.kind;
 }
 
 using StructTable = std::map<std::string, StructInfo>;
@@ -165,7 +170,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
-                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, DurationFromSeconds, IntegerRangeNew };
+                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, DurationFromSeconds, BoundedRangeNew };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
@@ -211,6 +216,7 @@ struct ExprInfo {
     std::vector<std::size_t> field_indices; // 소스 순서의 초기화자다.
     bool unit_result_argument = false; // 값 없는 Ok 인자도 효과를 평가한다.
     std::optional<std::int64_t> i64_literal;
+    std::optional<float> f32_literal; // 컴파일할 때 검사를 마친 범위 값이다.
     std::optional<std::uint32_t> unsigned_literal;
     std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
     bool explicit_nan = false; // f64::NAN 또는 같은 값을 담은 모듈 상수다.
@@ -352,6 +358,7 @@ struct BindingType : Type {
     std::optional<std::int32_t> constant_i32{};
     std::optional<std::uint32_t> constant_unsigned{};
     std::optional<std::int64_t> constant_i64{};
+    std::optional<float> constant_f32{};
 };
 
 struct CellBindings {

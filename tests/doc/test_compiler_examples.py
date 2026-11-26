@@ -832,7 +832,7 @@ struct audit { fn recoveries() -> Feed { feed() } }
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "20 kg/m/m\n", ""), result)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
-    def test_original_heart_rate_range_lines_execute_while_float_and_code_remain_blocked(self):
+    def test_original_numeric_range_lines_execute_while_code_macros_remain_blocked(self):
         path = "docs/03-safety.md"
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 129))
         marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
@@ -843,24 +843,20 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual((first["line"], first["column"], first["code"], first["origin"]),
                          (135, 34, "E_SYNTAX", "source"))
         self.assertIn("found '!'", first["message"])
-        spo2 = self.put("spo2.sal", "module spo2_witness;\n" + "\n" * 128 +
-                        snippet.lines[130 - snippet.line] + "\n")
-        rejected = subprocess.run([SALUS, "check", "--library", spo2], capture_output=True, text=True, timeout=10)
-        self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
-        self.assertIn(f"{spo2}:130:18: [E_TYPE] a range type requires a bare", rejected.stderr)
-        lines = [snippet.lines[row - snippet.line] for row in (129, 132, 133)]
+        lines = [snippet.lines[row - snippet.line] for row in (129, 130, 132, 133)]
         self.assertEqual(sha256("\n".join(lines).encode()).hexdigest(),
-                         "836ea90e301a5d0664c46bdd343ab65d5e1ddefaf5291cce369e89d299552224")
-        reduced = "module heart_witness;\n" + "\n" * 127 + lines[0] + """
+                         "3e15ae04c44ef7bc570ae71918131ba2b7a5bbf874f232de9489902ce19304e8")
+        reduced = "module range_witness;\n" + "\n" * 127 + "\n".join(lines[:2]) + """
 fn check(raw: u16) -> Result<bool> {
-
-""" + "\n".join(lines[1:]) + """
+""" + "\n".join(lines[2:]) + """
 Ok(hr == MAX_HR)
 }
 fn main() {
     if let Ok(same) = check(300) { io::println(same); }
     if let Ok(same) = check(350) { io::println(same); }
     if let Err(Error::OutOfRange(file, line, column)) = check(351) { io::println(f"{file} {line} {column}"); }
+    if let Ok(top) = SpO2::new(100.0[%]) { io::println(top == SpO2::of(100.0[%])); }
+    if let Err(Error::OutOfRange(_, _, _)) = SpO2::new(f32::NAN as f32[%]) { io::println("outside"); }
 }
 """
         source = self.put("range.sal", reduced)
@@ -869,7 +865,7 @@ fn main() {
         self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""))
         for command in ([SALUS, "run", "--engine", "ast", source], [SALUS, "run", "--engine", "mir", source], [binary]):
             run = subprocess.run(command, capture_output=True, text=True, timeout=10)
-            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "true\nfalse\n0 132 10\n", ""))
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "true\nfalse\n0 132 10\ntrue\noutside\n", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_constexpr_crc_signature_is_checked_without_a_compile_time_value(self):

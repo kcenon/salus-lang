@@ -160,7 +160,7 @@ constexpr const char* atomic_name = "AtomicI32";
 
 Type struct_type(const StructInfo& structure) {
     Type t;
-    t.kind = structure.decl->range_type ? Kind::IntegerRange : Kind::Struct;
+    t.kind = structure.decl->range_type ? Kind::RangeValue : Kind::Struct;
     t.structure = &structure;
     return t;
 }
@@ -273,7 +273,7 @@ bool equatable(const Type& type) {
     const Type* payload = &type;
     while (is_option(*payload)) payload = &option_payload(*payload->structure);
     return ordered_scalar(payload->kind) || payload->kind == Kind::Bool ||
-        payload->kind == Kind::Text || payload->kind == Kind::JobPriority || payload->kind == Kind::IntegerRange;
+        payload->kind == Kind::Text || payload->kind == Kind::JobPriority || payload->kind == Kind::RangeValue;
 }
 
 bool widens_to_i64(Kind kind) {
@@ -323,7 +323,7 @@ bool same_type(const Type& a, const Type& b) {
         return a.shared_structure == b.shared_structure;
     case Kind::Closure:
         return a.closure == b.closure && a.shared_structure == b.shared_structure;
-    case Kind::IntegerRange:
+    case Kind::RangeValue:
         return a.structure == b.structure;
     case Kind::Struct:
         if (a.shared_structure != b.shared_structure || a.exclusive_structure != b.exclusive_structure) return false;
@@ -389,7 +389,7 @@ std::string payload_spelling(const Type& type);
 
 std::string type_text(const Type& t) {
     switch (t.kind) {
-    case Kind::IntegerRange:
+    case Kind::RangeValue:
         return t.structure->module.empty() ? t.structure->decl->name :
             t.structure->module + "::" + t.structure->decl->name;
     case Kind::Void:
@@ -1230,7 +1230,7 @@ private:
                 value = analysis_.exprs.at(&expr);
             } else {
                 if (type.kind != Kind::Int32 && type.kind != Kind::Int64 && type.kind != Kind::Number &&
-                    type.kind != Kind::Bool && type.kind != Kind::Float32 && type.kind != Kind::IntegerRange &&
+                    type.kind != Kind::Bool && type.kind != Kind::Float32 && type.kind != Kind::RangeValue &&
                     (type.kind != Kind::Text || type.owned_text || type.text_view))
                     fail(constant.type.pos, "E_TYPE", "a module const requires a supported scalar value type");
                 require_constant_expression(expr);
@@ -1247,8 +1247,10 @@ private:
         return constant_values_.emplace(&constant, std::move(value)).first->second;
     }
 
-    bool builtin_nan(const Expr& e) const {
-        return e.text == "f64::NAN" && !imported_module("f64", e.text, e.pos);
+    std::optional<Kind> builtin_nan(const Expr& e) const {
+        if (e.text == "f64::NAN" && !imported_module("f64", e.text, e.pos)) return Kind::Number;
+        if (e.text == "f32::NAN" && !imported_module("f32", e.text, e.pos)) return Kind::Float32;
+        return std::nullopt;
     }
 
     bool builtin_duration_constructor(const Expr& e) const {
@@ -1262,14 +1264,15 @@ private:
 
     static bool constexpr_cast(const Expr& e) {
         return e.kind == Expr::Kind::Cast &&
-            (e.text.starts_with("i32[") || e.text.starts_with("i64[") || e.text == "Duration");
+            (e.text.starts_with("i32[") || e.text.starts_with("i64[") || e.text == "Duration" ||
+             e.text == "f32" || e.text.starts_with("f32["));
     }
 
     void require_constant_expression(const Expr& e, const Scope* locals = nullptr) const {
         using K = Expr::Kind;
         if (e.kind == K::Name) {
             if (const auto* local = locals ? locals->find(e.text) : nullptr) {
-                if (local->constant_i32 || local->constant_unsigned || local->constant_i64) return;
+                if (local->constant_i32 || local->constant_unsigned || local->constant_i64 || local->constant_f32) return;
                 fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
             }
             if (builtin_nan(e)) return;
@@ -1292,7 +1295,7 @@ private:
     static bool constexpr_scalar(const Type& type) {
         return type.kind == Kind::Int32 || type.kind == Kind::Int64 || is_unsigned_integer(type.kind) ||
                type.kind == Kind::Bool || type.kind == Kind::Number || type.kind == Kind::Float32 ||
-               type.kind == Kind::IntegerRange ||
+               type.kind == Kind::RangeValue ||
                (type.kind == Kind::Text && !type.owned_text && !type.text_view);
     }
 
@@ -1329,7 +1332,7 @@ private:
             fail(e.pos, "E_TYPE", "unsupported binary operator in constexpr fn");
         case K::Cast:
             if (constexpr_cast(e)) break;
-            fail(e.pos, "E_TYPE", "constexpr fn supports only integer unit casts");
+            fail(e.pos, "E_TYPE", "constexpr fn supports only integer unit casts and f32 identity or unit attachment");
         default:
             fail(e.pos, "E_TYPE", "constexpr fn requires a pure scalar expression");
         }
@@ -1425,6 +1428,7 @@ private:
         ExprInfo folded = info;
         folded.i32_literal = value.i32_literal;
         folded.i64_literal = value.i64_literal;
+        folded.f32_literal = value.f32_literal;
         folded.unsigned_literal = value.unsigned_literal;
         folded.constant_scalar = std::move(value.constant_scalar);
         folded.explicit_nan = value.explicit_nan;
@@ -1446,6 +1450,7 @@ private:
     static bool constant_compare(std::string_view op, const ExprInfo& left, const ExprInfo& right) {
         if (left.i32_literal) return compare_numbers(op, *left.i32_literal, *right.i32_literal);
         if (left.i64_literal) return compare_numbers(op, *left.i64_literal, *right.i64_literal);
+        if (left.f32_literal) return compare_numbers(op, *left.f32_literal, *right.f32_literal);
         if (left.unsigned_literal) return compare_numbers(op, *left.unsigned_literal, *right.unsigned_literal);
         if (const auto* number = std::get_if<float>(&left.constant_scalar))
             return compare_numbers(op, *number, std::get<float>(right.constant_scalar));
@@ -1464,7 +1469,7 @@ private:
                 fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
             return info;
         }
-        if (info.i32_literal || info.i64_literal || info.unsigned_literal || info.explicit_nan) return info;
+        if (info.i32_literal || info.i64_literal || info.unsigned_literal || info.f32_literal || info.explicit_nan) return info;
         if (e.kind == K::String) info.constant_scalar = e.text;
         else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
         else if (e.kind == K::Number) {
@@ -1489,6 +1494,11 @@ private:
             throw ConstantReturn{e.args.empty() ? ExprInfo{} : fold_constant(e.args.front(), scope, remaining)};
         } else if (constexpr_cast(e)) {
             const auto input = fold_constant(e.args.front(), scope, remaining);
+            if (info.type.kind == Kind::Float32) {
+                info.constant_scalar = std::get<float>(input.constant_scalar);
+                info.explicit_nan = input.explicit_nan;
+                return info;
+            }
             try {
                 if (info.type.kind == Kind::Int64)
                     info.i64_literal = eval_i64_scale(*input.i64_literal, info.i64_scale, e.pos);
@@ -1882,7 +1892,7 @@ private:
             require_visible(option_payload(*leaf.structure), at, what);
             return;
         }
-        const auto* structure = leaf.kind == Kind::Struct || leaf.kind == Kind::IntegerRange ? leaf.structure : nullptr;
+        const auto* structure = leaf.kind == Kind::Struct || leaf.kind == Kind::RangeValue ? leaf.structure : nullptr;
         if (structure && structure->tuple) {
             for (const Type& field : structure->fields) require_visible(field, at, what);
             return;
@@ -2007,10 +2017,37 @@ private:
             fail(pos, "E_NAME", "type `" + name + "` conflicts with a built-in type");
     }
 
-    IntegerRange resolve_integer_range(const RangeTypeDeclaration& declaration) const {
+    template<class Scalar>
+    static RangeBounds<Scalar> checked_bounds(Scalar lower, Scalar upper, const Expr& interval) {
+        const bool inclusive = is_inclusive_range(interval.text);
+        if (lower > upper || (lower == upper && !inclusive))
+            fail(interval.pos, "E_TYPE", "a range type must contain at least one value");
+        return {lower, upper, inclusive};
+    }
+
+    static float parse_float32_bound(const Expr& e, const Type& base) {
+        const bool signed_literal = e.kind == Expr::Kind::Unary && (e.text == "-" || e.text == "+");
+        const Expr& literal = signed_literal ? e.args.front() : e;
+        if (literal.kind != Expr::Kind::Number)
+            fail(e.pos, "E_TYPE", "f32 range bounds must be finite numeric literals");
+        if (!literal.unit.empty() && (!base.quantity || parse_unit(literal.unit, literal.pos) != base.unit))
+            fail(literal.pos, "E_UNIT", "a range bound must use the base unit of " + type_text(base));
+        const auto magnitude = parse_number<float>(literal.text);
+        if (!magnitude || !std::isfinite(*magnitude))
+            fail(e.pos, "E_TYPE", "f32 range bounds must be finite numeric literals");
+        return signed_literal && e.text == "-" ? -*magnitude : *magnitude;
+    }
+
+    BoundedRange resolve_bounded_range(const RangeTypeDeclaration& declaration) const {
         const auto type = resolve_type(declaration.base);
+        const auto& interval = declaration.interval;
+        if (type.kind == Kind::Float32) {
+            const auto lower = parse_float32_bound(interval.args[0], type);
+            const auto upper = parse_float32_bound(interval.args[1], type);
+            return {type, checked_bounds(lower, upper, interval)};
+        }
         if (type.quantity || (type.kind != Kind::Int32 && type.kind != Kind::Int64 && !is_unsigned_integer(type.kind)))
-            fail(declaration.base.pos, "E_TYPE", "a range type requires a bare i32, i64, u8, u16 or u32 base");
+            fail(declaration.base.pos, "E_TYPE", "a range type requires f32 or a bare i32, i64, u8, u16 or u32 base");
         const auto maximum = type.kind == Kind::Int32 ? std::numeric_limits<std::int32_t>::max() :
             is_unsigned_integer(type.kind) ? static_cast<std::int64_t>(unsigned_max(type.kind)) :
             std::numeric_limits<std::int64_t>::max();
@@ -2029,13 +2066,9 @@ private:
             const auto value = static_cast<std::int64_t>(*magnitude);
             return negative ? -value : value;
         };
-        const auto& interval = declaration.interval;
         const auto lower = bound(interval.args[0]);
         const auto upper = bound(interval.args[1]);
-        const bool inclusive = is_inclusive_range(interval.text);
-        if (lower > upper || (lower == upper && !inclusive))
-            fail(interval.pos, "E_TYPE", "a range type must contain at least one value");
-        return {type.kind, lower, upper, inclusive};
+        return {type, checked_bounds(lower, upper, interval)};
     }
 
     void collect_structures() {
@@ -2074,7 +2107,7 @@ private:
                     fail(decl.type_parameter->pos, "E_NAME", "choose a struct type parameter distinct from built-in types");
                 continue;
             }
-            if (decl.range_type) info.integer_range = resolve_integer_range(*decl.range_type);
+            if (decl.range_type) info.bounded_range = resolve_bounded_range(*decl.range_type);
             collect_fields(info, decl.fields, decl.name);
             if (!decl.variants) continue;
             for (const EnumVariant& variant : *decl.variants) {
@@ -2112,7 +2145,7 @@ private:
             fail(statement.pos, "E_NAME", std::string(is_marker ? "marker" : "struct") +
                  " `" + statement.name + "` is declared twice in this block");
         const auto range = statement.range_type ?
-            std::optional{resolve_integer_range(*statement.range_type)} : std::nullopt;
+            std::optional{resolve_bounded_range(*statement.range_type)} : std::nullopt;
         const auto [definition, added] = local_declarations_.try_emplace(&statement, nullptr);
         if (!added) {
             scope.locals.emplace(statement.name, definition->second);
@@ -2124,7 +2157,7 @@ private:
         marker.declaration.marker = is_marker;
         marker.declaration.omitted_body = statement.omitted_structure_body;
         marker.declaration.range_type = statement.range_type;
-        marker.info.integer_range = range;
+        marker.info.bounded_range = range;
         const std::string& module = statement.pos.file == 0 ? program_.module_name :
                                     program_.modules.at(statement.pos.file).name;
         marker.info.decl = &marker.declaration;
@@ -3464,14 +3497,14 @@ private:
         ExprInfo constant;
         if (st.is_const) {
             bound = resolve_type(st.annotation);
-            if (is_i32_quantity(bound) || bound.kind == Kind::IntegerRange) {
+            if (is_i32_quantity(bound) || bound.kind == Kind::RangeValue) {
                 require_constant_expression(value, &scope);
                 require_signature_type(bound, check_constant_value(value, scope, bound), value.pos, "const initializer");
                 auto folded = fold_constant(value);
                 constant = folded;
                 analysis_.exprs.at(&value) = std::move(folded);
             } else if (!is_unsigned_integer(bound.kind)) {
-                fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16, u32, i32[unit] or an integer range type");
+                fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16, u32, i32[unit] or a range type");
             } else constant.unsigned_literal = check_const_unsigned(value, bound, false, &scope);
         } else if (value.kind == Expr::Kind::MoveClosure || value.kind == Expr::Kind::Closure) {
             if (st.is_mutable || in_cell_ || !st.annotation.name.empty())
@@ -3498,6 +3531,7 @@ private:
         binding.constant_i32 = constant.i32_literal;
         binding.constant_unsigned = constant.unsigned_literal;
         binding.constant_i64 = constant.i64_literal;
+        binding.constant_f32 = constant.f32_literal;
         return analysis_.exprs.at(&st.values.front()).type;
     }
 
@@ -3595,7 +3629,7 @@ private:
             }
         }
         const std::string note = ((expected.kind == Kind::Struct && actual.kind == Kind::Struct) ||
-                                  (expected.kind == Kind::IntegerRange && actual.kind == Kind::IntegerRange))
+                                  (expected.kind == Kind::RangeValue && actual.kind == Kind::RangeValue))
             ? distinct_note(*expected.structure, *actual.structure) : std::string();
         fail(pos, "E_TYPE",
              what + " expects " + type_text(expected) + " but receives " + type_text(actual) + note);
@@ -4952,11 +4986,12 @@ private:
                 if (constant->pos.file != e.pos.file) require_visible(value.type, e.pos, "constant `" + e.text + "`");
                 return record(e, value);
             }
-        if (builtin_nan(e)) {
+        if (const auto kind = builtin_nan(e)) {
             ExprInfo info;
-            info.type = number_type(Unit{}, false);
+            info.type = simple_type(*kind);
             info.explicit_nan = true;
-            info.constant_scalar = quiet_nan;
+            if (*kind == Kind::Float32) info.constant_scalar = quiet_nan32;
+            else info.constant_scalar = quiet_nan;
             return record(e, std::move(info));
         }
         if (e.text == "Option::None" && !imported_module("Option", e.text, e.pos) && !associated_callee(e.text, e.pos))
@@ -4988,6 +5023,7 @@ private:
             info.i32_literal = type->constant_i32;
             info.unsigned_literal = type->constant_unsigned;
             info.i64_literal = type->constant_i64;
+            info.f32_literal = type->constant_f32;
             return record(e, std::move(info));
         }
         if (function_name(e)) {
@@ -5274,8 +5310,8 @@ private:
                 return check_user_call(e, **local, path, scope);
         if (e.text.find("::") == e.text.rfind("::") && named_constant(e))
             fail(e.pos, "E_NAME", "`" + e.text + "` is a constant and cannot be called");
-        if (const auto* range = integer_range_owner(path, e.pos))
-            return check_integer_range_constructor(e, path, scope, *range);
+        if (const auto* range = bounded_range_owner(path, e.pos))
+            return check_bounded_range_constructor(e, path, scope, *range);
         if (const Function* associated = associated_callee(path, e.pos))
             return check_user_call(e, *associated, path, scope);
         const auto* owner = enum_owner(path, e.pos);
@@ -5556,7 +5592,7 @@ private:
 
     // 인자 목록은 소스 순서 그대로 두고 슬롯 대응만 만든다. 생략된 슬롯에는 선언에서
     // 검사한 기본식을 연결한다. 클로저 캡처의 숨은 슬롯은 이름 인자에서 접근할 수 없다.
-    const StructInfo* integer_range_owner(const std::string& path, Position at) const {
+    const StructInfo* bounded_range_owner(const std::string& path, Position at) const {
         const auto last = path.rfind("::");
         if (last == path.npos) return nullptr;
         const std::string_view member = std::string_view(path).substr(last + 2);
@@ -5580,23 +5616,23 @@ private:
             if (!is_identifier(qualifier) || !is_identifier(type)) return nullptr;
             owner = foreign_type(qualifier, type, path, at);
         }
-        return owner && owner->integer_range ? owner : nullptr;
+        return owner && owner->bounded_range ? owner : nullptr;
     }
 
-    Type check_integer_range_constructor(const Expr& e, const std::string& path, const Scope& scope,
+    Type check_bounded_range_constructor(const Expr& e, const std::string& path, const Scope& scope,
                                          const StructInfo& range) {
         require_arity(e, path, 1, e.args.size());
         const Expr& arg = e.args.front();
-        const auto underlying = simple_type(range.integer_range->base);
+        const auto& underlying = range.bounded_range->base;
         if (path.ends_with("::new")) {
             if (checking_constant_value_ || (current_function_ && current_function_->is_constexpr))
                 fail(e.pos, "E_TYPE", "constant range values must use `of`");
             const auto actual = check_expected(arg, scope, underlying);
             require_signature_type(underlying, actual, arg.pos, "argument of `" + path + "`");
-            if (actual.kind == Kind::Never) return record(e, actual);
             ExprInfo info;
-            info.builtin = Builtin::IntegerRangeNew;
-            info.type = struct_type(*explicit_result(struct_type(range), checked_error_type(), e.pos));
+            info.builtin = Builtin::BoundedRangeNew;
+            info.type = actual.kind == Kind::Never ? actual :
+                struct_type(*explicit_result(struct_type(range), checked_error_type(), e.pos));
             return record(e, std::move(info));
         }
 
@@ -5609,14 +5645,23 @@ private:
                                    "argument of `" + path + "`");
             value = fold_constant(arg);
         }
-        const auto bounded = value.unsigned_literal ? static_cast<std::int64_t>(*value.unsigned_literal) :
-            value.i64_literal ? *value.i64_literal : static_cast<std::int64_t>(*value.i32_literal);
-        if (!range.integer_range->contains(bounded)) {
-            const auto& interval = *range.integer_range;
+        const auto reject = [&](std::string lower, std::string upper, bool inclusive) {
             fail(arg.pos, "E_TYPE", "constant is outside `" + type_text(struct_type(range)) + "` range " +
-                 std::to_string(interval.lower) + (interval.inclusive ? "..=" : "..") + std::to_string(interval.upper));
-        }
+                 lower + (inclusive ? "..=" : "..") + upper);
+        };
         ExprInfo result;
+        if (const auto* bounds = std::get_if<RangeBounds<float>>(&range.bounded_range->bounds)) {
+            const auto bounded = std::get<float>(value.constant_scalar);
+            if (!bounds->contains(bounded))
+                reject(format_float32(bounds->lower), format_float32(bounds->upper), bounds->inclusive);
+            result.f32_literal = bounded;
+        } else {
+            const auto& integers = std::get<RangeBounds<std::int64_t>>(range.bounded_range->bounds);
+            const auto bounded = value.unsigned_literal ? static_cast<std::int64_t>(*value.unsigned_literal) :
+                value.i64_literal ? *value.i64_literal : static_cast<std::int64_t>(*value.i32_literal);
+            if (!integers.contains(bounded))
+                reject(std::to_string(integers.lower), std::to_string(integers.upper), integers.inclusive);
+        }
         result.type = struct_type(range);
         result.i32_literal = value.i32_literal;
         result.i64_literal = value.i64_literal;
@@ -6947,8 +6992,8 @@ private:
         // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
         const Type target = scoped_type(e.text, e.pos);
         if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
-            !is_i32_quantity(target) && !is_i64_quantity(target))
-            fail(e.pos, "E_TYPE", "constexpr evaluation supports only integer unit casts");
+            !is_i32_quantity(target) && !is_i64_quantity(target) && target.kind != Kind::Float32)
+            fail(e.pos, "E_TYPE", "constexpr evaluation supports only integer unit casts and f32 identity or unit attachment");
         const Expr& operand = e.args.front();
         const Type source = is_i64_quantity(target) && integer_quantity_literal(operand)
             ? *check_i64_literal(operand, target, false) : check_expected(operand, scope, target);
@@ -6979,6 +7024,10 @@ private:
                  "a cast cannot create protected data from " + type_text(source) +
                      "; construct it with `Phi::new(...)`");
         }
+        if (source.kind == Kind::RangeValue || target.kind == Kind::RangeValue) {
+            require_assignable(target, source, e.pos, "range type cast");
+            return record(e, std::move(info));
+        }
         if (source.kind == Kind::Float32 || target.kind == Kind::Float32) {
             if (source.kind == Kind::Float32 && (target.kind == Kind::Float32 || target.kind == Kind::Number)) {
                 if (source.unit == target.unit && source.quantity == target.quantity)
@@ -6989,10 +7038,6 @@ private:
             }
             fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target) +
                  " without losing values");
-        }
-        if (source.kind == Kind::IntegerRange || target.kind == Kind::IntegerRange) {
-            require_assignable(target, source, e.pos, "range type cast");
-            return record(e, std::move(info));
         }
         if (is_i64_quantity(source) || is_i64_quantity(target)) {
             if (!target.quantity)
@@ -7282,8 +7327,8 @@ std::string display(const Value& value, const Type& type) {
         return std::to_string(value.i64) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
     case Kind::UInt8: case Kind::UInt16: case Kind::UInt32:
         return std::to_string(unsigned_value(value, type.kind));
-    case Kind::IntegerRange:
-        return std::to_string(to_i64(value, scalar_storage_kind(type)));
+    case Kind::RangeValue:
+        return display(value, type.structure->bounded_range->base);
     case Kind::Range:
         return value.range.text();
     case Kind::Bool:
@@ -7302,7 +7347,7 @@ std::string display(const Value& value, const Type& type) {
 
 std::string console_value(const Value& value, const Type& type) {
     switch (type.kind) {
-    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::Int64: case Kind::IntegerRange:
+    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::Int64: case Kind::RangeValue:
     case Kind::Number: case Kind::Float32: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
         return display(value, type);
     case Kind::Void: return {};
@@ -7963,6 +8008,11 @@ private:
             v.i64 = *meta.i64_literal;
             co_return v;
         }
+        if (meta.f32_literal) {
+            Value v;
+            v.number32 = *meta.f32_literal;
+            co_return v;
+        }
         if (meta.unsigned_literal) co_return make_unsigned(*meta.unsigned_literal, scalar_storage_kind(meta.type));
         if (meta.i32_literal) {
             Value v;
@@ -8331,10 +8381,13 @@ private:
         }
         case Builtin::StringFrom:
             co_return co_await borrow(e.args.front(), env);
-        case Builtin::IntegerRangeNew: {
+        case Builtin::BoundedRangeNew: {
             const Value input = co_await eval(e.args.front(), env);
-            const auto& range = *result_success_type(*meta.type.structure).structure->integer_range;
-            if (range.contains(to_i64(input, range.base))) co_return make_variant(meta.type.structure, 0, {input});
+            const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
+            const auto* floating = std::get_if<RangeBounds<float>>(&range.bounds);
+            const bool valid = floating ? floating->contains(input.number32) :
+                std::get<RangeBounds<std::int64_t>>(range.bounds).contains(to_i64(input, range.base.kind));
+            if (valid) co_return make_variant(meta.type.structure, 0, {input});
             co_return out_of_range(e.pos, meta.type.structure);
         }
         case Builtin::TryFromU8: {
@@ -9107,7 +9160,7 @@ std::string detail::type_identity(const Type& type) {
     }
     if (type.kind == Kind::Array)
         return "[" + type_identity(*type.element) + ";" + std::to_string(type.length) + "]";
-    if (type.kind == Kind::IntegerRange) {
+    if (type.kind == Kind::RangeValue) {
         const Structure& decl = *type.structure->decl;
         return "range:" + scoped_name(decl.pos.file, decl.name) + "@" + position_text(decl.pos);
     }

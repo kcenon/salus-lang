@@ -14,7 +14,7 @@
 | HZ-P0-08 | 실수 `min`·`max` | NaN을 한계값으로 잘라 정상 수치로 쓴다. | 유효하지 않은 입력이 상한이나 하한으로 표시된다. | 어느 피연산자가 NaN이든 NaN을 전파한다. 유한한 두 값도 함께 비교한다. | `case:nan-min-max`, `tests/run/p0-nan-min-max.sal` |
 | HZ-P0-09 | `Result`와 퓨처 | 함수 호출문만 쓰면 반환된 오류나 미완료 작업도 처리된다고 생각한다. | 실패가 처리된 것처럼 다음 단계가 진행된다. | 사용하지 않은 결과를 정적으로 거부하고 의도적인 버림에는 명시적 표기를 요구한다. | `CL-08`, `case:explicit-discard`, `case:unused-result`, `case:unused-owned-future`, `case:unused-async-call`, `tests/run/p0-explicit-discard.sal`, `tests/ui/p0-unused-result.sal`, `tests/ui/p0-unused-owned-future.sal`, `tests/ui/p0-unused-async-call.sal` |
 | HZ-P0-10 | 단위 별칭 | 임의의 약어를 정규 단위와 바꿔 쓸 수 있다고 생각한다. | 입력 의도와 다른 단위의 양이 저장된다. | 허용한 `mcg`는 `ug`와 같은 값으로 읽고, 금지한 부피 약어 `cc`는 거부하며 `mL`를 제시한다. | `case:unit-alias`, `case:forbidden-unit`, `tests/run/p0-unit-alias.sal`, `tests/ui/p0-forbidden-unit.sal` |
-| HZ-P0-11 | 범위 타입 | 기본 숫자 타입에 들어가는 값이면 도메인의 경계 밖에서도 생성될 것으로 예상한다. | 허용 범위 밖의 값이 유효한 값으로 전달된다. | 범위 타입 생성 시 선언한 경계로 값을 검사한다. 포함 상한과 제외 상한의 안팎, 상수 생성의 거부를 대조한다. | `CL-12`, `case:range-boundaries`, `case:range-constant`, `tests/run/p0-range-boundaries.sal`, `tests/ui/p0-range-of.sal` |
+| HZ-P0-11 | 범위 타입 | 기본 숫자 타입에 들어가는 값이면 도메인의 경계 밖에서도 생성될 것으로 예상한다. | 허용 범위 밖의 값이 유효한 값으로 전달된다. | 범위 타입 생성 시 선언한 경계로 값을 검사한다. 정수와 binary32의 포함 상한·제외 상한 및 상수 생성 거부를 대조한다. | `CL-12`, `case:range-boundaries`, `case:range-constant`, `case:f32-range-boundaries`, `case:f32-range-constant`, `tests/run/p0-range-boundaries.sal`, `tests/ui/p0-range-of.sal`, `tests/run/p0-f32-range-boundaries.sal`, `tests/ui/p0-f32-range-of.sal` |
 | HZ-P0-12 | 정수 단위 환산 | 1500 ms를 정수 초로 바꿀 때 나머지가 그대로 보존된다고 생각한다. | 정수 나눗셈이 시간을 조용히 줄인다. | 큰 단위로 나누는 정수 `as`를 거부한다. 호출자가 검사 환산이나 반올림 방식을 선택한다. | `case:integer-unit-loss`, `tests/ui/p0-integer-unit.sal` |
 | HZ-P0-13 | 옵셔널 체인 `?.` | 중간 값이 없어도 뒤에 붙은 첨자의 인자는 평가될 것으로 생각한다. | 건너뛰어야 할 부작용이 실행되거나 필요한 처리가 생략된다. | `None`에서는 이어지는 후위 연산 전체를 건너뛴다. `Some`에서는 같은 경로에서 실제 값을 읽는다. | `tests/run/p0-optional-chain.sal`, `case:optional-chain` |
 | HZ-P0-14 | 단위 표시와 입력 | 단위 없는 숫자나 자릿수가 달라진 표시를 그대로 받아들인다. | 사용자가 값의 크기나 측정 정밀도를 다르게 읽는다. | 표시·입력 API의 단위·정밀도 정책과 입력 거부를 검증한다. 실제 화면은 사용적합성 검토에서 확인한다. | `CL-23` |
@@ -57,7 +57,7 @@ HZ-P0-08은 동결된 원본을 변경하지 않고 실행한다. 두 피연산�
 
 HZ-P0-12는 `python3 -IB tools/verify.py --hazard HZ-P0-12`에서 동결 원본의 **5:13** `E_UNIT`과 나머지 손실 가능 진단을 확인한다. 같은 차원과 원점의 정수 배율과 오버플로는 세 실행기에서 별도로 대조했다. 이 통제를 등록했을 때 기본 검수 51/51, 위해 소스 문법 10/10을 통과했다. 당시 통제 23건 중 12건이 실행 검수를 통과했고 11건은 `design_only`였다. [동결 원본](../tests/ui/p0-integer-unit.sal) · [정수 환산 근거](../docs/prereg/p1a-doc-typecheck.md#손실-없는-i32-단위-환산)
 
-HZ-P0-11은 `python3 -IB tools/verify.py --hazard HZ-P0-11`에서 정수 범위 생성 두 사례를 통과했다. 동적 `new`는 포함 상한과 제외 상한의 안팎을 대조하며, 범위 밖의 상수 `of`는 **3:46**에서 `E_TYPE`으로 거부한다. 기본 검수는 53/53, 위해 소스 문법은 12/12다. 통제 23건 중 13건이 실행 검수를 통과했고 10건은 `design_only`다. [동적 실행](../tests/run/p0-range-boundaries.sal) · [상수 거부](../tests/ui/p0-range-of.sal) · [원문과 구현 범위](../docs/prereg/p1a-doc-typecheck.md#정수-기반-명목-범위-타입)
+HZ-P0-11은 정수 범위의 동적 생성과 상수 거부를 처음 등록했을 때 기본 검수 53/53, 위해 소스 문법 12/12를 통과했다. 현재 `python3 -IB tools/verify.py --hazard HZ-P0-11`은 정수와 binary32의 동적 경계·상수 거부 네 사례를 통과한다. 상수 `of`는 정수 사례의 **3:46**, binary32 사례의 **3:32**에서 `E_TYPE`을 낸다. 기본 검수는 55/55, 위해 소스 문법은 14/14다. 통제 23건 중 13건이 실행 검수를 통과했고 10건은 `design_only`다. [정수 실행](../tests/run/p0-range-boundaries.sal) · [binary32 실행](../tests/run/p0-f32-range-boundaries.sal) · [binary32 상수 거부](../tests/ui/p0-f32-range-of.sal) · [원문 대조](../docs/prereg/p1a-doc-typecheck.md#binary32-기반-명목-범위-타입)
 
 HZ-P0-16의 대상은 설계된 `std.net` API다. 시제품 태스크 타이머의 취소 관찰은 해당 API의 기한 검증과 별도로 기록한다.
 

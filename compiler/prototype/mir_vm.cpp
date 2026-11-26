@@ -833,7 +833,8 @@ void Machine::step() {
         store(frame, inst.dst, inst.number);
         break;
     case Op::QuietNaN:
-        store(frame, inst.dst, quiet_nan);
+        if (frame.function->slots.at(inst.dst) == Type::F32) store(frame, inst.dst, quiet_nan32);
+        else store(frame, inst.dst, quiet_nan);
         break;
     case Op::FloatMin:
     case Op::FloatMax:

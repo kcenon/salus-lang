@@ -1,0 +1,4 @@
+module p0_f32_range_of;
+type SpO2 = f32[%] in 0.0..=100.0;
+const INVALID: SpO2 = SpO2::of(100.00000381469726562500000000000001[%]);
+fn main() {}

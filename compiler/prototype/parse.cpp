@@ -1351,7 +1351,7 @@ private:
         declaration.name = expect_name("a range type name");
         expect_punct("=", "after the range type name");
         TypeRef base = parse_type();
-        if (!is_word("in")) unexpected("'in' after the integer range base type");
+        if (!is_word("in")) unexpected("'in' after the range base type");
         advance();
         Expr interval = parse_expression();
         if (interval.kind != Expr::Kind::Range)

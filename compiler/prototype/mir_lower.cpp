@@ -16,7 +16,8 @@ namespace {
 
 // 값의 정적 표시 접미사: 수량이면 그 단위, 아니면 빈 값이다.
 std::string unit_suffix(const detail::Type& type) {
-    if (!type.unit.symbols.empty()) return unit_text(type.unit);
+    const auto& unit = type.kind == detail::Kind::RangeValue ? type.structure->bounded_range->base.unit : type.unit;
+    if (!unit.symbols.empty()) return unit_text(unit);
     return {};
 }
 
@@ -43,7 +44,7 @@ public:
         case Kind::UInt32: return Type::U32;
         case Kind::Int64: return Type::I64;
         case Kind::Range: return Type::Range;
-        case Kind::IntegerRange: {
+        case Kind::RangeValue: {
             auto underlying = type;
             underlying.kind = detail::scalar_storage_kind(type);
             return lower(underlying, pos);
@@ -1098,16 +1099,35 @@ private:
         return dst;
     }
 
-    Index checked_integer(const Expr& e, Scope& scope, Type type, const detail::IntegerRange* range) {
+    Index float32(float value, Position pos) {
+        const Index dst = slot(Type::F32);
+        fn_.code[append(Op::Float, pos, dst)].number32 = value;
+        return dst;
+    }
+
+    Index checked_range(const Expr& e, Scope& scope, Type type, const detail::BoundedRange* range) {
         const Index input = expression(e.args.front(), scope);
         if (!live_) return none;
         const Index result = slot(type);
-        const Type base = fn_.slots.at(input);
-        const Index minimum = integer(base, range ? range->lower : 0, e.pos);
+        Index minimum, maximum;
+        bool inclusive = true;
+        if (!range) {
+            minimum = integer(Type::I32, 0, e.pos);
+            maximum = integer(Type::I32, 255, e.pos);
+        } else if (const auto* floating = std::get_if<detail::RangeBounds<float>>(&range->bounds)) {
+            minimum = float32(floating->lower, e.pos);
+            maximum = float32(floating->upper, e.pos);
+            inclusive = floating->inclusive;
+        } else {
+            const auto& bounds = std::get<detail::RangeBounds<std::int64_t>>(range->bounds);
+            const Type base = fn_.slots.at(input);
+            minimum = integer(base, bounds.lower, e.pos);
+            maximum = integer(base, bounds.upper, e.pos);
+            inclusive = bounds.inclusive;
+        }
         const Index low = compare_branch(input, minimum, e.pos, ">=");
         fn_.code[low].target = fn_.code.size();
-        const Index maximum = integer(base, range ? range->upper : 255, e.pos);
-        const Index high = compare_branch(input, maximum, e.pos, !range || range->inclusive ? "<=" : "<");
+        const Index high = compare_branch(input, maximum, e.pos, inclusive ? "<=" : "<");
         fn_.code[high].target = fn_.code.size();
         const Index mark = active_.size();
         Index value = input;
@@ -1304,10 +1324,12 @@ private:
         if (e.kind == K::Await && meta.closure) return await_future(e, scope, type, *meta.closure);
         if (e.kind == K::Binary && is_comparison(e.text) && detail::is_option(analysis_.exprs.at(&e.args.front()).type))
             return option_comparison(e, scope);
-        if (meta.builtin == B::TryFromU8) return checked_integer(e, scope, type, nullptr);
-        if (meta.builtin == B::IntegerRangeNew) {
-            const auto& range = detail::result_success_type(*meta.type.structure).structure->integer_range;
-            return checked_integer(e, scope, type, &*range);
+        if (meta.builtin == B::TryFromU8) return checked_range(e, scope, type, nullptr);
+        if (meta.builtin == B::BoundedRangeNew) {
+            // 함수 반환처럼 이탈하는 인자는 범위 검사보다 먼저 실행한다.
+            if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
+            const auto& range = detail::result_success_type(*meta.type.structure).structure->bounded_range;
+            return checked_range(e, scope, type, &*range);
         }
         if (meta.unit_result_argument) {
             const Index value = expression(e.args.front(), scope);
@@ -1356,6 +1378,7 @@ private:
                 ? static_cast<std::int64_t>(*meta.unsigned_literal) : *meta.i32_literal;
             return dst;
         }
+        if (meta.f32_literal) return float32(*meta.f32_literal, e.pos);
         if (meta.explicit_nan) {
             const Index dst = slot(type);
             append(Op::QuietNaN, e.pos, dst);

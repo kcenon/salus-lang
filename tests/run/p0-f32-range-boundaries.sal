@@ -1,0 +1,33 @@
+module p0_f32_range_boundaries;
+
+type SpO2 = f32[%] in 0.0..=100.0;
+type BelowHundred = f32[%] in 0.0..100.0;
+
+fn closed_ok(raw: f32[%]) -> bool {
+    match SpO2::new(raw) {
+        Ok(_) => true,
+        Err(Error::OutOfRange(_, _, _)) => false,
+    }
+}
+
+fn open_ok(raw: f32[%]) -> bool {
+    match BelowHundred::new(raw) {
+        Ok(_) => true,
+        Err(Error::OutOfRange(_, _, _)) => false,
+    }
+}
+
+fn main() {
+    assert(closed_ok(-0.0[%]));
+    assert(closed_ok(0.0[%]));
+    assert(closed_ok(1.401298464324817e-45[%]));
+    assert(!closed_ok(-1.401298464324817e-45[%]));
+    assert(open_ok(99.99999237060546875[%]));
+    assert(!open_ok(100.0[%]));
+    assert(closed_ok(100.000003814697265625[%]));
+    assert(!closed_ok(100.00000381469726562500000000000001[%]));
+    assert(!closed_ok(f32::NAN as f32[%]));
+    assert(!open_ok(f32::NAN as f32[%]));
+    const TOP: SpO2 = SpO2::of(100.0[%]);
+    assert(TOP == SpO2::of(100.000003814697265625[%]));
+}
