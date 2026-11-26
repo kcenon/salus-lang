@@ -1,6 +1,6 @@
 # Salus 사용자 안내서
 
-Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위한 안내서다. **지금 실제로 동작하는 것**만 다루며, 여기 실린 Salus 예제 43건은 모두 시제품으로 검사했다(2026-11-26, 커밋 `32f4230`의 시제품). 실행 예제 35건은 AST·MIR·네이티브 세 실행기의 결과가 같음을 확인했고, 오류 예제 8건은 표시한 줄에서 그 진단이 나는 것을 확인했다.
+Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위한 안내서다. **지금 실제로 동작하는 것**만 다루며, 여기 실린 Salus 예제 43건은 모두 시제품으로 검사했다(2026-11-26, 커밋 `b99c089`의 시제품). 실행 예제 35건은 AST·MIR·네이티브 세 실행기의 결과가 같음을 확인했고, 오류 예제 8건은 표시한 줄에서 그 진단이 나는 것을 확인했다.
 
 > Salus는 설계 초안과 시제품 단계다. 의료기기 소프트웨어나 실제 환자 데이터에 쓸 수 없다. 무엇이 구현되었고 무엇이 계획인지는 [현재 상태](status.md)에 있다.
 
@@ -54,6 +54,7 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 | 선택 값, 범위 타입, 코드 체계, 튜플, 클로저 | 저장소 예제는 아직 없다. 안내서 본문의 예제를 파일로 저장해 실행한다: [안전을 위한 타입](safety.md), [언어 둘러보기](language.md) |
 | 채널, CPU 잡, 타임아웃 | [`channel.sal`](../../examples/channel.sal), [`cpu_jobs.sal`](../../examples/cpu_jobs.sal), [`timeout.sal`](../../examples/timeout.sal) |
 | 여러 파일 프로젝트 | [`examples/modules/`](../../examples/modules/), [`examples/bag_timer/`](../../examples/bag_timer/) |
+| DICOM 통신(C-ECHO, C-STORE, 조회·전송) | [`examples/dicom/`](../../examples/dicom/README.md). 루프백과 합성 데이터 전용 실습이다 |
 | 요구사항 추적 | [`traceability.sal`](../../examples/traceability.sal), [`traceability.salproj`](../../examples/traceability.salproj) |
 
 각 예제 파일의 끝 주석에 실행 명령과 기대 출력이 있다. `infusion_rate.sal`, `radiology_gateway.sal`, `viewer_4panel.sal` 세 파일은 제품 설계 예제이며 지금 실행되지 않는다.

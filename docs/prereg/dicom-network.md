@@ -1,6 +1,6 @@
 # Salus DICOM 수신 구현 계획
 
-Salus 프로그램이 DICOM TCP 연결에서 C-ECHO와 C-STORE 요청을 직접 처리하는 경로를 만든다. 첫 목표는 Verification SCP와 이를 확인하는 시험용 SCU다. 그다음 CT Image Storage SCP로 확장한다. 수신은 P3b의 작업이며 시험용 SCU는 협상과 응답을 검증하는 도구다. 제품용 C-STORE SCU는 P4 일정에 따른다. [로드맵](../08-roadmap.md) · [PACS 설계](../06-pacs-3d.md#62-pacs-네트워크-서비스dimse)
+Salus 프로그램이 DICOM TCP 연결에서 C-ECHO와 C-STORE 요청을 직접 처리하는 경로를 만든다. 첫 목표는 Verification SCP와 이를 확인하는 시험용 SCU다. 그다음 CT Image Storage SCP로 확장한다. 수신은 P3b의 작업이며 시험용 SCU는 협상과 응답을 검증하는 도구다. 제품용 C-STORE SCU와 조회·전송 서비스는 P4 일정에 따르며, 조회·전송의 루프백 선행 실습은 아래 절에 있다. [로드맵](../08-roadmap.md) · [PACS 설계](../06-pacs-3d.md#62-pacs-네트워크-서비스dimse)
 
 ## 현재 구현과 기능 경계
 
@@ -19,6 +19,42 @@ macOS에서 AST·MIR·네이티브와 pynetdicom 3.0.4를 양방향으로 실행
 Linux 공유 루프백에서는 `dcmtk-docker` 리비전 `3ff75935d622039c0317ffb44fdd7df96c10cfbd`의 DCMTK 3.6.9 Test SCU와 PACS를 사용했다. 각 Salus 엔진에서 C-ECHO 양방향을 확인했다. C-STORE는 엔진·방향·전송 구문을 조합한 12건이 성공했고, 독립 파일 검사에서 양쪽 보관본의 SOP UID, 전송 구문, 영상 위치·방향, 치수와 합성 픽셀 바이트가 기대값과 일치했다. 참조한 DICOM 표준은 PS3.5·PS3.7·PS3.8·PS3.10 2026e 판이다. [Docker 상호운용 검사](../../tests/dicom/test_dcmtk.sh) · [DCMTK 시험 환경](https://github.com/kcenon/dcmtk-docker)
 
 시제품 CT 프로필은 Implicit VR Little Endian과 Explicit VR Little Endian의 비압축 데이터셋으로 제한한다. 압축 전송 구문 및 미정 길이 데이터셋은 지원 범위 밖이다. 운영 TLS·mTLS, PHI 정책, 지속 수신 서비스, 영상 게이트웨이의 저널·복구 통합과 제품 관문의 퍼징은 후속 검증 범위에 둔다. [P3b 관문](../08-roadmap.md#833-관문)
+
+## Query/Retrieve 루프백 실습
+
+2026-11-26에 Study Root Query/Retrieve의 C-FIND, C-MOVE, C-GET을 같은 루프백 실습에 더했다. 제품 계획에서 이 서비스는 v1 다음 단계인 P4(미니 PACS)에 있다. 여기 있는 것은 그 선행 실험이며, 평문 루프백과 합성 데이터로만 실행한다. 색인 복구, AE 인증, PHI 정책은 없다. [실행 방법과 지원 프로필](../../examples/dicom/README.md#queryretrieve-지원-프로필) · [P4의 범위](../08-roadmap.md#831-트랙-l의-단계)
+
+| 항목 | 내용 |
+|---|---|
+| 정보 모델 | Study Root의 FIND·MOVE·GET. Patient Root와 Modality Worklist는 없다 |
+| 질의 | 수준 `STUDY`·`SERIES`·`IMAGE`. 단일 값, 범용, UID 목록, 와일드카드(`*`, `?`) 매칭. 날짜 범위와 시퀀스 매칭은 없다 |
+| 식별자 | Implicit VR Little Endian, 기본 문자 집합(ASCII) |
+| C-MOVE | 목적지 AE 제목을 입력으로 받은 표에서 찾아 인스턴스마다 새 Association으로 C-STORE한다. 모르는 목적지는 A801H |
+| C-GET | 같은 Association에서 역방향 C-STORE. SCP/SCU Role Selection으로 협상한 Storage 문맥만 쓴다 |
+| 보관소 | 수신기가 PS3.10 파일의 경로 목록을 입력받아 색인한다. 디렉터리를 나열하는 내장은 없다 |
+| 없는 것 | C-CANCEL 처리, 지속 수신(한 연결을 처리하고 끝난다), 압축 전송 구문 |
+
+처리계에는 내장 두 개를 더했다. `tcp::try_connect_loopback_plaintext`는 연결에 실패해도 패닉하지 않고, `tcp::connect_status`가 성공 0, 연결 오류 −1, 시간 초과 −2를 돌려준다. C-MOVE의 목적지 하나가 꺼져 있어도 수신기가 그 인스턴스를 실패로 세고 나머지를 처리하게 하려는 것이다. 기존 `tcp::connect_loopback_plaintext`의 동작은 그대로다.
+
+기준 판은 PS3.4·PS3.7 2026e다. 구현하면서 원문으로 확인해 고친 것이 있다.
+
+- **최종 상태.** 하위 작업이 모두 성공하면 `0000H`, **모두 실패하면 Failure**(이 구현은 `C001H`), 그 밖은 `B000H`다. 처음 계약은 "실패가 하나라도 있으면 `B000H`"였는데 2026e C.4.2.3.1("Failure if all sub-operations yielded a Failure status")과 달라 고쳤다.
+- **C-FIND 응답의 Retrieve AE Title.** C.4.1.1.3.2는 응답 식별자에 Retrieve AE Title이나 Storage Media File-Set을 요구한다. 첫 구현은 이를 생략했고, 반대로 SCU는 이 요소가 든 응답을 거절했다.
+- **질의 수준의 고유 키.** C.4.1.2.1에 따라 요청에 반드시 넣는다. 사용자가 주지 않으면 SCU가 길이 0으로 넣는다.
+- **카운트 요소.** 수신기는 최종 응답에 Remaining을 담지 않는다(C.4.2.1.6). 다만 pynetdicom 3.0.4가 최종 Success에 `Remaining=0`을 보내는 것을 실측했으므로, SCU는 최종 응답의 Remaining을 오류로 보지 않고 무시한다. 보내는 쪽은 표준대로, 받는 쪽은 관대하게 한 것이다.
+- **Priority.** 요청의 Priority를 하위 C-STORE에 그대로 쓴다(C.4.2.1.2).
+
+검증은 세 가지로 했다.
+
+| 수단 | 범위 | 결과 |
+|---|---|---|
+| Salus 단위 시험(`salus test --engines=both examples/dicom`) | 식별자 코덱, 매칭 경계, 계층 규칙, 명령 인코딩, 역할 협상, 문맥의 전송 구문 선택, 소켓 없는 프로토콜 왕복 | AST·MIR·네이티브에서 통과 |
+| 실소켓 시험(`tests/dicom/test_query_retrieve.py`) | Salus끼리, 그리고 pynetdicom 3.0.4와 양방향. 실패 경로(모르는 목적지, 꺼진 목적지, 저장 거절, 계층 규칙 위반, 역할 없는 C-GET, 표준에 어긋난 응답) | macOS arm64에서 `tests/dicom` 전체 통과 |
+| 별도 세션의 교차 검증 | 프로토콜 바이트의 표준 적합성, 매칭, 입력 견고성, 집계, 새 내장, 시험의 의미 | 지적을 반영하고 좁은 재검증을 거쳤다 |
+
+실소켓 시험이 모두 통과한 뒤에도 교차 검증이 표준과 어긋난 점을 찾았다. 독립 피어 시험에서 pynetdicom 쪽의 응답은 시험 코드가 구성하는데, 그 응답을 Salus가 기대하는 모양으로 만들어 양쪽이 같은 누락을 공유했기 때문이다. 다른 라이브러리와 붙였더라도 상대의 동작을 시험 작성자가 정하면 독립성이 없다. 표준 원문은 보내는 바이트가 맞는지를, 실제 구현과의 대화는 받는 쪽이 현실을 견디는지를 확인해 주므로 둘 다 필요했다.
+
+남은 한계는 다음과 같다. DCMTK와의 상호운용은 이 서비스에 대해 실행하지 않았다(기존 C-ECHO·C-STORE만 확인돼 있다). Linux x86-64에서 실행하지 않았다. 구현 작업 환경의 샌드박스가 루프백 바인딩을 막아, 구현자는 실소켓 시험을 한 번도 실행하지 못했고 별도 환경에서 실행한 결과로 재작업했다. 시간 초과(−2) 경로는 실제 소켓으로 안정적으로 만들 수 없어 오류 주입으로만 확인했다.
 
 ## 구현 순서와 통과 기준
 

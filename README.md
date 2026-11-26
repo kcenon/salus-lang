@@ -117,7 +117,7 @@ $ salus build --release
 
 개발 작업 하나를 완료할 때마다 루트 `README.md`의 해당 절에 변경 내용과 확인 방법을 함께 반영한다. 세부 사용법이나 검증 기록이 별도 문서에 있으면 그 위치를 연결한다.
 
-문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-26 기준 블록 90개와 파일 51개의 통과 결과는 `design syntax: 141/141 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
+문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-26 기준 블록 90개와 파일 60개의 통과 결과는 `design syntax: 150/150 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
 
@@ -281,7 +281,7 @@ Apple M1에서 수동 카운터로 작성한 타일 예제(`beba0a6`)의 4096×1
 
 [언어 실습](examples/language/README.md)에서는 포장 계획, 온도 기록, 입력 분류로 Salus 문법과 단위 타입을 익힌다.
 
-[DICOM 루프백 실습](examples/dicom/README.md)은 Salus SCU와 SCP로 C-ECHO를 주고받고 로컬 CT 파일을 C-STORE로 전송하고 보관한다.
+[DICOM 루프백 실습](examples/dicom/README.md)은 Salus SCU와 SCP로 C-ECHO를 주고받고 로컬 CT 파일을 C-STORE로 전송하고 보관한다. 보관한 파일은 Study Root의 C-FIND로 조회하고 C-MOVE(별도 수신기로)나 C-GET(같은 연결로)으로 가져온다.
 
 직접 작성한 예제·구현·테스트의 설명 주석과 문서 문자열은 한국어로 쓴다. 함수명, 명령줄 옵션, 진단 코드는 소스와 실행 결과에서 같은 표기로 찾을 수 있게 원문을 쓴다.
 
@@ -333,6 +333,8 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 ## 6. 상태
 
 개발 작업을 하나 마칠 때마다 같은 커밋에서 루트 `README.md`를 갱신한다. 달라진 동작과 직접 확인할 명령이나 예제, 기대 결과를 해당 절에 적는다.
+
+DICOM 루프백 실습에 Study Root 조회·전송을 더했다. `qr_scp.sal`이 보관 파일의 경로 목록을 색인해 C-FIND·C-MOVE·C-GET 요청을 처리하고, `find_scu.sal`·`move_scu.sal`·`get_scu.sal`이 요청을 보낸다. `make -C compiler/prototype` 뒤 `compiler/prototype/build/salus test --engines=both examples/dicom`이 식별자 코덱·매칭·명령 인코딩과 소켓 없는 프로토콜 왕복을 세 실행기에서 확인한다. 실제 통신은 `tests/dicom`이 Salus끼리와 pynetdicom 3.0.4 양방향으로 확인한다(가상 환경 준비는 실습 안내에 있다). 꺼진 목적지로의 C-MOVE는 `failed-uids …`와 `status 49153`(`C001H`)을 출력하고 수신기는 계속 동작한다. 이를 위해 연결 실패를 값으로 받는 내장 `tcp::try_connect_loopback_plaintext`와 `tcp::connect_status`를 더했다. 제품의 미니 PACS는 P4 범위이며 이것은 합성 데이터와 평문 루프백 전용의 선행 실습이다. [실행 방법과 지원 프로필](examples/dicom/README.md#queryretrieve-지원-프로필) · [표준 원문 확인과 검증 기록](docs/prereg/dicom-network.md#queryretrieve-루프백-실습)
 
 주장 대장의 보장 여덟 개(CL-03 단위 차원, CL-08 버린 `Result`·퓨처, CL-19 null·예외 없음과 전수 `match`, CL-27 온도의 점과 차이, CL-31 이동과 대여, CL-32 수치 변환, CL-41 모듈 경계, CL-62 검사한 프로그램만 실행)를 범위를 적은 "시험함"으로 올렸다. `make -C compiler/prototype` 뒤 `python3 -IB tests/claims/test_claims.py`가 거부 사례의 진단 ID와 행을 `check`·`run`·`build`에서 대조하고, 허용 사례가 프로그램 안에서 비교한 값을 AST·MIR·네이티브에서 확인한다. 기대값은 주장과 규칙에서 먼저 정했고, 별도 세션의 교차 검토에서 나온 지적으로 사례와 시험을 고쳤다. 그 검토에서 드러난 두 차이는 `32f4230`에서 처리계를 고쳤다. 실패한 `Result`나 소유 퓨처를 `let saved = store();`처럼 이름에 묶고 읽지 않으면 이제 `E_TYPE`이고(일부러 버리는 표기는 `let _ = …;` 하나다), `u8`·`u16`에서 `f32`로처럼 모든 값이 정확히 드는 변환은 `as`로 쓸 수 있다. [판정과 범위](docs/prereg/claims-p1a-tested.md) · [주장 대장](spec/claims.md) · [이상 목록](docs/anomalies.md)
 

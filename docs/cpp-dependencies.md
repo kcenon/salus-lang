@@ -31,7 +31,7 @@ Salus 시제품의 컴파일러와 실행기는 C++20으로 구현되어 있다.
 
 ## DICOM·PACS와 영상 검증
 
-- **DICOM 실습.** C-ECHO와 비압축 CT C-STORE의 Association 협상, DIMSE와 데이터셋 처리는 Salus 모듈에 있다. C++ 런타임은 루프백 TCP, 바이트 버퍼, 파일 읽기와 게시를 제공한다. Salus끼리 AST·MIR로 송수신할 때는 기존 `salus`로 실행하고, 네이티브 모드에서는 송수신기를 Clang으로 빌드한다. [DICOM 실습](../examples/dicom/README.md) · [Association 구현](../examples/dicom/dicom/ul.sal) · [CT 저장 구현](../examples/dicom/dicom/storage.sal) · [런타임 입출력](../compiler/prototype/live_io.cpp)
+- **DICOM 실습.** C-ECHO와 비압축 CT C-STORE, Study Root 조회·전송(C-FIND·C-MOVE·C-GET)의 Association 협상, DIMSE와 데이터셋 처리는 Salus 모듈에 있다. C++ 런타임은 루프백 TCP, 바이트 버퍼, 파일 읽기와 게시를 제공한다. Salus끼리 AST·MIR로 송수신할 때는 기존 `salus`로 실행하고, 네이티브 모드에서는 송수신기를 Clang으로 빌드한다. [DICOM 실습](../examples/dicom/README.md) · [Association 구현](../examples/dicom/dicom/ul.sal) · [CT 저장 구현](../examples/dicom/dicom/storage.sal) · [런타임 입출력](../compiler/prototype/live_io.cpp)
 - **독립 DICOM 피어.** DCMTK 3.6.9는 Docker 상호운용 실험에서 SCU·PACS 피어와 `dcmdump` 파일 검사기로 쓰인다. 이 실험은 고정된 `dcmtk-docker` 리비전과 Salus용 빌드 컨테이너에서 실행한다. 별도의 Python 피어 검증에는 pynetdicom과 pydicom을 사용한다. Salus 실습용 빌드와 실행은 두 검증 환경 없이 가능하다. [독립 피어 실행 절차](../examples/dicom/README.md#독립-피어와-양방향-검증) · [DCMTK 시험 스크립트](../tests/dicom/test_dcmtk.sh) · [Python 요구 사항](../tests/dicom/requirements.txt)
 - **CPU 풀과 JPEG-LS 비교.** `review/thread-pool`의 별도 C++20 실행 파일은 CMake 3.20 이상과 `thread_system` 소스 체크아웃을 사용한다. 기록된 재현 구성은 `thread_system`·`common_system` 커밋과 simdutf 9.3.3을 사용한다. 선택적 JPEG-LS 비교는 CharLS 2.4.5 이상과 같은 아키텍처의 `libsalus_rt.a`를 추가로 링크한다. 시제품의 CPU 풀은 자체 구현을 사용하고, 코덱 통합과 미니 PACS·DICOMweb은 제품 로드맵에 있다. [비교 도구 빌드 정의](../review/thread-pool/CMakeLists.txt) · [재현 방법](prereg/thread-pool-jobs.md#재현-방법) · [코덱 실험](prereg/thread-pool-jobs.md#jpeg-ls-프레임-복호화-비교) · [PACS와 코덱 계획](06-pacs-3d.md)
 
