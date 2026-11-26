@@ -454,10 +454,10 @@ private:
                 while (!(place = place_of(*projection)) &&
                        (projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index))
                     projection = &projection->args.front();
-                // 직접 기다리는 공유 메서드에서는 뒤 인자도 같은 태스크에서
-                // 잠시 멈출 수 있다. 그동안 이 장소의 이동과 변경은 계속 막는다.
+                // 직접 기다리는 비동기 호출(공유 수신자나 공유 구조체 인자)에서는 뒤 인자도
+                // 같은 태스크에서 잠시 멈출 수 있다. 그동안 이 장소의 이동과 변경은 계속 막는다.
                 if (place)
-                    structure_call_loans_.push_back({std::move(*place), receiver && checked.awaited_shared_receiver});
+                    structure_call_loans_.push_back({std::move(*place), checked.awaited_async_call});
             }
             if (exclusive) {
                 const Place place = *place_of(argument);

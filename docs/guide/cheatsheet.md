@@ -79,7 +79,7 @@
 
 | 쓰는 것 | 모양 |
 |---|---|
-| 비동기 함수와 기다림 | `async fn f() { … }` · `f().await` |
+| 비동기 함수와 기다림 | `async fn f() { … }` · `f().await` · 공유 인자는 `async fn g(c: &Client)`를 `g(&c).await`처럼 그 자리에서 기다린다 |
 | 태스크 스코프 | `task::scope(async \|s\| { s.spawn(f()); }).await;` |
 | 채널 | `let ch = channel::bounded(1);` · `ch.send(v).await` · `ch.recv().await` |
 | CPU 잡 | `s.spawn_parallel(work(x), task::Priority::High);` · `s.join_next().await` |

@@ -1044,8 +1044,8 @@ public:
                          info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
                          info.callee && info.callee->borrowed_receiver(), writes_vector,
                          info.callee && info.callee->mutable_receiver(),
-                         info.callee && info.callee->is_async && info.callee->borrowed_receiver() &&
-                             !info.callee->mutable_receiver(), info.variant != nullptr, info.propagation_result != nullptr,
+                         info.callee && info.callee->is_async && !info.callee->mutable_receiver(),
+                         info.variant != nullptr, info.propagation_result != nullptr,
                          expr.kind == Expr::Kind::Binary && is_comparison(expr.text) &&
                              is_option(analysis_.exprs.at(&expr.args.front()).type), info.constant != nullptr,
                          expr.kind == Expr::Kind::Call && info.closure ? info.closure->access : CaptureAccess::Read};
@@ -2373,9 +2373,10 @@ private:
                 t = cell_reference_type(type);
             } else if (receiver || is_shared_structure_parameter(type.name)) {
                 const bool exclusive = receiver && fn.mutable_receiver();
-                if (fn.is_async && (!receiver || exclusive))
-                    fail(type.pos, "E_BORROW", exclusive ? "a mutable method receiver requires a synchronous function" :
-                         "a shared structure parameter requires a synchronous function");
+                // 비동기 함수의 공유 구조체 매개변수는 호출한 자리에서 곧바로 기다리는 퓨처만 품을 수 있다(8.5의 1차).
+                // 저장·반환·태스크 전달은 호출 지점에서 거부한다. 배타 수신자는 아직 동기 함수에만 허용한다.
+                if (fn.is_async && exclusive)
+                    fail(type.pos, "E_BORROW", "a mutable method receiver requires a synchronous function");
                 type.name.erase(0, exclusive ? 5 : 1);
                 t = resolve_type(type);
                 if (!(t.kind == Kind::PatientId && !receiver) && (t.kind != Kind::Struct || is_enum(t))) {
@@ -6007,11 +6008,14 @@ private:
         ExprInfo info;
         const std::size_t hidden = closure ? closure->captures.size() : 0;
         const Signature& sig = analysis_.signatures.at(&fn);
-        info.discarded_async_call = fn.is_async && discarded_call_ == &e && !fn.borrowed_receiver() && hidden == 0;
+        // 공유 구조체를 빌리는 퓨처는 수신자와 같이 그 자리에서 기다려야 하며 폐기하거나 태스크로 보낼 수 없다.
+        const bool borrows = fn.borrowed_receiver() ||
+            std::ranges::any_of(sig.params, [](const Type& t) { return t.shared_structure; });
+        info.discarded_async_call = fn.is_async && discarded_call_ == &e && !borrows && hidden == 0;
         if (fn.is_async && immediate_ != &e && !info.discarded_async_call) {
             fail(e.pos, "E_TYPE",
                  "`" + path + "` is an async " + (closure ? "closure" : "function") + "; await the call directly (`" + path +
-                     "(...).await`)" + ((fn.has_receiver() || closure) ? "" : " or spawn it in a task scope") +
+                     "(...).await`)" + ((fn.has_receiver() || closure || borrows) ? "" : " or spawn it in a task scope") +
                      ", this call does not produce a storable future");
         }
         bind_arguments(e, fn, path, hidden, info);

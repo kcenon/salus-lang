@@ -46,7 +46,7 @@ struct MoveFacts {
     bool borrowed_receiver = false;
     bool writes_owned_receiver = false;
     bool exclusive_receiver = false;
-    bool awaited_shared_receiver = false;
+    bool awaited_async_call = false; // 직접 기다리는 비동기 호출이라 뒤 인자의 대기 중에도 공유 대여를 유지한다.
     bool constructs_variant = false;
     bool propagates_error = false;
     bool compares_option = false;

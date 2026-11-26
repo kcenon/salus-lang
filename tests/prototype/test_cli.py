@@ -6603,8 +6603,9 @@ async fn next() -> i32 { 1 }
                  "E_TYPE", "read()", "does not produce a storable future"),
                 ("async fn main() { let meter = Meter { value: 1 }; task::scope(async |s| { s.spawn(meter.read()); }).await; }",
                  "E_TYPE", "read()", "needs a direct call"),
-                ("async fn invalid(meter: &Meter) {} fn main() {}",
-                 "E_BORROW", "&Meter", "a shared structure parameter requires a synchronous function"),
+                ("async fn total(meter: &Meter) -> i32 { meter.read().await } "
+                 "async fn main() { let meter = Meter { value: 1 }; let future = total(&meter); future.await; }",
+                 "E_TYPE", "total(&meter);", "does not produce a storable future"),
                 ("async fn main() { let meter = Meter { value: 1 }; assert(meter.read().await > 0); }",
                  "E_TYPE", "await", "a contract or assert predicate cannot use"),
                 ("struct Fault { async fn invalid(&mut self) {} } fn main() {}",
@@ -6727,6 +6728,199 @@ async fn main() {
             self.assertIn(":12:", prompt("c"))
             self.assertIn("updated function bodies", prompt("reload"))
             self.assertIn("Meter::read", prompt("c"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"3\n9\n"), err)
+
+    def test_async_shared_structure_parameters_wait_in_place_in_every_engine(self):
+        # 8.5의 1차 규칙: 대여를 품은 퓨처는 만든 자리에서 곧바로 기다린다. 수신자가 아닌
+        # 공유 구조체 매개변수도 같은 규칙으로 받는다. 다른 모듈의 함수, 이미 빌린 매개변수의
+        # 재전달, 필드 대여, 뒤 인자의 대기와 같은 장소의 반복 대여를 세 실행기에서 대조한다.
+        self.modules({"clients.sal": '''module clients;
+export struct Client {
+    export base: i32;
+    export async fn find(&self, n: i32) -> i32 { time::sleep_until(time::now() + 1).await; self.base + n }
+    ~Client() { io::println(self.base + 1000); }
+}
+export async fn fetch(client: &Client, extra: i32) -> i32 {
+    let first = client.find(extra).await;
+    time::sleep_until(time::now() + 1).await;
+    first + client.base
+}
+'''})
+        self.write('''module sample;
+import clients;
+import clients.{Client};
+struct Pair { client: Client; count: i32; }
+async fn bump() -> i32 { time::sleep_until(time::now() + 1).await; 2 }
+async fn twice(client: &Client) -> i32 {
+    clients::fetch(client, 1).await + clients::fetch(client, bump().await).await
+}
+async fn main() {
+    let client = Client { base: 10 };
+    io::println(clients::fetch(&client, bump().await).await);
+    io::println(twice(&client).await);
+    let pair = Pair { client: Client { base: 20 }, count: 1 };
+    io::println(clients::fetch(&pair.client, pair.count + bump().await).await);
+    io::println(pair.count);
+    io::println(time::now());
+    io::println(client.base);
+}
+''')
+        self.assert_engines((0, "22\n43\n43\n1\n11\n10\n1020\n1010\n", ""))
+        inspected = invoke("inspect", self.source.with_name("clients.sal"))
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        fetch = next(symbol for symbol in json.loads(inspected.stdout)["symbols"] if symbol["name"] == "fetch")
+        self.assertIn("async fn fetch(client: &Client, extra: i32)", fetch["detail"])
+
+        # 내장 보호 타입도 같은 규칙으로 빌려주고 그대로 재전달한다. 값을 만들 수 없으므로 검사만 한다.
+        self.write('''module sample;
+async fn lookup(id: &PatientId, n: i32) -> i32 { time::sleep_until(1).await; n }
+async fn forward(id: &PatientId) -> i32 { lookup(id, 1).await + lookup(id, 2).await }
+async fn owned(id: PatientId) -> i32 { lookup(&id, 3).await + forward(&id).await }
+fn main() {}
+''')
+        checked = invoke("check", self.source)
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+
+        self.write('''module sample;
+struct Meter { value: i32; ~Meter() { io::println(self.value + 100); } }
+async fn read(m: &Meter, add: i32) -> i32 { time::sleep_until(time::now() + 1).await; m.value + add }
+''')
+        result = self.repl("let m = Meter { value: 5 }\nread(&m, 2).await\nread(&m, 3).await\nm.value\n", self.source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "m : Meter\n7\n8\n5\n105\n", ""))
+
+    def test_async_shared_structure_parameters_reject_escaping_futures_and_overlaps(self):
+        declarations = '''module sample;
+struct Client { base: i32; }
+fn consume(c: Client) -> i32 { c.base }
+async fn next() -> i32 { 1 }
+async fn fetch(client: &Client, n: i32) -> i32 { client.base + n }
+async fn notify(client: &Client) {}
+fn read(client: &Client, n: i32) -> i32 { client.base + n }
+'''
+        for body, code, token, message in (
+                ("async fn main() { let c = Client { base: 1 }; let f = fetch(&c, 1); f.await; }",
+                 "E_TYPE", "fetch(&c, 1);", "does not produce a storable future"),
+                ("async fn escaped(c: Client) -> i32 { return fetch(&c, 1); } fn main() {}",
+                 "E_TYPE", "fetch(&c, 1);", "does not produce a storable future"),
+                ("async fn main() { let c = Client { base: 1 }; let _ = notify(&c); }",
+                 "E_TYPE", "notify(&c)", "does not produce a storable future"),
+                ("async fn main() { let c = Client { base: 1 }; let w = move || { fetch(&c, 1) }; }",
+                 "E_TYPE", "fetch(&c, 1)", "does not produce a storable future"),
+                ("async fn main() { let c = Client { base: 1 }; task::scope(async |s| { s.spawn(notify(&c)); }).await; }",
+                 "E_BORROW", "&c)", "child task cannot capture a shared structure reference"),
+                ("async fn main() { let c = Client { base: 1 }; fetch(&c, consume(c)).await; }",
+                 "E_MOVE", "c)).", "shared structure reference is live"),
+                ("async fn main() { var c = Client { base: 1 }; fetch(&c, { c = Client { base: 2 }; 0 }).await; }",
+                 "E_MOVE", "c = Client { base: 2", "shared structure reference is live"),
+                ("async fn main() { let c = Client { base: 1 }; fetch(&c, { next().await; consume(c) }).await; }",
+                 "E_MOVE", "c) }", "shared structure reference is live"),
+                ("async fn main() { let c = Client { base: 1 }; read(&c, next().await); }",
+                 "E_BORROW", "await", "shared structure call argument cannot live across a suspension"),
+                ("async fn main() { let c = Client { base: 1 }; assert(fetch(&c, 1).await > 0); }",
+                 "E_TYPE", "await", "a contract or assert predicate cannot use"),
+                ("async fn invalid(c: &Client) -> i32 { consume(c) } fn main() {}",
+                 "E_BORROW", "c) }", "can only be read"),
+                ("async fn invalid(c: &Client) -> Client { c } fn main() {}",
+                 "E_BORROW", "c }", "can only be read"),
+                ("async fn invalid(c: &Client) { c.base = 2; } fn main() {}",
+                 "E_BORROW", "base = 2", "cannot change a shared structure parameter"),
+                ("async fn invalid(c: &Client) -> i32 { fetch(&c, 1).await } fn main() {}",
+                 "E_BORROW", "&c, 1", "pass an already shared structure parameter by name"),
+                ("async fn invalid(id: &PatientId) { io::println(id); } fn main() {}",
+                 "E_BORROW", "id); }", "shared PatientId parameter"),
+                ("async fn invalid(c: &Cell<i32>) {} fn main() {}",
+                 "E_TYPE", "&Cell", "a shared Cell parameter requires a synchronous function")):
+            with self.subTest(body=body):
+                error = self.reject(declarations + body + "\n", code, 8)
+                self.assertIn(f":8:{body.rindex(token) + 1}: [{code}]", error)
+                self.assertIn(message, error)
+
+    def test_async_shared_structure_parameter_keeps_owner_after_cancel_or_panic(self):
+        self.write('''module sample;
+struct Local {
+    label: str;
+    ~Local() { trace::audit(self.label); }
+}
+struct Guard {
+    label: str;
+    fn finish(self) -> str { self.label }
+    ~Guard() { trace::audit(self.label); }
+}
+async fn park(guard: &Guard, n: i32 = 0) {
+    let local = Local { label: "callee" };
+    io::println(guard.label);
+    time::sleep_until(9).await;
+    io::println(n);
+}
+async fn side() -> i32 { time::sleep_until(9).await; 7 }
+async fn main() {
+    let shared = Guard { label: "still owned" };
+    let called = task::timeout_at(1, async |s| { park(&shared).await; }).await;
+    io::println(called);
+    io::println(shared.finish());
+    let other = Guard { label: "argument wait" };
+    let pending = task::timeout_at(2, async |s| { park(&other, side().await).await; }).await;
+    io::println(pending);
+}
+''')
+        self.assert_engines((0, "still owned\nfalse\nstill owned\nfalse\n",
+                             "audit:callee\naudit:still owned\naudit:argument wait\n"),
+                            schedule=("--schedule", "deadline-first"))
+        declarations = '''module sample;
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+async fn read(guard: &Guard, n: i32) {
+    let inside = Guard { label: "callee" };
+    time::sleep_until(1).await;
+    assert(n > 0);
+}
+fn bad(n: i32) -> i32 { 8 / n }
+'''
+        for argument, line, site, message, drops in (
+                ("bad(0)", 11, "/", "i32 division by zero", "audit:borrowed\naudit:caller\n"),
+                ("0", 9, "assert", "assertion failed", "audit:callee\naudit:borrowed\naudit:caller\n")):
+            with self.subTest(argument=argument):
+                source = declarations + f'''async fn main() {{
+    let caller = Guard {{ label: "caller" }};
+    let borrowed = Guard {{ label: "borrowed" }};
+    read(&borrowed, {argument}).await;
+}}
+'''
+                self.write(source)
+                column = source.splitlines()[line - 1].index(site) + 1
+                self.assert_engines((1, "", drops + f"{self.source}:{line}:{column}: [E_RUNTIME] {message}\n"))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_async_shared_structure_parameter_reload_preserves_the_borrow_in_its_signature(self):
+        source = '''module sample;
+struct Meter { n: i32; }
+async fn read(m: &Meter) -> i32 {
+    time::sleep_until(1).await;
+    m.n + 1
+}
+async fn main() {
+    let first = Meter { n: 2 };
+    io::println(read(&first).await);
+    let second = Meter { n: 4 };
+    io::println(read(&second).await);
+}
+'''
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 5")
+            prompt("b 11")
+            self.assertIn("read", prompt("c"))
+            self.write(source.replace("read(m: &Meter)", "read(m: Meter)").replace("&first", "first")
+                       .replace("&second", "second"))
+            self.assertIn("type layout changed", prompt("reload"))
+            self.write(source.replace("m.n + 1", "m.n + 5"))
+            self.assertIn("live or queued future", prompt("reload"))
+            self.assertIn(":11:", prompt("c"))
+            self.assertIn("updated function bodies", prompt("reload"))
+            self.assertIn("read", prompt("c"))
             out, err = child.communicate(b"c\n", timeout=12)
         self.assertEqual((child.returncode, out), (0, b"3\n9\n"), err)
 
@@ -6858,7 +7052,7 @@ export fn private_input(s: &Hidden) {}
             ("fn invalid(s: &Series) { s.id = 9; } fn main() {}", "E_BORROW", "id =", "cannot change"),
             ("fn invalid() -> &Series { &make() } fn main() {}", "E_TYPE", "&Series", "only allowed as a synchronous parameter"),
             ("struct Holder { view: &Series; } fn main() {}", "E_TYPE", "&Series", "only allowed as a synchronous parameter"),
-            ("async fn invalid(s: &Series) {} fn main() {}", "E_BORROW", "&Series", "requires a synchronous function"),
+            ("async fn invalid(s: &Series) -> Series { s } fn main() {}", "E_BORROW", "s }", "can only be read"),
             ("fn main() { let _ = read(&make(), 0); }", "E_BORROW", "&make()", "needs &owner"),
             ("fn invalid(s: &f::Series) -> i32 { read(s, 2) } fn main() {}", "E_TYPE", "s, 2", "receives &foreign::Series"),
             ("fn invalid(s: &f::Series) -> i32 { s.secret } fn main() {}", "E_MODULE_PRIVATE", "secret", "private to its module"),
@@ -8110,7 +8304,7 @@ fn by_value(id: PatientId) {}
                 ('fn f(id: &PatientId) { let text = f"{id}"; }', "E_BORROW", "shared PatientId parameter"),
                 ("fn f(id: PatientId) { io::println(id); }", "E_PHI", "protected"),
                 ('fn f(id: PatientId) { let text = f"{id}"; }', "E_PHI", "protected"),
-                ("async fn f(id: &PatientId) {}", "E_BORROW", "requires a synchronous function"),
+                ("async fn f(id: &PatientId) -> PatientId { id }", "E_BORROW", "shared PatientId parameter"),
                 ("fn f(id: PatientId) { observe(&id, 0); let _ = PatientId::new(\"synthetic\"); }",
                  "E_NAME", "PatientId::new")):
             with self.subTest(source=source):

@@ -1119,3 +1119,46 @@ HZ-P0-08의 동결 원본 여섯 단언을 세 실행기에서 통과했다. 기
 ## DICOM 조회·전송 실습의 소스 추가
 
 `examples/dicom/`에 Study Root 조회·전송 실습의 소스 9건(진입 파일 5건, 모듈 4건)을 더했다. 모두 설계 문법과 시제품 타입 검사를 통과한다. 설계 문법은 원문 107건과 안내서 43건을 합쳐 **150/150**이다. 원문 107건의 시제품 분류는 일반 통과 **73**, 지정 진단 일치 **5**, 차단 **22**, 불일치 **0**, 유보 **7**이다. 기존 98건의 분류와 차단 22건의 진단은 그대로이며, 늘어난 통과 9건이 새 소스다. 안내서 43건은 일반 통과 35건과 지정 진단 일치 8건이다. [문서 감사](../../tools/doccheck/README.md) · [실습 기록](dicom-network.md#queryretrieve-루프백-실습)
+
+## 직접 기다리는 비동기 공유 매개변수
+
+§8.5의 1차 규칙("대여를 품은 퓨처는 만든 자리에서 곧바로 기다린다")을 수신자가 아닌 매개변수에 넓혔다. `async fn fetch(client: &Client, n: i32)`와 `async fn lookup(id: &PatientId)`를 선언할 수 있고, `fetch(&client, n).await`처럼 부른 자리에서 기다린다. 호출자는 공유 인자를 만든 때부터 호출이 반환·취소될 때까지 그 장소를 빌린다. 뒤 인자가 `.await`로 멈추는 동안에도 같은 장소나 겹치는 필드의 이동·변경은 `E_MOVE`다. 본문은 매개변수를 필드로 읽고, 다른 공유 매개변수에 이름만 써서 다시 빌려준다. 퓨처를 이름에 묶거나 반환하거나 `let _ =`로 버리거나 동기 `move` 클로저에서 만들면 `E_TYPE`이고, `s.spawn`으로 자식 태스크에 넘기면 인자 위치에서 `E_BORROW`다. 동기 호출의 공유 인자가 대기를 건너는 경우, `&Cell` 매개변수와 비동기 `&mut self`의 기존 거부는 그대로다. [§8.5 규칙](../08-roadmap.md#85-p1a의-핵심-난제-대여-검사기) · [CLI 회귀](../../tests/prototype/test_cli.py)
+
+AST·MIR·네이티브에서 다른 모듈의 `export async fn`, 이미 빌린 매개변수의 재전달, 구조체 필드의 대여, 뒤 인자의 대기를 대조했다. 피호출자의 대기 중 타임아웃과 뒤 인자의 대기 중 타임아웃 뒤에도 호출자가 값을 소유해 다시 쓰고, 인자 계산과 피호출자 본문에서 패닉하면 호출자와 피호출자의 소멸 순서가 같았다. AST REPL은 셀 사이에 소유자를 유지한다. 디버거는 매개변수를 `&Meter`에서 `Meter`로 바꾼 리로드와 살아 있는 호출의 본문 교체를 거부한다. 기존 시험 세 곳의 "비동기 함수의 공유 매개변수는 거부" 사례는 같은 위치에서 새 경계(보관한 퓨처의 `E_TYPE`, 빌린 매개변수 반환의 `E_BORROW`)를 확인하도록 바꿨다.
+
+[§2.10 원문](../02-syntax.md#210-비동기와-구조적-동시성)의 **282–283행**을 같은 좌표에 두고 원문에 없는 `PacsClient`·`Study`만 합성하면 문서 생략 모드에서 타입 검사를 통과한다. **284행**의 반복자 연쇄는 `Ok(studies)`로 바꿨다. 같은 문맥의 **287–290행**에서 **289행**은 표지대로 `E_BORROW`(`&ris`)다. **288행**은 대여보다 먼저 `fetch_priors`의 결과가 `void`가 아니라는 `E_TYPE`을 낸다. 시제품의 `spawn`은 값을 돌려주는 자식 태스크를 지원하지 않으므로, 이 표지는 그 기능이 생길 때까지 원문 전체에서 `wrong-code`가 될 수 있다. 전체 원문의 첫 진단은 **282:29** `E_BORROW`에서 같은 위치의 미선언 `PacsClient` `E_TYPE`으로 옮겨갔다. 영상 게이트웨이의 `async fn ingest(ctx: &Ctx, …)`와 `hold(var tx, job: &Job, …)` 등 11개 함수도 공유 참조 매개변수를 받는 이 형태지만 전체 원문은 **29:1** 모듈 속성에서 먼저 멈춘다. [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+
+`b8fa5da`와 비교해 진단이 바뀐 원문은 §2.10 하나다. 원문 107건은 일반 통과 **73**, 지정 진단 일치 **5**, 차단 **22**, 불일치 **0**, 유보 **7**이고, 첫 진단이 구문 오류인 차단은 **10건**이다. 설계 문법은 안내서를 포함해 **156/156**이다.
+
+차단 22건의 첫 진단과 원인은 다음과 같다. (가)는 시제품에 구문·기능이 없는 경우, (나)는 아직 없는 표준·의료 라이브러리나 그 문서용 선언에 없는 멤버를 가정한 경우, (다)는 원문 블록이 선언하지 않은 이름·타입·import에 기대는 경우다. 앞의 원인을 풀어도 뒤의 원인이 남는 원문은 함께 적었다.
+
+| 원문 | 첫 진단 | 분류와 원인 |
+|---|---|---|
+| README 47 · §6.2 77 | `Scp` `.accept()` | (나) 문서용 `med.pacs`에 서버 구성 메서드가 없다 |
+| §2.6 176 | 185:48 `*` | (가) 역참조·공유 열거형 매개변수, 192행 두 인자 `Map<K, V>`. 뒤에 (다) `AlarmPriority`·`Percent`·`Order` 미선언 |
+| §2.7 201 | `concept` | (가) 컨셉·`impl`·제네릭 독립 함수·`&dyn` |
+| §2.9 245 | `values` | (다) 미선언 입력. 뒤에 (나) `stream::` |
+| §2.10 281 | `PacsClient` | (다) 미선언 타입. 288행은 (가) 값을 돌려주는 `spawn` |
+| §2.11 312 | `#[derive]` | (가) 본문 안 구조체의 속성·`derive`. 뒤에 (나) `fhirpath!` |
+| §2.13 411 | `extern "C"` | (가) FFI·원시 포인터·`unsafe`·`derive` |
+| §2.14 471 | `fixtures::ct_slices` | (다) 미선언 시험 자료와 `reconstruct` |
+| §3.7 159 | 본문 안 `struct` | (가) 문장 위치 구조체, `Phi<PersonName>`. 뒤에 (나)·(다) `Secret`·`p` |
+| §3.10 221 | `Supervisor::new` | (나) `std.task` 감독자 |
+| §5.1 55 | `#[allow(…)] let` | (가) 문장 속성. 뒤에 (나) `TcpListener::bind_plaintext` |
+| §5.2 88 | `Phi<Xpn>` | (가) `str` 밖의 `Phi<T>`, `derive`. 뒤에 (나) `med.hl7` 타입과 (다) `msg` |
+| §5.2 121 | 인라인 `move` 인자 | (가) 저장되는 소유 콜백 매개변수. 뒤에 (나) `Server.on_message` |
+| §5.2 165 | `v251::AdtA01` | (다) 블록이 `v251`을 가져오지 않는다 |
+| §5.3 197 | `Client::connect` | (다) 블록에 import가 없다. 뒤에 (나) FHIR 클라이언트 |
+| §6.1 14 | `tag::PatientName` | (나) 문서용 `med.dicom.tag`에 태그 상수와 `Tag<PN>`이 없다 |
+| §6.1 45 | `#[derive(DicomIod)]` | (가) 구조체·필드 속성. 뒤에 (나) IOD 타입 |
+| §6.2 110 | `Association::connect` | (나)·(다) import 없는 DIMSE 연결 |
+| §6.3 129 | `dicomweb::Client` | (나) DICOMweb 클라이언트 |
+| §7.3 114 | `RateError` | (다) 미선언 오류 타입과 `MAX_RATE` |
+| 영상 게이트웨이 | 29:1 `#![safety_class(B)]` | (가) 모듈 속성(안전 등급 규칙은 P5), `derive`·`#[test_only]`·`var` 매개변수. 뒤에 (나) 라이브러리 별칭 import |
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k async_shared_structure -k async_shared_receiver
+python3 -IB tests/doc/test_compiler_examples.py -k section_2_10
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

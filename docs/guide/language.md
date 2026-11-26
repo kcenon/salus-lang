@@ -293,7 +293,7 @@ async fn main() {
 - 수신자가 없는 함수는 연관 함수이고 `Order::routine(…)`으로 부른다.
 - 동기 메서드는 `&self`로 읽거나 `&mut self`로 필드를 바꾼다. `&mut self` 메서드는 `var`로 만든 이름이나 그 필드에서 부른다.
 - `self`(값 수신자)는 수신자를 메서드로 옮긴다. 예제의 `second.finish()`가 끝난 뒤에는 `second`를 쓸 수 없다.
-- 비동기 `&self` 메서드는 `first.label_after_wait().await`처럼 부른 자리에서 바로 기다린다. 기다리는 동안에도 `first`는 호출자가 소유하고, 끝난 뒤 다시 쓸 수 있다. 비동기 값 수신자 메서드도 `item.close().await`처럼 바로 기다린다.
+- 비동기 `&self` 메서드는 `first.label_after_wait().await`처럼 부른 자리에서 바로 기다린다. 기다리는 동안에도 `first`는 호출자가 소유하고, 끝난 뒤 다시 쓸 수 있다. 비동기 값 수신자 메서드도 `item.close().await`처럼 바로 기다린다. 수신자가 아닌 공유 매개변수를 받는 비동기 함수(`async fn f(o: &Order)`)도 `f(&first).await`처럼 부른 자리에서 기다린다.
 - 소멸자 `~타입() { … }`는 [안전을 위한 타입](safety.md#소유권과-이동)에서 다룬다.
 
 ### 갱신 리터럴과 타입 매개변수

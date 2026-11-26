@@ -390,6 +390,58 @@ struct audit { fn recoveries() -> Feed { feed() } }
                 self.assertEqual((run.returncode, run.stdout, run.stderr), expected, "native")
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_async_shared_parameters_and_task_borrows_of_section_2_10(self):
+        # §2.10의 282–283행과 287–289행을 원래 좌표에 두고, 원문이 선언하지 않은 PacsClient·Study·
+        # RisClient·load_reports만 합성한다. 284행의 반복자 연쇄는 Ok(studies)로 바꾼다.
+        path = "docs/02-syntax.md"
+        rows = (ROOT / path).read_text(encoding="utf-8").splitlines()
+        header, call = rows[281], rows[282]
+        self.assertTrue(header.startswith("async fn fetch_priors(pacs: &PacsClient, pid: &PatientId)"), header)
+        prefix = """module witness;
+struct Study { id: i32; }
+struct PacsClient {
+    async fn find_studies(&self, pid: &PatientId) -> Result<Vec<Study>> { ... }
+}
+struct RisClient {}
+async fn load_reports(ris: &RisClient, pid: &PatientId) { ... }""".splitlines()
+        function = [header, call, "    Ok(studies)", "}"]
+        caller = "async fn caller(pacs: PacsClient, ris: RisClient, pid: PatientId) -> Result<void> {"
+
+        def check(body, *flags):
+            source = "\n".join([*prefix, *([""] * (281 - len(prefix))), *function, caller, *body, "    Ok(())", "}", ""])
+            self.assertEqual(source.splitlines()[281:283], [header, call])
+            return subprocess.run([SALUS, "check", "--library", "--doc-omissions", *flags, "--stdin", path],
+                                  input=source, text=True, capture_output=True, timeout=10)
+
+        awaited = check(["    let priors = fetch_priors(&pacs, &pid).await?;"])
+        self.assertEqual((awaited.returncode, awaited.stdout, awaited.stderr), (0, "", ""))
+        stored = check(["    let pending = fetch_priors(&pacs, &pid);"])
+        self.assertEqual((stored.returncode, stored.stdout), (1, ""))
+        self.assertIn(f"{path}:287:19: [E_TYPE]", stored.stderr)
+        self.assertIn("does not produce a storable future", stored.stderr)
+
+        # 287–290행의 태스크 전달: 288행은 결과가 void가 아니어서 E_TYPE이 먼저 나고,
+        # 289행은 공유 구조체 대여를 자식 태스크로 넘겨 표지대로 E_BORROW다.
+        scope = rows[286:290]
+        self.assertTrue(scope[1].strip().startswith("s.spawn(fetch_priors(&pacs, &pid));"), scope[1])
+        both = check(scope)
+        self.assertEqual((both.returncode, both.stdout), (1, ""))
+        self.assertIn(f"{path}:288:13: [E_TYPE] a spawned task must return void", both.stderr)
+        reports = check([scope[0], "", scope[2], scope[3]])
+        self.assertEqual((reports.returncode, reports.stdout), (1, ""))
+        self.assertIn(f"{path}:289:{scope[2].index('&ris') + 1}: [E_BORROW] a child task cannot capture", reports.stderr)
+
+        snippet = next(s for s in scan(ROOT)[1] if (s.path, s.line) == (path, 281))
+        marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "requires",
+                  "detail": "requires borrowck-2", "expectations": [
+                      {"line": 288, "code": "E_BORROW"}, {"line": 289, "code": "E_BORROW"}]}
+        item = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(item["status"], "blocked", item)
+        self.assertEqual([(d["line"], d["column"], d["code"]) for d in item["diagnostics"]],
+                         [(282, header.index("&PacsClient") + 1, "E_TYPE")])
+        self.assertIn("PacsClient", item["diagnostics"][0]["message"])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_string_borrow_diagnostic_and_mixed_block_are_distinct(self):
         path = ROOT / "docs/03-safety.md"
         lines = path.read_text(encoding="utf-8").splitlines()
