@@ -16301,6 +16301,85 @@ fn main() {
             "E_TYPE")
         self.assertIn("distinct types with the same spelling", rejected)
 
+    def test_snomed_literals_preserve_short_and_long_concept_sctids(self):
+        self.modules({
+            "coding.sal": """module coding;
+export constexpr fn keep(code: Code<Snomed>) -> Code<Snomed> { code }
+export const CONCEPT: Code<Snomed> = keep(snomed!("999999990989121104"));
+""",
+        })
+        self.write("""module proof;
+import coding.{keep, CONCEPT};
+fn snomed() -> i32 { 7 }
+fn main() {
+    let short: Code<Snomed> = snomed!("100005");
+    let long = snomed ! ("10989121108", );
+    let held: Code<Snomed>? = Some(CONCEPT);
+    io::println(f"{short} {long} {keep(CONCEPT)}");
+    io::println(held == Some(CONCEPT) && short != long && snomed!("22298006") != short);
+    io::println(snomed!("999999990989101003") != snomed!("999999990989101100"));
+    io::println(snomed());
+}
+""")
+        expected = (0, "100005 10989121108 999999990989121104\ntrue\ntrue\n7\n", "")
+        self.assert_engines(expected)
+        formatted = self.fmt(self.source.read_bytes())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertIn(b'snomed!("10989121108",)', formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines(expected)
+        self.assertIn("Code<Snomed>", invoke("inspect", self.source).stdout)
+
+    def test_snomed_literals_reject_wrong_lengths_checksum_and_component_partitions(self):
+        # Official non-concept examples, separately generated valid checksums
+        # (including 105016 ending in 6 like the example concept), and bad spellings.
+        for spelling, message in (
+            ("10003", "6 to 18 ASCII digits"),
+            ("2229800000000000007", "6 to 18 ASCII digits"),
+            ("２2298006", "6 to 18 ASCII digits"),
+            ("22298006 ", "6 to 18 ASCII digits"),
+            ("+22298006", "6 to 18 ASCII digits"),
+            ("0100008", "cannot start with zero"),
+            ("100000", "invalid Verhoeff"),
+            ("22298005", "invalid Verhoeff"),
+            ("22289006", "invalid Verhoeff"),
+            ("100014", "partition 00 or 10"),
+            ("100022", "partition 00 or 10"),
+            ("105016", "partition 00 or 10"),
+            ("1290000001117", "partition 00 or 10"),
+            ("9940000001126", "partition 00 or 10"),
+            ("10000001167", "partition 00 or 10"),
+            ("100000014996", "partition 00 or 10"),
+            ("1000101", "item and a seven-digit namespace"),
+            ("1234567107", "item and a seven-digit namespace"),
+        ):
+            with self.subTest(spelling=spelling):
+                self.write(f'module proof;\nfn main() {{ let _ = snomed!("{spelling}"); }}')
+                for command in (("check",), ("run", "--engine", "ast"), ("run", "--engine", "mir"),
+                                ("build", "-o", self.source.parent / "native")):
+                    rejected = invoke(*command, self.source)
+                    self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+                    self.assertIn(f"{self.source}:2:29: [E_TYPE]", rejected.stderr)
+                    self.assertIn(message, rejected.stderr)
+                    self.assertNotIn(spelling, rejected.stderr)
+
+    def test_snomed_stays_distinct_from_text_loinc_and_same_name_declared_types(self):
+        for declarations, expression, code, reason in (
+            ("", "snomed!(raw)", "E_SYNTAX", "one string literal"),
+            ("", 'snomed!("22298006") as str', "E_TYPE", "code cast"),
+            ("", "raw as Code<Snomed>", "E_TYPE", "code cast"),
+            ("", 'snomed!("22298006") as Code<Loinc>', "E_TYPE", "code cast"),
+            ("", 'snomed!("22298006") == loinc!("2345-7")', "E_TYPE", "comparison"),
+            ("", 'String::from(snomed!("22298006"))', "E_TYPE", "String::from"),
+            ("struct Snomed; struct Code<T> {}", 'snomed!("22298006") as Code<Snomed>',
+             "E_TYPE", "distinct types with the same spelling"),
+        ):
+            with self.subTest(expression=expression):
+                self.assertIn(reason, self.reject(
+                    f'module proof; {declarations}\nfn main() {{ let raw = "22298006"; let _ = {expression}; }}',
+                    code))
+
     def test_duration_alias_and_context_use_exact_integer_literals_in_all_engines(self):
         source = """module proof;
 const EXACT: Duration = 9007199254740993[ns];

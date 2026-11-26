@@ -3189,16 +3189,16 @@ private:
     Expr parse_path() {
         const Position pos = cur_.pos;
         std::string path = expect_name("a name");
-        if (path == "loinc" && is_punct("!")) {
+        if ((path == "loinc" || path == "snomed") && is_punct("!")) {
             mark(formatting::Role::MacroBang);
             advance();
-            expect_punct("(", "after loinc!");
-            if (cur_.kind != Tok::String) unexpected("one string literal for loinc!");
-            Expr code = make_node(Expr::Kind::LoincLiteral, pos, {});
+            expect_punct("(", "after " + path + "!");
+            if (cur_.kind != Tok::String) unexpected("one string literal for " + path + "!");
+            Expr code = make_node(Expr::Kind::CodeLiteral, pos, path);
             code.args.push_back(make_node(Expr::Kind::String, cur_.pos, cur_.text));
             advance();
             if (is_punct(",")) advance();
-            expect_punct(")", "after the loinc! literal");
+            expect_punct(")", "after the " + path + "! literal");
             seal(code);
             return code;
         }

@@ -841,8 +841,8 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual(full["status"], "blocked", full)
         first = full["diagnostics"][0]
         self.assertEqual((first["line"], first["column"], first["code"], first["origin"]),
-                         (136, 35, "E_SYNTAX", "source"))
-        self.assertIn("found '!'", first["message"])
+                         (137, 23, "E_SYNTAX", "source"))
+        self.assertIn("found a numeric literal", first["message"])
         lines = [snippet.lines[row - snippet.line] for row in (129, 130, 132, 133)]
         self.assertEqual(sha256("\n".join(lines).encode()).hexdigest(),
                          "3e15ae04c44ef7bc570ae71918131ba2b7a5bbf874f232de9489902ce19304e8")
@@ -906,6 +906,34 @@ export struct Search {
                                 [SALUS, "run", "--engine", "mir", source], [binary]):
                     ran = subprocess.run(command, capture_output=True, text=True, timeout=10)
                     self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "2345-7\n", ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_snomed_line_and_cross_code_type_error(self):
+        path = "docs/03-safety.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 129))
+        original = {line: snippet.lines[line - snippet.line] for line in (135, 136, 139, 140)}
+        for line, digest in (
+            (136, "e35658b0c08019ef9e48cdc1f2ea581808e02e6456e8717d8d10fe37318a234f"),
+            (140, "e2edaaf9e2232c0c07c34c45b79a48ffda57fd33a582c9d9109f5ce6eeb462db"),
+        ):
+            self.assertEqual(sha256(original[line].encode()).hexdigest(), digest)
+        text = "module witness;\nfn main() {\n" + "\n" * 132 + original[135] + "\n" + original[136] + "\n"
+        source = self.put("snomed.sal", text + "io::println(finding);\n}\n")
+        binary = self.root / "snomed"
+        built = subprocess.run([SALUS, "build", "-o", binary, source], capture_output=True, text=True, timeout=10)
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""), built)
+        for command in ([SALUS, "run", "--engine", "ast", source],
+                        [SALUS, "run", "--engine", "mir", source], [binary]):
+            ran = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "22298006\n", ""))
+        mismatch = text + "\n\n" + original[139] + "\n" + original[140] + "\n}\n"
+        for line, row in original.items():
+            self.assertEqual(mismatch.splitlines()[line - 1], row)
+        rejected = subprocess.run([SALUS, "check", "--library", "--doc-omissions", "--stdin", path],
+                                  input=mismatch, capture_output=True, text=True, timeout=10)
+        self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+        self.assertIn(f"{path}:140:11: [E_TYPE]", rejected.stderr)
+        self.assertIn("expects Code<Loinc> but receives Code<Snomed>", rejected.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_constexpr_crc_signature_is_checked_without_a_compile_time_value(self):

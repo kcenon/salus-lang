@@ -237,7 +237,7 @@ private:
         switch (e.kind) {
         case K::Number:
         case K::String:
-        case K::LoincLiteral:
+        case K::CodeLiteral:
         case K::Unit:
         case K::ChainValue:
         case K::Boolean:

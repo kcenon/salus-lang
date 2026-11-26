@@ -66,6 +66,71 @@ using namespace detail;
     throw Diagnostic{pos, code, std::move(message)};
 }
 
+bool ascii_digit(char ch) { return ch >= '0' && ch <= '9'; }
+
+void validate_loinc(std::string_view code, Position pos) {
+    if (code.size() < 3 || code[code.size() - 2] != '-' || !ascii_digit(code.back()) ||
+        !std::ranges::all_of(code.substr(0, code.size() - 2), ascii_digit))
+        fail(pos, "E_TYPE", "a LOINC literal needs ASCII digits, a hyphen and one check digit");
+    // Regenstrief Mod 10 doubles every other body digit, starting from the right.
+    int remainder = code.back() - '0';
+    bool double_digit = true;
+    const auto body = code.substr(0, code.size() - 2);
+    for (auto it = body.rbegin(); it != body.rend(); ++it) {
+        int digit = *it - '0';
+        if (double_digit) {
+            digit *= 2;
+            if (digit > 9) digit -= 9;
+        }
+        remainder = (remainder + digit) % 10;
+        double_digit = !double_digit;
+    }
+    if (remainder != 0)
+        fail(pos, "E_TYPE", "a LOINC literal has an invalid Mod 10 check digit");
+}
+
+void validate_snomed(std::string_view code, Position pos) {
+    if (code.size() < 6 || code.size() > 18 || !std::ranges::all_of(code, ascii_digit))
+        fail(pos, "E_TYPE", "a SNOMED CT identifier needs 6 to 18 ASCII digits");
+    if (code.front() == '0')
+        fail(pos, "E_TYPE", "a SNOMED CT identifier cannot start with zero");
+    const auto partition = code.substr(code.size() - 3, 2);
+    if (partition != "00" && partition != "10")
+        fail(pos, "E_TYPE", "snomed! needs a concept SCTID (partition 00 or 10)");
+    // A long SCTID has an item identifier before the seven-digit namespace.
+    if (partition == "10" && code.size() < 11)
+        fail(pos, "E_TYPE", "an extension concept SCTID needs an item and a seven-digit namespace");
+
+    // Verhoeff validation in SNOMED CT Release File Specification §6.4.2.
+    static constexpr int multiply[10][10] = {
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
+        {1, 2, 3, 4, 0, 6, 7, 8, 9, 5},
+        {2, 3, 4, 0, 1, 7, 8, 9, 5, 6},
+        {3, 4, 0, 1, 2, 8, 9, 5, 6, 7},
+        {4, 0, 1, 2, 3, 9, 5, 6, 7, 8},
+        {5, 9, 8, 7, 6, 0, 4, 3, 2, 1},
+        {6, 5, 9, 8, 7, 1, 0, 4, 3, 2},
+        {7, 6, 5, 9, 8, 2, 1, 0, 4, 3},
+        {8, 7, 6, 5, 9, 3, 2, 1, 0, 4},
+        {9, 8, 7, 6, 5, 4, 3, 2, 1, 0},
+    };
+    static constexpr auto permutations = [] {
+        constexpr std::array step{1, 5, 7, 6, 2, 8, 3, 0, 9, 4};
+        std::array<std::array<int, 10>, 8> rows{};
+        rows[0] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+        for (std::size_t i = 1; i < rows.size(); ++i)
+            for (std::size_t j = 0; j < step.size(); ++j)
+                rows[i][j] = rows[i - 1][step[j]];
+        return rows;
+    }();
+    int check = 0;
+    std::size_t offset = 0;
+    for (auto digit = code.rbegin(); digit != code.rend(); ++digit, ++offset)
+        check = multiply[check][permutations[offset % permutations.size()][*digit - '0']];
+    if (check != 0)
+        fail(pos, "E_TYPE", "a SNOMED CT identifier has an invalid Verhoeff check digit");
+}
+
 bool is_space(char c) {
     return std::isspace(static_cast<unsigned char>(c)) != 0;
 }
@@ -273,7 +338,7 @@ bool equatable(const Type& type) {
     const Type* payload = &type;
     while (is_option(*payload)) payload = &option_payload(*payload->structure);
     return ordered_scalar(payload->kind) || payload->kind == Kind::Bool ||
-        payload->kind == Kind::Text || payload->kind == Kind::LoincCode || payload->kind == Kind::JobPriority || payload->kind == Kind::RangeValue;
+        payload->kind == Kind::Text || is_terminology_code(payload->kind) || payload->kind == Kind::JobPriority || payload->kind == Kind::RangeValue;
 }
 
 bool widens_to_i64(Kind kind) {
@@ -425,6 +490,8 @@ std::string type_text(const Type& t) {
         return "str";
     case Kind::LoincCode:
         return "Code<Loinc>";
+    case Kind::SnomedCode:
+        return "Code<Snomed>";
     case Kind::Point:
         return "Point3<" + frame_name(t.frame) + ">";
     case Kind::Affine:
@@ -563,8 +630,9 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     if (s == "i64") return simple_type(Kind::Int64);
     if (s == "Duration") return duration_type();
     if (s == "Code<Loinc>") return simple_type(Kind::LoincCode);
+    if (s == "Code<Snomed>") return simple_type(Kind::SnomedCode);
     if (s == "Code" || s.starts_with("Code<"))
-        fail(pos, "E_TYPE", "the built-in Code type supports only Code<Loinc>");
+        fail(pos, "E_TYPE", "the built-in Code type supports only Code<Loinc> and Code<Snomed>");
     if (s == "u8") return simple_type(Kind::UInt8);
     if (s == "u16") return simple_type(Kind::UInt16);
     if (s == "u32") return simple_type(Kind::UInt32);
@@ -1236,7 +1304,7 @@ private:
             } else {
                 if (type.kind != Kind::Int32 && type.kind != Kind::Int64 && type.kind != Kind::Number &&
                     type.kind != Kind::Bool && type.kind != Kind::Float32 && type.kind != Kind::RangeValue &&
-                    type.kind != Kind::LoincCode &&
+                    !is_terminology_code(type.kind) &&
                     (type.kind != Kind::Text || type.owned_text || type.text_view))
                     fail(constant.type.pos, "E_TYPE", "a module const requires a supported scalar value type");
                 require_constant_expression(expr);
@@ -1287,7 +1355,7 @@ private:
             if (!constant->initializer) fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
             return;
         }
-        if (e.kind == K::Number || e.kind == K::Boolean || e.kind == K::String || e.kind == K::LoincLiteral) return;
+        if (e.kind == K::Number || e.kind == K::Boolean || e.kind == K::String || e.kind == K::CodeLiteral) return;
         const bool unary = e.kind == K::Unary && (e.text == "+" || e.text == "-" || e.text == "!");
         const bool binary = e.kind == K::Binary && (constexpr_arithmetic(e.text) || is_short_circuit(e.text));
         const bool call = e.kind == K::Call && !e.closure_invocation;
@@ -1301,7 +1369,7 @@ private:
     static bool constexpr_scalar(const Type& type) {
         return type.kind == Kind::Int32 || type.kind == Kind::Int64 || is_unsigned_integer(type.kind) ||
                type.kind == Kind::Bool || type.kind == Kind::Number || type.kind == Kind::Float32 ||
-               type.kind == Kind::RangeValue || type.kind == Kind::LoincCode ||
+               type.kind == Kind::RangeValue || is_terminology_code(type.kind) ||
                (type.kind == Kind::Text && !type.owned_text && !type.text_view);
     }
 
@@ -1320,7 +1388,7 @@ private:
     void require_constexpr_expression(const Expr& e) const {
         using K = Expr::Kind;
         switch (e.kind) {
-        case K::Name: case K::Number: case K::Boolean: case K::String: case K::LoincLiteral: case K::Unit:
+        case K::Name: case K::Number: case K::Boolean: case K::String: case K::CodeLiteral: case K::Unit:
         case K::If: case K::Return:
             break;
         case K::Block:
@@ -1477,7 +1545,7 @@ private:
         }
         if (info.i32_literal || info.i64_literal || info.unsigned_literal || info.f32_literal || info.explicit_nan) return info;
         if (e.kind == K::String) info.constant_scalar = e.text;
-        else if (e.kind == K::LoincLiteral) info.constant_scalar = e.args.front().text;
+        else if (e.kind == K::CodeLiteral) info.constant_scalar = e.args.front().text;
         else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
         else if (e.kind == K::Number) {
             if (info.type.kind == Kind::Float32) info.constant_scalar = info.number32;
@@ -3987,29 +4055,14 @@ private:
             return check_field(e, scope);
         case Expr::Kind::String:
             return record(e, simple_type(Kind::Text));
-        case Expr::Kind::LoincLiteral: {
+        case Expr::Kind::CodeLiteral: {
             const Expr& literal = e.args.front();
-            const std::string_view code = literal.text;
-            const auto ascii_digit = [](char ch) { return ch >= '0' && ch <= '9'; };
-            if (code.size() < 3 || code[code.size() - 2] != '-' || !ascii_digit(code.back()) ||
-                !std::ranges::all_of(code.substr(0, code.size() - 2), ascii_digit))
-                fail(literal.pos, "E_TYPE", "a LOINC literal needs ASCII digits, a hyphen and one check digit");
-            // Regenstrief Mod 10 doubles every other body digit, starting from the right.
-            int remainder = code.back() - '0';
-            bool double_digit = true;
-            const auto body = code.substr(0, code.size() - 2);
-            for (auto it = body.rbegin(); it != body.rend(); ++it) {
-                int digit = *it - '0';
-                if (double_digit) {
-                    digit *= 2;
-                    if (digit > 9) digit -= 9;
-                }
-                remainder = (remainder + digit) % 10;
-                double_digit = !double_digit;
+            if (e.text == "loinc") {
+                validate_loinc(literal.text, literal.pos);
+                return record(e, simple_type(Kind::LoincCode));
             }
-            if (remainder != 0)
-                fail(literal.pos, "E_TYPE", "a LOINC literal has an invalid Mod 10 check digit");
-            return record(e, simple_type(Kind::LoincCode));
+            validate_snomed(literal.text, literal.pos);
+            return record(e, simple_type(Kind::SnomedCode));
         }
         case Expr::Kind::Closure:
             if (e.closure_async) check_async_captures(e, scope);
@@ -7117,7 +7170,7 @@ private:
                      "; AtomicI32 is opaque, use `AtomicI32::new(value)` and `.load()`");
         }
 
-        if (source.kind == Kind::LoincCode || target.kind == Kind::LoincCode) {
+        if (is_terminology_code(source.kind) || is_terminology_code(target.kind)) {
             require_assignable(target, source, e.pos, "code cast");
             return record(e, std::move(info));
         }
@@ -7371,7 +7424,7 @@ std::string display(const Value& value, const Type& type) {
         return value.range.text();
     case Kind::Bool:
         return value.boolean ? "true" : "false";
-    case Kind::Text: case Kind::LoincCode:
+    case Kind::Text: case Kind::LoincCode: case Kind::SnomedCode:
         return value.text;
     case Kind::Point:
         return format_point(type_text(type), value.xyz);
@@ -7390,7 +7443,8 @@ std::string console_value(const Value& value, const Type& type) {
         return display(value, type);
     case Kind::Void: return {};
     case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
-    case Kind::Text: case Kind::Phi: case Kind::PatientId: case Kind::LoincCode: return "<masked>";
+    case Kind::Text: case Kind::Phi: case Kind::PatientId: case Kind::LoincCode: case Kind::SnomedCode:
+        return "<masked>";
     default: return "<" + type_text(type) + ">"; // 불투명한 복합 값과 핸들이다.
     }
 }
@@ -8127,7 +8181,7 @@ private:
             else v.number = finite(meta.number, e.pos, "the numeric literal");
             co_return v;
         }
-        case Expr::Kind::String: case Expr::Kind::LoincLiteral: {
+        case Expr::Kind::String: case Expr::Kind::CodeLiteral: {
             Value v;
             v.text = e.kind == Expr::Kind::String ? e.text : e.args.front().text;
             co_return v;
