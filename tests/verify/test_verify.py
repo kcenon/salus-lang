@@ -105,7 +105,7 @@ class VerificationCLI(unittest.TestCase):
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "optional-chain", "channel-ready",
                     "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
                     "local-modules", "literal-range", "div-zero", "overflow-add",
-                    "unit", "unit-alias", "forbidden-unit", "integer-unit-loss", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed",
+                    "unit", "unit-alias", "forbidden-unit", "range-boundaries", "range-constant", "integer-unit-loss", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed",
                     "explicit-discard", "unused-result", "unused-owned-future", "unused-async-call", "nan-min-max"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         rows = {row["id"]: row for row in result["hazards"]}
@@ -117,6 +117,8 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(rows["HZ-P0-09"]["planned_fixtures"], [])
         self.assertEqual(set(rows["HZ-P0-10"]["cases"]), {"unit-alias", "forbidden-unit"})
         self.assertEqual(rows["HZ-P0-10"]["planned_fixtures"], [])
+        self.assertEqual(rows["HZ-P0-11"]["cases"], ["range-boundaries", "range-constant"])
+        self.assertEqual(rows["HZ-P0-11"]["planned_fixtures"], [])
         self.assertEqual(rows["HZ-P0-12"]["cases"], ["integer-unit-loss"])
         self.assertEqual(rows["HZ-P0-12"]["planned_fixtures"], [])
         self.assertTrue(all(row["status"] == ("passed" if row["cases"] else "design_only") for row in rows.values()))
@@ -230,7 +232,7 @@ class VerificationCLI(unittest.TestCase):
         target = "`case:integer-unit-loss`, `tests/ui/p0-integer-unit.sal`"
         path = "`tests/ui/p0-integer-unit.sal`"
         self.replace("spec/p0-hazards.md", target, path)
-        for selected, count in (("HZ-P0-12", 1), ("HZ-P0-11", 0)):
+        for selected, count in (("HZ-P0-12", 1), ("HZ-P0-14", 0)):
             rep = self.report("--hazard", selected, status="design_only")
             self.assertEqual((rep["cases"], rep["stages"], rep["hazards"][0]["status"]), ([], [], "design_only"))
             self.assertEqual(rep["hazard_syntax"]["passed"], count)
@@ -270,7 +272,7 @@ class VerificationCLI(unittest.TestCase):
         row = next(line for line in text.splitlines() if line.startswith("| HZ-P0-01 |"))
         samples = f"\n```text\n{row}\n```\n\n<!--\n{row}\n-->\n"
         path.write_text(text + samples, encoding="utf-8")
-        self.report("--hazard", "HZ-P0-11", status="design_only")
+        self.report("--hazard", "HZ-P0-14", status="design_only")
         path.write_text(text + samples + f"\n| Notes | Ref |\n|---|---|\n{row}\n", encoding="utf-8")
         error = self.report(code=2)["stages"][0]
         self.assertIn("outside the matrix", error["detail"])

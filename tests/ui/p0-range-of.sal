@@ -1,0 +1,4 @@
+module p0_range_of;
+type BeforeLimit = u16 in 0..350;
+const INVALID: BeforeLimit = BeforeLimit::of(350);
+fn main() {}

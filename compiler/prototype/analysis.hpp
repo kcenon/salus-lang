@@ -50,7 +50,7 @@ struct Frame {
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, UInt8, UInt16, UInt32, Int64 };
+                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, UInt8, UInt16, UInt32, Int64, IntegerRange };
 
 struct StructInfo;
 struct ClosureInfo;
@@ -88,6 +88,17 @@ struct VariantInfo : FieldLayout {
 };
 
 // 타입의 식별은 선언 하나(이 객체의 주소)다. 이름과 레이아웃이 같아도 다른 모듈의 선언이면 다른 타입이다.
+struct IntegerRange {
+    Kind base;
+    std::int64_t lower;
+    std::int64_t upper;
+    bool inclusive;
+
+    bool contains(std::int64_t value) const {
+        return value >= lower && (inclusive ? value <= upper : value < upper);
+    }
+};
+
 struct StructInfo : FieldLayout {
     const Structure* decl = nullptr;
     // 가져온 모듈(소스 번호가 0이 아닌 선언)의 모듈 이름이다. 진단이 정의 모듈을 구별해 쓰도록 남긴다.
@@ -106,9 +117,14 @@ struct StructInfo : FieldLayout {
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
     bool protected_fields = false;
+    std::optional<IntegerRange> integer_range;
     enum class State { New, Resolving, Ready } state = State::New;
     int depth = 0;
 };
+
+inline Kind scalar_storage_kind(const Type& type) {
+    return type.kind == Kind::IntegerRange ? type.structure->integer_range->base : type.kind;
+}
 
 using StructTable = std::map<std::string, StructInfo>;
 
@@ -149,7 +165,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
-                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, DurationFromSeconds };
+                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, DurationFromSeconds, IntegerRangeNew };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
@@ -333,6 +349,8 @@ struct BindingType : Type {
     Position position;
     bool captured_cell = false; // 내부 매개변수는 참조지만 소스의 바인딩은 소유한 캡처다.
     std::optional<std::int32_t> constant_i32{};
+    std::optional<std::uint32_t> constant_unsigned{};
+    std::optional<std::int64_t> constant_i64{};
 };
 
 struct CellBindings {

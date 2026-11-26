@@ -900,6 +900,10 @@ private:
             program.functions.push_back(std::move(function));
         } else if (annotated) {
             unexpected("a function declaration after the attribute");
+        } else if (is_word("type")) {
+            Structure range = parse_range_type(start);
+            range.exported = exported;
+            program.structures.push_back(std::move(range));
         } else if (is_word("struct")) {
             std::vector<Function> associated;
             Structure structure = parse_structure(start, &associated);
@@ -918,7 +922,7 @@ private:
 
     bool begins_item() const {
         return is_punct("#[") || is_word("fn") || is_word("struct") || is_word("enum") ||
-               is_word("const") || is_word("export") || is_word("async") || is_word("constexpr");
+               is_word("const") || is_word("type") || is_word("export") || is_word("async") || is_word("constexpr");
     }
 
     Constant parse_module_constant(Position start, bool exported) {
@@ -963,7 +967,7 @@ private:
         }
         if (is_word("export")) advance();
         if (is_word("async") || is_word("constexpr")) advance();
-        if (is_word("fn") || is_word("struct") || is_word("enum")) advance();
+        if (is_word("fn") || is_word("struct") || is_word("enum") || is_word("type")) advance();
         int braces = 0;
         while (cur_.kind != Tok::End) {
             if (braces == 0 && cur_.pos != start && begins_item()) return;
@@ -1076,7 +1080,7 @@ private:
     // 줄과 열은 복구 단서다. 닫는 중괄호가 있으면 지역 함수와 상수도 블록에 속한다.
     bool at_block_item_boundary(Position opening) {
         return at_item_boundary() &&
-            (!(is_word("fn") || is_word("async") || is_word("constexpr") || is_word("const")) || !block_can_close(opening));
+            (!(is_word("fn") || is_word("async") || is_word("constexpr") || is_word("const") || is_word("type")) || !block_can_close(opening));
     }
 
     // `inside`는 복구 중인 블록의 여는 중괄호 바로 뒤의 중첩 상태이다.
@@ -1135,7 +1139,7 @@ private:
         }
         if (is_word("export")) skip_advance();
         if (is_word("async") || is_word("constexpr")) skip_advance();
-        if (is_word("fn") || is_word("struct") || is_word("enum")) skip_advance();
+        if (is_word("fn") || is_word("struct") || is_word("enum") || is_word("type")) skip_advance();
         while (cur_.kind != Tok::End && !(groups_.empty() ? begins_item() : at_item_boundary()))
             skip_token();
     }
@@ -1338,6 +1342,27 @@ private:
 
     // `struct Name;` 또는 `struct Name { members }`를 파싱한다.  현재 토큰은
     // 'struct' 키워드이다(있다면 'export'는 이미 소비되었다).
+    Structure parse_range_type(Position start) {
+        advance(); // type
+        Structure declaration;
+        declaration.pos = cur_.pos;
+        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || is_unsupported_primitive(cur_.text)))
+            syntax_error(cur_.pos, "a range type name must be distinct from primitive types");
+        declaration.name = expect_name("a range type name");
+        expect_punct("=", "after the range type name");
+        TypeRef base = parse_type();
+        if (!is_word("in")) unexpected("'in' after the integer range base type");
+        advance();
+        Expr interval = parse_expression();
+        if (interval.kind != Expr::Kind::Range)
+            syntax_error(interval.pos, "a range type requires bounds joined by '..' or '..='");
+        declaration.range_type = RangeTypeDeclaration{std::move(base), std::move(interval)};
+        const Position end = after_punctuation();
+        expect_punct(";", "after a range type declaration");
+        extent(declaration.pos, start, end);
+        return declaration;
+    }
+
     Structure parse_structure(Position start, std::vector<Function>* associated = nullptr) {
         advance();  // 'struct'
         Structure structure;
@@ -1733,7 +1758,7 @@ private:
                 if (cur_.kind == Tok::End) {
                     unexpected("'}' to close the " + std::string(what));
                 }
-                if (!probe_ && (is_word("fn") || is_word("async") || is_word("constexpr")) &&
+                if (!probe_ && (is_word("fn") || is_word("async") || is_word("constexpr") || is_word("type")) &&
                     at_block_item_boundary(opening))
                     unexpected("'}' to close the " + std::string(what));
                 start_line(formatting::Before::Line);
@@ -1779,12 +1804,13 @@ private:
             return false;
         }
 
-        if (is_word("struct") && !cell && block_structure_form()) {
-            Structure structure = parse_structure(stmt.pos);
+        if (!cell && (is_word("type") || (is_word("struct") && block_structure_form()))) {
+            Structure structure = is_word("type") ? parse_range_type(stmt.pos) : parse_structure(stmt.pos);
             stmt.kind = Statement::Kind::LocalStructure;
             stmt.pos = structure.pos;
             stmt.name = std::move(structure.name);
             stmt.omitted_structure_body = structure.omitted_body;
+            stmt.range_type = std::move(structure.range_type);
             body.push_back(std::move(stmt));
             return false;
         }

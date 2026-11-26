@@ -832,6 +832,43 @@ struct audit { fn recoveries() -> Feed { feed() } }
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "20 kg/m/m\n", ""), result)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_heart_rate_range_lines_execute_while_float_and_code_remain_blocked(self):
+        path = "docs/03-safety.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 129))
+        marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        full = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(full["status"], "blocked", full)
+        first = full["diagnostics"][0]
+        self.assertEqual((first["line"], first["column"], first["code"], first["origin"]),
+                         (130, 18, "E_SYNTAX", "source"))
+        self.assertIn("unsupported type 'f32'", first["message"])
+        self.assertIn((135, 34, "E_SYNTAX"),
+                      [(d["line"], d["column"], d["code"]) for d in full["diagnostics"]])
+        lines = [snippet.lines[row - snippet.line] for row in (129, 132, 133)]
+        self.assertEqual(sha256("\n".join(lines).encode()).hexdigest(),
+                         "836ea90e301a5d0664c46bdd343ab65d5e1ddefaf5291cce369e89d299552224")
+        reduced = "module heart_witness;\n" + "\n" * 127 + lines[0] + """
+fn check(raw: u16) -> Result<bool> {
+
+""" + "\n".join(lines[1:]) + """
+Ok(hr == MAX_HR)
+}
+fn main() {
+    if let Ok(same) = check(300) { io::println(same); }
+    if let Ok(same) = check(350) { io::println(same); }
+    if let Err(Error::OutOfRange(file, line, column)) = check(351) { io::println(f"{file} {line} {column}"); }
+}
+"""
+        source = self.put("range.sal", reduced)
+        binary = self.root / "range"
+        built = subprocess.run([SALUS, "build", "-o", binary, source], capture_output=True, text=True, timeout=10)
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""))
+        for command in ([SALUS, "run", "--engine", "ast", source], [SALUS, "run", "--engine", "mir", source], [binary]):
+            run = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "true\nfalse\n0 132 10\n", ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_constexpr_crc_signature_is_checked_without_a_compile_time_value(self):
         path = "docs/02-syntax.md"
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 114))

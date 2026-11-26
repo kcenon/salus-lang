@@ -15915,6 +15915,97 @@ fn main() {
                 self.reject(program(body), "E_UNIT")
         self.valid(program("let x: f64[mg / h] = 10[mg / h]; io::println(x);"), "10 mg/h\n")
 
+    def test_integer_range_types_keep_nominal_identity_and_checked_copy_values(self):
+        root = self.modules({
+            "limits.sal": """module limits;
+export type Rate = u16 in 0..=350;
+type Private = u16 in 0..=350;
+export fn allowed(raw: u16) -> Result<Rate> {
+    Rate::new(raw)
+}
+export fn hidden() -> Private { Private::of(1) }
+""",
+            "api.sal": "module api; export import limits.{Rate as Monitor};",
+            "other.sal": "module other; export type Rate = u16 in 0..=350;",
+        })
+        self.write("""module proof;
+import limits;
+import api.Monitor as Chosen;
+import api as public_types;
+const FIXED: Chosen = public_types::Monitor::of(30);
+type Wide = i64 in -9223372036854775808..9223372036854775807;
+type MaxUnsigned = u32 in 4294967294..=4294967295;
+constexpr fn allowed() -> Chosen { Chosen::of(30) }
+fn check(v: limits::Rate) -> limits::Rate { v }
+fn main() {
+    let v = check(Chosen::of(30));
+    let copy = check(v);
+    io::println(v == copy && copy == FIXED && allowed() == v);
+    let pair: [Chosen; 2] = [v, FIXED];
+    let some: Option<limits::Rate> = Some(pair[0]);
+    io::println(some == Some(v));
+    if let Ok(n) = limits::allowed(350) { io::println(n); }
+    if let Err(Error::OutOfRange(file, line, column)) = limits::allowed(351) {
+        io::println(f"{file} {line} {column}");
+    }
+    if let Ok(max) = MaxUnsigned::new(4294967295) { io::println(max == MaxUnsigned::of(4294967295)); }
+    if let Ok(minimum) = Wide::new(-9223372036854775808) {
+        io::println(minimum == Wide::of(-9223372036854775808));
+    }
+    if let Err(Error::OutOfRange(_, _, _)) = Wide::new(9223372036854775807) { io::println(true); }
+    type Local = u16 in 20..=30;
+    const BASE: u16 = 25;
+    const FIXED_LOCAL: Local = Local::of(BASE + 2);
+    io::println(FIXED_LOCAL == Local::of(27));
+}
+""")
+        self.assert_engines((0, "true\ntrue\n350\n1 5 5\ntrue\ntrue\ntrue\ntrue\n", ""))
+        formatted = self.fmt(self.source.read_bytes())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines((0, "true\ntrue\n350\n1 5 5\ntrue\ntrue\ntrue\ntrue\n", ""))
+        self.assertIn("type MaxUnsigned = u32", invoke("inspect", self.source).stdout)
+
+        for imports, body, code, fragment in (
+            ("import limits;\nimport other;", "let r: limits::Rate = other::Rate::of(7);", "E_TYPE", "distinct types"),
+            ("import limits;\nimport other;", "let r = limits::Rate::of(7) as other::Rate;", "E_TYPE", "distinct types"),
+            ("import limits;", "let r = limits::Private::of(7);", "E_MODULE_PRIVATE", "export type"),
+            ("import limits;", "let r = limits::hidden();", "E_MODULE_PRIVATE", "private to its module"),
+        ):
+            with self.subTest(body=body):
+                self.write(f"module proof;\n{imports}\nfn main() {{ {body} }}")
+                rejected = invoke("check", self.source)
+                self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+                self.assertIn(f"[{code}]", rejected.stderr)
+                self.assertIn(fragment, rejected.stderr)
+                self.assertTrue((root / "limits.sal").is_file())
+
+    def test_integer_range_types_reject_forging_and_bad_bounds_or_constants(self):
+        for declaration, body, hint in (
+            ("type N = u16 in 0..=350;", "let n: N = 351;", "expects N"),
+            ("type N = u16 in 0..=350;", "let n = N {};", "with `new` or `of`"),
+            ("type N = u16 in 0..=350;", "let n = 351 as N;", "range type cast"),
+            ("type N = u16 in 0..=350;", "let n: u16 = N::of(350);", "expects u16"),
+            ("type N = u16 in 0..=350;", "let n = N::of(350) as u16;", "range type cast"),
+            ("type N = u16 in 0..=350; type Other = u16 in 0..=350;", "let n = N::of(10) as Other;", "range type cast"),
+            ("type N = u16 in 0..=350;", "let _ = N::of(351);", "outside `N` range"),
+            ("type N = u16 in 0..350;", "let _ = N::of(350);", "outside `N` range"),
+            ("type N = u16 in 0..350;", "let n: u16 = 3; let _ = N::of(n);", "compile-time unsigned"),
+            ("type N = u16 in 0..350;", "let n: i32 = 3; let _ = N::new(n);", "expects u16"),
+            ("type N = u16 in 0..350;", "let _ = N::new(4.5);", "expects u16"),
+            ("type N = u16 in 0..350;", "const VAL: N = N::new(3);", "must use `of`"),
+            ("type N = u8 in -1..=255;", "", "range bound is out of range for u8"),
+            ("type N = u8 in 0..=256;", "", "range bound is out of range for u8"),
+            ("type N = i64 in -9223372036854775809..=8;", "", "range bound is out of range for i64"),
+            ("type N = i32 in 2..2;", "", "must contain at least one value"),
+            ("type N = i32 in 3..=2;", "", "must contain at least one value"),
+            ("type N = i32 in 0..=2.5;", "", "must be integer literals"),
+            ("type N = f64 in 0.0..=5.0;", "", "requires a bare"),
+        ):
+            with self.subTest(declaration=declaration, body=body):
+                self.assertIn(hint, self.reject(f"module proof;\n{declaration}\nfn main() {{ {body} }}", "E_TYPE"))
+
     def test_duration_alias_and_context_use_exact_integer_literals_in_all_engines(self):
         source = """module proof;
 const EXACT: Duration = 9007199254740993[ns];

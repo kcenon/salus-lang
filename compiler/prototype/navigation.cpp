@@ -90,7 +90,9 @@ public:
         for (const Structure& s : program.structures) {
             if (s.pos.file != 0) continue;
             const auto parameter = s.type_parameter ? "<" + s.type_parameter->name + ">" : "";
-            const int id = add(s.name, (s.variants ? "enum " : "struct ") + s.name + parameter,
+            const auto description = s.range_type ? "type " + s.name + " = " + s.range_type->base.name :
+                (s.variants ? "enum " : "struct ") + s.name + parameter;
+            const int id = add(s.name, description,
                                s.variants ? Enum : Struct, s.pos);
             declare(structures_, s.name, id);
             if (s.type_parameter) {
@@ -332,7 +334,9 @@ private:
             if (st.kind == Statement::Kind::LocalStructure) {
                 const auto end = syntax_.local_type_ends.find(st.pos);
                 if (end != syntax_.local_type_ends.end()) {
-                    const int id = add(st.name, "struct " + st.name, Struct, st.pos, parent);
+                    const auto description = st.range_type ? "type " + st.name + " = " + st.range_type->base.name :
+                        "struct " + st.name;
+                    const int id = add(st.name, description, Struct, st.pos, parent);
                     marker_symbols_[st.name].emplace_back(Span{symbols[id].range.end, end->second}, id);
                 }
                 continue;

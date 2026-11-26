@@ -168,6 +168,11 @@ struct Expr {
     std::optional<TypeRef> method_type_argument{};
 };
 
+struct RangeTypeDeclaration {
+    TypeRef base;
+    Expr interval; // Range: 두 경계 식과 '..' 또는 '..='이다.
+};
+
 struct Statement {
     enum class Kind { Let, Expression, Return, Tail, LetElse, LocalStructure, LocalFunction };
     Kind kind;
@@ -180,6 +185,7 @@ struct Statement {
     bool is_const = false;   // 컴파일 타임에 평가하는 지역 선언이다.
     std::optional<Position> omitted_structure_body{};
     std::shared_ptr<const Function> function{};
+    std::optional<RangeTypeDeclaration> range_type{};
 };
 
 struct Contract {
@@ -240,6 +246,7 @@ struct Structure {
     bool marker = false; // `struct Name;`는 선언으로 식별하는 좌표계 마커다.
     std::optional<Position> omitted_body{};
     std::optional<FieldName> type_parameter{};
+    std::optional<RangeTypeDeclaration> range_type{};
 };
 
 struct ReloadPoint {

@@ -29,11 +29,18 @@ bool same_field_name(const ast::FieldName& a, const ast::FieldName& b) {
 bool same_expr(const ast::Expr& a, const ast::Expr& b);
 bool same_pattern(const ast::Pattern& a, const ast::Pattern& b);
 
+bool same_range(const std::optional<ast::RangeTypeDeclaration>& a,
+                const std::optional<ast::RangeTypeDeclaration>& b) {
+    return a.has_value() == b.has_value() && (!a ||
+        (same_type(a->base, b->base) && same_expr(a->interval, b->interval)));
+}
+
 bool same_statement(const ast::Statement& a, const ast::Statement& b) {
     return a.kind == b.kind
         && a.is_const == b.is_const
         && a.name == b.name
         && same_type(a.annotation, b.annotation)
+        && same_range(a.range_type, b.range_type)
         && static_cast<bool>(a.function) == static_cast<bool>(b.function)
         && (!a.function || same_function_definition(*a.function, *b.function))
         && std::ranges::equal(a.patterns, b.patterns, same_pattern)
@@ -106,7 +113,7 @@ bool same_field(const ast::Parameter& a, const ast::Parameter& b) {
 bool same_structure_layout(const ast::Structure& a, const ast::Structure& b) {
     if (a.type_parameter.has_value() != b.type_parameter.has_value() ||
         (a.type_parameter && a.type_parameter->name != b.type_parameter->name)) return false;
-    if (a.variants.has_value() != b.variants.has_value()) return false;
+    if (!same_range(a.range_type, b.range_type) || a.variants.has_value() != b.variants.has_value()) return false;
     if (a.variants && !std::ranges::equal(*a.variants, *b.variants, [](const auto& x, const auto& y) {
             return x.name.name == y.name.name && x.form == y.form && std::ranges::equal(x.fields, y.fields, same_field);
         })) return false;
@@ -155,18 +162,18 @@ bool same_body(const ast::Function& a, const ast::Function& b) {
         && same_statements(a.body, b.body);
 }
 
-bool contains_future(const ast::Expr& expr);
+bool contains_local_result_type(const ast::Expr& expr);
 
-bool contains_future(const std::vector<ast::Statement>& body) {
+bool contains_local_result_type(const std::vector<ast::Statement>& body) {
     return std::ranges::any_of(body, [](const ast::Statement& st) {
-        return (st.function && contains_future(st.function->body)) ||
-            std::ranges::any_of(st.values, [](const ast::Expr& e) { return contains_future(e); });
+        return st.range_type || (st.function && contains_local_result_type(st.function->body)) ||
+            std::ranges::any_of(st.values, [](const ast::Expr& e) { return contains_local_result_type(e); });
     });
 }
 
-bool contains_future(const ast::Expr& expr) {
-    return expr.kind == ast::Expr::Kind::AsyncMove || contains_future(expr.body) ||
-        std::ranges::any_of(expr.args, [](const ast::Expr& e) { return contains_future(e); });
+bool contains_local_result_type(const ast::Expr& expr) {
+    return expr.kind == ast::Expr::Kind::AsyncMove || contains_local_result_type(expr.body) ||
+        std::ranges::any_of(expr.args, [](const ast::Expr& e) { return contains_local_result_type(e); });
 }
 
 // 서명이 다르면 false. 호환되는 async 함수의 본문이 바뀌었으면 이름을 기록한다.
@@ -179,10 +186,10 @@ bool compare_function(const ast::Function& running, const ast::Function& fresh,
     // 상수 호출은 검사 시점에 값이 고정된다. 새 본문과 옛 호출자가 같은 값을 본다고
     // 보장하려면 constexpr 본문을 바꾼 뒤에는 다시 컴파일해야 한다.
     if (fresh.is_constexpr && !same_body(running, fresh)) return false;
-    if (fresh.result.name == "Result<_>" && (contains_future(running.body) || contains_future(fresh.body)) &&
+    if (fresh.result.name == "Result<_>" && (contains_local_result_type(running.body) || contains_local_result_type(fresh.body)) &&
         !same_body(running, fresh)) {
-        // 추론 결과를 통해 이름 없는 퓨처가 이전 판의 호출자에게 전달될 수 있다.
-        // 그 호출자는 자신이 로워링한 퓨처 본문을 쓰므로 생산자의 코드를 고정한다.
+        // 추론 결과에 지역 범위 타입이나 이름 없는 퓨처가 담길 수 있다. 이전 판의
+        // 호출자에서 쓰던 타입·구체화가 새 본문에서도 유효하도록 생산자의 코드를 고정한다.
         return false;
     }
     if (fresh.is_async && !same_body(running, fresh)) {

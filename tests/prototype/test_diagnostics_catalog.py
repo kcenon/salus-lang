@@ -1300,6 +1300,10 @@ MIR_CASES = (
          "module m;\nstruct Held { fn code(&self) -> i32 { 7 } }\n"
          "fn main() { let first = Arc::new(Held {}); let second = first.clone(); io::println(second.code()); }\n",
          (0, "7\n", ""), MIR, mir=(("meta.builtin", "ArcNew"), ("meta.method", "ArcClone"))),
+    Case("OK-mir-integer-range-type", "범위 타입의 검사 생성자와 Copy 스칼라 페이로드를 낮춘다", MIR_BASIS,
+         "module m;\ntype Window = u16 in 1..=7;\n"
+         "fn main() { if let Ok(n) = Window::new(7) { io::println(n); } }\n",
+         (0, "7\n", ""), MIR, mir=(("type.kind", "IntegerRange"), ("meta.builtin", "IntegerRangeNew"))),
     Case("OK-mir-duration", "명시적 초 변환은 반올림 후 i64[ns]를 반환한다", MIR_BASIS,
          "module m;\nfn main() { io::println(Duration::from_secs_f64(0.5, round: Nearest)); }\n",
          (0, "500000000 ns\n", ""), MIR, mir=(("meta.builtin", "DurationFromSeconds"),)),

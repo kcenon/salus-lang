@@ -43,6 +43,11 @@ public:
         case Kind::UInt32: return Type::U32;
         case Kind::Int64: return Type::I64;
         case Kind::Range: return Type::Range;
+        case Kind::IntegerRange: {
+            auto underlying = type;
+            underlying.kind = detail::scalar_storage_kind(type);
+            return lower(underlying, pos);
+        }
         case Kind::Bytes:
         case Kind::TcpListener:
         case Kind::TcpStream: {
@@ -1092,20 +1097,24 @@ private:
         return dst;
     }
 
-    Index checked_byte(const Expr& e, Scope& scope, Type type) {
+    Index checked_integer(const Expr& e, Scope& scope, Type type, const detail::IntegerRange* range) {
         const Index input = expression(e.args.front(), scope);
         if (!live_) return none;
         const Index result = slot(type);
-        const Index zero = integer(Type::I32, 0, e.pos);
-        const Index low = compare_branch(input, zero, e.pos, ">=");
+        const Type base = fn_.slots.at(input);
+        const Index minimum = integer(base, range ? range->lower : 0, e.pos);
+        const Index low = compare_branch(input, minimum, e.pos, ">=");
         fn_.code[low].target = fn_.code.size();
-        const Index max = integer(Type::I32, 255, e.pos);
-        const Index high = compare_branch(input, max, e.pos, "<=");
+        const Index maximum = integer(base, range ? range->upper : 255, e.pos);
+        const Index high = compare_branch(input, maximum, e.pos, !range || range->inclusive ? "<=" : "<");
         fn_.code[high].target = fn_.code.size();
         const Index mark = active_.size();
-        const Index byte = slot(Type::U8);
-        append(Op::NarrowI32U8, e.pos, byte, {input});
-        copy(result, make_variant(type, 0, {byte}, e.pos), e.pos);
+        Index value = input;
+        if (!range) {
+            value = slot(Type::U8);
+            append(Op::NarrowI32U8, e.pos, value, {input});
+        }
+        copy(result, make_variant(type, 0, {value}, e.pos), e.pos);
         close(mark, e.pos);
         const Index end = append(Op::Jump, e.pos);
 
@@ -1294,7 +1303,11 @@ private:
         if (e.kind == K::Await && meta.closure) return await_future(e, scope, type, *meta.closure);
         if (e.kind == K::Binary && is_comparison(e.text) && detail::is_option(analysis_.exprs.at(&e.args.front()).type))
             return option_comparison(e, scope);
-        if (meta.builtin == B::TryFromU8) return checked_byte(e, scope, type);
+        if (meta.builtin == B::TryFromU8) return checked_integer(e, scope, type, nullptr);
+        if (meta.builtin == B::IntegerRangeNew) {
+            const auto& range = detail::result_success_type(*meta.type.structure).structure->integer_range;
+            return checked_integer(e, scope, type, &*range);
+        }
         if (meta.unit_result_argument) {
             const Index value = expression(e.args.front(), scope);
             return live_ && meta.variant ? make_variant(type, meta.variant->tag, {}, e.pos) : value;
