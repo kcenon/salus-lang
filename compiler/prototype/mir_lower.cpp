@@ -57,7 +57,7 @@ public:
             return {Type::Struct, it->second};
         }
         case Kind::Bool: return Type::Bool;
-        case Kind::Text: return Type::Text;
+        case Kind::Text: case Kind::LoincCode: return Type::Text;
         case Kind::Phi: return Type::Phi;
         case Kind::PatientId: return Type::PatientId;
         case Kind::Number: return Type::F64;
@@ -1448,6 +1448,11 @@ private:
             return *local;
         }
         case K::Unit: return none;
+        case K::LoincLiteral: {
+            const Index dst = slot(type);
+            fn_.code[append(Op::String, e.pos, dst)].text = e.args.front().text;
+            return dst;
+        }
         case K::Number: case K::String: case K::Boolean: {
             const Index dst = slot(type);
             const Op op = e.kind == K::Number ? Op::Float : e.kind == K::String ? Op::String : Op::Boolean;

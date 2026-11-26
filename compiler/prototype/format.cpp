@@ -74,7 +74,8 @@ bool space(std::string_view source, const Pieces& pieces, std::size_t i) {
     if (b == "." && a.front() >= '0' && a.front() <= '9' && i + 1 < pieces.size() &&
         (comment(pieces[i + 1].role) || breaks(gap(source, pieces, i + 1)))) return true;
     if (cur.role == Role::GenericOpen || cur.role == Role::GenericClose || cur.role == Role::BinderClose ||
-        cur.role == Role::IndexOpen || cur.role == Role::Unit || cur.role == Role::OptionalTypeSuffix) return false;
+        cur.role == Role::IndexOpen || cur.role == Role::Unit || cur.role == Role::OptionalTypeSuffix ||
+        cur.role == Role::MacroBang) return false;
     if (a == "?" && (b == "?" || b == "." || b == "?.")) return true;
     if (b == ")" || b == "]" || b == "," || b == ";" || b == ":" || b == "." || b == "::" || b == "?" || b == "?.") return false;
     if (b == "(" && cur.role != Role::GroupOpen) return false;

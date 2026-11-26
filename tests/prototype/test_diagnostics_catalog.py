@@ -1303,6 +1303,9 @@ MIR_CASES = (
     Case("OK-mir-f32", "binary32의 리터럴과 산술은 float 슬롯을 사용한다", MIR_BASIS,
          "module m;\nfn inc(x: f32) -> f32 { x + 1 }\nfn main() { io::println(inc(16777216)); }\n",
          (0, "16777216\n", ""), MIR, mir=(("type.kind", "Float32"),)),
+    Case("OK-mir-loinc-literal", "검사한 LOINC 리터럴의 코드를 보존한다", MIR_BASIS,
+         'module m;\nfn main() { io::println(loinc!("12345-5")); }\n',
+         (0, "12345-5\n", ""), MIR, mir=(("type.kind", "LoincCode"), ("e.kind", "LoincLiteral"))),
     Case("OK-mir-integer-range-type", "범위 타입의 검사 생성자와 Copy 스칼라 페이로드를 낮춘다", MIR_BASIS,
          "module m;\ntype Window = u16 in 1..=7;\n"
          "fn main() { if let Ok(n) = Window::new(7) { io::println(n); } }\n",

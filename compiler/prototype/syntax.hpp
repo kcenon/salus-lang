@@ -109,7 +109,7 @@ struct Parameter {
 
 struct Expr {
     enum class Kind {
-        Number, String, Unit, Name, Format, Call, Method, Unary, Binary, Cast,
+        Number, String, LoincLiteral, Unit, Name, Format, Call, Method, Unary, Binary, Cast,
         Boolean, // text는 정확히 "true" 또는 "false"이고, pos는 키워드 위치다.
         If,      // args = 조건, 그다음 Block, 선택적 else(Block 또는 중첩된 If)이며, pos는 'if' 위치다.
         Match,   // args[0]은 대상이고, 그 뒤에 가드와 값이 소스 순서대로 온다.

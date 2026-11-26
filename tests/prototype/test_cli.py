@@ -16207,6 +16207,100 @@ fn main() {
             with self.subTest(declaration=declaration, body=body):
                 self.assertIn(hint, self.reject(f"module proof;\n{declaration}\nfn main() {{ {body} }}", "E_TYPE"))
 
+    def test_loinc_literals_preserve_nominal_values_across_modules_and_engines(self):
+        self.modules({
+            "coding.sal": """module coding;
+export constexpr fn keep(code: Code<Loinc>) -> Code<Loinc> { code }
+export const GLUCOSE: Code<Loinc> = keep(loinc!("2345-7"));
+""",
+            "custom.sal": """module custom;
+export struct Loinc;
+export struct Code<T> { export value: T; }
+""",
+        })
+        source = """module proof;
+import coding;
+import coding.{GLUCOSE as glucose};
+import custom;
+fn loinc() -> i32 { 7 }
+fn main() {
+    let second = loinc ! ( "12345-5", );
+    let indexed: [Code<Loinc>; 2] = [glucose, second];
+    let optional: Code<Loinc>? = Some(indexed[0]);
+    let value: Code<Loinc> = coding::keep(glucose);
+    io::println(f"{indexed[0]} {indexed[1]}");
+    io::println(value == glucose && value != second && optional == Some(value));
+    io::println(loinc!("02345-7"));
+    io::println(loinc());
+}
+"""
+        self.write(source)
+        expected = (0, "2345-7 12345-5\ntrue\n02345-7\n7\n", "")
+        self.assert_engines(expected)
+        formatted = self.fmt(self.source.read_bytes())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertIn(b'loinc!("12345-5",)', formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines(expected)
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        self.assertIn("Code<Loinc>", inspected.stdout)
+
+    def test_loinc_literals_reject_bad_checks_and_non_ascii_shapes_at_the_literal(self):
+        for spelling, message in (
+            ("2345-6", "invalid Mod 10"),
+            ("11491-6", "invalid Mod 10"),
+            ("2345--7", "ASCII digits"),
+            ("-7", "ASCII digits"),
+            ("2345-70", "ASCII digits"),
+            ("23457", "ASCII digits"),
+            (" 2345-7", "ASCII digits"),
+            ("2345-7 ", "ASCII digits"),
+            ("۲۳۴۵-7", "ASCII digits"),
+            ("2345-７", "ASCII digits"),
+            ("LA1234-5", "ASCII digits"),
+        ):
+            with self.subTest(spelling=spelling):
+                self.write(f'module proof;\nfn main() {{ let _ = loinc!("{spelling}"); }}')
+                for command in (("check",), ("run", "--engine", "ast"), ("run", "--engine", "mir"),
+                                ("build", "-o", self.source.parent / "native")):
+                    rejected = invoke(*command, self.source)
+                    self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+                    self.assertIn(f"{self.source}:2:28: [E_TYPE]", rejected.stderr)
+                    self.assertIn(message, rejected.stderr)
+                    self.assertNotIn(spelling, rejected.stderr)
+
+    def test_loinc_literal_type_cannot_be_forged_or_retagged(self):
+        self.modules({
+            "custom.sal": "module custom; export struct Loinc; export struct Code<T> {}",
+        })
+        for body, code, fragment in (
+            ('let _ = loinc!(raw);', "E_SYNTAX", "one string literal"),
+            ('let _ = loinc!("2345-7", "12345-5");', "E_SYNTAX", "loinc! literal"),
+            ('let x: Code<Loinc> = raw;', "E_TYPE", "expects Code<Loinc>"),
+            ('let _ = raw as Code<Loinc>;', "E_TYPE", "code cast"),
+            ('let _ = loinc!("2345-7") as str;', "E_TYPE", "code cast"),
+            ('let _ = loinc!("12345-5") == raw;', "E_TYPE", "comparison"),
+            ('let _ = Code::<Loinc> {};', "E_NAME", "Code"),
+            ('let x: custom::Code<custom::Loinc> = loinc!("2345-7");', "E_TYPE", "Code<Loinc>"),
+            ('let x: Code<custom::Loinc> = loinc!("2345-7");', "E_TYPE", "only Code<Loinc>"),
+            ('let x: Code<Loinc> = loinc!("2345-7");', "E_TYPE", "custom::Code"),
+        ):
+            with self.subTest(body=body):
+                imports = "import custom.{Code, Loinc};" if "custom::" in fragment else "import custom;"
+                self.write(f'module proof;\n{imports}\nfn main() {{ let raw = "2345-7"; {body} }}')
+                rejected = invoke("check", self.source)
+                self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+                self.assertIn(f"[{code}]", rejected.stderr)
+                self.assertIn(fragment, rejected.stderr)
+
+        rejected = self.reject(
+            'module proof; struct Loinc; struct Code<T> {}\n'
+            'fn main() { let value: Code<Loinc>? = Some(loinc!("2345-7")); }',
+            "E_TYPE")
+        self.assertIn("distinct types with the same spelling", rejected)
+
     def test_duration_alias_and_context_use_exact_integer_literals_in_all_engines(self):
         source = """module proof;
 const EXACT: Duration = 9007199254740993[ns];

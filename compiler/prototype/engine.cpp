@@ -273,7 +273,7 @@ bool equatable(const Type& type) {
     const Type* payload = &type;
     while (is_option(*payload)) payload = &option_payload(*payload->structure);
     return ordered_scalar(payload->kind) || payload->kind == Kind::Bool ||
-        payload->kind == Kind::Text || payload->kind == Kind::JobPriority || payload->kind == Kind::RangeValue;
+        payload->kind == Kind::Text || payload->kind == Kind::LoincCode || payload->kind == Kind::JobPriority || payload->kind == Kind::RangeValue;
 }
 
 bool widens_to_i64(Kind kind) {
@@ -423,6 +423,8 @@ std::string type_text(const Type& t) {
         return "bool";
     case Kind::Text:
         return "str";
+    case Kind::LoincCode:
+        return "Code<Loinc>";
     case Kind::Point:
         return "Point3<" + frame_name(t.frame) + ">";
     case Kind::Affine:
@@ -560,6 +562,9 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     if (s == "f32") return simple_type(Kind::Float32);
     if (s == "i64") return simple_type(Kind::Int64);
     if (s == "Duration") return duration_type();
+    if (s == "Code<Loinc>") return simple_type(Kind::LoincCode);
+    if (s == "Code" || s.starts_with("Code<"))
+        fail(pos, "E_TYPE", "the built-in Code type supports only Code<Loinc>");
     if (s == "u8") return simple_type(Kind::UInt8);
     if (s == "u16") return simple_type(Kind::UInt16);
     if (s == "u32") return simple_type(Kind::UInt32);
@@ -1231,6 +1236,7 @@ private:
             } else {
                 if (type.kind != Kind::Int32 && type.kind != Kind::Int64 && type.kind != Kind::Number &&
                     type.kind != Kind::Bool && type.kind != Kind::Float32 && type.kind != Kind::RangeValue &&
+                    type.kind != Kind::LoincCode &&
                     (type.kind != Kind::Text || type.owned_text || type.text_view))
                     fail(constant.type.pos, "E_TYPE", "a module const requires a supported scalar value type");
                 require_constant_expression(expr);
@@ -1281,7 +1287,7 @@ private:
             if (!constant->initializer) fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
             return;
         }
-        if (e.kind == K::Number || e.kind == K::Boolean || e.kind == K::String) return;
+        if (e.kind == K::Number || e.kind == K::Boolean || e.kind == K::String || e.kind == K::LoincLiteral) return;
         const bool unary = e.kind == K::Unary && (e.text == "+" || e.text == "-" || e.text == "!");
         const bool binary = e.kind == K::Binary && (constexpr_arithmetic(e.text) || is_short_circuit(e.text));
         const bool call = e.kind == K::Call && !e.closure_invocation;
@@ -1295,7 +1301,7 @@ private:
     static bool constexpr_scalar(const Type& type) {
         return type.kind == Kind::Int32 || type.kind == Kind::Int64 || is_unsigned_integer(type.kind) ||
                type.kind == Kind::Bool || type.kind == Kind::Number || type.kind == Kind::Float32 ||
-               type.kind == Kind::RangeValue ||
+               type.kind == Kind::RangeValue || type.kind == Kind::LoincCode ||
                (type.kind == Kind::Text && !type.owned_text && !type.text_view);
     }
 
@@ -1314,7 +1320,7 @@ private:
     void require_constexpr_expression(const Expr& e) const {
         using K = Expr::Kind;
         switch (e.kind) {
-        case K::Name: case K::Number: case K::Boolean: case K::String: case K::Unit:
+        case K::Name: case K::Number: case K::Boolean: case K::String: case K::LoincLiteral: case K::Unit:
         case K::If: case K::Return:
             break;
         case K::Block:
@@ -1471,6 +1477,7 @@ private:
         }
         if (info.i32_literal || info.i64_literal || info.unsigned_literal || info.f32_literal || info.explicit_nan) return info;
         if (e.kind == K::String) info.constant_scalar = e.text;
+        else if (e.kind == K::LoincLiteral) info.constant_scalar = e.args.front().text;
         else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
         else if (e.kind == K::Number) {
             if (info.type.kind == Kind::Float32) info.constant_scalar = info.number32;
@@ -1821,7 +1828,7 @@ private:
             if (lookup == TypeLookup::CoordinateFrame && (path == "Lps" || path == "Ras")) return nullptr;
             // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
             static const std::unordered_set<std::string_view> builtin = {
-                "void", "f64", "f32", "i32", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel", atomic_name};
+                "void", "f64", "f32", "i32", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel", "Code", atomic_name};
             if (is_identifier(path) && !builtin.contains(path) && !is_live_handle_name(path)) {
                 if (const std::string hint = imported_type_hint(pos.file, path); !hint.empty())
                     fail(pos, "E_NAME", "unknown type `" + path + "` in this file" + hint);
@@ -3628,11 +3635,14 @@ private:
                 break;
             }
         }
-        const std::string note = ((expected.kind == Kind::Struct && actual.kind == Kind::Struct) ||
-                                  (expected.kind == Kind::RangeValue && actual.kind == Kind::RangeValue))
+        const std::string want = type_text(expected);
+        const std::string have = type_text(actual);
+        std::string note = ((expected.kind == Kind::Struct && actual.kind == Kind::Struct) ||
+                            (expected.kind == Kind::RangeValue && actual.kind == Kind::RangeValue))
             ? distinct_note(*expected.structure, *actual.structure) : std::string();
-        fail(pos, "E_TYPE",
-             what + " expects " + type_text(expected) + " but receives " + type_text(actual) + note);
+        if (note.empty() && want == have)
+            note = "; these are distinct types with the same spelling";
+        fail(pos, "E_TYPE", what + " expects " + want + " but receives " + have + note);
     }
 
     // 같은 이름의 다른 선언이다. 레이아웃이 같아도 섞지 않으며, 두 정의 위치를 알려 준다.
@@ -3977,6 +3987,30 @@ private:
             return check_field(e, scope);
         case Expr::Kind::String:
             return record(e, simple_type(Kind::Text));
+        case Expr::Kind::LoincLiteral: {
+            const Expr& literal = e.args.front();
+            const std::string_view code = literal.text;
+            const auto ascii_digit = [](char ch) { return ch >= '0' && ch <= '9'; };
+            if (code.size() < 3 || code[code.size() - 2] != '-' || !ascii_digit(code.back()) ||
+                !std::ranges::all_of(code.substr(0, code.size() - 2), ascii_digit))
+                fail(literal.pos, "E_TYPE", "a LOINC literal needs ASCII digits, a hyphen and one check digit");
+            // Regenstrief Mod 10 doubles every other body digit, starting from the right.
+            int remainder = code.back() - '0';
+            bool double_digit = true;
+            const auto body = code.substr(0, code.size() - 2);
+            for (auto it = body.rbegin(); it != body.rend(); ++it) {
+                int digit = *it - '0';
+                if (double_digit) {
+                    digit *= 2;
+                    if (digit > 9) digit -= 9;
+                }
+                remainder = (remainder + digit) % 10;
+                double_digit = !double_digit;
+            }
+            if (remainder != 0)
+                fail(literal.pos, "E_TYPE", "a LOINC literal has an invalid Mod 10 check digit");
+            return record(e, simple_type(Kind::LoincCode));
+        }
         case Expr::Kind::Closure:
             if (e.closure_async) check_async_captures(e, scope);
             fail(e.pos, "E_TYPE", "call a closure directly or bind it to a local let before calling it");
@@ -7083,6 +7117,10 @@ private:
                      "; AtomicI32 is opaque, use `AtomicI32::new(value)` and `.load()`");
         }
 
+        if (source.kind == Kind::LoincCode || target.kind == Kind::LoincCode) {
+            require_assignable(target, source, e.pos, "code cast");
+            return record(e, std::move(info));
+        }
         if (source.kind == Kind::Cell || target.kind == Kind::Cell) {
             require_assignable(target, source, e.pos, "Cell cast");
             return record(e, std::move(info));
@@ -7333,7 +7371,7 @@ std::string display(const Value& value, const Type& type) {
         return value.range.text();
     case Kind::Bool:
         return value.boolean ? "true" : "false";
-    case Kind::Text:
+    case Kind::Text: case Kind::LoincCode:
         return value.text;
     case Kind::Point:
         return format_point(type_text(type), value.xyz);
@@ -7352,7 +7390,7 @@ std::string console_value(const Value& value, const Type& type) {
         return display(value, type);
     case Kind::Void: return {};
     case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
-    case Kind::Text: case Kind::Phi: case Kind::PatientId: return "<masked>";
+    case Kind::Text: case Kind::Phi: case Kind::PatientId: case Kind::LoincCode: return "<masked>";
     default: return "<" + type_text(type) + ">"; // 불투명한 복합 값과 핸들이다.
     }
 }
@@ -8089,9 +8127,9 @@ private:
             else v.number = finite(meta.number, e.pos, "the numeric literal");
             co_return v;
         }
-        case Expr::Kind::String: {
+        case Expr::Kind::String: case Expr::Kind::LoincLiteral: {
             Value v;
-            v.text = e.text;
+            v.text = e.kind == Expr::Kind::String ? e.text : e.args.front().text;
             co_return v;
         }
         case Expr::Kind::Name: {

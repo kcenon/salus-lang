@@ -841,7 +841,7 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual(full["status"], "blocked", full)
         first = full["diagnostics"][0]
         self.assertEqual((first["line"], first["column"], first["code"], first["origin"]),
-                         (135, 34, "E_SYNTAX", "source"))
+                         (136, 35, "E_SYNTAX", "source"))
         self.assertIn("found '!'", first["message"])
         lines = [snippet.lines[row - snippet.line] for row in (129, 130, 132, 133)]
         self.assertEqual(sha256("\n".join(lines).encode()).hexdigest(),
@@ -866,6 +866,46 @@ fn main() {
         for command in ([SALUS, "run", "--engine", "ast", source], [SALUS, "run", "--engine", "mir", source], [binary]):
             run = subprocess.run(command, capture_output=True, text=True, timeout=10)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "true\nfalse\n0 132 10\ntrue\noutside\n", ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_loinc_lines_typecheck_and_execute_at_their_source_coordinates(self):
+        rows = scan(ROOT)[1]
+        def original(path, block, number, digest):
+            snippet = next(item for item in rows if (item.path, item.line) == (path, block))
+            line = snippet.lines[number - block]
+            self.assertEqual(sha256(line.encode()).hexdigest(), digest)
+            return line
+
+        untyped = original("docs/02-syntax.md", 312, 316,
+                           "aaf0164eff68bea3fd0494b9ed0abbbae69c13f9e4b3f600c0a9bc86358cdb1d")
+        typed = original("docs/03-safety.md", 129, 135,
+                         "47ce84720b42962319e5a0f2e39be6fa62d879099e2611bbad04b5c99057ccf4")
+        param = original("docs/05-network-hl7.md", 197, 202,
+                         "5d14ce6b7c5a9d2edc66c2f790707d30009476bc73a99beb91e0d7c8a6084892")
+        self.put("query.sal", """module query;
+export struct Search {
+    export fn param(&self, key: str, code: Code<Loinc>) -> Code<Loinc> { code }
+}
+""")
+        for index, (line, row, prefix, tail) in enumerate((
+            (316, untyped, "", "io::println(same(glucose));"),
+            (135, typed, "", "io::println(same(glucose));"),
+            (202, param, "let glucose = query::Search {}\n", "; io::println(same(glucose));"),
+        )):
+            with self.subTest(line=line):
+                header = ("module witness;\nimport query;\n"
+                          "fn same(code: Code<Loinc>) -> Code<Loinc> { code }\nfn main() {\n")
+                source_text = header + "\n" * (line - len((header + prefix).splitlines()) - 1)
+                source_text += prefix + row + "\n" + tail + "\n}\n"
+                self.assertEqual(source_text.splitlines()[line - 1], row)
+                source = self.put(f"loinc-{index}.sal", source_text)
+                binary = self.root / f"loinc-{index}"
+                built = subprocess.run([SALUS, "build", "-o", binary, source], capture_output=True, text=True, timeout=10)
+                self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""), built)
+                for command in ([SALUS, "run", "--engine", "ast", source],
+                                [SALUS, "run", "--engine", "mir", source], [binary]):
+                    ran = subprocess.run(command, capture_output=True, text=True, timeout=10)
+                    self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "2345-7\n", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_constexpr_crc_signature_is_checked_without_a_compile_time_value(self):
@@ -1615,7 +1655,7 @@ fn check(fhir: &Client) -> Result<void> {
         original = audit.check_snippet(ROOT, SALUS, rest, marker, self.grammar, [], {})
         self.assertEqual(original["status"], "blocked", original)
         self.assertEqual([(d["line"], d["column"], d["code"]) for d in original["diagnostics"]],
-                         [(202, 25, "E_SYNTAX")])
+                         [(197, 12, "E_NAME")])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_constants_keep_original_pacs_lines_and_opaque_types(self):

@@ -12,7 +12,7 @@ namespace salus::formatting {
 // 역할을 제공한다. 예를 들어 비교 연산자와 제네릭 꺾쇠괄호가 그렇다.
 enum class Role { Ordinary, String, Unit, LineComment, BlockComment, BlockOpen, BlockClose,
                   GenericOpen, GenericClose, Prefix, GroupOpen, IndexOpen, BinderClose, PatternOr, Range,
-                  OptionalTypeSuffix, Whitespace, ByteOrderMark };
+                  OptionalTypeSuffix, MacroBang, Whitespace, ByteOrderMark };
 enum class Before { Inline, Line, Section };
 // 토큰의 원문 범위와 배치 역할을 함께 보관한다. 문자열·주석 내부 바이트는 유지하면서 토큰 사이의 공백과 줄만 조절한다.
 struct Piece {

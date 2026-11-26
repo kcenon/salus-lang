@@ -158,6 +158,7 @@ bool is_native_value(const detail::Type& type, bool allow_owned) {
     const auto kind = leaf->kind;
     return (allow_owned && kind == Kind::Struct) ||
            kind == Kind::Int32 || kind == Kind::Bool || kind == Kind::Text || kind == Kind::Number ||
+           kind == Kind::LoincCode ||
            kind == Kind::Point || kind == Kind::Affine || kind == Kind::Phi || kind == Kind::PatientId;
 }
 
