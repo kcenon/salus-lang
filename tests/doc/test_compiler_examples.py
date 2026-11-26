@@ -832,17 +832,9 @@ struct audit { fn recoveries() -> Feed { feed() } }
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "20 kg/m/m\n", ""), result)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
-    def test_original_numeric_range_lines_execute_while_code_macros_remain_blocked(self):
+    def test_original_numeric_range_lines_execute(self):
         path = "docs/03-safety.md"
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 129))
-        marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
-                  "detail": "normal", "expectations": []}
-        full = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
-        self.assertEqual(full["status"], "blocked", full)
-        first = full["diagnostics"][0]
-        self.assertEqual((first["line"], first["column"], first["code"], first["origin"]),
-                         (137, 23, "E_SYNTAX", "source"))
-        self.assertIn("found a numeric literal", first["message"])
         lines = [snippet.lines[row - snippet.line] for row in (129, 130, 132, 133)]
         self.assertEqual(sha256("\n".join(lines).encode()).hexdigest(),
                          "3e15ae04c44ef7bc570ae71918131ba2b7a5bbf874f232de9489902ce19304e8")
@@ -934,6 +926,48 @@ export struct Search {
         self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
         self.assertIn(f"{path}:140:11: [E_TYPE]", rejected.stderr)
         self.assertIn("expects Code<Loinc> but receives Code<Snomed>", rejected.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_kcd_block_uses_only_an_external_raw_parameter(self):
+        path = "docs/03-safety.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 129))
+        section = audit.section_for(snippet, audit.documented_sections(ROOT))
+        self.assertEqual(section["parameters"], "raw: u16")
+        raw = "\n".join(snippet.lines)
+        digest = "a53d500d4b298749c41e5ce8ee45f1f6289dabba9ea4a26570bc756acf1087d7"
+        self.assertEqual(sha256(raw.encode()).hexdigest(), digest)
+        pieces = audit.compiler_pieces(snippet_layout(self.grammar, snippet), parameters=section["parameters"])
+        self.assertEqual([(text, offset) for text, offset in pieces if offset >= 0], [(raw, 0)])
+        marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
+                  "detail": "normal", "expectations": [{"line": 140, "code": "E_TYPE"}]}
+        full = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
+        self.assertEqual((full["status"], full["wrapper"], full["snippet_sha256"]),
+                         ("expected-errors", "async-result-void", digest), full)
+        [diagnostic] = full["diagnostics"]
+        self.assertEqual((diagnostic["line"], diagnostic["column"], diagnostic["code"], diagnostic["origin"]),
+                         (140, 11, "E_TYPE", "source"))
+        self.assertIn("expects Code<Loinc> but receives Code<Snomed>", diagnostic["message"])
+        self.assertEqual(full["unexpected_diagnostics"], [])
+        no_context = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(no_context["status"], "blocked", no_context)
+        self.assertEqual(no_context["diagnostics"][0]["code"], "E_NAME")
+        self.assertEqual(no_context["diagnostics"][0]["line"], 132)
+        mismatch = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {},
+                                       dict(section, parameters="raw: i32"))
+        self.assertEqual(mismatch["diagnostics"][0]["line"], 132)
+        self.assertEqual(mismatch["diagnostics"][0]["code"], "E_TYPE")
+
+        kcd = snippet.lines[137 - snippet.line]
+        code = "module witness;\nfn main() {\n" + "\n" * 134 + kcd + "\nio::println(dx);\n}\n"
+        self.assertEqual(code.splitlines()[136], kcd)
+        source = self.put("kcd.sal", code)
+        binary = self.root / "kcd"
+        built = subprocess.run([SALUS, "build", "-o", binary, source], capture_output=True, text=True, timeout=10)
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""), built)
+        for command in ([SALUS, "run", "--engine", "ast", source],
+                        [SALUS, "run", "--engine", "mir", source], [binary]):
+            ran = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "I21.9\n", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_constexpr_crc_signature_is_checked_without_a_compile_time_value(self):

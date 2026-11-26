@@ -16380,6 +16380,85 @@ fn main() {
                     f'module proof; {declarations}\nfn main() {{ let raw = "22298006"; let _ = {expression}; }}',
                     code))
 
+    def test_kcd_literals_keep_edition_and_original_dotted_codes(self):
+        self.modules({
+            "coding.sal": """module coding;
+export const PREVIOUS: Code<Kcd<8>>=kcd!("H26.00", edition: 8);
+export constexpr fn retain(value: Code<Kcd<9>>) -> Code<Kcd<9>> { value }
+export fn current() -> Result<Code<Kcd<9>>> { Ok(kcd!("H26.000", edition: 9)) }
+""",
+        })
+        self.write("""module proof;
+import coding.{PREVIOUS, retain, current};
+struct Box<T> { value: T; }
+fn kcd() -> i32 { 9 }
+fn main() {
+    let value: Option<Box<Code<Kcd<9>>>>=Some(Box::<Code<Kcd<9>>> { value: retain(kcd ! ("I21.9", edition : 9,)) });
+    if let Some(box) = value {
+        io::println(box.value as Code<Kcd<9>>);
+    }
+    if let Ok(code) = current() {
+        io::println(f"{PREVIOUS} {code}");
+        io::println(code != kcd!("H26.00", edition: 9));
+    }
+    let category = kcd!("H26", edition: 9);
+    let subcategory = kcd!("H26.0", edition: 9);
+    io::println(f"{category} {subcategory}");
+    io::println(kcd());
+}
+""")
+        expected = (0, "I21.9\nH26.00 H26.000\ntrue\nH26 H26.0\n9\n", "")
+        self.assert_engines(expected)
+        formatted = self.fmt(self.source.read_bytes())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertIn(b'kcd!("I21.9", edition: 9,)', formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines(expected)
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        self.assertIn("Code<Kcd<9>>", inspected.stdout)
+
+    def test_kcd_rejects_wrong_code_shapes_and_editions_in_all_entry_points(self):
+        for expression, code, hint in (
+            ('kcd!("H26", edition: 7)', "E_TYPE", "edition 8 or 9"),
+            ('kcd!("H26", edition: 10)', "E_TYPE", "edition 8 or 9"),
+            ('kcd!("H26", edition: 09)', "E_TYPE", "edition 8 or 9"),
+            ('kcd!("H26", edition: 9.0)', "E_SYNTAX", "decimal KCD edition"),
+            ('kcd!("H26", edition: 0x9)', "E_SYNTAX", "decimal KCD edition"),
+            ('kcd!("H26", edition: n)', "E_SYNTAX", "decimal KCD edition"),
+            ('kcd!("H26", edition: 8 + 1)', "E_SYNTAX", "kcd! literal"),
+            ('kcd!("H26")', "E_SYNTAX", "before the KCD edition"),
+            ('kcd!("H26", 9)', "E_SYNTAX", "named argument"),
+            ('kcd!(body, edition: 9)', "E_SYNTAX", "one string literal"),
+            *((f'kcd!("{spelling}", edition: 9)', "E_TYPE", "an ASCII capital letter")
+              for spelling in ("h26", "H2", "H260", "H26.", "H26.0000", "H26.00A",
+                               "H26-27", "H26.1*", "H26.000 ", " H26", "Ｈ26", "H２6", "H26.０")),
+        ):
+            with self.subTest(expression=expression):
+                self.write(f'module proof;\nfn main() {{ let n: i32 = 9; let body = "H26"; let _ = {expression}; }}')
+                for command in (("check",), ("run", "--engine", "ast"), ("run", "--engine", "mir"),
+                                ("build", "-o", self.source.parent / "native")):
+                    rejected = invoke(*command, self.source)
+                    self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+                    self.assertIn(f"[{code}]", rejected.stderr)
+                    self.assertIn(hint, rejected.stderr)
+
+    def test_kcd_code_editions_and_other_nominal_types_cannot_mix(self):
+        for declaration, body, reason in (
+            ("", 'let x: Code<Kcd<8>> = kcd!("I21.9", edition: 9);', "expects Code<Kcd<8>> but receives Code<Kcd<9>>"),
+            ("", 'let x: Code<Kcd<7>> = kcd!("I21.9", edition: 9);', "edition 8 or 9"),
+            ("", 'let x = kcd!("I21.9", edition: 8) as Code<Kcd<9>>;', "code cast"),
+            ("", 'let _ = kcd!("I21.9", edition: 8) == kcd!("I21.9", edition: 9);', "comparison"),
+            ("", 'let _ = kcd!("I21.9", edition: 9) == loinc!("2345-7");', "comparison"),
+            ("", 'let _ = kcd!("I21.9", edition: 9) as Code<Snomed>;', "code cast"),
+            ("", 'let _ = "I21.9" as Code<Kcd<9>>;', "code cast"),
+            ("struct Kcd<T>; struct Code<T> {}", 'let x: Code<Kcd<i32>> = kcd!("I21.9", edition: 9);', "receives Code<Kcd<9>>"),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(reason, self.reject(
+                    f'module proof; {declaration}\nfn main() {{ {body} }}', "E_TYPE"))
+
     def test_duration_alias_and_context_use_exact_integer_literals_in_all_engines(self):
         source = """module proof;
 const EXACT: Duration = 9007199254740993[ns];

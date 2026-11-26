@@ -57,7 +57,8 @@ public:
             return {Type::Struct, it->second};
         }
         case Kind::Bool: return Type::Bool;
-        case Kind::Text: case Kind::LoincCode: case Kind::SnomedCode: return Type::Text;
+        case Kind::Text: case Kind::LoincCode: case Kind::SnomedCode:
+        case Kind::Kcd8Code: case Kind::Kcd9Code: return Type::Text;
         case Kind::Phi: return Type::Phi;
         case Kind::PatientId: return Type::PatientId;
         case Kind::Number: return Type::F64;

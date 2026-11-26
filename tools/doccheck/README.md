@@ -93,6 +93,8 @@ Markdown 블록에만 `check --library --doc-omissions --stdin NAME`을 사용�
 
 §3.2는 `body_prelude`에서 선언한 `var series = initial_series;`로 원문이 사용하는 가변 소유자를 준비한다. 합성 입력과 이 문장은 감싸는 코드의 위치로 분류된다. [섹션 문맥](../../tests/doc/prelude/sections.json)
 
+§3.6처럼 외부 함수나 모듈 없이 입력값만 필요한 본문은 `parameters`만 등록할 수 있다. 해시로 원문을 고정하고 매개변수는 기존 문서 래퍼에만 추가한다. 보고서에서 `parameters`, 원문의 `snippet_sha256`, 합성 입력의 `source_sha256`을 확인할 수 있다. [섹션 문맥](../../tests/doc/prelude/sections.json) · [KCD 원문 대조](../../docs/prereg/p1a-doc-typecheck.md#kcd-판-구분과-원문-타입-검사)
+
 §3.4처럼 독립 메서드를 보여 주는 블록에는 `receiver`로 구조체 `name`, 필드 이름과 타입의 `fields`, `doc_modules`에 등록한 `module`, 가져올 `members`를 지정한다. 원문의 메서드 조각은 그대로 두고 구조체와 import만 감싼다. JSON의 `snippet_sha256`은 원문 조각의 해시이고 `source_sha256`은 합성 검사 입력의 해시다. 합성 선언의 위치는 `wrapper`, 연결 파일의 위치는 `linked`, 원문 조각의 위치는 `source`로 보고된다. [섹션 문맥](../../tests/doc/prelude/sections.json) · [펌프 계약 대조](../../docs/prereg/p1a-doc-typecheck.md#펌프-계약의-문서-타입-검사)
 
 `import_prelude`를 지정한 §6.6에서는 래퍼가 합성 입력의 모듈도 가져와 `slice`와 `nifti`의 매개변수 타입을 해석한다. 표준 `med.geometry`는 원문과 합성 입력 모듈이 각각 평소의 로더로 가져온다. [좌표 입력 선언](../../tests/doc/prelude/med/doc_coordinates.sal)

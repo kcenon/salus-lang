@@ -56,7 +56,7 @@ open: 4 of 8
 
 모듈의 `const`는 타입을 명시하고 컴파일할 때 값을 정한다. 예를 들어 `export const MAX_RATE: f64[mL/h] = 999.9[mL/h];`로 공개하면 다른 소스에서 모듈을 직접 가져와 `limits::MAX_RATE`처럼 읽거나 이름을 선택해서 가져올 수 있다. 지역 바인딩은 같은 이름의 모듈 상수를 가릴 수 있다.
 
-시제품 모듈 상수는 `i32`·`i64`·`f32`·`f64`의 단위 없는 형태와 수량형, `u8`, `u16`, `u32`, `bool`, `str`, `Code<Loinc>`, `Code<Snomed>`의 리터럴과 이미 선언된 타입의 상수 참조를 받는다. `f32`·`f64`와 무단위 `i32`의 사칙 연산과 단항 부호, 작은 부호 없는 정수의 `+`·`-`·`*`, `bool`의 `!`·`&&`·`||`도 평가한다. `i32[단위]`와 `i64[단위]` 상수의 환산도 컴파일 시점에 평가한다. `type HeartRate = u16 in 0..=350;`은 범위가 지정된 별도의 타입이다. `HeartRate::new(350)`은 `Result<HeartRate>`를 돌려주고, `HeartRate::of(300)`은 상수에서 값이 범위 안에 드는지 검사한다. `0..350`은 350을 제외한다. `type SpO2 = f32[%] in 0.0..=100.0;`의 경계는 기반 단위 `%`를 따른다. `SpO2::new(99.0[%])`처럼 입력에는 기반 타입과 단위가 필요하다. 같은 모듈 뒤쪽 선언을 참조할 수 있으며 순환 참조는 진단한다. 지역 `const`는 작은 부호 없는 정수와 `i32[단위]`의 상수식을 받는다. `constexpr fn twice(n: i32) -> i32 { n * 2 }`를 선언하면 `const WIDTH: i32 = twice(8);`을 컴파일할 때 16으로 평가한다. 같은 함수는 런타임에도 호출할 수 있다. 스칼라 인자·결과와 불변 지역 바인딩, 조건 분기, 조기 반환, 순수 스칼라 연산 및 다른 `constexpr fn` 호출이 가능하다. 모듈 상수 선언이나 모듈의 `constexpr fn` 본문을 수정하려면 다시 컴파일한다. [상수 함수의 실행과 제약](../prereg/p1a-doc-typecheck.md#상수-함수)
+시제품 모듈 상수는 `i32`·`i64`·`f32`·`f64`의 단위 없는 형태와 수량형, `u8`, `u16`, `u32`, `bool`, `str`, `Code<Loinc>`, `Code<Snomed>`, `Code<Kcd<8>>`·`Code<Kcd<9>>`의 리터럴과 이미 선언된 타입의 상수 참조를 받는다. `f32`·`f64`와 무단위 `i32`의 사칙 연산과 단항 부호, 작은 부호 없는 정수의 `+`·`-`·`*`, `bool`의 `!`·`&&`·`||`도 평가한다. `i32[단위]`와 `i64[단위]` 상수의 환산도 컴파일 시점에 평가한다. `type HeartRate = u16 in 0..=350;`은 범위가 지정된 별도의 타입이다. `HeartRate::new(350)`은 `Result<HeartRate>`를 돌려주고, `HeartRate::of(300)`은 상수에서 값이 범위 안에 드는지 검사한다. `0..350`은 350을 제외한다. `type SpO2 = f32[%] in 0.0..=100.0;`의 경계는 기반 단위 `%`를 따른다. `SpO2::new(99.0[%])`처럼 입력에는 기반 타입과 단위가 필요하다. 같은 모듈 뒤쪽 선언을 참조할 수 있으며 순환 참조는 진단한다. 지역 `const`는 작은 부호 없는 정수와 `i32[단위]`의 상수식을 받는다. `constexpr fn twice(n: i32) -> i32 { n * 2 }`를 선언하면 `const WIDTH: i32 = twice(8);`을 컴파일할 때 16으로 평가한다. 같은 함수는 런타임에도 호출할 수 있다. 스칼라 인자·결과와 불변 지역 바인딩, 조건 분기, 조기 반환, 순수 스칼라 연산 및 다른 `constexpr fn` 호출이 가능하다. 모듈 상수 선언이나 모듈의 `constexpr fn` 본문을 수정하려면 다시 컴파일한다. [상수 함수의 실행과 제약](../prereg/p1a-doc-typecheck.md#상수-함수)
 
 ### 기본 타입
 
@@ -470,7 +470,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 - 제네릭 독립 함수·비동기 메서드, 제네릭 구조체의 다중 타입 인자, `concept`, 배열의 컴파일 시 계산
 - 일반 구조체 `&mut` 참조, 비동기 `&mut self`와 일반 비동기 구조체 대여 매개변수, 참조를 구조체에 보관하기
 - `loop`, 파이프라인 연산자, 독립 함수의 클로저 매개변수, `FnMut`·`FnOnce` 제약 및 비동기 `async move |…|` 클로저
-- `f64` 기반 범위 타입, KCD 등 다른 코드 체계 타입과 일반 매크로
+- `f64` 기반 범위 타입, 추가 코드 체계와 일반 매크로
 - `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)
 - 안전 등급 프로파일(`#![safety_class(B)]`)
 
@@ -483,3 +483,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 ### SNOMED CT 리터럴
 
 `snomed!("22298006")`는 선행 0이 없는 6–18자리 ASCII 숫자와 Verhoeff 체크 숫자를 컴파일할 때 검사한다. `Code<Snomed>`에는 국제 개념 식별자(partition `00`)와 확장 개념 식별자(partition `10`)를 쓸 수 있다. 확장 식별자는 항목 뒤에 7자리 네임스페이스를 포함한다. 두 코드 체계와 일반 문자열은 타입이 다르다. 네임스페이스의 배정 여부, 릴리스에 실제로 포함되는지, 그 릴리스에서 활성인지 여부는 별도로 확인한다. [SNOMED CT 식별자 명세](https://docs.snomed.org/snomed-ct-specifications/snomed-ct-release-file-specification/snomed-ct-identifiers) · [원문 시험](../prereg/p1a-doc-typecheck.md#snomed-ct-개념-리터럴)
+
+### 한국표준질병·사인분류 리터럴
+
+`kcd!("I21.9", edition: 9)`는 `Code<Kcd<9>>`를 만든다. `edition: 8`의 결과인 `Code<Kcd<8>>`에는 별도의 타입이 적용된다. 두 판 모두 ASCII 대문자 한 자와 숫자 두 자리로 시작하며, 점을 쓰면 뒤에 숫자 1–3자리가 필요하다. `H26.0`, `H26.00`, `H26.000`의 후행 0은 각각 보존한다. 본분류의 단일 코드 철자를 검사하며 특정 판의 분류표 등재는 별도다. [통계청 제9차 개정 자료 붙임 1](https://kostat.go.kr/boardDownload.es?bid=246&list_no=437418&seq=1#page=4) · [원문 시험](../prereg/p1a-doc-typecheck.md#kcd-판-구분과-원문-타입-검사)

@@ -2187,11 +2187,21 @@ private:
             DepthGuard guard(*this, type.pos);
             mark(formatting::Role::GenericOpen);
             advance();
-            type.name += "<" + parse_type().name;
+            const auto argument = type.name == "Kcd" && cur_.kind == Tok::Number
+                ? expect_kcd_edition() : parse_type().name;
+            type.name += "<" + argument;
             skip_trailing_comma();
             expect_close_angle("to close the single struct type argument");
             type.name += ">";
         }
+    }
+
+    std::string expect_kcd_edition() {
+        if (cur_.kind != Tok::Number || !std::ranges::all_of(cur_.text, is_digit))
+            unexpected("a decimal KCD edition");
+        std::string edition = cur_.text;
+        advance();
+        return edition;
     }
 
     // 검사기가 구문 분석 후 범위를 검증한다.
@@ -3189,7 +3199,7 @@ private:
     Expr parse_path() {
         const Position pos = cur_.pos;
         std::string path = expect_name("a name");
-        if ((path == "loinc" || path == "snomed") && is_punct("!")) {
+        if ((path == "loinc" || path == "snomed" || path == "kcd") && is_punct("!")) {
             mark(formatting::Role::MacroBang);
             advance();
             expect_punct("(", "after " + path + "!");
@@ -3197,7 +3207,15 @@ private:
             Expr code = make_node(Expr::Kind::CodeLiteral, pos, path);
             code.args.push_back(make_node(Expr::Kind::String, cur_.pos, cur_.text));
             advance();
-            if (is_punct(",")) advance();
+            if (path == "kcd") {
+                expect_punct(",", "before the KCD edition");
+                if (!is_word("edition")) unexpected("the named argument 'edition'");
+                advance();
+                expect_punct(":", "after 'edition'");
+                const Position edition_pos = cur_.pos;
+                code.args.push_back(make_node(Expr::Kind::Number, edition_pos, expect_kcd_edition()));
+            }
+            skip_trailing_comma();
             expect_punct(")", "after the " + path + "! literal");
             seal(code);
             return code;

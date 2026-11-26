@@ -131,6 +131,21 @@ void validate_snomed(std::string_view code, Position pos) {
         fail(pos, "E_TYPE", "a SNOMED CT identifier has an invalid Verhoeff check digit");
 }
 
+std::optional<Kind> kcd_edition(std::string_view edition) {
+    if (edition == "8") return Kind::Kcd8Code;
+    if (edition == "9") return Kind::Kcd9Code;
+    return std::nullopt;
+}
+
+void validate_kcd(std::string_view code, Position pos) {
+    // Dot-separated 3- to 6-character categories in the KCD-8/9 classification.
+    const auto size = code.size();
+    if (size < 3 || size > 7 || code[0] < 'A' || code[0] > 'Z' ||
+        !ascii_digit(code[1]) || !ascii_digit(code[2]) ||
+        (size != 3 && (size < 5 || code[3] != '.' || !std::ranges::all_of(code.substr(4), ascii_digit))))
+        fail(pos, "E_TYPE", "a KCD literal needs an ASCII capital letter and two digits, optionally a dot and one to three digits");
+}
+
 bool is_space(char c) {
     return std::isspace(static_cast<unsigned char>(c)) != 0;
 }
@@ -492,6 +507,10 @@ std::string type_text(const Type& t) {
         return "Code<Loinc>";
     case Kind::SnomedCode:
         return "Code<Snomed>";
+    case Kind::Kcd8Code:
+        return "Code<Kcd<8>>";
+    case Kind::Kcd9Code:
+        return "Code<Kcd<9>>";
     case Kind::Point:
         return "Point3<" + frame_name(t.frame) + ">";
     case Kind::Affine:
@@ -631,8 +650,14 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     if (s == "Duration") return duration_type();
     if (s == "Code<Loinc>") return simple_type(Kind::LoincCode);
     if (s == "Code<Snomed>") return simple_type(Kind::SnomedCode);
+    constexpr std::string_view kcd_prefix = "Code<Kcd<";
+    if (s.starts_with(kcd_prefix) && s.ends_with(">>")) {
+        if (const auto kind = kcd_edition(std::string_view(s).substr(kcd_prefix.size(), s.size() - kcd_prefix.size() - 2)))
+            return simple_type(*kind);
+        fail(pos, "E_TYPE", "a KCD code type requires edition 8 or 9");
+    }
     if (s == "Code" || s.starts_with("Code<"))
-        fail(pos, "E_TYPE", "the built-in Code type supports only Code<Loinc> and Code<Snomed>");
+        fail(pos, "E_TYPE", "the built-in Code type supports only Code<Loinc>, Code<Snomed>, Code<Kcd<8>> and Code<Kcd<9>>");
     if (s == "u8") return simple_type(Kind::UInt8);
     if (s == "u16") return simple_type(Kind::UInt16);
     if (s == "u32") return simple_type(Kind::UInt32);
@@ -4061,8 +4086,15 @@ private:
                 validate_loinc(literal.text, literal.pos);
                 return record(e, simple_type(Kind::LoincCode));
             }
-            validate_snomed(literal.text, literal.pos);
-            return record(e, simple_type(Kind::SnomedCode));
+            if (e.text == "snomed") {
+                validate_snomed(literal.text, literal.pos);
+                return record(e, simple_type(Kind::SnomedCode));
+            }
+            const Expr& edition = e.args.at(1);
+            const auto kind = kcd_edition(edition.text);
+            if (!kind) fail(edition.pos, "E_TYPE", "a KCD literal requires edition 8 or 9");
+            validate_kcd(literal.text, literal.pos);
+            return record(e, simple_type(*kind));
         }
         case Expr::Kind::Closure:
             if (e.closure_async) check_async_captures(e, scope);
@@ -7424,7 +7456,7 @@ std::string display(const Value& value, const Type& type) {
         return value.range.text();
     case Kind::Bool:
         return value.boolean ? "true" : "false";
-    case Kind::Text: case Kind::LoincCode: case Kind::SnomedCode:
+    case Kind::Text: case Kind::LoincCode: case Kind::SnomedCode: case Kind::Kcd8Code: case Kind::Kcd9Code:
         return value.text;
     case Kind::Point:
         return format_point(type_text(type), value.xyz);
@@ -7443,7 +7475,8 @@ std::string console_value(const Value& value, const Type& type) {
         return display(value, type);
     case Kind::Void: return {};
     case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
-    case Kind::Text: case Kind::Phi: case Kind::PatientId: case Kind::LoincCode: case Kind::SnomedCode:
+    case Kind::Text: case Kind::Phi: case Kind::PatientId:
+    case Kind::LoincCode: case Kind::SnomedCode: case Kind::Kcd8Code: case Kind::Kcd9Code:
         return "<masked>";
     default: return "<" + type_text(type) + ">"; // 불투명한 복합 값과 핸들이다.
     }

@@ -134,7 +134,11 @@ def documented_sections(root):
                 if module.get("public", False) and module["module"].rsplit(".", 1)[0] not in names:
                     raise ValueError(f"a public external submodule needs its immediate parent for {key}: {module['module']}")
         elif not legacy:
-            raise ValueError(f"missing document fixture context for {key}")
+            parameters = section.get("parameters")
+            if (set(section) != {"path", "line", "snippet_sha256", "parameters"}
+                    or not isinstance(parameters, str) or not parameters.strip()
+                    or any(char in parameters for char in "\r\n;{}")):
+                raise ValueError(f"missing or invalid parameter-only document fixture context for {key}")
         if "doc_imports" in section:
             imports = section["doc_imports"]
             if (legacy or "receiver" in section or any(field in section for field in ("import_prelude", "prelude_members"))
@@ -302,6 +306,9 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
             item["snippet_sha256"] = sha256(layout.pieces[-1][0].encode("utf-8")).hexdigest()
         elif wrapper == "async-body":
             wrapper = "async-result-inferred" if layout.value_tail else "async-result-void"
+        if section and "parameters" in section and not any(key in section for key in ("source", "doc_modules")):
+            item["parameters"] = section["parameters"]
+            item["snippet_sha256"] = sha256("\n".join(snippet.lines).encode("utf-8")).hexdigest()
         if doc_imports is not None:
             item["doc_imports"] = doc_imports
             item["snippet_sha256"] = sha256("\n".join(snippet.lines).encode("utf-8")).hexdigest()
@@ -366,7 +373,7 @@ def check(root, salus, snippets, marker_items):
             if seen[document, module] != 1:
                 raise RuntimeError(f"expected one checked block in {document} for project module {module}")
         seen_sections = Counter((item["path"], item["line"]) for item in items
-                                if "doc_prelude" in item or "doc_modules" in item)
+                                if "doc_prelude" in item or "doc_modules" in item or "parameters" in item)
         for document, line in sections:
             if seen_sections[document, line] != 1:
                 raise RuntimeError(f"expected one checked block at {document}:{line} for document fixture")

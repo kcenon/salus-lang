@@ -1309,6 +1309,9 @@ MIR_CASES = (
     Case("OK-mir-snomed-literal", "검사한 SCTID의 18자리 코드를 보존한다", MIR_BASIS,
          'module m;\nfn main() { io::println(snomed!("999999990989121104")); }\n',
          (0, "999999990989121104\n", ""), MIR, mir=(("type.kind", "SnomedCode"),)),
+    Case("OK-mir-kcd-literals", "KCD 두 판의 코드를 원래 자릿수로 낮춘다", MIR_BASIS,
+         'module m;\nfn main() { io::println(kcd!("H26.00", edition: 8)); io::println(kcd!("H26.000", edition: 9)); }\n',
+         (0, "H26.00\nH26.000\n", ""), MIR, mir=(("type.kind", "Kcd8Code Kcd9Code"),)),
     Case("OK-mir-integer-range-type", "범위 타입의 검사 생성자와 Copy 스칼라 페이로드를 낮춘다", MIR_BASIS,
          "module m;\ntype Window = u16 in 1..=7;\n"
          "fn main() { if let Ok(n) = Window::new(7) { io::println(n); } }\n",

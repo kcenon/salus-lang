@@ -55,6 +55,12 @@
     "parameters": "sensor: Sensor"
   },
   {
+    "path": "docs/03-safety.md",
+    "line": 129,
+    "snippet_sha256": "a53d500d4b298749c41e5ce8ee45f1f6289dabba9ea4a26570bc756acf1087d7",
+    "parameters": "raw: u16"
+  },
+  {
     "path": "docs/06-pacs-3d.md",
     "line": 14,
     "snippet_sha256": "ec89983e109d6f2fedfd3773eb9afc88647f3b6f65514a51f6fde3f68c4939be",
