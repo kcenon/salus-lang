@@ -1,0 +1,9 @@
+module cl11_reject_affine_source;
+// claim: CL-11
+// rule: RAS를 LPS로 바꾸는 변환에 LPS 점을 넣을 수 없다. 변환의 원래 좌표계와 점의 좌표계가 다르면 섞은 것이다. 변환은 결과 좌표계만 보고 입력의 좌표계는 보지 않는 결함을 가려낸다(이 변환이 받아들여지면 LPS 점을 두 번 뒤집어 RAS 값을 LPS로 부르게 된다)
+
+fn main() {
+    let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    let moved = Affine::<Ras, Lps>::flip_xy() * p; // reject: E_SPACE
+    io::println(moved.distance(p) == 0.0[mm]);
+}

@@ -1,0 +1,18 @@
+module cl35_reject_audit_in_post;
+// claim: CL-35
+// rule: 감사·로그 기록도 부작용이다. 사후 조건에서 감사 기록을 남기는 함수를 부르면 거부한다. 표준 출력만 부작용으로 세는 순수성 검사와, 사전 조건에만 순수성 검사를 단 결함을 가려낸다. spec/diagnostics.md는 계약식에서 "출력"하면 E_TYPE이라고만 적고 감사 기록이 거기 드는지 정하지 않으므로, 진단 ID는 그 문장에서 유추했다
+
+fn noted(value: i32) -> bool {
+    trace::audit("contract");
+    value >= 0
+}
+
+fn left(limit: i32, used: i32) -> i32
+    post(result: noted(result)) // reject: E_TYPE
+{
+    limit - used
+}
+
+fn main() {
+    io::println(left(5, 2));
+}

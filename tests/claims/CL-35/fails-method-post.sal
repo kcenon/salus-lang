@@ -1,0 +1,23 @@
+module cl35_fails_method_post;
+// claim: CL-35
+// rule: 메서드의 계약도 검사한다. 03 3.4의 예가 `&mut self` 메서드 set_rate의 pre·post다. 사후 조건은 본문이 바꾼 수신자 상태로 평가하므로, 상한 100을 넘긴 둘째 호출은 반환하는 순간 그 post 위치에서 패닉하고 호출 뒤의 출력이 없다. 첫 호출은 계약이 참이어서 값이 바뀐다. 자유 함수에만 계약 검사를 달고 메서드는 빠뜨린 결함, post를 본문 전의 수신자 값으로 평가하는 결함을 가려낸다
+// out: 40
+
+struct Pump {
+    rate: i32;
+
+    fn set_rate(&mut self, r: i32)
+        pre(r >= 0)
+        post(self.rate <= 100) // fails: E_RUNTIME
+    {
+        self.rate = r;
+    }
+}
+
+fn main() {
+    var pump = Pump { rate: 0 };
+    pump.set_rate(40);
+    io::println(pump.rate);
+    pump.set_rate(150);
+    io::println("after");
+}

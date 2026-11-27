@@ -1,0 +1,18 @@
+module cl35_fails_pre;
+// claim: CL-35
+// rule: 거짓인 사전 조건은 본문에 들어가기 전에 그 pre 위치에서 패닉한다(03 3.4, spec/diagnostics.md). 같은 함수의 앞선 호출은 조건이 참이어서 본문을 실행한다. 둘째 호출의 본문 출력과 호출 뒤의 출력은 없어야 한다. 사전 조건을 검사하지 않거나, 본문을 실행한 뒤에 검사하거나, 한 번 통과한 함수의 계약을 다시 보지 않는 결함을 가려낸다
+// out: body
+// out: 2
+
+fn dose(units: i32) -> i32
+    pre(units > 0) // fails: E_RUNTIME
+{
+    io::println("body");
+    units * 2
+}
+
+fn main() {
+    io::println(dose(1));
+    io::println(dose(0));
+    io::println("after");
+}

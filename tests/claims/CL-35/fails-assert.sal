@@ -1,0 +1,12 @@
+module cl35_fails_assert;
+// claim: CL-35
+// rule: 본문의 거짓 assert는 그 위치에서 패닉하고 뒤의 문장을 실행하지 않는다. assert를 무시하는(C++26의 ignore·observe처럼 평가하는) 결함을 가려낸다
+// out: before
+
+fn main() {
+    let used: i32 = 5;
+    let limit: i32 = 2;
+    io::println("before");
+    assert(used <= limit); // fails: E_RUNTIME
+    io::println("after");
+}

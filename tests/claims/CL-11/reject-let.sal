@@ -1,0 +1,9 @@
+module cl11_reject_let;
+// claim: CL-11
+// rule: RAS 점을 LPS 점으로 선언한 이름에 담을 수 없다. 연산에서만 좌표계를 비교하고 선언의 타입 주석과는 비교하지 않는 결함을 가려낸다
+
+fn main() {
+    let q = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);
+    let target: Point3<Lps> = q; // reject: E_SPACE
+    io::println(target.distance(target) == 0.0[mm]);
+}

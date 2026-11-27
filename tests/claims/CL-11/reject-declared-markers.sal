@@ -1,0 +1,12 @@
+module cl11_reject_declared_markers;
+// claim: CL-11
+// rule: 사용자가 선언한 서로 다른 좌표계 마커(Voxel, World)의 점도 섞을 수 없다. 내장 LPS·RAS만 구분하고 선언한 마커끼리는 같은 것으로 보는 결함을 가려낸다
+
+struct Voxel;
+struct World;
+
+fn main() {
+    let index = Point3::<Voxel>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    let world = Point3::<World>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    io::println(index.distance(world) == 0.0[mm]); // reject: E_SPACE
+}

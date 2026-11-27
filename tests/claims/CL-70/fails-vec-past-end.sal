@@ -1,0 +1,17 @@
+module cl70_fails_vec_past_end;
+// claim: CL-70
+// rule: 원소가 둘인 Vec의 첨자 2(길이와 같은 값)는 범위 밖이므로 그 첨자에서 패닉한다. 길이가 실행 중에 정해지는 Vec은 고정 길이 배열과 다른 경로이므로, 배열에만 검사를 단 결함을 가려낸다
+// out: before
+
+fn pick(values: &Vec<i32>, index: i32) -> i32 {
+    values[index] // fails: E_RUNTIME
+}
+
+fn main() {
+    var readings = Vec::<i32>::new();
+    readings.push(4);
+    readings.push(5);
+    io::println("before");
+    io::println(pick(&readings, 2));
+    io::println("after");
+}

@@ -13,6 +13,8 @@
 거부 사례는 `check`와 AST·MIR 실행이 모두 표지와 같은 정적 진단만 내고, 표준 출력이 없으며, 네이티브 빌드가
 실행 파일을 만들지 않아야 한다. 실행기가 프로그램에 들어간 뒤 실패한 것은 거부로 치지 않는다.
 허용 사례는 `check`가 조용히 통과하고 세 실행기의 표준 출력이 `out` 줄과 같아야 한다.
+주장마다 갖춰야 할 사례 종류(정적 거부, 실행 중 실패, 허용)는 REQUIRED에 적는다. 허용 사례는 `reject`도 `fails`도
+없는 사례만 센다.
 네이티브 확인은 `clang++`가 없으면 건너뛴다.
 """
 
@@ -30,8 +32,16 @@ CASES = Path(__file__).resolve().parent
 SALUS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
 # 대장에서 "시험함"으로 올린 주장이다. 주장마다 거부 사례와 허용 사례가 모두 있어야 한다.
 PROMOTED = ("CL-03", "CL-08", "CL-19", "CL-27", "CL-31", "CL-32", "CL-41", "CL-62")
-# 사례는 통과하지만 올리지 않은 주장을 둔다. 지금은 없다(CL-08은 ANO-006을 고친 뒤 올렸다).
-OBSERVED = ()
+# 사례는 통과하지만 올리지 않은 주장을 둔다(CL-08은 여기 있다가 ANO-006을 고친 뒤 올렸다).
+# CL-11·CL-35·CL-70은 시험 단계가 P1a 밖(P2·P3b)까지 걸쳐 있고 교차 검토가 끝나지 않아(첫 검토의 지적을 고쳤고 재확인 전) 올리지 않았다.
+OBSERVED = ("CL-11", "CL-35", "CL-70")
+# 주장마다 갖춰야 할 사례의 종류다. reject는 정적 거부 사례, fails는 검사를 통과한 뒤 실행 중에 멈추는 사례,
+# accept는 `reject`도 `fails`도 없는 허용 사례다. 기본은 거부와 허용이고, 실행 중 실패를 주장하거나 근거로 쓰는
+# 주장에는 fails를 더한다. CL-35(거짓 계약의 패닉과 부작용 계약식의 거부)와 CL-62(정적 거부와 실행 중 오류의
+# 구분)는 셋을 모두, 음성 사례가 실행 중 패닉뿐인 CL-70은 정적 거부 대신 fails를 요구한다.
+REQUIRED = {claim: ("reject", "accept") for claim in PROMOTED + OBSERVED}
+REQUIRED.update({"CL-35": ("reject", "fails", "accept"), "CL-62": ("reject", "fails", "accept"), "CL-70": ("fails", "accept")})
+MISSING = {"reject": "거부 사례가 없다", "fails": "실행 중 실패 사례가 없다", "accept": "허용 사례가 없다"}
 DIAGNOSTIC = re.compile(r"^(?P<path>.*?):(?P<line>\d+):(?P<column>\d+): \[(?P<code>E_[A-Z_]+)\] ")
 REJECT = re.compile(r"//\s*reject:\s*(E_[A-Z_]+)\s*$")
 FAILS = re.compile(r"//\s*fails:\s*(E_[A-Z_]+)\s*$")
@@ -103,10 +113,12 @@ class ClaimCases(unittest.TestCase):
                 self.assertLessEqual(len(case.rejects) + len(case.fails), 1, "사례는 위반이나 실행 중 오류를 하나만 담는다")
                 self.assertFalse(case.rejects and (case.out or case.audit), "거부 사례에는 기대 출력을 적지 않는다")
                 self.assertTrue(case.rejects or case.out, "허용 사례는 기대 출력을 적는다")
+        self.assertEqual(sorted(REQUIRED), sorted(PROMOTED + OBSERVED), "주장마다 요구하는 사례 종류를 적는다")
         for claim in PROMOTED + OBSERVED:
-            mine = [case for case in cases if case.claim == claim]
-            self.assertTrue(any(case.rejects for case in mine), f"{claim}: 거부 사례가 없다")
-            self.assertTrue(any(not case.rejects for case in mine), f"{claim}: 허용 사례가 없다")
+            kinds = {"reject" if case.rejects else "fails" if case.fails else "accept"
+                     for case in cases if case.claim == claim}
+            for kind in REQUIRED[claim]:
+                self.assertIn(kind, kinds, f"{claim}: {MISSING[kind]}")
 
     def test_rejected_programs_are_diagnosed_and_never_run(self):
         for case in (case for case in collect() if case.rejects):

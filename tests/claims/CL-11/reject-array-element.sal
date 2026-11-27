@@ -1,0 +1,10 @@
+module cl11_reject_array_element;
+// claim: CL-11
+// rule: LPS 점의 배열에 RAS 점을 원소로 넣을 수 없다. 배열 리터럴의 원소를 점이라는 종류로만 비교하고 좌표계를 보지 않는 결함을 가려낸다
+
+fn main() {
+    let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    let q = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);
+    let points: [Point3<Lps>; 2] = [p, q]; // reject: E_SPACE
+    io::println(points[0].distance(points[1]) == 0.0[mm]);
+}

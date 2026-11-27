@@ -1,0 +1,10 @@
+module cl11_reject_reassign;
+// claim: CL-11
+// rule: LPS 점을 담은 var에 RAS 점을 다시 대입할 수 없다. 선언에서만 좌표계를 비교하고 재대입은 지나치는 결함을 가려낸다
+
+fn main() {
+    var target = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    let q = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);
+    target = q; // reject: E_SPACE
+    io::println(target.distance(target) == 0.0[mm]);
+}

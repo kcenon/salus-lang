@@ -1,0 +1,14 @@
+module cl70_fails_divide_zero;
+// claim: CL-70
+// rule: i32를 0으로 나누면 그 나눗셈에서 패닉하고 값을 돌려주지 않는다. 앞의 정상 나눗셈은 값을 낸다. 제수가 실행 중에 정해지므로 상수 접기로는 막을 수 없다. 0 나눗셈을 검사하지 않고 기계 명령의 결과(트랩이나 임의 값)에 맡기는 결함을 가려낸다
+// out: 3
+
+fn divide(value: i32, divisor: i32) -> i32 {
+    value / divisor // fails: E_RUNTIME
+}
+
+fn main() {
+    io::println(divide(7, 2));
+    io::println(divide(7, 0));
+    io::println("after");
+}

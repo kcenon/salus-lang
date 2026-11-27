@@ -1,0 +1,23 @@
+module cl35_reject_output_in_pre;
+// claim: CL-35
+// rule: 계약식은 부작용이 없어야 한다(03 3.4). 출력하는 함수를 두 단계 건너 부르는 사전 조건도 거부한다. 계약식에 직접 쓴 호출만 보거나 한 단계만 따라가는 순수성 검사를 가려낸다
+// 출력하는 함수 자체는 일반 함수여서 허용되므로, 위반은 그것을 부르는 계약식에서 성립한다
+
+fn say(text: str) -> bool {
+    io::println(text);
+    true
+}
+
+fn positive(value: i32) -> bool {
+    say("checked") && value > 0
+}
+
+fn dose(units: i32) -> i32
+    pre(positive(units)) // reject: E_TYPE
+{
+    units * 2
+}
+
+fn main() {
+    io::println(dose(1));
+}

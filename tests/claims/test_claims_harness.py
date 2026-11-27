@@ -24,6 +24,19 @@ if [ "$1" = run ]; then
 fi
 exec "{salus}" "$@"
 """
+# 실행 중 패닉을 숨기고 정상 종료한 것처럼 끝낸다. 패닉하지 않고 값을 돌려주는 처리계를 흉내 낸다.
+SWALLOWS_PANICS = """#!/bin/sh
+if [ "$1" = run ]; then
+  "{salus}" "$@" 2>"$0.err"; code=$?
+  if grep -q "E_RUNTIME" "$0.err"; then
+    grep -v "E_RUNTIME" "$0.err" >&2
+    exit 0
+  fi
+  cat "$0.err" >&2
+  exit $code
+fi
+exec "{salus}" "$@"
+"""
 # `check`의 진단을 두 번 낸다.
 REPEATS_DIAGNOSTICS = """#!/bin/sh
 if [ "$1" = check ]; then
@@ -91,6 +104,32 @@ class ClaimHarness(unittest.TestCase):
     def test_missing_accept_case_is_caught(self):
         self.assert_caught("CL-41: 허용 사례가 없다", lambda cases: shutil.rmtree(cases / "CL-41/accept-public"))
 
+    def test_panic_claim_without_panic_case_is_caught(self):
+        # 실행 중 패닉을 주장하는 CL-70은 거부 사례가 아니라 fails 사례가 음성 사례다.
+        def drop_panics(cases):
+            for path in (cases / "CL-70").glob("fails-*.sal"):
+                path.unlink()
+        self.assert_caught("CL-70: 실행 중 실패 사례가 없다", drop_panics)
+
+    def test_panic_claim_without_plain_accept_case_is_caught(self):
+        # fails 사례도 거부 사례가 아니므로, 패닉하지 않는 대조군이 빠진 것을 따로 잡아야 한다.
+        self.assert_caught("CL-70: 허용 사례가 없다",
+                           lambda cases: (cases / "CL-70/accept-valid-ends.sal").unlink())
+
+    def test_contract_claim_without_panic_cases_is_caught(self):
+        # CL-35는 부작용 계약식의 정적 거부와 거짓 계약의 패닉을 함께 주장한다. 거부 사례가 남아 있어도
+        # 패닉 사례가 모두 빠지면 "항상 검사하고 위반 시 패닉한다"는 절반의 근거가 사라지므로 잡아야 한다.
+        def drop_panics(cases):
+            for path in (cases / "CL-35").glob("fails-*.sal"):
+                path.unlink()
+        self.assert_caught("CL-35: 실행 중 실패 사례가 없다", drop_panics)
+
+    def test_contract_claim_without_plain_accept_case_is_caught(self):
+        # 거부 사례와 fails 사례가 남아 있어도, 참인 계약이 패닉하지 않는다는 대조군이 빠지면 잡아야 한다.
+        # fails 사례도 `out`을 가지므로 그것을 허용 사례로 세면 이 빠짐을 놓친다.
+        self.assert_caught("CL-35: 허용 사례가 없다",
+                           lambda cases: (cases / "CL-35/accept-true-contracts.sal").unlink())
+
     # ---- 소스가 바뀌어 기대와 달라진 경우
 
     def test_rejected_source_made_valid_is_caught(self):
@@ -126,6 +165,10 @@ class ClaimHarness(unittest.TestCase):
         # 정적 오류가 있는 프로그램에 들어간 뒤 실행 중 오류로 끝나도 종료 코드 1과 빈 출력은 같다.
         # 실행기의 진단까지 대조해야 "검사를 통과한 프로그램만 실행한다"를 시험한 것이 된다.
         self.assert_caught("CL-62/reject-unreached-type.sal", wrapper=ENTERS_THEN_PANICS)
+
+    def test_swallowed_panic_is_caught(self):
+        # 범위 밖 첨자에서 패닉하지 않고 끝나는 실행기는 fails 사례에서 잡혀야 한다.
+        self.assert_caught("CL-70/fails-vec-negative.sal", wrapper=SWALLOWS_PANICS)
 
     def test_repeated_diagnostic_is_caught(self):
         self.assert_caught("CL-03/reject-add.sal", wrapper=REPEATS_DIAGNOSTICS)

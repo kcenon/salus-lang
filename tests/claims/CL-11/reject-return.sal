@@ -1,0 +1,11 @@
+module cl11_reject_return;
+// claim: CL-11
+// rule: LPS 점을 돌려주는 함수가 RAS 점을 돌려줄 수 없다. 반환에서 좌표계를 비교하지 않는 결함을 가려낸다
+
+fn origin() -> Point3<Lps> {
+    Point3::<Ras>::new(0.0[mm], 0.0[mm], 0.0[mm]) // reject: E_SPACE
+}
+
+fn main() {
+    io::println(origin().distance(origin()) == 0.0[mm]);
+}

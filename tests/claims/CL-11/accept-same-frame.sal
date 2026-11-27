@@ -1,0 +1,36 @@
+module cl11_accept_same_frame;
+// claim: CL-11
+// rule: 같은 좌표계의 점끼리와, Affine으로 명시적으로 변환한 뒤의 점은 함께 쓸 수 있다(06 6.6). 변환 결과는 목적 좌표계의 점이고, RAS와 LPS는 x·y축 방향만 반대이므로 flip_xy는 x와 y의 부호만 바꾼다. 그래서 LPS (3, 4, 12)와 RAS (-3, -4, 12)는 같은 위치이고(거리 0), 원점과의 거리는 13 mm다. 좌표계 타입이 있는 연산을 일괄 거부하는 검사, 변환 결과에 원래 좌표계를 남기는 결함, 함수·구조체·배열을 거치며 좌표계를 잃는 결함, 사용자가 선언한 같은 마커의 점끼리를 거부하는 결함을 가려낸다
+// out: true
+// out: true
+// out: true
+// out: true
+
+struct Scanner;
+
+struct Pose {
+    at: Point3<Lps>;
+}
+
+fn origin() -> Point3<Lps> {
+    Point3::<Lps>::new(0.0[mm], 0.0[mm], 0.0[mm])
+}
+
+fn gap(a: Point3<Lps>, b: Point3<Lps>) -> f64[mm] {
+    a.distance(b)
+}
+
+fn main() {
+    let p = Point3::<Lps>::new(3.0[mm], 4.0[mm], 12.0[mm]);
+    let q = Point3::<Ras>::new(-3.0[mm], -4.0[mm], 12.0[mm]);
+    let q_lps = Affine::<Ras, Lps>::flip_xy() * q;
+    io::println(p.distance(q_lps) == 0.0[mm]);
+    let back = Affine::<Lps, Ras>::flip_xy() * p;
+    io::println(back.distance(q) == 0.0[mm]);
+    let pose = Pose { at: q_lps };
+    let points: [Point3<Lps>; 2] = [origin(), pose.at];
+    io::println(gap(points[0], points[1]) == 13.0[mm]);
+    let first = Point3::<Scanner>::new(0.0[mm], 0.0[mm], 0.0[mm]);
+    let second = Point3::<Scanner>::new(0.0[mm], 5.0[mm], 12.0[mm]);
+    io::println(first.distance(second) == 13.0[mm]);
+}

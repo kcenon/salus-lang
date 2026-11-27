@@ -1,0 +1,38 @@
+module cl35_accept_true_contracts;
+// claim: CL-35
+// rule: 참인 계약은 실행을 막지 않는다. 사전 조건이 등호로 성립하는 경계(used == limit, used == 0), 결과 이름을 쓰는 사후 조건, 명시적 return 경로의 사후 조건, 순수한 도우미 함수를 부르는 계약식을 허용한다. 참인 계약까지 패닉하는 검사, 함수 호출이 든 계약식을 일괄 거부하는 순수성 검사를 가려낸다
+// out: 0
+// out: 5
+// out: 3
+// out: 0
+// out: checked
+
+fn non_negative(value: i32) -> bool {
+    value >= 0
+}
+
+fn remaining(limit: i32, used: i32) -> i32
+    pre(non_negative(used))
+    post(left: non_negative(left))
+{
+    assert(used <= limit);
+    limit - used
+}
+
+fn clamp_low(value: i32) -> i32
+    post(result: result >= 0)
+{
+    if value < 0 {
+        return 0;
+    }
+    value
+}
+
+fn main() {
+    io::println(remaining(5, 5));
+    io::println(remaining(5, 0));
+    io::println(clamp_low(3));
+    io::println(clamp_low(-4));
+    assert(remaining(2, 1) == 1);
+    io::println("checked");
+}
