@@ -163,6 +163,8 @@ MIR 변환기가 그 구문을 아직 내리지 못하는 경우다. AST 인터�
 4. 실행한 명령, 실제 출력, 기대한 출력
 5. 실행기에 따라 다르면 `salus run`, `salus run --engine mir`, 빌드한 실행 파일 각각의 결과
 
+커밋된 동작이 명세·주장 대장·문서의 기대 결과와 다르면 [이상 목록](../anomalies.md)에 번호를 붙여 접수하고, 심각도와 상태(열림, 수정 확인 대기, 종결, 환경 제한)를 적는다. 처리 순서는 [로드맵의 결함과 변경의 처리](../08-roadmap.md#결함과-변경의-처리)에 있다.
+
 ### 안내서를 고치고 싶다.
 
-`docs/guide/`의 `salus` 코드 블록은 CI가 실제로 실행한다. 고친 뒤 `python3 -B tools/doccheck/check.py --syntax`와 `python3 -IB tests/doc/test_guide_examples.py`를 실행한다. [안내서를 고칠 때](README.md#안내서를-고칠-때)
+`docs/guide/`의 `salus` 코드 블록은 문서 검사와 예제 시험의 대상이다. 같은 시험이 CI 정의(`.github/workflows/`)에도 있지만 원격 저장소를 두기 전이라 지금은 돌지 않는다. 고친 뒤 로컬에서 `python3 -B tools/doccheck/check.py --syntax`와 `python3 -IB tests/doc/test_guide_examples.py`를 실행한다. [안내서를 고칠 때](README.md#안내서를-고칠-때)
