@@ -23,6 +23,11 @@
 종료 코드: 0 실행 완료(생존 변이가 있어도 0), 1 원본에서 판정 묶음이 실패, 2 도구·환경 문제(묶음에 없는 시험을
 --exclude-test로 준 경우 포함), 130 중단(SIGINT), 143 종료 요청(SIGTERM). 중단·종료 요청에서도 사본을 원래대로 돌린다.
 tools/verify.py의 단계가 아닌 별도 명령이다.
+
+변이 처리계는 일부러 고장 낸 프로그램이라 시험 중 SIGSEGV·SIGABRT로 죽을 수 있다. macOS에서는 그때마다 크래시 보고
+(~/Library/Logs/DiagnosticReports의 .ips, 설정에 따라 대화 상자)가 생긴다. 판정은 시험 결과로 하므로 보고와 무관하다.
+이 도구는 자식 프로세스의 예외 포트를 비우는 방법을 쓰지 않는다. 끄는 설정은 docs/usage.md의 "처리계 소스에 변이
+넣어 보기"에 있다.
 """
 import argparse
 import ast
@@ -615,7 +620,9 @@ def suite_env():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="처리계 소스 변이 시험. 종료 코드: 0 완료, 1 원본에서 판정 묶음 실패, "
-                                 "2 도구·환경 문제, 130 중단.")
+                                 "2 도구·환경 문제, 130 중단.",
+                                 epilog="변이 처리계가 SIGSEGV·SIGABRT로 죽으면 macOS는 크래시 보고(~/Library/Logs/"
+                                 "DiagnosticReports의 .ips)를 남긴다. 판정과는 무관하다. docs/usage.md 참고.")
     ap.add_argument("--file", required=True, help=f"{PROTO_REL} 아래 파일 이름. 판정 묶음이 등록된 파일: "
                     + ", ".join(PLANS))
     ap.add_argument("--list", action="store_true", help="변이 목록만 보여 준다")

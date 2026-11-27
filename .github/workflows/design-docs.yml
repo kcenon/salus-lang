@@ -1,8 +1,14 @@
 name: design-docs
 
+# 비공개 저장소의 Actions 사용 시간을 아끼려고 main으로 가는 pull request에서만 돈다.
+# 그 밖의 변경은 올리기 전에 로컬에서 같은 검사를 돌린다(docs/usage.md).
 on:
-  push:
   pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
