@@ -26,10 +26,12 @@ REGISTRY = {"HZ": {"HZ-P0-01": {"id": "HZ-P0-01", "control": "덧셈을 거부�
             "RC": None, "REQ": None, "sources": {"HZ": "spec/p0-hazards.md"}}
 
 # 인수를 보고 정해 둔 출력을 내는 가짜 처리계다. check는 E_UNIT 진단, run은 실행기 이름에 따라 출력, build는 실행 파일을 만든다.
+# 신호 종료 대역은 SIGKILL로 끝난다. SIGSEGV·SIGABRT처럼 macOS가 크래시 보고(~/Library/Logs/DiagnosticReports)를 만드는
+# 신호를 쓰면 시험을 돌릴 때마다 Python·bash 크래시 보고가 쌓인다. 실행기가 보는 것은 음수 종료 코드(신호 종료)뿐이다.
 FAKE = r'''import os, signal, sys, time
 args = sys.argv[1:]
 if os.environ.get("FAKE_SIGNAL") == "salus" and args[0] != "build":
-    os.kill(os.getpid(), signal.SIGSEGV)
+    os.kill(os.getpid(), signal.SIGKILL)
 if os.environ.get("FAKE_SLEEP"):
     time.sleep(float(os.environ["FAKE_SLEEP"]))
 if args[0] == "check":
@@ -44,7 +46,7 @@ if args[0] == "build":
     out = args[args.index("-o") + 1]
     with open(out, "w") as f:
         if os.environ.get("FAKE_SIGNAL") == "native":
-            f.write("#!/bin/sh\nkill -SEGV $$\n")
+            f.write("#!/bin/sh\nkill -KILL $$\n")
         else:
             f.write("#!/bin/sh\nprintf 'hello\\n'; cat; printf 'audit:first\\naudit:second\\n' >&2\n")
     os.chmod(out, 0o755)
@@ -479,7 +481,7 @@ class Running(Fixture):
                 self.assertEqual((report["status"], scenario["status"], scenario.get("error_kind")),
                                  ("error", "error", "signal"))
                 self.assertEqual(report["counts"]["passed"], 0)
-                self.assertIn("SIGSEGV", scenario["detail"])
+                self.assertIn("SIGKILL", scenario["detail"])
                 self.assertNotIn(str(self.dir), json.dumps(report, ensure_ascii=False))  # 기계 고유 경로를 남기지 않는다
         # 신호가 없으면 같은 시나리오는 표준 출력 단언에서 실패한다(위의 오류가 단언의 결과가 아니라는 대조).
         code, report, _ = self.main(text)
