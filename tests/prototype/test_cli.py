@@ -48,6 +48,23 @@ def sha_hex(data):
     return hashlib.sha256(data).hexdigest().encode()
 
 
+def dynamic_asan_runtime(binary):
+    """실행 파일이 공유 라이브러리로 링크한 ASan 런타임의 경로 목록이다. 정적 링크나 새니타이저 없는 빌드면 비어 있다.
+
+    ldd를 찾지 못하면 빈 목록을 돌려준다. 그때 ASan 처리계는 시작을 거부하므로 시험은 조용히 통과하지 않고 실패한다.
+    """
+    try:
+        listing = subprocess.run(["ldd", str(binary)], capture_output=True, text=True, timeout=12)
+    except FileNotFoundError:
+        return []
+    runtimes = []
+    for line in listing.stdout.splitlines():
+        name, arrow, location = line.strip().partition(" => ")
+        if arrow and re.fullmatch(r"lib(?:asan|clang_rt\.asan(?:-\w+)?)\.so(?:\.\d+)*", name):
+            runtimes.append(location.rsplit(" (", 1)[0])
+    return runtimes
+
+
 def linked_digest(texts):
     """modules::digest와 같은 규칙이다. 파일이 하나면 그 파일의 SHA-256이다."""
     if len(texts) == 1:
@@ -24636,7 +24653,11 @@ INTERPOSE(intercept_unlinkat, unlinkat);
                                        timeout=12)
         self.assertEqual(compile_probe.returncode, 0, compile_probe.stderr)
         env = dict(os.environ, XDG_STATE_HOME=str(state), SALUS_TEST_PRUNE_TARGET=candidate_name)
-        env["DYLD_INSERT_LIBRARIES" if mac else "LD_PRELOAD"] = str(library)
+        # gcc의 -fsanitize=address는 ASan 런타임을 공유 라이브러리로 링크하고, 그 런타임은 초기 라이브러리 목록의
+        # 맨 앞에 있지 않으면 시작을 거부한다. 처리계가 실제로 읽는 런타임을 대역보다 먼저 preload 한다.
+        # 대역은 RTLD_NEXT로 다음 정의를 부르므로, ASan이 같은 함수를 가로채더라도 두 가로채기가 차례로 이어진다.
+        preload = [str(library)] if mac else [*dynamic_asan_runtime(BINARY), str(library)]
+        env["DYLD_INSERT_LIBRARIES" if mac else "LD_PRELOAD"] = ":".join(preload)
         return env
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "dynamic linker interposition")
