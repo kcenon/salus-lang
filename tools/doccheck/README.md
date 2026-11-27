@@ -60,7 +60,7 @@ let total = 250.0[mg] + 0.75[g]; // expect-error: E_UNIT
 
 ## CI에서 실패한 경우
 
-GitHub Actions의 `design-docs` 작업 요약에서 오류 수를 확인하고, `Show design-docs report` 단계 로그를 열어 전체 JSON을 본다. 이 작업은 2026-11-27에 저장소를 GitHub 원격 저장소에 올리고 공개로 전환한 뒤로 push와 pull request마다 실행된다. 로그를 열 권한이 없거나 올리기 전이면 로컬에서 같은 검사기(`--json`)와 아래 단위 시험을 실행해 같은 내용을 본다. [워크플로 정의](../../.github/workflows/design-docs.yml)
+올리기 전에 로컬에서 같은 검사기(`--json`)와 아래 단위 시험을 실행해 같은 내용을 본다. GitHub Actions의 `design-docs` 작업 요약에서 오류 수를 확인하고, `Show design-docs report` 단계 로그를 열어 전체 JSON을 보는 방법은 `main`으로 가는 pull request에서만 해당한다. 이 작업은 그 pull request에서만 실행되기 때문이다. [워크플로 정의](../../.github/workflows/design-docs.yml)
 
 | 오류 코드 | 확인하고 고칠 곳 |
 |---|---|

@@ -65,6 +65,10 @@ python3 -IB tools/verify.py --full --json \
 
 `recorded_technical_review`에는 시니어가 이미 승인한 시험의 대상 커밋(`reviewed_commit`), 날짜, 기록 경로가 표시된다. 해당 기록을 읽을 수 없으면 값은 `null`이다. 2026-11-18 승인은 `3ed62fa`의 결과에 적용한다. 새 실행의 `status`는 그 실행의 시험 결과로 정하며, 진단의 이해도와 파일럿 비교 조건에 대한 사람 판단은 `human_review: pending`으로 표시한다. [기술 검증 승인 기록](prereg/prototype-diagnostics-pilot.md#2026-11-18-시제품-기술-검증-승인)
 
+## 올리기 전 로컬 확인
+
+원격 저장소의 CI는 `main`으로 가는 pull request에서만 돈다. 작업 브랜치에서 `develop`으로 가는 변경은 올리기 전에 위의 `python3 tools/verify.py --full`(도구가 없는 단계는 `--allow-missing-tool`로 뺀다)과 `python3 -B tools/doccheck/check.py --syntax`를 돌리고, 문서나 검증 도구를 고쳤으면 `python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'`와 `python3 -IB tests/verify/test_verify.py`도 돌린다.
+
 ## 위해 통제 하나를 검증하기
 
 P0 표에서 확인하고 싶은 위해의 ID를 골라 저장소 루트에서 실행한다. 아무 ID도 지정하지 않으면 기본 검증이 모든 사례를 실행하고 위해별로 결과를 묶는다. [위해 분석표와 검증 ID](../spec/p0-hazards.md)
