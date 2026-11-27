@@ -884,8 +884,8 @@ def baseline_problems(result):
                             "verify 실행은 기준선 측정으로 세지 않는다. 처리계 결함으로 실패했다면 --json으로 따로 남기고 "
                             "사유를 적는다. 도구가 없어 돌 수 없는 단계는 verify.py --allow-missing-tool 도구=사유로 뺀다")
         elif not_reached is None:
-            problems.append("verify.py의 단계 정의를 읽지 않아 verify 결과의 단계 목록이 온전한지 대조하지 못했다"
-                            "(--no-commands로는 기준선을 저장하지 않는다)")
+            problems.append("verify.py의 단계 정의를 읽지 못해 verify 결과의 단계 목록이 온전한지 대조하지 못했다"
+                            "(--no-commands로 실행했거나 단계 정의를 읽는 데 실패했다. 앞의 경우 기준선을 저장하지 않는다)")
         elif not_reached:
             problems.append("verify 결과에 verify.py의 단계 정의에 있는 단계가 빠져 있다: " + ", ".join(not_reached))
         elif [u for u in unavailable if not (u.get("reason") or "").strip()]:

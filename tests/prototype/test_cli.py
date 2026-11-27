@@ -24655,7 +24655,7 @@ INTERPOSE(intercept_unlinkat, unlinkat);
         env = dict(os.environ, XDG_STATE_HOME=str(state), SALUS_TEST_PRUNE_TARGET=candidate_name)
         # gcc의 -fsanitize=address는 ASan 런타임을 공유 라이브러리로 링크하고, 그 런타임은 초기 라이브러리 목록의
         # 맨 앞에 있지 않으면 시작을 거부한다. 처리계가 실제로 읽는 런타임을 대역보다 먼저 preload 한다.
-        # 대역은 RTLD_NEXT로 다음 정의를 부르므로, ASan이 같은 함수를 가로채더라도 두 가로채기가 차례로 이어진다.
+        # ASan은 renameat·renameat2·unlinkat을 가로채지 않으므로 런타임이 앞에 있어도 대역의 정의가 처리계의 호출에 잡힌다.
         preload = [str(library)] if mac else [*dynamic_asan_runtime(BINARY), str(library)]
         env["DYLD_INSERT_LIBRARIES" if mac else "LD_PRELOAD"] = ":".join(preload)
         return env

@@ -175,4 +175,4 @@ MIR 변환기가 그 구문을 아직 내리지 못하는 경우다. AST 인터�
 
 ### 안내서를 고치고 싶다.
 
-`docs/guide/`의 `salus` 코드 블록은 문서 검사와 예제 시험의 대상이다. 같은 시험이 CI 정의(`.github/workflows/`)에도 있어, 2026-11-27에 저장소를 비공개 원격 저장소에 올린 뒤로 push와 pull request마다 실행된다. 고친 뒤 올리기 전에 로컬에서도 `python3 -B tools/doccheck/check.py --syntax`와 `python3 -IB tests/doc/test_guide_examples.py`를 실행한다. [안내서를 고칠 때](README.md#안내서를-고칠-때)
+`docs/guide/`의 `salus` 코드 블록은 문서 검사와 예제 시험의 대상이다. 같은 시험이 CI 정의(`.github/workflows/`)에도 있어, 2026-11-27에 저장소를 GitHub 원격 저장소에 올리고 공개로 전환한 뒤로 push와 pull request마다 실행된다. 고친 뒤 올리기 전에 로컬에서도 `python3 -B tools/doccheck/check.py --syntax`와 `python3 -IB tests/doc/test_guide_examples.py`를 실행한다. [안내서를 고칠 때](README.md#안내서를-고칠-때)

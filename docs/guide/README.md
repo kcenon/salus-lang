@@ -70,7 +70,7 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 
 ## 안내서를 고칠 때
 
-이 폴더의 `salus` 코드 블록은 문서 검사 대상이다. CI 정의(`.github/workflows/design-docs.yml`)에도 같은 검사가 있어, 2026-11-27에 저장소를 비공개 원격 저장소에 올린 뒤로 push와 pull request마다 실행된다. 올리기 전에 같은 결과를 보려면 예제를 고친 뒤 저장소 루트에서 다음을 실행한다.
+이 폴더의 `salus` 코드 블록은 문서 검사 대상이다. CI 정의(`.github/workflows/design-docs.yml`)에도 같은 검사가 있어, 2026-11-27에 저장소를 GitHub 원격 저장소에 올리고 공개로 전환한 뒤로 push와 pull request마다 실행된다. 올리기 전에 같은 결과를 보려면 예제를 고친 뒤 저장소 루트에서 다음을 실행한다.
 
 ```sh
 python3 -B tools/doccheck/check.py --syntax
