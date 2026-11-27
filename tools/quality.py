@@ -8,7 +8,8 @@
 
     python3 -B tools/quality.py                                   # Markdown 표를 표준 출력에
     python3 -B tools/quality.py --verify-json 결과.json --save-baseline  # review/quality/quality-<커밋>.{json,md}
-                                                                  # (깨끗한 작업 트리, HEAD의 통과한 verify 결과만)
+                                                                  # (깨끗한 작업 트리, HEAD의 실패·오류 0인 verify 결과만.
+                                                                  #  도구 부재로 뺀 단계는 사유가 있으면 부분 기준선)
     python3 -B tools/quality.py --verify-json 결과.json            # verify.py --full --json의 결과를 읽는다
     python3 -B tools/quality.py --run-verify                       # verify.py --full --json을 지금 돌린다(오래 걸린다)
     python3 -B tools/quality.py --compare 이전.json                # 이전 결과와 비교(오른 것, 내린 것)
@@ -435,22 +436,29 @@ def verify_metrics(report, rel, git, head, expected_stages):
         reason = f"verify 결과의 mode가 {report['mode']}다(--full의 결과여야 단계 지표가 된다)"
         return [not_measured(mid, titles[mid], reason, source) for mid in ids]
     seen = [s["id"] for s in stages]
-    counts = {status: sum(s["status"] == status for s in stages) for status in ("passed", "failed", "error")}
-    first = next((s["id"] for s in stages if s["status"] != "passed"), None)
+    counts = {status: sum(s["status"] == status for s in stages)
+              for status in ("passed", "failed", "error", "unavailable")}
+    # 빠짐(unavailable)은 도구 부재로 --allow-missing-tool이 뺀 단계다. 실패가 아니므로 첫 실패로 세지 않고, 통과로도
+    # 세지 않으며 사유와 함께 따로 낸다. 사유가 비었는지는 기준선 저장에서 본다(baseline_problems).
+    first = next((s["id"] for s in stages if s["status"] not in ("passed", "unavailable")), None)
+    unavailable = [{"id": s["id"], "reason": s.get("reason")} for s in stages if s["status"] == "unavailable"]
     # expected_stages가 None이면 단계 목록(full_stages)을 읽지 않은 것이다(--no-commands 등). 그때 도달하지 않은 단계를
     # 빈 목록(0개)으로 내면 "모두 도달했다"로 읽히므로 None(측정 없음)으로 둔다.
     not_reached = None if expected_stages is None else [
         sid for sid in expected_stages if sid not in seen and sid != "build"]
     stage_value = {"status": report["status"], "counts": counts, "first_non_passed": first,
-                   "stages": [{key: s[key] for key in ("id", "status", "tests", "skipped") if key in s} for s in stages],
-                   "not_reached": not_reached}
+                   "stages": [{key: s[key] for key in ("id", "status", "tests", "skipped", "reason") if key in s}
+                              for s in stages],
+                   "not_reached": not_reached, "unavailable": unavailable,
+                   "declared_missing_tools": report.get("declared_missing_tools") or []}
     out = [metric("stages", titles["stages"], state, stage_value, source,
                   note="첫 실패에서 멈추므로 not_reached의 단계는 이 결과에 없다. not_reached가 null이면 단계 목록을 "
-                       "읽지 않아 셀 수 없었다")]
+                       "읽지 않아 셀 수 없었다. unavailable은 도구 부재로 뺀 단계와 사유이고 통과로 세지 않는다")]
     if any("skipped" in s for s in stages):
         skipped = {s["id"]: s["skipped"] for s in stages if "skipped" in s}
         out.append(metric("skips_by_stage", titles["skips_by_stage"], state,
-                          {"total": sum(skipped.values()), "by_stage": skipped}, source))
+                          {"total": sum(skipped.values()), "by_stage": skipped}, source,
+                          note="빠진 단계(stages 지표의 unavailable)는 건너뜀이 측정 없음이며 by_stage와 합계에 들지 않는다"))
     else:
         out.append(not_measured("skips_by_stage", titles["skips_by_stage"],
                                 "verify 결과의 단계에 skipped가 없다(건너뜀 수를 남기기 전의 verify.py 결과다)", source))
@@ -460,14 +468,19 @@ def verify_metrics(report, rel, git, head, expected_stages):
                           {"failed_tests": 0, "stages": sorted(g2)}, source))
     else:
         reason = ("g2-engines·g2-parity 단계가 이 결과에 없다(앞 단계에서 멈췄다)" if len(g2) < 2 else
+                  "g2 단계가 도구 부재로 빠졌다(--allow-missing-tool)"
+                  if any(s["status"] == "unavailable" for s in g2.values()) else
                   "g2 단계가 실패했으나 verify.py의 출력으로는 실패한 시험 수를 셀 수 없다")
         out.append(not_measured("engine_mismatch_verify", titles["engine_mismatch_verify"], reason, source))
     sanitizer = [s for s in stages if s["id"].startswith("sanitizer-")]
-    if not sanitizer:
-        out.append(not_measured("sanitizer", titles["sanitizer"], "sanitizer-* 단계가 이 결과에 없다(앞 단계에서 멈췄다)",
-                                source))
+    ran = [s for s in sanitizer if s["status"] != "unavailable"]
+    if not ran:
+        reason = ("sanitizer-* 단계가 모두 도구 부재로 빠졌다(--allow-missing-tool)" if sanitizer else
+                  "sanitizer-* 단계가 이 결과에 없다(앞 단계에서 멈췄다)")
+        out.append(not_measured("sanitizer", titles["sanitizer"], reason, source))
     else:
-        findings = {s["id"]: len(SANITIZER_FINDING.findall(s.get("detail") or "")) for s in sanitizer}
+        # 빠진 새니타이저 단계의 지적 수는 0이 아니라 측정 없음이므로 findings에 넣지 않는다.
+        findings = {s["id"]: len(SANITIZER_FINDING.findall(s.get("detail") or "")) for s in ran}
         out.append(metric("sanitizer", titles["sanitizer"], state,
                           {"stages": {s["id"]: s["status"] for s in sanitizer}, "findings": findings,
                            "not_reached": None if expected_stages is None else [
@@ -665,8 +678,10 @@ def collect(args, git=None, today=None):
         code_dirty = git.dirty("compiler/prototype", "docs", "examples", "README.md", "tests/acceptance", "tools")
         metrics.append(doc_examples_metric(head, today, code_dirty, current))
         metrics.append(acceptance_metric(head, today, code_dirty, current))
+    stages = next((m for m in metrics if m["id"] == "stages" and m["value"]), None)
+    unavailable = stages["value"]["unavailable"] if stages else []
     return {"schema": 1, "tool": "tools/quality.py", "date": today.isoformat(), "head": head, "dirty": dirty,
-            "clean": not dirty,
+            "clean": not dirty, "partial": bool(unavailable), "unavailable_stages": unavailable,
             "environment": {"platform": f"{platform.system()} {platform.machine()}", "python": platform.python_version()},
             "metrics": metrics}
 
@@ -712,8 +727,11 @@ def compare(current, previous):
                 direction = ("added" if key not in a else "removed" if key not in b else
                              "up" if b[key] > a[key] else "down")
                 changes.append({"id": mid, "key": key, "before": a.get(key), "after": b.get(key), "direction": direction})
+    # 빠진 단계 집합이 다르면 verify에서 오는 값의 차이가 측정 범위의 차이일 수 있다. 판정하지 않고 드러내기만 한다.
+    # 빠짐을 기록하기 전의 결과(unavailable_stages 없음)는 빠진 단계가 없는 실행이다(그때의 verify에는 빠짐이 없었다).
+    sets = [sorted(u["id"] for u in (r.get("unavailable_stages") or [])) for r in (previous, current)]
     return {"previous_head": previous.get("head"), "previous_date": previous.get("date"), "states": states,
-            "changes": changes}
+            "changes": changes, "unavailable_stages": {"before": sets[0], "after": sets[1], "same": sets[0] == sets[1]}}
 
 
 def pct(part):
@@ -729,8 +747,10 @@ def summary(m):
     if mid == "stages":
         c = v["counts"]
         reached = ("측정 없음(단계 목록을 읽지 않았다)" if v["not_reached"] is None else len(v["not_reached"]))
-        return (f"통과 {c['passed']} · 실패 {c['failed']} · 오류 {c['error']}, 첫 실패 {v['first_non_passed'] or '없음'}, "
-                f"도달하지 않은 단계 {reached}")
+        missing = v.get("unavailable") or []
+        gone = (f", 빠짐 {len(missing)}(" + ", ".join(u["id"] for u in missing) + ")") if missing else ""
+        return (f"통과 {c['passed']} · 실패 {c['failed']} · 오류 {c['error']}{gone}, "
+                f"첫 실패 {v['first_non_passed'] or '없음'}, 도달하지 않은 단계 {reached}")
     if mid == "skips_by_stage":
         nonzero = ", ".join(f"{k} {n}" for k, n in v["by_stage"].items() if n)
         return f"합계 {v['total']}" + (f" ({nonzero})" if nonzero else "")
@@ -795,8 +815,15 @@ def render(result, comparison=None):
              "아니다)")
     out = [f"# 처리계 품질 지표 ({result['date']})", "",
            f"{where}. 임계값 판정은 하지 않는다. "
-           "상태: 측정(출처 커밋이 HEAD), 낡음(출처가 HEAD보다 오래됐거나 대상이 바뀌었다), 측정 없음(출처가 없다).", "",
-           "| 지표 | 값 | 출처(파일·명령, 커밋, 날짜) | 상태 |", "|---|---|---|---|"]
+           "상태: 측정(출처 커밋이 HEAD), 낡음(출처가 HEAD보다 오래됐거나 대상이 바뀌었다), 측정 없음(출처가 없다).", ""]
+    missing = result.get("unavailable_stages") or []
+    if missing:
+        out += [f"부분 측정: 빠진 단계 {len(missing)}개(" + ", ".join(u["id"] for u in missing) + "). verify 실행에서 "
+                "도구 부재로 뺀 단계이며 그 단계에서 오는 지표는 측정 없음이다. 다른 측정과는 빠진 단계 집합이 같을 때만 "
+                "비교한다.", "", "| 빠진 단계 | 사유 |", "|---|---|"]
+        out += [f"| {u['id']} | {(u.get('reason') or '사유 없음').replace('|', '/')} |" for u in missing]
+        out.append("")
+    out += ["| 지표 | 값 | 출처(파일·명령, 커밋, 날짜) | 상태 |", "|---|---|---|---|"]
     for m in result["metrics"]:
         cell = summary(m).replace("|", "\\|")
         out.append(f"| {m['title']} | {cell} | {source_text(m).replace('|', '/')} | {STATE_LABEL[m['state']]} |")
@@ -821,6 +848,10 @@ def render(result, comparison=None):
             out += [f"| {n['hazard']} | {n['clause']}. {n['text']} | {n['reason']} |" for n in m["value"]["no_evidence"]]
     if comparison:
         out += ["", f"## 이전 결과와 비교({short(comparison['previous_head'])}, {comparison['previous_date']})", ""]
+        sets = comparison.get("unavailable_stages")
+        if sets and not sets["same"]:
+            out.append(f"- 빠진 단계 집합이 다르다(이전: {', '.join(sets['before']) or '없음'}, 지금: "
+                       f"{', '.join(sets['after']) or '없음'}). verify에서 오는 지표의 차이는 측정 범위의 차이일 수 있다")
         if not comparison["states"] and not comparison["changes"]:
             out.append("바뀐 값이 없다.")
         for s in comparison["states"]:
@@ -840,9 +871,19 @@ def baseline_problems(result):
     stages = next((m for m in result["metrics"] if m["id"] == "stages"), None)
     if stages is None or stages["state"] != "measured":
         problems.append("HEAD에서 낸 verify.py --full --json 결과가 없다(--verify-json 또는 --run-verify)")
-    elif stages["value"]["status"] != "passed":
-        problems.append(f"verify 결과가 통과가 아니다(첫 실패 {stages['value']['first_non_passed']}). 환경 제한으로 실패한 "
-                        "verify 실행은 기준선 측정으로 세지 않는다. 처리계 결함으로 실패했다면 --json으로 따로 남기고 사유를 적는다")
+    else:
+        value = stages["value"]
+        counts = value.get("counts") or {}
+        unavailable = value.get("unavailable") or []
+        if value["status"] not in ("passed", "incomplete") or counts.get("failed") or counts.get("error"):
+            problems.append(f"verify 결과가 통과가 아니다(첫 실패 {value['first_non_passed']}). 환경 제한으로 실패한 "
+                            "verify 실행은 기준선 측정으로 세지 않는다. 처리계 결함으로 실패했다면 --json으로 따로 남기고 "
+                            "사유를 적는다. 도구가 없어 돌 수 없는 단계는 verify.py --allow-missing-tool 도구=사유로 뺀다")
+        elif [u for u in unavailable if not (u.get("reason") or "").strip()]:
+            problems.append("빠진 단계 가운데 사유가 기록되지 않은 것이 있다: "
+                            + ", ".join(u["id"] for u in unavailable if not (u.get("reason") or "").strip()))
+        elif (value["status"] == "incomplete") != bool(unavailable):
+            problems.append(f"verify 결과의 status({value['status']})와 빠진 단계 목록({len(unavailable)}개)이 맞지 않는다")
     return problems
 
 
@@ -859,7 +900,8 @@ def main(argv=None):
     ap.add_argument("--date", type=date.fromisoformat, help="측정일(기본 오늘). 이상 나이의 기준이다")
     ap.add_argument("--save-baseline", action="store_true",
                     help=f"{BASELINE_DIR}/quality-<HEAD 7자리>.json·.md로 저장한다. 깨끗한 작업 트리이고 HEAD의 verify "
-                         "결과가 통과일 때만 받는다(아니면 종료 코드 2)")
+                         "결과에 실패·오류가 없고 빠진 단계마다 사유가 있을 때만 받는다(아니면 종료 코드 2). "
+                         "빠진 단계가 있으면 부분 기준선으로 표 머리와 JSON에 남긴다")
     args = ap.parse_args(argv)
     try:
         result = collect(args, today=args.date)

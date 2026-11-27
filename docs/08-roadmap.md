@@ -919,7 +919,7 @@ MVP가 검증하는 범위는 다음과 같다.
 - **상태**: 이상 목록의 상태 열은 첫 낱말을 "열림", "수정 확인 대기", "종결", "환경 제한" 가운데 하나로 쓴다. 열림은 원인 확인이나 수정 전, 수정 확인 대기는 수정 커밋과 재현 시험이 있으나 아래 종결 기록 전, 환경 제한은 처리계 결함으로 확인되지 않은 측정 환경의 한계다.
 - **종결**: 8.3.3의 규칙을 그대로 쓴다. 수정본의 재현 시험과 별도 사전 검토의 재확인을 기록한 뒤 `kcenon`이 닫는다.
 - **변경 완료 정의**: 처리계와 도구를 바꾸는 변경은 ① 구현 ② 그 시험이 없으면 놓칠 결함을 적은 시험(건수는 기준이 아니다) ③ 관련 시험 묶음의 통과 ④ 별도 세션의 교차 검증(전체 검토 한 번과 지적 항목의 좁은 재확인 한 번) ⑤ README §6의 문단과, 건수를 적은 문서(사용자 안내서의 [현재 상태](guide/status.md) 등)의 갱신을 마친 뒤 ⑥ 커밋한다.
-- **단계 종료 점검표**: 단계를 닫을 때 ① `python3 -IB tools/verify.py --full`의 통과(새니타이저 단계 포함)와 건너뛴 시험의 사유 기록 ② 층 1 커버리지(`python3 -B tools/coverage.py`)와 변이 시험(`python3 -B tools/mutate.py --file 파일 --summary`)의 보고, 수용 시나리오(`python3 -B tools/acceptance.py`)의 구절별 근거 없음과 시나리오가 없는 통제의 확인, 그리고 이 결과들을 모은 `python3 -B tools/quality.py --verify-json 결과 --json review/quality/quality-<커밋>.json --compare 이전 결과`의 지표와 변화(8.6 "처리계 자체의 시험") ③ 미해결 치명·높음 0건 ④ `python3 -B tools/doccheck/check.py --syntax`의 OK ⑤ 건수를 적은 문서와 실측의 일치를 확인한다.
+- **단계 종료 점검표**: 단계를 닫을 때 ① `python3 -IB tools/verify.py --full`의 통과(새니타이저 단계 포함, 빠진 단계가 없어 `status`가 `passed`인 실행)와 건너뛴 시험의 사유 기록. `--allow-missing-tool 도구=사유`로 도구 부재 단계를 뺀 실행(`status`가 `incomplete`)은 일상 확인과 품질 지표의 부분 기준선에만 쓰고, 이 점검표와 관문 판정(8.3.3)의 근거로 쓰지 않는다 ② 층 1 커버리지(`python3 -B tools/coverage.py`)와 변이 시험(`python3 -B tools/mutate.py --file 파일 --summary`)의 보고, 수용 시나리오(`python3 -B tools/acceptance.py`)의 구절별 근거 없음과 시나리오가 없는 통제의 확인, 그리고 이 결과들을 모은 `python3 -B tools/quality.py --verify-json 결과 --json review/quality/quality-<커밋>.json --compare 이전 결과`의 지표와 변화(8.6 "처리계 자체의 시험") ③ 미해결 치명·높음 0건 ④ `python3 -B tools/doccheck/check.py --syntax`의 OK ⑤ 건수를 적은 문서와 실측의 일치를 확인한다.
 
 ### 원문 확인
 

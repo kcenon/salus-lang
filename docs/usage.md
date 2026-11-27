@@ -38,7 +38,28 @@ python3 tools/verify.py --full
 python3 tools/verify.py --json > /tmp/salus-verify.json
 ```
 
-`--json`은 `--full`과 함께 쓸 수 있다. 종료 코드 0은 요청한 자동 검증 통과, 1은 기대값 불일치 또는 회귀 명령 실패, 2는 인수·도구·빌드·입력 등 실행기가 확인한 검증 환경 오류다. 보고서의 `cases`에는 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 시험 건수 또는 실패 사유가 담긴다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`이다.
+`--json`은 `--full`과 함께 쓸 수 있다. 종료 코드 0은 요청한 자동 검증 통과, 1은 기대값 불일치 또는 회귀 명령 실패, 2는 인수·도구·빌드·입력 등 실행기가 확인한 검증 환경 오류다.
+
+기계에 없는 도구 때문에 돌 수 없는 단계는 기본으로 오류(종료 코드 2)이고, 그 단계에서 `--full`이 멈춘다. 그 도구를 설치하지 않고 나머지 단계를 끝까지 돌려야 할 때(일상 확인, 품질 지표의 부분 기준선)는 `--allow-missing-tool 도구=사유`로 그 도구가 없다고 선언한다. 선언할 수 있는 도구와 그 도구가 필요한 단계는 다음과 같다(`tools/verify.py`의 `STAGE_TOOLS`).
+
+| 도구 | 필요한 단계 |
+|---|---|
+| `cargo` | `rust`, `comparison`, `pilot` |
+| `rustc` | `rust`, `m2-live`, `m2-salus`, `m2-network`, `m2-restart`, `comparison`, `pilot` |
+| `node` | `editor-lint`, `debug-adapter`, `test-explorer`, `editor-modules` |
+| `clang++`(`SALUS_CLANGXX`) | `diagnostics`, `cli-contract`, `examples`, `guide-examples`, `compiler-examples`, `m1`, `g2-engines`, `g2-parity`, `claims`, `acceptance`, `sanitizer-diagnostics`, `sanitizer-engines`, `m2-salus`, `m2-restart` |
+
+```sh
+python3 -IB tools/verify.py --full --json \
+  --allow-missing-tool "cargo=이 기계에 Rust 도구 체인이 없다" \
+  --allow-missing-tool "rustc=이 기계에 Rust 도구 체인이 없다" > /tmp/salus-verify.json
+```
+
+- 선언한 도구가 필요한 단계는 실행하지 않고 상태 `unavailable`("빠짐")과 사유로 남는다. 통과로 세지 않으며, 실패도 아니어서 다음 단계로 간다. 빠진 단계의 산출물을 쓰는 단계는 "선행 단계 없음"으로 함께 빠진다(`STAGE_PREREQUISITES`). 지금 그런 연결은 `sanitizer-build`와 그 빌드를 인수로 받는 `sanitizer-*` 네 단계뿐이고, `sanitizer-build`에는 선언할 도구가 없어 실제 실행에서는 생기지 않는다. `rust` 뒤의 M2·`comparison`·`pilot` 단계는 `rust`의 산출물을 쓰지 않고 rustc·cargo로 직접 빌드하므로, 선행 단계가 아니라 자기 도구 때문에 빠진다.
+- 단계가 요구하는 도구가 둘 이상이면 모두 선언해야 빠진다. `rust`는 `cargo`와 `rustc`가 모두 필요해, 하나만 선언하면 선언하지 않은 도구를 알리는 오류로 멈춘다.
+- 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, `--full` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝난다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것이다.
+- 실행한 단계가 모두 통과하고 빠진 단계가 있으면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `incomplete`다. JSON 최상위의 `unavailable_stages`에 빠진 단계와 사유가, `declared_missing_tools`에 선언이 남고, 사람용 출력의 마지막 줄은 `부분 실행 · 빠진 단계 N개(…)`다.
+- 빠진 단계가 있는 실행은 일상 확인과 품질 지표의 부분 기준선에만 쓴다. 관문 판정과 단계 종료 점검표의 `--full` 통과는 빠진 단계가 없는 실행(`status`가 `passed`)이어야 한다. [결함과 변경의 처리](08-roadmap.md#결함과-변경의-처리) 보고서의 `cases`에는 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 시험 건수 또는 실패 사유가 담긴다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`이다.
 
 `recorded_technical_review`에는 시니어가 이미 승인한 시험의 대상 커밋(`reviewed_commit`), 날짜, 기록 경로가 표시된다. 해당 기록을 읽을 수 없으면 값은 `null`이다. 2026-11-18 승인은 `3ed62fa`의 결과에 적용한다. 새 실행의 `status`는 그 실행의 시험 결과로 정하며, 진단의 이해도와 파일럿 비교 조건에 대한 사람 판단은 `human_review: pending`으로 표시한다. [기술 검증 승인 기록](prereg/prototype-diagnostics-pilot.md#2026-11-18-시제품-기술-검증-승인)
 
@@ -105,7 +126,7 @@ python3 -B tools/quality.py --compare review/quality/quality-<이전 커밋>.jso
 python3 -B tools/quality.py --verify-json /tmp/verify.json --save-baseline
 ```
 
-표의 상태 칸은 출처 커밋이 HEAD면 "측정", 오래된 결과 파일이면 "낡음", 출처가 없으면 "측정 없음"이다. 이상 목록과 주장 대장의 표 형식이 어긋나면 일부만 세지 않고 종료 코드 2로 끝난다. `--run-verify`는 전체 회귀를 지금 돌려 그 결과를 쓰고(오래 걸린다), `--no-commands`는 문서 예제 검사·수용 시나리오·시험 파일 등록 검사도 돌리지 않는다. `--compare 이전.json`은 오르고 내린 값과 상태 변화를 보여 주며 판정은 하지 않는다. 커밋 전 변경이 있으면 결과의 `dirty`와 표 머리에 적는다. `--save-baseline`은 기준선을 `review/quality/quality-<커밋>.json`·`.md`로 저장하며, 작업 트리가 깨끗하고 HEAD의 verify 결과가 통과일 때만 받는다(환경 제한으로 실패한 실행은 기준선으로 세지 않는다). 기준선 1회차는 아직 재지 않았다. `tools/verify.py`의 단계가 아니다.
+표의 상태 칸은 출처 커밋이 HEAD면 "측정", 오래된 결과 파일이면 "낡음", 출처가 없으면 "측정 없음"이다. 이상 목록과 주장 대장의 표 형식이 어긋나면 일부만 세지 않고 종료 코드 2로 끝난다. `--run-verify`는 전체 회귀를 지금 돌려 그 결과를 쓰고(오래 걸린다), `--no-commands`는 문서 예제 검사·수용 시나리오·시험 파일 등록 검사도 돌리지 않는다. `--compare 이전.json`은 오르고 내린 값과 상태 변화를 보여 주며 판정은 하지 않는다. 커밋 전 변경이 있으면 결과의 `dirty`와 표 머리에 적는다. `--save-baseline`은 기준선을 `review/quality/quality-<커밋>.json`·`.md`로 저장하며, 작업 트리가 깨끗하고 HEAD의 verify 결과에 실패·오류가 없을 때만 받는다(환경 제한으로 실패한 실행은 기준선으로 세지 않는다). verify를 `--allow-missing-tool`로 돌려 빠진 단계가 있으면, 빠진 단계마다 사유가 있을 때 "부분 기준선"으로 받고 표 머리의 `부분 측정: 빠진 단계 N개(…)`와 JSON의 `partial`·`unavailable_stages`에 남긴다. 빠진 단계에서 오는 지표(실행기 대조, 새니타이저 등)는 측정 없음이다. `--compare`는 두 결과의 빠진 단계 집합이 다르면 그렇게 적는다. 기준선 1회차는 아직 재지 않았다. `tools/verify.py`의 단계가 아니다.
 
 ## 빌드하고 예제 실행하기
 

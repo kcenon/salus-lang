@@ -1,4 +1,7 @@
 """격리된 픽스처 체크아웃 밖에서 사용자 검증 진입점을 실행한다."""
+from contextlib import redirect_stdout
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -500,6 +503,78 @@ class VerificationCLI(unittest.TestCase):
             "sanitizer-engines", "rust"])
         self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
 
+    def stub_remaining_stages(self, suite):
+        """rust 뒤 Python 단계의 시험 파일도 suite로 바꾼다. 빠짐을 선언한 실행이 끝까지 가는지 볼 때 쓴다."""
+        for name in ("tests/m2/test_rehearsal.py", "tests/m2/test_salus.py", "tests/m2/test_network.py",
+                     "tests/m2/test_restart.py", "tests/prototype/test_comparison.py", "tests/prototype/test_pilot.py",
+                     "tests/prototype/test_ai_authoring.py", "tests/verify/test_verify.py"):
+            path = self.project / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(suite, encoding="utf-8")
+
+    SAMPLE = ("import sys, unittest\nclass Sample(unittest.TestCase):\n"
+              "    def test_one(self): self.assertTrue(True)\n"
+              "unittest.main(argv=[sys.argv[0]])\n")
+    # 이 대역 환경(PATH에 make·ln·가짜 clang++만 있다)에서 없음을 선언한 도구가 필요한 단계다. 의존 관계가 아니라
+    # 단계마다 자기 도구가 없어서 빠진다(M2·comparison·pilot은 rust 단계의 산출물을 쓰지 않고 직접 빌드한다).
+    UNAVAILABLE = ["rust", "m2-live", "m2-salus", "m2-network", "m2-restart", "comparison", "pilot",
+                   "editor-lint", "debug-adapter", "test-explorer", "editor-modules"]
+
+    def test_declared_missing_tools_mark_stages_unavailable_and_the_run_continues(self):
+        # 선언 없이는 rust에서 오류(2)로 멈추는 같은 환경(위 시험)에서, cargo·rustc·node의 없음을 사유와 함께 선언하면
+        # 그 도구가 필요한 단계만 빠지고 뒤의 ai-authoring·verify-tests까지 돈다. 빠진 단계를 통과로 세는 구현(상태
+        # passed, 목록 없음)이나 빠짐 뒤에 멈추는 구현을 구별한다.
+        commands = self.stub_full_mode(self.SAMPLE)
+        self.stub_remaining_stages(self.SAMPLE)
+        (commands / "clang++").symlink_to(shutil.which("true"))
+        env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=str(commands / "clang++"))
+        declare = ["--full", "--allow-missing-tool", "cargo=이 기계에 Rust 도구 체인이 없다",
+                   "--allow-missing-tool", "rustc=이 기계에 Rust 도구 체인이 없다",
+                   "--allow-missing-tool", "node=대역 PATH에 Node.js가 없다"]
+        result = self.report(*declare, code=0, env=env, status="incomplete")
+        stages = {s["id"]: s for s in result["stages"]}
+        self.assertEqual([s["id"] for s in result["stages"] if s["status"] == "unavailable"], self.UNAVAILABLE)
+        self.assertEqual([s["id"] for s in result["unavailable_stages"]], self.UNAVAILABLE)
+        self.assertTrue(all(s["status"] == "passed" for s in result["stages"] if s["id"] not in self.UNAVAILABLE))
+        self.assertEqual(result["stages"][-1]["id"], "verify-tests")
+        self.assertEqual(stages["rust"]["missing_tools"], ["cargo", "rustc"])
+        self.assertEqual(stages["rust"]["reason"], "cargo 없음: 이 기계에 Rust 도구 체인이 없다; "
+                                                   "rustc 없음: 이 기계에 Rust 도구 체인이 없다")
+        self.assertEqual(stages["m2-live"]["missing_tools"], ["rustc"])
+        self.assertNotIn("tests", stages["rust"])
+        self.assertEqual(result["declared_missing_tools"], [
+            {"tool": "cargo", "reason": "이 기계에 Rust 도구 체인이 없다"},
+            {"tool": "rustc", "reason": "이 기계에 Rust 도구 체인이 없다"},
+            {"tool": "node", "reason": "대역 PATH에 Node.js가 없다"}])
+        # node를 선언하지 않으면 Rust 단계는 빠지고, 선언하지 않은 도구가 없는 첫 단계(editor-lint)에서 지금처럼 멈춘다.
+        partial = self.report(*declare[:-2], code=2, env=env)
+        self.assertEqual((partial["stages"][-1]["id"], partial["stages"][-1]["status"]), ("editor-lint", "error"))
+        self.assertIn("Node.js", partial["stages"][-1]["detail"])
+        # cargo만 선언하고 rustc를 빠뜨리면 rust 단계는 빠지지 않고 오류다(선언하지 않은 도구를 함께 빼지 않는다).
+        half = self.report("--full", "--allow-missing-tool", "cargo=없음", code=2, env=env)
+        self.assertEqual((half["stages"][-1]["id"], half["stages"][-1]["status"]), ("rust", "error"))
+        self.assertIn("rustc", half["stages"][-1]["detail"])
+        self.assertEqual(half["unavailable_stages"], [])
+
+    def test_missing_tool_declarations_need_a_reason_an_absent_tool_and_full_mode(self):
+        # 사유 없는 선언, 단계가 요구하지 않는 도구, 두 번 선언, 이 환경에 실제로 있는 도구(가짜 cargo를 PATH에 둔다),
+        # --full 없는 선언은 아무것도 빌드·실행하지 않고 종료 코드 2다. 있는 도구를 빼는 요청을 받는 구현은 도구가 있는
+        # 환경에서 rust 단계를 피하는 데 쓰일 수 있다.
+        commands = self.stub_full_mode(self.SAMPLE)
+        (commands / "cargo").symlink_to(shutil.which("true"))
+        env = dict(os.environ, PATH=str(commands))
+        for args, message in ((["--full", "--allow-missing-tool", "rustc"], "사유가 필요하다"),
+                              (["--full", "--allow-missing-tool", "rustc=  "], "사유가 필요하다"),
+                              (["--full", "--allow-missing-tool", "gcc=없음"], "어느 단계도 요구하지 않는"),
+                              (["--full", "--allow-missing-tool", "rustc=a", "--allow-missing-tool", "rustc=b"], "두 번"),
+                              (["--full", "--allow-missing-tool", "cargo=없다고 주장"], "이 환경에 있다"),
+                              (["--allow-missing-tool", "rustc=없음"], "--full과 함께만")):
+            with self.subTest(args=args):
+                rep = self.report(*args, code=2, env=env)
+                self.assertEqual([s["id"] for s in rep["stages"]], ["missing-tools"])
+                self.assertIn(message, rep["stages"][0]["detail"])
+                self.assertEqual((rep["cases"], rep["unavailable_stages"]), ([], []))
+
     def test_relative_clang_path_is_anchored_to_the_caller_directory(self):
         # 도구 사전 검사는 호출자의 작업 디렉터리에서 하고 단계는 저장소 루트에서 실행한다. 경로 구분자가 든 상대
         # SALUS_CLANGXX는 시작할 때 호출자 기준 절대 경로로 바뀌어 단계에 넘어가고, 구분자가 없는 이름은 PATH에서 찾도록
@@ -523,12 +598,18 @@ class VerificationCLI(unittest.TestCase):
         # 단계를 실행하지 않고 격리된 체크아웃의 full_stages()가 내는 ID 전체를 한 번 대조한다. 첫 build 단계는
         # 호출자가 따로 실행하므로 이 목록에 없다.
         probe = ("import json, runpy, sys\nfrom pathlib import Path\n"
-                 "stages = runpy.run_path(sys.argv[1])['full_stages'](Path('salus'))\n"
-                 "print(json.dumps([stage[0] for stage in stages]))\n")
+                 "module = runpy.run_path(sys.argv[1])\n"
+                 "stages = [stage[0] for stage in module['full_stages'](Path('salus'))]\n"
+                 "print(json.dumps([stages, sorted(module['STAGE_TOOLS']), sorted(module['STAGE_PREREQUISITES']),\n"
+                 "                  sorted({p for ps in module['STAGE_PREREQUISITES'].values() for p in ps})]))\n")
         run = subprocess.run([sys.executable, "-IB", "-c", probe, str(self.script)], cwd=self.caller,
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(json.loads(run.stdout), [
+        stages, tool_keys, dependents, prerequisites = json.loads(run.stdout)
+        # 필요 도구·선행 단계 표의 이름이 단계 이름과 어긋나면(오타, 이름을 바꾼 단계) 그 단계의 사전 검사와 빠짐 전파가
+        # 조용히 사라진다.
+        self.assertEqual([name for name in tool_keys + dependents + prerequisites if name not in stages], [])
+        self.assertEqual(stages, [
             "cli", "frontend-golden", "diagnostics", "cli-contract", "examples", "frontend-unit",
             "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
             "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
@@ -539,6 +620,74 @@ class VerificationCLI(unittest.TestCase):
             "sanitizer-engines", "rust", "m2-live", "m2-salus", "m2-network", "m2-restart", "comparison", "pilot",
             "ai-authoring", "editor-lint", "debug-adapter", "test-explorer", "editor-modules", "verify-tests"])
         self.assertEqual(list(self.compiler.glob("build-verify-*")), [], "새니타이저 빌드 디렉터리를 정리하지 않았다")
+
+
+def load_verify():
+    spec = importlib.util.spec_from_file_location("salus_verify_for_test", ROOT / "tools/verify.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class StageSelection(unittest.TestCase):
+    """가짜 단계와 가짜 도구 탐지로 run_stages의 빠짐·선행 단계·멈춤 규칙을 본다. 실제 단계 목록에서 선행 단계를 가진
+    것은 새니타이저 빌드뿐이고 그 빌드에는 선언으로 뺄 도구가 없어서, 빠짐의 전파는 이렇게만 실행된다."""
+
+    def setUp(self):
+        self.verify = load_verify()
+        self.verify.STAGE_TOOLS = {"needs-fake": ("fake-tool",), "needs-two": ("fake-tool", "other-tool"),
+                                   "needs-present": ("present-tool",)}
+        self.verify.STAGE_PREREQUISITES = {"uses-output": ("needs-fake",)}
+        self.verify.TOOL_GUIDANCE = {"fake-tool": "가짜 도구 안내", "other-tool": "다른 도구 안내"}
+        self.verify.tool_present = lambda tool: tool == "present-tool"
+        self.ran = []
+
+    def runner(self, sid, kind, cmd, binary):
+        # run_stage처럼 필요한 도구가 없으면 오류, 이름이 fails면 실패다.
+        self.ran.append(sid)
+        if not all(self.verify.tool_present(tool) for tool in self.verify.STAGE_TOOLS.get(sid, ())):
+            return {"id": sid, "status": "error", "detail": "도구 없음"}
+        return {"id": sid, "status": "failed" if sid == "fails" else "passed"}
+
+    def run_ids(self, ids, declared):
+        stages = self.verify.run_stages([(sid, "unittest", [], None) for sid in ids], declared, lambda message: None,
+                                        runner=self.runner)
+        return [(s["id"], s["status"]) for s in stages], {s["id"]: s for s in stages}
+
+    def test_unavailable_stage_propagates_to_its_dependents_only(self):
+        # 빠진 단계의 산출물을 쓰는 단계는 실행하지 않고 "선행 단계 없음"으로 빠진다. 의존하지 않는 단계는 실행하고, 빠짐
+        # 뒤에도 멈추지 않으며, 그 뒤의 실패에서는 지금처럼 멈춘다.
+        order, by_id = self.run_ids(["needs-fake", "uses-output", "needs-present", "independent", "fails", "after"],
+                                    {"fake-tool": "가짜 도구가 없다"})
+        self.assertEqual(order, [("needs-fake", "unavailable"), ("uses-output", "unavailable"),
+                                 ("needs-present", "passed"), ("independent", "passed"), ("fails", "failed")])
+        self.assertEqual(self.ran, ["needs-present", "independent", "fails"])
+        self.assertEqual(by_id["needs-fake"]["reason"], "fake-tool 없음: 가짜 도구가 없다")
+        self.assertEqual((by_id["uses-output"]["requires"], by_id["uses-output"]["reason"]),
+                         (["needs-fake"], "선행 단계 없음: needs-fake"))
+
+    def test_undeclared_or_partly_declared_missing_tools_still_stop_the_run(self):
+        # 선언이 없으면 runner(실제로는 run_stage의 도구 사전 검사)가 지금처럼 오류를 낸다. 필요한 도구 둘 가운데 하나만
+        # 선언하면 빠짐이 아니라 오류이고, 선언하지 않은 도구를 이름으로 알린다.
+        order, _ = self.run_ids(["needs-fake", "after"], {})
+        self.assertEqual((order, self.ran), ([("needs-fake", "error")], ["needs-fake"]))
+        order, by_id = self.run_ids(["needs-two", "after"], {"fake-tool": "없음"})
+        self.assertEqual(order, [("needs-two", "error")])
+        self.assertIn("other-tool", by_id["needs-two"]["detail"])
+
+    def test_console_names_unavailable_stages_on_the_last_line(self):
+        # 종료 코드 0인 부분 실행이 사람용 출력에서 전체 통과처럼 보이지 않아야 한다.
+        rep = {"mode": "full", "status": "incomplete", "git_head": None, "cases": [], "hazards": [],
+               "recorded_technical_review": None,
+               "stages": [{"id": "rust", "status": "unavailable", "detail": "실행하지 않음 · cargo 없음: 사유"}],
+               "unavailable_stages": [{"id": "rust", "reason": "cargo 없음: 사유"}]}
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.verify.print_console(rep, 0)
+        lines = out.getvalue().splitlines()
+        self.assertIn("빠짐  rust", lines)
+        self.assertIn("자동 검증 통과(빠진 단계 있음)", out.getvalue())
+        self.assertTrue(lines[-1].startswith("부분 실행 · 빠진 단계 1개(rust)"), lines[-1])
 
 
 if __name__ == "__main__":

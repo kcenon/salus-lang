@@ -38,6 +38,26 @@ FRONTEND_UNIT_SUITE = "tests/unit/test_frontend.py"
 # Makefile의 $(CXX)로 컴파일·링크하므로 make만 있으면 된다(기본 빌드 단계가 이미 요구한다).
 CLANG_STAGES = ("diagnostics", "cli-contract", "examples", "guide-examples", "compiler-examples", "m1",
                 "g2-engines", "g2-parity", "claims", "acceptance", "sanitizer-diagnostics", "sanitizer-engines")
+CLANG_GUIDANCE = "네이티브 비교에는 clang++가 필요합니다. SALUS_CLANGXX로 경로를 지정할 수 있습니다."
+NODE_GUIDANCE = "VS Code 확장 검증에 필요한 Node.js 22 이상을 PATH에 추가하세요."
+TOOL_GUIDANCE = {"clang++": CLANG_GUIDANCE, "cargo": RUST_GUIDANCE, "rustc": RUST_GUIDANCE, "node": NODE_GUIDANCE}
+# 단계마다 실행 전에 PATH에서 확인하는 외부 도구다(make·Python·C++ 컴파일러는 첫 build 단계가 이미 요구한다). rust 뒤의
+# M2 단계는 rustc로 Rust 비교 처리기를 직접 빌드하고, comparison·pilot은 cargo로 비교 크레이트를 직접 빌드한다(rust
+# 단계의 산출물을 읽지 않는다). m2-salus·m2-restart는 salus build로 네이티브 처리기도 만든다. 도구가 없으면 그 단계는
+# 오류(종료 코드 2)로 멈춘다. `--allow-missing-tool 도구=사유`로 없음을 선언한 도구만 그 단계를 "빠짐"으로 남긴다.
+STAGE_TOOLS = {
+    **{sid: ("clang++",) for sid in CLANG_STAGES},
+    "rust": ("cargo", "rustc"),
+    "m2-live": ("rustc",), "m2-salus": ("rustc", "clang++"), "m2-network": ("rustc",),
+    "m2-restart": ("rustc", "clang++"),
+    "comparison": ("cargo", "rustc"), "pilot": ("cargo", "rustc"),
+    "editor-lint": ("node",), "debug-adapter": ("node",), "test-explorer": ("node",), "editor-modules": ("node",),
+}
+KNOWN_TOOLS = tuple(sorted({tool for tools in STAGE_TOOLS.values() for tool in tools}))
+# 앞 단계의 산출물을 쓰는 단계다. 앞 단계가 빠지면 이 단계도 "빠짐(선행 단계 없음)"이다. 지금은 새니타이저 빌드를
+# 인수로 받는 네 단계뿐이다. 새니타이저 빌드 자체는 선언으로 뺄 도구가 없어, 이 연결은 시험의 가짜 단계로만 실행된다.
+STAGE_PREREQUISITES = {sid: ("sanitizer-build",) for sid in
+                       ("sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend", "sanitizer-engines")}
 # tests/·review/ 아래의 test_*.py 가운데 --full 단계로 돌리지 않는 것과 그 사유다. 나머지는 모두 full_stages()의
 # 단계에 있어야 하며, tests/verify/test_suite_registry.py가 새 시험 파일의 등록 누락과 낡은 항목을 잡는다.
 DICOM_PEER = ("pynetdicom·pydicom을 설치한 별도 가상 환경(tests/dicom/requirements.txt)이 필요하다. "
@@ -424,17 +444,74 @@ SKIP_SUMMARIES = {
 }
 
 
+def tool_present(tool):
+    """단계가 요구하는 도구가 PATH(clang++는 SALUS_CLANGXX가 있으면 그 값)에서 보이는지 본다."""
+    name = (os.environ.get("SALUS_CLANGXX") or "clang++") if tool == "clang++" else tool
+    return shutil.which(name) is not None
+
+
+def missing_tool_declarations(values, full):
+    """`--allow-missing-tool 도구=사유`를 읽는다. (선언 사전, 문제 목록). 문제가 있으면 아무 단계도 실행하지 않는다.
+    사유가 없는 선언, 단계가 요구하지 않는 도구, 같은 도구의 두 번 선언, 실제로는 있는 도구의 선언을 거부한다. 마지막 것은
+    도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓰지 못하게 하려는 것이다."""
+    declared, problems = {}, []
+    if values and not full:
+        problems.append("--allow-missing-tool은 --full과 함께만 쓴다(기본 검수에는 뺄 단계가 없다)")
+    for value in values:
+        tool, sep, reason = value.partition("=")
+        tool, reason = tool.strip(), reason.strip()
+        if not sep or not reason:
+            problems.append(f"{value!r}: 사유가 필요하다(도구=사유)")
+        elif tool not in KNOWN_TOOLS:
+            problems.append(f"{tool!r}: 어느 단계도 요구하지 않는 도구다(가능: {', '.join(KNOWN_TOOLS)})")
+        elif tool in declared:
+            problems.append(f"{tool}: 두 번 선언했다")
+        elif tool_present(tool):
+            problems.append(f"{tool}: 이 환경에 있다. 있는 도구가 필요한 단계는 빼지 않는다")
+        else:
+            declared[tool] = reason
+    return declared, problems
+
+
+def run_stages(stages, declared, progress, runner=None):
+    """full_stages()의 단계를 차례로 실행해 결과 목록을 돌려준다. 없다고 선언한 도구가 필요한 단계와 빠진 단계의 산출물을
+    쓰는 단계는 실행하지 않고 `unavailable`로 남긴 뒤 다음 단계로 간다. 그 밖의 첫 실패·오류에서 멈춘다."""
+    runner = runner or run_stage
+    results, unavailable = [], set()
+    for sid, kind, cmd, bin_path in stages:
+        missing = [tool for tool in STAGE_TOOLS.get(sid, ()) if not tool_present(tool)]
+        undeclared = [tool for tool in missing if tool not in declared]
+        lacking = [prior for prior in STAGE_PREREQUISITES.get(sid, ()) if prior in unavailable]
+        if lacking:
+            stage = {"id": sid, "status": "unavailable", "requires": lacking,
+                     "reason": "선행 단계 없음: " + ", ".join(lacking)}
+        elif missing and not undeclared:
+            stage = {"id": sid, "status": "unavailable", "missing_tools": missing,
+                     "reason": "; ".join(f"{tool} 없음: {declared[tool]}" for tool in missing)}
+        elif missing and len(undeclared) < len(missing):
+            stage = {"id": sid, "status": "error", "detail": f"{TOOL_GUIDANCE[undeclared[0]]} 없음을 선언하지 않은 도구: "
+                                                             f"{', '.join(undeclared)}"}
+        else:
+            progress(f"{sid} 실행 중")
+            stage = runner(sid, kind, cmd, bin_path)
+        if stage["status"] == "unavailable":
+            stage["detail"] = f"실행하지 않음 · {stage['reason']}"
+            progress(f"{sid} 빠짐 · {stage['reason']}")
+            unavailable.add(sid)
+        results.append(stage)
+        if stage["status"] not in ("passed", "unavailable"):
+            break
+    return results
+
+
 def run_stage(sid, kind, argv, binary=None):
     def res(status, detail=None):
         return {"id": sid, "status": status, **({"detail": detail} if detail else {})}
     if kind == "error":
         return res("error", argv)
-    if kind == "node" and not shutil.which("node"):
-        return res("error", "VS Code 확장 검증에 필요한 Node.js 22 이상을 PATH에 추가하세요.")
-    if kind == "cargo" and not (shutil.which("cargo") and shutil.which("rustc")):
-        return res("error", RUST_GUIDANCE)
-    if sid in CLANG_STAGES and not shutil.which(os.environ.get("SALUS_CLANGXX") or "clang++"):
-        return res("error", "네이티브 비교에는 clang++가 필요합니다. SALUS_CLANGXX로 경로를 지정할 수 있습니다.")
+    missing = [tool for tool in STAGE_TOOLS.get(sid, ()) if not tool_present(tool)]
+    if missing:
+        return res("error", TOOL_GUIDANCE[missing[0]])
     if kind in ("unittest", "doccheck") and not (ROOT / argv[2]).is_file():
         return res("error", f"검증 파일을 찾을 수 없습니다. {argv[2]}")
     if kind == "cargo" and not (ROOT / argv[-1]).is_file():
@@ -542,8 +619,11 @@ def full_stages(binary):
 
 
 LABEL = {"passed": "통과", "failed": "실패", "error": "오류",
-         "partial": "일부 시험 대기", "design_only": "설계 연결만 확인", "not_run": "미실행"}
-CODE = {"passed": 0, "partial": 0, "design_only": 0, "failed": 1, "error": 2}
+         "partial": "일부 시험 대기", "design_only": "설계 연결만 확인", "not_run": "미실행",
+         "unavailable": "빠짐", "incomplete": "통과(빠진 단계 있음)"}
+# incomplete는 실행한 단계가 모두 통과했으나 도구 부재로 뺀 단계가 있는 --full 실행이다. 종료 코드는 0이지만 status와
+# 최상위 unavailable_stages로 전체 통과(passed)와 구별한다.
+CODE = {"passed": 0, "incomplete": 0, "partial": 0, "design_only": 0, "failed": 1, "error": 2}
 
 
 def hazard_cases(rep, selected):
@@ -626,6 +706,9 @@ def print_console(rep, expected_cases):
         print(f"시니어 승인 · {review['reviewed_commit'][:7]}의 시제품 시험 결과 "
               f"({review['reviewed_on']}) · {review['record']}")
     print("사람 판단 대기 · 위해와 통제의 충분성, 정수 계산의 직관성, 진단의 이해도, 파일럿 비교 조건의 공정성")
+    if rep["unavailable_stages"]:
+        print(f"부분 실행 · 빠진 단계 {len(rep['unavailable_stages'])}개("
+              + ", ".join(s["id"] for s in rep["unavailable_stages"]) + "). 관문 판정의 근거가 아니다")
 
 
 def anchor_caller_tools():
@@ -641,12 +724,16 @@ def main(argv=None):
     anchor_caller_tools()
     ap = argparse.ArgumentParser(add_help=False, description=(
         "Salus 시제품을 빌드하고 검수 사례를 실행합니다. 종료 코드는 통과 0, "
-        "기대값 불일치나 회귀 실패 1, 검증 환경 오류 2입니다."))
+        "기대값 불일치나 회귀 실패 1, 검증 환경 오류 2입니다. --allow-missing-tool로 뺀 단계가 있는 통과도 0이며, "
+        "그때 status는 incomplete이고 빠진 단계는 unavailable_stages에 사유와 함께 남습니다."))
     ap.add_argument("-h", "--help", action="help", help="이 도움말을 보여 주고 종료")
     ap.add_argument("--full", action="store_true",
-                    help="사례 통과 후 회귀 단계를 순서대로 실행 (첫 실패에서 중단)")
+                    help="사례 통과 후 회귀 단계를 순서대로 실행 (첫 실패에서 중단, 빠짐은 실패가 아님)")
     ap.add_argument("--hazard", metavar="ID", help="P0 위해 통제 하나와 연결된 사례 확인. --full과 함께 쓰면 전체 회귀 후 해당 통제를 표시")
     ap.add_argument("--json", action="store_true", help="표준 출력에 JSON 보고서 하나만 출력")
+    ap.add_argument("--allow-missing-tool", action="append", default=[], metavar="도구=사유",
+                    help="--full에서 이 기계에 없는 도구(" + ", ".join(KNOWN_TOOLS) + ")가 필요한 단계를 사유와 함께 "
+                         "빼고(빠짐) 나머지를 돈다. 여러 번 쓸 수 있다. 사유가 없거나 도구가 실제로 있으면 거부한다")
     args = ap.parse_args(argv)
     def progress(message):
         if not args.json:
@@ -656,13 +743,19 @@ def main(argv=None):
     rep = {"mode": "full" if args.full else mode, "status": "passed",
            "git_head": git_head(), "date": date.today().isoformat(), "human_review": "pending",
            "recorded_technical_review": recorded_technical_review(), "cases": [], "stages": [],
-           "hazards": [], "selected_hazard": args.hazard}
+           "hazards": [], "selected_hazard": args.hazard, "declared_missing_tools": [], "unavailable_stages": []}
 
-    try:
-        cases = hazard_cases(rep, args.hazard)
-    except (Infra, hazards.MatrixError, OSError, UnicodeError) as exc:
-        cases = ()
-        rep["stages"].append({"id": "hazard-links", "status": "error", "detail": str(exc)})
+    declared, problems = missing_tool_declarations(args.allow_missing_tool, args.full)
+    rep["declared_missing_tools"] = [{"tool": tool, "reason": reason} for tool, reason in declared.items()]
+    cases = ()
+    if problems:
+        rep["stages"].append({"id": "missing-tools", "status": "error",
+                              "detail": "--allow-missing-tool: " + "; ".join(problems)})
+    else:
+        try:
+            cases = hazard_cases(rep, args.hazard)
+        except (Infra, hazards.MatrixError, OSError, UnicodeError) as exc:
+            rep["stages"].append({"id": "hazard-links", "status": "error", "detail": str(exc)})
     if cases:
         progress("시제품 빌드 중")
         build_argv, binary = make("build")
@@ -674,21 +767,20 @@ def main(argv=None):
                 rep["cases"] = [evaluate(c, binary, Path(tmp)) for c in cases]
             if args.full and all(c["status"] == "passed" for c in rep["cases"]):
                 with closing(full_stages(binary)) as stages:
-                    for sid, kind, cmd, bin_path in stages:
-                        progress(f"{sid} 실행 중")
-                        stage = run_stage(sid, kind, cmd, bin_path)
-                        rep["stages"].append(stage)
-                        if stage["status"] != "passed":
-                            break
+                    rep["stages"].extend(run_stages(stages, declared, progress))
         except OSError as exc:
             rep["stages"].append({"id": "temporary-files", "status": "error", "detail": str(exc)})
 
     summarize_hazards(rep)
-    failed_stage = next((s for s in rep["stages"] if s["status"] != "passed"), None)
+    rep["unavailable_stages"] = [{key: s[key] for key in ("id", "reason", "missing_tools", "requires") if key in s}
+                                 for s in rep["stages"] if s["status"] == "unavailable"]
+    failed_stage = next((s for s in rep["stages"] if s["status"] not in ("passed", "unavailable")), None)
     rep["status"] = (failed_stage["status"] if failed_stage else
                      max((c["status"] for c in rep["cases"]), key=CODE.get, default="design_only"))
     if not failed_stage and rep["mode"] == "hazard":
         rep["status"] = rep["hazards"][0]["status"]
+    if rep["unavailable_stages"] and rep["status"] == "passed":
+        rep["status"] = "incomplete"
     if args.json:
         sys.stdout.write(json.dumps(rep, ensure_ascii=False) + "\n")
     else:

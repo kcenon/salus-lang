@@ -322,7 +322,32 @@ class VerifyResults(unittest.TestCase):
                                                                                          "g2-parity": 0}})
         self.assertEqual(metrics["engine_mismatch_verify"]["value"]["failed_tests"], 0)
         self.assertEqual(metrics["sanitizer"]["value"]["findings"], {"sanitizer-build": 0, "sanitizer-cli": 2})
-        self.assertEqual(metrics["stages"]["value"]["counts"], {"passed": 5, "failed": 1, "error": 0})
+        self.assertEqual(metrics["stages"]["value"]["counts"], {"passed": 5, "failed": 1, "error": 0, "unavailable": 0})
+
+    def test_unavailable_stages_are_neither_passes_nor_failures(self):
+        # verify --allow-missing-tool이 뺀 단계(unavailable)는 통과 수에도 첫 실패에도 들지 않고 사유와 함께 따로 나온다.
+        # 빠진 g2·새니타이저 단계에서 오는 지표를 0(불일치 0, 지적 0)으로 내면 재지 않은 것이 깨끗한 측정으로 읽힌다.
+        report = verify_report([{"id": "build", "status": "passed"},
+                                {"id": "cli", "status": "passed", "tests": 5, "skipped": 0},
+                                {"id": "g2-engines", "status": "unavailable", "reason": "clang++ 없음: 사유"},
+                                {"id": "g2-parity", "status": "passed", "tests": 1, "skipped": 0},
+                                {"id": "sanitizer-build", "status": "passed"},
+                                {"id": "sanitizer-cli", "status": "unavailable", "reason": "선행 단계 없음: x"}])
+        report["status"] = "incomplete"
+        metrics = self.by_id(report)
+        value = metrics["stages"]["value"]
+        self.assertEqual(value["counts"], {"passed": 4, "failed": 0, "error": 0, "unavailable": 2})
+        self.assertIsNone(value["first_non_passed"])
+        self.assertEqual(value["unavailable"], [{"id": "g2-engines", "reason": "clang++ 없음: 사유"},
+                                                {"id": "sanitizer-cli", "reason": "선행 단계 없음: x"}])
+        self.assertEqual(value["not_reached"], [])
+        self.assertIn("빠짐 2(g2-engines, sanitizer-cli)", quality.summary(metrics["stages"]))
+        self.assertEqual(metrics["engine_mismatch_verify"]["state"], "not_measured")
+        self.assertIn("빠졌다", metrics["engine_mismatch_verify"]["reason"])
+        self.assertEqual(metrics["sanitizer"]["value"]["findings"], {"sanitizer-build": 0})
+        self.assertEqual(metrics["skips_by_stage"]["value"]["by_stage"], {"cli": 0, "g2-parity": 0})
+        only = verify_report([{"id": "sanitizer-build", "status": "unavailable", "reason": "r"}])
+        self.assertEqual(self.by_id(only)["sanitizer"]["state"], "not_measured")
 
     def test_unknown_stage_list_is_not_reported_as_zero_unreached(self):
         # --no-commands에서는 단계 목록을 읽지 않는다. 그때 도달하지 않은 단계를 0으로 내면 "모두 도달"로 읽힌다.
@@ -393,6 +418,41 @@ class Reporting(unittest.TestCase):
         clean = {**dirty, "dirty": [], "metrics": [{**stages, "value": {"status": "passed", "first_non_passed": None}}]}
         self.assertEqual(quality.baseline_problems(clean), [])
         self.assertEqual(len(quality.baseline_problems({**clean, "metrics": [quality.not_measured("stages", "s", "r")]})), 1)
+
+
+    def stages_metric(self, status, unavailable, failed=0):
+        return quality.metric("stages", "s", "measured",
+                              {"status": status, "first_non_passed": None, "unavailable": unavailable,
+                               "counts": {"passed": 3, "failed": failed, "error": 0, "unavailable": len(unavailable)}},
+                              None)
+
+    def test_partial_baseline_needs_reasons_and_is_marked(self):
+        # 도구 부재로 뺀 단계가 있고 실패가 0이면 부분 기준선으로 받는다. 사유가 빈 빠짐, 빠짐이 있는데 실패한 실행,
+        # status와 목록이 어긋난 결과는 받지 않는다. 받은 기준선은 표 머리에 빠진 단계와 사유가 남아야 같은 단계 집합끼리
+        # 비교할 수 있다.
+        rust = [{"id": "rust", "reason": "cargo 없음: 이 기계에 없다"}, {"id": "m2-live", "reason": "rustc 없음: 같다"}]
+        base = {"date": "2026-11-27", "head": HEAD, "dirty": []}
+        self.assertEqual(quality.baseline_problems({**base, "metrics": [self.stages_metric("incomplete", rust)]}), [])
+        for label, metric in (("사유 없음", self.stages_metric("incomplete", [{"id": "rust", "reason": " "}])),
+                              ("실패", self.stages_metric("failed", rust, failed=1)),
+                              ("목록 없음", self.stages_metric("incomplete", [])),
+                              ("통과인데 빠짐", self.stages_metric("passed", rust))):
+            with self.subTest(label):
+                self.assertEqual(len(quality.baseline_problems({**base, "metrics": [metric]})), 1)
+        text = quality.render({**base, "unavailable_stages": rust, "metrics": []})
+        self.assertIn("부분 측정: 빠진 단계 2개(rust, m2-live)", text)
+        self.assertIn("| rust | cargo 없음: 이 기계에 없다 |", text)
+        self.assertNotIn("부분 측정", quality.render({**base, "unavailable_stages": [], "metrics": []}))
+
+    def test_comparison_shows_a_different_set_of_unavailable_stages(self):
+        # 빠진 단계 집합이 다른 두 결과의 단계 지표 차이는 측정 범위의 차이일 수 있다. 비교가 이를 드러내야 한다.
+        before = {"schema": 1, "tool": "tools/quality.py", "head": OLD, "date": "2026-11-26", "metrics": []}
+        after = {**before, "head": HEAD, "unavailable_stages": [{"id": "rust", "reason": "r"}]}
+        result = quality.compare(after, before)
+        self.assertEqual(result["unavailable_stages"], {"before": [], "after": ["rust"], "same": False})
+        self.assertIn("빠진 단계 집합이 다르다(이전: 없음, 지금: rust)",
+                      quality.render({**after, "dirty": []}, result))
+        self.assertTrue(quality.compare(after, {**after, "head": OLD})["unavailable_stages"]["same"])
 
 
 class EndToEnd(unittest.TestCase):
