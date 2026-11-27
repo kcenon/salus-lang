@@ -36,8 +36,21 @@ DIAGNOSTICS_SUITE = "tests/prototype/test_diagnostics_catalog.py"
 FRONTEND_UNIT_SUITE = "tests/unit/test_frontend.py"
 # salus build로 네이티브 실행 파일을 링크해 clang++(또는 SALUS_CLANGXX)가 필요한 단계다. 프런트엔드 단위 시험은
 # Makefile의 $(CXX)로 컴파일·링크하므로 make만 있으면 된다(기본 빌드 단계가 이미 요구한다).
-CLANG_STAGES = ("diagnostics", "cli-contract", "examples", "m1", "g2-engines", "g2-parity",
-                "sanitizer-diagnostics", "sanitizer-engines")
+CLANG_STAGES = ("diagnostics", "cli-contract", "examples", "guide-examples", "compiler-examples", "m1",
+                "g2-engines", "g2-parity", "claims", "sanitizer-diagnostics", "sanitizer-engines")
+# tests/·review/ 아래의 test_*.py 가운데 --full 단계로 돌리지 않는 것과 그 사유다. 나머지는 모두 full_stages()의
+# 단계에 있어야 하며, tests/verify/test_suite_registry.py가 새 시험 파일의 등록 누락과 낡은 항목을 잡는다.
+DICOM_PEER = ("pynetdicom·pydicom을 설치한 별도 가상 환경(tests/dicom/requirements.txt)이 필요하다. "
+              "CI 정의(prototype-units)와 docs/prereg/dicom-network.md의 명령으로 따로 실행한다.")
+UNSTAGED_SUITES = {
+    "tests/dicom/test_echo.py": DICOM_PEER,
+    "tests/dicom/test_query_retrieve.py": DICOM_PEER,
+    "tests/dicom/test_store.py": DICOM_PEER,
+    "review/gateway-model/test_gwmodel.py": ("9.14 게이트웨이 검토 기록에 딸린 모델 도구의 회귀다. 처리계 시험이 아니며 "
+                                             "`python3 -I -m unittest discover -s review/gateway-model`로 돌리며, 자기 디렉터리를 `-s`로 지정해야 가져오기가 된다."),
+    "review/p1a-semantics/test_model.py": ("§8.5 축소 입력 검토 기록의 모델 시험이다. 자기 디렉터리를 "
+                                           "`unittest discover -s`로 지정해야 가져오기가 되며 CI 정의에서 따로 실행한다."),
+}
 # 프런트엔드 단위 시험은 make가 환경 변수에서 읽는 CXXFLAGS를 그 빌드 디렉터리를 만들 때와 같게 받아야 링크된다.
 # 새니타이저 빌드는 명령줄로 CXXFLAGS를 주므로 같은 값을 환경 변수로 넘긴다. CXX·LDFLAGS는 두 빌드 모두 호출자의
 # 환경을 그대로 물려받으므로 따로 넘기지 않는다.
@@ -457,12 +470,28 @@ def full_stages(binary):
     yield "doccheck", "doccheck", [sys.executable, "-B", "tools/doccheck/check.py", "--syntax"], None
     for sid, path in (("doc-tests", "tests/doc/test_doccheck.py"),
                       ("design-syntax", "tests/doc/test_design_syntax.py"),
+                      ("guide-examples", "tests/doc/test_guide_examples.py"),
+                      ("compiler-examples", "tests/doc/test_compiler_examples.py"),
                       ("m1", "tests/m1/test_unit_oracle.py"),
+                      ("m1-hl7-corpus", "tests/m1/test_hl7_corpus.py"),
+                      ("m1-hl7-dictionary", "tests/m1/test_hl7_dictionary.py"),
+                      ("m1-fhir-corpus", "tests/m1/test_fhir_corpus.py"),
+                      ("m1-dicom-corpus", "tests/m1/test_dicom_corpus.py"),
+                      ("m1-dicom-dictionary", "tests/m1/test_dicom_dictionary.py"),
+                      ("m1-ucum-dictionary", "tests/m1/test_ucum_dictionary.py"),
+                      ("m1-hu-oracle", "tests/m1/test_hu_oracle.py"),
+                      ("m1-seed-catalog", "tests/m1/test_seed_catalog.py"),
                       ("m2", "tests/m2/test_equivalence.py"),
                       ("g2-audit", "tests/g2/test_coverage.py"),
                       ("g2-prototype", "tests/g2/test_prototype.py"),
                       ("g2-engines", "tests/g2/test_engines.py"),
                       ("g2-parity", "tests/g2/test_engine_parity.py")):
+        yield sid, "unittest", py + [path], None
+    # 주장 시험은 이 단계의 빌드를 인자로 받는다. 하네스는 그 시험이 어긋난 기대값과 처리계 동작을 잡는지 본다.
+    yield "claims", "unittest", py + ["tests/claims/test_claims.py", str(binary)], None
+    for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),
+                      ("g1-comparison", "tests/prototype/test_g1_comparison.py"),
+                      ("suite-registry", "tests/verify/test_suite_registry.py")):
         yield sid, "unittest", py + [path], None
     try:
         asan_dir = tempfile.TemporaryDirectory(prefix="build-verify-", dir=PROTO)

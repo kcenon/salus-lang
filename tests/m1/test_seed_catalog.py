@@ -1,8 +1,13 @@
 """M1 정상 입력 목록을 원래 픽스처 바이트와 대조한다."""
 import csv
 import hashlib
+import sys
 import unittest
 from pathlib import Path
+
+# `python3 -IB tests/m1/test_seed_catalog.py`(verify --full의 단계)로 직접 실행하면 격리 모드라 이 디렉터리가
+# 가져오기 경로에 없다. discover로 실행할 때와 같이 옆 시험 모듈을 찾도록 이 디렉터리를 더한다.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_dicom_corpus import FILES
 from test_fhir_corpus import STUDIES
@@ -55,3 +60,7 @@ class NormalSeedCatalog(unittest.TestCase):
                 row.update(path=path.as_posix(), sha256=hashlib.sha256((ROOT / path).read_bytes()).hexdigest())
                 with self.assertRaisesRegex(AssertionError, "normal seed paths"):
                     self.check_rows(rows)
+
+
+if __name__ == "__main__":
+    unittest.main()

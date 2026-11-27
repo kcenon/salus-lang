@@ -70,13 +70,13 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 
 ## 안내서를 고칠 때
 
-이 폴더의 `salus` 코드 블록은 CI의 문서 검사 대상이다. 예제를 고친 뒤 저장소 루트에서 다음을 실행한다.
+이 폴더의 `salus` 코드 블록은 문서 검사 대상이다. CI 정의(`.github/workflows/design-docs.yml`)에도 같은 검사가 있지만 원격 저장소를 두기 전이라 지금은 로컬에서 실행한다. 예제를 고친 뒤 저장소 루트에서 다음을 실행한다.
 
 ```sh
 python3 -B tools/doccheck/check.py --syntax
 ```
 
-위 명령은 문법과 표지를 본다. 예제가 문서에 적은 대로 동작하는지는 시제품을 빌드한 뒤 다음 시험으로 확인한다. CI도 같은 시험을 실행한다.
+위 명령은 문법과 표지를 본다. 예제가 문서에 적은 대로 동작하는지는 시제품을 빌드한 뒤 다음 시험으로 확인한다. `python3 tools/verify.py --full`의 `guide-examples` 단계도 같은 시험을 실행한다.
 
 ```sh
 make -C compiler/prototype

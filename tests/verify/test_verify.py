@@ -424,9 +424,15 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_diagnostics_catalog.py", "tests/prototype/test_cli_contract.py",
                      "tests/prototype/test_examples.py", "tests/unit/test_frontend.py",
                      "tests/doc/test_doccheck.py", "tests/doc/test_design_syntax.py",
-                     "tests/m1/test_unit_oracle.py",
+                     "tests/doc/test_guide_examples.py", "tests/doc/test_compiler_examples.py",
+                     "tests/m1/test_unit_oracle.py", "tests/m1/test_hl7_corpus.py", "tests/m1/test_hl7_dictionary.py",
+                     "tests/m1/test_fhir_corpus.py", "tests/m1/test_dicom_corpus.py",
+                     "tests/m1/test_dicom_dictionary.py", "tests/m1/test_ucum_dictionary.py",
+                     "tests/m1/test_hu_oracle.py", "tests/m1/test_seed_catalog.py",
                      "tests/m2/test_equivalence.py", "tests/g2/test_coverage.py", "tests/g2/test_prototype.py",
-                     "tests/g2/test_engines.py", "tests/g2/test_engine_parity.py"):
+                     "tests/g2/test_engines.py", "tests/g2/test_engine_parity.py",
+                     "tests/claims/test_claims.py", "tests/claims/test_claims_harness.py",
+                     "tests/prototype/test_g1_comparison.py", "tests/verify/test_suite_registry.py"):
             path = self.project / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(suite, encoding="utf-8")
@@ -462,8 +468,11 @@ class VerificationCLI(unittest.TestCase):
         # 단계를 더하고 위 시험 대역을 빠뜨리거나, 등록을 빠뜨리면 이 목록이 달라진다.
         self.assertEqual([s["id"] for s in stages], [
             "build", "cli", "frontend-golden", "diagnostics", "cli-contract", "examples", "frontend-unit",
-            "doccheck", "doc-tests", "design-syntax", "m1", "m2", "g2-audit", "g2-prototype", "g2-engines",
-            "g2-parity", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
+            "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
+            "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
+            "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit", "g2-prototype",
+            "g2-engines", "g2-parity", "claims", "claims-harness", "g1-comparison", "suite-registry",
+            "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
             "sanitizer-engines", "rust"])
         self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
 
@@ -497,8 +506,11 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(json.loads(run.stdout), [
             "cli", "frontend-golden", "diagnostics", "cli-contract", "examples", "frontend-unit",
-            "doccheck", "doc-tests", "design-syntax", "m1", "m2", "g2-audit", "g2-prototype", "g2-engines",
-            "g2-parity", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
+            "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
+            "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
+            "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit", "g2-prototype",
+            "g2-engines", "g2-parity", "claims", "claims-harness", "g1-comparison", "suite-registry",
+            "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
             "sanitizer-engines", "rust", "m2-live", "m2-salus", "m2-network", "m2-restart", "comparison", "pilot",
             "ai-authoring", "editor-lint", "debug-adapter", "test-explorer", "editor-modules", "verify-tests"])
         self.assertEqual(list(self.compiler.glob("build-verify-*")), [], "새니타이저 빌드 디렉터리를 정리하지 않았다")
