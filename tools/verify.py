@@ -37,7 +37,7 @@ FRONTEND_UNIT_SUITE = "tests/unit/test_frontend.py"
 # salus build로 네이티브 실행 파일을 링크해 clang++(또는 SALUS_CLANGXX)가 필요한 단계다. 프런트엔드 단위 시험은
 # Makefile의 $(CXX)로 컴파일·링크하므로 make만 있으면 된다(기본 빌드 단계가 이미 요구한다).
 CLANG_STAGES = ("diagnostics", "cli-contract", "examples", "guide-examples", "compiler-examples", "m1",
-                "g2-engines", "g2-parity", "claims", "sanitizer-diagnostics", "sanitizer-engines")
+                "g2-engines", "g2-parity", "claims", "acceptance", "sanitizer-diagnostics", "sanitizer-engines")
 # tests/·review/ 아래의 test_*.py 가운데 --full 단계로 돌리지 않는 것과 그 사유다. 나머지는 모두 full_stages()의
 # 단계에 있어야 하며, tests/verify/test_suite_registry.py가 새 시험 파일의 등록 누락과 낡은 항목을 잡는다.
 DICOM_PEER = ("pynetdicom·pydicom을 설치한 별도 가상 환경(tests/dicom/requirements.txt)이 필요하다. "
@@ -414,6 +414,14 @@ TEST_SUMMARIES = {
     "cargo": re.compile(r"^test result: ok\. (\d+) passed;", re.MULTILINE),
     "node": re.compile(r"^# pass (\d+)$", re.MULTILINE),
 }
+# 건너뛴 시험 수다. unittest는 마지막 줄의 `OK (skipped=N)`·`FAILED (…, skipped=N)`, Node는 TAP의 `# skip N`, Cargo는
+# `N ignored`를 센다. 기본 출력에는 사유가 없어 사유별 집계는 tools/suite_runner.py로 돈 묶음의 보고서에서만 얻는다
+# (docs/prereg/toolchain-quality.md의 "사유별 건너뜀").
+SKIP_SUMMARIES = {
+    "unittest": re.compile(r"^(?:OK|FAILED) \((?:[^)]*, )?skipped=(\d+)(?:, [^)]*)?\)$", re.MULTILINE),
+    "cargo": re.compile(r"^test result: \w+\. \d+ passed; \d+ failed; (\d+) ignored;", re.MULTILINE),
+    "node": re.compile(r"^# skip (\d+)$", re.MULTILINE),
+}
 
 
 def run_stage(sid, kind, argv, binary=None):
@@ -438,16 +446,17 @@ def run_stage(sid, kind, argv, binary=None):
         return res("error", str(exc))
     tail = log if len(log) <= LOG_TAIL else "[앞부분 생략]\n" + log[-LOG_TAIL:]
     info = f"$ {shlex.join(argv)}\n종료 코드 {rc}\n{tail.rstrip()}"
+    skipped = ({"skipped": sum(map(int, SKIP_SUMMARIES[kind].findall(log)))} if kind in SKIP_SUMMARIES else {})
     if rc != 0:
         setup_error = kind == "build" or (kind == "doccheck" and rc == 2)
-        return res("error" if setup_error else "failed", info)
+        return {**res("error" if setup_error else "failed", info), **({} if setup_error else skipped)}
     if kind == "build" and not (binary.is_file() and os.access(binary, os.X_OK)):
         return res("error", f"빌드는 성공했으나 실행 파일 없음: {binary}\n{info}")
     if kind in TEST_SUMMARIES:
         count = sum(map(int, TEST_SUMMARIES[kind].findall(log)))
         if not count:
             return res("error", f"시험 실행 건수를 확인할 수 없습니다.\n{info}")
-        return {"id": sid, "status": "passed", "tests": count}
+        return {"id": sid, "status": "passed", "tests": count, **skipped}
     return res("passed")
 
 
@@ -489,13 +498,19 @@ def full_stages(binary):
         yield sid, "unittest", py + [path], None
     # 주장 시험은 이 단계의 빌드를 인자로 받는다. 하네스는 그 시험이 어긋난 기대값과 처리계 동작을 잡는지 본다.
     yield "claims", "unittest", py + ["tests/claims/test_claims.py", str(binary)], None
+    # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
+    yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),
                       ("g1-comparison", "tests/prototype/test_g1_comparison.py"),
                       ("suite-registry", "tests/verify/test_suite_registry.py"),
                       # 층 1 커버리지·소스 변이 도구(tools/coverage.py, tools/mutate.py)의 요약·분류 로직이다.
                       # 도구 자체는 별도 명령이며 계측 빌드나 변이 실행을 이 단계에서 하지 않는다.
                       ("coverage-tool", "tests/verify/test_coverage_tool.py"),
-                      ("mutate-tool", "tests/verify/test_mutate_tool.py")):
+                      ("mutate-tool", "tests/verify/test_mutate_tool.py"),
+                      # 수용 시나리오 실행기(tools/acceptance.py)의 파서·태그 검사·집계다. 가짜 처리계로 돈다.
+                      ("acceptance-tool", "tests/verify/test_acceptance_tool.py"),
+                      # 품질 지표 수집(tools/quality.py)의 파서·출처 표시·비교다. 수집 자체는 별도 명령이다.
+                      ("quality-tool", "tests/verify/test_quality_tool.py")):
         yield sid, "unittest", py + [path], None
     try:
         asan_dir = tempfile.TemporaryDirectory(prefix="build-verify-", dir=PROTO)
@@ -639,7 +654,7 @@ def main(argv=None):
 
     mode = "hazard" if args.hazard is not None else "quick"
     rep = {"mode": "full" if args.full else mode, "status": "passed",
-           "git_head": git_head(), "human_review": "pending",
+           "git_head": git_head(), "date": date.today().isoformat(), "human_review": "pending",
            "recorded_technical_review": recorded_technical_review(), "cases": [], "stages": [],
            "hazards": [], "selected_hazard": args.hazard}
 

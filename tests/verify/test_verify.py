@@ -414,8 +414,28 @@ class VerificationCLI(unittest.TestCase):
                        "    def test_one(self): pass\n"
                        "unittest.main(argv=[sys.argv[0]])\n", encoding="utf-8")
         stages = self.report("--full", code=2)["stages"]
-        self.assertEqual(stages[1], {"id": "cli", "status": "passed", "tests": 1})
+        self.assertEqual(stages[1], {"id": "cli", "status": "passed", "tests": 1, "skipped": 0})
         self.assertEqual((stages[2]["id"], stages[2]["status"]), ("frontend-golden", "error"))
+
+    def test_skipped_tests_are_counted_per_stage(self):
+        # 품질 지표의 단계별 건너뜀(tools/quality.py)이 읽는 값이다. 건너뜀이 있는 통과·실패 단계에서 마지막 요약 줄의
+        # skipped=N을 세고, 다른 숫자(expected failures 등)를 건너뜀으로 읽지 않는지 본다.
+        cli = self.project / "tests/prototype/test_cli.py"
+        body = ("import sys, unittest\n"
+                "class Count(unittest.TestCase):\n"
+                "    def test_one(self): pass\n"
+                "    @unittest.skip('도구 없음')\n"
+                "    def test_two(self): pass\n"
+                "    @unittest.skip('원본 없음')\n"
+                "    def test_three(self): pass\n"
+                "    @unittest.expectedFailure\n"
+                "    def test_four(self): self.fail()\n")
+        cli.write_text(body + "unittest.main(argv=[sys.argv[0]])\n", encoding="utf-8")
+        stages = self.report("--full", code=2)["stages"]
+        self.assertEqual(stages[1], {"id": "cli", "status": "passed", "tests": 4, "skipped": 2})
+        cli.write_text(body + "    def test_five(self): self.fail()\nunittest.main(argv=[sys.argv[0]])\n", encoding="utf-8")
+        stages = self.report("--full", code=1)["stages"]
+        self.assertEqual((stages[1]["status"], stages[1]["skipped"]), ("failed", 2))
 
     def stub_full_mode(self, suite):
         """--full의 Python 단계를 모두 suite 하나로 바꾸고, 문서 검사와 Makefile을 대역으로 둔다. make·ln만 든 명령
@@ -433,7 +453,9 @@ class VerificationCLI(unittest.TestCase):
                      "tests/g2/test_engines.py", "tests/g2/test_engine_parity.py",
                      "tests/claims/test_claims.py", "tests/claims/test_claims_harness.py",
                      "tests/prototype/test_g1_comparison.py", "tests/verify/test_suite_registry.py",
-                     "tests/verify/test_coverage_tool.py", "tests/verify/test_mutate_tool.py"):
+                     "tests/verify/test_coverage_tool.py", "tests/verify/test_mutate_tool.py",
+                     "tests/acceptance/test_acceptance.py", "tests/verify/test_acceptance_tool.py",
+                     "tests/verify/test_quality_tool.py"):
             path = self.project / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(suite, encoding="utf-8")
@@ -472,8 +494,8 @@ class VerificationCLI(unittest.TestCase):
             "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
             "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
             "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit", "g2-prototype",
-            "g2-engines", "g2-parity", "claims", "claims-harness", "g1-comparison", "suite-registry",
-            "coverage-tool", "mutate-tool",
+            "g2-engines", "g2-parity", "claims", "acceptance", "claims-harness", "g1-comparison", "suite-registry",
+            "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool",
             "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
             "sanitizer-engines", "rust"])
         self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
@@ -511,8 +533,8 @@ class VerificationCLI(unittest.TestCase):
             "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
             "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
             "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit", "g2-prototype",
-            "g2-engines", "g2-parity", "claims", "claims-harness", "g1-comparison", "suite-registry",
-            "coverage-tool", "mutate-tool",
+            "g2-engines", "g2-parity", "claims", "acceptance", "claims-harness", "g1-comparison", "suite-registry",
+            "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool",
             "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
             "sanitizer-engines", "rust", "m2-live", "m2-salus", "m2-network", "m2-restart", "comparison", "pilot",
             "ai-authoring", "editor-lint", "debug-adapter", "test-explorer", "editor-modules", "verify-tests"])

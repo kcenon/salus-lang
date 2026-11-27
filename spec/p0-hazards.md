@@ -66,3 +66,5 @@ HZ-P0-13은 `None`에서 첨자 인자의 단언이 실행되지 않고, `Some`�
 `kcenon`이 프로젝트에서 누락된 오용, 위해에 이르는 경로와 통제의 충분성을 재현 자료 및 별도 사전 검토와 대조한다. 단위 표시·입력과 운영자 경계의 제품별 사용적합성은 실제 사용 맥락에서 평가한다. Sol의 별도 기술 사전 검토는 이 범위와 근거의 대조에 한한다. `kcenon`의 위임에 따라 프로젝트 위해 1차를 자동 검토하고 문법을 동결했다. [P0 완료 기록](../docs/prereg/p0-completion.md) API가 구체화되는 P1a·P3·P3b에서 표를 다시 검토하고 제품 시나리오는 트랙 M3에서 다룬다. [단계와 관문](../docs/08-roadmap.md#83-두-트랙-단계-관문)
 
 저장소의 통제 하나를 검토하려면 `python3 -IB tools/verify.py --hazard HZ-P0-06 --json`으로 회귀 사례와 관련 파일을 확인한다. 개별 프로젝트에서는 `.salproj`의 `requirements`에 요구사항 목록 파일의 경로를 적는다. 소스의 `#[req]`는 요구사항 ID를 구현에, `#[risk_control]`은 위험 통제를 위해 ID에 연결한다. `salus verify`는 목록을 지정한 프로젝트에서 이 연결과 검증 함수를 확인한 뒤 테스트를 실행한다. [통제별 보고서 읽기](../docs/usage.md#위해-통제-하나를-검증하기) · [배치 크기 예제](../examples/traceability.sal)
+
+통제 문장을 구절로 나눠 실행하는 수용 시나리오는 `tests/acceptance/`에 있고, `python3 -B tools/acceptance.py`가 구절별 실행 근거와 "근거 없음"의 사유, 시나리오가 없는 통제를 보고한다. 구절과 시나리오의 대응은 각 `.feature` 파일의 기능 설명에 두고 이 표에는 옮기지 않는다. 표의 검증 ID 열은 `verify.py --hazard`가 읽는 연결이고, 시나리오는 그 집계에 들지 않는다. [수용 시나리오의 형식과 첫 시나리오](../docs/prereg/toolchain-quality.md#수용-시나리오)

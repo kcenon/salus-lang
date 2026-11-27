@@ -31,7 +31,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·CLI 계약·진단 카탈로그·예제·프런트엔드(골든 출력과 C++ 단위)·문서(안내서 예제와 설계 문서 예제의 실제 실행 포함)·M1(단위 오라클, HL7·FHIR·DICOM 말뭉치와 사전, HU 오라클, 시드 목록)·M2·G2 시험, 주장 대장 시험과 그 변이 하네스, G1 리허설 내보내기 경계, 시험 파일 등록 검사, 새니타이저를 적용한 Salus 컴파일러의 CLI·진단 카탈로그·프런트엔드 단위·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 테스트 탐색기의 실행기, 확장 모듈 단위 시험, 검증 스크립트 자체 시험을 실행한다. M1에서는 시제품의 단위 환산·정적 거부 398건을 MIR과 네이티브 경로에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. `tests/`·`review/` 아래의 `test_*.py`는 모두 이 단계 가운데 하나이거나 `tools/verify.py`의 `UNSTAGED_SUITES`에 사유와 함께 있어야 하며, `suite-registry` 단계가 이를 확인한다. 이 검사는 `tests/`와 `review/` 아래의 `test_*.py`만 본다. `.sh`·`.cpp`·`.sal` 시험과 `editors/vscode/test/`의 `.cjs` 시험은 대상이 아니다. `tests/dicom/test_dcmtk.sh`, 그리고 VS Code 확장의 `grammar`·`launch`·`navigation` 시험은 `--full`에 없고 `npm test`로만 돈다. 별도 가상 환경이 필요한 DICOM 피어 시험(`tests/dicom/`)과 `review/` 아래 검토 기록의 모델 시험 두 개가 그 목록에 있다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·CLI 계약·진단 카탈로그·예제·프런트엔드(골든 출력과 C++ 단위)·문서(안내서 예제와 설계 문서 예제의 실제 실행 포함)·M1(단위 오라클, HL7·FHIR·DICOM 말뭉치와 사전, HU 오라클, 시드 목록)·M2·G2 시험, 주장 대장 시험과 그 변이 하네스, 위해 통제의 수용 시나리오, G1 리허설 내보내기 경계, 시험 파일 등록 검사, 새니타이저를 적용한 Salus 컴파일러의 CLI·진단 카탈로그·프런트엔드 단위·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 테스트 탐색기의 실행기, 확장 모듈 단위 시험, 검증 스크립트 자체 시험을 실행한다. M1에서는 시제품의 단위 환산·정적 거부 398건을 MIR과 네이티브 경로에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. `tests/`·`review/` 아래의 `test_*.py`는 모두 이 단계 가운데 하나이거나 `tools/verify.py`의 `UNSTAGED_SUITES`에 사유와 함께 있어야 하며, `suite-registry` 단계가 이를 확인한다. 이 검사는 `tests/`와 `review/` 아래의 `test_*.py`만 본다. `.sh`·`.cpp`·`.sal` 시험과 `editors/vscode/test/`의 `.cjs` 시험은 대상이 아니다. `tests/dicom/test_dcmtk.sh`, 그리고 VS Code 확장의 `grammar`·`launch`·`navigation` 시험은 `--full`에 없고 `npm test`로만 돈다. 별도 가상 환경이 필요한 DICOM 피어 시험(`tests/dicom/`)과 `review/` 아래 검토 기록의 모델 시험 두 개가 그 목록에 있다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
 
 ```sh
 python3 tools/verify.py --full
@@ -80,6 +80,32 @@ python3 -B tools/mutate.py --file ownership.cpp --summary
 ```
 
 판정 묶음이 등록된 파일은 `ownership.cpp`와 `units.cpp`다. 결과는 `review/mutation/<파일>.json`에 변이마다 저장되고, 다시 실행하면 판정한 변이를 건너뛴다. `--only ID`는 하나만, `--limit N`은 이번 실행의 상한, `--rerun survived`는 시험을 더한 뒤 생존 변이만 다시 판정한다. 환경 때문에 돌릴 수 없는 시험은 커버리지 도구와 같은 형식의 `--exclude-test 묶음:클래스.메서드=사유`로 빼며, 사유가 결과 파일에 남는다. 묶음에 없는 시험 이름을 주면 종료 코드 2로 멈춘다. `--suites cli --results 다른파일.json`은 등록한 판정 묶음 대신 그 묶음 전체로 판정하는 진단용이며, 결과 파일에는 판정한 변이만 표본으로 남는다. 잡힌 변이의 기록에는 실패한 시험 ID가 함께 남는다. 전수 실행은 작업자 4명으로 파일마다 약 35분 걸렸다. 동치로 판단한 생존 변이는 `review/mutation/equivalent.json`에 사유와 함께 적는다. 종료 코드는 완료 0(생존 변이가 있어도 0), 원본에서 판정 묶음 실패 1, 도구·환경 문제 2, 중단(SIGINT) 130, 종료 요청(SIGTERM) 143이다. 중단이나 종료 요청에도 작업 공간 사본의 변이를 되돌린다. `tools/verify.py`의 단계가 아니다.
+
+## 위해 통제의 수용 시나리오 실행하기
+
+[P0 위해 분석](../spec/p0-hazards.md)의 통제 문장을 구절로 나눠, 구절마다 처리계가 어떻게 거부·동작하는지를 `tests/acceptance/*.feature`의 시나리오로 세 실행기에서 실행한다. 처리계를 만드는 쪽의 시험이며 Salus 프로그램의 시험 기능과는 별개다. 네이티브 실행에 `clang++`가 필요하다. [지원 구문과 단계 정의](prereg/toolchain-quality.md#수용-시나리오)
+
+```sh
+python3 -B tools/acceptance.py
+python3 -B tools/acceptance.py --tags "@HZ-P0-07"
+python3 -B tools/acceptance.py --list
+```
+
+출력은 시나리오마다 통과·실패·정의되지 않음과 실패한 단계의 실행기별 실제 값, 그리고 통제별 구절의 상태다. 실행 근거가 없는 구절은 "근거 없음"과 사유로, 시나리오가 하나도 없는 통제는 목록으로 나온다. 어느 단계 정의에도 맞지 않는 문장은 실패로 센다. 태그에는 위해 표에 있는 `@HZ-P0-NN`만 쓸 수 있고, 없는 ID나 주장 ID(`@CL-`)는 종료 코드 2로 거부한다. `--steps`는 단계 정의 목록, `--json 파일`은 JSON 보고서, `--salus 경로`는 다른 빌드로 실행한다. 종료 코드는 통과 0, 실패 1, 입력·환경 문제 또는 실행한 시나리오 0건이면 2다. `python3 tools/verify.py --full`의 `acceptance` 단계가 같은 시나리오를 돌린다.
+
+## 처리계 품질 지표 모으기
+
+처리계 시험 활동의 결과(묶음별 실패, 커버리지, 변이 점수, 미해결 이상, 주장 상태, 문서 예제, 수용 시나리오 등)를 한 표로 모은다. 커버리지·변이·전체 회귀는 다시 돌리지 않고 `review/quality/`·`review/mutation/`의 결과 파일과 주어진 `verify.py` 결과를 읽는다. [지표 정의와 출처](prereg/toolchain-quality.md#지표-정의와-수집-명령)
+
+```sh
+python3 -B tools/quality.py
+python3 -IB tools/verify.py --full --json > /tmp/verify.json
+python3 -B tools/quality.py --verify-json /tmp/verify.json --json /tmp/quality.json
+python3 -B tools/quality.py --compare review/quality/quality-<이전 커밋>.json
+python3 -B tools/quality.py --verify-json /tmp/verify.json --save-baseline
+```
+
+표의 상태 칸은 출처 커밋이 HEAD면 "측정", 오래된 결과 파일이면 "낡음", 출처가 없으면 "측정 없음"이다. 이상 목록과 주장 대장의 표 형식이 어긋나면 일부만 세지 않고 종료 코드 2로 끝난다. `--run-verify`는 전체 회귀를 지금 돌려 그 결과를 쓰고(오래 걸린다), `--no-commands`는 문서 예제 검사·수용 시나리오·시험 파일 등록 검사도 돌리지 않는다. `--compare 이전.json`은 오르고 내린 값과 상태 변화를 보여 주며 판정은 하지 않는다. 커밋 전 변경이 있으면 결과의 `dirty`와 표 머리에 적는다. `--save-baseline`은 기준선을 `review/quality/quality-<커밋>.json`·`.md`로 저장하며, 작업 트리가 깨끗하고 HEAD의 verify 결과가 통과일 때만 받는다(환경 제한으로 실패한 실행은 기준선으로 세지 않는다). 기준선 1회차는 아직 재지 않았다. `tools/verify.py`의 단계가 아니다.
 
 ## 빌드하고 예제 실행하기
 

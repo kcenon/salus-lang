@@ -147,6 +147,10 @@ MIR 변환기가 그 구문을 아직 내리지 못하는 경우다. AST 인터�
 
 `salus run --engine mir --explore-schedules 파일.sal`이 태스크 순서를 바꿔 가며 실행해 실패하는 순서를 찾는다. 보고서의 경로를 `--schedule-path`에 주면 그 순서를 그대로 재현하고, 디버거에서도 연다. [실행 순서 탐색](concurrency.md#가능한-순서를-모두-찾아보기)
 
+### 처리계 자체는 어떻게 시험하나?
+
+`python3 tools/verify.py --full`이 단위·CLI·문서·세 실행기 대조 등 시험 묶음을 차례로 돌린다. 그 밖에 처리계 소스의 줄·분기 커버리지(`tools/coverage.py`), 소스에 변이를 넣어 시험의 구별력을 보는 변이 시험(`tools/mutate.py`), 위해 통제 문장을 구절마다 실행하는 수용 시나리오(`tools/acceptance.py`)가 있다. 수용 시나리오는 통제의 어느 구절에 실행 근거가 없는지도 보여 준다. 이 결과들은 `tools/quality.py`가 출처와 함께 한 표로 모은다. [처리계 자체의 시험](../08-roadmap.md#처리계-자체의-시험)
+
 ### AI에게 Salus 코드를 맡겨도 되나?
 
 된다. 학습 자료가 거의 없는 언어이므로 요청에 모듈 선언, 함수 시그니처(타입과 단위), 경계 조건을 함께 준다. 받은 코드는 `salus check --library`로 검사하고 경계값 테스트를 붙여 `--engines=both`로 실행한다. [빠른 참조](cheatsheet.md)를 요청에 함께 붙이는 것도 방법이다. [AI에게 코드를 맡길 때](tools.md#ai에게-코드를-맡길-때)
