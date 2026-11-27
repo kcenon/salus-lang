@@ -1,0 +1,38 @@
+{
+ "schema": 1,
+ "note": "tools/mutate.py가 읽는 동치 변이 기록이다. 형식과 규칙은 docs/prereg/toolchain-quality.md의 \"동치 변이 기록\"에 있다. judged_by의 판정은 모두 자동화 세션의 것이며 kcenon의 확인 전이다. 교차 검증에서 구별 입력이 나온 193:26:or-and와 196:20:ge-gt는 기록에서 지우고 tests/unit/frontend.cpp의 ownership 표에 그 입력을 더했다",
+ "entries": [
+  {
+   "id": "ownership.cpp:84:9:stmt-del",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "in_contract_는 record_return(193행)에서만 읽는다. 계약 술어 안에서 record_return에 닿는 길은 술어 안의 return, ?, 오류를 전파하는 ?.뿐인데, 타입 검사가 셋을 먼저 E_TYPE으로 거부한다(`pre({ return 1; true })`, `pre(g(x)? > 0)`, `pre(g(x)?.v > 0)`로 확인). record_return은 진단을 내지 않고 반환 상태만 모으므로, 이동 검사까지 오는 프로그램에서 출력이 같다",
+   "judged_by": "자동화 세션(묶음 4 구현 담당). 교차 검증 세션이 다시 확인했고 kcenon의 확인 전이다",
+   "date": "2026-11-27"
+  },
+  {
+   "id": "ownership.cpp:608:24:ge-gt",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "timeout 본문의 가능한 상태에 ID가 first_local인 바인딩이 더 들어간다. 그 ID는 scope_body가 맨 먼저 선언하는 스코프 바인더(645행, 대여 전용)이고, 바인더를 옮기면 그 자리에서 E_MOVE로 거부되므로 옮겨진 기록이 생기지 않는다",
+   "judged_by": "자동화 세션(묶음 4 구현 담당). 교차 검증 세션이 다시 확인했고 kcenon의 확인 전이다",
+   "date": "2026-11-27"
+  },
+  {
+   "id": "units.cpp:115:32:ge-gt",
+   "file": "units.cpp",
+   "source_sha256": "a3f5140b635547f4c9b2324c06689802637d6a083bcb8f2d906ff9889bec1de4",
+   "reason": "scale[i]가 0일 때만 결과가 달라지는데(분자 대신 분모를 고른다), 바로 뒤 반복이 abs(scale[i]) = 0번 돌아 고른 값을 쓰지 않는다. 0이 아니면 >=와 >가 같은 쪽을 고른다",
+   "judged_by": "자동화 세션(묶음 4 구현 담당). 교차 검증 세션이 다시 확인했고 kcenon의 확인 전이다",
+   "date": "2026-11-27"
+  },
+  {
+   "id": "units.cpp:122:25:lt-le",
+   "file": "units.cpp",
+   "source_sha256": "a3f5140b635547f4c9b2324c06689802637d6a083bcb8f2d906ff9889bec1de4",
+   "reason": "residual.num이 0이면 함수 첫 줄(104행)에서 0.0을 돌려주므로 122행에는 0이 아닌 분자만 온다. 0이 아닌 정수에서 < 0과 <= 0은 같다",
+   "judged_by": "자동화 세션(묶음 4 구현 담당). 교차 검증 세션이 다시 확인했고 kcenon의 확인 전이다",
+   "date": "2026-11-27"
+  }
+ ]
+}

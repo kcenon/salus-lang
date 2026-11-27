@@ -515,6 +515,19 @@ constexpr UnitRow kUnits[] = {
     {"unit-factor-one", "1/s", "1/s", "인수 1은 아무것도 더하지 않는다"},
     {"unit-blanks", "  mg  ", "mg", "앞뒤 공백·탭을 건너뛴다"},
     {"unit-percent", "%", "%", "%는 무차원 기호다"},
+    // tools/mutate.py의 units.cpp 생존 변이(기호 글자 범위의 경계 비교)에서 골랐다.
+    {"unit-symbol-letter-edges", "za9AZ0_",
+     "3:7: [E_UNIT] unknown unit symbol 'za9AZ0_' at character 1 of unit 'za9AZ0_'; supported symbols are 1, %, ug, mg, g, "
+     "kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "기호 글자 범위의 양 끝(a, z, A, Z, 0, 9)과 _도 한 기호로 읽는다. 경계를 빼면 알 수 없는 기호 대신 다른 위치의 문법 오류가 난다"},
+    {"unit-bracket-letter-edges", "[za9AZ0_]",
+     "3:7: [E_UNIT] unknown unit symbol '[za9AZ0_]' at character 1 of unit '[za9AZ0_]'; supported symbols are 1, %, ug, mg, "
+     "g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "대괄호 이름도 같은 글자 범위를 끝까지 받는다(대괄호 이름의 글자 판정은 기호와 따로 구현되어 있다)"},
+    {"unit-bracket-other-character", "[x-y]",
+     "3:7: [E_UNIT] unexpected character '-' inside the bracketed unit symbol at character 1 of unit '[x-y]'; bracketed "
+     "symbols are single names such as [degF] or [degR]",
+     "대괄호 이름에 글자·숫자·_ 밖의 문자가 오면 거부한다. 소스에서는 어휘 분석이 먼저 막으므로 이 행은 parse_unit을 직접 불러 그 검사 자체를 본다"},
     {"unit-bracketed", "[degR]/h", "[degR]/h", "대괄호 기호는 대괄호를 유지한다"},
     {"unit-mercury-column", "mm[Hg]", "mm[Hg]", "수은주 압력의 접두어·대괄호 전체가 원자 하나다"},
     {"unit-mercury-column-cancel", "mm[Hg]/mm[Hg]", "1", "같은 압력 원자는 정확히 상쇄된다"},
@@ -714,6 +727,8 @@ void test_units() {
     table.check("unit-text-length", "단위 표기는 256바이트까지다",
                 "3:7: [E_UNIT] unit text is 257 characters long, exceeding the limit of 256; use a simpler unit",
                 unit_or_error(std::string(257, ' ')));
+    table.check("unit-text-length-limit", "한도와 같은 256바이트 표기는 받는다(한도 비교가 >=로 바뀌면 거부한다)", "1",
+                unit_or_error(std::string(256, ' ')));
     table.check("combine-exponent-limit", "지수는 ±64까지이며 곱으로 65가 되면 연산 위치에서 거부한다",
                 "8:2: [E_UNIT] unit exponent of 's' would reach 65, beyond the supported range of +/-64; simplify the unit "
                 "expression",
@@ -1493,6 +1508,67 @@ constexpr OwnershipRow kOwnership[] = {
     {"move-nested-field-twice", "fn inspect(p: Pair) {\n"
      "    let left = p.left;\n    io::println(p.left.id);\n}\n",
      "6:19: [E_MOVE] use of moved value 'p.left'", "더 깊은 필드 조회는 먼저 이동된 접두 경로를 진단한다"},
+    // 아래 열두 행은 tools/mutate.py의 ownership.cpp 생존 변이에서 골랐다(review/mutation/ownership.json).
+    {"contract-borrows-parameter", "fn take(t: Token) -> bool { t.id > 0 }\n"
+     "fn check(t: Token) -> i32 pre(take(t)) { t.id }\n",
+     "5:36: [E_MOVE] cannot move 't': it is only borrowed here",
+     "계약은 매개변수를 관찰만 한다. 계약 검사 전에 매개변수를 대여로 표시하지 않으면 술어가 값을 옮겨도 통과한다"},
+    {"pre-sees-entry-state", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn spend(t: Token) -> i32 pre(t.id > 0) { take(t) }\n",
+     "accepted", "사전 조건은 진입 시점의 상태로 본다. 본문 끝의 상태로 보면 본문이 옮긴 매개변수를 읽는 사전 조건을 잘못 거부한다"},
+    {"post-sees-returned-state", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn spend(t: Token) -> i32 post(r: t.id == r) { take(t) }\n",
+     "5:35: [E_MOVE] use of moved value 't'",
+     "사후 조건은 정상 반환 경로의 상태로 본다. 본문 끝의 꼬리 식 반환을 기록하지 않으면 본문이 옮긴 값을 읽는 사후 조건을 놓친다"},
+    {"assign-moves-source", "fn inspect(g: Token) {\n"
+     "    var x = Token { id: 0 };\n    x = g;\n    let again = g;\n}\n",
+     "7:17: [E_MOVE] use of moved value 'g'", "대입의 오른쪽은 이동한다. 대입 대상만 보고 오른쪽을 검사하지 않으면 대입으로 옮긴 값의 재사용을 놓친다"},
+    {"loop-reassigned-var", "fn inspect(n: i32, c: bool) {\n"
+     "    var g = Token { id: 0 };\n    for i in 0..n {\n"
+     "        if c { let moved = g; } else { g = Token { id: i }; }\n    }\n}\n",
+     "7:28: [E_MOVE] use of moved value 'g'",
+     "다시 대입하는 var는 반복의 다음 바퀴에서 실제로 옮긴 값을 쓰는 위치를 보고한다. 재대입 표시를 잃으면 반복문 머리의 일반 진단으로 바뀐다"},
+    {"break-value-moves", "fn inspect(g: Token) -> Token {\n"
+     "    let out = loop { break g; };\n    let again = g;\n    out\n}\n",
+     "6:17: [E_MOVE] use of moved value 'g'", "`break 값`의 값은 반복문 밖으로 이동한다. 값을 검사하지 않으면 그 뒤의 재사용을 놓친다"},
+    {"match-arms-start-from-subject", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn inspect(code: i32, g: Token) -> i32 {\n"
+     "    match code {\n        1 => take(g),\n        _ => take(g),\n    }\n}\n",
+     "accepted", "match의 갈래는 모두 대상 식을 평가한 직후의 상태에서 시작한다. 앞 갈래의 이동을 다음 갈래로 넘기면 갈래마다 한 번씩 옮기는 정상 코드를 거부한다"},
+    {"expression-return-records-moves", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn hand(t: Token, code: i32) -> i32 post(r: t.id > 0) {\n"
+     "    let v: i32 = match code { 1 => return take(t), _ => 0 };\n    v\n}\n",
+     "5:45: [E_MOVE] use of moved value 't'",
+     "식 위치의 return도 정상 반환이다. 반환 값의 이동이나 그 반환 경로를 기록하지 않으면 사후 조건이 옮긴 값을 읽는 것을 놓친다"},
+    {"expression-return-ends-path", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn hand(t: Token, code: i32) -> i32 {\n"
+     "    let v: i32 = match code { 1 => return take(t), _ => 0 };\n    take(t) + v\n}\n",
+     "accepted", "식 위치의 return 뒤는 도달하지 못한다. 그 갈래의 이동을 합류로 넘기면 다른 갈래에서만 이어지는 정상 코드를 거부한다"},
+    {"struct-update-moves-fields", "fn inspect(p: Pair, g: Token) {\n"
+     "    let q = Pair { left: g, ..p };\n    let again = g;\n}\n",
+     "6:17: [E_MOVE] use of moved value 'g'", "갱신 리터럴의 명시 필드 값도 이동한다. 상속 필드만 검사하면 명시 필드로 옮긴 값의 재사용을 놓친다"},
+    {"destructor-temporary-field", "struct Guard { inner: Token; ~Guard() { io::println(\"drop\"); } }\n"
+     "fn make() -> Guard { Guard { inner: Token { id: 1 } } }\n"
+     "fn inspect() {\n    let t = make().inner;\n}\n",
+     "7:20: [E_MOVE] cannot move field 'inner' out of a value whose type has a destructor",
+     "소멸자가 있는 임시 값에서도 필드를 옮길 수 없다. 이름 붙은 장소만 검사하면 소멸자가 옮겨 간 필드를 다시 해제한다"},
+    {"while-let-body-repeats", "enum Step { More(i32), Done }\nfn next() -> Step { Step::Done }\n"
+     "fn take(t: Token) -> i32 { t.id }\nfn inspect(g: Token) {\n"
+     "    while let Step::More(n) = next() {\n        take(g);\n    }\n}\n",
+     "8:5: [E_MOVE] loop may move 'g' more than once",
+     "while let의 본문도 반복된다. 패턴 갈래의 본문을 반복 분석에서 빼면 바퀴마다 같은 값을 옮기는 것을 놓친다"},
+    // 아래 두 행은 동치로 잘못 기록했던 생존 변이(193:26:or-and, 196:20:ge-gt)를 교차 검증에서 구별한 입력이다.
+    {"diverging-return-has-no-return-state", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn f(t: Token) -> i32 post(r: take(t) > 0) { return loop { }; }\n",
+     "accepted",
+     "반환 값 식이 발산하면 정상 반환이 없어 사후 조건을 평가하지 않는다. 죽은 상태의 return을 반환 상태로 기록하면 "
+     "평가되지 않는 사후 조건의 이동을 거부한다"},
+    {"post-result-reuses-loop-local-id", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn f(c: bool) -> i32 post(r: r > 0) {\n"
+     "    while c { let g = Token { id: 1 }; let v = take(g); return v; }\n    1\n}\n",
+     "accepted",
+     "반환 상태에는 매개변수의 이동만 담는다. 첫 지역 바인딩의 이동까지 담으면 반복문이 끝나 그 ID를 다시 받은 결과 "
+     "바인딩을 옮긴 값으로 본다"},
 };
 
 void test_ownership() {

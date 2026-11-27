@@ -1,0 +1,23 @@
+module cl31_reject_else_move;
+// claim: CL-31
+// rule: else 갈래에서만 이동했어도 갈래가 합쳐진 뒤에는 이동했을 수 있는 값이다. 합칠 때 then 쪽 상태만 남기고 else 쪽 이동을 버리는 검사기를 가려낸다(then에서만 옮기는 reject-conditional-move로는 드러나지 않는다)
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn consume(guard: Guard) {
+    io::println(guard.label);
+}
+
+fn main() {
+    let guard = Guard { label: "line" };
+    let urgent = true;
+    if urgent {
+        io::println("kept");
+    } else {
+        consume(guard);
+    }
+    consume(guard); // reject: E_MOVE
+}

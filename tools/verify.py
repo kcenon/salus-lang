@@ -491,7 +491,11 @@ def full_stages(binary):
     yield "claims", "unittest", py + ["tests/claims/test_claims.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),
                       ("g1-comparison", "tests/prototype/test_g1_comparison.py"),
-                      ("suite-registry", "tests/verify/test_suite_registry.py")):
+                      ("suite-registry", "tests/verify/test_suite_registry.py"),
+                      # 층 1 커버리지·소스 변이 도구(tools/coverage.py, tools/mutate.py)의 요약·분류 로직이다.
+                      # 도구 자체는 별도 명령이며 계측 빌드나 변이 실행을 이 단계에서 하지 않는다.
+                      ("coverage-tool", "tests/verify/test_coverage_tool.py"),
+                      ("mutate-tool", "tests/verify/test_mutate_tool.py")):
         yield sid, "unittest", py + [path], None
     try:
         asan_dir = tempfile.TemporaryDirectory(prefix="build-verify-", dir=PROTO)

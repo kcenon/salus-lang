@@ -1,0 +1,582 @@
+{
+ "schema": 1,
+ "tool": "tools/mutate.py",
+ "file": "ownership.cpp",
+ "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+ "operators": "toolchain-quality.md 2026-11-27: lt-le, le-lt, gt-ge, ge-gt, eq-ne, ne-eq, and-or, or-and, stmt-del",
+ "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+ "tests_dirty": [
+  "tests/claims/CL-31/reject-else-move.sal",
+  "tests/claims/CL-31/reject-later-arm-move.sal",
+  "tests/unit/frontend.cpp",
+  "tests/unit/test_frontend.py",
+  "tests/verify/test_coverage_tool.py",
+  "tests/verify/test_mutate_tool.py",
+  "tests/verify/test_verify.py"
+ ],
+ "plan": [
+  {
+   "suite": "cli",
+   "selection": null,
+   "include": [],
+   "exclude": [
+    {
+     "test": "PrototypeCLI.test_repl_native_session_commands_show_interactive_prompts",
+     "reason": "샌드박스의 os.openpty 권한 오류"
+    }
+   ]
+  }
+ ],
+ "workers": 4,
+ "baseline": [
+  {
+   "suite": "cli",
+   "seconds": 345.9,
+   "tests_run": 692
+  }
+ ],
+ "timeouts": {
+  "cli": 1097.6999999999998
+ },
+ "updated": "2026-11-27",
+ "elapsed_last_run_seconds": 1910.0,
+ "sample": {
+  "sites_total": 356,
+  "note": "진단용 --suites 실행의 결과다. 판정한 변이만 담고, 판정 묶음이 등록한 것과 달라 기준선 점수에 넣지 않는다",
+  "selection": "표본을 고를 때 ownership.json에서 미처리(survived, 동치 제외)로 남아 있던 75건을 자리 순서로 늘어놓고 네 건마다 하나를 고른 19건"
+ },
+ "mutants": [
+  {
+   "id": "ownership.cpp:71:54:eq-ne",
+   "line": 71,
+   "column": 54,
+   "operator": "eq-ne",
+   "original": "params.push_back(declare(p.name, (p.name == \"self\" && fn.name.starts_with('~')) ||",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 374.9,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 372.6
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:93:17:stmt-del",
+   "line": 93,
+   "column": 17,
+   "operator": "stmt-del",
+   "original": "state_.live = false;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 375.2,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 372.9
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:208:56:stmt-del",
+   "line": 208,
+   "column": 56,
+   "operator": "stmt-del",
+   "original": "state_.moved.erase(entry.second);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 375.2,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 372.9
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:261:32:stmt-del",
+   "line": 261,
+   "column": 32,
+   "operator": "stmt-del",
+   "original": "expr(target, Mode::Borrow);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 375.2,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 372.9
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:295:24:eq-ne",
+   "line": 295,
+   "column": 24,
+   "operator": "eq-ne",
+   "original": "if (e.text == \"spawn\" || e.text == \"spawn_parallel\") suspension(e.pos);",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 386.3,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 383.7
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:309:30:stmt-del",
+   "line": 309,
+   "column": 30,
+   "operator": "stmt-del",
+   "original": "record_return();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 386.3,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 383.8
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:344:13:stmt-del",
+   "line": 344,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "state_.live = false;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 386.3,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 383.8
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:381:13:stmt-del",
+   "line": 381,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "expr(e.args.front(), Mode::Move);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 386.1,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 383.7
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:426:47:stmt-del",
+   "line": 426,
+   "column": 47,
+   "operator": "stmt-del",
+   "original": "expr(a, Mode::Move);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 368.6,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 366.1
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:469:63:or-and",
+   "line": 469,
+   "column": 63,
+   "operator": "or-and",
+   "original": "(projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 369.1,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 366.5
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:491:9:stmt-del",
+   "line": 491,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "shared_call_loans_.resize(shared_base);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 369.2,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 366.9
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:508:9:stmt-del",
+   "line": 508,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "text_call_loans_.resize(base);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 368.4,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 366.1
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:521:13:stmt-del",
+   "line": 521,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "place = place_of(*projection);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 356.1,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 353.9
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:576:13:stmt-del",
+   "line": 576,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "flow.repeats.moved.erase(flow.repeats.moved.lower_bound(first_local), flow.repeats.moved.end());",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 356.1,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 353.9
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:640:9:stmt-del",
+   "line": 640,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "scopes_.pop_back();",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 346.8,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 344.8
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:669:50:and-or",
+   "line": 669,
+   "column": 50,
+   "operator": "and-or",
+   "original": "while (!(held = place_of(*receiver)) &&",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 355.2,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 353.2
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:671:17:stmt-del",
+   "line": 671,
+   "column": 17,
+   "operator": "stmt-del",
+   "original": "receiver = &receiver->args.front();",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 432.8,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 430.7
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:734:27:ne-eq",
+   "line": 734,
+   "column": 27,
+   "operator": "ne-eq",
+   "original": "if (cur->kind != Expr::Kind::Field) break;",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 310.0,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 308.0
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:754:17:stmt-del",
+   "line": 754,
+   "column": 17,
+   "operator": "stmt-del",
+   "original": "place->path.pop_back();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 312.3,
+   "judged": "2026-11-27",
+   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-else-move.sal",
+    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py",
+    "tests/verify/test_coverage_tool.py",
+    "tests/verify/test_mutate_tool.py",
+    "tests/verify/test_verify.py"
+   ],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 310.3
+    }
+   ]
+  }
+ ]
+}

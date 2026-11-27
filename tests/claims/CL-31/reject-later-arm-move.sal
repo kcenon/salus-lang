@@ -1,0 +1,22 @@
+module cl31_reject_later_arm_move;
+// claim: CL-31
+// rule: match의 뒤쪽 갈래에서만 이동했어도 match가 끝난 뒤에는 이동했을 수 있는 값이다. 갈래들을 합칠 때 첫 갈래의 상태만 남기는 검사기를 가려낸다
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn consume(guard: Guard) {
+    io::println(guard.label);
+}
+
+fn main() {
+    let guard = Guard { label: "line" };
+    let code: i32 = 2;
+    match code {
+        1 => io::println("first"),
+        _ => consume(guard),
+    }
+    consume(guard); // reject: E_MOVE
+}

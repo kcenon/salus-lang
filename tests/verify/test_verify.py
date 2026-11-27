@@ -432,7 +432,8 @@ class VerificationCLI(unittest.TestCase):
                      "tests/m2/test_equivalence.py", "tests/g2/test_coverage.py", "tests/g2/test_prototype.py",
                      "tests/g2/test_engines.py", "tests/g2/test_engine_parity.py",
                      "tests/claims/test_claims.py", "tests/claims/test_claims_harness.py",
-                     "tests/prototype/test_g1_comparison.py", "tests/verify/test_suite_registry.py"):
+                     "tests/prototype/test_g1_comparison.py", "tests/verify/test_suite_registry.py",
+                     "tests/verify/test_coverage_tool.py", "tests/verify/test_mutate_tool.py"):
             path = self.project / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(suite, encoding="utf-8")
@@ -472,6 +473,7 @@ class VerificationCLI(unittest.TestCase):
             "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
             "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit", "g2-prototype",
             "g2-engines", "g2-parity", "claims", "claims-harness", "g1-comparison", "suite-registry",
+            "coverage-tool", "mutate-tool",
             "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
             "sanitizer-engines", "rust"])
         self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
@@ -510,6 +512,7 @@ class VerificationCLI(unittest.TestCase):
             "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
             "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit", "g2-prototype",
             "g2-engines", "g2-parity", "claims", "claims-harness", "g1-comparison", "suite-registry",
+            "coverage-tool", "mutate-tool",
             "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
             "sanitizer-engines", "rust", "m2-live", "m2-salus", "m2-network", "m2-restart", "comparison", "pilot",
             "ai-authoring", "editor-lint", "debug-adapter", "test-explorer", "editor-modules", "verify-tests"])

@@ -57,6 +57,30 @@ HZ-P0-08의 JSON에서 `hazard_syntax.passed`는 1이고 `cases`에는 `nan-min-
 
 전체 JSON의 `hazards`에는 각 통제의 근거 주장, 시험 파일, 실행 사례 ID와 결과가 있다. 연결된 사례가 통과해도 직접 실행할 사례가 없는 시험 파일이 남으면 `partial`로 표시하고 해당 경로를 `planned_fixtures`에 담는다. 빌드 실패로 사례를 실행하지 못하면 `not_run`, 실행 중 검증 환경 문제가 생기면 `error`다. 등록되지 않은 ID, 끊어진 연결, 시험 소스의 문법 오류는 종료 코드 2와 함께 `stages`의 `hazard-links`에서 확인한다. `--full --hazard ID`는 전체 사례와 회귀 단계를 실행하고 선택한 통제의 결과를 보여 준다. 사람 검토 상태는 `human_review`에 따로 기록한다.
 
+## 처리계 소스의 커버리지 재기
+
+처리계를 만드는 쪽의 품질 활동이다(Salus 프로그램의 시험 기능과는 별개다). clang과 같은 판의 `llvm-profdata`·`llvm-cov`가 필요하며, PATH, `xcrun -f`, macOS 명령줄 도구 경로 순으로 찾고 못 찾으면 종료 코드 2로 안내한다. `LLVM_PROFDATA`·`LLVM_COV`로 경로를 줄 수도 있다. [측정 정의와 기준선](prereg/toolchain-quality.md#커버리지-측정)
+
+```sh
+python3 -B tools/coverage.py --list-suites
+python3 -B tools/coverage.py --json /tmp/coverage.json
+python3 -B tools/coverage.py --with-cli --exclude-test "cli:클래스.메서드=사유"
+```
+
+`compiler/prototype/build-coverage`에 계측 빌드를 만들고 기본 묶음 8개를 돌린 뒤 묶음별 합계와 파일별 줄·분기 표를 출력한다(약 5분). `--with-cli`는 `tests/prototype/test_cli.py`를 더해 약 7분이 더 걸린다. 묶음이 하나라도 실패하면 수치 대신 실패한 시험을 보여 주고 종료 코드 1로 끝난다. 환경 때문에 돌릴 수 없는 시험은 `--exclude-test`로 사유와 함께 하나씩 빼며, 뺀 시험은 보고서에 남는다. 측정 대상이 아닌 파일(네이티브 런타임 전용 소스 등)은 표 아래에 사유와 함께 따로 나온다. 작업 디렉터리에 저장소 내용이 아닌 항목(`.gitignore`에 걸린 디렉터리 등)이 있으면 그 개수와 이름도 표 아래에 나온다. 디렉터리를 훑는 시험의 수치가 그 항목에 따라 달라질 수 있어서다. `--compare 이전.json`은 수치가 이전 보고서와 같은지 보고 다르면 종료 코드 1이다. `tools/verify.py`의 단계가 아니어서 `--full`이 돌리지 않는다.
+
+## 처리계 소스에 변이 넣어 보기
+
+처리계 소스에 작은 변이(비교 연산자 바꾸기, 식 문장 지우기 등)를 하나씩 넣고 그 파일에 등록한 시험 묶음이 잡는지 본다. 작업 트리의 파일은 고치지 않고, 임시 디렉터리의 작업 공간 사본에서 변이·빌드·시험을 한다. [연산자·점수·판정 묶음](prereg/toolchain-quality.md#변이-시험)
+
+```sh
+python3 -B tools/mutate.py --file ownership.cpp --list
+python3 -B tools/mutate.py --file ownership.cpp --workers 4
+python3 -B tools/mutate.py --file ownership.cpp --summary
+```
+
+판정 묶음이 등록된 파일은 `ownership.cpp`와 `units.cpp`다. 결과는 `review/mutation/<파일>.json`에 변이마다 저장되고, 다시 실행하면 판정한 변이를 건너뛴다. `--only ID`는 하나만, `--limit N`은 이번 실행의 상한, `--rerun survived`는 시험을 더한 뒤 생존 변이만 다시 판정한다. 환경 때문에 돌릴 수 없는 시험은 커버리지 도구와 같은 형식의 `--exclude-test 묶음:클래스.메서드=사유`로 빼며, 사유가 결과 파일에 남는다. 묶음에 없는 시험 이름을 주면 종료 코드 2로 멈춘다. `--suites cli --results 다른파일.json`은 등록한 판정 묶음 대신 그 묶음 전체로 판정하는 진단용이며, 결과 파일에는 판정한 변이만 표본으로 남는다. 잡힌 변이의 기록에는 실패한 시험 ID가 함께 남는다. 전수 실행은 작업자 4명으로 파일마다 약 35분 걸렸다. 동치로 판단한 생존 변이는 `review/mutation/equivalent.json`에 사유와 함께 적는다. 종료 코드는 완료 0(생존 변이가 있어도 0), 원본에서 판정 묶음 실패 1, 도구·환경 문제 2, 중단(SIGINT) 130, 종료 요청(SIGTERM) 143이다. 중단이나 종료 요청에도 작업 공간 사본의 변이를 되돌린다. `tools/verify.py`의 단계가 아니다.
+
 ## 빌드하고 예제 실행하기
 
 VS Code용 **Salus** 확장은 플랫폼별 VSIX에 인터프리터와 컴파일러를 포함한다. 신뢰한 창에서 `examples/prototype.sal`을 열고 오른쪽 위 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 표시된다. **… → 실행 방식 선택 후 실행**에서 이번 실행에 쓸 AST·MIR 인터프리터 또는 네이티브 컴파일러를 고른다. **네이티브 빌드**는 소스 옆 `.salus-build/`에 실행 파일을 만든다. 저장 전의 오류는 **문제** 패널에서 확인한다. [확장 설치와 실행기 설정](../editors/vscode/README.md)
