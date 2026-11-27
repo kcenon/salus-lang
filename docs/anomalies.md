@@ -23,6 +23,7 @@
 | ANO-006 | 같은 처리계에서 실패한 `Result`나 소유 퓨처를 `let pending = store();`처럼 이름에 묶고 쓰지 않으면 검사를 통과했다. `Result<void>` 함수의 끝이 암묵적으로 `Ok(())`가 되므로 저장 실패가 성공으로 끝났다. | 치명, 잠정(`kcenon` 확인 전)(CL-08의 보장 문장이 성립하지 않았고 저장 실패가 성공으로 끝났다. 교차 검토 등급은 "차단") | 수정 확인 대기. `32f4230`에서 수정했다. 선언이 `Result`나 소유 퓨처 전체를 이름에 묶고 그 이름을 읽지 않으면 `E_TYPE`이고, 일부러 버리는 표기는 `let _ = 식;` 하나다. 첫 수정은 대안 패턴과 무조건 일치하는 `let … else`를 놓쳤고 교차 검증 뒤에 막았다. 분해·필드 안쪽의 값과 읽은 뒤의 처리 여부는 범위 밖으로 남겼다. [시험](../tests/claims/CL-08) · [경과](prereg/claims-p1a-tested.md#교차-검토) 별도 세션의 좁은 재확인에서 해소로 판정했다. |
 | ANO-007 | `474b9a0`의 처리계에서 `f64`를 0으로 나누면 AST·MIR·네이티브가 모두 그 나눗셈 위치에서 `[E_RUNTIME] division by zero`로 멈추고 종료 코드 1을 낸다. [03 §3.3](03-safety.md#33-c의-ub를-하나씩-없애기)의 "정수 0으로 나누기" 행은 "실수는 IEEE 754를 따른다"고 적으므로 설계대로라면 `1.0 / 0.0`은 무한대를 돌려주고 실행이 이어진다. 세 실행기는 실수 제수 0을 따로 검사하고(`engine.cpp`·`mir_vm.cpp`의 이항 실수 산술과 `mir_llvm.cpp`의 나눗셈 방출), 이항 산술의 비유한 결과를 거부하는 시제품 정책이 [f64의 NaN과 경계 선택](prereg/p1a-doc-typecheck.md#f64의-nan과-경계-선택)에 적혀 있다. 재현과 결과는 아래 "ANO-007 재현"에 있다. CL-70은 실수 나눗셈을 제외하므로 이 주장의 위반은 아니다. 2026-11-27에 CL-70 사례를 쓰다가 관측했다. | 미분류(`kcenon` 판정 전)(설계보다 더 멈추는 동작이며, 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 열림. 설계 문서(03 §3.3)를 시제품 정책에 맞출지, 처리계를 IEEE 754 결과로 바꿀지는 소유자가 정한다. ANO-005처럼 설계 규칙보다 더 거부하는 쪽의 차이이고, 값을 잘못 내보내는 쪽은 아니다. [경과](prereg/claims-p1a-tested.md#기대값과-실행-결과) |
 | ANO-008 | `f6b13fe`의 처리계는 명목 구조체의 제네릭 메서드(`fn echo<T>(&self, v: T) -> T`) 본문을 정의 지점이 아니라 특수화(호출) 시점에 검사한다. 한 번도 부르지 않은 제네릭 메서드의 본문에 미선언 이름이나 `T`와 무관한 타입 오류가 있어도 `salus check`가 종료 코드 0으로 통과하고 `run`도 실행된다. 같은 본문을 `echo::<i32>(7)`로 한 번 부르거나 타입 매개변수를 지운 보통 메서드로 두면 그 행에서 `E_NAME`·`E_TYPE`이 난다. [02 §2.7](02-syntax.md#27-컨셉과-제네릭)의 214행은 "제네릭 본문은 정의하는 지점에서 검사한다"고 적는다. 구현 쪽 서술은 [명시적 타입 인자를 받는 동기 메서드](prereg/p1a-doc-typecheck.md#명시적-타입-인자를-받는-동기-메서드)(840행)의 "사용한 특수화의 서명·기본식·계약·지역 선언과 본문을 검사하고"이며, 그 문단은 이 동작을 적었으나 02 §2.7과의 차이나 알려진 한계로는 적지 않았다. 재현과 결과는 아래 "ANO-008 재현"에 있다. 2026-11-27에 관측했다. | 미분류(`kcenon` 판정 전)(설계보다 덜 검사하는 쪽의 차이다. 쓰지 않은 본문은 실행되지 않아 값을 잘못 내보내지는 않으나, 처음 부르는 변경에서야 오류가 드러난다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 열림. 설계 문서(02 §2.7)를 시제품의 특수화 시점 검사에 맞춰 한계로 적을지, 처리계를 정의 지점 검사로 바꿀지는 소유자가 정한다. |
+| ANO-009 | `4306fe4`의 처리계는 출발 좌표계가 점과 다른 변환(`Affine::<Ras, Lps>::flip_xy() * lps점`)을 `E_SPACE`로 거부하면서, 고치는 방법으로 ``use `Affine::<Lps,Lps>::flip_xy()` ``를 제시한다(RAS 점에 `Affine::<Lps, Ras>`를 쓰면 `Affine::<Ras,Ras>`). 제시한 변환은 같은 처리계가 `would map a frame onto itself`의 `E_SPACE`로 거부한다. [사용법](usage.md#ras와-lps를-맞춰-거리-계산하기)과 [명목 좌표계의 구현 기록](prereg/p1a-doc-typecheck.md#명목-좌표계의-선행-구현)은 `flip_xy()`를 LPS와 RAS 두 표준 좌표계 사이의 변환으로 적고, 좌표계가 둘뿐이라 이 안내는 언제나 자기 자신으로 가는 변환을 가리킨다. 거부 자체(코드·위치)는 HZ-P0-02의 통제대로이고 [수용 시나리오](../tests/acceptance/hz-p0-02-frames.feature)는 진단 설명을 단언하지 않는다. [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 `E_SPACE-transform-wrong-source` 사례가 이 문구를 "결함 의심"으로 적고 현재 문구를 고정해 두었으나 이 목록에는 없었다. 재현과 결과는 아래 "ANO-009 재현"에 있다. 2026-11-28에 HZ-P0-02의 수용 시나리오를 쓰다가 관측했다. | 미분류(`kcenon` 판정 전)(진단의 안내 문구가 처리계 스스로 거부하는 변환을 가리키는 차이다. 혼용은 거부되고 값을 잘못 내보내지는 않으나, 안내를 따른 사용자는 두 번째 `E_SPACE`를 만난다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 열림. 안내 문구를 바꿀지(예: 점이 이미 목적 좌표계에 있다는 안내나 반대 방향 변환), 지금 문구를 한계로 적을지는 소유자가 정한다. 처리계를 고치면 진단 카탈로그의 고정 문구도 함께 바꾼다. |
 
 ### ANO-007 재현
 
@@ -75,5 +76,29 @@ fn main() {
 | 위 변형의 `io::println(1);`을 둘째 행처럼 바꾼다 | `unused.sal:5:22: [E_TYPE] let x expects i32 but receives bool`, 종료 코드 1 | 같은 진단, 종료 코드 1 |
 
 02 §2.7대로라면 첫 행과 넷째 행도 정의 지점(5행)에서 진단이 나와야 한다.
+
+### ANO-009 재현
+
+ANO-007과 같이 소스를 `text` 블록으로 적는다.
+
+```text
+module ano;
+
+fn main() {
+    let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    let q = Affine::<Ras, Lps>::flip_xy() * p;
+    io::println(q.distance(q));
+}
+```
+
+이 소스를 `ano.sal`로 저장하고 `4306fe4`의 처리계(macOS arm64)로 `salus check`를 돌렸다. `run --engine ast`·`run --engine mir`·`build`도 같은 진단과 종료 코드 1이다.
+
+| 변형 | `salus check` |
+|---|---|
+| 위 소스 그대로 | ``ano.sal:5:43: [E_SPACE] Affine<Ras,Lps> transforms points in Ras but the point is Point3<Lps>; use `Affine::<Lps,Lps>::flip_xy()` or transform the point into Ras first``, 종료 코드 1 |
+| 4행의 `Lps`를 `Ras`로, 5행의 `Affine::<Ras, Lps>`를 `Affine::<Lps, Ras>`로 바꾼다 | 같은 위치에 ``… but the point is Point3<Ras>; use `Affine::<Ras,Ras>::flip_xy()` or transform the point into Lps first``, 종료 코드 1 |
+| 5행을 안내대로 `let q = Affine::<Lps, Lps>::flip_xy() * p;`로 바꾼다 | ``ano.sal:5:13: [E_SPACE] `Affine::<Lps,Lps>::flip_xy` would map a frame onto itself; flip_xy converts between different frames, e.g. Affine::<Ras,Lps>::flip_xy() or Affine::<Lps,Ras>::flip_xy()``, 종료 코드 1 |
+
+셋째 행의 진단이 말하듯 `flip_xy`는 서로 다른 두 좌표계 사이의 변환이므로, 첫째·둘째 행의 안내는 쓸 수 있는 변환을 가리키지 않는다.
 
 과거 설계 지적과 근거판은 [보수적 재검토](09-conservative-review.md)에 있다. 이 목록의 항목과 그 시점의 상태만으로 현재 제품 위험이나 관문 통과를 판정할 수 없다.
