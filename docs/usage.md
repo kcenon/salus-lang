@@ -59,7 +59,9 @@ python3 -IB tools/verify.py --full --json \
 - 단계가 요구하는 도구가 둘 이상이면 모두 선언해야 빠진다. `rust`는 `cargo`와 `rustc`가 모두 필요해, 하나만 선언하면 선언하지 않은 도구를 알리는 오류로 멈춘다.
 - 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, `--full` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝난다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것이다.
 - 실행한 단계가 모두 통과하고 빠진 단계가 있으면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `incomplete`다. JSON 최상위의 `unavailable_stages`에 빠진 단계와 사유가, `declared_missing_tools`에 선언이 남고, 사람용 출력의 마지막 줄은 `부분 실행 · 빠진 단계 N개(…)`다.
-- 빠진 단계가 있는 실행은 일상 확인과 품질 지표의 부분 기준선에만 쓴다. 관문 판정과 단계 종료 점검표의 `--full` 통과는 빠진 단계가 없는 실행(`status`가 `passed`)이어야 한다. [결함과 변경의 처리](08-roadmap.md#결함과-변경의-처리) 보고서의 `cases`에는 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 시험 건수 또는 실패 사유가 담긴다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`이다.
+- 빠진 단계가 있는 실행은 일상 확인과 품질 지표의 부분 기준선에만 쓴다. 관문 판정과 단계 종료 점검표의 `--full` 통과는 빠진 단계가 없는 실행(`status`가 `passed`)이어야 한다. [결함과 변경의 처리](08-roadmap.md#결함과-변경의-처리)
+
+보고서의 `cases`에는 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 시험 건수 또는 실패 사유가 담긴다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`이다.
 
 `recorded_technical_review`에는 시니어가 이미 승인한 시험의 대상 커밋(`reviewed_commit`), 날짜, 기록 경로가 표시된다. 해당 기록을 읽을 수 없으면 값은 `null`이다. 2026-11-18 승인은 `3ed62fa`의 결과에 적용한다. 새 실행의 `status`는 그 실행의 시험 결과로 정하며, 진단의 이해도와 파일럿 비교 조건에 대한 사람 판단은 `human_review: pending`으로 표시한다. [기술 검증 승인 기록](prereg/prototype-diagnostics-pilot.md#2026-11-18-시제품-기술-검증-승인)
 
@@ -102,6 +104,8 @@ python3 -B tools/mutate.py --file ownership.cpp --summary
 
 판정 묶음이 등록된 파일은 `ownership.cpp`와 `units.cpp`다. 결과는 `review/mutation/<파일>.json`에 변이마다 저장되고, 다시 실행하면 판정한 변이를 건너뛴다. `--only ID`는 하나만, `--limit N`은 이번 실행의 상한, `--rerun survived`는 시험을 더한 뒤 생존 변이만 다시 판정한다. 환경 때문에 돌릴 수 없는 시험은 커버리지 도구와 같은 형식의 `--exclude-test 묶음:클래스.메서드=사유`로 빼며, 사유가 결과 파일에 남는다. 묶음에 없는 시험 이름을 주면 종료 코드 2로 멈춘다. `--suites cli --results 다른파일.json`은 등록한 판정 묶음 대신 그 묶음 전체로 판정하는 진단용이며, 결과 파일에는 판정한 변이만 표본으로 남는다. 잡힌 변이의 기록에는 실패한 시험 ID가 함께 남는다. 전수 실행은 작업자 4명으로 파일마다 약 35분 걸렸다. 동치로 판단한 생존 변이는 `review/mutation/equivalent.json`에 사유와 함께 적는다. 종료 코드는 완료 0(생존 변이가 있어도 0), 원본에서 판정 묶음 실패 1, 도구·환경 문제 2, 중단(SIGINT) 130, 종료 요청(SIGTERM) 143이다. 중단이나 종료 요청에도 작업 공간 사본의 변이를 되돌린다. `tools/verify.py`의 단계가 아니다.
 
+변이 처리계는 일부러 고장 낸 프로그램이라, 시험 중에 SIGSEGV나 SIGABRT로 죽을 수 있다. macOS에서는 그때마다 크래시 보고가 `~/Library/Logs/DiagnosticReports`에 `.ips` 파일로 남고, 설정에 따라 대화 상자도 뜬다. 변이의 판정은 시험 결과로 하므로 이 보고와 무관하다. 자식 프로세스의 예외 포트를 비워 보고를 막는 방법이 알려져 있으나 이 도구는 그 방법을 쓰지 않고 보고가 생기는 대로 둔다. 대화 상자를 끄는 것은 사용자가 직접 정할 기계 설정이다. 끄려면 `defaults write com.apple.CrashReporter DialogType none`, 되돌리려면 `defaults write com.apple.CrashReporter DialogType crashreport`를 실행한다. 이 설정은 대화 상자만 바꾸며 `.ips` 파일은 계속 남는다.
+
 ## 위해 통제의 수용 시나리오 실행하기
 
 [P0 위해 분석](../spec/p0-hazards.md)의 통제 문장을 구절로 나눠, 구절마다 처리계가 어떻게 거부·동작하는지를 `tests/acceptance/*.feature`의 시나리오로 세 실행기에서 실행한다. 처리계를 만드는 쪽의 시험이며 Salus 프로그램의 시험 기능과는 별개다. 네이티브 실행에 `clang++`가 필요하다. [지원 구문과 단계 정의](prereg/toolchain-quality.md#수용-시나리오)
@@ -126,7 +130,7 @@ python3 -B tools/quality.py --compare review/quality/quality-<이전 커밋>.jso
 python3 -B tools/quality.py --verify-json /tmp/verify.json --save-baseline
 ```
 
-표의 상태 칸은 출처 커밋이 HEAD면 "측정", 오래된 결과 파일이면 "낡음", 출처가 없으면 "측정 없음"이다. 이상 목록과 주장 대장의 표 형식이 어긋나면 일부만 세지 않고 종료 코드 2로 끝난다. `--run-verify`는 전체 회귀를 지금 돌려 그 결과를 쓰고(오래 걸린다), `--no-commands`는 문서 예제 검사·수용 시나리오·시험 파일 등록 검사도 돌리지 않는다. `--compare 이전.json`은 오르고 내린 값과 상태 변화를 보여 주며 판정은 하지 않는다. 커밋 전 변경이 있으면 결과의 `dirty`와 표 머리에 적는다. `--save-baseline`은 기준선을 `review/quality/quality-<커밋>.json`·`.md`로 저장하며, 작업 트리가 깨끗하고 HEAD의 verify 결과에 실패·오류가 없을 때만 받는다(환경 제한으로 실패한 실행은 기준선으로 세지 않는다). verify를 `--allow-missing-tool`로 돌려 빠진 단계가 있으면, 빠진 단계마다 사유가 있을 때 "부분 기준선"으로 받고 표 머리의 `부분 측정: 빠진 단계 N개(…)`와 JSON의 `partial`·`unavailable_stages`에 남긴다. 빠진 단계에서 오는 지표(실행기 대조, 새니타이저 등)는 측정 없음이다. `--compare`는 두 결과의 빠진 단계 집합이 다르면 그렇게 적는다. 기준선 1회차는 아직 재지 않았다. `tools/verify.py`의 단계가 아니다.
+표의 상태 칸은 출처 커밋이 HEAD면 "측정", 오래된 결과 파일이면 "낡음", 출처가 없으면 "측정 없음"이다. 이상 목록과 주장 대장의 표 형식이 어긋나면 일부만 세지 않고 종료 코드 2로 끝난다. `--run-verify`는 전체 회귀를 지금 돌려 그 결과를 쓰고(오래 걸린다), `--no-commands`는 문서 예제 검사·수용 시나리오·시험 파일 등록 검사도 돌리지 않는다. `--compare 이전.json`은 오르고 내린 값과 상태 변화를 보여 주며 판정은 하지 않는다. 커밋 전 변경이 있으면 결과의 `dirty`와 표 머리에 적는다. `--save-baseline`은 기준선을 `review/quality/quality-<커밋>.json`·`.md`로 저장하며, 작업 트리가 깨끗하고 HEAD의 verify 결과에 실패·오류가 없으며 그 단계 목록이 `tools/verify.py`의 단계 정의와 맞을 때만 받는다(환경 제한으로 실패한 실행은 기준선으로 세지 않는다). verify를 `--allow-missing-tool`로 돌려 빠진 단계가 있으면, 빠진 단계마다 사유가 있을 때 "부분 기준선"으로 받고 표 머리의 `부분 측정: 빠진 단계 N개(…)`와 JSON의 `partial`·`unavailable_stages`에 남긴다. 빠진 단계에서 오는 지표(실행기 대조, 새니타이저 등)는 측정 없음이다. `--compare`는 두 결과의 빠진 단계 집합이 다르면 그렇게 적는다. 기준선 1회차는 `8a85a6e`의 부분 기준선(`review/quality/quality-8a85a6e.md`)이다. `tools/verify.py`의 단계가 아니다.
 
 ## 빌드하고 예제 실행하기
 

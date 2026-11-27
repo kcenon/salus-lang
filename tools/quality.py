@@ -875,10 +875,19 @@ def baseline_problems(result):
         value = stages["value"]
         counts = value.get("counts") or {}
         unavailable = value.get("unavailable") or []
-        if value["status"] not in ("passed", "incomplete") or counts.get("failed") or counts.get("error"):
+        # 손으로 고친 결과도 거른다. first_non_passed는 passed·unavailable 밖의 상태(모르는 상태 포함)를 잡고,
+        # not_reached는 verify.py의 단계 정의(full_stages)와 대조해 잘라 낸 단계 목록을 잡는다.
+        not_reached = value.get("not_reached")
+        if (value["status"] not in ("passed", "incomplete") or counts.get("failed") or counts.get("error")
+                or value.get("first_non_passed")):
             problems.append(f"verify 결과가 통과가 아니다(첫 실패 {value['first_non_passed']}). 환경 제한으로 실패한 "
                             "verify 실행은 기준선 측정으로 세지 않는다. 처리계 결함으로 실패했다면 --json으로 따로 남기고 "
                             "사유를 적는다. 도구가 없어 돌 수 없는 단계는 verify.py --allow-missing-tool 도구=사유로 뺀다")
+        elif not_reached is None:
+            problems.append("verify.py의 단계 정의를 읽지 않아 verify 결과의 단계 목록이 온전한지 대조하지 못했다"
+                            "(--no-commands로는 기준선을 저장하지 않는다)")
+        elif not_reached:
+            problems.append("verify 결과에 verify.py의 단계 정의에 있는 단계가 빠져 있다: " + ", ".join(not_reached))
         elif [u for u in unavailable if not (u.get("reason") or "").strip()]:
             problems.append("빠진 단계 가운데 사유가 기록되지 않은 것이 있다: "
                             + ", ".join(u["id"] for u in unavailable if not (u.get("reason") or "").strip()))
@@ -900,7 +909,8 @@ def main(argv=None):
     ap.add_argument("--date", type=date.fromisoformat, help="측정일(기본 오늘). 이상 나이의 기준이다")
     ap.add_argument("--save-baseline", action="store_true",
                     help=f"{BASELINE_DIR}/quality-<HEAD 7자리>.json·.md로 저장한다. 깨끗한 작업 트리이고 HEAD의 verify "
-                         "결과에 실패·오류가 없고 빠진 단계마다 사유가 있을 때만 받는다(아니면 종료 코드 2). "
+                         "결과에 실패·오류가 없고 단계 목록이 verify.py의 단계 정의와 맞으며 빠진 단계마다 사유가 "
+                         "있을 때만 받는다(아니면 종료 코드 2). "
                          "빠진 단계가 있으면 부분 기준선으로 표 머리와 JSON에 남긴다")
     args = ap.parse_args(argv)
     try:

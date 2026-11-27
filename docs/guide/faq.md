@@ -151,6 +151,10 @@ MIR 변환기가 그 구문을 아직 내리지 못하는 경우다. AST 인터�
 
 `python3 tools/verify.py --full`이 단위·CLI·문서·세 실행기 대조 등 시험 묶음을 차례로 돌린다. 그 밖에 처리계 소스의 줄·분기 커버리지(`tools/coverage.py`), 소스에 변이를 넣어 시험의 구별력을 보는 변이 시험(`tools/mutate.py`), 위해 통제 문장을 구절마다 실행하는 수용 시나리오(`tools/acceptance.py`)가 있다. 수용 시나리오는 통제의 어느 구절에 실행 근거가 없는지도 보여 준다. 이 결과들은 `tools/quality.py`가 출처와 함께 한 표로 모은다. [처리계 자체의 시험](../08-roadmap.md#처리계-자체의-시험)
 
+### 변이 시험을 돌리면 macOS 크래시 보고가 뜬다.
+
+`tools/mutate.py`가 일부러 고장 낸 처리계 사본이 시험 중 SIGSEGV·SIGABRT로 죽을 때 macOS가 남기는 보고다. 이 변이 도구에서 생기는 일이며 변이의 판정과는 무관하다. 대화 상자를 끄는 설정은 [사용법](../usage.md#처리계-소스에-변이-넣어-보기)에 있다. 변이 도구 밖의 시험에서 보고가 뜨면 처리계나 시험의 결함일 수 있으므로 아래 "버그나 문서 오류를 찾았다"의 순서로 알린다.
+
 ### AI에게 Salus 코드를 맡겨도 되나?
 
 된다. 학습 자료가 거의 없는 언어이므로 요청에 모듈 선언, 함수 시그니처(타입과 단위), 경계 조건을 함께 준다. 받은 코드는 `salus check --library`로 검사하고 경계값 테스트를 붙여 `--engines=both`로 실행한다. [빠른 참조](cheatsheet.md)를 요청에 함께 붙이는 것도 방법이다. [AI에게 코드를 맡길 때](tools.md#ai에게-코드를-맡길-때)
@@ -171,4 +175,4 @@ MIR 변환기가 그 구문을 아직 내리지 못하는 경우다. AST 인터�
 
 ### 안내서를 고치고 싶다.
 
-`docs/guide/`의 `salus` 코드 블록은 문서 검사와 예제 시험의 대상이다. 같은 시험이 CI 정의(`.github/workflows/`)에도 있지만 원격 저장소를 두기 전이라 지금은 돌지 않는다. 고친 뒤 로컬에서 `python3 -B tools/doccheck/check.py --syntax`와 `python3 -IB tests/doc/test_guide_examples.py`를 실행한다. [안내서를 고칠 때](README.md#안내서를-고칠-때)
+`docs/guide/`의 `salus` 코드 블록은 문서 검사와 예제 시험의 대상이다. 같은 시험이 CI 정의(`.github/workflows/`)에도 있어, 2026-11-27에 저장소를 비공개 원격 저장소에 올린 뒤로 push와 pull request마다 실행된다. 고친 뒤 올리기 전에 로컬에서도 `python3 -B tools/doccheck/check.py --syntax`와 `python3 -IB tests/doc/test_guide_examples.py`를 실행한다. [안내서를 고칠 때](README.md#안내서를-고칠-때)

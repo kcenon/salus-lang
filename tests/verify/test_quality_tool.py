@@ -415,14 +415,16 @@ class Reporting(unittest.TestCase):
         self.assertNotIn("이 커밋 자체의 측정이 아니다", quality.render({**dirty, "dirty": [], "metrics": []}))
         problems = quality.baseline_problems(dirty)
         self.assertEqual(len(problems), 2, problems)
-        clean = {**dirty, "dirty": [], "metrics": [{**stages, "value": {"status": "passed", "first_non_passed": None}}]}
+        clean = {**dirty, "dirty": [], "metrics": [{**stages, "value": {"status": "passed", "first_non_passed": None,
+                                                                             "not_reached": []}}]}
         self.assertEqual(quality.baseline_problems(clean), [])
         self.assertEqual(len(quality.baseline_problems({**clean, "metrics": [quality.not_measured("stages", "s", "r")]})), 1)
 
 
-    def stages_metric(self, status, unavailable, failed=0):
+    def stages_metric(self, status, unavailable, failed=0, first=None, not_reached=()):
         return quality.metric("stages", "s", "measured",
-                              {"status": status, "first_non_passed": None, "unavailable": unavailable,
+                              {"status": status, "first_non_passed": first, "unavailable": unavailable,
+                               "not_reached": None if not_reached is None else list(not_reached),
                                "counts": {"passed": 3, "failed": failed, "error": 0, "unavailable": len(unavailable)}},
                               None)
 
@@ -443,6 +445,32 @@ class Reporting(unittest.TestCase):
         self.assertIn("부분 측정: 빠진 단계 2개(rust, m2-live)", text)
         self.assertIn("| rust | cargo 없음: 이 기계에 없다 |", text)
         self.assertNotIn("부분 측정", quality.render({**base, "unavailable_stages": [], "metrics": []}))
+
+    def test_hand_edited_verify_results_are_not_saved_as_a_baseline(self):
+        # 실패한 단계를 지우고 status를 passed로 고친 결과는 실패·오류가 0이어서, 단계 정의와 대조하지 않으면 통과로 받힌다.
+        # 모르는 상태(skipped 등)로 바꾼 단계도 failed·error 수에 들지 않으므로 첫 비통과 단계로 거른다.
+        base = {"date": "2026-11-27", "head": HEAD, "dirty": []}
+        self.assertEqual(quality.baseline_problems({**base, "metrics": [self.stages_metric("passed", [])]}), [])
+        for label, metric, needle in (
+                ("잘라 낸 단계 목록", self.stages_metric("passed", [], not_reached=["sanitizer-cli"]), "sanitizer-cli"),
+                ("단계 정의를 읽지 않음", self.stages_metric("passed", [], not_reached=None), "--no-commands"),
+                ("모르는 단계 상태", self.stages_metric("passed", [], first="cli"), "첫 실패 cli")):
+            with self.subTest(label):
+                problems = quality.baseline_problems({**base, "metrics": [metric]})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(needle, problems[0])
+        # 실제 verify 결과에서 단계를 잘라 내면 verify_metrics의 not_reached가 그 단계를 내고 기준선 저장을 막는다.
+        report = verify_report([{"id": "build", "status": "passed"}, {"id": "cli", "status": "passed"}])
+        report["status"] = "passed"
+        expected = ["cli", "g2-engines"]
+        stages = next(m for m in quality.verify_metrics(report, "v.json", FakeGit(), HEAD, expected) if m["id"] == "stages")
+        self.assertEqual(quality.baseline_problems({**base, "metrics": [stages]}),
+                         ["verify 결과에 verify.py의 단계 정의에 있는 단계가 빠져 있다: g2-engines"])
+        full = verify_report([{"id": "build", "status": "passed"}, {"id": "cli", "status": "passed"},
+                              {"id": "g2-engines", "status": "passed"}])
+        full["status"] = "passed"
+        stages = next(m for m in quality.verify_metrics(full, "v.json", FakeGit(), HEAD, expected) if m["id"] == "stages")
+        self.assertEqual(quality.baseline_problems({**base, "metrics": [stages]}), [])
 
     def test_comparison_shows_a_different_set_of_unavailable_stages(self):
         # 빠진 단계 집합이 다른 두 결과의 단계 지표 차이는 측정 범위의 차이일 수 있다. 비교가 이를 드러내야 한다.
