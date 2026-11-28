@@ -609,6 +609,36 @@ constexpr UnitRow kUnits[] = {
     {"unit-bracket-empty", "[]",
      "3:7: [E_UNIT] empty bracketed unit symbol '[]' at character 1 of unit '[]'; write a symbol such as [degF] or [degR]",
      "빈 대괄호"},
+    // 아래 행은 측정 1에서 미처리로 남은 units.cpp 생존 변이를 2026-11-28에 다시 보며 골랐다.
+    {"unit-blank-after-operator", "mg/ kg", "mg/kg",
+     "연산자 뒤의 공백도 건너뛴다(units.cpp 머리 주석의 문법). 소스의 단위 대괄호는 연산자 주변 공백을 지우고 넘기므로 "
+     "parse_unit을 직접 부른다"},
+    {"unit-blank-after-one", "1 2",
+     "3:7: [E_UNIT] missing operator at character 3 of unit '1 2'; separate unit symbols with '.' to multiply or "
+     "'/' to divide, e.g. mg/kg/h",
+     "인수 1 뒤의 공백도 건너뛰어 다음 기호 앞에서 연산자 누락을 알린다(소스 `f64[1 2]`가 이 표기로 온다). 공백을 "
+     "건너뛰지 않으면 공백 문자를 예상 밖 문자로 보고한다"},
+    {"unit-display-delete", "m\x7f",
+     "3:7: [E_UNIT] unexpected character '?' at character 2 of unit 'm?'; expected '.' or '/' between unit symbols",
+     "메시지의 단위 표기는 출력 가능한 ASCII(0x20~0x7e)만 남기고 DEL(0x7f)도 '?'로 바꾼다. 연산자가 아닌 문자는 "
+     "괄호나 연산자가 아니라 문자로 알린다. 소스에서는 어휘 분석이 제어 문자를 먼저 막는다"},
+    {"unit-symbol-continuation-byte", "g\xc3\x80",
+     "3:7: [E_UNIT] unknown unit symbol 'g??' at character 1 of unit 'g??'; supported symbols are 1, %, ug, mg, g, kg, ns, "
+     "ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "0x80부터의 바이트는 모두 기호 글자다(UTF-8 연속 바이트 0x80 포함). 경계가 0x81로 밀리면 기호를 문자 중간에서 자른다"},
+    {"unit-bracket-continuation-byte", "[deg\xc3\x80]",
+     "3:7: [E_UNIT] unknown unit symbol '[deg??]' at character 1 of unit '[deg??]'; supported symbols are 1, %, ug, mg, "
+     "g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "대괄호 이름도 0x80부터의 바이트를 받는다. 경계가 밀리면 알 수 없는 기호 대신 대괄호 안의 잘못된 문자로 거부한다"},
+    {"unit-unexpected-character", "mg*kg",
+     "3:7: [E_UNIT] unexpected character '*' at character 3 of unit 'mg*kg'; expected '.' or '/' between unit symbols",
+     "기호 뒤의 다른 문자는 그 문자를 이름으로 알린다. 괄호나 연산자로 잘못 부르지 않는다"},
+    {"unit-unexpected-operator", ".mg",
+     "3:7: [E_UNIT] unexpected operator at character 1 of unit '.mg'; expected a unit symbol (1, %, ug, mg, g, kg, ns, ms, "
+     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg])",
+     "기호 자리의 '.'은 문자가 아니라 연산자로 알린다"},
+    {"unit-power-compact-single", "m64.g", "g.m64",
+     "인자 한도를 넘어 지수로 줄여 쓸 때 1제곱 기호에는 지수를 붙이지 않는다"},
 };
 
 std::string unit_or_error(std::string_view text) {
@@ -681,6 +711,16 @@ constexpr ConversionRow kConversions[] = {
      "factor too extreme to compute as a single correctly rounded ratio; simplify the units (cancel repeated factors or "
      "use closer prefixes)",
      "배율 10^96은 53비트 분자로 정확히 반올림할 수 없어 거부한다"},
+    // 아래 두 행은 측정 1에서 미처리로 남은 units.cpp 생존 변이를 2026-11-28에 다시 보며 골랐다.
+    {"conv-scale-at-exact-limit", "h53.[degR]53.g53", "s53.K53.kg53", false, 1,
+     "scale 9007199254740992 offset 0 value 9007199254740992",
+     "배율 (3600·5/9/1000)^53 = 2^53은 분자가 53비트 한도와 같아 받는다(한도를 넘을 때만 거부한다). 마지막 곱 앞의 "
+     "2^52를 한도와 같다고 거부하면 이 경계를 잃는다"},
+    {"conv-dimension-names-compound", "mg.K/mL", "s", false, 1,
+     "9:4: [E_UNIT] cannot convert f64[mg.K/mL] (mass.length^-3.temperature) to f64[s] (time): the units measure "
+     "different quantities; convert only between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a "
+     "quantity carrying the missing units",
+     "복합 차원은 질량·길이·온도·시간 순서로 '.'을 넣어 잇고 1이 아닌 지수를 붙여 알린다"},
 };
 
 void test_units() {
@@ -706,6 +746,12 @@ void test_units() {
     const auto large = salus::i32_unit_scale(salus::parse_unit("kg.kg", {}), salus::parse_unit("ug.ug", {}), {});
     table.check("integer-scale-zero", "상한을 넘는 정수 배율에서도 0은 표현된다", "2147483649 0",
                 std::to_string(large) + " " + std::to_string(salus::eval_i32_scale(0, large, {})));
+    table.check("integer-cast-dimension", "정수 단위의 `as` 환산은 차원이 다르면 `as` 문맥으로 알린다(기간 리터럴 문맥과 구별한다)",
+                "9:4: [E_UNIT] cannot convert i32[mg] to i32[s] with `as`: the units measure different quantities",
+                attempt([] {
+                    return std::to_string(
+                        salus::i32_unit_scale(salus::parse_unit("mg", {}), salus::parse_unit("s", {}), {9, 4, 0}));
+                }));
     const auto combine = [](const char* left, const char* right, bool divide) {
         return attempt([&] {
             return salus::unit_text(salus::combine_units(salus::parse_unit(left, {}), salus::parse_unit(right, {}), divide,
@@ -729,6 +775,8 @@ void test_units() {
                 unit_or_error(std::string(257, ' ')));
     table.check("unit-text-length-limit", "한도와 같은 256바이트 표기는 받는다(한도 비교가 >=로 바뀌면 거부한다)", "1",
                 unit_or_error(std::string(256, ' ')));
+    table.check("unit-text-expanded-at-limit", "펼친 표기가 한도와 같은 256바이트이면 지수로 줄이지 않는다",
+                "mg.g." + repeat("mm[Hg]", 36), unit_or_error("mg.g.mm[Hg]36"));
     table.check("combine-exponent-limit", "지수는 ±64까지이며 곱으로 65가 되면 연산 위치에서 거부한다",
                 "8:2: [E_UNIT] unit exponent of 's' would reach 65, beyond the supported range of +/-64; simplify the unit "
                 "expression",
@@ -1569,6 +1617,98 @@ constexpr OwnershipRow kOwnership[] = {
      "accepted",
      "반환 상태에는 매개변수의 이동만 담는다. 첫 지역 바인딩의 이동까지 담으면 반복문이 끝나 그 ID를 다시 받은 결과 "
      "바인딩을 옮긴 값으로 본다"},
+    // 아래 행은 측정 1에서 미처리로 남은 생존 변이를 2026-11-28에 다시 보며 골랐다. 행마다 그 변이 처리계에서만
+    // 판정이 달라지는 가장 작은 입력이고, 놓칠 결함을 pins에 적었다.
+    {"destructor-self-is-borrowed", "struct Holder { g: Token; ~Holder() { let x = self; } }\n",
+     "4:47: [E_MOVE] cannot move 'self': it is only borrowed here", "소멸자의 self는 빌린 값이다. 소멸자의 self를 빌린 값으로 표시하지 않으면 소멸자 안에서 self 전체를 옮기는 것을 놓친다"},
+    {"post-binding-shadows-parameter", "fn f(r: Token) -> Token post(r: r.id > 0) { r }\n",
+     "accepted", "사후 조건의 결과 바인딩은 같은 이름의 매개변수를 가린다. 바인딩을 선언하지 않으면 본문이 옮긴 매개변수를 읽은 것으로 본다"},
+    {"post-binding-ends-with-its-contract", "fn f(r: Token) -> Token post(r: r.id > 0) post(r.id > 0) { r }\n",
+     "4:48: [E_MOVE] use of moved value 'r'", "결과 바인딩은 그 계약 안에서만 보인다. 계약의 스코프를 닫지 않으면 다음 계약의 r을 본문이 옮긴 매개변수 대신 앞 계약의 결과로 본다"},
+    {"irrefutable-let-else-skips-else", "fn take(t: Token) -> i32 { t.id }\n" "fn f(t: Token, v: i32) -> i32 post(r: t.id > 0) {\n" "    let x = v else { take(t); return 0; };\n" "    x\n" "}\n",
+     "accepted", "반박할 수 없는 패턴의 let-else는 else 블록을 실행하지 않는다. else의 반환을 반환 상태로 기록하면 사후 조건을 잘못 거부한다"},
+    {"let-else-keeps-text-loan", "fn f() {\n" "    var owner = String::from(\"before\");\n" "    let view = &owner else { return; };\n" "    owner = String::from(\"after\");\n" "    io::println(view);\n" "}\n",
+     "7:5: [E_BORROW] cannot change 'owner' while a shared string reference is live", "let-else로 받은 문자열 뷰도 소유자를 빌린다. 뷰가 살아 있는 동안 소유자를 바꾸면 거부한다"},
+    {"code-after-return-statement", "fn take(t: Token) -> i32 { t.id }\n" "fn f(g: Token) {\n" "    take(g);\n" "    return;\n" "    take(g);\n" "}\n",
+     "accepted", "return 문 뒤의 문장은 도달하지 못한다. 그 안의 재사용은 이동 오류가 아니다"},
+    {"compound-assignment-reads-target-first", "struct Dial { n: i32;\n" "  fn g(&mut self, v: i32) -> i32 { v }\n" "  fn h(&mut self) -> i32 { self.g({ self.n += return 0; 1 }) }\n" "}\n",
+     "6:42: [E_BORROW] cannot access 'self.n' while it is borrowed as a mutable method receiver", "복합 대입은 대상을 먼저 읽는다(평가 순서는 왼쪽에서 오른쪽, docs/04-dual-execution.md). 배타 수신자로 빌린 self의 필드를 인자 안에서 복합 대입하면 오른쪽이 끝나지 않아도 거부한다. 대상을 읽음으로 검사하지 않으면 오른쪽이 발산할 때 충돌을 놓친다"},
+    {"move-closure-field-assignment-is-mutation", "struct S { n: i32; }\n" "fn f() {\n" "    var s = S { n: 0 };\n" "    let bump = move || { s.n = 1; };\n" "}\n",
+     "7:5: [E_TYPE] a FnMut closure must be bound with var", "캡처한 구조체의 필드에 대입하는 클로저는 FnMut이라 var로 묶어야 한다. 대입을 캡처 변경으로 알리지 않으면 let에 묶은 변경 클로저를 받는다"},
+    {"format-reads-moved-value", "fn take(t: Token) -> i32 { t.id }\n" "fn f(t: Token) {\n" "    take(t);\n" "    io::println(f\"{t.id}\");\n" "}\n",
+     "7:20: [E_MOVE] use of moved value 't'", "형식 문자열의 피연산자도 값을 읽는다. 피연산자를 검사하지 않으면 옮긴 값을 형식 문자열에서 읽는 것을 놓친다"},
+    {"move-closure-vec-push-is-mutation", "struct S { items: Vec<i32>; }\n" "fn f() {\n" "    var s = S { items: Vec::<i32>::new() };\n" "    let add = move || { s.items.push(1); };\n" "}\n",
+     "7:5: [E_TYPE] a FnMut closure must be bound with var", "캡처한 구조체의 Vec 필드에 넣는 클로저도 FnMut이다. 수신자 변경을 캡처 변경으로 알리지 않으면 let에 묶은 변경 클로저를 받는다"},
+    {"spawn-is-suspension", "async fn job() {}\n" "async fn f() {\n" "    let xs = Vec::<i32>::new();\n" "    task::scope(async |s| { for _ in &xs { s.spawn(job()); } }).await;\n" "}\n",
+     "7:46: [E_BORROW] a shared Vec iteration cannot live across a suspension", "spawn은 중단 지점이다. 중단 지점으로 보지 않으면 공유 Vec 순회가 spawn을 넘어 살아 있는 것을 놓친다"},
+    {"question-error-edge-returns", "fn take(t: Token) -> i32 { t.id }\n" "fn g() -> Result<i32> { Ok(1) }\n" "fn f(t: Token) -> Result<i32> post(r: t.id > 0) {\n" "    take(t);\n" "    g()?;\n" "    loop { }\n" "}\n",
+     "6:39: [E_MOVE] use of moved value 't'", "?의 오류 간선은 정상 반환이다. 그 경로만 반환하는 함수에서도 사후 조건이 옮긴 매개변수를 읽으면 거부한다"},
+    {"optional-chain-error-edge-returns", "fn take(t: Token) -> i32 { t.id }\n" "struct Box1 { v: i32; }\n" "fn g() -> Result<Box1> { Ok(Box1 { v: 1 }) }\n" "fn f(t: Token) -> Result<i32> post(r: t.id > 0) {\n" "    take(t);\n" "    let x = g()?.v;\n" "    loop { }\n" "}\n",
+     "7:39: [E_MOVE] use of moved value 't'", "?.의 오류 간선도 정상 반환이다. 기록하지 않으면 그 경로로만 반환하는 함수의 사후 조건이 옮긴 값을 읽는 것을 놓친다"},
+    {"optional-chain-reads-base", "struct Box1 { v: i32; }\n" "fn g() -> Result<Box1> { Ok(Box1 { v: 1 }) }\n" "fn f() -> Result<i32> {\n" "    let r = g();\n" "    let moved = r;\n" "    let x = r?.v;\n" "    let _ = moved;\n" "    Ok(x)\n" "}\n",
+     "9:13: [E_MOVE] use of moved value 'r'", "?.의 앞 식도 값을 쓴다. 앞 식을 검사하지 않으면 옮긴 Result에 ?.를 쓰는 것을 놓친다"},
+    {"optional-chain-checks-continuation", "fn take(t: Token) -> i32 { t.id }\n" "struct Box1 { v: i32; fn add(&self, t: Token) -> i32 { self.v + t.id } }\n" "fn g() -> Result<Box1> { Ok(Box1 { v: 1 }) }\n" "fn f(t: Token) -> Result<i32> {\n" "    take(t);\n" "    let x = g()?.add(t);\n" "    Ok(x)\n" "}\n",
+     "9:22: [E_MOVE] use of moved value 't'", "?. 뒤의 호출 인자도 검사한다. 뒤쪽을 건너뛰면 그 인자로 옮긴 값을 다시 쓰는 것을 놓친다"},
+    {"break-arm-ends-path", "fn take(t: Token) -> i32 { t.id }\n" "fn f(g: Token, c: i32) -> i32 {\n" "    loop {\n" "        match c { 1 => break take(g), _ => 0 };\n" "        return take(g);\n" "    }\n" "}\n",
+     "accepted", "break로 끝나는 match 갈래는 match 뒤로 이어지지 않는다. 그 갈래의 이동을 다른 갈래와 합치면 정상 코드를 거부한다"},
+    {"irrefutable-if-let-runs-then", "fn take(t: Token) -> i32 { t.id }\n" "fn f(g: Token, v: i32) {\n" "    if let x = v { take(g); }\n" "    take(g);\n" "}\n",
+     "7:10: [E_MOVE] use of moved value 'g'", "반박할 수 없는 if let의 본문은 반드시 실행되고 else는 실행되지 않는다. 본문 대신 else를 건너뛰지 않으면 본문의 이동을 놓친다"},
+    {"if-let-else-moves", "fn take(t: Token) -> i32 { t.id }\n" "fn f(g: Token, o: Option<i32>) {\n" "    if let Some(x) = o { io::println(x); } else { take(g); }\n" "    take(g);\n" "}\n",
+     "7:10: [E_MOVE] use of moved value 'g'", "반박할 수 있는 if let의 else 갈래 이동도 합류 뒤에 남는다. else를 늘 건너뛰면 그 이동을 놓친다"},
+    {"task-scope-body-moves", "fn take(t: Token) -> i32 { t.id }\n" "async fn f(g: Token) {\n" "    task::scope(async |s| { take(g); }).await;\n" "    take(g);\n" "}\n",
+     "7:10: [E_MOVE] use of moved value 'g'", "task::scope 본문의 이동은 스코프 뒤에 남는다. 본문을 분석하지 않으면 스코프 안에서 옮긴 값의 재사용을 놓친다"},
+    {"timeout-deadline-moves", "fn take(t: Token) -> i32 { t.id }\n" "async fn f(g: Token) {\n" "    let ok = task::timeout_at(take(g), async |s| { }).await;\n" "    take(g);\n" "}\n",
+     "7:10: [E_MOVE] use of moved value 'g'", "task::timeout_at의 기한 식도 값을 옮긴다. 기한 식을 분석하지 않으면 그 이동을 놓친다"},
+    {"timeout-body-may-be-skipped", "fn take(t: Token) -> i32 { t.id }\n" "async fn f() {\n" "    var x = Token { id: 0 };\n" "    take(x);\n" "    let ok = task::timeout_at(1, async |s| {\n" "        x = Token { id: 1 };\n" "        let inner = task::timeout_at(1, async |t| { }).await;\n" "    }).await;\n" "    take(x);\n" "}\n",
+     "12:10: [E_MOVE] use of moved value 'x'", "시간 제한 본문은 실행되지 않을 수 있다. 본문 안에서 다시 대입했어도 본문 앞에서 옮긴 값은 뒤에서 쓸 수 없다(안쪽 시간 제한이 끝난 뒤에도 바깥 상태로 합친다)"},
+    {"contract-cannot-loan-cell-parameter", "fn read(p: &Cell<i32>) -> i32 { p.get() }\n" "fn f(c: Cell<i32>) -> i32 pre(read(&c) > 0) { 1 }\n",
+     "5:37: [E_MOVE] cannot take a shared Cell reference to 'c': it is only borrowed here", "계약 안의 매개변수는 빌린 값이라 공유 Cell 참조(&c)를 만들 수 없다. 빌린 바인딩을 확인하지 않으면 계약이 매개변수를 빌려줄 수 있다"},
+    {"struct-literal-moves-fields", "fn f(g: Token) {\n" "    let q = Pair { left: g, right: Token { id: 1 } };\n" "    let again = g;\n" "}\n",
+     "6:17: [E_MOVE] use of moved value 'g'", "구조체 리터럴의 필드 값은 이동한다. 필드 식을 분석하지 않으면 리터럴로 옮긴 값의 재사용을 놓친다"},
+    {"diverging-default-argument", "fn take(t: Token) -> i32 { t.id }\n" "fn stop(x: i32 = loop { }) -> i32 { x }\n" "fn f(g: Token) {\n" "    take(g);\n" "    stop();\n" "    take(g);\n" "}\n",
+     "accepted", "기본 인자가 끝나지 않는 호출은 never 타입이라 그 뒤는 도달하지 못한다. 발산하는 식 뒤를 살아 있는 경로로 두면 도달하지 못하는 재사용을 거부한다"},
+    {"consumed-closure-called-before-arguments", "fn consume(t: Token) {}\n" "fn f(t: Token) {\n" "    let once = move |n: i32| { consume(t); };\n" "    once(1);\n" "    once(return);\n" "}\n",
+     "8:5: [E_MOVE] use of moved value 'once'", "호출은 피호출 클로저를 인자보다 먼저 쓴다(왼쪽에서 오른쪽). 이미 소비한 FnOnce 클로저를 다시 부르면 인자가 끝나지 않아도 거부한다. 인자를 평가한 뒤에만 소비를 검사하면 인자가 발산할 때 놓친다"},
+    {"receiver-of-indexed-element", "struct Dial { v: i32; fn read2(&self, n: i32) -> i32 { self.v + n } }\n" "fn drop_all(ps: [Dial; 1]) -> i32 { 0 }\n" "fn f() {\n" "    let ps = [Dial { v: 1 }];\n" "    ps[0].read2(drop_all(ps));\n" "}\n",
+     "8:26: [E_MOVE] cannot move or change 'ps' while a shared structure reference is live", "배열 원소를 공유 수신자로 빌리는 동안 뒤 인자가 배열을 옮기면 거부한다. 인덱스 투영을 벗겨 배열 장소를 찾지 못하면 대여를 놓친다"},
+    {"text-argument-loan-lasts-for-call", "fn show(s: &str, n: i32) { io::println(s); }\n" "fn f() {\n" "    var owner = String::from(\"before\");\n" "    show(&owner, { owner = String::from(\"after\"); 1 });\n" "}\n",
+     "7:20: [E_BORROW] cannot change 'owner' while a shared string reference is live", "앞 인자의 문자열 대여는 호출이 끝날 때까지 이어진다. 인자의 대여를 모으지 않으면 뒤 인자에서 소유자를 바꾸는 것을 놓친다"},
+    {"cell-loan-ends-with-call", "fn read(p: &Cell<i32>) -> i32 { p.get() }\n" "fn f() { var c = Cell::new(0); read(&c); c = Cell::new(1); }\n",
+     "accepted", "호출 인자의 공유 Cell 참조는 호출이 끝나면 풀린다. 정리하지 않으면 호출 뒤 셀을 바꾸는 정상 코드를 거부한다"},
+    {"format-loan-lasts-for-operands", "fn f() {\n" "    var owner = String::from(\"before\");\n" "    io::println(f\"{&owner}{ { owner = String::from(\"after\"); 1 } }\");\n" "}\n",
+     "6:31: [E_BORROW] cannot change 'owner' while a shared string reference is live", "형식 문자열 앞 피연산자의 대여는 뒤 피연산자를 평가하는 동안 이어진다. 피연산자의 대여를 모으지 않으면 뒤에서 소유자를 바꾸는 것을 놓친다"},
+    {"format-loan-ends-with-expression", "fn f() {\n" "    var owner = String::from(\"before\");\n" "    let shown = f\"{&owner}\";\n" "    owner = String::from(\"after\");\n" "    io::println(shown);\n" "}\n",
+     "accepted", "형식 문자열이 만든 소유 문자열은 소유자를 빌리지 않는다. 피연산자의 대여를 식이 끝날 때 풀지 않으면 뒤의 정상 재대입을 거부한다"},
+    {"option-comparison-reads-left", "fn drop_text(s: String?) {}\n" "fn f() -> bool {\n" "    let o: String? = Some(String::from(\"a\"));\n" "    drop_text(o);\n" "    o == None\n" "}\n",
+     "8:5: [E_MOVE] use of moved value 'o'", "Option 비교의 왼쪽도 값을 읽는다. 왼쪽을 검사하지 않으면 옮긴 값의 비교를 놓친다"},
+    {"while-true-exits-only-by-break", "fn take(t: Token) -> i32 { t.id }\n" "fn f() {\n" "    var x = Token { id: 0 };\n" "    take(x);\n" "    while true { x = Token { id: 1 }; break; }\n" "    take(x);\n" "}\n",
+     "accepted", "while true는 break로만 빠져나간다. 머리의 상태를 출구로 보면 본문에서 다시 대입한 값을 옮긴 것으로 본다"},
+    {"continue-drops-loop-local", "fn take(t: Token) -> i32 { t.id }\n" "fn f(c: bool, n: i32) -> i32 {\n" "    for i in 0..n { let t = Token { id: i }; if c { take(t); continue; } }\n" "    0\n" "}\n",
+     "accepted", "continue 앞에서 옮긴 반복문 지역 값은 다음 바퀴의 이동이 아니다. continue 간선에서 지역 바인딩을 지우지 않으면 바퀴마다 새로 만든 값을 여러 번 옮긴다고 본다"},
+    {"break-drops-loop-local", "fn take(t: Token) -> i32 { t.id }\n" "fn f() -> i32 {\n" "    loop { let t = Token { id: 1 }; take(t); break; }\n" "    let u = Token { id: 2 };\n" "    take(u)\n" "}\n",
+     "accepted", "break 앞에서 옮긴 반복문 지역 값은 반복문 뒤의 새 바인딩과 상관없다. break 간선에서 지역 바인딩을 지우지 않으면 그 ID를 다시 받은 새 바인딩을 옮긴 값으로 본다"},
+    {"match-subject-text-loan", "fn f() {\n" "    var owner = String::from(\"a\");\n" "    match &owner { v => { owner = String::from(\"b\"); io::println(v); } }\n" "}\n",
+     "6:27: [E_BORROW] cannot change 'owner' while a shared string reference is live", "문자열 뷰를 대상으로 한 match의 갈래는 그 대여 안에 있다. 대상의 대여를 갈래 스코프에 두지 않으면 갈래 안에서 소유자를 바꾸는 것을 놓친다"},
+    {"scope-binder-shadows-outer", "fn take(t: Token) -> i32 { t.id }\n" "async fn job() {}\n" "async fn f() {\n" "    let s = Token { id: 1 };\n" "    take(s);\n" "    task::scope(async |s| { s.spawn(job()); }).await;\n" "}\n",
+     "accepted", "스코프 바인더는 같은 이름의 바깥 값을 가린다. 바인더를 선언하지 않으면 바인더 사용을 옮긴 바깥 값의 사용으로 본다"},
+    {"scope-body-scope-ends", "async fn f() {\n" "    var c = Cell::new(0);\n" "    {\n" "        let r = &c;\n" "        task::scope(async |s| { }).await;\n" "    }\n" "    c = Cell::new(1);\n" "}\n",
+     "accepted", "task::scope의 스코프는 본문 뒤에 닫힌다. 닫지 않으면 바깥 블록의 Cell 참조가 블록 뒤에도 남아 정상 재대입을 거부한다"},
+    {"index-reads-receiver", "fn f() -> i32 {\n" "    let xs = [Token { id: 1 }];\n" "    let ys = xs;\n" "    xs[0].id\n" "}\n",
+     "7:5: [E_MOVE] use of moved value 'xs'", "인덱스의 수신자도 값을 읽는다. 수신자를 검사하지 않으면 옮긴 배열의 인덱싱을 놓친다"},
+    {"index-holds-only-indexed-field", "fn take(t: Token) -> i32 { t.id }\n" "struct Bag { items: Vec<i32>; tok: Token; }\n" "fn f(bag: Bag) -> i32 {\n" "    bag.items[take(bag.tok)]\n" "}\n",
+     "accepted", "인덱스를 평가하는 동안 막는 것은 인덱싱하는 필드뿐이다. 필드 장소를 찾은 뒤에도 투영을 벗기면 형제 필드의 정상 이동을 거부한다"},
+    {"index-of-call-result", "fn pick(n: i32) -> Vec<i32> { Vec::<i32>::new() }\n" "fn f() -> i32 {\n" "    var n: i32 = 1;\n" "    pick(n)[{ n = 2; 0 }]\n" "}\n",
+     "accepted", "호출 결과를 인덱싱하면 호출 인자는 인덱스 평가 동안 막히지 않는다. 호출 식까지 투영처럼 벗기면 인자 변수의 정상 변경을 거부한다"},
+    {"assignment-under-mutable-receiver", "struct Dial { amount: i32; fn replace(&mut self, n: i32) { self.amount = n; } }\n" "fn f() {\n" "    var dial = Dial { amount: 1 };\n" "    dial.replace({ dial = Dial { amount: 3 }; 2 });\n" "}\n",
+     "7:20: [E_BORROW] cannot access 'dial' while it is borrowed as a mutable method receiver", "배타 수신자로 빌린 값에 인자 안에서 통째로 대입하면 거부한다. 대입 대상의 수신자 대여를 확인하지 않으면 놓친다"},
+    {"index-allows-other-variable", "fn f() -> i32 {\n" "    let xs = Vec::<i32>::new();\n" "    var n: i32 = 1;\n" "    xs[{ n = 2; 0 }]\n" "}\n",
+     "accepted", "인덱스 평가 중에도 수신자가 아닌 변수는 바꿀 수 있다. 바인딩과 경로 겹침 중 하나만 보면 다른 변수의 변경을 충돌로 본다"},
+    {"struct-update-temporary-base", "fn take(t: Token) -> i32 { t.id }\n" "fn mk(t: Token) -> Pair { Pair { left: t, right: Token { id: 2 } } }\n" "fn f(t: Token) {\n" "    take(t);\n" "    let q = Pair { left: Token { id: 3 }, ..mk(t) };\n" "}\n",
+     "8:48: [E_MOVE] use of moved value 't'", "갱신 리터럴의 임시 기반 식도 검사한다. 기반 식을 분석하지 않으면 그 호출 인자로 옮긴 값의 재사용을 놓친다"},
+    {"struct-update-copies-from-moved", "struct Rec { tok: Token; n: i32; }\n" "fn f(r: Rec) {\n" "    let q = r;\n" "    let z = Rec { tok: Token { id: 1 }, ..r };\n" "}\n",
+     "7:43: [E_MOVE] use of moved value 'r'", "갱신 리터럴이 복사하는 필드도 옮긴 기반에서는 읽을 수 없다. 복사 필드를 확인하지 않으면 옮긴 값을 읽는 것을 놓친다"},
+    {"struct-update-several-owned-fields", "struct Trio { left: Token; right: Token; n: i32; }\n" "fn f(t: Trio) {\n" "    let z = Trio { n: 1, ..t };\n" "}\n",
+     "accepted", "갱신 리터럴은 상속하는 소유 필드를 하나씩 옮긴다. 필드 경로를 되돌리지 않으면 두 번째 필드를 첫 필드 아래 경로로 보아 정상 코드를 거부한다"},
 };
 
 void test_ownership() {

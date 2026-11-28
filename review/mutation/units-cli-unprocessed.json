@@ -1,0 +1,542 @@
+{
+ "schema": 1,
+ "tool": "tools/mutate.py",
+ "file": "units.cpp",
+ "source_sha256": "a3f5140b635547f4c9b2324c06689802637d6a083bcb8f2d906ff9889bec1de4",
+ "operators": "toolchain-quality.md 2026-11-27: lt-le, le-lt, gt-ge, ge-gt, eq-ne, ne-eq, and-or, or-and, stmt-del",
+ "mutants": [
+  {
+   "id": "units.cpp:85:31:lt-le",
+   "line": 85,
+   "column": 31,
+   "operator": "lt-le",
+   "original": "for (std::size_t i = 0; i < a.size(); ++i) a[i] -= b[i];",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 320.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 319.4
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:108:31:lt-le",
+   "line": 108,
+   "column": 31,
+   "operator": "lt-le",
+   "original": "for (std::size_t i = 0; i < scale.size(); ++i) {",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 326.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 325.1
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:110:35:stmt-del",
+   "line": 110,
+   "column": 35,
+   "operator": "stmt-del",
+   "original": "num /= base;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 329.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 328.1
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:111:35:stmt-del",
+   "line": 111,
+   "column": 35,
+   "operator": "stmt-del",
+   "original": "den /= base;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 333.8,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 332.7
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:117:23:gt-ge",
+   "line": 117,
+   "column": 23,
+   "operator": "gt-ge",
+   "original": "if (value > kExactLimit / base) return std::nullopt;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 346.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 345.5
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:185:32:lt-le",
+   "line": 185,
+   "column": 32,
+   "operator": "lt-le",
+   "original": "out += (u >= 0x20 && u < 0x7f) ? text[i] : '?';",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 344.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 343.5
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:260:13:stmt-del",
+   "line": 260,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "skip_blanks();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 362.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 361.0
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:310:68:ge-gt",
+   "line": 310,
+   "column": 68,
+   "operator": "ge-gt",
+   "original": "(u >= '0' && u <= '9') || c == '_' || c == '%' || u >= 0x80;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 348.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 347.4
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:317:56:ge-gt",
+   "line": 317,
+   "column": 56,
+   "operator": "ge-gt",
+   "original": "(u >= '0' && u <= '9') || c == '_' || u >= 0x80;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 358.8,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 357.6
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:333:23:gt-ge",
+   "line": 333,
+   "column": 23,
+   "operator": "gt-ge",
+   "original": "while (suffix > start && is_digit(text_[suffix - 1])) --suffix;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 350.0,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 348.8
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:335:20:lt-le",
+   "line": 335,
+   "column": 20,
+   "operator": "lt-le",
+   "original": "if (suffix < index_ && (find_atom(prefix) || prefix == \"mcg\" || prefix == \"cc\")) index_ = suffix;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 337.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 336.6
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:380:27:eq-ne",
+   "line": 380,
+   "column": 27,
+   "operator": "eq-ne",
+   "original": "if (c == '(' || c == ')') {",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 345.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 344.9
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:384:37:eq-ne",
+   "line": 384,
+   "column": 37,
+   "operator": "eq-ne",
+   "original": "const std::string what = (c == '/' || c == '.')",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 332.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 331.3
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:384:44:or-and",
+   "line": 384,
+   "column": 44,
+   "operator": "or-and",
+   "original": "const std::string what = (c == '/' || c == '.')",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 336.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 335.3
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:384:49:eq-ne",
+   "line": 384,
+   "column": 49,
+   "operator": "eq-ne",
+   "original": "const std::string what = (c == '/' || c == '.')",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 362.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 361.5
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:441:13:stmt-del",
+   "line": 441,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "skip_blanks();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 353.8,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 352.5
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:471:27:stmt-del",
+   "line": 471,
+   "column": 27,
+   "operator": "stmt-del",
+   "original": "out += '.';",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 381.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 380.4
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:473:21:stmt-del",
+   "line": 473,
+   "column": 21,
+   "operator": "stmt-del",
+   "original": "out += \"^\" + std::to_string(e);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 365.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 363.9
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:476:5:stmt-del",
+   "line": 476,
+   "column": 5,
+   "operator": "stmt-del",
+   "original": "part(\"length\", d.length);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 345.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 344.5
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:477:5:stmt-del",
+   "line": 477,
+   "column": 5,
+   "operator": "stmt-del",
+   "original": "part(\"temperature\", d.temperature);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 347.5,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 346.4
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:591:18:eq-ne",
+   "line": 591,
+   "column": 18,
+   "operator": "eq-ne",
+   "original": "(context == IntegerUnitContext::Cast ? \" with `as`: \" : \" in a duration literal: \");",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 353.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 352.7
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:639:40:gt-ge",
+   "line": 639,
+   "column": 40,
+   "operator": "gt-ge",
+   "original": "std::string& side = it->second > 0 ? numerator : denominator;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 325.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 324.3
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:641:28:lt-le",
+   "line": 641,
+   "column": 28,
+   "operator": "lt-le",
+   "original": "if (it->second < 0) side += '/';",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 320.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 319.4
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:646:30:gt-ge",
+   "line": 646,
+   "column": 30,
+   "operator": "gt-ge",
+   "original": "if (compact && power > 1) side += std::to_string(power);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 332.0,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 330.9
+    }
+   ]
+  },
+  {
+   "id": "units.cpp:654:25:le-lt",
+   "line": 654,
+   "column": 25,
+   "operator": "le-lt",
+   "original": "if (expanded.size() <= kMaxUnitTextLength && factors <= kMaxTerms) return expanded;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 343.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 342.8
+    }
+   ]
+  }
+ ],
+ "sample": {
+  "sites_total": 239,
+  "note": "진단용 --suites 실행의 결과다. 판정한 변이만 담고, 판정 묶음이 등록한 것과 달라 기준선 점수에 넣지 않는다",
+  "selection": "측정 1의 미처리 생존 변이 25건 전부(2026-11-28)"
+ },
+ "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+ "tests_dirty": [],
+ "plan": [
+  {
+   "suite": "cli",
+   "selection": null,
+   "include": [],
+   "exclude": [
+    {
+     "test": "PrototypeCLI.test_repl_native_session_commands_show_interactive_prompts",
+     "reason": "샌드박스의 os.openpty 권한 오류"
+    }
+   ]
+  }
+ ],
+ "workers": 1,
+ "baseline": [
+  {
+   "suite": "cli",
+   "seconds": 341.8,
+   "tests_run": 692
+  }
+ ],
+ "timeouts": {
+  "cli": 1085.4
+ },
+ "updated": "2026-11-28",
+ "elapsed_last_run_seconds": 8605.0
+}

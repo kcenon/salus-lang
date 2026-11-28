@@ -213,35 +213,23 @@
    "column": 54,
    "operator": "eq-ne",
    "original": "params.push_back(declare(p.name, (p.name == \"self\" && fn.name.starts_with('~')) ||",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.5,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.9
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.3
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.7
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -270,7 +258,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -383,33 +405,31 @@
    "original": "p.name == \"self\" && fn.mutable_receiver()));",
    "status": "survived",
    "killed_by": null,
-   "seconds": 30.5,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 28.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 8.0
+     "seconds": 7.4
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 5.0
+     "seconds": 5.6
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 15.0
+     "seconds": 13.6
     }
    ],
    "previous": [
@@ -437,6 +457,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -449,33 +497,31 @@
    "original": "p.name == \"self\" && fn.mutable_receiver()));",
    "status": "survived",
    "killed_by": null,
-   "seconds": 30.6,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 33.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.9
+     "seconds": 7.4
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 5.1
+     "seconds": 10.1
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 15.0
+     "seconds": 13.4
     }
    ],
    "previous": [
@@ -503,6 +549,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -614,33 +688,31 @@
    "original": "in_contract_ = true;",
    "status": "survived",
    "killed_by": null,
-   "seconds": 30.5,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 34.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.9
+     "seconds": 7.5
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 5.0
+     "seconds": 10.2
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 15.0
+     "seconds": 14.2
     }
    ],
    "previous": [
@@ -668,6 +740,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -830,33 +930,31 @@
    "original": "state_ = State{};",
    "status": "survived",
    "killed_by": null,
-   "seconds": 30.0,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 29.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.7
+     "seconds": 7.0
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 4.2
+     "seconds": 6.0
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 16.0
+     "seconds": 14.4
     }
    ],
    "previous": [
@@ -884,6 +982,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -994,35 +1120,23 @@
    "column": 37,
    "operator": "stmt-del",
    "original": "declare(c.binding, true);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.6,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.8
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 4.2
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.5
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -1051,7 +1165,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -1094,35 +1242,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "scopes_.pop_back();",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.6,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.7
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 4.2
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.5
+     "status": "failed",
+     "seconds": 7.0
     }
    ],
    "previous": [
@@ -1151,7 +1287,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -1162,33 +1332,31 @@
    "original": "scopes_.pop_back();",
    "status": "survived",
    "killed_by": null,
-   "seconds": 31.4,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 30.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 9.2
+     "seconds": 7.0
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.5
+     "seconds": 6.1
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 15.7
+     "seconds": 14.9
     }
    ],
    "previous": [
@@ -1216,6 +1384,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -1858,33 +2054,31 @@
    "original": "state_.moved.erase(entry.second);",
    "status": "survived",
    "killed_by": null,
-   "seconds": 28.3,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 30.5,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.6
+     "seconds": 6.9
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.7
+     "seconds": 6.2
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 14.4
+     "seconds": 15.1
     }
    ],
    "previous": [
@@ -1912,6 +2106,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -2158,35 +2380,23 @@
    "column": 38,
    "operator": "and-or",
    "original": "if (s.values.size() == 2 && !facts_(s.values.front()).pattern_exhaustive) {",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.5,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.5
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.7
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.1
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -2215,7 +2425,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -2321,35 +2565,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "text_loan_owners(facts_(s.values.front()), scopes_.back().text_loan_owners);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.1,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.5
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.5
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.0
+     "status": "failed",
+     "seconds": 7.0
     }
    ],
    "previous": [
@@ -2378,7 +2610,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -2445,35 +2711,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "state_.live = false;",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.0,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.6
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.7
+     "status": "failed",
+     "seconds": 7.0
     }
    ],
    "previous": [
@@ -2502,7 +2756,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -2825,35 +3113,23 @@
    "column": 32,
    "operator": "stmt-del",
    "original": "expr(target, Mode::Borrow);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 30.2,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.4
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.8
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 16.4
+     "status": "failed",
+     "seconds": 7.0
     }
    ],
    "previous": [
@@ -2882,7 +3158,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -2956,35 +3266,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "observe_parameter(place, CaptureAccess::Mutate);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.0,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.6
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.6
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.7
+     "status": "failed",
+     "seconds": 7.0
     }
    ],
    "previous": [
@@ -3013,7 +3311,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -3097,35 +3429,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "text_operands(e, Mode::Borrow);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.1,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.5
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.6
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.8
+     "status": "failed",
+     "seconds": 7.0
     }
    ],
    "previous": [
@@ -3154,7 +3474,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -3298,35 +3652,23 @@
    "column": 21,
    "operator": "stmt-del",
    "original": "observe_parameter(receiver, CaptureAccess::Mutate);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.1,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.0,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.3
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.1
+     "status": "failed",
+     "seconds": 6.9
     }
    ],
    "previous": [
@@ -3355,7 +3697,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -3460,35 +3836,23 @@
    "column": 24,
    "operator": "eq-ne",
    "original": "if (e.text == \"spawn\" || e.text == \"spawn_parallel\") suspension(e.pos);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.6,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.0,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.2
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.8
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.4
+     "status": "failed",
+     "seconds": 6.9
     }
    ],
    "previous": [
@@ -3517,7 +3881,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -3526,35 +3924,23 @@
    "column": 35,
    "operator": "or-and",
    "original": "if (e.text == \"spawn\" || e.text == \"spawn_parallel\") suspension(e.pos);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.2,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.0,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.7
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.8
+     "status": "failed",
+     "seconds": 6.9
     }
    ],
    "previous": [
@@ -3583,7 +3969,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -3592,35 +4012,28 @@
    "column": 45,
    "operator": "eq-ne",
    "original": "if (e.text == \"spawn\" || e.text == \"spawn_parallel\") suspension(e.pos);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.3,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 19.0,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.6
+     "seconds": 7.0
     },
     {
      "suite": "claims",
-     "status": "passed",
-     "seconds": 3.3
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.0
+     "status": "failed",
+     "seconds": 9.8
     }
    ],
    "previous": [
@@ -3649,7 +4062,43 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "claims",
+     "failed_tests": [
+      "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-70/accept-valid-ends.sal')",
+      "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-70/accept-valid-ends.sal', engine='native')"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-70/accept-valid-ends.sal')",
+    "test_accepted_programs_print_the_derived_output (__main__.ClaimCases) (case='CL-70/accept-valid-ends.sal', engine='native')"
    ]
   },
   {
@@ -3658,35 +4107,23 @@
    "column": 66,
    "operator": "stmt-del",
    "original": "suspension(e.pos);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.2,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.6
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.5
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.9
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -3715,7 +4152,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -3850,35 +4321,23 @@
    "column": 30,
    "operator": "stmt-del",
    "original": "record_return();",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.2,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.1
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.7
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.0
+     "status": "failed",
+     "seconds": 7.0
     }
    ],
    "previous": [
@@ -3907,7 +4366,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -3916,35 +4409,23 @@
    "column": 17,
    "operator": "stmt-del",
    "original": "expr(e.args.front(), Mode::Move);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 27.6,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.4
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.6
+     "status": "failed",
+     "seconds": 6.8
     }
    ],
    "previous": [
@@ -3973,7 +4454,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -3982,35 +4497,23 @@
    "column": 34,
    "operator": "stmt-del",
    "original": "record_return();",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 27.8,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.3
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.3
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.9
+     "status": "failed",
+     "seconds": 6.8
     }
    ],
    "previous": [
@@ -4039,7 +4542,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -4048,35 +4585,23 @@
    "column": 17,
    "operator": "stmt-del",
    "original": "expr(e.args.back(), Mode::Move);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.0,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.3
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.1
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -4105,7 +4630,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -4451,35 +5010,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "state_.live = false;",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.5,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.9
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 4.1
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.2
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -4508,7 +5055,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -4742,35 +5323,23 @@
    "column": 48,
    "operator": "eq-ne",
    "original": "if (e.kind == K::IfLet && &arm == &e.arms.back() && facts_(e.args.front()).pattern_exhaustive) break;",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.4,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.8
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.3
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.6
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -4799,7 +5368,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -4808,35 +5411,23 @@
    "column": 66,
    "operator": "and-or",
    "original": "if (e.kind == K::IfLet && &arm == &e.arms.back() && facts_(e.args.front()).pattern_exhaustive) break;",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.3,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.8
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.3
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.6
+     "status": "failed",
+     "seconds": 7.0
     }
    ],
    "previous": [
@@ -4865,7 +5456,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -5167,35 +5792,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "scope_body(e);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.0,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.7
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.7
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -5224,7 +5837,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -5233,35 +5880,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "expr(e.args.front(), Mode::Move);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.6,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.3
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 4.0
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.0
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -5290,7 +5925,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -5401,35 +6070,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "timeouts_.pop_back();",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 27.8,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.7
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.3
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.6
+     "status": "failed",
+     "seconds": 7.2
     }
    ],
    "previous": [
@@ -5458,7 +6115,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -5493,33 +6184,31 @@
    "original": "use_place(source, e);",
    "status": "survived",
    "killed_by": null,
-   "seconds": 27.9,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 29.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.5
+     "seconds": 6.9
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.3
+     "seconds": 6.4
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 14.6
+     "seconds": 14.2
     }
    ],
    "previous": [
@@ -5547,6 +6236,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -5721,35 +6438,23 @@
    "column": 21,
    "operator": "stmt-del",
    "original": "fail(owner.pos, \"cannot take a shared Cell reference to '\" + owner.text + \"': it is only borrowed here\");",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.1,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.4
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.0
+     "status": "failed",
+     "seconds": 7.0
     }
    ],
    "previous": [
@@ -5778,7 +6483,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -5855,35 +6594,23 @@
    "column": 47,
    "operator": "stmt-del",
    "original": "expr(a, Mode::Move);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.1,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
+     "status": "failed",
      "seconds": 7.2
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.8
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.8
     }
    ],
    "previous": [
@@ -5912,7 +6639,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -5945,35 +6706,23 @@
    "column": 48,
    "operator": "stmt-del",
    "original": "state_.live = false;",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 27.7,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.6
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.6
+     "status": "failed",
+     "seconds": 7.2
     }
    ],
    "previous": [
@@ -6002,7 +6751,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -6093,35 +6876,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "use_place(*closure, e);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.1,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.5
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.3
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.0
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -6150,7 +6921,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -6161,33 +6966,31 @@
    "original": "require_writable(*closure, e.pos, true);",
    "status": "survived",
    "killed_by": null,
-   "seconds": 27.8,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 29.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.4
+     "seconds": 7.1
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.4
+     "seconds": 6.1
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 14.8
+     "seconds": 14.3
     }
    ],
    "previous": [
@@ -6215,6 +7018,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -6820,35 +7651,23 @@
    "column": 63,
    "operator": "or-and",
    "original": "(projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index))",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 31.5,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 9.1
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 4.7
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.5
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -6877,7 +7696,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -7024,33 +7877,31 @@
    "original": "if (held.var == place.var && overlaps(held.path, place.path))",
    "status": "survived",
    "killed_by": null,
-   "seconds": 31.0,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 29.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 9.3
+     "seconds": 7.0
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.8
+     "seconds": 6.2
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 15.0
+     "seconds": 14.5
     }
    ],
    "previous": [
@@ -7078,6 +7929,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -7204,35 +8083,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "text_loan_owners(facts_(argument), text_call_loans_);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 30.8,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 9.0
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.3
+     "status": "failed",
+     "seconds": 7.2
     }
    ],
    "previous": [
@@ -7261,7 +8128,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -7272,33 +8173,31 @@
    "original": "call_borrows_.resize(exclusive_base);",
    "status": "survived",
    "killed_by": null,
-   "seconds": 30.9,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 29.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 8.9
+     "seconds": 6.8
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.4
+     "seconds": 6.4
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 15.4
+     "seconds": 14.3
     }
    ],
    "previous": [
@@ -7326,6 +8225,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -7336,35 +8263,23 @@
    "column": 9,
    "operator": "stmt-del",
    "original": "shared_call_loans_.resize(shared_base);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.2,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 8.0
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.9
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.1
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -7393,7 +8308,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -7496,33 +8445,31 @@
    "original": "if (closure && state_.live && checked.closure_call == CaptureAccess::Consume)",
    "status": "survived",
    "killed_by": null,
-   "seconds": 30.0,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 29.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.7
+     "seconds": 6.9
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 5.0
+     "seconds": 5.9
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 14.9
+     "seconds": 14.7
     }
    ],
    "previous": [
@@ -7550,6 +8497,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -7562,33 +8537,31 @@
    "original": "if (closure && state_.live && checked.closure_call == CaptureAccess::Consume)",
    "status": "survived",
    "killed_by": null,
-   "seconds": 28.8,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 29.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.9
+     "seconds": 7.0
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.5
+     "seconds": 5.8
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 15.2
+     "seconds": 14.4
     }
    ],
    "previous": [
@@ -7616,6 +8589,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -7728,35 +8729,23 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "text_loan_owners(facts_(arg), text_call_loans_);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.2,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.8
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.6
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.4
+     "status": "failed",
+     "seconds": 7.2
     }
    ],
    "previous": [
@@ -7785,7 +8774,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -7794,35 +8817,23 @@
    "column": 9,
    "operator": "stmt-del",
    "original": "text_call_loans_.resize(base);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 30.2,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 8.5
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 5.0
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.4
+     "status": "failed",
+     "seconds": 7.2
     }
    ],
    "previous": [
@@ -7851,7 +8862,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -7860,35 +8905,23 @@
    "column": 9,
    "operator": "stmt-del",
    "original": "expr(left, Mode::Borrow);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.3,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.4
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.3
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.5
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -7917,7 +8950,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -7994,35 +9061,28 @@
    "column": 65,
    "operator": "or-and",
    "original": "while (!place && (projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index)) {",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.6,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 15.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.3
+     "seconds": 7.1
     },
     {
      "suite": "claims",
-     "status": "passed",
-     "seconds": 4.9
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.5
+     "status": "failed",
+     "seconds": 6.5
     }
    ],
    "previous": [
@@ -8051,7 +9111,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "claims",
+     "failed_tests": [
+      "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-compare-option-of-indexed-element.sal')"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-compare-option-of-indexed-element.sal')"
    ]
   },
   {
@@ -8094,35 +9188,28 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "projection = &projection->args.front();",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.3,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 79.8,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.2
+     "seconds": 7.1
     },
     {
      "suite": "claims",
-     "status": "passed",
-     "seconds": 4.8
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.7
+     "status": "failed",
+     "seconds": 70.7
     }
    ],
    "previous": [
@@ -8151,7 +9238,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "claims",
+     "failed_tests": [
+      "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-compare-option-of-indexed-element.sal')"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-compare-option-of-indexed-element.sal')"
    ]
   },
   {
@@ -8160,35 +9281,28 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "place = place_of(*projection);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 27.9,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 19.5,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.5
+     "seconds": 7.1
     },
     {
      "suite": "claims",
-     "status": "passed",
-     "seconds": 3.7
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.6
+     "status": "failed",
+     "seconds": 10.4
     }
    ],
    "previous": [
@@ -8217,7 +9331,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "claims",
+     "failed_tests": [
+      "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-compare-option-of-indexed-element.sal')"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-compare-option-of-indexed-element.sal')"
    ]
   },
   {
@@ -8566,35 +9714,23 @@
    "column": 25,
    "operator": "and-or",
    "original": "if (!always && state_.live) flow.exits = state_;",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.1,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.5
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.8
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.6
+     "status": "failed",
+     "seconds": 6.5
     }
    ],
    "previous": [
@@ -8623,7 +9759,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -9185,33 +10355,31 @@
    "original": "iterated_vectors_.pop_back();",
    "status": "survived",
    "killed_by": null,
-   "seconds": 27.9,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 29.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.5
+     "seconds": 6.9
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.4
+     "seconds": 6.1
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 14.7
+     "seconds": 14.5
     }
    ],
    "previous": [
@@ -9239,6 +10407,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -9387,160 +10583,26 @@
    "original": "bindings_.resize(first_local);",
    "status": "survived",
    "killed_by": null,
-   "seconds": 27.6,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 29.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.3
+     "seconds": 7.0
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.7
-    }
-   ],
-   "previous": [
-    {
-     "status": "survived",
-     "killed_by": null,
-     "judged": "2026-11-27",
-     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
-     "tests_dirty": [
-      "tests/verify/test_coverage_tool.py",
-      "tests/verify/test_mutate_tool.py",
-      "tests/verify/test_verify.py"
-     ]
-    },
-    {
-     "status": "survived",
-     "killed_by": null,
-     "judged": "2026-11-27",
-     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
-     "tests_dirty": [
-      "tests/claims/CL-31/reject-else-move.sal",
-      "tests/claims/CL-31/reject-later-arm-move.sal",
-      "tests/unit/frontend.cpp",
-      "tests/unit/test_frontend.py",
-      "tests/verify/test_coverage_tool.py",
-      "tests/verify/test_mutate_tool.py",
-      "tests/verify/test_verify.py"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "ownership.cpp:576:13:stmt-del",
-   "line": 576,
-   "column": 13,
-   "operator": "stmt-del",
-   "original": "flow.repeats.moved.erase(flow.repeats.moved.lower_bound(first_local), flow.repeats.moved.end());",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.7,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
-   "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
-    "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
-   ],
-   "suites": [
-    {
-     "suite": "unit",
-     "status": "passed",
-     "seconds": 7.7
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.7
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.2
-    }
-   ],
-   "previous": [
-    {
-     "status": "survived",
-     "killed_by": null,
-     "judged": "2026-11-27",
-     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
-     "tests_dirty": [
-      "tests/verify/test_coverage_tool.py",
-      "tests/verify/test_mutate_tool.py",
-      "tests/verify/test_verify.py"
-     ]
-    },
-    {
-     "status": "survived",
-     "killed_by": null,
-     "judged": "2026-11-27",
-     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
-     "tests_dirty": [
-      "tests/claims/CL-31/reject-else-move.sal",
-      "tests/claims/CL-31/reject-later-arm-move.sal",
-      "tests/unit/frontend.cpp",
-      "tests/unit/test_frontend.py",
-      "tests/verify/test_coverage_tool.py",
-      "tests/verify/test_mutate_tool.py",
-      "tests/verify/test_verify.py"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "ownership.cpp:577:13:stmt-del",
-   "line": 577,
-   "column": 13,
-   "operator": "stmt-del",
-   "original": "flow.exits.moved.erase(flow.exits.moved.lower_bound(first_local), flow.exits.moved.end());",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.5,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
-   "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
-    "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
-   ],
-   "suites": [
-    {
-     "suite": "unit",
-     "status": "passed",
-     "seconds": 7.7
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.5
+     "seconds": 5.7
     },
     {
      "suite": "cli",
@@ -9574,7 +10636,211 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ]
+  },
+  {
+   "id": "ownership.cpp:576:13:stmt-del",
+   "line": 576,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "flow.repeats.moved.erase(flow.repeats.moved.lower_bound(first_local), flow.repeats.moved.end());",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.0,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py"
+   ],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 6.8
+    }
+   ],
+   "previous": [
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
+   ]
+  },
+  {
+   "id": "ownership.cpp:577:13:stmt-del",
+   "line": 577,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "flow.exits.moved.erase(flow.exits.moved.lower_bound(first_local), flow.exits.moved.end());",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
+    "tests/unit/frontend.cpp",
+    "tests/unit/test_frontend.py"
+   ],
+   "suites": [
+    {
+     "suite": "unit",
+     "status": "failed",
+     "seconds": 6.9
+    }
+   ],
+   "previous": [
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
+    }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -9803,33 +11069,31 @@
    "original": "if (id >= timeout.first_local) break;",
    "status": "survived",
    "killed_by": null,
-   "seconds": 28.8,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 30.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.6
+     "seconds": 7.0
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.8
+     "seconds": 5.7
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 15.1
+     "seconds": 15.4
     }
    ],
    "previous": [
@@ -9857,6 +11121,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -10239,35 +11531,23 @@
    "column": 22,
    "operator": "stmt-del",
    "original": "text_loan_owners(facts_(*subject), scopes_.back().text_loan_owners);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.5,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.4
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.7
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.9
+     "status": "failed",
+     "seconds": 6.8
     }
    ],
    "previous": [
@@ -10296,7 +11576,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -10355,33 +11669,31 @@
    "original": "state_.moved.erase(id);",
    "status": "survived",
    "killed_by": null,
-   "seconds": 29.5,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 30.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.6
+     "seconds": 7.1
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.7
+     "seconds": 6.1
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 16.1
+     "seconds": 14.3
     }
    ],
    "previous": [
@@ -10409,6 +11721,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -10421,33 +11761,31 @@
    "original": "scopes_.pop_back();",
    "status": "survived",
    "killed_by": null,
-   "seconds": 29.7,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 29.5,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.6
+     "seconds": 7.1
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.6
+     "seconds": 5.6
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 16.3
+     "seconds": 14.4
     }
    ],
    "previous": [
@@ -10475,6 +11813,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -10519,35 +11885,23 @@
    "column": 9,
    "operator": "stmt-del",
    "original": "declare(e.text, true);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.8,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.8,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.6
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.9
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 16.1
+     "status": "failed",
+     "seconds": 6.8
     }
    ],
    "previous": [
@@ -10576,7 +11930,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -10619,35 +12007,23 @@
    "column": 9,
    "operator": "stmt-del",
    "original": "scopes_.pop_back();",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.7,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.5
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.8
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 16.1
+     "status": "failed",
+     "seconds": 6.8
     }
    ],
    "previous": [
@@ -10676,7 +12052,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -10781,35 +12191,23 @@
    "column": 9,
    "operator": "stmt-del",
    "original": "expr(*receiver, Mode::Borrow);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 31.1,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.8,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 9.3
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 4.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.3
+     "status": "failed",
+     "seconds": 6.8
     }
    ],
    "previous": [
@@ -10838,7 +12236,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -10847,35 +12279,23 @@
    "column": 50,
    "operator": "and-or",
    "original": "while (!(held = place_of(*receiver)) &&",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 30.9,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 9.2
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.8
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.3
+     "status": "failed",
+     "seconds": 6.8
     }
    ],
    "previous": [
@@ -10904,7 +12324,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -10913,35 +12367,23 @@
    "column": 36,
    "operator": "eq-ne",
    "original": "(receiver->kind == Expr::Kind::Field || receiver->kind == Expr::Kind::Index))",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 30.7,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 8.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 9.2
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.7
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.1
+     "status": "failed",
+     "seconds": 6.8
     }
    ],
    "previous": [
@@ -10970,7 +12412,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -10979,35 +12455,28 @@
    "column": 57,
    "operator": "or-and",
    "original": "(receiver->kind == Expr::Kind::Field || receiver->kind == Expr::Kind::Index))",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 30.7,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 15.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 9.2
+     "seconds": 6.9
     },
     {
      "suite": "claims",
-     "status": "passed",
-     "seconds": 3.8
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.1
+     "status": "failed",
+     "seconds": 6.4
     }
    ],
    "previous": [
@@ -11036,7 +12505,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "claims",
+     "failed_tests": [
+      "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-index-moves-array.sal')"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-index-moves-array.sal')"
    ]
   },
   {
@@ -11045,35 +12548,23 @@
    "column": 75,
    "operator": "eq-ne",
    "original": "(receiver->kind == Expr::Kind::Field || receiver->kind == Expr::Kind::Index))",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.6,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 8.1
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 4.0
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.3
+     "status": "failed",
+     "seconds": 7.1
     }
    ],
    "previous": [
@@ -11102,7 +12593,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -11111,35 +12636,28 @@
    "column": 17,
    "operator": "stmt-del",
    "original": "receiver = &receiver->args.front();",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.3,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 76.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 8.1
+     "seconds": 7.5
     },
     {
      "suite": "claims",
-     "status": "passed",
-     "seconds": 3.9
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 15.1
+     "status": "failed",
+     "seconds": 66.3
     }
    ],
    "previous": [
@@ -11168,7 +12686,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "claims",
+     "failed_tests": [
+      "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-index-moves-array.sal')"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-index-moves-array.sal')"
    ]
   },
   {
@@ -11259,35 +12811,23 @@
    "column": 9,
    "operator": "stmt-del",
    "original": "require_receiver_access(place, pos);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 29.4,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 8.1
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.9
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.9
+     "status": "failed",
+     "seconds": 7.4
     }
    ],
    "previous": [
@@ -11316,7 +12856,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -11362,32 +12936,30 @@
    "status": "survived",
    "killed_by": null,
    "seconds": 29.5,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 8.1
+     "seconds": 7.1
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.7
+     "seconds": 5.7
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 14.9
+     "seconds": 14.6
     }
    ],
    "previous": [
@@ -11415,6 +12987,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -11816,35 +13416,23 @@
    "column": 39,
    "operator": "and-or",
    "original": "if (held.var == place.var && overlaps(held.path, place.path))",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.0,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 11.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.7
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.7
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.5
+     "status": "failed",
+     "seconds": 8.8
     }
    ],
    "previous": [
@@ -11873,7 +13461,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -12189,35 +13811,28 @@
    "column": 27,
    "operator": "ne-eq",
    "original": "if (cur->kind != Expr::Kind::Field) break;",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.0,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 15.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.6
+     "seconds": 6.9
     },
     {
      "suite": "claims",
-     "status": "passed",
-     "seconds": 3.5
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.7
+     "status": "failed",
+     "seconds": 6.1
     }
    ],
    "previous": [
@@ -12246,7 +13861,38 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-move-field-inside-destructor-temporary.sal')"
    ]
   },
   {
@@ -12255,35 +13901,28 @@
    "column": 13,
    "operator": "stmt-del",
    "original": "cur = &cur->args.front();",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.2,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "claims",
+   "seconds": 74.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.6
+     "seconds": 6.8
     },
     {
      "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.9
+     "status": "failed",
+     "seconds": 65.5
     }
    ],
    "previous": [
@@ -12312,7 +13951,38 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "timeout",
+     "killed_by": "claims",
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_rejected_programs_are_diagnosed_and_never_run (__main__.ClaimCases) (case='CL-31/reject-move-field-inside-destructor-temporary.sal')"
    ]
   },
   {
@@ -12396,35 +14066,23 @@
    "column": 21,
    "operator": "stmt-del",
    "original": "expr(base, Mode::Borrow);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.2,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 10.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.6
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.4
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.9
+     "status": "failed",
+     "seconds": 8.3
     }
    ],
    "previous": [
@@ -12453,7 +14111,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -12598,35 +14290,23 @@
    "column": 22,
    "operator": "stmt-del",
    "original": "use_place(*place, base);",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 28.1,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 10.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.7
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.7
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.4
+     "status": "failed",
+     "seconds": 7.9
     }
    ],
    "previous": [
@@ -12655,7 +14335,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -12664,35 +14378,23 @@
    "column": 17,
    "operator": "stmt-del",
    "original": "place->path.pop_back();",
-   "status": "survived",
-   "killed_by": null,
-   "seconds": 27.6,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "status": "killed",
+   "killed_by": "unit",
+   "seconds": 9.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
-     "status": "passed",
-     "seconds": 7.6
-    },
-    {
-     "suite": "claims",
-     "status": "passed",
-     "seconds": 3.5
-    },
-    {
-     "suite": "cli",
-     "status": "passed",
-     "seconds": 14.3
+     "status": "failed",
+     "seconds": 7.2
     }
    ],
    "previous": [
@@ -12721,7 +14423,41 @@
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
      ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "killed",
+     "killed_by": "unit",
+     "failed_tests": [
+      "test_frontend_tables (__main__.FrontendUnit)"
+     ],
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
+     ]
     }
+   ],
+   "failed_tests": [
+    "test_frontend_tables (__main__.FrontendUnit)"
    ]
   },
   {
@@ -12766,33 +14502,31 @@
    "original": "if (!state_.live || p.var < 0) return;",
    "status": "survived",
    "killed_by": null,
-   "seconds": 27.7,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 28.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.6
+     "seconds": 7.1
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.4
+     "seconds": 5.6
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 14.4
+     "seconds": 13.7
     }
    ],
    "previous": [
@@ -12820,6 +14554,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -13203,33 +14965,31 @@
    "original": "if (queries_.parameter_access && place.var >= 0 && place.var < parameter_count_)",
    "status": "survived",
    "killed_by": null,
-   "seconds": 27.7,
-   "judged": "2026-11-27",
-   "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+   "seconds": 28.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
    "tests_dirty": [
-    "tests/claims/CL-31/reject-else-move.sal",
-    "tests/claims/CL-31/reject-later-arm-move.sal",
+    "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+    "tests/claims/CL-31/reject-index-moves-array.sal",
+    "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
     "tests/unit/frontend.cpp",
-    "tests/unit/test_frontend.py",
-    "tests/verify/test_coverage_tool.py",
-    "tests/verify/test_mutate_tool.py",
-    "tests/verify/test_verify.py"
+    "tests/unit/test_frontend.py"
    ],
    "suites": [
     {
      "suite": "unit",
      "status": "passed",
-     "seconds": 7.6
+     "seconds": 6.9
     },
     {
      "suite": "claims",
      "status": "passed",
-     "seconds": 3.4
+     "seconds": 5.5
     },
     {
      "suite": "cli",
      "status": "passed",
-     "seconds": 14.4
+     "seconds": 13.6
     }
    ],
    "previous": [
@@ -13257,6 +15017,34 @@
       "tests/verify/test_coverage_tool.py",
       "tests/verify/test_mutate_tool.py",
       "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-27",
+     "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+     "tests_dirty": [
+      "tests/claims/CL-31/reject-else-move.sal",
+      "tests/claims/CL-31/reject-later-arm-move.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py",
+      "tests/verify/test_coverage_tool.py",
+      "tests/verify/test_mutate_tool.py",
+      "tests/verify/test_verify.py"
+     ]
+    },
+    {
+     "status": "survived",
+     "killed_by": null,
+     "judged": "2026-11-28",
+     "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+     "tests_dirty": [
+      "tests/claims/CL-31/accept-move-field-of-temporary.sal",
+      "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+      "tests/claims/CL-31/reject-index-moves-array.sal",
+      "tests/unit/frontend.cpp",
+      "tests/unit/test_frontend.py"
      ]
     }
    ]
@@ -13610,15 +15398,13 @@
    ]
   }
  ],
- "commit": "803997ea273ddca040226fb87e7cee5a6c4501b9",
+ "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
  "tests_dirty": [
-  "tests/claims/CL-31/reject-else-move.sal",
-  "tests/claims/CL-31/reject-later-arm-move.sal",
+  "tests/claims/CL-31/reject-compare-option-of-indexed-element.sal",
+  "tests/claims/CL-31/reject-index-moves-array.sal",
+  "tests/claims/CL-31/reject-move-field-inside-destructor-temporary.sal",
   "tests/unit/frontend.cpp",
-  "tests/unit/test_frontend.py",
-  "tests/verify/test_coverage_tool.py",
-  "tests/verify/test_mutate_tool.py",
-  "tests/verify/test_verify.py"
+  "tests/unit/test_frontend.py"
  ],
  "plan": [
   {
@@ -13704,32 +15490,37 @@
     "PrototypeCLI.test_vector_type_and_move_diagnostics_keep_user_positions",
     "PrototypeCLI.test_while_loops_check_outer_moves_on_back_edges_and_exits"
    ],
-   "exclude": []
+   "exclude": [
+    {
+     "test": "PrototypeCLI.test_repl_native_session_commands_show_interactive_prompts",
+     "reason": "샌드박스의 os.openpty 권한 오류"
+    }
+   ]
   }
  ],
- "workers": 4,
+ "workers": 3,
  "baseline": [
   {
    "suite": "unit",
-   "seconds": 6.5,
+   "seconds": 6.3,
    "tests_run": 3
   },
   {
    "suite": "claims",
-   "seconds": 4.9,
+   "seconds": 5.5,
    "tests_run": 4
   },
   {
    "suite": "cli",
-   "seconds": 13.7,
+   "seconds": 13.3,
    "tests_run": 63
   }
  ],
  "timeouts": {
-  "unit": 79.5,
-  "claims": 74.7,
-  "cli": 101.1
+  "unit": 78.9,
+  "claims": 76.5,
+  "cli": 99.9
  },
- "updated": "2026-11-27",
- "elapsed_last_run_seconds": 559.8
+ "updated": "2026-11-28",
+ "elapsed_last_run_seconds": 250.8
 }

@@ -33,6 +33,110 @@
    "reason": "residual.num이 0이면 함수 첫 줄(104행)에서 0.0을 돌려주므로 122행에는 0이 아닌 분자만 온다. 0이 아닌 정수에서 < 0과 <= 0은 같다",
    "judged_by": "자동화 세션(묶음 4 구현 담당). 교차 검증 세션이 다시 확인했고 kcenon의 확인 전이다",
    "date": "2026-11-27"
+  },
+  {
+   "id": "ownership.cpp:74:62:and-or",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "바뀌는 것은 Binding.exclusive뿐이고 이 값을 읽는 곳은 285행(내장 메서드의 holds_receiver 수신자가 빌린 바인딩인지 보는 검사) 하나다. 변이로 exclusive가 달라지는 바인딩은 &mut self가 아닌 함수의 self와 &mut self 메서드의 self 밖 매개변수다. 그 가운데 borrowed인 것은 소멸자의 self, &self, &T 공유 구조체 매개변수, &PatientId, &mut Bytes·TcpListener·TcpStream 매개변수다. holds_receiver는 Vec의 push·remove·retain과 Cell 타입 수신자의 set에서만 참인데, 타입 검사가 공유 구조체(배타 아님)를 통한 Vec 변경을 E_BORROW로, var도 배타 구조체도 아닌 바인딩(소멸자의 self)의 Vec 변경을 E_TYPE으로, 이름이 아닌 Cell 수신자를 E_TYPE으로 먼저 거부하고, 나머지 매개변수의 타입은 Vec도 Cell도 아니다. 그래서 285행에 닿는 빌린 바인딩은 &mut self의 self뿐이고 그 값은 변이와 무관하게 참이다(`fn add(&self) { self.items.push(1); }`, `~G() { self.v.push(1); }`, `fn g(&mut self, b: &Bag) { b.items.push(1); }`, `self.c.set(5)`로 확인) 교차 검증에서 빠진 경우를 보탰다. 계약 단계에서 85행이 모든 매개변수를 borrowed로 바꾸므로 &mut self 메서드의 값 매개변수(Cell<i32>, Vec<i32>, 구조체)도 계약 술어 안에서는 285행 검사의 대상이 되고 변이로 exclusive가 참이 된다. 그러나 타입 검사가 술어 안의 변경을 먼저 거부한다. `pre({ c.set(5); true })`는 원본·변이 모두 E_TYPE \"a contract or assert predicate cannot modify a Cell\", `pre({ v.push(1); true })`는 모두 E_TYPE \"Vec.push requires a named var or a field of a named var\"이고, `post(r: …)`, `v.remove(0)`, 구조체 매개변수의 `b.items.push(1)`도 같다. 교차 검증 세션이 원본과 변이 처리계에서 확인했다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "ownership.cpp:92:17:stmt-del",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "바로 다음 줄(93행)이 state_.live를 거짓으로 둔다. expr는 첫 줄에서 죽은 상태면 곧바로 돌아가므로 이 사후 조건의 술어는 moved 내용과 상관없이 분석되지 않고, declare·scopes_는 state_를 읽지 않는다. 계약 반복이 끝나면 run이 끝나 state_를 다시 읽지 않는다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "ownership.cpp:100:9:stmt-del",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "run의 마지막 문장이다. check_moves는 MoveChecker 임시 객체를 만들어 run 한 번만 부르고 버리므로, 남은 스코프를 읽는 코드가 없다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "ownership.cpp:208:56:stmt-del",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "블록이 끝난 바인딩의 moved 항목이 남을 뿐이다. 그 ID는 스코프에서 빠져 lookup으로 다시 얻을 수 없고, record_return은 매개변수 ID(parameter_count_ 미만)만 모으며, cell()은 셀 스코프의 이름만 읽는다. ID가 다시 쓰이는 곳은 반복문 끝의 bindings_.resize(575행)뿐인데, 그때 state_가 되는 flow.exits와 다음 바퀴의 머리를 만드는 flow.repeats는 576·577행이 first_local 이상의 항목을 지운다. 반복문 앞에서 끝난 블록의 항목(first_local 미만)은 머리와 repeats에 똑같이 들어 있어 고정점 비교(579행)와 591행 검사를 바꾸지 않는다. 시간 제한의 possible과 merge는 합집합이라 남은 항목은 다시 읽히지 않는다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "ownership.cpp:396:22:stmt-del",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "소유하지 않는 캡처에 대한 use_place다. move 클로저의 비소유 캡처는 i32·bool뿐이고(add_closure_capture가 그 밖의 비소유 타입을 E_TYPE으로 거부한다), async move 블록의 비소유 캡처는 is_owned가 거짓인 복사 타입이다(클로저 캡처는 E_TYPE). move_place는 소유 값에만 불리므로 이런 바인딩은 moved에 들어가지 않고, 배타 수신자 목록에는 &mut self 수신자 구조체와 FnMut·FnOnce 클로저 바인딩만 들어간다. 그래서 이 use_place는 어떤 입력에서도 진단을 내지 않는다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "ownership.cpp:449:13:stmt-del",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "FnMut·FnOnce 클로저 호출의 require_writable이다. 바로 앞 448행의 use_place가 같은 위치에서 require_receiver_access(배타 수신자 겹침)를 이미 본다. require_writable의 나머지 검사가 보는 목록(공유 순회 Vec, 공유 구조체 대여, 문자열 대여 소유자, Cell 대여 소유자, 호출의 배타 대여, 인덱스 수신자)에는 클로저 바인딩이 들어가지 않는다. 클로저가 공유 구조체 인자가 되는 길은 Fn 콜백뿐인데 콜백은 캡처를 바꾸거나 소비할 수 없어(E_TYPE) 이 경로(Read가 아닌 호출)에 오지 않는다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "ownership.cpp:575:13:stmt-del",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "반복문 지역 바인딩의 ID를 다시 쓰지 않게 될 뿐이다. ID는 선언 순서대로 커지므로 스코프에 있는 바인딩끼리의 순서, 매개변수 경계(parameter_count_), 시간 제한의 first_local, assert의 borrowed_until_, 576·577행의 lower_bound(first_local)가 고르는 집합이 원본과 같다. 원본에서도 반복문 뒤에 first_local 이상의 ID를 가리키는 항목은 남지 않으므로(exits·repeats는 지우고, 반복문 안의 스코프·대여 목록은 반복문 안에서 닫힌다) ID 재사용이 관측되는 입력이 없다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "ownership.cpp:639:61:stmt-del",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "match·if let 갈래, while let·for 본문의 패턴 바인딩 moved 항목이 남을 뿐이다. 208행 동치와 같은 논증이다. 갈래 스코프를 닫으면 그 ID는 lookup으로 얻을 수 없고, 다시 쓰이는 것은 반복문 끝뿐이며 그때 576·577행이 first_local 이상을 지운다. 반복문 안의 for·while let 패턴 바인딩은 모두 first_local 이상이다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "ownership.cpp:763:26:or-and",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "`!live || var < 0`이 `!live && var < 0`이 된다. use_place를 부르는 곳(396·448·718·748·753·798행)은 모두 살아 있는 상태에서만 닿는다(expr 첫 줄의 검사, call 진입, struct_update의 두 검사, 496행의 live 조건). 살아 있고 var < 0이면 계속 진행하지만, moved에는 -1 항목이 들어가지 않고(move_place가 var < 0을 먼저 거부한다) 배타 수신자 목록의 장소는 모두 지역 바인딩(var ≥ 0)이라 겹침이 없다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "ownership.cpp:786:70:lt-le",
+   "file": "ownership.cpp",
+   "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+   "reason": "parameter_access는 클로저 본문 검사(engine.cpp의 check_closure)에서만 설정하고, 받은 i가 캡처 수보다 작을 때만 쓴다. 캡처는 매개변수 목록의 앞에 들어가고 parameter_count_는 캡처와 명시 매개변수를 합한 수이므로, 변이가 더하는 i == parameter_count_는 늘 캡처 수 이상이라 무시된다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "units.cpp:335:20:lt-le",
+   "file": "units.cpp",
+   "source_sha256": "a3f5140b635547f4c9b2324c06689802637d6a083bcb8f2d906ff9889bec1de4",
+   "reason": "suffix == index_이면 본문이 index_ = suffix로 값을 바꾸지 않는다. 조건의 find_atom은 부작용이 없다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "units.cpp:639:40:gt-ge",
+   "file": "units.cpp",
+   "source_sha256": "a3f5140b635547f4c9b2324c06689802637d6a083bcb8f2d906ff9889bec1de4",
+   "reason": "지수가 0인 항목에서만 결과가 달라진다. 처리계가 만드는 Unit은 parse_unit·combine_units(둘 다 add_exponent로 지수를 더하고 0이 되면 항목을 지운다), difference_unit(지수 1), 빈 Unit{}뿐이어서 unit_text가 받는 Unit에는 지수 0 항목이 없다 범위: Salus 입력으로는 구별되지 않는다. 지수 0 항목을 손으로 넣은 Unit을 unit_text에 직접 넘기면 결과가 갈린다. 지수가 0이 아니라는 불변식은 units.cpp:30-34의 머리 주석에 적혀 있다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
+  },
+  {
+   "id": "units.cpp:641:28:lt-le",
+   "file": "units.cpp",
+   "source_sha256": "a3f5140b635547f4c9b2324c06689802637d6a083bcb8f2d906ff9889bec1de4",
+   "reason": "639:40:gt-ge와 같다. 지수가 0인 항목에서만 '/'를 붙이는지가 달라지고, 처리계가 만드는 Unit에는 지수 0 항목이 없다 범위: Salus 입력으로는 구별되지 않는다. 지수 0 항목을 손으로 넣은 Unit을 unit_text에 직접 넘기면 결과가 갈린다. 지수가 0이 아니라는 불변식은 units.cpp:30-34의 머리 주석에 적혀 있다",
+   "judged_by": "자동화 세션(측정 1 미처리 생존 변이 처리 담당, 2026-11-28). 교차 검증과 kcenon의 확인 전이다",
+   "date": "2026-11-28"
   }
  ]
 }
