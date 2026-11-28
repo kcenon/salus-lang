@@ -1,0 +1,17 @@
+module cl31_reject_compare_option_of_indexed_element;
+// claim: CL-31
+// rule: Option 비교의 왼쪽이 배열 원소의 필드이면, 원소의 인덱스를 다시 계산하지 않도록 오른쪽을 평가하는 동안 배열 전체를 공유로 빌린다. 오른쪽이 그 배열을 옮기면 대여와 겹친다. 인덱스와 필드 투영을 벗겨 배열 장소를 찾지 못하는 검사기를 가려낸다(투영을 벗기는 반복이 멈추지 않는 검사기는 시간 제한으로 실패한다)
+
+struct Reading {
+    value: i32?;
+}
+
+fn discard(readings: [Reading; 1]) -> i32? {
+    None
+}
+
+fn main() {
+    let readings = [Reading { value: Some(1) }];
+    let same = readings[0].value == discard(readings); // reject: E_MOVE
+    io::println(same);
+}
