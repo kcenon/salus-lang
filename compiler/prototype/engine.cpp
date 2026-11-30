@@ -939,6 +939,13 @@ public:
             if (full()) return;
             if (structure.destructor) independent([&] { check_body(*structure.destructor); });
         }
+        // 모든 본문을 검사한 뒤에야 어떤 제네릭 메서드가 한 번도 특수화되지 않았는지 안다.
+        if (mode != ModuleCheck::Editor) {
+            for (const Function& fn : program_.functions) {
+                if (full()) return;
+                if (unspecialized_generic_method(fn)) independent([&] { check_generic_definition(fn); });
+            }
+        }
         if (!analysis_.live_io && !live_io_effects_.empty()) {
             const auto reached = reaching_callers(callers_, live_io_effects_);
             analysis_.live_io = std::ranges::any_of(reached, [](const Function* fn) { return !fn->parameter_default; });
@@ -2583,10 +2590,13 @@ private:
             if (inferred && !fn.contracts.empty()) post_scope = scope;
             std::size_t checked_prefix = 0;
             Type result;
+            const bool probing = &fn == probe_body_;
+            if (probing) probe_phase_ = ProbePhase::Statements;
             try {
                 result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
                                           &sig.result, &checked_prefix);
             } catch (const Diagnostic&) {
+                if (probing) probe_statement_ = checked_prefix;
                 // 뒤 문장의 오류도 보존한다. 완전히 검사된 앞 문장에는 기존 이동 규칙을 적용한다.
                 if (checked_prefix && (uses_owned_ || !analysis_.structures.empty())) {
                     try { check_moves(fn, move_queries(), checked_prefix); }
@@ -2594,6 +2604,7 @@ private:
                 }
                 throw;
             }
+            if (probing) probe_phase_ = ProbePhase::AfterStatements;
             if (inferred && result.kind == Kind::Void && unresolved_result(sig.result)) finish_result(void_type(), fn.result.pos);
             if (unresolved_result(sig.result))
                 fail(fn.result.pos, "E_TYPE", "cannot infer the success type of `Result<_>`; return an Ok value or write an explicit result type");
@@ -2606,6 +2617,7 @@ private:
             if (post_scope) for (const Contract& clause : fn.contracts)
                 if (clause.kind == Contract::Kind::Post) predicate(clause, *post_scope);
         }
+        if (&fn == probe_body_) probe_phase_ = ProbePhase::Moves;
         if (uses_owned_ || !analysis_.structures.empty()) {
             check_moves(fn, move_queries());
         }
@@ -3160,14 +3172,20 @@ private:
         }
     }
 
-    const Function& specialize_method(const Function& declaration, Type argument, Position call) {
+    const Function& specialize_method(const Function& declaration, Type argument, Position call,
+                                      bool definition_probe = false) {
         const auto key = generic_enum_key(argument);
         const MethodInstance* same = nullptr;
         for (const auto& existing : analysis_.method_instances) {
             if (existing->origin != &declaration) continue;
             if (existing->key == key) same = existing.get();
-            else if (existing->checking)
+            else if (existing->checking) {
+                // 시험 대상이 다른 타입 인자로 자기 자신을 다시 특수화하려 했다. 명시 타입 인자 없이 수신자의
+                // 구체 타입으로도 일어나므로(`Node::<i32> { … }.count()`), 문장의 낱말로는 가를 수 없다.
+                // 시험 타입에 따라 갈리는 실패라 남의 실패처럼 판정하지 않는다.
+                if (probe_root_ && &declaration == probe_root_) probe_foreign_failure_ = true;
                 fail(call, "E_TYPE", "recursive method specialization must reuse the same type argument");
+            }
         }
         if (same) {
             if (same->failed) fail(call, "E_TYPE", "invalid specialization of `" + declaration.name + "`");
@@ -3176,9 +3194,11 @@ private:
         auto& instance = *analysis_.method_instances.emplace_back(std::make_unique<MethodInstance>(
             MethodInstance{&declaration, key, {declaration.type_parameter->name, argument}, declaration}));
         auto& fn = instance.body;
-        fn.name += "::<" + type_identity(argument) + ">";
+        // 정의 지점 검사의 시험 특수화는 진단에 시험 타입 대신 선언의 타입 매개변수 이름을 쓴다.
+        fn.name += "::<" + (definition_probe ? declaration.type_parameter->name : type_identity(argument)) + ">";
         fn.local = true; // 특수화는 MIR 호출자의 소스 판에 함께 고정한다.
         bind_method_tree(fn, instance.binding);
+        if (definition_probe) probe_body_ = &fn;
         analysis_.local_functions.push_back(&fn);
         try {
             {
@@ -3191,6 +3211,7 @@ private:
         } catch (const Diagnostic&) {
             instance.checking = false;
             instance.failed = true;
+            if (probe_root_ && &declaration != probe_root_) probe_foreign_failure_ = true;
             throw;
         }
         instance.checking = false;
@@ -3202,6 +3223,212 @@ private:
         if (argument.kind != Kind::Void && !storable_option_payload(argument))
             fail(syntax.pos, "E_TYPE", "a method type argument must be a storable value type or void");
         return specialize_method(declaration, std::move(argument), call);
+    }
+
+    // 02 §2.7은 제네릭 본문을 정의하는 지점에서 검사한다. 시제품의 타입 매개변수에는 컨셉 제약이 없어서
+    // `T`에 닿는 연산의 허용 여부는 정의만으로 정할 수 없다. 그래서 한 번도 특수화하지 않은 메서드만 시험
+    // 타입으로 특수화해 보고, 실패한 곳이 타입 매개변수에 닿지 않는 최상위 문장일 때만 그 진단을 보고한다.
+    // 그 진단이 어떤 `T`로 특수화해도 같은 자리에서 난다는 것은 두 전제에 기댄다. 검사기는 문장을 앞에서부터
+    // 한 번 검사하고, 문장이 `T`에 기대는 길은 낱말·명시 타입 인자·결과 자리(추론 결과 포함)와 시험 대상 자신의
+    // 재특수화(아래 specialize_method에서 따로 막는다)뿐이다. 코드 읽기와 대조로 확인했고 증명하지는 않았다.
+    // 특수화한 메서드는 특수화 검사가 이미 본문을 보았으므로 다시 보지 않는다(같은 진단을 두 번 내지 않는다).
+    bool unspecialized_generic_method(const Function& fn) const {
+        if (!fn.type_parameter || fn.type_bound) return false; // Fn 콜백은 클로저 타입이 있어야 특수화한다.
+        return std::ranges::none_of(analysis_.method_instances,
+                                    [&](const auto& instance) { return instance->origin == &fn; });
+    }
+
+    // 문장이 적은 식별자 낱말을 모두 모은다. 타입 표기·경로·필드·패턴·지역 함수와 클로저 안까지 본다.
+    // 더 많이 모으면 덜 보고할 뿐이므로 문자열 리터럴의 낱말도 그대로 넣는다.
+    struct Mentions {
+        std::unordered_set<std::string> names;
+        bool returns = false;       // return·`?`·`?.`·꼬리 식처럼 함수 결과 타입을 쓰는 자리가 있다.
+        bool type_argument = false; // 명시 타입 인자로 제네릭 메서드를 부른다(자기 자신의 재특수화도 여기다).
+    };
+
+    static void mention_text(std::string_view text, Mentions& m) {
+        const auto word = [&](std::size_t at) {
+            return at < text.size() && (std::isalnum(static_cast<unsigned char>(text[at])) || text[at] == '_');
+        };
+        for (std::size_t i = 0; i < text.size();) {
+            if (!word(i)) {
+                ++i;
+                continue;
+            }
+            std::size_t end = i;
+            while (word(end)) ++end;
+            m.names.emplace(text.substr(i, end - i));
+            i = end;
+        }
+    }
+
+    static void mention_pattern(const Pattern& pattern, Mentions& m) {
+        mention_text(pattern.path, m);
+        for (const auto& field : pattern.fields) {
+            mention_text(field.field.name, m);
+            mention_pattern(field.pattern, m);
+        }
+    }
+
+    static void mention_expr(const Expr& e, Mentions& m) {
+        using K = Expr::Kind;
+        if (e.kind == K::Return || e.kind == K::Propagate || e.kind == K::OptionalChain) m.returns = true;
+        if (e.method_type_argument) {
+            m.type_argument = true;
+            mention_text(e.method_type_argument->name, m);
+        }
+        mention_text(e.text, m);
+        mention_text(e.unit, m);
+        mention_text(e.closure_result.name, m);
+        for (const auto& field : e.fields) mention_text(field.name, m);
+        for (const auto& label : e.argument_labels) mention_text(label.name, m);
+        for (const auto& parameter : e.params) {
+            mention_text(parameter.name, m);
+            mention_text(parameter.type.name, m);
+        }
+        for (const auto& arm : e.arms)
+            for (const auto& pattern : arm.patterns) mention_pattern(pattern, m);
+        for (const auto& argument : e.args) mention_expr(argument, m);
+        for (const auto& statement : e.body) mention_statement(statement, m);
+    }
+
+    static void mention_function(const Function& fn, Mentions& m) {
+        mention_text(fn.name, m);
+        for (const auto& parameter : fn.params) {
+            mention_text(parameter.name, m);
+            mention_text(parameter.type.name, m);
+        }
+        mention_text(fn.result.name, m);
+        for (const auto& statement : fn.body) mention_statement(statement, m);
+        for (const auto& clause : fn.contracts) {
+            mention_text(clause.binding, m);
+            mention_expr(clause.predicate, m);
+        }
+        for (const auto& parameter_default : fn.defaults)
+            if (parameter_default) mention_function(*parameter_default, m);
+    }
+
+    static void mention_statement(const Statement& st, Mentions& m) {
+        if (st.kind == Statement::Kind::Return || st.kind == Statement::Kind::Tail) m.returns = true;
+        mention_text(st.name, m);
+        mention_text(st.annotation.name, m);
+        for (const auto& value : st.values) mention_expr(value, m);
+        for (const auto& pattern : st.patterns) mention_pattern(pattern, m);
+        if (st.function) mention_function(*st.function, m);
+        if (st.range_type) {
+            mention_text(st.range_type->base.name, m);
+            mention_expr(st.range_type->interval, m);
+        }
+    }
+
+    // 타입 매개변수에 닿는 이름은 그 매개변수와, 타입 표기에 그것을 쓰는 매개변수(제네릭 구조체 메서드의
+    // `self`도 `Box<T>`처럼 적힌다)다. 이런 이름을 적거나, 타입 인자로 제네릭 메서드를 부르거나, 결과 타입이
+    // 닿을 때 결과 자리를 쓰는 문장은 닿는 문장이다. 닿는 문장이 적은 이름은 모두 닿는 이름이 된다(그 문장이
+    // 값·이동·대여 상태를 바꿀 수 있다). 타입 인자 없는 `Box`나 `Self`는 어떤 `T`에서도 오류라 따로 두지 않는다.
+    struct DefinitionTaint {
+        std::vector<bool> statements; // 본문의 최상위 문장마다
+        std::unordered_set<std::string> names;
+        bool result = false;
+        bool contracts = false;
+    };
+
+    static bool touches(const Mentions& used, const std::unordered_set<std::string>& names) {
+        return std::ranges::any_of(used.names, [&](const std::string& name) { return names.contains(name); });
+    }
+
+    static DefinitionTaint definition_taint(const Function& fn) {
+        DefinitionTaint taint;
+        taint.names = {fn.type_parameter->name};
+        for (const auto& parameter : fn.params) {
+            Mentions type;
+            mention_text(parameter.type.name, type);
+            if (touches(type, taint.names)) taint.names.insert(parameter.name);
+        }
+        Mentions result;
+        mention_text(fn.result.name, result);
+        // 추론하는 결과 타입(`Result<_>`)은 표기에 `T`가 없어도 추론된 성공 타입이 `T`일 수 있다.
+        taint.result = touches(result, taint.names) || result.names.contains("_");
+        for (const auto& statement : fn.body) {
+            Mentions m;
+            mention_statement(statement, m);
+            const bool tainted = m.type_argument || (taint.result && m.returns) || touches(m, taint.names);
+            taint.statements.push_back(tainted);
+            if (tainted) taint.names.insert(m.names.begin(), m.names.end());
+        }
+        Mentions contracts;
+        for (const auto& clause : fn.contracts) {
+            mention_text(clause.binding, contracts);
+            mention_expr(clause.predicate, contracts);
+        }
+        taint.contracts = contracts.type_argument || touches(contracts, taint.names);
+        return taint;
+    }
+
+    bool top_level_origin() const {
+        if (!diagnostic_origin_) return false;
+        for (const Function& fn : program_.functions)
+            if (&fn == diagnostic_origin_) return true;
+        for (const Structure& structure : program_.structures)
+            if (structure.destructor && &*structure.destructor == diagnostic_origin_) return true;
+        return false;
+    }
+
+    // 시험 특수화는 버리는 분석에서 만든다. 지금 분석의 특수화·인스턴스·지역 함수 목록에 남지 않으므로
+    // MIR 변환과 실행기는 이 검사의 영향을 받지 않는다. 보고할 진단이 없으면 비어 있다.
+    std::optional<Diagnostic> probe_generic_definition(const Function& fn, Type argument,
+                                                       const DefinitionTaint& taint) const {
+        Analysis scratch;
+        Checker checker(program_, scratch, marker_identities_, compiled_cell_);
+        checker.doc_omissions_ = doc_omissions_;
+        checker.probe_root_ = &fn;
+        try {
+            checker.collect_declarations();
+            checker.specialize_method(fn, std::move(argument), fn.pos, true);
+            return std::nullopt;
+        } catch (const Diagnostic& diagnostic) {
+            // 다른 함수의 본문(다른 제네릭 메서드의 특수화, 지연 검사한 최상위 함수)에서 난 오류는 그 함수의 몫이다.
+            if (checker.probe_foreign_failure_ || checker.top_level_origin()) return std::nullopt;
+            switch (checker.probe_phase_) {
+            case ProbePhase::Statements: {
+                const std::size_t at = checker.probe_statement_;
+                if (at < fn.body.size()) {
+                    if (taint.statements[at]) return std::nullopt;
+                    return diagnostic;
+                }
+                // 모든 문장을 지난 뒤의 미사용 바인딩 진단이다. 그 이름을 적은 문장이 모두 닿지 않아야 한다.
+                if (!diagnostic.unused_binding) return std::nullopt;
+                for (const Statement& st : fn.body) {
+                    const bool patterned = st.kind == Statement::Kind::LetElse;
+                    if (st.kind != Statement::Kind::Let && !patterned) continue;
+                    const auto& name = patterned ? st.patterns.front().path : st.name;
+                    const Position pos = patterned ? st.patterns.front().pos : st.name_pos;
+                    if (pos != diagnostic.pos) continue;
+                    if (taint.names.contains(name)) return std::nullopt;
+                    return diagnostic;
+                }
+                return std::nullopt;
+            }
+            case ProbePhase::AfterStatements:
+                // 결과 타입 누락처럼 본문 전체에 걸린 진단이다. 본문 전체가 닿지 않을 때만 보고한다.
+                if (std::ranges::none_of(taint.statements, std::identity{}) && !taint.result && !taint.contracts)
+                    return diagnostic;
+                return std::nullopt;
+            case ProbePhase::Before:
+            case ProbePhase::Moves:
+                // 서명·기본식·진입 조건과 이동 검사는 `T`의 타입과 복사 여부에 기댈 수 있어 보고하지 않는다.
+                return std::nullopt;
+            }
+            return std::nullopt;
+        }
+    }
+
+    void check_generic_definition(const Function& fn) {
+        const DefinitionTaint taint = definition_taint(fn);
+        // 복사 가능한 두 스칼라와 이동 전용 소유 문자열이다. 시험 타입이 닿는 문장을 통과해야 그 뒤 문장에
+        // 이르므로 여럿을 쓴다. 보고하는 진단은 `T`와 무관하므로 어느 시험 타입에서 얻어도 같다.
+        const Type probes[] = {simple_type(Kind::Int32), simple_type(Kind::Bool), owned_string_type()};
+        for (const Type& argument : probes)
+            if (auto diagnostic = probe_generic_definition(fn, argument, taint)) throw *diagnostic;
     }
 
     struct CaptureUse {
@@ -7110,12 +7337,16 @@ private:
                 if (right.frame.marker)
                     fail(e.pos, "E_SPACE", type_text(left) + " cannot transform " + type_text(right));
                 if (right.frame != left.frame) {
+                    // 내장 좌표계는 둘뿐이라 점은 이미 목적 좌표계에 있다. 안내하는 변환은 점의 좌표계에서
+                    // 출발하므로 flip_xy가 자기 자신으로 가는 변환으로 거부하지 않는다.
+                    const std::string already = right.frame == left.target ?
+                        "the point is already in " + frame_name(left.target) + ", so drop the transform, or " :
+                        std::string{};
                     fail(e.pos, "E_SPACE",
                          type_text(left) + " transforms points in " + frame_name(left.frame) +
-                             " but the point is " + type_text(right) + "; use `Affine::<" +
-                             frame_name(right.frame) + "," + frame_name(left.target) +
-                             ">::flip_xy()` or transform the point into " + frame_name(left.frame) +
-                             " first");
+                             " but the point is " + type_text(right) + "; " + already + "use `Affine::<" +
+                             frame_name(right.frame) + "," + frame_name(left.frame) +
+                             ">::flip_xy()` to convert it into " + frame_name(left.frame));
                 }
                 return record(e, point_type(left.target));
             }
@@ -7565,6 +7796,14 @@ private:
     std::size_t local_body_recovery_limit_ = 0;
     bool sort_body_diagnostics_ = false;
     const Function* diagnostic_origin_ = nullptr; // 실패한 가장 안쪽의 선언 또는 본문이다.
+    // 정의 지점 검사의 버리는 분석에서만 쓴다. 시험하는 선언과 다른 제네릭 메서드의 특수화가 실패하면
+    // 그 오류는 그 메서드의 몫이므로 시험 결과를 판정하지 않는다.
+    const Function* probe_root_ = nullptr;
+    const Function* probe_body_ = nullptr; // 시험 특수화의 본문이다.
+    bool probe_foreign_failure_ = false;
+    enum class ProbePhase { Before, Statements, AfterStatements, Moves };
+    ProbePhase probe_phase_ = ProbePhase::Before; // 시험 특수화 본문의 검사 단계다.
+    std::size_t probe_statement_ = 0;             // 검사하다 실패한 최상위 문장의 번호다.
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
     const Expr* discarded_call_ = nullptr; // `let _ =`가 바로 폐기하는 초기화 식이다.
     int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.

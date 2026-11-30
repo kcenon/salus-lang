@@ -525,6 +525,112 @@ TYPE_CASES = (
          "spec/diagnostics.md (E_TYPE: 분기 결과 타입); compiler/prototype/engine.cpp:1123",
          in_main('let x = if true { 1 } else { "a" };'),
          (1, "", "$SRC:3:28: [E_TYPE] `else` branch expects f64 but receives str\n")),
+    Case("E_TYPE-generic-method-unused-body", "한 번도 부르지 않은 제네릭 메서드 본문의 `T`와 무관한 타입 오류를 정의 지점에서 "
+         "거부한다(docs/anomalies.md ANO-008)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
+         "module m;\nstruct Probe { fn echo<T>(&self, v: T) -> T { let x: i32 = true; v } }\n"
+         "fn main() { let probe = Probe {}; }\n",
+         (1, "", "$SRC:2:60: [E_TYPE] let x expects i32 but receives bool\n")),
+    Case("OK-generic-method-definition-valid", "올바른 제네릭 메서드는 부르든(echo) 부르지 않든(keep·count, 구체화하지 않은 "
+         "Box<T>의 get) 정의 지점 검사를 통과한다",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
+         "module m;\nstruct Probe {\n    fn echo<T>(&self, v: T) -> T { v }\n    fn keep<T>(&self, v: T) -> T { let w = v; w }\n"
+         "    fn count<T>(&self, v: T) -> i32 { let n: i32 = 1; n }\n}\n"
+         "struct Box<T> { value: T; fn get(self) -> T { self.value } }\n"
+         "fn main() { let probe = Probe {}; let x = probe.echo::<i32>(7); }\n",
+         (0, "", "")),
+    Case("OK-generic-method-T-dependent-unused", "한계: 부르지 않은 제네릭 메서드에서 `T`에 따라 성립 여부가 갈리는 본문"
+         "(`v + 1`, `let n: i32 = v;`, `v`를 두 번 이동)은 정의 지점에서 거부하지 않는다. 시제품의 메서드 타입 매개변수에는 "
+         "컨셉 제약이 없어 `T`가 지원하는 연산을 정할 수 없다. 세 본문은 `T` 타입의 `v`를 적은 문장에서만 실패할 수 있어 "
+         "보고하지 않으며, 이런 연산은 특수화 시점에만 검사된다",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (definition_taint)",
+         "module m;\nstruct Probe {\n    fn add_one<T>(&self, v: T) -> T { v + 1 }\n"
+         "    fn only_i32<T>(&self, v: T) -> i32 { let n: i32 = v; n }\n"
+         "    fn copy_twice<T>(&self, v: T) -> T { let a = v; let b = v; b }\n}\n"
+         "fn main() { let probe = Probe {}; }\n",
+         (0, "", "")),
+    Case("OK-generic-method-T-touching-signature", "어떤 `T`로는 성립하는 본문은 부르지 않아도 거부하지 않는다. 서명이나 "
+         "문장이 타입 매개변수에 닿는 곳의 진단은 문구에 구체 타입이 없어도(`Result` 오류 타입, `&T`, `?`, `.into()`, "
+         "`Ok(())` 패턴, 다른 타입 인자로의 재특수화) 버린다. 필드가 `Point3<F>`인 `Cursor<F>`도 구체화하지 않으면 통과한다"
+         "(교차검증 B1·F1(b))",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (definition_taint)",
+         "module m;\nenum Bad { A, B }\n"
+         "struct Maker<E> { e: E; fn fail(self) -> Result<i32, E> { Err(self.e) } fn code(&self) -> i32 { 7 } }\n"
+         "struct Scanner;\nstruct Cursor<F> { pos: Point3<F>; fn a(&self) -> i32 { 1 } fn b(&self) -> i32 { 2 } }\n"
+         "struct Probe {\n"
+         "    fn failing<E>(&self, e: E) -> Result<i32, E> { Err(e) }\n"
+         "    fn show<T>(&self, item: &T) -> i32 { 1 }\n"
+         "    fn try_it<T>(&self, v: T) -> Result<i32> { let x = v?; Ok(x) }\n"
+         "    fn wrap<T>(&self, v: T) -> Result<T> { Ok(v) }\n"
+         "    fn into_string<T>(&self, v: T) -> String { v.into() }\n"
+         "    fn done<T>(&self, r: Result<T>) -> i32 { match r { Ok(()) => 1, Err(_) => 0 } }\n"
+         "    fn fixed<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed::<f64>(n - 1) } }\n"
+         "    fn fixed_i32<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed_i32::<i32>(n - 1) } }\n"
+         "    fn fixed_bool<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed_bool::<bool>(n - 1) } }\n"
+         "    fn fixed_string<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed_string::<String>(n - 1) } }\n"
+         "}\n"
+         "fn main() { let m = Maker::<Bad> { e: Bad::A }; let n = m.code(); let p = Probe {}; }\n",
+         (0, "", "")),
+    Case("OK-generic-method-taint-rules", "닿는 문장을 정하는 규칙마다 하나씩 둔다. 결과 타입이 `T`면 `return`도 닿고(z), "
+         "닿는 문장이 묶은 이름을 읽는 문장도 닿고(w), 제네릭 구조체 메서드의 `self`도 닿고(Box의 get), 필드 접근(fx)과 "
+         "`T` 매개변수를 쓰는 사후 조건(post)도 닿는다. 규칙 하나를 빼면 i32에서 성립하는 본문이 다른 시험 타입에서 "
+         "거부된다",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (definition_taint)",
+         "module m;\nstruct P { x: i32; }\n"
+         "struct Box<T> { value: T; fn get(&self) -> i32 { let n: i32 = self.value; n } }\n"
+         "struct Probe {\n"
+         "    fn z<T>(&self, v: T) -> T { let q: i32 = 1; return q; }\n"
+         "    fn w<T>(&self, v: T) -> i32 { let a = v; let b: i32 = a; b }\n"
+         "    fn fx<T>(&self, v: T) -> i32 { v.x }\n"
+         "    fn post<T>(&self, v: T) -> Result<_> post(r: v == 1) { Ok(1) }\n"
+         "}\n"
+         "fn main() { let p = Probe {}; }\n",
+         (0, "", "")),
+    Case("OK-generic-method-inferred-or-self-respecialized", "추론하는 결과 타입(`Result<_>`)은 표기에 `T`가 없어도 닿는 것으로 "
+         "보고(pick·pick_unit·pick_return), 제네릭 구조체 메서드가 수신자의 구체 타입으로 자기 자신을 다시 특수화하다 난 "
+         "실패는 직접(Node의 count)이든 다른 메서드를 거치든(Chain의 count→step) 판정하지 않는다. 모두 부르면 통과하는 "
+         "본문이다(교차검증 B2)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (definition_taint, specialize_method)",
+         "module m;\nstruct Probe {\n"
+         "    fn pick<T>(&self, r: Result<T>, n: i32) -> Result<_> { if n > 0 { return r; } Ok(1) }\n"
+         "    fn pick_unit<T>(&self, r: Result<T>, n: i32) -> Result<_> { if n > 0 { return r; } Ok(()) }\n"
+         "    fn pick_return<T>(&self, r: Result<T>, n: i32) -> Result<_> { if n > 0 { return r; } return Ok(1); }\n"
+         "}\n"
+         "struct Node<T> { value: T; fn count(&self, d: i32) -> i32 { if d == 0 { return 0; } "
+         "let inner = Node::<i32> { value: 1 }; inner.count(d - 1) + 1 } }\n"
+         "struct Chain<T> { value: T; fn count(&self, d: i32) -> i32 { if d == 0 { return 0; } "
+         "let inner = Chain::<i32> { value: 1 }; inner.step(d) } fn step(&self, d: i32) -> i32 { self.count(d - 1) + 1 } }\n"
+         "fn main() { let p = Probe {}; }\n",
+         (0, "", "")),
+    Case("OK-generic-method-shared-word-unused", "한계: 닿는 문장과 낱말을 하나라도 공유하는 문장은 닿는 문장이다. "
+         "`Option`·`Some`을 함께 적은 둘째 문장의 미선언 이름(share), 결과 타입이 `T`인 메서드 안의 지역 함수 꼬리 식"
+         "(local)은 부르지 않으면 보고하지 않는다. 앞의 닿는 문장에서 시험 특수화가 멈추면 뒤의 오류도 보지 못한다(after)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (definition_taint)",
+         "module m;\nstruct Probe {\n"
+         "    fn share<T>(&self, v: T) -> i32 { let w: Option<T> = Some(v); let m: Option<i32> = Some(missing); 1 }\n"
+         "    fn local<T>(&self, v: T) -> T { fn inner(n: i32) -> i32 { n + nope } v }\n"
+         "    fn after<T>(&self, v: T) -> T { fn inner() -> i32 { missing_a } let b = missing_b; v }\n"
+         "}\n"
+         "fn main() { let p = Probe {}; }\n",
+         (0, "", "")),
+    Case("E_TYPE-generic-method-unused-missing-return", "닿는 문장이 없고 결과 타입도 `T`가 아니면 본문 끝의 결과 누락도 "
+         "정의 지점에서 보고한다. 진단의 함수 이름은 시험 타입이 아니라 선언의 `::<T>`다",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
+         "module m;\nstruct Probe { fn a<T>(&self, v: T) -> i32 { } }\nfn main() { let p = Probe {}; }\n",
+         (1, "", "$SRC:2:19: [E_TYPE] `Probe::a::<T>` must return i32 but can reach the end without a value; add "
+                 "`return value;` or a final expression\n")),
+    Case("E_TYPE-generic-method-unused-result", "부르지 않은 제네릭 메서드에서 `T`와 무관하게 묶고 읽지 않은 `Result`를 "
+         "정의 지점에서 거부한다(CL-08)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
+         "module m;\nfn store() -> Result<void> { Ok(()) }\n"
+         "struct Probe { fn echo<T>(&self, v: T) -> T { let pending = store(); v } }\nfn main() { let probe = Probe {}; }\n",
+         (1, "", "$SRC:3:51: [E_TYPE] unused Result bound to `pending`; handle it or bind it with `let _ =`\n")),
+    Case("OK-fn-bound-method-unused-body", "한계: `F: Fn` 콜백 메서드는 클로저 타입이 있어야 특수화하므로 부르지 않으면 "
+         "본문을 정의 지점에서 검사하지 않는다. 미선언 이름이 있어도 통과한다(docs/anomalies.md ANO-008의 남은 범위)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (unspecialized_generic_method)",
+         "module m;\nstruct Runner { fn each<F: Fn>(&self, f: F) -> i32 { let q = missing; 1 } }\n"
+         "fn main() { let r = Runner {}; }\n",
+         (0, "", "")),
 )
 
 # ----- E_NAME ---------------------------------------------------------------------------------------
@@ -619,6 +725,18 @@ NAME_CASES = (
     Case("E_NAME-unknown-method", "타입에 없는 메서드",
          "compiler/prototype/engine.cpp:2338", in_main("let x = 1.0; io::println(x.round());"),
          (1, "", "$SRC:3:28: [E_NAME] f64 has no method `.round()`\n")),
+    Case("E_NAME-generic-method-unused-body", "한 번도 부르지 않은 제네릭 메서드 본문의 미선언 이름을 정의 지점(그 행)에서 "
+         "거부한다. 특수화(호출) 시점에만 검사하면 통과한다(docs/anomalies.md ANO-008)",
+         "docs/02-syntax.md#27-컨셉과-제네릭 (제네릭 본문은 정의하는 지점에서 검사한다); compiler/prototype/engine.cpp "
+         "(check_generic_definition)",
+         "module m;\nstruct Probe { fn echo<T>(&self, v: T) -> T { let x = undeclared_name; v } }\n"
+         "fn main() { let probe = Probe {}; }\n",
+         (1, "", "$SRC:2:55: [E_NAME] unknown name `undeclared_name`; declare it with `let` or as a parameter before use\n")),
+    Case("E_NAME-generic-struct-method-unused-body", "한 번도 구체화하지 않은 제네릭 구조체의 메서드 본문도 정의 지점에서 "
+         "검사한다(수신자의 타입 인자로 특수화하는 메서드도 같은 경로다)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (unspecialized_generic_method)",
+         "module m;\nstruct Box<T> { value: T; fn get(&self) -> T { let q = missing; self.value } }\nfn main() {}\n",
+         (1, "", "$SRC:2:56: [E_NAME] unknown name `missing`; declare it with `let` or as a parameter before use\n")),
 )
 
 # ----- E_MATCH · E_UNIT · E_SPACE · E_PHI · E_MOVE -------------------------------------------------------
@@ -748,14 +866,23 @@ SPACE_CASES = (
          "module m;\nfn f(p: Point3<Lps>) {}\nfn main() { f(Point3::<Ras>::new(1.0[mm], 2.0[mm], 3.0[mm])); }\n",
          (1, "", "$SRC:3:15: [E_SPACE] argument 1 (`p`) of `f` expects Point3<Lps> but receives Point3<Ras>; transform "
                  "it explicitly, e.g. `Affine::<Ras,Lps>::flip_xy() * point`\n")),
-    Case("E_SPACE-transform-wrong-source", "결함 의심: 변환의 출발 좌표계가 점과 다를 때 안내하는 `Affine::<Lps,Lps>::flip_xy()`는 "
-         "그 자체가 E_SPACE(자기 자신으로 가는 변환)로 거부된다. 좌표계가 둘뿐이라 이 안내는 항상 자기 자신을 가리킨다. "
-         "현재 문구를 고정한다",
-         "compiler/prototype/engine.cpp:2670 (frame_name(right.frame), frame_name(left.target)); E_SPACE-affine-self-map",
+    Case("E_SPACE-transform-wrong-source", "변환의 출발 좌표계가 점과 다르면 거부하고, 점이 이미 목적 좌표계에 있다는 것과 "
+         "점의 좌표계에서 출발하는 변환(`Affine::<Lps,Ras>::flip_xy()`)을 안내한다. 두 안내는 모두 검사를 통과한다"
+         "(OK-transform-wrong-source-hints). 예전 안내 `Affine::<Lps,Lps>::flip_xy()`는 자기 자신으로 가는 변환이라 "
+         "E_SPACE-affine-self-map으로 거부됐다(docs/anomalies.md ANO-009)",
+         "compiler/prototype/engine.cpp (Affine * Point의 frame_name(right.frame), frame_name(left.frame)); "
+         "E_SPACE-affine-self-map",
          in_main("let t = Affine::<Ras, Lps>::flip_xy(); let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]); "
                  "let q = t * p;"),
-         (1, "", "$SRC:3:105: [E_SPACE] Affine<Ras,Lps> transforms points in Ras but the point is Point3<Lps>; use "
-                 "`Affine::<Lps,Lps>::flip_xy()` or transform the point into Ras first\n")),
+         (1, "", "$SRC:3:105: [E_SPACE] Affine<Ras,Lps> transforms points in Ras but the point is Point3<Lps>; the point "
+                 "is already in Lps, so drop the transform, or use `Affine::<Lps,Ras>::flip_xy()` to convert it into Ras\n")),
+    Case("OK-transform-wrong-source-hints", "E_SPACE-transform-wrong-source의 두 안내를 따른 소스(변환을 빼거나 "
+         "`Affine::<Lps,Ras>::flip_xy()`로 바꾼 소스)가 네 명령에서 모두 출력 없이 통과한다. 안내가 다시 거부되는 변환을 가리키면 "
+         "실패한다(docs/anomalies.md ANO-009)",
+         "compiler/prototype/engine.cpp (Affine * Point); E_SPACE-transform-wrong-source",
+         in_main("let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]); let q = p; "
+                 "let r = Affine::<Lps, Ras>::flip_xy() * p;"),
+         (0, "", "")),
     Case("E_SPACE-mixed-operator", "다른 좌표계의 점끼리 빼지 않는다",
          "compiler/prototype/engine.cpp:2686", in_main(POINTS + "let c = a - b;"),
          (1, "", "$SRC:3:121: [E_SPACE] operator `-` mixes Point3<Lps> and Point3<Ras>; points from different frames "
@@ -1235,6 +1362,48 @@ MAX_ERRORS_CASES = (
                  "suffixes and exponent separators are not supported; attach units as 5.0[mg])\n"
                  r"$SRC:4:22: [E_SYNTAX] unknown escape sequence; supported escapes are \n \t \r \0 \\ \" \' and "
                  r"\u{XXXX}" + "\n"), ("check --max-errors 5",)),
+    Case("E_NAME-max-errors-generic-called-once", "부른 제네릭 메서드 본문의 오류는 특수화 검사에서 한 번만 나온다. "
+         "정의 지점 검사가 같은 진단을 다시 내지 않으며, 한도가 남아 있어 뒤 함수의 진단도 나온다",
+         "compiler/prototype/engine.cpp (unspecialized_generic_method)",
+         "module m;\nstruct Probe { fn echo<T>(&self, v: T) -> T { let x = undeclared_name; v } }\n"
+         "fn main() { let probe = Probe {}; let y = probe.echo::<i32>(7); }\nfn other() { let z: bool = 3; }\n",
+         (1, "", "$SRC:2:55: [E_NAME] unknown name `undeclared_name`; declare it with `let` or as a parameter before use\n"
+                 "$SRC:4:28: [E_TYPE] let z expects bool but receives f64\n"), ("check --max-errors 5",)),
+    Case("E_TYPE-max-errors-generic-nested-once", "부르지 않은 제네릭 메서드(call)가 다른 제네릭 메서드(inner)를 부르면 "
+         "inner 본문의 오류는 inner의 정의 지점 진단으로 한 번만 나온다. 정의 지점 진단은 다른 본문의 진단 뒤에 나온다",
+         "compiler/prototype/engine.cpp (definition_taint의 type_argument)",
+         "module m;\nstruct Probe {\n    fn call<T>(&self, v: T) -> T { self.inner::<T>(v) }\n"
+         "    fn inner<T>(&self, v: T) -> T { let x = undeclared_name; v }\n}\n"
+         "fn main() { let probe = Probe {}; }\nfn other() { let z: bool = 3; }\n",
+         (1, "", "$SRC:7:28: [E_TYPE] let z expects bool but receives f64\n"
+                 "$SRC:4:45: [E_NAME] unknown name `undeclared_name`; declare it with `let` or as a parameter before use\n"),
+         ("check --max-errors 5",)),
+    Case("E_NAME-max-errors-generic-after-probe", "시험 타입 하나만 닿는 문장을 통과하면 그 시험 타입에서 뒤 문장의 "
+         "`T`와 무관한 오류를 보고한다. a는 i32, b는 bool, c는 String에서만 둘째 문장에 이른다",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
+         "module m;\nstruct Probe {\n"
+         "    fn a<T>(&self, v: T) -> T { let n: i32 = v; let x = missing_a; v }\n"
+         "    fn b<T>(&self, v: T) -> T { let n: bool = v; let x = missing_b; v }\n"
+         "    fn c<T>(&self, v: T) -> T { let n: String = v; let x = missing_c; n }\n}\n"
+         "fn main() { let p = Probe {}; }\n",
+         (1, "", "$SRC:3:57: [E_NAME] unknown name `missing_a`" + "; declare it with `let` or as a parameter before use\n"
+                 "$SRC:4:58: [E_NAME] unknown name `missing_b`" + "; declare it with `let` or as a parameter before use\n"
+                 "$SRC:5:60: [E_NAME] unknown name `missing_c`" + "; declare it with `let` or as a parameter before use\n"),
+         ("check --max-errors 5",)),
+    Case("E_NAME-max-errors-generic-foreign-once", "부르지 않은 제네릭 메서드(use_box)의 닿지 않는 문장이 다른 제네릭 "
+         "메서드(Box<i32>의 get)를 특수화하다 실패해도 그 오류는 get의 몫이다. get의 정의 지점 진단으로 한 번만 나온다",
+         "compiler/prototype/engine.cpp (probe_foreign_failure_)",
+         "module m;\nstruct Box<T> { value: T; fn get(&self) -> T { let q = missing; self.value } }\n"
+         "struct Probe { fn use_box<T>(&self, v: T) -> T { let b = Box::<i32> { value: 1 }; let n = b.get(); v } }\n"
+         "fn main() {}\n",
+         (1, "", "$SRC:2:56: [E_NAME] unknown name `missing`" + "; declare it with `let` or as a parameter before use\n"),
+         ("check --max-errors 5",)),
+    Case("E_NAME-max-errors-generic-lazy-helper-once", "시험 특수화가 결과 타입을 추론하는 최상위 함수를 부르면 그 함수의 "
+         "본문 오류는 그 함수의 검사에서 한 번만 나온다(교차검증 F1(a))",
+         "compiler/prototype/engine.cpp (top_level_origin)",
+         "module m;\nfn helper() -> Result<_> { let q = missing; Ok(1) }\n"
+         "struct Probe { fn use_it<T>(&self, v: T) -> T { let _ = helper(); v } }\nfn main() { let p = Probe {}; }\n",
+         (1, "", "$SRC:2:36: [E_NAME] unknown name `missing`" + "; declare it with `let` or as a parameter before use\n"), ("check --max-errors 5",)),
     Case("E_TYPE-max-errors-per-function", "타입 진단은 함수마다 첫 오류 하나이며 선언 순서(b, a)로 나온다",
          "docs/usage.md#여러-진단을-한-번에-확인하기 (함수별 정적 오류)", TYPE_ERRORS,
          (1, "", "$SRC:3:24: [E_TYPE] let y expects bool but receives f64\n"
@@ -1463,6 +1632,11 @@ DOCUMENTATION_CASES = (
           "Declare the field or mark the document example as a fragment\n"),
          commands=("check --library --doc-omissions --stdin",),
          stdin=b"module doc;\nstruct Sample { ... }\nfn f(sample: Sample) { sample.count; }\n"),
+    Case("OK-doc-omissions-generic-method", "문서 검사에서는 시험 특수화도 생략 본문을 받는다. 부르지 않은 제네릭 메서드 "
+         "안의 `struct L { ... }`를 E_SYNTAX로 거부하지 않는다",
+         "compiler/prototype/engine.cpp (probe_generic_definition의 doc_omissions_)", None, (0, "", ""),
+         commands=("check --library --doc-omissions --stdin",),
+         stdin=b"module doc;\nstruct Probe { fn f<T>(&self, v: T) -> T { struct L { ... } v } }\n"),
 )
 
 
