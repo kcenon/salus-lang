@@ -31,7 +31,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·CLI 계약·진단 카탈로그·예제·프런트엔드(골든 출력과 C++ 단위)·문서(안내서 예제와 설계 문서 예제의 실제 실행 포함)·M1(단위 오라클, HL7·FHIR·DICOM 말뭉치와 사전, HU 오라클, 시드 목록)·M2·G2 시험, 주장 대장 시험과 그 변이 하네스, 위해 통제의 수용 시나리오, G1 리허설 내보내기 경계, 시험 파일 등록 검사, 새니타이저를 적용한 Salus 컴파일러의 CLI·진단 카탈로그·프런트엔드 단위·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 테스트 탐색기의 실행기, 확장 모듈 단위 시험, 검증 스크립트 자체 시험을 실행한다. M1에서는 시제품의 단위 환산·정적 거부 398건을 MIR과 네이티브 경로에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. `tests/`·`review/` 아래의 `test_*.py`는 모두 이 단계 가운데 하나이거나 `tools/verify.py`의 `UNSTAGED_SUITES`에 사유와 함께 있어야 하며, `suite-registry` 단계가 이를 확인한다. 이 검사는 `tests/`와 `review/` 아래의 `test_*.py`만 본다. `.sh`·`.cpp`·`.sal` 시험과 `editors/vscode/test/`의 `.cjs` 시험은 대상이 아니다. `tests/dicom/test_dcmtk.sh`, 그리고 VS Code 확장의 `grammar`·`launch`·`navigation` 시험은 `--full`에 없고 `npm test`로만 돈다. 별도 가상 환경이 필요한 DICOM 피어 시험(`tests/dicom/`)과 `review/` 아래 검토 기록의 모델 시험 두 개가 그 목록에 있다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 처리계 C++의 clang++ 경고 검사(`lint`), CLI·CLI 계약·진단 카탈로그·예제·프런트엔드(골든 출력과 C++ 단위)·문서(안내서 예제와 설계 문서 예제의 실제 실행 포함)·M1(단위 오라클, HL7·FHIR·DICOM 말뭉치와 사전, HU 오라클, 시드 목록)·M2·G2 시험, 주장 대장 시험과 그 변이 하네스, 위해 통제의 수용 시나리오, G1 리허설 내보내기 경계, 시험 파일 등록 검사, 새니타이저를 적용한 Salus 컴파일러의 CLI·진단 카탈로그·프런트엔드 단위·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 테스트 탐색기의 실행기, 확장 모듈 단위 시험, 검증 스크립트 자체 시험을 실행한다. M1에서는 시제품의 단위 환산·정적 거부 398건을 MIR과 네이티브 경로에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. `tests/`·`review/` 아래의 `test_*.py`는 모두 이 단계 가운데 하나이거나 `tools/verify.py`의 `UNSTAGED_SUITES`에 사유와 함께 있어야 하며, `suite-registry` 단계가 이를 확인한다. 이 검사는 `tests/`와 `review/` 아래의 `test_*.py`만 본다. `.sh`·`.cpp`·`.sal` 시험과 `editors/vscode/test/`의 `.cjs` 시험은 대상이 아니다. `tests/dicom/test_dcmtk.sh`, 그리고 VS Code 확장의 `grammar`·`launch`·`navigation` 시험은 `--full`에 없고 `npm test`로만 돈다. 별도 가상 환경이 필요한 DICOM 피어 시험(`tests/dicom/`)과 `review/` 아래 검토 기록의 모델 시험 두 개가 그 목록에 있다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
 
 ```sh
 python3 tools/verify.py --full
@@ -47,7 +47,7 @@ python3 tools/verify.py --json > /tmp/salus-verify.json
 | `cargo` | `rust`, `comparison`, `pilot` |
 | `rustc` | `rust`, `m2-live`, `m2-salus`, `m2-network`, `m2-restart`, `comparison`, `pilot` |
 | `node` | `editor-lint`, `debug-adapter`, `test-explorer`, `editor-modules` |
-| `clang++`(`SALUS_CLANGXX`) | `diagnostics`, `cli-contract`, `examples`, `guide-examples`, `compiler-examples`, `m1`, `g2-engines`, `g2-parity`, `claims`, `acceptance`, `sanitizer-diagnostics`, `sanitizer-engines`, `m2-salus`, `m2-restart` |
+| `clang++`(`SALUS_CLANGXX`) | `lint`, `diagnostics`, `cli-contract`, `examples`, `guide-examples`, `compiler-examples`, `m1`, `g2-engines`, `g2-parity`, `claims`, `acceptance`, `sanitizer-diagnostics`, `sanitizer-engines`, `m2-salus`, `m2-restart` |
 
 ```sh
 python3 -IB tools/verify.py --full --json \
@@ -57,7 +57,7 @@ python3 -IB tools/verify.py --full --json \
 
 - 선언한 도구가 필요한 단계는 실행하지 않고 상태 `unavailable`("빠짐")과 사유로 남는다. 통과로 세지 않으며, 실패도 아니어서 다음 단계로 간다. 빠진 단계의 산출물을 쓰는 단계는 "선행 단계 없음"으로 함께 빠진다(`STAGE_PREREQUISITES`). 지금 그런 연결은 `sanitizer-build`와 그 빌드를 인수로 받는 `sanitizer-*` 네 단계뿐이고, `sanitizer-build`에는 선언할 도구가 없어 실제 실행에서는 생기지 않는다. `rust` 뒤의 M2·`comparison`·`pilot` 단계는 `rust`의 산출물을 쓰지 않고 rustc·cargo로 직접 빌드하므로, 선행 단계가 아니라 자기 도구 때문에 빠진다.
 - 단계가 요구하는 도구가 둘 이상이면 모두 선언해야 빠진다. `rust`는 `cargo`와 `rustc`가 모두 필요해, 하나만 선언하면 선언하지 않은 도구를 알리는 오류로 멈춘다.
-- 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, `--full` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝난다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것이다.
+- 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, 단계를 도는 `--full`·`--fast`·`--changed` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝난다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것이다.
 - 실행한 단계가 모두 통과하고 빠진 단계가 있으면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `incomplete`다. JSON 최상위의 `unavailable_stages`에 빠진 단계와 사유가, `declared_missing_tools`에 선언이 남고, 사람용 출력의 마지막 줄은 `부분 실행 · 빠진 단계 N개(…)`다.
 - 빠진 단계가 있는 실행은 일상 확인과 품질 지표의 부분 기준선에만 쓴다. 관문 판정과 단계 종료 점검표의 `--full` 통과는 빠진 단계가 없는 실행(`status`가 `passed`)이어야 한다. [결함과 변경의 처리](08-roadmap.md#결함과-변경의-처리)
 
@@ -67,7 +67,24 @@ python3 -IB tools/verify.py --full --json \
 
 ## 올리기 전 로컬 확인
 
-원격 저장소의 CI는 `main`으로 가는 pull request에서만 돈다. 작업 브랜치에서 `develop`으로 가는 변경은 올리기 전에 위의 `python3 tools/verify.py --full`(도구가 없는 단계는 `--allow-missing-tool`로 뺀다)과 `python3 -B tools/doccheck/check.py --syntax`를 돌리고, 문서나 검증 도구를 고쳤으면 `python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'`와 `python3 -IB tests/verify/test_verify.py`도 돌린다.
+원격 저장소의 CI는 `main`으로 가는 pull request에서만 돈다. 작업 브랜치에서 `develop`으로 가는 변경은 로컬 검증에 기대므로, 검사를 비용 순서로 세 번에 나눠 돌린다. 싼 검사는 수정할 때마다, 변경과 관련된 검사는 커밋할 때, 전체 검증은 pull request를 올리기 직전에 한 번 돈다.
+
+```sh
+python3 -IB tools/verify.py --fast                  # 수정할 때마다: 빌드, 검수 사례, 린트와 싼 시험
+python3 -IB tools/verify.py --changed               # 커밋할 때: 바뀐 경로가 걸리는 단계만
+python3 -IB tools/verify.py --changed --base main   # 비교 기준을 바꾼다(기본 origin/develop, 없으면 develop)
+python3 -IB tools/verify.py --full                  # pull request 직전에 한 번: 모든 단계
+```
+
+- `--fast`는 기본 검수(빌드와 검수 사례)에 이어 `tools/verify.py`의 `FAST_STAGES`에 있는 단계만 돈다. 지금은 `lint`(처리계 C++의 clang++ 경고 검사), 프런트엔드 골든 출력·C++ 단위 시험, 진단 카탈로그, CLI 계약, 문서 검사와 그 시험, 설계 문법, 시험 파일 등록 검사, M1의 말뭉치·사전, M2 대조, G2 감사·시제품 관찰, G1 리허설 내보내기 경계, 도구 시험 네 개(`coverage-tool`·`mutate-tool`·`acceptance-tool`·`quality-tool`)다. CLI 전체(`cli`), 예제, 안내서·설계 문서 예제의 실행, 단위 오라클, 두 엔진 대조, 주장·수용 시나리오, 새니타이저 단계, Rust 비교, M2 실행, 파일럿, 편집기 시험, 검증 스크립트 자체 시험은 빠지며, 빠진 단계는 출력의 `건너뜀 N개 · …` 줄과 JSON의 `skipped_stages`에 이름이 남는다.
+- `--changed`는 `기준...HEAD`의 차이, 커밋하지 않은 변경, 추적하지 않는 새 파일을 합친 경로 목록으로 단계를 고른다. 이름을 바꾼 파일은 옛 경로와 새 경로를 둘 다 본다. 단계마다 그 단계가 읽는 경로를 `tools/verify.py`의 `STAGE_INPUTS`에 적어 두었고, 바뀐 경로가 하나라도 걸리는 단계만 돈다. 예를 들어 `docs/` 아래의 Markdown만 바뀌면 저장소 문서를 훑는 단계(`doccheck`, `doc-tests`, `guide-examples`, `compiler-examples`)는 돌고 처리계만 쓰는 단계(`cli`, 새니타이저 단계 등)는 건너뛴다. `examples`는 `docs/usage.md`에 적힌 문구가 그대로 있는지와 그 문구의 줄·바이트 수치를 대조하므로 `docs/usage.md`나 `README.md`가 바뀌면 함께 돈다.
+- 틀리면 더 많이 도는 쪽으로 정했다. `tools/verify.py`(단계 정의와 대응표가 이 파일에 있다), `compiler/prototype/Makefile`, Rust 비교 크레이트의 `Cargo.toml`·`Cargo.lock`, VS Code 확장의 `package.json`·`package-lock.json`이 바뀌었거나, 내용을 읽는 단계가 대응표에 없는 경로가 하나라도 있으면 아무것도 건너뛰지 않는다. 시험 파일의 이름만 훑는 `suite-registry`의 `tests/`·`review/`처럼 넓은 항목(`Broad`)에만 걸리는 경로도 여기에 든다. 그런 항목은 단계를 돌리기는 하지만 그 경로를 아는 경로로 치지 않는다. 예를 들어 `tests/` 아래의 새 도우미, `review/` 아래의 새 디렉터리, `examples/` 아래의 `.sal`·`.md`·`.salproj`가 아닌 새 파일은 전체를 돈다. 그 사유는 출력의 `전체 실행 · …` 줄과 JSON의 `selection.full_reason`에 남는다. 읽는 경로를 다 확인하지 못한 단계(`coverage-tool`·`mutate-tool`·`quality-tool`)는 늘 돈다. 대응표가 시험 파일의 경로를 덮는지 보는 검사가 `verify-tests`에 있어, `tests/`·`review/`·`editors/vscode/`·`tools/` 아래가 바뀌면 `verify-tests`도 돈다. 바뀐 경로가 없으면 늘 도는 단계만 돌고, 비교 기준을 잘못 준 경우가 눈에 띄도록 출력에 `경고 · … 바뀐 경로가 없다`가, JSON에 `selection.warning`이 남는다. 저장소 최상위의 `.vscode/`는 `.gitignore`에 넣어 편집기 설정 파일이 새 파일로 잡히지 않게 했다.
+- `--fast`·`--changed`가 건너뛴 단계는 상태 `skipped`("건너뜀")와 사유로 남고 통과로 세지 않는다. 실행한 단계가 모두 통과하면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `selective`이고, 사람용 출력의 마지막 줄 가까이에 `선택 실행 · 건너뛴 단계 N개`가 나온다. 빠진 단계(`--allow-missing-tool`)도 함께 있으면 `status`는 `selective`이고 빠진 단계는 `unavailable_stages`에 따로 남는다. `--changed`가 위 규칙으로 전체를 돌았으면 건너뛴 단계가 없어 `status`는 `--full`과 같은 `passed`·`incomplete`지만 `mode`는 `changed`다. `tools/quality.py`는 `mode`가 `full`인 결과만 단계 지표로 쓴다.
+- 첫 실패에서 멈추는 것, 도구 부재의 처리(`--allow-missing-tool`은 `--fast`·`--changed`에도 쓸 수 있다), 종료 코드는 `--full`과 같다. `--fast`·`--changed`·`--full`은 함께 쓰지 않고, `--hazard`는 `--full`과만 함께 쓴다. 단계를 동시에 돌리지는 않는다. 실행 시간 상한으로 결과를 가르는 시험이 있어 부하에 흔들리기 때문이다.
+- JSON의 단계마다 `seconds`(걸린 시간, 초)가, 최상위에 `seconds`(전체)와 `cases_seconds`(검수 사례)가 있다. 실행하지 않은 단계(빠짐·건너뜀)에는 `seconds`가 없다. 벽시계 시간이라 같은 기계의 다른 작업에 따라 달라진다. 단계별 실측은 [처리계 품질 지표](prereg/toolchain-quality.md#단계별-소요-시간과-단계-선택)에 있다.
+- pull request를 올리기 직전의 마지막 확인은 `--full`이다. `--fast`·`--changed`의 통과는 그 확인을 대신하지 않는다. 그 밖에 `python3 -B tools/doccheck/check.py --syntax`를 돌리고, 문서나 검증 도구를 고쳤으면 `python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'`와 `python3 -IB tests/verify/test_verify.py`도 돌린다.
+
+`lint` 단계는 `python3 -B tools/lint.py`를 돌린다. `compiler/prototype/*.cpp`를 `clang++ -fsyntax-only`로 파일마다 검사하며, Makefile의 `-Wall -Wextra -Wpedantic`에 지금 소스에서 한 건도 나오지 않는 경고를 더해 오류로 올린다(`ENABLED`). 지금 소스가 내는 경고는 소스를 고치지 않고 보류했다(`WITHHELD`). `python3 -B tools/lint.py --withheld`가 보류한 경고마다 위치 수를 센다. 컴파일러는 `SALUS_CLANGXX`가 있으면 그 값, 없으면 `clang++`이며, 종료 코드는 경고 없음 0, 켠 경고가 나오면 1, 컴파일러 없음·컴파일 실패 2다. 컴파일 오류가 있는 파일은 켠 경고가 함께 나와도 2로 센다. 경고 목록은 Apple clang 21에서 정했다. 검사 전에 빈 입력을 한 번 컴파일해 컴파일러가 모르는 경고 이름을 찾고, 그 이름은 빼고 나머지로 검사하며 출력에 `이 컴파일러가 지원하지 않는 경고 N개(검사하지 않음): …`로 적는다. `verify.py`의 `lint` 단계는 통과했을 때도 그 이름을 단계의 `unsupported_warnings`와 사람용 출력에 남긴다. 기본 경고(`-Wall -Wextra -Wpedantic`)가 빠지거나 켠 경고 가운데 컴파일러가 아는 것이 하나도 없으면 검사하지 않은 통과 대신 종료 코드 2로 끝난다. Linux의 clang과 CI(`prototype-units`가 돌리는 `tests/verify/test_verify.py`)에서는 아직 확인하지 못했다. `clang-tidy`와 `cppcheck`는 이 기계에 두 도구가 없어 넣지 못했다(돌려 보지 못한 검사 구성은 넣지 않는다).
 
 ## 위해 통제 하나를 검증하기
 
