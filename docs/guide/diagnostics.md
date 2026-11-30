@@ -128,6 +128,8 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | `i32 overflow in +` | 정수 계산이 범위를 넘었다 | 더 넓은 타입(`i64`)을 쓰거나 입력 범위를 `pre`로 제한한다 |
 | `i32 division by zero` | 0으로 나눴다. `%`의 오른쪽이 0일 때도 같다 | 나누기 전에 검사한다. `x > 0 && total / x >= 3`처럼 `&&`의 단락 평가를 쓸 수 있다 |
 | `i32 overflow in %` | `-2147483648 % -1`처럼 몫이 `i32`를 넘는 나머지다 | `/`와 같이 최솟값을 −1로 나누는 경우를 피한다 |
+| `division by zero` | 실수(`f64`·`f32`, 단위 수량 포함)를 `0.0`이나 `-0.0`으로 나눴다(`/=` 포함). `0.0 / 0.0`도 같다. 무한대나 NaN을 돌려주지 않는다. 모듈 상수 초기식의 `1.0 / 0.0`은 실행 전에 `check`가 `E_TYPE`(`division by zero in const initializer`)으로 거부한다 | 정수와 같이 나누기 전에 제수를 검사한다 |
+| `numeric overflow: the result of * is not a finite f64` | 실수 사칙연산(`+=` 포함)의 결과가 무한대나 NaN이다(넘침, `f64::NAN`을 더한 것 등). `*` 자리에는 그 연산자가, `f64` 자리에는 `f32`가 올 수 있다 | 입력 범위를 `pre`로 제한한다. 특수값은 계산 전에 `is_finite()`로 거른다 |
 | `array index out of bounds`·`Vec index out of bounds`(여는 대괄호 위치) | 배열이나 `Vec`의 첨자가 음수이거나 길이 이상이다 | `pre(index >= 0)`, `pre(index < items.len())`로 호출자에게 책임을 드러낸다 |
 | `assertion failed` | `assert`의 조건이 거짓이다 | 가정이 틀렸다. 디버거에서 `panic on` 후 값을 본다 |
 | `precondition failed in f` | `f`를 부른 쪽이 전제를 어겼다 | 호출하는 쪽을 고친다 |
