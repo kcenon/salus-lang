@@ -12,6 +12,7 @@
 | 4 | `tools/mutate.py`와 `ownership.cpp`·`units.cpp`의 변이 기준선 | 2026-11-27 적용 |
 | 5 | 수용 시나리오 실행기(`tools/acceptance.py`)와 첫 시나리오 | 2026-11-27 적용, 2026-11-28 통제 7개의 시나리오 추가 |
 | 6 | `tools/quality.py`(아래 지표의 자동 수집)와 지표 기준선 1회차 | 도구는 2026-11-27 적용, 기준선 1회차는 2026-11-27 `8a85a6e`의 부분 기준선 |
+| 7 | 검증의 단계화: `verify.py`의 단계별 시간 기록, 빠른 검증(`--fast`), 변경 기반 선택(`--changed`), 처리계 C++ 린트 단계(`lint`, `tools/lint.py`). 아래 "단계별 소요 시간과 단계 선택" | 2026-11-30 적용 |
 
 ## 지표 정의와 수집 명령
 
@@ -269,6 +270,65 @@ python3 -B tools/acceptance.py --salus 다른/빌드/salus  # 변이 처리계 �
 - **구별력 확인**: `acceptance` 단계의 두 가지 사본 확인(종료 코드 0↔1, 마지막 진단의 행 번호 +1)은 160건 모두에서 통과했다. 그 밖에 `compiler/prototype`의 사본(작업 트리 밖 임시 디렉터리)에 손으로 변이 세 개를 하나씩 넣어 빌드하고 `--salus`로 시나리오 전부를 돌렸다. 세 변이 모두 해당 통제의 시나리오만 실패하고 다른 통제의 시나리오는 통과했다. `float_bounds.hpp`의 NaN 검사 `||`를 `&&`로 바꾼 변이(AST·MIR이 쓰는 공용 함수)는 HZ-P0-08 구절 1의 7행 가운데 NaN이 인자 쪽에 오는 3행(`limit.min(reading)`, `limit.max(reading)`, `limit.min(0.0.max(reading))`)만 실패시켰다. 수신자 쪽 NaN은 `std::min`·`std::max`의 비교 방향 때문에 이 변이에서도 NaN이 남아, 두 자리를 모두 두어야 이 결함이 드러난다. `engine.cpp`에서 점 사이 연산자의 좌표계 비교 `!=`를 `==`로 바꾼 변이는 HZ-P0-02의 뺄셈·덧셈 거부 2행과 같은 좌표계 `E_TYPE` 대조 2행을 실패시켰다(`==`는 따로 비교하는 경로여서 통과했다). 전수성 검사에 가드 여부 대신 `false`를 넘긴 변이는 HZ-P0-05 구절 2·3의 가드 관련 9건과 구절 4의 완전한 분기 실행 1건을 실패시켰다. 이 세 변이가 위해 행에 연결한 `case:` 사례나 다른 시험 묶음에서도 잡히는지는 보지 않았다. 나머지 네 통제(09·10·11·13)는 변이로 확인하지 않았다. 교차 검증에서 MIR 하강의 범위 하한 비교를 `>=`에서 `>`로 바꾼 변이(`mir_lower.cpp`)에 binary32 행이 모두 통과한다는 지적을 받아, HZ-P0-11 구절 1에 binary32의 하한과 같은 값(`0.0[%]`) 행을 더했다(그 변이를 다시 돌려 보지는 않았다). 같은 검증에서 NaN이 없는 HZ-P0-08의 자르기 개요가 구절 1의 근거로 세어지던 태그를 구절 2로만 고쳤다.
 - **처리계의 결함**: ANO-009(열림, 심각도 미분류)를 접수했다. 출발 좌표계가 점과 다른 `flip_xy` 변환의 `E_SPACE` 진단이 같은 좌표계로 가는 변환(`Affine::<Lps,Lps>::flip_xy()`)을 고치는 방법으로 제시하는데, 처리계는 그 변환을 다시 `E_SPACE`로 거부한다. 거부의 코드와 위치는 HZ-P0-02 구절 1대로이고 시나리오는 진단 설명을 단언하지 않으므로, 구절을 근거 없음으로 돌리지 않았다. [진단 카탈로그 시험](../../tests/prototype/test_diagnostics_catalog.py)의 `E_SPACE-transform-wrong-source`가 이 문구를 이미 "결함 의심"으로 고정해 두었다. 그 밖에 통제 문장과 다르게 동작하는 사례는 찾지 못했다.
 
+## 단계별 소요 시간과 단계 선택
+
+`tools/verify.py --full`은 `build`를 포함한 53단계(이 변경으로 `lint`를 더해 54단계)를 순서대로 돌아 한 줄 수정에도 30분 넘게 걸린다. 그래서 검증을 비용 순서로 나눴다(작업 묶음 7). 수정할 때마다 `--fast`, 커밋할 때 `--changed`, pull request를 올리기 직전에 한 번 `--full`이다. 옵션과 출력은 [사용법의 올리기 전 로컬 확인](../usage.md#올리기-전-로컬-확인)에 있다. `--fast`·`--changed`의 통과는 `status`가 `selective`이고 전체 검증의 통과(`passed`)가 아니다. 관문 판정, 단계 종료 점검표, 품질 지표의 기준선에는 지금처럼 `--full`의 결과만 쓴다(`tools/quality.py`는 `mode`가 `full`이 아닌 결과를 단계 지표로 쓰지 않는다).
+
+### 실측(2026-11-30)
+
+조건: macOS arm64(8코어), Apple clang 21.0.0, Python 3.9.6, Node.js 26.13.1, 샌드박스 안. 처리계는 미리 빌드했다(`build` 0.0초, 검수 사례 55건 0.5~1.3초). 같은 기계에서 다른 작업이 시험을 함께 돌리고 있었으므로 값은 대략값이고, 같은 단계를 다시 재면 수십 % 달라질 수 있다(`lint`는 네 번 재서 6.7~39.6초였다). `--full`은 첫 실패에서 멈추고 이 샌드박스에서는 `cli` 단계가 `os.openpty` 권한 오류 1건으로 실패하므로, `cli`는 `--full` 실행 한 번에서, 나머지는 단계마다 `run_stage`를 따로 불러 쟀다(측정용 스크립트는 저장소에 두지 않았다). 시간은 단계 결과의 `seconds`다.
+
+| 순위 | 단계 | 초 | 비고 |
+|---|---|---|---|
+| 1 | `sanitizer-cli` | 528.7 | pty 시험 1건 실패(샌드박스), 693건 실행 |
+| 2 | `cli` | 382.2 | 같은 사유로 실패, 693건 실행 |
+| 3 | `sanitizer-engines` | 247.7 | |
+| 4 | `claims-harness` | 186.0 | |
+| 5 | `sanitizer-build` | 144.6 | |
+| 6 | `acceptance` | 121.4 | |
+| 7 | `g2-engines` | 102.8 | |
+| 8 | `debug-adapter` | 66.8 | |
+| 9 | `verify-tests` | 64.4 | 측정 때는 이 변경의 시험을 고치기 전이라 2건 실패 |
+| 10 | `examples` | 54.5 | |
+| 11 | `m1` | 53.2 | |
+| 12 | `sanitizer-diagnostics` | 43.2 | |
+| 13 | `g2-parity` | 36.3 | |
+| 14 | `ai-authoring` | 24.4 | |
+| 15 | `compiler-examples` | 23.6 | |
+
+`build`를 뺀 52단계 가운데 잰 45단계의 합은 2215.7초(약 37분)이고, 위 15단계가 그 가운데 2079.8초(약 94%)다. 나머지 30단계는 20.1초(`diagnostics`) 이하이며 그 가운데 21단계는 5초 미만이다. 이 측정에는 이 변경에서 더한 `lint`가 없다. 측정 못 함: Rust 도구 체인이 필요한 7단계(`rust`, `m2-live`, `m2-salus`, `m2-network`, `m2-restart`, `comparison`, `pilot`). `editor-modules`(9.3초)는 이 작업 트리에 `editors/vscode/node_modules`가 없어 37건 가운데 8건이 `jsonc-parser`를 찾지 못해 실패한 실행의 값이다. 처리계 소스 한 파일을 고친 뒤의 다시 빌드(`verify.py`는 `make`를 병렬 없이 부른다)는 `units.cpp` 1.3초, `engine.cpp` 77.7초였다.
+
+### 빠른 검증의 구성
+
+`--fast`는 `build`, 검수 사례, `lint`에 더해 위 실측에서 한 단계가 약 20초 안에 끝난 처리계·문서·도구 시험 24단계를 돈다(`tools/verify.py`의 `FAST_STAGES`). 이 기계에서 `python3 -IB tools/verify.py --fast`가 113초에, 교차 검증 반영 뒤 다시 돌려 81.8초에 통과했다(가장 긴 단계는 `diagnostics` 27.5초, `lint` 23.1초, `mutate-tool` 12.2초). 50초를 넘는 단계(`cli`, `examples`, `m1`, `acceptance`, `claims-harness`, `g2-engines`, 새니타이저 단계 등)와 Rust·M2 실행·편집기 단계, 검증 스크립트 자체 시험(`verify-tests`)은 빼고, 출력과 `skipped_stages`에 뺀 단계를 모두 적는다. 처리계 소스를 고쳤으면 다시 빌드 시간이 더해진다.
+
+### 변경 기반 선택의 대응표
+
+`--changed`는 `tools/verify.py`의 `STAGE_INPUTS`(단계마다 그 단계가 읽는 경로)로 단계를 고른다. 원칙은 다음과 같다.
+
+- 대응표는 단계의 시험 파일, 같은 디렉터리의 도우미, 그 파일들이 가져오거나 부르는 모듈·스크립트에서 저장소 경로 문자열, 읽기 호출, `#include`, 서브프로세스 인자를 찾아 만들었다. 처리계 실행 파일이나 소스를 쓰는 단계에는 `compiler/prototype/`을 넣었다. 실패 메시지에 근거로만 적힌 위치(`경로 (설명)`, `경로:줄`, `경로#절`)는 그 문자열을 여는지 코드에서 확인한 뒤 읽기로 세지 않았다.
+- 항목은 세 가지다. 내용을 읽는 경로(파일, 디렉터리, 글롭. 예: `tools/doccheck/scan.py`가 훑는 `README.md`·`docs/**/*.md`·`examples/**/*.{md,sal}`), 그 아래 일부만 읽거나 이름만 훑는 넓은 항목(`Broad`. 예: `suite-registry`의 `tests/`·`review/`, 여러 단계의 `examples/`), 읽는 경로를 정하지 못해 늘 도는 단계(`ALWAYS`: `coverage-tool`, `mutate-tool`, `quality-tool`, 합쳐 약 13초)다. 넓은 항목에 걸린 경로는 단계를 돌리지만, 내용을 읽는 항목에 하나도 걸리지 않으면 대응표가 모르는 경로로 보고 전체를 돈다. 넓은 항목이 모르는 경로를 가리지 않게 하려는 것이다.
+- 틀리면 더 많이 도는 쪽이다. 검증 도구 자신(`tools/verify.py`), 빌드 정의(`compiler/prototype/Makefile`, Rust 비교 크레이트의 `Cargo.toml`·`Cargo.lock`, VS Code 확장의 `package.json`·`package-lock.json`)가 바뀌거나, 대응표가 모르는 경로가 하나라도 있으면 전체를 돈다. 대응표에 없는 새 단계는 건너뛰지 않고 실행한다. 고른 단계가 산출물을 쓰는 앞 단계(`sanitizer-*` → `sanitizer-build`)는 함께 돈다.
+- `tests/verify/test_verify.py`가 대응표를 다음과 같이 지킨다. 대응표와 단계 정의의 불일치(표에 없는 단계, 단계 정의에 없는 이름, 빈 입력, 없는 경로, 빠른 검증의 없는 이름)를 잡는다. `StageInputsCoverReads`는 위 방법으로 단계 파일에 나오는 저장소 경로 문자열을 모아, 그 단계의 항목에 들지 않으면 실패한다(읽지 않는 문자열은 사유와 함께 예외 목록에 둔다). 한 단어 디렉터리 이름(`tests`, `docs`)과 데이터 파일 안의 경로(예: `review/m1-seeds.tsv`의 행)는 이 검사가 보지 못하므로 대응표 주석에 근거를 적었다.
+- 2026-11-30 교차 검증에서 경로 하나만 바꾼 사본으로 건너뛴 단계가 실제로 실패하는 쌍이 나와 대응표를 고쳤다. `tests/fuzz/`(→ `frontend-unit`·`sanitizer-frontend`), `review/g1-ownership/`·`review/prototype-pilot/`(→ `g1-comparison`), 세 말뭉치(→ `m1-seed-catalog`), `examples/dicom/`(→ `m1-dicom-corpus`), 저장소 문서·예제·`spec/`의 두 등록부(→ `doc-tests`), `tests/run`·`tests/ui`의 위해 픽스처(→ `examples`), `review/g2-coverage/linked/`(→ 편집기 단계), `spec/diagnostics.md`와 저장소 문서 전체(→ `guide-examples`), `tools/doccheck/`·`spec/claims.md`(→ `acceptance`·`acceptance-tool`)다. 이 쌍은 `ChangeSelection`의 회귀 시험으로 남겼다.
+
+`tests/`·`review/`·`editors/vscode/`·`tools/` 아래가 바뀌면 `verify-tests`(약 64초)가 함께 돈다. 그 단계의 `StageInputsCoverReads`가 모든 단계의 시험 파일과 그 모듈을 훑으므로, 다른 단계의 시험 파일에 새 경로를 더한 변경에서 그 검사가 건너뛰어지지 않게 하려는 것이다(넓은 항목이라 그 경로를 아는 경로로 치지는 않는다).
+
+위 실측으로 어림한 변경 유형별 소요는 다음과 같다(고른 단계의 실측 합. 다시 빌드 시간과 측정 못 한 Rust 단계는 넣지 않았다).
+
+| 바뀐 경로(예) | 고른 단계 | 어림 소요 |
+|---|---|---|
+| `docs/usage.md`, `README.md` | 8 (`doccheck`, `doc-tests`, `guide-examples`, `compiler-examples`, `examples`, 늘 도는 3) | 약 1.9분. 이 변경을 커밋한 사본 저장소에서 `docs/usage.md`만 고치고 실제로 돌려 110.3초에 `selective`로 통과했다. 같은 사본에서 `docs/07-regulatory.md`의 `expect-error: E_PROFILE` 표시를 지우면 `doccheck`는 통과하고 `doc-tests`가 실패해 종료 코드 1로 끝났다(교차 검증이 찾은 빈틈의 재현) |
+| 그 밖의 `docs/**/*.md` | 7 (위에서 `examples`를 뺀다) | 약 1.0분 |
+| `tests/m2/` 아래 | 10 | 약 1.3분(M2 실행 4단계는 Rust가 필요해 측정 못 함) |
+| `tests/g2/test_engines.py` | 11 | 약 10분 |
+| `tests/prototype/` 아래 | 21 | 약 23분. 이 디렉터리의 파일은 `cli`·`sanitizer-cli`를 포함한 디렉터리 전체의 단계를 부른다 |
+| `spec/claims.md` | 9 | 약 4분 |
+| `compiler/prototype/units.cpp` | 39 | 약 37분(전체와 거의 같다). 사본 저장소에서 실제로 돌리면 이 샌드박스에서는 `cli`의 pty 시험에서 멈춘다 |
+| `tests/` 아래의 새 도우미, `examples/`의 새 `.json` 등 | 전체 | 넓은 항목에만 걸리는 경로라 전체를 돈다 |
+
+처리계를 고칠 때 `--changed`는 줄여 주는 몫이 거의 없다. 그때는 수정 중에 `--fast`를 쓰고, `--full`은 pull request 직전에 한 번 돈다.
+
 ## 등록 전 1회 실험(참고)
 
 공식 기준선이 아니다. 측정 명령과 판을 저장소에 남기지 않아 재현 근거로 쓰지 않으며, 위 기준선 칸에 옮기지 않는다. 계측 빌드가 19초 걸렸고, 시험 묶음 7개를 합산한 처리계 커버리지는 줄 94.3%·분기 84.4%, 단위 시험만으로는 줄 31.7%였다. `ownership.cpp`에서 갈래가 합쳐질 때 이동 상태를 합치는 문장(`merge`의 `into.insert(…)`)을 지운 변이는 단위 시험과 주장 시험을 통과했고 `tests/prototype/test_cli.py`에서만 잡혔다. 이 관측이 대상 순서에서 `ownership.cpp`를 먼저 두고, 단위 시험의 대상에 "갈래가 합쳐질 때의 상태"를 넣은 근거의 하나다.
@@ -288,3 +348,6 @@ python3 -B tools/acceptance.py --salus 다른/빌드/salus  # 변이 처리계 �
 - 2026-11-28: 작업 묶음 5에 실행 사례가 있는 나머지 통제 7개(HZ-P0-02·05·08·09·10·11·13)의 시나리오 파일 7개를 더했다(시나리오 정의 31개, 펼치면 114건, 구절 19개 모두 실행 근거 있음). 합계는 통제 13개, 시나리오 정의 51개, 펼친 시나리오 160건, 구절 35개 중 근거 없음 2개다. "수용 시나리오"에 "실행 사례가 있는 나머지 통제 7개" 절(통제별 표, 구절 나누기, 기대값을 정한 방식, 손 변이 세 개의 구별력 확인, 처리계의 결함)을 더하고, 첫 시나리오 절의 "다음 묶음에서 더할 수 있다"를 이 절로 잇게 고쳤다. 실행기와 단계 문형 표는 바꾸지 않았다. 좌표계 변환 진단의 안내 문구 차이를 ANO-009로 접수했다.
 - 2026-11-28: 위 추가의 교차 검증을 반영했다. 정의 수를 실제 개수(새 31개, 전체 51개)로 고치고, HZ-P0-11에 binary32 하한과 같은 값 행을 더했으며(펼친 수 114건, 전체 160건), NaN이 없는 HZ-P0-08 자르기 개요의 `@구절-1` 태그를 지우고, 실행 시나리오 7곳에 `진단이 없다`를 더했다. HZ-P0-02의 같은 좌표계 `E_TYPE` 기대가 시제품의 현재 동작이라는 것과 HZ-P0-08(`f64`만, `nan` 철자)·HZ-P0-09(튜플 안의 `Result`)의 범위 한계를 머리 주석과 통제별 표에 적었다. "다시 재지 않는다"의 지금 실행분 소요 시간을 약 10초에서 실측 약 45초로 고쳤다.
 - 2026-11-28: 측정 1의 미처리 생존 변이(`ownership.cpp` 74건, `units.cpp` 25건)를 처리했다. 먼저 모두 `--suites cli`로 돌려 선택 밖에서만 잡히는 `ownership.cpp` 12건(표본 4건 포함)을 가렸고(`review/mutation/ownership-cli-unprocessed.json`·`units-cli-unprocessed.json`), 나머지에는 구별 입력을 찾아 `ownership` 표 45행, `units` 쪽 12개, CL-31 거부 사례 3건을 더하거나 동치 13건을 기록했다. `--rerun survived`로 다시 판정한 처리 뒤 점수는 97.7%(334/342)와 97.9%(228/233)이고, 남은 생존은 선택 밖에서만 잡히는 `ownership.cpp` 8건과 미정의 동작을 만드는 `units.cpp` 미처리 5건이다. 기준선(`803997e`) 수치와 처리계 소스는 바꾸지 않았다(두 파일의 해시가 결과 파일의 `source_sha256`과 같다). 다시 판정한 변이에는 그때의 커밋(`08cacaa`)과 커밋 전 `tests/` 변경이 기록되고, 결과 파일 머리의 `commit`도 그 커밋이 된다. "판정 묶음 대응"에 선택을 넓히는 안을 제안으로만 적었다. 원본 처리계의 결함은 찾지 못했다.
+- 2026-11-30: 작업 묶음 7을 적용했다. `tools/verify.py`의 사람용 출력과 JSON에 단계별 `seconds`, 최상위 `seconds`·`cases_seconds`를 더했다(기존 필드와 종료 코드는 그대로). 수정할 때마다 돌리는 `--fast`(`FAST_STAGES`)와 바뀐 경로가 걸리는 단계만 도는 `--changed`(`STAGE_INPUTS`, `--base`)를 더했다. 둘이 건너뛴 단계는 `skipped`(건너뜀)와 사유로 남고 통과로 세지 않으며, 그런 실행의 `status`는 `selective`다. 처리계 C++의 clang++ 경고 검사 `lint` 단계(`tools/lint.py`)를 `--full`의 첫 단계로 더했다. 지금 소스에서 경고가 나오지 않는 59개 경고 이름(Makefile의 셋 포함)만 오류로 올리고, 경고가 나오는 13개 이름(출력에 나오는 하위 경고 이름으로 18개, 위치 458건)은 소스를 고치지 않고 보류했다. `clang-tidy`·`cppcheck`는 이 기계에 두 도구가 없어 넣지 못했다(돌려 보지 못한 검사 구성은 넣지 않는다). 단계별 실측과 변경 유형별 어림 소요를 "단계별 소요 시간과 단계 선택"에 적었다.
+- 2026-11-30: 작업 묶음 7의 교차 검증을 반영했다. `--changed`가 결과가 바뀌는 단계를 건너뛰던 빈틈(검증자가 경로 하나만 바꾼 사본으로 재현한 쌍)을 대응표에 더했고, 넓은 항목(`Broad`)에만 걸리는 경로를 대응표가 모르는 경로로 보고 전체를 돌게 했다. 대응표가 단계 파일의 저장소 경로 문자열을 모두 덮는지 보는 시험(`StageInputsCoverReads`)과 교차 검증 쌍의 회귀 시험, 커밋한 변경·이름 바꾸기의 옛 경로·대응표에 없는 새 단계·바뀐 경로가 없을 때의 경고를 보는 시험을 더했다. `doccheck`·`doc-tests`·`examples`의 대응표 주석과 사용법의 서술을 실제 읽기에 맞게 고쳤다. `tools/lint.py`는 컴파일러가 모르는 경고 이름을 빼고 나머지로 검사하며 뺀 이름을 출력에 적고(이전에는 종료 코드 2), 컴파일 오류가 있는 파일은 켠 경고가 함께 있어도 2로 센다. Linux의 clang에서는 확인하지 못했다. 저장소 `.gitignore`에 최상위 `/.vscode/`를 더했다.
+- 2026-11-30: 재확인을 반영했다. `verify-tests`에 `tests/`·`review/`·`editors/vscode/`·`tools/`의 넓은 항목을 더해, 다른 단계의 시험 파일만 바뀐 변경에서도 대응표 검사(`StageInputsCoverReads`)가 돌게 했고, 그 검사의 넓은 예외 네 개를 실제로 쓰는 가상 경로 세 개로 좁혔다. `lint` 단계는 컴파일러가 지원하지 않아 검사하지 않은 경고의 이름을 통과한 단계에도 `unsupported_warnings`와 사람용 출력에 남기고, `tools/lint.py`는 기본 경고 셋이 빠지거나 켠 경고 가운데 컴파일러가 아는 것이 없으면 종료 코드 2로 끝난다.
