@@ -991,7 +991,8 @@ class StageInputsCoverReads(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.verify = load_verify()
-        skip = {".git", "node_modules", "__pycache__"}
+        # 최상위 `.vscode/`는 추적하지 않는 개인 설정이다. 있으면 편집기 시험이 임시 작업 폴더에 쓰는 같은 이름과 겹친다.
+        skip = {".git", ".vscode", "node_modules", "__pycache__"}
         cls.files, cls.dirs = set(), set()
         for top, dirnames, filenames in os.walk(ROOT):
             dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith(("build", ".salus"))]

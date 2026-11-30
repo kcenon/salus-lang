@@ -1249,6 +1249,11 @@ RUNTIME_CASES = (
     Case("E_RUNTIME-f64-division-by-zero", "f64 0 나눗셈", "compiler/prototype/engine.cpp:4073",
          in_main("let a = 1.0; let b = 0.0; io::println(a / b);"),
          (1, "", "$SRC:3:41: [E_RUNTIME] division by zero\n"), RUNTIME),
+    # 0.0 / 0.0은 무한대가 아니라 NaN이 된다. 제수 0 검사를 무한대 결과에만 걸면 NaN의 유한성 진단으로 바뀌어 이 사례가 실패한다.
+    Case("E_RUNTIME-f64-zero-over-zero", "f64 0.0 / 0.0도 NaN을 내지 않고 같은 0 나눗셈 진단으로 멈추며 뒤 문장을 실행하지 않는다",
+         "docs/03-safety.md#33-c의-ub를-하나씩-없애기 (ANO-007의 결정); compiler/prototype/engine.cpp",
+         in_main('io::println("before"); let a = 0.0; let b = 0.0; io::println(a / b); io::println("after");'),
+         (1, "before\n", "$SRC:3:64: [E_RUNTIME] division by zero\n"), RUNTIME),
     Case("E_RUNTIME-f64-overflow", "유한하지 않은 f64 곱셈 결과", "compiler/prototype/engine.cpp:4077",
          in_main("let a = 1e300; io::println(a * a);"),
          (1, "", "$SRC:3:30: [E_RUNTIME] numeric overflow: the result of `*` is not a finite f64\n"), RUNTIME),
