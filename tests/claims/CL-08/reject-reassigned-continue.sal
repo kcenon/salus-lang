@@ -1,0 +1,27 @@
+module cl08_reject_reassigned_continue;
+// claim: CL-08
+// rule: 반복문 본문에서 선언한 var는 continue나 break로 본문을 떠날 때도 마지막으로 대입한 값을 읽어야 한다. 정상 경로는 읽지만 continue 경로에서 300의 실패가 버려진다(본문 끝까지 흘러 내려갈 때만 보는 결함을 가린다. break와 continue는 같은 검사 경로다)
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    for raw in 0..2 {
+        var pending = store(7);
+        pending?;
+        pending = store(raw * 300); // reject: E_TYPE
+        if raw == 1 {
+            continue;
+        }
+        pending?;
+    }
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

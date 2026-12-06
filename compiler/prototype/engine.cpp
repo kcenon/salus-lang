@@ -988,6 +988,7 @@ public:
                     const Effects* loaded_effects = nullptr) {
         local_declarations_.clear();
         binding_uses_.clear();
+        checked_vars_.clear();
         current_function_ = &console;
         in_cell_ = true;
         in_contract_ = false;
@@ -1005,7 +1006,7 @@ public:
     }
 
     MoveQueries move_queries() const {
-        return {
+        MoveQueries queries{
             [this](const Expr& expr) { return move_facts(expr); },
             [this](const Pattern& pattern) { return analysis_.pattern_variant(pattern) != nullptr; },
             [this](const Expr& update) {
@@ -1019,6 +1020,11 @@ public:
                 return fields;
             },
         };
+        queries.checked_binding = [this](const Statement& st) {
+            const auto found = checked_vars_.find(&st);
+            return found == checked_vars_.end() ? MoveQueries::CheckedValue::None : found->second;
+        };
+        return queries;
     }
 
     MoveFacts move_facts(const Expr& expr) const {
@@ -2945,6 +2951,10 @@ private:
         // 문맥에 따라 블록을 다시 검사할 때도 같은 선언의 읽기 기록을 사용한다.
         binding.checked_use = &st;
         binding_uses_.try_emplace(&st, BindingUse::Unread);
+        // 재대입 검사는 흐름을 따르는 이동 검사가 맡는다. 여기서는 대상 선언만 알린다.
+        if (st.kind == Statement::Kind::Let && st.is_mutable)
+            checked_vars_[&st] = is_checked_result(binding) ? MoveQueries::CheckedValue::Result
+                                                            : MoveQueries::CheckedValue::Future;
     }
 
     void read_binding(const BindingType& binding) {
@@ -7793,6 +7803,7 @@ private:
     std::vector<RestrictedCall> restricted_calls_;
     std::vector<Diagnostic> prefix_diagnostics_;
     std::unordered_map<const Statement*, BindingUse> binding_uses_;
+    std::unordered_map<const Statement*, MoveQueries::CheckedValue> checked_vars_; // 다시 대입할 수 있는 검사 대상 선언이다.
     std::size_t local_body_recovery_limit_ = 0;
     bool sort_body_diagnostics_ = false;
     const Function* diagnostic_origin_ = nullptr; // 실패한 가장 안쪽의 선언 또는 본문이다.

@@ -1,0 +1,21 @@
+module cl08_reject_reassigned_last;
+// claim: CL-08
+// rule: 마지막으로 대입한 값도 스코프 끝까지 읽어야 한다. 읽지 않고 끝나면 store(300);을 문장으로 쓴 것과 같은 버림이고, 함수 끝의 암묵 Ok(())와 겹쳐 실패가 성공으로 끝난다(선언만 보는 결함을 가린다)
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    var pending = store(7);
+    pending?;
+    pending = store(300); // reject: E_TYPE
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

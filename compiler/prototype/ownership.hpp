@@ -63,10 +63,16 @@ struct MoveQueries {
     std::function<bool(const Pattern&)> variant_pattern;
     std::function<std::vector<UpdateField>(const Expr&)> update_fields;
     std::function<void(std::size_t, CaptureAccess)> parameter_access{};
+    // 지역 `var` 선언이 담는 값이 버리면 안 되는 Result나 소유 퓨처인지 알려 준다.
+    // 비어 있으면 재대입 검사를 하지 않는다.
+    enum class CheckedValue { None, Result, Future };
+    std::function<CheckedValue(const Statement&)> checked_binding{};
 };
 
 // 일반 함수나 소멸자 하나에 대한 흐름 민감 아핀 이동 분석이다.
-// 첫 번째 정적 오용에서 Diagnostic{pos, "E_MOVE", ...}를 던진다.
+// 첫 번째 정적 오용에서 Diagnostic{pos, "E_MOVE", ...}를 던진다. 읽지 않았을 수 있는
+// Result나 소유 퓨처를 담은 지역 `var`에 다시 대입하거나 마지막으로 대입한 값을
+// 스코프 끝까지 읽지 않으면 Diagnostic{pos, "E_TYPE", ...}를 던진다.
 void check_moves(const Function& fn, const MoveQueries& queries,
                  std::optional<std::size_t> checked_prefix = std::nullopt);
 

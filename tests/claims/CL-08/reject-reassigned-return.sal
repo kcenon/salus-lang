@@ -1,0 +1,22 @@
+module cl08_reject_reassigned_return;
+// claim: CL-08
+// rule: 명시적 return으로 스코프를 떠나는 경로에서도 마지막으로 대입한 값을 읽어야 한다. return Ok(())가 실패를 성공으로 바꾼다(스코프 끝까지 흘러 내려갈 때만 마지막 값을 보는 결함을 가린다)
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    var pending = store(1);
+    pending?;
+    pending = store(300); // reject: E_TYPE
+    return Ok(());
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

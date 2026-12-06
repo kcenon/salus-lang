@@ -5,6 +5,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -28,6 +29,9 @@ bool overlaps(const Path& a, const Path& b) { return is_prefix(a, b) || is_prefi
 struct State {
     bool live = true;
     std::map<int, std::set<Path>> moved;
+    // 여기에 도달하는 어떤 경로에서 아직 읽지 않았을 수 있는 검사 대상 var의 값이다.
+    // 값마다 그 값을 넣은 대입식을 담고, 선언에서 넣은 값은 nullptr로 적는다.
+    std::map<int, std::set<const Expr*>> unread;
 };
 
 State merge(State a, const State& b) {
@@ -37,6 +41,7 @@ State merge(State a, const State& b) {
         auto& into = a.moved[var];
         into.insert(paths.begin(), paths.end());
     }
+    for (const auto& [var, writes] : b.unread) a.unread[var].insert(writes.begin(), writes.end());
     return a;
 }
 
@@ -76,6 +81,9 @@ public:
 
         const State initial = state_;
         const std::span<const Statement> body(fn.body);
+        // 앞 문장만 검사할 때는 뒤 문장의 읽기를 모른다. 재대입 검사도 선언 단위의 사용 검사처럼
+        // 본문 전체를 검사한 뒤에만 판정해, 검사를 멈춘 오류보다 먼저 보고되지 않게 한다.
+        check_unread_ = !checked_prefix;
         block(checked_prefix ? body.first(*checked_prefix) : body);
         if (checked_prefix) return; // 완전한 반환 경로가 없으므로 계약은 판정하지 않는다.
         if (state_.live) record_return();
@@ -122,6 +130,7 @@ private:
         int loan_owner = -1; // 현재 함수의 어휘적 소유자 ID다. 참조 인자는 외부에 소유자가 있다.
         Position declared{};
         bool exclusive = false;
+        MoveQueries::CheckedValue checked = MoveQueries::CheckedValue::None;
     };
     std::vector<Binding> bindings_;
     struct Scope {
@@ -148,13 +157,15 @@ private:
     std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
     std::vector<Place> iterated_vectors_;
     struct LoopFlow {
-        State exits{false, {}};
-        State repeats{false, {}};
+        State exits{false, {}, {}};
+        State repeats{false, {}, {}};
+        int first_local = 0; // 이 반복문 본문에서 선언한 바인딩은 이 ID부터다.
     };
     LoopFlow* loop_ = nullptr;
     State state_;
     std::optional<State> returned_; // 모든 정상 반환에 대한 합집합이다.
     bool in_contract_ = false;
+    bool check_unread_ = true; // 읽지 않은 Result·소유 퓨처의 재대입을 검사한다.
     int parameter_count_ = 0;
     int borrowed_until_ = 0; // assert 술어 시작 시점에 이미 스코프에 있는 바인딩들이다.
 
@@ -205,8 +216,88 @@ private:
             if (!state_.live) break; // 나머지는 도달할 수 없다.
             visit_statement(s);
         }
-        for (const auto& entry : scopes_.back().names) state_.moved.erase(entry.second);
+        require_last_read();
+        for (const auto& entry : scopes_.back().names) {
+            state_.moved.erase(entry.second);
+            state_.unread.erase(entry.second);
+        }
         scopes_.pop_back();
+    }
+
+    static std::string_view checked_noun(MoveQueries::CheckedValue checked) {
+        return checked == MoveQueries::CheckedValue::Result ? "Result" : "owned future";
+    }
+
+    static std::string_view checked_fix(MoveQueries::CheckedValue checked) {
+        return checked == MoveQueries::CheckedValue::Result ? "handle it" : "await it";
+    }
+
+    // 스코프를 떠나는 경로에서 마지막으로 대입한 값을 읽지 않았으면 그 대입이 값을 버린 것이다.
+    // 선언에서 넣은 값을 읽지 않은 경우는 선언 단위의 기존 검사가 진단한다.
+    struct UnreadAssignment {
+        const Expr* first = nullptr;
+        int owner = -1;
+
+        void consider(int id, const std::set<const Expr*>& writes) {
+            for (const Expr* assignment : writes) {
+                if (!assignment) continue;
+                const Position& at = assignment->args.front().pos;
+                if (!first || std::tie(at.line, at.column) < std::tie(first->args.front().pos.line,
+                                                                       first->args.front().pos.column)) {
+                    first = assignment;
+                    owner = id;
+                }
+            }
+        }
+    };
+
+    // 정상적으로 끝까지 흘러와 블록이 끝날 때, 그 블록에서 선언한 var를 판정한다.
+    void require_last_read() const {
+        if (!state_.live) return;
+        UnreadAssignment unread;
+        for (const auto& [name, id] : scopes_.back().names) {
+            const auto found = state_.unread.find(id);
+            if (found != state_.unread.end()) unread.consider(id, found->second);
+        }
+        report_unread(unread);
+    }
+
+    // `return`은 함수의 모든 var를, `break`·`continue`는 그 반복문 본문에서 선언한 var(ID가 floor 이상)를 떠난다.
+    // `?` 전파와 패닉은 실패를 보고하며 끝나므로 여기서 판정하지 않는다.
+    void require_read_on_exit(int floor) const {
+        if (!state_.live) return;
+        UnreadAssignment unread;
+        for (auto it = state_.unread.lower_bound(floor); it != state_.unread.end(); ++it)
+            unread.consider(it->first, it->second);
+        report_unread(unread);
+    }
+
+    void report_unread(const UnreadAssignment& unread) const {
+        if (!unread.first) return;
+        const Expr* first = unread.first;
+        const Binding& binding = bindings_.at(unread.owner);
+        const std::string name(binding.name);
+        throw Diagnostic{first->args.front().pos, "E_TYPE",
+            "unused " + std::string(checked_noun(binding.checked)) + " assigned to `" + name + "`; " +
+            std::string(checked_fix(binding.checked)) + " or discard it with `let _ = " + name + ";`"};
+    }
+
+    // 검사 대상 var에 새 값을 넣는다. 지금 값을 읽지 않은 경로가 하나라도 있으면 그 값을 덮어써 버리는 것이다.
+    void overwrite(int var, const Expr& assignment) {
+        const Binding& binding = bindings_.at(var);
+        if (binding.checked == MoveQueries::CheckedValue::None) return;
+        if (state_.unread.contains(var)) {
+            const std::string name(binding.name);
+            throw Diagnostic{assignment.args.front().pos, "E_TYPE",
+                "unused " + std::string(checked_noun(binding.checked)) + " in `" + name +
+                "` is overwritten; " + std::string(checked_fix(binding.checked)) +
+                " or discard it with `let _ = " + name + ";` on every path before assigning"};
+        }
+        state_.unread[var] = {&assignment};
+    }
+
+    void read(int var) {
+        if (state_.live && var >= 0) state_.unread.erase(var);
     }
 
     void visit_statement(const Statement& s) {
@@ -214,7 +305,12 @@ private:
         if (s.kind == Statement::Kind::Let) {
             const Expr& value = s.values.front();
             const int owner = facts_(value).shared_cell_reference ? cell_loan_owner(value) : -1;
-            bindings_[declare(s.name, false, s.pos)].loan_owner = owner;
+            const int id = declare(s.name, false, s.pos);
+            bindings_[id].loan_owner = owner;
+            if (s.is_mutable && check_unread_ && queries_.checked_binding) {
+                bindings_[id].checked = queries_.checked_binding(s);
+                if (bindings_[id].checked != MoveQueries::CheckedValue::None) state_.unread[id] = {nullptr};
+            }
             if (owner >= 0) scopes_.back().loan_owners.push_back(owner);
             text_loan_owners(facts_(value), scopes_.back().text_loan_owners);
         } else if (s.kind == Statement::Kind::LetElse) {
@@ -226,6 +322,7 @@ private:
             declare_pattern(s.patterns.front(), false);
             text_loan_owners(facts_(s.values.front()), scopes_.back().text_loan_owners);
         } else if (s.kind == Statement::Kind::Return) {
+            require_read_on_exit(0);
             record_return();
             state_.live = false;
         }
@@ -267,6 +364,7 @@ private:
             if (!place.path.empty()) break; // 배타 수신자 안의 필드는 이동으로 비울 수 없다.
             bindings_[place.var].reassigned = true;
             state_.moved.erase(place.var); // 완전한 새 값은 모든 필드를 복원한다.
+            overwrite(place.var, e);
             break;
         }
         case K::Format:
@@ -339,6 +437,7 @@ private:
                 expr(e.args.front(), Mode::Move);
                 if (!state_.live) return;
             }
+            require_read_on_exit(loop_->first_local);
             State& edge = e.kind == K::Break ? loop_->exits : loop_->repeats;
             edge = merge(std::move(edge), state_);
             state_.live = false;
@@ -346,13 +445,14 @@ private:
         }
         case K::Return:
             if (!e.args.empty()) expr(e.args.front(), Mode::Move);
+            require_read_on_exit(0);
             record_return();
             state_.live = false;
             return;
         case K::Match: case K::IfLet: {
             const bool shared = facts_(e.args.front()).shared_structure;
             expr(e.args.front(), shared ? Mode::Borrow : Mode::Move);
-            State completed{false, {}};
+            State completed{false, {}, {}};
             for (const MatchArm& arm : e.arms) {
                 if (e.kind == K::IfLet && &arm == &e.arms.back() && facts_(e.args.front()).pattern_exhaustive) break;
                 State next = state_; // 패턴이 일치하지 않으면 가드와 본문을 모두 건너뛴다.
@@ -550,7 +650,7 @@ private:
         if (!state_.live || length == 0) return;
         if (shared) iterated_vectors_.push_back(*place_of(iterable.args.front()));
         // 동적 범위는 이동된 바인딩을 복원하는 본문을 건너뛸 수 있다.
-        const State skipped = length ? State{false, {}} : state_;
+        const State skipped = length ? State{false, {}, {}} : state_;
         analyze_loop(e, !length || *length > 1, [&](LoopFlow& flow) {
             if (e.for_await) suspension(*e.for_await);
             arm_expression(e.arms.front(), e.args.back(), shared);
@@ -568,6 +668,7 @@ private:
         const int first_local = static_cast<int>(bindings_.size());
         for (;;) {
             LoopFlow flow;
+            flow.first_local = first_local;
             LoopFlow* outer = std::exchange(loop_, &flow);
             state_ = header;
             step(flow);
@@ -575,8 +676,10 @@ private:
             bindings_.resize(first_local);
             flow.repeats.moved.erase(flow.repeats.moved.lower_bound(first_local), flow.repeats.moved.end());
             flow.exits.moved.erase(flow.exits.moved.lower_bound(first_local), flow.exits.moved.end());
+            flow.repeats.unread.erase(flow.repeats.unread.lower_bound(first_local), flow.repeats.unread.end());
+            flow.exits.unread.erase(flow.exits.unread.lower_bound(first_local), flow.exits.unread.end());
             State next = merge(header, flow.repeats);
-            if (!can_repeat || next.moved == header.moved) {
+            if (!can_repeat || (next.moved == header.moved && next.unread == header.unread)) {
                 state_ = std::move(flow.exits);
                 return;
             }
@@ -608,6 +711,11 @@ private:
                 if (id >= timeout.first_local) break;
                 auto& captured = timeout.possible.moved[id];
                 captured.insert(paths.begin(), paths.end());
+            }
+            // 취소되면 바깥 var에 넣고 아직 읽지 않은 값이 그대로 남는다.
+            for (const auto& [id, writes] : state_.unread) {
+                if (id >= timeout.first_local) break;
+                timeout.possible.unread[id].insert(writes.begin(), writes.end());
             }
         }
     }
@@ -759,8 +867,9 @@ private:
         }
     }
 
-    void use_place(const Place& p, const Expr& e, bool check_children = true) const {
+    void use_place(const Place& p, const Expr& e, bool check_children = true) {
         if (!state_.live || p.var < 0) return;
+        read(p.var);
         require_receiver_access(p, e.pos);
         auto it = state_.moved.find(p.var);
         if (it == state_.moved.end()) return;
