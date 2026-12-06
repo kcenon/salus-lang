@@ -9,6 +9,7 @@
 #include <functional>
 #include <iosfwd>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -35,6 +36,8 @@ inline std::optional<JobPriority> job_priority_named(std::string_view variant) {
 
 inline constexpr int call_limit = 256; // 모든 실행 엔진에서 진입 프레임을 포함한다.
 inline constexpr int cleanup_call_reserve = 32; // 소멸자와 그 피호출자가 쓸 수 있는 추가 프레임이다.
+inline constexpr std::string_view vector_growth_error = "cannot grow Vec";
+inline constexpr std::string_view vector_index_error = "Vec index out of bounds";
 
 // 진단과 관측에 쓰는 소스의 행·열이다. 편집기의 UTF-16 위치로 바꾸는 일은 편집기와 통신하는 경계에서 한다.
 // file은 연결한 프로그램 안의 소스 번호다. 0은 시작 소스이고, 단일 파일 프로그램의 위치는 모두 0이다.
@@ -49,6 +52,7 @@ struct Diagnostic {
     Position pos;
     std::string code;
     std::string message;
+    bool unused_binding = false;
 };
 
 // 파서가 읽은 타입 표기를 보존한다. 단위와 사용자 선언 등 의미에 관한 판정은 후속 타입 검사에서 이루어진다.
@@ -58,6 +62,7 @@ struct TypeRef {
 };
 
 struct Statement;
+struct Function;
 
 struct FieldName {
     Position pos;
@@ -69,7 +74,7 @@ enum class VariantForm { Unit, Tuple, Record };
 struct PatternField;
 
 struct Pattern {
-    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority };
+    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority, Tuple };
     Kind kind;
     Position pos;
     std::int32_t lo = 0, hi = 0; // 양 끝을 포함하는 범위이며, false와 true는 0과 1이다.
@@ -79,8 +84,10 @@ struct Pattern {
     std::vector<PatternField> fields; // 여기서는 PatternField가 불완전한 타입이다. 생략하면 빈 벡터로 초기화한다.
     bool rest = false; // 레코드 패턴 안의 '..'이다.
     std::string literal{}; // 문자열 패턴을 디코딩한 바이트이며, 내장된 NUL도 포함한다.
+    std::optional<Position> unit_payload{}; // 명시한 `()`이며, 런타임 슬롯은 없다.
+    bool contextual_none = false; // 조건·페이로드의 맨이름 None은 Option에서만 변형이다.
 
-    bool tests_value() const { return kind != Kind::Wildcard && kind != Kind::Binding; }
+    bool tests_value() const { return kind != Kind::Wildcard && kind != Kind::Binding && kind != Kind::Tuple; }
 };
 
 struct PatternField {
@@ -94,9 +101,16 @@ struct MatchArm {
     std::size_t value;
 };
 
+struct Parameter {
+    Position pos;
+    std::string name;
+    TypeRef type;
+    bool exported = false; // 구조체 필드는 내보낼 수 있다.
+};
+
 struct Expr {
     enum class Kind {
-        Number, String, Name, Format, Call, Method, Unary, Binary, Cast,
+        Number, String, CodeLiteral, Unit, Name, Format, Call, Method, Unary, Binary, Cast,
         Boolean, // text는 정확히 "true" 또는 "false"이고, pos는 키워드 위치다.
         If,      // args = 조건, 그다음 Block, 선택적 else(Block 또는 중첩된 If)이며, pos는 'if' 위치다.
         Match,   // args[0]은 대상이고, 그 뒤에 가드와 값이 소스 순서대로 온다.
@@ -106,6 +120,7 @@ struct Expr {
         Repeat,  // [value; N]; args = 초기화 식, text = 리터럴 길이 숫자이며, pos는 '[' 위치다.
         Index,   // receiver[index]; args = receiver, index이며, pos는 여는 '[' 위치다.
         Construct, // text는 구조체 이름이고, 필드와 초기화 인자는 소스 순서를 따른다.
+        Tuple,     // 익명 레코드의 원소는 args에 소스 순서대로 있다.
         Field,     // text는 필드 이름이고, args[0]은 수신자다.
         Await,     // operand.await; args[0]은 피연산자이고, pos는 'await' 위치다.
         Scope,     // task::scope(async |text| block); args[0]은 Block이고, pos는 'task' 위치다.
@@ -115,15 +130,25 @@ struct Expr {
         WhileLet,  // args = 대상, Block이며, 갈래는 하나(작성된 패턴, 가드 없음, 값 1)이고,
                    // pos는 'while' 위치다.
         For,       // for pattern in iterable block: args = iterable, Block이며, 갈래는 하나(작성된
-                   // 패턴, 가드 없음, 값 1)이고, pos는 'for' 위치다. 동기 방식만 지원한다.
-        Break,     // args와 text가 없고, pos는 'break' 위치다. 루프 안에서의 적법성은 나중에 검사한다.
+                   // 패턴, 가드 없음, 값 1)이고, pos는 'for' 위치다.
+        Loop,      // loop block: args = Block이며, 조건과 갈래가 없고, pos는 'loop' 위치다.
+        Break,     // args는 비었거나 `break 값`의 값 식 하나이고, text는 없으며, pos는 'break' 위치다.
+                   // 루프 안에서의 적법성과 값을 받는 `loop`인지는 나중에 검사한다.
         Continue,  // args와 text가 없고, pos는 'continue' 위치다. 루프 안에서의 적법성은 나중에 검사한다.
-        Assign,    // args = 대상, 값이며, text = 작성된 그대로의 "=", "+=", "-=", "*=" 또는 "/="이다
+        Return,    // args는 생략하거나 반환할 식 하나를 담고, pos는 'return' 위치다.
+        Assign,    // args = 대상, 값이며, text = 작성된 그대로의 "=", "+=", "-=", "*=", "/=" 또는 "%="이다
                    // (복합 형태는 풀어 쓰지 않는다). pos는 연산자 위치다. 검사기가
                    // 대상을 검증하며, 대입 자체의 값은 unit이다.
         Range,     // lower..upper 또는 lower..=upper: args = lower, upper(둘 다 항상 존재한다)이고,
                    // text는 정확히 ".." 또는 "..="이며, pos는 연산자 위치다. 결합성이 없고
                    // '||'보다 우선순위가 낮다. 원소 타입(Range<i32>)은 검사기가 결정한다.
+        Closure,     // params와 body를 가진 일반 동기 클로저다.
+        MoveClosure, // params와 body를 가진 지역 소유 캡처 클로저다.
+        Propagate, // args[0]은 Result이며, Err이면 이 함수에서 반환한다.
+        Coalesce,  // args[0]은 Option이며, None이면 args[1]을 평가한다.
+        OptionalChain, // args[0]의 페이로드로 args[1]의 연속 후위를 평가한다.
+        ChainValue, // 체인에서 꺼낸 임시 수신자다.
+        AsyncMove, // body를 실행할 때 쓸 소유 퓨처를 만든다.
     };
     Kind kind;
     Position pos;
@@ -131,14 +156,29 @@ struct Expr {
     std::string unit; // 단위가 붙은 숫자이면 대괄호 안의 내용이다.
     std::vector<Expr> args; // 메서드 수신자가 먼저 온다. Format은 텍스트 조각과 구멍을 순서대로 담는다.
     int height = 1; // 트리 높이(잎 = 1)이며, 파서가 유지하고 한도를 둔다.
-    std::vector<Statement> body; // 블록 문장이다(Kind::Block에만 해당).
+    std::vector<Statement> body; // 블록이나 클로저의 문장이다.
     std::vector<FieldName> fields; // 이름 있는 초기화 식이다(Kind::Construct에만 해당).
     std::vector<MatchArm> arms; // Match, IfLet, WhileLet, For에 쓴다.
+    std::vector<Parameter> params{}; // 클로저의 매개변수다.
     bool implicit_else = false; // 실패 블록을 작성하지 않은 IfLet은 불일치 시 void를 낸다.
+    std::vector<FieldName> argument_labels{}; // Call/Method의 args와 대응한다. 위치 인자의 이름은 비어 있다.
+    std::optional<Position> omitted_block{}; // 문서에서만 빈 블록으로 검사한다.
+    TypeRef closure_result{}; // 일반 클로저에서 명시한 결과 타입이다.
+    bool closure_invocation = false; // 즉시 호출한 클로저는 Call의 params와 body에 남는다.
+    bool closure_async = false;
+    std::optional<Position> task_binder_block{}; // async |name| { ... } 위치다.
+    std::optional<Position> for_await{}; // For의 암묵적 중단 지점이다.
+    std::optional<Position> update_base{}; // Construct의 '..' 위치이며, 기반 식은 args의 마지막이다.
+    std::optional<TypeRef> method_type_argument{};
+};
+
+struct RangeTypeDeclaration {
+    TypeRef base;
+    Expr interval; // Range: 두 경계 식과 '..' 또는 '..='이다.
 };
 
 struct Statement {
-    enum class Kind { Let, Expression, Return, Tail, LetElse };
+    enum class Kind { Let, Expression, Return, Tail, LetElse, LocalStructure, LocalFunction };
     Kind kind;
     Position pos;
     std::string name;
@@ -146,13 +186,11 @@ struct Statement {
     std::vector<Expr> values; // LetElse: 대상, 그다음 선택적 실패 블록이다.
     std::vector<Pattern> patterns{}; // LetElse에만 해당하며, else 없는 let은 반박 불가능해야 한다.
     bool is_mutable = false; // 'var'로 작성한 Let 또는 LetElse이며, 바인딩하는 모든 이름이 가변이다.
-};
-
-struct Parameter {
-    Position pos;
-    std::string name;
-    TypeRef type;
-    bool exported = false; // 구조체 필드는 내보낼 수 있다.
+    bool is_const = false;   // 컴파일 타임에 평가하는 지역 선언이다.
+    std::optional<Position> omitted_structure_body{};
+    std::shared_ptr<const Function> function{};
+    std::optional<RangeTypeDeclaration> range_type{};
+    Position name_pos{};
 };
 
 struct Contract {
@@ -174,6 +212,27 @@ struct Function {
     bool exported = false;
     bool is_test = false;            // 최상위 #[test] 진입점이다.
     TraceLinks trace;
+    // 기본식은 독립된 검사 문맥을 갖고 소스에서 함수처럼 부를 수 있는 이름은 없다.
+    std::vector<std::shared_ptr<const Function>> defaults{};
+    bool parameter_default = false;
+    std::optional<Position> omitted_body{}; // 문서의 시그니처 검사 전용이다.
+    bool local = false;
+    bool owned_future_body = false;
+    bool annotated_move_closure = false;
+    std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
+    std::optional<FieldName> type_parameter{};
+    std::optional<FieldName> type_bound{};
+    bool uses_receiver_type_parameter = false;
+    bool is_constexpr = false;
+
+    bool has_receiver() const {
+        return !associated_type.empty() && !params.empty() && params.front().name == "self";
+    }
+
+    bool mutable_receiver() const { return has_receiver() && params.front().type.name.starts_with("&mut "); }
+    bool borrowed_receiver() const { return has_receiver() && params.front().type.name.starts_with('&'); }
+
+    const Expr& default_expression() const { return body.front().values.front(); }
 };
 
 struct EnumVariant {
@@ -190,6 +249,11 @@ struct Structure {
     bool exported = false;
     // 열거형은 구조체와 같은 명목 집합체 이름 공간과 이동 의미론을 공유한다.
     std::optional<std::vector<EnumVariant>> variants;
+    bool marker = false; // `struct Name;`는 선언으로 식별하는 좌표계 마커다.
+    std::optional<Position> omitted_body{};
+    std::optional<FieldName> type_parameter{};
+    std::optional<RangeTypeDeclaration> range_type{};
+    std::vector<FieldName> derives{};
 };
 
 struct ReloadPoint {
@@ -240,6 +304,11 @@ struct Import {
     Position pos{};
     Position alias_pos{};
     std::vector<Reexport> reexports{};
+    std::vector<Reexport> selections{}; // 이 파일에서만 쓰는 이름이다.
+    bool wildcard = false;
+    Position member_pos{}; // 점 경로의 마지막 이름이다.
+
+    bool selective() const { return wildcard || !selections.empty(); }
 
     std::string_view qualifier() const {
         if (!alias.empty()) return alias;
@@ -248,8 +317,14 @@ struct Import {
     }
 };
 
+struct DocModule {
+    std::string path;
+    bool public_child = false;
+};
+using DocModules = std::map<std::string, DocModule, std::less<>>;
+
 struct LinkedExport {
-    enum class Kind { Function, Type };
+    enum class Kind { Function, Type, Module, Constant };
     Kind kind;
     std::uint32_t owner;
     std::string member;
@@ -257,7 +332,7 @@ struct LinkedExport {
     FieldName imported;
     Position binding;
 
-    // Moving a declaration changes navigation positions without changing the linked interface.
+    // 선언을 옮기면 탐색 위치가 바뀌어도 연결 인터페이스는 그대로다.
     bool operator==(const LinkedExport& that) const {
         return kind == that.kind && owner == that.owner && member == that.member &&
                via == that.via && imported.name == that.imported.name;
@@ -269,17 +344,58 @@ struct LinkedModule {
     std::string name;                              // 소스가 선언한 모듈 이름이다.
     std::map<std::string, std::uint32_t> imports;  // import 한정자 → 모듈 번호
     std::map<std::string, LinkedExport> reexports{};
+    std::map<std::string, LinkedExport> selections{};
+    bool document_fixture = false;
+};
+
+struct Constant {
+    std::string name;
+    Position pos; // 이름의 위치.
+    TypeRef type;
+    std::optional<Expr> initializer; // 명시 등록된 문서 모듈의 불투명 선언만 비어 있다.
+    bool exported = false;
+};
+
+struct ConceptMethod {
+    std::string name;
+    Position pos{};
+    std::string receiver; // "", "self", "&self", "&mut self"
+    std::vector<Parameter> params;
+    TypeRef result;
+};
+
+struct ConceptDecl {
+    std::string name;
+    Position pos{};
+    std::vector<ConceptMethod> methods;
+    bool exported = false;
+};
+
+struct ImplDecl {
+    std::string concept_name;
+    Position concept_pos{};
+    std::string target_type;
+    Position target_pos{};
+    Position pos{};
+    std::vector<std::string> method_names; // program.functions에 target::name으로 등록된 메서드 이름들
+    std::vector<Position> method_positions;
 };
 
 struct Program {
     std::vector<Function> functions;
     std::vector<Structure> structures;
+    std::vector<Constant> constants;
+    std::vector<ConceptDecl> concepts;
+    std::vector<ImplDecl> impls;
     std::string module_name;
     std::vector<Import> imports;
     Position module_pos{};                // 모듈 이름의 첫 성분 위치다.
     // 모듈 로더가 채운다. 비어 있으면 로컬 import를 따라가지 않은 단일 소스다. 채워져 있으면
     // functions와 structures에 시작 소스(0번)의 선언이 먼저 오고, 가져온 모듈의 선언이 번호 순서로 뒤따른다.
     std::vector<LinkedModule> modules;
+    std::optional<std::uint32_t> doc_prelude;
+    std::optional<std::uint32_t> standard_geometry; // 연결 표의 내장 선언이며 물리 소스 목록에는 없다.
+    bool standard_geometry_only = false;            // 파일 import는 원문에 남아 있으며 연결하지 않았다.
 };
 
 // std와 med로 시작하는 import는 내장·의료 라이브러리 이름이다. 시제품은 이 이름을 파일에서 찾지 않는다.
@@ -287,6 +403,8 @@ inline bool is_library_import(std::string_view name) {
     const auto root = name.substr(0, name.find('.'));
     return root == "std" || root == "med";
 }
+
+inline constexpr std::string_view standard_geometry_module = "med.geometry";
 
 // 내장 호출 경로의 첫 성분이다. 로컬 모듈의 한정자로 허용하면 `io::println` 같은 호출이
 // 내장 함수인지 모듈 함수인지 이름만으로 구별할 수 없다.
@@ -296,6 +414,14 @@ inline bool is_live_handle_name(std::string_view name) {
 
 inline bool is_live_handle_borrow(std::string_view name) {
     return name.starts_with("&mut ") && is_live_handle_name(name.substr(5));
+}
+
+inline bool is_shared_cell_reference(std::string_view name) {
+    return name.starts_with("&Cell<");
+}
+
+inline bool is_shared_structure_parameter(std::string_view name) {
+    return name.starts_with('&') && name != "&str" && !is_shared_cell_reference(name) && !is_live_handle_borrow(name);
 }
 
 inline bool is_builtin_namespace(std::string_view qualifier) {
@@ -308,6 +434,12 @@ inline bool is_builtin_namespace(std::string_view qualifier) {
 
 inline bool is_comparison(std::string_view op) {
     return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
+}
+
+inline std::string field_key(const std::string& name) {
+    if (!name.starts_with('0')) return name;
+    const auto first = name.find_first_not_of('0');
+    return first == std::string::npos ? "0" : name.substr(first);
 }
 
 inline bool is_short_circuit(std::string_view op) {
@@ -323,12 +455,21 @@ inline bool is_inclusive_range(std::string_view op) {
     return op == "..=";
 }
 
+enum class EntryKind : std::uint8_t { Unit, I32, Checked };
+
+struct EntryOutcome {
+    EntryKind kind = EntryKind::Unit;
+    int value = 0; // i32 반환값 또는 Checked의 0(Ok)/1(Err).
+    int status() const { return kind == EntryKind::Checked ? value : 0; }
+    auto operator<=>(const EntryOutcome&) const = default;
+};
+
 // 협력형 태스크 런타임의 스케줄링 옵션이며, 드라이버가 소유한다.
 struct RunOptions {
     bool child_first = false;            // 생성된 자식을 부모를 재개하기 전에 실행한다.
     std::ostream* task_trace = nullptr;  // 선택적인 스케줄러 추적 싱크다.
     bool newest_first = false;           // 새로 생성된 자식을 더 오래된 준비 태스크보다 앞에 넣는다.
-    std::ostream* result_trace = nullptr; // 선택적인 진입점 성공 결과다.
+    std::ostream* result_trace = nullptr; // 패닉 없이 돌아온 진입점의 선택적 결과 추적이다.
     coop::ScheduleRun* choices = nullptr; // 협력형 스케줄링 지점에서 선택적으로 탐색하거나 재생한다.
     coop::ScheduleTape* tape = nullptr;    // 실제 디스패치와 시계 점프를 관찰하거나 재생한다.
     std::istream* input = nullptr;        // 이번 실행의 고정 입력이다. 없으면 프로그램 stdin을 사용한다.
@@ -349,11 +490,14 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
 
 Program parse(std::string_view source);
 // 연결할 모듈 소스를 파싱한다. 모든 위치에 소스 번호 file을 기록한다.
-Program parse(std::string_view source, std::uint32_t file);
+Program parse(std::string_view source, std::uint32_t file, bool doc_omissions = false,
+              const DocModules* doc_modules = nullptr, bool doc_constants = false);
 // 편집기 검사: 유효한 소스에서는 parse()와 같은 Program을 반환한다. 그렇지 않으면 최대 `limit`개의
 // 진단을 소스 순서대로 덧붙이며, 첫 진단은 parse()가 던지는 것이고, 다음 문장·import·선언에서
 // 재개한다. 진단과 함께 반환된 Program은 분석하면 안 된다.
-Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit);
+// doc_omissions는 문서 라이브러리 검사에 사용할 Program에 생략 표시를 보존한다.
+Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit,
+                        bool doc_omissions = false, const DocModules* doc_modules = nullptr);
 Expr parse_expression(std::string_view source); // 디버거 조건에서 쓰는 하나의 완전한 식이다.
 Statement parse_repl_cell(std::string_view source);
 void check(const Program& program, bool require_main = true);

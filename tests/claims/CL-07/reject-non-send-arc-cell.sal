@@ -1,0 +1,15 @@
+// claim: CL-07
+// rule: Arc<T>는 T가 Sync일 때만 Send이므로 !Sync인 Cell<i32>를 담은 Arc<Cell<i32>>를 네이티브 워커(spawn_parallel)로 옮기면 Send 요건 위반(E_TYPE)으로 거부한다.
+module cl07_reject_non_send_arc_cell;
+
+fn take(shared: Arc<Cell<i32>>) -> i32 {
+    let _ = shared;
+    1
+}
+
+async fn main() {
+    let shared = Arc::new(Cell::new(1));
+    task::scope(async |s| {
+        s.spawn_parallel(take(shared)); // reject: E_TYPE
+    }).await;
+}

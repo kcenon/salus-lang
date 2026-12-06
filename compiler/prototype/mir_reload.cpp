@@ -23,6 +23,14 @@ std::optional<std::string> read_candidate(const std::string& path) {
 #endif
 }
 
+Module lower_single_revision(const Program& program) {
+    if (!modules::imports_standard_geometry(program)) return lower(program, true);
+    // 다음 판과 인터페이스를 대조하기 위해 실제 파일별 선언의 스냅숏을 보존한다.
+    Program linked = program;
+    modules::link_standard(linked);
+    return lower(linked, true);
+}
+
 // 현재 판의 파일 목록 경로에서 읽은 후보 바이트 전체의 식별값이다. 모두 읽었으면 modules::digest와 같다. 읽지 못한
 // 파일은 길이 대신 '!' 하나로 표시한다(길이 표기는 숫자로 시작하므로 겹치지 않는다). 편집기는 같은 규칙으로 계산한
 // 값을 reload에 실어 보내므로, 둘이 다르면 디버거가 읽은 바이트가 편집기가 확인한 바이트가 아니다(stale).
@@ -39,7 +47,8 @@ CodeRevision::CodeRevision(const Module& module, std::unique_ptr<Module> storage
     : owned(std::move(storage)), code(module), id(number), hash(std::move(digest)), rules(code) {
     for (const auto text : texts) columns.emplace_back(text);
     for (Index i = 0; i < code.functions.size(); ++i)
-        functions.emplace(std::pair{code.functions[i].pos.file, code.functions[i].name}, i);
+        if (!code.functions[i].block_local)
+            functions.emplace(std::pair{code.functions[i].pos.file, code.functions[i].name}, i);
     for (const auto& function : program.functions)
         if (function.is_async) asynchronous.emplace(function.pos.file, function.name);
 }
@@ -70,9 +79,22 @@ std::shared_ptr<int> LiveCode::retain_async(std::uint32_t file, const std::strin
     return lease;
 }
 
+// 같은 함수 판의 활성 프레임은 조건 사본 하나를 공유한다. LiveCode는 약한 참조만
+// 두므로 마지막 프레임이 끝난 뒤에는 이 사본이 다음 리로드를 막지 않는다.
+std::shared_ptr<const CallRequirements> LiveCode::retain_call_requirements(const CallRequirements& requirements) {
+    if (requirements.empty()) return {};
+    auto& weak = active_calls_[&requirements];
+    auto lease = weak.lock();
+    if (!lease) {
+        lease = std::make_shared<const CallRequirements>(requirements);
+        weak = lease;
+    }
+    return lease;
+}
+
 bool LiveCode::resume_live(bool allow_reload) {
     if (log_ && keep) {
-        // Retain the verified prefix from memory, even if the files on disk changed during replay.
+        // 재생 중 디스크 파일이 바뀌더라도 이미 검증한 앞부분은 메모리의 원문으로 보존한다.
         for (const auto& file : *first_) keep(file.text);
         for (const auto& revision : pending_)
             for (const auto& file : revision.files) keep(file.text);
@@ -88,6 +110,14 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
                                const std::vector<std::string_view>& texts, std::string hash,
                                const std::set<std::pair<std::uint32_t, std::string>>& changed_async,
                                const DebugSite* site) {
+    if (module->inferred_results != current().code.inferred_results) return {"interface", {}, {}};
+    for (const auto& entry : active_calls_) {
+        const auto requirements = entry.second.lock();
+        if (requirements && (!accepts_named_parameters(program, requirements->named) ||
+                             !preserves_text_exclusions(module->returned_text, requirements->excluded_text) ||
+                             !preserves_pure_targets(module->effectful_functions, requirements->pure_targets)))
+            return {"interface", {}, {}};
+    }
     for (const auto& key : changed_async) {
         const auto it = active_.find(key);
         if (it != active_.end() && !it->second.expired()) return {"async", {}, {}};
@@ -116,6 +146,7 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
     }
     // 실행 중인 디스패치 테이블을 교체하기 전에 예외를 던질 수 있는 모든 작업을 수행한다.
     std::erase_if(versions_, [](const auto& entry) { return entry.second.expired(); });
+    std::erase_if(active_calls_, [](const auto& entry) { return entry.second.expired(); });
     versions_.insert_or_assign(next->id, next);
     if (log_ && kind_ != SessionKind::Playback) {
         // 정지 지점이 없는 리로드(첫 go 전)는 태스크·파일·행·열이 0이다. 게시한 판의 결합 식별값과 파일별 해시(단일 소스는
@@ -136,7 +167,7 @@ ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* s
     if (kind_ == SessionKind::Playback) return {linked_ ? "replay-linked" : "replay", {}, {}};
     if (linked_ && !negotiated_) return {"linked", {}, {}};
     if (kind_ == SessionKind::Pinned) return {"replay", {}, {}};
-    // A waiting read uses the previous stop's sequence, so a reload here could not be replayed at that sequence.
+    // 입력 대기는 이전 정지의 순번을 쓰므로, 여기서 적용한 리로드는 그 순번으로 재생할 수 없다.
     if (site && site->instruction && site->instruction->op == Op::ReadLine) return {"input", {}, {}};
     if (linked_) return reload_linked(expected_hash, site);
     const auto source = read_candidate(path_);
@@ -148,7 +179,7 @@ ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* s
         auto fresh = parse(*source);
         const auto changes = compare_reload(declarations_, fresh);
         if (!changes.compatible) return {"interface", {}, {}};
-        auto module = std::make_unique<Module>(lower(fresh, true));
+        auto module = std::make_unique<Module>(lower_single_revision(fresh));
         std::set<std::pair<std::uint32_t, std::string>> changed;
         for (const auto& name : changes.changed_async) changed.emplace(0, name);
         auto result = publish(std::move(module), fresh, {*source}, hash, changed, site);
@@ -192,8 +223,13 @@ ReloadResult LiveCode::prepare(const std::vector<std::optional<std::string>>& te
             if (it == listed.end() || it->second == 0) throw Unlisted{};
             return texts[it->second];
         };
+        const modules::Prober probe = [&](const std::string&, const std::string& path, bool declarations) -> modules::Probe {
+            const auto it = listed.find(path);
+            if (it == listed.end()) return {};
+            return {true, declarations ? texts[it->second] : std::nullopt};
+        };
         Program fresh = parse(files.front().text);
-        modules::link(fresh, root_, files, read);
+        modules::link(fresh, root_, files, read, probe);
         // 파일 번호·경로·논리 이름이 그대로여야 이전 판의 위치·중단점·스택이 같은 파일을 가리킨다.
         const bool same_files = files.size() == sources_.size() &&
             std::ranges::equal(files, sources_, [](const modules::File& file, const auto& source) {
@@ -207,6 +243,7 @@ ReloadResult LiveCode::prepare(const std::vector<std::optional<std::string>>& te
             for (const auto& name : changes.changed_async) out.changed.emplace(i, name);
         }
         out.module = std::make_unique<Module>(lower(fresh, true));
+        if (out.module->inferred_results != current().code.inferred_results) return {"interface", {}, {}};
         for (const auto& file : files) out.module->sources.push_back(file.path);
         out.program = std::move(fresh);
         out.parts = std::move(parts);
@@ -244,7 +281,8 @@ ReloadResult LiveCode::prepare_single(std::string text, const Program& base, Can
         const auto changes = compare_reload(base, fresh);
         if (!changes.compatible) return {"interface", {}, {}};
         for (const auto& name : changes.changed_async) out.changed.emplace(0, name);
-        out.module = std::make_unique<Module>(lower(fresh, true));
+        out.module = std::make_unique<Module>(lower_single_revision(fresh));
+        if (out.module->inferred_results != current().code.inferred_results) return {"interface", {}, {}};
         out.files = {{path_, std::move(text), {}}};
         out.program = std::move(fresh);
         return {"ready", {}, {}};

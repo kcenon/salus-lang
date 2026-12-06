@@ -1,0 +1,23 @@
+module cl08_reject_reassigned_inner_last;
+// claim: CL-08
+// rule: 마지막 값은 그 var를 선언한 스코프의 끝까지 읽어야 한다. 반복문 본문에서 선언한 var는 본문 끝이 그 끝이다(함수 본문 끝에서만 마지막 값을 보는 결함을 가린다)
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    for raw in 0..2 {
+        var pending = store(7);
+        pending?;
+        pending = store(raw * 300); // reject: E_TYPE
+    }
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

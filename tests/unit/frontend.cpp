@@ -8,9 +8,11 @@
 //
 // 문자열 기대값에서 진단은 CLI의 "행:열: [코드] 설명" 형식(경로 없음)으로 쓴다.
 
+#include "analysis.hpp"
 #include "cli_file.hpp"
 #include "editor_text.hpp"
 #include "format.hpp"
+#include "float_bounds.hpp"
 #include "i32.hpp"
 #include "modules.hpp"
 #include "pattern_coverage.hpp"
@@ -29,8 +31,12 @@
 #include "../fuzz/valid_programs.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <set>
@@ -95,6 +101,17 @@ std::string attempt(F&& body) {
 }
 
 std::string yes(bool value) { return value ? "true" : "false"; }
+
+std::string describe_return(salus::EntryOutcome outcome) {
+    switch (outcome.kind) {
+        case salus::EntryKind::Unit: return "return unit";
+        case salus::EntryKind::I32: return "return " + std::to_string(outcome.value);
+        case salus::EntryKind::Checked:
+            return "return Result<void>:" + std::string(outcome.value == 0 ? "ok" : "err") +
+                   " status=" + std::to_string(outcome.status());
+    }
+    return "unknown return kind";
+}
 
 int g_failures = 0;
 
@@ -217,6 +234,40 @@ void test_format_number() {
                 salus::format_point("Point3<Ras>", {1.5, -0.0, 1e20}));
 }
 
+struct FloatBoundRow {
+    const char* id;
+    double left, right;
+    bool minimum;
+    std::uint64_t expected;
+    const char* pins;
+};
+
+constexpr auto positive_zero_bits = std::uint64_t{0};
+constexpr auto negative_zero_bits = std::uint64_t{1} << 63;
+constexpr auto quiet_nan_bits = std::uint64_t{0x7ff8000000000000};
+constexpr FloatBoundRow kFloatBounds[] = {
+    {"min-positive-zero", 0.0, 0.0, true, positive_zero_bits, "두 양의 0은 양의 0이다"},
+    {"min-left-negative-zero", -0.0, 0.0, true, negative_zero_bits, "왼쪽 음의 0을 선택한다"},
+    {"min-right-negative-zero", 0.0, -0.0, true, negative_zero_bits, "오른쪽 음의 0을 선택한다"},
+    {"min-negative-zero", -0.0, -0.0, true, negative_zero_bits, "두 음의 0은 음의 0이다"},
+    {"max-positive-zero", 0.0, 0.0, false, positive_zero_bits, "두 양의 0은 양의 0이다"},
+    {"max-left-negative-zero", -0.0, 0.0, false, positive_zero_bits, "오른쪽 양의 0을 선택한다"},
+    {"max-right-negative-zero", 0.0, -0.0, false, positive_zero_bits, "왼쪽 양의 0을 선택한다"},
+    {"max-negative-zero", -0.0, -0.0, false, negative_zero_bits, "두 음의 0은 음의 0이다"},
+    {"min-left-nan", -salus::quiet_nan, 4.0, true, quiet_nan_bits, "왼쪽 NaN을 정규화한다"},
+    {"min-right-nan", 4.0, salus::quiet_nan, true, quiet_nan_bits, "오른쪽 NaN을 정규화한다"},
+    {"max-left-nan", salus::quiet_nan, 4.0, false, quiet_nan_bits, "왼쪽 NaN을 정규화한다"},
+    {"max-right-nan", 4.0, -salus::quiet_nan, false, quiet_nan_bits, "오른쪽 NaN을 정규화한다"},
+};
+
+void test_float_bounds() {
+    Table table("float_bounds", "docs/03-safety.md §3.3, compiler/prototype/float_bounds.hpp");
+    for (const FloatBoundRow& row : kFloatBounds) {
+        const double actual = salus::float_bound(row.left, row.right, row.minimum);
+        table.check(row.id, row.pins, std::to_string(row.expected), std::to_string(std::bit_cast<std::uint64_t>(actual)));
+    }
+}
+
 // ── i32 ─────────────────────────────────────────────────────────────────────
 
 struct DecimalRow {
@@ -257,7 +308,12 @@ constexpr LiteralRow kLiterals[] = {
     {"lit-huge", "99999999999999999999", false, "4:9: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]",
      "64비트도 넘는 자릿수에서 호스트 넘침 없이 범위 오류다"},
     {"lit-leading-zeros", "00012", false, "12", "앞의 0은 값에 영향이 없다"},
-    {"lit-empty", "", false, "4:9: [E_TYPE] i32 literal must consist of one or more decimal digits", "빈 자릿수는 E_TYPE이다"},
+    {"lit-decimal-separators", "21__47_483_647_", false, "2147483647", "십진 리터럴의 구분자를 건너뛴다"},
+    {"lit-hex-min", "0x8000_0000_", true, "-2147483648", "같은 부호 있는 범위를 16진수에 적용한다"},
+    {"lit-bin-digits", "0b10__0101_", false, "37", "2진수의 연속·말미 구분자를 건너뛴다"},
+    {"lit-hex-over-max", "0xffff_ffff", false, "4:9: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]",
+     "부호 있는 타입에서도 16진 철자를 비트 패턴으로 재해석하지 않는다"},
+    {"lit-empty", "", false, "4:9: [E_TYPE] i32 literal must be an integer written in decimal, hexadecimal or binary", "빈 자릿수는 E_TYPE이다"},
 };
 
 struct ArithmeticRow {
@@ -280,7 +336,11 @@ constexpr ArithmeticRow kArithmetic[] = {
     {"i32-div-truncates", '/', 7, -2, "-3", "나눗셈은 0 쪽으로 버린다"},
     {"i32-div-zero", '/', 1, 0, "5:6: [E_RUNTIME] i32 division by zero", "0으로 나누면 E_RUNTIME이다"},
     {"i32-div-min-by-minus-one", '/', kMin, -1, "5:6: [E_RUNTIME] i32 overflow in `/`", "최솟값 / -1은 `/` 넘침이다"},
-    {"i32-unsupported-op", '%', 7, 2, "exception: eval_i32: unsupported operator '%'",
+    {"i32-rem-sign", '%', -7, 3, "-1", "나머지는 버림 나눗셈의 나머지라 왼쪽 부호를 따른다"},
+    {"i32-rem-zero", '%', 7, 0, "5:6: [E_RUNTIME] i32 division by zero", "0으로 나머지를 구하면 `/`와 같은 E_RUNTIME이다"},
+    {"i32-rem-min-by-minus-one", '%', kMin, -1, "5:6: [E_RUNTIME] i32 overflow in `%`", "최솟값 % -1은 `/`와 같이 넘침이다"},
+    {"i32-rem-min-by-two", '%', kMin, 2, "0", "최솟값의 다른 나머지는 넘치지 않는다"},
+    {"i32-unsupported-op", '^', 7, 2, "exception: eval_i32: unsupported operator '^'",
      "지원하지 않는 연산자는 진단이 아니라 내부 오류(logic_error)다"},
 };
 
@@ -439,6 +499,12 @@ struct UnitRow {
 constexpr UnitRow kUnits[] = {
     {"unit-empty", "", "1", "빈 단위는 무차원 1이다"},
     {"unit-mass", "mg", "mg", "단일 기호"},
+    {"unit-mcg", "mcg", "ug", "단위 표지에 정규 기호만 보관한다"},
+    {"unit-mcg-compound", "mcg/mL", "ug/mL", "복합 단위에서도 원자 하나를 정규화한다"},
+    {"unit-mcg-cancel", "mcg/ug", "1", "별칭과 정규 표기는 정확히 상쇄된다"},
+    {"unit-cc-compound", "ug/cc",
+     "3:7: [E_UNIT] forbidden unit abbreviation 'cc' at character 4 of unit 'ug/cc'; use 'mL' instead",
+     "복합 단위 안의 원래 위치를 유지하면서 금지 약어의 대체 기호를 알린다"},
     {"unit-left-to-right", "mg/kg/h", "mg/kg/h", "연산은 왼쪽에서 오른쪽이며 mg/kg/h = mg·kg⁻¹·h⁻¹이다"},
     {"unit-leading-slash", "/h", "1/h", "앞의 '/'는 역수이고 분자가 없으면 1로 쓴다"},
     {"unit-canonical-order", "s.ms/h", "ms.s/h", "unit_text는 %, 질량, 길이·부피, 온도, 시간 순서이며 같은 차원은 표 순서다"},
@@ -449,7 +515,25 @@ constexpr UnitRow kUnits[] = {
     {"unit-factor-one", "1/s", "1/s", "인수 1은 아무것도 더하지 않는다"},
     {"unit-blanks", "  mg  ", "mg", "앞뒤 공백·탭을 건너뛴다"},
     {"unit-percent", "%", "%", "%는 무차원 기호다"},
+    // tools/mutate.py의 units.cpp 생존 변이(기호 글자 범위의 경계 비교)에서 골랐다.
+    {"unit-symbol-letter-edges", "za9AZ0_",
+     "3:7: [E_UNIT] unknown unit symbol 'za9AZ0_' at character 1 of unit 'za9AZ0_'; supported symbols are 1, %, ug, mg, g, "
+     "kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "기호 글자 범위의 양 끝(a, z, A, Z, 0, 9)과 _도 한 기호로 읽는다. 경계를 빼면 알 수 없는 기호 대신 다른 위치의 문법 오류가 난다"},
+    {"unit-bracket-letter-edges", "[za9AZ0_]",
+     "3:7: [E_UNIT] unknown unit symbol '[za9AZ0_]' at character 1 of unit '[za9AZ0_]'; supported symbols are 1, %, ug, mg, "
+     "g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "대괄호 이름도 같은 글자 범위를 끝까지 받는다(대괄호 이름의 글자 판정은 기호와 따로 구현되어 있다)"},
+    {"unit-bracket-other-character", "[x-y]",
+     "3:7: [E_UNIT] unexpected character '-' inside the bracketed unit symbol at character 1 of unit '[x-y]'; bracketed "
+     "symbols are single names such as [degF] or [degR]",
+     "대괄호 이름에 글자·숫자·_ 밖의 문자가 오면 거부한다. 소스에서는 어휘 분석이 먼저 막으므로 이 행은 parse_unit을 직접 불러 그 검사 자체를 본다"},
     {"unit-bracketed", "[degR]/h", "[degR]/h", "대괄호 기호는 대괄호를 유지한다"},
+    {"unit-mercury-column", "mm[Hg]", "mm[Hg]", "수은주 압력의 접두어·대괄호 전체가 원자 하나다"},
+    {"unit-mercury-column-cancel", "mm[Hg]/mm[Hg]", "1", "같은 압력 원자는 정확히 상쇄된다"},
+    {"unit-mercury-column-split", "mm [Hg]",
+     "3:7: [E_UNIT] missing operator at character 4 of unit 'mm [Hg]'; separate unit symbols with '.' to multiply or "
+     "'/' to divide, e.g. mg/kg/h", "공백으로 분리된 표기는 단일 압력 원자가 아니다"},
     {"unit-celsius-point", "Cel", "Cel", "온도 점 Cel은 단독으로 쓸 수 있다"},
     {"unit-point-compound", "Cel/h",
      "3:7: [E_UNIT] temperature point 'Cel' cannot be part of the compound unit 'Cel/h' (not even with a leading '/', "
@@ -462,20 +546,47 @@ constexpr UnitRow kUnits[] = {
      "on its own, and use the ratio units K or [degR] for differences, rates and products (e.g. [degR]/h)",
      "상쇄되는 Cel/Cel도 상쇄 전에 거부한다"},
     {"unit-exponent", "mg^2",
-     "3:7: [E_UNIT] exponents are not supported at character 3 of unit 'mg^2'; write repeated factors instead, "
-     "e.g. m.m for m^2; expected '.' or '/' between unit symbols",
-     "지수 표기는 아직 받지 않으며 단위 안의 위치를 1부터 센 문자 번호로 알린다"},
+     "3:7: [E_UNIT] caret exponents are not supported at character 3 of unit 'mg^2'; write a trailing exponent or "
+     "repeated factors, e.g. m2 or m.m; expected '.' or '/' between unit symbols",
+     "캐럿을 거부하고 단위 안 위치를 1부터 센 문자 번호로 알린다"},
+    {"unit-power-denominator", "kg/m2", "kg/m/m", "분모의 지수는 뺀다"},
+    {"unit-power-double-negative", "/s-2", "s.s", "선행 나눗셈과 음수 지수의 부호를 각각 적용한다"},
+    {"unit-power-space-plus", "m +2", "m.m", "원자 뒤 공백과 지수의 양수 부호를 받는다"},
+    {"unit-power-space", "m 2", "m.m", "원자와 부호 없는 지수를 공백으로 구분할 수 있다"},
+    {"unit-power-zero", "s-0", "1", "0의 부호와 무관하게 비율 원자가 상쇄된다"},
+    {"unit-power-alias", "mcg2", "ug.ug", "정규 별칭의 지수로 저장한다"},
+    {"unit-power-bracket", "[degR]2", "[degR].[degR]", "대괄호 원자도 전체에 지수를 붙인다"},
+    {"unit-power-pressure", "mm[Hg]-2", "1/mm[Hg]/mm[Hg]", "압력은 접두어와 대괄호를 합친 원자다"},
+    {"unit-power-compact-denominator", "1/m64", "1/m64", "분자의 1을 포함해 반복 인자 65개를 넘기지 않는다"},
+    {"unit-power-compact-text", "mm[Hg]64", "mm[Hg]64", "반복으로 표기 한도를 넘는 압력 단위의 왕복을 보존한다"},
+    {"unit-power-compact-factors", "m64.s64", "m64.s64", "반복으로 인자 한도를 넘으면 지수를 유지한다"},
+    {"unit-power-point-identity", "Cel+1", "Cel", "단독 1제곱은 같은 온도점이다"},
+    {"unit-power-point-zero", "[degF]0",
+     "3:7: [E_UNIT] temperature point '[degF]' requires exponent 1 at character 7 of unit '[degF]0'",
+     "온도점은 0제곱으로 없애지 못한다"},
+    {"unit-power-split-sign", "m+ 2",
+     "3:7: [E_UNIT] a unit exponent sign must be followed by decimal digits at character 2 of unit 'm+ 2'",
+     "부호와 자릿수 안에 공백을 둘 수 없다"},
+    {"unit-power-limit", "m65/m65",
+     "3:7: [E_UNIT] unit exponent exceeds the supported range of +/-64 at character 2 of unit 'm65/m65'",
+     "나중에 상쇄되더라도 각 지수 토큰에 한도를 적용한다"},
+    {"unit-power-cumulative-limit", "m64.m",
+     "3:7: [E_UNIT] unit exponent of 'm' would reach 65, beyond the supported range of +/-64; simplify the unit expression",
+     "누적 지수에도 한도를 적용한다"},
+    {"unit-power-forbidden", "cc2",
+     "3:7: [E_UNIT] forbidden unit abbreviation 'cc' at character 1 of unit 'cc2'; use 'mL' instead",
+     "지수 접미사는 금지 약어 확인을 건너뛰지 않는다"},
     {"unit-parentheses", "mg/(kg.h)",
      "3:7: [E_UNIT] parentheses are not supported at character 4 of unit 'mg/(kg.h)'; units are read left to right, "
-     "e.g. mg/kg/h; expected a unit symbol (1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR])",
+     "e.g. mg/kg/h; expected a unit symbol (1, %, ug, mg, g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg])",
      "괄호는 받지 않는다(기호 자리에서 만난 경우)"},
     {"unit-hint-ml", "ml", "3:7: [E_UNIT] unknown unit symbol 'ml' at character 1 of unit 'ml'; did you mean 'mL'?",
      "흔한 대소문자 혼동은 바른 기호를 제안한다"},
     {"unit-hint-micro", "\xc2\xb5g", "3:7: [E_UNIT] unknown unit symbol '??g' at character 1 of unit '??g'; did you mean 'ug'?",
      "비ASCII 철자도 제안을 받고, 메시지 안의 비ASCII 바이트는 '?'로 바꾼다"},
     {"unit-unknown", "x",
-     "3:7: [E_UNIT] unknown unit symbol 'x' at character 1 of unit 'x'; supported symbols are 1, %, ug, mg, g, kg, ms, "
-     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR]",
+     "3:7: [E_UNIT] unknown unit symbol 'x' at character 1 of unit 'x'; supported symbols are 1, %, ug, mg, g, kg, ns, ms, "
+     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
      "제안이 없으면 지원 기호 목록을 보인다"},
     {"unit-numeric-factor", "12",
      "3:7: [E_UNIT] numeric factor '12' at character 1 of unit '12' is not allowed in a unit; only '1' may appear, "
@@ -498,6 +609,36 @@ constexpr UnitRow kUnits[] = {
     {"unit-bracket-empty", "[]",
      "3:7: [E_UNIT] empty bracketed unit symbol '[]' at character 1 of unit '[]'; write a symbol such as [degF] or [degR]",
      "빈 대괄호"},
+    // 아래 행은 측정 1에서 미처리로 남은 units.cpp 생존 변이를 2026-11-28에 다시 보며 골랐다.
+    {"unit-blank-after-operator", "mg/ kg", "mg/kg",
+     "연산자 뒤의 공백도 건너뛴다(units.cpp 머리 주석의 문법). 소스의 단위 대괄호는 연산자 주변 공백을 지우고 넘기므로 "
+     "parse_unit을 직접 부른다"},
+    {"unit-blank-after-one", "1 2",
+     "3:7: [E_UNIT] missing operator at character 3 of unit '1 2'; separate unit symbols with '.' to multiply or "
+     "'/' to divide, e.g. mg/kg/h",
+     "인수 1 뒤의 공백도 건너뛰어 다음 기호 앞에서 연산자 누락을 알린다(소스 `f64[1 2]`가 이 표기로 온다). 공백을 "
+     "건너뛰지 않으면 공백 문자를 예상 밖 문자로 보고한다"},
+    {"unit-display-delete", "m\x7f",
+     "3:7: [E_UNIT] unexpected character '?' at character 2 of unit 'm?'; expected '.' or '/' between unit symbols",
+     "메시지의 단위 표기는 출력 가능한 ASCII(0x20~0x7e)만 남기고 DEL(0x7f)도 '?'로 바꾼다. 연산자가 아닌 문자는 "
+     "괄호나 연산자가 아니라 문자로 알린다. 소스에서는 어휘 분석이 제어 문자를 먼저 막는다"},
+    {"unit-symbol-continuation-byte", "g\xc3\x80",
+     "3:7: [E_UNIT] unknown unit symbol 'g??' at character 1 of unit 'g??'; supported symbols are 1, %, ug, mg, g, kg, ns, "
+     "ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "0x80부터의 바이트는 모두 기호 글자다(UTF-8 연속 바이트 0x80 포함). 경계가 0x81로 밀리면 기호를 문자 중간에서 자른다"},
+    {"unit-bracket-continuation-byte", "[deg\xc3\x80]",
+     "3:7: [E_UNIT] unknown unit symbol '[deg??]' at character 1 of unit '[deg??]'; supported symbols are 1, %, ug, mg, "
+     "g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "대괄호 이름도 0x80부터의 바이트를 받는다. 경계가 밀리면 알 수 없는 기호 대신 대괄호 안의 잘못된 문자로 거부한다"},
+    {"unit-unexpected-character", "mg*kg",
+     "3:7: [E_UNIT] unexpected character '*' at character 3 of unit 'mg*kg'; expected '.' or '/' between unit symbols",
+     "기호 뒤의 다른 문자는 그 문자를 이름으로 알린다. 괄호나 연산자로 잘못 부르지 않는다"},
+    {"unit-unexpected-operator", ".mg",
+     "3:7: [E_UNIT] unexpected operator at character 1 of unit '.mg'; expected a unit symbol (1, %, ug, mg, g, kg, ns, ms, "
+     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg])",
+     "기호 자리의 '.'은 문자가 아니라 연산자로 알린다"},
+    {"unit-power-compact-single", "m64.g", "g.m64",
+     "인자 한도를 넘어 지수로 줄여 쓸 때 1제곱 기호에는 지수를 붙이지 않는다"},
 };
 
 std::string unit_or_error(std::string_view text) {
@@ -526,6 +667,15 @@ constexpr ConversionRow kConversions[] = {
     {"conv-rate", "mL/h", "L/h", false, 500, "scale 0.001 offset 0 value 0.5", "복합 단위도 차원이 같으면 환산한다"},
     {"conv-same-scale", "ug/mL", "mg/L", false, 3, "scale 1 offset 0 value 3", "배율이 정확히 1인 환산"},
     {"conv-percent", "%", "1", false, 50, "scale 0.01 offset 0 value 0.5", "%는 1/100이다"},
+    {"conv-pressure-to-base", "mm[Hg]", "g/m/s/s", false, 1,
+     "scale 133322 offset 0 value 133322", "UCUM 수은주 압력은 g/(m·s²) 척도에서 정확히 133322다"},
+    {"conv-pressure-square", "mm[Hg].mm[Hg]", "g.g/m/m/s/s/s/s", false, 1,
+     "scale 17774755684 offset 0 value 17774755684", "배율의 새 소수 인자도 복합 단위에서 지수를 합산한다"},
+    {"conv-pressure-limit", "mm[Hg].mm[Hg].mm[Hg].mm[Hg]", "g.g.g.g/m/m/m/m/s/s/s/s/s/s/s/s", false, 1,
+     "9:4: [E_UNIT] conversion from f64[mm[Hg].mm[Hg].mm[Hg].mm[Hg]] to f64[g.g.g.g/m/m/m/m/s/s/s/s/s/s/s/s] "
+     "has a scale factor too extreme to compute as a single correctly rounded ratio; simplify the units (cancel "
+     "repeated factors or use closer prefixes)",
+     "압력 배율의 네제곱은 기존 53비트 정밀도 한계에서 거부한다"},
     {"conv-cel-k", "Cel", "K", false, 37, "scale 1 offset 273.15 value 310.15", "Cel→K는 c=1이라 덧셈만 한다"},
     {"conv-degf-cel", "[degF]", "Cel", false, 100,
      "scale 0.5555555555555556 offset -17.77777777777778 value 37.77777777777778",
@@ -561,6 +711,16 @@ constexpr ConversionRow kConversions[] = {
      "factor too extreme to compute as a single correctly rounded ratio; simplify the units (cancel repeated factors or "
      "use closer prefixes)",
      "배율 10^96은 53비트 분자로 정확히 반올림할 수 없어 거부한다"},
+    // 아래 두 행은 측정 1에서 미처리로 남은 units.cpp 생존 변이를 2026-11-28에 다시 보며 골랐다.
+    {"conv-scale-at-exact-limit", "h53.[degR]53.g53", "s53.K53.kg53", false, 1,
+     "scale 9007199254740992 offset 0 value 9007199254740992",
+     "배율 (3600·5/9/1000)^53 = 2^53은 분자가 53비트 한도와 같아 받는다(한도를 넘을 때만 거부한다). 마지막 곱 앞의 "
+     "2^52를 한도와 같다고 거부하면 이 경계를 잃는다"},
+    {"conv-dimension-names-compound", "mg.K/mL", "s", false, 1,
+     "9:4: [E_UNIT] cannot convert f64[mg.K/mL] (mass.length^-3.temperature) to f64[s] (time): the units measure "
+     "different quantities; convert only between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a "
+     "quantity carrying the missing units",
+     "복합 차원은 질량·길이·온도·시간 순서로 '.'을 넣어 잇고 1이 아닌 지수를 붙여 알린다"},
 };
 
 void test_units() {
@@ -573,6 +733,25 @@ void test_units() {
                         return "scale " + salus::format_number(c.scale) + " offset " + salus::format_number(c.offset) +
                                " value " + salus::format_number(salus::convert_unit_value(row.value, c.scale, c.offset));
                     }), kConversionBasis);
+    const salus::Unit from{{{"h", 31}, {"mm", 31}, {"[degR]", 31}}};
+    const salus::Unit to{{{"s", 31}, {"m", 31}, {"K", 31}}};
+    const auto power = salus::i32_unit_scale(from, to, {});
+    table.check("integer-scale-min", "정확한 2^31은 -1에서 i32 최솟값을 만든다",
+                "2147483648 -2147483648", std::to_string(power) + " " +
+                    std::to_string(salus::eval_i32_scale(-1, power, {})));
+    table.check("integer-scale-overflow", "같은 배율의 양수 결과는 넘친다",
+                "9:4: [E_RUNTIME] i32 unit conversion overflow", attempt([&] {
+                    return std::to_string(salus::eval_i32_scale(1, power, {9, 4, 0}));
+                }));
+    const auto large = salus::i32_unit_scale(salus::parse_unit("kg.kg", {}), salus::parse_unit("ug.ug", {}), {});
+    table.check("integer-scale-zero", "상한을 넘는 정수 배율에서도 0은 표현된다", "2147483649 0",
+                std::to_string(large) + " " + std::to_string(salus::eval_i32_scale(0, large, {})));
+    table.check("integer-cast-dimension", "정수 단위의 `as` 환산은 차원이 다르면 `as` 문맥으로 알린다(기간 리터럴 문맥과 구별한다)",
+                "9:4: [E_UNIT] cannot convert i32[mg] to i32[s] with `as`: the units measure different quantities",
+                attempt([] {
+                    return std::to_string(
+                        salus::i32_unit_scale(salus::parse_unit("mg", {}), salus::parse_unit("s", {}), {9, 4, 0}));
+                }));
     const auto combine = [](const char* left, const char* right, bool divide) {
         return attempt([&] {
             return salus::unit_text(salus::combine_units(salus::parse_unit(left, {}), salus::parse_unit(right, {}), divide,
@@ -594,6 +773,10 @@ void test_units() {
     table.check("unit-text-length", "단위 표기는 256바이트까지다",
                 "3:7: [E_UNIT] unit text is 257 characters long, exceeding the limit of 256; use a simpler unit",
                 unit_or_error(std::string(257, ' ')));
+    table.check("unit-text-length-limit", "한도와 같은 256바이트 표기는 받는다(한도 비교가 >=로 바뀌면 거부한다)", "1",
+                unit_or_error(std::string(256, ' ')));
+    table.check("unit-text-expanded-at-limit", "펼친 표기가 한도와 같은 256바이트이면 지수로 줄이지 않는다",
+                "mg.g." + repeat("mm[Hg]", 36), unit_or_error("mg.g.mm[Hg]36"));
     table.check("combine-exponent-limit", "지수는 ±64까지이며 곱으로 65가 되면 연산 위치에서 거부한다",
                 "8:2: [E_UNIT] unit exponent of 's' would reach 65, beyond the supported range of +/-64; simplify the unit "
                 "expression",
@@ -601,6 +784,12 @@ void test_units() {
     table.check("combine-point", "온도 점은 곱하거나 나눌 수 없고 위치는 연산 위치다",
                 "8:2: [E_UNIT] cannot multiply or divide a temperature point; use K or [degR] for differences and rates",
                 combine("Cel", "s", false));
+    table.check("conv-pressure-from-si", "압력의 역방향 기약 분수와 한 번 곱한 결과", "true true",
+                attempt([] {
+                    const auto c = salus::unit_conversion(salus::parse_unit("kg/m/s/s", {}), salus::parse_unit("mm[Hg]", {}), {});
+                    return yes(c.scale == 500.0 / 66661.0 && c.offset == 0.0) + " " +
+                           yes(salus::convert_unit_value(66661.0, c.scale, c.offset) == 500.0);
+                }), kConversionBasis);
     const auto kind = [](const char* text) {
         const salus::Unit unit = salus::parse_unit(text, {});
         return yes(salus::is_affine_unit(unit)) + " " + salus::unit_text(salus::difference_unit(unit));
@@ -855,7 +1044,7 @@ constexpr RecoveryRow kRecovery[] = {
      "한 함수 안에서도 다음 문장에서 다시 시작한다"},
     {"recover-lexical-faults", "module m;\nimport ;\nfn main() { let a = 12abc; let b = \xc3\xa9; let c = 1.2.3; }\n", 10,
      "2:8: [E_SYNTAX] expected import name, found ';' | 3:23: [E_SYNTAX] malformed numeric literal: unexpected character "
-     "after the number (digit separators, suffixes and hex literals are not supported; attach units as 5.0[mg]) | "
+     "after the number (numeric suffixes and exponent separators are not supported; attach units as 5.0[mg]) | "
      "3:36: [E_SYNTAX] non-ASCII character outside a string literal or comment; only ASCII identifiers and operators "
      "are allowed | 3:50: [E_SYNTAX] malformed numeric literal: a number may contain only one decimal point",
      "import, 숫자 나머지, UTF-8 시퀀스 전체를 건너뛰고 이어 간다(é는 한 열)"},
@@ -940,6 +1129,10 @@ constexpr ExprRow kExpressions[] = {
      "같은 우선순위의 산술 연산은 왼쪽부터 묶는다(비교·범위 연산자는 비결합이라 연쇄를 거부한다)"},
     {"expr-and-before-or", "a || b && c", "(|| a (&& b c))", "&&가 ||보다 먼저 묶인다"},
     {"expr-unary", "-x * !y", "(* (- x) (! y))", "단항 연산자가 이항보다 먼저 묶인다"},
+    {"expr-deref-guard", "*m > *l * 1.5", "(> (* m) (* (* l) 1.5))",
+     "02-syntax 185행의 가드 모양이다. 피연산자 자리의 `*`는 역참조이고 곱셈보다 먼저 묶인다"},
+    {"expr-mul-deref", "x * *y", "(* x (* y))", "곱셈 연산자 바로 뒤의 `*`는 오른쪽 피연산자의 역참조다"},
+    {"expr-neg-deref", "-*x", "(- (* x))", "단항 연산자는 겹쳐 쓸 수 있고 안쪽부터 묶인다"},
     {"expr-compare-arith", "a < b + 1", "(< a (+ b 1))", "산술이 비교보다 먼저 묶인다"},
     {"expr-range-lowest", "0..n + 1 == m", "(.. 0 (== (+ n 1) m))", "범위는 비교보다도 낮다"},
     {"expr-cast", "x as f64 * 2.0", "(* (as x f64) 2.0)", "as가 곱셈보다 먼저 묶인다"},
@@ -1083,12 +1276,24 @@ constexpr ReloadRow kReloads[] = {
      "module m;\nasync fn work(b: i32) -> i32 { b }\nfn main() {}\n", "compatible {work}", "매개변수 이름 변경은 본문 변경이다"},
     {"reload-sync-body", "module m;\nfn helper() -> i32 { 1 }\nfn main() {}\n",
      "module m;\nfn helper() -> i32 { 2 }\nfn main() {}\n", "compatible {}", "동기 함수 본문 변경은 목록에 넣지 않는다"},
+    {"reload-closure-parameters", "module m;\nasync fn work() { let call = move |x: i32| { true }; }\nfn main() {}\n",
+     "module m;\nasync fn work() { let call = move |x: bool| { true }; }\nfn main() {}\n",
+     "compatible {work}", "지역 클로저의 매개변수 변경은 활성 async 함수의 본문 변경으로 센다"},
     {"reload-signature", "module m;\nfn helper() -> i32 { 1 }\nfn main() {}\n",
      "module m;\nfn helper() -> f64 { 1.0 }\nfn main() {}\n", "incompatible", "결과 타입이 바뀌면 호환되지 않는다"},
     {"reload-struct-layout", "module m;\nstruct S { a: i32; }\nfn main() {}\n",
      "module m;\nstruct S { a: i32; b: i32; }\nfn main() {}\n", "incompatible", "구조체 배치가 바뀌면 호환되지 않는다"},
     {"reload-added-function", "module m;\nfn main() {}\n", "module m;\nfn extra() {}\nfn main() {}\n", "incompatible",
      "함수 추가도 호환되지 않는다"},
+    {"reload-selected-import-alias", "module m; import lib.source.{one as first}; fn main() {}",
+     "module m; import lib.source.{one as next}; fn main() {}", "incompatible",
+     "가져온 이름을 바꾸면 코드 해석이 달라진다"},
+    {"reload-selected-import-form", "module m; import lib.source.{one}; fn main() {}",
+     "module m; export import lib.source.{one}; fn main() {}", "incompatible",
+     "비공개 가져오기를 공개 재수출로 바꾸면 인터페이스가 다르다"},
+    {"reload-wildcard-import-order", "module m; import lib.source.*; import lib.extra.{a,b}; fn main() {}",
+     "module m; import lib.source.*; import lib.extra.{b,a}; fn main() {}", "compatible {}",
+     "그래프가 같은 이름 목록의 순서만 바뀌면 호환된다"},
     {"reload-contract", "module m;\nfn f(x: i32) -> i32 pre(x > 0) { x }\nfn main() {}\n",
      "module m;\nfn f(x: i32) -> i32 pre(x > 1) { x }\nfn main() {}\n", "incompatible", "계약 술어는 외부 계약이다"},
 };
@@ -1355,6 +1560,162 @@ constexpr OwnershipRow kOwnership[] = {
     {"move-nested-field-twice", "fn inspect(p: Pair) {\n"
      "    let left = p.left;\n    io::println(p.left.id);\n}\n",
      "6:19: [E_MOVE] use of moved value 'p.left'", "더 깊은 필드 조회는 먼저 이동된 접두 경로를 진단한다"},
+    // 아래 열두 행은 tools/mutate.py의 ownership.cpp 생존 변이에서 골랐다(review/mutation/ownership.json).
+    {"contract-borrows-parameter", "fn take(t: Token) -> bool { t.id > 0 }\n"
+     "fn check(t: Token) -> i32 pre(take(t)) { t.id }\n",
+     "5:36: [E_MOVE] cannot move 't': it is only borrowed here",
+     "계약은 매개변수를 관찰만 한다. 계약 검사 전에 매개변수를 대여로 표시하지 않으면 술어가 값을 옮겨도 통과한다"},
+    {"pre-sees-entry-state", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn spend(t: Token) -> i32 pre(t.id > 0) { take(t) }\n",
+     "accepted", "사전 조건은 진입 시점의 상태로 본다. 본문 끝의 상태로 보면 본문이 옮긴 매개변수를 읽는 사전 조건을 잘못 거부한다"},
+    {"post-sees-returned-state", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn spend(t: Token) -> i32 post(r: t.id == r) { take(t) }\n",
+     "5:35: [E_MOVE] use of moved value 't'",
+     "사후 조건은 정상 반환 경로의 상태로 본다. 본문 끝의 꼬리 식 반환을 기록하지 않으면 본문이 옮긴 값을 읽는 사후 조건을 놓친다"},
+    {"assign-moves-source", "fn inspect(g: Token) {\n"
+     "    var x = Token { id: 0 };\n    x = g;\n    let again = g;\n}\n",
+     "7:17: [E_MOVE] use of moved value 'g'", "대입의 오른쪽은 이동한다. 대입 대상만 보고 오른쪽을 검사하지 않으면 대입으로 옮긴 값의 재사용을 놓친다"},
+    {"loop-reassigned-var", "fn inspect(n: i32, c: bool) {\n"
+     "    var g = Token { id: 0 };\n    for i in 0..n {\n"
+     "        if c { let moved = g; } else { g = Token { id: i }; }\n    }\n}\n",
+     "7:28: [E_MOVE] use of moved value 'g'",
+     "다시 대입하는 var는 반복의 다음 바퀴에서 실제로 옮긴 값을 쓰는 위치를 보고한다. 재대입 표시를 잃으면 반복문 머리의 일반 진단으로 바뀐다"},
+    {"break-value-moves", "fn inspect(g: Token) -> Token {\n"
+     "    let out = loop { break g; };\n    let again = g;\n    out\n}\n",
+     "6:17: [E_MOVE] use of moved value 'g'", "`break 값`의 값은 반복문 밖으로 이동한다. 값을 검사하지 않으면 그 뒤의 재사용을 놓친다"},
+    {"match-arms-start-from-subject", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn inspect(code: i32, g: Token) -> i32 {\n"
+     "    match code {\n        1 => take(g),\n        _ => take(g),\n    }\n}\n",
+     "accepted", "match의 갈래는 모두 대상 식을 평가한 직후의 상태에서 시작한다. 앞 갈래의 이동을 다음 갈래로 넘기면 갈래마다 한 번씩 옮기는 정상 코드를 거부한다"},
+    {"expression-return-records-moves", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn hand(t: Token, code: i32) -> i32 post(r: t.id > 0) {\n"
+     "    let v: i32 = match code { 1 => return take(t), _ => 0 };\n    v\n}\n",
+     "5:45: [E_MOVE] use of moved value 't'",
+     "식 위치의 return도 정상 반환이다. 반환 값의 이동이나 그 반환 경로를 기록하지 않으면 사후 조건이 옮긴 값을 읽는 것을 놓친다"},
+    {"expression-return-ends-path", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn hand(t: Token, code: i32) -> i32 {\n"
+     "    let v: i32 = match code { 1 => return take(t), _ => 0 };\n    take(t) + v\n}\n",
+     "accepted", "식 위치의 return 뒤는 도달하지 못한다. 그 갈래의 이동을 합류로 넘기면 다른 갈래에서만 이어지는 정상 코드를 거부한다"},
+    {"struct-update-moves-fields", "fn inspect(p: Pair, g: Token) {\n"
+     "    let q = Pair { left: g, ..p };\n    let again = g;\n}\n",
+     "6:17: [E_MOVE] use of moved value 'g'", "갱신 리터럴의 명시 필드 값도 이동한다. 상속 필드만 검사하면 명시 필드로 옮긴 값의 재사용을 놓친다"},
+    {"destructor-temporary-field", "struct Guard { inner: Token; ~Guard() { io::println(\"drop\"); } }\n"
+     "fn make() -> Guard { Guard { inner: Token { id: 1 } } }\n"
+     "fn inspect() {\n    let t = make().inner;\n}\n",
+     "7:20: [E_MOVE] cannot move field 'inner' out of a value whose type has a destructor",
+     "소멸자가 있는 임시 값에서도 필드를 옮길 수 없다. 이름 붙은 장소만 검사하면 소멸자가 옮겨 간 필드를 다시 해제한다"},
+    {"while-let-body-repeats", "enum Step { More(i32), Done }\nfn next() -> Step { Step::Done }\n"
+     "fn take(t: Token) -> i32 { t.id }\nfn inspect(g: Token) {\n"
+     "    while let Step::More(n) = next() {\n        take(g);\n    }\n}\n",
+     "8:5: [E_MOVE] loop may move 'g' more than once",
+     "while let의 본문도 반복된다. 패턴 갈래의 본문을 반복 분석에서 빼면 바퀴마다 같은 값을 옮기는 것을 놓친다"},
+    // 아래 두 행은 동치로 잘못 기록했던 생존 변이(193:26:or-and, 196:20:ge-gt)를 교차 검증에서 구별한 입력이다.
+    {"diverging-return-has-no-return-state", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn f(t: Token) -> i32 post(r: take(t) > 0) { return loop { }; }\n",
+     "accepted",
+     "반환 값 식이 발산하면 정상 반환이 없어 사후 조건을 평가하지 않는다. 죽은 상태의 return을 반환 상태로 기록하면 "
+     "평가되지 않는 사후 조건의 이동을 거부한다"},
+    {"post-result-reuses-loop-local-id", "fn take(t: Token) -> i32 { t.id }\n"
+     "fn f(c: bool) -> i32 post(r: r > 0) {\n"
+     "    while c { let g = Token { id: 1 }; let v = take(g); return v; }\n    1\n}\n",
+     "accepted",
+     "반환 상태에는 매개변수의 이동만 담는다. 첫 지역 바인딩의 이동까지 담으면 반복문이 끝나 그 ID를 다시 받은 결과 "
+     "바인딩을 옮긴 값으로 본다"},
+    // 아래 행은 측정 1에서 미처리로 남은 생존 변이를 2026-11-28에 다시 보며 골랐다. 행마다 그 변이 처리계에서만
+    // 판정이 달라지는 가장 작은 입력이고, 놓칠 결함을 pins에 적었다.
+    {"destructor-self-is-borrowed", "struct Holder { g: Token; ~Holder() { let x = self; } }\n",
+     "4:47: [E_MOVE] cannot move 'self': it is only borrowed here", "소멸자의 self는 빌린 값이다. 소멸자의 self를 빌린 값으로 표시하지 않으면 소멸자 안에서 self 전체를 옮기는 것을 놓친다"},
+    {"post-binding-shadows-parameter", "fn f(r: Token) -> Token post(r: r.id > 0) { r }\n",
+     "accepted", "사후 조건의 결과 바인딩은 같은 이름의 매개변수를 가린다. 바인딩을 선언하지 않으면 본문이 옮긴 매개변수를 읽은 것으로 본다"},
+    {"post-binding-ends-with-its-contract", "fn f(r: Token) -> Token post(r: r.id > 0) post(r.id > 0) { r }\n",
+     "4:48: [E_MOVE] use of moved value 'r'", "결과 바인딩은 그 계약 안에서만 보인다. 계약의 스코프를 닫지 않으면 다음 계약의 r을 본문이 옮긴 매개변수 대신 앞 계약의 결과로 본다"},
+    {"irrefutable-let-else-skips-else", "fn take(t: Token) -> i32 { t.id }\n" "fn f(t: Token, v: i32) -> i32 post(r: t.id > 0) {\n" "    let x = v else { take(t); return 0; };\n" "    x\n" "}\n",
+     "accepted", "반박할 수 없는 패턴의 let-else는 else 블록을 실행하지 않는다. else의 반환을 반환 상태로 기록하면 사후 조건을 잘못 거부한다"},
+    {"let-else-keeps-text-loan", "fn f() {\n" "    var owner = String::from(\"before\");\n" "    let view = &owner else { return; };\n" "    owner = String::from(\"after\");\n" "    io::println(view);\n" "}\n",
+     "7:5: [E_BORROW] cannot change 'owner' while a shared string reference is live", "let-else로 받은 문자열 뷰도 소유자를 빌린다. 뷰가 살아 있는 동안 소유자를 바꾸면 거부한다"},
+    {"code-after-return-statement", "fn take(t: Token) -> i32 { t.id }\n" "fn f(g: Token) {\n" "    take(g);\n" "    return;\n" "    take(g);\n" "}\n",
+     "accepted", "return 문 뒤의 문장은 도달하지 못한다. 그 안의 재사용은 이동 오류가 아니다"},
+    {"compound-assignment-reads-target-first", "struct Dial { n: i32;\n" "  fn g(&mut self, v: i32) -> i32 { v }\n" "  fn h(&mut self) -> i32 { self.g({ self.n += return 0; 1 }) }\n" "}\n",
+     "6:42: [E_BORROW] cannot access 'self.n' while it is borrowed as a mutable method receiver", "복합 대입은 대상을 먼저 읽는다(평가 순서는 왼쪽에서 오른쪽, docs/04-dual-execution.md). 배타 수신자로 빌린 self의 필드를 인자 안에서 복합 대입하면 오른쪽이 끝나지 않아도 거부한다. 대상을 읽음으로 검사하지 않으면 오른쪽이 발산할 때 충돌을 놓친다"},
+    {"move-closure-field-assignment-is-mutation", "struct S { n: i32; }\n" "fn f() {\n" "    var s = S { n: 0 };\n" "    let bump = move || { s.n = 1; };\n" "}\n",
+     "7:5: [E_TYPE] a FnMut closure must be bound with var", "캡처한 구조체의 필드에 대입하는 클로저는 FnMut이라 var로 묶어야 한다. 대입을 캡처 변경으로 알리지 않으면 let에 묶은 변경 클로저를 받는다"},
+    {"format-reads-moved-value", "fn take(t: Token) -> i32 { t.id }\n" "fn f(t: Token) {\n" "    take(t);\n" "    io::println(f\"{t.id}\");\n" "}\n",
+     "7:20: [E_MOVE] use of moved value 't'", "형식 문자열의 피연산자도 값을 읽는다. 피연산자를 검사하지 않으면 옮긴 값을 형식 문자열에서 읽는 것을 놓친다"},
+    {"move-closure-vec-push-is-mutation", "struct S { items: Vec<i32>; }\n" "fn f() {\n" "    var s = S { items: Vec::<i32>::new() };\n" "    let add = move || { s.items.push(1); };\n" "}\n",
+     "7:5: [E_TYPE] a FnMut closure must be bound with var", "캡처한 구조체의 Vec 필드에 넣는 클로저도 FnMut이다. 수신자 변경을 캡처 변경으로 알리지 않으면 let에 묶은 변경 클로저를 받는다"},
+    {"spawn-is-suspension", "async fn job() {}\n" "async fn f() {\n" "    let xs = Vec::<i32>::new();\n" "    task::scope(async |s| { for _ in &xs { s.spawn(job()); } }).await;\n" "}\n",
+     "7:46: [E_BORROW] a shared Vec iteration cannot live across a suspension", "spawn은 중단 지점이다. 중단 지점으로 보지 않으면 공유 Vec 순회가 spawn을 넘어 살아 있는 것을 놓친다"},
+    {"question-error-edge-returns", "fn take(t: Token) -> i32 { t.id }\n" "fn g() -> Result<i32> { Ok(1) }\n" "fn f(t: Token) -> Result<i32> post(r: t.id > 0) {\n" "    take(t);\n" "    g()?;\n" "    loop { }\n" "}\n",
+     "6:39: [E_MOVE] use of moved value 't'", "?의 오류 간선은 정상 반환이다. 그 경로만 반환하는 함수에서도 사후 조건이 옮긴 매개변수를 읽으면 거부한다"},
+    {"optional-chain-error-edge-returns", "fn take(t: Token) -> i32 { t.id }\n" "struct Box1 { v: i32; }\n" "fn g() -> Result<Box1> { Ok(Box1 { v: 1 }) }\n" "fn f(t: Token) -> Result<i32> post(r: t.id > 0) {\n" "    take(t);\n" "    let x = g()?.v;\n" "    loop { }\n" "}\n",
+     "7:39: [E_MOVE] use of moved value 't'", "?.의 오류 간선도 정상 반환이다. 기록하지 않으면 그 경로로만 반환하는 함수의 사후 조건이 옮긴 값을 읽는 것을 놓친다"},
+    {"optional-chain-reads-base", "struct Box1 { v: i32; }\n" "fn g() -> Result<Box1> { Ok(Box1 { v: 1 }) }\n" "fn f() -> Result<i32> {\n" "    let r = g();\n" "    let moved = r;\n" "    let x = r?.v;\n" "    let _ = moved;\n" "    Ok(x)\n" "}\n",
+     "9:13: [E_MOVE] use of moved value 'r'", "?.의 앞 식도 값을 쓴다. 앞 식을 검사하지 않으면 옮긴 Result에 ?.를 쓰는 것을 놓친다"},
+    {"optional-chain-checks-continuation", "fn take(t: Token) -> i32 { t.id }\n" "struct Box1 { v: i32; fn add(&self, t: Token) -> i32 { self.v + t.id } }\n" "fn g() -> Result<Box1> { Ok(Box1 { v: 1 }) }\n" "fn f(t: Token) -> Result<i32> {\n" "    take(t);\n" "    let x = g()?.add(t);\n" "    Ok(x)\n" "}\n",
+     "9:22: [E_MOVE] use of moved value 't'", "?. 뒤의 호출 인자도 검사한다. 뒤쪽을 건너뛰면 그 인자로 옮긴 값을 다시 쓰는 것을 놓친다"},
+    {"break-arm-ends-path", "fn take(t: Token) -> i32 { t.id }\n" "fn f(g: Token, c: i32) -> i32 {\n" "    loop {\n" "        match c { 1 => break take(g), _ => 0 };\n" "        return take(g);\n" "    }\n" "}\n",
+     "accepted", "break로 끝나는 match 갈래는 match 뒤로 이어지지 않는다. 그 갈래의 이동을 다른 갈래와 합치면 정상 코드를 거부한다"},
+    {"irrefutable-if-let-runs-then", "fn take(t: Token) -> i32 { t.id }\n" "fn f(g: Token, v: i32) {\n" "    if let x = v { take(g); }\n" "    take(g);\n" "}\n",
+     "7:10: [E_MOVE] use of moved value 'g'", "반박할 수 없는 if let의 본문은 반드시 실행되고 else는 실행되지 않는다. 본문 대신 else를 건너뛰지 않으면 본문의 이동을 놓친다"},
+    {"if-let-else-moves", "fn take(t: Token) -> i32 { t.id }\n" "fn f(g: Token, o: Option<i32>) {\n" "    if let Some(x) = o { io::println(x); } else { take(g); }\n" "    take(g);\n" "}\n",
+     "7:10: [E_MOVE] use of moved value 'g'", "반박할 수 있는 if let의 else 갈래 이동도 합류 뒤에 남는다. else를 늘 건너뛰면 그 이동을 놓친다"},
+    {"task-scope-body-moves", "fn take(t: Token) -> i32 { t.id }\n" "async fn f(g: Token) {\n" "    task::scope(async |s| { take(g); }).await;\n" "    take(g);\n" "}\n",
+     "7:10: [E_MOVE] use of moved value 'g'", "task::scope 본문의 이동은 스코프 뒤에 남는다. 본문을 분석하지 않으면 스코프 안에서 옮긴 값의 재사용을 놓친다"},
+    {"timeout-deadline-moves", "fn take(t: Token) -> i32 { t.id }\n" "async fn f(g: Token) {\n" "    let ok = task::timeout_at(take(g), async |s| { }).await;\n" "    take(g);\n" "}\n",
+     "7:10: [E_MOVE] use of moved value 'g'", "task::timeout_at의 기한 식도 값을 옮긴다. 기한 식을 분석하지 않으면 그 이동을 놓친다"},
+    {"timeout-body-may-be-skipped", "fn take(t: Token) -> i32 { t.id }\n" "async fn f() {\n" "    var x = Token { id: 0 };\n" "    take(x);\n" "    let ok = task::timeout_at(1, async |s| {\n" "        x = Token { id: 1 };\n" "        let inner = task::timeout_at(1, async |t| { }).await;\n" "    }).await;\n" "    take(x);\n" "}\n",
+     "12:10: [E_MOVE] use of moved value 'x'", "시간 제한 본문은 실행되지 않을 수 있다. 본문 안에서 다시 대입했어도 본문 앞에서 옮긴 값은 뒤에서 쓸 수 없다(안쪽 시간 제한이 끝난 뒤에도 바깥 상태로 합친다)"},
+    {"contract-cannot-loan-cell-parameter", "fn read(p: &Cell<i32>) -> i32 { p.get() }\n" "fn f(c: Cell<i32>) -> i32 pre(read(&c) > 0) { 1 }\n",
+     "5:37: [E_MOVE] cannot take a shared Cell reference to 'c': it is only borrowed here", "계약 안의 매개변수는 빌린 값이라 공유 Cell 참조(&c)를 만들 수 없다. 빌린 바인딩을 확인하지 않으면 계약이 매개변수를 빌려줄 수 있다"},
+    {"struct-literal-moves-fields", "fn f(g: Token) {\n" "    let q = Pair { left: g, right: Token { id: 1 } };\n" "    let again = g;\n" "}\n",
+     "6:17: [E_MOVE] use of moved value 'g'", "구조체 리터럴의 필드 값은 이동한다. 필드 식을 분석하지 않으면 리터럴로 옮긴 값의 재사용을 놓친다"},
+    {"diverging-default-argument", "fn take(t: Token) -> i32 { t.id }\n" "fn stop(x: i32 = loop { }) -> i32 { x }\n" "fn f(g: Token) {\n" "    take(g);\n" "    stop();\n" "    take(g);\n" "}\n",
+     "accepted", "기본 인자가 끝나지 않는 호출은 never 타입이라 그 뒤는 도달하지 못한다. 발산하는 식 뒤를 살아 있는 경로로 두면 도달하지 못하는 재사용을 거부한다"},
+    {"consumed-closure-called-before-arguments", "fn consume(t: Token) {}\n" "fn f(t: Token) {\n" "    let once = move |n: i32| { consume(t); };\n" "    once(1);\n" "    once(return);\n" "}\n",
+     "8:5: [E_MOVE] use of moved value 'once'", "호출은 피호출 클로저를 인자보다 먼저 쓴다(왼쪽에서 오른쪽). 이미 소비한 FnOnce 클로저를 다시 부르면 인자가 끝나지 않아도 거부한다. 인자를 평가한 뒤에만 소비를 검사하면 인자가 발산할 때 놓친다"},
+    {"receiver-of-indexed-element", "struct Dial { v: i32; fn read2(&self, n: i32) -> i32 { self.v + n } }\n" "fn drop_all(ps: [Dial; 1]) -> i32 { 0 }\n" "fn f() {\n" "    let ps = [Dial { v: 1 }];\n" "    ps[0].read2(drop_all(ps));\n" "}\n",
+     "8:26: [E_MOVE] cannot move or change 'ps' while a shared structure reference is live", "배열 원소를 공유 수신자로 빌리는 동안 뒤 인자가 배열을 옮기면 거부한다. 인덱스 투영을 벗겨 배열 장소를 찾지 못하면 대여를 놓친다"},
+    {"text-argument-loan-lasts-for-call", "fn show(s: &str, n: i32) { io::println(s); }\n" "fn f() {\n" "    var owner = String::from(\"before\");\n" "    show(&owner, { owner = String::from(\"after\"); 1 });\n" "}\n",
+     "7:20: [E_BORROW] cannot change 'owner' while a shared string reference is live", "앞 인자의 문자열 대여는 호출이 끝날 때까지 이어진다. 인자의 대여를 모으지 않으면 뒤 인자에서 소유자를 바꾸는 것을 놓친다"},
+    {"cell-loan-ends-with-call", "fn read(p: &Cell<i32>) -> i32 { p.get() }\n" "fn f() { var c = Cell::new(0); read(&c); c = Cell::new(1); }\n",
+     "accepted", "호출 인자의 공유 Cell 참조는 호출이 끝나면 풀린다. 정리하지 않으면 호출 뒤 셀을 바꾸는 정상 코드를 거부한다"},
+    {"format-loan-lasts-for-operands", "fn f() {\n" "    var owner = String::from(\"before\");\n" "    io::println(f\"{&owner}{ { owner = String::from(\"after\"); 1 } }\");\n" "}\n",
+     "6:31: [E_BORROW] cannot change 'owner' while a shared string reference is live", "형식 문자열 앞 피연산자의 대여는 뒤 피연산자를 평가하는 동안 이어진다. 피연산자의 대여를 모으지 않으면 뒤에서 소유자를 바꾸는 것을 놓친다"},
+    {"format-loan-ends-with-expression", "fn f() {\n" "    var owner = String::from(\"before\");\n" "    let shown = f\"{&owner}\";\n" "    owner = String::from(\"after\");\n" "    io::println(shown);\n" "}\n",
+     "accepted", "형식 문자열이 만든 소유 문자열은 소유자를 빌리지 않는다. 피연산자의 대여를 식이 끝날 때 풀지 않으면 뒤의 정상 재대입을 거부한다"},
+    {"option-comparison-reads-left", "fn drop_text(s: String?) {}\n" "fn f() -> bool {\n" "    let o: String? = Some(String::from(\"a\"));\n" "    drop_text(o);\n" "    o == None\n" "}\n",
+     "8:5: [E_MOVE] use of moved value 'o'", "Option 비교의 왼쪽도 값을 읽는다. 왼쪽을 검사하지 않으면 옮긴 값의 비교를 놓친다"},
+    {"while-true-exits-only-by-break", "fn take(t: Token) -> i32 { t.id }\n" "fn f() {\n" "    var x = Token { id: 0 };\n" "    take(x);\n" "    while true { x = Token { id: 1 }; break; }\n" "    take(x);\n" "}\n",
+     "accepted", "while true는 break로만 빠져나간다. 머리의 상태를 출구로 보면 본문에서 다시 대입한 값을 옮긴 것으로 본다"},
+    {"continue-drops-loop-local", "fn take(t: Token) -> i32 { t.id }\n" "fn f(c: bool, n: i32) -> i32 {\n" "    for i in 0..n { let t = Token { id: i }; if c { take(t); continue; } }\n" "    0\n" "}\n",
+     "accepted", "continue 앞에서 옮긴 반복문 지역 값은 다음 바퀴의 이동이 아니다. continue 간선에서 지역 바인딩을 지우지 않으면 바퀴마다 새로 만든 값을 여러 번 옮긴다고 본다"},
+    {"break-drops-loop-local", "fn take(t: Token) -> i32 { t.id }\n" "fn f() -> i32 {\n" "    loop { let t = Token { id: 1 }; take(t); break; }\n" "    let u = Token { id: 2 };\n" "    take(u)\n" "}\n",
+     "accepted", "break 앞에서 옮긴 반복문 지역 값은 반복문 뒤의 새 바인딩과 상관없다. break 간선에서 지역 바인딩을 지우지 않으면 그 ID를 다시 받은 새 바인딩을 옮긴 값으로 본다"},
+    {"match-subject-text-loan", "fn f() {\n" "    var owner = String::from(\"a\");\n" "    match &owner { v => { owner = String::from(\"b\"); io::println(v); } }\n" "}\n",
+     "6:27: [E_BORROW] cannot change 'owner' while a shared string reference is live", "문자열 뷰를 대상으로 한 match의 갈래는 그 대여 안에 있다. 대상의 대여를 갈래 스코프에 두지 않으면 갈래 안에서 소유자를 바꾸는 것을 놓친다"},
+    {"scope-binder-shadows-outer", "fn take(t: Token) -> i32 { t.id }\n" "async fn job() {}\n" "async fn f() {\n" "    let s = Token { id: 1 };\n" "    take(s);\n" "    task::scope(async |s| { s.spawn(job()); }).await;\n" "}\n",
+     "accepted", "스코프 바인더는 같은 이름의 바깥 값을 가린다. 바인더를 선언하지 않으면 바인더 사용을 옮긴 바깥 값의 사용으로 본다"},
+    {"scope-body-scope-ends", "async fn f() {\n" "    var c = Cell::new(0);\n" "    {\n" "        let r = &c;\n" "        task::scope(async |s| { }).await;\n" "    }\n" "    c = Cell::new(1);\n" "}\n",
+     "accepted", "task::scope의 스코프는 본문 뒤에 닫힌다. 닫지 않으면 바깥 블록의 Cell 참조가 블록 뒤에도 남아 정상 재대입을 거부한다"},
+    {"index-reads-receiver", "fn f() -> i32 {\n" "    let xs = [Token { id: 1 }];\n" "    let ys = xs;\n" "    xs[0].id\n" "}\n",
+     "7:5: [E_MOVE] use of moved value 'xs'", "인덱스의 수신자도 값을 읽는다. 수신자를 검사하지 않으면 옮긴 배열의 인덱싱을 놓친다"},
+    {"index-holds-only-indexed-field", "fn take(t: Token) -> i32 { t.id }\n" "struct Bag { items: Vec<i32>; tok: Token; }\n" "fn f(bag: Bag) -> i32 {\n" "    bag.items[take(bag.tok)]\n" "}\n",
+     "accepted", "인덱스를 평가하는 동안 막는 것은 인덱싱하는 필드뿐이다. 필드 장소를 찾은 뒤에도 투영을 벗기면 형제 필드의 정상 이동을 거부한다"},
+    {"index-of-call-result", "fn pick(n: i32) -> Vec<i32> { Vec::<i32>::new() }\n" "fn f() -> i32 {\n" "    var n: i32 = 1;\n" "    pick(n)[{ n = 2; 0 }]\n" "}\n",
+     "accepted", "호출 결과를 인덱싱하면 호출 인자는 인덱스 평가 동안 막히지 않는다. 호출 식까지 투영처럼 벗기면 인자 변수의 정상 변경을 거부한다"},
+    {"assignment-under-mutable-receiver", "struct Dial { amount: i32; fn replace(&mut self, n: i32) { self.amount = n; } }\n" "fn f() {\n" "    var dial = Dial { amount: 1 };\n" "    dial.replace({ dial = Dial { amount: 3 }; 2 });\n" "}\n",
+     "7:20: [E_BORROW] cannot access 'dial' while it is borrowed as a mutable method receiver", "배타 수신자로 빌린 값에 인자 안에서 통째로 대입하면 거부한다. 대입 대상의 수신자 대여를 확인하지 않으면 놓친다"},
+    {"index-allows-other-variable", "fn f() -> i32 {\n" "    let xs = Vec::<i32>::new();\n" "    var n: i32 = 1;\n" "    xs[{ n = 2; 0 }]\n" "}\n",
+     "accepted", "인덱스 평가 중에도 수신자가 아닌 변수는 바꿀 수 있다. 바인딩과 경로 겹침 중 하나만 보면 다른 변수의 변경을 충돌로 본다"},
+    {"struct-update-temporary-base", "fn take(t: Token) -> i32 { t.id }\n" "fn mk(t: Token) -> Pair { Pair { left: t, right: Token { id: 2 } } }\n" "fn f(t: Token) {\n" "    take(t);\n" "    let q = Pair { left: Token { id: 3 }, ..mk(t) };\n" "}\n",
+     "8:48: [E_MOVE] use of moved value 't'", "갱신 리터럴의 임시 기반 식도 검사한다. 기반 식을 분석하지 않으면 그 호출 인자로 옮긴 값의 재사용을 놓친다"},
+    {"struct-update-copies-from-moved", "struct Rec { tok: Token; n: i32; }\n" "fn f(r: Rec) {\n" "    let q = r;\n" "    let z = Rec { tok: Token { id: 1 }, ..r };\n" "}\n",
+     "7:43: [E_MOVE] use of moved value 'r'", "갱신 리터럴이 복사하는 필드도 옮긴 기반에서는 읽을 수 없다. 복사 필드를 확인하지 않으면 옮긴 값을 읽는 것을 놓친다"},
+    {"struct-update-several-owned-fields", "struct Trio { left: Token; right: Token; n: i32; }\n" "fn f(t: Trio) {\n" "    let z = Trio { n: 1, ..t };\n" "}\n",
+     "accepted", "갱신 리터럴은 상속하는 소유 필드를 하나씩 옮긴다. 필드 경로를 되돌리지 않으면 두 번째 필드를 첫 필드 아래 경로로 보아 정상 코드를 거부한다"},
+    {"timeout-cancel-keeps-unread-result", "fn parse(raw: i32) -> Result<u8> { Ok(u8::try_from(raw)?) }\n" "async fn f() -> Result<void> {\n" "    var r = parse(1);\n" "    r?;\n" "    let ok = task::timeout_at(1, async |s| {\n" "        r = parse(2);\n" "        let inner = task::timeout_at(1, async |t| { }).await;\n" "        let _ = r;\n" "    }).await;\n" "    r = parse(3);\n" "    r?;\n" "}\n",
+     "13:5: [E_TYPE] unused Result in `r` is overwritten; handle it or discard it with `let _ = r;` on every path before assigning",
+     "시간 제한 본문이 중단 지점에서 취소되면 본문에서 대입하고 아직 읽지 않은 값이 남는다. 중단 지점의 읽지 않은 값을 취소 경로에 합치지 않으면 그 값을 덮어쓰는 재대입을 놓친다(ANO-010)"},
 };
 
 void test_ownership() {
@@ -1368,6 +1729,470 @@ void test_ownership() {
             return "accepted";
         }));
     }
+}
+
+void test_owned_cell() {
+    const auto actual = attempt([] {
+        const auto program = salus::parse(R"sal(module cells;
+fn transfer(value: Cell<i32>) -> Cell<i32> { value }
+fn show(before: i32, after: i32) { io::println(f"{before} {after}"); }
+fn main() {
+    let left = Cell::new(10);
+    let right = Cell::new(5);
+    let before = left.get();
+    left.set(20);
+    let moved = transfer(left);
+    assert(right.get() == 5);
+    show(before, moved.get());
+    show(moved.get(), { moved.set(30); moved.get() });
+}
+)sal");
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        salus::mir::run(salus::mir::lower(program), mir_out, audit, nullptr, {});
+        return ast_out.str() + mir_out.str();
+    });
+    Table table("owned_cell", "P1a 소유 셀");
+    table.check("owned-cell/scalar-snapshots", "소유 셀의 읽기는 값의 사본을 만든다",
+                "10 20\n20 30\n10 20\n20 30\n", actual);
+    const auto diagnostic = [](std::string_view source) {
+        return attempt([&] {
+            salus::check(salus::parse("module cells;\n" + std::string(source)));
+            return std::string("accepted");
+        });
+    };
+    table.check("owned-cell/moved", "다른 바인딩으로 이동한 값은 다시 읽을 수 없다",
+                "2:56: [E_MOVE] use of moved value 'cell'",
+                diagnostic("fn main() { let cell = Cell::new(0); let moved = cell; cell.get(); }"));
+    table.check("owned-cell/held-during-set", "인자를 평가하는 동안 수신자를 이동할 수 없다",
+                "3:52: [E_MOVE] cannot change 'cell' while it is borrowed by this call",
+                diagnostic("fn take(cell: Cell<i32>) -> i32 { cell.get() }\n"
+                           "fn main() { let cell = Cell::new(0); cell.set(take(cell)); }"));
+    table.check("owned-cell/wrong-type", "셀의 타입 인자는 i32다",
+                "2:13: [E_TYPE] only Cell<i32> is supported",
+                diagnostic("fn wrong(c: Cell<f64>) {}\nfn main() {}"));
+    table.check("owned-cell/opaque", "정수와 같은 저장 표현을 쓰더라도 캐스트로 값을 꺼낼 수 없다",
+                "2:43: [E_TYPE] Cell cast expects i32 but receives Cell<i32>",
+                diagnostic("fn main() { let cell = Cell::new(0); cell as i32; }"));
+    table.check("owned-cell/transitive-write", "계약 술어는 함수를 거쳐 셀을 변경할 수 없다",
+                "3:20: [E_TYPE] contract predicate calls `change`, which can modify a Cell",
+                diagnostic("fn change() -> bool { let c = Cell::new(0); c.set(1); true }\n"
+                           "fn main() { assert(change()); }"));
+    table.check("owned-cell/noninteger-set", "셀에 저장하는 값은 i32다",
+                "2:47: [E_TYPE] value stored in Cell expects i32 but receives bool",
+                diagnostic("fn main() { let cell = Cell::new(0); cell.set(true); }"));
+    table.check("owned-cell/repeat", "반복 배열은 셀의 암시적 복사를 만들 수 없다",
+                "2:51: [E_MOVE] array repetition would copy move-only Cell<i32>",
+                diagnostic("fn main() { let cell = Cell::new(0); let copied = [cell; 2]; }"));
+    table.check("owned-cell/parallel", "참조 실행기의 CPU 잡에 소유 셀을 넘길 수 없다",
+                "3:88: [E_MOVE] cannot pass move-only Cell<i32> to a CPU job in the reference executor",
+                diagnostic("fn value(c: Cell<i32>) -> i32 { c.get() }\n"
+                           "async fn main() { let c = Cell::new(0); "
+                           "task::scope(async |s| { s.spawn_parallel(value(c)); }).await; }"));
+    table.check("owned-cell/borrowed-pattern", "패턴 가드에서 잠깐 빌린 값은 셀 변경에 쓸 수 없다",
+                "3:100: [E_MOVE] cannot change 'bound': it is only borrowed here",
+                diagnostic("enum Wrapped { Value(Cell<i32>), }\n"
+                           "fn main() { let cell = Wrapped::Value(Cell::new(0)); "
+                           "match cell { Wrapped::Value(bound) if { bound.set(1); true } => {}, _ => {} } }"));
+}
+
+void test_shared_cell() {
+    Table table("shared_cell", "P1a 지역 공유 대여");
+    const auto actual = attempt([] {
+        const auto program = salus::parse(R"sal(module shared_cells;
+fn update(first: &Cell<i32>, second: &Cell<i32>, next: i32) -> i32 {
+    first.set(next);
+    second.get()
+}
+fn main() {
+    let owner = Cell::new(10);
+    let alias = &owner;
+    let updated = update(&owner, alias, 20);
+    assert(updated == 20);
+    assert(alias.get() == 20);
+    owner.set(30);
+    io::println(alias.get());
+}
+)sal");
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        salus::mir::run(salus::mir::lower(program), mir_out, audit, nullptr, {});
+        return ast_out.str() + mir_out.str();
+    });
+    table.check("shared-cell/one-location", "공유 인자와 지역 별칭은 같은 소유 셀의 갱신을 읽는다",
+                "30\n30\n", actual);
+    const auto diagnostic = [](std::string_view source) {
+        return attempt([&] {
+            salus::check(salus::parse("module cells;\n" + std::string(source)));
+            return std::string("accepted");
+        });
+    };
+    table.check("shared-cell/live-owner-move", "별칭이 스코프에 있는 동안 소유자를 이동할 수 없다",
+                "2:59: [E_MOVE] cannot change 'c' while a shared Cell reference is live",
+                diagnostic("fn main() { let c = Cell::new(0); let p = &c; let moved = c; }"));
+    table.check("shared-cell/live-owner-rebind", "살아 있는 별칭이 가리키는 소유 바인딩을 교체할 수 없다",
+                "2:47: [E_MOVE] cannot change 'c' while a shared Cell reference is live",
+                diagnostic("fn main() { var c = Cell::new(0); let p = &c; c = Cell::new(1); }"));
+    table.check("shared-cell/direct-ref-then-move", "먼저 만든 호출 인자의 공유 대여도 호출 동안 유효하다",
+                "3:47: [E_MOVE] cannot change 'c' while a shared Cell reference is live",
+                diagnostic("fn consume(p: &Cell<i32>, owned: Cell<i32>) {}\n"
+                           "fn main() { let c = Cell::new(0); consume(&c, c); }"));
+    table.check("shared-cell/move-then-direct-ref", "이미 이동한 값은 공유 대여할 수 없다",
+                "3:47: [E_MOVE] use of moved value 'c'",
+                diagnostic("fn consume(owned: Cell<i32>, p: &Cell<i32>) {}\n"
+                           "fn main() { let c = Cell::new(0); consume(c, &c); }"));
+    table.check("shared-cell/return", "공유 참조를 반환 타입으로 쓰지 못한다",
+                "2:16: [E_TYPE] &Cell<i32> is only allowed as a local let binding or synchronous parameter",
+                diagnostic("fn escape() -> &Cell<i32> { let c = Cell::new(0); &c }\nfn main() {}"));
+    table.check("shared-cell/aggregate", "지역 별칭을 배열로 보관할 수 없다",
+                "2:57: [E_TYPE] a shared Cell reference cannot escape its local binding",
+                diagnostic("fn main() { let c = Cell::new(0); let p = &c; let xs = [p]; }"));
+    table.check("shared-cell/temporary", "임시값을 소유자 자리에서 대여할 수 없다",
+                "2:22: [E_TYPE] a shared Cell reference needs a named Cell<i32> owner",
+                diagnostic("fn main() { let p = &Cell::new(0); }"));
+    table.check("shared-cell/mutable-alias", "별칭 자체는 어휘적 대여 기간 동안 다시 가리킬 수 없다",
+                "2:35: [E_TYPE] a shared Cell reference requires an immutable let binding",
+                diagnostic("fn main() { let c = Cell::new(0); var p = &c; }"));
+    table.check("shared-cell/cpu-job", "CPU 잡에 공유 참조를 보낼 수 없다",
+                "3:87: [E_TYPE] a CPU job cannot capture a shared Cell reference",
+                diagnostic("fn read(p: &Cell<i32>) -> i32 { p.get() }\n"
+                           "async fn main() { let c = Cell::new(0); "
+                           "task::scope(async |s| { s.spawn_parallel(read(&c)); }).await; }"));
+    table.check("shared-cell/async-parameter", "공유 인자는 동기 함수에서만 받을 수 있다",
+                "2:18: [E_TYPE] a shared Cell parameter requires a synchronous function",
+                diagnostic("async fn read(p: &Cell<i32>) -> i32 { p.get() }\nfn main() {}"));
+    table.check("shared-cell/write-in-assert", "공유 셀을 간접 변경하는 호출은 술어에 넣을 수 없다",
+                "3:42: [E_TYPE] contract predicate calls `change`, which can modify a Cell",
+                diagnostic("fn change(p: &Cell<i32>) -> bool { p.set(1); true }\n"
+                           "fn main() { let c = Cell::new(0); assert(change(&c)); }"));
+}
+
+void test_move_closure() {
+    Table table("move_closure", "P1a 렌더러 없는 뷰어");
+    const auto actual = attempt([] {
+        const auto source = std::filesystem::path(__FILE__).parent_path() /
+                            "../../review/p1a-semantics/viewer_callback.sal";
+        std::ifstream input(source);
+        if (!input) return std::string("could not read viewer fixture");
+        std::ostringstream text, ast_out, mir_out, audit;
+        text << input.rdbuf();
+        const auto program = salus::parse(text.str());
+        salus::check(program);
+        salus::execute(program, ast_out, audit);
+        salus::mir::run(salus::mir::lower(program), mir_out, audit, nullptr, {});
+        return "executed\n" + ast_out.str() + mir_out.str() + audit.str();
+    });
+    table.check("move-closure/viewer", "실제 축소 소스의 두 단언이 통과한다", "executed\n", actual);
+    const auto diagnostic = [](std::string_view source) {
+        return attempt([&] {
+            salus::check(salus::parse("module cells;\n" + std::string(source)));
+            return std::string("accepted");
+        });
+    };
+    table.check("move-closure/capture-moves-owner", "캡처 이후 원래 소유 셀을 읽을 수 없다",
+                "2:67: [E_MOVE] use of moved value 'c'",
+                diagnostic("fn main() { let c = Cell::new(0); let read = move || { c.get() }; c.get(); }"));
+    table.check("move-closure/capture-shared-ref", "지역 대여를 소유 캡처에 보관할 수 없다",
+                "2:68: [E_TYPE] a move closure cannot capture &Cell<i32>; supported captures are owned Cell<i32>, Arc<T>, i32, bool and owned structures",
+                diagnostic("fn main() { let c = Cell::new(0); let r = &c; let read = move || { r.get() }; }"));
+    table.check("move-closure/capture-borrowed-owner", "공유 대여 중인 소유 셀을 옮길 수 없다",
+                "2:58: [E_MOVE] cannot change 'c' while a shared Cell reference is live",
+                diagnostic("fn main() { let c = Cell::new(0); let r = &c; let read = move || { c.get() }; }"));
+    table.check("move-closure/callable-escape", "지역 호출자를 집합체에 저장할 수 없다",
+                "2:56: [E_TYPE] a local move closure can only be called by name",
+                diagnostic("fn main() { let read = move || { true }; let stored = [read]; }"));
+    table.check("move-closure/argument-type", "호출은 숨은 캡처 인자가 아닌 작성한 인자에 타입 진단을 붙인다",
+                "2:58: [E_TYPE] argument 1 (`v`) of `adjust` expects i32 but receives bool",
+                diagnostic("fn main() { let adjust = move |v: i32| { v + 1 }; adjust(true); }"));
+    table.check("move-closure/pure-context", "단언은 클로저와 별도 함수를 통한 셀의 간접 변경을 거부한다",
+                "3:83: [E_TYPE] contract predicate calls `change`, which can modify a Cell",
+                diagnostic("fn bump(r: &Cell<i32>) { r.set(1); }\n"
+                           "fn main() { let c = Cell::new(0); let change = move || { bump(&c); true }; assert(change()); }"));
+    table.check("move-closure/parallel", "인자가 없는 지역 클로저도 병렬 잡으로 제출할 수 없다",
+                "2:114: [E_TYPE] a local move closure cannot be submitted as a task",
+                diagnostic("async fn main() { let c = Cell::new(0); let read = move || { c.get() }; "
+                           "task::scope(async |s| { s.spawn_parallel(read()); }).await; }"));
+    table.check("move-closure/reusable-owner", "여러 번 호출하는 클로저에서 캡처한 소유 셀을 꺼낼 수 없다",
+                "3:66: [E_MOVE] cannot move captured Cell `c` out of a reusable closure",
+                diagnostic("fn consume(c: Cell<i32>) {}\n"
+                           "fn main() { let c = Cell::new(0); let action = move || { consume(c); }; action(); }"));
+    table.check("move-closure/bare-capture-alias", "캡처의 내부 참조가 암시적 별칭을 만들지 않는다",
+                "2:70: [E_MOVE] cannot move captured Cell `c` out of a reusable closure",
+                diagnostic("fn main() { let c = Cell::new(0); let action = move || { let alias = c; alias.get() }; action(); }"));
+    table.check("move-closure/needs-explicit-borrow", "공유 인자에 캡처를 넘기려면 &를 쓴다",
+                "3:63: [E_TYPE] expected &owner or the name of a shared Cell reference",
+                diagnostic("fn read(p: &Cell<i32>) -> i32 { p.get() }\n"
+                           "fn main() { let c = Cell::new(0); let action = move || { read(c) }; action(); }"));
+    table.check("move-closure/definition-only", "클로저를 정의만 하면 바디의 셀 변경이 실행되지 않는다",
+                "accepted",
+                diagnostic("fn pure() -> bool { let c = Cell::new(0); "
+                           "let unused = move || { c.set(1); true }; true }\nfn main() { assert(pure()); }"));
+}
+
+void test_unsigned_scalars() {
+    Table table("unsigned_scalars", "docs/02-syntax.md §2.3 무손실 수치 변환");
+    const auto actual = attempt([] {
+        const auto program = salus::parse(R"sal(module widths;
+fn widen(small: u8, large: u16) -> i32 {
+    let widened: u16 = small as u16;
+    (widened as i32) + (large as i32)
+}
+fn main() {
+    let small: u8 = 255;
+    let large: u16 = 65535;
+    io::println(widen(small, large));
+}
+)sal");
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        const auto mir = salus::mir::lower(program);
+        const auto& widen = mir.functions.front();
+        const bool fixed_widths = widen.slots.at(0) == salus::mir::Type::U8 &&
+                                   widen.slots.at(1) == salus::mir::Type::U16 &&
+            std::any_of(widen.code.begin(), widen.code.end(), [](const auto& instruction) {
+                return instruction.op == salus::mir::Op::WidenUnsigned;
+            });
+        salus::mir::run(mir, mir_out, audit, nullptr, {});
+        return yes(fixed_widths) + "\n" + ast_out.str() + mir_out.str();
+    });
+    table.check("unsigned-scalar/widen", "8비트·16비트 값 전송과 부호 없는 폭 확장",
+                "true\n65790\n65790\n", actual);
+    const auto narrow = attempt([] {
+        salus::check(salus::parse("module widths;\n"
+                                  "fn main() {\n    let x: i32 = 300;\n    let y: u8 = x as u8;\n}\n"));
+        return std::string("accepted");
+    });
+    table.check("unsigned-scalar/narrow-as", "정수 타입 전체 범위를 담지 못하면 as를 거부한다",
+                "4:19: [E_TYPE] cannot cast i32 to u8 without losing values", narrow);
+    const auto diagnostic = [](std::string_view source) {
+        return attempt([&] {
+            salus::check(salus::parse("module widths;\nfn main() { " + std::string(source) + " }"));
+            return std::string("accepted");
+        });
+    };
+    table.check("unsigned-scalar/u8-literal-max", "u8에 256을 저장하지 않는다",
+                "2:29: [E_TYPE] u8 literal is out of range [0, 255]", diagnostic("let value: u8 = 256;"));
+    table.check("unsigned-scalar/u16-literal-max", "u16에 65536을 저장하지 않는다",
+                "2:30: [E_TYPE] u16 literal is out of range [0, 65535]", diagnostic("let value: u16 = 65536;"));
+    table.check("unsigned-scalar/negative-literal", "부호 없는 타입의 음수 리터럴을 거부한다",
+                "2:29: [E_TYPE] u8 literal is out of range [0, 255]", diagnostic("let value: u8 = -1;"));
+    table.check("unsigned-scalar/very-large-literal", "리터럴 변환 중 호스트 정수의 넘침도 거부한다",
+                "2:30: [E_TYPE] u16 literal is out of range [0, 65535]",
+                diagnostic("let value: u16 = 12345678901234567890;"));
+    table.check("unsigned-scalar/narrow-unsigned-as", "런타임 값이 맞아도 더 좁은 폭을 as로 택할 수 없다",
+                "2:58: [E_TYPE] cannot cast u16 to u8 without losing values",
+                diagnostic("let value: u16 = 255; let narrow: u8 = value as u8;"));
+    table.check("unsigned-scalar/implicit-narrow", "현재 i32 값이 맞아도 바인딩이 묵시적으로 자르지 않는다",
+                "2:51: [E_TYPE] let narrow expects u8 but receives i32",
+                diagnostic("let value: i32 = 42; let narrow: u8 = value;"));
+    table.check("unsigned-scalar/implicit-widen", "손실 없는 폭 확장도 명시해야 한다",
+                "2:49: [E_TYPE] let wide expects u16 but receives u8",
+                diagnostic("let value: u8 = 42; let wide: u16 = value;"));
+    table.check("unsigned-scalar/ordinary-arithmetic", "좁은 폭 계산에서 암시적 넘침이나 확장이 일어나지 않는다",
+                "2:51: [E_TYPE] u8/u16 arithmetic requires explicit widening, e.g. with `as i32`",
+                diagnostic("let value: u8 = 255; let next = value + value;"));
+}
+
+void test_block_constants() {
+    Table table("block_constants", "docs/02-syntax.md §2.3 컴파일 타임 상수");
+    const auto actual = attempt([] {
+        const auto program = salus::parse(R"sal(module limits;
+fn main() {
+    const MAX_BED: u32 = 600;
+    const MASK: u32 = (65536 * 65535) + 65535;
+    io::println(MAX_BED);
+    io::println(MASK);
+    io::println(MASK as f64);
+}
+)sal");
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        const auto mir = salus::mir::lower(program);
+        const auto& code = mir.functions.front().code;
+        const bool folded = std::none_of(code.begin(), code.end(), [](const auto& instruction) {
+            return instruction.op == salus::mir::Op::Binary;
+        });
+        salus::mir::run(mir, mir_out, audit, nullptr, {});
+        return yes(folded) + "\n" + ast_out.str() + mir_out.str();
+    });
+    table.check("block-const/u32-fold", "상수 초기식은 컴파일할 때 접히고 u32 최댓값을 보존한다",
+                "true\n600\n4294967295\n4294967295\n600\n4294967295\n4294967295\n", actual);
+    const auto diagnosis = [](std::string_view code, std::string_view expected) {
+        const auto result = attempt([&] {
+            salus::check(salus::parse("module limits;\nfn main() { " + std::string(code) + " }"));
+            return std::string("accepted");
+        });
+        return result.find(expected) == std::string::npos ? result : std::string("rejected");
+    };
+    table.check("block-const/runtime-init", "효과 호출을 상수 초기식에서 거부한다",
+                "rejected", diagnosis("const VALUE: u32 = io::println(7);",
+                                      "[E_TYPE] a compile-time scalar expression can only call a visible constexpr fn"));
+    table.check("block-const/overflow", "중간 결과가 타입 범위를 벗어나면 검사에서 거부한다",
+                "rejected", diagnosis("const VALUE: u32 = (4294967295 + 1) - 1;",
+                                      "[E_TYPE] u32 const expression is out of range [0, 4294967295]"));
+    table.check("block-const/underflow", "부호 없는 상수의 뺄셈도 범위를 검사한다",
+                "rejected", diagnosis("const VALUE: u32 = 0 - 1;",
+                                      "[E_TYPE] u32 const expression is out of range [0, 4294967295]"));
+    table.check("block-const/immutable", "선언 뒤 상수 이름에 다시 쓸 수 없다",
+                "rejected", diagnosis("const VALUE: u32 = 1; VALUE = 2;", "[E_TYPE] cannot assign"));
+    table.check("block-const/literal-bound", "일반 u32 리터럴도 2의 32제곱을 허용하지 않는다",
+                "rejected", diagnosis("let value: u32 = 4294967296;",
+                                      "[E_TYPE] u32 literal is out of range [0, 4294967295]"));
+    table.check("block-const/non-widening-cast", "작은 값도 u32에서 i32로 as 변환할 수 없다",
+                "rejected", diagnosis("const VALUE: u32 = 42; let signed = VALUE as i32;",
+                                      "[E_TYPE] cannot cast u32 to i32 without losing values"));
+}
+
+void test_i64_widening() {
+    Table table("i64_widening", "docs/02-syntax.md §2.3 무손실 into");
+    const auto actual = attempt([] {
+        const auto program = salus::parse(R"sal(module wide;
+fn via_into(x: i32) -> i64 { x.into() }
+fn echo(n: i64) -> i64 { n }
+fn main() {
+    let x: i32 = -17;
+    let z: i64 = x.into();
+    let lower: i64 = -9223372036854775808;
+    let upper: i64 = 9223372036854775807;
+    let bits: u32 = 4294967295;
+    assert(lower < upper);
+    io::println(z);
+    io::println(via_into(x));
+    io::println(echo(bits.into()));
+    io::println(lower);
+    io::println(upper);
+}
+)sal");
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        const auto mir = salus::mir::lower(program);
+        salus::mir::run(mir, mir_out, audit, nullptr, {});
+        return ast_out.str() + mir_out.str();
+    });
+    const std::string expected = "-17\n-17\n4294967295\n-9223372036854775808\n9223372036854775807\n";
+    table.check("i64-widening/evaluate", "대입·반환·인자 문맥과 64비트 경계값", expected + expected, actual);
+    const auto diagnosis = [](std::string_view code, std::string_view expected_diagnostic) {
+        const auto result = attempt([&] {
+            salus::check(salus::parse("module wide;\nfn main() { " + std::string(code) + " }"));
+            return std::string("accepted");
+        });
+        return result.find(expected_diagnostic) == std::string::npos ? result : std::string("rejected");
+    };
+    table.check("i64-widening/upper-bound", "2의 63제곱을 i64 리터럴로 저장할 수 없다", "rejected",
+                diagnosis("let value: i64 = 9223372036854775808;", "[E_TYPE] i64 literal is out of range"));
+    table.check("i64-widening/lower-bound", "i64 최솟값보다 작은 값은 거부한다", "rejected",
+                diagnosis("let value: i64 = -9223372036854775809;", "[E_TYPE] i64 literal is out of range"));
+    table.check("i64-widening/binary64-loss", "현재 값이 맞아도 i64 전체 범위는 f64에 들어가지 않는다", "rejected",
+                diagnosis("let value: i64 = 42; let result = value as f64;", "[E_TYPE] cannot cast i64 to f64 without losing values"));
+    table.check("i64-widening/integer-loss", "범위를 줄이는 i64 as 변환은 불가하다", "rejected",
+                diagnosis("let value: i64 = 42; let result = value as i32;", "[E_TYPE] cannot cast i64 to i32 without losing values"));
+    table.check("i64-widening/into-target", "into는 변환의 대상 타입을 문맥에서 알아야 한다", "rejected",
+                diagnosis("let value: i32 = 42; let result = value.into();", "[E_TYPE] .into() needs an expected i64 type"));
+    table.check("i64-widening/into-loss", "f64는 정수로 무손실 확장할 수 없다", "rejected",
+                diagnosis("let value: f64 = 42.0; let result: i64 = value.into();",
+                          "[E_TYPE] cannot convert f64 to i64 with .into() without losing values"));
+    table.check("i64-widening/implicit", "i64로의 확장도 묵시적으로 일어나지 않는다", "rejected",
+                diagnosis("let value: i32 = 42; let result: i64 = value;", "[E_TYPE] let result expects i64 but receives i32"));
+}
+
+void test_checked_results() {
+    Table table("checked_results", "docs/02-syntax.md §2.3·2.7 범위 변환과 오류 전파");
+    const auto result = attempt([] {
+        const auto program = salus::parse(R"sal(module checked;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn convert(n: i32) -> Result<u8> {
+    let outer = Guard { label: "outer" };
+    let value = {
+        let inner = Guard { label: "inner" };
+        u8::try_from(n)?
+    };
+    trace::audit("converted");
+    Result::Ok(value)
+}
+fn consume(n: i32) -> Result<void> {
+    let caller = Guard { label: "caller" };
+    let value = convert(n)?;
+    io::println(value);
+}
+fn show(n: i32) {
+    match consume(n) {
+        Result::Ok => trace::audit("ok"),
+        Result::Err(Error::OutOfRange(_, line, column)) => {
+            assert(line == 7);
+            assert(column > 0);
+            trace::audit("err");
+        },
+    };
+}
+fn main() {
+    show(-1);
+    show(0);
+    show(255);
+    show(256);
+    show(300);
+}
+)sal");
+        std::ostringstream out, audit;
+        salus::execute(program, out, audit);
+        const auto mir = salus::mir::lower(program);
+        std::ostringstream vm_out, vm_audit;
+        salus::mir::run(mir, vm_out, vm_audit, nullptr, {});
+        return out.str() + audit.str() + vm_out.str() + vm_audit.str();
+    });
+    const std::string expected =
+        "0\n255\naudit:inner\naudit:outer\naudit:caller\naudit:err\n"
+        "audit:inner\naudit:converted\naudit:outer\naudit:caller\naudit:ok\n"
+        "audit:inner\naudit:converted\naudit:outer\naudit:caller\naudit:ok\n"
+        "audit:inner\naudit:outer\naudit:caller\naudit:err\n"
+        "audit:inner\naudit:outer\naudit:caller\naudit:err\n";
+    table.check("checked-result/propagate-and-drop", "경계를 구분해 Err를 반환하고 스코프를 한 번씩 해제한다",
+                expected + expected, result);
+    const auto diagnosis = [](std::string_view code, std::string_view expected_diagnostic) {
+        const auto actual = attempt([&] {
+            salus::check(salus::parse("module checked;\n" + std::string(code)));
+            return std::string("accepted");
+        });
+        return actual.find(expected_diagnostic) == std::string::npos ? actual : std::string("rejected");
+    };
+    table.check("checked-result/non-result-return", "Result를 반환하지 않는 함수에서 ?를 거부한다",
+                "rejected", diagnosis("fn main() { let n = u8::try_from(0)?; }",
+                                      "[E_TYPE] `?` requires a function returning Result"));
+    table.check("checked-result/non-result-operand", "Result 아닌 피연산자에 ?를 쓰지 않는다",
+                "rejected", diagnosis("fn f() -> Result<void> { let n: i32 = 0; n?; } fn main() {}",
+                                      "[E_TYPE] `?` expects a Result operand"));
+    table.check("checked-result/unused", "Result를 문장으로 버릴 수 없다",
+                "rejected", diagnosis("fn main() { u8::try_from(0); }",
+                                      "[E_TYPE] unused Result; handle it or bind it with `let _ =`"));
+    table.check("checked-result/explicit-ignore", "let _는 명시적 무시다", "accepted",
+                attempt([] { salus::check(salus::parse("module checked; fn main() { let _ = u8::try_from(-1); }"));
+                             return std::string("accepted"); }));
+    table.check("checked-result/predicate-return", "술어에서 ?로 둘러싼 함수를 끝낼 수 없다",
+                "rejected", diagnosis("fn f() -> Result<void> { assert(u8::try_from(0)? == 0); } fn main() {}",
+                                      "[E_TYPE] `?` cannot return from this context"));
+    table.check("checked-result/consumes-operand", "같은 Result를 두 번 전파하지 않는다",
+                "rejected", diagnosis("fn f() -> Result<void> { let r = u8::try_from(0); let n = r?; let again = r?; } fn main() {}",
+                                      "[E_MOVE]"));
+    table.check("checked-result/task-return", "인라인 태스크 본문에서 둘러싼 함수로 전파할 수 없다",
+                "rejected", diagnosis("async fn f() -> Result<void> { "
+                                      "task::scope(async |s| { let n = u8::try_from(0)?; }).await; } fn main() {}",
+                                      "[E_TYPE] `?` cannot return from this context"));
+
+    const auto entry = [](std::string_view body) {
+        const auto program = salus::parse("module checked; async fn main() -> Result<void> { "
+                                          "time::sleep_until(1).await; " + std::string(body) + " }");
+        const auto analysis = salus::detail::analyze(program);
+        std::ostringstream out, ast_audit, mir_audit;
+        const auto ast = salus::detail::execute_checked(analysis, out, ast_audit, {});
+        const auto mir = salus::mir::run(salus::mir::lower(program), out, mir_audit, nullptr, {});
+        return describe_return(ast) + '\n' + ast_audit.str() + describe_return(mir) + '\n' + mir_audit.str();
+    };
+    table.check("checked-result/entry-ok", "AST·MIR 진입점은 암묵적 Ok와 종료 코드 0을 반환한다",
+                "return Result<void>:ok status=0\nreturn Result<void>:ok status=0\n",
+                attempt([&] { return entry("let value = u8::try_from(0)?;"); }));
+    table.check("checked-result/entry-err", "AST·MIR 진입점은 전파한 Err와 종료 코드 1을 반환한다",
+                "return Result<void>:err status=1\nsalus: [E_MAIN_ERR] main returned Err\n"
+                "return Result<void>:err status=1\nsalus: [E_MAIN_ERR] main returned Err\n",
+                attempt([&] { return entry("let value = u8::try_from(-1)?;"); }));
 }
 
 struct MirGuardRow {
@@ -1410,8 +2235,7 @@ std::string observe_mir(const MirGuardRow& row) {
     salus::RunOptions options;
     options.result_trace = &result_trace;
     const auto ending = attempt([&] {
-        const auto result = salus::mir::run(module, out, audit, &hits, options);
-        return result ? "return " + std::to_string(*result) : "return unit";
+        return describe_return(salus::mir::run(module, out, audit, &hits, options));
     });
     std::string observation = ending + "\nstdout:\n" + out.str() + "audit:\n" + audit.str() +
                               "result:\n" + result_trace.str();
@@ -1475,8 +2299,7 @@ void test_mir_input() {
         salus::RunOptions options;
         options.input = &input;
         const auto ending = attempt([&] {
-            const auto result = salus::mir::run(module, out, audit, nullptr, options);
-            return result ? "return " + std::to_string(*result) : "return unit";
+            return describe_return(salus::mir::run(module, out, audit, nullptr, options));
         });
         table.check(row.id, row.pins, row.expected, ending + "\nstdout:\n" + out.str() + "audit:\n" + audit.str());
     }
@@ -1600,18 +2423,64 @@ void test_mir_projections() {
             const auto module = lower_projections(row.call);
             std::ostringstream effects;
             const auto ending = attempt([&] {
-                const auto result = salus::mir::run(module, effects, effects, nullptr, {});
-                return result ? "return " + std::to_string(*result) : "return unit";
+                return describe_return(salus::mir::run(module, effects, effects, nullptr, {}));
             });
             return ending + '\n' + effects.str();
         }));
     }
 }
 
+void test_derive_clone() {
+    Table table("derive_clone", "P1a derive(Clone) 최소 확장과 격리");
+    const std::string valid_source =
+        "module derive_demo;\n"
+        "#[derive(Clone)]\n"
+        "struct Dose {\n"
+        "    mg: f64[mg];\n"
+        "    label: String;\n"
+        "}\n"
+        "fn main() {\n"
+        "    let a = Dose { mg: 5.0[mg], label: String::from(\"bolus\") };\n"
+        "    let b = a.clone();\n"
+        "    io::println(f\"{a.mg == b.mg} {a.label} {b.label}\");\n"
+        "}\n";
+    auto run_once = [&] {
+        const auto program = salus::parse(valid_source);
+        const auto lowered = salus::mir::lower(program);
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        salus::mir::run(lowered, mir_out, audit, nullptr, {});
+        return std::string(lowered.live_io ? "io" : "isolated") + ":" + ast_out.str() + mir_out.str();
+    };
+    const auto first = attempt(run_once);
+    const auto second = attempt(run_once);
+    table.check("derive-clone/reproducible-and-isolated",
+                "같은 입력의 확장 결과가 재현되고 파일·네트워크 I/O 없이 격리 실행된다",
+                "isolated:true bolus bolus\ntrue bolus bolus\n", first);
+    table.check("derive-clone/identical-runs", "두 번 확장 실행한 결과가 동일하다", first, second);
+
+    const auto non_copy_error = attempt([] {
+        const auto program = salus::parse(
+            "module derive_err;\n"
+            "#[derive(Clone)]\n"
+            "struct Bad {\n"
+            "    cell: Cell<i32>;\n"
+            "}\n"
+            "fn main() {}\n");
+        salus::check(program);
+        return std::string("accepted");
+    });
+    table.check("derive-clone/error-maps-to-field",
+                "확장된 clone 본문의 소유권 오류가 원래 필드 선언 행(4행)에 보고된다",
+                "4:5: [E_MOVE] cannot move 'self.cell': it is only borrowed here",
+                non_copy_error);
+}
+
 } // namespace
 
 int main() {
     test_format_number();
+    test_float_bounds();
     test_i32();
     test_scalar_text();
     run_probes("text_functions", kTextFunctions);
@@ -1624,9 +2493,17 @@ int main() {
     run_probes("editor_and_hits", kEditorFunctions);
     run_probes("syntax_helpers", kSyntaxFunctions);
     test_ownership();
+    test_owned_cell();
+    test_shared_cell();
+    test_move_closure();
+    test_unsigned_scalars();
+    test_block_constants();
+    test_i64_widening();
+    test_checked_results();
     test_mir_guards();
     test_mir_input();
     test_mir_projections();
+    test_derive_clone();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }

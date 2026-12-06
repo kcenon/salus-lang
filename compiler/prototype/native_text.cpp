@@ -86,9 +86,27 @@ void salus_format_append(Text* output, std::int32_t kind, const void* source_slo
     }
     case FormatKind::I32:
         result += std::to_string(read_slot<std::int32_t>(source_slot));
+        if (!name.empty()) { result += ' '; result += name; }
+        break;
+    case FormatKind::U8:
+        result += std::to_string(read_slot<std::uint8_t>(source_slot));
+        break;
+    case FormatKind::U16:
+        result += std::to_string(read_slot<std::uint16_t>(source_slot));
+        break;
+    case FormatKind::U32:
+        result += std::to_string(read_slot<std::uint32_t>(source_slot));
+        break;
+    case FormatKind::I64:
+        result += std::to_string(read_slot<std::int64_t>(source_slot));
+        if (!name.empty()) { result += ' '; result += name; }
         break;
     case FormatKind::Range:
         result += read_slot<salus::I32Range>(source_slot).text();
+        break;
+    case FormatKind::F32:
+        result += salus::format_float32(read_slot<float>(source_slot));
+        if (!name.empty()) { result += ' '; result += name; }
         break;
     case FormatKind::F64:
         result += salus::format_number(read_slot<double>(source_slot));
@@ -142,6 +160,14 @@ std::int32_t salus_text_contains_only(const Text* value, const Text* alphabet) {
     const std::string_view source = view(value);
     const std::string_view allowed = view(alphabet);
     return salus::text_contains_only(source, allowed) ? 1 : 0;
+}
+
+std::int32_t salus_text_parse_int_ok(const Text* value, std::int32_t scalar_kind) {
+    return salus::text_parse_int_ok(view(value), scalar_kind) ? 1 : 0;
+}
+
+std::int64_t salus_text_parse_int_value(const Text* value, std::int32_t scalar_kind) {
+    return salus::text_parse_int_value(view(value), scalar_kind);
 }
 
 } // extern "C"

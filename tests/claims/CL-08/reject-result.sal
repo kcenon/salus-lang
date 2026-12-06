@@ -1,0 +1,12 @@
+module cl08_reject_result;
+// claim: CL-08
+// rule: Result를 내는 호출을 문장으로만 쓰면 결과를 버린 것이다
+
+fn parse(raw: i32) -> Result<u8> {
+    let byte = u8::try_from(raw)?;
+    Ok(byte)
+}
+
+fn main() {
+    parse(300); // reject: E_TYPE
+}

@@ -16,7 +16,8 @@ namespace {
 
 // 값의 정적 표시 접미사: 수량이면 그 단위, 아니면 빈 값이다.
 std::string unit_suffix(const detail::Type& type) {
-    if (type.kind == detail::Kind::Number && !type.unit.symbols.empty()) return unit_text(type.unit);
+    const auto& unit = type.kind == detail::Kind::RangeValue ? type.structure->bounded_range->base.unit : type.unit;
+    if (!unit.symbols.empty()) return unit_text(unit);
     return {};
 }
 
@@ -36,8 +37,18 @@ public:
         switch (type.kind) {
         case Kind::Void:
         case Kind::Never: return Type::Unit;
-        case Kind::Int32: case Kind::JobPriority: return Type::I32;
+        case Kind::Int32: case Kind::JobPriority: case Kind::Cell: return Type::I32;
+        case Kind::CellRef: return Type::CellRef;
+        case Kind::UInt8: return Type::U8;
+        case Kind::UInt16: return Type::U16;
+        case Kind::UInt32: return Type::U32;
+        case Kind::Int64: return Type::I64;
         case Kind::Range: return Type::Range;
+        case Kind::RangeValue: {
+            auto underlying = type;
+            underlying.kind = detail::scalar_storage_kind(type);
+            return lower(underlying, pos);
+        }
         case Kind::Bytes:
         case Kind::TcpListener:
         case Kind::TcpStream: {
@@ -46,15 +57,27 @@ public:
             return {Type::Struct, it->second};
         }
         case Kind::Bool: return Type::Bool;
-        case Kind::Text: return Type::Text;
+        case Kind::Text: case Kind::LoincCode: case Kind::SnomedCode:
+        case Kind::Kcd8Code: case Kind::Kcd9Code: return Type::Text;
         case Kind::Phi: return Type::Phi;
         case Kind::PatientId: return Type::PatientId;
         case Kind::Number: return Type::F64;
+        case Kind::Float32: return Type::F32;
         case Kind::Channel: module_.tasks = true; return Type::Channel;
         case Kind::TaskScope: return Type::TaskScope;
         case Kind::Atomic: module_.tasks = true; return Type::Atomic;
         // 공간 값은 단순한 Copy 스칼라이며, 프레임은 MIR 타입의 일부다.
-        case Kind::Point: return type.frame == detail::Frame::Lps ? Type::PointLps : Type::PointRas;
+        case Kind::Point: {
+            if (!type.frame.marker)
+                return type.frame == detail::Frame::Lps ? Type::PointLps : Type::PointRas;
+            const auto& marker = type.frame.marker;
+            PointKey key;
+            if (marker->local) key.second = marker;
+            else key.first = marker->qualified_name;
+            const auto [space, added] = point_spaces_.try_emplace(key, module_.point_spaces.size());
+            if (added) module_.point_spaces.push_back(detail::type_spelling(type));
+            return {Type::PointSpace, space->second};
+        }
         case Kind::Affine:
             // 공통 검사기는 프레임에서 자기 자신으로 가는 변환을 거부한다.
             if (type.frame == type.target) unsupported(pos, "this affine transform type");
@@ -65,13 +88,34 @@ public:
             if (added) module_.arrays.push_back({element, type.length});
             return {Type::Array, it->second};
         }
-        case Kind::Struct: {
+        case Kind::Closure: case Kind::Struct: {
             const auto& info = *type.structure;
-            const auto [it, added] = structs_.try_emplace(&info, module_.structures.size());
-            const Index id = it->second;
+            const auto [id, added] = [&]() -> std::pair<Index, bool> {
+                if (detail::is_option(type)) {
+                    const Type payload = lower(detail::option_payload(info), pos);
+                    const auto [it, fresh] = options_.try_emplace(payload, module_.structures.size());
+                    return {it->second, fresh};
+                }
+                if (detail::is_checked_result(type)) {
+                    const auto shape = std::pair{
+                        lower(detail::result_success_type(info), pos),
+                        lower(detail::result_error_type(info), pos)};
+                    const auto [it, fresh] = results_.try_emplace(shape, module_.structures.size());
+                    return {it->second, fresh};
+                }
+                if (info.tuple) {
+                    std::vector<Type> fields;
+                    for (const auto& field : info.fields) fields.push_back(lower(field, pos));
+                    const auto [it, fresh] = tuples_.try_emplace(std::move(fields), module_.structures.size());
+                    return {it->second, fresh};
+                }
+                const auto [it, fresh] = structs_.try_emplace(&info, module_.structures.size());
+                return {it->second, fresh};
+            }();
             if (added) {
                 module_.structures.emplace_back();
                 StructShape layout;
+                if (info.vector_element) layout.vector_element = lower(*info.vector_element, pos);
                 for (Index i = 0; i < info.fields.size(); ++i)
                     layout.fields.push_back(lower(info.fields[i], info.decl->fields[i].pos));
                 for (const detail::VariantInfo& v : info.variants) {
@@ -95,16 +139,122 @@ public:
     }
 
 private:
+    using PointKey = std::pair<std::string, std::shared_ptr<const detail::CoordinateMarker>>;
     Module& module_;
     FunctionIds& ids_;
     std::vector<const salus::Function*>& declarations_;
     std::map<detail::Kind, Index> resources_;
     std::map<std::pair<Type, std::int32_t>, Index> shapes_;
     std::unordered_map<const detail::StructInfo*, Index> structs_;
+    std::map<std::pair<Type, Type>, Index> results_;
+    std::map<Type, Index> options_;
+    std::map<std::vector<Type>, Index> tuples_;
+    std::map<PointKey, Index> point_spaces_;
 };
 
 using Scope = detail::Bindings<Index>;
 using FunctionIds = Types::FunctionIds;
+
+// 리로드 뒤에도 이미 내린 명명 인자의 슬롯과 반환에서 제외한 대여 출처를 보존해야 한다.
+// 같은 판에 고정된 호출은 피호출자의 서명과 몸체도 함께 남으므로 대상 이름에 조건을 걸지 않는다.
+void remember_call_requirements(Function& caller, const Expr& expression, const detail::ExprInfo& checked) {
+    if (checked.closure || checked.callee->local ||
+        (checked.argument_slots.empty() && checked.excluded_text_sources.empty())) return;
+    const auto target = std::pair{checked.callee->pos.file, checked.callee->name};
+    if (!checked.argument_slots.empty()) {
+        auto& names = caller.call_requirements.named[target];
+        for (Index i = 0; i < expression.argument_labels.size(); ++i) {
+            const auto& label = expression.argument_labels[i].name;
+            if (!label.empty()) names.emplace(checked.argument_slot(i), label);
+        }
+    }
+    if (!checked.excluded_text_sources.empty()) {
+        auto& excluded = caller.call_requirements.excluded_text[target];
+        excluded.insert(checked.excluded_text_sources.begin(), checked.excluded_text_sources.end());
+    }
+}
+
+// 지역 함수와 클로저의 코드는 호출자의 판에 고정되지만, 그 안에서 부르는 모듈 함수는 새 판으로
+// 바뀔 수 있다. 활성 프레임이 그 지역 코드를 나중에 실행하더라도 필요한 호출 조건을 미리 보존한다.
+void inherit_local_requirements(Module& module) {
+    // 암시적 drop은 Op::Call로 보이지 않는다. 소유 슬롯의 구조체·열거형·배열을 따라가며
+    // 실제 정리 때 부를 수 있는 소멸자를 술어의 호출 그래프에 더한다.
+    const auto add_destructors = [&](const Function& function, std::vector<Index>& pending_calls,
+                                     FunctionNames& required) {
+        std::vector<Type> pending;
+        for (const Index owner : function.owners) pending.push_back(function.slots[owner]);
+        std::set<Type> seen;
+        while (!pending.empty()) {
+            const Type type = pending.back();
+            pending.pop_back();
+            if (!seen.insert(type).second) continue;
+            if (type.kind == Type::Array) {
+                const auto& array = module.arrays[type.shape];
+                if (array.length) pending.push_back(array.element);
+            } else if (type.kind == Type::Struct) {
+                const auto& shape = module.structures[type.shape];
+                if (shape.destructor != none) {
+                    const auto& destructor = module.functions[shape.destructor];
+                    required.emplace(destructor.pos.file, destructor.name);
+                    pending_calls.push_back(shape.destructor);
+                }
+                pending.insert(pending.end(), shape.fields.begin(), shape.fields.end());
+                if (shape.vector_element) pending.push_back(*shape.vector_element);
+                for (const auto& variant : shape.variants)
+                    pending.insert(pending.end(), variant.begin(), variant.end());
+            }
+        }
+    };
+    // CPU 잡은 이미지 전체에 고정된다. 나머지 지역 호출의 순환은 함수 인덱스로 끊는다.
+    const auto visit_local_code = [&](std::vector<Index> pending, auto visit) {
+        if (pending.empty()) return;
+        std::vector<bool> seen(module.functions.size());
+        while (!pending.empty()) {
+            const Index index = pending.back();
+            pending.pop_back();
+            if (seen[index]) continue;
+            seen[index] = true;
+            const auto& function = module.functions[index];
+            visit(index, function);
+            for (const auto& inst : function.code)
+                if (inst.local_closure_call && inst.op != Op::SpawnJob) pending.push_back(inst.target);
+        }
+    };
+    for (auto& function : module.functions) {
+        std::vector<Index> pending;
+        for (const auto& inst : function.code)
+            if (inst.local_closure_call && inst.predicate_call) pending.push_back(inst.target);
+        if (pending.empty()) continue;
+        std::vector<bool> seen(module.functions.size());
+        auto& required = function.call_requirements.pure_targets;
+        // 이전 판의 모듈 함수가 이미 호출 스택에 있을 수 있다. 후보가 그 함수를 더 단순한
+        // 순수 구현으로 바꿔도, 이전 본문에서 이어질 호출의 효과 제약을 지켜야 한다.
+        while (!pending.empty()) {
+            const Index index = pending.back();
+            pending.pop_back();
+            if (seen[index]) continue;
+            seen[index] = true;
+            const auto& restricted = module.functions[index];
+            for (const auto& inst : restricted.code) {
+                if (inst.op != Op::Call) continue;
+                const auto& target = module.functions[inst.target];
+                if (!inst.local_closure_call) required.emplace(target.pos.file, target.name);
+                pending.push_back(inst.target);
+            }
+            add_destructors(restricted, pending, required);
+        }
+    }
+    for (Index index = 0; index < module.functions.size(); ++index) {
+        auto& function = module.functions[index];
+        std::vector<Index> pinned_calls;
+        for (const auto& inst : function.code)
+            if (inst.local_closure_call && inst.op != Op::SpawnJob) pinned_calls.push_back(inst.target);
+        auto& requirements = function.call_requirements;
+        visit_local_code(std::move(pinned_calls), [&](Index target, const Function& local) {
+            if (target != index) requirements.include(local.call_requirements);
+        });
+    }
+}
 
 class Lowerer {
 public:
@@ -177,8 +327,15 @@ private:
             if (clause.kind == Contract::Kind::Pre) guard(clause, params, "pre");
         }
         Scope locals{&params, {}};
-        const Index tail = statements(decl.body, locals, fn_.result, decl.pos);
-        if (live_) exit(tail, decl.body.empty() ? decl.pos : decl.body.back().pos);
+        const bool implicit_ok = detail::is_unit_result(signature.result) &&
+            (decl.body.empty() || decl.body.back().kind != Statement::Kind::Tail ||
+             analysis_.exprs.at(&decl.body.back().values.front()).type.kind == detail::Kind::Void);
+        Index tail = statements(decl.body, locals, implicit_ok ? Type::Unit : fn_.result, decl.pos);
+        if (live_) {
+            const Position pos = decl.body.empty() ? decl.pos : decl.body.back().pos;
+            if (implicit_ok) tail = make_variant(fn_.result, 0, {}, pos);
+            exit(tail, pos);
+        }
         if (!has_post_) return;
 
         // 모든 명시적 반환과 흘러내림은 같은 사후조건에 도달한다.
@@ -307,9 +464,16 @@ private:
     struct LoopTargets {
         Index mark, head;
         std::vector<Index> exits;
+        Index result = none; // `loop`의 값 슬롯이다. 반복의 정리 영역보다 먼저 만들어 break 뒤에도 산다.
     };
 
-    Index loop_jump(const Expr& e) {
+    Index loop_jump(const Expr& e, Scope& scope) {
+        if (e.kind == Expr::Kind::Break && !e.args.empty()) {
+            // 값을 결과 슬롯으로 옮긴 뒤 반복의 임시값을 정리한다.
+            const Index value = expression(e.args.front(), scope);
+            if (!live_) return none;
+            copy(loop_->result, value, e.pos);
+        }
         drop_from(loop_->mark, e.pos);
         const Index at = append(Op::Jump, e.pos);
         if (e.kind == Expr::Kind::Break) loop_->exits.push_back(at);
@@ -372,19 +536,104 @@ private:
         return none;
     }
 
+    // `loop`은 조건 분기가 없다. break 간선만 다음 명령으로 이어지며, 값 있는 break는 결과 슬롯을 채운다.
+    Index loop_expression(const Expr& e, Scope& scope, Type type) {
+        const Index result = slot(type);
+        const Index base = active_.size();
+        const Index head = loop_site(e.pos);
+        LoopTargets targets{base, head, {}, result};
+        LoopTargets* outer = std::exchange(loop_, &targets);
+        {
+            const Visible restore(visible_);
+            Scope body{&scope, {}};
+            expression(e.args.front(), body);
+            if (live_) {
+                drop_from(base, e.pos);
+                fn_.code[append(Op::Jump, e.pos)].target = head;
+            }
+        }
+        for (Index jump : targets.exits) fn_.code[jump].target = fn_.code.size();
+        active_.resize(base);
+        loop_ = outer;
+        live_ = !targets.exits.empty();
+        return result;
+    }
+
+    Index for_await_loop(const Expr& e, Scope& scope) {
+        loop_site(e.pos);
+        const Expr& source = e.args.front();
+        const auto& producer = analysis_.exprs.at(&source).type;
+        if (producer.kind == detail::Kind::Never) return expression(source, scope);
+
+        const Index base = active_.size();
+        const Index snapshot = slot(types_.lower(producer, source.pos));
+        const Index iteration = active_.size();
+        const Index original = expression(source, scope);
+        if (!live_) { active_.resize(base); return none; }
+        copy(snapshot, original, source.pos);
+        close(iteration, source.pos);
+
+        const Position await = *e.for_await;
+        const Index enter = debug_ ? append(Op::Jump, e.pos) : none;
+        const Index head = loop_site(e.pos);
+        if (enter != none) fn_.code[enter].target = fn_.code.size();
+        const auto* method = analysis_.exprs.at(&e).callee;
+        const auto& result = analysis_.signatures.at(method).result;
+        const auto& element = detail::option_payload(*result.structure);
+        const Index carrier = slot(types_.lower(result, await));
+        fn_.code[append(Op::Call, await, carrier, {snapshot})].target = ids_.at(method);
+        check(await);
+        const Index tag = pattern_tag(result, carrier, await);
+        const Index some = integer(Type::I32, 0, await);
+        const Index test = compare_branch(tag, some, await, "==");
+        fn_.code[test].target = fn_.code.size();
+
+        LoopTargets targets{iteration, head, {}};
+        LoopTargets* outer = std::exchange(loop_, &targets);
+        {
+            const Visible restore(visible_);
+            Scope body{&scope, {}};
+            const auto& patterns = e.arms.front().patterns;
+            const auto slots = binding_slots(patterns.front());
+            const Index temps = active_.size();
+            const Index item = take_first_payload(carrier, types_.lower(element, await), await);
+            project(patterns, slots, item, pattern_tag(element, item, await), false);
+            close(temps, await);
+            // None과 Some 양쪽에서 컨테이너를 정리한다. 항목은 이미 바인딩으로 이동했다.
+            if (types_.owns(fn_.slots.at(carrier))) append(Op::Drop, await, none, {carrier});
+            publish_bindings(patterns.front(), slots, body);
+            expression(e.args.back(), body);
+            if (live_) {
+                drop_from(iteration, e.pos);
+                fn_.code[append(Op::Jump, e.pos)].target = head;
+            }
+        }
+        loop_ = outer;
+        fn_.code[test].otherwise = fn_.code.size();
+        live_ = true;
+        drop_from(iteration, await);
+        for (Index jump : targets.exits) fn_.code[jump].target = fn_.code.size();
+        active_.resize(iteration);
+        close(base, e.pos);
+        return none;
+    }
+
     Index for_loop(const Expr& e, Scope& scope) {
+        if (e.for_await) return for_await_loop(e, scope);
         loop_site(e.pos);
         const Expr& iterable = e.args.front();
         const auto& sequence = analysis_.exprs.at(&iterable).type;
         if (sequence.kind == detail::Kind::Never) return expression(iterable, scope);
         const bool range = sequence.kind == detail::Kind::Range;
+        const bool shared = sequence.shared_structure;
 
         const Index base = active_.size();
-        const Index snapshot = slot(types_.lower(sequence, iterable.pos));
+        Index snapshot = shared ? none : slot(types_.lower(sequence, iterable.pos));
         const Index iteration = active_.size();
         const Index value = expression(iterable, scope);
         if (!live_) { active_.resize(base); return none; }
-        copy(snapshot, value, iterable.pos);
+        if (shared) snapshot = value;
+        else copy(snapshot, value, iterable.pos);
         close(iteration, iterable.pos); // 반복 가능 식보다 오래 사는 것은 스냅숏뿐이다.
 
         Index index = none, end = none, one = none;
@@ -393,7 +642,8 @@ private:
             end = slot(Type::I32);
             one = slot(Type::I32);
             fn_.code[append(Op::Integer, e.pos, index)].integer = 0;
-            fn_.code[append(Op::Integer, e.pos, end)].integer = sequence.length;
+            if (shared) append(Op::VecLen, e.pos, end, {snapshot});
+            else fn_.code[append(Op::Integer, e.pos, end)].integer = sequence.length;
             fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
         }
         // 문장 지점은 반복 가능 식의 평가보다 앞선다. 역방향 간선에서는 반복 가능 식을
@@ -414,18 +664,22 @@ private:
             const Visible restore(visible_);
             Scope body{&scope, {}};
             const auto& patterns = e.arms.front().patterns;
-            const auto slots = binding_slots(patterns.front());
+            const detail::Type* element = shared ? &*sequence.structure->vector_element : sequence.element.get();
+            const Type element_type = range ? Type(Type::I32) : types_.lower(*element, e.pos);
+            // 소유 반복에서는 바인딩 슬롯이 임시 원소보다 오래 살아야 한다.
+            const auto owned_slots = shared ? std::vector<Index>{} : binding_slots(patterns.front());
             const Index temps = active_.size();
-            const Type element_type = range ? Type(Type::I32) : types_.lower(*sequence.element, e.pos);
-            const Index item = slot(element_type);
+            const Index item = slot(element_type, shared);
             if (range) {
                 append(Op::RangeTake, e.pos, item, {snapshot});
             } else {
-                append(types_.owns(element_type) ? Op::TakeElement : Op::IndexArray, e.pos, item, {snapshot, index});
+                const Op get = shared ? Op::VecElement : types_.owns(element_type) ? Op::TakeElement : Op::IndexArray;
+                append(get, e.pos, item, {snapshot, index});
                 fn_.code[append(Op::Binary, e.pos, index, {index, one})].text = "+";
             }
-            const Index tag = range ? item : pattern_tag(*sequence.element, item, e.pos);
-            project(patterns, slots, item, tag, false);
+            const auto slots = shared ? binding_slots(patterns.front(), true, item) : owned_slots;
+            const Index tag = range ? item : pattern_tag(*element, item, e.pos);
+            project(patterns, slots, item, tag, shared);
             close(temps, e.pos);
             publish_bindings(patterns.front(), slots, body);
             expression(e.args.back(), body);
@@ -440,6 +694,49 @@ private:
         active_.resize(iteration);
         live_ = true;
         close(base, e.pos); // break나 소진 시 방문하지 않은 이동 전용 원소를 drop한다.
+        return none;
+    }
+
+    Index vector_retain(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
+        const Index vector = expression(e.args.front(), scope, true);
+        if (!live_) return none;
+        const auto& predicate = info.closure->body;
+        const Type element = types_.lower(analysis_.signatures.at(&predicate).params.front(), e.pos);
+        const Index index = slot(Type::I32);
+        const Index one = slot(Type::I32);
+        const Index end = slot(Type::I32);
+        fn_.code[append(Op::Integer, e.pos, index)].integer = 0;
+        fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
+        append(Op::VecLen, e.pos, end, {vector});
+
+        const Index head = fn_.code.size();
+        const Index more = slot(Type::Bool);
+        fn_.code[append(Op::Binary, e.pos, more, {index, end})].text = "<";
+        const Index test = append(Op::Branch, e.pos, none, {more});
+        fn_.code[test].target = fn_.code.size();
+        const Index item = slot(element, true);
+        append(Op::VecElement, e.pos, item, {vector, index});
+        const Index kept = slot(Type::Bool);
+        auto& call = fn_.code[append(Op::Call, e.pos, kept, {item})];
+        call.target = ids_.at(&predicate);
+        call.local_closure_call = true;
+        call.predicate_call = info.predicate_call;
+
+        const Index choose = append(Op::Branch, e.pos, none, {kept});
+        fn_.code[choose].target = fn_.code.size();
+        append(Op::VecRetainKeep, e.pos, none, {vector, index});
+        const Index advance = append(Op::Jump, e.pos);
+        fn_.code[choose].otherwise = fn_.code.size();
+        const Index mark = active_.size();
+        const Index removed = types_.owns(element) ? slot(element) : none;
+        append(Op::VecRetainReject, e.pos, removed, {vector, index});
+        close(mark, e.pos);
+
+        fn_.code[advance].target = fn_.code.size();
+        fn_.code[append(Op::Binary, e.pos, index, {index, one})].text = "+";
+        fn_.code[append(Op::Jump, e.pos)].target = head;
+        fn_.code[test].otherwise = fn_.code.size();
+        append(Op::VecRetainFinish, e.pos, none, {vector});
         return none;
     }
 
@@ -478,13 +775,27 @@ private:
         const Visible restore(visible_);
         Index tail = none;
         for (const Statement& st : stmts) {
-            site(st.pos);
+            if (st.kind != Statement::Kind::LocalStructure && st.kind != Statement::Kind::LocalFunction) site(st.pos);
             if (st.kind == Statement::Kind::LetElse) {
                 pattern_let(st, scope);
                 if (!live_) break;
                 continue;
             }
             Index local = none;
+            if (st.kind == Statement::Kind::Let && analysis_.locals.at(&st).kind == detail::Kind::Closure) {
+                const auto* closure = analysis_.locals.at(&st).closure;
+                if (closure->access != CaptureAccess::Consume && !analysis_.passed_callbacks.contains(closure)) {
+                    auto& storage = closure_slots_[closure];
+                    storage.clear();
+                    for (const auto& capture : closure->captures) {
+                        const Index source = *scope.find(capture.name);
+                        const Index captured = slot(fn_.slots.at(source));
+                        append(Op::Bind, st.pos, captured, {source});
+                        storage.push_back(captured);
+                    }
+                    continue;
+                }
+            }
             if (st.kind == Statement::Kind::Let) {
                 const auto& init = st.values.front();
                 local = slot(types_.lower(analysis_.locals.at(&st), init.pos));
@@ -502,6 +813,8 @@ private:
             }
             case Statement::Kind::Tail: tail = v; break;
             case Statement::Kind::Expression: break;
+            case Statement::Kind::LocalStructure: break;
+            case Statement::Kind::LocalFunction: break;
             case Statement::Kind::LetElse: break; // 위에서 자체 임시 스코프와 함께 이미 낮춰졌다.
             case Statement::Kind::Return:
                 exit(v, st.pos);
@@ -558,17 +871,17 @@ private:
         branches.clear();
     }
 
-    static bool nested_pattern(const Pattern& pattern) {
-        return std::ranges::any_of(pattern.fields, [](const PatternField& field) {
-            return field.pattern.tests_value();
+    bool nested_pattern(const Pattern& pattern) const {
+        return std::ranges::any_of(pattern.fields, [&](const PatternField& field) {
+            return analysis_.tests_pattern_value(field.pattern);
         });
     }
 
     Index borrowed_payload(Index subject, detail::PatternStep step, Position pos) {
-        const Index dst = slot(types_.lower(step.variant->fields[step.field], pos), true);
+        const Index dst = slot(types_.lower(step.type(), pos), true);
         auto& load = fn_.code[append(Op::Field, pos, dst, {subject})];
-        load.target = 1 + step.field;
-        load.integer = step.variant->tag;
+        load.target = step.slot();
+        if (step.variant) load.integer = step.variant->tag;
         return dst;
     }
 
@@ -593,10 +906,10 @@ private:
         misses.push_back(test);
         for (std::size_t i = 0; i < p.fields.size(); ++i) {
             const Pattern& child = p.fields[i].pattern;
-            if (!child.tests_value()) continue;
+            if (!analysis_.tests_pattern_value(child)) continue;
             const std::size_t field = info.fields[i];
             const Index value = borrowed_payload(subject, {info.variant, field}, child.pos);
-            if (child.kind == Pattern::Kind::Variant) {
+            if (analysis_.pattern_variant(child)) {
                 test_variant(value, pattern_tag(info.variant->fields[field], value, child.pos), child, misses);
             } else {
                 const Index last = test_scalar(value, child, misses);
@@ -613,16 +926,15 @@ private:
         std::vector<Index> jumps;
         for (const Pattern& p : patterns) {
             patch_misses(misses);
-            if (p.kind == Pattern::Kind::Wildcard || p.kind == Pattern::Kind::Binding) break;
+            if (!analysis_.tests_pattern_value(p)) break;
             if (nested_pattern(p)) {
                 test_variant(value, subject, p, misses);
                 jumps.push_back(append(Op::Jump, p.pos));
                 continue;
             }
             Index hit;
-            if (p.kind == Pattern::Kind::Variant) {
-                const auto tag = analysis_.patterns.at(&p).variant->tag;
-                hit = pattern_branch(subject, p, tag, "==");
+            if (const auto* variant = analysis_.pattern_variant(p)) {
+                hit = pattern_branch(subject, p, variant->tag, "==");
             } else {
                 hit = test_scalar(subject, p, misses);
             }
@@ -649,7 +961,7 @@ private:
         std::vector<Index> slots;
         const auto entry = analysis_.patterns.find(&p);
         if (entry != analysis_.patterns.end()) for (const auto& b : entry->second.bindings) {
-            slots.push_back(guard && !entry->second.variant ? subject : slot(types_.lower(b.type, p.pos), guard));
+            slots.push_back(guard && b.path.empty() ? subject : slot(types_.lower(b.type, p.pos), guard));
         }
         return slots;
     }
@@ -668,12 +980,12 @@ private:
         std::vector<Index> exits;
         for (const Pattern& p : patterns) {
             const auto& info = analysis_.patterns.at(&p);
-            if (!info.variant) {
+            if (p.kind == Pattern::Kind::Binding) {
                 if (slots.front() != subject) copy(slots.front(), subject, p.pos);
                 break;
             }
             std::vector<Index> misses;
-            if (&p != &patterns.back()) test_variant(subject, tag, p, misses);
+            if (info.variant && &p != &patterns.back()) test_variant(subject, tag, p, misses);
             for (Index i = 0; i < slots.size(); ++i) {
                 const Index dst = slots[i];
                 const bool move = !guard && types_.owns(fn_.slots.at(dst));
@@ -683,13 +995,14 @@ private:
                     parent = borrowed_payload(parent, path[depth], p.pos);
                 const auto& leaf = path.back();
                 auto& load = fn_.code[append(move ? Op::TakeField : Op::Field, p.pos, dst, {parent})];
-                load.target = 1 + leaf.field;
-                load.integer = leaf.variant->tag;
+                load.target = leaf.slot();
+                if (leaf.variant) load.integer = leaf.variant->tag;
             }
             if (!misses.empty()) {
                 exits.push_back(append(Op::Jump, p.pos));
                 patch_misses(misses);
             }
+            if (!info.variant) break;
         }
         for (Index at : exits) fn_.code[at].target = fn_.code.size();
     }
@@ -720,6 +1033,7 @@ private:
 
     Index match(const Expr& e, Scope& scope, Type type) {
         const bool conditional = e.kind == Expr::Kind::IfLet;
+        const bool shared = analysis_.exprs.at(&e.args.front()).type.shared_structure;
         Index result = conditional ? slot(type) : none;
         const Index head = active_.size();
         const Index subject = expression(e.args.front(), scope);
@@ -757,8 +1071,8 @@ private:
                 const Visible restore(visible_);
                 Scope local{&scope, {}};
                 const Index mark = active_.size();
-                const auto slots = binding_slots(arm.patterns.front());
-                project(arm.patterns, slots, subject, tag, false);
+                const auto slots = binding_slots(arm.patterns.front(), shared, subject);
+                project(arm.patterns, slots, subject, tag, shared);
                 publish_bindings(arm.patterns.front(), slots, local);
                 const Expr& body = e.args[arm.value];
                 if (!(e.implicit_else && fallback)) site(body.pos);
@@ -803,32 +1117,369 @@ private:
         return unit_suffix(analysis_.exprs.at(&shown_expr).type);
     }
 
+    Index integer(Type type, std::int64_t value, Position pos) {
+        const Index dst = slot(type);
+        fn_.code[append(Op::Integer, pos, dst)].integer = value;
+        return dst;
+    }
+
+    Index make_variant(Type type, std::int32_t tag, std::vector<Index> payload, Position pos) {
+        payload.insert(payload.begin(), integer(Type::I32, tag, pos));
+        const Index dst = slot(type);
+        fn_.code[append(Op::MakeStruct, pos, dst, std::move(payload))].integer = tag;
+        return dst;
+    }
+
+    Index float32(float value, Position pos) {
+        const Index dst = slot(Type::F32);
+        fn_.code[append(Op::Float, pos, dst)].number32 = value;
+        return dst;
+    }
+
+    Index bounded_range_from_str(const Expr& e, Scope& scope, Type type, const detail::BoundedRange& range) {
+        const Index text = expression(e.args.front(), scope);
+        if (!live_) return none;
+        std::int32_t scalar_kind = -1;
+        switch (range.base.kind) {
+        case detail::Kind::UInt8: scalar_kind = 0; break;
+        case detail::Kind::UInt16: scalar_kind = 1; break;
+        case detail::Kind::UInt32: scalar_kind = 2; break;
+        case detail::Kind::Int32: scalar_kind = 3; break;
+        case detail::Kind::Int64: scalar_kind = 4; break;
+        default: unsupported(e.pos, "integer range deserialization");
+        }
+        const Index result = slot(type);
+        const Index ok = slot(Type::Bool);
+        fn_.code[append(Op::TextParseIntOk, e.pos, ok, {text})].integer = scalar_kind;
+        const Index parsed_branch = append(Op::Branch, e.pos, none, {ok});
+        fn_.code[parsed_branch].target = fn_.code.size();
+
+        const Type base = types_.lower(range.base, e.pos);
+        const Index raw = slot(base);
+        fn_.code[append(Op::TextParseIntValue, e.pos, raw, {text})].integer = scalar_kind;
+        const auto& bounds = std::get<detail::RangeBounds<std::int64_t>>(range.bounds);
+        const Index minimum = integer(base, bounds.lower, e.pos);
+        const Index maximum = integer(base, bounds.upper, e.pos);
+        const Index low = compare_branch(raw, minimum, e.pos, ">=");
+        fn_.code[low].target = fn_.code.size();
+        const Index high = compare_branch(raw, maximum, e.pos, bounds.inclusive ? "<=" : "<");
+        fn_.code[high].target = fn_.code.size();
+        const Index mark = active_.size();
+        copy(result, make_variant(type, 0, {raw}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end_ok = append(Op::Jump, e.pos);
+
+        fn_.code[low].otherwise = fn_.code[high].otherwise = fn_.code.size();
+        const Type parse_error = types_.lower(detail::parse_error_type(), e.pos);
+        const Index oob = make_variant(parse_error, 1, {}, e.pos);
+        copy(result, make_variant(type, 1, {oob}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end_oob = append(Op::Jump, e.pos);
+
+        fn_.code[parsed_branch].otherwise = fn_.code.size();
+        const Index invalid = make_variant(parse_error, 0, {}, e.pos);
+        copy(result, make_variant(type, 1, {invalid}, e.pos), e.pos);
+        close(mark, e.pos);
+        fn_.code[end_ok].target = fn_.code[end_oob].target = fn_.code.size();
+        return result;
+    }
+
+    Index checked_range(const Expr& e, Scope& scope, Type type, const detail::BoundedRange* range) {
+        const Index input = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const Index result = slot(type);
+        Index minimum, maximum;
+        bool inclusive = true;
+        if (!range) {
+            minimum = integer(Type::I32, 0, e.pos);
+            maximum = integer(Type::I32, 255, e.pos);
+        } else if (const auto* floating = std::get_if<detail::RangeBounds<float>>(&range->bounds)) {
+            minimum = float32(floating->lower, e.pos);
+            maximum = float32(floating->upper, e.pos);
+            inclusive = floating->inclusive;
+        } else {
+            const auto& bounds = std::get<detail::RangeBounds<std::int64_t>>(range->bounds);
+            const Type base = fn_.slots.at(input);
+            minimum = integer(base, bounds.lower, e.pos);
+            maximum = integer(base, bounds.upper, e.pos);
+            inclusive = bounds.inclusive;
+        }
+        const Index low = compare_branch(input, minimum, e.pos, ">=");
+        fn_.code[low].target = fn_.code.size();
+        const Index high = compare_branch(input, maximum, e.pos, inclusive ? "<=" : "<");
+        fn_.code[high].target = fn_.code.size();
+        const Index mark = active_.size();
+        Index value = input;
+        if (!range) {
+            value = slot(Type::U8);
+            append(Op::NarrowI32U8, e.pos, value, {input});
+        }
+        copy(result, make_variant(type, 0, {value}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end = append(Op::Jump, e.pos);
+
+        fn_.code[low].otherwise = fn_.code[high].otherwise = fn_.code.size();
+        const Type error = types_.lower(detail::checked_error_type(), e.pos);
+        const Index file = integer(Type::I64, e.pos.file, e.pos);
+        const Index line = integer(Type::I64, e.pos.line, e.pos);
+        const Index column = integer(Type::I64, e.pos.column, e.pos);
+        const Index problem = make_variant(error, 0, {file, line, column}, e.pos);
+        copy(result, make_variant(type, 1, {problem}, e.pos), e.pos);
+        close(mark, e.pos);
+        fn_.code[end].target = fn_.code.size();
+        return result;
+    }
+
+    Index propagate(const Expr& e, Scope& scope, Type type) {
+        const Expr& operand = e.args.front();
+        const Index value = expression(operand, scope);
+        if (!live_) return none;
+        return unwrap_result(operand, value, type, e.pos);
+    }
+
+    Index unwrap_result(const Expr& operand, Index value, Type type, Position pos) {
+        const Index tag = pattern_tag(operand, value);
+        const Index ok = integer(Type::I32, 0, pos);
+        const Index test = compare_branch(tag, ok, pos, "==");
+
+        fn_.code[test].otherwise = fn_.code.size();
+        const Index mark = active_.size();
+        Index err = value;
+        if (fn_.slots.at(value) != fn_.result) {
+            const auto& result = *analysis_.exprs.at(&operand).type.structure;
+            const Index error = slot(types_.lower(detail::result_error_type(result), pos));
+            auto& field = fn_.code[append(Op::TakeField, pos, error, {value})];
+            field.target = 1;
+            field.integer = 1;
+            err = make_variant(fn_.result, 1, {error}, pos);
+        }
+        exit(err, pos);
+        active_.resize(mark);
+
+        fn_.code[test].target = fn_.code.size();
+        live_ = true;
+        if (type == Type::Unit) return none;
+        return take_first_payload(value, type, pos);
+    }
+
+    Index take_first_payload(Index value, Type type, Position pos) {
+        const Index success = slot(type);
+        auto& extract = fn_.code[append(types_.owns(type) ? Op::TakeField : Op::Field, pos, success, {value})];
+        extract.target = 1;
+        extract.integer = 0;
+        return success;
+    }
+
+    Index coalesce(const Expr& e, Scope& scope, Type type) {
+        const Expr& operand = e.args.front();
+        const Index value = expression(operand, scope);
+        if (!live_) return none;
+        const Index result = slot(type);
+        const Index tag = pattern_tag(operand, value);
+        const Index some = integer(Type::I32, 0, e.pos);
+        const Index test = compare_branch(tag, some, e.pos, "==");
+        fn_.code[test].target = fn_.code.size();
+        copy(result, take_first_payload(value, type, e.pos), e.pos);
+        const Index skip = append(Op::Jump, e.pos);
+        fn_.code[test].otherwise = fn_.code.size();
+        const Index fallback = expression(e.args.back(), scope);
+        if (live_) copy(result, fallback, e.pos);
+        fn_.code[skip].target = fn_.code.size();
+        live_ = true; // 우변이 언제나 반환해도 Some 간선은 계산을 이어 간다.
+        return result;
+    }
+
+    Index optional_chain(const Expr& e, Scope& scope, Type type) {
+        const Expr& receiver = e.args.front();
+        const Index carrier = expression(receiver, scope);
+        if (!live_) return none;
+        const auto& checked = analysis_.exprs.at(&e);
+        const auto& input = *analysis_.exprs.at(&receiver).type.structure;
+        Scope active{&scope, {}};
+        if (checked.propagation_result) {
+            const Type payload = types_.lower(detail::result_success_type(input), e.pos);
+            active.locals.emplace(std::string(), unwrap_result(receiver, carrier, payload, e.pos));
+            return expression(e.args.back(), active);
+        }
+        const Type payload = types_.lower(detail::option_payload(input), e.pos);
+        const Index result = slot(type);
+        const Index tag = pattern_tag(receiver, carrier);
+        const Index some = integer(Type::I32, 0, e.pos);
+        const Index test = compare_branch(tag, some, e.pos, "==");
+        fn_.code[test].target = fn_.code.size();
+        active.locals.emplace(std::string(), take_first_payload(carrier, payload, e.pos));
+        Index value = expression(e.args.back(), active);
+        Index skip = none;
+        if (live_) {
+            if (checked.chain_wraps) value = make_variant(type, 0, {value}, e.pos);
+            copy(result, value, e.pos);
+            skip = append(Op::Jump, e.pos);
+        }
+        fn_.code[test].otherwise = fn_.code.size();
+        live_ = true; // None 간선은 성공 갈래의 탈출과 무관하다.
+        copy(result, make_variant(type, 1, {}, e.pos), e.pos);
+        if (skip != none) fn_.code[skip].target = fn_.code.size();
+        return result;
+    }
+
+    Index option_comparison(const Expr& e, Scope& scope) {
+        Index left = expression(e.args.front(), scope, true);
+        if (!live_) return none;
+        Index right = expression(e.args.back(), scope, true);
+        if (!live_) return none;
+        const Index result = slot(Type::Bool);
+        const Index some = integer(Type::I32, 0, e.pos);
+        std::vector<Index> differing_tags, both_none;
+        const detail::Type* payload = &analysis_.exprs.at(&e.args.front()).type;
+        while (detail::is_option(*payload)) {
+            const Index a = pattern_tag(*payload, left, e.pos);
+            const Index b = pattern_tag(*payload, right, e.pos);
+            differing_tags.push_back(compare_branch(a, b, e.pos, "=="));
+            fn_.code[differing_tags.back()].target = fn_.code.size();
+            both_none.push_back(compare_branch(a, some, e.pos, "=="));
+            fn_.code[both_none.back()].target = fn_.code.size();
+            const detail::PatternStep step{&payload->structure->variants.front(), 0};
+            left = borrowed_payload(left, step, e.pos);
+            right = borrowed_payload(right, step, e.pos);
+            payload = &detail::option_payload(*payload->structure);
+        }
+        fn_.code[append(Op::Binary, e.pos, result, {left, right})].text = e.text;
+        const Index scalar_end = append(Op::Jump, e.pos);
+        for (const Index test : both_none) fn_.code[test].otherwise = fn_.code.size();
+        fn_.code[append(Op::Boolean, e.pos, result)].integer = e.text == "==";
+        const Index none_end = append(Op::Jump, e.pos);
+        for (const Index test : differing_tags) fn_.code[test].otherwise = fn_.code.size();
+        fn_.code[append(Op::Boolean, e.pos, result)].integer = e.text == "!=";
+        fn_.code[scalar_end].target = fn_.code[none_end].target = fn_.code.size();
+        return result;
+    }
+
+    Index default_argument(const salus::Function& value, bool predicate) {
+        Scope declared;
+        const bool previous = std::exchange(default_predicate_, default_predicate_ || predicate);
+        const Index caller_scope = std::exchange(visible_, none);
+        const Index result = expression(value.default_expression(), declared);
+        visible_ = caller_scope;
+        default_predicate_ = previous;
+        return result;
+    }
+
+    Index await_future(const Expr& e, Scope& scope, Type result, const detail::ClosureInfo& closure) {
+        const Index source = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const auto& captures = closure.future->info.fields;
+        std::vector<Index> arguments;
+        for (std::size_t i = 0; i < captures.size(); ++i) {
+            const Type type = types_.lower(captures[i], e.pos);
+            const Index argument = slot(type);
+            const Op op = types_.owns(type) ? Op::TakeField : Op::Field;
+            fn_.code[append(op, e.pos, argument, {source})].target = i;
+            arguments.push_back(argument);
+        }
+        const Index dst = slot(result);
+        auto& call = fn_.code[append(Op::Call, e.pos, dst, std::move(arguments))];
+        call.target = ids_.at(&closure.body);
+        call.local_closure_call = true;
+        check(e.pos);
+        return dst;
+    }
+
     Index expression(const Expr& e, Scope& scope, bool borrow = false) {
         using K = Expr::Kind;
         using B = detail::Builtin;
         const detail::ExprInfo& meta = analysis_.exprs.at(&e);
         const Type type = types_.lower(meta.type, e.pos);
-        if (meta.variant || e.kind == K::Construct) {
+        if (e.kind == K::Propagate) return propagate(e, scope, type);
+        if (e.kind == K::Coalesce) return coalesce(e, scope, type);
+        if (e.kind == K::OptionalChain) return optional_chain(e, scope, type);
+        if (e.kind == K::ChainValue) return *scope.find(e.text);
+        if (e.kind == K::AsyncMove || e.kind == K::MoveClosure || e.kind == K::Closure) {
+            std::vector<Index> captures;
+            for (const auto& capture : meta.closure->captures) captures.push_back(*scope.find(capture.name));
+            const Index value = slot(type);
+            append(Op::MakeStruct, e.pos, value, std::move(captures));
+            return value;
+        }
+        if (e.kind == K::Await && meta.closure) return await_future(e, scope, type, *meta.closure);
+        if (e.kind == K::Binary && is_comparison(e.text) && detail::is_option(analysis_.exprs.at(&e.args.front()).type))
+            return option_comparison(e, scope);
+        if (meta.builtin == B::TryFromU8) return checked_range(e, scope, type, nullptr);
+        if (meta.builtin == B::BoundedRangeNew) {
+            // 함수 반환처럼 이탈하는 인자는 범위 검사보다 먼저 실행한다.
+            if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
+            const auto& range = detail::result_success_type(*meta.type.structure).structure->bounded_range;
+            return checked_range(e, scope, type, &*range);
+        }
+        if (meta.builtin == B::BoundedRangeFromStr) {
+            if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
+            const auto& range = detail::result_success_type(*meta.type.structure).structure->bounded_range;
+            return bounded_range_from_str(e, scope, type, *range);
+        }
+        if (meta.unit_result_argument) {
+            const Index value = expression(e.args.front(), scope);
+            return live_ && meta.variant ? make_variant(type, meta.variant->tag, {}, e.pos) : value;
+        }
+        if (meta.variant || e.kind == K::Construct || e.kind == K::Tuple) {
             const Index header = meta.variant ? 1 : 0;
-            std::vector<Index> fields(header + e.args.size());
+            const Index explicit_count = e.args.size() - e.update_base.has_value();
+            std::vector<Index> fields(header + explicit_count + meta.inherited_fields.size());
             if (meta.variant) {
                 fields[0] = slot(Type::I32);
                 fn_.code[append(Op::Integer, e.pos, fields[0])].integer = meta.variant->tag;
             }
-            for (Index i = 0; i < e.args.size(); ++i) {
+            for (Index i = 0; i < explicit_count; ++i) {
                 const Index value = expression(e.args[i], scope);
                 if (!live_) return none;
                 fields.at(header + meta.field_indices.at(i)) = value;
+            }
+            if (e.update_base) {
+                const Expr& base = e.args.back();
+                const Index source = expression(base, scope, true);
+                if (!live_) return none;
+                const auto& layout = analysis_.exprs.at(&base).type.structure->fields;
+                for (const auto index : meta.inherited_fields) {
+                    const Type field_type = types_.lower(layout.at(index), base.pos);
+                    const Index field = slot(field_type);
+                    const auto op = types_.owns(field_type) ? Op::TakeField : Op::Field;
+                    fn_.code[append(op, base.pos, field, {source})].target = index;
+                    fields.at(index) = field;
+                }
             }
             const Index dst = slot(type);
             const Index at = append(Op::MakeStruct, e.pos, dst, std::move(fields));
             if (meta.variant) fn_.code[at].integer = meta.variant->tag;
             return dst;
         }
-        if (meta.i32_literal) { // 단일 부호 리터럴 -2147483648을 포함한다.
-            const Index dst = slot(Type::I32);
+        if (meta.i64_literal) {
+            const Index dst = slot(type);
+            fn_.code[append(Op::Integer, e.pos, dst)].integer = *meta.i64_literal;
+            return dst;
+        }
+        if (meta.i32_literal || meta.unsigned_literal) {
+            const Index dst = slot(type);
             const Index at = append(Op::Integer, e.pos, dst);
-            fn_.code[at].integer = *meta.i32_literal;
+            fn_.code[at].integer = meta.unsigned_literal
+                ? static_cast<std::int64_t>(*meta.unsigned_literal) : *meta.i32_literal;
+            return dst;
+        }
+        if (meta.f32_literal) return float32(*meta.f32_literal, e.pos);
+        if (meta.explicit_nonfinite) {
+            const Index dst = slot(type);
+            auto& value = fn_.code[append(Op::ExplicitNonfinite, e.pos, dst)];
+            if (type == Type::F32) value.number32 = std::get<float>(meta.constant_scalar);
+            else value.number = std::get<double>(meta.constant_scalar);
+            return dst;
+        }
+        if (meta.constant) {
+            const Index dst = slot(type);
+            if (const auto* number = std::get_if<double>(&meta.constant_scalar))
+                fn_.code[append(Op::Float, e.pos, dst)].number = *number;
+            else if (const auto* number = std::get_if<float>(&meta.constant_scalar))
+                fn_.code[append(Op::Float, e.pos, dst)].number32 = *number;
+            else if (const auto* boolean = std::get_if<bool>(&meta.constant_scalar))
+                fn_.code[append(Op::Boolean, e.pos, dst)].integer = *boolean;
+            else
+                fn_.code[append(Op::String, e.pos, dst)].text = std::get<std::string>(meta.constant_scalar);
             return dst;
         }
         switch (e.kind) {
@@ -838,8 +1489,10 @@ private:
         }
         case K::Assign: {
             const Expr& target = e.args.front();
-            const Index local = *scope.find(target.text);
-            const Type bound = fn_.slots.at(local);
+            const bool field = target.kind == K::Field;
+            const auto& checked = analysis_.exprs.at(&target);
+            const Index local = field ? none : *scope.find(target.text);
+            const Type bound = field ? types_.lower(checked.type, target.pos) : fn_.slots.at(local);
             const Index left = e.text == "=" ? none : expression(target, scope);
             Index value = expression(e.args[1], scope);
             if (!live_) return none;
@@ -848,14 +1501,25 @@ private:
                 fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, 1);
                 value = result;
             }
-            if (types_.owns(bound)) append(Op::Drop, e.pos, none, {local});
-            append(Op::Bind, e.pos, local, {value});
+            if (field) {
+                const Index receiver = expression(target.args.front(), scope, true);
+                fn_.code[append(Op::StoreField, e.pos, none, {receiver, value})].target = checked.field_index;
+            } else {
+                if (types_.owns(bound)) append(Op::Drop, e.pos, none, {local});
+                append(Op::Bind, e.pos, local, {value});
+            }
             return none;
         }
         case K::If: return branch(e, scope, type);
         case K::While: case K::WhileLet: return while_loop(e, scope);
         case K::For: return for_loop(e, scope);
-        case K::Break: case K::Continue: return loop_jump(e);
+        case K::Loop: return loop_expression(e, scope, type);
+        case K::Break: case K::Continue: return loop_jump(e, scope);
+        case K::Return: {
+            const Index value = e.args.empty() ? none : expression(e.args.front(), scope);
+            if (live_) exit(value, e.pos);
+            return none;
+        }
         case K::Match: case K::IfLet: return match(e, scope, type);
         case K::Await: return expression(e.args.front(), scope);
         case K::Scope: case K::Timeout: return task_scope(e, scope);
@@ -863,18 +1527,27 @@ private:
             const Index* local = scope.find(e.text);
             if (!local) throw std::logic_error("checked local missing during MIR lowering");
             // Copy var를 쓸 수 있는 이후 피연산자를 평가하기 전에 그 값을 포착한다.
-            if (types_.owns(type) ? !borrow : meta.mutable_binding) {
+            if (types_.owns(type) ? !borrow && !meta.type.shared_structure : meta.mutable_binding) {
                 const Index value = slot(type);
                 copy(value, *local, e.pos);
                 return value;
             }
             return *local;
         }
+        case K::Unit: return none;
+        case K::CodeLiteral: {
+            const Index dst = slot(type);
+            fn_.code[append(Op::String, e.pos, dst)].text = e.args.front().text;
+            return dst;
+        }
         case K::Number: case K::String: case K::Boolean: {
             const Index dst = slot(type);
             const Op op = e.kind == K::Number ? Op::Float : e.kind == K::String ? Op::String : Op::Boolean;
             Instruction& i = fn_.code[append(op, e.pos, dst)];
-            if (op == Op::Float) i.number = meta.number;
+            if (op == Op::Float) {
+                i.number = meta.number;
+                i.number32 = meta.number32;
+            }
             if (op == Op::String) i.text = e.text;
             if (op == Op::Boolean) i.integer = e.text == "true";
             return dst;
@@ -883,9 +1556,50 @@ private:
             if (is_short_circuit(e.text)) return logical(e, scope);
             break;
         case K::Unary: case K::Cast: case K::Call: case K::Method:
-        case K::Array: case K::Repeat: case K::Index: case K::Range: case K::Construct: case K::Field: case K::Format: break;
+        case K::Array: case K::Repeat: case K::Index: case K::Range: case K::Construct: case K::Tuple:
+        case K::Field: case K::Format: break;
         default: unsupported(e.pos, "this expression");
         }
+
+        if (meta.builtin == B::CellNew) return expression(e.args.front(), scope);
+        if (meta.builtin == B::StringFrom) {
+            const Index source = expression(e.args.front(), scope, true);
+            if (!live_) return none;
+            const Index owned = slot(type);
+            copy(owned, source, e.pos);
+            return owned;
+        }
+        // 검사기는 대여한 패턴이 묶은 복사 스칼라에만 `*`를 허용한다. 그 바인딩의 슬롯이 이미 사본이다.
+        if (e.kind == K::Unary && e.text == "*") return expression(e.args.front(), scope);
+        if (e.kind == K::Unary && e.text == "&") {
+            if (meta.type.kind == detail::Kind::Text || meta.type.shared_structure)
+                return expression(e.args.front(), scope, true);
+            const Index local = *scope.find(e.args.front().text);
+            if (fn_.slots.at(local) == Type::CellRef) return local; // 캡처한 Cell의 기존 저장 위치다.
+            const Index address = slot(Type::CellRef);
+            append(Op::CellAddress, e.pos, address, {local});
+            return address;
+        }
+        // get의 정수 사본은 다음 인자의 set과 독립적이다.
+        if (meta.method == detail::Method::CellGet) {
+            const Index receiver = *scope.find(e.args.front().text);
+            const Index result = slot(Type::I32);
+            if (fn_.slots.at(receiver) == Type::CellRef) append(Op::CellRead, e.pos, result, {receiver});
+            else copy(result, receiver, e.pos);
+            return result;
+        }
+        if (meta.method == detail::Method::CellSet) {
+            const Index receiver = *scope.find(e.args.front().text);
+            const Index value = expression(e.args[1], scope);
+            if (live_) {
+                if (fn_.slots.at(receiver) == Type::CellRef)
+                    append(Op::CellWrite, e.pos, none, {receiver, value});
+                else
+                    append(Op::Bind, e.pos, receiver, {value});
+            }
+            return none;
+        }
+        if (meta.method == detail::Method::VecRetain) return vector_retain(e, scope, meta);
 
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.
@@ -893,8 +1607,14 @@ private:
         if (meta.method == detail::Method::Spawn || meta.method == detail::Method::SpawnJob) {
             args.push_back(expression(e.args.front(), scope, true));
             const Expr& call = e.args.at(1);
-            for (const auto& arg : call.args) {
-                args.push_back(expression(arg, scope));
+            const auto& checked = analysis_.exprs.at(&call);
+            args.resize(1 + call.args.size() + checked.default_arguments.size());
+            for (Index n = 0; n < call.args.size(); ++n) {
+                args[1 + checked.argument_slot(n)] = expression(call.args[n], scope);
+                if (!live_) return none;
+            }
+            for (const auto& [slot, value] : checked.default_arguments) {
+                args[1 + slot] = default_argument(*value, checked.predicate_call);
                 if (!live_) return none;
             }
             const Op op = meta.method == detail::Method::SpawnJob ? Op::SpawnJob : Op::Spawn;
@@ -910,16 +1630,69 @@ private:
                 args.push_back(priority);
             }
             const Index at = append(op, e.pos, none, std::move(args));
-            fn_.code[at].target = ids_.at(analysis_.exprs.at(&call).callee);
+            fn_.code[at].target = ids_.at(checked.callee);
+            fn_.code[at].local_closure_call = checked.callee->local;
+            remember_call_requirements(fn_, call, checked);
             check(e.pos);
             return none;
         }
+        const Index hidden = meta.closure ? meta.closure->captures.size() : 0;
+        // 명령에 담는 순서는 매개변수 슬롯 순서다. 인자 식은 그와 별개로 소스 순서로
+        // 낮추고, 탈출한 식 뒤에 있는 인자나 호출 명령을 만들지 않는다.
+        args.resize(hidden + e.args.size() + meta.default_arguments.size());
+        const bool projection = e.kind == K::Field || e.kind == K::Index;
+        const bool borrowed_method = e.kind == K::Method &&
+            (!meta.callee || !meta.callee->has_receiver() || meta.callee->borrowed_receiver());
         for (Index n = 0; n < e.args.size(); ++n) {
-            const bool receiver = n == 0 && (e.kind == K::Field || e.kind == K::Index || e.kind == K::Method);
+            if (meta.builtin == B::DurationFromSeconds && meta.argument_slot(n) == 1) continue;
+            const bool receiver = n == 0 && (projection || borrowed_method);
             const bool borrowed = n < meta.borrowed_args.size() && meta.borrowed_args[n];
-            args.push_back(expression(e.args[n], scope, receiver || borrowed));
+            Index value = expression(e.args[n], scope, receiver || borrowed);
+            if (!live_) return none;
+            if (n == 0 && meta.arc_receiver) {
+                const detail::Type* inside = &analysis_.exprs.at(&e.args.front()).type;
+                while (inside->kind == detail::Kind::Struct && inside->structure->arc) {
+                    const Index box = slot(fn_.slots.at(value), true);
+                    append(Op::ArcBorrow, e.pos, box, {value});
+                    inside = &inside->structure->fields.front();
+                    value = slot(types_.lower(*inside, e.pos), true);
+                    fn_.code[append(Op::Field, e.pos, value, {box})].target = 0;
+                }
+            }
+            args[hidden + meta.argument_slot(n)] = value;
+        }
+        for (const auto& [slot, value] : meta.default_arguments) {
+            args[hidden + slot] = default_argument(*value, meta.predicate_call);
             if (!live_) return none;
         }
+        if (hidden != 0) {
+            const bool consume = meta.closure->access == CaptureAccess::Consume;
+            const bool boxed = consume || analysis_.passed_callbacks.contains(meta.closure);
+            Index environment = boxed ? *scope.find(e.text) : none;
+            if (consume) {
+                const Index moved = slot(fn_.slots.at(environment));
+                append(Op::Bind, e.pos, moved, {environment});
+                environment = moved;
+            }
+            const auto* storage = boxed ? nullptr : &closure_slots_.at(meta.closure);
+            const auto& signatures = analysis_.signatures.at(meta.callee).params;
+            for (Index i = 0; i < hidden; ++i) {
+                if (signatures[i].kind == detail::Kind::CellRef) {
+                    const Index address = slot(Type::CellRef);
+                    fn_.code[append(Op::CellAddress, e.pos, address, {boxed ? environment : (*storage)[i]})].target = boxed ? i : none;
+                    args[i] = address;
+                } else if (boxed) {
+                    const Type parameter = types_.lower(signatures[i], e.pos);
+                    const bool take = consume && types_.owns(parameter) && !signatures[i].shared_structure;
+                    const Index value = slot(parameter, !take);
+                    fn_.code[append(take ? Op::TakeField : Op::Field, e.pos, value, {environment})].target = i;
+                    args[i] = value;
+                } else {
+                    args[i] = (*storage)[i];
+                }
+            }
+        }
+        if (meta.discarded_async_call) return none;
         Op op;
         if (e.kind == K::Format) {
             // 계산된 것을 포함해 단일 텍스트 부분은 이미 올바른 값을 가진다.
@@ -934,7 +1707,8 @@ private:
         } else if (e.kind == K::Repeat) {
             op = Op::RepeatArray;
         } else if (e.kind == K::Index) {
-            op = Op::IndexArray;
+            const auto& sequence = analysis_.exprs.at(&e.args.front()).type;
+            op = sequence.kind == detail::Kind::Struct && sequence.structure->vector_element ? Op::VecIndex : Op::IndexArray;
         } else if (e.kind == K::Binary &&
                    analysis_.exprs.at(&e.args.front()).type.kind == detail::Kind::Affine) {
             // `transform * point`이며, 정적 왼쪽 피연산자 타입으로 선택된다. 두
@@ -943,29 +1717,61 @@ private:
         } else if (e.kind == K::Unary || e.kind == K::Binary) {
             op = e.kind == K::Unary ? Op::Unary : Op::Binary;
         } else if (e.kind == K::Cast) {
-            if (fn_.slots.at(args.front()) == type) {
-                if (type != Type::F64 || (meta.number == 1.0 && meta.offset == 0.0)) return args.front();
+            if (meta.i32_scale != 1) {
+                op = Op::ScaleI32;
+            } else if (meta.i64_scale != 1) {
+                op = Op::ScaleI64;
+            } else if (fn_.slots.at(args.front()) == type) {
+                if (type != Type::F64) return args.front();
                 op = Op::Scale; // 따로 반올림되는 곱셈을 한 뒤 아핀 오프셋을 더한다.
             } else {
-                op = Op::ToFloat; // 단위를 붙이는 경우를 포함한 정확한 i32 -> f64 변환이다.
+                const Type source = fn_.slots.at(args.front());
+                op = type == Type::F32 || type == Type::F64 ? Op::ToFloat :
+                    source == Type::I32 ? Op::WidenSigned : Op::WidenUnsigned;
             }
-        } else if (e.kind == K::Method) {
+        } else if (e.kind == K::Method && !meta.callee) {
             switch (meta.method) {
             case detail::Method::Clone: return args.front();
+            case detail::Method::ArcClone: op = Op::ArcClone; break;
+            case detail::Method::Into: {
+                const Type source = fn_.slots.at(args.front());
+                if (source == type) return args.front();
+                op = source == Type::I32 ? Op::WidenSigned : Op::WidenUnsigned;
+                break;
+            }
             case detail::Method::ChannelSend: op = Op::Send; break;
             case detail::Method::ChannelRecv: op = Op::Receive; break;
             case detail::Method::NextJob: op = Op::NextJob; break;
             case detail::Method::AtomicLoad: op = Op::AtomicLoad; break;
             case detail::Method::AtomicStore: op = Op::AtomicStore; break;
             case detail::Method::Distance: op = Op::Distance; break;
+            case detail::Method::FloatMin: op = Op::FloatMin; break;
+            case detail::Method::FloatMax: op = Op::FloatMax; break;
+            case detail::Method::FloatIsNan: op = Op::FloatIsNan; break;
+            case detail::Method::FloatIsFinite: op = Op::FloatIsFinite; break;
             case detail::Method::Len:
                 op = Op::Integer; // 수신자와 그 효과는 이미 평가되었다.
                 args.clear();
                 break;
+            case detail::Method::VecLen: op = Op::VecLen; break;
+            case detail::Method::VecPush: op = Op::VecPush; break;
+            case detail::Method::VecRemove: op = Op::VecRemove; break;
             default: unsupported(e.pos, "this method");
             }
         } else {
             switch (meta.builtin) {
+            case B::DurationFromSeconds:
+                args.resize(1); // 나머지 슬롯은 검사한 반올림 표기다.
+                op = Op::DurationFromSeconds;
+                break;
+            case B::VecNew: op = Op::MakeStruct; break;
+            case B::ArcNew: {
+                const Index box = slot(type);
+                append(Op::MakeStruct, e.pos, box, std::move(args));
+                const Index handle = slot(type);
+                append(Op::ArcWrap, e.pos, handle, {box});
+                return handle;
+            }
             case B::Println: case B::LogInfo: op = Op::Print; break;
             case B::TraceAudit: op = Op::Audit; break;
             case B::Assert: op = Op::Guard; break;
@@ -974,6 +1780,7 @@ private:
             case B::SleepUntil: op = Op::SleepUntil; break;
             case B::ClockNow: op = Op::ClockNow; break;
             case B::AtomicNew: op = Op::AtomicNew; break;
+            case B::CellNew: unsupported(e.pos, "unexpected Cell constructor lowering");
             case B::PointNew: op = Op::MakePoint; break;
             case B::AffineFlip: op = Op::AffineFlip; break;
             case B::LiveIo: op = Op::LiveIo; break;
@@ -996,14 +1803,18 @@ private:
             default: unsupported(e.pos, "this built-in function");
             }
         }
-        const Index dst = slot(type, op == Op::Field || op == Op::IndexArray);
+        const Index dst = slot(type, op == Op::Field || op == Op::IndexArray || op == Op::VecIndex);
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
         if (op == Op::LiveIo) i.integer = static_cast<std::int32_t>(meta.live_op);
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
         if (op == Op::MakeRange) i.integer = is_inclusive_range(e.text);
         if (op == Op::Call) {
+            remember_call_requirements(fn_, e, meta);
             i.target = ids_.at(meta.callee);
-            i.predicate_call = meta.predicate_call;
+            i.predicate_call = meta.predicate_call || default_predicate_;
+            // 셀로 복제된 기본식은 검사한 모듈 판의 특수화로 디스패치한다.
+            i.local_closure_call = meta.closure != nullptr ||
+                (meta.callee->local && !(repl_root_ && meta.method_template));
             i.direct_repl_call = repl_root_ && repl_root_->kind == Statement::Kind::Tail &&
                                  &e == &repl_root_->values.front();
         }
@@ -1013,6 +1824,8 @@ private:
             i.number = meta.number;
             i.offset = meta.offset;
         }
+        if (op == Op::ScaleI32) i.integer = meta.i32_scale;
+        if (op == Op::ScaleI64) i.i64_scale = meta.i64_scale;
         if (op == Op::Integer) i.integer = analysis_.exprs.at(&e.args.front()).type.length;
         if (op == Op::Print) i.text = display_unit(e.args.front());
         if (op == Op::Format) {
@@ -1034,7 +1847,9 @@ private:
     Function& fn_;
     std::vector<Index> active_; // 현재 어휘 스코프의 소유 지역 변수와 임시 값이다.
     LoopTargets* loop_ = nullptr;
+    std::unordered_map<const detail::ClosureInfo*, std::vector<Index>> closure_slots_;
     bool live_ = true;
+    bool default_predicate_ = false;
     bool has_post_ = false;
     Index result_ = none;
     std::vector<Index> exits_;
@@ -1059,8 +1874,19 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     FunctionIds ids;
     std::vector<const salus::Function*> declarations;
     for (const auto& f : program.functions) {
+        if (f.type_parameter) continue;
         ids.emplace(&f, declarations.size());
         declarations.push_back(&f);
+    }
+    // 동명 선언도 서로 다른 함수 인덱스를 받는다. 호출은 검사에서 해석한 AST 선언을
+    // 사용하므로 지역 함수의 이름을 모듈 수준의 리로드 대상에 등록할 필요가 없다.
+    for (const auto* fn : analysis.local_functions) {
+        ids.emplace(fn, declarations.size());
+        declarations.push_back(fn);
+    }
+    for (const auto& closure : analysis.closures) {
+        ids.emplace(&closure->body, declarations.size());
+        declarations.push_back(&closure->body);
     }
     // 살아 있는 객체는 편집된 소스에서 그 타입의 마지막 생성보다 오래 남을 수 있다.
     if (debug || retain_destructors) {
@@ -1072,31 +1898,45 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     }
     Types types(module, ids, declarations);
     module.live_io = analysis.live_io;
+    module.effectful_functions = analysis.effectful_functions;
     if (debug && module.live_io)
         throw Diagnostic{analysis.main ? analysis.main->pos : Position{}, "E_RUNTIME",
                          "binary I/O is unavailable in debugging"};
     bool timed = false;
     for (const auto& [expr, info] : analysis.exprs) {
+        if (info.parameter_default) continue;
         if (expr->kind == Expr::Kind::Timeout) timed = true;
         if (info.builtin == detail::Builtin::ClockNow) module.tasks = true; // 동기 진입점에서도 유효하다.
     }
     module.entry = analysis.main ? ids.at(analysis.main) : none;
+    module.result_main = analysis.main && detail::is_main_result(analysis.signatures.at(analysis.main).result);
     // 명목 타입을 낮추면 필드를 통해 도달하는 것을 포함해 그 소멸자가 대기열에 들어간다.
     // 사용되지 않는 struct 선언에는 생성 코드가 필요 없다.
     for (Index n = 0; n < declarations.size(); ++n) {
         const auto& f = *declarations[n];
         if (f.is_async) module.tasks = true;
         const auto& sig = analysis.signatures.at(&f);
+        if (!f.local && analysis.inferred_results.contains(&f))
+            module.inferred_results.emplace(std::pair{f.pos.file, f.name}, detail::type_identity(sig.result));
+        if (!f.local)
+            for (const auto& loan : sig.returned_text)
+                module.returned_text[{f.pos.file, f.name}].insert(loan.index);
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
+        fn.block_local = f.local;
+        fn.method_specialization = f.type_parameter.has_value();
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);
-            if (types.owns(type) && !f.name.starts_with('~') && !is_live_handle_borrow(f.params[i].type.name))
+            if (types.owns(type) && !f.name.starts_with('~') && !sig.params[i].shared_structure &&
+                !is_live_handle_borrow(f.params[i].type.name))
                 fn.owners.push_back(i);
         }
         Lowerer(analysis, ids, types, fn, timed && f.is_async, debug).body(f);
+        if (!module.tasks)
+            module.tasks = std::ranges::any_of(fn.code, [](const Instruction& inst) { return inst.op == Op::ClockNow; });
         module.functions.push_back(std::move(fn));
     }
+    inherit_local_requirements(module);
     return module;
 }
 
@@ -1105,26 +1945,32 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
     FunctionIds ids{{&cell, 0}};
     std::vector<const salus::Function*> declarations{&cell};
     for (const auto& [name, fn] : analysis.functions) {
+        if (fn->type_parameter) continue;
         ids.emplace(fn, declarations.size());
         declarations.push_back(fn);
     }
+    for (const auto& instance : analysis.method_instances) {
+        ids.emplace(&instance->body, declarations.size());
+        declarations.push_back(&instance->body);
+    }
     Types types(module, ids, declarations);
     for (Index index = 0; index < declarations.size(); ++index) {
-        const auto* decl = declarations[index]; // Lowering a nominal type can append its destructor.
+        const auto* decl = declarations[index]; // 명목 타입을 낮추는 과정에서 소멸자가 추가될 수 있다.
         const auto& signature = analysis.signatures.at(decl);
         Function fn{decl->name, decl->pos, types.lower(signature.result, decl->result.pos),
                     signature.params.size(), {}, {}, {}, none, {}, {}};
+        fn.method_specialization = decl->type_parameter.has_value();
         for (Index i = 0; i < fn.parameters; ++i)
             fn.slots.push_back(types.lower(signature.params[i], decl->params[i].type.pos));
-        // Imported function bodies stay in the running generation. A cell needs only their signatures.
+        // 가져온 함수 본문은 현재 실행 중인 판에 남는다. 셀은 해당 함수의 서명만 사용한다.
         if (decl == &cell) {
             for (Index i = 0; i < fn.parameters; ++i) module.repl_binding_outputs.push_back(i);
             Lowerer(analysis, ids, types, fn, false, false, &cell.body.front(), &module.repl_binding_outputs).body(cell);
         }
         module.functions.push_back(std::move(fn));
     }
-    for (const auto& [expr, info] : analysis.exprs)
-        if (expr->kind == Expr::Kind::Timeout || info.builtin == detail::Builtin::ClockNow) module.tasks = true;
+    for (const Expr* expr : detail::cell_expressions(cell.body.front(), analysis))
+        if (expr->kind == Expr::Kind::Timeout || analysis.exprs.at(expr).builtin == detail::Builtin::ClockNow) module.tasks = true;
     return module;
 }
 

@@ -15,5 +15,6 @@ fn read(packet: Packet?, allowed: bool) -> i32? {
 fn main() {
     assert(read(None, false) == None); // 수신 값이 없으면 첨자 식도 건너뛰어야 한다. 평가된다면 index의 단언이 실패한다.
     let packet = Packet { payload: Payload { values: [7] } };
-    assert(read(Some(packet), true) == Some(7));
+    let result = read(Some(packet), true);
+    assert(result == Some(7));
 }

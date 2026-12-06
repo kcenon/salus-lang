@@ -18,7 +18,7 @@ struct Text {
 static_assert(std::is_standard_layout_v<Text>);
 Text* make_text(std::string bytes);
 
-enum class FormatKind : std::int32_t { Text = 0, I32 = 1, F64 = 2, Bool = 3, Point = 4, Affine = 5, Range = 6 };
+enum class FormatKind : std::int32_t { Text = 0, I32 = 1, F64 = 2, Bool = 3, Point = 4, Affine = 5, Range = 6, U8 = 7, U16 = 8, U32 = 9, I64 = 10, F32 = 11 };
 
 } // namespace salus::native
 
@@ -40,4 +40,6 @@ salus::native::Text* salus_text_field(const salus::native::Text* value, const sa
 std::int32_t salus_text_field_count(const salus::native::Text* value, const salus::native::Text* separator);
 std::int32_t salus_text_byte_len(const salus::native::Text* value);
 std::int32_t salus_text_contains_only(const salus::native::Text* value, const salus::native::Text* alphabet);
+std::int32_t salus_text_parse_int_ok(const salus::native::Text* value, std::int32_t scalar_kind);
+std::int64_t salus_text_parse_int_value(const salus::native::Text* value, std::int32_t scalar_kind);
 }

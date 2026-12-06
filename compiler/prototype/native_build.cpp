@@ -105,7 +105,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     std::vector<std::string> words{configured && *configured ? configured : "clang++"};
     if (sanitize) {
         words.push_back("-O1");
-        // REPL IR has no debug information for Darwin's dsymutil to collect.
+        // REPL IR에는 Darwin의 dsymutil이 수집할 디버그 정보가 없다.
         if (!archive.empty()) words.push_back("-g");
         words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                    "-fno-omit-frame-pointer"});
@@ -122,7 +122,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     argv.push_back(nullptr);
     std::optional<FileActions> files;
     if (archive.empty()) {
-        // Clang diagnostics can quote generated IR containing protected prompt or module literals.
+        // Clang 진단이 보호 대상인 프롬프트·모듈 리터럴을 생성 IR에서 인용할 수 있다.
         files.emplace();
         for (const int fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO})
             check_spawn(posix_spawn_file_actions_addopen(&files->actions, fd, "/dev/null",
@@ -262,6 +262,8 @@ NativeTestOutput run_native_test(const Module& module, const std::string& source
     return {status, read_all(out.fd), read_all(err.fd)};
 }
 
+// 새 판은 공유 라이브러리 하나로 연다. 필요한 호출·소멸자 진입점과 호스트 콜백이
+// 모두 연결되어야 핸들을 넘기므로, 로드에 실패하면 후보만 폐기할 수 있다.
 NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write,
                                      Read read, Panic panic, CheckCall check_call, NewObject new_object,
                                      DropObject drop_object, bool sanitize_native, bool cell) {
@@ -289,9 +291,9 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
         std::ofstream source;
         source.exceptions(std::ios::badbit | std::ios::failbit);
         source.open(companion);
-        // Dyld may skip the LLVM ASan pass's legacy module destructor section. A Clang C++
-        // destructor is registered with __cxa_atexit and runs on image unload. The ASan hook
-        // uses its own registration flag, making the normal and fallback hooks idempotent.
+        // Dyld가 LLVM ASan 패스의 이전 방식 모듈 소멸자 섹션을 건너뛸 수 있다. Clang C++
+        // 소멸자는 __cxa_atexit에 등록되어 이미지를 내릴 때 실행된다. ASan 훅은 자체 등록 플래그를
+        // 사용하므로 일반 훅과 폴백 훅이 모두 실행돼도 정리는 한 번만 한다.
         source << R"(#include <cstdint>
 extern "C" {
 __attribute__((visibility("hidden"))) extern std::uintptr_t ___asan_globals_registered;
@@ -325,11 +327,15 @@ __attribute__((destructor)) static void unregister_globals() {
     using SetRuntime = void (*)(decltype(&repl_text_literal), decltype(&salus_text_retain), decltype(&salus_text_release),
                                 decltype(&salus_format_new), decltype(&salus_format_append), decltype(&repl_text_equal), Read,
                                 decltype(&salus_text_field), decltype(&salus_text_field_count),
-                                decltype(&salus_text_byte_len), decltype(&salus_text_contains_only), Hypot3,
+                                decltype(&salus_text_byte_len), decltype(&salus_text_contains_only),
+                                decltype(&salus_text_parse_int_ok), decltype(&salus_text_parse_int_value), Hypot3,
                                 decltype(&salus_array_new), decltype(&salus_array_at),
                                 decltype(&salus_array_retain), decltype(&salus_array_release),
                                 NewObject, decltype(&salus_owned_cell), decltype(&salus_owned_tag),
-                                DropObject, CheckCall);
+                                DropObject, CheckCall, decltype(&salus_vector_len), decltype(&salus_vector_append),
+                                decltype(&salus_vector_erase), decltype(&salus_vector_retain_keep),
+                                decltype(&salus_vector_retain_reject), decltype(&salus_vector_retain_finish),
+                                decltype(&salus_arc_wrap), decltype(&salus_arc_clone), decltype(&salus_arc_borrow));
     const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
     if (!set_runtime) throw std::runtime_error("native REPL module is missing its runtime entry point");
     const Index count = cell ? 1 : module.functions.size();
@@ -353,9 +359,12 @@ __attribute__((destructor)) static void unregister_globals() {
     set_output(write);
     set_runtime(repl_text_literal, salus_text_retain, salus_text_release, salus_format_new, salus_format_append,
                 repl_text_equal, read, salus_text_field, salus_text_field_count, salus_text_byte_len,
-                salus_text_contains_only, salus_hypot3, salus_array_new, salus_array_at,
+                salus_text_contains_only, salus_text_parse_int_ok, salus_text_parse_int_value,
+                salus_hypot3, salus_array_new, salus_array_at,
                 salus_array_retain, salus_array_release, new_object, salus_owned_cell, salus_owned_tag,
-                drop_object, check_call);
+                drop_object, check_call, salus_vector_len, salus_vector_append, salus_vector_erase,
+                salus_vector_retain_keep, salus_vector_retain_reject, salus_vector_retain_finish,
+                salus_arc_wrap, salus_arc_clone, salus_arc_borrow);
     handle_ = candidate.release();
 #else
     (void)module;

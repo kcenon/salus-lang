@@ -37,7 +37,7 @@ struct Descriptor {
     ~Descriptor() { if (fd >= 0) close(fd); }
 };
 
-// Lock the open store itself so aliases share the lock and a process exit releases it.
+// 열린 저장소 자체를 잠가 별칭도 같은 잠금을 사용하게 한다. 프로세스가 끝나면 잠금이 풀린다.
 void lock_store(int directory, int mode) {
     while (flock(directory, mode | LOCK_NB) < 0) {
         if (errno == EINTR) continue;
@@ -269,6 +269,8 @@ constexpr std::string_view init_prefix = ".salus-auth-init-";
 constexpr std::size_t tag_size = 32;
 }
 
+// 원문용 키는 기록 키에서 별도 도메인으로 파생한다. 태그는 저장소 ID와 파일 종류를
+// 묶고, 원문 항목에는 파일 이름으로 쓰는 내용 해시도 묶는다. 내용은 암호화하지 않는다.
 struct SourceAuthentication {
     LocalKey recording_key;
     LocalKey store_key;
@@ -354,7 +356,7 @@ bool empty_for_auth(int directory) {
         if (!item) break;
         const std::string_view name(item->d_name);
         if (name == "." || name == "..") continue;
-        // An interrupted initialization may leave its private temporary file behind.
+        // 초기화 도중 끊기면 전용 임시 파일이 남을 수 있다.
         if (name.starts_with(init_prefix) && name.size() == init_prefix.size() + 16 &&
             std::ranges::all_of(name.substr(init_prefix.size()), [](char c) {
                 return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
@@ -368,6 +370,8 @@ bool empty_for_auth(int directory) {
     return empty;
 }
 
+// 인증 표식이 없을 때에만 전용 잠금으로 바꾼다. 잠금을 바꾸는 동안 다른 기록기가
+// 초기화했을 수 있으므로 표식을 다시 읽은 뒤, 필요한 경우에만 빈 저장소에 게시한다.
 std::shared_ptr<SourceAuthentication> writer_auth(int directory, bool authenticate) {
     if (auto current = read_auth(directory, false)) return current;
     if (!authenticate) return {};
@@ -400,6 +404,8 @@ std::optional<std::string> read_authenticated(int directory, const SourceAuthent
     return blob;
 }
 
+// 첫 판과 모든 교체 판의 필요 원문을 인증한 뒤에만, 기록에 저장소 ID를 넣어 게시한다.
+// 일부 원문만 남은 상태에서 만들어진 기록을 완전한 인증 기록으로 보이지 않게 한다.
 void save_authenticated(int directory, const SourceAuthentication& auth, const fs::path& path, Recording& recording) {
     const auto marker = auth_marker_bytes(directory);
     if (!marker) throw RecordError("authenticated source store marker is missing");
@@ -488,7 +494,7 @@ SourceReader::SourceReader(const fs::path& directory, bool required, const std::
     : path_(directory) {
     Descriptor held(open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
 #if defined(O_SEARCH) || defined(O_PATH)
-    // Replay only needs to look up names. Preserve stores whose directories permit lookup but not listing.
+    // 재생에는 이름으로 찾을 권한만 필요하다. 목록을 읽을 수 없어도 이름으로 파일을 찾을 수 있는 저장소는 허용한다.
 #ifdef O_SEARCH
     constexpr int search_only = O_SEARCH;
 #else
@@ -514,6 +520,8 @@ std::optional<std::string> SourceReader::read(const std::string& digest) const {
     return regular_file(path_ / digest);
 }
 
+// 이어 간 기록도 동일한 인증 저장소를 가리킨다. 보호할 원문 목록의 게시에는
+// 공유 잠금이 필요하며, 정리 명령은 배타 잠금으로 이 구간과 겹치지 않게 한다.
 void SourceReader::save(const fs::path& path, Recording& recording) const {
     if (!authentication_) throw RecordError("authenticated source store is required");
     lock_store(directory_, LOCK_SH);

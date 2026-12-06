@@ -1,0 +1,5 @@
+module med.doc_coordinates;
+import med.geometry.{Lps, Ras};
+
+export struct Slice { export position: Point3<Lps>; }
+export struct Nifti { export origin: Point3<Ras>; }

@@ -1,0 +1,12 @@
+module cl19_reject_option_as_value;
+// claim: CL-19
+// rule: 값이 없을 수 있는 i32?를 i32 자리에 그대로 쓸 수 없다
+
+fn find(code: i32) -> i32? {
+    if code == 1 { Some(7) } else { None }
+}
+
+fn main() {
+    let count: i32 = find(1); // reject: E_TYPE
+    io::println(count);
+}

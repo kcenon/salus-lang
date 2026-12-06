@@ -42,7 +42,7 @@ public:
     void discard() { std::lock_guard lock(mutex_); done_ = discarded_ = true; }
 
 private:
-    bool publish(std::optional<replay::Recording::Failure> failure, std::optional<std::int32_t> value);
+    bool publish(std::optional<replay::Recording::Failure> failure, EntryOutcome outcome);
     std::uint32_t file_of(const char* source) const;
 
     replay::NativeTemplate template_;

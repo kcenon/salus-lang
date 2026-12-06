@@ -119,8 +119,8 @@ LEXER_CASES = (
          (1, "", "$SRC:3:11: [E_SYNTAX] malformed numeric literal: the exponent needs digits, e.g. 1.5e3 or 2E-4\n")),
     Case("E_SYNTAX-number-suffix", "수 뒤에 붙은 접미사를 거부하고 단위 표기를 안내한다",
          "compiler/prototype/parse.cpp:512", in_main("let x = 12abc;"),
-         (1, "", "$SRC:3:11: [E_SYNTAX] malformed numeric literal: unexpected character after the number (digit "
-                 "separators, suffixes and hex literals are not supported; attach units as 5.0[mg])\n")),
+         (1, "", "$SRC:3:11: [E_SYNTAX] malformed numeric literal: unexpected character after the number (numeric "
+                 "suffixes and exponent separators are not supported; attach units as 5.0[mg])\n")),
     Case("E_SYNTAX-number-two-points", "소수점이 두 개인 수는 두 번째 점을 가리킨다",
          "compiler/prototype/parse.cpp:517", in_main("let x = 1.2.3;"),
          (1, "", "$SRC:3:12: [E_SYNTAX] malformed numeric literal: a number may contain only one decimal point\n")),
@@ -166,18 +166,17 @@ PARSER_CASES = (
          "compiler/prototype/parse.cpp:1186", "module m;\nstruct i64 { x: i32; }\nfn main() {}\n",
          (1, "", "$SRC:2:8: [E_SYNTAX] 'i64' names a primitive type and cannot be used as a struct name; "
                  "choose another name\n")),
-    Case("E_SYNTAX-generic-struct", "제네릭 구조체는 시제품 범위 밖이다",
-         "compiler/prototype/parse.cpp:1191", "module m;\nstruct Box<T> { x: T; }\nfn main() {}\n",
-         (1, "", "$SRC:2:11: [E_SYNTAX] generic structs are not supported in this prototype\n")),
+    Case("E_SYNTAX-generic-struct", "제네릭 구조체는 타입 매개변수 하나를 받는다",
+         "compiler/prototype/parse.cpp:1351", "module m;\nstruct Box<T,U> { x: T; }\nfn main() {}\n",
+         (1, "", "$SRC:2:14: [E_SYNTAX] expected '>' to close the single struct type parameter, found identifier 'U'\n")),
     Case("E_SYNTAX-tuple-struct", "튜플 구조체는 문법 초안에 있지만 시제품은 이름 있는 필드를 요구한다",
          "spec/grammar.ebnf (struct_decl 튜플 구조체); compiler/prototype/parse.cpp:1199",
          "module m;\nstruct Dose(f64);\nfn main() {}\n",
          (1, "", "$SRC:2:12: [E_SYNTAX] tuple structs are not supported; declare named fields as "
                  "'struct Dose { name: T; }'\n")),
-    Case("E_SYNTAX-struct-method", "구조체 안 메서드는 거부하고 최상위 함수를 안내한다",
-         "compiler/prototype/parse.cpp:1218", "module m;\nstruct S { x: i32; fn get() -> i32 { 1 } }\nfn main() {}\n",
-         (1, "", "$SRC:2:20: [E_SYNTAX] methods inside a struct are not supported in this prototype; declare a "
-                 "top-level function instead\n")),
+    Case("E_SYNTAX-struct-method", "지원하는 수신자 문법을 검사한다",
+         "compiler/prototype/parse.cpp (연관 함수 매개변수)", "module m;\nstruct S { x: i32; fn get(&&self) -> i32 { 1 } }\nfn main() {}\n",
+         (1, "", "$SRC:2:27: [E_SYNTAX] a method receiver must be self, &self or &mut self\n")),
     Case("E_SYNTAX-field-default", "필드 기본값은 거부한다",
          "compiler/prototype/parse.cpp:1228", "module m;\nstruct S { x: i32 = 1; }\nfn main() {}\n",
          (1, "", "$SRC:2:19: [E_SYNTAX] default field values are not supported; initialise every field in the "
@@ -196,22 +195,22 @@ PARSER_CASES = (
          "compiler/prototype/parse.cpp:1591", "module m;\nfn f(x: [i32]) {}\nfn main() {}\n",
          (1, "", "$SRC:2:13: [E_SYNTAX] slice types are not supported in this prototype; write a fixed array type "
                  "such as [i32; 3]\n")),
-    Case("E_SYNTAX-unit-on-i32", "단위 표기는 f64에만 붙는다",
-         "compiler/prototype/parse.cpp:1616", "module m;\nfn f(x: i32[mg]) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:12: [E_SYNTAX] unit annotations in this prototype require f64[unit]\n")),
-    Case("E_SYNTAX-reserved-primitive-type", "예약된 기본 타입(i64)은 지원 타입 목록과 함께 거부한다",
+    Case("E_SYNTAX-unit-on-u32", "단위 표기는 f64, i32와 i64에 붙는다",
+         "compiler/prototype/parse.cpp:2051", "module m;\nfn f(x: u32[mg]) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:12: [E_SYNTAX] unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]\n")),
+    Case("E_SYNTAX-reserved-primitive-type", "예약된 기본 타입(i128)은 지원 타입 목록과 함께 거부한다",
          "spec/diagnostics.md (E_TYPE: 서로 다른 정수 폭은 기능 구현 뒤); compiler/prototype/parse.cpp:1665",
-         "module m;\nfn f(x: i64) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i64'; supported types are i32, f64, f64[unit], &str, str, "
-                 "String, void, bool, PatientId, Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, "
+         "module m;\nfn f(x: i128) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i128'; supported types are i32, i32[unit], i64, u8, u16, u32, f64, f64[unit], &str, str, "
+                 "String, void, bool, PatientId, Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, "
                  "AtomicI32, [T; N] and struct names\n")),
     Case("E_SYNTAX-long-type-path", "타입 경로는 Type 또는 module::Type까지다",
          "compiler/prototype/parse.cpp:1692", "module m;\nfn f(x: a::b::C) {}\nfn main() {}\n",
          (1, "", "$SRC:2:13: [E_SYNTAX] a type path is written Type or module::Type; longer paths are not supported\n")),
-    Case("E_SYNTAX-coordinate-frame", "좌표계 인자는 Lps 또는 Ras다",
+    Case("E_TYPE-coordinate-frame", "좌표계 인자는 내장 좌표계나 선언한 마커다",
          "spec/diagnostics.md (E_SPACE: LPS·RAS); compiler/prototype/parse.cpp:1131",
          "module m;\nfn f(p: Point3<Xyz>) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:16: [E_SYNTAX] expected coordinate frame 'Lps' or 'Ras', found identifier 'Xyz'\n")),
+         (1, "", "$SRC:2:9: [E_TYPE] unknown coordinate frame `Xyz`; use Lps, Ras or a declared marker struct\n")),
     Case("E_SYNTAX-phi-element", "Phi<T>의 원소 타입은 str만 받는다(보호 타입 PatientId는 별도다)",
          "compiler/prototype/parse.cpp:1628", "module m;\nfn f(p: Phi<i32>) {}\nfn main() {}\n",
          (1, "", "$SRC:2:13: [E_SYNTAX] expected 'str' (only Phi<str> is supported), found identifier 'i32'\n")),
@@ -229,21 +228,30 @@ PARSER_CASES = (
     Case("E_SYNTAX-chained-comparison", "비교 연산자는 연쇄할 수 없다",
          "compiler/prototype/parse.cpp:1883", in_main("let b = 1 < 2 < 3;"),
          (1, "", "$SRC:3:15: [E_SYNTAX] comparison operators cannot be chained; add parentheses, e.g. (a < b) == c\n")),
-    Case("E_SYNTAX-for-await", "비동기 반복 'for await'는 지원하지 않는다",
-         "compiler/prototype/parse.cpp:1951", "module m;\nasync fn main() { for await x in 0..3 {} }\n",
-         (1, "", "$SRC:2:23: [E_SYNTAX] 'for await' (asynchronous iteration) is not supported in this prototype; "
-                 "iterate a fixed array with 'for pattern in array'\n")),
-    Case("E_SYNTAX-break-value", "루프의 break는 값을 받지 않는다",
-         "compiler/prototype/parse.cpp:1977", in_main("while true { break 1; }"),
-         (1, "", "$SRC:3:20: [E_SYNTAX] a loop takes a bare 'break' without a value\n")),
+    Case("E_TYPE-for-await-producer", "비동기 반복은 공유 async next 메서드가 있는 소유 생산자를 요구한다",
+         "compiler/prototype/engine.cpp", "module m;\nasync fn main() { for await x in 0..3 {} }\n",
+         (1, "", "$SRC:2:35: [E_TYPE] `for await` needs a producer with `async fn next(&self) -> Option<T>`, "
+                 "found Range<i32>\n")),
+    Case("E_TYPE-break-value-outside-loop", "값 있는 break는 `loop` 안에서만 쓴다. `while`은 값을 내지 않는다",
+         "compiler/prototype/engine.cpp (check_break)", in_main("while true { break 1; }"),
+         (1, "", "$SRC:3:14: [E_TYPE] `break` with a value is only allowed inside `loop`; `while` and `for` produce no value\n")),
+    Case("E_TYPE-remainder-operands", "`%`는 단위 없는 i32 두 개에만 정의한다. f64는 거부한다",
+         "compiler/prototype/engine.cpp (check_binary)", in_main("let a = 7.5; io::println(a % 2.0);"),
+         (1, "", "$SRC:3:28: [E_TYPE] operator `%` needs two i32 operands, got f64 and f64; the remainder is defined only for i32\n")),
+    Case("E_TYPE-break-value-mixed", "한 `loop`의 break는 모두 값을 주거나 모두 주지 않는다",
+         "compiler/prototype/engine.cpp (check_break)", in_main("loop { if true { break 1; } break; }"),
+         (1, "", "$SRC:3:29: [E_TYPE] this `break` needs a value; the `break` at 3:18 gives this `loop` a value\n")),
+    Case("E_TYPE-break-value-mixed-inside-value", "값 있는 break의 값 식 안에 있는 값 없는 break도 같은 `loop`의 break다",
+         "compiler/prototype/engine.cpp (check_break)", in_main("loop { break break; }"),
+         (1, "", "$SRC:3:14: [E_TYPE] this `break` needs a value; the `break` at 3:8 gives this `loop` a value\n")),
     Case("E_SYNTAX-string-range-pattern", "범위 패턴의 경계는 i32 리터럴이어야 한다",
          "compiler/prototype/parse.cpp:2055", in_main('match "a" { "a".."b" => {}, _ => {} }'),
          (1, "", "$SRC:3:16: [E_SYNTAX] range patterns require i32 literals\n")),
-    Case("E_SYNTAX-bare-variant-pattern", "변형 패턴은 열거형 이름으로 한정해야 한다",
-         "compiler/prototype/parse.cpp:2105",
-         "module m;\nenum E { A, B }\nfn main() { let e = E::A; match e { A => {}, _ => {} } }\n",
-         (1, "", "$SRC:3:37: [E_SYNTAX] expected a qualified variant pattern such as 'A::Variant'; bare name "
-                 "patterns are not supported (use '_' to match any value)\n")),
+    Case("E_SYNTAX-bare-variant-pattern", "일반 페이로드 변형 패턴은 열거형 이름으로 한정해야 한다",
+         "compiler/prototype/parse.cpp:2528",
+         "module m;\nenum E { A(i32), B }\nfn main() { let e = E::A(1); match e { A(x) => {}, _ => {} } }\n",
+         (1, "", "$SRC:3:40: [E_SYNTAX] a variant pattern must be qualified with its enum type, "
+                 "as in Type::Variant; a bare name binds the whole value\n")),
     Case("E_SYNTAX-rest-not-last", "레코드 패턴의 '..'은 마지막에만 온다",
          "spec/grammar.ebnf (field_pats); compiler/prototype/parse.cpp:2163",
          "module m;\nenum E { A { x: i32, y: i32 } }\n"
@@ -272,9 +280,9 @@ PARSER_CASES = (
          "compiler/prototype/parse.cpp:2590",
          "module m;\nasync fn main() { task::scope(async |s| -> i32 { 1 }).await; }\n",
          (1, "", "$SRC:2:41: [E_SYNTAX] the task::scope body must return void\n")),
-    Case("E_SYNTAX-generic-call", "제네릭 인자는 Point3와 Affine에만 쓴다",
+    Case("E_SYNTAX-generic-call", "제네릭 인자는 Vec, Arc, Point3, Affine에 쓴다",
          "compiler/prototype/parse.cpp:2516", in_main("let x = f::<i32>(1);"),
-         (1, "", "$SRC:3:12: [E_SYNTAX] generic arguments are only supported as Point3::<Lps|Ras> and "
+         (1, "", "$SRC:3:12: [E_SYNTAX] generic arguments are only supported as Vec::<T>, Arc::<T>, Point3::<Frame> and "
                  "Affine::<Ras,Lps>\n")),
     Case("E_SYNTAX-missing-semicolon", "let 뒤 ';' 누락은 다음 줄의 토큰을 가리킨다",
          "compiler/prototype/parse.cpp:1100 (unexpected)", in_main("let x = 1\nlet y = 2;"),
@@ -304,20 +312,23 @@ PARSER_CASES = (
 # ----- E_TYPE ---------------------------------------------------------------------------------------
 
 TYPE_CASES = (
+    Case("E_TYPE-small-unsigned-from-float", "f64의 정수 값도 u8로 좁힐 수 없다",
+         "docs/02-syntax.md#23-바인딩과-기본-타입",
+         "module widths;\nfn main() { let value: f64 = 19.0; let narrow: u8 = value as u8; }\n",
+         (1, "", "$SRC:2:59: [E_TYPE] cannot cast f64 to u8 without losing values\n")),
     Case("E_TYPE-main-params", "main은 매개변수를 받지 않으며 선언 위치와 고칠 형태를 안내한다",
          "spec/diagnostics.md (E_TYPE); compiler/prototype/engine.cpp:862", "module m;\nfn main(x: i32) {}\n",
          (1, "", "$SRC:2:4: [E_TYPE] `main` must take no parameters but declares 1 argument; declare it as `fn main()`\n")),
-    Case("E_TYPE-main-result", "main의 결과는 void 또는 i32다",
+    Case("E_TYPE-main-result", "main의 결과는 void, i32 또는 내장 Error를 사용하는 Result<void>다",
          "compiler/prototype/engine.cpp:867", "module m;\nfn main() -> f64 { 1.0 }\n",
-         (1, "", "$SRC:2:14: [E_TYPE] `main` must return void or i32 but is declared to return f64; remove the "
-                 "`-> f64` annotation or declare `-> i32`\n")),
+         (1, "", "$SRC:2:14: [E_TYPE] `main` must return void, i32 or Result<void> with the built-in Error type, got f64\n")),
     Case("E_TYPE-test-signature", "#[test] 함수는 매개변수가 없다",
          "compiler/prototype/engine.cpp:846", "module m;\n#[test]\nfn t(x: i32) {}\nfn main() {}\n",
          (1, "", "$SRC:3:4: [E_TYPE] #[test] functions must take no parameters and return void or i32\n")),
     Case("E_TYPE-unknown-type", "선언하지 않은 타입 이름은 지원 타입 목록과 함께 거부한다",
          "compiler/prototype/engine.cpp:423", "module m;\nfn f(x: Foo) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:9: [E_TYPE] unsupported type `Foo`; supported types are f64, f64[unit], i32 (without a "
-                 "unit), bool, str, &str, String, void, Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, "
+         (1, "", "$SRC:2:9: [E_TYPE] unsupported type `Foo`; supported types are f64, f64[unit], i32, i32[unit], "
+                 "i64, u8, u16, u32, bool, str, &str, String, void, Point3<Frame>, Affine<From,To>, Phi<str>, "
                  "PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums\n")),
     Case("E_TYPE-void-array-element", "배열 원소는 void일 수 없다",
          "compiler/prototype/engine.cpp:342", "module m;\nfn f(x: [void; 2]) {}\nfn main() {}\n",
@@ -396,9 +407,9 @@ TYPE_CASES = (
     Case("E_TYPE-pattern-literal-kind", "bool 대상에 정수 패턴",
          "compiler/prototype/engine.cpp:1489", in_main("let b = true; match b { 1 => {}, _ => {} }"),
          (1, "", "$SRC:3:25: [E_TYPE] expected a bool pattern\n")),
-    Case("E_TYPE-for-sequence", "for는 고정 배열이나 Range<i32>만 순회한다",
+    Case("E_TYPE-for-sequence", "for는 고정 배열, Range<i32> 또는 공유 대여한 Vec를 순회한다",
          "examples/cpu_jobs.sal (5:18 주석); compiler/prototype/engine.cpp:1544", in_main("for x in 5 {}"),
-         (1, "", "$SRC:3:10: [E_TYPE] `for` expects a fixed array [T; N] or Range<i32>, found f64\n")),
+         (1, "", "$SRC:3:10: [E_TYPE] `for` expects a fixed array [T; N], Range<i32> or shared Vec (`&values`), found f64\n")),
     Case("E_TYPE-match-subject", "match 대상 타입은 bool, i32, str, 열거형이다",
          "compiler/prototype/engine.cpp:1597", in_main("let x = 1.5; match x { _ => {} }"),
          (1, "", "$SRC:3:20: [E_TYPE] match subject must be bool, i32, str or an enum, got f64\n")),
@@ -436,10 +447,11 @@ TYPE_CASES = (
     Case("E_TYPE-async-call-value", "async 함수 호출은 await하거나 spawn한다",
          "compiler/prototype/engine.cpp:2102", "module m;\nasync fn f() {}\nasync fn main() { f(); }\n",
          (1, "", "$SRC:3:19: [E_TYPE] `f` is an async function; await the call directly (`f(...).await`) or spawn it "
-                 "in a task scope, futures are not values\n")),
+                 "in a task scope, this call does not produce a storable future\n")),
     Case("E_TYPE-await-sync-call", "동기 함수 호출에는 .await를 쓸 수 없다",
          "compiler/prototype/engine.cpp:2387", "module m;\nfn f() {}\nasync fn main() { f().await; }\n",
-         (1, "", "$SRC:3:23: [E_TYPE] `.await` applies only to a call of an async function, a channel `.send(value)` "
+         (1, "", "$SRC:3:23: [E_TYPE] `.await` applies only to an owned future, a call of an async function or method, "
+                 "a channel `.send(value)` "
                  "or `.recv()`, a scope's `.join_next()`, `time::sleep_until(deadline)`, `task::scope(...)` or "
                  "`task::timeout_at(...)`\n")),
     Case("E_TYPE-await-outside-async", ".await는 async 함수 안에서만 쓴다",
@@ -488,7 +500,7 @@ TYPE_CASES = (
                  "`let values: [f64;0] = [];`\n")),
     Case("E_TYPE-index-scalar", "배열이 아닌 값에 첨자를 쓴다",
          "compiler/prototype/engine.cpp:2861", in_main("let x: i32 = 1; let y = x[0];"),
-         (1, "", "$SRC:3:26: [E_TYPE] cannot index i32; only arrays `[T;N]` can be indexed\n")),
+         (1, "", "$SRC:3:26: [E_TYPE] cannot index i32; only arrays `[T;N]` and `Vec<T>` can be indexed\n")),
     Case("E_TYPE-index-type", "배열 첨자의 타입은 i32다",
          "spec/diagnostics.md:26; compiler/prototype/engine.cpp:1123", in_main("let xs = [1, 2]; let y = xs[1.5];"),
          (1, "", "$SRC:3:29: [E_TYPE] array index expects i32 but receives f64\n")),
@@ -513,6 +525,221 @@ TYPE_CASES = (
          "spec/diagnostics.md (E_TYPE: 분기 결과 타입); compiler/prototype/engine.cpp:1123",
          in_main('let x = if true { 1 } else { "a" };'),
          (1, "", "$SRC:3:28: [E_TYPE] `else` branch expects f64 but receives str\n")),
+    Case("E_TYPE-generic-method-unused-body", "한 번도 부르지 않은 제네릭 메서드 본문의 `T`와 무관한 타입 오류를 정의 지점에서 "
+         "거부한다(docs/anomalies.md ANO-008)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
+         "module m;\nstruct Probe { fn echo<T>(&self, v: T) -> T { let x: i32 = true; v } }\n"
+         "fn main() { let probe = Probe {}; }\n",
+         (1, "", "$SRC:2:60: [E_TYPE] let x expects i32 but receives bool\n")),
+    Case("OK-generic-method-definition-valid", "올바른 제네릭 메서드는 부르든(echo) 부르지 않든(keep·count, 구체화하지 않은 "
+         "Box<T>의 get) 정의 지점 검사를 통과한다",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
+         "module m;\nstruct Probe {\n    fn echo<T>(&self, v: T) -> T { v }\n    fn keep<T>(&self, v: T) -> T { let w = v; w }\n"
+         "    fn count<T>(&self, v: T) -> i32 { let n: i32 = 1; n }\n}\n"
+         "struct Box<T> { value: T; fn get(self) -> T { self.value } }\n"
+         "fn main() { let probe = Probe {}; let x = probe.echo::<i32>(7); }\n",
+         (0, "", "")),
+    Case("OK-generic-method-T-dependent-unused", "한계: 부르지 않은 제네릭 메서드에서 `T`에 따라 성립 여부가 갈리는 본문"
+         "(`v + 1`, `let n: i32 = v;`, `v`를 두 번 이동)은 정의 지점에서 거부하지 않는다. 시제품의 메서드 타입 매개변수에는 "
+         "컨셉 제약이 없어 `T`가 지원하는 연산을 정할 수 없다. 세 본문은 `T` 타입의 `v`를 적은 문장에서만 실패할 수 있어 "
+         "보고하지 않으며, 이런 연산은 특수화 시점에만 검사된다",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (definition_taint)",
+         "module m;\nstruct Probe {\n    fn add_one<T>(&self, v: T) -> T { v + 1 }\n"
+         "    fn only_i32<T>(&self, v: T) -> i32 { let n: i32 = v; n }\n"
+         "    fn copy_twice<T>(&self, v: T) -> T { let a = v; let b = v; b }\n}\n"
+         "fn main() { let probe = Probe {}; }\n",
+         (0, "", "")),
+    Case("OK-generic-method-T-touching-signature", "어떤 `T`로는 성립하는 본문은 부르지 않아도 거부하지 않는다. 서명이나 "
+         "문장이 타입 매개변수에 닿는 곳의 진단은 문구에 구체 타입이 없어도(`Result` 오류 타입, `&T`, `?`, `.into()`, "
+         "`Ok(())` 패턴, 다른 타입 인자로의 재특수화) 버린다. 필드가 `Point3<F>`인 `Cursor<F>`도 구체화하지 않으면 통과한다"
+         "(교차검증 B1·F1(b))",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (definition_taint)",
+         "module m;\nenum Bad { A, B }\n"
+         "struct Maker<E> { e: E; fn fail(self) -> Result<i32, E> { Err(self.e) } fn code(&self) -> i32 { 7 } }\n"
+         "struct Scanner;\nstruct Cursor<F> { pos: Point3<F>; fn a(&self) -> i32 { 1 } fn b(&self) -> i32 { 2 } }\n"
+         "struct Probe {\n"
+         "    fn failing<E>(&self, e: E) -> Result<i32, E> { Err(e) }\n"
+         "    fn show<T>(&self, item: &T) -> i32 { 1 }\n"
+         "    fn try_it<T>(&self, v: T) -> Result<i32> { let x = v?; Ok(x) }\n"
+         "    fn wrap<T>(&self, v: T) -> Result<T> { Ok(v) }\n"
+         "    fn into_string<T>(&self, v: T) -> String { v.into() }\n"
+         "    fn done<T>(&self, r: Result<T>) -> i32 { match r { Ok(()) => 1, Err(_) => 0 } }\n"
+         "    fn fixed<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed::<f64>(n - 1) } }\n"
+         "    fn fixed_i32<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed_i32::<i32>(n - 1) } }\n"
+         "    fn fixed_bool<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed_bool::<bool>(n - 1) } }\n"
+         "    fn fixed_string<T>(&self, n: i32) -> i32 { if n == 0 { 3 } else { self.fixed_string::<String>(n - 1) } }\n"
+         "}\n"
+         "fn main() { let m = Maker::<Bad> { e: Bad::A }; let n = m.code(); let p = Probe {}; }\n",
+         (0, "", "")),
+    Case("OK-generic-method-taint-rules", "닿는 문장을 정하는 규칙마다 하나씩 둔다. 결과 타입이 `T`면 `return`도 닿고(z), "
+         "닿는 문장이 묶은 이름을 읽는 문장도 닿고(w), 제네릭 구조체 메서드의 `self`도 닿고(Box의 get), 필드 접근(fx)과 "
+         "`T` 매개변수를 쓰는 사후 조건(post)도 닿는다. 규칙 하나를 빼면 i32에서 성립하는 본문이 다른 시험 타입에서 "
+         "거부된다",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (definition_taint)",
+         "module m;\nstruct P { x: i32; }\n"
+         "struct Box<T> { value: T; fn get(&self) -> i32 { let n: i32 = self.value; n } }\n"
+         "struct Probe {\n"
+         "    fn z<T>(&self, v: T) -> T { let q: i32 = 1; return q; }\n"
+         "    fn w<T>(&self, v: T) -> i32 { let a = v; let b: i32 = a; b }\n"
+         "    fn fx<T>(&self, v: T) -> i32 { v.x }\n"
+         "    fn post<T>(&self, v: T) -> Result<_> post(r: v == 1) { Ok(1) }\n"
+         "}\n"
+         "fn main() { let p = Probe {}; }\n",
+         (0, "", "")),
+    Case("OK-generic-method-inferred-or-self-respecialized", "추론하는 결과 타입(`Result<_>`)은 표기에 `T`가 없어도 닿는 것으로 "
+         "보고(pick·pick_unit·pick_return), 제네릭 구조체 메서드가 수신자의 구체 타입으로 자기 자신을 다시 특수화하다 난 "
+         "실패는 직접(Node의 count)이든 다른 메서드를 거치든(Chain의 count→step) 판정하지 않는다. 모두 부르면 통과하는 "
+         "본문이다(교차검증 B2)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (definition_taint, specialize_method)",
+         "module m;\nstruct Probe {\n"
+         "    fn pick<T>(&self, r: Result<T>, n: i32) -> Result<_> { if n > 0 { return r; } Ok(1) }\n"
+         "    fn pick_unit<T>(&self, r: Result<T>, n: i32) -> Result<_> { if n > 0 { return r; } Ok(()) }\n"
+         "    fn pick_return<T>(&self, r: Result<T>, n: i32) -> Result<_> { if n > 0 { return r; } return Ok(1); }\n"
+         "}\n"
+         "struct Node<T> { value: T; fn count(&self, d: i32) -> i32 { if d == 0 { return 0; } "
+         "let inner = Node::<i32> { value: 1 }; inner.count(d - 1) + 1 } }\n"
+         "struct Chain<T> { value: T; fn count(&self, d: i32) -> i32 { if d == 0 { return 0; } "
+         "let inner = Chain::<i32> { value: 1 }; inner.step(d) } fn step(&self, d: i32) -> i32 { self.count(d - 1) + 1 } }\n"
+         "fn main() { let p = Probe {}; }\n",
+         (0, "", "")),
+    Case("OK-generic-method-shared-word-unused", "한계: 닿는 문장과 낱말을 하나라도 공유하는 문장은 닿는 문장이다. "
+         "`Option`·`Some`을 함께 적은 둘째 문장의 미선언 이름(share), 결과 타입이 `T`인 메서드 안의 지역 함수 꼬리 식"
+         "(local)은 부르지 않으면 보고하지 않는다. 앞의 닿는 문장에서 시험 특수화가 멈추면 뒤의 오류도 보지 못한다(after)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (definition_taint)",
+         "module m;\nstruct Probe {\n"
+         "    fn share<T>(&self, v: T) -> i32 { let w: Option<T> = Some(v); let m: Option<i32> = Some(missing); 1 }\n"
+         "    fn local<T>(&self, v: T) -> T { fn inner(n: i32) -> i32 { n + nope } v }\n"
+         "    fn after<T>(&self, v: T) -> T { fn inner() -> i32 { missing_a } let b = missing_b; v }\n"
+         "}\n"
+         "fn main() { let p = Probe {}; }\n",
+         (0, "", "")),
+    Case("E_TYPE-generic-method-unused-missing-return", "닿는 문장이 없고 결과 타입도 `T`가 아니면 본문 끝의 결과 누락도 "
+         "정의 지점에서 보고한다. 진단의 함수 이름은 시험 타입이 아니라 선언의 `::<T>`다",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
+         "module m;\nstruct Probe { fn a<T>(&self, v: T) -> i32 { } }\nfn main() { let p = Probe {}; }\n",
+         (1, "", "$SRC:2:19: [E_TYPE] `Probe::a::<T>` must return i32 but can reach the end without a value; add "
+                 "`return value;` or a final expression\n")),
+    Case("E_TYPE-generic-method-unused-result", "부르지 않은 제네릭 메서드에서 `T`와 무관하게 묶고 읽지 않은 `Result`를 "
+         "정의 지점에서 거부한다(CL-08)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
+         "module m;\nfn store() -> Result<void> { Ok(()) }\n"
+         "struct Probe { fn echo<T>(&self, v: T) -> T { let pending = store(); v } }\nfn main() { let probe = Probe {}; }\n",
+         (1, "", "$SRC:3:51: [E_TYPE] unused Result bound to `pending`; handle it or bind it with `let _ =`\n")),
+    Case("E_TYPE-reassigned-unread-result", "읽지 않은 `Result`를 담은 `var`에 다시 대입하면 대입 위치에서 거부한다. 뒤에서 그 "
+         "이름을 읽어도 첫 값은 버려진다(CL-08, ANO-010)",
+         "docs/02-syntax.md#28-오류와-옵셔널; compiler/prototype/ownership.cpp (overwrite)",
+         "module m;\nfn store() -> Result<void> { Ok(()) }\n"
+         "fn main() -> Result<void> {\n    var pending = store();\n    pending = store();\n    pending?;\n}\n",
+         (1, "", "$SRC:5:5: [E_TYPE] unused Result in `pending` is overwritten; handle it or discard it with "
+                 "`let _ = pending;` on every path before assigning\n")),
+    Case("E_TYPE-reassigned-unread-owned-future", "소유 퓨처는 `Result`와 다른 고칠 방법(`.await`)을 안내한다(CL-08, ANO-010)",
+         "docs/02-syntax.md#28-오류와-옵셔널; compiler/prototype/ownership.cpp (overwrite)",
+         "module m;\nasync fn main() {\n    let make = || async move { 1 };\n    var job = make();\n    job = make();\n"
+         "    io::println(job.await);\n}\n",
+         (1, "", "$SRC:5:5: [E_TYPE] unused owned future in `job` is overwritten; await it or discard it with "
+                 "`let _ = job;` on every path before assigning\n")),
+    Case("E_TYPE-reassigned-result-never-read", "마지막으로 대입한 `Result`를 스코프 끝까지 읽지 않으면 그 대입 위치에서 "
+         "거부한다(CL-08, ANO-010)",
+         "docs/02-syntax.md#28-오류와-옵셔널; compiler/prototype/ownership.cpp (require_last_read)",
+         "module m;\nfn store() -> Result<void> { Ok(()) }\n"
+         "fn main() -> Result<void> {\n    var pending = store();\n    pending?;\n    pending = store();\n}\n",
+         (1, "", "$SRC:6:5: [E_TYPE] unused Result assigned to `pending`; handle it or discard it with "
+                 "`let _ = pending;`\n")),
+    Case("E_TYPE-deref-non-reference", "참조가 아닌 값의 역참조는 `*` 위치에서 거부한다. 지역 수량은 소유한 값이다(#92)",
+         "docs/02-syntax.md#26-열거형과-패턴-매칭; compiler/prototype/engine.cpp (check_dereference)",
+         in_main("    let dose = 2.5[mg];\n    io::println(*dose);"),
+         (1, "", "$SRC:4:17: [E_TYPE] cannot dereference a value of type f64[mg] that is not a reference; `*` applies "
+                 "to a bool, i32, i64, f32 or f64 binding of a pattern on a borrowed value\n")),
+    Case("E_TYPE-deref-unsupported-borrowed-scalar", "대여한 원소의 패턴이 묶었지만 아직 받지 않는 타입(u8)의 `*`는 "
+         "지원 범위 밖이라고 알린다. 대여 값을 참조가 아니라고 하면 원인을 잘못 가리킨다(#92)",
+         "docs/02-syntax.md#26-열거형과-패턴-매칭; compiler/prototype/engine.cpp (check_dereference)",
+         "module m;\nenum C { N(u8) }\nfn main() {\n    var all = Vec::<C>::new();\n    all.push(C::N(1));\n"
+         "    for c in &all { match c { C::N(n) => { let k: u8 = *n; } } }\n}\n",
+         (1, "", "$SRC:6:56: [E_TYPE] dereferencing borrowed `n` of type u8 is not supported yet; `*` reads only a "
+                 "bool, i32, i64, f32 or f64 binding of a pattern on a borrowed value\n")),
+    Case("E_TYPE-assign-through-deref", "`*r = v`는 지원하지 않는다. 대여한 패턴의 바인딩은 읽기 전용 공유 참조다(#92)",
+         "docs/03-safety.md §3.2 2항; compiler/prototype/engine.cpp (check_assign)",
+         "module m;\nenum Count { N(i32) }\nfn main() {\n    var all = Vec::<Count>::new();\n    all.push(Count::N(1));\n"
+         "    for c in &all { match c { Count::N(n) => { *n = 2; } } }\n}\n",
+         (1, "", "$SRC:6:48: [E_TYPE] assignment through `*` is not supported; `*` only reads a bool, i32, i64, f32 "
+                 "or f64 binding of a pattern on a borrowed value\n")),
+    Case("OK-fn-bound-method-unused-body", "한계: `F: Fn` 콜백 메서드는 클로저 타입이 있어야 특수화하므로 부르지 않으면 "
+         "본문을 정의 지점에서 검사하지 않는다. 미선언 이름이 있어도 통과한다(docs/anomalies.md ANO-008의 남은 범위)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (unspecialized_generic_method)",
+         "module m;\nstruct Runner { fn each<F: Fn>(&self, f: F) -> i32 { let q = missing; 1 } }\n"
+         "fn main() { let r = Runner {}; }\n",
+         (0, "", "")),
+    Case("E_TYPE-quantity-poly-non-quantity", "Quantity 제약 자유 함수에 단위 없는 수를 넘기면 E_TYPE으로 거부한다(#33)",
+         "docs/03-safety.md#35-단위-타입ucum; compiler/prototype/engine.cpp (specialize_quantity_function)",
+         "module m;\nfn scale<Q: Quantity>(a: Q, k: f64) -> Q { a * k }\n"
+         "fn main() { let _ = scale(5.0, 2.0); }\n",
+         (1, "", "$SRC:3:27: [E_TYPE] type `f64` does not satisfy `Quantity` bound for `Q`\n")),
+    Case("OK-quantity-poly-same-and-ratio", "Quantity 제약 자유 함수가 같은 차원의 scale·approx_eq·ratio 호출을 단형화해 실행한다(#33)",
+         "docs/03-safety.md#35-단위-타입ucum; compiler/prototype/engine.cpp (specialize_quantity_function)",
+         "module m;\n"
+         "fn scale<Q: Quantity>(a: Q, k: f64) -> Q { a * k }\n"
+         "fn approx_eq<Q: Quantity>(a: Q, b: Q, tol: Q) -> bool { a - b <= tol && b - a <= tol }\n"
+         "fn ratio<Q: Quantity>(a: Q, b: Q) -> f64[1] { (a / b) as f64[1] }\n"
+         "fn main() {\n"
+         "    let doubled: f64[mg] = scale(5.0[mg], 2.0);\n"
+         "    let flow: f64[mL/h] = scale(125.0[mL/h], 2.0);\n"
+         "    let eq_mass = approx_eq(doubled, 10.0[mg], 0.01[mg]);\n"
+         "    let eq_flow = approx_eq(flow, 250.0[mL/h], 0.1[mL/h]);\n"
+         "    let r: f64[1] = ratio(doubled, 5.0[mg]);\n"
+         "    io::println(f\"{eq_mass} {eq_flow} {r == 2.0[1]}\");\n"
+         "}\n",
+         (0, "true true true\n", ""), ("run", "run --engine mir")),
+    Case("OK-concept-impl-generic-call", "concept 제약과 impl 선언을 만족하는 제네릭 호출이 AST·MIR에서 단형화되어 실행된다(#34)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (collect_signatures)",
+         "module m;\n"
+         "concept Identified { fn id(&self) -> i32; }\n"
+         "struct Instance { code: i32; }\n"
+         "impl Identified for Instance { fn id(&self) -> i32 { self.code } }\n"
+         "fn read_id<T: Identified>(item: &T) -> i32 { item.id() }\n"
+         "fn main() { let inst = Instance { code: 42 }; io::println(read_id(&inst)); }\n",
+         (0, "42\n", ""), ("run", "run --engine mir")),
+    Case("E_TYPE-concept-impl-missing-method", "impl 선언에서 concept의 필수 메서드가 빠지면 impl 선언 위치에 진단한다(#34)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (collect_signatures)",
+         "module m;\n"
+         "concept Identified { fn id(&self) -> i32; }\n"
+         "struct Instance { code: i32; }\n"
+         "impl Identified for Instance {}\n"
+         "fn main() {}\n",
+         (1, "", "$SRC:4:1: [E_TYPE] impl `Identified` for `Instance` is missing required method `id`\n")),
+    Case("E_TYPE-concept-impl-return-mismatch", "impl 메서드의 반환 타입이 concept 요구와 다르면 반환 타입 위치에 진단한다(#34)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (collect_signatures)",
+         "module m;\n"
+         "concept Identified { fn id(&self) -> i32; }\n"
+         "struct Instance { code: str; }\n"
+         "impl Identified for Instance { fn id(&self) -> str { self.code } }\n"
+         "fn main() {}\n",
+         (1, "", "$SRC:4:48: [E_TYPE] method `id` in `impl Identified for Instance` expects return type i32 but got str\n")),
+    Case("E_TYPE-concept-bound-not-implemented", "concept을 구현하지 않은 타입을 제네릭 제약 함수에 넘기면 호출 인자 위치에 진단한다(#34)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (specialize_quantity_function)",
+         "module m;\n"
+         "concept Identified { fn id(&self) -> i32; }\n"
+         "struct Plain { code: i32; }\n"
+         "fn read_id<T: Identified>(item: &T) -> i32 { item.id() }\n"
+         "fn main() { let p = Plain { code: 7 }; io::println(read_id(&p)); }\n",
+         (1, "", "$SRC:5:60: [E_TYPE] type `Plain` does not implement concept `Identified`\n")),
+    Case("OK-derive-clone-deterministic", "#[derive(Clone)]이 구조체 복제 메서드를 결정적으로 생성해 AST·MIR에서 실행된다(#29)",
+         "docs/02-syntax.md#211-어트리뷰트와-매크로; compiler/prototype/parse.cpp (expand_struct_derives)",
+         "module m;\n"
+         "#[derive(Clone)]\n"
+         "struct Dose { mg: f64[mg]; label: String; }\n"
+         "fn main() {\n"
+         "    let a = Dose { mg: 5.0[mg], label: String::from(\"bolus\") };\n"
+         "    let b = a.clone();\n"
+         "    io::println(f\"{a.mg == b.mg} {a.label} {b.label}\");\n"
+         "}\n",
+         (0, "true bolus bolus\n", ""), ("run", "run --engine mir")),
+    Case("E_TYPE-derive-unsupported-name", "지원하지 않는 derive 이름은 원문 #[derive(...)] 위치에서 거부한다(#29)",
+         "docs/02-syntax.md#211-어트리뷰트와-매크로; compiler/prototype/engine.cpp (collect_signatures)",
+         "module m;\n"
+         "#[derive(DicomIod)]\n"
+         "struct Slice { id: i32; }\n"
+         "fn main() {}\n",
+         (1, "", "$SRC:2:10: [E_TYPE] unsupported derive `DicomIod`; currently supported derive is `Clone`\n")),
 )
 
 # ----- E_NAME ---------------------------------------------------------------------------------------
@@ -607,6 +834,30 @@ NAME_CASES = (
     Case("E_NAME-unknown-method", "타입에 없는 메서드",
          "compiler/prototype/engine.cpp:2338", in_main("let x = 1.0; io::println(x.round());"),
          (1, "", "$SRC:3:28: [E_NAME] f64 has no method `.round()`\n")),
+    Case("E_NAME-generic-method-unused-body", "한 번도 부르지 않은 제네릭 메서드 본문의 미선언 이름을 정의 지점(그 행)에서 "
+         "거부한다. 특수화(호출) 시점에만 검사하면 통과한다(docs/anomalies.md ANO-008)",
+         "docs/02-syntax.md#27-컨셉과-제네릭 (제네릭 본문은 정의하는 지점에서 검사한다); compiler/prototype/engine.cpp "
+         "(check_generic_definition)",
+         "module m;\nstruct Probe { fn echo<T>(&self, v: T) -> T { let x = undeclared_name; v } }\n"
+         "fn main() { let probe = Probe {}; }\n",
+         (1, "", "$SRC:2:55: [E_NAME] unknown name `undeclared_name`; declare it with `let` or as a parameter before use\n")),
+    Case("E_NAME-generic-struct-method-unused-body", "한 번도 구체화하지 않은 제네릭 구조체의 메서드 본문도 정의 지점에서 "
+         "검사한다(수신자의 타입 인자로 특수화하는 메서드도 같은 경로다)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (unspecialized_generic_method)",
+         "module m;\nstruct Box<T> { value: T; fn get(&self) -> T { let q = missing; self.value } }\nfn main() {}\n",
+         (1, "", "$SRC:2:56: [E_NAME] unknown name `missing`; declare it with `let` or as a parameter before use\n")),
+    Case("E_NAME-async-closure-missing-method", "비동기 클로저 안에서 캡처한 지역 값에 선언되지 않은 메서드를 부르면 "
+         "소유 캡처 E_TYPE 대신 호출 위치에서 E_NAME을 낸다(docs/anomalies.md ANO-011)",
+         "docs/anomalies.md (ANO-011); compiler/prototype/engine.cpp (async_missing_member)",
+         "module m;\nstruct Store { id: i32; }\nfn main() {\n    let store = Store { id: 1 };\n"
+         "    let h = async |req: i32| { store.put(req).await; };\n}\n",
+         (1, "", "$SRC:5:38: [E_NAME] Store has no method `.put()`\n")),
+    Case("E_NAME-async-closure-missing-field", "비동기 클로저 안에서 캡처한 지역 값의 없는 필드를 읽으면 소유 캡처 "
+         "E_TYPE 대신 필드 위치에서 E_NAME을 낸다(docs/anomalies.md ANO-011)",
+         "docs/anomalies.md (ANO-011); compiler/prototype/engine.cpp (async_missing_member)",
+         "module m;\nstruct Store { id: i32; }\nfn main() {\n    let store = Store { id: 1 };\n"
+         "    let h = async |req: i32| { let n = store.nofield; };\n}\n",
+         (1, "", "$SRC:5:46: [E_NAME] `Store` has no field `nofield`\n")),
 )
 
 # ----- E_MATCH · E_UNIT · E_SPACE · E_PHI · E_MOVE -------------------------------------------------------
@@ -722,6 +973,21 @@ UNIT_CASES = (
          "module m;\nfn f(xs: [f64; 1]) {}\nfn main() { f([0.5[1]]); }\n",
          (1, "", "$SRC:3:15: [E_UNIT] argument 1 (`xs`) of `f` would erase the array element's dimensionless unit; "
                  "declare the element type as f64[1]\n")),
+    Case("E_UNIT-quantity-poly-dimension-mismatch", "Quantity 제약 자유 함수에 서로 다른 차원의 인자를 섞으면 E_UNIT으로 거부한다(#33)",
+         "docs/03-safety.md#35-단위-타입ucum; compiler/prototype/engine.cpp (specialize_quantity_function)",
+         "module m;\nfn approx_eq<Q: Quantity>(a: Q, b: Q, tol: Q) -> bool { a - b <= tol && b - a <= tol }\n"
+         "fn main() { let _ = approx_eq(5.0[mg], 5.0[mL], 0.1[mg]); }\n",
+         (1, "", "$SRC:3:40: [E_UNIT] argument 2 (`b`) of `approx_eq` expects f64[mg] but receives f64[mL]; cannot "
+                 "convert f64[mL] (length^3) to f64[mg] (mass): the units measure different quantities; convert only "
+                 "between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the "
+                 "missing units\n")),
+    Case("E_UNIT-quantity-poly-return-mismatch", "Quantity 제약 자유 함수의 반환 단위를 다른 차원 타입에 대입하면 E_UNIT으로 거부한다(#33)",
+         "docs/03-safety.md#35-단위-타입ucum; compiler/prototype/engine.cpp (specialize_quantity_function)",
+         "module m;\nfn scale<Q: Quantity>(a: Q, k: f64) -> Q { a * k }\n"
+         "fn main() { let bad: f64[mL] = scale(5.0[mg], 2.0); let _ = bad; }\n",
+         (1, "", "$SRC:3:32: [E_UNIT] let bad expects f64[mL] but receives f64[mg]; cannot convert f64[mg] (mass) to "
+                 "f64[mL] (length^3): the units measure different quantities; convert only between compatible units "
+                 "(e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the missing units\n")),
 )
 
 POINTS = "let a = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]); let b = Point3::<Ras>::new(1.0[mm], 2.0[mm], 3.0[mm]); "
@@ -736,14 +1002,23 @@ SPACE_CASES = (
          "module m;\nfn f(p: Point3<Lps>) {}\nfn main() { f(Point3::<Ras>::new(1.0[mm], 2.0[mm], 3.0[mm])); }\n",
          (1, "", "$SRC:3:15: [E_SPACE] argument 1 (`p`) of `f` expects Point3<Lps> but receives Point3<Ras>; transform "
                  "it explicitly, e.g. `Affine::<Ras,Lps>::flip_xy() * point`\n")),
-    Case("E_SPACE-transform-wrong-source", "결함 의심: 변환의 출발 좌표계가 점과 다를 때 안내하는 `Affine::<Lps,Lps>::flip_xy()`는 "
-         "그 자체가 E_SPACE(자기 자신으로 가는 변환)로 거부된다. 좌표계가 둘뿐이라 이 안내는 항상 자기 자신을 가리킨다. "
-         "현재 문구를 고정한다",
-         "compiler/prototype/engine.cpp:2670 (frame_name(right.frame), frame_name(left.target)); E_SPACE-affine-self-map",
+    Case("E_SPACE-transform-wrong-source", "변환의 출발 좌표계가 점과 다르면 거부하고, 점이 이미 목적 좌표계에 있다는 것과 "
+         "점의 좌표계에서 출발하는 변환(`Affine::<Lps,Ras>::flip_xy()`)을 안내한다. 두 안내는 모두 검사를 통과한다"
+         "(OK-transform-wrong-source-hints). 예전 안내 `Affine::<Lps,Lps>::flip_xy()`는 자기 자신으로 가는 변환이라 "
+         "E_SPACE-affine-self-map으로 거부됐다(docs/anomalies.md ANO-009)",
+         "compiler/prototype/engine.cpp (Affine * Point의 frame_name(right.frame), frame_name(left.frame)); "
+         "E_SPACE-affine-self-map",
          in_main("let t = Affine::<Ras, Lps>::flip_xy(); let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]); "
                  "let q = t * p;"),
-         (1, "", "$SRC:3:105: [E_SPACE] Affine<Ras,Lps> transforms points in Ras but the point is Point3<Lps>; use "
-                 "`Affine::<Lps,Lps>::flip_xy()` or transform the point into Ras first\n")),
+         (1, "", "$SRC:3:105: [E_SPACE] Affine<Ras,Lps> transforms points in Ras but the point is Point3<Lps>; the point "
+                 "is already in Lps, so drop the transform, or use `Affine::<Lps,Ras>::flip_xy()` to convert it into Ras\n")),
+    Case("OK-transform-wrong-source-hints", "E_SPACE-transform-wrong-source의 두 안내를 따른 소스(변환을 빼거나 "
+         "`Affine::<Lps,Ras>::flip_xy()`로 바꾼 소스)가 네 명령에서 모두 출력 없이 통과한다. 안내가 다시 거부되는 변환을 가리키면 "
+         "실패한다(docs/anomalies.md ANO-009)",
+         "compiler/prototype/engine.cpp (Affine * Point); E_SPACE-transform-wrong-source",
+         in_main("let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]); let q = p; "
+                 "let r = Affine::<Lps, Ras>::flip_xy() * p;"),
+         (0, "", "")),
     Case("E_SPACE-mixed-operator", "다른 좌표계의 점끼리 빼지 않는다",
          "compiler/prototype/engine.cpp:2686", in_main(POINTS + "let c = a - b;"),
          (1, "", "$SRC:3:121: [E_SPACE] operator `-` mixes Point3<Lps> and Point3<Ras>; points from different frames "
@@ -825,6 +1100,29 @@ PHI_CASES = (
 )
 
 MOVE_CASES = (
+    Case("E_BORROW-deref-move-out-of-borrow", "대여한 원소의 패턴이 묶은 이동 전용 값(소멸자가 있는 구조체)은 `*`로 꺼내 옮길 "
+         "수 없다. 받으면 같은 값의 소멸자가 두 번 돈다(#92)",
+         "docs/03-safety.md §3.2 1·2항; compiler/prototype/engine.cpp (check_dereference)",
+         GUARD + "enum Slot { Held(G) }\nfn main() {\n    var slots = Vec::<Slot>::new();\n"
+         "    slots.push(Slot::Held(G { label: \"a\" }));\n"
+         "    for s in &slots { match s { Slot::Held(g) => { let taken = *g; } } }\n}\n",
+         (1, "", "$SRC:7:64: [E_BORROW] cannot move `g` (&G) out of a shared borrow with `*`; only a bool, i32, i64, f32 or "
+                 "f64 value bound by a pattern on a borrowed value can be dereferenced\n")),
+    Case("E_BORROW-deref-borrowed-string", "대여한 원소의 패턴이 묶은 `String` 페이로드는 `*`로 꺼내 옮길 수 없고, "
+         "진단은 원래 타입 String을 적는다. 받으면 같은 문자열 버퍼를 두 소유자가 해제한다(#92)",
+         "docs/03-safety.md §3.2 1·2항; compiler/prototype/engine.cpp (check_dereference)",
+         "module m;\nenum Note { Text(String) }\nfn main() {\n    var all = Vec::<Note>::new();\n"
+         "    all.push(Note::Text(String::from(\"x\")));\n"
+         "    for n in &all { match n { Note::Text(s) => { let t = *s; } } }\n}\n",
+         (1, "", "$SRC:6:58: [E_BORROW] cannot move `s` (String) out of a shared borrow with `*`; only a bool, i32, i64, "
+                 "f32 or f64 value bound by a pattern on a borrowed value can be dereferenced\n")),
+    Case("E_LIFETIME-local-string-return", "지역 String의 대여 반환을 원본 & 위치에서 거부한다",
+         "docs/03-safety.md §3.2", 'module m;\nfn label() -> &str {\n    let s = String::from("x");\n    &s\n}\nfn main() {}\n',
+         (1, "", "$SRC:4:5: [E_LIFETIME] borrow of `s` outlives its local String owner. "
+          "Return an owned String or keep the borrow within its owner's scope\n")),
+    Case("E_BORROW-live-string-loan", "공유 대여 중인 String의 이동을 거부한다", "spec/claims.md CL-31",
+         in_main('    let owner = String::from("x");\n    let view = &owner;\n    let moved = owner;\n    io::println(view);'),
+         (1, "", "$SRC:5:17: [E_BORROW] cannot change 'owner' while a shared string reference is live\n")),
     Case("E_MOVE-use-after-move", "이동한 값을 다시 쓰면 두 번째 사용을 가리킨다",
          "spec/diagnostics.md (E_MOVE); examples/guards.sal:15 주석; compiler/prototype/ownership.cpp:475",
          GUARD + "fn take(g: G) {}\nfn main() { let g = G { label: \"a\" }; take(g); take(g); }\n",
@@ -1089,12 +1387,25 @@ RUNTIME_CASES = (
          "docs/usage.md#부호-있는-32비트-정수로-계산하기",
          in_main("let a: i32 = -2147483648; let b: i32 = -1; io::println(a / b);"),
          (1, "", "$SRC:3:58: [E_RUNTIME] i32 overflow in `/`\n"), RUNTIME),
+    Case("E_RUNTIME-i32-remainder-by-zero", "i32 0 나머지는 '/'와 같은 진단을 '%' 위치에서 보고한다",
+         "spec/diagnostics.md:24; compiler/prototype/i32.cpp",
+         in_main("let a: i32 = 7; let b: i32 = 0; io::println(a % b);"),
+         (1, "", "$SRC:3:47: [E_RUNTIME] i32 division by zero\n"), RUNTIME),
+    Case("E_RUNTIME-i32-min-remainder", "i32 최솟값 % -1은 '/'와 같이 넘침으로 보고한다",
+         "spec/diagnostics.md:24; compiler/prototype/i32.cpp",
+         in_main("let a: i32 = -2147483648; let b: i32 = -1; io::println(a % b);"),
+         (1, "", "$SRC:3:58: [E_RUNTIME] i32 overflow in `%`\n"), RUNTIME),
     Case("E_RUNTIME-i32-negate", "i32 최솟값의 단항 부정은 '-' 넘침이다",
          "spec/diagnostics.md:20", in_main("let a: i32 = -2147483648; io::println(-a);"),
          (1, "", "$SRC:3:39: [E_RUNTIME] i32 overflow in `-`\n"), RUNTIME),
     Case("E_RUNTIME-f64-division-by-zero", "f64 0 나눗셈", "compiler/prototype/engine.cpp:4073",
          in_main("let a = 1.0; let b = 0.0; io::println(a / b);"),
          (1, "", "$SRC:3:41: [E_RUNTIME] division by zero\n"), RUNTIME),
+    # 0.0 / 0.0은 무한대가 아니라 NaN이 된다. 제수 0 검사를 무한대 결과에만 걸면 NaN의 유한성 진단으로 바뀌어 이 사례가 실패한다.
+    Case("E_RUNTIME-f64-zero-over-zero", "f64 0.0 / 0.0도 NaN을 내지 않고 같은 0 나눗셈 진단으로 멈추며 뒤 문장을 실행하지 않는다",
+         "docs/03-safety.md#33-c의-ub를-하나씩-없애기 (ANO-007의 결정); compiler/prototype/engine.cpp",
+         in_main('io::println("before"); let a = 0.0; let b = 0.0; io::println(a / b); io::println("after");'),
+         (1, "before\n", "$SRC:3:64: [E_RUNTIME] division by zero\n"), RUNTIME),
     Case("E_RUNTIME-f64-overflow", "유한하지 않은 f64 곱셈 결과", "compiler/prototype/engine.cpp:4077",
          in_main("let a = 1e300; io::println(a * a);"),
          (1, "", "$SRC:3:30: [E_RUNTIME] numeric overflow: the result of `*` is not a finite f64\n"), RUNTIME),
@@ -1124,6 +1435,10 @@ RUNTIME_CASES = (
     Case("E_RUNTIME-index-negative", "음수 첨자", "spec/diagnostics.md:26",
          "module m;\nfn main() {\n    let xs = [1, 2, 3];\n    let i: i32 = -1;\n    io::println(xs[i]);\n}\n",
          (1, "", "$SRC:5:19: [E_RUNTIME] array index out of bounds\n"), RUNTIME),
+    Case("E_RUNTIME-vec-index-past-end", "Vec 길이와 같은 첨자는 여는 대괄호를 가리킨다",
+         "spec/diagnostics.md:26",
+         in_main("var xs = Vec::<i32>::new(); xs.push(1); let i: i32 = 1; io::println(xs[i]);"),
+         (1, "", "$SRC:3:71: [E_RUNTIME] Vec index out of bounds\n"), RUNTIME),
     Case("E_RUNTIME-assert", "거짓 assert는 앞선 출력을 남기고 assert 위치에서 보고한다",
          "spec/diagnostics.md:24", in_main('io::println("before"); assert(1 > 2);'),
          (1, "before\n", "$SRC:3:24: [E_RUNTIME] assertion failed\n"), RUNTIME),
@@ -1200,10 +1515,52 @@ MAX_ERRORS_CASES = (
          "compiler/prototype/parse.cpp:264 (resume)",
          'module m;\nfn a() { let x = 1 @ 2; }\nfn b() { let y = 12abc; }\nfn main() { let s = "\\q"; }\n',
          (1, "", "$SRC:2:20: [E_SYNTAX] unexpected character '@'; it is not part of the supported Salus syntax\n"
-                 "$SRC:3:20: [E_SYNTAX] malformed numeric literal: unexpected character after the number (digit "
-                 "separators, suffixes and hex literals are not supported; attach units as 5.0[mg])\n"
+                 "$SRC:3:20: [E_SYNTAX] malformed numeric literal: unexpected character after the number (numeric "
+                 "suffixes and exponent separators are not supported; attach units as 5.0[mg])\n"
                  r"$SRC:4:22: [E_SYNTAX] unknown escape sequence; supported escapes are \n \t \r \0 \\ \" \' and "
                  r"\u{XXXX}" + "\n"), ("check --max-errors 5",)),
+    Case("E_NAME-max-errors-generic-called-once", "부른 제네릭 메서드 본문의 오류는 특수화 검사에서 한 번만 나온다. "
+         "정의 지점 검사가 같은 진단을 다시 내지 않으며, 한도가 남아 있어 뒤 함수의 진단도 나온다",
+         "compiler/prototype/engine.cpp (unspecialized_generic_method)",
+         "module m;\nstruct Probe { fn echo<T>(&self, v: T) -> T { let x = undeclared_name; v } }\n"
+         "fn main() { let probe = Probe {}; let y = probe.echo::<i32>(7); }\nfn other() { let z: bool = 3; }\n",
+         (1, "", "$SRC:2:55: [E_NAME] unknown name `undeclared_name`; declare it with `let` or as a parameter before use\n"
+                 "$SRC:4:28: [E_TYPE] let z expects bool but receives f64\n"), ("check --max-errors 5",)),
+    Case("E_TYPE-max-errors-generic-nested-once", "부르지 않은 제네릭 메서드(call)가 다른 제네릭 메서드(inner)를 부르면 "
+         "inner 본문의 오류는 inner의 정의 지점 진단으로 한 번만 나온다. 정의 지점 진단은 다른 본문의 진단 뒤에 나온다",
+         "compiler/prototype/engine.cpp (definition_taint의 type_argument)",
+         "module m;\nstruct Probe {\n    fn call<T>(&self, v: T) -> T { self.inner::<T>(v) }\n"
+         "    fn inner<T>(&self, v: T) -> T { let x = undeclared_name; v }\n}\n"
+         "fn main() { let probe = Probe {}; }\nfn other() { let z: bool = 3; }\n",
+         (1, "", "$SRC:7:28: [E_TYPE] let z expects bool but receives f64\n"
+                 "$SRC:4:45: [E_NAME] unknown name `undeclared_name`; declare it with `let` or as a parameter before use\n"),
+         ("check --max-errors 5",)),
+    Case("E_NAME-max-errors-generic-after-probe", "시험 타입 하나만 닿는 문장을 통과하면 그 시험 타입에서 뒤 문장의 "
+         "`T`와 무관한 오류를 보고한다. a는 i32, b는 bool, c는 String에서만 둘째 문장에 이른다",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (check_generic_definition)",
+         "module m;\nstruct Probe {\n"
+         "    fn a<T>(&self, v: T) -> T { let n: i32 = v; let x = missing_a; v }\n"
+         "    fn b<T>(&self, v: T) -> T { let n: bool = v; let x = missing_b; v }\n"
+         "    fn c<T>(&self, v: T) -> T { let n: String = v; let x = missing_c; n }\n}\n"
+         "fn main() { let p = Probe {}; }\n",
+         (1, "", "$SRC:3:57: [E_NAME] unknown name `missing_a`" + "; declare it with `let` or as a parameter before use\n"
+                 "$SRC:4:58: [E_NAME] unknown name `missing_b`" + "; declare it with `let` or as a parameter before use\n"
+                 "$SRC:5:60: [E_NAME] unknown name `missing_c`" + "; declare it with `let` or as a parameter before use\n"),
+         ("check --max-errors 5",)),
+    Case("E_NAME-max-errors-generic-foreign-once", "부르지 않은 제네릭 메서드(use_box)의 닿지 않는 문장이 다른 제네릭 "
+         "메서드(Box<i32>의 get)를 특수화하다 실패해도 그 오류는 get의 몫이다. get의 정의 지점 진단으로 한 번만 나온다",
+         "compiler/prototype/engine.cpp (probe_foreign_failure_)",
+         "module m;\nstruct Box<T> { value: T; fn get(&self) -> T { let q = missing; self.value } }\n"
+         "struct Probe { fn use_box<T>(&self, v: T) -> T { let b = Box::<i32> { value: 1 }; let n = b.get(); v } }\n"
+         "fn main() {}\n",
+         (1, "", "$SRC:2:56: [E_NAME] unknown name `missing`" + "; declare it with `let` or as a parameter before use\n"),
+         ("check --max-errors 5",)),
+    Case("E_NAME-max-errors-generic-lazy-helper-once", "시험 특수화가 결과 타입을 추론하는 최상위 함수를 부르면 그 함수의 "
+         "본문 오류는 그 함수의 검사에서 한 번만 나온다(교차검증 F1(a))",
+         "compiler/prototype/engine.cpp (top_level_origin)",
+         "module m;\nfn helper() -> Result<_> { let q = missing; Ok(1) }\n"
+         "struct Probe { fn use_it<T>(&self, v: T) -> T { let _ = helper(); v } }\nfn main() { let p = Probe {}; }\n",
+         (1, "", "$SRC:2:36: [E_NAME] unknown name `missing`" + "; declare it with `let` or as a parameter before use\n"), ("check --max-errors 5",)),
     Case("E_TYPE-max-errors-per-function", "타입 진단은 함수마다 첫 오류 하나이며 선언 순서(b, a)로 나온다",
          "docs/usage.md#여러-진단을-한-번에-확인하기 (함수별 정적 오류)", TYPE_ERRORS,
          (1, "", "$SRC:3:24: [E_TYPE] let y expects bool but receives f64\n"
@@ -1225,22 +1582,34 @@ MAX_ERRORS_CASES = (
 # MIR_SWITCHES의 네 열거형 값마다 그 값을 담은 프로그램을 `run --engine mir`로 실행해 E_MIR 없이 정해진 출력이 나오는지
 # 고정한다. mir는 (switch 대상, "열거값 …")이며 열거값마다 맡은 행이 정확히 하나다(test_mir_cases_cover_each_value_once).
 # 한 행이 여러 값을 맡는 것은 같은 프로그램을 되풀이하지 않기 위해서다. 각 행의 값이 실제로 해당 switch에 닿는다는 것은
-# 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct는 e.kind switch(mir_lower.cpp:776)
+# 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct·Tuple은 e.kind switch(mir_lower.cpp:776)
 # 앞의 구조체 분기(:753)가, Method::Spawn·SpawnJob은 메서드 switch(:894) 앞의 전용 분기(:835, :857에서 반환)가 맡아 각
-# switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다). 이 표는 그 도달 여부를 다시 확인하지 않는다.
+# switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다. Cell 생성·읽기·쓰기는 스칼라 슬롯용
+# 전용 경로에서 낮춘다. 클로저 식과 Closure 타입은 지역 let에서 처리한다).
+# 이 표는 그 도달 여부를 다시 확인하지 않는다.
 MIR = ("run --engine mir",)
-MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:776·:894·:909 (네 switch)"
+MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:834·:967·:982 (네 switch)"
 
 MIR_CASES = (
+    Case("OK-mir-float-bounds", "명시 NaN, min/max와 is_nan/is_finite를 MIR이 낮춘다", MIR_BASIS,
+         in_main("assert(f64::NAN.min(4.0).is_nan()); assert(4.0[mg].is_finite()); io::println(2.0.max(4.0));"),
+         (0, "4\n", ""), MIR, mir=(("meta.method", "FloatMin FloatMax FloatIsNan FloatIsFinite"),)),
+    Case("OK-mir-return-expression", "match의 반환 식은 가장 안쪽 함수를 끝낸다", MIR_BASIS,
+         "module m;\nfn pick(flag: bool) -> i32 { match flag { true => return 7, false => 9 } }\n"
+         "fn main() { io::println(pick(true)); io::println(pick(false)); }\n",
+         (0, "7\n9\n", ""), MIR, mir=(("e.kind", "Return"),)),
+    Case("OK-mir-async-move", "소유 퓨처의 생성과 저장, await에서 본문 실행", MIR_BASIS,
+         "module m;\nasync fn main() { let value: i32 = 7; let pending = async move { value }; io::println(pending.await); }\n",
+         (0, "7\n", ""), MIR, mir=(("e.kind", "AsyncMove"),)),
     Case("OK-mir-scalars-and-branches", "스칼라 타입, 리터럴·이름·보간·사용자 함수 호출·단항·이항·변환·조건식·복합 대입, "
          "io::println을 MIR이 낮춘다", f"{MIR_BASIS}; docs/usage.md#부호-있는-32비트-정수로-계산하기",
          "module m;\nfn twice(n: i32) -> i32 { n * 2 }\nfn main() {\n    var total: i32 = 0;\n    total += twice(3);\n"
          "    let ratio = 1.5 * 2.0;\n    let flag = !(total > 5);\n    let label = \"n\";\n"
          "    if flag { io::println(\"small\"); } else { io::println(f\"{label}={total}\"); }\n"
-         "    io::println(total as f64 / ratio);\n    io::println(true);\n}\n",
+         "    io::println(total as f64 / ratio);\n    io::println(Some(true) ?? false);\n    ()\n}\n",
          (0, "n=6\n2\ntrue\n", ""), MIR,
          mir=(("type.kind", "Void Number Int32 Bool Text"),
-              ("e.kind", "Number String Name Format Call Unary Binary Cast Boolean If Assign"),
+              ("e.kind", "Number String Unit Name Format Call Unary Binary Cast Boolean If Assign Coalesce"),
               ("meta.builtin", "None Println"))),
     Case("OK-mir-loops", "while·while let·for, break·continue, 범위 식과 Range 타입을 MIR이 낮춘다",
          f"{MIR_BASIS}; examples/loops.sal",
@@ -1251,21 +1620,60 @@ MIR_CASES = (
          "    while let Next::More(v) = step(k) { io::println(v + 10); k += 1; }\n}\n",
          (0, "1\n3\n0\n1\n10\n11\n", ""), MIR,
          mir=(("type.kind", "Range"), ("e.kind", "While WhileLet For Break Continue Range"))),
-    Case("OK-mir-structs-and-patterns", "구조체·열거형 생성(식 switch 앞의 구조체 분기), 필드 읽기, .clone(), 가드 있는 match와 "
+    Case("OK-mir-loop-value", "값 있는 break로 끝나는 loop, i32 `%`, Vec 첨자 읽기를 MIR이 낮춘다", MIR_BASIS,
+         "module m;\nfn main() {\n    var xs = Vec::<i32>::new();\n    xs.push(9); xs.push(12);\n    var i: i32 = 0;\n"
+         "    let found = loop { if xs[i] % 4 == 0 { break i; } i += 1; };\n    io::println(found);\n}\n",
+         (0, "1\n", ""), MIR, mir=(("e.kind", "Loop"),)),
+    Case("OK-mir-structs-and-patterns", "구조체·열거형·튜플 생성(식 switch 앞의 구조체 분기), 필드 읽기, .clone(), 가드 있는 match와 "
          "if let을 MIR이 낮춘다", f"{MIR_BASIS}, :752 (구조체·변형 생성); examples/enum.sal",
          "module m;\nstruct Dose { mg: i32; label: str; }\nenum Kind { Bolus(i32), Drip }\nfn main() {\n"
          "    let d = Dose { mg: 5, label: \"a\" };\n    let copy = d.label.clone();\n    io::println(f\"{d.mg} {copy}\");\n"
          "    let k = Kind::Bolus(d.mg);\n"
          "    let text = match k { Kind::Bolus(n) if n > 3 => \"big\", Kind::Bolus(n) => \"small\", Kind::Drip => \"drip\" };\n"
-         "    io::println(text);\n    if let Kind::Drip = Kind::Drip { io::println(\"drip\"); }\n}\n",
-         (0, "5 a\nbig\ndrip\n", ""), MIR,
-         mir=(("type.kind", "Struct"), ("e.kind", "Match IfLet Construct Field"), ("meta.method", "Clone"))),
+         "    io::println(text);\n    if let Kind::Drip = Kind::Drip { io::println(\"drip\"); }\n"
+         "    let maybe: Dose? = Some(Dose { mg: 5, label: \"a\" });\n"
+         "    if let Some(5) = maybe?.mg {}\n    let (number, _) = (7, true); io::println(number);\n}\n",
+         (0, "5 a\nbig\ndrip\n7\n", ""), MIR,
+         mir=(("type.kind", "Struct"), ("e.kind", "Match IfLet Construct Field OptionalChain ChainValue Tuple"),
+              ("meta.method", "Clone"))),
     Case("OK-mir-arrays", "배열 리터럴·반복 배열·첨자와 .len() 메서드 식을 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md#고정-길이-배열에서-원소-읽기",
          "module m;\nfn main() {\n    let a = [3, 4, 5];\n    let z = [0.5; 2];\n    io::println(a[2]);\n"
          "    io::println(a.len());\n    io::println(z[1]);\n}\n",
          (0, "5\n3\n0.5\n", ""), MIR,
          mir=(("type.kind", "Array"), ("e.kind", "Array Repeat Index Method"), ("meta.method", "Len"))),
+    Case("OK-mir-vector", "Vec의 빈 생성과 원소 추가·길이 읽기·삭제·보존을 MIR이 낮춘다", MIR_BASIS,
+         "module m;\nfn main() { var values = Vec::<i32>::new(); values.push(7); io::println(values.len()); "
+         "values.retain(|value| value > 0); io::println(values.remove(0)); }\n",
+         (0, "1\n7\n", ""), MIR,
+         mir=(("meta.builtin", "VecNew"), ("meta.method", "VecPush VecLen VecRemove VecRetain"))),
+    Case("OK-mir-arc", "Arc 생성·복제와 공유 수신자 전달을 MIR이 낮춘다", MIR_BASIS,
+         "module m;\nstruct Held { fn code(&self) -> i32 { 7 } }\n"
+         "fn main() { let first = Arc::new(Held {}); let second = first.clone(); io::println(second.code()); }\n",
+         (0, "7\n", ""), MIR, mir=(("meta.builtin", "ArcNew"), ("meta.method", "ArcClone"))),
+    Case("OK-mir-f32", "binary32의 리터럴과 산술은 float 슬롯을 사용한다", MIR_BASIS,
+         "module m;\nfn inc(x: f32) -> f32 { x + 1 }\nfn main() { io::println(inc(16777216)); }\n",
+         (0, "16777216\n", ""), MIR, mir=(("type.kind", "Float32"),)),
+    Case("OK-mir-loinc-literal", "검사한 LOINC 리터럴의 코드를 보존한다", MIR_BASIS,
+         'module m;\nfn main() { io::println(loinc!("12345-5")); }\n',
+         (0, "12345-5\n", ""), MIR, mir=(("type.kind", "LoincCode"), ("e.kind", "CodeLiteral"))),
+    Case("OK-mir-snomed-literal", "검사한 SCTID의 18자리 코드를 보존한다", MIR_BASIS,
+         'module m;\nfn main() { io::println(snomed!("999999990989121104")); }\n',
+         (0, "999999990989121104\n", ""), MIR, mir=(("type.kind", "SnomedCode"),)),
+    Case("OK-mir-kcd-literals", "KCD 두 판의 코드를 원래 자릿수로 낮춘다", MIR_BASIS,
+         'module m;\nfn main() { io::println(kcd!("H26.00", edition: 8)); io::println(kcd!("H26.000", edition: 9)); }\n',
+         (0, "H26.00\nH26.000\n", ""), MIR, mir=(("type.kind", "Kcd8Code Kcd9Code"),)),
+    Case("OK-mir-integer-range-type", "범위 타입의 검사 생성자와 Copy 스칼라 페이로드를 낮춘다", MIR_BASIS,
+         "module m;\ntype Window = u16 in 1..=7;\n"
+         "fn main() { if let Ok(n) = Window::new(7) { io::println(n); } }\n",
+         (0, "7\n", ""), MIR, mir=(("type.kind", "RangeValue"), ("meta.builtin", "BoundedRangeNew"))),
+    Case("OK-mir-integer-range-from-str", "정수 범위 타입의 외부 문자열 역직렬화와 ParseError 분기를 낮춘다", MIR_BASIS,
+         "module m;\ntype Window = u16 in 1..=7;\n"
+         'fn main() { if let Ok(n) = Window::from_str("7") { io::println(n); } }\n',
+         (0, "7\n", ""), MIR, mir=(("meta.builtin", "BoundedRangeFromStr"),)),
+    Case("OK-mir-duration", "명시적 초 변환은 반올림 후 i64[ns]를 반환한다", MIR_BASIS,
+         "module m;\nfn main() { io::println(Duration::from_secs_f64(0.5, round: Nearest)); }\n",
+         (0, "500000000 ns\n", ""), MIR, mir=(("meta.builtin", "DurationFromSeconds"),)),
     Case("OK-mir-channel-task", "채널 생성·송수신, task::scope와 s.spawn(메서드 switch 앞의 Spawn 분기), .await를 MIR이 낮춘다",
          f"{MIR_BASIS}, :835 (Spawn·SpawnJob 분기); docs/usage.md#채널의-수신-순서-확인하기",
          "module m;\nasync fn give(out: Channel<i32>) { out.send(7).await; }\nasync fn main() {\n"
@@ -1287,6 +1695,45 @@ MIR_CASES = (
          "    io::println(cell.load());\n}\n",
          (0, "5\n", ""), MIR,
          mir=(("type.kind", "Atomic"), ("meta.method", "AtomicLoad AtomicStore"), ("meta.builtin", "AtomicNew"))),
+    Case("OK-mir-owned-cell", "Cell<i32> 생성·정수 읽기·쓰기와 소유 이동을 MIR의 스칼라 슬롯으로 낮춘다",
+         f"{MIR_BASIS}, :891 (소유 셀); review/p1a-semantics/README.md",
+         "module m;\nfn main() {\n    let cell: Cell<i32> = Cell::new(2);\n"
+         "    let moved = cell;\n    moved.set(moved.get() + 3);\n    io::println(moved.get());\n}\n",
+         (0, "5\n", ""), MIR,
+         mir=(("type.kind", "Cell"), ("meta.method", "CellGet CellSet"), ("meta.builtin", "CellNew"))),
+    Case("OK-mir-shared-cell", "공유 셀 인자는 소유자의 저장 위치를 함께 읽고 변경한다",
+         "compiler/prototype/mir_lower.cpp (CellAddress/CellRead/CellWrite); review/p1a-semantics/README.md",
+         "module m;\nfn bump(r: &Cell<i32>) { r.set(r.get() + 3); }\n"
+         "fn main() { let cell = Cell::new(4); let alias = &cell; bump(alias); io::println(cell.get()); }\n",
+         (0, "7\n", ""), MIR, mir=(("type.kind", "CellRef"),)),
+    Case("OK-mir-move-closure", "이동 클로저 호출 사이에 자신의 Cell 변경을 보존한다",
+         "compiler/prototype/mir_lower.cpp (클로저 캡처 슬롯과 지역 호출); review/p1a-semantics/README.md",
+         "module m;\nfn main() {\n    let cell = Cell::new(2);\n"
+         "    let advance = move |delta: i32| { cell.set(cell.get() + delta); cell.get() };\n"
+         "    io::println(advance(3));\n    io::println(advance(7));\n}\n",
+         (0, "5\n12\n", ""), MIR, mir=(("type.kind", "Closure"), ("e.kind", "MoveClosure"))),
+    Case("OK-mir-closure", "비캡처 클로저를 지역 이름으로 호출하고 즉시 호출의 매개변수 타입을 추론한다",
+         "compiler/prototype/mir_lower.cpp (클로저 지역 바인딩과 호출); docs/02-syntax.md#29-클로저와-파이프라인",
+         "module m;\nfn main() {\n    let twice = |n: i32| n + n;\n"
+         "    let n: i32 = 3;\n    io::println(twice((|item| item)(n)));\n}\n",
+         (0, "6\n", ""), MIR, mir=(("e.kind", "Closure"),)),
+    Case("OK-mir-small-unsigned", "u8와 u16은 서로 다른 슬롯이며 부호 없는 확장이 값을 보존한다",
+         "docs/02-syntax.md#23-바인딩과-기본-타입",
+         "module m;\nfn main() { let small: u8 = 255; let wide = small as u16; io::println(wide); }\n",
+         (0, "255\n", ""), MIR, mir=(("type.kind", "UInt8 UInt16"),)),
+    Case("OK-mir-u32", "u32는 높은 비트를 보존하고 f64로 무손실 변환한다",
+         "docs/02-syntax.md#23-바인딩과-기본-타입",
+         "module m;\nfn main() { const WORD: u32 = 65536 * 32768; io::println(WORD as f64); }\n",
+         (0, "2147483648\n", ""), MIR, mir=(("type.kind", "UInt32"),)),
+    Case("OK-mir-i64-into", "음수 i32의 부호를 넓은 타입에 보존한다",
+         "docs/02-syntax.md#23-바인딩과-기본-타입",
+         "module m;\nfn main() { let signed: i32 = -15; let widened: i64 = signed.into(); io::println(widened); }\n",
+         (0, "-15\n", ""), MIR, mir=(("type.kind", "Int64"), ("meta.method", "Into"))),
+    Case("OK-mir-checked-result", "checked conversion and successful propagation produce a byte",
+         "docs/02-syntax.md#23-바인딩과-기본-타입",
+         "module m;\nfn f() -> Result<void> { let n = u8::try_from(255)?; io::println(n); }\n"
+         "fn main() { let _ = f(); }\n",
+         (0, "255\n", ""), MIR, mir=(("e.kind", "Propagate"), ("meta.builtin", "TryFromU8"))),
     Case("OK-mir-virtual-clock", "time::sleep_until·time::now와 기한이 지난 task::timeout_at(false)을 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md#가상-시계로-타임아웃-재현하기",
          "module m;\nasync fn main() {\n    time::sleep_until(3).await;\n    io::println(time::now());\n"
@@ -1312,12 +1759,13 @@ MIR_CASES = (
          "module m;\nfn main() {\n    trace::audit(\"start\");\n    assert(1 < 2);\n    io::println(\"checked\");\n}\n",
          (0, "checked\n", "audit:start\n"), MIR,
          mir=(("meta.builtin", "TraceAudit Assert"),)),
-    Case("OK-mir-read-line-text", "io::read_line과 text:: 연산 넷을 MIR이 낮춘다", f"{MIR_BASIS}; docs/usage.md#실행-중-표준-입력에서-읽기",
-         "module m;\nfn main() {\n    let line = io::read_line();\n    let row = text::field(line, \"\\n\", 0);\n"
-         "    io::println(text::field(row, \",\", 1));\n    io::println(text::field_count(row, \",\"));\n"
-         "    io::println(text::byte_len(row));\n    io::println(text::contains_only(row, \"ab,\"));\n}\n",
-         (0, "ba\n2\n5\ntrue\n", ""), MIR, stdin=b"ab,ba\n",
-         mir=(("meta.builtin", "ReadLine TextField TextFieldCount TextByteLen TextContainsOnly"),)),
+    Case("OK-mir-read-line-text", "io::read_line, String::from, 공유 String 대여와 text:: 연산을 MIR이 낮춘다",
+         f"{MIR_BASIS}; docs/usage.md#실행-중-표준-입력에서-읽기",
+         "module m;\nfn main() {\n    let line = io::read_line();\n    let row = String::from(text::field(line, \"\\n\", 0));\n"
+         "    let view = &row;\n    io::println(text::field(view, \",\", 1));\n    io::println(text::field_count(view, \",\"));\n"
+         "    io::println(text::byte_len(view));\n    io::println(text::contains_only(view, \"ab,\"));\n}\n",
+         (0, "ba\n2\n5\ntrue\n", ""), ("run", *MIR), stdin=b"ab,ba\n",
+         mir=(("meta.builtin", "ReadLine StringFrom TextField TextFieldCount TextByteLen TextContainsOnly"),)),
     Case("OK-mir-binary-io", "MIR이 바이트와 루프백 자원 타입, 대여 호출과 명시 해제를 낮춘다",
          f"{MIR_BASIS}; compiler/prototype/live_io.cpp",
          "module m;\nfn types(listener: &mut TcpListener, stream: &mut TcpStream) {}\n"
@@ -1338,6 +1786,21 @@ MIR_CASES = (
          mir=(("type.kind", "Never"), ("e.kind", "Block"), ("meta.method", "None"))),
 )
 
+DOCUMENTATION_CASES = (
+    Case("E_DOC_FRAGMENT-omitted-field", "생략 구조체의 필드가 쓰인 위치와 fragment 표지 요구를 보고한다",
+         "docs/08-roadmap.md §8.6", None,
+         (1, "", "$SRC:3:31: [E_DOC_FRAGMENT] field `count` of struct `Sample` needs its omitted declaration. "
+          "Declare the field or mark the document example as a fragment\n"),
+         commands=("check --library --doc-omissions --stdin",),
+         stdin=b"module doc;\nstruct Sample { ... }\nfn f(sample: Sample) { sample.count; }\n"),
+    Case("OK-doc-omissions-generic-method", "문서 검사에서는 시험 특수화도 생략 본문을 받는다. 부르지 않은 제네릭 메서드 "
+         "안의 `struct L { ... }`를 E_SYNTAX로 거부하지 않는다",
+         "compiler/prototype/engine.cpp (probe_generic_definition의 doc_omissions_)", None, (0, "", ""),
+         commands=("check --library --doc-omissions --stdin",),
+         stdin=b"module doc;\nstruct Probe { fn f<T>(&self, v: T) -> T { struct L { ... } v } }\n"),
+)
+
+
 # ----- 표 등록부 ------------------------------------------------------------------------------------
 # 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
 #   test_case_tables_are_registered  모듈의 Case 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
@@ -1355,6 +1818,7 @@ SUITES = {
     "test_project_manifest": (PROJECT_CASES,),
     "test_runtime": (RUNTIME_CASES,),
     "test_max_errors": (MAX_ERRORS_CASES,),
+    "test_documentation": (DOCUMENTATION_CASES,),
     "test_mir_lowers_every_enum_value": (MIR_CASES,),
 }
 
@@ -1379,8 +1843,6 @@ def substitute(text, places):
 # ----- 메타 시험의 예외 목록 ---------------------------------------------------------------------------
 
 PLANNED = {  # spec/diagnostics.md 표에 있으나 아직 구현하지 않았다. 구현되면 소스에 나타나 시험이 실패한다.
-    "E_LIFETIME": "P1a 예정(spec/diagnostics.md:16)",
-    "E_BORROW": "P1a 예정(spec/diagnostics.md:17)",
     "E_PROFILE": "A/B는 P5, Class C는 장기 로드맵(spec/diagnostics.md:18)",
 }
 NOT_CATALOGUED = {  # 소스에 있지만 이 카탈로그에서 출력으로 고정하지 않는 코드와 이유
@@ -1611,6 +2073,9 @@ class DiagnosticsCatalog(unittest.TestCase):
         self.run_registered()
 
     def test_max_errors(self):
+        self.run_registered()
+
+    def test_documentation(self):
         self.run_registered()
 
     def test_mir_lowers_every_enum_value(self):

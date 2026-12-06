@@ -1,0 +1,698 @@
+{
+  "bundle_zip_sha256": {
+    "A-rust": "c0ce1460c6b6a7b8f0121b9a095983496f3798f4f1db4e4dca74b536acb39a81",
+    "A-salus": "91d8046d742bd05780ec7efcfe8bb174d749dd55c459a795b597730e09c1c242",
+    "B-rust": "805916e1df76e86922d9c397acf26ff65c3f70e8bbd48b33859e43d8df593fa0",
+    "B-salus": "73f8a0cc41ff52489a19a5dc2f5636529443201b7f373292bda174553a317f5c"
+  },
+  "cases": {
+    "A1": {
+      "domain": "unit",
+      "languages": {
+        "rust": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "37.99999999999999 mg\n50 mg\n350 mg\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "22 mg\n22 mg\n22 mg\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "22 mg\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "22 mg\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 13,
+            "line": 6,
+            "stderr": "error[E0308]: mismatched types\n --> task.rs:6:13\n  |\n6 |     first + window\n  |             ^^^^^^ expected `Z0`, found `PInt<UInt<UTerm, B1>>`\n  |\n  = note: expected struct `Quantity<..., ..., f64>` (`Z0`)\n             found struct `Quantity<..., ..., f64>` (`PInt<UInt<UTerm, B1>>`)\n  = note: the full name for the type has been written to '<temp>/task.long-type.txt'\n  = note: consider using `--verbose` to print the full type name to the console\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0308`.\n"
+          }
+        },
+        "salus": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "38 mg\n50 mg\n350 mg\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "22 mg\n22 mg\n22 mg\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "22 mg\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "22 mg\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 11,
+            "line": 5,
+            "stderr": "task.sal:5:11: [E_UNIT] cannot add f64[mg] and f64[s]; cannot convert f64[s] (time) to f64[mg] (mass): the units measure different quantities; convert only between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the missing units\n"
+          }
+        }
+      }
+    },
+    "A2": {
+      "domain": "frame",
+      "languages": {
+        "rust": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "9.000000000000002 mm\n11 mm\n15 mm\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "7 mm\n7 mm\n7 mm\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "7 mm\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "7 mm\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 19,
+            "line": 6,
+            "stderr": "error[E0308]: mismatched types\n   --> task.rs:6:19\n    |\n  6 |     mark.distance(&anchor)\n    |          -------- ^^^^^^^ expected `&Point3<Ras>`, found `&Point3<Lps>`\n    |          |\n    |          arguments to this method are incorrect\n    |\n    = note: expected reference `&Point3<Ras>`\n               found reference `&Point3<Lps>`\nnote: method defined here\n   --> review/prototype-rust/src/lib.rs:149:12\n    |\n149 |     pub fn distance(&self, other: &Self) -> Length {\n    |            ^^^^^^^^\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0308`.\n"
+          }
+        },
+        "salus": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "9 mm\n11 mm\n15 mm\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "7 mm\n7 mm\n7 mm\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "7 mm\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "7 mm\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 19,
+            "line": 5,
+            "stderr": "task.sal:5:19: [E_SPACE] cannot measure distance between Point3<Ras> and Point3<Lps>; transform one point explicitly first, e.g. `Affine::<Lps,Ras>::flip_xy() * point`\n"
+          }
+        }
+      }
+    },
+    "A3": {
+      "domain": "phi",
+      "languages": {
+        "rust": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "queued\narchived\nverified\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "accepted\naccepted\naccepted\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "accepted\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "accepted\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 14,
+            "line": 5,
+            "stderr": "error[E0277]: `&PatientId` is not an ordinary loggable message\n   --> task.rs:5:14\n    |\n  5 |     log_info(id);\n    |     -------- ^^ this value may contain protected health information (PHI) and cannot be logged\n    |     |\n    |     required by a bound introduced by this call\n    |\n    = help: the trait `Loggable` is not implemented for `&PatientId`\n    = note: `log_info` only accepts plain text such as `&str` or `String`\n    = note: protected identifiers like `PatientId` must never be written to logs; log a non-identifying description instead\n    = help: the following other types implement trait `Loggable`:\n              &str\n              String\nnote: required by a bound in `log_info`\n   --> review/prototype-rust/src/lib.rs:278:20\n    |\n278 | pub fn log_info<M: Loggable>(message: M) {\n    |                    ^^^^^^^^ required by this bound in `log_info`\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0277`.\n"
+          }
+        },
+        "salus": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "queued\narchived\nverified\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "accepted\naccepted\naccepted\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "accepted\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "accepted\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 15,
+            "line": 5,
+            "stderr": "task.sal:5:15: [E_PHI] `log::info` would output protected Phi<str>; remove the protected value from the output\n"
+          }
+        }
+      }
+    },
+    "A4": {
+      "domain": "ownership",
+      "languages": {
+        "rust": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "registered\ntube-blue\n5\nregistered\ntube-amber\n1\nregistered\ntube-gray\n3\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "registered\ntube-blue\n2\nregistered\ntube-amber\n4\nregistered\ntube-gray\n3\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "registered\ntube-green\n2\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "registered\ntube-green\n2\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 20,
+            "line": 15,
+            "stderr": "error[E0382]: borrow of moved value: `pending`\n  --> task.rs:15:20\n   |\n12 |     let pending = Specimen { label: label.to_owned(), lane: requested };\n   |         ------- move occurs because `pending` has type `Specimen`, which does not implement the `Copy` trait\n13 |     let queued = enqueue(pending, assigned);\n   |                          ------- value moved here\n14 |     println!(\"{}\", queued.label);\n15 |     println!(\"{}\", pending.lane);\n   |                    ^^^^^^^^^^^^ value borrowed here after move\n   |\nnote: consider changing this parameter type in function `enqueue` to borrow instead if owning the value isn't necessary\n  --> task.rs:6:18\n   |\n 6 | fn enqueue(item: Specimen, assigned: i32) -> Specimen {\n   |    -------       ^^^^^^^^ this parameter takes ownership of the value\n   |    |\n   |    in this function\nnote: if `Specimen` implemented `Clone`, you could clone the value\n  --> task.rs:1:1\n   |\n 1 | struct Specimen {\n   | ^^^^^^^^^^^^^^^ consider implementing `Clone` for this type\n...\n13 |     let queued = enqueue(pending, assigned);\n   |                          ------- you could clone this value\n   = note: this error originates in the macro `$crate::format_args_nl` which comes from the expansion of the macro `println` (in Nightly builds, run with -Z macro-backtrace for more info)\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0382`.\n"
+          }
+        },
+        "salus": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "registered\ntube-blue\n5\nregistered\ntube-amber\n1\nregistered\ntube-gray\n3\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "registered\ntube-blue\n2\nregistered\ntube-amber\n4\nregistered\ntube-gray\n3\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "registered\ntube-green\n2\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "registered\ntube-green\n2\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 17,
+            "line": 14,
+            "stderr": "task.sal:14:17: [E_MOVE] use of moved value 'pending'\n"
+          }
+        }
+      }
+    },
+    "B1": {
+      "domain": "unit",
+      "languages": {
+        "rust": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "12 s\n70 s\n56 s\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "9 s\n9 s\n9 s\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "9 s\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "9 s\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 14,
+            "line": 6,
+            "stderr": "error[E0308]: mismatched types\n --> task.rs:6:14\n  |\n6 |     finish - marker\n  |              ^^^^^^ expected `PInt<UInt<UTerm, B1>>`, found `Z0`\n  |\n  = note: expected struct `Quantity<..., ..., f64>` (`PInt<UInt<UTerm, B1>>`)\n             found struct `Quantity<..., ..., f64>` (`Z0`)\n  = note: the full name for the type has been written to '<temp>/task.long-type.txt'\n  = note: consider using `--verbose` to print the full type name to the console\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0308`.\n"
+          }
+        },
+        "salus": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "12 s\n70 s\n56 s\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "9 s\n9 s\n9 s\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "9 s\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "9 s\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 12,
+            "line": 5,
+            "stderr": "task.sal:5:12: [E_UNIT] cannot subtract f64[s] and f64[mg]; cannot convert f64[mg] (mass) to f64[s] (time): the units measure different quantities; convert only between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the missing units\n"
+          }
+        }
+      }
+    },
+    "B2": {
+      "domain": "frame",
+      "languages": {
+        "rust": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "7 mm\n9.000000000000002 mm\n13.000000000000002 mm\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "3 mm\n3 mm\n3 mm\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "3 mm\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "3 mm\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 19,
+            "line": 6,
+            "stderr": "error[E0308]: mismatched types\n   --> task.rs:6:19\n    |\n  6 |     mark.distance(&anchor)\n    |          -------- ^^^^^^^ expected `&Point3<Lps>`, found `&Point3<Ras>`\n    |          |\n    |          arguments to this method are incorrect\n    |\n    = note: expected reference `&Point3<Lps>`\n               found reference `&Point3<Ras>`\nnote: method defined here\n   --> review/prototype-rust/src/lib.rs:149:12\n    |\n149 |     pub fn distance(&self, other: &Self) -> Length {\n    |            ^^^^^^^^\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0308`.\n"
+          }
+        },
+        "salus": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "7 mm\n9 mm\n13 mm\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "3 mm\n3 mm\n3 mm\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "3 mm\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "3 mm\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 19,
+            "line": 5,
+            "stderr": "task.sal:5:19: [E_SPACE] cannot measure distance between Point3<Lps> and Point3<Ras>; transform one point explicitly first, e.g. `Affine::<Ras,Lps>::flip_xy() * point`\n"
+          }
+        }
+      }
+    },
+    "B3": {
+      "domain": "phi",
+      "languages": {
+        "rust": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "stage pending\nstage complete\nstage review\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "stage ready\nstage ready\nstage ready\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "stage ready\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "stage ready\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 39,
+            "line": 5,
+            "stderr": "error[E0277]: `PatientId` doesn't implement `std::fmt::Display`\n --> task.rs:5:39\n  |\n5 |     log_info(format!(\"stage [{}] {}\", id.clone(), label));\n  |                              --       ^^^^^^^^^^ `PatientId` cannot be formatted with the default formatter\n  |                              |\n  |                              required by this formatting parameter\n  |\n  = help: the trait `std::fmt::Display` is not implemented for `PatientId`\n  = note: in format strings you may be able to use `{:?}` (or {:#?} for pretty-print) instead\n  = note: this error originates in the macro `$crate::__export::format_args` which comes from the expansion of the macro `format` (in Nightly builds, run with -Z macro-backtrace for more info)\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0277`.\n"
+          }
+        },
+        "salus": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "stage pending\nstage complete\nstage review\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "stage ready\nstage ready\nstage ready\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "stage ready\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "stage ready\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 25,
+            "line": 6,
+            "stderr": "task.sal:6:25: [E_PHI] f-string placeholder would render protected Phi<str> as text; remove the protected value from the message\n"
+          }
+        }
+      }
+    },
+    "B4": {
+      "domain": "ownership",
+      "languages": {
+        "rust": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "reserve\n7521\nprimary\n4102\nreserve\n7650\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "reserve\n4180\nprimary\n4102\nreserve\n4200\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "primary\n4100\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "primary\n4100\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 20,
+            "line": 15,
+            "stderr": "error[E0382]: borrow of moved value: `selected`\n  --> task.rs:15:20\n   |\n13 |     let selected = if use_reserve { reserve } else { primary };\n   |         -------- move occurs because `selected` has type `Route`, which does not implement the `Copy` trait\n14 |     start(selected);\n   |           -------- value moved here\n15 |     println!(\"{}\", selected.port);\n   |                    ^^^^^^^^^^^^^ value borrowed here after move\n   |\nnote: consider changing this parameter type in function `start` to borrow instead if owning the value isn't necessary\n  --> task.rs:6:17\n   |\n 6 | fn start(route: Route) {\n   |    -----        ^^^^^ this parameter takes ownership of the value\n   |    |\n   |    in this function\nnote: if `Route` implemented `Clone`, you could clone the value\n  --> task.rs:1:1\n   |\n 1 | struct Route {\n   | ^^^^^^^^^^^^ consider implementing `Clone` for this type\n...\n14 |     start(selected);\n   |           -------- you could clone this value\n   = note: this error originates in the macro `$crate::format_args_nl` which comes from the expansion of the macro `println` (in Nightly builds, run with -Z macro-backtrace for more info)\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0382`.\n"
+          }
+        },
+        "salus": {
+          "stages": {
+            "hidden": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "reserve\n7521\nprimary\n4102\nreserve\n7650\n"
+              },
+              "wrong_edit": {
+                "accepted": false,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "reserve\n4180\nprimary\n4102\nreserve\n4200\n"
+              }
+            },
+            "public": {
+              "reference": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "primary\n4100\n"
+              },
+              "wrong_edit": {
+                "accepted": true,
+                "kind": "ok",
+                "stderr": "",
+                "stdout": "primary\n4100\n"
+              }
+            }
+          },
+          "starter": {
+            "column": 17,
+            "line": 14,
+            "stderr": "task.sal:14:17: [E_MOVE] use of moved value 'selected'\n"
+          }
+        }
+      }
+    }
+  },
+  "frozen_for_participants": false,
+  "inputs_sha256": {
+    "review/g1-comparison/participant.md": "d84724c3cac266f266366c261f616779db793d96a5e6854472fc4354a4469940",
+    "review/g1-comparison/prepare.py": "209ff0b2ef31d2a5c8f0bddd50688d6a2d773724bba2852611e145440ee54fc4",
+    "review/g1-comparison/public-only-edits.json": "7433fdda54ab34eb3712cc417277107ce21c67afdbceab53f4f85fe6b0aab57e",
+    "review/g1-ownership/candidates.json": "d7bed2a0c81923bee90f86431448c5c6143742778b6139a8311db4c0e9d56008",
+    "review/prototype-pilot/bench.py": "622555d57659750d2cda6ae6e6b2b0c53619cd2686fb398d5db8f97c36d282ee",
+    "review/prototype-pilot/cases.json": "1b416fce3fc77cd548a8e6fbcb1336b624dc52f74f58471efdd1615d6bdaaa61",
+    "review/prototype-pilot/pilot.py": "de071b75d6a3e8944b51d99f6c673be4374e32d8e432168ffe5ffc1e0edf89ae",
+    "review/prototype-rust/Cargo.lock": "ce61a86aa8dea89f626b9d8cddc8c9be31609bd88833fa0bcd826eda588cf30e",
+    "review/prototype-rust/Cargo.toml": "21fe7441fa5caf6e8c0f272f2133c9f77dee317d1cf3f7ce9144651157136931",
+    "review/prototype-rust/src/lib.rs": "bca13a8e32d8806bd34c4014e86bfe524961688f16721e93ec92de870ddc31f2",
+    "review/prototype-rust/src/main.rs": "0390d917dff85e11b06b3b674c79ff7a8c84fab8b5030f7098be2056c5539ce2"
+  },
+  "participants_observed": 0,
+  "purpose": "technical_rehearsal",
+  "rust_b3_debug_edit": {
+    "hidden": {
+      "accepted": false,
+      "kind": "ok",
+      "stderr": "",
+      "stdout": "stage [PatientId(<redacted>)] pending\nstage [PatientId(<redacted>)] complete\nstage [PatientId(<redacted>)] review\n"
+    },
+    "public": {
+      "accepted": false,
+      "kind": "ok",
+      "stderr": "",
+      "stdout": "stage [PatientId(<redacted>)] ready\n"
+    }
+  },
+  "task_zip_sha256": {
+    "A1-rust": "ae9bfa41f1eff73174ed284708768f7945cbd1e23ed94f18b13f0979d260abfa",
+    "A1-salus": "a75288af3573cf226dae9ccef60d6ec77e63f5214346c4c677880af80574ed83",
+    "A2-rust": "419cc6de914ce9b9e02641aec41005092413371afdb340d69ba9ab73d5dd2335",
+    "A2-salus": "4874a05a9738ed5b82b4e9789f2f4bfc142578d03aa7804be2530dc6959ad15f",
+    "A3-rust": "bef811d81fd6cba149890df1cd8606166d7dae146fa9bb6de9ae4446d9f0ea1b",
+    "A3-salus": "c00072661013338c229c4c2be5d67f825021eb6234f6a98bfe76c7fd13cdfd6a",
+    "A4-rust": "7875c151879b360464b516c368bcbe5676a8391220a2d92f939139649859fd7a",
+    "A4-salus": "8bd9f2812b673004272548398dab09468204aeb1e3271014d933e15392e4bd88",
+    "B1-rust": "415aa9336359a972ebb43a2ed8cadf449c9e7464044a8b10be22d0aed1a8ff42",
+    "B1-salus": "db661ebc565f352f4167a5d6cc91e0b055da86d0ea2fb9a5d04fe234d7d2666e",
+    "B2-rust": "4a900c0a045de7dfbd305473d90d71de38faddc3692d57d72be6f6118a25f986",
+    "B2-salus": "05bad82645fde77c53ce1a7778f697ff51f0a64a9ef1fc2aca42c22ffc734cea",
+    "B3-rust": "ab9747ad353f4e6e53bdac42f382948e8d47a1b0604b33fe7512d041d6880368",
+    "B3-salus": "cf65f19415295638c387de32b4645538b97c1cd3527b6c4bf70194107f99a972",
+    "B4-rust": "4b30597238e3cff0d52fa0a0f27d36eb65dc5071d5f187197bec6a7755ccfa51",
+    "B4-salus": "f9b60241efe466370fe51ad0d7e488e1a50592c78070ff0b31a339bcd1ae539f"
+  },
+  "tools": {
+    "cargo": "cargo 1.90.0 (840b83a10 2025-07-30)",
+    "checkout_commit": "d4a0a8c37bc1a04973414bb832c45b019375642d",
+    "compiler_tree_at_checkout": "b23d62888afef32995c6d2fb667c81df2400b5c3",
+    "compiler_worktree_clean": true,
+    "rustc": "rustc 1.90.0 (1159e78c4 2025-09-14)\nbinary: rustc\ncommit-hash: 1159e78c4747b02ef996e55082b704c09b970588\ncommit-date: 2025-09-14\nhost: aarch64-apple-darwin\nrelease: 1.90.0\nLLVM version: 20.1.8",
+    "salus_sha256": "7c034c96717441c8a7c81f02eaa5e9e1de6251bc8c1f87bedf1dddee914da54b"
+  }
+}

@@ -1,8 +1,14 @@
 name: prototype-units
 
+# 비공개 저장소의 Actions 사용 시간을 아끼려고 main으로 가는 pull request에서만 돈다.
+# 그 밖의 변경은 올리기 전에 로컬에서 같은 검사를 돌린다(docs/usage.md).
 on:
-  push:
   pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -17,6 +23,16 @@ jobs:
 
       - name: Build Salus prototype and test the CLI
         run: make -C compiler/prototype test
+
+      # design-docs 작업에는 시제품이 없어 이 시험을 건너뛰므로, 빌드한 실행 파일이 있는 여기서 실행한다.
+      - name: Run the user guide examples on AST, MIR and native
+        run: python3 -IB tests/doc/test_guide_examples.py
+
+      # 주장 대장에서 "시험함"으로 올린 보장의 거부·허용 사례와, 그 시험이 어긋난 기대값을 잡는지를 본다.
+      - name: Test the claims promoted to tested
+        run: |
+          python3 -IB tests/claims/test_claims.py
+          python3 -IB tests/claims/test_claims_harness.py
 
       - name: Compare Salus and pynetdicom Verification and Storage peers
         run: |
@@ -83,7 +99,7 @@ jobs:
           git -C "$peer" checkout --detach FETCH_HEAD
           docker build -t "$SALUS_DCMTK_IMAGE" "$peer"
 
-      - name: Verify C-ECHO and C-STORE in both directions against DCMTK
+      - name: Verify C-ECHO, C-STORE, C-FIND, C-MOVE and C-GET in both directions against DCMTK
         run: bash tests/dicom/test_dcmtk.sh
 
   native-repl-sanitizers:

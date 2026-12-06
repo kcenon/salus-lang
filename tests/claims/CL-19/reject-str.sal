@@ -1,0 +1,14 @@
+module cl19_reject_str;
+// claim: CL-19
+// rule: 문자열 리터럴만으로는 모든 문자열을 다룰 수 없다
+
+fn label(code: str) -> str {
+    match code { // reject: E_MATCH
+        "ACK" => "accepted",
+        "NAK" => "refused",
+    }
+}
+
+fn main() {
+    io::println(label("ACK"));
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # dcmtk-docker 이미지의 Test SCU 및 PACS 역할과 Salus를 같은 루프백에 둔다.
+# C-ECHO, C-STORE에 이어 Study Root 조회·전송(C-FIND, C-MOVE, C-GET)을 양방향으로 확인한다.
 set -euo pipefail
 
 toolchain=${SALUS_DOCKER_TOOLCHAIN:?Set SALUS_DOCKER_TOOLCHAIN to a C++20, clang++, make, and Python 3 image}
@@ -38,7 +39,7 @@ docker exec "$client" echoscu --version
 start_pacs
 
 salus=(compiler/prototype/build/salus)
-programs=(echo_scp echo_scu ct_fixture store_scp store_scu)
+programs=(echo_scp echo_scu ct_fixture store_scp store_scu qr_fixture qr_scp find_scu move_scu get_scu)
 for app in "${programs[@]}"; do
     docker exec -w /salus "$namespace" "${salus[@]}" build -o "/tmp/$app" "examples/dicom/$app.sal"
 done
@@ -177,3 +178,147 @@ for syntax in implicit explicit; do
         printf '%s: C-STORE %s, 양방향 성공 및 UID·전송 구문·픽셀 일치\n' "$engine" "$syntax"
     done
 done
+
+# ---- Study Root 조회·전송 -------------------------------------------------------------------------
+# 합성 보관소: Study 2개, Series 3개, 인스턴스 4개. 첫 Series(2.25.903.1)에 인스턴스 두 개가 있다.
+qr_study=2.25.902.1
+qr_series=2.25.903.1
+qr_first=2.25.901.1
+qr_second=2.25.901.2
+qr_archive=/tmp/qr-archive
+docker exec "$namespace" mkdir "$qr_archive"
+printf '%s\nimplicit\n' "$qr_archive" | run_program native qr_fixture >"$scratch/qr.paths"
+test "$(wc -l <"$scratch/qr.paths" | tr -d ' ')" = 4
+docker exec "$client" mkdir /tmp/qr-src
+while IFS= read -r path; do
+    copy_to_client "$namespace" "$path" "/tmp/qr-src/$(basename "$path")"
+done <"$scratch/qr.paths"
+
+check_qr_instance() {
+    local path=$1 instance=$2 series=$3 dump
+    # 받은 파일이 요청한 인스턴스이고 픽셀이 원본과 같은지 DCMTK 도구로 확인한다.
+    dump=$(docker exec "$client" dcmdump +P 0008,0016 +P 0008,0018 +P 0020,000d +P 0020,000e "$path")
+    printf '%s\n' "$dump" | grep -F "(0008,0016) UI =CTImageStorage" >/dev/null
+    printf '%s\n' "$dump" | grep -F "(0008,0018) UI [$instance]" >/dev/null
+    printf '%s\n' "$dump" | grep -F "(0020,000d) UI [$qr_study]" >/dev/null
+    printf '%s\n' "$dump" | grep -F "(0020,000e) UI [$series]" >/dev/null
+    docker exec "$client" sh -eu -c '
+        pixels=$(mktemp -d)
+        cleanup_pixels() { rm -rf "$pixels"; }
+        trap cleanup_pixels EXIT
+        dcmdump +fo +W "$pixels" "$1" >/dev/null
+        set -- "$pixels"/*.raw
+        test "$#" = 1
+        test "$(od -An -tx1 "$1" | tr -d " \n")" = 00007f008000ffff
+    ' sh "$path"
+}
+
+start_qr_scp() {
+    # 인자: 엔진, 목적지 표(줄 수와 AE·포트 줄들). qr_scp는 연결 하나를 처리하고 끝난다.
+    { printf '4\n'; cat "$scratch/qr.paths"; printf '%s' "$2"; } >"$scratch/scp.in"
+    run_program "$1" qr_scp <"$scratch/scp.in" >"$scratch/scp.out" 2>"$scratch/scp.err" &
+    server_pid=$!
+    port=$(await_salus_port "$server_pid")
+}
+
+dcmtk() {
+    # DCMTK 도구를 실행하고 실패하면 그 로그를 보인다.
+    docker exec "$client" "$@" >"$scratch/client.log" 2>&1 || { cat "$scratch/client.log" >&2; exit 1; }
+}
+
+# 방향 1: DCMTK findscu·movescu·getscu → Salus Q/R SCP
+for engine in ast mir native; do
+    # C-FIND: Study 두 건이 Pending으로 오고 응답 식별자에 Retrieve AE Title이 있다.
+    start_qr_scp "$engine" $'0\n'
+    dcmtk findscu -v -S -aet TEST_SCU -aec SALUS -to 4 -ta 4 -td 4 \
+        -k QueryRetrieveLevel=STUDY -k StudyInstanceUID -k PatientID 127.0.0.1 "$port"
+    grep -F 'Find Response: 2 (Pending)' "$scratch/client.log" >/dev/null
+    if grep -F 'Find Response: 3 (Pending)' "$scratch/client.log" >/dev/null; then
+        cat "$scratch/client.log" >&2; exit 1
+    fi
+    grep -F '(0008,0054) AE [SALUS' "$scratch/client.log" >/dev/null
+    grep -F "(0020,000d) UI [$qr_study]" "$scratch/client.log" >/dev/null
+    grep -F '(0020,000d) UI [2.25.902.2]' "$scratch/client.log" >/dev/null
+    grep -F 'Received Final Find Response (Success)' "$scratch/client.log" >/dev/null
+    check_salus_release "$server_pid"
+
+    # C-MOVE: movescu가 자기 포트에서 하위 C-STORE를 받는다. Salus는 목적지 표에서 MOVE_DEST를 찾는다.
+    docker exec "$client" sh -c 'rm -rf /tmp/qr-moved && mkdir /tmp/qr-moved'
+    start_qr_scp "$engine" $'1\nMOVE_DEST\n11113\n'
+    dcmtk movescu -v -S -aet TEST_SCU -aec SALUS -aem MOVE_DEST +P 11113 -to 4 -ta 4 -td 4 -od /tmp/qr-moved \
+        -k QueryRetrieveLevel=IMAGE -k "StudyInstanceUID=$qr_study" -k "SeriesInstanceUID=$qr_series" \
+        -k "SOPInstanceUID=$qr_first" 127.0.0.1 "$port"
+    grep -F 'Received Final Move Response (Success)' "$scratch/client.log" >/dev/null
+    check_salus_release "$server_pid"
+    test "$(docker exec "$client" ls -A /tmp/qr-moved)" = "CT.$qr_first"
+    check_qr_instance "/tmp/qr-moved/CT.$qr_first" "$qr_first" "$qr_series"
+
+    # C-MOVE의 미등록 목적지: 하위 작업 없이 거절한다.
+    start_qr_scp "$engine" $'0\n'
+    docker exec "$client" movescu -v -S -aet TEST_SCU -aec SALUS -aem NOWHERE +P 11113 -to 4 -ta 4 -td 4 -od /tmp/qr-moved \
+        -k QueryRetrieveLevel=IMAGE -k "StudyInstanceUID=$qr_study" -k "SeriesInstanceUID=$qr_series" \
+        -k "SOPInstanceUID=$qr_first" 127.0.0.1 "$port" >"$scratch/client.log" 2>&1 || true
+    grep -F 'MoveDestinationUnknown' "$scratch/client.log" >/dev/null
+    check_salus_release "$server_pid"
+
+    # C-GET: getscu는 기본으로 Storage 표현 문맥 120개와 역할 선택을 제안한다(연결 요청이 16,384바이트를 넘는다).
+    docker exec "$client" sh -c 'rm -rf /tmp/qr-got && mkdir /tmp/qr-got'
+    start_qr_scp "$engine" $'0\n'
+    dcmtk getscu -v -S -aet TEST_SCU -aec SALUS -to 4 -ta 4 -td 4 -od /tmp/qr-got \
+        -k QueryRetrieveLevel=SERIES -k "StudyInstanceUID=$qr_study" -k "SeriesInstanceUID=$qr_series" 127.0.0.1 "$port"
+    grep -F 'Number of Completed Suboperations : 2' "$scratch/client.log" >/dev/null
+    grep -F 'Number of Failed Suboperations    : 0' "$scratch/client.log" >/dev/null
+    check_salus_release "$server_pid"
+    test "$(docker exec "$client" ls -A /tmp/qr-got | sort | tr '\n' ' ')" = "CT.$qr_first CT.$qr_second "
+    check_qr_instance "/tmp/qr-got/CT.$qr_first" "$qr_first" "$qr_series"
+    check_qr_instance "/tmp/qr-got/CT.$qr_second" "$qr_second" "$qr_series"
+
+    printf '%s: DCMTK → Salus C-FIND·C-MOVE·C-GET 성공 및 UID·픽셀 일치\n' "$engine"
+done
+
+# 방향 2: Salus find_scu·move_scu·get_scu → DCMTK PACS(dcmqrscp)
+# PACS의 C-MOVE 목적지는 dcmtk-docker의 EXTRA_PEERS로 등록한다. 목적지는 DCMTK storescp다.
+docker run --rm -d --name "$pacs" --network "container:$namespace" -e ROLE=pacs-server \
+    -e GENERATE_TEST_DATA=false -e EXTRA_PEERS="salusdest=MOVE_DEST:localhost:11114" "$external" >/dev/null
+docker exec "$pacs" /usr/local/bin/wait-for-pacs.sh 127.0.0.1 11112 DCMTK_PACS 15 1
+dcmtk sh -c 'storescu -aet TEST_SCU -aec DCMTK_PACS 127.0.0.1 11112 /tmp/qr-src/*.dcm'
+docker exec "$client" mkdir /tmp/qr-dest
+docker exec -d "$client" storescp -aet MOVE_DEST -od /tmp/qr-dest 11114
+
+for engine in ast mir native; do
+    # C-FIND: DCMTK PACS의 응답에는 Retrieve AE Title이 있고 Salus SCU가 그것을 출력한다.
+    result=$(printf '11112\nDCMTK_PACS\nSTUDY\nPatientID=\n\n' | run_program "$engine" find_scu)
+    expected="match QueryRetrieveLevel=STUDY RetrieveAETitle=DCMTK_PACS PatientID=SYNTHETIC-1 StudyInstanceUID=$qr_study
+match QueryRetrieveLevel=STUDY RetrieveAETitle=DCMTK_PACS PatientID=SYNTHETIC-2 StudyInstanceUID=2.25.902.2
+status 0 released"
+    test "$result" = "$expected"
+
+    # C-GET: 같은 연결에서 두 인스턴스를 받는다.
+    received="/tmp/qr-received-$engine"
+    docker exec "$namespace" mkdir "$received"
+    result=$(printf '11112\nDCMTK_PACS\n%s\nSERIES\n%s\n%s\n' "$received" "$qr_study" "$qr_series" | run_program "$engine" get_scu)
+    test "$result" = 'status 0 completed 2 failed 0 warning 0 released'
+    test "$(docker exec "$namespace" ls -A "$received" | sort | tr '\n' ' ')" = "$qr_first.dcm $qr_second.dcm "
+    for instance in "$qr_first" "$qr_second"; do
+        copy_to_client "$namespace" "$received/$instance.dcm" /tmp/received.dcm
+        check_qr_instance /tmp/received.dcm "$instance" "$qr_series"
+    done
+
+    # C-MOVE: PACS가 등록된 목적지(DCMTK storescp)로 두 인스턴스를 보낸다.
+    docker exec "$client" sh -c 'rm -f /tmp/qr-dest/*'
+    result=$(printf '11112\nDCMTK_PACS\nMOVE_DEST\nSERIES\n%s\n%s\n' "$qr_study" "$qr_series" | run_program "$engine" move_scu)
+    test "$result" = 'status 0 completed 2 failed 0 warning 0 released'
+    test "$(docker exec "$client" ls -A /tmp/qr-dest | sort | tr '\n' ' ')" = "CT.$qr_first CT.$qr_second "
+    check_qr_instance "/tmp/qr-dest/CT.$qr_first" "$qr_first" "$qr_series"
+    check_qr_instance "/tmp/qr-dest/CT.$qr_second" "$qr_second" "$qr_series"
+
+    # C-MOVE의 미등록 목적지: PACS의 A801H를 Salus SCU가 그대로 보고한다.
+    result=$(printf '11112\nDCMTK_PACS\nNOWHERE\nSERIES\n%s\n%s\n' "$qr_study" "$qr_series" | run_program "$engine" move_scu)
+    case $result in
+        'status 43009 released' | 'status 43009 completed 0 failed 0 warning 0 released') ;;
+        *) printf '미등록 목적지의 출력이 A801H가 아닙니다: %q\n' "$result" >&2; exit 1 ;;
+    esac
+
+    printf '%s: Salus → DCMTK PACS C-FIND·C-GET·C-MOVE 성공 및 UID·픽셀 일치\n' "$engine"
+done
+stop_pacs

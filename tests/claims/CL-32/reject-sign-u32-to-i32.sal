@@ -1,0 +1,9 @@
+module cl32_reject_sign_u32_to_i32;
+// claim: CL-32
+// rule: 폭이 같아도 u32의 위쪽 절반은 i32에 없다
+
+fn main() {
+    let count: u32 = 7;
+    let result = count as i32; // reject: E_TYPE
+    io::println(result == result);
+}

@@ -122,7 +122,7 @@ salus::coop::TaskHit located_observer(LocatedHit hit, Sources sources) {
 int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Sources sources, std::int32_t line,
               std::int32_t col, std::int32_t order, std::int32_t trace, salus::coop::TaskHit observe,
               void (*result)(std::int32_t), const char* default_path, const char* fingerprint_text,
-              std::string_view recording = {}) {
+              std::string_view recording = {}, bool checked = false) {
     const bool hit = static_cast<bool>(observe);
     salus::RunOptions options;
     options.child_first = order == 1;
@@ -254,7 +254,8 @@ int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Source
             throw;
         }
         if (result) result(value);
-        return !session || session->result(value) ? 0 : 2;
+        if (session && !session->result(value)) return 2;
+        return checked ? value : 0;
     } catch (const salus::coop::ScheduleMismatch& mismatch) {
         std::cerr << "salus: " << mismatch.what() << '\n';
         return 2;
@@ -477,6 +478,17 @@ int salus_tasks_main_native(int argc, const char* const* argv, std::int32_t (*en
     return run_tasks(argc, argv, entry, table, line, col, order, trace,
                      located ? located_observer(located, table) : legacy_observer(hit), result, default_path,
                      fingerprint_text, std::string_view(recording, static_cast<std::size_t>(size)));
+}
+
+int salus_tasks_main_native_result(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
+                                   std::int32_t count, std::int32_t line, std::int32_t col, std::int32_t order,
+                                   std::int32_t trace, LegacyHit hit, LocatedHit located, void (*result)(std::int32_t),
+                                   const char* default_path, const char* fingerprint_text, const char* recording,
+                                   std::int64_t size) {
+    const Sources table{sources, count};
+    return run_tasks(argc, argv, entry, table, line, col, order, trace,
+                     located ? located_observer(located, table) : legacy_observer(hit), result, default_path,
+                     fingerprint_text, std::string_view(recording, static_cast<std::size_t>(size)), true);
 }
 
 // 이전에 방출된 LLVM 모듈과 단일 파일 프로그램이 사용하는 진입 ABI를 보존한다.

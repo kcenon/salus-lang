@@ -2,6 +2,8 @@
 
 시제품은 `.sal` 소스나 `.salproj`가 지정하는 시작 파일을 검사하고 실행한다. 빌드에는 C++20 컴파일러(`clang++` 또는 `g++`)와 GNU Make 3.81 이상이 필요하다. 아래 명령은 `README.md`와 `compiler/`가 있는 저장소 루트에서 실행한다. [빌드 설정](../compiler/prototype/Makefile)
 
+이 문서는 명령과 옵션, 검수 절차를 과제별로 자세히 적는다. 언어를 처음 익히거나 지금 쓸 수 있는 문법의 범위를 확인하려면 [사용자 안내서](guide/README.md)를 먼저 본다. 튜플, 선택 값(`T?`·`??`·`?.`), 범위 타입, 코드 체계(`loinc!`·`snomed!`·`kcd!`), 정수 수량과 `Duration`, `move` 클로저, 파이프 `|>`, `for await`, `Arc`처럼 2026-11-25 이후 더해진 문법은 안내서의 [언어 둘러보기](guide/language.md), [안전을 위한 타입](guide/safety.md), [동시성](guide/concurrency.md)에 세 실행기에서 검증한 예제와 함께 있다.
+
 ## 한 번에 검증하기
 
 Python 3.9 이상에서 아래 명령을 실행하면 시제품을 빌드한 뒤 검수 사례별 실제 출력과 진단을 보여준다. 처음 검수할 때는 숫자 결과를 직접 예상해 보고, 세 의료 진단에서 어떤 수정을 해야 할지 읽어 본다. [검증 스크립트](../tools/verify.py)
@@ -29,16 +31,60 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·CLI 계약·진단 카탈로그·예제·프런트엔드(골든 출력과 C++ 단위)·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·진단 카탈로그·프런트엔드 단위·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 테스트 탐색기의 실행기, 확장 모듈 단위 시험, 검증 스크립트 자체 시험을 실행한다. M1에서는 시제품의 단위 환산·정적 거부 398건을 MIR과 네이티브 경로에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 처리계 C++의 clang++ 경고 검사(`lint`), CLI·CLI 계약·진단 카탈로그·예제·프런트엔드(골든 출력과 C++ 단위)·문서(안내서 예제와 설계 문서 예제의 실제 실행 포함)·M1(단위 오라클, HL7·FHIR·DICOM 말뭉치와 사전, HU 오라클, 시드 목록)·M2·G2 시험, 주장 대장 시험과 그 변이 하네스, 위해 통제의 수용 시나리오, G1 리허설 내보내기 경계, 시험 파일 등록 검사, 새니타이저를 적용한 Salus 컴파일러의 CLI·진단 카탈로그·프런트엔드 단위·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 테스트 탐색기의 실행기, 확장 모듈 단위 시험, 검증 스크립트 자체 시험을 실행한다. M1에서는 시제품의 단위 환산·정적 거부 398건을 MIR과 네이티브 경로에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. `tests/`·`review/` 아래의 `test_*.py`는 모두 이 단계 가운데 하나이거나 `tools/verify.py`의 `UNSTAGED_SUITES`에 사유와 함께 있어야 하며, `suite-registry` 단계가 이를 확인한다. 이 검사는 `tests/`와 `review/` 아래의 `test_*.py`만 본다. `.sh`·`.cpp`·`.sal` 시험과 `editors/vscode/test/`의 `.cjs` 시험은 대상이 아니다. `tests/dicom/test_dcmtk.sh`, 그리고 VS Code 확장의 `grammar`·`launch`·`navigation` 시험은 `--full`에 없고 `npm test`로만 돈다. 별도 가상 환경이 필요한 DICOM 피어 시험(`tests/dicom/`)과 `review/` 아래 검토 기록의 모델 시험 두 개가 그 목록에 있다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
 
 ```sh
 python3 tools/verify.py --full
 python3 tools/verify.py --json > /tmp/salus-verify.json
 ```
 
-`--json`은 `--full`과 함께 쓸 수 있다. 종료 코드 0은 요청한 자동 검증 통과, 1은 기대값 불일치 또는 회귀 명령 실패, 2는 인수·도구·빌드·입력 등 실행기가 확인한 검증 환경 오류다. 보고서의 `cases`에는 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 시험 건수 또는 실패 사유가 담긴다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`이다.
+`--json`은 `--full`과 함께 쓸 수 있다. 종료 코드 0은 요청한 자동 검증 통과, 1은 기대값 불일치 또는 회귀 명령 실패, 2는 인수·도구·빌드·입력 등 실행기가 확인한 검증 환경 오류다.
+
+기계에 없는 도구 때문에 돌 수 없는 단계는 기본으로 오류(종료 코드 2)이고, 그 단계에서 `--full`이 멈춘다. 그 도구를 설치하지 않고 나머지 단계를 끝까지 돌려야 할 때(일상 확인, 품질 지표의 부분 기준선)는 `--allow-missing-tool 도구=사유`로 그 도구가 없다고 선언한다. 선언할 수 있는 도구와 그 도구가 필요한 단계는 다음과 같다(`tools/verify.py`의 `STAGE_TOOLS`).
+
+| 도구 | 필요한 단계 |
+|---|---|
+| `cargo` | `rust`, `comparison`, `pilot` |
+| `rustc` | `rust`, `m2-live`, `m2-salus`, `m2-network`, `m2-restart`, `comparison`, `pilot` |
+| `node` | `editor-lint`, `debug-adapter`, `test-explorer`, `editor-modules` |
+| `clang++`(`SALUS_CLANGXX`) | `lint`, `diagnostics`, `cli-contract`, `examples`, `guide-examples`, `compiler-examples`, `m1`, `g2-engines`, `g2-parity`, `claims`, `acceptance`, `sanitizer-diagnostics`, `sanitizer-engines`, `m2-salus`, `m2-restart` |
+
+```sh
+python3 -IB tools/verify.py --full --json \
+  --allow-missing-tool "cargo=이 기계에 Rust 도구 체인이 없다" \
+  --allow-missing-tool "rustc=이 기계에 Rust 도구 체인이 없다" > /tmp/salus-verify.json
+```
+
+- 선언한 도구가 필요한 단계는 실행하지 않고 상태 `unavailable`("빠짐")과 사유로 남는다. 통과로 세지 않으며, 실패도 아니어서 다음 단계로 간다. 빠진 단계의 산출물을 쓰는 단계는 "선행 단계 없음"으로 함께 빠진다(`STAGE_PREREQUISITES`). 지금 그런 연결은 `sanitizer-build`와 그 빌드를 인수로 받는 `sanitizer-*` 네 단계뿐이고, `sanitizer-build`에는 선언할 도구가 없어 실제 실행에서는 생기지 않는다. `rust` 뒤의 M2·`comparison`·`pilot` 단계는 `rust`의 산출물을 쓰지 않고 rustc·cargo로 직접 빌드하므로, 선행 단계가 아니라 자기 도구 때문에 빠진다.
+- 단계가 요구하는 도구가 둘 이상이면 모두 선언해야 빠진다. `rust`는 `cargo`와 `rustc`가 모두 필요해, 하나만 선언하면 선언하지 않은 도구를 알리는 오류로 멈춘다.
+- 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, 단계를 도는 `--full`·`--fast`·`--changed` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝난다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것이다.
+- 실행한 단계가 모두 통과하고 빠진 단계가 있으면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `incomplete`다. JSON 최상위의 `unavailable_stages`에 빠진 단계와 사유가, `declared_missing_tools`에 선언이 남고, 사람용 출력의 마지막 줄은 `부분 실행 · 빠진 단계 N개(…)`다.
+- 빠진 단계가 있는 실행은 일상 확인과 품질 지표의 부분 기준선에만 쓴다. 관문 판정과 단계 종료 점검표의 `--full` 통과는 빠진 단계가 없는 실행(`status`가 `passed`)이어야 한다. [결함과 변경의 처리](08-roadmap.md#결함과-변경의-처리)
+
+보고서의 `cases`에는 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 시험 건수 또는 실패 사유가 담긴다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`이다.
 
 `recorded_technical_review`에는 시니어가 이미 승인한 시험의 대상 커밋(`reviewed_commit`), 날짜, 기록 경로가 표시된다. 해당 기록을 읽을 수 없으면 값은 `null`이다. 2026-11-18 승인은 `3ed62fa`의 결과에 적용한다. 새 실행의 `status`는 그 실행의 시험 결과로 정하며, 진단의 이해도와 파일럿 비교 조건에 대한 사람 판단은 `human_review: pending`으로 표시한다. [기술 검증 승인 기록](prereg/prototype-diagnostics-pilot.md#2026-11-18-시제품-기술-검증-승인)
+
+## 올리기 전 로컬 확인
+
+원격 저장소의 CI는 `main`으로 가는 pull request에서만 돈다. 작업 브랜치에서 `develop`으로 가는 변경은 로컬 검증에 기대므로, 검사를 비용 순서로 세 번에 나눠 돌린다. 싼 검사는 수정할 때마다, 변경과 관련된 검사는 커밋할 때, 전체 검증은 pull request를 올리기 직전에 한 번 돈다.
+
+```sh
+python3 -IB tools/verify.py --fast                  # 수정할 때마다: 빌드, 검수 사례, 린트와 싼 시험
+python3 -IB tools/verify.py --changed               # 커밋할 때: 바뀐 경로가 걸리는 단계만
+python3 -IB tools/verify.py --changed --base main   # 비교 기준을 바꾼다(기본 origin/develop, 없으면 develop)
+python3 -IB tools/verify.py --full                  # pull request 직전에 한 번: 모든 단계
+```
+
+- `--fast`는 기본 검수(빌드와 검수 사례)에 이어 `tools/verify.py`의 `FAST_STAGES`에 있는 단계만 돈다. 지금은 `lint`(처리계 C++의 clang++ 경고 검사), 프런트엔드 골든 출력·C++ 단위 시험, 진단 카탈로그, CLI 계약, 문서 검사와 그 시험, 설계 문법, 시험 파일 등록 검사, M1의 말뭉치·사전, M2 대조, G2 감사·시제품 관찰, G1 리허설 내보내기 경계, 도구 시험 네 개(`coverage-tool`·`mutate-tool`·`acceptance-tool`·`quality-tool`)다. CLI 전체(`cli`), 예제, 안내서·설계 문서 예제의 실행, 단위 오라클, 두 엔진 대조, 주장·수용 시나리오, 새니타이저 단계, Rust 비교, M2 실행, 파일럿, 편집기 시험, 검증 스크립트 자체 시험은 빠지며, 빠진 단계는 출력의 `건너뜀 N개 · …` 줄과 JSON의 `skipped_stages`에 이름이 남는다.
+- `--changed`는 `기준...HEAD`의 차이, 커밋하지 않은 변경, 추적하지 않는 새 파일을 합친 경로 목록으로 단계를 고른다. 이름을 바꾼 파일은 옛 경로와 새 경로를 둘 다 본다. 단계마다 그 단계가 읽는 경로를 `tools/verify.py`의 `STAGE_INPUTS`에 적어 두었고, 바뀐 경로가 하나라도 걸리는 단계만 돈다. 예를 들어 `docs/` 아래의 Markdown만 바뀌면 저장소 문서를 훑는 단계(`doccheck`, `doc-tests`, `guide-examples`, `compiler-examples`)는 돌고 처리계만 쓰는 단계(`cli`, 새니타이저 단계 등)는 건너뛴다. `examples`는 `docs/usage.md`에 적힌 문구가 그대로 있는지와 그 문구의 줄·바이트 수치를 대조하므로 `docs/usage.md`나 `README.md`가 바뀌면 함께 돈다.
+- 틀리면 더 많이 도는 쪽으로 정했다. `tools/verify.py`(단계 정의와 대응표가 이 파일에 있다), `compiler/prototype/Makefile`, Rust 비교 크레이트의 `Cargo.toml`·`Cargo.lock`, VS Code 확장의 `package.json`·`package-lock.json`이 바뀌었거나, 내용을 읽는 단계가 대응표에 없는 경로가 하나라도 있으면 아무것도 건너뛰지 않는다. 시험 파일의 이름만 훑는 `suite-registry`의 `tests/`·`review/`처럼 넓은 항목(`Broad`)에만 걸리는 경로도 여기에 든다. 그런 항목은 단계를 돌리기는 하지만 그 경로를 아는 경로로 치지 않는다. 예를 들어 `tests/` 아래의 새 도우미, `review/` 아래의 새 디렉터리, `examples/` 아래의 `.sal`·`.md`·`.salproj`가 아닌 새 파일은 전체를 돈다. 그 사유는 출력의 `전체 실행 · …` 줄과 JSON의 `selection.full_reason`에 남는다. 읽는 경로를 다 확인하지 못한 단계(`coverage-tool`·`mutate-tool`·`quality-tool`)는 늘 돈다. 대응표가 시험 파일의 경로를 덮는지 보는 검사가 `verify-tests`에 있어, `tests/`·`review/`·`editors/vscode/`·`tools/` 아래가 바뀌면 `verify-tests`도 돈다. 바뀐 경로가 없으면 늘 도는 단계만 돌고, 비교 기준을 잘못 준 경우가 눈에 띄도록 출력에 `경고 · … 바뀐 경로가 없다`가, JSON에 `selection.warning`이 남는다. 저장소 최상위의 `.vscode/`는 `.gitignore`에 넣어 편집기 설정 파일이 새 파일로 잡히지 않게 했다.
+- `--fast`·`--changed`가 건너뛴 단계는 상태 `skipped`("건너뜀")와 사유로 남고 통과로 세지 않는다. 실행한 단계가 모두 통과하면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `selective`이고, 사람용 출력의 마지막 줄 가까이에 `선택 실행 · 건너뛴 단계 N개`가 나온다. 빠진 단계(`--allow-missing-tool`)도 함께 있으면 `status`는 `selective`이고 빠진 단계는 `unavailable_stages`에 따로 남는다. `--changed`가 위 규칙으로 전체를 돌았으면 건너뛴 단계가 없어 `status`는 `--full`과 같은 `passed`·`incomplete`지만 `mode`는 `changed`다. `tools/quality.py`는 `mode`가 `full`인 결과만 단계 지표로 쓴다.
+- 첫 실패에서 멈추는 것, 도구 부재의 처리(`--allow-missing-tool`은 `--fast`·`--changed`에도 쓸 수 있다), 종료 코드는 `--full`과 같다. `--fast`·`--changed`·`--full`은 함께 쓰지 않고, `--hazard`는 `--full`과만 함께 쓴다. 단계를 동시에 돌리지는 않는다. 실행 시간 상한으로 결과를 가르는 시험이 있어 부하에 흔들리기 때문이다.
+- JSON의 단계마다 `seconds`(걸린 시간, 초)가, 최상위에 `seconds`(전체)와 `cases_seconds`(검수 사례)가 있다. 실행하지 않은 단계(빠짐·건너뜀)에는 `seconds`가 없다. 벽시계 시간이라 같은 기계의 다른 작업에 따라 달라진다. 단계별 실측은 [처리계 품질 지표](prereg/toolchain-quality.md#단계별-소요-시간과-단계-선택)에 있다.
+- pull request를 올리기 직전의 마지막 확인은 `--full`이다. `--fast`·`--changed`의 통과는 그 확인을 대신하지 않는다. 그 밖에 `python3 -B tools/doccheck/check.py --syntax`를 돌리고, 문서나 검증 도구를 고쳤으면 `python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'`와 `python3 -IB tests/verify/test_verify.py`도 돌린다.
+
+`lint` 단계는 `python3 -B tools/lint.py`를 돌린다. `compiler/prototype/*.cpp`를 `clang++ -fsyntax-only`로 파일마다 검사하며, Makefile의 `-Wall -Wextra -Wpedantic`에 지금 소스에서 한 건도 나오지 않는 경고를 더해 오류로 올린다(`ENABLED`). 지금 소스가 내는 경고는 소스를 고치지 않고 보류했다(`WITHHELD`). `python3 -B tools/lint.py --withheld`가 보류한 경고마다 위치 수를 센다. 컴파일러는 `SALUS_CLANGXX`가 있으면 그 값, 없으면 `clang++`이며, 종료 코드는 경고 없음 0, 켠 경고가 나오면 1, 컴파일러 없음·컴파일 실패 2다. 컴파일 오류가 있는 파일은 켠 경고가 함께 나와도 2로 센다. 경고 목록은 Apple clang 21에서 정했다. 검사 전에 빈 입력을 한 번 컴파일해 컴파일러가 모르는 경고 이름을 찾고, 그 이름은 빼고 나머지로 검사하며 출력에 `이 컴파일러가 지원하지 않는 경고 N개(검사하지 않음): …`로 적는다. `verify.py`의 `lint` 단계는 통과했을 때도 그 이름을 단계의 `unsupported_warnings`와 사람용 출력에 남긴다. 기본 경고(`-Wall -Wextra -Wpedantic`)가 빠지거나 켠 경고 가운데 컴파일러가 아는 것이 하나도 없으면 검사하지 않은 통과 대신 종료 코드 2로 끝난다. Linux의 clang과 CI(`prototype-units`가 돌리는 `tests/verify/test_verify.py`)에서는 아직 확인하지 못했다. `clang-tidy`와 `cppcheck`는 이 기계에 두 도구가 없어 넣지 못했다(돌려 보지 못한 검사 구성은 넣지 않는다).
 
 ## 위해 통제 하나를 검증하기
 
@@ -51,9 +97,61 @@ python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 
 HZ-P0-06에는 세 사례가 있다. `panic-cleanup`에서 작업 함수의 단언이 실패하면, `combined` 출력에는 `begin`, `audit:worker`, `audit:caller`와 10행 5열의 `E_RUNTIME`이 차례로 나온다. 뒤의 `after`가 나오거나 해제 순서가 바뀌면 이 통제의 결과가 `failed`가 된다. [패닉을 일으키는 소스](../tests/run/p0-panic-cleanup.sal)
 
-HZ-P0-08의 JSON에서 `hazard_syntax.passed`는 1, `cases`는 빈 목록, `status`는 `design_only`다. NaN이 어느 쪽 피연산자여도 전파되는지 검사할 소스가 설계 문법을 통과했다는 뜻이다. 이 모드의 종료 코드 0은 설계 연결 확인을 나타낸다. [NaN 실행 시험의 입력과 기대값](../tests/run/p0-nan-min-max.sal)
+HZ-P0-08의 JSON에서 `hazard_syntax.passed`는 1이고 `cases`에는 `nan-min-max`가 있다. 어느 쪽 피연산자가 NaN이든 전파되는지와 유한값 선택을 확인하는 여섯 단언이 모두 성공하면 `status`는 `passed`다. [NaN 실행 시험의 입력과 기대값](../tests/run/p0-nan-min-max.sal)
 
 전체 JSON의 `hazards`에는 각 통제의 근거 주장, 시험 파일, 실행 사례 ID와 결과가 있다. 연결된 사례가 통과해도 직접 실행할 사례가 없는 시험 파일이 남으면 `partial`로 표시하고 해당 경로를 `planned_fixtures`에 담는다. 빌드 실패로 사례를 실행하지 못하면 `not_run`, 실행 중 검증 환경 문제가 생기면 `error`다. 등록되지 않은 ID, 끊어진 연결, 시험 소스의 문법 오류는 종료 코드 2와 함께 `stages`의 `hazard-links`에서 확인한다. `--full --hazard ID`는 전체 사례와 회귀 단계를 실행하고 선택한 통제의 결과를 보여 준다. 사람 검토 상태는 `human_review`에 따로 기록한다.
+
+## 처리계 소스의 커버리지 재기
+
+처리계를 만드는 쪽의 품질 활동이다(Salus 프로그램의 시험 기능과는 별개다). clang과 같은 판의 `llvm-profdata`·`llvm-cov`가 필요하며, PATH, `xcrun -f`, macOS 명령줄 도구 경로 순으로 찾고 못 찾으면 종료 코드 2로 안내한다. `LLVM_PROFDATA`·`LLVM_COV`로 경로를 줄 수도 있다. [측정 정의와 기준선](prereg/toolchain-quality.md#커버리지-측정)
+
+```sh
+python3 -B tools/coverage.py --list-suites
+python3 -B tools/coverage.py --json /tmp/coverage.json
+python3 -B tools/coverage.py --with-cli --exclude-test "cli:클래스.메서드=사유"
+```
+
+`compiler/prototype/build-coverage`에 계측 빌드를 만들고 기본 묶음 8개를 돌린 뒤 묶음별 합계와 파일별 줄·분기 표를 출력한다(약 5분). `--with-cli`는 `tests/prototype/test_cli.py`를 더해 약 7분이 더 걸린다. 묶음이 하나라도 실패하면 수치 대신 실패한 시험을 보여 주고 종료 코드 1로 끝난다. 환경 때문에 돌릴 수 없는 시험은 `--exclude-test`로 사유와 함께 하나씩 빼며, 뺀 시험은 보고서에 남는다. 측정 대상이 아닌 파일(네이티브 런타임 전용 소스 등)은 표 아래에 사유와 함께 따로 나온다. 작업 디렉터리에 저장소 내용이 아닌 항목(`.gitignore`에 걸린 디렉터리 등)이 있으면 그 개수와 이름도 표 아래에 나온다. 디렉터리를 훑는 시험의 수치가 그 항목에 따라 달라질 수 있어서다. `--compare 이전.json`은 수치가 이전 보고서와 같은지 보고 다르면 종료 코드 1이다. `tools/verify.py`의 단계가 아니어서 `--full`이 돌리지 않는다.
+
+## 처리계 소스에 변이 넣어 보기
+
+처리계 소스에 작은 변이(비교 연산자 바꾸기, 식 문장 지우기 등)를 하나씩 넣고 그 파일에 등록한 시험 묶음이 잡는지 본다. 작업 트리의 파일은 고치지 않고, 임시 디렉터리의 작업 공간 사본에서 변이·빌드·시험을 한다. [연산자·점수·판정 묶음](prereg/toolchain-quality.md#변이-시험)
+
+```sh
+python3 -B tools/mutate.py --file ownership.cpp --list
+python3 -B tools/mutate.py --file ownership.cpp --workers 4
+python3 -B tools/mutate.py --file ownership.cpp --summary
+```
+
+판정 묶음이 등록된 파일은 `ownership.cpp`와 `units.cpp`다. 결과는 `review/mutation/<파일>.json`에 변이마다 저장되고, 다시 실행하면 판정한 변이를 건너뛴다. `--only ID`는 하나만, `--limit N`은 이번 실행의 상한, `--rerun survived`는 시험을 더한 뒤 생존 변이만 다시 판정한다. 환경 때문에 돌릴 수 없는 시험은 커버리지 도구와 같은 형식의 `--exclude-test 묶음:클래스.메서드=사유`로 빼며, 사유가 결과 파일에 남는다. 묶음에 없는 시험 이름을 주면 종료 코드 2로 멈춘다. `--suites cli --results 다른파일.json`은 등록한 판정 묶음 대신 그 묶음 전체로 판정하는 진단용이며, 결과 파일에는 판정한 변이만 표본으로 남는다. 잡힌 변이의 기록에는 실패한 시험 ID가 함께 남는다. 전수 실행은 작업자 4명으로 파일마다 약 35분 걸렸다. 동치로 판단한 생존 변이는 `review/mutation/equivalent.json`에 사유와 함께 적는다. 종료 코드는 완료 0(생존 변이가 있어도 0), 원본에서 판정 묶음 실패 1, 도구·환경 문제 2, 중단(SIGINT) 130, 종료 요청(SIGTERM) 143이다. 중단이나 종료 요청에도 작업 공간 사본의 변이를 되돌린다. `tools/verify.py`의 단계가 아니다.
+
+변이 처리계는 일부러 고장 낸 프로그램이라, 시험 중에 SIGSEGV나 SIGABRT로 죽을 수 있다. macOS에서는 그때마다 크래시 보고가 `~/Library/Logs/DiagnosticReports`에 `.ips` 파일로 남고, 설정에 따라 대화 상자도 뜬다. 변이의 판정은 시험 결과로 하므로 이 보고와 무관하다. 자식 프로세스의 예외 포트를 비워 보고를 막는 방법이 알려져 있으나 이 도구는 그 방법을 쓰지 않고 보고가 생기는 대로 둔다. 대화 상자를 끄는 것은 사용자가 직접 정할 기계 설정이다. 끄려면 `defaults write com.apple.CrashReporter DialogType none`, 되돌리려면 `defaults write com.apple.CrashReporter DialogType crashreport`를 실행한다. 이 설정은 대화 상자만 바꾸며 `.ips` 파일은 계속 남는다.
+
+## 위해 통제의 수용 시나리오 실행하기
+
+[P0 위해 분석](../spec/p0-hazards.md)의 통제 문장을 구절로 나눠, 구절마다 처리계가 어떻게 거부·동작하는지를 `tests/acceptance/*.feature`의 시나리오로 세 실행기에서 실행한다. 처리계를 만드는 쪽의 시험이며 Salus 프로그램의 시험 기능과는 별개다. 네이티브 실행에 `clang++`가 필요하다. [지원 구문과 단계 정의](prereg/toolchain-quality.md#수용-시나리오)
+
+```sh
+python3 -B tools/acceptance.py
+python3 -B tools/acceptance.py --tags "@HZ-P0-07"
+python3 -B tools/acceptance.py --list
+```
+
+출력은 시나리오마다 통과·실패·정의되지 않음과 실패한 단계의 실행기별 실제 값, 그리고 통제별 구절의 상태다. 실행 근거가 없는 구절은 "근거 없음"과 사유로, 시나리오가 하나도 없는 통제는 목록으로 나온다. 어느 단계 정의에도 맞지 않는 문장은 실패로 센다. 태그에는 위해 표에 있는 `@HZ-P0-NN`만 쓸 수 있고, 없는 ID나 주장 ID(`@CL-`)는 종료 코드 2로 거부한다. `--steps`는 단계 정의 목록, `--json 파일`은 JSON 보고서, `--salus 경로`는 다른 빌드로 실행한다. 종료 코드는 통과 0, 실패 1, 입력·환경 문제 또는 실행한 시나리오 0건이면 2다. `python3 tools/verify.py --full`의 `acceptance` 단계가 같은 시나리오를 돌린다.
+
+## 처리계 품질 지표 모으기
+
+처리계 시험 활동의 결과(묶음별 실패, 커버리지, 변이 점수, 미해결 이상, 주장 상태, 문서 예제, 수용 시나리오 등)를 한 표로 모은다. 커버리지·변이·전체 회귀는 다시 돌리지 않고 `review/quality/`·`review/mutation/`의 결과 파일과 주어진 `verify.py` 결과를 읽는다. [지표 정의와 출처](prereg/toolchain-quality.md#지표-정의와-수집-명령)
+
+```sh
+python3 -B tools/quality.py
+python3 -IB tools/verify.py --full --json > /tmp/verify.json
+python3 -B tools/quality.py --verify-json /tmp/verify.json --json /tmp/quality.json
+python3 -B tools/quality.py --compare review/quality/quality-<이전 커밋>.json
+python3 -B tools/quality.py --verify-json /tmp/verify.json --save-baseline
+```
+
+표의 상태 칸은 출처 커밋이 HEAD면 "측정", 오래된 결과 파일이면 "낡음", 출처가 없으면 "측정 없음"이다. 이상 목록과 주장 대장의 표 형식이 어긋나면 일부만 세지 않고 종료 코드 2로 끝난다. `--run-verify`는 전체 회귀를 지금 돌려 그 결과를 쓰고(오래 걸린다), `--no-commands`는 문서 예제 검사·수용 시나리오·시험 파일 등록 검사도 돌리지 않는다. `--compare 이전.json`은 오르고 내린 값과 상태 변화를 보여 주며 판정은 하지 않는다. 커밋 전 변경이 있으면 결과의 `dirty`와 표 머리에 적는다. `--save-baseline`은 기준선을 `review/quality/quality-<커밋>.json`·`.md`로 저장하며, 작업 트리가 깨끗하고 HEAD의 verify 결과에 실패·오류가 없으며 그 단계 목록이 `tools/verify.py`의 단계 정의와 맞을 때만 받는다(환경 제한으로 실패한 실행은 기준선으로 세지 않는다). verify를 `--allow-missing-tool`로 돌려 빠진 단계가 있으면, 빠진 단계마다 사유가 있을 때 "부분 기준선"으로 받고 표 머리의 `부분 측정: 빠진 단계 N개(…)`와 JSON의 `partial`·`unavailable_stages`에 남긴다. 빠진 단계에서 오는 지표(실행기 대조, 새니타이저 등)는 측정 없음이다. `--compare`는 두 결과의 빠진 단계 집합이 다르면 그렇게 적는다. 기준선 1회차는 `8a85a6e`의 부분 기준선(`review/quality/quality-8a85a6e.md`)이다. `tools/verify.py`의 단계가 아니다.
 
 ## 빌드하고 예제 실행하기
 
@@ -158,7 +256,7 @@ high pressure 1
 true
 ```
 
-다른 모듈의 함수는 `rate::ml_per_hour(...)`처럼 기본으로 그 파일이 직접 쓴 import 이름의 마지막 성분을 붙여 부른다. 함수는 기본적으로 모듈 비공개이며, 다른 모듈에서는 `export fn`만 부를 수 있다. 한정자 없는 호출은 그 파일의 함수만 찾으므로 세 파일의 `describe`가 섞이지 않는다. 진입점은 시작 소스의 `main`이며, 가져온 모듈의 `main`과 `#[test]`는 그 역할을 대신하지 않는다. `std`·`med`로 시작하는 import는 내장 라이브러리 이름이라 파일에서 찾지 않는다.
+예제는 모듈을 통째로 가져오므로 `rate::ml_per_hour(...)`처럼 import 이름의 마지막 성분을 붙여 부른다. 함수는 기본적으로 모듈 비공개이며, 다른 모듈에서는 `export fn`만 부를 수 있다. 이 예제의 한정자 없는 호출은 각 파일의 `describe`를 찾는다. 이름을 선택해 가져오는 법은 아래에 나온다. 진입점은 시작 소스의 `main`이며, 가져온 모듈의 `main`과 `#[test]`는 그 역할을 대신하지 않는다. `std`·`med`로 시작하는 import는 내장 라이브러리 이름이라 파일에서 찾지 않는다.
 
 마지막 성분이 같은 두 로컬 모듈은 `import clinic.rate as clinic_rate;`와 `import lab.rate as lab_rate;`처럼 구별한다. 이 파일에서는 `clinic_rate::`와 `lab_rate::`를 쓰고, 파일 이름(`clinic/rate.sal`, `lab/rate.sal`)과 각 파일의 `module` 선언은 그대로다. 별칭을 붙인 import는 원래 마지막 성분을 한정자로 추가하지 않는다. 별칭은 같은 파일의 다른 import, 내장 이름 공간, 로컬 구조체·열거형 이름과 겹칠 수 없다. 한 모듈을 여러 별칭으로 가져와도 선언과 타입의 식별은 같다. 별칭의 이름을 바꾸면 디버거 세션을 다시 시작한다.
 
@@ -192,7 +290,7 @@ examples/modules/dose/pump.sal:38:20: [E_RUNTIME] channel capacity must be posit
 
 `module dose.api;`의 파일 머리에 `export import dose.order.{Order, Verdict as Result};`를 쓰면, `import dose.api;`를 가진 파일에서 `api::Order`와 `api::Result`를 쓸 수 있다. `dose/order.sal`의 공개 함수·구조체·열거형을 이름으로 지정하며 `as`는 공개할 이름을 바꾼다. 재수출만 있는 파일도 라이브러리로 쓸 수 있다. 여러 단계에서 같은 이름을 다시 공개할 수 있고 어느 경로로 가져와도 원래 선언과 타입을 유지한다.
 
-재수출은 이 모듈을 가져온 파일에 공개 이름을 제공한다. 이 모듈 안에서 원래 선언을 쓰려면 `import dose.order;`처럼 따로 가져온다. 원래 모듈의 비공개 이름과 필드에는 기존 가시성 제한이 적용된다. 같은 공개 이름을 두 번 지정하거나 이 파일의 선언과 겹치면 `E_NAME`이다. 가져올 이름에 공개 함수와 공개 타입이 모두 있으면 이름이 모호해 `E_NAME`이 나온다. 와일드카드와 모듈 전체 재수출은 지원 범위 밖이다. 공개 이름이나 연결 대상을 편집하면 디버거를 다시 시작한다.
+재수출은 이 모듈을 가져온 파일에 공개 이름을 제공한다. 현재 파일에서 선언을 쓰려면 `import dose.order;`로 모듈을 한정하거나, `import dose.order.{Order, Verdict as LocalVerdict};`로 그 이름만 가져온다. `import dose.order.*;`는 그 모듈의 공개 선언과 명시한 재수출을 현재 파일의 이름으로 가져온다. 선택 이름에는 자동 공개나 기본 모듈 한정자가 없다. 로컬 선언·가져온 이름·내장 이름과 충돌하면 검사에서 거부한다. 원래 모듈의 비공개 이름과 필드에는 기존 가시성 제한이 적용된다. 같은 공개 이름을 두 번 지정하거나 이 파일의 선언과 겹치면 `E_NAME`이다. 가져올 이름에 공개 함수와 공개 타입이 모두 있으면 이름이 모호해 `E_NAME`이 나온다. 와일드카드 공개 재수출(`export import p.*`)과 모듈 전체 재수출은 지원 범위 밖이다. 공개 이름이나 연결 대상을 편집하면 디버거를 다시 시작한다.
 
 VS Code에서 **정의로 이동**은 직접 가져온 모듈의 재수출 이름을 연다. 그 이름이나 그 앞의 원래 이름에서 다시 실행하면 다음 모듈을 따라갈 수 있다. 정의 모듈도 직접 가져왔으면 함수·타입과 접근 가능한 구조체 필드의 정의를 그 파일에서 연다.
 
@@ -670,7 +768,7 @@ workdir=$(mktemp -d)
 
 `run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. RAS·LPS 좌표 변환과 거리 계산, 문자열 보간, 비동기 함수 호출, 범위가 정해진 태스크, 채널 송수신, 가상 시계와 타임아웃, `AtomicI32`의 순차 일관성 읽기·쓰기도 두 엔진에서 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
 
-실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. 파일 하나인 프로그램은 `hit 지점 행:열`을 쓰고, 로컬 모듈을 연결한 프로그램은 파일 번호와 경로가 있는 JSON 줄을 쓴다. [연결한 프로그램의 적중](#연결한-프로그램의-mir-적중-추적) `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다. 그 IR을 `clang++ -pthread -Wno-override-module 파일.ll compiler/prototype/build/libsalus_rt.a -o 프로그램`으로 직접 링크한 실행 파일은 `build`의 결과와 같은 진입점(`@main(i32 %argc, ptr %argv)`)을 가지며 같은 기록을 남긴다. 출력·입력·패닉·태스크·추적을 쓰지 않아 런타임을 부르지 않는 프로그램만 `emit-llvm --no-salus-runtime`으로 아카이브 없이 링크되는 IR을 낼 수 있다. 그 실행 파일은 기록할 수 없으므로 `--record`·`--embed-input`을 받으면 운영체제 C 런타임만으로 이유를 쓰고 종료 코드 2로 끝난다. 런타임이 필요한 프로그램에 이 옵션을 주면 IR을 내지 않고 종료 코드 2다. [빌드한 실행 파일의 기록](#빌드한-실행-파일의-실행-기록)
+실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. 파일 하나인 프로그램은 `hit 지점 행:열`을 쓰고, 로컬 모듈을 연결한 프로그램은 파일 번호와 경로가 있는 JSON 줄을 쓴다. [연결한 프로그램의 적중](#연결한-프로그램의-mir-적중-추적) `--trace-result`는 패닉 없이 돌아온 `main`의 결과를 표준 오류에 쓴다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다. 그 IR을 `clang++ -pthread -Wno-override-module 파일.ll compiler/prototype/build/libsalus_rt.a -o 프로그램`으로 직접 링크한 실행 파일은 `build`의 결과와 같은 진입점(`@main(i32 %argc, ptr %argv)`)을 가지며 같은 기록을 남긴다. 출력·입력·패닉·태스크·추적을 쓰지 않아 런타임을 부르지 않는 프로그램만 `emit-llvm --no-salus-runtime`으로 아카이브 없이 링크되는 IR을 낼 수 있다. 그 실행 파일은 기록할 수 없으므로 `--record`·`--embed-input`을 받으면 운영체제 C 런타임만으로 이유를 쓰고 종료 코드 2로 끝난다. 런타임이 필요한 프로그램에 이 옵션을 주면 IR을 내지 않고 종료 코드 2다. [빌드한 실행 파일의 기록](#빌드한-실행-파일의-실행-기록)
 
 ```sh
 "$salus" run --engine mir --trace-mir --trace-result examples/contracts.sal
@@ -681,6 +779,21 @@ python3 -IB review/g2-coverage/measure.py
 ```
 
 마지막 명령은 사전 등록한 16건을 두 엔진에서 실행한다. JSON의 `runs`에는 엔진별 효과·반환값 또는 패닉·실행 순서가 들어간다. `matched`는 두 엔진 모두 기대값을 충족한 사례 수다. `points`는 24개 지점마다 필요한 사례 또는 스케줄 수와 실측 인정 건수를 보여준다. `unmeasured`는 실행을 시도하지 않은 사례, `floor_failures`는 충족하지 못한 하한이다. 모든 사례와 하한이 일치하면 기존 보고서와 같은 `scalar-match`와 종료 코드 0을 반환한다. 불일치는 1, 도구나 입력 오류는 2다. [측정 결과와 판독법](prereg/g2-coverage.md#가상-시간과-원자-연산까지-포함한-16건-실측)
+
+## 진입점의 결과
+
+동기·비동기 `main()`의 반환 타입은 `void`, `i32`, 내장 `Error`를 쓰는 `Result<void>` 중 하나다. 아래는 시제품의 실행·기록 정책이다.
+
+| `main()`의 반환 결과 | 종료 코드 | `--trace-result`의 표준 오류 |
+|---|---:|---|
+| `void` | 0 | `result unit` |
+| `i32` 값 (예를 들어 7) | 0 | `result i32:7` |
+| 명시적 또는 암묵적 `Ok()` | 0 | `result Result<void>:ok` |
+| 명시적 `Err` 또는 `?`로 전파된 `Err` | 1 | `result Result<void>:err` |
+
+`Err`는 정리가 끝나면 추적 옵션과 관계없이 `salus: [E_MAIN_ERR] main returned Err`를 표준 오류에 쓴다. 이 줄은 오류 내용과 소스 위치를 내보내지 않는다. 패닉은 기존과 같이 위치가 있는 `E_RUNTIME`과 종료 코드 1을 내며 반환값 추적을 쓰지 않는다.
+
+실행 기록에는 두 `Result<void>` 반환 결과가 구분되어 저장된다. `replay --info`와 그 요약은 해당 기록에만 `"mainResult":"ok"` 또는 `"mainResult":"err"`를 붙인다. 재생은 결과까지 대조하고 같은 종료 코드와 진단을 낸다. 이전 기록도 읽을 수 있다. 스케줄 탐색은 `"resultKind":"Result<void>"`와 `"result":0` 또는 `1`을 반환 경로에 함께 쓴다. 탐색이 모든 경로를 찾으면 `Err` 경로가 있어도 탐색 자체는 `"status":"complete"`와 코드 0으로 끝난다. 그 경로를 일반 실행으로 재현하면 `Err` 진단과 코드 1을 낸다. VS Code의 탐색 목록과 기록 재생 이름도 `Ok()`와 `Err`를 구별한다.
 
 ## 보간한 문자열을 세 실행기에서 출력하기
 
@@ -714,6 +827,8 @@ workdir=$(mktemp -d)
 ```
 
 두 실행 모두 `1 g`, `0 mm`, `accepted`를 한 줄씩 출력한다. `Point3::<Ras>::new(x, y, z)`는 각 축을 `f64[mm]`로 받는다. cm 값은 `1[cm] as f64[mm]`처럼 환산한다. 생성자에 cm를 그대로 전달하면 `E_UNIT`, 서로 다른 좌표계의 점에 `.distance()`를 호출하면 `E_SPACE`와 해당 소스 위치가 표시된다. 점을 배열이나 구조체에 담거나 함수와 태스크에 전달해도 좌표계가 보존된다.
+
+`import med.geometry.{Lps, Ras};`로 두 표준 좌표계를 가져온다. 한정 이름과 선택 가져오기·재수출의 별칭은 같은 표준 좌표계를 가리키며, 이전 코드의 한정하지 않은 내장 `Lps`와 `Ras`도 대응하는 타입과 호환된다. `flip_xy()`는 이 두 표준 좌표계 사이에서 쓴다. `struct Scanner;`처럼 따로 선언한 마커도 밀리미터 점 `Point3<Scanner>`를 지정할 수 있다. 블록에서 선언하면 그 이름은 선언 뒤부터 블록 끝까지 보이며 바깥 이름을 가린다. 점을 블록 밖으로 전달해도 타입이 유지되고, 출력에는 선언 모듈과 이름에 행·열을 붙인다. [표준 좌표계와 별칭 대조](prereg/p1a-doc-typecheck.md#표준-좌표계-가져오기와-66-원문-대조) · [지역 선언의 검사와 실행](prereg/p1a-doc-typecheck.md#블록-지역-좌표계)
 
 세 실행기는 각 축의 차이를 `f64`로 계산하고, 그 세 값의 유클리드 거리를 가장 가까운 `f64[mm]`로 반올림한다. 정확히 중간이면 유효숫자의 마지막 비트가 짝수인 쪽을 택한다. 축의 차이나 반올림한 거리가 유한한 `f64` 범위를 넘으면 `distance` 위치에 `E_RUNTIME`이 표시된다. [거리 검증 기록](prereg/g2-coverage.md#2026-11-19-좌표-변환과-거리-반올림)
 
@@ -863,7 +978,7 @@ compiler/prototype/build/salus build -o /tmp/salus-match-queue examples/match.sa
 compiler/prototype/build/salus test --engines=both examples/match.sal
 ```
 
-`match`는 대상 식을 한 번 평가한다. 위에서 아래로 패턴을 확인하며, 패턴이 맞을 때만 `if` 가드를 평가한다. 가드가 참이거나 가드가 없으면 해당 식의 값을 반환한다. `a..b`는 끝값을 제외하고 `a..=b`는 양 끝값을 포함한다. `|`는 여러 패턴에 같은 처리를 적용하고 `_`는 모든 값에 맞는다. `bool`은 `true`와 `false`를 모두 다루면 되고, `i32`는 범위들만으로도 모든 값을 처리할 수 있다.
+`match`는 대상 식을 한 번 평가한다. 위에서 아래로 패턴을 확인하며, 패턴이 맞을 때만 `if` 가드를 평가한다. 가드가 참이거나 가드가 없으면 해당 식의 값을 반환한다. `a..b`는 끝값을 제외하고 `a..=b`는 양 끝값을 포함한다. `|`의 대안은 같은 이름을 같은 타입으로 바인딩한다. `_`와 `other` 같은 이름 패턴은 모든 값에 맞으며, 이름 패턴은 해당 분기의 가드와 본문에 전체 값을 바인딩한다. `bool`은 `true`와 `false`를 모두 다루면 되고, `i32`는 범위들만으로도 모든 값을 처리할 수 있다.
 
 예제의 마지막 `_ => "waiting",`을 지우면 `E_MATCH`가 처리되지 않은 첫 값 `5`를 알려 준다. 가드가 있는 범위는 가드가 거짓일 때를 위해 다시 처리해야 한다. 이미 모든 값이 처리된 뒤에 분기를 더 붙여도 `E_MATCH`가 발생한다. VS Code에서 `sal-match`를 입력해 두 불리언을 처리하는 식을 삽입할 수 있다.
 
@@ -893,7 +1008,7 @@ compiler/prototype/build/salus test --engines=both examples/string_patterns.sal
 
 튜플형 변형은 위치로, 이름 있는 필드형 변형은 필드명으로 값을 꺼낸다. 후자에서 `{ count }`는 `{ count: count }`의 축약이고 `..`는 남은 필드를 건너뛴다. 한 자리를 건너뛰려면 `_`를 쓴다. `|`로 묶은 패턴은 같은 이름을 같은 타입으로 제공해야 하나의 가드와 본문을 공유할 수 있다.
 
-`match job`은 열거형 값의 소유권을 가져온다. 가드는 바인딩한 필드를 빌려 읽는다. 가드가 거짓이면 다음 분기가 원래 필드를 받고, 선택된 분기의 본문에서 소유한 필드를 이동할 수 있다. 바인딩한 이름은 그 분기의 가드와 본문에서만 보인다. 가드 없는 분기들이 모든 변형과 페이로드 조합을 처리해야 한다. 예를 들어 `Envelope::Pair(Flag::On, Flag::On)`과 `Envelope::Pair(Flag::Off, Flag::Off)`만 쓰면 두 필드의 값이 서로 다른 경우가 남는다. 복잡한 조합에서 검사 한도에 이르면 `cannot prove match covers …`를 표시한다. 가드 없는 `_`를 추가해 남은 값을 처리한다.
+`match job`은 열거형 값의 소유권을 가져온다. 가드는 바인딩한 전체 값이나 필드를 빌려 읽는다. 가드가 거짓이면 다음 분기가 원래 값을 검사하고, 선택된 분기의 본문에서 소유한 값을 이동할 수 있다. 바인딩한 이름은 그 분기의 가드와 본문에서만 보인다. 가드 없는 분기들이 모든 변형과 페이로드 조합을 처리해야 한다. 예를 들어 `Envelope::Pair(Flag::On, Flag::On)`과 `Envelope::Pair(Flag::Off, Flag::Off)`만 쓰면 두 필드의 값이 서로 다른 경우가 남는다. 복잡한 조합에서 검사 한도에 이르면 `cannot prove match covers …`를 표시한다. 가드 없는 `_`나 전체 값 바인딩을 추가해 남은 값을 처리한다.
 
 튜플과 이름 있는 필드에 중첩 변형 패턴을 쓸 수 있다. `Envelope::Data { item: Reply::Queued(count), .. }`는 안쪽 변형도 일치할 때 `count`를 바인딩한다. `match`, `if let`, `let`, `while let`, `for`에서 같은 문법을 쓴다. 안쪽 패턴은 한정한 열거형 변형, 바인딩, `_`, `true`·`false`, 부호 있는 `i32` 리터럴과 `..`·`..=` 범위, 문자열 리터럴 및 `task::Priority` 상수를 받는다. 예를 들어 `Envelope::Data { item: Reply::Queued(1..=3), .. }`는 대기열 값이 1부터 3일 때만 일치한다. 문자열은 이스케이프를 해석한 바이트로 비교하므로 한정된 리터럴 목록으로는 모든 문자열을 처리할 수 없다. 한 경로에서 변형 패턴을 최대 200층까지 쓴다. `|`는 패턴 전체를 잇는다. 제네릭 열거형은 후속 범위다.
 
@@ -1262,7 +1377,7 @@ workdir=$(mktemp -d)
 
 두 스케줄 모두 자식을 등록한 부모가 합류할 때까지 계속 실행한다. 이 예제는 작성자부터 등록한다. `store-first`에서는 새 자식을 대기열 뒤에, `load-first`에서는 앞에 넣으므로 생성 순서가 같아도 서로 다른 태스크가 먼저 실행된다. 시제품의 안전한 원자 연산은 순차 일관성(SeqCst)을 사용한다. [메모리 순서 설계](03-safety.md)
 
-`--trace-result`는 성공한 `main`의 반환값을 표준 오류에 쓴다. 반환 타입이 `void`이면 `result unit`이다. 예제의 두 실행 모두 프로세스 종료 코드는 0이고, 추적을 끄면 출력이 없다.
+`--trace-result`는 패닉 없이 돌아온 `main`의 결과를 표준 오류에 쓴다. 반환 타입이 `void`이면 `result unit`이다. 예제의 두 실행 모두 프로세스 종료 코드는 0이고, 추적을 끄면 출력이 없다.
 
 ## 태스크 스케줄을 탐색하고 실패를 재현하기
 
@@ -1385,7 +1500,7 @@ SALUS=./compiler/prototype/build/salus
 "$SALUS" replay timeout.salrec --debug
 ```
 
-디버거에 `continue`를 입력하면 기록한 실행을 끝까지 진행한다. 소스를 옮겼다면 `--source 새경로.sal`을 준다. `--source`에 `.salproj`를 주면 그 프로젝트의 `entry`를 연다. MIR로 재생할 때 `--trace-mir`를 주면 `run --engine mir --trace-mir`와 같은 적중 줄을 표준 오류에 쓴다. AST로 재생하는 기록(`--engine ast` 또는 `--engine` 없이 AST로 기록한 파일)에 주면 사용법 오류(종료 코드 2)다. 재생기는 실행 전에 소스와 입력을 검사하고, 실행 중에는 경합 시 선택한 태스크와 가상 시계의 이동을 확인한다. 끝에서는 소비한 입력과 반환값 또는 런타임 패닉 위치를 대조한다. 정상 종료는 0, 기록한 패닉은 1, 키·소스·입력·재생 불일치는 2다. 한 기록을 AST와 MIR 양쪽에서 열 수 있으며, 중단점 디버깅은 MIR을 쓴다.
+디버거에 `continue`를 입력하면 기록한 실행을 끝까지 진행한다. 소스를 옮겼다면 `--source 새경로.sal`을 준다. `--source`에 `.salproj`를 주면 그 프로젝트의 `entry`를 연다. MIR로 재생할 때 `--trace-mir`를 주면 `run --engine mir --trace-mir`와 같은 적중 줄을 표준 오류에 쓴다. AST로 재생하는 기록(`--engine ast` 또는 `--engine` 없이 AST로 기록한 파일)에 주면 사용법 오류(종료 코드 2)다. 재생기는 실행 전에 소스와 입력을 검사하고, 실행 중에는 경합 시 선택한 태스크와 가상 시계의 이동을 확인한다. 끝에서는 소비한 입력과 반환값 또는 런타임 패닉 위치를 대조한다. `Err`와 패닉을 재현하면 1, 그 밖의 일치하는 반환은 0, 키·소스·입력·재생 불일치는 2다. 한 기록을 AST와 MIR 양쪽에서 열 수 있으며, 중단점 디버깅은 MIR을 쓴다.
 
 | 프로그램 입력 | 기록할 때 | 다시 열 때 |
 |---|---|---|
@@ -1451,7 +1566,7 @@ printf 'sources\nb 2:8\nc\nbt\nlocals\nd 2:8\nc\n' | "$SALUS" replay "$WORK/infu
 | `replay R.salrec --info --debug-sources 1 --summary` | 기록을 여는 방식만 정하는 클라이언트의 요약 질의다(옵션 순서 무관). 협상 질의와 같되 편집·중단한 세션은 교체 지점 목록 `reloads` 대신 그 수 `reloadCount`를 쓰므로, 응답이 교체 지점 수와 상관없이 161바이트 이하다. 교체 지점마다 실행 순번을 담은 여러 판 기록은 끝에 `sourcesFrom`이 붙어 177바이트 이하이고, 멈춘 자리를 담은 중단 기록은 끝에 `end`가 더 붙어 332바이트 이하다. 입력 경계 수는 최대 24바이트를 더해 전체 상한은 356바이트다. 재생할 수 있는 기록의 요약은 협상 질의와 바이트가 같다. 기록을 읽는 검사와 오류는 두 질의와 같다. |
 | `--info --debug-sources 2`처럼 지원하지 않는 판(`unsupported --debug-sources protocol (this salus supports 1)`), `--info` 없이 `--debug-sources`를 줌(`--summary`가 함께 있어도 `--debug-sources requires --info`), `--debug-sources` 없이 `--summary`를 줌(`--info`가 있든 없든 `--summary requires --info --debug-sources 1`), `--info`에 다른 옵션을 섞거나 옵션을 반복함(`invalid or repeated replay option`) | 기록을 열기 전에 사용법 오류(종료 코드 2)다. 이 판보다 이전 CLI는 `--summary`를, 그보다 이전 CLI는 `--debug-sources` 자체를 `invalid or repeated replay option`으로 거부한다. |
 | 디버거 배너 전 | 키 인증, 시작 소스의 해시, 로더가 읽은 모든 파일의 논리 이름·순서·해시와 결합 식별값, 포함하거나 `--input`으로 준 입력의 소비한 앞부분을 확인한다. 하나라도 다르면 배너·첫 정지·출력·감사 없이 기존 오류(`replay source has changed`, `replay input has changed`, `recording authentication failed` 등)와 종료 코드 2다. 기록의 이름으로 파일을 찾아 열지 않는다. |
-| 자연 종료 | 남은 스케줄 사건과 소비한 입력, 반환값 또는 패닉의 파일 번호·행·열을 대조한다. 같으면 정상 0(`[program finished]`), 기록한 패닉 1이다. 종료 코드 0만으로는 아래의 중간 종료와 구별되지 않으므로, 터미널에서는 `[program finished]`가 대조를 통과했다는 표시다. 다르면 이미 실행한 출력은 남지만 `[program finished]`를 쓰지 않고 `salus: Schedule replay …` 또는 `replay input consumption or outcome differs from the recording`과 종료 코드 2다. |
+| 자연 종료 | 남은 스케줄 사건과 소비한 입력, 반환값 또는 패닉의 파일 번호·행·열을 대조한다. 결과가 일치하면 `[program finished]`와 종료 코드 0, `Err`에서는 같은 완료 표시와 종료 코드 1이다. 패닉은 원래 진단과 코드 1을 낸다. 종료 코드 0만으로는 아래의 중간 종료와 구별되지 않으므로, 터미널에서는 `[program finished]`가 대조를 통과했다는 표시다. 다르면 이미 실행한 출력은 남지만 `[program finished]`를 쓰지 않고 `salus: Schedule replay …` 또는 `replay input consumption or outcome differs from the recording`과 종료 코드 2다. |
 | `q`, 명령 입력의 EOF, 편집기 연결 종료 | 프로그램을 멈추고 종료 코드 0이다. 남은 사건과 결과는 확인하지 않았으며, 기록 파일은 쓰지 않으므로 같은 기록을 다시 열면 처음부터 재생한다. |
 | `reload` | 기록한 파일 묶음은 읽기 전용 스냅숏이므로 `this replay debugs the recorded linked files as a fixed, read-only snapshot and cannot reload`라고 답한다. 단일 소스 v1 재생의 응답은 이전과 같다. |
 | `--debug`와 `--engine`을 함께 줌 | `--debug selects the MIR debugger`, 종료 코드 2다. |

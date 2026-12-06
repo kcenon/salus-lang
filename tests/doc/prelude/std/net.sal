@@ -1,0 +1,6 @@
+module std.net;
+
+// §5.1의 설정 타입과 README·§6.2에서 기다리는 오류 가능 호출의 서명이다.
+export struct Tls {
+    export fn from_env() -> Result<Tls> { ... }
+}

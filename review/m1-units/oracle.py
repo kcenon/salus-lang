@@ -40,6 +40,7 @@ TIME = (0, 1, 0, 0)
 LENGTH = (0, 0, 1, 0)
 VOLUME = (0, 0, 3, 0)
 TEMPERATURE = (0, 0, 0, 1)
+PRESSURE = (1, -2, -1, 0)
 
 SECOND = Fraction(1)
 MINUTE = 60 * SECOND
@@ -68,6 +69,8 @@ ATOMS = {
     "[degR]": (RANKINE, TEMPERATURE),
     "Cel": (Fraction(1), TEMPERATURE),
     "[degF]": (RANKINE, TEMPERATURE),
+    # UCUM 2.2 §44에서 m[Hg] = 133.3220 kPa. Pa = kg/(m·s²).
+    "mm[Hg]": (MILLI * Fraction("133.3220") * KILO * KILO, PRESSURE),
 }
 
 # 토큰: 연산자 하나, 또는 연산자·공백·탭이 아닌 문자의 최대 연속열이다.

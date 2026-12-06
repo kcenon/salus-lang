@@ -473,6 +473,19 @@ fn f(n: i32) -> i32 pre(even(n)) pre(n != 4) pre(10 / (n - 4) > 0) { io::println
 '''
 
 SCALAR_RUNS = (
+    Run("ucum-mercury-pressure", "원시 압력 부착과 양방향 환산, 정확히 상쇄되는 압력 비율",
+        "docs/03-safety.md#35-단위-타입ucum",
+        r'''module pressure;
+fn main() {
+    let raw: f64 = 1.0;
+    let pressure: f64[mm[Hg]] = raw as f64[mm[Hg]];
+    io::println(pressure);
+    io::println(pressure as f64[g/m/s/s]);
+    io::println(pressure as f64[kg/m/s/s]);
+    io::println(66661.0[kg/m/s/s] as f64[mm[Hg]]);
+    io::println(pressure / pressure);
+}
+''', 0, lines("1 mm[Hg]", "133322 g/m/s/s", "133.322 kg/m/s/s", "500 mm[Hg]", "1")),
     Run("drop-nested-complete", "완성된 구조체는 자기 소멸자 뒤에 필드를 선언 역순으로 해제한다. 배열 필드는 뒤 원소부터, "
         "안쪽 구조체는 자기 소멸자 뒤 필드 역순이다(초기화 순서와 무관)", DROP_DOC, NESTED + '''fn main() {
     let o = Outer { tail: [make("t0"), make("t1")], inner: Inner { y: make("y"), x: make("x") }, first: make("first") };
@@ -751,6 +764,224 @@ fn main() {
 ''', 0, lines("1048575", "1048576", "524288", "x", "true")),
 )
 
+CELL_RUNS = (
+    Run("owned-cell", "셀을 독립적으로 소유하고 읽은 값을 다음 인자의 변경에서 보존한다",
+        "docs/03-safety.md#39-동시성-안전", r'''module cells;
+fn rewrite(cell: Cell<i32>, replacement: i32) -> Cell<i32> {
+    cell.set(replacement);
+    cell
+}
+fn show(a: i32, b: i32) { io::println(f"{a} {b}"); }
+fn main() {
+    var value: i32 = 8;
+    let first = Cell::new(value);
+    value = 3;
+    let second = Cell::new(value);
+    let moved = rewrite(first, 13);
+    show(moved.get(), { moved.set(21); moved.get() });
+    moved.set({ moved.set(34); moved.get() + 1 });
+    show(moved.get(), second.get());
+}
+''', 0, lines("13 21", "35 3")),
+    Run("shared-cell", "공유 인자의 갱신과 같은 위치 읽기, 어휘적 대여 종료 뒤 소유자 이동",
+        "review/p1a-semantics/README.md#p1a-시제품의-셀과-공유-대여", r'''module cells;
+fn change(a: &Cell<i32>, b: &Cell<i32>, value: i32) -> i32 {
+    a.set(value);
+    b.get()
+}
+fn forward(a: &Cell<i32>, b: &Cell<i32>, value: i32) -> i32 {
+    change(a, b, value)
+}
+fn main() {
+    var owner = Cell::new(3);
+    {
+        let first: &Cell<i32> = &owner;
+        let alias = first;
+        io::println(forward(first, alias, 5));
+        { let owner = Cell::new(9); io::println(owner.get()); }
+        io::println(change(&owner, alias, 15));
+    }
+    let moved = owner;
+    io::println(moved.get());
+    owner = Cell::new(8);
+    io::println(change(&owner, &owner, 25));
+    owner = Cell::new(7);
+    io::println(owner.get());
+}
+''', 0, lines("5", "9", "15", "15", "25", "7")),
+)
+
+
+CLOSURE_RUNS = (
+    Run("move-closure-viewer", "실제 뷰어 축소 소스의 두 단언을 통과한다",
+        "review/p1a-semantics/viewer_callback.sal",
+        (ROOT / "review/p1a-semantics/viewer_callback.sal").read_text(encoding="utf-8"), 0, lines()),
+    Run("move-closure-instances", "호출 사이의 셀 변경, 같은 선언의 새 인스턴스, 스칼라 스냅숏",
+        "review/p1a-semantics/README.md",
+        r'''module closures;
+fn read(value: &Cell<i32>) -> i32 { value.get() }
+fn session(initial: i32) -> i32 {
+    let owner = Cell::new(initial);
+    let advance = move |delta: i32| { owner.set(owner.get() + delta); read(&owner) };
+    let first = advance(2);
+    first * 100 + advance(3)
+}
+fn main() {
+    var factor: i32 = 2;
+    let take = move || { factor };
+    factor = 5;
+    assert(take() == 2);
+    let shadowed = Cell::new(8);
+    let shadow = move |shadowed: i32| { shadowed + 3 };
+    assert(shadow(3) == 6);
+    assert(shadowed.get() == 8);
+    io::println(session(10));
+    io::println(session(40));
+}
+''', 0, lines("1215", "4245")),
+)
+
+
+UNSIGNED_RUNS = (
+    Run("small-unsigned-storage-and-casts", "부호 없는 폭의 최댓값·비교·배열·필드·실수 확장·잡 캡처",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module widths;
+struct Packet { flag: u8; sample: u16; }
+fn packet(flag: u8) -> Packet {
+    let samples: [u16; 3] = [0, 32768, 65535];
+    Packet { flag, sample: samples[2] }
+}
+fn to_signed(n: u16) -> i32 { n as i32 }
+fn zero() -> u8 { if true { 0 } else { 255 } }
+async fn main() {
+    let payload = packet(255);
+    assert(payload.sample > 32768);
+    assert(0 == zero());
+    io::println(payload.flag);
+    io::println(f"{payload.sample} {(payload.flag as f64) + 0.5} {(payload.sample as f64) + 0.5}");
+    task::scope(async |s| {
+        s.spawn_parallel(to_signed(payload.sample));
+        io::println(s.join_next().await);
+    }).await;
+}
+''', 0, lines("255", "65535 255.5 65535.5", "65535")),
+)
+
+
+
+CONST_RUNS = (
+    Run("block-const-and-u32-storage", "접힌 정수 상수·렉시컬 가림·32비트의 최댓값과 명시적 확장",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module limits;
+struct Packet { value: u32; }
+fn pack(raw: u32) -> Packet { Packet { value: raw } }
+fn expand(byte: u8, half: u16) -> [u32; 2] { [byte as u32, half as u32] }
+fn main() {
+    const MAX_BED: u32 = 600;
+    {
+        const MAX_BED: u32 = 40000 + 25536;
+        io::println(MAX_BED);
+    };
+    io::println(MAX_BED);
+    const WORD: u32 = 65536 * 65535 + 65535;
+    let values: [u32; 2] = [0, WORD];
+    let payload = pack(values[1]);
+    assert(payload.value > 2147483648);
+    assert(values[0] == 0);
+    let narrow = expand(255, 65535);
+    io::println(payload.value);
+    io::println(f"{narrow[0]} {narrow[1]} {payload.value} {(payload.value as f64) + 0.5}");
+}
+''', 0, lines("65536", "600", "4294967295", "255 65535 4294967295 4294967295.5")),
+)
+
+
+I64_RUNS = (
+    Run("signed-i64-storage-and-into", "원문 into 문맥·수신자 한 번 평가·부호/0 확장과 전체 i64 경계",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module wide;
+struct Reading { sample: i64; }
+fn receive() -> i32 { trace::audit("receiver"); -2147483648 }
+fn pack(x: i64) -> Reading { Reading { sample: x } }
+fn widen(x: u32) -> i64 { x.into() }
+fn main() {
+    let x: i32 = receive();
+    let z: i64 = x.into();
+    assert(z == -2147483648);
+    let values: [i64; 3] = [-9223372036854775808, 9007199254740993, 9223372036854775807];
+    assert(values[0] < values[2]);
+    let reading = pack(receive().into());
+    assert(reading.sample == z);
+    let unsigned_value: u32 = 4294967295;
+    let signed: i64 = widen(unsigned_value);
+    let manual = x as i64;
+    io::println(z);
+    io::println(signed);
+    io::println(manual);
+    io::println(f"{values[0]} {values[1]} {values[2]}");
+}
+''', 0, lines("audit:receiver", "audit:receiver", "-2147483648", "4294967295", "-2147483648",
+               "-9223372036854775808 9007199254740993 9223372036854775807")),
+)
+
+
+RESULT_RUNS = (
+    Run("range-checked-result-and-cleanup", "변환 경계와 Err 정리, 인자 한 번 평가, 성공·실패의 순서",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module checked;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+struct Pair { guard: Guard; byte: u8; }
+fn input(n: i32) -> i32 { trace::audit("input"); n }
+fn convert(n: i32) -> Result<u8> {
+    let outer = Guard { label: "outer" };
+    let pair = Pair { guard: Guard { label: "field" }, byte: u8::try_from(input(n))? };
+    trace::audit("converted");
+    Result::Ok(pair.byte)
+}
+fn consume(n: i32) -> Result<void, Error> {
+    let caller = Guard { label: "caller" };
+    let byte = convert(n)?;
+    io::println(byte);
+}
+fn observe(n: i32) {
+    match consume(n) {
+        Result::Ok => trace::audit("ok"),
+        Result::Err(Error::OutOfRange(file, line, column)) => {
+            assert(file == 0);
+            assert(line == 7);
+            assert(column == 62);
+            trace::audit("err");
+        },
+    };
+}
+fn main() {
+    observe(-1);
+    observe(0);
+    observe(255);
+    observe(256);
+    observe(300);
+}
+''', 0, lines(
+        "audit:input", "audit:field", "audit:outer", "audit:caller", "audit:err",
+        "audit:input", "audit:converted", "audit:field", "audit:outer", "0", "audit:caller", "audit:ok",
+        "audit:input", "audit:converted", "audit:field", "audit:outer", "255", "audit:caller", "audit:ok",
+        "audit:input", "audit:field", "audit:outer", "audit:caller", "audit:err",
+        "audit:input", "audit:field", "audit:outer", "audit:caller", "audit:err")),
+    Run("propagated-err-runs-postcondition", "Err 반환도 정리 후 보통 반환의 사후조건을 거친다",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module checked;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn bad() -> Result<u8> post(false) {
+    let guard = Guard { label: "drop" };
+    let byte = u8::try_from(256)?;
+    trace::audit("unexpected");
+    Result::Ok(byte)
+}
+fn main() { let _ = bad(); }
+''', 1, lines("audit:drop", "$SRC:3:24: [E_RUNTIME] postcondition failed in `bad`")),
+)
+
+
 # ===== 표 등록부 ============================================================================================
 # 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
 #   test_case_tables_are_registered  모듈의 사례 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
@@ -763,6 +994,12 @@ SUITES = {
     "test_f64_shortest_round_trip_notation": (F64_ROWS,),
     "test_task_scenarios_under_every_schedule": (TASK_RUNS,),
     "test_drop_order_contracts_units_and_coordinates": (SCALAR_RUNS,),
+    "test_cell_values_and_shared_loans": (CELL_RUNS,),
+    "test_local_move_closures": (CLOSURE_RUNS,),
+    "test_small_unsigned_in_every_engine": (UNSIGNED_RUNS,),
+    "test_block_constants_and_u32_in_every_engine": (CONST_RUNS,),
+    "test_signed_i64_in_every_engine": (I64_RUNS,),
+    "test_checked_results_in_every_engine": (RESULT_RUNS,),
     "test_recursion_depth_boundaries": (DEPTH_RUNS,),
     "test_text_length_and_content_boundaries": (TEXT_RUNS,),
 }
@@ -938,6 +1175,24 @@ class EngineParity(unittest.TestCase):
         self.check_runs()
 
     def test_drop_order_contracts_units_and_coordinates(self):
+        self.check_runs()
+
+    def test_cell_values_and_shared_loans(self):
+        self.check_runs()
+
+    def test_local_move_closures(self):
+        self.check_runs()
+
+    def test_small_unsigned_in_every_engine(self):
+        self.check_runs()
+
+    def test_block_constants_and_u32_in_every_engine(self):
+        self.check_runs()
+
+    def test_signed_i64_in_every_engine(self):
+        self.check_runs()
+
+    def test_checked_results_in_every_engine(self):
         self.check_runs()
 
     def test_recursion_depth_boundaries(self):

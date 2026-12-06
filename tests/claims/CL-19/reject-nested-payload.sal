@@ -1,0 +1,19 @@
+module cl19_reject_nested_payload;
+// claim: CL-19
+// rule: 변형 이름을 모두 적어도 페이로드의 false가 남는다
+
+enum Event {
+    Idle,
+    Flag(bool),
+}
+
+fn label(event: Event) -> str {
+    match event { // reject: E_MATCH
+        Event::Idle => "idle",
+        Event::Flag(true) => "set",
+    }
+}
+
+fn main() {
+    io::println(label(Event::Idle));
+}

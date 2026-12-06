@@ -92,18 +92,29 @@ INVENTORY = {
     "dicom/dicom.salproj": "project",
     "dicom/dicom/dataset.sal": "library",
     "dicom/dicom/dimse.sal": "library",
+    "dicom/dicom/qr.sal": "library",
+    "dicom/dicom/qr_command.sal": "library",
+    "dicom/dicom/query.sal": "library",
+    "dicom/dicom/retrieve.sal": "library",
     "dicom/dicom/storage.sal": "library",
     "dicom/dicom/ul.sal": "library",
     "dicom/dicom/verification.sal": "library",
     "dicom/dicom/wire.sal": "library",
     "dicom/echo_scp.sal": "network",
     "dicom/echo_scu.sal": "network",
+    "dicom/find_scu.sal": "network",
+    "dicom/get_scu.sal": "network",
+    "dicom/move_scu.sal": "network",
+    "dicom/qr_fixture.sal": "network",
+    "dicom/qr_scp.sal": "network",
     "dicom/store_scp.sal": "network",
     "dicom/store_scu.sal": "network",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
-                   "examples/dicom/store_scp.sal", "examples/dicom/store_scu.sal")
+                   "examples/dicom/find_scu.sal", "examples/dicom/get_scu.sal", "examples/dicom/move_scu.sal",
+                   "examples/dicom/qr_fixture.sal", "examples/dicom/qr_scp.sal", "examples/dicom/store_scp.sal",
+                   "examples/dicom/store_scu.sal")
 
 # ----- 실행 가능한 예제 -----------------------------------------------------------------------------
 
@@ -379,6 +390,20 @@ RUNS = (
         "tests/run/p0-panic-cleanup.sal",
         (1, "begin\n", "audit:worker\naudit:caller\ntests/run/p0-panic-cleanup.sal:10:5: [E_RUNTIME] assertion failed\n"),
         merged="begin\naudit:worker\naudit:caller\ntests/run/p0-panic-cleanup.sal:10:5: [E_RUNTIME] assertion failed\n"),
+    Run("p0-optional-chain", "None에서 첨자 인자의 단언을 건너뛰고 Some에서 원래 배열 값 7을 읽는다",
+        "spec/p0-hazards.md (HZ-P0-13); tools/verify.py (optional-chain)", "tests/run/p0-optional-chain.sal", (0, "", "")),
+    Run("p0-unit-alias", "mcg의 값과 단위는 ug로 읽은 값과 같다",
+        "spec/p0-hazards.md (HZ-P0-10); tools/verify.py (unit-alias)", "tests/run/p0-unit-alias.sal", (0, "", "")),
+    Run("p0-nan-min-max", "min/max가 양쪽 NaN을 전파하고 유한한 두 값의 경계를 선택한다",
+        "spec/p0-hazards.md (HZ-P0-08); tools/verify.py (nan-min-max)", "tests/run/p0-nan-min-max.sal", (0, "", "")),
+    Run("p0-explicit-discard", "동기 Result 호출은 이루어지고, 퓨처는 본문 실행 없이 준비한 소유자를 정리한다",
+        "spec/p0-hazards.md (HZ-P0-09); tools/verify.py (explicit-discard)", "tests/run/p0-explicit-discard.sal",
+        (0, "result\nfunction argument\nfuture capture\nreceiver\nmethod argument\nclosure argument\ndone\n",
+         "audit:sync body\naudit:result\naudit:function argument\naudit:future capture\naudit:method argument\n"
+         "audit:receiver\naudit:closure argument\n"),
+        merged="result\naudit:sync body\naudit:result\nfunction argument\naudit:function argument\n"
+               "future capture\naudit:future capture\nreceiver\nmethod argument\naudit:method argument\n"
+               "audit:receiver\nclosure argument\naudit:closure argument\ndone\n"),
 )
 
 # ----- 정적 진단으로 거부되는 소스 ----------------------------------------------------------------------
@@ -399,6 +424,16 @@ def syntax_hash(path, line):
 
 
 REJECTS = (
+    Reject("p0-unused-result", "동기 Result를 쓰지 않고 버리면 정적으로 거부한다",
+           "spec/p0-hazards.md (HZ-P0-09)", "tests/ui/p0-unused-result.sal",
+           (1, "", "tests/ui/p0-unused-result.sal:6:5: [E_TYPE] unused Result; handle it or bind it with `let _ =`\n")),
+    Reject("p0-unused-owned-future", "소유 퓨처를 쓰지 않고 버리면 정적으로 거부한다",
+           "spec/p0-hazards.md (HZ-P0-09)", "tests/ui/p0-unused-owned-future.sal",
+           (1, "", "tests/ui/p0-unused-owned-future.sal:4:5: [E_TYPE] unused owned future; await it or bind it with `let _ =`\n")),
+    Reject("p0-unused-async-call", "직접 비동기 호출을 명시 없이 버리면 정적으로 거부한다",
+           "spec/p0-hazards.md (HZ-P0-09)", "tests/ui/p0-unused-async-call.sal",
+           (1, "", "tests/ui/p0-unused-async-call.sal:6:5: [E_TYPE] `pending` is an async function; await the call directly "
+                   "(`pending(...).await`) or spawn it in a task scope, this call does not produce a storable future\n")),
     Reject("design-infusion-rate", "설계 전용: 시제품은 첫 속성 `#[...]`(9:1)에서 구문 오류로 거부한다. 구현되면 실패해 검토 신호가 된다",
            "docs/usage.md:1579 (설계를 살펴볼 때 사용한다)", "examples/infusion_rate.sal",
            syntax_hash("examples/infusion_rate.sal", 9), STATIC + ("fmt --check",)),
@@ -408,28 +443,14 @@ REJECTS = (
     Reject("design-viewer-4panel", "설계 전용: 첫 속성(15:1)에서 거부한다. 구현되면 실패해 검토 신호가 된다",
            "docs/usage.md:1579", "examples/viewer_4panel.sal",
            syntax_hash("examples/viewer_4panel.sal", 15), STATIC + ("fmt --check",)),
-    Reject("p0-nan-min-max", "HZ-P0-08 미구현: f64::NAN 상수를 함수 경로로 읽어 구문 오류다. 구현되면 실패해 검토 신호가 된다",
-           "spec/p0-hazards.md (HZ-P0-08); docs/usage.md:54 (status design_only)", "tests/run/p0-nan-min-max.sal",
-           (1, "", "tests/run/p0-nan-min-max.sal:4:19: [E_SYNTAX] qualified function path `f64::NAN` requires an "
-                   "argument list\n")),
-    Reject("p0-optional-chain", "HZ-P0-13 미구현: `?.`의 `?`를 모르는 문자로 거부한다. 구현되면 실패해 검토 신호가 된다",
-           "spec/p0-hazards.md (HZ-P0-13)", "tests/run/p0-optional-chain.sal",
-           (1, "", "tests/run/p0-optional-chain.sal:11:23: [E_SYNTAX] unexpected character '?'; it is not part of the "
-                   "supported Salus syntax\n")),
-    Reject("p0-unit-alias", "HZ-P0-10 미구현: 허용 별칭 mcg를 알 수 없는 단위로 거부하고 ug를 제안한다. 구현되면 실패해 검토 신호가 된다",
-           "spec/p0-hazards.md:16,33 (0.27.0 시제품은 mcg도 거부한다)", "tests/run/p0-unit-alias.sal",
-           (1, "", "tests/run/p0-unit-alias.sal:4:30: [E_UNIT] unknown unit symbol 'mcg' at character 1 of unit 'mcg'; "
-                   "did you mean 'ug'?\n")),
-    Reject("p0-forbidden-unit", "HZ-P0-10 미구현: cc를 E_UNIT으로 거부하지만 설계가 요구하는 mL 제안 대신 지원 기호 목록을 보인다. "
-                                "구현되면 실패해 검토 신호가 된다",
-           "spec/p0-hazards.md:16,33 (cc는 거부하며 mL을 제시한다; 시제품은 알 수 없는 단위로 처리)",
-           "tests/ui/p0-forbidden-unit.sal",
-           (1, "", "tests/ui/p0-forbidden-unit.sal:5:18: [E_UNIT] unknown unit symbol 'cc' at character 1 of unit 'cc'; "
-                   "supported symbols are 1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR]\n")),
-    Reject("p0-integer-unit", "HZ-P0-12 미구현: 정수 단위 i32[ms]를 구문 단계에서 거부한다(설계는 큰 단위로의 정수 as를 거부). "
-                              "구현되면 실패해 검토 신호가 된다",
-           "spec/p0-hazards.md (HZ-P0-12)", "tests/ui/p0-integer-unit.sal",
-           (1, "", "tests/ui/p0-integer-unit.sal:3:30: [E_SYNTAX] unit annotations in this prototype require f64[unit]\n")),
+    Reject("p0-forbidden-unit", "cc를 원래 위치에서 E_UNIT으로 거부하고 mL을 제시한다",
+           "spec/p0-hazards.md (HZ-P0-10); tools/verify.py (forbidden-unit)", "tests/ui/p0-forbidden-unit.sal",
+           (1, "", "tests/ui/p0-forbidden-unit.sal:5:18: [E_UNIT] forbidden unit abbreviation 'cc' "
+                   "at character 1 of unit 'cc'; use 'mL' instead\n")),
+    Reject("p0-integer-unit", "HZ-P0-12: i32 정수 단위를 읽고 나머지가 손실될 환산을 거부한다",
+           "spec/p0-hazards.md (HZ-P0-12); tools/verify.py (integer-unit-loss)", "tests/ui/p0-integer-unit.sal",
+           (1, "", "tests/ui/p0-integer-unit.sal:5:13: [E_UNIT] cannot convert i32[ms] to i32[s] with `as`: "
+                   "integer unit conversion would divide and could lose a remainder\n")),
 )
 
 # ----- 가져오는 모듈 ----------------------------------------------------------------------------------
@@ -482,6 +503,22 @@ LIBRARIES = (
     Library("dicom-dimse", "연결된 명령 코덱은 진입 파일과 같은 모듈 뿌리를 쓴다",
             "examples/dicom/README.md", "examples/dicom/dicom/dimse.sal", DICOM,
             (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/dimse.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-qr", "Q/R 연결 흐름 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/qr.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/qr.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-qr-command", "Q/R 명령 코덱 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/qr_command.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/qr_command.sal", "dicom.ul",
+                                                 "examples/dicom/dicom/dicom/ul.sal"))),
+    Library("dicom-query", "식별자와 보관소 색인 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/query.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/query.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-retrieve", "MOVE·GET 하위 작업 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/retrieve.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/retrieve.sal", "dicom.wire",
                                                  "examples/dicom/dicom/dicom/wire.sal"))),
     Library("dicom-storage", "연결된 Storage 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
             "examples/dicom/README.md", "examples/dicom/dicom/storage.sal", DICOM,
@@ -703,16 +740,41 @@ PROJECT_COMMANDS = (
                 "1 passed, 0 failed, 0 errors\n", "")),
     Command("dicom-project-check", "DICOM 실습 프로젝트를 검사한다",
             "examples/dicom/dicom.salproj", ("project", "--check", DICOM), QUIET),
-    Command("dicom-project-verify", "이진 경계, 연결 협상, 명령 및 데이터셋의 테스트 일곱 건을 세 엔진에서 대조한다",
+    Command("dicom-project-verify", "이진 경계, 연결 협상, 명령 및 데이터셋 코덱의 테스트를 세 엔진에서 대조한다",
             "examples/dicom/README.md", ("verify", DICOM),
-            (0, "passed validates_uid_in_both_transfer_syntaxes ($ROOT/examples/dicom/dicom/dataset.sal:418)\n"
-                "passed distinguishes_disallowed_and_unsupported_undefined_lengths ($ROOT/examples/dicom/dicom/dataset.sal:432)\n"
-                "passed correlates_echo_command_and_response_by_message_id ($ROOT/examples/dicom/dicom/dimse.sal:268)\n"
-                "passed parses_store_command_and_optional_response_uids ($ROOT/examples/dicom/dicom/storage.sal:291)\n"
-                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:425)\n"
-                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:201)\n"
-                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:230)\n"
-                "7 passed, 0 failed, 0 errors\n", "")),
+            (0, "passed validates_uid_in_both_transfer_syntaxes ($ROOT/examples/dicom/dicom/dataset.sal:438)\n"
+                "passed converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un ($ROOT/examples/dicom/dicom/dataset.sal:452)\n"
+                "passed distinguishes_disallowed_and_unsupported_undefined_lengths ($ROOT/examples/dicom/dicom/dataset.sal:477)\n"
+                "passed correlates_echo_command_and_response_by_message_id ($ROOT/examples/dicom/dicom/dimse.sal:383)\n"
+                "passed exchanges_get_and_store_in_memory ($ROOT/examples/dicom/dicom/qr.sal:242)\n"
+                "passed round_trips_all_query_retrieve_commands ($ROOT/examples/dicom/dicom/qr_command.sal:191)\n"
+                "passed rejects_inconsistent_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:234)\n"
+                "passed accepts_optional_retrieve_failure_fields ($ROOT/examples/dicom/dicom/qr_command.sal:279)\n"
+                "passed ignores_remaining_in_final_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:315)\n"
+                "passed encodes_sorted_identifier_with_vr_padding ($ROOT/examples/dicom/dicom/query.sal:555)\n"
+                "passed matches_exact_universal_uid_list_and_wildcards ($ROOT/examples/dicom/dicom/query.sal:596)\n"
+                "passed rejects_missing_or_multiple_ancestor_uids ($ROOT/examples/dicom/dicom/query.sal:616)\n"
+                "passed deduplicates_at_the_selected_level ($ROOT/examples/dicom/dicom/query.sal:672)\n"
+                "passed extracts_archive_keys_and_encodes_missing_values ($ROOT/examples/dicom/dicom/query.sal:693)\n"
+                "passed finalizes_retrieve_totals ($ROOT/examples/dicom/dicom/retrieve.sal:175)\n"
+                "passed parses_store_command_and_optional_response_uids ($ROOT/examples/dicom/dicom/storage.sal:318)\n"
+                "passed encodes_suboperation_priority ($ROOT/examples/dicom/dicom/storage.sal:337)\n"
+                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:654)\n"
+                "passed round_trips_ct_role_selection ($ROOT/examples/dicom/dicom/ul.sal:674)\n"
+                "passed rejects_short_role_selection_before_a_valid_subitem ($ROOT/examples/dicom/dicom/ul.sal:703)\n"
+                "passed rejects_non_binary_roles_even_for_other_sop_classes ($ROOT/examples/dicom/dicom/ul.sal:721)\n"
+                "passed keeps_echo_and_store_accepts_for_zero_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:740)\n"
+                "passed accepts_qr_requests_without_reverse_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:785)\n"
+                "passed selects_implicit_for_a_qr_storage_context_offering_both_syntaxes ($ROOT/examples/dicom/dicom/ul.sal:810)\n"
+                "passed answers_all_contexts_in_a_large_associate_request ($ROOT/examples/dicom/dicom/ul.sal:851)\n"
+                "passed accepts_unordered_get_contexts_and_identical_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:953)\n"
+                "passed rejects_conflicting_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:966)\n"
+                "passed rejects_unproposed_and_duplicate_get_context_ids ($ROOT/examples/dicom/dicom/ul.sal:976)\n"
+                "passed prefers_primary_storage_context_in_unordered_accept ($ROOT/examples/dicom/dicom/ul.sal:991)\n"
+                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:284)\n"
+                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:313)\n"
+                "passed bounds_associate_request_length_before_reading_the_body ($ROOT/examples/dicom/dicom/wire.sal:326)\n"
+                "32 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -725,7 +787,9 @@ CANONICAL = (
     "language/cold_storage.sal", "language/inspection_log.sal", "language/packing_plan.sal",
     "dicom/dicom/dataset.sal", "dicom/dicom/dimse.sal", "dicom/dicom/storage.sal", "dicom/dicom/ul.sal",
     "dicom/dicom/verification.sal", "dicom/dicom/wire.sal", "dicom/ct_fixture.sal",
-    "dicom/echo_scp.sal", "dicom/echo_scu.sal", "dicom/store_scp.sal", "dicom/store_scu.sal",
+    "dicom/dicom/qr.sal", "dicom/dicom/qr_command.sal", "dicom/dicom/query.sal", "dicom/dicom/retrieve.sal",
+    "dicom/echo_scp.sal", "dicom/echo_scu.sal", "dicom/find_scu.sal", "dicom/get_scu.sal", "dicom/move_scu.sal",
+    "dicom/qr_fixture.sal", "dicom/qr_scp.sal", "dicom/store_scp.sal", "dicom/store_scu.sal",
 )
 
 

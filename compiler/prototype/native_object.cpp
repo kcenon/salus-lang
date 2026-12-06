@@ -1,5 +1,8 @@
 #include "native_object.hpp"
 
+#include <limits>
+#include <new>
+
 using salus::native::Destructor;
 using salus::native::DropHit;
 using salus::native::Member;
@@ -16,6 +19,55 @@ void* salus_owned_cell(Object* object, std::int32_t i) { return &object->members
 
 void salus_owned_tag(Object* object, std::int32_t i, std::int32_t kind) {
     object->members.at(i).kind = static_cast<OwnedChild>(kind);
+}
+
+Object* salus_arc_wrap(Object* box) {
+    auto handle = std::make_unique<Object>();
+    handle->arc = std::make_shared<salus::ArcStorage<Object*>>(box);
+    return handle.release();
+}
+
+Object* salus_arc_clone(Object* source) {
+    auto handle = std::make_unique<Object>();
+    handle->arc = source->arc;
+    handle->arc->retain();
+    return handle.release();
+}
+
+Object* salus_arc_borrow(Object* source) { return source->arc->box; }
+
+std::int32_t salus_vector_len(Object* object) {
+    object->retain_gap.finish(object->members);
+    return static_cast<std::int32_t>(object->members.size());
+}
+
+void* salus_vector_append(Object* object, std::int32_t kind) {
+    object->retain_gap.finish(object->members);
+    if (object->members.size() >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+        return nullptr;
+    try { object->members.emplace_back(); }
+    catch (const std::bad_alloc&) { return nullptr; }
+    Member& entry = object->members.back();
+    entry.kind = static_cast<OwnedChild>(kind);
+    return &entry.cell;
+}
+
+// 호출자가 범위를 검사하고 셀의 값을 가져간 뒤에만 호출한다.
+void salus_vector_erase(Object* object, std::int32_t index) {
+    object->members.erase(object->members.begin() + index);
+}
+
+void salus_vector_retain_keep(Object* object, std::int32_t index) {
+    object->retain_gap.keep(object->members, static_cast<std::size_t>(index));
+}
+
+// LLVM은 셀에서 값을 읽어 호출한 프레임에 먼저 가져온다.
+void salus_vector_retain_reject(Object* object, std::int32_t index) {
+    object->retain_gap.reject(object->members, static_cast<std::size_t>(index));
+}
+
+void salus_vector_retain_finish(Object* object) {
+    object->retain_gap.finish(object->members);
 }
 
 } // extern "C"

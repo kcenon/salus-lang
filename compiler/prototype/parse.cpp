@@ -28,6 +28,7 @@
 //                 (그 밖의 패턴이나 'else'가 있으면 LetElse가 된다. let-else
 //                  초기화식은 괄호로 감싸지 않은 '}'로 끝날 수 없다)
 //               | 'return' [ expr ] ';'
+//               | [ 'async' ] function     (블록의 지역 항목)
 //               | expr ';'
 //               | ifexpr [ ';' ]            (단독 'if'에는 ';'가 필요 없다)
 //               | whileexpr [ ';' ]         (단독 'while'에는 ';'가 필요 없다)
@@ -125,6 +126,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -195,7 +197,7 @@ bool is_reserved(std::string_view word) {
         "module", "import", "fn",     "export", "let",    "var", "return", "as",
         "if",     "else",   "while",  "for",    "loop",   "match",  "mut",
         "true",   "false",  "struct", "enum",   "impl",   "pub",    "use",
-        "const",  "static", "break",  "continue", "self", "Self",   "type",
+        "const",  "constexpr", "static", "break",  "continue", "self", "Self",   "type",
         "where",  "in",     "trait",  "unsafe", "async",  "await",  "move",
         "ref",    "dyn",    "crate",  "super",  "extern",
     };
@@ -208,8 +210,8 @@ bool is_reserved(std::string_view word) {
 // 프로토타입의 이후 단계를 위해 예약된 기본 타입 철자이다.
 bool is_unsupported_primitive(std::string_view word) {
     static constexpr std::string_view kNames[] = {
-        "i8", "i16", "i64", "i128", "isize", "u8", "u16", "u32",
-        "u64", "u128", "usize", "f32", "char",
+        "i8", "i16", "i128", "isize",
+        "u64", "u128", "usize", "char",
     };
     for (std::string_view n : kNames) {
         if (n == word) return true;
@@ -284,7 +286,7 @@ public:
     }
 
     // 공백·주석을 건너뛴 뒤에도 앞 토큰과 붙어 있었는지 기록한다. 단위 표기와 서식 지정에서 이 경계가 필요하다.
-    Token next(formatting::Pieces* pieces = nullptr) {
+    Token next(formatting::Pieces* pieces = nullptr, bool split_digits = false) {
         Token token;
         fault_ = Fault::Fatal;  // 여기서는 종료되지 않은 블록 주석만 실패한다
         token.spaced = skip_trivia(pieces);
@@ -311,6 +313,11 @@ public:
         }
         if (is_digit(c)) {
             token.kind = Tok::Number;
+            if (split_digits) {
+                do bump(); while (is_digit(peek()));
+                token.text = std::string(src_.substr(token_begin_, index_ - token_begin_));
+                return token;
+            }
             fault_ = Fault::Number;
             token.text = lex_number();
             fault_ = Fault::None;
@@ -333,14 +340,15 @@ public:
             return token;
         }
         if ((c == ':' && peek(1) == ':') || ((c == '-' || c == '=') && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
-            ((c == '&' || c == '|') && peek(1) == c) ||
-            (peek(1) == '=' && std::string_view("=!<>+-*/").find(c) != std::string_view::npos)) {
+            (c == '?' && peek(1) == '.') || (c == '|' && peek(1) == '>') ||
+            ((c == '&' || c == '|' || c == '?') && peek(1) == c) ||
+            (peek(1) == '=' && std::string_view("=!<>+-*/%").find(c) != std::string_view::npos)) {
             token.text = std::string(src_.substr(index_, 2));
             bump();
             bump();
             return token;
         }
-        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~|";
+        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~|?";
         if (kSingle.find(c) != std::string_view::npos) {
             token.text = std::string(1, c);
             bump();
@@ -478,15 +486,34 @@ private:
         return skipped;
     }
 
-    // digits [ '.' digits ] [ ('e'|'E') ['+'|'-'] digits ]
+    std::string lex_radix_integer(std::size_t start) {
+        const bool hex = peek(1) == 'x';
+        const auto digit = [hex](char c) { return hex ? is_hex_digit(c) : c == '0' || c == '1'; };
+        const std::string_view radix = hex ? "hexadecimal" : "binary";
+        bump();
+        bump();
+        if (!digit(peek()))
+            syntax_error(pos_, "malformed " + std::string(radix) + " literal: expected a " +
+                               std::string(radix) + " digit after the prefix");
+        do bump(); while (digit(peek()) || peek() == '_');
+        if (is_ident_char(peek()))
+            syntax_error(pos_, "malformed " + std::string(radix) + " literal: invalid digit or suffix");
+        if (peek() == '.' && is_digit(peek(1)))
+            syntax_error(pos_, "malformed " + std::string(radix) + " literal: a radix-prefixed integer has no fractional part");
+        return std::string(src_.substr(start, index_ - start));
+    }
+
+    // DIGITS [ '.' DIGITS ] [ ('e'|'E') ['+'|'-'] DIGIT { DIGIT } ]
     std::string lex_number() {
         const std::size_t start = index_;
-        while (!at_end() && is_digit(peek())) bump();
+        if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'b'))
+            return lex_radix_integer(start);
+        do bump(); while (is_digit(peek()) || peek() == '_');
 
         if (peek() == '.' && !at_end(1)) {
             if (is_digit(peek(1))) {
                 bump();
-                while (!at_end() && is_digit(peek())) bump();
+                do bump(); while (is_digit(peek()) || peek() == '_');
             } else if (peek(1) != '.' && !is_ident_start(peek(1))) {
                 bump();
                 syntax_error(pos_, "malformed numeric literal: expected digits after the "
@@ -511,7 +538,7 @@ private:
 
         if (!at_end() && is_ident_char(peek())) {
             syntax_error(pos_, "malformed numeric literal: unexpected character after the "
-                               "number (digit separators, suffixes and hex literals are not "
+                               "number (numeric suffixes and exponent separators are not "
                                "supported; attach units as 5.0[mg])");
         }
         if (peek() == '.' && is_digit(peek(1))) {
@@ -623,12 +650,18 @@ class Parser {
 public:
     explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr,
                     formatting::Pieces* pieces = nullptr, std::uint32_t file = 0,
-                    std::vector<formatting::SyntaxNode>* items = nullptr)
-        : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items) { advance(); }
+                    std::vector<formatting::SyntaxNode>* items = nullptr, bool doc_omissions = false,
+                    const DocModules* doc_modules = nullptr, bool doc_constants = false)
+        : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items), doc_omissions_(doc_omissions),
+          doc_modules_(doc_modules), doc_constants_(doc_constants) {
+        advance();
+    }
 
     // 검사 모드이다; check_program은 첫 토큰에서도 복구할 수 있도록 첫 토큰을 렉싱한다.
-    Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit)
-        : lexer_(source), locations_(nullptr), pieces_(nullptr), diagnostics_(&diagnostics), limit_(limit) {}
+    Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit, bool doc_omissions,
+           const DocModules* doc_modules)
+        : lexer_(source), locations_(nullptr), pieces_(nullptr), diagnostics_(&diagnostics), limit_(limit),
+          doc_omissions_(doc_omissions), doc_modules_(doc_modules) {}
 
     Expr single_expression() {
         Expr expr = parse_expression();
@@ -664,6 +697,7 @@ public:
             concrete_item(formatting::SyntaxKind::Import, [&] { parse_import(program); });
         require_declaration(program);
         while (cur_.kind != Tok::End) {
+            item_column_ = cur_.pos.column;
             if (!locations_) {
                 concrete_item(formatting::SyntaxKind::Declaration, [&] { parse_item(program); });
                 continue;
@@ -705,6 +739,10 @@ public:
     }
 
 private:
+    // 중괄호를 미리 찾는 탐색은 진단·편집기 위치를 남기거나 구문 복구를 다시 시작하지 않는다.
+    Parser(const Lexer& lexer, const Token& token)
+        : lexer_(lexer), locations_(nullptr), pieces_(nullptr), cur_(token), probe_(true) {}
+
     template <typename Parse>
     void concrete_item(formatting::SyntaxKind kind, Parse&& parse) {
         const auto begin = lexer_.token_begin();
@@ -741,27 +779,36 @@ private:
         advance();
         Import imported;
         imported.pos = cur_.pos;
-        imported.name = parse_dotted_name("import name", exporting);
-        if (exporting) {
-            if (is_library_import(imported.name))
+        bool selected = false;
+        imported.name = parse_dotted_name("import name", exporting, exporting ? nullptr : &selected, &imported.member_pos);
+        if (selected && is_punct("*")) {
+            imported.wildcard = true;
+            advance();
+        } else if (exporting || selected) {
+            if (exporting && is_library_import(imported.name) && imported.name != standard_geometry_module)
                 throw Diagnostic{imported.pos, "E_MODULE_UNSUPPORTED", "re-exports are only supported for local modules"};
+            auto& members = exporting ? imported.reexports : imported.selections;
             advance(); // '{'
             do {
-                Reexport item{FieldName{cur_.pos, expect_name("a name to re-export")}, {}};
+                Reexport item{FieldName{cur_.pos, expect_name(exporting ? "a name to re-export" : "a name to import")}, {}};
                 if (is_word("as")) {
                     advance();
-                    item.alias = {cur_.pos, expect_name("a re-export alias")};
+                    item.alias = {cur_.pos, expect_name(exporting ? "a re-export alias" : "an imported member alias")};
                 }
-                imported.reexports.push_back(std::move(item));
+                members.push_back(std::move(item));
                 if (!is_punct(",")) break;
                 advance();
             } while (!is_punct("}"));
-            expect_punct("}", "after the named re-exports");
+            expect_punct("}", exporting ? "after the named re-exports" : "after the selected imports");
         } else if (is_word("as")) {
             advance();
             imported.alias_pos = cur_.pos;
             imported.alias = expect_name("an import alias");
-            if (is_library_import(imported.name))
+            const auto dot = imported.name.rfind('.');
+            const auto parent = std::string_view(imported.name).substr(0, dot);
+            if (is_library_import(imported.name) && imported.name != standard_geometry_module &&
+                parent != standard_geometry_module &&
+                (!doc_modules_ || (!doc_modules_->contains(imported.name) && !doc_modules_->contains(parent))))
                 throw Diagnostic{imported.alias_pos, "E_MODULE_UNSUPPORTED", "import aliases are only supported for local modules"};
         }
         program.imports.push_back(std::move(imported));
@@ -783,9 +830,26 @@ private:
         return id;
     }
 
-    void function_attribute(Function& fn) {
+    void function_attribute(Function& fn, std::vector<FieldName>& derives) {
         advance(); // '#['
         const Position pos = cur_.pos;
+        if (is_word("derive")) {
+            advance();
+            expect_punct("(", "after 'derive'");
+            if (is_punct(")")) syntax_error(cur_.pos, "#[derive(...)] requires at least one derive name");
+            for (;;) {
+                const Position name_pos = cur_.pos;
+                std::string name = expect_name("a derive name");
+                derives.push_back(FieldName{name_pos, std::move(name)});
+                if (!is_punct(",")) break;
+                advance();
+                if (is_punct(")")) break;
+            }
+            expect_punct(")", "after derive arguments");
+            expect_punct("]", "to close the derive attribute");
+            start_line(formatting::Before::Line);
+            return;
+        }
         if (is_word("test")) {
             if (fn.is_test) syntax_error(pos, "duplicate #[test]");
             fn.is_test = true;
@@ -828,8 +892,13 @@ private:
         start_line(formatting::Before::Section);
         const Position start = cur_.pos;
         Function function;
-        const bool annotated = is_punct("#[");
-        while (is_punct("#[")) function_attribute(function);
+        std::vector<FieldName> derives;
+        bool has_fn_attr = false;
+        while (is_punct("#[")) {
+            const std::size_t before = derives.size();
+            function_attribute(function, derives);
+            if (derives.size() == before) has_fn_attr = true;
+        }
         if (!function.is_test && !function.trace.verifies.empty())
             syntax_error(start, "#[verifies] requires #[test] on the same function");
         if (function.is_test && (!function.trace.requirements.empty() || !function.trace.controls.empty()))
@@ -841,27 +910,228 @@ private:
             advance();
             if (!is_word("fn")) unexpected("'fn' after 'async' (only functions can be async)");
         }
+        if (is_word("constexpr")) {
+            function.is_constexpr = true;
+            advance();
+            if (!is_word("fn")) unexpected("'fn' after 'constexpr'");
+        }
         if (is_word("fn")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             function.is_async = async;
             function.exported = exported;
             parse_function(start, function);
             program.functions.push_back(std::move(function));
-        } else if (annotated) {
+        } else if (has_fn_attr) {
             unexpected("a function declaration after the attribute");
+        } else if (is_word("type")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            Structure range = parse_range_type(start);
+            range.exported = exported;
+            program.structures.push_back(std::move(range));
         } else if (is_word("struct")) {
-            program.structures.push_back(parse_structure(start));
-            program.structures.back().exported = exported;
+            std::vector<Function> associated;
+            Structure structure = parse_structure(start, &associated);
+            structure.exported = exported;
+            structure.derives = std::move(derives);
+            expand_struct_derives(structure, associated);
+            program.structures.push_back(std::move(structure));
+            std::ranges::move(associated, std::back_inserter(program.functions));
         } else if (is_word("enum")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             program.structures.push_back(parse_enum(start));
             program.structures.back().exported = exported;
+        } else if (is_word("const")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            program.constants.push_back(parse_module_constant(start, exported));
+        } else if (is_word("concept")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            program.concepts.push_back(parse_concept(start, exported));
+        } else if (is_word("impl")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            if (exported) syntax_error(start, "an impl block cannot be marked `export`");
+            std::vector<Function> methods;
+            program.impls.push_back(parse_impl(start, methods));
+            std::ranges::move(methods, std::back_inserter(program.functions));
         } else {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             unexpected("'fn', 'struct' or 'enum' to begin a declaration");
+        }
+    }
+
+    // 격리된 컴파일 시점 derive 확장기: 파일·네트워크·외부 I/O 없이 순수 AST 변환만 수행한다(최대 256필드).
+    static void expand_struct_derives(const Structure& structure, std::vector<Function>& associated) {
+        constexpr std::size_t kMaxDeriveFields = 256;
+        for (const FieldName& derive : structure.derives) {
+            if (derive.name != "Clone") continue;
+            if (structure.fields.size() > kMaxDeriveFields)
+                throw Diagnostic{derive.pos, "E_TYPE", "#[derive(Clone)] exceeds the 256-field expansion limit"};
+            Function clone_fn;
+            clone_fn.name = structure.name + "::clone";
+            clone_fn.associated_type = structure.name;
+            clone_fn.pos = derive.pos;
+            clone_fn.exported = structure.exported;
+            Parameter self_param;
+            self_param.pos = derive.pos;
+            self_param.name = "self";
+            self_param.type = TypeRef{derive.pos, "&" + structure.name};
+            clone_fn.params.push_back(std::move(self_param));
+            clone_fn.result = TypeRef{derive.pos, structure.name};
+
+            Expr construct;
+            construct.kind = Expr::Kind::Construct;
+            construct.pos = derive.pos;
+            construct.text = structure.name;
+            for (const Parameter& field : structure.fields) {
+                construct.fields.push_back(FieldName{field.pos, field.name});
+                Expr self_ref;
+                self_ref.kind = Expr::Kind::Name;
+                self_ref.pos = field.pos;
+                self_ref.text = "self";
+
+                Expr access;
+                access.kind = Expr::Kind::Field;
+                access.pos = field.pos;
+                access.text = field.name;
+                access.args.push_back(std::move(self_ref));
+
+                if (field.type.name == "String") {
+                    Expr cloned;
+                    cloned.kind = Expr::Kind::Method;
+                    cloned.pos = field.pos;
+                    cloned.text = "clone";
+                    cloned.args.push_back(std::move(access));
+                    construct.args.push_back(std::move(cloned));
+                } else {
+                    construct.args.push_back(std::move(access));
+                }
+            }
+            Statement tail{Statement::Kind::Tail, derive.pos, {}, {}, {}};
+            tail.values.push_back(std::move(construct));
+            clone_fn.body.push_back(std::move(tail));
+            associated.push_back(std::move(clone_fn));
         }
     }
 
     bool begins_item() const {
         return is_punct("#[") || is_word("fn") || is_word("struct") || is_word("enum") ||
-               is_word("export") || is_word("async");
+               is_word("const") || is_word("type") || is_word("concept") || is_word("impl") ||
+               is_word("export") || is_word("async") || is_word("constexpr");
+    }
+
+    ConceptDecl parse_concept(Position start, bool exported) {
+        advance(); // concept
+        ConceptDecl decl;
+        decl.pos = cur_.pos;
+        decl.name = expect_name("a concept name");
+        decl.exported = exported;
+        expect_punct("{", "to open the concept body");
+        while (!is_punct("}") && cur_.kind != Tok::End) {
+            if (!is_word("fn")) unexpected("'fn' to declare a concept method");
+            advance();
+            ConceptMethod method;
+            method.pos = cur_.pos;
+            method.name = expect_name("a concept method name");
+            expect_punct("(", "to open the concept method parameter list");
+            if (!is_punct(")")) {
+                for (;;) {
+                    Parameter param;
+                    param.pos = cur_.pos;
+                    if (is_word("self") || is_punct("&")) {
+                        if (!method.params.empty() || !method.receiver.empty())
+                            syntax_error(param.pos, "a method receiver must be the first parameter");
+                        std::string prefix;
+                        if (is_punct("&")) {
+                            advance();
+                            prefix = "&";
+                            if (is_word("mut")) {
+                                prefix = "&mut ";
+                                advance();
+                            }
+                        }
+                        if (!is_word("self")) syntax_error(param.pos, "a method receiver must be self, &self or &mut self");
+                        advance();
+                        method.receiver = prefix + "self";
+                    } else {
+                        param.name = expect_name("a parameter name");
+                        expect_punct(":", "followed by the parameter type");
+                        param.type = parse_type();
+                        method.params.push_back(std::move(param));
+                    }
+                    if (!is_punct(",")) break;
+                    advance();
+                    if (is_punct(")")) break;
+                }
+            }
+            expect_punct(")", "to close the concept method parameter list");
+            if (is_punct("->")) {
+                advance();
+                method.result = parse_type();
+            } else {
+                method.result = TypeRef{method.pos, "void"};
+            }
+            expect_punct(";", "after the concept method signature");
+            decl.methods.push_back(std::move(method));
+        }
+        const Position end = cur_.pos;
+        expect_punct("}", "to close the concept body");
+        extent(decl.pos, start, end);
+        return decl;
+    }
+
+    ImplDecl parse_impl(Position start, std::vector<Function>& methods) {
+        advance(); // impl
+        ImplDecl decl;
+        decl.pos = start;
+        decl.concept_pos = cur_.pos;
+        decl.concept_name = expect_name("a concept name");
+        if (!is_word("for")) unexpected("'for' after the concept name in impl");
+        advance();
+        decl.target_pos = cur_.pos;
+        decl.target_type = expect_name("a target type name");
+        expect_punct("{", "to open the impl body");
+        while (!is_punct("}") && cur_.kind != Tok::End) {
+            const Position method_start = cur_.pos;
+            Function fn;
+            fn.associated_type = decl.target_type;
+            if (!is_word("fn")) unexpected("'fn' to implement a concept method");
+            parse_function(method_start, fn);
+            const auto sep = fn.name.rfind("::");
+            const std::string short_name = sep == std::string::npos ? fn.name : fn.name.substr(sep + 2);
+            decl.method_names.push_back(short_name);
+            decl.method_positions.push_back(fn.pos);
+            methods.push_back(std::move(fn));
+        }
+        const Position end = cur_.pos;
+        expect_punct("}", "to close the impl body");
+        extent(decl.pos, start, end);
+        return decl;
+    }
+
+    Constant parse_module_constant(Position start, bool exported) {
+        advance();
+        const Position at = cur_.pos;
+        auto name = expect_name("the constant name");
+        expect_punct(":", "before the constant type");
+        auto type = parse_type();
+        expect_punct("=", "to initialise the constant");
+        std::optional<Expr> initializer;
+        if (doc_constants_ && exported && is_punct("..")) {
+            advance();
+            if (!is_punct(".") || cur_.spaced) unexpected("an adjacent '.' in the omitted constant value");
+            advance();
+        } else {
+            initializer = parse_expression();
+        }
+        expect_punct(";", "after the constant declaration");
+        extent(at, start, last_end_);
+        return {std::move(name), at, std::move(type), std::move(initializer), exported};
     }
 
     void skip_document_token() {
@@ -885,8 +1155,9 @@ private:
             advance();
         }
         if (is_word("export")) advance();
-        if (is_word("async")) advance();
-        if (is_word("fn") || is_word("struct") || is_word("enum")) advance();
+        if (is_word("async") || is_word("constexpr")) advance();
+        if (is_word("fn") || is_word("struct") || is_word("enum") || is_word("type") ||
+            is_word("const") || is_word("concept") || is_word("impl")) advance();
         int braces = 0;
         while (cur_.kind != Tok::End) {
             if (braces == 0 && cur_.pos != start && begins_item()) return;
@@ -973,8 +1244,37 @@ private:
         } catch (const Diagnostic&) { return false; }
     }
 
+    // 새 줄에서 바깥 선언과 같은 열이나 그 왼쪽에 fn, async fn, const가 나오면 현재 블록을
+    // 닫을 중괄호가 있는지 확인한다. 리터럴과 주석 안의 중괄호는 세지 않는다. 같은 탐색에서
+    // 만난 중첩 블록의 결과도 기록한다. 토큰을 건너뛰지 못하면 실제 파서가 진단하도록 맡긴다.
+    bool block_can_close(Position opening) {
+        if (const auto found = block_closures_.find(opening); found != block_closures_.end())
+            return found->second;
+        Parser scan(lexer_, cur_);
+        std::vector<Position> pending{opening};
+        try {
+            while (scan.cur_.kind != Tok::End) {
+                if (scan.is_punct("{")) pending.push_back(scan.cur_.pos);
+                else if (scan.is_punct("}")) {
+                    block_closures_.emplace(pending.back(), true);
+                    pending.pop_back();
+                    if (pending.empty()) return true;
+                }
+                scan.skip_document_token();
+            }
+        } catch (const Diagnostic&) { return true; }
+        for (const Position pos : pending) block_closures_.emplace(pos, false);
+        return false;
+    }
+
+    // 줄과 열은 복구 단서다. 닫는 중괄호가 있으면 지역 함수와 상수도 블록에 속한다.
+    bool at_block_item_boundary(Position opening) {
+        return at_item_boundary() &&
+            (!(is_word("fn") || is_word("async") || is_word("constexpr") || is_word("const") || is_word("type")) || !block_can_close(opening));
+    }
+
     // `inside`는 복구 중인 블록의 여는 중괄호 바로 뒤의 중첩 상태이다.
-    void recover_statement(const Diagnostic& d, Nesting inside) {
+    void recover_statement(const Diagnostic& d, Nesting inside, Position opening) {
         const bool at_token = d.pos == cur_.pos;
         report(d);
         // ';' 없이 줄바꿈에서 끝난 문장은 다음 문장을 그대로 남겨 둔다.
@@ -982,24 +1282,24 @@ private:
             cur_.pos != resumed_) {
             resumed_ = cur_.pos;
         } else {
-            sync_statement(d, inside);
+            sync_statement(d, inside, opening);
         }
-        if (at_item_boundary()) throw ItemBoundary{};
+        if (at_block_item_boundary(opening)) throw ItemBoundary{};
     }
 
     // 깨진 문장을 끝내는 ';'까지 건너뛰거나, 문장만 시작하는 단어, 블록의 '}' 또는
     // 다음 선언 직전까지 건너뛴다.  블록을 감싸는 그룹을 닫는 ')'나 ']'는
     // 블록에 '}'가 빠졌다는 신호이므로 바깥 문장의 복구 절차에 맡긴다.
-    void sync_statement(const Diagnostic& d, Nesting inside) {
+    void sync_statement(const Diagnostic& d, Nesting inside, Position opening) {
         bool condition = false;  // 'if'나 'while' 뒤의 'let'은 조건에 속한다
         for (;;) {
             if (cur_.kind == Tok::End) throw Stop{};
-            if (at_item_boundary()) break;
+            if (at_block_item_boundary(opening)) break;
             if (braces_ == inside.braces) {
                 const bool own = groups_.size() > inside.groups;
                 if (is_punct("}")) break;
                 if (is_punct(";") && (!own || groups_.back() != '[')) { skip_advance(); break; }
-                if ((is_word("let") && !condition) || is_word("var") || is_word("return")) break;
+                if ((is_word("let") && !condition) || is_word("var") || is_word("const") || is_word("return")) break;
                 if (!own && inside.groups >= 2 && (is_punct(")") || is_punct("]")) &&
                     groups_[inside.groups - 2] == (is_punct(")") ? '(' : '[')) {
                     groups_.resize(inside.groups - 1);
@@ -1028,8 +1328,9 @@ private:
             skip_advance();
         }
         if (is_word("export")) skip_advance();
-        if (is_word("async")) skip_advance();
-        if (is_word("fn") || is_word("struct") || is_word("enum")) skip_advance();
+        if (is_word("async") || is_word("constexpr")) skip_advance();
+        if (is_word("fn") || is_word("struct") || is_word("enum") || is_word("type") ||
+            is_word("const") || is_word("concept") || is_word("impl")) skip_advance();
         while (cur_.kind != Tok::End && !(groups_.empty() ? begins_item() : at_item_boundary()))
             skip_token();
     }
@@ -1089,24 +1390,24 @@ private:
 
     // ----- 토큰 도우미 ---------------------------------------------------
 
-    void advance() {
+    void advance(bool split_digits = false) {
         last_closed_brace_ = is_punct("}");
         last_end_ = lexer_.position();  // 소비 중인 토큰의 끝
         if (items_) last_item_token_end_ = lexer_.offset();
         if (diagnostics_) {
-            Token next = lexer_.next();  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
+            Token next = lexer_.next(nullptr, split_digits);  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
             track_group();
             cur_ = std::move(next);
             return;
         }
         if (!locations_) {
-            cur_ = lexer_.next(pieces_);
+            cur_ = lexer_.next(pieces_, split_digits);
             if (pieces_ && cur_.kind != Tok::End)
                 pieces_->push_back({lexer_.token_begin(), lexer_.offset(),
                     cur_.kind == Tok::String ? formatting::Role::String : formatting::Role::Ordinary});
             return;
         }
-        try { cur_ = lexer_.next(); }
+        try { cur_ = lexer_.next(nullptr, split_digits); }
         catch (const Diagnostic& d) {
             // 미리 보기가 미완성 입력에 도달하면 완전한 선언을 보존한다.
             cur_ = Token{Tok::End, d.pos, {}, false};
@@ -1173,12 +1474,7 @@ private:
     }
 
     std::string expect_frame() {
-        if (cur_.kind == Tok::Ident && (cur_.text == "Lps" || cur_.text == "Ras")) {
-            std::string frame = cur_.text;
-            advance();
-            return frame;
-        }
-        unexpected("coordinate frame 'Lps' or 'Ras'");
+        return expect_type_path("a coordinate frame name");
     }
 
     // 비어 있지 않은 제네릭 목록의 선택적 후행 ','를 소비한다; 그 뒤
@@ -1215,11 +1511,18 @@ private:
         unexpected("'>' " + std::string(context));
     }
 
-    std::string parse_dotted_name(std::string_view what, bool reexport = false) {
+    std::string parse_dotted_name(std::string_view what, bool reexport = false, bool* selected = nullptr,
+                                  Position* member = nullptr) {
+        if (member) *member = cur_.pos;
         std::string name = expect_name(what);
         while (is_punct(".")) {
             advance();
             if (reexport && is_punct("{")) return name;
+            if (selected && (is_punct("{") || is_punct("*"))) {
+                *selected = true;
+                return name;
+            }
+            if (member) *member = cur_.pos;
             name += "." + expect_name(what);
         }
         if (reexport) unexpected("'.{' followed by named re-exports");
@@ -1230,19 +1533,47 @@ private:
 
     // `struct Name;` 또는 `struct Name { members }`를 파싱한다.  현재 토큰은
     // 'struct' 키워드이다(있다면 'export'는 이미 소비되었다).
-    Structure parse_structure(Position start) {
+    Structure parse_range_type(Position start) {
+        advance(); // type
+        Structure declaration;
+        declaration.pos = cur_.pos;
+        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text)))
+            syntax_error(cur_.pos, "a range type name must be distinct from primitive types");
+        declaration.name = expect_name("a range type name");
+        expect_punct("=", "after the range type name");
+        TypeRef base = parse_type();
+        if (!is_word("in")) unexpected("'in' after the range base type");
+        advance();
+        Expr interval = parse_expression();
+        if (interval.kind != Expr::Kind::Range)
+            syntax_error(interval.pos, "a range type requires bounds joined by '..' or '..='");
+        declaration.range_type = RangeTypeDeclaration{std::move(base), std::move(interval)};
+        const Position end = after_punctuation();
+        expect_punct(";", "after a range type declaration");
+        extent(declaration.pos, start, end);
+        return declaration;
+    }
+
+    Structure parse_structure(Position start, std::vector<Function>* associated = nullptr) {
         advance();  // 'struct'
         Structure structure;
         structure.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && is_unsupported_primitive(cur_.text)) {
+        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as a struct name; choose another name");
         }
         structure.name = expect_name("a struct name");
         if (is_punct("<")) {
-            syntax_error(cur_.pos, "generic structs are not supported in this prototype");
+            if (!associated) syntax_error(cur_.pos, "a generic struct must be declared at module scope");
+            mark(formatting::Role::GenericOpen);
+            advance();
+            const Position parameter = cur_.pos;
+            structure.type_parameter = FieldName{parameter, expect_name("a struct type parameter")};
+            skip_trailing_comma();
+            expect_close_angle("to close the single struct type parameter");
         }
         if (is_punct(";")) {  // 표지 구조체
+            structure.marker = true;
             extent(structure.pos, start, after_punctuation());
             advance();
             return structure;
@@ -1250,6 +1581,11 @@ private:
         if (is_punct("(")) {
             syntax_error(cur_.pos, "tuple structs are not supported; declare named fields "
                                    "as 'struct " + structure.name + " { name: T; }'");
+        }
+        if (const auto omitted = omitted_block()) {
+            structure.omitted_body = omitted;
+            extent(structure.pos, start, consume_omitted_block());
+            return structure;
         }
         mark(formatting::Role::BlockOpen);
         expect_punct("{", "to open the struct body, or ';' for a marker struct");
@@ -1259,16 +1595,32 @@ private:
                 unexpected("'}' to close struct '" + structure.name + "'");
             }
             start_line(formatting::Before::Line);
+            const Position member_start = cur_.pos;
             const bool exported = is_word("export");
             if (exported) advance();
             if (is_punct("~")) {
+                if (structure.type_parameter)
+                    syntax_error(cur_.pos, "a generic struct cannot declare a destructor in this prototype");
                 parse_destructor(structure);
                 structure.destructor->exported = exported;
                 continue;
             }
-            if (is_word("fn")) {
-                syntax_error(cur_.pos, "methods inside a struct are not supported in this "
-                                       "prototype; declare a top-level function instead");
+            if (associated && (is_word("fn") || is_word("async"))) {
+                Function function;
+                function.exported = exported;
+                function.is_async = is_word("async");
+                function.associated_type = structure.name;
+                if (structure.type_parameter) {
+                    if (function.is_async)
+                        syntax_error(cur_.pos, "a generic struct method must be synchronous in this prototype");
+                    function.type_parameter = structure.type_parameter;
+                    function.uses_receiver_type_parameter = true;
+                }
+                if (function.is_async) advance();
+                if (!is_word("fn")) unexpected("'fn' after 'async' in a struct");
+                parse_function(member_start, function);
+                associated->push_back(std::move(function));
+                continue;
             }
             Parameter field;
             field.exported = exported;
@@ -1297,7 +1649,7 @@ private:
         advance();  // 'enum'
         Structure enumeration;
         enumeration.pos = cur_.pos;
-        if (cur_.kind == Tok::Ident && is_unsupported_primitive(cur_.text)) {
+        if (cur_.kind == Tok::Ident && (cur_.text == "i64" || cur_.text == "f32" || is_unsupported_primitive(cur_.text))) {
             syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
                                    "and cannot be used as an enum name; choose another name");
         }
@@ -1423,16 +1775,74 @@ private:
         if (function.is_test && locations_ && cur_.kind == Tok::Ident && !is_reserved(cur_.text))
             locations_->incomplete_tests.emplace(cur_.pos, navigation::TestHeader{cur_.text, function.trace.verifies});
         function.name = expect_name("a function name");
+        if (!function.associated_type.empty()) function.name = function.associated_type + "::" + function.name;
+        if (is_punct("<") && !function.is_async) {
+            if (function.uses_receiver_type_parameter)
+                syntax_error(cur_.pos, "a generic struct method cannot declare an additional type parameter");
+            const Position opening = cur_.pos;
+            expect_punct("<", "to open the function type parameter");
+            const Position parameter = cur_.pos;
+            function.type_parameter = FieldName{parameter, expect_name("a function type parameter")};
+            if (is_punct(":")) {
+                advance();
+                const Position bound = cur_.pos;
+                function.type_bound = FieldName{bound, expect_name("a function type bound")};
+            }
+            skip_trailing_comma();
+            expect_close_angle("after the single function type parameter");
+            if (!function.associated_type.empty() && function.type_parameter->name == function.associated_type)
+                syntax_error(opening, "the type parameter cannot shadow the receiver type");
+        }
 
         expect_punct("(", "to open the parameter list");
         if (!is_punct(")")) {
             for (;;) {
                 Parameter param;
                 param.pos = cur_.pos;
-                param.name = expect_name("a parameter name");
-                expect_punct(":", "followed by the parameter type");
-                param.type = parse_type();
+                if (!function.associated_type.empty() && (is_word("self") || is_punct("&") || is_punct("&&"))) {
+                    if (!function.params.empty()) syntax_error(param.pos, "a method receiver must be the first parameter");
+                    std::string prefix;
+                    if (is_punct("&")) {
+                        mark(formatting::Role::Prefix);
+                        advance();
+                        prefix = "&";
+                        if (is_word("mut")) {
+                            prefix = "&mut ";
+                            advance();
+                        }
+                    }
+                    if (!is_word("self")) syntax_error(param.pos, "a method receiver must be self, &self or &mut self");
+                    name_at(param.pos);
+                    param.name = "self";
+                    param.type = {param.pos, prefix + function.associated_type};
+                    if (function.uses_receiver_type_parameter)
+                        param.type.name += "<" + function.type_parameter->name + ">";
+                    advance();
+                    if (is_punct("=")) syntax_error(cur_.pos, "a method receiver cannot have a default value");
+                } else {
+                    param.name = expect_name("a parameter name");
+                    expect_punct(":", "followed by the parameter type");
+                    param.type = parse_type();
+                }
                 function.params.push_back(std::move(param));
+                if (is_punct("=")) {
+                    if (function.defaults.empty()) function.defaults.resize(function.params.size() - 1);
+                    advance();
+                    LiteralScope scope(*this, true);
+                    Expr value = parse_expression();
+                    auto context = std::make_shared<Function>();
+                    const Parameter& declared = function.params.back();
+                    context->name = "default for parameter `" + declared.name + "` of `" + function.name + "`";
+                    context->pos = value.pos;
+                    context->result = declared.type;
+                    context->parameter_default = true;
+                    Statement tail{Statement::Kind::Tail, value.pos, {}, {}, {}};
+                    tail.values.push_back(std::move(value));
+                    context->body.push_back(std::move(tail));
+                    function.defaults.push_back(std::move(context));
+                } else if (!function.defaults.empty()) {
+                    function.defaults.emplace_back();
+                }
                 if (!is_punct(",")) break;
                 advance();
                 if (is_punct(")")) break;  // 선택적 후행 쉼표
@@ -1451,8 +1861,48 @@ private:
             function.contracts.push_back(parse_contract());
         }
 
-        extent(function.pos, start, parse_block(function.body, "function body"));
+        if (function.type_parameter && !function.associated_type.empty() && !function.has_receiver())
+            syntax_error(function.uses_receiver_type_parameter ? function.pos : function.type_parameter->pos,
+                         "a generic method requires a receiver");
+        if (const auto omitted = omitted_block()) {
+            function.omitted_body = omitted;
+            extent(function.pos, start, consume_omitted_block());
+        } else {
+            extent(function.pos, start, parse_block(function.body, "function body"));
+        }
         if (function.is_test && locations_) locations_->incomplete_tests.erase(function.pos);
+    }
+
+    // 문서 모드에서 허용한 본문 전체의 생략만 위치를 AST에 남겨 빈 본문과 구별한다.
+    // 다른 위치의 점 세 개는 일반 구문 분석 경로에서 처리한다.
+    std::optional<Position> omitted_block() const {
+        if (!doc_omissions_ || !is_punct("{")) return std::nullopt;
+        return omission_after_open(lexer_);
+    }
+
+    // 복사한 렉서에서 붙어 있는 '..'와 '.' 뒤에 바로 닫는 토큰이 있는지 확인한다.
+    // 미리 보기는 실제 파서의 위치나 오류 복구 상태에 영향을 주지 않는다.
+    static std::optional<Position> omission_after_open(Lexer probe) {
+        try {
+            const Token prefix = probe.next();
+            if (prefix.kind != Tok::Punct || prefix.text != "..") return std::nullopt;
+            const Token dot = probe.next();
+            if (dot.kind != Tok::Punct || dot.text != "." || dot.spaced) return std::nullopt;
+            const Token close = probe.next();
+            if (close.kind == Tok::Punct && close.text == "}") return prefix.pos;
+        } catch (const Diagnostic&) {
+            // 실제 파서가 렉서 오류를 보고하고 복구를 처리한다.
+        }
+        return std::nullopt;
+    }
+
+    Position consume_omitted_block() {
+        advance(); // {
+        advance(); // ..
+        advance(); // .
+        const Position end = after_punctuation();
+        advance(); // }
+        return end;
     }
 
     // `pre(expr)`, `post(expr)` 또는 `post(name: expr)` 절 하나를 구문 분석한다.  현재
@@ -1490,6 +1940,7 @@ private:
 
     Position parse_block(std::vector<Statement>& body, std::string_view what) {
         LiteralScope scope(*this, true);
+        const Position opening = cur_.pos;
         mark(formatting::Role::BlockOpen);
         expect_punct("{", "to open the " + std::string(what));
         const Nesting inside = nesting();
@@ -1498,6 +1949,9 @@ private:
                 if (cur_.kind == Tok::End) {
                     unexpected("'}' to close the " + std::string(what));
                 }
+                if (!probe_ && (is_word("fn") || is_word("async") || is_word("constexpr") || is_word("type")) &&
+                    at_block_item_boundary(opening))
+                    unexpected("'}' to close the " + std::string(what));
                 start_line(formatting::Before::Line);
                 if (is_punct(";")) {  // 빈 문장
                     advance();
@@ -1506,10 +1960,13 @@ private:
                 if (parse_statement(body)) break;  // 꼬리 식이 블록을 끝낸다
             } catch (const Diagnostic& d) {
                 if (!diagnostics_) throw;
-                recover_statement(d, inside);
+                recover_statement(d, inside, opening);
             }
         }
         const Position end = after_punctuation();
+        if (locations_)
+            for (const Statement& st : body)
+                if (st.kind == Statement::Kind::LocalStructure) locations_->local_type_ends.emplace(st.pos, cur_.pos);
         mark(formatting::Role::BlockClose);
         advance();  // '}'
         return end;
@@ -1520,11 +1977,57 @@ private:
         Statement stmt;
         stmt.pos = cur_.pos;
 
+        if (!cell && (is_word("fn") || is_word("constexpr") || local_async_function())) {
+            DepthGuard guard(*this, stmt.pos);
+            auto function = std::make_shared<Function>();
+            function->local = true;
+            function->is_async = is_word("async");
+            function->is_constexpr = is_word("constexpr");
+            if (function->is_async || function->is_constexpr) {
+                advance();
+                if (!is_word("fn")) unexpected("'fn' after the function qualifier");
+            }
+            parse_function(stmt.pos, *function);
+            stmt.kind = Statement::Kind::LocalFunction;
+            stmt.pos = function->pos;
+            stmt.function = std::move(function);
+            body.push_back(std::move(stmt));
+            return false;
+        }
+
+        if (!cell && (is_word("type") || (is_word("struct") && block_structure_form()))) {
+            Structure structure = is_word("type") ? parse_range_type(stmt.pos) : parse_structure(stmt.pos);
+            stmt.kind = Statement::Kind::LocalStructure;
+            stmt.pos = structure.pos;
+            stmt.name = std::move(structure.name);
+            stmt.omitted_structure_body = structure.omitted_body;
+            stmt.range_type = std::move(structure.range_type);
+            body.push_back(std::move(stmt));
+            return false;
+        }
+
+        if (is_word("const")) {
+            if (cell) syntax_error(cur_.pos, "const requires a block");
+            stmt.kind = Statement::Kind::Let;
+            stmt.is_const = true;
+            advance();
+            const Position name_pos = cur_.pos;
+            stmt.name = expect_name("the constant name");
+            if (locations_) locations_->names.emplace(stmt.pos, name_pos);
+            expect_punct(":", "before the constant type");
+            stmt.annotation = parse_type();
+            expect_punct("=", "to initialise the constant");
+            stmt.values.push_back(parse_expression());
+            expect_punct(";", "after the constant declaration");
+            body.push_back(std::move(stmt));
+            return false;
+        }
+
         if (is_word("let") || is_word("var")) {
             const std::string keyword = cur_.text;
             stmt.is_mutable = keyword == "var";
             advance();
-            std::vector<Pattern> patterns = parse_alternatives(true);
+            std::vector<Pattern> patterns = parse_alternatives();
             reject_pattern_guard("a " + keyword + " statement");
             stmt.annotation.pos = stmt.pos;
             if (is_punct(":")) {
@@ -1555,6 +2058,7 @@ private:
             if (!has_else && patterns.size() == 1 && first.kind == Pattern::Kind::Binding) {
                 stmt.kind = Statement::Kind::Let;
                 stmt.name = first.path;
+                stmt.name_pos = first.pos;
                 if (locations_) locations_->names.emplace(stmt.pos, first.pos);
             } else {
                 stmt.kind = Statement::Kind::LetElse;
@@ -1569,9 +2073,9 @@ private:
 
         if (is_word("return")) {
             stmt.kind = Statement::Kind::Return;
-            advance();
-            if (!is_punct(";")) stmt.values.push_back(parse_expression());
-            expect_punct(";", "after the return statement");
+            stmt.values = parse_return().args;
+            if (!is_punct("}") && !(cell && cur_.kind == Tok::End))
+                expect_punct(";", "after the return statement");
             body.push_back(std::move(stmt));
             return false;
         }
@@ -1580,7 +2084,9 @@ private:
         const bool starts_with_match = is_word("match");
         const bool starts_with_while = is_word("while");
         const bool starts_with_for = is_word("for");
+        const bool starts_with_loop = is_word("loop");
         const bool starts_with_brace = is_punct("{");
+        const bool starts_with_future = async_move_start();
         stmt.values.push_back(parse_expression());
         if (is_punct(";")) {
             advance();
@@ -1593,7 +2099,7 @@ private:
             body.push_back(std::move(stmt));
             return true;
         }
-        // 단독 'if', 'match', 'while', 'for' 또는 블록은 다음 문장 앞에 ';'가
+        // 단독 'if', 'match', 'while', 'for', 'loop' 또는 블록은 다음 문장 앞에 ';'가
         // 필요 없지만, 거기에 아무것도(후위, 연산자, 캐스트) 적용되지 않았을
         // 때만 그렇다.
         if ((starts_with_if && (stmt.values.front().kind == Expr::Kind::If ||
@@ -1602,7 +2108,9 @@ private:
             (starts_with_while && (stmt.values.front().kind == Expr::Kind::While ||
                                    stmt.values.front().kind == Expr::Kind::WhileLet)) ||
             (starts_with_for && stmt.values.front().kind == Expr::Kind::For) ||
-            (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block)) {
+            (starts_with_loop && stmt.values.front().kind == Expr::Kind::Loop) ||
+            (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block) ||
+            (starts_with_future && stmt.values.front().kind == Expr::Kind::AsyncMove)) {
             stmt.kind = Statement::Kind::Expression;
             body.push_back(std::move(stmt));
             return false;
@@ -1610,33 +2118,121 @@ private:
         unexpected("';' after the expression, or '}' if it is the final value");
     }
 
+    // 블록의 구조체 항목은 표지 타입과 문서의 생략된 본문만 지원한다. 다른 형태를
+    // 여기서 소비하면 실제 구문 오류의 위치가 구조체 파싱 경로로 옮겨 간다.
+    bool block_structure_form() const {
+        Lexer probe = lexer_;
+        if (probe.next().kind != Tok::Ident) return false;
+        const Token suffix = probe.next();
+        return suffix.kind == Tok::Punct &&
+            (suffix.text == ";" || (doc_omissions_ && suffix.text == "{" && omission_after_open(probe)));
+    }
+
+    bool local_async_function() const {
+        if (!is_word("async")) return false;
+        Lexer probe = lexer_;
+        const Token token = probe.next();
+        return token.kind == Tok::Ident && token.text == "fn";
+    }
+
     // ----- 타입 -----------------------------------------------------------
 
-    // 'as Range' 뒤의 '<'는 사용자 정의 타입 값을 비교할 수 있다.
+    // 단순한 이름에 대한 'as' 뒤의 '<'는 값 비교일 수도 있다.
     // 비교를 소비하지 않고 구분된 타입 인수를 인식한다.
-    bool range_cast_argument() const {
+    bool single_type_cast_argument() const {
         Lexer probe = lexer_;
         const Token first = probe.next();
-        if (first.kind != Tok::Ident) return first.kind == Tok::Punct && first.text == "&";
+        if (first.kind != Tok::Ident) return first.kind == Tok::Punct &&
+            (first.text == "&" || first.text == "[" || first.text == "(");
         Token after = probe.next();
+        while (after.kind == Tok::Punct && after.text == "::") {
+            if (probe.next().kind != Tok::Ident) return false;
+            after = probe.next();
+        }
+        if ((first.text == "f64" || first.text == "f32" || first.text == "i32" || first.text == "i64") && after.kind == Tok::Punct && after.text == "[") {
+            int brackets = 1;
+            while (brackets && after.kind != Tok::End) {
+                after = probe.next(nullptr, true);
+                if (after.kind == Tok::Punct && after.text == "[") ++brackets;
+                if (after.kind == Tok::Punct && after.text == "]") --brackets;
+            }
+            if (after.kind == Tok::End) return false;
+            after = probe.next();
+        }
+        while (after.kind == Tok::Punct && (after.text == "?" || after.text == "??")) after = probe.next();
         if (after.kind == Tok::Punct && after.text == ",") after = probe.next();
         return after.kind == Tok::Punct && (after.text == ">" || after.text == ">=" || after.text == "<");
     }
 
     TypeRef parse_type(bool in_cast = false) {
+        TypeRef type = parse_type_atom(in_cast);
+        if (in_cast) return type; // 'x as T?' means '(x as T)?'.
+        if (!is_punct("?") && !is_punct("??")) return type;
+        int nesting = 0, max_nesting = 0;
+        for (const char ch : type.name) {
+            if (ch == '<' || ch == '[' || ch == '(') max_nesting = std::max(max_nesting, ++nesting);
+            if (ch == '>' || ch == ']' || ch == ')') --nesting;
+        }
+        while (is_punct("?") || is_punct("??")) {
+            for (std::size_t i = 0; i < cur_.text.size(); ++i) {
+                if (++max_nesting > kMaxNesting) syntax_error(cur_.pos, "optional type nesting is too deep");
+                type.name = "Option<" + type.name + ">";
+            }
+            mark(formatting::Role::OptionalTypeSuffix);
+            advance();
+        }
+        return type;
+    }
+
+    TypeRef parse_type_atom(bool in_cast) {
         TypeRef type;
         type.pos = cur_.pos;
 
+        if (is_punct("(")) {
+            DepthGuard guard(*this, type.pos);
+            mark(formatting::Role::GroupOpen);
+            advance();
+            if (is_punct(")")) {
+                advance();
+                type.name = "void";
+                return type;
+            }
+            type.name = "(" + parse_type().name;
+            std::size_t fields = 1;
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(")")) break;
+                type.name += "," + parse_type().name;
+                ++fields;
+            }
+            expect_punct(")", "to close the tuple type");
+            type.name += fields == 1 ? ",)" : ")";
+            return type;
+        }
+
         if (is_punct("&")) {
             advance();
+            Lexer after_name = lexer_;
             if (is_word("mut")) {
                 advance();
                 if (cur_.kind != Tok::Ident || !is_live_handle_name(cur_.text))
                     unexpected("Bytes, TcpListener or TcpStream after '&mut'");
                 type.name = "&mut " + cur_.text;
-            } else {
-                if (!is_word("str")) unexpected("'str' after '&', or '&mut' for a binary I/O resource");
+            } else if (is_word("Cell") || (is_word("Arc") && after_name.next().text == "<")) {
+                const std::string name = cur_.text;
+                DepthGuard guard(*this, type.pos);
+                TypeRef referent = parse_type_atom(in_cast);
+                if (!referent.name.starts_with(name + "<")) unexpected("a type argument after '&" + name + "'");
+                type.name = "&" + referent.name;
+                return type;
+            } else if (is_word("str")) {
                 type.name = "&str";
+            } else {
+                if (is_live_handle_name(cur_.text) && !next_is_path_separator())
+                    unexpected("'str' after '&', or '&mut' for a binary I/O resource");
+                parse_named_type(type, in_cast, "a structure name after '&'");
+                type.name.insert(type.name.begin(), '&');
+                return type;
             }
             advance();
             return type;
@@ -1663,16 +2259,16 @@ private:
         // 내장 타입 철자여도 되므로, 예약어와 내장 이름공간(`task::Priority` 등)이 아니면 모듈 경로다.
         if (next_is_path_separator() && !is_reserved(name) && !is_builtin_namespace(name)) {
             parse_named_type(type, in_cast);
-        } else if (name == "f64") {
+        } else if (name == "f64" || name == "f32" || name == "i32" || name == "i64") {
             advance();
-            type.name = "f64";
+            type.name = name;
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
-        } else if (name == "i32" || name == "str" || name == "String" ||
+        } else if (name == "u8" || name == "u16" || name == "u32" || name == "str" || name == "String" ||
                    name == "void" || name == "PatientId" || name == "bool") {
             advance();
             type.name = name;
-            if ((name == "i32" || name == "bool") && is_punct("[")) {
-                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
+            if ((name == "u8" || name == "u16" || name == "u32" || name == "bool") && is_punct("[")) {
+                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]");
             }
         } else if (name == "Point3") {
             advance();
@@ -1698,10 +2294,10 @@ private:
             skip_trailing_comma();
             expect_close_angle("to close the Affine frame arguments");
             type.name = "Affine<" + from + "," + to + ">";
-        } else if (name == "Channel" || name == "Range") {
+        } else if (name == "Channel" || name == "Range" || name == "Cell" || name == "Vec" || name == "Option" || name == "Arc") {
             advance();
             type.name = name;
-            if (is_punct("<") && (name == "Channel" || !in_cast || range_cast_argument())) {
+            if (is_punct("<") && (name == "Channel" || !in_cast || single_type_cast_argument())) {
                 DepthGuard guard(*this, type.pos);
                 mark(formatting::Role::GenericOpen);
                 advance();  // '<'
@@ -1710,7 +2306,27 @@ private:
                 skip_trailing_comma();
                 expect_close_angle("to close the " + name + " element type");
                 type.name += "<" + element.name + ">";
-            } else if (name == "Range" && locations_) {
+            } else if (name != "Channel" && locations_) {
+                locations_->type_names.push_back(FieldName{type.pos, name});
+            }
+        } else if (name == "Result") {
+            advance();
+            type.name = name;
+            if (is_punct("<") && (!in_cast || single_type_cast_argument())) {
+                DepthGuard guard(*this, type.pos);
+                mark(formatting::Role::GenericOpen);
+                advance();
+                type.name += "<" + parse_type().name;
+                if (is_punct(",")) {
+                    advance();
+                    if (!is_punct(">") && !is_punct(">=")) {
+                        type.name += "," + parse_type().name;
+                        skip_trailing_comma();
+                    }
+                }
+                expect_close_angle("to close the Result type");
+                type.name += ">";
+            } else if (locations_) {
                 locations_->type_names.push_back(FieldName{type.pos, name});
             }
         } else if (name == "task") {
@@ -1721,9 +2337,9 @@ private:
                 type.name += "::" + expect_name("a type name after 'task::'");
             }
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
-            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, f64, "
+            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i32[unit], i64, u8, u16, u32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
-                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
+                                   "Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
                                    "[T; N] and struct names");
         } else {
             parse_named_type(type, in_cast);
@@ -1740,30 +2356,46 @@ private:
 
     // 사용자 정의 구조체 또는 열거형 이름이며, 검사기가 해석한다. `한정자::이름`은 이 파일이 직접
     // 가져온 모듈의 공개 타입이다. 편집기 탐색은 마지막 이름 토큰의 범위를 따로 수집한다.
-    void parse_named_type(TypeRef& type, bool in_cast) {
-        const std::string name = cur_.text;
-        advance();
-        type.name = name;
+    std::string expect_type_path(std::string_view context) {
+        Position name_pos = cur_.pos;
+        std::string path = expect_name(context);
         if (is_punct("::")) {
             advance();  // '::'
-            const Position member = cur_.pos;
-            type.name += "::" + expect_name("a type name after '" + name + "::'");
+            name_pos = cur_.pos;
+            path += "::" + expect_name("a type name after '" + path + "::'");
             if (is_punct("::")) {
                 syntax_error(cur_.pos, "a type path is written Type or module::Type; longer "
                                        "paths are not supported");
             }
-            if (locations_) locations_->type_names.push_back(FieldName{member, type.name});
-        } else if (locations_) {
-            locations_->type_names.push_back(FieldName{type.pos, name});
         }
+        if (locations_) locations_->type_names.push_back(FieldName{name_pos, path});
+        return path;
+    }
+
+    void parse_named_type(TypeRef& type, bool in_cast, std::string_view context = "a type name") {
+        type.name = expect_type_path(context);
         if (is_punct("[")) {
-            syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
+            syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]");
         }
-        // 'as' 뒤의 '<'는 제네릭 목록이 아니라 비교 연산자다.
-        if (!in_cast && is_punct("<")) {
-            syntax_error(cur_.pos, "generic type arguments are not supported on struct "
-                                   "type '" + type.name + "'");
+        if (is_punct("<") && (!in_cast || single_type_cast_argument())) {
+            DepthGuard guard(*this, type.pos);
+            mark(formatting::Role::GenericOpen);
+            advance();
+            const auto argument = type.name == "Kcd" && cur_.kind == Tok::Number
+                ? expect_kcd_edition() : parse_type().name;
+            type.name += "<" + argument;
+            skip_trailing_comma();
+            expect_close_angle("to close the single struct type argument");
+            type.name += ">";
         }
+    }
+
+    std::string expect_kcd_edition() {
+        if (cur_.kind != Tok::Number || !std::ranges::all_of(cur_.text, is_digit))
+            unexpected("a decimal KCD edition");
+        std::string edition = cur_.text;
+        advance();
+        return edition;
     }
 
     // 검사기가 구문 분석 후 범위를 검증한다.
@@ -1783,7 +2415,7 @@ private:
     std::string parse_unit() {
         const auto count = pieces_ ? pieces_->size() : 0;
         const Position open = cur_.pos;
-        advance();  // '['
+        advance(true); // 단위 안의 점은 소수점이 아니라 인자 구분자다.
         std::string text;
         bool previous_was_word = false;
         bool any = false;
@@ -1806,7 +2438,7 @@ private:
                 // 정확히 '[' name ']'이며 안쪽 어디에도 공백이나 주석이 없어야 하므로,
                 // `[ degF]`나 `[deg F]`가 [degF]로 읽히는 일은 없다.
                 if (previous_was_word && cur_.spaced) text += ' ';
-                advance();  // 안쪽 '['
+                advance(true);  // 안쪽 '['
                 if (cur_.kind == Tok::End) {
                     syntax_error(open, "unterminated unit; close it with ']'");
                 }
@@ -1820,7 +2452,7 @@ private:
                 }
                 const std::string full_name = cur_.text;
                 const std::string name = full_name.substr(0, 24);  // 메시지용
-                advance();  // 이름
+                advance(true);  // 이름
                 if (cur_.kind == Tok::End) {
                     syntax_error(open, "unterminated unit; close it with ']'");
                 }
@@ -1841,17 +2473,19 @@ private:
                 // 아래의 공통 전진이 안쪽 ']'를 소비한다.
             } else if (cur_.kind == Tok::Punct &&
                        (cur_.text == "/" || cur_.text == "*" || cur_.text == "^" ||
-                        cur_.text == "-" || cur_.text == "(" || cur_.text == ")" ||
+                        cur_.text == "-" || cur_.text == "+" || cur_.text == "(" || cur_.text == ")" ||
                         cur_.text == "." || cur_.text == "%")) {
+                const bool sign = cur_.text == "+" || cur_.text == "-";
+                if (sign && previous_was_word && cur_.spaced) text += ' ';
                 text += cur_.text;
-                previous_was_word = false;
+                previous_was_word = sign || cur_.text == "%"; // 지수 부호와 숫자 사이의 틈을 보존한다.
             } else if (cur_.kind == Tok::End) {
                 syntax_error(open, "unterminated unit; close it with ']'");
             } else {
                 unexpected("a unit symbol, operator or ']'");
             }
             any = true;
-            advance();
+            advance(true);
         }
     }
 
@@ -1859,13 +2493,13 @@ private:
 
     bool is_assignment_op() const {
         return cur_.kind == Tok::Punct && (cur_.text == "=" || cur_.text == "+=" || cur_.text == "-=" ||
-                                           cur_.text == "*=" || cur_.text == "/=");
+                                           cur_.text == "*=" || cur_.text == "/=" || cur_.text == "%=");
     }
 
     // 보호된 진입점을 거쳐 재귀하므로 대입 연쇄도 제한된다.
     Expr parse_expression() {
         DepthGuard guard(*this, cur_.pos);
-        Expr target = parse_range();
+        Expr target = parse_pipe();
         if (!is_assignment_op()) return target;
         Expr assign = make_node(Expr::Kind::Assign, cur_.pos, cur_.text);
         advance();
@@ -1875,9 +2509,46 @@ private:
         return assign;
     }
 
+    Expr parse_pipe() {
+        Expr input = parse_range();
+        while (is_punct("|>")) {
+            const Position pipe = cur_.pos;
+            advance();
+            bool ends_in_call = false;
+            Expr target = parse_postfix(&ends_in_call);
+            if (!ends_in_call)
+                syntax_error(pipe, "the right side of '|>' must end with a call, e.g. x |> f(a)");
+            insert_pipe_argument(target, std::move(input));
+            input = std::move(target);
+        }
+        return input;
+    }
+
+    // The receiver remains first. Reuse the normal call AST so argument evaluation,
+    // effects, name resolution and ownership checks follow ordinary calls.
+    void insert_pipe_argument(Expr& target, Expr input) {
+        if (target.kind == Expr::Kind::OptionalChain) {
+            insert_pipe_argument(target.args.back(), std::move(input));
+        } else if (target.kind == Expr::Kind::Scope) {
+            if (!target.args.empty())
+                syntax_error(target.pos, "task::scope already has a body and takes only one argument");
+            if (!inline_task_binder(input))
+                syntax_error(input.pos, "task::scope requires 'async |name| { ... }' as its body");
+            append_task_body(target, std::move(input));
+        } else {
+            if (target.kind == Expr::Kind::Timeout && target.args.size() != 1)
+                syntax_error(target.pos, "task::timeout_at already has a deadline; omit it to pipe one in");
+            const int first = target.kind == Expr::Kind::Method ? 1 : 0;
+            target.args.insert(target.args.begin() + first, std::move(input));
+            if (!target.argument_labels.empty())
+                target.argument_labels.insert(target.argument_labels.begin() + first, FieldName{});
+        }
+        seal(target);
+    }
+
     bool is_range_op() const { return cur_.kind == Tok::Punct && is_range_operator(cur_.text); }
 
-    // 범위는 '||'보다 느슨하고 대입보다 강하게 결합한다.  비결합적이며
+    // 범위는 '||'보다 느슨하고 파이프보다 강하게 결합한다.  비결합적이며
     // 두 경계가 모두 필요하다. 경계를 생략한 형태는 잘못 구문 분석하지 않고
     // 여기서(상한) 그리고 parse_primary에서(하한) 거부한다.
     Expr parse_range() {
@@ -1931,14 +2602,14 @@ private:
         return cur_.kind == Tok::Punct && is_comparison(cur_.text);
     }
 
-    // 비교는 산술보다 느슨하게 결합하며 비결합적이다.
+    // 비교는 병합보다 느슨하게 결합하며 비결합적이다.
     Expr parse_comparison() {
-        Expr left = parse_additive();
+        Expr left = parse_coalesce();
         if (!is_comparison_op()) return left;
         std::string op = cur_.text;
         const Position pos = cur_.pos;
         advance();
-        Expr right = parse_additive();
+        Expr right = parse_coalesce();
         left = make_binary(std::move(op), pos, std::move(left), std::move(right));
         if (is_comparison_op()) {
             syntax_error(cur_.pos, "comparison operators cannot be chained; add parentheses, "
@@ -1947,11 +2618,28 @@ private:
         return left;
     }
 
+    Expr parse_coalesce() {
+        Expr left = parse_additive();
+        if (!is_punct("??")) return left;
+        DepthGuard guard(*this, cur_.pos);
+        Expr coalesce = make_node(Expr::Kind::Coalesce, cur_.pos, {});
+        advance();
+        coalesce.args.push_back(std::move(left));
+        coalesce.args.push_back(parse_coalesce());
+        seal(coalesce);
+        return coalesce;
+    }
+
     // `{ statements }`를 중괄호 위치에 놓인 Block 식으로 구문 분석한다.
     Expr parse_block_expr(std::string_view what) {
         DepthGuard guard(*this, cur_.pos);
         Expr block = make_node(Expr::Kind::Block, cur_.pos, {});
-        parse_block(block.body, what);
+        if (const auto omitted = omitted_block()) {
+            block.omitted_block = omitted;
+            consume_omitted_block();
+        } else {
+            parse_block(block.body, what);
+        }
         seal(block);
         return block;
     }
@@ -1969,7 +2657,7 @@ private:
         Expr node = make_node(kind, pos, {});
         if (patterned) {
             advance();
-            auto patterns = parse_alternatives(true);
+            auto patterns = parse_alternatives();
             reject_pattern_guard(loop ? "a while-let" : "an if-let");
             expect_punct("=", loop ? "after the while-let pattern" : "after the if-let pattern");
             node.arms.push_back(MatchArm{std::move(patterns), std::nullopt, 1});
@@ -2002,19 +2690,17 @@ private:
 
     // `for pattern in iterable { ... }`를 구문 분석한다.  패턴은
     // let / while-let 규칙(단순 바인더, '_', 대안, 가드 없음)을 따른다.
-    // iterable은 조건 머리이므로 그 '{'가 본문을 연다.  패턴이 반박 불가능한지,
-    // iterable이 고정 배열인지는 검사기의
-    // 소관이다.  'for await'는 문법상 허용되지만 실행 중인 프로토타입 범위 밖이다.
+    // iterable은 조건 머리이므로 그 '{'가 본문을 연다. 반복 계약은 검사기의 소관이다.
     Expr parse_for() {
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
         advance();  // 'for'
-        if (is_word("await")) {
-            syntax_error(cur_.pos, "'for await' (asynchronous iteration) is not supported in this "
-                                   "prototype; iterate a fixed array with 'for pattern in array'");
-        }
         Expr node = make_node(Expr::Kind::For, pos, {});
-        auto patterns = parse_alternatives(true);
+        if (is_word("await")) {
+            node.for_await = cur_.pos;
+            advance();
+        }
+        auto patterns = parse_alternatives();
         reject_pattern_guard("a for loop");
         if (!is_word("in")) unexpected("'in' after the for pattern");
         advance();  // 'in'
@@ -2029,20 +2715,42 @@ private:
         return node;
     }
 
-    // 단독 'break' 또는 'continue' 잎을 구문 분석한다.  루프 안에 있는지는
-    // 검사기의 소관이다.
-    Expr parse_jump() {
-        const bool is_break = is_word("break");
-        Expr node = make_node(is_break ? Expr::Kind::Break : Expr::Kind::Continue, cur_.pos, {});
-        advance();
-        if (is_break && begins_break_value()) {
-            syntax_error(cur_.pos, "a loop takes a bare 'break' without a value");
-        }
+    // `loop block`을 구문 분석한다. 조건이 없으므로 본문의 '{'를 바로 연다.
+    Expr parse_loop() {
+        const Position pos = cur_.pos;
+        DepthGuard guard(*this, pos);
+        advance();  // 'loop'
+        Expr node = make_node(Expr::Kind::Loop, pos, {});
+        if (!is_punct("{")) unexpected("'{' to open the loop block");
+        node.args.push_back(parse_block_expr("loop block"));
+        seal(node);
         return node;
     }
 
-    // 'break' 뒤의 값은 지원하지 않는다.  범위 연산자도 포함되므로,
-    // `break ..5`는 break를 하한으로 하는 범위로 읽히지 않는다.
+    // 'break'(선택적인 값 하나) 또는 'continue'를 구문 분석한다. 값을 받는 반복문이 `loop`인지와
+    // 루프 안에 있는지는 검사기의 소관이다.
+    Expr parse_jump() {
+        const bool is_break = is_word("break");
+        Expr node = make_node(is_break ? Expr::Kind::Break : Expr::Kind::Continue, cur_.pos, {});
+        DepthGuard guard(*this, cur_.pos);
+        advance();
+        if (is_break && begins_break_value()) node.args.push_back(parse_expression());
+        seal(node);
+        return node;
+    }
+
+    Expr parse_return() {
+        Expr node = make_node(Expr::Kind::Return, cur_.pos, {});
+        DepthGuard guard(*this, cur_.pos);
+        advance();
+        if (begins_operand() || is_range_op() || is_punct("|") || is_punct("||"))
+            node.args.push_back(parse_expression());
+        seal(node);
+        return node;
+    }
+
+    // 'break' 뒤에 값이 오는지 알려 준다.  범위 연산자도 포함되므로,
+    // `break ..5`는 break를 하한으로 하는 범위로 읽히지 않고 값으로 읽힌다.
     bool begins_break_value() const { return begins_operand() || is_range_op(); }
 
     // cur_가 피연산자를 시작할 수 있는지 알려 준다(parse_unary와
@@ -2059,10 +2767,12 @@ private:
             case Tok::Ident:
                 return !is_reserved(cur_.text) || cur_.text == "true" || cur_.text == "false" ||
                        cur_.text == "self" || cur_.text == "if" || cur_.text == "match" ||
-                       cur_.text == "while" || cur_.text == "for" || cur_.text == "break" ||
-                       cur_.text == "continue";
+                       cur_.text == "while" || cur_.text == "for" || cur_.text == "loop" ||
+                       cur_.text == "break" || cur_.text == "continue" || cur_.text == "return" ||
+                       cur_.text == "move" ||
+                       async_closure_start() || async_move_start();
             case Tok::Punct:
-                return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") ||
+                return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") || is_punct("&") ||
                        (is_punct("{") && allow_struct_literal_);
             case Tok::End:
                 return false;
@@ -2070,15 +2780,14 @@ private:
         return false;
     }
 
-    // `pattern { '|' pattern }`를 구문 분석한다.  조건(let / if-let) 패턴은
-    // 값 전체를 바인딩하는 단순 이름도 추가로 받는다.
-    std::vector<Pattern> parse_alternatives(bool conditional) {
+    // `pattern { '|' pattern }`를 구문 분석한다.
+    std::vector<Pattern> parse_alternatives() {
         std::vector<Pattern> patterns;
-        patterns.push_back(parse_pattern(conditional));
+        patterns.push_back(parse_pattern());
         while (is_punct("|")) {
             mark(formatting::Role::PatternOr);
             advance();
-            patterns.push_back(parse_pattern(conditional));
+            patterns.push_back(parse_pattern());
         }
         return patterns;
     }
@@ -2096,15 +2805,31 @@ private:
         const Position pos = cur_.pos;
         const bool negative = is_punct("-");
         if (negative) { mark(formatting::Role::Prefix); advance(); }
-        if (cur_.kind != Tok::Number || !is_decimal_integer(cur_.text))
+        if (cur_.kind != Tok::Number || !is_integer_literal(cur_.text))
             unexpected("an i32 integer literal in the match pattern");
         const auto value = parse_i32_literal(cur_.text, negative, pos);
         advance();
         return value;
     }
 
-    Pattern parse_pattern(bool conditional = false, int depth = 0) {
+    Pattern parse_pattern(int depth = 0) {
         const Position pos = cur_.pos;
+        if (is_punct("(")) {
+            DepthGuard guard(*this, pos);
+            Pattern tuple{.kind = Pattern::Kind::Tuple, .pos = pos, .fields = {}};
+            mark(formatting::Role::GroupOpen);
+            advance();
+            if (is_punct(")")) unexpected("a name, '_' or nested tuple in the tuple pattern");
+            for (;;) {
+                auto child = payload_pattern(depth + 1);
+                tuple.fields.push_back({{}, std::move(child)});
+                if (!is_punct(",")) break;
+                advance();
+                if (is_punct(")")) unexpected("a pattern after ','");
+            }
+            expect_punct(")", "to close the tuple pattern");
+            return tuple;
+        }
         if (is_word("_")) {
             advance();
             return {.kind = Pattern::Kind::Wildcard, .pos = pos, .fields = {}};
@@ -2124,13 +2849,11 @@ private:
         }
         if (cur_.kind == Tok::FormatStart)
             syntax_error(pos, "use a plain string literal in a pattern");
-        if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(conditional, depth);
-        if (conditional && cur_.kind == Tok::Ident) expect_name("a variable name");  // 예약어
+        if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(depth);
+        if (cur_.kind == Tok::Ident) expect_name("a variable name");  // 예약어
         if (cur_.kind != Tok::Number && !is_punct("-"))
-            unexpected(conditional ? "a variable name, boolean, string literal, signed i32 literal, "
-                                     "i32 range, qualified variant or '_' pattern"
-                                   : "a boolean, string literal, signed i32 literal, i32 range, "
-                                     "qualified variant or '_' pattern");
+            unexpected("a variable name, boolean, string literal, signed i32 literal, "
+                       "i32 range, qualified variant or '_' pattern");
         const auto lo = pattern_integer();
         if (!is_range_op()) return {.kind = Pattern::Kind::Integer, .pos = pos, .lo = lo, .hi = lo, .fields = {}};
         const bool inclusive = is_punct("..=");
@@ -2147,13 +2870,16 @@ private:
     // `Type::Variant { field, field: name, field: _, .. }`를 구문 분석한다.  패턴은
     // 타입 이름 위치에 놓이고 변형 이름을 따로 기록하며,
     // 둘의 해석은 검사기에 맡긴다.
-    Pattern parse_variant_pattern(bool conditional, int depth = 0) {
+    Pattern parse_variant_pattern(int depth) {
         Pattern pattern{.kind = Pattern::Kind::Variant, .pos = cur_.pos, .fields = {}};
         const std::string type = expect_name("an enum type name in the pattern");
         if (is_punct("<")) {
             syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
         }
-        if (!is_punct("::") && conditional) {
+        const bool qualified = is_punct("::");
+        const bool bare_tuple = (type == "Ok" || type == "Err" || type == "Some") && is_punct("(");
+        const bool bare_none = type == "None" && !is_punct("(") && !is_punct("{");
+        if (!qualified && !bare_tuple) {
             if (is_punct("(") || is_punct("{")) {
                 syntax_error(pattern.pos, "a variant pattern must be qualified with its enum "
                                           "type, as in Type::Variant; a bare name binds the "
@@ -2161,48 +2887,59 @@ private:
             }
             pattern.kind = Pattern::Kind::Binding;  // 값 전체 바인딩, 식별자 위치
             pattern.path = type;
+            pattern.contextual_none = bare_none;
+            pattern.variant_pos = pattern.pos;
             return pattern;
-        }
-        if (!is_punct("::")) {
-            syntax_error(pattern.pos, "expected a qualified variant pattern such as '" + type +
-                                          "::Variant'; bare name patterns are not supported "
-                                          "(use '_' to match any value)");
         }
         if (depth >= kMaxNesting)
             syntax_error(pattern.pos, "pattern nesting is too deep; bind the payload and match it separately");
-        advance();  // '::'
-        if (is_punct("<")) {
-            syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
-        }
-        pattern.variant_pos = cur_.pos;
-        const std::string variant = expect_name("a variant name after '::' in the pattern");
-        if (type == "task" && variant == "Priority" && is_punct("::")) {
-            advance();
-            pattern.variant_pos = cur_.pos;
-            const auto level = job_priority_named(expect_name("a job priority"));
-            if (!level) syntax_error(pattern.variant_pos, "expected Low, Normal or High in a job priority pattern");
-            pattern.kind = Pattern::Kind::JobPriority;
-            pattern.lo = pattern.hi = static_cast<std::int32_t>(*level);
-            return pattern;
-        }
-        pattern.path = type + "::" + variant;
-        // `한정자::열거형::변형`은 직접 가져온 모듈의 공개 열거형이다. 해석은 검사기가 한다.
-        if (is_punct("::")) {
+        pattern.path = type;
+        pattern.variant_pos = pattern.pos;
+        if (qualified) {
             advance();  // '::'
             if (is_punct("<")) {
                 syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
             }
             pattern.variant_pos = cur_.pos;
-            pattern.path += "::" + expect_name("a variant name after '::' in the pattern");
-        }
-        if (is_punct("::")) {
-            syntax_error(cur_.pos, "a variant pattern is written Type::Variant or "
-                                   "module::Type::Variant; longer paths are not supported in patterns");
+            const std::string variant = expect_name("a variant name after '::' in the pattern");
+            if (type == "task" && variant == "Priority" && is_punct("::")) {
+                advance();
+                pattern.variant_pos = cur_.pos;
+                const auto level = job_priority_named(expect_name("a job priority"));
+                if (!level) syntax_error(pattern.variant_pos, "expected Low, Normal or High in a job priority pattern");
+                pattern.kind = Pattern::Kind::JobPriority;
+                pattern.lo = pattern.hi = static_cast<std::int32_t>(*level);
+                return pattern;
+            }
+            pattern.path += "::" + variant;
+            // `한정자::열거형::변형`은 직접 가져온 모듈의 공개 열거형이다. 해석은 검사기가 한다.
+            if (is_punct("::")) {
+                advance();  // '::'
+                if (is_punct("<")) {
+                    syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
+                }
+                pattern.variant_pos = cur_.pos;
+                pattern.path += "::" + expect_name("a variant name after '::' in the pattern");
+            }
+            if (is_punct("::")) {
+                syntax_error(cur_.pos, "a variant pattern is written Type::Variant or "
+                                       "module::Type::Variant; longer paths are not supported in patterns");
+            }
         }
 
         if (is_punct("(")) {
             pattern.form = VariantForm::Tuple;
             advance();  // '('
+            Lexer probe = lexer_;
+            if (is_punct("(") && probe.next().text == ")") {
+                pattern.unit_payload = cur_.pos;
+                mark(formatting::Role::GroupOpen);
+                advance();
+                expect_punct(")", "to close the unit payload pattern");
+                if (is_punct(",")) advance();
+                expect_punct(")", "after the unit payload pattern");
+                return pattern;
+            }
             while (!is_punct(")")) {
                 auto child = payload_pattern(depth + 1);
                 pattern.fields.push_back({{}, std::move(child)});
@@ -2252,7 +2989,7 @@ private:
             syntax_error(cur_.pos, "'..' is only supported as the last entry of a record "
                                    "pattern, e.g. Type::Variant { field, .. }");
         }
-        return parse_pattern(true, depth);
+        return parse_pattern(depth);
     }
 
     Expr parse_match() {
@@ -2269,7 +3006,7 @@ private:
         while (!is_punct("}")) {
             start_line(formatting::Before::Line);
             MatchArm arm{};
-            arm.patterns = parse_alternatives(false);
+            arm.patterns = parse_alternatives();
             if (is_word("if")) {
                 advance();
                 arm.guard = node.args.size();
@@ -2332,7 +3069,7 @@ private:
 
     Expr parse_multiplicative() {
         Expr left = parse_cast();
-        while (is_punct("*") || is_punct("/")) {
+        while (is_punct("*") || is_punct("/") || is_punct("%")) {
             std::string op = cur_.text;
             const Position pos = cur_.pos;
             advance();
@@ -2352,12 +3089,14 @@ private:
             cast.args.push_back(std::move(value));
             seal(cast);
             value = std::move(cast);
+            if (is_punct("?") || is_punct("?.")) value = parse_postfix_tail(std::move(value));
         }
         return value;
     }
 
     Expr parse_unary() {
-        if (is_punct("-") || is_punct("!")) {
+        // 단항 `*`는 역참조다. 곱셈의 `*`는 parse_multiplicative가 왼쪽 피연산자 뒤에서 먼저 소비한다.
+        if (is_punct("-") || is_punct("!") || is_punct("&") || is_punct("*")) {
             mark(formatting::Role::Prefix);
             DepthGuard guard(*this, cur_.pos);
             const Position pos = cur_.pos;
@@ -2372,10 +3111,41 @@ private:
         return parse_postfix();
     }
 
-    Expr parse_postfix() {
-        Expr receiver = parse_primary();
+    Expr parse_question(Expr result) {
+        Expr propagate = make_node(Expr::Kind::Propagate, cur_.pos, {});
+        advance();
+        propagate.args.push_back(std::move(result));
+        seal(propagate);
+        return propagate;
+    }
+
+    Expr parse_postfix(bool* ends_in_call = nullptr) {
+        const bool named_primary = cur_.kind == Tok::Ident;
+        Expr primary = parse_primary(ends_in_call != nullptr);
+        const auto kind = primary.kind;
+        const bool needs_pipe_argument = (kind == Expr::Kind::Scope && primary.args.empty()) ||
+            (kind == Expr::Kind::Timeout && primary.args.size() == 1);
+        // 괄호 안의 호출만으로는 여기서 요구하는 마지막 호출 후위가 되지 않는다.
+        if (ends_in_call) *ends_in_call = named_primary && (kind == Expr::Kind::Call ||
+                                                           kind == Expr::Kind::Scope || kind == Expr::Kind::Timeout);
+        Expr result = parse_postfix_tail(std::move(primary), ends_in_call);
+        if (needs_pipe_argument && result.kind != kind)
+            syntax_error(result.pos, "a task call missing an argument must be the final pipe target");
+        return result;
+    }
+
+    Expr parse_postfix_tail(Expr receiver, bool* ends_in_call = nullptr) {
         for (;;) {
+            if (receiver.kind == Expr::Kind::Closure && is_punct("(")) {
+                receiver.kind = Expr::Kind::Call;
+                receiver.closure_invocation = true;
+                parse_arguments(receiver);
+                if (ends_in_call) *ends_in_call = true;
+                seal(receiver);
+                continue;
+            }
             if (is_punct("[")) {
+                if (ends_in_call) *ends_in_call = false;
                 const Position pos = cur_.pos;
                 mark(formatting::Role::IndexOpen);
                 advance();  // '['
@@ -2391,40 +3161,78 @@ private:
                 receiver = std::move(index);
                 continue;
             }
-            if (!is_punct(".")) break;
-            advance();
-            const Position pos = cur_.pos;
-            if (is_word("await")) {
+            if (is_punct("?")) {
+                if (ends_in_call) *ends_in_call = false;
+                receiver = parse_question(std::move(receiver));
+                continue;
+            }
+            if (is_punct("?.")) {
+                const Position pos = cur_.pos;
+                DepthGuard guard(*this, pos);
+                Expr chain = make_node(Expr::Kind::OptionalChain, pos, {});
                 advance();
-                if (is_punct("(")) {
-                    syntax_error(cur_.pos, "'.await' is not a method; write 'expr.await' without "
-                                           "parentheses");
-                }
-                Expr await = make_node(Expr::Kind::Await, pos, {});
-                await.args.push_back(std::move(receiver));
-                seal(await);
-                receiver = std::move(await);
-                continue;
+                chain.args.push_back(std::move(receiver));
+                Expr member = parse_member(make_node(Expr::Kind::ChainValue, pos, {}), false);
+                if (ends_in_call) *ends_in_call = member.kind == Expr::Kind::Method;
+                chain.args.push_back(parse_postfix_tail(std::move(member), ends_in_call));
+                seal(chain);
+                return chain;
             }
-            std::string member = expect_name("a field or method name after '.'");
-            if (!is_punct("(")) {
-                Expr field = make_node(Expr::Kind::Field, pos, std::move(member));
-                field.args.push_back(std::move(receiver));
-                seal(field);
-                receiver = std::move(field);
-                continue;
-            }
-            Expr call = make_node(Expr::Kind::Method, pos, std::move(member));
-            call.args.push_back(std::move(receiver));
-            parse_arguments(call.args);
-            seal(call);
-            receiver = std::move(call);
+            if (!is_punct(".")) break;
+            advance(true);
+            receiver = parse_member(std::move(receiver));
+            if (ends_in_call) *ends_in_call = receiver.kind == Expr::Kind::Method;
         }
         return receiver;
     }
 
-    // `( [expr {, expr} [,]] )`를 구문 분석해 `args`에 덧붙인다.
-    void parse_arguments(std::vector<Expr>& args) {
+    Expr parse_member(Expr receiver, bool allow_tuple_index = true) {
+        const Position pos = cur_.pos;
+        if (allow_tuple_index && cur_.kind == Tok::Number) {
+            Expr access = make_node(Expr::Kind::Field, pos, cur_.text);
+            advance();
+            access.args.push_back(std::move(receiver));
+            seal(access);
+            return access;
+        }
+        if (is_word("await")) {
+            advance();
+            if (is_punct("("))
+                syntax_error(cur_.pos, "'.await' is not a method; write 'expr.await' without parentheses");
+            Expr await = make_node(Expr::Kind::Await, pos, {});
+            await.args.push_back(std::move(receiver));
+            seal(await);
+            return await;
+        }
+        std::string member = expect_name("a field or method name after '.'");
+        std::optional<TypeRef> type_argument;
+        if (is_punct("::")) {
+            advance();
+            const DepthGuard generic(*this, cur_.pos);
+            expect_punct("<", "after '::' in an explicit method type argument");
+            type_argument = parse_type();
+            skip_trailing_comma();
+            expect_close_angle("after the single method type argument");
+        }
+        const bool call = type_argument || is_punct("(");
+        Expr access = make_node(call ? Expr::Kind::Method : Expr::Kind::Field, pos, std::move(member));
+        access.args.push_back(std::move(receiver));
+        access.method_type_argument = std::move(type_argument);
+        if (call) parse_arguments(access);
+        seal(access);
+        return access;
+    }
+    bool argument_label() const {
+        if (cur_.kind != Tok::Ident || is_reserved(cur_.text)) return false;
+        Lexer lookahead = lexer_;
+        try {
+            const Token next = lookahead.next();
+            return next.kind == Tok::Punct && next.text == ":";
+        } catch (const Diagnostic&) { return false; }
+    }
+
+    // 소스 순서대로 식을 보관한다. 메서드 수신자는 첫 위치 인자다.
+    void parse_arguments(Expr& call) {
         LiteralScope scope(*this, true);
         expect_punct("(", "to open the argument list");
         if (is_punct(")")) {
@@ -2432,7 +3240,16 @@ private:
             return;
         }
         for (;;) {
-            args.push_back(parse_expression());
+            if (argument_label()) {
+                if (call.argument_labels.empty()) call.argument_labels.resize(call.args.size());
+                const Position at = cur_.pos;
+                auto label = expect_name("an argument name");
+                expect_punct(":", "after the argument name");
+                call.argument_labels.push_back({at, std::move(label)});
+            } else if (!call.argument_labels.empty()) {
+                syntax_error(cur_.pos, "positional arguments must precede named arguments");
+            }
+            call.args.push_back(parse_expression());
             if (!is_punct(",")) break;
             advance();
             if (is_punct(")")) break;  // 선택적 후행 쉼표
@@ -2440,7 +3257,90 @@ private:
         expect_punct(")", "to close the argument list");
     }
 
-    Expr parse_primary() {
+    bool async_closure_start() const {
+        if (!is_word("async")) return false;
+        Lexer probe = lexer_;
+        try {
+            const Token next = probe.next();
+            return next.kind == Tok::Punct && (next.text == "|" || next.text == "||");
+        } catch (const Diagnostic&) { return false; }
+    }
+
+    bool async_move_start() const {
+        if (!is_word("async")) return false;
+        Lexer probe = lexer_;
+        try {
+            const Token moving = probe.next();
+            const Token opening = probe.next();
+            return moving.kind == Tok::Ident && moving.text == "move" &&
+                opening.kind == Tok::Punct && opening.text == "{";
+        } catch (const Diagnostic&) { return false; }
+    }
+
+    Expr parse_async_move() {
+        Expr future = make_node(Expr::Kind::AsyncMove, cur_.pos, {});
+        advance(); // async
+        advance(); // move
+        parse_block(future.body, "async move body");
+        seal(future);
+        return future;
+    }
+
+    Expr parse_closure(bool moving, bool asynchronous = false) {
+        const Position pos = cur_.pos;
+        DepthGuard guard(*this, pos);
+        if (moving || asynchronous) advance();
+        Expr closure = make_node(moving ? Expr::Kind::MoveClosure : Expr::Kind::Closure, pos, {});
+        closure.closure_async = asynchronous;
+        bool trailing_parameter_comma = false;
+        if (is_punct("||")) {
+            advance();
+        } else {
+            mark(formatting::Role::Prefix);
+            expect_punct("|", moving ? "after move to open the capture closure's parameters"
+                                     : "to open the closure's parameters");
+            if (!is_punct("|")) {
+                for (;;) {
+                    Parameter param;
+                    param.pos = cur_.pos;
+                    param.name = expect_name("a closure parameter name");
+                    if (moving || is_punct(":")) {
+                        expect_punct(":", "followed by the closure parameter type");
+                        param.type = parse_type();
+                    }
+                    closure.params.push_back(std::move(param));
+                    if (!is_punct(",")) break;
+                    advance();
+                    if (is_punct("|")) {
+                        trailing_parameter_comma = true;
+                        break;
+                    }
+                }
+            }
+            mark(formatting::Role::BinderClose);
+            expect_punct("|", "to close the capture closure's parameters");
+        }
+        if (is_punct("->")) {
+            advance();
+            closure.closure_result = parse_type();
+        }
+        if ((!asynchronous && !closure.closure_result.name.empty()) || is_punct("{")) {
+            if (asynchronous && closure.params.size() == 1 && closure.params.front().type.name.empty() &&
+                closure.closure_result.name.empty() && !trailing_parameter_comma) {
+                closure.task_binder_block = cur_.pos;
+                closure.omitted_block = omitted_block();
+            }
+            if (closure.omitted_block) consume_omitted_block();
+            else parse_block(closure.body, moving ? "move closure body" : "closure body");
+        } else {
+            Expr tail = parse_expression();
+            closure.body.push_back({Statement::Kind::Tail, tail.pos, {}, {}, {std::move(tail)}});
+        }
+        seal(closure);
+        return closure;
+    }
+
+    Expr parse_primary(bool pipe_target = false) {
         const Position pos = cur_.pos;
         switch (cur_.kind) {
             case Tok::Number: {
@@ -2463,8 +3363,13 @@ private:
                     return boolean;
                 }
                 if (cur_.text == "if" || cur_.text == "while") return parse_conditional();
+                if (cur_.text == "move") return parse_closure(true);
+                if (async_move_start()) return parse_async_move();
+                if (async_closure_start()) return parse_closure(false, true);
                 if (cur_.text == "match") return parse_match();
                 if (cur_.text == "for") return parse_for();
+                if (cur_.text == "loop") return parse_loop();
+                if (cur_.text == "return") return parse_return();
                 if (cur_.text == "break" || cur_.text == "continue") return parse_jump();
                 if (cur_.text == "self") {
                     // 'self'가 어디서 유효 범위에 있는지는 검사기가 정한다.
@@ -2480,14 +3385,33 @@ private:
                     syntax_error(pos, "keyword '" + cur_.text + "' cannot start an expression; "
                                       "this construct is not supported in the Salus subset");
                 }
-                return parse_path();
+                return parse_path(pipe_target);
             case Tok::Punct:
+                if (is_punct("||")) return parse_closure(false);
+                if (is_punct("|")) return parse_closure(false);
                 if (is_punct("(")) {
                     LiteralScope scope(*this, true);
                     mark(formatting::Role::GroupOpen);
                     advance();
+                    if (is_punct(")")) {
+                        advance();
+                        return make_node(Expr::Kind::Unit, pos, {});
+                    }
                     Expr inner = parse_expression();
+                    if (is_punct(",")) {
+                        Expr tuple = make_node(Expr::Kind::Tuple, pos, {});
+                        tuple.args.push_back(std::move(inner));
+                        while (is_punct(",")) {
+                            advance();
+                            if (is_punct(")")) break;
+                            tuple.args.push_back(parse_expression());
+                        }
+                        expect_punct(")", "to close the tuple expression");
+                        seal(tuple);
+                        return tuple;
+                    }
                     expect_punct(")", "to close the parenthesised expression");
+                    inner.task_binder_block.reset();
                     return inner;
                 }
                 if (is_punct("[")) return parse_array();
@@ -2542,9 +3466,30 @@ private:
     // 전체 텍스트를 유지하며 Call(`Shape::Circle(r)`), 단위 변형이면 Name
     // (`Shape::Empty`), 레코드 변형이면 Construct
     // (`Shape::Box { w, h }`)가 된다. 탐색은 노드를 마지막 세그먼트에 대응시킨다.
-    Expr parse_path() {
+    Expr parse_path(bool pipe_target) {
         const Position pos = cur_.pos;
         std::string path = expect_name("a name");
+        if ((path == "loinc" || path == "snomed" || path == "kcd") && is_punct("!")) {
+            mark(formatting::Role::MacroBang);
+            advance();
+            expect_punct("(", "after " + path + "!");
+            if (cur_.kind != Tok::String) unexpected("one string literal for " + path + "!");
+            Expr code = make_node(Expr::Kind::CodeLiteral, pos, path);
+            code.args.push_back(make_node(Expr::Kind::String, cur_.pos, cur_.text));
+            advance();
+            if (path == "kcd") {
+                expect_punct(",", "before the KCD edition");
+                if (!is_word("edition")) unexpected("the named argument 'edition'");
+                advance();
+                expect_punct(":", "after 'edition'");
+                const Position edition_pos = cur_.pos;
+                code.args.push_back(make_node(Expr::Kind::Number, edition_pos, expect_kcd_edition()));
+            }
+            skip_trailing_comma();
+            expect_punct(")", "after the " + path + "! literal");
+            seal(code);
+            return code;
+        }
         std::string last_segment = path;
         Position last_pos = pos;
         bool qualified = false;
@@ -2555,20 +3500,30 @@ private:
             qualified = true;
             advance();
             if (is_punct("<")) {
-                if (generic_pending || (last_segment != "Point3" && last_segment != "Affine")) {
-                    syntax_error(cur_.pos, "generic arguments are only supported as "
-                                           "Point3::<Lps|Ras> and Affine::<Ras,Lps>");
-                }
+                const bool element_type = path == "Vec" || path == "Arc";
+                const bool spatial = last_segment == "Point3" || last_segment == "Affine";
+                const bool structure_literal = !element_type && !spatial;
+                const Position argument_pos = cur_.pos;
+                const auto invalid = [&] {
+                    syntax_error(argument_pos, "generic arguments are only supported as "
+                                                "Vec::<T>, Arc::<T>, Point3::<Frame> and Affine::<Ras,Lps>");
+                };
+                if (generic_pending) invalid();
+                const DepthGuard guard(*this, argument_pos);
                 mark(formatting::Role::GenericOpen);
                 advance();
-                std::string generics = expect_frame();
-                if (last_segment == "Affine") {
+                std::string generics = spatial ? expect_frame() : parse_type().name;
+                if (spatial && last_segment == "Affine") {
                     expect_punct(",", "between the Affine frame arguments");
                     generics += "," + expect_frame();
                 }
                 skip_trailing_comma();
                 expect_close_angle("to close the generic arguments");
                 path += "::<" + generics + ">";
+                if (structure_literal) {
+                    if (!is_punct("{")) invalid();
+                    break;
+                }
                 generic = true;
                 generic_pending = true;
             } else {
@@ -2583,10 +3538,10 @@ private:
             unexpected("'::' and a function name after the generic arguments");
         }
         if (is_punct("(")) {
-            if (path == "task::scope" || path == "task::timeout_at") return parse_task_scope(pos, path);
+            if (path == "task::scope" || path == "task::timeout_at") return parse_task_scope(pos, path, pipe_target);
             if (locations_ && qualified) locations_->names.emplace(pos, last_pos);
             Expr call = make_node(Expr::Kind::Call, pos, std::move(path));
-            parse_arguments(call.args);
+            parse_arguments(call);
             seal(call);
             return call;
         }
@@ -2612,15 +3567,41 @@ private:
         return make_node(Expr::Kind::Name, pos, std::move(path));
     }
 
+    static bool inline_task_binder(const Expr& expr) {
+        return expr.kind == Expr::Kind::Closure && expr.task_binder_block.has_value();
+    }
+
+    void append_task_body(Expr& node, Expr binder) {
+        node.text = binder.params.front().name;
+        if (locations_) locations_->names.emplace(node.pos, binder.params.front().pos);
+        Expr body = make_node(Expr::Kind::Block, *binder.task_binder_block, {});
+        body.body = std::move(binder.body);
+        body.omitted_block = binder.omitted_block;
+        seal(body);
+        node.args.push_back(std::move(body));
+    }
+
     // 시간 제한 범위에는 클로저 앞에 일반 마감 시한 식이 있다.
-    Expr parse_task_scope(Position pos, const std::string& path) {
+    Expr parse_task_scope(Position pos, const std::string& path, bool pipe_target) {
         DepthGuard guard(*this, pos);
         LiteralScope literals(*this, true);
         advance(); // '('
         const bool timed = path == "task::timeout_at";
         Expr node = make_node(timed ? Expr::Kind::Timeout : Expr::Kind::Scope, pos, {});
+        if (pipe_target && !timed && is_punct(")")) {
+            advance();
+            return node;
+        }
         if (timed) {
-            node.args.push_back(parse_expression());
+            Expr deadline = parse_expression();
+            if (pipe_target && inline_task_binder(deadline)) {
+                append_task_body(node, std::move(deadline));
+                skip_trailing_comma();
+                expect_punct(")", "to close " + path + "(...)");
+                seal(node);
+                return node;
+            }
+            node.args.push_back(std::move(deadline));
             expect_punct(",", "between the deadline and the task scope body");
         }
         if (!is_word("async")) unexpected("'async |name| { ... }' as the " + path + " body");
@@ -2638,17 +3619,21 @@ private:
         return node;
     }
 
-    // cur_가 '{'에 있을 때, 뒤따르는 토큰이 `ident :`인지 알려 준다
-    // (이름 있는 필드 초기화로, 블록 문장을 시작할 수 없다).
+    // 이름 있는 필드나 기반 식을 가진 리터럴과 조건의 블록을 구별한다.
+    // 문서의 `{ ... }` 표지에서 세 번째 점은 갱신의 기반 식이 될 수 없다.
     bool brace_opens_named_initializer() const {
         Lexer probe = lexer_;
         const Token first = probe.next();
+        if (first.kind == Tok::Punct && first.text == "..") {
+            const Token base = probe.next();
+            return base.kind != Tok::End && !(base.kind == Tok::Punct && (base.text == "." || base.text == "}"));
+        }
         if (first.kind != Tok::Ident || is_reserved(first.text)) return false;
         const Token second = probe.next();
         return second.kind == Tok::Punct && second.text == ":";
     }
 
-    // `Name { field: expr, shorthand, }`를 구문 분석한다.  현재 토큰은
+    // `Name { field: expr, shorthand, ..base }`를 구문 분석한다. 현재 토큰은
     // 여는 중괄호이고, `pos`는 구조체 이름의 위치다.
     Expr parse_construct(Position pos, std::string name) {
         DepthGuard guard(*this, cur_.pos);
@@ -2657,6 +3642,14 @@ private:
         advance();  // '{'
         while (!is_punct("}")) {
             if (cur_.kind == Tok::End) unexpected("'}' to close the struct literal");
+            if (is_punct("..")) {
+                node.update_base = cur_.pos;
+                mark(formatting::Role::Prefix);
+                advance();
+                node.args.push_back(parse_expression());
+                if (!is_punct("}")) unexpected("'}' after the struct update base");
+                break;
+            }
             FieldName field;
             field.pos = cur_.pos;
             field.name = expect_name("a field name in the struct literal");
@@ -2672,7 +3665,7 @@ private:
                 advance();
                 continue;
             }
-            if (!is_punct("}")) unexpected("',' or '}' in the struct literal");
+            if (!is_punct("}") && !is_punct("..")) unexpected("',' or '}' in the struct literal");
         }
         advance();  // '}'
         seal(node);
@@ -2756,14 +3749,19 @@ private:
     int depth_ = 0;
     bool allow_struct_literal_ = true;  // 괄호로 감싸지 않은 if/match/while 머리에서만 false다
     std::optional<Position>* head_literal_ = nullptr;
+    std::map<Position, bool> block_closures_;
+    bool probe_ = false;
+    int item_column_ = 1;      // 파싱 중인 선언의 열
     // 검사 모드 전용이다.
     std::vector<Diagnostic>* diagnostics_ = nullptr;
     std::size_t limit_ = 0;
     std::string groups_;       // 소비되었고 아직 열려 있는 '(', '['('#['에도 해당) 및 '{'
     std::size_t braces_ = 0;   // groups_ 안의 '{' 항목 수
-    int item_column_ = 1;      // 파싱 중인 선언의 열
     Position resumed_{0, 0};   // 건너뛰지 않고 줄 시작에서 취한 마지막 문장
     bool lost_ = false;        // 렉서가 서식 리터럴 안에 있는 채로 그 리터럴이 실패했다
+    bool doc_omissions_ = false;
+    const DocModules* doc_modules_ = nullptr;
+    bool doc_constants_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -2827,15 +3825,17 @@ Program parse(std::string_view source) {
     return program;
 }
 
-Program parse(std::string_view source, std::uint32_t file) {
+Program parse(std::string_view source, std::uint32_t file, bool doc_omissions, const DocModules* doc_modules,
+              bool doc_constants) {
     Program program;
-    Parser(source, nullptr, nullptr, file).parse_program(program);
+    Parser(source, nullptr, nullptr, file, nullptr, doc_omissions, doc_modules, doc_constants).parse_program(program);
     return program;
 }
 
-Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit) {
+Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit,
+                        bool doc_omissions, const DocModules* doc_modules) {
     Program program;
-    Parser parser(source, diagnostics, limit);
+    Parser parser(source, diagnostics, limit, doc_omissions, doc_modules);
     try { parser.check_program(program); }
     catch (const Stop&) { /* 한도에 도달했거나 나머지를 건전하게 렉싱할 수 없다 */ }
     return program;

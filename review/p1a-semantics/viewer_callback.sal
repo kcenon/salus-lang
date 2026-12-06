@@ -14,6 +14,7 @@ fn notify(cursor: &Cell<i32>, next: i32) -> i32 {
 fn main() {
     let cursor = Cell::new(10);
     let displayed = &cursor;
-    assert(notify(&cursor, 20) == 20);
+    let observed = notify(&cursor, 20);
+    assert(observed == 20);
     assert(displayed.get() == 20);
 }

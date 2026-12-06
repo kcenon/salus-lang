@@ -23,7 +23,7 @@ struct ReloadChanges {
 // 실행 중인 모듈은 이미 검사되었고, 후보 모듈의 타입 검사는 게시 전에 끝낸다.
 [[nodiscard]] ReloadChanges compare_reload(const salus::Program& running, const salus::Program& fresh);
 
-// Reload checks use the loader's per-file declarations and resolved module graph for both MIR and native code.
+// MIR과 네이티브의 리로드 검사는 모두 로더의 파일별 선언과 해석한 모듈 그래프를 사용한다.
 std::vector<Program> split_reload_interfaces(const std::vector<modules::File>& files);
 bool same_reload_graph(const std::vector<LinkedModule>& a, const std::vector<LinkedModule>& b);
 

@@ -20,6 +20,7 @@ struct Syntax {
     std::map<Position, Span> declarations;
     std::map<Position, Position> names;
     std::vector<FieldName> type_names; // 한정한 타입은 전체 이름과 마지막 이름 토큰의 위치를 보관한다.
+    std::map<Position, Position> local_type_ends;
     std::map<Position, TestHeader> incomplete_tests; // 깨진 본문을 편집하는 동안 파싱된 테스트 헤더를 유지한다.
 };
 

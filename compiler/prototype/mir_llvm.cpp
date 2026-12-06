@@ -60,9 +60,12 @@
 // 실패 시 null을 반환하고 호출 지점이 런타임 패닉을 일으킨다.
 
 #include "mir.hpp"
+#include "duration.hpp"
+#include "float_bounds.hpp"
 #include "schedule_path.hpp"
 #include "replay_fingerprint.hpp"
 #include "native_cell.hpp"
+#include "units.hpp"
 
 #include <algorithm>
 #include <array>
@@ -85,7 +88,7 @@ namespace salus::mir {
 
 namespace {
 
-constexpr std::string_view kTextHeader = "{ i64, ptr, i64 }"; // references, bytes, size
+constexpr std::string_view kTextHeader = "{ i64, ptr, i64 }"; // 참조 수, 바이트 포인터, 길이
 constexpr std::string_view kFormatSlot = "%fmt";
 constexpr std::string_view kPointType = "[3 x double]";
 constexpr std::string_view kHexDigits = "0123456789ABCDEF";
@@ -102,20 +105,26 @@ constexpr std::string_view kResultUnitShim = "@salus.result_unit";
 std::string llvm_type(Type type) {
     switch (type.kind) {
     case Type::Unit: return "void";
-    case Type::I32: return "i32";
+    case Type::I32: case Type::U32: return "i32";
+    case Type::I64: return "i64";
+    case Type::U8: return "i8";
+    case Type::U16: return "i16";
     case Type::Range: return "[3 x i64]";
     case Type::F64: return "double";
+    case Type::F32: return "float";
     case Type::Bool: return "i1";
     case Type::Text:
     case Type::Phi:
     case Type::PatientId: return "ptr"; // 텍스트 헤더 핸들이다.
+    case Type::CellRef: return "ptr";
     case Type::Array: return "ptr";
     case Type::Struct: return "ptr";
     case Type::Channel:
     case Type::TaskScope:
     case Type::Atomic: return "i32";
     case Type::PointLps:
-    case Type::PointRas: return std::string(kPointType);
+    case Type::PointRas:
+    case Type::PointSpace: return std::string(kPointType);
     case Type::AffineLpsRas:
     case Type::AffineRasLps: return "i1";       // 상태 없는 표지이며 항상 false다.
     }
@@ -162,6 +171,10 @@ std::string double_bits(double value) {
     return out;
 }
 
+std::string float32_bits(float value) {
+    return "bitcast (i32 " + std::to_string(std::bit_cast<std::uint32_t>(value)) + " to float)";
+}
+
 std::string function_symbol(Index index) {
     return "@salus.fn." + std::to_string(index);
 }
@@ -179,7 +192,7 @@ std::string pc_label(Index pc) {
 }
 
 bool is_arithmetic(std::string_view op) {
-    return op == "+" || op == "-" || op == "*" || op == "/";
+    return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
 }
 
 std::string position_args(Position pos) {
@@ -242,8 +255,14 @@ private:
 // 생성된 코드가 실제로 참조하는 외부 함수를 나타낸다.
 struct RuntimeUse {
     bool write_i32 = false;
+    bool write_i32_quantity = false;
+    bool write_u32 = false;
+    bool write_i64 = false;
+    bool write_i64_quantity = false;
+    bool duration_from_seconds = false;
     bool write_range = false;
     bool write_f64 = false;
+    bool write_f32 = false;
     bool write_quantity = false;
     bool write_bool = false;
     bool write_text = false;
@@ -259,6 +278,8 @@ struct RuntimeUse {
     bool result_unit = false;
     bool result_i32 = false;
     bool fabs = false;
+    bool minimum = false;
+    bool maximum = false;
     bool array_new = false;
     bool array_at = false;
     bool array_retain = false;
@@ -267,6 +288,11 @@ struct RuntimeUse {
     bool owned_cell = false;
     bool owned_tag = false;
     bool owned_drop = false;
+    bool arc = false;
+    bool vector_len = false;
+    bool vector_append = false;
+    bool vector_erase = false;
+    bool vector_retain = false;
     bool raise = false;
     bool check_call = false;
     bool try_main = false;
@@ -292,6 +318,9 @@ struct RuntimeUse {
     // 기록 틀을 넣은 모듈의 진입 래퍼다(태스크 모듈, 태스크 없는 모듈).
     bool tasks_main_native = false;
     bool native_main = false;
+    bool tasks_main_native_result = false;
+    bool native_main_result = false;
+    bool result_checked = false;
     // 다중 파일 모듈의 태스크 연산은 위치에 파일 번호를 더한 `_at` 진입점을 쓴다. 단일 파일 모듈은 이전과 같다.
     bool located = false;
     bool timed_open = false;
@@ -317,6 +346,8 @@ struct RuntimeUse {
     bool text_field_count = false;
     bool text_byte_len = false;
     bool text_contains_only = false;
+    bool text_parse_int_ok = false;
+    bool text_parse_int_value = false;
 
     // 태스크 런타임 선언이다. 위치 인식 모듈에서는 `_at` 심볼이며, 행·열 앞에 파일 번호 i32가 하나 더 있다.
     // 위치와 그 뒤의 매개변수(잡 우선순위)가 모두 i32이므로 목록 끝에 i32를 하나 더한 선언과 같다.
@@ -332,19 +363,28 @@ struct RuntimeUse {
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string> declarations[] = {
             {write_i32, "declare void @salus_write_i32(i32)"},
+            {write_i32_quantity, "declare void @salus_write_i32_quantity(i32, ptr, i64)"},
+            {write_u32, "declare void @salus_write_u32(i32)"},
+            {write_i64, "declare void @salus_write_i64(i64)"},
+            {write_i64_quantity, "declare void @salus_write_i64_quantity(i64, ptr, i64)"},
+            {duration_from_seconds, "declare i32 @salus_duration_from_secs(double, ptr)"},
             {write_range, "declare void @salus_write_range(ptr)"},
             {write_f64, "declare void @salus_write_f64(double)"},
+            {write_f32, "declare void @salus_write_f32(float, ptr, i64)"},
             {write_quantity, "declare void @salus_write_quantity(double, ptr, i64)"},
             {write_bool, "declare void @salus_write_bool(i32)"},
             {write_text, "declare void @salus_write_text(ptr, i64)"},
             {audit, "declare void @salus_audit(ptr, i64)"},
             {text_equal, "declare i32 @salus_text_equal(ptr, i64, ptr, i64)"},
-            {fail, "declare void @salus_fail(ptr, i32, i32, ptr) noreturn"},
+            {fail, "declare void @salus_fail(ptr, i32, i32, ptr) cold noreturn"},
             {hit, "declare void @salus_hit(ptr, i32, i32)"},
             {hit_at, "declare void @salus_hit_at(ptr, ptr, i32, i32, i32)"},
             {result_unit, "declare void @salus_result_unit()"},
             {result_i32, "declare void @salus_result_i32(i32)"},
+            {result_checked, "declare void @salus_result_checked(i32, i32)"},
             {fabs, "declare double @llvm.fabs.f64(double)"},
+            {minimum, "declare double @llvm.minimum.f64(double, double)"},
+            {maximum, "declare double @llvm.maximum.f64(double, double)"},
             {array_new, "declare ptr @salus_array_new(i32, i32)"},
             {array_at, "declare ptr @salus_array_at(ptr, i32)"},
             {array_retain, "declare void @salus_array_retain(ptr)"},
@@ -353,7 +393,16 @@ struct RuntimeUse {
             {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
             {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
             {owned_drop, "declare void @salus_owned_drop(ptr, i32)"},
-            {raise, "declare void @salus_raise(ptr, i32, i32, ptr) noreturn"},
+            {arc, "declare ptr @salus_arc_wrap(ptr)"},
+            {arc, "declare ptr @salus_arc_clone(ptr)"},
+            {arc, "declare ptr @salus_arc_borrow(ptr)"},
+            {vector_len, "declare i32 @salus_vector_len(ptr)"},
+            {vector_append, "declare ptr @salus_vector_append(ptr, i32)"},
+            {vector_erase, "declare void @salus_vector_erase(ptr, i32)"},
+            {vector_retain, "declare void @salus_vector_retain_keep(ptr, i32)"},
+            {vector_retain, "declare void @salus_vector_retain_reject(ptr, i32)"},
+            {vector_retain, "declare void @salus_vector_retain_finish(ptr)"},
+            {raise, "declare void @salus_raise(ptr, i32, i32, ptr) cold noreturn"},
             {check_call, "declare void @salus_check_call(i32, ptr, ptr, i32, i32)"},
             {try_main, "declare i32 @salus_try_main(ptr)"},
             {personality, "declare i32 @__gxx_personality_v0(...)"},
@@ -377,6 +426,8 @@ struct RuntimeUse {
             {tasks_main_located, "declare i32 @salus_tasks_main_located(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
             {tasks_main_native, "declare i32 @salus_tasks_main_native(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i64)"},
             {native_main, "declare i32 @salus_native_main(i32, ptr, ptr, ptr, i32, i32, ptr, i64)"},
+            {tasks_main_native_result, "declare i32 @salus_tasks_main_native_result(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i64)"},
+            {native_main_result, "declare i32 @salus_native_main_result(i32, ptr, ptr, ptr, i32, i32, ptr, i64)"},
             {timed_open, task("declare i32 @salus_timed_open(i32, i32, i32)")},
             {scope_close, task("declare i32 @salus_scope_close(i32, i32, i32)")},
             {scope_expired, "declare i32 @salus_scope_expired(i32)"},
@@ -400,6 +451,8 @@ struct RuntimeUse {
             {text_field_count, "declare i32 @salus_text_field_count(ptr, ptr)"},
             {text_byte_len, "declare i32 @salus_text_byte_len(ptr)"},
             {text_contains_only, "declare i32 @salus_text_contains_only(ptr, ptr)"},
+            {text_parse_int_ok, "declare i32 @salus_text_parse_int_ok(ptr, i32)"},
+            {text_parse_int_value, "declare i64 @salus_text_parse_int_value(ptr, i32)"},
         };
         bool any = false;
         for (const auto& [used, text] : declarations) {
@@ -433,6 +486,7 @@ struct Context {
     // LLVM 함수 속성은 선택적 personality 절보다 앞에 온다.
     std::string_view attributes;
     bool repl = false;
+    bool skip_identity_finite_check = false;
 
     // 실행 오류를 보고할 파일 경로다. 가져온 모듈의 위치는 그 모듈의 경로로 보고한다.
     std::string_view source_of(Position pos) const {
@@ -587,7 +641,7 @@ public:
             }
         }
         if (ctx_.repl) {
-            // Reuse one argument buffer per active function, including calls in loops.
+            // 활성 함수마다 인자 버퍼 하나를 둔다. 반복문 안의 호출도 이를 재사용한다.
             std::size_t arity = 0;
             for (const auto& ins : fn_.code)
                 if (ins.op == Op::Call) arity = std::max(arity, ins.args.size());
@@ -895,35 +949,87 @@ private:
         start_block(pass);
     }
 
-    // `value`가 유한한 f64가 아니면 실패한다.
-    void require_finite(const std::string& value, Position pos, std::string_view message) {
+    std::string finite_f64(const std::string& value) {
         ctx_.runtime.fabs = true;
         const std::string magnitude = temp();
         const std::string finite = temp();
         line(magnitude + " = call double @llvm.fabs.f64(double " + value + ")");
         line(finite + " = fcmp olt double " + magnitude + ", " +
              double_bits(std::numeric_limits<double>::infinity()));
+        return finite;
+    }
+
+    // `value`가 유한한 f64가 아니면 실패한다.
+    void require_finite(const std::string& value, Position pos, std::string_view message) {
+        check(finite_f64(value), pos, "", message);
+    }
+
+    void require_finite32(const std::string& value, Position pos, std::string_view message) {
+        const std::string bits = temp();
+        const std::string exponent = temp();
+        const std::string finite = temp();
+        line(bits + " = bitcast float " + value + " to i32");
+        line(exponent + " = and i32 " + bits + ", 2139095040"); // IEEE binary32 exponent bits
+        line(finite + " = icmp ne i32 " + exponent + ", 2139095040");
         check(finite, pos, "", message);
+    }
+
+    std::string extend_unsigned(Index src, Type target) {
+        const Type source = slot_type(src);
+        const bool widens = target == Type::I64 ||
+            (source != Type::U32 && (target == Type::I32 || target == Type::U32)) ||
+            (source == Type::U8 && target == Type::U16);
+        if (!is_unsigned_integer(source) || !widens)
+            invalid("expected lossless unsigned integer widening");
+        const std::string value = load(src);
+        const std::string result = temp();
+        line(result + " = zext " + llvm_type(source) + ' ' + value + " to " + llvm_type(target));
+        return result;
     }
 
     void instruction(const Instruction& ins) {
         switch (ins.op) {
         case Op::Integer:
-            store(ins.dst, Type::I32, std::to_string(ins.integer));
+            store(ins.dst, slot_type(ins.dst), std::to_string(ins.integer));
             return;
         case Op::Float:
+            if (slot_type(ins.dst) == Type::F32) {
+                if (!std::isfinite(ins.number32))
+                    fail(ins.pos, "numeric overflow: the numeric literal is not a finite f32");
+                else
+                    store(ins.dst, Type::F32, float32_bits(ins.number32));
+                return;
+            }
             if (!std::isfinite(ins.number)) {
                 fail(ins.pos, "numeric overflow: the numeric literal is not a finite f64");
                 return;
             }
             store(ins.dst, Type::F64, double_bits(ins.number));
             return;
+        case Op::ExplicitNonfinite:
+            if (slot_type(ins.dst) == Type::F32) store(ins.dst, Type::F32, float32_bits(ins.number32));
+            else store(ins.dst, Type::F64, double_bits(ins.number));
+            return;
+        case Op::FloatMin:
+        case Op::FloatMax:
+            float_bound(ins);
+            return;
+        case Op::FloatIsNan: {
+            const auto value = load(arg(ins, 0));
+            const auto result = temp();
+            line(result + " = fcmp uno double " + value + ", " + value);
+            store(ins.dst, Type::Bool, result);
+            return;
+        }
+        case Op::FloatIsFinite:
+            store(ins.dst, Type::Bool, finite_f64(load(arg(ins, 0))));
+            return;
         case Op::Boolean:
             store(ins.dst, Type::Bool, ins.integer != 0 ? "true" : "false");
             return;
         case Op::String:
             if (ctx_.repl) {
-                // Copy into host ownership before a result can outlive the DSO's literal bytes.
+                // 결과가 공유 라이브러리의 리터럴보다 오래 살 수 있으므로 호스트가 소유하는 값으로 복사한다.
                 const auto value = throwing_call("ptr", "@salus_repl_text_literal",
                     "ptr " + ctx_.pool.bytes(ins.text) + ", i64 " + std::to_string(ins.text.size()));
                 assign(ins.dst, Type::Text, value, true);
@@ -953,6 +1059,35 @@ private:
         case Op::TextContainsOnly:
             text_call(ins, "@salus_text_contains_only", ctx_.runtime.text_contains_only, Type::Bool, {Type::Text, Type::Text});
             return;
+        case Op::TextParseIntOk: {
+            ctx_.runtime.text_parse_int_ok = true;
+            const Index text_slot = arg(ins, 0);
+            if (slot_type(text_slot) != Type::Text) invalid("text parse operand type mismatch");
+            const std::string raw = temp();
+            line(raw + " = call i32 @salus_text_parse_int_ok(ptr " + load(text_slot) + ", i32 " +
+                 std::to_string(ins.integer) + ")");
+            const std::string flag = temp();
+            line(flag + " = icmp ne i32 " + raw + ", 0");
+            store(ins.dst, Type::Bool, flag);
+            return;
+        }
+        case Op::TextParseIntValue: {
+            ctx_.runtime.text_parse_int_value = true;
+            const Index text_slot = arg(ins, 0);
+            if (slot_type(text_slot) != Type::Text) invalid("text parse operand type mismatch");
+            const std::string raw = temp();
+            line(raw + " = call i64 @salus_text_parse_int_value(ptr " + load(text_slot) + ", i32 " +
+                 std::to_string(ins.integer) + ")");
+            const Type target = slot_type(ins.dst);
+            if (target == Type::I64) {
+                store(ins.dst, target, raw);
+            } else {
+                const std::string narrowed = temp();
+                line(narrowed + " = trunc i64 " + raw + " to " + llvm_type(target));
+                store(ins.dst, target, narrowed);
+            }
+            return;
+        }
         case Op::Copy:
         case Op::Bind:
             copy(ins);
@@ -965,18 +1100,98 @@ private:
             return;
         case Op::ToFloat: {
             const Index src = arg(ins, 0);
-            if (slot_type(src) != Type::I32) {
-                invalid("ToFloat operand must be i32");
+            const Type source = slot_type(src);
+            const Type target = slot_type(ins.dst);
+            if (target == Type::F32) {
+                if (source != Type::U8 && source != Type::U16)
+                    invalid("ToFloat to f32 requires u8 or u16");
+            } else if (target != Type::F64 ||
+                       (source != Type::I32 && !is_unsigned_integer(source) && source != Type::F32)) {
+                invalid("ToFloat requires an integer or f32 operand");
             }
             const std::string value = load(src);
             const std::string result = temp();
-            line(result + " = sitofp i32 " + value + " to double");
-            store(ins.dst, Type::F64, result);
+            const std::string opcode = source == Type::F32 ? "fpext" : source == Type::I32 ? "sitofp" : "uitofp";
+            line(result + " = " + opcode + " " +
+                 llvm_type(source) + ' ' + value + " to " + llvm_type(target));
+            store(ins.dst, target, result);
+            return;
+        }
+        case Op::WidenSigned: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::I32 || slot_type(ins.dst) != Type::I64)
+                invalid("expected lossless signed integer widening");
+            const std::string value = load(src);
+            const std::string result = temp();
+            line(result + " = sext i32 " + value + " to i64");
+            store(ins.dst, Type::I64, result);
+            return;
+        }
+        case Op::WidenUnsigned: {
+            const Type target = slot_type(ins.dst);
+            store(ins.dst, target, extend_unsigned(arg(ins, 0), target));
+            return;
+        }
+        case Op::NarrowI32U8: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::I32 || slot_type(ins.dst) != Type::U8)
+                invalid("expected i32-to-byte narrowing");
+            const std::string value = load(src);
+            const std::string result = temp();
+            line(result + " = trunc i32 " + value + " to i8");
+            store(ins.dst, Type::U8, result);
             return;
         }
         case Op::Scale:
             scale(ins);
             return;
+        case Op::ScaleI32: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::I32 || slot_type(ins.dst) != Type::I32 ||
+                ins.integer <= 0 || ins.integer > i32_unit_scale_limit) invalid("invalid i32 unit scale");
+            const std::string value = load(src);
+            const std::string wide = temp();
+            const std::string product = temp();
+            line(wide + " = sext i32 " + value + " to i64");
+            line(product + " = mul nsw i64 " + wide + ", " + std::to_string(ins.integer));
+            store(ins.dst, Type::I32, checked_i32(product, ins.pos, "i32 unit conversion overflow"));
+            return;
+        }
+        case Op::ScaleI64: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::I64 || slot_type(ins.dst) != Type::I64 ||
+                ins.i64_scale == 0 || ins.i64_scale > i64_unit_scale_limit) invalid("invalid i64 unit scale");
+            const std::string value = load(src);
+            const std::string wide = temp();
+            const std::string product = temp();
+            const std::string result = temp();
+            const std::string back = temp();
+            const std::string ok = temp();
+            line(wide + " = sext i64 " + value + " to i128");
+            line(product + " = mul nsw i128 " + wide + ", " + std::to_string(ins.i64_scale));
+            line(result + " = trunc i128 " + product + " to i64");
+            line(back + " = sext i64 " + result + " to i128");
+            line(ok + " = icmp eq i128 " + back + ", " + product);
+            check(ok, ins.pos, "panic.integer-overflow", "i64 unit conversion overflow");
+            store(ins.dst, Type::I64, result);
+            return;
+        }
+        case Op::DurationFromSeconds: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::F64 || slot_type(ins.dst) != Type::I64)
+                invalid("invalid Duration conversion types");
+            ctx_.runtime.duration_from_seconds = true;
+            const std::string seconds = load(src);
+            const std::string status = temp();
+            const std::string finite = temp();
+            const std::string in_range = temp();
+            line(status + " = call i32 @salus_duration_from_secs(double " + seconds + ", ptr " + slot_name(ins.dst) + ")");
+            line(finite + " = icmp ne i32 " + status + ", " + std::to_string(static_cast<int>(DurationError::NonFinite)));
+            check(finite, ins.pos, "panic.float-overflow", duration_error(DurationError::NonFinite));
+            line(in_range + " = icmp eq i32 " + status + ", 0");
+            check(in_range, ins.pos, "panic.integer-overflow", duration_error(DurationError::Overflow));
+            return;
+        }
         case Op::Protect: {
             const Index src = arg(ins, 0);
             if (slot_type(src) != Type::Text) {
@@ -998,9 +1213,38 @@ private:
         case Op::MakeStruct:
             make_struct(ins);
             return;
+        case Op::ArcWrap: case Op::ArcClone: case Op::ArcBorrow: {
+            const Index src = arg(ins, 0);
+            const Type type = slot_type(ins.dst);
+            ctx_.runtime.arc = true;
+            if (ins.op == Op::ArcBorrow) {
+                const std::string box = temp();
+                line(box + " = call ptr @salus_arc_borrow(ptr " + load(src) + ")");
+                store(ins.dst, type, box);
+            } else {
+                const auto operation = ins.op == Op::ArcWrap ? "@salus_arc_wrap" : "@salus_arc_clone";
+                const std::string handle = throwing_call("ptr", operation, "ptr " + load(src));
+                if (ins.op == Op::ArcWrap) clear(src);
+                place_owned(ins.dst, type, handle);
+            }
+            return;
+        }
+        case Op::VecLen:
+        case Op::VecPush:
+        case Op::VecElement:
+        case Op::VecIndex:
+        case Op::VecRemove:
+        case Op::VecRetainKeep:
+        case Op::VecRetainReject:
+        case Op::VecRetainFinish:
+            vector_operation(ins);
+            return;
         case Op::Field:
         case Op::TakeField:
             field(ins);
+            return;
+        case Op::StoreField:
+            store_field(ins);
             return;
         case Op::Drop:
             drop(ins);
@@ -1045,6 +1289,23 @@ private:
             ctx_.runtime.sleep_until = true;
             task_call(ins, "@salus_sleep_until", Type::Unit, {Type::I32});
             return;
+        case Op::CellAddress:
+            store(ins.dst, Type::CellRef, ins.target == none ? slot_name(ins.args.at(0)) :
+                owned_cell(load(ins.args.at(0)), std::to_string(ins.target)));
+            return;
+        case Op::CellRead: {
+            const std::string address = load(ins.args.at(0));
+            const std::string value = temp();
+            line(value + " = load i32, ptr " + address);
+            store(ins.dst, Type::I32, value);
+            return;
+        }
+        case Op::CellWrite: {
+            const std::string address = load(ins.args.at(0));
+            const std::string value = load(ins.args.at(1));
+            line("store i32 " + value + ", ptr " + address);
+            return;
+        }
         case Op::AtomicNew:
             ctx_.runtime.atomic_new = true;
             task_call(ins, "@salus_atomic_new", Type::Atomic, {Type::I32});
@@ -1092,7 +1353,7 @@ private:
             }
             ctx_.runtime.audit = true;
             if (ctx_.repl) {
-                // The label expression has already executed. Native prompt audit output is masked.
+                // 라벨 식은 이미 실행됐다. 네이티브 프롬프트의 감사 출력은 마스킹한다.
                 throwing_call("void", "@salus_write_audit", "");
             } else {
                 const auto [data, size] = text_parts(load(src));
@@ -1147,7 +1408,7 @@ private:
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
         const std::string value = load(src);
-        if (ins.text == "+" && (type == Type::I32 || type == Type::F64)) {
+        if (ins.text == "+" && (type == Type::I32 || type == Type::F64 || type == Type::F32)) {
             store(ins.dst, type, value);
         } else if (ins.text == "-" && type == Type::I32) {
             const std::string ok = temp();
@@ -1156,9 +1417,9 @@ private:
             const std::string result = temp();
             line(result + " = sub i32 0, " + value);
             store(ins.dst, type, result);
-        } else if (ins.text == "-" && type == Type::F64) {
+        } else if (ins.text == "-" && (type == Type::F64 || type == Type::F32)) {
             const std::string result = temp();
-            line(result + " = fneg double " + value);
+            line(result + " = fneg " + llvm_type(type) + " " + value);
             store(ins.dst, type, result);
         } else if (ins.text == "!" && type == Type::Bool) {
             const std::string result = temp();
@@ -1182,8 +1443,8 @@ private:
             hit("mir.arithmetic", ins.pos);
             if (type == Type::I32) {
                 i32_arithmetic(ins, a, b);
-            } else if (type == Type::F64) {
-                f64_arithmetic(ins, a, b);
+            } else if (type == Type::F64 || type == Type::F32) {
+                float_arithmetic(ins, type, a, b);
             } else {
                 invalid("arithmetic on non-numeric operands");
             }
@@ -1194,11 +1455,23 @@ private:
         }
     }
 
-    // LLVM의 부호 있는 나눗셈을 내보내기 전에 0인 분모와 최솟값 ÷ −1을 검사한다. 각각 Salus의 다른 패닉으로 보고할 수 있다.
+    std::string checked_i32(const std::string& wide, Position pos, std::string_view overflow) {
+        const std::string result = temp();
+        const std::string back = temp();
+        const std::string ok = temp();
+        line(result + " = trunc i64 " + wide + " to i32");
+        line(back + " = sext i32 " + result + " to i64");
+        line(ok + " = icmp eq i64 " + back + ", " + wide);
+        check(ok, pos, "panic.integer-overflow", overflow);
+        return result;
+    }
+
+    // LLVM의 부호 있는 나눗셈과 나머지를 내보내기 전에 0인 분모와 최솟값 ÷ −1을 검사한다. 각각 Salus의 다른 패닉으로 보고할 수 있다.
+    // LLVM에서 이 두 경우의 sdiv·srem은 정의되지 않은 동작이므로 검사가 명령보다 앞서야 한다.
     void i32_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
         const std::string overflow = "i32 overflow in `" + ins.text + "`";
         std::string result;
-        if (ins.text == "/") {
+        if (ins.text == "/" || ins.text == "%") {
             const std::string nonzero = temp();
             line(nonzero + " = icmp ne i32 " + b + ", 0");
             check(nonzero, ins.pos, "panic.integer-div-zero", "i32 division by zero");
@@ -1212,7 +1485,7 @@ private:
             line(ok + " = xor i1 " + both + ", true");
             check(ok, ins.pos, "panic.integer-overflow", overflow);
             result = temp();
-            line(result + " = sdiv i32 " + a + ", " + b);
+            line(result + (ins.text == "/" ? " = sdiv i32 " : " = srem i32 ") + a + ", " + b);
         } else {
             const std::string opcode = ins.text == "+" ? "add" : ins.text == "-" ? "sub" : "mul";
             const std::string wide_a = temp();
@@ -1221,31 +1494,47 @@ private:
             line(wide_a + " = sext i32 " + a + " to i64");
             line(wide_b + " = sext i32 " + b + " to i64");
             line(wide + " = " + opcode + " nsw i64 " + wide_a + ", " + wide_b);
-            result = temp();
-            const std::string back = temp();
-            const std::string ok = temp();
-            line(result + " = trunc i64 " + wide + " to i32");
-            line(back + " = sext i32 " + result + " to i64");
-            line(ok + " = icmp eq i64 " + back + ", " + wide);
-            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = checked_i32(wide, ins.pos, overflow);
         }
         store(ins.dst, Type::I32, result);
     }
 
-    void f64_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+    void float_bound(const Instruction& ins) {
+        const bool minimum = ins.op == Op::FloatMin;
+        if (minimum) ctx_.runtime.minimum = true;
+        else ctx_.runtime.maximum = true;
+        const auto a = load(arg(ins, 0));
+        const auto b = load(arg(ins, 1));
+        const auto selected = temp();
+        const auto unordered = temp();
+        const auto result = temp();
+        // minimum/maximum은 부호 있는 0을 구분한다. NaN의 출력 표현은 세 실행기에서 통일한다.
+        line(selected + " = call double @llvm." + (minimum ? "minimum" : "maximum") +
+             ".f64(double " + a + ", double " + b + ")");
+        line(unordered + " = fcmp uno double " + a + ", " + b);
+        line(result + " = select i1 " + unordered + ", double " + double_bits(quiet_nan) + ", double " + selected);
+        store(ins.dst, Type::F64, result);
+    }
+
+    void float_arithmetic(const Instruction& ins, Type type, const std::string& a, const std::string& b) {
+        const auto floating = llvm_type(type);
         std::string opcode;
+        if (ins.text == "%") invalid("`%` requires i32 operands"); // 검사기가 실수 나머지를 거부한다.
         if (ins.text == "/") {
             const std::string nonzero = temp();
-            line(nonzero + " = fcmp une double " + b + ", " + double_bits(0.0));
+            line(nonzero + " = fcmp une " + floating + " " + b + ", " +
+                 (type == Type::F32 ? float32_bits(0.0f) : double_bits(0.0)));
             check(nonzero, ins.pos, "", "division by zero");
             opcode = "fdiv";
         } else {
             opcode = ins.text == "+" ? "fadd" : ins.text == "-" ? "fsub" : "fmul";
         }
         const std::string result = temp();
-        line(result + " = " + opcode + " double " + a + ", " + b);
-        require_finite(result, ins.pos, "numeric overflow: the result of `" + ins.text + "` is not a finite f64");
-        store(ins.dst, Type::F64, result);
+        line(result + " = " + opcode + " " + floating + " " + a + ", " + b);
+        const auto message = "numeric overflow: the result of `" + ins.text + "` is not a finite ";
+        if (type == Type::F32) require_finite32(result, ins.pos, message + "f32");
+        else require_finite(result, ins.pos, message + "f64");
+        store(ins.dst, type, result);
     }
 
     // 단위 변환: 상수 계수를 곱한 뒤 아핀 오프셋을 더하며, 산술 적중은
@@ -1284,7 +1573,8 @@ private:
             line(sum + " = fadd double " + result + ", " + double_bits(ins.offset));
             result = sum;
         }
-        require_finite(result, ins.pos, "numeric overflow: the unit conversion result is not a finite f64");
+        if (!ctx_.skip_identity_finite_check || ins.number != 1.0 || ins.offset != 0.0)
+            require_finite(result, ins.pos, "numeric overflow: the unit conversion result is not a finite f64");
         store(ins.dst, Type::F64, result);
     }
 
@@ -1293,16 +1583,17 @@ private:
         const bool equality = op == "==" || op == "!=";
         const std::string result = temp();
         switch (type.kind) {
-        case Type::I32: {
-            const std::string pred = op == "==" ? "eq" : op == "!=" ? "ne" : op == "<" ? "slt"
-                                   : op == "<=" ? "sle" : op == ">" ? "sgt" : "sge";
-            line(result + " = icmp " + pred + " i32 " + a + ", " + b);
+        case Type::I32: case Type::I64: case Type::U8: case Type::U16: case Type::U32: {
+            std::string pred = op == "==" ? "eq" : op == "!=" ? "ne" : op == "<" ? "slt"
+                             : op == "<=" ? "sle" : op == ">" ? "sgt" : "sge";
+            if (is_unsigned_integer(type) && !equality) pred.front() = 'u';
+            line(result + " = icmp " + pred + ' ' + llvm_type(type) + ' ' + a + ", " + b);
             break;
         }
-        case Type::F64: {
+        case Type::F64: case Type::F32: {
             const std::string pred = op == "==" ? "oeq" : op == "!=" ? "une" : op == "<" ? "olt"
                                    : op == "<=" ? "ole" : op == ">" ? "ogt" : "oge";
-            line(result + " = fcmp " + pred + " double " + a + ", " + b);
+            line(result + " = fcmp " + pred + " " + llvm_type(type) + " " + a + ", " + b);
             break;
         }
         case Type::Bool:
@@ -1329,6 +1620,7 @@ private:
         case Type::Array:
         case Type::Struct:
         case Type::Range:
+        case Type::CellRef:
             invalid("comparison of protected or aggregate values");
         case Type::Channel:
         case Type::TaskScope:
@@ -1336,6 +1628,7 @@ private:
             invalid("comparison of task handles");
         case Type::PointLps:
         case Type::PointRas:
+        case Type::PointSpace:
         case Type::AffineLpsRas:
         case Type::AffineRasLps:
             invalid("comparison of spatial values");
@@ -1558,6 +1851,84 @@ private:
         place_owned(ins.dst, type, object);
     }
 
+    void vector_operation(const Instruction& ins) {
+        const Index receiver = arg(ins, 0);
+        const auto& shape = structure_of(ctx_.module, slot_type(receiver));
+        if (!shape.vector_element) invalid("vector operation requires a Vec receiver");
+        const std::string object = load(receiver);
+        if (ins.op == Op::VecLen) {
+            store(ins.dst, Type::I32, vector_length(object));
+            return;
+        }
+        if (ins.op == Op::VecRetainFinish) {
+            ctx_.runtime.vector_retain = true;
+            line("call void @salus_vector_retain_finish(ptr " + object + ")");
+            return;
+        }
+        const Type element = *shape.vector_element;
+        const Index src = arg(ins, 1);
+        if (ins.op == Op::VecRetainKeep) {
+            if (slot_type(src) != Type::I32) invalid("vector retain index type mismatch");
+            ctx_.runtime.vector_retain = true;
+            line("call void @salus_vector_retain_keep(ptr " + object + ", i32 " + load(src) + ")");
+            return;
+        }
+        const bool reject = ins.op == Op::VecRetainReject;
+        if (ins.op == Op::VecElement || ins.op == Op::VecIndex || ins.op == Op::VecRemove || reject) {
+            if (slot_type(src) != Type::I32 ||
+                ((ins.dst != none || !reject || owns_type(element)) && slot_type(ins.dst) != element))
+                invalid("vector index or element type mismatch");
+            const bool remove = ins.op == Op::VecRemove;
+            const std::string index = load(src);
+            // 부호 없는 비교라 음수 첨자도 범위 밖으로 걸린다.
+            if (remove || ins.op == Op::VecIndex) {
+                const std::string length = vector_length(object);
+                const std::string in_bounds = temp();
+                line(in_bounds + " = icmp ult i32 " + index + ", " + length);
+                check(in_bounds, ins.pos, "panic.index", vector_index_error);
+            }
+            const std::string cell = owned_cell(object, index);
+            const std::string value = temp();
+            line(value + " = load " + llvm_type(element) + ", ptr " + cell);
+            if (remove) {
+                ctx_.runtime.vector_erase = true;
+                line("call void @salus_vector_erase(ptr " + object + ", i32 " + index + ")");
+            } else if (reject) {
+                ctx_.runtime.vector_retain = true;
+                line("call void @salus_vector_retain_reject(ptr " + object + ", i32 " + index + ")");
+            }
+            const bool moves = remove || reject;
+            if (moves && owns_type(element)) place_owned(ins.dst, element, value);
+            else assign(ins.dst, element, value, moves);
+            return;
+        }
+        if (slot_type(src) != element) invalid("vector element type mismatch");
+        using salus::native::OwnedChild;
+        OwnedChild kind = OwnedChild::Scalar;
+        if (owns_type(element)) kind = OwnedChild::Owned;
+        else if (is_copy_array(element)) kind = OwnedChild::SharedArray;
+        else if (is_counted_text(element)) kind = OwnedChild::SharedText;
+        ctx_.runtime.vector_append = true;
+        const std::string cell = temp();
+        line(cell + " = call ptr @salus_vector_append(ptr " + object + ", i32 " +
+             std::to_string(static_cast<std::int32_t>(kind)) + ")");
+        const std::string ok = temp();
+        line(ok + " = icmp ne ptr " + cell + ", null");
+        // 할당에 실패하면 원래 슬롯이 원소를 계속 소유한다.
+        check(ok, ins.pos, "panic.vector", vector_growth_error);
+        const std::string value = load(src);
+        if (is_counted(element)) retain(value, element);
+        line("store " + llvm_type(element) + ' ' + value + ", ptr " + cell);
+        if (owns_type(element)) clear(src);
+    }
+
+    std::string vector_length(const std::string& object) {
+        ctx_.runtime.vector_len = true;
+        const std::string length = temp();
+        line(length + " = call i32 @salus_vector_len(ptr " + object + ")");
+        return length;
+    }
+
     // Field는 이동 전용 자식은 빌리고 복사 가능한 자식은 복사한다. TakeField는
     // 자식을 꺼내 이동하고 그 셀을 비운다.
     void field(const Instruction& ins) {
@@ -1573,6 +1944,29 @@ private:
             place_owned(ins.dst, type, value);
         } else {
             assign(ins.dst, type, value, false); // 이동 전용 필드를 빌리거나 공유 복사 배열을 retain한다.
+        }
+    }
+
+    void store_field(const Instruction& ins) {
+        const Index receiver = arg(ins, 0);
+        const Index source = arg(ins, 1);
+        const Type type = structure_of(ctx_.module, slot_type(receiver)).fields.at(ins.target);
+        if (slot_type(source) != type) invalid("field assignment type mismatch");
+        const std::string cell = owned_cell(load(receiver), std::to_string(ins.target));
+        const std::string next = load(source);
+        std::string old;
+        if (owns_type(type) || is_counted(type)) {
+            old = temp();
+            line(old + " = load ptr, ptr " + cell);
+        }
+        if (is_counted(type)) retain(next, type);
+        hit("mir.bind", ins.pos);
+        line("store " + llvm_type(type) + ' ' + next + ", ptr " + cell);
+        if (owns_type(type)) {
+            clear(source);
+            drop_owned(old);
+        } else if (is_counted(type)) {
+            release(old, type);
         }
     }
 
@@ -1730,13 +2124,14 @@ private:
             values.push_back(load(src));
         }
         hit("mir.call", ins.pos);
+        const bool repl_dispatch = ctx_.repl && !ins.local_closure_call;
         if (ctx_.owning) {
             ctx_.runtime.check_call = true;
             throwing_call("void", "@salus_check_call",
                           "i32 %depth, ptr " + ctx_.pool.c_string(callee.name) + ", ptr " +
                               ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos));
-            // 실행 파일은 피호출자가 소유하는 인수만 옮긴다. REPL은 실제 진입을 확인한 뒤 디스패처에서 옮긴다.
-            if (!ctx_.repl) {
+            // 직접 호출은 피호출자가 소유하는 인수만 옮긴다. REPL 디스패치는 실제 진입을 확인한 뒤 옮긴다.
+            if (!repl_dispatch) {
                 for (std::size_t k = 0; k < ins.args.size(); ++k) {
                     if (owns_type(callee.slots[k]) &&
                         std::find(callee.owners.begin(), callee.owners.end(), k) != callee.owners.end()) {
@@ -1756,7 +2151,7 @@ private:
         if (callee.result == Type::Unit && ins.dst != none) {
             invalid("unit call with destination slot");
         }
-        if (ctx_.repl) {
+        if (repl_dispatch) {
             repl_call(ins, callee, values, depth);
             return;
         }
@@ -1814,20 +2209,51 @@ private:
     void print(const Instruction& ins) {
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
-        if (!ins.text.empty() && type != Type::F64) {
-            invalid("unit suffix on non-f64 print");
+        if (!ins.text.empty() && type != Type::F64 && type != Type::F32 && type != Type::I32 && type != Type::I64) {
+            invalid("unit suffix on a non-quantity print");
         }
         switch (type.kind) {
-        case Type::I32: {
+        case Type::I64: {
             const std::string value = load(src);
-            ctx_.runtime.write_i32 = true;
-            print_call("@salus_write_i32", "i32 " + value);
+            if (ins.text.empty()) {
+                ctx_.runtime.write_i64 = true;
+                print_call("@salus_write_i64", "i64 " + value);
+            } else {
+                ctx_.runtime.write_i64_quantity = true;
+                const std::string unit = ctx_.pool.bytes(ins.text);
+                print_call("@salus_write_i64_quantity", "i64 " + value + ", ptr " + unit + ", i64 " +
+                           std::to_string(ins.text.size()));
+            }
+            return;
+        }
+        case Type::U32:
+            ctx_.runtime.write_u32 = true;
+            print_call("@salus_write_u32", "i32 " + load(src));
+            return;
+        case Type::I32: case Type::U8: case Type::U16: {
+            const std::string value = type == Type::I32 ? load(src) : extend_unsigned(src, Type::I32);
+            if (ins.text.empty()) {
+                ctx_.runtime.write_i32 = true;
+                print_call("@salus_write_i32", "i32 " + value);
+            } else {
+                ctx_.runtime.write_i32_quantity = true;
+                const std::string unit = ctx_.pool.bytes(ins.text);
+                print_call("@salus_write_i32_quantity", "i32 " + value + ", ptr " + unit + ", i64 " +
+                           std::to_string(ins.text.size()));
+            }
             return;
         }
         case Type::Range:
             ctx_.runtime.write_range = true;
             line("call void @salus_write_range(ptr " + slot_name(src) + ")");
             return;
+        case Type::F32: {
+            ctx_.runtime.write_f32 = true;
+            const std::string unit = ins.text.empty() ? "null" : ctx_.pool.bytes(ins.text);
+            print_call("@salus_write_f32", "float " + load(src) + ", ptr " + unit + ", i64 " +
+                       std::to_string(ins.text.size()));
+            return;
+        }
         case Type::F64: {
             const std::string value = load(src);
             if (ins.text.empty()) {
@@ -1863,15 +2289,18 @@ private:
             invalid("print of array value");
         case Type::Struct:
             invalid("print of struct value");
+        case Type::CellRef:
+            invalid("print of shared Cell reference");
         case Type::Channel:
         case Type::TaskScope:
         case Type::Atomic:
             invalid("print of task handle");
         case Type::PointLps:
-        case Type::PointRas: {
+        case Type::PointRas:
+        case Type::PointSpace: {
             const std::string value = load(src);
             const auto [x, y, z] = point_parts(value);
-            const std::string label = spatial_label(type);
+            const std::string label(ctx_.module.spatial_label(type));
             ctx_.runtime.write_point = true;
             print_call("@salus_write_point", "double " + x + ", double " + y + ", double " + z + ", ptr " +
                        ctx_.pool.bytes(label) + ", i64 " + std::to_string(label.size()));
@@ -1908,17 +2337,22 @@ private:
             const Index slot = arg(ins, i);
             const Type type = slot_type(slot);
             std::string label = ins.format_units[i];
-            if (!label.empty() && type != Type::F64) invalid("format unit on a non-f64 operand");
+            if (!label.empty() && type != Type::F64 && type != Type::F32 && type != Type::I32 && type != Type::I64) invalid("format unit on a non-quantity operand");
             FormatKind kind;
             switch (type.kind) {
             case Type::Text: kind = FormatKind::Text; break;
             case Type::I32: kind = FormatKind::I32; break;
+            case Type::U8: kind = FormatKind::U8; break;
+            case Type::U16: kind = FormatKind::U16; break;
+            case Type::U32: kind = FormatKind::U32; break;
+            case Type::I64: kind = FormatKind::I64; break;
             case Type::Range: kind = FormatKind::Range; break;
             case Type::F64: kind = FormatKind::F64; break;
+            case Type::F32: kind = FormatKind::F32; break;
             case Type::Bool: kind = FormatKind::Bool; break;
-            case Type::PointLps: case Type::PointRas:
+            case Type::PointLps: case Type::PointRas: case Type::PointSpace:
                 kind = FormatKind::Point;
-                label = spatial_label(type);
+                label = ctx_.module.spatial_label(type);
                 break;
             case Type::AffineLpsRas: case Type::AffineRasLps:
                 kind = FormatKind::Affine;
@@ -2159,8 +2593,8 @@ private:
     }
 
     void export_repl_bindings() {
-        // The first output is reserved for the expression result. These writes happen only on
-        // successful return, before shared frame cleanup releases the value held by each slot.
+        // 첫 출력은 식의 결과 자리다. 이 슬롯들은 성공할 때에만 쓰며,
+        // 공통 프레임 정리가 각 슬롯의 기존 값을 놓기 전에 실행한다.
         for (Index i = 0; i < ctx_.module.repl_binding_outputs.size(); ++i) {
             const auto slot = ctx_.module.repl_binding_outputs[i];
             const auto type = slot_type(slot);
@@ -2330,6 +2764,43 @@ void emit_trace(const Function& entry, bool result, RuntimeUse& runtime, std::os
     out << "  call void @salus_result_i32(i32 %result)\n";
 }
 
+std::string emit_entry_call(const Context& ctx, std::ostream& out) {
+    const auto& module = ctx.module;
+    auto& runtime = ctx.runtime;
+    const auto result = module.functions[module.entry].result;
+    const std::string invocation = "call " + llvm_type(result) + ' ' + function_symbol(module.entry) + "(i32 1)";
+    if (result == Type::Unit) {
+        out << "  " << invocation << '\n';
+        return "0";
+    }
+    out << "  %result = " << invocation << '\n';
+    if (module.result_main) {
+        runtime.owned_cell = true;
+        out << "  %main.tag = call ptr @salus_owned_cell(ptr %result, i32 0)\n"
+               "  %main.status = load i32, ptr %main.tag\n";
+    }
+    if (module.owns(result)) {
+        runtime.owned_drop = true;
+        out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
+    } else if (is_array(result)) {
+        runtime.array_release = true;
+        out << "  call void @salus_array_release(ptr %result)\n";
+    } else if (ctx.dynamic_text && is_text_like(result)) {
+        runtime.text_release = true;
+        out << "  call void @salus_text_release(ptr %result)\n";
+    }
+    return module.result_main ? "%main.status" : result == Type::I32 ? "%result" : "0";
+}
+
+void emit_entry_report(const Context& ctx, bool trace, const std::string& status, std::ostream& out) {
+    if (ctx.module.result_main) {
+        ctx.runtime.result_checked = true;
+        out << "  call void @salus_result_checked(i32 " << status << ", i32 " << trace << ")\n";
+    } else {
+        emit_trace(ctx.module.functions[ctx.module.entry], trace, ctx.runtime, out);
+    }
+}
+
 // 기록 가능한 진입 래퍼가 받는 경로 상수 표다. 연결 순서(0번이 시작 소스)이고, 패닉 호출이 넘기는 경로와 같은
 // 상수를 가리키므로 런타임이 실패한 파일을 포인터로 찾는다. 다중 파일 태스크 모듈이 쓰던 @salus.sources와 같다.
 std::string emit_source_table(const Context& ctx, std::ostream& out) {
@@ -2347,36 +2818,21 @@ std::string template_args(const Context& ctx, const std::string& recording) {
 
 int schedule_order(const RunOptions& options) { return options.child_first ? 1 : options.newest_first ? 2 : 0; }
 
-// 기록 틀을 넣은 태스크 없는 모듈의 진입점이다. 썽크는 진입 함수를 실행해 i32 결과(그 밖의 결과는 0)를 돌려주고,
+// 기록 틀을 넣은 태스크 없는 모듈의 진입점이다. 썽크는 진입 함수의 i32, Result 상태 또는 void의 0을 돌려주고,
 // 런타임 래퍼가 인수(--record ...)를 읽은 뒤 되감기 모듈의 패닉을 잡는다. 기록 옵션이 없으면 인수를 읽지 않는다.
 void emit_recordable_main(const Context& ctx, bool result, const RunOptions& options, const std::string& recording,
                           std::ostream& out) {
     const Module& module = ctx.module;
     RuntimeUse& runtime = ctx.runtime;
-    const Function& entry = module.functions[module.entry];
     out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
-    const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
-    if (entry.result == Type::Unit) {
-        out << "  " << invocation << '\n';
-    } else {
-        out << "  %result = " << invocation << '\n';
-        if (module.owns(entry.result)) {
-            runtime.owned_drop = true;
-            out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
-        } else if (is_array(entry.result)) {
-            runtime.array_release = true;
-            out << "  call void @salus_array_release(ptr %result)\n";
-        } else if (ctx.dynamic_text && is_text_like(entry.result)) {
-            runtime.text_release = true;
-            out << "  call void @salus_text_release(ptr %result)\n";
-        }
-    }
-    emit_trace(entry, result, runtime, out);
-    out << "  ret i32 " << (entry.result == Type::I32 ? "%result" : "0") << "\n}\n\n";
+    const auto status = emit_entry_call(ctx, out);
+    emit_entry_report(ctx, result, status, out);
+    out << "  ret i32 " << status << "\n}\n\n";
     const std::string table = emit_source_table(ctx, out);
-    runtime.native_main = true;
+    (module.result_main ? runtime.native_main_result : runtime.native_main) = true;
     out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
-    out << "  %status = call i32 @salus_native_main(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", " << table
+    out << "  %status = call i32 @salus_native_main" << (module.result_main ? "_result" : "")
+        << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", " << table
         << ", i32 " << schedule_order(options) << ", " << template_args(ctx, recording) << ")\n";
     out << "  ret i32 %status\n}\n";
 }
@@ -2408,31 +2864,15 @@ void emit_self_contained_main(const Context& ctx, std::ostream& out) {
 void emit_main(const Context& ctx, bool result, std::ostream& out) {
     const Module& module = ctx.module;
     RuntimeUse& runtime = ctx.runtime;
-    const Function& entry = module.functions[module.entry];
     // 예외 기반 모듈(구조체나 동적 텍스트)은 프레임이 풀리고 해제된 뒤
     // salus_try_main에서 Salus 패닉을 잡는다.
     const bool guarded = ctx.owning;
     if (guarded) out << "define internal i32 " << kEntryThunk;
     else out << "define i32 @main";
     out << "()" << ctx.attributes << " {\nentry:\n";
-    const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
-    if (entry.result == Type::Unit) {
-        out << "  " << invocation << '\n';
-    } else {
-        out << "  %result = " << invocation << '\n';
-        if (module.owns(entry.result)) {
-            runtime.owned_drop = true;
-            out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
-        } else if (is_array(entry.result)) {
-            runtime.array_release = true;
-            out << "  call void @salus_array_release(ptr %result)\n";
-        } else if (ctx.dynamic_text && is_text_like(entry.result)) {
-            runtime.text_release = true;
-            out << "  call void @salus_text_release(ptr %result)\n";
-        }
-    }
-    emit_trace(entry, result, runtime, out);
-    out << "  ret i32 0\n}\n\n";
+    const auto status = emit_entry_call(ctx, out);
+    emit_entry_report(ctx, result, status, out);
+    out << "  ret i32 " << (module.result_main ? status : "0") << "\n}\n\n";
     if (!guarded) return;
     runtime.try_main = true;
     out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
@@ -2478,7 +2918,9 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
     RuntimeUse& runtime = ctx.runtime;
 
     std::string result_hook = "null";
-    if (options.result_trace != nullptr) {
+    if (module.result_main) {
+        result_hook = "@salus.result.checked";
+    } else if (options.result_trace != nullptr) {
         if (entry.result == Type::Unit) {
             runtime.result_unit = true;
             result_hook = std::string(kResultUnitShim);
@@ -2491,17 +2933,14 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
     }
 
     out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
-    const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
-    if (entry.result == Type::Unit) {
-        out << "  " << invocation << '\n';
-        out << "  ret i32 0\n";
-    } else if (entry.result == Type::I32) {
-        out << "  %result = " << invocation << '\n';
-        out << "  ret i32 %result\n";
-    } else {
-        invalid("a task entry must return unit or i32");
+    const auto status = emit_entry_call(ctx, out);
+    out << "  ret i32 " << status << "\n}\n\n";
+
+    if (module.result_main) {
+        out << "define internal void " << result_hook << "(i32 %status)" << ctx.attributes << " {\nentry:\n";
+        emit_entry_report(ctx, options.result_trace != nullptr, "%status", out);
+        out << "  ret void\n}\n\n";
     }
-    out << "}\n\n";
 
     if (options.result_trace != nullptr && entry.result == Type::Unit) {
         out << "define internal void " << kResultUnitShim << "(i32 %ignored)" << ctx.attributes << " {\nentry:\n";
@@ -2510,7 +2949,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
     }
 
     // 기록 틀을 넣은 모듈은 파일 수와 상관없이 경로 표와 두 적중 훅 자리를 받는 래퍼 하나를 쓴다.
-    if (recording) {
+    if (recording || module.result_main) {
         const std::string table = emit_source_table(ctx, out);
         if (ctx.hits) {
             if (ctx.located()) runtime.hit_at = true;
@@ -2522,12 +2961,14 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
             ? "ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix())) : "ptr null";
         const std::string fingerprint = options.choices && options.fingerprint
             ? "ptr " + ctx.pool.c_string(options.fingerprint->encode()) : "ptr null";
-        runtime.tasks_main_native = true;
+        (module.result_main ? runtime.tasks_main_native_result : runtime.tasks_main_native) = true;
         out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
-        out << "  %status = call i32 @salus_tasks_main_native(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "
+        out << "  %status = call i32 @salus_tasks_main_native" << (module.result_main ? "_result" : "")
+            << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "
             << table << ", " << position_args(entry.pos) << ", i32 " << schedule_order(options) << ", i32 "
             << (options.task_trace != nullptr ? 1 : 0) << ", ptr " << legacy << ", ptr " << located << ", ptr "
-            << result_hook << ", " << path << ", " << fingerprint << ", " << template_args(ctx, *recording) << ")\n";
+            << result_hook << ", " << path << ", " << fingerprint << ", "
+            << template_args(ctx, recording ? *recording : std::string{}) << ")\n";
         out << "  ret i32 %status\n}\n";
         return;
     }
@@ -2607,10 +3048,12 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     RuntimeUse runtime;
     runtime.located = !module.sources.empty();
     bool dynamic_text = false;
+    bool explicit_nonfinite = false;
     std::set<Index> spawn_targets;
     std::vector<Index> job_targets;
     for (const Function& function : module.functions) {
         for (const Instruction& ins : function.code) {
+            if (ins.op == Op::ExplicitNonfinite) explicit_nonfinite = true;
             if (ins.op == Op::Spawn || ins.op == Op::SpawnJob) spawn_targets.insert(ins.target);
             if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
@@ -2621,8 +3064,11 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     }
     const bool owning = module.live_io || !module.structures.empty() || module.tasks || dynamic_text;
     const auto ahead = ahead_kernels(module, std::move(job_targets));
+    const bool self_contained = recording && recording->self_contained;
+    // 무런타임 실행 파일은 외부에서 f64 값을 받고 들어오는 경로가 없다. 명시
+    // 비유한 값도 없으면 항등 변환은 실패하지 않으므로 종전처럼 진단 호출을 생성하지 않는다.
     const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead,
-                          sanitize_native ? " sanitize_address" : ""};
+                          sanitize_native ? " sanitize_address" : "", false, self_contained && !explicit_nonfinite};
 
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {
@@ -2638,7 +3084,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     for (Index target : spawn_targets) {
         emit_task_callback(context, target, body);
     }
-    if (recording && recording->self_contained) {
+    if (self_contained) {
         // 아무것도 쓰기 전에 거부하므로 표준 출력에는 일부 IR도 남지 않는다.
         if (module.tasks || options.result_trace || runtime.needs_runtime())
             throw NoSalusRuntime("--no-salus-runtime: this program calls the Salus runtime; link the ordinary "
@@ -2664,7 +3110,7 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         std::string_view symbol, result, parameters;
         bool host_context = false;
     };
-    // In the same order as NativeReplLibrary's typed set_runtime call.
+    // NativeReplLibrary가 타입을 붙여 set_runtime을 부르는 순서와 같다.
     constexpr Bridge bridges[] = {
         {"salus_repl_text_literal", "ptr", "ptr %bytes, i64 %size"},
         {"salus_text_retain", "void", "ptr %text"},
@@ -2677,6 +3123,8 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_text_field_count", "i32", "ptr %value, ptr %separator"},
         {"salus_text_byte_len", "i32", "ptr %value"},
         {"salus_text_contains_only", "i32", "ptr %value, ptr %alphabet"},
+        {"salus_text_parse_int_ok", "i32", "ptr %value, i32 %kind"},
+        {"salus_text_parse_int_value", "i64", "ptr %value, i32 %kind"},
         {"salus_hypot3", "double", "double %x, double %y, double %z"},
         {"salus_array_new", "ptr", "i32 %count, i32 %element"},
         {"salus_array_at", "ptr", "ptr %array, i32 %index"},
@@ -2687,6 +3135,15 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_owned_tag", "void", "ptr %object, i32 %field, i32 %kind"},
         {"salus_repl_owned_drop", "void", "ptr %object, i32 %depth, i32 %unwind", true},
         {"salus_check_call", "void", "i32 %depth, ptr %name, ptr %source, i32 %line, i32 %col", true},
+        {"salus_vector_len", "i32", "ptr %object"},
+        {"salus_vector_append", "ptr", "ptr %object, i32 %kind"},
+        {"salus_vector_erase", "void", "ptr %object, i32 %index"},
+        {"salus_vector_retain_keep", "void", "ptr %object, i32 %index"},
+        {"salus_vector_retain_reject", "void", "ptr %object, i32 %index"},
+        {"salus_vector_retain_finish", "void", "ptr %object"},
+        {"salus_arc_wrap", "ptr", "ptr %box"},
+        {"salus_arc_clone", "ptr", "ptr %source"},
+        {"salus_arc_borrow", "ptr", "ptr %source"},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_runtime(";
@@ -2715,7 +3172,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const std::vector<bool> ahead(module.functions.size());
     const std::string_view entry = cell ? "cell" :
         module.sources.empty() ? "module" : std::string_view(module.sources.front());
-    // Use the native text ownership and unwind paths even in generations with only text literals.
+    // 문자열 리터럴만 있는 판에서도 네이티브 문자열의 소유권과 언와인드 경로를 사용한다.
     const std::string_view sanitize = sanitize_native ? " sanitize_address" : "";
     const Context context{module, entry, false, true, true, pool, runtime, ahead,
                           sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
@@ -2757,9 +3214,10 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
                  << (owned ? repl_owner_field : repl_value_field(module, type)) << '\n'
                  << "  %arg" << p << " = load " << repl_value_type(type) << ", ptr %addr" << p << '\n';
             if (owned) {
-                // A breakpoint or cancellation can prevent entry. Only the entered wrapper claims ownership.
-                body << "  %object" << p << " = load ptr, ptr %arg" << p << '\n'
-                     << "  store ptr null, ptr %arg" << p << '\n';
+                // 객체 인수는 슬롯의 주소로 받는다. 래퍼 진입에서 소유 매개변수만 그 슬롯을 비운다.
+                body << "  %object" << p << " = load ptr, ptr %arg" << p << '\n';
+                if (std::find(fn.owners.begin(), fn.owners.end(), p) != fn.owners.end())
+                    body << "  store ptr null, ptr %arg" << p << '\n';
                 arguments += ", ptr %object" + std::to_string(p);
             } else if (repl_widen_bit(type)) {
                 body << "  %bit" << p << " = trunc i32 %arg" << p << " to i1\n";
@@ -2779,6 +3237,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     }
     const bool needs_panic = std::exchange(runtime.fail, false);
     const bool write_i32 = std::exchange(runtime.write_i32, false);
+    const bool write_i32_quantity = std::exchange(runtime.write_i32_quantity, false);
     const bool write_f64 = std::exchange(runtime.write_f64, false);
     const bool write_quantity = std::exchange(runtime.write_quantity, false);
     const bool write_bool = std::exchange(runtime.write_bool, false);
@@ -2789,18 +3248,21 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
     runtime.text_equal = runtime.read_line = false;
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
+    runtime.text_parse_int_ok = runtime.text_parse_int_value = false;
     runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = false;
     runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
+    runtime.arc = false;
+    runtime.vector_len = runtime.vector_append = runtime.vector_erase = runtime.vector_retain = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 
     ir << "%salus.repl.value = type { i32, ptr, double, " << kPointType << ", ptr, ptr, ptr }\n\n";
 #if defined(__APPLE__)
-    // Keep ASan global metadata and redzones, but place pooled bytes in a data segment.
-    // On Darwin, the automatic __TEXT,__asan_cstring layout can break on dylib reload.
+    // ASan 전역 메타데이터와 보호 영역은 유지하되, 모아 둔 바이트는 데이터 세그먼트에 둔다.
+    // Darwin이 자동으로 만드는 __TEXT,__asan_cstring 배치는 dylib 리로드에 실패할 수 있다.
     pool.emit(ir, sanitize_native ? ", section \"__DATA_CONST,__salus_const\"" : "");
-    // A constant-only cell can otherwise have no globals after optimization. Keep its actual
-    // dispatch context so the ASan pass emits the shared image registration flag.
+    // 상수만 있는 셀은 최적화 뒤 전역 값이 없을 수 있다. 실제 디스패치 문맥을 유지해
+    // ASan 패스가 공유 이미지의 등록 플래그를 생성하게 한다.
     if (sanitize_native)
         ir << "@llvm.compiler.used = appending global [1 x ptr] [ptr @salus_repl_context], section \"llvm.metadata\"\n";
 #else
@@ -2820,7 +3282,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
           "  store ptr %handler, ptr @salus_repl_panic\n  ret void\n}\n\n";
     if (needs_panic)
         ir << "define internal void @salus_fail(ptr %source, i32 %line, i32 %col, ptr %message)"
-           << sanitize << " noreturn uwtable {\n"
+           << sanitize << " cold noreturn uwtable {\n"
               "  %handler = load ptr, ptr @salus_repl_panic\n"
               "  %context = load ptr, ptr @salus_repl_context\n"
               "  call void %handler(ptr %context, ptr %source, i32 %line, i32 %col, ptr %message)\n  unreachable\n}\n\n";
@@ -2832,6 +3294,9 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
               "  ret void\n}\n\n";
     };
     if (write_i32) writer("i32(i32 %value)", NativeReplOutput::I32, "i32 %value, ptr null, i64 0, double 0.0, double 0.0, double 0.0");
+    if (write_i32_quantity)
+        writer("i32_quantity(i32 %value, ptr %unit, i64 %size)", NativeReplOutput::I32,
+               "i32 %value, ptr %unit, i64 %size, double 0.0, double 0.0, double 0.0");
     if (write_f64) writer("f64(double %value)", NativeReplOutput::F64, "i32 0, ptr null, i64 0, double %value, double 0.0, double 0.0");
     if (write_quantity)
         writer("quantity(double %value, ptr %unit, i64 %size)", NativeReplOutput::F64,

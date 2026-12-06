@@ -1,0 +1,6 @@
+module med.doc_association;
+
+export struct TlsStream { ... }
+export struct PresentationContext { ... }
+export struct SocketAddr { ... }
+export struct AeTitle { ... }

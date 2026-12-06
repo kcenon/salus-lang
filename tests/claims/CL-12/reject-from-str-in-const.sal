@@ -1,0 +1,9 @@
+// claim: CL-12
+// rule: 상수 문맥에서는 런타임 역직렬화(from_str)로 범위 값을 만들 수 없고 of만 허용한다.
+module cl12_reject_from_str_in_const;
+
+type HeartRate = u16 in 0..=350;
+
+const PARSED: HeartRate = HeartRate::from_str("70"); // reject: E_TYPE
+
+fn main() {}

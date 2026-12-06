@@ -12,7 +12,9 @@
 #include <functional>
 #include <iosfwd>
 #include <limits>
+#include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <streambuf>
@@ -31,14 +33,17 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, I64, PointSpace, F32 };
     Kind kind;
-    Index shape; // 배열 또는 명목 구조체 레이아웃 인덱스이며, 스칼라는 none이다.
+    Index shape; // 배열, 명목 구조체 또는 선언된 점 좌표계의 모듈 내 인덱스다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
     auto operator<=>(const Type&) const = default;
 };
 
-constexpr bool is_point(Type type) { return type == Type::PointLps || type == Type::PointRas; }
+constexpr bool is_unsigned_integer(Type type) { return type == Type::U8 || type == Type::U16 || type == Type::U32; }
+constexpr bool is_point(Type type) {
+    return type.kind == Type::PointLps || type.kind == Type::PointRas || type.kind == Type::PointSpace;
+}
 constexpr bool is_affine(Type type) { return type == Type::AffineLpsRas || type == Type::AffineRasLps; }
 
 constexpr const char* spatial_label(Type type) {
@@ -60,20 +65,23 @@ struct StructShape {
     std::vector<Type> fields; // 선언 순서이다.
     Index destructor = none;  // 빌린 self를 받는 하향 변환된 함수이다.
     std::vector<std::vector<Type>> variants; // 열거형 레이아웃: i32 태그 뒤에 활성 페이로드가 온다.
+    std::optional<Type> vector_element{}; // Vec의 길이는 프레임 타입이 아닌 객체에 있다.
     const std::vector<Type>& layout(std::int32_t tag) const {
         return variants.empty() ? fields : variants.at(tag);
     }
 };
 
 enum class Op {
-    Integer, Float, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
-    Scale, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
-    MakeArray, RepeatArray, IndexArray, TakeElement, MakeStruct, Field, TakeField, Drop,
+    Integer, Float, ExplicitNonfinite, FloatMin, FloatMax, FloatIsNan, FloatIsFinite, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
+    Scale, ScaleI32, ScaleI64, DurationFromSeconds, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
+    MakeArray, RepeatArray, IndexArray, TakeElement, MakeStruct, Field, TakeField, StoreField, Drop,
+    ArcWrap, ArcClone, ArcBorrow,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
-    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
-    Site, Unreachable, MakeRange, RangeHasNext, RangeTake
+    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly, TextParseIntOk, TextParseIntValue,
+    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
+    VecLen, VecPush, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는
@@ -81,6 +89,11 @@ enum class Op {
 // Copy와 Bind는 이동 전용 값을 옮기고 원본을 비운다. MakeStruct는
 // 필드 표현식이 실행된 뒤 선언 순서대로 필드를 받는다.
 // Field와 IndexArray는 소유된 자식을 빌리고, TakeField와 TakeElement는 그것을 밖으로 이동한다.
+// StoreField는 새 값을 설치한 뒤 이전 소유 필드를 정리한다.
+// VecElement는 순회에서 검사한 인덱스의 원소를 빌리고, VecRemove는 범위를 검사하고 원소를 꺼낸다.
+// VecIndex는 소스의 `v[i]`다. 범위를 검사한 뒤 VecElement처럼 원소를 빌린다.
+// VecRetainKeep는 빈 구간을 앞으로 옮기고, VecRetainReject는 원소의 소유권을 꺼낸다.
+// VecRetainFinish는 남은 빈 구간을 없앤다.
 // MakeRange는 i32 경계와 integer의 포함 플래그를 받는다. RangeTake는
 // 비공개 범위 스냅숏을 전진시키고 RangeHasNext 뒤에 i32를 반환한다.
 // Spawn과 SpawnJob은 스코프 뒤에 캡처된 인수를 받는다. SpawnJob에는
@@ -89,6 +102,10 @@ enum class Op {
 // ScopeJoin은 자식을 기다린다. ScopeClose는 그룹을 떠나고, 일치하는 취소를 소비하며,
 // 만료된 그룹에 다시 합류하고, 완료 플래그를 낸다. JumpExpired(group)와
 // JumpCancelled는 참이면 target으로 분기하고, 아니면 소스 분기 적중 없이 다음으로 진행한다.
+// WidenUnsigned는 0 확장을, WidenSigned는 i32에서 i64로의 부호 확장을 수행한다.
+// NarrowI32U8는 검사한 0..255 경로에서만 실행한다.
+// CellAddress는 소유 i32 슬롯 또는 target이 가리키는 캡처 필드의 주소를 얻는다. CellRead와 CellWrite는
+// 그 주소를 통해 값을 읽거나 쓰며 스케줄러를 거치지 않는다.
 // CancelReturn은 일반 해제 뒤에 사후 조건을 건너뛰고 취소를 전파한다.
 // Drop은 비우고 파괴할 소유 슬롯을 실행 순서대로 나열한다.
 // Format은 이미 평가된 피연산자의 표시 텍스트를
@@ -97,6 +114,8 @@ enum class Op {
 // 표준 입력에서 한 줄을 읽는다. TextField(value, separator, index) => Text,
 // TextFieldCount(value, separator) => I32, TextByteLen(value) => I32 및
 // TextContainsOnly(value, alphabet) => Bool은 이미 평가된 피연산자를 받는다.
+// TextParseIntOk(value) => Bool과 TextParseIntValue(value) => integer는
+// instruction.integer의 스칼라 종류(0=u8, 1=u16, 2=u32, 3=i32, 4=i64)로 10진 정수 문자열을 파싱한다.
 // Site는 디버그 하향 변환에만 존재한다. 하나의 소스
 // 문장 또는 계약의 코드 앞에 오고, 피연산자가 없으며, 대상은 함수에서 가장 안쪽의
 // 보이는 Binding이다(스코프에 아무것도 없으면 none).
@@ -107,7 +126,9 @@ struct Instruction {
     Index dst = none;
     std::vector<Index> args;
     std::string text;      // 문자열 바이트, 연산자, 출력 단위 접미사 또는 Guard 종류이다.
-    std::int32_t integer = 0; // 정수/불리언 상수이며, 열거형 생성과 투영에서는 활성 레이아웃이다.
+    std::int64_t integer = 0; // 정수/불리언 상수, ScaleI32 척도, 또는 열거형의 활성 레이아웃이다.
+    std::uint64_t i64_scale = 1; // ScaleI64는 부호 있는 최솟값의 절댓값보다 큰 인수도 저장한다.
+    float number32 = 0.0f; // Float 명령의 binary32 리터럴이다.
     double number = 0;     // f64 리터럴 또는 Scale 변환 계수이다.
     // Scale 전용: 아핀(온도 지점) 변환의 덧셈 오프셋이다.
     // Scale은 number * x를 계산한 뒤 offset을 더하며, 이는 별도로 반올림되는 두 번의
@@ -119,7 +140,8 @@ struct Instruction {
     // 또는 그 밖의 모든 피연산자에 대해서는 빈 문자열이다.
     std::vector<std::string> format_units;
     bool predicate_call = false;
-    bool direct_repl_call = false; // The outermost program call of a native cell bypasses its breakpoint.
+    bool local_closure_call = false; // 지역 함수와 클로저는 호출자의 코드 판에 고정한다.
+    bool direct_repl_call = false; // 네이티브 셀에서 프로그램으로 들어가는 최외곽 호출은 중단점을 건너뛴다.
 };
 
 // 디버그 하향 변환 전용: 이름 있는 소스 바인딩이다. 각각은 같은 지점에서 보이는
@@ -133,6 +155,29 @@ struct Binding {
     std::string unit; // 수량의 표시 접미사이며, 그 외에는 비어 있다.
 };
 
+using NamedParameters = std::map<std::pair<std::uint32_t, std::string>, std::map<std::size_t, std::string>>;
+using TextParameters = std::map<std::pair<std::uint32_t, std::string>, std::set<std::size_t>>;
+using FunctionNames = std::set<std::pair<std::uint32_t, std::string>>;
+
+struct CallRequirements {
+    NamedParameters named;
+    TextParameters excluded_text;
+    FunctionNames pure_targets;
+
+    bool empty() const { return named.empty() && excluded_text.empty() && pure_targets.empty(); }
+    void include(const CallRequirements& inherited) {
+        for (const auto& [callee, slots] : inherited.named)
+            named[callee].insert(slots.begin(), slots.end());
+        for (const auto& [callee, slots] : inherited.excluded_text)
+            excluded_text[callee].insert(slots.begin(), slots.end());
+        pure_targets.insert(inherited.pure_targets.begin(), inherited.pure_targets.end());
+    }
+};
+
+bool accepts_named_parameters(const salus::Program& program, const NamedParameters& labels);
+bool preserves_text_exclusions(const TextParameters& returned, const TextParameters& excluded);
+bool preserves_pure_targets(const FunctionNames& effectful, const FunctionNames& required);
+
 struct Function {
     std::string name;
     Position pos;
@@ -144,6 +189,9 @@ struct Function {
     Index protected_result = none; // 패닉 시 매개변수 다음에 보류 중인 결과를 해제한다.
     std::vector<Binding> bindings; // 디버그 로워링 전용이다.
     std::vector<Index> debug_scopes; // 각 명령어의 렉시컬 스코프이며, 일반 로워링에서는 비어 있다.
+    CallRequirements call_requirements{}; // 이 프레임과 고정된 클로저가 검사한 호출 전제다.
+    bool block_local = false;
+    bool method_specialization = false;
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적
@@ -227,13 +275,28 @@ struct Module {
     Index entry = none;
     bool live_io = false;
     bool tasks = false; // 진입점을 협력적 스케줄러를 통해 실행한다.
+    bool result_main = false; // `main -> Result<void>`는 호스트 끝에서 태그만 관찰한다.
     std::vector<ArrayShape> arrays;
     std::vector<StructShape> structures;
+    std::vector<std::string> point_spaces{};
     // Position::file 번호별 진단 경로다. 네이티브 코드가 가져온 모듈의 실행 오류를 원래 파일로 보고할 때 쓴다.
     // 비어 있으면 emit_llvm·build_native에 넘긴 경로 하나를 모든 위치에 쓴다.
     std::vector<std::string> sources;
-    // Slots exported by a native REPL cell on successful return, in prompt binding order.
+    // 네이티브 REPL 셀이 성공할 때 내놓는 슬롯이다. 프롬프트 바인딩 순서를 따른다.
     std::vector<Index> repl_binding_outputs{};
+    // 함수 본문을 리로드해도 타입 표기에 쓴 밑줄은 그대로다.
+    std::map<std::pair<std::uint32_t, std::string>, std::string> inferred_results{};
+    TextParameters returned_text{};
+    FunctionNames effectful_functions{};
+
+    EntryKind entry_kind() const {
+        return result_main ? EntryKind::Checked : functions.at(entry).result == Type::I32 ? EntryKind::I32 : EntryKind::Unit;
+    }
+
+    std::string_view spatial_label(Type type) const {
+        if (type.kind == Type::PointSpace) return point_spaces.at(type.shape);
+        return mir::spatial_label(type);
+    }
 
     bool owns(Type type) const {
         while (type.kind == Type::Array) type = arrays.at(type.shape).element;
@@ -247,7 +310,7 @@ Module lower(const salus::Program& program, bool debug = false);
 Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug = false,
              bool retain_destructors = false);
 Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& analysis);
-std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
+EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger = nullptr);
 
 // 디버그 로워링된 모듈을 소스 디버거 아래에서 실행한다. 터미널에서 실행하거나
@@ -329,7 +392,7 @@ struct Ending {
 };
 bool debug(const Module& module, const salus::Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
-           std::optional<int>* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr,
+           EntryOutcome* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr,
            const std::function<void()>& settle = {}, const std::function<void()>& establish = {},
            EditorInput* input = nullptr, Revisions* revisions = nullptr, Ending* ending = nullptr);
 
@@ -394,22 +457,22 @@ struct NativeReplPanic {
 
 enum class NativeReplOutput : std::int32_t { I32, Bool, Text, F64, Point, Audit };
 
-// Matches LLVM %salus.repl.value = type { i32, ptr, double, [3 x double], ptr, ptr, ptr }.
-// Frames/directions are checked statically. Copyable text and arrays borrow on entry. Move-only objects and arrays transfer at callee entry.
+// LLVM의 %salus.repl.value = type { i32, ptr, double, [3 x double], ptr, ptr, ptr }와 배치가 같다.
+// 좌표계와 변환 방향은 정적으로 검사한다. 복사 가능한 문자열·배열은 진입 때 빌리고 이동 전용 객체·배열의 소유권은 피호출자 진입 때 넘긴다.
 struct NativeReplValue {
     std::int32_t scalar = 0;
     native::Text* text = nullptr;
     double number = 0;
     std::array<double, 3> point{};
     native::Array* array = nullptr;
-    native::Object* object = nullptr;       // A returned move-only value.
-    native::Object** owner_slot = nullptr;  // The callee claims this argument only on entry.
+    native::Object* object = nullptr;       // 반환한 이동 전용 값이다.
+    native::Object** owner_slot = nullptr;  // 객체 인자의 슬롯이며 소유 매개변수만 진입 시 비운다.
 };
 static_assert(std::is_standard_layout_v<NativeReplValue>);
 static_assert(sizeof(std::array<double, 3>) == 3 * sizeof(double) &&
               alignof(std::array<double, 3>) == alignof(double));
 
-// One development-only native generation. Calls use separate lib-private code and a uniform value ABI.
+// 개발용 네이티브 코드의 한 판이다. 호출은 라이브러리별 코드와 공통 값 ABI를 사용한다.
 class NativeReplLibrary {
 public:
     using Dispatch = void (*)(void*, std::uint32_t, const char*, std::int32_t, std::int32_t,

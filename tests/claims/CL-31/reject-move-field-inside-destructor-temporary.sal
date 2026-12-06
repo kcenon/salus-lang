@@ -1,0 +1,26 @@
+module cl31_reject_move_field_inside_destructor_temporary;
+// claim: CL-31
+// rule: 소멸자가 있는 값에서는 필드를 옮길 수 없다. 옮기는 필드(`left`)의 바로 위 값(`pair`)에는 소멸자가 없어도, 필드 연쇄를 바깥쪽으로 올라가 임시 값(`make()`)에 소멸자가 있으면 거부해야 한다. 바로 위 수신자만 보거나 연쇄를 올라가지 못하는 검사기를 가려낸다(올라가는 반복이 멈추지 않는 검사기는 시간 제한으로 실패한다)
+
+struct Token {
+    id: i32;
+}
+
+struct Pair {
+    left: Token;
+    right: Token;
+}
+
+struct Holder {
+    pair: Pair;
+    ~Holder() { trace::audit("released"); }
+}
+
+fn make() -> Holder {
+    Holder { pair: Pair { left: Token { id: 1 }, right: Token { id: 2 } } }
+}
+
+fn main() {
+    let token = make().pair.left; // reject: E_MOVE
+    io::println(token.id);
+}

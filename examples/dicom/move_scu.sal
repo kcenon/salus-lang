@@ -1,0 +1,22 @@
+module move_scu;
+
+import dicom.wire;
+import dicom.query;
+import dicom.qr;
+
+fn main() {
+    let port = wire::read_port();
+    let title = wire::read_called_title();
+    let destination = wire::read_ae_title();
+    let identifier = bytes::new(query::maximum_identifier());
+    if port == 0 || title == "" || destination == "" || !query::read_retrieve(identifier) {
+        io::println("invalid endpoint, destination or query");
+        return;
+    }
+    let stream = tcp::connect_loopback_plaintext(port, 3000);
+    let success = qr::send(stream, title, 33, identifier, destination, "");
+    tcp::close_stream(stream);
+    if !success {
+        io::println("move failed");
+    }
+}

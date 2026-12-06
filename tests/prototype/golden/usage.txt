@@ -65,7 +65,7 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          deadline-first keeps the parent running at spawn and expires deadlines on ties
          store-first queues children in order, load-first queues the newest child first
          --trace-tasks writes scheduler events to standard error
-         --trace-result writes the successful return value of main to standard error
+         --trace-result writes the return outcome of main to standard error
   replay  checks the source and input, then reproduces the recorded dispatches, clock and outcome
          --info prints the engine, input mode and event count as JSON without running the program
          a recording saved by a built executable reports "engine":"native" and replays with MIR by default
@@ -91,8 +91,8 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry
          --trace-mir writes MIR hits when the replay engine is MIR
          --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;
-         after a run to the end it exits 0 when the outcome matches, 1 for the recorded panic and 2 when the
-         replay diverges; q or the end of debugger commands also exits 0 without checking the rest
+         after a matching run it exits 1 for a recorded Err or panic and 0 for other outcomes; it exits 2 when
+         the replay diverges; q or the end of debugger commands also exits 0 without checking the rest
          --record NEW.salrec (with --debug, for an interrupted recording that records where it ended) saves the
          session as a new recording once it resumes past that end: the replayed part and what ran after it, up
          to a run to the end or a new interruption; a session that does not resume saves nothing

@@ -23,7 +23,7 @@ void check_replay_sources(const replay::Recording& recording, const std::vector<
 // salus build·emit-llvm이 실행 파일에 넣는 기록 틀(replay::encode_native_template)이다. salus run --record가 실행 전에
 // 채우는 값(시작 소스의 절대 경로, 로더가 읽은 파일 묶음의 지문과 파일별 논리 이름·해시, 빌드한 기본 스케줄)과 같고
 // 소스 원문은 없다. 실행 파일은 이 틀에 실제로 소비한 입력·스케줄·결과를 더해 같은 형식의 기록을 게시한다.
-std::string native_template(const std::vector<modules::File>& files, const RunOptions& options, bool returns_i32);
+std::string native_template(const std::vector<modules::File>& files, const RunOptions& options, EntryKind kind);
 
 // destination과 playback 중 하나가 제공된다. 둘 다면 끝난 자리를 담은 중단 기록의 디버거 재생(replay --debug --record)이며,
 // 끝난 자리에서 이어 간 세션 전체를 destination에 새 기록으로 게시한다(이어 가지 않으면 게시하지 않고 한 줄로 알린다).
@@ -53,7 +53,7 @@ struct ResumedRecordNotice {
     bool settled = false;
 };
 
-void recorded_run(const Program& program, const std::vector<modules::File>& files,
+int recorded_run(const Program& program, const std::vector<modules::File>& files,
                   const std::optional<std::string>& destination, replay::Recording* playback,
                   const std::optional<std::string>& input_file, bool embed, bool mir,
                   bool debug, bool editor, std::ostream* hits, RunOptions options,

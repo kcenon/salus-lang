@@ -1,0 +1,22 @@
+module cl03_accept_same_dimension;
+// claim: CL-03
+// rule: 같은 단위의 덧셈·비교는 허용한다. 곱셈과 나눗셈은 결과 단위를 계산한다(500 mL ÷ 4 h = 125 mL/h, 3 mg × 2 mL ÷ 2 mL = 3 mg). 표기가 달라도 같은 단위(kg/m2와 kg/m/m)는 서로 대입된다(70 ÷ 4 = 17.5). 같은 차원의 배율 환산을 명시하면 더할 수 있다(1 g = 1000 mg)
+// out: true
+// out: true
+// out: true
+// out: true
+// out: true
+// out: true
+
+fn main() {
+    io::println(5.0[mg] + 2.0[mg] == 7.0[mg]);
+    io::println(5.0[mg] < 7.0[mg]);
+    let rate: f64[mL/h] = 500.0[mL] / 4.0[h];
+    io::println(rate == 125.0[mL/h]);
+    let back: f64[mg] = 3.0[mg] * 2.0[mL] / 2.0[mL];
+    io::println(back == 3.0[mg]);
+    let index: f64[kg/m2] = 70.0[kg] / (2.0[m] * 2.0[m]);
+    let same: f64[kg/m/m] = index;
+    io::println(same == 17.5[kg/m/m]);
+    io::println((1.0[g] as f64[mg]) + 2.0[mg] == 1002.0[mg]);
+}

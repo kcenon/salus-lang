@@ -1,7 +1,11 @@
 #include "mir.hpp"
+#include "arc_storage.hpp"
+#include "vector_retain.hpp"
 #include "mir_reload.hpp"
 
 #include "i32.hpp"
+#include "duration.hpp"
+#include "float_bounds.hpp"
 #include "mir_breakpoints.hpp"
 #include "scalar_io.hpp"
 #include "units.hpp"
@@ -15,6 +19,7 @@
 #include <cstdint>
 #include <deque>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -50,8 +55,8 @@ using ArrayHandle = std::shared_ptr<const ArrayValue>;
 struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
-using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, Point, Affine, I32Range>;
+using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
+                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t, std::uint32_t, std::int64_t>;
 
 // 불변 복사 배열이다. 반복 배열은 논리적 길이와 관계없이 물리적 요소를
 // 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
@@ -67,6 +72,8 @@ struct Object {
     std::vector<Value> children; // 선언 순서대로 나열한 구조체 필드 또는 배열 요소이다.
     bool released = false;
     std::unique_ptr<live_io::Resource> resource;
+    VectorRetainGap retain_gap{};
+    std::shared_ptr<ArcStorage<ObjectHandle>> arc{};
 };
 
 struct Frame {
@@ -81,6 +88,7 @@ struct Frame {
     std::uint64_t debug_id = 0; // 디버거 아래에서 호출마다 고유하다.
     Index site = none;          // 이 프레임의 가장 최근 Site이다(디버그 lowering).
     Index debug_pc = none;      // 중단된 호출이나 채널 연산을 포함한 활성 명령이다.
+    std::shared_ptr<const CallRequirements> call_lease{};
 };
 
 // 이미 되감기 중에 발생한 패닉은 이후의 모든 정리를 건너뛰고,
@@ -111,7 +119,9 @@ public:
           before_input_(before_input), job_image_(std::move(job_image)) {}
 
     // 주어진 인수로 `function_index`를 새 태스크 루트로 실행한다.
-    Value run_task(Index function_index, std::vector<Value> arguments);
+    Value run_task(Index function_index, std::vector<Value> arguments,
+                   std::shared_ptr<const CodeRevision> local_image = {});
+    int run_entry();
 
 private:
     const Module& module_;
@@ -123,6 +133,7 @@ private:
     std::shared_ptr<const CodeRevision> job_image_; // CPU 작업 제출 시 검사한 리비전이다.
     std::uint64_t task_ = 0;   // 이 머신의 디버그 태스크 id이다.
     std::deque<Frame> frames_; // push 이후에도 안정적인 참조이다.
+    std::vector<std::vector<Value>> slot_pool_; // 프레임 슬롯 버퍼 재사용 풀(호출당 힙 할당 회피).
     Value final_result_;
     int unwinding_ = 0;
     int in_destructor_ = 0;
@@ -144,26 +155,46 @@ private:
                               "double panic while unwinding: " + secondary.message}};
     }
 
-    void push_frame(const Module& origin, Index index, Index result_slot) {
+    std::vector<Value> acquire_slots(std::size_t count) {
+        std::vector<Value> slots;
+        if (!slot_pool_.empty()) {
+            slots = std::move(slot_pool_.back());
+            slot_pool_.pop_back();
+        }
+        slots.resize(count);
+        return slots;
+    }
+
+    void pop_frame() {
+        auto slots = std::move(frames_.back().slots);
+        frames_.pop_back();
+        slots.clear();
+        if (slot_pool_.size() < 64) slot_pool_.push_back(std::move(slots));
+    }
+
+    void push_frame(const Module& origin, Index index, Index result_slot,
+                    std::shared_ptr<const CodeRevision> local_closure_image = {}) {
         const Module* image = &origin;
         unsigned revision = 1;
         std::shared_ptr<int> lease;
-        auto retained = job_image_;
+        auto retained = local_closure_image ? std::move(local_closure_image) : job_image_;
         if (debugger_ && debugger_->live) {
             auto& live = *debugger_->live;
             const Function& declared = origin.functions.at(index);
             if (!retained) {
                 retained = live.image();
                 lease = live.retain_async(declared.pos.file, declared.name);
+                // 다른 판의 모듈 함수는 새 인덱스로 다시 찾는다.
+                index = retained->functions.at({declared.pos.file, declared.name});
             }
             image = &retained->code;
-            // 가져온 여러 모듈이 같은 이름의 함수를 정의하므로 정의한 파일까지 맞춰 찾는다.
-            index = retained->functions.at({declared.pos.file, declared.name});
             revision = retained->id;
         }
         const Function& fn = image->functions.at(index);
-        frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), std::vector<Value>(fn.slots.size()),
+        frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), acquire_slots(fn.slots.size()),
                                 0, result_slot, debugger_ ? debugger_->frame_started() : 0, none});
+        if (debugger_ && debugger_->live && !job_image_)
+            frames_.back().call_lease = debugger_->live->retain_call_requirements(fn.call_requirements);
     }
 
     // -- 디버깅 -------------------------------------------------------------
@@ -183,16 +214,18 @@ private:
         case Type::Text:
         case Type::Phi:
         case Type::PatientId: return "<masked>";
-        case Type::I32:
+        case Type::I32: case Type::I64:
+        case Type::U8: case Type::U16: case Type::U32:
         case Type::Range:
         case Type::Bool:
-        case Type::F64:
+        case Type::F64: case Type::F32:
         case Type::PointLps:
         case Type::PointRas:
+        case Type::PointSpace:
         case Type::AffineLpsRas:
         case Type::AffineRasLps: {
             std::string text;
-            display(text, type, binding.unit, value);
+            display(*frame.image, text, type, binding.unit, value);
             return text;
         }
         default: return "<opaque>";
@@ -249,7 +282,7 @@ private:
         for (Index index : predicate.inputs) {
             const Value& value = slot(frame, index);
             if (!std::holds_alternative<std::int32_t>(value) && !std::holds_alternative<double>(value) &&
-                !std::holds_alternative<bool>(value)) throw Diagnostic{{}, "E_DEBUG", "scalar unavailable"};
+                !std::holds_alternative<float>(value) && !std::holds_alternative<bool>(value)) throw Diagnostic{{}, "E_DEBUG", "scalar unavailable"};
             arguments.push_back(value);
         }
         std::ostringstream sink;
@@ -363,6 +396,7 @@ private:
         }
         object->released = true;
         object->resource.reset();
+        if (auto arc = std::exchange(object->arc, {}); arc && arc->release()) release(arc->box);
         Index destructor = none;
         if (object->type.kind == Type::Struct) {
             destructor = object->origin->structures.at(object->type.shape).destructor;
@@ -422,37 +456,60 @@ private:
             } catch (const Diagnostic& secondary) {
                 halt(secondary);
             }
-            frames_.pop_back();
+            pop_frame();
         }
     }
 
     // 이 호출이 추가한 프레임 범위만 되감는다. 언와인드 중 또 실패하면 이중 패닉 경로로 처리한다.
+    // 정상 경로의 매 명령어마다 try/catch 프레임 진입 비용을 피하기 위해 루프 바깥에 둔다.
     void run_frames(std::size_t base) {
-        while (frames_.size() > base) {
-            try {
+        try {
+            while (frames_.size() > base) {
                 step();
-            } catch (const Diagnostic& d) {
-                if (unwinding_ > 0) {
-                    halt(d);
-                }
-                unwind_frames(base);
-                throw;
             }
+        } catch (const Diagnostic& d) {
+            if (unwinding_ > 0) {
+                halt(d);
+            }
+            unwind_frames(base);
+            throw;
         }
     }
 
     // -- 스칼라 -------------------------------------------------------------
 
+    [[noreturn]] void i32_fail(bool zero, char op, Position pos) {
+        hit(zero ? "panic.integer-div-zero" : "panic.integer-overflow", pos);
+        out_.flush();
+        panic(zero ? "division" : "overflow", pos);
+        if (zero) throw Diagnostic{pos, "E_RUNTIME", "i32 division by zero"};
+        throw Diagnostic{pos, "E_RUNTIME", std::string("i32 overflow in `") + op + "`"};
+    }
+
     std::int32_t checked_i32(char op, std::int32_t left, std::int32_t right, Position pos) {
-        try {
-            return salus::eval_i32(op, left, right, pos);
-        } catch (const Diagnostic&) {
-            const bool zero = op == '/' && right == 0;
-            hit(zero ? "panic.integer-div-zero" : "panic.integer-overflow", pos);
-            out_.flush();
-            panic(zero ? "division" : "overflow", pos);
-            throw;
+        constexpr std::int64_t kMin = std::numeric_limits<std::int32_t>::min();
+        constexpr std::int64_t kMax = std::numeric_limits<std::int32_t>::max();
+        const std::int64_t a = left;
+        const std::int64_t b = right;
+        std::int64_t result = 0;
+        switch (op) {
+        case '+': result = a + b; break;
+        case '-': result = a - b; break;
+        case '*': result = a * b; break;
+        case '/':
+            if (b == 0) i32_fail(true, op, pos);
+            result = a / b;
+            break;
+        case '%':
+            if (b == 0) i32_fail(true, op, pos);
+            if (a == kMin && b == -1) i32_fail(false, op, pos);
+            result = a % b;
+            break;
+        default:
+            throw std::logic_error(std::string("eval_i32: unsupported operator '") + op + "'");
         }
+        if (result < kMin || result > kMax) i32_fail(false, op, pos);
+        return static_cast<std::int32_t>(result);
     }
 
     Value unary(const Instruction& inst, const Value& operand) {
@@ -460,7 +517,8 @@ private:
             return !as<bool>(operand);
         }
         if (inst.text == "+") {
-            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<double>(operand)) {
+            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<double>(operand) ||
+                std::holds_alternative<float>(operand)) {
                 return operand;
             }
             throw std::logic_error("mir::run: unary + on non-numeric operand");
@@ -469,26 +527,50 @@ private:
             if (const auto* i = std::get_if<std::int32_t>(&operand)) {
                 return checked_i32('-', 0, *i, inst.pos);
             }
+            if (const auto* f32 = std::get_if<float>(&operand)) return -*f32;
             return -as<double>(operand);
         }
         throw std::logic_error("mir::run: unsupported unary operator " + inst.text);
     }
 
+    static std::int64_t integer_value(const Value& value) {
+        if (const auto* wide = std::get_if<std::int64_t>(&value)) return *wide;
+        if (const auto* small = std::get_if<std::uint8_t>(&value)) return *small;
+        if (const auto* large = std::get_if<std::uint16_t>(&value)) return *large;
+        if (const auto* word = std::get_if<std::uint32_t>(&value)) return *word;
+        return as<std::int32_t>(value);
+    }
+
+    static Value integer_slot(Type type, std::int64_t value) {
+        if (type == Type::I64) return value;
+        if (type == Type::U8) return static_cast<std::uint8_t>(value);
+        if (type == Type::U16) return static_cast<std::uint16_t>(value);
+        if (type == Type::U32) return static_cast<std::uint32_t>(value);
+        return static_cast<std::int32_t>(value);
+    }
+
     template <typename T>
     static Value compare(std::string_view op, const T& a, const T& b) {
-        if (op == "==") return a == b;
-        if (op == "!=") return a != b;
-        if constexpr (std::is_same_v<T, std::int32_t> || std::is_same_v<T, double>) {
-            if (op == "<") return a < b;
-            if (op == "<=") return a <= b;
-            if (op == ">") return a > b;
-            if (op == ">=") return a >= b;
+        if (op.size() == 2 && op[1] == '=') {
+            if (op[0] == '=') return a == b;
+            if (op[0] == '!') return a != b;
+            if constexpr ((std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_floating_point_v<T>) {
+                if (op[0] == '<') return a <= b;
+                if (op[0] == '>') return a >= b;
+            }
+        } else if (op.size() == 1) {
+            if constexpr ((std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_floating_point_v<T>) {
+                if (op[0] == '<') return a < b;
+                if (op[0] == '>') return a > b;
+            }
         }
         throw std::logic_error("mir::run: unsupported comparison " + std::string(op));
     }
 
     static bool is_arithmetic(std::string_view op) {
-        return op == "+" || op == "-" || op == "*" || op == "/";
+        if (op.size() != 1) return false;
+        const char c = op[0];
+        return c == '+' || c == '-' || c == '*' || c == '/' || c == '%';
     }
 
     Value binary(const Instruction& inst, const Value& left, const Value& right) {
@@ -498,6 +580,16 @@ private:
             const char c = op.front();
             if (const auto* a = std::get_if<std::int32_t>(&left)) {
                 return checked_i32(c, *a, as<std::int32_t>(right), inst.pos);
+            }
+            // 검사기는 `%`를 i32에만 허용한다. 실수 나머지는 잘못된 MIR이다.
+            if (c == '%') throw std::logic_error("mir::run: `%` requires i32 operands");
+            if (const auto* a = std::get_if<float>(&left)) {
+                const auto b = as<float>(right);
+                if (c == '/' && b == 0.0f) fail("division", inst.pos, "division by zero");
+                const auto result = float32_arithmetic(c, *a, b);
+                if (!std::isfinite(result))
+                    fail("overflow", inst.pos, "numeric overflow: the result of `" + op + "` is not a finite f32");
+                return result;
             }
             const double a = as<double>(left);
             const double b = as<double>(right);
@@ -524,8 +616,7 @@ private:
         return std::visit(
             [&](const auto& a) -> Value {
                 using T = std::decay_t<decltype(a)>;
-                if constexpr (std::is_same_v<T, std::int32_t> || std::is_same_v<T, double> ||
-                              std::is_same_v<T, bool> || std::is_same_v<T, std::string>) {
+                if constexpr (std::is_integral_v<T> || std::is_floating_point_v<T> || std::is_same_v<T, std::string>) {
                     return compare<T>(op, a, as<T>(right));
                 } else {
                     throw std::logic_error("mir::run: operands cannot be compared");
@@ -537,15 +628,20 @@ private:
     // Print와 Format이 사용하는 단일 스칼라 표시이다. 검사된 슬롯
     // 타입이 렌더링 방식을 고른다. 보호 바이트, 집합체, 핸들,
     // unit 값은 절대 렌더링하지 않는다. 텍스트 바이트는 그대로 덧붙인다.
-    static void display(std::string& text, Type type, std::string_view unit, const Value& value) {
-        if (!unit.empty() && type != Type::F64) throw std::logic_error("mir::run: unit suffix on non-f64 display");
+    static void display(const Module& module, std::string& text, Type type, std::string_view unit, const Value& value) {
+        if (!unit.empty() && type != Type::F64 && type != Type::F32 && type != Type::I32 && type != Type::I64)
+            throw std::logic_error("mir::run: unit suffix on a non-quantity display");
         switch (type.kind) {
-        case Type::I32: text += std::to_string(as<std::int32_t>(value)); return;
+        case Type::I32: case Type::I64:
+            text += std::to_string(integer_value(value));
+            if (!unit.empty()) { text += ' '; text += unit; }
+            return;
+        case Type::U8: case Type::U16: case Type::U32: text += std::to_string(integer_value(value)); return;
         case Type::Range: text += as<I32Range>(value).text(); return;
         case Type::Bool: text += as<bool>(value) ? "true" : "false"; return;
         case Type::Text: text += as<std::string>(value); return;
-        case Type::F64:
-            text += salus::format_number(as<double>(value));
+        case Type::F64: case Type::F32:
+            text += type == Type::F32 ? salus::format_float32(as<float>(value)) : salus::format_number(as<double>(value));
             if (!unit.empty()) {
                 text += ' ';
                 text += unit;
@@ -553,7 +649,8 @@ private:
             return;
         case Type::PointRas:
         case Type::PointLps:
-            text += salus::format_point(spatial_label(type), as<Point>(value));
+        case Type::PointSpace:
+            text += salus::format_point(module.spatial_label(type), as<Point>(value));
             return;
         case Type::AffineRasLps:
         case Type::AffineLpsRas:
@@ -566,7 +663,7 @@ private:
 
     void print(const Frame& frame, const Instruction& inst, const Value& value) {
         std::string line;
-        display(line, frame.function->slots.at(inst.args.at(0)), inst.text, value);
+        display(*frame.image, line, frame.function->slots.at(inst.args.at(0)), inst.text, value);
         out_ << line << '\n';
     }
 
@@ -576,7 +673,7 @@ private:
         }
         std::string text;
         for (std::size_t i = 0; i < inst.args.size(); ++i) {
-            display(text, frame.function->slots.at(inst.args[i]), inst.format_units[i], arg(frame, inst, i));
+            display(*frame.image, text, frame.function->slots.at(inst.args[i]), inst.format_units[i], arg(frame, inst, i));
         }
         store(frame, inst.dst, std::move(text));
     }
@@ -739,12 +836,15 @@ private:
         std::ostream* hits = hits_;
         Debugger* debugger = debugger_;
         const Index target = inst.target;
+        // 지역 태스크의 진입점은 제출하는 프레임의 판에 고정하고, 모듈 호출은 리로드를 따른다.
+        // CPU 잡은 진입점부터 하위 호출까지 제출하는 프레임의 이미지에서 실행한다.
         auto body = [&module, &out, &audit, before_input = before_input_, hits, debugger, target, job,
+                     local = inst.local_closure_call,
                      retained = frame.retained,
                      lease = std::move(lease), arguments = std::move(captured)]() mutable {
             (void)lease; // 제출된 future는 완료되거나 취소될 때까지 살아 있다.
             Machine child(module, out, audit, hits, debugger, before_input, job ? retained : nullptr);
-            Value result = child.run_task(target, std::move(arguments));
+            Value result = child.run_task(target, std::move(arguments), local ? retained : nullptr);
             return job ? std::get<std::int32_t>(result) : 0;
         };
         if (job) {
@@ -768,13 +868,34 @@ void Machine::step() {
 
     switch (inst.op) {
     case Op::Integer:
-        store(frame, inst.dst, inst.integer);
+        store(frame, inst.dst, integer_slot(frame.function->slots.at(inst.dst), inst.integer));
         break;
     case Op::Float:
+        if (frame.function->slots.at(inst.dst) == Type::F32) {
+            if (!std::isfinite(inst.number32))
+                fail("overflow", inst.pos, "numeric overflow: the numeric literal is not a finite f32");
+            store(frame, inst.dst, inst.number32);
+            break;
+        }
         if (!std::isfinite(inst.number)) {
             fail("overflow", inst.pos, "numeric overflow: the numeric literal is not a finite f64");
         }
         store(frame, inst.dst, inst.number);
+        break;
+    case Op::ExplicitNonfinite:
+        if (frame.function->slots.at(inst.dst) == Type::F32) store(frame, inst.dst, inst.number32);
+        else store(frame, inst.dst, inst.number);
+        break;
+    case Op::FloatMin:
+    case Op::FloatMax:
+        store(frame, inst.dst, float_bound(as<double>(arg(frame, inst, 0)), as<double>(arg(frame, inst, 1)),
+                                           inst.op == Op::FloatMin));
+        break;
+    case Op::FloatIsNan:
+        store(frame, inst.dst, std::isnan(as<double>(arg(frame, inst, 0))));
+        break;
+    case Op::FloatIsFinite:
+        store(frame, inst.dst, std::isfinite(as<double>(arg(frame, inst, 0))));
         break;
     case Op::Boolean:
         store(frame, inst.dst, inst.integer != 0);
@@ -793,9 +914,27 @@ void Machine::step() {
     case Op::Binary:
         store(frame, inst.dst, binary(inst, arg(frame, inst, 0), arg(frame, inst, 1)));
         break;
-    case Op::ToFloat:
-        store(frame, inst.dst, static_cast<double>(as<std::int32_t>(arg(frame, inst, 0))));
+    case Op::ToFloat: {
+        const auto& operand = arg(frame, inst, 0);
+        if (frame.function->slots.at(inst.dst) == Type::F32)
+            store(frame, inst.dst, static_cast<float>(integer_value(operand)));
+        else {
+            const auto* binary32 = std::get_if<float>(&operand);
+            store(frame, inst.dst, binary32 ? static_cast<double>(*binary32) : static_cast<double>(integer_value(operand)));
+        }
         break;
+    }
+    case Op::WidenSigned:
+    case Op::WidenUnsigned:
+        store(frame, inst.dst, integer_slot(frame.function->slots.at(inst.dst), integer_value(arg(frame, inst, 0))));
+        break;
+    case Op::NarrowI32U8: {
+        const auto value = as<std::int32_t>(arg(frame, inst, 0));
+        if (value < 0 || value > std::numeric_limits<std::uint8_t>::max())
+            throw std::logic_error("mir::run: unchecked byte narrowing");
+        store(frame, inst.dst, static_cast<std::uint8_t>(value));
+        break;
+    }
     case Op::Scale: {
         // AST 인터프리터와 같이 각각 반올림되는 곱셈 후 덧셈이다.
         const double r = convert_unit_value(as<double>(arg(frame, inst, 0)), inst.number, inst.offset);
@@ -803,6 +942,30 @@ void Machine::step() {
             fail("overflow", inst.pos, "numeric overflow: the unit conversion result is not a finite f64");
         }
         store(frame, inst.dst, r);
+        break;
+    }
+    case Op::ScaleI32:
+        try { store(frame, inst.dst, eval_i32_scale(as<std::int32_t>(arg(frame, inst, 0)), inst.integer, inst.pos)); }
+        catch (const Diagnostic& error) {
+            hit("panic.integer-overflow", inst.pos);
+            fail("overflow", inst.pos, error.message);
+        }
+        break;
+    case Op::ScaleI64:
+        try { store(frame, inst.dst, eval_i64_scale(as<std::int64_t>(arg(frame, inst, 0)), inst.i64_scale, inst.pos)); }
+        catch (const Diagnostic& error) {
+            hit("panic.integer-overflow", inst.pos);
+            fail("overflow", inst.pos, error.message);
+        }
+        break;
+    case Op::DurationFromSeconds: {
+        std::int64_t value = 0;
+        const auto error = round_duration_seconds(as<double>(arg(frame, inst, 0)), value);
+        if (error != DurationError::None) {
+            hit(error == DurationError::NonFinite ? "panic.float-overflow" : "panic.integer-overflow", inst.pos);
+            fail("overflow", inst.pos, std::string(duration_error(error)));
+        }
+        store(frame, inst.dst, value);
         break;
     }
     case Op::Protect:
@@ -832,12 +995,104 @@ void Machine::step() {
     case Op::MakeStruct:
         make_struct(frame, inst);
         break;
+    case Op::ArcWrap: case Op::ArcClone: {
+        const auto& input = as<ObjectHandle>(arg(frame, inst, 0));
+        auto handle = std::make_shared<Object>();
+        handle->origin = frame.image;
+        handle->retained = frame.retained;
+        handle->type = frame.function->slots.at(inst.dst);
+        handle->created = inst.pos;
+        if (inst.op == Op::ArcWrap) {
+            handle->arc = std::make_shared<ArcStorage<ObjectHandle>>(input);
+            frame.slots.at(inst.args.front()) = Value{};
+        } else {
+            handle->arc = input->arc;
+            handle->arc->retain();
+        }
+        store(frame, inst.dst, std::move(handle));
+        break;
+    }
+    case Op::ArcBorrow:
+        store(frame, inst.dst, as<ObjectHandle>(arg(frame, inst, 0))->arc->box);
+        break;
+    case Op::VecLen: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        vector.retain_gap.finish(vector.children);
+        store(frame, inst.dst, static_cast<std::int32_t>(vector.children.size()));
+        break;
+    }
+    case Op::VecElement: {
+        const auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
+        const auto index = as<std::int32_t>(arg(frame, inst, 1));
+        store(frame, inst.dst, entries.at(static_cast<std::size_t>(index)));
+        break;
+    }
+    case Op::VecIndex: {
+        // 배열 첨자처럼 범위를 먼저 검사한다. 원소는 옮기지 않고 빌린다.
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        vector.retain_gap.finish(vector.children);
+        const auto index = as<std::int32_t>(arg(frame, inst, 1));
+        if (index < 0 || static_cast<std::size_t>(index) >= vector.children.size()) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, std::string(vector_index_error));
+        }
+        store(frame, inst.dst, vector.children[static_cast<std::size_t>(index)]);
+        break;
+    }
+    case Op::VecPush: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        auto& entries = vector.children;
+        vector.retain_gap.finish(entries);
+        const auto growth_failed = [&] {
+            hit("panic.vector", inst.pos);
+            fail("vector", inst.pos, std::string(vector_growth_error));
+        };
+        if (entries.size() >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) growth_failed();
+        // 확장이 성공하기 전에는 원래 프레임의 원소를 비우지 않는다.
+        try { entries.push_back(arg(frame, inst, 1)); }
+        catch (const std::bad_alloc&) { growth_failed(); }
+        if (frame.image->owns(frame.function->slots.at(inst.args[1]))) take(frame, inst.args[1]);
+        break;
+    }
+    case Op::VecRemove: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        auto& entries = vector.children;
+        vector.retain_gap.finish(entries);
+        const auto index = static_cast<std::size_t>(as<std::int32_t>(arg(frame, inst, 1)));
+        if (index >= entries.size()) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, std::string(vector_index_error));
+        }
+        const auto entry = entries.begin() + static_cast<std::ptrdiff_t>(index);
+        Value value = std::move(*entry);
+        entries.erase(entry);
+        store(frame, inst.dst, std::move(value));
+        break;
+    }
+    case Op::VecRetainKeep: case Op::VecRetainReject: case Op::VecRetainFinish: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        if (inst.op == Op::VecRetainFinish) {
+            vector.retain_gap.finish(vector.children);
+        } else {
+            const auto index = static_cast<std::size_t>(as<std::int32_t>(arg(frame, inst, 1)));
+            if (inst.op == Op::VecRetainKeep) vector.retain_gap.keep(vector.children, index);
+            else store(frame, inst.dst, vector.retain_gap.reject(vector.children, index));
+        }
+        break;
+    }
     case Op::Field:
         field(frame, inst);
         break;
     case Op::TakeField:
         take_field(frame, inst);
         break;
+    case Op::StoreField: {
+        Object& object = struct_operand(frame, inst);
+        Value value = transfer(frame, inst.args.at(1));
+        hit("mir.bind", inst.pos);
+        drop_value(std::exchange(object.children[inst.target], std::move(value)));
+        break;
+    }
     case Op::Drop:
         // 각 슬롯의 값을 해제하기 직전에 그 슬롯을 비운다.
         cleanup(inst.args.size(), [&](std::size_t i) { drop_value(take(frame, inst.args[i])); });
@@ -883,6 +1138,18 @@ void Machine::step() {
         break;
     case Op::SleepUntil:
         coop::StackTasks::sleep_until(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        break;
+    case Op::CellAddress: {
+        auto& source = frame.slots.at(inst.args.front());
+        auto& cell = inst.target == none ? source : std::get<ObjectHandle>(source)->children.at(inst.target);
+        store(frame, inst.dst, &std::get<std::int32_t>(cell));
+        break;
+    }
+    case Op::CellRead:
+        store(frame, inst.dst, *as<std::int32_t*>(arg(frame, inst, 0)));
+        break;
+    case Op::CellWrite:
+        *as<std::int32_t*>(arg(frame, inst, 0)) = as<std::int32_t>(arg(frame, inst, 1));
         break;
     case Op::AtomicNew: {
         const std::int32_t initial = as<std::int32_t>(arg(frame, inst, 0));
@@ -933,17 +1200,14 @@ void Machine::step() {
         if (inst.args.size() != callee.parameters || callee.parameters > callee.slots.size()) {
             throw std::logic_error("mir::run: call arity mismatch for `" + callee.name + "`");
         }
-        std::vector<Value> arguments;
-        arguments.reserve(inst.args.size());
-        for (std::size_t i = 0; i < inst.args.size(); ++i) {
-            const bool transfer_owner = std::find(callee.owners.begin(), callee.owners.end(), i) != callee.owners.end();
-            arguments.push_back(transfer_owner ? transfer(frame, inst.args[i]) : slot(frame, inst.args[i]));
-        }
         frame.pc = next;
-        push_frame(*frame.image, inst.target, inst.dst);
+        push_frame(*frame.image, inst.target, inst.dst, inst.local_closure_call ? frame.retained : nullptr);
         Frame& callee_frame = frames_.back();
-        for (std::size_t i = 0; i < arguments.size(); ++i) {
-            callee_frame.slots[i] = std::move(arguments[i]);
+        const bool has_owners = !callee.owners.empty();
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            const bool transfer_owner =
+                has_owners && std::find(callee.owners.begin(), callee.owners.end(), i) != callee.owners.end();
+            callee_frame.slots[i] = transfer_owner ? transfer(frame, inst.args[i]) : slot(frame, inst.args[i]);
         }
         return;
     }
@@ -1072,6 +1336,25 @@ void Machine::step() {
         store(frame, inst.dst, only);
         break;
     }
+    case Op::TextParseIntOk: {
+        const bool ok = salus::text_parse_int_ok(as<std::string>(arg(frame, inst, 0)),
+                                                 static_cast<std::int32_t>(inst.integer));
+        store(frame, inst.dst, ok);
+        break;
+    }
+    case Op::TextParseIntValue: {
+        const std::int64_t val = salus::text_parse_int_value(as<std::string>(arg(frame, inst, 0)),
+                                                             static_cast<std::int32_t>(inst.integer));
+        switch (inst.integer) {
+        case 0: store(frame, inst.dst, static_cast<std::uint8_t>(val)); break;
+        case 1: store(frame, inst.dst, static_cast<std::uint16_t>(val)); break;
+        case 2: store(frame, inst.dst, static_cast<std::uint32_t>(val)); break;
+        case 3: store(frame, inst.dst, static_cast<std::int32_t>(val)); break;
+        case 4: store(frame, inst.dst, val); break;
+        default: throw std::logic_error("invalid integer scalar kind in MIR VM");
+        }
+        break;
+    }
     case Op::Guard:
         guard(inst, frame);
         break;
@@ -1099,7 +1382,7 @@ void Machine::step() {
         if (inst.op == Op::Return) hit("mir.return", inst.pos);
         Value value = inst.args.empty() ? Value{} : transfer(frame, inst.args[0]);
         const Index result_slot = frame.result_slot;
-        frames_.pop_back(); // `frame`을 무효화한다.
+        pop_frame(); // `frame`을 무효화한다.
         if (frames_.empty()) {
             final_result_ = std::move(value);
             return;
@@ -1111,7 +1394,8 @@ void Machine::step() {
     frame.pc = next;
 }
 
-Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
+Value Machine::run_task(Index function_index, std::vector<Value> arguments,
+                        std::shared_ptr<const CodeRevision> local_image) {
     // 디버그 중인 태스크는 반환, 패닉, 취소 중 어떤 방식으로 끝나든 종료를 보고한다.
     struct Finish {
         Debugger* debugger;
@@ -1127,7 +1411,7 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
         });
     }
     const Finish finish{debugger_, task_};
-    push_frame(module_, function_index, none);
+    push_frame(module_, function_index, none, std::move(local_image));
     Frame& root = frames_.back();
     if (arguments.size() != root.function->parameters) {
         throw std::logic_error("mir::run: task arity mismatch for `" + root.function->name + "`");
@@ -1141,16 +1425,25 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
 
 } // namespace
 
-std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
+int Machine::run_entry() {
+    Value value = run_task(module_.entry, {});
+    if (coop::StackTasks::cancelled()) return 0;
+    if (module_.result_main) {
+        const auto tag = std::get<std::int32_t>(std::get<ObjectHandle>(value)->children.front());
+        drop_value(std::move(value));
+        return tag;
+    }
+    return module_.entry_kind() == EntryKind::I32 ? std::get<std::int32_t>(value) : 0;
+}
+
+EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger) {
     const auto& entry = module.functions.at(module.entry);
     if (module.live_io && (options.tape || options.choices || debugger))
         throw Diagnostic{entry.pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay, debugging or schedule exploration"};
     auto main = [&] {
         Machine machine(module, out, audit, hits, debugger, options.before_input ? &options.before_input : nullptr);
-        Value value = machine.run_task(module.entry, {});
-        if (entry.result != Type::I32 || coop::StackTasks::cancelled()) return 0;
-        return std::get<std::int32_t>(value);
+        return machine.run_entry();
     };
     int value;
     try {
@@ -1166,12 +1459,9 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
         throw halted.diagnostic;
     }
     out.flush();
-    if (options.result_trace) {
-        if (entry.result == Type::I32) *options.result_trace << "result i32:" << value << '\n';
-        else *options.result_trace << "result unit\n";
-        options.result_trace->flush();
-    }
-    return entry.result == Type::I32 ? std::optional{value} : std::nullopt;
+    const EntryOutcome outcome{module.entry_kind(), value};
+    report_entry_outcome(outcome, audit, options.result_trace);
+    return outcome;
 }
 
 } // namespace salus::mir

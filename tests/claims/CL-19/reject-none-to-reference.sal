@@ -1,0 +1,8 @@
+module cl19_reject_none_to_reference;
+// claim: CL-19
+// rule: 참조는 항상 값을 가리킨다. 참조 자리에 부재 값을 넣을 수 없다
+
+fn main() {
+    let view: &str = None; // reject: E_TYPE
+    io::println(view);
+}

@@ -74,11 +74,13 @@ bool space(std::string_view source, const Pieces& pieces, std::size_t i) {
     if (b == "." && a.front() >= '0' && a.front() <= '9' && i + 1 < pieces.size() &&
         (comment(pieces[i + 1].role) || breaks(gap(source, pieces, i + 1)))) return true;
     if (cur.role == Role::GenericOpen || cur.role == Role::GenericClose || cur.role == Role::BinderClose ||
-        cur.role == Role::IndexOpen || cur.role == Role::Unit) return false;
-    if (b == ")" || b == "]" || b == "," || b == ";" || b == ":" || b == "." || b == "::") return false;
+        cur.role == Role::IndexOpen || cur.role == Role::Unit || cur.role == Role::OptionalTypeSuffix ||
+        cur.role == Role::MacroBang) return false;
+    if (a == "?" && (b == "?" || b == "." || b == "?.")) return true;
+    if (b == ")" || b == "]" || b == "," || b == ";" || b == ":" || b == "." || b == "::" || b == "?" || b == "?.") return false;
     if (b == "(" && cur.role != Role::GroupOpen) return false;
     if (prev.role == Role::GenericOpen || prev.role == Role::Prefix ||
-        a == "(" || a == "[" || a == "#[" || a == "." || a == "::" || a == "&" || a == "~") return false;
+        a == "(" || a == "[" || a == "#[" || a == "." || a == "?." || a == "::" || a == "&" || a == "~") return false;
     if (prev.role == Role::Range || cur.role == Role::Range) return false;
     if (a == "|" && prev.role != Role::BinderClose && prev.role != Role::PatternOr) return false;
     return !(a == "{" && b == "}");
@@ -97,6 +99,8 @@ struct Frame {
 
 } // namespace
 
+// CST는 원문 전체를 덮지만 포매터는 공백 잎을 재배치한다. 원래 토큰 철자와 주석은
+// 범위에서 다시 쓰고, BOM과 줄바꿈은 각각의 원문 규칙을 적용한다.
 std::string format(std::string_view input, std::string_view indent) {
     auto syntax = parse_concrete(input);
     const std::string_view source = syntax.source;

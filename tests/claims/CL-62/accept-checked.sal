@@ -1,0 +1,12 @@
+module cl62_accept_checked;
+// claim: CL-62
+// rule: 정적 검사를 통과한 프로그램은 실행되어 출력을 낸다. 쓰이지 않는 올바른 함수는 실행을 막지 않는다
+// out: printed
+
+fn unused() -> i32 {
+    1
+}
+
+fn main() {
+    io::println("printed");
+}

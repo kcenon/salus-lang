@@ -1,0 +1,10 @@
+module cl32_reject_implicit_mixed_arithmetic;
+// claim: CL-32
+// rule: i32와 f64를 변환 없이 한 식에서 섞는 것은 묵시적 변환이다
+
+fn main() {
+    let count: i32 = 7;
+    let ratio: f64 = 0.5;
+    let result = count + ratio; // reject: E_TYPE
+    io::println(result == result);
+}

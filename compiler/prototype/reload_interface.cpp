@@ -1,4 +1,5 @@
 #include "reload_interface.hpp"
+#include "mir.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -20,7 +21,7 @@ bool same_type(const ast::TypeRef& a, const ast::TypeRef& b) {
     return a.name == b.name;
 }
 
-// 이름 있는 초기화 필드(Construct 전용).
+// 이름 있는 초기화 필드와 호출 인자 이름.
 bool same_field_name(const ast::FieldName& a, const ast::FieldName& b) {
     return a.name == b.name;
 }
@@ -28,10 +29,20 @@ bool same_field_name(const ast::FieldName& a, const ast::FieldName& b) {
 bool same_expr(const ast::Expr& a, const ast::Expr& b);
 bool same_pattern(const ast::Pattern& a, const ast::Pattern& b);
 
+bool same_range(const std::optional<ast::RangeTypeDeclaration>& a,
+                const std::optional<ast::RangeTypeDeclaration>& b) {
+    return a.has_value() == b.has_value() && (!a ||
+        (same_type(a->base, b->base) && same_expr(a->interval, b->interval)));
+}
+
 bool same_statement(const ast::Statement& a, const ast::Statement& b) {
     return a.kind == b.kind
+        && a.is_const == b.is_const
         && a.name == b.name
         && same_type(a.annotation, b.annotation)
+        && same_range(a.range_type, b.range_type)
+        && static_cast<bool>(a.function) == static_cast<bool>(b.function)
+        && (!a.function || same_function_definition(*a.function, *b.function))
         && std::ranges::equal(a.patterns, b.patterns, same_pattern)
         && std::ranges::equal(a.values, b.values, same_expr);
 }
@@ -44,6 +55,8 @@ bool same_statements(const std::vector<ast::Statement>& a,
 bool same_pattern(const ast::Pattern& a, const ast::Pattern& b) {
     return a.kind == b.kind && a.lo == b.lo && a.hi == b.hi && a.path == b.path
         && a.form == b.form && a.rest == b.rest && a.literal == b.literal
+        && a.unit_payload.has_value() == b.unit_payload.has_value()
+        && a.contextual_none == b.contextual_none
         && std::ranges::equal(a.fields, b.fields, [](const ast::PatternField& x, const ast::PatternField& y) {
             return x.field.name == y.field.name && same_pattern(x.pattern, y.pattern);
         });
@@ -56,12 +69,23 @@ bool same_expr(const ast::Expr& a, const ast::Expr& b) {
     return a.kind == b.kind
         && a.text == b.text
         && a.unit == b.unit
+        && a.closure_invocation == b.closure_invocation
+        && a.closure_async == b.closure_async
+        && a.for_await.has_value() == b.for_await.has_value()
+        && a.update_base.has_value() == b.update_base.has_value()
+        && a.method_type_argument.has_value() == b.method_type_argument.has_value()
+        && (!a.method_type_argument || same_type(*a.method_type_argument, *b.method_type_argument))
+        && same_type(a.closure_result, b.closure_result)
         && a.implicit_else == b.implicit_else
         && std::ranges::equal(a.arms, b.arms, [](const ast::MatchArm& x, const ast::MatchArm& y) {
             return x.guard == y.guard && x.value == y.value &&
                 std::ranges::equal(x.patterns, y.patterns, same_pattern);
         })
         && std::ranges::equal(a.fields, b.fields, same_field_name)
+        && std::ranges::equal(a.argument_labels, b.argument_labels, same_field_name)
+        && std::ranges::equal(a.params, b.params, [](const ast::Parameter& x, const ast::Parameter& y) {
+            return x.name == y.name && same_type(x.type, y.type);
+        })
         && std::ranges::equal(a.args, b.args, same_expr)
         && same_statements(a.body, b.body);
 }
@@ -87,20 +111,28 @@ bool same_field(const ast::Parameter& a, const ast::Parameter& b) {
 }
 
 bool same_structure_layout(const ast::Structure& a, const ast::Structure& b) {
-    if (a.variants.has_value() != b.variants.has_value()) return false;
+    if (a.type_parameter.has_value() != b.type_parameter.has_value() ||
+        (a.type_parameter && a.type_parameter->name != b.type_parameter->name)) return false;
+    if (!same_range(a.range_type, b.range_type) || a.variants.has_value() != b.variants.has_value()) return false;
     if (a.variants && !std::ranges::equal(*a.variants, *b.variants, [](const auto& x, const auto& y) {
             return x.name.name == y.name.name && x.form == y.form && std::ranges::equal(x.fields, y.fields, same_field);
         })) return false;
-    return a.exported == b.exported && std::ranges::equal(a.fields, b.fields, same_field)
+    return a.exported == b.exported && a.marker == b.marker && std::ranges::equal(a.fields, b.fields, same_field)
         && a.destructor.has_value() == b.destructor.has_value();
 }
 
 bool same_module_header(const ast::Program& a, const ast::Program& b) {
     const auto bindings = [](const ast::Program& program) {
-        std::multiset<std::tuple<std::string_view, std::string_view, std::string_view>> names;
+        enum class ImportForm { Module, PublicMember, PrivateMember, Wildcard };
+        std::multiset<std::tuple<ImportForm, std::string_view, std::string_view, std::string_view>> names;
         for (const auto& imported : program.imports) {
-            if (imported.reexports.empty()) names.emplace(imported.name, "", imported.qualifier());
-            for (const auto& item : imported.reexports) names.emplace(imported.name, item.member.name, item.binding().name);
+            if (imported.reexports.empty() && !imported.selective())
+                names.emplace(ImportForm::Module, imported.name, "", imported.qualifier());
+            for (const auto& item : imported.reexports)
+                names.emplace(ImportForm::PublicMember, imported.name, item.member.name, item.binding().name);
+            for (const auto& item : imported.selections)
+                names.emplace(ImportForm::PrivateMember, imported.name, item.member.name, item.binding().name);
+            if (imported.wildcard) names.emplace(ImportForm::Wildcard, imported.name, "", "");
         }
         return names;
     };
@@ -108,20 +140,40 @@ bool same_module_header(const ast::Program& a, const ast::Program& b) {
 }
 
 // 리로드 호환성에 필요한 외부 계약:
-// 이름, async 여부, 위치별 매개변수 타입, 결과 타입, 계약(종류, 바인더, 술어).
+// 이름, async·수신자 여부, 위치별 매개변수 타입, 결과 타입, 계약(종류, 바인더, 술어).
 bool same_signature(const ast::Function& a, const ast::Function& b) {
     return a.name == b.name
-        && a.exported == b.exported && a.is_async == b.is_async && a.is_test == b.is_test && a.trace == b.trace
+        && a.uses_receiver_type_parameter == b.uses_receiver_type_parameter
+        && a.type_parameter.has_value() == b.type_parameter.has_value()
+        && (!a.type_parameter || same_field_name(*a.type_parameter, *b.type_parameter))
+        && a.type_bound.has_value() == b.type_bound.has_value()
+        && (!a.type_bound || same_field_name(*a.type_bound, *b.type_bound))
+        && a.has_receiver() == b.has_receiver() && a.mutable_receiver() == b.mutable_receiver()
+        && a.exported == b.exported && a.is_async == b.is_async && a.is_constexpr == b.is_constexpr && a.is_test == b.is_test && a.trace == b.trace
         && std::ranges::equal(a.params, b.params, same_parameter_type)
         && same_type(a.result, b.result)
         && std::ranges::equal(a.contracts, b.contracts, same_contract);
 }
 
-// 매개변수 이름은 본문 안에서만 보이므로 이름 변경은 본문 편집으로 취급한다.
+// 매개변수 이름 변경은 본문 편집이다. 이름으로 연결된 슬롯은 별도로 검사한다.
 // 전제: same_signature 통과로 매개변수 개수가 같다.
 bool same_body(const ast::Function& a, const ast::Function& b) {
     return std::ranges::equal(a.params, b.params, same_parameter_name)
         && same_statements(a.body, b.body);
+}
+
+bool contains_local_result_type(const ast::Expr& expr);
+
+bool contains_local_result_type(const std::vector<ast::Statement>& body) {
+    return std::ranges::any_of(body, [](const ast::Statement& st) {
+        return st.range_type || (st.function && contains_local_result_type(st.function->body)) ||
+            std::ranges::any_of(st.values, [](const ast::Expr& e) { return contains_local_result_type(e); });
+    });
+}
+
+bool contains_local_result_type(const ast::Expr& expr) {
+    return expr.kind == ast::Expr::Kind::AsyncMove || contains_local_result_type(expr.body) ||
+        std::ranges::any_of(expr.args, [](const ast::Expr& e) { return contains_local_result_type(e); });
 }
 
 // 서명이 다르면 false. 호환되는 async 함수의 본문이 바뀌었으면 이름을 기록한다.
@@ -129,6 +181,15 @@ bool same_body(const ast::Function& a, const ast::Function& b) {
 bool compare_function(const ast::Function& running, const ast::Function& fresh,
                       std::set<std::string>& changed) {
     if (!same_signature(running, fresh)) {
+        return false;
+    }
+    // 상수 호출은 검사 시점에 값이 고정된다. 새 본문과 옛 호출자가 같은 값을 본다고
+    // 보장하려면 constexpr 본문을 바꾼 뒤에는 다시 컴파일해야 한다.
+    if (fresh.is_constexpr && !same_body(running, fresh)) return false;
+    if (fresh.result.name == "Result<_>" && (contains_local_result_type(running.body) || contains_local_result_type(fresh.body)) &&
+        !same_body(running, fresh)) {
+        // 추론 결과에 지역 범위 타입이나 이름 없는 퓨처가 담길 수 있다. 이전 판의
+        // 호출자에서 쓰던 타입·구체화가 새 본문에서도 유효하도록 생산자의 코드를 고정한다.
         return false;
     }
     if (fresh.is_async && !same_body(running, fresh)) {
@@ -161,12 +222,53 @@ bool compare_by_name(const std::vector<Decl>& running, const std::vector<Decl>& 
 
 } // namespace
 
-bool same_function_definition(const Function& a, const Function& b) {
-    return same_signature(a, b) && same_body(a, b);
+bool same_function_definition(const ast::Function& a, const ast::Function& b) {
+    return same_signature(a, b) && same_body(a, b)
+        && std::ranges::equal(a.defaults, b.defaults, [](const auto& x, const auto& y) {
+            return static_cast<bool>(x) == static_cast<bool>(y) &&
+                (!x || same_expr(x->default_expression(), y->default_expression()));
+        });
+}
+
+bool same_constant(const Constant& a, const Constant& b) {
+    return a.type.name == b.type.name && a.exported == b.exported &&
+        a.initializer.has_value() == b.initializer.has_value() &&
+        (!a.initializer || same_expr(*a.initializer, *b.initializer));
 }
 
 bool same_module_layout(const Program& a, const Program& b) {
-    return same_module_header(a, b) && compare_by_name(a.structures, b.structures, same_structure_layout);
+    return same_module_header(a, b) && compare_by_name(a.structures, b.structures, same_structure_layout) &&
+        compare_by_name(a.constants, b.constants, same_constant);
+}
+
+bool accepts_named_parameters(const Program& program, const NamedParameters& labels) {
+    for (const auto& [key, slots] : labels) {
+        const auto fn = std::ranges::find_if(program.functions, [&](const ast::Function& function) {
+            return function.pos.file == key.first && function.name == key.second;
+        });
+        if (fn == program.functions.end()) return false;
+        for (const auto& [slot, name] : slots)
+            if (slot >= fn->params.size() || fn->params[slot].name != name) return false;
+    }
+    return true;
+}
+
+// 호출자가 결과에 들어가지 않는다고 검사한 인자를 새 본문이 반환하면, 이전 코드는
+// 대여 중인 소유자를 이동시킬 수 있다. 출처가 줄거나 제외하지 않은 슬롯이 바뀌는 것은 허용한다.
+bool preserves_text_exclusions(const TextParameters& returned, const TextParameters& excluded) {
+    for (const auto& [function, slots] : excluded) {
+        const auto found = returned.find(function);
+        if (found != returned.end() && std::ranges::any_of(slots, [&](std::size_t slot) {
+                return found->second.contains(slot);
+            })) return false;
+    }
+    return true;
+}
+
+// 이전 판의 술어에서 부를 수 있는 모듈 함수와 암시적 소멸자는 새 판에서도 순수해야 한다.
+// 이름이 같은 지역 함수는 이전 판에 고정되므로 이 비교에 넣지 않는다.
+bool preserves_pure_targets(const FunctionNames& effectful, const FunctionNames& required) {
+    return std::ranges::none_of(required, [&](const auto& function) { return effectful.contains(function); });
 }
 
 std::vector<Program> split_reload_interfaces(const std::vector<modules::File>& files) {
@@ -177,7 +279,8 @@ std::vector<Program> split_reload_interfaces(const std::vector<modules::File>& f
 
 bool same_reload_graph(const std::vector<LinkedModule>& a, const std::vector<LinkedModule>& b) {
     return std::ranges::equal(a, b, [](const LinkedModule& x, const LinkedModule& y) {
-        return x.name == y.name && x.imports == y.imports && x.reexports == y.reexports;
+        return x.name == y.name && x.imports == y.imports && x.reexports == y.reexports &&
+            x.selections == y.selections;
     });
 }
 
@@ -186,7 +289,8 @@ ReloadChanges compare_reload(const salus::Program& running, const salus::Program
     if (!same_module_header(running, fresh)) return {false, {}};
     std::set<std::string> changed;
     const bool compatible =
-        compare_by_name(running.functions, fresh.functions,
+        compare_by_name(running.constants, fresh.constants, same_constant)
+        && compare_by_name(running.functions, fresh.functions,
                         [&changed](const ast::Function& a, const ast::Function& b) {
                             return compare_function(a, b, changed);
                         })

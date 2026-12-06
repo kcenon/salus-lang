@@ -1,0 +1,16 @@
+module cl35_fails_post_tail;
+// claim: CL-35
+// rule: 꼬리 식으로 돌려주는 값이 사후 조건을 어기면 본문은 실행되고(출력이 남는다) 반환하는 순간 그 post 위치에서 패닉한다. 호출자는 값을 받지 못하므로 뒤의 출력이 없다. 사후 조건을 검사하지 않는 결함을 가려낸다
+// out: body
+
+fn left(limit: i32, used: i32) -> i32
+    post(result: result >= 0) // fails: E_RUNTIME
+{
+    io::println("body");
+    limit - used
+}
+
+fn main() {
+    io::println(left(2, 5));
+    io::println("after");
+}

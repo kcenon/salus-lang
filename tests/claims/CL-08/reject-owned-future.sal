@@ -1,0 +1,7 @@
+module cl08_reject_owned_future;
+// claim: CL-08
+// rule: 소유 퓨처(async move 블록)를 문장으로만 쓰면 퓨처를 버린 것이다
+
+async fn main() {
+    async move { 1 }; // reject: E_TYPE
+}

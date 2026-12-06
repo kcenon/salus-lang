@@ -1,0 +1,3 @@
+module med.doc_connect;
+
+export struct Conn;

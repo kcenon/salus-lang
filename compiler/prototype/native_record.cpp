@@ -56,13 +56,13 @@ std::uint32_t RecordSession::file_of(const char* source) const {
 }
 
 bool RecordSession::result(std::int32_t value) {
-    return publish(std::nullopt, template_.returns_i32 ? std::optional(value) : std::nullopt);
+    return publish(std::nullopt, {template_.entry_kind, value});
 }
 
 bool RecordSession::panic(Position pos) {
     const auto file = pos.file < static_cast<std::uint32_t>(count_) ? pos.file : 0u;
     return publish(replay::Recording::Failure{file, static_cast<std::uint32_t>(pos.line),
-                                              static_cast<std::uint32_t>(pos.column)}, std::nullopt);
+                                              static_cast<std::uint32_t>(pos.column)}, {});
 }
 
 bool RecordSession::panic(const char* source, std::int32_t line, std::int32_t col) {
@@ -72,7 +72,7 @@ bool RecordSession::panic(const char* source, std::int32_t line, std::int32_t co
 // 소비한 입력·사건·결과를 한 번만 게시한다. 이중 패닉은 이미 게시를 시작한 세션에서 다시 쓰지 않는다.
 // 기준 실행기(AST·MIR·--job-workers 0)에는 없는 실행 파일의 한계로 멈춘 실행은 재생이 같은 결과를 낼 수 없으므로
 // 게시하지 않는다. 그 판정은 스케줄러가 한계에서 남긴 표지이며 진단 문구를 비교하지 않는다.
-bool RecordSession::publish(std::optional<replay::Recording::Failure> failure, std::optional<std::int32_t> value) {
+bool RecordSession::publish(std::optional<replay::Recording::Failure> failure, EntryOutcome outcome) {
     std::lock_guard lock(mutex_);
     if (done_) return true;
     done_ = true;
@@ -90,7 +90,7 @@ bool RecordSession::publish(std::optional<replay::Recording::Failure> failure, s
         if (embed_) r.embedded_input = bytes;
         r.events = std::move(tape_).take_events();
         r.failure = failure;
-        r.result = value;
+        r.set_entry_outcome(outcome);
         replay::save_recording(destination_, r);
         return true;
     } catch (const std::exception& error) {
@@ -144,8 +144,9 @@ extern "C" {
 // 태스크 없는 프로그램의 진입 래퍼다. entry는 진입 함수를 실행해 i32 결과(unit이면 0)를 돌려주고, 되감기 모듈의
 // 패닉은 프레임을 정리한 뒤 여기서 잡는다(이전 salus_try_main과 같은 종료 상태). sources는 파일별 경로 상수 표,
 // order는 빌드한 기본 스케줄(태스크가 없으므로 기록의 표지로만 쓴다), recording은 빌드 틀이다.
-std::int32_t salus_native_main(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
-                               std::int32_t count, std::int32_t order, const char* recording, std::int64_t size) {
+static std::int32_t run_native_main(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
+                                    std::int32_t count, std::int32_t order, const char* recording, std::int64_t size,
+                                    bool checked) {
     bool wanted = false;
     for (int i = 1; i < argc; ++i) wanted |= recording_option(argv[i]);
     std::optional<RecordSession> session;
@@ -196,7 +197,18 @@ std::int32_t salus_native_main(int argc, const char* const* argv, std::int32_t (
         if (session) session->note();
         return 1;
     }
-    return !session || session->result(value) ? 0 : 2;
+    if (session && !session->result(value)) return 2;
+    return checked ? value : 0;
+}
+
+std::int32_t salus_native_main(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
+                               std::int32_t count, std::int32_t order, const char* recording, std::int64_t size) {
+    return run_native_main(argc, argv, entry, sources, count, order, recording, size, false);
+}
+
+std::int32_t salus_native_main_result(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
+                                      std::int32_t count, std::int32_t order, const char* recording, std::int64_t size) {
+    return run_native_main(argc, argv, entry, sources, count, order, recording, size, true);
 }
 
 } // extern "C"

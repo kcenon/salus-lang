@@ -5,7 +5,10 @@ import random
 import sys
 import unittest
 
-from cases import CASES
+from cases import CASES, CELL_CASES
+from cell_model import Result, evaluate
+from cell_source import source as cell_source
+from compare import diagnostic_found
 from model import analyze
 
 
@@ -127,6 +130,50 @@ class ViewerSyntax(unittest.TestCase):
         self.assertNotIn("med.render", fixture)
 
 
+class TypedCells(unittest.TestCase):
+    def test_independent_value_and_error_expectations(self):
+        # 값과 판정은 소스 생성기 및 CLI와 독립적으로 여기서 정한다.
+        expected = {
+            "cell-owner-move": Result(None, "5\n"),
+            "cell-shared-same-location": Result(None, "8\n8\n12\n"),
+            "cell-viewer-callback": Result(None, "20\n20\n"),
+            "cell-closure-instances": Result(None, "27\n87\n"),
+            "cell-closure-snapshot": Result(None, "2\n7\n"),
+            "cell-pure-guard": Result(None, "5\n"),
+            "cell-move-during-loan": Result("loan-owner-move"),
+            "cell-move-during-call": Result("loan-owner-move"),
+            "cell-use-after-capture": Result("owner-already-moved"),
+            "cell-capture-borrowed-alias": Result("borrowed-capture"),
+            "cell-move-out-of-capture": Result("captured-owner-move"),
+            "cell-capture-needs-explicit-borrow": Result("explicit-borrow"),
+            "cell-closure-argument-type": Result("argument-type"),
+            "cell-closure-value-escape": Result("closure-value"),
+            "cell-guard-panics": Result(None, "4\n", panicked=True),
+            "cell-guard-write": Result("guard-cell-write"),
+            "cell-guard-output": Result("guard-output"),
+            "cell-guard-indirect-write": Result("guard-cell-write"),
+        }
+        self.assertEqual(set(CELL_CASES), set(expected))
+        self.assertTrue(set(CASES).isdisjoint(CELL_CASES))
+        for name, term in CELL_CASES.items():
+            with self.subTest(name=name):
+                self.assertEqual(evaluate(term), expected[name])
+
+    def test_generated_cell_terms_are_complete_design_modules(self):
+        grammar = DesignGrammar((ROOT / "spec/grammar.ebnf").read_text(encoding="utf-8"))
+        for name, term in CELL_CASES.items():
+            with self.subTest(name=name):
+                Source(grammar, cell_source(term)).parse("file")
+
+    def test_diagnostic_matching_requires_reason_and_one_record(self):
+        expected = ("E_MOVE", "while a shared Cell reference is live")
+        good = "fixture.sal:5:15: [E_MOVE] cannot move while a shared Cell reference is live\n"
+        self.assertTrue(diagnostic_found(good, expected))
+        self.assertFalse(diagnostic_found("fixture.sal:5:15: [E_MOVE] use of moved value\n", expected))
+        self.assertFalse(diagnostic_found(good + good, expected))
+        self.assertFalse(diagnostic_found(good.replace("E_MOVE", "E_TYPE"), expected))
+
+
 class Purity(unittest.TestCase):
     def test_phi_map_retains_protection_for_pure_calls(self):
         term = (("phi_map", (("call", "predicate"),)),)
@@ -138,6 +185,49 @@ class Purity(unittest.TestCase):
                            (("dispatch", ("missing",)),)):
             with self.subTest(expression=expression):
                 self.assertEqual(analyze((("phi_map", expression),), functions=effectful), ("E_PHI", ()))
+
+
+class Compositions(unittest.TestCase):
+    def test_seeded_local_loan_releases_after_await_join_drop_or_panic(self):
+        rng = random.Random(8502)
+        for finish in ("join", "drop", "panic"):
+            for mode in ("shared", "exclusive"):
+                for sample in range(8):
+                    guards = tuple(f"guard_{index}" for index in range(rng.randint(1, 3)))
+                    await_owner = rng.choice(guards)
+                    body = tuple(("own", name) for name in guards) + (
+                        ("await_now", ((rng.choice(("shared", "exclusive")), await_owner),)),)
+                    if finish == "panic":
+                        body += (("panic",), ("use", await_owner))
+                    end = "join" if finish == "panic" else finish
+                    term = (("own", "ctx"), ("task", "local", ((mode, "ctx"),), body, end),
+                            ("move", "returned", "ctx"), ("use", "returned"))
+                    boundary = "panic:notify" if finish == "panic" else f"task:{end}"
+                    expected = ("task:local", "await", boundary,
+                                *(f"drop:{name}" for name in reversed(guards)),
+                                "use:returned", "drop:ctx")
+                    with self.subTest(finish=finish, mode=mode, sample=sample):
+                        self.assertEqual(analyze(term), ("E_BORROW", ()))
+                        self.assertEqual(analyze(term, phase=2), (None, expected))
+
+    def test_seeded_phi_dispatch_requires_all_call_chains_to_be_pure(self):
+        rng = random.Random(8503)
+        for effect in (None, "cell_write", "sink", "unresolved"):
+            for sample in range(8):
+                functions = {"pure": (("compute",),)}
+                if effect != "unresolved":
+                    functions["leaf"] = (("compute",) if effect is None else (effect,),)
+                target = "leaf"
+                for index in range(rng.randint(1, 3)):
+                    name = f"call_{index}"
+                    functions[name] = (("call", target),)
+                    target = name
+                choices = ["pure", target]
+                rng.shuffle(choices)
+                term = (("phi_map", (("dispatch", tuple(choices)),)),)
+                with self.subTest(effect=effect, sample=sample):
+                    self.assertEqual(analyze(term, functions=functions),
+                                     (None, ("phi",)) if effect is None else ("E_PHI", ()))
 
 
 if __name__ == "__main__":

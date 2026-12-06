@@ -12,28 +12,59 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <unordered_set>
 #include <utility>
+#include <variant>
 
 namespace salus::detail {
 
-enum class Frame { Lps, Ras };
+struct CoordinateMarker {
+    std::string qualified_name;
+    std::string name;
+    std::uint32_t file;
+    bool local = false;
+};
 
-// Int32는 단순한 부호 있는 32비트 정수다. 단위를 갖지 않으며 f64와의 사이에서
-// 암시적으로 변환되지 않는다.
+using MarkerIdentities = std::map<std::string, std::shared_ptr<const CoordinateMarker>>;
+
+struct Frame {
+    enum Builtin { Lps, Ras };
+    Builtin builtin = Lps;
+    std::shared_ptr<const CoordinateMarker> marker;
+
+    Frame(Builtin value) : builtin(value) {}
+    explicit Frame(std::shared_ptr<const CoordinateMarker> declaration) : marker(std::move(declaration)) {}
+    bool operator==(const Frame& other) const {
+        // 네이티브 REPL 셀마다 검사기를 새로 만들지만, 값의 타입은 다음 셀로 이어진다.
+        if (marker && other.marker) {
+            if (marker->local || other.marker->local) return marker == other.marker;
+            return marker->qualified_name == other.marker->qualified_name;
+        }
+        return !marker && !other.marker && builtin == other.builtin;
+    }
+};
+
+// Int32는 부호 있는 32비트 정수다. 단위 표기는 타입의 일부이고 f64로 암시적으로 변환되지 않는다.
 // Channel은 유한 용량 Channel<i32>의 불투명하고 공유 가능한 핸들이다. TaskScope는
 // task::scope 바인더의 타입이며, 이를 명명하는 타입 표기는 없다.
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, JobPriority, Range, Bytes, TcpListener, TcpStream };
+                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, UInt8, UInt16, UInt32, Int64, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code };
+
+inline bool is_terminology_code(Kind kind) {
+    return kind == Kind::LoincCode || kind == Kind::SnomedCode ||
+           kind == Kind::Kcd8Code || kind == Kind::Kcd9Code;
+}
 
 struct StructInfo;
+struct ClosureInfo;
 
 // 같은 수치라도 단위·좌표계·배열 요소가 다르면 다른 타입이다. 분류값과 그에 딸린 정보를 함께 비교한다.
 struct Type {
     Kind kind = Kind::Void;
-    Unit unit;                  // Number 전용이다. 비어 있으면 무차원이다.
-    // Number 전용이다. 양(quantity)이면 참이다. 즉 단위와 함께 작성되었거나(f64[1]과 0.25[1]
+    Unit unit;                  // 부동소수점과 부호 있는 정수에 쓰며 비어 있으면 무차원이다.
+    // 부동소수점과 부호 있는 정수에서 양(quantity)이면 참이다. 즉 단위와 함께 작성되었거나(f64[1]과 0.25[1]
     // 포함) 그러한 값에서 유도된 경우다. 태그가 없는 순수 f64이면 거짓이며, 이 값의
     // 크기에는 척도가 없고 `as`로 어떤 단위든 그대로 붙일 수 있다.
     bool quantity = false;
@@ -43,6 +74,12 @@ struct Type {
     std::int32_t length = 0;             // Array 전용이다. 논리적 길이다.
     int rank = 0;                        // 별도의 let 바인딩에 걸쳐 추론된 배열 계층을 포함한다.
     const StructInfo* structure = nullptr;
+    const ClosureInfo* closure = nullptr;
+    bool owned_text = false;
+    bool text_view = false; // 명시한 &str 타입 또는 String의 명시적 공유 대여다.
+    std::vector<TextLoan> text_loans{};
+    bool shared_structure = false; // 구조체의 소유권을 넘기지 않는 동기 매개변수다.
+    bool exclusive_structure = false; // 호출하는 동안 배타 대여한 메서드 수신자다.
 };
 
 struct FieldLayout {
@@ -56,95 +93,251 @@ struct VariantInfo : FieldLayout {
 };
 
 // 타입의 식별은 선언 하나(이 객체의 주소)다. 이름과 레이아웃이 같아도 다른 모듈의 선언이면 다른 타입이다.
+template<class Scalar>
+struct RangeBounds {
+    Scalar lower;
+    Scalar upper;
+    bool inclusive;
+
+    bool contains(Scalar value) const {
+        return value >= lower && (inclusive ? value <= upper : value < upper);
+    }
+};
+
+struct BoundedRange {
+    Type base;
+    std::variant<RangeBounds<std::int64_t>, RangeBounds<float>> bounds;
+};
+
 struct StructInfo : FieldLayout {
     const Structure* decl = nullptr;
     // 가져온 모듈(소스 번호가 0이 아닌 선언)의 모듈 이름이다. 진단이 정의 모듈을 구별해 쓰도록 남긴다.
     // 시작 소스의 선언은 비워 두며, 단일 파일 프로그램의 타입 표기는 예전과 같다.
     std::string module;
+    std::shared_ptr<const CoordinateMarker> coordinate_marker;
+    std::optional<Frame::Builtin> standard_frame;
+    enum class ResultKind { None, Inferred, Concrete } result_kind = ResultKind::None;
+    bool optional = false;
+    bool tuple = false;
+    bool arc = false; // 감춘 fields[0]은 공유 상자의 페이로드다.
+    const ClosureInfo* owned_future = nullptr;
+    std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
+    std::optional<Type> type_argument; // 사용자 제네릭 구조체의 구체 타입 인자다.
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
     bool protected_fields = false;
+    std::optional<BoundedRange> bounded_range;
     enum class State { New, Resolving, Ready } state = State::New;
     int depth = 0;
 };
 
+inline Kind scalar_storage_kind(const Type& type) {
+    return type.kind == Kind::RangeValue ? type.structure->bounded_range->base.kind : type.kind;
+}
+
 using StructTable = std::map<std::string, StructInfo>;
+
+struct SyntheticStructure {
+    Structure declaration;
+    StructInfo info;
+};
+
+struct BuiltinEnum {
+    Structure decl;
+    StructInfo info;
+
+    BuiltinEnum(std::string name, std::vector<std::pair<std::string, std::vector<Type>>> members,
+                StructInfo::ResultKind result_kind = StructInfo::ResultKind::None);
+};
+
+// 내장 Result는 일반 명목 열거형과 같은 레이아웃·소유권 규칙을 사용한다.
+Type checked_error_type();
+Type parse_error_type();
+Type checked_result_type(bool has_byte);
+bool is_checked_result(const Type& type);
+bool is_option(const Type& type);
+const Type& option_payload(const StructInfo& option);
+bool is_unit_result(const Type& type);
+bool is_main_result(const Type& type);
+const Type& result_success_type(const StructInfo& result);
+const Type& result_error_type(const StructInfo& result);
 
 // SleepUntil(time::sleep_until(i32) => void)은 항상 Await의 피연산자다.
 // ClockNow(time::now() => i32)는 동기적 시계 읽기다.
 enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip,
-                     ChannelBounded, SleepUntil, ClockNow, AtomicNew,
+                     ChannelBounded, SleepUntil, ClockNow, AtomicNew, CellNew,
                      // io::read_line() => str: UTF-8 입력 한 줄을 읽는 비순수 블로킹 읽기다.
                      ReadLine,
                      // 보호되지 않은 텍스트에 대한 순수 연산이다: text::field(str, str, i32) => str,
                      // text::field_count(str, str) => i32, text::byte_len(str) => i32 및
                      // text::contains_only(str, str) => bool.
-                     TextField, TextFieldCount, TextByteLen, TextContainsOnly,
+                     TextField, TextFieldCount, TextByteLen, TextContainsOnly, StringFrom,
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
-                     FromAbsolute, LiveIo, LiveDrop };
+                     FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, DurationFromSeconds, BoundedRangeNew,
+                     BoundedRangeFromStr };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
-                    AtomicLoad, AtomicStore };
+                    AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove, VecRetain, ArcClone,
+                    FloatMin, FloatMax, FloatIsNan, FloatIsFinite };
 
 struct ExprInfo {
     Type type;
     bool pattern_exhaustive = false;  // 반박 불가능한 조건부 패턴의 대상이다.
     bool mutable_binding = false;    // 이름이 재할당 가능한 지역 변수로 해석된다.
     bool i32_context = false;
-    bool had_array_context = false;
+    bool had_literal_context = false;
+    bool parameter_default = false;
+    float number32 = 0.0f;           // 원문에서 binary32로 직접 읽은 값이다.
     double number = 1.0;              // 리터럴 값, 또는 숫자 캐스트 / FromAbsolute의 척도 계수다.
     double offset = 0.0;              // 숫자 캐스트 / FromAbsolute의 덧셈 오프셋이다(아핀 단위).
+    std::uint64_t i64_scale = 1;       // i64 수량의 정확한 척도 계수 또는 범위 상한이다.
+    std::int64_t i32_scale = 1;        // 정수 수량 캐스트의 정확한 척도 계수 또는 범위 상한이다.
     Builtin builtin = Builtin::None;  // Call의 해석된 내장 함수다.
     live_io::Op live_op = live_io::Op::BytesNew;
     std::vector<bool> borrowed_args;
+    std::vector<std::size_t> argument_slots; // 소스 인자 인덱스에서 매개변수 슬롯으로. 숨은 캡처는 별도다.
+    std::vector<std::pair<std::size_t, const Function*>> default_arguments; // 생략한 슬롯과 선언에서 검사한 기본식이다.
+    std::vector<std::size_t> excluded_text_sources{}; // 검사한 호출 결과의 대여 출처에서 제외한 인자 슬롯이다.
+    std::size_t argument_slot(std::size_t source) const {
+        return argument_slots.empty() ? source : argument_slots[source];
+    }
     bool predicate_call = false;
+    bool discarded_async_call = false; // 인자만 준비하고 async 본문은 실행하지 않는다.
+    const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
+    const Function* method_template = nullptr; // 특수화의 소스 선언이다.
+    bool arc_receiver = false; // Arc 핸들에서 공유 수신자를 얻는다.
+    const StructInfo* propagation_result = nullptr; // ?가 Err를 돌려줄 함수의 Result다.
+    bool chain_lifted = false; // 같은 후위 연쇄에 Option 관문이 있다.
+    bool chain_wraps = false;  // 이 관문에서 성공 값을 Option으로 감싼다.
     const VariantInfo* variant = nullptr; // 단위, 튜플 또는 이름 있는 열거형 생성자다.
     Method method = Method::None;     // Method 표현식의 해석된 메서드다.
     std::size_t field_index = 0;      // 필드 투영이다.
+    std::vector<std::size_t> inherited_fields; // 구조체 갱신에서 기반 값으로부터 읽는 선언 순서의 필드다.
     std::vector<std::size_t> field_indices; // 소스 순서의 초기화자다.
+    bool unit_result_argument = false; // 값 없는 Ok 인자도 효과를 평가한다.
+    std::optional<std::int64_t> i64_literal;
+    std::optional<float> f32_literal; // 컴파일할 때 검사를 마친 범위 값이다.
+    std::optional<std::uint32_t> unsigned_literal;
     std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
+    bool explicit_nonfinite = false; // 명시 특수값이나 그 값을 담은 모듈 상수다.
+    const Constant* constant = nullptr;
+    std::variant<std::monostate, double, float, bool, std::string> constant_scalar;
 };
 
 struct PatternStep {
     const VariantInfo* variant;
     std::size_t field;
+    const StructInfo* tuple = nullptr;
+
+    std::size_t slot() const { return field + (variant ? 1 : 0); }
+    const Type& type() const { return variant ? variant->fields[field] : tuple->fields[field]; }
 };
 
 struct PatternBinding {
     std::string name;
-    std::vector<PatternStep> path; // Empty for a binding of the whole subject.
+    std::vector<PatternStep> path; // 검사 대상 전체를 바인딩하면 비어 있다.
     Type type;
 };
 
 struct PatternInfo {
     const VariantInfo* variant = nullptr;
     std::vector<PatternBinding> bindings;
-    std::vector<std::size_t> fields; // Payload indices, in source order.
+    std::vector<std::size_t> fields; // 원문 순서로 나열한 페이로드 인덱스다.
+    std::string_view builtin_owner{};
+    const StructInfo* tuple = nullptr;
 };
 
 struct Signature {
     std::vector<Type> params;
     Type result;
+    std::vector<TextLoan> returned_text{};
+};
+
+struct ClosureInfo {
+    Function body;
+    std::vector<MoveCapture> captures; // 숨은 매개변수는 첫 사용 순서다.
+    SyntheticStructure environment; // 동기 호출과 콜백 인자가 공유하는 캡처 저장소다.
+    std::optional<SyntheticStructure> future;
+    Type future_result;
+    CaptureAccess access = CaptureAccess::Read;
+};
+
+struct GenericEnumKey {
+    std::string payload_type;
+    const StructInfo* payload_nominal;
+    const CoordinateMarker* payload_frame;
+    const CoordinateMarker* payload_target;
+    const StructInfo* error_nominal;
+    bool operator==(const GenericEnumKey&) const = default;
+};
+
+struct GenericEnumHash {
+    std::size_t operator()(const GenericEnumKey& key) const;
+};
+
+struct MethodTypeBinding {
+    std::string parameter;
+    Type argument;
+};
+
+struct MethodInstance {
+    const Function* origin;
+    GenericEnumKey key;
+    MethodTypeBinding binding;
+    Function body;
+    bool checking = true;
+    bool failed = false;
+};
+
+struct TupleHash {
+    std::size_t operator()(const std::vector<GenericEnumKey>& key) const;
 };
 
 // 검사 중 얻은 식·패턴·서명 정보를 AST 노드와 연결한다. 실행기와 MIR 변환기는 이 결정에서 같은 연산을 선택한다.
 struct Analysis {
     StructTable structures;
+    std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> explicit_results;
+    std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> options;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> arcs;
+    std::unordered_map<const Structure*, std::unordered_map<GenericEnumKey, StructInfo, GenericEnumHash>>
+        structure_instances;
+    std::unordered_map<std::vector<GenericEnumKey>, SyntheticStructure, TupleHash> tuples;
+    std::unordered_map<const Function*, BuiltinEnum> inferred_results;
+    std::vector<std::unique_ptr<SyntheticStructure>> local_structures;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> vectors;
+    std::vector<std::unique_ptr<ClosureInfo>> closures;
+    std::unordered_set<const ClosureInfo*> passed_callbacks;
+    std::vector<const Function*> local_functions;
+    std::vector<std::unique_ptr<MethodInstance>> method_instances;
+    std::unordered_map<const Function*, const MethodTypeBinding*> method_bindings;
     std::map<std::string, const Function*> functions;
+    std::map<std::string, const ConceptDecl*> concepts;
+    std::map<std::pair<std::string, const StructInfo*>, const ImplDecl*> concept_impls;
     std::unordered_map<const Function*, Signature> signatures;
     std::unordered_map<const Expr*, ExprInfo> exprs;
     std::unordered_map<const Statement*, Type> locals; // 주석(annotation)을 적용한 뒤의 바인딩 타입이다.
     std::unordered_map<const Pattern*, PatternInfo> patterns;
+    const VariantInfo* pattern_variant(const Pattern& pattern) const {
+        const auto found = patterns.find(&pattern);
+        return found == patterns.end() ? nullptr : found->second.variant;
+    }
+    bool tests_pattern_value(const Pattern& pattern) const {
+        return pattern.tests_value() || (pattern.contextual_none && pattern_variant(pattern));
+    }
     const Function* main = nullptr;
     bool live_io = false;
+    std::set<std::pair<std::uint32_t, std::string>> effectful_functions;
 };
+
+// 셀의 식 트리와 실제로 선택된 기본식이다.
+std::vector<const Expr*> cell_expressions(const Statement& cell, const Analysis& analysis);
 
 // 함수는 새 스코프를 시작한다. 분기는 끝날 때까지 부모 스코프를 본다.
 template<class T, bool writable = false>
@@ -167,8 +360,22 @@ private:
 };
 
 struct BindingType : Type {
-    explicit BindingType(Type type, bool writable = false) : Type(std::move(type)), is_mutable(writable) {}
+    explicit BindingType(Type type, bool writable = false, Position declared = {})
+        : Type(std::move(type)), is_mutable(writable), position(declared) {}
     bool is_mutable;
+    Position position;
+    bool closure_capture = false;
+    bool captured_cell = false; // 내부 매개변수는 참조지만 소스의 바인딩은 소유한 캡처다.
+    // 대여한 대상(공유 Vec 원소, 그 원소의 열거형)의 패턴이 묶은 복사 가능한 스칼라다. 소스에서는 공유 참조로
+    // 보아 `*name`으로 읽을 수 있고, 값은 사본이다. 바인딩에만 붙으므로 `let`으로 옮겨 묶으면 사라진다.
+    bool borrowed_copy = false;
+    bool borrowed_pattern = false; // 대여한 대상의 패턴이 묶은 바인딩이다(타입과 무관하다).
+    bool borrowed_string = false;  // 그 바인딩이 빌린 String 페이로드다. 진단에 원래 타입을 적는다.
+    const Statement* checked_use = nullptr; // 읽어야 하는 지역 선언이다.
+    std::optional<std::int32_t> constant_i32{};
+    std::optional<std::uint32_t> constant_unsigned{};
+    std::optional<std::int64_t> constant_i64{};
+    std::optional<float> constant_f32{};
 };
 
 struct CellBindings {
@@ -182,22 +389,25 @@ using Callers = std::unordered_map<const Function*, std::vector<const Function*>
 using FunctionSet = std::unordered_set<const Function*>;
 FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);
 struct Effects {
-    FunctionSet output, input, tasks, live_io;
+    FunctionSet output, input, tasks, live_io, cell_writes;
     Callers callees;
     FunctionSet predicate_targets;
 };
-Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr, Effects* effects = nullptr);
-// Check a synchronous expression against already accepted module declarations and transitive effects.
+Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr, Effects* effects = nullptr,
+                 const MarkerIdentities* markers = nullptr);
+// 이미 승인한 모듈 선언과 간접 호출의 효과를 기준으로 동기 식을 검사한다.
 Analysis analyze_repl_cell(const Program& program, const Effects& effects, const Function& cell,
-                           CellBindings& staged, FunctionSet* required_pure = nullptr);
+                           CellBindings& staged, FunctionSet* required_pure = nullptr,
+                           const MarkerIdentities* markers = nullptr, const Analysis* compiled_cell = nullptr);
 void collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
-                         std::vector<Diagnostic>& diagnostics);
+                         std::vector<Diagnostic>& diagnostics, bool doc_omissions = false);
 // 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.
 bool analyze_document(const Program& program, Analysis& analysis);
-std::optional<int> execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
-                                   const RunOptions& options);
+EntryOutcome execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
+                             const RunOptions& options);
 
 // 진단이 검사된 타입에 쓰는 표기다. 예: f64[mg] 또는 Phi<str>.
 std::string type_spelling(const Type& type);
+std::string type_identity(const Type& type);
 
 } // namespace salus::detail

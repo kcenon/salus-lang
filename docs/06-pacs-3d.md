@@ -8,7 +8,7 @@
 
 ## 6.1 DICOM 데이터 모델
 
-시제품에서 재현할 수 있는 영상 관련 연산은 LPS·RAS 좌표 변환과 거리 계산, 정수 배열을 나눠 처리하는 타일 잡이다. JPEG-LS 프레임 복호화 실험은 C++ 비교 도구에서 잡 크기와 워커 배정을 바꿔 측정했다. DICOM 파일 파서, PACS 서비스와 화면 렌더러는 아래 제품 단계에 속한다. [좌표 실습](usage.md#ras와-lps를-맞춰-거리-계산하기) · [코덱 실험의 조건](prereg/thread-pool-jobs.md#jpeg-ls-프레임-복호화-비교)
+시제품에서 재현할 수 있는 영상 관련 연산은 LPS·RAS 좌표 변환과 거리 계산, 정수 배열을 나눠 처리하는 타일 잡이다. JPEG-LS 프레임 복호화 실험은 C++ 비교 도구에서 잡 크기와 워커 배정을 바꿔 측정했다. Salus로 쓴 루프백 실습은 합성 데이터로 C-ECHO와 비압축 CT C-STORE를 주고받고 PS3.10 파일을 보관하며, Study Root의 C-FIND·C-MOVE·C-GET으로 조회하고 가져온다([DICOM 실습](../examples/dicom/README.md)). 컴파일 타임 사전을 쓰는 DICOM 파일 파서, 제품 PACS 서비스와 화면 렌더러는 아래 제품 단계에 속한다. [좌표 실습](usage.md#ras와-lps를-맞춰-거리-계산하기) · [코덱 실험의 조건](prereg/thread-pool-jobs.md#jpeg-ls-프레임-복호화-비교)
 
 ```salus
 import med.dicom.{Dataset, Tag, tag};
@@ -170,10 +170,10 @@ let pseudo = ds.deidentify(
 ## 6.6 3D View Rendering: 좌표계를 타입으로
 
 ```salus
-// 공간(Space) 마커 타입
+import med.geometry.{Lps, Ras};
+// Lps는 DICOM의 Left-Posterior-Superior, Ras는 NIfTI·Slicer의 Right-Anterior-Superior 좌표계다(mm).
+// 예제에 필요한 다른 공간 마커는 지역에서 선언한다.
 struct Voxel;    // (i, j, k) 인덱스 공간
-struct Lps;      // DICOM 환자 좌표계(Left-Posterior-Superior, mm)
-struct Ras;      // NIfTI·Slicer 계열(Right-Anterior-Superior, mm)
 struct World;    // 렌더링 월드
 struct Screen;   // 화면 픽셀
 

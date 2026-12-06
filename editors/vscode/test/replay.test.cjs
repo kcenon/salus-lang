@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { spawn: spawnChild, spawnSync } = require("node:child_process");
-const { makeProfile, saveRecord, removeRecord, profiles, reportFileName, validReportPath, recordingMode, summaryMode,
+const { makeProfile, saveRecord, removeRecord, profiles, reportFileName, validReportPath, recordingMode, summaryMode, resultLabel,
   readRecordingInfo, INFO_MAX_BYTES, SUMMARY_MAX_BYTES, KILL_GRACE_MS, exploreReport } = require("../src/replay-profiles.cjs");
 
 const folder = path.resolve("스케줄 폴더");
@@ -46,6 +46,31 @@ test("independent saved outcomes survive retries, concurrent saves, deletion and
   await removeRecord(directory, key);
   assert.equal((await list()).length, 2);
   assert.equal((await profiles(directory, uri => uri === "file:///elsewhere")).length, 1);
+});
+
+test("checked entry results keep distinct saved names and reject contradictory metadata", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "salus-checked-entry-"));
+  t.after(() => fs.rm(directory, {recursive: true, force: true}));
+  const numeric = {...record, result: 1};
+  const err = {...numeric, resultKind: "Result<void>"};
+  const ok = {...err, result: 0};
+  await Promise.all([numeric, err, ok, {...err, result: 5}].map(item => saveRecord(directory, item)));
+  const saved = await profiles(directory, () => true, folder);
+  assert.equal(saved.length, 3);
+  assert.deepEqual(new Set(saved.map(item => item.config.name.match(/반환 (.*?) · /)[1])), new Set(["1", "Ok()", "Err"]));
+
+  const report = {status: "complete", runs: 1, fingerprint: record.fingerprint, outcomes: []};
+  const run = outcomes => exploreReport(async () => exited(0, JSON.stringify({...report, outcomes})), BASE, program);
+  const witness = {runs: 1, schedulePath: "v1", resultKind: err.resultKind};
+  assert.deepEqual((await run([{...witness, result: 0}, {...witness, result: 1}])).report.outcomes.map(resultLabel), ["Ok()", "Err"]);
+  await assert.rejects(run([{...witness, result: 2}]));
+  await assert.rejects(run([{...witness, result: 0, resultKind: "invalid"}]));
+
+  const info = {version: 1, engine: "native", input: "empty", events: 0, mainResult: "err"};
+  assert.equal(recordingMode(info), "debug");
+  assert.equal(summaryMode({...info, mainResult: "ok"}), "debug");
+  assert.equal(summaryMode({...info, mainResult: "invalid"}), undefined);
+  assert.equal(recordingMode({...info, interrupted: true}), undefined);
 });
 
 // 연결한 프로그램의 탐색 보고서는 UTF-8이 아닌 경로를 16진 표기와 "fileEncoding":"hex"로 준다.

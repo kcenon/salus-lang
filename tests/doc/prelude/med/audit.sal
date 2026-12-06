@@ -1,0 +1,4 @@
+module med.audit;
+
+// 문서의 Event 타입 이름을 연결한다. 원문이 명시하지 않은 페이로드 타입은 아직 선언하지 않는다.
+export enum Event {}

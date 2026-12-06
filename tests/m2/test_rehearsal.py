@@ -257,7 +257,7 @@ sys.stdin.buffer.read()
             with self.subTest(reason=reason, change=change):
                 processor = self.altered_admission(before_reply=change)
                 output = self.work / "failed.json"
-                # EOF and a complete nonmatching frame are given ample time to arrive.
+                # EOF와 일치하지 않는 완전한 프레임이 도착하기에 충분한 시간을 준다.
                 deadline = "50" if reason == "ack_timeout" else "5000"
                 report = self.verify(*case, "--processor", processor, "--ack-deadline-ms", deadline,
                                      "--output", output, code=2)

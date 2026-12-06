@@ -127,7 +127,7 @@ class Fixture:
                         return self.reply(503, None)
                 if action == "unavailable":
                     return self.reply(503, None)
-                # Evaluate the original condition only when the delayed request can commit.
+                # 지연된 요청이 커밋할 수 있게 됐을 때 원래 조건을 평가한다.
                 with store.lock:
                     prior = store.rows.get(rid)
                     if prior is None:
@@ -310,7 +310,7 @@ class NetworkRehearsal(unittest.TestCase):
         elapsed = rust["ack_timeout"]["elapsed_ns"]
         self.assertIs(type(elapsed), int)
         self.assertGreater(elapsed, 0)
-        # The second request is a cached replay; the paused second PUT belongs to the third request.
+        # 두 번째 요청은 저장한 응답의 재전송이다. 멈춘 두 번째 PUT은 세 번째 요청에서 시작했다.
         self.assertEqual(rust, {"status": "incomparable", "reason": "ack_timeout",
                                 "ack_timeout": {"request_ordinal": 3, "phase": "frame_wait",
                                                 "elapsed_ns": elapsed, "deadline_ms": 1500}})

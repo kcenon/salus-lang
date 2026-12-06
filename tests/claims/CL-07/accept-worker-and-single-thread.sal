@@ -1,0 +1,29 @@
+// claim: CL-07
+// rule: 네이티브 워커 풀(spawn_parallel)은 Send 복사 스칼라·단위 수량·문자열 값·고정 배열 전달을 허용하고, 단일 스레드 태스크(spawn)는 같은 스레드에서 Channel과 AtomicI32 공유를 허용한다.
+// out: worker-sum=18
+// out: single-thread=42
+module cl07_accept_worker_and_single_thread;
+
+fn compute(n: i32, dose: f64[mg], label: str, samples: [i32; 3]) -> i32 {
+    let bonus: i32 = if dose >= 5.0[mg] && text::byte_len(label) == 2 { 1 } else { 0 };
+    n + samples[0] + samples[1] + samples[2] + bonus
+}
+
+async fn notify(ch: Channel<i32>, counter: AtomicI32) {
+    counter.store(42);
+    ch.send(counter.load()).await;
+}
+
+async fn main() {
+    task::scope(async |s| {
+        s.spawn_parallel(compute(11, 5.0[mg], "ok", [1, 2, 3]), task::Priority::High);
+        let worker_result = s.join_next().await;
+        io::println(f"worker-sum={worker_result}");
+
+        let ch = channel::bounded(1);
+        let counter = AtomicI32::new(0);
+        s.spawn(notify(ch, counter));
+        let received = ch.recv().await;
+        io::println(f"single-thread={received}");
+    }).await;
+}

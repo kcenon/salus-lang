@@ -1,0 +1,15 @@
+module cl70_fails_array_past_end;
+// claim: CL-70
+// rule: 길이 3인 배열의 첨자 3(길이와 같은 값)은 범위 밖이므로 그 첨자에서 패닉하고 값을 돌려주지 않는다. 앞의 출력은 남고 호출 뒤의 출력은 없다. 위쪽 경계를 `>`로 잘못 비교해 길이와 같은 첨자를 통과시키는 결함을 가려낸다
+// out: before
+
+fn pick(values: [i32; 3], index: i32) -> i32 {
+    values[index] // fails: E_RUNTIME
+}
+
+fn main() {
+    let values: [i32; 3] = [10, 20, 30];
+    io::println("before");
+    io::println(pick(values, 3));
+    io::println("after");
+}

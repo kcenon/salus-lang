@@ -1,0 +1,26 @@
+{
+  "A1": {
+    "salus": ["first + window", "22[mg]"],
+    "rust": ["first + window", "Mass::new::<mass::milligram>(22.0)"]
+  },
+  "A2": {
+    "salus": ["mark.distance(anchor)", "7[mm]"],
+    "rust": ["mark.distance(&anchor)", "Length::new::<millimeter>(7.0)"]
+  },
+  "A3": {
+    "salus": ["log::info(id);", "log::info(\"accepted\");"],
+    "rust": ["log_info(id);", "log_info(\"accepted\");"]
+  },
+  "B1": {
+    "salus": ["finish - marker", "9[s]"],
+    "rust": ["finish - marker", "Time::new::<time::second>(9.0)"]
+  },
+  "B2": {
+    "salus": ["mark.distance(anchor)", "3[mm]"],
+    "rust": ["mark.distance(&anchor)", "Length::new::<millimeter>(3.0)"]
+  },
+  "B3": {
+    "salus": ["    let alias = id.clone();\n    log::info(f\"stage [{alias}] {label}\");", "    log::info(\"stage ready\");"],
+    "rust": ["log_info(format!(\"stage [{}] {}\", id.clone(), label));", "log_info(\"stage ready\");"]
+  }
+}

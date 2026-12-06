@@ -13,11 +13,11 @@ namespace salus::live_io {
 enum class Op : std::int32_t {
     BytesNew, BytesFromText, BytesLen, BytesGet, BytesPush, BytesClear,
     Listen, Port, Accept, Connect, Read, Write,
-    BytesToText, FileRead, FilePublishNew,
+    BytesToText, FileRead, FilePublishNew, TryConnect, ConnectStatus,
 };
 
 constexpr bool may_block(Op op) {
-    return op == Op::Accept || op == Op::Connect || op == Op::Read || op == Op::Write ||
+    return op == Op::Accept || op == Op::Connect || op == Op::TryConnect || op == Op::Read || op == Op::Write ||
            op == Op::FileRead || op == Op::FilePublishNew;
 }
 

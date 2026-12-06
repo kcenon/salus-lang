@@ -1,0 +1,14 @@
+module cl19_reject_int_hole;
+// claim: CL-19
+// rule: 두 범위 사이에 0 하나가 빠졌다. 끝을 포함하지 않는 범위와 포함하는 범위의 경계다
+
+fn sign(value: i32) -> str {
+    match value { // reject: E_MATCH
+        -2147483648..0 => "negative",
+        1..=2147483647 => "positive",
+    }
+}
+
+fn main() {
+    io::println(sign(5));
+}

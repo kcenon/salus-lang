@@ -1,0 +1,13 @@
+module cl11_reject_argument;
+// claim: CL-11
+// rule: LPS 점을 받는 함수에 RAS 점을 넘길 수 없다. 인자 전달에서 좌표계를 비교하지 않는 결함을 가려낸다
+
+fn gap(a: Point3<Lps>, b: Point3<Lps>) -> f64[mm] {
+    a.distance(b)
+}
+
+fn main() {
+    let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    let q = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);
+    io::println(gap(p, q) == 0.0[mm]); // reject: E_SPACE
+}

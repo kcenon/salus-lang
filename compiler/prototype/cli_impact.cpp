@@ -2,6 +2,7 @@
 #include "analysis.hpp"
 #include "cli_file.hpp"
 #include "git_history.hpp"
+#include "modules.hpp"
 #include "reload_interface.hpp"
 #include "trace_site.hpp"
 
@@ -17,6 +18,7 @@ struct Unit {
     std::map<std::string, const Function*> functions;
 
     explicit Unit(const std::string& source) : program(parse(source)) {
+        modules::link_standard(program);
         detail::analyze(program, false, &callers);
         for (const auto& fn : program.functions) functions.emplace(fn.name, &fn);
         for (const auto& s : program.structures)

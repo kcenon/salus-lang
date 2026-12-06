@@ -5,7 +5,7 @@
 //   import a.b.c;   →   모듈 뿌리/a/b/c.sal   (그 파일은 `module a.b.c;`를 선언해야 한다)
 //
 // 모듈 뿌리는 시작 소스가 있는 디렉터리 하나다. .salproj에서는 entry 소스의 디렉터리다.
-// std·med로 시작하는 import는 내장 라이브러리 이름이므로 파일에서 찾지 않는다.
+// std·med로 시작하는 import는 파일에서 찾지 않는다. med.geometry는 처리계에 포함한 표준 선언을 연결한다.
 // 같은 이름의 모듈은 한 번만 읽고(다이아몬드 import), 순환은 순환을 닫는 import에서 보고한다.
 
 #include "syntax.hpp"
@@ -33,11 +33,26 @@ struct File {
 // root가 없으면(디렉터리 없는 이름으로 받은 표준 입력) 로컬 import를 E_MODULE_UNSUPPORTED로 거부한다.
 void link(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files);
 
+// 문서 전용 타입 검사에서 라이브러리 import에 명시적으로 제공하는 소스다.
+struct DocPrelude {
+    std::string module;
+    std::string path;
+};
+void link_doc(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files,
+              const std::optional<DocPrelude>& prelude, const DocModules& modules, bool doc_omissions);
+
 // 가져온 모듈의 원문을 경로로 얻는다. 없으면 nullopt(E_MODULE_NOT_FOUND)다. 위 link는 디스크에서 읽는다.
 // 핫 리로드는 이미 읽어 둔 후보 바이트만 내주는 함수를 넘겨, 디스크를 두 번 읽지 않고 같은 로더로 연결한다.
 using Reader = std::function<std::optional<std::string>(const std::string& path)>;
+// 후보 경로가 존재하는지 확인하고, 필요할 때만 현재 소스 집합에서 그 선언을 미리 읽는다.
+// 접근할 수 없는 기존 경로와 없는 경로는 다르게 처리한다.
+struct Probe {
+    bool present = false;
+    std::optional<std::string> text{};
+};
+using Prober = std::function<Probe(const std::string& module, const std::string& path, bool declarations)>;
 void link(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files,
-          const Reader& read);
+          const Reader& read, const Prober& probe = {});
 
 // 파일에서 읽은 text를 시작 소스로 파싱하고 연결한다. root를 생략하면 path가 있는 디렉터리가 모듈 뿌리다.
 // test·trace가 디렉터리의 각 소스를 독립 프로그램으로 다룰 때 쓴다. files는 위 link와 같이 채운다.
@@ -46,12 +61,19 @@ Program load(const std::string& path, std::string text, const std::optional<std:
 
 // 시작 소스의 첫 로컬 import 위치다. 로컬 모듈을 아직 지원하지 않는 명령은 이 위치에서 거부한다.
 std::optional<Position> first_local_import(const Program& program);
+bool imports_standard_geometry(const Program& program);
+// 파일 시스템에서 import를 읽지 않는 문맥에서 내장 선언을 연결한다.
+void link_standard(Program& program);
 
 // 연결한 모든 소스의 내용을 식별한다. 소스가 하나면 replay::source_digest와 같다.
 std::string digest(const std::vector<File>& files);
 
-// Resolve a member of an already-linked module through its named re-export, if present.
-// The caller still checks the originating declaration and its visibility.
+// 비공개 import는 그것을 선언한 소스에서 찾는다.
+const LinkedExport* selected_member(const std::vector<LinkedModule>& graph, std::uint32_t file,
+                                    const std::string& name);
+
+// 이미 연결한 모듈에서 이름을 지정해 재수출한 항목이 있으면 그 원래 멤버를 찾는다.
+// 원래 선언과 공개 범위는 호출자가 계속 검사한다.
 std::pair<std::uint32_t, std::string> member_origin(const std::vector<LinkedModule>& graph, std::uint32_t module,
                                                    const std::string& name, LinkedExport::Kind kind);
 

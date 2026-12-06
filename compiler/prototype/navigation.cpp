@@ -13,7 +13,8 @@ namespace salus::navigation {
 namespace {
 
 // LSP SymbolKind 값이다. ID는 이 단일 소스 스냅샷에만 한정된다.
-enum SymbolKind { Method = 6, Field = 8, Enum = 10, FunctionSymbol = 12, Variable = 13, EnumMember = 22, Struct = 23 };
+enum SymbolKind { Method = 6, Field = 8, Enum = 10, FunctionSymbol = 12, Variable = 13, ConstantSymbol = 14,
+                  EnumMember = 22, Struct = 23, TypeParameter = 26 };
 struct Symbol {
     std::string name, detail;
     SymbolKind kind;
@@ -46,10 +47,18 @@ Span token(Position p, std::size_t length) {
 
 std::string signature(const Function& fn) {
     if (fn.name.starts_with('~')) return fn.name + "()";
-    std::string s = std::string(fn.is_async ? "async fn " : "fn ") + fn.name + "(";
+    std::string s = std::string(fn.is_constexpr ? "constexpr fn " : fn.is_async ? "async fn " : "fn ") + fn.name;
+    if (fn.type_parameter && !fn.uses_receiver_type_parameter) {
+        s += "<" + fn.type_parameter->name;
+        if (fn.type_bound) s += ": " + fn.type_bound->name;
+        s += ">";
+    }
+    s += "(";
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         if (i) s += ", ";
-        s += fn.params[i].name + ": " + fn.params[i].type.name;
+        s += i == 0 && fn.has_receiver() ?
+            (fn.mutable_receiver() ? "&mut self" : fn.borrowed_receiver() ? "&self" : "self") :
+            fn.params[i].name + ": " + fn.params[i].type.name;
     }
     return s + ") -> " + fn.result.name;
 }
@@ -72,10 +81,25 @@ class Index {
 public:
     Index(const Program& program, const Syntax& syntax, const detail::Analysis& analysis)
         : program_(program), syntax_(syntax), analysis_(analysis) {
+        for (const Constant& constant : program.constants) {
+            if (constant.pos.file != 0) continue;
+            const int id = add(constant.name, "const " + constant.name + ": " + constant.type.name,
+                               ConstantSymbol, constant.pos);
+            declare(constants_, constant.name, id);
+        }
         for (const Structure& s : program.structures) {
             if (s.pos.file != 0) continue;
-            const int id = add(s.name, (s.variants ? "enum " : "struct ") + s.name, s.variants ? Enum : Struct, s.pos);
+            const auto parameter = s.type_parameter ? "<" + s.type_parameter->name + ">" : "";
+            const auto description = s.range_type ? "type " + s.name + " = " + s.range_type->base.name :
+                (s.variants ? "enum " : "struct ") + s.name + parameter;
+            const int id = add(s.name, description,
+                               s.variants ? Enum : Struct, s.pos);
             declare(structures_, s.name, id);
+            if (s.type_parameter) {
+                const auto& binder = *s.type_parameter;
+                const int symbol = add(binder.name, "type parameter " + binder.name, TypeParameter, binder.pos, id);
+                marker_symbols_[binder.name].emplace_back(Span{symbols[symbol].selection.end, symbols[id].range.end}, symbol);
+            }
             if (s.variants) for (const EnumVariant& v : *s.variants) {
                 const std::string path = s.name + "::" + v.name.name;
                 const int member = add(v.name.name, path, EnumMember, v.name.pos, id);
@@ -88,7 +112,8 @@ public:
             }
             if (s.destructor) add_function(*s.destructor, id);
         }
-        for (const Function& fn : program.functions) if (fn.pos.file == 0) add_function(fn, -1);
+        for (const Function& fn : program.functions)
+            if (fn.pos.file == 0) add_function(fn, lookup(structures_, fn.associated_type));
         for (const auto& [pos, test] : syntax.incomplete_tests) {
             auto& symbol = symbols[add(test.name, "#[test] fn " + test.name, FunctionSymbol, pos)];
             symbol.test = true;
@@ -101,6 +126,8 @@ public:
                 qualifiers.emplace(file, name);
                 direct_.insert(file);
             }
+            for (const auto& [name, item] : program.modules.front().selections)
+                direct_.insert(item.via);
             std::map<std::pair<std::uint32_t, std::string>, const detail::StructInfo*> nominal_types;
             for (const auto& [_, info] : analysis_.structures) {
                 if (!info.decl || !info.decl->exported) continue;
@@ -115,13 +142,27 @@ public:
                     const auto origin = nominal_types.find({item.owner, item.member});
                     if (origin != nominal_types.end()) imported_types.emplace(qualifier + "::" + name, origin->second);
                 }
-            for (const auto& [name, item] : program.modules.front().reexports) {
+            const auto& selections = program.modules.front().selections;
+            for (const auto& [name, item] : selections) {
+                if (item.kind != LinkedExport::Kind::Type) continue;
+                const auto origin = nominal_types.find({item.owner, item.member});
+                if (origin != nominal_types.end()) imported_types.emplace(name, origin->second);
+            }
+            const auto import_occurrences = [&](const std::string& name, const LinkedExport& item) {
                 std::optional<Span> definition;
-                if (item.via == item.owner || direct_.contains(item.owner)) {
+                std::string detail;
+                const bool builtin = program.standard_geometry == item.owner;
+                if (item.via == item.owner || (!builtin && direct_.contains(item.owner))) {
                     if (item.kind == LinkedExport::Kind::Type) {
                         const auto origin = nominal_types.find({item.owner, item.member});
-                        if (origin != nominal_types.end()) definition = token(origin->second->decl->pos, item.member.size());
-                    } else {
+                        if (builtin) detail = "struct med.geometry::" + item.member;
+                        else if (origin != nominal_types.end()) definition = token(origin->second->decl->pos, item.member.size());
+                    } else if (item.kind == LinkedExport::Kind::Constant) {
+                        const auto constant = std::ranges::find_if(program.constants, [&](const Constant& c) {
+                            return c.exported && c.pos.file == item.owner && c.name == item.member;
+                        });
+                        if (constant != program.constants.end()) definition = token(constant->pos, item.member.size());
+                    } else if (item.kind == LinkedExport::Kind::Function) {
                         const auto fn = std::ranges::find_if(program.functions, [&](const Function& f) {
                             return f.exported && f.pos.file == item.owner && f.name == item.member;
                         });
@@ -131,21 +172,43 @@ public:
                     const auto& next = program.modules.at(item.via).reexports.at(item.imported.name);
                     definition = token(next.binding, item.imported.name.size());
                 }
-                use(item.imported.pos, item.imported.name, -1, {}, definition);
-                if (item.binding != item.imported.pos) use(item.binding, name, -1, {}, definition);
+                use(item.imported.pos, item.imported.name, -1, detail, definition);
+                if (item.binding != item.imported.pos) use(item.binding, name, -1, detail, definition);
+            };
+            for (const auto& [name, item] : program.modules.front().reexports) import_occurrences(name, item);
+            for (const auto& imported : program.imports) {
+                if (!imported.selective() && imported.reexports.empty()) {
+                    const auto linked = selections.find(std::string(imported.qualifier()));
+                    if (linked != selections.end() && linked->second.imported.pos == imported.member_pos)
+                        import_occurrences(linked->first, linked->second);
+                }
+                for (const auto& member : imported.selections) {
+                    const auto& name = member.binding().name;
+                    const auto linked = selections.find(name);
+                    if (linked != selections.end()) import_occurrences(name, linked->second);
+                }
             }
         }
-        for (const FieldName& type : syntax_.type_names) {
-            const auto found = imported_types.find(type.name);
-            if (found == imported_types.end()) use(type.pos, type.name, lookup(structures_, type.name));
-            else {
-                const auto& info = *found->second;
-                use(type.pos, last_name(type.name), -1, (info.decl->variants ? "enum " : "struct ") +
-                    info.module + "::" + info.decl->name, foreign_definition(type.name, info.decl->pos, info.decl->name));
+        const auto type_occurrences = [&] {
+            for (const FieldName& type : syntax_.type_names) {
+                const int local = local_marker(type.pos, type.name);
+                const auto found = imported_types.find(type.name);
+                if (local >= 0) use(type.pos, type.name, local);
+                else if (found == imported_types.end()) use(type.pos, type.name, lookup(structures_, type.name));
+                else {
+                    const auto& info = *found->second;
+                    use(type.pos, last_name(type.name), -1, (info.decl->variants ? "enum " : "struct ") +
+                        info.module + "::" + info.decl->name, foreign_definition(type.name, info.decl->pos, info.decl->name));
+                }
             }
-        }
+        };
+        if (syntax_.local_type_ends.empty()) type_occurrences();
+        for (const Constant& constant : program.constants)
+            if (constant.pos.file == 0 && constant.initializer)
+                expression(*constant.initializer, Scope{}, lookup(constants_, constant.name));
         for (const Function& fn : program.functions) if (fn.pos.file == 0) body(fn);
         for (const Structure& s : program.structures) if (s.pos.file == 0 && s.destructor) body(*s.destructor);
+        if (!syntax_.local_type_ends.empty()) type_occurrences();
     }
 
     std::vector<Symbol> symbols;
@@ -162,12 +225,33 @@ private:
         const auto it = analysis_.exprs.find(&e);
         return it == analysis_.exprs.end() ? nullptr : &it->second;
     }
-    // From another module, reveal at most a directly imported facade. If the original
-    // declaration is independently imported, the editor can validate its path directly.
+    int local_marker(Position at, const std::string& name) const {
+        const auto found = marker_symbols_.find(name);
+        if (found == marker_symbols_.end()) return -1;
+        const auto& declarations = found->second;
+        for (auto it = declarations.rbegin(); it != declarations.rend(); ++it)
+            if (it->first.start <= at && at < it->first.end) return it->second;
+        return -1;
+    }
+    bool variant_shadowed(const std::string& path, Position at) const {
+        const auto separator = path.find("::");
+        return separator != path.npos && path.find("::", separator + 2) == path.npos &&
+            local_marker(at, path.substr(0, separator)) >= 0;
+    }
+    // 다른 모듈에서는 직접 가져온 모듈의 재수출까지만 보여 준다. 원래 선언이 있는 모듈도
+    // 별도로 가져왔다면 편집기가 그 경로를 직접 검증할 수 있다.
     std::optional<Span> foreign_definition(const std::string& path, Position original, const std::string& name) const {
-        if (direct_.contains(original.file)) return token(original, name.size());
+        if (program_.standard_geometry != original.file && direct_.contains(original.file))
+            return token(original, name.size());
         const auto sep = path.find("::");
-        if (sep == path.npos || program_.modules.empty()) return std::nullopt;
+        if (program_.modules.empty()) return std::nullopt;
+        if (sep == path.npos) {
+            const auto* selected = modules::selected_member(program_.modules, 0, path);
+            if (!selected || selected->via == original.file ||
+                selected->owner != original.file || selected->member != name) return std::nullopt;
+            const auto& upstream = program_.modules.at(selected->via).reexports.at(selected->imported.name);
+            return token(upstream.binding, selected->imported.name.size());
+        }
         const auto& imports = program_.modules.front().imports;
         const auto module = imports.find(path.substr(0, sep));
         if (module == imports.end()) return std::nullopt;
@@ -178,13 +262,14 @@ private:
         return token(item->second.binding, member.size());
     }
     std::optional<Span> foreign_field(const Structure& structure, std::size_t index) const {
-        if (!direct_.contains(structure.pos.file) || index >= structure.fields.size()) return std::nullopt;
+        if (program_.standard_geometry == structure.pos.file || !direct_.contains(structure.pos.file) ||
+            index >= structure.fields.size()) return std::nullopt;
         const Parameter& member = structure.fields[index];
         return member.exported ? std::optional{token(member.pos, member.name.size())} : std::nullopt;
     }
 
     int add(const std::string& name, std::string description, SymbolKind kind, Position key, int parent = -1) {
-        const Span selection = token(name_pos(key), name.size() - (kind == Method ? 1 : 0));
+        const Span selection = token(name_pos(key), name.size() - (kind == Method && name.starts_with('~') ? 1 : 0));
         const auto extent = syntax_.declarations.find(key);
         const int id = static_cast<int>(symbols.size());
         symbols.push_back({name, std::move(description), kind, selection,
@@ -197,7 +282,10 @@ private:
             occurrences.push_back({token(p, name.size()), id, false, std::move(description), definition});
     }
     void add_function(const Function& fn, int parent) {
-        const int id = add(fn.name, signature(fn), parent < 0 ? FunctionSymbol : Method, fn.pos, parent);
+        const bool associated = !fn.associated_type.empty();
+        const bool method = fn.has_receiver() || fn.name.starts_with('~');
+        const int id = add(associated ? last_name(fn.name) : fn.name, signature(fn),
+                           method ? Method : FunctionSymbol, fn.pos, parent);
         symbols[id].test = fn.is_test;
         symbols[id].verifies = fn.trace.verifies;
         function_ids_.emplace(&fn, id);
@@ -213,7 +301,11 @@ private:
         Scope scope;
         for (const Parameter& p : fn.params) {
             if (p.name == "self") scope.locals.emplace(p.name, symbols[parent].parent); // 암시적 소멸자 수신자다.
-            else local(scope, p.name, p.name + ": " + p.type.name, p.pos, parent);
+            else {
+                local(scope, p.name, p.name + ": " + p.type.name, p.pos, parent);
+                if (fn.type_bound && fn.type_parameter && p.type.name == fn.type_parameter->name)
+                    callback_parameters_.insert(*scope.find(p.name));
+            }
         }
         for (const Contract& c : fn.contracts) {
             Scope predicate{&scope, {}};
@@ -224,6 +316,11 @@ private:
     }
     void statements(const std::vector<Statement>& list, Scope& scope, int parent) {
         for (const Statement& st : list) {
+            if (st.function) {
+                add_function(*st.function, parent);
+                body(*st.function);
+                continue;
+            }
             for (const Expr& e : st.values) expression(e, scope, parent);
             if (st.kind == Statement::Kind::LetElse) {
                 Scope matched{&scope, {}};
@@ -234,10 +331,21 @@ private:
                 }
                 continue;
             }
+            if (st.kind == Statement::Kind::LocalStructure) {
+                const auto end = syntax_.local_type_ends.find(st.pos);
+                if (end != syntax_.local_type_ends.end()) {
+                    const auto description = st.range_type ? "type " + st.name + " = " + st.range_type->base.name :
+                        "struct " + st.name;
+                    const int id = add(st.name, description, Struct, st.pos, parent);
+                    marker_symbols_[st.name].emplace_back(Span{symbols[id].range.end, end->second}, id);
+                }
+                continue;
+            }
             if (st.kind != Statement::Kind::Let) continue;
             const auto checked = analysis_.locals.find(&st);
             std::string type = checked == analysis_.locals.end() ? st.annotation.name : detail::type_spelling(checked->second);
-            local(scope, st.name, (st.is_mutable ? "var " : "let ") + st.name + (type.empty() ? "" : ": " + type), st.pos, parent);
+            const char* keyword = st.is_const ? "const " : st.is_mutable ? "var " : "let ";
+            local(scope, st.name, keyword + st.name + (type.empty() ? "" : ": " + type), st.pos, parent);
         }
     }
     int field(const std::string& structure, const std::string& name) const {
@@ -253,7 +361,7 @@ private:
     }
     void pattern_local(const Pattern& p, Scope& scope, int parent, bool writable, const detail::Type* type = nullptr) {
         const auto checked = analysis_.patterns.find(&p);
-        if (p.kind == Pattern::Kind::Binding) {
+        if (p.kind == Pattern::Kind::Binding && !analysis_.pattern_variant(p)) {
             if (const auto known = scope.locals.find(p.path); known != scope.locals.end()) {
                 use(p.pos, p.path, known->second);
                 return;
@@ -262,12 +370,24 @@ private:
             const auto description = type ? p.path + ": " + detail::type_spelling(*type) : p.path;
             local(scope, p.path, writable ? "var " + description : description, p.pos, parent);
         }
-        if (p.kind == Pattern::Kind::Variant) use_variant(p.path, p.pos, p.variant_pos);
+        const bool shadowed = p.kind == Pattern::Kind::Variant && variant_shadowed(p.path, p.pos);
+        if (checked != analysis_.patterns.end() && !checked->second.builtin_owner.empty()) {
+            const std::string owner(checked->second.builtin_owner);
+            if (p.path.starts_with(owner + "::")) use(p.pos, owner, -1, owner);
+            const auto& name = checked->second.variant->decl->name.name;
+            use(p.variant_pos, name, -1, owner + "::" + name);
+        } else if (p.kind == Pattern::Kind::Variant && !shadowed && p.path.find("::") != p.path.npos) {
+            use_variant(p.path, p.pos, p.variant_pos);
+        }
         for (std::size_t i = 0; i < p.fields.size(); ++i) {
             const auto& f = p.fields[i];
-            if (!f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
-            const detail::Type* child = checked == analysis_.patterns.end() ? nullptr :
-                &checked->second.variant->fields.at(checked->second.fields[i]);
+            if (!shadowed && !f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
+            const detail::Type* child = nullptr;
+            if (checked != analysis_.patterns.end()) {
+                const auto& info = checked->second;
+                if (info.tuple) child = &info.tuple->fields.at(i);
+                if (info.variant) child = &info.variant->fields.at(info.fields[i]);
+            }
             pattern_local(f.pattern, scope, parent, writable, child);
         }
     }
@@ -294,49 +414,96 @@ private:
             expression(e.args.back(), nested, parent);
             return;
         }
-        if (e.kind == K::Block) {
+        const detail::ExprInfo* info = checked(e);
+        if (e.kind == K::Block || e.kind == K::Closure || e.kind == K::MoveClosure || e.kind == K::AsyncMove ||
+            e.closure_invocation) {
+            if (e.closure_invocation)
+                for (const Expr& arg : e.args) expression(arg, scope, parent);
             Scope nested{&scope, {}};
-            statements(e.body, nested, parent);
+            const auto& params = info && info->closure && e.closure_invocation ? info->closure->body.params : e.params;
+            for (const auto& param : params)
+                local(nested, param.name, param.type.name.empty() ? param.name : param.name + ": " + param.type.name,
+                      param.pos, parent);
+            const auto& body = info && info->closure ? info->closure->body.body : e.body;
+            statements(body, nested, parent);
             return;
         }
         for (const Expr& arg : e.args) expression(arg, scope, parent);
-        const detail::ExprInfo* info = checked(e);
         const detail::Type* type = info ? &info->type : nullptr;
-        if ((e.kind == K::Name || e.kind == K::Call || e.kind == K::Construct) && variants_.contains(e.text)) {
+        if (e.kind == K::Call && info && info->closure) {
+            if (const int* id = scope.find(e.text)) use(name_pos(e.pos), e.text, *id);
+        } else if (info && info->variant && detail::is_option(info->type)) {
+            if (e.text.starts_with("Option::")) use(e.pos, "Option", -1, "Option");
+            use(name_pos(e.pos), info->variant->decl->name.name, -1, e.text + " -> " + detail::type_spelling(info->type));
+        } else if ((e.kind == K::Name || e.kind == K::Call || e.kind == K::Construct) &&
+                   variants_.contains(e.text) && !variant_shadowed(e.text, e.pos)) {
             use_variant(e.text, e.pos, name_pos(e.pos));
             for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
         } else if (e.kind == K::Name) {
-            if (const int* id = scope.find(e.text))
+            if (info && info->constant) {
+                const Constant& constant = *info->constant;
+                if (constant.pos.file == 0) use(e.pos, e.text, lookup(constants_, constant.name));
+                else
+                    use(name_pos(e.pos), last_name(e.text), -1,
+                        "const " + program_.modules.at(constant.pos.file).name + "::" + constant.name + ": " +
+                        detail::type_spelling(info->type), foreign_definition(e.text, constant.pos, constant.name));
+            } else if (const int* id = scope.find(e.text))
                 use(e.pos, e.text, *id, e.text == "self" && type ? "self: " + detail::type_spelling(*type) : "");
         } else if (e.kind == K::Construct) {
-            if (type && type->kind == detail::Kind::Struct && type->structure->decl->pos.file != 0) {
+            const std::string path = e.text.substr(0, e.text.find("::<"));
+            const int local = local_marker(e.pos, path);
+            if (local >= 0) {
+                use(e.pos, path, local);
+            } else if (type && type->kind == detail::Kind::Struct && type->structure->decl->pos.file != 0) {
                 const Structure& decl = *type->structure->decl;
                 const bool imported_struct = !info->variant && decl.exported;
-                use(name_pos(e.pos), last_name(e.text), -1, detail::type_spelling(*type),
-                    imported_struct ? foreign_definition(e.text, decl.pos, decl.name) : std::nullopt);
+                use(name_pos(e.pos), last_name(path), -1, detail::type_spelling(*type),
+                    imported_struct ? foreign_definition(path, decl.pos, decl.name) : std::nullopt);
                 if (imported_struct) for (std::size_t i = 0; i < e.fields.size(); ++i) {
                     const auto& f = e.fields[i];
                     use(f.pos, f.name, -1, {}, foreign_field(decl, info->field_indices.at(i)));
                 }
             } else {
-                use(e.pos, e.text, lookup(structures_, e.text));
-                for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
+                const bool specialized = type && type->kind == detail::Kind::Struct && type->structure->type_argument;
+                use(e.pos, path, lookup(structures_, path), specialized ? detail::type_spelling(*type) : "");
+                for (const FieldName& f : e.fields) use(f.pos, f.name, field(path, f.name));
             }
         } else if (e.kind == K::Field) {
             const auto* receiver = checked(e.args.front());
             if (receiver && receiver->type.kind == detail::Kind::Struct) {
                 const Structure& decl = *receiver->type.structure->decl;
-                if (decl.pos.file == 0) use(e.pos, e.text, field(decl.name, e.text));
+                if (receiver->type.structure->tuple && type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type));
+                else if (decl.pos.file == 0) use(e.pos, e.text, field(decl.name, e.text));
                 else if (type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type),
                                    foreign_field(decl, info->field_index));
             }
         } else if (e.kind == K::Call || e.kind == K::Method) {
-            const int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
+            int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
+            if (e.kind == K::Call && !e.closure_invocation)
+                if (const int* local = scope.find(e.text); local &&
+                    ((info && info->closure) || callback_parameters_.contains(*local))) target = *local;
+            const Function* source = info ? (info->method_template ? info->method_template : info->callee) : nullptr;
+            if (source) {
+                const auto it = function_ids_.find(source);
+                if (it != function_ids_.end()) target = it->second;
+            }
             std::optional<Span> definition;
-            if (info && info->callee && info->callee->exported)
-                definition = foreign_definition(e.text, info->callee->pos, info->callee->name);
-            use(name_pos(e.pos), last_name(e.text), target,
-                target < 0 && type ? e.text + " -> " + detail::type_spelling(*type) : "", definition);
+            if (source && source->exported) {
+                const Function& callee = *source;
+                definition = foreign_definition(e.text, callee.pos, last_name(callee.name));
+                // 간접 공개된 연관 함수는 실제 모듈 대신 접근에 사용한 타입 재수출을 보여 준다.
+                if (!definition && !callee.associated_type.empty())
+                    definition = foreign_definition(e.text.substr(0, e.text.rfind("::")), callee.pos,
+                                                    callee.associated_type);
+            }
+            std::string description;
+            if (type && (target < 0 || info->method_template)) {
+                description = e.text;
+                if (e.method_type_argument) description += "::<" + e.method_type_argument->name + ">";
+                description += " -> " + (info->builtin == detail::Builtin::StringFrom ?
+                    "String" : detail::type_spelling(*type));
+            }
+            use(name_pos(e.pos), last_name(e.text), target, std::move(description), definition);
         } else if (type && (e.kind == K::Number || e.kind == K::Boolean)) {
             use(e.pos, e.text, -1, detail::type_spelling(*type));
         }
@@ -345,10 +512,12 @@ private:
     const Program& program_;
     const Syntax& syntax_;
     const detail::Analysis& analysis_;
-    Names functions_, structures_, variants_;
+    Names functions_, structures_, variants_, constants_;
     std::set<std::uint32_t> direct_;
     std::map<std::string, Names> fields_;
+    std::map<std::string, std::vector<std::pair<Span, int>>> marker_symbols_;
     std::map<const Function*, int> function_ids_;
+    std::set<int> callback_parameters_;
 };
 
 std::string json_position(Position p) {
@@ -359,6 +528,8 @@ struct DefinitionSource {
     std::map<Position, Position> positions;
     std::string digest;
 
+    // 저장 원문의 파서 좌표를 LSP의 UTF-16 좌표로 옮긴다. 편집기와 나눌 해시도
+    // BOM과 줄바꿈 차이를 없앤 텍스트에서 만들되 요청한 위치를 모두 찾은 경우에만 보낸다.
     void locate(std::string_view saved, std::uint32_t file) {
         if (!valid_utf8(saved)) return;
         if (saved.starts_with("\xEF\xBB\xBF")) saved.remove_prefix(3);
@@ -405,11 +576,16 @@ void inspect(std::string_view source, std::ostream& output, const std::optional<
     Program program = parse_document(source, syntax);
     const auto local_functions = program.functions.size(), local_structures = program.structures.size();
     std::vector<modules::File> files(1);
+    const auto link_standard = [&] {
+        files.resize(1);
+        try { modules::link_standard(program); }
+        catch (const Diagnostic&) { /* 편집 중에도 파싱할 수 있는 다른 선언은 보존한다. */ }
+    };
     if (module_root && modules::first_local_import(program)) {
         // 방문이 모두 끝난 뒤에만 로더가 선언을 합친다. 실패하면 편집 버퍼의 부분 구문을 그대로 검사한다.
         try { modules::link(program, module_root, files, module_source); }
-        catch (const Diagnostic&) { /* 편집 중 없거나 깨진 의존성이 있을 수 있다. */ }
-    }
+        catch (const Diagnostic&) { link_standard(); }
+    } else link_standard();
     detail::Analysis analysis;
     if (!detail::analyze_document(program, analysis) && !program.modules.empty()) {
         // 가져온 선언이 전체 분석을 막아도 현재 문서의 구문과 독립적으로 검사할 수 있는 본문은 보존한다.
@@ -417,6 +593,9 @@ void inspect(std::string_view source, std::ostream& output, const std::optional<
         program.functions.resize(local_functions);
         program.structures.resize(local_structures);
         program.modules.clear();
+        program.standard_geometry.reset();
+        program.standard_geometry_only = false;
+        link_standard();
         detail::analyze_document(program, analysis);
     }
     const Index index(program, syntax, analysis);

@@ -1,0 +1,25 @@
+module bench.parallel_cpu_jobs;
+
+fn work(seed: i32) -> i32 {
+    var i: i32 = 0;
+    var acc: i32 = seed;
+    while i < 15000000 {
+        acc = (acc + (i % 7)) % 1000003;
+        i += 1;
+    }
+    acc
+}
+
+async fn main() {
+    task::scope(async |s| {
+        s.spawn_parallel(work(1));
+        s.spawn_parallel(work(2));
+        s.spawn_parallel(work(3));
+        s.spawn_parallel(work(4));
+        let a = s.join_next().await;
+        let b = s.join_next().await;
+        let c = s.join_next().await;
+        let d = s.join_next().await;
+        io::println(f"{a + b + c + d}");
+    }).await;
+}

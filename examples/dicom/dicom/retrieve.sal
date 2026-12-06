@@ -1,0 +1,208 @@
+module dicom.retrieve;
+
+import dicom.wire;
+import dicom.ul;
+import dicom.dimse;
+import dicom.dataset;
+import dicom.storage;
+import dicom.query;
+import dicom.qr_command;
+
+export fn read_destinations(output: &mut Bytes) -> bool {
+    let count = wire::decimal(wire::input_line(), 64);
+    if count < 0 {
+        return false;
+    }
+    for _ in 0..count {
+        let title = wire::read_ae_title();
+        let port = wire::read_port();
+        if title == "" || port == 0 || destination_port(output, title) != 0 {
+            return false;
+        }
+        let size = text::byte_len(title);
+        let encoded = bytes::from_text(title, size);
+        bytes::push(output, size);
+        wire::append_integer(output, port, 2, true);
+        wire::append_slice(output, encoded, 0, size);
+        bytes::drop(encoded);
+    }
+    true
+}
+
+export fn destination_port(table: &mut Bytes, title: str) -> i32 {
+    let size = bytes::len(table);
+    var offset: i32 = 0;
+    while offset < size {
+        let length = bytes::get(table, offset);
+        if wire::matches_text(table, offset + 3, length, title) {
+            return wire::integer(table, offset + 1, 2, true, 65535);
+        }
+        offset += 3 + length;
+    }
+    0
+}
+
+export struct Operation {
+    export service: i32;
+    export context: i32;
+    export id: i32;
+    export maximum: i32;
+    export ct_scp: bool;
+    export calling_title: str;
+    export called_title: str;
+    export priority: i32;
+    export destination: str;
+}
+
+export fn respond(stream: &mut TcpStream, operation: &Operation, status: i32, identifier: &mut Bytes,
+    completed: i32, failed: i32, warning: i32) -> bool {
+    let has_data = bytes::len(identifier) > 0;
+    let command = bytes::new(dimse::maximum_command());
+    qr_command::response(command, operation.service, operation.id, status, has_data, 0, completed, failed, warning);
+    let sent = dimse::send_command(stream, command, operation.context, operation.maximum);
+    bytes::drop(command);
+    sent && (!has_data || dimse::send_fragments(stream, identifier, operation.context, operation.maximum, false))
+}
+
+fn send_instance(stream: &mut TcpStream, contexts: &mut Bytes, services: &mut Bytes, operation: &Operation,
+    port: i32, path: str, instance: str, id: i32) -> i32 {
+    if operation.service == 16 && !operation.ct_scp {
+        return -5;
+    }
+    let image = bytes::new(dataset::maximum_dataset());
+    let loaded = dataset::load(path, image);
+    if loaded.error != 0 || loaded.instance != instance {
+        return -5;
+    }
+    if operation.service == 33 {
+        let destination = tcp::try_connect_loopback_plaintext(port, 3000);
+        if tcp::connect_status(destination) != 0 {
+            return -5;
+        }
+        let status = storage::send_move(destination, operation.destination, id, image,
+            instance, loaded.explicit, operation.calling_title, operation.id, operation.priority);
+        tcp::close_stream(destination);
+        if status < 0 {
+            return -5;
+        }
+        return status;
+    }
+    let context_id = ul::storage_context(contexts, services, loaded.explicit);
+    if context_id == 0 {
+        return -5;
+    }
+    let explicit = ul::negotiated_syntax(contexts, context_id) == 1;
+    let negotiation = ul::Accepted { context_id, explicit, maximum: operation.maximum };
+    let pdu = bytes::new(wire::maximum_pdu());
+    storage::exchange(stream, pdu, negotiation, id, image, instance, loaded.explicit, "", 0, operation.priority)
+}
+
+export struct Totals {
+    export completed: i32;
+    export failed: i32;
+    export warning: i32;
+    export failed_uids: str;
+}
+
+export fn empty_totals() -> Totals {
+    Totals { completed: 0, failed: 0, warning: 0, failed_uids: "" }
+}
+
+export fn record(totals: Totals, status: i32, instance: str) -> Totals {
+    var completed = totals.completed;
+    var failed = totals.failed;
+    var warning = totals.warning;
+    var failed_uids = totals.failed_uids;
+    if status == 0 {
+        completed += 1;
+    } else if qr_command::warning_status(status) {
+        warning += 1;
+    } else {
+        failed += 1;
+        failed_uids = if failed == 1 {
+            instance
+        } else {
+            f"{failed_uids}\\{instance}"
+        };
+    }
+    Totals { completed, failed, warning, failed_uids }
+}
+
+export fn finalize(totals: &Totals, identifier: &mut Bytes) -> i32 {
+    if totals.failed > 0 {
+        query::append_failed(identifier, totals.failed_uids);
+        if totals.completed == 0 && totals.warning == 0 {
+            return 49153; // 모든 하위 작업 실패, C001H
+        }
+    }
+    if totals.failed > 0 || totals.warning > 0 {
+        return 45056;
+    }
+    0
+}
+
+export fn perform(stream: &mut TcpStream, contexts: &mut Bytes, services: &mut Bytes, archive: &mut Bytes,
+    identifier: &mut Bytes, operation: &Operation, port: i32) -> bool {
+    let seen = bytes::new(query::maximum_files() * 65);
+    let row = bytes::new(4096);
+    let reply = bytes::new(query::maximum_identifier());
+    let size = bytes::len(archive);
+    var offset: i32 = 0;
+    var totals = empty_totals();
+    while offset < size {
+        let entry = query::read_row(archive, row, offset);
+        if query::matches(identifier, row) && query::first_match(seen, row, 3) {
+            let instance = query::instance(row);
+            var id = totals.completed + totals.failed + totals.warning + 1;
+            if id == operation.id {
+                id += 256;
+            }
+            let status = send_instance(stream, contexts, services, operation, port, entry.path, instance, id);
+            if status < 0 && status != -5 {
+                // 같은 연결에서 하위 응답을 읽지 못했으면 상위 DIMSE 응답도 보내지 않는다.
+                return false;
+            }
+            totals = record(totals, status, instance);
+        }
+        offset = entry.next;
+    }
+    let status = finalize(&totals, reply);
+    respond(stream, operation, status, reply, totals.completed, totals.failed, totals.warning)
+}
+
+// 최종 상태와 실패 UID 식별자가 하위 응답 집계에 따라 함께 바뀌는지 확인한다.
+#[test]
+fn finalizes_retrieve_totals() {
+    let identifier = bytes::new(query::maximum_identifier());
+    let empty = empty_totals();
+    let no_matches = finalize(&empty, identifier);
+    let no_identifier = bytes::len(identifier);
+    assert(no_matches == 0 && no_identifier == 0);
+    let first = record(empty, 0, "1.1");
+    let all_success = finalize(&first, identifier);
+    let success_length = bytes::len(identifier);
+    assert(all_success == 0 && first.completed == 1 && success_length == 0);
+
+    let partial = record(first, 42752, "1.2");
+    let mixed = finalize(&partial, identifier);
+    let mixed_uids = query::failed_uids(identifier);
+    assert(mixed == 45056 && partial.completed == 1 && partial.failed == 1 && mixed_uids == "1.2");
+
+    bytes::clear(identifier);
+    let failed = record(empty_totals(), -5, "1.2");
+    let all_failed = record(failed, 42752, "1.3");
+    let failure = finalize(&all_failed, identifier);
+    let failure_uids = query::failed_uids(identifier);
+    assert(failure == 49153 && all_failed.failed == 2 && failure_uids == "1.2\\1.3");
+
+    bytes::clear(identifier);
+    let warning = record(empty_totals(), 45056, "1.1");
+    let warning_only = finalize(&warning, identifier);
+    let warning_length = bytes::len(identifier);
+    assert(warning_only == 45056 && warning.warning == 1 && warning_length == 0);
+
+    let warning_and_failure = record(warning, 42752, "1.2");
+    let mixed_warning = finalize(&warning_and_failure, identifier);
+    let mixed_warning_uids = query::failed_uids(identifier);
+    assert(mixed_warning == 45056 && mixed_warning_uids == "1.2");
+}

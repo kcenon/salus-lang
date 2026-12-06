@@ -1,0 +1,13 @@
+module cl11_reject_field;
+// claim: CL-11
+// rule: LPS 점 필드를 RAS 점으로 초기화할 수 없다. 구조체 리터럴의 필드에서 좌표계를 비교하지 않는 결함을 가려낸다
+
+struct Pose {
+    at: Point3<Lps>;
+}
+
+fn main() {
+    let q = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);
+    let pose = Pose { at: q }; // reject: E_SPACE
+    io::println(pose.at.distance(pose.at) == 0.0[mm]);
+}
