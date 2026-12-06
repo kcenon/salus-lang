@@ -334,6 +334,8 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 개발 작업을 하나 마칠 때마다 같은 커밋에서 루트 `README.md`를 갱신한다. 달라진 동작과 직접 확인할 명령이나 예제, 기대 결과를 해당 절에 적는다.
 
+수정 확인 대기 중인 처리계 이상 9건(`ANO-001`·`002`·`005`~`011`)의 수정 커밋·회귀 명령·`e8904c9`(macOS arm64) 재실행 결과와 남은 종결 요건(별도 세션 재확인 및 `kcenon` 종결 판정)을 대조표로 정리했다(이슈 #100). 9건 모두 현재 회귀 시험을 통과하며, 소유자 종결 기록 전까지 상태는 "수정 확인 대기"를 유지한다. [종결 근거 대조표](docs/anomalies.md#수정-확인-대기-항목의-종결-근거-대조-2026-12-06-이슈-100)
+
 `#[derive(Clone)]`의 최소 실행 경로와 컴파일 시점 격리를 구현했다(이슈 #29). 구조체 앞의 `#[derive(...)]` 속성을 파싱해 파일·네트워크 I/O 없는 컴파일러 내부 순수 AST 변환기(최대 256필드 한도)로 `&self -> Self` 복제 메서드를 결정적으로 생성하며, 확장된 본문의 오류는 원래 필드 선언 위치에 보고한다. 미지원 파생(`DicomIod` 등)은 `#[derive(...)]` 원문 위치에서 `E_TYPE`으로 거부한다. 설계서 §6.1 DICOM 원문(`docs/06-pacs-3d.md`)은 이제 45행 `#[derive(DicomIod)]`를 지나 46행 `#[iod(CtImage)]` 속성에서 멈추며, `#[iod]`·`#[tag]` 필드 속성과 DICOM IOD 코드 생성은 P3b 과제로 남는다. `make -C compiler/prototype` 뒤 `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k derive`와 `python3 -IB tests/unit/test_frontend.py`로 확인한다.
 
 `concept` 선언과 `impl Concept for Type` 블록을 파서·타입 검사기와 자유 함수 제네릭 제약(`<T: Concept>`)에 연결했다(이슈 #34). `impl` 블록은 요구 메서드의 누락을 `impl` 선언 위치에, 수신자·매개변수·반환 타입 불일치를 원래 메서드 선언 위치에 `E_TYPE`으로 진단하며, 제약을 만족하는 호출은 AST·MIR·네이티브에서 단형화되어 실행되고 미구현 타입은 호출 인자 위치에서 `E_TYPE`으로 거부된다. 설계서 §2.7 원문(`docs/02-syntax.md`)의 첫 진단은 201행 `concept` 구문 오류에서 209행 슬라이스 매개변수 구문으로 옮겨갔다. `make -C compiler/prototype` 뒤 `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k concept`로 확인한다.
