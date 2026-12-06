@@ -40,4 +40,6 @@ salus::native::Text* salus_text_field(const salus::native::Text* value, const sa
 std::int32_t salus_text_field_count(const salus::native::Text* value, const salus::native::Text* separator);
 std::int32_t salus_text_byte_len(const salus::native::Text* value);
 std::int32_t salus_text_contains_only(const salus::native::Text* value, const salus::native::Text* alphabet);
+std::int32_t salus_text_parse_int_ok(const salus::native::Text* value, std::int32_t scalar_kind);
+std::int64_t salus_text_parse_int_value(const salus::native::Text* value, std::int32_t scalar_kind);
 }

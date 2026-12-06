@@ -1,0 +1,9 @@
+// claim: CL-12
+// rule: 범위 타입은 검사 생성자 없이 구조체 리터럴로 우회 생성할 수 없다.
+module cl12_reject_struct_literal_bypass;
+
+type HeartRate = u16 in 0..=350;
+
+fn main() {
+    let _ = HeartRate {}; // reject: E_TYPE
+}

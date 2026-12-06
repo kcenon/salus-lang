@@ -1291,6 +1291,25 @@ void Machine::step() {
         store(frame, inst.dst, only);
         break;
     }
+    case Op::TextParseIntOk: {
+        const bool ok = salus::text_parse_int_ok(as<std::string>(arg(frame, inst, 0)),
+                                                 static_cast<std::int32_t>(inst.integer));
+        store(frame, inst.dst, ok);
+        break;
+    }
+    case Op::TextParseIntValue: {
+        const std::int64_t val = salus::text_parse_int_value(as<std::string>(arg(frame, inst, 0)),
+                                                             static_cast<std::int32_t>(inst.integer));
+        switch (inst.integer) {
+        case 0: store(frame, inst.dst, static_cast<std::uint8_t>(val)); break;
+        case 1: store(frame, inst.dst, static_cast<std::uint16_t>(val)); break;
+        case 2: store(frame, inst.dst, static_cast<std::uint32_t>(val)); break;
+        case 3: store(frame, inst.dst, static_cast<std::int32_t>(val)); break;
+        case 4: store(frame, inst.dst, val); break;
+        default: throw std::logic_error("invalid integer scalar kind in MIR VM");
+        }
+        break;
+    }
     case Op::Guard:
         guard(inst, frame);
         break;

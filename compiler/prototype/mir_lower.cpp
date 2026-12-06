@@ -1136,6 +1136,54 @@ private:
         return dst;
     }
 
+    Index bounded_range_from_str(const Expr& e, Scope& scope, Type type, const detail::BoundedRange& range) {
+        const Index text = expression(e.args.front(), scope);
+        if (!live_) return none;
+        std::int32_t scalar_kind = -1;
+        switch (range.base.kind) {
+        case detail::Kind::UInt8: scalar_kind = 0; break;
+        case detail::Kind::UInt16: scalar_kind = 1; break;
+        case detail::Kind::UInt32: scalar_kind = 2; break;
+        case detail::Kind::Int32: scalar_kind = 3; break;
+        case detail::Kind::Int64: scalar_kind = 4; break;
+        default: unsupported(e.pos, "integer range deserialization");
+        }
+        const Index result = slot(type);
+        const Index ok = slot(Type::Bool);
+        fn_.code[append(Op::TextParseIntOk, e.pos, ok, {text})].integer = scalar_kind;
+        const Index parsed_branch = append(Op::Branch, e.pos, none, {ok});
+        fn_.code[parsed_branch].target = fn_.code.size();
+
+        const Type base = types_.lower(range.base, e.pos);
+        const Index raw = slot(base);
+        fn_.code[append(Op::TextParseIntValue, e.pos, raw, {text})].integer = scalar_kind;
+        const auto& bounds = std::get<detail::RangeBounds<std::int64_t>>(range.bounds);
+        const Index minimum = integer(base, bounds.lower, e.pos);
+        const Index maximum = integer(base, bounds.upper, e.pos);
+        const Index low = compare_branch(raw, minimum, e.pos, ">=");
+        fn_.code[low].target = fn_.code.size();
+        const Index high = compare_branch(raw, maximum, e.pos, bounds.inclusive ? "<=" : "<");
+        fn_.code[high].target = fn_.code.size();
+        const Index mark = active_.size();
+        copy(result, make_variant(type, 0, {raw}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end_ok = append(Op::Jump, e.pos);
+
+        fn_.code[low].otherwise = fn_.code[high].otherwise = fn_.code.size();
+        const Type parse_error = types_.lower(detail::parse_error_type(), e.pos);
+        const Index oob = make_variant(parse_error, 1, {}, e.pos);
+        copy(result, make_variant(type, 1, {oob}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end_oob = append(Op::Jump, e.pos);
+
+        fn_.code[parsed_branch].otherwise = fn_.code.size();
+        const Index invalid = make_variant(parse_error, 0, {}, e.pos);
+        copy(result, make_variant(type, 1, {invalid}, e.pos), e.pos);
+        close(mark, e.pos);
+        fn_.code[end_ok].target = fn_.code[end_oob].target = fn_.code.size();
+        return result;
+    }
+
     Index checked_range(const Expr& e, Scope& scope, Type type, const detail::BoundedRange* range) {
         const Index input = expression(e.args.front(), scope);
         if (!live_) return none;
@@ -1361,6 +1409,11 @@ private:
             if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
             const auto& range = detail::result_success_type(*meta.type.structure).structure->bounded_range;
             return checked_range(e, scope, type, &*range);
+        }
+        if (meta.builtin == B::BoundedRangeFromStr) {
+            if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
+            const auto& range = detail::result_success_type(*meta.type.structure).structure->bounded_range;
+            return bounded_range_from_str(e, scope, type, *range);
         }
         if (meta.unit_result_argument) {
             const Index value = expression(e.args.front(), scope);

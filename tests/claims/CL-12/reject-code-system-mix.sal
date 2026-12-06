@@ -1,0 +1,12 @@
+// claim: CL-12
+// rule: 코드 체계가 다른 Code<Snomed> 값을 Code<Loinc> 매개변수에 넘기면 거부한다.
+module cl12_reject_code_system_mix;
+
+fn order_lab(c: Code<Loinc>) {
+    let _ = c;
+}
+
+fn main() {
+    let finding: Code<Snomed> = snomed!("22298006");
+    order_lab(finding); // reject: E_TYPE
+}

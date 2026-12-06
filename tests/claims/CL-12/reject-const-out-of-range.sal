@@ -1,0 +1,9 @@
+// claim: CL-12
+// rule: 범위 타입의 상수 생성(of)은 선언한 포함 상한을 넘는 값을 컴파일 시점에 거부한다.
+module cl12_reject_const_out_of_range;
+
+type HeartRate = u16 in 0..=350;
+
+const TOO_HIGH: HeartRate = HeartRate::of(351); // reject: E_TYPE
+
+fn main() {}

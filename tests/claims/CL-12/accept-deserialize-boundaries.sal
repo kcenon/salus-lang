@@ -1,0 +1,106 @@
+// claim: CL-12
+// rule: 정수 범위 타입의 외부 문자열 역직렬화(from_str)는 포함 경계·제외 경계·범위 안팎·잘못된 스칼라 입력에서 new와 같은 범위 검사를 거치고, 실패 시 유효한 값을 만들지 않고 호출자에게 오류를 돌려준다.
+// out: closed-low=ok
+// out: closed-mid=ok
+// out: closed-high=ok
+// out: closed-over=out_of_range
+// out: open-low=ok
+// out: open-last=ok
+// out: open-limit=out_of_range
+// out: open-over=out_of_range
+// out: signed-under=out_of_range
+// out: signed-low=ok
+// out: signed-last=ok
+// out: signed-limit=out_of_range
+// out: invalid-empty=invalid_scalar
+// out: invalid-alpha=invalid_scalar
+// out: invalid-space=invalid_scalar
+// out: invalid-plus=invalid_scalar
+// out: invalid-neg-unsigned=invalid_scalar
+// out: invalid-neg-zero-unsigned=invalid_scalar
+// out: invalid-u16-overflow=invalid_scalar
+// out: invalid-i32-overflow=invalid_scalar
+// out: propagated=err:out_of_range
+// out: value-match=true
+module cl12_accept_deserialize_boundaries;
+
+type HeartRate = u16 in 0..=350;
+type BeforeLimit = u16 in 0..350;
+type SignedWindow = i32 in -2..2;
+
+fn describe_error(err: ParseError) -> str {
+    match err {
+        ParseError::InvalidScalar => "invalid_scalar",
+        ParseError::OutOfRange => "out_of_range",
+    }
+}
+
+fn show_closed(label: str, raw: str) {
+    let status = match HeartRate::from_str(raw) {
+        Ok(_) => "ok",
+        Err(err) => describe_error(err),
+    };
+    io::println(f"{label}={status}");
+}
+
+fn show_open(label: str, raw: str) {
+    let status = match BeforeLimit::from_str(raw) {
+        Ok(_) => "ok",
+        Err(err) => describe_error(err),
+    };
+    io::println(f"{label}={status}");
+}
+
+fn show_signed(label: str, raw: str) {
+    let status = match SignedWindow::from_str(raw) {
+        Ok(_) => "ok",
+        Err(err) => describe_error(err),
+    };
+    io::println(f"{label}={status}");
+}
+
+fn decode_pair(a: str, b: str) -> Result<HeartRate, ParseError> {
+    let first = HeartRate::from_str(a)?;
+    let _ = first;
+    let second = HeartRate::from_str(b)?;
+    Ok(second)
+}
+
+fn main() {
+    show_closed("closed-low", "0");
+    show_closed("closed-mid", "120");
+    show_closed("closed-high", "350");
+    show_closed("closed-over", "351");
+
+    show_open("open-low", "0");
+    show_open("open-last", "349");
+    show_open("open-limit", "350");
+    show_open("open-over", "351");
+
+    show_signed("signed-under", "-3");
+    show_signed("signed-low", "-2");
+    show_signed("signed-last", "1");
+    show_signed("signed-limit", "2");
+
+    show_closed("invalid-empty", "");
+    show_closed("invalid-alpha", "abc");
+    show_closed("invalid-space", " 10");
+    show_closed("invalid-plus", "+10");
+    show_closed("invalid-neg-unsigned", "-1");
+    show_closed("invalid-neg-zero-unsigned", "-0");
+    show_closed("invalid-u16-overflow", "65536");
+    show_signed("invalid-i32-overflow", "2147483648");
+
+    match decode_pair("72", "351") {
+        Ok(_) => io::println("propagated=ok"),
+        Err(err) => {
+            let reason = describe_error(err);
+            io::println(f"propagated=err:{reason}");
+        }
+    }
+
+    match HeartRate::from_str("350") {
+        Ok(hr) => io::println(f"value-match={hr == HeartRate::of(350)}"),
+        Err(_) => io::println("value-match=false"),
+    }
+}

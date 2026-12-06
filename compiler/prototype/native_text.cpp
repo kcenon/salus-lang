@@ -162,4 +162,12 @@ std::int32_t salus_text_contains_only(const Text* value, const Text* alphabet) {
     return salus::text_contains_only(source, allowed) ? 1 : 0;
 }
 
+std::int32_t salus_text_parse_int_ok(const Text* value, std::int32_t scalar_kind) {
+    return salus::text_parse_int_ok(view(value), scalar_kind) ? 1 : 0;
+}
+
+std::int64_t salus_text_parse_int_value(const Text* value, std::int32_t scalar_kind) {
+    return salus::text_parse_int_value(view(value), scalar_kind);
+}
+
 } // extern "C"
