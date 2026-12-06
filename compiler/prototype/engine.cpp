@@ -2354,7 +2354,17 @@ private:
                     "Vec", "Arc", "Result", "Option", "Error"};
                 if (reserved.contains(fn.type_parameter->name) || is_live_handle_name(fn.type_parameter->name))
                     fail(fn.type_parameter->pos, "E_NAME", "choose a method type parameter distinct from built-in types");
-                if (fn.type_bound) {
+                if (fn.associated_type.empty()) {
+                    if (!fn.type_bound || fn.type_bound->name != "Quantity")
+                        fail(fn.type_bound ? fn.type_bound->pos : fn.type_parameter->pos, "E_TYPE",
+                             "free generic functions currently require a `Quantity` bound");
+                    if (std::ranges::none_of(fn.params, [&](const Parameter& parameter) {
+                            return parameter.type.name == fn.type_parameter->name;
+                        }))
+                        fail(fn.type_parameter->pos, "E_TYPE",
+                             "a Quantity-polymorphic function requires at least one parameter of type `" +
+                                 fn.type_parameter->name + "`");
+                } else if (fn.type_bound) {
                     if (fn.type_bound->name != "Fn")
                         fail(fn.type_bound->pos, "E_TYPE", "only the reusable Fn callback bound is supported");
                     if (std::ranges::count_if(fn.params, [&](const Parameter& parameter) {
@@ -4008,6 +4018,33 @@ private:
             return type;
         }
         fail(e.pos, "E_TYPE", "a Fn argument must be a reusable synchronous closure by name or literal");
+    }
+
+    const Function& specialize_quantity_function(const Function& declaration, const Expr& call,
+                                                 const Scope& scope) {
+        const auto param_it = std::ranges::find(declaration.params, declaration.type_parameter->name,
+                                                [](const Parameter& p) { return p.type.name; });
+        const std::size_t param_index = static_cast<std::size_t>(param_it - declaration.params.begin());
+        const Expr* sample_arg = nullptr;
+        for (std::size_t i = 0; i < call.args.size(); ++i) {
+            if (i < call.argument_labels.size() && !call.argument_labels[i].name.empty()) {
+                if (call.argument_labels[i].name == param_it->name) {
+                    sample_arg = &call.args[i];
+                    break;
+                }
+            } else if (i == param_index) {
+                sample_arg = &call.args[i];
+                break;
+            }
+        }
+        if (!sample_arg)
+            fail(call.pos, "E_TYPE", "missing argument for `" + param_it->name + "` to infer `" +
+                 declaration.type_parameter->name + "`");
+        const Type inferred = check_expr(*sample_arg, scope);
+        if (!inferred.quantity)
+            fail(sample_arg->pos, "E_TYPE", "type `" + type_text(inferred) + "` does not satisfy `Quantity` bound for `" +
+                 declaration.type_parameter->name + "`");
+        return specialize_method(declaration, inferred, call.pos);
     }
 
     const Function& specialize_callback_method(const Function& declaration, const Expr& call, const Scope& scope) {
@@ -6158,7 +6195,12 @@ private:
                  "`Point3::<Ras>::new(...)`");
         }
 
-        if (const Function* imported = module_callee(e, path, owner)) return check_user_call(e, *imported, path, scope);
+        if (const Function* imported = module_callee(e, path, owner)) {
+            const Function& target = imported->type_parameter
+                ? specialize_quantity_function(*imported, e, scope)
+                : *imported;
+            return check_user_call(e, target, path, scope);
+        }
         auto it = analysis_.functions.find(scoped_name(e.pos.file, path));
         if (it != analysis_.functions.end() && !it->second->associated_type.empty()) it = analysis_.functions.end();
         if (it == analysis_.functions.end() && !owner && path == "String::from") {
@@ -6207,7 +6249,10 @@ private:
                  "unknown function `" + path + "`; define it with `fn " + path +
                      "(...)` or check the spelling" + imported_hint(e.pos.file, path));
         }
-        return check_user_call(e, *it->second, path, scope);
+        const Function& target = it->second->type_parameter
+            ? specialize_quantity_function(*it->second, e, scope)
+            : *it->second;
+        return check_user_call(e, target, path, scope);
     }
 
     // 인자 목록은 소스 순서 그대로 두고 슬롯 대응만 만든다. 생략된 슬롯에는 선언에서
