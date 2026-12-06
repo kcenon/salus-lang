@@ -325,15 +325,18 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
             return dict(item, status="design-invalid",
                         preparation_error=dict(line=line, column=column, message=str(error)),
                         expectations=[dict(e, status="missing") for e in expectations])
-        wrapper_context = section and any(key in section for key in (
-            "module", "source", "parameters", "import_prelude", "prelude_members", "body_prelude", "doc_imports"))
+        # 선언만 있는 모듈 블록의 doc_imports는 래퍼 함수 없이 모듈 머리 뒤에 import로만 붙는다(아래).
+        doc_imports = section.get("doc_imports") if section else None
+        module_doc_imports = doc_imports is not None and layout.wrapper == "module"
+        wrapper_keys = ("module", "source", "parameters", "import_prelude", "prelude_members", "body_prelude",
+                        *(() if module_doc_imports else ("doc_imports",)))
+        wrapper_context = section and any(key in section for key in wrapper_keys)
         if wrapper_context and layout.wrapper != "async-body":
             raise ValueError(f"document fixture needs a statement body at {snippet.path}:{snippet.line}")
         prelude_import = section["module"] if section and section.get("import_prelude") else ""
         if section and section.get("prelude_members"):
             prelude_import = section["module"] + ".{" + ", ".join(section["prelude_members"]) + "}"
         receiver = section.get("receiver") if section else None
-        doc_imports = section.get("doc_imports") if section else None
         extension = section.get("extend_structure") if section else None
         if receiver is not None and (layout.wrapper != "module" or layout.hoisted_imports
                                      or layout.pieces[-1] != ("\n".join(snippet.lines), 0)):
@@ -347,17 +350,27 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
             item["extend_structure"] = extension
             item["snippet_sha256"] = sha256(layout.pieces[-1][0].encode("utf-8")).hexdigest()
         module_imports = section.get("module_imports") if section else None
-        if module_imports is not None:
+        if module_imports is not None and doc_imports is not None:
+            # 섹션 검증도 이 조합을 거부한다. 함께 받으면 module_imports에 없는 모듈의 선택 import가 조용히 버려진다.
+            raise ValueError(f"document module imports cannot be combined with doc_imports at {snippet.path}:{snippet.line}")
+        if module_imports is not None or module_doc_imports:
+            selected = doc_imports if module_doc_imports else {}
+            names = module_imports if module_imports is not None else list(selected)
+            label = "module imports" if module_imports is not None else "imports in a module block"
             if layout.wrapper != "module" or layout.hoisted_imports or layout.pieces[-1] != ("\n".join(snippet.lines), 0):
-                raise ValueError(f"document module imports need a standalone module block at {snippet.path}:{snippet.line}")
+                raise ValueError(f"document {label} need a standalone module block at {snippet.path}:{snippet.line}")
             # 원문이 이미 가져오는 모듈은 합성하지 않는다. 겹치면 처리계가 원문의 import를 한정자 중복으로 보고한다.
-            imported = [name for name in module_imports
+            imported = [name for name in names
                         if re.search(rf"\bimport\s+{re.escape(name)}(?![A-Za-z_0-9])", layout.pieces[-1][0])]
             if imported:
-                raise ValueError(f"document module imports repeat an original import at {snippet.path}:{snippet.line}: {imported}")
+                raise ValueError(f"document {label} repeat an original import at {snippet.path}:{snippet.line}: {imported}")
             *prefix, original = pieces
-            pieces = [*prefix, ("".join(f"import {name};\n" for name in module_imports), -1), original]
-            item["module_imports"] = module_imports
+            # 선택 import는 doc_imports에만 있다. 합성 줄은 모두 wrapper 위치로 보고된다.
+            lines = "".join(f"import {name};\n" + (f"import {name}.{{{', '.join(selected[name])}}};\n" if name in selected else "")
+                            for name in names)
+            pieces = [*prefix, (lines, -1), original]
+            item["module_imports" if module_imports is not None else "doc_imports"] = (
+                module_imports if module_imports is not None else doc_imports)
             item["snippet_sha256"] = sha256(original[0].encode("utf-8")).hexdigest()
         source = "".join(part for part, _ in pieces).encode("utf-8")
         wrapper = layout.wrapper

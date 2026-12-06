@@ -29,7 +29,7 @@
 | 변이 점수와 생존·미처리·동치 | 아래 "변이 시험"의 정의. 지금 결과 파일의 판정에서 동치를 뺀 점수, 변이마다 처음 판정의 점수, 생존 뒤 시험을 더해 잡은 수. 미판정 변이 수(`pending`)를 함께 내며, 0이 아니면 판정이 끝나지 않은 결과로 표시한다 | `review/mutation/<파일>.json`과 `equivalent.json`(진단용 표본 파일은 점수에 넣지 않는다) | `mutation_<파일>` |
 | 미해결 이상 건수와 나이 | 이상 목록에서 미해결(열림 + 수정 확인 대기)인 항목 수, 상태별·심각도별 건수, 미해결 항목마다 접수일부터 측정일까지의 일수 | [이상 목록](../anomalies.md)의 표를 지금 읽는다. 표에 접수일 열이 없어 접수일은 그 행을 이상 목록에 처음 넣은 커밋의 날짜(`git log -S`)로 추정하고 "추정"으로 표시한다. 행은 이상을 관측한 뒤에 커밋되므로 이 추정은 나이를 실제보다 짧게 잡는 방향이다(하한으로 읽는다) | `anomalies` |
 | 주장 상태 분포 | 주장 대장의 상태(설계만·시험함·증거 있음)별, 구분(보장·목표)별 항목 수 | [주장 대장](../../spec/claims.md)의 표를 지금 읽는다 | `claims` |
-| 문서 예제의 통과·차단·유보 | 시제품 타입 검사에서 `accepted`·`expected-errors`·`blocked`·`deferred`로 나온 예제 수. 모집단(README·설계 문서의 코드 블록, `examples/`의 예제 파일, 안내서 예제)별 수를 함께 낸다(`populations`) | `python3 -B tools/doccheck/check.py --compiler compiler/prototype/build/salus --json`을 지금 실행 | `doc_examples` |
+| 문서 예제의 통과·차단·유보 | 시제품 타입 검사에서 `accepted`·`expected-errors`·`blocked`·`diagnostic-mismatch`·`deferred`로 나온 예제 수. 진단 불일치(표지와 진단 코드가 다른 블록)는 2026-12-06에 요약에 더했고, 그 전에 저장한 결과는 상태별 수(`statuses`)에 남은 측정값을 읽고, 그것도 없을 때만 "기록 없음"으로 적는다. 모집단(README·설계 문서의 코드 블록, `examples/`의 예제 파일, 안내서 예제)별 수를 함께 낸다(`populations`) | `python3 -B tools/doccheck/check.py --compiler compiler/prototype/build/salus --json`을 지금 실행 | `doc_examples` |
 | 새니타이저 지적 | ASan·UBSan 빌드 단계(`sanitizer-*`)의 상태와, 실패한 단계 출력에서 센 지적 수(출력 끝 4000자에서 센 하한) | verify 결과의 `sanitizer-*` 단계 | `sanitizer` |
 | 수용 시나리오 | 시나리오의 통과·실패·정의되지 않음·미실행 수, 구절 가운데 근거 없음의 수와 사유, 시나리오가 없는 위해 통제 수 | `python3 -B tools/acceptance.py --json -`을 지금 실행 | `acceptance` |
 

@@ -547,7 +547,9 @@ DOC_POPULATIONS = (("design", "README·설계 문서의 코드 블록"), ("examp
                    ("guide", "안내서(docs/guide)의 예제"))
 
 
-DOC_STATUS_LABEL = {"accepted": "통과", "expected-errors": "기대 진단 일치", "blocked": "차단", "deferred": "유보"}
+# 진단 불일치는 문서의 표지와 시제품의 진단이 어긋난 블록이다. 요약에서 빠지면 그 어긋남이 품질 지표에서 사라진다.
+DOC_STATUS_LABEL = {"accepted": "통과", "expected-errors": "기대 진단 일치", "blocked": "차단",
+                    "diagnostic-mismatch": "진단 불일치", "deferred": "유보"}
 
 
 def doc_population(path):
@@ -593,7 +595,7 @@ def doc_examples_metric(head, today, dirty, current):
         group["statuses"][item["status"]] = group["statuses"].get(item["status"], 0) + 1
     value = {"total": compiler.get("total"), "accepted": statuses.get("accepted"),
              "expected_errors": statuses.get("expected-errors"), "blocked": statuses.get("blocked"),
-             "deferred": statuses.get("deferred"), "statuses": statuses, "populations": populations,
+             "diagnostic_mismatch": statuses.get("diagnostic-mismatch"), "deferred": statuses.get("deferred"), "statuses": statuses, "populations": populations,
              "expectations": compiler.get("expectations"),
              "claim_candidates": len((data.get("claims") or {}).get("candidates") or [])}
     state, extra = ("measured", {}) if current[0] else ("stale", {"reason": current[1] or "빌드 최신 여부를 알 수 없다"})
@@ -779,7 +781,15 @@ def summary(m):
         return " · ".join(f"{k} {n}" for k, n in v["by_state"].items()) + f" (전체 {v['total']})"
     if mid == "doc_examples":
         groups = " + ".join(f"{g['label']} {g['total']}" for g in (v.get("populations") or {}).values())
-        return (f"통과 {v['accepted']}, 기대 진단 일치 {v['expected_errors']}, 차단 {v['blocked']}, 유보 {v['deferred']} "
+        # 요약에 더하기 전에 저장한 결과에는 새 키가 없지만 상태별 수(statuses)에는 측정한 값이 있다. 그 값을 읽고,
+        # 그것도 없을 때만 기록 없음으로 적는다. 측정한 0을 측정하지 않은 것처럼 적지 않는다.
+        mismatch = v.get("diagnostic_mismatch")
+        if mismatch is None:
+            mismatch = (v.get("statuses") or {}).get("diagnostic-mismatch")
+        if mismatch is None:
+            mismatch = "기록 없음"
+        return (f"통과 {v['accepted']}, 기대 진단 일치 {v['expected_errors']}, 차단 {v['blocked']}, "
+                f"진단 불일치 {mismatch}, 유보 {v['deferred']} "
                 f"(전체 {v['total']}" + (f" = {groups}" if groups else "") + ")")
     if mid == "sanitizer":
         return ", ".join(f"{k} {s}" for k, s in v["stages"].items()) + f", 지적 {sum(v['findings'].values())}"

@@ -1,0 +1,7 @@
+module med.doc_rate;
+
+// docs/07-regulatory.md §7.3 블록이 선언하지 않은 오류 타입과 상한을 문서 검사에만 연결한다. 제품 API를 정하지 않는다.
+// 변형은 원문에 이름이 나오는 두 개(121·124행)뿐이다.
+export enum RateError { Invalid, AboveLimit }
+// 원문은 값을 적지 않으므로 생략한다. 117·123·133행이 mL/h 수량으로 비교하는 것을 근거로 타입을 정했다.
+export const MAX_RATE: f64[mL/h] = ...;

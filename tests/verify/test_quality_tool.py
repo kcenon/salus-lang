@@ -406,6 +406,24 @@ class Reporting(unittest.TestCase):
         text = quality.render({"date": "2026-11-27", "head": HEAD, "dirty": [], "metrics": [m]})
         self.assertIn("| 설계 | 2 | 1 | 1 |", text)
 
+    def test_doc_example_summary_keeps_diagnostic_mismatches(self):
+        # 진단 불일치(문서의 표지와 시제품의 진단이 어긋난 블록)가 요약과 모집단 표에서 빠지면 그 어긋남이 품질 지표에서
+        # 사라진다. 요약에 더하기 전에 저장한 결과는 상태별 수에 남은 측정값을 읽고, 그것도 없으면 0이 아니라 기록 없음이다.
+        populations = {"design": {"label": "설계", "total": 2, "statuses": {"accepted": 1, "diagnostic-mismatch": 1}}}
+        value = {"total": 2, "accepted": 1, "expected_errors": 0, "blocked": 0, "diagnostic_mismatch": 1, "deferred": 0,
+                 "populations": populations}
+        m = quality.metric("doc_examples", "문서 예제", "measured", value, {"command": "c", "commit": HEAD})
+        self.assertIn("차단 0, 진단 불일치 1, 유보 0", quality.summary(m))
+        text = quality.render({"date": "2026-11-27", "head": HEAD, "dirty": [], "metrics": [m]})
+        self.assertIn("| 모집단 | 전체 | 통과 | 진단 불일치 |", text)
+        old = {key: item for key, item in value.items() if key != "diagnostic_mismatch"}
+        stored = quality.metric("doc_examples", "문서 예제", "measured", old, {"command": "c", "commit": HEAD})
+        self.assertIn("진단 불일치 기록 없음", quality.summary(stored))
+        # 저장된 기준선(review/quality)은 새 키 없이 statuses에 측정한 0을 담고 있다. 측정한 0은 0으로 적는다.
+        measured = quality.metric("doc_examples", "문서 예제", "measured",
+                                  dict(old, statuses={"accepted": 1, "diagnostic-mismatch": 0}), {"command": "c", "commit": HEAD})
+        self.assertIn("진단 불일치 0, 유보 0", quality.summary(measured))
+
     def test_dirty_work_tree_is_marked_and_cannot_be_saved_as_a_baseline(self):
         # 커밋 전 변경이 있는 측정에 커밋 이름을 붙이면 측정한 내용과 이름이 어긋난다. 환경 제한으로 실패한 verify 실행도
         # 기준선으로 세지 않는다.
