@@ -2335,6 +2335,12 @@ private:
     }
 
     void collect_signatures() {
+        for (const ConceptDecl& concept_decl : program_.concepts) {
+            const std::string key = scoped_name(concept_decl.pos.file, concept_decl.name);
+            if (!analysis_.concepts.emplace(key, &concept_decl).second)
+                fail(concept_decl.pos, "E_NAME", "duplicate concept `" + concept_decl.name + "`");
+        }
+
         for (const Function& fn : program_.functions) {
             if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
             // 가져온 모듈도 async fn을 선언하고 태스크 연산을 쓸 수 있다. 이름은 모듈마다 따로 있다(scoped_name).
@@ -2355,15 +2361,18 @@ private:
                 if (reserved.contains(fn.type_parameter->name) || is_live_handle_name(fn.type_parameter->name))
                     fail(fn.type_parameter->pos, "E_NAME", "choose a method type parameter distinct from built-in types");
                 if (fn.associated_type.empty()) {
-                    if (!fn.type_bound || fn.type_bound->name != "Quantity")
+                    const bool is_quantity = fn.type_bound && fn.type_bound->name == "Quantity";
+                    const bool is_concept = fn.type_bound &&
+                        analysis_.concepts.contains(scoped_name(fn.pos.file, fn.type_bound->name));
+                    if (!fn.type_bound || (!is_quantity && !is_concept))
                         fail(fn.type_bound ? fn.type_bound->pos : fn.type_parameter->pos, "E_TYPE",
-                             "free generic functions currently require a `Quantity` bound");
+                             "free generic functions require a `Quantity` or declared concept bound");
+                    const std::string& tp = fn.type_parameter->name;
                     if (std::ranges::none_of(fn.params, [&](const Parameter& parameter) {
-                            return parameter.type.name == fn.type_parameter->name;
+                            return parameter.type.name == tp || parameter.type.name == "&" + tp;
                         }))
                         fail(fn.type_parameter->pos, "E_TYPE",
-                             "a Quantity-polymorphic function requires at least one parameter of type `" +
-                                 fn.type_parameter->name + "`");
+                             "a generic function requires at least one parameter of type `" + tp + "` or `&" + tp + "`");
                 } else if (fn.type_bound) {
                     if (fn.type_bound->name != "Fn")
                         fail(fn.type_bound->pos, "E_TYPE", "only the reusable Fn callback bound is supported");
@@ -2378,6 +2387,68 @@ private:
                 }
             }
             analysis_.functions.emplace(scoped_name(fn.pos.file, fn.name), &fn);
+        }
+
+        for (const ImplDecl& impl_decl : program_.impls) {
+            const auto concept_it = analysis_.concepts.find(scoped_name(impl_decl.pos.file, impl_decl.concept_name));
+            if (concept_it == analysis_.concepts.end())
+                fail(impl_decl.concept_pos, "E_NAME", "unknown concept `" + impl_decl.concept_name + "`");
+            const auto target_it = analysis_.structures.find(scoped_name(impl_decl.pos.file, impl_decl.target_type));
+            if (target_it == analysis_.structures.end())
+                fail(impl_decl.target_pos, "E_NAME", "unknown type `" + impl_decl.target_type + "` in impl");
+            const ConceptDecl& concept_decl = *concept_it->second;
+            const StructInfo& target_info = target_it->second;
+            for (const ConceptMethod& req : concept_decl.methods) {
+                const auto fn_it = analysis_.functions.find(
+                    scoped_name(impl_decl.pos.file, impl_decl.target_type + "::" + req.name));
+                const bool declared_in_impl = std::ranges::find(impl_decl.method_names, req.name) !=
+                    impl_decl.method_names.end();
+                if (!declared_in_impl || fn_it == analysis_.functions.end()) {
+                    fail(impl_decl.pos, "E_TYPE",
+                         "impl `" + impl_decl.concept_name + "` for `" + impl_decl.target_type +
+                             "` is missing required method `" + req.name + "`");
+                }
+                const Function& impl_fn = *fn_it->second;
+                const Signature& impl_sig = analysis_.signatures.at(&impl_fn);
+                const std::string actual_receiver = !impl_fn.has_receiver() ? "" :
+                    impl_fn.mutable_receiver() ? "&mut self" :
+                    impl_fn.borrowed_receiver() ? "&self" : "self";
+                if (actual_receiver != req.receiver) {
+                    fail(impl_fn.pos, "E_TYPE",
+                         "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
+                             impl_decl.target_type + "` expects receiver `" + req.receiver + "` but got `" +
+                             actual_receiver + "`");
+                }
+                const std::size_t expected_total = req.params.size() + (req.receiver.empty() ? 0 : 1);
+                if (impl_sig.params.size() != expected_total) {
+                    fail(impl_fn.pos, "E_TYPE",
+                         "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
+                             impl_decl.target_type + "` expects " + std::to_string(expected_total) +
+                             " parameter(s) but got " + std::to_string(impl_sig.params.size()));
+                }
+                const std::size_t offset = req.receiver.empty() ? 0 : 1;
+                for (std::size_t i = 0; i < req.params.size(); ++i) {
+                    const Type expected_param = resolve_type(req.params[i].type);
+                    if (!same_type(expected_param, impl_sig.params[offset + i])) {
+                        fail(impl_fn.params[offset + i].type.pos, "E_TYPE",
+                             "parameter `" + impl_fn.params[offset + i].name + "` of method `" + req.name +
+                                 "` in `impl " + impl_decl.concept_name + " for " + impl_decl.target_type +
+                                 "` expects " + type_text(expected_param) + " but got " +
+                                 type_text(impl_sig.params[offset + i]));
+                    }
+                }
+                const Type expected_result = resolve_type(req.result);
+                if (!same_type(expected_result, impl_sig.result)) {
+                    fail(impl_fn.result.pos, "E_TYPE",
+                         "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
+                             impl_decl.target_type + "` expects return type " + type_text(expected_result) +
+                             " but got " + type_text(impl_sig.result));
+                }
+            }
+            const auto key = std::pair{scoped_name(impl_decl.pos.file, impl_decl.concept_name), &target_info};
+            if (!analysis_.concept_impls.emplace(key, &impl_decl).second)
+                fail(impl_decl.pos, "E_TYPE",
+                     "duplicate impl of `" + impl_decl.concept_name + "` for `" + impl_decl.target_type + "`");
         }
     }
 
@@ -4022,9 +4093,12 @@ private:
 
     const Function& specialize_quantity_function(const Function& declaration, const Expr& call,
                                                  const Scope& scope) {
-        const auto param_it = std::ranges::find(declaration.params, declaration.type_parameter->name,
-                                                [](const Parameter& p) { return p.type.name; });
+        const std::string& tp = declaration.type_parameter->name;
+        const auto param_it = std::ranges::find_if(declaration.params, [&](const Parameter& p) {
+            return p.type.name == tp || p.type.name == "&" + tp;
+        });
         const std::size_t param_index = static_cast<std::size_t>(param_it - declaration.params.begin());
+        const bool borrowed_param = param_it->type.name == "&" + tp;
         const Expr* sample_arg = nullptr;
         for (std::size_t i = 0; i < call.args.size(); ++i) {
             if (i < call.argument_labels.size() && !call.argument_labels[i].name.empty()) {
@@ -4038,12 +4112,20 @@ private:
             }
         }
         if (!sample_arg)
-            fail(call.pos, "E_TYPE", "missing argument for `" + param_it->name + "` to infer `" +
-                 declaration.type_parameter->name + "`");
-        const Type inferred = check_expr(*sample_arg, scope);
-        if (!inferred.quantity)
-            fail(sample_arg->pos, "E_TYPE", "type `" + type_text(inferred) + "` does not satisfy `Quantity` bound for `" +
-                 declaration.type_parameter->name + "`");
+            fail(call.pos, "E_TYPE", "missing argument for `" + param_it->name + "` to infer `" + tp + "`");
+        Type inferred = borrowed_param ? check_shared_structure_argument(*sample_arg, scope) : check_expr(*sample_arg, scope);
+        if (borrowed_param) inferred.shared_structure = false;
+        if (declaration.type_bound->name == "Quantity") {
+            if (!inferred.quantity)
+                fail(sample_arg->pos, "E_TYPE", "type `" + type_text(inferred) + "` does not satisfy `Quantity` bound for `" +
+                     tp + "`");
+        } else {
+            const std::string concept_key = scoped_name(declaration.pos.file, declaration.type_bound->name);
+            const StructInfo* target = inferred.kind == Kind::Struct ? inferred.structure : nullptr;
+            if (!target || !analysis_.concept_impls.contains(std::pair{concept_key, target}))
+                fail(sample_arg->pos, "E_TYPE", "type `" + type_text(inferred) + "` does not implement concept `" +
+                     declaration.type_bound->name + "`");
+        }
         return specialize_method(declaration, inferred, call.pos);
     }
 

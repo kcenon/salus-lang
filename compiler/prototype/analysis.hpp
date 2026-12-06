@@ -318,6 +318,8 @@ struct Analysis {
     std::vector<std::unique_ptr<MethodInstance>> method_instances;
     std::unordered_map<const Function*, const MethodTypeBinding*> method_bindings;
     std::map<std::string, const Function*> functions;
+    std::map<std::string, const ConceptDecl*> concepts;
+    std::map<std::pair<std::string, const StructInfo*>, const ImplDecl*> concept_impls;
     std::unordered_map<const Function*, Signature> signatures;
     std::unordered_map<const Expr*, ExprInfo> exprs;
     std::unordered_map<const Statement*, Type> locals; // 주석(annotation)을 적용한 뒤의 바인딩 타입이다.
