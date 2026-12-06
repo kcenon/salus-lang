@@ -1747,7 +1747,7 @@ export struct Search {
         for path, line, before, after in (
             ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (65, 19, "E_BORROW")),
             ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (90, 10, "E_NAME")),
-            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (136, 21, "E_TYPE")),
+            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (144, 21, "E_MATCH")),
         ):
             with self.subTest(path=path):
                 snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
@@ -1769,7 +1769,7 @@ export struct Search {
                     self.assertEqual((first["line"], first["column"], first["code"]), expected, first)
                     self.assertEqual(first["origin"], "source")
                 if path == "docs/05-network-hl7.md":
-                    self.assertIn("bind a move closure to a local let or var", linked["diagnostics"][0]["message"])
+                    self.assertIn("unreachable match arm", linked["diagnostics"][0]["message"])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_graph_resolves_original_pacs_and_hl7_imports(self):
@@ -1918,6 +1918,130 @@ fn prepare(first: Message, second: Message, fhir: Arc<Client>) -> Result<_> {
                                  text=True, capture_output=True, timeout=10)
         self.assertEqual((invalid.returncode, invalid.stdout), (1, ""), invalid)
         self.assertIn("expects med.fhir::Client but receives med.hl7.v2::Message", invalid.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_inline_move_closure_method_argument_matches_bound_closure_and_checks_ownership(self):
+        # 이슈 #9: 의료 라이브러리 없이 수신자·핸들러를 만들고, 메서드 인자로 직접 넘긴 move 클로저가
+        # 지역 변수에 묶어 넘긴 클로저와 AST·MIR·네이티브에서 같은 출력·소멸 순서를 내는지 대조한다.
+        common = '''module inline_move;
+struct Client {
+    id: i32;
+    ~Client() { trace::audit(f"drop client {self.id}"); }
+    fn tag(&self) -> i32 { self.id }
+}
+struct Guard {
+    id: i32;
+    ~Guard() { trace::audit(f"drop guard {self.id}"); }
+    fn tag(&self) -> i32 { self.id }
+}
+struct Message { value: i32; }
+struct Wrong { value: i32; }
+struct Counter {
+    n: i32;
+    fn bump(&mut self) -> i32 { self.n = self.n + 1; self.n }
+}
+struct Server {
+    port: i32;
+    fn on_message<F: Fn>(self, first: Message, second: Message, handler: F) -> i32 {
+        self.port + handler(first) + handler(second)
+    }
+    fn run_with<F: Fn>(&self, handler: F, extra: i32) -> i32 {
+        handler(Message { value: extra })
+    }
+}
+'''
+        inline_main = '''fn main() {
+    let client = Arc::new(Client { id: 7 });
+    let guard = Guard { id: 10 };
+    let server = Server { port: 2575 };
+    let total = server.on_message(Message { value: 1 }, Message { value: 2 }, move |msg: Message| -> i32 {
+        let local = client.clone();
+        local.tag() + guard.tag() + msg.value
+    });
+    io::println(total);
+    io::println("after");
+}
+'''
+        bound_main = '''fn main() {
+    let client = Arc::new(Client { id: 7 });
+    let guard = Guard { id: 10 };
+    let server = Server { port: 2575 };
+    let handler = move |msg: Message| -> i32 {
+        let local = client.clone();
+        local.tag() + guard.tag() + msg.value
+    };
+    let total = server.on_message(Message { value: 1 }, Message { value: 2 }, handler);
+    io::println(total);
+    io::println("after");
+}
+'''
+        expected_out = "2612\nafter\n"
+        expected_err = "audit:drop guard 10\naudit:drop client 7\n"
+        for label, main_src in (("inline", inline_main), ("bound", bound_main)):
+            entry = self.put(f"{label}_move.sal", common + main_src)
+            check = subprocess.run([SALUS, "check", entry], text=True, capture_output=True, timeout=10)
+            self.assertEqual((check.returncode, check.stdout, check.stderr), (0, "", ""), label)
+            for engine in ("ast", "mir"):
+                run = subprocess.run([SALUS, "run", "--engine", engine, entry], text=True, capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected_out, expected_err), (label, engine))
+            binary = self.root / f"{label}_move.bin"
+            build = subprocess.run([SALUS, "build", "-o", binary, entry], text=True, capture_output=True, timeout=30)
+            self.assertEqual((build.returncode, build.stdout, build.stderr), (0, "", ""), label)
+            native = subprocess.run([binary], text=True, capture_output=True, timeout=10)
+            self.assertEqual((native.returncode, native.stdout, native.stderr), (0, expected_out, expected_err), (label, "native"))
+
+        # 이동한 소유 값을 호출 뒤·같은 호출의 뒤 인자에서 다시 쓰면 E_MOVE, 잘못된 인자 타입·FnMut는 E_TYPE이다.
+        rejects = (
+            ("reuse_after", '''fn main() {
+    let guard = Guard { id: 10 };
+    let server = Server { port: 1 };
+    io::println(server.run_with(move |m: Message| -> i32 { guard.tag() + m.value }, 2));
+    io::println(guard.tag());
+}
+''', "E_MOVE", "use of moved value 'guard'"),
+            ("reuse_same_call", '''fn main() {
+    let guard = Guard { id: 10 };
+    let server = Server { port: 1 };
+    io::println(server.run_with(move |m: Message| -> i32 { guard.tag() + m.value }, guard.tag()));
+}
+''', "E_MOVE", "use of moved value 'guard'"),
+            ("wrong_param", '''fn main() {
+    let server = Server { port: 1 };
+    io::println(server.run_with(move |m: Wrong| -> i32 { m.value }, 2));
+}
+''', "E_TYPE", "expects Wrong but receives Message"),
+            ("fnmut_inline", '''fn main() {
+    var counter = Counter { n: 0 };
+    let server = Server { port: 1 };
+    io::println(server.run_with(move |m: Message| -> i32 { counter.bump() + m.value }, 2));
+}
+''', "E_TYPE", "a Fn callback must not mutate or consume its captures"),
+        )
+        for name, main_src, code, fragment in rejects:
+            with self.subTest(reject=name):
+                entry = self.put(f"{name}.sal", common + main_src)
+                res = subprocess.run([SALUS, "check", entry], text=True, capture_output=True, timeout=10)
+                self.assertEqual((res.returncode, res.stdout), (1, ""), res)
+                self.assertIn(f"[{code}]", res.stderr)
+                self.assertIn(fragment, res.stderr)
+
+        # MLLP 원문: 문서용 Server.on_message를 빼면 136:21 E_TYPE으로 되돌아가고, 있으면 136행을 지나 144:21 E_MATCH에서 멈춘다.
+        path = "docs/05-network-hl7.md"
+        snippet = next(block for block in scan(ROOT)[1] if (block.path, block.line) == (path, 121))
+        section = audit.documented_sections(ROOT)[(path, 121)]
+        marker = {"path": path, "line": 121, "kind": snippet.kind, "mode": "normal", "detail": "normal", "expectations": []}
+        mllp = (ROOT / "tests/doc/prelude/med/hl7/v2/mllp.sal").read_text(encoding="utf-8")
+        rows = [row for row in mllp.splitlines(keepends=True) if "on_message" in row]
+        self.assertEqual(len(rows), 1)
+        without_on_message = self.put("mllp_no_on_message.sal", mllp.replace(rows[0], "", 1))
+        stripped = dict(section, doc_modules=[dict(m, source=str(without_on_message)) if m["module"] == "med.hl7.v2.mllp"
+                                              else m for m in section["doc_modules"]])
+        before = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, stripped)
+        after = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
+        self.assertEqual((before["diagnostics"][0]["line"], before["diagnostics"][0]["column"],
+                          before["diagnostics"][0]["code"]), (136, 21, "E_TYPE"), before)
+        self.assertEqual((after["diagnostics"][0]["line"], after["diagnostics"][0]["column"],
+                          after["diagnostics"][0]["code"]), (144, 21, "E_MATCH"), after)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_original_pacs_imports_resolve_documented_signatures_without_values(self):

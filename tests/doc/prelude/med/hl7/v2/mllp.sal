@@ -1,7 +1,8 @@
 module med.hl7.v2.mllp;
 import std.net.Tls;
 
-// §5.2의 TLS 설정을 받는 bind 호출 서명이다.
+// §5.2의 TLS 설정을 받는 bind 호출과 핸들러 등록 서명이다.
 export struct Server {
     export fn bind(address: str, tls: Tls) -> Result<Server> { ... }
+    export fn on_message<F: Fn>(self, handler: F) -> Server { ... }
 }

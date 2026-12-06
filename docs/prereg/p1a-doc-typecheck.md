@@ -1146,7 +1146,7 @@ AST·MIR·네이티브에서 다른 모듈의 `export async fn`, 이미 빌린 �
 | §3.10 221 | `Supervisor::new` | (나) `std.task` 감독자 |
 | §5.1 55 | `#[allow(…)] let` | (가) 문장 속성. 뒤에 (나) `TcpListener::bind_plaintext` |
 | §5.2 88 | `Phi<Xpn>` | (가) `str` 밖의 `Phi<T>`, `derive`. 뒤에 (나) `med.hl7` 타입과 (다) `msg` |
-| §5.2 121 | 인라인 `move` 인자 | (가) 저장되는 소유 콜백 매개변수. 뒤에 (나) `Server.on_message` |
+| §5.2 121 | 144:21 `E_MATCH` (`other` 갈래 도달 불가) | (나) 문서용 `v251::Message`에 `AdtA01` 변형만 있다. 136행 인라인 `move` 인자는 문서용 `Server.on_message<F: Fn>`으로 통과한다([#9](#메서드-인자로-전달한-move-클로저의-캡처와-소유권)) |
 | §5.2 165 | 167:42 `r4::Patient` | (나) 문서용 `med.fhir.r4`가 없다. `v251`은 등록 문맥의 합성 import로 연결했다 |
 | §5.3 197 | `Client::connect` | (다) 블록에 import가 없다. 뒤에 (나) FHIR 클라이언트 |
 | §6.1 14 | `tag::PatientName` | (나) 문서용 `med.dicom.tag`에 태그 상수와 `Tag<PN>`이 없다 |
@@ -1302,5 +1302,18 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 ```sh
 make -C compiler/prototype
 python3 -IB tests/doc/test_compiler_examples.py -k alarm_guard -k order_example
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus
+```
+
+## 메서드 인자로 전달한 `move` 클로저의 캡처와 소유권
+
+§5.2 MLLP 서버 예제 **136행**의 `on_message(move |msg: Message| { … })`가 이전에 `136:21 E_TYPE`(`bind a move closure to a local let or var before calling it`)에서 막히던 원인과 동작을 검증했다(이슈 #9). 원문과 처리계 소스는 바꾸지 않았고, 문서용 [`med/hl7/v2/mllp.sal`](../../tests/doc/prelude/med/hl7/v2/mllp.sal)의 `Server`에 `export fn on_message<F: Fn>(self, handler: F) -> Server { ... }`를 더했다.
+
+- **동등 실행 대조**: 의료 라이브러리 없는 독립 수신자(`Server`)에 소유 구조체(`Guard`, 소멸자 포함)와 `Arc<Client>`를 캡처한 `move |msg: Message|` 클로저를 인자로 직접 넘긴 소스와 지역 변수 `let handler = move …`에 묶어 넘긴 소스가 AST·MIR·LLVM 네이티브에서 모두 같은 출력(`2612`, `after`)과 같은 소멸 순서(`drop guard 10`, `drop client 7`)를 낸다.
+- **소유권·타입 거부**: 호출 뒤나 같은 호출의 뒤 인자에서 이동한 `guard`를 다시 쓰면 `E_MOVE`(`use of moved value 'guard'`), 핸들러 매개변수 타입이 `Wrong`으로 어긋나면 `E_TYPE`, 캡처를 바꾸는 `FnMut` 인라인 `move` 클로저는 `E_TYPE`(`a Fn callback must not mutate or consume its captures`)로 거부된다.
+- **MLLP 원문 대조**: 문서용 `on_message`를 연결하면 136행 인라인 `move` 클로저와 137–140행(`fhir.clone()`, `async move`, `msg.typed::<v251::Message>()?`)을 지나 **144:21 `E_MATCH`**(`unreachable match arm`, 문서용 `v251::Message`에 `AdtA01` 변형만 있음)에서 멈춘다. `on_message`를 뺀 사본에서는 기존 **136:21 `E_TYPE`**이 재현된다. 전체 집계(통과 114, 기대 진단 일치 15, 차단 20, 진단 불일치 1, 유보 7, 설계 문법 157/157)는 같다.
+
+```sh
+python3 -IB tests/doc/test_compiler_examples.py -k test_inline_move_closure_method_argument_matches_bound_closure_and_checks_ownership
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus
 ```
