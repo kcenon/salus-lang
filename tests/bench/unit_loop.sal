@@ -1,0 +1,11 @@
+module bench.unit_loop;
+
+fn main() {
+    var i: i32 = 0;
+    var acc: f64[mg] = 0.0[mg];
+    while i < 200000 {
+        acc += 1.25[mg];
+        i += 1;
+    }
+    io::println(f"{acc}");
+}

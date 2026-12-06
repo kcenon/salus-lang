@@ -376,7 +376,7 @@ struct RuntimeUse {
             {write_text, "declare void @salus_write_text(ptr, i64)"},
             {audit, "declare void @salus_audit(ptr, i64)"},
             {text_equal, "declare i32 @salus_text_equal(ptr, i64, ptr, i64)"},
-            {fail, "declare void @salus_fail(ptr, i32, i32, ptr) noreturn"},
+            {fail, "declare void @salus_fail(ptr, i32, i32, ptr) cold noreturn"},
             {hit, "declare void @salus_hit(ptr, i32, i32)"},
             {hit_at, "declare void @salus_hit_at(ptr, ptr, i32, i32, i32)"},
             {result_unit, "declare void @salus_result_unit()"},
@@ -402,7 +402,7 @@ struct RuntimeUse {
             {vector_retain, "declare void @salus_vector_retain_keep(ptr, i32)"},
             {vector_retain, "declare void @salus_vector_retain_reject(ptr, i32)"},
             {vector_retain, "declare void @salus_vector_retain_finish(ptr)"},
-            {raise, "declare void @salus_raise(ptr, i32, i32, ptr) noreturn"},
+            {raise, "declare void @salus_raise(ptr, i32, i32, ptr) cold noreturn"},
             {check_call, "declare void @salus_check_call(i32, ptr, ptr, i32, i32)"},
             {try_main, "declare i32 @salus_try_main(ptr)"},
             {personality, "declare i32 @__gxx_personality_v0(...)"},
@@ -3282,7 +3282,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
           "  store ptr %handler, ptr @salus_repl_panic\n  ret void\n}\n\n";
     if (needs_panic)
         ir << "define internal void @salus_fail(ptr %source, i32 %line, i32 %col, ptr %message)"
-           << sanitize << " noreturn uwtable {\n"
+           << sanitize << " cold noreturn uwtable {\n"
               "  %handler = load ptr, ptr @salus_repl_panic\n"
               "  %context = load ptr, ptr @salus_repl_context\n"
               "  call void %handler(ptr %context, ptr %source, i32 %line, i32 %col, ptr %message)\n  unreachable\n}\n\n";
