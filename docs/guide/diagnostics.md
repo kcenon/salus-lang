@@ -33,6 +33,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | `operator … needs two i32 operands … got f64 and i32` | 타입을 적지 않은 숫자는 `f64`다. `let n: i32 = 8;`처럼 타입을 적는다 |
 | `unused Result; handle it or bind it with let _ =` | `Result`를 받고 버렸다. `match`나 `?`로 처리하거나 `let _ = …;`으로 적는다 |
 | ``unused Result bound to `saved` `` · `unused owned future bound to …` | 이름에 묶어 두고 한 번도 읽지 않았다. 그 이름을 `match`·`?`·`.await`로 처리한다. 일부러 버리는 것이면 이름 대신 `let _ = …;`으로 적는다 |
+| ``unused Result in `pending` is overwritten`` · ``unused Result assigned to `pending` `` | `var`에 담긴 `Result`를 어떤 경로에서 읽지 않은 채 다시 대입했거나(앞 줄), 마지막으로 대입한 값을 그 `var`를 선언한 스코프의 끝까지, 또는 `return`·`break`·`continue`로 떠나기 전까지 읽지 않았다(뒷 줄). 대입하기 전에 모든 갈래에서 `match`·`?`로 처리하거나 `let _ = pending;`으로 버린다. 반복문에서는 다음 바퀴의 대입 전에 읽어야 한다. 소유 퓨처는 `unused owned future in …`으로 나오고 `.await`로 처리한다 |
 | ``discard with `let _ =` `` | `var _ = …;`, `let _ \| _ = …;`처럼 다른 철자로 `Result`나 퓨처를 버렸다. `let _ = …;`으로 적는다 |
 | `cannot cast … without losing values` | 원본 타입에 대상이 담지 못하는 값이 있다(`i32 as f32`, `i64 as f64`, `u32 as i32`). 지금 값이 작아도 타입으로 판정한다. 더 넓은 대상(`f64`)을 쓰거나 `try_from`으로 검사한다 |
 | `array index expects i32` | 첨자가 `i32`가 아니다 |

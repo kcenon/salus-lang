@@ -52,7 +52,7 @@ EXPECTED_STDOUT = (
     "generated_programs: 73 passed\n"
     "editor_and_hits: 15 passed\n"
     "syntax_helpers: 9 passed\n"
-    "ownership: 64 passed\n"
+    "ownership: 65 passed\n"
     "owned_cell: 10 passed\n"
     "shared_cell: 12 passed\n"
     "move_closure: 12 passed\n"

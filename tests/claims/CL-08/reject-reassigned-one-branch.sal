@@ -1,0 +1,24 @@
+module cl08_reject_reassigned_one_branch;
+// claim: CL-08
+// rule: 덮어쓰기 전에 모든 경로에서 읽어야 한다. 한 갈래에서만 처리하고 덮어쓰면 다른 갈래에서 첫 실패가 버려진다(선언 단위의 "한 갈래에서라도 읽으면 쓴 것"을 재대입에 적용하는 결함을 가린다)
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer(urgent: bool) -> Result<void> {
+    var pending = store(300);
+    if urgent {
+        pending?;
+    }
+    pending = store(7); // reject: E_TYPE
+    pending?;
+}
+
+fn main() {
+    match outer(false) {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

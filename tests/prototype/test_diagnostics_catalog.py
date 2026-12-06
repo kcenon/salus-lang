@@ -625,6 +625,26 @@ TYPE_CASES = (
          "module m;\nfn store() -> Result<void> { Ok(()) }\n"
          "struct Probe { fn echo<T>(&self, v: T) -> T { let pending = store(); v } }\nfn main() { let probe = Probe {}; }\n",
          (1, "", "$SRC:3:51: [E_TYPE] unused Result bound to `pending`; handle it or bind it with `let _ =`\n")),
+    Case("E_TYPE-reassigned-unread-result", "읽지 않은 `Result`를 담은 `var`에 다시 대입하면 대입 위치에서 거부한다. 뒤에서 그 "
+         "이름을 읽어도 첫 값은 버려진다(CL-08, ANO-010)",
+         "docs/02-syntax.md#28-오류와-옵셔널; compiler/prototype/ownership.cpp (overwrite)",
+         "module m;\nfn store() -> Result<void> { Ok(()) }\n"
+         "fn main() -> Result<void> {\n    var pending = store();\n    pending = store();\n    pending?;\n}\n",
+         (1, "", "$SRC:5:5: [E_TYPE] unused Result in `pending` is overwritten; handle it or discard it with "
+                 "`let _ = pending;` on every path before assigning\n")),
+    Case("E_TYPE-reassigned-unread-owned-future", "소유 퓨처는 `Result`와 다른 고칠 방법(`.await`)을 안내한다(CL-08, ANO-010)",
+         "docs/02-syntax.md#28-오류와-옵셔널; compiler/prototype/ownership.cpp (overwrite)",
+         "module m;\nasync fn main() {\n    let make = || async move { 1 };\n    var job = make();\n    job = make();\n"
+         "    io::println(job.await);\n}\n",
+         (1, "", "$SRC:5:5: [E_TYPE] unused owned future in `job` is overwritten; await it or discard it with "
+                 "`let _ = job;` on every path before assigning\n")),
+    Case("E_TYPE-reassigned-result-never-read", "마지막으로 대입한 `Result`를 스코프 끝까지 읽지 않으면 그 대입 위치에서 "
+         "거부한다(CL-08, ANO-010)",
+         "docs/02-syntax.md#28-오류와-옵셔널; compiler/prototype/ownership.cpp (require_last_read)",
+         "module m;\nfn store() -> Result<void> { Ok(()) }\n"
+         "fn main() -> Result<void> {\n    var pending = store();\n    pending?;\n    pending = store();\n}\n",
+         (1, "", "$SRC:6:5: [E_TYPE] unused Result assigned to `pending`; handle it or discard it with "
+                 "`let _ = pending;`\n")),
     Case("OK-fn-bound-method-unused-body", "한계: `F: Fn` 콜백 메서드는 클로저 타입이 있어야 특수화하므로 부르지 않으면 "
          "본문을 정의 지점에서 검사하지 않는다. 미선언 이름이 있어도 통과한다(docs/anomalies.md ANO-008의 남은 범위)",
          "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (unspecialized_generic_method)",

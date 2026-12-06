@@ -24,6 +24,7 @@
 | ANO-007 | `474b9a0`의 처리계에서 `f64`를 0으로 나누면 AST·MIR·네이티브가 모두 그 나눗셈 위치에서 `[E_RUNTIME] division by zero`로 멈추고 종료 코드 1을 낸다. 당시 [03 §3.3](03-safety.md#33-c의-ub를-하나씩-없애기)의 "정수 0으로 나누기" 행은 "실수는 IEEE 754를 따른다"고 적었으므로 설계대로라면 `1.0 / 0.0`은 무한대를 돌려주고 실행이 이어진다. 세 실행기는 실수 제수 0을 따로 검사하고(`engine.cpp`·`mir_vm.cpp`의 이항 실수 산술과 `mir_llvm.cpp`의 나눗셈 방출), 이항 산술의 비유한 결과를 거부하는 시제품 정책이 [f64의 NaN과 경계 선택](prereg/p1a-doc-typecheck.md#f64의-nan과-경계-선택)에 적혀 있다. 재현과 결과는 아래 "ANO-007 재현"에 있다. CL-70은 실수 나눗셈을 제외하므로 이 주장의 위반은 아니다. 2026-11-27에 CL-70 사례를 쓰다가 관측했다. | 미분류(심각도는 `kcenon` 판정 전. 설계보다 더 멈추는 동작이며, 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 수정 확인 대기. 소유자가 2026-11-29에 관제의 권고대로 진행을 지시해, 처리계가 아니라 설계 문서를 시제품의 동작(실행 오류로 멈춤)에 맞추기로 했다. 이유는 의료용 언어에서 무한대·NaN이 조용히 계산에 흘러드는 것보다 그 자리에서 멈추는 쪽이 안전하고, 시제품이 이미 이항 산술의 비유한 결과를 거부하는 정책을 갖고 있다는 것이다. 2026-11-30에 [03 §3.3](03-safety.md#33-c의-ub를-하나씩-없애기)의 표 행(설계 문장과 시제품에서 확인한 범위), [언어](guide/language.md#정수와-실수)·[안전](guide/safety.md)·[진단](guide/diagnostics.md) 안내서를 고쳤다. 처리계 소스는 바꾸지 않았다. 반영 뒤의 세 실행기 동작은 아래 "ANO-007 재현"에 더했다. 실수 0 나눗셈은 기존 [진단 카탈로그](../tests/prototype/test_diagnostics_catalog.py)의 `E_RUNTIME-f64-division-by-zero`와 G2 엔진 시험(`1.0 / -0.0`, `/=`)이 세 실행기에서 고정하고 있었고, 반영하면서 `0.0 / 0.0`의 `E_RUNTIME-f64-zero-over-zero`를 더했다. [CL-70](../spec/claims.md)의 조건 문장은 "IEEE 754 실수 나눗셈은 별도다"에서 "실수 나눗셈은 이 주장의 범위 밖이다(03 3.3이 따로 정한다)"로 고쳤고, 03 3.3의 새 실수 규칙은 주장으로 등록하지 않았다(등록 여부는 소유자가 정한다). 같은 날 커밋 전에 별도 세션이 아래 재현 표의 모든 행을 다시 실행해 같은 결과를 얻었다. 종결 기록은 아직 없다. [경과](prereg/claims-p1a-tested.md#기대값과-실행-결과) |
 | ANO-008 | `f6b13fe`의 처리계는 명목 구조체의 제네릭 메서드(`fn echo<T>(&self, v: T) -> T`) 본문을 정의 지점이 아니라 특수화(호출) 시점에 검사했다. 한 번도 부르지 않은 제네릭 메서드의 본문에 미선언 이름이나 `T`와 무관한 타입 오류가 있어도 `salus check`가 종료 코드 0으로 통과하고 `run`도 실행됐다. 같은 본문을 `echo::<i32>(7)`로 한 번 부르거나 타입 매개변수를 지운 보통 메서드로 두면 그 행에서 `E_NAME`·`E_TYPE`이 났다. [02 §2.7](02-syntax.md#27-컨셉과-제네릭)의 214행은 "제네릭 본문은 정의하는 지점에서 검사한다"고 적는다. 구현 쪽 서술은 [명시적 타입 인자를 받는 동기 메서드](prereg/p1a-doc-typecheck.md#명시적-타입-인자를-받는-동기-메서드)(840행)의 "사용한 특수화의 서명·기본식·계약·지역 선언과 본문을 검사하고"이며, 그 문단은 이 동작을 적었으나 02 §2.7과의 차이나 알려진 한계로는 적지 않았다. 재현과 결과는 아래 "ANO-008 재현"에 있다. 2026-11-27에 관측했다. | 미분류(`kcenon` 판정 전)(설계보다 덜 검사하는 쪽의 차이다. 쓰지 않은 본문은 실행되지 않아 값을 잘못 내보내지는 않으나, 처음 부르는 변경에서야 오류가 드러난다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 수정 확인 대기. 2026-11-29에 처리계를 정의 지점 검사로 바꾸는 쪽으로 고쳤고, 2026-11-30에 교차검증이 찾은 거짓 거부(문구에 구체 타입이 없는 진단을 `T`와 무관한 오류로 본 것)에 따라 판정 방식을 바꿨다. 검사기는 모든 본문을 검사한 뒤 한 번도 특수화되지 않은 제네릭 메서드(명시 타입 인자 메서드와 제네릭 구조체의 메서드)를 시험 타입 `i32`·`bool`·`String`으로 하나씩, 버리는 분석에서 특수화한다. 보고하는 진단은 타입 매개변수에 닿지 않는 최상위 문장에서 난 것이다. 닿는 문장은 `T`나 `T`를 타입 표기에 쓴 매개변수(제네릭 구조체 메서드의 `self` 포함)를 적은 문장, 앞의 닿는 문장이 적은 낱말을 적은 문장, 명시 타입 인자로 제네릭 메서드를 부르는 문장, 결과 타입이 `T`에 닿거나 추론될 때(`Result<_>`) `return`·`?`·`?.`·꼬리 식을 쓰는 문장이다. 낱말은 타입 이름·변형 이름·메서드 이름·숫자 리터럴까지 세므로, 닿는 문장과 낱말을 하나라도 공유하면 닿는 문장이 된다(예: `let w: Option<T> = Some(v);` 뒤의 `let m: Option<i32> = Some(missing);`). 결과 타입이 닿으면 지역 함수·클로저·블록의 꼬리 식이 든 문장도 닿는다(`-> T`인 메서드 안의 `fn inner(n: i32) -> i32 { n + nope }`). 닿지 않는 문장의 검사 결과가 어떤 `T`로 특수화해도 같다는 것은 두 전제에 기댄다. 검사기는 문장을 앞에서부터 한 번 검사하고 뒤 문장이 앞 문장의 판정을 바꾸지 않는다. 그리고 문장이 `T`에 기대는 길은 위의 낱말·타입 인자·결과 자리뿐이다. 둘째 전제는 교차 재확인에서 두 번 틀렸다. 추론하는 결과 타입은 표기에 `T`가 없어도 `T`가 될 수 있었고, 제네릭 구조체 메서드는 명시 타입 인자 없이 수신자의 구체 타입(`Node::<i32> { … }.count()`)으로 자기 자신을 다시 특수화할 수 있었다. 앞의 것은 추론 결과를 닿는 것으로 두고, 뒤의 것은 시험 대상 자신의 재특수화 실패를 판정하지 않는 것으로 막았다. 전제는 코드를 읽고 교차검증의 입력과 저장소 `.sal` 전체를 변경 전 처리계와 대조해 확인했으며, 증명한 것은 아니다. 그 밖에는 문장이 모두 닿지 않고 결과 타입과 계약도 닿지 않을 때의 본문 끝 결과 누락과, 닿지 않는 이름에 묶고 읽지 않은 `Result`를 보고한다. 다른 함수의 본문(다른 제네릭 메서드의 특수화, 지연 검사한 최상위 함수)에서 난 오류와 시험 대상 자신을 다른 타입 인자로 다시 특수화하려다 난 오류는 판정하지 않는다. 특수화된 메서드는 기존 특수화 검사만 받으므로 같은 진단이 두 번 나오지 않는다. 실행기와 MIR 변환은 바꾸지 않았다. 남은 범위는 다음과 같다. (1) 닿는 문장 안의 오류는 `T`와 무관해도 특수화 시점에만 검사한다. `T`에 따라 성립 여부가 갈리는 연산(`v + 1`, `let n: i32 = v;`, `v`의 두 번 이동)은 컨셉 제약이 없어 모두 여기에 든다. (2) 세 시험 타입이 모두 앞의 닿는 문장에서 실패하면 그 뒤의 문장은 보지 못한다. (3) 서명·기본식·진입 조건의 오류와 이동 검사의 오류는 보고하지 않는다. (4) 시험 특수화에는 모듈 효과 검사가 돌지 않는다. 출력하는 함수를 부르는 진입 조건(`pre(noisy())`)도 부르지 않으면 통과한다. (5) 부르지 않은 제네릭 메서드가 다른 제네릭 메서드를 고정 타입 인자로 불러 그 특수화가 실패해도(`self.inner::<i32>(1)`, `inner`의 본문이 `let b: bool = v;`) 보고하지 않는다. (6) `F: Fn` 콜백 메서드는 클로저 타입 없이 특수화할 수 없어 부르지 않으면 본문을 검사하지 않는다. (7) 부르지 않은 메서드 하나에서는 정의 지점 진단이 많아야 하나다. 시험 특수화는 첫 오류에서 멈추므로, 부르면 `--max-errors`에서 진단 둘이 나오는 본문(지역 함수의 오류 뒤에 다른 문장의 오류가 있는 본문)도 부르지 않으면 많아야 하나만 나온다. 02 §2.7의 문장은 바꾸지 않았다. [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)이 거부(`E_NAME-generic-method-unused-body`·`E_TYPE-generic-method-unused-body`·`E_NAME-generic-struct-method-unused-body`·`E_TYPE-generic-method-unused-missing-return`·`E_TYPE-generic-method-unused-result`·`E_NAME-max-errors-generic-after-probe`), 수용(`OK-generic-method-definition-valid`·`OK-generic-method-T-touching-signature`·`OK-generic-method-taint-rules`·`OK-generic-method-inferred-or-self-respecialized`·`OK-doc-omissions-generic-method`), 진단 한 번(`E_NAME-max-errors-generic-called-once`·`E_TYPE-max-errors-generic-nested-once`·`E_NAME-max-errors-generic-foreign-once`·`E_NAME-max-errors-generic-lazy-helper-once`), 남은 범위(`OK-generic-method-T-dependent-unused`·`OK-generic-method-shared-word-unused`·`OK-fn-bound-method-unused-body`)를 고정한다. 별도 세션의 재확인은 아직 없다. |
 | ANO-009 | `4306fe4`의 처리계는 출발 좌표계가 점과 다른 변환(`Affine::<Ras, Lps>::flip_xy() * lps점`)을 `E_SPACE`로 거부하면서, 고치는 방법으로 ``use `Affine::<Lps,Lps>::flip_xy()` ``를 제시했다(RAS 점에 `Affine::<Lps, Ras>`를 쓰면 `Affine::<Ras,Ras>`). 제시한 변환은 같은 처리계가 `would map a frame onto itself`의 `E_SPACE`로 거부한다. [사용법](usage.md#ras와-lps를-맞춰-거리-계산하기)과 [명목 좌표계의 구현 기록](prereg/p1a-doc-typecheck.md#명목-좌표계의-선행-구현)은 `flip_xy()`를 LPS와 RAS 두 표준 좌표계 사이의 변환으로 적고, 좌표계가 둘뿐이라 이 안내는 언제나 자기 자신으로 가는 변환을 가리켰다. 거부 자체(코드·위치)는 HZ-P0-02의 통제대로이고 [수용 시나리오](../tests/acceptance/hz-p0-02-frames.feature)는 진단 설명을 단언하지 않는다. [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 `E_SPACE-transform-wrong-source` 사례가 이 문구를 "결함 의심"으로 적고 당시 문구를 고정해 두었으나 이 목록에는 없었다. 재현과 결과는 아래 "ANO-009 재현"에 있다. 2026-11-28에 HZ-P0-02의 수용 시나리오를 쓰다가 관측했다. | 미분류(`kcenon` 판정 전)(진단의 안내 문구가 처리계 스스로 거부하는 변환을 가리키는 차이다. 혼용은 거부되고 값을 잘못 내보내지는 않으나, 안내를 따른 사용자는 두 번째 `E_SPACE`를 만난다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 수정 확인 대기. 2026-11-29에 안내 문구만 고쳤다. 거부의 코드와 위치는 그대로다. 새 안내는 점이 이미 변환의 목적 좌표계에 있으니 변환을 빼라는 것과, 점의 좌표계에서 출발하는 변환(LPS 점이면 `Affine::<Lps,Ras>::flip_xy()`)으로 변환의 출발 좌표계로 옮기라는 것이다. 두 안내를 따른 소스는 `check`·`run`·`run --engine mir`·`build`를 통과한다. [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 `E_SPACE-transform-wrong-source`가 새 문구를, `OK-transform-wrong-source-hints`가 두 안내의 통과를 고정한다. 별도 세션의 재확인은 아직 없다. |
+| ANO-010 | `6540fad`의 처리계에서 읽지 않은 `Result`를 담은 지역 `var`에 다시 대입하면 첫 값이 진단 없이 버려졌다. 선언 단위의 사용 검사(ANO-006의 수정)는 그 이름을 어디서든 한 번 읽으면 선언 전체를 읽음으로 보므로, `var pending = store(300); pending = store(7); pending?;`에서 마지막 `pending?`이 첫 값까지 읽은 것으로 쳤다. `check`가 통과하고 AST·MIR 모두 `7`, `success`를 출력해 저장 실패가 성공으로 끝났다. 한 갈래에서만 처리하고 덮어쓰는 것과 마지막으로 대입한 값을 읽지 않는 것도 같았고, 같은 클로저가 만든 소유 퓨처도 기다리지 않고 덮어쓸 수 있었다. [CL-08](../spec/claims.md)은 "`Result`와 퓨처를 쓰지 않고 버리면 컴파일되지 않는다"이고 막으려는 위해는 HZ-P0-09다. 이슈 #14로 관측했고 재현과 결과는 아래 "ANO-010 재현"에 있다. | 치명, 잠정(`kcenon` 확인 전)(CL-08의 보장 문장이 성립하지 않았고 저장 실패가 성공으로 끝났다. ANO-006과 같은 결과의 다른 경로다) | 수정 확인 대기. 2026-12-06에 처리계를 고쳤다. 검사 대상 `Result`·소유 퓨처를 담은 지역 `var`에 대입할 때, 마지막 쓰기(선언 또는 대입)에서 그 대입에 이르는 경로 가운데 그 이름을 읽지 않는 경로가 하나라도 있으면 대입 위치에서 `E_TYPE`이다(모든 경로에서 읽어야 덮어쓸 수 있다). 반복문은 되돌이 간선을 따르고(`break`·`continue`로 나간 값은 반복문 밖에서 판정한다), 시간 제한 본문의 중단 지점에서 취소되는 경로도 경로로 센다. 재대입으로 넣은 값을 그 `var`를 선언한 스코프의 끝까지 읽지 않으면 그 대입 위치에서 `E_TYPE`이다. 스코프의 끝은 정상적으로 흘러 내려간 끝과, 명시적으로 떠나는 `return`(함수의 모든 `var`)·`break`·`continue`(그 반복문 본문에서 선언한 `var`)를 함께 센다. 처음 수정은 흘러 내려간 끝만 보아 `pending = store(300); return Ok(());`와 반복문 본문의 `continue`가 실패를 버렸고, 같은 날 교차 검증 뒤에 명시적 탈출까지 넓혔다. 오른쪽에서 앞 값을 읽는 재대입(`pending = retry(pending);`)은 읽은 뒤에 덮어쓰는 것이다. 이 규칙은 선언 단위의 기존 규칙("한 갈래에서라도 읽으면 쓴 것")보다 엄격한 안전 쪽 규칙이며 기존 규칙은 바꾸지 않았다. 검사는 흐름을 따르는 이동 검사(`ownership.cpp`)에 얹었고 실행기는 바꾸지 않았다. 남은 범위는 다음과 같다. (1) `?` 전파와 패닉으로 떠나는 경로는 판정하지 않는다. 함수가 실패를 보고하며 끝나는 경로이고, 넣으면 `pending = f(); let x = g()?; pending?;` 같은 흔한 코드를 막는다. (2) 선언 단위 규칙의 한계는 그대로다. 선언에서 넣은 첫 값이 탈출 경로에서 읽히지 않는 것, 한 갈래에서만 읽은 `let`, 읽은 뒤 실패를 실제로 처리했는지는 보지 않는다. (3) 튜플·구조체 필드·`Option`·`Vec` 안쪽에 든 `Result`와 매개변수는 검사하지 않는다. (4) 기본 REPL에서 셀 최상위 `var`를 다른 셀에서 다시 대입하는 것은 판정하지 않는다. (5) 일반 클로저는 바깥 `var`를 캡처할 수 없다(`E_BORROW`). `move` 클로저로 옮기는 것은 읽기로 치므로, 그 클로저를 부르지 않으면 실패가 사라질 수 있다. (6) 같은 본문의 어느 문장에서든(재대입보다 뒤 문장이어도) 다른 타입 오류가 나면 그 본문의 재대입은 판정하지 않는다. 그 오류를 고치면 보고된다. 이때도 앞 문장까지의 `E_MOVE`는 보고된다. [시험](../tests/claims/CL-08) · [진단 카탈로그](../tests/prototype/test_diagnostics_catalog.py)의 `E_TYPE-reassigned-unread-result`·`E_TYPE-reassigned-unread-owned-future`·`E_TYPE-reassigned-result-never-read` · [경과](prereg/claims-p1a-tested.md#드러난-차이) 별도 세션의 재확인은 아직 없다. |
 
 ### ANO-007 재현
 
@@ -137,5 +138,51 @@ fn main() {
 | 둘째 행의 변형 | 같은 위치에 ``… but the point is Point3<Ras>; the point is already in Ras, so drop the transform, or use `Affine::<Ras,Lps>::flip_xy()` to convert it into Lps``, 종료 코드 1 |
 | 첫 안내대로 5행을 `let q = p;`로 바꾼다 | `check` 통과, `run --engine ast`·`run --engine mir`가 `0 mm`, 종료 코드 0 |
 | 둘째 안내대로 5행을 `let q = Affine::<Lps, Ras>::flip_xy() * p;`로 바꾼다 | `check` 통과, `run --engine ast`·`run --engine mir`·`build` 뒤의 실행 파일이 `0 mm`, 종료 코드 0 |
+
+### ANO-010 재현
+
+ANO-007과 같이 소스를 `text` 블록으로 적는다.
+
+```text
+module ano;
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    var pending = store(300);
+    pending = store(7);
+    pending?;
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}
+```
+
+이 소스를 `ano.sal`로 저장하고 `6540fad`의 처리계(macOS arm64)로 `salus check`, `run --engine ast`, `run --engine mir`를 돌렸다.
+
+| 변형 | `6540fad`의 결과 |
+|---|---|
+| 위 소스 그대로 | `check` 통과, AST·MIR 모두 `7`, `success`, 종료 코드 0 |
+| 9행 뒤에 `if false {`, `pending?;`, `}` 세 줄을 넣는다(한 갈래에서만 처리) | `check` 통과, AST·MIR 모두 `7`, `success`, 종료 코드 0 |
+| 9~11행을 `var pending = store(7);`, `pending?;`, `pending = store(300);`으로 바꾼다(마지막 값을 읽지 않음) | `check` 통과, AST·MIR 모두 `7`, `success`, 종료 코드 0 |
+| 셋째 행의 변형 끝에 `pending?;`을 더한다(대조) | `check` 통과, AST·MIR 모두 `7`, `failed`, 종료 코드 0 |
+| 셋째 행의 변형 끝에 `return Ok(());`를 더한다(명시적 탈출) | `check` 통과, AST·MIR 모두 `7`, `success`, 종료 코드 0 |
+
+2026-12-06에 수정한 처리계(macOS arm64)의 결과는 다음과 같다. `check`·`run --engine ast`·`run --engine mir`가 같은 진단과 종료 코드 1을 내고 출력은 없다.
+
+| 변형 | 결과 |
+|---|---|
+| 위 소스 그대로 | ``ano.sal:10:5: [E_TYPE] unused Result in `pending` is overwritten; handle it or discard it with `let _ = pending;` on every path before assigning`` |
+| 둘째 행의 변형 | ``ano.sal:13:5: [E_TYPE] unused Result in `pending` is overwritten; …``(덮어쓰는 대입) |
+| 셋째 행의 변형 | ``ano.sal:11:5: [E_TYPE] unused Result assigned to `pending`; handle it or discard it with `let _ = pending;` `` |
+| 넷째 행의 변형(대조) | `check` 통과, AST·MIR 모두 `7`, `failed`, 종료 코드 0 |
+| 다섯째 행의 변형 | 셋째 행과 같은 ``ano.sal:11:5: [E_TYPE] unused Result assigned to `pending`; …`` |
 
 과거 설계 지적과 근거판은 [보수적 재검토](09-conservative-review.md)에 있다. 이 목록의 항목과 그 시점의 상태만으로 현재 제품 위험이나 관문 통과를 판정할 수 없다.

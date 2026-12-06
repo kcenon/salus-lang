@@ -1709,6 +1709,9 @@ constexpr OwnershipRow kOwnership[] = {
      "7:43: [E_MOVE] use of moved value 'r'", "갱신 리터럴이 복사하는 필드도 옮긴 기반에서는 읽을 수 없다. 복사 필드를 확인하지 않으면 옮긴 값을 읽는 것을 놓친다"},
     {"struct-update-several-owned-fields", "struct Trio { left: Token; right: Token; n: i32; }\n" "fn f(t: Trio) {\n" "    let z = Trio { n: 1, ..t };\n" "}\n",
      "accepted", "갱신 리터럴은 상속하는 소유 필드를 하나씩 옮긴다. 필드 경로를 되돌리지 않으면 두 번째 필드를 첫 필드 아래 경로로 보아 정상 코드를 거부한다"},
+    {"timeout-cancel-keeps-unread-result", "fn parse(raw: i32) -> Result<u8> { Ok(u8::try_from(raw)?) }\n" "async fn f() -> Result<void> {\n" "    var r = parse(1);\n" "    r?;\n" "    let ok = task::timeout_at(1, async |s| {\n" "        r = parse(2);\n" "        let inner = task::timeout_at(1, async |t| { }).await;\n" "        let _ = r;\n" "    }).await;\n" "    r = parse(3);\n" "    r?;\n" "}\n",
+     "13:5: [E_TYPE] unused Result in `r` is overwritten; handle it or discard it with `let _ = r;` on every path before assigning",
+     "시간 제한 본문이 중단 지점에서 취소되면 본문에서 대입하고 아직 읽지 않은 값이 남는다. 중단 지점의 읽지 않은 값을 취소 경로에 합치지 않으면 그 값을 덮어쓰는 재대입을 놓친다(ANO-010)"},
 };
 
 void test_ownership() {
