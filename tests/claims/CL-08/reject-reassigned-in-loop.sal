@@ -1,6 +1,6 @@
 module cl08_reject_reassigned_in_loop;
 // claim: CL-08
-// rule: 반복문의 되돌이 간선을 따른다. 첫 반복에서는 앞 값을 읽었지만 다음 반복은 앞 반복이 넣은 값을 읽지 않고 덮어쓴다(본문을 한 번만 보는 결함을 가린다)
+// rule: 반복문의 되돌이 간선을 따른다. 첫 반복에서는 앞 값을 읽었지만 다음 반복은 앞 반복이 넣은 값을 읽지 않고 덮어쓴다. 첫 반복의 300이 실패하지만 뒤 반복의 값에 덮여 성공으로 끝난다(본문을 한 번만 보는 결함을 가린다)
 
 fn store(raw: i32) -> Result<void> {
     let byte = u8::try_from(raw)?;
@@ -11,7 +11,7 @@ fn outer() -> Result<void> {
     var pending = store(7);
     pending?;
     for raw in 0..3 {
-        pending = store(raw * 150); // reject: E_TYPE
+        pending = store(300 - raw * 150); // reject: E_TYPE
     }
     pending?;
 }
