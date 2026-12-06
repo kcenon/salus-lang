@@ -1427,8 +1427,9 @@ export struct Search {
                   "detail": "normal", "expectations": []}
         original = audit.check_snippet(ROOT, SALUS, pattern, marker, self.grammar, [], {})
         self.assertEqual(original["status"], "blocked", original)
+        # 185행의 역참조는 읽힌다. 남은 첫 진단은 192행의 두 인자 `Map` 제네릭 대여다.
         self.assertEqual([(d["line"], d["column"], d["code"]) for d in original["diagnostics"]],
-                         [(185, 48, "E_SYNTAX"), (192, 39, "E_SYNTAX")])
+                         [(192, 39, "E_SYNTAX")])
 
         command = [SALUS, "check", "--library", "--stdin", path]
 
@@ -1448,6 +1449,102 @@ export struct Search {
             193: take, 194: copy, 195: end,
         })
         self.assertEqual((order.returncode, order.stdout, order.stderr), (0, "", ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_alarm_guard_dereferences_borrowed_fields_at_the_limit_in_all_engines(self):
+        # §2.6 원문 176–189행을 같은 좌표에 둔다. 공유 열거형 매개변수(183행)는 아직 없으므로 183행만 공유 Vec를
+        # 순회하는 머리로 바꾼다. `a`는 대여한 원소이고 185행의 가드가 그 필드를 역참조한다.
+        path = "docs/02-syntax.md"
+        pattern = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 176))
+        guard = pattern.lines[185 - pattern.line]
+        self.assertEqual(guard, "        Alarm::HighRate { measured, limit } if *measured > *limit * 1.5 => "
+                                "AlarmPriority::High,")
+        column = guard.index("*measured") + 1
+        rows = {line: pattern.lines[line - pattern.line] for line in range(176, 190)}
+        rows.update({
+            1: "module alarm_priority;",
+            2: "enum AlarmPriority { High, Medium, Low }",
+            3: "struct Percent { value: i32; fn get(&self) -> i32 { self.value } }",
+            4: "fn label(p: AlarmPriority) -> str {",
+            5: '    match p { AlarmPriority::High => "High", AlarmPriority::Medium => "Medium", '
+               'AlarmPriority::Low => "Low" }',
+            6: "}",
+            183: "fn show(alarms: Vec<Alarm>) { for a in &alarms { io::println(label(",
+            190: ")); } }",
+        })
+        # 한계 100 mL/h의 1.5배인 150은 넘지 않으므로 다음 갈래다. 150의 binary64 바로 위·아래 값과 먼 위·아래 값을
+        # 넣는다. measured와 limit를 바꿔 읽으면 300과 50의 갈래가 뒤집힌다. 다른 변형은 가드와 무관하게 갈린다.
+        measured = ("150.0", "150.00000000000003", "149.99999999999997", "300.0", "50.0")
+        expected = ["Medium", "High", "Medium", "High", "Medium", "High", "Medium", "Low", "4"]
+        tail = [
+            "fn alarms() -> Vec<Alarm> {",
+            "    var all = Vec::<Alarm>::new();",
+            *(f"    all.push(Alarm::HighRate {{ measured: {m}[mL/h], limit: 100.0[mL/h] }});" for m in measured),
+            "    all.push(Alarm::Occlusion);",
+            "    all.push(Alarm::BatteryLow(Percent { value: 9 }));",
+            "    all.push(Alarm::BatteryLow(Percent { value: 10 }));",
+            "    all",
+            "}",
+            # 가드 밖의 갈래 본문과 문장 첫머리에서도 같은 역참조가 읽힌다.
+            "fn above_limit(all: Vec<Alarm>) -> i32 {",
+            "    var count: i32 = 0;",
+            "    for a in &all {",
+            "        match a {",
+            "            Alarm::HighRate { measured, limit } => {",
+            "                *measured;",
+            "                if *measured > *limit { count = count + 1; }",
+            "            },",
+            "            _ => {},",
+            "        }",
+            "    }",
+            "    count",
+            "}",
+            "fn main() {",
+            "    show(alarms());",
+            "    io::println(above_limit(alarms()));",
+            "}",
+        ]
+
+        def source(changes=None):
+            lines = {**rows, **(changes or {})}
+            return "\n".join([*(lines.get(i, "") for i in range(1, 191)), *tail, ""])
+
+        entry = self.put("alarm.sal", source())
+        check = subprocess.run([SALUS, "check", entry], text=True, capture_output=True, timeout=10)
+        self.assertEqual((check.returncode, check.stdout, check.stderr), (0, "", ""))
+        output = "".join(line + "\n" for line in expected)
+        for engine in ("ast", "mir"):
+            run = subprocess.run([SALUS, "run", "--engine", engine, entry], text=True, capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, output, ""), engine)
+        binary = self.root / "alarm"
+        build = subprocess.run([SALUS, "build", "-o", binary, entry], text=True, capture_output=True, timeout=60)
+        self.assertEqual((build.returncode, build.stdout, build.stderr), (0, "", ""))
+        native = subprocess.run([binary], text=True, capture_output=True, timeout=10)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, output, ""))
+
+        # 역참조는 단위를 그대로 둔다. 단위 없는 실수나 차원이 다른 수량과의 비교는 비교 연산자에서 거부한다.
+        comparison = guard.index(" > ") + 2
+        for name, replacement, code, at in (
+                ("bare-f64", "*measured > 1.5", "E_UNIT", comparison),
+                ("other-dimension", "*measured > 150.0[mL]", "E_UNIT", comparison),
+                # 참조가 아닌 값(역참조한 사본)은 다시 역참조할 수 없다.
+                ("double-dereference", "**measured > *limit", "E_TYPE", column),
+                # 복사할 수 없는 대여 값(빌린 열거형 자체)은 역참조로 꺼낼 수 없다.
+                ("borrowed-enum", "*a == *a", "E_BORROW", column)):
+            with self.subTest(guard=name):
+                changed = {185: guard.replace("*measured > *limit * 1.5", replacement)}
+                result = subprocess.run([SALUS, "check", "--stdin", path], input=source(changed), text=True,
+                                        capture_output=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertTrue(result.stderr.startswith(f"{path}:185:{at}: [{code}]"), result.stderr)
+        # 소유한 값을 match하면 패턴의 바인딩은 참조가 아니다. 같은 가드가 그 위치에서 거부된다.
+        owned = {183: "fn show(a: Alarm) { io::println(label(", 190: ")); }"}
+        tail_owned = source(owned).replace("    show(alarms());\n", "")
+        result = subprocess.run([SALUS, "check", "--stdin", path], input=tail_owned, text=True,
+                                capture_output=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertTrue(result.stderr.startswith(f"{path}:185:{column}: [E_TYPE] cannot dereference a value of type "
+                                                 "f64[mL/h] that is not a reference"), result.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_optional_block_uses_builtin_patient_id_and_linked_prelude(self):

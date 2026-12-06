@@ -362,6 +362,11 @@ struct BindingType : Type {
     Position position;
     bool closure_capture = false;
     bool captured_cell = false; // 내부 매개변수는 참조지만 소스의 바인딩은 소유한 캡처다.
+    // 대여한 대상(공유 Vec 원소, 그 원소의 열거형)의 패턴이 묶은 복사 가능한 스칼라다. 소스에서는 공유 참조로
+    // 보아 `*name`으로 읽을 수 있고, 값은 사본이다. 바인딩에만 붙으므로 `let`으로 옮겨 묶으면 사라진다.
+    bool borrowed_copy = false;
+    bool borrowed_pattern = false; // 대여한 대상의 패턴이 묶은 바인딩이다(타입과 무관하다).
+    bool borrowed_string = false;  // 그 바인딩이 빌린 String 페이로드다. 진단에 원래 타입을 적는다.
     const Statement* checked_use = nullptr; // 읽어야 하는 지역 선언이다.
     std::optional<std::int32_t> constant_i32{};
     std::optional<std::uint32_t> constant_unsigned{};

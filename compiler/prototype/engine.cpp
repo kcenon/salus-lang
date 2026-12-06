@@ -5044,7 +5044,10 @@ private:
             if (borrowed_subject && !names.locals.empty()) {
                 for (auto& binding : analysis_.patterns.at(&p).bindings) {
                     auto& local = names.locals.at(binding.name);
+                    local.borrowed_string = local.owned_text;
                     borrow_vector_element(local, {local.position, binding.name}, scope_level(names));
+                    local.borrowed_copy = dereferenceable_copy(local);
+                    local.borrowed_pattern = true;
                     binding.type = local;
                 }
             }
@@ -7118,8 +7121,45 @@ private:
         return record(e, std::move(info));
     }
 
+    // 역참조로 읽을 수 있는 복사 타입이다. 03-safety의 Copy 가운데 시제품이 대여한 패턴에서 묶는 스칼라
+    // (bool, i32, i64, f32, f64와 단위 수량)만 받는다. 범위 타입과 그 밖의 값은 아직 받지 않는다.
+    static bool dereferenceable_copy(const Type& type) {
+        if (type.shared_structure || type.text_view || type.owned_text || type.structure) return false;
+        return type.kind == Kind::Bool || type.kind == Kind::Int32 || type.kind == Kind::Int64 ||
+               type.kind == Kind::Float32 || type.kind == Kind::Number;
+    }
+
+    // `*name`은 대여한 패턴이 묶은 복사 가능한 스칼라만 읽는다. 결과는 그 바인딩의 타입(단위 포함)의 사본이다.
+    // 복사할 수 없는 대여 값의 역참조는 대여에서 소유 값을 빼내므로 E_BORROW, 대여한 바인딩이지만 아직 받지 않는
+    // 타입(u8 등 다른 정수, 범위 타입, str)은 지원 범위 밖이므로 E_TYPE, 참조가 아닌 값도 E_TYPE이다.
+    Type check_dereference(const Expr& e, const Scope& scope) {
+        static constexpr std::string_view supported = "bool, i32, i64, f32 or f64";
+        const Expr& operand = e.args.front();
+        const BindingType* bound = operand.kind == Expr::Kind::Name ? scope.find(operand.text) : nullptr;
+        if (bound && bound->borrowed_copy) {
+            Type value = check_name(operand, scope);
+            return record(e, std::move(value));
+        }
+        const auto borrowed = [&](const std::string& what) {
+            fail(e.pos, "E_BORROW", "cannot move " + what + " out of a shared borrow with `*`; only a " +
+                 std::string(supported) + " value bound by a pattern on a borrowed value can be dereferenced");
+        };
+        if (bound && (bound->shared_structure || bound->text_view || bound->kind == Kind::Cell))
+            borrowed("`" + operand.text + "` (" + (bound->borrowed_string ? std::string("String") : type_text(*bound)) + ")");
+        if (bound && bound->borrowed_pattern)
+            fail(e.pos, "E_TYPE", "dereferencing borrowed `" + operand.text + "` of type " + type_text(*bound) +
+                 " is not supported yet; `*` reads only a " + std::string(supported) +
+                 " binding of a pattern on a borrowed value");
+        const Type value = check_expr(operand, scope);
+        if (value.shared_structure || value.text_view) borrowed("a " + type_text(value));
+        fail(e.pos, "E_TYPE", "cannot dereference a value of type " + type_text(value) +
+             " that is not a reference; `*` applies to a " + std::string(supported) +
+             " binding of a pattern on a borrowed value");
+    }
+
     Type check_unary(const Expr& e, const Scope& scope, bool want_i32, const Type* expect = nullptr) {
         const std::string op = compact(e.text);
+        if (op == "*") return check_dereference(e, scope);
         if (op == "&") {
             const Expr& operand = e.args.front();
             const Type value = check_expr(operand, scope);
@@ -7203,6 +7243,10 @@ private:
             fail(root.pos, "E_TYPE", "cannot assign to constant `" + root.text + "`");
         if (shared_structure_place(target, scope) && !(field && binding && binding->exclusive_structure))
             fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
+        // 가변 참조를 통한 대입은 아직 범위 밖이다. `*`는 대여한 패턴의 스칼라를 읽기만 한다.
+        if (target.kind == Expr::Kind::Unary && target.text == "*")
+            fail(target.pos, "E_TYPE", "assignment through `*` is not supported; `*` only reads a bool, i32, i64, "
+                 "f32 or f64 binding of a pattern on a borrowed value");
         if (!field && (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos))
             fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
         if (!field && binding && binding->closure_capture)
@@ -8835,6 +8879,8 @@ private:
                 co_return reference;
             }
             Value v = co_await eval(e.args[0], env);
+            // `*`는 대여한 패턴이 묶은 복사 스칼라만 받으므로(check_dereference) 바인딩의 값이 곧 결과다.
+            if (e.text == "*") co_return v;
             if (e.text == "!") {
                 v.boolean = !v.boolean;
             } else if (e.text == "-") {

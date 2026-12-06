@@ -2904,7 +2904,8 @@ private:
     }
 
     Expr parse_unary() {
-        if (is_punct("-") || is_punct("!") || is_punct("&")) {
+        // 단항 `*`는 역참조다. 곱셈의 `*`는 parse_multiplicative가 왼쪽 피연산자 뒤에서 먼저 소비한다.
+        if (is_punct("-") || is_punct("!") || is_punct("&") || is_punct("*")) {
             mark(formatting::Role::Prefix);
             DepthGuard guard(*this, cur_.pos);
             const Position pos = cur_.pos;

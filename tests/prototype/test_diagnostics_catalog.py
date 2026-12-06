@@ -645,6 +645,24 @@ TYPE_CASES = (
          "fn main() -> Result<void> {\n    var pending = store();\n    pending?;\n    pending = store();\n}\n",
          (1, "", "$SRC:6:5: [E_TYPE] unused Result assigned to `pending`; handle it or discard it with "
                  "`let _ = pending;`\n")),
+    Case("E_TYPE-deref-non-reference", "참조가 아닌 값의 역참조는 `*` 위치에서 거부한다. 지역 수량은 소유한 값이다(#92)",
+         "docs/02-syntax.md#26-열거형과-패턴-매칭; compiler/prototype/engine.cpp (check_dereference)",
+         in_main("    let dose = 2.5[mg];\n    io::println(*dose);"),
+         (1, "", "$SRC:4:17: [E_TYPE] cannot dereference a value of type f64[mg] that is not a reference; `*` applies "
+                 "to a bool, i32, i64, f32 or f64 binding of a pattern on a borrowed value\n")),
+    Case("E_TYPE-deref-unsupported-borrowed-scalar", "대여한 원소의 패턴이 묶었지만 아직 받지 않는 타입(u8)의 `*`는 "
+         "지원 범위 밖이라고 알린다. 대여 값을 참조가 아니라고 하면 원인을 잘못 가리킨다(#92)",
+         "docs/02-syntax.md#26-열거형과-패턴-매칭; compiler/prototype/engine.cpp (check_dereference)",
+         "module m;\nenum C { N(u8) }\nfn main() {\n    var all = Vec::<C>::new();\n    all.push(C::N(1));\n"
+         "    for c in &all { match c { C::N(n) => { let k: u8 = *n; } } }\n}\n",
+         (1, "", "$SRC:6:56: [E_TYPE] dereferencing borrowed `n` of type u8 is not supported yet; `*` reads only a "
+                 "bool, i32, i64, f32 or f64 binding of a pattern on a borrowed value\n")),
+    Case("E_TYPE-assign-through-deref", "`*r = v`는 지원하지 않는다. 대여한 패턴의 바인딩은 읽기 전용 공유 참조다(#92)",
+         "docs/03-safety.md §3.2 2항; compiler/prototype/engine.cpp (check_assign)",
+         "module m;\nenum Count { N(i32) }\nfn main() {\n    var all = Vec::<Count>::new();\n    all.push(Count::N(1));\n"
+         "    for c in &all { match c { Count::N(n) => { *n = 2; } } }\n}\n",
+         (1, "", "$SRC:6:48: [E_TYPE] assignment through `*` is not supported; `*` only reads a bool, i32, i64, f32 "
+                 "or f64 binding of a pattern on a borrowed value\n")),
     Case("OK-fn-bound-method-unused-body", "한계: `F: Fn` 콜백 메서드는 클로저 타입이 있어야 특수화하므로 부르지 않으면 "
          "본문을 정의 지점에서 검사하지 않는다. 미선언 이름이 있어도 통과한다(docs/anomalies.md ANO-008의 남은 범위)",
          "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (unspecialized_generic_method)",
@@ -984,6 +1002,22 @@ PHI_CASES = (
 )
 
 MOVE_CASES = (
+    Case("E_BORROW-deref-move-out-of-borrow", "대여한 원소의 패턴이 묶은 이동 전용 값(소멸자가 있는 구조체)은 `*`로 꺼내 옮길 "
+         "수 없다. 받으면 같은 값의 소멸자가 두 번 돈다(#92)",
+         "docs/03-safety.md §3.2 1·2항; compiler/prototype/engine.cpp (check_dereference)",
+         GUARD + "enum Slot { Held(G) }\nfn main() {\n    var slots = Vec::<Slot>::new();\n"
+         "    slots.push(Slot::Held(G { label: \"a\" }));\n"
+         "    for s in &slots { match s { Slot::Held(g) => { let taken = *g; } } }\n}\n",
+         (1, "", "$SRC:7:64: [E_BORROW] cannot move `g` (&G) out of a shared borrow with `*`; only a bool, i32, i64, f32 or "
+                 "f64 value bound by a pattern on a borrowed value can be dereferenced\n")),
+    Case("E_BORROW-deref-borrowed-string", "대여한 원소의 패턴이 묶은 `String` 페이로드는 `*`로 꺼내 옮길 수 없고, "
+         "진단은 원래 타입 String을 적는다. 받으면 같은 문자열 버퍼를 두 소유자가 해제한다(#92)",
+         "docs/03-safety.md §3.2 1·2항; compiler/prototype/engine.cpp (check_dereference)",
+         "module m;\nenum Note { Text(String) }\nfn main() {\n    var all = Vec::<Note>::new();\n"
+         "    all.push(Note::Text(String::from(\"x\")));\n"
+         "    for n in &all { match n { Note::Text(s) => { let t = *s; } } }\n}\n",
+         (1, "", "$SRC:6:58: [E_BORROW] cannot move `s` (String) out of a shared borrow with `*`; only a bool, i32, i64, "
+                 "f32 or f64 value bound by a pattern on a borrowed value can be dereferenced\n")),
     Case("E_LIFETIME-local-string-return", "지역 String의 대여 반환을 원본 & 위치에서 거부한다",
          "docs/03-safety.md §3.2", 'module m;\nfn label() -> &str {\n    let s = String::from("x");\n    &s\n}\nfn main() {}\n',
          (1, "", "$SRC:4:5: [E_LIFETIME] borrow of `s` outlives its local String owner. "
