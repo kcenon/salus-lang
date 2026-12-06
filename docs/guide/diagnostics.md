@@ -82,6 +82,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | `E_BORROW` `a non-capturing closure cannot capture …` | 클로저나 지역 함수가 바깥 지역 변수를 썼다 | 필요한 값을 매개변수로 넘기거나, `move \|…\| …` 클로저로 값을 넘겨준다 |
 | `E_BORROW`(메서드 인자) | `&mut self` 메서드의 인자를 계산하면서 같은 수신자의 필드를 읽거나 바꿨다 | 필요한 값을 먼저 지역 변수에 읽어 둔 뒤 호출한다 |
 | `E_BORROW` `cannot change a Vec while it is borrowed for iteration` | `for x in &values` 안에서 같은 `Vec`를 `push`·`remove`했다 | 순회가 끝난 뒤에 바꾸거나 `retain`을 쓴다 |
+| `E_BORROW` ``cannot move … out of a shared borrow with `*` `` | 대여한 원소를 맞춘 패턴이 묶은 구조체·문자열이나 빌린 열거형 자체를 `*`로 꺼내려 했다 | 필드를 읽거나 공유 매개변수로 넘긴다. `*`는 `bool`·`i32`·`i64`·`f32`·`f64` 바인딩에만 쓴다. 참조가 아닌 값의 `*`는 `E_TYPE` ``cannot dereference … that is not a reference``, 대여한 바인딩이지만 아직 받지 않는 타입(`u8`, 범위 타입, `str` 등)의 `*`는 `E_TYPE` ``dereferencing borrowed … is not supported yet``이다 |
 | `E_BORROW`(그 밖) | 참조를 구조체에 보관하거나 태스크에 넘기는 등 1차 대여 검사가 아직 받지 않는 형태다 | 값을 넘기거나 소유권을 이동한다 |
 
 ### E_MATCH — 패턴이 모든 경우를 다루지 않는다

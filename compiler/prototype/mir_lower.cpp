@@ -1516,6 +1516,8 @@ private:
             copy(owned, source, e.pos);
             return owned;
         }
+        // 검사기는 대여한 패턴이 묶은 복사 스칼라에만 `*`를 허용한다. 그 바인딩의 슬롯이 이미 사본이다.
+        if (e.kind == K::Unary && e.text == "*") return expression(e.args.front(), scope);
         if (e.kind == K::Unary && e.text == "&") {
             if (meta.type.kind == detail::Kind::Text || meta.type.shared_structure)
                 return expression(e.args.front(), scope, true);

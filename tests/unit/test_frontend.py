@@ -45,7 +45,7 @@ EXPECTED_STDOUT = (
     "fingerprint: 13 passed\n"
     "project_manifest: 16 passed\n"
     "parse_for_check: 11 passed\n"
-    "parse_expression: 11 passed\n"
+    "parse_expression: 14 passed\n"
     "format_pieces: 4 passed\n"
     "reload_interface: 12 passed\n"
     "concrete_syntax: 5 passed\n"
