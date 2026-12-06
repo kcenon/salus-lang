@@ -63,6 +63,7 @@ EXPECTED_STDOUT = (
     "mir_guards: 7 passed\n"
     "mir_input: 5 passed\n"
     "mir_projections: 10 passed\n"
+    "derive_clone: 3 passed\n"
     "OK\n"
 )
 

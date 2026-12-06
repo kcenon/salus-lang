@@ -722,6 +722,24 @@ TYPE_CASES = (
          "fn read_id<T: Identified>(item: &T) -> i32 { item.id() }\n"
          "fn main() { let p = Plain { code: 7 }; io::println(read_id(&p)); }\n",
          (1, "", "$SRC:5:60: [E_TYPE] type `Plain` does not implement concept `Identified`\n")),
+    Case("OK-derive-clone-deterministic", "#[derive(Clone)]이 구조체 복제 메서드를 결정적으로 생성해 AST·MIR에서 실행된다(#29)",
+         "docs/02-syntax.md#211-어트리뷰트와-매크로; compiler/prototype/parse.cpp (expand_struct_derives)",
+         "module m;\n"
+         "#[derive(Clone)]\n"
+         "struct Dose { mg: f64[mg]; label: String; }\n"
+         "fn main() {\n"
+         "    let a = Dose { mg: 5.0[mg], label: String::from(\"bolus\") };\n"
+         "    let b = a.clone();\n"
+         "    io::println(f\"{a.mg == b.mg} {a.label} {b.label}\");\n"
+         "}\n",
+         (0, "true bolus bolus\n", ""), ("run", "run --engine mir")),
+    Case("E_TYPE-derive-unsupported-name", "지원하지 않는 derive 이름은 원문 #[derive(...)] 위치에서 거부한다(#29)",
+         "docs/02-syntax.md#211-어트리뷰트와-매크로; compiler/prototype/engine.cpp (collect_signatures)",
+         "module m;\n"
+         "#[derive(DicomIod)]\n"
+         "struct Slice { id: i32; }\n"
+         "fn main() {}\n",
+         (1, "", "$SRC:2:10: [E_TYPE] unsupported derive `DicomIod`; currently supported derive is `Clone`\n")),
 )
 
 # ----- E_NAME ---------------------------------------------------------------------------------------

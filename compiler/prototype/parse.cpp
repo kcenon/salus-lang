@@ -830,9 +830,26 @@ private:
         return id;
     }
 
-    void function_attribute(Function& fn) {
+    void function_attribute(Function& fn, std::vector<FieldName>& derives) {
         advance(); // '#['
         const Position pos = cur_.pos;
+        if (is_word("derive")) {
+            advance();
+            expect_punct("(", "after 'derive'");
+            if (is_punct(")")) syntax_error(cur_.pos, "#[derive(...)] requires at least one derive name");
+            for (;;) {
+                const Position name_pos = cur_.pos;
+                std::string name = expect_name("a derive name");
+                derives.push_back(FieldName{name_pos, std::move(name)});
+                if (!is_punct(",")) break;
+                advance();
+                if (is_punct(")")) break;
+            }
+            expect_punct(")", "after derive arguments");
+            expect_punct("]", "to close the derive attribute");
+            start_line(formatting::Before::Line);
+            return;
+        }
         if (is_word("test")) {
             if (fn.is_test) syntax_error(pos, "duplicate #[test]");
             fn.is_test = true;
@@ -875,8 +892,13 @@ private:
         start_line(formatting::Before::Section);
         const Position start = cur_.pos;
         Function function;
-        const bool annotated = is_punct("#[");
-        while (is_punct("#[")) function_attribute(function);
+        std::vector<FieldName> derives;
+        bool has_fn_attr = false;
+        while (is_punct("#[")) {
+            const std::size_t before = derives.size();
+            function_attribute(function, derives);
+            if (derives.size() == before) has_fn_attr = true;
+        }
         if (!function.is_test && !function.trace.verifies.empty())
             syntax_error(start, "#[verifies] requires #[test] on the same function");
         if (function.is_test && (!function.trace.requirements.empty() || !function.trace.controls.empty()))
@@ -894,13 +916,17 @@ private:
             if (!is_word("fn")) unexpected("'fn' after 'constexpr'");
         }
         if (is_word("fn")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             function.is_async = async;
             function.exported = exported;
             parse_function(start, function);
             program.functions.push_back(std::move(function));
-        } else if (annotated) {
+        } else if (has_fn_attr) {
             unexpected("a function declaration after the attribute");
         } else if (is_word("type")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             Structure range = parse_range_type(start);
             range.exported = exported;
             program.structures.push_back(std::move(range));
@@ -908,22 +934,88 @@ private:
             std::vector<Function> associated;
             Structure structure = parse_structure(start, &associated);
             structure.exported = exported;
+            structure.derives = std::move(derives);
+            expand_struct_derives(structure, associated);
             program.structures.push_back(std::move(structure));
             std::ranges::move(associated, std::back_inserter(program.functions));
         } else if (is_word("enum")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             program.structures.push_back(parse_enum(start));
             program.structures.back().exported = exported;
         } else if (is_word("const")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             program.constants.push_back(parse_module_constant(start, exported));
         } else if (is_word("concept")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             program.concepts.push_back(parse_concept(start, exported));
         } else if (is_word("impl")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             if (exported) syntax_error(start, "an impl block cannot be marked `export`");
             std::vector<Function> methods;
             program.impls.push_back(parse_impl(start, methods));
             std::ranges::move(methods, std::back_inserter(program.functions));
         } else {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             unexpected("'fn', 'struct' or 'enum' to begin a declaration");
+        }
+    }
+
+    // 격리된 컴파일 시점 derive 확장기: 파일·네트워크·외부 I/O 없이 순수 AST 변환만 수행한다(최대 256필드).
+    static void expand_struct_derives(const Structure& structure, std::vector<Function>& associated) {
+        constexpr std::size_t kMaxDeriveFields = 256;
+        for (const FieldName& derive : structure.derives) {
+            if (derive.name != "Clone") continue;
+            if (structure.fields.size() > kMaxDeriveFields)
+                throw Diagnostic{derive.pos, "E_TYPE", "#[derive(Clone)] exceeds the 256-field expansion limit"};
+            Function clone_fn;
+            clone_fn.name = structure.name + "::clone";
+            clone_fn.associated_type = structure.name;
+            clone_fn.pos = derive.pos;
+            clone_fn.exported = structure.exported;
+            Parameter self_param;
+            self_param.pos = derive.pos;
+            self_param.name = "self";
+            self_param.type = TypeRef{derive.pos, "&" + structure.name};
+            clone_fn.params.push_back(std::move(self_param));
+            clone_fn.result = TypeRef{derive.pos, structure.name};
+
+            Expr construct;
+            construct.kind = Expr::Kind::Construct;
+            construct.pos = derive.pos;
+            construct.text = structure.name;
+            for (const Parameter& field : structure.fields) {
+                construct.fields.push_back(FieldName{field.pos, field.name});
+                Expr self_ref;
+                self_ref.kind = Expr::Kind::Name;
+                self_ref.pos = field.pos;
+                self_ref.text = "self";
+
+                Expr access;
+                access.kind = Expr::Kind::Field;
+                access.pos = field.pos;
+                access.text = field.name;
+                access.args.push_back(std::move(self_ref));
+
+                if (field.type.name == "String") {
+                    Expr cloned;
+                    cloned.kind = Expr::Kind::Method;
+                    cloned.pos = field.pos;
+                    cloned.text = "clone";
+                    cloned.args.push_back(std::move(access));
+                    construct.args.push_back(std::move(cloned));
+                } else {
+                    construct.args.push_back(std::move(access));
+                }
+            }
+            Statement tail{Statement::Kind::Tail, derive.pos, {}, {}, {}};
+            tail.values.push_back(std::move(construct));
+            clone_fn.body.push_back(std::move(tail));
+            associated.push_back(std::move(clone_fn));
         }
     }
 
