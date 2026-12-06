@@ -775,6 +775,18 @@ NAME_CASES = (
          "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (unspecialized_generic_method)",
          "module m;\nstruct Box<T> { value: T; fn get(&self) -> T { let q = missing; self.value } }\nfn main() {}\n",
          (1, "", "$SRC:2:56: [E_NAME] unknown name `missing`; declare it with `let` or as a parameter before use\n")),
+    Case("E_NAME-async-closure-missing-method", "비동기 클로저 안에서 캡처한 지역 값에 선언되지 않은 메서드를 부르면 "
+         "소유 캡처 E_TYPE 대신 호출 위치에서 E_NAME을 낸다(docs/anomalies.md ANO-011)",
+         "docs/anomalies.md (ANO-011); compiler/prototype/engine.cpp (async_missing_member)",
+         "module m;\nstruct Store { id: i32; }\nfn main() {\n    let store = Store { id: 1 };\n"
+         "    let h = async |req: i32| { store.put(req).await; };\n}\n",
+         (1, "", "$SRC:5:38: [E_NAME] Store has no method `.put()`\n")),
+    Case("E_NAME-async-closure-missing-field", "비동기 클로저 안에서 캡처한 지역 값의 없는 필드를 읽으면 소유 캡처 "
+         "E_TYPE 대신 필드 위치에서 E_NAME을 낸다(docs/anomalies.md ANO-011)",
+         "docs/anomalies.md (ANO-011); compiler/prototype/engine.cpp (async_missing_member)",
+         "module m;\nstruct Store { id: i32; }\nfn main() {\n    let store = Store { id: 1 };\n"
+         "    let h = async |req: i32| { let n = store.nofield; };\n}\n",
+         (1, "", "$SRC:5:46: [E_NAME] `Store` has no field `nofield`\n")),
 )
 
 # ----- E_MATCH · E_UNIT · E_SPACE · E_PHI · E_MOVE -------------------------------------------------------

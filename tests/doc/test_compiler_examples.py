@@ -2470,9 +2470,9 @@ fn check(fhir: &Client) -> Result<void> {
             # README: .accept를 지나 65행에서 지역 quarantine의 공유 대여 캡처가 표지대로 E_BORROW다.
             ("README.md", 47, readme, (65, 19, "E_BORROW"), "an async closure cannot capture a borrow of `quarantine`",
              "expected-errors", {65: "matched"}),
-            # put이 없으면 같은 자리에서 소유 캡처의 E_TYPE이 나고 표지와 코드가 달라진다(ANO-011).
-            ("README.md", 47, without_put, (65, 19, "E_TYPE"), "capturing owned value `quarantine` in an async closure",
-             "diagnostic-mismatch", {65: "wrong-code"}),
+            # put이 없으면 67행 호출 위치에서 없는 메서드의 E_NAME으로 막히고 65행 표지에 닿지 않는다(ANO-011 수정).
+            ("README.md", 47, without_put, (67, 37, "E_NAME"), "med.pacs.store::Quarantine has no method `.put()`",
+             "blocked", {65: "missing"}),
             # §6.2: .accept의 결과 Scp에서 다음 구성 메서드를 찾지 못해 92·97행 표지에 닿지 않는다.
             ("docs/06-pacs-3d.md", 77, sections[("docs/06-pacs-3d.md", 77)], (90, 10, "E_NAME"),
              "med.pacs::Scp has no method `.accept_transfer_syntaxes()`", "blocked", {92: "missing", 97: "missing"}),
