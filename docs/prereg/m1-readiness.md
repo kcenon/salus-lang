@@ -61,7 +61,7 @@ python3 -IB -m unittest discover -s tests/dicom -p test_store.py -k test_modalit
 python3 -IB -m unittest discover -s tests/dicom -p test_echo.py -k test_pynetdicom_as_scp
 ```
 
-G1 전 재사용할 M1 산출물 다섯 종류가 §8.3.2의 기술 범위를 충족했다. §8.3.3의 G1은 실제 참가자와 투자 조건을 포함해 프로젝트 판정권자인 `kcenon`이 판단한다. 제품 경로의 FHIR 적합성, DICOM의 두 외부 구현 상호운용과 정식 HU 대조, 관문별 퍼징, 임상·사용적합성 승인과 관문 판정은 해당 기준과 실제 결과를 따로 기록한다. [단계와 관문](../08-roadmap.md#832-트랙-m의-단계) · [역할과 검토](../08-roadmap.md#811-역할-개발-기록-원문-확인)
+G1 전 재사용할 M1 산출물 다섯 종류가 §8.3.2의 기술 범위를 충족했다. §8.3.3의 G1은 실제 참가자와 투자 조건을 포함해 프로젝트 판정권자인 `kcenon`이 판단한다(2026-12-06 결정으로 참가자 관측은 G1의 조건에서 빠졌다). 제품 경로의 FHIR 적합성, DICOM의 두 외부 구현 상호운용과 정식 HU 대조, 관문별 퍼징, 임상·사용적합성 승인과 관문 판정은 해당 기준과 실제 결과를 따로 기록한다. [단계와 관문](../08-roadmap.md#832-트랙-m의-단계) · [역할과 검토](../08-roadmap.md#811-역할-개발-기록-원문-확인)
 
 ## M2·M3 및 다음 단계
 
