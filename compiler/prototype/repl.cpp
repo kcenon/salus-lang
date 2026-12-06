@@ -178,6 +178,7 @@ void check_native_cell_support(const Statement& cell, const detail::Analysis& an
             builtin == Builtin::Assert || builtin == Builtin::ReadLine ||
             builtin == Builtin::TextField || builtin == Builtin::TextFieldCount ||
             builtin == Builtin::TextByteLen || builtin == Builtin::TextContainsOnly ||
+            builtin == Builtin::BoundedRangeFromStr ||
             builtin == Builtin::StringFrom || builtin == Builtin::VecNew || builtin == Builtin::ArcNew ||
             builtin == Builtin::FromAbsolute || builtin == Builtin::PointNew || builtin == Builtin::AffineFlip ||
             builtin == Builtin::PhiNew || builtin == Builtin::LogInfo || builtin == Builtin::TraceAudit;

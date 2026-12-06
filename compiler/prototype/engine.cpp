@@ -1053,7 +1053,8 @@ public:
                          iterations, expr.kind == Expr::Kind::Method && info.callee != nullptr, &t.text_loans,
                          info.builtin == Builtin::StringFrom || info.builtin == Builtin::TextField ||
                          info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
-                         info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::Println ||
+                         info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::BoundedRangeFromStr ||
+                         info.builtin == Builtin::Println ||
                          info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
                          info.callee && info.callee->borrowed_receiver(), writes_vector,
                          info.callee && info.callee->mutable_receiver(),
@@ -1972,6 +1973,7 @@ private:
             if (it != analysis_.structures.end()) return &it->second;
             if (const auto* selected = selected_type(path, pos)) return selected;
             if (path == "Error") return checked_error_type().structure;
+            if (path == "ParseError") return parse_error_type().structure;
             if (lookup == TypeLookup::CoordinateFrame && (path == "Lps" || path == "Ras")) return nullptr;
             // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
             static const std::unordered_set<std::string_view> builtin = {
@@ -5456,7 +5458,9 @@ private:
             if (it != analysis_.structures.end()) return it->second.decl->variants ? &it->second : nullptr;
             if (const auto* selected = selected_type(name, pos))
                 return selected->decl->variants ? selected : nullptr;
-            return name == "Error" && !imported_module(name, path, pos) ? checked_error_type().structure : nullptr;
+            if (name == "Error" && !imported_module(name, path, pos)) return checked_error_type().structure;
+            if (name == "ParseError" && !imported_module(name, path, pos)) return parse_error_type().structure;
+            return nullptr;
         }
         if (path.find("::", sep + 2) != last) return nullptr;
         const std::string qualifier = path.substr(0, sep), name = path.substr(sep + 2, last - sep - 2);
@@ -6212,7 +6216,7 @@ private:
         const auto last = path.rfind("::");
         if (last == path.npos) return nullptr;
         const std::string_view member = std::string_view(path).substr(last + 2);
-        if (member != "new" && member != "of") return nullptr;
+        if (member != "new" && member != "of" && member != "from_str") return nullptr;
         const std::string name = path.substr(0, last);
         const auto first = name.find("::");
         const StructInfo* owner;
@@ -6249,6 +6253,19 @@ private:
             info.builtin = Builtin::BoundedRangeNew;
             info.type = actual.kind == Kind::Never ? actual :
                 struct_type(*explicit_result(struct_type(range), checked_error_type(), e.pos));
+            return record(e, std::move(info));
+        }
+        if (path.ends_with("::from_str")) {
+            if (checking_constant_value_ || (current_function_ && current_function_->is_constexpr))
+                fail(e.pos, "E_TYPE", "constant range values must use `of`");
+            if (!std::holds_alternative<RangeBounds<std::int64_t>>(range.bounded_range->bounds))
+                fail(e.pos, "E_TYPE", "`from_str` is only supported for integer range types");
+            const auto actual = check_expected(arg, scope, simple_type(Kind::Text));
+            require_signature_type(simple_type(Kind::Text), actual, arg.pos, "argument of `" + path + "`");
+            ExprInfo info;
+            info.builtin = Builtin::BoundedRangeFromStr;
+            info.type = actual.kind == Kind::Never ? actual :
+                struct_type(*explicit_result(struct_type(range), parse_error_type(), e.pos));
             return record(e, std::move(info));
         }
 
@@ -9172,6 +9189,38 @@ private:
             if (valid) co_return make_variant(meta.type.structure, 0, {input});
             co_return out_of_range(e.pos, meta.type.structure);
         }
+        case Builtin::BoundedRangeFromStr: {
+            const Value input = co_await eval(e.args.front(), env);
+            const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
+            std::int32_t scalar_kind = -1;
+            switch (range.base.kind) {
+            case Kind::UInt8: scalar_kind = 0; break;
+            case Kind::UInt16: scalar_kind = 1; break;
+            case Kind::UInt32: scalar_kind = 2; break;
+            case Kind::Int32: scalar_kind = 3; break;
+            case Kind::Int64: scalar_kind = 4; break;
+            default: break;
+            }
+            const auto parsed = parse_decimal_scalar(input.text, scalar_kind);
+            if (!parsed) {
+                co_return make_variant(meta.type.structure, 1,
+                                       {make_variant(parse_error_type().structure, 0, {})});
+            }
+            if (!std::get<RangeBounds<std::int64_t>>(range.bounds).contains(*parsed)) {
+                co_return make_variant(meta.type.structure, 1,
+                                       {make_variant(parse_error_type().structure, 1, {})});
+            }
+            Value scalar;
+            switch (range.base.kind) {
+            case Kind::UInt8: scalar.u8 = static_cast<std::uint8_t>(*parsed); break;
+            case Kind::UInt16: scalar.u16 = static_cast<std::uint16_t>(*parsed); break;
+            case Kind::UInt32: scalar.u32 = static_cast<std::uint32_t>(*parsed); break;
+            case Kind::Int32: scalar.integer = static_cast<std::int32_t>(*parsed); break;
+            case Kind::Int64: scalar.i64 = *parsed; break;
+            default: break;
+            }
+            co_return make_variant(meta.type.structure, 0, {scalar});
+        }
         case Builtin::TryFromU8: {
             const Value input = co_await eval(e.args.front(), env);
             co_return checked_byte(input.integer, e.pos, meta.type.structure);
@@ -9819,6 +9868,11 @@ detail::Type detail::checked_error_type() {
     return struct_type(error.info);
 }
 
+detail::Type detail::parse_error_type() {
+    static const BuiltinEnum error("ParseError", {{"InvalidScalar", {}}, {"OutOfRange", {}}});
+    return struct_type(error.info);
+}
+
 detail::Type detail::checked_result_type(bool has_byte) {
     static const BuiltinEnum unit("Result<void>", {{"Ok", {}}, {"Err", {checked_error_type()}}}, StructInfo::ResultKind::Concrete);
     static const BuiltinEnum byte("Result<u8>", {{"Ok", {simple_type(Kind::UInt8)}}, {"Err", {checked_error_type()}}},
@@ -9957,6 +10011,7 @@ std::string detail::type_identity(const Type& type) {
     if (type.kind == Kind::Struct) {
         const StructInfo& structure = *type.structure;
         if (&structure == checked_error_type().structure) return "builtin:Error";
+        if (&structure == parse_error_type().structure) return "builtin:ParseError";
         if (structure.owned_future) {
             const auto& closure = *structure.owned_future;
             std::string identity = "future:" + scoped_name(structure.decl->pos.file, structure.decl->name) + "(";

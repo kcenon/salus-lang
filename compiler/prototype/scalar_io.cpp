@@ -184,4 +184,77 @@ bool text_contains_only(std::string_view value, std::string_view alphabet) {
     return true;
 }
 
+std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::int32_t scalar_kind) {
+    if (value.empty()) return std::nullopt;
+    bool allow_negative = false;
+    std::int64_t min_val = 0;
+    std::int64_t max_val = 0;
+    switch (scalar_kind) {
+    case 0: // u8
+        min_val = 0;
+        max_val = 255;
+        break;
+    case 1: // u16
+        min_val = 0;
+        max_val = 65535;
+        break;
+    case 2: // u32
+        min_val = 0;
+        max_val = 4294967295LL;
+        break;
+    case 3: // i32
+        allow_negative = true;
+        min_val = std::numeric_limits<std::int32_t>::min();
+        max_val = std::numeric_limits<std::int32_t>::max();
+        break;
+    case 4: // i64
+        allow_negative = true;
+        min_val = std::numeric_limits<std::int64_t>::min();
+        max_val = std::numeric_limits<std::int64_t>::max();
+        break;
+    default:
+        return std::nullopt;
+    }
+
+    bool negative = false;
+    std::size_t i = 0;
+    if (value[0] == '-') {
+        if (!allow_negative || value.size() == 1) return std::nullopt;
+        negative = true;
+        i = 1;
+    }
+    std::uint64_t magnitude = 0;
+    const std::uint64_t limit = negative
+        ? static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) + 1ULL
+        : static_cast<std::uint64_t>(max_val);
+    for (; i < value.size(); ++i) {
+        const char c = value[i];
+        if (c < '0' || c > '9') return std::nullopt;
+        const auto digit = static_cast<std::uint64_t>(c - '0');
+        if (magnitude > (limit - digit) / 10ULL) return std::nullopt;
+        magnitude = magnitude * 10ULL + digit;
+    }
+    std::int64_t result = 0;
+    if (negative) {
+        if (magnitude == static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) + 1ULL) {
+            result = std::numeric_limits<std::int64_t>::min();
+        } else {
+            result = -static_cast<std::int64_t>(magnitude);
+        }
+    } else {
+        result = static_cast<std::int64_t>(magnitude);
+    }
+    if (result < min_val || result > max_val) return std::nullopt;
+    return result;
+}
+
+bool text_parse_int_ok(std::string_view value, std::int32_t scalar_kind) {
+    return parse_decimal_scalar(value, scalar_kind).has_value();
+}
+
+std::int64_t text_parse_int_value(std::string_view value, std::int32_t scalar_kind) {
+    const auto parsed = parse_decimal_scalar(value, scalar_kind);
+    return parsed ? *parsed : 0;
+}
+
 } // namespace salus

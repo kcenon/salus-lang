@@ -79,7 +79,7 @@ enum class Op {
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
-    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
+    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly, TextParseIntOk, TextParseIntValue,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
     VecLen, VecPush, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
 };
@@ -114,6 +114,8 @@ enum class Op {
 // 표준 입력에서 한 줄을 읽는다. TextField(value, separator, index) => Text,
 // TextFieldCount(value, separator) => I32, TextByteLen(value) => I32 및
 // TextContainsOnly(value, alphabet) => Bool은 이미 평가된 피연산자를 받는다.
+// TextParseIntOk(value) => Bool과 TextParseIntValue(value) => integer는
+// instruction.integer의 스칼라 종류(0=u8, 1=u16, 2=u32, 3=i32, 4=i64)로 10진 정수 문자열을 파싱한다.
 // Site는 디버그 하향 변환에만 존재한다. 하나의 소스
 // 문장 또는 계약의 코드 앞에 오고, 피연산자가 없으며, 대상은 함수에서 가장 안쪽의
 // 보이는 Binding이다(스코프에 아무것도 없으면 none).

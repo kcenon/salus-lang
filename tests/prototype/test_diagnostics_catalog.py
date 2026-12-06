@@ -1581,6 +1581,10 @@ MIR_CASES = (
          "module m;\ntype Window = u16 in 1..=7;\n"
          "fn main() { if let Ok(n) = Window::new(7) { io::println(n); } }\n",
          (0, "7\n", ""), MIR, mir=(("type.kind", "RangeValue"), ("meta.builtin", "BoundedRangeNew"))),
+    Case("OK-mir-integer-range-from-str", "정수 범위 타입의 외부 문자열 역직렬화와 ParseError 분기를 낮춘다", MIR_BASIS,
+         "module m;\ntype Window = u16 in 1..=7;\n"
+         'fn main() { if let Ok(n) = Window::from_str("7") { io::println(n); } }\n',
+         (0, "7\n", ""), MIR, mir=(("meta.builtin", "BoundedRangeFromStr"),)),
     Case("OK-mir-duration", "명시적 초 변환은 반올림 후 i64[ns]를 반환한다", MIR_BASIS,
          "module m;\nfn main() { io::println(Duration::from_secs_f64(0.5, round: Nearest)); }\n",
          (0, "500000000 ns\n", ""), MIR, mir=(("meta.builtin", "DurationFromSeconds"),)),
