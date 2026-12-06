@@ -105,6 +105,8 @@ Salus 문서 블록에서 `doc_modules`로 외부 모듈 이름과 `.sal` 선언
 
 §5.6처럼 본문이 모듈 한정 경로와 비한정 타입 이름을 함께 쓰면 `doc_imports`에 등록 모듈과 선택할 이름 목록을 지정한다. 검사기는 래퍼에 해당 모듈의 일반 import와 선택 import를 추가하고 `parameters`로 본문 입력을 받는다. 합성 import와 매개변수 진단은 `wrapper` 위치로 보고된다. [감사 로그 대조](../../docs/prereg/p1a-doc-typecheck.md#환자-기록-열람-감사의-문서-타입-검사)
 
+§7.3처럼 선언만 있는 모듈 블록이 등록 모듈의 이름을 한정자 없이 쓰면 같은 `doc_imports`를 쓴다. 래퍼 함수를 만들지 않고 합성한 `module` 머리 뒤에 일반 import와 선택 import만 붙이며, 그 줄의 진단은 `wrapper`로 보고된다. 원문을 옮기지 않은 독립 모듈 블록에만 적용되고, 원문이 같은 모듈을 이미 `import`하면 `module_imports`와 같은 이유로 거부한다. `parameters` 같은 본문 문맥과 함께 쓰면 문장 본문이 필요하다는 오류를 낸다. [원문 대조](../../docs/prereg/p1a-doc-typecheck.md#클로저비동기주입-속도-예제의-입력-문맥)
+
 §5.2 FHIR 변환처럼 모듈 조각 원문이 가져오지 않은 모듈을 한정자로만 쓰면 `module_imports`에 `doc_modules`로 등록한 모듈 이름을 적는다. 검사기는 합성한 `module` 머리 뒤에 그 모듈의 일반 import만 추가하고 선택 import는 만들지 않는다. 이 키는 `doc_modules`와만 함께 쓸 수 있고, 원문을 옮기지 않은 모듈 조각에만 적용된다. 원문이 같은 모듈 경로를 이미 `import`하면(별칭·선택 import 포함) 검사기가 거부한다. 겹친 import를 처리계에 넘기면 원문의 import가 한정자 중복 진단을 받기 때문이다. 부모 모듈에서 자식을 선택하는 `import med.a.{b}` 같은 다른 경로로 같은 한정자를 만드는 경우는 찾지 않는다. 합성 import의 위치는 `wrapper`로 보고되며 JSON의 `module_imports`로 확인한다. [문서 섹션 등록](../../tests/doc/prelude/sections.json) · [원문 대조](../../docs/prereg/p1a-doc-typecheck.md#pacs-서버의-sop-수락과-fhir-변환-입력의-문서-문맥)
 
 검사기는 `check --library --stdin`에만 `--doc-module MODULE=FILE.sal`과 `--doc-public MODULE`을 전달한다. JSON의 `doc_modules`에서 해당 블록의 목록을 확인할 수 있다. 미등록 외부 모듈은 접두사나 디스크의 위치로 찾아내지 않으며, `med.geometry`는 내장 선언을 유지한다. [블록별 모듈 등록](../../tests/doc/prelude/sections.json) · [원문 대조](../../docs/prereg/p1a-doc-typecheck.md#블록별-외부-모듈-문맥)

@@ -35,6 +35,30 @@
     "import_prelude": true
   },
   {
+    "path": "docs/02-syntax.md",
+    "line": 245,
+    "snippet_sha256": "88ba7eac9d96feeb481f98a0741edd3bd744e95ae4a5518e5f76d7044310b30a",
+    "parameters": "values: Vec<i32>, queue: Queue, instances: Vec<Instance>",
+    "doc_modules": [
+      {"module": "med.doc_pipeline", "source": "tests/doc/prelude/med/doc_pipeline.sal"}
+    ],
+    "doc_imports": {
+      "med.doc_pipeline": ["Message", "Queue", "Instance", "sort_by_position", "check_spacing", "summarize"]
+    }
+  },
+  {
+    "path": "docs/02-syntax.md",
+    "line": 281,
+    "snippet_sha256": "e65fb8d337be580d41bd72ac37892a7c98e3c5e9d9cdfd73ffd5993212b3032d",
+    "parameters": "pacs: PacsClient, pid: PatientId, ris: RisClient, mllp_stream: MllpStream",
+    "doc_modules": [
+      {"module": "med.doc_priors", "source": "tests/doc/prelude/med/doc_priors.sal"}
+    ],
+    "doc_imports": {
+      "med.doc_priors": ["PacsClient", "Study", "RisClient", "load_reports", "MllpStream"]
+    }
+  },
+  {
     "path": "docs/03-safety.md",
     "line": 34,
     "snippet_sha256": "8136851527a76435726ce0d719d6d3b6c5e63cd2ab893c65b6cb4e2900b8f0a5",
@@ -169,5 +193,14 @@
       {"module": "med.audit", "source": "tests/doc/prelude/med/doc_audit_access.sal"}
     ],
     "doc_imports": {"med.audit": ["Event", "Action", "Purpose"]}
+  },
+  {
+    "path": "docs/07-regulatory.md",
+    "line": 114,
+    "snippet_sha256": "a53fbaee3c9eb79b5ced447f2311bfa4dce612667a0c09b27691b25615198c58",
+    "doc_modules": [
+      {"module": "med.doc_rate", "source": "tests/doc/prelude/med/doc_rate.sal"}
+    ],
+    "doc_imports": {"med.doc_rate": ["RateError", "MAX_RATE"]}
   }
 ]

@@ -432,6 +432,7 @@ async fn load_reports(ris: &RisClient, pid: &PatientId) { ... }""".splitlines()
         self.assertEqual((reports.returncode, reports.stdout), (1, ""))
         self.assertIn(f"{path}:289:{scope[2].index('&ris') + 1}: [E_BORROW] a child task cannot capture", reports.stderr)
 
+        # 등록 문맥 없이 검사하면 원래의 미선언 PacsClient로 돌아간다(등록 문맥의 결과는 아래 시험).
         snippet = next(s for s in scan(ROOT)[1] if (s.path, s.line) == (path, 281))
         marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "requires",
                   "detail": "requires borrowck-2", "expectations": [
@@ -441,6 +442,216 @@ async fn load_reports(ris: &RisClient, pid: &PatientId) { ... }""".splitlines()
         self.assertEqual([(d["line"], d["column"], d["code"]) for d in item["diagnostics"]],
                          [(282, header.index("&PacsClient") + 1, "E_TYPE")])
         self.assertIn("PacsClient", item["diagnostics"][0]["message"])
+
+    def registered_block(self, path, line, blank=(), replace=None, declarations=None):
+        """sections.json에 등록한 문맥으로 원문 블록을 감사한다.
+
+        blank의 줄을 비우거나 replace({행: (옛 글, 새 글)})로 고친 사본, declarations({원래 선언 파일: 바꿀 글})로
+        선언을 바꾼 사본도 같은 등록 문맥으로 감사한다. 등록은 원문 해시로 고정되어 있으므로 원문이 바뀌면 여기서 실패한다.
+        """
+        snippet = next(s for s in scan(ROOT)[1] if (s.path, s.line) == (path, line))
+        section = audit.section_for(snippet, audit.documented_sections(ROOT))
+        self.assertIsNotNone(section, (path, line))
+        marker = markers.check(ROOT, [snippet])[0]["items"][0]
+        rows = list(snippet.lines)
+        for row in blank:
+            rows[row - line] = ""
+        for row, (old, new) in (replace or {}).items():
+            self.assertIn(old, rows[row - line])
+            rows[row - line] = rows[row - line].replace(old, new)
+        modules = []
+        for module in section["doc_modules"]:
+            text = (declarations or {}).get(module["source"])
+            if text is not None:
+                changed = self.put(Path(module["source"]).name, text)
+                module = dict(module, source=str(changed))
+            modules.append(module)
+        return audit.check_snippet(ROOT, SALUS, snippet._replace(lines=rows), marker, self.grammar, [], {},
+                                   dict(section, doc_modules=modules))
+
+    @staticmethod
+    def observed(item):
+        return [(d["line"], d["column"], d["code"], d["origin"]) for d in item["diagnostics"]]
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_section_2_9_registered_inputs_pass_values_and_check_each_pipe_stage(self):
+        path, source = "docs/02-syntax.md", "tests/doc/prelude/med/doc_pipeline.sal"
+        declarations = (ROOT / source).read_text(encoding="utf-8")
+
+        def changed(old, new):
+            self.assertIn(old, declarations)
+            return {source: declarations.replace(old, new)}
+
+        # 전체 원문: values는 해석되고 같은 행의 인라인 클로저 인자에서 멈춘다. 한 함수의 첫 진단 뒤는 보고되지 않으므로
+        # 246행과 파이프라인은 이 검사에서 대조되지 않는다.
+        full = self.registered_block(path, 245)
+        self.assertEqual((full["status"], self.observed(full)), ("blocked", [(245, 26, "E_TYPE", "source")]), full)
+        self.assertIn("call a closure directly", full["diagnostics"][0]["message"])
+
+        # 245행만 비운 사본: 246행과 249–252행을 등록 선언으로 통과하고 미지원 스트림 API에서 멈춘다.
+        rest = self.registered_block(path, 245, blank=(245,))
+        self.assertEqual(self.observed(rest), [(258, 8, "E_NAME", "source")], rest)
+        self.assertIn("unknown function `stream::sink`", rest["diagnostics"][0]["message"])
+
+        # 앞 단계의 반환이 다음 단계의 인자로 대조된다(원문 단계에 다른 위치 인자가 없어 위치까지는 구별하지 않는다). 진단은 값을 낸 앞 단계의 호출 위치에 난다.
+        for label, declaration, expected in (
+                ("정렬 단계가 다른 타입을 반환", changed("-> Series {", "-> SpacingCheck {"), (250, 8, "E_TYPE")),
+                ("간격 단계가 다른 타입을 반환", changed("-> SpacingCheck {", "-> Series {"), (251, 8, "E_TYPE")),
+                ("이름 있는 인자의 단위", changed("tolerance: f64[mm]", "tolerance: f64[s]"), (251, 33, "E_UNIT"))):
+            with self.subTest(label):
+                item = self.registered_block(path, 245, blank=(245,), declarations=declaration)
+                self.assertEqual(self.observed(item)[0], (*expected, "source"), item)
+
+        # 246행 주석의 FnMut 주장: 배타 수신자 push를 캡처하면 let으로 받는 사본이 거부된다.
+        # push를 공유 수신자로 선언하면 같은 사본이 통과하므로 이 대조는 선언의 &mut self에 기댄다.
+        let_bound = {246: ("var sender", "let sender")}
+        rejected = self.registered_block(path, 245, blank=(245,), replace=let_bound)
+        self.assertEqual(self.observed(rejected)[0], (246, 1, "E_TYPE", "source"), rejected)
+        self.assertIn("a FnMut closure must be bound with var", rejected["diagnostics"][0]["message"])
+        shared = self.registered_block(path, 245, blank=(245,), replace=let_bound,
+                                       declarations=changed("push(&mut self", "push(&self"))
+        self.assertEqual(self.observed(shared), [(258, 8, "E_NAME", "source")], shared)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_section_2_10_registered_context_reaches_the_spawn_markers(self):
+        path, source = "docs/02-syntax.md", "tests/doc/prelude/med/doc_priors.sal"
+        declarations = (ROOT / source).read_text(encoding="utf-8")
+
+        def changed(old, new):
+            self.assertIn(old, declarations)
+            return {source: declarations.replace(old, new)}
+
+        def markers_of(item):
+            return {marker["line"]: marker["status"] for marker in item["expectations"]}
+
+        # 전체 원문: 282–283행은 통과하고 284행 반복자 연쇄에서 지역 함수가, 288행 값 반환 spawn에서 스코프 본문이 멈춘다.
+        # 288행 표지는 다른 코드, 289행은 같은 본문의 앞 진단에 가려 미관측이다. 블록은 진단 불일치다.
+        full = self.registered_block(path, 281)
+        self.assertEqual((full["status"], self.observed(full), markers_of(full)),
+                         ("diagnostic-mismatch", [(284, 16, "E_NAME", "source"), (288, 13, "E_TYPE", "source")],
+                          {288: "wrong-code", 289: "missing"}), full)
+        self.assertIn("a spawned task must return void, but `fetch_priors` returns", full["diagnostics"][1]["message"])
+        # 283행은 등록 선언과 대조된다(인자 타입을 바꾸면 같은 행에서 거부된다).
+        pid = self.registered_block(path, 281, declarations=changed("find_studies(&self, pid: &PatientId)",
+                                                                    "find_studies(&self, pid: &RisClient)"))
+        self.assertEqual(self.observed(pid)[0][:2], (283, 37), pid)
+
+        # 288행의 다른 코드는 원문 fetch_priors의 값 반환에서 온다. 반환을 지운 사본에서는 &pacs가 표지대로 E_BORROW다.
+        void_fetch = self.registered_block(path, 281, replace={282: (" -> Result<Vec<Study>>", "")})
+        self.assertIn((288, 26, "E_BORROW", "source"), self.observed(void_fetch), void_fetch)
+        self.assertEqual(markers_of(void_fetch)[288], "matched")
+
+        # 289행의 결과는 원문에 없는 load_reports의 선언에 달려 있다(288행을 비운 사본).
+        valued = self.registered_block(path, 281, blank=(288,))
+        self.assertEqual((self.observed(valued)[1], markers_of(valued)[289]),
+                         ((289, 13, "E_TYPE", "source"), "wrong-code"), valued)
+        unit = self.registered_block(path, 281, blank=(288,), declarations=changed(
+            "pid: &PatientId) -> Result<Vec<Report>> { ... }", "pid: &PatientId) { ... }"))
+        self.assertEqual((self.observed(unit)[1], markers_of(unit)[289]),
+                         ((289, 26, "E_BORROW", "source"), "matched"), unit)
+
+        # 스코프를 비운 사본에서 292행 for await가 등록한 생산자로 통과한다. next가 Option을 돌려주지 않으면 거부된다.
+        scope = (287, 288, 289, 290)
+        loop = self.registered_block(path, 281, blank=scope)
+        self.assertEqual(self.observed(loop), [(284, 16, "E_NAME", "source")], loop)
+        bare = self.registered_block(path, 281, blank=scope, declarations=changed("-> Option<Message>", "-> Message"))
+        self.assertEqual(self.observed(bare)[1][:3], (292, 18, "E_TYPE"), bare)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_section_7_3_registered_error_type_reaches_result_operations(self):
+        path, source = "docs/07-regulatory.md", "tests/doc/prelude/med/doc_rate.sal"
+        declarations = (ROOT / source).read_text(encoding="utf-8")
+
+        # 전체 원문: 116행 서명을 지나 함수마다 첫 진단 하나가 난다. 117행 사후조건에서 check_rate가 멈추므로
+        # 118–127행 본문, 133행, 140–141행은 이 검사에서 대조되지 않는다.
+        full = self.registered_block(path, 114)
+        self.assertEqual((full["status"], self.observed(full), full["doc_imports"]),
+                         ("blocked", [(117, 32, "E_TYPE", "source"), (132, 40, "E_TYPE", "source"),
+                                      (139, 46, "E_NAME", "source")], {"med.doc_rate": ["RateError", "MAX_RATE"]}), full)
+        # 117행만 비운 사본에서 본문이 등록 선언과 대조된다.
+        body = self.registered_block(path, 114, blank=(117,))
+        self.assertEqual([row[:3] for row in self.observed(body)], [(132, 40, "E_TYPE"), (139, 46, "E_NAME")], body)
+        for label, old, new, expected in (
+                ("상한의 단위", "MAX_RATE: f64[mL/h]", "MAX_RATE: f64[mg]", (123, 10, "E_UNIT")),
+                ("상한 초과 변형", "AboveLimit }", "Above }", (124, 20, "E_NAME"))):
+            with self.subTest(label):
+                self.assertIn(old, declarations)
+                item = self.registered_block(path, 114, blank=(117,), declarations={source: declarations.replace(old, new)})
+                self.assertEqual(self.observed(item)[0], (*expected, "source"), item)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_section_7_3_rejects_instead_of_clamping_in_all_engines(self):
+        # 원문 114–116행과 118–127행을 바이트와 행 그대로 두고 실행한다. 117행 사후조건은 시제품에서 쓸 수 없어 비웠다
+        # (map_or의 클로저 인자, Result를 match로 읽으면 이동). 상한 999.9 mL/h는 이 실행의 합성 값이다.
+        lines = (ROOT / "docs/07-regulatory.md").read_text(encoding="utf-8").splitlines()
+        original = {row: lines[row - 1] for row in (*range(114, 117), *range(118, 128))}
+        self.assertTrue(original[116].startswith("export fn check_rate(r: f64[mL/h])"), original[116])
+        context = """module proof;
+enum RateError { Invalid, AboveLimit }
+const MAX_RATE: f64[mL/h] = 999.9[mL/h];
+fn show(r: f64[mL/h], result: Result<f64[mL/h], RateError>) {
+    match result {
+        Ok(v) => io::println(if v == r { "Ok(same)" } else { f"Ok({v})" }),
+        Err(RateError::Invalid) => io::println("Invalid"),
+        Err(RateError::AboveLimit) => io::println("AboveLimit"),
+    }
+}""".splitlines()
+        rows = [*context, *([""] * (113 - len(context)))]
+        rows += [original.get(row, "") for row in range(114, 128)]
+        # 입력마다 놓칠 결함은 기록의 입력 표에 있다. 상한 바로 위 두 값(1000, 999.9의 다음 binary64 값)이 없으면
+        # 상한 근처만 잘라 통과시키거나 상한을 느슨하게 둔 구현을 놓친다. 9999는 먼 값까지 자르는 구현만 잡는다.
+        cases = (("5.0[mL/h]", "Ok(same)"), ("MAX_RATE", "Ok(same)"), ("999.9000000000001[mL/h]", "AboveLimit"),
+                 ("1000.0[mL/h]", "AboveLimit"), ("9999.0[mL/h]", "AboveLimit"),
+                 ("f64::NAN as f64[mL/h]", "Invalid"), ("f64::INFINITY as f64[mL/h]", "Invalid"),
+                 ("-f64::INFINITY as f64[mL/h]", "Invalid"), ("-1.0[mL/h]", "Invalid"),
+                 ("-1.0e-9[mL/h]", "Invalid"),  # 0 바로 아래. 하한을 느슨하게 둔 구현(r < -0.5 등)은 -1.0으로 잡지 못한다
+                 ("0.0[mL/h]", "Ok(same)"), ("-0.0[mL/h]", "Ok(same)"))
+        rows += ["fn main() {", *(f"    show({value}, check_rate({value}));" for value, _ in cases), "}"]
+        entry = self.put("rate.sal", "\n".join(rows) + "\n")
+        for row, text in original.items():
+            self.assertEqual(rows[row - 1], text)
+        expected = (0, "".join(f"{outcome}\n" for _, outcome in cases), "")
+        for engine in ("ast", "mir"):
+            ran = subprocess.run([SALUS, "run", "--engine", engine, entry], text=True, capture_output=True, timeout=10)
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), expected, engine)
+        binary = self.root / "rate"
+        built = subprocess.run([SALUS, "build", "-o", binary, entry], text=True, capture_output=True, timeout=30)
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""), built)
+        ran = subprocess.run([binary], text=True, capture_output=True, timeout=10)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), expected)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_document_imports_in_a_module_block_add_only_wrapper_imports(self):
+        # 선언만 있는 모듈 블록에도 doc_imports의 일반·선택 import를 모듈 머리 뒤에 붙인다(§7.3).
+        self.put("tiny.sal", "module med.tiny; export struct Witness;\n")
+        modules = [{"module": "med.tiny", "source": "tiny.sal"}]
+        section = {"path": "README.md", "line": 1, "doc_modules": modules, "doc_imports": {"med.tiny": ["Witness"]}}
+
+        def check(text, context):
+            snippet = self.snippet("```salus\n" + text + "\n```\n")
+            marker = {"path": snippet.path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
+                      "detail": "normal", "expectations": []}
+            return audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {}, context)
+
+        block = "fn use_witness(value: &Witness) {}"
+        linked = check(block, section)
+        self.assertEqual((linked["status"], linked["wrapper"], linked["doc_imports"]),
+                         ("accepted", "module", {"med.tiny": ["Witness"]}), linked)
+        unlinked = check(block, {key: value for key, value in section.items() if key != "doc_imports"})
+        self.assertEqual([(d["line"], d["origin"]) for d in unlinked["diagnostics"]], [(2, "source")])
+        # 합성한 선택 import의 진단은 원문이 아니라 래퍼에 속한다.
+        for label, context in (("없는 선언 파일", dict(section, doc_modules=[{"module": "med.tiny", "source": "missing.sal"}])),
+                               ("없는 멤버", dict(section, doc_imports={"med.tiny": ["Missing"]}))):
+            with self.subTest(label):
+                failed = check(block, context)
+                self.assertEqual([d["origin"] for d in failed["diagnostics"]], ["wrapper"], failed)
+        for text, context, message in (
+                ("import med.tiny;\n" + block, section, "repeat an original import"),
+                (block, dict(section, parameters="value: i32"), "needs a statement body"),
+                # 함께 받으면 module_imports에 없는 모듈의 선택 import가 조용히 버려진다.
+                (block, dict(section, module_imports=["med.tiny"]), "cannot be combined with doc_imports")):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
+                check(text, context)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_string_borrow_diagnostic_and_mixed_block_are_distinct(self):
@@ -617,6 +828,7 @@ fn main() {
 
         marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
                   "detail": "normal", "expectations": []}
+        # 등록 문맥 없이 검사하면 원래의 미선언 values로 돌아간다(등록 문맥의 결과는 별도 시험).
         full = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
         self.assertEqual(full["status"], "blocked", full)
         [diagnostic] = full["diagnostics"]
@@ -975,6 +1187,7 @@ fn main() {
             return result["diagnostics"][0]
 
         rate = snippets["docs/07-regulatory.md", 114]
+        # 등록 문맥 없이 검사한 결과다. 등록한 med.doc_rate 문맥의 결과는 별도 시험이 확인한다.
         raw = check(rate)
         self.assertEqual((raw["line"], raw["column"], raw["code"]), (116, 39, "E_TYPE"))
         self.assertIn("unsupported type `RateError`", raw["message"])

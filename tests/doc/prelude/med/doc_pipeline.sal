@@ -1,0 +1,23 @@
+module med.doc_pipeline;
+
+// docs/02-syntax.md §2.9 블록의 입력과 단계 서명을 문서 검사에만 연결한다. 제품 API의 서명을 정하지 않는다.
+
+// 246행의 메시지 타입이다. 필드는 원문이 쓰지 않으므로 두지 않는다.
+export struct Message;
+
+// 246행 주석("캡처한 값을 바꾸므로 FnMut")을 근거로 push는 배타 수신자를 받는다.
+// 반환 타입은 원문에 없어 void로 두었고, 246행의 검사 결과는 반환 타입에 기대지 않는다.
+export struct Queue {
+    export fn push(&mut self, msg: Message) { ... }
+}
+
+// 249–252행 파이프라인의 단계 타입이다. 단계마다 다른 명목 타입을 써서 앞 단계의 반환이
+// 다음 단계의 인자로 대조되는지 드러나게 했다. 원문은 단계의 타입을 적지 않으므로 이 이름들은 문서 문맥이다.
+export struct Instance;
+export struct Series;
+export struct SpacingCheck;
+export struct Report;
+
+export fn sort_by_position(instances: Vec<Instance>) -> Series { ... }
+export fn check_spacing(series: Series, tolerance: f64[mm]) -> SpacingCheck { ... }
+export fn summarize(check: SpacingCheck) -> Report { ... }

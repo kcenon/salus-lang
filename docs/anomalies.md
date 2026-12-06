@@ -26,6 +26,7 @@
 | ANO-009 | `4306fe4`의 처리계는 출발 좌표계가 점과 다른 변환(`Affine::<Ras, Lps>::flip_xy() * lps점`)을 `E_SPACE`로 거부하면서, 고치는 방법으로 ``use `Affine::<Lps,Lps>::flip_xy()` ``를 제시했다(RAS 점에 `Affine::<Lps, Ras>`를 쓰면 `Affine::<Ras,Ras>`). 제시한 변환은 같은 처리계가 `would map a frame onto itself`의 `E_SPACE`로 거부한다. [사용법](usage.md#ras와-lps를-맞춰-거리-계산하기)과 [명목 좌표계의 구현 기록](prereg/p1a-doc-typecheck.md#명목-좌표계의-선행-구현)은 `flip_xy()`를 LPS와 RAS 두 표준 좌표계 사이의 변환으로 적고, 좌표계가 둘뿐이라 이 안내는 언제나 자기 자신으로 가는 변환을 가리켰다. 거부 자체(코드·위치)는 HZ-P0-02의 통제대로이고 [수용 시나리오](../tests/acceptance/hz-p0-02-frames.feature)는 진단 설명을 단언하지 않는다. [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 `E_SPACE-transform-wrong-source` 사례가 이 문구를 "결함 의심"으로 적고 당시 문구를 고정해 두었으나 이 목록에는 없었다. 재현과 결과는 아래 "ANO-009 재현"에 있다. 2026-11-28에 HZ-P0-02의 수용 시나리오를 쓰다가 관측했다. | 미분류(`kcenon` 판정 전)(진단의 안내 문구가 처리계 스스로 거부하는 변환을 가리키는 차이다. 혼용은 거부되고 값을 잘못 내보내지는 않으나, 안내를 따른 사용자는 두 번째 `E_SPACE`를 만난다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 수정 확인 대기. 2026-11-29에 안내 문구만 고쳤다. 거부의 코드와 위치는 그대로다. 새 안내는 점이 이미 변환의 목적 좌표계에 있으니 변환을 빼라는 것과, 점의 좌표계에서 출발하는 변환(LPS 점이면 `Affine::<Lps,Ras>::flip_xy()`)으로 변환의 출발 좌표계로 옮기라는 것이다. 두 안내를 따른 소스는 `check`·`run`·`run --engine mir`·`build`를 통과한다. [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 `E_SPACE-transform-wrong-source`가 새 문구를, `OK-transform-wrong-source-hints`가 두 안내의 통과를 고정한다. 별도 세션의 재확인은 아직 없다. |
 | ANO-010 | `6540fad`의 처리계에서 읽지 않은 `Result`를 담은 지역 `var`에 다시 대입하면 첫 값이 진단 없이 버려졌다. 선언 단위의 사용 검사(ANO-006의 수정)는 그 이름을 어디서든 한 번 읽으면 선언 전체를 읽음으로 보므로, `var pending = store(300); pending = store(7); pending?;`에서 마지막 `pending?`이 첫 값까지 읽은 것으로 쳤다. `check`가 통과하고 AST·MIR 모두 `7`, `success`를 출력해 저장 실패가 성공으로 끝났다. 한 갈래에서만 처리하고 덮어쓰는 것과 마지막으로 대입한 값을 읽지 않는 것도 같았고, 같은 클로저가 만든 소유 퓨처도 기다리지 않고 덮어쓸 수 있었다. [CL-08](../spec/claims.md)은 "`Result`와 퓨처를 쓰지 않고 버리면 컴파일되지 않는다"이고 막으려는 위해는 HZ-P0-09다. 이슈 #14로 관측했고 재현과 결과는 아래 "ANO-010 재현"에 있다. | 치명, 잠정(`kcenon` 확인 전)(CL-08의 보장 문장이 성립하지 않았고 저장 실패가 성공으로 끝났다. ANO-006과 같은 결과의 다른 경로다) | 수정 확인 대기. 2026-12-06에 처리계를 고쳤다. 검사 대상 `Result`·소유 퓨처를 담은 지역 `var`에 대입할 때, 마지막 쓰기(선언 또는 대입)에서 그 대입에 이르는 경로 가운데 그 이름을 읽지 않는 경로가 하나라도 있으면 대입 위치에서 `E_TYPE`이다(모든 경로에서 읽어야 덮어쓸 수 있다). 반복문은 되돌이 간선을 따르고(`break`·`continue`로 나간 값은 반복문 밖에서 판정한다), 시간 제한 본문의 중단 지점에서 취소되는 경로도 경로로 센다. 재대입으로 넣은 값을 그 `var`를 선언한 스코프의 끝까지 읽지 않으면 그 대입 위치에서 `E_TYPE`이다. 스코프의 끝은 정상적으로 흘러 내려간 끝과, 명시적으로 떠나는 `return`(함수의 모든 `var`)·`break`·`continue`(그 반복문 본문에서 선언한 `var`)를 함께 센다. 처음 수정은 흘러 내려간 끝만 보아 `pending = store(300); return Ok(());`와 반복문 본문의 `continue`가 실패를 버렸고, 같은 날 교차 검증 뒤에 명시적 탈출까지 넓혔다. 오른쪽에서 앞 값을 읽는 재대입(`pending = retry(pending);`)은 읽은 뒤에 덮어쓰는 것이다. 이 규칙은 선언 단위의 기존 규칙("한 갈래에서라도 읽으면 쓴 것")보다 엄격한 안전 쪽 규칙이며 기존 규칙은 바꾸지 않았다. 검사는 흐름을 따르는 이동 검사(`ownership.cpp`)에 얹었고 실행기는 바꾸지 않았다. 남은 범위는 다음과 같다. (1) `?` 전파와 패닉으로 떠나는 경로는 판정하지 않는다. 함수가 실패를 보고하며 끝나는 경로이고, 넣으면 `pending = f(); let x = g()?; pending?;` 같은 흔한 코드를 막는다. (2) 선언 단위 규칙의 한계는 그대로다. 선언에서 넣은 첫 값이 탈출 경로에서 읽히지 않는 것, 한 갈래에서만 읽은 `let`, 읽은 뒤 실패를 실제로 처리했는지는 보지 않는다. (3) 튜플·구조체 필드·`Option`·`Vec` 안쪽에 든 `Result`와 매개변수는 검사하지 않는다. (4) 기본 REPL에서 셀 최상위 `var`를 다른 셀에서 다시 대입하는 것은 판정하지 않는다. (5) 일반 클로저는 바깥 `var`를 캡처할 수 없다(`E_BORROW`). `move` 클로저로 옮기는 것은 읽기로 치므로, 그 클로저를 부르지 않으면 실패가 사라질 수 있다. (6) 같은 본문의 어느 문장에서든(재대입보다 뒤 문장이어도) 다른 타입 오류가 나면 그 본문의 재대입은 판정하지 않는다. 그 오류를 고치면 보고된다. 이때도 앞 문장까지의 `E_MOVE`는 보고된다. [시험](../tests/claims/CL-08) · [진단 카탈로그](../tests/prototype/test_diagnostics_catalog.py)의 `E_TYPE-reassigned-unread-result`·`E_TYPE-reassigned-unread-owned-future`·`E_TYPE-reassigned-result-never-read` · [경과](prereg/claims-p1a-tested.md#드러난-차이) 별도 세션의 재확인은 아직 없다. |
 | ANO-011 | `3f45ee8`의 처리계는 비동기 클로저(`async \|…\| { … }`) 안에서 캡처한 지역 값에 선언되지 않은 메서드를 부르거나 없는 필드를 읽으면 ``[E_NAME] … has no method `.put()` `` 같은 이름 진단이 아니라 클로저 머리에서 ``[E_TYPE] capturing owned value `store` in an async closure is not supported``를 낸다. 프로그램은 거부되지만 진단 코드와 위치가 실제 원인(멤버 없음)을 가리키지 않는다. 같은 메서드를 `async fn put(&self, …)`로 선언하면 같은 자리에서 ``[E_BORROW] an async closure cannot capture a borrow of `store` ``가 나고, 클로저 밖에서 부르면 호출 위치에서 `E_NAME`이 난다. 있는 필드(`store.id`)를 읽으면 `E_BORROW`가 나고, 캡처와 무관한 미선언 함수 호출은 그 위치의 `E_NAME`이다. 캡처한 값에 대해 해석되지 않는 멤버 접근(메서드 호출과 필드 읽기에서 관측)을 소유 캡처로 분류하는 것으로 보이며, 원인은 코드에서 확인하지 않았다. 커밋된 `3f45ee8`의 감사에서 README 영상 게이트웨이 블록은 64:10 `Scp.accept`에서 차단되어 이 동작이 드러나지 않았다. 이슈 #8 작업 중 문서용 `accept`만 선언한 상태(2026-12-06)에서 65행의 `E_BORROW` 표지가 이 `E_TYPE` 때문에 "진단 불일치"로 보였고, 문서와 언어의 어긋남처럼 읽혔다. 재현과 결과는 아래 "ANO-011 재현"에 있다. | 미분류(`kcenon` 판정 전)(진단의 코드와 위치가 원인을 잘못 가리키는 차이다. 프로그램은 거부되고 값을 잘못 내보내지는 않으나, 진단 코드가 달라 문서 표지 대조의 분류를 바꿀 수 있다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 열림. 원인 확인과 수정 전이다. 처리계는 바꾸지 않았다. 문서 검사는 README의 문서용 `Quarantine`에 공유 수신자 `put`을 선언해 65행 표지를 실제 `E_BORROW`로 대조한다. [원문 위치 대조 시험](../tests/doc/test_compiler_examples.py)의 `test_original_pacs_servers_pass_accept_and_record_whether_borrow_markers_are_reached`는 `put`을 뺀 사본에서 이 `E_TYPE`(표지 `wrong-code`)을 현재 동작으로 고정하므로, 이 결함을 고칠 때 그 하위 시험의 기대값을 함께 고친다. [문서 타입 검사 기록](prereg/p1a-doc-typecheck.md#pacs-서버의-sop-수락과-fhir-변환-입력의-문서-문맥) |
+| ANO-012 | `4c66154`의 처리계는 캡처한 값을 바꾸는 `move` 클로저(`FnMut`)를 `let`으로 받으면 호출하지 않아도 바인딩 위치에서 ``[E_TYPE] a FnMut closure must be bound with var``로 거부한다. [02 §2.9](02-syntax.md#29-클로저와-파이프라인)는 246행 주석("호출하려면 var로 받는다")과 270행 규칙("호출하려면 클로저를 `var`로 받아야 한다")에서 `var`를 호출의 조건으로 적는다. 그 서술대로라면 호출하지 않는 `let` 바인딩은 허용이다. 시제품이 설계 문서의 서술보다 더 거부하는 차이이며, 받아들이면 안 되는 것을 받아들인 것은 아니다. 거부 위치는 `compiler/prototype/engine.cpp`의 클로저 바인딩 검사(`closure.access == CaptureAccess::Mutate && !st.is_mutable`)다. 다른 문서는 이 규칙을 호출 조건 없이 바인딩의 규칙으로 적는다. [안내서의 클로저 표](guide/language.md#값을-소유하는-클로저와-파이프)는 캡처한 값을 바꾸는 클로저의 바인딩을 `var`로 적고, [동기 소유 클로저 기록](prereg/p1a-doc-typecheck.md#동기-소유-클로저의-식-본문과-호출-모드)은 "`FnMut`는 새 클로저를 `var`로 받고"라고 적는다. 처리계 시험 두 곳(`tests/unit/frontend.cpp`의 `move-closure-field-assignment-is-mutation`·`move-closure-vec-push-is-mutation`, `tests/prototype/test_cli.py`의 `test_owned_move_closure_rejects_move_reentrancy_and_unimplemented_rebinding`)은 호출 없는 `let` 바인딩의 거부를 현재 동작으로 고정한다. `spec/diagnostics.md`에는 이 진단의 서술이 없다. 문서끼리도 02 §2.9와 안내서·기록의 서술이 다르다. 이슈 #93 작업 중 §2.9 246행을 대조하며 드러났다. 재현과 결과는 아래 "ANO-012 재현"에 있다. | 미분류(`kcenon` 판정 전)(설계 서술보다 더 거부한 동작이고 주장이 깨지거나 값이 잘못 나가지는 않는다. ANO-005와 같은 방향이다. 09 기준표의 칸을 정한 판정 기록이 없다) | 열림. 어느 쪽을 고칠지 정하지 않았다. 처리계와 원문은 바꾸지 않았다. 선택지는 둘이다. 02 §2.9의 서술을 바인딩 규칙("`FnMut` 클로저는 `var`로 받는다")으로 고쳐 시제품·안내서에 맞추거나, 처리계가 `let` 바인딩을 받고 호출 위치에서 거부하게 바꾼다(이때 위 처리계 시험 두 곳의 기대값을 함께 고친다). [문서 타입 검사 기록](prereg/p1a-doc-typecheck.md#29-클로저와-파이프라인)의 246행 대조와 [원문 위치 대조 시험](../tests/doc/test_compiler_examples.py)의 `test_section_2_9_registered_inputs_pass_values_and_check_each_pipe_stage`가 `let` 사본의 거부를 현재 동작으로 고정한다. |
 
 ### ANO-007 재현
 
@@ -221,5 +222,37 @@ fn main() {
 | 클로저를 `async move \|req: i32\|`로 바꾼다 | ``amove.sal:9:19: [E_SYNTAX] keyword 'async' cannot start an expression; …``(이 형태는 지원하지 않아 비교할 수 없다) |
 
 한 비동기 클로저에서 두 지역 값을 캡처할 때, 하나는 공유 수신자 메서드로 쓰고 다른 하나는 선언되지 않은 메서드로 쓰면 사용 순서와 선언 순서에 관계없이 공유 대여의 `E_BORROW` 하나만 보고됐다. 두 값 모두 메서드가 없으면 먼저 쓴 값의 `E_TYPE` 하나다. README 65행의 대조에서 같은 클로저의 `journal.receive(…)`가 선언되지 않았는데도 `quarantine`의 `E_BORROW`가 나는 것은 이 우선순위 때문이다.
+
+### ANO-012 재현
+
+ANO-007과 같이 소스를 `text` 블록으로 적는다. 기본 소스의 10행만 바꿔 가며 검사했다.
+
+```text
+module fm;
+struct Message { number: i32; }
+struct Queue {
+    sum: i32;
+    fn push(&mut self, msg: Message) { self.sum += msg.number; }
+    fn peek(&self, msg: Message) -> i32 { self.sum + msg.number }
+}
+fn main() {
+    var queue = Queue { sum: 0 };
+    let sender = move |msg: Message| queue.push(msg);
+}
+```
+
+`4c66154`의 처리계(macOS arm64)로 `salus check`와 `salus run --engine ast`를 돌렸다. 두 명령의 종료 코드와 진단이 같았다.
+
+| 10행(과 11행) | 결과 |
+|---|---|
+| `let sender = move \|msg: Message\| queue.push(msg);`(호출 없음) | 종료 1. ``10:5: [E_TYPE] a FnMut closure must be bound with var`` |
+| `var sender = move \|msg: Message\| queue.push(msg);`(호출 없음) | 종료 0 |
+| `let reader = move \|msg: Message\| queue.peek(msg);`(캡처한 값을 바꾸지 않음) | 종료 0 |
+| `let`으로 받고 11행에서 `sender(Message { number: 3 });`를 호출 | 종료 1. 호출하지 않을 때와 같은 10행 5열(바인딩 위치)의 진단이다. 02 §2.9의 서술로도 거부인 경우다 |
+| `var`로 받고 11행에서 호출 | 종료 0 |
+| `move` 없이 `let sender = \|msg: Message\| queue.push(msg);` | 종료 1. ``10:33: [E_BORROW] a non-capturing closure cannot capture `queue`; pass it as a parameter``(일반 클로저는 캡처 자체가 지원 범위 밖이다) |
+| `move` 없이 `var`로 받는다 | 종료 1. ``10:5: [E_TYPE] a closure requires an unannotated local let binding in a function`` |
+
+호출이 있든 없든 진단은 호출 위치가 아니라 바인딩 위치에서 난다.
 
 과거 설계 지적과 근거판은 [보수적 재검토](09-conservative-review.md)에 있다. 이 목록의 항목과 그 시점의 상태만으로 현재 제품 위험이나 관문 통과를 판정할 수 없다.

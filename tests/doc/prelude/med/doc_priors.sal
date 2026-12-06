@@ -1,0 +1,25 @@
+module med.doc_priors;
+
+// docs/02-syntax.md §2.10 블록이 선언하지 않은 외부 타입과 입력을 문서 검사에만 연결한다. 제품 API의 서명을 정하지 않는다.
+
+// 282행 반환 타입 Result<Vec<Study>>의 원소다. 284행의 s.modality는 반복자 연쇄(into_iter)에서
+// 먼저 막혀 검사에 닿지 않으므로 필드와 Modality는 두지 않았다.
+export struct Study;
+
+// 283행의 pacs.find_studies(pid).await?에 맞춘 공유 수신자 비동기 메서드다.
+export struct PacsClient {
+    export async fn find_studies(&self, pid: &PatientId) -> Result<Vec<Study>> { ... }
+}
+
+export struct RisClient;
+export struct Report;
+
+// 원문에 서명이 없다. 이름과 같은 줄의 fetch_priors를 따라 보고서를 돌려주는 것으로 선언했다.
+// 289행에서 시제품이 내는 진단(값을 돌려주는 자식 태스크의 E_TYPE인지, &ris의 E_BORROW인지)은 이 선택에 달려 있다.
+export async fn load_reports(ris: &RisClient, pid: &PatientId) -> Result<Vec<Report>> { ... }
+
+// 292행 for await의 생산자다. 시제품의 비동기 순회 계약(무인자 공유 async next가 Option<T>)을 따른다.
+export struct Message;
+export struct MllpStream {
+    export async fn next(&self) -> Option<Message> { ... }
+}
