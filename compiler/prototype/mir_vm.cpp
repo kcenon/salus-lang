@@ -133,6 +133,7 @@ private:
     std::shared_ptr<const CodeRevision> job_image_; // CPU 작업 제출 시 검사한 리비전이다.
     std::uint64_t task_ = 0;   // 이 머신의 디버그 태스크 id이다.
     std::deque<Frame> frames_; // push 이후에도 안정적인 참조이다.
+    std::vector<std::vector<Value>> slot_pool_; // 프레임 슬롯 버퍼 재사용 풀(호출당 힙 할당 회피).
     Value final_result_;
     int unwinding_ = 0;
     int in_destructor_ = 0;
@@ -154,6 +155,23 @@ private:
                               "double panic while unwinding: " + secondary.message}};
     }
 
+    std::vector<Value> acquire_slots(std::size_t count) {
+        std::vector<Value> slots;
+        if (!slot_pool_.empty()) {
+            slots = std::move(slot_pool_.back());
+            slot_pool_.pop_back();
+        }
+        slots.resize(count);
+        return slots;
+    }
+
+    void pop_frame() {
+        auto slots = std::move(frames_.back().slots);
+        frames_.pop_back();
+        slots.clear();
+        if (slot_pool_.size() < 64) slot_pool_.push_back(std::move(slots));
+    }
+
     void push_frame(const Module& origin, Index index, Index result_slot,
                     std::shared_ptr<const CodeRevision> local_closure_image = {}) {
         const Module* image = &origin;
@@ -173,7 +191,7 @@ private:
             revision = retained->id;
         }
         const Function& fn = image->functions.at(index);
-        frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), std::vector<Value>(fn.slots.size()),
+        frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), acquire_slots(fn.slots.size()),
                                 0, result_slot, debugger_ ? debugger_->frame_started() : 0, none});
         if (debugger_ && debugger_->live && !job_image_)
             frames_.back().call_lease = debugger_->live->retain_call_requirements(fn.call_requirements);
@@ -438,37 +456,60 @@ private:
             } catch (const Diagnostic& secondary) {
                 halt(secondary);
             }
-            frames_.pop_back();
+            pop_frame();
         }
     }
 
     // 이 호출이 추가한 프레임 범위만 되감는다. 언와인드 중 또 실패하면 이중 패닉 경로로 처리한다.
+    // 정상 경로의 매 명령어마다 try/catch 프레임 진입 비용을 피하기 위해 루프 바깥에 둔다.
     void run_frames(std::size_t base) {
-        while (frames_.size() > base) {
-            try {
+        try {
+            while (frames_.size() > base) {
                 step();
-            } catch (const Diagnostic& d) {
-                if (unwinding_ > 0) {
-                    halt(d);
-                }
-                unwind_frames(base);
-                throw;
             }
+        } catch (const Diagnostic& d) {
+            if (unwinding_ > 0) {
+                halt(d);
+            }
+            unwind_frames(base);
+            throw;
         }
     }
 
     // -- 스칼라 -------------------------------------------------------------
 
+    [[noreturn]] void i32_fail(bool zero, char op, Position pos) {
+        hit(zero ? "panic.integer-div-zero" : "panic.integer-overflow", pos);
+        out_.flush();
+        panic(zero ? "division" : "overflow", pos);
+        if (zero) throw Diagnostic{pos, "E_RUNTIME", "i32 division by zero"};
+        throw Diagnostic{pos, "E_RUNTIME", std::string("i32 overflow in `") + op + "`"};
+    }
+
     std::int32_t checked_i32(char op, std::int32_t left, std::int32_t right, Position pos) {
-        try {
-            return salus::eval_i32(op, left, right, pos);
-        } catch (const Diagnostic&) {
-            const bool zero = (op == '/' || op == '%') && right == 0;
-            hit(zero ? "panic.integer-div-zero" : "panic.integer-overflow", pos);
-            out_.flush();
-            panic(zero ? "division" : "overflow", pos);
-            throw;
+        constexpr std::int64_t kMin = std::numeric_limits<std::int32_t>::min();
+        constexpr std::int64_t kMax = std::numeric_limits<std::int32_t>::max();
+        const std::int64_t a = left;
+        const std::int64_t b = right;
+        std::int64_t result = 0;
+        switch (op) {
+        case '+': result = a + b; break;
+        case '-': result = a - b; break;
+        case '*': result = a * b; break;
+        case '/':
+            if (b == 0) i32_fail(true, op, pos);
+            result = a / b;
+            break;
+        case '%':
+            if (b == 0) i32_fail(true, op, pos);
+            if (a == kMin && b == -1) i32_fail(false, op, pos);
+            result = a % b;
+            break;
+        default:
+            throw std::logic_error(std::string("eval_i32: unsupported operator '") + op + "'");
         }
+        if (result < kMin || result > kMax) i32_fail(false, op, pos);
+        return static_cast<std::int32_t>(result);
     }
 
     Value unary(const Instruction& inst, const Value& operand) {
@@ -510,19 +551,26 @@ private:
 
     template <typename T>
     static Value compare(std::string_view op, const T& a, const T& b) {
-        if (op == "==") return a == b;
-        if (op == "!=") return a != b;
-        if constexpr ((std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_floating_point_v<T>) {
-            if (op == "<") return a < b;
-            if (op == "<=") return a <= b;
-            if (op == ">") return a > b;
-            if (op == ">=") return a >= b;
+        if (op.size() == 2 && op[1] == '=') {
+            if (op[0] == '=') return a == b;
+            if (op[0] == '!') return a != b;
+            if constexpr ((std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_floating_point_v<T>) {
+                if (op[0] == '<') return a <= b;
+                if (op[0] == '>') return a >= b;
+            }
+        } else if (op.size() == 1) {
+            if constexpr ((std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_floating_point_v<T>) {
+                if (op[0] == '<') return a < b;
+                if (op[0] == '>') return a > b;
+            }
         }
         throw std::logic_error("mir::run: unsupported comparison " + std::string(op));
     }
 
     static bool is_arithmetic(std::string_view op) {
-        return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
+        if (op.size() != 1) return false;
+        const char c = op[0];
+        return c == '+' || c == '-' || c == '*' || c == '/' || c == '%';
     }
 
     Value binary(const Instruction& inst, const Value& left, const Value& right) {
@@ -1152,17 +1200,14 @@ void Machine::step() {
         if (inst.args.size() != callee.parameters || callee.parameters > callee.slots.size()) {
             throw std::logic_error("mir::run: call arity mismatch for `" + callee.name + "`");
         }
-        std::vector<Value> arguments;
-        arguments.reserve(inst.args.size());
-        for (std::size_t i = 0; i < inst.args.size(); ++i) {
-            const bool transfer_owner = std::find(callee.owners.begin(), callee.owners.end(), i) != callee.owners.end();
-            arguments.push_back(transfer_owner ? transfer(frame, inst.args[i]) : slot(frame, inst.args[i]));
-        }
         frame.pc = next;
         push_frame(*frame.image, inst.target, inst.dst, inst.local_closure_call ? frame.retained : nullptr);
         Frame& callee_frame = frames_.back();
-        for (std::size_t i = 0; i < arguments.size(); ++i) {
-            callee_frame.slots[i] = std::move(arguments[i]);
+        const bool has_owners = !callee.owners.empty();
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            const bool transfer_owner =
+                has_owners && std::find(callee.owners.begin(), callee.owners.end(), i) != callee.owners.end();
+            callee_frame.slots[i] = transfer_owner ? transfer(frame, inst.args[i]) : slot(frame, inst.args[i]);
         }
         return;
     }
@@ -1337,7 +1382,7 @@ void Machine::step() {
         if (inst.op == Op::Return) hit("mir.return", inst.pos);
         Value value = inst.args.empty() ? Value{} : transfer(frame, inst.args[0]);
         const Index result_slot = frame.result_slot;
-        frames_.pop_back(); // `frame`을 무효화한다.
+        pop_frame(); // `frame`을 무효화한다.
         if (frames_.empty()) {
             final_result_ = std::move(value);
             return;

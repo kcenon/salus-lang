@@ -334,6 +334,8 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 개발 작업을 하나 마칠 때마다 같은 커밋에서 루트 `README.md`를 갱신한다. 달라진 동작과 직접 확인할 명령이나 예제, 기대 결과를 해당 절에 적는다.
 
+결정론적 성능 보장 시험(`tests/perf/test_perf_guarantees.py` 14건)을 `tools/verify.py --fast`의 `perf-guarantees` 단계로 연결하고, 컴파일러·런타임 핫 경로 최적화(`mir_llvm.cpp` `@salus_fail`/`@salus_raise` `cold noreturn`, `mir_vm.cpp` `run_frames` `try/catch` 루프 외부화·`checked_i32` 인라인 빠른 경로·프레임 슬롯 풀링)와 3-엔진·병렬 워커 풀·컴파일러 처리량 벤치마크 하네스(`tools/bench.py`, `tests/bench/*.sal`)를 추가했다(이슈 #123). `call_loop` 50,000회 호출 MIR 중앙값이 19.40 ms에서 15.94 ms(-17.8%)로 단축되었으며, 4워커 네이티브 병렬 잡은 1워커 대비 3.55배(256.13 ms→72.16 ms) 확장을 확인했다. [성능 보장 시험·벤치마크 기록](docs/prereg/perf-guarantees-and-benchmarks.md)
+
 P1a 종료 판정에 필요한 동결 UI 세트 결과(`DiagnosticsCatalog.test_p1a_ui_baseline`), `#8`~`#11`·`#29`·`#33`~`#35`·`#92`·`#100` 완료 근거, 위해 통제 23건(실행 검수 13건 통과, 후속 단계 설계 연결 10건)의 검증 ID, 그리고 남은 미달 기준과 판정자(`kcenon`)를 정리했다(이슈 #16). 소유자 최종 승인 전까지 P1a 종료 판정은 "대기"로 둔다. [P1a 종료 판정 근거 모음](docs/prereg/p1a-exit-evidence.md)
 
 기준판(`eb01755`)의 설계 예제 차단 원문 22건을 현재 기준(`1bc26de`) 좌표·담당 이슈/유보 단계·가려진 기대 오류 도달 여부로 전수 대조해 기록했다(이슈 #35). README 64행은 지정 진단 일치(65:19 `E_BORROW`)로 해소됐고, §2.6(185→192), §2.7(201→209), §5.2 MLLP(136→144), §6.1(45→46) 등 9건이 다음 차단점으로 전진했다. 전체 집계는 설계 문법 `157/157`, 컴파일러 검사 `accepted=114`, `expected-errors=15`, `blocked=20`, `diagnostic-mismatch=1`, `deferred=7`이며 `python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus`로 확인한다. [22건 전수 대조표](docs/prereg/p1a-doc-typecheck.md#기준판eb01755-22개-차단-원문의-좌표단계기대-오류-대조-이슈-35)
