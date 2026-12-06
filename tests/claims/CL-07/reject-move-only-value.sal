@@ -1,0 +1,16 @@
+// claim: CL-07
+// rule: 현재 네이티브 워커 ABI가 지원하지 않는 이동 전용 소유 구조체를 spawn_parallel로 넘기면 E_MOVE로 거부한다.
+module cl07_reject_move_only_value;
+
+struct Packet {
+    id: i32;
+}
+
+fn consume(pkt: Packet) -> i32 { pkt.id }
+
+async fn main() {
+    let pkt = Packet { id: 7 };
+    task::scope(async |s| {
+        s.spawn_parallel(consume(pkt)); // reject: E_MOVE
+    }).await;
+}

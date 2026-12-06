@@ -16,7 +16,7 @@
 | CL-41 모듈 경계 | 시험함 | 로컬 모듈과 재수출 |
 | CL-62 검사한 프로그램만 실행 | 시험함 | `check`·`run`(AST, MIR)·`build`의 정적 차단. 기본 `run`은 검사한 AST를 실행하고 `--engine mir`가 MIR을 실행한다 |
 | CL-08 버린 `Result`와 퓨처 | 시험함 | 문장과 선언에서 `Result`·소유 퓨처 **전체**를 쓰지 않고 버리는 것. 이름은 한 갈래에서라도 읽으면 쓴 것으로 본다. 지역 `var`에 담긴 값은 덮어쓰기 전에 모든 경로에서 읽어야 하고 마지막으로 대입한 값도 그 `var`를 선언한 스코프의 끝까지(`return`·`break`·`continue`로 떠나기 전까지 포함) 읽어야 한다(2026-12-06, ANO-010). 튜플·필드·`Option` 안쪽에 든 값, 쓰지 않은 매개변수, `?` 전파·패닉으로 떠나는 경로, 선언에서 넣은 첫 값이 탈출 경로에서 읽히지 않는 것, `move` 클로저로 옮기고 부르지 않는 것, REPL 셀 사이의 `var`, 읽은 뒤 실패를 처리했는지는 범위 밖이다. 안전 등급 프로파일이 없으므로 "모든 등급"도 시험하지 않았다 |
-| CL-07 데이터 경쟁 없음 | 설계만 유지 | 검증 수단인 `Send`/`Sync` 검사가 시제품에 없다 |
+| CL-07 데이터 경쟁 없음 | 설계만 유지(Send/Sync 사례 추가) | 2026-12-06에 네이티브 워커(`spawn_parallel`) 경계의 `Send`·`Sync` 정적 검사와 UI 사례 6건을 `OBSERVED`에 더했다(아래 [2026-12-06: CL-07 Send/Sync 검사](#2026-12-06-cl-07-sendsync-검사)). 대장 승격은 교차 검토·소유자 확인 대기이며, `Mutex<T>`·`RwLock<T>`·`RefCell<T>`·사용자 `unsafe concept Send/Sync` 및 TSan 보조 계측은 남아 있다 |
 | CL-12 범위 타입과 코드 체계 | 설계만 유지(역직렬화 사례 추가) | 경계·혼용 거부(HZ-P0-11)에 더해 2026-12-06에 정수 범위 타입의 외부 문자열 역직렬화(`from_str`) 경계 사례를 `OBSERVED`에 더했다(아래 [2026-12-06: CL-12 역직렬화 경로](#2026-12-06-cl-12-역직렬화-경로)). 대장 승격은 교차 검토·소유자 확인 대기이며, `f32` `from_str`·`f64` 기반 범위 타입·구조체/프로토콜 파서 경로는 남아 있다 |
 | CL-04, CL-34, CL-36, CL-37 등 | 설계만 유지 | P1a의 규칙 부분은 동작하지만 시험 단계가 P2·P3·P3b까지 걸쳐 있다 |
 | CL-11, CL-35, CL-70 | 2026-11-30에 시험함 | 11-26에는 위 행과 같은 이유로 설계만에 두었다. 2026-11-27에 사례를 더했으나 상태는 그대로 두었고(아래 [2026-11-27](#2026-11-27-사례를-더하고-올리지-않은-주장)), 2026-11-30에 바뀐 기준으로 올렸다(아래 [2026-11-30](#2026-11-30-판정-기준을-바꿔-올린-주장)) |
@@ -300,3 +300,27 @@ python3 -IB tests/m1/test_unit_oracle.py          # CL-27의 독립 환산 대�
   - 거부 사례 4건: `reject-const-out-of-range.sal`(상수 `of` 범위 초과), `reject-struct-literal-bypass.sal`(구조체 리터럴 우회 생성 거부), `reject-from-str-in-const.sal`(상수 문맥 `from_str` 거부), `reject-code-system-mix.sal`(`Code<Snomed>`→`Code<Loinc>` 혼용 거부).
 - **남은 생성 경로**: `f32` 기반 범위 타입의 `from_str`, `f64` 기반 범위 타입, 복합 구조체/JSON/HL7/FHIR 파서의 자동 역직렬화 경로는 아직 없다. 대장의 `CL-12` 상태는 `OBSERVED`로 두고, 별도 교차 검토와 소유자(`kcenon`) 확인 뒤에 승격 여부를 정한다.
 - **시험 명령**: `make -C compiler/prototype` 뒤 `python3 -IB tests/claims/test_claims.py`와 `python3 -IB tests/claims/test_claims_harness.py`.
+
+## 2026-12-06: CL-07 Send/Sync 검사
+
+이슈 #11에서 실제 OS 워커 스레드 풀로 작업을 넘기는 진입점(`s.spawn_parallel`)을 기준으로 소유 값 이동(`Send`)과 공유 참조(`Sync`)의 정적 판정(`is_send_type`, `is_sync_type`)을 컴파일러에 연결하고 단일 스레드 협력 태스크(`s.spawn`)와 경계를 구분했다.
+
+### 작업 전달 경로와 타입 분류
+
+| 타입 범주 | 단일 스레드 태스크 (`s.spawn`) | 네이티브 워커 (`s.spawn_parallel`) | 판정 근거 |
+|---|---|---|---|
+| 복사 스칼라(`bool`·`i32`·`i64`·`u8`·`u16`·`u32`·`f32`·`f64`·단위 수량·`Duration`·범위 타입·`Point3`·`Affine`·코드 체계·`str` 값·이들의 고정 배열 `[T; N]`) | 허용 | 허용 (`Send`) | 불변 값 복사, 데이터 경쟁 없음 |
+| `Channel<i32>`, `AtomicI32` | 허용 | 거부 (`E_TYPE`) | 단일 스레드 협력 실행에서는 허용, 현재 워커 풀 ABI에서는 공유 핸들 전달 미지원 |
+| `&Cell<i32>` | 거부(비동기 매개변수 제한) | 거부 (`E_TYPE`, `!Sync`) | `Cell<i32>`는 단일 스레드 전용 내부 가변성(`!Sync`) |
+| `&S` (`Cell<i32>` 등 `!Sync` 필드를 포함한 구조체) | 거부 (`E_BORROW`) | 거부 (`E_TYPE`, `!Sync`) | `is_sync_type` 재귀 검사로 `!Sync` 공유 참조를 스레드 경계에서 차단 |
+| `&S` (`Sync` 구조체 공유 참조) | 거부 (`E_BORROW`) | 거부 (`E_BORROW`) | 1차 대여 검사기 규칙(자식 태스크의 구조체 참조 캡처 금지) |
+| `&str` | 거부 (`E_TYPE`) | 거부 (`E_TYPE`) | 워커 경계는 값 `str` 전달만 허용 |
+| `Arc<T>` (`T`가 `!Sync`, 예: `Arc<Cell<i32>>`) | 거부 (`E_MOVE`) | 거부 (`E_TYPE`, `!Send`) | `Arc<T>`는 `T: Send + Sync`일 때만 `Send` |
+| 이동 전용 소유 값(`struct`, `enum`, `String`, `Vec<T>`, `Cell<i32>`, `Arc<i32>`) | 거부 (`E_MOVE`) | 거부 (`E_MOVE`) | 현재 참조 실행기·워커 ABI는 복사 가능한 값만 전달 |
+
+### 시험 사례 (`tests/claims/CL-07/`)와 남은 범위
+
+- `accept-worker-and-single-thread.sal`: 네이티브 워커의 허용 전달(`i32`, `f64[mg]`, `str`, `[i32; 3]`)과 단일 스레드 태스크의 `Channel<i32>`·`AtomicI32` 공유를 AST·MIR·네이티브에서 대조한다.
+- 거부 사례 5건: `reject-non-sync-cell-ref.sal`(`&Cell<i32>` `E_TYPE`), `reject-non-sync-struct-ref.sal`(`!Sync` 필드 중첩 `&Counter` `E_TYPE`), `reject-non-send-arc-cell.sal`(`Arc<Cell<i32>>` `!Send` `E_TYPE`), `reject-shared-struct-ref.sal`(`Sync` 구조체 `&Config` `E_BORROW`), `reject-move-only-value.sal`(이동 전용 구조체 `E_MOVE`).
+- **미지원 타입과 남은 범위**: `Mutex<T>`, `RwLock<T>`, `RefCell<T>`, `Rc<T>`, 사용자 정의 `unsafe concept Send/Sync`, 이동 전용 `Send` 값의 워커 소유권 이전, 그리고 TSan 계측 네이티브 빌드 보조 검증은 아직 없다. 대장의 `CL-07` 상태는 `OBSERVED`로 두고 별도 교차 검토와 소유자(`kcenon`) 확인 뒤에 승격 여부를 정한다.
+- **시험 명령**: `make -C compiler/prototype` 뒤 `python3 -IB tests/claims/test_claims.py`.
