@@ -1136,7 +1136,7 @@ AST·MIR·네이티브에서 다른 모듈의 `export async fn`, 이미 빌린 �
 |---|---|---|
 | §6.2 77 | 90:10 `accept_transfer_syntaxes` | (나) 문서용 `Scp`에 `accept` 뒤의 서버 구성 메서드가 없다 |
 | §2.6 176 | 192:39 `Map<AccessionNo, Order>` | (가) 192행 두 인자 `Map<K, V>`, 183행 공유 열거형 매개변수. 185행 역참조는 [읽는다](#패턴-가드에서-대여한-필드의-역참조). 뒤에 (다) `AlarmPriority`·`Percent`·`Order` 미선언 |
-| §2.7 201 | `concept` | (가) 컨셉·`impl`·제네릭 독립 함수·`&dyn` |
+| §2.7 201 | 209:33 `&[T]` 슬라이스 매개변수 | (가) 201행 `concept`·205행 `impl`은 [#34]에서 통과한다. 뒤에 (가) `&[T]` 슬라이스·`&dyn`·2인자 `Map<K, V>` |
 | §2.9 245 | 245:26 `map`의 인라인 클로저 인자 | (가) 클로저를 인자로 넘기는 호출. 입력과 단계 서명은 문서 문맥으로 연결했다. 뒤에 (가)·(나) `stream::` |
 | §2.10 281 | 284:16 `into_iter`, 288:13 값을 돌려주는 `spawn` | 진단 불일치(288행 표지가 다른 코드). (가) 반복자 연쇄와 값을 돌려주는 `spawn`. 외부 타입과 입력은 문서 문맥으로 연결했다 |
 | §2.11 312 | `#[derive]` | (가) 본문 안 구조체의 속성·`derive`. 뒤에 (나) `fhirpath!` |
@@ -1150,7 +1150,7 @@ AST·MIR·네이티브에서 다른 모듈의 `export async fn`, 이미 빌린 �
 | §5.2 165 | 167:42 `r4::Patient` | (나) 문서용 `med.fhir.r4`가 없다. `v251`은 등록 문맥의 합성 import로 연결했다 |
 | §5.3 197 | `Client::connect` | (다) 블록에 import가 없다. 뒤에 (나) FHIR 클라이언트 |
 | §6.1 14 | `tag::PatientName` | (나) 문서용 `med.dicom.tag`에 태그 상수와 `Tag<PN>`이 없다 |
-| §6.1 45 | `#[derive(DicomIod)]` | (가) 구조체·필드 속성. 뒤에 (나) IOD 타입 |
+| §6.1 45 | 46:3 `#[iod(CtImage)]` | (가) 45행 `#[derive(DicomIod)]`는 [#29]에서 파싱한다. 뒤에 (가) `#[iod]`·`#[tag]` 필드 속성과 (나) IOD 타입 |
 | §6.2 110 | `Association::connect` | (나)·(다) import 없는 DIMSE 연결 |
 | §6.3 129 | `dicomweb::Client` | (나) DICOMweb 클라이언트 |
 | §7.3 114 | 117:32 `map_or`의 클로저 인자 | (가) 클로저 인자, `Result`의 `==`·`is_err`. `RateError`·`MAX_RATE`는 문서 문맥으로 연결했다 |
@@ -1317,3 +1317,34 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 python3 -IB tests/doc/test_compiler_examples.py -k test_inline_move_closure_method_argument_matches_bound_closure_and_checks_ownership
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus
 ```
+
+## 기준판(`eb01755`) 22개 차단 원문의 좌표·단계·기대 오류 대조 (이슈 #35)
+
+2026-12-06 기준(`1bc26de`)에서 기준판 `eb01755`의 차단 원문 22건 각각의 최초 진단, 현재 좌표, 수정 이슈 또는 유보 단계, 그리고 가려진 `expect-error` 표지의 도달 여부를 전수 대조했다.
+
+| # | 원문 블록 | `eb01755` 최초 진단 | `1bc26de` 현재 상태·좌표 | 담당 이슈 / 유보 단계 | 기대 오류(`expect-error`) 도달 여부 |
+|---|---|---|---|---|---|
+| 1 | `README.md` 47 | 64:10 `E_NAME` (`Scp.accept`) | **지정 진단 일치** (65:19 `E_BORROW`) | #8 (완료, PR #110) | 65행 `E_BORROW` **일치** |
+| 2 | `docs/02-syntax.md` 176 (§2.6) | 185:48 `E_SYNTAX` (`*measured`) | 차단 192:39 `E_SYNTAX` (`Map<K, V>`) | #92 (완료, PR #112) → 후속 2인자 제네릭 | 표지 없음 |
+| 3 | `docs/02-syntax.md` 201 (§2.7) | 201:1 `E_SYNTAX` (`concept`) | 차단 209:33 `E_SYNTAX` (`&[T]`) | #34 (완료, PR #118) → 후속 슬라이스·`&dyn` | 표지 없음 |
+| 4 | `docs/02-syntax.md` 245 (§2.9) | 245:15 `E_NAME` (`values`) | 차단 245:26 `E_TYPE` (인라인 클로저 인자) | #93 (완료, PR #111) → 후속 비-`move` 클로저 인자·P3 스트림 | 표지 없음 |
+| 5 | `docs/02-syntax.md` 281 (§2.10) | 282:19 `E_NAME` (`PacsClient`) | **진단 불일치** 284:16 `E_NAME` (`.into_iter()`), 288:13 `E_TYPE` | #96 (완료, PR #111) → 후속 값 반환 `spawn`·반복자 | 288행 `E_BORROW` **불일치**(`wrong-code`), 289행 `E_BORROW` **미도달**(`missing`) |
+| 6 | `docs/02-syntax.md` 312 (§2.11) | 312:1 `E_SYNTAX` (식 블록 안 `#[derive]`) | 차단 312:1 `E_SYNTAX` | #29 (완료, PR #119, 최상위 `#[derive(Clone)]` 구현) → 후속 문장 위치 속성·P3 `fhirpath!` | 표지 없음 |
+| 7 | `docs/02-syntax.md` 411 (§2.13) | 413:1 `E_SYNTAX` (`extern "C"`) | 차단 413:1 `E_SYNTAX` | #45 (P3 FFI) | 표지 없음 |
+| 8 | `docs/02-syntax.md` 471 (§2.14) | 473:18 `E_NAME` (`fixtures::ct_slices`) | 차단 473:18 `E_NAME` | #103 (P1b 테스트 문맥) | 표지 없음 |
+| 9 | `docs/03-safety.md` 159 (§3.7) | 159:1 `E_SYNTAX` (식 블록 안 `struct`) | 차단 159:1 `E_SYNTAX` | #46 (P3 `med.phi`·`Secret<T>`) | 166행 `E_PHI` **미도달**(`missing`) |
+| 10 | `docs/03-safety.md` 221 (§3.10) | 221:1 `E_NAME` (`Supervisor::new`) | 차단 221:1 `E_NAME` | #18 (P1b 감독자) | 표지 없음 |
+| 11 | `docs/05-network-hl7.md` 55 (§5.1) | 55:1 `E_SYNTAX` (문장 속성 `#[allow]`) | 차단 55:1 `E_SYNTAX` | #104 (P3 `std.net` 평문 채널) | 표지 없음 |
+| 12 | `docs/05-network-hl7.md` 88 (§5.2) | 94:15 `E_SYNTAX` (`Phi<Xpn>`) | 차단 94:15 `E_SYNTAX` | #46 (P3 일반 `Phi<T>`) | 108행 `E_TYPE` **미도달**(`missing`) |
+| 13 | `docs/05-network-hl7.md` 121 (§5.2) | 136:21 `E_TYPE` (`on_message` move 클로저) | 차단 144:21 `E_MATCH` (`other` 도달 불가) | #9 (완료, PR #114) → P3 HL7 메시지 변형 집합 | 표지 없음 |
+| 14 | `docs/05-network-hl7.md` 165 (§5.2) | 167:24 `E_NAME` (`v251::AdtA01`) | 차단 167:42 `E_NAME` (`r4::Patient`) | #15 (완료, PR #110) → P3 `med.fhir.r4` | 표지 없음 |
+| 15 | `docs/05-network-hl7.md` 197 (§5.3) | 197:12 `E_NAME` (`Client::connect`) | 차단 197:12 `E_NAME` | #51 (P3 FHIR REST 클라이언트) | 표지 없음 |
+| 16 | `docs/06-pacs-3d.md` 14 (§6.1) | 18:23 `E_SYNTAX` (`tag::PatientName`) | 차단 18:23 `E_SYNTAX` | #58 (P3b DICOM 태그) | 표지 없음 |
+| 17 | `docs/06-pacs-3d.md` 45 (§6.1) | 45:3 `E_SYNTAX` (`#[derive(DicomIod)]`) | 차단 46:3 `E_SYNTAX` (`#[iod(CtImage)]`) | #29 (완료, PR #119) → P3b DICOM IOD 속성·파생 | 표지 없음 |
+| 18 | `docs/06-pacs-3d.md` 77 (§6.2) | 89:10 `E_NAME` (`Scp.accept`) | 차단 90:10 `E_NAME` (`accept_transfer_syntaxes`) | #8 (완료, PR #110) → P3b/P4 PACS SCP 빌더 | 92·97행 `E_BORROW` **미도달**(`missing`) |
+| 19 | `docs/06-pacs-3d.md` 110 (§6.2) | 110:13 `E_NAME` (`Association::connect`) | 차단 110:13 `E_NAME` | #74 (P4 DIMSE SCU) | 표지 없음 |
+| 20 | `docs/06-pacs-3d.md` 129 (§6.3) | 130:11 `E_NAME` (`dicomweb::Client::connect`) | 차단 130:11 `E_NAME` | #76 (P4 DICOMweb) | 표지 없음 |
+| 21 | `docs/07-regulatory.md` 114 (§7.3) | 116:37 `E_NAME` (`RateError`) | 차단 117:32 `E_TYPE` (`map_or` 클로저 인자) | #98 (완료, PR #111) → 후속 비-`move` 클로저 인자·`Result` 메서드 | 표지 없음 |
+| 22 | `examples/radiology_gateway.sal` | 29:1 `E_SYNTAX` (`#![safety_class(B)]`) | 차단 29:1 `E_SYNTAX` | #65 (P5 안전 등급 프로파일) | 표지 없음 |
+
+집계(전체 157건 = 원문 107 + 안내서 50): `design syntax: 157/157 passed`, `accepted=114`, `expected-errors=15`, `blocked=20`, `diagnostic-mismatch=1`, `deferred=7`. 표지 30건 중 `matched=17`, `missing=6`(§2.10 289행, §3.7 166행, §5.2 108행, §6.2 92·97행 및 §2.6 외 별도 기대 1건), `wrong-code=1`(§2.10 288행), `deferred=6`이다.
