@@ -110,7 +110,7 @@
     "doc_modules": [
       {"module": "std.env", "source": "tests/doc/prelude/std/env.sal"},
       {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
-      {"module": "med.pacs", "source": "tests/doc/prelude/med/pacs.sal"},
+      {"module": "med.pacs", "source": "tests/doc/prelude/med/doc_gateway_pacs.sal"},
       {"module": "med.pacs.sop", "source": "tests/doc/prelude/med/pacs/sop.sal", "public": true},
       {"module": "med.pacs.store", "source": "tests/doc/prelude/med/pacs/store.sal"},
       {"module": "med.audit", "source": "tests/doc/prelude/med/audit.sal"},
@@ -150,6 +150,15 @@
       {"module": "med.hl7.v2.v251", "source": "tests/doc/prelude/med/hl7/v2/v251.sal"},
       {"module": "med.fhir", "source": "tests/doc/prelude/med/fhir.sal"}
     ]
+  },
+  {
+    "path": "docs/05-network-hl7.md",
+    "line": 165,
+    "snippet_sha256": "4d457bf6411efc04258107d777344bb65f72605f2482a8fdbfcdfee78015cfea",
+    "doc_modules": [
+      {"module": "med.hl7.v2.v251", "source": "tests/doc/prelude/med/hl7/v2/v251.sal"}
+    ],
+    "module_imports": ["med.hl7.v2.v251"]
   },
   {
     "path": "docs/05-network-hl7.md",

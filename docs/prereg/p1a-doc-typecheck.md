@@ -1130,11 +1130,11 @@ AST·MIR·네이티브에서 다른 모듈의 `export async fn`, 이미 빌린 �
 
 `b8fa5da`와 비교해 진단이 바뀐 원문은 §2.10 하나다. 원문 107건은 일반 통과 **73**, 지정 진단 일치 **5**, 차단 **22**, 불일치 **0**, 유보 **7**이고, 첫 진단이 구문 오류인 차단은 **10건**이다. 설계 문법은 안내서를 포함해 **156/156**이다.
 
-차단 22건의 첫 진단과 원인은 다음과 같다. (가)는 시제품에 구문·기능이 없는 경우, (나)는 아직 없는 표준·의료 라이브러리나 그 문서용 선언에 없는 멤버를 가정한 경우, (다)는 원문 블록이 선언하지 않은 이름·타입·import에 기대는 경우다. 앞의 원인을 풀어도 뒤의 원인이 남는 원문은 함께 적었다.
+차단 원문(작성 때 22건, 지금은 21건)의 첫 진단과 원인은 다음과 같다. (가)는 시제품에 구문·기능이 없는 경우, (나)는 아직 없는 표준·의료 라이브러리나 그 문서용 선언에 없는 멤버를 가정한 경우, (다)는 원문 블록이 선언하지 않은 이름·타입·import에 기대는 경우다. 앞의 원인을 풀어도 뒤의 원인이 남는 원문은 함께 적었다.
 
 | 원문 | 첫 진단 | 분류와 원인 |
 |---|---|---|
-| README 47 · §6.2 77 | `Scp` `.accept()` | (나) 문서용 `med.pacs`에 서버 구성 메서드가 없다 |
+| §6.2 77 | 90:10 `accept_transfer_syntaxes` | (나) 문서용 `Scp`에 `accept` 뒤의 서버 구성 메서드가 없다 |
 | §2.6 176 | 185:48 `*` | (가) 역참조·공유 열거형 매개변수, 192행 두 인자 `Map<K, V>`. 뒤에 (다) `AlarmPriority`·`Percent`·`Order` 미선언 |
 | §2.7 201 | `concept` | (가) 컨셉·`impl`·제네릭 독립 함수·`&dyn` |
 | §2.9 245 | `values` | (다) 미선언 입력. 뒤에 (나) `stream::` |
@@ -1147,7 +1147,7 @@ AST·MIR·네이티브에서 다른 모듈의 `export async fn`, 이미 빌린 �
 | §5.1 55 | `#[allow(…)] let` | (가) 문장 속성. 뒤에 (나) `TcpListener::bind_plaintext` |
 | §5.2 88 | `Phi<Xpn>` | (가) `str` 밖의 `Phi<T>`, `derive`. 뒤에 (나) `med.hl7` 타입과 (다) `msg` |
 | §5.2 121 | 인라인 `move` 인자 | (가) 저장되는 소유 콜백 매개변수. 뒤에 (나) `Server.on_message` |
-| §5.2 165 | `v251::AdtA01` | (다) 블록이 `v251`을 가져오지 않는다 |
+| §5.2 165 | 167:42 `r4::Patient` | (나) 문서용 `med.fhir.r4`가 없다. `v251`은 등록 문맥의 합성 import로 연결했다 |
 | §5.3 197 | `Client::connect` | (다) 블록에 import가 없다. 뒤에 (나) FHIR 클라이언트 |
 | §6.1 14 | `tag::PatientName` | (나) 문서용 `med.dicom.tag`에 태그 상수와 `Tag<PN>`이 없다 |
 | §6.1 45 | `#[derive(DicomIod)]` | (가) 구조체·필드 속성. 뒤에 (나) IOD 타입 |
@@ -1160,5 +1160,33 @@ AST·MIR·네이티브에서 다른 모듈의 `export async fn`, 이미 빌린 �
 make -C compiler/prototype
 python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k async_shared_structure -k async_shared_receiver
 python3 -IB tests/doc/test_compiler_examples.py -k section_2_10
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
+
+## PACS 서버의 SOP 수락과 FHIR 변환 입력의 문서 문맥
+
+README **47행** 블록과 §6.2 **77행** 블록의 `Scp`에 문서용 `accept`를 선언했다(이슈 #8). 시제품에는 오버로드, 슬라이스, 제약이 있는 제네릭이 없고 제네릭 메서드 `accept<T>`는 호출에서 타입 인자를 명시해야 한다(89:10 `E_TYPE`). 그래서 두 원문의 서로 다른 인자를 한 선언으로 받을 수 없다. 블록마다 등록하는 `med.pacs` 선언 파일을 나눴다. §6.2는 기존 [`med/pacs.sal`](../../tests/doc/prelude/med/pacs.sal)에 `fn accept(self, classes: StorageSopClasses) -> Scp`를, README는 새 [`med/doc_gateway_pacs.sal`](../../tests/doc/prelude/med/doc_gateway_pacs.sal)에 같은 `bind`와 `fn accept(self, classes: [SopClass; 2]) -> Scp`를 둔다. 두 선언 모두 값 수신자를 받아 `Scp`를 돌려준다. 연쇄 호출의 다음 메서드를 `Scp`에서 찾는다는 것은 §6.2에서는 전체 블록 감사의 90:10 진단(`Scp`에 `.accept_transfer_syntaxes()` 없음)으로 관측했다. README에서는 전체 감사가 65:19에서 멈춰 `accept`의 반환 타입이 결과에 영향을 주지 않는다(반환을 `Tls`로 바꾼 사본도 지정 진단 일치였다). README에 대해서는 아래 원문 줄 시험의 관측이다. 선언 파일을 블록마다 나눴으므로 두 문서의 `Scp.accept`를 한 제품 서명으로 받을 수 있는지(문서 사이의 일관성)는 검증하지 않는다. 두 파일의 `bind`는 같은 서명을 따로 적은 것이라 시험이 두 줄이 같은지 대조한다. README의 `bind`만 `ae: String`으로 바꾼 사본은 README 블록 감사를 그대로 통과했고 이 대조 시험만 실패했다. 제품 API가 SOP 목록을 어떤 타입으로 받는지, 목록의 길이, UID, 연결 협상의 동작은 정하지 않았다. README 선언의 길이 2는 원문 배열의 길이를 대조하기 위한 문서 문맥이다.
+
+README 65행의 주석은 핸들러가 지역 값을 대여한다고 적고, 67행은 `quarantine.put(&inst).await?`를 부른다. 이 근거로 README와 §6.2가 함께 쓰는 [`med/pacs/store.sal`](../../tests/doc/prelude/med/pacs/store.sal)의 `Quarantine`에 공유 수신자 `async fn put(&self, instance: &Instance) -> Result<StoredInstance>`와 두 불투명 명목 타입을 더했다. §6.2의 `Archive`·`Index`는 바꾸지 않았다. 이 선언에서 검사에 실제로 쓰이는 것은 수신자가 공유 대여라는 점뿐이다. 검사는 65행 19열 클로저 머리의 캡처 진단에서 멈추므로 67행 호출의 인자 타입, 반환 타입, `async` 여부는 원문과 대조되지 않는다. 인자를 `i32`로 바꾸거나, 인자를 빼거나, 반환을 `i32`로, 동기 함수로 바꾼 사본도 같은 65:19 `E_BORROW`를 냈다. 수신자를 `self`로 바꾸면 65:19 소유 캡처 `E_TYPE`, `&mut self`로 바꾸면 선언 파일 8행 25열 `E_BORROW`(비동기 함수의 가변 수신자)다. 표지가 일치한 뒤 같은 블록의 나머지 본문(65행 `on_store` 호출 자체와 66–75행의 `parse_lenient`, `MatchKeys::of`, `journal.receive`, `Event`, `.serve()`)은 검사되지 않았다. 같은 클로저의 `journal.receive`는 선언되지 않았다. 그런데도 첫 진단이 `quarantine`의 `E_BORROW`인 것은 시제품이 한 비동기 클로저의 캡처 진단 가운데 공유 대여를 소유 캡처보다 먼저 보고하기 때문이다. 별도 탐침에서 사용 순서와 선언 순서를 바꿔도 같았다([ANO-011 재현](../anomalies.md#ano-011-재현)). 이 순서는 처리계의 현재 동작이며 규칙으로 정한 것은 아니다.
+
+`put`이 없을 때 65:19의 `E_TYPE`(``capturing owned value `quarantine` in an async closure is not supported``)은 대여 오류도 문서와 언어의 어긋남도 아니었다. 비동기 클로저 안에서 캡처한 값에 없는 메서드를 부르거나 없는 필드를 읽으면 시제품이 `E_NAME` 대신 소유 캡처 `E_TYPE`을 낸다. 이 진단 결함은 [ANO-011](../anomalies.md)(심각도 미분류, `kcenon` 판정 전)로 접수했고 처리계는 고치지 않았다. `put`을 뺀 사본의 하위 시험은 이 현재 동작을 고정하므로 ANO-011을 고칠 때 기대값을 함께 고친다.
+
+§5.2 **165행** FHIR 변환 블록은 `med.fhir.r4`만 가져오고 `&v251::AdtA01`을 쓴다(이슈 #15). 기존 문서용 [`med.hl7.v2.v251`](../../tests/doc/prelude/med/hl7/v2/v251.sal)을 이 블록에 등록하고, 새 섹션 키 `module_imports`로 합성 `module` 머리 뒤에 `import med.hl7.v2.v251;` 한 줄만 더했다. 선택 import는 만들지 않으며 합성 줄의 위치는 `wrapper`다. 원문 해시 `4d457bf6…`는 그대로다. 문서용 `AdtA01`은 필드가 없는 명목 타입이라 본문의 `pid` 접근은 이번 검사에 들어오지 않았다. [문서 섹션 등록](../../tests/doc/prelude/sections.json) · [검사기 설명](../../tools/doccheck/README.md)
+
+| 원문 | `3f45ee8`의 첫 진단 | 지금의 첫 진단 | `E_BORROW` 표지 |
+|---|---|---|---|
+| README | 64행 10열 `E_NAME`, `Scp`에 `.accept()` 없음 | **65행 19열** `E_BORROW`, 비동기 클로저가 `quarantine`의 대여를 캡처. 진단은 이 한 건이다 | 65행 표지 일치. 블록은 지정 진단 일치 |
+| §6.2 | 89행 10열 `E_NAME`, `Scp`에 `.accept()` 없음 | **90행 10열** `E_NAME`, `Scp`에 `.accept_transfer_syntaxes()` 없음 | 92·97행 표지에 도달하지 못했다(`missing`) |
+| §5.2 FHIR 변환 | 167행 24열 `E_NAME`, `v251::AdtA01` | **167행 42열** `E_NAME`, 등록하지 않은 `r4::Patient` | 표지 없음 |
+
+다음에 필요한 것은 §6.2의 `accept_transfer_syntaxes`, `allow_callers`, `on_store`, `on_find`, `serve` 선언과 §5.2의 문서용 `med.fhir.r4`다. 이번에는 선언하지 않았다.
+
+원문 줄 대조는 README 64행과 §6.2 89행의 `.accept(…)` 줄을 같은 행에 두고 `fn probe(scp: Scp) -> Scp`의 꼬리 식으로 검사한다. 원래 인자는 통과한다. README 선언에 `sop::STORAGE_ALL`이나 `["CT", "MR"]`, §6.2 선언에 README의 두 원소 배열이나 `ts::PREFERRED_LOSSLESS`, `"CT"`를 넘기면 원문 행에서 `E_TYPE`이다. README 블록에서 `Quarantine.put`만 뺀 사본을 등록하면 65:19 `E_TYPE`, 표지 `wrong-code`, 블록 진단 불일치로 돌아간다. FHIR 변환에서 `module_imports`를 빼면 167행 24열의 원래 `E_NAME`으로 돌아간다. 선언 이름을 `AdtA02`로 바꾼 사본을 등록하면 같은 자리에서 ``module `med.hl7.v2.v251` has no struct or enum `AdtA01` ``이 난다. 선언 파일에서 `accept`의 반환을 `void`나 `Query`로 바꾸거나, README가 §6.2의 선언 파일을 쓰게 바꾸거나, `put`을 빼거나 수신자를 `self`·`&mut self`로 바꾸거나, 검사기가 `module_imports`를 무시하게 바꾼 사본에서는 해당 시험이 실패했다. `put`의 인자 타입을 바꾼 사본에서는 실패하지 않는다(위의 대조되지 않는 범위). `module_imports`는 별도 시험이 등록되지 않은 이름, 중복, 빈 목록, 다른 문맥 키와의 조합, 모듈이 아닌 블록, 원문이 이미 가져오는 모듈을 거부하는지 확인한다. 등록한 선언 파일을 읽을 수 없으면 합성 import의 `E_MODULE_NOT_FOUND`가 `wrapper` 출처로 보고되는지도 확인한다. 합성 조각의 오프셋을 원문 시작(`0`)으로 바꾼 사본에서 이 시험이 실패했다. [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+
+`3f45ee8`과 비교해 컴파일러 검사 레코드 157개 가운데 이 세 블록만 달라졌다. 원문 107건은 일반 통과 **73**, 지정 진단 일치 **6**, 차단 **21**, 진단 불일치 **0**, 유보 **7**이다. 원문의 진단 표지 21개는 일치 8, 미관측 7, 다른 코드 0, 유보 6이다. 첫 진단이 구문 오류인 차단은 **10건** 그대로다. 설계 문법은 안내서를 포함해 **157/157**이다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/doc/test_compiler_examples.py -k scp_accept -k pacs_servers -k fhir_conversion_resolves
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```

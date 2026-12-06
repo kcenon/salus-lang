@@ -1,8 +1,11 @@
 module med.pacs;
 import std.net.Tls;
+import med.pacs.sop.{StorageSopClasses};
 
-// §6.2의 문서용 이름과 명목 타입이다.
+// §6.2의 문서용 이름과 명목 타입이다. `accept`는 89행의 `STORAGE_ALL` 타입만 받으며 제품 서명을 정하지 않는다.
+// README의 두 원소 배열은 doc_gateway_pacs.sal의 같은 이름 메서드가 받는다.
 export struct Scp {
     export fn bind(address: str, ae: str, tls: Tls) -> Result<Scp> { ... }
+    export fn accept(self, classes: StorageSopClasses) -> Scp { ... }
 }
 export struct Query;
