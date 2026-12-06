@@ -1585,21 +1585,21 @@ private:
             locations_->incomplete_tests.emplace(cur_.pos, navigation::TestHeader{cur_.text, function.trace.verifies});
         function.name = expect_name("a function name");
         if (!function.associated_type.empty()) function.name = function.associated_type + "::" + function.name;
-        if (is_punct("<") && !function.associated_type.empty() && !function.is_async) {
+        if (is_punct("<") && !function.is_async) {
             if (function.uses_receiver_type_parameter)
                 syntax_error(cur_.pos, "a generic struct method cannot declare an additional type parameter");
             const Position opening = cur_.pos;
-            expect_punct("<", "to open the method type parameter");
+            expect_punct("<", "to open the function type parameter");
             const Position parameter = cur_.pos;
-            function.type_parameter = FieldName{parameter, expect_name("a method type parameter")};
+            function.type_parameter = FieldName{parameter, expect_name("a function type parameter")};
             if (is_punct(":")) {
                 advance();
                 const Position bound = cur_.pos;
-                function.type_bound = FieldName{bound, expect_name("a method type bound")};
+                function.type_bound = FieldName{bound, expect_name("a function type bound")};
             }
             skip_trailing_comma();
-            expect_close_angle("after the single method type parameter");
-            if (function.type_parameter->name == function.associated_type)
+            expect_close_angle("after the single function type parameter");
+            if (!function.associated_type.empty() && function.type_parameter->name == function.associated_type)
                 syntax_error(opening, "the type parameter cannot shadow the receiver type");
         }
 
@@ -1670,7 +1670,7 @@ private:
             function.contracts.push_back(parse_contract());
         }
 
-        if (function.type_parameter && !function.has_receiver())
+        if (function.type_parameter && !function.associated_type.empty() && !function.has_receiver())
             syntax_error(function.uses_receiver_type_parameter ? function.pos : function.type_parameter->pos,
                          "a generic method requires a receiver");
         if (const auto omitted = omitted_block()) {

@@ -669,6 +669,26 @@ TYPE_CASES = (
          "module m;\nstruct Runner { fn each<F: Fn>(&self, f: F) -> i32 { let q = missing; 1 } }\n"
          "fn main() { let r = Runner {}; }\n",
          (0, "", "")),
+    Case("E_TYPE-quantity-poly-non-quantity", "Quantity 제약 자유 함수에 단위 없는 수를 넘기면 E_TYPE으로 거부한다(#33)",
+         "docs/03-safety.md#35-단위-타입ucum; compiler/prototype/engine.cpp (specialize_quantity_function)",
+         "module m;\nfn scale<Q: Quantity>(a: Q, k: f64) -> Q { a * k }\n"
+         "fn main() { let _ = scale(5.0, 2.0); }\n",
+         (1, "", "$SRC:3:27: [E_TYPE] type `f64` does not satisfy `Quantity` bound for `Q`\n")),
+    Case("OK-quantity-poly-same-and-ratio", "Quantity 제약 자유 함수가 같은 차원의 scale·approx_eq·ratio 호출을 단형화해 실행한다(#33)",
+         "docs/03-safety.md#35-단위-타입ucum; compiler/prototype/engine.cpp (specialize_quantity_function)",
+         "module m;\n"
+         "fn scale<Q: Quantity>(a: Q, k: f64) -> Q { a * k }\n"
+         "fn approx_eq<Q: Quantity>(a: Q, b: Q, tol: Q) -> bool { a - b <= tol && b - a <= tol }\n"
+         "fn ratio<Q: Quantity>(a: Q, b: Q) -> f64[1] { (a / b) as f64[1] }\n"
+         "fn main() {\n"
+         "    let doubled: f64[mg] = scale(5.0[mg], 2.0);\n"
+         "    let flow: f64[mL/h] = scale(125.0[mL/h], 2.0);\n"
+         "    let eq_mass = approx_eq(doubled, 10.0[mg], 0.01[mg]);\n"
+         "    let eq_flow = approx_eq(flow, 250.0[mL/h], 0.1[mL/h]);\n"
+         "    let r: f64[1] = ratio(doubled, 5.0[mg]);\n"
+         "    io::println(f\"{eq_mass} {eq_flow} {r == 2.0[1]}\");\n"
+         "}\n",
+         (0, "true true true\n", ""), ("run", "run --engine mir")),
 )
 
 # ----- E_NAME ---------------------------------------------------------------------------------------
@@ -902,6 +922,21 @@ UNIT_CASES = (
          "module m;\nfn f(xs: [f64; 1]) {}\nfn main() { f([0.5[1]]); }\n",
          (1, "", "$SRC:3:15: [E_UNIT] argument 1 (`xs`) of `f` would erase the array element's dimensionless unit; "
                  "declare the element type as f64[1]\n")),
+    Case("E_UNIT-quantity-poly-dimension-mismatch", "Quantity 제약 자유 함수에 서로 다른 차원의 인자를 섞으면 E_UNIT으로 거부한다(#33)",
+         "docs/03-safety.md#35-단위-타입ucum; compiler/prototype/engine.cpp (specialize_quantity_function)",
+         "module m;\nfn approx_eq<Q: Quantity>(a: Q, b: Q, tol: Q) -> bool { a - b <= tol && b - a <= tol }\n"
+         "fn main() { let _ = approx_eq(5.0[mg], 5.0[mL], 0.1[mg]); }\n",
+         (1, "", "$SRC:3:40: [E_UNIT] argument 2 (`b`) of `approx_eq` expects f64[mg] but receives f64[mL]; cannot "
+                 "convert f64[mL] (length^3) to f64[mg] (mass): the units measure different quantities; convert only "
+                 "between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the "
+                 "missing units\n")),
+    Case("E_UNIT-quantity-poly-return-mismatch", "Quantity 제약 자유 함수의 반환 단위를 다른 차원 타입에 대입하면 E_UNIT으로 거부한다(#33)",
+         "docs/03-safety.md#35-단위-타입ucum; compiler/prototype/engine.cpp (specialize_quantity_function)",
+         "module m;\nfn scale<Q: Quantity>(a: Q, k: f64) -> Q { a * k }\n"
+         "fn main() { let bad: f64[mL] = scale(5.0[mg], 2.0); let _ = bad; }\n",
+         (1, "", "$SRC:3:32: [E_UNIT] let bad expects f64[mL] but receives f64[mg]; cannot convert f64[mg] (mass) to "
+                 "f64[mL] (length^3): the units measure different quantities; convert only between compatible units "
+                 "(e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the missing units\n")),
 )
 
 POINTS = "let a = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]); let b = Point3::<Ras>::new(1.0[mm], 2.0[mm], 3.0[mm]); "
