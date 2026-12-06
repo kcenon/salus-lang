@@ -3446,6 +3446,12 @@ private:
         bool borrows = false;
     };
 
+    struct AsyncMemberDiagnostic {
+        Position pos;
+        const char* code = nullptr;
+        std::string message;
+    };
+
     static bool borrowed_live_capture(const BindingType& binding, const Function& function) {
         return is_live_handle(binding.kind) && std::ranges::any_of(function.params, [&](const Parameter& parameter) {
             return parameter.pos == binding.position && is_live_handle_borrow(parameter.type.name);
@@ -3472,9 +3478,57 @@ private:
         return path != "String::from" || (!owner && !imported_module("String", path, call.pos));
     }
 
+    // 비동기 클로저의 캡처 사전 분류에서 캡처한 값에 없는 필드·메서드 접근을 소유 캡처로 오분류하지 않기 위한
+    // 판별이다(ANO-011). `check_field`·`check_method`와 같은 위치·코드·문구를 만든다.
+    std::optional<AsyncMemberDiagnostic> async_missing_member(const Expr& e, const Type& receiver) const {
+        if (e.kind == Expr::Kind::Field) {
+            if (receiver.kind != Kind::Struct) return std::nullopt;
+            const auto& structure = *receiver.structure;
+            const bool numbered = !e.text.empty() && is_integer_literal(e.text);
+            if (numbered && !structure.tuple)
+                return AsyncMemberDiagnostic{e.pos, "E_TYPE", "a numbered field needs a tuple, got " + type_text(receiver)};
+            if (structure.field_indices.contains(field_key(e.text))) return std::nullopt;
+            if (structure.decl->omitted_body)
+                return AsyncMemberDiagnostic{e.pos, "E_DOC_FRAGMENT",
+                    "field `" + e.text + "` of struct `" + spelled(structure, e.pos.file) +
+                    "` needs its omitted declaration. Declare the field or mark the document example as a fragment"};
+            return AsyncMemberDiagnostic{e.pos, "E_NAME",
+                "`" + spelled(structure, e.pos.file) + "` has no field `" + e.text + "`"};
+        }
+        if (e.kind != Expr::Kind::Method) return std::nullopt;
+        if (receiver.kind == Kind::TaskScope || receiver.kind == Kind::Never || is_protected(receiver))
+            return std::nullopt;
+        const std::string& name = e.text;
+        if (is_arc(receiver) && name == "clone" && !e.method_type_argument) return std::nullopt;
+        if (receiver_method(arc_receiver_type(receiver), name)) return std::nullopt;
+        if (e.method_type_argument)
+            return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`"};
+        if ((receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite")) ||
+            (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
+             (name == "len" || name == "push" || name == "remove" || name == "retain")) ||
+            (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) ||
+            (receiver.kind == Kind::Atomic && (name == "load" || name == "store")) ||
+            ((receiver.kind == Kind::Cell || receiver.kind == Kind::CellRef) && (name == "get" || name == "set")) ||
+            receiver.kind == Kind::CellRef)
+            return std::nullopt;
+        if (receiver.shared_structure)
+            return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no shared method `." + name + "()`"};
+        if (program_.doc_prelude && receiver.kind == Kind::Struct &&
+            receiver.structure->decl->pos.file == *program_.doc_prelude) {
+            const auto* doc_member = modules::selected_member(program_.modules, e.pos.file, name);
+            if (doc_member && doc_member->kind == LinkedExport::Kind::Function && doc_member->owner == *program_.doc_prelude)
+                return std::nullopt;
+        }
+        if (name == "clone" || name == "into" || (name == "len" && receiver.kind == Kind::Array) ||
+            (name == "distance" && receiver.kind == Kind::Point))
+            return std::nullopt;
+        return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`"};
+    }
+
     // 가려지지 않은 바깥 이름의 첫 사용 순서는 숨은 매개변수의 순서가 된다.
     // let의 초기식은 새 이름을 등록하기 전에 검사하고, 매치와 조건의 패턴은 해당 갈래에만 적용한다.
-    std::vector<CaptureUse> closure_free_names(const Expr& closure, const Scope& outer) {
+    std::vector<CaptureUse> closure_free_names(const Expr& closure, const Scope& outer,
+                                               std::vector<AsyncMemberDiagnostic>* unresolved = nullptr) {
         std::vector<CaptureUse> names;
         std::unordered_map<std::string, std::size_t> seen;
         struct LocalNames {
@@ -3487,8 +3541,13 @@ private:
             if (pattern.kind == Pattern::Kind::Binding) locals.back().values.insert(pattern.path);
             for (const auto& field : pattern.fields) self(self, field.pattern);
         };
+        const auto is_local_value = [&](const std::string& name) {
+            return std::any_of(locals.begin(), locals.end(), [&](const auto& scope_names) {
+                return scope_names.values.contains(name);
+            });
+        };
         const auto place_type = [&](const auto& self, const Expr& e) -> const Type* {
-            if (e.kind == Expr::Kind::Name) return outer.find(e.text);
+            if (e.kind == Expr::Kind::Name) return is_local_value(e.text) ? nullptr : outer.find(e.text);
             if (e.kind != Expr::Kind::Field && e.kind != Expr::Kind::Index) return nullptr;
             const Type* base = self(self, e.args.front());
             if (!base) return nullptr;
@@ -3555,6 +3614,14 @@ private:
                     }
                 }
                 if (closure.closure_async && i == 0) {
+                    if (unresolved && (e.kind == Expr::Kind::Field || e.kind == Expr::Kind::Method)) {
+                        if (const Type* receiver = place_type(place_type, e.args.front())) {
+                            if (auto missing = async_missing_member(e, *receiver)) {
+                                unresolved->push_back(std::move(*missing));
+                                continue;
+                            }
+                        }
+                    }
                     borrow_arg |= (e.kind == Expr::Kind::Unary && e.text == "&") || e.kind == Expr::Kind::Assign;
                     if (e.kind == Expr::Kind::Field || e.kind == Expr::Kind::Index) {
                         const Type* selected = place_type(place_type, e);
@@ -3606,9 +3673,14 @@ private:
     }
 
     void check_async_captures(const Expr& closure, const Scope& outer) {
-        const auto captures = closure_free_names(closure, outer);
+        std::vector<AsyncMemberDiagnostic> unresolved;
+        const auto captures = closure_free_names(closure, outer, &unresolved);
         for (const auto& capture : captures)
             if (capture.borrows) reject_async_capture(closure.pos, capture.use.name, true);
+        if (!unresolved.empty()) {
+            const auto& member = unresolved.front();
+            fail(member.pos, member.code, member.message);
+        }
         if (!captures.empty()) reject_async_capture(closure.pos, captures.front().use.name, false);
     }
 
