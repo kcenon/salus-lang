@@ -1,0 +1,16 @@
+// claim: CL-07
+// rule: !Sync 필드(Cell<i32>)를 포함한 구조체의 공유 참조를 네이티브 워커(spawn_parallel)로 넘기면 Sync 요건 위반(E_TYPE)으로 거부한다.
+module cl07_reject_non_sync_struct_ref;
+
+struct Counter {
+    cell: Cell<i32>;
+}
+
+fn peek(c: &Counter) -> i32 { 1 }
+
+async fn main() {
+    let counter = Counter { cell: Cell::new(1) };
+    task::scope(async |s| {
+        s.spawn_parallel(peek(&counter)); // reject: E_TYPE
+    }).await;
+}

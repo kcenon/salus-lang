@@ -7181,18 +7181,26 @@ private:
         }
         // 명시했거나 기본값으로 채운 슬롯에 같은 태스크 전달 규칙을 적용한다.
         const auto check_argument = [&](std::size_t param, Position at) {
-            const Kind leaf = leaf_type(sig.params[param]).kind;
-            if (sig.params[param].shared_structure)
+            const Type& param_type = sig.params[param];
+            const Kind leaf = leaf_type(param_type).kind;
+            if (param_type.shared_structure) {
+                if (job && !is_sync_type(param_type))
+                    fail(at, "E_TYPE",
+                         "a CPU job cannot share non-Sync type `" + type_text(param_type) + "` across threads");
                 fail(at, "E_BORROW", "a child task cannot capture a shared structure reference");
+            }
             if (job && leaf == Kind::CellRef)
                 fail(at, "E_TYPE", "a CPU job cannot capture a shared Cell reference");
             if (job && inner.callee->params[param].type.name.find('&') != std::string::npos)
                 fail(at, "E_TYPE", "a CPU job requires a value parameter; use str instead of &str");
             if (job && (leaf == Kind::Channel || leaf == Kind::Atomic))
-                fail(at, "E_TYPE", "a CPU job cannot capture a shared " + type_text(sig.params[param]));
-            if (is_owned(sig.params[param])) {
+                fail(at, "E_TYPE", "a CPU job cannot capture a shared " + type_text(param_type));
+            if (job && !is_send_type(param_type))
+                fail(at, "E_TYPE",
+                     "cannot send non-Send type `" + type_text(param_type) + "` to a CPU job across threads");
+            if (is_owned(param_type)) {
                 fail(at, "E_MOVE",
-                     "cannot pass move-only " + type_text(sig.params[param]) +
+                     "cannot pass move-only " + type_text(param_type) +
                          (job ? " to a CPU job in the reference executor" :
                                 " to a spawned task; spawned tasks receive copies only"));
             }
@@ -7208,6 +7216,62 @@ private:
         info.method = job ? Method::SpawnJob : Method::Spawn;
         info.type = void_type();
         return record(e, std::move(info));
+    }
+
+    // CL-07: 네이티브 워커 스레드 경계에서의 Sync/Send 정적 판정이다.
+    // Sync: 여러 스레드에서 공유 참조(&T)로 안전하게 읽을 수 있는 타입. Cell<i32>와 이를 포함한 복합 타입은 !Sync다.
+    // Send: 소유권을 다른 스레드로 옮길 수 있는 타입. 참조/스코프/클로저와 !Sync를 감싼 Arc<T>는 !Send다.
+    static bool is_sync_type(const Type& t, std::unordered_set<const StructInfo*>& seen) {
+        if (t.element) return is_sync_type(*t.element, seen);
+        if (t.kind == Kind::Cell || t.kind == Kind::CellRef || t.kind == Kind::TaskScope || t.kind == Kind::Closure)
+            return false;
+        if (t.kind == Kind::Struct && t.structure) {
+            if (!seen.insert(t.structure).second) return true;
+            if (t.structure->arc) {
+                if (t.structure->fields.empty()) return true;
+                const Type& payload = t.structure->fields.front();
+                return is_send_type(payload, seen) && is_sync_type(payload, seen);
+            }
+            if (t.structure->vector_element) return is_sync_type(*t.structure->vector_element, seen);
+            for (const auto& field : t.structure->fields)
+                if (!is_sync_type(field, seen)) return false;
+            for (const auto& variant : t.structure->variants)
+                for (const auto& field : variant.fields)
+                    if (!is_sync_type(field, seen)) return false;
+        }
+        return true;
+    }
+
+    static bool is_send_type(const Type& t, std::unordered_set<const StructInfo*>& seen) {
+        if (t.shared_structure || t.exclusive_structure || t.text_view) return false;
+        if (t.element) return is_send_type(*t.element, seen);
+        if (t.kind == Kind::CellRef || t.kind == Kind::TaskScope || t.kind == Kind::Closure) return false;
+        if (t.kind == Kind::Struct && t.structure) {
+            if (!seen.insert(t.structure).second) return true;
+            if (t.structure->arc) {
+                if (t.structure->fields.empty()) return true;
+                const Type& payload = t.structure->fields.front();
+                std::unordered_set<const StructInfo*> sync_seen;
+                return is_send_type(payload, seen) && is_sync_type(payload, sync_seen);
+            }
+            if (t.structure->vector_element) return is_send_type(*t.structure->vector_element, seen);
+            for (const auto& field : t.structure->fields)
+                if (!is_send_type(field, seen)) return false;
+            for (const auto& variant : t.structure->variants)
+                for (const auto& field : variant.fields)
+                    if (!is_send_type(field, seen)) return false;
+        }
+        return true;
+    }
+
+    static bool is_sync_type(const Type& t) {
+        std::unordered_set<const StructInfo*> seen;
+        return is_sync_type(t, seen);
+    }
+
+    static bool is_send_type(const Type& t) {
+        std::unordered_set<const StructInfo*> seen;
+        return is_send_type(t, seen);
     }
 
     // 역참조로 읽을 수 있는 복사 타입이다. 03-safety의 Copy 가운데 시제품이 대여한 패턴에서 묶는 스칼라

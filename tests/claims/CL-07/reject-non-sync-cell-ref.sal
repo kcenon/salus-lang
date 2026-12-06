@@ -1,0 +1,12 @@
+// claim: CL-07
+// rule: Cell<i32>는 단일 스레드 전용 내부 가변성(!Sync)이므로 네이티브 워커(spawn_parallel)에 &Cell<i32> 공유 참조를 넘기면 E_TYPE으로 거부한다.
+module cl07_reject_non_sync_cell_ref;
+
+fn read(cell: &Cell<i32>) -> i32 { cell.get() }
+
+async fn main() {
+    let counter = Cell::new(1);
+    task::scope(async |s| {
+        s.spawn_parallel(read(&counter)); // reject: E_TYPE
+    }).await;
+}
