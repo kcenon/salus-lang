@@ -145,6 +145,14 @@ def documented_sections(root):
                     or not isinstance(imports, dict) or not imports
                     or any(module not in names or not selected_members(members) for module, members in imports.items())):
                 raise ValueError(f"invalid document imports for {key}: {imports}")
+        if "module_imports" in section:
+            # 모듈 조각 원문이 가져오지 않고 한정자로만 쓰는 등록 모듈을 일반 import로 연결한다.
+            imports = section["module_imports"]
+            if (set(section) != {"path", "line", "snippet_sha256", "doc_modules", "module_imports"}
+                    or not isinstance(imports, list) or not imports
+                    or any(not isinstance(name, str) or name not in names for name in imports)
+                    or len(set(imports)) != len(imports)):
+                raise ValueError(f"invalid document module imports for {key}: {imports}")
         if "receiver" in section:
             receiver = section["receiver"]
             if (legacy or any(field in section for field in ("project", "parameters", "body_prelude",
@@ -338,6 +346,19 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
             pieces = extend_structure_pieces(grammar, layout, extension)
             item["extend_structure"] = extension
             item["snippet_sha256"] = sha256(layout.pieces[-1][0].encode("utf-8")).hexdigest()
+        module_imports = section.get("module_imports") if section else None
+        if module_imports is not None:
+            if layout.wrapper != "module" or layout.hoisted_imports or layout.pieces[-1] != ("\n".join(snippet.lines), 0):
+                raise ValueError(f"document module imports need a standalone module block at {snippet.path}:{snippet.line}")
+            # 원문이 이미 가져오는 모듈은 합성하지 않는다. 겹치면 처리계가 원문의 import를 한정자 중복으로 보고한다.
+            imported = [name for name in module_imports
+                        if re.search(rf"\bimport\s+{re.escape(name)}(?![A-Za-z_0-9])", layout.pieces[-1][0])]
+            if imported:
+                raise ValueError(f"document module imports repeat an original import at {snippet.path}:{snippet.line}: {imported}")
+            *prefix, original = pieces
+            pieces = [*prefix, ("".join(f"import {name};\n" for name in module_imports), -1), original]
+            item["module_imports"] = module_imports
+            item["snippet_sha256"] = sha256(original[0].encode("utf-8")).hexdigest()
         source = "".join(part for part, _ in pieces).encode("utf-8")
         wrapper = layout.wrapper
         if receiver is not None:

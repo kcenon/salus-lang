@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "tools/doccheck"))
 import compiler_examples as audit
 from design_examples import snippet_layout
 from design_syntax import DesignGrammar
+import markers
 from scan import scan
 
 
@@ -1434,8 +1435,8 @@ export struct Search {
         sections = audit.documented_sections(ROOT)
         snippets = scan(ROOT)[1]
         for path, line, before, after in (
-            ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (64, 10, "E_NAME")),
-            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (89, 10, "E_NAME")),
+            ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (65, 19, "E_BORROW")),
+            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (90, 10, "E_NAME")),
             ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (136, 21, "E_TYPE")),
         ):
             with self.subTest(path=path):
@@ -1769,6 +1770,47 @@ fn prepare(first: Message, second: Message, fhir: Arc<Client>) -> Result<_> {
                 with self.assertRaisesRegex(ValueError, "invalid document imports"):
                     audit.documented_sections(self.root)
 
+    def test_module_imports_require_registered_unique_names_without_other_contexts(self):
+        self.put("tests/doc/prelude/tiny.sal", "module med.tiny; export struct Witness;\n")
+        config = self.put("tests/doc/prelude/sections.json", "[]")
+        base = {"path": "README.md", "line": 1, "snippet_sha256": "0" * 64, "doc_modules": [
+            {"module": "med.tiny", "source": "tests/doc/prelude/tiny.sal"}]}
+        config.write_text(json.dumps([dict(base, module_imports=["med.tiny"])]), encoding="utf-8")
+        self.assertEqual(audit.documented_sections(self.root)[("README.md", 1)]["module_imports"], ["med.tiny"])
+        for section in (dict(base, module_imports=[]), dict(base, module_imports="med.tiny"),
+                        dict(base, module_imports=["med.other"]), dict(base, module_imports=["med.tiny", "med.tiny"]),
+                        dict(base, module_imports=["med.tiny"], doc_imports={"med.tiny": ["Witness"]}),
+                        dict(base, module_imports=["med.tiny"], parameters="value: i32")):
+            with self.subTest(section=section):
+                config.write_text(json.dumps([section]), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "invalid document module imports"):
+                    audit.documented_sections(self.root)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_module_imports_add_a_wrapper_import_only_to_module_blocks_that_lack_it(self):
+        self.put("tiny.sal", "module med.tiny; export struct Witness;\n")
+        modules = [{"module": "med.tiny", "source": "tiny.sal"}]
+        section = {"path": "README.md", "line": 1, "doc_modules": modules, "module_imports": ["med.tiny"]}
+
+        def check(text, context):
+            snippet = self.snippet("```salus\n" + text + "\n```\n")
+            marker = {"path": snippet.path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
+                      "detail": "normal", "expectations": []}
+            return audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {}, context)
+
+        block = "fn use_witness(value: &tiny::Witness) {}"
+        linked = check(block, section)
+        self.assertEqual((linked["status"], linked["module_imports"]), ("accepted", ["med.tiny"]), linked)
+        unlinked = check(block, {key: value for key, value in section.items() if key != "module_imports"})
+        self.assertEqual([(d["line"], d["code"], d["origin"]) for d in unlinked["diagnostics"]], [(2, "E_NAME", "source")])
+        # 합성 import가 실패하면 그 진단은 원문이 아니라 래퍼에 속한다.
+        failed = check(block, dict(section, doc_modules=[{"module": "med.tiny", "source": "missing.sal"}]))
+        self.assertEqual([(d["code"], d["origin"]) for d in failed["diagnostics"]], [("E_MODULE_NOT_FOUND", "wrapper")])
+        for text, message in (("let value: i32 = 1;", "need a standalone module block"),
+                              ("import med.tiny;\n" + block, "repeat an original import")):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
+                check(text, section)
+
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_fhir_await_line_in_a_minimal_shared_receiver_context(self):
         snippet = next(item for item in scan(ROOT)[1] if item.path == "docs/05-network-hl7.md" and item.line == 121)
@@ -2057,6 +2099,114 @@ fn check(fhir: &Client) -> Result<void> {
                         self.assertEqual(check.stderr, "")
                     else:
                         self.assertIn(f"projection.sal:{start}:", check.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_scp_accept_line_takes_only_its_documented_argument_and_returns_scp(self):
+        # 원문 .accept 줄을 같은 행에 두고 등록된 문서용 Scp로 검사한다. 반환 타입 Scp를 요구해 연쇄 수신자를 확인한다.
+        sections = audit.documented_sections(ROOT)
+        snippets = scan(ROOT)[1]
+        for path, line, row, argument, rejected in (
+            ("README.md", 47, 64, "[sop::CT_IMAGE_STORAGE, sop::MR_IMAGE_STORAGE]",
+             ("sop::STORAGE_ALL", '["CT", "MR"]')),
+            ("docs/06-pacs-3d.md", 77, 89, "sop::STORAGE_ALL",
+             ("[sop::CT_IMAGE_STORAGE, sop::MR_IMAGE_STORAGE]", "ts::PREFERRED_LOSSLESS", '"CT"')),
+        ):
+            with self.subTest(path=path):
+                fragment = next(block for block in snippets if (block.path, block.line) == (path, line))
+                original = fragment.lines[row - line]
+                self.assertIn(f".accept({argument})", original)
+                imports = [text for text in fragment.lines if text.startswith("import ")]
+                prefix = ["module proof;", *imports]
+                prefix += [""] * (row - 2 - len(prefix))
+                body = "\n".join([*prefix, "fn probe(scp: Scp) -> Scp { scp", original, "}", ""])
+                args = [SALUS, "check", "--library", "--doc-omissions",
+                        *self.doc_module_options(sections[(path, line)]["doc_modules"]), "--stdin", "projection.sal"]
+                valid = subprocess.run(args, input=body, text=True, capture_output=True, timeout=10)
+                self.assertEqual((valid.returncode, valid.stdout, valid.stderr), (0, "", ""), valid)
+                for other in rejected:
+                    with self.subTest(argument=other):
+                        control = body.replace(f".accept({argument})", f".accept({other})", 1)
+                        check = subprocess.run(args, input=control, text=True, capture_output=True, timeout=10)
+                        self.assertEqual((check.returncode, check.stdout), (1, ""), check.stderr)
+                        self.assertIn(f"projection.sal:{row}:", check.stderr)
+                        self.assertIn("[E_TYPE]", check.stderr)
+
+    def test_split_pacs_declarations_keep_one_scp_bind_signature(self):
+        # 두 문서의 med.pacs 선언 파일은 accept만 다르다. bind가 어긋나면 두 원문이 서로 다른 서명으로 검사된다.
+        sections = audit.documented_sections(ROOT)
+        binds = []
+        for key in (("README.md", 47), ("docs/06-pacs-3d.md", 77)):
+            source = next(module["source"] for module in sections[key]["doc_modules"] if module["module"] == "med.pacs")
+            rows = [row.strip() for row in (ROOT / source).read_text(encoding="utf-8").splitlines() if "fn bind(" in row]
+            self.assertEqual(len(rows), 1, (source, rows))
+            binds.append((source, rows[0]))
+        self.assertNotEqual(binds[0][0], binds[1][0])
+        self.assertEqual(binds[0][1], binds[1][1], binds)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_pacs_servers_pass_accept_and_record_whether_borrow_markers_are_reached(self):
+        sections = audit.documented_sections(ROOT)
+        snippets = scan(ROOT)[1]
+        items = {(item["path"], item["line"]): item for item in markers.check(ROOT, snippets)[0]["items"]}
+        # 문서용 Quarantine에서 공유 수신자 put만 뺀 사본이다. README 65행 표지의 일치가 이 선언에 기대는지 대조한다.
+        store = (ROOT / "tests/doc/prelude/med/pacs/store.sal").read_text(encoding="utf-8")
+        rows = [row for row in store.splitlines(keepends=True) if "fn put(" in row]
+        self.assertEqual(len(rows), 1, "문서용 Quarantine.put 선언이 없다")
+        unput = self.put("store.sal", store.replace(rows[0], "", 1))
+        readme = sections[("README.md", 47)]
+        without_put = dict(readme, doc_modules=[dict(module, source=str(unput)) if module["module"] == "med.pacs.store"
+                                                else module for module in readme["doc_modules"]])
+        for path, line, context, first, message, status, reached in (
+            # README: .accept를 지나 65행에서 지역 quarantine의 공유 대여 캡처가 표지대로 E_BORROW다.
+            ("README.md", 47, readme, (65, 19, "E_BORROW"), "an async closure cannot capture a borrow of `quarantine`",
+             "expected-errors", {65: "matched"}),
+            # put이 없으면 같은 자리에서 소유 캡처의 E_TYPE이 나고 표지와 코드가 달라진다(ANO-011).
+            ("README.md", 47, without_put, (65, 19, "E_TYPE"), "capturing owned value `quarantine` in an async closure",
+             "diagnostic-mismatch", {65: "wrong-code"}),
+            # §6.2: .accept의 결과 Scp에서 다음 구성 메서드를 찾지 못해 92·97행 표지에 닿지 않는다.
+            ("docs/06-pacs-3d.md", 77, sections[("docs/06-pacs-3d.md", 77)], (90, 10, "E_NAME"),
+             "med.pacs::Scp has no method `.accept_transfer_syntaxes()`", "blocked", {92: "missing", 97: "missing"}),
+        ):
+            with self.subTest(path=path, status=status):
+                snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
+                audit.section_for(snippet, sections)
+                result = audit.check_snippet(ROOT, SALUS, snippet, items[(path, line)], self.grammar, [], {}, context)
+                self.assertEqual(result["status"], status, result)
+                self.assertEqual(len(result["diagnostics"]), 1, result["diagnostics"])
+                head = result["diagnostics"][0]
+                self.assertEqual((head["line"], head["column"], head["code"], head["origin"]), (*first, "source"))
+                self.assertIn(message, head["message"])
+                self.assertEqual({e["line"]: e["status"] for e in result["expectations"]}, reached)
+                self.assertEqual({e["code"] for e in result["expectations"]}, {"E_BORROW"})
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_fhir_conversion_resolves_v251_only_through_its_registered_module_import(self):
+        path, line = "docs/05-network-hl7.md", 165
+        sections = audit.documented_sections(ROOT)
+        snippet = next(block for block in scan(ROOT)[1] if (block.path, block.line) == (path, line))
+        section = audit.section_for(snippet, sections)
+        self.assertEqual(section["module_imports"], ["med.hl7.v2.v251"])
+        marker = {"path": path, "line": line, "kind": snippet.kind, "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        renamed = self.put("v251.sal", (ROOT / "tests/doc/prelude/med/hl7/v2/v251.sal")
+                           .read_text(encoding="utf-8").replace("AdtA01", "AdtA02"))
+        unlinked = {key: value for key, value in section.items() if key != "module_imports"}
+        moved = dict(section, doc_modules=[{"module": "med.hl7.v2.v251", "source": str(renamed)}])
+        for context, expected, message in (
+            # 같은 서명의 v251::AdtA01(24열)을 지나 등록하지 않은 r4::Patient(42열)에서 멈춘다.
+            (section, (167, 42), "unknown type `r4::Patient`"),
+            (unlinked, (167, 24), "unknown type `v251::AdtA01`; `v251` is not the qualifier"),
+            (moved, (167, 24), "module `med.hl7.v2.v251` has no struct or enum `AdtA01`"),
+        ):
+            with self.subTest(expected=message):
+                result = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, context)
+                self.assertEqual(result["status"], "blocked", result)
+                head = result["diagnostics"][0]
+                self.assertEqual((head["line"], head["column"], head["code"], head["origin"]),
+                                 (*expected, "E_NAME", "source"), head)
+                self.assertIn(message, head["message"])
+        linked = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
+        self.assertEqual(linked["snippet_sha256"], section["snippet_sha256"])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_opaque_constant_is_only_for_registered_document_source(self):

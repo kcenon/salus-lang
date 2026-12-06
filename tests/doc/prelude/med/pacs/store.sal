@@ -3,7 +3,12 @@ module med.pacs.store;
 // README의 env::get 성공값을 소유 String으로 전달하는 문서 문맥이다.
 export struct Quarantine {
     export fn open(path: String) -> Result<Quarantine> { ... }
+    // 65행 주석대로 핸들러가 지역 격리 저장소를 공유 대여로 쓰는 문서 서명이다. 검사에 쓰이는 것은 공유 수신자뿐이고,
+    // 65행 클로저 머리의 캡처 진단에서 검사가 멈추므로 인자·반환 타입과 async 여부는 원문과 대조되지 않는다.
+    export async fn put(&self, instance: &Instance) -> Result<StoredInstance> { ... }
 }
+export struct Instance;
+export struct StoredInstance;
 // §6.2는 문자열 리터럴을 전달한다.
 export struct Archive {
     export fn open(path: str) -> Result<Archive> { ... }

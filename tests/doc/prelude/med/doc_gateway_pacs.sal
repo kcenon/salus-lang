@@ -1,0 +1,10 @@
+module med.pacs;
+import std.net.Tls;
+import med.pacs.sop.{SopClass};
+
+// README 영상 게이트웨이의 문서용 서버 서명이다. §6.2와 인자 타입이 달라 별도 파일로 둔다.
+// 길이 2는 64행 원문 배열을 대조하기 위한 문맥이며 제품 서명을 정하지 않는다.
+export struct Scp {
+    export fn bind(address: str, ae: str, tls: Tls) -> Result<Scp> { ... }
+    export fn accept(self, classes: [SopClass; 2]) -> Scp { ... }
+}
