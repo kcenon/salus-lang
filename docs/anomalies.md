@@ -255,4 +255,22 @@ fn main() {
 
 호출이 있든 없든 진단은 호출 위치가 아니라 바인딩 위치에서 난다.
 
+### 수정 확인 대기 항목의 종결 근거 대조 (2026-12-06, 이슈 #100)
+
+2026-12-06에 기준 커밋 `e8904c9`(macOS arm64)에서 수정 확인 대기 중인 9건(`ANO-001`·`002`·`005`~`011`)의 수정 커밋, 회귀 명령, 재실행 결과와 남은 종결 요건을 대조했다. 미해결 관측 `ANO-003`(#12, 열림), `ANO-004`(#13, 환경 제한), `ANO-012`(열림, 설계·구현 선택 대기)는 대상에서 분리한다.
+
+| 항목 | 수정 커밋 | 재현·회귀 명령 | `e8904c9` 재실행 결과 | 독립 재확인 | 남은 종결 요건 (`kcenon` 판정) |
+|---|---|---|---|---|---|
+| `ANO-001` | `28d97df` | `python3 -IB tests/unit/test_frontend.py` (`test_pattern_header_with_native_compiler`) | 통과 (3/3) | P0 완료 기록 확인 | `kcenon` 심각도 확정·종결 기록 (Linux Clang 재확인은 CI/Linux 환경 필요) |
+| `ANO-002` | `a510786` | `python3 -IB tests/unit/test_frontend.py` (`format_pieces: 4 passed`) | 통과 (3/3) | P0 완료 기록 확인 | `kcenon` 심각도 확정·종결 기록 |
+| `ANO-005` | `32f4230` | `python3 -IB tests/claims/test_claims.py` (`CL-32/accept-lossless.sal`) | 통과 (4/4, AST/MIR/네이티브) | 별도 세션 좁은 재확인 해소 | `kcenon` 심각도 확정·종결 기록 |
+| `ANO-006` | `32f4230` | `python3 -IB tests/claims/test_claims.py` (`tests/claims/CL-08/`) | 통과 (4/4, AST/MIR/네이티브) | 별도 세션 좁은 재확인 해소 | `kcenon` 종결 기록 (심각도 "치명"은 2026-11-30 확정) |
+| `ANO-007` | `eb01755` (문서 정합화) | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_runtime` | 통과 (`f64-division-by-zero`, `f64-zero-over-zero`) | 2026-11-30 별도 세션 전 행 재실행 | `kcenon` 심각도 확정·종결 기록·03 §3.3 실수 규칙 주장 등록 여부 |
+| `ANO-008` | `a07a6d1` | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_types -k test_names` | 통과 (정의 지점 거부·수용·단일 진단 사례 전체) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정·종결 기록 |
+| `ANO-009` | `a07a6d1` | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_match_unit_space_phi_move` | 통과 (`E_SPACE-transform-wrong-source`, `OK-transform-wrong-source-hints`) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정·종결 기록 |
+| `ANO-010` | `3f45ee8` | `python3 -IB tests/claims/test_claims.py` (`CL-08`), `test_diagnostics_catalog.py -k test_types` | 통과 (CL-08 9건 + 카탈로그 3건) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정("치명" 잠정)·종결 기록 |
+| `ANO-011` | `f2a6480` | `test_diagnostics_catalog.py -k test_names`, `tests/doc/test_compiler_examples.py` | 통과 (카탈로그 2건 + 원문 대조 81/81) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정·종결 기록 |
+
+9건 모두 현재 기준판(`e8904c9`)에서 회귀 시험을 통과한다. 종결 절차(08 §8.3.3·§8.11)상 `kcenon`의 종결 기록과 `ANO-008`~`011`의 별도 세션 재확인이 남아 있으므로, 9건의 상태는 모두 "수정 확인 대기"를 유지한다.
+
 과거 설계 지적과 근거판은 [보수적 재검토](09-conservative-review.md)에 있다. 이 목록의 항목과 그 시점의 상태만으로 현재 제품 위험이나 관문 통과를 판정할 수 없다.
