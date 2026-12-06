@@ -915,6 +915,13 @@ private:
             program.structures.back().exported = exported;
         } else if (is_word("const")) {
             program.constants.push_back(parse_module_constant(start, exported));
+        } else if (is_word("concept")) {
+            program.concepts.push_back(parse_concept(start, exported));
+        } else if (is_word("impl")) {
+            if (exported) syntax_error(start, "an impl block cannot be marked `export`");
+            std::vector<Function> methods;
+            program.impls.push_back(parse_impl(start, methods));
+            std::ranges::move(methods, std::back_inserter(program.functions));
         } else {
             unexpected("'fn', 'struct' or 'enum' to begin a declaration");
         }
@@ -922,7 +929,97 @@ private:
 
     bool begins_item() const {
         return is_punct("#[") || is_word("fn") || is_word("struct") || is_word("enum") ||
-               is_word("const") || is_word("type") || is_word("export") || is_word("async") || is_word("constexpr");
+               is_word("const") || is_word("type") || is_word("concept") || is_word("impl") ||
+               is_word("export") || is_word("async") || is_word("constexpr");
+    }
+
+    ConceptDecl parse_concept(Position start, bool exported) {
+        advance(); // concept
+        ConceptDecl decl;
+        decl.pos = cur_.pos;
+        decl.name = expect_name("a concept name");
+        decl.exported = exported;
+        expect_punct("{", "to open the concept body");
+        while (!is_punct("}") && cur_.kind != Tok::End) {
+            if (!is_word("fn")) unexpected("'fn' to declare a concept method");
+            advance();
+            ConceptMethod method;
+            method.pos = cur_.pos;
+            method.name = expect_name("a concept method name");
+            expect_punct("(", "to open the concept method parameter list");
+            if (!is_punct(")")) {
+                for (;;) {
+                    Parameter param;
+                    param.pos = cur_.pos;
+                    if (is_word("self") || is_punct("&")) {
+                        if (!method.params.empty() || !method.receiver.empty())
+                            syntax_error(param.pos, "a method receiver must be the first parameter");
+                        std::string prefix;
+                        if (is_punct("&")) {
+                            advance();
+                            prefix = "&";
+                            if (is_word("mut")) {
+                                prefix = "&mut ";
+                                advance();
+                            }
+                        }
+                        if (!is_word("self")) syntax_error(param.pos, "a method receiver must be self, &self or &mut self");
+                        advance();
+                        method.receiver = prefix + "self";
+                    } else {
+                        param.name = expect_name("a parameter name");
+                        expect_punct(":", "followed by the parameter type");
+                        param.type = parse_type();
+                        method.params.push_back(std::move(param));
+                    }
+                    if (!is_punct(",")) break;
+                    advance();
+                    if (is_punct(")")) break;
+                }
+            }
+            expect_punct(")", "to close the concept method parameter list");
+            if (is_punct("->")) {
+                advance();
+                method.result = parse_type();
+            } else {
+                method.result = TypeRef{method.pos, "void"};
+            }
+            expect_punct(";", "after the concept method signature");
+            decl.methods.push_back(std::move(method));
+        }
+        const Position end = cur_.pos;
+        expect_punct("}", "to close the concept body");
+        extent(decl.pos, start, end);
+        return decl;
+    }
+
+    ImplDecl parse_impl(Position start, std::vector<Function>& methods) {
+        advance(); // impl
+        ImplDecl decl;
+        decl.pos = start;
+        decl.concept_pos = cur_.pos;
+        decl.concept_name = expect_name("a concept name");
+        if (!is_word("for")) unexpected("'for' after the concept name in impl");
+        advance();
+        decl.target_pos = cur_.pos;
+        decl.target_type = expect_name("a target type name");
+        expect_punct("{", "to open the impl body");
+        while (!is_punct("}") && cur_.kind != Tok::End) {
+            const Position method_start = cur_.pos;
+            Function fn;
+            fn.associated_type = decl.target_type;
+            if (!is_word("fn")) unexpected("'fn' to implement a concept method");
+            parse_function(method_start, fn);
+            const auto sep = fn.name.rfind("::");
+            const std::string short_name = sep == std::string::npos ? fn.name : fn.name.substr(sep + 2);
+            decl.method_names.push_back(short_name);
+            decl.method_positions.push_back(fn.pos);
+            methods.push_back(std::move(fn));
+        }
+        const Position end = cur_.pos;
+        expect_punct("}", "to close the impl body");
+        extent(decl.pos, start, end);
+        return decl;
     }
 
     Constant parse_module_constant(Position start, bool exported) {
@@ -967,7 +1064,8 @@ private:
         }
         if (is_word("export")) advance();
         if (is_word("async") || is_word("constexpr")) advance();
-        if (is_word("fn") || is_word("struct") || is_word("enum") || is_word("type")) advance();
+        if (is_word("fn") || is_word("struct") || is_word("enum") || is_word("type") ||
+            is_word("const") || is_word("concept") || is_word("impl")) advance();
         int braces = 0;
         while (cur_.kind != Tok::End) {
             if (braces == 0 && cur_.pos != start && begins_item()) return;
@@ -1139,7 +1237,8 @@ private:
         }
         if (is_word("export")) skip_advance();
         if (is_word("async") || is_word("constexpr")) skip_advance();
-        if (is_word("fn") || is_word("struct") || is_word("enum") || is_word("type")) skip_advance();
+        if (is_word("fn") || is_word("struct") || is_word("enum") || is_word("type") ||
+            is_word("const") || is_word("concept") || is_word("impl")) skip_advance();
         while (cur_.kind != Tok::End && !(groups_.empty() ? begins_item() : at_item_boundary()))
             skip_token();
     }

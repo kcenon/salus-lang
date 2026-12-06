@@ -355,10 +355,37 @@ struct Constant {
     bool exported = false;
 };
 
+struct ConceptMethod {
+    std::string name;
+    Position pos{};
+    std::string receiver; // "", "self", "&self", "&mut self"
+    std::vector<Parameter> params;
+    TypeRef result;
+};
+
+struct ConceptDecl {
+    std::string name;
+    Position pos{};
+    std::vector<ConceptMethod> methods;
+    bool exported = false;
+};
+
+struct ImplDecl {
+    std::string concept_name;
+    Position concept_pos{};
+    std::string target_type;
+    Position target_pos{};
+    Position pos{};
+    std::vector<std::string> method_names; // program.functions에 target::name으로 등록된 메서드 이름들
+    std::vector<Position> method_positions;
+};
+
 struct Program {
     std::vector<Function> functions;
     std::vector<Structure> structures;
     std::vector<Constant> constants;
+    std::vector<ConceptDecl> concepts;
+    std::vector<ImplDecl> impls;
     std::string module_name;
     std::vector<Import> imports;
     Position module_pos{};                // 모듈 이름의 첫 성분 위치다.

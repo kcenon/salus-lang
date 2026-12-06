@@ -689,6 +689,39 @@ TYPE_CASES = (
          "    io::println(f\"{eq_mass} {eq_flow} {r == 2.0[1]}\");\n"
          "}\n",
          (0, "true true true\n", ""), ("run", "run --engine mir")),
+    Case("OK-concept-impl-generic-call", "concept 제약과 impl 선언을 만족하는 제네릭 호출이 AST·MIR에서 단형화되어 실행된다(#34)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (collect_signatures)",
+         "module m;\n"
+         "concept Identified { fn id(&self) -> i32; }\n"
+         "struct Instance { code: i32; }\n"
+         "impl Identified for Instance { fn id(&self) -> i32 { self.code } }\n"
+         "fn read_id<T: Identified>(item: &T) -> i32 { item.id() }\n"
+         "fn main() { let inst = Instance { code: 42 }; io::println(read_id(&inst)); }\n",
+         (0, "42\n", ""), ("run", "run --engine mir")),
+    Case("E_TYPE-concept-impl-missing-method", "impl 선언에서 concept의 필수 메서드가 빠지면 impl 선언 위치에 진단한다(#34)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (collect_signatures)",
+         "module m;\n"
+         "concept Identified { fn id(&self) -> i32; }\n"
+         "struct Instance { code: i32; }\n"
+         "impl Identified for Instance {}\n"
+         "fn main() {}\n",
+         (1, "", "$SRC:4:1: [E_TYPE] impl `Identified` for `Instance` is missing required method `id`\n")),
+    Case("E_TYPE-concept-impl-return-mismatch", "impl 메서드의 반환 타입이 concept 요구와 다르면 반환 타입 위치에 진단한다(#34)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (collect_signatures)",
+         "module m;\n"
+         "concept Identified { fn id(&self) -> i32; }\n"
+         "struct Instance { code: str; }\n"
+         "impl Identified for Instance { fn id(&self) -> str { self.code } }\n"
+         "fn main() {}\n",
+         (1, "", "$SRC:4:48: [E_TYPE] method `id` in `impl Identified for Instance` expects return type i32 but got str\n")),
+    Case("E_TYPE-concept-bound-not-implemented", "concept을 구현하지 않은 타입을 제네릭 제약 함수에 넘기면 호출 인자 위치에 진단한다(#34)",
+         "docs/02-syntax.md#27-컨셉과-제네릭; compiler/prototype/engine.cpp (specialize_quantity_function)",
+         "module m;\n"
+         "concept Identified { fn id(&self) -> i32; }\n"
+         "struct Plain { code: i32; }\n"
+         "fn read_id<T: Identified>(item: &T) -> i32 { item.id() }\n"
+         "fn main() { let p = Plain { code: 7 }; io::println(read_id(&p)); }\n",
+         (1, "", "$SRC:5:60: [E_TYPE] type `Plain` does not implement concept `Identified`\n")),
 )
 
 # ----- E_NAME ---------------------------------------------------------------------------------------
