@@ -253,6 +253,7 @@ struct Structure {
     std::optional<Position> omitted_body{};
     std::optional<FieldName> type_parameter{};
     std::optional<RangeTypeDeclaration> range_type{};
+    std::vector<FieldName> derives{};
 };
 
 struct ReloadPoint {

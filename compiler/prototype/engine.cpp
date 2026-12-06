@@ -2335,6 +2335,14 @@ private:
     }
 
     void collect_signatures() {
+        for (const Structure& decl : program_.structures) {
+            for (const FieldName& derive : decl.derives) {
+                if (derive.name != "Clone")
+                    fail(derive.pos, "E_TYPE",
+                         "unsupported derive `" + derive.name + "`; currently supported derive is `Clone`");
+            }
+        }
+
         for (const ConceptDecl& concept_decl : program_.concepts) {
             const std::string key = scoped_name(concept_decl.pos.file, concept_decl.name);
             if (!analysis_.concepts.emplace(key, &concept_decl).second)

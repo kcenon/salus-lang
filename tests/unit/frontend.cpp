@@ -2430,6 +2430,52 @@ void test_mir_projections() {
     }
 }
 
+void test_derive_clone() {
+    Table table("derive_clone", "P1a derive(Clone) 최소 확장과 격리");
+    const std::string valid_source =
+        "module derive_demo;\n"
+        "#[derive(Clone)]\n"
+        "struct Dose {\n"
+        "    mg: f64[mg];\n"
+        "    label: String;\n"
+        "}\n"
+        "fn main() {\n"
+        "    let a = Dose { mg: 5.0[mg], label: String::from(\"bolus\") };\n"
+        "    let b = a.clone();\n"
+        "    io::println(f\"{a.mg == b.mg} {a.label} {b.label}\");\n"
+        "}\n";
+    auto run_once = [&] {
+        const auto program = salus::parse(valid_source);
+        const auto lowered = salus::mir::lower(program);
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        salus::mir::run(lowered, mir_out, audit, nullptr, {});
+        return std::string(lowered.live_io ? "io" : "isolated") + ":" + ast_out.str() + mir_out.str();
+    };
+    const auto first = attempt(run_once);
+    const auto second = attempt(run_once);
+    table.check("derive-clone/reproducible-and-isolated",
+                "같은 입력의 확장 결과가 재현되고 파일·네트워크 I/O 없이 격리 실행된다",
+                "isolated:true bolus bolus\ntrue bolus bolus\n", first);
+    table.check("derive-clone/identical-runs", "두 번 확장 실행한 결과가 동일하다", first, second);
+
+    const auto non_copy_error = attempt([] {
+        const auto program = salus::parse(
+            "module derive_err;\n"
+            "#[derive(Clone)]\n"
+            "struct Bad {\n"
+            "    cell: Cell<i32>;\n"
+            "}\n"
+            "fn main() {}\n");
+        salus::check(program);
+        return std::string("accepted");
+    });
+    table.check("derive-clone/error-maps-to-field",
+                "확장된 clone 본문의 소유권 오류가 원래 필드 선언 행(4행)에 보고된다",
+                "4:5: [E_MOVE] cannot move 'self.cell': it is only borrowed here",
+                non_copy_error);
+}
+
 } // namespace
 
 int main() {
@@ -2457,6 +2503,7 @@ int main() {
     test_mir_guards();
     test_mir_input();
     test_mir_projections();
+    test_derive_clone();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }
