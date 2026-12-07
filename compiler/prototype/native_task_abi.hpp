@@ -16,6 +16,7 @@ struct Text;
 
 using salus_task_body = void (*)(void* args);
 using salus_job_body = std::int32_t (*)(void* args);
+using salus_failure_notify = void (*)(std::int32_t attempt);
 
 extern "C" {
 
@@ -39,5 +40,9 @@ void salus_job_spawn(std::int32_t scope, salus_job_body child, void* captured, s
                      std::int32_t priority);
 void salus_job_spawn_ahead(std::int32_t scope, salus_job_body child, void* captured, std::int32_t line,
                            std::int32_t col, std::int32_t priority);
+std::int32_t salus_task_supervise_at(std::int32_t max_restarts, std::int32_t within_ticks, salus_task_body child,
+                                     void* captured, salus_failure_notify on_failure, std::int32_t file,
+                                     std::int32_t line, std::int32_t col);
+void salus_set_panic_notifier(salus_failure_notify fn, std::int32_t attempt);
 
 } // extern "C"

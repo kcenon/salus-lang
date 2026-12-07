@@ -61,6 +61,9 @@
 | `JumpExpired` | 없음 | — | 3틱 기한은 열 때 아직 지나지 않았다. 이미 지난 기한에서 본문을 건너뛰는 간선은 등록되지 않았다. |
 | `JumpCancelled` | 간접 | — | `timeout-cancel`의 자식이 잠들기 뒤 정상 흐름을 건너뛰어 Guard를 해제한다. 스케줄러 취소 기록이 개별 분기를 표시하지 않는다. |
 | `CancelReturn` | 간접 | — | `timeout-cancel`에서 자식이 취소로 끝나고 합류한다. `mir.return`은 정상 Return에만 붙는다. |
+| `DevBreakpointIf` | 없음 | — | 개발 전용 중단점 훅이다(`#103`). `tests/prototype/test_supervisor_and_dev.py`가 세 엔진 인자 평가 일치를 대조한다. |
+| `DevTrace` | 없음 | — | 개발 전용 추적 훅이다(`#103`). 네이티브는 인자만 평가하고 훅을 방출하지 않는다. |
+| `Supervise` | 없음 | — | 감독자 자식 태스크 실패 통지·재시작 한도 연산이다(`#18`). `tests/prototype/test_supervisor_and_dev.py`가 세 엔진·기록 재생을 대조한다. |
 | `Call` | 직접 | `mir.call` | `argument-order`·`nested-call`의 동기 함수 호출. 비동기·계약·재귀 호출마다 하한을 충족했다는 근거는 없다. 소유 캡처를 전달하는 지역 클로저 호출은 별도 회귀다. |
 | `Print` | 간접 | — | 등록 `stdout`의 내용·순서·중복을 대조한다. 로깅 형식과 단위 출력의 변형은 별도다. |
 | `Format` | 없음 | — | 문자열 보간은 등록 세트 밖이다. 분기 사례의 합성 진입점에는 원본 예제의 보간이 없다. |

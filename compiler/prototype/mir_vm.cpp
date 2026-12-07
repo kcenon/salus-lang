@@ -136,6 +136,7 @@ private:
     std::vector<std::vector<Value>> slot_pool_; // 프레임 슬롯 버퍼 재사용 풀(호출당 힙 할당 회피).
     Value final_result_;
     int unwinding_ = 0;
+    std::function<void()> panic_notifier_;
     int in_destructor_ = 0;
 
     // 소멸 적중의 pos는 값을 만든 위치(Object::created)이므로 다른 파일에서 옮기거나 해제해도 생성 파일을 쓴다.
@@ -145,6 +146,11 @@ private:
 
     [[noreturn]] void fail(const char* kind, Position pos, std::string message) {
         out_.flush();
+        if (unwinding_ == 0 && panic_notifier_) {
+            auto notifier = std::move(panic_notifier_);
+            panic_notifier_ = {};
+            notifier();
+        }
         panic(kind, pos);
         throw Diagnostic{pos, "E_RUNTIME", std::move(message)};
     }
@@ -481,6 +487,11 @@ private:
     [[noreturn]] void i32_fail(bool zero, char op, Position pos) {
         hit(zero ? "panic.integer-div-zero" : "panic.integer-overflow", pos);
         out_.flush();
+        if (unwinding_ == 0 && panic_notifier_) {
+            auto notifier = std::move(panic_notifier_);
+            panic_notifier_ = {};
+            notifier();
+        }
         panic(zero ? "division" : "overflow", pos);
         if (zero) throw Diagnostic{pos, "E_RUNTIME", "i32 division by zero"};
         throw Diagnostic{pos, "E_RUNTIME", std::string("i32 overflow in `") + op + "`"};
@@ -1186,6 +1197,57 @@ void Machine::step() {
     case Op::Spawn: case Op::SpawnJob:
         spawn(frame, inst);
         break;
+    case Op::Supervise: {
+        const std::int32_t max_restarts = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t within_ticks = as<std::int32_t>(arg(frame, inst, 1));
+        if (max_restarts < 0) fail("supervisor", inst.pos, "supervisor max_restarts must be non-negative");
+        if (within_ticks < 0) fail("supervisor", inst.pos, "supervisor within_ticks must be non-negative");
+        if (inst.target >= frame.image->functions.size() || inst.secondary_target >= frame.image->functions.size()) {
+            throw std::logic_error("mir::run: supervise target out of range");
+        }
+        const Module& origin = *frame.image;
+        const Index child_idx = inst.target;
+        const Index fail_idx = inst.secondary_target;
+        const Index dst = inst.dst;
+        std::vector<Value> child_args;
+        for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(slot(frame, inst.args[i]));
+
+        std::deque<std::int32_t> failures;
+        std::int32_t attempt = 0;
+        bool succeeded = false;
+        const std::size_t base = frames_.size();
+        while (true) {
+            ++attempt;
+            bool failed = false;
+            auto prev_notifier = std::move(panic_notifier_);
+            panic_notifier_ = [this, &origin, fail_idx, attempt]() {
+                const std::size_t notify_base = frames_.size();
+                push_frame(origin, fail_idx, none);
+                frames_.back().slots[0] = Value{attempt};
+                run_frames(notify_base);
+            };
+            try {
+                push_frame(origin, child_idx, none);
+                for (std::size_t i = 0; i < child_args.size(); ++i) frames_.back().slots[i] = child_args[i];
+                run_frames(base);
+                succeeded = true;
+            } catch (const Diagnostic&) {
+                failed = true;
+            }
+            panic_notifier_ = std::move(prev_notifier);
+            if (!failed) break;
+            const std::int32_t now = coop::StackTasks::now();
+            failures.push_back(now);
+            while (!failures.empty() && (now - failures.front()) > within_ticks) failures.pop_front();
+            if (max_restarts == 0 || static_cast<std::int32_t>(failures.size()) > max_restarts) {
+                succeeded = false;
+                break;
+            }
+        }
+        // `frames_` may have reallocated during child execution; re-fetch current frame.
+        store(frames_.back(), dst, succeeded);
+        break;
+    }
     case Op::Call: {
         hit("mir.call", inst.pos);
         if (inst.target >= frame.image->functions.size()) {
@@ -1252,6 +1314,13 @@ void Machine::step() {
         out_.flush();
         audit_ << salus::audit_line(as<std::string>(arg(frame, inst, 0)));
         audit_.flush();
+        break;
+    case Op::DevBreakpointIf:
+        if (as<bool>(arg(frame, inst, 0))) hit("dev.breakpoint", inst.pos);
+        break;
+    case Op::DevTrace:
+        (void)as<std::string>(arg(frame, inst, 0));
+        hit("dev.trace", inst.pos);
         break;
     case Op::LiveIo: {
         live_io::Scalars scalars{};

@@ -62,7 +62,27 @@ using namespace detail;
 // 작은 보조 함수
 // ---------------------------------------------------------------------------
 
+thread_local std::function<void()>* ast_panic_notifier = nullptr;
+
+bool is_dev_module_name(std::string_view mod) {
+    if (mod.empty()) return false;
+    std::size_t start = 0;
+    while (start <= mod.size()) {
+        const std::size_t dot = mod.find('.', start);
+        const std::string_view seg = dot == std::string_view::npos ? mod.substr(start) : mod.substr(start, dot - start);
+        if (seg == "dev" || seg == "test" || seg == "tests" || seg == "exp") return true;
+        if (dot == std::string_view::npos) break;
+        start = dot + 1;
+    }
+    return false;
+}
+
 [[noreturn]] void fail(Position pos, const char* code, std::string message) {
+    if (std::string_view(code) == "E_RUNTIME" && ast_panic_notifier && *ast_panic_notifier) {
+        auto notifier = std::move(*ast_panic_notifier);
+        *ast_panic_notifier = {};
+        notifier();
+    }
     throw Diagnostic{pos, code, std::move(message)};
 }
 
@@ -6144,6 +6164,110 @@ private:
             return record(e, std::move(info));
         }
 
+        if (path == "dev::breakpoint_if" || path == "dev::trace") {
+            require_arity(e, path, 1, e.args.size());
+            if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot call `" + path + "`");
+            const std::string& current_mod =
+                (current_function_ && current_function_->pos.file != 0 && current_function_->pos.file < program_.modules.size())
+                    ? program_.modules[current_function_->pos.file].name
+                    : program_.module_name;
+            const bool allowed = (current_function_ && current_function_->is_test) || is_dev_module_name(current_mod);
+            if (!allowed) {
+                fail(e.pos, "E_PROFILE",
+                     "`" + path + "` is only allowed in `#[test]` functions or dev/test modules; remove development hooks from product modules");
+            }
+            if (path == "dev::breakpoint_if") {
+                const Type t = check_expected(e.args[0], scope, simple_type(Kind::Bool));
+                require_assignable(simple_type(Kind::Bool), t, e.args[0].pos, "condition of `dev::breakpoint_if`");
+                info.builtin = Builtin::DevBreakpointIf;
+            } else {
+                const Type t = check_expr(e.args[0], scope);
+                require_value(t, e.args[0].pos, "`dev::trace`");
+                if (is_protected(t)) {
+                    fail(e.args[0].pos, "E_PHI",
+                         "`dev::trace` would output protected " + type_text(t) +
+                             "; remove the protected value from the trace");
+                }
+                require_assignable(simple_type(Kind::Text), t, e.args[0].pos, "message of `dev::trace`");
+                info.builtin = Builtin::DevTrace;
+            }
+            info.type = void_type();
+            return record(e, std::move(info));
+        }
+
+        if (path == "task::supervise") {
+            require_arity(e, path, 4, e.args.size());
+            if (immediate_ != &e) {
+                fail(e.pos, "E_TYPE",
+                     "`task::supervise(...)` must be awaited directly in an async function: write "
+                     "`task::supervise(max_restarts, within_ticks, child(...), on_failure).await`");
+            }
+            require_task_context(e.pos, "`task::supervise`");
+            const Type i32 = simple_type(Kind::Int32);
+            const Type max_t = check_expected(e.args[0], scope, i32);
+            require_assignable(i32, max_t, e.args[0].pos, "max_restarts of `task::supervise`");
+            const Type win_t = check_expected(e.args[1], scope, i32);
+            require_assignable(i32, win_t, e.args[1].pos, "within_ticks of `task::supervise`");
+
+            const Expr& child = e.args[2];
+            if (child.kind != Expr::Kind::Call) {
+                fail(child.pos, "E_TYPE",
+                     "`task::supervise` needs a direct call of an async function returning void as its 3rd argument");
+            }
+            check_operand(child, scope);
+            const ExprInfo& child_info = analysis_.exprs.at(&child);
+            if (!child_info.callee || !child_info.callee->is_async) {
+                fail(child.pos, "E_TYPE",
+                     "`task::supervise` child must be an async function; `" + compact(child.text) + "` is not async");
+            }
+            const Signature& child_sig = analysis_.signatures.at(child_info.callee);
+            if (child_sig.result.kind != Kind::Void) {
+                fail(child.pos, "E_TYPE",
+                     "a supervised child task must return void, but `" + child_info.callee->name + "` returns " +
+                         type_text(child_sig.result));
+            }
+            for (std::size_t idx = 0; idx < child_sig.params.size(); ++idx) {
+                if (is_owned(child_sig.params[idx])) {
+                    fail(child.pos, "E_MOVE",
+                         "cannot pass move-only " + type_text(child_sig.params[idx]) +
+                             " to a supervised child task; supervised tasks must be restartable with copyable arguments");
+                }
+            }
+            note_call(*child_info.callee, child.pos, "supervised child task");
+
+            const Expr& handler = e.args[3];
+            if (handler.kind != Expr::Kind::Name) {
+                fail(handler.pos, "E_TYPE",
+                     "`task::supervise` 4th argument must be a failure handler function name `fn(i32)`");
+            }
+            const Function* on_fail = module_callee(handler, handler.text, nullptr);
+            if (!on_fail) {
+                auto fit = analysis_.functions.find(scoped_name(handler.pos.file, handler.text));
+                if (fit != analysis_.functions.end() && fit->second->associated_type.empty()) on_fail = fit->second;
+            }
+            if (!on_fail || on_fail->is_async) {
+                fail(handler.pos, "E_TYPE",
+                     "`task::supervise` failure handler must be a synchronous function `fn(i32)`");
+            }
+            const Signature& fail_sig = analysis_.signatures.at(on_fail);
+            if (fail_sig.params.size() != 1 || fail_sig.params[0].kind != Kind::Int32 || fail_sig.params[0].quantity ||
+                fail_sig.result.kind != Kind::Void) {
+                fail(handler.pos, "E_TYPE",
+                     "`task::supervise` failure handler must have signature `fn(i32)` returning void");
+            }
+            note_call(*on_fail, handler.pos, "supervisor failure handler");
+            note_task_effect();
+            ExprInfo handler_info;
+            handler_info.type = void_type();
+            record(handler, std::move(handler_info));
+
+            info.builtin = Builtin::TaskSupervise;
+            info.callee = child_info.callee;
+            info.secondary_callee = on_fail;
+            info.type = simple_type(Kind::Bool);
+            return record(e, std::move(info));
+        }
+
         if (path == "channel::bounded") {
             require_arity(e, path, 1, e.args.size());
             const Type i32 = simple_type(Kind::Int32);
@@ -7165,7 +7289,8 @@ private:
             const bool awaitable =
                 ((operand.kind == Expr::Kind::Call || operand.kind == Expr::Kind::Method) &&
                  inner.callee != nullptr && inner.callee->is_async) ||
-                (operand.kind == Expr::Kind::Call && inner.builtin == Builtin::SleepUntil) ||
+                (operand.kind == Expr::Kind::Call &&
+                 (inner.builtin == Builtin::SleepUntil || inner.builtin == Builtin::TaskSupervise)) ||
                 (operand.kind == Expr::Kind::Method &&
                  (inner.method == Method::ChannelSend || inner.method == Method::ChannelRecv ||
                   inner.method == Method::NextJob)) ||
@@ -9478,6 +9603,61 @@ private:
             audit_ << audit_line(mask_output_ ? "<masked>" : label.text);
             audit_.flush();
             co_return Value{};
+        }
+        case Builtin::DevBreakpointIf: {
+            (void)co_await eval(e.args[0], env);
+            co_return Value{};
+        }
+        case Builtin::DevTrace: {
+            (void)co_await eval(e.args[0], env);
+            co_return Value{};
+        }
+        case Builtin::TaskSupervise: {
+            const Value max_v = co_await eval(e.args[0], env);
+            const Value win_v = co_await eval(e.args[1], env);
+            if (max_v.integer < 0) fail(e.pos, "E_RUNTIME", "supervisor max_restarts must be non-negative");
+            if (win_v.integer < 0) fail(e.pos, "E_RUNTIME", "supervisor within_ticks must be non-negative");
+            const Expr& child_expr = e.args[2];
+            const ExprInfo& super_info = info(e);
+            const Function* child_fn = super_info.callee;
+            const Function* fail_fn = super_info.secondary_callee;
+            std::vector<Value> child_args;
+            child_args.reserve(child_expr.args.size());
+            for (const Expr& a : child_expr.args) child_args.push_back(co_await eval(a, env));
+
+            std::deque<std::int32_t> failures;
+            std::int32_t attempt = 0;
+            while (true) {
+                ++attempt;
+                bool failed = false;
+                auto* prev_notifier = ast_panic_notifier;
+                std::function<void()> current_notifier = [this, fail_fn, attempt, pos = e.pos]() {
+                    Value arg;
+                    arg.integer = attempt;
+                    // 동기 실패 통지 콜백은 언와인드보다 먼저 실행된다(CL-76).
+                    (void)call(*fail_fn, {arg}, pos).sync();
+                };
+                ast_panic_notifier = &current_notifier;
+                try {
+                    (void)co_await call(*child_fn, child_args, child_expr.pos);
+                } catch (const Diagnostic&) {
+                    failed = true;
+                }
+                ast_panic_notifier = prev_notifier;
+                if (!failed) {
+                    Value ok;
+                    ok.boolean = true;
+                    co_return ok;
+                }
+                const std::int32_t now = scheduler_.now();
+                failures.push_back(now);
+                while (!failures.empty() && (now - failures.front()) > win_v.integer) failures.pop_front();
+                if (max_v.integer == 0 || static_cast<std::int32_t>(failures.size()) > max_v.integer) {
+                    Value escalated;
+                    escalated.boolean = false;
+                    co_return escalated;
+                }
+            }
         }
         case Builtin::PhiNew: {
             co_return co_await eval(e.args[0], env);
