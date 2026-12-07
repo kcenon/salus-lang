@@ -503,7 +503,7 @@ private:
 };
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
-                  const NativeRecording* recording = nullptr);
+                  const NativeRecording* recording = nullptr, bool release = false);
 
 struct NativeTestOutput { int status; std::string out, err; };
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
