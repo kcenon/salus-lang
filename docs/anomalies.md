@@ -266,11 +266,53 @@ fn main() {
 | `ANO-005` | `32f4230` | `python3 -IB tests/claims/test_claims.py` (`CL-32/accept-lossless.sal`) | 통과 (4/4, AST/MIR/네이티브) | 별도 세션 좁은 재확인 해소 | `kcenon` 심각도 확정·종결 기록 |
 | `ANO-006` | `32f4230` | `python3 -IB tests/claims/test_claims.py` (`tests/claims/CL-08/`) | 통과 (4/4, AST/MIR/네이티브) | 별도 세션 좁은 재확인 해소 | `kcenon` 종결 기록 (심각도 "치명"은 2026-11-30 확정) |
 | `ANO-007` | `eb01755` (문서 정합화) | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_runtime` | 통과 (`f64-division-by-zero`, `f64-zero-over-zero`) | 2026-11-30 별도 세션 전 행 재실행 | `kcenon` 심각도 확정·종결 기록·03 §3.3 실수 규칙 주장 등록 여부 |
-| `ANO-008` | `a07a6d1` | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_types -k test_names` | 통과 (정의 지점 거부·수용·단일 진단 사례 전체) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정·종결 기록 |
-| `ANO-009` | `a07a6d1` | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_match_unit_space_phi_move` | 통과 (`E_SPACE-transform-wrong-source`, `OK-transform-wrong-source-hints`) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정·종결 기록 |
-| `ANO-010` | `3f45ee8` | `python3 -IB tests/claims/test_claims.py` (`CL-08`), `test_diagnostics_catalog.py -k test_types` | 통과 (CL-08 9건 + 카탈로그 3건) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정("치명" 잠정)·종결 기록 |
-| `ANO-011` | `f2a6480` | `test_diagnostics_catalog.py -k test_names`, `tests/doc/test_compiler_examples.py` | 통과 (카탈로그 2건 + 원문 대조 81/81) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정·종결 기록 |
+| `ANO-008` | `a07a6d1` | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_types -k test_names` | 통과 (정의 지점 거부·수용·단일 진단 사례 전체) | 2026-12-07 별도 세션 재확인 완료 (`75098fd`, check/AST/MIR/네이티브 일치) | `kcenon` 심각도 확정·종결 기록 |
+| `ANO-009` | `a07a6d1` | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_match_unit_space_phi_move` | 통과 (`E_SPACE-transform-wrong-source`, `OK-transform-wrong-source-hints`) | 2026-12-07 별도 세션 재확인 완료 (`75098fd`, check/AST/MIR/네이티브 일치) | `kcenon` 심각도 확정·종결 기록 |
+| `ANO-010` | `3f45ee8` | `python3 -IB tests/claims/test_claims.py` (`CL-08`), `test_diagnostics_catalog.py -k test_types` | 통과 (CL-08 9건 + 카탈로그 3건) | 2026-12-07 별도 세션 재확인 완료 (`75098fd`, check/AST/MIR/네이티브 일치) | `kcenon` 심각도 확정("치명" 잠정)·종결 기록 |
+| `ANO-011` | `f2a6480` | `test_diagnostics_catalog.py -k test_names`, `tests/doc/test_compiler_examples.py` | 통과 (카탈로그 2건 + 원문 대조 81/81) | 2026-12-07 별도 세션 재확인 완료 (`75098fd`, check/AST/MIR/네이티브 일치) | `kcenon` 심각도 확정·종결 기록 |
 
-9건 모두 현재 기준판(`e8904c9`)에서 회귀 시험을 통과한다. 종결 절차(08 §8.3.3·§8.11)상 `kcenon`의 종결 기록과 `ANO-008`~`011`의 별도 세션 재확인이 남아 있으므로, 9건의 상태는 모두 "수정 확인 대기"를 유지한다.
+9건 모두 현재 기준판(`75098fd`, macOS arm64)에서 회귀 시험을 통과한다. 2026-12-07 별도 세션에서 `ANO-008`~`ANO-011`의 재현·대조 사례 12건을 `salus check`, `run --engine ast`, `run --engine mir`, `build`(및 정상 대조 사례의 네이티브 바이너리 실행) 4경로로 직접 실행해 동일한 진단(행·열·코드)·출력·종료 코드를 확인했다. 종결 절차(08 §8.3.3·§8.11)상 `kcenon`의 심각도 확정 및 종결 기록이 남아 있으므로, 9건의 상태는 모두 "수정 확인 대기"를 유지한다.
+
+#### `ANO-008`~`ANO-011` 독립 재확인 결과 (2026-12-07, 기준판 `75098fd`, macOS arm64)
+
+| 항목 | 재확인 사례 | `check` | `run --engine ast` | `run --engine mir` | `build` / 네이티브 실행 | 일치 여부 |
+|---|---|---|---|---|---|---|
+| `ANO-008` | 미호출 제네릭 메서드 미선언 이름 (`unused.sal`) | 종료 1, `5:17 [E_NAME]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-008` | 미호출 제네릭 메서드 타입 오류 (`unused_type.sal`) | 종료 1, `5:22 [E_TYPE]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-008` | 호출한 제네릭 메서드 (`called.sal`) | 종료 1, `5:17 [E_NAME]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-009` | 출발 좌표계 불일치 (`ano.sal`) | 종료 1, `5:43 [E_SPACE]` (수정 안내 문구) | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-009` | 안내 1 적용: 변환 제거 (`ano_h1.sal`) | 종료 0 | 종료 0, `0 mm` | 종료 0, `0 mm` | 빌드 성공, 실행 `0 mm` (종료 0) | 일치 |
+| `ANO-009` | 안내 2 적용: `Affine::<Lps, Ras>` (`ano_h2.sal`) | 종료 0 | 종료 0, `0 mm` | 종료 0, `0 mm` | 빌드 성공, 실행 `0 mm` (종료 0) | 일치 |
+| `ANO-010` | 미사용 `Result` 덮어쓰기 (`ano10.sal`) | 종료 1, `10:5 [E_TYPE]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-010` | 마지막 대입 `Result` 미사용 (`ano10_last.sal`) | 종료 1, `11:5 [E_TYPE]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-010` | 정상 처리 대조 (`ano10_ok.sal`) | 종료 0 | 종료 0, `7` / `failed` | 종료 0, `7` / `failed` | 빌드 성공, 실행 `7` / `failed` (종료 0) | 일치 |
+| `ANO-011` | 비동기 클로저 미선언 메서드 (`noput.sal`) | 종료 1, `10:15 [E_NAME]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-011` | 비동기 클로저 없는 필드 (`nofield.sal`) | 종료 1, `10:23 [E_NAME]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-011` | 선언된 `put(&self)` 대조 (`withput.sal`) | 종료 1, `12:19 [E_BORROW]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+
+#### `ANO-012` 방향 선택지 비교 및 권장안 (`FnMut` `let` 바인딩 규칙)
+
+| 비교 항목 | 선택지 ① (권장): 문서를 바인딩 규칙으로 정합화 | 선택지 ②: 처리계를 호출 시점 거부로 변경 |
+|---|---|---|
+| 변경 대상 | `docs/02-syntax.md` §2.9 (246행·270행) 문구를 "`FnMut` 클로저는 `var`로 받는다"로 수정, `spec/diagnostics.md` 진단 서술 보완 | `compiler/prototype/engine.cpp:4176` 바인딩 거부 완화 + 호출 지점 `FnMut` 불변 바인딩 거부 추가, `docs/guide/language.md`·`docs/prereg/p1a-doc-typecheck.md` 서술 수정 |
+| 시험 영향 | 기존 시험 3곳(`tests/unit/frontend.cpp:1641,1645`, `tests/prototype/test_cli.py:4799`, `tests/doc/test_compiler_examples.py:505-510`) 변경 불필요 (회귀 위험 0) | 기존 시험 3곳 기대값 수정 + 호출 시점 거부 회귀 시험 신규 작성 필요 |
+| 안전성·일관성 | 선언 시점에 가변 상태를 명시(`var`)하게 강제해 불변 바인딩에 숨은 가변 클로저 혼동을 예방. 안내서·기록과도 일치 | Rust의 `let f = ...` 미호출 허용과 유사하나 Salus 안내서와 어긋나며, 호출하지 않는 `FnMut` 허용의 실익이 작음 |
+
+- **권장안**: **선택지 ①** — 시제품과 안내서의 바인딩 규칙이 더 보수적이고 안전하며, 문서 두 줄과 진단 명세 보완만으로 일관성을 확보할 수 있다. 최종 방향은 `kcenon` 결정 후 반영한다.
+
+#### 소유자(`kcenon`) 최종 판정표 (이슈 #100)
+
+| 항목 | 현재 상태 | 독립 재확인 | 권장 판정 | 미실행 환경 한계 | `kcenon` 판정 입력란 |
+|---|---|---|---|---|---|
+| `ANO-001` | 수정 확인 대기 | P0 완료 기록 확인 | 심각도 확정 후 `종결` | Linux x86-64 Clang 재빌드는 CI/Linux 환경 필요 | [ ] 종결 / [ ] 보류 |
+| `ANO-002` | 수정 확인 대기 | P0 완료 기록 확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-005` | 수정 확인 대기 | 별도 세션 해소 확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-006` | 수정 확인 대기 | 별도 세션 해소 확인 | `종결` (치명 확정됨) | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-007` | 수정 확인 대기 | 2026-11-30 전 행 재확인 | 심각도 확정 후 `종결` + 03 §3.3 실수 규칙 주장 등록 여부 결정 | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-008` | 수정 확인 대기 | 2026-12-07 3-엔진 재확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-009` | 수정 확인 대기 | 2026-12-07 3-엔진 재확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-010` | 수정 확인 대기 | 2026-12-07 3-엔진 재확인 | 심각도("치명") 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-011` | 수정 확인 대기 | 2026-12-07 3-엔진 재확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-012` | 열림 | 2026-12-07 영향 분석 완료 | 선택지 ① 채택(문서 바인딩 규칙 정합화) | 없음 | [ ] ① / [ ] ② |
 
 과거 설계 지적과 근거판은 [보수적 재검토](09-conservative-review.md)에 있다. 이 목록의 항목과 그 시점의 상태만으로 현재 제품 위험이나 관문 통과를 판정할 수 없다.
