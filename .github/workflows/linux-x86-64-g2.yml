@@ -1,0 +1,61 @@
+name: Linux x86-64 G2 Equivalence and Sanitized Native (#13, #19, #43)
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+jobs:
+  linux-x86-64-g2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record host and toolchain metadata (#13)
+        run: |
+          mkdir -p artifacts/g2-linux-x86-64
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "arch=$(uname -m)"
+            echo "kernel=$(uname -r)"
+            echo "mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
+            echo "clang=$(clang++ --version | head -n 1)"
+            echo "python=$(python3 --version)"
+          } | tee artifacts/g2-linux-x86-64/env.txt
+
+      - name: Build Salus prototype and ASan/UBSan runtime
+        run: |
+          make -C compiler/prototype -j$(nproc) CXX=clang++
+          make -C compiler/prototype sanitized-runtime -j$(nproc) CXX=clang++
+
+      - name: Run G2 16-case MIR vs native equivalence (normal ELF, #19)
+        run: |
+          python3 -IB review/g2-coverage/measure.py \
+            --salus compiler/prototype/build/salus \
+            | tee artifacts/g2-linux-x86-64/measure-normal.txt
+
+      - name: Run ANO-004 16-case ASan/UBSan sanitized native (#13)
+        run: |
+          python3 -IB review/g2-coverage/measure.py \
+            --salus compiler/prototype/build/salus \
+            --sanitize-native \
+            | tee artifacts/g2-linux-x86-64/measure-sanitized.txt
+
+      - name: Run 398-case independent UCUM unit oracle on MIR and native (#19)
+        run: |
+          python3 -IB review/m1-units/rehearse.py --engines both \
+            | tee artifacts/g2-linux-x86-64/unit-oracle-398.txt
+
+      - name: Run #43 native lifecycle ASan/UBSan and #19 engine differential tests
+        run: |
+          python3 -IB tests/g2/test_native_lifecycle_asan.py -v
+          python3 -IB tests/g2/test_engines.py compiler/prototype/build/salus
+
+      - name: Upload Linux x86-64 G2 raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2-linux-x86-64-evidence
+          path: artifacts/g2-linux-x86-64/
