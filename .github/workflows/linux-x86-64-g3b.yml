@@ -1,0 +1,27 @@
+name: Linux x86-64 G3b CT HU Oracle & Gateway Suite (#25, #58-#64)
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+jobs:
+  linux-x86-64-g3b:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run classic CT HU 42-case independent oracle on Linux x86-64 (#25)
+        run: |
+          mkdir -p artifacts/g3b-linux-x86-64
+          python3 -IB review/m1-hu/oracle.py | tee artifacts/g3b-linux-x86-64/hu-oracle-42.txt
+          python3 -IB tests/prototype/test_g3b_reconcile_and_hu.py -v
+
+      - name: Upload G3b Linux x86-64 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g3b-linux-x86-64-evidence
+          path: artifacts/g3b-linux-x86-64/
