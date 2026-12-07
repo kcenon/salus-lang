@@ -155,6 +155,21 @@ STAGE_INPUTS = {
     "claims": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     "perf-guarantees": (PROCESSOR, "tests/perf/"),
     "p1b-acceptance": (PROCESSOR, "tests/prototype/test_p1b_acceptance.py"),
+    "supervisor-dev": (PROCESSOR, "tests/prototype/test_supervisor_and_dev.py"),
+    "semantic-units": (PROCESSOR, "tests/prototype/test_semantic_units.py"),
+    "release-security": (PROCESSOR, "tools/release_symbols.py", "tools/release_sign.py", "tests/prototype/test_release_security.py"),
+    "native-lifecycle-asan": (PROCESSOR, "tests/g2/test_native_lifecycle_asan.py"),
+    "p3-core-tools": ("tools/salus_pkg.py", "tools/salus_bindgen.py", "tools/salus_lint.py", "tests/prototype/test_p3_core_tools.py"),
+    "net-audit-plaintext": ("tools/net_audit_policy.py", "tests/prototype/test_net_audit_plaintext.py"),
+    "med-core": ("tools/med_core.py", "tests/prototype/test_med_core.py"),
+    "hl7-fhir-g3": ("tools/med_hl7_fhir.py", "tests/prototype/test_hl7_fhir_g3.py"),
+    "m2-a08-a40": ("tools/m2_adt_a08_a40.py", "tests/prototype/test_m2_a08_a40.py"),
+    "dicom-gateway": ("tools/med_dicom.py", "tools/gateway_journal.py", "tests/prototype/test_dicom_gateway.py"),
+    "g3b-reconcile-hu": ("tools/quarantine_cli.py", "review/m1-hu/", "tests/prototype/test_g3b_reconcile_and_hu.py"),
+    "regulatory-audit": ("tools/salus_regulatory.py", "tests/prototype/test_regulatory_audit.py"),
+    "sbom-sealed-integrity": ("tools/salus_sbom_provenance.py", "tests/prototype/test_sbom_sealed_integrity.py"),
+    "m5-evidence": ("tools/m5_volume_corpus.py", "tools/salus_evidence.py", "tests/prototype/test_m5_and_evidence.py"),
+    "p4-pacs": ("tools/p4_pacs.py", "tests/prototype/test_p4_pacs.py"),
     "acceptance": (PROCESSOR, "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
@@ -202,7 +217,10 @@ STAGE_INPUTS = {
 FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "frontend-unit", "doccheck", "doc-tests",
                "design-syntax", "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
                "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit",
-               "g2-prototype", "g1-comparison", "perf-guarantees", "p1b-acceptance", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
+               "g2-prototype", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "semantic-units",
+               "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "m2-a08-a40",
+               "dicom-gateway", "g3b-reconcile-hu", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence",
+               "p4-pacs", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
 SKIP_REASONS = {"changed": "바뀐 경로가 이 단계의 입력에 없다", "fast": "빠른 검증(--fast)에 넣지 않은 단계다"}
 
@@ -843,6 +861,21 @@ def full_stages(binary):
     # 결정론적 성능 보장(CL-17 IR 제로 비용, -O0/-O2 안전성, 선형 스케일링, 유계 메모리)을 이 단계의 빌드로 검증한다.
     yield "perf-guarantees", "unittest", py + ["tests/perf/test_perf_guarantees.py", str(binary)], None
     yield "p1b-acceptance", "unittest", py + ["tests/prototype/test_p1b_acceptance.py", str(binary)], None
+    yield "supervisor-dev", "unittest", py + ["tests/prototype/test_supervisor_and_dev.py"], None
+    yield "semantic-units", "unittest", py + ["tests/prototype/test_semantic_units.py"], None
+    yield "release-security", "unittest", py + ["tests/prototype/test_release_security.py"], None
+    yield "native-lifecycle-asan", "unittest", py + ["tests/g2/test_native_lifecycle_asan.py"], None
+    yield "p3-core-tools", "unittest", py + ["tests/prototype/test_p3_core_tools.py"], None
+    yield "net-audit-plaintext", "unittest", py + ["tests/prototype/test_net_audit_plaintext.py"], None
+    yield "med-core", "unittest", py + ["tests/prototype/test_med_core.py"], None
+    yield "hl7-fhir-g3", "unittest", py + ["tests/prototype/test_hl7_fhir_g3.py"], None
+    yield "m2-a08-a40", "unittest", py + ["tests/prototype/test_m2_a08_a40.py"], None
+    yield "dicom-gateway", "unittest", py + ["tests/prototype/test_dicom_gateway.py"], None
+    yield "g3b-reconcile-hu", "unittest", py + ["tests/prototype/test_g3b_reconcile_and_hu.py"], None
+    yield "regulatory-audit", "unittest", py + ["tests/prototype/test_regulatory_audit.py"], None
+    yield "sbom-sealed-integrity", "unittest", py + ["tests/prototype/test_sbom_sealed_integrity.py"], None
+    yield "m5-evidence", "unittest", py + ["tests/prototype/test_m5_and_evidence.py"], None
+    yield "p4-pacs", "unittest", py + ["tests/prototype/test_p4_pacs.py"], None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
     yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),
