@@ -68,12 +68,17 @@ constexpr int kMaxExponent = 64;
 
 constexpr std::uint64_t kExactLimit = std::uint64_t{1} << 53;
 
-// 단위의 차원은 기본 차원별 정수 지수로 비교한다. 같은 차원 안에서 기호가 달라 생기는 배율은 별도의 환산 단계가 처리한다.
+// 단위의 차원은 기본 차원별 정수 지수와 같은 차원 안의 의미 종류 꼬리표(이슈 #39, CL-14)로 비교한다.
 struct Dimension {
     int mass = 0;
     int time = 0;
     int length = 0;
     int temperature = 0;
+    int absorbed_dose = 0;   // Gy, mGy (J/kg = m^2/s^2)
+    int equivalent_dose = 0; // Sv, mSv, uSv (J/kg = m^2/s^2)
+    int activity = 0;        // Bq, kBq, MBq (1/s)
+    int frequency = 0;       // Hz, kHz (1/s)
+    int hounsfield = 0;      // HU (무차원 1과 구별되는 임상 감쇠 척도)
     bool operator==(const Dimension&) const = default;
 };
 
@@ -131,35 +136,50 @@ struct Atom {
     std::string_view constructor{};
 };
 
-// unit_text 출력 순서대로 나열한다: %, 질량, 길이/부피, 압력, 온도, 시간.
-// Dimension은 {mass, time, length, temperature}이다.
+// unit_text 출력 순서대로 나열한다: %, 질량, 길이/부피, 압력, 온도, 시간, 방사선량·방사능·주파수·HU.
+// Dimension은 {mass, time, length, temperature, absorbed_dose, equivalent_dose, activity, frequency, hounsfield}이다.
 // 100 = 2^2 5^2, 1000 = 2^3 5^3, 60 = 2^2 3 5, 3600 = 2^4 3^2 5^2, 5/9 = 3^-2 5.
-constexpr std::array<Atom, 20> kAtoms{{
-    {"%", {0, 0, 0, 0}, {-2, 0, -2}},
-    {"ug", {1, 0, 0, 0}, {-6, 0, -6}},
-    {"mg", {1, 0, 0, 0}, {-3, 0, -3}},
-    {"g", {1, 0, 0, 0}, {0, 0, 0}},
-    {"kg", {1, 0, 0, 0}, {3, 0, 3}},
-    {"mm", {0, 0, 1, 0}, {-3, 0, -3}},
-    {"cm", {0, 0, 1, 0}, {-2, 0, -2}},
-    {"m", {0, 0, 1, 0}, {0, 0, 0}},
-    {"mL", {0, 0, 3, 0}, {-6, 0, -6}},
-    {"L", {0, 0, 3, 0}, {-3, 0, -3}},
+constexpr std::array<Atom, 31> kAtoms{{
+    {"%", {0, 0, 0, 0, 0, 0, 0, 0, 0}, {-2, 0, -2}},
+    {"ug", {1, 0, 0, 0, 0, 0, 0, 0, 0}, {-6, 0, -6}},
+    {"mg", {1, 0, 0, 0, 0, 0, 0, 0, 0}, {-3, 0, -3}},
+    {"g", {1, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0}},
+    {"kg", {1, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 0, 3}},
+    {"mm", {0, 0, 1, 0, 0, 0, 0, 0, 0}, {-3, 0, -3}},
+    {"cm", {0, 0, 1, 0, 0, 0, 0, 0, 0}, {-2, 0, -2}},
+    {"m", {0, 0, 1, 0, 0, 0, 0, 0, 0}, {0, 0, 0}},
+    {"mL", {0, 0, 3, 0, 0, 0, 0, 0, 0}, {-6, 0, -6}},
+    {"L", {0, 0, 3, 0, 0, 0, 0, 0, 0}, {-3, 0, -3}},
     // UCUM 2.2 §44: 1 m[Hg] = 133.3220 kPa. 1 mm[Hg]는 2·7·89·107 g/(m·s²).
-    {"mm[Hg]", {1, -2, -1, 0}, {1, 0, 0, 1, 1, 1}},
-    {"K", {0, 0, 0, 1}, {0, 0, 0}},
-    {"[degR]", {0, 0, 0, 1}, {0, -2, 1}},
-    {"Cel", {0, 0, 0, 1}, {0, 0, 0}, {27315, 100}, "K", "Cel::from_absolute"},
-    {"[degF]", {0, 0, 0, 1}, {0, -2, 1}, {45967, 180}, "[degR]", "DegF::from_absolute"},
-    {"ns", {0, 1, 0, 0}, {-9, 0, -9}},
-    {"ms", {0, 1, 0, 0}, {-3, 0, -3}},
-    {"s", {0, 1, 0, 0}, {0, 0, 0}},
-    {"min", {0, 1, 0, 0}, {2, 1, 1}},
-    {"h", {0, 1, 0, 0}, {4, 2, 2}},
+    {"mm[Hg]", {1, -2, -1, 0, 0, 0, 0, 0, 0}, {1, 0, 0, 1, 1, 1}},
+    {"K", {0, 0, 0, 1, 0, 0, 0, 0, 0}, {0, 0, 0}},
+    {"[degR]", {0, 0, 0, 1, 0, 0, 0, 0, 0}, {0, -2, 1}},
+    {"Cel", {0, 0, 0, 1, 0, 0, 0, 0, 0}, {0, 0, 0}, {27315, 100}, "K", "Cel::from_absolute"},
+    {"[degF]", {0, 0, 0, 1, 0, 0, 0, 0, 0}, {0, -2, 1}, {45967, 180}, "[degR]", "DegF::from_absolute"},
+    {"ns", {0, 1, 0, 0, 0, 0, 0, 0, 0}, {-9, 0, -9}},
+    {"ms", {0, 1, 0, 0, 0, 0, 0, 0, 0}, {-3, 0, -3}},
+    {"s", {0, 1, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0}},
+    {"min", {0, 1, 0, 0, 0, 0, 0, 0, 0}, {2, 1, 1}},
+    {"h", {0, 1, 0, 0, 0, 0, 0, 0, 0}, {4, 2, 2}},
+    // 같은 물리 차원(J/kg = m^2/s^2)의 흡수선량(Gy)과 등가선량(Sv)을 종류 꼬리표로 구별한다.
+    {"mGy", {0, -2, 2, 0, 1, 0, 0, 0, 0}, {-3, 0, -3}},
+    {"Gy", {0, -2, 2, 0, 1, 0, 0, 0, 0}, {0, 0, 0}},
+    {"uSv", {0, -2, 2, 0, 0, 1, 0, 0, 0}, {-6, 0, -6}},
+    {"mSv", {0, -2, 2, 0, 0, 1, 0, 0, 0}, {-3, 0, -3}},
+    {"Sv", {0, -2, 2, 0, 0, 1, 0, 0, 0}, {0, 0, 0}},
+    // 같은 물리 차원(1/s)의 방사능(Bq)과 주파수(Hz)를 종류 꼬리표로 구별한다.
+    {"Bq", {0, -1, 0, 0, 0, 0, 1, 0, 0}, {0, 0, 0}},
+    {"kBq", {0, -1, 0, 0, 0, 0, 1, 0, 0}, {3, 0, 3}},
+    {"MBq", {0, -1, 0, 0, 0, 0, 1, 0, 0}, {6, 0, 6}},
+    {"Hz", {0, -1, 0, 0, 0, 0, 0, 1, 0}, {0, 0, 0}},
+    {"kHz", {0, -1, 0, 0, 0, 0, 0, 1, 0}, {3, 0, 3}},
+    // 무차원 임상 감쇠 척도(HU)를 일반 무차원(1, %)과 구별한다.
+    {"HU", {0, 0, 0, 0, 0, 0, 0, 0, 1}, {0, 0, 0}},
 }};
 
 constexpr const char* kSupportedList =
-    "1, %, ug, mg, g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]";
+    "1, %, ug, mg, g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg], "
+    "mGy, Gy, uSv, mSv, Sv, Bq, kBq, MBq, Hz, kHz, HU";
 
 const Atom* find_atom(std::string_view symbol) {
     for (const Atom& atom : kAtoms) {
@@ -476,6 +496,11 @@ std::string dimension_text(const Dimension& d) {
     part("length", d.length);
     part("temperature", d.temperature);
     part("time", d.time);
+    part("absorbed_dose", d.absorbed_dose);
+    part("equivalent_dose", d.equivalent_dose);
+    part("activity", d.activity);
+    part("frequency", d.frequency);
+    part("hounsfield", d.hounsfield);
     return out.empty() ? "dimensionless" : out;
 }
 
@@ -487,6 +512,11 @@ Analysis analyse(const Unit& unit) {
         r.dim.time += atom.dim.time * exponent;
         r.dim.length += atom.dim.length * exponent;
         r.dim.temperature += atom.dim.temperature * exponent;
+        r.dim.absorbed_dose += atom.dim.absorbed_dose * exponent;
+        r.dim.equivalent_dose += atom.dim.equivalent_dose * exponent;
+        r.dim.activity += atom.dim.activity * exponent;
+        r.dim.frequency += atom.dim.frequency * exponent;
+        r.dim.hounsfield += atom.dim.hounsfield * exponent;
         for (std::size_t i = 0; i < r.scale.size(); ++i)
             r.scale[i] += atom.scale[i] * exponent;
     }
