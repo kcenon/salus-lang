@@ -1636,6 +1636,34 @@ private:
             check(e.pos);
             return none;
         }
+        if (e.kind == K::Call && meta.builtin == B::TaskSupervise) {
+            const Index max_r = expression(e.args[0], scope);
+            if (!live_) return none;
+            const Index win_t = expression(e.args[1], scope);
+            if (!live_) return none;
+            const Expr& child = e.args[2];
+            const detail::ExprInfo& checked = analysis_.exprs.at(&child);
+            std::vector<Index> sup_args;
+            sup_args.push_back(max_r);
+            sup_args.push_back(win_t);
+            const std::size_t param_count = child.args.size() + checked.default_arguments.size();
+            sup_args.resize(2 + param_count);
+            for (Index n = 0; n < child.args.size(); ++n) {
+                sup_args[2 + checked.argument_slot(n)] = expression(child.args[n], scope);
+                if (!live_) return none;
+            }
+            for (const auto& [slot_idx, value] : checked.default_arguments) {
+                sup_args[2 + slot_idx] = default_argument(*value, checked.predicate_call);
+                if (!live_) return none;
+            }
+            const Index dst = slot(Type::Bool);
+            const Index at = append(Op::Supervise, e.pos, dst, std::move(sup_args));
+            fn_.code[at].target = ids_.at(meta.callee);
+            fn_.code[at].secondary_target = ids_.at(meta.secondary_callee);
+            remember_call_requirements(fn_, child, checked);
+            check(e.pos);
+            return dst;
+        }
         const Index hidden = meta.closure ? meta.closure->captures.size() : 0;
         // 명령에 담는 순서는 매개변수 슬롯 순서다. 인자 식은 그와 별개로 소스 순서로
         // 낮추고, 탈출한 식 뒤에 있는 인자나 호출 명령을 만들지 않는다.
@@ -1774,6 +1802,8 @@ private:
             }
             case B::Println: case B::LogInfo: op = Op::Print; break;
             case B::TraceAudit: op = Op::Audit; break;
+            case B::DevBreakpointIf: op = Op::DevBreakpointIf; break;
+            case B::DevTrace: op = Op::DevTrace; break;
             case B::Assert: op = Op::Guard; break;
             case B::ChannelBounded: op = Op::ChannelNew; break;
             case B::PhiNew: op = Op::Protect; break;

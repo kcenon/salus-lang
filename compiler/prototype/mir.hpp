@@ -78,6 +78,7 @@ enum class Op {
     ArcWrap, ArcClone, ArcBorrow,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
+    DevBreakpointIf, DevTrace, Supervise,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
     LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly, TextParseIntOk, TextParseIntValue,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
@@ -136,6 +137,7 @@ struct Instruction {
     double offset = 0;
     Index target = none;   // 호출 대상, 분기/점프 목적지, 필드 인덱스 또는 Site 스코프이다.
     Index otherwise = none;
+    Index secondary_target = none; // Supervise 실패 통지 콜백 함수 인덱스이다.
     // Format 전용이며 args와 나란하다: 수량 피연산자의 표준 unit_text,
     // 또는 그 밖의 모든 피연산자에 대해서는 빈 문자열이다.
     std::vector<std::string> format_units;

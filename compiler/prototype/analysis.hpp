@@ -177,7 +177,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
                      FromAbsolute, LiveIo, LiveDrop, TryFromU8, VecNew, ArcNew, DurationFromSeconds, BoundedRangeNew,
-                     BoundedRangeFromStr };
+                     BoundedRangeFromStr, DevBreakpointIf, DevTrace, TaskSupervise };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
@@ -211,6 +211,7 @@ struct ExprInfo {
     bool discarded_async_call = false; // 인자만 준비하고 async 본문은 실행하지 않는다.
     const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
+    const Function* secondary_callee = nullptr; // task::supervise 실패 통지 콜백 함수다.
     const Function* method_template = nullptr; // 특수화의 소스 선언이다.
     bool arc_receiver = false; // Arc 핸들에서 공유 수신자를 얻는다.
     const StructInfo* propagation_result = nullptr; // ?가 Err를 돌려줄 함수의 Result다.

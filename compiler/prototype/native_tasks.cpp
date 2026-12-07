@@ -312,6 +312,35 @@ void salus_task_spawn_at(std::int32_t scope, salus_task_body child, void* captur
     }, located(file, line, col));
 }
 
+std::int32_t salus_task_supervise_at(std::int32_t max_restarts, std::int32_t within_ticks, salus_task_body child,
+                                     void* captured, salus_failure_notify on_failure, std::int32_t file,
+                                     std::int32_t line, std::int32_t col) {
+    const auto args = std::shared_ptr<Arguments>(box_of(captured));
+    const salus::Position pos = located(file, line, col);
+    if (max_restarts < 0)
+        throw salus::Diagnostic{pos, "E_RUNTIME", "supervisor max_restarts must be non-negative"};
+    if (within_ticks < 0)
+        throw salus::Diagnostic{pos, "E_RUNTIME", "supervisor within_ticks must be non-negative"};
+    std::deque<std::int32_t> failures;
+    std::int32_t attempt = 0;
+    while (true) {
+        ++attempt;
+        bool failed = false;
+        salus_set_panic_notifier(on_failure, attempt);
+        try {
+            child(args.get());
+        } catch (const salus::native::Panic&) {
+            failed = true;
+        }
+        salus_set_panic_notifier(nullptr, 0);
+        if (!failed) return 1;
+        const std::int32_t now = StackTasks::now();
+        failures.push_back(now);
+        while (!failures.empty() && (now - failures.front()) > within_ticks) failures.pop_front();
+        if (max_restarts == 0 || static_cast<std::int32_t>(failures.size()) > max_restarts) return 0;
+    }
+}
+
 void salus_job_spawn_at(std::int32_t scope, salus_job_body child, void* captured,
                         std::int32_t file, std::int32_t line, std::int32_t col, std::int32_t priority) {
     spawn_job(scope, child, captured, located(file, line, col), priority, false);

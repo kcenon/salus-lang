@@ -312,6 +312,11 @@ PARSER_CASES = (
 # ----- E_TYPE ---------------------------------------------------------------------------------------
 
 TYPE_CASES = (
+    Case("E_PROFILE-dev-in-product", "제품 모듈에서 dev:: 호출은 E_PROFILE로 거부된다",
+         "docs/02-syntax.md §2.14 (#103)",
+         "module pump.control;\nfn main() {\n    dev::trace(\"leak\");\n}\n",
+         (1, "", "$SRC:3:5: [E_PROFILE] `dev::trace` is only allowed in `#[test]` functions or dev/test modules; remove development hooks from product modules\n"),
+         ("check",)),
     Case("E_TYPE-small-unsigned-from-float", "f64의 정수 값도 u8로 좁힐 수 없다",
          "docs/02-syntax.md#23-바인딩과-기본-타입",
          "module widths;\nfn main() { let value: f64 = 19.0; let narrow: u8 = value as u8; }\n",
@@ -1759,6 +1764,17 @@ MIR_CASES = (
          "module m;\nfn main() {\n    trace::audit(\"start\");\n    assert(1 < 2);\n    io::println(\"checked\");\n}\n",
          (0, "checked\n", "audit:start\n"), MIR,
          mir=(("meta.builtin", "TraceAudit Assert"),)),
+    Case("OK-mir-dev-hooks", "dev::breakpoint_if와 dev::trace를 MIR이 낮추고 인자 부작용을 보존한다",
+         f"{MIR_BASIS}; docs/02-syntax.md §2.14 (#103)",
+         "module dev.probe;\nfn main() {\n    dev::breakpoint_if(true);\n    dev::trace(\"probe\");\n    io::println(\"ok\");\n}\n",
+         (0, "ok\n", ""), MIR,
+         mir=(("meta.builtin", "DevBreakpointIf DevTrace"),)),
+    Case("OK-mir-task-supervise", "task::supervise를 MIR이 낮추고 실패 통지·재시작을 실행한다",
+         f"{MIR_BASIS}; docs/03-safety.md §3.10 (#18)",
+         "module m;\nfn on_fail(a: i32) { io::println(a); }\nasync fn child() { assert(false); }\n"
+         "async fn main() { io::println(task::supervise(0, 10, child(), on_fail).await); }\n",
+         (0, "1\nfalse\n", ""), MIR,
+         mir=(("meta.builtin", "TaskSupervise"),)),
     Case("OK-mir-read-line-text", "io::read_line, String::from, 공유 String 대여와 text:: 연산을 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md#실행-중-표준-입력에서-읽기",
          "module m;\nfn main() {\n    let line = io::read_line();\n    let row = String::from(text::field(line, \"\\n\", 0));\n"
@@ -1843,7 +1859,6 @@ def substitute(text, places):
 # ----- 메타 시험의 예외 목록 ---------------------------------------------------------------------------
 
 PLANNED = {  # spec/diagnostics.md 표에 있으나 아직 구현하지 않았다. 구현되면 소스에 나타나 시험이 실패한다.
-    "E_PROFILE": "A/B는 P5, Class C는 장기 로드맵(spec/diagnostics.md:18)",
 }
 NOT_CATALOGUED = {  # 소스에 있지만 이 카탈로그에서 출력으로 고정하지 않는 코드와 이유
     "E_DEBUG": "디버거 조건식 평가의 내부 신호다(compiler/prototype/mir_vm.cpp:247). 위치 없이 던지고 디버거가 받아 처리하며 "

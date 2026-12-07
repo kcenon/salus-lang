@@ -306,6 +306,7 @@ struct RuntimeUse {
     bool args_cell = false;
     bool args_keep_array = false;
     bool task_spawn = false;
+    bool task_supervise = false;
     bool job_spawn = false;
     bool job_spawn_ahead = false;
     bool job_poll = false;
@@ -415,6 +416,7 @@ struct RuntimeUse {
             {args_cell, "declare ptr @salus_args_cell(ptr, i32)"},
             {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
             {task_spawn, task("declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)")},
+            {task_supervise, "declare i32 @salus_task_supervise_at(i32, i32, ptr, ptr, ptr, i32, i32, i32)"},
             {job_spawn, task("declare void @salus_job_spawn(i32, ptr, ptr, i32, i32, i32)")},
             {job_spawn_ahead, task("declare void @salus_job_spawn_ahead(i32, ptr, ptr, i32, i32, i32)")},
             {job_poll, "declare void @salus_job_poll()"},
@@ -1328,6 +1330,9 @@ private:
         case Op::Spawn: case Op::SpawnJob:
             spawn(ins);
             return;
+        case Op::Supervise:
+            supervise(ins);
+            return;
         case Op::MakePoint:
             make_point(ins);
             return;
@@ -1361,6 +1366,11 @@ private:
             }
             return;
         }
+        case Op::DevBreakpointIf:
+        case Op::DevTrace:
+            // 인자 식은 이미 평가되어 부작용과 평가 순서가 AST/MIR와 일치한다.
+            // 네이티브 실행에서는 디버거 훅을 방출하지 않는다(docs/02-syntax.md §2.14).
+            return;
         case Op::Guard:
             guard(ins);
             return;
@@ -2105,6 +2115,46 @@ private:
             ctx_.runtime.task_spawn = true;
         }
         throwing_call("void", ctx_.task_entry(symbol), operands);
+    }
+
+    void supervise(const Instruction& ins) {
+        if (!ctx_.module.tasks) invalid("supervise operation in a module without tasks");
+        if (ins.target >= ctx_.module.functions.size() || ins.secondary_target >= ctx_.module.functions.size())
+            invalid("supervise target out of range");
+        const Function& callee = ctx_.module.functions[ins.target];
+        if (ins.args.size() != 2 + callee.parameters || callee.parameters > callee.slots.size())
+            invalid("supervise argument count mismatch");
+        const std::string max_r = load(arg(ins, 0));
+        const std::string win_t = load(arg(ins, 1));
+        ctx_.runtime.args_new = true;
+        const std::string box = throwing_call("ptr", "@salus_args_new", "i32 " + std::to_string(callee.parameters));
+        for (std::size_t k = 0; k < callee.parameters; ++k) {
+            const Type type = callee.slots[k];
+            const std::string value = load(ins.args[k + 2]);
+            const std::string index = std::to_string(k);
+            if (is_copy_array(type)) {
+                ctx_.runtime.args_keep_array = true;
+                line("call void @salus_args_keep_array(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+            } else if (is_counted_text(type)) {
+                ctx_.runtime.args_keep_text = true;
+                line("call void @salus_args_keep_text(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+            } else {
+                ctx_.runtime.args_cell = true;
+                const std::string cell = temp();
+                line(cell + " = call ptr @salus_args_cell(ptr " + box + ", i32 " + index + ")");
+                line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
+            }
+        }
+        ctx_.runtime.task_supervise = true;
+        const std::string notify_sym = "@salus_notify_" + std::to_string(ins.secondary_target);
+        const std::string operands = "i32 " + max_r + ", i32 " + win_t + ", ptr " + task_symbol(ins.target) +
+                                     ", ptr " + box + ", ptr " + notify_sym + ", i32 " +
+                                     std::to_string(ins.pos.file) + ", i32 " + std::to_string(ins.pos.line) +
+                                     ", i32 " + std::to_string(ins.pos.column);
+        const std::string raw = throwing_call("i32", "@salus_task_supervise_at", operands);
+        const std::string ok = temp();
+        line(ok + " = icmp ne i32 " + raw + ", 0");
+        store(ins.dst, Type::Bool, ok);
     }
 
     void call(const Instruction& ins) {
@@ -2909,6 +2959,12 @@ void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
     out << "}\n\n";
 }
 
+void emit_supervise_notify_callback(const Context& ctx, Index function, std::ostream& out) {
+    if (function >= ctx.module.functions.size()) invalid("supervise notify target out of range");
+    out << "define internal void @salus_notify_" << function << "(i32 %attempt)" << ctx.attributes << " {\nentry:\n";
+    out << "  call void " << function_symbol(function) << "(i32 1, i32 %attempt)\n  ret void\n}\n\n";
+}
+
 // 스케줄러 구동 네이티브 진입점: 매개변수 없는 루트 썽크, 스케줄이 성공한 뒤에만
 // 실행되는 선택적 결과 훅, 그리고 프로세스 인자와 스케줄링 옵션을
 // salus_tasks_main으로 전달하는 @main으로 이루어진다.
@@ -3050,11 +3106,13 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     bool dynamic_text = false;
     bool explicit_nonfinite = false;
     std::set<Index> spawn_targets;
+    std::set<Index> notify_targets;
     std::vector<Index> job_targets;
     for (const Function& function : module.functions) {
         for (const Instruction& ins : function.code) {
             if (ins.op == Op::ExplicitNonfinite) explicit_nonfinite = true;
-            if (ins.op == Op::Spawn || ins.op == Op::SpawnJob) spawn_targets.insert(ins.target);
+            if (ins.op == Op::Spawn || ins.op == Op::SpawnJob || ins.op == Op::Supervise) spawn_targets.insert(ins.target);
+            if (ins.op == Op::Supervise) notify_targets.insert(ins.secondary_target);
             if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
             if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField ||
@@ -3083,6 +3141,9 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     if (hits && has_destructor) emit_drop_hit(context, body);
     for (Index target : spawn_targets) {
         emit_task_callback(context, target, body);
+    }
+    for (Index target : notify_targets) {
+        emit_supervise_notify_callback(context, target, body);
     }
     if (self_contained) {
         // 아무것도 쓰기 전에 거부하므로 표준 출력에는 일부 IR도 남지 않는다.
