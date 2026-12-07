@@ -10,7 +10,7 @@
 // 이식 가능한 검사기, VM, LLVM 방출기를 사용할 수 있게 한다.
 namespace salus::mir {
 void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool,
-                  const NativeRecording*) {
+                  const NativeRecording*, bool) {
     throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
 }
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
@@ -100,7 +100,7 @@ public:
 
 // 생성한 LLVM과 이 실행기에 맞는 런타임 아카이브를 함께 연결한다. 새니타이저 옵션도 링크에 전달해야 실행 시 검사 코드가 동작한다.
 void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize,
-          const fs::path& companion = {}) {
+          const fs::path& companion = {}, bool release = false) {
     const char* configured = std::getenv("SALUS_CLANGXX");
     std::vector<std::string> words{configured && *configured ? configured : "clang++"};
     if (sanitize) {
@@ -109,6 +109,13 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
         if (!archive.empty()) words.push_back("-g");
         words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                    "-fno-omit-frame-pointer"});
+    } else if (release) {
+        words.insert(words.end(), {"-O2", "-fPIE", "-fstack-protector-strong"});
+#if defined(__APPLE__)
+        words.push_back("-Wl,-dead_strip");
+#else
+        words.insert(words.end(), {"-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-s"});
+#endif
     } else {
         words.push_back("-O2");
     }
@@ -219,7 +226,9 @@ int run_child(const fs::path& program, int in, int out, int err) {
 
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
-                  const NativeRecording* recording) {
+                  const NativeRecording* recording, bool release) {
+    if (release && (hits || sanitize_native))
+        throw std::runtime_error("--release cannot be combined with --trace-mir or --sanitize-native");
     const fs::path dest = fs::absolute(output);
     const fs::path compiler = compiler_path(driver);
     const fs::path runtime = compiler.parent_path() / "libsalus_rt.a";
@@ -242,10 +251,23 @@ void build_native(const Module& module, const std::string& source, const std::st
         std::ofstream ir;
         ir.exceptions(std::ios::badbit | std::ios::failbit);
         ir.open(ll);
-        emit_llvm(module, source, ir, hits, options, sanitize_native, recording);
+        emit_llvm(module, source, ir, release ? false : hits, options, sanitize_native, release ? nullptr : recording);
         ir.close();
     }
-    link(ll, archive, bin, sanitize_native);
+    link(ll, archive, bin, sanitize_native, {}, release);
+#if defined(__APPLE__)
+    if (release) {
+        std::vector<std::string> strip_words{"strip", "-x", bin.string()};
+        std::vector<char*> sargv;
+        for (std::string& w : strip_words) sargv.push_back(w.data());
+        sargv.push_back(nullptr);
+        pid_t spid = 0;
+        if (posix_spawnp(&spid, "strip", nullptr, nullptr, sargv.data(), environ) == 0) {
+            int sstatus = 0;
+            (void)waitpid(spid, &sstatus, 0);
+        }
+    }
+#endif
     fs::rename(bin, dest);
 }
 

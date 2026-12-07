@@ -272,6 +272,7 @@ struct Command {
     salus::RunOptions options;
     bool hits = false;
     bool sanitize_native = false;
+    bool release_build = false;
     // emit-llvm --no-salus-runtime: Salus 런타임 아카이브 없이 링크되는 진입점이다. 그 실행 파일은 기록하지 않는다.
     bool no_runtime = false;
     bool editor = false;
@@ -559,7 +560,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             const auto recordable = recording(module);
             try {
                 salus::mir::build_native(module, path, command.output, driver, command.hits, options,
-                                         command.sanitize_native, &recordable);
+                                         command.sanitize_native, &recordable, command.release_build);
             } catch (const std::exception& e) {
                 std::cerr << "salus: " << e.what() << '\n';
                 return exit_usage;
@@ -1157,6 +1158,8 @@ int main(int argc, char** argv) try {
                 settings.output = argv[++i];
             } else if (arg == "--sanitize-native" && native && !settings.sanitize_native) {
                 settings.sanitize_native = true;
+            } else if (arg == "--release" && command == "build" && !settings.release_build) {
+                settings.release_build = true;
             } else if (arg == "--no-salus-runtime" && command == "emit-llvm" && !settings.no_runtime) {
                 settings.no_runtime = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {
