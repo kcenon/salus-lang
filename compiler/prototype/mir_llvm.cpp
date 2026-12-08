@@ -717,13 +717,13 @@ private:
     std::vector<bool> leader_;
     std::vector<bool> job_poll_;
 
-    void line(const std::string& text) { out_ << "  " << text << '\n'; }
+    void line(std::string_view text) { out_ << "  " << text << '\n'; }
 
     std::string temp() { return "%t" + std::to_string(next_temp_++); }
 
     std::string fresh_label() { return "b" + std::to_string(next_label_++); }
 
-    void start_block(const std::string& label) {
+    void start_block(std::string_view label) {
         out_ << label << ":\n";
         open_ = true;
     }
@@ -784,18 +784,18 @@ private:
 
     std::string load(Index slot) {
         const std::string value = temp();
-        line(value + " = load " + llvm_type(slot_type(slot)) + ", ptr " + slot_name(slot));
+        out_ << "  " << value << " = load " << llvm_type(slot_type(slot)) << ", ptr %s" << slot << '\n';
         return value;
     }
 
-    void store(Index dst, Type type, const std::string& value) {
+    void store(Index dst, Type type, std::string_view value) {
         if (dst == none) {
             return;
         }
         if (slot_type(dst) != type) {
             invalid("destination slot type mismatch");
         }
-        line("store " + llvm_type(type) + ' ' + value + ", ptr " + slot_name(dst));
+        out_ << "  store " << llvm_type(type) << ' ' << value << ", ptr %s" << dst << '\n';
     }
 
     void clear(Index slot) {
@@ -3163,7 +3163,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     ir << "; Salus MIR module\n\n";
     pool.emit(ir);
     runtime.emit(ir);
-    ir << body.str();
+    ir << body.view();
 }
 
 static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitize) {

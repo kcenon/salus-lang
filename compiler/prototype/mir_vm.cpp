@@ -28,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -134,10 +135,269 @@ private:
     std::uint64_t task_ = 0;   // 이 머신의 디버그 태스크 id이다.
     std::deque<Frame> frames_; // push 이후에도 안정적인 참조이다.
     std::vector<std::vector<Value>> slot_pool_; // 프레임 슬롯 버퍼 재사용 풀(호출당 힙 할당 회피).
+    std::vector<ObjectHandle> object_pool_;     // 해제된 Object 재사용 풀(열거형/구조체 힙 할당 회피).
     Value final_result_;
     int unwinding_ = 0;
     std::function<void()> panic_notifier_;
     int in_destructor_ = 0;
+
+    enum class FastOp : std::uint8_t {
+        Fallback,
+        ConstI32, ConstU8, ConstU16, ConstU32, ConstI64, ConstF64, ConstBool, ConstString,
+        CopyScalar,
+        AddI32, SubI32, MulI32, DivI32, ModI32, NegI32,
+        AddF64, SubF64, MulF64, DivF64, NegF64, ScaleMulF64,
+        LtI32, LeI32, GtI32, GeI32, EqI32, NeI32,
+        LtU16, LeU16, GtU16, GeU16, EqU16, NeU16,
+        LtF64, LeF64, GtF64, GeF64, EqF64, NeF64,
+        NotBool, EqBool, NeBool,
+        TextParseIntOk, TextParseIntValue,
+        FieldRead, GuardCheck,
+        BranchBool, Jump,
+        RangeHasNext, RangeTake,
+        CallSimple,
+        ReturnSimple,
+    };
+
+    struct FastInst {
+        FastOp op = FastOp::Fallback;
+        std::uint8_t argc = 0;
+        std::uint16_t flags = 0;
+        Index dst = none;
+        Index a = none;
+        Index b = none;
+        union {
+            std::int64_t i64;
+            double f64;
+        } imm{0};
+    };
+
+    std::unordered_map<const Function*, std::vector<FastInst>> fast_cache_;
+
+    static void set_i32(Value& slot, std::int32_t v) noexcept {
+        if (auto* p = std::get_if<std::int32_t>(&slot)) *p = v;
+        else slot.emplace<std::int32_t>(v);
+    }
+
+    static void set_f64(Value& slot, double v) noexcept {
+        if (auto* p = std::get_if<double>(&slot)) *p = v;
+        else slot.emplace<double>(v);
+    }
+
+    static void set_bool(Value& slot, bool v) noexcept {
+        if (auto* p = std::get_if<bool>(&slot)) *p = v;
+        else slot.emplace<bool>(v);
+    }
+
+    const std::vector<FastInst>& get_fast_code(const Module& image, const Function& fn) {
+        auto it = fast_cache_.find(&fn);
+        if (it != fast_cache_.end()) return it->second;
+        std::vector<FastInst> out;
+        out.resize(fn.code.size());
+        const auto slot_is = [&](Index idx, Type::Kind k) {
+            return idx < fn.slots.size() && fn.slots[idx].kind == k;
+        };
+        for (std::size_t i = 0; i < fn.code.size(); ++i) {
+            const Instruction& ins = fn.code[i];
+            FastInst& fi = out[i];
+            switch (ins.op) {
+            case Op::Integer:
+                if (ins.dst < fn.slots.size()) {
+                    switch (fn.slots[ins.dst].kind) {
+                    case Type::I32: fi.op = FastOp::ConstI32; break;
+                    case Type::U8:  fi.op = FastOp::ConstU8;  break;
+                    case Type::U16: fi.op = FastOp::ConstU16; break;
+                    case Type::U32: fi.op = FastOp::ConstU32; break;
+                    case Type::I64: fi.op = FastOp::ConstI64; break;
+                    default: break;
+                    }
+                    if (fi.op != FastOp::Fallback) {
+                        fi.dst = ins.dst;
+                        fi.imm.i64 = ins.integer;
+                    }
+                }
+                break;
+            case Op::String:
+                if (ins.dst < fn.slots.size()) {
+                    fi.op = FastOp::ConstString;
+                    fi.dst = ins.dst;
+                }
+                break;
+            case Op::Float:
+                if (slot_is(ins.dst, Type::F64) && std::isfinite(ins.number)) {
+                    fi.op = FastOp::ConstF64;
+                    fi.dst = ins.dst;
+                    fi.imm.f64 = ins.number;
+                }
+                break;
+            case Op::Boolean:
+                fi.op = FastOp::ConstBool;
+                fi.dst = ins.dst;
+                fi.imm.i64 = ins.integer != 0 ? 1 : 0;
+                break;
+            case Op::Copy:
+            case Op::Bind:
+                if (ins.args.size() == 1 && ins.args[0] < fn.slots.size() && ins.dst < fn.slots.size() &&
+                    !image.owns(fn.slots[ins.args[0]]) && !image.owns(fn.slots[ins.dst])) {
+                    fi.op = FastOp::CopyScalar;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                }
+                break;
+            case Op::Scale:
+                if (ins.args.size() == 1 && ins.offset == 0.0 && slot_is(ins.args[0], Type::F64) &&
+                    slot_is(ins.dst, Type::F64)) {
+                    fi.op = FastOp::ScaleMulF64;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                    fi.imm.f64 = ins.number;
+                }
+                break;
+            case Op::Unary:
+                if (ins.args.size() == 1) {
+                    if (ins.text == "!" && slot_is(ins.args[0], Type::Bool)) {
+                        fi.op = FastOp::NotBool;
+                        fi.dst = ins.dst;
+                        fi.a = ins.args[0];
+                    } else if (ins.text == "-" && slot_is(ins.args[0], Type::I32)) {
+                        fi.op = FastOp::NegI32;
+                        fi.dst = ins.dst;
+                        fi.a = ins.args[0];
+                    } else if (ins.text == "-" && slot_is(ins.args[0], Type::F64)) {
+                        fi.op = FastOp::NegF64;
+                        fi.dst = ins.dst;
+                        fi.a = ins.args[0];
+                    }
+                }
+                break;
+            case Op::Binary:
+                if (ins.args.size() == 2) {
+                    const Index lhs = ins.args[0];
+                    const Index rhs = ins.args[1];
+                    const std::string_view op = ins.text;
+                    if (slot_is(lhs, Type::I32) && slot_is(rhs, Type::I32)) {
+                        if (op == "+") fi.op = FastOp::AddI32;
+                        else if (op == "-") fi.op = FastOp::SubI32;
+                        else if (op == "*") fi.op = FastOp::MulI32;
+                        else if (op == "/") fi.op = FastOp::DivI32;
+                        else if (op == "%") fi.op = FastOp::ModI32;
+                        else if (op == "<") fi.op = FastOp::LtI32;
+                        else if (op == "<=") fi.op = FastOp::LeI32;
+                        else if (op == ">") fi.op = FastOp::GtI32;
+                        else if (op == ">=") fi.op = FastOp::GeI32;
+                        else if (op == "==") fi.op = FastOp::EqI32;
+                        else if (op == "!=") fi.op = FastOp::NeI32;
+                        if (fi.op != FastOp::Fallback) { fi.dst = ins.dst; fi.a = lhs; fi.b = rhs; }
+                    } else if (slot_is(lhs, Type::F64) && slot_is(rhs, Type::F64)) {
+                        if (op == "+") fi.op = FastOp::AddF64;
+                        else if (op == "-") fi.op = FastOp::SubF64;
+                        else if (op == "*") fi.op = FastOp::MulF64;
+                        else if (op == "/") fi.op = FastOp::DivF64;
+                        else if (op == "<") fi.op = FastOp::LtF64;
+                        else if (op == "<=") fi.op = FastOp::LeF64;
+                        else if (op == ">") fi.op = FastOp::GtF64;
+                        else if (op == ">=") fi.op = FastOp::GeF64;
+                        else if (op == "==") fi.op = FastOp::EqF64;
+                        else if (op == "!=") fi.op = FastOp::NeF64;
+                        if (fi.op != FastOp::Fallback) { fi.dst = ins.dst; fi.a = lhs; fi.b = rhs; }
+                    } else if (slot_is(lhs, Type::U16) && slot_is(rhs, Type::U16)) {
+                        if (op == "<") fi.op = FastOp::LtU16;
+                        else if (op == "<=") fi.op = FastOp::LeU16;
+                        else if (op == ">") fi.op = FastOp::GtU16;
+                        else if (op == ">=") fi.op = FastOp::GeU16;
+                        else if (op == "==") fi.op = FastOp::EqU16;
+                        else if (op == "!=") fi.op = FastOp::NeU16;
+                        if (fi.op != FastOp::Fallback) { fi.dst = ins.dst; fi.a = lhs; fi.b = rhs; }
+                    } else if (slot_is(lhs, Type::Bool) && slot_is(rhs, Type::Bool)) {
+                        if (op == "==") fi.op = FastOp::EqBool;
+                        else if (op == "!=") fi.op = FastOp::NeBool;
+                        if (fi.op != FastOp::Fallback) { fi.dst = ins.dst; fi.a = lhs; fi.b = rhs; }
+                    }
+                }
+                break;
+            case Op::TextParseIntOk:
+                if (ins.args.size() == 1 && ins.dst < fn.slots.size()) {
+                    fi.op = FastOp::TextParseIntOk;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                    fi.imm.i64 = ins.integer;
+                }
+                break;
+            case Op::TextParseIntValue:
+                if (ins.args.size() == 1 && ins.dst < fn.slots.size() && ins.integer >= 0 && ins.integer <= 4) {
+                    fi.op = FastOp::TextParseIntValue;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                    fi.imm.i64 = ins.integer;
+                }
+                break;
+            case Op::Field:
+                if (ins.args.size() == 1 && ins.dst < fn.slots.size()) {
+                    fi.op = FastOp::FieldRead;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                    fi.b = ins.target;
+                }
+                break;
+            case Op::Guard:
+                if (ins.args.size() == 1 && slot_is(ins.args[0], Type::Bool)) {
+                    fi.op = FastOp::GuardCheck;
+                    fi.a = ins.args[0];
+                }
+                break;
+            case Op::Branch:
+                if (ins.args.size() == 1 && slot_is(ins.args[0], Type::Bool)) {
+                    fi.op = FastOp::BranchBool;
+                    fi.a = ins.args[0];
+                    fi.b = ins.target;
+                    fi.dst = ins.otherwise;
+                }
+                break;
+            case Op::Jump:
+                fi.op = FastOp::Jump;
+                fi.dst = ins.target;
+                break;
+            case Op::RangeHasNext:
+                if (ins.args.size() == 1) {
+                    fi.op = FastOp::RangeHasNext;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                }
+                break;
+            case Op::RangeTake:
+                if (ins.args.size() == 1) {
+                    fi.op = FastOp::RangeTake;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                }
+                break;
+            case Op::Call:
+                if (!ins.local_closure_call && ins.target < image.functions.size() && ins.args.size() <= 2) {
+                    const Function& callee = image.functions[ins.target];
+                    if (callee.owners.empty() && callee.parameters == ins.args.size() &&
+                        callee.parameters <= callee.slots.size()) {
+                        fi.op = FastOp::CallSimple;
+                        fi.argc = static_cast<std::uint8_t>(ins.args.size());
+                        fi.dst = ins.dst;
+                        fi.a = ins.args.size() >= 1 ? ins.args[0] : none;
+                        fi.b = ins.args.size() >= 2 ? ins.args[1] : none;
+                        fi.imm.i64 = static_cast<std::int64_t>(ins.target);
+                    }
+                }
+                break;
+            case Op::Return:
+                if (fn.owners.empty() && fn.protected_result == none) {
+                    fi.op = FastOp::ReturnSimple;
+                    fi.argc = ins.args.empty() ? 0 : 1;
+                    fi.a = ins.args.empty() ? none : ins.args[0];
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        return fast_cache_.emplace(&fn, std::move(out)).first->second;
+    }
 
     // 소멸 적중의 pos는 값을 만든 위치(Object::created)이므로 다른 파일에서 옮기거나 해제해도 생성 파일을 쓴다.
     void hit(std::string_view event, Position pos) {
@@ -389,7 +649,16 @@ private:
 
     void drop_value(Value value) {
         if (auto* object = std::get_if<ObjectHandle>(&value)) {
-            release(*object);
+            ObjectHandle handle = std::move(*object);
+            release(handle);
+            if (handle && handle.use_count() == 1 && object_pool_.size() < 64) {
+                handle->children.clear();
+                handle->retained.reset();
+                handle->origin = nullptr;
+                handle->released = false;
+                handle->retain_gap = {};
+                object_pool_.push_back(std::move(handle));
+            }
         }
         // null, 스칼라, 불변 복사 배열은 소멸이 필요 없다.
     }
@@ -466,12 +735,327 @@ private:
         }
     }
 
+    void run_fast(std::size_t base) {
+        constexpr std::int64_t kMin = std::numeric_limits<std::int32_t>::min();
+        constexpr std::int64_t kMax = std::numeric_limits<std::int32_t>::max();
+        while (frames_.size() > base) {
+            Frame* frame = &frames_.back();
+            const Module* image = frame->image;
+            const Function* fn = frame->function;
+            const FastInst* code = get_fast_code(*image, *fn).data();
+            const std::size_t code_size = fn->code.size();
+            Value* slots = frame->slots.data();
+            Index pc = frame->pc;
+
+            for (;;) {
+                if (pc >= code_size) [[unlikely]] {
+                    frame->pc = pc;
+                    throw std::logic_error("mir::run: control fell off the end of `" + fn->name + "`");
+                }
+                const FastInst& fi = code[pc];
+                switch (fi.op) {
+                case FastOp::ConstI32:
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstU8:
+                    slots[fi.dst].emplace<std::uint8_t>(static_cast<std::uint8_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstU16:
+                    slots[fi.dst].emplace<std::uint16_t>(static_cast<std::uint16_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstU32:
+                    slots[fi.dst].emplace<std::uint32_t>(static_cast<std::uint32_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstI64:
+                    slots[fi.dst].emplace<std::int64_t>(fi.imm.i64);
+                    ++pc;
+                    continue;
+                case FastOp::ConstString:
+                    if (auto* p = std::get_if<std::string>(&slots[fi.dst])) *p = fn->code[pc].text;
+                    else slots[fi.dst].emplace<std::string>(fn->code[pc].text);
+                    ++pc;
+                    continue;
+                case FastOp::ConstF64:
+                    set_f64(slots[fi.dst], fi.imm.f64);
+                    ++pc;
+                    continue;
+                case FastOp::ConstBool:
+                    set_bool(slots[fi.dst], fi.imm.i64 != 0);
+                    ++pc;
+                    continue;
+                case FastOp::CopyScalar:
+                    slots[fi.dst] = slots[fi.a];
+                    ++pc;
+                    continue;
+                case FastOp::AddI32: {
+                    const std::int64_t r = static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.a]))
+                                         + static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.b]));
+                    if (r < kMin || r > kMax) [[unlikely]] { frame->pc = pc; i32_fail(false, '+', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(r));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::SubI32: {
+                    const std::int64_t r = static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.a]))
+                                         - static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.b]));
+                    if (r < kMin || r > kMax) [[unlikely]] { frame->pc = pc; i32_fail(false, '-', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(r));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::MulI32: {
+                    const std::int64_t r = static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.a]))
+                                         * static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.b]));
+                    if (r < kMin || r > kMax) [[unlikely]] { frame->pc = pc; i32_fail(false, '*', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(r));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::DivI32: {
+                    const std::int64_t a = *std::get_if<std::int32_t>(&slots[fi.a]);
+                    const std::int64_t b = *std::get_if<std::int32_t>(&slots[fi.b]);
+                    if (b == 0) [[unlikely]] { frame->pc = pc; i32_fail(true, '/', fn->code[pc].pos); }
+                    if (a == kMin && b == -1) [[unlikely]] { frame->pc = pc; i32_fail(false, '/', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(a / b));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::ModI32: {
+                    const std::int64_t a = *std::get_if<std::int32_t>(&slots[fi.a]);
+                    const std::int64_t b = *std::get_if<std::int32_t>(&slots[fi.b]);
+                    if (b == 0) [[unlikely]] { frame->pc = pc; i32_fail(true, '%', fn->code[pc].pos); }
+                    if (a == kMin && b == -1) [[unlikely]] { frame->pc = pc; i32_fail(false, '%', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(a % b));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::NegI32: {
+                    const std::int64_t r = -static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.a]));
+                    if (r < kMin || r > kMax) [[unlikely]] { frame->pc = pc; i32_fail(false, '-', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(r));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::AddF64: {
+                    const double r = *std::get_if<double>(&slots[fi.a]) + *std::get_if<double>(&slots[fi.b]);
+                    if (!std::isfinite(r)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("overflow", fn->code[pc].pos, "numeric overflow: the result of `+` is not a finite f64");
+                    }
+                    set_f64(slots[fi.dst], r);
+                    ++pc;
+                    continue;
+                }
+                case FastOp::SubF64: {
+                    const double r = *std::get_if<double>(&slots[fi.a]) - *std::get_if<double>(&slots[fi.b]);
+                    if (!std::isfinite(r)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("overflow", fn->code[pc].pos, "numeric overflow: the result of `-` is not a finite f64");
+                    }
+                    set_f64(slots[fi.dst], r);
+                    ++pc;
+                    continue;
+                }
+                case FastOp::MulF64: {
+                    const double r = *std::get_if<double>(&slots[fi.a]) * *std::get_if<double>(&slots[fi.b]);
+                    if (!std::isfinite(r)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("overflow", fn->code[pc].pos, "numeric overflow: the result of `*` is not a finite f64");
+                    }
+                    set_f64(slots[fi.dst], r);
+                    ++pc;
+                    continue;
+                }
+                case FastOp::DivF64: {
+                    const double b = *std::get_if<double>(&slots[fi.b]);
+                    if (b == 0.0) [[unlikely]] { frame->pc = pc; fail("division", fn->code[pc].pos, "division by zero"); }
+                    const double r = *std::get_if<double>(&slots[fi.a]) / b;
+                    if (!std::isfinite(r)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("overflow", fn->code[pc].pos, "numeric overflow: the result of `/` is not a finite f64");
+                    }
+                    set_f64(slots[fi.dst], r);
+                    ++pc;
+                    continue;
+                }
+                case FastOp::NegF64:
+                    set_f64(slots[fi.dst], -(*std::get_if<double>(&slots[fi.a])));
+                    ++pc;
+                    continue;
+                case FastOp::ScaleMulF64: {
+                    const double r = *std::get_if<double>(&slots[fi.a]) * fi.imm.f64;
+                    if (!std::isfinite(r)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("overflow", fn->code[pc].pos, "numeric overflow: the unit conversion result is not a finite f64");
+                    }
+                    set_f64(slots[fi.dst], r);
+                    ++pc;
+                    continue;
+                }
+                case FastOp::LtI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) < *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::LeI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) <= *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GtI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) > *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GeI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) >= *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::EqI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) == *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::NeI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) != *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::LtU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) < *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::LeU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) <= *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GtU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) > *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GeU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) >= *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::EqU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) == *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::NeU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) != *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::LtF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) < *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::LeF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) <= *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GtF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) > *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GeF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) >= *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::EqF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) == *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::NeF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) != *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::NotBool:
+                    set_bool(slots[fi.dst], !(*std::get_if<bool>(&slots[fi.a])));
+                    ++pc; continue;
+                case FastOp::EqBool:
+                    set_bool(slots[fi.dst], *std::get_if<bool>(&slots[fi.a]) == *std::get_if<bool>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::NeBool:
+                    set_bool(slots[fi.dst], *std::get_if<bool>(&slots[fi.a]) != *std::get_if<bool>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::TextParseIntOk: {
+                    const bool ok = salus::text_parse_int_ok(*std::get_if<std::string>(&slots[fi.a]),
+                                                             static_cast<std::int32_t>(fi.imm.i64));
+                    set_bool(slots[fi.dst], ok);
+                    ++pc; continue;
+                }
+                case FastOp::TextParseIntValue: {
+                    const std::int64_t val = salus::text_parse_int_value(*std::get_if<std::string>(&slots[fi.a]),
+                                                                         static_cast<std::int32_t>(fi.imm.i64));
+                    switch (fi.imm.i64) {
+                    case 0: slots[fi.dst].emplace<std::uint8_t>(static_cast<std::uint8_t>(val)); break;
+                    case 1: slots[fi.dst].emplace<std::uint16_t>(static_cast<std::uint16_t>(val)); break;
+                    case 2: slots[fi.dst].emplace<std::uint32_t>(static_cast<std::uint32_t>(val)); break;
+                    case 3: set_i32(slots[fi.dst], static_cast<std::int32_t>(val)); break;
+                    case 4: slots[fi.dst].emplace<std::int64_t>(val); break;
+                    default: break;
+                    }
+                    ++pc; continue;
+                }
+                case FastOp::FieldRead: {
+                    const auto& obj = *std::get_if<ObjectHandle>(&slots[fi.a]);
+                    slots[fi.dst] = obj->children[fi.b];
+                    ++pc; continue;
+                }
+                case FastOp::GuardCheck:
+                    if (*std::get_if<bool>(&slots[fi.a])) [[likely]] {
+                        ++pc; continue;
+                    }
+                    frame->pc = pc;
+                    step();
+                    break;
+                case FastOp::BranchBool:
+                    pc = *std::get_if<bool>(&slots[fi.a]) ? fi.b : fi.dst;
+                    continue;
+                case FastOp::Jump:
+                    pc = fi.dst;
+                    continue;
+                case FastOp::RangeHasNext: {
+                    const auto& range = *std::get_if<I32Range>(&slots[fi.a]);
+                    set_bool(slots[fi.dst], range.first < range.past);
+                    ++pc; continue;
+                }
+                case FastOp::RangeTake: {
+                    auto& range = *std::get_if<I32Range>(&slots[fi.a]);
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(range.first++));
+                    ++pc; continue;
+                }
+                case FastOp::CallSimple: {
+                    const int limit = in_destructor_ > 0 ? destructor_call_limit : call_limit;
+                    const Index target = static_cast<Index>(fi.imm.i64);
+                    if (frames_.size() >= static_cast<std::size_t>(limit)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("recursion", fn->code[pc].pos,
+                             "recursion limit of " + std::to_string(limit) + " nested calls exceeded in `" +
+                                 image->functions[target].name + "`");
+                    }
+                    Value arg0, arg1;
+                    if (fi.argc >= 1) arg0 = slots[fi.a];
+                    if (fi.argc >= 2) arg1 = slots[fi.b];
+                    frame->pc = pc + 1;
+                    push_frame(*image, target, fi.dst, nullptr);
+                    Frame& callee_frame = frames_.back();
+                    if (fi.argc >= 1) callee_frame.slots[0] = std::move(arg0);
+                    if (fi.argc >= 2) callee_frame.slots[1] = std::move(arg1);
+                    break;
+                }
+                case FastOp::ReturnSimple: {
+                    Value ret = fi.argc ? std::move(slots[fi.a]) : Value{};
+                    const Index result_slot = frame->result_slot;
+                    pop_frame();
+                    if (frames_.empty()) {
+                        final_result_ = std::move(ret);
+                        return;
+                    }
+                    if (result_slot != none) frames_.back().slots[result_slot] = std::move(ret);
+                    break;
+                }
+                case FastOp::Fallback:
+                    frame->pc = pc;
+                    step();
+                    break;
+                }
+                break; // reload frame pointers after CallSimple / ReturnSimple / Fallback
+            }
+        }
+    }
+
     // 이 호출이 추가한 프레임 범위만 되감는다. 언와인드 중 또 실패하면 이중 패닉 경로로 처리한다.
     // 정상 경로의 매 명령어마다 try/catch 프레임 진입 비용을 피하기 위해 루프 바깥에 둔다.
     void run_frames(std::size_t base) {
         try {
-            while (frames_.size() > base) {
-                step();
+            if (!hits_ && !debugger_) {
+                run_fast(base);
+            } else {
+                while (frames_.size() > base) {
+                    step();
+                }
             }
         } catch (const Diagnostic& d) {
             if (unwinding_ > 0) {
@@ -700,7 +1284,13 @@ private:
     }
 
     void make_object(Frame& frame, const Instruction& inst, std::size_t count) {
-        auto object = std::make_shared<Object>();
+        ObjectHandle object;
+        if (!object_pool_.empty()) {
+            object = std::move(object_pool_.back());
+            object_pool_.pop_back();
+        } else {
+            object = std::make_shared<Object>();
+        }
         object->origin = frame.image;
         object->retained = frame.retained;
         object->type = frame.function->slots.at(inst.dst);

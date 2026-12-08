@@ -8434,7 +8434,9 @@ public:
                                    coop::Scheduler& scheduler, const Function& fn,
                                    std::vector<Value> args, Position pos, bool mask_output = false) {
         Interpreter interpreter(analysis, in, out, audit, scheduler, mask_output);
-        const Value result = co_await interpreter.call(fn, std::move(args), pos);
+        const Value result = interpreter.is_sync_fn(fn)
+            ? interpreter.call_sync(fn, std::move(args), pos)
+            : co_await interpreter.call(fn, std::move(args), pos);
         const auto& type = analysis.signatures.at(&fn).result;
         const int value = is_main_result(type) ? result.object->slots.front().integer : result.integer;
         interpreter.drain(0);
@@ -8607,7 +8609,10 @@ private:
     }
 
     // 영역의 정상 종료다.
-    void drain(std::size_t mark) { release_all(take_from(mark)); }
+    void drain(std::size_t mark) {
+        if (mark >= owned_.size()) return;
+        release_all(take_from(mark));
+    }
 
     // `mark`에서 시작하는 영역을 벗어나는 패닉에 대해 핸들러에서 호출된다.
     void unwind_scope(const Diagnostic& d, std::size_t mark) {
@@ -8674,7 +8679,7 @@ private:
         borrowed.object = self;
         env.locals.emplace("self", std::move(borrowed));
         // 소멸자는 정적으로 동기적이므로 절대 중단되지 않는다.
-        invoke(destructor, env, frame).sync();
+        invoke_sync(destructor, env, frame);
     }
 
     // 결과는 본문 정리와 사후 조건 동안 매개변수 아래에서 보호되며,
@@ -8732,7 +8737,7 @@ private:
     // 계약 술어는 정적으로 동기적이므로 절대 중단되지 않는다.
     bool condition(const Expr& predicate, Env& env) {
         const std::size_t temps = owned_.size();
-        const bool holds = eval(predicate, env).sync().boolean;
+        const bool holds = eval_sync(predicate, env).boolean;
         drain(temps);
         return holds;
     }
@@ -10000,6 +10005,616 @@ private:
         return compare_scalar("==", scalar_storage_kind(*payload), *a, *b);
     }
 
+    // -- 동기 AST 고속 경로(코루틴 프레임 힙 할당 제거) -----------------------
+
+    bool is_sync_expr(const Expr& e, std::unordered_set<const Function*>& visiting) {
+        switch (e.kind) {
+        case Expr::Kind::Scope:
+        case Expr::Kind::Timeout:
+        case Expr::Kind::Await:
+        case Expr::Kind::AsyncMove:
+            return false;
+        case Expr::Kind::For:
+            if (e.for_await) return false;
+            break;
+        default:
+            break;
+        }
+        const auto it = analysis_.exprs.find(&e);
+        if (it != analysis_.exprs.end()) {
+            const ExprInfo& meta = it->second;
+            if (meta.builtin == Builtin::SleepUntil || meta.builtin == Builtin::TaskSupervise) return false;
+            switch (meta.method) {
+            case Method::Spawn:
+            case Method::SpawnJob:
+            case Method::ChannelSend:
+            case Method::ChannelRecv:
+            case Method::NextJob:
+            case Method::AtomicLoad:
+            case Method::AtomicStore:
+            case Method::VecRetain:
+                return false;
+            default:
+                break;
+            }
+            if (meta.callee != nullptr) {
+                if (meta.callee->is_async) return false;
+                if (!visiting.contains(meta.callee) && !is_sync_fn_impl(*meta.callee, visiting)) return false;
+            }
+        }
+        for (const Expr& arg : e.args) {
+            if (!is_sync_expr(arg, visiting)) return false;
+        }
+        for (const Statement& st : e.body) {
+            if (!is_sync_stmt(st, visiting)) return false;
+        }
+        return true;
+    }
+
+    bool is_sync_stmt(const Statement& st, std::unordered_set<const Function*>& visiting) {
+        for (const Expr& v : st.values) {
+            if (!is_sync_expr(v, visiting)) return false;
+        }
+        return true;
+    }
+
+    bool is_sync_fn_impl(const Function& fn, std::unordered_set<const Function*>& visiting) {
+        if (fn.is_async) return false;
+        const auto cached = sync_fn_cache_.find(&fn);
+        if (cached != sync_fn_cache_.end()) return cached->second;
+        visiting.insert(&fn);
+        bool ok = true;
+        for (const Statement& st : fn.body) {
+            if (!is_sync_stmt(st, visiting)) { ok = false; break; }
+        }
+        visiting.erase(&fn);
+        sync_fn_cache_.emplace(&fn, ok);
+        return ok;
+    }
+
+    bool is_sync_fn(const Function& fn) {
+        if (fn.is_async) return false;
+        const auto cached = sync_fn_cache_.find(&fn);
+        if (cached != sync_fn_cache_.end()) return cached->second;
+        std::unordered_set<const Function*> visiting;
+        return is_sync_fn_impl(fn, visiting);
+    }
+
+    Value call_sync(const Function& fn, std::vector<Value> args, Position pos) {
+        const Depth depth(depth_, fn, pos, cleanup_calls_ ? call_limit + cleanup_call_reserve : call_limit);
+        const std::size_t frame = owned_.size();
+        Env env;
+        const auto& parameters = analysis_.signatures.at(&fn).params;
+        for (std::size_t i = 0; i < fn.params.size(); ++i) {
+            if (!is_live_handle_borrow(fn.params[i].type.name) && !parameters[i].shared_structure)
+                adopt(args[i]);
+            env.locals.emplace(fn.params[i].name, std::move(args[i]));
+        }
+        return invoke_sync(fn, env, frame);
+    }
+
+    Value invoke_sync(const Function& fn, Env& env, std::size_t frame) {
+        returns_.emplace_back();
+        struct Pop {
+            std::vector<Owned>& returns;
+            ~Pop() { returns.pop_back(); }
+        } pop{returns_};
+        try {
+            for (const Contract& clause : fn.contracts) {
+                if (clause.kind == Contract::Kind::Pre && !condition(clause.predicate, env)) {
+                    fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
+                }
+            }
+            Value result;
+            try {
+                Env body{&env, {}};
+                result = eval_block_sync(fn.body, body);
+                const Type& result_type = analysis_.signatures.at(&fn).result;
+                if (!result.object && is_unit_result(result_type))
+                    result = make_variant(result_type.structure, 0, {});
+                adopt_at(frame, result);
+            } catch (FunctionReturn& returned) {
+                result = std::move(returned.value);
+                const Owned pending = std::exchange(returns_.back(), Owned{});
+                if (result.object) {
+                    owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(frame), pending);
+                }
+            }
+            for (const Contract& clause : fn.contracts) {
+                if (clause.kind != Contract::Kind::Post) continue;
+                Env predicate_scope{&env, {}};
+                if (!clause.binding.empty()) predicate_scope.locals.emplace(clause.binding, result);
+                if (!condition(clause.predicate, predicate_scope)) {
+                    fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
+                }
+            }
+            drain(frame + (result.object ? 1 : 0));
+            return result;
+        } catch (const coop::Cancelled&) {
+            drain(frame);
+            throw;
+        } catch (const Diagnostic& d) {
+            const Owned pending = std::exchange(returns_.back(), Owned{});
+            unwind_scope(d, frame);
+            if (pending.object) unwind_all({pending});
+            throw;
+        }
+    }
+
+    Value eval_block_sync(const std::vector<Statement>& statements, Env& env) {
+        const std::size_t mark = owned_.size();
+        try {
+            Value result;
+            for (const Statement& st : statements) {
+                const std::size_t temps = owned_.size();
+                switch (st.kind) {
+                case Statement::Kind::LocalStructure:
+                case Statement::Kind::LocalFunction:
+                    break;
+                case Statement::Kind::Let: {
+                    Value v = eval_sync(st.values.front(), env);
+                    bind(st, env, temps, std::move(v));
+                    break;
+                }
+                case Statement::Kind::LetElse: {
+                    Value subject = eval_sync(st.values.front(), env);
+                    if (const Pattern* p = selected(st.patterns, subject)) {
+                        drain(project(*p, subject, env, temps, false));
+                    } else {
+                        drain(temps);
+                        eval_sync(st.values.at(1), env);
+                        throw std::logic_error("checked let-else failure block returned");
+                    }
+                    break;
+                }
+                case Statement::Kind::Expression: {
+                    eval_sync(st.values.front(), env);
+                    drain(temps);
+                    break;
+                }
+                case Statement::Kind::Return: {
+                    Value value;
+                    if (!st.values.empty()) value = eval_sync(st.values.front(), env);
+                    return_value(std::move(value));
+                }
+                case Statement::Kind::Tail:
+                    result = eval_sync(st.values.front(), env);
+                    break;
+                }
+            }
+            adopt_at(mark, result);
+            drain(mark + (result.object ? 1 : 0));
+            return result;
+        } catch (FunctionReturn&) {
+            drain(mark);
+            throw;
+        } catch (LoopJump) {
+            drain(mark);
+            throw;
+        } catch (const coop::Cancelled&) {
+            drain(mark);
+            throw;
+        } catch (const Diagnostic& d) {
+            unwind_scope(d, mark);
+            throw;
+        }
+    }
+
+    Value borrow_sync(const Expr& e, Env& env) {
+        const ExprInfo& meta = info(e);
+        if (meta.variant || meta.constant || meta.explicit_nonfinite) return eval_sync(e, env);
+        switch (e.kind) {
+        case Expr::Kind::Name:
+            if (const Local* local = env.find(e.text)) return local->value;
+            fail(e.pos, "E_RUNTIME", "no value for checked binding `" + e.text + "`");
+        case Expr::Kind::Field: {
+            const Value receiver = borrow_sync(e.args[0], env);
+            return receiver.object->slots.at(meta.field_index);
+        }
+        default:
+            return eval_sync(e, env);
+        }
+    }
+
+    Value eval_while_sync(const Expr& e, Env& env) {
+        const std::size_t mark = owned_.size();
+        const bool is_while_let = e.kind == Expr::Kind::WhileLet;
+        for (;;) {
+            try {
+                Value subject = eval_sync(e.args.front(), env);
+                if (is_while_let) {
+                    Env local{&env, {}};
+                    const Pattern* p = selected(e.arms.front().patterns, subject);
+                    if (!p) { drain(mark); break; }
+                    drain(project(*p, subject, local, mark, false));
+                    eval_sync(e.args.back(), local);
+                } else {
+                    drain(mark);
+                    if (!subject.boolean) break;
+                    eval_sync(e.args.back(), env);
+                }
+            } catch (LoopJump jump) {
+                drain(mark);
+                if (jump == LoopJump::Break) break;
+                continue;
+            }
+            drain(mark);
+        }
+        return Value{};
+    }
+
+    Value eval_for_sync(const Expr& e, Env& env) {
+        const std::size_t base = owned_.size();
+        const Expr& iterable = e.args.front();
+        const Type& type = info(iterable).type;
+        const bool shared = type.shared_structure;
+        Value sequence = eval_sync(iterable, env);
+        if (!shared) adopt_at(base, sequence);
+        const std::size_t iteration = base + (sequence.object && !shared ? 1 : 0);
+        drain(iteration);
+        const auto& patterns = e.arms.front().patterns;
+        const bool range = type.kind == Kind::Range;
+        if (shared) sequence.object->retain_gap.finish(sequence.object->slots);
+        const std::int64_t past = range ? sequence.range.past : shared ?
+            static_cast<std::int64_t>(sequence.object->slots.size()) : type.length;
+        // 단순 `for x in a..b` 루프는 반복마다 Env 해시맵을 재할당하지 않고 바인딩 슬롯을 재사용한다.
+        const bool simple_range_binding = range && patterns.size() == 1 &&
+            patterns.front().kind == Pattern::Kind::Binding && !patterns.front().contextual_none;
+        if (simple_range_binding) {
+            Env local{&env, {}};
+            Local& iter_local = local.locals.emplace(patterns.front().path, Local(Value{}, iteration)).first->second;
+            for (std::int64_t i = sequence.range.first; i < past; ++i) {
+                iter_local.value.integer = static_cast<std::int32_t>(i);
+                try {
+                    eval_sync(e.args.back(), local);
+                } catch (LoopJump jump) {
+                    drain(iteration);
+                    if (jump == LoopJump::Break) break;
+                    continue;
+                }
+                drain(iteration);
+            }
+            drain(base);
+            return Value{};
+        }
+        for (std::int64_t i = range ? sequence.range.first : 0; i < past; ++i) {
+            Value item;
+            if (range) {
+                item.integer = static_cast<std::int32_t>(i);
+            } else if (shared) {
+                item = sequence.object->slots.at(static_cast<std::size_t>(i));
+            } else if (sequence.object) {
+                item = std::exchange(sequence.object->slots.at(static_cast<std::size_t>(i)), Value{});
+                adopt(item);
+            } else {
+                item = sequence.items->at(sequence.items->size() == 1 ? 0 : static_cast<std::size_t>(i));
+            }
+            Env local{&env, {}};
+            const Pattern* pattern = selected(patterns, item);
+            if (!pattern) throw std::logic_error("checked for pattern did not match");
+            drain(project(*pattern, item, local, iteration, shared));
+            try {
+                eval_sync(e.args.back(), local);
+            } catch (LoopJump jump) {
+                drain(iteration);
+                if (jump == LoopJump::Break) break;
+                continue;
+            }
+            drain(iteration);
+        }
+        drain(base);
+        return Value{};
+    }
+
+    Value eval_match_sync(const Expr& e, Env& env) {
+        const std::size_t head = owned_.size();
+        Value subject = eval_sync(e.args.front(), env);
+        const bool conditional = e.kind == Expr::Kind::IfLet;
+        const bool shared = info(e.args.front()).type.shared_structure;
+        for (const MatchArm& arm : e.arms) {
+            const Pattern* p = selected(arm.patterns, subject);
+            if (!p) continue;
+            if (conditional && &arm == &e.arms.back()) drain(head);
+            const auto pat_it = analysis_.patterns.find(p);
+            const bool has_bindings = pat_it != analysis_.patterns.end() && !pat_it->second.bindings.empty();
+            if (!arm.guard && !has_bindings) {
+                Value result = eval_sync(e.args[arm.value], env);
+                if (conditional) {
+                    adopt_at(head, result);
+                    drain(head + (result.object ? 1 : 0));
+                }
+                return result;
+            }
+            Env local{&env, {}};
+            if (arm.guard) {
+                project(*p, subject, local, owned_.size(), true);
+                const Value guard = eval_sync(e.args[*arm.guard], local);
+                if (!guard.boolean) continue;
+            }
+            const std::size_t mark = conditional ? head : owned_.size();
+            project(*p, subject, local, owned_.size(), shared);
+            Value result = eval_sync(e.args[arm.value], local);
+            if (conditional || has_bindings) {
+                adopt_at(mark, result);
+                drain(mark + (result.object ? 1 : 0));
+            }
+            return result;
+        }
+        throw std::logic_error("checked exhaustive match has no matching arm");
+    }
+
+    Value eval_binary_sync(const Expr& e, Env& env, std::string_view op, Kind result) {
+        const Type& operand_type = info(e.args[0]).type;
+        if (is_option(operand_type)) {
+            const Value left = borrow_sync(e.args[0], env);
+            const Value right = borrow_sync(e.args[1], env);
+            Value out;
+            out.boolean = equal_options(operand_type, left, right) == (op == "==");
+            return out;
+        }
+        const Value left = eval_sync(e.args[0], env);
+        if (is_short_circuit(op)) {
+            if ((op == "&&" && !left.boolean) || (op == "||" && left.boolean)) return left;
+            return eval_sync(e.args[1], env);
+        }
+        const Value right = eval_sync(e.args[1], env);
+        const Kind operand = scalar_storage_kind(operand_type);
+        if (operand == Kind::Affine) {
+            Value p;
+            p.xyz = {-right.xyz[0], -right.xyz[1], right.xyz[2]};
+            return p;
+        }
+        Value v;
+        if (result == Kind::Bool) {
+            v.boolean = compare_scalar(op, operand, left, right);
+            return v;
+        }
+        if (result == Kind::Int32) {
+            v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
+            return v;
+        }
+        if (result == Kind::Float32) {
+            if (op == "/" && right.number32 == 0.0f) fail(e.pos, "E_RUNTIME", "division by zero");
+            v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), e.pos,
+                                "the result of `" + std::string(op) + "`");
+            return v;
+        }
+        if (op == "+") v.number = left.number + right.number;
+        else if (op == "-") v.number = left.number - right.number;
+        else if (op == "*") v.number = left.number * right.number;
+        else {
+            if (right.number == 0.0) fail(e.pos, "E_RUNTIME", "division by zero");
+            v.number = left.number / right.number;
+        }
+        v.number = finite(v.number, e.pos, "the result of `" + std::string(op) + "`");
+        return v;
+    }
+
+    Value eval_call_sync(const Expr& e, const ExprInfo& meta, Env& env) {
+        if (meta.builtin == Builtin::BoundedRangeFromStr) {
+            const Value input = eval_sync(e.args.front(), env);
+            const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
+            int scalar_kind = 3;
+            switch (range.base.kind) {
+            case Kind::UInt8: scalar_kind = 0; break;
+            case Kind::UInt16: scalar_kind = 1; break;
+            case Kind::UInt32: scalar_kind = 2; break;
+            case Kind::Int32: scalar_kind = 3; break;
+            case Kind::Int64: scalar_kind = 4; break;
+            default: break;
+            }
+            const auto parsed = parse_decimal_scalar(input.text, scalar_kind);
+            if (!parsed) {
+                return make_variant(meta.type.structure, 1,
+                                    {make_variant(parse_error_type().structure, 0, {})});
+            }
+            if (!std::get<RangeBounds<std::int64_t>>(range.bounds).contains(*parsed)) {
+                return make_variant(meta.type.structure, 1,
+                                    {make_variant(parse_error_type().structure, 1, {})});
+            }
+            Value scalar;
+            switch (range.base.kind) {
+            case Kind::UInt8: scalar.u8 = static_cast<std::uint8_t>(*parsed); break;
+            case Kind::UInt16: scalar.u16 = static_cast<std::uint16_t>(*parsed); break;
+            case Kind::UInt32: scalar.u32 = static_cast<std::uint32_t>(*parsed); break;
+            case Kind::Int32: scalar.integer = static_cast<std::int32_t>(*parsed); break;
+            case Kind::Int64: scalar.i64 = *parsed; break;
+            default: break;
+            }
+            return make_variant(meta.type.structure, 0, {scalar});
+        }
+        if (meta.builtin == Builtin::None && meta.callee != nullptr && !meta.closure &&
+            meta.default_arguments.empty() && !meta.arc_receiver && !meta.discarded_async_call) {
+            std::vector<Value> args(e.args.size());
+            for (std::size_t i = 0; i < e.args.size(); ++i) {
+                const Expr& arg = e.args[i];
+                const Type& type = info(arg).type;
+                if ((i == 0 && meta.callee->borrowed_receiver()) || (type.kind == Kind::Closure && type.shared_structure) ||
+                    (i < meta.borrowed_args.size() && meta.borrowed_args[i])) {
+                    args[meta.argument_slot(i)] = borrow_sync(arg, env);
+                } else {
+                    args[meta.argument_slot(i)] = eval_sync(arg, env);
+                }
+            }
+            return call_sync(*meta.callee, std::move(args), e.pos);
+        }
+        return eval_call(e, meta, env).sync();
+    }
+
+    Value eval_sync(const Expr& e, Env& env) {
+        const ExprInfo& meta = info(e);
+        if (meta.variant) return eval(e, env).sync();
+        if (meta.unit_result_argument) return eval_sync(e.args.front(), env);
+        if (meta.i64_literal) { Value v; v.i64 = *meta.i64_literal; return v; }
+        if (meta.f32_literal) { Value v; v.number32 = *meta.f32_literal; return v; }
+        if (meta.unsigned_literal) return make_unsigned(*meta.unsigned_literal, scalar_storage_kind(meta.type));
+        if (meta.i32_literal) { Value v; v.integer = *meta.i32_literal; return v; }
+        if (meta.constant || meta.explicit_nonfinite) {
+            Value v;
+            if (const auto* number = std::get_if<double>(&meta.constant_scalar)) v.number = *number;
+            else if (const auto* number = std::get_if<float>(&meta.constant_scalar)) v.number32 = *number;
+            else if (const auto* boolean = std::get_if<bool>(&meta.constant_scalar)) v.boolean = *boolean;
+            else v.text = std::get<std::string>(meta.constant_scalar);
+            return v;
+        }
+        switch (e.kind) {
+        case Expr::Kind::Unit:
+            return Value{};
+        case Expr::Kind::Boolean: {
+            Value v;
+            v.boolean = e.text == "true";
+            return v;
+        }
+        case Expr::Kind::Number: {
+            Value v;
+            if (meta.type.kind == Kind::Float32) v.number32 = finite(meta.number32, e.pos, "the numeric literal");
+            else v.number = finite(meta.number, e.pos, "the numeric literal");
+            return v;
+        }
+        case Expr::Kind::String:
+        case Expr::Kind::CodeLiteral: {
+            Value v;
+            v.text = e.kind == Expr::Kind::String ? e.text : e.args.front().text;
+            return v;
+        }
+        case Expr::Kind::Name: {
+            Value v = borrow_sync(e, env);
+            if (!meta.type.shared_structure) adopt(v);
+            return v;
+        }
+        case Expr::Kind::Field: {
+            const Value receiver = borrow_sync(e.args[0], env);
+            return take_field(receiver.object->slots.at(meta.field_index));
+        }
+        case Expr::Kind::If: {
+            const Value test = eval_sync(e.args[0], env);
+            if (test.boolean) return eval_sync(e.args[1], env);
+            if (e.args.size() == 3) return eval_sync(e.args[2], env);
+            return Value{};
+        }
+        case Expr::Kind::Match:
+        case Expr::Kind::IfLet:
+            return eval_match_sync(e, env);
+        case Expr::Kind::While:
+        case Expr::Kind::WhileLet:
+            return eval_while_sync(e, env);
+        case Expr::Kind::For:
+            return eval_for_sync(e, env);
+        case Expr::Kind::Range: {
+            const Value first = eval_sync(e.args[0], env);
+            const Value end = eval_sync(e.args[1], env);
+            Value result;
+            result.range = I32Range::bounded(first.integer, end.integer, is_inclusive_range(e.text));
+            return result;
+        }
+        case Expr::Kind::Break:
+            if (!e.args.empty()) {
+                Value value = eval_sync(e.args.front(), env);
+                if (value.object) break_owner_ = Owned{value.object, claim(*value.object)};
+                break_value_ = std::move(value);
+            }
+            throw LoopJump::Break;
+        case Expr::Kind::Continue:
+            throw LoopJump::Continue;
+        case Expr::Kind::Return: {
+            Value value;
+            if (!e.args.empty()) value = eval_sync(e.args.front(), env);
+            return_value(std::move(value));
+        }
+        case Expr::Kind::Block: {
+            bool needs_scope = false;
+            for (const Statement& st : e.body) {
+                if (st.kind == Statement::Kind::Let || st.kind == Statement::Kind::LetElse) {
+                    needs_scope = true;
+                    break;
+                }
+            }
+            if (!needs_scope) return eval_block_sync(e.body, env);
+            Env local{&env, {}};
+            return eval_block_sync(e.body, local);
+        }
+        case Expr::Kind::Unary: {
+            if (e.text == "&") {
+                if (meta.type.kind == Kind::Text) return eval_sync(e.args.front(), env);
+                if (meta.type.shared_structure) return borrow_sync(e.args.front(), env);
+                Value reference;
+                auto& owner = env.find(e.args.front().text)->value;
+                reference.cell_ref = owner.cell_ref ? owner.cell_ref : &owner.integer;
+                return reference;
+            }
+            Value v = eval_sync(e.args[0], env);
+            if (e.text == "*") return v;
+            if (e.text == "!") v.boolean = !v.boolean;
+            else if (e.text == "-") {
+                if (meta.type.kind == Kind::Int32) v.integer = eval_i32('-', 0, v.integer, e.pos);
+                else if (meta.type.kind == Kind::Float32) v.number32 = -v.number32;
+                else v.number = -v.number;
+            }
+            return v;
+        }
+        case Expr::Kind::Binary:
+            return eval_binary_sync(e, env, e.text, meta.type.kind);
+        case Expr::Kind::Assign: {
+            const Expr& target = e.args.front();
+            Value next;
+            if (e.text == "=") next = eval_sync(e.args[1], env);
+            else next = eval_binary_sync(e, env, std::string_view(e.text).substr(0, 1), info(target).type.kind);
+            if (target.kind == Expr::Kind::Field) {
+                const Value receiver = borrow_sync(target.args.front(), env);
+                auto& parent = *receiver.object;
+                if (next.object) next.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
+                if (old.object) release(Owned{old.object, parent.children});
+                return Value{};
+            }
+            Local& local = *env.find(target.text);
+            if (next.object) {
+                release(std::exchange(owned_.at(local.owner_slot), Owned{}));
+                owned_.at(local.owner_slot) = Owned{next.object, claim(*next.object)};
+            }
+            local.value = std::move(next);
+            return Value{};
+        }
+        case Expr::Kind::Cast: {
+            Value v = eval_sync(e.args[0], env);
+            const Kind source = info(e.args[0]).type.kind;
+            if (source == Kind::Float32) {
+                if (meta.type.kind == Kind::Number) v.number = v.number32;
+                return v;
+            }
+            if (meta.i32_scale != 1) {
+                v.integer = eval_i32_scale(v.integer, meta.i32_scale, e.pos);
+                return v;
+            }
+            if (meta.type.kind == Kind::Int64) {
+                v.i64 = eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos);
+                return v;
+            }
+            if (is_unsigned_integer(source)) {
+                const auto value = unsigned_value(v, source);
+                if (is_unsigned_integer(meta.type.kind)) return make_unsigned(value, meta.type.kind);
+                if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(value);
+                if (meta.type.kind == Kind::Number) v.number = value;
+                if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(value);
+                return v;
+            }
+            if (source == Kind::Int32) {
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(v.integer);
+                return v;
+            }
+            if (meta.type.kind == Kind::Number) {
+                v.number = finite(convert_unit_value(v.number, meta.number, meta.offset), e.pos,
+                                  "the unit conversion result");
+            }
+            return v;
+        }
+        case Expr::Kind::Call:
+            return eval_call_sync(e, meta, env);
+        default:
+            return eval(e, env).sync();
+        }
+    }
+
     const Analysis& analysis_;
     std::istream& in_;
     std::ostream& out_;
@@ -10014,6 +10629,7 @@ private:
     Owned break_owner_{};        // 그 값의 소유 부분이다. 빠져나가는 블록의 정리에서 제외된다.
     int unwinding_ = 0;         // 패닉이 되감기는 동안 0이 아니다.
     int cleanup_calls_ = 0;      // 현재 호출 스택에 있는 소멸자이다.
+    std::unordered_map<const Function*, bool> sync_fn_cache_;
 };
 
 // 모듈 표현식 메타데이터는 모듈만큼 오래 유지된다. 콘솔 셀의
