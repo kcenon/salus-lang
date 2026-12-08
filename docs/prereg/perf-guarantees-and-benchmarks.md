@@ -20,22 +20,36 @@
 python3 -IB tests/perf/test_perf_guarantees.py compiler/prototype/build/salus -v
 ```
 
-## 2. 컴파일러·런타임 핫 경로 최적화
+## 2. 컴파일러·런타임 핫 경로 및 구조적 최적화
+
+### 2.1 초기 핫 경로 최적화 (`#123`)
 
 - **LLVM 패닉 경로 `cold noreturn` 힌트** ([mir_llvm.cpp](../../compiler/prototype/mir_llvm.cpp)): `@salus_fail`·`@salus_raise` 선언과 REPL 내부 `@salus_fail` 정의에 `cold noreturn`을 추가해 LLVM `-O2`가 모든 오버플로·0나눗셈·유한성 검사 분기에서 정상 경로 우선으로 코드 배치와 레지스터 할당을 수행하도록 개선했다.
-- **MIR VM 핫 루프 및 프레임 슬롯 풀링** ([mir_vm.cpp](../../compiler/prototype/mir_vm.cpp)):
-  1. `run_frames()`에서 매 명령어(`step()`)마다 들어가던 `try/catch`를 `while` 루프 바깥으로 이동했다(예외가 발생하면 항상 되감고 재전파하므로 의미 동일).
-  2. `checked_i32()`를 인라인 64비트 연산 + 느린 패닉 헬퍼(`i32_fail`)로 전환해 정상 정수 산술 경로의 외부 호출과 `try/catch`를 제거했다.
-  3. `is_arithmetic()`·`compare()`의 문자열 비교를 길이·첫 문자 분기로 단순화했다.
-  4. `Machine::slot_pool_`을 도입하고 `Op::Call`에서 임시 `arguments` 벡터 할당 없이 호출 대상 프레임 슬롯에 직접 적재해 함수 호출당 힙 할당·해제를 제거했다.
+- **MIR VM 프레임 슬롯 풀링 및 인라인 `i32` 검사** ([mir_vm.cpp](../../compiler/prototype/mir_vm.cpp)): `run_frames()` 루프 외부 `try/catch` 이동, `checked_i32()` 64비트 인라인 연산, `Machine::slot_pool_` 도입.
 
-최적화 전후 비교(같은 머신 `Darwin arm64`, 5회 중앙값, warmup 제외):
+### 2.2 구조적 실행기 최적화 (`perf/structural-vm-ast-compiler-opt`)
 
-| 워크로드 | 최적화 전 MIR (`e6b7547`) | 최적화 후 MIR | 변화 |
-| --- | ---: | ---: | ---: |
-| `unit_loop` (200,000회 `f64[mg]`) | 33.29 ms | 32.41 ms | -2.6% |
-| `int_arith` (200,000회 검사된 `i32`) | 46.53 ms | 45.37 ms | -2.5% |
-| `call_loop` (50,000회 함수 호출) | 19.40 ms | 15.94 ms | -17.8% |
+기능·안전 목표(`CL-06` 오버플로/0나눗셈 검사, `std::isfinite` 검사, RAII 소멸 순서, 재귀 깊이 한도, 디버거·`--trace-mir` 관측성)를 100% 유지하면서 세 실행 계층의 구조적 병목을 제거했다.
+
+- **MIR VM 사전 디코딩 바이트코드 캐시 + 객체 풀** ([mir_vm.cpp](../../compiler/prototype/mir_vm.cpp)):
+  1. `Function::code`를 최초 실행 시 24바이트 고정 크기 `FastInst`(`FastOp`) 배열로 지연 컴파일해 `fast_cache_`에 캐싱한다. 디버거(`debugger_`)와 MIR 추적(`hits_`)이 비활성인 일반 실행 경로에서 `run_fast()`가 `frames_.back()`/`std::string` 연산자 비교/`std::vector::at()`/불필요한 `std::variant` 재구성을 제거하고 슬롯을 제자리(`set_i32`/`set_f64`/`set_bool`) 갱신한다.
+  2. 스칼라 산술·비교(`I32`/`U16`/`F64`/`Bool`), 단위 `Scale`, `Branch`/`Jump`, `RangeHasNext`/`RangeTake`, `TextParseIntOk`/`TextParseIntValue`, `Field`, `Guard`, `CallSimple`/`ReturnSimple`을 전용 opcode로 처리하고 그 외 명령은 기존 `step()`으로 안전하게 폴백한다.
+  3. `Machine::object_pool_`을 도입해 소멸 완료된 단독 참조(`use_count() == 1`) `Object`와 `children` 버퍼 용량을 재사용해 열거형/구조체 생성·해제 루프의 힙 할당을 제거했다.
+- **AST 인터프리터 동기 고속 경로 (`eval_sync` / `call_sync`)** ([engine.cpp](../../compiler/prototype/engine.cpp)):
+  1. `is_sync_fn()`이 함수 AST와 호출 그래프에 중단점(`Scope`, `Timeout`, `Await`, `for await`, `SleepUntil`, `TaskSupervise`, `Spawn*`, `Channel*`, `NextJob`, `Atomic*`)이 없음을 정적으로 검증·캐싱(`sync_fn_cache_`)한다.
+  2. 동기 함수는 C++20 코루틴(`coop::Routine<Value>`) 프레임 힙 할당 없이 C++ 호출 스택에서 직접 실행(`call_sync`→`invoke_sync`→`eval_block_sync`→`eval_sync`)하며, 단순 `while`/`for x in a..b`/`Block`(바인딩 없음)/`match`(가드·바인딩 없음)에서 반복당 `Env` 해시맵 할당과 빈 `drain()` 호출을 제거했다.
+- **LLVM IR 이미터 문자열 할당 절감** ([mir_llvm.cpp](../../compiler/prototype/mir_llvm.cpp)): `line()`·`start_block()`·`store()`를 `std::string_view` 기반으로 전환하고 `load()`/`store()`를 출력 스트림에 직접 기록하며, 모듈 결합 시 `body.str()` 복사 대신 C++20 `body.view()`를 사용한다.
+
+### 2.3 구조적 최적화 전후 비교 (`56b3e02` 기준선 대비, `Darwin arm64`, 7회 중앙값, warmup 제외)
+
+| 워크로드 | AST 전 → 후 (변화) | MIR 전 → 후 (변화) | Native `-O2` (후) | MIR/Nat (후) | AST/Nat (후) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `unit_loop` (200k `f64[mg]`) | 326.64 → **56.68 ms** (**-82.6%**) | 33.22 → **11.55 ms** (**-65.2%**) | 6.69 ms | 1.73x | 8.47x |
+| `int_arith` (200k `i32`) | 456.16 → **86.39 ms** (**-81.1%**) | 45.52 → **15.73 ms** (**-65.4%**) | 7.10 ms | 2.22x | 12.17x |
+| `call_loop` (50k calls) | 152.89 → **36.92 ms** (**-75.9%**) | 15.73 → **10.17 ms** (**-35.3%**) | 6.88 ms | 1.48x | 5.37x |
+| `range_deserialize` (20k `from_str`) | 43.20 → **17.06 ms** (**-60.5%**) | 16.43 → **11.07 ms** (**-32.6%**) | 9.94 ms | 1.11x | 1.72x |
+
+검증 근거: `python3 -IB tools/lint.py` (44파일, 경고 0건), `tests/perf/test_perf_guarantees.py` (14/14 통과), `tests/g2/test_native_lifecycle_asan.py` (3/3 통과), `tests/g2/test_engines.py` (108건, 107 통과 / 1 건너뜀, 0 실패), `tools/verify.py --fast` (43단계 + 검수 사례 55/55 통과). Linux x86-64 및 Rust CI 단계는 로컬 macOS arm64 환경에서 미실행.
 
 ## 3. 3-엔진·병렬 풀·컴파일러 처리량 기준선 (`tools/bench.py`)
 
