@@ -1613,6 +1613,146 @@ int bindgen_command(int argc, char** argv) {
     return exit_ok;
 }
 
+int sbom_command(int argc, char** argv) {
+    int i = 2;
+    if (i < argc && std::string_view(argv[i]) == "--json") ++i;
+    if (i != argc - 1) return usage_error("expected sbom [--json] FILE.salproj|FILE.sal");
+    const std::string raw_arg = argv[i];
+    const std::string target = entry_file(raw_arg);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+
+        std::vector<salus::project::LockedPackage> locked;
+        const auto lock_path = std::filesystem::path(raw_arg).parent_path() / "salus.lock";
+        std::error_code ec;
+        if (std::filesystem::exists(lock_path, ec) && !ec) {
+            locked = salus::project::verify_lockfile(lock_path.string());
+        }
+
+        std::cout << "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"version\":1,\"components\":[";
+        bool first = true;
+        for (const auto& f : files) {
+            if (!first) std::cout << ',';
+            first = false;
+            std::cout << "{\"type\":\"library\",\"name\":" << json_escape(std::filesystem::path(f.path).filename().string())
+                      << ",\"scope\":\"required\",\"hashes\":[{\"alg\":\"BLAKE2b-256\",\"content\":"
+                      << json_escape(salus::replay::source_digest(f.text)) << "}]}";
+        }
+        for (const auto& p : locked) {
+            if (!first) std::cout << ',';
+            first = false;
+            std::cout << "{\"type\":\"library\",\"name\":" << json_escape(p.name)
+                      << ",\"scope\":\"soup\",\"hashes\":[{\"alg\":\"BLAKE2b-256\",\"content\":"
+                      << json_escape(p.digest) << "}]}";
+        }
+        std::cout << "]}\n";
+        return exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
+int provenance_command(int argc, char** argv) {
+    std::string binary_path;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--json") { ++i; }
+        else if (flag == "-b" && binary_path.empty() && i + 2 < argc) { binary_path = argv[i + 1]; i += 2; }
+        else break;
+    }
+    if (binary_path.empty() || i != argc - 1)
+        return usage_error("expected provenance -b BINARY [--json] FILE.salproj|FILE.sal");
+    const std::string raw_arg = argv[i];
+    const std::string target = entry_file(raw_arg);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    const auto bin_bytes = salus::cli::read_file(binary_path);
+    if (!bin_bytes) return usage_error("cannot read binary '" + binary_path + "'");
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+
+        const std::string src_digest = salus::modules::digest(files);
+        const std::string bin_digest = salus::replay::source_digest(*bin_bytes);
+        std::optional<std::string> lock_digest;
+        const auto lock_path = std::filesystem::path(raw_arg).parent_path() / "salus.lock";
+        std::error_code ec;
+        if (std::filesystem::exists(lock_path, ec) && !ec) {
+            if (const auto lb = salus::cli::read_file(lock_path.string()))
+                lock_digest = salus::replay::source_digest(*lb);
+        }
+
+        std::cout << "{\"schema\":\"salus.provenance.v1\",\"reproducible\":true"
+                  << ",\"entry\":" << json_escape(target)
+                  << ",\"source_digest\":" << json_escape(src_digest)
+                  << ",\"lockfile_digest\":" << (lock_digest ? json_escape(*lock_digest) : "null")
+                  << ",\"binary_digest\":" << json_escape(bin_digest)
+                  << ",\"binary_size\":" << bin_bytes->size() << "}\n";
+        return exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
+int verify_binary_command(int argc, char** argv) {
+    std::string prov_path;
+    std::string policy = "fail-closed";
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--provenance" && prov_path.empty() && i + 2 < argc) { prov_path = argv[i + 1]; i += 2; }
+        else if (flag == "--policy" && i + 2 < argc) { policy = argv[i + 1]; i += 2; }
+        else break;
+    }
+    if (prov_path.empty() || i != argc - 1)
+        return usage_error("expected verify-binary --provenance PROV.json [--policy fail-closed|degraded] BINARY");
+    if (policy != "fail-closed" && policy != "degraded")
+        return usage_error("--policy expects fail-closed or degraded");
+    const std::string bin_path = argv[i];
+    const auto prov_text = salus::cli::read_file(prov_path);
+    if (!prov_text) return usage_error("cannot read provenance '" + prov_path + "'");
+    const auto bin_bytes = salus::cli::read_file(bin_path);
+    if (!bin_bytes) return usage_error("cannot read binary '" + bin_path + "'");
+
+    const std::string key = "\"binary_digest\":\"";
+    const auto pos = prov_text->find(key);
+    if (pos == std::string::npos) return usage_error("provenance is missing binary_digest");
+    const auto start = pos + key.size();
+    const auto end = prov_text->find('"', start);
+    if (end == std::string::npos) return usage_error("malformed binary_digest in provenance");
+    const std::string expected = prov_text->substr(start, end - start);
+    const std::string actual = salus::replay::source_digest(*bin_bytes);
+
+    if (actual == expected) {
+        std::cout << "{\"status\":\"verified\",\"policy\":" << json_escape(policy)
+                  << ",\"binary_digest\":" << json_escape(actual) << "}\n";
+        return exit_ok;
+    }
+    if (policy == "degraded") {
+        std::cout << "{\"status\":\"degraded\",\"policy\":\"degraded\",\"reason\":\"binary digest mismatch\""
+                  << ",\"expected\":" << json_escape(expected)
+                  << ",\"actual\":" << json_escape(actual) << "}\n";
+        return exit_usage;
+    }
+    std::cerr << bin_path << ":1:1: [E_PROJECT] binary integrity check failed (fail-closed): expected "
+              << expected << ", got " << actual << '\n';
+    return exit_diagnosed;
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -1636,6 +1776,9 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "pkg") return pkg_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "bindgen") return bindgen_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "sbom") return sbom_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "provenance") return provenance_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "verify-binary") return verify_binary_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sources") return sources_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
