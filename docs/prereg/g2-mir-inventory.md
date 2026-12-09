@@ -81,6 +81,7 @@
 | `TextContainsOnly` | 없음 | — | 허용 문자 검사와 거부 경로는 등록 세트 밖이다. |
 | `TextParseIntOk` | 없음 | — | 정수 범위 타입 역직렬화(`from_str`)의 10진 스칼라 형식·기반 범위 검사는 등록 세트 밖이다. `tests/claims/CL-12/`가 세 엔진을 대조한다. |
 | `TextParseIntValue` | 없음 | — | 정수 범위 타입 역직렬화(`from_str`)의 스칼라 추출은 등록 세트 밖이다. `tests/claims/CL-12/`가 세 엔진을 대조한다. |
+| `CodeValid` | 없음 | — | `loinc::parse`/`snomed::parse`/`kcd8::parse`/`kcd9::parse` 외부 입력 검증은 `tests/prototype/test_coding_parse.py`가 세 엔진을 대조한다(#47). |
 | `Site` | 없음 | — | 디버그 로워링 전용이다. 일반 네이티브 로워링은 만들지 않으며 생성기는 이 명령의 별도 동작을 내보내지 않는다. |
 | `Unreachable` | 없음 | — | `assert(false)` 뒤에 생성되지만 앞선 패닉에서 멈춘다. 명령의 실행을 근거로 세지 않는다. |
 | `MakeRange` | 없음 | — | 닫힌 구간과 반열린 구간 생성은 등록 세트 밖이다. |

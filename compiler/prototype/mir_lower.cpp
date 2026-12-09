@@ -1136,6 +1136,28 @@ private:
         return dst;
     }
 
+    Index code_parse(const Expr& e, Scope& scope, Type type, std::int32_t system) {
+        const Index text = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const Index result = slot(type);
+        const Index ok = slot(Type::Bool);
+        fn_.code[append(Op::CodeValid, e.pos, ok, {text})].integer = system;
+        const Index branch = append(Op::Branch, e.pos, none, {ok});
+        fn_.code[branch].target = fn_.code.size();
+        const Index mark = active_.size();
+        copy(result, make_variant(type, 0, {text}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end_ok = append(Op::Jump, e.pos);
+
+        fn_.code[branch].otherwise = fn_.code.size();
+        const Type parse_error = types_.lower(detail::parse_error_type(), e.pos);
+        const Index invalid = make_variant(parse_error, 0, {}, e.pos);
+        copy(result, make_variant(type, 1, {invalid}, e.pos), e.pos);
+        close(mark, e.pos);
+        fn_.code[end_ok].target = fn_.code.size();
+        return result;
+    }
+
     Index bounded_range_from_str(const Expr& e, Scope& scope, Type type, const detail::BoundedRange& range) {
         const Index text = expression(e.args.front(), scope);
         if (!live_) return none;
@@ -1409,6 +1431,11 @@ private:
             if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
             const auto& range = detail::result_success_type(*meta.type.structure).structure->bounded_range;
             return checked_range(e, scope, type, &*range);
+        }
+        if (meta.builtin == B::CodeParse) {
+            if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
+            const std::int32_t system = e.text == "loinc::parse" ? 0 : e.text == "snomed::parse" ? 1 : 2;
+            return code_parse(e, scope, type, system);
         }
         if (meta.builtin == B::BoundedRangeFromStr) {
             if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);

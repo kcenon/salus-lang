@@ -1769,6 +1769,11 @@ MIR_CASES = (
          "module dev.probe;\nfn main() {\n    dev::breakpoint_if(true);\n    dev::trace(\"probe\");\n    io::println(\"ok\");\n}\n",
          (0, "ok\n", ""), MIR,
          mir=(("meta.builtin", "DevBreakpointIf DevTrace"),)),
+    Case("OK-mir-code-parse", "loinc::parse 런타임 용어 코드 검증을 MIR이 낮춘다",
+         f"{MIR_BASIS}; #47",
+         "module m;\nfn main() {\n    match loinc::parse(\"2345-7\") {\n        Ok(_) => io::println(\"ok\"),\n        Err(_) => io::println(\"err\"),\n    }\n}\n",
+         (0, "ok\n", ""), MIR,
+         mir=(("meta.builtin", "CodeParse"),)),
     Case("OK-mir-task-supervise", "task::supervise를 MIR이 낮추고 실패 통지·재시작을 실행한다",
          f"{MIR_BASIS}; docs/03-safety.md §3.10 (#18)",
          "module m;\nfn on_fail(a: i32) { io::println(a); }\nasync fn child() { assert(false); }\n"

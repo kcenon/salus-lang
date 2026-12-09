@@ -162,6 +162,7 @@ STAGE_INPUTS = {
     "cli-pkg-lock": (PROCESSOR, "tests/prototype/test_cli_pkg_lock.py"),
     "editor-formatter-contract": (PROCESSOR, "tests/prototype/test_editor_formatter_contract.py"),
     "cli-extern-bindgen": (PROCESSOR, "tests/prototype/test_cli_extern_bindgen.py"),
+    "coding-parse": (PROCESSOR, "tests/prototype/test_coding_parse.py"),
     "semantic-units": (PROCESSOR, "tests/prototype/test_semantic_units.py"),
     "release-security": (PROCESSOR, "tools/release_symbols.py", "tools/release_sign.py", "tests/prototype/test_release_security.py"),
     "native-lifecycle-asan": (PROCESSOR, "tests/g2/test_native_lifecycle_asan.py"),
@@ -223,7 +224,7 @@ STAGE_INPUTS = {
 FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "frontend-unit", "doccheck", "doc-tests",
                "design-syntax", "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
                "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit",
-               "g2-prototype", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "semantic-units",
+               "g2-prototype", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "semantic-units",
                "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "m2-a08-a40",
                "dicom-gateway", "g3b-reconcile-hu", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence",
                "p4-pacs", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
@@ -874,6 +875,7 @@ def full_stages(binary):
     yield "cli-pkg-lock", "unittest", py + ["tests/prototype/test_cli_pkg_lock.py"], None
     yield "editor-formatter-contract", "unittest", py + ["tests/prototype/test_editor_formatter_contract.py"], None
     yield "cli-extern-bindgen", "unittest", py + ["tests/prototype/test_cli_extern_bindgen.py"], None
+    yield "coding-parse", "unittest", py + ["tests/prototype/test_coding_parse.py"], None
     yield "semantic-units", "unittest", py + ["tests/prototype/test_semantic_units.py"], None
     yield "release-security", "unittest", py + ["tests/prototype/test_release_security.py"], None
     yield "native-lifecycle-asan", "unittest", py + ["tests/g2/test_native_lifecycle_asan.py"], None

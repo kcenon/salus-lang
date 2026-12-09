@@ -170,4 +170,90 @@ std::int64_t salus_text_parse_int_value(const Text* value, std::int32_t scalar_k
     return salus::text_parse_int_value(view(value), scalar_kind);
 }
 
+std::int32_t salus_text_valid_code(const Text* value, std::int32_t system) {
+    return salus::native::is_valid_terminology_code(view(value), system) ? 1 : 0;
+}
+
 } // extern "C"
+
+namespace salus::native {
+
+namespace {
+
+bool ascii_digit_ch(char c) { return c >= '0' && c <= '9'; }
+
+bool valid_loinc(std::string_view code) {
+    if (code.size() < 3 || code[code.size() - 2] != '-' || !ascii_digit_ch(code.back())) return false;
+    const auto body = code.substr(0, code.size() - 2);
+    for (char c : body) if (!ascii_digit_ch(c)) return false;
+    int remainder = code.back() - '0';
+    bool double_digit = true;
+    for (auto it = body.rbegin(); it != body.rend(); ++it) {
+        int digit = *it - '0';
+        if (double_digit) {
+            digit *= 2;
+            if (digit > 9) digit -= 9;
+        }
+        remainder = (remainder + digit) % 10;
+        double_digit = !double_digit;
+    }
+    return remainder == 0;
+}
+
+bool valid_snomed(std::string_view code) {
+    if (code.size() < 6 || code.size() > 18) return false;
+    for (char c : code) if (!ascii_digit_ch(c)) return false;
+    if (code.front() == '0') return false;
+    const auto partition = code.substr(code.size() - 3, 2);
+    if (partition != "00" && partition != "10") return false;
+    if (partition == "10" && code.size() < 11) return false;
+    static constexpr int multiply[10][10] = {
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
+        {1, 2, 3, 4, 0, 6, 7, 8, 9, 5},
+        {2, 3, 4, 0, 1, 7, 8, 9, 5, 6},
+        {3, 4, 0, 1, 2, 8, 9, 5, 6, 7},
+        {4, 0, 1, 2, 3, 9, 5, 6, 7, 8},
+        {5, 9, 8, 7, 6, 0, 4, 3, 2, 1},
+        {6, 5, 9, 8, 7, 1, 0, 4, 3, 2},
+        {7, 6, 5, 9, 8, 2, 1, 0, 4, 3},
+        {8, 7, 6, 5, 9, 3, 2, 1, 0, 4},
+        {9, 8, 7, 6, 5, 4, 3, 2, 1, 0},
+    };
+    static constexpr int perm[8][10] = {
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
+        {1, 5, 7, 6, 2, 8, 3, 0, 9, 4},
+        {5, 8, 0, 3, 7, 9, 6, 1, 4, 2},
+        {8, 9, 1, 6, 0, 4, 3, 5, 2, 7},
+        {9, 4, 5, 3, 1, 2, 6, 8, 7, 0},
+        {4, 2, 8, 6, 5, 7, 3, 9, 0, 1},
+        {2, 7, 9, 3, 8, 0, 6, 4, 1, 5},
+        {7, 0, 4, 6, 9, 1, 3, 2, 5, 8},
+    };
+    int check = 0;
+    std::size_t offset = 0;
+    for (auto it = code.rbegin(); it != code.rend(); ++it, ++offset) {
+        check = multiply[check][perm[offset % 8][*it - '0']];
+    }
+    return check == 0;
+}
+
+bool valid_kcd(std::string_view code) {
+    const auto size = code.size();
+    if (size < 3 || size > 7 || code[0] < 'A' || code[0] > 'Z' ||
+        !ascii_digit_ch(code[1]) || !ascii_digit_ch(code[2])) return false;
+    if (size == 3) return true;
+    if (size < 5 || code[3] != '.') return false;
+    for (char c : code.substr(4)) if (!ascii_digit_ch(c)) return false;
+    return true;
+}
+
+} // namespace
+
+bool is_valid_terminology_code(std::string_view code, std::int32_t system) {
+    if (system == 0) return valid_loinc(code);
+    if (system == 1) return valid_snomed(code);
+    if (system == 2) return valid_kcd(code);
+    return false;
+}
+
+} // namespace salus::native

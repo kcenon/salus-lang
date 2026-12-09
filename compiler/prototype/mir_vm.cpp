@@ -7,6 +7,7 @@
 #include "duration.hpp"
 #include "float_bounds.hpp"
 #include "mir_breakpoints.hpp"
+#include "native_text.hpp"
 #include "scalar_io.hpp"
 #include "units.hpp"
 #include "spatial.hpp"
@@ -1998,6 +1999,9 @@ void Machine::step() {
         store(frame, inst.dst, only);
         break;
     }
+    case Op::CodeValid:
+        store(frame, inst.dst, salus::native::is_valid_terminology_code(as<std::string>(arg(frame, inst, 0)), inst.integer));
+        break;
     case Op::TextParseIntOk: {
         const bool ok = salus::text_parse_int_ok(as<std::string>(arg(frame, inst, 0)),
                                                  static_cast<std::int32_t>(inst.integer));
