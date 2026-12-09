@@ -348,6 +348,7 @@ struct RuntimeUse {
     bool text_byte_len = false;
     bool text_contains_only = false;
     bool text_parse_int_ok = false;
+    bool text_valid_code = false;
     bool text_parse_int_value = false;
 
     // 태스크 런타임 선언이다. 위치 인식 모듈에서는 `_at` 심볼이며, 행·열 앞에 파일 번호 i32가 하나 더 있다.
@@ -454,6 +455,7 @@ struct RuntimeUse {
             {text_byte_len, "declare i32 @salus_text_byte_len(ptr)"},
             {text_contains_only, "declare i32 @salus_text_contains_only(ptr, ptr)"},
             {text_parse_int_ok, "declare i32 @salus_text_parse_int_ok(ptr, i32)"},
+            {text_valid_code, "declare i32 @salus_text_valid_code(ptr, i32)"},
             {text_parse_int_value, "declare i64 @salus_text_parse_int_value(ptr, i32)"},
         };
         bool any = false;
@@ -1061,6 +1063,18 @@ private:
         case Op::TextContainsOnly:
             text_call(ins, "@salus_text_contains_only", ctx_.runtime.text_contains_only, Type::Bool, {Type::Text, Type::Text});
             return;
+        case Op::CodeValid: {
+            ctx_.runtime.text_valid_code = true;
+            const Index text_slot = arg(ins, 0);
+            if (slot_type(text_slot) != Type::Text) invalid("code valid operand type mismatch");
+            const std::string raw = temp();
+            line(raw + " = call i32 @salus_text_valid_code(ptr " + load(text_slot) + ", i32 " +
+                 std::to_string(ins.integer) + ")");
+            const std::string flag = temp();
+            line(flag + " = icmp ne i32 " + raw + ", 0");
+            store(ins.dst, Type::Bool, flag);
+            return;
+        }
         case Op::TextParseIntOk: {
             ctx_.runtime.text_parse_int_ok = true;
             const Index text_slot = arg(ins, 0);
@@ -3193,6 +3207,7 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_text_byte_len", "i32", "ptr %value"},
         {"salus_text_contains_only", "i32", "ptr %value, ptr %alphabet"},
         {"salus_text_parse_int_ok", "i32", "ptr %value, i32 %kind"},
+        {"salus_text_valid_code", "i32", "ptr %value, i32 %system"},
         {"salus_text_parse_int_value", "i64", "ptr %value, i32 %kind"},
         {"salus_hypot3", "double", "double %x, double %y, double %z"},
         {"salus_array_new", "ptr", "i32 %count, i32 %element"},
@@ -3317,7 +3332,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
     runtime.text_equal = runtime.read_line = false;
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
-    runtime.text_parse_int_ok = runtime.text_parse_int_value = false;
+    runtime.text_parse_int_ok = runtime.text_parse_int_value = runtime.text_valid_code = false;
     runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = false;
     runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
     runtime.arc = false;

@@ -450,7 +450,7 @@ inline bool is_shared_structure_parameter(std::string_view name) {
 inline bool is_builtin_namespace(std::string_view qualifier) {
     if (qualifier == "bytes" || qualifier == "tcp" || qualifier == "file") return true;
     for (std::string_view name : {"io", "log", "trace", "dev", "channel", "time", "text", "task", "AtomicI32", "Cel",
-                                  "DegF", "Phi", "Point3", "Affine"})
+                                  "DegF", "Phi", "Point3", "Affine", "loinc", "snomed", "kcd8", "kcd9"})
         if (qualifier == name) return true;
     return false;
 }

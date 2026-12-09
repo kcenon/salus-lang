@@ -20,6 +20,7 @@
 #include "float_bounds.hpp"
 #include "i32.hpp"
 #include "modules.hpp"
+#include "native_text.hpp"
 #include "ownership.hpp"
 #include "pattern_coverage.hpp"
 #include "repl.hpp"
@@ -6412,6 +6413,21 @@ private:
         if (path == "Cel::from_absolute" || path == "DegF::from_absolute") {
             return check_from_absolute(e, path, scope);
         }
+        if (path == "loinc::parse" || path == "snomed::parse" || path == "kcd8::parse" || path == "kcd9::parse") {
+            require_arity(e, path, 1, e.args.size());
+            const Type actual = check_expected(e.args.front(), scope, simple_type(Kind::Text));
+            require_assignable(simple_type(Kind::Text), actual, e.args.front().pos, "argument of `" + path + "`");
+            const Kind code_kind = path == "loinc::parse"    ? Kind::LoincCode
+                                   : path == "snomed::parse" ? Kind::SnomedCode
+                                   : path == "kcd8::parse"   ? Kind::Kcd8Code
+                                                             : Kind::Kcd9Code;
+            ExprInfo info;
+            info.builtin = Builtin::CodeParse;
+            info.type = actual.kind == Kind::Never
+                            ? actual
+                            : struct_type(*explicit_result(simple_type(code_kind), parse_error_type(), e.pos));
+            return record(e, std::move(info));
+        }
         if (path == "Phi::new") {
             std::optional<Type> expected_inner;
             if (expect && expect->kind == Kind::Phi) expected_inner = phi_inner(*expect);
@@ -9611,6 +9627,15 @@ private:
             if (valid) co_return make_variant(meta.type.structure, 0, {input});
             co_return out_of_range(e.pos, meta.type.structure);
         }
+        case Builtin::CodeParse: {
+            const Value input = co_await eval(e.args.front(), env);
+            const std::int32_t system = e.text == "loinc::parse" ? 0 : e.text == "snomed::parse" ? 1 : 2;
+            if (salus::native::is_valid_terminology_code(input.text, system)) {
+                co_return make_variant(meta.type.structure, 0, {input});
+            }
+            co_return make_variant(meta.type.structure, 1,
+                                   {make_variant(parse_error_type().structure, 0, {})});
+        }
         case Builtin::BoundedRangeFromStr: {
             const Value input = co_await eval(e.args.front(), env);
             const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
@@ -10488,6 +10513,15 @@ private:
     }
 
     Value eval_call_sync(const Expr& e, const ExprInfo& meta, Env& env) {
+        if (meta.builtin == Builtin::CodeParse) {
+            const Value input = eval_sync(e.args.front(), env);
+            const std::int32_t system = e.text == "loinc::parse" ? 0 : e.text == "snomed::parse" ? 1 : 2;
+            if (salus::native::is_valid_terminology_code(input.text, system)) {
+                return make_variant(meta.type.structure, 0, {input});
+            }
+            return make_variant(meta.type.structure, 1,
+                                {make_variant(parse_error_type().structure, 0, {})});
+        }
         if (meta.builtin == Builtin::BoundedRangeFromStr) {
             const Value input = eval_sync(e.args.front(), env);
             const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
