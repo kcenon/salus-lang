@@ -116,3 +116,38 @@ def upsert_patient_with_recovery(server: InMemoryFhirR4Server, pid: str, resourc
         if existing is not None and existing.get("id") == pid:
             return True, True
         return False, False
+
+
+# --- #56: A01 fault-injection drills and demo-only production guard ---
+
+def enforce_demo_only_guard(demo_mode: bool, target_env: str) -> None:
+    if demo_mode and target_env.lower() in {"prod", "production", "clinical"}:
+        raise PermissionError(f"E_DEMO_GUARD: demo mode is forbidden in '{target_env}' environment")
+
+
+def process_a01_with_faults(
+    raw_mllp: bytes,
+    fhir_server: InMemoryFhirR4Server,
+    *,
+    audit_available: bool = True,
+    enhanced_ack: bool = False,
+) -> tuple[bytes, str]:
+    """Process an MLLP-framed ADT^A01 message and return (mllp_ack_frame, outcome_tag)."""
+    payload = mllp_unframe(raw_mllp)
+    msg = parse_hl7(payload)
+    if not msg.patient_id:
+        ack = build_ack(msg, "AE", enhanced=enhanced_ack, reason="ERR-101 Required field missing: PID-3")
+        return mllp_frame(ack), "missing_pid3"
+    if not audit_available:
+        ack = build_ack(msg, "AR", enhanced=enhanced_ack, reason="audit buffer unavailable")
+        return mllp_frame(ack), "audit_outage_ar"
+    saved, recovered = upsert_patient_with_recovery(
+        fhir_server,
+        msg.patient_id,
+        {"resourceType": "Patient", "id": msg.patient_id, "active": True},
+    )
+    if not saved:
+        ack = build_ack(msg, "AR", enhanced=enhanced_ack, reason="FHIR write failed")
+        return mllp_frame(ack), "fhir_failed"
+    ack = build_ack(msg, "AA", enhanced=enhanced_ack)
+    return mllp_frame(ack), ("recovered_via_requery" if recovered else "committed")

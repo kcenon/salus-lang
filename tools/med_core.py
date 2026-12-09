@@ -117,6 +117,7 @@ class AlertManager:
         self.escalate_after = escalate_after_ticks
         self.active: dict[str, Alert] = {}
         self.last_heartbeat_tick: int = 0
+        self.fallback_queue: list[str] = []
 
     def raise_alert(self, key: str, severity: str, tick: int) -> Alert:
         existing = self.active.get(key)
@@ -125,7 +126,16 @@ class AlertManager:
             return existing
         alert = Alert(key=key, severity=severity, opened_tick=tick)
         self.active[key] = alert
+        if not self.delivery_path_healthy(tick):
+            self.fallback_queue.append(key)
         return alert
+
+    def flush_fallback(self, now_tick: int) -> list[str]:
+        if not self.delivery_path_healthy(now_tick):
+            return []
+        flushed = list(self.fallback_queue)
+        self.fallback_queue.clear()
+        return flushed
 
     def acknowledge(self, key: str) -> None:
         if key in self.active:
