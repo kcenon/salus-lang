@@ -394,12 +394,22 @@ struct ImplDecl {
     std::vector<Position> method_positions;
 };
 
+struct ExternFunction {
+    std::string name;
+    Position pos{};
+    std::string abi;
+    std::vector<Parameter> params;
+    TypeRef result;
+    bool exported = false;
+};
+
 struct Program {
     std::vector<Function> functions;
     std::vector<Structure> structures;
     std::vector<Constant> constants;
     std::vector<ConceptDecl> concepts;
     std::vector<ImplDecl> impls;
+    std::vector<ExternFunction> extern_functions;
     std::string module_name;
     std::vector<Import> imports;
     Position module_pos{};                // 모듈 이름의 첫 성분 위치다.

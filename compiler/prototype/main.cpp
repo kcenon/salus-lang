@@ -1182,6 +1182,16 @@ int audit_command(int argc, char** argv) {
                           << ",\"function\":" << json_escape(u.function)
                           << ",\"rationale\":" << json_escape(u.rationale) << '}';
             }
+            std::cout << "],\"extern_functions\":[";
+            for (std::size_t i = 0; i < program.extern_functions.size(); ++i) {
+                const auto& ex = program.extern_functions[i];
+                if (i) std::cout << ',';
+                std::cout << "{\"file\":" << json_escape(file_of(ex.pos))
+                          << ",\"line\":" << ex.pos.line
+                          << ",\"column\":" << ex.pos.column
+                          << ",\"abi\":" << json_escape(ex.abi)
+                          << ",\"name\":" << json_escape(ex.name) << '}';
+            }
             std::cout << "]}\n";
         } else {
             std::cout << "plaintext_allows: " << allows.size() << '\n';
@@ -1195,6 +1205,11 @@ int audit_command(int argc, char** argv) {
             for (const auto& u : unsafes) {
                 std::cout << "  " << u.file << ':' << u.line << ':' << u.column
                           << " fn=" << u.function << " safety=" << json_escape(u.rationale) << '\n';
+            }
+            std::cout << "extern_functions: " << program.extern_functions.size() << '\n';
+            for (const auto& ex : program.extern_functions) {
+                std::cout << "  " << file_of(ex.pos) << ':' << ex.pos.line << ':' << ex.pos.column
+                          << " abi=" << ex.abi << " fn=" << ex.name << '\n';
             }
         }
         return exit_ok;
@@ -1434,6 +1449,170 @@ int pkg_command(int argc, char** argv) {
     return usage_error("expected pkg verify or pkg lock");
 }
 
+int bindgen_command(int argc, char** argv) {
+    bool as_json = false;
+    int i = 2;
+    while (i + 1 < argc) {
+        if (std::string_view(argv[i]) == "--json" && !as_json) { as_json = true; ++i; }
+        else break;
+    }
+    if (i != argc - 1) return usage_error("expected bindgen [--json] HEADER.h");
+    const std::string path = argv[i];
+    const auto text = salus::cli::read_file(path);
+    if (!text) return usage_error("cannot read C header '" + path + "'");
+
+    auto trim_sv = [](std::string_view s) -> std::string {
+        const auto a = s.find_first_not_of(" \t\r\n");
+        if (a == std::string_view::npos) return {};
+        const auto b = s.find_last_not_of(" \t\r\n");
+        return std::string(s.substr(a, b - a + 1));
+    };
+
+    auto map_c_type = [&](std::string raw, int line) -> std::optional<std::string> {
+        raw = trim_sv(raw);
+        bool is_const = false;
+        if (raw.starts_with("const ")) { is_const = true; raw = trim_sv(raw.substr(6)); }
+        bool is_ptr = false;
+        if (!raw.empty() && raw.back() == '*') {
+            is_ptr = true;
+            raw.pop_back();
+            raw = trim_sv(raw);
+            if (raw.starts_with("const ")) { is_const = true; raw = trim_sv(raw.substr(6)); }
+        }
+        if (raw.find('*') != std::string::npos) {
+            report(path, {{line, 1}, "E_SYNTAX", "multi-level pointer '" + raw + "' is not representable in Salus C ABI"});
+            return std::nullopt;
+        }
+        std::string base;
+        if (raw == "void") base = is_ptr ? "u8" : "void";
+        else if (raw == "int" || raw == "int32_t") base = "i32";
+        else if (raw == "long" || raw == "int64_t" || raw == "size_t") base = "i64";
+        else if (raw == "uint8_t" || raw == "unsigned char" || raw == "char") base = "u8";
+        else if (raw == "uint16_t") base = "u16";
+        else if (raw == "uint32_t" || raw == "unsigned int") base = "u32";
+        else if (raw == "double") base = "f64";
+        else if (raw == "float") base = "f32";
+        else if (raw == "bool" || raw == "_Bool") base = "bool";
+        else if (raw.starts_with("struct ")) base = trim_sv(raw.substr(7));
+        else {
+            report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
+            return std::nullopt;
+        }
+        if (is_ptr) return (is_const ? "*const " : "*mut ") + base;
+        return base;
+    };
+
+    struct Decl {
+        std::string name;
+        int line;
+        std::vector<std::pair<std::string, std::string>> params;
+        std::string ret;
+    };
+    std::vector<Decl> decls;
+    std::set<std::string> opaque_structs;
+
+    std::istringstream in(*text);
+    std::string raw_line;
+    int line_no = 0;
+    while (std::getline(in, raw_line)) {
+        ++line_no;
+        std::string line = trim_sv(raw_line);
+        if (line.empty() || line.starts_with("//") || line.starts_with("#") || line.starts_with("/*")) continue;
+        if (line.find("union ") != std::string::npos || line.starts_with("union ")) {
+            report(path, {{line_no, 1}, "E_SYNTAX", "C union declarations are not representable in safe Salus FFI"});
+            return exit_diagnosed;
+        }
+        if (line.find("...") != std::string::npos) {
+            report(path, {{line_no, 1}, "E_SYNTAX", "C variadic functions ('...') are not representable in Salus FFI"});
+            return exit_diagnosed;
+        }
+        if (line.find("(*") != std::string::npos) {
+            report(path, {{line_no, 1}, "E_SYNTAX", "C function pointer declarations are not representable in Salus FFI"});
+            return exit_diagnosed;
+        }
+        if (line.starts_with("struct ") && line.ends_with(';') && line.find('(') == std::string::npos) {
+            std::string sname = trim_sv(line.substr(7, line.size() - 8));
+            if (!sname.empty()) opaque_structs.insert(sname);
+            continue;
+        }
+        const auto open = line.find('(');
+        const auto close = line.rfind(')');
+        if (open == std::string::npos || close == std::string::npos || close < open || !line.ends_with(';')) continue;
+        const std::string header = trim_sv(line.substr(0, open));
+        const auto split = header.find_last_of(" \t*");
+        if (split == std::string::npos) continue;
+        const std::string ret_raw = trim_sv(header.substr(0, split + (header[split] == '*' ? 1 : 0)));
+        const std::string fn_name = trim_sv(header.substr(split + 1));
+        const auto ret_mapped = map_c_type(ret_raw, line_no);
+        if (!ret_mapped) return exit_diagnosed;
+
+        Decl d{fn_name, line_no, {}, *ret_mapped};
+        const std::string params_raw = trim_sv(line.substr(open + 1, close - open - 1));
+        if (!params_raw.empty() && params_raw != "void") {
+            std::size_t pos = 0;
+            int idx = 0;
+            while (pos <= params_raw.size()) {
+                const auto comma = params_raw.find(',', pos);
+                std::string p = trim_sv(comma == std::string::npos ? params_raw.substr(pos)
+                                                                   : params_raw.substr(pos, comma - pos));
+                const auto psplit = p.find_last_of(" \t*");
+                if (psplit == std::string::npos) {
+                    report(path, {{line_no, 1}, "E_SYNTAX", "malformed C parameter '" + p + "'"});
+                    return exit_diagnosed;
+                }
+                std::string ptype_raw = trim_sv(p.substr(0, psplit + (p[psplit] == '*' ? 1 : 0)));
+                std::string pname = trim_sv(p.substr(psplit + 1));
+                if (pname.empty()) pname = "arg" + std::to_string(idx);
+                const auto ptype = map_c_type(ptype_raw, line_no);
+                if (!ptype) return exit_diagnosed;
+                d.params.emplace_back(pname, *ptype);
+                ++idx;
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
+        }
+        decls.push_back(std::move(d));
+    }
+
+    const std::string stem = std::filesystem::path(path).stem().string();
+    if (as_json) {
+        std::cout << "{\"module\":" << json_escape("ffi." + stem) << ",\"opaque_structs\":[";
+        std::size_t si = 0;
+        for (const auto& s : opaque_structs) { if (si++) std::cout << ','; std::cout << json_escape(s); }
+        std::cout << "],\"functions\":[";
+        for (std::size_t di = 0; di < decls.size(); ++di) {
+            const auto& d = decls[di];
+            if (di) std::cout << ',';
+            std::cout << "{\"name\":" << json_escape(d.name) << ",\"line\":" << d.line
+                      << ",\"return\":" << json_escape(d.ret) << ",\"params\":[";
+            for (std::size_t pi = 0; pi < d.params.size(); ++pi) {
+                if (pi) std::cout << ',';
+                std::cout << "{\"name\":" << json_escape(d.params[pi].first)
+                          << ",\"type\":" << json_escape(d.params[pi].second) << '}';
+            }
+            std::cout << "]}";
+        }
+        std::cout << "]}\n";
+    } else {
+        std::cout << "module ffi." << stem << ";\n\n";
+        for (const auto& s : opaque_structs) std::cout << "struct " << s << ";\n";
+        if (!opaque_structs.empty()) std::cout << '\n';
+        std::cout << "extern \"C\" {\n";
+        for (const auto& d : decls) {
+            std::cout << "    fn " << d.name << '(';
+            for (std::size_t pi = 0; pi < d.params.size(); ++pi) {
+                if (pi) std::cout << ", ";
+                std::cout << d.params[pi].first << ": " << d.params[pi].second;
+            }
+            std::cout << ')';
+            if (d.ret != "void") std::cout << " -> " << d.ret;
+            std::cout << ";\n";
+        }
+        std::cout << "}\n";
+    }
+    return exit_ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -1456,6 +1635,7 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "audit") return audit_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "pkg") return pkg_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "bindgen") return bindgen_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sources") return sources_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {

@@ -958,11 +958,60 @@ private:
             std::vector<Function> methods;
             program.impls.push_back(parse_impl(start, methods));
             std::ranges::move(methods, std::back_inserter(program.functions));
+        } else if (is_word("extern")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            parse_extern_block(program, exported);
         } else {
             if (!derives.empty())
                 syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             unexpected("'fn', 'struct' or 'enum' to begin a declaration");
         }
+    }
+
+    void parse_extern_block(Program& program, bool exported) {
+        const Position start = cur_.pos;
+        advance(); // 'extern'
+        if (cur_.kind != Tok::String) unexpected("an ABI string literal such as \"C\" after 'extern'");
+        const std::string abi = cur_.text;
+        if (abi != "C") syntax_error(cur_.pos, "unsupported extern ABI \"" + abi + "\"; only \"C\" is supported");
+        advance();
+        expect_punct("{", "to open the extern \"C\" block");
+        while (!is_punct("}")) {
+            if (cur_.kind == Tok::End) unexpected("'}' to close the extern \"C\" block");
+            if (!is_word("fn")) unexpected("'fn' inside extern \"C\" block");
+            ExternFunction ext;
+            ext.pos = cur_.pos;
+            ext.abi = abi;
+            ext.exported = exported;
+            advance(); // 'fn'
+            ext.name = expect_name("an extern function name");
+            expect_punct("(", "before extern function parameters");
+            if (!is_punct(")")) {
+                for (;;) {
+                    Parameter p;
+                    p.pos = cur_.pos;
+                    p.name = expect_name("a parameter name");
+                    expect_punct(":", "before the parameter type");
+                    p.type = parse_type();
+                    ext.params.push_back(std::move(p));
+                    if (!is_punct(",")) break;
+                    advance();
+                    if (is_punct(")")) break;
+                }
+            }
+            expect_punct(")", "to close extern function parameters");
+            if (is_punct("->")) {
+                advance();
+                ext.result = parse_type();
+            } else {
+                ext.result = TypeRef{ext.pos, "void"};
+            }
+            expect_punct(";", "after extern function declaration");
+            program.extern_functions.push_back(std::move(ext));
+        }
+        advance(); // '}'
+        (void)start;
     }
 
     // 격리된 컴파일 시점 derive 확장기: 파일·네트워크·외부 I/O 없이 순수 AST 변환만 수행한다(최대 256필드).
@@ -2273,6 +2322,17 @@ private:
     TypeRef parse_type_atom(bool in_cast) {
         TypeRef type;
         type.pos = cur_.pos;
+
+        if (is_punct("*")) {
+            advance();
+            std::string qual;
+            if (is_word("const")) { qual = "const"; advance(); }
+            else if (is_word("mut")) { qual = "mut"; advance(); }
+            else unexpected("'const' or 'mut' after '*' in raw pointer type");
+            TypeRef inner = parse_type_atom(in_cast);
+            type.name = "*" + qual + " " + inner.name;
+            return type;
+        }
 
         if (is_punct("(")) {
             DepthGuard guard(*this, type.pos);
