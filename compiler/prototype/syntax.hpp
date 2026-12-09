@@ -170,6 +170,18 @@ struct Expr {
     std::optional<Position> for_await{}; // For의 암묵적 중단 지점이다.
     std::optional<Position> update_base{}; // Construct의 '..' 위치이며, 기반 식은 args의 마지막이다.
     std::optional<TypeRef> method_type_argument{};
+    bool is_unsafe = false;                // unsafe { ... } 블록 식이다.
+    std::string safety_rationale{};        // #[safety("...")] 근거 문자열이다.
+};
+
+struct PlaintextAllow {
+    Position pos{};
+    std::string risk;
+    std::string phi;
+    std::string reason;
+    bool has_risk = false;
+    bool has_phi = false;
+    bool has_reason = false;
 };
 
 struct RangeTypeDeclaration {
@@ -191,6 +203,7 @@ struct Statement {
     std::shared_ptr<const Function> function{};
     std::optional<RangeTypeDeclaration> range_type{};
     Position name_pos{};
+    std::optional<PlaintextAllow> plaintext_allow{};
 };
 
 struct Contract {
