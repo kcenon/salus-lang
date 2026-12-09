@@ -54,7 +54,7 @@ make -C compiler/prototype TARGET_TRIPLE=aarch64-unknown-linux-gnu SYSROOT=/path
 salus build --release --target aarch64-unknown-linux-gnu --sysroot /path/to/sysroot -o hello-arm64 examples/hello.sal
 ```
 
-Tagging a release (`v*`) triggers `.github/workflows/release-multiplatform.yml`, building native archives and `SHA256SUMS` on `ubuntu-latest` (`x86_64-unknown-linux-gnu`), `ubuntu-24.04-arm` (`aarch64-unknown-linux-gnu`), and `macos-14` (`aarch64-apple-darwin`).
+Tagging a release (`v*`) triggers `.github/workflows/release-multiplatform.yml`, building native archives and `SHA256SUMS` on `ubuntu-latest` (`x86_64-unknown-linux-gnu`), `ubuntu-24.04-arm` (`aarch64-unknown-linux-gnu`), and `macos-latest` (`aarch64-apple-darwin`).
 
 ## Platform Support Tiers
 

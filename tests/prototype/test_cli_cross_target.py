@@ -89,7 +89,7 @@ class CliCrossTargetTest(unittest.TestCase):
         for token in (
             "ubuntu-latest",
             "ubuntu-24.04-arm",
-            "macos-14",
+            "macos-latest",
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",
             "aarch64-apple-darwin",
