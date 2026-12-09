@@ -3114,7 +3114,15 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
 } // namespace
 
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir, bool hits,
-               const RunOptions& options, bool sanitize_native, const NativeRecording* recording) {
+               const RunOptions& options, bool sanitize_native, const NativeRecording* recording,
+               const std::string& target_triple) {
+    if (!target_triple.empty()) {
+        for (const char ch : target_triple) {
+            const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                            (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
+            if (!ok) throw std::runtime_error("invalid target triple: " + target_triple);
+        }
+    }
     if (module.entry >= module.functions.size()) {
         invalid("module has no entry function");
     }
@@ -3182,7 +3190,9 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
         emit_main(context, options.result_trace != nullptr, body);
     }
 
-    ir << "; Salus MIR module\n\n";
+    ir << "; Salus MIR module\n";
+    if (!target_triple.empty()) ir << "target triple = \"" << target_triple << "\"\n";
+    ir << "\n";
     pool.emit(ir);
     runtime.emit(ir);
     ir << body.view();

@@ -449,7 +449,8 @@ public:
 };
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
                bool hits, const RunOptions& options, bool sanitize_native,
-               const NativeRecording* recording = nullptr);
+               const NativeRecording* recording = nullptr,
+               const std::string& target_triple = {});
 void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell = false);
 
 struct NativeReplPanic {
@@ -503,7 +504,8 @@ private:
 };
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
-                  const NativeRecording* recording = nullptr, bool release = false);
+                  const NativeRecording* recording = nullptr, bool release = false,
+                  const std::string& target_triple = {}, const std::string& sysroot = {});
 
 struct NativeTestOutput { int status; std::string out, err; };
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
