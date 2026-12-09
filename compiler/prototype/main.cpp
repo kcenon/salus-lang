@@ -1885,6 +1885,177 @@ int unseal_command(int argc, char** argv) {
     return exit_ok;
 }
 
+int coverage_matrix_command(int argc, char** argv) {
+    bool library = false;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--json") { ++i; }
+        else if (flag == "--library" && !library) { library = true; ++i; }
+        else break;
+    }
+    if (i != argc - 1) return usage_error("expected coverage-matrix [--json] [--library] FILE");
+    const std::string target = entry_file(argv[i]);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+        salus::check(program, !library);
+
+        std::unordered_map<std::string, std::size_t> mir_branches;
+        if (!library) {
+            const auto mod = salus::cli::lower_linked(program, files, false);
+            for (const auto& mfn : mod.functions) {
+                std::size_t branches = 0;
+                for (const auto& ins : mfn.code) {
+                    if (ins.op == salus::mir::Op::Branch) ++branches;
+                }
+                mir_branches[mfn.name] = branches;
+            }
+        }
+
+        std::set<std::string> verified_ids;
+        for (const auto& fn : program.functions) {
+            for (const auto& v : fn.trace.verifies) verified_ids.insert(v);
+        }
+
+        std::size_t total_decisions = 0;
+        std::cout << "{\"schema\":\"salus.coverage_matrix.v1\",\"functions\":[";
+        for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
+            const auto& fn = program.functions[fi];
+            const std::size_t decisions = mir_branches.contains(fn.name) ? mir_branches[fn.name] : 0;
+            total_decisions += decisions;
+            if (fi) std::cout << ',';
+            std::cout << "{\"name\":" << json_escape(fn.name)
+                      << ",\"is_test\":" << (fn.is_test ? "true" : "false")
+                      << ",\"mir_decision_points\":" << decisions
+                      << ",\"requirements\":[";
+            std::size_t ri = 0;
+            for (const auto& r : fn.trace.requirements) {
+                if (ri++) std::cout << ',';
+                std::cout << "{\"id\":" << json_escape(r)
+                          << ",\"verified\":" << (verified_ids.contains(r) ? "true" : "false") << '}';
+            }
+            std::cout << "],\"risk_controls\":[";
+            std::size_t ci = 0;
+            for (const auto& [cid, hz] : fn.trace.controls) {
+                if (ci++) std::cout << ',';
+                std::cout << "{\"id\":" << json_escape(cid)
+                          << ",\"hazard\":" << json_escape(hz)
+                          << ",\"verified\":" << (verified_ids.contains(cid) ? "true" : "false") << '}';
+            }
+            std::cout << "],\"verifies\":[";
+            std::size_t vi = 0;
+            for (const auto& v : fn.trace.verifies) {
+                if (vi++) std::cout << ',';
+                std::cout << json_escape(v);
+            }
+            std::cout << "]}";
+        }
+        std::cout << "],\"total_decision_points\":" << total_decisions
+                  << ",\"verified_count\":" << verified_ids.size() << "}\n";
+        return exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
+int evidence_command(int argc, char** argv) {
+    std::string binary_path, out_dir;
+    char safety_class = 0;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--binary" && binary_path.empty() && i + 2 < argc) { binary_path = argv[i + 1]; i += 2; }
+        else if (flag == "--safety-class" && !safety_class && i + 2 < argc) {
+            const std::string_view cls = argv[i + 1];
+            if (cls != "A" && cls != "B")
+                return usage_error("evidence --safety-class supports release Class A or B");
+            safety_class = cls[0];
+            i += 2;
+        } else if (flag == "-o" && out_dir.empty() && i + 2 < argc) { out_dir = argv[i + 1]; i += 2; }
+        else break;
+    }
+    if (binary_path.empty() || !safety_class || out_dir.empty() || i != argc - 1)
+        return usage_error("expected evidence --binary BIN --safety-class A|B -o OUT_DIR FILE.salproj|FILE.sal");
+
+    const std::string target = entry_file(argv[i]);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    const auto bin_bytes = salus::cli::read_file(binary_path);
+    if (!bin_bytes) return usage_error("cannot read release binary '" + binary_path + "'");
+
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+        salus::check(program, true);
+        enforce_safety_class(program, safety_class);
+
+        const auto mod = salus::cli::lower_linked(program, files, false);
+        std::size_t total_decisions = 0;
+        for (const auto& mfn : mod.functions) {
+            for (const auto& ins : mfn.code) {
+                if (ins.op == salus::mir::Op::Branch) ++total_decisions;
+            }
+        }
+        std::size_t allow_count = 0, unsafe_count = 0;
+        std::function<void(const salus::Expr&)> count_expr;
+        std::function<void(const std::vector<salus::Statement>&)> count_stmts;
+        count_expr = [&](const salus::Expr& e) {
+            if (e.is_unsafe) ++unsafe_count;
+            for (const auto& a : e.args) count_expr(a);
+            count_stmts(e.body);
+        };
+        count_stmts = [&](const std::vector<salus::Statement>& stmts) {
+            for (const auto& st : stmts) {
+                if (st.plaintext_allow) ++allow_count;
+                for (const auto& v : st.values) count_expr(v);
+                if (st.function) count_stmts(st.function->body);
+            }
+        };
+        for (const auto& fn : program.functions) count_stmts(fn.body);
+
+        const std::string src_digest = salus::modules::digest(files);
+        const std::string bin_digest = salus::replay::source_digest(*bin_bytes);
+        const std::string core = "{\"schema\":\"salus.evidence.v1\",\"release_only\":true"
+                                 ",\"safety_class\":" + json_escape(std::string(1, safety_class)) +
+                                 ",\"entry\":" + json_escape(target) +
+                                 ",\"source_digest\":" + json_escape(src_digest) +
+                                 ",\"binary_digest\":" + json_escape(bin_digest) +
+                                 ",\"binary_size\":" + std::to_string(bin_bytes->size()) +
+                                 ",\"mir_decision_points\":" + std::to_string(total_decisions) +
+                                 ",\"plaintext_allows\":" + std::to_string(allow_count) +
+                                 ",\"unsafe_blocks\":" + std::to_string(unsafe_count) +
+                                 ",\"extern_functions\":" + std::to_string(program.extern_functions.size());
+        const std::string bundle_digest = salus::replay::source_digest(core);
+        const std::string manifest = core + ",\"bundle_digest\":" + json_escape(bundle_digest) + "}\n";
+
+        std::error_code ec;
+        std::filesystem::create_directories(out_dir, ec);
+        if (ec) return usage_error("cannot create evidence directory '" + out_dir + "'");
+        const auto manifest_path = std::filesystem::path(out_dir) / "manifest.json";
+        std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
+        if (!out) return usage_error("cannot write evidence manifest");
+        out << manifest;
+        if (!out) return usage_error("failed writing evidence manifest");
+        std::cout << manifest;
+        return exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -1913,6 +2084,8 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "verify-binary") return verify_binary_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "seal") return seal_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "unseal") return unseal_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "coverage-matrix") return coverage_matrix_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "evidence") return evidence_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sources") return sources_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
