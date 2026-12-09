@@ -211,9 +211,9 @@ PARSER_CASES = (
          "spec/diagnostics.md (E_SPACE: LPS·RAS); compiler/prototype/parse.cpp:1131",
          "module m;\nfn f(p: Point3<Xyz>) {}\nfn main() {}\n",
          (1, "", "$SRC:2:9: [E_TYPE] unknown coordinate frame `Xyz`; use Lps, Ras or a declared marker struct\n")),
-    Case("E_SYNTAX-phi-element", "Phi<T>의 원소 타입은 str만 받는다(보호 타입 PatientId는 별도다)",
-         "compiler/prototype/parse.cpp:1628", "module m;\nfn f(p: Phi<i32>) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:13: [E_SYNTAX] expected 'str' (only Phi<str> is supported), found identifier 'i32'\n")),
+    Case("E_SYNTAX-phi-element", "Phi<T>는 void를 감쌀 수 없다",
+         "compiler/prototype/parse.cpp:2370", "module m;\nfn f(p: Phi<void>) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:13: [E_SYNTAX] Phi<T> cannot wrap void\n")),
     Case("E_SYNTAX-empty-unit", "빈 단위 괄호 '[]'는 여는 괄호를 가리키고 [1]을 안내한다",
          "compiler/prototype/parse.cpp:1732", in_main("let x = 1.0[];"),
          (1, "", "$SRC:3:12: [E_SYNTAX] empty unit '[]'; write a unit such as [mg], [mL/h] or [1]\n")),
@@ -1753,12 +1753,12 @@ MIR_CASES = (
          "    io::println(a.distance(b));\n}\n",
          (0, "4 mm\n", ""), MIR,
          mir=(("type.kind", "Point Affine"), ("meta.method", "Distance"), ("meta.builtin", "PointNew AffineFlip"))),
-    Case("OK-mir-protected", "Phi::new, 원소 타입이 PatientId인 빈 배열, log::info를 MIR이 낮춘다(PatientId 값을 만드는 생성자는 "
+    Case("OK-mir-protected", "Phi::new, Phi::reveal, 원소 타입이 PatientId인 빈 배열, log::info를 MIR이 낮춘다(PatientId 값을 만드는 생성자는 "
          "없어 배열 원소 타입으로 낮춘다)", f"{MIR_BASIS}; docs/usage.md:499; tests/g2/test_engines.py:1841",
-         "module m;\nfn main() {\n    let id = Phi::new(\"SYNTHETIC\");\n    let none: [PatientId; 0] = [];\n"
+         "module m;\nfn main() {\n    let id = Phi::new(\"SYNTHETIC\");\n    let _shown = id.reveal(\"mir-check\");\n    let none: [PatientId; 0] = [];\n"
          "    log::info(f\"accepted {none.len()}\");\n}\n",
-         (0, "accepted 0\n", ""), MIR,
-         mir=(("type.kind", "Phi PatientId"), ("meta.builtin", "PhiNew LogInfo"))),
+         (0, "accepted 0\n", "audit:mir-check\n"), MIR,
+         mir=(("type.kind", "Phi PatientId"), ("meta.builtin", "PhiNew LogInfo"), ("meta.method", "PhiReveal"))),
     Case("OK-mir-audit-assert", "trace::audit(stderr)와 성립하는 assert를 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md:143 (audit: 줄은 표준 오류)",
          "module m;\nfn main() {\n    trace::audit(\"start\");\n    assert(1 < 2);\n    io::println(\"checked\");\n}\n",

@@ -59,7 +59,7 @@ public:
         case Kind::Bool: return Type::Bool;
         case Kind::Text: case Kind::LoincCode: case Kind::SnomedCode:
         case Kind::Kcd8Code: case Kind::Kcd9Code: return Type::Text;
-        case Kind::Phi: return Type::Phi;
+        case Kind::Phi: return type.element ? lower(*type.element, pos) : Type::Phi;
         case Kind::PatientId: return Type::PatientId;
         case Kind::Number: return Type::F64;
         case Kind::Float32: return Type::F32;
@@ -1760,6 +1760,15 @@ private:
         } else if (e.kind == K::Method && !meta.callee) {
             switch (meta.method) {
             case detail::Method::Clone: return args.front();
+            case detail::Method::PhiReveal: {
+                append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)});
+                if (fn_.slots.at(args.front()) == Type::Phi) {
+                    const Index out = slot(Type::Text);
+                    append(Op::Reveal, e.pos, out, {args.front()});
+                    return out;
+                }
+                return args.front();
+            }
             case detail::Method::ArcClone: op = Op::ArcClone; break;
             case detail::Method::Into: {
                 const Type source = fn_.slots.at(args.front());
@@ -1806,7 +1815,10 @@ private:
             case B::DevTrace: op = Op::DevTrace; break;
             case B::Assert: op = Op::Guard; break;
             case B::ChannelBounded: op = Op::ChannelNew; break;
-            case B::PhiNew: op = Op::Protect; break;
+            case B::PhiNew:
+                if (meta.type.element) return args.front();
+                op = Op::Protect;
+                break;
             case B::SleepUntil: op = Op::SleepUntil; break;
             case B::ClockNow: op = Op::ClockNow; break;
             case B::AtomicNew: op = Op::AtomicNew; break;

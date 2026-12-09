@@ -1572,6 +1572,9 @@ void Machine::step() {
     case Op::Protect:
         store(frame, inst.dst, Protected{as<std::string>(arg(frame, inst, 0))});
         break;
+    case Op::Reveal:
+        store(frame, inst.dst, as<Protected>(arg(frame, inst, 0)).bytes);
+        break;
     case Op::MakeRange:
         store(frame, inst.dst, I32Range::bounded(as<std::int32_t>(arg(frame, inst, 0)),
                                                  as<std::int32_t>(arg(frame, inst, 1)), inst.integer != 0));

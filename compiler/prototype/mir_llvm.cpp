@@ -1202,6 +1202,14 @@ private:
             assign(ins.dst, Type::Phi, load(src), false); // 빌린 텍스트를 공유한다.
             return;
         }
+        case Op::Reveal: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::Phi) {
+                invalid("Reveal operand must be Phi");
+            }
+            assign(ins.dst, Type::Text, load(src), false);
+            return;
+        }
         case Op::MakeRange: case Op::RangeHasNext: case Op::RangeTake:
             range(ins);
             return;

@@ -2365,12 +2365,13 @@ private:
             type.name = "Point3<" + frame + ">";
         } else if (name == "Phi") {
             advance();
-            expect_punct("<", "after Phi (write Phi<str>)");
-            if (!is_word("str")) unexpected("'str' (only Phi<str> is supported)");
-            advance();
+            expect_punct("<", "after Phi (write Phi<T>)");
+            TypeRef inner = parse_type();
+            if (inner.name == "void") syntax_error(inner.pos, "Phi<T> cannot wrap void");
+            if (inner.name.starts_with("Phi<")) syntax_error(inner.pos, "nested Phi<Phi<...>> is not allowed");
             skip_trailing_comma();
-            expect_close_angle("to close Phi<str>");
-            type.name = "Phi<str>";
+            expect_close_angle("to close Phi<T>");
+            type.name = "Phi<" + inner.name + ">";
         } else if (name == "Affine") {
             advance();
             expect_punct("<", "after Affine (write Affine<Ras,Lps>)");
@@ -3588,7 +3589,7 @@ private:
             qualified = true;
             advance();
             if (is_punct("<")) {
-                const bool element_type = path == "Vec" || path == "Arc";
+                const bool element_type = path == "Vec" || path == "Arc" || path == "Phi";
                 const bool spatial = last_segment == "Point3" || last_segment == "Affine";
                 const bool structure_literal = !element_type && !spatial;
                 const Position argument_pos = cur_.pos;
