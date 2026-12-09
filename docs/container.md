@@ -36,6 +36,11 @@ docker run --rm --platform linux/amd64 -v "$PWD:/workspace" \
   ghcr.io/kcenon/salus-lang:latest build --release -o /workspace/hello-amd64 examples/hello.sal
 ```
 
+## Dev Container (VS Code / Codespaces)
+
+Open the repository in VS Code with the **Dev Containers** extension and run **Dev Containers: Reopen in Container**.
+`.devcontainer/devcontainer.json` builds the `dev` target of `Dockerfile` natively for your host CPU (`amd64` or `arm64`) with `SYS_PTRACE` enabled for ASan/UBSan (`salus build --sanitize-native`) and full `python3 -IB tools/verify.py --fast` support.
+
 ## Platform Support Tiers
 
 | Tier | Platforms | Verification Level |
