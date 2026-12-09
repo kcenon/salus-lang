@@ -2996,6 +2996,16 @@ private:
         bool exits = false;
         Type tail = void_type();
         for (const Statement& st : statements) {
+            if (st.plaintext_allow) {
+                const auto& allow = *st.plaintext_allow;
+                const auto trimmed_non_empty = [](std::string_view s) {
+                    return s.find_first_not_of(" \t\r\n") != std::string_view::npos;
+                };
+                if (!allow.has_risk || !trimmed_non_empty(allow.risk))
+                    fail(allow.pos, "E_TYPE", "#[allow(plaintext)] requires a non-empty risk = \"...\" control ID");
+                if (!allow.has_phi || (allow.phi != "plaintext-accepted" && allow.phi != "no-phi"))
+                    fail(allow.pos, "E_PHI", "#[allow(plaintext)] requires phi = \"plaintext-accepted\" or \"no-phi\"");
+            }
             Type value;
             switch (st.kind) {
             case Statement::Kind::LocalStructure:
@@ -4635,6 +4645,8 @@ private:
         case Expr::Kind::Block: {
             if (e.omitted_block && !doc_omissions_)
                 fail(*e.omitted_block, "E_SYNTAX", "an omitted block is only allowed during documentation checks");
+            if (e.is_unsafe && e.safety_rationale.find_first_not_of(" \t\r\n") == std::string::npos)
+                fail(e.pos, "E_TYPE", "unsafe block requires a non-empty #[safety(\"...\")] rationale");
             Scope local{&scope, {}};
             Type type = check_statements(e.body, local, want_i32, false, expect);
             if (!type.text_loans.empty()) {

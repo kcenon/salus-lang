@@ -1010,6 +1010,148 @@ int replay_command(int argc, char** argv) {
     return status;
 }
 
+std::string json_escape(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 2);
+    out.push_back('"');
+    for (unsigned char c : text) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+int audit_command(int argc, char** argv) {
+    bool as_json = false;
+    bool library = false;
+    int index = 2;
+    while (index + 1 < argc) {
+        const std::string_view flag = argv[index];
+        if (flag == "--json" && !as_json) { as_json = true; ++index; }
+        else if (flag == "--library" && !library) { library = true; ++index; }
+        else break;
+    }
+    if (index != argc - 1) return usage_error("expected audit [--json] [--library] FILE");
+    const std::string target = entry_file(argv[index]);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+        salus::check(program, library);
+
+        struct AllowEntry {
+            std::string file;
+            int line;
+            int column;
+            std::string function;
+            std::string risk;
+            std::string phi;
+            std::string reason;
+        };
+        struct UnsafeEntry {
+            std::string file;
+            int line;
+            int column;
+            std::string function;
+            std::string rationale;
+        };
+        std::vector<AllowEntry> allows;
+        std::vector<UnsafeEntry> unsafes;
+
+        auto file_of = [&](const salus::Position& pos) -> std::string {
+            return pos.file < files.size() ? files[pos.file].path : target;
+        };
+
+        std::function<void(const salus::Expr&, const std::string&)> walk_expr;
+        std::function<void(const std::vector<salus::Statement>&, const std::string&)> walk_stmts;
+
+        walk_expr = [&](const salus::Expr& e, const std::string& fn_name) {
+            if (e.is_unsafe) {
+                unsafes.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name, e.safety_rationale});
+            }
+            for (const auto& arg : e.args) walk_expr(arg, fn_name);
+            walk_stmts(e.body, fn_name);
+        };
+
+        walk_stmts = [&](const std::vector<salus::Statement>& stmts, const std::string& fn_name) {
+            for (const auto& st : stmts) {
+                if (st.plaintext_allow) {
+                    const auto& a = *st.plaintext_allow;
+                    allows.push_back({file_of(a.pos), a.pos.line, a.pos.column, fn_name, a.risk, a.phi, a.reason});
+                }
+                for (const auto& v : st.values) walk_expr(v, fn_name);
+                if (st.function) walk_stmts(st.function->body, fn_name + "::" + st.function->name);
+            }
+        };
+
+        for (const auto& fn : program.functions) walk_stmts(fn.body, fn.name);
+
+        if (as_json) {
+            std::cout << "{\"plaintext_allows\":[";
+            for (std::size_t i = 0; i < allows.size(); ++i) {
+                const auto& a = allows[i];
+                if (i) std::cout << ',';
+                std::cout << "{\"file\":" << json_escape(a.file)
+                          << ",\"line\":" << a.line
+                          << ",\"column\":" << a.column
+                          << ",\"function\":" << json_escape(a.function)
+                          << ",\"risk\":" << json_escape(a.risk)
+                          << ",\"phi\":" << json_escape(a.phi)
+                          << ",\"reason\":" << json_escape(a.reason) << '}';
+            }
+            std::cout << "],\"unsafe_blocks\":[";
+            for (std::size_t i = 0; i < unsafes.size(); ++i) {
+                const auto& u = unsafes[i];
+                if (i) std::cout << ',';
+                std::cout << "{\"file\":" << json_escape(u.file)
+                          << ",\"line\":" << u.line
+                          << ",\"column\":" << u.column
+                          << ",\"function\":" << json_escape(u.function)
+                          << ",\"rationale\":" << json_escape(u.rationale) << '}';
+            }
+            std::cout << "]}\n";
+        } else {
+            std::cout << "plaintext_allows: " << allows.size() << '\n';
+            for (const auto& a : allows) {
+                std::cout << "  " << a.file << ':' << a.line << ':' << a.column
+                          << " fn=" << a.function << " risk=" << a.risk << " phi=" << a.phi;
+                if (!a.reason.empty()) std::cout << " reason=" << json_escape(a.reason);
+                std::cout << '\n';
+            }
+            std::cout << "unsafe_blocks: " << unsafes.size() << '\n';
+            for (const auto& u : unsafes) {
+                std::cout << "  " << u.file << ':' << u.line << ':' << u.column
+                          << " fn=" << u.function << " safety=" << json_escape(u.rationale) << '\n';
+            }
+        }
+        return exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -1029,6 +1171,7 @@ int main(int argc, char** argv) try {
     }
     if (argc >= 2 && std::string_view(argv[1]) == "test") return salus::cli::test_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "trace") return salus::cli::trace_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "audit") return audit_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sources") return sources_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {

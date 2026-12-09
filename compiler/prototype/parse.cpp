@@ -1972,10 +1972,94 @@ private:
         return end;
     }
 
+    // `#[allow(plaintext, risk = "...", phi = "...", reason = "...")]` 속성을 구문 분석한다.
+    PlaintextAllow parse_plaintext_allow() {
+        PlaintextAllow allow;
+        allow.pos = cur_.pos;
+        advance();  // '#['
+        if (!is_word("allow")) unexpected("'allow' attribute");
+        advance();
+        expect_punct("(", "after 'allow'");
+        if (!is_word("plaintext"))
+            syntax_error(cur_.pos, "unsupported #[allow(...)] target; only 'plaintext' is supported");
+        advance();
+        while (is_punct(",")) {
+            advance();
+            if (is_punct(")")) break;
+            const Position key_pos = cur_.pos;
+            const std::string key = expect_name("an allow attribute key ('risk', 'phi' or 'reason')");
+            expect_punct("=", "after '" + key + "' in #[allow(plaintext, ...)]");
+            if (cur_.kind != Tok::String)
+                unexpected("a string literal after '" + key + " ='");
+            std::string val = cur_.text;
+            advance();
+            if (key == "risk") {
+                if (allow.has_risk) syntax_error(key_pos, "duplicate 'risk' in #[allow(plaintext, ...)]");
+                allow.has_risk = true;
+                allow.risk = std::move(val);
+            } else if (key == "phi") {
+                if (allow.has_phi) syntax_error(key_pos, "duplicate 'phi' in #[allow(plaintext, ...)]");
+                allow.has_phi = true;
+                allow.phi = std::move(val);
+            } else if (key == "reason") {
+                if (allow.has_reason) syntax_error(key_pos, "duplicate 'reason' in #[allow(plaintext, ...)]");
+                allow.has_reason = true;
+                allow.reason = std::move(val);
+            } else {
+                syntax_error(key_pos, "unknown key '" + key + "' in #[allow(plaintext, ...)]; expected 'risk', 'phi' or 'reason'");
+            }
+        }
+        expect_punct(")", "to close #[allow(...)]");
+        expect_punct("]", "to close the allow attribute");
+        start_line(formatting::Before::Line);
+        return allow;
+    }
+
+    // `#[safety("...")] unsafe { ... }` 또는 `unsafe { ... }` 블록을 구문 분석한다.
+    Expr parse_unsafe_block(std::optional<std::string> rationale, Position start_pos) {
+        if (!is_word("unsafe")) unexpected("'unsafe' block after #[safety(...)]");
+        advance();  // 'unsafe'
+        Expr block = parse_block_expr("unsafe block");
+        block.pos = start_pos;
+        block.is_unsafe = true;
+        if (rationale) block.safety_rationale = std::move(*rationale);
+        return block;
+    }
+
+    Expr parse_safety_unsafe() {
+        const Position start_pos = cur_.pos;
+        advance();  // '#['
+        if (!is_word("safety")) unexpected("'safety' attribute");
+        advance();
+        expect_punct("(", "after 'safety'");
+        if (cur_.kind != Tok::String) unexpected("a string literal rationale in #[safety(\"...\")]");
+        std::string rationale = cur_.text;
+        advance();
+        expect_punct(")", "to close #[safety(...)]");
+        expect_punct("]", "to close the safety attribute");
+        start_line(formatting::Before::Line);
+        return parse_unsafe_block(std::move(rationale), start_pos);
+    }
+
+    std::string peek_attribute_name() const {
+        if (!is_punct("#[")) return {};
+        Lexer probe = lexer_;
+        try {
+            const Token next = probe.next();
+            if (next.kind == Tok::Ident) return next.text;
+        } catch (const Diagnostic&) {
+        }
+        return {};
+    }
+
     // 구문 분석한 문장이 꼬리 식이었으면 true를 반환한다.
     bool parse_statement(std::vector<Statement>& body, bool cell = false) {
         Statement stmt;
         stmt.pos = cur_.pos;
+        if (is_punct("#[") && peek_attribute_name() == "allow") {
+            stmt.plaintext_allow = parse_plaintext_allow();
+            stmt.pos = cur_.pos;
+        }
 
         if (!cell && (is_word("fn") || is_word("constexpr") || local_async_function())) {
             DepthGuard guard(*this, stmt.pos);
@@ -2086,6 +2170,8 @@ private:
         const bool starts_with_for = is_word("for");
         const bool starts_with_loop = is_word("loop");
         const bool starts_with_brace = is_punct("{");
+        const bool starts_with_unsafe =
+            is_word("unsafe") || (is_punct("#[") && peek_attribute_name() == "safety");
         const bool starts_with_future = async_move_start();
         stmt.values.push_back(parse_expression());
         if (is_punct(";")) {
@@ -2109,7 +2195,7 @@ private:
                                    stmt.values.front().kind == Expr::Kind::WhileLet)) ||
             (starts_with_for && stmt.values.front().kind == Expr::Kind::For) ||
             (starts_with_loop && stmt.values.front().kind == Expr::Kind::Loop) ||
-            (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block) ||
+            ((starts_with_brace || starts_with_unsafe) && stmt.values.front().kind == Expr::Kind::Block) ||
             (starts_with_future && stmt.values.front().kind == Expr::Kind::AsyncMove)) {
             stmt.kind = Statement::Kind::Expression;
             body.push_back(std::move(stmt));
@@ -3369,6 +3455,7 @@ private:
                 if (cur_.text == "match") return parse_match();
                 if (cur_.text == "for") return parse_for();
                 if (cur_.text == "loop") return parse_loop();
+                if (cur_.text == "unsafe") return parse_unsafe_block(std::nullopt, pos);
                 if (cur_.text == "return") return parse_return();
                 if (cur_.text == "break" || cur_.text == "continue") return parse_jump();
                 if (cur_.text == "self") {
@@ -3416,6 +3503,7 @@ private:
                 }
                 if (is_punct("[")) return parse_array();
                 if (is_punct("{")) return parse_block_expr("block expression");
+                if (is_punct("#[") && peek_attribute_name() == "safety") return parse_safety_unsafe();
                 if (is_range_op()) {
                     syntax_error(pos, "a range needs a lower bound; ranges with an omitted "
                                       "bound are not supported, write both, e.g. 0" +
