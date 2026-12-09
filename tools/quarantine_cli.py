@@ -24,14 +24,26 @@ class QuarantineController:
         self.studies: dict[str, QuarantinedStudy] = {}
         self.orders: dict[str, str] = {}  # mrn -> order_id
         self.audit_log: list[dict] = []
+        self.pending_audit_hold: list[dict] = []
         self.audit_outage: bool = False
 
     def _require_audit_and_auth(self, actor: str, role: str, action: str, study_uid: str) -> None:
         if role not in self.ALLOWED_ROLES:
             raise PermissionError(f"E_OPS_FORGED: role '{role}' cannot execute '{action}'")
         if self.audit_outage:
+            self.pending_audit_hold.append({"actor": actor, "role": role, "action": action, "study_uid": study_uid})
             raise RuntimeError("E_AUDIT_OUTAGE: audit sink unavailable; external state change held (CL-28)")
         self.audit_log.append({"actor": actor, "role": role, "action": action, "study_uid": study_uid})
+
+    def recover_audit_hold(self) -> int:
+        if self.audit_outage:
+            return 0
+        count = len(self.pending_audit_hold)
+        for rec in self.pending_audit_hold:
+            rec["recovered"] = True
+            self.audit_log.append(rec)
+        self.pending_audit_hold.clear()
+        return count
 
     def quarantine(self, study_uid: str, mrn: str) -> QuarantinedStudy:
         st = QuarantinedStudy(study_uid=study_uid, mrn=mrn)
