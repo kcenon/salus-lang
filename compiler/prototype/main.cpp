@@ -23,6 +23,7 @@
 #include "format.hpp"
 #include "modules.hpp"
 #include "replay_fingerprint.hpp"
+#include "third_party/monocypher/monocypher.h"
 #include "repl.hpp"
 #include "navigation.hpp"
 #include "project.hpp"
@@ -1753,6 +1754,137 @@ int verify_binary_command(int argc, char** argv) {
     return exit_diagnosed;
 }
 
+int seal_command(int argc, char** argv) {
+    std::string consent, key_text, out_path;
+    std::string channel = "diag";
+    int retention_days = 30;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--consent" && i + 2 < argc) { consent = argv[i + 1]; i += 2; }
+        else if (flag == "--key" && i + 2 < argc) { key_text = argv[i + 1]; i += 2; }
+        else if (flag == "--channel" && i + 2 < argc) { channel = argv[i + 1]; i += 2; }
+        else if (flag == "--retention" && i + 2 < argc) {
+            const std::string_view num = argv[i + 1];
+            const auto [end, ec] = std::from_chars(num.data(), num.data() + num.size(), retention_days);
+            if (ec != std::errc{} || end != num.data() + num.size() || retention_days <= 0)
+                return usage_error("--retention expects a positive number of days");
+            i += 2;
+        } else if (flag == "-o" && out_path.empty() && i + 2 < argc) { out_path = argv[i + 1]; i += 2; }
+        else break;
+    }
+    if (i != argc - 1 || out_path.empty() || key_text.empty())
+        return usage_error("expected seal --consent ID [--retention DAYS] [--channel diag|ops|audit|security] --key KEY -o BUNDLE INPUT");
+    if (consent.find_first_not_of(" \t\r\n") == std::string::npos) {
+        std::cerr << "salus: [E_PROJECT] sealed diagnostics require a non-empty --consent ID\n";
+        return exit_diagnosed;
+    }
+    if (channel != "diag" && channel != "ops" && channel != "audit" && channel != "security")
+        return usage_error("--channel expects diag, ops, audit or security");
+
+    const std::string in_path = argv[i];
+    const auto plain = salus::cli::read_file(in_path);
+    if (!plain) return usage_error("cannot read input '" + in_path + "'");
+
+    if (channel == "diag" || channel == "ops") {
+        for (std::string_view marker : {"PHI:", "RRN:", "PID-5|", "PatientName="}) {
+            if (plain->find(marker) != std::string::npos) {
+                std::cerr << in_path << ":1:1: [E_PHI] unmasked PHI marker '" << marker
+                          << "' is forbidden in '" << channel << "' channel\n";
+                return exit_diagnosed;
+            }
+        }
+    }
+
+    const std::string input_digest = salus::replay::source_digest(*plain);
+    const std::string header = "{\"consent\":" + json_escape(consent) +
+                               ",\"retention_days\":" + std::to_string(retention_days) +
+                               ",\"channel\":" + json_escape(channel) +
+                               ",\"input_digest\":" + json_escape(input_digest) + "}";
+
+    std::uint8_t key32[32]{};
+    crypto_blake2b(key32, sizeof(key32), reinterpret_cast<const std::uint8_t*>(key_text.data()), key_text.size());
+    std::uint8_t nonce[24]{};
+    const std::string nonce_seed = consent + ":" + channel + ":" + input_digest;
+    crypto_blake2b(nonce, sizeof(nonce), reinterpret_cast<const std::uint8_t*>(nonce_seed.data()), nonce_seed.size());
+
+    std::uint8_t mac[16]{};
+    std::string cipher(plain->size(), '\0');
+    crypto_aead_lock(reinterpret_cast<std::uint8_t*>(cipher.data()), mac, key32, nonce,
+                     reinterpret_cast<const std::uint8_t*>(header.data()), header.size(),
+                     reinterpret_cast<const std::uint8_t*>(plain->data()), plain->size());
+    crypto_wipe(key32, sizeof(key32));
+
+    std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
+    if (!out) return usage_error("cannot write sealed bundle '" + out_path + "'");
+    out.write("SALDIAG1", 8);
+    const std::uint32_t hlen = static_cast<std::uint32_t>(header.size());
+    const unsigned char len_bytes[4] = {
+        static_cast<unsigned char>(hlen & 0xffU),
+        static_cast<unsigned char>((hlen >> 8) & 0xffU),
+        static_cast<unsigned char>((hlen >> 16) & 0xffU),
+        static_cast<unsigned char>((hlen >> 24) & 0xffU),
+    };
+    out.write(reinterpret_cast<const char*>(len_bytes), 4);
+    out.write(header.data(), static_cast<std::streamsize>(header.size()));
+    out.write(reinterpret_cast<const char*>(nonce), 24);
+    out.write(reinterpret_cast<const char*>(mac), 16);
+    out.write(cipher.data(), static_cast<std::streamsize>(cipher.size()));
+    if (!out) return usage_error("failed writing sealed bundle");
+    std::cout << header << '\n';
+    return exit_ok;
+}
+
+int unseal_command(int argc, char** argv) {
+    std::string key_text;
+    bool meta_only = false;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--key" && i + 2 < argc) { key_text = argv[i + 1]; i += 2; }
+        else if (flag == "--meta-only" && !meta_only) { meta_only = true; ++i; }
+        else break;
+    }
+    if (i != argc - 1 || key_text.empty())
+        return usage_error("expected unseal --key KEY [--meta-only] BUNDLE");
+    const std::string path = argv[i];
+    const auto raw = salus::cli::read_file(path);
+    if (!raw) return usage_error("cannot read sealed bundle '" + path + "'");
+    if (raw->size() < 8 + 4 + 24 + 16 || std::string_view(*raw).substr(0, 8) != "SALDIAG1") {
+        std::cerr << path << ":1:1: [E_PROJECT] invalid sealed diagnostic bundle header\n";
+        return exit_diagnosed;
+    }
+    const auto* bytes = reinterpret_cast<const unsigned char*>(raw->data());
+    const std::uint32_t hlen = static_cast<std::uint32_t>(bytes[8]) |
+                               (static_cast<std::uint32_t>(bytes[9]) << 8) |
+                               (static_cast<std::uint32_t>(bytes[10]) << 16) |
+                               (static_cast<std::uint32_t>(bytes[11]) << 24);
+    if (raw->size() < 12ULL + hlen + 24ULL + 16ULL) {
+        std::cerr << path << ":1:1: [E_PROJECT] truncated sealed diagnostic bundle\n";
+        return exit_diagnosed;
+    }
+    const std::string_view header(raw->data() + 12, hlen);
+    const std::uint8_t* nonce = reinterpret_cast<const std::uint8_t*>(raw->data() + 12 + hlen);
+    const std::uint8_t* mac = nonce + 24;
+    const std::uint8_t* cipher = mac + 16;
+    const std::size_t cipher_len = raw->size() - (12 + hlen + 24 + 16);
+
+    std::uint8_t key32[32]{};
+    crypto_blake2b(key32, sizeof(key32), reinterpret_cast<const std::uint8_t*>(key_text.data()), key_text.size());
+    std::string plain(cipher_len, '\0');
+    const int rc = crypto_aead_unlock(reinterpret_cast<std::uint8_t*>(plain.data()), mac, key32, nonce,
+                                      reinterpret_cast<const std::uint8_t*>(header.data()), header.size(),
+                                      cipher, cipher_len);
+    crypto_wipe(key32, sizeof(key32));
+    if (rc != 0) {
+        std::cerr << path << ":1:1: [E_PROJECT] sealed diagnostic authentication failed (wrong key or tampered bundle)\n";
+        return exit_diagnosed;
+    }
+    if (meta_only) std::cout << header << '\n';
+    else std::cout << plain;
+    return exit_ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -1779,6 +1911,8 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "sbom") return sbom_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "provenance") return provenance_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "verify-binary") return verify_binary_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "seal") return seal_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "unseal") return unseal_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sources") return sources_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
