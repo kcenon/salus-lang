@@ -660,6 +660,12 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         return type;
     }
 
+    if (raw.starts_with("*const ") || raw.starts_with("*mut ")) {
+        const std::size_t prefix = raw.starts_with("*const ") ? 7 : 5;
+        (void)parse_type(raw.substr(prefix), pos, named, binding, rank);
+        return simple_type(Kind::Int64);
+    }
+
     if (is_shared_cell_reference(raw))
         fail(pos, "E_TYPE", "&Cell<i32> is only allowed as a local let binding or synchronous parameter");
     if (is_live_handle_borrow(raw))
@@ -2497,6 +2503,13 @@ private:
             if (!analysis_.concept_impls.emplace(key, &impl_decl).second)
                 fail(impl_decl.pos, "E_TYPE",
                      "duplicate impl of `" + impl_decl.concept_name + "` for `" + impl_decl.target_type + "`");
+        }
+        for (const ExternFunction& ext : program_.extern_functions) {
+            Signature sig;
+            for (const Parameter& p : ext.params) sig.params.push_back(resolve_type(p.type));
+            sig.result = resolve_type(ext.result);
+            if (!extern_functions_.emplace(ext.name, std::move(sig)).second)
+                fail(ext.pos, "E_NAME", "duplicate extern \"C\" function `" + ext.name + "`");
         }
     }
 
@@ -4668,7 +4681,15 @@ private:
             if (e.is_unsafe && e.safety_rationale.find_first_not_of(" \t\r\n") == std::string::npos)
                 fail(e.pos, "E_TYPE", "unsafe block requires a non-empty #[safety(\"...\")] rationale");
             Scope local{&scope, {}};
-            Type type = check_statements(e.body, local, want_i32, false, expect);
+            if (e.is_unsafe) ++unsafe_depth_;
+            Type type;
+            try {
+                type = check_statements(e.body, local, want_i32, false, expect);
+            } catch (...) {
+                if (e.is_unsafe) --unsafe_depth_;
+                throw;
+            }
+            if (e.is_unsafe) --unsafe_depth_;
             if (!type.text_loans.empty()) {
                 const Position tail = e.body.empty() ? e.pos : single_value(e.body.back()).pos;
                 reject_local_text_escape(type, scope_level(local), tail);
@@ -6111,6 +6132,22 @@ private:
             fail(e.pos, "E_NAME", "`" + e.text + "` is a constant and cannot be called");
         if (const auto* range = bounded_range_owner(path, e.pos))
             return check_bounded_range_constructor(e, path, scope, *range);
+        if (const auto ext_it = extern_functions_.find(path); ext_it != extern_functions_.end()) {
+            if (unsafe_depth_ == 0) {
+                fail(e.pos, "E_TYPE",
+                     "extern \"C\" function `" + path + "` can only be called inside a #[safety(\"...\")] unsafe block");
+            }
+            const Signature& sig = ext_it->second;
+            require_arity(e, path, sig.params.size(), e.args.size());
+            for (std::size_t i = 0; i < sig.params.size(); ++i) {
+                const Type actual = check_expected(e.args[i], scope, sig.params[i]);
+                require_assignable(sig.params[i], actual, e.args[i].pos,
+                                   "argument " + std::to_string(i + 1) + " of extern `" + path + "`");
+            }
+            ExprInfo info;
+            info.type = sig.result;
+            return record(e, std::move(info));
+        }
         if (const Function* associated = associated_callee(path, e.pos))
             return check_user_call(e, *associated, path, scope);
         const auto* owner = enum_owner(path, e.pos);
@@ -8296,6 +8333,8 @@ private:
     const Function* current_function_ = nullptr;
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
+    int unsafe_depth_ = 0;
+    std::unordered_map<std::string, Signature> extern_functions_;
     const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.
     LoopBreaks* loop_break_ = nullptr; // break가 대상으로 하는 현재 루프다.
     Callers callers_;
