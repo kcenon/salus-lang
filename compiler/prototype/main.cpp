@@ -24,6 +24,7 @@
 #include "modules.hpp"
 #include "replay_fingerprint.hpp"
 #include "third_party/monocypher/monocypher.h"
+#include "units.hpp"
 #include "repl.hpp"
 #include "navigation.hpp"
 #include "project.hpp"
@@ -2056,6 +2057,126 @@ int evidence_command(int argc, char** argv) {
     }
 }
 
+int units_command(int argc, char** argv) {
+    if (argc < 3) return usage_error("expected units format|parse-entry ...");
+    const std::string_view sub = argv[2];
+
+    auto normalize_number = [](std::string_view raw, bool strip_trailing_zeros) -> std::optional<std::string> {
+        const auto a = raw.find_first_not_of(" \t\r\n");
+        if (a == std::string_view::npos) return std::nullopt;
+        const auto b = raw.find_last_not_of(" \t\r\n");
+        std::string s(raw.substr(a, b - a + 1));
+        bool neg = false;
+        if (!s.empty() && (s.front() == '-' || s.front() == '+')) {
+            neg = (s.front() == '-');
+            s.erase(s.begin());
+        }
+        if (s.empty()) return std::nullopt;
+        if (s.front() == '.') s.insert(s.begin(), '0'); // ISMP leading zero: .5 -> 0.5
+        int dots = 0;
+        for (char c : s) {
+            if (c == '.') { if (++dots > 1) return std::nullopt; }
+            else if (c < '0' || c > '9') return std::nullopt;
+        }
+        if (s.back() == '.') return std::nullopt;
+        // Strip redundant leading zeros before decimal point (keep at least one digit)
+        std::size_t dot = s.find('.');
+        std::string int_part = dot == std::string::npos ? s : s.substr(0, dot);
+        std::string frac_part = dot == std::string::npos ? "" : s.substr(dot + 1);
+        std::size_t first_nz = int_part.find_first_not_of('0');
+        int_part = first_nz == std::string::npos ? "0" : int_part.substr(first_nz);
+        if (strip_trailing_zeros && !frac_part.empty()) {
+            while (!frac_part.empty() && frac_part.back() == '0') frac_part.pop_back();
+        }
+        std::string out = (neg && (int_part != "0" || !frac_part.empty())) ? "-" : "";
+        out += int_part;
+        if (!frac_part.empty()) { out.push_back('.'); out += frac_part; }
+        return out;
+    };
+
+    if (sub == "format") {
+        std::string kind = "dose";
+        int i = 3;
+        while (i + 2 < argc && std::string_view(argv[i]) == "--kind") {
+            kind = argv[i + 1];
+            i += 2;
+        }
+        if (i + 2 != argc || (kind != "dose" && kind != "measurement"))
+            return usage_error("expected units format [--kind dose|measurement] VALUE UNIT");
+        const std::string_view val_str = argv[i];
+        const std::string_view unit_str = argv[i + 1];
+        try {
+            (void)salus::parse_unit(unit_str, {1, 1});
+        } catch (const salus::Diagnostic& d) {
+            report("<units>", d);
+            return exit_diagnosed;
+        }
+        const auto formatted = normalize_number(val_str, kind == "dose");
+        if (!formatted) {
+            report("<units>", {{1, 1}, "E_UNIT", "invalid numeric value '" + std::string(val_str) + "'"});
+            return exit_diagnosed;
+        }
+        std::cout << *formatted << ' ' << unit_str << '\n';
+        return exit_ok;
+    }
+
+    if (sub == "parse-entry") {
+        std::unordered_map<std::string, std::string> aliases;
+        int i = 3;
+        while (i + 1 < argc && std::string_view(argv[i]) == "--allow-alias") {
+            const std::string_view spec = argv[i + 1];
+            std::size_t pos = 0;
+            while (pos <= spec.size()) {
+                const auto comma = spec.find(',', pos);
+                const auto pair = comma == std::string_view::npos ? spec.substr(pos) : spec.substr(pos, comma - pos);
+                const auto eq = pair.find('=');
+                if (eq != std::string_view::npos && eq > 0 && eq + 1 < pair.size()) {
+                    aliases[std::string(pair.substr(0, eq))] = std::string(pair.substr(eq + 1));
+                }
+                if (comma == std::string_view::npos) break;
+                pos = comma + 1;
+            }
+            i += 2;
+        }
+        if (i != argc - 1) return usage_error("expected units parse-entry [--allow-alias a=b,...] ENTRY");
+        const std::string_view entry = argv[i];
+        const auto a = entry.find_first_not_of(" \t\r\n");
+        if (a == std::string_view::npos) {
+            report("<units>", {{1, 1}, "E_UNIT", "empty clinical unit entry"});
+            return exit_diagnosed;
+        }
+        const auto b = entry.find_last_not_of(" \t\r\n");
+        const std::string_view trimmed = entry.substr(a, b - a + 1);
+        const auto sep = trimmed.find_first_of(" \t");
+        if (sep == std::string_view::npos) {
+            report("<units>", {{1, 1}, "E_UNIT", "missing explicit unit in clinical entry '" + std::string(trimmed) + "'"});
+            return exit_diagnosed;
+        }
+        const std::string_view num_part = trimmed.substr(0, sep);
+        const auto ustart = trimmed.find_first_not_of(" \t", sep);
+        std::string unit_part(trimmed.substr(ustart));
+        if (const auto it = aliases.find(unit_part); it != aliases.end()) unit_part = it->second;
+        try {
+            (void)salus::parse_unit(unit_part, {1, 1});
+        } catch (const salus::Diagnostic& d) {
+            report("<units>", d);
+            return exit_diagnosed;
+        }
+        const auto canonical = normalize_number(num_part, true);
+        const auto preserved = normalize_number(num_part, false);
+        if (!canonical || !preserved) {
+            report("<units>", {{1, 1}, "E_UNIT", "invalid numeric value in clinical entry '" + std::string(num_part) + "'"});
+            return exit_diagnosed;
+        }
+        std::cout << "{\"dose_display\":" << json_escape(*canonical + " " + unit_part)
+                  << ",\"measurement_display\":" << json_escape(*preserved + " " + unit_part)
+                  << ",\"unit\":" << json_escape(unit_part) << "}\n";
+        return exit_ok;
+    }
+
+    return usage_error("expected units format or units parse-entry");
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -2086,6 +2207,7 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "unseal") return unseal_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "coverage-matrix") return coverage_matrix_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "evidence") return evidence_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "units") return units_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sources") return sources_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
