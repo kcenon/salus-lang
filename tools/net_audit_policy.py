@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import re
+import ssl
 from typing import Optional
 
 # --- #44: std.net TLS 1.3 (1.2 allowed) / mTLS / mandatory timeout (CL-09) ---
@@ -40,6 +41,34 @@ def validate_net_config(cfg: TlsConfig) -> list[str]:
     if not cfg.soup_library:
         errs.append("E_TLS_SOUP: external TLS library identifier must be declared for SOUP tracking")
     return errs
+
+
+def tls_soup_inventory(cfg: TlsConfig) -> dict:
+    """Return external TLS library version and update-review metadata for #44 SOUP tracking."""
+    return {
+        "declared_soup": cfg.soup_library,
+        "host_ssl_version": ssl.OPENSSL_VERSION,
+        "min_tls_version": cfg.min_version,
+        "require_mtls": cfg.require_mtls,
+        "review_cadence_days": 90,
+        "security_advisory_sla_hours": 72,
+    }
+
+
+def verify_tls_handshake_policy(
+    cert_valid: bool,
+    handshake_ms: int,
+    cfg: TlsConfig,
+) -> tuple[str, str]:
+    """Distinguish valid TLS connection, certificate auth failure, and timeout (#44)."""
+    errs = validate_net_config(cfg)
+    if errs:
+        return "config_error", errs[0]
+    if handshake_ms > cfg.connect_timeout_ms:
+        return "timeout", f"E_NET_TIMEOUT: TLS handshake exceeded {cfg.connect_timeout_ms} ms"
+    if not cert_valid:
+        return "auth_failed", "E_TLS_CERT: peer certificate verification failed"
+    return "connected", "ok"
 
 
 # --- #48: Separated Audit, Security, Diagnostic, and Operational Log Channels ---
