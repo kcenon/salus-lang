@@ -10,7 +10,7 @@
 // 이식 가능한 검사기, VM, LLVM 방출기를 사용할 수 있게 한다.
 namespace salus::mir {
 void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool,
-                  const NativeRecording*, bool) {
+                  const NativeRecording*, bool, const std::string&, const std::string&) {
     throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
 }
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
@@ -98,11 +98,53 @@ public:
     posix_spawn_file_actions_t actions;
 };
 
+bool is_valid_target_triple(std::string_view triple) {
+    if (triple.empty() || triple.find("..") != std::string_view::npos) return false;
+    for (const char ch : triple) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool target_is_apple(std::string_view target_triple) {
+    if (!target_triple.empty()) {
+        return target_triple.find("apple") != std::string_view::npos ||
+               target_triple.find("darwin") != std::string_view::npos;
+    }
+#if defined(__APPLE__)
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool target_matches_host(std::string_view target_triple) {
+    if (target_triple.empty()) return true;
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+    return target_triple == "aarch64-apple-darwin" || target_triple == "arm64-apple-darwin" ||
+           target_triple.starts_with("aarch64-apple-darwin") || target_triple.starts_with("arm64-apple-darwin");
+#elif defined(__APPLE__) && defined(__x86_64__)
+    return target_triple == "x86_64-apple-darwin" || target_triple.starts_with("x86_64-apple-darwin");
+#elif defined(__linux__) && defined(__x86_64__)
+    return target_triple == "x86_64-unknown-linux-gnu" || target_triple == "x86_64-linux-gnu" ||
+           target_triple == "x86_64-pc-linux-gnu";
+#elif defined(__linux__) && (defined(__aarch64__) || defined(__arm64__))
+    return target_triple == "aarch64-unknown-linux-gnu" || target_triple == "aarch64-linux-gnu";
+#else
+    return false;
+#endif
+}
+
 // 생성한 LLVM과 이 실행기에 맞는 런타임 아카이브를 함께 연결한다. 새니타이저 옵션도 링크에 전달해야 실행 시 검사 코드가 동작한다.
 void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize,
-          const fs::path& companion = {}, bool release = false) {
+          const fs::path& companion = {}, bool release = false,
+          const std::string& target_triple = {}, const std::string& sysroot = {}) {
     const char* configured = std::getenv("SALUS_CLANGXX");
     std::vector<std::string> words{configured && *configured ? configured : "clang++"};
+    if (!target_triple.empty()) words.push_back("--target=" + target_triple);
+    if (!sysroot.empty()) words.push_back("--sysroot=" + sysroot);
     if (sanitize) {
         words.push_back("-O1");
         // REPL IR에는 Darwin의 dsymutil이 수집할 디버그 정보가 없다.
@@ -111,11 +153,11 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
                                    "-fno-omit-frame-pointer"});
     } else if (release) {
         words.insert(words.end(), {"-O2", "-fPIE", "-fstack-protector-strong"});
-#if defined(__APPLE__)
-        words.push_back("-Wl,-dead_strip");
-#else
-        words.insert(words.end(), {"-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-s"});
-#endif
+        if (target_is_apple(target_triple)) {
+            words.push_back("-Wl,-dead_strip");
+        } else {
+            words.insert(words.end(), {"-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-s"});
+        }
     } else {
         words.push_back("-O2");
     }
@@ -226,20 +268,34 @@ int run_child(const fs::path& program, int in, int out, int err) {
 
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
-                  const NativeRecording* recording, bool release) {
+                  const NativeRecording* recording, bool release,
+                  const std::string& target_triple, const std::string& sysroot) {
     if (release && (hits || sanitize_native))
         throw std::runtime_error("--release cannot be combined with --trace-mir or --sanitize-native");
+    if (!target_triple.empty() && !is_valid_target_triple(target_triple))
+        throw std::runtime_error("invalid target triple: " + target_triple);
     const fs::path dest = fs::absolute(output);
     const fs::path compiler = compiler_path(driver);
     const fs::path runtime = compiler.parent_path() / "libsalus_rt.a";
     const fs::path sanitized = compiler.parent_path() / "libsalus_rt_sanitized.a";
-    const fs::path& archive = sanitize_native ? sanitized : runtime;
+    fs::path archive = sanitize_native ? sanitized : runtime;
+    if (!target_triple.empty()) {
+        const char* archive_name = sanitize_native ? "libsalus_rt_sanitized.a" : "libsalus_rt.a";
+        const fs::path cross_archive = compiler.parent_path() / "lib" / target_triple / archive_name;
+        if (fs::is_regular_file(cross_archive)) {
+            archive = cross_archive;
+        } else if (!target_matches_host(target_triple)) {
+            throw std::runtime_error("cross-target runtime missing: " + cross_archive.string() +
+                                     " (build with: make -C compiler/prototype TARGET_TRIPLE=" + target_triple +
+                                     " target-runtime)");
+        }
+    }
     if (!fs::is_regular_file(archive)) {
         const char* hint = sanitize_native ? " (run make sanitized-runtime with the compiler's BUILD_DIR)" : "";
         throw std::runtime_error("native runtime missing: " + archive.string() + hint);
     }
     const fs::path resolved_dest = fs::weakly_canonical(dest);
-    std::vector<fs::path> inputs{fs::path(source), compiler, runtime, sanitized};
+    std::vector<fs::path> inputs{fs::path(source), compiler, runtime, sanitized, archive};
     for (const auto& imported : module.sources) inputs.emplace_back(imported); // 가져온 모듈도 덮어쓰지 않는다.
     for (const auto& input : inputs) {
         if (resolved_dest == input || (fs::exists(dest) && fs::exists(input) && fs::equivalent(input, dest)))
@@ -251,12 +307,13 @@ void build_native(const Module& module, const std::string& source, const std::st
         std::ofstream ir;
         ir.exceptions(std::ios::badbit | std::ios::failbit);
         ir.open(ll);
-        emit_llvm(module, source, ir, release ? false : hits, options, sanitize_native, release ? nullptr : recording);
+        emit_llvm(module, source, ir, release ? false : hits, options, sanitize_native,
+                  release ? nullptr : recording, target_triple);
         ir.close();
     }
-    link(ll, archive, bin, sanitize_native, {}, release);
+    link(ll, archive, bin, sanitize_native, {}, release, target_triple, sysroot);
 #if defined(__APPLE__)
-    if (release) {
+    if (release && target_is_apple(target_triple)) {
         std::vector<std::string> strip_words{"strip", "-x", bin.string()};
         std::vector<char*> sargv;
         for (std::string& w : strip_words) sargv.push_back(w.data());

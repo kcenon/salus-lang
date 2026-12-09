@@ -41,6 +41,21 @@ docker run --rm --platform linux/amd64 -v "$PWD:/workspace" \
 Open the repository in VS Code with the **Dev Containers** extension and run **Dev Containers: Reopen in Container**.
 `.devcontainer/devcontainer.json` builds the `dev` target of `Dockerfile` natively for your host CPU (`amd64` or `arm64`) with `SYS_PTRACE` enabled for ASan/UBSan (`salus build --sanitize-native`) and full `python3 -IB tools/verify.py --fast` support.
 
+## Cross-Target Compilation (`--target`) & Native Releases
+
+In addition to multi-arch containers, `salus emit-llvm` and `salus build` accept `--target <triple>` (and `--sysroot <dir>` for `build`):
+
+```bash
+# Emit LLVM IR annotated with an explicit target triple
+salus emit-llvm --target aarch64-unknown-linux-gnu examples/hello.sal
+
+# Build a cross-target static runtime archive and link against it
+make -C compiler/prototype TARGET_TRIPLE=aarch64-unknown-linux-gnu SYSROOT=/path/to/sysroot target-runtime
+salus build --release --target aarch64-unknown-linux-gnu --sysroot /path/to/sysroot -o hello-arm64 examples/hello.sal
+```
+
+Tagging a release (`v*`) triggers `.github/workflows/release-multiplatform.yml`, building native archives and `SHA256SUMS` on `ubuntu-latest` (`x86_64-unknown-linux-gnu`), `ubuntu-24.04-arm` (`aarch64-unknown-linux-gnu`), and `macos-14` (`aarch64-apple-darwin`).
+
 ## Platform Support Tiers
 
 | Tier | Platforms | Verification Level |

@@ -1,0 +1,125 @@
+name: Multi-Platform Native Toolchain Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - compiler/prototype/**
+      - .github/workflows/release-multiplatform.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-native-archive:
+    name: Build Native Toolchain (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: salus-linux-amd64
+            cxx: clang++
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: salus-linux-arm64
+            cxx: clang++
+          - runner: macos-14
+            target: aarch64-apple-darwin
+            artifact: salus-darwin-arm64
+            cxx: clang++
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build Salus compiler and static runtime
+        run: |
+          jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+          make -C compiler/prototype -j"$jobs" CXX="${{ matrix.cxx }}" all
+
+      - name: Smoke test 3 engines and explicit --target build
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke"
+          cat > "$RUNNER_TEMP/smoke/hello.sal" <<'EOF'
+          module smoke;
+
+          fn main() -> i32 {
+              let x: i32 = 20 + 22;
+              return x;
+          }
+          EOF
+          ./compiler/prototype/build/salus check "$RUNNER_TEMP/smoke/hello.sal"
+          ./compiler/prototype/build/salus run --engine ast "$RUNNER_TEMP/smoke/hello.sal"
+          ./compiler/prototype/build/salus run --engine mir "$RUNNER_TEMP/smoke/hello.sal"
+          ./compiler/prototype/build/salus emit-llvm --target "${{ matrix.target }}" "$RUNNER_TEMP/smoke/hello.sal" \
+            | grep -q 'target triple = "${{ matrix.target }}"'
+          ./compiler/prototype/build/salus build --release --target "${{ matrix.target }}" \
+            -o "$RUNNER_TEMP/smoke/hello_bin" "$RUNNER_TEMP/smoke/hello.sal"
+          "$RUNNER_TEMP/smoke/hello_bin"
+
+      - name: Package release archive and SHA-256 checksum
+        run: |
+          mkdir -p dist "${RUNNER_TEMP}/pkg/${{ matrix.artifact }}/bin"
+          cp compiler/prototype/build/salus "${RUNNER_TEMP}/pkg/${{ matrix.artifact }}/bin/salus"
+          cp compiler/prototype/build/libsalus_rt.a "${RUNNER_TEMP}/pkg/${{ matrix.artifact }}/bin/libsalus_rt.a"
+          cp docs/container.md "${RUNNER_TEMP}/pkg/${{ matrix.artifact }}/CONTAINER.md"
+          tar -C "${RUNNER_TEMP}/pkg" -czf "dist/${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
+          (
+            cd dist
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
+            else
+              shasum -a 256 "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
+            fi
+          )
+
+      - name: Upload platform archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish Multi-Platform GitHub Release
+    needs: build-native-archive
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: salus-*
+          path: dist
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS
+        run: |
+          cd dist
+          cat salus-*.sha256 | sort > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/salus-*.tar.gz dist/SHA256SUMS --clobber
+          else
+            gh release create "$tag" dist/salus-*.tar.gz dist/SHA256SUMS \
+              --title "Salus ${tag}" \
+              --generate-notes
+          fi

@@ -279,6 +279,8 @@ struct Command {
     bool no_runtime = false;
     bool editor = false;
     std::string output;
+    std::string target_triple;
+    std::string sysroot;
     bool explore = false;
     std::optional<unsigned> max_schedules, schedule_depth;
     std::optional<salus::coop::SchedulePath> schedule_path;
@@ -586,7 +588,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             const auto recordable = recording(module);
             try {
                 salus::mir::emit_llvm(module, path, std::cout, command.hits, options, command.sanitize_native,
-                                      &recordable);
+                                      &recordable, command.target_triple);
             } catch (const salus::mir::NoSalusRuntime& refused) {
                 std::cerr << "salus: " << refused.what() << '\n';
                 return exit_usage;
@@ -599,7 +601,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
             const auto recordable = recording(module);
             try {
                 salus::mir::build_native(module, path, command.output, driver, command.hits, options,
-                                         command.sanitize_native, &recordable, command.release_build);
+                                         command.sanitize_native, &recordable, command.release_build,
+                                         command.target_triple, command.sysroot);
             } catch (const std::exception& e) {
                 std::cerr << "salus: " << e.what() << '\n';
                 return exit_usage;
@@ -2345,6 +2348,10 @@ int main(int argc, char** argv) try {
                 settings.sanitize_native = true;
             } else if (arg == "--release" && command == "build" && !settings.release_build) {
                 settings.release_build = true;
+            } else if (arg == "--target" && native && settings.target_triple.empty() && i + 1 < argc - 1) {
+                settings.target_triple = argv[++i];
+            } else if (arg == "--sysroot" && command == "build" && settings.sysroot.empty() && i + 1 < argc - 1) {
+                settings.sysroot = argv[++i];
             } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < argc - 1) {
                 const std::string_view cls = argv[++i];
                 if (cls != "A" && cls != "B" && cls != "C")
