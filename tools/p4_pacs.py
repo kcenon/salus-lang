@@ -64,6 +64,23 @@ class MiniPacs:
         return None
 
 
+class PacsScu:
+    """#74: Product-facing PACS query/retrieve SCU interface."""
+
+    def __init__(self, scp: MiniPacs, calling_ae: str = "SALUS_SCU") -> None:
+        self.scp = scp
+        self.calling_ae = calling_ae
+
+    def query_studies(self, patient_id: Optional[str] = None, modality: Optional[str] = None) -> list[DicomObject]:
+        return self.scp.c_find(patient_id=patient_id, modality=modality)
+
+    def retrieve_via_get(self, study_uid: str) -> list[DicomObject]:
+        return self.scp.c_get(study_uid)
+
+    def retrieve_via_move(self, study_uid: str, dest_ae: str) -> int:
+        return self.scp.c_move(study_uid, dest_ae)
+
+
 # --- #77: DICOM PS3.15 Annex E De-identification (Pseudonymize vs Anonymize) ---
 
 def deidentify_ps315(obj: DicomObject, mode: str, key: Optional[bytes] = None) -> DicomObject:
@@ -102,19 +119,24 @@ def deidentify_ps315(obj: DicomObject, mode: str, key: Optional[bytes] = None) -
 
 def decode_in_sandbox(compressed: bytes, timeout_sec: float = 2.0) -> bytes:
     """Runs codec decoding in a separate child process so crashes/timeouts never affect the host."""
-    # Synthetic safe decoder subprocess: reverses bytes unless payload starts with b"CRASH"
+    # Synthetic safe decoder subprocess: reverses bytes; CRASH simulates SIGSEGV (139), HANG simulates timeout
     helper = (
-        "import sys\n"
+        "import sys, time\n"
         "data = sys.stdin.buffer.read()\n"
         "if data.startswith(b'CRASH'):\n"
         "    sys.stderr.write('codec fault isolated\\n')\n"
         "    sys.exit(139)\n"
+        "if data.startswith(b'HANG'):\n"
+        "    time.sleep(5.0)\n"
         "sys.stdout.buffer.write(data[::-1])\n"
     )
-    r = subprocess.run(
-        [sys.executable, "-IB", "-c", helper],
-        input=compressed, capture_output=True, timeout=timeout_sec,
-    )
+    try:
+        r = subprocess.run(
+            [sys.executable, "-IB", "-c", helper],
+            input=compressed, capture_output=True, timeout=timeout_sec,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"E_CODEC_TIMEOUT: isolated codec exceeded {timeout_sec}s") from exc
     if r.returncode != 0:
         raise RuntimeError(f"E_CODEC_SANDBOX: isolated codec child failed (rc={r.returncode})")
     return r.stdout
