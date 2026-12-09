@@ -636,7 +636,14 @@ int compile_file(const std::string& path, const Command& command, const char* dr
 }
 
 std::string entry_file(const std::string& path) {
-    return salus::project::is_manifest(path) ? salus::project::load(path).entry : path;
+    if (!salus::project::is_manifest(path)) return path;
+    const auto manifest = salus::project::load(path);
+    const auto lock_path = std::filesystem::path(path).parent_path() / "salus.lock";
+    std::error_code ec;
+    if (std::filesystem::exists(lock_path, ec) && !ec) {
+        salus::project::verify_lockfile(lock_path.string());
+    }
+    return manifest.entry;
 }
 
 int inspect_source(int argc, char** argv) {
@@ -1330,6 +1337,103 @@ int lint_command(int argc, char** argv) {
     }
 }
 
+int pkg_command(int argc, char** argv) {
+    if (argc < 3) return usage_error("expected pkg verify|lock ...");
+    const std::string_view sub = argv[2];
+    if (sub == "verify") {
+        bool as_json = false;
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 1 < argc) {
+            const std::string_view flag = argv[i];
+            if (flag == "--json" && !as_json) { as_json = true; ++i; }
+            else if (flag == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i != argc - 1) return usage_error("expected pkg verify [--json] [--key KEY] FILE.salproj|salus.lock");
+        std::string lock_path = argv[i];
+        if (salus::project::is_manifest(lock_path)) {
+            lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
+        }
+        const auto packages = salus::project::verify_lockfile(lock_path, key);
+        if (as_json) {
+            std::cout << "{\"packages\":[";
+            for (std::size_t idx = 0; idx < packages.size(); ++idx) {
+                const auto& p = packages[idx];
+                if (idx) std::cout << ',';
+                std::cout << "{\"name\":" << json_escape(p.name)
+                          << ",\"path\":" << json_escape(p.path)
+                          << ",\"digest\":" << json_escape(p.digest)
+                          << ",\"capabilities\":[";
+                std::size_t cidx = 0;
+                for (const auto& c : p.capabilities) {
+                    if (cidx++) std::cout << ',';
+                    std::cout << json_escape(c);
+                }
+                std::cout << "],\"granted\":[";
+                std::size_t gidx = 0;
+                for (const auto& g : p.granted) {
+                    if (gidx++) std::cout << ',';
+                    std::cout << json_escape(g);
+                }
+                std::cout << "]}";
+            }
+            std::cout << "]}\n";
+        } else {
+            std::cout << "verified " << packages.size() << " package(s)\n";
+            for (const auto& p : packages) {
+                std::cout << "  " << p.name << " " << p.digest << " (" << p.path << ")\n";
+            }
+        }
+        return exit_ok;
+    }
+    if (sub == "lock") {
+        std::string key = "salus-default-lock-key";
+        std::string out_path;
+        std::vector<std::string> specs;
+        for (int i = 3; i < argc; ++i) {
+            const std::string_view arg = argv[i];
+            if (arg == "--key" && i + 1 < argc) { key = argv[++i]; }
+            else if (arg == "-o" && i + 1 < argc) { out_path = argv[++i]; }
+            else specs.emplace_back(arg);
+        }
+        if (out_path.empty() || specs.empty())
+            return usage_error("expected pkg lock [--key KEY] -o salus.lock NAME=PATH[:CAP1,CAP2] ...");
+        const std::filesystem::path lock_dir = std::filesystem::absolute(out_path).parent_path();
+        std::ostringstream buf;
+        buf << "# salus.lock v1\n";
+        std::sort(specs.begin(), specs.end());
+        for (const auto& spec : specs) {
+            const auto eq = spec.find('=');
+            if (eq == std::string::npos || eq == 0) return usage_error("invalid package spec '" + spec + "'");
+            const std::string name = spec.substr(0, eq);
+            const std::string rest = spec.substr(eq + 1);
+            const auto colon = rest.find(':');
+            const std::string rel = colon == std::string::npos ? rest : rest.substr(0, colon);
+            const std::string caps = colon == std::string::npos ? "" : rest.substr(colon + 1);
+            const std::string full = (lock_dir / rel).lexically_normal().string();
+            const auto bytes = salus::cli::read_file(full);
+            if (!bytes) return usage_error("cannot read package source '" + full + "'");
+            const std::string digest = salus::replay::source_digest(*bytes);
+            const std::string sig = salus::project::package_signature(key, name, digest);
+            buf << "\n[package]\n"
+                << "name = \"" << name << "\"\n"
+                << "path = \"" << rel << "\"\n"
+                << "digest = \"" << digest << "\"\n"
+                << "signature = \"" << sig << "\"\n";
+            if (!caps.empty()) {
+                buf << "capabilities = \"" << caps << "\"\n"
+                    << "granted = \"" << caps << "\"\n";
+            }
+        }
+        std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
+        if (!out) return usage_error("cannot write lockfile '" + out_path + "'");
+        out << buf.str();
+        return out ? exit_ok : exit_usage;
+    }
+    return usage_error("expected pkg verify or pkg lock");
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -1351,6 +1455,7 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "trace") return salus::cli::trace_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "audit") return audit_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "lint") return lint_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "pkg") return pkg_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sources") return sources_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
