@@ -27,6 +27,7 @@
 | `ScaleI64` | 없음 | — | `i64` 수량의 배율 환산. `ScaleI32`와 같은 넘침 ID를 쓰며 `test_i64_quantity_distinguishes_compile_and_runtime_overflow_and_unit_errors`가 컴파일 시점과 실행 시점의 넘침을 구별한다. |
 | `DurationFromSeconds` | 없음 | — | 초 단위 `f64`를 가장 가까운 정수 `Duration`으로 반올림한다. 비유한 입력은 미등록 `panic.float-overflow`, 범위 초과는 `panic.integer-overflow` ID를 낸다. `test_duration_explicit_nearest_rounds_exact_binary64_and_diagnoses_errors`가 반올림과 두 오류를 대조한다. |
 | `Protect` | 없음 | — | PHI 생성·전파 경로는 등록 세트 밖이다. |
+| `Reveal` | 없음 | — | `Phi<T>::reveal` 감사 열람 경로는 `test_phi_generic.py`에서 3-엔진으로 검증한다(#46). |
 | `MakePoint` | 없음 | — | 좌표 생성은 등록 세트 밖이다. |
 | `AffineFlip` | 없음 | — | LPS·RAS 변환 생성은 등록 세트 밖이다. |
 | `ApplyAffine` | 없음 | — | 실행기는 `mir.arithmetic`을 쓰지만 그 ID의 등록 사례는 f64 스칼라 산술이다. |

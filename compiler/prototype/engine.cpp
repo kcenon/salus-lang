@@ -298,8 +298,24 @@ std::optional<Kind> live_handle_type(std::string_view name) {
 
 bool is_owned(const Type& type) {
     const auto& leaf = leaf_type(type);
+    if (leaf.kind == Kind::Phi && leaf.element) return is_owned(*leaf.element);
     return leaf.owned_text || leaf.kind == Kind::Struct || leaf.kind == Kind::Cell || leaf.kind == Kind::Closure ||
         is_live_handle(leaf.kind);
+}
+
+Type phi_type(Type inner) {
+    Type t;
+    t.kind = Kind::Phi;
+    if (inner.kind != Kind::Text || inner.owned_text || inner.text_view)
+        t.element = std::make_shared<const Type>(std::move(inner));
+    return t;
+}
+
+Type phi_inner(const Type& phi) {
+    if (phi.element) return *phi.element;
+    Type s;
+    s.kind = Kind::Text;
+    return s;
 }
 
 Type void_type() { return Type{}; }
@@ -401,7 +417,7 @@ const Type* literal_context(const Type& t) {
     return t.kind == Kind::Array || t.kind == Kind::Int64 || t.kind == Kind::Float32 ||
         is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
         (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
-        (t.kind == Kind::Struct && t.structure->tuple) ? &t : nullptr;
+        t.kind == Kind::Phi || (t.kind == Kind::Struct && t.structure->tuple) ? &t : nullptr;
 }
 
 bool same_type(const Type& a, const Type& b) {
@@ -419,6 +435,8 @@ bool same_type(const Type& a, const Type& b) {
         return a.frame == b.frame && a.target == b.target;
     case Kind::Array:
         return a.length == b.length && same_type(*a.element, *b.element);
+    case Kind::Phi:
+        return same_type(phi_inner(a), phi_inner(b));
     case Kind::PatientId:
         return a.shared_structure == b.shared_structure;
     case Kind::Closure:
@@ -536,7 +554,7 @@ std::string type_text(const Type& t) {
     case Kind::Affine:
         return "Affine<" + frame_name(t.frame) + "," + frame_name(t.target) + ">";
     case Kind::Phi:
-        return "Phi<str>";
+        return "Phi<" + (t.element ? type_text(*t.element) : std::string("str")) + ">";
     case Kind::PatientId:
         return t.shared_structure ? "&PatientId" : "PatientId";
     case Kind::Array:
@@ -724,8 +742,10 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
             if (params[0] == "str" || params[0] == "&str" || params[0] == "String") {
                 return simple_type(Kind::Phi);
             }
-            fail(pos, "E_TYPE",
-                 "unsupported type `" + s + "`; protected data is only available as Phi<str>");
+            Type inner = parse_type(params[0], pos, named, binding, rank);
+            if (inner.kind == Kind::Void) fail(pos, "E_TYPE", "Phi<T> cannot wrap void");
+            if (inner.kind == Kind::Phi) fail(pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
+            return phi_type(std::move(inner));
         }
         if (base == "Affine" && params.size() == 2) {
             const Frame from = parse_frame(params[0], pos, named);
@@ -6356,9 +6376,11 @@ private:
             return check_from_absolute(e, path, scope);
         }
         if (path == "Phi::new") {
-            check_protect_constructor(e, path, scope);
+            std::optional<Type> expected_inner;
+            if (expect && expect->kind == Kind::Phi) expected_inner = phi_inner(*expect);
+            Type inner = check_protect_constructor(e, path, scope, expected_inner ? &*expected_inner : nullptr);
             info.builtin = Builtin::PhiNew;
-            info.type = simple_type(Kind::Phi);
+            info.type = inner.kind == Kind::Never ? inner : phi_type(std::move(inner));
             return record(e, std::move(info));
         }
 
@@ -6373,11 +6395,20 @@ private:
             return record(e, std::move(info));
         }
         if (split_generic(path, base, params, rest)) {
-            if (base == "Phi" && rest == "::new" && params.size() == 1 &&
-                (params[0] == "str" || params[0] == "&str" || params[0] == "String")) {
-                check_protect_constructor(e, path, scope);
+            if (base == "Phi" && rest == "::new" && params.size() == 1) {
+                if (params[0] == "str" || params[0] == "&str" || params[0] == "String") {
+                    const Type str_t = simple_type(Kind::Text);
+                    check_protect_constructor(e, path, scope, &str_t);
+                    info.builtin = Builtin::PhiNew;
+                    info.type = simple_type(Kind::Phi);
+                    return record(e, std::move(info));
+                }
+                Type target = resolve_type({e.pos, params[0]});
+                if (target.kind == Kind::Void) fail(e.pos, "E_TYPE", "Phi<T> cannot wrap void");
+                if (target.kind == Kind::Phi) fail(e.pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
+                check_protect_constructor(e, path, scope, &target);
                 info.builtin = Builtin::PhiNew;
-                info.type = simple_type(Kind::Phi);
+                info.type = phi_type(std::move(target));
                 return record(e, std::move(info));
             }
             if (base == "Point3" && rest == "::new" && params.size() == 1) {
@@ -6982,19 +7013,22 @@ private:
         return record(e, std::move(info));
     }
 
-    void check_protect_constructor(const Expr& e, const std::string& path, const Scope& scope) {
+    Type check_protect_constructor(const Expr& e, const std::string& path, const Scope& scope,
+                                   const Type* expected) {
         require_arity(e, path, 1, e.args.size());
-        const Type t = check_expr(e.args[0], scope);
+        const Type t = expected ? check_expected(e.args[0], scope, *expected) : check_expr(e.args[0], scope);
         if (is_protected(t)) {
             fail(e.args[0].pos, "E_TYPE",
-                 "`" + path + "` expects str but receives already protected " + type_text(t) +
+                 "`" + path + "` expects unprotected data but receives already protected " + type_text(t) +
                      "; use `.clone()` to copy a protected value");
         }
-        if (t.kind != Kind::Text && t.kind != Kind::Never) {
-            require_value(t, e.args[0].pos, "`" + path + "`");
-            fail(e.args[0].pos, "E_TYPE",
-                 "`" + path + "` expects str but receives " + type_text(t));
+        if (t.kind == Kind::Never) return t;
+        require_value(t, e.args[0].pos, "`" + path + "`");
+        if (expected) {
+            require_assignable(*expected, t, e.args[0].pos, "`" + path + "`");
+            return *expected;
         }
+        return t;
     }
 
     Type check_owned_text_copy(const Expr& e, const Type& input) {
@@ -7164,6 +7198,14 @@ private:
             require_assignable(receiver, other, e.args[1].pos, "argument of `.distance()`");
             info.method = Method::Distance;
             info.type = number_type(mm_, true);
+            return record(e, std::move(info));
+        }
+
+        if (receiver.kind == Kind::Phi && name == "reveal") {
+            require_arity(e, ".reveal", 1, args.size());
+            require_assignable(simple_type(Kind::Text), args[0], e.args[1].pos, "audit reason for `.reveal()`");
+            info.method = Method::PhiReveal;
+            info.type = phi_inner(receiver);
             return record(e, std::move(info));
         }
 
@@ -9927,6 +9969,10 @@ private:
         case Method::AtomicStore: {
             co_await scheduler_.store(*receiver.atomic, args.at(0).integer, e.pos);
             co_return Value{};
+        }
+        case Method::PhiReveal: {
+            audit_ << "audit:" << args.at(0).text << '\n';
+            co_return receiver;
         }
         case Method::Clone:
         case Method::None: case Method::ArcClone:

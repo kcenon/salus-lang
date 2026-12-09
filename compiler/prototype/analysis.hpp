@@ -184,7 +184,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
                     AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove, VecRetain, ArcClone,
-                    FloatMin, FloatMax, FloatIsNan, FloatIsFinite };
+                    FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal };
 
 struct ExprInfo {
     Type type;
