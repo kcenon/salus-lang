@@ -1,0 +1,6 @@
+// ADR-011 Phase 1 (Tier 0): med.ops 격리 영상·경보 조정 대시보드 TUI 예제 프로젝트다.
+// 결정적 UI 상태 머신(tui/model.sal)과 ANSI 프레임 렌더러(tui/render.sal)를 분리해
+// AST·MIR·LLVM 네이티브 세 엔진에서 salus verify로 동일성을 검증한다.
+entry "main.sal";
+checks ".";
+requirements "med_ops_tui.requirements.txt";
