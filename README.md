@@ -289,6 +289,8 @@ Apple M1에서 수동 카운터로 작성한 타일 예제(`beba0a6`)의 4096×1
 
 [TUI 아키텍처(ADR-011)](docs/tui-architecture.md) Phase 1(Tier 0) 결정적 TUI 예제 세 가지도 제공한다. [`med.ops` 격리 영상 조정 대시보드 TUI](examples/med_ops_tui/README.md)는 `Phi<str>` 비노출 대리 식별자·좌우 대조 확인 게이트·와일드카드 금지·유휴 잠금을, [중환자실 다중 베드 바이탈 모니터 TUI](examples/icu_dashboard_tui/README.md)는 경보 우선순위·확인 후 악화 재경보·한글(CJK) 표시 폭 계산·ANSI/텍스트 배지 병기를, [4패널 영상 뷰어 상태 모델 TUI](examples/viewer_state_tui/README.md)는 공유 `Point3<Lps>`/`Point3<Ras>` 명시 변환·Window/Level 프리셋·환자 맥락 전환 시 즉시 가림을 세 실행기(`salus verify`)로 검증한다.
 
+v1.1 후보 평가 예제로 [DICOM Modality Worklist(MWL) 인수 평가 예제](examples/dicom_mwl/README.md)(`#97`)를 제공한다. Scheduled Procedure Step 매칭 키·한글 문자셋(`ISO_IR 192`/`ISO 2022 IR 149`)·와일드카드 과노출 차단·동명이인 생년월일 대조를 독립 Python 오라클(`tests/dicom/test_mwl_acceptance.py`)과 세 실행기에서 검증한다.
+
 직접 작성한 예제·구현·테스트의 설명 주석과 문서 문자열은 한국어로 쓴다. 함수명, 명령줄 옵션, 진단 코드는 소스와 실행 결과에서 같은 표기로 찾을 수 있게 원문을 쓴다.
 
 `examples/` 바로 아래의 Salus 소스 28개 중 25개는 시제품에서 실행한다. 소스의 한국어 주석에서 단위, 입력 경계, 잡의 배정·회수 순서와 기대 결과를 확인할 수 있다. 예를 들어 `salus test --engines=both examples/integers.sal`은 음수 정수 나눗셈을, 같은 명령에 `examples/windowed_jobs.sal`을 주면 한글·빈 필드의 바이트 수를 세 실행기에서 검증한다. [정수 예제](examples/integers.sal) · [입력 창을 둔 잡 예제](examples/windowed_jobs.sal)

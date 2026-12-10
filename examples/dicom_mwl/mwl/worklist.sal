@@ -1,0 +1,238 @@
+// DICOM Modality Worklist (MWL, SOP Class 1.2.840.10008.5.1.4.31) 매칭 키 및 조회 모듈이다.
+// Scheduled Procedure Step Sequence (0040,0100) 핵심 매칭 키와 문자셋(0008,0005) 정책,
+// 그리고 전체 환자 목록 과노출을 막는 와일드카드 안전 경계를 정의한다.
+module mwl.worklist;
+
+// DICOM MWL SOP Class UID (Modality Worklist Information Model - FIND)
+#[req("REQ-MWL-KEYS")]
+export fn sop_class_uid() -> str {
+    "1.2.840.10008.5.1.4.31"
+}
+
+// 허용하는 DICOM Specific Character Set (0008,0005) 값이다.
+export enum CharsetPolicy {
+    Ascii, // 빈 값 또는 ISO_IR 6 (기본 ASCII)
+    Utf8, // ISO_IR 192 (UTF-8, 한글/다국어 권장)
+    KoreanIso, // ISO 2022 IR 149 (KS X 1001 한글 확장)
+    Unsupported, // 미지원 문자셋(모지바케 방지를 위해 거부)
+}
+
+// Specific Character Set (0008,0005) 태그 값을 정책으로 분류한다.
+#[req("REQ-MWL-CHARSET")]
+#[risk_control("RC-MWL-CHARSET", hazard = "HAZ-MWL-MOJIBAKE-MISID")]
+export fn classify_charset(raw: str) -> CharsetPolicy {
+    if raw == "" || raw == "ISO_IR 6" {
+        return CharsetPolicy::Ascii;
+    }
+    if raw == "ISO_IR 192" {
+        return CharsetPolicy::Utf8;
+    }
+    if raw == "ISO 2022 IR 149" || raw == "\\ISO 2022 IR 149" {
+        return CharsetPolicy::KoreanIso;
+    }
+    CharsetPolicy::Unsupported
+}
+
+// Scheduled Procedure Step (SPS) 워크리스트 항목이다.
+export struct WorklistEntry {
+    export sps_id: str; // (0040,0009) Scheduled Procedure Step ID
+    export accession_no: str; // (0008,0050) Accession Number
+    export modality: str; // (0008,0060) Modality (CT, MR, CR, DX, US)
+    export station_aet: str; // (0040,0001) Scheduled Station AE Title
+    export start_date: i32; // (0040,0002) SPS Start Date (YYYYMMDD 정수)
+    export patient_id: str; // (0010,0020) Patient ID
+    export patient_name: str; // (0010,0010) Patient Name (PN)
+    export birth_date: i32; // (0010,0030) Patient Birth Date (YYYYMMDD 정수)
+    export study_uid: str; // (0020,000D) Study Instance UID
+    export charset: str; // (0008,0005) Specific Character Set
+}
+
+// 모달리티가 보내는 MWL C-FIND 매칭 키다.
+// 빈 문자열("") 또는 날짜 0은 Universal Matching(미지정)을 뜻한다.
+export struct MwlQuery {
+    export modality: str; // (0008,0060)
+    export station_aet: str; // (0040,0001)
+    export date_from: i32; // (0040,0002) 시작일 (0이면 하한 없음)
+    export date_to: i32; // (0040,0002) 종료일 (0이면 상한 없음)
+    export accession_no: str; // (0008,0050)
+    export patient_id: str; // (0010,0020)
+    export patient_name_prefix: str; // (0010,0010) 접두사 또는 정확 일치 (단독 "*" 금지)
+    export charset: str; // (0008,0005)
+}
+
+// MWL 조회 요청 검증 오류다.
+export enum QueryError {
+    UnsupportedCharset,
+    UnboundedWildcard,
+    InvalidDateRange,
+    EmptyQueryScope,
+}
+
+// MWL 조회 키의 안전성을 검사한다.
+// 1) 미지원 문자셋 거부
+// 2) 단독 "*" 와일드카드 및 전체 범위 무제한 조회 거부(PHI 과노출 차단)
+// 3) 역전된 날짜 범위(date_from > date_to) 거부
+#[req("REQ-MWL-WILDCARD")]
+#[risk_control("RC-MWL-PHI-SCOPE", hazard = "HAZ-MWL-BULK-PHI-LEAK")]
+export fn validate_query(q: &MwlQuery) -> Result<bool, QueryError> {
+    match classify_charset(q.charset) {
+        CharsetPolicy::Unsupported => return Err(QueryError::UnsupportedCharset),
+        _ => {}
+    }
+    if q.patient_name_prefix == "*" || q.patient_id == "*" || q.accession_no == "*" {
+        return Err(QueryError::UnboundedWildcard);
+    }
+    if q.date_from > 0 && q.date_to > 0 && q.date_from > q.date_to {
+        return Err(QueryError::InvalidDateRange);
+    }
+    let has_scope = q.modality != ""
+    || q.station_aet != ""
+    || q.date_from > 0
+    || q.date_to > 0
+    || q.accession_no != ""
+    || q.patient_id != ""
+    || q.patient_name_prefix != "";
+    if !has_scope {
+        return Err(QueryError::EmptyQueryScope);
+    }
+    Ok(true)
+}
+
+// UTF-8 바이트 단위 접두사 일치 여부를 판정한다(DICOM PN trailing '*' 매칭).
+#[req("REQ-MWL-KEYS")]
+export fn has_prefix(haystack: str, prefix: str) -> bool {
+    let h_len = text::byte_len(haystack);
+    let p_len = text::byte_len(prefix);
+    if p_len > h_len {
+        return false;
+    }
+    let h = bytes::from_text(haystack, h_len);
+    let p = bytes::from_text(prefix, p_len);
+    var ok = true;
+    var i: i32 = 0;
+    while ok && i < p_len {
+        if bytes::get(h, i) != bytes::get(p, i) {
+            ok = false;
+        }
+        i = i + 1;
+    }
+    bytes::drop(h);
+    bytes::drop(p);
+    ok
+}
+
+// 워크리스트 단일 항목이 MWL C-FIND 매칭 키를 만족하는지 판정한다.
+#[req("REQ-MWL-KEYS")]
+export fn matches_entry(q: &MwlQuery, e: &WorklistEntry) -> bool {
+    if q.modality != "" && q.modality != e.modality {
+        return false;
+    }
+    if q.station_aet != "" && q.station_aet != e.station_aet {
+        return false;
+    }
+    if q.date_from > 0 && e.start_date < q.date_from {
+        return false;
+    }
+    if q.date_to > 0 && e.start_date > q.date_to {
+        return false;
+    }
+    if q.accession_no != "" && q.accession_no != e.accession_no {
+        return false;
+    }
+    if q.patient_id != "" && q.patient_id != e.patient_id {
+        return false;
+    }
+    if q.patient_name_prefix != "" {
+        if !has_prefix(e.patient_name, q.patient_name_prefix) {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+#[verifies("REQ-MWL-CHARSET")]
+#[verifies("RC-MWL-CHARSET")]
+fn test_charset_classification() {
+    let utf8_ok = match classify_charset("ISO_IR 192") {
+        CharsetPolicy::Utf8 => true,
+        _ => false,
+    };
+    let kr_ok = match classify_charset("ISO 2022 IR 149") {
+        CharsetPolicy::KoreanIso => true,
+        _ => false,
+    };
+    let bad_ok = match classify_charset("ISO_IR 100") {
+        CharsetPolicy::Unsupported => true,
+        _ => false,
+    };
+    assert(utf8_ok);
+    assert(kr_ok);
+    assert(bad_ok);
+}
+
+#[test]
+#[verifies("REQ-MWL-WILDCARD")]
+#[verifies("RC-MWL-PHI-SCOPE")]
+fn test_rejects_unbounded_wildcard_and_empty_query() {
+    let wild = MwlQuery {
+        modality: "CT",
+        station_aet: "",
+        date_from: 0,
+        date_to: 0,
+        accession_no: "",
+        patient_id: "",
+        patient_name_prefix: "*",
+        charset: "ISO_IR 192",
+    };
+    let wild_rejected = match validate_query(&wild) {
+        Err(QueryError::UnboundedWildcard) => true,
+        _ => false,
+    };
+    assert(wild_rejected);
+
+    let empty = MwlQuery {
+        modality: "",
+        station_aet: "",
+        date_from: 0,
+        date_to: 0,
+        accession_no: "",
+        patient_id: "",
+        patient_name_prefix: "",
+        charset: "ISO_IR 192",
+    };
+    let empty_rejected = match validate_query(&empty) {
+        Err(QueryError::EmptyQueryScope) => true,
+        _ => false,
+    };
+    assert(empty_rejected);
+}
+
+#[test]
+#[verifies("REQ-MWL-KEYS")]
+fn test_date_range_and_korean_prefix_matching() {
+    let entry = WorklistEntry {
+        sps_id: "SPS-1001",
+        accession_no: "ACC-2026-001",
+        modality: "CT",
+        station_aet: "CT_SCANNER_01",
+        start_date: 20261211,
+        patient_id: "P-9001",
+        patient_name: "KIM^MINJUN=김^민준",
+        birth_date: 19840512,
+        study_uid: "2.25.97001.1",
+        charset: "ISO_IR 192",
+    };
+    let q = MwlQuery {
+        modality: "CT",
+        station_aet: "CT_SCANNER_01",
+        date_from: 20261210,
+        date_to: 20261212,
+        accession_no: "",
+        patient_id: "",
+        patient_name_prefix: "KIM^MIN",
+        charset: "ISO_IR 192",
+    };
+    let matched = matches_entry(&q, &entry);
+    assert(matched);
+}

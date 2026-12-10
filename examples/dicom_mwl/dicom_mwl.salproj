@@ -1,0 +1,8 @@
+// DICOM Modality Worklist (MWL, SOP Class 1.2.840.10008.5.1.4.31) 예제 프로젝트다.
+// Scheduled Procedure Step(SPS) 매칭 키 검증, 날짜 범위·한글 문자셋(ISO_IR 192 / ISO 2022 IR 149) 조회,
+// 와일드카드 과노출 차단, 그리고 동명이인(생년월일 불일치)·접수번호 누락·중복 처방 환자 대조를 검증한다.
+// 실행: compiler/prototype/build/salus run examples/dicom_mwl/main.sal
+// 검증: compiler/prototype/build/salus verify examples/dicom_mwl/dicom_mwl.salproj
+entry "main.sal";                          // 시작 소스이자 mwl.* 모듈의 뿌리다.
+checks ".";                                // mwl/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "dicom_mwl.requirements.txt"; // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.
