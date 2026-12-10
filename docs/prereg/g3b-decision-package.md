@@ -10,7 +10,7 @@
 | `#24`, `#60` | 영상 게이트웨이 영속 처리·장애 복구 및 M4 독립 참조 차등 검증 | `review/m4-gateway/diff_verify.py` 8/8 일치 (`tests/prototype/test_m4_gateway_differential.py`) | CI 포함 (`m4-gateway-diff.json` 아티팩트) |
 | `#26`, `#61` | 격리 조정 CLI·검토용 내보내기·사본 삭제·과업 점검 | `test_g3b_reconcile_and_hu.py` 통과 | 2026-12-06 결정(#19)에 따라 대표 사용자 형성 평가는 **"측정하지 않음"** 기록, 남는 사용 위험을 안전 매뉴얼로 이관 |
 | `#62` | 오더 변경·`A40` 병합 뒤 검사 단위 자동 재대조 | `test_study_auto_rematch_after_a40_merge_and_late_order` 통과 | `spec/gateway-transitions.md` 전이표 대조 완료 |
-| `#63`, `#64` | 감사 장애 보류·복구, 권한 경계·위조 해제 거부 | 감사 장애 중 해제 차단(`CL-28`), 비인가 역할 거부 통과 | 외부 `pynetdicom`·`DCMTK` 양방향 상호운용 시험(G3b ⑤) 및 DICOM 퍼징(G3b ⑩) CI/랩 보완 |
+| `#63`, `#64` | 감사 장애 보류·복구, 권한 경계·위조 해제 거부, DICOM 방어 퍼징 | 감사 장애 중 해제 차단(`CL-28`), 비인가 역할 거부, DICOM/HU 결정적 퍼징 5/5 통과 ([g3b-security-review.md](g3b-security-review.md)) | CI 포함 (`g3b-dicom-fuzz.json` 아티팩트); 외부 `pynetdicom`·`DCMTK` 상호운용은 `prototype-units.yml`에서 실행 |
 
 ## 2. `kcenon` G3b 최종 체크리스트
 

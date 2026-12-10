@@ -38,6 +38,8 @@ jobs:
           python3 -IB review/m4-gateway/diff_verify.py \
             --report-json artifacts/g3b-linux-x86-64/m4-gateway-diff.json
           python3 -IB tests/prototype/test_m4_gateway_differential.py -v
+          python3 -IB tests/prototype/test_g3b_dicom_defensive_fuzz.py -v \
+            --report-json artifacts/g3b-linux-x86-64/g3b-dicom-fuzz.json
 
       - name: Upload G3b Linux x86-64 evidence
         if: always()
