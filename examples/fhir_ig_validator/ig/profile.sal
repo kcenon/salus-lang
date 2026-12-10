@@ -1,0 +1,187 @@
+// KR Core / US Core FHIR IG 프로파일 검증 모듈이다.
+// 기본 R4 구조 검사 결과와 IG 프로파일 위반(필수 카디널리티, 코드 체계 바인딩)을
+// 명시적으로 분리해 반환함으로써 책임 경계를 분명히 한다.
+module ig.profile;
+
+import ig.r4_base;
+
+// 기본 R4 검사 결과와 IG 프로파일 검사 결과를 함께 담는 판정 구조체다.
+export struct ValidationReport {
+    export profile_id: str;
+    export base_r4_status: str; // "OK" 또는 기본 R4 위반 코드
+    export profile_status: str; // "OK" 또는 IG 프로파일 위반 코드
+    export outcome_class: str; // "PASS" | "BASE_PASS_PROFILE_FAIL" | "BASE_FAIL" | "MODEXT_REJECTED"
+}
+
+#[req("REQ-IG-KRCORE")]
+export fn krcore_patient_profile() -> str {
+    "http://www.hl7korea.or.kr/fhir/krcore/StructureDefinition/krcore-patient"
+}
+
+#[req("REQ-IG-BINDING")]
+export fn krcore_vitals_profile() -> str {
+    "http://www.hl7korea.or.kr/fhir/krcore/StructureDefinition/krcore-vital-signs"
+}
+
+// KR Core Patient 식별자 시스템 허용 여부(국내 기관 OID 또는 HL7 Korea 네임스페이스).
+#[req("REQ-IG-BINDING")]
+export fn is_krcore_identifier_system(uri: str) -> bool {
+    uri == "urn:oid:2.16.410.100001.1"
+    || uri == "http://www.hl7korea.or.kr/CodeSystem/hira-edi-patient-id"
+}
+
+// Patient 리소스를 기본 R4 및 KR Core Patient 프로파일로 이중 검증한다.
+#[req("REQ-IG-KRCORE")]
+#[risk_control("RC-IG-CARDINALITY", hazard = "HAZ-IG-INCOMPLETE-PATIENT")]
+export fn validate_krcore_patient(p: &r4_base::PatientResource) -> ValidationReport {
+    let base = r4_base::validate_patient_base_r4(p);
+    let prof = krcore_patient_profile();
+
+    if base == "ERR_MODIFIER_EXTENSION_UNSUPPORTED" {
+        trace::audit("fhir.ig outcome=MODEXT_REJECTED profile=krcore-patient");
+        return ValidationReport {
+            profile_id: prof,
+            base_r4_status: base,
+            profile_status: base,
+            outcome_class: "MODEXT_REJECTED",
+        };
+    }
+    if base != "OK" {
+        trace::audit(f"fhir.ig outcome=BASE_FAIL code={base} profile=krcore-patient");
+        return ValidationReport {
+            profile_id: prof,
+            base_r4_status: base,
+            profile_status: "SKIPPED_BASE_FAILED",
+            outcome_class: "BASE_FAIL",
+        };
+    }
+
+    // 기본 R4는 통과했으나 KR Core 필수 카디널리티(1..*)·시스템 바인딩을 검사한다.
+    var p_err = "OK";
+    if !p.has_identifier {
+        p_err = "ERR_IG_MISSING_IDENTIFIER_1_N";
+    } else if !is_krcore_identifier_system(p.identifier_system) {
+        p_err = "ERR_IG_INVALID_IDENTIFIER_SYSTEM";
+    } else if !p.has_name {
+        p_err = "ERR_IG_MISSING_NAME_1_N";
+    } else if p.gender == "" {
+        p_err = "ERR_IG_MISSING_GENDER_1_1";
+    }
+
+    if p_err != "OK" {
+        trace::audit(f"fhir.ig outcome=BASE_PASS_PROFILE_FAIL code={p_err} profile=krcore-patient");
+        return ValidationReport {
+            profile_id: prof,
+            base_r4_status: "OK",
+            profile_status: p_err,
+            outcome_class: "BASE_PASS_PROFILE_FAIL",
+        };
+    }
+
+    trace::audit("fhir.ig outcome=PASS profile=krcore-patient");
+    ValidationReport {
+        profile_id: prof,
+        base_r4_status: "OK",
+        profile_status: "OK",
+        outcome_class: "PASS",
+    }
+}
+
+// Observation 리소스를 기본 R4 및 KR Core Vital Signs 프로파일로 이중 검증한다.
+#[req("REQ-IG-BINDING")]
+#[risk_control("RC-IG-LOINC-BINDING", hazard = "HAZ-IG-UNBOUND-CODE")]
+export fn validate_krcore_vitals(o: &r4_base::ObservationResource) -> ValidationReport {
+    let base = r4_base::validate_observation_base_r4(o);
+    let prof = krcore_vitals_profile();
+
+    if base == "ERR_MODIFIER_EXTENSION_UNSUPPORTED" {
+        trace::audit("fhir.ig outcome=MODEXT_REJECTED profile=krcore-vital-signs");
+        return ValidationReport {
+            profile_id: prof,
+            base_r4_status: base,
+            profile_status: base,
+            outcome_class: "MODEXT_REJECTED",
+        };
+    }
+    if base != "OK" {
+        trace::audit(f"fhir.ig outcome=BASE_FAIL code={base} profile=krcore-vital-signs");
+        return ValidationReport {
+            profile_id: prof,
+            base_r4_status: base,
+            profile_status: "SKIPPED_BASE_FAILED",
+            outcome_class: "BASE_FAIL",
+        };
+    }
+
+    var p_err = "OK";
+    if o.category_system != "http://terminology.hl7.org/CodeSystem/observation-category"
+    || o.category_code != "vital-signs"
+    {
+        p_err = "ERR_IG_CATEGORY_BINDING_MISMATCH";
+    } else if o.code_system != "http://loinc.org" {
+        p_err = "ERR_IG_LOINC_SYSTEM_REQUIRED";
+    } else if !o.has_subject {
+        p_err = "ERR_IG_MISSING_SUBJECT_1_1";
+    } else if !o.has_effective_dt {
+        p_err = "ERR_IG_MISSING_EFFECTIVE_DT_1_1";
+    }
+
+    if p_err != "OK" {
+        trace::audit(
+            f"fhir.ig outcome=BASE_PASS_PROFILE_FAIL code={p_err} profile=krcore-vital-signs",
+        );
+        return ValidationReport {
+            profile_id: prof,
+            base_r4_status: "OK",
+            profile_status: p_err,
+            outcome_class: "BASE_PASS_PROFILE_FAIL",
+        };
+    }
+
+    trace::audit("fhir.ig outcome=PASS profile=krcore-vital-signs");
+    ValidationReport {
+        profile_id: prof,
+        base_r4_status: "OK",
+        profile_status: "OK",
+        outcome_class: "PASS",
+    }
+}
+
+#[test]
+#[verifies("REQ-IG-KRCORE")]
+#[verifies("RC-IG-CARDINALITY")]
+fn test_patient_passes_base_r4_but_fails_krcore_cardinality() {
+    let base_only = r4_base::PatientResource {
+        resource_type: "Patient",
+        has_identifier: false,
+        identifier_system: "",
+        has_name: true,
+        gender: "male",
+        has_unknown_modifier_ext: false,
+    };
+    let rep = validate_krcore_patient(&base_only);
+    assert(rep.base_r4_status == "OK");
+    assert(rep.profile_status == "ERR_IG_MISSING_IDENTIFIER_1_N");
+    assert(rep.outcome_class == "BASE_PASS_PROFILE_FAIL");
+}
+
+#[test]
+#[verifies("REQ-IG-BINDING")]
+#[verifies("RC-IG-LOINC-BINDING")]
+fn test_observation_passes_base_r4_but_fails_loinc_binding() {
+    let local_code_obs = r4_base::ObservationResource {
+        resource_type: "Observation",
+        status: "final",
+        code_system: "http://hospital.local/codes",
+        code_value: "LOCAL-HR-01",
+        category_system: "http://terminology.hl7.org/CodeSystem/observation-category",
+        category_code: "vital-signs",
+        has_subject: true,
+        has_effective_dt: true,
+        has_unknown_modifier_ext: false,
+    };
+    let rep = validate_krcore_vitals(&local_code_obs);
+    assert(rep.base_r4_status == "OK");
+    assert(rep.profile_status == "ERR_IG_LOINC_SYSTEM_REQUIRED");
+    assert(rep.outcome_class == "BASE_PASS_PROFILE_FAIL");
+}

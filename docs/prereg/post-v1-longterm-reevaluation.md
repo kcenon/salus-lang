@@ -38,6 +38,7 @@
 2. **`#95` FHIR IG 프로파일 검증 (v1.1 상호운용 강화)**
    - **착수 관문**: G4 통과 및 `med.fhir` R4 클라이언트 완료.
    - **목표 및 검증**: 고정된 KR Core / US Core `StructureDefinition` 번들을 입력으로 필수 카디널리티, 바인딩 코드 체계(`#47`), `modifierExtension`(`#51`)을 정적·런타임 검증. 공식 HL7 FHIR Validator 출력과 100% 일치 대조.
+   - **근거 자료**: `#95` 기본 R4 통과 vs KR Core IG 프로파일 위반 대조 오라클 시험 및 재평가 기록은 [v1.1-fhir-ig-validation.md](v1.1-fhir-ig-validation.md), `examples/fhir_ig_validator/`, `tests/prototype/test_fhir_ig_acceptance.py`에 고정했다.
 3. **`#89` 추가 네이티브 타깃 승인 시험 (v1.1 Linux arm64 · macOS arm64 정식화)**
    - **착수 관문**: G2 Linux x86-64 통과 및 G4 통과.
    - **목표 및 검증**: 타깃별로 G2 16건 + ASan/UBSan 16건 + UCUM 단위 오라클 398건 + CT HU 오라클 42건 불일치 0건 확보.
