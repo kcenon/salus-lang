@@ -1,0 +1,164 @@
+// examples/fhirpath_subset/main.sal — FHIRPath IG 불변식 부분집합·미지원 연산 진단 데모 (#94)
+//
+// 실행:
+//   compiler/prototype/build/salus run examples/fhirpath_subset/main.sal
+//   compiler/prototype/build/salus verify examples/fhirpath_subset/fhirpath_subset.salproj
+module fp.main;
+
+import fp.evaluator as ev;
+import fp.diagnostics as diag;
+
+fn print_case(label: str, expr_id: str, out: &ev::EvalOutcome) {
+    io::println(f"CASE {label}: expr={expr_id} value={out.value} diag={out.diag_code}");
+}
+
+fn main() {
+    let limit = diag::max_eval_depth();
+    io::println(f"FHIRPATH_SUBSET max_depth={limit}");
+
+    let normal_obs = ev::ObsSnapshot {
+        has_value: true,
+        value_num: 120,
+        has_data_absent_reason: false,
+        component_count: 0,
+        has_subject: true
+    };
+    let conflict_obs = ev::ObsSnapshot {
+        has_value: true,
+        value_num: 80,
+        has_data_absent_reason: true,
+        component_count: 2,
+        has_subject: true
+    };
+    let empty_obs = ev::ObsSnapshot {
+        has_value: false,
+        value_num: 0,
+        has_data_absent_reason: true,
+        component_count: 2,
+        has_subject: true
+    };
+
+    // 1) obs-6 정상 통과 (value 있음, dataAbsentReason 없음)
+    let r1 = ev::eval_invariant("obs-6", "or", 3, &normal_obs);
+    print_case("obs6_pass", "obs-6", &r1);
+
+    // 2) obs-6 위반 (value와 dataAbsentReason 동시 존재)
+    let r2 = ev::eval_invariant("obs-6", "or", 3, &conflict_obs);
+    print_case("obs6_conflict", "obs-6", &r2);
+
+    // 3) obs-7 위반 (value와 component 동시 존재)
+    let r3 = ev::eval_invariant("obs-7", "or", 3, &conflict_obs);
+    print_case("obs7_conflict", "obs-7", &r3);
+
+    // 4) kr-bp-2comp 통과 (수축기/이완기 2개 컴포넌트)
+    let r4 = ev::eval_invariant("kr-bp-2comp", "ge", 2, &empty_obs);
+    print_case("kr_bp_pass", "kr-bp-2comp", &r4);
+
+    // 5) vital-positive: value 부재 시 FALSE implies EMPTY => TRUE
+    let r5 = ev::eval_invariant("vital-positive", "implies", 4, &empty_obs);
+    print_case("implies_false_empty", "vital-positive", &r5);
+
+    // 6) empty-cmp-gt: value 부재 시 EMPTY 전파
+    let r6 = ev::eval_invariant("empty-cmp-gt", "gt", 2, &empty_obs);
+    print_case("empty_propagation", "empty-cmp-gt", &r6);
+
+    // 7) 미지원 연산 resolve() -> fail-closed ERROR
+    let r7 = ev::eval_invariant("obs-6", "resolve", 3, &normal_obs);
+    print_case("unsupported_resolve", "obs-6", &r7);
+
+    // 8) 미지원 연산 memberOf() -> fail-closed ERROR
+    let r8 = ev::eval_invariant("obs-6", "memberOf", 3, &normal_obs);
+    print_case("unsupported_memberOf", "obs-6", &r8);
+
+    // 9) 미지원 연산 matches() -> fail-closed ERROR (ReDoS 방지)
+    let r9 = ev::eval_invariant("obs-6", "matches", 3, &normal_obs);
+    print_case("unsupported_matches", "obs-6", &r9);
+
+    // 10) 깊이 상한 초과 (depth=20 > 16) -> fail-closed ERROR
+    let r10 = ev::eval_invariant("obs-6", "or", 20, &normal_obs);
+    print_case("depth_limit_exceeded", "obs-6", &r10);
+}
+
+#[test]
+#[verifies("REQ-FP-01")]
+#[verifies("RC-FP-TYPE-SAFE")]
+fn test_ig_invariants_pass_and_fail() {
+    let ok_obs = ev::ObsSnapshot {
+        has_value: true,
+        value_num: 98,
+        has_data_absent_reason: false,
+        component_count: 0,
+        has_subject: true
+    };
+    let r1 = ev::eval_invariant("obs-6", "or", 3, &ok_obs);
+    assert(r1.value == "TRUE");
+    assert(r1.diag_code == "OK");
+
+    let bad_obs = ev::ObsSnapshot {
+        has_value: true,
+        value_num: 98,
+        has_data_absent_reason: true,
+        component_count: 2,
+        has_subject: true
+    };
+    let r2 = ev::eval_invariant("obs-6", "or", 3, &bad_obs);
+    assert(r2.value == "FALSE");
+    let r3 = ev::eval_invariant("obs-7", "or", 3, &bad_obs);
+    assert(r3.value == "FALSE");
+}
+
+#[test]
+#[verifies("REQ-FP-02")]
+#[verifies("RC-FP-THREE-VALUED")]
+fn test_three_valued_logic_and_empty_propagation() {
+    assert(ev::fp_or("TRUE", "EMPTY") == "TRUE");
+    assert(ev::fp_or("FALSE", "EMPTY") == "EMPTY");
+    assert(ev::fp_and("FALSE", "EMPTY") == "FALSE");
+    assert(ev::fp_and("TRUE", "EMPTY") == "EMPTY");
+    assert(ev::fp_implies("FALSE", "EMPTY") == "TRUE");
+    assert(ev::fp_implies("TRUE", "EMPTY") == "EMPTY");
+    assert(ev::fp_implies("EMPTY", "TRUE") == "TRUE");
+    assert(ev::fp_gt_optional(false, 10, 0) == "EMPTY");
+}
+
+#[test]
+#[verifies("REQ-FP-03")]
+#[verifies("RC-FP-FAIL-CLOSED")]
+fn test_unsupported_operators_fail_closed() {
+    let obs = ev::ObsSnapshot {
+        has_value: true,
+        value_num: 70,
+        has_data_absent_reason: false,
+        component_count: 0,
+        has_subject: true
+    };
+    let r_res = ev::eval_invariant("obs-6", "resolve", 2, &obs);
+    assert(r_res.value == "ERROR");
+    assert(r_res.diag_code == "ERR_FP_UNSUPPORTED_OP");
+
+    let r_mem = ev::eval_invariant("obs-6", "memberOf", 2, &obs);
+    assert(r_mem.value == "ERROR");
+    assert(r_mem.diag_code == "ERR_FP_UNSUPPORTED_OP");
+
+    let r_rep = ev::eval_invariant("obs-6", "repeat", 2, &obs);
+    assert(r_rep.value == "ERROR");
+    assert(r_rep.diag_code == "ERR_FP_UNSUPPORTED_OP");
+}
+
+#[test]
+#[verifies("REQ-FP-04")]
+#[verifies("RC-FP-BOUNDED-DEPTH")]
+fn test_bounded_depth_limit() {
+    let obs = ev::ObsSnapshot {
+        has_value: true,
+        value_num: 70,
+        has_data_absent_reason: false,
+        component_count: 0,
+        has_subject: true
+    };
+    let r_ok = ev::eval_invariant("obs-6", "or", 16, &obs);
+    assert(r_ok.value == "TRUE");
+    let r_over = ev::eval_invariant("obs-6", "or", 17, &obs);
+    assert(r_over.value == "ERROR");
+    assert(r_over.diag_code == "ERR_FP_DEPTH_LIMIT");
+}

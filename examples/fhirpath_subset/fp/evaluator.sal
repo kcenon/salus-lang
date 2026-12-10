@@ -1,0 +1,174 @@
+// fp/evaluator.sal — FHIRPath 3치 논리·빈 컬렉션 전파 및 대표 IG 불변식 평가기 (#94)
+//
+// FHIRPath 2.0 평가 결과는 단일 불리언이 아니라 컬렉션이다.
+// 이 부분집합 평가기는 3치 논리 상태("TRUE", "FALSE", "EMPTY")와
+// 실패-닫힘 진단 상태("ERROR")를 명확히 분리한다.
+module fp.evaluator;
+
+import fp.diagnostics as diag;
+
+export struct EvalOutcome {
+    export value: str;
+    export diag_code: str;
+}
+
+export struct ObsSnapshot {
+    export has_value: bool;
+    export value_num: i64;
+    export has_data_absent_reason: bool;
+    export component_count: i64;
+    export has_subject: bool;
+}
+
+// FHIRPath 3치 논리 OR (FHIRPath 2.0 §6.5.2)
+#[req("REQ-FP-02")]
+#[req("RC-FP-THREE-VALUED")]
+export fn fp_or(lhs: str, rhs: str) -> str {
+    if lhs == "TRUE" || rhs == "TRUE" {
+        return "TRUE";
+    }
+    if lhs == "FALSE" && rhs == "FALSE" {
+        return "FALSE";
+    }
+    return "EMPTY";
+}
+
+// FHIRPath 3치 논리 AND (FHIRPath 2.0 §6.5.1)
+#[req("REQ-FP-02")]
+#[req("RC-FP-THREE-VALUED")]
+export fn fp_and(lhs: str, rhs: str) -> str {
+    if lhs == "FALSE" || rhs == "FALSE" {
+        return "FALSE";
+    }
+    if lhs == "TRUE" && rhs == "TRUE" {
+        return "TRUE";
+    }
+    return "EMPTY";
+}
+
+// FHIRPath 3치 논리 IMPLIES (FHIRPath 2.0 §6.5.4)
+// FALSE implies anything => TRUE; anything implies TRUE => TRUE;
+// TRUE implies FALSE => FALSE; 그 외 EMPTY 조합은 EMPTY 전파.
+#[req("REQ-FP-02")]
+#[req("RC-FP-THREE-VALUED")]
+export fn fp_implies(lhs: str, rhs: str) -> str {
+    if lhs == "FALSE" {
+        return "TRUE";
+    }
+    if rhs == "TRUE" {
+        return "TRUE";
+    }
+    if lhs == "TRUE" && rhs == "FALSE" {
+        return "FALSE";
+    }
+    return "EMPTY";
+}
+
+// 빈 컬렉션 비교: 한쪽이라도 비어 있으면 EMPTY 전파 (FHIRPath §6.1.1)
+#[req("REQ-FP-02")]
+#[req("RC-FP-TYPE-SAFE")]
+export fn fp_gt_optional(present: bool, lhs: i64, rhs: i64) -> str {
+    if !present {
+        return "EMPTY";
+    }
+    if lhs > rhs {
+        return "TRUE";
+    }
+    return "FALSE";
+}
+
+// 대표 FHIR R4 / KR Core IG 불변식 평가:
+//   "obs-6"          : dataAbsentReason.empty() or value.empty()
+//   "obs-7"          : value.empty() or component.empty()
+//   "kr-bp-2comp"    : component.count() >= 2
+//   "vital-positive" : value.exists() implies (value > 0)
+//   "empty-cmp-gt"   : (value > 0)  [빈 컬렉션 전파 확인]
+#[req("REQ-FP-01")]
+#[req("REQ-FP-02")]
+#[req("REQ-FP-03")]
+#[req("REQ-FP-04")]
+#[req("RC-FP-THREE-VALUED")]
+#[req("RC-FP-FAIL-CLOSED")]
+#[req("RC-FP-BOUNDED-DEPTH")]
+#[req("RC-FP-TYPE-SAFE")]
+export fn eval_invariant(expr_id: str, op_used: str, depth: i64, obs: &ObsSnapshot) -> EvalOutcome {
+    let dcheck = diag::check_depth(depth);
+    if !dcheck.supported {
+        return EvalOutcome {
+            value: "ERROR",
+            diag_code: dcheck.diag_code
+        };
+    }
+    let ocheck = diag::check_operator(op_used);
+    if !ocheck.supported {
+        return EvalOutcome {
+            value: "ERROR",
+            diag_code: ocheck.diag_code
+        };
+    }
+    if expr_id == "obs-6" {
+        let dar_empty = if !obs.has_data_absent_reason {
+            "TRUE"
+        } else {
+            "FALSE"
+        };
+        let val_empty = if !obs.has_value {
+            "TRUE"
+        } else {
+            "FALSE"
+        };
+        return EvalOutcome {
+            value: fp_or(dar_empty, val_empty),
+            diag_code: "OK"
+        };
+    }
+    if expr_id == "obs-7" {
+        let val_empty = if !obs.has_value {
+            "TRUE"
+        } else {
+            "FALSE"
+        };
+        let comp_empty = if obs.component_count == 0 {
+            "TRUE"
+        } else {
+            "FALSE"
+        };
+        return EvalOutcome {
+            value: fp_or(val_empty, comp_empty),
+            diag_code: "OK"
+        };
+    }
+    if expr_id == "kr-bp-2comp" {
+        let ok = if obs.component_count >= 2 {
+            "TRUE"
+        } else {
+            "FALSE"
+        };
+        return EvalOutcome {
+            value: ok,
+            diag_code: "OK"
+        };
+    }
+    if expr_id == "vital-positive" {
+        let lhs = if obs.has_value {
+            "TRUE"
+        } else {
+            "FALSE"
+        };
+        let rhs = fp_gt_optional(obs.has_value, obs.value_num, 0);
+        return EvalOutcome {
+            value: fp_implies(lhs, rhs),
+            diag_code: "OK"
+        };
+    }
+    if expr_id == "empty-cmp-gt" {
+        return EvalOutcome {
+            value: fp_gt_optional(obs.has_value, obs.value_num, 0),
+            diag_code: "OK"
+        };
+    }
+    return EvalOutcome {
+        value: "ERROR",
+        diag_code: "ERR_FP_UNKNOWN_EXPR"
+    };
+}

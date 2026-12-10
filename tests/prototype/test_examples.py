@@ -275,6 +275,12 @@ INVENTORY = {
     "dicom_mpps/main.sal": "run",
     "dicom_mpps/mpps/state_machine.sal": "library",
     "dicom_mpps/mpps/audit.sal": "library",
+    "fhirpath_subset/README.md": "docs",
+    "fhirpath_subset/fhirpath_subset.salproj": "project",
+    "fhirpath_subset/fhirpath_subset.requirements.txt": "requirements",
+    "fhirpath_subset/main.sal": "run",
+    "fhirpath_subset/fp/diagnostics.sal": "library",
+    "fhirpath_subset/fp/evaluator.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
@@ -762,6 +768,20 @@ RUNS = (
             "SCENARIO discontinue_no_reason: uid=2.25.99.1002 dicom=0x0120 code=DISCONTINUE_REQUIRES_REASON next=IN_PROGRESS verdict=REJECT phi=REDACTED\n"
             "SCENARIO discontinue_normal: uid=2.25.99.1002 dicom=0x0000 code=TRANSITION_DISCONTINUED next=DISCONTINUED verdict=ACCEPT phi=REDACTED\n",
          "")),
+    Run("fhirpath-subset", "FHIRPath 3치 논리·빈 컬렉션 전파·미지원 연산 fail-closed 진단·깊이 상한을 세 엔진에서 대조한다",
+        "examples/fhirpath_subset/README.md", "examples/fhirpath_subset/main.sal",
+        (0, "FHIRPATH_SUBSET max_depth=16\n"
+            "CASE obs6_pass: expr=obs-6 value=TRUE diag=OK\n"
+            "CASE obs6_conflict: expr=obs-6 value=FALSE diag=OK\n"
+            "CASE obs7_conflict: expr=obs-7 value=FALSE diag=OK\n"
+            "CASE kr_bp_pass: expr=kr-bp-2comp value=TRUE diag=OK\n"
+            "CASE implies_false_empty: expr=vital-positive value=TRUE diag=OK\n"
+            "CASE empty_propagation: expr=empty-cmp-gt value=EMPTY diag=OK\n"
+            "CASE unsupported_resolve: expr=obs-6 value=ERROR diag=ERR_FP_UNSUPPORTED_OP\n"
+            "CASE unsupported_memberOf: expr=obs-6 value=ERROR diag=ERR_FP_UNSUPPORTED_OP\n"
+            "CASE unsupported_matches: expr=obs-6 value=ERROR diag=ERR_FP_UNSUPPORTED_OP\n"
+            "CASE depth_limit_exceeded: expr=obs-6 value=ERROR diag=ERR_FP_DEPTH_LIMIT\n",
+         "")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -872,6 +892,7 @@ DICOM_STGCMT = "examples/dicom_stgcmt/dicom_stgcmt.salproj"
 FHIR_IG = "examples/fhir_ig_validator/fhir_ig_validator.salproj"
 VOL3D = "examples/volume_3d_measure/volume_3d_measure.salproj"
 DICOM_MPPS = "examples/dicom_mpps/dicom_mpps.salproj"
+FHIRPATH_SUBSET = "examples/fhirpath_subset/fhirpath_subset.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -1165,6 +1186,14 @@ LIBRARIES = (
             (1, "", NOT_FOUND.replace(":2:8:", ":7:8:").format("examples/dicom_mpps/mpps/audit.sal",
                                                                "mpps.state_machine",
                                                                "examples/dicom_mpps/mpps/mpps/state_machine.sal"))),
+    Library("fhirpath-diagnostics", "FHIRPath 연산자·깊이 진단 모듈은 단독 check에서 진입점 없음이다",
+            "examples/fhirpath_subset/README.md", "examples/fhirpath_subset/fp/diagnostics.sal", FHIRPATH_SUBSET,
+            (1, "", NO_MAIN.format("examples/fhirpath_subset/fp/diagnostics.sal"))),
+    Library("fhirpath-evaluator", "FHIRPath 평가기 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/fhirpath_subset/README.md", "examples/fhirpath_subset/fp/evaluator.sal", FHIRPATH_SUBSET,
+            (1, "", NOT_FOUND.replace(":2:8:", ":8:8:").format("examples/fhirpath_subset/fp/evaluator.sal",
+                                                               "fp.diagnostics",
+                                                               "examples/fhirpath_subset/fp/fp/diagnostics.sal"))),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -2350,6 +2379,59 @@ PROJECT_COMMANDS = (
                 "passed test_out_of_order_set_rejected ($ROOT/examples/dicom_mpps/main.sal:203)\n"
                 "passed test_terminal_state_immutable ($ROOT/examples/dicom_mpps/main.sal:221)\n"
                 "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-fhirpath-subset", "fhirpath_subset.salproj의 경로를 JSON으로 푼다",
+            "examples/fhirpath_subset/fhirpath_subset.salproj", ("project", FHIRPATH_SUBSET),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/fhirpath_subset/main.sal",'
+                '"checks":"$JSON_ROOT/examples/fhirpath_subset/",'
+                '"requirements":"$JSON_ROOT/examples/fhirpath_subset/fhirpath_subset.requirements.txt"}\n', "")),
+    Command("project-check-fhirpath-subset", "fhirpath_subset.salproj 형식을 조용히 확인한다",
+            "examples/fhirpath_subset/fhirpath_subset.salproj", ("project", "--check", FHIRPATH_SUBSET), QUIET),
+    Command("verify-fhirpath-subset", "fhirpath_subset 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/fhirpath_subset/README.md", ("verify", FHIRPATH_SUBSET),
+            (0, "RC-FP-BOUNDED-DEPTH [requirement]\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:15:11 max_eval_depth\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:68:11 check_depth\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  test $ROOT/examples/fhirpath_subset/main.sal:151:4 test_bounded_depth_limit\n"
+                "RC-FP-FAIL-CLOSED [requirement]\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:21:11 check_operator\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  test $ROOT/examples/fhirpath_subset/main.sal:127:4 test_unsupported_operators_fail_closed\n"
+                "RC-FP-THREE-VALUED [requirement]\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:26:11 fp_or\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:39:11 fp_and\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:54:11 fp_implies\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  test $ROOT/examples/fhirpath_subset/main.sal:113:4 test_three_valued_logic_and_empty_propagation\n"
+                "RC-FP-TYPE-SAFE [requirement]\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:70:11 fp_gt_optional\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  test $ROOT/examples/fhirpath_subset/main.sal:85:4 test_ig_invariants_pass_and_fail\n"
+                "REQ-FP-01 [requirement]\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  test $ROOT/examples/fhirpath_subset/main.sal:85:4 test_ig_invariants_pass_and_fail\n"
+                "REQ-FP-02 [requirement]\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:26:11 fp_or\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:39:11 fp_and\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:54:11 fp_implies\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:70:11 fp_gt_optional\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  test $ROOT/examples/fhirpath_subset/main.sal:113:4 test_three_valued_logic_and_empty_propagation\n"
+                "REQ-FP-03 [requirement]\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:21:11 check_operator\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  test $ROOT/examples/fhirpath_subset/main.sal:127:4 test_unsupported_operators_fail_closed\n"
+                "REQ-FP-04 [requirement]\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:15:11 max_eval_depth\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/diagnostics.sal:68:11 check_depth\n"
+                "  implementation $ROOT/examples/fhirpath_subset/fp/evaluator.sal:94:11 eval_invariant\n"
+                "  test $ROOT/examples/fhirpath_subset/main.sal:151:4 test_bounded_depth_limit\n"
+                "8 IDs, 0 issues (static links)\n"
+                "passed test_ig_invariants_pass_and_fail ($ROOT/examples/fhirpath_subset/main.sal:85)\n"
+                "passed test_three_valued_logic_and_empty_propagation ($ROOT/examples/fhirpath_subset/main.sal:113)\n"
+                "passed test_unsupported_operators_fail_closed ($ROOT/examples/fhirpath_subset/main.sal:127)\n"
+                "passed test_bounded_depth_limit ($ROOT/examples/fhirpath_subset/main.sal:151)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -2405,6 +2487,7 @@ CANONICAL = (
     "fhir_ig_validator/main.sal", "fhir_ig_validator/ig/r4_base.sal", "fhir_ig_validator/ig/profile.sal",
     "volume_3d_measure/main.sal", "volume_3d_measure/vol/geometry.sal",
     "dicom_mpps/main.sal", "dicom_mpps/mpps/state_machine.sal", "dicom_mpps/mpps/audit.sal",
+    "fhirpath_subset/main.sal", "fhirpath_subset/fp/diagnostics.sal", "fhirpath_subset/fp/evaluator.sal",
 )
 
 
@@ -2663,7 +2746,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 28)
+        self.assertEqual(len(rows), 29)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)
