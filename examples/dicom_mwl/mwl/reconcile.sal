@@ -1,0 +1,192 @@
+// DICOM MWL 환자 대조(Patient Reconciliation) 모듈이다.
+// 모달리티에서 촬영한 영상의 환자 식별자·생년월일·접수번호·모달리티를
+// RIS 워크리스트 항목과 대조하여 동명이인 오대조, 접수번호 누락, 중복 처방을 차단한다.
+module mwl.reconcile;
+
+import mwl.worklist;
+
+// 촬영 장비가 획득한 환자/검사 메타데이터다.
+export struct AcquiredStudy {
+    export accession_no: str;
+    export modality: str;
+    export patient_id: str;
+    export patient_name: str;
+    export birth_date: i32;
+}
+
+// 환자 대조 판정 결과다.
+export enum ReconcileDecision {
+    Verified, // 5대 식별자 모두 일치 -> 정상 진행
+    QuarantinedMissingAccession, // 접수번호 누락 -> 수동 확인 격리
+    QuarantinedDuplicateOrder, // 동일 접수번호 중복 매칭 -> 수동 확인 격리
+    RejectedHomonymMismatch, // 동명이인(성명 일치·생년월일 또는 환자 ID 불일치) -> 차단
+    RejectedPatientIdMismatch, // 환자 ID 불일치 -> 차단
+    RejectedModalityMismatch, // 예정 모달리티와 실제 촬영 모달리티 불일치 -> 차단
+}
+
+// 대조 결과 요약(외부 감사/화면에 노출할 때 PHI는 Phi<str> 경계로 격리한다).
+export struct ReconcileAudit {
+    export decision_code: str;
+    export accession_no: str;
+    export sps_id: str;
+    export patient_ref: Phi<str>;
+}
+
+// 판정 열거형을 결정적 감사 코드 문자열로 변환한다.
+#[req("REQ-MWL-RECONCILE")]
+export fn decision_label(d: ReconcileDecision) -> str {
+    match d {
+        ReconcileDecision::Verified => "VERIFIED",
+        ReconcileDecision::QuarantinedMissingAccession => "QUARANTINED_MISSING_ACCESSION",
+        ReconcileDecision::QuarantinedDuplicateOrder => "QUARANTINED_DUPLICATE_ORDER",
+        ReconcileDecision::RejectedHomonymMismatch => "REJECTED_HOMONYM_MISMATCH",
+        ReconcileDecision::RejectedPatientIdMismatch => "REJECTED_PATIENT_ID_MISMATCH",
+        ReconcileDecision::RejectedModalityMismatch => "REJECTED_MODALITY_MISMATCH",
+    }
+}
+
+// 획득 영상 메타데이터를 예정된 워크리스트 항목과 대조한다.
+// matched_order_count는 동일 접수번호로 조회된 워크리스트 후보 수다(1이 정상, >1이면 중복 처방).
+#[req("REQ-MWL-RECONCILE")]
+#[risk_control("RC-MWL-HOMONYM", hazard = "HAZ-MWL-WRONG-PATIENT")]
+export fn reconcile_patient(
+    expected: &worklist::WorklistEntry,
+    acquired: &AcquiredStudy,
+    matched_order_count: i32,
+) -> ReconcileAudit {
+    let phi_ref = Phi::new(acquired.patient_id);
+
+    if acquired.accession_no == "" {
+        trace::audit(f"mwl.reconcile decision=QUARANTINED_MISSING_ACCESSION sps={expected.sps_id}");
+        return ReconcileAudit {
+            decision_code: decision_label(ReconcileDecision::QuarantinedMissingAccession),
+            accession_no: acquired.accession_no,
+            sps_id: expected.sps_id,
+            patient_ref: phi_ref,
+        };
+    }
+
+    if matched_order_count > 1 {
+        trace::audit(
+            f"mwl.reconcile decision=QUARANTINED_DUPLICATE_ORDER acc={acquired.accession_no}",
+        );
+        return ReconcileAudit {
+            decision_code: decision_label(ReconcileDecision::QuarantinedDuplicateOrder),
+            accession_no: acquired.accession_no,
+            sps_id: expected.sps_id,
+            patient_ref: phi_ref,
+        };
+    }
+
+    // 동명이인 감지: 성명은 같으나 생년월일 또는 환자 ID가 다르면 즉시 차단한다.
+    if expected.patient_name == acquired.patient_name
+    && (expected.birth_date != acquired.birth_date || expected.patient_id != acquired.patient_id)
+    {
+        trace::audit(
+            f"mwl.reconcile decision=REJECTED_HOMONYM_MISMATCH acc={acquired.accession_no} sps={expected.sps_id}",
+        );
+        return ReconcileAudit {
+            decision_code: decision_label(ReconcileDecision::RejectedHomonymMismatch),
+            accession_no: acquired.accession_no,
+            sps_id: expected.sps_id,
+            patient_ref: phi_ref,
+        };
+    }
+
+    if expected.patient_id != acquired.patient_id || expected.birth_date != acquired.birth_date {
+        trace::audit(
+            f"mwl.reconcile decision=REJECTED_PATIENT_ID_MISMATCH acc={acquired.accession_no} sps={expected.sps_id}",
+        );
+        return ReconcileAudit {
+            decision_code: decision_label(ReconcileDecision::RejectedPatientIdMismatch),
+            accession_no: acquired.accession_no,
+            sps_id: expected.sps_id,
+            patient_ref: phi_ref,
+        };
+    }
+
+    if expected.modality != acquired.modality {
+        trace::audit(
+            f"mwl.reconcile decision=REJECTED_MODALITY_MISMATCH acc={acquired.accession_no} sps={expected.sps_id}",
+        );
+        return ReconcileAudit {
+            decision_code: decision_label(ReconcileDecision::RejectedModalityMismatch),
+            accession_no: acquired.accession_no,
+            sps_id: expected.sps_id,
+            patient_ref: phi_ref,
+        };
+    }
+
+    trace::audit(
+        f"mwl.reconcile decision=VERIFIED acc={acquired.accession_no} sps={expected.sps_id}",
+    );
+    ReconcileAudit {
+        decision_code: decision_label(ReconcileDecision::Verified),
+        accession_no: acquired.accession_no,
+        sps_id: expected.sps_id,
+        patient_ref: phi_ref,
+    }
+}
+
+#[test]
+#[verifies("REQ-MWL-RECONCILE")]
+#[verifies("RC-MWL-HOMONYM")]
+fn test_homonym_different_dob_is_rejected() {
+    let expected = worklist::WorklistEntry {
+        sps_id: "SPS-2001",
+        accession_no: "ACC-2026-002",
+        modality: "MR",
+        station_aet: "MR_SCANNER_02",
+        start_date: 20261211,
+        patient_id: "P-9002",
+        patient_name: "LEE^SEOJUN=이^서준",
+        birth_date: 19780315,
+        study_uid: "2.25.97001.2",
+        charset: "ISO_IR 192",
+    };
+    let homonym = AcquiredStudy {
+        accession_no: "ACC-2026-002",
+        modality: "MR",
+        patient_id: "P-9002",
+        patient_name: "LEE^SEOJUN=이^서준",
+        birth_date: 19910315,
+    };
+    let result = reconcile_patient(&expected, &homonym, 1);
+    assert(result.decision_code == "REJECTED_HOMONYM_MISMATCH");
+}
+
+#[test]
+#[verifies("REQ-MWL-RECONCILE")]
+fn test_missing_accession_and_duplicate_order_are_quarantined() {
+    let expected = worklist::WorklistEntry {
+        sps_id: "SPS-2002",
+        accession_no: "ACC-2026-003",
+        modality: "CT",
+        station_aet: "CT_SCANNER_01",
+        start_date: 20261211,
+        patient_id: "P-9003",
+        patient_name: "PARK^JIYUN=박^지윤",
+        birth_date: 19651102,
+        study_uid: "2.25.97001.3",
+        charset: "ISO 2022 IR 149",
+    };
+    let no_acc = AcquiredStudy {
+        accession_no: "",
+        modality: "CT",
+        patient_id: "P-9003",
+        patient_name: "PARK^JIYUN=박^지윤",
+        birth_date: 19651102,
+    };
+    let res1 = reconcile_patient(&expected, &no_acc, 1);
+    assert(res1.decision_code == "QUARANTINED_MISSING_ACCESSION");
+
+    let dup = AcquiredStudy {
+        accession_no: "ACC-2026-003",
+        modality: "CT",
+        patient_id: "P-9003",
+        patient_name: "PARK^JIYUN=박^지윤",
+        birth_date: 19651102,
+    };
+    let res2 = reconcile_patient(&expected, &dup, 2);
+    assert(res2.decision_code == "QUARANTINED_DUPLICATE_ORDER");
+}

@@ -1,0 +1,263 @@
+// DICOM Modality Worklist (MWL, SOP Class 1.2.840.10008.5.1.4.31) 통합 검증 실행기다.
+// 합성 RIS 워크리스트 4건에 대해 C-FIND 매칭 키 조회 5종과 환자 대조 6종을 실행하고,
+// 세 실행기(AST, MIR, LLVM 네이티브)에서 동일한 결정적 출력을 산출한다.
+module mwl.main;
+
+import mwl.reconcile;
+import mwl.worklist;
+
+fn count_matches(
+    q: &worklist::MwlQuery,
+    e1: &worklist::WorklistEntry,
+    e2: &worklist::WorklistEntry,
+    e3: &worklist::WorklistEntry,
+    e4: &worklist::WorklistEntry,
+) -> i32 {
+    let c1: i32 = if worklist::matches_entry(q, e1) {
+        1
+    } else {
+        0
+    };
+    let c2: i32 = if worklist::matches_entry(q, e2) {
+        1
+    } else {
+        0
+    };
+    let c3: i32 = if worklist::matches_entry(q, e3) {
+        1
+    } else {
+        0
+    };
+    let c4: i32 = if worklist::matches_entry(q, e4) {
+        1
+    } else {
+        0
+    };
+    c1 + c2 + c3 + c4
+}
+
+fn query_error_code(err: worklist::QueryError) -> str {
+    match err {
+        worklist::QueryError::UnsupportedCharset => "ERR_UNSUPPORTED_CHARSET",
+        worklist::QueryError::UnboundedWildcard => "ERR_UNBOUNDED_WILDCARD",
+        worklist::QueryError::InvalidDateRange => "ERR_INVALID_DATE_RANGE",
+        worklist::QueryError::EmptyQueryScope => "ERR_EMPTY_QUERY_SCOPE",
+    }
+}
+
+fn run_query(
+    label: str,
+    q: &worklist::MwlQuery,
+    e1: &worklist::WorklistEntry,
+    e2: &worklist::WorklistEntry,
+    e3: &worklist::WorklistEntry,
+    e4: &worklist::WorklistEntry,
+) {
+    match worklist::validate_query(q) {
+        Ok(_) => {
+            let n = count_matches(q, e1, e2, e3, e4);
+            io::println(f"QUERY {label}: OK matches={n}");
+        }
+        Err(err) => {
+            let code = query_error_code(err);
+            io::println(f"QUERY {label}: REJECTED code={code}");
+        }
+    }
+}
+
+fn main() {
+    io::println(f"MWL SOP={worklist::sop_class_uid()}");
+
+    let e1 = worklist::WorklistEntry {
+        sps_id: "SPS-1001",
+        accession_no: "ACC-2026-001",
+        modality: "CT",
+        station_aet: "CT_SCANNER_01",
+        start_date: 20261211,
+        patient_id: "P-9001",
+        patient_name: "KIM^MINJUN=김^민준",
+        birth_date: 19840512,
+        study_uid: "2.25.97001.1",
+        charset: "ISO_IR 192",
+    };
+    let e2 = worklist::WorklistEntry {
+        sps_id: "SPS-1002",
+        accession_no: "ACC-2026-002",
+        modality: "CT",
+        station_aet: "CT_SCANNER_01",
+        start_date: 20261212,
+        patient_id: "P-9002",
+        patient_name: "KIM^MINJUN=김^민준",
+        birth_date: 19950820,
+        study_uid: "2.25.97001.2",
+        charset: "ISO_IR 192",
+    };
+    let e3 = worklist::WorklistEntry {
+        sps_id: "SPS-1003",
+        accession_no: "ACC-2026-003",
+        modality: "MR",
+        station_aet: "MR_SCANNER_02",
+        start_date: 20261211,
+        patient_id: "P-9003",
+        patient_name: "PARK^JIYUN=박^지윤",
+        birth_date: 19651102,
+        study_uid: "2.25.97001.3",
+        charset: "ISO 2022 IR 149",
+    };
+    let e4 = worklist::WorklistEntry {
+        sps_id: "SPS-1004",
+        accession_no: "ACC-2026-004",
+        modality: "CR",
+        station_aet: "CR_ER_01",
+        start_date: 20261215,
+        patient_id: "P-9004",
+        patient_name: "CHOI^DOYUN=최^도윤",
+        birth_date: 20010209,
+        study_uid: "2.25.97001.4",
+        charset: "ISO_IR 192",
+    };
+
+    // 1) CT 모달리티 + 스테이션 + 2일 날짜 범위 조회 -> 2건(e1, e2)
+    let q1 = worklist::MwlQuery {
+        modality: "CT",
+        station_aet: "CT_SCANNER_01",
+        date_from: 20261211,
+        date_to: 20261212,
+        accession_no: "",
+        patient_id: "",
+        patient_name_prefix: "",
+        charset: "ISO_IR 192",
+    };
+    run_query("ct_range", &q1, &e1, &e2, &e3, &e4);
+
+    // 2) 한국어 ISO 2022 IR 149 + MR 모달리티 + 성명 접두사 조회 -> 1건(e3)
+    let q2 = worklist::MwlQuery {
+        modality: "MR",
+        station_aet: "",
+        date_from: 20261211,
+        date_to: 20261211,
+        accession_no: "",
+        patient_id: "",
+        patient_name_prefix: "PARK^",
+        charset: "ISO 2022 IR 149",
+    };
+    run_query("mr_korean_prefix", &q2, &e1, &e2, &e3, &e4);
+
+    // 3) 접수번호 정확 일치 조회 -> 1건(e4)
+    let q3 = worklist::MwlQuery {
+        modality: "",
+        station_aet: "",
+        date_from: 0,
+        date_to: 0,
+        accession_no: "ACC-2026-004",
+        patient_id: "",
+        patient_name_prefix: "",
+        charset: "ISO_IR 192",
+    };
+    run_query("exact_accession", &q3, &e1, &e2, &e3, &e4);
+
+    // 4) 단독 "*" 와일드카드 조회 -> PHI 과노출 방지로 거부
+    let q4 = worklist::MwlQuery {
+        modality: "CT",
+        station_aet: "",
+        date_from: 0,
+        date_to: 0,
+        accession_no: "",
+        patient_id: "*",
+        patient_name_prefix: "",
+        charset: "ISO_IR 192",
+    };
+    run_query("wildcard_guard", &q4, &e1, &e2, &e3, &e4);
+
+    // 5) 미지원 문자셋(ISO_IR 100) -> 모지바케 방지로 거부
+    let q5 = worklist::MwlQuery {
+        modality: "CT",
+        station_aet: "",
+        date_from: 20261211,
+        date_to: 20261211,
+        accession_no: "",
+        patient_id: "",
+        patient_name_prefix: "",
+        charset: "ISO_IR 100",
+    };
+    run_query("unsupported_charset", &q5, &e1, &e2, &e3, &e4);
+
+    // 6) 역전된 날짜 범위 -> 거부
+    let q6 = worklist::MwlQuery {
+        modality: "CT",
+        station_aet: "",
+        date_from: 20261215,
+        date_to: 20261211,
+        accession_no: "",
+        patient_id: "",
+        patient_name_prefix: "",
+        charset: "ISO_IR 192",
+    };
+    run_query("inverted_dates", &q6, &e1, &e2, &e3, &e4);
+
+    // 환자 대조 시나리오 6건
+    let s_ok = reconcile::AcquiredStudy {
+        accession_no: "ACC-2026-001",
+        modality: "CT",
+        patient_id: "P-9001",
+        patient_name: "KIM^MINJUN=김^민준",
+        birth_date: 19840512,
+    };
+    let r1 = reconcile::reconcile_patient(&e1, &s_ok, 1);
+    io::println(f"RECONCILE exact_match: {r1.decision_code} sps={r1.sps_id}");
+
+    // 동명이인(성명 동일, 생년월일/환자 ID 상이: e2 환자를 e1 처방으로 촬영)
+    let s_homonym = reconcile::AcquiredStudy {
+        accession_no: "ACC-2026-001",
+        modality: "CT",
+        patient_id: "P-9002",
+        patient_name: "KIM^MINJUN=김^민준",
+        birth_date: 19950820,
+    };
+    let r2 = reconcile::reconcile_patient(&e1, &s_homonym, 1);
+    io::println(f"RECONCILE homonym_dob: {r2.decision_code} sps={r2.sps_id}");
+
+    // 접수번호 누락
+    let s_no_acc = reconcile::AcquiredStudy {
+        accession_no: "",
+        modality: "MR",
+        patient_id: "P-9003",
+        patient_name: "PARK^JIYUN=박^지윤",
+        birth_date: 19651102,
+    };
+    let r3 = reconcile::reconcile_patient(&e3, &s_no_acc, 1);
+    io::println(f"RECONCILE missing_accession: {r3.decision_code} sps={r3.sps_id}");
+
+    // 중복 처방
+    let s_dup = reconcile::AcquiredStudy {
+        accession_no: "ACC-2026-003",
+        modality: "MR",
+        patient_id: "P-9003",
+        patient_name: "PARK^JIYUN=박^지윤",
+        birth_date: 19651102,
+    };
+    let r4 = reconcile::reconcile_patient(&e3, &s_dup, 2);
+    io::println(f"RECONCILE duplicate_order: {r4.decision_code} sps={r4.sps_id}");
+
+    // 모달리티 불일치
+    let s_wrong_mod = reconcile::AcquiredStudy {
+        accession_no: "ACC-2026-004",
+        modality: "CT",
+        patient_id: "P-9004",
+        patient_name: "CHOI^DOYUN=최^도윤",
+        birth_date: 20010209,
+    };
+    let r5 = reconcile::reconcile_patient(&e4, &s_wrong_mod, 1);
+    io::println(f"RECONCILE modality_mismatch: {r5.decision_code} sps={r5.sps_id}");
+
+    // 환자 ID 불일치(성명도 다름)
+    let s_wrong_pid = reconcile::AcquiredStudy {
+        accession_no: "ACC-2026-004",
+        modality: "CR",
+        patient_id: "P-9999",
+        patient_name: "OTHER^PATIENT",
+        birth_date: 19900101,
+    };
+    let r6 = reconcile::reconcile_patient(&e4, &s_wrong_pid, 1);
+    io::println(f"RECONCILE patient_id_mismatch: {r6.decision_code} sps={r6.sps_id}");
+}

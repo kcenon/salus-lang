@@ -246,6 +246,12 @@ INVENTORY = {
     "viewer_state_tui/tui_app.sal": "network",
     "viewer_state_tui/view/viewport.sal": "library",
     "viewer_state_tui/view/display_list.sal": "library",
+    "dicom_mwl/README.md": "docs",
+    "dicom_mwl/dicom_mwl.salproj": "project",
+    "dicom_mwl/dicom_mwl.requirements.txt": "requirements",
+    "dicom_mwl/main.sal": "run",
+    "dicom_mwl/mwl/worklist.sal": "library",
+    "dicom_mwl/mwl/reconcile.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
@@ -654,6 +660,27 @@ RUNS = (
          "audit:viewer.context event=switch ctx=CTX-PT-502 verified=false\n"
          "audit:viewer.context event=verify ctx=CTX-PT-502 verified=true\n"),
         stdin=b"lung\nz+\nswitch\nverify\nq\n"),
+    Run("dicom-mwl", "DICOM MWL 매칭 키(날짜 범위·한글 문자셋·와일드카드 가드)와 환자 대조를 세 엔진에서 대조한다",
+        "examples/dicom_mwl/README.md", "examples/dicom_mwl/main.sal",
+        (0, "MWL SOP=1.2.840.10008.5.1.4.31\n"
+            "QUERY ct_range: OK matches=2\n"
+            "QUERY mr_korean_prefix: OK matches=1\n"
+            "QUERY exact_accession: OK matches=1\n"
+            "QUERY wildcard_guard: REJECTED code=ERR_UNBOUNDED_WILDCARD\n"
+            "QUERY unsupported_charset: REJECTED code=ERR_UNSUPPORTED_CHARSET\n"
+            "QUERY inverted_dates: REJECTED code=ERR_INVALID_DATE_RANGE\n"
+            "RECONCILE exact_match: VERIFIED sps=SPS-1001\n"
+            "RECONCILE homonym_dob: REJECTED_HOMONYM_MISMATCH sps=SPS-1001\n"
+            "RECONCILE missing_accession: QUARANTINED_MISSING_ACCESSION sps=SPS-1003\n"
+            "RECONCILE duplicate_order: QUARANTINED_DUPLICATE_ORDER sps=SPS-1003\n"
+            "RECONCILE modality_mismatch: REJECTED_MODALITY_MISMATCH sps=SPS-1004\n"
+            "RECONCILE patient_id_mismatch: REJECTED_PATIENT_ID_MISMATCH sps=SPS-1004\n",
+         "audit:mwl.reconcile decision=VERIFIED acc=ACC-2026-001 sps=SPS-1001\n"
+         "audit:mwl.reconcile decision=REJECTED_HOMONYM_MISMATCH acc=ACC-2026-001 sps=SPS-1001\n"
+         "audit:mwl.reconcile decision=QUARANTINED_MISSING_ACCESSION sps=SPS-1003\n"
+         "audit:mwl.reconcile decision=QUARANTINED_DUPLICATE_ORDER acc=ACC-2026-003\n"
+         "audit:mwl.reconcile decision=REJECTED_MODALITY_MISMATCH acc=ACC-2026-004 sps=SPS-1004\n"
+         "audit:mwl.reconcile decision=REJECTED_PATIENT_ID_MISMATCH acc=ACC-2026-004 sps=SPS-1004\n")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -759,6 +786,7 @@ SIGBATCH = "examples/signal_batch/signal_batch.salproj"
 MEDOPS_TUI = "examples/med_ops_tui/med_ops_tui.salproj"
 ICU_TUI = "examples/icu_dashboard_tui/icu_dashboard_tui.salproj"
 VIEWER_TUI = "examples/viewer_state_tui/viewer_state_tui.salproj"
+DICOM_MWL = "examples/dicom_mwl/dicom_mwl.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -1021,6 +1049,13 @@ LIBRARIES = (
             (1, "", NOT_FOUND.replace(":2:8:", ":5:8:").format("examples/viewer_state_tui/view/display_list.sal",
                                                                "view.viewport",
                                                                "examples/viewer_state_tui/view/view/viewport.sal"))),
+    Library("dicom-mwl-worklist", "DICOM MWL 매칭 키·문자셋 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/dicom_mwl/README.md", "examples/dicom_mwl/mwl/worklist.sal", DICOM_MWL, QUIET),
+    Library("dicom-mwl-reconcile", "DICOM MWL 환자 대조 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/dicom_mwl/README.md", "examples/dicom_mwl/mwl/reconcile.sal", DICOM_MWL,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/dicom_mwl/mwl/reconcile.sal",
+                                                               "mwl.worklist",
+                                                               "examples/dicom_mwl/mwl/mwl/worklist.sal"))),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -1985,6 +2020,47 @@ PROJECT_COMMANDS = (
                 "passed updates_window_level_presets_and_axial_slice_position ($ROOT/examples/viewer_state_tui/main.sal:54)\n"
                 "passed blanks_all_clinical_panels_on_patient_context_switch_until_verified ($ROOT/examples/viewer_state_tui/main.sal:69)\n"
                 "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-dicom-mwl", "dicom_mwl.salproj의 경로를 JSON으로 푼다",
+            "examples/dicom_mwl/dicom_mwl.salproj", ("project", DICOM_MWL),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/dicom_mwl/main.sal",'
+                '"checks":"$JSON_ROOT/examples/dicom_mwl/",'
+                '"requirements":"$JSON_ROOT/examples/dicom_mwl/dicom_mwl.requirements.txt"}\n', "")),
+    Command("project-check-dicom-mwl", "dicom_mwl.salproj 형식을 조용히 확인한다",
+            "examples/dicom_mwl/dicom_mwl.salproj", ("project", "--check", DICOM_MWL), QUIET),
+    Command("verify-dicom-mwl", "dicom_mwl 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/dicom_mwl/README.md", ("verify", DICOM_MWL),
+            (0, "RC-MWL-CHARSET [risk_control, hazard=HAZ-MWL-MOJIBAKE-MISID]\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:23:11 classify_charset\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:156:4 test_charset_classification\n"
+                "RC-MWL-HOMONYM [risk_control, hazard=HAZ-MWL-WRONG-PATIENT]\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/reconcile.sal:52:11 reconcile_patient\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/reconcile.sal:134:4 test_homonym_different_dob_is_rejected\n"
+                "RC-MWL-PHI-SCOPE [risk_control, hazard=HAZ-MWL-BULK-PHI-LEAK]\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:77:11 validate_query\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:177:4 test_rejects_unbounded_wildcard_and_empty_query\n"
+                "REQ-MWL-CHARSET [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:23:11 classify_charset\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:156:4 test_charset_classification\n"
+                "REQ-MWL-KEYS [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:8:11 sop_class_uid\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:103:11 has_prefix\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:126:11 matches_entry\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:213:4 test_date_range_and_korean_prefix_matching\n"
+                "REQ-MWL-RECONCILE [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/reconcile.sal:37:11 decision_label\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/reconcile.sal:52:11 reconcile_patient\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/reconcile.sal:134:4 test_homonym_different_dob_is_rejected\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/reconcile.sal:160:4 test_missing_accession_and_duplicate_order_are_quarantined\n"
+                "REQ-MWL-WILDCARD [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mwl/mwl/worklist.sal:77:11 validate_query\n"
+                "  test $ROOT/examples/dicom_mwl/mwl/worklist.sal:177:4 test_rejects_unbounded_wildcard_and_empty_query\n"
+                "7 IDs, 0 issues (static links)\n"
+                "passed test_homonym_different_dob_is_rejected ($ROOT/examples/dicom_mwl/mwl/reconcile.sal:134)\n"
+                "passed test_missing_accession_and_duplicate_order_are_quarantined ($ROOT/examples/dicom_mwl/mwl/reconcile.sal:160)\n"
+                "passed test_charset_classification ($ROOT/examples/dicom_mwl/mwl/worklist.sal:156)\n"
+                "passed test_rejects_unbounded_wildcard_and_empty_query ($ROOT/examples/dicom_mwl/mwl/worklist.sal:177)\n"
+                "passed test_date_range_and_korean_prefix_matching ($ROOT/examples/dicom_mwl/mwl/worklist.sal:213)\n"
+                "5 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -2035,6 +2111,7 @@ CANONICAL = (
     "med_ops_tui/main.sal", "med_ops_tui/tui_app.sal", "med_ops_tui/tui/model.sal", "med_ops_tui/tui/render.sal",
     "icu_dashboard_tui/main.sal", "icu_dashboard_tui/tui_app.sal", "icu_dashboard_tui/dash/beds.sal", "icu_dashboard_tui/dash/layout.sal",
     "viewer_state_tui/main.sal", "viewer_state_tui/tui_app.sal", "viewer_state_tui/view/viewport.sal", "viewer_state_tui/view/display_list.sal",
+    "dicom_mwl/main.sal", "dicom_mwl/mwl/worklist.sal", "dicom_mwl/mwl/reconcile.sal",
 )
 
 
@@ -2293,7 +2370,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 23)
+        self.assertEqual(len(rows), 24)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)
