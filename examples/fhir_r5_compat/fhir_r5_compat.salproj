@@ -1,0 +1,8 @@
+// FHIR R4(4.0.1) vs R5(5.0.0) 리소스 차이 및 버전 협상 경계 예제 프로젝트다 (#90).
+// 명시적 fhirVersion 협상, 대표 리소스(MedicationRequest/DiagnosticReport/Observation/Patient)의
+// R4-R5 호환·비호환 차이, R4 인수 불변성 보존(무음 변환 금지), modifierExtension 차단을 검증한다.
+// 실행: compiler/prototype/build/salus run examples/fhir_r5_compat/main.sal
+// 검증: compiler/prototype/build/salus verify examples/fhir_r5_compat/fhir_r5_compat.salproj
+entry "main.sal";
+checks ".";
+requirements "fhir_r5_compat.requirements.txt";

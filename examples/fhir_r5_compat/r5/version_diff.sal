@@ -1,0 +1,123 @@
+// r5/version_diff.sal — 대표 FHIR 리소스의 R4 vs R5 구조 차이 및 호환 판정 (#90)
+//
+// 대상 리소스:
+//   - MedicationRequest : R4 medication[x] -> R5 medication (CodeableReference, breaking)
+//   - DiagnosticReport  : R4 imagingStudy  -> R5 study (breaking rename/generalization)
+//   - Observation       : R5 triggeredBy 추가 (R4 서버 수신 시 무음 폐기 금지)
+//   - Patient           : R4/R5 핵심 인구통계 구조 호환
+module r5.version_diff;
+
+import r5.negotiate as neg;
+
+export struct ResourceEnvelope {
+    export resource_type: str;
+    export payload_version: str;
+    export endpoint_version: str;
+    export field_shape: str;
+    export has_modifier_extension: bool;
+}
+
+export struct CompatVerdict {
+    export accepted: bool;
+    export impact_class: str;
+    export diag_code: str;
+}
+
+#[req("REQ-R5-02")]
+#[req("REQ-R5-03")]
+#[req("REQ-R5-04")]
+#[req("RC-R5-NO-SILENT-COERCE")]
+#[req("RC-R5-BREAKING-DIFF")]
+#[req("RC-R5-MODEXT-LOCK")]
+export fn evaluate_resource_compat(env: &ResourceEnvelope) -> CompatVerdict {
+    if env.has_modifier_extension {
+        return CompatVerdict {
+            accepted: false,
+            impact_class: "BLOCKED_MODEXT",
+            diag_code: "ERR_MODEXT_REJECTED"
+        };
+    }
+    let v = neg::negotiate_version(env.payload_version, env.endpoint_version);
+    if !v.accepted {
+        return CompatVerdict {
+            accepted: false,
+            impact_class: "VERSION_REJECTED",
+            diag_code: v.diag_code
+        };
+    }
+    if env.resource_type == "MedicationRequest" {
+        if v.negotiated_version == "4.0.1" && env.field_shape == "medication_x" {
+            return CompatVerdict {
+                accepted: true,
+                impact_class: "R4_INVARIANT_PRESERVED",
+                diag_code: "OK"
+            };
+        }
+        if v.negotiated_version == "5.0.0" && env.field_shape == "codeable_reference" {
+            return CompatVerdict {
+                accepted: true,
+                impact_class: "R5_BREAKING_SCHEMA_OK",
+                diag_code: "OK"
+            };
+        }
+        return CompatVerdict {
+            accepted: false,
+            impact_class: "BREAKING_FIELD_MISMATCH",
+            diag_code: "ERR_MEDREQ_SHAPE_MISMATCH"
+        };
+    }
+    if env.resource_type == "DiagnosticReport" {
+        if v.negotiated_version == "4.0.1" && env.field_shape == "imagingStudy" {
+            return CompatVerdict {
+                accepted: true,
+                impact_class: "R4_INVARIANT_PRESERVED",
+                diag_code: "OK"
+            };
+        }
+        if v.negotiated_version == "5.0.0" && env.field_shape == "study" {
+            return CompatVerdict {
+                accepted: true,
+                impact_class: "R5_BREAKING_SCHEMA_OK",
+                diag_code: "OK"
+            };
+        }
+        return CompatVerdict {
+            accepted: false,
+            impact_class: "BREAKING_FIELD_MISMATCH",
+            diag_code: "ERR_DIAGREPORT_STUDY_MISMATCH"
+        };
+    }
+    if env.resource_type == "Observation" {
+        if env.field_shape == "triggeredBy" && v.negotiated_version == "4.0.1" {
+            return CompatVerdict {
+                accepted: false,
+                impact_class: "R5_ONLY_FIELD_IN_R4",
+                diag_code: "ERR_R5_FIELD_IN_R4"
+            };
+        }
+        if env.field_shape == "core_value" || (env.field_shape == "triggeredBy" && v.negotiated_version == "5.0.0") {
+            return CompatVerdict {
+                accepted: true,
+                impact_class: "OBS_COMPATIBLE",
+                diag_code: "OK"
+            };
+        }
+        return CompatVerdict {
+            accepted: false,
+            impact_class: "UNKNOWN_FIELD_SHAPE",
+            diag_code: "ERR_UNKNOWN_SHAPE"
+        };
+    }
+    if env.resource_type == "Patient" && env.field_shape == "core_demographics" {
+        return CompatVerdict {
+            accepted: true,
+            impact_class: "COMPATIBLE_R4_R5",
+            diag_code: "OK"
+        };
+    }
+    return CompatVerdict {
+        accepted: false,
+        impact_class: "UNSUPPORTED_RESOURCE",
+        diag_code: "ERR_UNSUPPORTED_RESOURCE"
+    };
+}

@@ -281,6 +281,12 @@ INVENTORY = {
     "fhirpath_subset/main.sal": "run",
     "fhirpath_subset/fp/diagnostics.sal": "library",
     "fhirpath_subset/fp/evaluator.sal": "library",
+    "fhir_r5_compat/README.md": "docs",
+    "fhir_r5_compat/fhir_r5_compat.salproj": "project",
+    "fhir_r5_compat/fhir_r5_compat.requirements.txt": "requirements",
+    "fhir_r5_compat/main.sal": "run",
+    "fhir_r5_compat/r5/negotiate.sal": "library",
+    "fhir_r5_compat/r5/version_diff.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
@@ -782,6 +788,19 @@ RUNS = (
             "CASE unsupported_matches: expr=obs-6 value=ERROR diag=ERR_FP_UNSUPPORTED_OP\n"
             "CASE depth_limit_exceeded: expr=obs-6 value=ERROR diag=ERR_FP_DEPTH_LIMIT\n",
          "")),
+    Run("fhir-r5-compat", "FHIR R4 vs R5 버전 협상·대표 리소스 차이·R4 불변성 보존·modifierExtension 차단을 세 엔진에서 대조한다",
+        "examples/fhir_r5_compat/README.md", "examples/fhir_r5_compat/main.sal",
+        (0, "FHIR_COMPAT r4=true r5=true\n"
+            "CASE medreq_r4_ok: type=MedicationRequest ver=4.0.1->4.0.1 impact=R4_INVARIANT_PRESERVED diag=OK status=ACCEPT\n"
+            "CASE medreq_r5_ok: type=MedicationRequest ver=5.0.0->5.0.0 impact=R5_BREAKING_SCHEMA_OK diag=OK status=ACCEPT\n"
+            "CASE medreq_cross_version_reject: type=MedicationRequest ver=4.0.1->5.0.0 impact=VERSION_REJECTED diag=ERR_FHIR_VERSION_MISMATCH status=REJECT\n"
+            "CASE medreq_r5_wrong_shape: type=MedicationRequest ver=5.0.0->5.0.0 impact=BREAKING_FIELD_MISMATCH diag=ERR_MEDREQ_SHAPE_MISMATCH status=REJECT\n"
+            "CASE diagreport_r5_legacy_field: type=DiagnosticReport ver=5.0.0->5.0.0 impact=BREAKING_FIELD_MISMATCH diag=ERR_DIAGREPORT_STUDY_MISMATCH status=REJECT\n"
+            "CASE obs_r5_field_in_r4: type=Observation ver=4.0.1->4.0.1 impact=R5_ONLY_FIELD_IN_R4 diag=ERR_R5_FIELD_IN_R4 status=REJECT\n"
+            "CASE patient_r5_core_compat: type=Patient ver=5.0.0->5.0.0 impact=COMPATIBLE_R4_R5 diag=OK status=ACCEPT\n"
+            "CASE unknown_version_r4b: type=Patient ver=4.3.0->4.0.1 impact=VERSION_REJECTED diag=ERR_FHIR_VERSION_UNSUPPORTED status=REJECT\n"
+            "CASE modext_rejected_r5: type=Patient ver=5.0.0->5.0.0 impact=BLOCKED_MODEXT diag=ERR_MODEXT_REJECTED status=REJECT\n",
+         "")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -893,6 +912,7 @@ FHIR_IG = "examples/fhir_ig_validator/fhir_ig_validator.salproj"
 VOL3D = "examples/volume_3d_measure/volume_3d_measure.salproj"
 DICOM_MPPS = "examples/dicom_mpps/dicom_mpps.salproj"
 FHIRPATH_SUBSET = "examples/fhirpath_subset/fhirpath_subset.salproj"
+FHIR_R5_COMPAT = "examples/fhir_r5_compat/fhir_r5_compat.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -1194,6 +1214,14 @@ LIBRARIES = (
             (1, "", NOT_FOUND.replace(":2:8:", ":8:8:").format("examples/fhirpath_subset/fp/evaluator.sal",
                                                                "fp.diagnostics",
                                                                "examples/fhirpath_subset/fp/fp/diagnostics.sal"))),
+    Library("fhir-r5-negotiate", "FHIR R4/R5 버전 협상 모듈은 단독 check에서 진입점 없음이다",
+            "examples/fhir_r5_compat/README.md", "examples/fhir_r5_compat/r5/negotiate.sal", FHIR_R5_COMPAT,
+            (1, "", NO_MAIN.format("examples/fhir_r5_compat/r5/negotiate.sal"))),
+    Library("fhir-r5-version-diff", "FHIR R4/R5 리소스 호환 판정 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/fhir_r5_compat/README.md", "examples/fhir_r5_compat/r5/version_diff.sal", FHIR_R5_COMPAT,
+            (1, "", NOT_FOUND.replace(":2:8:", ":10:8:").format("examples/fhir_r5_compat/r5/version_diff.sal",
+                                                                "r5.negotiate",
+                                                                "examples/fhir_r5_compat/r5/r5/negotiate.sal"))),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -2432,6 +2460,49 @@ PROJECT_COMMANDS = (
                 "passed test_unsupported_operators_fail_closed ($ROOT/examples/fhirpath_subset/main.sal:127)\n"
                 "passed test_bounded_depth_limit ($ROOT/examples/fhirpath_subset/main.sal:151)\n"
                 "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-fhir-r5-compat", "fhir_r5_compat.salproj의 경로를 JSON으로 푼다",
+            "examples/fhir_r5_compat/fhir_r5_compat.salproj", ("project", FHIR_R5_COMPAT),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/fhir_r5_compat/main.sal",'
+                '"checks":"$JSON_ROOT/examples/fhir_r5_compat/",'
+                '"requirements":"$JSON_ROOT/examples/fhir_r5_compat/fhir_r5_compat.requirements.txt"}\n', "")),
+    Command("project-check-fhir-r5-compat", "fhir_r5_compat.salproj 형식을 조용히 확인한다",
+            "examples/fhir_r5_compat/fhir_r5_compat.salproj", ("project", "--check", FHIR_R5_COMPAT), QUIET),
+    Command("verify-fhir-r5-compat", "fhir_r5_compat 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/fhir_r5_compat/README.md", ("verify", FHIR_R5_COMPAT),
+            (0, "RC-R5-BREAKING-DIFF [requirement]\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  test $ROOT/examples/fhir_r5_compat/main.sal:145:4 test_breaking_resource_diffs\n"
+                "RC-R5-MODEXT-LOCK [requirement]\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  test $ROOT/examples/fhir_r5_compat/main.sal:199:4 test_modifier_extension_fail_closed\n"
+                "RC-R5-NO-SILENT-COERCE [requirement]\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/negotiate.sal:23:11 negotiate_version\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  test $ROOT/examples/fhir_r5_compat/main.sal:172:4 test_r4_invariants_preserved_without_silent_coercion\n"
+                "RC-R5-VERSION-GUARD [requirement]\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/negotiate.sal:15:11 is_known_version\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/negotiate.sal:23:11 negotiate_version\n"
+                "  test $ROOT/examples/fhir_r5_compat/main.sal:128:4 test_version_negotiation_guard\n"
+                "REQ-R5-01 [requirement]\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/negotiate.sal:15:11 is_known_version\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/negotiate.sal:23:11 negotiate_version\n"
+                "  test $ROOT/examples/fhir_r5_compat/main.sal:128:4 test_version_negotiation_guard\n"
+                "REQ-R5-02 [requirement]\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  test $ROOT/examples/fhir_r5_compat/main.sal:145:4 test_breaking_resource_diffs\n"
+                "REQ-R5-03 [requirement]\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/negotiate.sal:23:11 negotiate_version\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  test $ROOT/examples/fhir_r5_compat/main.sal:172:4 test_r4_invariants_preserved_without_silent_coercion\n"
+                "REQ-R5-04 [requirement]\n"
+                "  implementation $ROOT/examples/fhir_r5_compat/r5/version_diff.sal:32:11 evaluate_resource_compat\n"
+                "  test $ROOT/examples/fhir_r5_compat/main.sal:199:4 test_modifier_extension_fail_closed\n"
+                "8 IDs, 0 issues (static links)\n"
+                "passed test_version_negotiation_guard ($ROOT/examples/fhir_r5_compat/main.sal:128)\n"
+                "passed test_breaking_resource_diffs ($ROOT/examples/fhir_r5_compat/main.sal:145)\n"
+                "passed test_r4_invariants_preserved_without_silent_coercion ($ROOT/examples/fhir_r5_compat/main.sal:172)\n"
+                "passed test_modifier_extension_fail_closed ($ROOT/examples/fhir_r5_compat/main.sal:199)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -2488,6 +2559,7 @@ CANONICAL = (
     "volume_3d_measure/main.sal", "volume_3d_measure/vol/geometry.sal",
     "dicom_mpps/main.sal", "dicom_mpps/mpps/state_machine.sal", "dicom_mpps/mpps/audit.sal",
     "fhirpath_subset/main.sal", "fhirpath_subset/fp/diagnostics.sal", "fhirpath_subset/fp/evaluator.sal",
+    "fhir_r5_compat/main.sal", "fhir_r5_compat/r5/negotiate.sal", "fhir_r5_compat/r5/version_diff.sal",
 )
 
 
@@ -2746,7 +2818,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 29)
+        self.assertEqual(len(rows), 30)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)
