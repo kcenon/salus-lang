@@ -17,15 +17,20 @@
 | 단위 환산·정적 거부 398건 | `review/m1-units/rehearse.py --engines both` | 독립 유리수 UCUM 오라클 기준 `f64` 88건·정적 거부 310건(원시 binary64 반올림 대조) | 정수 환산·HU(G3b) 별도 범위 |
 | 차등 엔진 시험 108건 | `tests/g2/test_engines.py` | MIR·네이티브 출력·종료 코드·진단·실행 기록 대조 | 호스트 의존 항목은 명시 skip |
 
-## 3. Linux x86-64 정식 타깃 실행 및 `ANO-004` (`#13`) 상태
+## 3. Linux x86-64 정식 타깃 실행 및 `ANO-004` (`#13`) 결과
 
-- **로컬 환경(macOS arm64) 미실행 사유**: 현재 작업 호스트는 macOS arm64이므로 Linux x86-64 정식 타깃 ELF 및 Linux x86-64 `ANO-004` 계측 16건은 **로컬에서 미실행**이며 통과로 간주하지 않는다.
-- **자동화 CI 파이프라인**: `.github/workflows/linux-x86-64-g2.yml`(`ubuntu-latest` x86-64, 충분한 메모리로 QEMU OOM 회피)에 일반 16건, `--sanitize-native` 16건(`#13`), 398건 단위 오라클(`#19`), `#43` ASan 수명 회귀 시험과 아티팩트 업로드를 연결했다.
+- **Linux x86-64 CI 정식 실행 완료 (2026-12-10, run `48285360398`)**: `.github/workflows/linux-x86-64-g2.yml`(`ubuntu-latest` x86-64, Linux `7.0.0-1020-azure`, `16366632 KiB` RAM, `Ubuntu clang version 21.1.8`, `Python 3.14.4`)에서 기준 커밋 `e6a359b73f98406d8c603bf03cc99f4c38480786`의 일반·계측 빌드와 단위 오라클을 전수 실행했다.
+  - **일반 ELF (`#19`)**: `16/16` 사례 `scalar-match`, `24/24` 관측 지점 하한 충족, `unmeasured=[]`, `floor_failures=[]` ([normal.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/normal.json)).
+  - **계측 ELF (`#13`, `ANO-004`)**: LLVM ASan + 런타임 ASan/UBSan으로 `16/16` 사례 `scalar-match`, `24/24` 관측 지점 하한 충족, 새니타이저 오류 0건 ([sanitized.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/sanitized.json)).
+  - **UCUM 독립 오라클 (`#19`)**: `398/398` (`convert=88`, `dimension=302`, `precision=3`, `absolute-required=5`), `mir=398`, `native=398`, `failures=[]` ([unit-oracle-398.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/unit-oracle-398.json)).
+  - **수명·엔진 차등 시험 (`#43`, `#19`)**: `tests/g2/test_native_lifecycle_asan.py` 및 `tests/g2/test_engines.py` Linux x86-64 CI 통과.
+- **계약 검증 자동화**: `tests/g2/test_g2_evidence_contract.py`가 저장된 Linux x86-64 원자료와 매 CI 실행 산출물(`--check-dir artifacts/g2-linux-x86-64`)에서 `16/16`·`24/24`·`398/398` 충족을 자동 검증한다.
 - **재현 명령 (Linux x86-64 러너)**:
   ```sh
   make -C compiler/prototype -j$(nproc) CXX=clang++
   make -C compiler/prototype sanitized-runtime -j$(nproc) CXX=clang++
   python3 -IB review/g2-coverage/measure.py --salus compiler/prototype/build/salus --sanitize-native
   python3 -IB review/m1-units/rehearse.py --engines both
+  python3 -IB tests/g2/test_g2_evidence_contract.py -v
   ```
-- Linux x86-64 CI 실행 원자료가 확보되면 `docs/prereg/g2-coverage.md`와 `docs/anomalies.md`의 `ANO-004` 상태를 `kcenon` 검토 후 갱신한다.
+- `docs/prereg/g2-coverage.md`와 `docs/anomalies.md`의 `ANO-004` 기록을 위 원자료와 연결했으며, 최종 `ANO-004` 종결 및 G2 관문 서명은 `kcenon`이 확정한다.

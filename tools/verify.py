@@ -176,6 +176,7 @@ STAGE_INPUTS = {
     "semantic-units": (PROCESSOR, "tests/prototype/test_semantic_units.py"),
     "release-security": (PROCESSOR, "tools/release_symbols.py", "tools/release_sign.py", "tests/prototype/test_release_security.py"),
     "native-lifecycle-asan": (PROCESSOR, "tests/g2/test_native_lifecycle_asan.py"),
+    "g2-linux-evidence-contract": ("review/g2-coverage/plan.json", "review/g2-coverage/evidence/e6a359b-linux-x86-64/", "tests/g2/test_g2_evidence_contract.py"),
     "p3-core-tools": ("tools/salus_pkg.py", "tools/salus_bindgen.py", "tools/salus_lint.py", "tests/prototype/test_p3_core_tools.py"),
     "net-audit-plaintext": ("tools/net_audit_policy.py", "tests/prototype/test_net_audit_plaintext.py"),
     "med-core": ("tools/med_core.py", "tests/prototype/test_med_core.py"),
@@ -234,7 +235,7 @@ STAGE_INPUTS = {
 FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "frontend-unit", "doccheck", "doc-tests",
                "design-syntax", "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
                "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit",
-               "g2-prototype", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
+               "g2-prototype", "g2-linux-evidence-contract", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
                "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "m2-a08-a40",
                "dicom-gateway", "g3b-reconcile-hu", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence",
                "p4-pacs", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
@@ -899,6 +900,7 @@ def full_stages(binary):
     yield "semantic-units", "unittest", py + ["tests/prototype/test_semantic_units.py"], None
     yield "release-security", "unittest", py + ["tests/prototype/test_release_security.py"], None
     yield "native-lifecycle-asan", "unittest", py + ["tests/g2/test_native_lifecycle_asan.py"], None
+    yield "g2-linux-evidence-contract", "unittest", py + ["tests/g2/test_g2_evidence_contract.py"], None
     yield "p3-core-tools", "unittest", py + ["tests/prototype/test_p3_core_tools.py"], None
     yield "net-audit-plaintext", "unittest", py + ["tests/prototype/test_net_audit_plaintext.py"], None
     yield "med-core", "unittest", py + ["tests/prototype/test_med_core.py"], None
