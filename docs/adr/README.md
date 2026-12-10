@@ -18,6 +18,7 @@
 | ADR-008 | DICOM 저장값·단위·행/열, FHIR modifierExtension, 문자셋, 비식별화의 문맥을 각각 해석한다. 단일 기본값이나 타입 이름으로 의료적 의미를 단정할 수 없다. | [FHIR](../05-network-hl7.md#53-fhir) · [DICOM](../06-pacs-3d.md#61-dicom-데이터-모델) |
 | ADR-009 | 표준판과 법률 적용 범위, Salus 코딩 규칙, 제품 조직의 제출 판단을 분리한다. | [표준과 책임](../07-regulatory.md#71-관련-규격과-salus의-접점) · [G0 공개 근거](../prereg/g0-standards.md) |
 | ADR-010 | 언어 독립 자산을 일찍 쌓고 단일 A01 MVP와 중단 규칙을 둔다. 3D·정밀 모드·Class C·C++ 헤더 상호운용은 뒤로 배정한다. | [단계와 관문](../08-roadmap.md#83-두-트랙-단계-관문) · [투자 판정](../prereg/g1-investment.md) |
+| ADR-011 | 장기 GUI 기반 착수 전에 결정적 UI 모델(Display List)과 Zero-SOUP 선형 리소스(`term::*`) 기반 TUI 아키텍처를 선행 도입한다. 모델 계층은 3엔진(`salus verify`)으로 검증하고, 터미널 제어는 `live_io`에 격리한다. | [TUI 아키텍처 및 API 명세](../tui-architecture.md) · [GUI 경계](../08-roadmap.md#814-gui-지원-계획) |
 
 ## 프로젝트 결정의 인덱스
 
