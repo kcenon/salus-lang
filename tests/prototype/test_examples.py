@@ -258,6 +258,12 @@ INVENTORY = {
     "dicom_stgcmt/main.sal": "run",
     "dicom_stgcmt/stgcmt/protocol.sal": "library",
     "dicom_stgcmt/stgcmt/recovery.sal": "library",
+    "fhir_ig_validator/README.md": "docs",
+    "fhir_ig_validator/fhir_ig_validator.salproj": "project",
+    "fhir_ig_validator/fhir_ig_validator.requirements.txt": "requirements",
+    "fhir_ig_validator/main.sal": "run",
+    "fhir_ig_validator/ig/r4_base.sal": "library",
+    "fhir_ig_validator/ig/profile.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
@@ -703,6 +709,22 @@ RUNS = (
          "audit:stgcmt.recovery phase=RECOVERED_AFTER_BOOT tx=2.25.901.1 committed=3 failed=0\n"
          "audit:stgcmt.recovery phase=RECOVERED_AFTER_BOOT tx=2.25.902.1 committed=1 failed=2\n"
          "audit:stgcmt.recovery phase=DUPLICATE_IGNORED tx=2.25.901.1\n")),
+    Run("fhir-ig-validator", "FHIR R4 기본 구조 통과와 KR Core IG 프로파일 위반 분리를 세 엔진에서 대조한다",
+        "examples/fhir_ig_validator/README.md", "examples/fhir_ig_validator/main.sal",
+        (0, "IG_PROFILE_PATIENT=http://www.hl7korea.or.kr/fhir/krcore/StructureDefinition/krcore-patient\n"
+            "IG_PROFILE_VITALS=http://www.hl7korea.or.kr/fhir/krcore/StructureDefinition/krcore-vital-signs\n"
+            "CASE patient_krcore_valid: class=PASS base=OK profile=OK\n"
+            "CASE patient_base_ok_profile_missing_id: class=BASE_PASS_PROFILE_FAIL base=OK profile=ERR_IG_MISSING_IDENTIFIER_1_N\n"
+            "CASE patient_unknown_modext: class=MODEXT_REJECTED base=ERR_MODIFIER_EXTENSION_UNSUPPORTED profile=ERR_MODIFIER_EXTENSION_UNSUPPORTED\n"
+            "CASE vitals_krcore_valid: class=PASS base=OK profile=OK\n"
+            "CASE vitals_base_ok_profile_non_loinc: class=BASE_PASS_PROFILE_FAIL base=OK profile=ERR_IG_LOINC_SYSTEM_REQUIRED\n"
+            "CASE vitals_base_invalid_status: class=BASE_FAIL base=ERR_BASE_INVALID_OBS_STATUS profile=SKIPPED_BASE_FAILED\n",
+         "audit:fhir.ig outcome=PASS profile=krcore-patient\n"
+         "audit:fhir.ig outcome=BASE_PASS_PROFILE_FAIL code=ERR_IG_MISSING_IDENTIFIER_1_N profile=krcore-patient\n"
+         "audit:fhir.ig outcome=MODEXT_REJECTED profile=krcore-patient\n"
+         "audit:fhir.ig outcome=PASS profile=krcore-vital-signs\n"
+         "audit:fhir.ig outcome=BASE_PASS_PROFILE_FAIL code=ERR_IG_LOINC_SYSTEM_REQUIRED profile=krcore-vital-signs\n"
+         "audit:fhir.ig outcome=BASE_FAIL code=ERR_BASE_INVALID_OBS_STATUS profile=krcore-vital-signs\n")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -810,6 +832,7 @@ ICU_TUI = "examples/icu_dashboard_tui/icu_dashboard_tui.salproj"
 VIEWER_TUI = "examples/viewer_state_tui/viewer_state_tui.salproj"
 DICOM_MWL = "examples/dicom_mwl/dicom_mwl.salproj"
 DICOM_STGCMT = "examples/dicom_stgcmt/dicom_stgcmt.salproj"
+FHIR_IG = "examples/fhir_ig_validator/fhir_ig_validator.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -1086,6 +1109,13 @@ LIBRARIES = (
             (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/dicom_stgcmt/stgcmt/recovery.sal",
                                                                "stgcmt.protocol",
                                                                "examples/dicom_stgcmt/stgcmt/stgcmt/protocol.sal"))),
+    Library("fhir-ig-r4-base", "FHIR R4 기본 구조 및 modifierExtension 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/fhir_ig_validator/README.md", "examples/fhir_ig_validator/ig/r4_base.sal", FHIR_IG, QUIET),
+    Library("fhir-ig-profile", "KR Core IG 프로파일 검증 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/fhir_ig_validator/README.md", "examples/fhir_ig_validator/ig/profile.sal", FHIR_IG,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/fhir_ig_validator/ig/profile.sal",
+                                                               "ig.r4_base",
+                                                               "examples/fhir_ig_validator/ig/ig/r4_base.sal"))),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -2137,6 +2167,49 @@ PROJECT_COMMANDS = (
                 "passed test_delayed_reply_within_window_and_expired_retry ($ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:134)\n"
                 "passed test_restart_recovery_and_duplicate_idempotency ($ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:163)\n"
                 "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-fhir-ig", "fhir_ig_validator.salproj의 경로를 JSON으로 푼다",
+            "examples/fhir_ig_validator/fhir_ig_validator.salproj", ("project", FHIR_IG),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/fhir_ig_validator/main.sal",'
+                '"checks":"$JSON_ROOT/examples/fhir_ig_validator/",'
+                '"requirements":"$JSON_ROOT/examples/fhir_ig_validator/fhir_ig_validator.requirements.txt"}\n', "")),
+    Command("project-check-fhir-ig", "fhir_ig_validator.salproj 형식을 조용히 확인한다",
+            "examples/fhir_ig_validator/fhir_ig_validator.salproj", ("project", "--check", FHIR_IG), QUIET),
+    Command("verify-fhir-ig", "fhir_ig_validator 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/fhir_ig_validator/README.md", ("verify", FHIR_IG),
+            (0, "RC-FHIR-MODIFIER-EXT [risk_control, hazard=HAZ-FHIR-SILENT-MODEXT]\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:53:11 validate_patient_base_r4\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:70:11 validate_observation_base_r4\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:90:4 test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext\n"
+                "RC-IG-CARDINALITY [risk_control, hazard=HAZ-IG-INCOMPLETE-PATIENT]\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:36:11 validate_krcore_patient\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:153:4 test_patient_passes_base_r4_but_fails_krcore_cardinality\n"
+                "RC-IG-LOINC-BINDING [risk_control, hazard=HAZ-IG-UNBOUND-CODE]\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:93:11 validate_krcore_vitals\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:171:4 test_observation_passes_base_r4_but_fails_loinc_binding\n"
+                "REQ-IG-BASE-R4 [requirement]\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:31:11 is_valid_r4_gender\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:41:11 is_valid_r4_obs_status\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:53:11 validate_patient_base_r4\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:70:11 validate_observation_base_r4\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:90:4 test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext\n"
+                "REQ-IG-BINDING [requirement]\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:22:11 krcore_vitals_profile\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:28:11 is_krcore_identifier_system\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:93:11 validate_krcore_vitals\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:171:4 test_observation_passes_base_r4_but_fails_loinc_binding\n"
+                "REQ-IG-KRCORE [requirement]\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:17:11 krcore_patient_profile\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/profile.sal:36:11 validate_krcore_patient\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/profile.sal:153:4 test_patient_passes_base_r4_but_fails_krcore_cardinality\n"
+                "REQ-IG-MODEXT [requirement]\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:53:11 validate_patient_base_r4\n"
+                "  implementation $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:70:11 validate_observation_base_r4\n"
+                "  test $ROOT/examples/fhir_ig_validator/ig/r4_base.sal:90:4 test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext\n"
+                "7 IDs, 0 issues (static links)\n"
+                "passed test_patient_passes_base_r4_but_fails_krcore_cardinality ($ROOT/examples/fhir_ig_validator/ig/profile.sal:153)\n"
+                "passed test_observation_passes_base_r4_but_fails_loinc_binding ($ROOT/examples/fhir_ig_validator/ig/profile.sal:171)\n"
+                "passed test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext ($ROOT/examples/fhir_ig_validator/ig/r4_base.sal:90)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -2189,6 +2262,7 @@ CANONICAL = (
     "viewer_state_tui/main.sal", "viewer_state_tui/tui_app.sal", "viewer_state_tui/view/viewport.sal", "viewer_state_tui/view/display_list.sal",
     "dicom_mwl/main.sal", "dicom_mwl/mwl/worklist.sal", "dicom_mwl/mwl/reconcile.sal",
     "dicom_stgcmt/main.sal", "dicom_stgcmt/stgcmt/protocol.sal", "dicom_stgcmt/stgcmt/recovery.sal",
+    "fhir_ig_validator/main.sal", "fhir_ig_validator/ig/r4_base.sal", "fhir_ig_validator/ig/profile.sal",
 )
 
 
@@ -2447,7 +2521,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 25)
+        self.assertEqual(len(rows), 26)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

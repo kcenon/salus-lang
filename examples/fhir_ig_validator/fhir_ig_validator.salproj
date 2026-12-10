@@ -1,0 +1,8 @@
+// FHIR R4 기본 구조 검사와 KR Core / US Core IG 프로파일 검증의 책임 경계 예제 프로젝트다.
+// 동일 리소스가 FHIR R4 기본 구조는 통과하지만 IG 프로파일의 필수 카디널리티·코드 체계 바인딩을
+// 위반하는 사례와 미지원 modifierExtension의 fail-closed 거부를 세 실행기에서 검증한다.
+// 실행: compiler/prototype/build/salus run examples/fhir_ig_validator/main.sal
+// 검증: compiler/prototype/build/salus verify examples/fhir_ig_validator/fhir_ig_validator.salproj
+entry "main.sal";                                    // 시작 소스이자 ig.* 모듈의 뿌리다.
+checks ".";                                          // ig/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "fhir_ig_validator.requirements.txt";   // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.
