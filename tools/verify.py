@@ -188,6 +188,7 @@ STAGE_INPUTS = {
     "g3-linux-evidence-contract": ("review/m2-equivalence/evidence/4b3ec05-linux-x86-64/", "tests/m2/test_g3_evidence_contract.py"),
     "dicom-gateway": ("tools/med_dicom.py", "tools/gateway_journal.py", "tests/prototype/test_dicom_gateway.py"),
     "g3b-reconcile-hu": ("tools/quarantine_cli.py", "review/m1-hu/", "tests/prototype/test_g3b_reconcile_and_hu.py"),
+    "m4-gateway-differential": ("review/m4-gateway/", "tools/gateway_journal.py", "tools/quarantine_cli.py", "tests/prototype/test_m4_gateway_differential.py"),
     "regulatory-audit": ("tools/salus_regulatory.py", "tests/prototype/test_regulatory_audit.py"),
     "sbom-sealed-integrity": ("tools/salus_sbom_provenance.py", "tests/prototype/test_sbom_sealed_integrity.py"),
     "m5-evidence": ("tools/m5_volume_corpus.py", "tools/salus_evidence.py", "tests/prototype/test_m5_and_evidence.py"),
@@ -241,7 +242,7 @@ FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "fronte
                "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "m1-seed-catalog", "m2", "g2-audit",
                "g2-prototype", "g2-linux-evidence-contract", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
                "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
-               "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence",
+               "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence",
                "p4-pacs", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
 SKIP_REASONS = {"changed": "바뀐 경로가 이 단계의 입력에 없다", "fast": "빠른 검증(--fast)에 넣지 않은 단계다"}
@@ -916,6 +917,7 @@ def full_stages(binary):
     yield "g3-linux-evidence-contract", "unittest", py + ["tests/m2/test_g3_evidence_contract.py"], None
     yield "dicom-gateway", "unittest", py + ["tests/prototype/test_dicom_gateway.py"], None
     yield "g3b-reconcile-hu", "unittest", py + ["tests/prototype/test_g3b_reconcile_and_hu.py"], None
+    yield "m4-gateway-differential", "unittest", py + ["tests/prototype/test_m4_gateway_differential.py"], None
     yield "regulatory-audit", "unittest", py + ["tests/prototype/test_regulatory_audit.py"], None
     yield "sbom-sealed-integrity", "unittest", py + ["tests/prototype/test_sbom_sealed_integrity.py"], None
     yield "m5-evidence", "unittest", py + ["tests/prototype/test_m5_and_evidence.py"], None
