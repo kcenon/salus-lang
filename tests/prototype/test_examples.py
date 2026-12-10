@@ -137,6 +137,48 @@ INVENTORY = {
     "hl7_triage/hl7/parser.sal": "library",
     "hl7_triage/hl7/triage.sal": "library",
     "hl7_triage/hl7/router.sal": "library",
+    "device_supervisor/README.md": "docs",
+    "device_supervisor/device_supervisor.salproj": "project",
+    "device_supervisor/device_supervisor.requirements.txt": "requirements",
+    "device_supervisor/main.sal": "run",
+    "device_supervisor/sup/config.sal": "library",
+    "device_supervisor/sup/worker.sal": "library",
+    "device_supervisor/sup/policy.sal": "library",
+    "med_coding/README.md": "docs",
+    "med_coding/med_coding.salproj": "project",
+    "med_coding/med_coding.requirements.txt": "requirements",
+    "med_coding/main.sal": "run",
+    "med_coding/coding/validator.sal": "library",
+    "med_coding/coding/protocol.sal": "library",
+    "med_coding/coding/registry.sal": "library",
+    "telemetry_frame/README.md": "docs",
+    "telemetry_frame/telemetry_frame.salproj": "project",
+    "telemetry_frame/telemetry_frame.requirements.txt": "requirements",
+    "telemetry_frame/main.sal": "run",
+    "telemetry_frame/wire/codec.sal": "library",
+    "telemetry_frame/wire/packet.sal": "library",
+    "telemetry_frame/wire/waveform.sal": "library",
+    "infusion_pump/README.md": "docs",
+    "infusion_pump/infusion_pump.salproj": "project",
+    "infusion_pump/infusion_pump.requirements.txt": "requirements",
+    "infusion_pump/main.sal": "run",
+    "infusion_pump/pump/dosing.sal": "library",
+    "infusion_pump/pump/state.sal": "library",
+    "infusion_pump/pump/controller.sal": "library",
+    "dicom_deid/README.md": "docs",
+    "dicom_deid/dicom_deid.salproj": "project",
+    "dicom_deid/dicom_deid.requirements.txt": "requirements",
+    "dicom_deid/main.sal": "run",
+    "dicom_deid/deid/uid.sal": "library",
+    "dicom_deid/deid/profile.sal": "library",
+    "dicom_deid/deid/part10.sal": "library",
+    "pacs_router/README.md": "docs",
+    "pacs_router/pacs_router.salproj": "project",
+    "pacs_router/pacs_router.requirements.txt": "requirements",
+    "pacs_router/main.sal": "run",
+    "pacs_router/pacs/aet.sal": "library",
+    "pacs_router/pacs/worklist.sal": "library",
+    "pacs_router/pacs/forwarder.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
@@ -435,6 +477,57 @@ RUNS = (
             "dispatch-3 completed=false delivered=1\n",
          "audit:ack:AA:MSG-001\naudit:ack:AE:MSG-002\naudit:dispatch-done:fast-ward\n"
          "audit:dispatch-done:slow-archive\naudit:dispatch-done:fast-ward\naudit:dispatch-done:slow-archive\n")),
+    Run("device-supervisor", "task::supervise 재시작 한도·Arc 설정 공유·가상 시계·RAII 잠금 해제를 세 엔진에서 대조한다",
+        "examples/device_supervisor/README.md", "examples/device_supervisor/main.sal",
+        (0, "sensor-try dev=101 attempt=1 tick=0\non-fail attempt=1 tick=0\nlock-release dev=101 attempt=1\n"
+            "sensor-try dev=101 attempt=2 tick=0\non-fail attempt=2 tick=0\nlock-release dev=101 attempt=2\n"
+            "sensor-try dev=101 attempt=3 tick=0\nsensor-recovered dev=101 attempt=3\nlock-release dev=101 attempt=3\n"
+            "transient=RECOVERED tries=3\non-fail attempt=1 tick=2\nlock-release dev=102 attempt=1\n"
+            "on-fail attempt=2 tick=4\nlock-release dev=102 attempt=2\non-fail attempt=3 tick=6\n"
+            "lock-release dev=102 attempt=3\nburst=SAFE_MODE_ESCALATED tries=3\n"
+            "on-fail attempt=1 tick=21\nlock-release dev=103 attempt=1\n"
+            "on-fail attempt=2 tick=36\nlock-release dev=103 attempt=2\n"
+            "spaced-recovered dev=103 attempt=3\nlock-release dev=103 attempt=3\nspaced=RECOVERED tries=3\n",
+         "audit:supervisor fault attempt=1 tick=0\naudit:supervisor fault attempt=2 tick=0\n"
+         "audit:supervisor fault attempt=1 tick=2\naudit:supervisor fault attempt=2 tick=4\n"
+         "audit:supervisor fault attempt=3 tick=6\naudit:supervisor fault attempt=1 tick=21\n"
+         "audit:supervisor fault attempt=2 tick=36\n")),
+    Run("med-coding", "런타임 용어 코드 파싱·concept/impl 제네릭 다형성·#[derive(Clone)]을 세 엔진에서 대조한다",
+        "examples/med_coding/README.md", "examples/med_coding/main.sal",
+        (0, "valid-bundle=4/4\ninvalid-bundle=0/4\nkcd8-E11.9=true\n"
+            "LOINC:weight=6:URGENT\nKCD:weight=6:URGENT\nSNOMED:weight=9:URGENT\n"
+            "total-risk=21 tier=HIGH\nclone-preserved=true\n",
+         "audit:coding-bundle order=ORD-2026-01 passed=4/4 status=ACCEPTED\n"
+         "audit:coding-bundle order=ord#bad passed=0/4 status=REJECTED\n")),
+    Run("telemetry-frame", "선형 소유 Bytes 코덱·체크섬 변조 거부·[i32; 4] 파형 창 통계를 세 엔진에서 대조한다",
+        "examples/telemetry_frame/README.md", "examples/telemetry_frame/main.sal",
+        (0, "encoded bytes=11 checksum=5\ndecoded sensor=4102 seq=17 mv=1240 spo2=98\n"
+            "tampered=BAD_CHECKSUM\nwaveform amp=230 avg=1260 saturated=false\n", "")),
+    Run("infusion-pump", "복합 UCUM 용량 계산·DERS 가드레일·상태 머신 불법 전이 거부·RAII 밸브 클램프를 세 엔진에서 대조한다",
+        "examples/infusion_pump/README.md", "examples/infusion_pump/main.sal",
+        (0, "valve-clamped ch=1\nch1=COMPLETED:WITHIN_LIMITS:final=STOPPED\n"
+            "valve-clamped ch=2\nch2=COMPLETED:SOFT_LIMIT_WARNING:final=STOPPED\n"
+            "valve-clamped ch=3\nch3=BLOCKED:HARD_LIMIT_BLOCKED:state=PRIMED\n"
+            "unprimed-start=NOT_PRIMED\n",
+         "audit:pump ch=1 started rate=70 mL/h verdict=WITHIN_LIMITS\n"
+         "audit:pump ch=2 started rate=160 mL/h verdict=SOFT_LIMIT_WARNING\n"
+         "audit:pump ch=3 blocked rate=450 mL/h verdict=HARD_LIMIT_BLOCKED\n")),
+    Run("dicom-deid", "DICOM UID·SOP 화이트리스트·PS3.15 Phi 비식별화·Part 10 프리앰블 검증을 세 엔진에서 대조한다",
+        "examples/dicom_deid/README.md", "examples/dicom_deid/main.sal",
+        (0, "part10 bytes=132 magic-ok=true\nct-ingest=SUBJ-1042:CT:EVRLE:2023:INGESTED\n"
+            "bad-uid=INVALID_STUDY_UID\n",
+         "audit:dicom-deid subject=SUBJ-1042 mod=CT ts=EVRLE status=INGESTED\n")),
+    Run("pacs-router", "DICOM AE Title·MWL 처방 대조·C-STORE 감시 재시도·다중 PACS 병행 팬아웃을 세 엔진에서 대조한다",
+        "examples/pacs_router/README.md", "examples/pacs_router/main.sal",
+        (0, "routed acc=ACC-2026-501 from=CT_ER_01 to=AI_STROKE,PACS_MAIN imgs=180\n"
+            "assoc-release aet=AI_STROKE attempt=1\nassoc-release aet=AI_STROKE attempt=2\n"
+            "cstore-retry ok=true tries=2\nassoc-release aet=PACS_BACKUP attempt=1\n"
+            "assoc-release aet=PACS_BACKUP attempt=2\ncstore-down ok=false tries=2\n"
+            "fanout-6 all=true delivered=2\nfanout-3 all=false delivered=1\nmismatch=MODALITY_MISMATCH\n",
+         "audit:pacs-cstore-retry attempt=1 tick=0\naudit:pacs-cstore-ok aet=AI_STROKE attempt=2\n"
+         "audit:pacs-cstore-retry attempt=1 tick=2\naudit:pacs-cstore-retry attempt=2 tick=4\n"
+         "audit:pacs-fanout-done aet=AI_STROKE\naudit:pacs-fanout-done aet=PACS_MAIN\n"
+         "audit:pacs-fanout-done aet=AI_STROKE\n")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -525,6 +618,12 @@ VITAL = "examples/vital_monitor/vital_monitor.salproj"
 LAB = "examples/lab_pipeline/lab_pipeline.salproj"
 CTREG = "examples/ct_registration/ct_registration.salproj"
 HL7 = "examples/hl7_triage/hl7_triage.salproj"
+SUPERVISOR = "examples/device_supervisor/device_supervisor.salproj"
+MEDCOD = "examples/med_coding/med_coding.salproj"
+TELEMETRY = "examples/telemetry_frame/telemetry_frame.salproj"
+PUMP = "examples/infusion_pump/infusion_pump.salproj"
+DEID = "examples/dicom_deid/dicom_deid.salproj"
+PACS = "examples/pacs_router/pacs_router.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -627,6 +726,74 @@ LIBRARIES = (
             "examples/hl7_triage/README.md", "examples/hl7_triage/hl7/router.sal", HL7,
             (1, "", NOT_FOUND.replace(":2:8:", ":5:8:").format("examples/hl7_triage/hl7/router.sal", "hl7.triage",
                                                                "examples/hl7_triage/hl7/hl7/triage.sal"))),
+    Library("sup-config", "감시자 설정 모듈은 단독 check에서 진입점 없음이다",
+            "examples/device_supervisor/README.md", "examples/device_supervisor/sup/config.sal", SUPERVISOR,
+            (1, "", NO_MAIN.format("examples/device_supervisor/sup/config.sal"))),
+    Library("sup-worker", "감시자 작업자 모듈은 단독 check에서 진입점 없음이다",
+            "examples/device_supervisor/README.md", "examples/device_supervisor/sup/worker.sal", SUPERVISOR,
+            (1, "", NO_MAIN.format("examples/device_supervisor/sup/worker.sal"))),
+    Library("sup-policy", "감시자 정책 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/device_supervisor/README.md", "examples/device_supervisor/sup/policy.sal", SUPERVISOR,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/device_supervisor/sup/policy.sal",
+                                                               "sup.config",
+                                                               "examples/device_supervisor/sup/sup/config.sal"))),
+    Library("coding-validator", "임상 용어 파서 모듈은 단독 check에서 진입점 없음이다",
+            "examples/med_coding/README.md", "examples/med_coding/coding/validator.sal", MEDCOD,
+            (1, "", NO_MAIN.format("examples/med_coding/coding/validator.sal"))),
+    Library("coding-protocol", "임상 가중치 모듈은 단독 check에서 진입점 없음이다",
+            "examples/med_coding/README.md", "examples/med_coding/coding/protocol.sal", MEDCOD,
+            (1, "", NO_MAIN.format("examples/med_coding/coding/protocol.sal"))),
+    Library("coding-registry", "임상 용어 감사 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/med_coding/README.md", "examples/med_coding/coding/registry.sal", MEDCOD,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/med_coding/coding/registry.sal",
+                                                               "coding.validator",
+                                                               "examples/med_coding/coding/coding/validator.sal"))),
+    Library("wire-codec", "이진 코덱 모듈은 단독 check에서 진입점 없음이다",
+            "examples/telemetry_frame/README.md", "examples/telemetry_frame/wire/codec.sal", TELEMETRY,
+            (1, "", NO_MAIN.format("examples/telemetry_frame/wire/codec.sal"))),
+    Library("wire-packet", "이진 패킷 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/telemetry_frame/README.md", "examples/telemetry_frame/wire/packet.sal", TELEMETRY,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/telemetry_frame/wire/packet.sal",
+                                                               "wire.codec",
+                                                               "examples/telemetry_frame/wire/wire/codec.sal"))),
+    Library("wire-waveform", "파형 창 통계 모듈은 단독 check에서 진입점 없음이다",
+            "examples/telemetry_frame/README.md", "examples/telemetry_frame/wire/waveform.sal", TELEMETRY,
+            (1, "", NO_MAIN.format("examples/telemetry_frame/wire/waveform.sal"))),
+    Library("pump-dosing", "주입 용량 계산 모듈은 단독 check에서 진입점 없음이다",
+            "examples/infusion_pump/README.md", "examples/infusion_pump/pump/dosing.sal", PUMP,
+            (1, "", NO_MAIN.format("examples/infusion_pump/pump/dosing.sal"))),
+    Library("pump-state", "주입 상태 머신 모듈은 단독 check에서 진입점 없음이다",
+            "examples/infusion_pump/README.md", "examples/infusion_pump/pump/state.sal", PUMP,
+            (1, "", NO_MAIN.format("examples/infusion_pump/pump/state.sal"))),
+    Library("pump-controller", "주입 통합 제어 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/infusion_pump/README.md", "examples/infusion_pump/pump/controller.sal", PUMP,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/infusion_pump/pump/controller.sal",
+                                                               "pump.dosing",
+                                                               "examples/infusion_pump/pump/pump/dosing.sal"))),
+    Library("deid-uid", "DICOM UID·SOP 분류 모듈은 단독 check에서 진입점 없음이다",
+            "examples/dicom_deid/README.md", "examples/dicom_deid/deid/uid.sal", DEID,
+            (1, "", NO_MAIN.format("examples/dicom_deid/deid/uid.sal"))),
+    Library("deid-profile", "DICOM 비식별화 프로필 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom_deid/README.md", "examples/dicom_deid/deid/profile.sal", DEID,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/dicom_deid/deid/profile.sal",
+                                                               "deid.uid",
+                                                               "examples/dicom_deid/deid/deid/uid.sal"))),
+    Library("deid-part10", "DICOM Part 10 프리앰블 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom_deid/README.md", "examples/dicom_deid/deid/part10.sal", DEID,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/dicom_deid/deid/part10.sal",
+                                                               "deid.profile",
+                                                               "examples/dicom_deid/deid/deid/profile.sal"))),
+    Library("pacs-aet", "PACS AE Title 정책 모듈은 단독 check에서 진입점 없음이다",
+            "examples/pacs_router/README.md", "examples/pacs_router/pacs/aet.sal", PACS,
+            (1, "", NO_MAIN.format("examples/pacs_router/pacs/aet.sal"))),
+    Library("pacs-worklist", "PACS MWL 처방 대조 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/pacs_router/README.md", "examples/pacs_router/pacs/worklist.sal", PACS,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/pacs_router/pacs/worklist.sal",
+                                                               "pacs.aet",
+                                                               "examples/pacs_router/pacs/pacs/aet.sal"))),
+    Library("pacs-forwarder", "PACS C-STORE 재시도·팬아웃 모듈은 단독 check에서 진입점 없음이다",
+            "examples/pacs_router/README.md", "examples/pacs_router/pacs/forwarder.sal", PACS,
+            (1, "", NO_MAIN.format("examples/pacs_router/pacs/forwarder.sal"))),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -1027,6 +1194,255 @@ PROJECT_COMMANDS = (
                 "passed computes_parallel_triage_weights ($ROOT/examples/hl7_triage/main.sal:77)\n"
                 "passed enforces_ack_sla_and_deadline_cancellation ($ROOT/examples/hl7_triage/main.sal:87)\n"
                 "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-device-supervisor", "의료기기 감시자 프로젝트 설정을 JSON으로 해석한다",
+            "examples/device_supervisor/device_supervisor.salproj", ("project", SUPERVISOR),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/device_supervisor/main.sal",'
+                '"checks":"$JSON_ROOT/examples/device_supervisor/",'
+                '"requirements":"$JSON_ROOT/examples/device_supervisor/device_supervisor.requirements.txt"}\n', "")),
+    Command("project-check-device-supervisor", "의료기기 감시자 프로젝트 파일의 문법·경로가 유효하다",
+            "examples/device_supervisor/device_supervisor.salproj", ("project", "--check", SUPERVISOR), QUIET),
+    Command("verify-device-supervisor", "의료기기 감시자 요구사항·위험 통제 추적성과 세 엔진 테스트를 검증한다",
+            "examples/device_supervisor/README.md", ("verify", SUPERVISOR),
+            (0, "RC-SUP-AUDIT [risk_control, hazard=HAZ-SUP-AUDIT-GAP]\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/policy.sal:13:11 audit_fault\n"
+                "  test $ROOT/examples/device_supervisor/main.sal:43:10 transient_and_spaced_faults_recover\n"
+                "  test $ROOT/examples/device_supervisor/main.sal:63:10 burst_faults_escalate_to_safe_mode\n"
+                "RC-SUP-ESCALATE [risk_control, hazard=HAZ-SUP-RESTART-LOOP]\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/policy.sal:31:17 supervise_burst\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/worker.sal:39:17 burst_fault_worker\n"
+                "  test $ROOT/examples/device_supervisor/main.sal:63:10 burst_faults_escalate_to_safe_mode\n"
+                "REQ-SUP-AUDIT [requirement]\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/policy.sal:13:11 audit_fault\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/policy.sal:49:11 verdict_label\n"
+                "  test $ROOT/examples/device_supervisor/main.sal:43:10 transient_and_spaced_faults_recover\n"
+                "  test $ROOT/examples/device_supervisor/main.sal:63:10 burst_faults_escalate_to_safe_mode\n"
+                "REQ-SUP-CONFIG [requirement]\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/config.sal:27:11 make_config\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/config.sal:41:11 config_device_id\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/config.sal:47:11 config_max_restarts\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/config.sal:53:11 config_window_ticks\n"
+                "  test $ROOT/examples/device_supervisor/main.sal:33:4 config_arc_shares_validated_fields\n"
+                "REQ-SUP-ESCALATE [requirement]\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/policy.sal:31:17 supervise_burst\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/worker.sal:39:17 burst_fault_worker\n"
+                "  test $ROOT/examples/device_supervisor/main.sal:63:10 burst_faults_escalate_to_safe_mode\n"
+                "REQ-SUP-RECOVER [requirement]\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/policy.sal:21:17 supervise_transient\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/policy.sal:40:17 supervise_spaced\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/worker.sal:23:17 transient_sensor_worker\n"
+                "  implementation $ROOT/examples/device_supervisor/sup/worker.sal:50:17 spaced_fault_worker\n"
+                "  test $ROOT/examples/device_supervisor/main.sal:43:10 transient_and_spaced_faults_recover\n"
+                "6 IDs, 0 issues (static links)\n"
+                "passed config_arc_shares_validated_fields ($ROOT/examples/device_supervisor/main.sal:33)\n"
+                "passed transient_and_spaced_faults_recover ($ROOT/examples/device_supervisor/main.sal:43)\n"
+                "passed burst_faults_escalate_to_safe_mode ($ROOT/examples/device_supervisor/main.sal:63)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-med-coding", "임상 용어 검증기 프로젝트 설정을 JSON으로 해석한다",
+            "examples/med_coding/med_coding.salproj", ("project", MEDCOD),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/med_coding/main.sal",'
+                '"checks":"$JSON_ROOT/examples/med_coding/",'
+                '"requirements":"$JSON_ROOT/examples/med_coding/med_coding.requirements.txt"}\n', "")),
+    Command("project-check-med-coding", "임상 용어 검증기 프로젝트 파일의 문법·경로가 유효하다",
+            "examples/med_coding/med_coding.salproj", ("project", "--check", MEDCOD), QUIET),
+    Command("verify-med-coding", "임상 용어 검증기 요구사항·위험 통제 추적성과 세 엔진 테스트를 검증한다",
+            "examples/med_coding/README.md", ("verify", MEDCOD),
+            (0, "RC-COD-AUDIT [risk_control, hazard=HAZ-COD-UNAUDITED-CODE]\n"
+                "  implementation $ROOT/examples/med_coding/coding/registry.sal:12:11 audit_bundle\n"
+                "  test $ROOT/examples/med_coding/main.sal:170:4 registry_audits_bundles_and_builds_tier_summary\n"
+                "RC-COD-PARSE [risk_control, hazard=HAZ-COD-INVALID-TERM]\n"
+                "  implementation $ROOT/examples/med_coding/coding/validator.sal:27:11 is_valid_loinc\n"
+                "  implementation $ROOT/examples/med_coding/coding/validator.sal:37:11 is_valid_snomed\n"
+                "  test $ROOT/examples/med_coding/main.sal:135:4 runtime_terminology_parsers_accept_valid_and_reject_corrupt_codes\n"
+                "REQ-COD-AUDIT [requirement]\n"
+                "  implementation $ROOT/examples/med_coding/coding/registry.sal:12:11 audit_bundle\n"
+                "  implementation $ROOT/examples/med_coding/coding/registry.sal:37:11 build_summary\n"
+                "  test $ROOT/examples/med_coding/main.sal:170:4 registry_audits_bundles_and_builds_tier_summary\n"
+                "REQ-COD-CLONE [requirement]\n"
+                "  implementation $ROOT/examples/med_coding/coding/protocol.sal:34:11 risk_tier\n"
+                "  test $ROOT/examples/med_coding/main.sal:161:4 derived_clone_preserves_clinical_record_weight\n"
+                "REQ-COD-CONCEPT [requirement]\n"
+                "  implementation $ROOT/examples/med_coding/coding/protocol.sal:7:11 lab_weight\n"
+                "  implementation $ROOT/examples/med_coding/coding/protocol.sal:16:11 diagnosis_weight\n"
+                "  implementation $ROOT/examples/med_coding/coding/protocol.sal:25:11 procedure_weight\n"
+                "  test $ROOT/examples/med_coding/main.sal:149:4 concept_polymorphism_evaluates_all_clinical_records\n"
+                "REQ-COD-PARSE [requirement]\n"
+                "  implementation $ROOT/examples/med_coding/coding/validator.sal:27:11 is_valid_loinc\n"
+                "  implementation $ROOT/examples/med_coding/coding/validator.sal:37:11 is_valid_snomed\n"
+                "  implementation $ROOT/examples/med_coding/coding/validator.sal:46:11 is_valid_kcd8\n"
+                "  implementation $ROOT/examples/med_coding/coding/validator.sal:55:11 is_valid_kcd9\n"
+                "  implementation $ROOT/examples/med_coding/coding/validator.sal:64:11 is_valid_order_id\n"
+                "  test $ROOT/examples/med_coding/main.sal:135:4 runtime_terminology_parsers_accept_valid_and_reject_corrupt_codes\n"
+                "6 IDs, 0 issues (static links)\n"
+                "passed runtime_terminology_parsers_accept_valid_and_reject_corrupt_codes ($ROOT/examples/med_coding/main.sal:135)\n"
+                "passed concept_polymorphism_evaluates_all_clinical_records ($ROOT/examples/med_coding/main.sal:149)\n"
+                "passed derived_clone_preserves_clinical_record_weight ($ROOT/examples/med_coding/main.sal:161)\n"
+                "passed registry_audits_bundles_and_builds_tier_summary ($ROOT/examples/med_coding/main.sal:170)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-telemetry-frame", "이진 텔레메트리 패킷 프로젝트 설정을 JSON으로 해석한다",
+            "examples/telemetry_frame/telemetry_frame.salproj", ("project", TELEMETRY),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/telemetry_frame/main.sal",'
+                '"checks":"$JSON_ROOT/examples/telemetry_frame/",'
+                '"requirements":"$JSON_ROOT/examples/telemetry_frame/telemetry_frame.requirements.txt"}\n', "")),
+    Command("project-check-telemetry-frame", "이진 텔레메트리 패킷 프로젝트 파일의 문법·경로가 유효하다",
+            "examples/telemetry_frame/telemetry_frame.salproj", ("project", "--check", TELEMETRY), QUIET),
+    Command("verify-telemetry-frame", "이진 텔레메트리 패킷 요구사항·위험 통제 추적성과 세 엔진 테스트를 검증한다",
+            "examples/telemetry_frame/README.md", ("verify", TELEMETRY),
+            (0, "RC-TF-CHECKSUM [risk_control, hazard=HAZ-TF-CORRUPT-PACKET]\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/codec.sal:42:11 checksum_prefix\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/packet.sal:58:11 decode_frame\n"
+                "  test $ROOT/examples/telemetry_frame/main.sal:73:4 tampered_checksum_and_short_frame_are_rejected\n"
+                "REQ-TF-CHECKSUM [requirement]\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/codec.sal:42:11 checksum_prefix\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/packet.sal:87:11 tamper_checksum\n"
+                "  test $ROOT/examples/telemetry_frame/main.sal:73:4 tampered_checksum_and_short_frame_are_rejected\n"
+                "REQ-TF-DECODE [requirement]\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/codec.sal:28:11 read_u16_be\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/packet.sal:58:11 decode_frame\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/packet.sal:108:11 error_code\n"
+                "  test $ROOT/examples/telemetry_frame/main.sal:53:4 frame_roundtrip_preserves_all_fields\n"
+                "REQ-TF-ENCODE [requirement]\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/codec.sal:16:11 push_u16_be\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/packet.sal:35:11 encode_frame\n"
+                "  test $ROOT/examples/telemetry_frame/main.sal:53:4 frame_roundtrip_preserves_all_fields\n"
+                "REQ-TF-WAVEFORM [requirement]\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/waveform.sal:10:11 peak_to_peak\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/waveform.sal:28:11 mean_mv\n"
+                "  implementation $ROOT/examples/telemetry_frame/wire/waveform.sal:38:11 has_saturation\n"
+                "  test $ROOT/examples/telemetry_frame/main.sal:102:4 waveform_window_computes_amplitude_mean_and_saturation\n"
+                "5 IDs, 0 issues (static links)\n"
+                "passed frame_roundtrip_preserves_all_fields ($ROOT/examples/telemetry_frame/main.sal:53)\n"
+                "passed tampered_checksum_and_short_frame_are_rejected ($ROOT/examples/telemetry_frame/main.sal:73)\n"
+                "passed waveform_window_computes_amplitude_mean_and_saturation ($ROOT/examples/telemetry_frame/main.sal:102)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-infusion-pump", "주입 펌프 상태 머신 프로젝트 설정을 JSON으로 해석한다",
+            "examples/infusion_pump/infusion_pump.salproj", ("project", PUMP),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/infusion_pump/main.sal",'
+                '"checks":"$JSON_ROOT/examples/infusion_pump/",'
+                '"requirements":"$JSON_ROOT/examples/infusion_pump/infusion_pump.requirements.txt"}\n', "")),
+    Command("project-check-infusion-pump", "주입 펌프 상태 머신 프로젝트 파일의 문법·경로가 유효하다",
+            "examples/infusion_pump/infusion_pump.salproj", ("project", "--check", PUMP), QUIET),
+    Command("verify-infusion-pump", "주입 펌프 상태 머신 요구사항·위험 통제 추적성과 세 엔진 테스트를 검증한다",
+            "examples/infusion_pump/README.md", ("verify", PUMP),
+            (0, "RC-PUMP-INTERLOCK [risk_control, hazard=HAZ-PUMP-UNPRIMED-START]\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/state.sal:38:11 transition\n"
+                "  test $ROOT/examples/infusion_pump/main.sal:67:4 state_machine_enforces_priming_and_alarm_interlocks\n"
+                "RC-PUMP-OVERDOSE [risk_control, hazard=HAZ-PUMP-OVERINFUSION]\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/controller.sal:22:11 run_guarded_session\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/dosing.sal:46:11 evaluate_guardrail\n"
+                "  test $ROOT/examples/infusion_pump/main.sal:56:4 ders_guardrail_distinguishes_normal_soft_and_hard_limits\n"
+                "  test $ROOT/examples/infusion_pump/main.sal:98:4 guarded_controller_completes_valid_and_blocks_hard_limit\n"
+                "REQ-PUMP-AUDIT [requirement]\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/controller.sal:22:11 run_guarded_session\n"
+                "  test $ROOT/examples/infusion_pump/main.sal:98:4 guarded_controller_completes_valid_and_blocks_hard_limit\n"
+                "REQ-PUMP-DOSE [requirement]\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/dosing.sal:17:11 total_dose_mg\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/dosing.sal:26:11 mass_rate_mg_per_h\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/dosing.sal:36:11 flow_rate_ml_per_h\n"
+                "  test $ROOT/examples/infusion_pump/main.sal:45:4 compound_ucum_units_compute_exact_infusion_flow_rate\n"
+                "REQ-PUMP-GUARD [requirement]\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/dosing.sal:46:11 evaluate_guardrail\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/dosing.sal:65:11 verdict_name\n"
+                "  test $ROOT/examples/infusion_pump/main.sal:56:4 ders_guardrail_distinguishes_normal_soft_and_hard_limits\n"
+                "REQ-PUMP-STATE [requirement]\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/state.sal:38:11 transition\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/state.sal:78:11 state_name\n"
+                "  implementation $ROOT/examples/infusion_pump/pump/state.sal:91:11 error_name\n"
+                "  test $ROOT/examples/infusion_pump/main.sal:67:4 state_machine_enforces_priming_and_alarm_interlocks\n"
+                "6 IDs, 0 issues (static links)\n"
+                "passed compound_ucum_units_compute_exact_infusion_flow_rate ($ROOT/examples/infusion_pump/main.sal:45)\n"
+                "passed ders_guardrail_distinguishes_normal_soft_and_hard_limits ($ROOT/examples/infusion_pump/main.sal:56)\n"
+                "passed state_machine_enforces_priming_and_alarm_interlocks ($ROOT/examples/infusion_pump/main.sal:67)\n"
+                "passed guarded_controller_completes_valid_and_blocks_hard_limit ($ROOT/examples/infusion_pump/main.sal:98)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-dicom-deid", "DICOM 비식별화 프로젝트 설정을 JSON으로 해석한다",
+            "examples/dicom_deid/dicom_deid.salproj", ("project", DEID),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/dicom_deid/main.sal",'
+                '"checks":"$JSON_ROOT/examples/dicom_deid/",'
+                '"requirements":"$JSON_ROOT/examples/dicom_deid/dicom_deid.requirements.txt"}\n', "")),
+    Command("project-check-dicom-deid", "DICOM 비식별화 프로젝트 파일의 문법·경로가 유효하다",
+            "examples/dicom_deid/dicom_deid.salproj", ("project", "--check", DEID), QUIET),
+    Command("verify-dicom-deid", "DICOM 비식별화 요구사항·위험 통제 추적성과 세 엔진 테스트를 검증한다",
+            "examples/dicom_deid/README.md", ("verify", DEID),
+            (0, "RC-DEID-DICM [risk_control, hazard=HAZ-DEID-CORRUPT-HEADER]\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/part10.sal:37:11 has_valid_dicm_magic\n"
+                "  test $ROOT/examples/dicom_deid/main.sal:114:4 part10_preamble_builds_and_validates_dicm_magic\n"
+                "RC-DEID-PHI [risk_control, hazard=HAZ-DEID-PHI-LEAK]\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/part10.sal:50:11 audit_ingest\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/profile.sal:29:11 deidentify_study\n"
+                "  test $ROOT/examples/dicom_deid/main.sal:78:4 ps315_profile_pseudonymizes_and_rejects_unsupported_sop\n"
+                "  test $ROOT/examples/dicom_deid/main.sal:131:4 audit_ingest_logs_deidentified_metadata_only\n"
+                "RC-DEID-UID [risk_control, hazard=HAZ-DEID-MALFORMED-UID]\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/uid.sal:24:11 is_valid_uid\n"
+                "  test $ROOT/examples/dicom_deid/main.sal:60:4 dicom_uid_and_sop_transfer_syntax_classification\n"
+                "REQ-DEID-AUDIT [requirement]\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/part10.sal:50:11 audit_ingest\n"
+                "  test $ROOT/examples/dicom_deid/main.sal:131:4 audit_ingest_logs_deidentified_metadata_only\n"
+                "REQ-DEID-DICM [requirement]\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/part10.sal:22:11 build_part10_preamble\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/part10.sal:37:11 has_valid_dicm_magic\n"
+                "  test $ROOT/examples/dicom_deid/main.sal:114:4 part10_preamble_builds_and_validates_dicm_magic\n"
+                "REQ-DEID-PROFILE [requirement]\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/profile.sal:29:11 deidentify_study\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/profile.sal:64:11 deid_error_code\n"
+                "  test $ROOT/examples/dicom_deid/main.sal:78:4 ps315_profile_pseudonymizes_and_rejects_unsupported_sop\n"
+                "REQ-DEID-UID [requirement]\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/uid.sal:24:11 is_valid_uid\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/uid.sal:34:11 classify_sop_class\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/uid.sal:48:11 classify_transfer_syntax\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/uid.sal:60:11 sop_label\n"
+                "  implementation $ROOT/examples/dicom_deid/deid/uid.sal:71:11 ts_label\n"
+                "  test $ROOT/examples/dicom_deid/main.sal:60:4 dicom_uid_and_sop_transfer_syntax_classification\n"
+                "7 IDs, 0 issues (static links)\n"
+                "passed dicom_uid_and_sop_transfer_syntax_classification ($ROOT/examples/dicom_deid/main.sal:60)\n"
+                "passed ps315_profile_pseudonymizes_and_rejects_unsupported_sop ($ROOT/examples/dicom_deid/main.sal:78)\n"
+                "passed part10_preamble_builds_and_validates_dicm_magic ($ROOT/examples/dicom_deid/main.sal:114)\n"
+                "passed audit_ingest_logs_deidentified_metadata_only ($ROOT/examples/dicom_deid/main.sal:131)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-pacs-router", "PACS 연동 라우터 프로젝트 설정을 JSON으로 해석한다",
+            "examples/pacs_router/pacs_router.salproj", ("project", PACS),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/pacs_router/main.sal",'
+                '"checks":"$JSON_ROOT/examples/pacs_router/",'
+                '"requirements":"$JSON_ROOT/examples/pacs_router/pacs_router.requirements.txt"}\n', "")),
+    Command("project-check-pacs-router", "PACS 연동 라우터 프로젝트 파일의 문법·경로가 유효하다",
+            "examples/pacs_router/pacs_router.salproj", ("project", "--check", PACS), QUIET),
+    Command("verify-pacs-router", "PACS 연동 라우터 요구사항·위험 통제 추적성과 세 엔진 테스트를 검증한다",
+            "examples/pacs_router/README.md", ("verify", PACS),
+            (0, "RC-PACS-AET [risk_control, hazard=HAZ-PACS-INVALID-AET]\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/aet.sal:9:11 is_valid_ae_title\n"
+                "  test $ROOT/examples/pacs_router/main.sal:64:4 ae_title_validation_and_routing_destinations\n"
+                "RC-PACS-MISMATCH [risk_control, hazard=HAZ-PACS-WRONG-MODALITY]\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/worklist.sal:28:11 reconcile_worklist\n"
+                "  test $ROOT/examples/pacs_router/main.sal:82:4 worklist_reconciliation_accepts_match_and_rejects_mismatch\n"
+                "RC-PACS-RETRY [risk_control, hazard=HAZ-PACS-SILENT-DROP]\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/forwarder.sal:20:11 on_store_failure\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/forwarder.sal:54:17 forward_to_down_pacs\n"
+                "  test $ROOT/examples/pacs_router/main.sal:104:10 cstore_supervisor_recovers_transient_and_escalates_outage\n"
+                "RC-PACS-SLA [risk_control, hazard=HAZ-PACS-STAT-DELAY]\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/forwarder.sal:82:17 fanout_study\n"
+                "  test $ROOT/examples/pacs_router/main.sal:120:10 fanout_completes_within_budget_and_cancels_slow_archive\n"
+                "REQ-PACS-AET [requirement]\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/aet.sal:9:11 is_valid_ae_title\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/aet.sal:19:11 primary_destination\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/aet.sal:31:11 secondary_destination\n"
+                "  test $ROOT/examples/pacs_router/main.sal:64:4 ae_title_validation_and_routing_destinations\n"
+                "REQ-PACS-FANOUT [requirement]\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/forwarder.sal:82:17 fanout_study\n"
+                "  test $ROOT/examples/pacs_router/main.sal:120:10 fanout_completes_within_budget_and_cancels_slow_archive\n"
+                "REQ-PACS-RETRY [requirement]\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/forwarder.sal:20:11 on_store_failure\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/forwarder.sal:47:17 forward_with_retry\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/forwarder.sal:54:17 forward_to_down_pacs\n"
+                "  test $ROOT/examples/pacs_router/main.sal:104:10 cstore_supervisor_recovers_transient_and_escalates_outage\n"
+                "REQ-PACS-WORKLIST [requirement]\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/worklist.sal:28:11 reconcile_worklist\n"
+                "  implementation $ROOT/examples/pacs_router/pacs/worklist.sal:60:11 worklist_error_code\n"
+                "  test $ROOT/examples/pacs_router/main.sal:82:4 worklist_reconciliation_accepts_match_and_rejects_mismatch\n"
+                "8 IDs, 0 issues (static links)\n"
+                "passed ae_title_validation_and_routing_destinations ($ROOT/examples/pacs_router/main.sal:64)\n"
+                "passed worklist_reconciliation_accepts_match_and_rejects_mismatch ($ROOT/examples/pacs_router/main.sal:82)\n"
+                "passed cstore_supervisor_recovers_transient_and_escalates_outage ($ROOT/examples/pacs_router/main.sal:104)\n"
+                "passed fanout_completes_within_budget_and_cancels_slow_archive ($ROOT/examples/pacs_router/main.sal:120)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -1050,6 +1466,18 @@ CANONICAL = (
     "ct_registration/geo/qc.sal",
     "hl7_triage/main.sal", "hl7_triage/hl7/parser.sal", "hl7_triage/hl7/triage.sal",
     "hl7_triage/hl7/router.sal",
+    "device_supervisor/main.sal", "device_supervisor/sup/config.sal", "device_supervisor/sup/worker.sal",
+    "device_supervisor/sup/policy.sal",
+    "med_coding/main.sal", "med_coding/coding/validator.sal", "med_coding/coding/protocol.sal",
+    "med_coding/coding/registry.sal",
+    "telemetry_frame/main.sal", "telemetry_frame/wire/codec.sal", "telemetry_frame/wire/packet.sal",
+    "telemetry_frame/wire/waveform.sal",
+    "infusion_pump/main.sal", "infusion_pump/pump/dosing.sal", "infusion_pump/pump/state.sal",
+    "infusion_pump/pump/controller.sal",
+    "dicom_deid/main.sal", "dicom_deid/deid/uid.sal", "dicom_deid/deid/profile.sal",
+    "dicom_deid/deid/part10.sal",
+    "pacs_router/main.sal", "pacs_router/pacs/aet.sal", "pacs_router/pacs/worklist.sal",
+    "pacs_router/pacs/forwarder.sal",
 )
 
 
@@ -1308,7 +1736,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(rows), 14)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

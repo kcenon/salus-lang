@@ -1,0 +1,147 @@
+// DICOM 메타데이터 비식별화 & Part 10 인제스트 검증기 진입점:
+// Phi 격리 비식별화(PS3.15), UID·SOP Class·Transfer Syntax 화이트리스트,
+// 선형 소유 Bytes 기반 DICOM Part 10 프리앰블(128B + "DICM") 검증과 감사를 실행한다.
+module dicom_deid;
+
+import deid.uid;
+import deid.profile;
+import deid.part10;
+
+fn main() {
+    // 1) DICOM Part 10 프리앰블 생성 및 매직 시그니처("DICM") 검증
+    let header = part10::build_part10_preamble();
+    let header_len = bytes::len(header);
+    let dicm_ok = part10::has_valid_dicm_magic(header);
+    io::println(f"part10 bytes={header_len} magic-ok={dicm_ok}");
+    bytes::drop(header);
+
+    // 2) CT 영상 연구 비식별화: 원본 환자 이름·ID는 Phi로 격리되어 출력/로그에 남지 않는다.
+    let raw_name = Phi::new("KIM^MINJUN");
+    let raw_pid = Phi::new("MRN-2026-8841");
+    match profile::deidentify_study(
+        raw_name,
+        raw_pid,
+        "1.2.840.113619.2.55.3.604688.101",
+        "1.2.840.10008.5.1.4.1.1.2",
+        "1.2.840.10008.1.2.1",
+        1042,
+        2026,
+        3,
+    ) {
+        Ok(study) => {
+            let line = part10::audit_ingest(&study, dicm_ok);
+            io::println(f"ct-ingest={line}");
+        },
+        Err(err) => io::println(f"ct-error={profile::deid_error_code(err)}"),
+    }
+
+    // 3) 비허용 문자 포함 StudyInstanceUID 거부
+    let bad_name = Phi::new("PARK^JIYEON");
+    let bad_pid = Phi::new("MRN-2026-9910");
+    match profile::deidentify_study(
+        bad_name,
+        bad_pid,
+        "1.2.840.BAD#UID",
+        "1.2.840.10008.5.1.4.1.1.4",
+        "1.2.840.10008.1.2",
+        1043,
+        2026,
+        3,
+    ) {
+        Ok(_) => io::println("bad-uid=UNEXPECTED_OK"),
+        Err(err) => io::println(f"bad-uid={profile::deid_error_code(err)}"),
+    }
+}
+
+// --- 단위 테스트: 요구사항 REQ-DEID-* 및 위험 통제 RC-DEID-* 검증 ---
+
+#[test]
+#[verifies("REQ-DEID-UID", "RC-DEID-UID")]
+fn dicom_uid_and_sop_transfer_syntax_classification() {
+    assert(uid::is_valid_uid("1.2.840.10008.5.1.4.1.1.2"));
+    assert(!uid::is_valid_uid(""));
+    assert(!uid::is_valid_uid("1.2.840.ABC"));
+    let ct = uid::sop_label(uid::classify_sop_class("1.2.840.10008.5.1.4.1.1.2"));
+    let mr = uid::sop_label(uid::classify_sop_class("1.2.840.10008.5.1.4.1.1.4"));
+    let bad_sop = uid::sop_label(uid::classify_sop_class("1.2.840.99999"));
+    assert(ct == "CT");
+    assert(mr == "MR");
+    assert(bad_sop == "UNSUPPORTED");
+    let evr = uid::ts_label(uid::classify_transfer_syntax("1.2.840.10008.1.2.1"));
+    let ivr = uid::ts_label(uid::classify_transfer_syntax("1.2.840.10008.1.2"));
+    assert(evr == "EVRLE");
+    assert(ivr == "IVRLE");
+}
+
+#[test]
+#[verifies("REQ-DEID-PROFILE", "RC-DEID-PHI")]
+fn ps315_profile_pseudonymizes_and_rejects_unsupported_sop() {
+    let ok_res = profile::deidentify_study(
+        Phi::new("LEE^SEOJUN"),
+        Phi::new("PID-001"),
+        "1.2.840.113619.2.1",
+        "1.2.840.10008.5.1.4.1.1.4",
+        "1.2.840.10008.1.2",
+        2001,
+        2026,
+        5,
+    );
+    let ok_summary = match ok_res {
+        Ok(s) => f"{s.subject_token}:{s.modality}:{s.shifted_year}",
+        Err(_) => "ERR",
+    };
+    assert(ok_summary == "SUBJ-2001:MR:2021");
+
+    let bad_res = profile::deidentify_study(
+        Phi::new("LEE^SEOJUN"),
+        Phi::new("PID-001"),
+        "1.2.840.113619.2.1",
+        "1.2.840.10008.999",
+        "1.2.840.10008.1.2.1",
+        2002,
+        2026,
+        5,
+    );
+    let err_code = match bad_res {
+        Ok(_) => "OK",
+        Err(e) => profile::deid_error_code(e),
+    };
+    assert(err_code == "UNSUPPORTED_SOP_CLASS");
+}
+
+#[test]
+#[verifies("REQ-DEID-DICM", "RC-DEID-DICM")]
+fn part10_preamble_builds_and_validates_dicm_magic() {
+    let buf = part10::build_part10_preamble();
+    let n = bytes::len(buf);
+    let valid = part10::has_valid_dicm_magic(buf);
+    bytes::drop(buf);
+    assert(n == 132);
+    assert(valid);
+
+    let short_buf = bytes::new(10);
+    bytes::push(short_buf, 68);
+    let short_ok = part10::has_valid_dicm_magic(short_buf);
+    bytes::drop(short_buf);
+    assert(!short_ok);
+}
+
+#[test]
+#[verifies("REQ-DEID-AUDIT", "RC-DEID-PHI")]
+fn audit_ingest_logs_deidentified_metadata_only() {
+    let res = profile::deidentify_study(
+        Phi::new("CHOI^YUNA"),
+        Phi::new("PID-777"),
+        "1.2.840.113619.2.2",
+        "1.2.840.10008.5.1.4.1.1.2",
+        "1.2.840.10008.1.2.1",
+        3005,
+        2026,
+        2,
+    );
+    let line = match res {
+        Ok(study) => part10::audit_ingest(&study, true),
+        Err(_) => "ERR",
+    };
+    assert(line == "SUBJ-3005:CT:EVRLE:2024:INGESTED");
+}

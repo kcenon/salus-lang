@@ -1,0 +1,128 @@
+// PACS 연동 워크플로우 오케스트레이터 진입점:
+// DICOM AE Title 검증, Phi 격리 MWL 처방 대조, task::supervise 기반 C-STORE 재시도·격상,
+// 그리고 task::scope + timeout_at 다중 목적지 병행 팬아웃을 실행한다.
+module pacs_router;
+
+import pacs.aet;
+import pacs.worklist;
+import pacs.forwarder;
+
+async fn main() {
+    // 1) 응급 뇌졸중 CT의 MWL 처방 대조 (환자 식별자는 Phi로 격리)
+    match worklist::reconcile_worklist(
+        Phi::new("PAT-STROKE-901"),
+        "ACC-2026-501",
+        "CT_ER_01",
+        "CT",
+        "CT",
+        180,
+        true,
+    ) {
+        Ok(job) => {
+            io::println(
+                f"routed acc={job.accession_no} from={job.calling_aet} to={job.primary_aet},{job.secondary_aet} imgs={job.instance_count}",
+            );
+
+            // 2) 일시적 C-STORE 연결 장애 자동 복구 (2회차 성공)
+            let retry_tries = AtomicI32::new(0);
+            let retry_ok = forwarder::forward_with_retry(job.primary_aet, retry_tries).await;
+            io::println(f"cstore-retry ok={retry_ok} tries={retry_tries.load()}");
+
+            // 3) 다운된 백업 PACS 격상 (DEAD_LETTER)
+            let down_tries = AtomicI32::new(0);
+            let down_ok = forwarder::forward_to_down_pacs("PACS_BACKUP", down_tries).await;
+            io::println(f"cstore-down ok={down_ok} tries={down_tries.load()}");
+
+            // 4) 다중 목적지 병행 팬아웃: 여유 기한(6틱)은 2/2 완료, 촉박 기한(3틱)은 1/2 후 취소
+            let fan_full = forwarder::fanout_study(job.primary_aet, job.secondary_aet, 6).await;
+            io::println(f"fanout-6 all={fan_full.all_delivered} delivered={fan_full.delivered}");
+            let fan_tight = forwarder::fanout_study(job.primary_aet, job.secondary_aet, 3).await;
+            io::println(f"fanout-3 all={fan_tight.all_delivered} delivered={fan_tight.delivered}");
+        },
+        Err(err) => io::println(f"mwl-error={worklist::worklist_error_code(err)}"),
+    }
+
+    // 5) MWL 모달리티 불일치(예정 MR vs 촬영 CT) 거부 시연
+    match worklist::reconcile_worklist(
+        Phi::new("PAT-MISMATCH-902"),
+        "ACC-2026-502",
+        "CT_ER_01",
+        "MR",
+        "CT",
+        40,
+        false,
+    ) {
+        Ok(_) => io::println("mismatch=UNEXPECTED_OK"),
+        Err(err) => io::println(f"mismatch={worklist::worklist_error_code(err)}"),
+    }
+}
+
+// --- 단위 테스트: 요구사항 REQ-PACS-* 및 위험 통제 RC-PACS-* 검증 ---
+
+#[test]
+#[verifies("REQ-PACS-AET", "RC-PACS-AET")]
+fn ae_title_validation_and_routing_destinations() {
+    assert(aet::is_valid_ae_title("CT_ER_01"));
+    assert(aet::is_valid_ae_title("PACS-MAIN-01"));
+    assert(!aet::is_valid_ae_title(""));
+    assert(!aet::is_valid_ae_title("AET_TOO_LONG_1234567"));
+    assert(!aet::is_valid_ae_title("BAD\\AET"));
+    let p_stat = aet::primary_destination("CT", true);
+    let s_stat = aet::secondary_destination(true);
+    let p_rout = aet::primary_destination("CT", false);
+    let s_rout = aet::secondary_destination(false);
+    assert(p_stat == "AI_STROKE");
+    assert(s_stat == "PACS_MAIN");
+    assert(p_rout == "PACS_MAIN");
+    assert(s_rout == "VNA_ARCHIVE");
+}
+
+#[test]
+#[verifies("REQ-PACS-WORKLIST", "RC-PACS-MISMATCH")]
+fn worklist_reconciliation_accepts_match_and_rejects_mismatch() {
+    let ok = worklist::reconcile_worklist(
+        Phi::new("PAT-1"), "ACC-1", "MR_UNIT_2", "MR", "MR", 64, true,
+    );
+    let route = match ok {
+        Ok(j) => f"{j.primary_aet}->{j.secondary_aet}",
+        Err(_) => "ERR",
+    };
+    assert(route == "AI_NEURO->PACS_MAIN");
+
+    let bad = worklist::reconcile_worklist(
+        Phi::new("PAT-2"), "ACC-2", "MR_UNIT_2", "CT", "MR", 64, false,
+    );
+    let err_code = match bad {
+        Ok(_) => "OK",
+        Err(e) => worklist::worklist_error_code(e),
+    };
+    assert(err_code == "MODALITY_MISMATCH");
+}
+
+#[test]
+#[verifies("REQ-PACS-RETRY", "RC-PACS-RETRY")]
+async fn cstore_supervisor_recovers_transient_and_escalates_outage() {
+    let c1 = AtomicI32::new(0);
+    let ok1 = forwarder::forward_with_retry("AI_STROKE", c1).await;
+    let n1 = c1.load();
+    assert(ok1);
+    assert(n1 == 2);
+
+    let c2 = AtomicI32::new(0);
+    let ok2 = forwarder::forward_to_down_pacs("PACS_BACKUP", c2).await;
+    let n2 = c2.load();
+    assert(!ok2);
+    assert(n2 == 2);
+}
+
+#[test]
+#[verifies("REQ-PACS-FANOUT", "RC-PACS-SLA")]
+async fn fanout_completes_within_budget_and_cancels_slow_archive() {
+    let full = forwarder::fanout_study("AI_STROKE", "PACS_MAIN", 6).await;
+    assert(full.all_delivered);
+    assert(full.delivered == 2);
+
+    let partial = forwarder::fanout_study("AI_STROKE", "VNA_ARCHIVE", 3).await;
+    assert(!partial.all_delivered);
+    assert(partial.delivered == 1);
+}

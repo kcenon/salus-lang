@@ -1,0 +1,71 @@
+// 약물 용량 및 복합 UCUM 단위 가드레일 모듈(pump.dosing):
+// 체중(kg), 단위 체중당 목표 용량(mg/kg), 약액 농도(mg/mL), 주입 시간(h)으로부터
+// 총 약물량(mg), 시간당 약물 주입률(mg/h), 펌프 유속(mL/h)을 차원 안전하게 계산하고
+// DERS 연성·경성 한도를 판정한다.
+module pump.dosing;
+
+// DERS(Dose Error Reduction System) 가드레일 판정 결과다.
+export enum GuardVerdict {
+    WithinLimits, // 정상 범위: 즉시 주입 가능
+    SoftLimitWarning, // 연성 한도 초과: 임상 확인 경고 후 진행 가능
+    HardLimitBlocked, // 경성 한도 초과: 과다 투여 방지를 위해 주입 원천 차단
+}
+
+// 환자 체중(kg)과 단위 체중당 목표 용량(mg/kg)으로 총 투여 약물량(mg)을 계산한다.
+// 단위 곱셈 kg * (mg/kg) -> mg는 컴파일러가 정적으로 검증한다.
+#[req("REQ-PUMP-DOSE")]
+export fn total_dose_mg(weight: f64[kg], dose_per_kg: f64[mg/kg]) -> f64[mg]
+pre(weight > 0.0[kg] && dose_per_kg > 0.0[mg/kg])
+post(r: r > 0.0[mg])
+{
+    weight * dose_per_kg
+}
+
+// 총 약물량(mg)과 주입 시간(h)으로 시간당 약물 주입률(mg/h)을 계산한다.
+#[req("REQ-PUMP-DOSE")]
+export fn mass_rate_mg_per_h(dose: f64[mg], duration: f64[h]) -> f64[mg/h]
+pre(dose > 0.0[mg] && duration > 0.0[h])
+post(r: r > 0.0[mg/h])
+{
+    dose / duration
+}
+
+// 시간당 약물 주입률(mg/h)과 약액 농도(mg/mL)로 펌프 유속(mL/h)을 계산한다.
+// (mg/h) / (mg/mL) -> mL/h 차원 소거가 컴파일 타임에 보장된다.
+#[req("REQ-PUMP-DOSE")]
+export fn flow_rate_ml_per_h(mass_rate: f64[mg/h], concentration: f64[mg/mL]) -> f64[mL/h]
+pre(mass_rate > 0.0[mg/h] && concentration > 0.0[mg/mL])
+post(r: r > 0.0[mL/h])
+{
+    mass_rate / concentration
+}
+
+// 계산된 펌프 유속(mL/h)을 약물 라이브러리의 연성·경성 한도와 대조한다.
+#[req("REQ-PUMP-GUARD")]
+#[risk_control("RC-PUMP-OVERDOSE", hazard = "HAZ-PUMP-OVERINFUSION")]
+export fn evaluate_guardrail(
+    rate: f64[mL/h],
+    soft_max: f64[mL/h],
+    hard_max: f64[mL/h],
+) -> GuardVerdict
+pre(rate > 0.0[mL/h])
+pre(soft_max > 0.0[mL/h] && hard_max > soft_max)
+{
+    if rate > hard_max {
+        GuardVerdict::HardLimitBlocked
+    } else if rate > soft_max {
+        GuardVerdict::SoftLimitWarning
+    } else {
+        GuardVerdict::WithinLimits
+    }
+}
+
+// 가드레일 판정을 로그·화면 표시용 문자열로 변환한다.
+#[req("REQ-PUMP-GUARD")]
+export fn verdict_name(verdict: GuardVerdict) -> str {
+    match verdict {
+        GuardVerdict::WithinLimits => "WITHIN_LIMITS",
+        GuardVerdict::SoftLimitWarning => "SOFT_LIMIT_WARNING",
+        GuardVerdict::HardLimitBlocked => "HARD_LIMIT_BLOCKED",
+    }
+}

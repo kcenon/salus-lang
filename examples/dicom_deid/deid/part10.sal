@@ -1,0 +1,60 @@
+// DICOM Part 10 이진 프리앰블 및 인제스트 감사 모듈(deid.part10):
+// 선형 소유 Bytes 버퍼로 DICOM Part 10 표준 프리앰블(128바이트 0x00 + 4바이트 "DICM")을
+// 생성·검증하고, 비식별 연구 인제스트 결과를 trace::audit에 기록한다.
+module deid.part10;
+
+import deid.profile;
+
+const PREAMBLE_LEN: i32 = 128;
+
+const DICM_HEADER_LEN: i32 = 132;
+
+const BYTE_D: i32 = 68; // 'D' (0x44)
+
+const BYTE_I: i32 = 73; // 'I' (0x49)
+
+const BYTE_C: i32 = 67; // 'C' (0x43)
+
+const BYTE_M: i32 = 77; // 'M' (0x4D)
+
+// DICOM Part 10 표준 프리앰블(128바이트 0x00 + "DICM")을 생성해 소유권 있는 Bytes로 반환한다.
+#[req("REQ-DEID-DICM")]
+export fn build_part10_preamble() -> Bytes {
+    let buf = bytes::new(DICM_HEADER_LEN);
+    for _ in 0..PREAMBLE_LEN {
+        bytes::push(buf, 0);
+    }
+    bytes::push(buf, BYTE_D);
+    bytes::push(buf, BYTE_I);
+    bytes::push(buf, BYTE_C);
+    bytes::push(buf, BYTE_M);
+    buf
+}
+
+// 주어진 Bytes 버퍼가 유효한 DICOM Part 10 프리앰블(길이 >= 132, 오프셋 128..132 == "DICM")인지 검증한다.
+#[req("REQ-DEID-DICM")]
+#[risk_control("RC-DEID-DICM", hazard = "HAZ-DEID-CORRUPT-HEADER")]
+export fn has_valid_dicm_magic(buf: &mut Bytes) -> bool {
+    if bytes::len(buf) < DICM_HEADER_LEN {
+        return false;
+    }
+    bytes::get(buf, 128) == BYTE_D
+    && bytes::get(buf, 129) == BYTE_I
+    && bytes::get(buf, 130) == BYTE_C
+    && bytes::get(buf, 131) == BYTE_M
+}
+
+// 비식별화된 연구 메타데이터와 Part 10 검증 결과를 PHI 없이 감사 스트림에 기록한다.
+#[req("REQ-DEID-AUDIT")]
+#[risk_control("RC-DEID-PHI", hazard = "HAZ-DEID-PHI-LEAK")]
+export fn audit_ingest(study: &profile::DeidentifiedStudy, dicm_ok: bool) -> str {
+    let status = if dicm_ok {
+        "INGESTED"
+    } else {
+        "REJECTED_DICM"
+    };
+    trace::audit(
+        f"dicom-deid subject={study.subject_token} mod={study.modality} ts={study.transfer_syntax} status={status}",
+    );
+    f"{study.subject_token}:{study.modality}:{study.transfer_syntax}:{study.shifted_year}:{status}"
+}

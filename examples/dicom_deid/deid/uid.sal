@@ -1,0 +1,77 @@
+// DICOM UID·SOP Class·Transfer Syntax 검증 모듈(deid.uid):
+// DICOM PS3.5 UID 문법(숫자와 점만 허용, 최대 64바이트)을 검증하고
+// 인제스트 파이프라인이 허용하는 SOP Class와 Transfer Syntax만 통과시킨다.
+module deid.uid;
+
+// 허용된 DICOM 영상 저장 SOP Class 분류다.
+export enum SopKind {
+    CtImageStorage,
+    MrImageStorage,
+    SecondaryCapture,
+    Unsupported,
+}
+
+// 허용된 DICOM Transfer Syntax 분류다.
+export enum TransferSyntaxKind {
+    ImplicitVrLittleEndian,
+    ExplicitVrLittleEndian,
+    Unsupported,
+}
+
+// DICOM PS3.5 UID 규칙 검사: 1..64바이트, '0'-'9'와 '.'만 허용한다.
+#[req("REQ-DEID-UID")]
+#[risk_control("RC-DEID-UID", hazard = "HAZ-DEID-MALFORMED-UID")]
+export fn is_valid_uid(uid: str) -> bool {
+    let n = text::byte_len(uid);
+    if n < 1 || n > 64 {
+        return false;
+    }
+    text::contains_only(uid, "0123456789.")
+}
+
+// SOP Class UID를 내부 분류 열거형으로 판정한다.
+#[req("REQ-DEID-UID")]
+export fn classify_sop_class(sop_uid: str) -> SopKind {
+    if sop_uid == "1.2.840.10008.5.1.4.1.1.2" {
+        SopKind::CtImageStorage
+    } else if sop_uid == "1.2.840.10008.5.1.4.1.1.4" {
+        SopKind::MrImageStorage
+    } else if sop_uid == "1.2.840.10008.5.1.4.1.1.7" {
+        SopKind::SecondaryCapture
+    } else {
+        SopKind::Unsupported
+    }
+}
+
+// Transfer Syntax UID를 내부 분류 열거형으로 판정한다.
+#[req("REQ-DEID-UID")]
+export fn classify_transfer_syntax(ts_uid: str) -> TransferSyntaxKind {
+    if ts_uid == "1.2.840.10008.1.2" {
+        TransferSyntaxKind::ImplicitVrLittleEndian
+    } else if ts_uid == "1.2.840.10008.1.2.1" {
+        TransferSyntaxKind::ExplicitVrLittleEndian
+    } else {
+        TransferSyntaxKind::Unsupported
+    }
+}
+
+// SOP Class 분류를 짧은 모달리티 태그 문자열로 변환한다.
+#[req("REQ-DEID-UID")]
+export fn sop_label(kind: SopKind) -> str {
+    match kind {
+        SopKind::CtImageStorage => "CT",
+        SopKind::MrImageStorage => "MR",
+        SopKind::SecondaryCapture => "SC",
+        SopKind::Unsupported => "UNSUPPORTED",
+    }
+}
+
+// Transfer Syntax 분류를 짧은 문자열로 변환한다.
+#[req("REQ-DEID-UID")]
+export fn ts_label(kind: TransferSyntaxKind) -> str {
+    match kind {
+        TransferSyntaxKind::ImplicitVrLittleEndian => "IVRLE",
+        TransferSyntaxKind::ExplicitVrLittleEndian => "EVRLE",
+        TransferSyntaxKind::Unsupported => "UNSUPPORTED",
+    }
+}

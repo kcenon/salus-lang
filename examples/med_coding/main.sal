@@ -1,0 +1,193 @@
+// 임상 용어 코드 검증 & 컨셉 다형성 평가기 진입점:
+// 런타임 용어 코드 검증(LOINC/SNOMED/KCD-8/KCD-9), 문자 집합 검사,
+// concept/impl 제네릭 다형성, #[derive(Clone)] 스냅샷, trace::audit을 실행한다.
+module med_coding;
+
+import coding.validator;
+import coding.protocol;
+import coding.registry;
+
+// 모든 임상 코드 항목이 구현해야 하는 공통 컨셉이다.
+// 컴파일 타임에 단형화되므로 가상 함수 호출 오버헤드 없이 정적 타입 안전성을 보장한다.
+concept ClinicalRecord {
+    fn system_tag(&self) -> str;
+    fn risk_weight(&self) -> i32;
+    fn is_urgent(&self) -> bool;
+}
+
+// 1) LOINC 기반 검사 처방 항목 (#[derive(Clone)]로 결정적 복제 자동 생성)
+#[derive(Clone)]
+struct LabOrder {
+    code_text: str;
+    priority: i32;
+}
+
+impl ClinicalRecord for LabOrder {
+    fn system_tag(&self) -> str {
+        "LOINC"
+    }
+    fn risk_weight(&self) -> i32 {
+        protocol::lab_weight(self.priority)
+    }
+    fn is_urgent(&self) -> bool {
+        self.priority >= 3
+    }
+}
+
+// 2) KCD 기반 진단 청구 항목
+#[derive(Clone)]
+struct DiagnosisClaim {
+    code_text: str;
+    severity: i32;
+}
+
+impl ClinicalRecord for DiagnosisClaim {
+    fn system_tag(&self) -> str {
+        "KCD"
+    }
+    fn risk_weight(&self) -> i32 {
+        protocol::diagnosis_weight(self.severity)
+    }
+    fn is_urgent(&self) -> bool {
+        self.severity >= 2
+    }
+}
+
+// 3) SNOMED CT 기반 시술 기록 항목
+#[derive(Clone)]
+struct ProcedureClaim {
+    code_text: str;
+    complexity: i32;
+}
+
+impl ClinicalRecord for ProcedureClaim {
+    fn system_tag(&self) -> str {
+        "SNOMED"
+    }
+    fn risk_weight(&self) -> i32 {
+        protocol::procedure_weight(self.complexity)
+    }
+    fn is_urgent(&self) -> bool {
+        self.complexity >= 4
+    }
+}
+
+// 단형화된 제네릭 평가를 단위 테스트에서도 안전하게 호출하기 위한 일반 래퍼 함수다.
+fn eval_lab_summary(priority: i32) -> str {
+    let lab = LabOrder { code_text: "2345-7", priority };
+    summarize_record(&lab)
+}
+
+fn eval_diag_summary(severity: i32) -> str {
+    let diag = DiagnosisClaim { code_text: "I10", severity };
+    summarize_record(&diag)
+}
+
+fn eval_proc_summary(complexity: i32) -> str {
+    let proc_item = ProcedureClaim { code_text: "44054006", complexity };
+    summarize_record(&proc_item)
+}
+
+fn eval_total_weight(lab_pri: i32, diag_sev: i32, proc_cmp: i32) -> i32 {
+    let lab = LabOrder { code_text: "2345-7", priority: lab_pri };
+    let diag = DiagnosisClaim { code_text: "I10", severity: diag_sev };
+    let proc_item = ProcedureClaim { code_text: "44054006", complexity: proc_cmp };
+    read_weight(&lab) + read_weight(&diag) + read_weight(&proc_item)
+}
+
+fn eval_clone_weight(priority: i32) -> i32 {
+    let original = LabOrder { code_text: "2345-7", priority };
+    let snapshot = original.clone();
+    read_weight(&snapshot)
+}
+
+fn main() {
+    // 1) 유효한 임상 용어 묶음 검증 (체크 디지트 및 형식 모두 통과)
+    let ok_count = registry::audit_bundle("ORD-2026-01", "2345-7", "44054006", "I10");
+    io::println(f"valid-bundle={ok_count}/4");
+
+    // 2) 잘못된 체크 디지트(2345-8, 44054007) 및 비허용 문자 포함 묶음 거부
+    let bad_count = registry::audit_bundle("ord#bad", "2345-8", "44054007", "11.9");
+    io::println(f"invalid-bundle={bad_count}/4");
+
+    // 3) KCD-8 추가 확인
+    let kcd8_ok = validator::is_valid_kcd8("E11.9");
+    io::println(f"kcd8-E11.9={kcd8_ok}");
+
+    // 4) ClinicalRecord 컨셉 기반 다형성 평가
+    io::println(eval_lab_summary(3));
+    io::println(eval_diag_summary(2));
+    io::println(eval_proc_summary(4));
+
+    let total = eval_total_weight(3, 2, 4);
+    io::println(registry::build_summary(total));
+
+    // 5) #[derive(Clone)] 스냅샷 일관성 확인
+    let orig_w = protocol::lab_weight(3);
+    let clone_ok = orig_w == eval_clone_weight(3);
+    io::println(f"clone-preserved={clone_ok}");
+}
+
+// --- 단위 테스트: 요구사항 REQ-COD-* 및 위험 통제 RC-COD-* 검증 ---
+
+#[test]
+#[verifies("REQ-COD-PARSE", "RC-COD-PARSE")]
+fn runtime_terminology_parsers_accept_valid_and_reject_corrupt_codes() {
+    assert(validator::is_valid_loinc("2345-7"));
+    assert(!validator::is_valid_loinc("2345-8"));
+    assert(validator::is_valid_snomed("44054006"));
+    assert(!validator::is_valid_snomed("44054007"));
+    assert(validator::is_valid_kcd8("E11.9"));
+    assert(validator::is_valid_kcd9("I10"));
+    assert(!validator::is_valid_kcd9("11.9"));
+    assert(validator::is_valid_order_id("ORD-2026-01"));
+    assert(!validator::is_valid_order_id("ord#bad"));
+}
+
+#[test]
+#[verifies("REQ-COD-CONCEPT")]
+fn concept_polymorphism_evaluates_all_clinical_records() {
+    let lab_s = eval_lab_summary(3);
+    let diag_s = eval_diag_summary(2);
+    let proc_s = eval_proc_summary(4);
+    assert(lab_s == "LOINC:weight=6:URGENT");
+    assert(diag_s == "KCD:weight=6:URGENT");
+    assert(proc_s == "SNOMED:weight=9:URGENT");
+    assert(eval_total_weight(3, 2, 4) == 21);
+}
+
+#[test]
+#[verifies("REQ-COD-CLONE")]
+fn derived_clone_preserves_clinical_record_weight() {
+    let cloned_w = eval_clone_weight(5);
+    assert(cloned_w == protocol::lab_weight(5));
+    let tier = protocol::risk_tier(cloned_w);
+    assert(tier == "STANDARD");
+}
+
+#[test]
+#[verifies("REQ-COD-AUDIT", "RC-COD-AUDIT")]
+fn registry_audits_bundles_and_builds_tier_summary() {
+    let ok = registry::audit_bundle("ORD-100", "2345-7", "44054006", "I10");
+    let bad = registry::audit_bundle("BAD!", "2345-8", "44054007", "99");
+    let summary = registry::build_summary(21);
+    assert(ok == 4);
+    assert(bad == 0);
+    assert(summary == "total-risk=21 tier=HIGH");
+}
+
+// --- 컨셉 제약 제네릭 헬퍼 ---
+// 컨셉 제약을 만족하는 임의의 임상 항목에서 위험 가중치를 읽는 제네릭 함수다.
+fn read_weight<T: ClinicalRecord>(item: &T) -> i32 {
+    item.risk_weight()
+}
+
+// 컨셉 제약을 만족하는 임상 항목을 표준 요약 문자열로 변환하는 제네릭 함수다.
+fn summarize_record<T: ClinicalRecord>(item: &T) -> str {
+    let urgent = if item.is_urgent() {
+        "URGENT"
+    } else {
+        "ROUTINE"
+    };
+    f"{item.system_tag()}:weight={item.risk_weight()}:{urgent}"
+}

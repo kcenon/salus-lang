@@ -1,0 +1,98 @@
+// 주입 펌프 상태 머신 모듈(pump.state):
+// 6개 동작 상태(Idle, Primed, Infusing, Paused, Alarmed, Stopped)와
+// 7개 제어 명령 사이의 유효 전이만 허용하고, 불법 전이는 TransitionError로 거부한다.
+module pump.state;
+
+// 주입 펌프의 현재 동작 상태다.
+export enum PumpState {
+    Idle, // 대기(수액선 미충전)
+    Primed, // 프라이밍 완료(공기 제거 완료, 주입 시작 가능)
+    Infusing, // 약액 주입 중
+    Paused, // 일시 정지
+    Alarmed, // 폐색·기포·한도 알람 정지 상태
+    Stopped, // 세션 종료(재시작 불가)
+}
+
+// 운영자 또는 안전 시스템이 발행하는 상태 전이 명령이다.
+export enum PumpCommand {
+    Prime,
+    Start,
+    Pause,
+    Resume,
+    TriggerAlarm,
+    ClearAlarm,
+    Stop,
+}
+
+// 불법 상태 전이 사유를 명시하는 오류 열거형이다.
+export enum TransitionError {
+    NotPrimed, // 프라이밍 없이 주입 시작 시도
+    AlarmActive, // 알람 미해제 상태에서 주입/재개 시도
+    AlreadyStopped, // 종료된 세션에 명령 시도
+    InvalidCommand, // 현재 상태에서 허용되지 않는 명령
+}
+
+// 상태 머신 전이표다. 모든 상태·명령 조합을 완전 일치 match로 검사한다.
+#[req("REQ-PUMP-STATE")]
+#[risk_control("RC-PUMP-INTERLOCK", hazard = "HAZ-PUMP-UNPRIMED-START")]
+export fn transition(current: PumpState, cmd: PumpCommand) -> Result<PumpState, TransitionError> {
+    match current {
+        PumpState::Idle => match cmd {
+            PumpCommand::Prime => Ok(PumpState::Primed),
+            PumpCommand::Start => Err(TransitionError::NotPrimed),
+            PumpCommand::Stop => Ok(PumpState::Stopped),
+            PumpCommand::TriggerAlarm => Ok(PumpState::Alarmed),
+            _ => Err(TransitionError::InvalidCommand),
+        },
+        PumpState::Primed => match cmd {
+            PumpCommand::Start => Ok(PumpState::Infusing),
+            PumpCommand::Stop => Ok(PumpState::Stopped),
+            PumpCommand::TriggerAlarm => Ok(PumpState::Alarmed),
+            _ => Err(TransitionError::InvalidCommand),
+        },
+        PumpState::Infusing => match cmd {
+            PumpCommand::Pause => Ok(PumpState::Paused),
+            PumpCommand::TriggerAlarm => Ok(PumpState::Alarmed),
+            PumpCommand::Stop => Ok(PumpState::Stopped),
+            _ => Err(TransitionError::InvalidCommand),
+        },
+        PumpState::Paused => match cmd {
+            PumpCommand::Resume => Ok(PumpState::Infusing),
+            PumpCommand::TriggerAlarm => Ok(PumpState::Alarmed),
+            PumpCommand::Stop => Ok(PumpState::Stopped),
+            _ => Err(TransitionError::InvalidCommand),
+        },
+        PumpState::Alarmed => match cmd {
+            PumpCommand::ClearAlarm => Ok(PumpState::Paused),
+            PumpCommand::Stop => Ok(PumpState::Stopped),
+            PumpCommand::Start => Err(TransitionError::AlarmActive),
+            PumpCommand::Resume => Err(TransitionError::AlarmActive),
+            _ => Err(TransitionError::InvalidCommand),
+        },
+        PumpState::Stopped => Err(TransitionError::AlreadyStopped),
+    }
+}
+
+// 상태를 표준 문자열로 변환한다.
+#[req("REQ-PUMP-STATE")]
+export fn state_name(s: PumpState) -> str {
+    match s {
+        PumpState::Idle => "IDLE",
+        PumpState::Primed => "PRIMED",
+        PumpState::Infusing => "INFUSING",
+        PumpState::Paused => "PAUSED",
+        PumpState::Alarmed => "ALARMED",
+        PumpState::Stopped => "STOPPED",
+    }
+}
+
+// 전이 오류를 표준 문자열로 변환한다.
+#[req("REQ-PUMP-STATE")]
+export fn error_name(e: TransitionError) -> str {
+    match e {
+        TransitionError::NotPrimed => "NOT_PRIMED",
+        TransitionError::AlarmActive => "ALARM_ACTIVE",
+        TransitionError::AlreadyStopped => "ALREADY_STOPPED",
+        TransitionError::InvalidCommand => "INVALID_COMMAND",
+    }
+}

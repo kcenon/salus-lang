@@ -1,0 +1,70 @@
+// DICOM PS3.15 비식별화 프로필 모듈(deid.profile):
+// 환자 이름·환자 번호 같은 직접 식별자를 Phi<str> 타입으로 격리해
+// 로그·출력으로의 누출을 컴파일 타임에 방지하고, 연구용 가명 메타데이터를 생성한다.
+module deid.profile;
+
+import deid.uid;
+
+// 비식별화가 완료되어 연구 PACS에 안전하게 저장할 수 있는 메타데이터 요약이다.
+// Phi 필드를 포함하지 않으므로 출력 및 감사 로그에 안전하게 쓸 수 있다.
+export struct DeidentifiedStudy {
+    export subject_token: str; // 가명화된 피험자 토큰 (예: "SUBJ-1042")
+    export modality: str; // SOP Class에서 유도된 모달리티 ("CT", "MR", "SC")
+    export transfer_syntax: str; // 정규화된 Transfer Syntax ("EVRLE", "IVRLE")
+    export shifted_year: i32; // 날짜 이동(date-shift)이 적용된 검사 연도
+    export anon_study_uid: str; // 연구 루트 아래 새로 발급된 비식별 StudyInstanceUID
+}
+
+// 비식별화 거부 사유다.
+export enum DeidError {
+    InvalidStudyUid,
+    UnsupportedSopClass,
+    UnsupportedTransferSyntax,
+}
+
+// 원본 환자 식별자(Phi)는 내부에서만 수용하고 외부 결과에는 일절 복사하지 않는다.
+// 연구 번호(cohort_seq)와 날짜 오프셋(year_shift)으로 결정적 가명 메타데이터를 생성한다.
+#[req("REQ-DEID-PROFILE")]
+#[risk_control("RC-DEID-PHI", hazard = "HAZ-DEID-PHI-LEAK")]
+export fn deidentify_study(
+    _patient_name: Phi<str>,
+    _patient_id: Phi<str>,
+    orig_study_uid: str,
+    sop_uid: str,
+    ts_uid: str,
+    cohort_seq: i32,
+    exam_year: i32,
+    year_shift: i32,
+) -> Result<DeidentifiedStudy, DeidError>
+pre(cohort_seq > 0)
+pre(exam_year >= 1990 && exam_year <= 2100)
+{
+    if !uid::is_valid_uid(orig_study_uid) {
+        return Err(DeidError::InvalidStudyUid);
+    }
+    let sop_str = uid::sop_label(uid::classify_sop_class(sop_uid));
+    if sop_str == "UNSUPPORTED" {
+        return Err(DeidError::UnsupportedSopClass);
+    }
+    let ts_str = uid::ts_label(uid::classify_transfer_syntax(ts_uid));
+    if ts_str == "UNSUPPORTED" {
+        return Err(DeidError::UnsupportedTransferSyntax);
+    }
+    Ok(DeidentifiedStudy {
+        subject_token: f"SUBJ-{cohort_seq}",
+        modality: sop_str,
+        transfer_syntax: ts_str,
+        shifted_year: exam_year - year_shift,
+        anon_study_uid: f"1.2.826.0.1.3680043.10.99.{cohort_seq}",
+    })
+}
+
+// DeidError를 로그용 짧은 코드 문자열로 변환한다.
+#[req("REQ-DEID-PROFILE")]
+export fn deid_error_code(err: DeidError) -> str {
+    match err {
+        DeidError::InvalidStudyUid => "INVALID_STUDY_UID",
+        DeidError::UnsupportedSopClass => "UNSUPPORTED_SOP_CLASS",
+        DeidError::UnsupportedTransferSyntax => "UNSUPPORTED_TRANSFER_SYNTAX",
+    }
+}
