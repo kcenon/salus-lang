@@ -19,12 +19,32 @@ jobs:
       - name: Build Salus prototype
         run: make -C compiler/prototype -j$(nproc) CXX=clang++
 
-      - name: Run M2 Rust vs Salus A01 equivalence and per-stage 250ms ACK latency (#12, #21)
+      - name: Record host and toolchain metadata (#12, #21)
         run: |
           mkdir -p artifacts/g3-linux-x86-64
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "arch=$(uname -m)"
+            echo "kernel=$(uname -r)"
+            echo "mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
+            echo "clang=$(clang++ --version | head -n 1)"
+            echo "rustc=$(rustc --version)"
+            echo "python=$(python3 --version)"
+          } | tee artifacts/g3-linux-x86-64/env.txt
+
+      - name: Run M2 Rust vs Salus A01 equivalence and per-stage 250ms ACK latency (#12, #21)
+        run: |
           python3 -IB review/m2-equivalence/rehearse.py --engine all --case training-admission \
-            | tee artifacts/g3-linux-x86-64/a01-equivalence.json
-          python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py' -v \
+            | tee artifacts/g3-linux-x86-64/a01-training-admission.json
+          python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-rejection \
+            | tee artifacts/g3-linux-x86-64/a01-retry-and-rejection.json
+          python3 -IB review/m2-equivalence/measure_ack.py \
+            --repeats 10 \
+            --ack-deadline-ms 250 \
+            --raw-jsonl artifacts/g3-linux-x86-64/ack-measure.jsonl \
+            --summary-out artifacts/g3-linux-x86-64/ack-summary.json \
+            --fail-on-error
+          python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py' -v 2>&1 \
             | tee artifacts/g3-linux-x86-64/m2-suite.txt
           python3 -IB tests/prototype/test_hl7_fhir_g3.py -v
 
