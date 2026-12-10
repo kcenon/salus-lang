@@ -181,6 +181,7 @@ STAGE_INPUTS = {
     "net-audit-plaintext": ("tools/net_audit_policy.py", "tests/prototype/test_net_audit_plaintext.py"),
     "med-core": ("tools/med_core.py", "tests/prototype/test_med_core.py"),
     "hl7-fhir-g3": ("tools/med_hl7_fhir.py", "tests/prototype/test_hl7_fhir_g3.py"),
+    "g3-defensive-fuzz": ("tools/med_hl7_fhir.py", "tools/net_audit_policy.py", "tools/med_core.py", "tests/prototype/test_g3_defensive_fuzz.py"),
     "m2-a08-a40": ("tools/m2_adt_a08_a40.py", "tests/prototype/test_m2_a08_a40.py"),
     "m2-ack-measure": ("review/m2-equivalence/measure_ack.py", "tests/m2/test_ack_measure_summary.py"),
     "g3-linux-evidence-contract": ("review/m2-equivalence/evidence/4b3ec05-linux-x86-64/", "tests/m2/test_g3_evidence_contract.py"),
@@ -238,7 +239,7 @@ FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "fronte
                "design-syntax", "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
                "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit",
                "g2-prototype", "g2-linux-evidence-contract", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
-               "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "m2-a08-a40",
+               "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
                "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence",
                "p4-pacs", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
@@ -907,6 +908,7 @@ def full_stages(binary):
     yield "net-audit-plaintext", "unittest", py + ["tests/prototype/test_net_audit_plaintext.py"], None
     yield "med-core", "unittest", py + ["tests/prototype/test_med_core.py"], None
     yield "hl7-fhir-g3", "unittest", py + ["tests/prototype/test_hl7_fhir_g3.py"], None
+    yield "g3-defensive-fuzz", "unittest", py + ["tests/prototype/test_g3_defensive_fuzz.py"], None
     yield "m2-a08-a40", "unittest", py + ["tests/prototype/test_m2_a08_a40.py"], None
     yield "m2-ack-measure", "unittest", py + ["tests/m2/test_ack_measure_summary.py"], None
     yield "g3-linux-evidence-contract", "unittest", py + ["tests/m2/test_g3_evidence_contract.py"], None
