@@ -1,0 +1,43 @@
+// Cockcroft-Gault 크레아티닌 청소율(CrCl, mL/min) 계산 라이브러리 모듈이다.
+// 신기능 저하 환자의 항생제·항응고제 감량 판정에 사용된다.
+module pk.clearance;
+
+// Cockcroft-Gault 공식으로 크레아티닌 청소율(mL/min)을 산출한다.
+//   남성: ((140 - age) * weight_kg) / (72 * scr_mg_dl)
+//   여성: 남성값 * 0.85
+#[req("REQ-PK-002")]
+#[risk_control("RC-PK-RENAL-BOUNDS", hazard = "HAZ-PK-NEPHROTOXICITY")]
+export fn cockcroft_gault_ml_min(
+    age_yr: f64,
+    weight_kg: f64,
+    scr_mg_dl: f64,
+    is_female: i32,
+) -> f64
+pre(age_yr >= 18.0 && age_yr <= 120.0)
+pre(weight_kg >= 25.0 && weight_kg <= 250.0)
+pre(scr_mg_dl >= 0.2 && scr_mg_dl <= 15.0)
+pre(is_female == 0 || is_female == 1)
+post(r: r > 0.0)
+{
+    let raw = ((140.0 - age_yr) * weight_kg) / (72.0 * scr_mg_dl);
+    if is_female == 1 {
+        raw * 0.85
+    } else {
+        raw
+    }
+}
+
+// 신기능 등급 코드(0=정상 >=60, 1=경도/중등도 저하 30..60, 2=중증 저하 <30)를 반환한다.
+#[req("REQ-PK-002")]
+export fn renal_tier(crcl_ml_min: f64) -> i32
+pre(crcl_ml_min > 0.0)
+post(r: r >= 0 && r <= 2)
+{
+    if crcl_ml_min >= 60.0 {
+        0
+    } else if crcl_ml_min >= 30.0 {
+        1
+    } else {
+        2
+    }
+}

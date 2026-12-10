@@ -1,0 +1,51 @@
+// HL7 v2 MSH 헤더 검증 및 ACK(MSA|AA / MSA|AE) 응답 생성 모듈이다.
+module mllp.ack;
+
+// 단순화한 HL7 MSH 헤더 형식(파이프 9필드):
+//   MSH|^~\&|SEND_APP|SEND_FAC|RECV_APP|RECV_FAC|TIMESTAMP|MSG_TYPE|CTRL_ID
+// 지원 메시지 유형: ADT^A01(입원), ORM^O01(검사처방), ORU^R01(검사결과)
+#[req("REQ-MLLP-002")]
+#[risk_control("RC-MLLP-ACK-VERIFY", hazard = "HAZ-MLLP-SILENT-DROP")]
+export fn build_ack(hl7_message: str) -> str {
+    if text::field_count(hl7_message, "|") < 9 {
+        return "MSA|AE|UNKNOWN|MALFORMED_MSH";
+    }
+    if text::field(hl7_message, "|", 0) != "MSH" {
+        return "MSA|AE|UNKNOWN|MISSING_MSH";
+    }
+    let msg_type = text::field(hl7_message, "|", 7);
+    let ctrl_id = text::field(hl7_message, "|", 8);
+    let ctrl_len = text::byte_len(ctrl_id);
+    let ctrl_ok = ctrl_len >= 1 && ctrl_len <= 20 && text::contains_only(ctrl_id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_");
+    if !ctrl_ok {
+        return "MSA|AE|INVALID|BAD_CONTROL_ID";
+    }
+
+    match msg_type {
+        "ADT^A01" | "ORM^O01" | "ORU^R01" => f"MSA|AA|{ctrl_id}|ACCEPTED:{msg_type}",
+        _ => f"MSA|AE|{ctrl_id}|UNSUPPORTED_TYPE",
+    }
+}
+
+// 수신한 ACK 응답이 정상 수락(MSA|AA)인지 판정한다.
+#[req("REQ-MLLP-002")]
+export fn is_accepted_ack(ack_message: str) -> bool {
+    text::field_count(ack_message, "|") >= 4 && text::field(ack_message, "|", 0) == "MSA" && text::field(ack_message, "|", 1) == "AA"
+}
+
+#[test]
+#[verifies("REQ-MLLP-002")]
+#[verifies("RC-MLLP-ACK-VERIFY")]
+fn builds_aa_for_supported_messages_and_ae_for_invalid_ones() {
+    let ok_msg = "MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210|ORM^O01|MSG1001";
+    let ack_ok = build_ack(ok_msg);
+    assert(ack_ok == "MSA|AA|MSG1001|ACCEPTED:ORM^O01");
+    assert(is_accepted_ack(ack_ok));
+
+    let bad_type = "MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210|ZZZ^Z99|MSG1002";
+    let ack_err = build_ack(bad_type);
+    assert(ack_err == "MSA|AE|MSG1002|UNSUPPORTED_TYPE");
+    assert(!is_accepted_ack(ack_err));
+
+    assert(build_ack("BAD|HEADER") == "MSA|AE|UNKNOWN|MALFORMED_MSH");
+}

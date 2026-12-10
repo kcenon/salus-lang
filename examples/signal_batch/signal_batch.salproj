@@ -1,0 +1,5 @@
+// 다중 채널 생체신호(ECG/PPG)를 CPU 워커 풀(s.spawn_parallel)과 우선순위 등급으로 병렬 분석하는 배치 엔진 프로젝트다.
+// 네이티브 실행 파일의 `--job-workers auto` 병렬 실행과 `--explore-schedules` 결정적 스케줄 탐색을 지원한다.
+entry "main.sal";
+checks ".";
+requirements "signal_batch.requirements.txt";

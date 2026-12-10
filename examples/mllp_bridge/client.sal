@@ -1,0 +1,32 @@
+// HL7 v2 MLLP 루프백 TCP 송신 클라이언트 진입점이다.
+// 표준 입력 1행에서 서버 포트 번호, 2행에서 HL7 MSH 메시지를 읽어 MLLP 프레임으로 전송하고
+// 서버가 돌려준 ACK(MSA|AA / MSA|AE) 응답을 확인해 출력한다.
+module mllp_bridge.client;
+
+import mllp.ack;
+import mllp.transport;
+
+fn main() {
+    let port = transport::parse_port(transport::read_line_trimmed());
+    let payload = transport::read_line_trimmed();
+    if port == 0 || payload == "" {
+        io::println("invalid input");
+        return;
+    }
+
+    let stream = tcp::connect_loopback_plaintext(port, 3000);
+    let sent = transport::send_message(stream, payload);
+    if !sent {
+        tcp::close_stream(stream);
+        io::println("send failed");
+        return;
+    }
+
+    let reply = transport::recv_message(stream);
+    tcp::close_stream(stream);
+    if ack::is_accepted_ack(reply) {
+        io::println(f"ack-ok {reply}");
+    } else {
+        io::println(f"ack-err {reply}");
+    }
+}

@@ -1,0 +1,33 @@
+// HL7 v2 MLLP 루프백 TCP 수신 서버 진입점이다.
+// OS가 배정한 임시 루프백 포트를 `ready <port>` 로 알리고, 단일 HL7 메시지를 수신해
+// MSH 헤더를 검증한 뒤 MLLP ACK 프레임(MSA|AA 또는 MSA|AE)을 되돌려 준다.
+module mllp_bridge.server;
+
+import mllp.ack;
+import mllp.transport;
+
+fn main() {
+    // 포트 0으로 루프백 평문 리스너를 연다.
+    let listener = tcp::listen_loopback_plaintext(0);
+    let port = tcp::port(listener);
+    io::println(f"ready {port}");
+
+    // 최대 10초(10000 ms) 동안 클라이언트 접속 1건을 기다린 뒤 리스너를 닫는다.
+    let stream = tcp::accept(listener, 10000);
+    tcp::close_listener(listener);
+
+    let msg = transport::recv_message(stream);
+    let reply = if msg == "" {
+        "MSA|AE|UNKNOWN|RECV_ERROR"
+    } else {
+        ack::build_ack(msg)
+    };
+    let sent = transport::send_message(stream, reply);
+    tcp::close_stream(stream);
+
+    if sent {
+        io::println(f"served {reply}");
+    } else {
+        io::println("send failed");
+    }
+}

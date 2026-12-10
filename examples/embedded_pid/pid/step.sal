@@ -1,0 +1,54 @@
+// 이산 시간(discrete-time) 순수 스칼라 PID 온도 제어 1스텝 모듈이다.
+// 힙 할당 없이 상태 스칼라를 직접 입출력해 베어메탈/무런타임 환경에 바로 링크할 수 있다.
+module pid.step;
+
+import pid.gains;
+import pid.clamp;
+
+// 다음 제어 주기의 누적 적분값을 계산한다.
+// 비정상 샘플 주기(dt_s <= 0)에서는 기존 적분을 유지하고, 과온 시에는 0.0으로 초기화한다.
+#[req("REQ-PID-002")]
+#[req("REQ-PID-003")]
+export fn next_integral(
+    integral: f64,
+    setpoint_c: f64,
+    measured_c: f64,
+    dt_s: f64,
+) -> f64 {
+    if dt_s <= 0.0 {
+        return integral;
+    }
+    if measured_c >= gains::incubator_cutoff_temp() {
+        return 0.0;
+    }
+    let err = setpoint_c - measured_c;
+    clamp::clamp_integral(integral + err * dt_s, gains::incubator_integral_limit())
+}
+
+// 현재 측정 온도와 제어 상태로부터 안전한 히터 듀티율(0.0..100.0 %)을 계산한다.
+// dt_s <= 0.0 또는 measured_c >= 38.5 degC 이면 무조건 0.0을 반환한다.
+#[req("REQ-PID-001")]
+#[req("REQ-PID-002")]
+#[req("REQ-PID-003")]
+#[risk_control("RC-PID-SAFE-STEP", hazard = "HAZ-PID-CONTROL-LOSS")]
+export fn compute_duty(
+    integral: f64,
+    prev_error: f64,
+    setpoint_c: f64,
+    measured_c: f64,
+    dt_s: f64,
+) -> f64 {
+    if dt_s <= 0.0 {
+        return 0.0;
+    }
+    let cutoff = gains::incubator_cutoff_temp();
+    if measured_c >= cutoff {
+        return 0.0;
+    }
+    let err = setpoint_c - measured_c;
+    let updated_i = clamp::clamp_integral(integral + err * dt_s, gains::incubator_integral_limit());
+    let derivative = (err - prev_error) / dt_s;
+    let raw = gains::incubator_kp() * err + gains::incubator_ki() * updated_i + gains::incubator_kd() * derivative;
+    let bounded = clamp::clamp_duty(raw, gains::incubator_max_duty());
+    clamp::apply_overtemp_cutoff(measured_c, cutoff, bounded)
+}

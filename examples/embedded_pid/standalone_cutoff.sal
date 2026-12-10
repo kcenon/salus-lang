@@ -1,0 +1,31 @@
+// 런타임 아카이브(libsalus_rt.a) 없이 링크되는 무런타임(freestanding) 과온 차단 워치독 커널이다.
+// 함수 호출·힙 할당·입출력·패닉을 쓰지 않고 비교와 조건 분기만으로 안전 판정을 수행한다.
+// 실행:
+//   compiler/prototype/build/salus emit-llvm --no-salus-runtime examples/embedded_pid/standalone_cutoff.sal > /tmp/cutoff.ll
+//   clang++ -Wno-override-module /tmp/cutoff.ll -o /tmp/cutoff && /tmp/cutoff
+module embedded_pid.standalone_cutoff;
+
+// 3개 서미스터(밀리섭씨, mC)와 목표 온도(37000 mC), 과온 차단 한계(38500 mC)를 비교해
+// 단 하나라도 임계 이상이거나 센서 단선(10000 mC 미만)이면 안전 차단(duty = 0)을 선택한다.
+fn main() -> i32 {
+    let sensor_a_mc: i32 = 36800; // 서미스터 A: 36.8 C
+    let sensor_b_mc: i32 = 37100; // 서미스터 B: 37.1 C
+    let sensor_c_mc: i32 = 38600; // 서미스터 C: 38.6 C (과온 임계 초과)
+    let cutoff_mc: i32 = 38500; // 비상 과온 차단 임계: 38.5 C
+    let min_valid_mc: i32 = 10000; // 센서 단선 하한: 10.0 C
+
+    var heater_enable: i32 = 1;
+    if sensor_a_mc >= cutoff_mc || sensor_b_mc >= cutoff_mc || sensor_c_mc >= cutoff_mc {
+        heater_enable = 0;
+    }
+    if sensor_a_mc < min_valid_mc || sensor_b_mc < min_valid_mc || sensor_c_mc < min_valid_mc {
+        heater_enable = 0;
+    }
+
+    // 과온 센서가 있으므로 히터는 반드시 차단(0)되어야 하며, 정상 동작을 뜻하는 0을 반환한다.
+    if heater_enable == 0 {
+        0
+    } else {
+        1
+    }
+}

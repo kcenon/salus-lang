@@ -1,0 +1,51 @@
+// 체표면적(BSA) 및 이상체중(IBW) 계산 라이브러리 모듈이다.
+// main() 없는 순수 스칼라 라이브러리로 설계되어 `salus check --library` 와
+// `salus repl --engine native` 에서 직접 불러와 대화형 계산에 사용할 수 있다.
+module pk.bsa;
+
+// 뉴턴법(Newton-Raphson) 8회 반복으로 양수의 제곱근을 구한다.
+// 외부 수학 런타임 의존성 없이 결정적 스칼라 연산으로 동작한다.
+#[req("REQ-PK-001")]
+export fn approx_sqrt(x: f64) -> f64
+pre(x > 0.0)
+post(r: r > 0.0)
+{
+    var g = x * 0.5;
+    if g < 1.0 {
+        g = 1.0;
+    }
+    var step: i32 = 0;
+    while step < 8 {
+        g = 0.5 * (g + x / g);
+        step += 1;
+    }
+    g
+}
+
+// Mosteller 공식: BSA (m^2) = sqrt((height_cm * weight_kg) / 3600)
+// 항암제·소아 약물 체표면적 기반 용량 산출의 표준 기초 함수다.
+#[req("REQ-PK-001")]
+export fn mosteller_bsa(height_cm: f64, weight_kg: f64) -> f64
+pre(height_cm >= 30.0 && height_cm <= 250.0)
+pre(weight_kg >= 1.0 && weight_kg <= 300.0)
+post(r: r > 0.0 && r < 5.0)
+{
+    approx_sqrt((height_cm * weight_kg) / 3600.0)
+}
+
+// Devine 공식으로 성인 이상체중(IBW, kg)을 계산한다.
+// is_female == 1 이면 여성(45.5 kg 기준), 0 이면 남성(50.0 kg 기준)을 적용한다.
+#[req("REQ-PK-001")]
+export fn devine_ibw_kg(height_cm: f64, is_female: i32) -> f64
+pre(height_cm >= 152.4 && height_cm <= 230.0)
+pre(is_female == 0 || is_female == 1)
+post(r: r >= 45.0)
+{
+    let inches_over_5ft = (height_cm - 152.4) / 2.54;
+    let base = if is_female == 1 {
+        45.5
+    } else {
+        50.0
+    };
+    base + 2.3 * inches_over_5ft
+}
