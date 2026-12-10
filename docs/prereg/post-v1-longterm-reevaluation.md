@@ -42,6 +42,7 @@
 3. **`#89` 추가 네이티브 타깃 승인 시험 (v1.1 Linux arm64 · macOS arm64 정식화)**
    - **착수 관문**: G2 Linux x86-64 통과 및 G4 통과.
    - **목표 및 검증**: 타깃별로 G2 16건 + ASan/UBSan 16건 + UCUM 단위 오라클 398건 + CT HU 오라클 42건 불일치 0건 확보.
+   - **근거 자료**: `#89` `Darwin-arm64`(`macOS arm64`) 실측 4종 근거(`normal.json`, `sanitized.json`, `unit-oracle-398.json`, `hu-two-paths-42.json`)와 시제품 실행 환경 vs 승인 타깃 구분·ABI 배포 제한은 [v1.1-native-target-approval.md](v1.1-native-target-approval.md), `review/target-approval/macos-arm64/`, `tests/g2/test_target_approval_contract.py`에 고정했다.
 4. **`#80` 3D 볼륨 구성·측정 인수 범위 (v1.2)**
    - **착수 관문**: G4 통과 및 M5 합성 슬라이스 말뭉치(`#28`) 기준값 확정.
    - **목표 및 검증**: IPP 정렬·간격 보정·갠트리 틸트 감지 후 3D 거리/부피 측정 오차 `≤ 0.1 mm`를 독립 기하 오라클과 대조(렌더링 표시는 C ABI 경계 분리).
