@@ -1,0 +1,99 @@
+// 루프백 TCP 스트림 위에서 MLLP 프레임을 송수신하고 표준 입력 포트를 파싱하는 전송 모듈이다.
+module mllp.transport;
+
+import mllp.frame;
+
+// TCP 송수신 타임아웃(밀리초)이다.
+fn io_timeout_ms() -> i32 {
+    3000
+}
+
+// 표준 입력에서 한 줄을 읽어 개행을 제거한다.
+#[req("REQ-MLLP-003")]
+export fn read_line_trimmed() -> str {
+    let raw = io::read_line();
+    if raw == "" {
+        return "";
+    }
+    text::field(text::field(raw, "\r\n", 0), "\n", 0)
+}
+
+// 문자열을 1..65535 범위의 TCP 포트 번호로 변환한다. 잘못된 값이면 0을 반환한다.
+#[req("REQ-MLLP-003")]
+export fn parse_port(text_port: str) -> i32 {
+    let size = text::byte_len(text_port);
+    if size < 1 || size > 5 || !text::contains_only(text_port, "0123456789") {
+        return 0;
+    }
+    let data = bytes::from_text(text_port, 5);
+    var value: i32 = 0;
+    for idx in 0..size {
+        value = value * 10 + (bytes::get(data, idx) - 48);
+    }
+    bytes::drop(data);
+    if value < 1 || value > 65535 {
+        return 0;
+    }
+    value
+}
+
+// 평문 HL7 메시지를 MLLP 프레임으로 감싸 TCP 스트림에 전송한다.
+#[req("REQ-MLLP-003")]
+export fn send_message(stream: &mut TcpStream, payload: str) -> bool {
+    let buf = bytes::new(4100);
+    if !frame::encode(payload, buf) {
+        bytes::drop(buf);
+        return false;
+    }
+    let expected = bytes::len(buf);
+    let sent = tcp::write(stream, buf, io_timeout_ms());
+    bytes::drop(buf);
+    sent == expected
+}
+
+// TCP 스트림에서 MLLP 프레임(0x0B ... 0x1C 0x0D) 한 개를 끝까지 읽어 디코딩한다.
+#[req("REQ-MLLP-003")]
+export fn recv_message(stream: &mut TcpStream) -> str {
+    let frame_buf = bytes::new(4100);
+    let chunk = bytes::new(1);
+    var complete = false;
+    var guard: i32 = 0;
+    while guard < 4100 {
+        bytes::clear(chunk);
+        let got = tcp::read(stream, chunk, 1, io_timeout_ms());
+        if got <= 0 {
+            break;
+        }
+        let b = bytes::get(chunk, 0);
+        bytes::push(frame_buf, b);
+        let n = bytes::len(frame_buf);
+        if n >= 4 && bytes::get(frame_buf, n - 2) == 28 && bytes::get(frame_buf, n - 1) == 13 {
+            complete = true;
+            break;
+        }
+        guard += 1;
+    }
+    bytes::drop(chunk);
+    if !complete {
+        bytes::drop(frame_buf);
+        return "";
+    }
+    let decoded = frame::decode(frame_buf);
+    bytes::drop(frame_buf);
+    decoded
+}
+
+#[test]
+#[verifies("REQ-MLLP-003")]
+fn parses_valid_and_rejects_invalid_tcp_ports() {
+    let p1 = parse_port("2575");
+    let p2 = parse_port("65535");
+    let p3 = parse_port("0");
+    let p4 = parse_port("70000");
+    let p5 = parse_port("abc");
+    assert(p1 == 2575);
+    assert(p2 == 65535);
+    assert(p3 == 0);
+    assert(p4 == 0);
+    assert(p5 == 0);
+}

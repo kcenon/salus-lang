@@ -1,0 +1,83 @@
+// 임상 약동학 라이브러리(pk.*)의 대표 진입점 및 검증 스위트다.
+// 이 파일은 순수 스칼라 함수만 포함하므로 `salus repl --engine native` 로 직접 불러와
+// 대화형 세션에서 `bsa::mosteller_bsa(170.0, 70.0)` 등을 즉시 평가하고 `:reload` 할 수 있다.
+module clinical_math_lib.demo;
+
+import pk.bsa;
+import pk.clearance;
+import pk.dosing;
+
+// 성인 환자 1명의 체표면적·신기능·반코마이신 투여 간격을 종합 계산해 신기능 등급 코드를 반환한다.
+// 순수 스칼라(i32) 반환을 유지해 `salus repl --engine native` 의 스칼라 모듈 그래프 조건을 만족한다.
+#[req("REQ-PK-001")]
+#[req("REQ-PK-002")]
+#[req("REQ-PK-003")]
+export fn evaluate_patient_tier(
+    age_yr: f64,
+    height_cm: f64,
+    weight_kg: f64,
+    scr_mg_dl: f64,
+    is_female: i32,
+) -> i32 {
+    let bsa_val = bsa::mosteller_bsa(height_cm, weight_kg);
+    let crcl = clearance::cockcroft_gault_ml_min(age_yr, weight_kg, scr_mg_dl, is_female);
+    let load = dosing::vancomycin_loading_mg(weight_kg);
+    let rate = dosing::maintenance_rate_mg_per_h(weight_kg, crcl);
+    if bsa_val <= 0.0 || load <= 0.0 || rate <= 0.0 {
+        return -1;
+    }
+    clearance::renal_tier(crcl)
+}
+
+// 기본 실행 시 정상 신기능 환자(tier 0) 평가를 수행하고 0을 반환한다.
+fn main() -> i32 {
+    evaluate_patient_tier(50.0, 172.0, 70.0, 0.9, 0)
+}
+
+#[test]
+#[verifies("REQ-PK-001")]
+fn mosteller_bsa_and_ibw_match_clinical_reference() {
+    // 160 cm, 90 kg -> sqrt(14400 / 3600) = sqrt(4) = 2.0 m^2
+    let bsa_val = bsa::mosteller_bsa(160.0, 90.0);
+    assert(bsa_val > 1.999 && bsa_val < 2.001);
+    let ibw_m = bsa::devine_ibw_kg(177.8, 0); // 5ft + 10in -> 50 + 23 = 73.0 kg
+    assert(ibw_m > 72.9 && ibw_m < 73.1);
+}
+
+#[test]
+#[verifies("REQ-PK-002")]
+#[verifies("RC-PK-RENAL-BOUNDS")]
+fn cockcroft_gault_distinguishes_sex_and_renal_tiers() {
+    // 68세 남성, 72 kg, SCr 1.0 -> (72 * 72) / 72 = 72.0 mL/min (tier 0)
+    let crcl_m = clearance::cockcroft_gault_ml_min(68.0, 72.0, 1.0, 0);
+    assert(crcl_m > 71.9 && crcl_m < 72.1);
+    assert(clearance::renal_tier(crcl_m) == 0);
+
+    // 동일 조건 여성 -> 72.0 * 0.85 = 61.2 mL/min (tier 0)
+    let crcl_f = clearance::cockcroft_gault_ml_min(68.0, 72.0, 1.0, 1);
+    assert(crcl_f > 61.1 && crcl_f < 61.3);
+
+    // 고령·고크레아티닌(80세, 60 kg, SCr 2.5, 남성) -> 20.0 mL/min (tier 2)
+    let crcl_low = clearance::cockcroft_gault_ml_min(80.0, 60.0, 2.5, 0);
+    assert(clearance::renal_tier(crcl_low) == 2);
+}
+
+#[test]
+#[verifies("REQ-PK-003")]
+#[verifies("RC-PK-MAX-LOAD")]
+fn vancomycin_loading_cap_and_interval_adjust_for_renal_function() {
+    // 140 kg 환자도 1회 부하 용량은 3000 mg 상한으로 제한된다.
+    assert(dosing::vancomycin_loading_mg(140.0) == 3000.0);
+    assert(dosing::vancomycin_loading_mg(70.0) == 1750.0);
+
+    // CrCl 80 -> 12h 간격, CrCl 45 -> 24h 간격, CrCl 20 -> 48h 간격
+    assert(dosing::recommended_interval_h(80.0) == 12.0);
+    assert(dosing::recommended_interval_h(45.0) == 24.0);
+    assert(dosing::recommended_interval_h(20.0) == 48.0);
+
+    let rate_normal = dosing::maintenance_rate_mg_per_h(80.0, 80.0); // 1200 / 12 = 100 mg/h
+    let rate_impaired = dosing::maintenance_rate_mg_per_h(80.0, 20.0); // 1200 / 48 = 25 mg/h
+    assert(rate_normal == 100.0);
+    assert(rate_impaired == 25.0);
+    assert(evaluate_patient_tier(50.0, 172.0, 70.0, 0.9, 0) == 0);
+}

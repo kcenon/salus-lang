@@ -179,12 +179,60 @@ INVENTORY = {
     "pacs_router/pacs/aet.sal": "library",
     "pacs_router/pacs/worklist.sal": "library",
     "pacs_router/pacs/forwarder.sal": "library",
+    "embedded_pid/README.md": "docs",
+    "embedded_pid/embedded_pid.salproj": "project",
+    "embedded_pid/embedded_pid.requirements.txt": "requirements",
+    "embedded_pid/main.sal": "run",
+    "embedded_pid/standalone_cutoff.sal": "run",
+    "embedded_pid/pid/gains.sal": "library",
+    "embedded_pid/pid/clamp.sal": "library",
+    "embedded_pid/pid/step.sal": "library",
+    "clinical_math_lib/README.md": "docs",
+    "clinical_math_lib/clinical_math_lib.salproj": "project",
+    "clinical_math_lib/clinical_math_lib.requirements.txt": "requirements",
+    "clinical_math_lib/demo.sal": "run",
+    "clinical_math_lib/pk/bsa.sal": "library",
+    "clinical_math_lib/pk/clearance.sal": "library",
+    "clinical_math_lib/pk/dosing.sal": "library",
+    "audit_stream_cli/README.md": "docs",
+    "audit_stream_cli/audit_stream_cli.salproj": "project",
+    "audit_stream_cli/audit_stream_cli.requirements.txt": "requirements",
+    "audit_stream_cli/main.sal": "run",
+    "audit_stream_cli/stream/parser.sal": "library",
+    "audit_stream_cli/stream/rules.sal": "library",
+    "audit_stream_cli/stream/stats.sal": "library",
+    "mllp_bridge/README.md": "docs",
+    "mllp_bridge/mllp_bridge.salproj": "project",
+    "mllp_bridge/mllp_bridge.requirements.txt": "requirements",
+    "mllp_bridge/server.sal": "network",
+    "mllp_bridge/client.sal": "network",
+    "mllp_bridge/mllp/frame.sal": "library",
+    "mllp_bridge/mllp/ack.sal": "library",
+    "mllp_bridge/mllp/transport.sal": "library",
+    "report_vault/README.md": "docs",
+    "report_vault/report_vault.salproj": "project",
+    "report_vault/report_vault.requirements.txt": "requirements",
+    "report_vault/main.sal": "run",
+    "report_vault/publish_cli.sal": "network",
+    "report_vault/verify_cli.sal": "network",
+    "report_vault/vault/checksum.sal": "library",
+    "report_vault/vault/format.sal": "library",
+    "report_vault/vault/storage.sal": "library",
+    "signal_batch/README.md": "docs",
+    "signal_batch/signal_batch.salproj": "project",
+    "signal_batch/signal_batch.requirements.txt": "requirements",
+    "signal_batch/main.sal": "run",
+    "signal_batch/dsp/window.sal": "library",
+    "signal_batch/dsp/detector.sal": "library",
+    "signal_batch/dsp/summary.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
                    "examples/dicom/find_scu.sal", "examples/dicom/get_scu.sal", "examples/dicom/move_scu.sal",
                    "examples/dicom/qr_fixture.sal", "examples/dicom/qr_scp.sal", "examples/dicom/store_scp.sal",
-                   "examples/dicom/store_scu.sal")
+                   "examples/dicom/store_scu.sal",
+                   "examples/mllp_bridge/server.sal", "examples/mllp_bridge/client.sal",
+                   "examples/report_vault/publish_cli.sal", "examples/report_vault/verify_cli.sal")
 
 # ----- 실행 가능한 예제 -----------------------------------------------------------------------------
 
@@ -528,6 +576,25 @@ RUNS = (
          "audit:pacs-cstore-retry attempt=1 tick=2\naudit:pacs-cstore-retry attempt=2 tick=4\n"
          "audit:pacs-fanout-done aet=AI_STROKE\naudit:pacs-fanout-done aet=PACS_MAIN\n"
          "audit:pacs-fanout-done aet=AI_STROKE\n")),
+    Run("embedded-pid", "순수 스칼라 임베디드 PID 온도 제어 커널 4틱 폐루프를 세 엔진에서 대조한다",
+        "examples/embedded_pid/README.md", "examples/embedded_pid/main.sal", QUIET),
+    Run("embedded-pid-cutoff", "libsalus_rt.a 없이 링크되는 무런타임 과온 차단 워치독 커널을 세 엔진에서 대조한다",
+        "examples/embedded_pid/README.md", "examples/embedded_pid/standalone_cutoff.sal", QUIET),
+    Run("clinical-math-lib", "임상 약동학·체표면적·신기능 라이브러리 패키지 진입점을 세 엔진에서 대조한다",
+        "examples/clinical_math_lib/README.md", "examples/clinical_math_lib/demo.sal", QUIET),
+    Run("audit-stream-cli", "표준입력 파이프 감사 스트림 필터·집계 CLI를 세 엔진에서 대조한다",
+        "examples/audit_stream_cli/README.md", "examples/audit_stream_cli/main.sal",
+        (0, "ESCALATE VENT-02 ALARM/CRIT apnea-15s\nARCHIVE PUMP-01 ACCESS/INFO ok\n"
+            "REJECT malformed\nSUMMARY total=3 escalate=1 warn=0 archive=1 reject=1\n",
+         "audit:audit.stream.summary SUMMARY total=3 escalate=1 warn=0 archive=1 reject=1\n"),
+        stdin=b"ALARM|CRIT|VENT-02|apnea-15s\nACCESS|INFO|PUMP-01|ok\nBADLINE\nEND\n"),
+    Run("report-vault", "SLVR 바이너리 임상 리포트 직렬화·체크섬·변조 탐지를 세 엔진에서 대조한다",
+        "examples/report_vault/README.md", "examples/report_vault/main.sal",
+        (0, "packed=true bytes=58 verified=true\ntamper-rejected=true\n", "")),
+    Run("signal-batch", "우선순위 병렬 CPU 워커 풀과 비동기 기준선 보정 배치를 세 엔진에서 대조한다",
+        "examples/signal_batch/README.md", "examples/signal_batch/main.sal",
+        (0, "batch ppg=30(NORMAL) ward=450(WARN) icu=880(CRITICAL) offset=15\n",
+         "audit:signal.batch.done batch ppg=30(NORMAL) ward=450(WARN) icu=880(CRITICAL) offset=15\n")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -624,6 +691,12 @@ TELEMETRY = "examples/telemetry_frame/telemetry_frame.salproj"
 PUMP = "examples/infusion_pump/infusion_pump.salproj"
 DEID = "examples/dicom_deid/dicom_deid.salproj"
 PACS = "examples/pacs_router/pacs_router.salproj"
+PID = "examples/embedded_pid/embedded_pid.salproj"
+PKLIB = "examples/clinical_math_lib/clinical_math_lib.salproj"
+AUDCLI = "examples/audit_stream_cli/audit_stream_cli.salproj"
+MLLP = "examples/mllp_bridge/mllp_bridge.salproj"
+VAULT = "examples/report_vault/report_vault.salproj"
+SIGBATCH = "examples/signal_batch/signal_batch.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -794,6 +867,74 @@ LIBRARIES = (
     Library("pacs-forwarder", "PACS C-STORE 재시도·팬아웃 모듈은 단독 check에서 진입점 없음이다",
             "examples/pacs_router/README.md", "examples/pacs_router/pacs/forwarder.sal", PACS,
             (1, "", NO_MAIN.format("examples/pacs_router/pacs/forwarder.sal"))),
+    Library("pid-gains", "임베디드 PID 제어 계수 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/embedded_pid/README.md", "examples/embedded_pid/pid/gains.sal", PID,
+            (1, "", NO_MAIN.format("examples/embedded_pid/pid/gains.sal"))),
+    Library("pid-clamp", "임베디드 PID 포화·과온 차단 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/embedded_pid/README.md", "examples/embedded_pid/pid/clamp.sal", PID,
+            (1, "", NO_MAIN.format("examples/embedded_pid/pid/clamp.sal"))),
+    Library("pid-step", "임베디드 PID 이산 스텝 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/embedded_pid/README.md", "examples/embedded_pid/pid/step.sal", PID,
+            (1, "", NOT_FOUND.replace(":2:8:", ":5:8:").format("examples/embedded_pid/pid/step.sal",
+                                                               "pid.gains",
+                                                               "examples/embedded_pid/pid/pid/gains.sal"))),
+    Library("pk-bsa", "체표면적(BSA)·이상체중 라이브러리 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/clinical_math_lib/README.md", "examples/clinical_math_lib/pk/bsa.sal", PKLIB,
+            (1, "", NO_MAIN.format("examples/clinical_math_lib/pk/bsa.sal"))),
+    Library("pk-clearance", "Cockcroft-Gault 신기능 라이브러리 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/clinical_math_lib/README.md", "examples/clinical_math_lib/pk/clearance.sal", PKLIB,
+            (1, "", NO_MAIN.format("examples/clinical_math_lib/pk/clearance.sal"))),
+    Library("pk-dosing", "반코마이신 용량 라이브러리 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/clinical_math_lib/README.md", "examples/clinical_math_lib/pk/dosing.sal", PKLIB,
+            (1, "", NOT_FOUND.replace(":2:8:", ":5:8:").format("examples/clinical_math_lib/pk/dosing.sal",
+                                                               "pk.clearance",
+                                                               "examples/clinical_math_lib/pk/pk/clearance.sal"))),
+    Library("stream-parser", "감사 스트림 파서 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/audit_stream_cli/README.md", "examples/audit_stream_cli/stream/parser.sal", AUDCLI,
+            (1, "", NO_MAIN.format("examples/audit_stream_cli/stream/parser.sal"))),
+    Library("stream-rules", "감사 스트림 규칙 분류 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/audit_stream_cli/README.md", "examples/audit_stream_cli/stream/rules.sal", AUDCLI,
+            (1, "", NOT_FOUND.replace(":2:8:", ":4:8:").format("examples/audit_stream_cli/stream/rules.sal",
+                                                               "stream.parser",
+                                                               "examples/audit_stream_cli/stream/stream/parser.sal"))),
+    Library("stream-stats", "감사 스트림 집계 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/audit_stream_cli/README.md", "examples/audit_stream_cli/stream/stats.sal", AUDCLI,
+            (1, "", NOT_FOUND.replace(":2:8:", ":4:8:").format("examples/audit_stream_cli/stream/stats.sal",
+                                                               "stream.rules",
+                                                               "examples/audit_stream_cli/stream/stream/rules.sal"))),
+    Library("mllp-frame", "MLLP 프레이밍 모듈은 단위 테스트가 있어 단독 check도 통과한다",
+            "examples/mllp_bridge/README.md", "examples/mllp_bridge/mllp/frame.sal", MLLP, QUIET),
+    Library("mllp-ack", "MLLP ACK 생성 모듈은 단위 테스트가 있어 단독 check도 통과한다",
+            "examples/mllp_bridge/README.md", "examples/mllp_bridge/mllp/ack.sal", MLLP, QUIET),
+    Library("mllp-transport", "MLLP TCP 전송 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/mllp_bridge/README.md", "examples/mllp_bridge/mllp/transport.sal", MLLP,
+            (1, "", NOT_FOUND.replace(":2:8:", ":4:8:").format("examples/mllp_bridge/mllp/transport.sal",
+                                                               "mllp.frame",
+                                                               "examples/mllp_bridge/mllp/mllp/frame.sal"))),
+    Library("vault-checksum", "리포트 보관함 체크섬 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/report_vault/README.md", "examples/report_vault/vault/checksum.sal", VAULT,
+            (1, "", NO_MAIN.format("examples/report_vault/vault/checksum.sal"))),
+    Library("vault-format", "리포트 보관함 SLVR 포맷 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/report_vault/README.md", "examples/report_vault/vault/format.sal", VAULT,
+            (1, "", NOT_FOUND.replace(":2:8:", ":10:8:").format("examples/report_vault/vault/format.sal",
+                                                                "vault.checksum",
+                                                                "examples/report_vault/vault/vault/checksum.sal"))),
+    Library("vault-storage", "리포트 보관함 원자적 파일 발행 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/report_vault/README.md", "examples/report_vault/vault/storage.sal", VAULT,
+            (1, "", NOT_FOUND.replace(":2:8:", ":5:8:").format("examples/report_vault/vault/storage.sal",
+                                                               "vault.format",
+                                                               "examples/report_vault/vault/vault/format.sal"))),
+    Library("dsp-window", "생체신호 4-샘플 윈도우 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/signal_batch/README.md", "examples/signal_batch/dsp/window.sal", SIGBATCH,
+            (1, "", NO_MAIN.format("examples/signal_batch/dsp/window.sal"))),
+    Library("dsp-detector", "생체신호 이상 등급 판정 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/signal_batch/README.md", "examples/signal_batch/dsp/detector.sal", SIGBATCH,
+            (1, "", NO_MAIN.format("examples/signal_batch/dsp/detector.sal"))),
+    Library("dsp-summary", "생체신호 배치 요약 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/signal_batch/README.md", "examples/signal_batch/dsp/summary.sal", SIGBATCH,
+            (1, "", NOT_FOUND.replace(":2:8:", ":4:8:").format("examples/signal_batch/dsp/summary.sal",
+                                                               "dsp.detector",
+                                                               "examples/signal_batch/dsp/dsp/detector.sal"))),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -1443,6 +1584,211 @@ PROJECT_COMMANDS = (
                 "passed cstore_supervisor_recovers_transient_and_escalates_outage ($ROOT/examples/pacs_router/main.sal:104)\n"
                 "passed fanout_completes_within_budget_and_cancels_slow_archive ($ROOT/examples/pacs_router/main.sal:120)\n"
                 "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-embedded-pid", "embedded_pid.salproj의 경로를 JSON으로 푼다",
+            "examples/embedded_pid/embedded_pid.salproj", ("project", PID),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/embedded_pid/main.sal",'
+                '"checks":"$JSON_ROOT/examples/embedded_pid/",'
+                '"requirements":"$JSON_ROOT/examples/embedded_pid/embedded_pid.requirements.txt"}\n', "")),
+    Command("project-check-embedded-pid", "embedded_pid.salproj 형식을 조용히 확인한다",
+            "examples/embedded_pid/embedded_pid.salproj", ("project", "--check", PID), QUIET),
+    Command("verify-embedded-pid", "embedded_pid 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/embedded_pid/README.md", ("verify", PID),
+            (0, "RC-PID-OVERTEMP [risk_control, hazard=HAZ-PID-THERMAL-BURN]\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:32:11 apply_overtemp_cutoff\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:65:4 overtemp_forces_zero_duty_and_clears_integral\n"
+                "RC-PID-SAFE-STEP [risk_control, hazard=HAZ-PID-CONTROL-LOSS]\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:75:4 invalid_timestep_fails_safe_to_zero\n"
+                "REQ-PID-001 [requirement]\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:8:11 incubator_kp\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:14:11 incubator_ki\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:20:11 incubator_kd\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:46:4 warming_produces_positive_duty\n"
+                "REQ-PID-002 [requirement]\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:7:11 clamp_range\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:19:11 clamp_duty\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:25:11 clamp_integral\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:26:11 incubator_integral_limit\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:32:11 incubator_max_duty\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/step.sal:12:11 next_integral\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:54:4 saturation_and_anti_windup_hold\n"
+                "REQ-PID-003 [requirement]\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:32:11 apply_overtemp_cutoff\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:38:11 incubator_cutoff_temp\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/step.sal:12:11 next_integral\n"
+                "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:65:4 overtemp_forces_zero_duty_and_clears_integral\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:75:4 invalid_timestep_fails_safe_to_zero\n"
+                "5 IDs, 0 issues (static links)\n"
+                "passed warming_produces_positive_duty ($ROOT/examples/embedded_pid/main.sal:46)\n"
+                "passed saturation_and_anti_windup_hold ($ROOT/examples/embedded_pid/main.sal:54)\n"
+                "passed overtemp_forces_zero_duty_and_clears_integral ($ROOT/examples/embedded_pid/main.sal:65)\n"
+                "passed invalid_timestep_fails_safe_to_zero ($ROOT/examples/embedded_pid/main.sal:75)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-clinical-math-lib", "clinical_math_lib.salproj의 경로를 JSON으로 푼다",
+            "examples/clinical_math_lib/clinical_math_lib.salproj", ("project", PKLIB),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/clinical_math_lib/demo.sal",'
+                '"checks":"$JSON_ROOT/examples/clinical_math_lib/",'
+                '"requirements":"$JSON_ROOT/examples/clinical_math_lib/clinical_math_lib.requirements.txt"}\n', "")),
+    Command("project-check-clinical-math-lib", "clinical_math_lib.salproj 형식을 조용히 확인한다",
+            "examples/clinical_math_lib/clinical_math_lib.salproj", ("project", "--check", PKLIB), QUIET),
+    Command("verify-clinical-math-lib", "clinical_math_lib 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/clinical_math_lib/README.md", ("verify", PKLIB),
+            (0, "RC-PK-MAX-LOAD [risk_control, hazard=HAZ-PK-OVERDOSE]\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading_mg\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:68:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
+                "RC-PK-RENAL-BOUNDS [risk_control, hazard=HAZ-PK-NEPHROTOXICITY]\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:10:11 cockcroft_gault_ml_min\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:50:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
+                "REQ-PK-001 [requirement]\n"
+                "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:9:11 approx_sqrt\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:28:11 mosteller_bsa\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:39:11 devine_ibw_kg\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:39:4 mosteller_bsa_and_ibw_match_clinical_reference\n"
+                "REQ-PK-002 [requirement]\n"
+                "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:10:11 cockcroft_gault_ml_min\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:32:11 renal_tier\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:50:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
+                "REQ-PK-003 [requirement]\n"
+                "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading_mg\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:24:11 recommended_interval_h\n"
+                "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:40:11 maintenance_rate_mg_per_h\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:68:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
+                "5 IDs, 0 issues (static links)\n"
+                "passed mosteller_bsa_and_ibw_match_clinical_reference ($ROOT/examples/clinical_math_lib/demo.sal:39)\n"
+                "passed cockcroft_gault_distinguishes_sex_and_renal_tiers ($ROOT/examples/clinical_math_lib/demo.sal:50)\n"
+                "passed vancomycin_loading_cap_and_interval_adjust_for_renal_function ($ROOT/examples/clinical_math_lib/demo.sal:68)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-audit-stream-cli", "audit_stream_cli.salproj의 경로를 JSON으로 푼다",
+            "examples/audit_stream_cli/audit_stream_cli.salproj", ("project", AUDCLI),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/audit_stream_cli/main.sal",'
+                '"checks":"$JSON_ROOT/examples/audit_stream_cli/",'
+                '"requirements":"$JSON_ROOT/examples/audit_stream_cli/audit_stream_cli.requirements.txt"}\n', "")),
+    Command("project-check-audit-stream-cli", "audit_stream_cli.salproj 형식을 조용히 확인한다",
+            "examples/audit_stream_cli/audit_stream_cli.salproj", ("project", "--check", AUDCLI), QUIET),
+    Command("verify-audit-stream-cli", "audit_stream_cli 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/audit_stream_cli/README.md", ("verify", AUDCLI),
+            (0, "RC-AUD-CRIT-ESCALATE [risk_control, hazard=HAZ-AUD-MISSED-ALARM]\n"
+                "  implementation $ROOT/examples/audit_stream_cli/stream/rules.sal:18:11 classify\n"
+                "  test $ROOT/examples/audit_stream_cli/main.sal:65:4 escalates_critical_alarms_and_denied_access\n"
+                "REQ-AUD-001 [requirement]\n"
+                "  implementation $ROOT/examples/audit_stream_cli/stream/parser.sal:16:11 strip_newline\n"
+                "  implementation $ROOT/examples/audit_stream_cli/stream/parser.sal:22:11 parse_line\n"
+                "  test $ROOT/examples/audit_stream_cli/main.sal:49:4 parses_valid_and_rejects_malformed_lines\n"
+                "REQ-AUD-002 [requirement]\n"
+                "  implementation $ROOT/examples/audit_stream_cli/stream/rules.sal:18:11 classify\n"
+                "  implementation $ROOT/examples/audit_stream_cli/stream/rules.sal:46:11 action_label\n"
+                "  test $ROOT/examples/audit_stream_cli/main.sal:65:4 escalates_critical_alarms_and_denied_access\n"
+                "REQ-AUD-003 [requirement]\n"
+                "  implementation $ROOT/examples/audit_stream_cli/stream/stats.sal:17:11 empty\n"
+                "  implementation $ROOT/examples/audit_stream_cli/stream/stats.sal:29:11 record\n"
+                "  implementation $ROOT/examples/audit_stream_cli/stream/stats.sal:64:11 format_summary\n"
+                "  test $ROOT/examples/audit_stream_cli/main.sal:81:4 aggregates_stream_summary_counts\n"
+                "4 IDs, 0 issues (static links)\n"
+                "passed parses_valid_and_rejects_malformed_lines ($ROOT/examples/audit_stream_cli/main.sal:49)\n"
+                "passed escalates_critical_alarms_and_denied_access ($ROOT/examples/audit_stream_cli/main.sal:65)\n"
+                "passed aggregates_stream_summary_counts ($ROOT/examples/audit_stream_cli/main.sal:81)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-mllp-bridge", "mllp_bridge.salproj의 경로를 JSON으로 푼다",
+            "examples/mllp_bridge/mllp_bridge.salproj", ("project", MLLP),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/mllp_bridge/server.sal",'
+                '"checks":"$JSON_ROOT/examples/mllp_bridge/",'
+                '"requirements":"$JSON_ROOT/examples/mllp_bridge/mllp_bridge.requirements.txt"}\n', "")),
+    Command("project-check-mllp-bridge", "mllp_bridge.salproj 형식을 조용히 확인한다",
+            "examples/mllp_bridge/mllp_bridge.salproj", ("project", "--check", MLLP), QUIET),
+    Command("verify-mllp-bridge", "mllp_bridge 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/mllp_bridge/README.md", ("verify", MLLP),
+            (0, "RC-MLLP-ACK-VERIFY [risk_control, hazard=HAZ-MLLP-SILENT-DROP]\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:9:11 build_ack\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:39:4 builds_aa_for_supported_messages_and_ae_for_invalid_ones\n"
+                "RC-MLLP-FRAME-BOUNDARY [risk_control, hazard=HAZ-MLLP-FRAME-SMUGGLE]\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/frame.sal:38:11 decode\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/frame.sal:69:4 encodes_and_decodes_mllp_and_rejects_smuggled_delimiters\n"
+                "REQ-MLLP-001 [requirement]\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/frame.sal:17:11 encode\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/frame.sal:38:11 decode\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/frame.sal:69:4 encodes_and_decodes_mllp_and_rejects_smuggled_delimiters\n"
+                "REQ-MLLP-002 [requirement]\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:9:11 build_ack\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/ack.sal:32:11 is_accepted_ack\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/ack.sal:39:4 builds_aa_for_supported_messages_and_ae_for_invalid_ones\n"
+                "REQ-MLLP-003 [requirement]\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:13:11 read_line_trimmed\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:23:11 parse_port\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:42:11 send_message\n"
+                "  implementation $ROOT/examples/mllp_bridge/mllp/transport.sal:56:11 recv_message\n"
+                "  test $ROOT/examples/mllp_bridge/mllp/transport.sal:88:4 parses_valid_and_rejects_invalid_tcp_ports\n"
+                "5 IDs, 0 issues (static links)\n"
+                "passed builds_aa_for_supported_messages_and_ae_for_invalid_ones ($ROOT/examples/mllp_bridge/mllp/ack.sal:39)\n"
+                "passed encodes_and_decodes_mllp_and_rejects_smuggled_delimiters ($ROOT/examples/mllp_bridge/mllp/frame.sal:69)\n"
+                "passed parses_valid_and_rejects_invalid_tcp_ports ($ROOT/examples/mllp_bridge/mllp/transport.sal:88)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-report-vault", "report_vault.salproj의 경로를 JSON으로 푼다",
+            "examples/report_vault/report_vault.salproj", ("project", VAULT),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/report_vault/main.sal",'
+                '"checks":"$JSON_ROOT/examples/report_vault/",'
+                '"requirements":"$JSON_ROOT/examples/report_vault/report_vault.requirements.txt"}\n', "")),
+    Command("project-check-report-vault", "report_vault.salproj 형식을 조용히 확인한다",
+            "examples/report_vault/report_vault.salproj", ("project", "--check", VAULT), QUIET),
+    Command("verify-report-vault", "report_vault 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/report_vault/README.md", ("verify", VAULT),
+            (0, "RC-VLT-ATOMIC-NO-OVERWRITE [risk_control, hazard=HAZ-VLT-RECORD-OVERWRITE]\n"
+                "  implementation $ROOT/examples/report_vault/vault/storage.sal:21:11 publish_report\n"
+                "  test $ROOT/examples/report_vault/main.sal:83:4 rejects_empty_path_or_empty_payload_before_disk_io\n"
+                "RC-VLT-TAMPER-DETECT [risk_control, hazard=HAZ-VLT-CORRUPT-RECORD]\n"
+                "  implementation $ROOT/examples/report_vault/vault/format.sal:50:11 unpack_report\n"
+                "  test $ROOT/examples/report_vault/main.sal:51:4 rejects_corrupted_checksum_and_wrong_magic\n"
+                "REQ-VLT-001 [requirement]\n"
+                "  implementation $ROOT/examples/report_vault/vault/checksum.sal:6:11 mod_u8\n"
+                "  implementation $ROOT/examples/report_vault/vault/checksum.sal:12:11 compute\n"
+                "  implementation $ROOT/examples/report_vault/vault/format.sal:18:11 pack_report\n"
+                "  test $ROOT/examples/report_vault/main.sal:34:4 packs_and_unpacks_valid_slvr_report\n"
+                "REQ-VLT-002 [requirement]\n"
+                "  implementation $ROOT/examples/report_vault/vault/format.sal:50:11 unpack_report\n"
+                "  test $ROOT/examples/report_vault/main.sal:51:4 rejects_corrupted_checksum_and_wrong_magic\n"
+                "REQ-VLT-003 [requirement]\n"
+                "  implementation $ROOT/examples/report_vault/vault/storage.sal:9:11 read_line_trimmed\n"
+                "  implementation $ROOT/examples/report_vault/vault/storage.sal:21:11 publish_report\n"
+                "  implementation $ROOT/examples/report_vault/vault/storage.sal:38:11 load_and_verify\n"
+                "  test $ROOT/examples/report_vault/main.sal:83:4 rejects_empty_path_or_empty_payload_before_disk_io\n"
+                "5 IDs, 0 issues (static links)\n"
+                "passed packs_and_unpacks_valid_slvr_report ($ROOT/examples/report_vault/main.sal:34)\n"
+                "passed rejects_corrupted_checksum_and_wrong_magic ($ROOT/examples/report_vault/main.sal:51)\n"
+                "passed rejects_empty_path_or_empty_payload_before_disk_io ($ROOT/examples/report_vault/main.sal:83)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-signal-batch", "signal_batch.salproj의 경로를 JSON으로 푼다",
+            "examples/signal_batch/signal_batch.salproj", ("project", SIGBATCH),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/signal_batch/main.sal",'
+                '"checks":"$JSON_ROOT/examples/signal_batch/",'
+                '"requirements":"$JSON_ROOT/examples/signal_batch/signal_batch.requirements.txt"}\n', "")),
+    Command("project-check-signal-batch", "signal_batch.salproj 형식을 조용히 확인한다",
+            "examples/signal_batch/signal_batch.salproj", ("project", "--check", SIGBATCH), QUIET),
+    Command("verify-signal-batch", "signal_batch 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/signal_batch/README.md", ("verify", SIGBATCH),
+            (0, "RC-SIG-CRIT-THRESHOLD [risk_control, hazard=HAZ-SIG-MISSED-ARRHYTHMIA]\n"
+                "  implementation $ROOT/examples/signal_batch/dsp/detector.sal:8:11 classify_amplitude\n"
+                "  test $ROOT/examples/signal_batch/main.sal:50:4 classifies_normal_warn_and_critical_amplitudes\n"
+                "REQ-SIG-001 [requirement]\n"
+                "  implementation $ROOT/examples/signal_batch/dsp/window.sal:7:11 peak_to_peak\n"
+                "  implementation $ROOT/examples/signal_batch/dsp/window.sal:23:11 total_variation\n"
+                "  test $ROOT/examples/signal_batch/main.sal:41:4 computes_window_amplitude_and_variation\n"
+                "REQ-SIG-002 [requirement]\n"
+                "  implementation $ROOT/examples/signal_batch/dsp/detector.sal:8:11 classify_amplitude\n"
+                "  implementation $ROOT/examples/signal_batch/dsp/detector.sal:21:11 severity_label\n"
+                "  test $ROOT/examples/signal_batch/main.sal:50:4 classifies_normal_warn_and_critical_amplitudes\n"
+                "REQ-SIG-003 [requirement]\n"
+                "  implementation $ROOT/examples/signal_batch/dsp/summary.sal:8:11 format_batch\n"
+                "  test $ROOT/examples/signal_batch/main.sal:59:10 collects_priority_jobs_deterministically_in_submission_order\n"
+                "4 IDs, 0 issues (static links)\n"
+                "passed computes_window_amplitude_and_variation ($ROOT/examples/signal_batch/main.sal:41)\n"
+                "passed classifies_normal_warn_and_critical_amplitudes ($ROOT/examples/signal_batch/main.sal:50)\n"
+                "passed collects_priority_jobs_deterministically_in_submission_order ($ROOT/examples/signal_batch/main.sal:59)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -1478,6 +1824,18 @@ CANONICAL = (
     "dicom_deid/deid/part10.sal",
     "pacs_router/main.sal", "pacs_router/pacs/aet.sal", "pacs_router/pacs/worklist.sal",
     "pacs_router/pacs/forwarder.sal",
+    "embedded_pid/main.sal", "embedded_pid/standalone_cutoff.sal", "embedded_pid/pid/gains.sal",
+    "embedded_pid/pid/clamp.sal", "embedded_pid/pid/step.sal",
+    "clinical_math_lib/demo.sal", "clinical_math_lib/pk/bsa.sal", "clinical_math_lib/pk/clearance.sal",
+    "clinical_math_lib/pk/dosing.sal",
+    "audit_stream_cli/main.sal", "audit_stream_cli/stream/parser.sal", "audit_stream_cli/stream/rules.sal",
+    "audit_stream_cli/stream/stats.sal",
+    "mllp_bridge/server.sal", "mllp_bridge/client.sal", "mllp_bridge/mllp/frame.sal",
+    "mllp_bridge/mllp/ack.sal", "mllp_bridge/mllp/transport.sal",
+    "report_vault/main.sal", "report_vault/publish_cli.sal", "report_vault/verify_cli.sal",
+    "report_vault/vault/checksum.sal", "report_vault/vault/format.sal", "report_vault/vault/storage.sal",
+    "signal_batch/main.sal", "signal_batch/dsp/window.sal", "signal_batch/dsp/detector.sal",
+    "signal_batch/dsp/summary.sal",
 )
 
 
@@ -1736,7 +2094,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 14)
+        self.assertEqual(len(rows), 20)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

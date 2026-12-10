@@ -1,0 +1,88 @@
+// 표준 입력(stdin) 기반 의료 감사 스트림 필터·집계 CLI 진입점이다.
+// EOF("") 또는 "END" 센티넬을 만날 때까지 한 줄씩 읽어 분류 결과를 출력하고, 마지막에 요약을 출력한다.
+// 실행 예:
+//   printf 'ALARM|CRIT|VENT-02|apnea\nACCESS|INFO|PUMP-01|ok\nEND\n' | compiler/prototype/build/salus run examples/audit_stream_cli/main.sal
+module audit_stream_cli.main;
+
+import stream.parser;
+import stream.rules;
+import stream.stats;
+
+fn main() {
+    var summary = stats::empty();
+
+    while true {
+        // io::read_line()은 EOF에서 빈 문자열("")을 돌려준다.
+        let raw = io::read_line();
+        if raw == "" {
+            break;
+        }
+        let line = parser::strip_newline(raw);
+        if line == "" {
+            continue;
+        }
+        // "END" 표지를 만나면 뒤의 바이트를 더 읽지 않고 즉시 종료한다(--embed-input 결정성 보장).
+        if line == "END" {
+            break;
+        }
+
+        let ev = parser::parse_line(line);
+        let act = rules::classify(&ev);
+        let label = rules::action_label(act);
+        let next = stats::record(&summary, rules::classify(&ev));
+        summary = next;
+
+        if ev.valid {
+            io::println(f"{label} {ev.device} {ev.kind}/{ev.severity} {ev.detail}");
+        } else {
+            io::println(f"{label} malformed");
+        }
+    }
+
+    let line = stats::format_summary(&summary);
+    trace::audit(f"audit.stream.summary {line}");
+    io::println(line);
+}
+
+#[test]
+#[verifies("REQ-AUD-001")]
+fn parses_valid_and_rejects_malformed_lines() {
+    let ok = parser::parse_line("ALARM|CRIT|VENT-02|apnea-15s");
+    assert(ok.valid);
+    assert(ok.kind == "ALARM");
+    assert(ok.device == "VENT-02");
+
+    let bad_fields = parser::parse_line("ONLY|TWO");
+    assert(!bad_fields.valid);
+
+    let bad_device = parser::parse_line("ALARM|CRIT|bad device!|x");
+    assert(!bad_device.valid);
+}
+
+#[test]
+#[verifies("REQ-AUD-002")]
+#[verifies("RC-AUD-CRIT-ESCALATE")]
+fn escalates_critical_alarms_and_denied_access() {
+    let ev1 = parser::parse_line("ALARM|CRIT|VENT-02|apnea");
+    assert(rules::action_label(rules::classify(&ev1)) == "ESCALATE");
+
+    let ev2 = parser::parse_line("ACCESS|DENY|PACS-01|bad-token");
+    assert(rules::action_label(rules::classify(&ev2)) == "ESCALATE");
+
+    let ev3 = parser::parse_line("ALARM|WARN|MON-04|spo2-91");
+    assert(rules::action_label(rules::classify(&ev3)) == "WARN");
+
+    let ev4 = parser::parse_line("DOSE|OK|PUMP-01|rate-10");
+    assert(rules::action_label(rules::classify(&ev4)) == "ARCHIVE");
+}
+
+#[test]
+#[verifies("REQ-AUD-003")]
+fn aggregates_stream_summary_counts() {
+    let s0 = stats::empty();
+    let s1 = stats::record(&s0, rules::Action::Escalate);
+    let s2 = stats::record(&s1, rules::Action::Warn);
+    let s3 = stats::record(&s2, rules::Action::Archive);
+    let s4 = stats::record(&s3, rules::Action::Reject);
+    assert(stats::format_summary(&s4) == "SUMMARY total=4 escalate=1 warn=1 archive=1 reject=1");
+}

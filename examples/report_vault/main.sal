@@ -1,0 +1,90 @@
+// 임상 리포트 보관함(SLVR) 인메모리 직렬화·무결성·변조 탐지 데모 및 단위 테스트 진입점이다.
+// 실제 파일시스템 발행/검증은 publish_cli.sal 과 verify_cli.sal 을 사용한다.
+module report_vault.main;
+
+import vault.checksum;
+import vault.format;
+import vault.storage;
+
+fn main() {
+    let report = "REPORT|2026-12-10|RAD-01|CT-CHEST|NO-ACUTE-FINDING";
+    let envelope = bytes::new(512);
+    let ok = format::pack_report(report, envelope);
+    let total_bytes = bytes::len(envelope);
+    let restored = format::unpack_report(envelope);
+    io::println(f"packed={ok} bytes={total_bytes} verified={restored == report}");
+
+    // 마지막 체크섬 바이트를 의도적으로 1 증가시켜 변조 탐지를 시연한다.
+    let tampered = bytes::new(512);
+    for idx in 0..total_bytes - 1 {
+        bytes::push(tampered, bytes::get(envelope, idx));
+    }
+    let bad_sum = checksum::mod_u8(bytes::get(envelope, total_bytes - 1) + 1);
+    bytes::push(tampered, bad_sum);
+    let tamper_out = format::unpack_report(tampered);
+    let tamper_rejected = tamper_out == "";
+    io::println(f"tamper-rejected={tamper_rejected}");
+
+    bytes::drop(tampered);
+    bytes::drop(envelope);
+}
+
+#[test]
+#[verifies("REQ-VLT-001")]
+fn packs_and_unpacks_valid_slvr_report() {
+    let payload = "REPORT|LAB-99|HGB=13.8";
+    let buf = bytes::new(256);
+    let packed = format::pack_report(payload, buf);
+    let n = bytes::len(buf);
+    let magic0 = bytes::get(buf, 0);
+    let restored = format::unpack_report(buf);
+    bytes::drop(buf);
+    assert(packed);
+    assert(magic0 == 83);
+    assert(n == text::byte_len(payload) + 8);
+    assert(restored == payload);
+}
+
+#[test]
+#[verifies("REQ-VLT-002")]
+#[verifies("RC-VLT-TAMPER-DETECT")]
+fn rejects_corrupted_checksum_and_wrong_magic() {
+    let payload = "REPORT|RAD-02|MRI-BRAIN";
+    let buf = bytes::new(256);
+    let packed = format::pack_report(payload, buf);
+    let n = bytes::len(buf);
+
+    let bad = bytes::new(256);
+    for idx in 0..n - 1 {
+        bytes::push(bad, bytes::get(buf, idx));
+    }
+    bytes::push(bad, checksum::mod_u8(bytes::get(buf, n - 1) + 1));
+    let out_bad_sum = format::unpack_report(bad);
+
+    let bad_magic = bytes::new(16);
+    bytes::push(bad_magic, 0);
+    for _ in 0..10 {
+        bytes::push(bad_magic, 1);
+    }
+    let out_bad_magic = format::unpack_report(bad_magic);
+
+    bytes::drop(bad_magic);
+    bytes::drop(bad);
+    bytes::drop(buf);
+
+    assert(packed);
+    assert(out_bad_sum == "");
+    assert(out_bad_magic == "");
+}
+
+#[test]
+#[verifies("REQ-VLT-003")]
+#[verifies("RC-VLT-ATOMIC-NO-OVERWRITE")]
+fn rejects_empty_path_or_empty_payload_before_disk_io() {
+    let rc_empty_path = storage::publish_report("", "REPORT|OK");
+    let rc_empty_body = storage::publish_report("/tmp/unused.slvr", "");
+    let read_empty = storage::load_and_verify("");
+    assert(rc_empty_path == -1);
+    assert(rc_empty_body == -1);
+    assert(read_empty == "");
+}
