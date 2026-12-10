@@ -1,0 +1,98 @@
+// med.ops 격리 영상 조정 TUI 진입점이다.
+// 표준 입력에서 명령(j/k/a/y/n/idle/unlock/q)을 한 줄씩 받아 상태를 전이하고
+// 결정적 프레임과 비-PHI 감사 기록을 출력한다.
+// 실행 예:
+//   printf 'a\ny\nidle\nunlock\nq\n' | compiler/prototype/build/salus run examples/med_ops_tui/main.sal
+module med_ops_tui.main;
+
+import tui.model;
+import tui.render;
+
+fn strip_newline(raw: str) -> str {
+    text::field(text::field(raw, "\r\n", 0), "\n", 0)
+}
+
+fn main() {
+    // 환자 원문은 Phi<str>에 격리하고, 화면·감사에는 대리 토큰만 전달한다.
+    let patient_phi: Phi<str> = Phi::new("HONG_GILDONG_MRN9981");
+    let display_token = model::safe_display_token(patient_phi, "CASE-PROXY-01");
+    io::println(f"MED.OPS TUI case={display_token}");
+
+    var state = model::initial_state();
+    io::println(render::render_frame(&state, false));
+
+    while true {
+        let raw = io::read_line();
+        if raw == "" {
+            break;
+        }
+        let cmd = strip_newline(raw);
+        if cmd == "" {
+            continue;
+        }
+        if cmd == "q" || cmd == "quit" {
+            break;
+        }
+        let next = model::apply_command(&state, cmd);
+        if next.last_notice == "ASSIGNED" {
+            let proxy = model::image_proxy_id(next.selected);
+            trace::audit(f"med.ops.assign proxy={proxy}");
+        }
+        state = next;
+        io::println(render::render_frame(&state, false));
+    }
+}
+
+#[test]
+#[verifies("REQ-MOPS-001")]
+#[verifies("RC-MOPS-PHI-MASK")]
+fn masks_phi_and_renders_side_by_side_proxy_identifiers() {
+    let raw: Phi<str> = Phi::new("SECRET_PATIENT_NAME");
+    let tok = model::safe_display_token(raw, "CASE-PROXY-01");
+    assert(tok == "CASE-PROXY-01");
+
+    let s0 = model::initial_state();
+    let plain = render::render_frame(&s0, false);
+    assert(plain == "[WARN QUARANTINE] sel=0 IMAGE=IMG-ACC-101(CT) | ORDER=ORD-ACC-101(CT) notice=READY");
+}
+
+#[test]
+#[verifies("REQ-MOPS-002")]
+#[verifies("RC-MOPS-CONFIRM-GATE")]
+fn requires_explicit_confirmation_and_rejects_wildcard_release() {
+    let s0 = model::initial_state();
+    let s_wild = model::apply_command(&s0, "a *");
+    assert(!s_wild.assigned_0 && s_wild.last_notice == "WILDCARD_FORBIDDEN");
+
+    let s_ask = model::apply_command(&s0, "a");
+    assert(s_ask.mode == 1 && !s_ask.assigned_0);
+
+    let s_done = model::apply_command(&s_ask, "y");
+    assert(s_done.mode == 0 && s_done.assigned_0 && s_done.last_notice == "ASSIGNED");
+}
+
+#[test]
+#[verifies("REQ-MOPS-003")]
+#[verifies("RC-MOPS-IDLE-LOCK")]
+fn idle_lock_hides_clinical_identifiers_until_unlocked() {
+    let s0 = model::initial_state();
+    let locked = model::apply_command(&s0, "idle");
+    let locked_frame = render::render_frame(&locked, false);
+    assert(locked.mode == 2);
+    assert(locked_frame == "[LOCKED] IDLE SESSION LOCKED - CLINICAL DATA HIDDEN notice=IDLE_LOCKED");
+
+    let still_locked = model::apply_command(&locked, "a");
+    assert(still_locked.mode == 2 && !still_locked.assigned_0);
+
+    let unlocked = model::apply_command(&still_locked, "unlock");
+    assert(unlocked.mode == 0 && unlocked.last_notice == "UNLOCKED");
+}
+
+#[test]
+#[verifies("REQ-MOPS-001")]
+fn ansi_renderer_emits_escape_prefix_deterministically() {
+    let s0 = model::initial_state();
+    let ansi = render::render_frame(&s0, true);
+    let plain = render::render_frame(&s0, false);
+    assert(text::byte_len(ansi) > text::byte_len(plain));
+}

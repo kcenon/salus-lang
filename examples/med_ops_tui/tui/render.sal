@@ -1,0 +1,71 @@
+// med.ops TUI의 결정적 ANSI 프레임 렌더러 모듈이다.
+// 선형 소유 Bytes 버퍼에 ESC(0x1B) 시퀀스를 조합해 색상과 텍스트 표지([OK]/[WARN]/[LOCKED])를
+// 함께 출력하므로 색상 단독 의존 없이 단색 터미널에서도 안전하게 판독할 수 있다.
+module tui.render;
+
+import tui.model;
+
+// ESC[<code>m ANSI SGR 시퀀스 문자열을 생성한다.
+fn sgr(code_a: i32, code_b: i32) -> str {
+    let b = bytes::new(8);
+    bytes::push(b, 27); // ESC
+    bytes::push(b, 91); // '['
+    bytes::push(b, code_a);
+    if code_b > 0 {
+        bytes::push(b, code_b);
+    }
+    bytes::push(b, 109); // 'm'
+    let out = bytes::to_text(b);
+    bytes::drop(b);
+    out
+}
+
+// 현재 상태를 결정적인 프레임 요약 문자열로 렌더링한다.
+// use_ansi == true 이면 ANSI SGR 색상 코드를 포함하고, false 이면 순수 텍스트로 출력한다.
+#[req("REQ-MOPS-001")]
+#[req("REQ-MOPS-003")]
+export fn render_frame(s: &model::OpsState, use_ansi: bool) -> str {
+    let reset = if use_ansi {
+        sgr(48, 0)
+    } else {
+        ""
+    }; // ESC[0m
+    let red = if use_ansi {
+        sgr(51, 49)
+    } else {
+        ""
+    }; // ESC[31m
+    let yellow = if use_ansi {
+        sgr(51, 51)
+    } else {
+        ""
+    }; // ESC[33m
+    let green = if use_ansi {
+        sgr(51, 50)
+    } else {
+        ""
+    }; // ESC[32m
+
+    // 유휴 잠금 상태(mode=2)에서는 어떤 영상·오더 대리 식별자도 출력하지 않는다.
+    if s.mode == 2 {
+        return f"{red}[LOCKED]{reset} IDLE SESSION LOCKED - CLINICAL DATA HIDDEN notice={s.last_notice}";
+    }
+
+    let img_id = model::image_proxy_id(s.selected);
+    let ord_id = model::order_proxy_id(s.selected);
+    let is_assigned = if s.selected == 0 {
+        s.assigned_0
+    } else {
+        s.assigned_1
+    };
+
+    let badge = if s.mode == 1 {
+        f"{yellow}[CONFIRM y/n]{reset}"
+    } else if is_assigned {
+        f"{green}[OK ASSIGNED]{reset}"
+    } else {
+        f"{red}[WARN QUARANTINE]{reset}"
+    };
+
+    f"{badge} sel={s.selected} IMAGE={img_id} | ORDER={ord_id} notice={s.last_notice}"
+}

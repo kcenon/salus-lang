@@ -1,0 +1,178 @@
+// med.ops 격리 영상 조정 TUI의 결정적 상태 머신 및 안전 규칙 모듈이다.
+// - 화면 모드: 0 = BROWSE, 1 = CONFIRM_ASSIGN(명시적 확인 대기), 2 = LOCKED(유휴 잠금)
+// - 와일드카드 일괄 해제("a *", "release *")는 항상 거부한다.
+// - Phi<str> 환자 원문은 출력 버퍼로 내보내지 않고 대리 키(proxy_id)만 사용한다.
+module tui.model;
+
+// TUI 대시보드 전체 상태를 담는 불변 스냅숏 구조체다.
+export struct OpsState {
+    export selected: i32; // 선택된 격리 항목 인덱스 (0 또는 1)
+    export assigned_0: bool; // 항목 0 배정 완료 여부
+    export assigned_1: bool; // 항목 1 배정 완료 여부
+    export mode: i32; // 0=BROWSE, 1=CONFIRM_ASSIGN, 2=LOCKED
+    export last_notice: str; // 최근 상태 알림(비-PHI)
+}
+
+// 초기 대시보드 상태를 생성한다.
+#[req("REQ-MOPS-001")]
+export fn initial_state() -> OpsState {
+    OpsState {
+        selected: 0,
+        assigned_0: false,
+        assigned_1: false,
+        mode: 0,
+        last_notice: "READY",
+    }
+}
+
+// Phi<str> 보호 경계 함수다. 환자 원문은 화면이나 감사 로그에 노출하지 않고
+// 비식별 대리 키(proxy_id)만 표시용 문자열로 반환한다.
+#[req("REQ-MOPS-001")]
+#[risk_control("RC-MOPS-PHI-MASK", hazard = "HAZ-MOPS-PHI-LEAK")]
+export fn safe_display_token(raw_patient: Phi<str>, proxy_id: str) -> str {
+    let _ = raw_patient;
+    proxy_id
+}
+
+// 선택된 항목의 영상 쪽 대리 식별자를 반환한다.
+#[req("REQ-MOPS-001")]
+export fn image_proxy_id(index: i32) -> str {
+    if index == 0 {
+        "IMG-ACC-101(CT)"
+    } else {
+        "IMG-ACC-102(MR)"
+    }
+}
+
+// 선택된 항목의 오더 쪽 대리 식별자를 반환한다.
+#[req("REQ-MOPS-001")]
+export fn order_proxy_id(index: i32) -> str {
+    if index == 0 {
+        "ORD-ACC-101(CT)"
+    } else {
+        "ORD-ACC-102(MR)"
+    }
+}
+
+// 단일 사용자 명령(cmd)을 현재 상태에 적용해 다음 상태를 결정적으로 반환한다.
+//   - "idle": 즉시 LOCKED(mode=2)로 전환해 임상 식별자를 화면에서 숨긴다.
+//   - "a *": 와일드카드 일괄 처리를 금지한다.
+//   - "a": 바로 배정하지 않고 CONFIRM_ASSIGN(mode=1) 확인 단계를 강제한다.
+//   - "y": CONFIRM_ASSIGN 상태에서만 선택 항목 배정을 확정한다.
+#[req("REQ-MOPS-002")]
+#[req("REQ-MOPS-003")]
+#[risk_control("RC-MOPS-CONFIRM-GATE", hazard = "HAZ-MOPS-WRONG-ASSIGN")]
+#[risk_control("RC-MOPS-IDLE-LOCK", hazard = "HAZ-MOPS-UNATTENDED-PHI")]
+export fn apply_command(s: &OpsState, cmd: str) -> OpsState {
+    // 유휴 잠금 상태에서는 "unlock" 외 모든 임상 조작을 차단한다.
+    if s.mode == 2 {
+        if cmd == "unlock" {
+            return OpsState {
+                selected: s.selected,
+                assigned_0: s.assigned_0,
+                assigned_1: s.assigned_1,
+                mode: 0,
+                last_notice: "UNLOCKED",
+            };
+        }
+        return OpsState {
+            selected: s.selected,
+            assigned_0: s.assigned_0,
+            assigned_1: s.assigned_1,
+            mode: 2,
+            last_notice: "SESSION_LOCKED",
+        };
+    }
+
+    if cmd == "idle" {
+        return OpsState {
+            selected: s.selected,
+            assigned_0: s.assigned_0,
+            assigned_1: s.assigned_1,
+            mode: 2,
+            last_notice: "IDLE_LOCKED",
+        };
+    }
+
+    // 와일드카드 일괄 배정·해제 금지 규칙(docs/08-roadmap.md §8.14)
+    if cmd == "a *" || cmd == "release *" {
+        return OpsState {
+            selected: s.selected,
+            assigned_0: s.assigned_0,
+            assigned_1: s.assigned_1,
+            mode: 0,
+            last_notice: "WILDCARD_FORBIDDEN",
+        };
+    }
+
+    // 확인 대기(mode=1)에서는 y(확정) 또는 n(취소)만 처리한다.
+    if s.mode == 1 {
+        if cmd == "y" {
+            let next_a0 = if s.selected == 0 {
+                true
+            } else {
+                s.assigned_0
+            };
+            let next_a1 = if s.selected == 1 {
+                true
+            } else {
+                s.assigned_1
+            };
+            return OpsState {
+                selected: s.selected,
+                assigned_0: next_a0,
+                assigned_1: next_a1,
+                mode: 0,
+                last_notice: "ASSIGNED",
+            };
+        }
+        if cmd == "n" {
+            return OpsState {
+                selected: s.selected,
+                assigned_0: s.assigned_0,
+                assigned_1: s.assigned_1,
+                mode: 0,
+                last_notice: "CANCELLED",
+            };
+        }
+        return OpsState {
+            selected: s.selected,
+            assigned_0: s.assigned_0,
+            assigned_1: s.assigned_1,
+            mode: 1,
+            last_notice: "CONFIRM_REQUIRED",
+        };
+    }
+
+    // 일반 탐색(mode=0) 명령 처리
+    match cmd {
+        "j" | "next" => OpsState {
+            selected: 1,
+            assigned_0: s.assigned_0,
+            assigned_1: s.assigned_1,
+            mode: 0,
+            last_notice: "SEL_1",
+        },
+        "k" | "prev" => OpsState {
+            selected: 0,
+            assigned_0: s.assigned_0,
+            assigned_1: s.assigned_1,
+            mode: 0,
+            last_notice: "SEL_0",
+        },
+        "a" | "assign" => OpsState {
+            selected: s.selected,
+            assigned_0: s.assigned_0,
+            assigned_1: s.assigned_1,
+            mode: 1,
+            last_notice: "AWAIT_CONFIRM",
+        },
+        _ => OpsState {
+            selected: s.selected,
+            assigned_0: s.assigned_0,
+            assigned_1: s.assigned_1,
+            mode: 0,
+            last_notice: "UNKNOWN_CMD",
+        },
+    }
+}

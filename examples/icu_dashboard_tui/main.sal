@@ -1,0 +1,91 @@
+// 중환자실 다중 베드 바이탈 모니터 대시보드 TUI 진입점이다.
+// 명령(1/2/3, ack, worsen, q)을 한 줄씩 받아 대시보드 프레임을 갱신한다.
+// 실행 예:
+//   printf 'ack\nworsen\nq\n' | compiler/prototype/build/salus run examples/icu_dashboard_tui/main.sal
+module icu_dashboard_tui.main;
+
+import dash.beds;
+import dash.layout;
+
+fn strip_newline(raw: str) -> str {
+    text::field(text::field(raw, "\r\n", 0), "\n", 0)
+}
+
+fn print_frame(d: &beds::Dashboard) {
+    io::println(layout::render_header(d));
+    io::println(layout::render_bed_row(&d.b1, d.selected == 1, false));
+    io::println(layout::render_bed_row(&d.b2, d.selected == 2, false));
+    io::println(layout::render_bed_row(&d.b3, d.selected == 3, false));
+}
+
+fn main() {
+    var dash = beds::initial_dashboard();
+    print_frame(&dash);
+
+    while true {
+        let raw = io::read_line();
+        if raw == "" {
+            break;
+        }
+        let cmd = strip_newline(raw);
+        if cmd == "" {
+            continue;
+        }
+        if cmd == "q" || cmd == "quit" {
+            break;
+        }
+        let next = beds::apply_action(&dash, cmd);
+        if cmd == "ack" {
+            trace::audit(f"icu.alarm.ack bed=BED-0{next.selected}");
+        }
+        dash = next;
+        print_frame(&dash);
+    }
+}
+
+#[test]
+#[verifies("REQ-ICU-001")]
+#[verifies("RC-ICU-CRIT-PRIORITY")]
+fn classifies_bed_severities_and_counts_unacked_criticals() {
+    let d = beds::initial_dashboard();
+    assert(beds::severity_level(&d.b1) == 0);
+    assert(beds::severity_level(&d.b2) == 1);
+    assert(beds::severity_level(&d.b3) == 2);
+    assert(beds::unacked_critical_count(&d) == 1);
+}
+
+#[test]
+#[verifies("REQ-ICU-002")]
+#[verifies("RC-ICU-REALARM")]
+fn ack_clears_unacked_count_and_new_deterioration_realarms() {
+    let d0 = beds::initial_dashboard();
+    let d1 = beds::apply_action(&d0, "ack");
+    assert(d1.b3.acked && beds::unacked_critical_count(&d1) == 0);
+
+    // BED-02를 미리 ack한 뒤 급성 악화(worsen)가 일어나면 acked가 false로 초기화되어 재경보한다.
+    let d2 = beds::apply_action(&d1, "2");
+    let d3 = beds::apply_action(&d2, "ack");
+    assert(d3.b2.acked);
+
+    let d4 = beds::apply_action(&d3, "worsen");
+    assert(!d4.b2.acked);
+    assert(beds::severity_level(&d4.b2) == 2);
+    assert(beds::unacked_critical_count(&d4) == 1);
+}
+
+#[test]
+#[verifies("REQ-ICU-003")]
+fn computes_utf8_cjk_display_width_and_renders_badges() {
+    let w_ascii = layout::display_width("BED-01");
+    let w_hangul = layout::display_width("중환자실"); // 한글 4글자 = 8칸 (12바이트)
+    let w_mixed = layout::display_width("ICU병상1"); // 3 + 4 + 1 = 8칸
+    assert(w_ascii == 6);
+    assert(w_hangul == 8);
+    assert(w_mixed == 8);
+
+    let d = beds::initial_dashboard();
+    let plain = layout::render_bed_row(&d.b3, true, false);
+    let ansi = layout::render_bed_row(&d.b3, true, true);
+    assert(plain == "> BED-03 [CRIT] (NEW) HR=136 SpO2=89% SBP=86");
+    assert(text::byte_len(ansi) > text::byte_len(plain));
+}

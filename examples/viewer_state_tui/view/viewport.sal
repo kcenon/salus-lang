@@ -1,0 +1,175 @@
+// 4패널 영상 뷰어(Axial/Sagittal/Coronal + 3D)의 결정적 뷰포트 상태 및 좌표계 변환 모듈이다.
+module view.viewport;
+
+// 4패널 뷰어가 공유하는 단일 결정적 상태 스냅숏이다.
+export struct ViewerState {
+    export context_id: str; // 현재 환자 맥락 대리 ID (비-PHI)
+    export context_verified: bool; // 맥락 대조 완료 여부(false이면 모든 임상 패널 가림)
+    export x_mm: f64[mm]; // 공유 크로스헤어 X (LPS, mm)
+    export y_mm: f64[mm]; // 공유 크로스헤어 Y (LPS, mm)
+    export z_mm: f64[mm]; // 공유 크로스헤어 Z (LPS, mm)
+    export window_w: i32; // Window Width (HU)
+    export window_l: i32; // Window Level (HU)
+    export preset_name: str; // 활성 프리셋 이름
+}
+
+// 초기 검증된 4패널 뷰어 상태를 생성한다(SOFT 조직 프리셋 W:400 / L:40).
+#[req("REQ-VWR-001")]
+export fn initial_state() -> ViewerState {
+    ViewerState {
+        context_id: "CTX-PT-501",
+        context_verified: true,
+        x_mm: 12.0[mm],
+        y_mm: -24.0[mm],
+        z_mm: 100.0[mm],
+        window_w: 400,
+        window_l: 40,
+        preset_name: "SOFT",
+    }
+}
+
+// 현재 크로스헤어 위치를 DICOM 표준 LPS 좌표(Point3<Lps>)로 반환한다.
+#[req("REQ-VWR-001")]
+export fn crosshair_lps(s: &ViewerState) -> Point3<Lps> {
+    Point3::<Lps>::new(s.x_mm, s.y_mm, s.z_mm)
+}
+
+// 현재 크로스헤어 위치를 명시적 아핀 변환(flip_xy)으로 RAS 좌표(Point3<Ras>)로 변환한다.
+#[req("REQ-VWR-001")]
+#[risk_control("RC-VWR-FRAME-EXPLICIT", hazard = "HAZ-VWR-LR-FLIP")]
+export fn crosshair_ras(s: &ViewerState) -> Point3<Ras> {
+    let pt = crosshair_lps(s);
+    Affine::<Lps, Ras>::flip_xy() * pt
+}
+
+fn clamp_z(z: f64[mm]) -> f64[mm] {
+    if z < -500.0[mm] {
+        return -500.0[mm];
+    }
+    if z > 500.0[mm] {
+        return 500.0[mm];
+    }
+    z
+}
+
+// 사용자 명령을 현재 뷰어 상태에 적용해 다음 상태를 반환한다.
+//   - "switch": 새 환자 맥락으로 전환하며 context_verified = false 로 임상 화면을 즉시 가린다.
+//   - "verify": 새 환자 맥락 확인을 완료하고 임상 화면을 다시 연다.
+//   - "lung" / "bone" / "soft" / "brain": Window/Level 프리셋 변경(검증 상태에서만 허용)
+//   - "z+" / "z-": 축상면(Axial) 슬라이스를 +-2.5 mm 이동
+#[req("REQ-VWR-002")]
+#[req("REQ-VWR-003")]
+#[risk_control("RC-VWR-CONTEXT-BLANK", hazard = "HAZ-VWR-WRONG-PATIENT")]
+export fn apply_event(s: &ViewerState, cmd: str) -> ViewerState {
+    if cmd == "switch" {
+        return ViewerState {
+            context_id: "CTX-PT-502",
+            context_verified: false,
+            x_mm: 0.0[mm],
+            y_mm: 0.0[mm],
+            z_mm: 0.0[mm],
+            window_w: 400,
+            window_l: 40,
+            preset_name: "SOFT",
+        };
+    }
+    if cmd == "verify" {
+        return ViewerState {
+            context_id: s.context_id,
+            context_verified: true,
+            x_mm: s.x_mm,
+            y_mm: s.y_mm,
+            z_mm: s.z_mm,
+            window_w: s.window_w,
+            window_l: s.window_l,
+            preset_name: s.preset_name,
+        };
+    }
+
+    // 환자 맥락이 미검증 상태이면 모든 임상 뷰포트 조작을 무시하고 가림 상태를 유지한다.
+    if !s.context_verified {
+        return ViewerState {
+            context_id: s.context_id,
+            context_verified: false,
+            x_mm: s.x_mm,
+            y_mm: s.y_mm,
+            z_mm: s.z_mm,
+            window_w: s.window_w,
+            window_l: s.window_l,
+            preset_name: s.preset_name,
+        };
+    }
+
+    match cmd {
+        "lung" => ViewerState {
+            context_id: s.context_id,
+            context_verified: true,
+            x_mm: s.x_mm,
+            y_mm: s.y_mm,
+            z_mm: s.z_mm,
+            window_w: 1500,
+            window_l: -600,
+            preset_name: "LUNG",
+        },
+        "bone" => ViewerState {
+            context_id: s.context_id,
+            context_verified: true,
+            x_mm: s.x_mm,
+            y_mm: s.y_mm,
+            z_mm: s.z_mm,
+            window_w: 2000,
+            window_l: 300,
+            preset_name: "BONE",
+        },
+        "brain" => ViewerState {
+            context_id: s.context_id,
+            context_verified: true,
+            x_mm: s.x_mm,
+            y_mm: s.y_mm,
+            z_mm: s.z_mm,
+            window_w: 80,
+            window_l: 40,
+            preset_name: "BRAIN",
+        },
+        "soft" => ViewerState {
+            context_id: s.context_id,
+            context_verified: true,
+            x_mm: s.x_mm,
+            y_mm: s.y_mm,
+            z_mm: s.z_mm,
+            window_w: 400,
+            window_l: 40,
+            preset_name: "SOFT",
+        },
+        "z+" => ViewerState {
+            context_id: s.context_id,
+            context_verified: true,
+            x_mm: s.x_mm,
+            y_mm: s.y_mm,
+            z_mm: clamp_z(s.z_mm + 2.5[mm]),
+            window_w: s.window_w,
+            window_l: s.window_l,
+            preset_name: s.preset_name,
+        },
+        "z-" => ViewerState {
+            context_id: s.context_id,
+            context_verified: true,
+            x_mm: s.x_mm,
+            y_mm: s.y_mm,
+            z_mm: clamp_z(s.z_mm - 2.5[mm]),
+            window_w: s.window_w,
+            window_l: s.window_l,
+            preset_name: s.preset_name,
+        },
+        _ => ViewerState {
+            context_id: s.context_id,
+            context_verified: true,
+            x_mm: s.x_mm,
+            y_mm: s.y_mm,
+            z_mm: s.z_mm,
+            window_w: s.window_w,
+            window_l: s.window_l,
+            preset_name: s.preset_name,
+        },
+    }
+}

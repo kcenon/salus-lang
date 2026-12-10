@@ -1,0 +1,92 @@
+// UTF-8 / 한글(CJK) 터미널 표시 폭 계산 및 ANSI/텍스트 대시보드 프레임 렌더러 모듈이다.
+module dash.layout;
+
+import dash.beds;
+
+// UTF-8 문자열의 터미널 표시 폭(칸 수)을 계산한다.
+// ASCII(0x00..0x7F)는 1칸, 3바이트 한글/CJK 선행 바이트(0xE0..0xEF)는 2칸으로 계산하고
+// 후속 바이트(0x80..0xBF)는 폭에 더하지 않는다.
+#[req("REQ-ICU-003")]
+export fn display_width(text: str) -> i32 {
+    let n = text::byte_len(text);
+    if n == 0 {
+        return 0;
+    }
+    let buf = bytes::from_text(text, n);
+    var width: i32 = 0;
+    for idx in 0..n {
+        let b = bytes::get(buf, idx);
+        if b < 128 {
+            width += 1;
+        } else if b >= 224 && b < 240 {
+            width += 2;
+        } else if b >= 192 {
+            width += 1;
+        }
+    }
+    bytes::drop(buf);
+    width
+}
+
+fn sgr(code_a: i32, code_b: i32) -> str {
+    let b = bytes::new(8);
+    bytes::push(b, 27);
+    bytes::push(b, 91);
+    bytes::push(b, code_a);
+    if code_b > 0 {
+        bytes::push(b, code_b);
+    }
+    bytes::push(b, 109);
+    let out = bytes::to_text(b);
+    bytes::drop(b);
+    out
+}
+
+// 단일 베드 행을 렌더링한다. ANSI 색상과 텍스트 표지([CRIT]/[WARN]/[OK])를 항상 병기한다.
+#[req("REQ-ICU-003")]
+export fn render_bed_row(b: &beds::BedVitals, is_selected: bool, use_ansi: bool) -> str {
+    let sev = beds::severity_level(b);
+    let cursor = if is_selected {
+        ">"
+    } else {
+        " "
+    };
+    let ack_tag = if sev == 0 {
+        "-"
+    } else if b.acked {
+        "ACK"
+    } else {
+        "NEW"
+    };
+
+    let reset = if use_ansi {
+        sgr(48, 0)
+    } else {
+        ""
+    };
+    let color = if !use_ansi {
+        ""
+    } else if sev == 2 {
+        sgr(51, 49) // ESC[31m (Red)
+    } else if sev == 1 {
+        sgr(51, 51) // ESC[33m (Yellow)
+    } else {
+        sgr(51, 50) // ESC[32m (Green)
+    };
+    let badge = if sev == 2 {
+        "[CRIT]"
+    } else if sev == 1 {
+        "[WARN]"
+    } else {
+        "[OK]  "
+    };
+
+    f"{cursor} {b.bed_id} {color}{badge}{reset} ({ack_tag}) HR={b.hr} SpO2={b.spo2}% SBP={b.sbp}"
+}
+
+// 대시보드 상단 요약 배너를 생성한다.
+#[req("REQ-ICU-003")]
+export fn render_header(d: &beds::Dashboard) -> str {
+    let unacked = beds::unacked_critical_count(d);
+    f"ICU MONITOR sel=BED-0{d.selected} unacked-crit={unacked}"
+}

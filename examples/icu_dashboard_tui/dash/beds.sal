@@ -1,0 +1,109 @@
+// 중환자실 3개 베드(BED-01..03)의 생체신호 상태 모델 및 경보 확인/재발생 규칙 모듈이다.
+module dash.beds;
+
+// 단일 베드의 현재 활력징후와 경보 확인(acked) 상태다.
+export struct BedVitals {
+    export bed_id: str;
+    export hr: i32; // 심박수 (bpm)
+    export spo2: i32; // 산소포화도 (%)
+    export sbp: i32; // 수축기 혈압 (mmHg)
+    export acked: bool; // 현재 경보 확인 완료 여부
+}
+
+// 3개 베드 대시보드 전체 상태 스냅숏이다.
+export struct Dashboard {
+    export b1: BedVitals;
+    export b2: BedVitals;
+    export b3: BedVitals;
+    export selected: i32; // 현재 선택 베드 (1..3)
+}
+
+// 초기 3베드 상태를 생성한다.
+//   BED-01: 정상, BED-02: 주의(HR 118), BED-03: 위급(SpO2 89%)
+#[req("REQ-ICU-001")]
+export fn initial_dashboard() -> Dashboard {
+    Dashboard {
+        b1: BedVitals { bed_id: "BED-01", hr: 76, spo2: 98, sbp: 122, acked: false },
+        b2: BedVitals { bed_id: "BED-02", hr: 118, spo2: 94, sbp: 106, acked: false },
+        b3: BedVitals { bed_id: "BED-03", hr: 136, spo2: 89, sbp: 86, acked: false },
+        selected: 3,
+    }
+}
+
+// 활력징후 임계값으로 경보 심각도를 판정한다.
+//   2 = CRITICAL (SpO2 <= 91 또는 HR >= 131 또는 SBP <= 90)
+//   1 = WARN     (SpO2 <= 95 또는 HR >= 111 또는 SBP <= 100)
+//   0 = NORMAL
+#[req("REQ-ICU-001")]
+#[risk_control("RC-ICU-CRIT-PRIORITY", hazard = "HAZ-ICU-MISSED-DESAT")]
+export fn severity_level(b: &BedVitals) -> i32 {
+    if b.spo2 <= 91 || b.hr >= 131 || b.sbp <= 90 {
+        2
+    } else if b.spo2 <= 95 || b.hr >= 111 || b.sbp <= 100 {
+        1
+    } else {
+        0
+    }
+}
+
+// 미확인 상태인 위급(CRITICAL) 베드 개수를 센다.
+#[req("REQ-ICU-002")]
+export fn unacked_critical_count(d: &Dashboard) -> i32 {
+    var count: i32 = 0;
+    if severity_level(&d.b1) == 2 && !d.b1.acked {
+        count += 1;
+    }
+    if severity_level(&d.b2) == 2 && !d.b2.acked {
+        count += 1;
+    }
+    if severity_level(&d.b3) == 2 && !d.b3.acked {
+        count += 1;
+    }
+    count
+}
+
+fn clone_bed(b: &BedVitals) -> BedVitals {
+    BedVitals {
+        bed_id: b.bed_id,
+        hr: b.hr,
+        spo2: b.spo2,
+        sbp: b.sbp,
+        acked: b.acked,
+    }
+}
+
+// 사용자 명령(1/2/3 베드 선택, ack 현재 베드 확인, worsen BED-02 급성 악화)을 적용한다.
+// med.alert 규칙에 따라 이미 확인(acked)된 베드라도 새로운 악화가 발생하면 acked를 false로 되돌려 재경보한다.
+#[req("REQ-ICU-002")]
+#[risk_control("RC-ICU-REALARM", hazard = "HAZ-ICU-STALE-ACK")]
+export fn apply_action(d: &Dashboard, cmd: str) -> Dashboard {
+    match cmd {
+        "1" => Dashboard { b1: clone_bed(&d.b1), b2: clone_bed(&d.b2), b3: clone_bed(&d.b3), selected: 1 },
+        "2" => Dashboard { b1: clone_bed(&d.b1), b2: clone_bed(&d.b2), b3: clone_bed(&d.b3), selected: 2 },
+        "3" => Dashboard { b1: clone_bed(&d.b1), b2: clone_bed(&d.b2), b3: clone_bed(&d.b3), selected: 3 },
+        "ack" => {
+            let b1 = if d.selected == 1 {
+                BedVitals { bed_id: d.b1.bed_id, hr: d.b1.hr, spo2: d.b1.spo2, sbp: d.b1.sbp, acked: true }
+            } else {
+                clone_bed(&d.b1)
+            };
+            let b2 = if d.selected == 2 {
+                BedVitals { bed_id: d.b2.bed_id, hr: d.b2.hr, spo2: d.b2.spo2, sbp: d.b2.sbp, acked: true }
+            } else {
+                clone_bed(&d.b2)
+            };
+            let b3 = if d.selected == 3 {
+                BedVitals { bed_id: d.b3.bed_id, hr: d.b3.hr, spo2: d.b3.spo2, sbp: d.b3.sbp, acked: true }
+            } else {
+                clone_bed(&d.b3)
+            };
+            Dashboard { b1: b1, b2: b2, b3: b3, selected: d.selected }
+        },
+        "worsen" => {
+            // BED-02의 SpO2가 88%로 급락하면 기존 acked 상태와 무관하게 미확인(false)으로 재경보한다.
+            let b2_crit = BedVitals { bed_id: d.b2.bed_id, hr: 138, spo2: 88, sbp: 84, acked: false };
+            Dashboard { b1: clone_bed(&d.b1), b2: b2_crit, b3: clone_bed(&d.b3), selected: 2 }
+        },
+        _ => Dashboard { b1: clone_bed(&d.b1), b2: clone_bed(&d.b2), b3: clone_bed(&d.b3), selected: d.selected },
+    }
+}

@@ -225,6 +225,24 @@ INVENTORY = {
     "signal_batch/dsp/window.sal": "library",
     "signal_batch/dsp/detector.sal": "library",
     "signal_batch/dsp/summary.sal": "library",
+    "med_ops_tui/README.md": "docs",
+    "med_ops_tui/med_ops_tui.salproj": "project",
+    "med_ops_tui/med_ops_tui.requirements.txt": "requirements",
+    "med_ops_tui/main.sal": "run",
+    "med_ops_tui/tui/model.sal": "library",
+    "med_ops_tui/tui/render.sal": "library",
+    "icu_dashboard_tui/README.md": "docs",
+    "icu_dashboard_tui/icu_dashboard_tui.salproj": "project",
+    "icu_dashboard_tui/icu_dashboard_tui.requirements.txt": "requirements",
+    "icu_dashboard_tui/main.sal": "run",
+    "icu_dashboard_tui/dash/beds.sal": "library",
+    "icu_dashboard_tui/dash/layout.sal": "library",
+    "viewer_state_tui/README.md": "docs",
+    "viewer_state_tui/viewer_state_tui.salproj": "project",
+    "viewer_state_tui/viewer_state_tui.requirements.txt": "requirements",
+    "viewer_state_tui/main.sal": "run",
+    "viewer_state_tui/view/viewport.sal": "library",
+    "viewer_state_tui/view/display_list.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
@@ -595,6 +613,42 @@ RUNS = (
         "examples/signal_batch/README.md", "examples/signal_batch/main.sal",
         (0, "batch ppg=30(NORMAL) ward=450(WARN) icu=880(CRITICAL) offset=15\n",
          "audit:signal.batch.done batch ppg=30(NORMAL) ward=450(WARN) icu=880(CRITICAL) offset=15\n")),
+    Run("med-ops-tui", "med.ops 격리 영상 조정 TUI의 확인 게이트·유휴 잠금·비-PHI 감사를 세 엔진에서 대조한다",
+        "examples/med_ops_tui/README.md", "examples/med_ops_tui/main.sal",
+        (0, "MED.OPS TUI case=CASE-PROXY-01\n"
+            "[WARN QUARANTINE] sel=0 IMAGE=IMG-ACC-101(CT) | ORDER=ORD-ACC-101(CT) notice=READY\n"
+            "[CONFIRM y/n] sel=0 IMAGE=IMG-ACC-101(CT) | ORDER=ORD-ACC-101(CT) notice=AWAIT_CONFIRM\n"
+            "[OK ASSIGNED] sel=0 IMAGE=IMG-ACC-101(CT) | ORDER=ORD-ACC-101(CT) notice=ASSIGNED\n"
+            "[LOCKED] IDLE SESSION LOCKED - CLINICAL DATA HIDDEN notice=IDLE_LOCKED\n"
+            "[OK ASSIGNED] sel=0 IMAGE=IMG-ACC-101(CT) | ORDER=ORD-ACC-101(CT) notice=UNLOCKED\n",
+         "audit:med.ops.assign proxy=IMG-ACC-101(CT)\n"),
+        stdin=b"a\ny\nidle\nunlock\nq\n"),
+    Run("icu-dashboard-tui", "중환자실 다중 베드 TUI의 경보 확인·재악화 재경보를 세 엔진에서 대조한다",
+        "examples/icu_dashboard_tui/README.md", "examples/icu_dashboard_tui/main.sal",
+        (0, "ICU MONITOR sel=BED-03 unacked-crit=1\n"
+            "  BED-01 [OK]   (-) HR=76 SpO2=98% SBP=122\n"
+            "  BED-02 [WARN] (NEW) HR=118 SpO2=94% SBP=106\n"
+            "> BED-03 [CRIT] (NEW) HR=136 SpO2=89% SBP=86\n"
+            "ICU MONITOR sel=BED-03 unacked-crit=0\n"
+            "  BED-01 [OK]   (-) HR=76 SpO2=98% SBP=122\n"
+            "  BED-02 [WARN] (NEW) HR=118 SpO2=94% SBP=106\n"
+            "> BED-03 [CRIT] (ACK) HR=136 SpO2=89% SBP=86\n"
+            "ICU MONITOR sel=BED-02 unacked-crit=1\n"
+            "  BED-01 [OK]   (-) HR=76 SpO2=98% SBP=122\n"
+            "> BED-02 [CRIT] (NEW) HR=138 SpO2=88% SBP=84\n"
+            "  BED-03 [CRIT] (ACK) HR=136 SpO2=89% SBP=86\n",
+         "audit:icu.alarm.ack bed=BED-03\n"),
+        stdin=b"ack\nworsen\nq\n"),
+    Run("viewer-state-tui", "4패널 영상 뷰어 상태 모델 TUI의 프리셋·LPS/RAS 변환·환자 맥락 가림을 세 엔진에서 대조한다",
+        "examples/viewer_state_tui/README.md", "examples/viewer_state_tui/main.sal",
+        (0, "[4-PANEL] ctx=CTX-PT-501 preset=SOFT(W400/L40) lps=Point3<Lps>(12 mm, -24 mm, 100 mm) ras=Point3<Ras>(-12 mm, 24 mm, 100 mm)\n"
+            "[4-PANEL] ctx=CTX-PT-501 preset=LUNG(W1500/L-600) lps=Point3<Lps>(12 mm, -24 mm, 100 mm) ras=Point3<Ras>(-12 mm, 24 mm, 100 mm)\n"
+            "[4-PANEL] ctx=CTX-PT-501 preset=LUNG(W1500/L-600) lps=Point3<Lps>(12 mm, -24 mm, 102.5 mm) ras=Point3<Ras>(-12 mm, 24 mm, 102.5 mm)\n"
+            "[BLANKED] PATIENT CONTEXT UNVERIFIED ctx=CTX-PT-502 - CLINICAL PANELS HIDDEN\n"
+            "[4-PANEL] ctx=CTX-PT-502 preset=SOFT(W400/L40) lps=Point3<Lps>(0 mm, 0 mm, 0 mm) ras=Point3<Ras>(0 mm, 0 mm, 0 mm)\n",
+         "audit:viewer.context event=switch ctx=CTX-PT-502 verified=false\n"
+         "audit:viewer.context event=verify ctx=CTX-PT-502 verified=true\n"),
+        stdin=b"lung\nz+\nswitch\nverify\nq\n"),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -697,6 +751,9 @@ AUDCLI = "examples/audit_stream_cli/audit_stream_cli.salproj"
 MLLP = "examples/mllp_bridge/mllp_bridge.salproj"
 VAULT = "examples/report_vault/report_vault.salproj"
 SIGBATCH = "examples/signal_batch/signal_batch.salproj"
+MEDOPS_TUI = "examples/med_ops_tui/med_ops_tui.salproj"
+ICU_TUI = "examples/icu_dashboard_tui/icu_dashboard_tui.salproj"
+VIEWER_TUI = "examples/viewer_state_tui/viewer_state_tui.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -935,6 +992,30 @@ LIBRARIES = (
             (1, "", NOT_FOUND.replace(":2:8:", ":4:8:").format("examples/signal_batch/dsp/summary.sal",
                                                                "dsp.detector",
                                                                "examples/signal_batch/dsp/dsp/detector.sal"))),
+    Library("medops-tui-model", "med.ops TUI 상태 모델 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/med_ops_tui/README.md", "examples/med_ops_tui/tui/model.sal", MEDOPS_TUI,
+            (1, "", NO_MAIN.format("examples/med_ops_tui/tui/model.sal"))),
+    Library("medops-tui-render", "med.ops TUI ANSI 렌더러 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/med_ops_tui/README.md", "examples/med_ops_tui/tui/render.sal", MEDOPS_TUI,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/med_ops_tui/tui/render.sal",
+                                                               "tui.model",
+                                                               "examples/med_ops_tui/tui/tui/model.sal"))),
+    Library("icu-tui-beds", "중환자실 TUI 베드 상태 모델 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/icu_dashboard_tui/README.md", "examples/icu_dashboard_tui/dash/beds.sal", ICU_TUI,
+            (1, "", NO_MAIN.format("examples/icu_dashboard_tui/dash/beds.sal"))),
+    Library("icu-tui-layout", "중환자실 TUI 표시 폭·렌더러 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/icu_dashboard_tui/README.md", "examples/icu_dashboard_tui/dash/layout.sal", ICU_TUI,
+            (1, "", NOT_FOUND.replace(":2:8:", ":4:8:").format("examples/icu_dashboard_tui/dash/layout.sal",
+                                                               "dash.beds",
+                                                               "examples/icu_dashboard_tui/dash/dash/beds.sal"))),
+    Library("viewer-tui-viewport", "4패널 뷰어 TUI 뷰포트 상태 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/viewer_state_tui/README.md", "examples/viewer_state_tui/view/viewport.sal", VIEWER_TUI,
+            (1, "", NO_MAIN.format("examples/viewer_state_tui/view/viewport.sal"))),
+    Library("viewer-tui-display-list", "4패널 뷰어 TUI 표시 목록 렌더러 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/viewer_state_tui/README.md", "examples/viewer_state_tui/view/display_list.sal", VIEWER_TUI,
+            (1, "", NOT_FOUND.replace(":2:8:", ":5:8:").format("examples/viewer_state_tui/view/display_list.sal",
+                                                               "view.viewport",
+                                                               "examples/viewer_state_tui/view/view/viewport.sal"))),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -1789,6 +1870,111 @@ PROJECT_COMMANDS = (
                 "passed classifies_normal_warn_and_critical_amplitudes ($ROOT/examples/signal_batch/main.sal:50)\n"
                 "passed collects_priority_jobs_deterministically_in_submission_order ($ROOT/examples/signal_batch/main.sal:59)\n"
                 "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-med-ops-tui", "med_ops_tui.salproj의 경로를 JSON으로 푼다",
+            "examples/med_ops_tui/med_ops_tui.salproj", ("project", MEDOPS_TUI),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/med_ops_tui/main.sal",'
+                '"checks":"$JSON_ROOT/examples/med_ops_tui/",'
+                '"requirements":"$JSON_ROOT/examples/med_ops_tui/med_ops_tui.requirements.txt"}\n', "")),
+    Command("project-check-med-ops-tui", "med_ops_tui.salproj 형식을 조용히 확인한다",
+            "examples/med_ops_tui/med_ops_tui.salproj", ("project", "--check", MEDOPS_TUI), QUIET),
+    Command("verify-med-ops-tui", "med_ops_tui 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/med_ops_tui/README.md", ("verify", MEDOPS_TUI),
+            (0, "RC-MOPS-CONFIRM-GATE [risk_control, hazard=HAZ-MOPS-WRONG-ASSIGN]\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:66:11 apply_command\n"
+                "  test $ROOT/examples/med_ops_tui/main.sal:62:4 requires_explicit_confirmation_and_rejects_wildcard_release\n"
+                "RC-MOPS-IDLE-LOCK [risk_control, hazard=HAZ-MOPS-UNATTENDED-PHI]\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:66:11 apply_command\n"
+                "  test $ROOT/examples/med_ops_tui/main.sal:77:4 idle_lock_hides_clinical_identifiers_until_unlocked\n"
+                "RC-MOPS-PHI-MASK [risk_control, hazard=HAZ-MOPS-PHI-LEAK]\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:32:11 safe_display_token\n"
+                "  test $ROOT/examples/med_ops_tui/main.sal:49:4 masks_phi_and_renders_side_by_side_proxy_identifiers\n"
+                "REQ-MOPS-001 [requirement]\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:18:11 initial_state\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:32:11 safe_display_token\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:39:11 image_proxy_id\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:49:11 order_proxy_id\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/render.sal:27:11 render_frame\n"
+                "  test $ROOT/examples/med_ops_tui/main.sal:49:4 masks_phi_and_renders_side_by_side_proxy_identifiers\n"
+                "  test $ROOT/examples/med_ops_tui/main.sal:93:4 ansi_renderer_emits_escape_prefix_deterministically\n"
+                "REQ-MOPS-002 [requirement]\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:66:11 apply_command\n"
+                "  test $ROOT/examples/med_ops_tui/main.sal:62:4 requires_explicit_confirmation_and_rejects_wildcard_release\n"
+                "REQ-MOPS-003 [requirement]\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:66:11 apply_command\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/render.sal:27:11 render_frame\n"
+                "  test $ROOT/examples/med_ops_tui/main.sal:77:4 idle_lock_hides_clinical_identifiers_until_unlocked\n"
+                "6 IDs, 0 issues (static links)\n"
+                "passed masks_phi_and_renders_side_by_side_proxy_identifiers ($ROOT/examples/med_ops_tui/main.sal:49)\n"
+                "passed requires_explicit_confirmation_and_rejects_wildcard_release ($ROOT/examples/med_ops_tui/main.sal:62)\n"
+                "passed idle_lock_hides_clinical_identifiers_until_unlocked ($ROOT/examples/med_ops_tui/main.sal:77)\n"
+                "passed ansi_renderer_emits_escape_prefix_deterministically ($ROOT/examples/med_ops_tui/main.sal:93)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
+    Command("project-icu-dashboard-tui", "icu_dashboard_tui.salproj의 경로를 JSON으로 푼다",
+            "examples/icu_dashboard_tui/icu_dashboard_tui.salproj", ("project", ICU_TUI),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/icu_dashboard_tui/main.sal",'
+                '"checks":"$JSON_ROOT/examples/icu_dashboard_tui/",'
+                '"requirements":"$JSON_ROOT/examples/icu_dashboard_tui/icu_dashboard_tui.requirements.txt"}\n', "")),
+    Command("project-check-icu-dashboard-tui", "icu_dashboard_tui.salproj 형식을 조용히 확인한다",
+            "examples/icu_dashboard_tui/icu_dashboard_tui.salproj", ("project", "--check", ICU_TUI), QUIET),
+    Command("verify-icu-dashboard-tui", "icu_dashboard_tui 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/icu_dashboard_tui/README.md", ("verify", ICU_TUI),
+            (0, "RC-ICU-CRIT-PRIORITY [risk_control, hazard=HAZ-ICU-MISSED-DESAT]\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/beds.sal:39:11 severity_level\n"
+                "  test $ROOT/examples/icu_dashboard_tui/main.sal:49:4 classifies_bed_severities_and_counts_unacked_criticals\n"
+                "RC-ICU-REALARM [risk_control, hazard=HAZ-ICU-STALE-ACK]\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/beds.sal:79:11 apply_action\n"
+                "  test $ROOT/examples/icu_dashboard_tui/main.sal:60:4 ack_clears_unacked_count_and_new_deterioration_realarms\n"
+                "REQ-ICU-001 [requirement]\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/beds.sal:24:11 initial_dashboard\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/beds.sal:39:11 severity_level\n"
+                "  test $ROOT/examples/icu_dashboard_tui/main.sal:49:4 classifies_bed_severities_and_counts_unacked_criticals\n"
+                "REQ-ICU-002 [requirement]\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/beds.sal:51:11 unacked_critical_count\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/beds.sal:79:11 apply_action\n"
+                "  test $ROOT/examples/icu_dashboard_tui/main.sal:60:4 ack_clears_unacked_count_and_new_deterioration_realarms\n"
+                "REQ-ICU-003 [requirement]\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/layout.sal:10:11 display_width\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/layout.sal:47:11 render_bed_row\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/layout.sal:89:11 render_header\n"
+                "  test $ROOT/examples/icu_dashboard_tui/main.sal:78:4 computes_utf8_cjk_display_width_and_renders_badges\n"
+                "5 IDs, 0 issues (static links)\n"
+                "passed classifies_bed_severities_and_counts_unacked_criticals ($ROOT/examples/icu_dashboard_tui/main.sal:49)\n"
+                "passed ack_clears_unacked_count_and_new_deterioration_realarms ($ROOT/examples/icu_dashboard_tui/main.sal:60)\n"
+                "passed computes_utf8_cjk_display_width_and_renders_badges ($ROOT/examples/icu_dashboard_tui/main.sal:78)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-viewer-state-tui", "viewer_state_tui.salproj의 경로를 JSON으로 푼다",
+            "examples/viewer_state_tui/viewer_state_tui.salproj", ("project", VIEWER_TUI),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/viewer_state_tui/main.sal",'
+                '"checks":"$JSON_ROOT/examples/viewer_state_tui/",'
+                '"requirements":"$JSON_ROOT/examples/viewer_state_tui/viewer_state_tui.requirements.txt"}\n', "")),
+    Command("project-check-viewer-state-tui", "viewer_state_tui.salproj 형식을 조용히 확인한다",
+            "examples/viewer_state_tui/viewer_state_tui.salproj", ("project", "--check", VIEWER_TUI), QUIET),
+    Command("verify-viewer-state-tui", "viewer_state_tui 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/viewer_state_tui/README.md", ("verify", VIEWER_TUI),
+            (0, "RC-VWR-CONTEXT-BLANK [risk_control, hazard=HAZ-VWR-WRONG-PATIENT]\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:63:11 apply_event\n"
+                "  test $ROOT/examples/viewer_state_tui/main.sal:69:4 blanks_all_clinical_panels_on_patient_context_switch_until_verified\n"
+                "RC-VWR-FRAME-EXPLICIT [risk_control, hazard=HAZ-VWR-LR-FLIP]\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:40:11 crosshair_ras\n"
+                "  test $ROOT/examples/viewer_state_tui/main.sal:42:4 converts_shared_crosshair_explicitly_between_lps_and_ras\n"
+                "REQ-VWR-001 [requirement]\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/display_list.sal:12:11 render_display_list\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:18:11 initial_state\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:33:11 crosshair_lps\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:40:11 crosshair_ras\n"
+                "  test $ROOT/examples/viewer_state_tui/main.sal:42:4 converts_shared_crosshair_explicitly_between_lps_and_ras\n"
+                "REQ-VWR-002 [requirement]\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:63:11 apply_event\n"
+                "  test $ROOT/examples/viewer_state_tui/main.sal:54:4 updates_window_level_presets_and_axial_slice_position\n"
+                "REQ-VWR-003 [requirement]\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/display_list.sal:12:11 render_display_list\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:63:11 apply_event\n"
+                "  test $ROOT/examples/viewer_state_tui/main.sal:69:4 blanks_all_clinical_panels_on_patient_context_switch_until_verified\n"
+                "5 IDs, 0 issues (static links)\n"
+                "passed converts_shared_crosshair_explicitly_between_lps_and_ras ($ROOT/examples/viewer_state_tui/main.sal:42)\n"
+                "passed updates_window_level_presets_and_axial_slice_position ($ROOT/examples/viewer_state_tui/main.sal:54)\n"
+                "passed blanks_all_clinical_panels_on_patient_context_switch_until_verified ($ROOT/examples/viewer_state_tui/main.sal:69)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -1836,6 +2022,9 @@ CANONICAL = (
     "report_vault/vault/checksum.sal", "report_vault/vault/format.sal", "report_vault/vault/storage.sal",
     "signal_batch/main.sal", "signal_batch/dsp/window.sal", "signal_batch/dsp/detector.sal",
     "signal_batch/dsp/summary.sal",
+    "med_ops_tui/main.sal", "med_ops_tui/tui/model.sal", "med_ops_tui/tui/render.sal",
+    "icu_dashboard_tui/main.sal", "icu_dashboard_tui/dash/beds.sal", "icu_dashboard_tui/dash/layout.sal",
+    "viewer_state_tui/main.sal", "viewer_state_tui/view/viewport.sal", "viewer_state_tui/view/display_list.sal",
 )
 
 
@@ -2094,7 +2283,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 20)
+        self.assertEqual(len(rows), 23)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

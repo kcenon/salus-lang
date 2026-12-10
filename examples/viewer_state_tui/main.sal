@@ -1,0 +1,82 @@
+// 4패널 영상 뷰어 결정적 상태 모델 TUI 진입점이다.
+// 명령(lung/bone/brain/soft, z+/z-, switch, verify, q)을 한 줄씩 받아 표시 목록을 갱신한다.
+// 실행 예:
+//   printf 'lung\nz+\nswitch\nverify\nq\n' | compiler/prototype/build/salus run examples/viewer_state_tui/main.sal
+module viewer_state_tui.main;
+
+import view.viewport;
+import view.display_list;
+
+fn strip_newline(raw: str) -> str {
+    text::field(text::field(raw, "\r\n", 0), "\n", 0)
+}
+
+fn main() {
+    var state = viewport::initial_state();
+    io::println(display_list::render_display_list(&state));
+
+    while true {
+        let raw = io::read_line();
+        if raw == "" {
+            break;
+        }
+        let cmd = strip_newline(raw);
+        if cmd == "" {
+            continue;
+        }
+        if cmd == "q" || cmd == "quit" {
+            break;
+        }
+        let next = viewport::apply_event(&state, cmd);
+        if cmd == "switch" || cmd == "verify" {
+            trace::audit(f"viewer.context event={cmd} ctx={next.context_id} verified={next.context_verified}");
+        }
+        state = next;
+        io::println(display_list::render_display_list(&state));
+    }
+}
+
+#[test]
+#[verifies("REQ-VWR-001")]
+#[verifies("RC-VWR-FRAME-EXPLICIT")]
+fn converts_shared_crosshair_explicitly_between_lps_and_ras() {
+    let s = viewport::initial_state();
+    let lps = viewport::crosshair_lps(&s);
+    let ras = viewport::crosshair_ras(&s);
+    let expected_ras = Point3::<Ras>::new(-12.0[mm], 24.0[mm], 100.0[mm]);
+    assert(ras.distance(expected_ras) == 0.0[mm]);
+    let expected_lps = Point3::<Lps>::new(12.0[mm], -24.0[mm], 100.0[mm]);
+    assert(lps.distance(expected_lps) == 0.0[mm]);
+}
+
+#[test]
+#[verifies("REQ-VWR-002")]
+fn updates_window_level_presets_and_axial_slice_position() {
+    let s0 = viewport::initial_state();
+    let s1 = viewport::apply_event(&s0, "lung");
+    assert(s1.preset_name == "LUNG" && s1.window_w == 1500 && s1.window_l == -600);
+
+    let s2 = viewport::apply_event(&s1, "z+");
+    assert(s2.z_mm == 102.5[mm]);
+
+    let s3 = viewport::apply_event(&s2, "bone");
+    assert(s3.preset_name == "BONE" && s3.window_w == 2000 && s3.window_l == 300);
+}
+
+#[test]
+#[verifies("REQ-VWR-003")]
+#[verifies("RC-VWR-CONTEXT-BLANK")]
+fn blanks_all_clinical_panels_on_patient_context_switch_until_verified() {
+    let s0 = viewport::initial_state();
+    let switched = viewport::apply_event(&s0, "switch");
+    assert(!switched.context_verified);
+    assert(display_list::render_display_list(&switched) == "[BLANKED] PATIENT CONTEXT UNVERIFIED ctx=CTX-PT-502 - CLINICAL PANELS HIDDEN");
+
+    // 미검증 상태에서는 프리셋 변경이 무시되고 계속 가림 상태를 유지한다.
+    let ignored = viewport::apply_event(&switched, "lung");
+    assert(!ignored.context_verified && ignored.preset_name == "SOFT");
+
+    let verified = viewport::apply_event(&ignored, "verify");
+    assert(verified.context_verified);
+    assert(display_list::render_display_list(&verified) == "[4-PANEL] ctx=CTX-PT-502 preset=SOFT(W400/L40) lps=Point3<Lps>(0 mm, 0 mm, 0 mm) ras=Point3<Ras>(0 mm, 0 mm, 0 mm)");
+}

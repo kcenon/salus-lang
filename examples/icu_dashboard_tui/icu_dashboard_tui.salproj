@@ -1,0 +1,6 @@
+// ADR-011 Phase 1 (Tier 0): 중환자실(ICU) 다중 베드 바이탈 모니터 대시보드 TUI 예제 프로젝트다.
+// 경보 우선순위(CRITICAL/WARN/NORMAL), 확인 후 재발생 경보 리셋, 한글(CJK) 표시 폭 계산,
+// 그리고 ANSI/텍스트 프레임 렌더링을 AST·MIR·LLVM 네이티브 세 엔진에서 검증한다.
+entry "main.sal";
+checks ".";
+requirements "icu_dashboard_tui.requirements.txt";

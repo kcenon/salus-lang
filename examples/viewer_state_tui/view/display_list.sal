@@ -1,0 +1,19 @@
+// 4패널 영상 뷰어의 결정적 표시 목록(Display List) 렌더러 모듈이다.
+// docs/04-dual-execution.md 및 ADR-011 원칙에 따라 세 실행기에서 바이트 단위로 동일한 표시 목록을 생성한다.
+module view.display_list;
+
+import view.viewport;
+
+// 현재 뷰어 상태로부터 결정적 4패널 표시 목록 요약 문자열을 생성한다.
+// 환자 맥락이 미검증 상태(context_verified == false)이면 모든 임상 좌표·프리셋을 숨기고
+// 가림 배너만 출력한다.
+#[req("REQ-VWR-001")]
+#[req("REQ-VWR-003")]
+export fn render_display_list(s: &viewport::ViewerState) -> str {
+    if !s.context_verified {
+        return f"[BLANKED] PATIENT CONTEXT UNVERIFIED ctx={s.context_id} - CLINICAL PANELS HIDDEN";
+    }
+    let lps = viewport::crosshair_lps(s);
+    let ras = viewport::crosshair_ras(s);
+    f"[4-PANEL] ctx={s.context_id} preset={s.preset_name}(W{s.window_w}/L{s.window_l}) lps={lps} ras={ras}"
+}
