@@ -1,0 +1,9 @@
+// 임상병리 검체 분석 및 희석·품질 관리 파이프라인 예제 프로젝트다.
+// 제네릭 구조체(Tagged<T>), Vec<T>(push/retain/remove/공유 순회), 클로저와 파이프(|>),
+// 튜플 분해, 구조체 갱신 리터럴(..base), &mut self 메서드, Option(T?, ??, ?.),
+// 그리고 질량·부피 단위 수량(mg, g, mcg, mL, L, mg/mL)을 한 프로젝트에서 시연한다.
+// 실행: compiler/prototype/build/salus run examples/lab_pipeline/main.sal
+// 검증: compiler/prototype/build/salus verify examples/lab_pipeline/lab_pipeline.salproj
+entry "main.sal";                              // 시작 소스이자 로컬 import(lab.*)의 모듈 뿌리다.
+checks ".";                                    // lab/ 하위 모듈 전체와 모든 #[test]를 세 엔진에서 대조한다.
+requirements "lab_pipeline.requirements.txt";  // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.

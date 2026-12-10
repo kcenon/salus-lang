@@ -1,0 +1,94 @@
+// HL7 v2 스타일 응급실 메시지 파싱·응답 및 병행 라우팅 시작 소스다.
+// 파싱 + PHI 격리 + ACK 감사 + 병렬 CPU 잡 + 가상 시계 기한 취소를 한 흐름으로 실행한다.
+// 실행: compiler/prototype/build/salus run examples/hl7_triage/main.sal
+// 검증: compiler/prototype/build/salus verify examples/hl7_triage/hl7_triage.salproj
+module hl7_triage;
+
+import hl7.parser;
+import hl7.triage;
+import hl7.router;
+
+async fn main() {
+    // 1) 정상 HL7 스타일 메시지와 잘못된 헤더 메시지를 파싱해 AA / AE ACK를 생성한다.
+    let valid_raw = "MSH|MSG-001|ADT_A01|SYNTHETIC-PT-99|STAT";
+    match parser::parse_message(valid_raw) {
+        Ok(env) => {
+            io::println(parser::build_ack(env.control_id, true));
+            io::println(f"event {env.event_type} severity={env.severity} bytes={env.payload_bytes}");
+        }
+        Err(_) => io::println(parser::build_ack("UNKNOWN", false)),
+    }
+    let bad_raw = "BAD|MSG-002|ADT_A01|SYNTHETIC-PT-00|ROUTINE";
+    match parser::parse_message(bad_raw) {
+        Ok(env) => io::println(parser::build_ack(env.control_id, true)),
+        Err(_) => io::println(parser::build_ack("MSG-002", false)),
+    }
+
+    // 2) 병렬 CPU 잡으로 3건의 트리아지 가중치 합계(20 + 80 + 45 = 145)를 계산한다.
+    let batch_score = router::score_batch_parallel().await;
+    io::println(f"parallel-weight {batch_score}");
+
+    // 3) ACK SLA 예산(Duration = 250 ms) 검사
+    io::println(f"sla-12ms {triage::meets_ack_sla(12[ms])}");
+
+    // 4) 가상 시계 기한 6에서는 두 대상 모두 완료(true, 2), 기한 3에서는 느린 대상이 취소된다(false, 1).
+    let (ok_full, count_full) = router::dispatch_with_deadline(6).await;
+    io::println(f"dispatch-6 completed={ok_full} delivered={count_full}");
+    let (ok_short, count_short) = router::dispatch_with_deadline(3).await;
+    io::println(f"dispatch-3 completed={ok_short} delivered={count_short}");
+}
+
+#[test]
+#[verifies("REQ-HL7-PARSE", "RC-HL7-PARSE")]
+fn parses_valid_envelope_and_rejects_malformed_messages() {
+    let ok = match parser::parse_message("MSH|C-10|ORU_R01|SYNTHETIC-1|URGENT") {
+        Ok(env) => env.control_id == "C-10" && env.event_type == "ORU_R01" && env.severity == "URGENT",
+        Err(_) => false,
+    };
+    assert(ok);
+    let bad_header = match parser::parse_message("PID|C-11|ORU_R01|SYNTHETIC-1|STAT") {
+        Err(parser::ParseError::BadHeader) => true,
+        _ => false,
+    };
+    assert(bad_header);
+    let missing = match parser::parse_message("MSH|C-12|ORU_R01") {
+        Err(parser::ParseError::MissingFields) => true,
+        _ => false,
+    };
+    assert(missing);
+    let empty_id = match parser::parse_message("MSH||ORU_R01|SYNTHETIC-1|STAT") {
+        Err(parser::ParseError::EmptyControlId) => true,
+        _ => false,
+    };
+    assert(empty_id);
+}
+
+#[test]
+#[verifies("REQ-HL7-ACK")]
+fn builds_aa_and_ae_acknowledgements() {
+    let aa = parser::build_ack("M-1", true);
+    let ae = parser::build_ack("M-2", false);
+    assert(aa == "MSA|AA|M-1");
+    assert(ae == "MSA|AE|M-2");
+}
+
+#[test]
+#[verifies("REQ-HL7-DISPATCH")]
+async fn computes_parallel_triage_weights() {
+    assert(triage::triage_weight("ADT_A01", "ROUTINE") == 20);
+    assert(triage::triage_weight("ORU_R01", "STAT") == 80);
+    assert(triage::triage_weight("ADT_A01", "URGENT") == 45);
+    let score = router::score_batch_parallel().await;
+    assert(score == 145);
+}
+
+#[test]
+#[verifies("REQ-HL7-SLA", "RC-HL7-SLA")]
+async fn enforces_ack_sla_and_deadline_cancellation() {
+    assert(triage::meets_ack_sla(250[ms]));
+    assert(!triage::meets_ack_sla(251[ms]));
+    let (full_ok, full_n) = router::dispatch_with_deadline(6).await;
+    assert(full_ok && full_n == 2);
+    let (short_ok, short_n) = router::dispatch_with_deadline(3).await;
+    assert(!short_ok && short_n == 1);
+}

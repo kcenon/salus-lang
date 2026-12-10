@@ -1,7 +1,7 @@
 module experiment.atomic;
 
 async fn write(cell: AtomicI32) {
-    cell.store(1);
+    cell.store(1); // 공유 원자 정수에 1을 기록한다.
 }
 
 async fn read(cell: AtomicI32, result: Channel<i32>) {
@@ -17,3 +17,8 @@ export async fn main() -> i32 { // --trace-result로 store-first와 load-first�
     }).await;
     result.recv().await
 }
+
+// AtomicI32의 실행 순서(스케줄) 의존성을 재현하는 최소 예제다.
+// 두 자식 태스크(write, read)가 task::scope 안에서 병행 실행되므로
+// --schedule store-first에서는 1, --schedule load-first에서는 0을 반환한다.
+// 스케줄 탐색(--explore-schedules)으로 두 결과를 모두 재현할 수 있다.

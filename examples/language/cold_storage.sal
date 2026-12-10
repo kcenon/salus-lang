@@ -1,10 +1,20 @@
+// 냉장고 온도 기록 예제다.
+// Salus의 온도 타입은 '온도점(f64[Cel])'과 '온도 차이(f64[K])'를 구분한다.
+// 두 온도점을 더하면 E_UNIT으로 컴파일이 거부되고, 온도점에 차이를 더하거나
+// 두 온도점을 빼서 차이를 구하는 연산만 허용된다.
+// 실행: compiler/prototype/build/salus run examples/language/cold_storage.sal
+// 검증: compiler/prototype/build/salus test --engines=both examples/language/cold_storage.sal
 module cold_storage;
 
+// 시작 온도점(before)과 종료 온도점(after)의 차이를 켈빈(K) 단위로 반환한다.
+// 온도가 올라가면 양수, 내려가면 음수 차이가 된다.
 fn warming(before: f64[Cel], after: f64[Cel]) -> f64[K] {
     // 같은 온도 눈금의 두 점을 빼면 온도 차이를 얻는다.
     after - before
 }
 
+// 온도 상승폭이 허용 한도(limit) 이상이면 검토 대상(true)으로 판정한다.
+// 사전 조건(pre)으로 음수 한도를 실행 시점에 차단한다.
 fn needs_review(start: f64[Cel], end: f64[Cel], limit: f64[K]) -> bool
 pre(limit >= 0[K])
 {
@@ -13,20 +23,24 @@ pre(limit >= 0[K])
 }
 
 fn main() {
+    // 섭씨 4도 온도점에 3K 상승폭을 더해 최종 온도점 7 Cel을 만든다.
     let start = 4[Cel];
     let end = start + 3[K];
+    // 다른 눈금(화씨)으로 바꿀 때는 반드시 `as`로 명시 환산해야 한다.
     let fahrenheit = end as f64[[degF]];
     io::println(f"end {end} ({fahrenheit})");
     io::println(f"change {warming(start, end)}");
     io::println(f"review {needs_review(start, end, 3[K])}");
 }
 
+// 상승과 하강 모두 부호 있는 온도 차이(K)로 계산되는지 확인한다.
 #[test]
 fn measures_signed_change() {
     assert(warming(4[Cel], 7[Cel]) == 3[K]);
     assert(warming(7[Cel], 4[Cel]) == -3[K]);
 }
 
+// 상승폭이 한도와 정확히 같을 때 경계값 포함 여부를 확인한다.
 #[test]
 fn includes_the_limit() {
     assert(needs_review(4[Cel], 7[Cel], 3[K]));

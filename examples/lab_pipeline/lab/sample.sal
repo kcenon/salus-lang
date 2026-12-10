@@ -1,0 +1,76 @@
+// 임상병리 검체 모델, 제네릭 결과 래퍼(Tagged<T>), 그리고 단위 안전한 시약 희석 계산 모듈이다.
+module lab.sample;
+
+// 단일 타입 인자 제네릭 구조체다. 어떤 타입의 값이든 배치 ID와 함께 묶어 보관한다.
+export struct Tagged<T> {
+    export batch_id: i32;
+    export payload: T;
+
+    // 공유 수신자(&self) 메서드는 소유권을 옮기지 않고 배치 번호만 읽는다.
+    fn id(&self) -> i32 {
+        self.batch_id
+    }
+}
+
+// 검체 1건의 메타데이터다. 메서드 수신자(&self, &mut self, self)의 차이를 보여 준다.
+export struct Specimen {
+    export code: str;
+    export urgent: bool;
+    export repeats: i32;
+
+    // 연관 함수(수신자 없음): 일반 우선순위 검체를 기본값으로 생성한다.
+    fn routine(code: str) -> Specimen {
+        Specimen { code, urgent: false, repeats: 0 }
+    }
+
+    // 배타 가변 수신자(&mut self): 재검 횟수를 1 증가시킨다.
+    fn mark_repeat(&mut self) {
+        self.repeats += 1;
+    }
+
+    // 값 수신자(self): 검체 소유권을 소비하고 최종 라벨 문자열을 돌려준다.
+    fn finalize(self) -> str {
+        let priority = if self.urgent {
+            "STAT"
+        } else {
+            "ROUTINE"
+        };
+        f"{self.code}[{priority}, repeats={self.repeats}]"
+    }
+}
+
+// 연관 함수, 갱신 리터럴(..base), &mut self, self 메서드를 한 흐름으로 실행해 최종 검체 라벨을 만든다.
+#[req("REQ-LAB-SUMMARY")]
+export fn format_stat_repeat(code: str) -> str {
+    let base = Specimen::routine(code);
+    var stat = Specimen { urgent: true, ..base };
+    stat.mark_repeat();
+    stat.finalize()
+}
+
+// 제네릭 구조체 Tagged<i32>를 생성하고 공유 수신자(&self) 메서드로 배치 번호를 읽는다.
+#[req("REQ-LAB-SUMMARY")]
+export fn tagged_batch_id(batch_id: i32, payload: i32) -> i32 {
+    let tagged = Tagged::<i32> { batch_id, payload };
+    tagged.id()
+}
+
+// 시약 질량(g)과 용매 부피(L)를 각각 mg과 mL로 명시 환산한 뒤 농도(f64[mg/mL])를 구한다.
+// 단위 차원이 컴파일 타임에 추적되므로 분자·분모를 뒤바꾸거나 단위를 섞으면 E_UNIT이 난다.
+#[req("REQ-LAB-DILUTION")]
+#[risk_control("RC-LAB-DILUTION", hazard = "HZ-LAB-WRONG-CONCENTRATION")]
+export fn dilution_mg_per_ml(solute_g: f64[g], solvent_l: f64[L]) -> f64[mg/mL]
+pre(solute_g >= 0[g] && solvent_l > 0[L])
+{
+    let mass_mg = solute_g as f64[mg];
+    let volume_ml = solvent_l as f64[mL];
+    mass_mg / volume_ml
+}
+
+// 마이크로그램(mcg = ug 별칭) 기준 표준 시약을 밀리그램(mg)으로 환산한다.
+#[req("REQ-LAB-DILUTION")]
+export fn microgram_to_milligram(dose: f64[ug]) -> f64[mg]
+pre(dose >= 0[ug])
+{
+    dose as f64[mg]
+}

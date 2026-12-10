@@ -283,6 +283,8 @@ Apple M1에서 수동 카운터로 작성한 타일 예제(`beba0a6`)의 4096×1
 
 [DICOM 루프백 실습](examples/dicom/README.md)은 Salus SCU와 SCP로 C-ECHO를 주고받고 로컬 CT 파일을 C-STORE로 전송하고 보관한다. 보관한 파일은 Study Root의 C-FIND로 조회하고 C-MOVE(별도 수신기로)나 C-GET(같은 연결로)으로 가져온다.
 
+다중 모듈 `.salproj` 도메인 예제 프로젝트는 네 가지다. [생체신호 조기경보 모니터](examples/vital_monitor/README.md)는 범위 타입·온도·혈압·의료 코드(LOINC·SNOMED CT·KCD-9)·PHI 비노출 감사와 위험 통제를, [임상병리 검체 분석 파이프라인](examples/lab_pipeline/README.md)은 제네릭 구조체·`Vec` 필터링·파이프(`|>`)·튜플·선택 값(`T?`)·희석 농도 단위를, [CT/MRI 3D 좌표 정합 검증기](examples/ct_registration/README.md)는 `Point3<Lps>`/`Point3<Ras>` 명시 변환·슬라이스 촬영 범위·`loop` 기반 랜드마크 QC를, [HL7 응급실 메시지 라우터](examples/hl7_triage/README.md)는 파이프 구분 메시지 파싱·PHI 격리·병렬 CPU 잡·가상 시계 기한 취소(`timeout_at`)를 세 실행기(`salus verify`)로 검증한다.
+
 직접 작성한 예제·구현·테스트의 설명 주석과 문서 문자열은 한국어로 쓴다. 함수명, 명령줄 옵션, 진단 코드는 소스와 실행 결과에서 같은 표기로 찾을 수 있게 원문을 쓴다.
 
 `examples/` 바로 아래의 Salus 소스 28개 중 25개는 시제품에서 실행한다. 소스의 한국어 주석에서 단위, 입력 경계, 잡의 배정·회수 순서와 기대 결과를 확인할 수 있다. 예를 들어 `salus test --engines=both examples/integers.sal`은 음수 정수 나눗셈을, 같은 명령에 `examples/windowed_jobs.sal`을 주면 한글·빈 필드의 바이트 수를 세 실행기에서 검증한다. [정수 예제](examples/integers.sal) · [입력 창을 둔 잡 예제](examples/windowed_jobs.sal)

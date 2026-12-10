@@ -12,3 +12,7 @@ export async fn main() {
         io::println(received);
     }).await;
 }
+
+// 구조적 동시성(task::scope)과 유한 버퍼 채널(channel::bounded)의 기본 동기화 예제다.
+// task::scope는 블록이 끝나기 전에 spawn한 모든 자식 태스크(produce)의 완료를 보장하므로
+// 고아 태스크가 남지 않고, 어떤 스케줄에서도 결정적으로 7을 출력한다.

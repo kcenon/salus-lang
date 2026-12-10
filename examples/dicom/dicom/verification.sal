@@ -1,3 +1,6 @@
+// DICOM Verification Service Class(C-ECHO) SCU/SCP 및 A-ABORT 공통 헬퍼 모듈이다.
+// Verification SOP Class(1.2.840.10008.1.1) 협상, C-ECHO-RQ/RSP Message ID 대조,
+// 그리고 정상 A-RELEASE 종료 흐름을 구현한다.
 module dicom.verification;
 
 import dicom.wire;

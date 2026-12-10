@@ -1,0 +1,31 @@
+// CT/MRI 슬라이스 간격 검증 및 촬영 범위(mm -> cm) 계산 모듈이다.
+// 사용자 정의 오류 열거형(GeometryError)과 Result/? 전파 패턴을 시연한다.
+module geo.slice;
+
+// 슬라이스 기하 검증에서 발생할 수 있는 오류 종류다.
+export enum GeometryError {
+    EmptySeries,
+    NonPositiveSpacing,
+}
+
+// 슬라이스 수(count)와 슬라이스 간격(spacing_mm)으로 전체 촬영 길이(f64[mm])를 계산한다.
+// 슬라이스가 1장 미만이면 EmptySeries, 간격이 0 이하이면 NonPositiveSpacing을 반환한다.
+#[req("REQ-GEO-SLICE")]
+export fn series_span_mm(count: i32, spacing: f64[mm]) -> Result<f64[mm], GeometryError> {
+    if count <= 0 {
+        return Err(GeometryError::EmptySeries);
+    }
+    if spacing <= 0[mm] {
+        return Err(GeometryError::NonPositiveSpacing);
+    }
+    let steps = (count - 1) as f64;
+    Ok(spacing * steps)
+}
+
+// 전체 촬영 길이를 센티미터(f64[cm]) 단위로 명시 환산한다.
+// `?` 연산자로 series_span_mm의 GeometryError를 호출자에게 그대로 전파한다.
+#[req("REQ-GEO-SLICE")]
+export fn series_span_cm(count: i32, spacing: f64[mm]) -> Result<f64[cm], GeometryError> {
+    let span_mm = series_span_mm(count, spacing)?;
+    Ok(span_mm as f64[cm])
+}

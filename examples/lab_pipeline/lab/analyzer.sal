@@ -1,0 +1,67 @@
+// 검체 측정값 보정 파이프라인과 Vec<i32> 기반 품질 필터링 모듈이다.
+// constexpr fn, 모듈 상수, 이름 있는 인자/기본값, 파이프(|>), 클로저, 튜플 반환을 시연한다.
+module lab.analyzer;
+
+// 컴파일 타임에 평가되는 상수 함수다.
+constexpr fn double_margin(base: i32) -> i32 {
+    base * 2
+}
+
+// 측정값 유효 범위 상수다. 컴파일 시점에 double_margin(100) = 200으로 계산된다.
+export const MIN_VALID: i32 = 10;
+
+export const MAX_VALID: i32 = double_margin(100);
+
+// 기본값(offset = 0)과 이름 있는 인자를 지원하는 영점 보정 함수다.
+#[req("REQ-LAB-PIPE")]
+export fn add_offset(value: i32, offset: i32 = 0) -> i32 {
+    value + offset
+}
+
+// 배율(factor = 1)을 곱하는 보정 함수다. 파이프(|>)의 다음 단계로 연결한다.
+#[req("REQ-LAB-PIPE")]
+export fn scale_reading(value: i32, factor: i32 = 1) -> i32 {
+    value * factor
+}
+
+// 원시 측정값에 영점 보정(+2)과 배율 보정(*2)을 파이프 연산자(|>)로 순차 적용한다.
+#[req("REQ-LAB-PIPE")]
+export fn calibrate(raw: i32) -> i32 {
+    raw |> add_offset(offset: 2) |> scale_reading(factor: 2)
+}
+
+// 고정 길이 배열의 원시 측정값을 보정한 뒤 Vec<i32>에 담고,
+// retain 클로저로 유효 범위(MIN_VALID..=MAX_VALID) 밖의 이상치를 제거한다.
+// 반환값은 (유효 건수, 유효 합계) 튜플이다.
+#[req("REQ-LAB-FILTER")]
+export fn filter_and_sum(raw_samples: [i32; 5]) -> (i32, i32) {
+    var readings = Vec::<i32>::new();
+    for raw in raw_samples {
+        readings.push(calibrate(raw));
+    }
+    // 비캡처 클로저로 유효 범위 안의 값만 남긴다.
+    readings.retain(|v: i32| v >= 10 && v <= 200);
+
+    var sum: i32 = 0;
+    // Vec은 소유권을 유지한 채 공유 참조(&readings)로 순회한다.
+    for value in &readings {
+        sum += value;
+    }
+    (readings.len(), sum)
+}
+
+// 앞쪽 교정용 더미 원소(인덱스 0)를 remove(0)으로 버리고 남은 첫 유효값을 반환한다.
+// 남은 원소가 없으면 None을 돌려준다.
+#[req("REQ-LAB-FILTER")]
+export fn drop_calibration_head(a: i32, b: i32, c: i32) -> i32? {
+    var v = Vec::<i32>::new();
+    v.push(a);
+    v.push(b);
+    v.push(c);
+    let _ = v.remove(0);
+    if v.len() > 0 {
+        Some(v[0])
+    } else {
+        None
+    }
+}

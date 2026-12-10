@@ -1,3 +1,6 @@
+// DICOM Study Root C-MOVE 목적지 표 관리 및 C-MOVE/C-GET 하위 C-STORE 집계 모듈이다.
+// C-MOVE는 등록된 AE Title 목적지로 별도 Storage Association을 열어 전송하고, C-GET은 동일 연결로 역전송한다.
+// 완료·실패·경고 수와 실패 UID 목록을 합산해 최종 상태(0x0000, 0xB000, 0xC001 등)를 결정한다.
 module dicom.retrieve;
 
 import dicom.wire;

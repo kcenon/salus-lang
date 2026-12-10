@@ -1,10 +1,18 @@
+// 검사 기록 분류 예제다.
+// 열거형(enum), while let, if let, let ... else, 그리고 가드(if)가 붙은 전수 match를
+// 조합해 표준 입력의 검사 로그를 상태별로 분류하는 흐름을 보여 준다.
+// 실행: printf 'SCAN|PASS\nSCAN|BUSY\nEND\n' | compiler/prototype/build/salus run examples/language/inspection_log.sal
+// 검증: compiler/prototype/build/salus test --engines=both examples/language/inspection_log.sal
 module inspection_log;
 
+// 입력 스트림의 한 줄 또는 EOF(End)를 표현하는 열거형이다.
 enum Entry {
     End,
     Line(str),
 }
 
+// 표준 입력에서 한 줄을 읽어 CRLF/LF 개행을 제거한 Entry로 반환한다.
+// io::read_line()은 EOF에서 빈 문자열("")을 돌려준다.
 fn next_entry() -> Entry {
     let raw = io::read_line();
     if raw == "" {
@@ -13,10 +21,15 @@ fn next_entry() -> Entry {
     Entry::Line(text::field(text::field(raw, "\r\n", 0), "\n", 0))
 }
 
+// 파이프('|')로 구분된 레코드에서 SCAN 항목만 골라 처리 상태를 결정한다.
+// allow_retry가 true일 때만 첫 BUSY를 retry로 보내고, 이후에는 hold로 보낸다.
 fn decision(line: str, allow_retry: bool) -> str {
+    // 첫 필드가 "SCAN"이 아니면 조기 반환으로 무시한다.
     let "SCAN" = text::field(line, "|", 0) else {
         return "ignored";
     };
+    // 두 번째 필드의 응답 코드를 패턴 매칭으로 분류한다.
+    // 문자열 match는 나머지 분기(_)가 없으면 E_MATCH로 거부된다.
     match text::field(line, "|", 1) {
         "OK" | "PASS" => "accepted",
         "BUSY" if allow_retry => "retry",
@@ -27,7 +40,9 @@ fn decision(line: str, allow_retry: bool) -> str {
 
 fn main() {
     var allow_retry = true;
+    // Entry::Line이 나오는 동안 반복하고, Entry::End(EOF)면 루프를 종료한다.
     while let Entry::Line(line) = next_entry() {
+        // 빈 줄은 건너뛰고, "END" 표지를 만나면 뒤의 줄을 읽지 않고 즉시 멈춘다.
         if let "" = line {
             continue;
         }
@@ -44,12 +59,14 @@ fn main() {
     io::println("done");
 }
 
+// 가드 분기("BUSY" if allow_retry)가 일반 분기("BUSY")보다 먼저 평가되는지 확인한다.
 #[test]
 fn uses_the_guard_before_the_fallback() {
     assert(decision("SCAN|BUSY", true) == "retry");
     assert(decision("SCAN|BUSY", false) == "hold");
 }
 
+// 대소문자 구분과 접두사 필터링("SCAN" 외 레코드 무시)을 확인한다.
 #[test]
 fn classifies_exact_codes() {
     assert(decision("SCAN|OK", false) == "accepted");

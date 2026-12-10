@@ -1,0 +1,28 @@
+// 3D 의료 영상 좌표계(LPS vs RAS) 변환과 랜드마크 정합 오차 계산 모듈이다.
+// Salus는 Point3<Lps>와 Point3<Ras>를 서로 다른 타입으로 취급하므로,
+// 좌표계를 섞어 거리를 계산하려고 하면 실행 전 검사 단계에서 E_SPACE로 거부된다.
+module geo.space;
+
+// RAS 좌표계의 점을 DICOM 표준 LPS 좌표계로 명시 변환한다(X, Y 부호 반전).
+#[req("REQ-GEO-SPACE")]
+#[risk_control("RC-GEO-SPACE", hazard = "HZ-GEO-LR-FLIP")]
+export fn ras_to_lps(p: Point3<Ras>) -> Point3<Lps> {
+    Affine::<Ras, Lps>::flip_xy() * p
+}
+
+// LPS 기준점(target)과 RAS 측정점(measured) 사이의 정합 오차(f64[mm])를 계산한다.
+// measured를 먼저 LPS로 변환한 뒤에만 distance()를 호출할 수 있다.
+#[req("REQ-GEO-SPACE")]
+#[risk_control("RC-GEO-SPACE", hazard = "HZ-GEO-LR-FLIP")]
+export fn registration_error_mm(target: Point3<Lps>, measured: Point3<Ras>) -> f64[mm] {
+    let aligned = ras_to_lps(measured);
+    target.distance(aligned)
+}
+
+// 두 점의 정합 오차가 허용 한도(tolerance_mm) 이하인지 판정한다.
+#[req("REQ-GEO-SPACE")]
+export fn within_tolerance(target: Point3<Lps>, measured: Point3<Ras>, tolerance: f64[mm]) -> bool
+pre(tolerance >= 0[mm])
+{
+    registration_error_mm(target, measured) <= tolerance
+}

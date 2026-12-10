@@ -1,3 +1,6 @@
+// DICOM PS3.7 DIMSE Command Set 및 P-DATA-TF PDV 분할·재조립 모듈이다.
+// 명령 집합은 협상된 전송 구문과 무관하게 항상 Implicit VR Little Endian으로 인코딩·디코딩하며,
+// 여러 PDV/PDU에 걸쳐 분할된 명령 스트림을 문맥 ID 기준으로 재조립한다.
 module dicom.dimse;
 
 import dicom.wire;

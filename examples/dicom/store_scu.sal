@@ -1,3 +1,7 @@
+// DICOM CT Image Storage(C-STORE) 요청기(SCU) 진입 소스다.
+// 표준 입력으로 1행 포트, 2행 Called AE Title, 3행 로컬 PS3.10 CT 파일 경로를 받아
+// 데이터셋을 검증·적재한 뒤 루프백 SCP로 C-STORE-RQ를 전송한다.
+// 실행: printf '12345\nSALUS\n/tmp/input.dcm\n' | compiler/prototype/build/salus run --engine mir examples/dicom/store_scu.sal
 module store_scu;
 
 import dicom.wire;
@@ -5,6 +9,7 @@ import dicom.dataset;
 import dicom.storage;
 
 fn main() {
+    // 표준 입력에서 대상 포트, Called AE Title, 전송할 PS3.10 파일 경로를 읽는다.
     let port = wire::read_port();
     let title = wire::read_called_title();
     let path = wire::input_line();
@@ -12,12 +17,15 @@ fn main() {
         io::println("invalid endpoint or file");
         return;
     }
+    // 지원 프로필의 최대 데이터셋 크기(1,044,480바이트) 버퍼를 할당하고 파일을 읽는다.
     let image = bytes::new(dataset::maximum_dataset());
     let file_image = dataset::load(path, image);
     if file_image.error != 0 {
+        // PS3.10 헤더 오류, 미지원 전송 구문, 크기 초과 등의 검증 실패를 보고한다.
         io::println(f"invalid DICOM file {file_image.error}");
         return;
     }
+    // 3초 제한으로 루프백 연결을 열고 협상 결과에 따라 필요 시 Implicit VR 변환 후 전송한다.
     let stream = tcp::connect_loopback_plaintext(port, 3000);
     let id: i32 = 51966;
     let status = storage::send(stream, title, id, image, file_image.instance, file_image.explicit);

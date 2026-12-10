@@ -1,2 +1,6 @@
-entry "echo_scp.sal";
-checks ".";
+// DICOM 루프백 실습 프로젝트 정의다.
+// Verification(C-ECHO), CT Image Storage(C-STORE), Study Root Query/Retrieve(C-FIND/C-MOVE/C-GET)
+// 모듈과 진입 소스를 같은 모듈 뿌리에서 검사하고, salus verify로 32건의 단위 테스트를 세 엔진에서 대조한다.
+// 자세한 실행 방법은 examples/dicom/README.md를 참고한다.
+entry "echo_scp.sal"; // 대표 시작 소스다. 다른 SCU/SCP 진입 파일도 같은 디렉터리를 모듈 뿌리로 쓴다.
+checks ".";           // 이 디렉터리와 dicom/ 하위 모듈 전체를 검사하고 모든 #[test]를 실행한다.

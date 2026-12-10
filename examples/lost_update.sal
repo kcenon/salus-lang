@@ -17,3 +17,8 @@ export async fn main() -> i32 {
     assert(count == 2);
     count
 }
+
+// 잃어버린 갱신(lost update) 경쟁 조건을 스케줄 탐색으로 검출하는 예제다.
+// `load()`와 `store()`가 분리되어 있으므로 기본 순차 스케줄에서는 2가 되어 통과하지만,
+// `salus run --engine mir --explore-schedules examples/lost_update.sal`을 실행하면
+// 두 태스크가 모두 0을 읽고 1을 쓰는 스케줄을 찾아내 17행의 단언 실패를 재현 경로와 함께 보고한다.
