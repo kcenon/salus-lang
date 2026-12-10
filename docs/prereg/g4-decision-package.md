@@ -10,9 +10,9 @@
   - 요구사항–시험–MIR 결정 커버리지 추적 매트릭스(`#68`)
   - 조정 CLI 사용 사양·과업 점검 결과 및 대표 사용자 형성 평가 미수행("측정하지 않음") 잔여 사용 위험 이관서(`usability/handoff.json`)
 - **CVD·패치·결함 통지 및 지원 기간 (`#72`, FD&C Act §524B 대응)**:
-  - 조율된 취약점 공개(CVD) 접수 창구 및 48시간 초기 확인, 치명적 취약점 정기 주기 외 긴급 패치, 일반 취약점 분기 정기 패치
+  - 공개 정책·접수 창구 안내: [SECURITY.md](../../SECURITY.md) (48시간 초기 확인, 치명·높음 긴급 패치, 일반 분기 패치, v1 최소 3년 보안 지원)
   - SBOM(`sbom.cdx.json`)에 모든 SOUP 구성 요소의 `support_status`와 `eol_date`를 포함(`tools/salus_sbom_provenance.py`, `#67`)
-  - v1 릴리스 최소 보안 지원 기간: 출시일로부터 3년(상세 종료일은 `kcenon` 출시 시 고정)
+  - 모의 결함 접수·영향 버전 식별·통지·수정판 검증 연습 완료: `python3 -IB tools/cvd_drill.py` (`CVD-DRILL-2026-001`, 계약 시험 `tests/prototype/test_cvd_drill.py`)
 
 ## 2. 외부 검토 패키지 및 기록 양식 (`#73`, G4 ①·③·④)
 
