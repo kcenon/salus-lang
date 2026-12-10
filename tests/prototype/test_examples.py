@@ -252,6 +252,12 @@ INVENTORY = {
     "dicom_mwl/main.sal": "run",
     "dicom_mwl/mwl/worklist.sal": "library",
     "dicom_mwl/mwl/reconcile.sal": "library",
+    "dicom_stgcmt/README.md": "docs",
+    "dicom_stgcmt/dicom_stgcmt.salproj": "project",
+    "dicom_stgcmt/dicom_stgcmt.requirements.txt": "requirements",
+    "dicom_stgcmt/main.sal": "run",
+    "dicom_stgcmt/stgcmt/protocol.sal": "library",
+    "dicom_stgcmt/stgcmt/recovery.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
@@ -681,6 +687,22 @@ RUNS = (
          "audit:mwl.reconcile decision=QUARANTINED_DUPLICATE_ORDER acc=ACC-2026-003\n"
          "audit:mwl.reconcile decision=REJECTED_MODALITY_MISMATCH acc=ACC-2026-004 sps=SPS-1004\n"
          "audit:mwl.reconcile decision=REJECTED_PATIENT_ID_MISMATCH acc=ACC-2026-004 sps=SPS-1004\n")),
+    Run("dicom-stgcmt", "DICOM Storage Commitment 영속 fsync 판정·지연 응답·부분 실패·재시작 복구를 세 엔진에서 대조한다",
+        "examples/dicom_stgcmt/README.md", "examples/dicom_stgcmt/main.sal",
+        (0, "STGCMT SOP=1.2.840.10008.1.20.1 INST=1.2.840.10008.1.20.1.1\n"
+            "SCENARIO delayed_full_commit: phase=DELAYED_RESOLVED event=1 committed=3 failed=0 delete=ALLOW_ALL\n"
+            "SCENARIO partial_failure: phase=PARTIAL_RESOLVED event=2 committed=1 failed=2 delete=HOLD\n"
+            "PARTIAL_DELETE_GATE: i1=true i2=false i3=false\n"
+            "SCENARIO expired_delay: phase=EXPIRED_RETRY_NEEDED event=2 committed=0 failed=3 delete=HOLD\n"
+            "SCENARIO restart_full_recovery: phase=RECOVERED_AFTER_BOOT event=1 committed=3 failed=0 delete=ALLOW_ALL\n"
+            "SCENARIO restart_partial_recovery: phase=RECOVERED_AFTER_BOOT event=2 committed=1 failed=2 delete=HOLD\n"
+            "SCENARIO duplicate_reply: phase=DUPLICATE_IGNORED event=1 committed=3 failed=0 delete=HOLD\n",
+         "audit:stgcmt.recovery phase=DELAYED_RESOLVED tx=2.25.901.1 elapsed=140\n"
+         "audit:stgcmt.recovery phase=PARTIAL_RESOLVED tx=2.25.902.1 committed=1 failed=2\n"
+         "audit:stgcmt.recovery phase=EXPIRED_RETRY_NEEDED tx=2.25.901.1 elapsed=350\n"
+         "audit:stgcmt.recovery phase=RECOVERED_AFTER_BOOT tx=2.25.901.1 committed=3 failed=0\n"
+         "audit:stgcmt.recovery phase=RECOVERED_AFTER_BOOT tx=2.25.902.1 committed=1 failed=2\n"
+         "audit:stgcmt.recovery phase=DUPLICATE_IGNORED tx=2.25.901.1\n")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -787,6 +809,7 @@ MEDOPS_TUI = "examples/med_ops_tui/med_ops_tui.salproj"
 ICU_TUI = "examples/icu_dashboard_tui/icu_dashboard_tui.salproj"
 VIEWER_TUI = "examples/viewer_state_tui/viewer_state_tui.salproj"
 DICOM_MWL = "examples/dicom_mwl/dicom_mwl.salproj"
+DICOM_STGCMT = "examples/dicom_stgcmt/dicom_stgcmt.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -1056,6 +1079,13 @@ LIBRARIES = (
             (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/dicom_mwl/mwl/reconcile.sal",
                                                                "mwl.worklist",
                                                                "examples/dicom_mwl/mwl/mwl/worklist.sal"))),
+    Library("dicom-stgcmt-protocol", "DICOM Storage Commitment 영속 판정 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/dicom_stgcmt/README.md", "examples/dicom_stgcmt/stgcmt/protocol.sal", DICOM_STGCMT, QUIET),
+    Library("dicom-stgcmt-recovery", "DICOM Storage Commitment 지연·재시작 복구 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/dicom_stgcmt/README.md", "examples/dicom_stgcmt/stgcmt/recovery.sal", DICOM_STGCMT,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/dicom_stgcmt/stgcmt/recovery.sal",
+                                                               "stgcmt.protocol",
+                                                               "examples/dicom_stgcmt/stgcmt/stgcmt/protocol.sal"))),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -2061,6 +2091,52 @@ PROJECT_COMMANDS = (
                 "passed test_rejects_unbounded_wildcard_and_empty_query ($ROOT/examples/dicom_mwl/mwl/worklist.sal:177)\n"
                 "passed test_date_range_and_korean_prefix_matching ($ROOT/examples/dicom_mwl/mwl/worklist.sal:213)\n"
                 "5 passed, 0 failed, 0 errors\n", "")),
+    Command("project-dicom-stgcmt", "dicom_stgcmt.salproj의 경로를 JSON으로 푼다",
+            "examples/dicom_stgcmt/dicom_stgcmt.salproj", ("project", DICOM_STGCMT),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/dicom_stgcmt/main.sal",'
+                '"checks":"$JSON_ROOT/examples/dicom_stgcmt/",'
+                '"requirements":"$JSON_ROOT/examples/dicom_stgcmt/dicom_stgcmt.requirements.txt"}\n', "")),
+    Command("project-check-dicom-stgcmt", "dicom_stgcmt.salproj 형식을 조용히 확인한다",
+            "examples/dicom_stgcmt/dicom_stgcmt.salproj", ("project", "--check", DICOM_STGCMT), QUIET),
+    Command("verify-dicom-stgcmt", "dicom_stgcmt 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/dicom_stgcmt/README.md", ("verify", DICOM_STGCMT),
+            (0, "RC-STGCMT-DELETE-GATE [risk_control, hazard=HAZ-STGCMT-PREMATURE-DELETE]\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:135:11 can_delete_local_instance\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:164:4 test_partial_failure_blocks_deletion_of_failed_instance_only\n"
+                "RC-STGCMT-FSYNC [risk_control, hazard=HAZ-STGCMT-VOLATILE-ACK]\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:39:11 evaluate_instance\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:146:4 test_unflushed_instance_is_never_committed\n"
+                "RC-STGCMT-PARTIAL [risk_control, hazard=HAZ-STGCMT-PARTIAL-LOSS]\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:83:11 build_event_report\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:164:4 test_partial_failure_blocks_deletion_of_failed_instance_only\n"
+                "RC-STGCMT-RECOVERY [risk_control, hazard=HAZ-STGCMT-ORPHAN-TX]\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:53:11 reconcile_event_report\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:134:4 test_delayed_reply_within_window_and_expired_retry\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:163:4 test_restart_recovery_and_duplicate_idempotency\n"
+                "REQ-STGCMT-DELAYED [requirement]\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:38:11 phase_label\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:53:11 reconcile_event_report\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:134:4 test_delayed_reply_within_window_and_expired_retry\n"
+                "REQ-STGCMT-FSYNC [requirement]\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:8:11 sop_class_uid\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:14:11 sop_instance_uid\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:39:11 evaluate_instance\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:146:4 test_unflushed_instance_is_never_committed\n"
+                "REQ-STGCMT-PARTIAL [requirement]\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:54:11 status_code\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:65:11 is_committed_code\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:83:11 build_event_report\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:135:11 can_delete_local_instance\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:164:4 test_partial_failure_blocks_deletion_of_failed_instance_only\n"
+                "REQ-STGCMT-RESTART [requirement]\n"
+                "  implementation $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:53:11 reconcile_event_report\n"
+                "  test $ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:163:4 test_restart_recovery_and_duplicate_idempotency\n"
+                "8 IDs, 0 issues (static links)\n"
+                "passed test_unflushed_instance_is_never_committed ($ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:146)\n"
+                "passed test_partial_failure_blocks_deletion_of_failed_instance_only ($ROOT/examples/dicom_stgcmt/stgcmt/protocol.sal:164)\n"
+                "passed test_delayed_reply_within_window_and_expired_retry ($ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:134)\n"
+                "passed test_restart_recovery_and_duplicate_idempotency ($ROOT/examples/dicom_stgcmt/stgcmt/recovery.sal:163)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -2112,6 +2188,7 @@ CANONICAL = (
     "icu_dashboard_tui/main.sal", "icu_dashboard_tui/tui_app.sal", "icu_dashboard_tui/dash/beds.sal", "icu_dashboard_tui/dash/layout.sal",
     "viewer_state_tui/main.sal", "viewer_state_tui/tui_app.sal", "viewer_state_tui/view/viewport.sal", "viewer_state_tui/view/display_list.sal",
     "dicom_mwl/main.sal", "dicom_mwl/mwl/worklist.sal", "dicom_mwl/mwl/reconcile.sal",
+    "dicom_stgcmt/main.sal", "dicom_stgcmt/stgcmt/protocol.sal", "dicom_stgcmt/stgcmt/recovery.sal",
 )
 
 
@@ -2370,7 +2447,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 24)
+        self.assertEqual(len(rows), 25)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

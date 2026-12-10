@@ -1,0 +1,194 @@
+// DICOM Storage Commitment 응답 지연·재시작 복구 상태 머신 모듈이다.
+// N-ACTION 접수 후 비동기 N-EVENT-REPORT 지연 도착, 중복 도착, 타임아웃 재시도,
+// 그리고 프로세스 재시작 뒤 저널 재생을 결정적으로 검증한다.
+module stgcmt.recovery;
+
+import stgcmt.protocol;
+
+// 저널에 영속 기록되는 Storage Commitment 트랜잭션 상태다.
+export enum TxPhase {
+    Pending, // N-ACTION 접수, N-EVENT-REPORT 대기 중
+    DelayedResolved, // 지연 도착한 N-EVENT-REPORT로 정상 대조 완료
+    PartialResolved, // 일부 실패가 포함된 N-EVENT-REPORT로 대조 완료
+    RecoveredAfterBoot, // 프로세스 재시작 후 저널 재생으로 복구·확정 완료
+    DuplicateIgnored, // 이미 종결된 트랜잭션에 대한 중복 N-EVENT-REPORT 무시
+    ExpiredRetryNeeded, // 최대 지연 한도 초과 -> 모달리티 재요청 필요(로컬 삭제 금지)
+}
+
+// 저널 트랜잭션 레코드다.
+export struct JournalEntry {
+    export transaction_uid: str;
+    export created_tick: i32;
+    export max_delay_ticks: i32;
+    export already_resolved: bool;
+    export restarted_before_reply: bool;
+}
+
+// 복구/대조 결과 요약이다.
+export struct RecoveryOutcome {
+    export phase_code: str;
+    export transaction_uid: str;
+    export event_type_id: i32;
+    export committed_count: i32;
+    export failed_count: i32;
+    export allow_delete_all: bool;
+}
+
+#[req("REQ-STGCMT-DELAYED")]
+export fn phase_label(p: TxPhase) -> str {
+    match p {
+        TxPhase::Pending => "PENDING",
+        TxPhase::DelayedResolved => "DELAYED_RESOLVED",
+        TxPhase::PartialResolved => "PARTIAL_RESOLVED",
+        TxPhase::RecoveredAfterBoot => "RECOVERED_AFTER_BOOT",
+        TxPhase::DuplicateIgnored => "DUPLICATE_IGNORED",
+        TxPhase::ExpiredRetryNeeded => "EXPIRED_RETRY_NEEDED",
+    }
+}
+
+// 지연 도착 또는 재시작 뒤 도착한 N-EVENT-REPORT를 저널과 대조한다.
+#[req("REQ-STGCMT-DELAYED")]
+#[req("REQ-STGCMT-RESTART")]
+#[risk_control("RC-STGCMT-RECOVERY", hazard = "HAZ-STGCMT-ORPHAN-TX")]
+export fn reconcile_event_report(
+    journal: &JournalEntry,
+    report: &protocol::BatchCommitReport,
+    reply_tick: i32,
+) -> RecoveryOutcome {
+    if journal.already_resolved {
+        trace::audit(
+            f"stgcmt.recovery phase=DUPLICATE_IGNORED tx={journal.transaction_uid}",
+        );
+        return RecoveryOutcome {
+            phase_code: phase_label(TxPhase::DuplicateIgnored),
+            transaction_uid: journal.transaction_uid,
+            event_type_id: report.event_type_id,
+            committed_count: report.committed_count,
+            failed_count: report.failed_count,
+            allow_delete_all: false,
+        };
+    }
+
+    let elapsed = reply_tick - journal.created_tick;
+    if elapsed > journal.max_delay_ticks && !journal.restarted_before_reply {
+        trace::audit(
+            f"stgcmt.recovery phase=EXPIRED_RETRY_NEEDED tx={journal.transaction_uid} elapsed={elapsed}",
+        );
+        return RecoveryOutcome {
+            phase_code: phase_label(TxPhase::ExpiredRetryNeeded),
+            transaction_uid: journal.transaction_uid,
+            event_type_id: 2,
+            committed_count: 0,
+            failed_count: 3,
+            allow_delete_all: false,
+        };
+    }
+
+    let tx_matches = journal.transaction_uid == report.transaction_uid;
+    let all_committed = tx_matches && report.event_type_id == 1 && report.failed_count == 0;
+
+    if journal.restarted_before_reply {
+        trace::audit(
+            f"stgcmt.recovery phase=RECOVERED_AFTER_BOOT tx={journal.transaction_uid} committed={report.committed_count} failed={report.failed_count}",
+        );
+        return RecoveryOutcome {
+            phase_code: phase_label(TxPhase::RecoveredAfterBoot),
+            transaction_uid: journal.transaction_uid,
+            event_type_id: report.event_type_id,
+            committed_count: report.committed_count,
+            failed_count: report.failed_count,
+            allow_delete_all: all_committed,
+        };
+    }
+
+    if !all_committed {
+        trace::audit(
+            f"stgcmt.recovery phase=PARTIAL_RESOLVED tx={journal.transaction_uid} committed={report.committed_count} failed={report.failed_count}",
+        );
+        return RecoveryOutcome {
+            phase_code: phase_label(TxPhase::PartialResolved),
+            transaction_uid: journal.transaction_uid,
+            event_type_id: report.event_type_id,
+            committed_count: report.committed_count,
+            failed_count: report.failed_count,
+            allow_delete_all: false,
+        };
+    }
+
+    trace::audit(
+        f"stgcmt.recovery phase=DELAYED_RESOLVED tx={journal.transaction_uid} elapsed={elapsed}",
+    );
+    RecoveryOutcome {
+        phase_code: phase_label(TxPhase::DelayedResolved),
+        transaction_uid: journal.transaction_uid,
+        event_type_id: report.event_type_id,
+        committed_count: report.committed_count,
+        failed_count: report.failed_count,
+        allow_delete_all: true,
+    }
+}
+
+#[test]
+#[verifies("REQ-STGCMT-DELAYED")]
+#[verifies("RC-STGCMT-RECOVERY")]
+fn test_delayed_reply_within_window_and_expired_retry() {
+    let ok = protocol::InstanceDurableState {
+        sop_instance_uid: "2.25.102.10",
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: true,
+        checksum_valid: true,
+    };
+    let rep = protocol::build_event_report("2.25.910.1", &ok, &ok, &ok);
+
+    let j_delayed = JournalEntry {
+        transaction_uid: "2.25.910.1",
+        created_tick: 100,
+        max_delay_ticks: 300,
+        already_resolved: false,
+        restarted_before_reply: false,
+    };
+    let out1 = reconcile_event_report(&j_delayed, &rep, 280);
+    assert(out1.phase_code == "DELAYED_RESOLVED");
+    assert(out1.allow_delete_all);
+
+    let out2 = reconcile_event_report(&j_delayed, &rep, 500);
+    assert(out2.phase_code == "EXPIRED_RETRY_NEEDED");
+    assert(!out2.allow_delete_all);
+}
+
+#[test]
+#[verifies("REQ-STGCMT-RESTART")]
+#[verifies("RC-STGCMT-RECOVERY")]
+fn test_restart_recovery_and_duplicate_idempotency() {
+    let ok = protocol::InstanceDurableState {
+        sop_instance_uid: "2.25.102.20",
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: true,
+        checksum_valid: true,
+    };
+    let rep = protocol::build_event_report("2.25.920.1", &ok, &ok, &ok);
+
+    let j_boot = JournalEntry {
+        transaction_uid: "2.25.920.1",
+        created_tick: 10,
+        max_delay_ticks: 300,
+        already_resolved: false,
+        restarted_before_reply: true,
+    };
+    let out_boot = reconcile_event_report(&j_boot, &rep, 450);
+    assert(out_boot.phase_code == "RECOVERED_AFTER_BOOT");
+    assert(out_boot.allow_delete_all);
+
+    let j_done = JournalEntry {
+        transaction_uid: "2.25.920.1",
+        created_tick: 10,
+        max_delay_ticks: 300,
+        already_resolved: true,
+        restarted_before_reply: false,
+    };
+    let out_dup = reconcile_event_report(&j_done, &rep, 460);
+    assert(out_dup.phase_code == "DUPLICATE_IGNORED");
+    assert(!out_dup.allow_delete_all);
+}
