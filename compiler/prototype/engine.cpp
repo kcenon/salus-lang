@@ -287,13 +287,14 @@ const Type& leaf_type(const Type& type) {
 }
 
 bool is_live_handle(Kind kind) {
-    return kind == Kind::Bytes || kind == Kind::TcpListener || kind == Kind::TcpStream;
+    return kind == Kind::Bytes || kind == Kind::TcpListener || kind == Kind::TcpStream || kind == Kind::Terminal;
 }
 
 std::optional<Kind> live_handle_type(std::string_view name) {
     if (name == "Bytes") return Kind::Bytes;
     if (name == "TcpListener") return Kind::TcpListener;
     if (name == "TcpStream") return Kind::TcpStream;
+    if (name == "Terminal") return Kind::Terminal;
     return std::nullopt;
 }
 
@@ -534,6 +535,7 @@ std::string type_text(const Type& t) {
     case Kind::Bytes: return "Bytes";
     case Kind::TcpListener: return "TcpListener";
     case Kind::TcpStream: return "TcpStream";
+    case Kind::Terminal: return "Terminal";
     case Kind::Range:
         return "Range<i32>";
     case Kind::JobPriority:
@@ -2214,7 +2216,7 @@ private:
     static void require_user_structure_name(const std::string& name, Position pos) {
         static const std::unordered_set<std::string> builtin_names = {
             "void", "f64", "f32", "i32", "i64", "u8", "u16", "u32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
-            atomic_name, "Bytes", "TcpListener", "TcpStream"
+            atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal"
         };
         if (builtin_names.contains(name))
             fail(pos, "E_NAME", "type `" + name + "` conflicts with a built-in type");
@@ -6917,6 +6919,13 @@ private:
             {"tcp::write", L::Write, Int32, {TcpStream, Bytes, Int32}},
             {"tcp::close_stream", L::Write, Void, {TcpStream}, true},
             {"tcp::close_listener", L::Listen, Void, {TcpListener}, true},
+            {"term::is_tty", L::TermIsTty, Int32, {}},
+            {"term::open", L::TermOpen, Terminal, {}},
+            {"term::close", L::TermOpen, Void, {Terminal}, true},
+            {"term::cols", L::TermCols, Int32, {Terminal}},
+            {"term::rows", L::TermRows, Int32, {Terminal}},
+            {"term::write", L::TermWrite, Int32, {Terminal, Bytes}},
+            {"term::read_event", L::TermReadEvent, Int32, {Terminal, Int32}},
         };
         const auto call = std::find_if(std::begin(calls), std::end(calls),
                                        [&](const LiveCall& candidate) { return path == candidate.name; });

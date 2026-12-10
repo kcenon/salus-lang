@@ -432,7 +432,7 @@ inline constexpr std::string_view standard_geometry_module = "med.geometry";
 // 내장 호출 경로의 첫 성분이다. 로컬 모듈의 한정자로 허용하면 `io::println` 같은 호출이
 // 내장 함수인지 모듈 함수인지 이름만으로 구별할 수 없다.
 inline bool is_live_handle_name(std::string_view name) {
-    return name == "Bytes" || name == "TcpListener" || name == "TcpStream";
+    return name == "Bytes" || name == "TcpListener" || name == "TcpStream" || name == "Terminal";
 }
 
 inline bool is_live_handle_borrow(std::string_view name) {
@@ -448,7 +448,7 @@ inline bool is_shared_structure_parameter(std::string_view name) {
 }
 
 inline bool is_builtin_namespace(std::string_view qualifier) {
-    if (qualifier == "bytes" || qualifier == "tcp" || qualifier == "file") return true;
+    if (qualifier == "bytes" || qualifier == "tcp" || qualifier == "file" || qualifier == "term") return true;
     for (std::string_view name : {"io", "log", "trace", "dev", "channel", "time", "text", "task", "AtomicI32", "Cel",
                                   "DegF", "Phi", "Point3", "Affine", "loinc", "snomed", "kcd8", "kcd9"})
         if (qualifier == name) return true;

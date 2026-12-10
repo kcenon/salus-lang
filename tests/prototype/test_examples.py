@@ -229,18 +229,21 @@ INVENTORY = {
     "med_ops_tui/med_ops_tui.salproj": "project",
     "med_ops_tui/med_ops_tui.requirements.txt": "requirements",
     "med_ops_tui/main.sal": "run",
+    "med_ops_tui/tui_app.sal": "network",
     "med_ops_tui/tui/model.sal": "library",
     "med_ops_tui/tui/render.sal": "library",
     "icu_dashboard_tui/README.md": "docs",
     "icu_dashboard_tui/icu_dashboard_tui.salproj": "project",
     "icu_dashboard_tui/icu_dashboard_tui.requirements.txt": "requirements",
     "icu_dashboard_tui/main.sal": "run",
+    "icu_dashboard_tui/tui_app.sal": "network",
     "icu_dashboard_tui/dash/beds.sal": "library",
     "icu_dashboard_tui/dash/layout.sal": "library",
     "viewer_state_tui/README.md": "docs",
     "viewer_state_tui/viewer_state_tui.salproj": "project",
     "viewer_state_tui/viewer_state_tui.requirements.txt": "requirements",
     "viewer_state_tui/main.sal": "run",
+    "viewer_state_tui/tui_app.sal": "network",
     "viewer_state_tui/view/viewport.sal": "library",
     "viewer_state_tui/view/display_list.sal": "library",
 }
@@ -250,7 +253,9 @@ NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal
                    "examples/dicom/qr_fixture.sal", "examples/dicom/qr_scp.sal", "examples/dicom/store_scp.sal",
                    "examples/dicom/store_scu.sal",
                    "examples/mllp_bridge/server.sal", "examples/mllp_bridge/client.sal",
-                   "examples/report_vault/publish_cli.sal", "examples/report_vault/verify_cli.sal")
+                   "examples/report_vault/publish_cli.sal", "examples/report_vault/verify_cli.sal",
+                   "examples/med_ops_tui/tui_app.sal", "examples/icu_dashboard_tui/tui_app.sal",
+                   "examples/viewer_state_tui/tui_app.sal")
 
 # ----- 실행 가능한 예제 -----------------------------------------------------------------------------
 
@@ -1893,7 +1898,8 @@ PROJECT_COMMANDS = (
                 "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:32:11 safe_display_token\n"
                 "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:39:11 image_proxy_id\n"
                 "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:49:11 order_proxy_id\n"
-                "  implementation $ROOT/examples/med_ops_tui/tui/render.sal:27:11 render_frame\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/render.sal:80:11 render_frame\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/render.sal:129:11 render_fullscreen\n"
                 "  test $ROOT/examples/med_ops_tui/main.sal:49:4 masks_phi_and_renders_side_by_side_proxy_identifiers\n"
                 "  test $ROOT/examples/med_ops_tui/main.sal:93:4 ansi_renderer_emits_escape_prefix_deterministically\n"
                 "REQ-MOPS-002 [requirement]\n"
@@ -1901,7 +1907,8 @@ PROJECT_COMMANDS = (
                 "  test $ROOT/examples/med_ops_tui/main.sal:62:4 requires_explicit_confirmation_and_rejects_wildcard_release\n"
                 "REQ-MOPS-003 [requirement]\n"
                 "  implementation $ROOT/examples/med_ops_tui/tui/model.sal:66:11 apply_command\n"
-                "  implementation $ROOT/examples/med_ops_tui/tui/render.sal:27:11 render_frame\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/render.sal:80:11 render_frame\n"
+                "  implementation $ROOT/examples/med_ops_tui/tui/render.sal:129:11 render_fullscreen\n"
                 "  test $ROOT/examples/med_ops_tui/main.sal:77:4 idle_lock_hides_clinical_identifiers_until_unlocked\n"
                 "6 IDs, 0 issues (static links)\n"
                 "passed masks_phi_and_renders_side_by_side_proxy_identifiers ($ROOT/examples/med_ops_tui/main.sal:49)\n"
@@ -1933,9 +1940,10 @@ PROJECT_COMMANDS = (
                 "  implementation $ROOT/examples/icu_dashboard_tui/dash/beds.sal:79:11 apply_action\n"
                 "  test $ROOT/examples/icu_dashboard_tui/main.sal:60:4 ack_clears_unacked_count_and_new_deterioration_realarms\n"
                 "REQ-ICU-003 [requirement]\n"
-                "  implementation $ROOT/examples/icu_dashboard_tui/dash/layout.sal:10:11 display_width\n"
-                "  implementation $ROOT/examples/icu_dashboard_tui/dash/layout.sal:47:11 render_bed_row\n"
-                "  implementation $ROOT/examples/icu_dashboard_tui/dash/layout.sal:89:11 render_header\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/layout.sal:8:11 display_width\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/layout.sal:70:11 render_bed_row\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/layout.sal:112:11 render_header\n"
+                "  implementation $ROOT/examples/icu_dashboard_tui/dash/layout.sal:119:11 render_fullscreen\n"
                 "  test $ROOT/examples/icu_dashboard_tui/main.sal:78:4 computes_utf8_cjk_display_width_and_renders_badges\n"
                 "5 IDs, 0 issues (static links)\n"
                 "passed classifies_bed_severities_and_counts_unacked_criticals ($ROOT/examples/icu_dashboard_tui/main.sal:49)\n"
@@ -1958,7 +1966,8 @@ PROJECT_COMMANDS = (
                 "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:40:11 crosshair_ras\n"
                 "  test $ROOT/examples/viewer_state_tui/main.sal:42:4 converts_shared_crosshair_explicitly_between_lps_and_ras\n"
                 "REQ-VWR-001 [requirement]\n"
-                "  implementation $ROOT/examples/viewer_state_tui/view/display_list.sal:12:11 render_display_list\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/display_list.sal:75:11 render_display_list\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/display_list.sal:88:11 render_fullscreen\n"
                 "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:18:11 initial_state\n"
                 "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:33:11 crosshair_lps\n"
                 "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:40:11 crosshair_ras\n"
@@ -1967,7 +1976,8 @@ PROJECT_COMMANDS = (
                 "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:63:11 apply_event\n"
                 "  test $ROOT/examples/viewer_state_tui/main.sal:54:4 updates_window_level_presets_and_axial_slice_position\n"
                 "REQ-VWR-003 [requirement]\n"
-                "  implementation $ROOT/examples/viewer_state_tui/view/display_list.sal:12:11 render_display_list\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/display_list.sal:75:11 render_display_list\n"
+                "  implementation $ROOT/examples/viewer_state_tui/view/display_list.sal:88:11 render_fullscreen\n"
                 "  implementation $ROOT/examples/viewer_state_tui/view/viewport.sal:63:11 apply_event\n"
                 "  test $ROOT/examples/viewer_state_tui/main.sal:69:4 blanks_all_clinical_panels_on_patient_context_switch_until_verified\n"
                 "5 IDs, 0 issues (static links)\n"
@@ -2022,9 +2032,9 @@ CANONICAL = (
     "report_vault/vault/checksum.sal", "report_vault/vault/format.sal", "report_vault/vault/storage.sal",
     "signal_batch/main.sal", "signal_batch/dsp/window.sal", "signal_batch/dsp/detector.sal",
     "signal_batch/dsp/summary.sal",
-    "med_ops_tui/main.sal", "med_ops_tui/tui/model.sal", "med_ops_tui/tui/render.sal",
-    "icu_dashboard_tui/main.sal", "icu_dashboard_tui/dash/beds.sal", "icu_dashboard_tui/dash/layout.sal",
-    "viewer_state_tui/main.sal", "viewer_state_tui/view/viewport.sal", "viewer_state_tui/view/display_list.sal",
+    "med_ops_tui/main.sal", "med_ops_tui/tui_app.sal", "med_ops_tui/tui/model.sal", "med_ops_tui/tui/render.sal",
+    "icu_dashboard_tui/main.sal", "icu_dashboard_tui/tui_app.sal", "icu_dashboard_tui/dash/beds.sal", "icu_dashboard_tui/dash/layout.sal",
+    "viewer_state_tui/main.sal", "viewer_state_tui/tui_app.sal", "viewer_state_tui/view/viewport.sal", "viewer_state_tui/view/display_list.sal",
 )
 
 

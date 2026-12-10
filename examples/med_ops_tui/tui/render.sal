@@ -20,8 +20,61 @@ fn sgr(code_a: i32, code_b: i32) -> str {
     out
 }
 
-// 현재 상태를 결정적인 프레임 요약 문자열로 렌더링한다.
-// use_ansi == true 이면 ANSI SGR 색상 코드를 포함하고, false 이면 순수 텍스트로 출력한다.
+// 커서를 (1,1) 홈으로 이동해 제자리에서 덮어쓰는 ESC[H 시퀀스를 생성한다.
+fn cursor_home() -> str {
+    let b = bytes::new(4);
+    bytes::push(b, 27); // ESC
+    bytes::push(b, 91); // '['
+    bytes::push(b, 72); // 'H'
+    let out = bytes::to_text(b);
+    bytes::drop(b);
+    out
+}
+
+// 74칸 고정 내부 폭에 맞춰 우측 공백을 채워 테두리 '|'를 정확히 정렬한다.
+fn box_row(content: str, ansi_overhead: i32) -> str {
+    let vis = text::byte_len(content) - ansi_overhead;
+    let pad = 74 - vis;
+    var spaces = "";
+    if pad > 0 {
+        let b = bytes::new(pad);
+        for _ in 0..pad {
+            bytes::push(b, 32);
+        }
+        spaces = bytes::to_text(b);
+        bytes::drop(b);
+    }
+    f"|{content}{spaces}|\n"
+}
+
+// 좌(36칸)/우(37칸) 분할 패널 행의 가운데·우측 테두리 '|'를 정확히 정렬한다.
+fn split_row(left: str, left_ansi: i32, right: str, right_ansi: i32) -> str {
+    let lvis = text::byte_len(left) - left_ansi;
+    let rvis = text::byte_len(right) - right_ansi;
+    let lpad = 36 - lvis;
+    let rpad = 37 - rvis;
+    var ls = "";
+    if lpad > 0 {
+        let lb = bytes::new(lpad);
+        for _ in 0..lpad {
+            bytes::push(lb, 32);
+        }
+        ls = bytes::to_text(lb);
+        bytes::drop(lb);
+    }
+    var rs = "";
+    if rpad > 0 {
+        let rb = bytes::new(rpad);
+        for _ in 0..rpad {
+            bytes::push(rb, 32);
+        }
+        rs = bytes::to_text(rb);
+        bytes::drop(rb);
+    }
+    f"|{left}{ls}|{right}{rs}|\n"
+}
+
+// 현재 상태를 1줄 요약 문자열로 렌더링한다(비-TTY 테스트 및 파이프 모드용).
 #[req("REQ-MOPS-001")]
 #[req("REQ-MOPS-003")]
 export fn render_frame(s: &model::OpsState, use_ansi: bool) -> str {
@@ -29,24 +82,23 @@ export fn render_frame(s: &model::OpsState, use_ansi: bool) -> str {
         sgr(48, 0)
     } else {
         ""
-    }; // ESC[0m
+    };
     let red = if use_ansi {
         sgr(51, 49)
     } else {
         ""
-    }; // ESC[31m
+    };
     let yellow = if use_ansi {
         sgr(51, 51)
     } else {
         ""
-    }; // ESC[33m
+    };
     let green = if use_ansi {
         sgr(51, 50)
     } else {
         ""
-    }; // ESC[32m
+    };
 
-    // 유휴 잠금 상태(mode=2)에서는 어떤 영상·오더 대리 식별자도 출력하지 않는다.
     if s.mode == 2 {
         return f"{red}[LOCKED]{reset} IDLE SESSION LOCKED - CLINICAL DATA HIDDEN notice={s.last_notice}";
     }
@@ -68,4 +120,97 @@ export fn render_frame(s: &model::OpsState, use_ansi: bool) -> str {
     };
 
     f"{badge} sel={s.selected} IMAGE={img_id} | ORDER={ord_id} notice={s.last_notice}"
+}
+
+// 고정 레이아웃 풀스크린 2D TUI 프레임(상단 헤더 + 좌/우 분할 패널 + 상태 줄 + 하단 단축키 바)을 생성한다.
+// 매 갱신마다 커서를 (1,1)으로 옮겨 제자리에서 다시 그리므로 헤더·테두리·하단 바가 스크롤 없이 유지된다.
+#[req("REQ-MOPS-001")]
+#[req("REQ-MOPS-003")]
+export fn render_fullscreen(s: &model::OpsState, cols: i32, rows: i32, use_ansi: bool) -> str {
+    let home = if use_ansi {
+        cursor_home()
+    } else {
+        ""
+    };
+    let reset = if use_ansi {
+        sgr(48, 0)
+    } else {
+        ""
+    };
+    let red = if use_ansi {
+        sgr(51, 49)
+    } else {
+        ""
+    };
+    let yellow = if use_ansi {
+        sgr(51, 51)
+    } else {
+        ""
+    };
+    let green = if use_ansi {
+        sgr(51, 50)
+    } else {
+        ""
+    };
+    let cyan = if use_ansi {
+        sgr(51, 54)
+    } else {
+        ""
+    };
+    let pair_overhead: i32 = if use_ansi {
+        9
+    } else {
+        0
+    };
+
+    let top = "+==========================================================================+\n";
+    let hdr = box_row(f" {cyan}SALUS MED.OPS TUI{reset}  |  Quarantine Reconciliation  |  CASE-PROXY-01  {cols}x{rows}", pair_overhead);
+    let mid = "+====================================+=====================================+\n";
+    let div = "+------------------------------------+-------------------------------------+\n";
+    let sep = "+--------------------------------------------------------------------------+\n";
+    let ftr = box_row(" KEYS: [Up/Down/j/k] Select  [a] Assign  [y/n] Confirm  [l] Lock  [q] Quit", 0);
+
+    if s.mode == 2 {
+        let b0 = box_row("", 0);
+        let b1 = box_row(f"          {red}[LOCKED] IDLE SESSION LOCKED - CLINICAL DATA HIDDEN{reset}", pair_overhead);
+        let b2 = box_row("                 Press [u] to unlock session, [q] to quit", 0);
+        let st = box_row(f" STATUS: {red}[LOCKED]{reset} notice={s.last_notice}", pair_overhead);
+        return f"{home}{top}{hdr}{sep}{b0}{b1}{b2}{b0}{sep}{st}{sep}{ftr}{top}";
+    }
+
+    let c0 = if s.selected == 0 {
+        ">"
+    } else {
+        " "
+    };
+    let c1 = if s.selected == 1 {
+        ">"
+    } else {
+        " "
+    };
+    let st0 = if s.assigned_0 {
+        f"{green}[OK]  {reset}"
+    } else {
+        f"{red}[WARN]{reset}"
+    };
+    let st1 = if s.assigned_1 {
+        f"{green}[OK]  {reset}"
+    } else {
+        f"{red}[WARN]{reset}"
+    };
+
+    let col_hdr = split_row(" [IMAGE SIDE (PACS QUARANTINE)]", 0, " [ORDER SIDE (HIS WORKLIST)]", 0);
+    let row0 = split_row(f" {c0} 0: IMG-ACC-101(CT) {st0}", pair_overhead, f" {c0} 0: ORD-ACC-101(CT) [MATCHED]", 0);
+    let row1 = split_row(f" {c1} 1: IMG-ACC-102(MR) {st1}", pair_overhead, f" {c1} 1: ORD-ACC-102(MR) [MATCHED]", 0);
+
+    let status_line = if s.mode == 1 {
+        let img = model::image_proxy_id(s.selected);
+        let ord = model::order_proxy_id(s.selected);
+        box_row(f" STATUS: {yellow}[CONFIRM y/n]{reset} Assign {img} -> {ord}?", pair_overhead)
+    } else {
+        box_row(f" STATUS: {green}[READY]{reset} sel={s.selected} notice={s.last_notice}", pair_overhead)
+    };
+    let audit_line = box_row(" AUDIT : Non-PHI proxy ID only (raw patient isolated in Phi<str>)", 0);
+
+    f"{home}{top}{hdr}{mid}{col_hdr}{row0}{row1}{div}{status_line}{audit_line}{sep}{ftr}{top}"
 }

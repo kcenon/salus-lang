@@ -63,7 +63,7 @@ Salus TUI는 **결정적 UI 모델 계층**과 **얇은 터미널 백엔드 계�
 
 | 함수 시그니처 | `live_io::Op` | 블로킹 여부 | 동작 및 반환값 |
 |---|---|---|---|
-| `term::is_tty() -> bool` | `TermIsTty` | 아니오 | `stdin`과 `stdout`이 모두 대화형 TTY이면 `true`, 파이프/리다이렉션이면 `false`. |
+| `term::is_tty() -> i32` | `TermIsTty` | 아니오 | `stdin`과 `stdout`이 모두 대화형 TTY이면 `1`, 파이프/리다이렉션이면 `0`. |
 | `term::open() -> Terminal` | `TermOpen` | 아니오 | 현재 `termios`를 저장한 뒤 raw mode 진입, 대체 화면(`\x1b[?1049h`) 활성화, 커서 숨김(`\x1b[?25l`), `SIGWINCH` 플래그 등록. TTY가 아니면 런타임 오류. |
 | `term::close(t: Terminal)` | `TermClose` | 아니오 | 커서 복원(`\x1b[?25h`), 주 화면 복귀(`\x1b[?1049l`), 저장된 `termios` 복원 후 리소스 해제. |
 | `term::cols(t: &mut Terminal) -> i32` | `TermCols` | 아니오 | 현재 터미널 가로 칸 수(`1..=1000`). 조회 실패 시 기본값 `80`. |
@@ -113,3 +113,19 @@ Salus TUI는 **결정적 UI 모델 계층**과 **얇은 터미널 백엔드 계�
 | **Phase 1 (Tier 0)** | 컴파일러 변경 없이 순수 Salus + ANSI 프레임 버퍼 기반 TUI 예제 3종 작성 (`med_ops_tui`, `icu_dashboard_tui`, `viewer_state_tui`) | `salus verify`, `test_examples.py` 3엔진 동등성, `doccheck --syntax` |
 | **Phase 2 (Tier 1 런타임)** | `compiler/prototype/live_io.{hpp,cpp}`, `engine.cpp`, `mir_vm.cpp`, `mir_llvm.cpp`, `native_live_io.cpp`에 `term::*` 7개 연산과 `Terminal` 선형 리소스 추가 | AST/MIR/네이티브 단위·계약 테스트, 패닉 시 터미널 원복 검증 |
 | **Phase 3 (인터랙티브 TUI)** | `term::*` 기반 풀스크린 인터랙티브 TUI 샘플(`med_ops_tui` 확장, 실시간 모니터링 대시보드) 및 TTY 스모크 테스트 추가 | `salus verify` + 가상 PTY(`pty.openpty`) 통합 테스트 |
+
+## 7. 풀스크린 고정 레이아웃 TUI 실행 화면
+
+`term::open()`(대체 화면 + raw mode)과 `term::write()`(`\x1b[H` 제자리 재그리기)를 사용해 실제 가상 터미널(`80x24` PTY)에서 단일 키 입력으로 제자리 갱신한 풀스크린 TUI 실행 화면이다.
+
+### 7.1 `med.ops` 격리 영상·경보 조정 TUI ([examples/med_ops_tui](../examples/med_ops_tui/README.md))
+
+![med_ops_tui 풀스크린 TUI 실행 화면](images/tui/med_ops_tui.svg)
+
+### 7.2 중환자실 다중 베드 바이탈 모니터 TUI ([examples/icu_dashboard_tui](../examples/icu_dashboard_tui/README.md))
+
+![icu_dashboard_tui 풀스크린 TUI 실행 화면](images/tui/icu_dashboard_tui.svg)
+
+### 7.3 4패널 영상 뷰어 결정적 상태 모델 TUI ([examples/viewer_state_tui](../examples/viewer_state_tui/README.md))
+
+![viewer_state_tui 풀스크린 TUI 실행 화면](images/tui/viewer_state_tui.svg)

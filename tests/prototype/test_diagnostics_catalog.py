@@ -1787,13 +1787,13 @@ MIR_CASES = (
          "    io::println(text::byte_len(view));\n    io::println(text::contains_only(view, \"ab,\"));\n}\n",
          (0, "ba\n2\n5\ntrue\n", ""), ("run", *MIR), stdin=b"ab,ba\n",
          mir=(("meta.builtin", "ReadLine StringFrom TextField TextFieldCount TextByteLen TextContainsOnly"),)),
-    Case("OK-mir-binary-io", "MIR이 바이트와 루프백 자원 타입, 대여 호출과 명시 해제를 낮춘다",
+    Case("OK-mir-binary-io", "MIR이 바이트·루프백·터미널 자원 타입, 대여 호출과 명시 해제를 낮춘다",
          f"{MIR_BASIS}; compiler/prototype/live_io.cpp",
-         "module m;\nfn types(listener: &mut TcpListener, stream: &mut TcpStream) {}\n"
+         "module m;\nfn types(listener: &mut TcpListener, stream: &mut TcpStream, term: &mut Terminal) {}\n"
          "fn main() { let data = bytes::new(1); bytes::push(data, 255); "
          "io::println(bytes::get(data, 0)); bytes::drop(data); }\n",
          (0, "255\n", ""), RUNTIME,
-         mir=(("type.kind", "Bytes TcpListener TcpStream"), ("meta.builtin", "LiveIo LiveDrop"))),
+         mir=(("type.kind", "Bytes TcpListener TcpStream Terminal"), ("meta.builtin", "LiveIo LiveDrop"))),
     Case("OK-mir-from-absolute", "Cel::from_absolute를 MIR이 낮추고 환산 반올림 오차를 그대로 쓴다",
          f"{MIR_BASIS}; examples/temperature.sal",
          "module m;\nfn main() {\n    let t = Cel::from_absolute(300.0[K]);\n    io::println(t);\n}\n",

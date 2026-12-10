@@ -51,7 +51,8 @@ public:
         }
         case Kind::Bytes:
         case Kind::TcpListener:
-        case Kind::TcpStream: {
+        case Kind::TcpStream:
+        case Kind::Terminal: {
             const auto [it, added] = resources_.try_emplace(type.kind, module_.structures.size());
             if (added) module_.structures.emplace_back();
             return {Type::Struct, it->second};

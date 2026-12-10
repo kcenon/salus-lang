@@ -14,14 +14,15 @@ enum class Op : std::int32_t {
     BytesNew, BytesFromText, BytesLen, BytesGet, BytesPush, BytesClear,
     Listen, Port, Accept, Connect, Read, Write,
     BytesToText, FileRead, FilePublishNew, TryConnect, ConnectStatus,
+    TermIsTty, TermOpen, TermCols, TermRows, TermWrite, TermReadEvent,
 };
 
 constexpr bool may_block(Op op) {
     return op == Op::Accept || op == Op::Connect || op == Op::TryConnect || op == Op::Read || op == Op::Write ||
-           op == Op::FileRead || op == Op::FilePublishNew;
+           op == Op::FileRead || op == Op::FilePublishNew || op == Op::TermWrite || op == Op::TermReadEvent;
 }
 
-enum class Kind { Bytes, Listener, Stream };
+enum class Kind { Bytes, Listener, Stream, Terminal };
 
 struct Resource {
     explicit Resource(Kind type) : kind(type) {}

@@ -10,10 +10,13 @@
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <cerrno>
+#include <csignal>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -370,6 +373,134 @@ std::int32_t publish_file(std::string_view path, const Buffer& bytes) {
     }
     return io_error;
 }
+
+std::atomic<bool> term_resized{false};
+
+void handle_sigwinch(int) {
+    term_resized.store(true, std::memory_order_relaxed);
+}
+
+bool write_raw_stdout(const char* data, std::size_t size) {
+    std::size_t written = 0;
+    while (written < size) {
+        const auto n = ::write(STDOUT_FILENO, data + written, size - written);
+        if (n > 0) written += static_cast<std::size_t>(n);
+        else if (n == 0 || errno != EINTR) return false;
+    }
+    return true;
+}
+
+struct TerminalSession : Resource {
+    TerminalSession() : Resource(Kind::Terminal) {
+        if (!::isatty(STDIN_FILENO) || !::isatty(STDOUT_FILENO))
+            throw Error("term::open requires an interactive TTY on stdin and stdout");
+        if (::tcgetattr(STDIN_FILENO, &saved_) != 0)
+            throw Error("term::open failed to read terminal attributes");
+        struct termios raw = saved_;
+        raw.c_iflag &= ~static_cast<tcflag_t>(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+        raw.c_lflag &= ~static_cast<tcflag_t>(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+        raw.c_cflag &= ~static_cast<tcflag_t>(CSIZE | PARENB);
+        raw.c_cflag |= CS8;
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        if (::tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0)
+            throw Error("term::open failed to enter raw mode");
+
+        struct sigaction sa{};
+        sa.sa_handler = handle_sigwinch;
+        sigemptyset(&sa.sa_mask);
+        if (::sigaction(SIGWINCH, &sa, &prev_winch_) == 0) has_winch_ = true;
+        term_resized.store(false, std::memory_order_relaxed);
+
+        // 대체 화면 진입 + 커서 숨김 + 화면 소거 + 커서 홈
+        static constexpr std::string_view enter_seq = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H";
+        write_raw_stdout(enter_seq.data(), enter_seq.size());
+        active_ = true;
+    }
+
+    ~TerminalSession() override { restore(); }
+
+    void restore() noexcept {
+        if (!active_) return;
+        static constexpr std::string_view leave_seq = "\x1b[0m\x1b[?25h\x1b[?1049l";
+        write_raw_stdout(leave_seq.data(), leave_seq.size());
+        (void)::tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_);
+        if (has_winch_) (void)::sigaction(SIGWINCH, &prev_winch_, nullptr);
+        active_ = false;
+    }
+
+    std::int32_t cols() const {
+        struct winsize ws{};
+        if (::ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+            return std::clamp<std::int32_t>(ws.ws_col, 1, 1000);
+        return 80;
+    }
+
+    std::int32_t rows() const {
+        struct winsize ws{};
+        if (::ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0)
+            return std::clamp<std::int32_t>(ws.ws_row, 1, 500);
+        return 24;
+    }
+
+    std::int32_t write_buffer(const Buffer& buffer) const {
+        if (buffer.data.empty()) return 0;
+        const bool ok = write_raw_stdout(reinterpret_cast<const char*>(buffer.data.data()), buffer.data.size());
+        return ok ? static_cast<std::int32_t>(buffer.data.size()) : -1;
+    }
+
+    std::int32_t read_event(std::int32_t timeout_ms) const {
+        if (term_resized.exchange(false, std::memory_order_relaxed)) return 2000;
+        const int clamped = std::clamp<std::int32_t>(timeout_ms, 0, 60000);
+        struct pollfd pfd{STDIN_FILENO, POLLIN, 0};
+        const int ready = ::poll(&pfd, 1, clamped);
+        if (ready < 0) {
+            if (errno == EINTR && term_resized.exchange(false, std::memory_order_relaxed)) return 2000;
+            return 0;
+        }
+        if (ready == 0) return 0;
+
+        unsigned char first = 0;
+        const auto got = ::read(STDIN_FILENO, &first, 1);
+        if (got <= 0) return -1;
+
+        if (first == 0x03) return 1099; // Ctrl-C
+        if (first == 0x0d || first == 0x0a) return 1001; // Enter
+        if (first == 0x09) return 1003; // Tab
+        if (first == 0x7f || first == 0x08) return 1004; // Backspace
+        if (first == 0x1b) {
+            struct pollfd esc_pfd{STDIN_FILENO, POLLIN, 0};
+            if (::poll(&esc_pfd, 1, 25) <= 0) return 1002; // standalone Esc
+            unsigned char b1 = 0;
+            if (::read(STDIN_FILENO, &b1, 1) <= 0 || b1 != '[') return 1002;
+            if (::poll(&esc_pfd, 1, 25) <= 0) return 1002;
+            unsigned char b2 = 0;
+            if (::read(STDIN_FILENO, &b2, 1) <= 0) return 1002;
+            if (b2 == 'A') return 1010; // Up
+            if (b2 == 'B') return 1011; // Down
+            if (b2 == 'D') return 1012; // Left
+            if (b2 == 'C') return 1013; // Right
+            if ((b2 == '5' || b2 == '6') && ::poll(&esc_pfd, 1, 25) > 0) {
+                unsigned char b3 = 0;
+                if (::read(STDIN_FILENO, &b3, 1) > 0 && b3 == '~')
+                    return b2 == '5' ? 1020 : 1021; // PgUp / PgDn
+            }
+            return 1002;
+        }
+        if (first >= 32 && first <= 126) return static_cast<std::int32_t>(first);
+        return 0;
+    }
+
+private:
+    struct termios saved_{};
+    struct sigaction prev_winch_{};
+    bool has_winch_ = false;
+    bool active_ = false;
+};
+
+std::unique_ptr<Resource> open_terminal() {
+    return std::make_unique<TerminalSession>();
+}
 #endif
 
 } // namespace
@@ -421,8 +552,21 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
                                   resource<Buffer>(objects[1], Kind::Bytes), ints[2]), {}};
     case Op::FileRead: return {read_file(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
     case Op::FilePublishNew: return {publish_file(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
+    case Op::TermIsTty:
+        return {isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) ? 1 : 0, {}};
+    case Op::TermOpen:
+        return {0, open_terminal()};
+    case Op::TermCols:
+        return {resource<TerminalSession>(objects[0], Kind::Terminal).cols(), {}};
+    case Op::TermRows:
+        return {resource<TerminalSession>(objects[0], Kind::Terminal).rows(), {}};
+    case Op::TermWrite:
+        return {resource<TerminalSession>(objects[0], Kind::Terminal)
+                    .write_buffer(resource<Buffer>(objects[1], Kind::Bytes)), {}};
+    case Op::TermReadEvent:
+        return {resource<TerminalSession>(objects[0], Kind::Terminal).read_event(ints[1]), {}};
 #else
-    default: throw Error("loopback TCP is supported on macOS and Linux");
+    default: throw Error("loopback TCP and terminal I/O are supported on macOS and Linux");
 #endif
     }
     throw std::logic_error("unknown binary I/O operation");

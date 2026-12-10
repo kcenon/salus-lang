@@ -4,8 +4,6 @@ module dash.layout;
 import dash.beds;
 
 // UTF-8 문자열의 터미널 표시 폭(칸 수)을 계산한다.
-// ASCII(0x00..0x7F)는 1칸, 3바이트 한글/CJK 선행 바이트(0xE0..0xEF)는 2칸으로 계산하고
-// 후속 바이트(0x80..0xBF)는 폭에 더하지 않는다.
 #[req("REQ-ICU-003")]
 export fn display_width(text: str) -> i32 {
     let n = text::byte_len(text);
@@ -42,6 +40,31 @@ fn sgr(code_a: i32, code_b: i32) -> str {
     out
 }
 
+fn cursor_home() -> str {
+    let b = bytes::new(4);
+    bytes::push(b, 27);
+    bytes::push(b, 91);
+    bytes::push(b, 72);
+    let out = bytes::to_text(b);
+    bytes::drop(b);
+    out
+}
+
+fn box_row(content: str, ansi_overhead: i32) -> str {
+    let vis = text::byte_len(content) - ansi_overhead;
+    let pad = 74 - vis;
+    var spaces = "";
+    if pad > 0 {
+        let b = bytes::new(pad);
+        for _ in 0..pad {
+            bytes::push(b, 32);
+        }
+        spaces = bytes::to_text(b);
+        bytes::drop(b);
+    }
+    f"|{content}{spaces}|\n"
+}
+
 // 단일 베드 행을 렌더링한다. ANSI 색상과 텍스트 표지([CRIT]/[WARN]/[OK])를 항상 병기한다.
 #[req("REQ-ICU-003")]
 export fn render_bed_row(b: &beds::BedVitals, is_selected: bool, use_ansi: bool) -> str {
@@ -67,11 +90,11 @@ export fn render_bed_row(b: &beds::BedVitals, is_selected: bool, use_ansi: bool)
     let color = if !use_ansi {
         ""
     } else if sev == 2 {
-        sgr(51, 49) // ESC[31m (Red)
+        sgr(51, 49)
     } else if sev == 1 {
-        sgr(51, 51) // ESC[33m (Yellow)
+        sgr(51, 51)
     } else {
-        sgr(51, 50) // ESC[32m (Green)
+        sgr(51, 50)
     };
     let badge = if sev == 2 {
         "[CRIT]"
@@ -89,4 +112,62 @@ export fn render_bed_row(b: &beds::BedVitals, is_selected: bool, use_ansi: bool)
 export fn render_header(d: &beds::Dashboard) -> str {
     let unacked = beds::unacked_critical_count(d);
     f"ICU MONITOR sel=BED-0{d.selected} unacked-crit={unacked}"
+}
+
+// 고정 레이아웃 풀스크린 2D ICU 대시보드 프레임(상단 헤더 + 3베드 표 + 경보 요약 + 하단 단축키 바)을 생성한다.
+#[req("REQ-ICU-003")]
+export fn render_fullscreen(d: &beds::Dashboard, cols: i32, rows: i32, use_ansi: bool) -> str {
+    let home = if use_ansi {
+        cursor_home()
+    } else {
+        ""
+    };
+    let reset = if use_ansi {
+        sgr(48, 0)
+    } else {
+        ""
+    };
+    let cyan = if use_ansi {
+        sgr(51, 54)
+    } else {
+        ""
+    };
+    let red = if use_ansi {
+        sgr(51, 49)
+    } else {
+        ""
+    };
+    let green = if use_ansi {
+        sgr(51, 50)
+    } else {
+        ""
+    };
+    let pair_overhead: i32 = if use_ansi {
+        9
+    } else {
+        0
+    };
+
+    let unacked = beds::unacked_critical_count(d);
+    let alarm_badge = if unacked > 0 {
+        f"{red}UNACKED CRITICAL: {unacked}{reset}"
+    } else {
+        f"{green}ALL CRITICALS ACKED{reset}"
+    };
+
+    let r1 = render_bed_row(&d.b1, d.selected == 1, use_ansi);
+    let r2 = render_bed_row(&d.b2, d.selected == 2, use_ansi);
+    let r3 = render_bed_row(&d.b3, d.selected == 3, use_ansi);
+
+    let top = "+==========================================================================+\n";
+    let hdr = box_row(f" {cyan}SALUS ICU MULTI-BED MONITOR{reset}   |  {alarm_badge}   |  {cols}x{rows}", pair_overhead * 2);
+    let sep = "+--------------------------------------------------------------------------+\n";
+    let chd = box_row(" BED    SEVERITY STATE   VITALS (HR / SpO2 / SBP)", 0);
+    let l1 = box_row(f" {r1}", pair_overhead);
+    let l2 = box_row(f" {r2}", pair_overhead);
+    let l3 = box_row(f" {r3}", pair_overhead);
+    let st = box_row(f" FOCUS: BED-0{d.selected}  |  Re-alarm policy: new deterioration resets ACK flag", 0);
+    let ftr = box_row(" KEYS: [1/2/3] Select Bed   [a] Ack Alarm   [w] Worsen BED-02   [q] Quit", 0);
+
+    f"{home}{top}{hdr}{sep}{chd}{sep}{l1}{l2}{l3}{sep}{st}{sep}{ftr}{top}"
 }

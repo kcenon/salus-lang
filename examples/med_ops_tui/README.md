@@ -1,6 +1,10 @@
 # `med.ops` 격리 영상·경보 조정 대시보드 TUI (`med_ops_tui`)
 
-[ADR-011 (TUI 아키텍처)](../../docs/tui-architecture.md) Phase 1(Tier 0)의 첫 번째 예제로, 컴파일러 수정 없이 **순수 Salus 결정적 UI 상태 머신**과 **ANSI 프레임 렌더러**를 분리해 구성한 라인-드리븐 TUI입니다.
+[ADR-011 (TUI 아키텍처)](../../docs/tui-architecture.md) 기반의 `med.ops` 격리 영상·경보 조정 풀스크린 TUI입니다. **순수 Salus 결정적 UI 상태 머신**과 **고정 레이아웃 2D ANSI 프레임 렌더러**를 분리해, 대화형 TTY(`tui_app.sal`)에서는 대체 화면과 단일 키 입력으로 제자리에서 갱신하고, 비-TTY(`main.sal`)에서는 3엔진 동등성을 검증합니다.
+
+## 실행 화면 (실제 TTY 풀스크린)
+
+![med_ops_tui 실행 화면](../../docs/images/tui/med_ops_tui.svg)
 
 ## 안전·UI 설계 포인트
 
@@ -14,15 +18,19 @@
 
 - `med_ops_tui.salproj` / `med_ops_tui.requirements.txt` — 프로젝트 및 추적 요구사항(`REQ-MOPS-001`~`003`)
 - `tui/model.sal` — 결정적 UI 상태 머신, `Phi<str>` 마스킹, 확인 게이트, 유휴 잠금
-- `tui/render.sal` — 선형 `Bytes` 기반 ANSI SGR + 텍스트 배지 프레임 렌더러
-- `main.sal` — `io::read_line()` 대화형 명령 루프 진입점 및 4개 단위 테스트
+- `tui/render.sal` — 선형 `Bytes` 기반 고정 레이아웃 2D 풀스크린 ANSI 프레임 렌더러
+- `tui_app.sal` — `term::*` 기반 실시간 풀스크린 TTY 진입점(대체 화면, 단일 키 입력, 제자리 갱신)
+- `main.sal` — 비-TTY 자동 검증용 명령 루프 진입점 및 4개 단위 테스트
 
 ## 실행 및 검증
 
 ```sh
-# 1. 대화형 명령 스트림으로 TUI 실행
+# 1. 실제 터미널에서 풀스크린 인터랙티브 TUI 실행 (Up/Down/j/k/a/y/n/l/u/q)
+compiler/prototype/build/salus run --engine mir examples/med_ops_tui/tui_app.sal
+
+# 2. 비-TTY 파이프 명령 스트림 실행
 printf 'a\ny\nidle\nunlock\nq\n' | compiler/prototype/build/salus run examples/med_ops_tui/main.sal
 
-# 2. 3엔진 전체 검증 (AST / MIR / LLVM 네이티브)
+# 3. 3엔진 전체 검증 (AST / MIR / LLVM 네이티브)
 compiler/prototype/build/salus verify examples/med_ops_tui/med_ops_tui.salproj
 ```
