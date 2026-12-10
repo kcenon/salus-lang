@@ -1,0 +1,55 @@
+// 감시 정책 실행 및 감사 기록 모듈(sup.policy):
+// task::supervise로 자식 작업자를 감시하고, 실패가 발생할 때마다
+// trace::audit 감사 스트림에 시도 번호와 가상 시각을 기록한다.
+module sup.policy;
+
+import sup.config;
+import sup.worker;
+
+// 자식 태스크가 실패할 때마다 감시자가 호출하는 감사 콜백이다.
+// trace::audit은 표준 출력과 분리된 감사 스트림으로 기록되어 사후 규제 추적에 쓰인다.
+#[req("REQ-SUP-AUDIT")]
+#[risk_control("RC-SUP-AUDIT", hazard = "HAZ-SUP-AUDIT-GAP")]
+export fn audit_fault(attempt: i32) {
+    trace::audit(f"supervisor fault attempt={attempt} tick={time::now()}");
+    io::println(f"on-fail attempt={attempt} tick={time::now()}");
+}
+
+// 일시적 센서 장애 시나리오를 감시 정책 아래 실행한다.
+// Arc<SupervisorConfig>에서 읽기 전용 정책 값을 꺼낸 뒤 재시작 가능한 자식 태스크에 전달한다.
+#[req("REQ-SUP-RECOVER")]
+export async fn supervise_transient(cfg: Arc<config::SupervisorConfig>, attempts: AtomicI32) -> bool {
+    let dev = config::config_device_id(&cfg);
+    let limit = config::config_max_restarts(&cfg);
+    let window = config::config_window_ticks(&cfg);
+    task::supervise(limit, window, worker::transient_sensor_worker(dev, attempts), audit_fault).await
+}
+
+// 연쇄 장애 시나리오를 감시 정책 아래 실행한다. 한도 초과 시 false를 반환한다.
+#[req("REQ-SUP-ESCALATE")]
+#[risk_control("RC-SUP-ESCALATE", hazard = "HAZ-SUP-RESTART-LOOP")]
+export async fn supervise_burst(cfg: Arc<config::SupervisorConfig>, attempts: AtomicI32) -> bool {
+    let dev = config::config_device_id(&cfg);
+    let limit = config::config_max_restarts(&cfg);
+    let window = config::config_window_ticks(&cfg);
+    task::supervise(limit, window, worker::burst_fault_worker(dev, attempts), audit_fault).await
+}
+
+// 시간 창보다 넓은 간격으로 발생하는 간헐 장애 시나리오를 실행한다.
+#[req("REQ-SUP-RECOVER")]
+export async fn supervise_spaced(cfg: Arc<config::SupervisorConfig>, attempts: AtomicI32) -> bool {
+    let dev = config::config_device_id(&cfg);
+    let limit = config::config_max_restarts(&cfg);
+    let window = config::config_window_ticks(&cfg);
+    task::supervise(limit, window, worker::spaced_fault_worker(dev, attempts), audit_fault).await
+}
+
+// 감시 결과(bool)를 임상 운영 상태 문자열로 변환한다.
+#[req("REQ-SUP-AUDIT")]
+export fn verdict_label(recovered: bool) -> str {
+    if recovered {
+        "RECOVERED"
+    } else {
+        "SAFE_MODE_ESCALATED"
+    }
+}

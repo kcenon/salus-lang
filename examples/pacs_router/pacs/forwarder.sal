@@ -1,0 +1,104 @@
+// PACS C-STORE 재시도 감시 및 다중 목적지 병행 팬아웃 모듈(pacs.forwarder):
+// task::supervise로 일시적 PACS 연결 오류를 자동 복구하고 지속 장애를 격상하며,
+// task::scope + channel::bounded + timeout_at으로 복수 목적지 병행 전송과 SLA 기한을 보장한다.
+module pacs.forwarder;
+
+// PACS DICOM Association 리스를 관리하는 RAII 가드다.
+// C-STORE 전송이 정상 종료하든 장애로 중단되든 연결 리스를 결정적으로 해제한다.
+struct AssociationLease {
+    called_aet: str;
+    attempt: i32;
+
+    ~AssociationLease() {
+        io::println(f"assoc-release aet={self.called_aet} attempt={self.attempt}");
+    }
+}
+
+// 감시자 실패 콜백: ATNA 스타일 감사 스트림에 PACS 재시도 이벤트를 기록한다.
+#[req("REQ-PACS-RETRY")]
+#[risk_control("RC-PACS-RETRY", hazard = "HAZ-PACS-SILENT-DROP")]
+export fn on_store_failure(attempt: i32) {
+    trace::audit(f"pacs-cstore-retry attempt={attempt} tick={time::now()}");
+}
+
+// 일시적 PACS 연결 거절 후 2회차에 C-STORE 전송에 성공하는 작업자다.
+async fn flaky_cstore_worker(called_aet: str, attempts: AtomicI32) {
+    let n = attempts.load() + 1;
+    attempts.store(n);
+    let lease = AssociationLease { called_aet, attempt: n };
+    if n < 2 {
+        // 1회차 일시적 Association 거절을 모사한다.
+        assert(false);
+    }
+    trace::audit(f"pacs-cstore-ok aet={called_aet} attempt={n}");
+}
+
+// 원격 PACS가 다운되어 매 2틱마다 연결에 실패하는 지속 장애 작업자다.
+async fn down_pacs_worker(called_aet: str, attempts: AtomicI32) {
+    let n = attempts.load() + 1;
+    attempts.store(n);
+    let lease = AssociationLease { called_aet, attempt: n };
+    time::sleep_until(time::now() + 2).await;
+    assert(false);
+}
+
+// 일시적 PACS 연결 장애를 감시 정책(최대 2회 재시작, 10틱 창) 아래 실행한다.
+#[req("REQ-PACS-RETRY")]
+export async fn forward_with_retry(called_aet: str, attempts: AtomicI32) -> bool {
+    task::supervise(2, 10, flaky_cstore_worker(called_aet, attempts), on_store_failure).await
+}
+
+// 원격 PACS 장애 시 재시도 한도(1회, 10틱 창)를 넘기면 false(DEAD_LETTER)로 격상한다.
+#[req("REQ-PACS-RETRY")]
+#[risk_control("RC-PACS-RETRY", hazard = "HAZ-PACS-SILENT-DROP")]
+export async fn forward_to_down_pacs(called_aet: str, attempts: AtomicI32) -> bool {
+    task::supervise(1, 10, down_pacs_worker(called_aet, attempts), on_store_failure).await
+}
+
+// 다중 목적지 병행 팬아웃 결과 요약이다.
+export struct FanoutResult {
+    export all_delivered: bool; // 기한 안에 두 목적지 모두 전송 완료 여부
+    export delivered: i32; // 실제 전송 완료된 목적지 수
+}
+
+// 단일 PACS 목적지로 지정된 시각에 C-STORE 전송을 마치고 ACK 채널에 완료를 알린다.
+async fn deliver_endpoint(
+    aet: str,
+    finish_at: i32,
+    code: i32,
+    acks: Channel<i32>,
+    delivered: AtomicI32,
+) {
+    time::sleep_until(finish_at).await;
+    acks.send(code).await;
+    delivered.store(delivered.load() + 1);
+    trace::audit(f"pacs-fanout-done aet={aet}");
+}
+
+// 빠른 1차 목적지(예: AI_STROKE, 2틱)와 느린 2차 보관소(예: VNA_ARCHIVE, 5틱)로
+// 병행 전송하고, 기한 예산(budget_ticks) 안에 완료된 목적지 수를 집계한다.
+#[req("REQ-PACS-FANOUT")]
+#[risk_control("RC-PACS-SLA", hazard = "HAZ-PACS-STAT-DELAY")]
+export async fn fanout_study(
+    primary_aet: str,
+    secondary_aet: str,
+    budget_ticks: i32,
+) -> FanoutResult
+pre(budget_ticks > 0)
+{
+    let base = time::now();
+    let acks = channel::bounded(4);
+    let delivered = AtomicI32::new(0);
+
+    let completed = task::timeout_at(base + budget_ticks, async |s| {
+        s.spawn(deliver_endpoint(primary_aet, base + 2, 1, acks, delivered));
+        s.spawn(deliver_endpoint(secondary_aet, base + 5, 2, acks, delivered));
+        let _first = acks.recv().await;
+        let _second = acks.recv().await;
+    }).await;
+
+    FanoutResult {
+        all_delivered: completed,
+        delivered: delivered.load(),
+    }
+}

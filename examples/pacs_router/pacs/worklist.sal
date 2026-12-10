@@ -1,0 +1,66 @@
+// Modality Worklist(MWL) 처방 대조 모듈(pacs.worklist):
+// 촬영 장비에서 올라온 DICOM 연구를 예정 처방과 대조하며,
+// 환자 식별자(Phi<str>)는 대조 단계에서 격리해 라우팅 작업으로 유출되지 않게 한다.
+module pacs.worklist;
+
+import pacs.aet;
+
+// MWL 대조를 통과해 PACS 라우터가 처리할 비식별 라우팅 작업이다.
+export struct RoutingJob {
+    export accession_no: str; // 처방 접수 번호
+    export calling_aet: str; // 송신 모달리티 AE Title
+    export primary_aet: str; // 1차 목적지 AE Title
+    export secondary_aet: str; // 2차 목적지 AE Title
+    export instance_count: i32; // 전송 대상 SOP Instance 수
+    export stat_priority: bool; // 응급(STAT) 여부
+}
+
+// MWL 대조 거부 사유다.
+export enum WorklistError {
+    InvalidCallingAet,
+    ModalityMismatch,
+    EmptyStudy,
+}
+
+// 예정 모달리티와 실제 촬영 모달리티를 대조하고 라우팅 작업을 생성한다.
+#[req("REQ-PACS-WORKLIST")]
+#[risk_control("RC-PACS-MISMATCH", hazard = "HAZ-PACS-WRONG-MODALITY")]
+export fn reconcile_worklist(
+    _patient_ref: Phi<str>,
+    accession_no: str,
+    calling_aet: str,
+    scheduled_modality: str,
+    acquired_modality: str,
+    instance_count: i32,
+    stat_priority: bool,
+) -> Result<RoutingJob, WorklistError> {
+    if !aet::is_valid_ae_title(calling_aet) {
+        return Err(WorklistError::InvalidCallingAet);
+    }
+    if scheduled_modality != acquired_modality {
+        return Err(WorklistError::ModalityMismatch);
+    }
+    if instance_count <= 0 {
+        return Err(WorklistError::EmptyStudy);
+    }
+    let primary_aet = aet::primary_destination(acquired_modality, stat_priority);
+    let secondary_aet = aet::secondary_destination(stat_priority);
+    Ok(RoutingJob {
+        accession_no,
+        calling_aet,
+        primary_aet,
+        secondary_aet,
+        instance_count,
+        stat_priority,
+    })
+}
+
+// WorklistError를 로그용 짧은 코드 문자열로 변환한다.
+#[req("REQ-PACS-WORKLIST")]
+export fn worklist_error_code(err: WorklistError) -> str {
+    match err {
+        WorklistError::InvalidCallingAet => "INVALID_CALLING_AET",
+        WorklistError::ModalityMismatch => "MODALITY_MISMATCH",
+        WorklistError::EmptyStudy => "EMPTY_STUDY",
+    }
+}

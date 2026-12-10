@@ -1,0 +1,107 @@
+// 스마트 주입 펌프 상태 머신 & 약물 용량 가드레일 진입점:
+// 복합 UCUM 단위 계산(kg -> mg -> mg/h -> mL/h), DERS 연성/경성 한도,
+// 상태 머신 불법 전이 거부, RAII 밸브 클램프, trace::audit을 실행한다.
+module infusion_pump;
+
+import pump.dosing;
+import pump.state;
+import pump.controller;
+
+fn main() {
+    // 약물 라이브러리 한도: 연성 120 mL/h, 경성 200 mL/h
+    let soft_max = 120.0[mL/h];
+    let hard_max = 200.0[mL/h];
+
+    // 1) 정상 범위: 70 kg * 2 mg/kg = 140 mg, 2 h -> 70 mg/h, 농도 1 mg/mL -> 70 mL/h
+    let normal = controller::run_guarded_session(
+        1, 70.0[kg], 2.0[mg/kg], 1.0[mg/mL], 2.0[h], soft_max, hard_max,
+    );
+    io::println(f"ch1={normal}");
+
+    // 2) 연성 한도 경고: 80 kg * 4 mg/kg = 320 mg, 2 h -> 160 mg/h, 농도 1 mg/mL -> 160 mL/h
+    let soft = controller::run_guarded_session(
+        2, 80.0[kg], 4.0[mg/kg], 1.0[mg/mL], 2.0[h], soft_max, hard_max,
+    );
+    io::println(f"ch2={soft}");
+
+    // 3) 경성 한도 차단: 90 kg * 5 mg/kg = 450 mg, 1 h -> 450 mg/h, 농도 1 mg/mL -> 450 mL/h
+    let hard = controller::run_guarded_session(
+        3, 90.0[kg], 5.0[mg/kg], 1.0[mg/mL], 1.0[h], soft_max, hard_max,
+    );
+    io::println(f"ch3={hard}");
+
+    // 4) 불법 상태 전이 시연: Idle에서 프라이밍 없이 Start 시도 -> NOT_PRIMED
+    let illegal = match state::transition(state::PumpState::Idle, state::PumpCommand::Start) {
+        Ok(s) => state::state_name(s),
+        Err(e) => state::error_name(e),
+    };
+    io::println(f"unprimed-start={illegal}");
+}
+
+// --- 단위 테스트: 요구사항 REQ-PUMP-* 및 위험 통제 RC-PUMP-* 검증 ---
+
+#[test]
+#[verifies("REQ-PUMP-DOSE")]
+fn compound_ucum_units_compute_exact_infusion_flow_rate() {
+    let total = dosing::total_dose_mg(70.0[kg], 2.0[mg/kg]);
+    assert(total == 140.0[mg]);
+    let mg_h = dosing::mass_rate_mg_per_h(total, 2.0[h]);
+    assert(mg_h == 70.0[mg/h]);
+    let ml_h = dosing::flow_rate_ml_per_h(mg_h, 2.0[mg/mL]);
+    assert(ml_h == 35.0[mL/h]);
+}
+
+#[test]
+#[verifies("REQ-PUMP-GUARD", "RC-PUMP-OVERDOSE")]
+fn ders_guardrail_distinguishes_normal_soft_and_hard_limits() {
+    let v_ok = dosing::verdict_name(dosing::evaluate_guardrail(80.0[mL/h], 120.0[mL/h], 200.0[mL/h]));
+    let v_soft = dosing::verdict_name(dosing::evaluate_guardrail(150.0[mL/h], 120.0[mL/h], 200.0[mL/h]));
+    let v_hard = dosing::verdict_name(dosing::evaluate_guardrail(250.0[mL/h], 120.0[mL/h], 200.0[mL/h]));
+    assert(v_ok == "WITHIN_LIMITS");
+    assert(v_soft == "SOFT_LIMIT_WARNING");
+    assert(v_hard == "HARD_LIMIT_BLOCKED");
+}
+
+#[test]
+#[verifies("REQ-PUMP-STATE", "RC-PUMP-INTERLOCK")]
+fn state_machine_enforces_priming_and_alarm_interlocks() {
+    // 프라이밍 전 주입 시작 거부
+    let e1 = match state::transition(state::PumpState::Idle, state::PumpCommand::Start) {
+        Ok(_) => "OK",
+        Err(e) => state::error_name(e),
+    };
+    assert(e1 == "NOT_PRIMED");
+
+    // 알람 상태에서 무단 재개 거부, ClearAlarm 후 Paused 전이 허용
+    let e2 = match state::transition(state::PumpState::Alarmed, state::PumpCommand::Resume) {
+        Ok(_) => "OK",
+        Err(e) => state::error_name(e),
+    };
+    assert(e2 == "ALARM_ACTIVE");
+
+    let cleared = match state::transition(state::PumpState::Alarmed, state::PumpCommand::ClearAlarm) {
+        Ok(s) => state::state_name(s),
+        Err(_) => "ERR",
+    };
+    assert(cleared == "PAUSED");
+
+    // 종료된 세션에 대한 모든 명령 거부
+    let e3 = match state::transition(state::PumpState::Stopped, state::PumpCommand::Prime) {
+        Ok(_) => "OK",
+        Err(e) => state::error_name(e),
+    };
+    assert(e3 == "ALREADY_STOPPED");
+}
+
+#[test]
+#[verifies("REQ-PUMP-AUDIT", "RC-PUMP-OVERDOSE")]
+fn guarded_controller_completes_valid_and_blocks_hard_limit() {
+    let ok = controller::run_guarded_session(
+        10, 60.0[kg], 2.0[mg/kg], 1.0[mg/mL], 2.0[h], 120.0[mL/h], 200.0[mL/h],
+    );
+    let blocked = controller::run_guarded_session(
+        11, 100.0[kg], 5.0[mg/kg], 1.0[mg/mL], 1.0[h], 120.0[mL/h], 200.0[mL/h],
+    );
+    assert(ok == "COMPLETED:WITHIN_LIMITS:final=STOPPED");
+    assert(blocked == "BLOCKED:HARD_LIMIT_BLOCKED:state=PRIMED");
+}

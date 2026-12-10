@@ -1,0 +1,10 @@
+// 의료기기 감시자(Supervisor) & 장애 복구 예제 프로젝트다.
+// task::supervise(재시작 횟수·시간 창 기반 장애 격리 및 자동 복구),
+// Arc<T>(불변 설정 공유), AtomicI32(재시도 횟수 집계),
+// 가상 시계(time::now, time::sleep_until), RAII 소멸자(~DeviceLock),
+// 그리고 trace::audit 장애 감사 로그를 한 프로젝트에서 시연한다.
+// 실행: compiler/prototype/build/salus run examples/device_supervisor/main.sal
+// 검증: compiler/prototype/build/salus verify examples/device_supervisor/device_supervisor.salproj
+entry "main.sal";                                    // 시작 소스이자 sup.* 모듈의 뿌리다.
+checks ".";                                          // sup/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "device_supervisor.requirements.txt";   // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.

@@ -1,0 +1,45 @@
+// 고정 길이 파형 창 분석 모듈(wire.waveform):
+// 4개 ECG/PPG 샘플로 이루어진 고정 크기 배열([i32; 4])의
+// 최소·최대·진폭(peak-to-peak)·평균과 센서 포화(saturation) 여부를 계산한다.
+module wire.waveform;
+
+const SATURATION_LIMIT_MV: i32 = 4500;
+
+// 4-샘플 파형 창의 피크-투-피크 진폭(max - min)을 계산한다.
+#[req("REQ-TF-WAVEFORM")]
+export fn peak_to_peak(window: [i32; 4]) -> i32
+post(r: r >= 0)
+{
+    var lo: i32 = window[0];
+    var hi: i32 = window[0];
+    for idx in 1..4 {
+        if window[idx] < lo {
+            lo = window[idx];
+        }
+        if window[idx] > hi {
+            hi = window[idx];
+        }
+    }
+    hi - lo
+}
+
+// 4-샘플 파형 창의 정수 평균 전위를 계산한다.
+#[req("REQ-TF-WAVEFORM")]
+export fn mean_mv(window: [i32; 4]) -> i32 {
+    var total: i32 = 0;
+    for idx in 0..4 {
+        total = total + window[idx];
+    }
+    total / 4
+}
+
+// 창 안에 포화 한계(4500 = 450.0 mV) 이상의 샘플이 하나라도 있는지 검사한다.
+#[req("REQ-TF-WAVEFORM")]
+export fn has_saturation(window: [i32; 4]) -> bool {
+    for idx in 0..4 {
+        if window[idx] >= SATURATION_LIMIT_MV {
+            return true;
+        }
+    }
+    false
+}

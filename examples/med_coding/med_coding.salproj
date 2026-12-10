@@ -1,0 +1,9 @@
+// 임상 용어 코드 검증 & 컨셉 다형성 평가기 예제 프로젝트다.
+// 런타임 용어 코드 파싱(loinc::parse, snomed::parse, kcd8::parse, kcd9::parse),
+// 문자 집합 검사(text::contains_only), 컴파일 타임 단형화 다형성(concept / impl / 제네릭 제약),
+// 결정적 복제 자동 생성(#[derive(Clone)]), 그리고 감사 기록(trace::audit)을 한 프로젝트에서 시연한다.
+// 실행: compiler/prototype/build/salus run examples/med_coding/main.sal
+// 검증: compiler/prototype/build/salus verify examples/med_coding/med_coding.salproj
+entry "main.sal";                          // 시작 소스이자 coding.* 모듈의 뿌리다.
+checks ".";                                // coding/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "med_coding.requirements.txt"; // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.
