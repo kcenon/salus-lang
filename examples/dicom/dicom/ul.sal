@@ -1,3 +1,6 @@
+// DICOM PS3.8 Upper Layer(A-ASSOCIATE-RQ/AC/RJ, A-RELEASE, A-ABORT) 협상 모듈이다.
+// Big-endian PDU 헤더·아이템 파싱, 최대 128개 표현 문맥 매칭, Maximum Length(51H) 및 Role Selection(54H)을 처리한다.
+// 미제안·중복 문맥 ID나 상충하는 CT 역할 선택은 프로토콜 오류로 즉시 거부한다.
 module dicom.ul;
 
 import dicom.wire;

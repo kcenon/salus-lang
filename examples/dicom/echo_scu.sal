@@ -1,22 +1,30 @@
+// DICOM Verification(C-ECHO) 요청기(SCU) 진입 소스다.
+// 표준 입력으로 1행에 포트 번호, 2행에 Called AE Title(생략 시 SALUS)을 받아
+// 루프백 SCP에 C-ECHO-RQ를 보내고 응답 상태와 정상 release를 확인한다.
+// 실행: printf '12345\nSALUS\n' | compiler/prototype/build/salus run --engine mir examples/dicom/echo_scu.sal
 module echo_scu;
 
 import dicom.wire;
 import dicom.verification;
 
 fn main() {
+    // 표준 입력에서 루프백 포트와 Called AE Title을 읽는다.
     let port = wire::read_port();
     let title = wire::read_called_title();
     if port == 0 || title == "" {
         io::println("invalid endpoint");
         return;
     }
+    // 3초(3000 ms) 제한으로 루프백 평문 TCP 연결을 연다.
     let stream = tcp::connect_loopback_plaintext(port, 3000);
+    // 요청과 응답을 대조하기 위한 고정 Message ID(0xCAFE = 51966)다.
     let id: i32 = 51966;
     let status = verification::echo(stream, title, id);
     tcp::close_stream(stream);
     if status >= 0 {
         io::println(f"status {status} id {id} released");
     } else {
+        // 음수 값은 협상 거절, 타임아웃 또는 프로토콜 오류 코드를 뜻한다.
         io::println(f"echo failed {status}");
     }
 }

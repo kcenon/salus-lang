@@ -109,6 +109,34 @@ INVENTORY = {
     "dicom/qr_scp.sal": "network",
     "dicom/store_scp.sal": "network",
     "dicom/store_scu.sal": "network",
+    "vital_monitor/README.md": "docs",
+    "vital_monitor/vital_monitor.salproj": "project",
+    "vital_monitor/vital_monitor.requirements.txt": "requirements",
+    "vital_monitor/main.sal": "run",
+    "vital_monitor/vitals/types.sal": "library",
+    "vital_monitor/vitals/news2.sal": "library",
+    "vital_monitor/vitals/alert.sal": "library",
+    "lab_pipeline/README.md": "docs",
+    "lab_pipeline/lab_pipeline.salproj": "project",
+    "lab_pipeline/lab_pipeline.requirements.txt": "requirements",
+    "lab_pipeline/main.sal": "run",
+    "lab_pipeline/lab/sample.sal": "library",
+    "lab_pipeline/lab/analyzer.sal": "library",
+    "lab_pipeline/lab/report.sal": "library",
+    "ct_registration/README.md": "docs",
+    "ct_registration/ct_registration.salproj": "project",
+    "ct_registration/ct_registration.requirements.txt": "requirements",
+    "ct_registration/main.sal": "run",
+    "ct_registration/geo/space.sal": "library",
+    "ct_registration/geo/slice.sal": "library",
+    "ct_registration/geo/qc.sal": "library",
+    "hl7_triage/README.md": "docs",
+    "hl7_triage/hl7_triage.salproj": "project",
+    "hl7_triage/hl7_triage.requirements.txt": "requirements",
+    "hl7_triage/main.sal": "run",
+    "hl7_triage/hl7/parser.sal": "library",
+    "hl7_triage/hl7/triage.sal": "library",
+    "hl7_triage/hl7/router.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
@@ -385,6 +413,28 @@ RUNS = (
     Run("inspection-log-eof", "CRLF 빈 줄을 건너뛰고 개행이 없는 마지막 레코드를 분류한다",
         "examples/language/inspection_log.sal:8-13,28-45", "examples/language/inspection_log.sal",
         (0, "accepted\ndone\n", ""), stdin=b"\r\nSCAN|OK"),
+    Run("vital-monitor", "범위 타입·온도·혈압·의료 코드·PHI 비노출 감사와 세션 소멸자를 세 엔진에서 대조한다",
+        "examples/vital_monitor/README.md", "examples/vital_monitor/main.sal",
+        (0, "bounds hr=ok spo2=ok\nbounds hr=rejected spo2=rejected\n"
+            "codes loinc=8867-4 snomed=22298006 kcd9=I21.9\n"
+            "temp 38.8 Cel (101.84 [degF]) delta=2 K\nBED-01: normal\n"
+            "BED-02: critical (score=13, high-aggregate-score)\n",
+         "audit:bed=BED-01 alert=normal\naudit:bed=BED-02 alert=critical\naudit:session-closed:ICU-A\n")),
+    Run("lab-pipeline", "제네릭 구조체·Vec 필터링·파이프·튜플·옵션·희석 농도 단위를 세 엔진에서 대조한다",
+        "examples/lab_pipeline/README.md", "examples/lab_pipeline/main.sal",
+        (0, "SPEC-101[STAT, repeats=1]\ndilution 2 mg/mL, reagent 0.25 mg\n"
+            "batch#42 valid=3 mean=96 (qc-passed)\nfirst-after-cal 44\n", "")),
+    Run("ct-registration", "RAS->LPS 좌표 변환·슬라이스 촬영 범위·랜드마크 QC를 세 엔진에서 대조한다",
+        "examples/ct_registration/README.md", "examples/ct_registration/main.sal",
+        (0, "registration-error 0.5 mm\nwithin-1mm true\nscan-span 30 cm\n"
+            "qc: passed\nqc: failed at landmark#2 (2.5 mm)\n", "")),
+    Run("hl7-triage", "HL7 파싱·PHI 격리·병렬 CPU 잡·가상 시계 기한 취소를 세 엔진에서 대조한다",
+        "examples/hl7_triage/README.md", "examples/hl7_triage/main.sal",
+        (0, "MSA|AA|MSG-001\nevent ADT_A01 severity=STAT bytes=40\nMSA|AE|MSG-002\n"
+            "parallel-weight 145\nsla-12ms true\ndispatch-6 completed=true delivered=2\n"
+            "dispatch-3 completed=false delivered=1\n",
+         "audit:ack:AA:MSG-001\naudit:ack:AE:MSG-002\naudit:dispatch-done:fast-ward\n"
+         "audit:dispatch-done:slow-archive\naudit:dispatch-done:fast-ward\naudit:dispatch-done:slow-archive\n")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -471,7 +521,11 @@ NO_MAIN = "{0}:1:1: [E_NAME] the program has no entry point; add `fn main() {{ .
 INFUSION = "examples/modules/infusion.salproj"
 BAG = "examples/bag_timer/bag_timer.salproj"
 DICOM = "examples/dicom/dicom.salproj"
-DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":3:8:")
+VITAL = "examples/vital_monitor/vital_monitor.salproj"
+LAB = "examples/lab_pipeline/lab_pipeline.salproj"
+CTREG = "examples/ct_registration/ct_registration.salproj"
+HL7 = "examples/hl7_triage/hl7_triage.salproj"
+DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
     Library("dose-limit", "파일 하나로 주면 dose.round를 dose/dose/round.sal에서 찾아 실패한다",
@@ -534,6 +588,45 @@ LIBRARIES = (
                                                  "examples/dicom/dicom/dicom/wire.sal"))),
     Library("dicom-wire", "바이트 단위 테스트가 있는 라이브러리는 check 단독 입력으로도 검사한다",
             "examples/dicom/README.md", "examples/dicom/dicom/wire.sal", DICOM, QUIET),
+    Library("vital-types", "생체신호 범위 타입·의료 코드 모듈은 단독 check에서 진입점 없음이다",
+            "examples/vital_monitor/README.md", "examples/vital_monitor/vitals/types.sal", VITAL,
+            (1, "", NO_MAIN.format("examples/vital_monitor/vitals/types.sal"))),
+    Library("vital-news2", "NEWS2 점수 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/vital_monitor/README.md", "examples/vital_monitor/vitals/news2.sal", VITAL,
+            (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/vital_monitor/vitals/news2.sal", "vitals.types",
+                                                               "examples/vital_monitor/vitals/vitals/types.sal"))),
+    Library("vital-alert", "경보·PHI 감사 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/vital_monitor/README.md", "examples/vital_monitor/vitals/alert.sal", VITAL,
+            (1, "", NOT_FOUND.replace(":2:8:", ":5:8:").format("examples/vital_monitor/vitals/alert.sal", "vitals.types",
+                                                               "examples/vital_monitor/vitals/vitals/types.sal"))),
+    Library("lab-sample", "검체·희석 농도 모듈은 단독 check에서 진입점 없음이다",
+            "examples/lab_pipeline/README.md", "examples/lab_pipeline/lab/sample.sal", LAB,
+            (1, "", NO_MAIN.format("examples/lab_pipeline/lab/sample.sal"))),
+    Library("lab-analyzer", "검체 보정·Vec 필터 모듈은 단독 check에서 진입점 없음이다",
+            "examples/lab_pipeline/README.md", "examples/lab_pipeline/lab/analyzer.sal", LAB,
+            (1, "", NO_MAIN.format("examples/lab_pipeline/lab/analyzer.sal"))),
+    Library("lab-report", "배치 요약 보고서 모듈은 단독 check에서 진입점 없음이다",
+            "examples/lab_pipeline/README.md", "examples/lab_pipeline/lab/report.sal", LAB,
+            (1, "", NO_MAIN.format("examples/lab_pipeline/lab/report.sal"))),
+    Library("geo-space", "3D 좌표계 변환 모듈은 단독 check에서 진입점 없음이다",
+            "examples/ct_registration/README.md", "examples/ct_registration/geo/space.sal", CTREG,
+            (1, "", NO_MAIN.format("examples/ct_registration/geo/space.sal"))),
+    Library("geo-slice", "슬라이스 촬영 범위 모듈은 단독 check에서 진입점 없음이다",
+            "examples/ct_registration/README.md", "examples/ct_registration/geo/slice.sal", CTREG,
+            (1, "", NO_MAIN.format("examples/ct_registration/geo/slice.sal"))),
+    Library("geo-qc", "랜드마크 품질 판정 모듈은 단독 check에서 진입점 없음이다",
+            "examples/ct_registration/README.md", "examples/ct_registration/geo/qc.sal", CTREG,
+            (1, "", NO_MAIN.format("examples/ct_registration/geo/qc.sal"))),
+    Library("hl7-parser", "HL7 파서·ACK 모듈은 단독 check에서 진입점 없음이다",
+            "examples/hl7_triage/README.md", "examples/hl7_triage/hl7/parser.sal", HL7,
+            (1, "", NO_MAIN.format("examples/hl7_triage/hl7/parser.sal"))),
+    Library("hl7-triage", "HL7 우선순위·SLA 모듈은 단독 check에서 진입점 없음이다",
+            "examples/hl7_triage/README.md", "examples/hl7_triage/hl7/triage.sal", HL7,
+            (1, "", NO_MAIN.format("examples/hl7_triage/hl7/triage.sal"))),
+    Library("hl7-router", "HL7 병행 라우터 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/hl7_triage/README.md", "examples/hl7_triage/hl7/router.sal", HL7,
+            (1, "", NOT_FOUND.replace(":2:8:", ":5:8:").format("examples/hl7_triage/hl7/router.sal", "hl7.triage",
+                                                               "examples/hl7_triage/hl7/hl7/triage.sal"))),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -604,9 +697,9 @@ TEST_COMMANDS = (
             ("test", "--verifies", "RC-CAPACITY", "--engines=both", "examples/traceability.sal"),
             (0, "passed accepts_endpoints (examples/traceability.sal:15)\n"
                 "passed rejects_outside_range (examples/traceability.sal:22)\n2 passed, 0 failed, 0 errors\n", "")),
-    Command("test-windowed-jobs", "테스트 1건", "examples/windowed_jobs.sal:40",
+    Command("test-windowed-jobs", "테스트 1건", "examples/windowed_jobs.sal:46",
             ("test", "--engines=both", "examples/windowed_jobs.sal"),
-            (0, "passed measures_only_the_payload_in_utf8_bytes (examples/windowed_jobs.sal:40)\n"
+            (0, "passed measures_only_the_payload_in_utf8_bytes (examples/windowed_jobs.sal:46)\n"
                 "1 passed, 0 failed, 0 errors\n", "")),
     Command("test-modules-dir", "디렉터리를 주면 그 디렉터리가 모듈 뿌리이고 각 소스의 테스트만 모아 6건을 실행한다",
             "docs/usage.md:167 (test examples/modules는 여섯 테스트를 찾는다)",
@@ -619,12 +712,12 @@ TEST_COMMANDS = (
                 "passed rounds_half_up (examples/modules/dose/round.sal:18)\n6 passed, 0 failed, 0 errors\n", "")),
     Command("test-language-dir", "언어 실습의 테스트 6건을 세 엔진에서 대조한다",
             "examples/language/README.md#다른-실행기에서-결과-확인", ("test", "--engines=both", "examples/language"),
-            (0, "passed measures_signed_change (examples/language/cold_storage.sal:25)\n"
-                "passed includes_the_limit (examples/language/cold_storage.sal:31)\n"
-                "passed uses_the_guard_before_the_fallback (examples/language/inspection_log.sal:48)\n"
-                "passed classifies_exact_codes (examples/language/inspection_log.sal:54)\n"
-                "passed keeps_remainders_with_each_order (examples/language/packing_plan.sal:41)\n"
-                "passed allocates_only_full_boxes (examples/language/packing_plan.sal:48)\n"
+            (0, "passed measures_signed_change (examples/language/cold_storage.sal:38)\n"
+                "passed includes_the_limit (examples/language/cold_storage.sal:45)\n"
+                "passed uses_the_guard_before_the_fallback (examples/language/inspection_log.sal:64)\n"
+                "passed classifies_exact_codes (examples/language/inspection_log.sal:71)\n"
+                "passed keeps_remainders_with_each_order (examples/language/packing_plan.sal:54)\n"
+                "passed allocates_only_full_boxes (examples/language/packing_plan.sal:62)\n"
                 "6 passed, 0 failed, 0 errors\n", "")),
     Command("test-dose-round-alone", "가져오는 모듈이 없는 round.sal은 파일 하나로도 테스트할 수 있다",
             "docs/usage.md:167", ("test", "--engines=both", "examples/modules/dose/round.sal"),
@@ -742,39 +835,198 @@ PROJECT_COMMANDS = (
             "examples/dicom/dicom.salproj", ("project", "--check", DICOM), QUIET),
     Command("dicom-project-verify", "이진 경계, 연결 협상, 명령 및 데이터셋 코덱의 테스트를 세 엔진에서 대조한다",
             "examples/dicom/README.md", ("verify", DICOM),
-            (0, "passed validates_uid_in_both_transfer_syntaxes ($ROOT/examples/dicom/dicom/dataset.sal:438)\n"
-                "passed converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un ($ROOT/examples/dicom/dicom/dataset.sal:452)\n"
-                "passed distinguishes_disallowed_and_unsupported_undefined_lengths ($ROOT/examples/dicom/dicom/dataset.sal:477)\n"
-                "passed correlates_echo_command_and_response_by_message_id ($ROOT/examples/dicom/dicom/dimse.sal:383)\n"
-                "passed exchanges_get_and_store_in_memory ($ROOT/examples/dicom/dicom/qr.sal:242)\n"
-                "passed round_trips_all_query_retrieve_commands ($ROOT/examples/dicom/dicom/qr_command.sal:191)\n"
-                "passed rejects_inconsistent_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:234)\n"
-                "passed accepts_optional_retrieve_failure_fields ($ROOT/examples/dicom/dicom/qr_command.sal:279)\n"
-                "passed ignores_remaining_in_final_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:315)\n"
-                "passed encodes_sorted_identifier_with_vr_padding ($ROOT/examples/dicom/dicom/query.sal:555)\n"
-                "passed matches_exact_universal_uid_list_and_wildcards ($ROOT/examples/dicom/dicom/query.sal:596)\n"
-                "passed rejects_missing_or_multiple_ancestor_uids ($ROOT/examples/dicom/dicom/query.sal:616)\n"
-                "passed deduplicates_at_the_selected_level ($ROOT/examples/dicom/dicom/query.sal:672)\n"
-                "passed extracts_archive_keys_and_encodes_missing_values ($ROOT/examples/dicom/dicom/query.sal:693)\n"
-                "passed finalizes_retrieve_totals ($ROOT/examples/dicom/dicom/retrieve.sal:175)\n"
-                "passed parses_store_command_and_optional_response_uids ($ROOT/examples/dicom/dicom/storage.sal:318)\n"
-                "passed encodes_suboperation_priority ($ROOT/examples/dicom/dicom/storage.sal:337)\n"
-                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:654)\n"
-                "passed round_trips_ct_role_selection ($ROOT/examples/dicom/dicom/ul.sal:674)\n"
-                "passed rejects_short_role_selection_before_a_valid_subitem ($ROOT/examples/dicom/dicom/ul.sal:703)\n"
-                "passed rejects_non_binary_roles_even_for_other_sop_classes ($ROOT/examples/dicom/dicom/ul.sal:721)\n"
-                "passed keeps_echo_and_store_accepts_for_zero_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:740)\n"
-                "passed accepts_qr_requests_without_reverse_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:785)\n"
-                "passed selects_implicit_for_a_qr_storage_context_offering_both_syntaxes ($ROOT/examples/dicom/dicom/ul.sal:810)\n"
-                "passed answers_all_contexts_in_a_large_associate_request ($ROOT/examples/dicom/dicom/ul.sal:851)\n"
-                "passed accepts_unordered_get_contexts_and_identical_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:953)\n"
-                "passed rejects_conflicting_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:966)\n"
-                "passed rejects_unproposed_and_duplicate_get_context_ids ($ROOT/examples/dicom/dicom/ul.sal:976)\n"
-                "passed prefers_primary_storage_context_in_unordered_accept ($ROOT/examples/dicom/dicom/ul.sal:991)\n"
-                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:284)\n"
-                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:313)\n"
-                "passed bounds_associate_request_length_before_reading_the_body ($ROOT/examples/dicom/dicom/wire.sal:326)\n"
+            (0, "passed validates_uid_in_both_transfer_syntaxes ($ROOT/examples/dicom/dicom/dataset.sal:441)\n"
+                "passed converts_flat_ct_to_matching_implicit_bytes_and_rejects_sq_and_un ($ROOT/examples/dicom/dicom/dataset.sal:455)\n"
+                "passed distinguishes_disallowed_and_unsupported_undefined_lengths ($ROOT/examples/dicom/dicom/dataset.sal:480)\n"
+                "passed correlates_echo_command_and_response_by_message_id ($ROOT/examples/dicom/dicom/dimse.sal:386)\n"
+                "passed exchanges_get_and_store_in_memory ($ROOT/examples/dicom/dicom/qr.sal:245)\n"
+                "passed round_trips_all_query_retrieve_commands ($ROOT/examples/dicom/dicom/qr_command.sal:194)\n"
+                "passed rejects_inconsistent_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:237)\n"
+                "passed accepts_optional_retrieve_failure_fields ($ROOT/examples/dicom/dicom/qr_command.sal:282)\n"
+                "passed ignores_remaining_in_final_retrieve_responses ($ROOT/examples/dicom/dicom/qr_command.sal:318)\n"
+                "passed encodes_sorted_identifier_with_vr_padding ($ROOT/examples/dicom/dicom/query.sal:558)\n"
+                "passed matches_exact_universal_uid_list_and_wildcards ($ROOT/examples/dicom/dicom/query.sal:599)\n"
+                "passed rejects_missing_or_multiple_ancestor_uids ($ROOT/examples/dicom/dicom/query.sal:619)\n"
+                "passed deduplicates_at_the_selected_level ($ROOT/examples/dicom/dicom/query.sal:675)\n"
+                "passed extracts_archive_keys_and_encodes_missing_values ($ROOT/examples/dicom/dicom/query.sal:696)\n"
+                "passed finalizes_retrieve_totals ($ROOT/examples/dicom/dicom/retrieve.sal:178)\n"
+                "passed parses_store_command_and_optional_response_uids ($ROOT/examples/dicom/dicom/storage.sal:321)\n"
+                "passed encodes_suboperation_priority ($ROOT/examples/dicom/dicom/storage.sal:340)\n"
+                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:657)\n"
+                "passed round_trips_ct_role_selection ($ROOT/examples/dicom/dicom/ul.sal:677)\n"
+                "passed rejects_short_role_selection_before_a_valid_subitem ($ROOT/examples/dicom/dicom/ul.sal:706)\n"
+                "passed rejects_non_binary_roles_even_for_other_sop_classes ($ROOT/examples/dicom/dicom/ul.sal:724)\n"
+                "passed keeps_echo_and_store_accepts_for_zero_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:743)\n"
+                "passed accepts_qr_requests_without_reverse_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:788)\n"
+                "passed selects_implicit_for_a_qr_storage_context_offering_both_syntaxes ($ROOT/examples/dicom/dicom/ul.sal:813)\n"
+                "passed answers_all_contexts_in_a_large_associate_request ($ROOT/examples/dicom/dicom/ul.sal:854)\n"
+                "passed accepts_unordered_get_contexts_and_identical_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:956)\n"
+                "passed rejects_conflicting_ct_roles ($ROOT/examples/dicom/dicom/ul.sal:969)\n"
+                "passed rejects_unproposed_and_duplicate_get_context_ids ($ROOT/examples/dicom/dicom/ul.sal:979)\n"
+                "passed prefers_primary_storage_context_in_unordered_accept ($ROOT/examples/dicom/dicom/ul.sal:994)\n"
+                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:287)\n"
+                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:316)\n"
+                "passed bounds_associate_request_length_before_reading_the_body ($ROOT/examples/dicom/dicom/wire.sal:329)\n"
                 "32 passed, 0 failed, 0 errors\n", "")),
+    Command("vital-monitor-project", "생체신호 조기경보 모니터 프로젝트의 진입점·검사 범위·요구사항 경로를 해석한다",
+            "examples/vital_monitor/vital_monitor.salproj", ("project", VITAL),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/vital_monitor/main.sal",'
+                '"checks":"$JSON_ROOT/examples/vital_monitor/",'
+                '"requirements":"$JSON_ROOT/examples/vital_monitor/vital_monitor.requirements.txt"}\n', "")),
+    Command("vital-monitor-project-check", "생체신호 조기경보 모니터 프로젝트를 검사한다",
+            "examples/vital_monitor/vital_monitor.salproj", ("project", "--check", VITAL), QUIET),
+    Command("vital-monitor-verify", "생체신호 모니터의 요구사항·위험 통제 8건과 테스트 5건을 세 엔진에서 검증한다",
+            "examples/vital_monitor/README.md", ("verify", VITAL),
+            (0, "RC-VM-ALERT [risk_control, hazard=HZ-VM-MISSED-ALERT]\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/alert.sal:20:11 classify\n"
+                "  test $ROOT/examples/vital_monitor/main.sal:101:4 classifies_normal_urgent_and_critical_snapshots\n"
+                "RC-VM-PHI [risk_control, hazard=HZ-VM-PHI-LEAK]\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/alert.sal:53:11 record_deidentified_audit\n"
+                "  test $ROOT/examples/vital_monitor/main.sal:144:4 audits_alert_without_exposing_phi\n"
+                "RC-VM-RANGE [risk_control, hazard=HZ-VM-SENSOR-RANGE]\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/types.sal:52:11 validate_heart_rate\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/types.sal:59:11 validate_spo2\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/types.sal:66:11 validate_systolic\n"
+                "  test $ROOT/examples/vital_monitor/main.sal:74:4 rejects_out_of_range_sensor_readings\n"
+                "REQ-VM-CODE [requirement]\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/types.sal:73:11 is_supported_vital_code\n"
+                "  test $ROOT/examples/vital_monitor/main.sal:136:4 recognizes_supported_loinc_codes\n"
+                "REQ-VM-PHI [requirement]\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/alert.sal:53:11 record_deidentified_audit\n"
+                "  test $ROOT/examples/vital_monitor/main.sal:144:4 audits_alert_without_exposing_phi\n"
+                "REQ-VM-RANGE [requirement]\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/types.sal:52:11 validate_heart_rate\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/types.sal:59:11 validate_spo2\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/types.sal:66:11 validate_systolic\n"
+                "  test $ROOT/examples/vital_monitor/main.sal:74:4 rejects_out_of_range_sensor_readings\n"
+                "REQ-VM-SCORE [requirement]\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/alert.sal:20:11 classify\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/alert.sal:40:11 format_alert\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/news2.sal:24:11 heart_rate_points\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/news2.sal:40:11 spo2_points\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/news2.sal:55:11 systolic_points\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/news2.sal:88:11 total_score\n"
+                "  test $ROOT/examples/vital_monitor/main.sal:101:4 classifies_normal_urgent_and_critical_snapshots\n"
+                "REQ-VM-TEMP [requirement]\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/news2.sal:11:11 fever_delta\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/news2.sal:17:11 to_fahrenheit\n"
+                "  implementation $ROOT/examples/vital_monitor/vitals/news2.sal:72:11 temperature_points\n"
+                "  test $ROOT/examples/vital_monitor/main.sal:91:4 computes_fever_delta_and_temperature_points\n"
+                "8 IDs, 0 issues (static links)\n"
+                "passed rejects_out_of_range_sensor_readings ($ROOT/examples/vital_monitor/main.sal:74)\n"
+                "passed computes_fever_delta_and_temperature_points ($ROOT/examples/vital_monitor/main.sal:91)\n"
+                "passed classifies_normal_urgent_and_critical_snapshots ($ROOT/examples/vital_monitor/main.sal:101)\n"
+                "passed recognizes_supported_loinc_codes ($ROOT/examples/vital_monitor/main.sal:136)\n"
+                "passed audits_alert_without_exposing_phi ($ROOT/examples/vital_monitor/main.sal:144)\n"
+                "5 passed, 0 failed, 0 errors\n", "")),
+    Command("lab-pipeline-project", "임상병리 검체 분석 파이프라인 프로젝트의 진입점·검사 범위·요구사항 경로를 해석한다",
+            "examples/lab_pipeline/lab_pipeline.salproj", ("project", LAB),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/lab_pipeline/main.sal",'
+                '"checks":"$JSON_ROOT/examples/lab_pipeline/",'
+                '"requirements":"$JSON_ROOT/examples/lab_pipeline/lab_pipeline.requirements.txt"}\n', "")),
+    Command("lab-pipeline-project-check", "임상병리 검체 분석 파이프라인 프로젝트를 검사한다",
+            "examples/lab_pipeline/lab_pipeline.salproj", ("project", "--check", LAB), QUIET),
+    Command("lab-pipeline-verify", "검체 분석 파이프라인의 요구사항·위험 통제 5건과 테스트 4건을 세 엔진에서 검증한다",
+            "examples/lab_pipeline/README.md", ("verify", LAB),
+            (0, "RC-LAB-DILUTION [risk_control, hazard=HZ-LAB-WRONG-CONCENTRATION]\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/sample.sal:62:11 dilution_mg_per_ml\n"
+                "  test $ROOT/examples/lab_pipeline/main.sal:33:4 computes_exact_dilution_and_mcg_conversion\n"
+                "REQ-LAB-DILUTION [requirement]\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/sample.sal:62:11 dilution_mg_per_ml\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/sample.sal:72:11 microgram_to_milligram\n"
+                "  test $ROOT/examples/lab_pipeline/main.sal:33:4 computes_exact_dilution_and_mcg_conversion\n"
+                "REQ-LAB-FILTER [requirement]\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/analyzer.sal:37:11 filter_and_sum\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/analyzer.sal:56:11 drop_calibration_head\n"
+                "  test $ROOT/examples/lab_pipeline/main.sal:49:4 filters_outliers_and_drops_calibration_head\n"
+                "REQ-LAB-PIPE [requirement]\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/analyzer.sal:17:11 add_offset\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/analyzer.sal:23:11 scale_reading\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/analyzer.sal:29:11 calibrate\n"
+                "  test $ROOT/examples/lab_pipeline/main.sal:40:4 calibrates_readings_through_pipe\n"
+                "REQ-LAB-SUMMARY [requirement]\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/report.sal:11:11 note_or_default\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/report.sal:18:11 format_batch_summary\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/sample.sal:44:11 format_stat_repeat\n"
+                "  implementation $ROOT/examples/lab_pipeline/lab/sample.sal:53:11 tagged_batch_id\n"
+                "  test $ROOT/examples/lab_pipeline/main.sal:59:4 formats_summary_with_optional_note_and_zero_guard\n"
+                "5 IDs, 0 issues (static links)\n"
+                "passed computes_exact_dilution_and_mcg_conversion ($ROOT/examples/lab_pipeline/main.sal:33)\n"
+                "passed calibrates_readings_through_pipe ($ROOT/examples/lab_pipeline/main.sal:40)\n"
+                "passed filters_outliers_and_drops_calibration_head ($ROOT/examples/lab_pipeline/main.sal:49)\n"
+                "passed formats_summary_with_optional_note_and_zero_guard ($ROOT/examples/lab_pipeline/main.sal:59)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
+    Command("ct-registration-project", "CT/MRI 3D 좌표 정합 프로젝트의 진입점·검사 범위·요구사항 경로를 해석한다",
+            "examples/ct_registration/ct_registration.salproj", ("project", CTREG),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/ct_registration/main.sal",'
+                '"checks":"$JSON_ROOT/examples/ct_registration/",'
+                '"requirements":"$JSON_ROOT/examples/ct_registration/ct_registration.requirements.txt"}\n', "")),
+    Command("ct-registration-project-check", "CT/MRI 3D 좌표 정합 프로젝트를 검사한다",
+            "examples/ct_registration/ct_registration.salproj", ("project", "--check", CTREG), QUIET),
+    Command("ct-registration-verify", "3D 좌표 정합의 요구사항·위험 통제 5건과 테스트 4건을 세 엔진에서 검증한다",
+            "examples/ct_registration/README.md", ("verify", CTREG),
+            (0, "RC-GEO-SPACE [risk_control, hazard=HZ-GEO-LR-FLIP]\n"
+                "  implementation $ROOT/examples/ct_registration/geo/space.sal:9:11 ras_to_lps\n"
+                "  implementation $ROOT/examples/ct_registration/geo/space.sal:17:11 registration_error_mm\n"
+                "  test $ROOT/examples/ct_registration/main.sal:35:4 aligns_ras_to_lps_and_measures_distance\n"
+                "REQ-GEO-QC [requirement]\n"
+                "  implementation $ROOT/examples/ct_registration/geo/qc.sal:15:11 first_exceeding_index\n"
+                "  implementation $ROOT/examples/ct_registration/geo/qc.sal:33:11 evaluate_landmarks\n"
+                "  test $ROOT/examples/ct_registration/main.sal:66:4 finds_first_landmark_exceeding_threshold\n"
+                "REQ-GEO-REPORT [requirement]\n"
+                "  implementation $ROOT/examples/ct_registration/geo/qc.sal:49:11 format_verdict\n"
+                "  test $ROOT/examples/ct_registration/main.sal:75:4 formats_all_qc_verdicts\n"
+                "REQ-GEO-SLICE [requirement]\n"
+                "  implementation $ROOT/examples/ct_registration/geo/slice.sal:14:11 series_span_mm\n"
+                "  implementation $ROOT/examples/ct_registration/geo/slice.sal:28:11 series_span_cm\n"
+                "  test $ROOT/examples/ct_registration/main.sal:46:4 validates_slice_span_and_rejects_invalid_inputs\n"
+                "REQ-GEO-SPACE [requirement]\n"
+                "  implementation $ROOT/examples/ct_registration/geo/space.sal:9:11 ras_to_lps\n"
+                "  implementation $ROOT/examples/ct_registration/geo/space.sal:17:11 registration_error_mm\n"
+                "  implementation $ROOT/examples/ct_registration/geo/space.sal:24:11 within_tolerance\n"
+                "  test $ROOT/examples/ct_registration/main.sal:35:4 aligns_ras_to_lps_and_measures_distance\n"
+                "5 IDs, 0 issues (static links)\n"
+                "passed aligns_ras_to_lps_and_measures_distance ($ROOT/examples/ct_registration/main.sal:35)\n"
+                "passed validates_slice_span_and_rejects_invalid_inputs ($ROOT/examples/ct_registration/main.sal:46)\n"
+                "passed finds_first_landmark_exceeding_threshold ($ROOT/examples/ct_registration/main.sal:66)\n"
+                "passed formats_all_qc_verdicts ($ROOT/examples/ct_registration/main.sal:75)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
+    Command("hl7-triage-project", "HL7 응급실 메시지 라우팅 프로젝트의 진입점·검사 범위·요구사항 경로를 해석한다",
+            "examples/hl7_triage/hl7_triage.salproj", ("project", HL7),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/hl7_triage/main.sal",'
+                '"checks":"$JSON_ROOT/examples/hl7_triage/",'
+                '"requirements":"$JSON_ROOT/examples/hl7_triage/hl7_triage.requirements.txt"}\n', "")),
+    Command("hl7-triage-project-check", "HL7 응급실 메시지 라우팅 프로젝트를 검사한다",
+            "examples/hl7_triage/hl7_triage.salproj", ("project", "--check", HL7), QUIET),
+    Command("hl7-triage-verify", "HL7 라우팅의 요구사항·위험 통제 6건과 동기·비동기 테스트 4건을 세 엔진에서 검증한다",
+            "examples/hl7_triage/README.md", ("verify", HL7),
+            (0, "RC-HL7-PARSE [risk_control, hazard=HZ-HL7-MALFORMED-MSG]\n"
+                "  implementation $ROOT/examples/hl7_triage/hl7/parser.sal:25:11 parse_message\n"
+                "  test $ROOT/examples/hl7_triage/main.sal:43:4 parses_valid_envelope_and_rejects_malformed_messages\n"
+                "RC-HL7-SLA [risk_control, hazard=HZ-HL7-LATE-ACK]\n"
+                "  implementation $ROOT/examples/hl7_triage/hl7/triage.sal:37:11 meets_ack_sla\n"
+                "  test $ROOT/examples/hl7_triage/main.sal:87:10 enforces_ack_sla_and_deadline_cancellation\n"
+                "REQ-HL7-ACK [requirement]\n"
+                "  implementation $ROOT/examples/hl7_triage/hl7/parser.sal:50:11 build_ack\n"
+                "  test $ROOT/examples/hl7_triage/main.sal:68:4 builds_aa_and_ae_acknowledgements\n"
+                "REQ-HL7-DISPATCH [requirement]\n"
+                "  implementation $ROOT/examples/hl7_triage/hl7/router.sal:26:17 score_batch_parallel\n"
+                "  implementation $ROOT/examples/hl7_triage/hl7/triage.sal:9:11 priority_for\n"
+                "  implementation $ROOT/examples/hl7_triage/hl7/triage.sal:20:11 triage_weight\n"
+                "  test $ROOT/examples/hl7_triage/main.sal:77:10 computes_parallel_triage_weights\n"
+                "REQ-HL7-PARSE [requirement]\n"
+                "  implementation $ROOT/examples/hl7_triage/hl7/parser.sal:25:11 parse_message\n"
+                "  test $ROOT/examples/hl7_triage/main.sal:43:4 parses_valid_envelope_and_rejects_malformed_messages\n"
+                "REQ-HL7-SLA [requirement]\n"
+                "  implementation $ROOT/examples/hl7_triage/hl7/router.sal:43:17 dispatch_with_deadline\n"
+                "  implementation $ROOT/examples/hl7_triage/hl7/triage.sal:37:11 meets_ack_sla\n"
+                "  test $ROOT/examples/hl7_triage/main.sal:87:10 enforces_ack_sla_and_deadline_cancellation\n"
+                "6 IDs, 0 issues (static links)\n"
+                "passed parses_valid_envelope_and_rejects_malformed_messages ($ROOT/examples/hl7_triage/main.sal:43)\n"
+                "passed builds_aa_and_ae_acknowledgements ($ROOT/examples/hl7_triage/main.sal:68)\n"
+                "passed computes_parallel_triage_weights ($ROOT/examples/hl7_triage/main.sal:77)\n"
+                "passed enforces_ack_sla_and_deadline_cancellation ($ROOT/examples/hl7_triage/main.sal:87)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -790,6 +1042,14 @@ CANONICAL = (
     "dicom/dicom/qr.sal", "dicom/dicom/qr_command.sal", "dicom/dicom/query.sal", "dicom/dicom/retrieve.sal",
     "dicom/echo_scp.sal", "dicom/echo_scu.sal", "dicom/find_scu.sal", "dicom/get_scu.sal", "dicom/move_scu.sal",
     "dicom/qr_fixture.sal", "dicom/qr_scp.sal", "dicom/store_scp.sal", "dicom/store_scu.sal",
+    "vital_monitor/main.sal", "vital_monitor/vitals/types.sal", "vital_monitor/vitals/news2.sal",
+    "vital_monitor/vitals/alert.sal",
+    "lab_pipeline/main.sal", "lab_pipeline/lab/sample.sal", "lab_pipeline/lab/analyzer.sal",
+    "lab_pipeline/lab/report.sal",
+    "ct_registration/main.sal", "ct_registration/geo/space.sal", "ct_registration/geo/slice.sal",
+    "ct_registration/geo/qc.sal",
+    "hl7_triage/main.sal", "hl7_triage/hl7/parser.sal", "hl7_triage/hl7/triage.sal",
+    "hl7_triage/hl7/router.sal",
 )
 
 
@@ -921,7 +1181,7 @@ class FormatSize(NamedTuple):
 # 표시(pins)를 지우거나 새 문구로 바꾸는 검토 신호가 된다.
 FORMAT_SIZES = (
     FormatSize("windowed_jobs.sal", "문서 불일치: '현재 버전'의 fmt 출력이라고 적은 37줄·1,045바이트와 다르다",
-               "docs/usage.md:1043,1047", "현재 버전의 37줄·1,045바이트", (37, 1045), (44, 1764)),
+               "docs/usage.md:1043,1047", "현재 버전의 37줄·1,045바이트", (37, 1045), (50, 2454)),
     FormatSize("batch_latency.sal", "문서 불일치(측정 당시 값으로 보임): 변경 후 37줄·848바이트라고 적었으나 주석이 늘어난 지금과 다르다",
                "docs/usage.md:809", "배치 예제는 40줄·935바이트에서 37줄·848바이트", (37, 848), (44, 2424)),
     FormatSize("cpu_jobs.sal", "문서 불일치(측정 당시 값으로 보임): 변경 후 38줄·1,139바이트라고 적었으나 지금과 다르다",
@@ -1048,7 +1308,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 8)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

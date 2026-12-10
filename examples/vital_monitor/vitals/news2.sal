@@ -1,0 +1,101 @@
+// NEWS2 스타일 생체신호 조기경보 점수 및 체온 변화량 계산 모듈이다.
+// 단위 수량(f64[Cel], f64[K], f64[[degF]], f64[mm[Hg]])과 pre/post 계약으로
+// 임상 계산의 경계 조건과 반환값 범위를 실행 중에도 검증한다.
+module vitals.news2;
+
+import vitals.types;
+
+// 기준 체온(baseline) 대비 현재 체온(current)의 변화량을 켈빈(K) 차이로 계산한다.
+// 두 온도점(Cel)을 빼면 자동으로 온도 차이(K) 타입이 된다.
+#[req("REQ-VM-TEMP")]
+export fn fever_delta(baseline: f64[Cel], current: f64[Cel]) -> f64[K] {
+    current - baseline
+}
+
+// 섭씨 온도점을 화씨 온도점으로 명시 환산한다.
+#[req("REQ-VM-TEMP")]
+export fn to_fahrenheit(temp: f64[Cel]) -> f64[[degF]] {
+    temp as f64[[degF]]
+}
+
+// 심박수(bpm)에 대한 NEWS2 하위 점수(0~3점)를 계산한다.
+// 사전 조건으로 0~350 범위만 허용하고, 사후 조건으로 0~3점 반환을 보장한다.
+#[req("REQ-VM-SCORE")]
+export fn heart_rate_points(bpm: i32) -> i32
+pre(bpm >= 0 && bpm <= 350)
+post(score: score >= 0 && score <= 3)
+{
+    match bpm {
+        0..=40 => 3,
+        41..=50 => 1,
+        51..=90 => 0,
+        91..=110 => 1,
+        111..=130 => 2,
+        _ => 3,
+    }
+}
+
+// 산소포화도(%)에 대한 NEWS2 하위 점수(0~3점)를 계산한다.
+#[req("REQ-VM-SCORE")]
+export fn spo2_points(pct: i32) -> i32
+pre(pct >= 0 && pct <= 100)
+post(score: score >= 0 && score <= 3)
+{
+    match pct {
+        0..=91 => 3,
+        92..=93 => 2,
+        94..=95 => 1,
+        _ => 0,
+    }
+}
+
+// 수축기 혈압(f64[mm[Hg]])에 대한 NEWS2 하위 점수(0~3점)를 계산한다.
+// 압력 단위 mm[Hg]끼리만 비교하므로 단위가 다른 값(예: Cel)을 넘기면 E_UNIT이다.
+#[req("REQ-VM-SCORE")]
+export fn systolic_points(bp: f64[mm[Hg]]) -> i32
+pre(bp >= 0[mm[Hg]] && bp <= 300[mm[Hg]])
+post(score: score >= 0 && score <= 3)
+{
+    if bp <= 90[mm[Hg]] || bp >= 220[mm[Hg]] {
+        3
+    } else if bp <= 100[mm[Hg]] {
+        2
+    } else if bp <= 110[mm[Hg]] {
+        1
+    } else {
+        0
+    }
+}
+
+// 체온(f64[Cel])에 대한 NEWS2 하위 점수(0~3점)를 계산한다.
+#[req("REQ-VM-TEMP")]
+export fn temperature_points(temp: f64[Cel]) -> i32
+post(score: score >= 0 && score <= 3)
+{
+    if temp <= 35.0[Cel] {
+        3
+    } else if temp >= 39.1[Cel] {
+        2
+    } else if temp <= 36.0[Cel] || temp >= 38.1[Cel] {
+        1
+    } else {
+        0
+    }
+}
+
+// 스냅샷의 모든 항목(심박수, SpO2, 수축기 혈압, 체온, 보조 산소 투여 가산 2점)을 합산한다.
+#[req("REQ-VM-SCORE")]
+export fn total_score(s: &types::VitalSnapshot) -> i32
+post(total: total >= 0 && total <= 14)
+{
+    let o2_bonus: i32 = if s.supplemental_o2 {
+        2
+    } else {
+        0
+    };
+    heart_rate_points(s.hr_bpm)
+    + spo2_points(s.spo2_pct)
+    + systolic_points(s.systolic)
+    + temperature_points(s.temp)
+    + o2_bonus
+}

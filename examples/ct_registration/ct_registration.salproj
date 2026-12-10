@@ -1,0 +1,9 @@
+// CT/MRI 3D 좌표 정합 및 슬라이스 기하 품질 검증기 예제 프로젝트다.
+// 좌표계 타입 안전성(Point3<Lps>, Point3<Ras>, Affine::<Ras, Lps>::flip_xy()),
+// 물리 길이 단위(mm, cm, m), 사용자 정의 오류 열거형과 Result/? 전파,
+// 값 있는 break를 쓰는 loop, 그리고 pre/post 계약과 요구사항 추적성을 시연한다.
+// 실행: compiler/prototype/build/salus run examples/ct_registration/main.sal
+// 검증: compiler/prototype/build/salus verify examples/ct_registration/ct_registration.salproj
+entry "main.sal";                                 // 시작 소스이자 geo.* 모듈의 뿌리다.
+checks ".";                                       // geo/ 하위 모듈 전체를 검사하고 모든 #[test]를 실행한다.
+requirements "ct_registration.requirements.txt";  // 요구사항 4건과 좌표계 위험 통제를 검증한다.

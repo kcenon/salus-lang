@@ -1,3 +1,7 @@
+// DICOM Study Root Query/Retrieve(C-FIND, C-MOVE, C-GET) 수신기(SCP) 진입 소스다.
+// 표준 입력으로 보관 파일 수·경로 목록과 C-MOVE 목적지(AE Title, 루프백 포트) 목록을 읽어
+// 메모리 색인을 구성한 뒤, 루프백 임시 포트에서 단일 Association의 Q/R 요청을 순서대로 처리한다.
+// 실행: { printf '4\n'; cat paths; printf '0\n'; } | compiler/prototype/build/salus run --engine mir examples/dicom/qr_scp.sal
 module qr_scp;
 
 import dicom.wire;
@@ -6,6 +10,8 @@ import dicom.query;
 import dicom.retrieve;
 import dicom.qr;
 
+// 표준 입력에서 파일 수(0~128)와 각 PS3.10 파일 경로를 읽어 보관소 색인 버퍼(archive)에 적재한다.
+// 필수 Study/Series/SOP UID가 없거나 구문이 잘못된 파일이 하나라도 있으면 false를 반환한다.
 fn read_archive(archive: &mut Bytes) -> bool {
     let count = wire::decimal(wire::input_line(), query::maximum_files());
     if count < 0 {
@@ -22,16 +28,19 @@ fn read_archive(archive: &mut Bytes) -> bool {
 }
 
 fn main() {
+    // 최대 1 MiB 보관소 색인 버퍼를 만들고 로컬 CT 파일의 Study/Series/Image 키를 색인한다.
     let archive = bytes::new(1048576);
     if !read_archive(archive) {
         io::println("invalid archive");
         return;
     }
+    // C-MOVE 하위 C-STORE가 접속할 목적지 AE Title과 루프백 포트 표(최대 64개)를 읽는다.
     let destinations = bytes::new(1216);
     if !retrieve::read_destinations(destinations) {
         io::println("invalid destinations");
         return;
     }
+    // 임시 루프백 포트를 열어 SCU에 알리고, 최대 10초 동안 단일 연결을 수락해 Q/R을 처리한다.
     let listener = tcp::listen_loopback_plaintext(0);
     let port = tcp::port(listener);
     io::println(f"ready {port}");

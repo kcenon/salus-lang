@@ -1,9 +1,11 @@
 module experiment.windowed_jobs;
 
+// 레코드의 두 번째 필드(페이로드)만 추출해 UTF-8 바이트 길이를 계산하는 CPU 잡 커널이다.
 fn payload_bytes(record: str) -> i32 {
     text::byte_len(text::field(record, "|", 1)) // 두 번째 필드의 UTF-8 바이트 수를 센다. 한글 한 글자는 여러 바이트다.
 }
 
+// 레코드 첫 필드(종류)에 따라 병렬 CPU 잡의 우선순위를 매핑한다.
 fn record_priority(record: str) -> task::Priority {
     match text::field(record, "|", 0) {
         "urgent" => task::Priority::High,
@@ -12,6 +14,8 @@ fn record_priority(record: str) -> task::Priority {
     }
 }
 
+// 최대 8개의 미회수 CPU 잡만 동시에 유지하는 슬라이딩 윈도우(배압 제어) 파이프라인이다.
+// 우선순위가 높은 잡이 워커에 먼저 배정되더라도 s.join_next()는 제출 순서대로 결과를 돌려준다.
 export async fn main() {
     let window: i32 = 8;
     task::scope(async |s| {
@@ -21,6 +25,7 @@ export async fn main() {
             if raw == "" { // 빈 문자열은 EOF다. 개행만 있는 입력은 길이가 0인 데이터를 한 건 만든다.
                 break;
             }
+            // CRLF와 LF 줄 끝을 모두 제거한 뒤 병렬 CPU 잡으로 제출한다.
             let record = text::field(text::field(raw, "\r\n", 0), "\n", 0);
             s.spawn_parallel(payload_bytes(record), record_priority(record));
             outstanding += 1;
@@ -36,6 +41,7 @@ export async fn main() {
     }).await;
 }
 
+// 한글 UTF-8 바이트 길이(3바이트), 빈 페이로드(0바이트), 세 번째 이후 필드 무시 규칙을 확인한다.
 #[test]
 fn measures_only_the_payload_in_utf8_bytes() {
     assert(payload_bytes("urgent|가") == 3);

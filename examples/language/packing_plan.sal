@@ -1,16 +1,25 @@
+// 주문별 포장 계획 예제다.
+// 고정 길이 배열([i32; 3]), 구조체, 사전 조건(pre), 포괄 범위 반복(1..=count),
+// 그리고 값을 돌려주는 if 식의 기본 사용법을 보여 준다.
+// 실행: compiler/prototype/build/salus run examples/language/packing_plan.sal
+// 검증: compiler/prototype/build/salus test --engines=both examples/language/packing_plan.sal
 module packing_plan;
 
+// 포장 집계 결과: 완전히 채운 상자 수(full)와 수작업 분류할 낱개 수(loose)다.
 struct Plan {
     full: i32;
     loose: i32;
 }
 
+// 세 주문의 수량을 상자 용량(capacity)으로 나누어 상자 수와 낱개 수를 집계한다.
+// 사전 조건 pre(capacity > 0)으로 0 나눗셈이나 음수 용량을 진입 시점에 막는다.
 fn plan(orders: [i32; 3], capacity: i32) -> Plan
 pre(capacity > 0)
 {
     var full: i32 = 0;
     var loose: i32 = 0;
     for order in orders {
+        // 정수 나눗셈은 소수점 이하를 버리므로 채울 수 있는 상자 수만 나온다.
         let boxes = order / capacity;
         // 주문별로 상자를 채우므로 남은 낱개는 주문 사이에 합치지 않는다.
         full += boxes;
@@ -19,6 +28,7 @@ pre(capacity > 0)
     Plan { full, loose }
 }
 
+// 채운 상자마다 1번부터 count번까지 라벨을 한 줄씩 출력한다.
 fn labels(count: i32) {
     // 번호는 1부터 매기므로 상자가 하나면 라벨도 하나다.
     for number in 1..=count {
@@ -27,8 +37,10 @@ fn labels(count: i32) {
 }
 
 fn main() {
+    // 주문량 10, 6, 2를 크기 4 상자에 담으면 상자 3개(2+1+0)와 낱개 6개(2+2+2)가 된다.
     let result = plan([10, 6, 2], 4);
     labels(result.full);
+    // if는 식이므로 분기 결과를 바로 불변 바인딩 handoff에 대입할 수 있다.
     let handoff = if result.loose > 0 {
         "manual"
     } else {
@@ -37,6 +49,7 @@ fn main() {
     io::println(f"{handoff}: {result.loose} loose");
 }
 
+// 주문 3 + 3은 합치면 상자 하나를 채울 수 있지만, 주문별 분리 규칙 때문에 낱개 6개로 남는다.
 #[test]
 fn keeps_remainders_with_each_order() {
     let result = plan([3, 3, 4], 4);
@@ -44,6 +57,7 @@ fn keeps_remainders_with_each_order() {
     assert(result.loose == 6);
 }
 
+// 모든 주문이 용량의 배수이면 낱개가 0이고 상자만 배정되는지 확인한다.
 #[test]
 fn allocates_only_full_boxes() {
     let result = plan([0, 4, 8], 4);

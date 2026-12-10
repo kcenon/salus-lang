@@ -1,3 +1,6 @@
+// DICOM Study Root Query/Retrieve(C-FIND, C-MOVE, C-GET) SCU/SCP 세션 조율 모듈이다.
+// Association 협상과 Role Selection(54H)을 마친 뒤, 단일 연결의 Q/R 요청과 역방향 C-STORE를 순서대로 처리한다.
+// 정상 처리 후 A-RELEASE를 교환하고, 프로토콜 위반 시 A-ABORT로 연결을 안전하게 종료한다.
 module dicom.qr;
 
 import dicom.wire;

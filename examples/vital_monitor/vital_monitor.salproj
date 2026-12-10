@@ -1,0 +1,8 @@
+// 병동·ICU 환자 생체신호 조기경보 모니터 예제 프로젝트다.
+// 범위 타입(HeartRate, SpO2, SystolicBp), 단위 수량(Cel, K, [degF], mm[Hg]),
+// 의료 코드 체계(LOINC, SNOMED CT, KCD-9), 보호 값(PHI)과 요구사항 추적성을 함께 시연한다.
+// 실행: compiler/prototype/build/salus run examples/vital_monitor/main.sal
+// 검증: compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
+entry "main.sal";                               // 시작 소스이며 이 디렉터리가 로컬 import의 모듈 뿌리다.
+checks ".";                                     // vitals/ 하위 모듈까지 함께 검사하고 모든 #[test]를 실행한다.
+requirements "vital_monitor.requirements.txt";  // 구현(#[req]/#[risk_control])과 테스트(#[verifies])의 연결을 확인한다.

@@ -1,3 +1,6 @@
+// DICOM Study Root 보관소 색인, 질의 식별자 코덱 및 매칭 엔진 모듈이다.
+// STUDY/SERIES/IMAGE 계층 키 추출, 태그 오름차순 식별자 인코딩, UID 목록·와일드카드(*, ?) 매칭을 수행한다.
+// 계층별 고유 UID 중복 제거와 최대 16,384바이트 식별자 한도를 강제한다.
 module dicom.query;
 
 import dicom.wire;

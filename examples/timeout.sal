@@ -17,3 +17,7 @@ export async fn main() {
     if !completed { io::println("timeout"); } // 취소 뒤에도 원래 기상 시각까지 진행해 자식의 late 출력이 없는지 확인한다.
     time::sleep_until(5).await;
 }
+
+// 가상 시계(time::sleep_until)와 기한 취소(task::timeout_at)의 정리 보장을 보여 주는 예제다.
+// 기한 3이 되면 delayed 태스크가 취소되고, 지역 값 guard의 소멸자(~Guard)가 반드시 실행되어
+// 표준 오류에 `audit:drop-child`를 남긴다. 이후 시각 5까지 진행해도 취소된 태스크의 `late`는 출력되지 않는다.

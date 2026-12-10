@@ -1,0 +1,75 @@
+// 생체신호 모니터의 도메인 타입, 범위 타입, 의료 코드 상수를 정의하는 모듈이다.
+// 장치 측정 한계는 명목 범위 타입으로 표현해 범위 밖 센싱 오류를 진입 경계에서 차단한다.
+module vitals.types;
+
+// 심박수(bpm): 장치가 측정 가능한 생리적·계측 한계(0~350 bpm)다.
+export type HeartRate = u16 in 0..=350;
+
+// 산소포화도(%): 단정밀도 실수 백분율 단위(f32[%])로 0.0~100.0% 범위만 허용한다.
+export type SpO2 = f32[%] in 0.0..=100.0;
+
+// 수축기 혈압(mmHg): 0~300 범위의 정수 범위 타입이다.
+export type SystolicBp = u16 in 0..=300;
+
+// 상수 생성자(::of)는 컴파일 시점에 범위 위반을 검사한다.
+export const RESTING_HR: HeartRate = HeartRate::of(72);
+
+// 관찰 항목을 식별하는 표준 의료 코드다. 컴파일 시점에 체크 숫자와 형식을 검증한다.
+// LOINC 8867-4: Heart rate, LOINC 59408-5: Oxygen saturation in Arterial blood by Pulse oximetry
+export const LOINC_HEART_RATE: Code<Loinc> = loinc!("8867-4");
+
+export const LOINC_SPO2: Code<Loinc> = loinc!("59408-5");
+
+// SNOMED CT 22298006: Myocardial infarction (합성 시나리오용 관찰 코드)
+export const SNOMED_CARDIAC_EVENT: Code<Snomed> = snomed!("22298006");
+
+// KCD-9 I21.9: 급성 심근경색증(상세불명) — 판(edition: 9)이 다르면 별도 타입이다.
+export const KCD9_ACUTE_MI: Code<Kcd<9>> = kcd!("I21.9", edition: 9);
+
+// 조기경보 점수에 따른 병동 대응 등급이다.
+// 전수 match 검사 덕분에 모든 변형을 빠짐없이 처리해야 컴파일된다.
+export enum AlertLevel {
+    Normal,
+    Watch { score: i32 },
+    Urgent { score: i32, reason: str },
+    Critical { score: i32, reason: str },
+}
+
+// 검증이 끝난 환자 1회 측정 스냅샷이다.
+// 체온은 섭씨 온도점(f64[Cel]), 수축기 혈압은 mm[Hg] 단위를 그대로 보존한다.
+export struct VitalSnapshot {
+    export bed_id: str;
+    export hr_bpm: i32;
+    export spo2_pct: i32;
+    export systolic: f64[mm[Hg]];
+    export temp: f64[Cel];
+    export supplemental_o2: bool;
+}
+
+// 원시 심박수 센서 값을 범위 타입으로 검증한다. 범위 밖(예: 400 bpm)은 Err를 반환한다.
+#[req("REQ-VM-RANGE")]
+#[risk_control("RC-VM-RANGE", hazard = "HZ-VM-SENSOR-RANGE")]
+export fn validate_heart_rate(raw: u16) -> Result<HeartRate> {
+    HeartRate::new(raw)
+}
+
+// 원시 산소포화도(f32[%])를 0.0~100.0% 범위로 검증한다. NaN과 100 초과 값은 Err가 된다.
+#[req("REQ-VM-RANGE")]
+#[risk_control("RC-VM-RANGE", hazard = "HZ-VM-SENSOR-RANGE")]
+export fn validate_spo2(raw: f32[%]) -> Result<SpO2> {
+    SpO2::new(raw)
+}
+
+// 원시 수축기 혈압(u16)을 0~300 범위로 검증한다.
+#[req("REQ-VM-RANGE")]
+#[risk_control("RC-VM-RANGE", hazard = "HZ-VM-SENSOR-RANGE")]
+export fn validate_systolic(raw: u16) -> Result<SystolicBp> {
+    SystolicBp::new(raw)
+}
+
+// 관찰 코드가 심박수 또는 산소포화도 LOINC 코드인지 판정한다.
+// SNOMED CT나 일반 문자열을 넘기면 컴파일 시점에 E_TYPE으로 거부된다.
+#[req("REQ-VM-CODE")]
+export fn is_supported_vital_code(code: Code<Loinc>) -> bool {
+    code == LOINC_HEART_RATE || code == LOINC_SPO2
+}

@@ -1,0 +1,26 @@
+// 선택 값(T?, ??, ?.)과 튜플 집계를 조합해 임상병리 배치 요약 문장을 만드는 모듈이다.
+module lab.report;
+
+// 선택적 장비 교정 메모를 담는 구조체다.
+export struct Note {
+    export text: str;
+}
+
+// 선택적 메모(note: Note?)에서 ?. 체이닝으로 필드를 꺼내고, 없으면 ??로 기본 문구를 쓴다.
+#[req("REQ-LAB-SUMMARY")]
+export fn note_or_default(note: Note?) -> str {
+    note?.text ?? "no-note"
+}
+
+// (유효 건수, 합계)와 선택적 배치 메모를 조합해 한 줄 요약 보고서를 만든다.
+// 건수가 0이면 0 나눗셈을 막기 위해 평균을 0으로 처리한다.
+#[req("REQ-LAB-SUMMARY")]
+export fn format_batch_summary(batch_id: i32, valid_count: i32, total: i32, note: Note?) -> str {
+    let mean = if valid_count > 0 {
+        total / valid_count
+    } else {
+        0
+    };
+    let remark = note_or_default(note);
+    f"batch#{batch_id} valid={valid_count} mean={mean} ({remark})"
+}

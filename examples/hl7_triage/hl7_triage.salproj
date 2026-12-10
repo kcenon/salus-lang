@@ -1,0 +1,9 @@
+// HL7 v2 스타일 응급실 메시지 파싱·응답(ACK/AE) 및 병행 라우팅 파이프라인 예제 프로젝트다.
+// 파이프(|) 구분 메시지 파싱(text::field/field_count/byte_len), PHI 비노출 감사(Phi, trace::audit),
+// 구조적 동시성(task::scope, spawn, spawn_parallel, Priority, channel::bounded, timeout_at, AtomicI32),
+// 그리고 ACK 기한 예산(Duration, i32[ms])을 한 프로젝트에서 시연한다.
+// 실행: compiler/prototype/build/salus run examples/hl7_triage/main.sal
+// 검증: compiler/prototype/build/salus verify examples/hl7_triage/hl7_triage.salproj
+entry "main.sal";                             // 시작 소스이자 hl7.* 모듈의 뿌리다.
+checks ".";                                   // hl7/ 하위 모듈과 모든 동기·비동기 #[test]를 세 엔진에서 대조한다.
+requirements "hl7_triage.requirements.txt";   // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.
