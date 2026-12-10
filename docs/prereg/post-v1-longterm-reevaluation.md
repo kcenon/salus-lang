@@ -34,7 +34,7 @@
 1. **`#97` DICOM MWL + `#102` Storage Commitment (v1.1 영상 워크플로 확장)**
    - **착수 관문**: G4 통과 및 P4 C-FIND/C-STORE SCP 인수 완료.
    - **목표 및 검증**: RIS 오더 대장 → MWL C-FIND SCP 응답(한글 `ISO_IR 192`/`ISO 2022 IR 149` 포함), `N-ACTION`/`N-EVENT-REPORT` Storage Commitment 영속 `fsync` 확인 후에만 성공 보고. `DCMTK`(`findscu`/`storescu`) 및 `pynetdicom` 2개 외부 구현 상호운용 0불일치.
-   - **근거 자료**: `#97` 합성 워크리스트·환자 대조 오라클 시험 및 재평가 기록은 [v1.1-dicom-mwl.md](v1.1-dicom-mwl.md), `examples/dicom_mwl/`, `tests/dicom/test_mwl_acceptance.py`에 고정했다.
+   - **근거 자료**: `#97` 합성 워크리스트·환자 대조 오라클 시험 및 재평가 기록은 [v1.1-dicom-mwl.md](v1.1-dicom-mwl.md), `examples/dicom_mwl/`, `tests/dicom/test_mwl_acceptance.py`에, `#102` Storage Commitment 영속 `fsync`·응답 지연·부분 실패·재시작 복구 오라클 시험 및 재평가 기록은 [v1.1-dicom-stgcmt.md](v1.1-dicom-stgcmt.md), `examples/dicom_stgcmt/`, `tests/dicom/test_stgcmt_acceptance.py`에 고정했다.
 2. **`#95` FHIR IG 프로파일 검증 (v1.1 상호운용 강화)**
    - **착수 관문**: G4 통과 및 `med.fhir` R4 클라이언트 완료.
    - **목표 및 검증**: 고정된 KR Core / US Core `StructureDefinition` 번들을 입력으로 필수 카디널리티, 바인딩 코드 체계(`#47`), `modifierExtension`(`#51`)을 정적·런타임 검증. 공식 HL7 FHIR Validator 출력과 100% 일치 대조.

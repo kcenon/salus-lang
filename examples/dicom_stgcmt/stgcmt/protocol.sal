@@ -1,0 +1,193 @@
+// DICOM Storage Commitment Push Model (SOP Class 1.2.840.10008.1.20.1) 프로토콜 판정 모듈이다.
+// N-ACTION 요청에 포함된 개별 SOP Instance의 영속 보관 여부(저장 + fsync + 체크섬 일치)를 판정하고,
+// N-EVENT-REPORT Event Type ID (1: 전체 성공, 2: 실패 존재) 및 모달리티 로컬 삭제 게이트를 산출한다.
+module stgcmt.protocol;
+
+// DICOM Storage Commitment Push Model SOP Class UID
+#[req("REQ-STGCMT-FSYNC")]
+export fn sop_class_uid() -> str {
+    "1.2.840.10008.1.20.1"
+}
+
+// Well-Known Storage Commitment Push Model SOP Instance UID
+#[req("REQ-STGCMT-FSYNC")]
+export fn sop_instance_uid() -> str {
+    "1.2.840.10008.1.20.1.1"
+}
+
+// 개별 SOP Instance의 영속 저장소 상태다.
+export struct InstanceDurableState {
+    export sop_instance_uid: str; // (0008,1155) Referenced SOP Instance UID
+    export sop_class_supported: bool;
+    export file_present: bool;
+    export fsync_completed: bool; // 디스크 영속 플러시 완료 여부(필수)
+    export checksum_valid: bool; // 저장 후 무결성 체크섬 검증 여부
+}
+
+// DICOM Part 4 Table J.3-1 Failure Reason (0008,1197) 기반 판정 결과다.
+export enum InstanceCommitStatus {
+    Committed, // 영속 보관 확인됨 (Referenced SOP Sequence에 포함)
+    NoSuchObject, // 0x0112: 인스턴스 미존재
+    ProcessingFailure, // 0x0110: fsync 미완료 또는 체크섬 불일치
+    UnsupportedClass, // 0x0122: 미지원 SOP Class
+}
+
+// 개별 인스턴스의 Storage Commitment 판정.
+// file_present가 참이어도 fsync_completed 또는 checksum_valid가 거짓이면 절대 Committed를 반환하지 않는다.
+#[req("REQ-STGCMT-FSYNC")]
+#[risk_control("RC-STGCMT-FSYNC", hazard = "HAZ-STGCMT-VOLATILE-ACK")]
+export fn evaluate_instance(st: &InstanceDurableState) -> InstanceCommitStatus {
+    if !st.sop_class_supported {
+        return InstanceCommitStatus::UnsupportedClass;
+    }
+    if !st.file_present {
+        return InstanceCommitStatus::NoSuchObject;
+    }
+    if !st.fsync_completed || !st.checksum_valid {
+        return InstanceCommitStatus::ProcessingFailure;
+    }
+    InstanceCommitStatus::Committed
+}
+
+// 인스턴스 판정을 결정적 문자열 코드로 변환한다.
+#[req("REQ-STGCMT-PARTIAL")]
+export fn status_code(s: InstanceCommitStatus) -> str {
+    match s {
+        InstanceCommitStatus::Committed => "COMMITTED",
+        InstanceCommitStatus::NoSuchObject => "FAIL_0112_NO_SUCH_OBJECT",
+        InstanceCommitStatus::ProcessingFailure => "FAIL_0110_PROCESSING_FAILURE",
+        InstanceCommitStatus::UnsupportedClass => "FAIL_0122_UNSUPPORTED_CLASS",
+    }
+}
+
+// 인스턴스 판정 코드가 확정 커밋 상태인지 판정한다.
+#[req("REQ-STGCMT-PARTIAL")]
+export fn is_committed_code(code: str) -> bool {
+    code == "COMMITTED"
+}
+
+// 3개 인스턴스 배치의 N-EVENT-REPORT 요약이다.
+export struct BatchCommitReport {
+    export transaction_uid: str; // (0008,1195) Transaction UID
+    export event_type_id: i32; // 1 = 전체 성공, 2 = 일부/전체 실패 존재
+    export committed_count: i32;
+    export failed_count: i32;
+    export inst1_status: str;
+    export inst2_status: str;
+    export inst3_status: str;
+}
+
+// 3개 인스턴스 배치에 대한 N-EVENT-REPORT를 생성한다.
+#[req("REQ-STGCMT-PARTIAL")]
+#[risk_control("RC-STGCMT-PARTIAL", hazard = "HAZ-STGCMT-PARTIAL-LOSS")]
+export fn build_event_report(
+    transaction_uid: str,
+    i1: &InstanceDurableState,
+    i2: &InstanceDurableState,
+    i3: &InstanceDurableState,
+) -> BatchCommitReport {
+    let s1 = evaluate_instance(i1);
+    let s2 = evaluate_instance(i2);
+    let s3 = evaluate_instance(i3);
+
+    let code1 = status_code(s1);
+    let code2 = status_code(s2);
+    let code3 = status_code(s3);
+
+    let c1: i32 = if is_committed_code(code1) {
+        1
+    } else {
+        0
+    };
+    let c2: i32 = if is_committed_code(code2) {
+        1
+    } else {
+        0
+    };
+    let c3: i32 = if is_committed_code(code3) {
+        1
+    } else {
+        0
+    };
+    let committed = c1 + c2 + c3;
+    let failed = 3 - committed;
+    let event_type: i32 = if failed == 0 {
+        1
+    } else {
+        2
+    };
+
+    BatchCommitReport {
+        transaction_uid,
+        event_type_id: event_type,
+        committed_count: committed,
+        failed_count: failed,
+        inst1_status: code1,
+        inst2_status: code2,
+        inst3_status: code3,
+    }
+}
+
+// 모달리티 로컬 사본 삭제 허용 게이트:
+// 트랜잭션 UID가 일치하고, 해당 인스턴스가 COMMITTED일 때만 로컬 삭제를 허용한다.
+#[req("REQ-STGCMT-PARTIAL")]
+#[risk_control("RC-STGCMT-DELETE-GATE", hazard = "HAZ-STGCMT-PREMATURE-DELETE")]
+export fn can_delete_local_instance(
+    expected_tx_uid: str,
+    report_tx_uid: str,
+    instance_status: str,
+) -> bool {
+    expected_tx_uid != "" && expected_tx_uid == report_tx_uid && instance_status == "COMMITTED"
+}
+
+#[test]
+#[verifies("REQ-STGCMT-FSYNC")]
+#[verifies("RC-STGCMT-FSYNC")]
+fn test_unflushed_instance_is_never_committed() {
+    let unflushed = InstanceDurableState {
+        sop_instance_uid: "2.25.102.1",
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: false,
+        checksum_valid: true,
+    };
+    let st = evaluate_instance(&unflushed);
+    let code = status_code(st);
+    assert(code == "FAIL_0110_PROCESSING_FAILURE");
+    assert(!is_committed_code(code));
+}
+
+#[test]
+#[verifies("REQ-STGCMT-PARTIAL")]
+#[verifies("RC-STGCMT-PARTIAL")]
+#[verifies("RC-STGCMT-DELETE-GATE")]
+fn test_partial_failure_blocks_deletion_of_failed_instance_only() {
+    let ok1 = InstanceDurableState {
+        sop_instance_uid: "2.25.102.1",
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: true,
+        checksum_valid: true,
+    };
+    let missing2 = InstanceDurableState {
+        sop_instance_uid: "2.25.102.2",
+        sop_class_supported: true,
+        file_present: false,
+        fsync_completed: false,
+        checksum_valid: false,
+    };
+    let ok3 = InstanceDurableState {
+        sop_instance_uid: "2.25.102.3",
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: true,
+        checksum_valid: true,
+    };
+    let rep = build_event_report("2.25.900.1", &ok1, &missing2, &ok3);
+    assert(rep.event_type_id == 2);
+    assert(rep.committed_count == 2);
+    assert(rep.failed_count == 1);
+    assert(can_delete_local_instance("2.25.900.1", rep.transaction_uid, rep.inst1_status));
+    assert(!can_delete_local_instance("2.25.900.1", rep.transaction_uid, rep.inst2_status));
+    assert(can_delete_local_instance("2.25.900.1", rep.transaction_uid, rep.inst3_status));
+}
