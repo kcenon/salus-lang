@@ -2,6 +2,10 @@
 
 [ADR-011 (TUI 아키텍처)](../../docs/tui-architecture.md) Phase 1(Tier 0)의 두 번째 예제로, 3개 ICU 베드의 활력징후 심각도(`CRITICAL`/`WARN`/`NORMAL`), 경보 확인 후 재발생 리셋, 그리고 한글(CJK) 터미널 표시 폭 계산을 다루는 TUI입니다.
 
+## 실행 화면
+
+![icu_dashboard_tui 실행 화면](../../docs/images/tui/icu_dashboard_tui.svg)
+
 ## 안전·UI 설계 포인트
 
 - **경보 재발생 보장 (`RC-ICU-REALARM`)**: 이미 확인(`ack`)된 베드라도 새로운 급성 악화(`worsen`)가 발생하면 `acked`를 `false`로 되돌려 미확인 위급 경보로 다시 알립니다.

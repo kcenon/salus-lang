@@ -2,6 +2,10 @@
 
 [ADR-011 (TUI 아키텍처)](../../docs/tui-architecture.md) Phase 1(Tier 0)의 첫 번째 예제로, 컴파일러 수정 없이 **순수 Salus 결정적 UI 상태 머신**과 **ANSI 프레임 렌더러**를 분리해 구성한 라인-드리븐 TUI입니다.
 
+## 실행 화면
+
+![med_ops_tui 실행 화면](../../docs/images/tui/med_ops_tui.svg)
+
 ## 안전·UI 설계 포인트
 
 - **PHI 경계**: 환자 원문은 `Phi<str>`에 격리되고 화면·감사 로그에는 대리 식별자(`IMG-ACC-101`, `ORD-ACC-101`)만 표시합니다.

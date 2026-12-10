@@ -2,6 +2,10 @@
 
 [ADR-011 (TUI 아키텍처)](../../docs/tui-architecture.md) Phase 1(Tier 0)의 세 번째 예제로, 장기 GUI 설계 예제([viewer_4panel.sal](../viewer_4panel.sal))의 **결정적 UI 모델(Display List)**을 현재 실행 가능한 Salus로 구현한 프로젝트입니다.
 
+## 실행 화면
+
+![viewer_state_tui 실행 화면](../../docs/images/tui/viewer_state_tui.svg)
+
 ## 안전·UI 설계 포인트
 
 - **명시적 LPS/RAS 좌표 변환 (`RC-VWR-FRAME-EXPLICIT`)**: 4패널이 공유하는 크로스헤어(`Point3<Lps>`)를 `Affine::<Lps, Ras>::flip_xy()`로 명시 변환해 좌우 반전 오류를 컴파일 시점에 차단합니다.

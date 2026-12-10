@@ -113,3 +113,19 @@ Salus TUI는 **결정적 UI 모델 계층**과 **얇은 터미널 백엔드 계�
 | **Phase 1 (Tier 0)** | 컴파일러 변경 없이 순수 Salus + ANSI 프레임 버퍼 기반 TUI 예제 3종 작성 (`med_ops_tui`, `icu_dashboard_tui`, `viewer_state_tui`) | `salus verify`, `test_examples.py` 3엔진 동등성, `doccheck --syntax` |
 | **Phase 2 (Tier 1 런타임)** | `compiler/prototype/live_io.{hpp,cpp}`, `engine.cpp`, `mir_vm.cpp`, `mir_llvm.cpp`, `native_live_io.cpp`에 `term::*` 7개 연산과 `Terminal` 선형 리소스 추가 | AST/MIR/네이티브 단위·계약 테스트, 패닉 시 터미널 원복 검증 |
 | **Phase 3 (인터랙티브 TUI)** | `term::*` 기반 풀스크린 인터랙티브 TUI 샘플(`med_ops_tui` 확장, 실시간 모니터링 대시보드) 및 TTY 스모크 테스트 추가 | `salus verify` + 가상 PTY(`pty.openpty`) 통합 테스트 |
+
+## 7. Phase 1 (Tier 0) TUI 실행 화면
+
+실제 시제품 실행기(`salus run`)의 표준 출력과 감사 로그를 캡처해 구성한 Phase 1 TUI 예제 3종의 실행 화면이다.
+
+### 7.1 `med.ops` 격리 영상·경보 조정 대시보드 ([examples/med_ops_tui](../examples/med_ops_tui/README.md))
+
+![med_ops_tui 실행 화면](images/tui/med_ops_tui.svg)
+
+### 7.2 중환자실 다중 베드 바이탈 모니터 ([examples/icu_dashboard_tui](../examples/icu_dashboard_tui/README.md))
+
+![icu_dashboard_tui 실행 화면](images/tui/icu_dashboard_tui.svg)
+
+### 7.3 4패널 영상 뷰어 결정적 상태 모델 ([examples/viewer_state_tui](../examples/viewer_state_tui/README.md))
+
+![viewer_state_tui 실행 화면](images/tui/viewer_state_tui.svg)
