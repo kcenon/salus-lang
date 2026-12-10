@@ -47,6 +47,8 @@ jobs:
           python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py' -v 2>&1 \
             | tee artifacts/g3-linux-x86-64/m2-suite.txt
           python3 -IB tests/prototype/test_hl7_fhir_g3.py -v
+          python3 -IB tests/prototype/test_g3_defensive_fuzz.py -v \
+            --report-json artifacts/g3-linux-x86-64/g3-defensive-fuzz.json
 
       - name: Upload G3 Linux x86-64 evidence
         if: always()

@@ -9,7 +9,7 @@
 | `med.hl7` (`#50`) | `tools/med_hl7_fhir.py`, `tests/prototype/test_hl7_fhir_g3.py` | MLLP 프레이밍·ADT 파싱·원/강화 ACK(`AA`/`CA`/`AR`) 통과 | CI 포함 |
 | `med.fhir` (`#51`) | `tools/med_hl7_fhir.py`, `tests/prototype/test_hl7_fhir_g3.py` | `modifierExtension` 거부(`CL-22`)·응답 유실 재조회 복구 통과 | CI 포함 |
 | A01 장애 연습·시연 제한 (`#56`) | `tests/prototype/test_hl7_fhir_g3.py`, `tools/release_sign.py`(`#42`) | 응답 유실 복구·비릴리스 서명 거부 통과 | `tests/m2/test_restart.py` CI 실행 |
-| 위협 모델·SOUP·API 방어 (`#57`) | `tools/net_audit_policy.py`(`#44`, `#48`, `#104`), `tools/med_core.py`(`#52`) | TLS 1.3/1.2·mTLS·타임아웃·RBAC/만료·평문 PHI 거부 통과 | SOUP(TLS) CVE 최신 점검 + 퍼징 CPU 예산 기록 필요 |
+| 위협 모델·SOUP·API 방어 (`#57`) | `tools/net_audit_policy.py`(`#44`, `#48`, `#104`), `tools/med_core.py`(`#52`), `tests/prototype/test_g3_defensive_fuzz.py`, [g3-security-dependency-review.md](g3-security-dependency-review.md) | TLS 1.3/1.2·mTLS·타임아웃·RBAC/만료·평문 PHI 거부·결정적 퍼징(MLLP/HL7 600회+적대 입력) 통과 | CI 포함 (`g3-defensive-fuzz.json` 아티팩트 + SOUP/TLS 버전 기록) |
 | `ANO-003` 250 ms ACK (`#12`) | `review/m2-equivalence/measure_ack.py`, `.github/workflows/linux-x86-64-g3.yml` | 파이프라인 단위·연동 시험 통과 (`tests/m2/test_ack_measure_summary.py`) | **Linux x86-64 CI 완료** (run `48524009900`: 80/80 완료, ACK 360건 중 초과 `0`건, 네이티브 최대 `7.645 ms`·`6.791 ms`, [ack-summary.json](../../review/m2-equivalence/evidence/4b3ec05-linux-x86-64/ack-summary.json)) |
 | M2 Rust vs Salus A01 대조 (`#21`) | `.github/workflows/linux-x86-64-g3.yml`, `tests/m2/test_g3_evidence_contract.py` | 로컬 계약 시험 통과 | **Linux x86-64 CI 완료** (run `48524009900`: `training-admission`·`retry-and-rejection` 4엔진 `equivalent`, `tests/m2/` 및 4개 종료 지점 재시작 회귀 전수 통과) |
 
