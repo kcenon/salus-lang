@@ -1,6 +1,10 @@
 # 4패널 영상 뷰어 결정적 상태 모델 TUI (`viewer_state_tui`)
 
-[ADR-011 (TUI 아키텍처)](../../docs/tui-architecture.md) Phase 1(Tier 0)의 세 번째 예제로, 장기 GUI 설계 예제([viewer_4panel.sal](../viewer_4panel.sal))의 **결정적 UI 모델(Display List)**을 현재 실행 가능한 Salus로 구현한 프로젝트입니다.
+[ADR-011 (TUI 아키텍처)](../../docs/tui-architecture.md) 기반의 4패널 영상 뷰어(MPR 3면 + 3D) 풀스크린 TUI입니다. 장기 GUI 설계 예제([viewer_4panel.sal](../viewer_4panel.sal))의 **결정적 UI 모델(Display List)**과 고정 4분할 레이아웃 제자리 갱신(`tui_app.sal`)을 구현합니다.
+
+## 실행 화면 (실제 TTY 풀스크린)
+
+![viewer_state_tui 실행 화면](../../docs/images/tui/viewer_state_tui.svg)
 
 ## 안전·UI 설계 포인트
 
@@ -12,15 +16,19 @@
 
 - `viewer_state_tui.salproj` / `viewer_state_tui.requirements.txt` — 프로젝트 및 추적 요구사항(`REQ-VWR-001`~`003`)
 - `view/viewport.sal` — 공유 크로스헤어, LPS↔RAS 변환, 프리셋 및 환자 맥락 가림 상태 머신
-- `view/display_list.sal` — 결정적 4패널 표시 목록(Display List) 렌더러
-- `main.sal` — `io::read_line()` 대화형 명령 루프 진입점 및 3개 단위 테스트
+- `view/display_list.sal` — 고정 4분할 풀스크린 2D 표시 목록(Display List) 렌더러
+- `tui_app.sal` — `term::*` 기반 실시간 풀스크린 TTY 진입점(`1/2/3/4`, `Up/Down`, `s/v/q`)
+- `main.sal` — 비-TTY 자동 검증용 명령 루프 진입점 및 3개 단위 테스트
 
 ## 실행 및 검증
 
 ```sh
-# 1. 프리셋 전환 -> 슬라이스 이동 -> 환자 맥락 전환(가림) -> 검증 복원
+# 1. 실제 터미널에서 풀스크린 인터랙티브 4패널 TUI 실행
+compiler/prototype/build/salus run --engine mir examples/viewer_state_tui/tui_app.sal
+
+# 2. 비-TTY 파이프 시뮬레이션 실행
 printf 'lung\nz+\nswitch\nverify\nq\n' | compiler/prototype/build/salus run examples/viewer_state_tui/main.sal
 
-# 2. 3엔진 전체 검증 (AST / MIR / LLVM 네이티브)
+# 3. 3엔진 전체 검증 (AST / MIR / LLVM 네이티브)
 compiler/prototype/build/salus verify examples/viewer_state_tui/viewer_state_tui.salproj
 ```

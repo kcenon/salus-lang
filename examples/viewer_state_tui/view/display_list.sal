@@ -4,9 +4,72 @@ module view.display_list;
 
 import view.viewport;
 
-// 현재 뷰어 상태로부터 결정적 4패널 표시 목록 요약 문자열을 생성한다.
-// 환자 맥락이 미검증 상태(context_verified == false)이면 모든 임상 좌표·프리셋을 숨기고
-// 가림 배너만 출력한다.
+fn sgr(code_a: i32, code_b: i32) -> str {
+    let b = bytes::new(8);
+    bytes::push(b, 27);
+    bytes::push(b, 91);
+    bytes::push(b, code_a);
+    if code_b > 0 {
+        bytes::push(b, code_b);
+    }
+    bytes::push(b, 109);
+    let out = bytes::to_text(b);
+    bytes::drop(b);
+    out
+}
+
+fn cursor_home() -> str {
+    let b = bytes::new(4);
+    bytes::push(b, 27);
+    bytes::push(b, 91);
+    bytes::push(b, 72);
+    let out = bytes::to_text(b);
+    bytes::drop(b);
+    out
+}
+
+fn box_row(content: str, ansi_overhead: i32) -> str {
+    let vis = text::byte_len(content) - ansi_overhead;
+    let pad = 74 - vis;
+    var spaces = "";
+    if pad > 0 {
+        let b = bytes::new(pad);
+        for _ in 0..pad {
+            bytes::push(b, 32);
+        }
+        spaces = bytes::to_text(b);
+        bytes::drop(b);
+    }
+    f"|{content}{spaces}|\n"
+}
+
+fn split_row(left: str, left_ansi: i32, right: str, right_ansi: i32) -> str {
+    let lvis = text::byte_len(left) - left_ansi;
+    let rvis = text::byte_len(right) - right_ansi;
+    let lpad = 36 - lvis;
+    let rpad = 37 - rvis;
+    var ls = "";
+    if lpad > 0 {
+        let lb = bytes::new(lpad);
+        for _ in 0..lpad {
+            bytes::push(lb, 32);
+        }
+        ls = bytes::to_text(lb);
+        bytes::drop(lb);
+    }
+    var rs = "";
+    if rpad > 0 {
+        let rb = bytes::new(rpad);
+        for _ in 0..rpad {
+            bytes::push(rb, 32);
+        }
+        rs = bytes::to_text(rb);
+        bytes::drop(rb);
+    }
+    f"|{left}{ls}|{right}{rs}|\n"
+}
+
+// 현재 뷰어 상태로부터 1줄 표시 목록 요약 문자열을 생성한다.
 #[req("REQ-VWR-001")]
 #[req("REQ-VWR-003")]
 export fn render_display_list(s: &viewport::ViewerState) -> str {
@@ -16,4 +79,66 @@ export fn render_display_list(s: &viewport::ViewerState) -> str {
     let lps = viewport::crosshair_lps(s);
     let ras = viewport::crosshair_ras(s);
     f"[4-PANEL] ctx={s.context_id} preset={s.preset_name}(W{s.window_w}/L{s.window_l}) lps={lps} ras={ras}"
+}
+
+// 고정 4분할(Axial / Sagittal / Coronal / 3D Volume) 풀스크린 2D TUI 프레임을 생성한다.
+// 환자 맥락이 미검증이면 4개 임상 패널 영역을 모두 비우고 가림 배너만 표시한다.
+#[req("REQ-VWR-001")]
+#[req("REQ-VWR-003")]
+export fn render_fullscreen(s: &viewport::ViewerState, cols: i32, rows: i32, use_ansi: bool) -> str {
+    let home = if use_ansi {
+        cursor_home()
+    } else {
+        ""
+    };
+    let reset = if use_ansi {
+        sgr(48, 0)
+    } else {
+        ""
+    };
+    let cyan = if use_ansi {
+        sgr(51, 54)
+    } else {
+        ""
+    };
+    let red = if use_ansi {
+        sgr(51, 49)
+    } else {
+        ""
+    };
+    let green = if use_ansi {
+        sgr(51, 50)
+    } else {
+        ""
+    };
+    let pair_overhead: i32 = if use_ansi {
+        9
+    } else {
+        0
+    };
+
+    let top = "+==========================================================================+\n";
+    let sep = "+--------------------------------------------------------------------------+\n";
+    let mid = "+====================================+=====================================+\n";
+    let div = "+------------------------------------+-------------------------------------+\n";
+    let hdr = box_row(f" {cyan}SALUS 4-PANEL VIEWER TUI{reset}  |  CTX={s.context_id}  |  {cols}x{rows}", pair_overhead);
+    let ftr = box_row(" KEYS: [1]Soft [2]Lung [3]Bone [Up/Dn]Z+- [s]Switch [v]Verify [q]Quit", 0);
+
+    if !s.context_verified {
+        let e = box_row("", 0);
+        let m1 = box_row(f"       {red}[BLANKED] PATIENT CONTEXT UNVERIFIED ({s.context_id}){reset}", pair_overhead);
+        let m2 = box_row("          ALL 4 CLINICAL PANELS HIDDEN - Press [v] to verify", 0);
+        return f"{home}{top}{hdr}{sep}{e}{e}{m1}{m2}{e}{e}{sep}{ftr}{top}";
+    }
+
+    let lps = viewport::crosshair_lps(s);
+    let ras = viewport::crosshair_ras(s);
+    let p1 = split_row(f" [1: AXIAL MPR]    Z = {s.z_mm}", 0, f" [2: SAGITTAL MPR]  X = {s.x_mm}", 0);
+    let p2 = split_row(f"   W/L: {green}{s.preset_name}{reset} ({s.window_w}/{s.window_l})", pair_overhead, "   Orientation: LPS -> RAS explicit", 0);
+    let p3 = split_row(f" [3: CORONAL MPR]  Y = {s.y_mm}", 0, f" [4: 3D VOLUME]     Preset={s.preset_name}", 0);
+    let p4 = split_row("   Crosshair: SYNCED (4 panels)", 0, "   Context: VERIFIED (Non-PHI ID)", 0);
+    let c1 = box_row(f" LPS: {lps}", 0);
+    let c2 = box_row(f" RAS: {ras}", 0);
+
+    f"{home}{top}{hdr}{mid}{p1}{p2}{div}{p3}{p4}{div}{c1}{c2}{sep}{ftr}{top}"
 }
