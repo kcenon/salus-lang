@@ -10,12 +10,12 @@
 | `med.fhir` (`#51`) | `tools/med_hl7_fhir.py`, `tests/prototype/test_hl7_fhir_g3.py` | `modifierExtension` 거부(`CL-22`)·응답 유실 재조회 복구 통과 | CI 포함 |
 | A01 장애 연습·시연 제한 (`#56`) | `tests/prototype/test_hl7_fhir_g3.py`, `tools/release_sign.py`(`#42`) | 응답 유실 복구·비릴리스 서명 거부 통과 | `tests/m2/test_restart.py` CI 실행 |
 | 위협 모델·SOUP·API 방어 (`#57`) | `tools/net_audit_policy.py`(`#44`, `#48`, `#104`), `tools/med_core.py`(`#52`) | TLS 1.3/1.2·mTLS·타임아웃·RBAC/만료·평문 PHI 거부 통과 | SOUP(TLS) CVE 최신 점검 + 퍼징 CPU 예산 기록 필요 |
-| `ANO-003` 250 ms ACK (`#12`) | `.github/workflows/linux-x86-64-g3.yml` | **미실행** (로컬 macOS arm64; Linux x86-64 정식 타깃 필요) | `linux-x86-64-g3.yml` CI에서 요청별·단계별 지연 측정 |
-| M2 Rust vs Salus A01 대조 (`#21`) | `.github/workflows/linux-x86-64-g3.yml` | **미실행** (로컬에 `cargo`/`rustc` 없음) | `linux-x86-64-g3.yml` CI에서 `rehearse.py --engine all` 및 `tests/m2/` 전수 실행 |
+| `ANO-003` 250 ms ACK (`#12`) | `review/m2-equivalence/measure_ack.py`, `.github/workflows/linux-x86-64-g3.yml` | 파이프라인 단위·연동 시험 통과 (`tests/m2/test_ack_measure_summary.py`) | **Linux x86-64 CI 완료** (run `48524009900`: 80/80 완료, ACK 360건 중 초과 `0`건, 네이티브 최대 `7.645 ms`·`6.791 ms`, [ack-summary.json](../../review/m2-equivalence/evidence/4b3ec05-linux-x86-64/ack-summary.json)) |
+| M2 Rust vs Salus A01 대조 (`#21`) | `.github/workflows/linux-x86-64-g3.yml`, `tests/m2/test_g3_evidence_contract.py` | 로컬 계약 시험 통과 | **Linux x86-64 CI 완료** (run `48524009900`: `training-admission`·`retry-and-rejection` 4엔진 `equivalent`, `tests/m2/` 및 4개 종료 지점 재시작 회귀 전수 통과) |
 
 ## 2. `kcenon` G3 관문 최종 체크리스트
 
-- [ ] `.github/workflows/linux-x86-64-g3.yml` 실행 결과 확보 (`ANO-003` 250 ms 원인 규명·통과 및 `#21` Rust vs Salus A01 일치 확인)
+- [x] `.github/workflows/linux-x86-64-g3.yml` 실행 결과 확보 (`ANO-003` 250 ms 360건 0건 초과 및 `#21` Rust vs Salus A01 일치·재시작 회귀 확인, run `48524009900`)
 - [ ] 가설 B(작성 인·시 ≤ 120%, 리뷰 결함 ≤ 100%) 실측 집계 완료 (`#105`)
 - [ ] 외부 사용적합성 검토자 승인 (G3 ④: `med.units` 표시·입력 정책 `#30` 및 `med.ops` 운영자 API `#52`)
 - [ ] G3 통과 및 P3b(영상 게이트웨이) 착수 서명
