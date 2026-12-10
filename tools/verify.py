@@ -144,6 +144,7 @@ STAGE_INPUTS = {
     "m1-ucum-dictionary": ("tests/m1/", "review/m1-units/"),
     "m1-hu-oracle": ("tests/m1/", "review/m1-hu/"),
     "m1-hu-two-paths": (PROCESSOR, "review/m1-hu/", "tests/m1/test_hu_two_paths.py"),
+    "track-m-reproducibility": ("review/m1-hu/", "review/m1-units/", "review/m2-equivalence/", "review/m4-gateway/", "tests/m1/test_track_m_reproducibility.py"),
     # review/m1-seeds.tsv의 행이 세 말뭉치의 원본 파일과 그 해시를 가리킨다.
     "m1-seed-catalog": ("tests/m1/", "review/m1-seeds.tsv", "review/m1-hl7/corpus/", "review/m1-fhir/corpus/",
                         "review/m1-dicom/corpus/"),
@@ -194,6 +195,7 @@ STAGE_INPUTS = {
     "sbom-sealed-integrity": ("tools/salus_sbom_provenance.py", "tests/prototype/test_sbom_sealed_integrity.py"),
     "m5-evidence": ("tools/m5_volume_corpus.py", "tools/salus_evidence.py", "tests/prototype/test_m5_and_evidence.py"),
     "cvd-drill": ("SECURITY.md", "tools/cvd_drill.py", "tests/prototype/test_cvd_drill.py"),
+    "qualification-kit": ("docs/safety-manual.md", "tools/qualification_kit.py", "tests/prototype/test_qualification_kit.py"),
     "p4-pacs": ("tools/p4_pacs.py", "tests/prototype/test_p4_pacs.py"),
     "acceptance": (PROCESSOR, "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
@@ -241,10 +243,10 @@ STAGE_INPUTS = {
 # "단계별 소요 시간과 단계 선택"). 50초를 넘는 단계(cli, examples, m1, acceptance, claims-harness, 새니타이저 등)는 뺐다.
 FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "frontend-unit", "doccheck", "doc-tests",
                "design-syntax", "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
-               "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "m1-seed-catalog", "m2", "g2-audit",
+               "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "track-m-reproducibility", "m1-seed-catalog", "m2", "g2-audit",
                "g2-prototype", "g2-linux-evidence-contract", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
                "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
-               "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence", "cvd-drill",
+               "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit",
                "p4-pacs", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
 SKIP_REASONS = {"changed": "바뀐 경로가 이 단계의 입력에 없다", "fast": "빠른 검증(--fast)에 넣지 않은 단계다"}
@@ -875,6 +877,7 @@ def full_stages(binary):
                       ("m1-ucum-dictionary", "tests/m1/test_ucum_dictionary.py"),
                       ("m1-hu-oracle", "tests/m1/test_hu_oracle.py"),
                       ("m1-hu-two-paths", "tests/m1/test_hu_two_paths.py"),
+                      ("track-m-reproducibility", "tests/m1/test_track_m_reproducibility.py"),
                       ("m1-seed-catalog", "tests/m1/test_seed_catalog.py"),
                       ("m2", "tests/m2/test_equivalence.py"),
                       ("g2-audit", "tests/g2/test_coverage.py"),
@@ -925,6 +928,7 @@ def full_stages(binary):
     yield "sbom-sealed-integrity", "unittest", py + ["tests/prototype/test_sbom_sealed_integrity.py"], None
     yield "m5-evidence", "unittest", py + ["tests/prototype/test_m5_and_evidence.py"], None
     yield "cvd-drill", "unittest", py + ["tests/prototype/test_cvd_drill.py"], None
+    yield "qualification-kit", "unittest", py + ["tests/prototype/test_qualification_kit.py"], None
     yield "p4-pacs", "unittest", py + ["tests/prototype/test_p4_pacs.py"], None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
     yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
