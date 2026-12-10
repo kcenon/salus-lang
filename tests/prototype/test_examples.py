@@ -264,6 +264,11 @@ INVENTORY = {
     "fhir_ig_validator/main.sal": "run",
     "fhir_ig_validator/ig/r4_base.sal": "library",
     "fhir_ig_validator/ig/profile.sal": "library",
+    "volume_3d_measure/README.md": "docs",
+    "volume_3d_measure/volume_3d_measure.salproj": "project",
+    "volume_3d_measure/volume_3d_measure.requirements.txt": "requirements",
+    "volume_3d_measure/main.sal": "run",
+    "volume_3d_measure/vol/geometry.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
@@ -725,6 +730,19 @@ RUNS = (
          "audit:fhir.ig outcome=PASS profile=krcore-vital-signs\n"
          "audit:fhir.ig outcome=BASE_PASS_PROFILE_FAIL code=ERR_IG_LOINC_SYSTEM_REQUIRED profile=krcore-vital-signs\n"
          "audit:fhir.ig outcome=BASE_FAIL code=ERR_BASE_INVALID_OBS_STATUS profile=krcore-vital-signs\n")),
+    Run("volume-3d-measure", "3D 볼륨 IPP 정렬·간격 균일성·갠트리 틸트·3D 거리/부피·LPS->RAS 변환을 세 엔진에서 대조한다",
+        "examples/volume_3d_measure/README.md", "examples/volume_3d_measure/main.sal",
+        (0, "STACK uniform_axial: OK\n"
+            "STACK missing_slice_gap: ERR_NON_UNIFORM_SPACING\n"
+            "STACK gantry_tilt_15deg: ERR_GANTRY_TILT_UNSUPPORTED\n"
+            "STACK non_monotonic_ipp: ERR_NON_MONOTONIC_IPP\n"
+            "MEASURE dist_3_4_12: 13 mm\n"
+            "FRAME lps_to_ras: Point3<Ras>(-3 mm, -4 mm, 12 mm)\n"
+            "MEASURE lesion_volume: 1.25 mL\n",
+         "audit:vol.geometry status=OK\n"
+         "audit:vol.geometry status=ERR_NON_UNIFORM_SPACING\n"
+         "audit:vol.geometry status=ERR_GANTRY_TILT_UNSUPPORTED tilt=15\n"
+         "audit:vol.geometry status=ERR_NON_MONOTONIC_IPP\n")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -833,6 +851,7 @@ VIEWER_TUI = "examples/viewer_state_tui/viewer_state_tui.salproj"
 DICOM_MWL = "examples/dicom_mwl/dicom_mwl.salproj"
 DICOM_STGCMT = "examples/dicom_stgcmt/dicom_stgcmt.salproj"
 FHIR_IG = "examples/fhir_ig_validator/fhir_ig_validator.salproj"
+VOL3D = "examples/volume_3d_measure/volume_3d_measure.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -1116,6 +1135,8 @@ LIBRARIES = (
             (1, "", NOT_FOUND.replace(":2:8:", ":6:8:").format("examples/fhir_ig_validator/ig/profile.sal",
                                                                "ig.r4_base",
                                                                "examples/fhir_ig_validator/ig/ig/r4_base.sal"))),
+    Library("volume-3d-geometry", "3D 볼륨 기하·측정 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/volume_3d_measure/README.md", "examples/volume_3d_measure/vol/geometry.sal", VOL3D, QUIET),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -2210,6 +2231,42 @@ PROJECT_COMMANDS = (
                 "passed test_observation_passes_base_r4_but_fails_loinc_binding ($ROOT/examples/fhir_ig_validator/ig/profile.sal:171)\n"
                 "passed test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext ($ROOT/examples/fhir_ig_validator/ig/r4_base.sal:90)\n"
                 "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-volume-3d", "volume_3d_measure.salproj의 경로를 JSON으로 푼다",
+            "examples/volume_3d_measure/volume_3d_measure.salproj", ("project", VOL3D),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/volume_3d_measure/main.sal",'
+                '"checks":"$JSON_ROOT/examples/volume_3d_measure/",'
+                '"requirements":"$JSON_ROOT/examples/volume_3d_measure/volume_3d_measure.requirements.txt"}\n', "")),
+    Command("project-check-volume-3d", "volume_3d_measure.salproj 형식을 조용히 확인한다",
+            "examples/volume_3d_measure/volume_3d_measure.salproj", ("project", "--check", VOL3D), QUIET),
+    Command("verify-volume-3d", "volume_3d_measure 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/volume_3d_measure/README.md", ("verify", VOL3D),
+            (0, "RC-VOL-FRAME-EXPLICIT [risk_control, hazard=HAZ-VOL-LR-FLIP]\n"
+                "  implementation $ROOT/examples/volume_3d_measure/vol/geometry.sal:61:11 lps_to_ras\n"
+                "  test $ROOT/examples/volume_3d_measure/vol/geometry.sal:123:4 test_3d_distance_within_0_1_mm_and_explicit_lps_to_ras\n"
+                "RC-VOL-GANTRY-TILT [risk_control, hazard=HAZ-VOL-TILT-DISTORTION]\n"
+                "  implementation $ROOT/examples/volume_3d_measure/vol/geometry.sal:22:11 validate_stack\n"
+                "  test $ROOT/examples/volume_3d_measure/vol/geometry.sal:82:4 test_stack_validation_detects_tilt_and_spacing_hazards\n"
+                "RC-VOL-SPACING [risk_control, hazard=HAZ-VOL-MISSING-SLICE]\n"
+                "  implementation $ROOT/examples/volume_3d_measure/vol/geometry.sal:22:11 validate_stack\n"
+                "  test $ROOT/examples/volume_3d_measure/vol/geometry.sal:82:4 test_stack_validation_detects_tilt_and_spacing_hazards\n"
+                "REQ-VOL-DISTANCE-3D [requirement]\n"
+                "  implementation $ROOT/examples/volume_3d_measure/vol/geometry.sal:54:11 measure_distance_lps\n"
+                "  implementation $ROOT/examples/volume_3d_measure/vol/geometry.sal:61:11 lps_to_ras\n"
+                "  test $ROOT/examples/volume_3d_measure/vol/geometry.sal:123:4 test_3d_distance_within_0_1_mm_and_explicit_lps_to_ras\n"
+                "REQ-VOL-GANTRY-TILT [requirement]\n"
+                "  implementation $ROOT/examples/volume_3d_measure/vol/geometry.sal:22:11 validate_stack\n"
+                "  test $ROOT/examples/volume_3d_measure/vol/geometry.sal:82:4 test_stack_validation_detects_tilt_and_spacing_hazards\n"
+                "REQ-VOL-IPP-ORDER [requirement]\n"
+                "  implementation $ROOT/examples/volume_3d_measure/vol/geometry.sal:22:11 validate_stack\n"
+                "  test $ROOT/examples/volume_3d_measure/vol/geometry.sal:82:4 test_stack_validation_detects_tilt_and_spacing_hazards\n"
+                "REQ-VOL-LESION-VOLUME [requirement]\n"
+                "  implementation $ROOT/examples/volume_3d_measure/vol/geometry.sal:67:11 lesion_volume_ml\n"
+                "  test $ROOT/examples/volume_3d_measure/vol/geometry.sal:141:4 test_lesion_volume_calculation\n"
+                "7 IDs, 0 issues (static links)\n"
+                "passed test_stack_validation_detects_tilt_and_spacing_hazards ($ROOT/examples/volume_3d_measure/vol/geometry.sal:82)\n"
+                "passed test_3d_distance_within_0_1_mm_and_explicit_lps_to_ras ($ROOT/examples/volume_3d_measure/vol/geometry.sal:123)\n"
+                "passed test_lesion_volume_calculation ($ROOT/examples/volume_3d_measure/vol/geometry.sal:141)\n"
+                "3 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -2263,6 +2320,7 @@ CANONICAL = (
     "dicom_mwl/main.sal", "dicom_mwl/mwl/worklist.sal", "dicom_mwl/mwl/reconcile.sal",
     "dicom_stgcmt/main.sal", "dicom_stgcmt/stgcmt/protocol.sal", "dicom_stgcmt/stgcmt/recovery.sal",
     "fhir_ig_validator/main.sal", "fhir_ig_validator/ig/r4_base.sal", "fhir_ig_validator/ig/profile.sal",
+    "volume_3d_measure/main.sal", "volume_3d_measure/vol/geometry.sal",
 )
 
 
@@ -2521,7 +2579,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 26)
+        self.assertEqual(len(rows), 27)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

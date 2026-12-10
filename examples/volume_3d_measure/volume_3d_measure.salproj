@@ -1,0 +1,8 @@
+// 3D 볼륨 구성·슬라이스 간격 검증·갠트리 틸트 감지·3D 거리/부피 측정 인수 예제 프로젝트다.
+// Point3<Lps>/Point3<Ras> 명시 좌표 변환과 f64[mm] 물리 단위를 사용해
+// 측정 오차 <= 0.1 mm 및 뷰어 위해 통제를 세 실행기(AST, MIR, LLVM 네이티브)에서 검증한다.
+// 실행: compiler/prototype/build/salus run examples/volume_3d_measure/main.sal
+// 검증: compiler/prototype/build/salus verify examples/volume_3d_measure/volume_3d_measure.salproj
+entry "main.sal";                                    // 시작 소스이자 vol.* 모듈의 뿌리다.
+checks ".";                                          // vol/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "volume_3d_measure.requirements.txt";   // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.

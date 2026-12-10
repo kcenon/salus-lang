@@ -45,3 +45,4 @@
 4. **`#80` 3D 볼륨 구성·측정 인수 범위 (v1.2)**
    - **착수 관문**: G4 통과 및 M5 합성 슬라이스 말뭉치(`#28`) 기준값 확정.
    - **목표 및 검증**: IPP 정렬·간격 보정·갠트리 틸트 감지 후 3D 거리/부피 측정 오차 `≤ 0.1 mm`를 독립 기하 오라클과 대조(렌더링 표시는 C ABI 경계 분리).
+   - **근거 자료**: `#80` 3D 볼륨 기하 검증·측정 오라클·뷰어 위해 분석·GPU/C ABI 경계 검토는 [v1.2-3d-volume-acceptance.md](v1.2-3d-volume-acceptance.md), `examples/volume_3d_measure/`, `tests/prototype/test_volume_3d_acceptance.py`에 고정했다.
