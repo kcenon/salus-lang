@@ -1,8 +1,11 @@
 #include "project.hpp"
 
 #include "cli_file.hpp"
+#include "replay_fingerprint.hpp"
 
+#include <algorithm>
 #include <filesystem>
+#include <sstream>
 #include <system_error>
 
 namespace salus::project {
@@ -10,6 +13,33 @@ namespace {
 
 std::string anchored(const std::filesystem::path& base, const std::string& text) {
     return (base / text).lexically_normal().string();
+}
+
+std::string trim(std::string_view s) {
+    const auto first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) return {};
+    const auto last = s.find_last_not_of(" \t\r\n");
+    return std::string(s.substr(first, last - first + 1));
+}
+
+std::string unquote(std::string_view s, const std::string& file, int line) {
+    const std::string t = trim(s);
+    if (t.size() < 2 || t.front() != '"' || t.back() != '"')
+        throw LoadError{file, {{line, 1}, "E_PROJECT", "expected a double-quoted string value in salus.lock"}, 1};
+    return t.substr(1, t.size() - 2);
+}
+
+std::set<std::string> split_csv(std::string_view s) {
+    std::set<std::string> out;
+    std::size_t pos = 0;
+    while (pos <= s.size()) {
+        const auto comma = s.find(',', pos);
+        const std::string item = trim(comma == std::string_view::npos ? s.substr(pos) : s.substr(pos, comma - pos));
+        if (!item.empty()) out.insert(item);
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return out;
 }
 
 } // namespace
@@ -46,6 +76,100 @@ bool is_manifest(const std::string& path) {
 
 std::string module_root(const Manifest& manifest) {
     return std::filesystem::path(manifest.entry).parent_path().string();
+}
+
+std::string package_signature(std::string_view key, std::string_view name, std::string_view digest) {
+    std::string payload;
+    payload.reserve(key.size() + name.size() + digest.size() + 2);
+    payload.append(key);
+    payload.push_back(':');
+    payload.append(name);
+    payload.push_back(':');
+    payload.append(digest);
+    return replay::source_digest(payload);
+}
+
+std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::string_view signing_key) {
+    const auto text = cli::read_file(lock_path);
+    if (!text) throw LoadError{lock_path, {{}, "E_PROJECT_IO", "cannot read lockfile '" + lock_path + "'"}, 2};
+
+    std::error_code ec;
+    const std::filesystem::path base = std::filesystem::absolute(lock_path, ec).parent_path();
+    if (ec) throw LoadError{lock_path, {{}, "E_PROJECT_IO", "cannot resolve lockfile directory"}, 2};
+
+    std::vector<LockedPackage> packages;
+    std::optional<LockedPackage> current;
+    std::istringstream in(*text);
+    std::string raw_line;
+    int line_no = 0;
+
+    auto flush_current = [&] {
+        if (!current) return;
+        if (current->name.empty())
+            throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "salus.lock package entry is missing 'name'"}, 1};
+        if (current->path.empty())
+            throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' is missing 'path'"}, 1};
+        if (!replay::is_digest(current->digest))
+            throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' has invalid digest"}, 1};
+        current->resolved_path = anchored(base, current->path);
+        packages.push_back(std::move(*current));
+        current.reset();
+    };
+
+    while (std::getline(in, raw_line)) {
+        ++line_no;
+        const std::string line = trim(raw_line);
+        if (line.empty() || line.front() == '#') continue;
+        if (line == "[package]") {
+            flush_current();
+            current.emplace();
+            current->line = line_no;
+            continue;
+        }
+        if (!current)
+            throw LoadError{lock_path, {{line_no, 1}, "E_PROJECT", "expected '[package]' header in salus.lock"}, 1};
+        const auto eq = line.find('=');
+        if (eq == std::string::npos)
+            throw LoadError{lock_path, {{line_no, 1}, "E_PROJECT", "expected 'key = \"value\"' in salus.lock"}, 1};
+        const std::string key = trim(line.substr(0, eq));
+        const std::string val = unquote(line.substr(eq + 1), lock_path, line_no);
+        if (key == "name") current->name = val;
+        else if (key == "path") current->path = val;
+        else if (key == "digest") current->digest = val;
+        else if (key == "signature") current->signature = val;
+        else if (key == "capabilities") current->capabilities = split_csv(val);
+        else if (key == "granted") current->granted = split_csv(val);
+        else throw LoadError{lock_path, {{line_no, 1}, "E_PROJECT", "unknown key '" + key + "' in salus.lock"}, 1};
+    }
+    flush_current();
+
+    std::set<std::string> seen;
+    for (const auto& pkg : packages) {
+        if (!seen.insert(pkg.name).second)
+            throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT", "duplicate package '" + pkg.name + "' in salus.lock"}, 1};
+
+        const auto bytes = cli::read_file(pkg.resolved_path);
+        if (!bytes)
+            throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT", "cannot read locked dependency '" + pkg.name + "' at '" + pkg.resolved_path + "'"}, 1};
+        const std::string actual = replay::source_digest(*bytes);
+        if (actual != pkg.digest)
+            throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
+                "digest mismatch for dependency '" + pkg.name + "': expected " + pkg.digest + ", got " + actual}, 1};
+
+        const std::string expected_sig = package_signature(signing_key, pkg.name, pkg.digest);
+        if (pkg.signature.empty() || pkg.signature != expected_sig)
+            throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
+                "signature verification failed for dependency '" + pkg.name + "'"}, 1};
+
+        for (const auto& cap : pkg.capabilities) {
+            if (!pkg.granted.contains(cap))
+                throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
+                    "missing permission '" + cap + "' for dependency '" + pkg.name + "'; grant it in salus.lock"}, 1};
+        }
+    }
+
+    std::ranges::sort(packages, {}, &LockedPackage::name);
+    return packages;
 }
 
 } // namespace salus::project

@@ -73,13 +73,14 @@ struct StructShape {
 
 enum class Op {
     Integer, Float, ExplicitNonfinite, FloatMin, FloatMax, FloatIsNan, FloatIsFinite, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
-    Scale, ScaleI32, ScaleI64, DurationFromSeconds, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
+    Scale, ScaleI32, ScaleI64, DurationFromSeconds, Protect, Reveal, MakePoint, AffineFlip, ApplyAffine, Distance,
     MakeArray, RepeatArray, IndexArray, TakeElement, MakeStruct, Field, TakeField, StoreField, Drop,
     ArcWrap, ArcClone, ArcBorrow,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
+    DevBreakpointIf, DevTrace, Supervise,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
-    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly, TextParseIntOk, TextParseIntValue,
+    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly, TextParseIntOk, TextParseIntValue, CodeValid,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
     VecLen, VecPush, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
 };
@@ -136,6 +137,7 @@ struct Instruction {
     double offset = 0;
     Index target = none;   // 호출 대상, 분기/점프 목적지, 필드 인덱스 또는 Site 스코프이다.
     Index otherwise = none;
+    Index secondary_target = none; // Supervise 실패 통지 콜백 함수 인덱스이다.
     // Format 전용이며 args와 나란하다: 수량 피연산자의 표준 unit_text,
     // 또는 그 밖의 모든 피연산자에 대해서는 빈 문자열이다.
     std::vector<std::string> format_units;
@@ -447,7 +449,8 @@ public:
 };
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
                bool hits, const RunOptions& options, bool sanitize_native,
-               const NativeRecording* recording = nullptr);
+               const NativeRecording* recording = nullptr,
+               const std::string& target_triple = {});
 void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell = false);
 
 struct NativeReplPanic {
@@ -501,7 +504,8 @@ private:
 };
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
-                  const NativeRecording* recording = nullptr);
+                  const NativeRecording* recording = nullptr, bool release = false,
+                  const std::string& target_triple = {}, const std::string& sysroot = {});
 
 struct NativeTestOutput { int status; std::string out, err; };
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,

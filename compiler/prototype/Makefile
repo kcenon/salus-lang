@@ -33,7 +33,7 @@ RUNTIME := $(BUILD_DIR)/libsalus_rt.a
 SAN_RUNTIME := $(BUILD_DIR)/libsalus_rt_sanitized.a
 SAN_FLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-.PHONY: all test sanitized-runtime clean
+.PHONY: all test sanitized-runtime target-runtime clean
 
 all: $(BINARY)
 
@@ -71,6 +71,29 @@ $(BUILD_DIR)/san-rt-monocypher.o: third_party/monocypher/monocypher.c third_part
 
 $(SAN_RUNTIME): $(SAN_RT_OBJS)
 	$(AR) rcs "$@" $(call quote,$(SAN_RT_OBJS))
+
+# 크로스 타깃용 정적 런타임 아카이브($(BUILD_DIR)/lib/$(TARGET_TRIPLE)/libsalus_rt.a)를 빌드한다.
+TARGET_TRIPLE ?=
+SYSROOT ?=
+TARGET_RT_DIR := $(BUILD_DIR)/lib/$(TARGET_TRIPLE)
+TARGET_RT_FLAGS := $(if $(TARGET_TRIPLE),--target=$(TARGET_TRIPLE)) $(if $(SYSROOT),--sysroot=$(SYSROOT))
+TARGET_RT_OBJS := $(addprefix $(TARGET_RT_DIR)/rt-,$(RT_SOURCES:.cpp=.o)) $(TARGET_RT_DIR)/rt-monocypher.o
+
+target-runtime:
+	@if [ -z "$(TARGET_TRIPLE)" ]; then echo "error: TARGET_TRIPLE is required (e.g. TARGET_TRIPLE=aarch64-linux-gnu)" >&2; exit 2; fi
+	$(MAKE) "$(TARGET_RT_DIR)/libsalus_rt.a" TARGET_TRIPLE="$(TARGET_TRIPLE)" SYSROOT="$(SYSROOT)" BUILD_DIR="$(BUILD_DIR)"
+
+$(TARGET_RT_DIR):
+	mkdir -p "$(TARGET_RT_DIR)"
+
+$(TARGET_RT_DIR)/rt-%.o: %.cpp | $(TARGET_RT_DIR)
+	"$${SALUS_RT_CXX:-clang++}" $(TARGET_RT_FLAGS) $(STD_FLAGS) $(WARN_FLAGS) -O2 -c -o "$@" "$<"
+
+$(TARGET_RT_DIR)/rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(TARGET_RT_DIR)
+	"$${SALUS_RT_CXX:-clang++}" $(TARGET_RT_FLAGS) -x c -std=c99 -O2 -c -o "$@" "$<"
+
+$(TARGET_RT_DIR)/libsalus_rt.a: $(TARGET_RT_OBJS)
+	$(AR) rcs "$@" $(call quote,$(TARGET_RT_OBJS))
 
 $(BUILD_DIR):
 	mkdir -p "$(BUILD_DIR)"

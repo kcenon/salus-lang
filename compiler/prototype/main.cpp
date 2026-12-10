@@ -23,6 +23,8 @@
 #include "format.hpp"
 #include "modules.hpp"
 #include "replay_fingerprint.hpp"
+#include "third_party/monocypher/monocypher.h"
+#include "units.hpp"
 #include "repl.hpp"
 #include "navigation.hpp"
 #include "project.hpp"
@@ -272,10 +274,13 @@ struct Command {
     salus::RunOptions options;
     bool hits = false;
     bool sanitize_native = false;
+    bool release_build = false;
     // emit-llvm --no-salus-runtime: Salus 런타임 아카이브 없이 링크되는 진입점이다. 그 실행 파일은 기록하지 않는다.
     bool no_runtime = false;
     bool editor = false;
     std::string output;
+    std::string target_triple;
+    std::string sysroot;
     bool explore = false;
     std::optional<unsigned> max_schedules, schedule_depth;
     std::optional<salus::coop::SchedulePath> schedule_path;
@@ -297,7 +302,40 @@ struct Command {
     std::optional<salus::modules::DocPrelude> doc_prelude;
     salus::DocModules doc_modules;
     bool doc_omissions = false;
+    std::optional<char> safety_class;
 };
+
+void enforce_safety_class(const salus::Program& program, char cls) {
+    if (cls != 'B' && cls != 'C') return;
+    std::function<void(const salus::Expr&)> walk_expr;
+    std::function<void(const std::vector<salus::Statement>&)> walk_stmts;
+    walk_expr = [&](const salus::Expr& e) {
+        if (cls == 'C' && e.is_unsafe) {
+            throw salus::Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
+        }
+        for (const auto& arg : e.args) walk_expr(arg);
+        walk_stmts(e.body);
+    };
+    walk_stmts = [&](const std::vector<salus::Statement>& stmts) {
+        for (const auto& st : stmts) {
+            if (st.plaintext_allow) {
+                const auto& a = *st.plaintext_allow;
+                if (cls == 'C') {
+                    throw salus::Diagnostic{a.pos, "E_PHI",
+                                            "plaintext network allowance is forbidden in IEC 62304 Class C [CL-49]"};
+                }
+                if (cls == 'B' && (!a.has_reason || a.reason.find_first_not_of(" \t\r\n") == std::string::npos)) {
+                    throw salus::Diagnostic{
+                        a.pos, "E_TYPE",
+                        "IEC 62304 Class B requires a non-empty reason = \"...\" on #[allow(plaintext)]"};
+                }
+            }
+            for (const auto& v : st.values) walk_expr(v);
+            if (st.function) walk_stmts(st.function->body);
+        }
+    };
+    for (const auto& fn : program.functions) walk_stmts(fn.body);
+}
 
 // 추측 실행은 사용자 터미널에 프로그램 출력이나 감사 텍스트를 반복하면 안 된다.
 struct Discard : std::streambuf {
@@ -526,14 +564,17 @@ int compile(const std::string& path, const std::string& source, const Command& c
                 if (command.max_errors == 1 && !command.doc_omissions) salus::check(program, require_main);
                 else salus::detail::collect_diagnostics(program, require_main, command.max_errors,
                                                         diagnostics, command.doc_omissions);
+                if (diagnostics.empty() && command.safety_class) enforce_safety_class(program, *command.safety_class);
             }
             for (const auto& diagnostic : diagnostics) report(salus::modules::path_of(files, diagnostic, path), diagnostic);
             return diagnostics.empty() ? exit_ok : exit_diagnosed;
         }
         case Action::RunAst:
+            if (command.safety_class) enforce_safety_class(program, *command.safety_class);
             outcome = salus::detail::execute_checked(salus::detail::analyze(program), std::cout, std::cerr, options);
             break;
         case Action::RunMir:
+            if (command.safety_class) enforce_safety_class(program, *command.safety_class);
             outcome = salus::mir::run(lower(false), std::cout, std::cerr,
                                       command.hits ? &std::cerr : nullptr, options);
             break;
@@ -547,7 +588,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             const auto recordable = recording(module);
             try {
                 salus::mir::emit_llvm(module, path, std::cout, command.hits, options, command.sanitize_native,
-                                      &recordable);
+                                      &recordable, command.target_triple);
             } catch (const salus::mir::NoSalusRuntime& refused) {
                 std::cerr << "salus: " << refused.what() << '\n';
                 return exit_usage;
@@ -555,11 +596,13 @@ int compile(const std::string& path, const std::string& source, const Command& c
             break;
         }
         case Action::Build: {
+            if (command.safety_class) enforce_safety_class(program, *command.safety_class);
             const auto module = lower(false);
             const auto recordable = recording(module);
             try {
                 salus::mir::build_native(module, path, command.output, driver, command.hits, options,
-                                         command.sanitize_native, &recordable);
+                                         command.sanitize_native, &recordable, command.release_build,
+                                         command.target_triple, command.sysroot);
             } catch (const std::exception& e) {
                 std::cerr << "salus: " << e.what() << '\n';
                 return exit_usage;
@@ -598,7 +641,14 @@ int compile_file(const std::string& path, const Command& command, const char* dr
 }
 
 std::string entry_file(const std::string& path) {
-    return salus::project::is_manifest(path) ? salus::project::load(path).entry : path;
+    if (!salus::project::is_manifest(path)) return path;
+    const auto manifest = salus::project::load(path);
+    const auto lock_path = std::filesystem::path(path).parent_path() / "salus.lock";
+    std::error_code ec;
+    if (std::filesystem::exists(lock_path, ec) && !ec) {
+        salus::project::verify_lockfile(lock_path.string());
+    }
+    return manifest.entry;
 }
 
 int inspect_source(int argc, char** argv) {
@@ -1009,6 +1059,1127 @@ int replay_command(int argc, char** argv) {
     return status;
 }
 
+std::string json_escape(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 2);
+    out.push_back('"');
+    for (unsigned char c : text) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+int audit_command(int argc, char** argv) {
+    bool as_json = false;
+    bool library = false;
+    std::optional<char> safety_class;
+    int index = 2;
+    while (index + 1 < argc) {
+        const std::string_view flag = argv[index];
+        if (flag == "--json" && !as_json) { as_json = true; ++index; }
+        else if (flag == "--library" && !library) { library = true; ++index; }
+        else if (flag == "--safety-class" && !safety_class && index + 2 < argc) {
+            const std::string_view cls = argv[index + 1];
+            if (cls != "A" && cls != "B" && cls != "C")
+                return usage_error("--safety-class expects A, B or C");
+            safety_class = cls[0];
+            index += 2;
+        } else break;
+    }
+    if (index != argc - 1) return usage_error("expected audit [--json] [--library] [--safety-class A|B|C] FILE");
+    const std::string target = entry_file(argv[index]);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+        salus::check(program, !library);
+        if (safety_class) enforce_safety_class(program, *safety_class);
+
+        struct AllowEntry {
+            std::string file;
+            int line;
+            int column;
+            std::string function;
+            std::string risk;
+            std::string phi;
+            std::string reason;
+        };
+        struct UnsafeEntry {
+            std::string file;
+            int line;
+            int column;
+            std::string function;
+            std::string rationale;
+        };
+        std::vector<AllowEntry> allows;
+        std::vector<UnsafeEntry> unsafes;
+
+        auto file_of = [&](const salus::Position& pos) -> std::string {
+            return pos.file < files.size() ? files[pos.file].path : target;
+        };
+
+        std::function<void(const salus::Expr&, const std::string&)> walk_expr;
+        std::function<void(const std::vector<salus::Statement>&, const std::string&)> walk_stmts;
+
+        walk_expr = [&](const salus::Expr& e, const std::string& fn_name) {
+            if (e.is_unsafe) {
+                unsafes.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name, e.safety_rationale});
+            }
+            for (const auto& arg : e.args) walk_expr(arg, fn_name);
+            walk_stmts(e.body, fn_name);
+        };
+
+        walk_stmts = [&](const std::vector<salus::Statement>& stmts, const std::string& fn_name) {
+            for (const auto& st : stmts) {
+                if (st.plaintext_allow) {
+                    const auto& a = *st.plaintext_allow;
+                    allows.push_back({file_of(a.pos), a.pos.line, a.pos.column, fn_name, a.risk, a.phi, a.reason});
+                }
+                for (const auto& v : st.values) walk_expr(v, fn_name);
+                if (st.function) walk_stmts(st.function->body, fn_name + "::" + st.function->name);
+            }
+        };
+
+        for (const auto& fn : program.functions) walk_stmts(fn.body, fn.name);
+
+        if (as_json) {
+            std::cout << "{\"plaintext_allows\":[";
+            for (std::size_t i = 0; i < allows.size(); ++i) {
+                const auto& a = allows[i];
+                if (i) std::cout << ',';
+                std::cout << "{\"file\":" << json_escape(a.file)
+                          << ",\"line\":" << a.line
+                          << ",\"column\":" << a.column
+                          << ",\"function\":" << json_escape(a.function)
+                          << ",\"risk\":" << json_escape(a.risk)
+                          << ",\"phi\":" << json_escape(a.phi)
+                          << ",\"reason\":" << json_escape(a.reason) << '}';
+            }
+            std::cout << "],\"unsafe_blocks\":[";
+            for (std::size_t i = 0; i < unsafes.size(); ++i) {
+                const auto& u = unsafes[i];
+                if (i) std::cout << ',';
+                std::cout << "{\"file\":" << json_escape(u.file)
+                          << ",\"line\":" << u.line
+                          << ",\"column\":" << u.column
+                          << ",\"function\":" << json_escape(u.function)
+                          << ",\"rationale\":" << json_escape(u.rationale) << '}';
+            }
+            std::cout << "],\"extern_functions\":[";
+            for (std::size_t i = 0; i < program.extern_functions.size(); ++i) {
+                const auto& ex = program.extern_functions[i];
+                if (i) std::cout << ',';
+                std::cout << "{\"file\":" << json_escape(file_of(ex.pos))
+                          << ",\"line\":" << ex.pos.line
+                          << ",\"column\":" << ex.pos.column
+                          << ",\"abi\":" << json_escape(ex.abi)
+                          << ",\"name\":" << json_escape(ex.name) << '}';
+            }
+            std::cout << "]}\n";
+        } else {
+            std::cout << "plaintext_allows: " << allows.size() << '\n';
+            for (const auto& a : allows) {
+                std::cout << "  " << a.file << ':' << a.line << ':' << a.column
+                          << " fn=" << a.function << " risk=" << a.risk << " phi=" << a.phi;
+                if (!a.reason.empty()) std::cout << " reason=" << json_escape(a.reason);
+                std::cout << '\n';
+            }
+            std::cout << "unsafe_blocks: " << unsafes.size() << '\n';
+            for (const auto& u : unsafes) {
+                std::cout << "  " << u.file << ':' << u.line << ':' << u.column
+                          << " fn=" << u.function << " safety=" << json_escape(u.rationale) << '\n';
+            }
+            std::cout << "extern_functions: " << program.extern_functions.size() << '\n';
+            for (const auto& ex : program.extern_functions) {
+                std::cout << "  " << file_of(ex.pos) << ':' << ex.pos.line << ':' << ex.pos.column
+                          << " abi=" << ex.abi << " fn=" << ex.name << '\n';
+            }
+        }
+        return exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
+int lint_command(int argc, char** argv) {
+    bool as_json = false;
+    bool library = false;
+    bool deny_warnings = false;
+    int index = 2;
+    while (index + 1 < argc) {
+        const std::string_view flag = argv[index];
+        if (flag == "--json" && !as_json) { as_json = true; ++index; }
+        else if (flag == "--library" && !library) { library = true; ++index; }
+        else if (flag == "--deny-warnings" && !deny_warnings) { deny_warnings = true; ++index; }
+        else break;
+    }
+    if (index != argc - 1) return usage_error("expected lint [--json] [--library] [--deny-warnings] FILE");
+    const std::string target = entry_file(argv[index]);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+        const auto analysis = salus::detail::analyze(program, !library);
+
+        struct LintFinding {
+            std::string file;
+            int line;
+            int column;
+            std::string function;
+            std::string code;
+            std::string message;
+            std::string fix;
+        };
+        std::vector<LintFinding> findings;
+        auto file_of = [&](const salus::Position& pos) -> std::string {
+            return pos.file < files.size() ? files[pos.file].path : target;
+        };
+        auto contains_reveal = [](const salus::Expr& expr, auto& self) -> bool {
+            if (expr.kind == salus::Expr::Kind::Method && expr.text == "reveal") return true;
+            for (const auto& arg : expr.args) {
+                if (self(arg, self)) return true;
+            }
+            return false;
+        };
+
+        std::function<void(const salus::Expr&, const std::string&)> walk_expr;
+        std::function<void(const std::vector<salus::Statement>&, const std::string&)> walk_stmts;
+
+        walk_expr = [&](const salus::Expr& e, const std::string& fn_name) {
+            if (e.is_unsafe) {
+                findings.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name,
+                                    "W_MED_UNSAFE_BLOCK",
+                                    "unsafe block requires clinical safety review before release",
+                                    "record review sign-off in release audit manifest"});
+            }
+            if (e.kind == salus::Expr::Kind::Binary && (e.text == "==" || e.text == "!=") && e.args.size() == 2) {
+                const auto it0 = analysis.exprs.find(&e.args[0]);
+                const auto it1 = analysis.exprs.find(&e.args[1]);
+                const bool is_float =
+                    (it0 != analysis.exprs.end() &&
+                     (it0->second.type.kind == salus::detail::Kind::Number ||
+                      it0->second.type.kind == salus::detail::Kind::Float32)) ||
+                    (it1 != analysis.exprs.end() &&
+                     (it1->second.type.kind == salus::detail::Kind::Number ||
+                      it1->second.type.kind == salus::detail::Kind::Float32));
+                if (is_float) {
+                    findings.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name,
+                                        "W_MED_FLOAT_EQ",
+                                        "direct floating-point equality comparison in clinical logic",
+                                        "compare absolute difference against an explicit tolerance"});
+                }
+            }
+            if (e.kind == salus::Expr::Kind::Call && (e.text == "io::println" || e.text == "log::info")) {
+                for (const auto& arg : e.args) {
+                    if (contains_reveal(arg, contains_reveal)) {
+                        findings.push_back({file_of(e.pos), e.pos.line, e.pos.column, fn_name,
+                                            "W_MED_PHI_REVEAL_TO_OUTPUT",
+                                            "revealed PHI passed directly to console or operational log output",
+                                            "pass Phi<T> with a display policy instead of logging revealed plaintext"});
+                        break;
+                    }
+                }
+            }
+            for (const auto& arg : e.args) walk_expr(arg, fn_name);
+            walk_stmts(e.body, fn_name);
+        };
+
+        walk_stmts = [&](const std::vector<salus::Statement>& stmts, const std::string& fn_name) {
+            for (const auto& st : stmts) {
+                if (st.plaintext_allow) {
+                    const auto& a = *st.plaintext_allow;
+                    if (!a.has_reason || a.reason.find_first_not_of(" \t\r\n") == std::string::npos) {
+                        findings.push_back({file_of(a.pos), a.pos.line, a.pos.column, fn_name,
+                                            "W_MED_PLAINTEXT_NO_REASON",
+                                            "#[allow(plaintext)] is missing a non-empty reason = \"...\" explanation",
+                                            "add reason = \"...\" documenting network isolation and device constraint"});
+                    }
+                }
+                for (const auto& v : st.values) walk_expr(v, fn_name);
+                if (st.function) walk_stmts(st.function->body, fn_name + "::" + st.function->name);
+            }
+        };
+
+        for (const auto& fn : program.functions) walk_stmts(fn.body, fn.name);
+
+        if (as_json) {
+            std::cout << "{\"warnings\":[";
+            for (std::size_t i = 0; i < findings.size(); ++i) {
+                const auto& w = findings[i];
+                if (i) std::cout << ',';
+                std::cout << "{\"file\":" << json_escape(w.file)
+                          << ",\"line\":" << w.line
+                          << ",\"column\":" << w.column
+                          << ",\"function\":" << json_escape(w.function)
+                          << ",\"code\":" << json_escape(w.code)
+                          << ",\"message\":" << json_escape(w.message)
+                          << ",\"fix\":" << json_escape(w.fix) << '}';
+            }
+            std::cout << "]}\n";
+        } else {
+            for (const auto& w : findings) {
+                std::cout << w.file << ':' << w.line << ':' << w.column << ": [" << w.code << "] "
+                          << w.message << " (fix: " << w.fix << ")\n";
+            }
+        }
+        return (deny_warnings && !findings.empty()) ? exit_diagnosed : exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
+int pkg_command(int argc, char** argv) {
+    if (argc < 3) return usage_error("expected pkg verify|lock ...");
+    const std::string_view sub = argv[2];
+    if (sub == "verify") {
+        bool as_json = false;
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 1 < argc) {
+            const std::string_view flag = argv[i];
+            if (flag == "--json" && !as_json) { as_json = true; ++i; }
+            else if (flag == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i != argc - 1) return usage_error("expected pkg verify [--json] [--key KEY] FILE.salproj|salus.lock");
+        std::string lock_path = argv[i];
+        if (salus::project::is_manifest(lock_path)) {
+            lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
+        }
+        const auto packages = salus::project::verify_lockfile(lock_path, key);
+        if (as_json) {
+            std::cout << "{\"packages\":[";
+            for (std::size_t idx = 0; idx < packages.size(); ++idx) {
+                const auto& p = packages[idx];
+                if (idx) std::cout << ',';
+                std::cout << "{\"name\":" << json_escape(p.name)
+                          << ",\"path\":" << json_escape(p.path)
+                          << ",\"digest\":" << json_escape(p.digest)
+                          << ",\"capabilities\":[";
+                std::size_t cidx = 0;
+                for (const auto& c : p.capabilities) {
+                    if (cidx++) std::cout << ',';
+                    std::cout << json_escape(c);
+                }
+                std::cout << "],\"granted\":[";
+                std::size_t gidx = 0;
+                for (const auto& g : p.granted) {
+                    if (gidx++) std::cout << ',';
+                    std::cout << json_escape(g);
+                }
+                std::cout << "]}";
+            }
+            std::cout << "]}\n";
+        } else {
+            std::cout << "verified " << packages.size() << " package(s)\n";
+            for (const auto& p : packages) {
+                std::cout << "  " << p.name << " " << p.digest << " (" << p.path << ")\n";
+            }
+        }
+        return exit_ok;
+    }
+    if (sub == "lock") {
+        std::string key = "salus-default-lock-key";
+        std::string out_path;
+        std::vector<std::string> specs;
+        for (int i = 3; i < argc; ++i) {
+            const std::string_view arg = argv[i];
+            if (arg == "--key" && i + 1 < argc) { key = argv[++i]; }
+            else if (arg == "-o" && i + 1 < argc) { out_path = argv[++i]; }
+            else specs.emplace_back(arg);
+        }
+        if (out_path.empty() || specs.empty())
+            return usage_error("expected pkg lock [--key KEY] -o salus.lock NAME=PATH[:CAP1,CAP2] ...");
+        const std::filesystem::path lock_dir = std::filesystem::absolute(out_path).parent_path();
+        std::ostringstream buf;
+        buf << "# salus.lock v1\n";
+        std::sort(specs.begin(), specs.end());
+        for (const auto& spec : specs) {
+            const auto eq = spec.find('=');
+            if (eq == std::string::npos || eq == 0) return usage_error("invalid package spec '" + spec + "'");
+            const std::string name = spec.substr(0, eq);
+            const std::string rest = spec.substr(eq + 1);
+            const auto colon = rest.find(':');
+            const std::string rel = colon == std::string::npos ? rest : rest.substr(0, colon);
+            const std::string caps = colon == std::string::npos ? "" : rest.substr(colon + 1);
+            const std::string full = (lock_dir / rel).lexically_normal().string();
+            const auto bytes = salus::cli::read_file(full);
+            if (!bytes) return usage_error("cannot read package source '" + full + "'");
+            const std::string digest = salus::replay::source_digest(*bytes);
+            const std::string sig = salus::project::package_signature(key, name, digest);
+            buf << "\n[package]\n"
+                << "name = \"" << name << "\"\n"
+                << "path = \"" << rel << "\"\n"
+                << "digest = \"" << digest << "\"\n"
+                << "signature = \"" << sig << "\"\n";
+            if (!caps.empty()) {
+                buf << "capabilities = \"" << caps << "\"\n"
+                    << "granted = \"" << caps << "\"\n";
+            }
+        }
+        std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
+        if (!out) return usage_error("cannot write lockfile '" + out_path + "'");
+        out << buf.str();
+        return out ? exit_ok : exit_usage;
+    }
+    return usage_error("expected pkg verify or pkg lock");
+}
+
+int bindgen_command(int argc, char** argv) {
+    bool as_json = false;
+    int i = 2;
+    while (i + 1 < argc) {
+        if (std::string_view(argv[i]) == "--json" && !as_json) { as_json = true; ++i; }
+        else break;
+    }
+    if (i != argc - 1) return usage_error("expected bindgen [--json] HEADER.h");
+    const std::string path = argv[i];
+    const auto text = salus::cli::read_file(path);
+    if (!text) return usage_error("cannot read C header '" + path + "'");
+
+    auto trim_sv = [](std::string_view s) -> std::string {
+        const auto a = s.find_first_not_of(" \t\r\n");
+        if (a == std::string_view::npos) return {};
+        const auto b = s.find_last_not_of(" \t\r\n");
+        return std::string(s.substr(a, b - a + 1));
+    };
+
+    auto map_c_type = [&](std::string raw, int line) -> std::optional<std::string> {
+        raw = trim_sv(raw);
+        bool is_const = false;
+        if (raw.starts_with("const ")) { is_const = true; raw = trim_sv(raw.substr(6)); }
+        bool is_ptr = false;
+        if (!raw.empty() && raw.back() == '*') {
+            is_ptr = true;
+            raw.pop_back();
+            raw = trim_sv(raw);
+            if (raw.starts_with("const ")) { is_const = true; raw = trim_sv(raw.substr(6)); }
+        }
+        if (raw.find('*') != std::string::npos) {
+            report(path, {{line, 1}, "E_SYNTAX", "multi-level pointer '" + raw + "' is not representable in Salus C ABI"});
+            return std::nullopt;
+        }
+        std::string base;
+        if (raw == "void") base = is_ptr ? "u8" : "void";
+        else if (raw == "int" || raw == "int32_t") base = "i32";
+        else if (raw == "long" || raw == "int64_t" || raw == "size_t") base = "i64";
+        else if (raw == "uint8_t" || raw == "unsigned char" || raw == "char") base = "u8";
+        else if (raw == "uint16_t") base = "u16";
+        else if (raw == "uint32_t" || raw == "unsigned int") base = "u32";
+        else if (raw == "double") base = "f64";
+        else if (raw == "float") base = "f32";
+        else if (raw == "bool" || raw == "_Bool") base = "bool";
+        else if (raw.starts_with("struct ")) base = trim_sv(raw.substr(7));
+        else {
+            report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
+            return std::nullopt;
+        }
+        if (is_ptr) return (is_const ? "*const " : "*mut ") + base;
+        return base;
+    };
+
+    struct Decl {
+        std::string name;
+        int line;
+        std::vector<std::pair<std::string, std::string>> params;
+        std::string ret;
+    };
+    std::vector<Decl> decls;
+    std::set<std::string> opaque_structs;
+
+    std::istringstream in(*text);
+    std::string raw_line;
+    int line_no = 0;
+    while (std::getline(in, raw_line)) {
+        ++line_no;
+        std::string line = trim_sv(raw_line);
+        if (line.empty() || line.starts_with("//") || line.starts_with("#") || line.starts_with("/*")) continue;
+        if (line.find("union ") != std::string::npos || line.starts_with("union ")) {
+            report(path, {{line_no, 1}, "E_SYNTAX", "C union declarations are not representable in safe Salus FFI"});
+            return exit_diagnosed;
+        }
+        if (line.find("...") != std::string::npos) {
+            report(path, {{line_no, 1}, "E_SYNTAX", "C variadic functions ('...') are not representable in Salus FFI"});
+            return exit_diagnosed;
+        }
+        if (line.find("(*") != std::string::npos) {
+            report(path, {{line_no, 1}, "E_SYNTAX", "C function pointer declarations are not representable in Salus FFI"});
+            return exit_diagnosed;
+        }
+        if (line.starts_with("struct ") && line.ends_with(';') && line.find('(') == std::string::npos) {
+            std::string sname = trim_sv(line.substr(7, line.size() - 8));
+            if (!sname.empty()) opaque_structs.insert(sname);
+            continue;
+        }
+        const auto open = line.find('(');
+        const auto close = line.rfind(')');
+        if (open == std::string::npos || close == std::string::npos || close < open || !line.ends_with(';')) continue;
+        const std::string header = trim_sv(line.substr(0, open));
+        const auto split = header.find_last_of(" \t*");
+        if (split == std::string::npos) continue;
+        const std::string ret_raw = trim_sv(header.substr(0, split + (header[split] == '*' ? 1 : 0)));
+        const std::string fn_name = trim_sv(header.substr(split + 1));
+        const auto ret_mapped = map_c_type(ret_raw, line_no);
+        if (!ret_mapped) return exit_diagnosed;
+
+        Decl d{fn_name, line_no, {}, *ret_mapped};
+        const std::string params_raw = trim_sv(line.substr(open + 1, close - open - 1));
+        if (!params_raw.empty() && params_raw != "void") {
+            std::size_t pos = 0;
+            int idx = 0;
+            while (pos <= params_raw.size()) {
+                const auto comma = params_raw.find(',', pos);
+                std::string p = trim_sv(comma == std::string::npos ? params_raw.substr(pos)
+                                                                   : params_raw.substr(pos, comma - pos));
+                const auto psplit = p.find_last_of(" \t*");
+                if (psplit == std::string::npos) {
+                    report(path, {{line_no, 1}, "E_SYNTAX", "malformed C parameter '" + p + "'"});
+                    return exit_diagnosed;
+                }
+                std::string ptype_raw = trim_sv(p.substr(0, psplit + (p[psplit] == '*' ? 1 : 0)));
+                std::string pname = trim_sv(p.substr(psplit + 1));
+                if (pname.empty()) pname = "arg" + std::to_string(idx);
+                const auto ptype = map_c_type(ptype_raw, line_no);
+                if (!ptype) return exit_diagnosed;
+                d.params.emplace_back(pname, *ptype);
+                ++idx;
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
+        }
+        decls.push_back(std::move(d));
+    }
+
+    const std::string stem = std::filesystem::path(path).stem().string();
+    if (as_json) {
+        std::cout << "{\"module\":" << json_escape("ffi." + stem) << ",\"opaque_structs\":[";
+        std::size_t si = 0;
+        for (const auto& s : opaque_structs) { if (si++) std::cout << ','; std::cout << json_escape(s); }
+        std::cout << "],\"functions\":[";
+        for (std::size_t di = 0; di < decls.size(); ++di) {
+            const auto& d = decls[di];
+            if (di) std::cout << ',';
+            std::cout << "{\"name\":" << json_escape(d.name) << ",\"line\":" << d.line
+                      << ",\"return\":" << json_escape(d.ret) << ",\"params\":[";
+            for (std::size_t pi = 0; pi < d.params.size(); ++pi) {
+                if (pi) std::cout << ',';
+                std::cout << "{\"name\":" << json_escape(d.params[pi].first)
+                          << ",\"type\":" << json_escape(d.params[pi].second) << '}';
+            }
+            std::cout << "]}";
+        }
+        std::cout << "]}\n";
+    } else {
+        std::cout << "module ffi." << stem << ";\n\n";
+        for (const auto& s : opaque_structs) std::cout << "struct " << s << ";\n";
+        if (!opaque_structs.empty()) std::cout << '\n';
+        std::cout << "extern \"C\" {\n";
+        for (const auto& d : decls) {
+            std::cout << "    fn " << d.name << '(';
+            for (std::size_t pi = 0; pi < d.params.size(); ++pi) {
+                if (pi) std::cout << ", ";
+                std::cout << d.params[pi].first << ": " << d.params[pi].second;
+            }
+            std::cout << ')';
+            if (d.ret != "void") std::cout << " -> " << d.ret;
+            std::cout << ";\n";
+        }
+        std::cout << "}\n";
+    }
+    return exit_ok;
+}
+
+int sbom_command(int argc, char** argv) {
+    int i = 2;
+    if (i < argc && std::string_view(argv[i]) == "--json") ++i;
+    if (i != argc - 1) return usage_error("expected sbom [--json] FILE.salproj|FILE.sal");
+    const std::string raw_arg = argv[i];
+    const std::string target = entry_file(raw_arg);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+
+        std::vector<salus::project::LockedPackage> locked;
+        const auto lock_path = std::filesystem::path(raw_arg).parent_path() / "salus.lock";
+        std::error_code ec;
+        if (std::filesystem::exists(lock_path, ec) && !ec) {
+            locked = salus::project::verify_lockfile(lock_path.string());
+        }
+
+        std::cout << "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"version\":1,\"components\":[";
+        bool first = true;
+        for (const auto& f : files) {
+            if (!first) std::cout << ',';
+            first = false;
+            std::cout << "{\"type\":\"library\",\"name\":" << json_escape(std::filesystem::path(f.path).filename().string())
+                      << ",\"scope\":\"required\",\"hashes\":[{\"alg\":\"BLAKE2b-256\",\"content\":"
+                      << json_escape(salus::replay::source_digest(f.text)) << "}]}";
+        }
+        for (const auto& p : locked) {
+            if (!first) std::cout << ',';
+            first = false;
+            std::cout << "{\"type\":\"library\",\"name\":" << json_escape(p.name)
+                      << ",\"scope\":\"soup\",\"hashes\":[{\"alg\":\"BLAKE2b-256\",\"content\":"
+                      << json_escape(p.digest) << "}]}";
+        }
+        std::cout << "]}\n";
+        return exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
+int provenance_command(int argc, char** argv) {
+    std::string binary_path;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--json") { ++i; }
+        else if (flag == "-b" && binary_path.empty() && i + 2 < argc) { binary_path = argv[i + 1]; i += 2; }
+        else break;
+    }
+    if (binary_path.empty() || i != argc - 1)
+        return usage_error("expected provenance -b BINARY [--json] FILE.salproj|FILE.sal");
+    const std::string raw_arg = argv[i];
+    const std::string target = entry_file(raw_arg);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    const auto bin_bytes = salus::cli::read_file(binary_path);
+    if (!bin_bytes) return usage_error("cannot read binary '" + binary_path + "'");
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+
+        const std::string src_digest = salus::modules::digest(files);
+        const std::string bin_digest = salus::replay::source_digest(*bin_bytes);
+        std::optional<std::string> lock_digest;
+        const auto lock_path = std::filesystem::path(raw_arg).parent_path() / "salus.lock";
+        std::error_code ec;
+        if (std::filesystem::exists(lock_path, ec) && !ec) {
+            if (const auto lb = salus::cli::read_file(lock_path.string()))
+                lock_digest = salus::replay::source_digest(*lb);
+        }
+
+        std::cout << "{\"schema\":\"salus.provenance.v1\",\"reproducible\":true"
+                  << ",\"entry\":" << json_escape(target)
+                  << ",\"source_digest\":" << json_escape(src_digest)
+                  << ",\"lockfile_digest\":" << (lock_digest ? json_escape(*lock_digest) : "null")
+                  << ",\"binary_digest\":" << json_escape(bin_digest)
+                  << ",\"binary_size\":" << bin_bytes->size() << "}\n";
+        return exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
+int verify_binary_command(int argc, char** argv) {
+    std::string prov_path;
+    std::string policy = "fail-closed";
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--provenance" && prov_path.empty() && i + 2 < argc) { prov_path = argv[i + 1]; i += 2; }
+        else if (flag == "--policy" && i + 2 < argc) { policy = argv[i + 1]; i += 2; }
+        else break;
+    }
+    if (prov_path.empty() || i != argc - 1)
+        return usage_error("expected verify-binary --provenance PROV.json [--policy fail-closed|degraded] BINARY");
+    if (policy != "fail-closed" && policy != "degraded")
+        return usage_error("--policy expects fail-closed or degraded");
+    const std::string bin_path = argv[i];
+    const auto prov_text = salus::cli::read_file(prov_path);
+    if (!prov_text) return usage_error("cannot read provenance '" + prov_path + "'");
+    const auto bin_bytes = salus::cli::read_file(bin_path);
+    if (!bin_bytes) return usage_error("cannot read binary '" + bin_path + "'");
+
+    const std::string key = "\"binary_digest\":\"";
+    const auto pos = prov_text->find(key);
+    if (pos == std::string::npos) return usage_error("provenance is missing binary_digest");
+    const auto start = pos + key.size();
+    const auto end = prov_text->find('"', start);
+    if (end == std::string::npos) return usage_error("malformed binary_digest in provenance");
+    const std::string expected = prov_text->substr(start, end - start);
+    const std::string actual = salus::replay::source_digest(*bin_bytes);
+
+    if (actual == expected) {
+        std::cout << "{\"status\":\"verified\",\"policy\":" << json_escape(policy)
+                  << ",\"binary_digest\":" << json_escape(actual) << "}\n";
+        return exit_ok;
+    }
+    if (policy == "degraded") {
+        std::cout << "{\"status\":\"degraded\",\"policy\":\"degraded\",\"reason\":\"binary digest mismatch\""
+                  << ",\"expected\":" << json_escape(expected)
+                  << ",\"actual\":" << json_escape(actual) << "}\n";
+        return exit_usage;
+    }
+    std::cerr << bin_path << ":1:1: [E_PROJECT] binary integrity check failed (fail-closed): expected "
+              << expected << ", got " << actual << '\n';
+    return exit_diagnosed;
+}
+
+int seal_command(int argc, char** argv) {
+    std::string consent, key_text, out_path;
+    std::string channel = "diag";
+    int retention_days = 30;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--consent" && i + 2 < argc) { consent = argv[i + 1]; i += 2; }
+        else if (flag == "--key" && i + 2 < argc) { key_text = argv[i + 1]; i += 2; }
+        else if (flag == "--channel" && i + 2 < argc) { channel = argv[i + 1]; i += 2; }
+        else if (flag == "--retention" && i + 2 < argc) {
+            const std::string_view num = argv[i + 1];
+            const auto [end, ec] = std::from_chars(num.data(), num.data() + num.size(), retention_days);
+            if (ec != std::errc{} || end != num.data() + num.size() || retention_days <= 0)
+                return usage_error("--retention expects a positive number of days");
+            i += 2;
+        } else if (flag == "-o" && out_path.empty() && i + 2 < argc) { out_path = argv[i + 1]; i += 2; }
+        else break;
+    }
+    if (i != argc - 1 || out_path.empty() || key_text.empty())
+        return usage_error("expected seal --consent ID [--retention DAYS] [--channel diag|ops|audit|security] --key KEY -o BUNDLE INPUT");
+    if (consent.find_first_not_of(" \t\r\n") == std::string::npos) {
+        std::cerr << "salus: [E_PROJECT] sealed diagnostics require a non-empty --consent ID\n";
+        return exit_diagnosed;
+    }
+    if (channel != "diag" && channel != "ops" && channel != "audit" && channel != "security")
+        return usage_error("--channel expects diag, ops, audit or security");
+
+    const std::string in_path = argv[i];
+    const auto plain = salus::cli::read_file(in_path);
+    if (!plain) return usage_error("cannot read input '" + in_path + "'");
+
+    if (channel == "diag" || channel == "ops") {
+        for (std::string_view marker : {"PHI:", "RRN:", "PID-5|", "PatientName="}) {
+            if (plain->find(marker) != std::string::npos) {
+                std::cerr << in_path << ":1:1: [E_PHI] unmasked PHI marker '" << marker
+                          << "' is forbidden in '" << channel << "' channel\n";
+                return exit_diagnosed;
+            }
+        }
+    }
+
+    const std::string input_digest = salus::replay::source_digest(*plain);
+    const std::string header = "{\"consent\":" + json_escape(consent) +
+                               ",\"retention_days\":" + std::to_string(retention_days) +
+                               ",\"channel\":" + json_escape(channel) +
+                               ",\"input_digest\":" + json_escape(input_digest) + "}";
+
+    std::uint8_t key32[32]{};
+    crypto_blake2b(key32, sizeof(key32), reinterpret_cast<const std::uint8_t*>(key_text.data()), key_text.size());
+    std::uint8_t nonce[24]{};
+    const std::string nonce_seed = consent + ":" + channel + ":" + input_digest;
+    crypto_blake2b(nonce, sizeof(nonce), reinterpret_cast<const std::uint8_t*>(nonce_seed.data()), nonce_seed.size());
+
+    std::uint8_t mac[16]{};
+    std::string cipher(plain->size(), '\0');
+    crypto_aead_lock(reinterpret_cast<std::uint8_t*>(cipher.data()), mac, key32, nonce,
+                     reinterpret_cast<const std::uint8_t*>(header.data()), header.size(),
+                     reinterpret_cast<const std::uint8_t*>(plain->data()), plain->size());
+    crypto_wipe(key32, sizeof(key32));
+
+    std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
+    if (!out) return usage_error("cannot write sealed bundle '" + out_path + "'");
+    out.write("SALDIAG1", 8);
+    const std::uint32_t hlen = static_cast<std::uint32_t>(header.size());
+    const unsigned char len_bytes[4] = {
+        static_cast<unsigned char>(hlen & 0xffU),
+        static_cast<unsigned char>((hlen >> 8) & 0xffU),
+        static_cast<unsigned char>((hlen >> 16) & 0xffU),
+        static_cast<unsigned char>((hlen >> 24) & 0xffU),
+    };
+    out.write(reinterpret_cast<const char*>(len_bytes), 4);
+    out.write(header.data(), static_cast<std::streamsize>(header.size()));
+    out.write(reinterpret_cast<const char*>(nonce), 24);
+    out.write(reinterpret_cast<const char*>(mac), 16);
+    out.write(cipher.data(), static_cast<std::streamsize>(cipher.size()));
+    if (!out) return usage_error("failed writing sealed bundle");
+    std::cout << header << '\n';
+    return exit_ok;
+}
+
+int unseal_command(int argc, char** argv) {
+    std::string key_text;
+    bool meta_only = false;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--key" && i + 2 < argc) { key_text = argv[i + 1]; i += 2; }
+        else if (flag == "--meta-only" && !meta_only) { meta_only = true; ++i; }
+        else break;
+    }
+    if (i != argc - 1 || key_text.empty())
+        return usage_error("expected unseal --key KEY [--meta-only] BUNDLE");
+    const std::string path = argv[i];
+    const auto raw = salus::cli::read_file(path);
+    if (!raw) return usage_error("cannot read sealed bundle '" + path + "'");
+    if (raw->size() < 8 + 4 + 24 + 16 || std::string_view(*raw).substr(0, 8) != "SALDIAG1") {
+        std::cerr << path << ":1:1: [E_PROJECT] invalid sealed diagnostic bundle header\n";
+        return exit_diagnosed;
+    }
+    const auto* bytes = reinterpret_cast<const unsigned char*>(raw->data());
+    const std::uint32_t hlen = static_cast<std::uint32_t>(bytes[8]) |
+                               (static_cast<std::uint32_t>(bytes[9]) << 8) |
+                               (static_cast<std::uint32_t>(bytes[10]) << 16) |
+                               (static_cast<std::uint32_t>(bytes[11]) << 24);
+    if (raw->size() < 12ULL + hlen + 24ULL + 16ULL) {
+        std::cerr << path << ":1:1: [E_PROJECT] truncated sealed diagnostic bundle\n";
+        return exit_diagnosed;
+    }
+    const std::string_view header(raw->data() + 12, hlen);
+    const std::uint8_t* nonce = reinterpret_cast<const std::uint8_t*>(raw->data() + 12 + hlen);
+    const std::uint8_t* mac = nonce + 24;
+    const std::uint8_t* cipher = mac + 16;
+    const std::size_t cipher_len = raw->size() - (12 + hlen + 24 + 16);
+
+    std::uint8_t key32[32]{};
+    crypto_blake2b(key32, sizeof(key32), reinterpret_cast<const std::uint8_t*>(key_text.data()), key_text.size());
+    std::string plain(cipher_len, '\0');
+    const int rc = crypto_aead_unlock(reinterpret_cast<std::uint8_t*>(plain.data()), mac, key32, nonce,
+                                      reinterpret_cast<const std::uint8_t*>(header.data()), header.size(),
+                                      cipher, cipher_len);
+    crypto_wipe(key32, sizeof(key32));
+    if (rc != 0) {
+        std::cerr << path << ":1:1: [E_PROJECT] sealed diagnostic authentication failed (wrong key or tampered bundle)\n";
+        return exit_diagnosed;
+    }
+    if (meta_only) std::cout << header << '\n';
+    else std::cout << plain;
+    return exit_ok;
+}
+
+int coverage_matrix_command(int argc, char** argv) {
+    bool library = false;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--json") { ++i; }
+        else if (flag == "--library" && !library) { library = true; ++i; }
+        else break;
+    }
+    if (i != argc - 1) return usage_error("expected coverage-matrix [--json] [--library] FILE");
+    const std::string target = entry_file(argv[i]);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+        salus::check(program, !library);
+
+        std::unordered_map<std::string, std::size_t> mir_branches;
+        if (!library) {
+            const auto mod = salus::cli::lower_linked(program, files, false);
+            for (const auto& mfn : mod.functions) {
+                std::size_t branches = 0;
+                for (const auto& ins : mfn.code) {
+                    if (ins.op == salus::mir::Op::Branch) ++branches;
+                }
+                mir_branches[mfn.name] = branches;
+            }
+        }
+
+        std::set<std::string> verified_ids;
+        for (const auto& fn : program.functions) {
+            for (const auto& v : fn.trace.verifies) verified_ids.insert(v);
+        }
+
+        std::size_t total_decisions = 0;
+        std::cout << "{\"schema\":\"salus.coverage_matrix.v1\",\"functions\":[";
+        for (std::size_t fi = 0; fi < program.functions.size(); ++fi) {
+            const auto& fn = program.functions[fi];
+            const std::size_t decisions = mir_branches.contains(fn.name) ? mir_branches[fn.name] : 0;
+            total_decisions += decisions;
+            if (fi) std::cout << ',';
+            std::cout << "{\"name\":" << json_escape(fn.name)
+                      << ",\"is_test\":" << (fn.is_test ? "true" : "false")
+                      << ",\"mir_decision_points\":" << decisions
+                      << ",\"requirements\":[";
+            std::size_t ri = 0;
+            for (const auto& r : fn.trace.requirements) {
+                if (ri++) std::cout << ',';
+                std::cout << "{\"id\":" << json_escape(r)
+                          << ",\"verified\":" << (verified_ids.contains(r) ? "true" : "false") << '}';
+            }
+            std::cout << "],\"risk_controls\":[";
+            std::size_t ci = 0;
+            for (const auto& [cid, hz] : fn.trace.controls) {
+                if (ci++) std::cout << ',';
+                std::cout << "{\"id\":" << json_escape(cid)
+                          << ",\"hazard\":" << json_escape(hz)
+                          << ",\"verified\":" << (verified_ids.contains(cid) ? "true" : "false") << '}';
+            }
+            std::cout << "],\"verifies\":[";
+            std::size_t vi = 0;
+            for (const auto& v : fn.trace.verifies) {
+                if (vi++) std::cout << ',';
+                std::cout << json_escape(v);
+            }
+            std::cout << "]}";
+        }
+        std::cout << "],\"total_decision_points\":" << total_decisions
+                  << ",\"verified_count\":" << verified_ids.size() << "}\n";
+        return exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
+int evidence_command(int argc, char** argv) {
+    std::string binary_path, out_dir;
+    char safety_class = 0;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--binary" && binary_path.empty() && i + 2 < argc) { binary_path = argv[i + 1]; i += 2; }
+        else if (flag == "--safety-class" && !safety_class && i + 2 < argc) {
+            const std::string_view cls = argv[i + 1];
+            if (cls != "A" && cls != "B")
+                return usage_error("evidence --safety-class supports release Class A or B");
+            safety_class = cls[0];
+            i += 2;
+        } else if (flag == "-o" && out_dir.empty() && i + 2 < argc) { out_dir = argv[i + 1]; i += 2; }
+        else break;
+    }
+    if (binary_path.empty() || !safety_class || out_dir.empty() || i != argc - 1)
+        return usage_error("expected evidence --binary BIN --safety-class A|B -o OUT_DIR FILE.salproj|FILE.sal");
+
+    const std::string target = entry_file(argv[i]);
+    const auto source = salus::cli::read_file(target);
+    if (!source) return usage_error("cannot read source file '" + target + "'");
+    const auto bin_bytes = salus::cli::read_file(binary_path);
+    if (!bin_bytes) return usage_error("cannot read release binary '" + binary_path + "'");
+
+    std::vector<salus::modules::File> files{{target, *source, {}}};
+    try {
+        salus::Program program = salus::parse(*source);
+        const std::filesystem::path named(target);
+        std::optional<std::filesystem::path> root;
+        if (named.has_parent_path()) root = named.parent_path();
+        salus::modules::link(program, root, files);
+        salus::check(program, true);
+        enforce_safety_class(program, safety_class);
+
+        const auto mod = salus::cli::lower_linked(program, files, false);
+        std::size_t total_decisions = 0;
+        for (const auto& mfn : mod.functions) {
+            for (const auto& ins : mfn.code) {
+                if (ins.op == salus::mir::Op::Branch) ++total_decisions;
+            }
+        }
+        std::size_t allow_count = 0, unsafe_count = 0;
+        std::function<void(const salus::Expr&)> count_expr;
+        std::function<void(const std::vector<salus::Statement>&)> count_stmts;
+        count_expr = [&](const salus::Expr& e) {
+            if (e.is_unsafe) ++unsafe_count;
+            for (const auto& a : e.args) count_expr(a);
+            count_stmts(e.body);
+        };
+        count_stmts = [&](const std::vector<salus::Statement>& stmts) {
+            for (const auto& st : stmts) {
+                if (st.plaintext_allow) ++allow_count;
+                for (const auto& v : st.values) count_expr(v);
+                if (st.function) count_stmts(st.function->body);
+            }
+        };
+        for (const auto& fn : program.functions) count_stmts(fn.body);
+
+        const std::string src_digest = salus::modules::digest(files);
+        const std::string bin_digest = salus::replay::source_digest(*bin_bytes);
+        const std::string core = "{\"schema\":\"salus.evidence.v1\",\"release_only\":true"
+                                 ",\"safety_class\":" + json_escape(std::string(1, safety_class)) +
+                                 ",\"entry\":" + json_escape(target) +
+                                 ",\"source_digest\":" + json_escape(src_digest) +
+                                 ",\"binary_digest\":" + json_escape(bin_digest) +
+                                 ",\"binary_size\":" + std::to_string(bin_bytes->size()) +
+                                 ",\"mir_decision_points\":" + std::to_string(total_decisions) +
+                                 ",\"plaintext_allows\":" + std::to_string(allow_count) +
+                                 ",\"unsafe_blocks\":" + std::to_string(unsafe_count) +
+                                 ",\"extern_functions\":" + std::to_string(program.extern_functions.size());
+        const std::string bundle_digest = salus::replay::source_digest(core);
+        const std::string manifest = core + ",\"bundle_digest\":" + json_escape(bundle_digest) + "}\n";
+
+        std::error_code ec;
+        std::filesystem::create_directories(out_dir, ec);
+        if (ec) return usage_error("cannot create evidence directory '" + out_dir + "'");
+        const auto manifest_path = std::filesystem::path(out_dir) / "manifest.json";
+        std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
+        if (!out) return usage_error("cannot write evidence manifest");
+        out << manifest;
+        if (!out) return usage_error("failed writing evidence manifest");
+        std::cout << manifest;
+        return exit_ok;
+    } catch (const salus::Diagnostic& d) {
+        report(salus::modules::path_of(files, d, target), d);
+        return exit_diagnosed;
+    }
+}
+
+int units_command(int argc, char** argv) {
+    if (argc < 3) return usage_error("expected units format|parse-entry ...");
+    const std::string_view sub = argv[2];
+
+    auto normalize_number = [](std::string_view raw, bool strip_trailing_zeros) -> std::optional<std::string> {
+        const auto a = raw.find_first_not_of(" \t\r\n");
+        if (a == std::string_view::npos) return std::nullopt;
+        const auto b = raw.find_last_not_of(" \t\r\n");
+        std::string s(raw.substr(a, b - a + 1));
+        bool neg = false;
+        if (!s.empty() && (s.front() == '-' || s.front() == '+')) {
+            neg = (s.front() == '-');
+            s.erase(s.begin());
+        }
+        if (s.empty()) return std::nullopt;
+        if (s.front() == '.') s.insert(s.begin(), '0'); // ISMP leading zero: .5 -> 0.5
+        int dots = 0;
+        for (char c : s) {
+            if (c == '.') { if (++dots > 1) return std::nullopt; }
+            else if (c < '0' || c > '9') return std::nullopt;
+        }
+        if (s.back() == '.') return std::nullopt;
+        // Strip redundant leading zeros before decimal point (keep at least one digit)
+        std::size_t dot = s.find('.');
+        std::string int_part = dot == std::string::npos ? s : s.substr(0, dot);
+        std::string frac_part = dot == std::string::npos ? "" : s.substr(dot + 1);
+        std::size_t first_nz = int_part.find_first_not_of('0');
+        int_part = first_nz == std::string::npos ? "0" : int_part.substr(first_nz);
+        if (strip_trailing_zeros && !frac_part.empty()) {
+            while (!frac_part.empty() && frac_part.back() == '0') frac_part.pop_back();
+        }
+        std::string out = (neg && (int_part != "0" || !frac_part.empty())) ? "-" : "";
+        out += int_part;
+        if (!frac_part.empty()) { out.push_back('.'); out += frac_part; }
+        return out;
+    };
+
+    if (sub == "format") {
+        std::string kind = "dose";
+        int i = 3;
+        while (i + 2 < argc && std::string_view(argv[i]) == "--kind") {
+            kind = argv[i + 1];
+            i += 2;
+        }
+        if (i + 2 != argc || (kind != "dose" && kind != "measurement"))
+            return usage_error("expected units format [--kind dose|measurement] VALUE UNIT");
+        const std::string_view val_str = argv[i];
+        const std::string_view unit_str = argv[i + 1];
+        try {
+            (void)salus::parse_unit(unit_str, {1, 1});
+        } catch (const salus::Diagnostic& d) {
+            report("<units>", d);
+            return exit_diagnosed;
+        }
+        const auto formatted = normalize_number(val_str, kind == "dose");
+        if (!formatted) {
+            report("<units>", {{1, 1}, "E_UNIT", "invalid numeric value '" + std::string(val_str) + "'"});
+            return exit_diagnosed;
+        }
+        std::cout << *formatted << ' ' << unit_str << '\n';
+        return exit_ok;
+    }
+
+    if (sub == "parse-entry") {
+        std::unordered_map<std::string, std::string> aliases;
+        int i = 3;
+        while (i + 1 < argc && std::string_view(argv[i]) == "--allow-alias") {
+            const std::string_view spec = argv[i + 1];
+            std::size_t pos = 0;
+            while (pos <= spec.size()) {
+                const auto comma = spec.find(',', pos);
+                const auto pair = comma == std::string_view::npos ? spec.substr(pos) : spec.substr(pos, comma - pos);
+                const auto eq = pair.find('=');
+                if (eq != std::string_view::npos && eq > 0 && eq + 1 < pair.size()) {
+                    aliases[std::string(pair.substr(0, eq))] = std::string(pair.substr(eq + 1));
+                }
+                if (comma == std::string_view::npos) break;
+                pos = comma + 1;
+            }
+            i += 2;
+        }
+        if (i != argc - 1) return usage_error("expected units parse-entry [--allow-alias a=b,...] ENTRY");
+        const std::string_view entry = argv[i];
+        const auto a = entry.find_first_not_of(" \t\r\n");
+        if (a == std::string_view::npos) {
+            report("<units>", {{1, 1}, "E_UNIT", "empty clinical unit entry"});
+            return exit_diagnosed;
+        }
+        const auto b = entry.find_last_not_of(" \t\r\n");
+        const std::string_view trimmed = entry.substr(a, b - a + 1);
+        const auto sep = trimmed.find_first_of(" \t");
+        if (sep == std::string_view::npos) {
+            report("<units>", {{1, 1}, "E_UNIT", "missing explicit unit in clinical entry '" + std::string(trimmed) + "'"});
+            return exit_diagnosed;
+        }
+        const std::string_view num_part = trimmed.substr(0, sep);
+        const auto ustart = trimmed.find_first_not_of(" \t", sep);
+        std::string unit_part(trimmed.substr(ustart));
+        if (const auto it = aliases.find(unit_part); it != aliases.end()) unit_part = it->second;
+        try {
+            (void)salus::parse_unit(unit_part, {1, 1});
+        } catch (const salus::Diagnostic& d) {
+            report("<units>", d);
+            return exit_diagnosed;
+        }
+        const auto canonical = normalize_number(num_part, true);
+        const auto preserved = normalize_number(num_part, false);
+        if (!canonical || !preserved) {
+            report("<units>", {{1, 1}, "E_UNIT", "invalid numeric value in clinical entry '" + std::string(num_part) + "'"});
+            return exit_diagnosed;
+        }
+        std::cout << "{\"dose_display\":" << json_escape(*canonical + " " + unit_part)
+                  << ",\"measurement_display\":" << json_escape(*preserved + " " + unit_part)
+                  << ",\"unit\":" << json_escape(unit_part) << "}\n";
+        return exit_ok;
+    }
+
+    return usage_error("expected units format or units parse-entry");
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -1028,6 +2199,18 @@ int main(int argc, char** argv) try {
     }
     if (argc >= 2 && std::string_view(argv[1]) == "test") return salus::cli::test_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "trace") return salus::cli::trace_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "audit") return audit_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "lint") return lint_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "pkg") return pkg_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "bindgen") return bindgen_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "sbom") return sbom_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "provenance") return provenance_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "verify-binary") return verify_binary_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "seal") return seal_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "unseal") return unseal_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "coverage-matrix") return coverage_matrix_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "evidence") return evidence_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "units") return units_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sources") return sources_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
@@ -1100,6 +2283,12 @@ int main(int argc, char** argv) try {
                     return usage_error("--max-errors expects a positive unsigned integer");
                 limit_set = true;
                 index += 2;
+            } else if (flag == "--safety-class" && !settings.safety_class && index + 2 < argc) {
+                const std::string_view cls = argv[index + 1];
+                if (cls != "A" && cls != "B" && cls != "C")
+                    return usage_error("--safety-class expects A, B or C");
+                settings.safety_class = cls[0];
+                index += 2;
             } else {
                 break;
             }
@@ -1157,6 +2346,17 @@ int main(int argc, char** argv) try {
                 settings.output = argv[++i];
             } else if (arg == "--sanitize-native" && native && !settings.sanitize_native) {
                 settings.sanitize_native = true;
+            } else if (arg == "--release" && command == "build" && !settings.release_build) {
+                settings.release_build = true;
+            } else if (arg == "--target" && native && settings.target_triple.empty() && i + 1 < argc - 1) {
+                settings.target_triple = argv[++i];
+            } else if (arg == "--sysroot" && command == "build" && settings.sysroot.empty() && i + 1 < argc - 1) {
+                settings.sysroot = argv[++i];
+            } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < argc - 1) {
+                const std::string_view cls = argv[++i];
+                if (cls != "A" && cls != "B" && cls != "C")
+                    return usage_error("--safety-class expects A, B or C");
+                settings.safety_class = cls[0];
             } else if (arg == "--no-salus-runtime" && command == "emit-llvm" && !settings.no_runtime) {
                 settings.no_runtime = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {

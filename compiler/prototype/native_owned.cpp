@@ -20,6 +20,8 @@ using salus::native::Panic;
 
 thread_local unsigned destructor_depth = 0;
 thread_local unsigned child_unwind_depth = 0;
+thread_local void (*active_panic_notifier)(std::int32_t) = nullptr;
+thread_local std::int32_t active_panic_attempt = 0;
 
 struct Depth {
     unsigned& count;
@@ -42,12 +44,23 @@ bool unwinding() { return child_unwind_depth != 0 || std::uncaught_exceptions() 
         salus::native::record_terminal_note();
         std::exit(1);
     }
+    if (active_panic_notifier) {
+        auto fn = active_panic_notifier;
+        const std::int32_t attempt = active_panic_attempt;
+        active_panic_notifier = nullptr;
+        fn(attempt);
+    }
     throw Panic{source, {line, col}, std::move(message)};
 }
 
 } // namespace
 
 extern "C" {
+
+void salus_set_panic_notifier(void (*fn)(std::int32_t), std::int32_t attempt) {
+    active_panic_notifier = fn;
+    active_panic_attempt = attempt;
+}
 
 // 소멸자와 자식 필드의 정리를 수행한다. 정상 종료와 패닉 언와인드에서 같은 객체를 두 번 정리하지 않도록 소유권을 따른다.
 void salus_owned_drop(Object* ptr, std::int32_t depth) {

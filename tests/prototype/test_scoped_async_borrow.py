@@ -1,0 +1,97 @@
+"""3-engine verification for #20: scoped async Arc/move join & drop ordering vs rejected escaping borrows."""
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SALUS = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "compiler/prototype/build/salus"
+
+
+def run_salus(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([str(SALUS), *args], text=True, capture_output=True, check=False)
+
+
+class TestScopedAsyncBorrow(unittest.TestCase):
+    def test_p3b_arc_scoped_join_and_parent_drop_order_3_engines(self) -> None:
+        src = """module clinic.scoped_arc;
+
+struct Config {
+    port: i32;
+    fn get_port(&self) -> i32 { self.port }
+    ~Config() { trace::audit("drop-config"); }
+}
+
+async fn worker(port: i32, ch: Channel<i32>) {
+    ch.send(port).await;
+    trace::audit("worker-done");
+}
+
+async fn main() -> i32 {
+    let cfg = Arc::<Config>::new(Config { port: 104 });
+    let ch = channel::bounded(2);
+    task::scope(async |s| {
+        s.spawn(worker(cfg.get_port(), ch.clone()));
+        let got = ch.recv().await;
+        io::println(f"port={got}");
+    }).await;
+    trace::audit("after-scope");
+    0
+}
+"""
+        with tempfile.TemporaryDirectory() as td_str:
+            td = Path(td_str)
+            f = td / "main.sal"
+            f.write_text(src, encoding="utf-8")
+
+            r_chk = run_salus("check", str(f))
+            self.assertEqual(r_chk.returncode, 0, r_chk.stderr)
+            r_ast = run_salus("run", str(f))
+            r_mir = run_salus("run", "--engine", "mir", str(f))
+            bin_path = td / "app"
+            self.assertEqual(run_salus("build", "-o", str(bin_path), str(f)).returncode, 0)
+            r_nat = subprocess.run([str(bin_path)], text=True, capture_output=True, check=False)
+
+            for label, r in (("ast", r_ast), ("mir", r_mir), ("native", r_nat)):
+                with self.subTest(engine=label):
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(r.stdout.strip(), "port=104")
+                    lines = r.stderr.strip().splitlines()
+                    # Child finishes before after-scope, and Config drops after scope ends
+                    self.assertIn("audit:worker-done", lines)
+                    self.assertIn("audit:after-scope", lines)
+                    self.assertIn("audit:drop-config", lines)
+                    self.assertLess(lines.index("audit:worker-done"), lines.index("audit:after-scope"))
+                    self.assertLess(lines.index("audit:after-scope"), lines.index("audit:drop-config"))
+
+    def test_escaping_local_borrow_in_spawn_is_rejected(self) -> None:
+        src = """module clinic.escape_borrow;
+
+struct Config {
+    port: i32;
+}
+
+async fn read_port(cfg: &Config) {
+    io::println(f"{cfg.port}");
+}
+
+fn main() {
+    let cfg = Config { port: 104 };
+    task::scope(async |s| {
+        s.spawn(read_port(&cfg));
+    }).await;
+}
+"""
+        with tempfile.TemporaryDirectory() as td_str:
+            f = Path(td_str) / "main.sal"
+            f.write_text(src, encoding="utf-8")
+            r = run_salus("check", str(f))
+            self.assertEqual(r.returncode, 1)
+            self.assertTrue("[E_TYPE]" in r.stderr or "[E_MOVE]" in r.stderr, r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0]])

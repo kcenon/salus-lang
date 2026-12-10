@@ -518,11 +518,11 @@ constexpr UnitRow kUnits[] = {
     // tools/mutate.py의 units.cpp 생존 변이(기호 글자 범위의 경계 비교)에서 골랐다.
     {"unit-symbol-letter-edges", "za9AZ0_",
      "3:7: [E_UNIT] unknown unit symbol 'za9AZ0_' at character 1 of unit 'za9AZ0_'; supported symbols are 1, %, ug, mg, g, "
-     "kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg], mGy, Gy, uSv, mSv, Sv, Bq, kBq, MBq, Hz, kHz, HU",
      "기호 글자 범위의 양 끝(a, z, A, Z, 0, 9)과 _도 한 기호로 읽는다. 경계를 빼면 알 수 없는 기호 대신 다른 위치의 문법 오류가 난다"},
     {"unit-bracket-letter-edges", "[za9AZ0_]",
      "3:7: [E_UNIT] unknown unit symbol '[za9AZ0_]' at character 1 of unit '[za9AZ0_]'; supported symbols are 1, %, ug, mg, "
-     "g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg], mGy, Gy, uSv, mSv, Sv, Bq, kBq, MBq, Hz, kHz, HU",
      "대괄호 이름도 같은 글자 범위를 끝까지 받는다(대괄호 이름의 글자 판정은 기호와 따로 구현되어 있다)"},
     {"unit-bracket-other-character", "[x-y]",
      "3:7: [E_UNIT] unexpected character '-' inside the bracketed unit symbol at character 1 of unit '[x-y]'; bracketed "
@@ -578,7 +578,7 @@ constexpr UnitRow kUnits[] = {
      "지수 접미사는 금지 약어 확인을 건너뛰지 않는다"},
     {"unit-parentheses", "mg/(kg.h)",
      "3:7: [E_UNIT] parentheses are not supported at character 4 of unit 'mg/(kg.h)'; units are read left to right, "
-     "e.g. mg/kg/h; expected a unit symbol (1, %, ug, mg, g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg])",
+     "e.g. mg/kg/h; expected a unit symbol (1, %, ug, mg, g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg], mGy, Gy, uSv, mSv, Sv, Bq, kBq, MBq, Hz, kHz, HU)",
      "괄호는 받지 않는다(기호 자리에서 만난 경우)"},
     {"unit-hint-ml", "ml", "3:7: [E_UNIT] unknown unit symbol 'ml' at character 1 of unit 'ml'; did you mean 'mL'?",
      "흔한 대소문자 혼동은 바른 기호를 제안한다"},
@@ -586,7 +586,7 @@ constexpr UnitRow kUnits[] = {
      "비ASCII 철자도 제안을 받고, 메시지 안의 비ASCII 바이트는 '?'로 바꾼다"},
     {"unit-unknown", "x",
      "3:7: [E_UNIT] unknown unit symbol 'x' at character 1 of unit 'x'; supported symbols are 1, %, ug, mg, g, kg, ns, ms, "
-     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg], mGy, Gy, uSv, mSv, Sv, Bq, kBq, MBq, Hz, kHz, HU",
      "제안이 없으면 지원 기호 목록을 보인다"},
     {"unit-numeric-factor", "12",
      "3:7: [E_UNIT] numeric factor '12' at character 1 of unit '12' is not allowed in a unit; only '1' may appear, "
@@ -624,18 +624,18 @@ constexpr UnitRow kUnits[] = {
      "괄호나 연산자가 아니라 문자로 알린다. 소스에서는 어휘 분석이 제어 문자를 먼저 막는다"},
     {"unit-symbol-continuation-byte", "g\xc3\x80",
      "3:7: [E_UNIT] unknown unit symbol 'g??' at character 1 of unit 'g??'; supported symbols are 1, %, ug, mg, g, kg, ns, "
-     "ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg], mGy, Gy, uSv, mSv, Sv, Bq, kBq, MBq, Hz, kHz, HU",
      "0x80부터의 바이트는 모두 기호 글자다(UTF-8 연속 바이트 0x80 포함). 경계가 0x81로 밀리면 기호를 문자 중간에서 자른다"},
     {"unit-bracket-continuation-byte", "[deg\xc3\x80]",
      "3:7: [E_UNIT] unknown unit symbol '[deg??]' at character 1 of unit '[deg??]'; supported symbols are 1, %, ug, mg, "
-     "g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
+     "g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg], mGy, Gy, uSv, mSv, Sv, Bq, kBq, MBq, Hz, kHz, HU",
      "대괄호 이름도 0x80부터의 바이트를 받는다. 경계가 밀리면 알 수 없는 기호 대신 대괄호 안의 잘못된 문자로 거부한다"},
     {"unit-unexpected-character", "mg*kg",
      "3:7: [E_UNIT] unexpected character '*' at character 3 of unit 'mg*kg'; expected '.' or '/' between unit symbols",
      "기호 뒤의 다른 문자는 그 문자를 이름으로 알린다. 괄호나 연산자로 잘못 부르지 않는다"},
     {"unit-unexpected-operator", ".mg",
      "3:7: [E_UNIT] unexpected operator at character 1 of unit '.mg'; expected a unit symbol (1, %, ug, mg, g, kg, ns, ms, "
-     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg])",
+     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg], mGy, Gy, uSv, mSv, Sv, Bq, kBq, MBq, Hz, kHz, HU)",
      "기호 자리의 '.'은 문자가 아니라 연산자로 알린다"},
     {"unit-power-compact-single", "m64.g", "g.m64",
      "인자 한도를 넘어 지수로 줄여 쓸 때 1제곱 기호에는 지수를 붙이지 않는다"},

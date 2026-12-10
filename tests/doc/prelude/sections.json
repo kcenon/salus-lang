@@ -59,6 +59,17 @@
     }
   },
   {
+    "path": "docs/02-syntax.md",
+    "line": 471,
+    "snippet_sha256": "85cf24ee160c28f442c0f45d5a5c41efa61b724f1e7ab00f0dada6b6875afb6b",
+    "doc_modules": [
+      {"module": "med.fixtures", "source": "tests/doc/prelude/med/fixtures.sal"}
+    ],
+    "doc_imports": {
+      "med.fixtures": ["reconstruct"]
+    }
+  },
+  {
     "path": "docs/03-safety.md",
     "line": 34,
     "snippet_sha256": "8136851527a76435726ce0d719d6d3b6c5e63cd2ab893c65b6cb4e2900b8f0a5",

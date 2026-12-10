@@ -1,0 +1,17 @@
+module med.fixtures;
+
+export struct Slice;
+
+export struct ReconstructOutcome {
+    err: bool;
+
+    export fn is_err(&self) -> bool {
+        self.err
+    }
+}
+
+export fn ct_slices(count: i32) -> Vec<Slice> { ... }
+
+export fn reconstruct(slices: &Vec<Slice>) -> ReconstructOutcome {
+    ReconstructOutcome { err: slices.len() < 3 }
+}

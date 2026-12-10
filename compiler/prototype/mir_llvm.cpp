@@ -306,6 +306,7 @@ struct RuntimeUse {
     bool args_cell = false;
     bool args_keep_array = false;
     bool task_spawn = false;
+    bool task_supervise = false;
     bool job_spawn = false;
     bool job_spawn_ahead = false;
     bool job_poll = false;
@@ -347,6 +348,7 @@ struct RuntimeUse {
     bool text_byte_len = false;
     bool text_contains_only = false;
     bool text_parse_int_ok = false;
+    bool text_valid_code = false;
     bool text_parse_int_value = false;
 
     // 태스크 런타임 선언이다. 위치 인식 모듈에서는 `_at` 심볼이며, 행·열 앞에 파일 번호 i32가 하나 더 있다.
@@ -415,6 +417,7 @@ struct RuntimeUse {
             {args_cell, "declare ptr @salus_args_cell(ptr, i32)"},
             {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
             {task_spawn, task("declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)")},
+            {task_supervise, "declare i32 @salus_task_supervise_at(i32, i32, ptr, ptr, ptr, i32, i32, i32)"},
             {job_spawn, task("declare void @salus_job_spawn(i32, ptr, ptr, i32, i32, i32)")},
             {job_spawn_ahead, task("declare void @salus_job_spawn_ahead(i32, ptr, ptr, i32, i32, i32)")},
             {job_poll, "declare void @salus_job_poll()"},
@@ -452,6 +455,7 @@ struct RuntimeUse {
             {text_byte_len, "declare i32 @salus_text_byte_len(ptr)"},
             {text_contains_only, "declare i32 @salus_text_contains_only(ptr, ptr)"},
             {text_parse_int_ok, "declare i32 @salus_text_parse_int_ok(ptr, i32)"},
+            {text_valid_code, "declare i32 @salus_text_valid_code(ptr, i32)"},
             {text_parse_int_value, "declare i64 @salus_text_parse_int_value(ptr, i32)"},
         };
         bool any = false;
@@ -715,13 +719,13 @@ private:
     std::vector<bool> leader_;
     std::vector<bool> job_poll_;
 
-    void line(const std::string& text) { out_ << "  " << text << '\n'; }
+    void line(std::string_view text) { out_ << "  " << text << '\n'; }
 
     std::string temp() { return "%t" + std::to_string(next_temp_++); }
 
     std::string fresh_label() { return "b" + std::to_string(next_label_++); }
 
-    void start_block(const std::string& label) {
+    void start_block(std::string_view label) {
         out_ << label << ":\n";
         open_ = true;
     }
@@ -782,18 +786,18 @@ private:
 
     std::string load(Index slot) {
         const std::string value = temp();
-        line(value + " = load " + llvm_type(slot_type(slot)) + ", ptr " + slot_name(slot));
+        out_ << "  " << value << " = load " << llvm_type(slot_type(slot)) << ", ptr %s" << slot << '\n';
         return value;
     }
 
-    void store(Index dst, Type type, const std::string& value) {
+    void store(Index dst, Type type, std::string_view value) {
         if (dst == none) {
             return;
         }
         if (slot_type(dst) != type) {
             invalid("destination slot type mismatch");
         }
-        line("store " + llvm_type(type) + ' ' + value + ", ptr " + slot_name(dst));
+        out_ << "  store " << llvm_type(type) << ' ' << value << ", ptr %s" << dst << '\n';
     }
 
     void clear(Index slot) {
@@ -1059,6 +1063,18 @@ private:
         case Op::TextContainsOnly:
             text_call(ins, "@salus_text_contains_only", ctx_.runtime.text_contains_only, Type::Bool, {Type::Text, Type::Text});
             return;
+        case Op::CodeValid: {
+            ctx_.runtime.text_valid_code = true;
+            const Index text_slot = arg(ins, 0);
+            if (slot_type(text_slot) != Type::Text) invalid("code valid operand type mismatch");
+            const std::string raw = temp();
+            line(raw + " = call i32 @salus_text_valid_code(ptr " + load(text_slot) + ", i32 " +
+                 std::to_string(ins.integer) + ")");
+            const std::string flag = temp();
+            line(flag + " = icmp ne i32 " + raw + ", 0");
+            store(ins.dst, Type::Bool, flag);
+            return;
+        }
         case Op::TextParseIntOk: {
             ctx_.runtime.text_parse_int_ok = true;
             const Index text_slot = arg(ins, 0);
@@ -1200,6 +1216,14 @@ private:
             assign(ins.dst, Type::Phi, load(src), false); // 빌린 텍스트를 공유한다.
             return;
         }
+        case Op::Reveal: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::Phi) {
+                invalid("Reveal operand must be Phi");
+            }
+            assign(ins.dst, Type::Text, load(src), false);
+            return;
+        }
         case Op::MakeRange: case Op::RangeHasNext: case Op::RangeTake:
             range(ins);
             return;
@@ -1328,6 +1352,9 @@ private:
         case Op::Spawn: case Op::SpawnJob:
             spawn(ins);
             return;
+        case Op::Supervise:
+            supervise(ins);
+            return;
         case Op::MakePoint:
             make_point(ins);
             return;
@@ -1361,6 +1388,11 @@ private:
             }
             return;
         }
+        case Op::DevBreakpointIf:
+        case Op::DevTrace:
+            // 인자 식은 이미 평가되어 부작용과 평가 순서가 AST/MIR와 일치한다.
+            // 네이티브 실행에서는 디버거 훅을 방출하지 않는다(docs/02-syntax.md §2.14).
+            return;
         case Op::Guard:
             guard(ins);
             return;
@@ -2105,6 +2137,46 @@ private:
             ctx_.runtime.task_spawn = true;
         }
         throwing_call("void", ctx_.task_entry(symbol), operands);
+    }
+
+    void supervise(const Instruction& ins) {
+        if (!ctx_.module.tasks) invalid("supervise operation in a module without tasks");
+        if (ins.target >= ctx_.module.functions.size() || ins.secondary_target >= ctx_.module.functions.size())
+            invalid("supervise target out of range");
+        const Function& callee = ctx_.module.functions[ins.target];
+        if (ins.args.size() != 2 + callee.parameters || callee.parameters > callee.slots.size())
+            invalid("supervise argument count mismatch");
+        const std::string max_r = load(arg(ins, 0));
+        const std::string win_t = load(arg(ins, 1));
+        ctx_.runtime.args_new = true;
+        const std::string box = throwing_call("ptr", "@salus_args_new", "i32 " + std::to_string(callee.parameters));
+        for (std::size_t k = 0; k < callee.parameters; ++k) {
+            const Type type = callee.slots[k];
+            const std::string value = load(ins.args[k + 2]);
+            const std::string index = std::to_string(k);
+            if (is_copy_array(type)) {
+                ctx_.runtime.args_keep_array = true;
+                line("call void @salus_args_keep_array(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+            } else if (is_counted_text(type)) {
+                ctx_.runtime.args_keep_text = true;
+                line("call void @salus_args_keep_text(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+            } else {
+                ctx_.runtime.args_cell = true;
+                const std::string cell = temp();
+                line(cell + " = call ptr @salus_args_cell(ptr " + box + ", i32 " + index + ")");
+                line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
+            }
+        }
+        ctx_.runtime.task_supervise = true;
+        const std::string notify_sym = "@salus_notify_" + std::to_string(ins.secondary_target);
+        const std::string operands = "i32 " + max_r + ", i32 " + win_t + ", ptr " + task_symbol(ins.target) +
+                                     ", ptr " + box + ", ptr " + notify_sym + ", i32 " +
+                                     std::to_string(ins.pos.file) + ", i32 " + std::to_string(ins.pos.line) +
+                                     ", i32 " + std::to_string(ins.pos.column);
+        const std::string raw = throwing_call("i32", "@salus_task_supervise_at", operands);
+        const std::string ok = temp();
+        line(ok + " = icmp ne i32 " + raw + ", 0");
+        store(ins.dst, Type::Bool, ok);
     }
 
     void call(const Instruction& ins) {
@@ -2909,6 +2981,12 @@ void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
     out << "}\n\n";
 }
 
+void emit_supervise_notify_callback(const Context& ctx, Index function, std::ostream& out) {
+    if (function >= ctx.module.functions.size()) invalid("supervise notify target out of range");
+    out << "define internal void @salus_notify_" << function << "(i32 %attempt)" << ctx.attributes << " {\nentry:\n";
+    out << "  call void " << function_symbol(function) << "(i32 1, i32 %attempt)\n  ret void\n}\n\n";
+}
+
 // 스케줄러 구동 네이티브 진입점: 매개변수 없는 루트 썽크, 스케줄이 성공한 뒤에만
 // 실행되는 선택적 결과 훅, 그리고 프로세스 인자와 스케줄링 옵션을
 // salus_tasks_main으로 전달하는 @main으로 이루어진다.
@@ -3036,7 +3114,15 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
 } // namespace
 
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir, bool hits,
-               const RunOptions& options, bool sanitize_native, const NativeRecording* recording) {
+               const RunOptions& options, bool sanitize_native, const NativeRecording* recording,
+               const std::string& target_triple) {
+    if (!target_triple.empty()) {
+        for (const char ch : target_triple) {
+            const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                            (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
+            if (!ok) throw std::runtime_error("invalid target triple: " + target_triple);
+        }
+    }
     if (module.entry >= module.functions.size()) {
         invalid("module has no entry function");
     }
@@ -3050,11 +3136,13 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     bool dynamic_text = false;
     bool explicit_nonfinite = false;
     std::set<Index> spawn_targets;
+    std::set<Index> notify_targets;
     std::vector<Index> job_targets;
     for (const Function& function : module.functions) {
         for (const Instruction& ins : function.code) {
             if (ins.op == Op::ExplicitNonfinite) explicit_nonfinite = true;
-            if (ins.op == Op::Spawn || ins.op == Op::SpawnJob) spawn_targets.insert(ins.target);
+            if (ins.op == Op::Spawn || ins.op == Op::SpawnJob || ins.op == Op::Supervise) spawn_targets.insert(ins.target);
+            if (ins.op == Op::Supervise) notify_targets.insert(ins.secondary_target);
             if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
             if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField ||
@@ -3084,6 +3172,9 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     for (Index target : spawn_targets) {
         emit_task_callback(context, target, body);
     }
+    for (Index target : notify_targets) {
+        emit_supervise_notify_callback(context, target, body);
+    }
     if (self_contained) {
         // 아무것도 쓰기 전에 거부하므로 표준 출력에는 일부 IR도 남지 않는다.
         if (module.tasks || options.result_trace || runtime.needs_runtime())
@@ -3099,10 +3190,12 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
         emit_main(context, options.result_trace != nullptr, body);
     }
 
-    ir << "; Salus MIR module\n\n";
+    ir << "; Salus MIR module\n";
+    if (!target_triple.empty()) ir << "target triple = \"" << target_triple << "\"\n";
+    ir << "\n";
     pool.emit(ir);
     runtime.emit(ir);
-    ir << body.str();
+    ir << body.view();
 }
 
 static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitize) {
@@ -3124,6 +3217,7 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_text_byte_len", "i32", "ptr %value"},
         {"salus_text_contains_only", "i32", "ptr %value, ptr %alphabet"},
         {"salus_text_parse_int_ok", "i32", "ptr %value, i32 %kind"},
+        {"salus_text_valid_code", "i32", "ptr %value, i32 %system"},
         {"salus_text_parse_int_value", "i64", "ptr %value, i32 %kind"},
         {"salus_hypot3", "double", "double %x, double %y, double %z"},
         {"salus_array_new", "ptr", "i32 %count, i32 %element"},
@@ -3248,7 +3342,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
     runtime.text_equal = runtime.read_line = false;
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
-    runtime.text_parse_int_ok = runtime.text_parse_int_value = false;
+    runtime.text_parse_int_ok = runtime.text_parse_int_value = runtime.text_valid_code = false;
     runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = false;
     runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
     runtime.arc = false;

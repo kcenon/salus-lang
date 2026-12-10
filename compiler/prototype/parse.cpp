@@ -958,11 +958,60 @@ private:
             std::vector<Function> methods;
             program.impls.push_back(parse_impl(start, methods));
             std::ranges::move(methods, std::back_inserter(program.functions));
+        } else if (is_word("extern")) {
+            if (!derives.empty())
+                syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
+            parse_extern_block(program, exported);
         } else {
             if (!derives.empty())
                 syntax_error(derives.front().pos, "#[derive(...)] is only allowed on struct declarations");
             unexpected("'fn', 'struct' or 'enum' to begin a declaration");
         }
+    }
+
+    void parse_extern_block(Program& program, bool exported) {
+        const Position start = cur_.pos;
+        advance(); // 'extern'
+        if (cur_.kind != Tok::String) unexpected("an ABI string literal such as \"C\" after 'extern'");
+        const std::string abi = cur_.text;
+        if (abi != "C") syntax_error(cur_.pos, "unsupported extern ABI \"" + abi + "\"; only \"C\" is supported");
+        advance();
+        expect_punct("{", "to open the extern \"C\" block");
+        while (!is_punct("}")) {
+            if (cur_.kind == Tok::End) unexpected("'}' to close the extern \"C\" block");
+            if (!is_word("fn")) unexpected("'fn' inside extern \"C\" block");
+            ExternFunction ext;
+            ext.pos = cur_.pos;
+            ext.abi = abi;
+            ext.exported = exported;
+            advance(); // 'fn'
+            ext.name = expect_name("an extern function name");
+            expect_punct("(", "before extern function parameters");
+            if (!is_punct(")")) {
+                for (;;) {
+                    Parameter p;
+                    p.pos = cur_.pos;
+                    p.name = expect_name("a parameter name");
+                    expect_punct(":", "before the parameter type");
+                    p.type = parse_type();
+                    ext.params.push_back(std::move(p));
+                    if (!is_punct(",")) break;
+                    advance();
+                    if (is_punct(")")) break;
+                }
+            }
+            expect_punct(")", "to close extern function parameters");
+            if (is_punct("->")) {
+                advance();
+                ext.result = parse_type();
+            } else {
+                ext.result = TypeRef{ext.pos, "void"};
+            }
+            expect_punct(";", "after extern function declaration");
+            program.extern_functions.push_back(std::move(ext));
+        }
+        advance(); // '}'
+        (void)start;
     }
 
     // 격리된 컴파일 시점 derive 확장기: 파일·네트워크·외부 I/O 없이 순수 AST 변환만 수행한다(최대 256필드).
@@ -1972,10 +2021,94 @@ private:
         return end;
     }
 
+    // `#[allow(plaintext, risk = "...", phi = "...", reason = "...")]` 속성을 구문 분석한다.
+    PlaintextAllow parse_plaintext_allow() {
+        PlaintextAllow allow;
+        allow.pos = cur_.pos;
+        advance();  // '#['
+        if (!is_word("allow")) unexpected("'allow' attribute");
+        advance();
+        expect_punct("(", "after 'allow'");
+        if (!is_word("plaintext"))
+            syntax_error(cur_.pos, "unsupported #[allow(...)] target; only 'plaintext' is supported");
+        advance();
+        while (is_punct(",")) {
+            advance();
+            if (is_punct(")")) break;
+            const Position key_pos = cur_.pos;
+            const std::string key = expect_name("an allow attribute key ('risk', 'phi' or 'reason')");
+            expect_punct("=", "after '" + key + "' in #[allow(plaintext, ...)]");
+            if (cur_.kind != Tok::String)
+                unexpected("a string literal after '" + key + " ='");
+            std::string val = cur_.text;
+            advance();
+            if (key == "risk") {
+                if (allow.has_risk) syntax_error(key_pos, "duplicate 'risk' in #[allow(plaintext, ...)]");
+                allow.has_risk = true;
+                allow.risk = std::move(val);
+            } else if (key == "phi") {
+                if (allow.has_phi) syntax_error(key_pos, "duplicate 'phi' in #[allow(plaintext, ...)]");
+                allow.has_phi = true;
+                allow.phi = std::move(val);
+            } else if (key == "reason") {
+                if (allow.has_reason) syntax_error(key_pos, "duplicate 'reason' in #[allow(plaintext, ...)]");
+                allow.has_reason = true;
+                allow.reason = std::move(val);
+            } else {
+                syntax_error(key_pos, "unknown key '" + key + "' in #[allow(plaintext, ...)]; expected 'risk', 'phi' or 'reason'");
+            }
+        }
+        expect_punct(")", "to close #[allow(...)]");
+        expect_punct("]", "to close the allow attribute");
+        start_line(formatting::Before::Line);
+        return allow;
+    }
+
+    // `#[safety("...")] unsafe { ... }` 또는 `unsafe { ... }` 블록을 구문 분석한다.
+    Expr parse_unsafe_block(std::optional<std::string> rationale, Position start_pos) {
+        if (!is_word("unsafe")) unexpected("'unsafe' block after #[safety(...)]");
+        advance();  // 'unsafe'
+        Expr block = parse_block_expr("unsafe block");
+        block.pos = start_pos;
+        block.is_unsafe = true;
+        if (rationale) block.safety_rationale = std::move(*rationale);
+        return block;
+    }
+
+    Expr parse_safety_unsafe() {
+        const Position start_pos = cur_.pos;
+        advance();  // '#['
+        if (!is_word("safety")) unexpected("'safety' attribute");
+        advance();
+        expect_punct("(", "after 'safety'");
+        if (cur_.kind != Tok::String) unexpected("a string literal rationale in #[safety(\"...\")]");
+        std::string rationale = cur_.text;
+        advance();
+        expect_punct(")", "to close #[safety(...)]");
+        expect_punct("]", "to close the safety attribute");
+        start_line(formatting::Before::Line);
+        return parse_unsafe_block(std::move(rationale), start_pos);
+    }
+
+    std::string peek_attribute_name() const {
+        if (!is_punct("#[")) return {};
+        Lexer probe = lexer_;
+        try {
+            const Token next = probe.next();
+            if (next.kind == Tok::Ident) return next.text;
+        } catch (const Diagnostic&) {
+        }
+        return {};
+    }
+
     // 구문 분석한 문장이 꼬리 식이었으면 true를 반환한다.
     bool parse_statement(std::vector<Statement>& body, bool cell = false) {
         Statement stmt;
         stmt.pos = cur_.pos;
+        if (is_punct("#[") && peek_attribute_name() == "allow") {
+            stmt.plaintext_allow = parse_plaintext_allow();
+            stmt.pos = cur_.pos;
+        }
 
         if (!cell && (is_word("fn") || is_word("constexpr") || local_async_function())) {
             DepthGuard guard(*this, stmt.pos);
@@ -2086,6 +2219,8 @@ private:
         const bool starts_with_for = is_word("for");
         const bool starts_with_loop = is_word("loop");
         const bool starts_with_brace = is_punct("{");
+        const bool starts_with_unsafe =
+            is_word("unsafe") || (is_punct("#[") && peek_attribute_name() == "safety");
         const bool starts_with_future = async_move_start();
         stmt.values.push_back(parse_expression());
         if (is_punct(";")) {
@@ -2109,7 +2244,7 @@ private:
                                    stmt.values.front().kind == Expr::Kind::WhileLet)) ||
             (starts_with_for && stmt.values.front().kind == Expr::Kind::For) ||
             (starts_with_loop && stmt.values.front().kind == Expr::Kind::Loop) ||
-            (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block) ||
+            ((starts_with_brace || starts_with_unsafe) && stmt.values.front().kind == Expr::Kind::Block) ||
             (starts_with_future && stmt.values.front().kind == Expr::Kind::AsyncMove)) {
             stmt.kind = Statement::Kind::Expression;
             body.push_back(std::move(stmt));
@@ -2187,6 +2322,17 @@ private:
     TypeRef parse_type_atom(bool in_cast) {
         TypeRef type;
         type.pos = cur_.pos;
+
+        if (is_punct("*")) {
+            advance();
+            std::string qual;
+            if (is_word("const")) { qual = "const"; advance(); }
+            else if (is_word("mut")) { qual = "mut"; advance(); }
+            else unexpected("'const' or 'mut' after '*' in raw pointer type");
+            TypeRef inner = parse_type_atom(in_cast);
+            type.name = "*" + qual + " " + inner.name;
+            return type;
+        }
 
         if (is_punct("(")) {
             DepthGuard guard(*this, type.pos);
@@ -2279,12 +2425,13 @@ private:
             type.name = "Point3<" + frame + ">";
         } else if (name == "Phi") {
             advance();
-            expect_punct("<", "after Phi (write Phi<str>)");
-            if (!is_word("str")) unexpected("'str' (only Phi<str> is supported)");
-            advance();
+            expect_punct("<", "after Phi (write Phi<T>)");
+            TypeRef inner = parse_type();
+            if (inner.name == "void") syntax_error(inner.pos, "Phi<T> cannot wrap void");
+            if (inner.name.starts_with("Phi<")) syntax_error(inner.pos, "nested Phi<Phi<...>> is not allowed");
             skip_trailing_comma();
-            expect_close_angle("to close Phi<str>");
-            type.name = "Phi<str>";
+            expect_close_angle("to close Phi<T>");
+            type.name = "Phi<" + inner.name + ">";
         } else if (name == "Affine") {
             advance();
             expect_punct("<", "after Affine (write Affine<Ras,Lps>)");
@@ -3369,6 +3516,7 @@ private:
                 if (cur_.text == "match") return parse_match();
                 if (cur_.text == "for") return parse_for();
                 if (cur_.text == "loop") return parse_loop();
+                if (cur_.text == "unsafe") return parse_unsafe_block(std::nullopt, pos);
                 if (cur_.text == "return") return parse_return();
                 if (cur_.text == "break" || cur_.text == "continue") return parse_jump();
                 if (cur_.text == "self") {
@@ -3416,6 +3564,7 @@ private:
                 }
                 if (is_punct("[")) return parse_array();
                 if (is_punct("{")) return parse_block_expr("block expression");
+                if (is_punct("#[") && peek_attribute_name() == "safety") return parse_safety_unsafe();
                 if (is_range_op()) {
                     syntax_error(pos, "a range needs a lower bound; ranges with an omitted "
                                       "bound are not supported, write both, e.g. 0" +
@@ -3500,7 +3649,7 @@ private:
             qualified = true;
             advance();
             if (is_punct("<")) {
-                const bool element_type = path == "Vec" || path == "Arc";
+                const bool element_type = path == "Vec" || path == "Arc" || path == "Phi";
                 const bool spatial = last_segment == "Point3" || last_segment == "Affine";
                 const bool structure_literal = !element_type && !spatial;
                 const Position argument_pos = cur_.pos;

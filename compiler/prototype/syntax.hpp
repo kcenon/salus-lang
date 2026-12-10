@@ -170,6 +170,18 @@ struct Expr {
     std::optional<Position> for_await{}; // For의 암묵적 중단 지점이다.
     std::optional<Position> update_base{}; // Construct의 '..' 위치이며, 기반 식은 args의 마지막이다.
     std::optional<TypeRef> method_type_argument{};
+    bool is_unsafe = false;                // unsafe { ... } 블록 식이다.
+    std::string safety_rationale{};        // #[safety("...")] 근거 문자열이다.
+};
+
+struct PlaintextAllow {
+    Position pos{};
+    std::string risk;
+    std::string phi;
+    std::string reason;
+    bool has_risk = false;
+    bool has_phi = false;
+    bool has_reason = false;
 };
 
 struct RangeTypeDeclaration {
@@ -191,6 +203,7 @@ struct Statement {
     std::shared_ptr<const Function> function{};
     std::optional<RangeTypeDeclaration> range_type{};
     Position name_pos{};
+    std::optional<PlaintextAllow> plaintext_allow{};
 };
 
 struct Contract {
@@ -381,12 +394,22 @@ struct ImplDecl {
     std::vector<Position> method_positions;
 };
 
+struct ExternFunction {
+    std::string name;
+    Position pos{};
+    std::string abi;
+    std::vector<Parameter> params;
+    TypeRef result;
+    bool exported = false;
+};
+
 struct Program {
     std::vector<Function> functions;
     std::vector<Structure> structures;
     std::vector<Constant> constants;
     std::vector<ConceptDecl> concepts;
     std::vector<ImplDecl> impls;
+    std::vector<ExternFunction> extern_functions;
     std::string module_name;
     std::vector<Import> imports;
     Position module_pos{};                // 모듈 이름의 첫 성분 위치다.
@@ -426,8 +449,8 @@ inline bool is_shared_structure_parameter(std::string_view name) {
 
 inline bool is_builtin_namespace(std::string_view qualifier) {
     if (qualifier == "bytes" || qualifier == "tcp" || qualifier == "file") return true;
-    for (std::string_view name : {"io", "log", "trace", "channel", "time", "text", "task", "AtomicI32", "Cel",
-                                  "DegF", "Phi", "Point3", "Affine"})
+    for (std::string_view name : {"io", "log", "trace", "dev", "channel", "time", "text", "task", "AtomicI32", "Cel",
+                                  "DegF", "Phi", "Point3", "Affine", "loinc", "snomed", "kcd8", "kcd9"})
         if (qualifier == name) return true;
     return false;
 }

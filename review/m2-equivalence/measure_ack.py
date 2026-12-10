@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Per-request 250 ms ACK latency measurement and classification harness for M2 A01 (#12, #21)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import pathlib
+import platform
+import subprocess
+import sys
+from typing import Any
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+CASES = ("training-admission", "retry-and-rejection")
+ALL_ENGINES = ("rust", "ast", "mir", "native")
+BUILD_FAILURE_REASONS = frozenset({"build_failed", "rustc_unavailable", "salus_unavailable"})
+
+
+def _percentile(values: list[float], pct: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, math.ceil((pct / 100.0) * len(ordered)) - 1))
+    return round(ordered[idx], 3)
+
+
+def summarize_rows(
+    rows: list[dict[str, Any]],
+    *,
+    deadline_ms: int = 250,
+    engines: tuple[str, ...] = ALL_ENGINES,
+) -> dict[str, Any]:
+    """Classify every trial by case and engine, separating completed, ACK timeout, build failure, and aborted."""
+    summary_cases: dict[str, dict[str, dict[str, Any]]] = {}
+    for case in CASES:
+        summary_cases[case] = {
+            eng: {
+                "attempts": 0,
+                "completed": 0,
+                "ack_timeouts": 0,
+                "build_failures": 0,
+                "aborted": 0,
+                "total_acks": 0,
+                "max_ack_ms": None,
+                "p95_ack_ms": None,
+                "timeout_events": [],
+                "abort_reasons": {},
+                "_latencies_ms": [],
+            }
+            for eng in engines
+        }
+
+    for row in rows:
+        case = row.get("case")
+        if case not in summary_cases:
+            continue
+        repeat = row.get("repeat")
+        row_engines = tuple(row.get("engines") or engines)
+        harness_error = row.get("harness_error")
+        report = row.get("report")
+
+        if harness_error or not isinstance(report, dict):
+            reason = harness_error or "malformed_report"
+            for eng in row_engines:
+                if eng not in summary_cases[case]:
+                    continue
+                bucket = summary_cases[case][eng]
+                bucket["attempts"] += 1
+                bucket["aborted"] += 1
+                bucket["abort_reasons"][reason] = bucket["abort_reasons"].get(reason, 0) + 1
+            continue
+
+        expected_map = report.get("expected")
+        ack_timing = (report.get("ack_timing") or {}).get("elapsed_ns") or {}
+
+        for eng in row_engines:
+            if eng not in summary_cases[case]:
+                continue
+            bucket = summary_cases[case][eng]
+            bucket["attempts"] += 1
+
+            if isinstance(expected_map, dict) and eng in expected_map:
+                eng_report = expected_map[eng]
+            else:
+                eng_report = report
+
+            status = eng_report.get("status")
+            reason = eng_report.get("reason")
+            if status == "equivalent":
+                bucket["completed"] += 1
+                ns_list = ack_timing.get(eng) or []
+                for ns in ns_list:
+                    ms = ns / 1_000_000.0
+                    bucket["_latencies_ms"].append(ms)
+                bucket["total_acks"] += len(ns_list)
+            elif reason == "ack_timeout":
+                bucket["ack_timeouts"] += 1
+                bucket["timeout_events"].append(
+                    {
+                        "repeat": repeat,
+                        "case": case,
+                        "engine": eng,
+                        "details": eng_report.get("ack_timeout") or {},
+                    }
+                )
+            elif reason in BUILD_FAILURE_REASONS:
+                bucket["build_failures"] += 1
+            else:
+                bucket["aborted"] += 1
+                key = reason or f"status:{status}"
+                bucket["abort_reasons"][key] = bucket["abort_reasons"].get(key, 0) + 1
+
+    totals = {"attempts": 0, "completed": 0, "ack_timeouts": 0, "build_failures": 0, "aborted": 0, "total_acks": 0}
+    for case_map in summary_cases.values():
+        for bucket in case_map.values():
+            lats = bucket.pop("_latencies_ms")
+            if lats:
+                bucket["max_ack_ms"] = round(max(lats), 3)
+                bucket["p95_ack_ms"] = _percentile(lats, 95.0)
+            for k in totals:
+                totals[k] += bucket[k]
+
+    return {
+        "deadline_ms": deadline_ms,
+        "host": f"{platform.system()}-{platform.machine()}",
+        "engines": list(engines),
+        "cases": summary_cases,
+        "totals": totals,
+    }
+
+
+def run_trial(
+    case: str,
+    repeat: int,
+    *,
+    engines: tuple[str, ...],
+    deadline_ms: int,
+    timeout_s: float,
+    salus: pathlib.Path | None,
+) -> dict[str, Any]:
+    sys.path.insert(0, str(ROOT / "tests" / "m2"))
+    from test_network import Fixture  # noqa: PLC0415
+
+    fixture = Fixture()
+    row: dict[str, Any] = {"repeat": repeat, "case": case, "engines": list(engines)}
+    try:
+        if engines == ALL_ENGINES:
+            cmd = [
+                sys.executable,
+                "-IB",
+                str(HERE / "rehearse.py"),
+                "--engine",
+                "all",
+                "--case",
+                case,
+                "--fhir-base",
+                fixture.base,
+                "--timeout",
+                str(timeout_s),
+                "--ack-deadline-ms",
+                str(deadline_ms),
+            ]
+            if salus is not None:
+                cmd += ["--salus", str(salus)]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(60.0, timeout_s * 10), cwd=ROOT)
+            row["exit_code"] = proc.returncode
+            if proc.stderr:
+                row["stderr"] = proc.stderr
+            try:
+                row["report"] = json.loads(proc.stdout)
+            except json.JSONDecodeError:
+                row["stdout"] = proc.stdout
+        else:
+            expected_map: dict[str, Any] = {}
+            elapsed_ns: dict[str, list[int]] = {}
+            exit_code = 0
+            for eng in engines:
+                cmd = [
+                    sys.executable,
+                    "-IB",
+                    str(HERE / "rehearse.py"),
+                    "--engine",
+                    eng,
+                    "--case",
+                    case,
+                    "--fhir-base",
+                    fixture.base,
+                    "--timeout",
+                    str(timeout_s),
+                    "--ack-deadline-ms",
+                    str(deadline_ms),
+                ]
+                if salus is not None:
+                    cmd += ["--salus", str(salus)]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(60.0, timeout_s * 4), cwd=ROOT)
+                exit_code = max(exit_code, proc.returncode)
+                parsed = json.loads(proc.stdout)
+                expected_map[eng] = parsed
+                eng_ns = ((parsed.get("ack_timing") or {}).get("elapsed_ns") or {}).get(eng) or []
+                elapsed_ns[eng] = eng_ns
+            row["exit_code"] = exit_code
+            row["report"] = {
+                "status": "equivalent" if exit_code == 0 else "incomparable",
+                "expected": expected_map,
+                "ack_timing": {"deadline_ms": deadline_ms, "transport": "tcp", "elapsed_ns": elapsed_ns},
+            }
+    except subprocess.TimeoutExpired as exc:
+        row.update(
+            {
+                "exit_code": None,
+                "harness_error": "launcher_timeout",
+                "stdout": (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""),
+                "stderr": (exc.stderr or b"").decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""),
+            }
+        )
+    except (OSError, json.JSONDecodeError) as exc:
+        row.update({"exit_code": None, "harness_error": f"launcher_{type(exc).__name__.lower()}", "stderr": str(exc)})
+    finally:
+        fixture.close()
+    return row
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repeats", type=int, default=10, help="Number of repeats per case (default: 10)")
+    parser.add_argument("--ack-deadline-ms", type=int, default=250, help="Per-ACK deadline in ms (default: 250)")
+    parser.add_argument("--timeout", type=float, default=15.0, help="Per-scenario timeout in seconds (default: 15)")
+    parser.add_argument(
+        "--engines",
+        default="all",
+        help="Comma-separated engine list (rust,ast,mir,native) or 'all' (default: all)",
+    )
+    parser.add_argument("--salus", type=pathlib.Path, help="Optional path to salus compiler binary")
+    parser.add_argument("--raw-jsonl", type=pathlib.Path, help="Write per-trial raw JSONL rows to this path")
+    parser.add_argument("--summary-out", type=pathlib.Path, help="Write summary JSON to this path")
+    parser.add_argument("--fail-on-error", action="store_true", help="Exit non-zero if any timeout, build failure, or abort occurs")
+    args = parser.parse_args(argv)
+
+    if args.repeats < 1:
+        parser.error("--repeats must be >= 1")
+    engines = ALL_ENGINES if args.engines == "all" else tuple(e.strip() for e in args.engines.split(",") if e.strip())
+    for eng in engines:
+        if eng not in ALL_ENGINES:
+            parser.error(f"unknown engine: {eng}")
+
+    rows: list[dict[str, Any]] = []
+    if args.raw_jsonl is not None:
+        args.raw_jsonl.parent.mkdir(parents=True, exist_ok=True)
+        args.raw_jsonl.write_text("", encoding="utf-8")
+
+    for repeat in range(1, args.repeats + 1):
+        for case in CASES:
+            row = run_trial(
+                case,
+                repeat,
+                engines=engines,
+                deadline_ms=args.ack_deadline_ms,
+                timeout_s=args.timeout,
+                salus=args.salus,
+            )
+            rows.append(row)
+            if args.raw_jsonl is not None:
+                with args.raw_jsonl.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(row) + "\n")
+
+    summary = summarize_rows(rows, deadline_ms=args.ack_deadline_ms, engines=engines)
+    summary_text = json.dumps(summary, indent=2, sort_keys=True)
+    if args.summary_out is not None:
+        args.summary_out.parent.mkdir(parents=True, exist_ok=True)
+        args.summary_out.write_text(summary_text + "\n", encoding="utf-8")
+    print(summary_text)
+
+    if args.fail_on_error:
+        t = summary["totals"]
+        if t["ack_timeouts"] > 0 or t["build_failures"] > 0 or t["aborted"] > 0:
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -27,6 +27,7 @@
 | `ScaleI64` | 없음 | — | `i64` 수량의 배율 환산. `ScaleI32`와 같은 넘침 ID를 쓰며 `test_i64_quantity_distinguishes_compile_and_runtime_overflow_and_unit_errors`가 컴파일 시점과 실행 시점의 넘침을 구별한다. |
 | `DurationFromSeconds` | 없음 | — | 초 단위 `f64`를 가장 가까운 정수 `Duration`으로 반올림한다. 비유한 입력은 미등록 `panic.float-overflow`, 범위 초과는 `panic.integer-overflow` ID를 낸다. `test_duration_explicit_nearest_rounds_exact_binary64_and_diagnoses_errors`가 반올림과 두 오류를 대조한다. |
 | `Protect` | 없음 | — | PHI 생성·전파 경로는 등록 세트 밖이다. |
+| `Reveal` | 없음 | — | `Phi<T>::reveal` 감사 열람 경로는 `test_phi_generic.py`에서 3-엔진으로 검증한다(#46). |
 | `MakePoint` | 없음 | — | 좌표 생성은 등록 세트 밖이다. |
 | `AffineFlip` | 없음 | — | LPS·RAS 변환 생성은 등록 세트 밖이다. |
 | `ApplyAffine` | 없음 | — | 실행기는 `mir.arithmetic`을 쓰지만 그 ID의 등록 사례는 f64 스칼라 산술이다. |
@@ -61,6 +62,9 @@
 | `JumpExpired` | 없음 | — | 3틱 기한은 열 때 아직 지나지 않았다. 이미 지난 기한에서 본문을 건너뛰는 간선은 등록되지 않았다. |
 | `JumpCancelled` | 간접 | — | `timeout-cancel`의 자식이 잠들기 뒤 정상 흐름을 건너뛰어 Guard를 해제한다. 스케줄러 취소 기록이 개별 분기를 표시하지 않는다. |
 | `CancelReturn` | 간접 | — | `timeout-cancel`에서 자식이 취소로 끝나고 합류한다. `mir.return`은 정상 Return에만 붙는다. |
+| `DevBreakpointIf` | 없음 | — | 개발 전용 중단점 훅이다(`#103`). `tests/prototype/test_supervisor_and_dev.py`가 세 엔진 인자 평가 일치를 대조한다. |
+| `DevTrace` | 없음 | — | 개발 전용 추적 훅이다(`#103`). 네이티브는 인자만 평가하고 훅을 방출하지 않는다. |
+| `Supervise` | 없음 | — | 감독자 자식 태스크 실패 통지·재시작 한도 연산이다(`#18`). `tests/prototype/test_supervisor_and_dev.py`가 세 엔진·기록 재생을 대조한다. |
 | `Call` | 직접 | `mir.call` | `argument-order`·`nested-call`의 동기 함수 호출. 비동기·계약·재귀 호출마다 하한을 충족했다는 근거는 없다. 소유 캡처를 전달하는 지역 클로저 호출은 별도 회귀다. |
 | `Print` | 간접 | — | 등록 `stdout`의 내용·순서·중복을 대조한다. 로깅 형식과 단위 출력의 변형은 별도다. |
 | `Format` | 없음 | — | 문자열 보간은 등록 세트 밖이다. 분기 사례의 합성 진입점에는 원본 예제의 보간이 없다. |
@@ -77,6 +81,7 @@
 | `TextContainsOnly` | 없음 | — | 허용 문자 검사와 거부 경로는 등록 세트 밖이다. |
 | `TextParseIntOk` | 없음 | — | 정수 범위 타입 역직렬화(`from_str`)의 10진 스칼라 형식·기반 범위 검사는 등록 세트 밖이다. `tests/claims/CL-12/`가 세 엔진을 대조한다. |
 | `TextParseIntValue` | 없음 | — | 정수 범위 타입 역직렬화(`from_str`)의 스칼라 추출은 등록 세트 밖이다. `tests/claims/CL-12/`가 세 엔진을 대조한다. |
+| `CodeValid` | 없음 | — | `loinc::parse`/`snomed::parse`/`kcd8::parse`/`kcd9::parse` 외부 입력 검증은 `tests/prototype/test_coding_parse.py`가 세 엔진을 대조한다(#47). |
 | `Site` | 없음 | — | 디버그 로워링 전용이다. 일반 네이티브 로워링은 만들지 않으며 생성기는 이 명령의 별도 동작을 내보내지 않는다. |
 | `Unreachable` | 없음 | — | `assert(false)` 뒤에 생성되지만 앞선 패닉에서 멈춘다. 명령의 실행을 근거로 세지 않는다. |
 | `MakeRange` | 없음 | — | 닫힌 구간과 반열린 구간 생성은 등록 세트 밖이다. |

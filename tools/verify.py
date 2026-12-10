@@ -143,6 +143,8 @@ STAGE_INPUTS = {
     "m1-dicom-dictionary": ("tests/m1/", "review/m1-dicom/", "examples/dicom/"),
     "m1-ucum-dictionary": ("tests/m1/", "review/m1-units/"),
     "m1-hu-oracle": ("tests/m1/", "review/m1-hu/"),
+    "m1-hu-two-paths": (PROCESSOR, "review/m1-hu/", "tests/m1/test_hu_two_paths.py"),
+    "track-m-reproducibility": ("review/m1-hu/", "review/m1-units/", "review/m2-equivalence/", "review/m4-gateway/", "tests/m1/test_track_m_reproducibility.py"),
     # review/m1-seeds.tsv의 행이 세 말뭉치의 원본 파일과 그 해시를 가리킨다.
     "m1-seed-catalog": ("tests/m1/", "review/m1-seeds.tsv", "review/m1-hl7/corpus/", "review/m1-fhir/corpus/",
                         "review/m1-dicom/corpus/"),
@@ -154,6 +156,47 @@ STAGE_INPUTS = {
     "g2-parity": (PROCESSOR, "tests/g2/", "review/p1a-semantics/"),
     "claims": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     "perf-guarantees": (PROCESSOR, "tests/perf/"),
+    "p1b-acceptance": (PROCESSOR, "tests/prototype/test_p1b_acceptance.py"),
+    "supervisor-dev": (PROCESSOR, "tests/prototype/test_supervisor_and_dev.py"),
+    "compiler-audit-allow": (PROCESSOR, "tests/prototype/test_compiler_audit_and_allow.py"),
+    "phi-generic": (PROCESSOR, "tests/prototype/test_phi_generic.py"),
+    "cli-lint-safety-class": (PROCESSOR, "tests/prototype/test_cli_lint_and_safety_class.py"),
+    "cli-pkg-lock": (PROCESSOR, "tests/prototype/test_cli_pkg_lock.py"),
+    "editor-formatter-contract": (PROCESSOR, "tests/prototype/test_editor_formatter_contract.py"),
+    "cli-extern-bindgen": (PROCESSOR, "tests/prototype/test_cli_extern_bindgen.py"),
+    "coding-parse": (PROCESSOR, "tests/prototype/test_coding_parse.py"),
+    "cli-sbom-provenance": (PROCESSOR, "tests/prototype/test_cli_sbom_provenance.py"),
+    "cli-seal-diagnostics": (PROCESSOR, "tests/prototype/test_cli_seal_diagnostics.py"),
+    "cli-evidence-coverage": (PROCESSOR, "tests/prototype/test_cli_evidence_coverage.py"),
+    "units-display-entry": (PROCESSOR, "tests/prototype/test_units_display_entry.py"),
+    "scoped-async-borrow": (PROCESSOR, "tests/prototype/test_scoped_async_borrow.py"),
+    "p3-runtime-hardening": ("tools/med_hl7_fhir.py", "tests/prototype/test_p3_runtime_hardening.py"),
+    "p3b-p4-e2e-hardening": ("tools/p4_pacs.py", "tests/prototype/test_p3b_p4_e2e_hardening.py"),
+    "multiplatform-docker": ("Dockerfile", ".dockerignore", ".github/workflows/docker-multiarch.yml", "docs/container.md", "tests/prototype/test_multiplatform_docker.py"),
+    "devcontainer-contract": (".devcontainer/devcontainer.json", "Dockerfile", "docs/container.md", "tests/prototype/test_devcontainer_contract.py"),
+    "cli-cross-target": (PROCESSOR, ".github/workflows/release-multiplatform.yml", "tests/prototype/test_cli_cross_target.py"),
+    "semantic-units": (PROCESSOR, "tests/prototype/test_semantic_units.py"),
+    "release-security": (PROCESSOR, "tools/release_symbols.py", "tools/release_sign.py", "tests/prototype/test_release_security.py"),
+    "native-lifecycle-asan": (PROCESSOR, "tests/g2/test_native_lifecycle_asan.py"),
+    "g2-linux-evidence-contract": ("review/g2-coverage/plan.json", "review/g2-coverage/evidence/e6a359b-linux-x86-64/", "tests/g2/test_g2_evidence_contract.py"),
+    "p3-core-tools": ("tools/salus_pkg.py", "tools/salus_bindgen.py", "tools/salus_lint.py", "tests/prototype/test_p3_core_tools.py"),
+    "net-audit-plaintext": ("tools/net_audit_policy.py", "tests/prototype/test_net_audit_plaintext.py"),
+    "med-core": ("tools/med_core.py", "tests/prototype/test_med_core.py"),
+    "hl7-fhir-g3": ("tools/med_hl7_fhir.py", "tests/prototype/test_hl7_fhir_g3.py"),
+    "g3-defensive-fuzz": ("tools/med_hl7_fhir.py", "tools/net_audit_policy.py", "tools/med_core.py", "tests/prototype/test_g3_defensive_fuzz.py"),
+    "m2-a08-a40": ("tools/m2_adt_a08_a40.py", "tests/prototype/test_m2_a08_a40.py"),
+    "m2-ack-measure": ("review/m2-equivalence/measure_ack.py", "tests/m2/test_ack_measure_summary.py"),
+    "g3-linux-evidence-contract": ("review/m2-equivalence/evidence/4b3ec05-linux-x86-64/", "tests/m2/test_g3_evidence_contract.py"),
+    "dicom-gateway": ("tools/med_dicom.py", "tools/gateway_journal.py", "tests/prototype/test_dicom_gateway.py"),
+    "g3b-reconcile-hu": ("tools/quarantine_cli.py", "review/m1-hu/", "tests/prototype/test_g3b_reconcile_and_hu.py"),
+    "m4-gateway-differential": ("review/m4-gateway/", "tools/gateway_journal.py", "tools/quarantine_cli.py", "tests/prototype/test_m4_gateway_differential.py"),
+    "g3b-dicom-defensive-fuzz": ("tools/med_dicom.py", "tools/quarantine_cli.py", "review/m1-hu/", "tests/prototype/test_g3b_dicom_defensive_fuzz.py"),
+    "regulatory-audit": ("tools/salus_regulatory.py", "tests/prototype/test_regulatory_audit.py"),
+    "sbom-sealed-integrity": ("tools/salus_sbom_provenance.py", "tests/prototype/test_sbom_sealed_integrity.py"),
+    "m5-evidence": ("tools/m5_volume_corpus.py", "tools/salus_evidence.py", "tests/prototype/test_m5_and_evidence.py"),
+    "cvd-drill": ("SECURITY.md", "tools/cvd_drill.py", "tests/prototype/test_cvd_drill.py"),
+    "qualification-kit": ("docs/safety-manual.md", "tools/qualification_kit.py", "tests/prototype/test_qualification_kit.py"),
+    "p4-pacs": ("tools/p4_pacs.py", "tests/prototype/test_p4_pacs.py"),
     "acceptance": (PROCESSOR, "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
@@ -200,8 +243,11 @@ STAGE_INPUTS = {
 # "단계별 소요 시간과 단계 선택"). 50초를 넘는 단계(cli, examples, m1, acceptance, claims-harness, 새니타이저 등)는 뺐다.
 FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "frontend-unit", "doccheck", "doc-tests",
                "design-syntax", "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
-               "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit",
-               "g2-prototype", "g1-comparison", "perf-guarantees", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
+               "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "track-m-reproducibility", "m1-seed-catalog", "m2", "g2-audit",
+               "g2-prototype", "g2-linux-evidence-contract", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
+               "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
+               "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit",
+               "p4-pacs", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
 SKIP_REASONS = {"changed": "바뀐 경로가 이 단계의 입력에 없다", "fast": "빠른 검증(--fast)에 넣지 않은 단계다"}
 
@@ -830,6 +876,8 @@ def full_stages(binary):
                       ("m1-dicom-dictionary", "tests/m1/test_dicom_dictionary.py"),
                       ("m1-ucum-dictionary", "tests/m1/test_ucum_dictionary.py"),
                       ("m1-hu-oracle", "tests/m1/test_hu_oracle.py"),
+                      ("m1-hu-two-paths", "tests/m1/test_hu_two_paths.py"),
+                      ("track-m-reproducibility", "tests/m1/test_track_m_reproducibility.py"),
                       ("m1-seed-catalog", "tests/m1/test_seed_catalog.py"),
                       ("m2", "tests/m2/test_equivalence.py"),
                       ("g2-audit", "tests/g2/test_coverage.py"),
@@ -841,6 +889,47 @@ def full_stages(binary):
     yield "claims", "unittest", py + ["tests/claims/test_claims.py", str(binary)], None
     # 결정론적 성능 보장(CL-17 IR 제로 비용, -O0/-O2 안전성, 선형 스케일링, 유계 메모리)을 이 단계의 빌드로 검증한다.
     yield "perf-guarantees", "unittest", py + ["tests/perf/test_perf_guarantees.py", str(binary)], None
+    yield "p1b-acceptance", "unittest", py + ["tests/prototype/test_p1b_acceptance.py", str(binary)], None
+    yield "supervisor-dev", "unittest", py + ["tests/prototype/test_supervisor_and_dev.py"], None
+    yield "compiler-audit-allow", "unittest", py + ["tests/prototype/test_compiler_audit_and_allow.py"], None
+    yield "phi-generic", "unittest", py + ["tests/prototype/test_phi_generic.py"], None
+    yield "cli-lint-safety-class", "unittest", py + ["tests/prototype/test_cli_lint_and_safety_class.py"], None
+    yield "cli-pkg-lock", "unittest", py + ["tests/prototype/test_cli_pkg_lock.py"], None
+    yield "editor-formatter-contract", "unittest", py + ["tests/prototype/test_editor_formatter_contract.py"], None
+    yield "cli-extern-bindgen", "unittest", py + ["tests/prototype/test_cli_extern_bindgen.py"], None
+    yield "coding-parse", "unittest", py + ["tests/prototype/test_coding_parse.py"], None
+    yield "cli-sbom-provenance", "unittest", py + ["tests/prototype/test_cli_sbom_provenance.py"], None
+    yield "cli-seal-diagnostics", "unittest", py + ["tests/prototype/test_cli_seal_diagnostics.py"], None
+    yield "cli-evidence-coverage", "unittest", py + ["tests/prototype/test_cli_evidence_coverage.py"], None
+    yield "units-display-entry", "unittest", py + ["tests/prototype/test_units_display_entry.py"], None
+    yield "scoped-async-borrow", "unittest", py + ["tests/prototype/test_scoped_async_borrow.py"], None
+    yield "p3-runtime-hardening", "unittest", py + ["tests/prototype/test_p3_runtime_hardening.py"], None
+    yield "p3b-p4-e2e-hardening", "unittest", py + ["tests/prototype/test_p3b_p4_e2e_hardening.py"], None
+    yield "multiplatform-docker", "unittest", py + ["tests/prototype/test_multiplatform_docker.py"], None
+    yield "devcontainer-contract", "unittest", py + ["tests/prototype/test_devcontainer_contract.py"], None
+    yield "cli-cross-target", "unittest", py + ["tests/prototype/test_cli_cross_target.py"], None
+    yield "semantic-units", "unittest", py + ["tests/prototype/test_semantic_units.py"], None
+    yield "release-security", "unittest", py + ["tests/prototype/test_release_security.py"], None
+    yield "native-lifecycle-asan", "unittest", py + ["tests/g2/test_native_lifecycle_asan.py"], None
+    yield "g2-linux-evidence-contract", "unittest", py + ["tests/g2/test_g2_evidence_contract.py"], None
+    yield "p3-core-tools", "unittest", py + ["tests/prototype/test_p3_core_tools.py"], None
+    yield "net-audit-plaintext", "unittest", py + ["tests/prototype/test_net_audit_plaintext.py"], None
+    yield "med-core", "unittest", py + ["tests/prototype/test_med_core.py"], None
+    yield "hl7-fhir-g3", "unittest", py + ["tests/prototype/test_hl7_fhir_g3.py"], None
+    yield "g3-defensive-fuzz", "unittest", py + ["tests/prototype/test_g3_defensive_fuzz.py"], None
+    yield "m2-a08-a40", "unittest", py + ["tests/prototype/test_m2_a08_a40.py"], None
+    yield "m2-ack-measure", "unittest", py + ["tests/m2/test_ack_measure_summary.py"], None
+    yield "g3-linux-evidence-contract", "unittest", py + ["tests/m2/test_g3_evidence_contract.py"], None
+    yield "dicom-gateway", "unittest", py + ["tests/prototype/test_dicom_gateway.py"], None
+    yield "g3b-reconcile-hu", "unittest", py + ["tests/prototype/test_g3b_reconcile_and_hu.py"], None
+    yield "m4-gateway-differential", "unittest", py + ["tests/prototype/test_m4_gateway_differential.py"], None
+    yield "g3b-dicom-defensive-fuzz", "unittest", py + ["tests/prototype/test_g3b_dicom_defensive_fuzz.py"], None
+    yield "regulatory-audit", "unittest", py + ["tests/prototype/test_regulatory_audit.py"], None
+    yield "sbom-sealed-integrity", "unittest", py + ["tests/prototype/test_sbom_sealed_integrity.py"], None
+    yield "m5-evidence", "unittest", py + ["tests/prototype/test_m5_and_evidence.py"], None
+    yield "cvd-drill", "unittest", py + ["tests/prototype/test_cvd_drill.py"], None
+    yield "qualification-kit", "unittest", py + ["tests/prototype/test_qualification_kit.py"], None
+    yield "p4-pacs", "unittest", py + ["tests/prototype/test_p4_pacs.py"], None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
     yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),

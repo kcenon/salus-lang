@@ -37,4 +37,17 @@ macOS arm64 Python 3.9.6에서 42건 모두 기대값과 일치했다. 합성 �
 
 동일한 말뭉치와 코드를 임시 디렉터리에 복사해 한 번에 한 동작만 바꿔 실행했다. 부호를 항상 bit 15에서 읽도록 `(modulus >> 1)`을 `(1 << 15)`으로 바꾸면 12~15비트 signed 네 건과 signed 패딩 한 건이 불일치했다(37/42, 종료 1). `product + intercept`를 `float(Fraction.from_float(slope) * stored + Fraction.from_float(intercept))`로 바꾸되 기존 곱셈·덧셈 결과가 비유한 경우에는 그 거부 경로를 유지하면 `binary64-two-rounds` 한 건이 불일치했다(41/42, 종료 1).
 
-현재 C-STORE 시험은 수신한 DICOM의 픽셀 메타데이터와 저장 바이트를 대조하고, 뷰어 예제는 예정된 `measure::sample` 인터페이스를 보여 준다. 정식 HU 대상 경로가 아직 없어 Linux x86-64의 MIR·네이티브 HU 대조 건수는 0건이다. 실제 P3b 환산 경로와 정식 실행, 의료기기별 수치 허용성·상호운용성 판단이 남아 있다. [C-STORE 저장 시험](../../tests/dicom/test_store.py) · [뷰어 예제](../../examples/viewer_4panel.sal) · [v1 타깃](../08-roadmap.md#812-v1의-범위)
+현재 C-STORE 시험은 수신한 DICOM의 픽셀 메타데이터와 저장 바이트를 대조하고, 뷰어 예제는 예정된 `measure::sample` 인터페이스를 보여 준다. [C-STORE 저장 시험](../../tests/dicom/test_store.py) · [뷰어 예제](../../examples/viewer_4panel.sal) · [v1 타깃](../08-roadmap.md#812-v1의-범위)
+
+## 2026-12-10 Linux x86-64 MIR·네이티브 두 경로 대조 결과 (이슈 #25)
+
+GitHub Actions `ubuntu-latest` Linux x86-64 러너(`.github/workflows/linux-x86-64-g3b.yml`, run `48532459621`, `x86_64`, Linux `7.0.0-1020-azure`, `16366636 KiB` RAM, `Ubuntu clang version 21.1.8`, `Python 3.14.4`)에서 `review/m1-hu/compare_engines.py`로 합성 말뭉치 42건(`corpus.json` SHA-256 `dce6cc1b46db01d769b7491b906fa701750d048bf7a7cbbe3f5cd82307a86820`)을 **Salus MIR**(`salus run --engine mir`)과 **Salus 네이티브**(`salus build` ELF) 두 경로로 각각 실행해 독립 오라클의 저장값·패딩 표시·binary64 원시 비트(`value.hex()`)·거부 분류(`invalid` 17건, `outside-scope` 6건)와 대조했다.
+
+| 경로 | 실행 대상 | 총 건수 | 일치 | 불일치 | 거부 사례 (`invalid`+`outside-scope`) |
+|---|---|---:|---:|---:|---:|
+| 독립 오라클 | `review/m1-hu/oracle.py` | 42 | 42 | 0 | 23 |
+| 경로 1 (Salus MIR) | `salus run --engine mir` (`review/m1-hu/compare_engines.py`) | 42 | 42 | 0 | 23 |
+| 경로 2 (Salus 네이티브) | `salus build` Linux x86-64 ELF (`review/m1-hu/compare_engines.py`) | 42 | 42 | 0 | 23 |
+
+- **원자료**: [env.txt](../../review/m1-hu/evidence/5fd1439-linux-x86-64/env.txt) · [hu-oracle-42.txt](../../review/m1-hu/evidence/5fd1439-linux-x86-64/hu-oracle-42.txt) · [hu-two-paths-42.json](../../review/m1-hu/evidence/5fd1439-linux-x86-64/hu-two-paths-42.json)
+- **계약 시험**: `python3 -IB tests/m1/test_hu_two_paths.py -v` (`tools/verify.py` `m1-hu-two-paths` 단계 및 `.github/workflows/linux-x86-64-g3b.yml` 상시 연결)

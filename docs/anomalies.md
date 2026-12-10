@@ -17,8 +17,8 @@
 | --- | --- | --- | --- |
 | ANO-001 | 기준판 `c864010`의 Ubuntu x86-64 QEMU 게스트에서 Clang 18.1.3으로 검사할 때 재귀 Pattern의 벡터 멤버 초기화가 불완전 타입을 사용해 기본 계측 런타임 빌드와 별도 헤더 검사가 실패했다. | 미분류(빌드 실패다. 09 기준표는 설계 지적용이라 맞는 칸이 없고 판정 기록도 없다) | 수정 확인 대기. `28d97df`에서 수정했다. 독립 헤더 빌드 회귀가 [필수 하네스](../tests/unit/test_frontend.py)에 있다. [Linux 관측과 수정 범위](prereg/g2-coverage.md#2026-11-24-qemu의-linux-x86-64-재현) [P0 완료 기록](prereg/p0-completion.md)이 수정과 연결 시험을 확인했다. |
 | ANO-002 | 기준판 `c5a1185`에서 단위 회귀를 먼저 실행했을 때 엄격 파서의 포맷 조각에는 BOM과 공백 구간이 없어서 조각만으로 원문을 되살릴 수 없었다. | 미분류(원문 복원 실패가 실제 파일 내용의 손실로 이어졌는지 기록이 없다) | 수정 확인 대기. `a510786`에서 유효 소스의 원문과 CST 잎을 보존하도록 수정했다. 불완전한 편집 입력의 복구 CST는 별도 범위다. [원문 보존 회귀](../tests/unit/frontend.cpp) [P0 완료 기록](prereg/p0-completion.md)이 수정과 연결 시험을 확인했다. |
-| ANO-003 | `bce65f1`에서 채택한 250 ms ACK 기준을 Linux x86-64 QEMU에서 독립 확인할 때 생성 네이티브가 한 번 기한을 넘겼다. `11aa8a4`에 관측을 기록했다. 기존 보고에는 요청 번호와 지연 단계가 없었다. | 미분류(원인 미확인이라 영향을 판정할 수 없다) | 열림. 미해결 관측이다. `f15a1a4`부터 새 실행은 요청 번호와 단계를 기록한다. 처음 관측의 원인이나 정식 G3 한도 준수는 확인되지 않았다. [고정 원시 자료와 별도 관측](prereg/m2-a01-equivalence.md#linux-x86-64-qemu-재측정) |
-| ANO-004 | Linux x86-64 QEMU에서 기준판 `c864010`의 계측 네이티브 16건이 메모리 부족으로 종료됐다. `28d97df` 수정판에서도 계측 단독 실행이 같은 환경 제한으로 종료됐다. | 미분류(처리계 결함으로 확인되지 않았다) | 환경 제한. 환경에서 확인되지 않은 범위다. 일반 ELF의 16/16 결과와 분리하고 정식 타깃·계측 재실행 전까지 통과로 세지 않는다. [시도와 제한](prereg/g2-coverage.md#2026-11-24-qemu의-linux-x86-64-재현) |
+| ANO-003 | `bce65f1`에서 채택한 250 ms ACK 기준을 Linux x86-64 QEMU에서 독립 확인할 때 생성 네이티브가 한 번 기한을 넘겼다. `11aa8a4`에 관측을 기록했다. 기존 보고에는 요청 번호와 지연 단계가 없었다. | 미분류(최초 QEMU 단발 초과 원인은 미확인, 정식 Linux x86-64 재측정에서 미재현) | 수정 확인 대기(재측정 미재현). 2026-12-10 GitHub Actions `ubuntu-latest`(Linux x86-64, 16 GiB RAM, Clang 21.1.8, rustc 1.100.1, run `48524009900`)에서 요청별 계측(`measure_ack.py --repeats 10 --ack-deadline-ms 250`)으로 `training-admission`·`retry-and-rejection` 각 10회·4엔진(총 80시도·ACK 360건)을 반복 측정한 결과 기한 초과·빌드 실패·중단 각 `0`건(네이티브 최대 `7.645 ms`·`6.791 ms`)이었다. 최초 QEMU 초과 원인은 기록 부재로 미확인이다. [Linux x86-64 재측정](prereg/m2-a01-equivalence.md#2026-12-10-linux-x86-64-ci-재측정-이슈-12-21) · [원자료](../review/m2-equivalence/evidence/4b3ec05-linux-x86-64/ack-summary.json) (`kcenon` 종결 기록 대기) |
+| ANO-004 | Linux x86-64 QEMU에서 기준판 `c864010`의 계측 네이티브 16건이 메모리 부족으로 종료됐다. `28d97df` 수정판에서도 계측 단독 실행이 같은 환경 제한으로 종료됐다. | 미분류(처리계 결함으로 확인되지 않았다) | 수정 확인 대기(환경 재검증 통과). 2026-12-10 GitHub Actions `ubuntu-latest`(Linux x86-64, 16 GiB RAM, Clang 21.1.8, run `48285360398`)에서 기준 커밋 `e6a359b`의 일반 ELF 16/16 및 `--sanitize-native`(LLVM ASan + 런타임 ASan/UBSan) 16/16이 모두 `scalar-match`와 24개 관측 지점 하한·새니타이저 오류 0건으로 통과했다. [재검증 기록](prereg/g2-coverage.md#2026-12-10-linux-x86-64-ci-재검증-이슈-13-19) · [원자료](../review/g2-coverage/evidence/e6a359b-linux-x86-64/sanitized.json) (`kcenon` 종결 기록 대기) |
 | ANO-005 | `f8a1582`의 처리계에서 `u8 as f32`와 `u16 as f32`를 `cannot cast … to f32 without losing values`로 거부했다. 두 타입의 모든 값은 binary32가 정확히 표현하므로 설계 규칙(02 §2.3의 값을 잃지 않는 수치 변환)으로는 허용이다. 상수 초기자에서는 `as f64`의 무손실 변환도 거부했다. 손실 가능 변환을 받아 준 것은 아니었다. | 미분류(설계 규칙보다 더 거부한 동작이며 주장은 깨지지 않았다. 교차 검토 등급은 "주요"이고 09 기준표의 칸 판정 기록은 없다) | 수정 확인 대기. `32f4230`에서 수정했다. 원본 정수 타입의 모든 값이 대상 실수 타입에 정확히 들면 `as`를 허용하고, 판정은 값이 아니라 타입 쌍으로 한다. 일반 식과 상수 초기자의 규칙이 같다. [시험](../tests/claims/CL-32/accept-lossless.sal) · [경과](prereg/claims-p1a-tested.md#드러난-차이) 별도 세션의 좁은 재확인에서 해소로 판정했다. |
 | ANO-006 | 같은 처리계에서 실패한 `Result`나 소유 퓨처를 `let pending = store();`처럼 이름에 묶고 쓰지 않으면 검사를 통과했다. `Result<void>` 함수의 끝이 암묵적으로 `Ok(())`가 되므로 저장 실패가 성공으로 끝났다. | 치명(CL-08의 보장 문장이 성립하지 않았고 저장 실패가 성공으로 끝났다. 교차 검토 등급은 "차단". 2026-11-27의 소급 분류에서는 잠정이었고, 소유자가 2026-11-29에 관제의 권고대로 진행을 지시해 2026-11-30에 확정으로 적었다) | 수정 확인 대기. `32f4230`에서 수정했다. 선언이 `Result`나 소유 퓨처 전체를 이름에 묶고 그 이름을 읽지 않으면 `E_TYPE`이고, 일부러 버리는 표기는 `let _ = 식;` 하나다. 첫 수정은 대안 패턴과 무조건 일치하는 `let … else`를 놓쳤고 교차 검증 뒤에 막았다. 분해·필드 안쪽의 값과 읽은 뒤의 처리 여부는 범위 밖으로 남겼다. [시험](../tests/claims/CL-08) · [경과](prereg/claims-p1a-tested.md#교차-검토) 별도 세션의 좁은 재확인에서 해소로 판정했다. |
 | ANO-007 | `474b9a0`의 처리계에서 `f64`를 0으로 나누면 AST·MIR·네이티브가 모두 그 나눗셈 위치에서 `[E_RUNTIME] division by zero`로 멈추고 종료 코드 1을 낸다. 당시 [03 §3.3](03-safety.md#33-c의-ub를-하나씩-없애기)의 "정수 0으로 나누기" 행은 "실수는 IEEE 754를 따른다"고 적었으므로 설계대로라면 `1.0 / 0.0`은 무한대를 돌려주고 실행이 이어진다. 세 실행기는 실수 제수 0을 따로 검사하고(`engine.cpp`·`mir_vm.cpp`의 이항 실수 산술과 `mir_llvm.cpp`의 나눗셈 방출), 이항 산술의 비유한 결과를 거부하는 시제품 정책이 [f64의 NaN과 경계 선택](prereg/p1a-doc-typecheck.md#f64의-nan과-경계-선택)에 적혀 있다. 재현과 결과는 아래 "ANO-007 재현"에 있다. CL-70은 실수 나눗셈을 제외하므로 이 주장의 위반은 아니다. 2026-11-27에 CL-70 사례를 쓰다가 관측했다. | 미분류(심각도는 `kcenon` 판정 전. 설계보다 더 멈추는 동작이며, 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 수정 확인 대기. 소유자가 2026-11-29에 관제의 권고대로 진행을 지시해, 처리계가 아니라 설계 문서를 시제품의 동작(실행 오류로 멈춤)에 맞추기로 했다. 이유는 의료용 언어에서 무한대·NaN이 조용히 계산에 흘러드는 것보다 그 자리에서 멈추는 쪽이 안전하고, 시제품이 이미 이항 산술의 비유한 결과를 거부하는 정책을 갖고 있다는 것이다. 2026-11-30에 [03 §3.3](03-safety.md#33-c의-ub를-하나씩-없애기)의 표 행(설계 문장과 시제품에서 확인한 범위), [언어](guide/language.md#정수와-실수)·[안전](guide/safety.md)·[진단](guide/diagnostics.md) 안내서를 고쳤다. 처리계 소스는 바꾸지 않았다. 반영 뒤의 세 실행기 동작은 아래 "ANO-007 재현"에 더했다. 실수 0 나눗셈은 기존 [진단 카탈로그](../tests/prototype/test_diagnostics_catalog.py)의 `E_RUNTIME-f64-division-by-zero`와 G2 엔진 시험(`1.0 / -0.0`, `/=`)이 세 실행기에서 고정하고 있었고, 반영하면서 `0.0 / 0.0`의 `E_RUNTIME-f64-zero-over-zero`를 더했다. [CL-70](../spec/claims.md)의 조건 문장은 "IEEE 754 실수 나눗셈은 별도다"에서 "실수 나눗셈은 이 주장의 범위 밖이다(03 3.3이 따로 정한다)"로 고쳤고, 03 3.3의 새 실수 규칙은 주장으로 등록하지 않았다(등록 여부는 소유자가 정한다). 같은 날 커밋 전에 별도 세션이 아래 재현 표의 모든 행을 다시 실행해 같은 결과를 얻었다. 종결 기록은 아직 없다. [경과](prereg/claims-p1a-tested.md#기대값과-실행-결과) |
@@ -266,11 +266,53 @@ fn main() {
 | `ANO-005` | `32f4230` | `python3 -IB tests/claims/test_claims.py` (`CL-32/accept-lossless.sal`) | 통과 (4/4, AST/MIR/네이티브) | 별도 세션 좁은 재확인 해소 | `kcenon` 심각도 확정·종결 기록 |
 | `ANO-006` | `32f4230` | `python3 -IB tests/claims/test_claims.py` (`tests/claims/CL-08/`) | 통과 (4/4, AST/MIR/네이티브) | 별도 세션 좁은 재확인 해소 | `kcenon` 종결 기록 (심각도 "치명"은 2026-11-30 확정) |
 | `ANO-007` | `eb01755` (문서 정합화) | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_runtime` | 통과 (`f64-division-by-zero`, `f64-zero-over-zero`) | 2026-11-30 별도 세션 전 행 재실행 | `kcenon` 심각도 확정·종결 기록·03 §3.3 실수 규칙 주장 등록 여부 |
-| `ANO-008` | `a07a6d1` | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_types -k test_names` | 통과 (정의 지점 거부·수용·단일 진단 사례 전체) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정·종결 기록 |
-| `ANO-009` | `a07a6d1` | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_match_unit_space_phi_move` | 통과 (`E_SPACE-transform-wrong-source`, `OK-transform-wrong-source-hints`) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정·종결 기록 |
-| `ANO-010` | `3f45ee8` | `python3 -IB tests/claims/test_claims.py` (`CL-08`), `test_diagnostics_catalog.py -k test_types` | 통과 (CL-08 9건 + 카탈로그 3건) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정("치명" 잠정)·종결 기록 |
-| `ANO-011` | `f2a6480` | `test_diagnostics_catalog.py -k test_names`, `tests/doc/test_compiler_examples.py` | 통과 (카탈로그 2건 + 원문 대조 81/81) | 별도 세션 재확인 미실시 | 별도 세션 재확인 + `kcenon` 심각도 확정·종결 기록 |
+| `ANO-008` | `a07a6d1` | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_types -k test_names` | 통과 (정의 지점 거부·수용·단일 진단 사례 전체) | 2026-12-07 별도 세션 재확인 완료 (`75098fd`, check/AST/MIR/네이티브 일치) | `kcenon` 심각도 확정·종결 기록 |
+| `ANO-009` | `a07a6d1` | `python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k test_match_unit_space_phi_move` | 통과 (`E_SPACE-transform-wrong-source`, `OK-transform-wrong-source-hints`) | 2026-12-07 별도 세션 재확인 완료 (`75098fd`, check/AST/MIR/네이티브 일치) | `kcenon` 심각도 확정·종결 기록 |
+| `ANO-010` | `3f45ee8` | `python3 -IB tests/claims/test_claims.py` (`CL-08`), `test_diagnostics_catalog.py -k test_types` | 통과 (CL-08 9건 + 카탈로그 3건) | 2026-12-07 별도 세션 재확인 완료 (`75098fd`, check/AST/MIR/네이티브 일치) | `kcenon` 심각도 확정("치명" 잠정)·종결 기록 |
+| `ANO-011` | `f2a6480` | `test_diagnostics_catalog.py -k test_names`, `tests/doc/test_compiler_examples.py` | 통과 (카탈로그 2건 + 원문 대조 81/81) | 2026-12-07 별도 세션 재확인 완료 (`75098fd`, check/AST/MIR/네이티브 일치) | `kcenon` 심각도 확정·종결 기록 |
 
-9건 모두 현재 기준판(`e8904c9`)에서 회귀 시험을 통과한다. 종결 절차(08 §8.3.3·§8.11)상 `kcenon`의 종결 기록과 `ANO-008`~`011`의 별도 세션 재확인이 남아 있으므로, 9건의 상태는 모두 "수정 확인 대기"를 유지한다.
+9건 모두 현재 기준판(`75098fd`, macOS arm64)에서 회귀 시험을 통과한다. 2026-12-07 별도 세션에서 `ANO-008`~`ANO-011`의 재현·대조 사례 12건을 `salus check`, `run --engine ast`, `run --engine mir`, `build`(및 정상 대조 사례의 네이티브 바이너리 실행) 4경로로 직접 실행해 동일한 진단(행·열·코드)·출력·종료 코드를 확인했다. 종결 절차(08 §8.3.3·§8.11)상 `kcenon`의 심각도 확정 및 종결 기록이 남아 있으므로, 9건의 상태는 모두 "수정 확인 대기"를 유지한다.
+
+#### `ANO-008`~`ANO-011` 독립 재확인 결과 (2026-12-07, 기준판 `75098fd`, macOS arm64)
+
+| 항목 | 재확인 사례 | `check` | `run --engine ast` | `run --engine mir` | `build` / 네이티브 실행 | 일치 여부 |
+|---|---|---|---|---|---|---|
+| `ANO-008` | 미호출 제네릭 메서드 미선언 이름 (`unused.sal`) | 종료 1, `5:17 [E_NAME]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-008` | 미호출 제네릭 메서드 타입 오류 (`unused_type.sal`) | 종료 1, `5:22 [E_TYPE]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-008` | 호출한 제네릭 메서드 (`called.sal`) | 종료 1, `5:17 [E_NAME]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-009` | 출발 좌표계 불일치 (`ano.sal`) | 종료 1, `5:43 [E_SPACE]` (수정 안내 문구) | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-009` | 안내 1 적용: 변환 제거 (`ano_h1.sal`) | 종료 0 | 종료 0, `0 mm` | 종료 0, `0 mm` | 빌드 성공, 실행 `0 mm` (종료 0) | 일치 |
+| `ANO-009` | 안내 2 적용: `Affine::<Lps, Ras>` (`ano_h2.sal`) | 종료 0 | 종료 0, `0 mm` | 종료 0, `0 mm` | 빌드 성공, 실행 `0 mm` (종료 0) | 일치 |
+| `ANO-010` | 미사용 `Result` 덮어쓰기 (`ano10.sal`) | 종료 1, `10:5 [E_TYPE]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-010` | 마지막 대입 `Result` 미사용 (`ano10_last.sal`) | 종료 1, `11:5 [E_TYPE]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-010` | 정상 처리 대조 (`ano10_ok.sal`) | 종료 0 | 종료 0, `7` / `failed` | 종료 0, `7` / `failed` | 빌드 성공, 실행 `7` / `failed` (종료 0) | 일치 |
+| `ANO-011` | 비동기 클로저 미선언 메서드 (`noput.sal`) | 종료 1, `10:15 [E_NAME]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-011` | 비동기 클로저 없는 필드 (`nofield.sal`) | 종료 1, `10:23 [E_NAME]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+| `ANO-011` | 선언된 `put(&self)` 대조 (`withput.sal`) | 종료 1, `12:19 [E_BORROW]` | 동일 | 동일 | 빌드 거부, 동일 진단 | 일치 |
+
+#### `ANO-012` 방향 선택지 비교 및 권장안 (`FnMut` `let` 바인딩 규칙)
+
+| 비교 항목 | 선택지 ① (권장): 문서를 바인딩 규칙으로 정합화 | 선택지 ②: 처리계를 호출 시점 거부로 변경 |
+|---|---|---|
+| 변경 대상 | `docs/02-syntax.md` §2.9 (246행·270행) 문구를 "`FnMut` 클로저는 `var`로 받는다"로 수정, `spec/diagnostics.md` 진단 서술 보완 | `compiler/prototype/engine.cpp:4176` 바인딩 거부 완화 + 호출 지점 `FnMut` 불변 바인딩 거부 추가, `docs/guide/language.md`·`docs/prereg/p1a-doc-typecheck.md` 서술 수정 |
+| 시험 영향 | 기존 시험 3곳(`tests/unit/frontend.cpp:1641,1645`, `tests/prototype/test_cli.py:4799`, `tests/doc/test_compiler_examples.py:505-510`) 변경 불필요 (회귀 위험 0) | 기존 시험 3곳 기대값 수정 + 호출 시점 거부 회귀 시험 신규 작성 필요 |
+| 안전성·일관성 | 선언 시점에 가변 상태를 명시(`var`)하게 강제해 불변 바인딩에 숨은 가변 클로저 혼동을 예방. 안내서·기록과도 일치 | Rust의 `let f = ...` 미호출 허용과 유사하나 Salus 안내서와 어긋나며, 호출하지 않는 `FnMut` 허용의 실익이 작음 |
+
+- **권장안**: **선택지 ①** — 시제품과 안내서의 바인딩 규칙이 더 보수적이고 안전하며, 문서 두 줄과 진단 명세 보완만으로 일관성을 확보할 수 있다. 최종 방향은 `kcenon` 결정 후 반영한다.
+
+#### 소유자(`kcenon`) 최종 판정표 (이슈 #100)
+
+| 항목 | 현재 상태 | 독립 재확인 | 권장 판정 | 미실행 환경 한계 | `kcenon` 판정 입력란 |
+|---|---|---|---|---|---|
+| `ANO-001` | 수정 확인 대기 | P0 완료 기록 확인 | 심각도 확정 후 `종결` | Linux x86-64 Clang 재빌드는 CI/Linux 환경 필요 | [ ] 종결 / [ ] 보류 |
+| `ANO-002` | 수정 확인 대기 | P0 완료 기록 확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-005` | 수정 확인 대기 | 별도 세션 해소 확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-006` | 수정 확인 대기 | 별도 세션 해소 확인 | `종결` (치명 확정됨) | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-007` | 수정 확인 대기 | 2026-11-30 전 행 재확인 | 심각도 확정 후 `종결` + 03 §3.3 실수 규칙 주장 등록 여부 결정 | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-008` | 수정 확인 대기 | 2026-12-07 3-엔진 재확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-009` | 수정 확인 대기 | 2026-12-07 3-엔진 재확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-010` | 수정 확인 대기 | 2026-12-07 3-엔진 재확인 | 심각도("치명") 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-011` | 수정 확인 대기 | 2026-12-07 3-엔진 재확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
+| `ANO-012` | 열림 | 2026-12-07 영향 분석 완료 | 선택지 ① 채택(문서 바인딩 규칙 정합화) | 없음 | [ ] ① / [ ] ② |
 
 과거 설계 지적과 근거판은 [보수적 재검토](09-conservative-review.md)에 있다. 이 목록의 항목과 그 시점의 상태만으로 현재 제품 위험이나 관문 통과를 판정할 수 없다.

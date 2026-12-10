@@ -266,6 +266,26 @@ make -C compiler/prototype -j2 CXX=g++ CXXFLAGS=-O1
 python3 -IB /tmp/measure-loopback.py --repeats 10 > measure.jsonl
 ```
 
+### 2026-12-10 Linux x86-64 CI 재측정 (이슈 #12, #21)
+
+GitHub Actions `ubuntu-latest` Linux x86-64 러너(`.github/workflows/linux-x86-64-g3.yml`, run `48524009900`, `x86_64`, Linux `7.0.0-1020-azure`, `16365620 KiB` RAM, `Ubuntu clang version 21.1.8`, `rustc 1.100.1`, `Python 3.14.4`)에서 요청별 계측이 켜진 `review/m2-equivalence/measure_ack.py --repeats 10 --ack-deadline-ms 250`으로 두 시나리오와 4개 실행기(`rust`, `ast`, `mir`, `native`)를 반복 측정했다.
+
+| 시나리오 | 실행기 | 시도 수 | 완료 수 | ACK 초과(>250 ms) | 빌드 실패 | 중단 | ACK 건수 | p95 (ms) | 최대 (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `training-admission` | Rust | 10 | 10 | 0 | 0 | 0 | 10 | 9.822 | 9.822 |
+| `training-admission` | Salus AST | 10 | 10 | 0 | 0 | 0 | 10 | 10.041 | 10.041 |
+| `training-admission` | Salus MIR | 10 | 10 | 0 | 0 | 0 | 10 | 9.753 | 9.753 |
+| `training-admission` | Salus 네이티브 | 10 | 10 | 0 | 0 | 0 | 10 | 7.645 | 7.645 |
+| `retry-and-rejection` | Rust | 10 | 10 | 0 | 0 | 0 | 80 | 8.291 | 8.684 |
+| `retry-and-rejection` | Salus AST | 10 | 10 | 0 | 0 | 0 | 80 | 9.242 | 9.608 |
+| `retry-and-rejection` | Salus MIR | 10 | 10 | 0 | 0 | 0 | 80 | 9.060 | 9.252 |
+| `retry-and-rejection` | Salus 네이티브 | 10 | 10 | 0 | 0 | 0 | 80 | 6.615 | 6.791 |
+
+- **합계**: 시도 80건, 완료 80건, ACK 250 ms 초과 `0`건, 빌드 실패 `0`건, 중단 `0`건, 수집된 ACK 총 `360`건.
+- **최초 원인 확인 여부**: 정식 Linux x86-64 10회 반복(총 360건 ACK)에서는 `ack_timeout`이 재현되지 않았으며, 최초 `bce65f1` QEMU 단발 초과의 원인은 당시 단계 기록 부재로 확인되지 않았음을 명시한다.
+- **Rust vs Salus 대조 (`#21`)**: `training-admission`·`retry-and-rejection` 모두 독립 기대값 및 Rust 참조 대비 AST·MIR·네이티브 `equivalent`(차이 `0`건), `tests/m2/`(4개 종료 지점 재시작 회귀 `test_restart.py` 포함) 전수 통과.
+- **원자료**: [env.txt](../../review/m2-equivalence/evidence/4b3ec05-linux-x86-64/env.txt) · [ack-summary.json](../../review/m2-equivalence/evidence/4b3ec05-linux-x86-64/ack-summary.json) · [ack-measure.jsonl](../../review/m2-equivalence/evidence/4b3ec05-linux-x86-64/ack-measure.jsonl) · [a01-training-admission.json](../../review/m2-equivalence/evidence/4b3ec05-linux-x86-64/a01-training-admission.json) · [a01-retry-and-rejection.json](../../review/m2-equivalence/evidence/4b3ec05-linux-x86-64/a01-retry-and-rejection.json) · 계약 시험: `python3 -IB tests/m2/test_g3_evidence_contract.py -v`.
+
 ## 수신기 재시작과 재전송
 
 위에서 시작한 합성 데이터 전용 HAPI 서버에 재전송·거부 시나리오를 두 번 실행한다. `--restart-after 1`은 첫 ACK를 받은 직후 TCP 연결을 열어 둔 상태로 수신기에 `SIGKILL`을 보내고, 새 프로세스에서 두 번째 메시지부터 이어 간다. 지정할 수 있는 번호는 1부터 시나리오 메시지 수까지다. 마지막 ACK 뒤에서 종료하면 새 수신기가 입력 없이 최종 상태를 수집한다.

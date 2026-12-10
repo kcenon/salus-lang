@@ -307,3 +307,21 @@ readelf -h compiler/prototype/build/salus
 같은 Linux 환경의 별도 소스 트리에서 새 단위 검사가 기준판 Clang 18.1.3에서 실패하고, 재귀 `Pattern`에 대한 벡터 초기화 수정 뒤 통과했다. 단위 검사는 집합체 형태와 기본·중첩 패턴의 생성을 확인한다. 새 트리에서 `make -C compiler/prototype -j3 CXX=g++ CXXFLAGS=-O1 all sanitized-runtime`이 성공했고, 계측 런타임 오브젝트 21개는 모두 기본 Clang 18.1.3으로 빌드됐다. 일반 빌드의 두 엔진 측정은 16/16과 하한 24/24를 충족했고, 새 검사를 포함한 프런트엔드 하네스 3개 시험이 통과했다. [단위 하네스](../../tests/unit/test_frontend.py) · [검증한 변경 파일 해시](../../review/g2-coverage/evidence/pattern-header-fix-linux-x86-64/changed-source.sha256)
 
 다른 빌드가 끝나고 가용 메모리가 3519 MiB인 상태에서 기본 새니타이저 옵션으로 등록 사례 `argument-order`의 계측 x86-64 ELF를 단독 실행했다. 출력 없이 `-9`로 끝났고 컨테이너의 `oom_kill`은 32에서 33으로 늘었다. 수정판의 계측 실행은 이 사례에서 중단했다. [단독 실행 관측](../../review/g2-coverage/evidence/pattern-header-fix-linux-x86-64/sanitized-smoke.json)
+
+### 2026-12-10 Linux x86-64 CI 재검증 (이슈 #13, #19)
+
+충분한 메모리(16,366,632 KiB)를 갖춘 GitHub Actions `ubuntu-latest` Linux x86-64 러너(`.github/workflows/linux-x86-64-g2.yml`, run `48285360398`)에서 커밋 `e6a359b73f98406d8c603bf03cc99f4c38480786`의 일반·계측 빌드를 동일 커밋으로 맞춰 전수 실행했다.
+
+| 항목 | 값 |
+| --- | --- |
+| 기준 커밋 | `e6a359b73f98406d8c603bf03cc99f4c38480786` |
+| 호스트·커널·메모리 | `x86_64`, Linux `7.0.0-1020-azure`, `16366632 KiB` (~15.6 GiB) |
+| 컴파일러·Python | `Ubuntu clang version 21.1.8 (6ubuntu1)`, `Python 3.14.4` |
+| 새니타이저 옵션 | LLVM `-fsanitize=address` + 런타임 ASan/UBSan (`["address", "undefined"]`) |
+| 일반 ELF (`normal.json`) | `status=scalar-match`, `16/16` 사례 일치, `24/24` 관측 지점 하한 충족, `unmeasured=[]`, `floor_failures=[]` |
+| 계측 ELF (`sanitized.json`, `ANO-004`) | `status=scalar-match`, `16/16` 사례 일치, `24/24` 관측 지점 하한 충족, `unmeasured=[]`, `floor_failures=[]`, 새니타이저 오류 `0`건 |
+| 독립 UCUM 오라클 (`unit-oracle-398.json`, `#19`) | `status=pass`, `398/398` (`convert=88`, `dimension=302`, `precision=3`, `absolute-required=5`), `mir=398`, `native=398`, `failures=[]` |
+| 원자료 | [env.txt](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/env.txt) · [normal.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/normal.json) · [sanitized.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/sanitized.json) · [unit-oracle-398.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/unit-oracle-398.json) |
+| 계약 검증 시험 | `python3 -IB tests/g2/test_g2_evidence_contract.py -v` |
+
+QEMU 3.5 GiB 컨테이너에서의 OOM 종료(`ANO-004`)는 충분한 메모리를 갖춘 정식 Linux x86-64 환경에서 재현되지 않았으며, 16건 전수(`argument-order`, `nested-call`, `branch-true`, `branch-false`, `drop-normal`, `div-zero`, `out-of-bounds`, `overflow-add`, `precondition`, `postcondition`, `unwind-assert`, `channel-ready`, `channel-suspend`, `timeout-cancel`, `atomic-before`, `atomic-after`)와 24개 관측 지점이 모두 통과했다.

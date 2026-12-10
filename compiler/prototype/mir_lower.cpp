@@ -59,7 +59,7 @@ public:
         case Kind::Bool: return Type::Bool;
         case Kind::Text: case Kind::LoincCode: case Kind::SnomedCode:
         case Kind::Kcd8Code: case Kind::Kcd9Code: return Type::Text;
-        case Kind::Phi: return Type::Phi;
+        case Kind::Phi: return type.element ? lower(*type.element, pos) : Type::Phi;
         case Kind::PatientId: return Type::PatientId;
         case Kind::Number: return Type::F64;
         case Kind::Float32: return Type::F32;
@@ -1136,6 +1136,28 @@ private:
         return dst;
     }
 
+    Index code_parse(const Expr& e, Scope& scope, Type type, std::int32_t system) {
+        const Index text = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const Index result = slot(type);
+        const Index ok = slot(Type::Bool);
+        fn_.code[append(Op::CodeValid, e.pos, ok, {text})].integer = system;
+        const Index branch = append(Op::Branch, e.pos, none, {ok});
+        fn_.code[branch].target = fn_.code.size();
+        const Index mark = active_.size();
+        copy(result, make_variant(type, 0, {text}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end_ok = append(Op::Jump, e.pos);
+
+        fn_.code[branch].otherwise = fn_.code.size();
+        const Type parse_error = types_.lower(detail::parse_error_type(), e.pos);
+        const Index invalid = make_variant(parse_error, 0, {}, e.pos);
+        copy(result, make_variant(type, 1, {invalid}, e.pos), e.pos);
+        close(mark, e.pos);
+        fn_.code[end_ok].target = fn_.code.size();
+        return result;
+    }
+
     Index bounded_range_from_str(const Expr& e, Scope& scope, Type type, const detail::BoundedRange& range) {
         const Index text = expression(e.args.front(), scope);
         if (!live_) return none;
@@ -1410,6 +1432,11 @@ private:
             const auto& range = detail::result_success_type(*meta.type.structure).structure->bounded_range;
             return checked_range(e, scope, type, &*range);
         }
+        if (meta.builtin == B::CodeParse) {
+            if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
+            const std::int32_t system = e.text == "loinc::parse" ? 0 : e.text == "snomed::parse" ? 1 : 2;
+            return code_parse(e, scope, type, system);
+        }
         if (meta.builtin == B::BoundedRangeFromStr) {
             if (meta.type.kind == detail::Kind::Never) return expression(e.args.front(), scope);
             const auto& range = detail::result_success_type(*meta.type.structure).structure->bounded_range;
@@ -1636,6 +1663,34 @@ private:
             check(e.pos);
             return none;
         }
+        if (e.kind == K::Call && meta.builtin == B::TaskSupervise) {
+            const Index max_r = expression(e.args[0], scope);
+            if (!live_) return none;
+            const Index win_t = expression(e.args[1], scope);
+            if (!live_) return none;
+            const Expr& child = e.args[2];
+            const detail::ExprInfo& checked = analysis_.exprs.at(&child);
+            std::vector<Index> sup_args;
+            sup_args.push_back(max_r);
+            sup_args.push_back(win_t);
+            const std::size_t param_count = child.args.size() + checked.default_arguments.size();
+            sup_args.resize(2 + param_count);
+            for (Index n = 0; n < child.args.size(); ++n) {
+                sup_args[2 + checked.argument_slot(n)] = expression(child.args[n], scope);
+                if (!live_) return none;
+            }
+            for (const auto& [slot_idx, value] : checked.default_arguments) {
+                sup_args[2 + slot_idx] = default_argument(*value, checked.predicate_call);
+                if (!live_) return none;
+            }
+            const Index dst = slot(Type::Bool);
+            const Index at = append(Op::Supervise, e.pos, dst, std::move(sup_args));
+            fn_.code[at].target = ids_.at(meta.callee);
+            fn_.code[at].secondary_target = ids_.at(meta.secondary_callee);
+            remember_call_requirements(fn_, child, checked);
+            check(e.pos);
+            return dst;
+        }
         const Index hidden = meta.closure ? meta.closure->captures.size() : 0;
         // 명령에 담는 순서는 매개변수 슬롯 순서다. 인자 식은 그와 별개로 소스 순서로
         // 낮추고, 탈출한 식 뒤에 있는 인자나 호출 명령을 만들지 않는다.
@@ -1732,6 +1787,15 @@ private:
         } else if (e.kind == K::Method && !meta.callee) {
             switch (meta.method) {
             case detail::Method::Clone: return args.front();
+            case detail::Method::PhiReveal: {
+                append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)});
+                if (fn_.slots.at(args.front()) == Type::Phi) {
+                    const Index out = slot(Type::Text);
+                    append(Op::Reveal, e.pos, out, {args.front()});
+                    return out;
+                }
+                return args.front();
+            }
             case detail::Method::ArcClone: op = Op::ArcClone; break;
             case detail::Method::Into: {
                 const Type source = fn_.slots.at(args.front());
@@ -1774,9 +1838,14 @@ private:
             }
             case B::Println: case B::LogInfo: op = Op::Print; break;
             case B::TraceAudit: op = Op::Audit; break;
+            case B::DevBreakpointIf: op = Op::DevBreakpointIf; break;
+            case B::DevTrace: op = Op::DevTrace; break;
             case B::Assert: op = Op::Guard; break;
             case B::ChannelBounded: op = Op::ChannelNew; break;
-            case B::PhiNew: op = Op::Protect; break;
+            case B::PhiNew:
+                if (meta.type.element) return args.front();
+                op = Op::Protect;
+                break;
             case B::SleepUntil: op = Op::SleepUntil; break;
             case B::ClockNow: op = Op::ClockNow; break;
             case B::AtomicNew: op = Op::AtomicNew; break;
