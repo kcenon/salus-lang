@@ -269,6 +269,12 @@ INVENTORY = {
     "volume_3d_measure/volume_3d_measure.requirements.txt": "requirements",
     "volume_3d_measure/main.sal": "run",
     "volume_3d_measure/vol/geometry.sal": "library",
+    "dicom_mpps/README.md": "docs",
+    "dicom_mpps/dicom_mpps.salproj": "project",
+    "dicom_mpps/dicom_mpps.requirements.txt": "requirements",
+    "dicom_mpps/main.sal": "run",
+    "dicom_mpps/mpps/state_machine.sal": "library",
+    "dicom_mpps/mpps/audit.sal": "library",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
 NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
@@ -743,6 +749,19 @@ RUNS = (
          "audit:vol.geometry status=ERR_NON_UNIFORM_SPACING\n"
          "audit:vol.geometry status=ERR_GANTRY_TILT_UNSUPPORTED tilt=15\n"
          "audit:vol.geometry status=ERR_NON_MONOTONIC_IPP\n")),
+    Run("dicom-mpps", "DICOM MPPS N-CREATE/N-SET 상태 전이·중복·순서 오류·종결 불변성·완료 게이트를 세 엔진에서 대조한다",
+        "examples/dicom_mpps/README.md", "examples/dicom_mpps/main.sal",
+        (0, "MPPS SOP=1.2.840.10008.3.1.2.3.3\n"
+            "SCENARIO create_in_progress: uid=2.25.99.1001 dicom=0x0000 code=CREATED_IN_PROGRESS next=IN_PROGRESS verdict=ACCEPT phi=REDACTED\n"
+            "SCENARIO duplicate_create: uid=2.25.99.1001 dicom=0x0111 code=DUP_CREATE_REJECTED next=IN_PROGRESS verdict=REJECT phi=REDACTED\n"
+            "SCENARIO update_in_progress: uid=2.25.99.1001 dicom=0x0000 code=UPDATED_IN_PROGRESS next=IN_PROGRESS verdict=ACCEPT phi=REDACTED\n"
+            "SCENARIO complete_without_series: uid=2.25.99.1001 dicom=0x0106 code=COMPLETE_REQUIRES_SERIES next=IN_PROGRESS verdict=REJECT phi=REDACTED\n"
+            "SCENARIO complete_normal: uid=2.25.99.1001 dicom=0x0000 code=TRANSITION_COMPLETED next=COMPLETED verdict=ACCEPT phi=REDACTED\n"
+            "SCENARIO mutate_after_completed: uid=2.25.99.1001 dicom=0x0110 code=TERMINAL_IMMUTABLE next=COMPLETED verdict=REJECT phi=REDACTED\n"
+            "SCENARIO out_of_order_set: uid=2.25.99.1002 dicom=0x0112 code=OUT_OF_ORDER_NO_SUCH_OBJECT next=NONE verdict=REJECT phi=REDACTED\n"
+            "SCENARIO discontinue_no_reason: uid=2.25.99.1002 dicom=0x0120 code=DISCONTINUE_REQUIRES_REASON next=IN_PROGRESS verdict=REJECT phi=REDACTED\n"
+            "SCENARIO discontinue_normal: uid=2.25.99.1002 dicom=0x0000 code=TRANSITION_DISCONTINUED next=DISCONTINUED verdict=ACCEPT phi=REDACTED\n",
+         "")),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -852,6 +871,7 @@ DICOM_MWL = "examples/dicom_mwl/dicom_mwl.salproj"
 DICOM_STGCMT = "examples/dicom_stgcmt/dicom_stgcmt.salproj"
 FHIR_IG = "examples/fhir_ig_validator/fhir_ig_validator.salproj"
 VOL3D = "examples/volume_3d_measure/volume_3d_measure.salproj"
+DICOM_MPPS = "examples/dicom_mpps/dicom_mpps.salproj"
 DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":6:8:")
 
 LIBRARIES = (
@@ -1137,6 +1157,14 @@ LIBRARIES = (
                                                                "examples/fhir_ig_validator/ig/ig/r4_base.sal"))),
     Library("volume-3d-geometry", "3D 볼륨 기하·측정 모듈을 프로젝트 뿌리로 검사한다",
             "examples/volume_3d_measure/README.md", "examples/volume_3d_measure/vol/geometry.sal", VOL3D, QUIET),
+    Library("dicom-mpps-state-machine", "DICOM MPPS 상태 기계 모듈은 단독 check에서 진입점 없음이다",
+            "examples/dicom_mpps/README.md", "examples/dicom_mpps/mpps/state_machine.sal", DICOM_MPPS,
+            (1, "", NO_MAIN.format("examples/dicom_mpps/mpps/state_machine.sal"))),
+    Library("dicom-mpps-audit", "DICOM MPPS 감사 기록 모듈을 프로젝트 뿌리로 검사한다",
+            "examples/dicom_mpps/README.md", "examples/dicom_mpps/mpps/audit.sal", DICOM_MPPS,
+            (1, "", NOT_FOUND.replace(":2:8:", ":7:8:").format("examples/dicom_mpps/mpps/audit.sal",
+                                                               "mpps.state_machine",
+                                                               "examples/dicom_mpps/mpps/mpps/state_machine.sal"))),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -2267,6 +2295,61 @@ PROJECT_COMMANDS = (
                 "passed test_3d_distance_within_0_1_mm_and_explicit_lps_to_ras ($ROOT/examples/volume_3d_measure/vol/geometry.sal:123)\n"
                 "passed test_lesion_volume_calculation ($ROOT/examples/volume_3d_measure/vol/geometry.sal:141)\n"
                 "3 passed, 0 failed, 0 errors\n", "")),
+    Command("project-dicom-mpps", "dicom_mpps.salproj의 경로를 JSON으로 푼다",
+            "examples/dicom_mpps/dicom_mpps.salproj", ("project", DICOM_MPPS),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/dicom_mpps/main.sal",'
+                '"checks":"$JSON_ROOT/examples/dicom_mpps/",'
+                '"requirements":"$JSON_ROOT/examples/dicom_mpps/dicom_mpps.requirements.txt"}\n', "")),
+    Command("project-check-dicom-mpps", "dicom_mpps.salproj 형식을 조용히 확인한다",
+            "examples/dicom_mpps/dicom_mpps.salproj", ("project", "--check", DICOM_MPPS), QUIET),
+    Command("verify-dicom-mpps", "dicom_mpps 프로젝트의 정적 검사·요구사항 추적·세 엔진 테스트를 확인한다",
+            "examples/dicom_mpps/README.md", ("verify", DICOM_MPPS),
+            (0, "RC-MPPS-COMPLETION-GATE [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
+                "  test $ROOT/examples/dicom_mpps/main.sal:154:4 test_completion_and_discontinue_gates\n"
+                "RC-MPPS-DUP-ORDER [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:79:11 eval_n_create\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
+                "  test $ROOT/examples/dicom_mpps/main.sal:203:4 test_out_of_order_set_rejected\n"
+                "RC-MPPS-STATE-TRANSITION [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:56:11 empty_instance\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:79:11 eval_n_create\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:217:11 apply_create\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:251:11 apply_set\n"
+                "  test $ROOT/examples/dicom_mpps/main.sal:129:4 test_create_and_duplicate_rejection\n"
+                "RC-MPPS-TERMINAL-LOCK [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/audit.sal:24:11 record_transition_audit\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:251:11 apply_set\n"
+                "  test $ROOT/examples/dicom_mpps/main.sal:221:4 test_terminal_state_immutable\n"
+                "REQ-MPPS-01 [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:50:11 mpps_sop_class_uid\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:56:11 empty_instance\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:79:11 eval_n_create\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:217:11 apply_create\n"
+                "  test $ROOT/examples/dicom_mpps/main.sal:129:4 test_create_and_duplicate_rejection\n"
+                "REQ-MPPS-02 [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:217:11 apply_create\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:251:11 apply_set\n"
+                "  test $ROOT/examples/dicom_mpps/main.sal:154:4 test_completion_and_discontinue_gates\n"
+                "REQ-MPPS-03 [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:79:11 eval_n_create\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
+                "  test $ROOT/examples/dicom_mpps/main.sal:203:4 test_out_of_order_set_rejected\n"
+                "REQ-MPPS-04 [requirement]\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/audit.sal:15:11 new_patient_context\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/audit.sal:24:11 record_transition_audit\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:125:11 eval_n_set\n"
+                "  implementation $ROOT/examples/dicom_mpps/mpps/state_machine.sal:251:11 apply_set\n"
+                "  test $ROOT/examples/dicom_mpps/main.sal:221:4 test_terminal_state_immutable\n"
+                "8 IDs, 0 issues (static links)\n"
+                "passed test_create_and_duplicate_rejection ($ROOT/examples/dicom_mpps/main.sal:129)\n"
+                "passed test_completion_and_discontinue_gates ($ROOT/examples/dicom_mpps/main.sal:154)\n"
+                "passed test_out_of_order_set_rejected ($ROOT/examples/dicom_mpps/main.sal:203)\n"
+                "passed test_terminal_state_immutable ($ROOT/examples/dicom_mpps/main.sal:221)\n"
+                "4 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -2321,6 +2404,7 @@ CANONICAL = (
     "dicom_stgcmt/main.sal", "dicom_stgcmt/stgcmt/protocol.sal", "dicom_stgcmt/stgcmt/recovery.sal",
     "fhir_ig_validator/main.sal", "fhir_ig_validator/ig/r4_base.sal", "fhir_ig_validator/ig/profile.sal",
     "volume_3d_measure/main.sal", "volume_3d_measure/vol/geometry.sal",
+    "dicom_mpps/main.sal", "dicom_mpps/mpps/state_machine.sal", "dicom_mpps/mpps/audit.sal",
 )
 
 
@@ -2579,7 +2663,7 @@ class Examples(unittest.TestCase):
         기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
         fake = '/r "q" \\ \x01 $ROOT'
         rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
-        self.assertEqual(len(rows), 27)
+        self.assertEqual(len(rows), 28)
         for case in rows:
             with self.subTest(case.id):
                 text = expand(case.expect[1], fake)

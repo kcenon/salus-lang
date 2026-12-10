@@ -1,0 +1,279 @@
+// mpps/state_machine.sal — DICOM MPPS 상태 전이·중복/순서 오류·완료 게이트 모델 (#99)
+//
+// DICOM PS3.4 Appendix F (Modality Performed Procedure Step SOP Class
+// 1.2.840.10008.3.1.2.3.3)의 N-CREATE / N-SET 상태 기계를 합성 모델로 구현한다.
+// 상태 코드:
+//   "NONE"         : 아직 N-CREATE 되지 않은 인스턴스
+//   "IN_PROGRESS"  : 검사 진행 중 (N-CREATE 완료)
+//   "COMPLETED"    : 검사 정상 완료 (종결 상태, 불변)
+//   "DISCONTINUED" : 검사 중단 (종결 상태, 불변)
+module mpps.state_machine;
+
+export struct MppsInstance {
+    export sop_instance_uid: str;
+    export study_uid: str;
+    export accession_no: str;
+    export sps_id: str;
+    export modality: str;
+    export status: str;
+    export start_tick: i64;
+    export end_tick: i64;
+    export performed_series_count: i64;
+    export discontinue_reason: str;
+}
+
+export struct MppsCreateReq {
+    export sop_instance_uid: str;
+    export study_uid: str;
+    export accession_no: str;
+    export sps_id: str;
+    export modality: str;
+    export start_tick: i64;
+}
+
+export struct MppsSetReq {
+    export sop_instance_uid: str;
+    export target_status: str;
+    export end_tick: i64;
+    export performed_series_count: i64;
+    export discontinue_reason: str;
+}
+
+export struct MppsTransitionResult {
+    export dicom_status: str;
+    export reason_code: str;
+    export next_status: str;
+    export accepted: bool;
+}
+
+#[req("REQ-MPPS-01")]
+export fn mpps_sop_class_uid() -> str {
+    return "1.2.840.10008.3.1.2.3.3";
+}
+
+#[req("REQ-MPPS-01")]
+#[req("RC-MPPS-STATE-TRANSITION")]
+export fn empty_instance(uid: str) -> MppsInstance {
+    return MppsInstance {
+        sop_instance_uid: uid,
+        study_uid: "",
+        accession_no: "",
+        sps_id: "",
+        modality: "",
+        status: "NONE",
+        start_tick: 0,
+        end_tick: 0,
+        performed_series_count: 0,
+        discontinue_reason: ""
+    };
+}
+
+// N-CREATE 평가:
+// - 이미 존재하는 인스턴스(status != "NONE")면 0x0111 중복 생성 거부
+// - 필수 MWL 연계 키(sop_instance_uid, study_uid, accession_no, sps_id, modality) 누락 시 0x0120 거부
+// - 정상 시 IN_PROGRESS 전이 허용 (0x0000)
+#[req("REQ-MPPS-01")]
+#[req("REQ-MPPS-03")]
+#[req("RC-MPPS-STATE-TRANSITION")]
+#[req("RC-MPPS-DUP-ORDER")]
+export fn eval_n_create(current: &MppsInstance, req: &MppsCreateReq) -> MppsTransitionResult {
+    if current.status != "NONE" && current.sop_instance_uid == req.sop_instance_uid {
+        return MppsTransitionResult {
+            dicom_status: "0x0111",
+            reason_code: "DUP_CREATE_REJECTED",
+            next_status: current.status,
+            accepted: false
+        };
+    }
+    if req.sop_instance_uid == "" || req.study_uid == "" || req.accession_no == "" || req.sps_id == "" || req.modality == "" {
+        return MppsTransitionResult {
+            dicom_status: "0x0120",
+            reason_code: "MISSING_REQUIRED_ATTR",
+            next_status: current.status,
+            accepted: false
+        };
+    }
+    if req.start_tick <= 0 {
+        return MppsTransitionResult {
+            dicom_status: "0x0106",
+            reason_code: "INVALID_START_TIME",
+            next_status: current.status,
+            accepted: false
+        };
+    }
+    return MppsTransitionResult {
+        dicom_status: "0x0000",
+        reason_code: "CREATED_IN_PROGRESS",
+        next_status: "IN_PROGRESS",
+        accepted: true
+    };
+}
+
+// N-SET 평가:
+// - 미생성 인스턴스(status == "NONE" 또는 UID 불일치)면 0x0112 순서 오류 거부
+// - 이미 종결된 상태(COMPLETED / DISCONTINUED)면 0x0110 종결 불변 거부
+// - COMPLETED 전이 시 수행 시리즈 >= 1 및 end_tick >= start_tick 필수
+// - DISCONTINUED 전이 시 중단 사유 코드 필수 및 end_tick >= start_tick 필수
+// - IN_PROGRESS 유지 갱신 시 end_tick == 0 허용(진행 중 시리즈 누적)
+#[req("REQ-MPPS-02")]
+#[req("REQ-MPPS-03")]
+#[req("REQ-MPPS-04")]
+#[req("RC-MPPS-STATE-TRANSITION")]
+#[req("RC-MPPS-DUP-ORDER")]
+#[req("RC-MPPS-TERMINAL-LOCK")]
+#[req("RC-MPPS-COMPLETION-GATE")]
+export fn eval_n_set(current: &MppsInstance, req: &MppsSetReq) -> MppsTransitionResult {
+    if current.status == "NONE" || current.sop_instance_uid != req.sop_instance_uid {
+        return MppsTransitionResult {
+            dicom_status: "0x0112",
+            reason_code: "OUT_OF_ORDER_NO_SUCH_OBJECT",
+            next_status: current.status,
+            accepted: false
+        };
+    }
+    if current.status == "COMPLETED" || current.status == "DISCONTINUED" {
+        return MppsTransitionResult {
+            dicom_status: "0x0110",
+            reason_code: "TERMINAL_IMMUTABLE",
+            next_status: current.status,
+            accepted: false
+        };
+    }
+    if req.target_status == "IN_PROGRESS" {
+        if req.performed_series_count < current.performed_series_count {
+            return MppsTransitionResult {
+                dicom_status: "0x0106",
+                reason_code: "SERIES_COUNT_REGRESSION",
+                next_status: current.status,
+                accepted: false
+            };
+        }
+        return MppsTransitionResult {
+            dicom_status: "0x0000",
+            reason_code: "UPDATED_IN_PROGRESS",
+            next_status: "IN_PROGRESS",
+            accepted: true
+        };
+    }
+    if req.target_status == "COMPLETED" {
+        if req.performed_series_count < 1 {
+            return MppsTransitionResult {
+                dicom_status: "0x0106",
+                reason_code: "COMPLETE_REQUIRES_SERIES",
+                next_status: current.status,
+                accepted: false
+            };
+        }
+        if req.end_tick < current.start_tick {
+            return MppsTransitionResult {
+                dicom_status: "0x0106",
+                reason_code: "END_BEFORE_START",
+                next_status: current.status,
+                accepted: false
+            };
+        }
+        return MppsTransitionResult {
+            dicom_status: "0x0000",
+            reason_code: "TRANSITION_COMPLETED",
+            next_status: "COMPLETED",
+            accepted: true
+        };
+    }
+    if req.target_status == "DISCONTINUED" {
+        if req.discontinue_reason == "" {
+            return MppsTransitionResult {
+                dicom_status: "0x0120",
+                reason_code: "DISCONTINUE_REQUIRES_REASON",
+                next_status: current.status,
+                accepted: false
+            };
+        }
+        if req.end_tick < current.start_tick {
+            return MppsTransitionResult {
+                dicom_status: "0x0106",
+                reason_code: "END_BEFORE_START",
+                next_status: current.status,
+                accepted: false
+            };
+        }
+        return MppsTransitionResult {
+            dicom_status: "0x0000",
+            reason_code: "TRANSITION_DISCONTINUED",
+            next_status: "DISCONTINUED",
+            accepted: true
+        };
+    }
+    return MppsTransitionResult {
+        dicom_status: "0x0106",
+        reason_code: "INVALID_TARGET_STATUS",
+        next_status: current.status,
+        accepted: false
+    };
+}
+
+#[req("REQ-MPPS-01")]
+#[req("REQ-MPPS-02")]
+#[req("RC-MPPS-STATE-TRANSITION")]
+export fn apply_create(current: &MppsInstance, req: &MppsCreateReq) -> MppsInstance {
+    let res = eval_n_create(current, req);
+    if !res.accepted {
+        return MppsInstance {
+            sop_instance_uid: current.sop_instance_uid,
+            study_uid: current.study_uid,
+            accession_no: current.accession_no,
+            sps_id: current.sps_id,
+            modality: current.modality,
+            status: current.status,
+            start_tick: current.start_tick,
+            end_tick: current.end_tick,
+            performed_series_count: current.performed_series_count,
+            discontinue_reason: current.discontinue_reason
+        };
+    }
+    return MppsInstance {
+        sop_instance_uid: req.sop_instance_uid,
+        study_uid: req.study_uid,
+        accession_no: req.accession_no,
+        sps_id: req.sps_id,
+        modality: req.modality,
+        status: "IN_PROGRESS",
+        start_tick: req.start_tick,
+        end_tick: 0,
+        performed_series_count: 0,
+        discontinue_reason: ""
+    };
+}
+
+#[req("REQ-MPPS-02")]
+#[req("REQ-MPPS-04")]
+#[req("RC-MPPS-STATE-TRANSITION")]
+#[req("RC-MPPS-TERMINAL-LOCK")]
+export fn apply_set(current: &MppsInstance, req: &MppsSetReq) -> MppsInstance {
+    let res = eval_n_set(current, req);
+    if !res.accepted {
+        return MppsInstance {
+            sop_instance_uid: current.sop_instance_uid,
+            study_uid: current.study_uid,
+            accession_no: current.accession_no,
+            sps_id: current.sps_id,
+            modality: current.modality,
+            status: current.status,
+            start_tick: current.start_tick,
+            end_tick: current.end_tick,
+            performed_series_count: current.performed_series_count,
+            discontinue_reason: current.discontinue_reason
+        };
+    }
+    return MppsInstance {
+        sop_instance_uid: current.sop_instance_uid,
+        study_uid: current.study_uid,
+        accession_no: current.accession_no,
+        sps_id: current.sps_id,
+        modality: current.modality,
+        status: res.next_status,
+        start_tick: current.start_tick,
+        end_tick: req.end_tick,
+        performed_series_count: req.performed_series_count,
+        discontinue_reason: req.discontinue_reason
+    };
+}
