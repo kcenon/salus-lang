@@ -13,10 +13,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run classic CT HU 42-case independent oracle on Linux x86-64 (#25)
+      - name: Record host and toolchain metadata (#25)
         run: |
           mkdir -p artifacts/g3b-linux-x86-64
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "arch=$(uname -m)"
+            echo "kernel=$(uname -r)"
+            echo "mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
+            echo "clang=$(clang++ --version | head -n 1)"
+            echo "python=$(python3 --version)"
+          } | tee artifacts/g3b-linux-x86-64/env.txt
+
+      - name: Build Salus prototype (#25)
+        run: make -C compiler/prototype -j$(nproc) CXX=clang++
+
+      - name: Run classic CT HU 42-case independent oracle and MIR/native two-path comparison (#25)
+        run: |
           python3 -IB review/m1-hu/oracle.py | tee artifacts/g3b-linux-x86-64/hu-oracle-42.txt
+          python3 -IB review/m1-hu/compare_engines.py \
+            --report-json artifacts/g3b-linux-x86-64/hu-two-paths-42.json
+          python3 -IB tests/m1/test_hu_two_paths.py -v
           python3 -IB tests/prototype/test_g3b_reconcile_and_hu.py -v
 
       - name: Upload G3b Linux x86-64 evidence

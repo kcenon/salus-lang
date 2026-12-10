@@ -143,6 +143,7 @@ STAGE_INPUTS = {
     "m1-dicom-dictionary": ("tests/m1/", "review/m1-dicom/", "examples/dicom/"),
     "m1-ucum-dictionary": ("tests/m1/", "review/m1-units/"),
     "m1-hu-oracle": ("tests/m1/", "review/m1-hu/"),
+    "m1-hu-two-paths": (PROCESSOR, "review/m1-hu/", "tests/m1/test_hu_two_paths.py"),
     # review/m1-seeds.tsv의 행이 세 말뭉치의 원본 파일과 그 해시를 가리킨다.
     "m1-seed-catalog": ("tests/m1/", "review/m1-seeds.tsv", "review/m1-hl7/corpus/", "review/m1-fhir/corpus/",
                         "review/m1-dicom/corpus/"),
@@ -237,7 +238,7 @@ STAGE_INPUTS = {
 # "단계별 소요 시간과 단계 선택"). 50초를 넘는 단계(cli, examples, m1, acceptance, claims-harness, 새니타이저 등)는 뺐다.
 FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "frontend-unit", "doccheck", "doc-tests",
                "design-syntax", "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus",
-               "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-seed-catalog", "m2", "g2-audit",
+               "m1-dicom-dictionary", "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "m1-seed-catalog", "m2", "g2-audit",
                "g2-prototype", "g2-linux-evidence-contract", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
                "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
                "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence",
@@ -870,6 +871,7 @@ def full_stages(binary):
                       ("m1-dicom-dictionary", "tests/m1/test_dicom_dictionary.py"),
                       ("m1-ucum-dictionary", "tests/m1/test_ucum_dictionary.py"),
                       ("m1-hu-oracle", "tests/m1/test_hu_oracle.py"),
+                      ("m1-hu-two-paths", "tests/m1/test_hu_two_paths.py"),
                       ("m1-seed-catalog", "tests/m1/test_seed_catalog.py"),
                       ("m2", "tests/m2/test_equivalence.py"),
                       ("g2-audit", "tests/g2/test_coverage.py"),
