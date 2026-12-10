@@ -1,0 +1,36 @@
+// mpps/audit.sal — MPPS 전이 감사 기록 및 PHI 비노출 요약 (#99)
+//
+// 환자 이름·식별자는 Phi<str> 경계 안에 격리하고, 감사 로그와 표준 출력에는
+// SOP Instance UID, Accession Number, DICOM 상태 코드, 전이 결과만 기록한다.
+module mpps.audit;
+
+import mpps.state_machine as sm;
+
+export struct PatientContext {
+    name: Phi<str>;
+    export has_patient: bool;
+}
+
+#[req("REQ-MPPS-04")]
+export fn new_patient_context(raw_name: str) -> PatientContext {
+    return PatientContext {
+        name: Phi::new(raw_name),
+        has_patient: raw_name != ""
+    };
+}
+
+#[req("REQ-MPPS-04")]
+#[req("RC-MPPS-TERMINAL-LOCK")]
+export fn record_transition_audit(label: str, uid: str, res: &sm::MppsTransitionResult, ctx: &PatientContext) -> str {
+    let phi_tag = if ctx.has_patient {
+        "REDACTED"
+    } else {
+        "NONE"
+    };
+    let verdict = if res.accepted {
+        "ACCEPT"
+    } else {
+        "REJECT"
+    };
+    return f"SCENARIO {label}: uid={uid} dicom={res.dicom_status} code={res.reason_code} next={res.next_status} verdict={verdict} phi={phi_tag}";
+}

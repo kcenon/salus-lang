@@ -1,0 +1,8 @@
+// DICOM Modality Performed Procedure Step (MPPS, SOP Class 1.2.840.10008.3.1.2.3.3) 예제 프로젝트다.
+// N-CREATE(IN_PROGRESS) -> N-SET(COMPLETED / DISCONTINUED) 상태 전이, 중복 N-CREATE(0x0111),
+// 순서 오류 N-SET(0x0112), 종결 상태 불변성(0x0110), 시리즈/시각/중단 사유 완료 게이트를 검증한다.
+// 실행: compiler/prototype/build/salus run examples/dicom_mpps/main.sal
+// 검증: compiler/prototype/build/salus verify examples/dicom_mpps/dicom_mpps.salproj
+entry "main.sal";                              // 시작 소스이자 mpps.* 모듈의 뿌리다.
+checks ".";                                    // mpps/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "dicom_mpps.requirements.txt";    // 요구사항 4건과 위험 통제 4건의 구현·테스트 연결을 검증한다.
