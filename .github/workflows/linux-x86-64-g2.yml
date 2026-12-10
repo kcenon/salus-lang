@@ -48,8 +48,9 @@ jobs:
           python3 -IB review/m1-units/rehearse.py --engines both \
             | tee artifacts/g2-linux-x86-64/unit-oracle-398.txt
 
-      - name: Run #43 native lifecycle ASan/UBSan and #19 engine differential tests
+      - name: Run #43 native lifecycle ASan/UBSan, #100 ANO-001 Linux Clang frontend, and #19 engine differential tests
         run: |
+          python3 -IB tests/unit/test_frontend.py -v
           python3 -IB tests/g2/test_native_lifecycle_asan.py -v
           python3 -IB tests/g2/test_engines.py compiler/prototype/build/salus
           python3 -IB tests/g2/test_g2_evidence_contract.py --check-dir artifacts/g2-linux-x86-64
