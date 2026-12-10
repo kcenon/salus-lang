@@ -1,0 +1,88 @@
+// fp/diagnostics.sal — FHIRPath 부분집합 연산자 지원 여부 및 깊이 상한 검사 (#94)
+//
+// 미지원 연산(외부 용어 서버 조회, 참조 역참조, 무한 재귀, 정규식 등)은
+// 조용히 true/false로 축소하지 않고 명시적 진단 코드(ERR_FP_UNSUPPORTED_OP)로 실패-닫힘(fail-closed) 처리한다.
+module fp.diagnostics;
+
+export struct OpCheckResult {
+    export supported: bool;
+    export diag_code: str;
+    export detail: str;
+}
+
+#[req("REQ-FP-04")]
+#[req("RC-FP-BOUNDED-DEPTH")]
+export fn max_eval_depth() -> i64 {
+    return 16;
+}
+
+#[req("REQ-FP-03")]
+#[req("RC-FP-FAIL-CLOSED")]
+export fn check_operator(op_name: str) -> OpCheckResult {
+    if op_name == "exists" || op_name == "empty" || op_name == "count" || op_name == "hasValue"
+    || op_name == "and" || op_name == "or" || op_name == "xor" || op_name == "implies"
+    || op_name == "eq" || op_name == "gt" || op_name == "ge" {
+        return OpCheckResult {
+            supported: true,
+            diag_code: "OK",
+            detail: op_name
+        };
+    }
+    if op_name == "resolve" {
+        return OpCheckResult {
+            supported: false,
+            diag_code: "ERR_FP_UNSUPPORTED_OP",
+            detail: "resolve() requires external FHIR reference resolver"
+        };
+    }
+    if op_name == "memberOf" {
+        return OpCheckResult {
+            supported: false,
+            diag_code: "ERR_FP_UNSUPPORTED_OP",
+            detail: "memberOf() requires external terminology server"
+        };
+    }
+    if op_name == "repeat" || op_name == "descendants" || op_name == "aggregate" {
+        return OpCheckResult {
+            supported: false,
+            diag_code: "ERR_FP_UNSUPPORTED_OP",
+            detail: "unbounded graph traversal operator is outside IG subset"
+        };
+    }
+    if op_name == "matches" {
+        return OpCheckResult {
+            supported: false,
+            diag_code: "ERR_FP_UNSUPPORTED_OP",
+            detail: "regex matches() excluded to prevent ReDoS"
+        };
+    }
+    return OpCheckResult {
+        supported: false,
+        diag_code: "ERR_FP_UNSUPPORTED_OP",
+        detail: "unknown or unsupported FHIRPath operator"
+    };
+}
+
+#[req("REQ-FP-04")]
+#[req("RC-FP-BOUNDED-DEPTH")]
+export fn check_depth(depth: i64) -> OpCheckResult {
+    if depth <= 0 {
+        return OpCheckResult {
+            supported: false,
+            diag_code: "ERR_FP_INVALID_DEPTH",
+            detail: "depth must be positive"
+        };
+    }
+    if depth > max_eval_depth() {
+        return OpCheckResult {
+            supported: false,
+            diag_code: "ERR_FP_DEPTH_LIMIT",
+            detail: "expression depth exceeds bounded limit 16"
+        };
+    }
+    return OpCheckResult {
+        supported: true,
+        diag_code: "OK",
+        detail: "within_limit"
+    };
+}
