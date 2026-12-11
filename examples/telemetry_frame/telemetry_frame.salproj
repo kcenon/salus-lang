@@ -1,0 +1,9 @@
+// 이진 생체신호 패킷 인코더·디코더 예제 프로젝트다.
+// 선형 소유 바이트 버퍼(Bytes, bytes::new/push/get/len/drop, &mut Bytes 빌림),
+// 빅엔디언 16비트 직렬화·역직렬화, 체크섬 무결성 검증(Result<SensorFrame, FrameError>),
+// 고정 길이 배열([i32; 4]) 파형 통계, 그리고 pre/post 계약을 한 프로젝트에서 시연한다.
+// 실행: compiler/prototype/build/salus run examples/telemetry_frame/main.sal
+// 검증: compiler/prototype/build/salus verify examples/telemetry_frame/telemetry_frame.salproj
+entry "main.sal";                                // 시작 소스이자 wire.* 모듈의 뿌리다.
+checks ".";                                      // wire/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "telemetry_frame.requirements.txt"; // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.

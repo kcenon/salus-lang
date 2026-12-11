@@ -1,14 +1,21 @@
+// DICOM Verification(C-ECHO) 수신기(SCP) 진입 소스다.
+// IPv4 루프백의 임시 포트(0)에 평문 TCP 리스너를 열고, 단일 Association의 C-ECHO 요청을 처리한다.
+// 실행: compiler/prototype/build/salus run --engine mir examples/dicom/echo_scp.sal
 module echo_scp;
 
 import dicom.verification;
 
 // 합성 Verification 시험을 위해 루프백에서 연결 한 개를 받는다.
 fn main() {
+    // 포트 0을 주면 OS가 비어 있는 임시 루프백 포트를 배정한다.
     let listener = tcp::listen_loopback_plaintext(0);
     let port = tcp::port(listener);
+    // SCU가 접속할 수 있도록 실제 배정된 포트 번호를 표준 출력에 알린다.
     io::println(f"ready {port}");
+    // 최대 10초(10000 ms) 동안 단일 연결을 기다린 뒤 리스너를 즉시 닫는다.
     let stream = tcp::accept(listener, 10000);
     tcp::close_listener(listener);
+    // DICOM Upper Layer 협상 -> C-ECHO-RQ/RSP 교환 -> A-RELEASE 절차를 수행한다.
     let outcome = verification::serve(stream);
     tcp::close_stream(stream);
     io::println(outcome);

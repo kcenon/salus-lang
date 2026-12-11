@@ -287,13 +287,15 @@ const Type& leaf_type(const Type& type) {
 }
 
 bool is_live_handle(Kind kind) {
-    return kind == Kind::Bytes || kind == Kind::TcpListener || kind == Kind::TcpStream;
+    return kind == Kind::Bytes || kind == Kind::TcpListener || kind == Kind::TcpStream || kind == Kind::Terminal || kind == Kind::StrMap;
 }
 
 std::optional<Kind> live_handle_type(std::string_view name) {
     if (name == "Bytes") return Kind::Bytes;
     if (name == "TcpListener") return Kind::TcpListener;
     if (name == "TcpStream") return Kind::TcpStream;
+    if (name == "Terminal") return Kind::Terminal;
+    if (name == "StrMap") return Kind::StrMap;
     return std::nullopt;
 }
 
@@ -534,6 +536,8 @@ std::string type_text(const Type& t) {
     case Kind::Bytes: return "Bytes";
     case Kind::TcpListener: return "TcpListener";
     case Kind::TcpStream: return "TcpStream";
+    case Kind::Terminal: return "Terminal";
+    case Kind::StrMap: return "StrMap";
     case Kind::Range:
         return "Range<i32>";
     case Kind::JobPriority:
@@ -1100,7 +1104,13 @@ public:
                          iterations, expr.kind == Expr::Kind::Method && info.callee != nullptr, &t.text_loans,
                          info.builtin == Builtin::StringFrom || info.builtin == Builtin::TextField ||
                          info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
-                         info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::BoundedRangeFromStr ||
+                         info.builtin == Builtin::TextContainsOnly ||
+                         info.builtin == Builtin::TextTrim || info.builtin == Builtin::TextContains ||
+                         info.builtin == Builtin::TextStartsWith || info.builtin == Builtin::TextEndsWith ||
+                         info.builtin == Builtin::TextReplace ||
+                         info.builtin == Builtin::TextParseI32Ok || info.builtin == Builtin::TextParseI32 ||
+                         info.builtin == Builtin::TextParseI64Ok || info.builtin == Builtin::TextParseI64 ||
+                         info.builtin == Builtin::BoundedRangeFromStr ||
                          info.builtin == Builtin::Println ||
                          info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
                          info.callee && info.callee->borrowed_receiver(), writes_vector,
@@ -2214,7 +2224,7 @@ private:
     static void require_user_structure_name(const std::string& name, Position pos) {
         static const std::unordered_set<std::string> builtin_names = {
             "void", "f64", "f32", "i32", "i64", "u8", "u16", "u32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
-            atomic_name, "Bytes", "TcpListener", "TcpStream"
+            atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap"
         };
         if (builtin_names.contains(name))
             fail(pos, "E_NAME", "type `" + name + "` conflicts with a built-in type");
@@ -2509,8 +2519,9 @@ private:
             Signature sig;
             for (const Parameter& p : ext.params) sig.params.push_back(resolve_type(p.type));
             sig.result = resolve_type(ext.result);
-            if (!extern_functions_.emplace(ext.name, std::move(sig)).second)
+            if (!extern_functions_.emplace(ext.name, sig).second)
                 fail(ext.pos, "E_NAME", "duplicate extern \"C\" function `" + ext.name + "`");
+            analysis_.extern_functions.emplace(ext.name, std::move(sig));
         }
     }
 
@@ -3620,7 +3631,10 @@ private:
 
     static bool text_observer(const std::string& path) {
         return path == "text::field" || path == "text::field_count" || path == "text::byte_len" ||
-            path == "text::contains_only";
+            path == "text::contains_only" || path == "text::trim" || path == "text::contains" ||
+            path == "text::starts_with" || path == "text::ends_with" || path == "text::replace" ||
+            path == "text::parse_i32_ok" || path == "text::parse_i32" ||
+            path == "text::parse_i64_ok" || path == "text::parse_i64";
     }
 
     bool borrows_call_arguments(const Expr& call) const {
@@ -6147,6 +6161,7 @@ private:
             }
             ExprInfo info;
             info.type = sig.result;
+            info.extern_callee = path;
             return record(e, std::move(info));
         }
         if (const Function* associated = associated_callee(path, e.pos))
@@ -6887,6 +6902,9 @@ private:
     }
 
     std::optional<Type> check_live_call(const Expr& e, const std::string& path, const Scope& scope) {
+        if (const auto sep = path.find("::"); sep != std::string::npos &&
+            imported_module(path.substr(0, sep), path, e.pos))
+            return std::nullopt;
         using enum Kind;
         using L = live_io::Op;
         struct LiveCall {
@@ -6902,21 +6920,58 @@ private:
             {"bytes::to_text", L::BytesToText, Text, {Bytes}},
             {"file::read", L::FileRead, Int32, {Text, Bytes}},
             {"file::publish_new", L::FilePublishNew, Int32, {Text, Bytes}},
+            {"file::write", L::FileWrite, Int32, {Text, Bytes}},
+            {"file::append", L::FileAppend, Int32, {Text, Bytes}},
+            {"file::exists", L::FileExists, Int32, {Text}},
+            {"file::size", L::FileSize, Int64, {Text}},
+            {"file::remove", L::FileRemove, Int32, {Text}},
+            {"fs::mkdir_all", L::FsMkdirAll, Int32, {Text}},
+            {"fs::list_dir", L::FsListDir, Text, {Text}},
             {"bytes::len", L::BytesLen, Int32, {Bytes}},
             {"bytes::get", L::BytesGet, Int32, {Bytes, Int32}},
             {"bytes::push", L::BytesPush, Void, {Bytes, Int32}},
             {"bytes::clear", L::BytesClear, Void, {Bytes}},
             {"bytes::drop", L::BytesClear, Void, {Bytes}, true},
             {"tcp::listen_loopback_plaintext", L::Listen, TcpListener, {Int32}},
+            {"tcp::listen_addr", L::ListenAddr, TcpListener, {Text, Int32}},
             {"tcp::port", L::Port, Int32, {TcpListener}},
             {"tcp::accept", L::Accept, TcpStream, {TcpListener, Int32}},
             {"tcp::connect_loopback_plaintext", L::Connect, TcpStream, {Int32, Int32}},
             {"tcp::try_connect_loopback_plaintext", L::TryConnect, TcpStream, {Int32, Int32}},
+            {"tcp::connect_addr", L::ConnectAddr, TcpStream, {Text, Int32, Int32}},
+            {"tcp::try_connect_addr", L::TryConnectAddr, TcpStream, {Text, Int32, Int32}},
             {"tcp::connect_status", L::ConnectStatus, Int32, {TcpStream}},
             {"tcp::read", L::Read, Int32, {TcpStream, Bytes, Int32, Int32}},
             {"tcp::write", L::Write, Int32, {TcpStream, Bytes, Int32}},
             {"tcp::close_stream", L::Write, Void, {TcpStream}, true},
             {"tcp::close_listener", L::Listen, Void, {TcpListener}, true},
+            {"term::is_tty", L::TermIsTty, Int32, {}},
+            {"term::open", L::TermOpen, Terminal, {}},
+            {"term::close", L::TermOpen, Void, {Terminal}, true},
+            {"term::cols", L::TermCols, Int32, {Terminal}},
+            {"term::rows", L::TermRows, Int32, {Terminal}},
+            {"term::write", L::TermWrite, Int32, {Terminal, Bytes}},
+            {"term::read_event", L::TermReadEvent, Int32, {Terminal, Int32}},
+            {"env::arg_count", L::EnvArgCount, Int32, {}},
+            {"env::arg", L::EnvArg, Text, {Int32}},
+            {"env::has", L::EnvHas, Int32, {Text}},
+            {"env::get", L::EnvGet, Text, {Text}},
+            {"io::eprintln", L::IoEprintln, Void, {Text}},
+            {"time::now_unix_ms", L::TimeNowUnixMs, Int64, {}},
+            {"time::monotonic_ms", L::TimeMonotonicMs, Int64, {}},
+            {"map::new", L::MapNew, StrMap, {}},
+            {"map::set", L::MapSet, Void, {StrMap, Text, Text}},
+            {"map::get", L::MapGet, Text, {StrMap, Text}},
+            {"map::has", L::MapHas, Int32, {StrMap, Text}},
+            {"map::remove", L::MapRemove, Int32, {StrMap, Text}},
+            {"map::len", L::MapLen, Int32, {StrMap}},
+            {"map::keys", L::MapKeys, Text, {StrMap}},
+            {"map::drop", L::MapLen, Void, {StrMap}, true},
+            {"json::valid", L::JsonValid, Int32, {Text}},
+            {"json::has", L::JsonHas, Int32, {Text, Text}},
+            {"json::get_str", L::JsonGetStr, Text, {Text, Text}},
+            {"json::get_i64", L::JsonGetI64, Int64, {Text, Text}},
+            {"json::escape", L::JsonEscape, Text, {Text}},
         };
         const auto call = std::find_if(std::begin(calls), std::end(calls),
                                        [&](const LiveCall& candidate) { return path == candidate.name; });
@@ -6963,6 +7018,42 @@ private:
             params = {str};
             info.builtin = Builtin::TextByteLen;
             info.type = i32;
+        } else if (path == "text::trim") {
+            params = {str};
+            info.builtin = Builtin::TextTrim;
+            info.type = str;
+        } else if (path == "text::contains") {
+            params = {str, str};
+            info.builtin = Builtin::TextContains;
+            info.type = simple_type(Kind::Bool);
+        } else if (path == "text::starts_with") {
+            params = {str, str};
+            info.builtin = Builtin::TextStartsWith;
+            info.type = simple_type(Kind::Bool);
+        } else if (path == "text::ends_with") {
+            params = {str, str};
+            info.builtin = Builtin::TextEndsWith;
+            info.type = simple_type(Kind::Bool);
+        } else if (path == "text::replace") {
+            params = {str, str, str};
+            info.builtin = Builtin::TextReplace;
+            info.type = str;
+        } else if (path == "text::parse_i32_ok") {
+            params = {str};
+            info.builtin = Builtin::TextParseI32Ok;
+            info.type = simple_type(Kind::Bool);
+        } else if (path == "text::parse_i32") {
+            params = {str};
+            info.builtin = Builtin::TextParseI32;
+            info.type = i32;
+        } else if (path == "text::parse_i64_ok") {
+            params = {str};
+            info.builtin = Builtin::TextParseI64Ok;
+            info.type = simple_type(Kind::Bool);
+        } else if (path == "text::parse_i64") {
+            params = {str};
+            info.builtin = Builtin::TextParseI64;
+            info.type = simple_type(Kind::Int64);
         } else {
             params = {str, str};
             info.builtin = Builtin::TextContainsOnly;
@@ -7756,7 +7847,8 @@ private:
     Type check_assign(const Expr& e, const Scope& scope) {
         const Expr& target = e.args.front();
         const bool field = target.kind == Expr::Kind::Field;
-        const Expr& root = field_root(target);
+        const bool indexed = target.kind == Expr::Kind::Index;
+        const Expr& root = field_root(indexed ? target.args.front() : target);
         if (root.kind == Expr::Kind::Name) capture_contextual_none(root, scope);
         const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
         if (!binding && root.kind == Expr::Kind::Name && named_constant(root))
@@ -7767,16 +7859,26 @@ private:
         if (target.kind == Expr::Kind::Unary && target.text == "*")
             fail(target.pos, "E_TYPE", "assignment through `*` is not supported; `*` only reads a bool, i32, i64, "
                  "f32 or f64 binding of a pattern on a borrowed value");
-        if (!field && (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos))
+        if (!field && !indexed && (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos))
             fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
-        if (!field && binding && binding->closure_capture)
+        if (!field && !indexed && binding && binding->closure_capture)
             fail(target.pos, "E_TYPE", "reassignment of a captured binding is not supported");
         if (field && !(binding && (binding->exclusive_structure ||
                                  (binding->closure_capture && binding->is_mutable))))
             fail(target.pos, "E_TYPE", "field assignment requires a field of the &mut self receiver");
-        const Type expected = !field && e.text == "=" ? check_name(target, scope, false, nullptr, false) :
-                                                        check_expr(target, scope);
-        if (!field && !binding->is_mutable)
+        if (indexed) {
+            const Expr& seq_expr = target.args.front();
+            const Type seq_type = check_expr(seq_expr, scope);
+            if (!(seq_type.kind == Kind::Struct && seq_type.structure && seq_type.structure->vector_element))
+                fail(target.pos, "E_TYPE", "indexed assignment requires a mutable Vec<T>");
+            if (!binding || (!binding->is_mutable && !binding->exclusive_structure))
+                fail(target.pos, "E_TYPE", "cannot assign to element of immutable Vec; declare it with `var`");
+            if (in_contract_ && predicate_outer_->find(root.text) == binding)
+                fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
+        }
+        const Type expected = !field && !indexed && e.text == "=" ? check_name(target, scope, false, nullptr, false) :
+                                                                    check_expr(target, scope);
+        if (!field && !indexed && !binding->is_mutable)
             fail(target.pos, "E_TYPE", "cannot assign to immutable binding `" + target.text + "`; declare it with `var`");
         if (in_contract_ && predicate_outer_->find(root.text) == binding)
             fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
@@ -7784,11 +7886,11 @@ private:
             check_binary(e, scope, expected.kind == Kind::Int32, e.text.substr(0, 1), &expected);
         if (!actual.text_loans.empty())
             fail(e.args[1].pos, "E_BORROW", "assign a borrowed string to an immutable let binding");
-        const std::string label = "assignment to `" + target.text + "`";
+        const std::string label = indexed ? "indexed assignment" : "assignment to `" + target.text + "`";
         require_signature_type(expected, actual, e.pos, label);
         if (actual.kind == Kind::Number && actual.quantity && !expected.quantity)
             fail(e.pos, "E_UNIT", label + " would erase a dimensionless unit; declare the binding as f64[1]");
-        if (field) note_drops(expected, e.pos);
+        if (field || indexed) note_drops(expected, e.pos);
         return record(e, actual.kind == Kind::Never ? actual : void_type());
     }
 
@@ -9436,6 +9538,18 @@ private:
                 if (old.object) release(Owned{old.object, parent.children});
                 co_return Value{};
             }
+            if (target.kind == Expr::Kind::Index) {
+                const Value receiver = co_await borrow(target.args.front(), env);
+                const Value index = co_await eval(target.args[1], env);
+                auto& parent = *receiver.object;
+                parent.retain_gap.finish(parent.slots);
+                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
+                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
+                if (next.object) next.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots[static_cast<std::size_t>(index.integer)], std::move(next));
+                if (old.object) release(Owned{old.object, parent.children});
+                co_return Value{};
+            }
             Local& local = *env.find(target.text);
             if (next.object) {
                 // 기존 소멸자가 성공할 때까지 RHS를 임시값으로 등록된 상태로 유지한다.
@@ -9681,6 +9795,8 @@ private:
             live_io::Scalars scalars{};
             live_io::Resources resources{};
             std::string text;
+            std::string extra;
+            bool has_text = false;
             for (std::size_t i = 0; i < e.args.size(); ++i) {
                 const Expr& arg = e.args[i];
                 Value value;
@@ -9688,11 +9804,14 @@ private:
                 else value = co_await eval(arg, env);
                 scalars[i] = value.integer;
                 if (value.object) resources[i] = value.object->resource.get();
-                if (info(arg).type.kind == Kind::Text) text = std::move(value.text);
+                if (info(arg).type.kind == Kind::Text) {
+                    if (!has_text) { text = std::move(value.text); has_text = true; }
+                    else extra = std::move(value.text);
+                }
             }
             if (live_io::may_block(meta.live_op)) out_.flush();
             try {
-                auto result = live_io::call(meta.live_op, scalars, resources, text);
+                auto result = live_io::call(meta.live_op, scalars, resources, text, extra);
                 if (result.resource) {
                     Value value = own(nullptr, {});
                     value.object->resource = std::move(result.resource);
@@ -9700,6 +9819,7 @@ private:
                 }
                 Value value;
                 value.integer = result.integer;
+                if (result.has_i64) value.i64 = result.integer64;
                 if (result.text) value.text = std::move(*result.text);
                 co_return value;
             } catch (const live_io::Error& error) {
@@ -9854,6 +9974,65 @@ private:
             const Value alphabet = co_await eval(e.args[1], env);
             Value v;
             v.boolean = text_contains_only(value.text, alphabet.text);
+            co_return v;
+        }
+        case Builtin::TextTrim: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.text = std::string(text_trim(value.text));
+            co_return v;
+        }
+        case Builtin::TextContains: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value needle = co_await eval(e.args[1], env);
+            Value v;
+            v.boolean = text_contains(value.text, needle.text);
+            co_return v;
+        }
+        case Builtin::TextStartsWith: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value prefix = co_await eval(e.args[1], env);
+            Value v;
+            v.boolean = text_starts_with(value.text, prefix.text);
+            co_return v;
+        }
+        case Builtin::TextEndsWith: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value suffix = co_await eval(e.args[1], env);
+            Value v;
+            v.boolean = text_ends_with(value.text, suffix.text);
+            co_return v;
+        }
+        case Builtin::TextReplace: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value from = co_await eval(e.args[1], env);
+            const Value to = co_await eval(e.args[2], env);
+            Value v;
+            v.text = text_replace(value.text, from.text, to.text);
+            co_return v;
+        }
+        case Builtin::TextParseI32Ok: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.boolean = text_parse_int_ok(value.text, 3);
+            co_return v;
+        }
+        case Builtin::TextParseI32: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.integer = static_cast<std::int32_t>(text_parse_int_value(value.text, 3));
+            co_return v;
+        }
+        case Builtin::TextParseI64Ok: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.boolean = text_parse_int_ok(value.text, 4);
+            co_return v;
+        }
+        case Builtin::TextParseI64: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.i64 = text_parse_int_value(value.text, 4);
             co_return v;
         }
         case Builtin::FromAbsolute: {
@@ -10695,6 +10874,18 @@ private:
                 auto& parent = *receiver.object;
                 if (next.object) next.object->owner = parent.children;
                 const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
+                if (old.object) release(Owned{old.object, parent.children});
+                return Value{};
+            }
+            if (target.kind == Expr::Kind::Index) {
+                const Value receiver = borrow_sync(target.args.front(), env);
+                const Value index = eval_sync(target.args[1], env);
+                auto& parent = *receiver.object;
+                parent.retain_gap.finish(parent.slots);
+                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
+                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
+                if (next.object) next.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots[static_cast<std::size_t>(index.integer)], std::move(next));
                 if (old.object) release(Owned{old.object, parent.children});
                 return Value{};
             }

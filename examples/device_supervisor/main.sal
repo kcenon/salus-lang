@@ -1,0 +1,72 @@
+// 의료기기 감시자 & 장애 복구 예제 진입점:
+// 세 가지 장애 시나리오(일시 복구·연쇄 격상·간헐 복구)를 task::supervise와
+// Arc<SupervisorConfig>, AtomicI32, RAII 소멸자(~DeviceLock), trace::audit으로 실행한다.
+module device_supervisor;
+
+import sup.config;
+import sup.policy;
+
+async fn main() {
+    // 1) 일시적 센서 잡음: 창 10틱 안에 재시작 한도 2회 -> 3회차에 복구 성공
+    let cfg_transient = config::make_config(101, 2, 10);
+    let tries_transient = AtomicI32::new(0);
+    let ok_transient = policy::supervise_transient(cfg_transient, tries_transient).await;
+    io::println(f"transient={policy::verdict_label(ok_transient)} tries={tries_transient.load()}");
+
+    // 2) 연쇄 하드웨어 장애: 창 10틱 안에 2틱 간격으로 3회 연속 실패 -> 안전 모드 격상
+    let cfg_burst = config::make_config(102, 2, 10);
+    let tries_burst = AtomicI32::new(0);
+    let ok_burst = policy::supervise_burst(cfg_burst, tries_burst).await;
+    io::println(f"burst={policy::verdict_label(ok_burst)} tries={tries_burst.load()}");
+
+    // 3) 간헐 장애: 한도 1회·창 10틱이지만 장애 간격이 15틱 -> 창 만료로 복구 성공
+    let cfg_spaced = config::make_config(103, 1, 10);
+    let tries_spaced = AtomicI32::new(0);
+    let ok_spaced = policy::supervise_spaced(cfg_spaced, tries_spaced).await;
+    io::println(f"spaced={policy::verdict_label(ok_spaced)} tries={tries_spaced.load()}");
+}
+
+// --- 단위 테스트: 요구사항 REQ-SUP-* 및 위험 통제 RC-SUP-* 검증 ---
+
+#[test]
+#[verifies("REQ-SUP-CONFIG")]
+fn config_arc_shares_validated_fields() {
+    let cfg = config::make_config(201, 3, 20);
+    let cloned = cfg.clone();
+    assert(config::config_device_id(&cfg) == 201);
+    assert(config::config_max_restarts(&cloned) == 3);
+    assert(config::config_window_ticks(&cloned) == 20);
+}
+
+#[test]
+#[verifies("REQ-SUP-RECOVER", "REQ-SUP-AUDIT", "RC-SUP-AUDIT")]
+async fn transient_and_spaced_faults_recover() {
+    let cfg1 = config::make_config(202, 2, 10);
+    let tries1 = AtomicI32::new(0);
+    let ok1 = policy::supervise_transient(cfg1, tries1).await;
+    assert(ok1);
+    let n1 = tries1.load();
+    assert(n1 == 3);
+    let label1 = policy::verdict_label(ok1);
+    assert(label1 == "RECOVERED");
+
+    let cfg2 = config::make_config(203, 1, 10);
+    let tries2 = AtomicI32::new(0);
+    let ok2 = policy::supervise_spaced(cfg2, tries2).await;
+    assert(ok2);
+    let n2 = tries2.load();
+    assert(n2 == 3);
+}
+
+#[test]
+#[verifies("REQ-SUP-ESCALATE", "RC-SUP-ESCALATE", "REQ-SUP-AUDIT", "RC-SUP-AUDIT")]
+async fn burst_faults_escalate_to_safe_mode() {
+    let cfg = config::make_config(204, 2, 10);
+    let tries = AtomicI32::new(0);
+    let ok = policy::supervise_burst(cfg, tries).await;
+    assert(!ok);
+    let n = tries.load();
+    assert(n == 3);
+    let label = policy::verdict_label(ok);
+    assert(label == "SAFE_MODE_ESCALATED");
+}

@@ -1659,6 +1659,20 @@ void Machine::step() {
         if (frame.image->owns(frame.function->slots.at(inst.args[1]))) take(frame, inst.args[1]);
         break;
     }
+    case Op::VecSet: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        auto& entries = vector.children;
+        vector.retain_gap.finish(entries);
+        const auto index = as<std::int32_t>(arg(frame, inst, 1));
+        if (index < 0 || static_cast<std::size_t>(index) >= entries.size()) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, std::string(vector_index_error));
+        }
+        Value value = transfer(frame, inst.args.at(2));
+        hit("mir.bind", inst.pos);
+        drop_value(std::exchange(entries[static_cast<std::size_t>(index)], std::move(value)));
+        break;
+    }
     case Op::VecRemove: {
         auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
         auto& entries = vector.children;
@@ -1842,6 +1856,8 @@ void Machine::step() {
         store(frames_.back(), dst, succeeded);
         break;
     }
+    case Op::ExternCall:
+        fail("ffi", inst.pos, "extern \"C\" calls require native compilation (salus build)");
     case Op::Call: {
         hit("mir.call", inst.pos);
         if (inst.target >= frame.image->functions.size()) {
@@ -1920,16 +1936,21 @@ void Machine::step() {
         live_io::Scalars scalars{};
         live_io::Resources resources{};
         std::string_view text;
+        std::string_view extra;
+        bool has_text = false;
         for (std::size_t i = 0; i < inst.args.size(); ++i) {
             const Value& value = arg(frame, inst, i);
             if (const auto* scalar = std::get_if<std::int32_t>(&value)) scalars[i] = *scalar;
             else if (const auto* object = std::get_if<ObjectHandle>(&value)) resources[i] = (*object)->resource.get();
-            else text = as<std::string>(value);
+            else {
+                if (!has_text) { text = as<std::string>(value); has_text = true; }
+                else extra = as<std::string>(value);
+            }
         }
         const auto op = static_cast<live_io::Op>(inst.integer);
         if (live_io::may_block(op)) out_.flush();
         try {
-            auto result = live_io::call(op, scalars, resources, text);
+            auto result = live_io::call(op, scalars, resources, text, extra);
             if (result.resource) {
                 auto object = std::make_shared<Object>();
                 object->origin = frame.image;
@@ -1939,6 +1960,8 @@ void Machine::step() {
                 store(frame, inst.dst, std::move(object));
             } else if (result.text) {
                 store(frame, inst.dst, std::move(*result.text));
+            } else if (result.has_i64) {
+                if (inst.dst != none) store(frame, inst.dst, result.integer64);
             } else if (inst.dst != none) {
                 store(frame, inst.dst, result.integer);
             }
@@ -1997,6 +2020,31 @@ void Machine::step() {
         const bool only = salus::text_contains_only(as<std::string>(arg(frame, inst, 0)),
                                                     as<std::string>(arg(frame, inst, 1)));
         store(frame, inst.dst, only);
+        break;
+    }
+    case Op::TextTrim: {
+        store(frame, inst.dst, std::string(salus::text_trim(as<std::string>(arg(frame, inst, 0)))));
+        break;
+    }
+    case Op::TextContains: {
+        store(frame, inst.dst, salus::text_contains(as<std::string>(arg(frame, inst, 0)),
+                                                    as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextStartsWith: {
+        store(frame, inst.dst, salus::text_starts_with(as<std::string>(arg(frame, inst, 0)),
+                                                       as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextEndsWith: {
+        store(frame, inst.dst, salus::text_ends_with(as<std::string>(arg(frame, inst, 0)),
+                                                     as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextReplace: {
+        store(frame, inst.dst, salus::text_replace(as<std::string>(arg(frame, inst, 0)),
+                                                   as<std::string>(arg(frame, inst, 1)),
+                                                   as<std::string>(arg(frame, inst, 2))));
         break;
     }
     case Op::CodeValid:

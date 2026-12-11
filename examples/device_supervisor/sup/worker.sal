@@ -1,0 +1,59 @@
+// 의료기기 작업자 시뮬레이션 모듈(sup.worker):
+// RAII 소멸자(~DeviceLock)로 장애 중단 시에도 하드웨어 인터록 해제를 보장하고,
+// 세 가지 장애 패턴(일시 복구, 연쇄 장애, 시간 창 밖 간헐 장애)을 재현한다.
+// task::supervise의 자식 태스크는 재시작 시 인자를 다시 전달받아야 하므로
+// 소유권 이동(move-only) 타입 대신 복사 가능한 값(device_id, AtomicI32)을 받는다.
+module sup.worker;
+
+// 장치 인터록을 나타내는 RAII 가드다.
+// 자식 태스크가 정상 종료하든 단언(assert) 실패로 중단되든
+// 스코프를 벗어날 때 소멸자가 결정적으로 실행되어 해제 로그를 남긴다.
+struct DeviceLock {
+    device_id: i32;
+    attempt: i32;
+
+    ~DeviceLock() {
+        io::println(f"lock-release dev={self.device_id} attempt={self.attempt}");
+    }
+}
+
+// 시나리오 1: 일시적 센서 잡음으로 처음 2회는 실패하고 3회차에 정상 복구하는 작업자다.
+// max_restarts=2, window_ticks=10 정책에서 자동 복구(true)되어야 한다.
+#[req("REQ-SUP-RECOVER")]
+export async fn transient_sensor_worker(device_id: i32, attempts: AtomicI32) {
+    let n = attempts.load() + 1;
+    attempts.store(n);
+    let lock = DeviceLock { device_id, attempt: n };
+    io::println(f"sensor-try dev={device_id} attempt={n} tick={time::now()}");
+    if n < 3 {
+        // 일시적 통신 오류를 모사한다. 소멸자(~DeviceLock)는 실패 콜백 후 실행된다.
+        assert(false);
+    }
+    io::println(f"sensor-recovered dev={device_id} attempt={n}");
+}
+
+// 시나리오 2: 하드웨어 고장으로 매 2틱마다 계속 실패하는 연쇄 장애 작업자다.
+// 시간 창(10틱) 안에 한도(2회)를 초과하므로 감시자가 안전 모드(false)로 격상해야 한다.
+#[req("REQ-SUP-ESCALATE")]
+#[risk_control("RC-SUP-ESCALATE", hazard = "HAZ-SUP-RESTART-LOOP")]
+export async fn burst_fault_worker(device_id: i32, attempts: AtomicI32) {
+    let n = attempts.load() + 1;
+    attempts.store(n);
+    let lock = DeviceLock { device_id, attempt: n };
+    time::sleep_until(time::now() + 2).await;
+    assert(false);
+}
+
+// 시나리오 3: 장애 간격(15틱)이 시간 창(10틱)보다 넓어 재시작 예산이 매번 초기화되는 작업자다.
+// max_restarts=1이어도 간헐 장애 2회를 넘기고 3회차에 복구(true)된다.
+#[req("REQ-SUP-RECOVER")]
+export async fn spaced_fault_worker(device_id: i32, attempts: AtomicI32) {
+    let n = attempts.load() + 1;
+    attempts.store(n);
+    let lock = DeviceLock { device_id, attempt: n };
+    time::sleep_until(time::now() + 15).await;
+    if n < 3 {
+        assert(false);
+    }
+    io::println(f"spaced-recovered dev={device_id} attempt={n}");
+}

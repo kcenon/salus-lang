@@ -21,6 +21,7 @@
 #include "cli_trace.hpp"
 #include "editor_text.hpp"
 #include "format.hpp"
+#include "live_io.hpp"
 #include "modules.hpp"
 #include "replay_fingerprint.hpp"
 #include "third_party/monocypher/monocypher.h"
@@ -36,6 +37,8 @@
 #include <algorithm>
 #include <exception>
 #include <charconv>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <cstddef>
@@ -227,13 +230,14 @@ void report(const std::string& path, const salus::Diagnostic& diagnostic) {
 }
 
 int format_source(int argc, char** argv) {
-    bool check_only = false, editor = false, indent_set = false;
+    bool check_only = false, editor = false, write_in_place = false, indent_set = false;
     std::string indent(4, ' ');
     int i = 2;
     for (; i < argc - 1; ++i) {
         const std::string_view flag = argv[i];
-        if (flag == "--check" && !check_only && !editor) check_only = true;
-        else if (flag == "--editor" && !editor && !check_only) editor = true;
+        if (flag == "--check" && !check_only && !editor && !write_in_place) check_only = true;
+        else if (flag == "--editor" && !editor && !check_only && !write_in_place) editor = true;
+        else if (flag == "--write" && !write_in_place && !check_only && !editor) write_in_place = true;
         else if (flag == "--use-tabs" && !indent_set) { indent = "\t"; indent_set = true; }
         else if (flag == "--indent-width" && !indent_set && i + 2 < argc) {
             const std::string_view number = argv[++i];
@@ -249,11 +253,17 @@ int format_source(int argc, char** argv) {
     const std::string path = argv[i];
     const bool from_stdin = path == "--stdin";
     if (!from_stdin && path.starts_with("--")) return usage_error("fmt requires a file or --stdin");
+    if (write_in_place && from_stdin) return usage_error("fmt --write cannot be combined with --stdin");
     const auto source = from_stdin ? salus::read_bytes(std::cin) : salus::cli::read_file(path);
     if (!source) return usage_error("cannot read source to format");
     try {
         const auto result = salus::formatting::format(*source, indent);
         if (check_only) return *source == result ? exit_ok : exit_diagnosed;
+        if (write_in_place) {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            if (!out || !(out << result)) return usage_error("cannot write formatted source");
+            return exit_ok;
+        }
         if (editor) {
             std::string reply = "{\"salusFormat\":1,\"text\":";
             salus::editor::json_string(reply, result);
@@ -264,6 +274,62 @@ int format_source(int argc, char** argv) {
         report(from_stdin ? "<stdin>" : path, error);
         return exit_diagnosed;
     }
+}
+
+int new_project(int argc, char** argv) {
+    if (argc != 3) return usage_error("new requires a target directory path");
+    const std::filesystem::path target(argv[2]);
+    const std::string raw_name = target.filename().string();
+    if (raw_name.empty() || raw_name == "." || raw_name == "..")
+        return usage_error("new requires a valid project directory name");
+    std::string module_name;
+    for (const char ch : raw_name) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9' && !module_name.empty()) || ch == '_') {
+            module_name.push_back(ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch);
+        } else if (ch == '-') {
+            module_name.push_back('_');
+        }
+    }
+    if (module_name.empty()) return usage_error("project directory name must contain ASCII letters");
+    std::error_code ec;
+    if (std::filesystem::exists(target, ec)) return usage_error("target directory already exists: " + target.string());
+    if (!std::filesystem::create_directories(target, ec) || ec)
+        return usage_error("cannot create project directory: " + target.string());
+    const auto salproj_path = target / (module_name + ".salproj");
+    const auto main_path = target / "main.sal";
+    const auto req_path = target / (module_name + ".requirements.txt");
+    {
+        std::ofstream proj(salproj_path, std::ios::binary);
+        proj << "entry \"main.sal\";\n"
+             << "requirements \"" << module_name << ".requirements.txt\";\n";
+        if (!proj) return usage_error("cannot write " + salproj_path.string());
+    }
+    {
+        std::ofstream req(req_path, std::ios::binary);
+        req << "REQ-APP-01\n";
+        if (!req) return usage_error("cannot write " + req_path.string());
+    }
+    {
+        std::ofstream src(main_path, std::ios::binary);
+        src << "module " << module_name << ";\n\n"
+            << "#[req(\"REQ-APP-01\")]\n"
+            << "fn greeting(name: str) -> String {\n"
+            << "    f\"Hello, {name}!\"\n"
+            << "}\n\n"
+            << "#[test]\n"
+            << "#[verifies(\"REQ-APP-01\")]\n"
+            << "fn test_greeting() {\n"
+            << "    assert(greeting(\"Salus\") == \"Hello, Salus!\");\n"
+            << "}\n\n"
+            << "#[req(\"REQ-APP-01\")]\n"
+            << "export fn main() {\n"
+            << "    io::println(greeting(\"Salus\"));\n"
+            << "}\n";
+        if (!src) return usage_error("cannot write " + main_path.string());
+    }
+    std::cout << "created Salus project in " << target.string() << '\n';
+    return exit_ok;
 }
 
 enum class Action { Check, CheckLibrary, RunAst, RunMir, EmitLlvm, Build, Debug };
@@ -281,6 +347,7 @@ struct Command {
     std::string output;
     std::string target_triple;
     std::string sysroot;
+    std::vector<std::string> link_flags;
     bool explore = false;
     std::optional<unsigned> max_schedules, schedule_depth;
     std::optional<salus::coop::SchedulePath> schedule_path;
@@ -534,8 +601,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
         // emit-llvm 출력을 libsalus_rt.a와 직접 링크한 실행 파일도 기록한다. emit-llvm --no-salus-runtime만 틀 없이
         // Salus 런타임을 부르지 않는 진입점을 낸다(런타임이 필요한 프로그램은 거부한다).
         auto recording = [&](const salus::mir::Module& module) {
-            return salus::mir::NativeRecording{salus::cli::native_template(files, options, module.entry_kind()),
-                                               command.no_runtime};
+            return salus::mir::NativeRecording{
+                module.live_io ? std::string{} : salus::cli::native_template(files, options, module.entry_kind()),
+                command.no_runtime};
         };
         if (command.explore) {
             if (command.action == Action::RunAst) {
@@ -602,7 +670,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             try {
                 salus::mir::build_native(module, path, command.output, driver, command.hits, options,
                                          command.sanitize_native, &recordable, command.release_build,
-                                         command.target_triple, command.sysroot);
+                                         command.target_triple, command.sysroot, command.link_flags);
             } catch (const std::exception& e) {
                 std::cerr << "salus: " << e.what() << '\n';
                 return exit_usage;
@@ -2229,6 +2297,7 @@ int main(int argc, char** argv) try {
         }
     }
     if (argc >= 2 && std::string_view(argv[1]) == "fmt") return format_source(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "new") return new_project(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "inspect") return inspect_source(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "check") {
         Command settings;
@@ -2327,7 +2396,20 @@ int main(int argc, char** argv) try {
     const std::string_view command = argv[1];
     Command settings;
     auto& options = settings.options;
+    int option_end = argc;
     if (command == "run" || command == "emit-llvm" || command == "build" || command == "debug") {
+        if (command == "run") {
+            for (int j = 2; j < argc; ++j) {
+                if (std::string_view(argv[j]) == "--") {
+                    option_end = j;
+                    if (option_end < 3) return usage_error("expected a source file before '--'");
+                    std::vector<std::string> program_args;
+                    for (int k = j + 1; k < argc; ++k) program_args.emplace_back(argv[k]);
+                    salus::live_io::set_program_args(std::move(program_args));
+                    break;
+                }
+            }
+        }
         settings.action = command == "run"     ? Action::RunAst
                           : command == "build" ? Action::Build
                           : command == "debug" ? Action::Debug
@@ -2335,24 +2417,28 @@ int main(int argc, char** argv) try {
         const bool native = command == "emit-llvm" || command == "build";
         bool schedule_set = false, engine_set = false;
         std::optional<std::string_view> protocol;
-        for (int i = 2; i < argc - 1; ++i) {
+        for (int i = 2; i < option_end - 1; ++i) {
             const std::string_view arg = argv[i];
-            if (arg == "--engine" && command == "run" && !engine_set && i + 1 < argc - 1) {
+            if (arg == "--engine" && command == "run" && !engine_set && i + 1 < option_end - 1) {
                 const std::string_view engine = argv[++i];
                 if (engine != "ast" && engine != "mir") return usage_error("expected --engine ast or --engine mir");
                 settings.action = engine == "mir" ? Action::RunMir : Action::RunAst;
                 engine_set = true;
-            } else if (arg == "-o" && command == "build" && settings.output.empty() && i + 1 < argc - 1) {
+            } else if (arg == "-o" && command == "build" && settings.output.empty() && i + 1 < option_end - 1) {
                 settings.output = argv[++i];
             } else if (arg == "--sanitize-native" && native && !settings.sanitize_native) {
                 settings.sanitize_native = true;
             } else if (arg == "--release" && command == "build" && !settings.release_build) {
                 settings.release_build = true;
-            } else if (arg == "--target" && native && settings.target_triple.empty() && i + 1 < argc - 1) {
+            } else if (arg == "--target" && native && settings.target_triple.empty() && i + 1 < option_end - 1) {
                 settings.target_triple = argv[++i];
-            } else if (arg == "--sysroot" && command == "build" && settings.sysroot.empty() && i + 1 < argc - 1) {
+            } else if (arg == "--sysroot" && command == "build" && settings.sysroot.empty() && i + 1 < option_end - 1) {
                 settings.sysroot = argv[++i];
-            } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < argc - 1) {
+            } else if (arg == "--link-lib" && command == "build" && i + 1 < option_end - 1) {
+                settings.link_flags.push_back("-l" + std::string(argv[++i]));
+            } else if (arg == "--link-arg" && command == "build" && i + 1 < option_end - 1) {
+                settings.link_flags.emplace_back(argv[++i]);
+            } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < option_end - 1) {
                 const std::string_view cls = argv[++i];
                 if (cls != "A" && cls != "B" && cls != "C")
                     return usage_error("--safety-class expects A, B or C");
@@ -2361,9 +2447,9 @@ int main(int argc, char** argv) try {
                 settings.no_runtime = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {
                 settings.editor = true;
-            } else if (arg == "--record" && (command == "debug" || command == "run") && !settings.record && i + 1 < argc - 1) {
+            } else if (arg == "--record" && (command == "debug" || command == "run") && !settings.record && i + 1 < option_end - 1) {
                 settings.record = argv[++i];
-            } else if (arg == "--keep-sources" && command == "debug" && !settings.keep_sources && i + 1 < argc - 1) {
+            } else if (arg == "--keep-sources" && command == "debug" && !settings.keep_sources && i + 1 < option_end - 1) {
                 settings.keep_sources = argv[++i];
             } else if (arg == "--authenticate-sources" && command == "debug" && !settings.authenticate_sources) {
                 settings.authenticate_sources = true;
@@ -2373,12 +2459,12 @@ int main(int argc, char** argv) try {
                 settings.explore = true;
             } else if (arg == "--fingerprint" && command == "run" && !settings.fingerprint) {
                 settings.fingerprint = true;
-            } else if (arg == "--debug-sources" && command == "run" && !protocol && i + 1 < argc - 1) {
+            } else if (arg == "--debug-sources" && command == "run" && !protocol && i + 1 < option_end - 1) {
                 protocol = argv[++i];
-            } else if (arg == "--expect-replay" && !settings.expected && i + 1 < argc - 1) {
+            } else if (arg == "--expect-replay" && !settings.expected && i + 1 < option_end - 1) {
                 settings.expected = salus::replay::Fingerprint::parse(argv[++i]);
                 if (!settings.expected) return usage_error("invalid replay fingerprint");
-            } else if ((arg == "--max-schedules" || arg == "--schedule-depth") && command == "run" && i + 1 < argc - 1) {
+            } else if ((arg == "--max-schedules" || arg == "--schedule-depth") && command == "run" && i + 1 < option_end - 1) {
                 auto& field = arg == "--max-schedules" ? settings.max_schedules : settings.schedule_depth;
                 const std::string_view number = argv[++i];
                 unsigned value = 0;
@@ -2386,10 +2472,10 @@ int main(int argc, char** argv) try {
                 if (field || error != std::errc{} || end != number.data() + number.size() ||
                     (arg == "--max-schedules" && !value)) return usage_error("invalid or repeated exploration bound");
                 field = value;
-            } else if (arg == "--schedule-path" && !settings.schedule_path && i + 1 < argc - 1) {
+            } else if (arg == "--schedule-path" && !settings.schedule_path && i + 1 < option_end - 1) {
                 settings.schedule_path = salus::coop::parse_schedule_path(argv[++i]);
                 if (!settings.schedule_path) return usage_error("invalid schedule path (expected v1 or v1.TASK/WIDTH...)");
-            } else if (arg == "--input" && !native && !settings.input_file && i + 1 < argc - 1) {
+            } else if (arg == "--input" && !native && !settings.input_file && i + 1 < option_end - 1) {
                 settings.input_file = argv[++i];
             } else if (arg == "--trace-mir" && !settings.hits) {
                 settings.hits = true;
@@ -2397,7 +2483,7 @@ int main(int argc, char** argv) try {
                 options.task_trace = &std::cerr;
             } else if (arg == "--trace-result" && !options.result_trace) {
                 options.result_trace = &std::cerr;
-            } else if (arg == "--schedule" && !schedule_set && i + 1 < argc - 1) {
+            } else if (arg == "--schedule" && !schedule_set && i + 1 < option_end - 1) {
                 const std::string_view order = argv[++i];
                 if (!salus::select_schedule(order, options))
                     return usage_error("unknown scheduling order '" + std::string(order) + "'");
@@ -2433,7 +2519,7 @@ int main(int argc, char** argv) try {
         return usage_error("unknown command '" + std::string(command) + "'");
     }
 
-    return compile_file(entry_file(argv[argc - 1]), settings, argv[0]);
+    return compile_file(entry_file(argv[option_end - 1]), settings, argv[0]);
 } catch (const salus::project::LoadError& error) {
     report(error.file, error.diagnostic);
     return error.status;

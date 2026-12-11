@@ -1,0 +1,85 @@
+// CT/MRI 3D 좌표 정합 및 슬라이스 기하 검증기 시작 소스다.
+// RAS -> LPS 명시 좌표 변환, 슬라이스 촬영 범위(mm -> cm) 검증, 랜드마크 품질 판정을 실행한다.
+// 실행: compiler/prototype/build/salus run examples/ct_registration/main.sal
+// 검증: compiler/prototype/build/salus verify examples/ct_registration/ct_registration.salproj
+module ct_registration;
+
+import geo.space;
+import geo.slice;
+import geo.qc;
+
+fn main() {
+    // 1) RAS 측정점을 LPS 좌표계로 명시 변환해 기준점과의 정합 오차를 구한다.
+    let target = Point3::<Lps>::new(10.0[mm], 20.0[mm], 30.0[mm]);
+    let measured = Point3::<Ras>::new(-10.0[mm], -20.0[mm], 30.5[mm]);
+    let err = space::registration_error_mm(target, measured);
+    io::println(f"registration-error {err}");
+    io::println(f"within-1mm {space::within_tolerance(target, measured, 1.0[mm])}");
+
+    // 2) 슬라이스 121장, 간격 2.5 mm -> 300 mm = 30 cm 촬영 범위 계산
+    match slice::series_span_cm(121, 2.5[mm]) {
+        Ok(span_cm) => io::println(f"scan-span {span_cm}"),
+        Err(slice::GeometryError::EmptySeries) => io::println("error: empty series"),
+        Err(slice::GeometryError::NonPositiveSpacing) => io::println("error: invalid spacing"),
+    }
+
+    // 3) 4개 랜드마크의 정합 오차를 평가한다(주의 1.0 mm, 불합격 2.0 mm).
+    let verdict_ok = qc::evaluate_landmarks([0.2[mm], 0.5[mm], 0.8[mm], 0.4[mm]], 1.0[mm], 2.0[mm]);
+    let verdict_fail = qc::evaluate_landmarks([0.2[mm], 1.2[mm], 2.5[mm], 0.3[mm]], 1.0[mm], 2.0[mm]);
+    io::println(qc::format_verdict(verdict_ok));
+    io::println(qc::format_verdict(verdict_fail));
+}
+
+#[test]
+#[verifies("REQ-GEO-SPACE", "RC-GEO-SPACE")]
+fn aligns_ras_to_lps_and_measures_distance() {
+    let target = Point3::<Lps>::new(12.0[mm], -8.0[mm], 40.0[mm]);
+    let exact_ras = Point3::<Ras>::new(-12.0[mm], 8.0[mm], 40.0[mm]);
+    assert(space::registration_error_mm(target, exact_ras) == 0.0[mm]);
+    let shifted_ras = Point3::<Ras>::new(-12.0[mm], 8.0[mm], 43.0[mm]);
+    assert(space::registration_error_mm(target, shifted_ras) == 3.0[mm]);
+    assert(!space::within_tolerance(target, shifted_ras, 2.0[mm]));
+}
+
+#[test]
+#[verifies("REQ-GEO-SLICE")]
+fn validates_slice_span_and_rejects_invalid_inputs() {
+    let ok_span = match slice::series_span_cm(41, 2.5[mm]) {
+        Ok(cm) => cm == 10.0[cm],
+        Err(_) => false,
+    };
+    assert(ok_span);
+    let empty_err = match slice::series_span_cm(0, 2.5[mm]) {
+        Err(slice::GeometryError::EmptySeries) => true,
+        _ => false,
+    };
+    assert(empty_err);
+    let spacing_err = match slice::series_span_cm(10, 0.0[mm]) {
+        Err(slice::GeometryError::NonPositiveSpacing) => true,
+        _ => false,
+    };
+    assert(spacing_err);
+}
+
+#[test]
+#[verifies("REQ-GEO-QC")]
+fn finds_first_landmark_exceeding_threshold() {
+    let errors: [f64[mm]; 4] = [0.2[mm], 1.4[mm], 2.5[mm], 3.0[mm]];
+    assert(qc::first_exceeding_index(errors, 1.0[mm]) == 1);
+    assert(qc::first_exceeding_index(errors, 2.0[mm]) == 2);
+    assert(qc::first_exceeding_index(errors, 5.0[mm]) == -1);
+}
+
+#[test]
+#[verifies("REQ-GEO-REPORT")]
+fn formats_all_qc_verdicts() {
+    let passed = qc::evaluate_landmarks([0.1[mm], 0.2[mm], 0.3[mm], 0.4[mm]], 1.0[mm], 2.0[mm]);
+    let marginal = qc::evaluate_landmarks([0.1[mm], 1.5[mm], 0.3[mm], 0.4[mm]], 1.0[mm], 2.0[mm]);
+    let failed = qc::evaluate_landmarks([0.1[mm], 0.2[mm], 2.5[mm], 0.4[mm]], 1.0[mm], 2.0[mm]);
+    let s_passed = qc::format_verdict(passed);
+    let s_marginal = qc::format_verdict(marginal);
+    let s_failed = qc::format_verdict(failed);
+    assert(s_passed == "qc: passed");
+    assert(s_marginal == "qc: marginal (1.5 mm)");
+    assert(s_failed == "qc: failed at landmark#2 (2.5 mm)");
+}

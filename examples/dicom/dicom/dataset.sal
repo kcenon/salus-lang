@@ -1,3 +1,6 @@
+// DICOM PS3.5/PS3.10 데이터셋·파일 메타 코덱 모듈이다.
+// Explicit/Implicit VR Little Endian 요소 파싱, 평면 CT 변환, 합성 CT 생성 및 원자적 파일 게시를 제공한다.
+// 미정 길이(undefined length) 및 최대 크기(1,044,480바이트) 초과 입력을 거부해 경계를 보호한다.
 module dicom.dataset;
 
 import dicom.wire;

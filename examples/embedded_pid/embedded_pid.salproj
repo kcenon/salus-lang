@@ -1,0 +1,5 @@
+// 런타임 없는(freestanding) 임베디드 PID 온도 제어 커널 예제 프로젝트다.
+// salus emit-llvm --no-salus-runtime 으로 libsalus_rt.a 없이 링크되는 독립 LLVM IR을 생성할 수 있다.
+entry "main.sal";
+checks ".";
+requirements "embedded_pid.requirements.txt";

@@ -1,0 +1,21 @@
+module salus.json;
+
+export fn is_valid(doc: str) -> bool {
+    json::valid(doc) == 1
+}
+
+export fn has_path(doc: str, path: str) -> bool {
+    json::has(doc, path) == 1
+}
+
+export fn get_str(doc: str, path: str) -> str {
+    json::get_str(doc, path)
+}
+
+export fn get_i64(doc: str, path: str) -> i64 {
+    json::get_i64(doc, path)
+}
+
+export fn escape(value: str) -> str {
+    json::escape(value)
+}

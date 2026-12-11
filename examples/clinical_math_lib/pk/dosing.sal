@@ -1,0 +1,51 @@
+// 반코마이신(Vancomycin) 부하·유지 용량 산출 및 안전 상한 클램프 모듈이다.
+// UCUM 물리 단위(kg, mg, h, mg/h)로 차원 오류를 컴파일 시점에 차단한다.
+module pk.dosing;
+
+import pk.clearance;
+
+// 체중 기반 부하 용량(25 mg/kg)을 계산하되, 1회 안전 상한(3000 mg)을 초과하지 않도록 제한한다.
+#[req("REQ-PK-003")]
+#[risk_control("RC-PK-MAX-LOAD", hazard = "HAZ-PK-OVERDOSE")]
+export fn vancomycin_loading_mg(weight_kg: f64) -> f64
+pre(weight_kg >= 25.0 && weight_kg <= 250.0)
+post(r: r > 0.0 && r <= 3000.0)
+{
+    let dose = weight_kg * 25.0;
+    if dose > 3000.0 {
+        return 3000.0;
+    }
+    dose
+}
+
+// 신기능 등급(CrCl)에 따라 권장 투여 간격(시간)을 결정한다.
+//   정상(>=60 mL/min): 12h, 중등도(30..60): 24h, 중증(<30): 48h
+#[req("REQ-PK-003")]
+export fn recommended_interval_h(crcl_ml_min: f64) -> f64
+pre(crcl_ml_min > 0.0)
+post(r: r == 12.0 || r == 24.0 || r == 48.0)
+{
+    let tier = clearance::renal_tier(crcl_ml_min);
+    if tier == 0 {
+        12.0
+    } else if tier == 1 {
+        24.0
+    } else {
+        48.0
+    }
+}
+
+// 유지 용량(15 mg/kg, 1회 최대 2000 mg)을 권장 간격으로 나눈 시간당 평균 투여율(mg/h)을 구한다.
+#[req("REQ-PK-003")]
+export fn maintenance_rate_mg_per_h(weight_kg: f64, crcl_ml_min: f64) -> f64
+pre(weight_kg >= 25.0 && weight_kg <= 250.0)
+pre(crcl_ml_min > 0.0)
+post(r: r > 0.0)
+{
+    var single_dose = weight_kg * 15.0;
+    if single_dose > 2000.0 {
+        single_dose = 2000.0;
+    }
+    let interval_h = recommended_interval_h(crcl_ml_min);
+    single_dose / interval_h
+}

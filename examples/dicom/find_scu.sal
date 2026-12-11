@@ -1,3 +1,7 @@
+// DICOM Study Root Query(C-FIND) 요청기(SCU) 진입 소스다.
+// 표준 입력으로 포트, Called AE Title, 질의 수준(STUDY/SERIES/IMAGE), 그리고 `키워드=값` 줄들을 받아
+// Implicit VR 식별자 데이터셋을 조립한 뒤 루프백 Q/R SCP에 C-FIND-RQ를 보낸다.
+// 실행: printf '12345\nSALUS\nSTUDY\nPatientName=SYNTHETIC^QR*\nPatientID=\n\n' | compiler/prototype/build/salus run --engine mir examples/dicom/find_scu.sal
 module find_scu;
 
 import dicom.wire;
@@ -5,6 +9,7 @@ import dicom.query;
 import dicom.qr;
 
 fn main() {
+    // 대상 포트, Called AE Title, 그리고 최대 16,384바이트 식별자를 표준 입력에서 읽는다.
     let port = wire::read_port();
     let title = wire::read_called_title();
     let identifier = bytes::new(query::maximum_identifier());
@@ -12,6 +17,7 @@ fn main() {
         io::println("invalid endpoint or query");
         return;
     }
+    // 명령 필드 32(0x0020 = C-FIND-RQ)로 질의를 전송하고 매치마다 한 줄씩 출력한다.
     let stream = tcp::connect_loopback_plaintext(port, 3000);
     let success = qr::send(stream, title, 32, identifier, "", "");
     tcp::close_stream(stream);

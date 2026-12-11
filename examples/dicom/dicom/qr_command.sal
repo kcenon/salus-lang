@@ -1,3 +1,6 @@
+// DICOM Study Root Query/Retrieve(C-FIND, C-MOVE, C-GET) DIMSE 명령 코덱 모듈이다.
+// 요청·Pending·최종 응답의 상태 코드, 완료/실패/경고 카운트 및 Failed SOP Instance UID List 규칙을 검증한다.
+// PS3.4/PS3.7 프로토콜 위반(누락된 필수 카운트, 상태에 맞지 않는 식별자)을 송수신 경계에서 걸러낸다.
 module dicom.qr_command;
 
 import dicom.ul;

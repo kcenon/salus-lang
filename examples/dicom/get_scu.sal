@@ -1,3 +1,7 @@
+// DICOM Study Root Retrieve(C-GET) 요청기(SCU) 진입 소스다.
+// 표준 입력으로 포트, Called AE Title, 수신 디렉터리, 질의 수준과 UID 줄들을 받아
+// Role Selection(CT Storage SCP=1)을 협상하고 같은 Association에서 역방향 C-STORE를 수신한다.
+// 실행: printf '12345\nSALUS\n/tmp/received\nSERIES\n2.25.902.1\n2.25.903.1\n' | compiler/prototype/build/salus run --engine mir examples/dicom/get_scu.sal
 module get_scu;
 
 import dicom.wire;
@@ -5,6 +9,7 @@ import dicom.query;
 import dicom.qr;
 
 fn main() {
+    // 연결 정보, 수신 저장 디렉터리, 그리고 Retrieve용 고유 UID 식별자를 읽는다.
     let port = wire::read_port();
     let title = wire::read_called_title();
     let directory = wire::input_line();
@@ -13,6 +18,7 @@ fn main() {
         io::println("invalid endpoint, output directory or query");
         return;
     }
+    // 명령 필드 16(0x0010 = C-GET-RQ)을 보내고 같은 연결로 내려오는 CT 파일을 directory에 게시한다.
     let stream = tcp::connect_loopback_plaintext(port, 3000);
     let success = qr::send(stream, title, 16, identifier, "", directory);
     tcp::close_stream(stream);

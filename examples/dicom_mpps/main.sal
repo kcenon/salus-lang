@@ -1,0 +1,251 @@
+// examples/dicom_mpps/main.sal — DICOM MPPS 상태 전이·중복·순서 오류 인수 데모 (#99)
+//
+// 실행:
+//   compiler/prototype/build/salus run examples/dicom_mpps/main.sal
+//   compiler/prototype/build/salus verify examples/dicom_mpps/dicom_mpps.salproj
+module mpps.main;
+
+import mpps.state_machine as sm;
+import mpps.audit as audit;
+
+fn main() {
+    let sop = sm::mpps_sop_class_uid();
+    io::println(f"MPPS SOP={sop}");
+
+    let phi_patient = audit::new_patient_context("HONG^GILDONG");
+    let uid1 = "2.25.99.1001";
+    let uid2 = "2.25.99.1002";
+
+    // 1) 정상 생성: NONE -> IN_PROGRESS
+    let init1 = sm::empty_instance(uid1);
+    let create1 = sm::MppsCreateReq {
+        sop_instance_uid: uid1,
+        study_uid: "2.25.99.5001",
+        accession_no: "ACC-2026-0099",
+        sps_id: "SPS-CT-01",
+        modality: "CT",
+        start_tick: 1000
+    };
+    let r1 = sm::eval_n_create(&init1, &create1);
+    io::println(audit::record_transition_audit("create_in_progress", uid1, &r1, &phi_patient));
+    let active1 = sm::apply_create(&init1, &create1);
+
+    // 2) 중복 N-CREATE 거부 (0x0111)
+    let r2 = sm::eval_n_create(&active1, &create1);
+    io::println(audit::record_transition_audit("duplicate_create", uid1, &r2, &phi_patient));
+
+    // 3) 진행 중 시리즈 갱신: IN_PROGRESS -> IN_PROGRESS (series=2)
+    let update1 = sm::MppsSetReq {
+        sop_instance_uid: uid1,
+        target_status: "IN_PROGRESS",
+        end_tick: 0,
+        performed_series_count: 2,
+        discontinue_reason: ""
+    };
+    let r3 = sm::eval_n_set(&active1, &update1);
+    io::println(audit::record_transition_audit("update_in_progress", uid1, &r3, &phi_patient));
+    let updated1 = sm::apply_set(&active1, &update1);
+
+    // 4) 시리즈 누락 완료 거부 (0x0106)
+    let bad_complete = sm::MppsSetReq {
+        sop_instance_uid: uid1,
+        target_status: "COMPLETED",
+        end_tick: 1200,
+        performed_series_count: 0,
+        discontinue_reason: ""
+    };
+    let r4 = sm::eval_n_set(&updated1, &bad_complete);
+    io::println(audit::record_transition_audit("complete_without_series", uid1, &r4, &phi_patient));
+
+    // 5) 정상 완료: IN_PROGRESS -> COMPLETED
+    let good_complete = sm::MppsSetReq {
+        sop_instance_uid: uid1,
+        target_status: "COMPLETED",
+        end_tick: 1250,
+        performed_series_count: 2,
+        discontinue_reason: ""
+    };
+    let r5 = sm::eval_n_set(&updated1, &good_complete);
+    io::println(audit::record_transition_audit("complete_normal", uid1, &r5, &phi_patient));
+    let completed1 = sm::apply_set(&updated1, &good_complete);
+
+    // 6) 종결 후 N-SET 거부 (0x0110)
+    let late_set = sm::MppsSetReq {
+        sop_instance_uid: uid1,
+        target_status: "DISCONTINUED",
+        end_tick: 1300,
+        performed_series_count: 2,
+        discontinue_reason: "110500"
+    };
+    let r6 = sm::eval_n_set(&completed1, &late_set);
+    io::println(audit::record_transition_audit("mutate_after_completed", uid1, &r6, &phi_patient));
+
+    // 7) 순서 오류 N-SET (N-CREATE 이전 호출, 0x0112)
+    let init2 = sm::empty_instance(uid2);
+    let early_set = sm::MppsSetReq {
+        sop_instance_uid: uid2,
+        target_status: "COMPLETED",
+        end_tick: 1400,
+        performed_series_count: 1,
+        discontinue_reason: ""
+    };
+    let r7 = sm::eval_n_set(&init2, &early_set);
+    io::println(audit::record_transition_audit("out_of_order_set", uid2, &r7, &phi_patient));
+
+    // 8) 중단 사유 누락 거부 후 사유 포함 DISCONTINUED 전이
+    let create2 = sm::MppsCreateReq {
+        sop_instance_uid: uid2,
+        study_uid: "2.25.99.5002",
+        accession_no: "ACC-2026-0100",
+        sps_id: "SPS-MR-02",
+        modality: "MR",
+        start_tick: 1500
+    };
+    let active2 = sm::apply_create(&init2, &create2);
+    let bad_disc = sm::MppsSetReq {
+        sop_instance_uid: uid2,
+        target_status: "DISCONTINUED",
+        end_tick: 1600,
+        performed_series_count: 0,
+        discontinue_reason: ""
+    };
+    let r8 = sm::eval_n_set(&active2, &bad_disc);
+    io::println(audit::record_transition_audit("discontinue_no_reason", uid2, &r8, &phi_patient));
+
+    let good_disc = sm::MppsSetReq {
+        sop_instance_uid: uid2,
+        target_status: "DISCONTINUED",
+        end_tick: 1620,
+        performed_series_count: 0,
+        discontinue_reason: "110501"
+    };
+    let r9 = sm::eval_n_set(&active2, &good_disc);
+    io::println(audit::record_transition_audit("discontinue_normal", uid2, &r9, &phi_patient));
+}
+
+#[test]
+#[verifies("REQ-MPPS-01")]
+#[verifies("RC-MPPS-STATE-TRANSITION")]
+fn test_create_and_duplicate_rejection() {
+    let init = sm::empty_instance("2.25.99.1");
+    let req = sm::MppsCreateReq {
+        sop_instance_uid: "2.25.99.1",
+        study_uid: "2.25.99.50",
+        accession_no: "ACC-1",
+        sps_id: "SPS-1",
+        modality: "CT",
+        start_tick: 100
+    };
+    let r1 = sm::eval_n_create(&init, &req);
+    assert(r1.accepted);
+    assert(r1.dicom_status == "0x0000");
+    assert(r1.next_status == "IN_PROGRESS");
+
+    let active = sm::apply_create(&init, &req);
+    let r2 = sm::eval_n_create(&active, &req);
+    assert(!r2.accepted);
+    assert(r2.dicom_status == "0x0111");
+    assert(r2.reason_code == "DUP_CREATE_REJECTED");
+}
+
+#[test]
+#[verifies("REQ-MPPS-02")]
+#[verifies("RC-MPPS-COMPLETION-GATE")]
+fn test_completion_and_discontinue_gates() {
+    let init = sm::empty_instance("2.25.99.2");
+    let req = sm::MppsCreateReq {
+        sop_instance_uid: "2.25.99.2",
+        study_uid: "2.25.99.51",
+        accession_no: "ACC-2",
+        sps_id: "SPS-2",
+        modality: "MR",
+        start_tick: 500
+    };
+    let active = sm::apply_create(&init, &req);
+
+    let zero_series = sm::MppsSetReq {
+        sop_instance_uid: "2.25.99.2",
+        target_status: "COMPLETED",
+        end_tick: 600,
+        performed_series_count: 0,
+        discontinue_reason: ""
+    };
+    let r_zero = sm::eval_n_set(&active, &zero_series);
+    assert(!r_zero.accepted);
+    assert(r_zero.reason_code == "COMPLETE_REQUIRES_SERIES");
+
+    let reversed_ts = sm::MppsSetReq {
+        sop_instance_uid: "2.25.99.2",
+        target_status: "COMPLETED",
+        end_tick: 400,
+        performed_series_count: 1,
+        discontinue_reason: ""
+    };
+    let r_rev = sm::eval_n_set(&active, &reversed_ts);
+    assert(!r_rev.accepted);
+    assert(r_rev.reason_code == "END_BEFORE_START");
+
+    let no_reason = sm::MppsSetReq {
+        sop_instance_uid: "2.25.99.2",
+        target_status: "DISCONTINUED",
+        end_tick: 600,
+        performed_series_count: 0,
+        discontinue_reason: ""
+    };
+    let r_disc = sm::eval_n_set(&active, &no_reason);
+    assert(!r_disc.accepted);
+    assert(r_disc.reason_code == "DISCONTINUE_REQUIRES_REASON");
+}
+
+#[test]
+#[verifies("REQ-MPPS-03")]
+#[verifies("RC-MPPS-DUP-ORDER")]
+fn test_out_of_order_set_rejected() {
+    let init = sm::empty_instance("2.25.99.3");
+    let early = sm::MppsSetReq {
+        sop_instance_uid: "2.25.99.3",
+        target_status: "COMPLETED",
+        end_tick: 700,
+        performed_series_count: 1,
+        discontinue_reason: ""
+    };
+    let r = sm::eval_n_set(&init, &early);
+    assert(!r.accepted);
+    assert(r.dicom_status == "0x0112");
+    assert(r.reason_code == "OUT_OF_ORDER_NO_SUCH_OBJECT");
+}
+
+#[test]
+#[verifies("REQ-MPPS-04")]
+#[verifies("RC-MPPS-TERMINAL-LOCK")]
+fn test_terminal_state_immutable() {
+    let init = sm::empty_instance("2.25.99.4");
+    let req = sm::MppsCreateReq {
+        sop_instance_uid: "2.25.99.4",
+        study_uid: "2.25.99.54",
+        accession_no: "ACC-4",
+        sps_id: "SPS-4",
+        modality: "CT",
+        start_tick: 100
+    };
+    let active = sm::apply_create(&init, &req);
+    let done_req = sm::MppsSetReq {
+        sop_instance_uid: "2.25.99.4",
+        target_status: "COMPLETED",
+        end_tick: 200,
+        performed_series_count: 3,
+        discontinue_reason: ""
+    };
+    let completed = sm::apply_set(&active, &done_req);
+    let mutate = sm::MppsSetReq {
+        sop_instance_uid: "2.25.99.4",
+        target_status: "IN_PROGRESS",
+        end_tick: 250,
+        performed_series_count: 4,
+        discontinue_reason: ""
+    };
+    let r = sm::eval_n_set(&completed, &mutate);
+    assert(!r.accepted);
+    assert(r.dicom_status == "0x0110");
+    assert(r.reason_code == "TERMINAL_IMMUTABLE");
+}

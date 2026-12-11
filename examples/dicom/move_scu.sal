@@ -1,3 +1,7 @@
+// DICOM Study Root Retrieve(C-MOVE) 요청기(SCU) 진입 소스다.
+// 표준 입력으로 포트, Called AE Title, Move Destination AE Title, 질의 수준과 UID 줄들을 받아
+// Q/R SCP가 등록된 별도 Storage SCP 목적지로 하위 C-STORE를 전송하도록 요청한다.
+// 실행: printf '12345\nSALUS\nSALUS\nIMAGE\n2.25.902.1\n2.25.903.1\n2.25.901.1\n' | compiler/prototype/build/salus run --engine mir examples/dicom/move_scu.sal
 module move_scu;
 
 import dicom.wire;
@@ -5,6 +9,7 @@ import dicom.query;
 import dicom.qr;
 
 fn main() {
+    // Q/R SCP 연결 정보, 전송 목적지 AE Title, 그리고 Retrieve 식별자를 읽는다.
     let port = wire::read_port();
     let title = wire::read_called_title();
     let destination = wire::read_ae_title();
@@ -13,6 +18,7 @@ fn main() {
         io::println("invalid endpoint, destination or query");
         return;
     }
+    // 명령 필드 33(0x0021 = C-MOVE-RQ)을 보내고 완료·실패·경고 집계를 수신해 출력한다.
     let stream = tcp::connect_loopback_plaintext(port, 3000);
     let success = qr::send(stream, title, 33, identifier, destination, "");
     tcp::close_stream(stream);

@@ -1,9 +1,14 @@
+// 합성 CT PS3.10 테스트 파일 생성기다.
+// 표준 입력 1행에 출력 파일 경로, 2행에 전송 구문("explicit" 또는 "implicit")을 받아
+// 고정 UID, LPS 위치(10\20\30), 2x2 16비트 합성 픽셀을 담은 DICOM 파일을 생성한다.
+// 실행: printf '/tmp/input.dcm\nexplicit\n' | compiler/prototype/build/salus run --engine mir examples/dicom/ct_fixture.sal
 module ct_fixture;
 
 import dicom.wire;
 import dicom.dataset;
 
 fn main() {
+    // 출력 경로와 전송 구문 선택값을 읽고 지원 값인지 검사한다.
     let path = wire::input_line();
     let syntax = wire::input_line();
     if path == "" || (syntax != "explicit" && syntax != "implicit") {
@@ -11,9 +16,11 @@ fn main() {
         return;
     }
     let explicit = syntax == "explicit";
+    // 합성 CT 데이터셋을 담을 버퍼를 준비하고 기본 시험용 SOP Instance UID로 채운다.
     let data = bytes::new(2048);
     let uid = dataset::fixture_uid();
     dataset::synthetic_ct(data, explicit, uid);
+    // PS3.10 프리앰블·File Meta Information을 붙여 원자적으로 파일에 게시한다.
     let status = dataset::publish(path, data, explicit, uid);
     if status >= 0 {
         io::println("fixture written");

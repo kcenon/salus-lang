@@ -1,0 +1,58 @@
+module salus.dicom;
+
+extern "C" {
+    fn salus_rt_pacs_backend_name() -> str;
+    fn salus_rt_dicom_new() -> i32;
+    fn salus_rt_dicom_set_tag(handle: i32, tag_hex: str, vr: str, value: str) -> i32;
+    fn salus_rt_dicom_get_tag(handle: i32, tag_hex: str) -> str;
+    fn salus_rt_dicom_write_part10(handle: i32, path: str) -> i32;
+    fn salus_rt_dicom_read_part10(path: str) -> i32;
+    fn salus_rt_dicom_deidentify_ps315(handle: i32) -> i32;
+    fn salus_rt_dicom_free(handle: i32) -> i32;
+    fn salus_rt_bridge_hl7_orm_to_mwl(hl7_orm: str, dst_dicom_handle: i32) -> i32;
+}
+
+export fn backend_name() -> str {
+    #[safety("salus_rt_pacs_backend_name returns static immutable C string")]
+    unsafe { salus_rt_pacs_backend_name() }
+}
+
+export fn new_dataset() -> i32 {
+    #[safety("salus_rt_dicom_new allocates opaque dataset handle with ISO_IR 192 default")]
+    unsafe { salus_rt_dicom_new() }
+}
+
+export fn set_tag(handle: i32, tag_hex: str, vr: str, value: str) -> i32 {
+    #[safety("salus_rt_dicom_set_tag validates 8-char hex tag, 2-char VR, and bounded value")]
+    unsafe { salus_rt_dicom_set_tag(handle, tag_hex, vr, value) }
+}
+
+export fn get_tag(handle: i32, tag_hex: str) -> str {
+    #[safety("salus_rt_dicom_get_tag reads null-terminated value from validated dataset handle")]
+    unsafe { salus_rt_dicom_get_tag(handle, tag_hex) }
+}
+
+export fn write_part10(handle: i32, path: str) -> i32 {
+    #[safety("salus_rt_dicom_write_part10 writes 128-byte preamble, DICM magic, and Explicit VR LE tags")]
+    unsafe { salus_rt_dicom_write_part10(handle, path) }
+}
+
+export fn read_part10(path: str) -> i32 {
+    #[safety("salus_rt_dicom_read_part10 verifies DICM magic and bounded element lengths")]
+    unsafe { salus_rt_dicom_read_part10(path) }
+}
+
+export fn deidentify_ps315(handle: i32) -> i32 {
+    #[safety("salus_rt_dicom_deidentify_ps315 scrubs PS3.15 Basic Profile PHI tags")]
+    unsafe { salus_rt_dicom_deidentify_ps315(handle) }
+}
+
+export fn free_dataset(handle: i32) -> i32 {
+    #[safety("salus_rt_dicom_free clears dataset memory and releases handle slot")]
+    unsafe { salus_rt_dicom_free(handle) }
+}
+
+export fn bridge_hl7_orm_to_mwl(hl7_orm: str, dst_dicom_handle: i32) -> i32 {
+    #[safety("salus_rt_bridge_hl7_orm_to_mwl validates MSH/PID/OBR segments and populates MWL tags")]
+    unsafe { salus_rt_bridge_hl7_orm_to_mwl(hl7_orm, dst_dicom_handle) }
+}

@@ -1,3 +1,6 @@
+// DICOM 네트워크·표준 입력의 저수준 바이트 경계 및 정수 코덱 모듈이다.
+// Big/Little Endian 부호 있는·없는 정수 변환, A-ASSOCIATE-RQ 본문 길이 사전 제한(65,536바이트),
+// 그리고 루프백 포트·AE Title 입력 검증 함수를 제공한다.
 module dicom.wire;
 
 const MAXIMUM_ASSOCIATE_REQUEST: i32 = 65536;

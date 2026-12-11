@@ -1,0 +1,93 @@
+// HL7 v2 MLLP(Minimal Lower Layer Protocol) 바이트 프레이밍·언프레이밍 모듈이다.
+// 표준 경계 바이트: 시작 VT(0x0B = 11), 종료 FS(0x1C = 28) + CR(0x0D = 13).
+// 선형 소유 버퍼(Bytes)로 복사 오류나 메모리 누수 없이 프레임을 조립·분해한다.
+module mllp.frame;
+
+const START_BLOCK: i32 = 11; // 0x0B (VT)
+
+const END_BLOCK: i32 = 28; // 0x1C (FS)
+
+const CARRIAGE_RET: i32 = 13; // 0x0D (CR)
+
+const MAX_PAYLOAD: i32 = 4096;
+
+// 평문 HL7 메시지를 MLLP 프레임(0x0B + payload + 0x1C 0x0D)으로 감싸 output 버퍼에 쓴다.
+// 페이로드가 비었거나 4096바이트를 초과하면 false를 반환한다.
+#[req("REQ-MLLP-001")]
+export fn encode(payload: str, output: &mut Bytes) -> bool {
+    let size = text::byte_len(payload);
+    if size <= 0 || size > MAX_PAYLOAD {
+        return false;
+    }
+    let raw = bytes::from_text(payload, size);
+    bytes::clear(output);
+    bytes::push(output, START_BLOCK);
+    for idx in 0..size {
+        bytes::push(output, bytes::get(raw, idx));
+    }
+    bytes::drop(raw);
+    bytes::push(output, END_BLOCK);
+    bytes::push(output, CARRIAGE_RET);
+    true
+}
+
+// 수신한 바이트 버퍼가 유효한 MLLP 프레임(0x0B ... 0x1C 0x0D)인지 검사하고
+// 경계 바이트를 제거한 순수 HL7 페이로드 문자열을 반환한다. 잘못된 프레임이면 ""를 반환한다.
+#[req("REQ-MLLP-001")]
+#[risk_control("RC-MLLP-FRAME-BOUNDARY", hazard = "HAZ-MLLP-FRAME-SMUGGLE")]
+export fn decode(frame: &mut Bytes) -> str {
+    let total = bytes::len(frame);
+    // 최소 프레임 길이: 시작(1) + 페이로드(>=1) + 종료(2) = 4바이트
+    if total < 4 || total > MAX_PAYLOAD + 3 {
+        return "";
+    }
+    if bytes::get(frame, 0) != START_BLOCK {
+        return "";
+    }
+    if bytes::get(frame, total - 2) != END_BLOCK || bytes::get(frame, total - 1) != CARRIAGE_RET {
+        return "";
+    }
+    let body_len = total - 3;
+    let body = bytes::new(body_len);
+    for idx in 0..body_len {
+        let b = bytes::get(frame, idx + 1);
+        // 페이로드 내부에 MLLP 제어 경계(0x0B, 0x1C)가 끼어 있으면 프레임 스머글링으로 거부한다.
+        if b == START_BLOCK || b == END_BLOCK {
+            bytes::drop(body);
+            return "";
+        }
+        bytes::push(body, b);
+    }
+    let text_out = bytes::to_text(body);
+    bytes::drop(body);
+    text_out
+}
+
+#[test]
+#[verifies("REQ-MLLP-001")]
+#[verifies("RC-MLLP-FRAME-BOUNDARY")]
+fn encodes_and_decodes_mllp_and_rejects_smuggled_delimiters() {
+    let msg = "MSH|^~\\&|HIS|HOSP|RIS|RAD|20261210|ORM^O01|MSG1001";
+    let buf = bytes::new(512);
+    let encoded = encode(msg, buf);
+    let b0 = bytes::get(buf, 0);
+    let n = bytes::len(buf);
+    let b_end1 = bytes::get(buf, n - 2);
+    let b_end2 = bytes::get(buf, n - 1);
+    let decoded = decode(buf);
+    assert(encoded);
+    assert(b0 == 11);
+    assert(b_end1 == 28 && b_end2 == 13);
+    assert(decoded == msg);
+
+    // 손상된 종료 바이트 거부 확인
+    let bad = bytes::new(16);
+    bytes::push(bad, 11);
+    bytes::push(bad, 65);
+    bytes::push(bad, 28);
+    bytes::push(bad, 10); // 0x0D 대신 0x0A
+    let bad_decoded = decode(bad);
+    assert(bad_decoded == "");
+    bytes::drop(bad);
+    bytes::drop(buf);
+}

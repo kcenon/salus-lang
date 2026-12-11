@@ -1,0 +1,5 @@
+// 표준 입력(stdin) 파이프 스트림을 한 줄씩 읽어 의료기기·EMR 감사 이벤트를 분류·집계하는 CLI 도구 프로젝트다.
+// `--input FILE`, `--record SESSION.salrec --embed-input`, `salus replay`, `salus build` 워크플로를 지원한다.
+entry "main.sal";
+checks ".";
+requirements "audit_stream_cli.requirements.txt";

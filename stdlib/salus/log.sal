@@ -1,0 +1,62 @@
+module salus.log;
+
+extern "C" {
+    fn salus_rt_log_open(path: str) -> i32;
+    fn salus_rt_log_write(handle: i32, level: i32, component: str, message: str) -> i32;
+    fn salus_rt_log_redaction_count(handle: i32) -> i64;
+    fn salus_rt_log_close(handle: i32) -> i32;
+    fn salus_rt_metric_counter_inc(name: str, delta: i64) -> i32;
+    fn salus_rt_metric_counter_get(name: str) -> i64;
+    fn salus_rt_metric_hist_observe_ms(name: str, value_ms: i64) -> i32;
+    fn salus_rt_metric_hist_count(name: str) -> i64;
+    fn salus_rt_metric_hist_max_ms(name: str) -> i64;
+}
+
+export fn level_info() -> i32 { 0 }
+export fn level_warn() -> i32 { 1 }
+export fn level_error() -> i32 { 2 }
+
+export fn open(path: str) -> i32 {
+    #[safety("salus_rt_log_open enforces channel separation from active audit sinks")]
+    unsafe { salus_rt_log_open(path) }
+}
+
+export fn write(handle: i32, level: i32, component: str, message: str) -> i32 {
+    #[safety("salus_rt_log_write redacts PHI/token patterns before writing JSONL operational log")]
+    unsafe { salus_rt_log_write(handle, level, component, message) }
+}
+
+export fn redaction_count(handle: i32) -> i64 {
+    #[safety("salus_rt_log_redaction_count reads redaction counter from validated handle")]
+    unsafe { salus_rt_log_redaction_count(handle) }
+}
+
+export fn close(handle: i32) -> i32 {
+    #[safety("salus_rt_log_close closes operational log sink and releases handle slot")]
+    unsafe { salus_rt_log_close(handle) }
+}
+
+export fn counter_inc(name: str, delta: i64) -> i32 {
+    #[safety("salus_rt_metric_counter_inc updates bounded counter table")]
+    unsafe { salus_rt_metric_counter_inc(name, delta) }
+}
+
+export fn counter_get(name: str) -> i64 {
+    #[safety("salus_rt_metric_counter_get reads named counter value")]
+    unsafe { salus_rt_metric_counter_get(name) }
+}
+
+export fn hist_observe_ms(name: str, value_ms: i64) -> i32 {
+    #[safety("salus_rt_metric_hist_observe_ms validates non-negative latency sample")]
+    unsafe { salus_rt_metric_hist_observe_ms(name, value_ms) }
+}
+
+export fn hist_count(name: str) -> i64 {
+    #[safety("salus_rt_metric_hist_count reads sample count for named histogram")]
+    unsafe { salus_rt_metric_hist_count(name) }
+}
+
+export fn hist_max_ms(name: str) -> i64 {
+    #[safety("salus_rt_metric_hist_max_ms reads max latency for named histogram")]
+    unsafe { salus_rt_metric_hist_max_ms(name) }
+}

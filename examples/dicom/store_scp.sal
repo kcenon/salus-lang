@@ -1,19 +1,27 @@
+// DICOM CT Image Storage(C-STORE) 수신기(SCP) 진입 소스다.
+// 표준 입력 1행으로 수신 파일을 저장할 기존 디렉터리 경로를 받은 뒤,
+// 루프백 임시 포트에서 단일 Association의 C-STORE 요청을 받아 PS3.10 파일로 게시한다.
+// 실행: printf '/tmp/received\n' | compiler/prototype/build/salus run --engine mir examples/dicom/store_scp.sal
 module store_scp;
 
 import dicom.wire;
 import dicom.storage;
 
 fn main() {
+    // 수신한 CT PS3.10 파일을 저장할 디렉터리 경로를 읽는다.
     let directory = wire::input_line();
     if directory == "" {
         io::println("invalid output directory");
         return;
     }
+    // 임시 루프백 포트를 열고 SCU에 포트 번호를 출력한다.
     let listener = tcp::listen_loopback_plaintext(0);
     let port = tcp::port(listener);
     io::println(f"ready {port}");
+    // 최대 10초 동안 단일 연결을 수락한 뒤 리스너를 닫는다.
     let stream = tcp::accept(listener, 10000);
     tcp::close_listener(listener);
+    // 협상 -> C-STORE-RQ/데이터셋 수신 -> UID·구문 검증 -> PS3.10 게시 -> C-STORE-RSP 반환을 수행한다.
     let outcome = storage::serve(stream, directory);
     tcp::close_stream(stream);
     io::println(outcome);

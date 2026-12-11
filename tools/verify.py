@@ -144,7 +144,9 @@ STAGE_INPUTS = {
     "m1-ucum-dictionary": ("tests/m1/", "review/m1-units/"),
     "m1-hu-oracle": ("tests/m1/", "review/m1-hu/"),
     "m1-hu-two-paths": (PROCESSOR, "review/m1-hu/", "tests/m1/test_hu_two_paths.py"),
-    "track-m-reproducibility": ("review/m1-hu/", "review/m1-units/", "review/m2-equivalence/", "review/m4-gateway/", "tests/m1/test_track_m_reproducibility.py"),
+    "track-m-reproducibility": ("review/m1-hu/", "review/m1-units/", "review/m2-equivalence/", "review/m4-gateway/",
+                                "docs/prereg/g1-decision-package.md", "docs/prereg/m1-readiness.md",
+                                "tests/m1/test_track_m_reproducibility.py"),
     # review/m1-seeds.tsv의 행이 세 말뭉치의 원본 파일과 그 해시를 가리킨다.
     "m1-seed-catalog": ("tests/m1/", "review/m1-seeds.tsv", "review/m1-hl7/corpus/", "review/m1-fhir/corpus/",
                         "review/m1-dicom/corpus/"),
@@ -194,9 +196,34 @@ STAGE_INPUTS = {
     "regulatory-audit": ("tools/salus_regulatory.py", "tests/prototype/test_regulatory_audit.py"),
     "sbom-sealed-integrity": ("tools/salus_sbom_provenance.py", "tests/prototype/test_sbom_sealed_integrity.py"),
     "m5-evidence": ("tools/m5_volume_corpus.py", "tools/salus_evidence.py", "tests/prototype/test_m5_and_evidence.py"),
-    "cvd-drill": ("SECURITY.md", "tools/cvd_drill.py", "tests/prototype/test_cvd_drill.py"),
-    "qualification-kit": ("docs/safety-manual.md", "tools/qualification_kit.py", "tests/prototype/test_qualification_kit.py"),
+    "cvd-drill": ("SECURITY.md", "docs/prereg/g4-decision-package.md", "tools/cvd_drill.py",
+                  "tools/net_audit_policy.py", "tools/salus_sbom_provenance.py",
+                  "tests/prototype/test_cvd_drill.py"),
+    "qualification-kit": ("docs/safety-manual.md", "SECURITY.md", "tools/qualification_kit.py",
+                          "tools/salus_evidence.py", "tools/salus_regulatory.py",
+                          "tools/salus_sbom_provenance.py", "tests/prototype/test_qualification_kit.py"),
     "p4-pacs": ("tools/p4_pacs.py", "tests/prototype/test_p4_pacs.py"),
+    "dicom-mwl-acceptance": (PROCESSOR, "examples/dicom_mwl/", "tests/dicom/test_mwl_acceptance.py"),
+    "dicom-stgcmt-acceptance": (PROCESSOR, "examples/dicom_stgcmt/", "tests/dicom/test_stgcmt_acceptance.py"),
+    "fhir-ig-acceptance": (PROCESSOR, "examples/fhir_ig_validator/", "tests/prototype/test_fhir_ig_acceptance.py"),
+    "volume-3d-acceptance": (PROCESSOR, "examples/volume_3d_measure/", "tests/prototype/test_volume_3d_acceptance.py"),
+    "target-approval-contract": ("review/g2-coverage/plan.json", "review/target-approval/macos-arm64/", "tests/g2/test_target_approval_contract.py"),
+    "dicom-mpps-acceptance": (PROCESSOR, "examples/dicom_mpps/", "tests/dicom/test_mpps_acceptance.py"),
+    "fhirpath-subset-acceptance": (PROCESSOR, "examples/fhirpath_subset/", "tests/prototype/test_fhirpath_acceptance.py"),
+    "fhir-r5-compat-acceptance": (PROCESSOR, "examples/fhir_r5_compat/", "tests/prototype/test_fhir_r5_acceptance.py"),
+    "process-env-time-io": (PROCESSOR, "tests/prototype/test_process_env_time_io.py"),
+    "filesystem-io": (PROCESSOR, "tests/prototype/test_filesystem_io.py"),
+    "ergonomics-text-dx": (PROCESSOR, "tests/prototype/test_ergonomics_text_dx.py"),
+    "map-and-json": (PROCESSOR, "tests/prototype/test_map_and_json.py"),
+    "native-extern-c": (PROCESSOR, "tests/prototype/test_native_extern_c.py"),
+    "general-net-and-stdlib": (PROCESSOR, "stdlib/", "tests/prototype/test_general_net_and_stdlib.py"),
+    "sqlite-and-gateway-live": (PROCESSOR, "stdlib/", "tests/prototype/test_sqlite_and_gateway_live.py"),
+    "rt-pool-abi": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "tests/prototype/test_rt_pool_abi.py"),
+    "rt-tls-http-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_tls_http_abi.py"),
+    "rt-framing-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_framing_abi.py"),
+    "rt-db-crash-recovery": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_db_crash_recovery.py"),
+    "rt-observability-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_observability_abi.py"),
+    "rt-pacs-bridge-abi": (PROCESSOR, "runtime/", "stdlib/", "docs/runtime/", "tests/prototype/test_rt_pacs_bridge_abi.py"),
     "acceptance": (PROCESSOR, "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
@@ -247,7 +274,7 @@ FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "fronte
                "g2-prototype", "g2-linux-evidence-contract", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
                "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
                "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit",
-               "p4-pacs", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
+               "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
 SKIP_REASONS = {"changed": "바뀐 경로가 이 단계의 입력에 없다", "fast": "빠른 검증(--fast)에 넣지 않은 단계다"}
 
@@ -930,6 +957,27 @@ def full_stages(binary):
     yield "cvd-drill", "unittest", py + ["tests/prototype/test_cvd_drill.py"], None
     yield "qualification-kit", "unittest", py + ["tests/prototype/test_qualification_kit.py"], None
     yield "p4-pacs", "unittest", py + ["tests/prototype/test_p4_pacs.py"], None
+    yield "dicom-mwl-acceptance", "unittest", py + ["tests/dicom/test_mwl_acceptance.py", str(binary)], None
+    yield "dicom-stgcmt-acceptance", "unittest", py + ["tests/dicom/test_stgcmt_acceptance.py", str(binary)], None
+    yield "fhir-ig-acceptance", "unittest", py + ["tests/prototype/test_fhir_ig_acceptance.py", str(binary)], None
+    yield "volume-3d-acceptance", "unittest", py + ["tests/prototype/test_volume_3d_acceptance.py", str(binary)], None
+    yield "target-approval-contract", "unittest", py + ["tests/g2/test_target_approval_contract.py"], None
+    yield "dicom-mpps-acceptance", "unittest", py + ["tests/dicom/test_mpps_acceptance.py", str(binary)], None
+    yield "fhirpath-subset-acceptance", "unittest", py + ["tests/prototype/test_fhirpath_acceptance.py", str(binary)], None
+    yield "fhir-r5-compat-acceptance", "unittest", py + ["tests/prototype/test_fhir_r5_acceptance.py", str(binary)], None
+    yield "process-env-time-io", "unittest", py + ["tests/prototype/test_process_env_time_io.py", str(binary)], None
+    yield "filesystem-io", "unittest", py + ["tests/prototype/test_filesystem_io.py", str(binary)], None
+    yield "ergonomics-text-dx", "unittest", py + ["tests/prototype/test_ergonomics_text_dx.py", str(binary)], None
+    yield "map-and-json", "unittest", py + ["tests/prototype/test_map_and_json.py", str(binary)], None
+    yield "native-extern-c", "unittest", py + ["tests/prototype/test_native_extern_c.py", str(binary)], None
+    yield "general-net-and-stdlib", "unittest", py + ["tests/prototype/test_general_net_and_stdlib.py", str(binary)], None
+    yield "sqlite-and-gateway-live", "unittest", py + ["tests/prototype/test_sqlite_and_gateway_live.py", str(binary)], None
+    yield "rt-pool-abi", "unittest", py + ["tests/prototype/test_rt_pool_abi.py", str(binary)], None
+    yield "rt-tls-http-abi", "unittest", py + ["tests/prototype/test_rt_tls_http_abi.py", str(binary)], None
+    yield "rt-framing-abi", "unittest", py + ["tests/prototype/test_rt_framing_abi.py", str(binary)], None
+    yield "rt-db-crash-recovery", "unittest", py + ["tests/prototype/test_rt_db_crash_recovery.py", str(binary)], None
+    yield "rt-observability-abi", "unittest", py + ["tests/prototype/test_rt_observability_abi.py", str(binary)], None
+    yield "rt-pacs-bridge-abi", "unittest", py + ["tests/prototype/test_rt_pacs_bridge_abi.py", str(binary)], None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
     yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),

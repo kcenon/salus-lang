@@ -32,6 +32,12 @@ public:
 
     bool owns(Type type) const { return module_.owns(type); }
 
+    Index extern_id(const std::string& name) const {
+        for (Index i = 0; i < module_.externs.size(); ++i)
+            if (module_.externs[i].name == name) return i;
+        return none;
+    }
+
     Type lower(const detail::Type& type, Position pos) {
         using detail::Kind;
         switch (type.kind) {
@@ -51,7 +57,9 @@ public:
         }
         case Kind::Bytes:
         case Kind::TcpListener:
-        case Kind::TcpStream: {
+        case Kind::TcpStream:
+        case Kind::Terminal:
+        case Kind::StrMap: {
             const auto [it, added] = resources_.try_emplace(type.kind, module_.structures.size());
             if (added) module_.structures.emplace_back();
             return {Type::Struct, it->second};
@@ -1517,9 +1525,10 @@ private:
         case K::Assign: {
             const Expr& target = e.args.front();
             const bool field = target.kind == K::Field;
+            const bool indexed = target.kind == K::Index;
             const auto& checked = analysis_.exprs.at(&target);
-            const Index local = field ? none : *scope.find(target.text);
-            const Type bound = field ? types_.lower(checked.type, target.pos) : fn_.slots.at(local);
+            const Index local = (field || indexed) ? none : *scope.find(target.text);
+            const Type bound = (field || indexed) ? types_.lower(checked.type, target.pos) : fn_.slots.at(local);
             const Index left = e.text == "=" ? none : expression(target, scope);
             Index value = expression(e.args[1], scope);
             if (!live_) return none;
@@ -1531,6 +1540,11 @@ private:
             if (field) {
                 const Index receiver = expression(target.args.front(), scope, true);
                 fn_.code[append(Op::StoreField, e.pos, none, {receiver, value})].target = checked.field_index;
+            } else if (indexed) {
+                const Index receiver = expression(target.args.front(), scope, true);
+                const Index index = expression(target.args[1], scope);
+                if (!live_) return none;
+                append(Op::VecSet, e.pos, none, {receiver, index, value});
             } else {
                 if (types_.owns(bound)) append(Op::Drop, e.pos, none, {local});
                 append(Op::Bind, e.pos, local, {value});
@@ -1859,6 +1873,15 @@ private:
             case B::TextFieldCount: op = Op::TextFieldCount; break;
             case B::TextByteLen: op = Op::TextByteLen; break;
             case B::TextContainsOnly: op = Op::TextContainsOnly; break;
+            case B::TextTrim: op = Op::TextTrim; break;
+            case B::TextContains: op = Op::TextContains; break;
+            case B::TextStartsWith: op = Op::TextStartsWith; break;
+            case B::TextEndsWith: op = Op::TextEndsWith; break;
+            case B::TextReplace: op = Op::TextReplace; break;
+            case B::TextParseI32Ok: op = Op::TextParseIntOk; break;
+            case B::TextParseI32: op = Op::TextParseIntValue; break;
+            case B::TextParseI64Ok: op = Op::TextParseIntOk; break;
+            case B::TextParseI64: op = Op::TextParseIntValue; break;
             case B::FromAbsolute:
                 // 검사된 비율 수량은 이미 한 번 평가되었다.
                 // 정확한 변환은 캐스트가 사용하는 것과 같은 Scale이다.
@@ -1868,15 +1891,24 @@ private:
                 if (meta.number == 1.0 && meta.offset == 0.0) return args.front();
                 op = Op::Scale;
                 break;
-            case B::None: op = Op::Call; break;
+            case B::None:
+                op = !meta.extern_callee.empty() ? Op::ExternCall : Op::Call;
+                break;
             default: unsupported(e.pos, "this built-in function");
             }
         }
         const Index dst = slot(type, op == Op::Field || op == Op::IndexArray || op == Op::VecIndex);
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
         if (op == Op::LiveIo) i.integer = static_cast<std::int32_t>(meta.live_op);
+        if (meta.builtin == B::TextParseI32Ok || meta.builtin == B::TextParseI32) i.integer = 3;
+        if (meta.builtin == B::TextParseI64Ok || meta.builtin == B::TextParseI64) i.integer = 4;
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
         if (op == Op::MakeRange) i.integer = is_inclusive_range(e.text);
+        if (op == Op::ExternCall) {
+            const Index id = types_.extern_id(meta.extern_callee);
+            if (id == none) unsupported(e.pos, "unknown extern \"C\" function");
+            i.target = id;
+        }
         if (op == Op::Call) {
             remember_call_requirements(fn_, e, meta);
             i.target = ids_.at(meta.callee);
@@ -1966,6 +1998,13 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         }
     }
     Types types(module, ids, declarations);
+    for (const auto& [name, sig] : analysis.extern_functions) {
+        Module::ExternDecl decl;
+        decl.name = name;
+        for (const auto& p : sig.params) decl.params.push_back(types.lower(p, Position{}));
+        decl.result = types.lower(sig.result, Position{});
+        module.externs.push_back(std::move(decl));
+    }
     module.live_io = analysis.live_io;
     module.effectful_functions = analysis.effectful_functions;
     if (debug && module.live_io)

@@ -1,0 +1,81 @@
+// 런타임 없는(freestanding) 임베디드 PID 온도 제어 커널 진입점이다.
+// 힙 객체(struct/str), io::println, trace::audit, 태스크, 패닉을 전혀 쓰지 않으므로
+// `salus emit-llvm --no-salus-runtime` 으로 libsalus_rt.a 없이 독립 링크되는 실행 파일을 만들 수 있다.
+module embedded_pid.main;
+
+import pid.gains;
+import pid.clamp;
+import pid.step;
+
+// 4틱 폐루프 시뮬레이션을 실행하고 모든 안전 불변식이 성립하면 0, 아니면 1을 반환한다.
+//   Tick 1: 35.0 C -> 가온 시작 (양수 듀티율)
+//   Tick 2: 36.8 C -> 목표 37.0 C 근접
+//   Tick 3: 39.0 C -> 과온 임계 38.5 C 초과 (듀티 0%, 적분 0.0 초기화)
+//   Tick 4: 36.5 C -> 정상 복귀 (가온 재개)
+fn run_cycle() -> i32 {
+    let sp = 37.0;
+    let dt = 0.5;
+
+    let i1 = step::next_integral(0.0, sp, 35.0, dt);
+    let d1 = step::compute_duty(0.0, 0.0, sp, 35.0, dt);
+    let e1 = sp - 35.0;
+
+    let i2 = step::next_integral(i1, sp, 36.8, dt);
+    let d2 = step::compute_duty(i1, e1, sp, 36.8, dt);
+    let e2 = sp - 36.8;
+
+    let i3 = step::next_integral(i2, sp, 39.0, dt);
+    let d3 = step::compute_duty(i2, e2, sp, 39.0, dt);
+    let e3 = sp - 39.0;
+
+    let d4 = step::compute_duty(i3, e3, sp, 36.5, dt);
+
+    if d1 <= 0.0 || d2 < 0.0 || d3 != 0.0 || i3 != 0.0 || d4 <= 0.0 {
+        return 1;
+    }
+    0
+}
+
+// --no-salus-runtime 진입점이다. 런타임 아카이브 없이 순수 스칼라 계산만 수행하고 종료한다.
+fn main() -> i32 {
+    run_cycle()
+}
+
+#[test]
+#[verifies("REQ-PID-001")]
+fn warming_produces_positive_duty() {
+    let duty = step::compute_duty(0.0, 0.0, 37.0, 35.0, 0.5);
+    assert(duty > 50.0);
+    assert(duty <= 100.0);
+}
+
+#[test]
+#[verifies("REQ-PID-002")]
+fn saturation_and_anti_windup_hold() {
+    let i_next = step::next_integral(24.0, 37.0, 20.0, 1.0);
+    let duty = step::compute_duty(24.0, 5.0, 37.0, 20.0, 1.0);
+    assert(i_next == gains::incubator_integral_limit());
+    assert(duty == gains::incubator_max_duty());
+    assert(clamp::clamp_duty(-15.0, 100.0) == 0.0);
+}
+
+#[test]
+#[verifies("REQ-PID-003")]
+#[verifies("RC-PID-OVERTEMP")]
+fn overtemp_forces_zero_duty_and_clears_integral() {
+    let i_next = step::next_integral(12.0, 37.0, 38.6, 0.5);
+    let duty = step::compute_duty(12.0, 1.0, 37.0, 38.6, 0.5);
+    assert(duty == 0.0);
+    assert(i_next == 0.0);
+}
+
+#[test]
+#[verifies("REQ-PID-003")]
+#[verifies("RC-PID-SAFE-STEP")]
+fn invalid_timestep_fails_safe_to_zero() {
+    let i_next = step::next_integral(5.0, 37.0, 35.0, 0.0);
+    let duty = step::compute_duty(5.0, 1.0, 37.0, 35.0, 0.0);
+    assert(duty == 0.0);
+    assert(i_next == 5.0);
+    assert(run_cycle() == 0);
+}

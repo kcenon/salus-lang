@@ -1,3 +1,6 @@
+// DICOM CT Image Storage(C-STORE) SCU/SCP 프로토콜 흐름 모듈이다.
+// 협상된 CT 전송 구문(Explicit/Implicit VR Little Endian)에 따라 필요 시 평면 변환을 수행해 송신하며,
+// 수신 측은 SOP Class·UID 일치와 데이터셋 구문을 검증한 뒤 PS3.10 파일 게시 후에만 성공 응답을 보낸다.
 module dicom.storage;
 
 import dicom.wire;

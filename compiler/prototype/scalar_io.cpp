@@ -184,6 +184,43 @@ bool text_contains_only(std::string_view value, std::string_view alphabet) {
     return true;
 }
 
+std::string_view text_trim(std::string_view value) {
+    const auto is_space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (!value.empty() && is_space(value.front())) value.remove_prefix(1);
+    while (!value.empty() && is_space(value.back())) value.remove_suffix(1);
+    return value;
+}
+
+bool text_contains(std::string_view value, std::string_view needle) {
+    return value.find(needle) != std::string_view::npos;
+}
+
+bool text_starts_with(std::string_view value, std::string_view prefix) {
+    return value.starts_with(prefix);
+}
+
+bool text_ends_with(std::string_view value, std::string_view suffix) {
+    return value.ends_with(suffix);
+}
+
+std::string text_replace(std::string_view value, std::string_view from, std::string_view to) {
+    if (from.empty()) return std::string(value);
+    std::string out;
+    out.reserve(value.size());
+    std::size_t pos = 0;
+    while (pos < value.size()) {
+        const auto found = value.find(from, pos);
+        if (found == std::string_view::npos) {
+            out.append(value.substr(pos));
+            break;
+        }
+        out.append(value.substr(pos, found - pos));
+        out.append(to);
+        pos = found + from.size();
+    }
+    return out;
+}
+
 std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::int32_t scalar_kind) {
     if (value.empty()) return std::nullopt;
     bool allow_negative = false;

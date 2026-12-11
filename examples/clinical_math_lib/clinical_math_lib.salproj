@@ -1,0 +1,6 @@
+// 임상 약동학·체표면적·신기능 계산 라이브러리 패키지다.
+// pk/*.sal 모듈은 main() 없는 라이브러리로 독립 검사(--library)하며,
+// 순수 스칼라 모듈 그래프이므로 `salus repl --engine native` 에 올려 대화형으로 호출·리로드할 수 있다.
+entry "demo.sal";
+checks ".";
+requirements "clinical_math_lib.requirements.txt";

@@ -1,0 +1,19 @@
+// 실제 파일시스템에서 SLVR 임상 리포트를 읽어 매직·길이·체크섬을 검증하는 CLI 진입점이다.
+// 표준 입력 1행: 검증할 파일 경로.
+module report_vault.verify_cli;
+
+import vault.storage;
+
+fn main() {
+    let path = storage::read_line_trimmed();
+    if path == "" {
+        io::println("invalid-input");
+        return;
+    }
+    let payload = storage::load_and_verify(path);
+    if payload == "" {
+        io::println("corrupt-or-missing");
+    } else {
+        io::println(f"verified {payload}");
+    }
+}

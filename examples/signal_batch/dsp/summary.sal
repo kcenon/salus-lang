@@ -1,0 +1,13 @@
+// 병렬 워커 풀에서 제출 순서대로 회수한 다중 채널 분석 결과를 요약하는 모듈이다.
+module dsp.summary;
+
+import dsp.detector;
+
+// 3개 채널(Routine PPG, Ward ECG, ICU ECG)의 진폭과 보정값으로 최종 배치 요약 문자열을 생성한다.
+#[req("REQ-SIG-003")]
+export fn format_batch(ppg_pp: i32, ward_pp: i32, icu_pp: i32, offset: i32) -> str {
+    let ppg_sev = detector::severity_label(detector::classify_amplitude(ppg_pp, offset));
+    let ward_sev = detector::severity_label(detector::classify_amplitude(ward_pp, offset));
+    let icu_sev = detector::severity_label(detector::classify_amplitude(icu_pp, offset));
+    f"batch ppg={ppg_pp}({ppg_sev}) ward={ward_pp}({ward_sev}) icu={icu_pp}({icu_sev}) offset={offset}"
+}

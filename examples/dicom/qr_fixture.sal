@@ -1,9 +1,14 @@
+// Study Root Query/Retrieve 실습용 합성 보관본(4개 CT PS3.10 파일) 생성기다.
+// Study 2개(2.25.902.1, 2.25.902.2), Series 3개(2.25.903.1~3), SOP Instance 4개(2.25.901.1~4)를
+// 지정한 디렉터리에 생성하고, qr_scp.sal 입력으로 바로 넘길 수 있게 경로를 한 줄씩 출력한다.
+// 실행: printf '/tmp/archive\nexplicit\n' | compiler/prototype/build/salus run --engine mir examples/dicom/qr_fixture.sal
 module qr_fixture;
 
 import dicom.wire;
 import dicom.dataset;
 
 fn main() {
+    // 출력 디렉터리와 전송 구문("explicit" 또는 "implicit")을 읽고 검증한다.
     let directory = wire::input_line();
     let syntax = wire::input_line();
     if directory == "" || (syntax != "explicit" && syntax != "implicit") {
@@ -12,6 +17,7 @@ fn main() {
     }
     let data = bytes::new(2048);
     let explicit = syntax == "explicit";
+    // 인스턴스 1·2는 Study 1 / Series 1, 인스턴스 3은 Study 1 / Series 2, 인스턴스 4는 Study 2 / Series 3에 배치한다.
     let indices: [i32; 4] = [1, 2, 3, 4];
     for index in indices {
         let study = if index < 4 {
@@ -36,11 +42,13 @@ fn main() {
         };
         let uid = f"2.25.901.{index}";
         let path = f"{directory}/{uid}.dcm";
+        // 각 계층(Study/Series/Image) 조회 키를 합성 환자와 검사 메타데이터로 채운다.
         let keys = dataset::FixtureKeys {
             study: f"2.25.902.{study}", series: f"2.25.903.{series}", patient_id: f"SYNTHETIC-{study}",
             patient_name: f"SYNTHETIC^QR{study}", study_date: f"2026010{study}", accession: f"QR{study}",
             series_number: f"{series_number}", instance_number: f"{instance_number}",
         };
+        // 버퍼를 비운 뒤 합성 CT 데이터셋을 작성하고 PS3.10 파일로 게시한다.
         bytes::clear(data);
         dataset::synthetic_ct_with_keys(data, explicit, uid, keys);
         let status = dataset::publish(path, data, explicit, uid);

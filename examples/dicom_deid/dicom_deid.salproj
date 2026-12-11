@@ -1,0 +1,10 @@
+// DICOM PS3.15 비식별화(De-identification) & Part 10 헤더 검증 예제 프로젝트다.
+// DICOM UID·SOP Class·Transfer Syntax 검증(text::contains_only, text::byte_len),
+// Phi 오염 추적을 이용한 환자 식별자 비노출 비식별화(PS3.15),
+// 선형 소유 Bytes 버퍼 기반 DICOM Part 10 프리앰블(128B 0x00 + "DICM") 인코딩·검증,
+// 그리고 trace::audit 인제스트 감사 로그를 한 프로젝트에서 시연한다.
+// 실행: compiler/prototype/build/salus run examples/dicom_deid/main.sal
+// 검증: compiler/prototype/build/salus verify examples/dicom_deid/dicom_deid.salproj
+entry "main.sal";                          // 시작 소스이자 deid.* 모듈의 뿌리다.
+checks ".";                                // deid/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "dicom_deid.requirements.txt"; // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.

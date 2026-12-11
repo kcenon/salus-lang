@@ -342,14 +342,22 @@ struct RuntimeUse {
     bool args_keep_text = false;
     bool live_call = false;
     bool live_task_options = false;
+    bool live_set_args = false;
     bool read_line = false;
     bool text_field = false;
     bool text_field_count = false;
     bool text_byte_len = false;
     bool text_contains_only = false;
+    bool text_trim = false;
+    bool text_contains = false;
+    bool text_starts_with = false;
+    bool text_ends_with = false;
+    bool text_replace = false;
     bool text_parse_int_ok = false;
     bool text_valid_code = false;
     bool text_parse_int_value = false;
+    bool text_cstr = false;
+    bool text_from_cstr = false;
 
     // 태스크 런타임 선언이다. 위치 인식 모듈에서는 `_at` 심볼이며, 행·열 앞에 파일 번호 i32가 하나 더 있다.
     // 위치와 그 뒤의 매개변수(잡 우선순위)가 모두 i32이므로 목록 끝에 i32를 하나 더한 선언과 같다.
@@ -447,16 +455,24 @@ struct RuntimeUse {
             {format_new, "declare ptr @salus_format_new()"},
             {format_append, "declare void @salus_format_append(ptr, i32, ptr, ptr, i64)"},
             {args_keep_text, "declare void @salus_args_keep_text(ptr, i32, ptr)"},
-            {live_call, "declare i32 @salus_live_call(i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, i32, i32)"},
+            {live_call, "declare i32 @salus_live_call(i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i32, i32)"},
             {live_task_options, "declare i32 @salus_live_task_options(i32, ptr)"},
+            {live_set_args, "declare void @salus_live_set_args(i32, ptr)"},
             {read_line, "declare ptr @salus_read_line()"},
             {text_field, "declare ptr @salus_text_field(ptr, ptr, i32)"},
             {text_field_count, "declare i32 @salus_text_field_count(ptr, ptr)"},
             {text_byte_len, "declare i32 @salus_text_byte_len(ptr)"},
             {text_contains_only, "declare i32 @salus_text_contains_only(ptr, ptr)"},
+            {text_trim, "declare ptr @salus_text_trim(ptr)"},
+            {text_contains, "declare i32 @salus_text_contains(ptr, ptr)"},
+            {text_starts_with, "declare i32 @salus_text_starts_with(ptr, ptr)"},
+            {text_ends_with, "declare i32 @salus_text_ends_with(ptr, ptr)"},
+            {text_replace, "declare ptr @salus_text_replace(ptr, ptr, ptr)"},
             {text_parse_int_ok, "declare i32 @salus_text_parse_int_ok(ptr, i32)"},
             {text_valid_code, "declare i32 @salus_text_valid_code(ptr, i32)"},
             {text_parse_int_value, "declare i64 @salus_text_parse_int_value(ptr, i32)"},
+            {text_cstr, "declare ptr @salus_text_cstr_alloc(ptr)\ndeclare void @salus_text_cstr_free(ptr)"},
+            {text_from_cstr, "declare ptr @salus_text_from_cstr(ptr)"},
         };
         bool any = false;
         for (const auto& [used, text] : declarations) {
@@ -1063,6 +1079,21 @@ private:
         case Op::TextContainsOnly:
             text_call(ins, "@salus_text_contains_only", ctx_.runtime.text_contains_only, Type::Bool, {Type::Text, Type::Text});
             return;
+        case Op::TextTrim:
+            text_call(ins, "@salus_text_trim", ctx_.runtime.text_trim, Type::Text, {Type::Text});
+            return;
+        case Op::TextContains:
+            text_call(ins, "@salus_text_contains", ctx_.runtime.text_contains, Type::Bool, {Type::Text, Type::Text});
+            return;
+        case Op::TextStartsWith:
+            text_call(ins, "@salus_text_starts_with", ctx_.runtime.text_starts_with, Type::Bool, {Type::Text, Type::Text});
+            return;
+        case Op::TextEndsWith:
+            text_call(ins, "@salus_text_ends_with", ctx_.runtime.text_ends_with, Type::Bool, {Type::Text, Type::Text});
+            return;
+        case Op::TextReplace:
+            text_call(ins, "@salus_text_replace", ctx_.runtime.text_replace, Type::Text, {Type::Text, Type::Text, Type::Text});
+            return;
         case Op::CodeValid: {
             ctx_.runtime.text_valid_code = true;
             const Index text_slot = arg(ins, 0);
@@ -1255,6 +1286,7 @@ private:
         }
         case Op::VecLen:
         case Op::VecPush:
+        case Op::VecSet:
         case Op::VecElement:
         case Op::VecIndex:
         case Op::VecRemove:
@@ -1367,6 +1399,48 @@ private:
         case Op::Distance:
             distance(ins);
             return;
+        case Op::ExternCall: {
+            const auto& ext = ctx_.module.externs.at(ins.target);
+            if (ins.args.size() != ext.params.size()) invalid("extern call arity mismatch");
+            std::string args;
+            std::vector<std::string> allocated_cstrs;
+            for (Index i = 0; i < ext.params.size(); ++i) {
+                if (i > 0) args += ", ";
+                const Type pt = ext.params[i];
+                std::string val = load(arg(ins, i));
+                if (pt == Type::Text) {
+                    ctx_.runtime.text_cstr = true;
+                    const std::string cptr = temp();
+                    line(cptr + " = call ptr @salus_text_cstr_alloc(ptr " + val + ")");
+                    allocated_cstrs.push_back(cptr);
+                    args += "ptr " + cptr;
+                } else {
+                    args += llvm_type(pt) + ' ' + val;
+                }
+            }
+            const auto free_cstrs = [&] {
+                for (const std::string& cptr : allocated_cstrs) {
+                    line("call void @salus_text_cstr_free(ptr " + cptr + ")");
+                }
+            };
+            if (ext.result == Type::Unit) {
+                line("call void @" + ext.name + "(" + args + ")");
+                free_cstrs();
+            } else if (ext.result == Type::Text) {
+                ctx_.runtime.text_from_cstr = true;
+                const std::string raw = temp();
+                line(raw + " = call ptr @" + ext.name + "(" + args + ")");
+                free_cstrs();
+                const std::string wrapped = throwing_call("ptr", "@salus_text_from_cstr", "ptr " + raw);
+                assign(ins.dst, Type::Text, wrapped, true);
+            } else {
+                const std::string res = temp();
+                line(res + " = call " + llvm_type(ext.result) + " @" + ext.name + "(" + args + ")");
+                free_cstrs();
+                store(ins.dst, ext.result, res);
+            }
+            return;
+        }
         case Op::Call:
             call(ins);
             return;
@@ -1903,6 +1977,34 @@ private:
             if (slot_type(src) != Type::I32) invalid("vector retain index type mismatch");
             ctx_.runtime.vector_retain = true;
             line("call void @salus_vector_retain_keep(ptr " + object + ", i32 " + load(src) + ")");
+            return;
+        }
+        if (ins.op == Op::VecSet) {
+            const Index idx_slot = arg(ins, 1);
+            const Index val_slot = arg(ins, 2);
+            if (slot_type(idx_slot) != Type::I32 || slot_type(val_slot) != element)
+                invalid("vector set operand type mismatch");
+            const std::string index = load(idx_slot);
+            const std::string length = vector_length(object);
+            const std::string in_bounds = temp();
+            line(in_bounds + " = icmp ult i32 " + index + ", " + length);
+            check(in_bounds, ins.pos, "panic.index", vector_index_error);
+            const std::string cell = owned_cell(object, index);
+            const std::string next = load(val_slot);
+            std::string old;
+            if (owns_type(element) || is_counted(element)) {
+                old = temp();
+                line(old + " = load ptr, ptr " + cell);
+            }
+            if (is_counted(element)) retain(next, element);
+            hit("mir.bind", ins.pos);
+            line("store " + llvm_type(element) + ' ' + next + ", ptr " + cell);
+            if (owns_type(element)) {
+                clear(val_slot);
+                drop_owned(old);
+            } else if (is_counted(element)) {
+                release(old, element);
+            }
             return;
         }
         const bool reject = ins.op == Op::VecRetainReject;
@@ -2447,16 +2549,22 @@ private:
         std::array<std::string, 4> scalars{"0", "0", "0", "0"};
         std::array<std::string, 2> resources{"null", "null"};
         std::string text = "null";
+        std::string extra = "null";
+        bool has_text = false;
         for (Index i = 0; i < ins.args.size(); ++i) {
             const Index source = arg(ins, i);
             const Type type = slot_type(source);
             if (type == Type::I32) scalars.at(i) = load(source);
-            else if (type == Type::Text) text = load(source);
+            else if (type == Type::Text) {
+                if (!has_text) { text = load(source); has_text = true; }
+                else extra = load(source);
+            }
             else if (owns_type(type)) resources.at(i) = load(source);
             else invalid("binary I/O operand type mismatch");
         }
         const bool resource_result = ins.dst != none && owns_type(slot_type(ins.dst));
         const bool text_result = ins.dst != none && slot_type(ins.dst) == Type::Text;
+        const bool i64_result = ins.dst != none && slot_type(ins.dst) == Type::I64;
         std::string output = "null";
         if (resource_result) {
             const std::string previous = load(ins.dst);
@@ -2468,14 +2576,16 @@ private:
             clear(ins.dst);
             release(previous, Type::Text);
             output = slot_name(ins.dst);
+        } else if (i64_result) {
+            output = slot_name(ins.dst);
         }
         std::string args = "i32 " + std::to_string(ins.integer);
         for (const auto& scalar : scalars) args += ", i32 " + scalar;
         for (const auto& resource : resources) args += ", ptr " + resource;
-        args += ", ptr " + text + ", ptr " + output + ", ptr " +
+        args += ", ptr " + text + ", ptr " + extra + ", ptr " + output + ", ptr " +
                 ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos);
         const std::string result = throwing_call("i32", "@salus_live_call", args);
-        if (ins.dst != none && !resource_result && !text_result) store(ins.dst, Type::I32, result);
+        if (ins.dst != none && !resource_result && !text_result && !i64_result) store(ins.dst, Type::I32, result);
     }
 
     // 텍스트 피연산자는 호출 동안 빌려진다. 텍스트 결과는 새 참조 하나를 가진다.
@@ -2903,6 +3013,10 @@ void emit_recordable_main(const Context& ctx, bool result, const RunOptions& opt
     const std::string table = emit_source_table(ctx, out);
     (module.result_main ? runtime.native_main_result : runtime.native_main) = true;
     out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
+    if (module.live_io) {
+        runtime.live_set_args = true;
+        out << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
+    }
     out << "  %status = call i32 @salus_native_main" << (module.result_main ? "_result" : "")
         << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", " << table
         << ", i32 " << schedule_order(options) << ", " << template_args(ctx, recording) << ")\n";
@@ -2939,15 +3053,26 @@ void emit_main(const Context& ctx, bool result, std::ostream& out) {
     // 예외 기반 모듈(구조체나 동적 텍스트)은 프레임이 풀리고 해제된 뒤
     // salus_try_main에서 Salus 패닉을 잡는다.
     const bool guarded = ctx.owning;
-    if (guarded) out << "define internal i32 " << kEntryThunk;
-    else out << "define i32 @main";
-    out << "()" << ctx.attributes << " {\nentry:\n";
+    if (guarded) out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
+    else if (module.live_io) {
+        runtime.live_set_args = true;
+        out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n"
+            << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
+    } else {
+        out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
+    }
     const auto status = emit_entry_call(ctx, out);
     emit_entry_report(ctx, result, status, out);
     out << "  ret i32 " << (module.result_main ? status : "0") << "\n}\n\n";
     if (!guarded) return;
     runtime.try_main = true;
-    out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
+    if (module.live_io) {
+        runtime.live_set_args = true;
+        out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n"
+            << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
+    } else {
+        out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
+    }
     out << "  %status = call i32 @salus_try_main(ptr " << kEntryThunk << ")\n";
     out << "  ret i32 %status\n}\n";
 }
@@ -3146,6 +3271,8 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
             if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
             if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField ||
+                ins.op == Op::TextTrim || ins.op == Op::TextReplace ||
+                (ins.op == Op::ExternCall && ins.dst != none && function.slots.at(ins.dst) == Type::Text) ||
                 (ins.op == Op::LiveIo && ins.dst != none && function.slots.at(ins.dst) == Type::Text))
                 dynamic_text = true;
         }
@@ -3195,6 +3322,16 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     ir << "\n";
     pool.emit(ir);
     runtime.emit(ir);
+    for (const auto& ext : module.externs) {
+        ir << "declare " << (ext.result == Type::Unit ? "void" : ext.result == Type::Text ? "ptr" : llvm_type(ext.result))
+           << " @" << ext.name << '(';
+        for (std::size_t i = 0; i < ext.params.size(); ++i) {
+            if (i > 0) ir << ", ";
+            ir << (ext.params[i] == Type::Text ? "ptr" : llvm_type(ext.params[i]));
+        }
+        ir << ")\n";
+    }
+    if (!module.externs.empty()) ir << '\n';
     ir << body.view();
 }
 

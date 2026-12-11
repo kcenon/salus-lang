@@ -3,25 +3,36 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <mutex>
 #include <utility>
 #include <vector>
 
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <cerrno>
+#include <csignal>
+#include <dirent.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
 
 namespace salus::live_io {
 namespace {
 
-constexpr std::int32_t max_buffer = 1024 * 1024;
-constexpr std::int32_t max_total_buffer = 8 * max_buffer;
+constexpr std::int32_t max_buffer = 16 * 1024 * 1024;
+constexpr std::int32_t max_total_buffer = 64 * 1024 * 1024;
 constexpr std::int32_t max_buffers = 128;
 std::atomic<std::int32_t> allocated_bytes{0};
 std::atomic<std::int32_t> allocated_buffers{0};
@@ -202,6 +213,93 @@ std::unique_ptr<Resource> connect(std::int32_t port, std::int32_t timeout, bool 
     return stream;
 }
 
+std::unique_ptr<Resource> listen_addr(std::string_view host, std::int32_t port) {
+    if (port < 0 || port > 65535) throw Error("TCP port must be in 0..65535");
+    if (host.empty() || host.size() > 255 || host.find('\0') != std::string_view::npos)
+        throw Error("TCP bind host is invalid");
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    addrinfo* result = nullptr;
+    const std::string host_str(host);
+    const std::string port_str = std::to_string(port);
+    if (::getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &result) != 0 || !result)
+        throw Error("cannot resolve TCP bind address");
+    struct AddrGuard {
+        addrinfo* ptr;
+        ~AddrGuard() { if (ptr) ::freeaddrinfo(ptr); }
+    } guard{result};
+    for (addrinfo* ai = result; ai != nullptr; ai = ai->ai_next) {
+        int raw = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (raw < 0) continue;
+        Fd fd = configure(Fd(raw));
+        const int reuse = 1;
+        (void)::setsockopt(fd.get(), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        if (::bind(fd.get(), ai->ai_addr, ai->ai_addrlen) < 0 || ::listen(fd.get(), 64) < 0) continue;
+        sockaddr_storage bound{};
+        socklen_t bound_len = sizeof(bound);
+        if (::getsockname(fd.get(), reinterpret_cast<sockaddr*>(&bound), &bound_len) < 0)
+            throw Error("cannot get bound TCP port");
+        std::int32_t actual_port = 0;
+        if (bound.ss_family == AF_INET)
+            actual_port = ntohs(reinterpret_cast<const sockaddr_in*>(&bound)->sin_port);
+        else if (bound.ss_family == AF_INET6)
+            actual_port = ntohs(reinterpret_cast<const sockaddr_in6*>(&bound)->sin6_port);
+        return std::make_unique<Socket>(Kind::Listener, std::move(fd), actual_port);
+    }
+    throw Error("cannot bind or listen on TCP address");
+}
+
+std::unique_ptr<Resource> connect_addr(std::string_view host, std::int32_t port, std::int32_t timeout, bool recover) {
+    if (port <= 0 || port > 65535) throw Error("TCP connect requires a port in 1..65535");
+    if (host.empty() || host.size() > 255 || host.find('\0') != std::string_view::npos)
+        throw Error("TCP connect host is invalid");
+    const auto end = deadline(timeout);
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* result = nullptr;
+    const std::string host_str(host);
+    const std::string port_str = std::to_string(port);
+    if (::getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &result) != 0 || !result) {
+        if (!recover) throw Error("cannot resolve TCP host");
+        auto stream = std::make_unique<Socket>(Kind::Stream, Fd(-1));
+        stream->failed = true;
+        stream->connect_status = io_error;
+        return stream;
+    }
+    struct AddrGuard {
+        addrinfo* ptr;
+        ~AddrGuard() { if (ptr) ::freeaddrinfo(ptr); }
+    } guard{result};
+    std::int32_t last_status = io_error;
+    for (addrinfo* ai = result; ai != nullptr; ai = ai->ai_next) {
+        int raw = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (raw < 0) continue;
+        Fd fd = configure(Fd(raw));
+        if (::connect(fd.get(), ai->ai_addr, ai->ai_addrlen) < 0) {
+            if (errno == ETIMEDOUT) { last_status = io_timeout; continue; }
+            if (errno != EINPROGRESS && errno != EINTR) { last_status = io_error; continue; }
+            const auto ready = wait_for(fd.get(), POLLOUT, end);
+            if (ready == io_timeout) { last_status = io_timeout; break; }
+            if (ready != 0) { last_status = io_error; continue; }
+            int so_err = 0;
+            socklen_t len = sizeof(so_err);
+            if (::getsockopt(fd.get(), SOL_SOCKET, SO_ERROR, &so_err, &len) < 0 || so_err != 0) {
+                last_status = (so_err == ETIMEDOUT) ? io_timeout : io_error;
+                continue;
+            }
+        }
+        return std::make_unique<Socket>(Kind::Stream, std::move(fd));
+    }
+    if (!recover) throw Error(last_status == io_timeout ? "TCP connect timed out" : "TCP connect failed");
+    auto stream = std::make_unique<Socket>(Kind::Stream, Fd(-1));
+    stream->failed = true;
+    stream->connect_status = last_status;
+    return stream;
+}
+
 // 한 번의 성공한 recv만 뒤에 붙인다. EOF나 기한 초과에서 임시로 늘린 영역을 버려
 // 앞선 읽기의 바이트와 부분 프레임이 호출자 버퍼에 그대로 남게 한다.
 std::int32_t read(Socket& stream, Buffer& buffer, std::int32_t count, std::int32_t timeout) {
@@ -370,16 +468,515 @@ std::int32_t publish_file(std::string_view path, const Buffer& bytes) {
     }
     return io_error;
 }
+
+std::int32_t write_file_atomic(std::string_view path, const Buffer& bytes) {
+    if (!valid_file_path(path)) return io_error;
+    const auto slash = path.rfind('/');
+    const auto directory_name = slash == std::string_view::npos ? "." :
+        slash == 0 ? "/" : std::string(path.substr(0, slash));
+    const auto name = std::string(path.substr(slash == std::string_view::npos ? 0 : slash + 1));
+    if (name.empty() || name == "." || name == "..") return io_error;
+    const Fd directory(::open(directory_name.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC));
+    if (directory.get() < 0) return io_error;
+
+    static std::atomic<std::uint64_t> sequence{0};
+    for (int tries = 0; tries < 64; ++tries) {
+        const auto temporary = ".salus-write-" + std::to_string(::getpid()) + "-" +
+                               std::to_string(sequence.fetch_add(1));
+        if (temporary == name) continue;
+        Fd file(::openat(directory.get(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644));
+        if (file.get() < 0) {
+            if (errno == EEXIST) continue;
+            return io_error;
+        }
+        struct RemoveTemporary {
+            int directory;
+            const std::string& name;
+            bool active = true;
+            ~RemoveTemporary() { if (active) ::unlinkat(directory, name.c_str(), 0); }
+        } cleanup{directory.get(), temporary};
+
+        std::size_t written = 0;
+        while (written < bytes.data.size()) {
+            const auto size = ::write(file.get(), bytes.data.data() + written, bytes.data.size() - written);
+            if (size > 0) written += static_cast<std::size_t>(size);
+            else if (size == 0 || errno != EINTR) return io_error;
+        }
+        if (::fsync(file.get()) < 0 || !file.close()) return io_error;
+        if (::renameat(directory.get(), temporary.c_str(), directory.get(), name.c_str()) < 0) return io_error;
+        cleanup.active = false;
+        if (::fsync(directory.get()) < 0) return io_error;
+        return static_cast<std::int32_t>(written);
+    }
+    return io_error;
+}
+
+std::int32_t append_file(std::string_view path, const Buffer& bytes) {
+    if (!valid_file_path(path)) return io_error;
+    Fd file(::open(std::string(path).c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0644));
+    if (file.get() < 0) return io_error;
+    std::size_t written = 0;
+    while (written < bytes.data.size()) {
+        const auto size = ::write(file.get(), bytes.data.data() + written, bytes.data.size() - written);
+        if (size > 0) written += static_cast<std::size_t>(size);
+        else if (size == 0 || errno != EINTR) return io_error;
+    }
+    if (::fsync(file.get()) < 0 || !file.close()) return io_error;
+    return static_cast<std::int32_t>(written);
+}
+
+std::int32_t file_exists(std::string_view path) {
+    if (!valid_file_path(path)) return io_error;
+    struct stat info{};
+    if (::lstat(std::string(path).c_str(), &info) == 0) return 1;
+    return (errno == ENOENT || errno == ENOTDIR) ? 0 : io_error;
+}
+
+std::int64_t file_size(std::string_view path) {
+    if (!valid_file_path(path)) return -1;
+    struct stat info{};
+    if (::lstat(std::string(path).c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return -1;
+    return static_cast<std::int64_t>(info.st_size);
+}
+
+std::int32_t remove_file(std::string_view path) {
+    if (!valid_file_path(path)) return io_error;
+    return ::unlink(std::string(path).c_str()) == 0 ? 0 : io_error;
+}
+
+std::int32_t mkdir_all(std::string_view path) {
+    if (!valid_file_path(path)) return io_error;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path), ec);
+    return ec ? io_error : 0;
+}
+
+std::string list_dir(std::string_view path) {
+    if (!valid_file_path(path)) throw Error("invalid directory path");
+    DIR* dir = ::opendir(std::string(path).c_str());
+    if (!dir) throw Error("cannot open directory");
+    struct DirGuard {
+        DIR* ptr;
+        ~DirGuard() { if (ptr) ::closedir(ptr); }
+    } guard{dir};
+    std::vector<std::string> entries;
+    while (struct dirent* entry = ::readdir(dir)) {
+        const std::string_view name(entry->d_name);
+        if (name == "." || name == "..") continue;
+        entries.emplace_back(name);
+    }
+    std::sort(entries.begin(), entries.end());
+    std::string out;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (i > 0) out.push_back('\n');
+        out += entries[i];
+    }
+    return out;
+}
+
+std::atomic<bool> term_resized{false};
+
+void handle_sigwinch(int) {
+    term_resized.store(true, std::memory_order_relaxed);
+}
+
+bool write_raw_stdout(const char* data, std::size_t size) {
+    std::size_t written = 0;
+    while (written < size) {
+        const auto n = ::write(STDOUT_FILENO, data + written, size - written);
+        if (n > 0) written += static_cast<std::size_t>(n);
+        else if (n == 0 || errno != EINTR) return false;
+    }
+    return true;
+}
+
+struct TerminalSession : Resource {
+    TerminalSession() : Resource(Kind::Terminal) {
+        if (!::isatty(STDIN_FILENO) || !::isatty(STDOUT_FILENO))
+            throw Error("term::open requires an interactive TTY on stdin and stdout");
+        if (::tcgetattr(STDIN_FILENO, &saved_) != 0)
+            throw Error("term::open failed to read terminal attributes");
+        struct termios raw = saved_;
+        raw.c_iflag &= ~static_cast<tcflag_t>(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+        raw.c_lflag &= ~static_cast<tcflag_t>(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+        raw.c_cflag &= ~static_cast<tcflag_t>(CSIZE | PARENB);
+        raw.c_cflag |= CS8;
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        if (::tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0)
+            throw Error("term::open failed to enter raw mode");
+
+        struct sigaction sa{};
+        sa.sa_handler = handle_sigwinch;
+        sigemptyset(&sa.sa_mask);
+        if (::sigaction(SIGWINCH, &sa, &prev_winch_) == 0) has_winch_ = true;
+        term_resized.store(false, std::memory_order_relaxed);
+
+        // 대체 화면 진입 + 커서 숨김 + 화면 소거 + 커서 홈
+        static constexpr std::string_view enter_seq = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H";
+        write_raw_stdout(enter_seq.data(), enter_seq.size());
+        active_ = true;
+    }
+
+    ~TerminalSession() override { restore(); }
+
+    void restore() noexcept {
+        if (!active_) return;
+        static constexpr std::string_view leave_seq = "\x1b[0m\x1b[?25h\x1b[?1049l";
+        write_raw_stdout(leave_seq.data(), leave_seq.size());
+        (void)::tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_);
+        if (has_winch_) (void)::sigaction(SIGWINCH, &prev_winch_, nullptr);
+        active_ = false;
+    }
+
+    std::int32_t cols() const {
+        struct winsize ws{};
+        if (::ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+            return std::clamp<std::int32_t>(ws.ws_col, 1, 1000);
+        return 80;
+    }
+
+    std::int32_t rows() const {
+        struct winsize ws{};
+        if (::ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0)
+            return std::clamp<std::int32_t>(ws.ws_row, 1, 500);
+        return 24;
+    }
+
+    std::int32_t write_buffer(const Buffer& buffer) const {
+        if (buffer.data.empty()) return 0;
+        const bool ok = write_raw_stdout(reinterpret_cast<const char*>(buffer.data.data()), buffer.data.size());
+        return ok ? static_cast<std::int32_t>(buffer.data.size()) : -1;
+    }
+
+    std::int32_t read_event(std::int32_t timeout_ms) const {
+        if (term_resized.exchange(false, std::memory_order_relaxed)) return 2000;
+        const int clamped = std::clamp<std::int32_t>(timeout_ms, 0, 60000);
+        struct pollfd pfd{STDIN_FILENO, POLLIN, 0};
+        const int ready = ::poll(&pfd, 1, clamped);
+        if (ready < 0) {
+            if (errno == EINTR && term_resized.exchange(false, std::memory_order_relaxed)) return 2000;
+            return 0;
+        }
+        if (ready == 0) return 0;
+
+        unsigned char first = 0;
+        const auto got = ::read(STDIN_FILENO, &first, 1);
+        if (got <= 0) return -1;
+
+        if (first == 0x03) return 1099; // Ctrl-C
+        if (first == 0x0d || first == 0x0a) return 1001; // Enter
+        if (first == 0x09) return 1003; // Tab
+        if (first == 0x7f || first == 0x08) return 1004; // Backspace
+        if (first == 0x1b) {
+            struct pollfd esc_pfd{STDIN_FILENO, POLLIN, 0};
+            if (::poll(&esc_pfd, 1, 25) <= 0) return 1002; // standalone Esc
+            unsigned char b1 = 0;
+            if (::read(STDIN_FILENO, &b1, 1) <= 0 || b1 != '[') return 1002;
+            if (::poll(&esc_pfd, 1, 25) <= 0) return 1002;
+            unsigned char b2 = 0;
+            if (::read(STDIN_FILENO, &b2, 1) <= 0) return 1002;
+            if (b2 == 'A') return 1010; // Up
+            if (b2 == 'B') return 1011; // Down
+            if (b2 == 'D') return 1012; // Left
+            if (b2 == 'C') return 1013; // Right
+            if ((b2 == '5' || b2 == '6') && ::poll(&esc_pfd, 1, 25) > 0) {
+                unsigned char b3 = 0;
+                if (::read(STDIN_FILENO, &b3, 1) > 0 && b3 == '~')
+                    return b2 == '5' ? 1020 : 1021; // PgUp / PgDn
+            }
+            return 1002;
+        }
+        if (first >= 32 && first <= 126) return static_cast<std::int32_t>(first);
+        return 0;
+    }
+
+private:
+    struct termios saved_{};
+    struct sigaction prev_winch_{};
+    bool has_winch_ = false;
+    bool active_ = false;
+};
+
+std::unique_ptr<Resource> open_terminal() {
+    return std::make_unique<TerminalSession>();
+}
 #endif
+
+struct StrMapResource : Resource {
+    static constexpr std::size_t max_entries = 65536;
+    StrMapResource() : Resource(Kind::StrMap) {}
+    std::map<std::string, std::string> entries;
+};
+
+namespace json_impl {
+
+constexpr int max_depth = 32;
+
+struct Value {
+    enum class Type { Null, Bool, Int, Float, String, Array, Object } type = Type::Null;
+    bool boolean = false;
+    std::int64_t integer = 0;
+    std::string str;
+    std::vector<Value> arr;
+    std::map<std::string, Value> obj;
+};
+
+class Parser {
+public:
+    explicit Parser(std::string_view src) : src_(src) {}
+
+    bool parse(Value& out) {
+        skip_ws();
+        if (!parse_value(out, 0)) return false;
+        skip_ws();
+        return pos_ == src_.size();
+    }
+
+private:
+    void skip_ws() {
+        while (pos_ < src_.size()) {
+            const char c = src_[pos_];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') ++pos_;
+            else break;
+        }
+    }
+
+    bool parse_value(Value& out, int depth) {
+        if (depth > max_depth || pos_ >= src_.size()) return false;
+        const char c = src_[pos_];
+        if (c == '{') return parse_object(out, depth + 1);
+        if (c == '[') return parse_array(out, depth + 1);
+        if (c == '"') {
+            out.type = Value::Type::String;
+            return parse_string(out.str);
+        }
+        if (c == 't' && src_.substr(pos_).starts_with("true")) {
+            pos_ += 4;
+            out.type = Value::Type::Bool;
+            out.boolean = true;
+            return true;
+        }
+        if (c == 'f' && src_.substr(pos_).starts_with("false")) {
+            pos_ += 5;
+            out.type = Value::Type::Bool;
+            out.boolean = false;
+            return true;
+        }
+        if (c == 'n' && src_.substr(pos_).starts_with("null")) {
+            pos_ += 4;
+            out.type = Value::Type::Null;
+            return true;
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) return parse_number(out);
+        return false;
+    }
+
+    bool parse_string(std::string& out) {
+        if (pos_ >= src_.size() || src_[pos_] != '"') return false;
+        ++pos_;
+        out.clear();
+        while (pos_ < src_.size()) {
+            const unsigned char ch = static_cast<unsigned char>(src_[pos_++]);
+            if (ch == '"') return true;
+            if (ch < 0x20) return false;
+            if (ch != '\\') {
+                out.push_back(static_cast<char>(ch));
+                continue;
+            }
+            if (pos_ >= src_.size()) return false;
+            const char esc = src_[pos_++];
+            switch (esc) {
+            case '"': out.push_back('"'); break;
+            case '\\': out.push_back('\\'); break;
+            case '/': out.push_back('/'); break;
+            case 'b': out.push_back('\b'); break;
+            case 'f': out.push_back('\f'); break;
+            case 'n': out.push_back('\n'); break;
+            case 'r': out.push_back('\r'); break;
+            case 't': out.push_back('\t'); break;
+            case 'u': {
+                if (pos_ + 4 > src_.size()) return false;
+                std::uint32_t cp = 0;
+                for (int i = 0; i < 4; ++i) {
+                    const char h = src_[pos_++];
+                    cp <<= 4;
+                    if (h >= '0' && h <= '9') cp |= static_cast<std::uint32_t>(h - '0');
+                    else if (h >= 'a' && h <= 'f') cp |= static_cast<std::uint32_t>(h - 'a' + 10);
+                    else if (h >= 'A' && h <= 'F') cp |= static_cast<std::uint32_t>(h - 'A' + 10);
+                    else return false;
+                }
+                if (cp < 0x80) {
+                    out.push_back(static_cast<char>(cp));
+                } else if (cp < 0x800) {
+                    out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                } else {
+                    out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                }
+                break;
+            }
+            default: return false;
+            }
+        }
+        return false;
+    }
+
+    bool parse_number(Value& out) {
+        const std::size_t start = pos_;
+        if (src_[pos_] == '-') ++pos_;
+        if (pos_ >= src_.size()) return false;
+        if (src_[pos_] == '0') {
+            ++pos_;
+        } else if (src_[pos_] >= '1' && src_[pos_] <= '9') {
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+        } else {
+            return false;
+        }
+        bool is_float = false;
+        if (pos_ < src_.size() && src_[pos_] == '.') {
+            is_float = true;
+            ++pos_;
+            if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') return false;
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+        }
+        if (pos_ < src_.size() && (src_[pos_] == 'e' || src_[pos_] == 'E')) {
+            is_float = true;
+            ++pos_;
+            if (pos_ < src_.size() && (src_[pos_] == '+' || src_[pos_] == '-')) ++pos_;
+            if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') return false;
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+        }
+        if (is_float) {
+            out.type = Value::Type::Float;
+            return true;
+        }
+        std::int64_t val = 0;
+        const auto token = src_.substr(start, pos_ - start);
+        const auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), val);
+        if (ec != std::errc{} || end != token.data() + token.size()) return false;
+        out.type = Value::Type::Int;
+        out.integer = val;
+        return true;
+    }
+
+    bool parse_array(Value& out, int depth) {
+        ++pos_; // '['
+        out.type = Value::Type::Array;
+        skip_ws();
+        if (pos_ < src_.size() && src_[pos_] == ']') { ++pos_; return true; }
+        for (;;) {
+            Value elem;
+            if (!parse_value(elem, depth)) return false;
+            out.arr.push_back(std::move(elem));
+            skip_ws();
+            if (pos_ >= src_.size()) return false;
+            if (src_[pos_] == ']') { ++pos_; return true; }
+            if (src_[pos_] != ',') return false;
+            ++pos_;
+            skip_ws();
+        }
+    }
+
+    bool parse_object(Value& out, int depth) {
+        ++pos_; // '{'
+        out.type = Value::Type::Object;
+        skip_ws();
+        if (pos_ < src_.size() && src_[pos_] == '}') { ++pos_; return true; }
+        for (;;) {
+            std::string key;
+            if (!parse_string(key)) return false;
+            skip_ws();
+            if (pos_ >= src_.size() || src_[pos_] != ':') return false;
+            ++pos_;
+            skip_ws();
+            Value val;
+            if (!parse_value(val, depth)) return false;
+            out.obj.insert_or_assign(std::move(key), std::move(val));
+            skip_ws();
+            if (pos_ >= src_.size()) return false;
+            if (src_[pos_] == '}') { ++pos_; return true; }
+            if (src_[pos_] != ',') return false;
+            ++pos_;
+            skip_ws();
+        }
+    }
+
+    std::string_view src_;
+    std::size_t pos_ = 0;
+};
+
+const Value* lookup_path(const Value& root, std::string_view path) {
+    if (path.empty()) return nullptr;
+    const Value* cur = &root;
+    while (!path.empty()) {
+        if (cur->type != Value::Type::Object) return nullptr;
+        const auto dot = path.find('.');
+        const auto seg = dot == std::string_view::npos ? path : path.substr(0, dot);
+        const auto it = cur->obj.find(std::string(seg));
+        if (it == cur->obj.end()) return nullptr;
+        cur = &it->second;
+        if (dot == std::string_view::npos) break;
+        path.remove_prefix(dot + 1);
+    }
+    return cur;
+}
+
+std::string escape_string(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                static constexpr char hex[] = "0123456789abcdef";
+                out += "\\u00";
+                out.push_back(hex[(c >> 4) & 0xF]);
+                out.push_back(hex[c & 0xF]);
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+} // namespace json_impl
+
+struct ProgramArgsState {
+    std::mutex mutex;
+    std::vector<std::string> args;
+};
+
+ProgramArgsState& program_args_state() {
+    static auto* const state = new ProgramArgsState();
+    return *state;
+}
 
 } // namespace
 
-Result call(Op op, const Scalars& ints, const Resources& objects, std::string_view text) {
+void set_program_args(std::vector<std::string> args) {
+    auto& state = program_args_state();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.args = std::move(args);
+}
+
+Result call(Op op, const Scalars& ints, const Resources& objects, std::string_view text, std::string_view extra) {
     switch (op) {
     case Op::BytesNew:
     case Op::BytesFromText: {
         const auto limit = ints[op == Op::BytesNew ? 0 : 1];
-        if (limit < 0 || limit > max_buffer) throw Error("binary buffer capacity must be in 0..1048576");
+        if (limit < 0 || limit > max_buffer) throw Error("binary buffer capacity must be in 0..16777216");
         if (text.size() > static_cast<std::size_t>(limit)) throw Error("text exceeds binary buffer capacity");
         return {0, std::make_unique<Buffer>(limit, text)};
     }
@@ -406,13 +1003,125 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
     case Op::BytesClear:
         resource<Buffer>(objects[0], Kind::Bytes).data.clear();
         return {};
+    case Op::EnvArgCount: {
+        auto& state = program_args_state();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        return {static_cast<std::int32_t>(state.args.size()), {}};
+    }
+    case Op::EnvArg: {
+        auto& state = program_args_state();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (ints[0] < 0 || static_cast<std::size_t>(ints[0]) >= state.args.size())
+            throw Error("program argument index out of bounds");
+        return {0, {}, state.args[static_cast<std::size_t>(ints[0])]};
+    }
+    case Op::EnvHas: {
+        if (text.empty()) throw Error("environment variable name must not be empty");
+        const std::string key(text);
+        return {std::getenv(key.c_str()) != nullptr ? 1 : 0, {}};
+    }
+    case Op::EnvGet: {
+        if (text.empty()) throw Error("environment variable name must not be empty");
+        const std::string key(text);
+        const char* value = std::getenv(key.c_str());
+        return {0, {}, value ? std::string(value) : std::string{}};
+    }
+    case Op::IoEprintln: {
+        std::cerr.write(text.data(), static_cast<std::streamsize>(text.size())).put('\n');
+        std::cerr.flush();
+        return {};
+    }
+    case Op::TimeNowUnixMs: {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+        return {0, {}, {}, static_cast<std::int64_t>(ms), true};
+    }
+    case Op::TimeMonotonicMs: {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+        return {0, {}, {}, static_cast<std::int64_t>(ms), true};
+    }
+    case Op::MapNew:
+        return {0, std::make_unique<StrMapResource>()};
+    case Op::MapSet: {
+        auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        if (m.size() >= StrMapResource::max_entries && !m.contains(std::string(text)))
+            throw Error("StrMap capacity exceeded");
+        m.insert_or_assign(std::string(text), std::string(extra));
+        return {};
+    }
+    case Op::MapGet: {
+        const auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        const auto it = m.find(std::string(text));
+        return {0, {}, it != m.end() ? it->second : std::string{}};
+    }
+    case Op::MapHas: {
+        const auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        return {m.contains(std::string(text)) ? 1 : 0, {}};
+    }
+    case Op::MapRemove: {
+        auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        return {m.erase(std::string(text)) > 0 ? 1 : 0, {}};
+    }
+    case Op::MapLen: {
+        const auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        return {static_cast<std::int32_t>(m.size()), {}};
+    }
+    case Op::MapKeys: {
+        const auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        std::string out;
+        bool first = true;
+        for (const auto& [k, _] : m) {
+            if (!first) out.push_back('\n');
+            first = false;
+            out += k;
+        }
+        return {0, {}, std::move(out)};
+    }
+    case Op::JsonValid: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        return {parser.parse(root) ? 1 : 0, {}};
+    }
+    case Op::JsonHas: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) return {0, {}};
+        return {json_impl::lookup_path(root, extra) != nullptr ? 1 : 0, {}};
+    }
+    case Op::JsonGetStr: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) throw Error("invalid JSON document");
+        const auto* node = json_impl::lookup_path(root, extra);
+        if (!node) throw Error("JSON path not found");
+        if (node->type != json_impl::Value::Type::String) throw Error("JSON value is not a string");
+        return {0, {}, node->str};
+    }
+    case Op::JsonGetI64: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) throw Error("invalid JSON document");
+        const auto* node = json_impl::lookup_path(root, extra);
+        if (!node) throw Error("JSON path not found");
+        if (node->type != json_impl::Value::Type::Int) throw Error("JSON value is not an integer");
+        return {0, {}, {}, node->integer, true};
+    }
+    case Op::JsonEscape:
+        return {0, {}, json_impl::escape_string(text)};
 #ifndef _WIN32
     case Op::Listen: return {0, listen(ints[0])};
+    case Op::ListenAddr: return {0, listen_addr(text, ints[1])};
     case Op::Port: return {resource<Socket>(objects[0], Kind::Listener).port, {}};
     case Op::Accept: return {0, accept(resource<Socket>(objects[0], Kind::Listener), ints[1])};
     case Op::Connect:
     case Op::TryConnect:
         return {0, connect(ints[0], ints[1], op == Op::TryConnect)};
+    case Op::ConnectAddr:
+    case Op::TryConnectAddr:
+        return {0, connect_addr(text, ints[1], ints[2], op == Op::TryConnectAddr)};
     case Op::ConnectStatus:
         return {resource<Socket>(objects[0], Kind::Stream).connect_status, {}};
     case Op::Read: return {read(resource<Socket>(objects[0], Kind::Stream),
@@ -421,8 +1130,28 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
                                   resource<Buffer>(objects[1], Kind::Bytes), ints[2]), {}};
     case Op::FileRead: return {read_file(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
     case Op::FilePublishNew: return {publish_file(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
+    case Op::FileWrite: return {write_file_atomic(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
+    case Op::FileAppend: return {append_file(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
+    case Op::FileExists: return {file_exists(text), {}};
+    case Op::FileSize: return {0, {}, {}, file_size(text), true};
+    case Op::FileRemove: return {remove_file(text), {}};
+    case Op::FsMkdirAll: return {mkdir_all(text), {}};
+    case Op::FsListDir: return {0, {}, list_dir(text)};
+    case Op::TermIsTty:
+        return {isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) ? 1 : 0, {}};
+    case Op::TermOpen:
+        return {0, open_terminal()};
+    case Op::TermCols:
+        return {resource<TerminalSession>(objects[0], Kind::Terminal).cols(), {}};
+    case Op::TermRows:
+        return {resource<TerminalSession>(objects[0], Kind::Terminal).rows(), {}};
+    case Op::TermWrite:
+        return {resource<TerminalSession>(objects[0], Kind::Terminal)
+                    .write_buffer(resource<Buffer>(objects[1], Kind::Bytes)), {}};
+    case Op::TermReadEvent:
+        return {resource<TerminalSession>(objects[0], Kind::Terminal).read_event(ints[1]), {}};
 #else
-    default: throw Error("loopback TCP is supported on macOS and Linux");
+    default: throw Error("loopback TCP and terminal I/O are supported on macOS and Linux");
 #endif
     }
     throw std::logic_error("unknown binary I/O operation");

@@ -79,10 +79,12 @@ enum class Op {
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     DevBreakpointIf, DevTrace, Supervise,
-    Call, Print, Format, Audit, Guard, Branch, Jump, Return,
-    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly, TextParseIntOk, TextParseIntValue, CodeValid,
+    Call, ExternCall, Print, Format, Audit, Guard, Branch, Jump, Return,
+    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
+    TextTrim, TextContains, TextStartsWith, TextEndsWith, TextReplace,
+    TextParseIntOk, TextParseIntValue, CodeValid,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
-    VecLen, VecPush, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
+    VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는
@@ -290,6 +292,12 @@ struct Module {
     std::map<std::pair<std::uint32_t, std::string>, std::string> inferred_results{};
     TextParameters returned_text{};
     FunctionNames effectful_functions{};
+    struct ExternDecl {
+        std::string name;
+        std::vector<Type> params;
+        Type result = Type::Unit;
+    };
+    std::vector<ExternDecl> externs{};
 
     EntryKind entry_kind() const {
         return result_main ? EntryKind::Checked : functions.at(entry).result == Type::I32 ? EntryKind::I32 : EntryKind::Unit;
@@ -505,7 +513,8 @@ private:
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
                   const NativeRecording* recording = nullptr, bool release = false,
-                  const std::string& target_triple = {}, const std::string& sysroot = {});
+                  const std::string& target_triple = {}, const std::string& sysroot = {},
+                  const std::vector<std::string>& link_flags = {});
 
 struct NativeTestOutput { int status; std::string out, err; };
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,

@@ -1,0 +1,76 @@
+// SLVR(Salus Vault Report) 바이너리 아카이브 인코딩·디코딩 및 변조 탐지 모듈이다.
+// 레이아웃:
+//   [0..3]  매직 바이트 "SLVR" (0x53, 0x4C, 0x56, 0x52)
+//   [4]     포맷 버전 (1)
+//   [5..6]  페이로드 길이 (Big-Endian 16비트, 1..4096)
+//   [7..N]  페이로드 본문 바이트
+//   [N+1]   헤더+본문 전체에 대한 8비트 가산 체크섬
+module vault.format;
+
+import vault.checksum;
+
+const MAX_REPORT_BYTES: i32 = 4096;
+
+const FORMAT_VERSION: i32 = 1;
+
+// 평문 임상 리포트를 SLVR 바이너리 봉투로 직렬화해 out 버퍼에 쓴다.
+#[req("REQ-VLT-001")]
+export fn pack_report(payload: str, out: &mut Bytes) -> bool {
+    let size = text::byte_len(payload);
+    if size <= 0 || size > MAX_REPORT_BYTES {
+        return false;
+    }
+    let raw = bytes::from_text(payload, size);
+    bytes::clear(out);
+    // 매직 "SLVR" + 버전 1
+    bytes::push(out, 83);
+    bytes::push(out, 76);
+    bytes::push(out, 86);
+    bytes::push(out, 82);
+    bytes::push(out, FORMAT_VERSION);
+    // Big-Endian 16비트 길이
+    let hi = size / 256;
+    let lo = checksum::mod_u8(size);
+    bytes::push(out, hi);
+    bytes::push(out, lo);
+    for idx in 0..size {
+        bytes::push(out, bytes::get(raw, idx));
+    }
+    bytes::drop(raw);
+    let header_and_body = bytes::len(out);
+    let sum = checksum::compute(out, header_and_body);
+    bytes::push(out, sum);
+    true
+}
+
+// SLVR 바이너리 봉투의 매직·버전·길이·체크섬을 모두 검증하고 본문 문자열을 복원한다.
+// 1바이트라도 변조되거나 잘렸으면 빈 문자열("")을 반환해 손상된 임상 기록 사용을 차단한다.
+#[req("REQ-VLT-002")]
+#[risk_control("RC-VLT-TAMPER-DETECT", hazard = "HAZ-VLT-CORRUPT-RECORD")]
+export fn unpack_report(buf: &mut Bytes) -> str {
+    let total = bytes::len(buf);
+    if total < 9 || total > MAX_REPORT_BYTES + 8 {
+        return "";
+    }
+    if bytes::get(buf, 0) != 83 || bytes::get(buf, 1) != 76 || bytes::get(buf, 2) != 86 || bytes::get(buf, 3) != 82 {
+        return "";
+    }
+    if bytes::get(buf, 4) != FORMAT_VERSION {
+        return "";
+    }
+    let declared_len = bytes::get(buf, 5) * 256 + bytes::get(buf, 6);
+    if declared_len <= 0 || declared_len + 8 != total {
+        return "";
+    }
+    let expected = checksum::compute(buf, total - 1);
+    if bytes::get(buf, total - 1) != expected {
+        return "";
+    }
+    let body = bytes::new(declared_len);
+    for idx in 0..declared_len {
+        bytes::push(body, bytes::get(buf, 7 + idx));
+    }
+    let text_out = bytes::to_text(body);
+    bytes::drop(body);
+    text_out
+}
