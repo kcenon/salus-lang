@@ -1,0 +1,97 @@
+module salus.datetime;
+
+fn pad2(v: i32) -> str {
+    if v < 10 { return f"0{v}"; }
+    return f"{v}";
+}
+
+fn pad4(v: i32) -> str {
+    if v < 10 { return f"000{v}"; }
+    if v < 100 { return f"00{v}"; }
+    if v < 1000 { return f"0{v}"; }
+    return f"{v}";
+}
+
+export fn is_leap_year(year: i32) -> bool {
+    return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+}
+
+export fn days_in_month(year: i32, month: i32) -> i32 {
+    if month == 2 {
+        return if is_leap_year(year) { 29 } else { 28 };
+    }
+    if month == 4 || month == 6 || month == 9 || month == 11 {
+        return 30;
+    }
+    return 31;
+}
+
+export fn days_from_civil(year: i32, month: i32, day: i32) -> i64 {
+    var y: i64 = year as i64;
+    let m: i64 = month as i64;
+    let d: i64 = day as i64;
+    if m <= 2 { y -= 1; }
+    let era: i64 = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe: i64 = y - era * 400;
+    let mp: i64 = if m > 2 { m - 3 } else { m + 9 };
+    let doy: i64 = (153 * mp + 2) / 5 + d - 1;
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+export fn unix_ms(year: i32, month: i32, day: i32, hour: i32, min: i32, sec: i32) -> i64 {
+    let days: i64 = days_from_civil(year, month, day);
+    let secs: i64 = days * 86400 + (hour as i64) * 3600 + (min as i64) * 60 + (sec as i64);
+    return secs * 1000;
+}
+
+export fn format_iso8601(year: i32, month: i32, day: i32, hour: i32, min: i32, sec: i32) -> str {
+    let y: str = pad4(year);
+    let mo: str = pad2(month);
+    let d: str = pad2(day);
+    let h: str = pad2(hour);
+    let mi: str = pad2(min);
+    let s: str = pad2(sec);
+    return f"{y}-{mo}-{d}T{h}:{mi}:{s}Z";
+}
+
+export fn format_dicom_da(year: i32, month: i32, day: i32) -> str {
+    let y: str = pad4(year);
+    let mo: str = pad2(month);
+    let d: str = pad2(day);
+    return f"{y}{mo}{d}";
+}
+
+export fn format_dicom_tm(hour: i32, min: i32, sec: i32) -> str {
+    let h: str = pad2(hour);
+    let mi: str = pad2(min);
+    let s: str = pad2(sec);
+    return f"{h}{mi}{s}";
+}
+
+export fn iso_date_to_dicom_da(iso_date: str) -> str {
+    let y: str = text::field(iso_date, "-", 0);
+    let m: str = text::field(iso_date, "-", 1);
+    let d: str = text::field(iso_date, "-", 2);
+    return f"{y}{m}{d}";
+}
+
+export fn iso_time_to_dicom_tm(iso_time: str) -> str {
+    let clean: str = text::replace(iso_time, "Z", "");
+    let h: str = text::field(clean, ":", 0);
+    let m: str = text::field(clean, ":", 1);
+    let s: str = text::field(clean, ":", 2);
+    return f"{h}{m}{s}";
+}
+
+export fn iso_datetime_to_unix_ms(iso: str) -> i64 {
+    let date_part: str = text::field(iso, "T", 0);
+    let time_part: str = text::replace(text::field(iso, "T", 1), "Z", "");
+    let year: i32 = text::parse_i32(text::field(date_part, "-", 0));
+    let month: i32 = text::parse_i32(text::field(date_part, "-", 1));
+    let day: i32 = text::parse_i32(text::field(date_part, "-", 2));
+    let hour: i32 = text::parse_i32(text::field(time_part, ":", 0));
+    let min: i32 = text::parse_i32(text::field(time_part, ":", 1));
+    let sec: i32 = text::parse_i32(text::field(time_part, ":", 2));
+    return unix_ms(year, month, day, hour, min, sec);
+}

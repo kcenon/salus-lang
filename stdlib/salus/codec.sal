@@ -1,0 +1,160 @@
+module salus.codec;
+
+export fn hex_nibble(n: u32) -> str {
+    let v: u32 = n & 15;
+    if v == 0 { return "0"; }
+    if v == 1 { return "1"; }
+    if v == 2 { return "2"; }
+    if v == 3 { return "3"; }
+    if v == 4 { return "4"; }
+    if v == 5 { return "5"; }
+    if v == 6 { return "6"; }
+    if v == 7 { return "7"; }
+    if v == 8 { return "8"; }
+    if v == 9 { return "9"; }
+    if v == 10 { return "a"; }
+    if v == 11 { return "b"; }
+    if v == 12 { return "c"; }
+    if v == 13 { return "d"; }
+    if v == 14 { return "e"; }
+    return "f";
+}
+
+export fn hex_encode_byte(b: u32) -> str {
+    let hi: str = hex_nibble((b >> 4) & 15);
+    let lo: str = hex_nibble(b & 15);
+    return f"{hi}{lo}";
+}
+
+export fn hex_encode_u32(v: u32) -> str {
+    let b0: str = hex_encode_byte((v >> 24) & 255);
+    let b1: str = hex_encode_byte((v >> 16) & 255);
+    let b2: str = hex_encode_byte((v >> 8) & 255);
+    let b3: str = hex_encode_byte(v & 255);
+    return f"{b0}{b1}{b2}{b3}";
+}
+
+export fn hex_encode_bytes(bytes: &Vec<u32>) -> str {
+    var out: str = "";
+    var i: i32 = 0;
+    let n: i32 = bytes.len();
+    while i < n {
+        let pair: str = hex_encode_byte(bytes[i]);
+        out = f"{out}{pair}";
+        i += 1;
+    }
+    return out;
+}
+
+export fn base64_char(idx: u32) -> str {
+    let c: u32 = idx & 63;
+    if c == 0 { return "A"; }
+    if c == 1 { return "B"; }
+    if c == 2 { return "C"; }
+    if c == 3 { return "D"; }
+    if c == 4 { return "E"; }
+    if c == 5 { return "F"; }
+    if c == 6 { return "G"; }
+    if c == 7 { return "H"; }
+    if c == 8 { return "I"; }
+    if c == 9 { return "J"; }
+    if c == 10 { return "K"; }
+    if c == 11 { return "L"; }
+    if c == 12 { return "M"; }
+    if c == 13 { return "N"; }
+    if c == 14 { return "O"; }
+    if c == 15 { return "P"; }
+    if c == 16 { return "Q"; }
+    if c == 17 { return "R"; }
+    if c == 18 { return "S"; }
+    if c == 19 { return "T"; }
+    if c == 20 { return "U"; }
+    if c == 21 { return "V"; }
+    if c == 22 { return "W"; }
+    if c == 23 { return "X"; }
+    if c == 24 { return "Y"; }
+    if c == 25 { return "Z"; }
+    if c == 26 { return "a"; }
+    if c == 27 { return "b"; }
+    if c == 28 { return "c"; }
+    if c == 29 { return "d"; }
+    if c == 30 { return "e"; }
+    if c == 31 { return "f"; }
+    if c == 32 { return "g"; }
+    if c == 33 { return "h"; }
+    if c == 34 { return "i"; }
+    if c == 35 { return "j"; }
+    if c == 36 { return "k"; }
+    if c == 37 { return "l"; }
+    if c == 38 { return "m"; }
+    if c == 39 { return "n"; }
+    if c == 40 { return "o"; }
+    if c == 41 { return "p"; }
+    if c == 42 { return "q"; }
+    if c == 43 { return "r"; }
+    if c == 44 { return "s"; }
+    if c == 45 { return "t"; }
+    if c == 46 { return "u"; }
+    if c == 47 { return "v"; }
+    if c == 48 { return "w"; }
+    if c == 49 { return "x"; }
+    if c == 50 { return "y"; }
+    if c == 51 { return "z"; }
+    if c == 52 { return "0"; }
+    if c == 53 { return "1"; }
+    if c == 54 { return "2"; }
+    if c == 55 { return "3"; }
+    if c == 56 { return "4"; }
+    if c == 57 { return "5"; }
+    if c == 58 { return "6"; }
+    if c == 59 { return "7"; }
+    if c == 60 { return "8"; }
+    if c == 61 { return "9"; }
+    if c == 62 { return "+"; }
+    return "/";
+}
+
+export fn base64_encode_bytes(bytes: &Vec<u32>) -> str {
+    var out: str = "";
+    var i: i32 = 0;
+    let n: i32 = bytes.len();
+    while i < n {
+        let b0: u32 = bytes[i] & 255;
+        let has1: bool = i + 1 < n;
+        let has2: bool = i + 2 < n;
+        let b1: u32 = if has1 { bytes[i + 1] & 255 } else { 0 };
+        let b2: u32 = if has2 { bytes[i + 2] & 255 } else { 0 };
+        let triple: u32 = (b0 << 16) | (b1 << 8) | b2;
+        let c0: str = base64_char((triple >> 18) & 63);
+        let c1: str = base64_char((triple >> 12) & 63);
+        let c2: str = if has1 { base64_char((triple >> 6) & 63) } else { "=" };
+        let c3: str = if has2 { base64_char(triple & 63) } else { "=" };
+        out = f"{out}{c0}{c1}{c2}{c3}";
+        i += 3;
+    }
+    return out;
+}
+
+export fn pack_be32(b0: u32, b1: u32, b2: u32, b3: u32) -> u32 {
+    return ((b0 & 255) << 24) | ((b1 & 255) << 16) | ((b2 & 255) << 8) | (b3 & 255);
+}
+
+export fn crc32_bytes(bytes: &Vec<u32>) -> u32 {
+    var crc: u32 = 0xFFFFFFFF;
+    var i: i32 = 0;
+    let n: i32 = bytes.len();
+    while i < n {
+        crc = crc ^ (bytes[i] & 255);
+        var bit: i32 = 0;
+        while bit < 8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320;
+            } else {
+                crc = crc >> 1;
+            }
+            bit += 1;
+        }
+        i += 1;
+    }
+    return ~crc;
+}
