@@ -1,0 +1,749 @@
+#include "engine_internal.hpp"
+#include "float_bounds.hpp"
+#include "modules.hpp"
+#include "spatial.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <limits>
+#include <utility>
+
+namespace salus::engine_detail {
+
+thread_local std::function<void()>* ast_panic_notifier = nullptr;
+
+bool is_dev_module_name(std::string_view mod) {
+    if (mod.empty()) return false;
+    std::size_t start = 0;
+    while (start <= mod.size()) {
+        const std::size_t dot = mod.find('.', start);
+        const std::string_view seg = dot == std::string_view::npos ? mod.substr(start) : mod.substr(start, dot - start);
+        if (seg == "dev" || seg == "test" || seg == "tests" || seg == "exp") return true;
+        if (dot == std::string_view::npos) break;
+        start = dot + 1;
+    }
+    return false;
+}
+
+[[noreturn]] void fail(Position pos, const char* code, std::string message) {
+    if (std::string_view(code) == "E_RUNTIME" && ast_panic_notifier && *ast_panic_notifier) {
+        auto notifier = std::move(*ast_panic_notifier);
+        *ast_panic_notifier = {};
+        notifier();
+    }
+    throw Diagnostic{pos, code, std::move(message)};
+}
+
+bool ascii_digit(char ch) { return ch >= '0' && ch <= '9'; }
+
+void validate_loinc(std::string_view code, Position pos) {
+    if (code.size() < 3 || code[code.size() - 2] != '-' || !ascii_digit(code.back()) ||
+        !std::ranges::all_of(code.substr(0, code.size() - 2), ascii_digit))
+        fail(pos, "E_TYPE", "a LOINC literal needs ASCII digits, a hyphen and one check digit");
+    // Regenstrief Mod 10 doubles every other body digit, starting from the right.
+    int remainder = code.back() - '0';
+    bool double_digit = true;
+    const auto body = code.substr(0, code.size() - 2);
+    for (auto it = body.rbegin(); it != body.rend(); ++it) {
+        int digit = *it - '0';
+        if (double_digit) {
+            digit *= 2;
+            if (digit > 9) digit -= 9;
+        }
+        remainder = (remainder + digit) % 10;
+        double_digit = !double_digit;
+    }
+    if (remainder != 0)
+        fail(pos, "E_TYPE", "a LOINC literal has an invalid Mod 10 check digit");
+}
+
+void validate_snomed(std::string_view code, Position pos) {
+    if (code.size() < 6 || code.size() > 18 || !std::ranges::all_of(code, ascii_digit))
+        fail(pos, "E_TYPE", "a SNOMED CT identifier needs 6 to 18 ASCII digits");
+    if (code.front() == '0')
+        fail(pos, "E_TYPE", "a SNOMED CT identifier cannot start with zero");
+    const auto partition = code.substr(code.size() - 3, 2);
+    if (partition != "00" && partition != "10")
+        fail(pos, "E_TYPE", "snomed! needs a concept SCTID (partition 00 or 10)");
+    // A long SCTID has an item identifier before the seven-digit namespace.
+    if (partition == "10" && code.size() < 11)
+        fail(pos, "E_TYPE", "an extension concept SCTID needs an item and a seven-digit namespace");
+
+    // Verhoeff validation in SNOMED CT Release File Specification §6.4.2.
+    static constexpr int multiply[10][10] = {
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
+        {1, 2, 3, 4, 0, 6, 7, 8, 9, 5},
+        {2, 3, 4, 0, 1, 7, 8, 9, 5, 6},
+        {3, 4, 0, 1, 2, 8, 9, 5, 6, 7},
+        {4, 0, 1, 2, 3, 9, 5, 6, 7, 8},
+        {5, 9, 8, 7, 6, 0, 4, 3, 2, 1},
+        {6, 5, 9, 8, 7, 1, 0, 4, 3, 2},
+        {7, 6, 5, 9, 8, 2, 1, 0, 4, 3},
+        {8, 7, 6, 5, 9, 3, 2, 1, 0, 4},
+        {9, 8, 7, 6, 5, 4, 3, 2, 1, 0},
+    };
+    static constexpr auto permutations = [] {
+        constexpr std::array step{1, 5, 7, 6, 2, 8, 3, 0, 9, 4};
+        std::array<std::array<int, 10>, 8> rows{};
+        rows[0] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+        for (std::size_t i = 1; i < rows.size(); ++i)
+            for (std::size_t j = 0; j < step.size(); ++j)
+                rows[i][j] = rows[i - 1][step[j]];
+        return rows;
+    }();
+    int check = 0;
+    std::size_t offset = 0;
+    for (auto digit = code.rbegin(); digit != code.rend(); ++digit, ++offset)
+        check = multiply[check][permutations[offset % permutations.size()][*digit - '0']];
+    if (check != 0)
+        fail(pos, "E_TYPE", "a SNOMED CT identifier has an invalid Verhoeff check digit");
+}
+
+std::optional<Kind> kcd_edition(std::string_view edition) {
+    if (edition == "8") return Kind::Kcd8Code;
+    if (edition == "9") return Kind::Kcd9Code;
+    return std::nullopt;
+}
+
+void validate_kcd(std::string_view code, Position pos) {
+    // Dot-separated 3- to 6-character categories in the KCD-8/9 classification.
+    const auto size = code.size();
+    if (size < 3 || size > 7 || code[0] < 'A' || code[0] > 'Z' ||
+        !ascii_digit(code[1]) || !ascii_digit(code[2]) ||
+        (size != 3 && (size < 5 || code[3] != '.' || !std::ranges::all_of(code.substr(4), ascii_digit))))
+        fail(pos, "E_TYPE", "a KCD literal needs an ASCII capital letter and two digits, optionally a dot and one to three digits");
+}
+
+bool is_space(char c) {
+    return std::isspace(static_cast<unsigned char>(c)) != 0;
+}
+
+bool is_word_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+}
+
+bool is_blank(std::string_view text) {
+    for (char c : text) {
+        if (!is_space(c)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 경로, 연산자 또는 타입 표기에서 의미 없는 공백을 제거한다.
+// 두 단어 문자 사이의 공백은 실제 경계이므로 공백 하나로 유지하며,
+// 따라서 `Point3<L ps>`가 `Point3<Lps>`로 합쳐지는 일은 없다.
+// 단위 텍스트는 절대 압축하지 않으며, 그대로 parse_unit에 전달한다.
+std::string compact(std::string_view text) {
+    std::string result;
+    result.reserve(text.size());
+    bool gap = false;
+    for (char c : text) {
+        if (is_space(c)) {
+            gap = true;
+            continue;
+        }
+        if (gap && !result.empty() && is_word_char(result.back()) && is_word_char(c)) {
+            result.push_back(' ');
+        }
+        gap = false;
+        result.push_back(c);
+    }
+    return result;
+}
+
+[[noreturn]] void fail_empty_unit(Position pos) {
+    fail(pos, "E_UNIT",
+         "empty unit brackets; write [1] for an explicit dimensionless quantity or omit the "
+         "brackets for a bare f64");
+}
+
+std::string position_text(Position pos) {
+    return std::to_string(pos.line) + ":" + std::to_string(pos.column);
+}
+
+std::string plural_arguments(std::size_t count) {
+    return std::to_string(count) + (count == 1 ? " argument" : " arguments");
+}
+
+// "Base<A,B>rest" 또는 "Base::<A,B>rest"를 구성 요소로 나눈다.
+// 표기에 제네릭 인자 목록이 없으면 false를 반환한다.
+bool split_generic(const std::string& spelling, std::string& base,
+                   std::vector<std::string>& params, std::string& rest) {
+    const auto open = spelling.find('<');
+    if (open == std::string::npos) {
+        return false;
+    }
+    const auto close = spelling.find('>', open);
+    if (close == std::string::npos) {
+        return false;
+    }
+    base = spelling.substr(0, open);
+    if (base.size() >= 2 && base.compare(base.size() - 2, 2, "::") == 0) {
+        base.erase(base.size() - 2);
+    }
+    params.clear();
+    const std::string inside = spelling.substr(open + 1, close - open - 1);
+    std::size_t start = 0;
+    while (true) {
+        const auto comma = inside.find(',', start);
+        params.push_back(inside.substr(start, comma == std::string::npos ? std::string::npos
+                                                                          : comma - start));
+        if (comma == std::string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    rest = spelling.substr(close + 1);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 타입
+// ---------------------------------------------------------------------------
+
+Type struct_type(const StructInfo& structure) {
+    Type t;
+    t.kind = structure.decl->range_type ? Kind::RangeValue : Kind::Struct;
+    t.structure = &structure;
+    return t;
+}
+
+bool is_enum(const Type& type) {
+    return type.kind == Kind::Struct && type.structure->decl->variants.has_value();
+}
+
+bool is_arc(const Type& type) {
+    return type.kind == Kind::Struct && type.structure->arc;
+}
+
+const Type& arc_receiver_type(const Type& receiver) {
+    const Type* type = &receiver;
+    while (is_arc(*type)) type = &type->structure->fields.front();
+    return *type;
+}
+
+const Type& leaf_type(const Type& type) {
+    const Type* t = &type;
+    while (t->kind == Kind::Array) t = t->element.get();
+    return *t;
+}
+
+bool is_live_handle(Kind kind) {
+    return kind == Kind::Bytes || kind == Kind::TcpListener || kind == Kind::TcpStream || kind == Kind::Terminal || kind == Kind::StrMap;
+}
+
+std::optional<Kind> live_handle_type(std::string_view name) {
+    if (name == "Bytes") return Kind::Bytes;
+    if (name == "TcpListener") return Kind::TcpListener;
+    if (name == "TcpStream") return Kind::TcpStream;
+    if (name == "Terminal") return Kind::Terminal;
+    if (name == "StrMap") return Kind::StrMap;
+    return std::nullopt;
+}
+
+bool is_owned(const Type& type) {
+    const auto& leaf = leaf_type(type);
+    if (leaf.kind == Kind::Phi && leaf.element) return is_owned(*leaf.element);
+    return leaf.owned_text || leaf.kind == Kind::Struct || leaf.kind == Kind::Cell || leaf.kind == Kind::Closure ||
+        is_live_handle(leaf.kind);
+}
+
+Type phi_type(Type inner) {
+    Type t;
+    t.kind = Kind::Phi;
+    if (inner.kind != Kind::Text || inner.owned_text || inner.text_view)
+        t.element = std::make_shared<const Type>(std::move(inner));
+    return t;
+}
+
+Type phi_inner(const Type& phi) {
+    if (phi.element) return *phi.element;
+    Type s;
+    s.kind = Kind::Text;
+    return s;
+}
+
+Type void_type() { return Type{}; }
+
+Type number_type(Unit unit, bool quantity) {
+    Type t;
+    t.kind = Kind::Number;
+    t.unit = std::move(unit);
+    t.quantity = quantity;
+    return t;
+}
+
+Type simple_type(Kind kind) {
+    Type t;
+    t.kind = kind;
+    return t;
+}
+
+Type owned_string_type() {
+    Type type = simple_type(Kind::Text);
+    type.owned_text = true;
+    return type;
+}
+
+Type string_view_type() {
+    Type type = simple_type(Kind::Text);
+    type.text_view = true;
+    return type;
+}
+
+// 분기마다 결과가 다른 소유자를 빌릴 수 있다. 뒤의 수명 검사는 가능한 출처를 모두 본다.
+void merge_text_loans(std::vector<TextLoan>& into, const std::vector<TextLoan>& from) {
+    for (const TextLoan& loan : from)
+        if (std::ranges::find(into, loan) == into.end()) into.push_back(loan);
+}
+
+Type point_type(Frame frame) {
+    Type t;
+    t.kind = Kind::Point;
+    t.frame = std::move(frame);
+    return t;
+}
+
+Type affine_type(Frame from, Frame to) {
+    Type t;
+    t.kind = Kind::Affine;
+    t.frame = from;
+    t.target = to;
+    return t;
+}
+
+Type array_type(Type element, std::int32_t length, Position pos) {
+    if (element.rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
+    Type t;
+    t.kind = Kind::Array;
+    t.rank = element.rank + 1;
+    t.element = std::make_shared<const Type>(std::move(element));
+    t.length = length;
+    return t;
+}
+
+bool is_unsigned_integer(Kind kind) {
+    return kind == Kind::UInt8 || kind == Kind::UInt16 || kind == Kind::UInt32;
+}
+
+bool ordered_scalar(Kind kind) {
+    return kind == Kind::Int32 || kind == Kind::Int64 || kind == Kind::Number || kind == Kind::Float32 || is_unsigned_integer(kind);
+}
+
+bool equatable(const Type& type) {
+    const Type* payload = &type;
+    while (is_option(*payload)) payload = &option_payload(*payload->structure);
+    return ordered_scalar(payload->kind) || payload->kind == Kind::Bool ||
+        payload->kind == Kind::Text || is_terminology_code(payload->kind) || payload->kind == Kind::JobPriority || payload->kind == Kind::RangeValue;
+}
+
+bool widens_to_i64(Kind kind) {
+    return kind == Kind::Int32 || kind == Kind::Int64 || is_unsigned_integer(kind);
+}
+
+bool is_i32_quantity(const Type& type) {
+    return type.kind == Kind::Int32 && type.quantity;
+}
+
+bool is_i64_quantity(const Type& type) {
+    return type.kind == Kind::Int64 && type.quantity;
+}
+
+const Type& duration_type() {
+    static const Type type = [] {
+        Type result = number_type(parse_unit("ns", Position{}), true);
+        result.kind = Kind::Int64;
+        return result;
+    }();
+    return type;
+}
+
+const Type* literal_context(const Type& t) {
+    return t.kind == Kind::Array || t.kind == Kind::Int64 || t.kind == Kind::Float32 ||
+        is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
+        (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
+        t.kind == Kind::Phi || (t.kind == Kind::Struct && t.structure->tuple) ? &t : nullptr;
+}
+
+bool same_type(const Type& a, const Type& b) {
+    if (a.kind != b.kind) {
+        return false;
+    }
+    switch (a.kind) {
+    case Kind::Number:
+        return a.unit == b.unit;
+    case Kind::Int32: case Kind::Int64: case Kind::Float32:
+        return a.quantity == b.quantity && a.unit == b.unit;
+    case Kind::Point:
+        return a.frame == b.frame;
+    case Kind::Affine:
+        return a.frame == b.frame && a.target == b.target;
+    case Kind::Array:
+        return a.length == b.length && same_type(*a.element, *b.element);
+    case Kind::Phi:
+        return same_type(phi_inner(a), phi_inner(b));
+    case Kind::PatientId:
+        return a.shared_structure == b.shared_structure;
+    case Kind::Closure:
+        return a.closure == b.closure && a.shared_structure == b.shared_structure;
+    case Kind::RangeValue:
+        return a.structure == b.structure;
+    case Kind::Struct:
+        if (a.shared_structure != b.shared_structure || a.exclusive_structure != b.exclusive_structure) return false;
+        if (a.structure == b.structure) return true;
+        if (a.structure->tuple || b.structure->tuple) {
+            return a.structure->tuple && b.structure->tuple &&
+                std::ranges::equal(a.structure->fields, b.structure->fields, [](const Type& x, const Type& y) {
+                    return same_type(x, y) && leaf_type(x).quantity == leaf_type(y).quantity &&
+                        leaf_type(x).owned_text == leaf_type(y).owned_text;
+                });
+        }
+        if (!(is_option(a) && is_option(b))) {
+            if (a.structure->result_kind != StructInfo::ResultKind::Concrete ||
+                b.structure->result_kind != StructInfo::ResultKind::Concrete) return false;
+            if (!same_type(result_error_type(*a.structure), result_error_type(*b.structure))) return false;
+        }
+        return std::ranges::equal(a.structure->variants.front().fields, b.structure->variants.front().fields,
+            [](const Type& x, const Type& y) {
+                return same_type(x, y) && leaf_type(x).quantity == leaf_type(y).quantity &&
+                       leaf_type(x).owned_text == leaf_type(y).owned_text;
+            });
+    default:
+        return true;
+    }
+}
+
+// 이미 같다고 알려진 두 타입을 결합하되, 어느 한쪽에서라도 양(quantity)인
+// 모든 무차원 수의 quantity 플래그를 유지한다.
+Type join_types(Type a, const Type& b) {
+    if (a.kind != b.kind) return a; // 다른 분기는 조기에 반환할 수 있다.
+    if (a.kind == Kind::Number) a.quantity = a.quantity || b.quantity;
+    if (a.kind == Kind::Text) {
+        a.owned_text |= b.owned_text;
+        a.text_view |= b.text_view;
+        merge_text_loans(a.text_loans, b.text_loans);
+    }
+    if (a.kind == Kind::Array && a.element != b.element) {
+        a.element = std::make_shared<const Type>(join_types(*a.element, *b.element));
+    }
+    return a;
+}
+
+bool is_protected(const Type& t) {
+    const Type& leaf = leaf_type(t);
+    if (leaf.kind == Kind::Struct) return leaf.structure->protected_fields;
+    return leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId;
+}
+
+std::string frame_name(const Frame& frame) {
+    if (frame.marker) return frame.marker->qualified_name;
+    return frame == Frame::Lps ? "Lps" : "Ras";
+}
+
+std::string frame_change(const Frame& from, const Frame& to, std::string_view instruction, std::string_view before_example) {
+    std::string message(instruction);
+    if (!from.marker && !to.marker)
+        message += std::string(before_example) + "`Affine::<" + frame_name(from) + "," + frame_name(to) +
+            ">::flip_xy() * point`";
+    return message;
+}
+
+std::string payload_spelling(const Type& type);
+
+std::string type_text(const Type& t) {
+    switch (t.kind) {
+    case Kind::RangeValue:
+        return t.structure->module.empty() ? t.structure->decl->name :
+            t.structure->module + "::" + t.structure->decl->name;
+    case Kind::Void:
+        return "void";
+    case Kind::Never:
+        return "never"; // 자신의 함수에서 반환하는 식의 내부 타입이다.
+    case Kind::Number:
+        if (!t.quantity && t.unit.symbols.empty()) {
+            return "f64";
+        }
+        return "f64[" + unit_text(t.unit) + "]";
+    case Kind::Float32:
+        return t.quantity ? "f32[" + unit_text(t.unit) + "]" : "f32";
+    case Kind::Int32:
+        return t.quantity ? "i32[" + unit_text(t.unit) + "]" : "i32";
+    case Kind::Int64: return t.quantity ? "i64[" + unit_text(t.unit) + "]" : "i64";
+    case Kind::UInt8: return "u8";
+    case Kind::UInt16: return "u16";
+    case Kind::UInt32: return "u32";
+    case Kind::Cell: return "Cell<i32>";
+    case Kind::CellRef: return "&Cell<i32>";
+    case Kind::Closure: return t.closure && t.closure->body.local ? "closure" : "move closure";
+    case Kind::Bytes: return "Bytes";
+    case Kind::TcpListener: return "TcpListener";
+    case Kind::TcpStream: return "TcpStream";
+    case Kind::Terminal: return "Terminal";
+    case Kind::StrMap: return "StrMap";
+    case Kind::Range:
+        return "Range<i32>";
+    case Kind::JobPriority:
+        return "task::Priority";
+    case Kind::Bool:
+        return "bool";
+    case Kind::Text:
+        return "str";
+    case Kind::LoincCode:
+        return "Code<Loinc>";
+    case Kind::SnomedCode:
+        return "Code<Snomed>";
+    case Kind::Kcd8Code:
+        return "Code<Kcd<8>>";
+    case Kind::Kcd9Code:
+        return "Code<Kcd<9>>";
+    case Kind::Point:
+        return "Point3<" + frame_name(t.frame) + ">";
+    case Kind::Affine:
+        return "Affine<" + frame_name(t.frame) + "," + frame_name(t.target) + ">";
+    case Kind::Phi:
+        return "Phi<" + (t.element ? type_text(*t.element) : std::string("str")) + ">";
+    case Kind::PatientId:
+        return t.shared_structure ? "&PatientId" : "PatientId";
+    case Kind::Array:
+        return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
+    case Kind::Struct: {
+        const std::string prefix = t.exclusive_structure ? "&mut " : t.shared_structure ? "&" : "";
+        if (t.structure->coordinate_marker && t.structure->coordinate_marker->local)
+            return prefix + t.structure->coordinate_marker->qualified_name;
+        // 가져온 모듈의 타입은 정의 모듈의 전체 이름을 붙인다. 이름이 같은 다른 선언과 진단에서 구별된다.
+        const auto& structure = *t.structure;
+        std::string spelling = prefix + (structure.module.empty() ? structure.decl->name
+                                       : structure.module + "::" + structure.decl->name);
+        if (structure.type_argument) spelling += "<" + payload_spelling(*structure.type_argument) + ">";
+        return spelling;
+    }
+    case Kind::Channel:
+        return "Channel<i32>";
+    case Kind::TaskScope:
+        return "task scope";
+    case Kind::Atomic:
+        return atomic_name;
+    }
+    return "?";
+}
+
+std::string payload_spelling(const Type& type) {
+    if (type.kind == Kind::Array)
+        return "[" + payload_spelling(*type.element) + "; " + std::to_string(type.length) + "]";
+    return type.owned_text ? "String" : type_text(type);
+}
+
+// 구조체·열거형 표기(`Name` 또는 `한정자::Name`)를 표기가 있는 위치에서 해석한다. 사용자 타입이 아니면
+// nullptr을 돌려주어 내장 타입 표기로 넘긴다. 다른 모듈의 비공개 타입처럼 잘못 쓴 이름은 직접 진단한다.
+Frame parse_frame(const std::string& name, Position pos, const NamedType& named) {
+    if (const auto* declaration = named(name, pos, TypeLookup::CoordinateFrame)) {
+        if (declaration->standard_frame) return *declaration->standard_frame;
+        if (!declaration->coordinate_marker)
+            fail(pos, "E_TYPE", "`" + name + "` is not a coordinate marker; declare it as `struct " +
+                 declaration->decl->name + ";`");
+        return Frame(declaration->coordinate_marker);
+    }
+    if (name == "Lps") {
+        return Frame::Lps;
+    }
+    if (name == "Ras") {
+        return Frame::Ras;
+    }
+    fail(pos, "E_TYPE",
+         "unknown coordinate frame `" + name + "`; use Lps, Ras or a declared marker struct");
+}
+
+void require_builtin_affine(const Frame& from, const Frame& to, Position pos) {
+    if (from.marker || to.marker)
+        fail(pos, "E_SPACE", "affine transforms are currently supported only between the built-in Lps and Ras frames");
+}
+
+// 함수·구조체 표의 키다. 시작 소스(0번)는 단일 파일 프로그램과 같은 이름을 쓴다. 가져온 모듈의 선언은
+// 소스 번호를 앞에 붙여, 같은 이름이 여러 모듈에 있어도 섞이지 않고 소스에서 직접 쓸 수도 없게 한다.
+std::string scoped_name(std::uint32_t file, std::string_view name) {
+    return file == 0 ? std::string(name) : std::to_string(file) + ":" + std::string(name);
+}
+
+// 타입 표기를 파싱한다. `void`는 Kind::Void로 반환하며, 호출자가 자기 위치에서
+// void를 허용할지 결정한다. 구조체 이름은 표기가 있는 소스(pos.file)를 기준으로 named가 찾는다.
+Type parse_type(std::string_view raw, Position pos, const NamedType& named,
+                const MethodTypeBinding* binding, int rank) {
+    if (raw.starts_with('[')) {
+        if (rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
+        // 파서는 배열을 [T;N]으로 표기한다. T가 다른 배열이거나 단위 식을 포함하더라도
+        // 바깥 구분자는 항상 마지막에 있다.
+        const auto semi = raw.rfind(';');
+        if (semi == std::string_view::npos || !raw.ends_with(']')) {
+            fail(pos, "E_TYPE", "malformed array type; write `[T;N]`, e.g. `[f64[mg];3]`");
+        }
+        Type element = parse_type(raw.substr(1, semi - 1), pos, named, binding, rank + 1);
+        if (element.kind == Kind::Void) {
+            fail(pos, "E_TYPE", "array elements cannot have type void; use a value type such as f64");
+        }
+        const auto length = parse_i32_literal(raw.substr(semi + 1, raw.size() - semi - 2), false, pos);
+        return array_type(std::move(element), length, pos);
+    }
+
+    // 수량 타입(f64/i32/i64): 대괄호 내용은 변경 없이 parse_unit에 전달하므로, 두 원자를 구분하는
+    // 공백(예: `m L`)은 합쳐지지 않고 진단된다.
+    const std::size_t open = raw.find('[');
+    const std::size_t close = raw.rfind(']');
+    const auto quantity_kind = compact(raw.substr(0, open));
+    if (close != std::string_view::npos && open < close && (quantity_kind == "f64" || quantity_kind == "f32" || quantity_kind == "i32" || quantity_kind == "i64") &&
+        is_blank(raw.substr(close + 1))) {
+        const std::string_view inner = raw.substr(open + 1, close - open - 1);
+        if (is_blank(inner)) {
+            fail_empty_unit(pos);
+        }
+        Type type = number_type(parse_unit(inner, pos), true);
+        if (quantity_kind == "i32") type.kind = Kind::Int32;
+        else if (quantity_kind == "i64") type.kind = Kind::Int64;
+        else if (quantity_kind == "f32") type.kind = Kind::Float32;
+        return type;
+    }
+
+    if (raw.starts_with("*const ") || raw.starts_with("*mut ")) {
+        const std::size_t prefix = raw.starts_with("*const ") ? 7 : 5;
+        (void)parse_type(raw.substr(prefix), pos, named, binding, rank);
+        return simple_type(Kind::Int64);
+    }
+
+    if (is_shared_cell_reference(raw))
+        fail(pos, "E_TYPE", "&Cell<i32> is only allowed as a local let binding or synchronous parameter");
+    if (is_live_handle_borrow(raw))
+        fail(pos, "E_TYPE", "a resource borrow is only allowed as a synchronous parameter");
+    if (is_shared_structure_parameter(raw))
+        fail(pos, "E_TYPE", "a shared structure reference is only allowed as a function or method parameter");
+    const std::string s = compact(raw);
+    if (binding && s == binding->parameter) return binding->argument;
+    const std::string name = raw.find('<') != raw.npos || raw.starts_with('(') ? std::string(raw) : s;
+    if (const StructInfo* info = named(name, pos, TypeLookup::Ordinary)) {
+        if (info->decl->type_parameter && !info->type_argument)
+            fail(pos, "E_TYPE", "generic struct `" + name + "` requires one type argument");
+        return struct_type(*info);
+    }
+    if (s.empty() || s == "void") {
+        return void_type();
+    }
+    if (s == "f64") {
+        return number_type(Unit{}, false);
+    }
+    if (s == "i32") {
+        return simple_type(Kind::Int32);
+    }
+    if (s == "f32") return simple_type(Kind::Float32);
+    if (s == "i64") return simple_type(Kind::Int64);
+    if (s == "Duration") return duration_type();
+    if (s == "Code<Loinc>") return simple_type(Kind::LoincCode);
+    if (s == "Code<Snomed>") return simple_type(Kind::SnomedCode);
+    constexpr std::string_view kcd_prefix = "Code<Kcd<";
+    if (s.starts_with(kcd_prefix) && s.ends_with(">>")) {
+        if (const auto kind = kcd_edition(std::string_view(s).substr(kcd_prefix.size(), s.size() - kcd_prefix.size() - 2)))
+            return simple_type(*kind);
+        fail(pos, "E_TYPE", "a KCD code type requires edition 8 or 9");
+    }
+    if (s == "Code" || s.starts_with("Code<"))
+        fail(pos, "E_TYPE", "the built-in Code type supports only Code<Loinc>, Code<Snomed>, Code<Kcd<8>> and Code<Kcd<9>>");
+    if (s == "u8") return simple_type(Kind::UInt8);
+    if (s == "u16") return simple_type(Kind::UInt16);
+    if (s == "u32") return simple_type(Kind::UInt32);
+    if (s.starts_with("Cell<")) {
+        if (s != "Cell<i32>") fail(pos, "E_TYPE", "only Cell<i32> is supported");
+        return simple_type(Kind::Cell);
+    }
+    if (const auto kind = live_handle_type(s)) return simple_type(*kind);
+    if (s == "task::Priority") return simple_type(Kind::JobPriority);
+    if (s == "Range<i32>") return simple_type(Kind::Range);
+    if (s == "Range" || s.starts_with("Range<"))
+        fail(pos, "E_TYPE", "unsupported range type `" + s + "`; write Range<i32>");
+    if (s == "bool") {
+        return simple_type(Kind::Bool);
+    }
+    if (s == "String") return owned_string_type();
+    if (s == "&str") return string_view_type();
+    if (s == "str") {
+        return simple_type(Kind::Text);
+    }
+    if (s == "PatientId") {
+        return simple_type(Kind::PatientId);
+    }
+    if (s.starts_with("Channel<") && s.ends_with('>')) {
+        const std::string element = s.substr(8, s.size() - 9);
+        if (element == "i32") return simple_type(Kind::Channel);
+        fail(pos, "E_TYPE",
+             "unsupported channel type `" + s + "`; channels carry only i32, write Channel<i32>");
+    }
+    if (s == "Channel") {
+        fail(pos, "E_TYPE", "`Channel` needs its element type; write Channel<i32>");
+    }
+    if (s == atomic_name) {
+        return simple_type(Kind::Atomic);
+    }
+    std::string base;
+    std::string rest;
+    std::vector<std::string> params;
+    if (split_generic(s, base, params, rest) && rest.empty()) {
+        if (base == "Point3" && params.size() == 1) {
+            return point_type(parse_frame(params[0], pos, named));
+        }
+        if (base == "Phi" && params.size() == 1) {
+            if (params[0] == "str" || params[0] == "&str" || params[0] == "String") {
+                return simple_type(Kind::Phi);
+            }
+            Type inner = parse_type(params[0], pos, named, binding, rank);
+            if (inner.kind == Kind::Void) fail(pos, "E_TYPE", "Phi<T> cannot wrap void");
+            if (inner.kind == Kind::Phi) fail(pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
+            return phi_type(std::move(inner));
+        }
+        if (base == "Affine" && params.size() == 2) {
+            const Frame from = parse_frame(params[0], pos, named);
+            const Frame to = parse_frame(params[1], pos, named);
+            require_builtin_affine(from, to, pos);
+            if (from == to) {
+                fail(pos, "E_SPACE",
+                     "Affine<" + params[0] + "," + params[1] +
+                         "> would map a frame onto itself; flip_xy transforms between "
+                         "different frames, e.g. Affine<Ras,Lps> or Affine<Lps,Ras>");
+            }
+            return affine_type(from, to);
+        }
+    }
+    fail(pos, "E_TYPE",
+         "unsupported type `" + s +
+         "`; supported types are f64, f64[unit], i32, i32[unit], i64, u8, u16, u32, bool, str, &str, String, void, "
+             "Point3<Frame>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
+}
+
+// 진법 정수의 모든 자릿수를 한 번에 반올림한다. 2진수도 정확한 16진
+// 철자로 옮긴 뒤 지수 0을 붙이며, 로캘에 의존하는 소수점은 쓰지 않는다.
+bool is_bare_integer(const Expr& e) {
+    return e.kind == Expr::Kind::Number && e.unit.empty() && is_integer_literal(e.text);
+}
+
+// 리터럴 결과는 상대 피연산자의 정수 문맥에서 다시 검사할 수 있다.
+// 이름, 호출 또는 캐스트는 자기 타입을 스스로 확정한다.
+bool is_integer_literal_tree(const Expr& e) {
+    if (e.kind == Expr::Kind::Unary) {
+        return e.text == "-" && is_integer_literal_tree(e.args.front());
+    }
+    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text)) {
+        return is_integer_literal_tree(e.args[0]) && is_integer_literal_tree(e.args[1]);
+    }
+    if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
+        return is_integer_literal_tree(e.body.back().values.front());
+    }
+    if (e.kind == Expr::Kind::If && e.args.size() == 3) {
+        return is_integer_literal_tree(e.args[1]) && is_integer_literal_tree(e.args[2]);
+    }
+    if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
+        return std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+            return is_integer_literal_tree(e.args[arm.value]);
+        });
+    }
+    return is_bare_integer(e);
+}
+
+} // namespace salus::engine_detail
