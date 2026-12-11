@@ -194,6 +194,22 @@ std::int32_t salus_text_valid_code(const Text* value, std::int32_t system) {
     return salus::native::is_valid_terminology_code(view(value), system) ? 1 : 0;
 }
 
+char* salus_text_cstr_alloc(const Text* value) {
+    const std::string_view sv = view(value);
+    char* copy = new char[sv.size() + 1];
+    if (!sv.empty()) std::memcpy(copy, sv.data(), sv.size());
+    copy[sv.size()] = '\0';
+    return copy;
+}
+
+void salus_text_cstr_free(char* ptr) {
+    delete[] ptr;
+}
+
+Text* salus_text_from_cstr(const char* value) {
+    return new Builder(value ? std::string(value) : std::string{});
+}
+
 } // extern "C"
 
 namespace salus::native {

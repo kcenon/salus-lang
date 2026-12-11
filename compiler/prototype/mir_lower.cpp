@@ -32,6 +32,12 @@ public:
 
     bool owns(Type type) const { return module_.owns(type); }
 
+    Index extern_id(const std::string& name) const {
+        for (Index i = 0; i < module_.externs.size(); ++i)
+            if (module_.externs[i].name == name) return i;
+        return none;
+    }
+
     Type lower(const detail::Type& type, Position pos) {
         using detail::Kind;
         switch (type.kind) {
@@ -1885,7 +1891,9 @@ private:
                 if (meta.number == 1.0 && meta.offset == 0.0) return args.front();
                 op = Op::Scale;
                 break;
-            case B::None: op = Op::Call; break;
+            case B::None:
+                op = !meta.extern_callee.empty() ? Op::ExternCall : Op::Call;
+                break;
             default: unsupported(e.pos, "this built-in function");
             }
         }
@@ -1896,6 +1904,11 @@ private:
         if (meta.builtin == B::TextParseI64Ok || meta.builtin == B::TextParseI64) i.integer = 4;
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
         if (op == Op::MakeRange) i.integer = is_inclusive_range(e.text);
+        if (op == Op::ExternCall) {
+            const Index id = types_.extern_id(meta.extern_callee);
+            if (id == none) unsupported(e.pos, "unknown extern \"C\" function");
+            i.target = id;
+        }
         if (op == Op::Call) {
             remember_call_requirements(fn_, e, meta);
             i.target = ids_.at(meta.callee);
@@ -1985,6 +1998,13 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         }
     }
     Types types(module, ids, declarations);
+    for (const auto& [name, sig] : analysis.extern_functions) {
+        Module::ExternDecl decl;
+        decl.name = name;
+        for (const auto& p : sig.params) decl.params.push_back(types.lower(p, Position{}));
+        decl.result = types.lower(sig.result, Position{});
+        module.externs.push_back(std::move(decl));
+    }
     module.live_io = analysis.live_io;
     module.effectful_functions = analysis.effectful_functions;
     if (debug && module.live_io)

@@ -10,7 +10,8 @@
 // 이식 가능한 검사기, VM, LLVM 방출기를 사용할 수 있게 한다.
 namespace salus::mir {
 void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool,
-                  const NativeRecording*, bool, const std::string&, const std::string&) {
+                  const NativeRecording*, bool, const std::string&, const std::string&,
+                  const std::vector<std::string>&) {
     throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
 }
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
@@ -140,7 +141,8 @@ bool target_matches_host(std::string_view target_triple) {
 // 생성한 LLVM과 이 실행기에 맞는 런타임 아카이브를 함께 연결한다. 새니타이저 옵션도 링크에 전달해야 실행 시 검사 코드가 동작한다.
 void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize,
           const fs::path& companion = {}, bool release = false,
-          const std::string& target_triple = {}, const std::string& sysroot = {}) {
+          const std::string& target_triple = {}, const std::string& sysroot = {},
+          const std::vector<std::string>& extra_flags = {}) {
     const char* configured = std::getenv("SALUS_CLANGXX");
     std::vector<std::string> words{configured && *configured ? configured : "clang++"};
     if (!target_triple.empty()) words.push_back("--target=" + target_triple);
@@ -165,6 +167,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     words.insert(words.end(), {"-pthread", "-Wno-override-module", ll.string()});
     if (!archive.empty()) words.push_back(archive.string());
     if (!companion.empty()) words.push_back(companion.string());
+    for (const std::string& flag : extra_flags) words.push_back(flag);
     words.insert(words.end(), {"-o", output.string()});
     std::vector<char*> argv;
     for (std::string& word : words) argv.push_back(word.data());
@@ -269,7 +272,8 @@ int run_child(const fs::path& program, int in, int out, int err) {
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
                   const NativeRecording* recording, bool release,
-                  const std::string& target_triple, const std::string& sysroot) {
+                  const std::string& target_triple, const std::string& sysroot,
+                  const std::vector<std::string>& link_flags) {
     if (release && (hits || sanitize_native))
         throw std::runtime_error("--release cannot be combined with --trace-mir or --sanitize-native");
     if (!target_triple.empty() && !is_valid_target_triple(target_triple))
@@ -311,7 +315,7 @@ void build_native(const Module& module, const std::string& source, const std::st
                   release ? nullptr : recording, target_triple);
         ir.close();
     }
-    link(ll, archive, bin, sanitize_native, {}, release, target_triple, sysroot);
+    link(ll, archive, bin, sanitize_native, {}, release, target_triple, sysroot, link_flags);
 #if defined(__APPLE__)
     if (release && target_is_apple(target_triple)) {
         std::vector<std::string> strip_words{"strip", "-x", bin.string()};

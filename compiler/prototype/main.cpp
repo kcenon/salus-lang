@@ -347,6 +347,7 @@ struct Command {
     std::string output;
     std::string target_triple;
     std::string sysroot;
+    std::vector<std::string> link_flags;
     bool explore = false;
     std::optional<unsigned> max_schedules, schedule_depth;
     std::optional<salus::coop::SchedulePath> schedule_path;
@@ -668,7 +669,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             try {
                 salus::mir::build_native(module, path, command.output, driver, command.hits, options,
                                          command.sanitize_native, &recordable, command.release_build,
-                                         command.target_triple, command.sysroot);
+                                         command.target_triple, command.sysroot, command.link_flags);
             } catch (const std::exception& e) {
                 std::cerr << "salus: " << e.what() << '\n';
                 return exit_usage;
@@ -2432,6 +2433,10 @@ int main(int argc, char** argv) try {
                 settings.target_triple = argv[++i];
             } else if (arg == "--sysroot" && command == "build" && settings.sysroot.empty() && i + 1 < option_end - 1) {
                 settings.sysroot = argv[++i];
+            } else if (arg == "--link-lib" && command == "build" && i + 1 < option_end - 1) {
+                settings.link_flags.push_back("-l" + std::string(argv[++i]));
+            } else if (arg == "--link-arg" && command == "build" && i + 1 < option_end - 1) {
+                settings.link_flags.emplace_back(argv[++i]);
             } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < option_end - 1) {
                 const std::string_view cls = argv[++i];
                 if (cls != "A" && cls != "B" && cls != "C")
