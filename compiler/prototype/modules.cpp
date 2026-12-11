@@ -19,6 +19,11 @@ namespace {
 
 namespace fs = std::filesystem;
 
+fs::path& compiler_binary_dir() {
+    static fs::path dir;
+    return dir;
+}
+
 constexpr std::size_t kMaxModules = max_files;
 constexpr std::uint32_t pending_geometry = std::numeric_limits<std::uint32_t>::max();
 constexpr std::uint32_t pending_unlinked = pending_geometry - 1;
@@ -167,6 +172,7 @@ private:
         if (root) starts.push_back(*root);
         std::error_code ec;
         starts.push_back(fs::current_path(ec));
+        if (!compiler_binary_dir().empty()) starts.push_back(compiler_binary_dir());
         for (const fs::path& start : starts) {
             if (start.empty()) continue;
             fs::path cur = start;
@@ -600,6 +606,16 @@ std::string digest(const std::vector<File>& files) {
 
 const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, const std::string& fallback) {
     return d.pos.file < files.size() ? files[d.pos.file].path : fallback;
+}
+
+void set_compiler_path(const std::filesystem::path& compiler_binary) {
+    std::error_code ec;
+    const fs::path resolved = fs::weakly_canonical(compiler_binary, ec);
+    if (!ec && resolved.has_parent_path()) {
+        compiler_binary_dir() = resolved.parent_path();
+    } else if (compiler_binary.has_parent_path()) {
+        compiler_binary_dir() = compiler_binary.parent_path();
+    }
 }
 
 } // namespace salus::modules

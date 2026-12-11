@@ -259,6 +259,73 @@ class BuildAutolinkTests(unittest.TestCase):
             self.assertEqual(verify_missing.returncode, 1)
             self.assertFalse(json.loads(verify_missing.stdout)["ok"])
 
+    def test_new_project_service_and_gateway_templates_outside_repo_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1) Scaffold service template and build from outside repo root (cwd=tmp_path)
+            svc_dir = tmp_path / "my-svc"
+            created = subprocess.run(
+                [str(SALUS), "new", "--template", "service", str(svc_dir)],
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(created.returncode, 0, f"stderr:\n{created.stderr}")
+            svc_proj = svc_dir / "my_svc.salproj"
+            svc_exe = svc_dir / "app"
+            built = subprocess.run(
+                [str(SALUS), "build", "-o", str(svc_exe), str(svc_proj)],
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built.returncode, 0, f"stderr:\n{built.stderr}")
+            ran = subprocess.run([str(svc_exe)], cwd=str(tmp_path), capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, f"stderr:\n{ran.stderr}")
+            self.assertEqual(
+                [ln.strip() for ln in ran.stdout.splitlines() if ln.strip()],
+                ["standalone", "standalone-framing", "standalone-sqlite3"],
+            )
+
+            # 2) Scaffold gateway template with --backend kcenon and verify SBOM + optional live build
+            gw_dir = tmp_path / "clinic-gw"
+            created_gw = subprocess.run(
+                [str(SALUS), "new", "--template=gateway", "--backend=kcenon", str(gw_dir)],
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(created_gw.returncode, 0, f"stderr:\n{created_gw.stderr}")
+            gw_proj = gw_dir / "clinic_gw.salproj"
+            self.assertIn('runtime_backend "kcenon";', gw_proj.read_text(encoding="utf-8"))
+
+            sbom = subprocess.run(
+                [str(SALUS), "sbom", "--json", str(gw_proj)],
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(sbom.returncode, 0, f"stderr:\n{sbom.stderr}")
+            soup_names = [c["name"] for c in json.loads(sbom.stdout)["components"] if c["name"].startswith("kcenon/")]
+            self.assertEqual(len(soup_names), 9)
+
+            if os.environ.get("SALUS_TEST_KCENON_LIVE") == "1" or KCENON_BUILD_DIR.is_dir():
+                gw_exe = gw_dir / "gw_app"
+                built_gw = subprocess.run(
+                    [str(SALUS), "build", "-o", str(gw_exe), str(gw_proj)],
+                    cwd=str(tmp_path),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(built_gw.returncode, 0, f"stderr:\n{built_gw.stderr}")
+                ran_gw = subprocess.run([str(gw_exe)], cwd=str(tmp_path), capture_output=True, text=True)
+                self.assertEqual(ran_gw.returncode, 0, f"stderr:\n{ran_gw.stderr}")
+                self.assertEqual(
+                    [ln.strip() for ln in ran_gw.stdout.splitlines() if ln.strip()],
+                    ["kcenon::thread", "kcenon::pacs+pacs_bridge"],
+                )
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
