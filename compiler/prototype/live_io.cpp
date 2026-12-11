@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -613,6 +615,256 @@ std::unique_ptr<Resource> open_terminal() {
 }
 #endif
 
+struct StrMapResource : Resource {
+    static constexpr std::size_t max_entries = 65536;
+    StrMapResource() : Resource(Kind::StrMap) {}
+    std::map<std::string, std::string> entries;
+};
+
+namespace json_impl {
+
+constexpr int max_depth = 32;
+
+struct Value {
+    enum class Type { Null, Bool, Int, Float, String, Array, Object } type = Type::Null;
+    bool boolean = false;
+    std::int64_t integer = 0;
+    std::string str;
+    std::vector<Value> arr;
+    std::map<std::string, Value> obj;
+};
+
+class Parser {
+public:
+    explicit Parser(std::string_view src) : src_(src) {}
+
+    bool parse(Value& out) {
+        skip_ws();
+        if (!parse_value(out, 0)) return false;
+        skip_ws();
+        return pos_ == src_.size();
+    }
+
+private:
+    void skip_ws() {
+        while (pos_ < src_.size()) {
+            const char c = src_[pos_];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') ++pos_;
+            else break;
+        }
+    }
+
+    bool parse_value(Value& out, int depth) {
+        if (depth > max_depth || pos_ >= src_.size()) return false;
+        const char c = src_[pos_];
+        if (c == '{') return parse_object(out, depth + 1);
+        if (c == '[') return parse_array(out, depth + 1);
+        if (c == '"') {
+            out.type = Value::Type::String;
+            return parse_string(out.str);
+        }
+        if (c == 't' && src_.substr(pos_).starts_with("true")) {
+            pos_ += 4;
+            out.type = Value::Type::Bool;
+            out.boolean = true;
+            return true;
+        }
+        if (c == 'f' && src_.substr(pos_).starts_with("false")) {
+            pos_ += 5;
+            out.type = Value::Type::Bool;
+            out.boolean = false;
+            return true;
+        }
+        if (c == 'n' && src_.substr(pos_).starts_with("null")) {
+            pos_ += 4;
+            out.type = Value::Type::Null;
+            return true;
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) return parse_number(out);
+        return false;
+    }
+
+    bool parse_string(std::string& out) {
+        if (pos_ >= src_.size() || src_[pos_] != '"') return false;
+        ++pos_;
+        out.clear();
+        while (pos_ < src_.size()) {
+            const unsigned char ch = static_cast<unsigned char>(src_[pos_++]);
+            if (ch == '"') return true;
+            if (ch < 0x20) return false;
+            if (ch != '\\') {
+                out.push_back(static_cast<char>(ch));
+                continue;
+            }
+            if (pos_ >= src_.size()) return false;
+            const char esc = src_[pos_++];
+            switch (esc) {
+            case '"': out.push_back('"'); break;
+            case '\\': out.push_back('\\'); break;
+            case '/': out.push_back('/'); break;
+            case 'b': out.push_back('\b'); break;
+            case 'f': out.push_back('\f'); break;
+            case 'n': out.push_back('\n'); break;
+            case 'r': out.push_back('\r'); break;
+            case 't': out.push_back('\t'); break;
+            case 'u': {
+                if (pos_ + 4 > src_.size()) return false;
+                std::uint32_t cp = 0;
+                for (int i = 0; i < 4; ++i) {
+                    const char h = src_[pos_++];
+                    cp <<= 4;
+                    if (h >= '0' && h <= '9') cp |= static_cast<std::uint32_t>(h - '0');
+                    else if (h >= 'a' && h <= 'f') cp |= static_cast<std::uint32_t>(h - 'a' + 10);
+                    else if (h >= 'A' && h <= 'F') cp |= static_cast<std::uint32_t>(h - 'A' + 10);
+                    else return false;
+                }
+                if (cp < 0x80) {
+                    out.push_back(static_cast<char>(cp));
+                } else if (cp < 0x800) {
+                    out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                } else {
+                    out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                }
+                break;
+            }
+            default: return false;
+            }
+        }
+        return false;
+    }
+
+    bool parse_number(Value& out) {
+        const std::size_t start = pos_;
+        if (src_[pos_] == '-') ++pos_;
+        if (pos_ >= src_.size()) return false;
+        if (src_[pos_] == '0') {
+            ++pos_;
+        } else if (src_[pos_] >= '1' && src_[pos_] <= '9') {
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+        } else {
+            return false;
+        }
+        bool is_float = false;
+        if (pos_ < src_.size() && src_[pos_] == '.') {
+            is_float = true;
+            ++pos_;
+            if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') return false;
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+        }
+        if (pos_ < src_.size() && (src_[pos_] == 'e' || src_[pos_] == 'E')) {
+            is_float = true;
+            ++pos_;
+            if (pos_ < src_.size() && (src_[pos_] == '+' || src_[pos_] == '-')) ++pos_;
+            if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') return false;
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+        }
+        if (is_float) {
+            out.type = Value::Type::Float;
+            return true;
+        }
+        std::int64_t val = 0;
+        const auto token = src_.substr(start, pos_ - start);
+        const auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), val);
+        if (ec != std::errc{} || end != token.data() + token.size()) return false;
+        out.type = Value::Type::Int;
+        out.integer = val;
+        return true;
+    }
+
+    bool parse_array(Value& out, int depth) {
+        ++pos_; // '['
+        out.type = Value::Type::Array;
+        skip_ws();
+        if (pos_ < src_.size() && src_[pos_] == ']') { ++pos_; return true; }
+        for (;;) {
+            Value elem;
+            if (!parse_value(elem, depth)) return false;
+            out.arr.push_back(std::move(elem));
+            skip_ws();
+            if (pos_ >= src_.size()) return false;
+            if (src_[pos_] == ']') { ++pos_; return true; }
+            if (src_[pos_] != ',') return false;
+            ++pos_;
+            skip_ws();
+        }
+    }
+
+    bool parse_object(Value& out, int depth) {
+        ++pos_; // '{'
+        out.type = Value::Type::Object;
+        skip_ws();
+        if (pos_ < src_.size() && src_[pos_] == '}') { ++pos_; return true; }
+        for (;;) {
+            std::string key;
+            if (!parse_string(key)) return false;
+            skip_ws();
+            if (pos_ >= src_.size() || src_[pos_] != ':') return false;
+            ++pos_;
+            skip_ws();
+            Value val;
+            if (!parse_value(val, depth)) return false;
+            out.obj.insert_or_assign(std::move(key), std::move(val));
+            skip_ws();
+            if (pos_ >= src_.size()) return false;
+            if (src_[pos_] == '}') { ++pos_; return true; }
+            if (src_[pos_] != ',') return false;
+            ++pos_;
+            skip_ws();
+        }
+    }
+
+    std::string_view src_;
+    std::size_t pos_ = 0;
+};
+
+const Value* lookup_path(const Value& root, std::string_view path) {
+    if (path.empty()) return nullptr;
+    const Value* cur = &root;
+    while (!path.empty()) {
+        if (cur->type != Value::Type::Object) return nullptr;
+        const auto dot = path.find('.');
+        const auto seg = dot == std::string_view::npos ? path : path.substr(0, dot);
+        const auto it = cur->obj.find(std::string(seg));
+        if (it == cur->obj.end()) return nullptr;
+        cur = &it->second;
+        if (dot == std::string_view::npos) break;
+        path.remove_prefix(dot + 1);
+    }
+    return cur;
+}
+
+std::string escape_string(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                static constexpr char hex[] = "0123456789abcdef";
+                out += "\\u00";
+                out.push_back(hex[(c >> 4) & 0xF]);
+                out.push_back(hex[c & 0xF]);
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+} // namespace json_impl
+
 struct ProgramArgsState {
     std::mutex mutex;
     std::vector<std::string> args;
@@ -631,7 +883,7 @@ void set_program_args(std::vector<std::string> args) {
     state.args = std::move(args);
 }
 
-Result call(Op op, const Scalars& ints, const Resources& objects, std::string_view text) {
+Result call(Op op, const Scalars& ints, const Resources& objects, std::string_view text, std::string_view extra) {
     switch (op) {
     case Op::BytesNew:
     case Op::BytesFromText: {
@@ -703,6 +955,74 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
                             .count();
         return {0, {}, {}, static_cast<std::int64_t>(ms), true};
     }
+    case Op::MapNew:
+        return {0, std::make_unique<StrMapResource>()};
+    case Op::MapSet: {
+        auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        if (m.size() >= StrMapResource::max_entries && !m.contains(std::string(text)))
+            throw Error("StrMap capacity exceeded");
+        m.insert_or_assign(std::string(text), std::string(extra));
+        return {};
+    }
+    case Op::MapGet: {
+        const auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        const auto it = m.find(std::string(text));
+        return {0, {}, it != m.end() ? it->second : std::string{}};
+    }
+    case Op::MapHas: {
+        const auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        return {m.contains(std::string(text)) ? 1 : 0, {}};
+    }
+    case Op::MapRemove: {
+        auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        return {m.erase(std::string(text)) > 0 ? 1 : 0, {}};
+    }
+    case Op::MapLen: {
+        const auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        return {static_cast<std::int32_t>(m.size()), {}};
+    }
+    case Op::MapKeys: {
+        const auto& m = resource<StrMapResource>(objects[0], Kind::StrMap).entries;
+        std::string out;
+        bool first = true;
+        for (const auto& [k, _] : m) {
+            if (!first) out.push_back('\n');
+            first = false;
+            out += k;
+        }
+        return {0, {}, std::move(out)};
+    }
+    case Op::JsonValid: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        return {parser.parse(root) ? 1 : 0, {}};
+    }
+    case Op::JsonHas: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) return {0, {}};
+        return {json_impl::lookup_path(root, extra) != nullptr ? 1 : 0, {}};
+    }
+    case Op::JsonGetStr: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) throw Error("invalid JSON document");
+        const auto* node = json_impl::lookup_path(root, extra);
+        if (!node) throw Error("JSON path not found");
+        if (node->type != json_impl::Value::Type::String) throw Error("JSON value is not a string");
+        return {0, {}, node->str};
+    }
+    case Op::JsonGetI64: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) throw Error("invalid JSON document");
+        const auto* node = json_impl::lookup_path(root, extra);
+        if (!node) throw Error("JSON path not found");
+        if (node->type != json_impl::Value::Type::Int) throw Error("JSON value is not an integer");
+        return {0, {}, {}, node->integer, true};
+    }
+    case Op::JsonEscape:
+        return {0, {}, json_impl::escape_string(text)};
 #ifndef _WIN32
     case Op::Listen: return {0, listen(ints[0])};
     case Op::Port: return {resource<Socket>(objects[0], Kind::Listener).port, {}};

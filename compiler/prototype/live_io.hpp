@@ -18,6 +18,8 @@ enum class Op : std::int32_t {
     TermIsTty, TermOpen, TermCols, TermRows, TermWrite, TermReadEvent,
     EnvArgCount, EnvArg, EnvHas, EnvGet, IoEprintln, TimeNowUnixMs, TimeMonotonicMs,
     FileWrite, FileAppend, FileExists, FileSize, FileRemove, FsMkdirAll, FsListDir,
+    MapNew, MapSet, MapGet, MapHas, MapRemove, MapLen, MapKeys,
+    JsonValid, JsonHas, JsonGetStr, JsonGetI64, JsonEscape,
 };
 
 void set_program_args(std::vector<std::string> args);
@@ -29,7 +31,7 @@ constexpr bool may_block(Op op) {
            op == Op::FsListDir || op == Op::TermWrite || op == Op::TermReadEvent || op == Op::IoEprintln;
 }
 
-enum class Kind { Bytes, Listener, Stream, Terminal };
+enum class Kind { Bytes, Listener, Stream, Terminal, StrMap };
 
 struct Resource {
     explicit Resource(Kind type) : kind(type) {}
@@ -51,6 +53,7 @@ struct Result {
 
 using Scalars = std::array<std::int32_t, 4>;
 using Resources = std::array<Resource*, 4>;
-Result call(Op op, const Scalars& scalars, const Resources& resources, std::string_view bytes);
+Result call(Op op, const Scalars& scalars, const Resources& resources,
+            std::string_view bytes, std::string_view extra = {});
 
 } // namespace salus::live_io

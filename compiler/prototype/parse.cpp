@@ -2362,7 +2362,7 @@ private:
             if (is_word("mut")) {
                 advance();
                 if (cur_.kind != Tok::Ident || !is_live_handle_name(cur_.text))
-                    unexpected("Bytes, TcpListener, TcpStream or Terminal after '&mut'");
+                    unexpected("Bytes, TcpListener, TcpStream, Terminal or StrMap after '&mut'");
                 type.name = "&mut " + cur_.text;
             } else if (is_word("Cell") || (is_word("Arc") && after_name.next().text == "<")) {
                 const std::string name = cur_.text;

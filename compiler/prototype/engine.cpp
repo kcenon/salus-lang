@@ -287,7 +287,7 @@ const Type& leaf_type(const Type& type) {
 }
 
 bool is_live_handle(Kind kind) {
-    return kind == Kind::Bytes || kind == Kind::TcpListener || kind == Kind::TcpStream || kind == Kind::Terminal;
+    return kind == Kind::Bytes || kind == Kind::TcpListener || kind == Kind::TcpStream || kind == Kind::Terminal || kind == Kind::StrMap;
 }
 
 std::optional<Kind> live_handle_type(std::string_view name) {
@@ -295,6 +295,7 @@ std::optional<Kind> live_handle_type(std::string_view name) {
     if (name == "TcpListener") return Kind::TcpListener;
     if (name == "TcpStream") return Kind::TcpStream;
     if (name == "Terminal") return Kind::Terminal;
+    if (name == "StrMap") return Kind::StrMap;
     return std::nullopt;
 }
 
@@ -536,6 +537,7 @@ std::string type_text(const Type& t) {
     case Kind::TcpListener: return "TcpListener";
     case Kind::TcpStream: return "TcpStream";
     case Kind::Terminal: return "Terminal";
+    case Kind::StrMap: return "StrMap";
     case Kind::Range:
         return "Range<i32>";
     case Kind::JobPriority:
@@ -2222,7 +2224,7 @@ private:
     static void require_user_structure_name(const std::string& name, Position pos) {
         static const std::unordered_set<std::string> builtin_names = {
             "void", "f64", "f32", "i32", "i64", "u8", "u16", "u32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
-            atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal"
+            atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap"
         };
         if (builtin_names.contains(name))
             fail(pos, "E_NAME", "type `" + name + "` conflicts with a built-in type");
@@ -6949,6 +6951,19 @@ private:
             {"io::eprintln", L::IoEprintln, Void, {Text}},
             {"time::now_unix_ms", L::TimeNowUnixMs, Int64, {}},
             {"time::monotonic_ms", L::TimeMonotonicMs, Int64, {}},
+            {"map::new", L::MapNew, StrMap, {}},
+            {"map::set", L::MapSet, Void, {StrMap, Text, Text}},
+            {"map::get", L::MapGet, Text, {StrMap, Text}},
+            {"map::has", L::MapHas, Int32, {StrMap, Text}},
+            {"map::remove", L::MapRemove, Int32, {StrMap, Text}},
+            {"map::len", L::MapLen, Int32, {StrMap}},
+            {"map::keys", L::MapKeys, Text, {StrMap}},
+            {"map::drop", L::MapLen, Void, {StrMap}, true},
+            {"json::valid", L::JsonValid, Int32, {Text}},
+            {"json::has", L::JsonHas, Int32, {Text, Text}},
+            {"json::get_str", L::JsonGetStr, Text, {Text, Text}},
+            {"json::get_i64", L::JsonGetI64, Int64, {Text, Text}},
+            {"json::escape", L::JsonEscape, Text, {Text}},
         };
         const auto call = std::find_if(std::begin(calls), std::end(calls),
                                        [&](const LiveCall& candidate) { return path == candidate.name; });
@@ -9772,6 +9787,8 @@ private:
             live_io::Scalars scalars{};
             live_io::Resources resources{};
             std::string text;
+            std::string extra;
+            bool has_text = false;
             for (std::size_t i = 0; i < e.args.size(); ++i) {
                 const Expr& arg = e.args[i];
                 Value value;
@@ -9779,11 +9796,14 @@ private:
                 else value = co_await eval(arg, env);
                 scalars[i] = value.integer;
                 if (value.object) resources[i] = value.object->resource.get();
-                if (info(arg).type.kind == Kind::Text) text = std::move(value.text);
+                if (info(arg).type.kind == Kind::Text) {
+                    if (!has_text) { text = std::move(value.text); has_text = true; }
+                    else extra = std::move(value.text);
+                }
             }
             if (live_io::may_block(meta.live_op)) out_.flush();
             try {
-                auto result = live_io::call(meta.live_op, scalars, resources, text);
+                auto result = live_io::call(meta.live_op, scalars, resources, text, extra);
                 if (result.resource) {
                     Value value = own(nullptr, {});
                     value.object->resource = std::move(result.resource);

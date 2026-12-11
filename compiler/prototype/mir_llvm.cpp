@@ -453,7 +453,7 @@ struct RuntimeUse {
             {format_new, "declare ptr @salus_format_new()"},
             {format_append, "declare void @salus_format_append(ptr, i32, ptr, ptr, i64)"},
             {args_keep_text, "declare void @salus_args_keep_text(ptr, i32, ptr)"},
-            {live_call, "declare i32 @salus_live_call(i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, i32, i32)"},
+            {live_call, "declare i32 @salus_live_call(i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i32, i32)"},
             {live_task_options, "declare i32 @salus_live_task_options(i32, ptr)"},
             {live_set_args, "declare void @salus_live_set_args(i32, ptr)"},
             {read_line, "declare ptr @salus_read_line()"},
@@ -2503,11 +2503,16 @@ private:
         std::array<std::string, 4> scalars{"0", "0", "0", "0"};
         std::array<std::string, 2> resources{"null", "null"};
         std::string text = "null";
+        std::string extra = "null";
+        bool has_text = false;
         for (Index i = 0; i < ins.args.size(); ++i) {
             const Index source = arg(ins, i);
             const Type type = slot_type(source);
             if (type == Type::I32) scalars.at(i) = load(source);
-            else if (type == Type::Text) text = load(source);
+            else if (type == Type::Text) {
+                if (!has_text) { text = load(source); has_text = true; }
+                else extra = load(source);
+            }
             else if (owns_type(type)) resources.at(i) = load(source);
             else invalid("binary I/O operand type mismatch");
         }
@@ -2531,7 +2536,7 @@ private:
         std::string args = "i32 " + std::to_string(ins.integer);
         for (const auto& scalar : scalars) args += ", i32 " + scalar;
         for (const auto& resource : resources) args += ", ptr " + resource;
-        args += ", ptr " + text + ", ptr " + output + ", ptr " +
+        args += ", ptr " + text + ", ptr " + extra + ", ptr " + output + ", ptr " +
                 ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos);
         const std::string result = throwing_call("i32", "@salus_live_call", args);
         if (ins.dst != none && !resource_result && !text_result && !i64_result) store(ins.dst, Type::I32, result);
