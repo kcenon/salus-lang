@@ -62,6 +62,7 @@
 #include "mir.hpp"
 #include "duration.hpp"
 #include "float_bounds.hpp"
+#include "i32.hpp"
 #include "schedule_path.hpp"
 #include "replay_fingerprint.hpp"
 #include "native_cell.hpp"
@@ -1538,6 +1539,10 @@ private:
             const std::string result = temp();
             line(result + " = xor i1 " + value + ", true");
             store(ins.dst, type, result);
+        } else if (ins.text == "~" && (type == Type::I32 || type == Type::I64 || type == Type::U32)) {
+            const std::string result = temp();
+            line(result + " = xor " + llvm_type(type) + " " + value + ", -1");
+            store(ins.dst, type, result);
         } else {
             invalid("unsupported unary operator `" + ins.text + "`");
         }
@@ -1558,11 +1563,15 @@ private:
                 i32_arithmetic(ins, a, b);
             } else if (type == Type::I64) {
                 i64_arithmetic(ins, a, b);
+            } else if (type == Type::U32) {
+                u32_arithmetic(ins, a, b);
             } else if (type == Type::F64 || type == Type::F32) {
                 float_arithmetic(ins, type, a, b);
             } else {
                 invalid("arithmetic on non-numeric operands");
             }
+        } else if (is_bitwise_op(ins.text)) {
+            bitwise_op(ins, type, a, b);
         } else if (is_comparison(ins.text)) {
             compare(ins, type, a, b);
         } else {
@@ -1650,6 +1659,63 @@ private:
             result = narrow;
         }
         store(ins.dst, Type::I64, result);
+    }
+
+    void u32_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+        const std::string overflow = "u32 overflow in `" + ins.text + "`";
+        std::string result;
+        if (ins.text == "/" || ins.text == "%") {
+            const std::string nonzero = temp();
+            line(nonzero + " = icmp ne i32 " + b + ", 0");
+            check(nonzero, ins.pos, "panic.integer-div-zero", "u32 division by zero");
+            result = temp();
+            line(result + (ins.text == "/" ? " = udiv i32 " : " = urem i32 ") + a + ", " + b);
+        } else if (ins.text == "-") {
+            const std::string ok = temp();
+            line(ok + " = icmp uge i32 " + a + ", " + b);
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + " = sub i32 " + a + ", " + b);
+        } else {
+            const std::string opcode = ins.text == "+" ? "add" : "mul";
+            const std::string wide_a = temp();
+            const std::string wide_b = temp();
+            const std::string wide = temp();
+            const std::string ok = temp();
+            line(wide_a + " = zext i32 " + a + " to i64");
+            line(wide_b + " = zext i32 " + b + " to i64");
+            line(wide + " = " + opcode + " nuw i64 " + wide_a + ", " + wide_b);
+            line(ok + " = icmp ule i64 " + wide + ", 4294967295");
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + " = trunc i64 " + wide + " to i32");
+        }
+        store(ins.dst, Type::U32, result);
+    }
+
+    void bitwise_op(const Instruction& ins, Type type, const std::string& a, const std::string& b) {
+        if (type != Type::I32 && type != Type::I64 && type != Type::U32) {
+            invalid("bitwise operator on unsupported operand type");
+        }
+        const std::string ty = llvm_type(type);
+        std::string result;
+        if (ins.text == "&" || ins.text == "|" || ins.text == "^") {
+            const std::string opcode = ins.text == "&" ? "and" : ins.text == "|" ? "or" : "xor";
+            result = temp();
+            line(result + " = " + opcode + " " + ty + " " + a + ", " + b);
+        } else {
+            const std::string limit = type == Type::I64 ? "64" : "32";
+            const std::string msg = type == Type::I32 ? "i32 shift count out of range [0, 31]"
+                                  : type == Type::I64 ? "i64 shift count out of range [0, 63]"
+                                                      : "u32 shift count out of range [0, 31]";
+            const std::string ok = temp();
+            line(ok + " = icmp ult " + ty + " " + b + ", " + limit);
+            check(ok, ins.pos, "panic.integer-overflow", msg);
+            const std::string opcode = ins.text == "<<" ? "shl" : (type == Type::U32 ? "lshr" : "ashr");
+            result = temp();
+            line(result + " = " + opcode + " " + ty + " " + a + ", " + b);
+        }
+        store(ins.dst, type, result);
     }
 
     void float_bound(const Instruction& ins) {

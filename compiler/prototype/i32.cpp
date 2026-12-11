@@ -161,6 +161,86 @@ std::int64_t eval_i64(char op, std::int64_t left, std::int64_t right, Position p
     }
 }
 
+std::uint32_t eval_u32(char op, std::uint32_t left, std::uint32_t right, Position pos) {
+    constexpr auto kMaxU32 = std::numeric_limits<std::uint32_t>::max();
+    switch (op) {
+    case '+':
+        if (right > kMaxU32 - left) throw Diagnostic{pos, "E_RUNTIME", "u32 overflow in `+`"};
+        return left + right;
+    case '-':
+        if (left < right) throw Diagnostic{pos, "E_RUNTIME", "u32 overflow in `-`"};
+        return left - right;
+    case '*': {
+        const std::uint64_t prod = static_cast<std::uint64_t>(left) * static_cast<std::uint64_t>(right);
+        if (prod > kMaxU32) throw Diagnostic{pos, "E_RUNTIME", "u32 overflow in `*`"};
+        return static_cast<std::uint32_t>(prod);
+    }
+    case '/':
+        if (right == 0) throw Diagnostic{pos, "E_RUNTIME", "u32 division by zero"};
+        return left / right;
+    case '%':
+        if (right == 0) throw Diagnostic{pos, "E_RUNTIME", "u32 division by zero"};
+        return left % right;
+    default:
+        throw std::logic_error(std::string("eval_u32: unsupported operator '") + op + "'");
+    }
+}
+
+bool is_bitwise_op(std::string_view op) {
+    return op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>";
+}
+
+std::int32_t eval_i32_bit(std::string_view op, std::int32_t left, std::int32_t right, Position pos) {
+    if (op == "&") return left & right;
+    if (op == "|") return left | right;
+    if (op == "^") return left ^ right;
+    if (op == "<<") {
+        if (right < 0 || right >= 32)
+            throw Diagnostic{pos, "E_RUNTIME", "i32 shift count out of range [0, 31]"};
+        return static_cast<std::int32_t>(static_cast<std::uint32_t>(left) << static_cast<unsigned>(right));
+    }
+    if (op == ">>") {
+        if (right < 0 || right >= 32)
+            throw Diagnostic{pos, "E_RUNTIME", "i32 shift count out of range [0, 31]"};
+        return left >> right;
+    }
+    throw std::logic_error("eval_i32_bit: unsupported operator '" + std::string(op) + "'");
+}
+
+std::int64_t eval_i64_bit(std::string_view op, std::int64_t left, std::int64_t right, Position pos) {
+    if (op == "&") return left & right;
+    if (op == "|") return left | right;
+    if (op == "^") return left ^ right;
+    if (op == "<<") {
+        if (right < 0 || right >= 64)
+            throw Diagnostic{pos, "E_RUNTIME", "i64 shift count out of range [0, 63]"};
+        return static_cast<std::int64_t>(static_cast<std::uint64_t>(left) << static_cast<unsigned>(right));
+    }
+    if (op == ">>") {
+        if (right < 0 || right >= 64)
+            throw Diagnostic{pos, "E_RUNTIME", "i64 shift count out of range [0, 63]"};
+        return left >> right;
+    }
+    throw std::logic_error("eval_i64_bit: unsupported operator '" + std::string(op) + "'");
+}
+
+std::uint32_t eval_u32_bit(std::string_view op, std::uint32_t left, std::uint32_t right, Position pos) {
+    if (op == "&") return left & right;
+    if (op == "|") return left | right;
+    if (op == "^") return left ^ right;
+    if (op == "<<") {
+        if (right >= 32)
+            throw Diagnostic{pos, "E_RUNTIME", "u32 shift count out of range [0, 31]"};
+        return left << right;
+    }
+    if (op == ">>") {
+        if (right >= 32)
+            throw Diagnostic{pos, "E_RUNTIME", "u32 shift count out of range [0, 31]"};
+        return left >> right;
+    }
+    throw std::logic_error("eval_u32_bit: unsupported operator '" + std::string(op) + "'");
+}
+
 std::int32_t eval_i32_scale(std::int32_t value, std::int64_t factor, Position pos) {
     if (factor <= 0 || factor > i32_unit_scale_limit)
         throw std::logic_error("eval_i32_scale: invalid scale factor");
