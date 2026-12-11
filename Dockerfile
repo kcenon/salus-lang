@@ -29,6 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/salus-lang
+COPY runtime/abi ./runtime/abi
 COPY compiler/prototype ./compiler/prototype
 
 RUN make -C compiler/prototype -j"$(nproc)" CXX=clang++ all \

@@ -1,0 +1,70 @@
+#ifndef SALUS_RT_POOL_H
+#define SALUS_RT_POOL_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Flat status codes for the Salus native runtime C ABI.
+ * C++ exceptions must never unwind across any salus_rt_* symbol. */
+enum salus_rt_status {
+    SALUS_RT_OK = 0,
+    SALUS_RT_ERR_INVALID = -1,
+    SALUS_RT_ERR_FULL = -2,
+    SALUS_RT_ERR_CLOSED = -3,
+    SALUS_RT_ERR_PANIC = -4,
+    SALUS_RT_ERR_NOT_FOUND = -5
+};
+
+/* Priority grades matching Salus JobPriority (High=0, Normal=1, Low=2). */
+enum salus_rt_priority {
+    SALUS_RT_PRIO_HIGH = 0,
+    SALUS_RT_PRIO_NORMAL = 1,
+    SALUS_RT_PRIO_LOW = 2
+};
+
+typedef int32_t (*salus_rt_pool_fn)(void* ctx);
+
+/* Returns the active pool backend name ("standalone" or "kcenon::thread"). */
+const char* salus_rt_pool_backend_name(void);
+
+/* Creates a worker pool with 1..64 workers. Returns handle >= 1 or negative status. */
+int32_t salus_rt_pool_create(int32_t workers);
+
+/* Submits a callback job to the pool. Writes job id to *out_job_id on SALUS_RT_OK. */
+int32_t salus_rt_pool_submit(
+    int32_t handle,
+    int32_t priority,
+    salus_rt_pool_fn fn,
+    void* ctx,
+    int64_t* out_job_id);
+
+/* Waits for a submitted job and writes its return value to *out_result. */
+int32_t salus_rt_pool_wait(int32_t handle, int64_t job_id, int32_t* out_result);
+
+/* Dispatches a deterministic CPU compute step on a pool worker and waits for completion. */
+int32_t salus_rt_pool_run_i32(
+    int32_t handle,
+    int32_t priority,
+    int32_t payload,
+    int32_t work_iters);
+
+/* Cancels queued jobs and transitions the pool to closed state. */
+int32_t salus_rt_pool_cancel_pending(int32_t handle);
+
+/* Returns peak concurrent active workers, or negative status on invalid handle. */
+int32_t salus_rt_pool_peak_active(int32_t handle);
+
+/* Returns total claimed jobs, or negative status on invalid handle. */
+int64_t salus_rt_pool_claims(int32_t handle);
+
+/* Destroys the pool and releases its handle slot. */
+int32_t salus_rt_pool_destroy(int32_t handle);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SALUS_RT_POOL_H */

@@ -1,0 +1,64 @@
+module salus.pool;
+
+extern "C" {
+    fn salus_rt_pool_backend_name() -> str;
+    fn salus_rt_pool_create(workers: i32) -> i32;
+    fn salus_rt_pool_run_i32(handle: i32, priority: i32, payload: i32, work_iters: i32) -> i32;
+    fn salus_rt_pool_cancel_pending(handle: i32) -> i32;
+    fn salus_rt_pool_peak_active(handle: i32) -> i32;
+    fn salus_rt_pool_claims(handle: i32) -> i64;
+    fn salus_rt_pool_destroy(handle: i32) -> i32;
+}
+
+export fn prio_high() -> i32 { 0 }
+export fn prio_normal() -> i32 { 1 }
+export fn prio_low() -> i32 { 2 }
+
+export fn backend_name() -> str {
+    #[safety("salus_rt_pool_backend_name returns static immutable C string")]
+    unsafe {
+        salus_rt_pool_backend_name()
+    }
+}
+
+export fn create(workers: i32) -> i32 {
+    #[safety("salus_rt_pool_create validates worker count 1..64 and manages opaque handle table")]
+    unsafe {
+        salus_rt_pool_create(workers)
+    }
+}
+
+export fn run_i32(handle: i32, priority: i32, payload: i32, work_iters: i32) -> i32 {
+    #[safety("salus_rt_pool_run_i32 validates handle, priority, and bounded iteration count")]
+    unsafe {
+        salus_rt_pool_run_i32(handle, priority, payload, work_iters)
+    }
+}
+
+export fn cancel_pending(handle: i32) -> i32 {
+    #[safety("salus_rt_pool_cancel_pending safely transitions pool to closed state")]
+    unsafe {
+        salus_rt_pool_cancel_pending(handle)
+    }
+}
+
+export fn peak_active(handle: i32) -> i32 {
+    #[safety("salus_rt_pool_peak_active validates handle before reading atomic watermark")]
+    unsafe {
+        salus_rt_pool_peak_active(handle)
+    }
+}
+
+export fn claims(handle: i32) -> i64 {
+    #[safety("salus_rt_pool_claims validates handle before reading atomic counter")]
+    unsafe {
+        salus_rt_pool_claims(handle)
+    }
+}
+
+export fn destroy(handle: i32) -> i32 {
+    #[safety("salus_rt_pool_destroy cancels pending work and releases handle slot")]
+    unsafe {
+        salus_rt_pool_destroy(handle)
+    }
+}
