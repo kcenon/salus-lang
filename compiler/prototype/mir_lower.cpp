@@ -1534,7 +1534,7 @@ private:
             if (!live_) return none;
             if (left != none) {
                 const Index result = slot(bound);
-                fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, 1);
+                fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, e.text.size() - 1);
                 value = result;
             }
             if (field) {
@@ -1878,6 +1878,9 @@ private:
             case B::TextStartsWith: op = Op::TextStartsWith; break;
             case B::TextEndsWith: op = Op::TextEndsWith; break;
             case B::TextReplace: op = Op::TextReplace; break;
+            case B::TextByteAt: op = Op::TextByteAt; break;
+            case B::TextSlice: op = Op::TextSlice; break;
+            case B::TextIndexOf: op = Op::TextIndexOf; break;
             case B::TextParseI32Ok: op = Op::TextParseIntOk; break;
             case B::TextParseI32: op = Op::TextParseIntValue; break;
             case B::TextParseI64Ok: op = Op::TextParseIntOk; break;

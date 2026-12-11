@@ -182,6 +182,18 @@ Text* salus_text_replace(const Text* value, const Text* from, const Text* to) {
     return new Builder(salus::text_replace(view(value), view(from), view(to)));
 }
 
+std::int32_t salus_text_byte_at(const Text* value, std::int32_t index) {
+    return salus::text_byte_at(view(value), index);
+}
+
+Text* salus_text_slice(const Text* value, std::int32_t start, std::int32_t end) {
+    return new Builder(salus::text_slice(view(value), start, end));
+}
+
+std::int32_t salus_text_index_of(const Text* value, const Text* needle) {
+    return salus::text_index_of(view(value), view(needle));
+}
+
 std::int32_t salus_text_parse_int_ok(const Text* value, std::int32_t scalar_kind) {
     return salus::text_parse_int_ok(view(value), scalar_kind) ? 1 : 0;
 }

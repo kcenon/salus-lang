@@ -928,6 +928,18 @@ Type Checker::check_text_call(const Expr& e, const std::string& path, const Scop
         params = {str, str, str};
         info.builtin = Builtin::TextReplace;
         info.type = str;
+    } else if (path == "text::byte_at") {
+        params = {str, i32};
+        info.builtin = Builtin::TextByteAt;
+        info.type = i32;
+    } else if (path == "text::slice") {
+        params = {str, i32, i32};
+        info.builtin = Builtin::TextSlice;
+        info.type = str;
+    } else if (path == "text::index_of") {
+        params = {str, str};
+        info.builtin = Builtin::TextIndexOf;
+        info.type = i32;
     } else if (path == "text::parse_i32_ok") {
         params = {str};
         info.builtin = Builtin::TextParseI32Ok;

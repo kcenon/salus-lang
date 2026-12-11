@@ -2100,6 +2100,22 @@ void Machine::step() {
                                                    as<std::string>(arg(frame, inst, 2))));
         break;
     }
+    case Op::TextByteAt: {
+        store(frame, inst.dst, salus::text_byte_at(as<std::string>(arg(frame, inst, 0)),
+                                                   as<std::int32_t>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextSlice: {
+        store(frame, inst.dst, salus::text_slice(as<std::string>(arg(frame, inst, 0)),
+                                                 as<std::int32_t>(arg(frame, inst, 1)),
+                                                 as<std::int32_t>(arg(frame, inst, 2))));
+        break;
+    }
+    case Op::TextIndexOf: {
+        store(frame, inst.dst, salus::text_index_of(as<std::string>(arg(frame, inst, 0)),
+                                                    as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
     case Op::CodeValid:
         store(frame, inst.dst, salus::native::is_valid_terminology_code(as<std::string>(arg(frame, inst, 0)), inst.integer));
         break;

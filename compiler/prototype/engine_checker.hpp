@@ -983,6 +983,7 @@ private:
         return path == "text::field" || path == "text::field_count" || path == "text::byte_len" ||
             path == "text::contains_only" || path == "text::trim" || path == "text::contains" ||
             path == "text::starts_with" || path == "text::ends_with" || path == "text::replace" ||
+            path == "text::byte_at" || path == "text::slice" || path == "text::index_of" ||
             path == "text::parse_i32_ok" || path == "text::parse_i32" ||
             path == "text::parse_i64_ok" || path == "text::parse_i64";
     }

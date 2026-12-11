@@ -144,17 +144,74 @@ export fn crc32_bytes(bytes: &Vec<u32>) -> u32 {
     var i: i32 = 0;
     let n: i32 = bytes.len();
     while i < n {
-        crc = crc ^ (bytes[i] & 255);
+        crc ^= bytes[i] & 255;
         var bit: i32 = 0;
         while bit < 8 {
             if (crc & 1) != 0 {
                 crc = (crc >> 1) ^ 0xEDB88320;
             } else {
-                crc = crc >> 1;
+                crc >>= 1;
             }
             bit += 1;
         }
         i += 1;
     }
     return ~crc;
+}
+
+fn hex_val(b: i32) -> i32 {
+    if b >= 48 && b <= 57 { return b - 48; }
+    if b >= 97 && b <= 102 { return b - 97 + 10; }
+    if b >= 65 && b <= 70 { return b - 65 + 10; }
+    return -1;
+}
+
+export fn hex_decode_bytes(hex: str) -> Vec<i32> {
+    var out = Vec::<i32>::new();
+    let n: i32 = text::byte_len(hex);
+    var i: i32 = 0;
+    while i + 1 < n {
+        let hi: i32 = hex_val(text::byte_at(hex, i));
+        let lo: i32 = hex_val(text::byte_at(hex, i + 1));
+        if hi < 0 || lo < 0 { break; }
+        let byte_val: i32 = (hi << 4) | lo;
+        out.push(byte_val);
+        i += 2;
+    }
+    return out;
+}
+
+fn b64_val(b: i32) -> i32 {
+    if b >= 65 && b <= 90 { return b - 65; }
+    if b >= 97 && b <= 122 { return b - 97 + 26; }
+    if b >= 48 && b <= 57 { return b - 48 + 52; }
+    if b == 43 { return 62; }
+    if b == 47 { return 63; }
+    return -1;
+}
+
+export fn base64_decode_bytes(b64: str) -> Vec<i32> {
+    var out = Vec::<i32>::new();
+    let n: i32 = text::byte_len(b64);
+    var i: i32 = 0;
+    while i + 3 < n {
+        let c0: i32 = text::byte_at(b64, i);
+        let c1: i32 = text::byte_at(b64, i + 1);
+        let c2: i32 = text::byte_at(b64, i + 2);
+        let c3: i32 = text::byte_at(b64, i + 3);
+        let v0: i32 = b64_val(c0);
+        let v1: i32 = b64_val(c1);
+        if v0 < 0 || v1 < 0 { break; }
+        let has2: bool = c2 != 61;
+        let has3: bool = c3 != 61;
+        let v2: i32 = if has2 { b64_val(c2) } else { 0 };
+        let v3: i32 = if has3 { b64_val(c3) } else { 0 };
+        if v2 < 0 || v3 < 0 { break; }
+        let triple: i32 = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+        out.push((triple >> 16) & 255);
+        if has2 { out.push((triple >> 8) & 255); }
+        if has3 { out.push(triple & 255); }
+        i += 4;
+    }
+    return out;
 }
