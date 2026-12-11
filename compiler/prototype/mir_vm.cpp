@@ -1939,6 +1939,8 @@ void Machine::step() {
                 store(frame, inst.dst, std::move(object));
             } else if (result.text) {
                 store(frame, inst.dst, std::move(*result.text));
+            } else if (result.has_i64) {
+                if (inst.dst != none) store(frame, inst.dst, result.integer64);
             } else if (inst.dst != none) {
                 store(frame, inst.dst, result.integer);
             }

@@ -6926,6 +6926,13 @@ private:
             {"term::rows", L::TermRows, Int32, {Terminal}},
             {"term::write", L::TermWrite, Int32, {Terminal, Bytes}},
             {"term::read_event", L::TermReadEvent, Int32, {Terminal, Int32}},
+            {"env::arg_count", L::EnvArgCount, Int32, {}},
+            {"env::arg", L::EnvArg, Text, {Int32}},
+            {"env::has", L::EnvHas, Int32, {Text}},
+            {"env::get", L::EnvGet, Text, {Text}},
+            {"io::eprintln", L::IoEprintln, Void, {Text}},
+            {"time::now_unix_ms", L::TimeNowUnixMs, Int64, {}},
+            {"time::monotonic_ms", L::TimeMonotonicMs, Int64, {}},
         };
         const auto call = std::find_if(std::begin(calls), std::end(calls),
                                        [&](const LiveCall& candidate) { return path == candidate.name; });
@@ -9709,6 +9716,7 @@ private:
                 }
                 Value value;
                 value.integer = result.integer;
+                if (result.has_i64) value.i64 = result.integer64;
                 if (result.text) value.text = std::move(*result.text);
                 co_return value;
             } catch (const live_io::Error& error) {

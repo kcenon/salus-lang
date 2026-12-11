@@ -3,11 +3,23 @@
 #include "native_text.hpp"
 
 #include <iostream>
+#include <string>
 #include <utility>
+#include <vector>
+
+extern "C" void salus_live_set_args(std::int32_t argc, const char* const* argv) {
+    std::vector<std::string> args;
+    if (argc > 1 && argv) {
+        args.reserve(static_cast<std::size_t>(argc - 1));
+        for (std::int32_t i = 1; i < argc; ++i) args.emplace_back(argv[i] ? argv[i] : "");
+    }
+    salus::live_io::set_program_args(std::move(args));
+}
 
 extern "C" std::int32_t salus_live_task_options(std::int32_t argc, const char* const* argv) {
     for (std::int32_t i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
+        if (arg == "--") break;
         if (arg == "--record" || arg == "--embed-input" || arg == "--schedule-path") {
             std::cerr << "salus: binary I/O is unavailable in recording or replay\n";
             return 0;
@@ -38,6 +50,8 @@ extern "C" std::int32_t salus_live_call(
             *static_cast<salus::native::Object**>(output) = object.release();
         } else if (result.text) {
             *static_cast<salus::native::Text**>(output) = salus::native::make_text(std::move(*result.text));
+        } else if (result.has_i64 && output) {
+            *static_cast<std::int64_t*>(output) = result.integer64;
         }
         return result.integer;
     } catch (const salus::live_io::Error& error) {

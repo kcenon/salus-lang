@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -503,7 +506,23 @@ std::unique_ptr<Resource> open_terminal() {
 }
 #endif
 
+struct ProgramArgsState {
+    std::mutex mutex;
+    std::vector<std::string> args;
+};
+
+ProgramArgsState& program_args_state() {
+    static auto* const state = new ProgramArgsState();
+    return *state;
+}
+
 } // namespace
+
+void set_program_args(std::vector<std::string> args) {
+    auto& state = program_args_state();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.args = std::move(args);
+}
 
 Result call(Op op, const Scalars& ints, const Resources& objects, std::string_view text) {
     switch (op) {
@@ -537,6 +556,46 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
     case Op::BytesClear:
         resource<Buffer>(objects[0], Kind::Bytes).data.clear();
         return {};
+    case Op::EnvArgCount: {
+        auto& state = program_args_state();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        return {static_cast<std::int32_t>(state.args.size()), {}};
+    }
+    case Op::EnvArg: {
+        auto& state = program_args_state();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        if (ints[0] < 0 || static_cast<std::size_t>(ints[0]) >= state.args.size())
+            throw Error("program argument index out of bounds");
+        return {0, {}, state.args[static_cast<std::size_t>(ints[0])]};
+    }
+    case Op::EnvHas: {
+        if (text.empty()) throw Error("environment variable name must not be empty");
+        const std::string key(text);
+        return {std::getenv(key.c_str()) != nullptr ? 1 : 0, {}};
+    }
+    case Op::EnvGet: {
+        if (text.empty()) throw Error("environment variable name must not be empty");
+        const std::string key(text);
+        const char* value = std::getenv(key.c_str());
+        return {0, {}, value ? std::string(value) : std::string{}};
+    }
+    case Op::IoEprintln: {
+        std::cerr.write(text.data(), static_cast<std::streamsize>(text.size())).put('\n');
+        std::cerr.flush();
+        return {};
+    }
+    case Op::TimeNowUnixMs: {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+        return {0, {}, {}, static_cast<std::int64_t>(ms), true};
+    }
+    case Op::TimeMonotonicMs: {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+        return {0, {}, {}, static_cast<std::int64_t>(ms), true};
+    }
 #ifndef _WIN32
     case Op::Listen: return {0, listen(ints[0])};
     case Op::Port: return {resource<Socket>(objects[0], Kind::Listener).port, {}};
