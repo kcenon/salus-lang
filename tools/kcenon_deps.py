@@ -71,6 +71,15 @@ ADAPTER_SPECS = {
         "openssl_link": True,
         "override_weak": False,
     },
+    "pacs": {
+        "repos": ["common_system", "container_system", "network_system", "pacs_system", "pacs_bridge"],
+        "cmake_option": "SALUS_USE_KCENON_PACS",
+        "target": "salus_rt_kcenon_pacs",
+        "adapter_archive": "libsalus_rt_kcenon_pacs.a",
+        "dep_archives": ["libpacs_encoding.a", "libpacs_core.a", "libcontainer_system.a"],
+        "icu_link": True,
+        "override_weak": False,
+    },
 }
 
 
@@ -245,6 +254,12 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
                     link_args.append(f"-L{candidate}")
                     break
             link_args.extend(["-lssl", "-lcrypto"])
+        if spec.get("icu_link"):
+            for candidate in ("/opt/homebrew/opt/icu4c/lib", "/usr/local/opt/icu4c/lib"):
+                if Path(candidate).is_dir():
+                    link_args.append(f"-L{candidate}")
+                    break
+            link_args.extend(["-licuuc", "-licudata"])
 
     return {
         "adapters": adapters,

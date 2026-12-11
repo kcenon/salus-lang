@@ -49,6 +49,26 @@ All `kcenon` ecosystem repositories are declared centrally in
     from `"develop"` to `"main"` and pin exact commit SHAs for IEC 62304 SOUP
     SBOM/provenance traceability (`salus sbom`, `salus.lock`).
 
+## Building and Static-Linking `kcenon` Runtime Adapters
+
+Use `tools/kcenon_deps.py` to fetch (`develop` by default, `--release` / `--ref main` /
+`SALUS_KCENON_REF=main` for release) and build static archives via `runtime/adapters/CMakeLists.txt`:
+
+```bash
+# Build any combination of kcenon runtime static adapters:
+python3 tools/kcenon_deps.py --fetch --build \
+  --adapter pool --adapter container --adapter observability \
+  --adapter database --adapter network --adapter pacs
+
+# Switch all adapters to main for release verification:
+python3 tools/kcenon_deps.py --release --fetch --build --adapter pool
+```
+
+The command emits JSON containing each repository's pinned `commit_sha` and the exact
+`link_args` list to pass to `salus build -o <bin> --link-arg ... <main.sal>`.
+Live-linked integration tests covering all 6 domains live in
+`tests/prototype/test_kcenon_live_link.py`.
+
 ## Cross-Cutting Invariants
 
 1. **Zero C++ exceptions across `extern "C"`**: every adapter catches all C++
