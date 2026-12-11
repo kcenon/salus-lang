@@ -240,6 +240,81 @@ export fn main() -> i32 {
 }
 """
 
+SALUS_KCENON_DB_PROGRAM = """
+module kcenon_db_live;
+import salus.db;
+import salus.env;
+
+export fn main() -> i32 {
+    let backend: str = db::backend_name();
+    if backend != "kcenon::database" {
+        return 10;
+    }
+
+    let db_path: str = env::arg(0);
+    let h: i32 = db::open_wal(db_path);
+    if h < 1 {
+        return 11;
+    }
+
+    if db::put(h, "patient:1001", "Kim", 1700000100) != 0 {
+        return 12;
+    }
+    if db::get(h, "patient:1001") != "Kim" {
+        return 13;
+    }
+    if db::count(h) != 1 {
+        return 14;
+    }
+
+    if db::begin(h) != 0 {
+        return 15;
+    }
+    if db::journal_append(h, "evt-commit-1", "ADT^A01", 1700000101) != 1 {
+        return 16;
+    }
+    if db::journal_append(h, "evt-commit-1", "ADT^A01-dup", 1700000102) != 0 {
+        return 17;
+    }
+    if db::commit(h) != 0 {
+        return 18;
+    }
+
+    if db::begin(h) != 0 {
+        return 19;
+    }
+    if db::journal_append(h, "evt-rollback-1", "ADT^A08", 1700000103) != 1 {
+        return 20;
+    }
+    if db::rollback(h) != 0 {
+        return 21;
+    }
+
+    if db::journal_state(h, "evt-commit-1") != db::journal_pending() {
+        return 22;
+    }
+    if db::journal_state(h, "evt-rollback-1") != db::journal_missing() {
+        return 23;
+    }
+    if db::journal_pending_count(h) != 1 {
+        return 24;
+    }
+    if db::journal_mark_done(h, "evt-commit-1") != 0 {
+        return 25;
+    }
+    if db::journal_state(h, "evt-commit-1") != db::journal_done() {
+        return 26;
+    }
+    if db::journal_done_count(h) != 1 {
+        return 27;
+    }
+    if db::close(h) != 0 {
+        return 28;
+    }
+    return 0;
+}
+"""
+
 
 class KcenonLiveLinkTests(unittest.TestCase):
     def test_manifest_tracks_pacs_bridge_and_develop_default(self):
@@ -373,6 +448,38 @@ class KcenonLiveLinkTests(unittest.TestCase):
             self.assertNotIn("123-45-6789", ops_text)
             self.assertNotIn("900101-1234567", ops_text)
             self.assertNotIn("secret-jwt-xyz", ops_text)
+
+    def test_kcenon_database_wal_and_journal_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_db.a"):
+            self.skipTest("kcenon database static library not built (run tools/kcenon_deps.py --fetch --build --adapter database)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "database"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 3)
+
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_db_") as tmp:
+            src = Path(tmp) / "main.sal"
+            exe = Path(tmp) / "kcenon_db_bin"
+            db_file = Path(tmp) / "gateway.db"
+            src.write_text(SALUS_KCENON_DB_PROGRAM, encoding="utf-8")
+
+            cmd = [str(BINARY), "build", "-o", str(exe)]
+            for arg in link_args:
+                cmd.extend(["--link-arg", arg])
+            cmd.append(str(src))
+            built = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+            run = subprocess.run([str(exe), str(db_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"kcenon::database binary failed (rc={run.returncode}):\n{run.stderr}")
 
 
 if __name__ == "__main__":
