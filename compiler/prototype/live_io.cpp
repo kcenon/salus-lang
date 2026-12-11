@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <utility>
@@ -14,6 +15,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>
+#include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -26,8 +28,8 @@
 namespace salus::live_io {
 namespace {
 
-constexpr std::int32_t max_buffer = 1024 * 1024;
-constexpr std::int32_t max_total_buffer = 8 * max_buffer;
+constexpr std::int32_t max_buffer = 16 * 1024 * 1024;
+constexpr std::int32_t max_total_buffer = 64 * 1024 * 1024;
 constexpr std::int32_t max_buffers = 128;
 std::atomic<std::int32_t> allocated_bytes{0};
 std::atomic<std::int32_t> allocated_buffers{0};
@@ -377,6 +379,111 @@ std::int32_t publish_file(std::string_view path, const Buffer& bytes) {
     return io_error;
 }
 
+std::int32_t write_file_atomic(std::string_view path, const Buffer& bytes) {
+    if (!valid_file_path(path)) return io_error;
+    const auto slash = path.rfind('/');
+    const auto directory_name = slash == std::string_view::npos ? "." :
+        slash == 0 ? "/" : std::string(path.substr(0, slash));
+    const auto name = std::string(path.substr(slash == std::string_view::npos ? 0 : slash + 1));
+    if (name.empty() || name == "." || name == "..") return io_error;
+    const Fd directory(::open(directory_name.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC));
+    if (directory.get() < 0) return io_error;
+
+    static std::atomic<std::uint64_t> sequence{0};
+    for (int tries = 0; tries < 64; ++tries) {
+        const auto temporary = ".salus-write-" + std::to_string(::getpid()) + "-" +
+                               std::to_string(sequence.fetch_add(1));
+        if (temporary == name) continue;
+        Fd file(::openat(directory.get(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644));
+        if (file.get() < 0) {
+            if (errno == EEXIST) continue;
+            return io_error;
+        }
+        struct RemoveTemporary {
+            int directory;
+            const std::string& name;
+            bool active = true;
+            ~RemoveTemporary() { if (active) ::unlinkat(directory, name.c_str(), 0); }
+        } cleanup{directory.get(), temporary};
+
+        std::size_t written = 0;
+        while (written < bytes.data.size()) {
+            const auto size = ::write(file.get(), bytes.data.data() + written, bytes.data.size() - written);
+            if (size > 0) written += static_cast<std::size_t>(size);
+            else if (size == 0 || errno != EINTR) return io_error;
+        }
+        if (::fsync(file.get()) < 0 || !file.close()) return io_error;
+        if (::renameat(directory.get(), temporary.c_str(), directory.get(), name.c_str()) < 0) return io_error;
+        cleanup.active = false;
+        if (::fsync(directory.get()) < 0) return io_error;
+        return static_cast<std::int32_t>(written);
+    }
+    return io_error;
+}
+
+std::int32_t append_file(std::string_view path, const Buffer& bytes) {
+    if (!valid_file_path(path)) return io_error;
+    Fd file(::open(std::string(path).c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0644));
+    if (file.get() < 0) return io_error;
+    std::size_t written = 0;
+    while (written < bytes.data.size()) {
+        const auto size = ::write(file.get(), bytes.data.data() + written, bytes.data.size() - written);
+        if (size > 0) written += static_cast<std::size_t>(size);
+        else if (size == 0 || errno != EINTR) return io_error;
+    }
+    if (::fsync(file.get()) < 0 || !file.close()) return io_error;
+    return static_cast<std::int32_t>(written);
+}
+
+std::int32_t file_exists(std::string_view path) {
+    if (!valid_file_path(path)) return io_error;
+    struct stat info{};
+    if (::lstat(std::string(path).c_str(), &info) == 0) return 1;
+    return (errno == ENOENT || errno == ENOTDIR) ? 0 : io_error;
+}
+
+std::int64_t file_size(std::string_view path) {
+    if (!valid_file_path(path)) return -1;
+    struct stat info{};
+    if (::lstat(std::string(path).c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return -1;
+    return static_cast<std::int64_t>(info.st_size);
+}
+
+std::int32_t remove_file(std::string_view path) {
+    if (!valid_file_path(path)) return io_error;
+    return ::unlink(std::string(path).c_str()) == 0 ? 0 : io_error;
+}
+
+std::int32_t mkdir_all(std::string_view path) {
+    if (!valid_file_path(path)) return io_error;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path), ec);
+    return ec ? io_error : 0;
+}
+
+std::string list_dir(std::string_view path) {
+    if (!valid_file_path(path)) throw Error("invalid directory path");
+    DIR* dir = ::opendir(std::string(path).c_str());
+    if (!dir) throw Error("cannot open directory");
+    struct DirGuard {
+        DIR* ptr;
+        ~DirGuard() { if (ptr) ::closedir(ptr); }
+    } guard{dir};
+    std::vector<std::string> entries;
+    while (struct dirent* entry = ::readdir(dir)) {
+        const std::string_view name(entry->d_name);
+        if (name == "." || name == "..") continue;
+        entries.emplace_back(name);
+    }
+    std::sort(entries.begin(), entries.end());
+    std::string out;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (i > 0) out.push_back('\n');
+        out += entries[i];
+    }
+    return out;
+}
+
 std::atomic<bool> term_resized{false};
 
 void handle_sigwinch(int) {
@@ -529,7 +636,7 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
     case Op::BytesNew:
     case Op::BytesFromText: {
         const auto limit = ints[op == Op::BytesNew ? 0 : 1];
-        if (limit < 0 || limit > max_buffer) throw Error("binary buffer capacity must be in 0..1048576");
+        if (limit < 0 || limit > max_buffer) throw Error("binary buffer capacity must be in 0..16777216");
         if (text.size() > static_cast<std::size_t>(limit)) throw Error("text exceeds binary buffer capacity");
         return {0, std::make_unique<Buffer>(limit, text)};
     }
@@ -611,6 +718,13 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
                                   resource<Buffer>(objects[1], Kind::Bytes), ints[2]), {}};
     case Op::FileRead: return {read_file(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
     case Op::FilePublishNew: return {publish_file(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
+    case Op::FileWrite: return {write_file_atomic(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
+    case Op::FileAppend: return {append_file(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
+    case Op::FileExists: return {file_exists(text), {}};
+    case Op::FileSize: return {0, {}, {}, file_size(text), true};
+    case Op::FileRemove: return {remove_file(text), {}};
+    case Op::FsMkdirAll: return {mkdir_all(text), {}};
+    case Op::FsListDir: return {0, {}, list_dir(text)};
     case Op::TermIsTty:
         return {isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) ? 1 : 0, {}};
     case Op::TermOpen:
