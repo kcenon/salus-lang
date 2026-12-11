@@ -1,0 +1,2676 @@
+#include "engine_checker.hpp"
+
+namespace salus::engine_detail {
+
+void Checker::check_module(ModuleCheck mode, Callers* callers,
+                      std::vector<Diagnostic>* diagnostics, std::size_t limit, Effects* effects) {
+    doc_omissions_ = mode == ModuleCheck::DocLibrary;
+    if (!doc_omissions_) {
+        for (const Function& fn : program_.functions)
+            if (fn.omitted_body)
+                fail(*fn.omitted_body, "E_SYNTAX", "an omitted function body is only allowed during documentation checks");
+        for (const Structure& structure : program_.structures)
+            if (structure.omitted_body)
+                fail(*structure.omitted_body, "E_SYNTAX", "an omitted struct body is only allowed during documentation checks");
+    }
+    if (mode != ModuleCheck::Editor && (program_.modules.empty() || program_.standard_geometry_only)) {
+        for (const auto& imported : program_.imports) {
+            if (imported.name == standard_geometry_module && program_.standard_geometry) continue;
+            if (!imported.reexports.empty())
+                fail(imported.pos, "E_MODULE_UNSUPPORTED", "this command does not load local module re-exports");
+            if (imported.selective())
+                fail(imported.pos, "E_MODULE_UNSUPPORTED", "this command does not resolve selected imports");
+        }
+    }
+    collect_declarations();
+    const auto independent = [&](auto inspect) {
+        prefix_diagnostics_.clear();
+        // 뒤의 오류 하나를 보고할 자리를 남긴다. 분석·실행 경로에서는 즉시 중단한다.
+        local_body_recovery_limit_ = diagnostics && diagnostics->size() < limit ? limit - diagnostics->size() - 1 : 0;
+        sort_body_diagnostics_ = false;
+        diagnostic_origin_ = nullptr;
+        try { inspect(); }
+        catch (const Diagnostic& diagnostic) {
+            if (diagnostics) {
+                prefix_diagnostics_.push_back(diagnostic);
+            } else if (mode != ModuleCheck::Editor) {
+                if (!prefix_diagnostics_.empty()) throw prefix_diagnostics_.front();
+                throw;
+            }
+        }
+        if (!diagnostics) return;
+        if (sort_body_diagnostics_) {
+            // 지역 본문, 바인딩 사용 검사, 이동 검사는 서로 다른 시점에 진단한다.
+            const auto location = [](const Diagnostic& diagnostic) {
+                const auto& p = diagnostic.pos;
+                return std::tuple{p.file, p.line, p.column};
+            };
+            std::ranges::stable_sort(prefix_diagnostics_, {}, location);
+        }
+        for (auto& diagnostic : prefix_diagnostics_) {
+            if (diagnostics->size() == limit) break;
+            diagnostics->push_back(std::move(diagnostic));
+        }
+    };
+    const auto full = [&] { return diagnostics && diagnostics->size() >= limit; };
+    if (mode == ModuleCheck::Program ||
+        ((mode == ModuleCheck::Library || mode == ModuleCheck::DocLibrary) && analysis_.functions.contains("main")))
+        independent([&] { check_main(); });
+    for (const Function& fn : program_.functions) {
+        if (full()) return;
+        if (fn.type_parameter) continue;
+        independent([&] {
+            if (!analysis_.inferred_results.contains(&fn)) check_function_body(fn);
+            else if (!inference_.contains(&fn)) infer_result(fn, fn.result.pos);
+        });
+    }
+    for (const Structure& structure : program_.structures) {
+        if (full()) return;
+        if (structure.destructor) independent([&] { check_body(*structure.destructor); });
+    }
+    // 모든 본문을 검사한 뒤에야 어떤 제네릭 메서드가 한 번도 특수화되지 않았는지 안다.
+    if (mode != ModuleCheck::Editor) {
+        for (const Function& fn : program_.functions) {
+            if (full()) return;
+            if (unspecialized_generic_method(fn)) independent([&] { check_generic_definition(fn); });
+        }
+    }
+    if (!analysis_.live_io && !live_io_effects_.empty()) {
+        const auto reached = reaching_callers(callers_, live_io_effects_);
+        analysis_.live_io = std::ranges::any_of(reached, [](const Function* fn) { return !fn->parameter_default; });
+    }
+    // 함수 간 효과를 분석하려면 검사된 본문 전체 집합이 필요하다.
+    const bool check_module_effects = mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty());
+    if (check_module_effects || effects) {
+        auto checked = module_effects();
+        if (check_module_effects) {
+            check_effects(&checked);
+            for (const auto* category : {&checked.output, &checked.input, &checked.tasks, &checked.live_io, &checked.cell_writes})
+                for (const Function* fn : *category)
+                    if (!fn->local && !fn->parameter_default)
+                        analysis_.effectful_functions.emplace(fn->pos.file, fn->name);
+        }
+        if (effects) {
+            *effects = std::move(checked);
+            effects->predicate_targets = restricted_targets();
+            add_callees(effects->callees);
+        }
+    }
+    if (callers) *callers = std::move(callers_);
+}
+
+Type Checker::check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console,
+                    const Effects* loaded_effects) {
+    local_declarations_.clear();
+    binding_uses_.clear();
+    checked_vars_.clear();
+    current_function_ = &console;
+    in_cell_ = true;
+    in_contract_ = false;
+    immediate_ = nullptr;
+    discarded_call_ = nullptr;
+    scope_depth_ = 0;
+    restricted_calls_.clear();
+    if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
+    const Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
+                        st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
+                        st.kind == Statement::Kind::Expression ? check_effect_statement(single_value(st), scope) :
+                        check_expr(single_value(st), scope);
+    check_effects(loaded_effects);
+    return st.kind == Statement::Kind::Let ? scope.locals.at(st.name) : result;
+}
+
+MoveQueries Checker::move_queries() const {
+    MoveQueries queries{
+        [this](const Expr& expr) { return move_facts(expr); },
+        [this](const Pattern& pattern) { return analysis_.pattern_variant(pattern) != nullptr; },
+        [this](const Expr& update) {
+            const auto& base = analysis_.exprs.at(&update.args.back()).type;
+            std::vector<MoveQueries::UpdateField> fields;
+            if (base.kind == Kind::Struct) {
+                for (const auto index : analysis_.exprs.at(&update).inherited_fields)
+                    fields.push_back({base.structure->decl->fields.at(index).name,
+                                      is_owned(base.structure->fields.at(index))});
+            }
+            return fields;
+        },
+    };
+    queries.checked_binding = [this](const Statement& st) {
+        const auto found = checked_vars_.find(&st);
+        return found == checked_vars_.end() ? MoveQueries::CheckedValue::None : found->second;
+    };
+    return queries;
+}
+
+MoveFacts Checker::move_facts(const Expr& expr) const {
+    if (expr.kind == Expr::Kind::Number) {
+        const auto it = analysis_.exprs.find(&expr);
+        return {false, false, false, it != analysis_.exprs.end() && it->second.pattern_exhaustive};
+    }
+    const auto& info = analysis_.exprs.at(&expr);
+    const auto& t = info.type;
+    std::optional<std::int64_t> iterations;
+    if (t.kind == Kind::Array) iterations = t.length;
+    if (t.kind == Kind::Range && expr.kind == Expr::Kind::Range) {
+        const auto first = analysis_.exprs.at(&expr.args[0]).i32_literal;
+        const auto end = analysis_.exprs.at(&expr.args[1]).i32_literal;
+        if (first && end) iterations = I32Range::bounded(*first, *end, is_inclusive_range(expr.text)).count();
+    }
+    const bool writes_vector = info.method == Method::VecPush || info.method == Method::VecRemove ||
+                               info.method == Method::VecRetain;
+    return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
+                     t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
+                     expr.kind == Expr::Kind::MoveClosure || expr.kind == Expr::Kind::AsyncMove
+                         ? &info.closure->captures : nullptr,
+                     info.builtin == Builtin::Assert, t.kind == Kind::CellRef,
+                     writes_vector || (info.method == Method::CellSet &&
+                         analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell),
+                     iterations, expr.kind == Expr::Kind::Method && info.callee != nullptr, &t.text_loans,
+                     info.builtin == Builtin::StringFrom || info.builtin == Builtin::TextField ||
+                     info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
+                     info.builtin == Builtin::TextContainsOnly ||
+                     info.builtin == Builtin::TextTrim || info.builtin == Builtin::TextContains ||
+                     info.builtin == Builtin::TextStartsWith || info.builtin == Builtin::TextEndsWith ||
+                     info.builtin == Builtin::TextReplace ||
+                     info.builtin == Builtin::TextParseI32Ok || info.builtin == Builtin::TextParseI32 ||
+                     info.builtin == Builtin::TextParseI64Ok || info.builtin == Builtin::TextParseI64 ||
+                     info.builtin == Builtin::BoundedRangeFromStr ||
+                     info.builtin == Builtin::Println ||
+                     info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
+                     info.callee && info.callee->borrowed_receiver(), writes_vector,
+                     info.callee && info.callee->mutable_receiver(),
+                     info.callee && info.callee->is_async && !info.callee->mutable_receiver(),
+                     info.variant != nullptr, info.propagation_result != nullptr,
+                     expr.kind == Expr::Kind::Binary && is_comparison(expr.text) &&
+                         is_option(analysis_.exprs.at(&expr.args.front()).type), info.constant != nullptr,
+                     expr.kind == Expr::Kind::Call && info.closure ? info.closure->access : CaptureAccess::Read};
+}
+
+std::string Checker::direct_import_hint(const std::string& qualifier, Position pos) const {
+    const std::string suffix = "." + qualifier;
+    std::string aliases;
+    const auto mention = [&](std::string_view module, std::string_view binding) {
+        if (binding == qualifier || (module != qualifier && !module.ends_with(suffix))) return;
+        if (!aliases.empty()) aliases += ", ";
+        aliases += "`";
+        aliases += binding;
+        aliases += "`";
+    };
+    if (program_.modules.empty() || program_.standard_geometry_only) {
+        for (const Import& imported : program_.imports)
+            if (imported.reexports.empty() && !imported.selective() && !is_library_import(imported.name)) mention(imported.name, imported.qualifier());
+    }
+    if (!program_.modules.empty()) {
+        for (const auto& [binding, target] : program_.modules.at(pos.file).imports)
+            mention(program_.modules.at(target).name, binding);
+    }
+    if (aliases.empty()) return "a direct import whose last name component is `" + qualifier + "`";
+    return "a direct import with qualifier `" + qualifier + "`; this file uses " + aliases +
+           " for imports with that last name component";
+}
+
+const StructInfo* Checker::foreign_type(const std::string& qualifier, const std::string& name, const std::string& path,
+                                   Position pos) const {
+    const auto module = imported_module(qualifier, path, pos);
+    if (!module) return nullptr;
+    const std::string& owner = program_.modules.at(*module).name;
+    const auto it = analysis_.structures.find(member_key(*module, name, LinkedExport::Kind::Type));
+    if (it == analysis_.structures.end())
+        fail(pos, "E_NAME", "module `" + owner + "` has no struct or enum `" + name + "`");
+    const Structure& decl = *it->second.decl;
+    if (!decl.exported) {
+        fail(pos, "E_MODULE_PRIVATE",
+             "`" + name + "` is private to module `" + owner + "`; declare it `export " +
+                 (decl.range_type ? "type " : decl.variants ? "enum " : "struct ") + name + "` to use it from another module");
+    }
+    return &it->second;
+}
+
+const Constant* Checker::named_constant(const Expr& e) const {
+    const auto sep = e.text.find("::");
+    std::string key;
+    if (sep == std::string::npos) {
+        const auto* selected = modules::selected_member(program_.modules, e.pos.file, e.text);
+        key = selected && selected->kind == LinkedExport::Kind::Constant
+            ? scoped_name(selected->owner, selected->member) : scoped_name(e.pos.file, e.text);
+    } else {
+        if (e.text.find("::", sep + 2) != std::string::npos) return nullptr;
+        const auto target = imported_module(e.text.substr(0, sep), e.text, e.pos);
+        if (!target) return nullptr;
+        key = member_key(*target, e.text.substr(sep + 2), LinkedExport::Kind::Constant);
+    }
+    const auto found = constants_.find(key);
+    if (found == constants_.end()) return nullptr;
+    const Constant& constant = *found->second;
+    if (!constant.exported && constant.pos.file != e.pos.file)
+        fail(e.pos, "E_MODULE_PRIVATE", "`" + constant.name + "` is private to module `" +
+             program_.modules.at(constant.pos.file).name + "`; declare it `export const` to use it from another module");
+    return &constant;
+}
+
+ExprInfo Checker::evaluate_constant(const Constant& constant, Position use) {
+    if (const auto it = constant_values_.find(&constant); it != constant_values_.end()) return it->second;
+    if (!pending_constants_.insert(&constant).second)
+        fail(use, "E_TYPE", "cyclic initializer for constant `" + constant.name + "`");
+    const Type type = resolve_type(constant.type);
+    ExprInfo value;
+    if (!constant.initializer) {
+        if (!doc_omissions_)
+            fail(constant.pos, "E_SYNTAX", "an omitted constant value is only allowed in a documentation module");
+        if (!storable_option_payload(type))
+            fail(constant.type.pos, "E_TYPE", "a documentation constant requires a storable value type");
+    } else {
+        const Expr& expr = *constant.initializer;
+        if (is_unsigned_integer(type.kind)) {
+            check_const_unsigned(expr, type, true);
+            value = analysis_.exprs.at(&expr);
+        } else {
+            if (type.kind != Kind::Int32 && type.kind != Kind::Int64 && type.kind != Kind::Number &&
+                type.kind != Kind::Bool && type.kind != Kind::Float32 && type.kind != Kind::RangeValue &&
+                !is_terminology_code(type.kind) &&
+                (type.kind != Kind::Text || type.owned_text || type.text_view))
+                fail(constant.type.pos, "E_TYPE", "a module const requires a supported scalar value type");
+            require_constant_expression(expr);
+            const Type actual = check_constant_value(expr, Scope{}, type);
+            require_signature_type(type, actual, expr.pos, "constant `" + constant.name + "`");
+            if (actual.kind == Kind::Number && actual.quantity && !type.quantity)
+                fail(expr.pos, "E_UNIT", "a constant cannot erase a dimensionless unit; declare f64[1]");
+            value = fold_constant(expr);
+        }
+    }
+    value.type = type;
+    value.constant = &constant;
+    pending_constants_.erase(&constant);
+    return constant_values_.emplace(&constant, std::move(value)).first->second;
+}
+
+std::optional<double> Checker::explicit_f64_nonfinite(const Expr& expression) const {
+    const Expr* value = &expression;
+    bool negative = false;
+    while (value->kind == Expr::Kind::Unary && value->text == "-") {
+        negative = !negative;
+        value = &value->args.front();
+    }
+    if (value->kind != Expr::Kind::Name || builtin_nonfinite(*value) != Kind::Number)
+        return std::nullopt;
+    const double bits = value->text == "f64::INFINITY" ? std::numeric_limits<double>::infinity() : quiet_nan;
+    return negative ? -bits : bits;
+}
+
+void Checker::require_constant_expression(const Expr& e, const Scope* locals) const {
+    using K = Expr::Kind;
+    if (e.kind == K::Name) {
+        if (const auto* local = locals ? locals->find(e.text) : nullptr) {
+            if (local->constant_i32 || local->constant_unsigned || local->constant_i64 || local->constant_f32) return;
+            fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
+        }
+        if (builtin_nonfinite(e)) return;
+        const auto* constant = named_constant(e);
+        if (!constant) fail(e.pos, "E_NAME", "unknown constant `" + e.text + "`");
+        if (!constant->initializer) fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
+        return;
+    }
+    if (e.kind == K::Number || e.kind == K::Boolean || e.kind == K::String || e.kind == K::CodeLiteral) return;
+    const bool unary = e.kind == K::Unary && (e.text == "+" || e.text == "-" || e.text == "!");
+    const bool binary = e.kind == K::Binary && (constexpr_arithmetic(e.text) || is_short_circuit(e.text));
+    const bool call = e.kind == K::Call && !e.closure_invocation;
+    if (builtin_duration_constructor(e))
+        fail(e.pos, "E_TYPE", "a constant expression can only call a constexpr fn");
+    if (!unary && !binary && !constexpr_cast(e) && !call)
+        fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
+    for (const Expr& arg : e.args) require_constant_expression(arg, locals);
+}
+
+void Checker::require_constexpr_expression(const Expr& e) const {
+    using K = Expr::Kind;
+    switch (e.kind) {
+    case K::Name: case K::Number: case K::Boolean: case K::String: case K::CodeLiteral: case K::Unit:
+    case K::If: case K::Return:
+        break;
+    case K::Block:
+        if (e.omitted_block) fail(*e.omitted_block, "E_TYPE", "an omitted block has no constexpr value");
+        require_constexpr_statements(e.body);
+        break;
+    case K::Call:
+        if (!e.closure_invocation) break;
+        fail(e.pos, "E_TYPE", "constexpr fn can only call a named constexpr function");
+    case K::Unary:
+        if (e.text == "+" || e.text == "-" || e.text == "!") break;
+        fail(e.pos, "E_TYPE", "unsupported unary operator in constexpr fn");
+    case K::Binary:
+        if (constexpr_arithmetic(e.text) || is_comparison(e.text) || is_short_circuit(e.text)) break;
+        fail(e.pos, "E_TYPE", "unsupported binary operator in constexpr fn");
+    case K::Cast:
+        if (constexpr_cast(e)) break;
+        fail(e.pos, "E_TYPE", "constexpr fn supports only integer unit casts and supported floating-point casts");
+    default:
+        fail(e.pos, "E_TYPE", "constexpr fn requires a pure scalar expression");
+    }
+    for (const auto& arg : e.args) require_constexpr_expression(arg);
+}
+
+void Checker::check_constant_call(const Function& fn, Position at) {
+    constexpr std::size_t max_depth = 64;
+    if (!fn.is_constexpr)
+        fail(at, "E_TYPE", "a constant expression can only call a constexpr fn");
+    if (fn.omitted_body)
+        fail(at, "E_TYPE", "an omitted constexpr function body has no compile-time value");
+    if (std::ranges::find(constexpr_active_, &fn, &ConstexprBody::function) != constexpr_active_.end())
+        fail(at, "E_TYPE", "cyclic constexpr call to `" + fn.name + "`");
+    if (constexpr_active_.size() == max_depth)
+        fail(at, "E_TYPE", "constexpr call depth exceeds 64 functions");
+    auto depth = constexpr_depth_.find(&fn);
+    if (depth == constexpr_depth_.end()) {
+        constexpr_active_.push_back({&fn, 1});
+        try {
+            require_constexpr_statements(fn.body);
+            check_body(fn);
+        } catch (const Diagnostic&) {
+            constexpr_active_.pop_back();
+            remember_diagnostic_origin(fn);
+            throw;
+        }
+        const auto checked_depth = constexpr_active_.back().depth;
+        constexpr_active_.pop_back();
+        depth = constexpr_depth_.emplace(&fn, checked_depth).first;
+    }
+    if (constexpr_active_.size() + depth->second > max_depth)
+        fail(at, "E_TYPE", "constexpr call depth exceeds 64 functions");
+    if (!constexpr_active_.empty()) {
+        auto& caller = constexpr_active_.back();
+        caller.depth = std::max(caller.depth, 1 + depth->second);
+    }
+}
+
+ExprInfo Checker::fold_constant_call(const Expr& e, const ExprInfo& info,
+                                const ConstantScope& scope, std::size_t& remaining) const {
+    const auto& fn = *info.callee;
+    ConstantScope parameters;
+    for (std::size_t i = 0; i < e.args.size(); ++i) {
+        const auto slot = info.argument_slot(i);
+        parameters.locals.emplace(fn.params[slot].name, fold_constant(e.args[i], scope, remaining));
+    }
+    ExprInfo value;
+    try {
+        value = fold_constant_body(fn.body, parameters, remaining);
+    } catch (ConstantReturn& returned) {
+        value = std::move(returned.value);
+    }
+    ExprInfo folded = info;
+    folded.i32_literal = value.i32_literal;
+    folded.i64_literal = value.i64_literal;
+    folded.f32_literal = value.f32_literal;
+    folded.unsigned_literal = value.unsigned_literal;
+    folded.constant_scalar = std::move(value.constant_scalar);
+    folded.explicit_nonfinite = value.explicit_nonfinite;
+    return folded;
+}
+
+ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::size_t& remaining) const {
+    using K = Expr::Kind;
+    if (remaining == 0) fail(e.pos, "E_TYPE", "constexpr evaluation exceeds 100000 expressions");
+    --remaining;
+    ExprInfo info = analysis_.exprs.at(&e);
+    if (info.constant) {
+        if (!info.constant->initializer)
+            fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
+        return info;
+    }
+    if (info.i32_literal || info.i64_literal || info.unsigned_literal || info.f32_literal || info.explicit_nonfinite) return info;
+    if (e.kind == K::String) info.constant_scalar = e.text;
+    else if (e.kind == K::CodeLiteral) info.constant_scalar = e.args.front().text;
+    else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
+    else if (e.kind == K::Number) {
+        if (info.type.kind == Kind::Float32) info.constant_scalar = info.number32;
+        else info.constant_scalar = info.number;
+    }
+    else if (e.kind == K::Name) {
+        if (const auto* value = scope.find(e.text)) return *value;
+        fail(e.pos, "E_NAME", "unknown name in constant expression `" + e.text + "`");
+    } else if (e.kind == K::Unit) {
+        return info;
+    } else if (e.kind == K::Call && info.callee) {
+        return fold_constant_call(e, info, scope, remaining);
+    } else if (e.kind == K::Block) {
+        ConstantScope block{&scope, {}};
+        return fold_constant_body(e.body, block, remaining);
+    } else if (e.kind == K::If) {
+        const auto condition = fold_constant(e.args.front(), scope, remaining);
+        const std::size_t branch = std::get<bool>(condition.constant_scalar) ? 1 : 2;
+        return branch < e.args.size() ? fold_constant(e.args[branch], scope, remaining) : info;
+    } else if (e.kind == K::Return) {
+        throw ConstantReturn{e.args.empty() ? ExprInfo{} : fold_constant(e.args.front(), scope, remaining)};
+    } else if (constexpr_cast(e)) {
+        const auto input = fold_constant(e.args.front(), scope, remaining);
+        if (info.type.kind == Kind::Float32) {
+            info.constant_scalar = input.unsigned_literal ? static_cast<float>(*input.unsigned_literal) :
+                                                           std::get<float>(input.constant_scalar);
+            info.explicit_nonfinite = input.explicit_nonfinite;
+            return info;
+        }
+        if (info.type.kind == Kind::Number) {
+            if (input.unsigned_literal) info.constant_scalar = static_cast<double>(*input.unsigned_literal);
+            else if (input.i32_literal) info.constant_scalar = static_cast<double>(*input.i32_literal);
+            else if (input.type.kind == Kind::Float32)
+                info.constant_scalar = static_cast<double>(std::get<float>(input.constant_scalar));
+            else
+                info.constant_scalar = convert_unit_value(std::get<double>(input.constant_scalar),
+                                                          info.number, info.offset);
+        } else {
+            try {
+                if (info.type.kind == Kind::Int64)
+                    info.i64_literal = eval_i64_scale(*input.i64_literal, info.i64_scale, e.pos);
+                else
+                    info.i32_literal = eval_i32_scale(*input.i32_literal, info.i32_scale, e.pos);
+            } catch (const Diagnostic& diagnostic) {
+                fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in constant expression");
+            }
+        }
+    } else if (e.kind == K::Unary || e.kind == K::Binary) {
+        const auto left = fold_constant(e.args.front(), scope, remaining);
+        const char op = e.text.front();
+        const bool unary = e.kind == K::Unary;
+        const auto eval_right = [&] { return fold_constant(e.args[1], scope, remaining); };
+        if (!unary && is_comparison(e.text)) {
+            info.constant_scalar = constant_compare(e.text, left, eval_right());
+        } else if (info.type.kind == Kind::Bool) {
+            const bool lhs = std::get<bool>(left.constant_scalar);
+            if (unary) info.constant_scalar = !lhs;
+            else if ((op == '&' && !lhs) || (op == '|' && lhs)) info.constant_scalar = lhs;
+            else info.constant_scalar = std::get<bool>(eval_right().constant_scalar);
+        } else if (info.type.kind == Kind::Int32) {
+            try {
+                const auto lhs = *left.i32_literal;
+                if (!unary) info.i32_literal = eval_i32(op, lhs, *eval_right().i32_literal, e.pos);
+                else info.i32_literal = op == '-' ? eval_i32('-', 0, lhs, e.pos) : lhs;
+            } catch (const Diagnostic& diagnostic) {
+                if (diagnostic.code != "E_RUNTIME") throw;
+                fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
+            }
+        } else if (info.type.kind == Kind::Int64) {
+            try {
+                const auto lhs = *left.i64_literal;
+                if (!unary) info.i64_literal = eval_i64(op, lhs, *eval_right().i64_literal, e.pos);
+                else info.i64_literal = op == '-' ? eval_i64('-', 0, lhs, e.pos) : lhs;
+            } catch (const Diagnostic& diagnostic) {
+                if (diagnostic.code != "E_RUNTIME") throw;
+                fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
+            }
+        } else if (info.type.kind == Kind::Float32) {
+            const auto lhs = std::get<float>(left.constant_scalar);
+            if (unary) info.constant_scalar = op == '-' ? -lhs : lhs;
+            else {
+                const auto rhs = std::get<float>(eval_right().constant_scalar);
+                if (op == '/' && rhs == 0)
+                    fail(e.pos, "E_TYPE", "division by zero in const initializer");
+                info.constant_scalar = float32_arithmetic(op, lhs, rhs);
+            }
+        } else {
+            const auto lhs = std::get<double>(left.constant_scalar);
+            if (unary) info.constant_scalar = op == '-' ? -lhs : lhs;
+            else {
+                const auto rhs = std::get<double>(eval_right().constant_scalar);
+                if (op == '/' && rhs == 0)
+                    fail(e.pos, "E_TYPE", "division by zero in const initializer");
+                info.constant_scalar = op == '+' ? lhs + rhs : op == '-' ? lhs - rhs :
+                                       op == '*' ? lhs * rhs : lhs / rhs;
+            }
+        }
+    } else {
+        fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
+    }
+    if (const auto* number = std::get_if<double>(&info.constant_scalar); number && !std::isfinite(*number))
+        fail(e.pos, "E_TYPE", "non-finite value in const initializer");
+    if (const auto* number = std::get_if<float>(&info.constant_scalar); number && !std::isfinite(*number))
+        fail(e.pos, "E_TYPE", "non-finite f32 value in const initializer");
+    return info;
+}
+
+const StructInfo& Checker::tuple_type(std::vector<Type> fields, Position pos) const {
+    const auto [entry, added] = analysis_.tuples.try_emplace(tuple_key(fields));
+    auto& tuple = entry->second;
+    if (!added) return tuple.info;
+    tuple.declaration.pos = pos;
+    tuple.declaration.name = "(";
+    tuple.declaration.exported = true;
+    tuple.info.decl = &tuple.declaration;
+    tuple.info.tuple = true;
+    tuple.info.fields = std::move(fields);
+    bool ready = true;
+    for (std::size_t i = 0; i < tuple.info.fields.size(); ++i) {
+        const Type& field = tuple.info.fields[i];
+        const std::string name = std::to_string(i);
+        if (i) tuple.declaration.name += ", ";
+        tuple.declaration.name += payload_spelling(field);
+        tuple.declaration.fields.push_back({pos, name, {pos, payload_spelling(field)}, true});
+        tuple.info.field_indices.emplace(name, i);
+        const auto* structure = leaf_type(field).structure;
+        ready &= !structure || structure->state == StructInfo::State::Ready;
+    }
+    tuple.declaration.name += tuple.info.fields.size() == 1 ? ",)" : ")";
+    if (ready) {
+        try { resolve_layout(tuple.info, 0); }
+        catch (...) { analysis_.tuples.erase(entry); throw; }
+    }
+    return tuple.info;
+}
+
+const StructInfo* Checker::explicit_tuple(std::string_view args, Position pos) const {
+    std::vector<Type> fields;
+    while (!args.empty()) {
+        const auto comma = type_comma(args);
+        const Type field = scoped_type(args.substr(0, comma), pos);
+        if (!storable_option_payload(field))
+            fail(pos, "E_TYPE", "a tuple element must be a storable value type");
+        fields.push_back(field);
+        if (comma == args.npos) break;
+        args.remove_prefix(comma + 1);
+    }
+    return &tuple_type(std::move(fields), pos);
+}
+
+const StructInfo* Checker::explicit_result(const Type& success, const Type& error, Position pos) const {
+    if (error.kind != Kind::Struct || is_checked_result(error) || is_option(error) || is_arc(error) || error.structure->vector_element ||
+        error.structure->tuple)
+        fail(pos, "E_TYPE", "a Result error type must be a named struct or enum");
+    const auto& leaf = leaf_type(success);
+    if (leaf.text_view || leaf.kind == Kind::CellRef || leaf.kind == Kind::Closure || leaf.kind == Kind::TaskScope)
+        fail(pos, "E_TYPE", "a Result success type must be a storable value or void");
+    const bool builtin = error.structure == checked_error_type().structure;
+    if (builtin && (success.kind == Kind::Void || success.kind == Kind::UInt8))
+        return checked_result_type(success.kind == Kind::UInt8).structure;
+
+    // 양쪽 페이로드 타입이 완성돼야 깊이·보호·소멸자 정보를 확정할 수 있다.
+    const auto key = generic_enum_key(success, error.structure);
+    if (const auto existing = analysis_.explicit_results.find(key); existing != analysis_.explicit_results.end())
+        return &existing->second.info;
+    const std::string shown = (success.owned_text ? "String" : type_text(success));
+    const std::string name = "Result<" + shown + (builtin ? "" : ", " + type_text(error)) + ">";
+    std::vector<std::pair<std::string, std::vector<Type>>> variants{
+        {"Ok", success.kind == Kind::Void ? std::vector<Type>{} : std::vector<Type>{success}}, {"Err", {error}}};
+    auto entry = analysis_.explicit_results.try_emplace(key, name, std::move(variants),
+                                                         StructInfo::ResultKind::Concrete).first;
+    auto& result = entry->second;
+    result.decl.pos = pos;
+    result.info.state = StructInfo::State::New;
+    for (auto& variant : *result.decl.variants)
+        for (Parameter& field : variant.fields) field.pos = pos;
+    if ((!leaf.structure || leaf.structure->state == StructInfo::State::Ready) &&
+        error.structure->state == StructInfo::State::Ready) {
+        try {
+            resolve_layout(result.info, 0);
+        } catch (...) {
+            analysis_.explicit_results.erase(entry);
+            throw;
+        }
+    }
+    return &result.info;
+}
+
+const StructInfo& Checker::option_type(const Type& payload, Position pos) const {
+    if (!storable_option_payload(payload))
+        fail(pos, "E_TYPE", "an Option payload must be a storable value type");
+    const Type& leaf = leaf_type(payload);
+    const auto key = generic_enum_key(payload);
+    if (const auto existing = analysis_.options.find(key); existing != analysis_.options.end())
+        return existing->second.info;
+    std::vector<std::pair<std::string, std::vector<Type>>> variants{{"Some", {payload}}, {"None", {}}};
+    auto entry = analysis_.options.try_emplace(key, "Option<" + payload_spelling(payload) + ">", std::move(variants)).first;
+    auto& option = entry->second;
+    option.decl.pos = pos;
+    option.decl.variants->front().fields.front().pos = pos;
+    option.info.optional = true;
+    option.info.state = StructInfo::State::New;
+    if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) {
+        try { resolve_layout(option.info, 0); }
+        catch (...) {
+            analysis_.options.erase(entry);
+            throw;
+        }
+    }
+    return option.info;
+}
+
+const StructInfo* Checker::vector_type(std::string_view spelling, Position pos) const {
+    const Type element = scoped_type(spelling, pos);
+    const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
+        widens_to_i64(element.kind) || (element.kind == Kind::Text && !element.text_view);
+    const bool nominal_element = element.kind == Kind::Struct && !is_arc(element) &&
+        !element.structure->vector_element && !element.structure->tuple &&
+        !is_checked_result(element) && !is_option(element) && element.structure != checked_error_type().structure &&
+        !(element.structure->coordinate_marker && element.structure->coordinate_marker->local);
+    if (!scalar && !nominal_element)
+        fail(pos, "E_TYPE", "Vec requires a scalar or a module-declared struct or enum element type");
+    // 같은 타입을 가리키는 모듈 경로·별칭은 하나의 Vec를 공유한다. 원소가
+    // 같은 철자의 다른 명목 선언이면 서로 다른 컨테이너가 된다.
+    auto [entry, added] = analysis_.vectors.try_emplace(generic_enum_key(element));
+    auto& vector = entry->second;
+    if (added) {
+        vector.declaration.pos = pos;
+        vector.declaration.name = "Vec<" + (element.owned_text ? std::string("String") : type_text(element)) + ">";
+        vector.declaration.exported = true;
+        vector.info.decl = &vector.declaration;
+        vector.info.vector_element = element;
+    }
+    if (!element.structure || element.structure->state == StructInfo::State::Ready) {
+        try { resolve_layout(vector.info, 0); }
+        catch (...) {
+            if (added) analysis_.vectors.erase(entry);
+            throw;
+        }
+    }
+    return &vector.info;
+}
+
+const StructInfo& Checker::arc_type(const Type& payload, Position pos) const {
+    if (!storable_option_payload(payload) || payload.shared_structure || payload.exclusive_structure)
+        fail(pos, "E_TYPE", "an Arc payload must be a storable value type");
+    const auto [entry, added] = analysis_.arcs.try_emplace(generic_enum_key(payload));
+    auto& arc = entry->second;
+    if (added) {
+        arc.declaration.pos = pos;
+        arc.declaration.name = "Arc<" + payload_spelling(payload) + ">";
+        arc.declaration.exported = true;
+        arc.declaration.fields.push_back({pos, "", {pos, payload_spelling(payload)}});
+        arc.info.decl = &arc.declaration;
+        arc.info.arc = true;
+        arc.info.fields.push_back(payload);
+    }
+    const Type& leaf = leaf_type(payload);
+    if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) resolve_layout(arc.info, 0);
+    return arc.info;
+}
+
+const StructInfo& Checker::structure_instance(const StructInfo& origin, Type argument, Position pos) const {
+    if (!storable_option_payload(argument))
+        fail(pos, "E_TYPE", "a struct type argument must be a storable value type");
+    const Structure& decl = *origin.decl;
+    auto& instances = analysis_.structure_instances[&decl];
+    auto key = generic_enum_key(argument);
+    if (auto found = instances.find(key); found != instances.end()) {
+        if (structures_collected_ && active_structure_instances_.empty()) resolve_layout(found->second, 0);
+        return found->second;
+    }
+    if (active_structure_instances_.contains(&decl))
+        fail(pos, "E_TYPE", "recursive generic struct fields in `" + decl.name + "`");
+    if (active_structure_instances_.size() >= max_array_rank)
+        fail(pos, "E_TYPE", "struct fields are nested too deeply");
+    StructInfo info;
+    info.decl = &decl;
+    info.module = origin.module;
+    info.type_argument = argument;
+    active_structure_instances_.insert(&decl);
+    try {
+        const MethodTypeBinding binding{decl.type_parameter->name, std::move(argument)};
+        const StructureFieldContext fields(*this, binding);
+        collect_fields(info, decl.fields, decl.name);
+    } catch (...) {
+        active_structure_instances_.erase(&decl);
+        throw;
+    }
+    active_structure_instances_.erase(&decl);
+    auto& instance = instances.emplace(std::move(key), std::move(info)).first->second;
+    if (structures_collected_ && active_structure_instances_.empty()) resolve_layout(instance, 0);
+    return instance;
+}
+
+const StructInfo* Checker::nominal(const std::string& path, Position pos, TypeLookup lookup) const {
+    if (path.starts_with('(') && path.ends_with(')'))
+        return explicit_tuple(std::string_view(path).substr(1, path.size() - 2), pos);
+    if (path.starts_with("Result<") && path.ends_with('>'))
+        return explicit_result(std::string_view(path).substr(7, path.size() - 8), pos);
+    if (path.starts_with("Option<") && path.ends_with('>'))
+        return &option_type(scoped_type(std::string_view(path).substr(7, path.size() - 8), pos), pos);
+    if (path.starts_with("Vec<") && path.ends_with('>'))
+        return vector_type(std::string_view(path).substr(4, path.size() - 5), pos);
+    if (path.starts_with("Arc<") && path.ends_with('>'))
+        return &arc_type(scoped_type(std::string_view(path).substr(4, path.size() - 5), pos), pos);
+    if (const auto open = path.find('<'); open != path.npos && path.ends_with('>')) {
+        auto base = path.substr(0, open);
+        if (base.ends_with("::")) base.resize(base.size() - 2);
+        if (base == "Point3" || base == "Affine" || base == "Phi" || base == "Channel" ||
+            base == "Range" || base == "Cell") return nullptr;
+        const auto* origin = nominal(base, pos, lookup);
+        if (!origin) return nullptr;
+        if (!origin->decl->type_parameter)
+            fail(pos, "E_TYPE", "type `" + base + "` does not take a type argument");
+        return &structure_instance(*origin, scoped_type(std::string_view(path).substr(open + 1, path.size() - open - 2), pos), pos);
+    }
+    const auto sep = path.find("::");
+    if (sep == std::string::npos) {
+        if (local_types_)
+            if (const auto* local = local_types_->find(path)) return *local;
+        const auto it = analysis_.structures.find(scoped_name(pos.file, path));
+        if (it != analysis_.structures.end()) return &it->second;
+        if (const auto* selected = selected_type(path, pos)) return selected;
+        if (path == "Error") return checked_error_type().structure;
+        if (path == "ParseError") return parse_error_type().structure;
+        if (lookup == TypeLookup::CoordinateFrame && (path == "Lps" || path == "Ras")) return nullptr;
+        // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
+        static const std::unordered_set<std::string_view> builtin = {
+            "void", "f64", "f32", "i32", "Duration", "bool", "str", "String", "PatientId", "Range", "Channel", "Code", atomic_name};
+        if (is_identifier(path) && !builtin.contains(path) && !is_live_handle_name(path)) {
+            if (const std::string hint = imported_type_hint(pos.file, path); !hint.empty())
+                fail(pos, "E_NAME", "unknown type `" + path + "` in this file" + hint);
+        }
+        return nullptr;
+    }
+    const std::string qualifier = path.substr(0, sep), name = path.substr(sep + 2);
+    if (!is_identifier(qualifier) || !is_identifier(name)) return nullptr;
+    if (const StructInfo* info = foreign_type(qualifier, name, path, pos)) return info;
+    if (is_builtin_namespace(qualifier)) return nullptr; // task::Priority 같은 내장 표기다.
+    fail(pos, "E_NAME",
+         "unknown type `" + path + "`; `" + qualifier + "` is not the qualifier of a module imported by this "
+         "file; a type of another module needs " + direct_import_hint(qualifier, pos));
+}
+
+std::string Checker::spelled(const StructInfo& info, std::uint32_t file) const {
+    const std::uint32_t owner = info.decl->pos.file;
+    if (owner == file) return info.decl->name;
+    if (!program_.modules.empty()) {
+        for (const auto& [name, item] : program_.modules.at(file).selections)
+            if (item.kind == LinkedExport::Kind::Type && item.owner == owner && item.member == info.decl->name)
+                return name;
+        for (const auto& [qualifier, target] : program_.modules.at(file).imports)
+            if (target == owner) return qualifier + "::" + info.decl->name;
+        for (const auto& [qualifier, target] : program_.modules.at(file).imports)
+            for (const auto& [name, item] : program_.modules.at(target).reexports)
+                if (item.kind == LinkedExport::Kind::Type && item.owner == owner && item.member == info.decl->name)
+                    return qualifier + "::" + name;
+    }
+    return type_text(struct_type(info));
+}
+
+void Checker::require_visible(const Type& type, Position at, const std::string& what) const {
+    const Type& leaf = leaf_type(type);
+    if (is_checked_result(leaf)) {
+        require_visible(result_success_type(*leaf.structure), at, what);
+        require_visible(result_error_type(*leaf.structure), at, what);
+        return;
+    }
+    if (is_option(leaf)) {
+        require_visible(option_payload(*leaf.structure), at, what);
+        return;
+    }
+    const auto* structure = leaf.kind == Kind::Struct || leaf.kind == Kind::RangeValue ? leaf.structure : nullptr;
+    if (structure && structure->tuple) {
+        for (const Type& field : structure->fields) require_visible(field, at, what);
+        return;
+    }
+    if (structure && structure->vector_element) {
+        require_visible(*structure->vector_element, at, what);
+        return;
+    }
+    if (structure && structure->arc) {
+        require_visible(structure->fields.front(), at, what);
+        return;
+    }
+    if (structure && structure->type_argument) require_visible(*structure->type_argument, at, what);
+    if (leaf.kind == Kind::Point && leaf.frame.marker) {
+        const CoordinateMarker& marker = *leaf.frame.marker;
+        if (marker.local) {
+            if (marker.file != at.file)
+                fail(at, "E_MODULE_PRIVATE", what + " exposes the block-local coordinate marker `" + marker.name + "`");
+            return;
+        }
+        structure = &analysis_.structures.at(scoped_name(marker.file, marker.name));
+    }
+    if (!structure) return;
+    const Structure& decl = *structure->decl;
+    if (decl.exported || decl.pos.file == at.file) return;
+    const std::string category = decl.range_type ? "type" : decl.variants ? "enum" : "struct";
+    fail(at, "E_MODULE_PRIVATE",
+         what + " exposes `" + type_text(type) + "`, whose " + category +
+             " is private to its module; the module must declare `export " + category + " " +
+             decl.name + "` or keep such values inside the module");
+}
+
+void Checker::resolve_layout(StructInfo& info, int nesting) const {
+    if (info.state == StructInfo::State::Ready) return;
+    if (info.state == StructInfo::State::Resolving) {
+        fail(info.decl->pos, "E_TYPE", "recursive by-value field in struct `" + info.decl->name + "`");
+    }
+    if (nesting >= max_array_rank) fail(info.decl->pos, "E_TYPE", "struct fields are nested too deeply");
+    info.state = StructInfo::State::Resolving;
+    struct LayoutAttempt {
+        StructInfo& info;
+        ~LayoutAttempt() {
+            if (info.state == StructInfo::State::Ready) return;
+            info.state = StructInfo::State::New;
+            info.depth = 0;
+            info.destructors.clear();
+            info.protected_fields = false;
+        }
+    } attempt{info};
+    info.depth = 1;
+    std::unordered_set<const Function*> seen;
+    if (info.decl->destructor) info.destructors.push_back(&*info.decl->destructor);
+    const auto include = [&](const Type& field) {
+        const Type& leaf = leaf_type(field);
+        // Result의 변형 페이로드 경계도 추론한 Result와 같이 깊이에 포함한다.
+        int levels = field.rank + 1 + (info.result_kind == StructInfo::ResultKind::Concrete || info.optional);
+        if (leaf.kind == Kind::Struct) {
+            const StructInfo& child = *leaf.structure;
+            if (child.state != StructInfo::State::Ready) {
+                if (child.tuple) {
+                    resolve_layout(analysis_.tuples.at(tuple_key(child.fields)).info, nesting + 1);
+                } else if (child.arc) {
+                    resolve_layout(analysis_.arcs.at(generic_enum_key(child.fields.front())).info, nesting + 1);
+                } else if (child.vector_element) {
+                    resolve_layout(analysis_.vectors.at(generic_enum_key(*child.vector_element)).info, nesting + 1);
+                } else if (is_checked_result(leaf)) {
+                    const auto key = generic_enum_key(result_success_type(child), result_error_type(child).structure);
+                    resolve_layout(analysis_.explicit_results.at(key).info, nesting + 1);
+                } else if (is_option(leaf)) {
+                    resolve_layout(analysis_.options.at(generic_enum_key(option_payload(child))).info, nesting + 1);
+                } else if (child.type_argument) {
+                    resolve_layout(analysis_.structure_instances.at(child.decl).at(generic_enum_key(*child.type_argument)), nesting + 1);
+                } else {
+                    const Structure& decl = *child.decl;
+                    resolve_layout(analysis_.structures.at(scoped_name(decl.pos.file, decl.name)), nesting + 1);
+                }
+            }
+            levels += child.depth;
+        }
+        if (levels > max_array_rank) fail(info.decl->pos, "E_TYPE", "struct fields are nested too deeply");
+        if (levels > info.depth) info.depth = levels;
+        info.protected_fields |= is_protected(field);
+        if (const auto* targets = destructors_of(field)) {
+            for (const Function* dtor : *targets) {
+                if (seen.insert(dtor).second) info.destructors.push_back(dtor);
+            }
+        }
+    };
+    for (const Type& field : info.fields) include(field);
+    if (info.vector_element) include(*info.vector_element);
+    for (const VariantInfo& variant : info.variants)
+        for (const Type& field : variant.fields) include(field);
+    info.state = StructInfo::State::Ready;
+}
+
+float Checker::parse_float32_bound(const Expr& e, const Type& base) {
+    const bool signed_literal = e.kind == Expr::Kind::Unary && (e.text == "-" || e.text == "+");
+    const Expr& literal = signed_literal ? e.args.front() : e;
+    if (literal.kind != Expr::Kind::Number)
+        fail(e.pos, "E_TYPE", "f32 range bounds must be finite numeric literals");
+    if (!literal.unit.empty() && (!base.quantity || parse_unit(literal.unit, literal.pos) != base.unit))
+        fail(literal.pos, "E_UNIT", "a range bound must use the base unit of " + type_text(base));
+    const auto magnitude = parse_number<float>(literal.text);
+    if (!magnitude || !std::isfinite(*magnitude))
+        fail(e.pos, "E_TYPE", "f32 range bounds must be finite numeric literals");
+    return signed_literal && e.text == "-" ? -*magnitude : *magnitude;
+}
+
+BoundedRange Checker::resolve_bounded_range(const RangeTypeDeclaration& declaration) const {
+    const auto type = resolve_type(declaration.base);
+    const auto& interval = declaration.interval;
+    if (type.kind == Kind::Float32) {
+        const auto lower = parse_float32_bound(interval.args[0], type);
+        const auto upper = parse_float32_bound(interval.args[1], type);
+        return {type, checked_bounds(lower, upper, interval)};
+    }
+    if (type.quantity || (type.kind != Kind::Int32 && type.kind != Kind::Int64 && !is_unsigned_integer(type.kind)))
+        fail(declaration.base.pos, "E_TYPE", "a range type requires f32 or a bare i32, i64, u8, u16 or u32 base");
+    const auto maximum = type.kind == Kind::Int32 ? std::numeric_limits<std::int32_t>::max() :
+        is_unsigned_integer(type.kind) ? static_cast<std::int64_t>(unsigned_max(type.kind)) :
+        std::numeric_limits<std::int64_t>::max();
+    const auto bound = [&](const Expr& e) -> std::int64_t {
+        const bool signed_literal = e.kind == Expr::Kind::Unary && (e.text == "-" || e.text == "+");
+        const Expr& literal = signed_literal ? e.args.front() : e;
+        const bool negative = signed_literal && e.text == "-";
+        if (!is_bare_integer(literal))
+            fail(e.pos, "E_TYPE", "range bounds must be integer literals");
+        const auto magnitude = parse_integer_magnitude(literal.text);
+        if (!magnitude || *magnitude > static_cast<std::uint64_t>(maximum) + negative ||
+            (negative && is_unsigned_integer(type.kind) && *magnitude))
+            fail(e.pos, "E_TYPE", "range bound is out of range for " + type_text(type));
+        if (*magnitude > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+            return std::numeric_limits<std::int64_t>::min();
+        const auto value = static_cast<std::int64_t>(*magnitude);
+        return negative ? -value : value;
+    };
+    const auto lower = bound(interval.args[0]);
+    const auto upper = bound(interval.args[1]);
+    return {type, checked_bounds(lower, upper, interval)};
+}
+
+void Checker::collect_structures() {
+    for (const Structure& decl : program_.structures) {
+        const bool document_listener = doc_omissions_ && decl.name == "TcpListener" && !decl.variants &&
+            !decl.type_parameter && !program_.modules.empty() && program_.modules.at(decl.pos.file).document_fixture &&
+            program_.modules.at(decl.pos.file).name == "std.net";
+        if (!document_listener) require_user_structure_name(decl.name, decl.pos);
+        if (decl.type_parameter) {
+            static const std::unordered_set<std::string_view> generic_builtins = {
+                "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec"};
+            if (generic_builtins.contains(decl.name))
+                fail(decl.pos, "E_NAME", "generic struct `" + decl.name + "` conflicts with a built-in type");
+        }
+        // 선언마다 표의 항목 하나가 타입 하나다. 다른 모듈은 `한정자::이름`으로 공개 타입만 가리킨다.
+        auto [entry, inserted] = analysis_.structures.try_emplace(scoped_name(decl.pos.file, decl.name));
+        if (!inserted) fail(decl.pos, "E_NAME", "type `" + decl.name + "` is declared twice");
+        entry->second.decl = &decl;
+        if (decl.pos.file != 0 && decl.pos.file < program_.modules.size())
+            entry->second.module = program_.modules[decl.pos.file].name;
+        if (program_.standard_geometry == decl.pos.file && (decl.name == "Lps" || decl.name == "Ras")) {
+            entry->second.standard_frame = decl.name == "Lps" ? Frame::Lps : Frame::Ras;
+        } else if (decl.marker && !decl.type_parameter) {
+            const auto& owner = decl.pos.file == 0 ? program_.module_name : entry->second.module;
+            entry->second.coordinate_marker = std::make_shared<CoordinateMarker>(
+                CoordinateMarker{owner + "::" + decl.name, decl.name, decl.pos.file});
+        }
+    }
+    for (const Structure& decl : program_.structures) {
+        StructInfo& info = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
+        if (decl.type_parameter) {
+            require_user_structure_name(decl.type_parameter->name, decl.type_parameter->pos);
+            static const std::unordered_set<std::string_view> reserved = {
+                "_", "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec", "Error"};
+            if (reserved.contains(decl.type_parameter->name))
+                fail(decl.type_parameter->pos, "E_NAME", "choose a struct type parameter distinct from built-in types");
+            continue;
+        }
+        if (decl.range_type) info.bounded_range = resolve_bounded_range(*decl.range_type);
+        collect_fields(info, decl.fields, decl.name);
+        if (!decl.variants) continue;
+        for (const EnumVariant& variant : *decl.variants) {
+            const auto tag = info.variants.size();
+            if (tag >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+                fail(variant.name.pos, "E_TYPE", "too many enum variants");
+            if (!info.variant_indices.emplace(variant.name.name, tag).second)
+                fail(variant.name.pos, "E_NAME", "duplicate variant `" + variant.name.name + "` in `" + decl.name + "`");
+            VariantInfo& layout = info.variants.emplace_back();
+            layout.decl = &variant;
+            layout.tag = static_cast<std::int32_t>(tag);
+            collect_fields(layout, variant.fields, decl.name + "::" + variant.name.name);
+        }
+    }
+    structures_collected_ = true;
+    for (auto& entry : analysis_.structures) {
+        auto& info = entry.second;
+        if (info.decl->type_parameter) continue;
+        resolve_layout(info, 0);
+        if (info.decl->destructor) {
+            analysis_.signatures.emplace(&*info.decl->destructor,
+                                         Signature{{struct_type(info)}, void_type()});
+        }
+    }
+}
+
+void Checker::declare_local_structure(const Statement& statement, LocalTypes& scope) {
+    const bool is_marker = !statement.omitted_structure_body && !statement.range_type;
+    if (statement.omitted_structure_body && !doc_omissions_)
+        fail(*statement.omitted_structure_body, "E_SYNTAX", "an omitted struct body is only allowed during documentation checks");
+    require_user_structure_name(statement.name, statement.pos);
+    if (scope.locals.contains(statement.name))
+        fail(statement.pos, "E_NAME", std::string(is_marker ? "marker" : "struct") +
+             " `" + statement.name + "` is declared twice in this block");
+    const auto range = statement.range_type ?
+        std::optional{resolve_bounded_range(*statement.range_type)} : std::nullopt;
+    const auto [definition, added] = local_declarations_.try_emplace(&statement, nullptr);
+    if (!added) {
+        scope.locals.emplace(statement.name, definition->second);
+        return;
+    }
+    auto& marker = *analysis_.local_structures.emplace_back(std::make_unique<SyntheticStructure>());
+    marker.declaration.pos = statement.pos;
+    marker.declaration.name = statement.name;
+    marker.declaration.marker = is_marker;
+    marker.declaration.omitted_body = statement.omitted_structure_body;
+    marker.declaration.range_type = statement.range_type;
+    marker.info.bounded_range = range;
+    const std::string& module = statement.pos.file == 0 ? program_.module_name :
+                                program_.modules.at(statement.pos.file).name;
+    marker.info.decl = &marker.declaration;
+    marker.info.module = module;
+    marker.info.state = StructInfo::State::Ready;
+    marker.info.depth = 1;
+    if (is_marker) {
+        const std::string identity = module + "::" + statement.name + "@" + position_text(statement.pos);
+        if (marker_identities_ && !in_cell_) {
+            const auto previous = marker_identities_->find(identity);
+            if (previous != marker_identities_->end()) marker.info.coordinate_marker = previous->second;
+        }
+        if (!marker.info.coordinate_marker)
+            marker.info.coordinate_marker = std::make_shared<CoordinateMarker>(CoordinateMarker{
+                identity, statement.name, statement.pos.file, true});
+    }
+    definition->second = &marker.info;
+    scope.locals.emplace(statement.name, &marker.info);
+}
+
+void Checker::collect_signatures() {
+    for (const Structure& decl : program_.structures) {
+        for (const FieldName& derive : decl.derives) {
+            if (derive.name != "Clone")
+                fail(derive.pos, "E_TYPE",
+                     "unsupported derive `" + derive.name + "`; currently supported derive is `Clone`");
+        }
+    }
+
+    for (const ConceptDecl& concept_decl : program_.concepts) {
+        const std::string key = scoped_name(concept_decl.pos.file, concept_decl.name);
+        if (!analysis_.concepts.emplace(key, &concept_decl).second)
+            fail(concept_decl.pos, "E_NAME", "duplicate concept `" + concept_decl.name + "`");
+    }
+
+    for (const Function& fn : program_.functions) {
+        if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
+        // 가져온 모듈도 async fn을 선언하고 태스크 연산을 쓸 수 있다. 이름은 모듈마다 따로 있다(scoped_name).
+        const auto existing = analysis_.functions.find(scoped_name(fn.pos.file, fn.name));
+        if (existing != analysis_.functions.end()) {
+            fail(fn.pos, "E_NAME",
+                 "function `" + fn.name + "` is defined more than once (first definition at " +
+                     position_text(existing->second->pos) + "); rename or remove one of them");
+        }
+
+        if (!fn.type_parameter) {
+            collect_signature(fn);
+        } else {
+            static const std::unordered_set<std::string_view> reserved = {
+                "_", "void", "i32", "i64", "u8", "u16", "u32", "f64", "bool", "str", "String",
+                "PatientId", "Phi", "Range", "Cell", "Channel", "AtomicI32", "Point3", "Affine",
+                "Vec", "Arc", "Result", "Option", "Error"};
+            if (reserved.contains(fn.type_parameter->name) || is_live_handle_name(fn.type_parameter->name))
+                fail(fn.type_parameter->pos, "E_NAME", "choose a method type parameter distinct from built-in types");
+            if (fn.associated_type.empty()) {
+                const bool is_quantity = fn.type_bound && fn.type_bound->name == "Quantity";
+                const bool is_concept = fn.type_bound &&
+                    analysis_.concepts.contains(scoped_name(fn.pos.file, fn.type_bound->name));
+                if (!fn.type_bound || (!is_quantity && !is_concept))
+                    fail(fn.type_bound ? fn.type_bound->pos : fn.type_parameter->pos, "E_TYPE",
+                         "free generic functions require a `Quantity` or declared concept bound");
+                const std::string& tp = fn.type_parameter->name;
+                if (std::ranges::none_of(fn.params, [&](const Parameter& parameter) {
+                        return parameter.type.name == tp || parameter.type.name == "&" + tp;
+                    }))
+                    fail(fn.type_parameter->pos, "E_TYPE",
+                         "a generic function requires at least one parameter of type `" + tp + "` or `&" + tp + "`");
+            } else if (fn.type_bound) {
+                if (fn.type_bound->name != "Fn")
+                    fail(fn.type_bound->pos, "E_TYPE", "only the reusable Fn callback bound is supported");
+                if (std::ranges::count_if(fn.params, [&](const Parameter& parameter) {
+                        return parameter.type.name == fn.type_parameter->name;
+                    }) != 1)
+                    fail(fn.type_bound->pos, "E_TYPE", "a Fn method requires exactly one callback parameter of type `" +
+                         fn.type_parameter->name + "`");
+                for (std::size_t i = 0; i < fn.defaults.size(); ++i)
+                    if (fn.defaults[i] && fn.params[i].type.name == fn.type_parameter->name)
+                        fail(fn.defaults[i]->pos, "E_TYPE", "a Fn callback parameter cannot have a default argument");
+            }
+        }
+        analysis_.functions.emplace(scoped_name(fn.pos.file, fn.name), &fn);
+    }
+
+    for (const ImplDecl& impl_decl : program_.impls) {
+        const auto concept_it = analysis_.concepts.find(scoped_name(impl_decl.pos.file, impl_decl.concept_name));
+        if (concept_it == analysis_.concepts.end())
+            fail(impl_decl.concept_pos, "E_NAME", "unknown concept `" + impl_decl.concept_name + "`");
+        const auto target_it = analysis_.structures.find(scoped_name(impl_decl.pos.file, impl_decl.target_type));
+        if (target_it == analysis_.structures.end())
+            fail(impl_decl.target_pos, "E_NAME", "unknown type `" + impl_decl.target_type + "` in impl");
+        const ConceptDecl& concept_decl = *concept_it->second;
+        const StructInfo& target_info = target_it->second;
+        for (const ConceptMethod& req : concept_decl.methods) {
+            const auto fn_it = analysis_.functions.find(
+                scoped_name(impl_decl.pos.file, impl_decl.target_type + "::" + req.name));
+            const bool declared_in_impl = std::ranges::find(impl_decl.method_names, req.name) !=
+                impl_decl.method_names.end();
+            if (!declared_in_impl || fn_it == analysis_.functions.end()) {
+                fail(impl_decl.pos, "E_TYPE",
+                     "impl `" + impl_decl.concept_name + "` for `" + impl_decl.target_type +
+                         "` is missing required method `" + req.name + "`");
+            }
+            const Function& impl_fn = *fn_it->second;
+            const Signature& impl_sig = analysis_.signatures.at(&impl_fn);
+            const std::string actual_receiver = !impl_fn.has_receiver() ? "" :
+                impl_fn.mutable_receiver() ? "&mut self" :
+                impl_fn.borrowed_receiver() ? "&self" : "self";
+            if (actual_receiver != req.receiver) {
+                fail(impl_fn.pos, "E_TYPE",
+                     "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
+                         impl_decl.target_type + "` expects receiver `" + req.receiver + "` but got `" +
+                         actual_receiver + "`");
+            }
+            const std::size_t expected_total = req.params.size() + (req.receiver.empty() ? 0 : 1);
+            if (impl_sig.params.size() != expected_total) {
+                fail(impl_fn.pos, "E_TYPE",
+                     "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
+                         impl_decl.target_type + "` expects " + std::to_string(expected_total) +
+                         " parameter(s) but got " + std::to_string(impl_sig.params.size()));
+            }
+            const std::size_t offset = req.receiver.empty() ? 0 : 1;
+            for (std::size_t i = 0; i < req.params.size(); ++i) {
+                const Type expected_param = resolve_type(req.params[i].type);
+                if (!same_type(expected_param, impl_sig.params[offset + i])) {
+                    fail(impl_fn.params[offset + i].type.pos, "E_TYPE",
+                         "parameter `" + impl_fn.params[offset + i].name + "` of method `" + req.name +
+                             "` in `impl " + impl_decl.concept_name + " for " + impl_decl.target_type +
+                             "` expects " + type_text(expected_param) + " but got " +
+                             type_text(impl_sig.params[offset + i]));
+                }
+            }
+            const Type expected_result = resolve_type(req.result);
+            if (!same_type(expected_result, impl_sig.result)) {
+                fail(impl_fn.result.pos, "E_TYPE",
+                     "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
+                         impl_decl.target_type + "` expects return type " + type_text(expected_result) +
+                         " but got " + type_text(impl_sig.result));
+            }
+        }
+        const auto key = std::pair{scoped_name(impl_decl.pos.file, impl_decl.concept_name), &target_info};
+        if (!analysis_.concept_impls.emplace(key, &impl_decl).second)
+            fail(impl_decl.pos, "E_TYPE",
+                 "duplicate impl of `" + impl_decl.concept_name + "` for `" + impl_decl.target_type + "`");
+    }
+    for (const ExternFunction& ext : program_.extern_functions) {
+        Signature sig;
+        for (const Parameter& p : ext.params) sig.params.push_back(resolve_type(p.type));
+        sig.result = resolve_type(ext.result);
+        if (!extern_functions_.emplace(ext.name, sig).second)
+            fail(ext.pos, "E_NAME", "duplicate extern \"C\" function `" + ext.name + "`");
+        analysis_.extern_functions.emplace(ext.name, std::move(sig));
+    }
+}
+
+void Checker::collect_signature(const Function& fn) {
+    Signature sig;
+    std::map<std::string, Position> seen;
+    for (const Parameter& param : fn.params) {
+        const auto dup = seen.find(param.name);
+        if (dup != seen.end()) {
+            fail(param.pos, "E_NAME",
+                 "parameter `" + param.name + "` of `" + fn.name +
+                     "` is declared twice (first at " + position_text(dup->second) +
+                     "); give each parameter a distinct name");
+        }
+        seen.emplace(param.name, param.pos);
+        if (is_blank(param.type.name)) {
+            fail(param.pos, "E_TYPE",
+                 "parameter `" + param.name + "` of `" + fn.name + "` needs a type");
+        }
+        TypeRef type = param.type;
+        const bool receiver = param.name == "self" && fn.borrowed_receiver();
+        Type t;
+        if (!receiver && is_live_handle_borrow(type.name)) {
+            if (fn.is_async) fail(type.pos, "E_TYPE", "a resource borrow requires a synchronous function");
+            t = simple_type(*live_handle_type(std::string_view(type.name).substr(5)));
+        } else if (is_shared_cell_reference(type.name)) {
+            if (fn.is_async) fail(type.pos, "E_TYPE", "a shared Cell parameter requires a synchronous function");
+            t = cell_reference_type(type);
+        } else if (receiver || is_shared_structure_parameter(type.name)) {
+            const bool exclusive = receiver && fn.mutable_receiver();
+            // 비동기 함수의 공유 구조체 매개변수는 호출한 자리에서 곧바로 기다리는 퓨처만 품을 수 있다(8.5의 1차).
+            // 저장·반환·태스크 전달은 호출 지점에서 거부한다. 배타 수신자는 아직 동기 함수에만 허용한다.
+            if (fn.is_async && exclusive)
+                fail(type.pos, "E_BORROW", "a mutable method receiver requires a synchronous function");
+            type.name.erase(0, exclusive ? 5 : 1);
+            t = resolve_type(type);
+            if (!(t.kind == Kind::PatientId && !receiver) && (t.kind != Kind::Struct || is_enum(t))) {
+                fail(type.pos, "E_TYPE", "a shared structure parameter needs a named struct type");
+            }
+            t.shared_structure = true;
+            t.exclusive_structure = exclusive;
+        } else {
+            t = resolve_type(type);
+        }
+        if (leaf_type(t).kind == Kind::Closure) {
+            if (!fn.type_bound || type.name != fn.type_parameter->name || t.kind != Kind::Closure)
+                fail(type.pos, "E_TYPE", "a Fn callback may only be a direct parameter of a bounded method");
+            t.shared_structure = true;
+        }
+        if (t.kind == Kind::Void) {
+            fail(param.type.pos, "E_TYPE",
+                 "parameter `" + param.name + "` of `" + fn.name +
+                     "` cannot have type void; use a value type such as f64 or str");
+        }
+        sig.params.push_back(std::move(t));
+    }
+    if (compact(fn.result.name) == "Result<_>") {
+        std::vector<std::pair<std::string, std::vector<Type>>> variants{{"Ok", {}}, {"Err", {checked_error_type()}}};
+        auto result = analysis_.inferred_results.try_emplace(&fn, "Result<_>", std::move(variants),
+                                                            StructInfo::ResultKind::Inferred).first;
+        sig.result = struct_type(result->second.info);
+    } else {
+        sig.result = resolve_type(fn.result);
+        if (leaf_type(sig.result).kind == Kind::Closure)
+            fail(fn.result.pos, "E_TYPE", "a Fn callback cannot be returned from a method");
+    }
+    if (fn.is_constexpr) {
+        if (!fn.contracts.empty() || !fn.defaults.empty())
+            fail(fn.pos, "E_TYPE", "constexpr fn does not support contracts or default arguments");
+        if (!fn.omitted_body && !constexpr_scalar(sig.result))
+            fail(fn.result.pos, "E_TYPE", "constexpr fn requires a scalar result");
+        for (std::size_t i = 0; i < sig.params.size(); ++i)
+            if (!constexpr_scalar(sig.params[i]))
+                fail(fn.params[i].type.pos, "E_TYPE", "constexpr fn requires scalar parameters");
+    }
+    if (fn.is_test && (!sig.params.empty() || is_i32_quantity(sig.result) ||
+                       (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
+        fail(fn.pos, "E_TYPE", "#[test] functions must take no parameters and return void or i32");
+    analysis_.signatures.emplace(&fn, std::move(sig));
+}
+
+void Checker::declare_local_function(const Function& fn, LocalFunctions& names) try {
+    if (current_function_->parameter_default || in_cell_)
+        fail(fn.pos, "E_TYPE", "a local function declaration needs a function body");
+    if (fn.omitted_body && !doc_omissions_)
+        fail(*fn.omitted_body, "E_SYNTAX", "an omitted function body is only allowed during documentation checks");
+    if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
+    if (!names.locals.emplace(fn.name, &fn).second)
+        fail(fn.pos, "E_NAME", "function `" + fn.name + "` is declared twice in this block");
+    if (analysis_.signatures.contains(&fn)) return;
+    collect_signature(fn);
+    analysis_.local_functions.push_back(&fn);
+    check_parameter_defaults(fn);
+    if (analysis_.inferred_results.contains(&fn)) {
+        infer_result(fn, fn.result.pos);
+        return;
+    }
+    try { check_function_body(fn); }
+    catch (const Diagnostic& diagnostic) {
+        // 확인한 서명만 남기고 다음 문장을 검사한다. 인자 기본식·추론 실패나 다른 파일의
+        // 오류로는 여기서 복구하지 않는다.
+        if (prefix_diagnostics_.size() >= local_body_recovery_limit_ ||
+            diagnostic_origin_ != &fn || diagnostic.pos.file != fn.pos.file) throw;
+        prefix_diagnostics_.push_back(diagnostic);
+        sort_body_diagnostics_ = true;
+        diagnostic_origin_ = nullptr;
+    }
+} catch (const Diagnostic&) {
+    remember_diagnostic_origin(fn);
+    throw;
+}
+
+void Checker::check_main() {
+    const auto it = analysis_.functions.find("main");
+    if (it == analysis_.functions.end()) {
+        fail(Position{}, "E_NAME",
+             "the program has no entry point; add `fn main() { ... }`");
+    }
+    const Function& fn = *it->second;
+    const Signature& sig = analysis_.signatures.at(&fn);
+    if (!fn.params.empty()) {
+        fail(fn.pos, "E_TYPE",
+             "`main` must take no parameters but declares " + plural_arguments(fn.params.size()) +
+                 "; declare it as `fn main()`");
+    }
+    if (is_i32_quantity(sig.result) ||
+        (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32 && !is_main_result(sig.result))) {
+        fail(fn.result.pos, "E_TYPE",
+             "`main` must return void, i32 or Result<void> with the built-in Error type, got " + type_text(sig.result));
+    }
+    analysis_.main = &fn;
+}
+
+void Checker::check_default(const Function& value, const Function& owner, std::size_t slot, Position at) try {
+    if (checking_defaults_.contains(&value))
+        fail(at, "E_TYPE", "cyclic evaluation of " + value.name + "; supply an explicit argument in the default expression");
+    if (analysis_.signatures.contains(&value)) return;
+    const Type expected = analysis_.signatures.at(&owner).params[slot];
+    if (expected.kind == Kind::CellRef || expected.shared_structure || is_live_handle_borrow(owner.params[slot].type.name))
+        fail(value.pos, "E_TYPE", "a borrowed parameter cannot have a default argument");
+    analysis_.signatures.emplace(&value, Signature{{}, expected});
+    checking_defaults_.insert(&value);
+    const FunctionBodyContext boundary(*this, value, false, owner.local);
+    const Expr& expression = value.default_expression();
+    const Type actual = check_expected(expression, Scope{}, expected);
+    require_signature_type(expected, actual, expression.pos, value.name);
+    if (actual.kind == Kind::Number) {
+        using K = Expr::Kind;
+        const Expr& magnitude = expression.kind == K::Unary && expression.text == "-" ? expression.args.front() : expression;
+        if (magnitude.kind == K::Number && !std::isfinite(analysis_.exprs.at(&magnitude).number))
+            fail(expression.pos, "E_TYPE", value.name + " must be a finite f64");
+    }
+    if (uses_owned_ || !analysis_.structures.empty())
+        check_moves(value, move_queries());
+    checking_defaults_.erase(&value);
+} catch (const Diagnostic&) {
+    remember_diagnostic_origin(value);
+    throw;
+}
+
+void Checker::check_function_body(const Function& fn) {
+    if (fn.is_constexpr && !fn.omitted_body) {
+        check_constant_call(fn, fn.pos);
+        return;
+    }
+    if (analysis_.signatures.at(&fn).result.kind != Kind::Text) {
+        check_body(fn);
+        return;
+    }
+    if (!text_bodies_.try_emplace(&fn, false).second) return;
+    check_body(fn);
+    text_bodies_.at(&fn) = !fn.omitted_body;
+}
+
+void Checker::check_body(const Function& fn) try {
+    const FunctionBodyContext boundary(*this, fn);
+    const Signature& sig = analysis_.signatures.at(&fn);
+    uses_owned_ = std::ranges::any_of(sig.params, [](const Type& type) {
+        return is_owned(type) || type.shared_structure;
+    });
+    Scope scope;
+    for (std::size_t i = 0; i < fn.params.size(); ++i) {
+        Type parameter = sig.params[i];
+        if (fn.params[i].type.name == "&str")
+            parameter.text_loans.push_back({TextLoan::Origin::Parameter, i, fn.params[i].pos, fn.params[i].name});
+        scope.locals.emplace(fn.params[i].name, BindingType(std::move(parameter), false, fn.params[i].pos));
+        if (!fn.name.starts_with('~') && !sig.params[i].shared_structure)
+            note_drops(sig.params[i], fn.params[i].pos);
+    }
+    const bool inferred = analysis_.inferred_results.contains(&fn);
+    const auto predicate = [&](const Contract& clause, const Scope& parameters) {
+        Scope predicate_scope{&parameters, {}};
+        if (!clause.binding.empty()) predicate_scope.locals.emplace(clause.binding, sig.result);
+        check_predicate(clause.predicate, predicate_scope);
+    };
+    for (const Contract& clause : fn.contracts)
+        if (!inferred || clause.kind == Contract::Kind::Pre) predicate(clause, scope);
+    if (fn.omitted_body) {
+        if (inferred)
+            fail(fn.result.pos, "E_TYPE", "an omitted function body requires an explicit result type");
+    } else {
+        std::optional<Scope> post_scope;
+        if (inferred && !fn.contracts.empty()) post_scope = scope;
+        std::size_t checked_prefix = 0;
+        Type result;
+        const bool probing = &fn == probe_body_;
+        if (probing) probe_phase_ = ProbePhase::Statements;
+        try {
+            result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
+                                      &sig.result, &checked_prefix);
+        } catch (const Diagnostic&) {
+            if (probing) probe_statement_ = checked_prefix;
+            // 뒤 문장의 오류도 보존한다. 완전히 검사된 앞 문장에는 기존 이동 규칙을 적용한다.
+            if (checked_prefix && (uses_owned_ || !analysis_.structures.empty())) {
+                try { check_moves(fn, move_queries(), checked_prefix); }
+                catch (const Diagnostic& earlier) { prefix_diagnostics_.insert(prefix_diagnostics_.begin(), earlier); }
+            }
+            throw;
+        }
+        if (probing) probe_phase_ = ProbePhase::AfterStatements;
+        if (inferred && result.kind == Kind::Void && unresolved_result(sig.result)) finish_result(void_type(), fn.result.pos);
+        if (unresolved_result(sig.result))
+            fail(fn.result.pos, "E_TYPE", "cannot infer the success type of `Result<_>`; return an Ok value or write an explicit result type");
+        if (result.kind == Kind::Void && sig.result.kind != Kind::Void &&
+            !is_unit_result(sig.result)) {
+            fail(fn.pos, "E_TYPE",
+                 "`" + fn.name + "` must return " + type_text(sig.result) +
+                     " but can reach the end without a value; add `return value;` or a final expression");
+        }
+        if (post_scope) for (const Contract& clause : fn.contracts)
+            if (clause.kind == Contract::Kind::Post) predicate(clause, *post_scope);
+    }
+    if (&fn == probe_body_) probe_phase_ = ProbePhase::Moves;
+    if (uses_owned_ || !analysis_.structures.empty()) {
+        check_moves(fn, move_queries());
+    }
+} catch (const Diagnostic&) {
+    remember_diagnostic_origin(fn);
+    throw;
+}
+
+Checker::ResultShadowing Checker::result_shadowing(const Scope& scope, Position at) const {
+    const auto visible = [&](const std::string& name) {
+        const auto* selected = modules::selected_member(program_.modules, at.file, name);
+        return scope.find(name) || (local_functions_ && local_functions_->find(name)) ||
+            (selected && selected->kind == LinkedExport::Kind::Function) ||
+            analysis_.functions.contains(scoped_name(at.file, name));
+    };
+    const bool qualified_module = linked_import("Result", at).has_value() || unloaded_import("Result");
+    const StructInfo* owner = nullptr;
+    if (!local_types_ || !local_types_->find("Result")) {
+        const auto local = analysis_.structures.find(scoped_name(at.file, "Result"));
+        owner = local == analysis_.structures.end() ? selected_type("Result", at) : &local->second;
+    }
+    const auto qualified = [&](const std::string& name) {
+        return owner && (owner->decl->variants ||
+            analysis_.functions.contains(scoped_name(owner->decl->pos.file, owner->decl->name + "::" + name)));
+    };
+    return {visible("Ok"), visible("Err"), qualified_module, qualified("Ok"), qualified("Err")};
+}
+
+bool Checker::needs_result_context(const Expr& expression, ResultShadowing shadowing) {
+    using K = Expr::Kind;
+    if (expression.kind == K::Call) {
+        if (expression.closure_invocation) return false;
+        const std::string name = compact(expression.text);
+        return ((name == "Result::Ok" || name == "Result::Err") && !shadowing.hides_qualified(name)) ||
+            (bare_result_variant(name) && !shadowing.hides(name));
+    }
+    if (expression.kind == K::Block) {
+        if (expression.body.empty() || expression.body.back().kind != Statement::Kind::Tail) return false;
+        for (const Statement& statement : expression.body) {
+            if (statement.kind == Statement::Kind::Let) shadowing.bind(statement.name);
+            if (statement.kind == Statement::Kind::LocalFunction) shadowing.bind(statement.function->name);
+            if (statement.kind == Statement::Kind::LetElse) shadowing.bind(statement.patterns.front());
+            if (statement.kind == Statement::Kind::LocalStructure && statement.name == "Result")
+                shadowing.qualified_ok = shadowing.qualified_err = false;
+        }
+        return needs_result_context(single_value(expression.body.back()), shadowing);
+    }
+    if (expression.kind == K::If)
+        return expression.args.size() == 3 && needs_result_context(expression.args[1], shadowing) &&
+            needs_result_context(expression.args[2], shadowing);
+    if (expression.kind == K::Match || expression.kind == K::IfLet)
+        return !expression.implicit_else && !expression.arms.empty() &&
+            std::ranges::all_of(expression.arms, [&](const MatchArm& arm) {
+                ResultShadowing inside = shadowing;
+                inside.bind(arm.patterns.front());
+                return needs_result_context(expression.args[arm.value], inside);
+            });
+    return false;
+}
+
+void Checker::finish_result(const Type& success, Position pos) {
+    auto& result = analysis_.inferred_results.at(current_function_);
+    const auto& leaf = leaf_type(success);
+    if (success.kind == Kind::CellRef || success.kind == Kind::Closure || success.kind == Kind::TaskScope)
+        fail(pos, "E_TYPE", "cannot return " + type_text(success) + " as a Result success value");
+    if (success.kind != Kind::Void) {
+        const int depth = success.rank + 2 + (leaf.kind == Kind::Struct ? leaf.structure->depth : 0);
+        if (depth > max_array_rank) fail(pos, "E_TYPE", "Result success value is nested too deeply");
+        result.info.depth = std::max(result.info.depth, depth);
+        result.info.protected_fields |= is_protected(success);
+        if (const auto* drops = destructors_of(success))
+            result.info.destructors.insert(result.info.destructors.end(), drops->begin(), drops->end());
+        auto& ok = result.decl.variants->front();
+        ok.form = VariantForm::Tuple;
+        ok.fields.resize(1);
+        ok.fields.front().pos = pos;
+        result.info.variants.front().fields.push_back(success);
+    }
+    const Type& error = result.info.variants.back().fields.front();
+    result.decl.name = "Result<" + type_text(success) +
+        (error.structure == checked_error_type().structure ? "" : ", " + type_text(error)) + ">";
+    result.info.result_kind = StructInfo::ResultKind::Concrete;
+}
+
+void Checker::infer_result(const Function& fn, Position at) try {
+    auto [phase, added] = inference_.try_emplace(&fn, Inference::Checking);
+    if (!added) {
+        if (phase->second == Inference::Failed) fail(at, "E_TYPE", "cannot use the invalid inferred result of `" + fn.name + "`");
+        if (phase->second == Inference::Checking && unresolved_result(analysis_.signatures.at(&fn).result))
+            fail(at, "E_TYPE", "recursive result inference for `" + fn.name + "` requires an explicit result type");
+        return;
+    }
+    try { check_body(fn); }
+    catch (const Diagnostic&) { inference_.at(&fn) = Inference::Failed; throw; }
+    inference_.at(&fn) = Inference::Complete;
+} catch (const Diagnostic&) {
+    remember_diagnostic_origin(fn);
+    throw;
+}
+
+void Checker::check_effects(const Effects* loaded_effects) {
+    if (restricted_calls_.empty()) return;
+    const bool reuse = loaded_effects && !uses_frozen_defaults_;
+    const auto checked = reuse ? Effects{} : module_effects(loaded_effects);
+    const auto& effects = reuse ? *loaded_effects : checked;
+    // 문서에서 생략한 본문은 서명으로 호출을 검사할 수 있지만, 순수하다는 근거는 없다.
+    // 호출 그래프로 미확인 효과를 전파해 술어와 CPU 작업에서 간접 호출도 검사한다.
+    FunctionSet omitted_bodies;
+    if (doc_omissions_) {
+        for (const Function& fn : program_.functions)
+            if (fn.omitted_body) omitted_bodies.insert(&fn);
+        for (const Function* fn : analysis_.local_functions)
+            if (fn->omitted_body) omitted_bodies.insert(fn);
+    }
+    const auto unknown_effects = reaching_callers(callers_, omitted_bodies);
+    for (const auto& [pos, callee, context, name] : restricted_calls_) {
+        const std::string target = std::string(context) + " calls `" + (name.empty() ? callee->name : name) + "`";
+        const std::string who = target + ", which can ";
+        if (effects.live_io.contains(callee)) fail(pos, "E_TYPE", who + "perform binary I/O");
+        if (std::string_view(context) == "REPL call") continue;
+        if (effects.output.contains(callee)) {
+            fail(pos, "E_TYPE", who + "write output");
+        }
+        if (effects.input.contains(callee)) {
+            fail(pos, "E_TYPE", who + "read input");
+        }
+        if (effects.cell_writes.contains(callee)) fail(pos, "E_TYPE", who + "modify a Cell");
+        if (effects.tasks.contains(callee)) {
+            fail(pos, "E_TYPE", who + "run tasks, create channels, access atomics or read the clock");
+        }
+        if (unknown_effects.contains(callee))
+            fail(pos, "E_TYPE", target + ", whose effects cannot be verified because a function body is omitted");
+    }
+}
+
+void Checker::check_return(Position pos, const std::vector<Expr>& values, const Scope& scope) {
+    const Function& fn = *current_function_;
+    const Signature& sig = analysis_.signatures.at(&fn);
+    if (fn.parameter_default) fail(pos, "E_TYPE", "return cannot leave a parameter default expression");
+    if (in_cell_) fail(pos, "E_TYPE", "return requires a function");
+    if (in_closure_ && !fn.owned_future_body && !fn.annotated_move_closure) fail(pos, "E_TYPE", fn.local
+        ? "use a tail expression to return a closure result"
+        : "use a tail expression to return a move closure result");
+    if (in_contract_) fail(pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
+    if (scope_depth_ > 0) {
+        fail(pos, "E_TYPE",
+             "`return` inside a `task::scope` or `task::timeout_at` body is not supported; "
+             "let the body finish and return after the awaited scope");
+    }
+    if (values.empty()) {
+        if (fn.owned_future_body && sig.result.kind == Kind::Never) {
+            analysis_.signatures.at(&fn).result = void_type();
+        } else if (sig.result.kind != Kind::Void) {
+            fail(pos, "E_TYPE", "bare `return;` in `" + fn.name + "`, which must return " +
+                 type_text(sig.result) + "; return a value of that type");
+        }
+    } else if (fn.owned_future_body) {
+        check_future_return(values.front(), scope, false);
+    } else {
+        const Expr& expr = values.front();
+        const Type returned = check_expected(expr, scope, sig.result);
+        require_function_result(fn, sig, returned, expr.pos);
+    }
+}
+
+Type Checker::check_statements(const std::vector<Statement>& statements, Scope& scope,
+                          bool want_i32, bool function_body,
+                          const Type* expect, std::size_t* checked_prefix) {
+    LocalDeclarations type_scope(local_types_);
+    LocalDeclarations function_scope(local_functions_);
+    const Function& fn = *current_function_;
+    const Signature& sig = analysis_.signatures.at(&fn);
+    bool exits = false;
+    Type tail = void_type();
+    for (const Statement& st : statements) {
+        if (st.plaintext_allow) {
+            const auto& allow = *st.plaintext_allow;
+            const auto trimmed_non_empty = [](std::string_view s) {
+                return s.find_first_not_of(" \t\r\n") != std::string_view::npos;
+            };
+            if (!allow.has_risk || !trimmed_non_empty(allow.risk))
+                fail(allow.pos, "E_TYPE", "#[allow(plaintext)] requires a non-empty risk = \"...\" control ID");
+            if (!allow.has_phi || (allow.phi != "plaintext-accepted" && allow.phi != "no-phi"))
+                fail(allow.pos, "E_PHI", "#[allow(plaintext)] requires phi = \"plaintext-accepted\" or \"no-phi\"");
+        }
+        Type value;
+        switch (st.kind) {
+        case Statement::Kind::LocalStructure:
+            declare_local_structure(st, type_scope.names);
+            break;
+        case Statement::Kind::LocalFunction:
+            declare_local_function(*st.function, function_scope.names);
+            break;
+        case Statement::Kind::Let:
+            value = check_let(st, scope);
+            track_binding_use(st, scope, st.name);
+            break;
+        case Statement::Kind::LetElse:
+            value = check_pattern_let(st, scope);
+            if (const auto* name = whole_binding_pattern(st, value))
+                track_binding_use(st, scope, name->path);
+            break;
+        case Statement::Kind::Expression:
+            value = check_effect_statement(single_value(st), scope);
+            break;
+        case Statement::Kind::Return:
+            check_return(st.pos, st.values, scope);
+            value = simple_type(Kind::Never);
+            break;
+        case Statement::Kind::Tail: {
+            const Expr& expr = single_value(st);
+            if (function_body && fn.owned_future_body) {
+                tail = check_future_return(expr, scope, true);
+                break;
+            }
+            tail = check_expr(expr, scope, want_i32, expect);
+            if (function_body && !(tail.kind == Kind::Void && (is_unit_result(sig.result) || unresolved_result(sig.result))))
+                require_function_result(fn, sig, tail, expr.pos);
+            break;
+        }
+        }
+        if (value.kind == Kind::Never) exits = true;
+        if (checked_prefix) ++*checked_prefix;
+    }
+    for (const Statement& st : statements) check_binding_use(st, scope);
+    return exits ? simple_type(Kind::Never) : tail;
+}
+
+void Checker::check_binding_use(const Statement& st, const Scope& scope) {
+    const auto use = binding_uses_.find(&st);
+    if (use == binding_uses_.end() || use->second != BindingUse::Unread) return;
+    const bool patterned = st.kind == Statement::Kind::LetElse;
+    const auto& name = patterned ? st.patterns.front().path : st.name;
+    const auto pos = patterned ? st.patterns.front().pos : st.name_pos;
+    const bool result = is_checked_result(scope.locals.at(name));
+    const Diagnostic diagnostic{pos, "E_TYPE",
+        std::string(result ? "unused Result" : "unused owned future") + " bound to `" + name +
+        (result ? "`; handle it" : "`; await it") + " or bind it with `let _ =`", true};
+    if (prefix_diagnostics_.size() >= local_body_recovery_limit_) throw diagnostic;
+    prefix_diagnostics_.push_back(diagnostic);
+    sort_body_diagnostics_ = true;
+    use->second = BindingUse::Reported;
+}
+
+Type Checker::binding_type(const Statement& st, const Scope& scope, bool want_i32) {
+    const Expr& value = st.values.front();
+    const std::string label = std::string(st.is_mutable ? "var " : "let ") + (st.name.empty() ? "pattern" : st.name);
+    if (st.annotation.name.empty()) {
+        const bool discard_call = explicit_discard(st) &&
+                                  (value.kind == Expr::Kind::Call || value.kind == Expr::Kind::Method);
+        const Expr* previous = std::exchange(discarded_call_, discard_call ? &value : nullptr);
+        Type type;
+        try { type = check_expr(value, scope, want_i32); }
+        catch (...) { discarded_call_ = previous; throw; }
+        discarded_call_ = previous;
+        if (type.kind == Kind::Void && !analysis_.exprs.at(&value).discarded_async_call)
+            fail(value.pos, "E_TYPE", "`" + label + "` cannot bind a void value; the expression produces no result");
+        return type;
+    }
+    Type bound = resolve_type(st.annotation);
+    if (bound.kind == Kind::Void)
+        fail(st.annotation.pos, "E_TYPE", "`" + label + "` cannot be annotated as void; use a value type");
+    const Type actual = check_expected(value, scope, bound);
+    require_assignable(bound, actual, value.pos, label);
+    return bound.kind == Kind::Array || bound.kind == Kind::Text || st.is_mutable ? join_types(bound, actual) : bound;
+}
+
+void Checker::borrow_vector_element(Type& type, const FieldName& binding, std::size_t level) {
+    const Kind leaf = leaf_type(type).kind;
+    if (leaf == Kind::Channel || leaf == Kind::Atomic)
+        fail(binding.pos, "E_BORROW", "a shared Vec element cannot expose a mutable shared handle");
+    if (type.owned_text) {
+        type.owned_text = false;
+        type.text_view = true;
+        type.text_loans.push_back({TextLoan::Origin::Local, level, binding.pos, binding.name});
+    } else if (is_owned(type)) {
+        type.shared_structure = true;
+    }
+}
+
+Type Checker::check_cell_reference(const Expr& e, const Scope& scope) {
+    if (in_cell_) fail(e.pos, "E_TYPE", "shared Cell references are not supported at the prompt");
+    if (cell_alias(e, scope)) return check_name(e, scope);
+    if (!cell_address(e)) fail(e.pos, "E_TYPE", "expected &owner or the name of a shared Cell reference");
+    const Expr& owner = e.args.front();
+    if (owner.kind == Expr::Kind::Name) capture_contextual_none(owner, scope);
+    const auto* binding = owner.kind == Expr::Kind::Name ? scope.find(owner.text) : nullptr;
+    if (!binding || (binding->kind != Kind::Cell && !binding->captured_cell))
+        fail(owner.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
+    check_name(owner, scope);
+    return record(e, simple_type(Kind::CellRef));
+}
+
+Type Checker::check_shared_structure_argument(const Expr& e, const Scope& scope) {
+    if (e.kind == Expr::Kind::Name) {
+        Type type = check_name(e, scope, true);
+        type.exclusive_structure = false;
+        return type;
+    }
+    if (!cell_address(e))
+        fail(e.pos, "E_BORROW", "a shared structure argument needs &owner or a shared parameter name");
+    const auto& owner = e.args.front();
+    const Expr& root = field_root(owner);
+    if (root.kind != Expr::Kind::Name)
+        fail(e.pos, "E_BORROW", "a shared structure argument needs &owner, a field of &owner or a shared parameter name");
+    Type type = owner.kind == Expr::Kind::Name ? check_name(owner, scope, true) : check_expr(owner, scope);
+    if (type.shared_structure && !type.exclusive_structure)
+        fail(e.pos, "E_BORROW", "pass an already shared structure parameter by name");
+    if (type.kind != Kind::PatientId && (type.kind != Kind::Struct || is_enum(type)))
+        fail(owner.pos, "E_TYPE", "a shared structure reference needs a named struct owner");
+    type.shared_structure = true;
+    type.exclusive_structure = false;
+    return record(e, type);
+}
+
+const Function* Checker::receiver_method(const Type& type, const std::string& name) const {
+    if (type.kind != Kind::Struct || is_enum(type)) return nullptr;
+    const auto& decl = *type.structure->decl;
+    const auto member = analysis_.functions.find(scoped_name(decl.pos.file, decl.name + "::" + name));
+    if (member == analysis_.functions.end() || !member->second->has_receiver()) return nullptr;
+    if (member->second->type_parameter) {
+        const auto owner = analysis_.structures.find(scoped_name(decl.pos.file, decl.name));
+        if (owner == analysis_.structures.end()) return nullptr;
+        if (member->second->uses_receiver_type_parameter) {
+            if (!type.structure->type_argument || owner->second.decl != type.structure->decl) return nullptr;
+        } else if (&owner->second != type.structure) return nullptr;
+    } else if (analysis_.signatures.at(member->second).params.front().structure != type.structure) return nullptr;
+    return member->second;
+}
+
+const Function& Checker::specialize_method(const Function& declaration, Type argument, Position call,
+                                      bool definition_probe) {
+    const auto key = generic_enum_key(argument);
+    const MethodInstance* same = nullptr;
+    for (const auto& existing : analysis_.method_instances) {
+        if (existing->origin != &declaration) continue;
+        if (existing->key == key) same = existing.get();
+        else if (existing->checking) {
+            // 시험 대상이 다른 타입 인자로 자기 자신을 다시 특수화하려 했다. 명시 타입 인자 없이 수신자의
+            // 구체 타입으로도 일어나므로(`Node::<i32> { … }.count()`), 문장의 낱말로는 가를 수 없다.
+            // 시험 타입에 따라 갈리는 실패라 남의 실패처럼 판정하지 않는다.
+            if (probe_root_ && &declaration == probe_root_) probe_foreign_failure_ = true;
+            fail(call, "E_TYPE", "recursive method specialization must reuse the same type argument");
+        }
+    }
+    if (same) {
+        if (same->failed) fail(call, "E_TYPE", "invalid specialization of `" + declaration.name + "`");
+        return same->body;
+    }
+    auto& instance = *analysis_.method_instances.emplace_back(std::make_unique<MethodInstance>(
+        MethodInstance{&declaration, key, {declaration.type_parameter->name, argument}, declaration}));
+    auto& fn = instance.body;
+    // 정의 지점 검사의 시험 특수화는 진단에 시험 타입 대신 선언의 타입 매개변수 이름을 쓴다.
+    fn.name += "::<" + (definition_probe ? declaration.type_parameter->name : type_identity(argument)) + ">";
+    fn.local = true; // 특수화는 MIR 호출자의 소스 판에 함께 고정한다.
+    bind_method_tree(fn, instance.binding);
+    if (definition_probe) probe_body_ = &fn;
+    analysis_.local_functions.push_back(&fn);
+    try {
+        {
+            FunctionBodyContext context(*this, fn);
+            collect_signature(fn);
+            check_parameter_defaults(fn);
+        }
+        if (analysis_.inferred_results.contains(&fn)) infer_result(fn, call);
+        else check_function_body(fn);
+    } catch (const Diagnostic&) {
+        instance.checking = false;
+        instance.failed = true;
+        if (probe_root_ && &declaration != probe_root_) probe_foreign_failure_ = true;
+        throw;
+    }
+    instance.checking = false;
+    return fn;
+}
+
+void Checker::mention_text(std::string_view text, Mentions& m) {
+    const auto word = [&](std::size_t at) {
+        return at < text.size() && (std::isalnum(static_cast<unsigned char>(text[at])) || text[at] == '_');
+    };
+    for (std::size_t i = 0; i < text.size();) {
+        if (!word(i)) {
+            ++i;
+            continue;
+        }
+        std::size_t end = i;
+        while (word(end)) ++end;
+        m.names.emplace(text.substr(i, end - i));
+        i = end;
+    }
+}
+
+void Checker::mention_expr(const Expr& e, Mentions& m) {
+    using K = Expr::Kind;
+    if (e.kind == K::Return || e.kind == K::Propagate || e.kind == K::OptionalChain) m.returns = true;
+    if (e.method_type_argument) {
+        m.type_argument = true;
+        mention_text(e.method_type_argument->name, m);
+    }
+    mention_text(e.text, m);
+    mention_text(e.unit, m);
+    mention_text(e.closure_result.name, m);
+    for (const auto& field : e.fields) mention_text(field.name, m);
+    for (const auto& label : e.argument_labels) mention_text(label.name, m);
+    for (const auto& parameter : e.params) {
+        mention_text(parameter.name, m);
+        mention_text(parameter.type.name, m);
+    }
+    for (const auto& arm : e.arms)
+        for (const auto& pattern : arm.patterns) mention_pattern(pattern, m);
+    for (const auto& argument : e.args) mention_expr(argument, m);
+    for (const auto& statement : e.body) mention_statement(statement, m);
+}
+
+void Checker::mention_function(const Function& fn, Mentions& m) {
+    mention_text(fn.name, m);
+    for (const auto& parameter : fn.params) {
+        mention_text(parameter.name, m);
+        mention_text(parameter.type.name, m);
+    }
+    mention_text(fn.result.name, m);
+    for (const auto& statement : fn.body) mention_statement(statement, m);
+    for (const auto& clause : fn.contracts) {
+        mention_text(clause.binding, m);
+        mention_expr(clause.predicate, m);
+    }
+    for (const auto& parameter_default : fn.defaults)
+        if (parameter_default) mention_function(*parameter_default, m);
+}
+
+void Checker::mention_statement(const Statement& st, Mentions& m) {
+    if (st.kind == Statement::Kind::Return || st.kind == Statement::Kind::Tail) m.returns = true;
+    mention_text(st.name, m);
+    mention_text(st.annotation.name, m);
+    for (const auto& value : st.values) mention_expr(value, m);
+    for (const auto& pattern : st.patterns) mention_pattern(pattern, m);
+    if (st.function) mention_function(*st.function, m);
+    if (st.range_type) {
+        mention_text(st.range_type->base.name, m);
+        mention_expr(st.range_type->interval, m);
+    }
+}
+
+Checker::DefinitionTaint Checker::definition_taint(const Function& fn) {
+    DefinitionTaint taint;
+    taint.names = {fn.type_parameter->name};
+    for (const auto& parameter : fn.params) {
+        Mentions type;
+        mention_text(parameter.type.name, type);
+        if (touches(type, taint.names)) taint.names.insert(parameter.name);
+    }
+    Mentions result;
+    mention_text(fn.result.name, result);
+    // 추론하는 결과 타입(`Result<_>`)은 표기에 `T`가 없어도 추론된 성공 타입이 `T`일 수 있다.
+    taint.result = touches(result, taint.names) || result.names.contains("_");
+    for (const auto& statement : fn.body) {
+        Mentions m;
+        mention_statement(statement, m);
+        const bool tainted = m.type_argument || (taint.result && m.returns) || touches(m, taint.names);
+        taint.statements.push_back(tainted);
+        if (tainted) taint.names.insert(m.names.begin(), m.names.end());
+    }
+    Mentions contracts;
+    for (const auto& clause : fn.contracts) {
+        mention_text(clause.binding, contracts);
+        mention_expr(clause.predicate, contracts);
+    }
+    taint.contracts = contracts.type_argument || touches(contracts, taint.names);
+    return taint;
+}
+
+std::optional<Diagnostic> Checker::probe_generic_definition(const Function& fn, Type argument,
+                                                       const DefinitionTaint& taint) const {
+    Analysis scratch;
+    Checker checker(program_, scratch, marker_identities_, compiled_cell_);
+    checker.doc_omissions_ = doc_omissions_;
+    checker.probe_root_ = &fn;
+    try {
+        checker.collect_declarations();
+        checker.specialize_method(fn, std::move(argument), fn.pos, true);
+        return std::nullopt;
+    } catch (const Diagnostic& diagnostic) {
+        // 다른 함수의 본문(다른 제네릭 메서드의 특수화, 지연 검사한 최상위 함수)에서 난 오류는 그 함수의 몫이다.
+        if (checker.probe_foreign_failure_ || checker.top_level_origin()) return std::nullopt;
+        switch (checker.probe_phase_) {
+        case ProbePhase::Statements: {
+            const std::size_t at = checker.probe_statement_;
+            if (at < fn.body.size()) {
+                if (taint.statements[at]) return std::nullopt;
+                return diagnostic;
+            }
+            // 모든 문장을 지난 뒤의 미사용 바인딩 진단이다. 그 이름을 적은 문장이 모두 닿지 않아야 한다.
+            if (!diagnostic.unused_binding) return std::nullopt;
+            for (const Statement& st : fn.body) {
+                const bool patterned = st.kind == Statement::Kind::LetElse;
+                if (st.kind != Statement::Kind::Let && !patterned) continue;
+                const auto& name = patterned ? st.patterns.front().path : st.name;
+                const Position pos = patterned ? st.patterns.front().pos : st.name_pos;
+                if (pos != diagnostic.pos) continue;
+                if (taint.names.contains(name)) return std::nullopt;
+                return diagnostic;
+            }
+            return std::nullopt;
+        }
+        case ProbePhase::AfterStatements:
+            // 결과 타입 누락처럼 본문 전체에 걸린 진단이다. 본문 전체가 닿지 않을 때만 보고한다.
+            if (std::ranges::none_of(taint.statements, std::identity{}) && !taint.result && !taint.contracts)
+                return diagnostic;
+            return std::nullopt;
+        case ProbePhase::Before:
+        case ProbePhase::Moves:
+            // 서명·기본식·진입 조건과 이동 검사는 `T`의 타입과 복사 여부에 기댈 수 있어 보고하지 않는다.
+            return std::nullopt;
+        }
+        return std::nullopt;
+    }
+}
+
+std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(const Expr& e, const Type& receiver) const {
+    if (e.kind == Expr::Kind::Field) {
+        if (receiver.kind != Kind::Struct) return std::nullopt;
+        const auto& structure = *receiver.structure;
+        const bool numbered = !e.text.empty() && is_integer_literal(e.text);
+        if (numbered && !structure.tuple)
+            return AsyncMemberDiagnostic{e.pos, "E_TYPE", "a numbered field needs a tuple, got " + type_text(receiver)};
+        if (structure.field_indices.contains(field_key(e.text))) return std::nullopt;
+        if (structure.decl->omitted_body)
+            return AsyncMemberDiagnostic{e.pos, "E_DOC_FRAGMENT",
+                "field `" + e.text + "` of struct `" + spelled(structure, e.pos.file) +
+                "` needs its omitted declaration. Declare the field or mark the document example as a fragment"};
+        return AsyncMemberDiagnostic{e.pos, "E_NAME",
+            "`" + spelled(structure, e.pos.file) + "` has no field `" + e.text + "`"};
+    }
+    if (e.kind != Expr::Kind::Method) return std::nullopt;
+    if (receiver.kind == Kind::TaskScope || receiver.kind == Kind::Never || is_protected(receiver))
+        return std::nullopt;
+    const std::string& name = e.text;
+    if (is_arc(receiver) && name == "clone" && !e.method_type_argument) return std::nullopt;
+    if (receiver_method(arc_receiver_type(receiver), name)) return std::nullopt;
+    if (e.method_type_argument)
+        return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`"};
+    if ((receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite")) ||
+        (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
+         (name == "len" || name == "push" || name == "remove" || name == "retain")) ||
+        (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) ||
+        (receiver.kind == Kind::Atomic && (name == "load" || name == "store")) ||
+        ((receiver.kind == Kind::Cell || receiver.kind == Kind::CellRef) && (name == "get" || name == "set")) ||
+        receiver.kind == Kind::CellRef)
+        return std::nullopt;
+    if (receiver.shared_structure)
+        return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no shared method `." + name + "()`"};
+    if (program_.doc_prelude && receiver.kind == Kind::Struct &&
+        receiver.structure->decl->pos.file == *program_.doc_prelude) {
+        const auto* doc_member = modules::selected_member(program_.modules, e.pos.file, name);
+        if (doc_member && doc_member->kind == LinkedExport::Kind::Function && doc_member->owner == *program_.doc_prelude)
+            return std::nullopt;
+    }
+    if (name == "clone" || name == "into" || (name == "len" && receiver.kind == Kind::Array) ||
+        (name == "distance" && receiver.kind == Kind::Point))
+        return std::nullopt;
+    return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`"};
+}
+
+std::vector<Checker::CaptureUse> Checker::closure_free_names(const Expr& closure, const Scope& outer,
+                                               std::vector<AsyncMemberDiagnostic>* unresolved) {
+    std::vector<CaptureUse> names;
+    std::unordered_map<std::string, std::size_t> seen;
+    struct LocalNames {
+        std::unordered_set<std::string> values;
+        std::unordered_set<std::string> functions;
+    };
+    std::vector<LocalNames> locals(1);
+    for (const auto& param : closure.params) locals.back().values.insert(param.name);
+    const auto bind_pattern = [&](const auto& self, const Pattern& pattern) -> void {
+        if (pattern.kind == Pattern::Kind::Binding) locals.back().values.insert(pattern.path);
+        for (const auto& field : pattern.fields) self(self, field.pattern);
+    };
+    const auto is_local_value = [&](const std::string& name) {
+        return std::any_of(locals.begin(), locals.end(), [&](const auto& scope_names) {
+            return scope_names.values.contains(name);
+        });
+    };
+    const auto place_type = [&](const auto& self, const Expr& e) -> const Type* {
+        if (e.kind == Expr::Kind::Name) return is_local_value(e.text) ? nullptr : outer.find(e.text);
+        if (e.kind != Expr::Kind::Field && e.kind != Expr::Kind::Index) return nullptr;
+        const Type* base = self(self, e.args.front());
+        if (!base) return nullptr;
+        if (e.kind == Expr::Kind::Index) return base->element.get();
+        if (base->kind != Kind::Struct) return nullptr;
+        const auto field = base->structure->field_indices.find(field_key(e.text));
+        return field == base->structure->field_indices.end() ? nullptr : &base->structure->fields[field->second];
+    };
+    std::function<void(const Expr&, bool)> expression;
+    bool inside_future = closure.kind == Expr::Kind::AsyncMove;
+    const auto statements = [&](const std::vector<Statement>& block) {
+        for (const auto& st : block) {
+            for (const auto& value : st.values) expression(value, false);
+            if (st.kind == Statement::Kind::Let) locals.back().values.insert(st.name);
+            if (st.kind == Statement::Kind::LetElse)
+                bind_pattern(bind_pattern, st.patterns.front());
+            if (st.kind == Statement::Kind::LocalFunction)
+                locals.back().functions.insert(st.function->name);
+        }
+    };
+    expression = [&](const Expr& e, bool borrowed) {
+        if (e.kind == Expr::Kind::MoveClosure || e.kind == Expr::Kind::Closure || e.closure_invocation) {
+            if (!inside_future)
+                fail(e.pos, "E_TYPE", e.kind == Expr::Kind::MoveClosure && closure.kind == Expr::Kind::MoveClosure
+                     ? "a move closure cannot be nested inside another move closure"
+                     : "a closure cannot be nested inside another closure");
+            for (const auto& arg : e.args) expression(arg, false);
+            locals.emplace_back();
+            for (const auto& param : e.params) locals.back().values.insert(param.name);
+            statements(e.body);
+            locals.pop_back();
+            return;
+        }
+        if (const auto* captured = outer.find(e.text);
+            captured && (e.kind == Expr::Kind::Name ||
+                         (e.kind == Expr::Kind::Call && captured->kind == Kind::Closure)) &&
+            std::none_of(locals.begin(), locals.end(), [&](const auto& names) {
+                return names.values.contains(e.text) ||
+                       (e.kind == Expr::Kind::Call && names.functions.contains(e.text));
+            })) {
+            const bool borrows = closure.closure_async && (borrowed || borrowed_async_capture(*captured));
+            const auto [entry, inserted] = seen.emplace(e.text, names.size());
+            if (inserted) names.push_back({{e.pos, e.text}, borrows});
+            else names[entry->second].borrows &= borrows;
+        }
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            bool borrow_arg = false;
+            if (closure.closure_async) {
+                borrow_arg = e.kind == Expr::Kind::Format ||
+                    (e.kind == Expr::Kind::Binary && is_comparison(e.text)) ||
+                    (e.kind == Expr::Kind::Call && borrows_call_arguments(e));
+                if (e.update_base && i + 1 == e.args.size()) {
+                    if (const Type* base = place_type(place_type, e.args[i]); base && base->kind == Kind::Struct) {
+                        const auto& structure = *base->structure;
+                        borrow_arg = true;
+                        for (std::size_t field = 0; field < structure.fields.size(); ++field) {
+                            if (is_owned(structure.fields[field]) &&
+                                std::ranges::find(e.fields, structure.decl->fields[field].name, &FieldName::name) == e.fields.end()) {
+                                borrow_arg = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (closure.closure_async && i == 0) {
+                if (unresolved && (e.kind == Expr::Kind::Field || e.kind == Expr::Kind::Method)) {
+                    if (const Type* receiver = place_type(place_type, e.args.front())) {
+                        if (auto missing = async_missing_member(e, *receiver)) {
+                            unresolved->push_back(std::move(*missing));
+                            continue;
+                        }
+                    }
+                }
+                borrow_arg |= (e.kind == Expr::Kind::Unary && e.text == "&") || e.kind == Expr::Kind::Assign;
+                if (e.kind == Expr::Kind::Field || e.kind == Expr::Kind::Index) {
+                    const Type* selected = place_type(place_type, e);
+                    borrow_arg = borrowed || (selected && !is_owned(*selected));
+                } else if (e.kind == Expr::Kind::Method) {
+                    if (const Type* receiver = place_type(place_type, e.args.front())) {
+                        const auto* method = receiver_method(arc_receiver_type(*receiver), e.text);
+                        borrow_arg = method ? method->borrowed_receiver() :
+                            (is_arc(*receiver) && e.text == "clone") ||
+                            (receiver->kind == Kind::Text && e.text == "clone") ||
+                            (receiver->kind == Kind::Cell && (e.text == "get" || e.text == "set")) ||
+                            (receiver->kind == Kind::Array && e.text == "len") ||
+                            (receiver->kind == Kind::Struct && receiver->structure->vector_element &&
+                             (e.text == "len" || e.text == "push" || e.text == "remove" || e.text == "retain"));
+                    }
+                }
+            }
+            const auto arm = std::find_if(e.arms.begin(), e.arms.end(), [&](const MatchArm& arm) {
+                return arm.value == i || arm.guard == i;
+            });
+            const bool task_binder = (e.kind == Expr::Kind::Scope || e.kind == Expr::Kind::Timeout) &&
+                i + 1 == e.args.size();
+            if (task_binder || arm != e.arms.end()) {
+                locals.emplace_back();
+                if (task_binder) locals.back().values.insert(e.text);
+                else bind_pattern(bind_pattern, arm->patterns.front());
+                expression(e.args[i], borrow_arg);
+                locals.pop_back();
+            } else {
+                expression(e.args[i], borrow_arg);
+            }
+        }
+        if (!e.body.empty()) {
+            locals.emplace_back();
+            const bool previous = std::exchange(inside_future, inside_future || e.kind == Expr::Kind::AsyncMove);
+            statements(e.body);
+            inside_future = previous;
+            locals.pop_back();
+        }
+    };
+    statements(closure.body);
+    return names;
+}
+
+void Checker::add_closure_capture(ClosureCaptureContext& context, Signature& signature, const FieldName& use) {
+    if (!context.moving)
+        fail(use.pos, "E_BORROW", "a non-capturing closure cannot capture `" + use.name +
+            "`; pass it as a parameter");
+    const auto& source = *context.outer.find(use.name);
+    const bool future = context.future_parent != nullptr;
+    if (future && (!source.text_loans.empty() || source.text_view ||
+                   source.shared_structure || source.exclusive_structure || source.kind == Kind::CellRef ||
+                   source.kind == Kind::TaskScope || borrowed_live_capture(source, *context.future_parent)))
+        fail(context.closure.body.pos, "E_BORROW", "an async move block cannot capture a borrow of `" + use.name + "`");
+    require_storable_text(source, use.pos);
+    if (!future && source.kind == Kind::Struct && (source.shared_structure || source.exclusive_structure))
+        fail(use.pos, "E_BORROW", "a move closure must own its captured structure");
+    const bool owned = future ? is_owned(source) : source.kind == Kind::Cell || source.kind == Kind::Struct;
+    if (future && !storable_option_payload(source))
+        fail(context.closure.body.pos, "E_TYPE", "an async move block cannot capture " + type_text(source));
+    if (!future && !owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
+        fail(use.pos, "E_TYPE", "a move closure cannot capture " + type_text(source) +
+             "; supported captures are owned Cell<i32>, Arc<T>, i32, bool and owned structures");
+    read_binding(source);
+    const bool borrowed_cell = source.kind == Kind::Cell && !future;
+    Type param = borrowed_cell ? simple_type(Kind::CellRef) : static_cast<const Type&>(source);
+    if (!future && is_arc(source)) {
+        if (source.shared_structure)
+            fail(use.pos, "E_BORROW", "a move closure must own its captured Arc handle");
+        param.shared_structure = true;
+    }
+    auto& closure = context.closure;
+    const auto insertion = closure.captures.size();
+    closure.captures.push_back({use.name, owned});
+    closure.body.params.insert(closure.body.params.begin() + insertion, {use.pos, use.name, {use.pos, type_text(param)}});
+    signature.params.insert(signature.params.begin() + insertion, param);
+    if (!future) {
+        closure.environment.info.fields.push_back(source);
+        closure.environment.declaration.fields.push_back({use.pos, use.name, {use.pos, type_text(source)}});
+    }
+    // 이동한 값의 제자리 변경은 바깥 이름을 바꾸지 않는다. 배타성은 새 클로저의 var에서 얻는다.
+    const bool mutable_capture = !future && source.kind == Kind::Struct && !is_arc(source);
+    auto& local = context.locals.locals.emplace(use.name, BindingType(param, mutable_capture)).first->second;
+    local.closure_capture = !future;
+    local.captured_cell = borrowed_cell;
+}
+
+void Checker::capture_contextual_none(ClosureCaptureContext& context, const FieldName& use) {
+    if (!context.outer.find(use.name) && context.enclosing) capture_contextual_none(*context.enclosing, use);
+    const auto* outer = context.outer.find(use.name);
+    if (!outer || context.locals.find(use.name)) return;
+    const auto& function = context.closure.body;
+    if (function.is_async && !context.future_parent) {
+        const bool borrows = outer->shared_structure || outer->text_view || !outer->text_loans.empty() ||
+            !is_owned(*outer) || borrowed_live_capture(*outer, function);
+        reject_async_capture(function.pos, use.name, borrows);
+    }
+    add_closure_capture(context, analysis_.signatures.at(&function), use);
+}
+
+void Checker::start_future_result(const Type& error, Position at) {
+    const Function& fn = *current_function_;
+    auto& signature = analysis_.signatures.at(&fn);
+    if (!fn.owned_future_body || signature.result.kind != Kind::Never) return;
+    auto& result = analysis_.inferred_results.try_emplace(&fn, "Result<_>",
+        std::vector<std::pair<std::string, std::vector<Type>>>{{"Ok", {}}, {"Err", {error}}},
+        StructInfo::ResultKind::Inferred).first->second;
+    result.decl.pos = at;
+    result.info.protected_fields = is_protected(error);
+    if (const auto* drops = destructors_of(error)) result.info.destructors = *drops;
+    signature.result = struct_type(result.info);
+}
+
+Type Checker::check_future_return(const Expr& e, const Scope& scope, bool tail) {
+    const Function& fn = *current_function_;
+    auto& signature = analysis_.signatures.at(&fn);
+    if (signature.result.kind == Kind::Never && needs_result_context(e, result_shadowing(scope, e.pos)))
+        start_future_result(checked_error_type(), e.pos);
+    const Type returned = signature.result.kind == Kind::Never
+        ? check_expr(e, scope) : check_expected(e, scope, signature.result);
+    if (returned.kind == Kind::Never) return returned;
+    if (signature.result.kind == Kind::Never) {
+        reject_local_text_escape(returned, 0, e.pos);
+        signature.result = returned;
+    } else if (!(tail && returned.kind == Kind::Void &&
+                 (is_unit_result(signature.result) || unresolved_result(signature.result)))) {
+        require_function_result(fn, signature, returned, e.pos);
+    }
+    return returned;
+}
+
+Type Checker::check_async_move(const Expr& e, const Scope& outer) {
+    if (current_function_->parameter_default || in_cell_)
+        fail(e.pos, "E_TYPE", "an async move block requires a function body");
+    auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
+    auto& fn = closure.body;
+    fn.pos = e.pos;
+    fn.name = "<async-move@" + position_text(e.pos) + ">";
+    fn.result = {e.pos, "void"};
+    fn.is_async = fn.local = fn.owned_future_body = true;
+    fn.body = e.body;
+    Signature signature;
+    signature.result = simple_type(Kind::Never); // 아직 반환형을 결정하지 않았다.
+    Scope captured;
+    Scope locals{&captured, {}};
+    ClosureCaptureContext captures{closure, outer, captured, true, current_function_, closure_captures_};
+    for (const auto& use : closure_free_names(e, outer))
+        add_closure_capture(captures, signature, use.use);
+    auto& checked = analysis_.signatures.emplace(&fn, std::move(signature)).first->second;
+    {
+        FunctionBodyContext boundary(*this, fn, true);
+        closure_captures_ = &captures;
+        const Type body = check_statements(fn.body, locals, false, true);
+        if (checked.result.kind == Kind::Never) checked.result = void_type();
+        if (unresolved_result(checked.result)) finish_result(void_type(), e.pos);
+        if (body.kind == Kind::Void && checked.result.kind != Kind::Void && !is_unit_result(checked.result))
+            fail(e.pos, "E_TYPE", "the async move block can reach its end without a result");
+        for (const auto& param : checked.params) note_drops(param, fn.pos);
+        check_moves(fn, move_queries());
+    }
+    auto& storage = closure.future.emplace();
+    closure.future_result = checked.result;
+    storage.declaration.pos = e.pos;
+    storage.declaration.name = fn.name;
+    storage.declaration.fields = fn.params;
+    storage.info.decl = &storage.declaration;
+    storage.info.state = StructInfo::State::Ready;
+    storage.info.owned_future = &closure;
+    storage.info.fields = checked.params;
+    for (const auto& param : checked.params) {
+        storage.info.protected_fields |= is_protected(param);
+        const auto& leaf = leaf_type(param);
+        storage.info.depth = std::max(storage.info.depth, param.rank + 1 +
+            (leaf.kind == Kind::Struct ? leaf.structure->depth : 0));
+        if (const auto* drops = destructors_of(param))
+            storage.info.destructors.insert(storage.info.destructors.end(), drops->begin(), drops->end());
+    }
+    if (storage.info.depth > max_array_rank)
+        fail(e.pos, "E_TYPE", "async move capture storage is nested too deeply");
+    note_drops(struct_type(storage.info), e.pos);
+    ExprInfo info;
+    info.type = struct_type(storage.info);
+    info.closure = &closure;
+    return record(e, std::move(info));
+}
+
+const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer, const Type* retain_element) {
+    reject_omitted_closure(e);
+    const bool moving = e.kind == Expr::Kind::MoveClosure;
+    if (current_function_->parameter_default)
+        fail(e.pos, "E_TYPE", moving ? "a parameter default expression cannot define a move closure"
+                                    : "a parameter default expression cannot define a closure");
+    if (in_cell_) fail(e.pos, "E_TYPE", "a closure requires a function body");
+    if (e.closure_async) check_async_captures(e, outer);
+    if (e.closure_invocation)
+        require_arity(e, "closure", e.params.size(), e.args.size());
+    auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
+    auto& fn = closure.body;
+    fn.pos = e.pos;
+    fn.result = retain_element ? TypeRef{e.pos, "bool"} :
+        e.closure_result.name.empty() ? TypeRef{e.pos, "void"} : e.closure_result;
+    fn.name = std::string(moving ? "<move@" : e.closure_async ? "<async-closure@" : "<closure@") +
+              std::to_string(e.pos.line) + ":" + std::to_string(e.pos.column) + ">";
+    closure.environment.declaration.pos = e.pos;
+    closure.environment.declaration.name = fn.name;
+    closure.environment.info.decl = &closure.environment.declaration;
+    closure.environment.info.state = StructInfo::State::Ready;
+    fn.local = !moving;
+    fn.is_async = e.closure_async;
+    fn.annotated_move_closure = moving && !e.closure_result.name.empty();
+    fn.body = e.body;
+    Signature signature;
+    Scope captured;
+    Scope scope{&captured, {}};
+    ClosureCaptureContext capture_context{closure, outer, captured, moving};
+    if (!e.closure_async)
+        for (const auto& use : closure_free_names(e, outer))
+            add_closure_capture(capture_context, signature, use.use);
+    for (std::size_t i = 0; i < e.params.size(); ++i) {
+        Parameter p = e.params[i];
+        Type param;
+        if (retain_element) {
+            param = *retain_element;
+            borrow_vector_element(param, {p.pos, p.name}, 0);
+            if (!p.type.name.empty()) {
+                Type annotated;
+                if (param.shared_structure && is_shared_structure_parameter(p.type.name)) {
+                    annotated = resolve_type({p.type.pos, p.type.name.substr(1)});
+                    annotated.shared_structure = true;
+                } else {
+                    annotated = resolve_type(p.type);
+                }
+                require_signature_type(param, annotated, p.type.pos, "Vec.retain predicate parameter");
+            }
+            p.type = {p.pos, type_text(param)};
+        } else if (p.type.name.empty()) {
+            if (!e.closure_invocation)
+                fail(p.pos, "E_TYPE", "closure parameter `" + p.name + "` needs a type annotation");
+            if (e.closure_async && (cell_address(e.args[i]) || cell_alias(e.args[i], outer)))
+                fail(e.args[i].pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
+            param = check_expr(e.args[i], outer);
+            if (!param.text_loans.empty())
+                fail(e.args[i].pos, "E_BORROW", "a borrowed string cannot be passed to a closure");
+            if (param.kind == Kind::Never)
+                fail(p.pos, "E_TYPE", "cannot infer a closure parameter type from an argument that does not return");
+            p.type = {p.pos, type_text(param)};
+        } else {
+            if (e.closure_async && p.type.name.starts_with('&'))
+                fail(p.type.pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
+            param = is_shared_cell_reference(p.type.name) ? cell_reference_type(p.type) : resolve_type(p.type);
+        }
+        if (e.closure_async && (param.kind == Kind::CellRef || param.shared_structure || param.text_view))
+            fail(p.type.pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
+        if (leaf_type(param).kind == Kind::Closure)
+            fail(p.type.pos, "E_TYPE", "a Fn callback may only be a direct parameter of a bounded method");
+        if (param.kind == Kind::Void)
+            fail(p.pos, "E_TYPE", "a closure parameter cannot have type void");
+        if (captured.locals.contains(p.name) || !scope.locals.emplace(p.name, BindingType(param, false, p.pos)).second)
+            fail(p.pos, "E_NAME", "duplicate closure parameter `" + p.name + "`");
+        fn.params.push_back(p);
+        signature.params.push_back(std::move(param));
+    }
+    auto& checked_signature = analysis_.signatures.emplace(&fn, std::move(signature)).first->second;
+    {
+        FunctionBodyContext boundary(*this, fn, true);
+        closure_captures_ = &capture_context;
+        for (std::size_t i = closure.captures.size(); i < fn.params.size(); ++i)
+            if (!checked_signature.params[i].shared_structure)
+                note_drops(checked_signature.params[i], fn.params[i].pos);
+        const bool annotated = retain_element || !e.closure_result.name.empty();
+        if (retain_element) {
+            checked_signature.result = simple_type(Kind::Bool);
+            if (!e.closure_result.name.empty())
+                require_signature_type(checked_signature.result, resolve_type(e.closure_result),
+                                       e.closure_result.pos, "Vec.retain predicate result");
+        } else if (annotated) {
+            checked_signature.result = resolve_type(e.closure_result);
+            if (leaf_type(checked_signature.result).kind == Kind::Closure)
+                fail(e.closure_result.pos, "E_TYPE", "a Fn callback cannot be returned from a closure");
+        }
+        const Type result = check_statements(fn.body, scope,
+                                             annotated && checked_signature.result.kind == Kind::Int32, annotated,
+                                             annotated ? &checked_signature.result : nullptr);
+        if (annotated) {
+            if (result.kind == Kind::Void && checked_signature.result.kind != Kind::Void &&
+                !is_unit_result(checked_signature.result))
+                fail(retain_element ? e.pos : e.closure_result.pos, "E_TYPE",
+                     "the closure can reach its end without a result");
+        } else {
+            checked_signature.result = result;
+            reject_local_text_escape(result, 0, e.pos);
+        }
+        if (uses_owned_ || !analysis_.structures.empty() || !closure.captures.empty()) {
+            auto queries = move_queries();
+            queries.parameter_access = [&](std::size_t i, CaptureAccess access) {
+                if (i < closure.captures.size() && checked_signature.params[i].kind == Kind::Struct)
+                    closure.access = std::max(closure.access, access);
+            };
+            check_moves(fn, queries);
+        }
+        for (std::size_t i = 0; i < closure.captures.size(); ++i) {
+            auto& capture = checked_signature.params[i];
+            if (capture.kind != Kind::Struct || capture.shared_structure) continue;
+            if (closure.access == CaptureAccess::Consume)
+                note_drops(capture, fn.params[i].pos);
+            else
+                capture.shared_structure = true;
+        }
+    }
+    return closure;
+}
+
+Type Checker::check_callback_argument(const Expr& e, const Scope& scope) {
+    if (e.kind == Expr::Kind::Name) {
+        capture_contextual_none(e, scope);
+        if (const auto* bound = scope.find(e.text); bound && bound->kind == Kind::Closure && !bound->closure->body.is_async) {
+            if (bound->closure->access != CaptureAccess::Read)
+                fail(e.pos, "E_TYPE", "a Fn callback must not mutate or consume its captures");
+            Type borrowed = *bound;
+            borrowed.shared_structure = true;
+            analysis_.passed_callbacks.insert(borrowed.closure);
+            return record(e, borrowed);
+        }
+    }
+    if ((e.kind == Expr::Kind::Closure || e.kind == Expr::Kind::MoveClosure) && !e.closure_async) {
+        const auto previous = analysis_.exprs.find(&e);
+        const bool fresh = previous == analysis_.exprs.end();
+        Type type = fresh
+            ? record_closure(e, check_closure(e, scope)) : previous->second.type;
+        if (type.closure->access != CaptureAccess::Read)
+            fail(e.pos, "E_TYPE", "a Fn callback must not mutate or consume its captures");
+        type.shared_structure = true;
+        analysis_.passed_callbacks.insert(type.closure);
+        if (fresh) {
+            for (const auto& capture : type.closure->captures)
+                if (capture.owned) note_drops(*scope.find(capture.name), e.pos);
+        }
+        return type;
+    }
+    fail(e.pos, "E_TYPE", "a Fn argument must be a reusable synchronous closure by name or literal");
+}
+
+const Function& Checker::specialize_quantity_function(const Function& declaration, const Expr& call,
+                                                 const Scope& scope) {
+    const std::string& tp = declaration.type_parameter->name;
+    const auto param_it = std::ranges::find_if(declaration.params, [&](const Parameter& p) {
+        return p.type.name == tp || p.type.name == "&" + tp;
+    });
+    const std::size_t param_index = static_cast<std::size_t>(param_it - declaration.params.begin());
+    const bool borrowed_param = param_it->type.name == "&" + tp;
+    const Expr* sample_arg = nullptr;
+    for (std::size_t i = 0; i < call.args.size(); ++i) {
+        if (i < call.argument_labels.size() && !call.argument_labels[i].name.empty()) {
+            if (call.argument_labels[i].name == param_it->name) {
+                sample_arg = &call.args[i];
+                break;
+            }
+        } else if (i == param_index) {
+            sample_arg = &call.args[i];
+            break;
+        }
+    }
+    if (!sample_arg)
+        fail(call.pos, "E_TYPE", "missing argument for `" + param_it->name + "` to infer `" + tp + "`");
+    Type inferred = borrowed_param ? check_shared_structure_argument(*sample_arg, scope) : check_expr(*sample_arg, scope);
+    if (borrowed_param) inferred.shared_structure = false;
+    if (declaration.type_bound->name == "Quantity") {
+        if (!inferred.quantity)
+            fail(sample_arg->pos, "E_TYPE", "type `" + type_text(inferred) + "` does not satisfy `Quantity` bound for `" +
+                 tp + "`");
+    } else {
+        const std::string concept_key = scoped_name(declaration.pos.file, declaration.type_bound->name);
+        const StructInfo* target = inferred.kind == Kind::Struct ? inferred.structure : nullptr;
+        if (!target || !analysis_.concept_impls.contains(std::pair{concept_key, target}))
+            fail(sample_arg->pos, "E_TYPE", "type `" + type_text(inferred) + "` does not implement concept `" +
+                 declaration.type_bound->name + "`");
+    }
+    return specialize_method(declaration, inferred, call.pos);
+}
+
+const Function& Checker::specialize_callback_method(const Function& declaration, const Expr& call, const Scope& scope) {
+    ExprInfo layout;
+    bind_arguments(call, declaration, "." + call.text, 0, layout, false);
+    const auto callback = std::ranges::find(declaration.params, declaration.type_parameter->name,
+        [](const Parameter& parameter) -> const std::string& { return parameter.type.name; });
+    const auto slot = static_cast<std::size_t>(callback - declaration.params.begin());
+    for (std::size_t i = 1; i < call.args.size(); ++i) {
+        if (layout.argument_slot(i) != slot) continue;
+        return specialize_method(declaration, check_callback_argument(call.args[i], scope), call.pos);
+    }
+    fail(call.pos, "E_TYPE", "a Fn callback argument must be supplied explicitly");
+}
+
+Type Checker::check_let(const Statement& st, Scope& scope) {
+    require_new_binding(st.name, scope, st.pos);
+    const Expr& value = st.values.front();
+    Type bound;
+    ExprInfo constant;
+    if (st.is_const) {
+        bound = resolve_type(st.annotation);
+        if (is_i32_quantity(bound) || bound.kind == Kind::RangeValue) {
+            require_constant_expression(value, &scope);
+            require_signature_type(bound, check_constant_value(value, scope, bound), value.pos, "const initializer");
+            auto folded = fold_constant(value);
+            constant = folded;
+            analysis_.exprs.at(&value) = std::move(folded);
+        } else if (!is_unsigned_integer(bound.kind)) {
+            fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16, u32, i32[unit] or a range type");
+        } else constant.unsigned_literal = check_const_unsigned(value, bound, false, &scope);
+    } else if (value.kind == Expr::Kind::MoveClosure || value.kind == Expr::Kind::Closure) {
+        if ((st.is_mutable && value.kind != Expr::Kind::MoveClosure) || in_cell_ || !st.annotation.name.empty())
+            fail(st.pos, "E_TYPE", value.kind == Expr::Kind::MoveClosure
+                 ? "a move closure requires an unannotated local let or var binding in a function"
+                 : "a closure requires an unannotated local let binding in a function");
+        const auto& closure = check_closure(value, scope);
+        if (closure.access == CaptureAccess::Mutate && !st.is_mutable)
+            fail(st.pos, "E_TYPE", "a FnMut closure must be bound with var");
+        for (const auto& capture : closure.captures)
+            if (capture.owned) note_drops(*scope.find(capture.name), value.pos);
+        bound = record_closure(value, closure);
+    } else if (cell_address(value, scope) || cell_alias(value, scope) || is_shared_cell_reference(st.annotation.name)) {
+        if (st.is_mutable || (!st.annotation.name.empty() && !is_shared_cell_reference(st.annotation.name)))
+            fail(st.pos, "E_TYPE", "a shared Cell reference requires an immutable let binding");
+        if (!st.annotation.name.empty()) cell_reference_type(st.annotation);
+        bound = check_cell_reference(value, scope);
+    } else {
+        bound = binding_type(st, scope, false);
+    }
+    if (!bound.text_loans.empty() && (st.is_mutable || in_cell_))
+        fail(value.pos, "E_BORROW", "a borrowed string requires an immutable local binding in a function");
+    if (!bound.text_loans.empty()) bound.owned_text = false;
+    analysis_.locals.insert_or_assign(&st, bound);
+    auto& binding = scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable, st.pos)).first->second;
+    binding.constant_i32 = constant.i32_literal;
+    binding.constant_unsigned = constant.unsigned_literal;
+    binding.constant_i64 = constant.i64_literal;
+    binding.constant_f32 = constant.f32_literal;
+    return analysis_.exprs.at(&st.values.front()).type;
+}
+
+void Checker::require_function_result(const Function& fn, const Signature& sig, const Type& actual,
+                                 Position pos) {
+    if (actual.kind == Kind::Never) return;
+    reject_local_text_escape(actual, 0, pos);
+    merge_text_loans(analysis_.signatures.at(&fn).returned_text, actual.text_loans);
+    infer_result_from(sig.result, actual, pos);
+    if (sig.result.kind == Kind::Void) {
+        if (actual.kind != Kind::Void) {
+            fail(pos, "E_TYPE",
+                 "`" + fn.name + "` returns void but this produces " + type_text(actual) +
+                     "; remove the value or declare `-> " + type_text(actual) + "`");
+        }
+        return;
+    }
+    require_signature_type(sig.result, actual, pos, "return value of `" + fn.name + "`");
+}
+
+std::string Checker::unit_advice(const Type& want, const Type& have, Position pos) {
+    if (!have.quantity) {
+        return "a bare f64 carries no unit; write the literal with a unit (e.g. 1.0[" +
+               unit_text(want.unit) + "]) or attach one explicitly with `as " +
+               type_text(want) + "`";
+    }
+    try {
+        static_cast<void>(unit_conversion(have.unit, want.unit, pos));
+    } catch (const Diagnostic& d) {
+        return d.message;
+    }
+    return "both measure the same dimension at a different scale and Salus never converts "
+           "implicitly; convert explicitly with `as " +
+           type_text(want) + "`";
+}
+
+void Checker::require_assignable(const Type& expected, const Type& actual, Position pos,
+                            const std::string& what) const {
+    if (actual.kind == Kind::Never || same_type(expected, actual)) {
+        require_text_representation(expected, actual, pos);
+        return;
+    }
+    if (actual.kind == Kind::Void) {
+        fail(pos, "E_TYPE",
+             what + " expects " + type_text(expected) +
+                 ", but the expression produces no value (void)");
+    }
+    if (is_protected(actual) && !is_protected(expected) && expected.kind != Kind::Void) {
+        fail(pos, "E_PHI",
+             what + " expects unprotected " + type_text(expected) + " but receives protected " +
+                 type_text(actual) +
+                 "; this would leak patient data, so keep the value protected");
+    }
+    if (expected.kind == actual.kind) {
+        switch (expected.kind) {
+        case Kind::Int32: case Kind::Int64: {
+            const char* advice = !expected.quantity ? "; integer quantities cannot implicitly lose their units" :
+                !actual.quantity ? "; use a unit literal or attach the unit with `as`" :
+                "; conversion between integer units must be explicit";
+            fail(pos, "E_UNIT", what + " expects " + type_text(expected) + " but receives " + type_text(actual) + advice);
+        }
+        case Kind::Float32:
+            fail(pos, "E_UNIT", what + " expects " + type_text(expected) + " but receives " + type_text(actual));
+        case Kind::Number:
+            fail(pos, "E_UNIT",
+                 what + " expects " + type_text(expected) + " but receives " +
+                     type_text(actual) + "; " + unit_advice(expected, actual, pos));
+        case Kind::Point:
+            fail(pos, "E_SPACE",
+                 what + " expects " + type_text(expected) + " but receives " +
+                     type_text(actual) + frame_change(actual.frame, expected.frame,
+                         "; transform it explicitly", ", e.g. "));
+        case Kind::Affine:
+            fail(pos, "E_SPACE",
+                 what + " expects " + type_text(expected) + " but receives " +
+                     type_text(actual) + "; use a transform between the intended frames");
+        case Kind::Array:
+            // 길이가 같으면 원소 불일치로 진단을 결정한다.
+            if (expected.length == actual.length) {
+                require_assignable(*expected.element, *actual.element, pos, what + " element");
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    const std::string want = type_text(expected);
+    const std::string have = type_text(actual);
+    std::string note = ((expected.kind == Kind::Struct && actual.kind == Kind::Struct) ||
+                        (expected.kind == Kind::RangeValue && actual.kind == Kind::RangeValue))
+        ? distinct_note(*expected.structure, *actual.structure) : std::string();
+    if (note.empty() && want == have)
+        note = "; these are distinct types with the same spelling";
+    fail(pos, "E_TYPE", what + " expects " + want + " but receives " + have + note);
+}
+
+std::string Checker::distinct_note(const StructInfo& expected, const StructInfo& actual) const {
+    if (&expected == &actual || expected.decl->name != actual.decl->name) return {};
+    if (expected.decl == actual.decl && expected.type_argument && actual.type_argument)
+        return "; the struct type arguments must match";
+    if (expected.vector_element && actual.vector_element) {
+        const Type& want = *expected.vector_element;
+        const Type& have = *actual.vector_element;
+        return want.kind == Kind::Struct && have.kind == Kind::Struct
+            ? distinct_note(*want.structure, *have.structure) : std::string();
+    }
+    return "; these are distinct types declared in " + module_of(expected) + " (line " +
+           std::to_string(expected.decl->pos.line) + ") and " + module_of(actual) + " (line " +
+           std::to_string(actual.decl->pos.line) + ")";
+}
+
+void Checker::require_signature_type(const Type& expected, const Type& actual, Position pos,
+                                const std::string& what) const {
+    require_assignable(expected, actual, pos, what);
+    const Type& want_text = leaf_type(expected);
+    if (want_text.kind == Kind::Text && !want_text.owned_text && leaf_type(actual).owned_text)
+        fail(pos, "E_TYPE", what + " would erase String ownership. Use the String type at this boundary");
+    if (expected.kind != Kind::Array || actual.kind != Kind::Array) return;
+    // 별도로 검사되는 함수는 선언된 원소 타입만 본다.
+    // f64[1]과 태그 없는 f64의 구분을 유지해야 한다.
+    const Type* want = &expected;
+    const Type* have = &actual;
+    while (want->kind == Kind::Array) {
+        want = want->element.get();
+        have = have->element.get();
+    }
+    if (have->quantity && !want->quantity) {
+        fail(pos, "E_UNIT", what + " would erase the array element's dimensionless unit; "
+             "declare the element type as f64[1]");
+    }
+}
+
+void Checker::require_displayable(const Type& t, Position pos, const std::string& what) {
+    if (t.kind == Kind::Struct) fail(pos, "E_TYPE", what + " needs a displayable field of " + type_text(t));
+    if (t.kind == Kind::Cell)
+        fail(pos, "E_TYPE", what + " cannot display opaque Cell<i32>; display its value with `.get()`");
+    if (t.kind == Kind::Atomic) {
+        fail(pos, "E_TYPE",
+             what + " cannot display opaque " + type_text(t) + "; display its value with `.load()`");
+    }
+    if (t.kind == Kind::Channel || t.kind == Kind::TaskScope || t.kind == Kind::JobPriority) {
+        fail(pos, "E_TYPE", what + " cannot display opaque " + type_text(t));
+    }
+    if (t.kind == Kind::Array) {
+        fail(pos, "E_TYPE",
+             what + " cannot display " + type_text(t) +
+                 " directly; display an element such as `values[0]` or the length `values.len()`");
+    }
+}
+
+Type Checker::record(const Expr& e, ExprInfo info) {
+    info.parameter_default = current_function_ && current_function_->parameter_default;
+    uses_owned_ = uses_owned_ || is_owned(info.type) || info.type.shared_structure;
+    // 이 구문들은 값을 만들기 전에 모든 인자의 평가를 끝내야 한다.
+    if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
+        e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct) {
+        for (const Expr& arg : e.args) {
+            if (analysis_.exprs.at(&arg).type.kind == Kind::Never) {
+                info.type = simple_type(Kind::Never);
+                break;
+            }
+        }
+    }
+    for (const auto& argument : info.default_arguments) {
+        const auto checked = analysis_.exprs.find(&argument.second->default_expression());
+        if (checked != analysis_.exprs.end() && checked->second.type.kind == Kind::Never) {
+            info.type = simple_type(Kind::Never);
+            break;
+        }
+    }
+    Type t = info.type;
+    analysis_.exprs[&e] = std::move(info);
+    return t;
+}
+
+} // namespace salus::engine_detail
