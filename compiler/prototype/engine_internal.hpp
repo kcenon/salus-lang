@@ -8,6 +8,8 @@
 #include "syntax.hpp"
 #include "units.hpp"
 
+#include <cctype>
+#include <clocale>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -113,21 +115,40 @@ inline Float parse_radix_number(std::string_view digits, int base) {
 
 template<class Float = double>
 inline std::optional<Float> parse_number(std::string_view spelling) {
-    if (const int base = integer_base(spelling); base != 10) {
+    const int base = integer_base(spelling);
+    if (base != 10) {
         if (!is_integer_literal(spelling)) return std::nullopt;
-        const Float value = parse_radix_number<Float>(spelling.substr(2), base);
-        if (!std::isfinite(value)) return std::nullopt;
-        return value;
+        return parse_radix_number<Float>(spelling.substr(2), base);
     }
-    std::string cleaned;
-    cleaned.reserve(spelling.size());
-    for (char ch : spelling) {
-        if (ch != '_') cleaned.push_back(ch);
+    std::string digits;
+    for (char c : spelling) {
+        if (c == '_') {
+            continue;
+        }
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '.' || c == 'e' || c == 'E' ||
+            c == '+' || c == '-') {
+            digits.push_back(c);
+            continue;
+        }
+        return std::nullopt;
     }
-    if (cleaned.empty()) return std::nullopt;
+    if (digits.empty()) {
+        return std::nullopt;
+    }
+    const std::lconv* conv = std::localeconv();
+    if (conv != nullptr && conv->decimal_point != nullptr && conv->decimal_point[0] != '\0' &&
+        conv->decimal_point[0] != '.') {
+        for (char& c : digits) {
+            if (c == '.') {
+                c = conv->decimal_point[0];
+            }
+        }
+    }
     char* end = nullptr;
-    const Float value = parse_host_float<Float>(cleaned.c_str(), &end);
-    if (end != cleaned.c_str() + cleaned.size() || !std::isfinite(value)) return std::nullopt;
+    const Float value = parse_host_float<Float>(digits.c_str(), &end);
+    if (end != digits.c_str() + digits.size()) {
+        return std::nullopt;
+    }
     return value;
 }
 
