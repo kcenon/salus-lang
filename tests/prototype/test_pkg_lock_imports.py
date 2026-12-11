@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -255,6 +256,39 @@ class PkgLockImportTests(unittest.TestCase):
             run2 = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
             self.assertEqual(run2.returncode, 0, f"v2 run failed:\n{run2.stderr}")
             self.assertEqual(run2.stdout.strip().splitlines(), ["2", "42"])
+
+            # Unit N2: salus pkg tree --json shows transitive mid_pkg -> leaf_pkg
+            tree = subprocess.run([str(SALUS), "pkg", "tree", "--json", str(proj)], capture_output=True, text=True)
+            self.assertEqual(tree.returncode, 0, f"pkg tree failed:\n{tree.stderr}")
+            tree_pkgs = {p["name"]: p for p in json.loads(tree.stdout)["packages"]}
+            self.assertEqual([d["name"] for d in tree_pkgs["mid_pkg"]["dependencies"]], ["leaf_pkg"])
+            self.assertEqual(tree_pkgs["gitlib"]["git_rev"], rev2)
+
+            # Commit v3 upstream, wipe .salus-build/pkgs to simulate clean checkout,
+            # then `salus pkg install` must restore pinned rev2 (v2), NOT v3!
+            (git_repo / "gitlib.sal").write_text(
+                "module gitlib;\n"
+                "export fn version() -> i32 { 3 }\n",
+                encoding="utf-8",
+            )
+            for cmd in (
+                ["git", "add", "gitlib.sal"],
+                ["git", "commit", "-m", "v3"],
+            ):
+                r = subprocess.run(cmd, cwd=git_repo, capture_output=True, text=True, env={**os.environ, **git_env})
+                self.assertEqual(r.returncode, 0, f"{cmd} failed: {r.stderr}")
+
+            shutil.rmtree(app_dir / ".salus-build")
+            missing = subprocess.run([str(SALUS), "check", str(proj)], capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+
+            inst = subprocess.run([str(SALUS), "pkg", "install", str(proj)], capture_output=True, text=True)
+            self.assertEqual(inst.returncode, 0, f"pkg install failed:\n{inst.stderr}")
+            self.assertIn("installed 1 git package(s)", inst.stdout)
+
+            run_restored = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
+            self.assertEqual(run_restored.returncode, 0, f"restored run failed:\n{run_restored.stderr}")
+            self.assertEqual(run_restored.stdout.strip().splitlines(), ["2", "42"])
 
 
 if __name__ == "__main__":

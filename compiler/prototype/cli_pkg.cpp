@@ -11,6 +11,7 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -97,7 +98,7 @@ void enforce_safety_class(const salus::Program& program, char cls) {
     for (const auto& fn : program.functions) walk_stmts(fn.body);
 }
 int pkg_command(int argc, char** argv) {
-    if (argc < 3) return usage_error("expected pkg verify|lock|add|remove|update|list ...");
+    if (argc < 3) return usage_error("expected pkg verify|lock|add|remove|update|install|tree|list ...");
     const std::string_view sub = argv[2];
 
     struct LockEntry {
@@ -389,6 +390,166 @@ int pkg_command(int argc, char** argv) {
         std::cout << "updated " << updated << " package(s) in " << lock_path << '\n';
         return exit_ok;
     }
+    if (sub == "install") {
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 1 < argc) {
+            if (std::string_view(argv[i]) == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i != argc - 1)
+            return usage_error("expected pkg install [--key KEY] FILE.salproj|salus.lock");
+        std::string root_lock = argv[i];
+        if (salus::project::is_manifest(root_lock)) {
+            root_lock = (std::filesystem::path(root_lock).parent_path() / "salus.lock").string();
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(root_lock, ec) || ec) {
+            return usage_error("cannot read lockfile '" + root_lock + "'");
+        }
+#ifdef _WIN32
+        const std::string devnull = " >NUL 2>&1";
+#else
+        const std::string devnull = " >/dev/null 2>&1";
+#endif
+        std::vector<std::filesystem::path> queue{std::filesystem::absolute(root_lock, ec)};
+        std::set<std::string> visited;
+        std::size_t restored = 0;
+        std::size_t verified_total = 0;
+        for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+            const auto lp = queue[qi];
+            const auto canon = std::filesystem::weakly_canonical(lp, ec);
+            const std::string vkey = ec ? lp.string() : canon.string();
+            if (!visited.insert(vkey).second) continue;
+
+            const auto lock_dir = lp.parent_path();
+            const auto raw_pkgs = salus::project::verify_lockfile(lp.string(), key, false);
+            for (const auto& p : raw_pkgs) {
+                if (!p.git_url.empty()) {
+                    const auto hash = p.git_url.find('#');
+                    const std::string raw_url = hash == std::string::npos ? p.git_url : p.git_url.substr(0, hash);
+                    const std::filesystem::path pkgs_dir = lock_dir / ".salus-build" / "pkgs";
+                    std::filesystem::create_directories(pkgs_dir, ec);
+                    const std::filesystem::path dest = pkgs_dir / p.name;
+                    const std::string qurl = shell_quote(raw_url);
+                    const std::string qdest = shell_quote(dest.string());
+                    bool needs_checkout = true;
+                    if (std::filesystem::is_directory(dest / ".git", ec) && !ec && !p.git_rev.empty()) {
+                        const auto cur = capture_cmd("git -C " + qdest + " rev-parse HEAD");
+                        if (cur && *cur == p.git_rev) needs_checkout = false;
+                    }
+                    if (needs_checkout) {
+                        if (!std::filesystem::is_directory(dest / ".git", ec) || ec) {
+                            if (std::filesystem::exists(dest, ec)) std::filesystem::remove_all(dest, ec);
+                            const std::string cmd = "git clone " + qurl + " " + qdest + devnull;
+                            if (std::system(cmd.c_str()) != 0)
+                                return usage_error("git clone failed for '" + raw_url + "'");
+                        } else {
+                            const std::string cmd = "git -C " + qdest + " fetch origin" + devnull;
+                            if (std::system(cmd.c_str()) != 0)
+                                return usage_error("git fetch failed for '" + raw_url + "'");
+                        }
+                        if (!p.git_rev.empty()) {
+                            const std::string cmd =
+                                "git -C " + qdest + " checkout --detach " + shell_quote(p.git_rev) + devnull;
+                            if (std::system(cmd.c_str()) != 0)
+                                return usage_error("git checkout failed for pinned rev '" + p.git_rev + "'");
+                        }
+                        ++restored;
+                    }
+                }
+            }
+            const auto verified = salus::project::verify_lockfile(lp.string(), key, true);
+            verified_total += verified.size();
+            for (const auto& p : verified) {
+                const auto dep_dir = std::filesystem::path(p.resolved_path).parent_path();
+                const auto child = dep_dir / "salus.lock";
+                if (std::filesystem::is_regular_file(child, ec) && !ec) queue.push_back(child);
+            }
+        }
+        std::cout << "installed " << restored << " git package(s), verified " << verified_total
+                  << " locked package(s)\n";
+        return exit_ok;
+    }
+    if (sub == "tree") {
+        bool as_json = false;
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 1 < argc) {
+            const std::string_view flag = argv[i];
+            if (flag == "--json" && !as_json) { as_json = true; ++i; }
+            else if (flag == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i != argc - 1)
+            return usage_error("expected pkg tree [--json] [--key KEY] FILE.salproj|salus.lock");
+        std::string root_lock = argv[i];
+        if (salus::project::is_manifest(root_lock)) {
+            root_lock = (std::filesystem::path(root_lock).parent_path() / "salus.lock").string();
+        }
+        struct TreeNode {
+            salus::project::LockedPackage pkg;
+            std::vector<TreeNode> deps;
+        };
+        std::set<std::string> active;
+        std::function<std::vector<TreeNode>(const std::filesystem::path&)> build_tree;
+        build_tree = [&](const std::filesystem::path& lp) -> std::vector<TreeNode> {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(lp, ec) || ec) return {};
+            const auto canon = std::filesystem::weakly_canonical(lp, ec);
+            const std::string vkey = ec ? lp.string() : canon.string();
+            if (!active.insert(vkey).second) return {};
+            std::vector<TreeNode> nodes;
+            for (const auto& p : salus::project::verify_lockfile(lp.string(), key, true)) {
+                TreeNode node{p, {}};
+                const auto child = std::filesystem::path(p.resolved_path).parent_path() / "salus.lock";
+                if (std::filesystem::is_regular_file(child, ec) && !ec) {
+                    node.deps = build_tree(child);
+                }
+                nodes.push_back(std::move(node));
+            }
+            active.erase(vkey);
+            return nodes;
+        };
+        const auto nodes = build_tree(std::filesystem::path(root_lock));
+        if (as_json) {
+            std::function<void(const std::vector<TreeNode>&)> emit_json;
+            emit_json = [&](const std::vector<TreeNode>& list) {
+                std::cout << '[';
+                for (std::size_t idx = 0; idx < list.size(); ++idx) {
+                    const auto& n = list[idx];
+                    if (idx) std::cout << ',';
+                    std::cout << "{\"name\":" << json_escape(n.pkg.name)
+                              << ",\"path\":" << json_escape(n.pkg.path)
+                              << ",\"digest\":" << json_escape(n.pkg.digest);
+                    if (!n.pkg.git_rev.empty()) std::cout << ",\"git_rev\":" << json_escape(n.pkg.git_rev);
+                    std::cout << ",\"dependencies\":";
+                    emit_json(n.deps);
+                    std::cout << '}';
+                }
+                std::cout << ']';
+            };
+            std::cout << "{\"lockfile\":" << json_escape(root_lock) << ",\"packages\":";
+            emit_json(nodes);
+            std::cout << "}\n";
+        } else {
+            std::function<void(const std::vector<TreeNode>&, const std::string&)> emit_text;
+            emit_text = [&](const std::vector<TreeNode>& list, const std::string& prefix) {
+                for (std::size_t idx = 0; idx < list.size(); ++idx) {
+                    const bool last = (idx + 1 == list.size());
+                    const auto& n = list[idx];
+                    std::cout << prefix << (last ? "\\- " : "|- ") << n.pkg.name << ' '
+                              << n.pkg.digest.substr(0, std::min<std::size_t>(16, n.pkg.digest.size()));
+                    if (!n.pkg.git_rev.empty()) std::cout << " @" << n.pkg.git_rev.substr(0, 12);
+                    std::cout << '\n';
+                    emit_text(n.deps, prefix + (last ? "   " : "|  "));
+                }
+            };
+            std::cout << root_lock << '\n';
+            emit_text(nodes, "");
+        }
+        return exit_ok;
+    }
     if (sub == "lock") {
         std::string key = "salus-default-lock-key";
         std::string out_path;
@@ -433,7 +594,7 @@ int pkg_command(int argc, char** argv) {
         out << buf.str();
         return out ? exit_ok : exit_usage;
     }
-    return usage_error("expected pkg verify, lock, add, remove, update or list");
+    return usage_error("expected pkg verify, lock, add, remove, update, install, tree or list");
 }
 
 int bindgen_command(int argc, char** argv) {
