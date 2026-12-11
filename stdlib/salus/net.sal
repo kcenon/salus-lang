@@ -1,0 +1,33 @@
+module salus.net;
+
+export fn listen(host: str, port: i32) -> TcpListener {
+    tcp::listen_addr(host, port)
+}
+
+export fn port(listener: &mut TcpListener) -> i32 {
+    tcp::port(listener)
+}
+
+export fn accept(listener: &mut TcpListener, timeout_ms: i32) -> TcpStream {
+    tcp::accept(listener, timeout_ms)
+}
+
+export fn connect(host: str, port: i32, timeout_ms: i32) -> TcpStream {
+    tcp::connect_addr(host, port, timeout_ms)
+}
+
+export fn try_connect(host: str, port: i32, timeout_ms: i32) -> TcpStream {
+    tcp::try_connect_addr(host, port, timeout_ms)
+}
+
+export fn connect_status(stream: &mut TcpStream) -> i32 {
+    tcp::connect_status(stream)
+}
+
+export fn read(stream: &mut TcpStream, buf: &mut Bytes, count: i32, timeout_ms: i32) -> i32 {
+    tcp::read(stream, buf, count, timeout_ms)
+}
+
+export fn write(stream: &mut TcpStream, buf: &mut Bytes, timeout_ms: i32) -> i32 {
+    tcp::write(stream, buf, timeout_ms)
+}

@@ -601,8 +601,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
         // emit-llvm 출력을 libsalus_rt.a와 직접 링크한 실행 파일도 기록한다. emit-llvm --no-salus-runtime만 틀 없이
         // Salus 런타임을 부르지 않는 진입점을 낸다(런타임이 필요한 프로그램은 거부한다).
         auto recording = [&](const salus::mir::Module& module) {
-            return salus::mir::NativeRecording{salus::cli::native_template(files, options, module.entry_kind()),
-                                               command.no_runtime};
+            return salus::mir::NativeRecording{
+                module.live_io ? std::string{} : salus::cli::native_template(files, options, module.entry_kind()),
+                command.no_runtime};
         };
         if (command.explore) {
             if (command.action == Action::RunAst) {

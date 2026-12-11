@@ -1,0 +1,33 @@
+module salus.fs;
+
+export fn exists(path: str) -> bool {
+    file::exists(path) == 1
+}
+
+export fn size(path: str) -> i64 {
+    file::size(path)
+}
+
+export fn mkdir_all(path: str) -> i32 {
+    fs::mkdir_all(path)
+}
+
+export fn remove(path: str) -> i32 {
+    file::remove(path)
+}
+
+export fn list_dir(path: str) -> str {
+    fs::list_dir(path)
+}
+
+export fn write_text(path: str, content: str) -> i32 {
+    let cap = text::byte_len(content) + 1;
+    let buf = bytes::from_text(content, cap);
+    file::write(path, buf)
+}
+
+export fn read_text(path: str, max_bytes: i32) -> str {
+    let buf = bytes::new(max_bytes);
+    let _ = file::read(path, buf);
+    bytes::to_text(buf)
+}

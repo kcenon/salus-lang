@@ -19,6 +19,7 @@
 #include <csignal>
 #include <dirent.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -209,6 +210,93 @@ std::unique_ptr<Resource> connect(std::int32_t port, std::int32_t timeout, bool 
     auto stream = std::make_unique<Socket>(Kind::Stream, Fd(-1));
     stream->failed = true;
     stream->connect_status = status;
+    return stream;
+}
+
+std::unique_ptr<Resource> listen_addr(std::string_view host, std::int32_t port) {
+    if (port < 0 || port > 65535) throw Error("TCP port must be in 0..65535");
+    if (host.empty() || host.size() > 255 || host.find('\0') != std::string_view::npos)
+        throw Error("TCP bind host is invalid");
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    addrinfo* result = nullptr;
+    const std::string host_str(host);
+    const std::string port_str = std::to_string(port);
+    if (::getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &result) != 0 || !result)
+        throw Error("cannot resolve TCP bind address");
+    struct AddrGuard {
+        addrinfo* ptr;
+        ~AddrGuard() { if (ptr) ::freeaddrinfo(ptr); }
+    } guard{result};
+    for (addrinfo* ai = result; ai != nullptr; ai = ai->ai_next) {
+        int raw = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (raw < 0) continue;
+        Fd fd = configure(Fd(raw));
+        const int reuse = 1;
+        (void)::setsockopt(fd.get(), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        if (::bind(fd.get(), ai->ai_addr, ai->ai_addrlen) < 0 || ::listen(fd.get(), 64) < 0) continue;
+        sockaddr_storage bound{};
+        socklen_t bound_len = sizeof(bound);
+        if (::getsockname(fd.get(), reinterpret_cast<sockaddr*>(&bound), &bound_len) < 0)
+            throw Error("cannot get bound TCP port");
+        std::int32_t actual_port = 0;
+        if (bound.ss_family == AF_INET)
+            actual_port = ntohs(reinterpret_cast<const sockaddr_in*>(&bound)->sin_port);
+        else if (bound.ss_family == AF_INET6)
+            actual_port = ntohs(reinterpret_cast<const sockaddr_in6*>(&bound)->sin6_port);
+        return std::make_unique<Socket>(Kind::Listener, std::move(fd), actual_port);
+    }
+    throw Error("cannot bind or listen on TCP address");
+}
+
+std::unique_ptr<Resource> connect_addr(std::string_view host, std::int32_t port, std::int32_t timeout, bool recover) {
+    if (port <= 0 || port > 65535) throw Error("TCP connect requires a port in 1..65535");
+    if (host.empty() || host.size() > 255 || host.find('\0') != std::string_view::npos)
+        throw Error("TCP connect host is invalid");
+    const auto end = deadline(timeout);
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* result = nullptr;
+    const std::string host_str(host);
+    const std::string port_str = std::to_string(port);
+    if (::getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &result) != 0 || !result) {
+        if (!recover) throw Error("cannot resolve TCP host");
+        auto stream = std::make_unique<Socket>(Kind::Stream, Fd(-1));
+        stream->failed = true;
+        stream->connect_status = io_error;
+        return stream;
+    }
+    struct AddrGuard {
+        addrinfo* ptr;
+        ~AddrGuard() { if (ptr) ::freeaddrinfo(ptr); }
+    } guard{result};
+    std::int32_t last_status = io_error;
+    for (addrinfo* ai = result; ai != nullptr; ai = ai->ai_next) {
+        int raw = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (raw < 0) continue;
+        Fd fd = configure(Fd(raw));
+        if (::connect(fd.get(), ai->ai_addr, ai->ai_addrlen) < 0) {
+            if (errno == ETIMEDOUT) { last_status = io_timeout; continue; }
+            if (errno != EINPROGRESS && errno != EINTR) { last_status = io_error; continue; }
+            const auto ready = wait_for(fd.get(), POLLOUT, end);
+            if (ready == io_timeout) { last_status = io_timeout; break; }
+            if (ready != 0) { last_status = io_error; continue; }
+            int so_err = 0;
+            socklen_t len = sizeof(so_err);
+            if (::getsockopt(fd.get(), SOL_SOCKET, SO_ERROR, &so_err, &len) < 0 || so_err != 0) {
+                last_status = (so_err == ETIMEDOUT) ? io_timeout : io_error;
+                continue;
+            }
+        }
+        return std::make_unique<Socket>(Kind::Stream, std::move(fd));
+    }
+    if (!recover) throw Error(last_status == io_timeout ? "TCP connect timed out" : "TCP connect failed");
+    auto stream = std::make_unique<Socket>(Kind::Stream, Fd(-1));
+    stream->failed = true;
+    stream->connect_status = last_status;
     return stream;
 }
 
@@ -1025,11 +1113,15 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
         return {0, {}, json_impl::escape_string(text)};
 #ifndef _WIN32
     case Op::Listen: return {0, listen(ints[0])};
+    case Op::ListenAddr: return {0, listen_addr(text, ints[1])};
     case Op::Port: return {resource<Socket>(objects[0], Kind::Listener).port, {}};
     case Op::Accept: return {0, accept(resource<Socket>(objects[0], Kind::Listener), ints[1])};
     case Op::Connect:
     case Op::TryConnect:
         return {0, connect(ints[0], ints[1], op == Op::TryConnect)};
+    case Op::ConnectAddr:
+    case Op::TryConnectAddr:
+        return {0, connect_addr(text, ints[1], ints[2], op == Op::TryConnectAddr)};
     case Op::ConnectStatus:
         return {resource<Socket>(objects[0], Kind::Stream).connect_status, {}};
     case Op::Read: return {read(resource<Socket>(objects[0], Kind::Stream),
