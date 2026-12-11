@@ -21,6 +21,7 @@
 #include "cli_trace.hpp"
 #include "editor_text.hpp"
 #include "format.hpp"
+#include "live_io.hpp"
 #include "modules.hpp"
 #include "replay_fingerprint.hpp"
 #include "third_party/monocypher/monocypher.h"
@@ -2327,7 +2328,20 @@ int main(int argc, char** argv) try {
     const std::string_view command = argv[1];
     Command settings;
     auto& options = settings.options;
+    int option_end = argc;
     if (command == "run" || command == "emit-llvm" || command == "build" || command == "debug") {
+        if (command == "run") {
+            for (int j = 2; j < argc; ++j) {
+                if (std::string_view(argv[j]) == "--") {
+                    option_end = j;
+                    if (option_end < 3) return usage_error("expected a source file before '--'");
+                    std::vector<std::string> program_args;
+                    for (int k = j + 1; k < argc; ++k) program_args.emplace_back(argv[k]);
+                    salus::live_io::set_program_args(std::move(program_args));
+                    break;
+                }
+            }
+        }
         settings.action = command == "run"     ? Action::RunAst
                           : command == "build" ? Action::Build
                           : command == "debug" ? Action::Debug
@@ -2335,24 +2349,24 @@ int main(int argc, char** argv) try {
         const bool native = command == "emit-llvm" || command == "build";
         bool schedule_set = false, engine_set = false;
         std::optional<std::string_view> protocol;
-        for (int i = 2; i < argc - 1; ++i) {
+        for (int i = 2; i < option_end - 1; ++i) {
             const std::string_view arg = argv[i];
-            if (arg == "--engine" && command == "run" && !engine_set && i + 1 < argc - 1) {
+            if (arg == "--engine" && command == "run" && !engine_set && i + 1 < option_end - 1) {
                 const std::string_view engine = argv[++i];
                 if (engine != "ast" && engine != "mir") return usage_error("expected --engine ast or --engine mir");
                 settings.action = engine == "mir" ? Action::RunMir : Action::RunAst;
                 engine_set = true;
-            } else if (arg == "-o" && command == "build" && settings.output.empty() && i + 1 < argc - 1) {
+            } else if (arg == "-o" && command == "build" && settings.output.empty() && i + 1 < option_end - 1) {
                 settings.output = argv[++i];
             } else if (arg == "--sanitize-native" && native && !settings.sanitize_native) {
                 settings.sanitize_native = true;
             } else if (arg == "--release" && command == "build" && !settings.release_build) {
                 settings.release_build = true;
-            } else if (arg == "--target" && native && settings.target_triple.empty() && i + 1 < argc - 1) {
+            } else if (arg == "--target" && native && settings.target_triple.empty() && i + 1 < option_end - 1) {
                 settings.target_triple = argv[++i];
-            } else if (arg == "--sysroot" && command == "build" && settings.sysroot.empty() && i + 1 < argc - 1) {
+            } else if (arg == "--sysroot" && command == "build" && settings.sysroot.empty() && i + 1 < option_end - 1) {
                 settings.sysroot = argv[++i];
-            } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < argc - 1) {
+            } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < option_end - 1) {
                 const std::string_view cls = argv[++i];
                 if (cls != "A" && cls != "B" && cls != "C")
                     return usage_error("--safety-class expects A, B or C");
@@ -2361,9 +2375,9 @@ int main(int argc, char** argv) try {
                 settings.no_runtime = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {
                 settings.editor = true;
-            } else if (arg == "--record" && (command == "debug" || command == "run") && !settings.record && i + 1 < argc - 1) {
+            } else if (arg == "--record" && (command == "debug" || command == "run") && !settings.record && i + 1 < option_end - 1) {
                 settings.record = argv[++i];
-            } else if (arg == "--keep-sources" && command == "debug" && !settings.keep_sources && i + 1 < argc - 1) {
+            } else if (arg == "--keep-sources" && command == "debug" && !settings.keep_sources && i + 1 < option_end - 1) {
                 settings.keep_sources = argv[++i];
             } else if (arg == "--authenticate-sources" && command == "debug" && !settings.authenticate_sources) {
                 settings.authenticate_sources = true;
@@ -2373,12 +2387,12 @@ int main(int argc, char** argv) try {
                 settings.explore = true;
             } else if (arg == "--fingerprint" && command == "run" && !settings.fingerprint) {
                 settings.fingerprint = true;
-            } else if (arg == "--debug-sources" && command == "run" && !protocol && i + 1 < argc - 1) {
+            } else if (arg == "--debug-sources" && command == "run" && !protocol && i + 1 < option_end - 1) {
                 protocol = argv[++i];
-            } else if (arg == "--expect-replay" && !settings.expected && i + 1 < argc - 1) {
+            } else if (arg == "--expect-replay" && !settings.expected && i + 1 < option_end - 1) {
                 settings.expected = salus::replay::Fingerprint::parse(argv[++i]);
                 if (!settings.expected) return usage_error("invalid replay fingerprint");
-            } else if ((arg == "--max-schedules" || arg == "--schedule-depth") && command == "run" && i + 1 < argc - 1) {
+            } else if ((arg == "--max-schedules" || arg == "--schedule-depth") && command == "run" && i + 1 < option_end - 1) {
                 auto& field = arg == "--max-schedules" ? settings.max_schedules : settings.schedule_depth;
                 const std::string_view number = argv[++i];
                 unsigned value = 0;
@@ -2386,10 +2400,10 @@ int main(int argc, char** argv) try {
                 if (field || error != std::errc{} || end != number.data() + number.size() ||
                     (arg == "--max-schedules" && !value)) return usage_error("invalid or repeated exploration bound");
                 field = value;
-            } else if (arg == "--schedule-path" && !settings.schedule_path && i + 1 < argc - 1) {
+            } else if (arg == "--schedule-path" && !settings.schedule_path && i + 1 < option_end - 1) {
                 settings.schedule_path = salus::coop::parse_schedule_path(argv[++i]);
                 if (!settings.schedule_path) return usage_error("invalid schedule path (expected v1 or v1.TASK/WIDTH...)");
-            } else if (arg == "--input" && !native && !settings.input_file && i + 1 < argc - 1) {
+            } else if (arg == "--input" && !native && !settings.input_file && i + 1 < option_end - 1) {
                 settings.input_file = argv[++i];
             } else if (arg == "--trace-mir" && !settings.hits) {
                 settings.hits = true;
@@ -2397,7 +2411,7 @@ int main(int argc, char** argv) try {
                 options.task_trace = &std::cerr;
             } else if (arg == "--trace-result" && !options.result_trace) {
                 options.result_trace = &std::cerr;
-            } else if (arg == "--schedule" && !schedule_set && i + 1 < argc - 1) {
+            } else if (arg == "--schedule" && !schedule_set && i + 1 < option_end - 1) {
                 const std::string_view order = argv[++i];
                 if (!salus::select_schedule(order, options))
                     return usage_error("unknown scheduling order '" + std::string(order) + "'");
@@ -2433,7 +2447,7 @@ int main(int argc, char** argv) try {
         return usage_error("unknown command '" + std::string(command) + "'");
     }
 
-    return compile_file(entry_file(argv[argc - 1]), settings, argv[0]);
+    return compile_file(entry_file(argv[option_end - 1]), settings, argv[0]);
 } catch (const salus::project::LoadError& error) {
     report(error.file, error.diagnostic);
     return error.status;

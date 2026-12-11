@@ -342,6 +342,7 @@ struct RuntimeUse {
     bool args_keep_text = false;
     bool live_call = false;
     bool live_task_options = false;
+    bool live_set_args = false;
     bool read_line = false;
     bool text_field = false;
     bool text_field_count = false;
@@ -449,6 +450,7 @@ struct RuntimeUse {
             {args_keep_text, "declare void @salus_args_keep_text(ptr, i32, ptr)"},
             {live_call, "declare i32 @salus_live_call(i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, i32, i32)"},
             {live_task_options, "declare i32 @salus_live_task_options(i32, ptr)"},
+            {live_set_args, "declare void @salus_live_set_args(i32, ptr)"},
             {read_line, "declare ptr @salus_read_line()"},
             {text_field, "declare ptr @salus_text_field(ptr, ptr, i32)"},
             {text_field_count, "declare i32 @salus_text_field_count(ptr, ptr)"},
@@ -2457,6 +2459,7 @@ private:
         }
         const bool resource_result = ins.dst != none && owns_type(slot_type(ins.dst));
         const bool text_result = ins.dst != none && slot_type(ins.dst) == Type::Text;
+        const bool i64_result = ins.dst != none && slot_type(ins.dst) == Type::I64;
         std::string output = "null";
         if (resource_result) {
             const std::string previous = load(ins.dst);
@@ -2468,6 +2471,8 @@ private:
             clear(ins.dst);
             release(previous, Type::Text);
             output = slot_name(ins.dst);
+        } else if (i64_result) {
+            output = slot_name(ins.dst);
         }
         std::string args = "i32 " + std::to_string(ins.integer);
         for (const auto& scalar : scalars) args += ", i32 " + scalar;
@@ -2475,7 +2480,7 @@ private:
         args += ", ptr " + text + ", ptr " + output + ", ptr " +
                 ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos);
         const std::string result = throwing_call("i32", "@salus_live_call", args);
-        if (ins.dst != none && !resource_result && !text_result) store(ins.dst, Type::I32, result);
+        if (ins.dst != none && !resource_result && !text_result && !i64_result) store(ins.dst, Type::I32, result);
     }
 
     // 텍스트 피연산자는 호출 동안 빌려진다. 텍스트 결과는 새 참조 하나를 가진다.
@@ -2903,6 +2908,10 @@ void emit_recordable_main(const Context& ctx, bool result, const RunOptions& opt
     const std::string table = emit_source_table(ctx, out);
     (module.result_main ? runtime.native_main_result : runtime.native_main) = true;
     out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
+    if (module.live_io) {
+        runtime.live_set_args = true;
+        out << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
+    }
     out << "  %status = call i32 @salus_native_main" << (module.result_main ? "_result" : "")
         << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", " << table
         << ", i32 " << schedule_order(options) << ", " << template_args(ctx, recording) << ")\n";
@@ -2939,15 +2948,26 @@ void emit_main(const Context& ctx, bool result, std::ostream& out) {
     // 예외 기반 모듈(구조체나 동적 텍스트)은 프레임이 풀리고 해제된 뒤
     // salus_try_main에서 Salus 패닉을 잡는다.
     const bool guarded = ctx.owning;
-    if (guarded) out << "define internal i32 " << kEntryThunk;
-    else out << "define i32 @main";
-    out << "()" << ctx.attributes << " {\nentry:\n";
+    if (guarded) out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
+    else if (module.live_io) {
+        runtime.live_set_args = true;
+        out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n"
+            << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
+    } else {
+        out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
+    }
     const auto status = emit_entry_call(ctx, out);
     emit_entry_report(ctx, result, status, out);
     out << "  ret i32 " << (module.result_main ? status : "0") << "\n}\n\n";
     if (!guarded) return;
     runtime.try_main = true;
-    out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
+    if (module.live_io) {
+        runtime.live_set_args = true;
+        out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n"
+            << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
+    } else {
+        out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
+    }
     out << "  %status = call i32 @salus_try_main(ptr " << kEntryThunk << ")\n";
     out << "  ret i32 %status\n}\n";
 }

@@ -1,6 +1,7 @@
 #include "native_cell.hpp"
 #include "cpu_job_pool.hpp"
 #include "native_error.hpp"
+#include "live_io.hpp"
 #include "native_record.hpp"
 #include "native_task_abi.hpp"
 #include "replay_fingerprint.hpp"
@@ -169,6 +170,11 @@ int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Source
                 }
             }
             worker_override = count;
+        } else if (arg == "--") {
+            std::vector<std::string> program_args;
+            for (int k = i + 1; k < argc; ++k) program_args.emplace_back(argv[k] ? argv[k] : "");
+            salus::live_io::set_program_args(std::move(program_args));
+            break;
         } else {
             std::cerr << "usage: " << argv[0] << " [--schedule ORDER | --schedule-path TOKEN] [--input FILE]"
                       << " [--job-workers auto|0..64] [--job-worker-order GRADE[,GRADE] ...] [--job-stats]";

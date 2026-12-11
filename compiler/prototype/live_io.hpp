@@ -7,6 +7,7 @@
 #include <string>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 namespace salus::live_io {
 
@@ -15,11 +16,15 @@ enum class Op : std::int32_t {
     Listen, Port, Accept, Connect, Read, Write,
     BytesToText, FileRead, FilePublishNew, TryConnect, ConnectStatus,
     TermIsTty, TermOpen, TermCols, TermRows, TermWrite, TermReadEvent,
+    EnvArgCount, EnvArg, EnvHas, EnvGet, IoEprintln, TimeNowUnixMs, TimeMonotonicMs,
 };
+
+void set_program_args(std::vector<std::string> args);
 
 constexpr bool may_block(Op op) {
     return op == Op::Accept || op == Op::Connect || op == Op::TryConnect || op == Op::Read || op == Op::Write ||
-           op == Op::FileRead || op == Op::FilePublishNew || op == Op::TermWrite || op == Op::TermReadEvent;
+           op == Op::FileRead || op == Op::FilePublishNew || op == Op::TermWrite || op == Op::TermReadEvent ||
+           op == Op::IoEprintln;
 }
 
 enum class Kind { Bytes, Listener, Stream, Terminal };
@@ -38,6 +43,8 @@ struct Result {
     std::int32_t integer = 0;
     std::unique_ptr<Resource> resource;
     std::optional<std::string> text{};
+    std::int64_t integer64 = 0;
+    bool has_i64 = false;
 };
 
 using Scalars = std::array<std::int32_t, 4>;
