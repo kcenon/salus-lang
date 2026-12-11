@@ -16,6 +16,7 @@
 #include "mir.hpp"
 #include "analysis.hpp"
 #include "cli_file.hpp"
+#include "cli_lsp.hpp"
 #include "cli_recording.hpp"
 #include "cli_test.hpp"
 #include "cli_trace.hpp"
@@ -2462,6 +2463,7 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "audit") return audit_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "pkg") return pkg_command(argc, argv);
+    if (argc == 2 && std::string_view(argv[1]) == "lsp") return salus::cli::run_lsp(std::cin, std::cout);
     if (argc >= 2 && std::string_view(argv[1]) == "bindgen") return bindgen_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sbom") return sbom_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "provenance") return provenance_command(argc, argv);
