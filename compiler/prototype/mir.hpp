@@ -82,6 +82,7 @@ enum class Op {
     Call, ExternCall, Print, Format, Audit, Guard, Branch, Jump, Return,
     LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
     TextTrim, TextContains, TextStartsWith, TextEndsWith, TextReplace,
+    TextByteAt, TextSlice, TextIndexOf,
     TextParseIntOk, TextParseIntValue, CodeValid,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
     VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish

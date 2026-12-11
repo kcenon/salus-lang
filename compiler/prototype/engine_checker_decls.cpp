@@ -172,6 +172,7 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                      info.builtin == Builtin::TextTrim || info.builtin == Builtin::TextContains ||
                      info.builtin == Builtin::TextStartsWith || info.builtin == Builtin::TextEndsWith ||
                      info.builtin == Builtin::TextReplace ||
+                     info.builtin == Builtin::TextSlice ||
                      info.builtin == Builtin::TextParseI32Ok || info.builtin == Builtin::TextParseI32 ||
                      info.builtin == Builtin::TextParseI64Ok || info.builtin == Builtin::TextParseI64 ||
                      info.builtin == Builtin::BoundedRangeFromStr ||

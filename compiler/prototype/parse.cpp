@@ -342,7 +342,7 @@ public:
         if ((c == ':' && peek(1) == ':') || ((c == '-' || c == '=') && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
             (c == '?' && peek(1) == '.') || (c == '|' && peek(1) == '>') ||
             ((c == '&' || c == '|' || c == '?') && peek(1) == c) ||
-            (peek(1) == '=' && std::string_view("=!<>+-*/%").find(c) != std::string_view::npos)) {
+            (peek(1) == '=' && std::string_view("=!<>+-*/%&|^").find(c) != std::string_view::npos)) {
             token.text = std::string(src_.substr(index_, 2));
             bump();
             bump();
@@ -2639,14 +2639,35 @@ private:
     // ----- 식 -----------------------------------------------------
 
     bool is_assignment_op() const {
-        return cur_.kind == Tok::Punct && (cur_.text == "=" || cur_.text == "+=" || cur_.text == "-=" ||
-                                           cur_.text == "*=" || cur_.text == "/=" || cur_.text == "%=");
+        return cur_.kind == Tok::Punct &&
+               (cur_.text == "=" || cur_.text == "+=" || cur_.text == "-=" || cur_.text == "*=" ||
+                cur_.text == "/=" || cur_.text == "%=" || cur_.text == "&=" || cur_.text == "|=" ||
+                cur_.text == "^=");
+    }
+
+    bool is_shift_assign_op() const {
+        if (!is_punct("<") && !is_punct(">")) return false;
+        const std::string_view expected_next = is_punct("<") ? "<=" : ">=";
+        Lexer probe = lexer_;
+        const Token next = probe.next();
+        return next.kind == Tok::Punct && next.text == expected_next && !next.spaced;
     }
 
     // 보호된 진입점을 거쳐 재귀하므로 대입 연쇄도 제한된다.
     Expr parse_expression() {
         DepthGuard guard(*this, cur_.pos);
         Expr target = parse_pipe();
+        if (is_shift_assign_op()) {
+            const Position pos = cur_.pos;
+            std::string op = is_punct("<") ? "<<=" : ">>=";
+            advance();
+            advance();
+            Expr assign = make_node(Expr::Kind::Assign, pos, std::move(op));
+            assign.args.push_back(std::move(target));
+            assign.args.push_back(parse_expression());
+            seal(assign);
+            return assign;
+        }
         if (!is_assignment_op()) return target;
         Expr assign = make_node(Expr::Kind::Assign, cur_.pos, cur_.text);
         advance();
@@ -2746,7 +2767,7 @@ private:
     }
 
     bool is_comparison_op() const {
-        return cur_.kind == Tok::Punct && is_comparison(cur_.text);
+        return cur_.kind == Tok::Punct && is_comparison(cur_.text) && !is_shift_assign_op();
     }
 
     // 비교는 병합보다 느슨하게 결합하며 비결합적이다.

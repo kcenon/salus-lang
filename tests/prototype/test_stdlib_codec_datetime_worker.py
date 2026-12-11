@@ -64,6 +64,46 @@ fn main() -> i32 {
     if datetime::iso_date_to_dicom_da("2026-04-17") != "20260417" { return 18; }
     if datetime::iso_time_to_dicom_tm("14:30:05Z") != "143005" { return 19; }
     if datetime::iso_datetime_to_unix_ms("2026-04-17T14:30:05Z") != 1776436205000 { return 20; }
+
+    // Unit N1: text::byte_at, text::slice, text::index_of, bitwise compound assignments, codec decode
+    if text::byte_at("ABC", 0) != 65 { return 21; }
+    if text::byte_at("ABC", 2) != 67 { return 22; }
+    if text::byte_at("ABC", 3) != -1 { return 23; }
+    if text::byte_at("ABC", -1) != -1 { return 24; }
+    if text::slice("MSH|^~\\\\&|SALUS", 0, 3) != "MSH" { return 25; }
+    if text::slice("MSH|^~\\\\&|SALUS", 9, 14) != "SALUS" { return 26; }
+    if text::slice("abc", -5, 99) != "abc" { return 27; }
+    if text::index_of("hello world", "world") != 6 { return 28; }
+    if text::index_of("hello world", "xyz") != -1 { return 29; }
+
+    var bmask: u32 = 0x00FF;
+    bmask <<= 8;
+    bmask |= 0x00F0;
+    bmask &= 0x0FF0;
+    bmask ^= 0x00F0;
+    bmask >>= 4;
+    if bmask != 0x00F0 { return 30; }
+
+    var sbits: i32 = 1;
+    sbits <<= 5;
+    sbits |= 3;
+    sbits &= 33;
+    sbits ^= 1;
+    sbits >>= 2;
+    if sbits != 8 { return 31; }
+
+    let hex_dec = codec::hex_decode_bytes("4d616e");
+    if hex_dec.len() != 3 || hex_dec[0] != 77 || hex_dec[1] != 97 || hex_dec[2] != 110 { return 32; }
+    let hex_up = codec::hex_decode_bytes("DEADBEEF");
+    if hex_up.len() != 4 || hex_up[0] != 0xDE || hex_up[1] != 0xAD || hex_up[2] != 0xBE || hex_up[3] != 0xEF { return 33; }
+
+    let b64_3 = codec::base64_decode_bytes("TWFu");
+    if b64_3.len() != 3 || b64_3[0] != 77 || b64_3[1] != 97 || b64_3[2] != 110 { return 34; }
+    let b64_2 = codec::base64_decode_bytes("TWE=");
+    if b64_2.len() != 2 || b64_2[0] != 77 || b64_2[1] != 97 { return 35; }
+    let b64_1 = codec::base64_decode_bytes("TQ==");
+    if b64_1.len() != 1 || b64_1[0] != 77 { return 36; }
+
     io::println("ok");
     return 0;
 }

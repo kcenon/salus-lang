@@ -1454,7 +1454,7 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
     if (in_contract_ && predicate_outer_->find(root.text) == binding)
         fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
     const Type actual = e.text == "=" ? check_expected(e.args[1], scope, expected) :
-        check_binary(e, scope, expected.kind == Kind::Int32, e.text.substr(0, 1), &expected);
+        check_binary(e, scope, expected.kind == Kind::Int32, e.text.substr(0, e.text.size() - 1), &expected);
     if (!actual.text_loans.empty())
         fail(e.args[1].pos, "E_BORROW", "assign a borrowed string to an immutable let binding");
     const std::string label = indexed ? "indexed assignment" : "assignment to `" + target.text + "`";

@@ -1070,7 +1070,7 @@ private:
             const Expr& target = e.args.front();
             Value next;
             if (e.text == "=") next = co_await eval(e.args[1], env);
-            else next = co_await eval_binary(e, env, e.text.substr(0, 1), info(target).type.kind);
+            else next = co_await eval_binary(e, env, e.text.substr(0, e.text.size() - 1), info(target).type.kind);
             if (target.kind == Expr::Kind::Field) {
                 const Value receiver = co_await borrow(target.args.front(), env);
                 auto& parent = *receiver.object;
@@ -1550,6 +1550,28 @@ private:
             const Value to = co_await eval(e.args[2], env);
             Value v;
             v.text = text_replace(value.text, from.text, to.text);
+            co_return v;
+        }
+        case Builtin::TextByteAt: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value idx = co_await eval(e.args[1], env);
+            Value v;
+            v.integer = text_byte_at(value.text, idx.integer);
+            co_return v;
+        }
+        case Builtin::TextSlice: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value start = co_await eval(e.args[1], env);
+            const Value end = co_await eval(e.args[2], env);
+            Value v;
+            v.text = text_slice(value.text, start.integer, end.integer);
+            co_return v;
+        }
+        case Builtin::TextIndexOf: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value needle = co_await eval(e.args[1], env);
+            Value v;
+            v.integer = text_index_of(value.text, needle.text);
             co_return v;
         }
         case Builtin::TextParseI32Ok: {
@@ -2436,7 +2458,7 @@ private:
             const Expr& target = e.args.front();
             Value next;
             if (e.text == "=") next = eval_sync(e.args[1], env);
-            else next = eval_binary_sync(e, env, std::string_view(e.text).substr(0, 1), info(target).type.kind);
+            else next = eval_binary_sync(e, env, std::string_view(e.text).substr(0, e.text.size() - 1), info(target).type.kind);
             if (target.kind == Expr::Kind::Field) {
                 const Value receiver = borrow_sync(target.args.front(), env);
                 auto& parent = *receiver.object;

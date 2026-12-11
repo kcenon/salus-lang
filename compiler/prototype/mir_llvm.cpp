@@ -354,6 +354,9 @@ struct RuntimeUse {
     bool text_starts_with = false;
     bool text_ends_with = false;
     bool text_replace = false;
+    bool text_byte_at = false;
+    bool text_slice = false;
+    bool text_index_of = false;
     bool text_parse_int_ok = false;
     bool text_valid_code = false;
     bool text_parse_int_value = false;
@@ -469,6 +472,9 @@ struct RuntimeUse {
             {text_starts_with, "declare i32 @salus_text_starts_with(ptr, ptr)"},
             {text_ends_with, "declare i32 @salus_text_ends_with(ptr, ptr)"},
             {text_replace, "declare ptr @salus_text_replace(ptr, ptr, ptr)"},
+            {text_byte_at, "declare i32 @salus_text_byte_at(ptr, i32)"},
+            {text_slice, "declare ptr @salus_text_slice(ptr, i32, i32)"},
+            {text_index_of, "declare i32 @salus_text_index_of(ptr, ptr)"},
             {text_parse_int_ok, "declare i32 @salus_text_parse_int_ok(ptr, i32)"},
             {text_valid_code, "declare i32 @salus_text_valid_code(ptr, i32)"},
             {text_parse_int_value, "declare i64 @salus_text_parse_int_value(ptr, i32)"},
@@ -1094,6 +1100,15 @@ private:
             return;
         case Op::TextReplace:
             text_call(ins, "@salus_text_replace", ctx_.runtime.text_replace, Type::Text, {Type::Text, Type::Text, Type::Text});
+            return;
+        case Op::TextByteAt:
+            text_call(ins, "@salus_text_byte_at", ctx_.runtime.text_byte_at, Type::I32, {Type::Text, Type::I32});
+            return;
+        case Op::TextSlice:
+            text_call(ins, "@salus_text_slice", ctx_.runtime.text_slice, Type::Text, {Type::Text, Type::I32, Type::I32});
+            return;
+        case Op::TextIndexOf:
+            text_call(ins, "@salus_text_index_of", ctx_.runtime.text_index_of, Type::I32, {Type::Text, Type::Text});
             return;
         case Op::CodeValid: {
             ctx_.runtime.text_valid_code = true;
@@ -3384,7 +3399,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
             if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
             if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField ||
-                ins.op == Op::TextTrim || ins.op == Op::TextReplace ||
+                ins.op == Op::TextTrim || ins.op == Op::TextReplace || ins.op == Op::TextSlice ||
                 (ins.op == Op::ExternCall && ins.dst != none && function.slots.at(ins.dst) == Type::Text) ||
                 (ins.op == Op::LiveIo && ins.dst != none && function.slots.at(ins.dst) == Type::Text))
                 dynamic_text = true;

@@ -174,6 +174,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // text::contains_only(str, str) => bool.
                      TextField, TextFieldCount, TextByteLen, TextContainsOnly,
                      TextTrim, TextContains, TextStartsWith, TextEndsWith, TextReplace,
+                     TextByteAt, TextSlice, TextIndexOf,
                      TextParseI32Ok, TextParseI32, TextParseI64Ok, TextParseI64, StringFrom,
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
