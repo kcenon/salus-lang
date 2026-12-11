@@ -643,4 +643,126 @@ int units_command(int argc, char** argv) {
     return usage_error("expected units format or units parse-entry");
 }
 
+int doc_command(int argc, char** argv) {
+    bool as_json = false;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--json") { as_json = true; ++i; }
+        else if (flag == "--markdown") { as_json = false; ++i; }
+        else break;
+    }
+    if (i != argc - 1) return usage_error("expected doc [--json|--markdown] FILE|DIR");
+    const std::string input = argv[i];
+    std::error_code ec;
+    std::vector<std::string> targets;
+    if (std::filesystem::is_directory(input, ec) && !ec) {
+        for (const auto& entry : std::filesystem::directory_iterator(input, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".sal") {
+                targets.push_back(entry.path().string());
+            }
+        }
+        std::sort(targets.begin(), targets.end());
+    } else {
+        targets.push_back(entry_file(input));
+    }
+    if (targets.empty()) return usage_error("no .sal files found at '" + input + "'");
+
+    auto extract_doc = [](const std::vector<std::string>& lines, int decl_line) -> std::string {
+        if (decl_line <= 1 || static_cast<std::size_t>(decl_line - 1) > lines.size()) return {};
+        std::vector<std::string> doc_lines;
+        for (int ln = decl_line - 2; ln >= 0; --ln) {
+            const std::string& raw = lines[static_cast<std::size_t>(ln)];
+            const auto first = raw.find_first_not_of(" \t\r");
+            if (first == std::string::npos) break;
+            std::string_view sv(raw.data() + first, raw.size() - first);
+            if (!sv.starts_with("//")) break;
+            sv.remove_prefix(2);
+            if (!sv.empty() && sv.front() == '/') sv.remove_prefix(1);
+            if (!sv.empty() && sv.front() == ' ') sv.remove_prefix(1);
+            while (!sv.empty() && (sv.back() == '\r' || sv.back() == ' ')) sv.remove_suffix(1);
+            doc_lines.emplace_back(sv);
+        }
+        std::reverse(doc_lines.begin(), doc_lines.end());
+        std::string joined;
+        for (std::size_t idx = 0; idx < doc_lines.size(); ++idx) {
+            if (idx) joined.push_back('\n');
+            joined += doc_lines[idx];
+        }
+        return joined;
+    };
+
+    struct DocItem { std::string kind, name, signature, doc; int line; };
+    struct DocModule { std::string module_name, file; std::vector<DocItem> items; };
+    std::vector<DocModule> modules;
+
+    for (const auto& path : targets) {
+        const auto text = salus::cli::read_file(path);
+        if (!text) return usage_error("cannot read source file '" + path + "'");
+        std::vector<std::string> lines;
+        std::istringstream iss(*text);
+        std::string line;
+        while (std::getline(iss, line)) lines.push_back(line);
+        salus::Program prog;
+        try {
+            prog = salus::parse(*text);
+        } catch (const salus::Diagnostic& d) {
+            report(path, d);
+            return exit_diagnosed;
+        }
+        DocModule mod{prog.module_name, path, {}};
+        for (const auto& fn : prog.functions) {
+            if (!fn.exported) continue;
+            std::string sig = (fn.is_async ? "async fn " : "fn ") + fn.name + "(";
+            for (std::size_t p = 0; p < fn.params.size(); ++p) {
+                if (p) sig += ", ";
+                sig += fn.params[p].name + ": " + fn.params[p].type.name;
+            }
+            sig += ") -> " + fn.result.name;
+            mod.items.push_back({"fn", fn.name, sig, extract_doc(lines, fn.pos.line), fn.pos.line});
+        }
+        for (const auto& st : prog.structures) {
+            if (!st.exported) continue;
+            const std::string kind = st.variants ? "enum" : "struct";
+            mod.items.push_back({kind, st.name, kind + " " + st.name, extract_doc(lines, st.pos.line), st.pos.line});
+        }
+        for (const auto& c : prog.constants) {
+            if (!c.exported) continue;
+            mod.items.push_back({"const", c.name, "const " + c.name + ": " + c.type.name,
+                                 extract_doc(lines, c.pos.line), c.pos.line});
+        }
+        modules.push_back(std::move(mod));
+    }
+
+    if (as_json) {
+        std::cout << "{\"modules\":[";
+        for (std::size_t mi = 0; mi < modules.size(); ++mi) {
+            const auto& m = modules[mi];
+            if (mi) std::cout << ',';
+            std::cout << "{\"module\":" << json_escape(m.module_name)
+                      << ",\"file\":" << json_escape(m.file) << ",\"items\":[";
+            for (std::size_t ii = 0; ii < m.items.size(); ++ii) {
+                const auto& it = m.items[ii];
+                if (ii) std::cout << ',';
+                std::cout << "{\"kind\":" << json_escape(it.kind)
+                          << ",\"name\":" << json_escape(it.name)
+                          << ",\"signature\":" << json_escape(it.signature)
+                          << ",\"doc\":" << json_escape(it.doc)
+                          << ",\"line\":" << it.line << '}';
+            }
+            std::cout << "]}";
+        }
+        std::cout << "]}\n";
+    } else {
+        for (const auto& m : modules) {
+            std::cout << "# Module `" << m.module_name << "`\n\n";
+            for (const auto& it : m.items) {
+                std::cout << "## `" << it.signature << "`\n\n";
+                if (!it.doc.empty()) std::cout << it.doc << "\n\n";
+            }
+        }
+    }
+    return exit_ok;
+}
+
 } // namespace salus::cli_sub

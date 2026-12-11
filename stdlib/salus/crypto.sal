@@ -1,0 +1,25 @@
+module salus.crypto;
+
+extern "C" {
+    fn salus_rt_crypto_blake2b_hex(data: str) -> str;
+    fn salus_rt_crypto_hmac_blake2b_hex(key: str, data: str) -> str;
+    fn salus_rt_crypto_ct_eq(a: str, b: str) -> i32;
+}
+
+/// Computes the 256-bit (64 lowercase hex chars) BLAKE2b digest of `data`.
+export fn blake2b_hex(data: str) -> str {
+    #[safety("salus_rt_crypto_blake2b_hex hashes a read-only UTF-8 string into a static hex buffer")]
+    unsafe { salus_rt_crypto_blake2b_hex(data) }
+}
+
+/// Computes a 256-bit keyed BLAKE2b MAC (64 lowercase hex chars) for `data` under `key`.
+export fn hmac_blake2b_hex(key: str, data: str) -> str {
+    #[safety("salus_rt_crypto_hmac_blake2b_hex computes keyed BLAKE2b over read-only strings")]
+    unsafe { salus_rt_crypto_hmac_blake2b_hex(key, data) }
+}
+
+/// Compares two strings in constant time with respect to their byte contents.
+export fn constant_time_eq(a: str, b: str) -> bool {
+    #[safety("salus_rt_crypto_ct_eq compares two read-only C strings without early exit")]
+    unsafe { salus_rt_crypto_ct_eq(a, b) != 0 }
+}
