@@ -43,6 +43,7 @@ ADAPTER_SPECS = {
         "target": "salus_rt_kcenon_observability",
         "adapter_archive": "libsalus_rt_kcenon_observability.a",
         "dep_archives": ["liblogger_system.a", "libmonitoring_system.a", "libthread_system.a"],
+        "crypto_link": True,
         "override_weak": False,
     },
     "database": {
@@ -293,7 +294,7 @@ def _collect_link_args(adapters, build_dir):
             link_args.append(str(dep_a))
         for extra in spec.get("extra_link_args", []):
             link_args.append(extra)
-        if spec.get("openssl_link"):
+        if spec.get("openssl_link") or spec.get("crypto_link"):
             for candidate in ("/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"):
                 if Path(candidate).is_dir():
                     flag = f"-L{candidate}"
@@ -301,7 +302,10 @@ def _collect_link_args(adapters, build_dir):
                         seen_L.add(flag)
                         link_args.append(flag)
                     break
-            link_args.extend(["-lssl", "-lcrypto"])
+            if spec.get("openssl_link"):
+                link_args.extend(["-lssl", "-lcrypto"])
+            else:
+                link_args.append("-lcrypto")
         if spec.get("icu_link"):
             for candidate in ("/opt/homebrew/opt/icu4c/lib", "/usr/local/opt/icu4c/lib"):
                 if Path(candidate).is_dir():
