@@ -69,11 +69,12 @@
       "opt_in_flag": "SALUS_USE_KCENON_PACS",
       "adapter": "runtime/adapters/kcenon_pacs_bridge_adapter.cpp"
     },
-    "dicom_bridge": {
-      "repo": "https://github.com/kcenon/dicom_bridge.git",
+    "pacs_bridge": {
+      "repo": "https://github.com/kcenon/pacs_bridge.git",
       "phase": "R6",
       "ref": null,
       "release_ref": "main",
+      "fallback_ref": "main",
       "opt_in_flag": "SALUS_USE_KCENON_PACS",
       "adapter": "runtime/adapters/kcenon_pacs_bridge_adapter.cpp"
     }

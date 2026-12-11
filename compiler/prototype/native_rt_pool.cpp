@@ -77,13 +77,19 @@ int32_t compute_mix_i32(int32_t payload, int32_t work_iters) noexcept {
 
 } // namespace
 
+#if defined(__clang__) || defined(__GNUC__)
+#define SALUS_RT_WEAK __attribute__((weak))
+#else
+#define SALUS_RT_WEAK
+#endif
+
 extern "C" {
 
-const char* salus_rt_pool_backend_name(void) {
+SALUS_RT_WEAK const char* salus_rt_pool_backend_name(void) {
     return "standalone";
 }
 
-int32_t salus_rt_pool_create(int32_t workers) {
+SALUS_RT_WEAK int32_t salus_rt_pool_create(int32_t workers) {
     if (workers < 1 || workers > static_cast<int32_t>(salus::coop::CpuJobPool::max_workers)) {
         return SALUS_RT_ERR_INVALID;
     }
@@ -109,7 +115,7 @@ int32_t salus_rt_pool_create(int32_t workers) {
     }
 }
 
-int32_t salus_rt_pool_submit(
+SALUS_RT_WEAK int32_t salus_rt_pool_submit(
     int32_t handle,
     int32_t priority,
     salus_rt_pool_fn fn,
@@ -152,7 +158,7 @@ int32_t salus_rt_pool_submit(
     }
 }
 
-int32_t salus_rt_pool_wait(int32_t handle, int64_t job_id, int32_t* out_result) {
+SALUS_RT_WEAK int32_t salus_rt_pool_wait(int32_t handle, int64_t job_id, int32_t* out_result) {
     if (!out_result || job_id <= 0) return SALUS_RT_ERR_INVALID;
     auto slot = lookup_slot(handle);
     if (!slot) return SALUS_RT_ERR_NOT_FOUND;
@@ -173,7 +179,7 @@ int32_t salus_rt_pool_wait(int32_t handle, int64_t job_id, int32_t* out_result) 
     }
 }
 
-int32_t salus_rt_pool_run_i32(
+SALUS_RT_WEAK int32_t salus_rt_pool_run_i32(
     int32_t handle,
     int32_t priority,
     int32_t payload,
@@ -203,26 +209,26 @@ int32_t salus_rt_pool_run_i32(
     return result;
 }
 
-int32_t salus_rt_pool_cancel_pending(int32_t handle) {
+SALUS_RT_WEAK int32_t salus_rt_pool_cancel_pending(int32_t handle) {
     auto slot = lookup_slot(handle);
     if (!slot || !slot->pool) return SALUS_RT_ERR_NOT_FOUND;
     slot->pool->cancel_pending();
     return SALUS_RT_OK;
 }
 
-int32_t salus_rt_pool_peak_active(int32_t handle) {
+SALUS_RT_WEAK int32_t salus_rt_pool_peak_active(int32_t handle) {
     auto slot = lookup_slot(handle);
     if (!slot || !slot->pool) return SALUS_RT_ERR_NOT_FOUND;
     return static_cast<int32_t>(slot->pool->peak_active());
 }
 
-int64_t salus_rt_pool_claims(int32_t handle) {
+SALUS_RT_WEAK int64_t salus_rt_pool_claims(int32_t handle) {
     auto slot = lookup_slot(handle);
     if (!slot || !slot->pool) return static_cast<int64_t>(SALUS_RT_ERR_NOT_FOUND);
     return static_cast<int64_t>(slot->pool->claims());
 }
 
-int32_t salus_rt_pool_destroy(int32_t handle) {
+SALUS_RT_WEAK int32_t salus_rt_pool_destroy(int32_t handle) {
     if (handle < 1 || static_cast<std::size_t>(handle) > kMaxPools) {
         return SALUS_RT_ERR_NOT_FOUND;
     }

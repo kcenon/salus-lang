@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve and manage kcenon ecosystem runtime adapter repository refs.
+"""Resolve, fetch, and build kcenon ecosystem runtime adapters for Salus.
 
 By default, all adapters track 'develop' (from runtime/adapters/kcenon_ecosystem.json).
 To switch to 'main' (or a pinned release tag/SHA), pass --ref main, --release, or set
@@ -8,11 +8,27 @@ SALUS_KCENON_REF=main in the environment.
 import argparse
 import json
 import os
+import platform
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = ROOT / "runtime/adapters/kcenon_ecosystem.json"
+DEFAULT_CACHE_DIR = ROOT / ".salus-build/kcenon"
+DEFAULT_BUILD_DIR = ROOT / ".salus-build/kcenon-build"
+
+ADAPTER_SPECS = {
+    "pool": {
+        "repos": ["common_system", "thread_system"],
+        "cmake_option": "SALUS_USE_KCENON_THREAD",
+        "target": "salus_rt_kcenon_pool",
+        "adapter_archive": "libsalus_rt_kcenon_pool.a",
+        "dep_archives": ["lib/libthread_system.a"],
+        "override_weak": True,
+    },
+}
 
 
 def load_manifest(path=MANIFEST_PATH):
@@ -42,27 +58,194 @@ def resolve_repositories(manifest, ref_override=None, use_release_ref=False, env
             "phase": entry["phase"],
             "effective_ref": effective_ref,
             "release_ref": entry.get("release_ref") or release_ref,
+            "fallback_ref": entry.get("fallback_ref") or entry.get("release_ref") or release_ref,
             "opt_in_flag": entry["opt_in_flag"],
             "adapter": entry.get("adapter"),
         }
     return resolved
 
 
+def _run(cmd, cwd=None, check=True):
+    return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=check)
+
+
+def _remote_has_ref(repo_url, ref):
+    res = _run(["git", "ls-remote", "--heads", "--tags", repo_url, ref], check=False)
+    return res.returncode == 0 and bool(res.stdout.strip())
+
+
+def fetch_repository(name, info, cache_dir):
+    cache_dir = Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dest = cache_dir / name
+    ref = info["effective_ref"]
+    fallback = info.get("fallback_ref", "main")
+
+    if not dest.exists():
+        chosen_ref = ref
+        if not _remote_has_ref(info["repo"], ref) and fallback and fallback != ref:
+            chosen_ref = fallback
+        res = _run(
+            ["git", "clone", "--depth", "1", "--branch", chosen_ref, info["repo"], str(dest)],
+            check=False,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"git clone failed for {name} ({chosen_ref}): {res.stderr.strip()}")
+    else:
+        chosen_ref = ref
+        chk = _run(["git", "-C", str(dest), "rev-parse", "--verify", f"refs/heads/{ref}"], check=False)
+        if chk.returncode != 0:
+            fetch_res = _run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", ref], check=False)
+            if fetch_res.returncode != 0 and fallback and fallback != ref:
+                chosen_ref = fallback
+                _run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", chosen_ref], check=True)
+            _run(["git", "-C", str(dest), "checkout", "-B", chosen_ref, "FETCH_HEAD"], check=True)
+        else:
+            _run(["git", "-C", str(dest), "checkout", chosen_ref], check=True)
+
+    sha = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=True).stdout.strip()
+    return {
+        "name": name,
+        "path": str(dest),
+        "ref": chosen_ref,
+        "commit_sha": sha,
+    }
+
+
+def _find_archive(build_dir, filename):
+    direct = Path(build_dir) / filename
+    if direct.is_file():
+        return direct
+    name = Path(filename).name
+    for match in Path(build_dir).rglob(name):
+        if match.is_file():
+            return match
+    raise RuntimeError(f"built archive not found: {filename} under {build_dir}")
+
+
+def _archive_link_flags(archive_path, force_load=False):
+    path_str = str(archive_path)
+    if not force_load:
+        return [path_str]
+    if platform.system() == "Darwin":
+        return [f"-Wl,-force_load,{path_str}"]
+    return ["-Wl,--whole-archive", path_str, "-Wl,--no-whole-archive"]
+
+
+def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=False):
+    needed_repos = []
+    for adapter_name in adapters:
+        if adapter_name not in ADAPTER_SPECS:
+            raise RuntimeError(f"unknown adapter: {adapter_name} (available: {', '.join(sorted(ADAPTER_SPECS))})")
+        for repo_name in ADAPTER_SPECS[adapter_name]["repos"]:
+            if repo_name not in needed_repos:
+                needed_repos.append(repo_name)
+
+    fetched = {}
+    if do_fetch:
+        for repo_name in needed_repos:
+            fetched[repo_name] = fetch_repository(repo_name, resolved_repos[repo_name], cache_dir)
+    else:
+        for repo_name in needed_repos:
+            dest = Path(cache_dir) / repo_name
+            if not dest.exists():
+                fetched[repo_name] = fetch_repository(repo_name, resolved_repos[repo_name], cache_dir)
+            else:
+                sha = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=False).stdout.strip()
+                fetched[repo_name] = {"name": repo_name, "path": str(dest), "commit_sha": sha}
+
+    build_dir = Path(build_dir)
+    build_dir.mkdir(parents=True, exist_ok=True)
+    cmake_cmd = [
+        "cmake",
+        "-S",
+        str(ROOT / "runtime/adapters"),
+        "-B",
+        str(build_dir),
+        f"-DSALUS_KCENON_SRC_DIR={Path(cache_dir).resolve()}",
+        "-DCMAKE_BUILD_TYPE=Release",
+    ]
+    if shutil.which("ninja"):
+        cmake_cmd.extend(["-G", "Ninja"])
+    for adapter_name in adapters:
+        opt = ADAPTER_SPECS[adapter_name]["cmake_option"]
+        cmake_cmd.append(f"-D{opt}=ON")
+
+    cfg = _run(cmake_cmd, check=False)
+    if cfg.returncode != 0:
+        raise RuntimeError(f"cmake configure failed:\n{cfg.stdout}\n{cfg.stderr}")
+
+    targets = [ADAPTER_SPECS[a]["target"] for a in adapters]
+    bld_cmd = ["cmake", "--build", str(build_dir), "--target", *targets]
+    bld = _run(bld_cmd, check=False)
+    if bld.returncode != 0:
+        raise RuntimeError(f"cmake build failed:\n{bld.stdout}\n{bld.stderr}")
+
+    link_args = []
+    built_archives = {}
+    for adapter_name in adapters:
+        spec = ADAPTER_SPECS[adapter_name]
+        adapter_a = _find_archive(build_dir, spec["adapter_archive"])
+        dep_as = [_find_archive(build_dir, d) for d in spec["dep_archives"]]
+        built_archives[adapter_name] = {
+            "adapter_archive": str(adapter_a),
+            "dep_archives": [str(p) for p in dep_as],
+        }
+        link_args.extend(_archive_link_flags(adapter_a, force_load=spec.get("override_weak", False)))
+        for dep_a in dep_as:
+            link_args.append(str(dep_a))
+
+    return {
+        "adapters": adapters,
+        "cache_dir": str(Path(cache_dir).resolve()),
+        "build_dir": str(build_dir.resolve()),
+        "fetched": fetched,
+        "archives": built_archives,
+        "link_args": link_args,
+    }
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Resolve kcenon runtime adapter branch/ref manifest.")
+    parser = argparse.ArgumentParser(description="Resolve, fetch, and build kcenon runtime adapters.")
     parser.add_argument("--manifest", default=str(MANIFEST_PATH), help="Path to kcenon_ecosystem.json")
     parser.add_argument("--ref", default=None, help="Override git ref for all repositories (e.g. main, develop, tag)")
     parser.add_argument("--release", action="store_true", help="Resolve using each repository's release_ref (main)")
-    parser.add_argument("--repo", default=None, help="Filter output to a single repository name")
+    parser.add_argument("--repo", action="append", default=None, help="Filter or select repository name(s)")
+    parser.add_argument("--adapter", action="append", default=None, help="Adapter domain(s) to build (e.g. pool)")
+    parser.add_argument("--fetch", action="store_true", help="Fetch selected repositories into --cache-dir")
+    parser.add_argument("--build", action="store_true", help="Build selected --adapter static libraries via CMake")
+    parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE_DIR), help="Directory for kcenon repo checkouts")
+    parser.add_argument("--build-dir", default=str(DEFAULT_BUILD_DIR), help="CMake build directory")
     args = parser.parse_args(argv)
 
     manifest = load_manifest(args.manifest)
     resolved = resolve_repositories(manifest, ref_override=args.ref, use_release_ref=args.release)
+
+    if args.build:
+        adapters = args.adapter or ["pool"]
+        result = build_adapters(adapters, args.cache_dir, args.build_dir, resolved, do_fetch=args.fetch)
+        print(json.dumps(result, indent=2))
+        return 0
+
+    if args.fetch:
+        repo_names = args.repo or list(resolved.keys())
+        out = {}
+        for name in repo_names:
+            if name not in resolved:
+                print(f"unknown kcenon repository: {name}", file=sys.stderr)
+                return 2
+            out[name] = fetch_repository(name, resolved[name], args.cache_dir)
+        print(json.dumps(out, indent=2))
+        return 0
+
     if args.repo:
-        if args.repo not in resolved:
-            print(f"unknown kcenon repository: {args.repo}", file=sys.stderr)
-            return 2
-        resolved = {args.repo: resolved[args.repo]}
+        filtered = {}
+        for name in args.repo:
+            if name not in resolved:
+                print(f"unknown kcenon repository: {name}", file=sys.stderr)
+                return 2
+            filtered[name] = resolved[name]
+        resolved = filtered
 
     print(json.dumps({
         "default_ref": manifest.get("default_ref"),
