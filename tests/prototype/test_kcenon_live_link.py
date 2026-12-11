@@ -160,6 +160,86 @@ export fn main() -> i32 {
 }
 """
 
+SALUS_KCENON_OBS_PROGRAM = """
+module kcenon_obs_live;
+import salus.audit;
+import salus.log as opslog;
+import salus.env;
+
+export fn main() -> i32 {
+    let backend: str = audit::backend_name();
+    if backend != "kcenon::logger+monitoring" {
+        return 10;
+    }
+
+    let audit_path: str = env::arg(0);
+    let log_path: str = env::arg(1);
+
+    let ah: i32 = audit::open(audit_path);
+    if ah < 1 {
+        return 11;
+    }
+
+    let collide: i32 = opslog::open(audit_path);
+    if collide != -3 {
+        return 12;
+    }
+
+    let lh: i32 = opslog::open(log_path);
+    if lh < 1 {
+        return 13;
+    }
+
+    if audit::append(ah, "dr_kim", "READ_STUDY", "STUDY-1001", 1700000001) != 0 {
+        return 14;
+    }
+    if audit::append(ah, "dr_kim", "EXPORT_DICOM", "STUDY-1001", 1700000002) != 0 {
+        return 15;
+    }
+    if audit::verify_chain(audit_path) != 2 {
+        return 16;
+    }
+
+    if opslog::write(lh, opslog::level_info(), "gw", "req PHI:Kim ssn=123-45-6789 rrn=900101-1234567 Bearer secret-jwt-xyz") != 0 {
+        return 17;
+    }
+    if opslog::redaction_count(lh) < 4 {
+        return 18;
+    }
+
+    if opslog::counter_inc("fhir_requests_total", 3) != 0 {
+        return 19;
+    }
+    if opslog::counter_inc("fhir_requests_total", 2) != 0 {
+        return 20;
+    }
+    if opslog::counter_get("fhir_requests_total") != 5 {
+        return 21;
+    }
+
+    if opslog::hist_observe_ms("dicom_store_ms", 12) != 0 {
+        return 22;
+    }
+    if opslog::hist_observe_ms("dicom_store_ms", 45) != 0 {
+        return 23;
+    }
+    if opslog::hist_count("dicom_store_ms") != 2 {
+        return 24;
+    }
+    if opslog::hist_max_ms("dicom_store_ms") != 45 {
+        return 25;
+    }
+
+    if audit::close(ah) != 0 {
+        return 26;
+    }
+    if opslog::close(lh) != 0 {
+        return 27;
+    }
+    return 0;
+}
+"""
+
 
 class KcenonLiveLinkTests(unittest.TestCase):
     def test_manifest_tracks_pacs_bridge_and_develop_default(self):
@@ -251,6 +331,48 @@ class KcenonLiveLinkTests(unittest.TestCase):
 
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"kcenon::container binary failed (rc={run.returncode}):\n{run.stderr}")
+
+    def test_kcenon_observability_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_observability.a"):
+            self.skipTest("kcenon observability static library not built (run tools/kcenon_deps.py --fetch --build --adapter observability)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "observability"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 4)
+
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_obs_") as tmp:
+            src = Path(tmp) / "main.sal"
+            exe = Path(tmp) / "kcenon_obs_bin"
+            audit_file = Path(tmp) / "audit.log"
+            ops_file = Path(tmp) / "ops.log"
+            src.write_text(SALUS_KCENON_OBS_PROGRAM, encoding="utf-8")
+
+            cmd = [str(BINARY), "build", "-o", str(exe)]
+            for arg in link_args:
+                cmd.extend(["--link-arg", arg])
+            cmd.append(str(src))
+            built = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+            run = subprocess.run([str(exe), str(audit_file), str(ops_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"kcenon::logger+monitoring binary failed (rc={run.returncode}):\n{run.stderr}")
+
+            ops_text = ops_file.read_text(encoding="utf-8")
+            self.assertIn("[REDACTED_PHI]", ops_text)
+            self.assertIn("[REDACTED_SSN]", ops_text)
+            self.assertIn("[REDACTED_RRN]", ops_text)
+            self.assertIn("[REDACTED_TOKEN]", ops_text)
+            self.assertNotIn("123-45-6789", ops_text)
+            self.assertNotIn("900101-1234567", ops_text)
+            self.assertNotIn("secret-jwt-xyz", ops_text)
 
 
 if __name__ == "__main__":

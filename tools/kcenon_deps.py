@@ -36,6 +36,14 @@ ADAPTER_SPECS = {
         "dep_archives": ["libcontainer_system.a"],
         "override_weak": False,
     },
+    "observability": {
+        "repos": ["common_system", "thread_system", "logger_system", "monitoring_system"],
+        "cmake_option": "SALUS_USE_KCENON_LOGGER",
+        "target": "salus_rt_kcenon_observability",
+        "adapter_archive": "libsalus_rt_kcenon_observability.a",
+        "dep_archives": ["liblogger_system.a", "libmonitoring_system.a", "libthread_system.a"],
+        "override_weak": False,
+    },
 }
 
 
