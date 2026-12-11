@@ -277,8 +277,34 @@ int format_source(int argc, char** argv) {
 }
 
 int new_project(int argc, char** argv) {
-    if (argc != 3) return usage_error("new requires a target directory path");
-    const std::filesystem::path target(argv[2]);
+    std::string tmpl = "basic";
+    std::string backend;
+    int i = 2;
+    while (i + 1 < argc) {
+        const std::string_view arg = argv[i];
+        if (arg == "--template" && i + 2 < argc) {
+            tmpl = argv[i + 1];
+            i += 2;
+        } else if (arg.starts_with("--template=")) {
+            tmpl = std::string(arg.substr(11));
+            ++i;
+        } else if (arg == "--backend" && i + 2 < argc) {
+            backend = argv[i + 1];
+            i += 2;
+        } else if (arg.starts_with("--backend=")) {
+            backend = std::string(arg.substr(10));
+            ++i;
+        } else {
+            break;
+        }
+    }
+    if (i != argc - 1) return usage_error("new requires [--template basic|service|gateway] [--backend standalone|kcenon] DIR");
+    if (tmpl != "basic" && tmpl != "service" && tmpl != "gateway")
+        return usage_error("--template expects basic, service or gateway");
+    if (!backend.empty() && backend != "standalone" && backend != "kcenon")
+        return usage_error("--backend expects standalone or kcenon");
+
+    const std::filesystem::path target(argv[i]);
     const std::string raw_name = target.filename().string();
     if (raw_name.empty() || raw_name == "." || raw_name == "..")
         return usage_error("new requires a valid project directory name");
@@ -303,6 +329,7 @@ int new_project(int argc, char** argv) {
         std::ofstream proj(salproj_path, std::ios::binary);
         proj << "entry \"main.sal\";\n"
              << "requirements \"" << module_name << ".requirements.txt\";\n";
+        if (!backend.empty()) proj << "runtime_backend \"" << backend << "\";\n";
         if (!proj) return usage_error("cannot write " + salproj_path.string());
     }
     {
@@ -312,20 +339,58 @@ int new_project(int argc, char** argv) {
     }
     {
         std::ofstream src(main_path, std::ios::binary);
-        src << "module " << module_name << ";\n\n"
-            << "#[req(\"REQ-APP-01\")]\n"
-            << "fn greeting(name: str) -> String {\n"
-            << "    f\"Hello, {name}!\"\n"
-            << "}\n\n"
-            << "#[test]\n"
-            << "#[verifies(\"REQ-APP-01\")]\n"
-            << "fn test_greeting() {\n"
-            << "    assert(greeting(\"Salus\") == \"Hello, Salus!\");\n"
-            << "}\n\n"
-            << "#[req(\"REQ-APP-01\")]\n"
-            << "export fn main() {\n"
-            << "    io::println(greeting(\"Salus\"));\n"
-            << "}\n";
+        if (tmpl == "service") {
+            src << "module " << module_name << ";\n\n"
+                << "import salus.pool;\n"
+                << "import salus.framing;\n"
+                << "import salus.db;\n\n"
+                << "#[req(\"REQ-APP-01\")]\n"
+                << "export fn main() -> i32 {\n"
+                << "    let t0: i64 = time::monotonic_ms();\n"
+                << "    io::println(pool::backend_name());\n"
+                << "    io::println(framing::backend_name());\n"
+                << "    io::println(db::backend_name());\n"
+                << "    let elapsed: i64 = time::monotonic_ms() - t0;\n"
+                << "    if elapsed < 0 { return 1; }\n"
+                << "    return 0;\n"
+                << "}\n";
+        } else if (tmpl == "gateway") {
+            src << "module " << module_name << ";\n\n"
+                << "import salus.pool;\n"
+                << "import salus.framing;\n"
+                << "import salus.db;\n"
+                << "import salus.dicom;\n\n"
+                << "#[req(\"REQ-APP-01\")]\n"
+                << "export fn main() -> i32 {\n"
+                << "    let t0: i64 = time::monotonic_ms();\n"
+                << "    let ds: i32 = dicom::new_dataset();\n"
+                << "    if ds < 1 { return 1; }\n"
+                << "    let hl7: str = \"MSH|^~\\\\&|HIS|HOSP|PACS|HOSP|20261211||ORM^O01|MSG1|P|2.5\\rPID|1||P100||Kim^Minho||19850101|M\\rOBR|1|ORD1|ACC100|CT^Chest||||||||||||||||||||CT\";\n"
+                << "    if dicom::bridge_hl7_orm_to_mwl(hl7, ds) != 0 { return 2; }\n"
+                << "    if dicom::deidentify_ps315(ds) != 0 { return 3; }\n"
+                << "    if dicom::free_dataset(ds) != 0 { return 4; }\n"
+                << "    io::println(pool::backend_name());\n"
+                << "    io::println(dicom::backend_name());\n"
+                << "    let elapsed: i64 = time::monotonic_ms() - t0;\n"
+                << "    if elapsed < 0 { return 5; }\n"
+                << "    return 0;\n"
+                << "}\n";
+        } else {
+            src << "module " << module_name << ";\n\n"
+                << "#[req(\"REQ-APP-01\")]\n"
+                << "fn greeting(name: str) -> String {\n"
+                << "    f\"Hello, {name}!\"\n"
+                << "}\n\n"
+                << "#[test]\n"
+                << "#[verifies(\"REQ-APP-01\")]\n"
+                << "fn test_greeting() {\n"
+                << "    assert(greeting(\"Salus\") == \"Hello, Salus!\");\n"
+                << "}\n\n"
+                << "#[req(\"REQ-APP-01\")]\n"
+                << "export fn main() {\n"
+                << "    io::println(greeting(\"Salus\"));\n"
+                << "}\n";
+        }
         if (!src) return usage_error("cannot write " + main_path.string());
     }
     std::cout << "created Salus project in " << target.string() << '\n';
@@ -2312,6 +2377,7 @@ int units_command(int argc, char** argv) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc >= 1 && argv[0] && *argv[0]) salus::modules::set_compiler_path(argv[0]);
     if (argc >= 3 && std::string_view(argv[1]) == "project" && std::string_view(argv[2]) == "--check") {
         const bool from_stdin = argc == 5 && std::string_view(argv[3]) == "--stdin";
         if (!from_stdin && argc != 4) return usage_error("expected project --check FILE or project --check --stdin NAME");

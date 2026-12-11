@@ -80,4 +80,7 @@ std::pair<std::uint32_t, std::string> member_origin(const std::vector<LinkedModu
 // 진단의 file 번호에 해당하는 경로다. 번호가 범위를 벗어나면 fallback을 쓴다.
 const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, const std::string& fallback);
 
+// 컴파일러 실행 파일 경로를 등록해 작업 디렉터리와 무관하게 stdlib/salus/*.sal을 찾게 한다.
+void set_compiler_path(const std::filesystem::path& compiler_binary);
+
 } // namespace salus::modules
