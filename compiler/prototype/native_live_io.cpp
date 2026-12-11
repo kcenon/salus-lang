@@ -32,7 +32,8 @@ extern "C" [[noreturn]] void salus_raise(const char*, std::int32_t, std::int32_t
 
 extern "C" std::int32_t salus_live_call(
     std::int32_t op, std::int32_t a, std::int32_t b, std::int32_t c, std::int32_t d,
-    salus::native::Object* first, salus::native::Object* second, const salus::native::Text* text,
+    salus::native::Object* first, salus::native::Object* second,
+    const salus::native::Text* text, const salus::native::Text* extra_text,
     void* output, const char* source, std::int32_t line, std::int32_t column) {
     const auto operation = static_cast<salus::live_io::Op>(op);
     if (salus::live_io::may_block(operation)) std::cout.flush();
@@ -40,9 +41,12 @@ extern "C" std::int32_t salus_live_call(
         const std::string_view input = text && text->size > 0
             ? std::string_view(text->bytes, static_cast<std::size_t>(text->size))
             : std::string_view{};
+        const std::string_view extra = extra_text && extra_text->size > 0
+            ? std::string_view(extra_text->bytes, static_cast<std::size_t>(extra_text->size))
+            : std::string_view{};
         auto result = salus::live_io::call(operation, {a, b, c, d},
                                            {first ? first->resource.get() : nullptr,
-                                            second ? second->resource.get() : nullptr}, input);
+                                            second ? second->resource.get() : nullptr}, input, extra);
         if (result.resource) {
             auto object = std::make_unique<salus::native::Object>();
             object->created = {line, column};

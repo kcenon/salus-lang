@@ -1934,16 +1934,21 @@ void Machine::step() {
         live_io::Scalars scalars{};
         live_io::Resources resources{};
         std::string_view text;
+        std::string_view extra;
+        bool has_text = false;
         for (std::size_t i = 0; i < inst.args.size(); ++i) {
             const Value& value = arg(frame, inst, i);
             if (const auto* scalar = std::get_if<std::int32_t>(&value)) scalars[i] = *scalar;
             else if (const auto* object = std::get_if<ObjectHandle>(&value)) resources[i] = (*object)->resource.get();
-            else text = as<std::string>(value);
+            else {
+                if (!has_text) { text = as<std::string>(value); has_text = true; }
+                else extra = as<std::string>(value);
+            }
         }
         const auto op = static_cast<live_io::Op>(inst.integer);
         if (live_io::may_block(op)) out_.flush();
         try {
-            auto result = live_io::call(op, scalars, resources, text);
+            auto result = live_io::call(op, scalars, resources, text, extra);
             if (result.resource) {
                 auto object = std::make_shared<Object>();
                 object->origin = frame.image;
