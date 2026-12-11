@@ -17,14 +17,16 @@ enum class Op : std::int32_t {
     BytesToText, FileRead, FilePublishNew, TryConnect, ConnectStatus,
     TermIsTty, TermOpen, TermCols, TermRows, TermWrite, TermReadEvent,
     EnvArgCount, EnvArg, EnvHas, EnvGet, IoEprintln, TimeNowUnixMs, TimeMonotonicMs,
+    FileWrite, FileAppend, FileExists, FileSize, FileRemove, FsMkdirAll, FsListDir,
 };
 
 void set_program_args(std::vector<std::string> args);
 
 constexpr bool may_block(Op op) {
     return op == Op::Accept || op == Op::Connect || op == Op::TryConnect || op == Op::Read || op == Op::Write ||
-           op == Op::FileRead || op == Op::FilePublishNew || op == Op::TermWrite || op == Op::TermReadEvent ||
-           op == Op::IoEprintln;
+           op == Op::FileRead || op == Op::FilePublishNew || op == Op::FileWrite || op == Op::FileAppend ||
+           op == Op::FileExists || op == Op::FileSize || op == Op::FileRemove || op == Op::FsMkdirAll ||
+           op == Op::FsListDir || op == Op::TermWrite || op == Op::TermReadEvent || op == Op::IoEprintln;
 }
 
 enum class Kind { Bytes, Listener, Stream, Terminal };
