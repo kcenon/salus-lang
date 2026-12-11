@@ -15372,7 +15372,7 @@ fn main() {{
         for body, code, detail in (
                 ("let a = 7.5; io::println(a % 2.0);", "E_TYPE", "got f64 and f64"),
                 ("let a: f32 = 7.0; io::println(a % a);", "E_TYPE", "got f32 and f32"),
-                ("let a: i64 = 7; io::println(a % a);", "E_TYPE", "got i64 and i64"),
+                ("let a: u32 = 7; io::println(a % a);", "E_TYPE", "got u32 and u32"),
                 ("let a = 7.0[mg]; io::println(a % 2.0[mg]);", "E_TYPE", "got f64[mg] and f64[mg]"),
                 ("let a: i32[mg] = 7[mg]; io::println(a % 2[mg]);", "E_UNIT", "not `%`"),
                 ("var a = 7.5; a %= 2.0;", "E_TYPE", "remainder is defined only for i32")):

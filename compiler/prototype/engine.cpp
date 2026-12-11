@@ -1740,6 +1740,15 @@ private:
                     if (diagnostic.code != "E_RUNTIME") throw;
                     fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
                 }
+            } else if (info.type.kind == Kind::Int64) {
+                try {
+                    const auto lhs = *left.i64_literal;
+                    if (!unary) info.i64_literal = eval_i64(op, lhs, *eval_right().i64_literal, e.pos);
+                    else info.i64_literal = op == '-' ? eval_i64('-', 0, lhs, e.pos) : lhs;
+                } catch (const Diagnostic& diagnostic) {
+                    if (diagnostic.code != "E_RUNTIME") throw;
+                    fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
+                }
             } else if (info.type.kind == Kind::Float32) {
                 const auto lhs = std::get<float>(left.constant_scalar);
                 if (unary) info.constant_scalar = op == '-' ? -lhs : lhs;
@@ -7816,7 +7825,7 @@ private:
             fail(e.pos, "E_PHI",
                  "arithmetic on protected " + type_text(t) + " is not allowed; patient data must stay opaque");
         }
-        if (t.kind != Kind::Number && t.kind != Kind::Float32 && t.kind != Kind::Int32) {
+        if (t.kind != Kind::Number && t.kind != Kind::Float32 && t.kind != Kind::Int32 && t.kind != Kind::Int64) {
             fail(e.pos, "E_TYPE",
                  "unary `" + op + "` requires an f64 or i32 operand but got " + type_text(t));
         }
@@ -7832,7 +7841,7 @@ private:
         }
         if (negate && t.kind == Kind::Float32 && is_affine_unit(t.unit) && operand.kind != Expr::Kind::Number)
             fail(e.pos, "E_UNIT", "cannot negate a computed f32 temperature point");
-        if (negate && is_i32_quantity(t) && is_affine_unit(t.unit))
+        if (negate && (is_i32_quantity(t) || is_i64_quantity(t)) && is_affine_unit(t.unit))
             fail(e.pos, "E_UNIT", "cannot negate a computed integer temperature point");
         if (const auto special = explicit_f64_nonfinite(e); t.kind == Kind::Number && special) {
             ExprInfo info;
@@ -7912,17 +7921,18 @@ private:
         }
         const bool comparison = is_comparison(op);
         const bool equality = op == "==" || op == "!=";
-        // `%`는 i32에만 정의하므로 리터럴 피연산자도 i32로 읽는다.
-        const bool integer_context = (want_i32 || op == "%") && !comparison;
+        // `%`는 정수(i32/i64)에만 정의한다.
+        const bool integer_context = (want_i32 || (op == "%" && (!expect || expect->kind != Kind::Int64))) && !comparison;
         const bool right_first = equality && option_literal_context(lhs, scope) > option_literal_context(rhs, scope);
         Type right;
         if (right_first) right = check_expr(rhs, scope);
-        const Type* quantity_context = expect && (is_i32_quantity(*expect) || expect->kind == Kind::Float32) ? expect : nullptr;
+        const Type* quantity_context = expect && (is_i32_quantity(*expect) || expect->kind == Kind::Float32 ||
+                                                  expect->kind == Kind::Int64) ? expect : nullptr;
         Type left = right_first && is_option(right) ? check_expected(lhs, scope, right) :
             check_expr(lhs, scope, integer_context, quantity_context);
         if (!right_first)
-            right = is_i32_quantity(left) || left.kind == Kind::Float32 || (comparison &&
-                    (left.kind == Kind::Int64 || is_unsigned_integer(left.kind) || (equality && is_option(left))))
+            right = is_i32_quantity(left) || left.kind == Kind::Float32 || left.kind == Kind::Int64 || (comparison &&
+                    (is_unsigned_integer(left.kind) || (equality && is_option(left))))
                 ? check_expected(rhs, scope, left)
                 : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32, quantity_context);
         if (right.kind == Kind::Float32 && left.kind == Kind::Number &&
@@ -7931,7 +7941,7 @@ private:
             left = check_expected(lhs, scope, right);
         if (is_i32_quantity(right) && left.kind == Kind::Number && integer_quantity_literal(lhs))
             left = check_expected(lhs, scope, right);
-        if (comparison && (right.kind == Kind::Int64 || is_unsigned_integer(right.kind)) &&
+        if ((right.kind == Kind::Int64 || (comparison && is_unsigned_integer(right.kind))) &&
             left.kind == Kind::Number)
             left = check_expected(lhs, scope, right);
         if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 && !right.quantity &&
@@ -7969,7 +7979,8 @@ private:
 
         // 설계는 실수와 단위 수량의 나머지를 정하지 않았다. 가장 보수적으로 단위 없는 i32 두 개만 받는다.
         // 정수 수량은 아래 i32 경로에서 E_UNIT으로 거부한다.
-        if (op == "%" && (left.kind != Kind::Int32 || right.kind != Kind::Int32))
+        if (op == "%" && !((left.kind == Kind::Int32 && right.kind == Kind::Int32) ||
+                           (left.kind == Kind::Int64 && right.kind == Kind::Int64)))
             fail(e.pos, "E_TYPE", "operator `%` needs two i32 operands, got " + type_text(left) + " and " +
                  type_text(right) + "; the remainder is defined only for i32");
         if (left.kind == Kind::Float32 || right.kind == Kind::Float32) {
@@ -7985,8 +7996,21 @@ private:
             result.kind = Kind::Float32;
             return record(e, result);
         }
-        if (left.kind == Kind::Int64 || right.kind == Kind::Int64)
-            fail(e.pos, "E_TYPE", "i64 arithmetic is not supported");
+        if (left.kind == Kind::Int64 || right.kind == Kind::Int64) {
+            if (left.kind != right.kind) {
+                fail(e.pos, "E_TYPE",
+                     "operator `" + op + "` needs two i64 operands for 64-bit integer arithmetic, got " +
+                         type_text(left) + " and " + type_text(right));
+            }
+            if (left.quantity || right.quantity) {
+                if (op != "+" && op != "-")
+                    fail(e.pos, "E_UNIT", "integer quantities support addition and subtraction, not `" + op + "`");
+                require_assignable(left, right, e.pos, "operator `" + op + "`");
+                if (is_affine_unit(left.unit))
+                    fail(e.pos, "E_UNIT", "arithmetic on integer temperature points is not supported");
+            }
+            return record(e, left);
+        }
         if (left.kind == Kind::UInt32 || right.kind == Kind::UInt32)
             fail(e.pos, "E_TYPE", "u32 arithmetic is not supported outside a const initializer");
         if (is_unsigned_integer(left.kind) || is_unsigned_integer(right.kind))
@@ -9515,6 +9539,8 @@ private:
             } else if (e.text == "-") {
                 if (meta.type.kind == Kind::Int32) {
                     v.integer = eval_i32('-', 0, v.integer, e.pos);
+                } else if (meta.type.kind == Kind::Int64) {
+                    v.i64 = eval_i64('-', 0, v.i64, e.pos);
                 } else if (meta.type.kind == Kind::Float32) {
                     v.number32 = -v.number32;
                 } else {
@@ -10259,6 +10285,10 @@ private:
             v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
             co_return v;
         }
+        if (result == Kind::Int64) {
+            v.i64 = eval_i64(op.front(), left.i64, right.i64, e.pos);
+            co_return v;
+        }
         if (result == Kind::Float32) {
             if (op == "/" && right.number32 == 0.0f) fail(e.pos, "E_RUNTIME", "division by zero");
             v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), e.pos,
@@ -10674,6 +10704,10 @@ private:
             v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
             return v;
         }
+        if (result == Kind::Int64) {
+            v.i64 = eval_i64(op.front(), left.i64, right.i64, e.pos);
+            return v;
+        }
         if (result == Kind::Float32) {
             if (op == "/" && right.number32 == 0.0f) fail(e.pos, "E_RUNTIME", "division by zero");
             v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), e.pos,
@@ -10857,6 +10891,7 @@ private:
             if (e.text == "!") v.boolean = !v.boolean;
             else if (e.text == "-") {
                 if (meta.type.kind == Kind::Int32) v.integer = eval_i32('-', 0, v.integer, e.pos);
+                else if (meta.type.kind == Kind::Int64) v.i64 = eval_i64('-', 0, v.i64, e.pos);
                 else if (meta.type.kind == Kind::Float32) v.number32 = -v.number32;
                 else v.number = -v.number;
             }

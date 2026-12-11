@@ -1108,13 +1108,23 @@ private:
         return static_cast<std::int32_t>(result);
     }
 
+    std::int64_t checked_i64(char op, std::int64_t left, std::int64_t right, Position pos) {
+        try {
+            return eval_i64(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
+                pos);
+            throw;
+        }
+    }
+
     Value unary(const Instruction& inst, const Value& operand) {
         if (inst.text == "!") {
             return !as<bool>(operand);
         }
         if (inst.text == "+") {
-            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<double>(operand) ||
-                std::holds_alternative<float>(operand)) {
+            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<std::int64_t>(operand) ||
+                std::holds_alternative<double>(operand) || std::holds_alternative<float>(operand)) {
                 return operand;
             }
             throw std::logic_error("mir::run: unary + on non-numeric operand");
@@ -1122,6 +1132,9 @@ private:
         if (inst.text == "-") {
             if (const auto* i = std::get_if<std::int32_t>(&operand)) {
                 return checked_i32('-', 0, *i, inst.pos);
+            }
+            if (const auto* i64 = std::get_if<std::int64_t>(&operand)) {
+                return checked_i64('-', 0, *i64, inst.pos);
             }
             if (const auto* f32 = std::get_if<float>(&operand)) return -*f32;
             return -as<double>(operand);
@@ -1177,8 +1190,11 @@ private:
             if (const auto* a = std::get_if<std::int32_t>(&left)) {
                 return checked_i32(c, *a, as<std::int32_t>(right), inst.pos);
             }
-            // 검사기는 `%`를 i32에만 허용한다. 실수 나머지는 잘못된 MIR이다.
-            if (c == '%') throw std::logic_error("mir::run: `%` requires i32 operands");
+            if (const auto* a = std::get_if<std::int64_t>(&left)) {
+                return checked_i64(c, *a, as<std::int64_t>(right), inst.pos);
+            }
+            // 검사기는 `%`를 정수(i32/i64)에만 허용한다. 실수 나머지는 잘못된 MIR이다.
+            if (c == '%') throw std::logic_error("mir::run: `%` requires integer operands");
             if (const auto* a = std::get_if<float>(&left)) {
                 const auto b = as<float>(right);
                 if (c == '/' && b == 0.0f) fail("division", inst.pos, "division by zero");

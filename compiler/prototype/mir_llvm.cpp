@@ -1514,7 +1514,7 @@ private:
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
         const std::string value = load(src);
-        if (ins.text == "+" && (type == Type::I32 || type == Type::F64 || type == Type::F32)) {
+        if (ins.text == "+" && (type == Type::I32 || type == Type::I64 || type == Type::F64 || type == Type::F32)) {
             store(ins.dst, type, value);
         } else if (ins.text == "-" && type == Type::I32) {
             const std::string ok = temp();
@@ -1522,6 +1522,13 @@ private:
             check(ok, ins.pos, "panic.integer-overflow", "i32 overflow in `-`");
             const std::string result = temp();
             line(result + " = sub i32 0, " + value);
+            store(ins.dst, type, result);
+        } else if (ins.text == "-" && type == Type::I64) {
+            const std::string ok = temp();
+            line(ok + " = icmp ne i64 " + value + ", -9223372036854775808");
+            check(ok, ins.pos, "panic.integer-overflow", "i64 overflow in `-`");
+            const std::string result = temp();
+            line(result + " = sub i64 0, " + value);
             store(ins.dst, type, result);
         } else if (ins.text == "-" && (type == Type::F64 || type == Type::F32)) {
             const std::string result = temp();
@@ -1549,6 +1556,8 @@ private:
             hit("mir.arithmetic", ins.pos);
             if (type == Type::I32) {
                 i32_arithmetic(ins, a, b);
+            } else if (type == Type::I64) {
+                i64_arithmetic(ins, a, b);
             } else if (type == Type::F64 || type == Type::F32) {
                 float_arithmetic(ins, type, a, b);
             } else {
@@ -1603,6 +1612,44 @@ private:
             result = checked_i32(wide, ins.pos, overflow);
         }
         store(ins.dst, Type::I32, result);
+    }
+
+    void i64_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+        const std::string overflow = "i64 overflow in `" + ins.text + "`";
+        std::string result;
+        if (ins.text == "/" || ins.text == "%") {
+            const std::string nonzero = temp();
+            line(nonzero + " = icmp ne i64 " + b + ", 0");
+            check(nonzero, ins.pos, "panic.integer-div-zero", "i64 division by zero");
+            const std::string is_min = temp();
+            const std::string is_neg_one = temp();
+            const std::string both = temp();
+            const std::string ok = temp();
+            line(is_min + " = icmp eq i64 " + a + ", -9223372036854775808");
+            line(is_neg_one + " = icmp eq i64 " + b + ", -1");
+            line(both + " = and i1 " + is_min + ", " + is_neg_one);
+            line(ok + " = xor i1 " + both + ", true");
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + (ins.text == "/" ? " = sdiv i64 " : " = srem i64 ") + a + ", " + b);
+        } else {
+            const std::string opcode = ins.text == "+" ? "add" : ins.text == "-" ? "sub" : "mul";
+            const std::string wide_a = temp();
+            const std::string wide_b = temp();
+            const std::string wide = temp();
+            const std::string narrow = temp();
+            const std::string back = temp();
+            const std::string ok = temp();
+            line(wide_a + " = sext i64 " + a + " to i128");
+            line(wide_b + " = sext i64 " + b + " to i128");
+            line(wide + " = " + opcode + " nsw i128 " + wide_a + ", " + wide_b);
+            line(narrow + " = trunc i128 " + wide + " to i64");
+            line(back + " = sext i64 " + narrow + " to i128");
+            line(ok + " = icmp eq i128 " + back + ", " + wide);
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = narrow;
+        }
+        store(ins.dst, Type::I64, result);
     }
 
     void float_bound(const Instruction& ins) {
