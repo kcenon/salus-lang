@@ -2519,8 +2519,9 @@ private:
             Signature sig;
             for (const Parameter& p : ext.params) sig.params.push_back(resolve_type(p.type));
             sig.result = resolve_type(ext.result);
-            if (!extern_functions_.emplace(ext.name, std::move(sig)).second)
+            if (!extern_functions_.emplace(ext.name, sig).second)
                 fail(ext.pos, "E_NAME", "duplicate extern \"C\" function `" + ext.name + "`");
+            analysis_.extern_functions.emplace(ext.name, std::move(sig));
         }
     }
 
@@ -6160,6 +6161,7 @@ private:
             }
             ExprInfo info;
             info.type = sig.result;
+            info.extern_callee = path;
             return record(e, std::move(info));
         }
         if (const Function* associated = associated_callee(path, e.pos))

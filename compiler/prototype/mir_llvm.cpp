@@ -356,6 +356,8 @@ struct RuntimeUse {
     bool text_parse_int_ok = false;
     bool text_valid_code = false;
     bool text_parse_int_value = false;
+    bool text_cstr = false;
+    bool text_from_cstr = false;
 
     // 태스크 런타임 선언이다. 위치 인식 모듈에서는 `_at` 심볼이며, 행·열 앞에 파일 번호 i32가 하나 더 있다.
     // 위치와 그 뒤의 매개변수(잡 우선순위)가 모두 i32이므로 목록 끝에 i32를 하나 더한 선언과 같다.
@@ -469,6 +471,8 @@ struct RuntimeUse {
             {text_parse_int_ok, "declare i32 @salus_text_parse_int_ok(ptr, i32)"},
             {text_valid_code, "declare i32 @salus_text_valid_code(ptr, i32)"},
             {text_parse_int_value, "declare i64 @salus_text_parse_int_value(ptr, i32)"},
+            {text_cstr, "declare ptr @salus_text_cstr_alloc(ptr)\ndeclare void @salus_text_cstr_free(ptr)"},
+            {text_from_cstr, "declare ptr @salus_text_from_cstr(ptr)"},
         };
         bool any = false;
         for (const auto& [used, text] : declarations) {
@@ -1395,6 +1399,48 @@ private:
         case Op::Distance:
             distance(ins);
             return;
+        case Op::ExternCall: {
+            const auto& ext = ctx_.module.externs.at(ins.target);
+            if (ins.args.size() != ext.params.size()) invalid("extern call arity mismatch");
+            std::string args;
+            std::vector<std::string> allocated_cstrs;
+            for (Index i = 0; i < ext.params.size(); ++i) {
+                if (i > 0) args += ", ";
+                const Type pt = ext.params[i];
+                std::string val = load(arg(ins, i));
+                if (pt == Type::Text) {
+                    ctx_.runtime.text_cstr = true;
+                    const std::string cptr = temp();
+                    line(cptr + " = call ptr @salus_text_cstr_alloc(ptr " + val + ")");
+                    allocated_cstrs.push_back(cptr);
+                    args += "ptr " + cptr;
+                } else {
+                    args += llvm_type(pt) + ' ' + val;
+                }
+            }
+            const auto free_cstrs = [&] {
+                for (const std::string& cptr : allocated_cstrs) {
+                    line("call void @salus_text_cstr_free(ptr " + cptr + ")");
+                }
+            };
+            if (ext.result == Type::Unit) {
+                line("call void @" + ext.name + "(" + args + ")");
+                free_cstrs();
+            } else if (ext.result == Type::Text) {
+                ctx_.runtime.text_from_cstr = true;
+                const std::string raw = temp();
+                line(raw + " = call ptr @" + ext.name + "(" + args + ")");
+                free_cstrs();
+                const std::string wrapped = throwing_call("ptr", "@salus_text_from_cstr", "ptr " + raw);
+                assign(ins.dst, Type::Text, wrapped, true);
+            } else {
+                const std::string res = temp();
+                line(res + " = call " + llvm_type(ext.result) + " @" + ext.name + "(" + args + ")");
+                free_cstrs();
+                store(ins.dst, ext.result, res);
+            }
+            return;
+        }
         case Op::Call:
             call(ins);
             return;
@@ -3226,6 +3272,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
             if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField ||
                 ins.op == Op::TextTrim || ins.op == Op::TextReplace ||
+                (ins.op == Op::ExternCall && ins.dst != none && function.slots.at(ins.dst) == Type::Text) ||
                 (ins.op == Op::LiveIo && ins.dst != none && function.slots.at(ins.dst) == Type::Text))
                 dynamic_text = true;
         }
@@ -3275,6 +3322,16 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     ir << "\n";
     pool.emit(ir);
     runtime.emit(ir);
+    for (const auto& ext : module.externs) {
+        ir << "declare " << (ext.result == Type::Unit ? "void" : ext.result == Type::Text ? "ptr" : llvm_type(ext.result))
+           << " @" << ext.name << '(';
+        for (std::size_t i = 0; i < ext.params.size(); ++i) {
+            if (i > 0) ir << ", ";
+            ir << (ext.params[i] == Type::Text ? "ptr" : llvm_type(ext.params[i]));
+        }
+        ir << ")\n";
+    }
+    if (!module.externs.empty()) ir << '\n';
     ir << body.view();
 }
 

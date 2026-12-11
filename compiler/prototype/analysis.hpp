@@ -213,6 +213,7 @@ struct ExprInfo {
     bool discarded_async_call = false; // 인자만 준비하고 async 본문은 실행하지 않는다.
     const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
+    std::string extern_callee{}; // Call의 해석된 extern "C" 함수 이름이다.
     const Function* secondary_callee = nullptr; // task::supervise 실패 통지 콜백 함수다.
     const Function* method_template = nullptr; // 특수화의 소스 선언이다.
     bool arc_receiver = false; // Arc 핸들에서 공유 수신자를 얻는다.
@@ -321,6 +322,7 @@ struct Analysis {
     std::vector<std::unique_ptr<MethodInstance>> method_instances;
     std::unordered_map<const Function*, const MethodTypeBinding*> method_bindings;
     std::map<std::string, const Function*> functions;
+    std::map<std::string, Signature> extern_functions;
     std::map<std::string, const ConceptDecl*> concepts;
     std::map<std::pair<std::string, const StructInfo*>, const ImplDecl*> concept_impls;
     std::unordered_map<const Function*, Signature> signatures;

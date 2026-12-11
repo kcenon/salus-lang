@@ -1856,6 +1856,8 @@ void Machine::step() {
         store(frames_.back(), dst, succeeded);
         break;
     }
+    case Op::ExternCall:
+        fail("ffi", inst.pos, "extern \"C\" calls require native compilation (salus build)");
     case Op::Call: {
         hit("mir.call", inst.pos);
         if (inst.target >= frame.image->functions.size()) {
