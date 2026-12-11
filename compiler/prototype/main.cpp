@@ -1497,9 +1497,9 @@ int lint_command(int argc, char** argv) {
 }
 
 int pkg_command(int argc, char** argv) {
-    if (argc < 3) return usage_error("expected pkg verify|lock ...");
+    if (argc < 3) return usage_error("expected pkg verify|lock|add|list ...");
     const std::string_view sub = argv[2];
-    if (sub == "verify") {
+    if (sub == "verify" || sub == "list") {
         bool as_json = false;
         std::string key = "salus-default-lock-key";
         int i = 3;
@@ -1509,7 +1509,8 @@ int pkg_command(int argc, char** argv) {
             else if (flag == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
             else break;
         }
-        if (i != argc - 1) return usage_error("expected pkg verify [--json] [--key KEY] FILE.salproj|salus.lock");
+        if (i != argc - 1)
+            return usage_error("expected pkg " + std::string(sub) + " [--json] [--key KEY] FILE.salproj|salus.lock");
         std::string lock_path = argv[i];
         if (salus::project::is_manifest(lock_path)) {
             lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
@@ -1539,11 +1540,75 @@ int pkg_command(int argc, char** argv) {
             }
             std::cout << "]}\n";
         } else {
-            std::cout << "verified " << packages.size() << " package(s)\n";
+            std::cout << (sub == "list" ? "locked " : "verified ") << packages.size() << " package(s)\n";
             for (const auto& p : packages) {
                 std::cout << "  " << p.name << " " << p.digest << " (" << p.path << ")\n";
             }
         }
+        return exit_ok;
+    }
+    if (sub == "add") {
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 2 < argc) {
+            if (std::string_view(argv[i]) == "--key") { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i + 1 != argc - 1)
+            return usage_error("expected pkg add [--key KEY] FILE.salproj|salus.lock NAME=PATH[:CAP1,CAP2]");
+        std::string lock_path = argv[i];
+        if (salus::project::is_manifest(lock_path)) {
+            lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
+        }
+        const std::string spec = argv[i + 1];
+        const auto eq = spec.find('=');
+        if (eq == std::string::npos || eq == 0) return usage_error("invalid package spec '" + spec + "'");
+        const std::string name = spec.substr(0, eq);
+        const std::string rest = spec.substr(eq + 1);
+        const auto colon = rest.find(':');
+        const std::string rel = colon == std::string::npos ? rest : rest.substr(0, colon);
+        const std::string caps = colon == std::string::npos ? "" : rest.substr(colon + 1);
+
+        const std::filesystem::path lock_dir = std::filesystem::absolute(lock_path).parent_path();
+        const std::string full = (lock_dir / rel).lexically_normal().string();
+        const auto bytes = salus::cli::read_file(full);
+        if (!bytes) return usage_error("cannot read package source '" + full + "'");
+        const std::string digest = salus::replay::source_digest(*bytes);
+        const std::string sig = salus::project::package_signature(key, name, digest);
+
+        struct Entry { std::string name, path, digest, sig, caps; };
+        std::map<std::string, Entry> entries;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(lock_path, ec) && !ec) {
+            for (const auto& p : salus::project::verify_lockfile(lock_path, key)) {
+                std::string joined;
+                for (const auto& c : p.capabilities) {
+                    if (!joined.empty()) joined.push_back(',');
+                    joined += c;
+                }
+                entries[p.name] = Entry{p.name, p.path, p.digest, p.signature, joined};
+            }
+        }
+        entries[name] = Entry{name, rel, digest, sig, caps};
+
+        std::ostringstream buf;
+        buf << "# salus.lock v1\n";
+        for (const auto& [k, e] : entries) {
+            buf << "\n[package]\n"
+                << "name = \"" << e.name << "\"\n"
+                << "path = \"" << e.path << "\"\n"
+                << "digest = \"" << e.digest << "\"\n"
+                << "signature = \"" << e.sig << "\"\n";
+            if (!e.caps.empty()) {
+                buf << "capabilities = \"" << e.caps << "\"\n"
+                    << "granted = \"" << e.caps << "\"\n";
+            }
+        }
+        std::ofstream out(lock_path, std::ios::binary | std::ios::trunc);
+        if (!out) return usage_error("cannot write lockfile '" + lock_path + "'");
+        out << buf.str();
+        if (!out) return exit_usage;
+        std::cout << "locked " << name << " (" << digest << ") in " << lock_path << '\n';
         return exit_ok;
     }
     if (sub == "lock") {
@@ -1590,7 +1655,7 @@ int pkg_command(int argc, char** argv) {
         out << buf.str();
         return out ? exit_ok : exit_usage;
     }
-    return usage_error("expected pkg verify or pkg lock");
+    return usage_error("expected pkg verify, lock, add or list");
 }
 
 int bindgen_command(int argc, char** argv) {
