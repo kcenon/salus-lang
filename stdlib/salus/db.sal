@@ -1,0 +1,52 @@
+module salus.db;
+
+extern "C" {
+    fn salus_sqlite_open_wal(path: str) -> i32;
+    fn salus_sqlite_put(handle: i32, key: str, val: str, ts: i64) -> i32;
+    fn salus_sqlite_get(handle: i32, key: str) -> str;
+    fn salus_sqlite_count(handle: i32) -> i32;
+    fn salus_sqlite_close(handle: i32) -> i32;
+    fn salus_sqlite_version() -> str;
+}
+
+export fn open_wal(path: str) -> i32 {
+    #[safety("sqlite_shim validates path and manages opaque integer DB handle table")]
+    unsafe {
+        salus_sqlite_open_wal(path)
+    }
+}
+
+export fn put(handle: i32, key: str, val: str, ts: i64) -> i32 {
+    #[safety("sqlite_shim uses parameterized sqlite3_bind_text statements")]
+    unsafe {
+        salus_sqlite_put(handle, key, val, ts)
+    }
+}
+
+export fn get(handle: i32, key: str) -> str {
+    #[safety("sqlite_shim returns a null-terminated copy owned by the handle slot")]
+    unsafe {
+        salus_sqlite_get(handle, key)
+    }
+}
+
+export fn count(handle: i32) -> i32 {
+    #[safety("sqlite_shim validates handle before querying row count")]
+    unsafe {
+        salus_sqlite_count(handle)
+    }
+}
+
+export fn close(handle: i32) -> i32 {
+    #[safety("sqlite_shim releases handle slot and closes sqlite3 connection")]
+    unsafe {
+        salus_sqlite_close(handle)
+    }
+}
+
+export fn version() -> str {
+    #[safety("sqlite3_libversion returns static immutable version string")]
+    unsafe {
+        salus_sqlite_version()
+    }
+}

@@ -109,6 +109,7 @@ public:
             std::ranges::move(library->functions, std::back_inserter(entry_.functions));
             std::ranges::move(library->structures, std::back_inserter(entry_.structures));
             std::ranges::move(library->constants, std::back_inserter(entry_.constants));
+            std::ranges::move(library->extern_functions, std::back_inserter(entry_.extern_functions));
         }
         if (uses_geometry_) append_geometry();
         entry_.modules = std::move(modules_);
