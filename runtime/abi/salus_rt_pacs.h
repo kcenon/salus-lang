@@ -18,7 +18,7 @@ enum salus_pacs_status {
     SALUS_PACS_ERR_NOT_FOUND = -6
 };
 
-/* Returns active PACS/DICOM backend name ("standalone-dicom" or "kcenon::pacs+dicom_bridge"). */
+/* Returns active PACS/DICOM backend name ("standalone-dicom" or "kcenon::pacs+pacs_bridge"). */
 const char* salus_rt_pacs_backend_name(void);
 
 /* DICOM Part 10 dataset lifecycle & Explicit VR Little Endian I/O. */

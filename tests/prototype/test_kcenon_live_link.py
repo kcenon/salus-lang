@@ -355,6 +355,72 @@ export fn main() -> i32 {
 }
 """
 
+SALUS_KCENON_PACS_PROGRAM = """
+module kcenon_pacs_live;
+import salus.dicom;
+import salus.env;
+
+export fn main() -> i32 {
+    let backend: str = dicom::backend_name();
+    if backend != "kcenon::pacs+pacs_bridge" {
+        return 10;
+    }
+
+    let out_path: str = env::arg(0);
+    let ds: i32 = dicom::new_dataset();
+    if ds < 1 {
+        return 11;
+    }
+
+    let orm: str = "MSH|^~\\\\&|HIS|HOSP|PACS|HOSP|2026||ORM^O01|1|P|2.5\\nPID|1||MRN-8801||Hong^Gildong\\nOBR|1|ORD-1|ACC-9901|CT_CHEST||||||||||||||||||||CT";
+    if dicom::bridge_hl7_orm_to_mwl(orm, ds) != 0 {
+        return 12;
+    }
+    if dicom::get_tag(ds, "00100020") != "MRN-8801" {
+        return 13;
+    }
+    if dicom::get_tag(ds, "00080050") != "ACC-9901" {
+        return 14;
+    }
+    if dicom::get_tag(ds, "00080060") != "CT" {
+        return 15;
+    }
+
+    if dicom::write_part10(ds, out_path) != 0 {
+        return 16;
+    }
+
+    let loaded: i32 = dicom::read_part10(out_path);
+    if loaded < 1 {
+        return 17;
+    }
+    if dicom::get_tag(loaded, "00100020") != "MRN-8801" {
+        return 18;
+    }
+    if dicom::get_tag(loaded, "00100010") != "Hong^Gildong" {
+        return 19;
+    }
+
+    if dicom::deidentify_ps315(loaded) != 0 {
+        return 20;
+    }
+    if dicom::get_tag(loaded, "00100010") != "ANONYMOUS" {
+        return 21;
+    }
+    if dicom::get_tag(loaded, "00120062") != "YES" {
+        return 22;
+    }
+
+    if dicom::free_dataset(loaded) != 0 {
+        return 23;
+    }
+    if dicom::free_dataset(ds) != 0 {
+        return 24;
+    }
+    return 0;
+}
+"""
+
 
 class KcenonLiveLinkTests(unittest.TestCase):
     def test_manifest_tracks_pacs_bridge_and_develop_default(self):
@@ -571,6 +637,42 @@ class KcenonLiveLinkTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_kcenon_pacs_dicom_and_bridge_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_pacs.a"):
+            self.skipTest("kcenon pacs static library not built (run tools/kcenon_deps.py --fetch --build --adapter pacs)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "pacs"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 4)
+
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_pacs_") as tmp:
+            src = Path(tmp) / "main.sal"
+            exe = Path(tmp) / "kcenon_pacs_bin"
+            dcm_file = Path(tmp) / "mwl_study.dcm"
+            src.write_text(SALUS_KCENON_PACS_PROGRAM, encoding="utf-8")
+
+            cmd = [str(BINARY), "build", "-o", str(exe)]
+            for arg in link_args:
+                cmd.extend(["--link-arg", arg])
+            cmd.append(str(src))
+            built = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+            run = subprocess.run([str(exe), str(dcm_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"kcenon::pacs binary failed (rc={run.returncode}):\n{run.stderr}")
+
+            raw = dcm_file.read_bytes()
+            self.assertGreater(len(raw), 132)
+            self.assertEqual(raw[128:132], b"DICM")
 
 
 if __name__ == "__main__":
