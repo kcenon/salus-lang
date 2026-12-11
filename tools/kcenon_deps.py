@@ -53,6 +53,24 @@ ADAPTER_SPECS = {
         "extra_link_args": ["-lsqlite3"],
         "override_weak": False,
     },
+    "network": {
+        "repos": ["common_system", "network_system"],
+        "cmake_option": "SALUS_USE_KCENON_NETWORK",
+        "target": "salus_rt_kcenon_net",
+        "adapter_archive": "libsalus_rt_kcenon_net.a",
+        "dep_archives": [
+            "libkcenon_network_facade.a",
+            "libkcenon_network_http.a",
+            "libkcenon_network_ws.a",
+            "libkcenon_network_tls.a",
+            "libkcenon_network.a",
+            "libkcenon_network_core.a",
+            "libkcenon_network_integration.a",
+            "libkcenon_network_backend_os.a",
+        ],
+        "openssl_link": True,
+        "override_weak": False,
+    },
 }
 
 
@@ -221,6 +239,12 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
             link_args.append(str(dep_a))
         for extra in spec.get("extra_link_args", []):
             link_args.append(extra)
+        if spec.get("openssl_link"):
+            for candidate in ("/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"):
+                if Path(candidate).is_dir():
+                    link_args.append(f"-L{candidate}")
+                    break
+            link_args.extend(["-lssl", "-lcrypto"])
 
     return {
         "adapters": adapters,
