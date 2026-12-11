@@ -495,10 +495,19 @@ void build_native(const Module& module, const std::string& source, const std::st
         (sanitize_native ? "S" : "N");
     const std::string mod_key = replay::source_digest(mod_key_material).substr(0, 16);
     const fs::path cached_mod_obj = mod_cache_dir / ("mod-" + mod_key + ".o");
-    fs::path mod_input = tmp.path / "program.o";
-    if (fs::is_regular_file(cached_mod_obj, cache_ec) && !cache_ec) {
+    const char* custom_cxx = std::getenv("SALUS_CLANGXX");
+    const bool use_ir_cache = !(custom_cxx && *custom_cxx);
+    fs::path mod_input = ll;
+    if (!use_ir_cache) {
+        std::ofstream ir;
+        ir.exceptions(std::ios::badbit | std::ios::failbit);
+        ir.open(ll);
+        ir << ir_text;
+        ir.close();
+    } else if (fs::is_regular_file(cached_mod_obj, cache_ec) && !cache_ec) {
         mod_input = cached_mod_obj;
     } else {
+        mod_input = tmp.path / "program.o";
         {
             std::ofstream ir;
             ir.exceptions(std::ios::badbit | std::ios::failbit);
