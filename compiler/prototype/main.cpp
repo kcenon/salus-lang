@@ -1498,8 +1498,136 @@ int lint_command(int argc, char** argv) {
 }
 
 int pkg_command(int argc, char** argv) {
-    if (argc < 3) return usage_error("expected pkg verify|lock|add|list ...");
+    if (argc < 3) return usage_error("expected pkg verify|lock|add|remove|update|list ...");
     const std::string_view sub = argv[2];
+
+    struct LockEntry {
+        std::string name, path, digest, sig, git_url, git_rev, caps;
+    };
+
+    auto shell_quote = [](const std::string& s) {
+#ifdef _WIN32
+        std::string out = "\"";
+        for (char c : s) {
+            if (c == '"') out += "\\\"";
+            else out.push_back(c);
+        }
+        out.push_back('"');
+        return out;
+#else
+        std::string out = "'";
+        for (char c : s) {
+            if (c == '\'') out += "'\\''";
+            else out.push_back(c);
+        }
+        out.push_back('\'');
+        return out;
+#endif
+    };
+
+    auto capture_cmd = [](const std::string& cmd) -> std::optional<std::string> {
+#ifdef _WIN32
+        FILE* pipe = _popen(cmd.c_str(), "r");
+#else
+        FILE* pipe = popen(cmd.c_str(), "r");
+#endif
+        if (!pipe) return std::nullopt;
+        std::string out;
+        char buf[256];
+        while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out += buf;
+#ifdef _WIN32
+        const int rc = _pclose(pipe);
+#else
+        const int rc = pclose(pipe);
+#endif
+        if (rc != 0) return std::nullopt;
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
+        return out;
+    };
+
+    auto fetch_git_pkg = [&](const std::filesystem::path& lock_dir, const std::string& name,
+                             const std::string& raw_url, const std::string& ref,
+                             std::string& out_rel, std::string& out_rev) -> std::optional<std::string> {
+        std::error_code ec;
+        const std::filesystem::path pkgs_dir = lock_dir / ".salus-build" / "pkgs";
+        std::filesystem::create_directories(pkgs_dir, ec);
+        if (ec) return "cannot create package cache directory";
+        const std::filesystem::path dest = pkgs_dir / name;
+        const std::string qurl = shell_quote(raw_url);
+        const std::string qdest = shell_quote(dest.string());
+#ifdef _WIN32
+        const std::string devnull = " >NUL 2>&1";
+#else
+        const std::string devnull = " >/dev/null 2>&1";
+#endif
+        if (std::filesystem::is_directory(dest / ".git", ec) && !ec) {
+            std::string cmd = "git -C " + qdest + " fetch --depth 1 origin";
+            if (!ref.empty()) cmd += " " + shell_quote(ref);
+            cmd += devnull + " && git -C " + qdest + " checkout --detach FETCH_HEAD" + devnull;
+            if (std::system(cmd.c_str()) != 0) return "git fetch failed for '" + raw_url + "'";
+        } else {
+            if (std::filesystem::exists(dest, ec)) std::filesystem::remove_all(dest, ec);
+            std::string cmd = "git clone --depth 1 ";
+            if (!ref.empty()) cmd += "--branch " + shell_quote(ref) + " ";
+            cmd += qurl + " " + qdest + devnull;
+            if (std::system(cmd.c_str()) != 0) return "git clone failed for '" + raw_url + "'";
+        }
+        const auto rev = capture_cmd("git -C " + qdest + " rev-parse HEAD");
+        if (!rev || rev->empty()) return "cannot read git commit SHA for '" + name + "'";
+        out_rev = *rev;
+        const std::vector<std::filesystem::path> candidates{
+            dest / (name + ".sal"),
+            dest / "src" / (name + ".sal"),
+            dest / "lib.sal",
+            dest / "src" / "lib.sal",
+        };
+        for (const auto& c : candidates) {
+            if (std::filesystem::is_regular_file(c, ec) && !ec) {
+                out_rel = std::filesystem::relative(c, lock_dir, ec).generic_string();
+                return std::nullopt;
+            }
+        }
+        return "cannot locate entry .sal file in git repo for package '" + name + "'";
+    };
+
+    auto load_entries = [&](const std::string& lock_path, const std::string& key, bool verify_digests) {
+        std::map<std::string, LockEntry> entries;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(lock_path, ec) && !ec) {
+            for (const auto& p : salus::project::verify_lockfile(lock_path, key, verify_digests)) {
+                std::string joined;
+                for (const auto& c : p.capabilities) {
+                    if (!joined.empty()) joined.push_back(',');
+                    joined += c;
+                }
+                entries[p.name] = LockEntry{p.name, p.path, p.digest, p.signature, p.git_url, p.git_rev, joined};
+            }
+        }
+        return entries;
+    };
+
+    auto write_entries = [&](const std::string& lock_path, const std::map<std::string, LockEntry>& entries) -> bool {
+        std::ostringstream buf;
+        buf << "# salus.lock v1\n";
+        for (const auto& [k, e] : entries) {
+            buf << "\n[package]\n"
+                << "name = \"" << e.name << "\"\n"
+                << "path = \"" << e.path << "\"\n"
+                << "digest = \"" << e.digest << "\"\n"
+                << "signature = \"" << e.sig << "\"\n";
+            if (!e.git_url.empty()) buf << "git_url = \"" << e.git_url << "\"\n";
+            if (!e.git_rev.empty()) buf << "git_rev = \"" << e.git_rev << "\"\n";
+            if (!e.caps.empty()) {
+                buf << "capabilities = \"" << e.caps << "\"\n"
+                    << "granted = \"" << e.caps << "\"\n";
+            }
+        }
+        std::ofstream out(lock_path, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out << buf.str();
+        return static_cast<bool>(out);
+    };
+
     if (sub == "verify" || sub == "list") {
         bool as_json = false;
         std::string key = "salus-default-lock-key";
@@ -1524,8 +1652,10 @@ int pkg_command(int argc, char** argv) {
                 if (idx) std::cout << ',';
                 std::cout << "{\"name\":" << json_escape(p.name)
                           << ",\"path\":" << json_escape(p.path)
-                          << ",\"digest\":" << json_escape(p.digest)
-                          << ",\"capabilities\":[";
+                          << ",\"digest\":" << json_escape(p.digest);
+                if (!p.git_url.empty()) std::cout << ",\"git_url\":" << json_escape(p.git_url);
+                if (!p.git_rev.empty()) std::cout << ",\"git_rev\":" << json_escape(p.git_rev);
+                std::cout << ",\"capabilities\":[";
                 std::size_t cidx = 0;
                 for (const auto& c : p.capabilities) {
                     if (cidx++) std::cout << ',';
@@ -1543,7 +1673,9 @@ int pkg_command(int argc, char** argv) {
         } else {
             std::cout << (sub == "list" ? "locked " : "verified ") << packages.size() << " package(s)\n";
             for (const auto& p : packages) {
-                std::cout << "  " << p.name << " " << p.digest << " (" << p.path << ")\n";
+                std::cout << "  " << p.name << " " << p.digest << " (" << p.path << ")";
+                if (!p.git_rev.empty()) std::cout << " @" << p.git_rev.substr(0, 12);
+                std::cout << '\n';
             }
         }
         return exit_ok;
@@ -1556,7 +1688,7 @@ int pkg_command(int argc, char** argv) {
             else break;
         }
         if (i + 1 != argc - 1)
-            return usage_error("expected pkg add [--key KEY] FILE.salproj|salus.lock NAME=PATH[:CAP1,CAP2]");
+            return usage_error("expected pkg add [--key KEY] FILE.salproj|salus.lock NAME=PATH[:CAP1,CAP2]|git+URL[#REF]");
         std::string lock_path = argv[i];
         if (salus::project::is_manifest(lock_path)) {
             lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
@@ -1566,50 +1698,96 @@ int pkg_command(int argc, char** argv) {
         if (eq == std::string::npos || eq == 0) return usage_error("invalid package spec '" + spec + "'");
         const std::string name = spec.substr(0, eq);
         const std::string rest = spec.substr(eq + 1);
-        const auto colon = rest.find(':');
-        const std::string rel = colon == std::string::npos ? rest : rest.substr(0, colon);
-        const std::string caps = colon == std::string::npos ? "" : rest.substr(colon + 1);
-
         const std::filesystem::path lock_dir = std::filesystem::absolute(lock_path).parent_path();
+
+        std::string rel;
+        std::string caps;
+        std::string git_url;
+        std::string git_rev;
+        if (rest.starts_with("git+")) {
+            const std::string url_and_ref = rest.substr(4);
+            const auto hash = url_and_ref.find('#');
+            const std::string raw_url = hash == std::string::npos ? url_and_ref : url_and_ref.substr(0, hash);
+            const std::string ref = hash == std::string::npos ? "" : url_and_ref.substr(hash + 1);
+            git_url = url_and_ref;
+            if (const auto err = fetch_git_pkg(lock_dir, name, raw_url, ref, rel, git_rev)) {
+                return usage_error(*err);
+            }
+        } else {
+            const auto colon = rest.find(':');
+            rel = colon == std::string::npos ? rest : rest.substr(0, colon);
+            caps = colon == std::string::npos ? "" : rest.substr(colon + 1);
+        }
+
         const std::string full = (lock_dir / rel).lexically_normal().string();
         const auto bytes = salus::cli::read_file(full);
         if (!bytes) return usage_error("cannot read package source '" + full + "'");
         const std::string digest = salus::replay::source_digest(*bytes);
         const std::string sig = salus::project::package_signature(key, name, digest);
 
-        struct Entry { std::string name, path, digest, sig, caps; };
-        std::map<std::string, Entry> entries;
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(lock_path, ec) && !ec) {
-            for (const auto& p : salus::project::verify_lockfile(lock_path, key)) {
-                std::string joined;
-                for (const auto& c : p.capabilities) {
-                    if (!joined.empty()) joined.push_back(',');
-                    joined += c;
-                }
-                entries[p.name] = Entry{p.name, p.path, p.digest, p.signature, joined};
-            }
-        }
-        entries[name] = Entry{name, rel, digest, sig, caps};
-
-        std::ostringstream buf;
-        buf << "# salus.lock v1\n";
-        for (const auto& [k, e] : entries) {
-            buf << "\n[package]\n"
-                << "name = \"" << e.name << "\"\n"
-                << "path = \"" << e.path << "\"\n"
-                << "digest = \"" << e.digest << "\"\n"
-                << "signature = \"" << e.sig << "\"\n";
-            if (!e.caps.empty()) {
-                buf << "capabilities = \"" << e.caps << "\"\n"
-                    << "granted = \"" << e.caps << "\"\n";
-            }
-        }
-        std::ofstream out(lock_path, std::ios::binary | std::ios::trunc);
-        if (!out) return usage_error("cannot write lockfile '" + lock_path + "'");
-        out << buf.str();
-        if (!out) return exit_usage;
+        auto entries = load_entries(lock_path, key, true);
+        entries[name] = LockEntry{name, rel, digest, sig, git_url, git_rev, caps};
+        if (!write_entries(lock_path, entries)) return usage_error("cannot write lockfile '" + lock_path + "'");
         std::cout << "locked " << name << " (" << digest << ") in " << lock_path << '\n';
+        return exit_ok;
+    }
+    if (sub == "remove") {
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 2 < argc) {
+            if (std::string_view(argv[i]) == "--key") { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i + 1 != argc - 1)
+            return usage_error("expected pkg remove [--key KEY] FILE.salproj|salus.lock NAME");
+        std::string lock_path = argv[i];
+        if (salus::project::is_manifest(lock_path)) {
+            lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
+        }
+        const std::string target = argv[i + 1];
+        auto entries = load_entries(lock_path, key, false);
+        if (entries.erase(target) == 0) return usage_error("package '" + target + "' not found in " + lock_path);
+        if (!write_entries(lock_path, entries)) return usage_error("cannot write lockfile '" + lock_path + "'");
+        std::cout << "removed " << target << " from " << lock_path << '\n';
+        return exit_ok;
+    }
+    if (sub == "update") {
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 1 < argc) {
+            if (std::string_view(argv[i]) == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i >= argc || i + 2 < argc)
+            return usage_error("expected pkg update [--key KEY] FILE.salproj|salus.lock [NAME]");
+        std::string lock_path = argv[i];
+        if (salus::project::is_manifest(lock_path)) {
+            lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
+        }
+        const std::string filter = (i + 1 < argc) ? std::string(argv[i + 1]) : "";
+        const std::filesystem::path lock_dir = std::filesystem::absolute(lock_path).parent_path();
+        auto entries = load_entries(lock_path, key, false);
+        std::size_t updated = 0;
+        for (auto& [name, e] : entries) {
+            if (!filter.empty() && name != filter) continue;
+            if (!e.git_url.empty()) {
+                const auto hash = e.git_url.find('#');
+                const std::string raw_url = hash == std::string::npos ? e.git_url : e.git_url.substr(0, hash);
+                const std::string ref = hash == std::string::npos ? "" : e.git_url.substr(hash + 1);
+                if (const auto err = fetch_git_pkg(lock_dir, name, raw_url, ref, e.path, e.git_rev)) {
+                    return usage_error(*err);
+                }
+            }
+            const std::string full = (lock_dir / e.path).lexically_normal().string();
+            const auto bytes = salus::cli::read_file(full);
+            if (!bytes) return usage_error("cannot read package source '" + full + "'");
+            e.digest = salus::replay::source_digest(*bytes);
+            e.sig = salus::project::package_signature(key, name, e.digest);
+            ++updated;
+        }
+        if (!filter.empty() && updated == 0) return usage_error("package '" + filter + "' not found in " + lock_path);
+        if (!write_entries(lock_path, entries)) return usage_error("cannot write lockfile '" + lock_path + "'");
+        std::cout << "updated " << updated << " package(s) in " << lock_path << '\n';
         return exit_ok;
     }
     if (sub == "lock") {
@@ -1656,7 +1834,7 @@ int pkg_command(int argc, char** argv) {
         out << buf.str();
         return out ? exit_ok : exit_usage;
     }
-    return usage_error("expected pkg verify, lock, add or list");
+    return usage_error("expected pkg verify, lock, add, remove, update or list");
 }
 
 int bindgen_command(int argc, char** argv) {
