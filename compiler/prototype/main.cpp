@@ -348,6 +348,8 @@ struct Command {
     std::string target_triple;
     std::string sysroot;
     std::vector<std::string> link_flags;
+    salus::mir::BuildBackendOptions backend;
+    bool backend_cli_set = false;
     bool explore = false;
     std::optional<unsigned> max_schedules, schedule_depth;
     std::optional<salus::coop::SchedulePath> schedule_path;
@@ -670,7 +672,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
             try {
                 salus::mir::build_native(module, path, command.output, driver, command.hits, options,
                                          command.sanitize_native, &recordable, command.release_build,
-                                         command.target_triple, command.sysroot, command.link_flags);
+                                         command.target_triple, command.sysroot, command.link_flags,
+                                         command.backend);
             } catch (const std::exception& e) {
                 std::cerr << "salus: " << e.what() << '\n';
                 return exit_usage;
@@ -755,7 +758,10 @@ int project_command(const std::string& path, const char* driver, bool verify) {
         using salus::editor::json_quoted;
         std::cout << "{\"salusProject\":1,\"entry\":" << json_quoted(project.entry)
                   << ",\"checks\":" << json_quoted(project.checks) << ",\"requirements\":"
-                  << (project.requirements ? json_quoted(*project.requirements) : "null") << "}\n";
+                  << (project.requirements ? json_quoted(*project.requirements) : "null");
+        if (project.runtime_backend) std::cout << ",\"runtimeBackend\":" << json_quoted(*project.runtime_backend);
+        if (project.kcenon_adapters) std::cout << ",\"kcenonAdapters\":" << json_quoted(*project.kcenon_adapters);
+        std::cout << "}\n";
         return std::cout ? exit_ok : exit_usage;
     }
     const int checked = compile_file(project.entry, Command{}, driver);
@@ -2438,6 +2444,24 @@ int main(int argc, char** argv) try {
                 settings.link_flags.push_back("-l" + std::string(argv[++i]));
             } else if (arg == "--link-arg" && command == "build" && i + 1 < option_end - 1) {
                 settings.link_flags.emplace_back(argv[++i]);
+            } else if (arg == "--backend" && command == "build" && !settings.backend_cli_set && i + 1 < option_end - 1) {
+                const std::string_view b = argv[++i];
+                if (b != "standalone" && b != "kcenon")
+                    return usage_error("--backend expects standalone or kcenon");
+                settings.backend.backend = std::string(b);
+                settings.backend_cli_set = true;
+            } else if (arg.starts_with("--backend=") && command == "build" && !settings.backend_cli_set) {
+                const std::string_view b = arg.substr(10);
+                if (b != "standalone" && b != "kcenon")
+                    return usage_error("--backend expects standalone or kcenon");
+                settings.backend.backend = std::string(b);
+                settings.backend_cli_set = true;
+            } else if (arg == "--kcenon-adapter" && command == "build" && i + 1 < option_end - 1) {
+                settings.backend.kcenon_adapters.emplace_back(argv[++i]);
+            } else if (arg == "--kcenon-ref" && command == "build" && settings.backend.kcenon_ref.empty() && i + 1 < option_end - 1) {
+                settings.backend.kcenon_ref = argv[++i];
+            } else if (arg == "--kcenon-release" && command == "build" && !settings.backend.kcenon_release) {
+                settings.backend.kcenon_release = true;
             } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < option_end - 1) {
                 const std::string_view cls = argv[++i];
                 if (cls != "A" && cls != "B" && cls != "C")
@@ -2519,7 +2543,15 @@ int main(int argc, char** argv) try {
         return usage_error("unknown command '" + std::string(command) + "'");
     }
 
-    return compile_file(entry_file(argv[option_end - 1]), settings, argv[0]);
+    const std::string target_arg = argv[option_end - 1];
+    if (command == "build" && salus::project::is_manifest(target_arg)) {
+        const auto manifest = salus::project::load(target_arg);
+        if (!settings.backend_cli_set && manifest.runtime_backend)
+            settings.backend.backend = *manifest.runtime_backend;
+        if (settings.backend.kcenon_adapters.empty() && manifest.kcenon_adapters)
+            settings.backend.kcenon_adapters.push_back(*manifest.kcenon_adapters);
+    }
+    return compile_file(entry_file(target_arg), settings, argv[0]);
 } catch (const salus::project::LoadError& error) {
     report(error.file, error.diagnostic);
     return error.status;

@@ -11,7 +11,7 @@
 namespace salus::mir {
 void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool,
                   const NativeRecording*, bool, const std::string&, const std::string&,
-                  const std::vector<std::string>&) {
+                  const std::vector<std::string>&, const BuildBackendOptions&) {
     throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
 }
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
@@ -267,13 +267,157 @@ int run_child(const fs::path& program, int in, int out, int err) {
         throw std::runtime_error("native test exited with an unexpected status");
     return WEXITSTATUS(status);
 }
+
+std::optional<fs::path> find_repo_root(const fs::path& compiler) {
+    fs::path cur = compiler.parent_path();
+    for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
+        std::error_code ec;
+        if (fs::is_regular_file(cur / "tools" / "kcenon_deps.py", ec) &&
+            fs::is_directory(cur / "stdlib" / "salus", ec)) {
+            return cur;
+        }
+        const fs::path parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    return std::nullopt;
+}
+
+bool has_link_flag_containing(const std::vector<std::string>& flags, std::string_view needle) {
+    for (const auto& f : flags) {
+        if (f.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+
+std::vector<std::string> detect_stdlib_domains(const Module& module) {
+    std::vector<std::string> domains;
+    auto add = [&](const char* name) {
+        if (std::find(domains.begin(), domains.end(), name) == domains.end()) domains.emplace_back(name);
+    };
+    for (const auto& src : module.sources) {
+        std::string norm = src;
+        std::replace(norm.begin(), norm.end(), '\\', '/');
+        if (norm.find("stdlib/salus/pool.sal") != std::string::npos) add("pool");
+        else if (norm.find("stdlib/salus/framing.sal") != std::string::npos) add("container");
+        else if (norm.find("stdlib/salus/log.sal") != std::string::npos ||
+                 norm.find("stdlib/salus/audit.sal") != std::string::npos) add("observability");
+        else if (norm.find("stdlib/salus/db.sal") != std::string::npos) add("database");
+        else if (norm.find("stdlib/salus/http.sal") != std::string::npos ||
+                 norm.find("stdlib/salus/tls.sal") != std::string::npos) add("network");
+        else if (norm.find("stdlib/salus/dicom.sal") != std::string::npos) add("pacs");
+    }
+    return domains;
+}
+
+std::string find_openssl_prefix() {
+    for (const char* cand : {"/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"}) {
+        std::error_code ec;
+        if (fs::is_directory(fs::path(cand) / "include", ec) && fs::is_directory(fs::path(cand) / "lib", ec))
+            return cand;
+    }
+    return {};
+}
+
+void compile_c_shim(const fs::path& src_c, const fs::path& obj_o, const fs::path& repo_root,
+                    const std::string& target_triple, const std::string& sysroot, bool sanitize,
+                    const std::string& extra_include = {}) {
+    const char* configured = std::getenv("SALUS_CC");
+    std::vector<std::string> words{configured && *configured ? configured : "clang"};
+    if (!target_triple.empty()) words.push_back("--target=" + target_triple);
+    if (!sysroot.empty()) words.push_back("--sysroot=" + sysroot);
+    words.insert(words.end(), {"-std=c99", "-c", sanitize ? "-O1" : "-O2",
+                               "-I" + (repo_root / "runtime" / "abi").string(),
+                               "-I" + repo_root.string()});
+    if (sanitize) words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all"});
+    if (!extra_include.empty()) words.push_back("-I" + extra_include);
+    words.insert(words.end(), {src_c.string(), "-o", obj_o.string()});
+    std::vector<char*> argv;
+    for (std::string& w : words) argv.push_back(w.data());
+    argv.push_back(nullptr);
+    pid_t pid;
+    const int err = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
+    if (err != 0) throw std::system_error(err, std::generic_category(), "starting " + words.front());
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for C shim compiler");
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        throw std::runtime_error("failed to compile standalone stdlib shim: " + src_c.string());
+}
+
+std::vector<std::string> resolve_kcenon_link_flags(const fs::path& repo_root,
+                                                   const std::vector<std::string>& adapters,
+                                                   const BuildBackendOptions& backend) {
+    if (adapters.empty()) return {};
+    std::string csv;
+    for (std::size_t i = 0; i < adapters.size(); ++i) {
+        if (i) csv.push_back(',');
+        csv += adapters[i];
+    }
+    std::vector<std::string> words{
+        "python3", "-B", (repo_root / "tools" / "kcenon_deps.py").string(),
+        "--build", "--cached", "--emit-link-args", "--adapter", csv,
+    };
+    if (!backend.kcenon_ref.empty()) {
+        words.push_back("--ref");
+        words.push_back(backend.kcenon_ref);
+    }
+    if (backend.kcenon_release) words.push_back("--release");
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0) throw std::system_error(errno, std::generic_category(), "kcenon_deps pipe");
+    FileDescriptor read_end(pipefd[0]);
+    FileDescriptor write_end(pipefd[1]);
+    FileActions files;
+    check_spawn(posix_spawn_file_actions_adddup2(&files.actions, write_end.fd, STDOUT_FILENO), "kcenon_deps stdout");
+    check_spawn(posix_spawn_file_actions_addclose(&files.actions, read_end.fd), "kcenon_deps close read");
+    check_spawn(posix_spawn_file_actions_addclose(&files.actions, write_end.fd), "kcenon_deps close write");
+
+    std::vector<char*> argv;
+    for (std::string& w : words) argv.push_back(w.data());
+    argv.push_back(nullptr);
+    pid_t pid;
+    const int err = posix_spawnp(&pid, argv[0], &files.actions, nullptr, argv.data(), environ);
+    if (err != 0) throw std::system_error(err, std::generic_category(), "starting python3 kcenon_deps.py");
+    close(write_end.fd);
+    write_end.fd = -1;
+
+    std::string output;
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = read(read_end.fd, buf, sizeof buf);
+        if (n == 0) break;
+        if (n > 0) output.append(buf, static_cast<std::size_t>(n));
+        else if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "reading kcenon_deps output");
+    }
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for kcenon_deps.py");
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        throw std::runtime_error("kcenon runtime backend build failed (run tools/kcenon_deps.py --build --adapter " + csv + " for details)");
+
+    std::vector<std::string> flags;
+    std::size_t pos = 0;
+    while (pos < output.size()) {
+        const auto nl = output.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? output.substr(pos) : output.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) flags.push_back(std::move(line));
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return flags;
+}
 } // namespace
 
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
                   const NativeRecording* recording, bool release,
                   const std::string& target_triple, const std::string& sysroot,
-                  const std::vector<std::string>& link_flags) {
+                  const std::vector<std::string>& link_flags,
+                  const BuildBackendOptions& backend) {
     if (release && (hits || sanitize_native))
         throw std::runtime_error("--release cannot be combined with --trace-mir or --sanitize-native");
     if (!target_triple.empty() && !is_valid_target_triple(target_triple))
@@ -315,7 +459,52 @@ void build_native(const Module& module, const std::string& source, const std::st
                   release ? nullptr : recording, target_triple);
         ir.close();
     }
-    link(ll, archive, bin, sanitize_native, {}, release, target_triple, sysroot, link_flags);
+    std::vector<std::string> effective_link_flags = link_flags;
+    const auto repo_root = find_repo_root(compiler);
+    const auto detected_domains = detect_stdlib_domains(module);
+    if (backend.backend == "kcenon") {
+        if (!repo_root) throw std::runtime_error("--backend kcenon requires tools/kcenon_deps.py in the Salus repository");
+        std::vector<std::string> adapters = backend.kcenon_adapters.empty() ? detected_domains : backend.kcenon_adapters;
+        if (adapters.empty()) adapters.emplace_back("pool");
+        const auto kcenon_flags = resolve_kcenon_link_flags(*repo_root, adapters, backend);
+        effective_link_flags.insert(effective_link_flags.end(), kcenon_flags.begin(), kcenon_flags.end());
+    } else if (repo_root && !detected_domains.empty()) {
+        const fs::path stdlib_dir = *repo_root / "stdlib" / "salus";
+        auto maybe_add_shim = [&](const char* domain, const char* shim_name, const char* alt_name,
+                                  const char* kcenon_archive, const char* obj_name,
+                                  bool needs_sqlite, bool needs_openssl) {
+            if (std::find(detected_domains.begin(), detected_domains.end(), domain) == detected_domains.end()) return;
+            if (has_link_flag_containing(effective_link_flags, shim_name) ||
+                (alt_name && has_link_flag_containing(effective_link_flags, alt_name)) ||
+                has_link_flag_containing(effective_link_flags, kcenon_archive)) return;
+            const fs::path shim_path = stdlib_dir / (std::string(shim_name) + ".c");
+            std::error_code ec;
+            if (!fs::is_regular_file(shim_path, ec)) return;
+            std::string openssl_prefix;
+            if (needs_openssl) openssl_prefix = find_openssl_prefix();
+            const fs::path obj_path = tmp.path / obj_name;
+            compile_c_shim(shim_path, obj_path, *repo_root, target_triple, sysroot, sanitize_native,
+                           openssl_prefix.empty() ? "" : (fs::path(openssl_prefix) / "include").string());
+            effective_link_flags.push_back(obj_path.string());
+            if (needs_sqlite && !has_link_flag_containing(effective_link_flags, "sqlite3"))
+                effective_link_flags.emplace_back("-lsqlite3");
+            if (needs_openssl) {
+                if (!openssl_prefix.empty()) {
+                    const std::string lib_flag = "-L" + (fs::path(openssl_prefix) / "lib").string();
+                    if (!has_link_flag_containing(effective_link_flags, lib_flag))
+                        effective_link_flags.push_back(lib_flag);
+                }
+                if (!has_link_flag_containing(effective_link_flags, "-lssl")) effective_link_flags.emplace_back("-lssl");
+                if (!has_link_flag_containing(effective_link_flags, "-lcrypto")) effective_link_flags.emplace_back("-lcrypto");
+            }
+        };
+        maybe_add_shim("container", "framing_shim", nullptr, "libsalus_rt_kcenon_container", "framing_shim.o", false, false);
+        maybe_add_shim("observability", "observability_shim", "obs_shim", "libsalus_rt_kcenon_observability", "observability_shim.o", false, false);
+        maybe_add_shim("database", "sqlite_shim", nullptr, "libsalus_rt_kcenon_db", "sqlite_shim.o", true, false);
+        maybe_add_shim("network", "tls_http_shim", nullptr, "libsalus_rt_kcenon_net", "tls_http_shim.o", false, true);
+        maybe_add_shim("pacs", "pacs_bridge_shim", nullptr, "libsalus_rt_kcenon_pacs", "pacs_bridge_shim.o", false, false);
+    }
+    link(ll, archive, bin, sanitize_native, {}, release, target_triple, sysroot, effective_link_flags);
 #if defined(__APPLE__)
     if (release && target_is_apple(target_triple)) {
         std::vector<std::string> strip_words{"strip", "-x", bin.string()};

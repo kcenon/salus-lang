@@ -3926,13 +3926,15 @@ private:
 // 매니페스트도 소스 Lexer를 재사용해 주석·BOM 처리가 같다. 중복 키는 오류다.
 project::Manifest project::parse(std::string_view source) {
     Lexer lexer(source);
-    std::optional<std::string> entry, checks, requirements;
+    std::optional<std::string> entry, checks, requirements, runtime_backend, kcenon_adapters;
     for (Token key = lexer.next(); key.kind != Tok::End; key = lexer.next()) {
         std::optional<std::string>* slot = nullptr;
         if (key.kind == Tok::Ident) {
             if (key.text == "entry") slot = &entry;
             else if (key.text == "checks") slot = &checks;
             else if (key.text == "requirements") slot = &requirements;
+            else if (key.text == "runtime_backend") slot = &runtime_backend;
+            else if (key.text == "kcenon_adapters") slot = &kcenon_adapters;
         }
         if (!slot) {
             project_error(key.pos, key.kind == Tok::Ident
@@ -3952,6 +3954,9 @@ project::Manifest project::parse(std::string_view source) {
         if (slot == &entry && std::filesystem::path(value.text).extension().string() != ".sal") {
             project_error(value.pos, "the 'entry' path must name a '.sal' source file");
         }
+        if (slot == &runtime_backend && value.text != "standalone" && value.text != "kcenon") {
+            project_error(value.pos, "unknown runtime_backend '" + value.text + "'; expected 'standalone' or 'kcenon'");
+        }
 
         const Token end = lexer.next();
         if (end.kind != Tok::Punct || end.text != ";") {
@@ -3965,6 +3970,8 @@ project::Manifest project::parse(std::string_view source) {
     manifest.checks = checks ? std::move(*checks) : *entry;
     manifest.entry = std::move(*entry);
     manifest.requirements = std::move(requirements);
+    manifest.runtime_backend = std::move(runtime_backend);
+    manifest.kcenon_adapters = std::move(kcenon_adapters);
     return manifest;
 }
 
