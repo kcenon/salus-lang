@@ -1659,6 +1659,20 @@ void Machine::step() {
         if (frame.image->owns(frame.function->slots.at(inst.args[1]))) take(frame, inst.args[1]);
         break;
     }
+    case Op::VecSet: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        auto& entries = vector.children;
+        vector.retain_gap.finish(entries);
+        const auto index = as<std::int32_t>(arg(frame, inst, 1));
+        if (index < 0 || static_cast<std::size_t>(index) >= entries.size()) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, std::string(vector_index_error));
+        }
+        Value value = transfer(frame, inst.args.at(2));
+        hit("mir.bind", inst.pos);
+        drop_value(std::exchange(entries[static_cast<std::size_t>(index)], std::move(value)));
+        break;
+    }
     case Op::VecRemove: {
         auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
         auto& entries = vector.children;
@@ -1999,6 +2013,31 @@ void Machine::step() {
         const bool only = salus::text_contains_only(as<std::string>(arg(frame, inst, 0)),
                                                     as<std::string>(arg(frame, inst, 1)));
         store(frame, inst.dst, only);
+        break;
+    }
+    case Op::TextTrim: {
+        store(frame, inst.dst, std::string(salus::text_trim(as<std::string>(arg(frame, inst, 0)))));
+        break;
+    }
+    case Op::TextContains: {
+        store(frame, inst.dst, salus::text_contains(as<std::string>(arg(frame, inst, 0)),
+                                                    as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextStartsWith: {
+        store(frame, inst.dst, salus::text_starts_with(as<std::string>(arg(frame, inst, 0)),
+                                                       as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextEndsWith: {
+        store(frame, inst.dst, salus::text_ends_with(as<std::string>(arg(frame, inst, 0)),
+                                                     as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextReplace: {
+        store(frame, inst.dst, salus::text_replace(as<std::string>(arg(frame, inst, 0)),
+                                                   as<std::string>(arg(frame, inst, 1)),
+                                                   as<std::string>(arg(frame, inst, 2))));
         break;
     }
     case Op::CodeValid:

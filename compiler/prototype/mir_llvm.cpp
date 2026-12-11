@@ -348,6 +348,11 @@ struct RuntimeUse {
     bool text_field_count = false;
     bool text_byte_len = false;
     bool text_contains_only = false;
+    bool text_trim = false;
+    bool text_contains = false;
+    bool text_starts_with = false;
+    bool text_ends_with = false;
+    bool text_replace = false;
     bool text_parse_int_ok = false;
     bool text_valid_code = false;
     bool text_parse_int_value = false;
@@ -456,6 +461,11 @@ struct RuntimeUse {
             {text_field_count, "declare i32 @salus_text_field_count(ptr, ptr)"},
             {text_byte_len, "declare i32 @salus_text_byte_len(ptr)"},
             {text_contains_only, "declare i32 @salus_text_contains_only(ptr, ptr)"},
+            {text_trim, "declare ptr @salus_text_trim(ptr)"},
+            {text_contains, "declare i32 @salus_text_contains(ptr, ptr)"},
+            {text_starts_with, "declare i32 @salus_text_starts_with(ptr, ptr)"},
+            {text_ends_with, "declare i32 @salus_text_ends_with(ptr, ptr)"},
+            {text_replace, "declare ptr @salus_text_replace(ptr, ptr, ptr)"},
             {text_parse_int_ok, "declare i32 @salus_text_parse_int_ok(ptr, i32)"},
             {text_valid_code, "declare i32 @salus_text_valid_code(ptr, i32)"},
             {text_parse_int_value, "declare i64 @salus_text_parse_int_value(ptr, i32)"},
@@ -1065,6 +1075,21 @@ private:
         case Op::TextContainsOnly:
             text_call(ins, "@salus_text_contains_only", ctx_.runtime.text_contains_only, Type::Bool, {Type::Text, Type::Text});
             return;
+        case Op::TextTrim:
+            text_call(ins, "@salus_text_trim", ctx_.runtime.text_trim, Type::Text, {Type::Text});
+            return;
+        case Op::TextContains:
+            text_call(ins, "@salus_text_contains", ctx_.runtime.text_contains, Type::Bool, {Type::Text, Type::Text});
+            return;
+        case Op::TextStartsWith:
+            text_call(ins, "@salus_text_starts_with", ctx_.runtime.text_starts_with, Type::Bool, {Type::Text, Type::Text});
+            return;
+        case Op::TextEndsWith:
+            text_call(ins, "@salus_text_ends_with", ctx_.runtime.text_ends_with, Type::Bool, {Type::Text, Type::Text});
+            return;
+        case Op::TextReplace:
+            text_call(ins, "@salus_text_replace", ctx_.runtime.text_replace, Type::Text, {Type::Text, Type::Text, Type::Text});
+            return;
         case Op::CodeValid: {
             ctx_.runtime.text_valid_code = true;
             const Index text_slot = arg(ins, 0);
@@ -1257,6 +1282,7 @@ private:
         }
         case Op::VecLen:
         case Op::VecPush:
+        case Op::VecSet:
         case Op::VecElement:
         case Op::VecIndex:
         case Op::VecRemove:
@@ -1905,6 +1931,34 @@ private:
             if (slot_type(src) != Type::I32) invalid("vector retain index type mismatch");
             ctx_.runtime.vector_retain = true;
             line("call void @salus_vector_retain_keep(ptr " + object + ", i32 " + load(src) + ")");
+            return;
+        }
+        if (ins.op == Op::VecSet) {
+            const Index idx_slot = arg(ins, 1);
+            const Index val_slot = arg(ins, 2);
+            if (slot_type(idx_slot) != Type::I32 || slot_type(val_slot) != element)
+                invalid("vector set operand type mismatch");
+            const std::string index = load(idx_slot);
+            const std::string length = vector_length(object);
+            const std::string in_bounds = temp();
+            line(in_bounds + " = icmp ult i32 " + index + ", " + length);
+            check(in_bounds, ins.pos, "panic.index", vector_index_error);
+            const std::string cell = owned_cell(object, index);
+            const std::string next = load(val_slot);
+            std::string old;
+            if (owns_type(element) || is_counted(element)) {
+                old = temp();
+                line(old + " = load ptr, ptr " + cell);
+            }
+            if (is_counted(element)) retain(next, element);
+            hit("mir.bind", ins.pos);
+            line("store " + llvm_type(element) + ' ' + next + ", ptr " + cell);
+            if (owns_type(element)) {
+                clear(val_slot);
+                drop_owned(old);
+            } else if (is_counted(element)) {
+                release(old, element);
+            }
             return;
         }
         const bool reject = ins.op == Op::VecRetainReject;
@@ -3166,6 +3220,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
             if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
             if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField ||
+                ins.op == Op::TextTrim || ins.op == Op::TextReplace ||
                 (ins.op == Op::LiveIo && ins.dst != none && function.slots.at(ins.dst) == Type::Text))
                 dynamic_text = true;
         }

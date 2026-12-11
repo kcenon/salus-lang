@@ -355,6 +355,17 @@ private:
             break;
         case K::Assign: {
             const Expr& target = e.args.front();
+            if (target.kind == K::Index) {
+                expr(target.args[0], Mode::Borrow);
+                expr(target.args[1], Mode::Borrow);
+                expr(e.args[1], Mode::Move);
+                if (!state_.live) return;
+                if (const auto place = place_of(target.args[0])) {
+                    require_writable(*place, target.pos);
+                    observe_parameter(*place, CaptureAccess::Mutate);
+                }
+                break;
+            }
             if (e.text != "=") expr(target, Mode::Borrow);
             expr(e.args[1], Mode::Move);
             if (!state_.live) return;

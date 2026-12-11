@@ -172,7 +172,9 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // 보호되지 않은 텍스트에 대한 순수 연산이다: text::field(str, str, i32) => str,
                      // text::field_count(str, str) => i32, text::byte_len(str) => i32 및
                      // text::contains_only(str, str) => bool.
-                     TextField, TextFieldCount, TextByteLen, TextContainsOnly, StringFrom,
+                     TextField, TextFieldCount, TextByteLen, TextContainsOnly,
+                     TextTrim, TextContains, TextStartsWith, TextEndsWith, TextReplace,
+                     TextParseI32Ok, TextParseI32, TextParseI64Ok, TextParseI64, StringFrom,
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.

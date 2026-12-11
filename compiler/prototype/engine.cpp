@@ -1102,7 +1102,13 @@ public:
                          iterations, expr.kind == Expr::Kind::Method && info.callee != nullptr, &t.text_loans,
                          info.builtin == Builtin::StringFrom || info.builtin == Builtin::TextField ||
                          info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
-                         info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::BoundedRangeFromStr ||
+                         info.builtin == Builtin::TextContainsOnly ||
+                         info.builtin == Builtin::TextTrim || info.builtin == Builtin::TextContains ||
+                         info.builtin == Builtin::TextStartsWith || info.builtin == Builtin::TextEndsWith ||
+                         info.builtin == Builtin::TextReplace ||
+                         info.builtin == Builtin::TextParseI32Ok || info.builtin == Builtin::TextParseI32 ||
+                         info.builtin == Builtin::TextParseI64Ok || info.builtin == Builtin::TextParseI64 ||
+                         info.builtin == Builtin::BoundedRangeFromStr ||
                          info.builtin == Builtin::Println ||
                          info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
                          info.callee && info.callee->borrowed_receiver(), writes_vector,
@@ -3622,7 +3628,10 @@ private:
 
     static bool text_observer(const std::string& path) {
         return path == "text::field" || path == "text::field_count" || path == "text::byte_len" ||
-            path == "text::contains_only";
+            path == "text::contains_only" || path == "text::trim" || path == "text::contains" ||
+            path == "text::starts_with" || path == "text::ends_with" || path == "text::replace" ||
+            path == "text::parse_i32_ok" || path == "text::parse_i32" ||
+            path == "text::parse_i64_ok" || path == "text::parse_i64";
     }
 
     bool borrows_call_arguments(const Expr& call) const {
@@ -6986,6 +6995,42 @@ private:
             params = {str};
             info.builtin = Builtin::TextByteLen;
             info.type = i32;
+        } else if (path == "text::trim") {
+            params = {str};
+            info.builtin = Builtin::TextTrim;
+            info.type = str;
+        } else if (path == "text::contains") {
+            params = {str, str};
+            info.builtin = Builtin::TextContains;
+            info.type = simple_type(Kind::Bool);
+        } else if (path == "text::starts_with") {
+            params = {str, str};
+            info.builtin = Builtin::TextStartsWith;
+            info.type = simple_type(Kind::Bool);
+        } else if (path == "text::ends_with") {
+            params = {str, str};
+            info.builtin = Builtin::TextEndsWith;
+            info.type = simple_type(Kind::Bool);
+        } else if (path == "text::replace") {
+            params = {str, str, str};
+            info.builtin = Builtin::TextReplace;
+            info.type = str;
+        } else if (path == "text::parse_i32_ok") {
+            params = {str};
+            info.builtin = Builtin::TextParseI32Ok;
+            info.type = simple_type(Kind::Bool);
+        } else if (path == "text::parse_i32") {
+            params = {str};
+            info.builtin = Builtin::TextParseI32;
+            info.type = i32;
+        } else if (path == "text::parse_i64_ok") {
+            params = {str};
+            info.builtin = Builtin::TextParseI64Ok;
+            info.type = simple_type(Kind::Bool);
+        } else if (path == "text::parse_i64") {
+            params = {str};
+            info.builtin = Builtin::TextParseI64;
+            info.type = simple_type(Kind::Int64);
         } else {
             params = {str, str};
             info.builtin = Builtin::TextContainsOnly;
@@ -7779,7 +7824,8 @@ private:
     Type check_assign(const Expr& e, const Scope& scope) {
         const Expr& target = e.args.front();
         const bool field = target.kind == Expr::Kind::Field;
-        const Expr& root = field_root(target);
+        const bool indexed = target.kind == Expr::Kind::Index;
+        const Expr& root = field_root(indexed ? target.args.front() : target);
         if (root.kind == Expr::Kind::Name) capture_contextual_none(root, scope);
         const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
         if (!binding && root.kind == Expr::Kind::Name && named_constant(root))
@@ -7790,16 +7836,26 @@ private:
         if (target.kind == Expr::Kind::Unary && target.text == "*")
             fail(target.pos, "E_TYPE", "assignment through `*` is not supported; `*` only reads a bool, i32, i64, "
                  "f32 or f64 binding of a pattern on a borrowed value");
-        if (!field && (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos))
+        if (!field && !indexed && (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos))
             fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
-        if (!field && binding && binding->closure_capture)
+        if (!field && !indexed && binding && binding->closure_capture)
             fail(target.pos, "E_TYPE", "reassignment of a captured binding is not supported");
         if (field && !(binding && (binding->exclusive_structure ||
                                  (binding->closure_capture && binding->is_mutable))))
             fail(target.pos, "E_TYPE", "field assignment requires a field of the &mut self receiver");
-        const Type expected = !field && e.text == "=" ? check_name(target, scope, false, nullptr, false) :
-                                                        check_expr(target, scope);
-        if (!field && !binding->is_mutable)
+        if (indexed) {
+            const Expr& seq_expr = target.args.front();
+            const Type seq_type = check_expr(seq_expr, scope);
+            if (!(seq_type.kind == Kind::Struct && seq_type.structure && seq_type.structure->vector_element))
+                fail(target.pos, "E_TYPE", "indexed assignment requires a mutable Vec<T>");
+            if (!binding || (!binding->is_mutable && !binding->exclusive_structure))
+                fail(target.pos, "E_TYPE", "cannot assign to element of immutable Vec; declare it with `var`");
+            if (in_contract_ && predicate_outer_->find(root.text) == binding)
+                fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
+        }
+        const Type expected = !field && !indexed && e.text == "=" ? check_name(target, scope, false, nullptr, false) :
+                                                                    check_expr(target, scope);
+        if (!field && !indexed && !binding->is_mutable)
             fail(target.pos, "E_TYPE", "cannot assign to immutable binding `" + target.text + "`; declare it with `var`");
         if (in_contract_ && predicate_outer_->find(root.text) == binding)
             fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
@@ -7807,11 +7863,11 @@ private:
             check_binary(e, scope, expected.kind == Kind::Int32, e.text.substr(0, 1), &expected);
         if (!actual.text_loans.empty())
             fail(e.args[1].pos, "E_BORROW", "assign a borrowed string to an immutable let binding");
-        const std::string label = "assignment to `" + target.text + "`";
+        const std::string label = indexed ? "indexed assignment" : "assignment to `" + target.text + "`";
         require_signature_type(expected, actual, e.pos, label);
         if (actual.kind == Kind::Number && actual.quantity && !expected.quantity)
             fail(e.pos, "E_UNIT", label + " would erase a dimensionless unit; declare the binding as f64[1]");
-        if (field) note_drops(expected, e.pos);
+        if (field || indexed) note_drops(expected, e.pos);
         return record(e, actual.kind == Kind::Never ? actual : void_type());
     }
 
@@ -9459,6 +9515,18 @@ private:
                 if (old.object) release(Owned{old.object, parent.children});
                 co_return Value{};
             }
+            if (target.kind == Expr::Kind::Index) {
+                const Value receiver = co_await borrow(target.args.front(), env);
+                const Value index = co_await eval(target.args[1], env);
+                auto& parent = *receiver.object;
+                parent.retain_gap.finish(parent.slots);
+                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
+                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
+                if (next.object) next.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots[static_cast<std::size_t>(index.integer)], std::move(next));
+                if (old.object) release(Owned{old.object, parent.children});
+                co_return Value{};
+            }
             Local& local = *env.find(target.text);
             if (next.object) {
                 // 기존 소멸자가 성공할 때까지 RHS를 임시값으로 등록된 상태로 유지한다.
@@ -9878,6 +9946,65 @@ private:
             const Value alphabet = co_await eval(e.args[1], env);
             Value v;
             v.boolean = text_contains_only(value.text, alphabet.text);
+            co_return v;
+        }
+        case Builtin::TextTrim: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.text = std::string(text_trim(value.text));
+            co_return v;
+        }
+        case Builtin::TextContains: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value needle = co_await eval(e.args[1], env);
+            Value v;
+            v.boolean = text_contains(value.text, needle.text);
+            co_return v;
+        }
+        case Builtin::TextStartsWith: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value prefix = co_await eval(e.args[1], env);
+            Value v;
+            v.boolean = text_starts_with(value.text, prefix.text);
+            co_return v;
+        }
+        case Builtin::TextEndsWith: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value suffix = co_await eval(e.args[1], env);
+            Value v;
+            v.boolean = text_ends_with(value.text, suffix.text);
+            co_return v;
+        }
+        case Builtin::TextReplace: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value from = co_await eval(e.args[1], env);
+            const Value to = co_await eval(e.args[2], env);
+            Value v;
+            v.text = text_replace(value.text, from.text, to.text);
+            co_return v;
+        }
+        case Builtin::TextParseI32Ok: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.boolean = text_parse_int_ok(value.text, 3);
+            co_return v;
+        }
+        case Builtin::TextParseI32: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.integer = static_cast<std::int32_t>(text_parse_int_value(value.text, 3));
+            co_return v;
+        }
+        case Builtin::TextParseI64Ok: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.boolean = text_parse_int_ok(value.text, 4);
+            co_return v;
+        }
+        case Builtin::TextParseI64: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.i64 = text_parse_int_value(value.text, 4);
             co_return v;
         }
         case Builtin::FromAbsolute: {
@@ -10719,6 +10846,18 @@ private:
                 auto& parent = *receiver.object;
                 if (next.object) next.object->owner = parent.children;
                 const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
+                if (old.object) release(Owned{old.object, parent.children});
+                return Value{};
+            }
+            if (target.kind == Expr::Kind::Index) {
+                const Value receiver = borrow_sync(target.args.front(), env);
+                const Value index = eval_sync(target.args[1], env);
+                auto& parent = *receiver.object;
+                parent.retain_gap.finish(parent.slots);
+                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
+                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
+                if (next.object) next.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots[static_cast<std::size_t>(index.integer)], std::move(next));
                 if (old.object) release(Owned{old.object, parent.children});
                 return Value{};
             }

@@ -80,9 +80,11 @@ enum class Op {
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     DevBreakpointIf, DevTrace, Supervise,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
-    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly, TextParseIntOk, TextParseIntValue, CodeValid,
+    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
+    TextTrim, TextContains, TextStartsWith, TextEndsWith, TextReplace,
+    TextParseIntOk, TextParseIntValue, CodeValid,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
-    VecLen, VecPush, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
+    VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는
