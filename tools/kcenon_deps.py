@@ -184,7 +184,74 @@ def _archive_link_flags(archive_path, force_load=False):
     return ["-Wl,--whole-archive", path_str, "-Wl,--no-whole-archive"]
 
 
-def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=False):
+def expand_adapters(raw_adapters):
+    if not raw_adapters:
+        return ["pool"]
+    expanded = []
+    seen = set()
+    for item in raw_adapters:
+        for token in item.split(","):
+            name = token.strip()
+            if not name:
+                continue
+            if name == "all":
+                for k in ADAPTER_SPECS:
+                    if k not in seen:
+                        seen.add(k)
+                        expanded.append(k)
+            elif name not in seen:
+                seen.add(name)
+                expanded.append(name)
+    return expanded or ["pool"]
+
+
+def _try_find_archive(build_dir, filename):
+    try:
+        return _find_archive(build_dir, filename)
+    except RuntimeError:
+        return None
+
+
+def _collect_link_args(adapters, build_dir):
+    link_args = []
+    built_archives = {}
+    seen_L = set()
+    for adapter_name in adapters:
+        spec = ADAPTER_SPECS[adapter_name]
+        adapter_a = _find_archive(build_dir, spec["adapter_archive"])
+        dep_as = [_find_archive(build_dir, d) for d in spec["dep_archives"]]
+        built_archives[adapter_name] = {
+            "adapter_archive": str(adapter_a),
+            "dep_archives": [str(p) for p in dep_as],
+        }
+        link_args.extend(_archive_link_flags(adapter_a, force_load=spec.get("override_weak", False)))
+        for dep_a in dep_as:
+            link_args.append(str(dep_a))
+        for extra in spec.get("extra_link_args", []):
+            link_args.append(extra)
+        if spec.get("openssl_link"):
+            for candidate in ("/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"):
+                if Path(candidate).is_dir():
+                    flag = f"-L{candidate}"
+                    if flag not in seen_L:
+                        seen_L.add(flag)
+                        link_args.append(flag)
+                    break
+            link_args.extend(["-lssl", "-lcrypto"])
+        if spec.get("icu_link"):
+            for candidate in ("/opt/homebrew/opt/icu4c/lib", "/usr/local/opt/icu4c/lib"):
+                if Path(candidate).is_dir():
+                    flag = f"-L{candidate}"
+                    if flag not in seen_L:
+                        seen_L.add(flag)
+                        link_args.append(flag)
+                    break
+            link_args.extend(["-licuuc", "-licudata"])
+    return built_archives, link_args
+
+
+def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=False, cached=False):
+    adapters = expand_adapters(adapters)
     needed_repos = []
     for adapter_name in adapters:
         if adapter_name not in ADAPTER_SPECS:
@@ -192,6 +259,29 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
         for repo_name in ADAPTER_SPECS[adapter_name]["repos"]:
             if repo_name not in needed_repos:
                 needed_repos.append(repo_name)
+
+    build_dir = Path(build_dir)
+    if cached and not do_fetch and build_dir.is_dir():
+        all_present = True
+        for adapter_name in adapters:
+            spec = ADAPTER_SPECS[adapter_name]
+            if _try_find_archive(build_dir, spec["adapter_archive"]) is None:
+                all_present = False
+                break
+            if any(_try_find_archive(build_dir, d) is None for d in spec["dep_archives"]):
+                all_present = False
+                break
+        if all_present:
+            built_archives, link_args = _collect_link_args(adapters, build_dir)
+            return {
+                "adapters": adapters,
+                "cache_dir": str(Path(cache_dir).resolve()),
+                "build_dir": str(build_dir.resolve()),
+                "fetched": {},
+                "cached": True,
+                "archives": built_archives,
+                "link_args": link_args,
+            }
 
     fetched = {}
     if do_fetch:
@@ -206,7 +296,6 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
                 sha = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=False).stdout.strip()
                 fetched[repo_name] = {"name": repo_name, "path": str(dest), "commit_sha": sha}
 
-    build_dir = Path(build_dir)
     build_dir.mkdir(parents=True, exist_ok=True)
     cmake_cmd = [
         "cmake",
@@ -233,39 +322,13 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
     if bld.returncode != 0:
         raise RuntimeError(f"cmake build failed:\n{bld.stdout}\n{bld.stderr}")
 
-    link_args = []
-    built_archives = {}
-    for adapter_name in adapters:
-        spec = ADAPTER_SPECS[adapter_name]
-        adapter_a = _find_archive(build_dir, spec["adapter_archive"])
-        dep_as = [_find_archive(build_dir, d) for d in spec["dep_archives"]]
-        built_archives[adapter_name] = {
-            "adapter_archive": str(adapter_a),
-            "dep_archives": [str(p) for p in dep_as],
-        }
-        link_args.extend(_archive_link_flags(adapter_a, force_load=spec.get("override_weak", False)))
-        for dep_a in dep_as:
-            link_args.append(str(dep_a))
-        for extra in spec.get("extra_link_args", []):
-            link_args.append(extra)
-        if spec.get("openssl_link"):
-            for candidate in ("/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"):
-                if Path(candidate).is_dir():
-                    link_args.append(f"-L{candidate}")
-                    break
-            link_args.extend(["-lssl", "-lcrypto"])
-        if spec.get("icu_link"):
-            for candidate in ("/opt/homebrew/opt/icu4c/lib", "/usr/local/opt/icu4c/lib"):
-                if Path(candidate).is_dir():
-                    link_args.append(f"-L{candidate}")
-                    break
-            link_args.extend(["-licuuc", "-licudata"])
-
+    built_archives, link_args = _collect_link_args(adapters, build_dir)
     return {
         "adapters": adapters,
         "cache_dir": str(Path(cache_dir).resolve()),
         "build_dir": str(build_dir.resolve()),
         "fetched": fetched,
+        "cached": False,
         "archives": built_archives,
         "link_args": link_args,
     }
@@ -280,6 +343,8 @@ def main(argv=None):
     parser.add_argument("--adapter", action="append", default=None, help="Adapter domain(s) to build (e.g. pool)")
     parser.add_argument("--fetch", action="store_true", help="Fetch selected repositories into --cache-dir")
     parser.add_argument("--build", action="store_true", help="Build selected --adapter static libraries via CMake")
+    parser.add_argument("--cached", action="store_true", help="Reuse already-built static archives when present")
+    parser.add_argument("--emit-link-args", action="store_true", help="Print resolved linker flags one per line (with --build)")
     parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE_DIR), help="Directory for kcenon repo checkouts")
     parser.add_argument("--build-dir", default=str(DEFAULT_BUILD_DIR), help="CMake build directory")
     args = parser.parse_args(argv)
@@ -288,9 +353,20 @@ def main(argv=None):
     resolved = resolve_repositories(manifest, ref_override=args.ref, use_release_ref=args.release)
 
     if args.build:
-        adapters = args.adapter or ["pool"]
-        result = build_adapters(adapters, args.cache_dir, args.build_dir, resolved, do_fetch=args.fetch)
-        print(json.dumps(result, indent=2))
+        adapters = expand_adapters(args.adapter)
+        result = build_adapters(
+            adapters,
+            args.cache_dir,
+            args.build_dir,
+            resolved,
+            do_fetch=args.fetch,
+            cached=args.cached,
+        )
+        if args.emit_link_args:
+            for flag in result["link_args"]:
+                print(flag)
+        else:
+            print(json.dumps(result, indent=2))
         return 0
 
     if args.fetch:

@@ -510,11 +510,19 @@ private:
     std::vector<Destroy> destructors_;
     void* handle_ = nullptr;
 };
+struct BuildBackendOptions {
+    std::string backend = "standalone"; // "standalone" or "kcenon"
+    std::vector<std::string> kcenon_adapters;
+    std::string kcenon_ref;
+    bool kcenon_release = false;
+};
+
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
                   const NativeRecording* recording = nullptr, bool release = false,
                   const std::string& target_triple = {}, const std::string& sysroot = {},
-                  const std::vector<std::string>& link_flags = {});
+                  const std::vector<std::string>& link_flags = {},
+                  const BuildBackendOptions& backend = {});
 
 struct NativeTestOutput { int status; std::string out, err; };
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
