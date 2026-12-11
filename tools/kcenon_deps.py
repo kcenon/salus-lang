@@ -28,6 +28,14 @@ ADAPTER_SPECS = {
         "dep_archives": ["lib/libthread_system.a"],
         "override_weak": True,
     },
+    "container": {
+        "repos": ["common_system", "container_system"],
+        "cmake_option": "SALUS_USE_KCENON_CONTAINER",
+        "target": "salus_rt_kcenon_container",
+        "adapter_archive": "libsalus_rt_kcenon_container.a",
+        "dep_archives": ["libcontainer_system.a"],
+        "override_weak": False,
+    },
 }
 
 
