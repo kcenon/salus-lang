@@ -18,6 +18,7 @@ set(SALUS_KCENON_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.salus-build/kcenon"
     CACHE PATH "Directory containing checked-out kcenon repositories")
 
 option(SALUS_USE_KCENON_THREAD "Build kcenon::thread pool C ABI adapter" OFF)
+option(SALUS_USE_KCENON_CONTAINER "Build kcenon::container framing C ABI adapter" OFF)
 
 # Always wire common_system if present (Tier 0 dependency for all kcenon adapters).
 set(_COMMON_DIR "${SALUS_KCENON_SRC_DIR}/common_system")
@@ -47,4 +48,26 @@ if(SALUS_USE_KCENON_THREAD)
     target_compile_definitions(salus_rt_kcenon_pool PRIVATE SALUS_USE_KCENON_THREAD=1)
     target_include_directories(salus_rt_kcenon_pool PRIVATE "${SALUS_ABI_DIR}")
     target_link_libraries(salus_rt_kcenon_pool PUBLIC thread_system)
+endif()
+
+if(SALUS_USE_KCENON_CONTAINER)
+    set(_CONTAINER_DIR "${SALUS_KCENON_SRC_DIR}/container_system")
+    if(NOT EXISTS "${_CONTAINER_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "container_system not found at ${_CONTAINER_DIR}. Run tools/kcenon_deps.py --fetch first.")
+    endif()
+    set(BUILD_CONTAINERSYSTEM_AS_SUBMODULE ON CACHE BOOL "" FORCE)
+    set(BUILD_WITH_COMMON_SYSTEM ON CACHE BOOL "" FORCE)
+    set(COMMON_SYSTEM_ROOT "${_COMMON_DIR}" CACHE PATH "" FORCE)
+    set(BUILD_CONTAINER_SAMPLES OFF CACHE BOOL "" FORCE)
+    set(BUILD_CONTAINER_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(CONTAINER_BUILD_INTEGRATION_TESTS OFF CACHE BOOL "" FORCE)
+    set(CONTAINER_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${_CONTAINER_DIR}" "${CMAKE_BINARY_DIR}/deps/container_system" EXCLUDE_FROM_ALL)
+
+    add_library(salus_rt_kcenon_container STATIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/kcenon_container_adapter.cpp"
+    )
+    target_compile_definitions(salus_rt_kcenon_container PRIVATE SALUS_USE_KCENON_CONTAINER=1)
+    target_include_directories(salus_rt_kcenon_container PRIVATE "${SALUS_ABI_DIR}")
+    target_link_libraries(salus_rt_kcenon_container PUBLIC container_system)
 endif()

@@ -86,6 +86,80 @@ export fn main() -> i32 {
 }
 """
 
+SALUS_KCENON_CONTAINER_PROGRAM = """
+module kcenon_container_live;
+import salus.framing;
+
+export fn main() -> i32 {
+    let backend: str = framing::backend_name();
+    if backend != "kcenon::container" {
+        return 10;
+    }
+
+    let h: i32 = framing::new_buf(128);
+    if h < 1 {
+        return 11;
+    }
+
+    let mllp_len: i32 = framing::mllp_encode(h, "MSH|^~\\\\&|HIS|HOSP|GW|HOSP|2026||ADT^A01|1|P|2.5");
+    if mllp_len < 10 {
+        return 12;
+    }
+    if framing::mllp_validate(h) != 0 {
+        return 13;
+    }
+    let decoded: str = framing::mllp_decode(h);
+    if decoded != "MSH|^~\\\\&|HIS|HOSP|GW|HOSP|2026||ADT^A01|1|P|2.5" {
+        return 14;
+    }
+
+    if framing::truncate(h, mllp_len - 1) != 0 {
+        return 15;
+    }
+    if framing::mllp_validate(h) != -3 {
+        return 16;
+    }
+
+    let pdu_len: i32 = framing::dicom_pdu_encode(h, framing::pdu_p_data_tf(), "DIMSE-C-STORE");
+    if pdu_len != 19 {
+        return 17;
+    }
+    if framing::dicom_pdu_type(h) != framing::pdu_p_data_tf() {
+        return 18;
+    }
+    if framing::dicom_pdu_payload_len(h) != 13 {
+        return 19;
+    }
+    if framing::dicom_pdu_payload_str(h) != "DIMSE-C-STORE" {
+        return 20;
+    }
+
+    let bad_type: i32 = framing::dicom_pdu_encode(h, 99, "bad");
+    if bad_type != -1 {
+        return 21;
+    }
+
+    let tiny: i32 = framing::new_buf(4);
+    if tiny < 1 {
+        return 22;
+    }
+    if framing::mllp_encode(tiny, "TOO_LONG") != -2 {
+        return 23;
+    }
+    if framing::free_buf(tiny) != 0 {
+        return 24;
+    }
+    if framing::free_buf(h) != 0 {
+        return 25;
+    }
+    if framing::free_buf(h) != -6 {
+        return 26;
+    }
+
+    return 0;
+}
+"""
+
 
 class KcenonLiveLinkTests(unittest.TestCase):
     def test_manifest_tracks_pacs_bridge_and_develop_default(self):
@@ -146,6 +220,37 @@ class KcenonLiveLinkTests(unittest.TestCase):
 
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"kcenon::thread binary failed (rc={run.returncode}):\n{run.stderr}")
+
+    def test_kcenon_container_framing_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_container.a"):
+            self.skipTest("kcenon container static library not built (run tools/kcenon_deps.py --fetch --build --adapter container)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "container"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 2)
+
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_container_") as tmp:
+            src = Path(tmp) / "main.sal"
+            exe = Path(tmp) / "kcenon_container_bin"
+            src.write_text(SALUS_KCENON_CONTAINER_PROGRAM, encoding="utf-8")
+
+            cmd = [str(BINARY), "build", "-o", str(exe)]
+            for arg in link_args:
+                cmd.extend(["--link-arg", arg])
+            cmd.append(str(src))
+            built = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"kcenon::container binary failed (rc={run.returncode}):\n{run.stderr}")
 
 
 if __name__ == "__main__":
