@@ -5,6 +5,7 @@
 #include "replay_fingerprint.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -153,8 +154,33 @@ private:
         entry_.standard_geometry = index;
     }
 
+    static std::optional<fs::path> resolve_stdlib_file(const std::string& name, const std::optional<fs::path>& root) {
+        if (!name.starts_with("salus.")) return std::nullopt;
+        const fs::path rel = relative_file(name);
+        if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
+            const fs::path candidate = fs::path(env_dir) / rel;
+            std::error_code ec;
+            if (fs::is_regular_file(candidate, ec)) return candidate;
+        }
+        std::vector<fs::path> starts;
+        if (root) starts.push_back(*root);
+        std::error_code ec;
+        starts.push_back(fs::current_path(ec));
+        for (const fs::path& start : starts) {
+            if (start.empty()) continue;
+            fs::path cur = start;
+            for (int depth = 0; depth < 8; ++depth) {
+                const fs::path candidate = cur / "stdlib" / rel;
+                if (fs::is_regular_file(candidate, ec)) return candidate;
+                if (!cur.has_parent_path() || cur.parent_path() == cur) break;
+                cur = cur.parent_path();
+            }
+        }
+        return std::nullopt;
+    }
+
     void require_root(const Import& imported) const {
-        if (!root_)
+        if (!root_ && (doc_omissions_ || !resolve_stdlib_file(imported.name, root_)))
             fail(imported.pos, "E_MODULE_UNSUPPORTED",
                  "a source read from standard input under a name without a directory has no module "
                  "directory, so local module `" + imported.name + "` cannot be loaded; name the buffer by its saved "
@@ -271,7 +297,10 @@ private:
         const auto found = doc_modules_->find(name);
         return found == doc_modules_->end() ? nullptr : &found->second;
     }
-    bool is_provided(const std::string& name) const { return is_prelude(name) || doc_module(name); }
+    bool is_provided(const std::string& name) const {
+        return is_prelude(name) || doc_module(name) ||
+               (!doc_omissions_ && resolve_stdlib_file(name, root_).has_value());
+    }
     bool is_unavailable_library(const std::string& name) const {
         return is_library_import(name) && name != standard_geometry_module && !is_provided(name);
     }
@@ -326,7 +355,15 @@ private:
     std::string source_path(const std::string& name) const {
         if (is_prelude(name)) return prelude_->path;
         if (const auto* fixture = doc_module(name)) return fixture->path;
-        return (*root_ / relative_file(name)).string();
+        std::error_code ec;
+        if (root_) {
+            const fs::path local = *root_ / relative_file(name);
+            if (fs::is_regular_file(local, ec)) return local.string();
+        }
+        if (!doc_omissions_) {
+            if (const auto std_file = resolve_stdlib_file(name, root_)) return std_file->string();
+        }
+        return root_ ? (*root_ / relative_file(name)).string() : relative_file(name).string();
     }
 
     void visit(std::uint32_t index) {

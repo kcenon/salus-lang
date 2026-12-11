@@ -6902,6 +6902,9 @@ private:
     }
 
     std::optional<Type> check_live_call(const Expr& e, const std::string& path, const Scope& scope) {
+        if (const auto sep = path.find("::"); sep != std::string::npos &&
+            imported_module(path.substr(0, sep), path, e.pos))
+            return std::nullopt;
         using enum Kind;
         using L = live_io::Op;
         struct LiveCall {
@@ -6930,10 +6933,13 @@ private:
             {"bytes::clear", L::BytesClear, Void, {Bytes}},
             {"bytes::drop", L::BytesClear, Void, {Bytes}, true},
             {"tcp::listen_loopback_plaintext", L::Listen, TcpListener, {Int32}},
+            {"tcp::listen_addr", L::ListenAddr, TcpListener, {Text, Int32}},
             {"tcp::port", L::Port, Int32, {TcpListener}},
             {"tcp::accept", L::Accept, TcpStream, {TcpListener, Int32}},
             {"tcp::connect_loopback_plaintext", L::Connect, TcpStream, {Int32, Int32}},
             {"tcp::try_connect_loopback_plaintext", L::TryConnect, TcpStream, {Int32, Int32}},
+            {"tcp::connect_addr", L::ConnectAddr, TcpStream, {Text, Int32, Int32}},
+            {"tcp::try_connect_addr", L::TryConnectAddr, TcpStream, {Text, Int32, Int32}},
             {"tcp::connect_status", L::ConnectStatus, Int32, {TcpStream}},
             {"tcp::read", L::Read, Int32, {TcpStream, Bytes, Int32, Int32}},
             {"tcp::write", L::Write, Int32, {TcpStream, Bytes, Int32}},
