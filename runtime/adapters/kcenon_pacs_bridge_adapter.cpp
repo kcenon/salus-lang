@@ -18,7 +18,13 @@
 #include <kcenon/pacs/core/dicom_tag.h>
 #include <kcenon/pacs/encoding/transfer_syntax.h>
 #include <kcenon/pacs/encoding/vr_type.h>
+#include <kcenon/pacs/network/association.h>
+#include <kcenon/pacs/network/dicom_server.h>
+#include <kcenon/pacs/network/dimse/dimse_message.h>
+#include <kcenon/pacs/services/verification_scp.h>
+#include <pacs/bridge/mapping/hl7_dicom_mapper.h>
 
+#include <chrono>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -32,6 +38,17 @@
 namespace {
 
 constexpr std::size_t kMaxDatasets = 128;
+constexpr std::size_t kMaxServers = 16;
+
+struct ServerRegistry {
+    std::mutex mu;
+    std::vector<std::unique_ptr<kcenon::pacs::network::dicom_server>> slots{kMaxServers};
+};
+
+ServerRegistry& server_registry() {
+    static ServerRegistry reg;
+    return reg;
+}
 
 struct PacsSlot {
     std::mutex mu;
@@ -92,22 +109,6 @@ bool parse_vr(const char* vr, kcenon::pacs::encoding::vr_type& out_vr) noexcept 
     if (s == "UR") { out_vr = vr_type::UR; return true; }
     if (s == "UT") { out_vr = vr_type::UT; return true; }
     return false;
-}
-
-std::string get_hl7_field(const std::string& seg, std::size_t idx) {
-    std::size_t cur = 0;
-    std::size_t pos = 0;
-    while (pos <= seg.size()) {
-        const std::size_t bar = seg.find('|', pos);
-        const std::size_t end = (bar == std::string::npos) ? seg.size() : bar;
-        if (cur == idx) {
-            return seg.substr(pos, end - pos);
-        }
-        if (bar == std::string::npos) break;
-        pos = bar + 1;
-        ++cur;
-    }
-    return {};
 }
 
 } // namespace
@@ -265,28 +266,45 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
     auto slot = lookup_slot(dst_dicom_handle);
     if (!slot) return SALUS_PACS_ERR_NOT_FOUND;
     try {
-        std::string text(hl7_orm);
+        // Normalize LF line endings to HL7 CR (\r) for strict pacs_bridge HL7 parser
+        std::string normalized;
+        normalized.reserve(std::strlen(hl7_orm));
+        for (const char* p = hl7_orm; *p; ++p) {
+            if (*p == '\n') {
+                if (normalized.empty() || normalized.back() != '\r') normalized.push_back('\r');
+            } else {
+                normalized.push_back(*p);
+            }
+        }
+
+        auto parsed = pacs::bridge::hl7::hl7_message::parse(normalized);
+        if (!parsed) return SALUS_PACS_ERR_INVALID;
+
+        pacs::bridge::mapping::hl7_dicom_mapper mapper;
+        auto mapped = mapper.to_mwl(parsed.value());
+
         std::string pid_id;
         std::string pid_name;
         std::string accession;
         std::string modality;
 
-        std::size_t pos = 0;
-        while (pos < text.size()) {
-            std::size_t end = text.find_first_of("\r\n", pos);
-            if (end == std::string::npos) end = text.size();
-            const std::string seg = text.substr(pos, end - pos);
-            if (seg.rfind("PID|", 0) == 0) {
-                pid_id = get_hl7_field(seg, 3);
-                pid_name = get_hl7_field(seg, 5);
-            } else if (seg.rfind("OBR|", 0) == 0) {
-                accession = get_hl7_field(seg, 3);
-                modality = get_hl7_field(seg, 24);
-                if (modality.empty()) modality = get_hl7_field(seg, 4);
+        if (mapped.is_ok()) {
+            const auto& mwl = mapped.value();
+            pid_id = mwl.patient.patient_id;
+            pid_name = mwl.patient.patient_name;
+            accession = mwl.imaging_service_request.accession_number;
+            if (!mwl.scheduled_steps.empty()) {
+                modality = mwl.scheduled_steps.front().modality;
             }
-            pos = end + 1;
-            while (pos < text.size() && (text[pos] == '\r' || text[pos] == '\n')) ++pos;
         }
+
+        // Fall back to direct pacs_bridge parsed segments for optional fields
+        if (pid_id.empty()) pid_id = std::string(parsed.value().get_value("PID.3.1"));
+        if (pid_name.empty()) pid_name = std::string(parsed.value().get_value("PID.5"));
+        if (accession.empty()) accession = std::string(parsed.value().get_value("OBR.3.1"));
+        if (modality.empty()) modality = std::string(parsed.value().get_value("OBR.24.1"));
+        if (modality.empty()) modality = std::string(parsed.value().get_value("OBR.4.1"));
+
         if (pid_id.empty() || pid_name.empty()) return SALUS_PACS_ERR_INVALID;
 
         std::lock_guard<std::mutex> lock(slot->mu);
@@ -303,6 +321,101 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         return SALUS_PACS_OK;
     } catch (...) {
         return SALUS_PACS_ERR_INVALID;
+    }
+}
+
+int32_t salus_rt_dimse_echo_scp_start(const char* ae_title, int32_t port) {
+    if (!ae_title || !*ae_title || port <= 0 || port > 65535) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    try {
+        kcenon::pacs::network::server_config cfg;
+        cfg.ae_title = ae_title;
+        cfg.port = static_cast<uint16_t>(port);
+        cfg.max_associations = 16;
+
+        auto server = std::make_unique<kcenon::pacs::network::dicom_server>(cfg);
+        server->register_service(std::make_unique<kcenon::pacs::services::verification_scp>());
+        auto started = server->start();
+        if (started.is_err()) return SALUS_PACS_ERR_IO;
+
+        auto& reg = server_registry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        for (std::size_t i = 0; i < reg.slots.size(); ++i) {
+            if (!reg.slots[i]) {
+                reg.slots[i] = std::move(server);
+                return static_cast<int32_t>(i + 1);
+            }
+        }
+        server->stop(std::chrono::seconds{2});
+        return SALUS_PACS_ERR_FULL;
+    } catch (...) {
+        return SALUS_PACS_ERR_IO;
+    }
+}
+
+int32_t salus_rt_dimse_echo_scp_stop(int32_t server_handle) {
+    if (server_handle < 1 || static_cast<std::size_t>(server_handle) > kMaxServers) {
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    try {
+        std::unique_ptr<kcenon::pacs::network::dicom_server> server;
+        {
+            auto& reg = server_registry();
+            std::lock_guard<std::mutex> lock(reg.mu);
+            const auto idx = static_cast<std::size_t>(server_handle - 1);
+            if (!reg.slots[idx]) return SALUS_PACS_ERR_NOT_FOUND;
+            server = std::move(reg.slots[idx]);
+        }
+        server->stop(std::chrono::seconds{5});
+        return SALUS_PACS_OK;
+    } catch (...) {
+        return SALUS_PACS_ERR_IO;
+    }
+}
+
+int32_t salus_rt_dimse_c_echo(const char* host, int32_t port,
+                              const char* calling_ae, const char* called_ae,
+                              int32_t timeout_ms) {
+    if (!host || !*host || !calling_ae || !*calling_ae || !called_ae || !*called_ae ||
+        port <= 0 || port > 65535 || timeout_ms <= 0) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    try {
+        using namespace kcenon::pacs::network;
+        const auto timeout = std::chrono::milliseconds{timeout_ms};
+
+        association_config cfg;
+        cfg.calling_ae_title = calling_ae;
+        cfg.called_ae_title = called_ae;
+        cfg.proposed_contexts.emplace_back(
+            uint8_t{1},
+            std::string{kcenon::pacs::services::verification_sop_class_uid},
+            std::vector<std::string>{"1.2.840.10008.1.2.1", "1.2.840.10008.1.2"});
+
+        auto conn = association::connect(host, static_cast<uint16_t>(port), cfg, timeout);
+        if (conn.is_err()) return SALUS_PACS_ERR_IO;
+
+        auto& assoc = conn.value();
+        auto rq = dimse::make_c_echo_rq(1, kcenon::pacs::services::verification_sop_class_uid);
+        auto sent = assoc.send_dimse(1, rq);
+        if (sent.is_err()) {
+            (void)assoc.release(timeout);
+            return SALUS_PACS_ERR_IO;
+        }
+
+        auto rsp = assoc.receive_dimse(timeout);
+        (void)assoc.release(timeout);
+        if (rsp.is_err()) return SALUS_PACS_ERR_IO;
+
+        const auto& msg = rsp.value().second;
+        if (msg.command() != dimse::command_field::c_echo_rsp ||
+            msg.status() != dimse::status_success) {
+            return SALUS_PACS_ERR_IO;
+        }
+        return SALUS_PACS_OK;
+    } catch (...) {
+        return SALUS_PACS_ERR_IO;
     }
 }
 

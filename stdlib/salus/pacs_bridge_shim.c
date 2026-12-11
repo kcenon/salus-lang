@@ -283,3 +283,25 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
     salus_rt_dicom_set_tag(dst_dicom_handle, "00080060", "CS", modality);
     return SALUS_PACS_OK;
 }
+
+int32_t salus_rt_dimse_echo_scp_start(const char* ae_title, int32_t port) {
+    (void)ae_title;
+    (void)port;
+    return SALUS_PACS_ERR_IO;
+}
+
+int32_t salus_rt_dimse_echo_scp_stop(int32_t server_handle) {
+    (void)server_handle;
+    return SALUS_PACS_ERR_INVALID;
+}
+
+int32_t salus_rt_dimse_c_echo(const char* host, int32_t port,
+                              const char* calling_ae, const char* called_ae,
+                              int32_t timeout_ms) {
+    (void)host;
+    (void)port;
+    (void)calling_ae;
+    (void)called_ae;
+    (void)timeout_ms;
+    return SALUS_PACS_ERR_IO;
+}
