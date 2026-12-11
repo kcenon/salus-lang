@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -111,8 +112,10 @@ class NativeLspTests(unittest.TestCase):
         caps = by_id[1]["result"]["capabilities"]
         self.assertTrue(caps["hoverProvider"])
         self.assertTrue(caps["definitionProvider"])
+        self.assertTrue(caps["referencesProvider"])
         self.assertTrue(caps["documentSymbolProvider"])
         self.assertTrue(caps["documentFormattingProvider"])
+        self.assertIn("triggerCharacters", caps["completionProvider"])
 
         # 2) documentSymbol includes double_it, main, and dose
         sym_names = {s["name"] for s in by_id[2]["result"]}
@@ -146,6 +149,145 @@ class NativeLspTests(unittest.TestCase):
 
         # 7) shutdown returns null
         self.assertIsNone(by_id[6]["result"])
+
+    def test_lsp_completion_references_and_cross_file_definition(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            helper_path = root / "helper.sal"
+            main_path = root / "main.sal"
+            helper_path.write_text(
+                "module helper;\n"
+                "\n"
+                "fn secret_fn() -> i32 { 1 }\n"
+                "\n"
+                "export fn add(a: i32, b: i32) -> i32 { a + b }\n"
+                "export const FACTOR: i32 = 10;\n",
+                encoding="utf-8",
+            )
+            main_src = (
+                "module app;\n"
+                "import helper;\n"
+                "\n"
+                "export fn main() -> i32 {\n"
+                "    let total: i32 = helper::add(20, 22);\n"
+                "    let doubled: i32 = total + total;\n"
+                "    return doubled;\n"
+                "}\n"
+            )
+            main_path.write_text(main_src, encoding="utf-8")
+            main_uri = main_path.as_uri()
+            helper_uri = helper_path.as_uri()
+
+            # Mid-edit buffer with incomplete `helper::` and `import salus.` lines
+            edit_src = (
+                "module app;\n"
+                "import helper;\n"
+                "import salus.ht\n"
+                "\n"
+                "export fn main() -> i32 {\n"
+                "    let x: i32 = helper::a\n"
+                "    return tot\n"
+                "}\n"
+            )
+
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}},
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {"textDocument": {"uri": main_uri, "languageId": "salus", "version": 1, "text": main_src}},
+                },
+                # Cross-file definition on `helper::add` (line 4, col 30)
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "textDocument/definition",
+                    "params": {"textDocument": {"uri": main_uri}, "position": {"line": 4, "character": 30}},
+                },
+                # References on `total` (line 5, col 25) with includeDeclaration=true
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "textDocument/references",
+                    "params": {
+                        "textDocument": {"uri": main_uri},
+                        "position": {"line": 5, "character": 25},
+                        "context": {"includeDeclaration": True},
+                    },
+                },
+                # References on `total` with includeDeclaration=false
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "textDocument/references",
+                    "params": {
+                        "textDocument": {"uri": main_uri},
+                        "position": {"line": 5, "character": 25},
+                        "context": {"includeDeclaration": False},
+                    },
+                },
+                # General completion for prefix `tot` on valid buffer
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": main_uri}, "position": {"line": 5, "character": 26}},
+                },
+                # Switch to mid-edit buffer for `import salus.ht` and `helper::a`
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didChange",
+                    "params": {"textDocument": {"uri": main_uri, "version": 2}, "contentChanges": [{"text": edit_src}]},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": main_uri}, "position": {"line": 2, "character": 15}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "textDocument/completion",
+                    "params": {"textDocument": {"uri": main_uri}, "position": {"line": 5, "character": 26}},
+                },
+                {"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+
+            proc = subprocess.run(
+                [str(SALUS), "lsp"],
+                input=b"".join(_frame(m) for m in requests),
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr:\n{proc.stderr.decode('utf-8', errors='replace')}")
+            by_id = {m["id"]: m for m in _read_messages(proc.stdout) if "id" in m}
+
+            # Cross-file definition jumps to helper.sal line 4 (`export fn add`)
+            defn = by_id[2]["result"]
+            self.assertIsNotNone(defn)
+            self.assertEqual(defn["uri"], helper_uri)
+            self.assertEqual(defn["range"]["start"]["line"], 4)
+
+            # References with and without declaration
+            refs_all = by_id[3]["result"]
+            refs_uses = by_id[4]["result"]
+            self.assertEqual(len(refs_all), 3)
+            self.assertEqual(len(refs_uses), 2)
+
+            # General completion includes local symbol `total`
+            gen_labels = {item["label"] for item in by_id[5]["result"]}
+            self.assertIn("total", gen_labels)
+
+            # `import salus.ht` suggests `http`
+            std_labels = {item["label"] for item in by_id[6]["result"]}
+            self.assertIn("http", std_labels)
+
+            # `helper::a` suggests exported `add` and NOT private `secret_fn`
+            mod_labels = {item["label"] for item in by_id[7]["result"]}
+            self.assertIn("add", mod_labels)
+            self.assertNotIn("secret_fn", mod_labels)
 
 
 if __name__ == "__main__":

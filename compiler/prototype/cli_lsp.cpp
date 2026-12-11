@@ -14,6 +14,7 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -309,6 +310,270 @@ std::optional<std::filesystem::path> module_root_for(std::string_view uri) {
     return std::nullopt;
 }
 
+std::string path_to_uri(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto abs = std::filesystem::weakly_canonical(path, ec);
+    const std::string raw = ec ? path.string() : abs.string();
+    std::string out = "file://";
+    for (unsigned char c : raw) {
+        if (c == ' ') out += "%20";
+        else out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
+bool is_ident_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+
+std::string line_at(const std::string& text, std::int64_t target_line) {
+    if (target_line < 0) return {};
+    std::int64_t cur = 0;
+    std::size_t start = 0;
+    while (cur < target_line && start < text.size()) {
+        const auto nl = text.find('\n', start);
+        if (nl == std::string::npos) return {};
+        start = nl + 1;
+        ++cur;
+    }
+    if (cur != target_line) return {};
+    const auto end = text.find('\n', start);
+    std::string line = end == std::string::npos ? text.substr(start) : text.substr(start, end - start);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return line;
+}
+
+std::unordered_map<std::string, std::string> parse_import_aliases(const std::string& text) {
+    std::unordered_map<std::string, std::string> aliases;
+    std::istringstream iss(text);
+    std::string line;
+    while (std::getline(iss, line)) {
+        const auto first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos) continue;
+        std::string_view sv(line.data() + first, line.size() - first);
+        if (!sv.starts_with("import ") && !sv.starts_with("import\t")) continue;
+        sv.remove_prefix(6);
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+        const auto semi = sv.find(';');
+        if (semi != std::string_view::npos) sv = sv.substr(0, semi);
+        std::size_t mod_end = 0;
+        while (mod_end < sv.size() && (is_ident_char(sv[mod_end]) || sv[mod_end] == '.')) ++mod_end;
+        if (mod_end == 0) continue;
+        const std::string mod(sv.substr(0, mod_end));
+        std::string alias = mod;
+        if (const auto dot = mod.rfind('.'); dot != std::string::npos) alias = mod.substr(dot + 1);
+        std::string_view rest = sv.substr(mod_end);
+        while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) rest.remove_prefix(1);
+        if (rest.starts_with("as ") || rest.starts_with("as\t")) {
+            rest.remove_prefix(2);
+            while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) rest.remove_prefix(1);
+            std::size_t aend = 0;
+            while (aend < rest.size() && is_ident_char(rest[aend])) ++aend;
+            if (aend > 0) alias = std::string(rest.substr(0, aend));
+        }
+        aliases[alias] = mod;
+    }
+    return aliases;
+}
+
+std::optional<salus::modules::File> resolve_imported_module(const std::string& mod_name,
+                                                            const std::optional<std::filesystem::path>& root) {
+    try {
+        const std::string probe_src = "module _lsp_probe;\nimport " + mod_name + ";\nfn main() -> i32 { 0 }\n";
+        salus::Program probe = salus::parse(probe_src);
+        std::vector<salus::modules::File> files{{"<lsp_probe>", probe_src, {}}};
+        salus::modules::link(probe, root, files);
+        for (std::size_t i = 1; i < files.size(); ++i) {
+            if (files[i].module == mod_name) return files[i];
+        }
+        if (files.size() > 1) return files[1];
+    } catch (...) {
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::pair<std::string, std::string>> qualified_ident_at(const std::string& text,
+                                                                      std::int64_t line_idx,
+                                                                      std::int64_t ch_idx) {
+    const std::string line = line_at(text, line_idx);
+    if (line.empty() || ch_idx < 0) return std::nullopt;
+    std::size_t col = std::min<std::size_t>(static_cast<std::size_t>(ch_idx), line.size());
+    if (col == line.size() && col > 0) --col;
+    std::size_t start = col;
+    while (start > 0 && (is_ident_char(line[start - 1]) || line[start - 1] == ':')) --start;
+    std::size_t end = col;
+    while (end < line.size() && (is_ident_char(line[end]) || line[end] == ':')) ++end;
+    const std::string token = line.substr(start, end - start);
+    const auto sep = token.find("::");
+    if (sep == std::string::npos || sep == 0 || sep + 2 >= token.size()) return std::nullopt;
+    return std::make_pair(token.substr(0, sep), token.substr(sep + 2));
+}
+
+std::string make_completion_item(const std::string& label, int kind, const std::string& detail = {}) {
+    std::string out = "{\"label\":" + salus::editor::json_quoted(label) + ",\"kind\":" + std::to_string(kind);
+    if (!detail.empty()) out += ",\"detail\":" + salus::editor::json_quoted(detail);
+    out.push_back('}');
+    return out;
+}
+
+bool starts_with_icase(std::string_view text, std::string_view prefix) {
+    if (prefix.size() > text.size()) return false;
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(text[i])) !=
+            std::tolower(static_cast<unsigned char>(prefix[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string inspect_document_json(const std::string& text, const std::optional<std::filesystem::path>& root);
+
+std::string build_completions(const std::string& uri, const std::string& text, std::int64_t line_idx,
+                              std::int64_t ch_idx) {
+    const std::string line = line_at(text, line_idx);
+    const std::size_t col = ch_idx < 0 ? 0 : std::min<std::size_t>(static_cast<std::size_t>(ch_idx), line.size());
+    std::size_t word_start = col;
+    while (word_start > 0 && is_ident_char(line[word_start - 1])) --word_start;
+    const std::string prefix = line.substr(word_start, col - word_start);
+
+    std::vector<std::string> items;
+    std::set<std::string> seen;
+    auto push = [&](const std::string& label, int kind, const std::string& detail = {}) {
+        if (!starts_with_icase(label, prefix)) return;
+        if (!seen.insert(label).second) return;
+        items.push_back(make_completion_item(label, kind, detail));
+    };
+
+    // Case 1: `import salus.<prefix>`
+    const std::string before = line.substr(0, word_start);
+    if (before.find("import") != std::string::npos && before.ends_with("salus.")) {
+        static const char* kStdlibMods[] = {
+            "http", "tls", "pool", "framing", "db", "obs", "pacs",
+            "dicom", "hl7", "fhir", "net", "json", "text", "codec", "datetime",
+        };
+        for (const char* m : kStdlibMods) push(m, 9, std::string("salus.") + m);
+    } else if (word_start >= 2 && line[word_start - 1] == ':' && line[word_start - 2] == ':') {
+        // Case 2: `<qualifier>::<prefix>`
+        std::size_t qend = word_start - 2;
+        std::size_t qstart = qend;
+        while (qstart > 0 && is_ident_char(line[qstart - 1])) --qstart;
+        const std::string qualifier = line.substr(qstart, qend - qstart);
+        if (qualifier == "io") {
+            push("println", 3, "fn println(v) -> void");
+            push("print", 3, "fn print(v) -> void");
+            push("read_line", 3, "fn read_line() -> String");
+        } else if (qualifier == "env") {
+            push("get", 3, "fn get(name: str) -> Option<String>");
+            push("args", 3, "fn args() -> Vec<String>");
+        } else if (qualifier == "fs") {
+            push("read_text", 3, "fn read_text(path: str) -> Result<String, str>");
+            push("write_text", 3, "fn write_text(path: str, content: str) -> Result<void, str>");
+            push("exists", 3, "fn exists(path: str) -> bool");
+        } else if (qualifier == "time") {
+            push("now_ms", 3, "fn now_ms() -> i64");
+            push("sleep_ms", 3, "fn sleep_ms(ms: i64) -> void");
+        } else if (!qualifier.empty()) {
+            const auto aliases = parse_import_aliases(text);
+            if (const auto it = aliases.find(qualifier); it != aliases.end()) {
+                if (const auto file = resolve_imported_module(it->second, module_root_for(uri))) {
+                    try {
+                        const salus::Program target = salus::parse(file->text);
+                        for (const auto& fn : target.functions) {
+                            if (!fn.exported) continue;
+                            std::string sig = "fn " + fn.name + "(";
+                            for (std::size_t i = 0; i < fn.params.size(); ++i) {
+                                if (i) sig += ", ";
+                                sig += fn.params[i].name + ": " + fn.params[i].type.name;
+                            }
+                            sig += ") -> " + fn.result.name;
+                            push(fn.name, 3, sig);
+                        }
+                        for (const auto& st : target.structures) {
+                            if (!st.exported) continue;
+                            push(st.name, st.variants ? 13 : 22, (st.variants ? "enum " : "struct ") + st.name);
+                        }
+                        for (const auto& c : target.constants) {
+                            if (!c.exported) continue;
+                            push(c.name, 21, "const " + c.name + ": " + c.type.name);
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
+        }
+    } else {
+        // Case 3: Document symbols + keywords + primitive types
+        const auto inspected = JsonParser(inspect_document_json(text, module_root_for(uri))).parse();
+        if (inspected && inspected->get("symbols")) {
+            for (const auto& sym : inspected->get("symbols")->as_array()) {
+                const std::string name = sym.get("name") ? sym.get("name")->as_string() : "";
+                if (name.empty()) continue;
+                const int kind = sym.get("kind") ? static_cast<int>(sym.get("kind")->as_int(6)) : 6;
+                const std::string detail = sym.get("detail") ? sym.get("detail")->as_string() : "";
+                push(name, kind == 12 ? 3 : kind == 23 ? 22 : kind == 10 ? 13 : 6, detail);
+            }
+        }
+        static const char* kKeywords[] = {
+            "fn", "let", "var", "const", "struct", "enum", "export", "import", "module",
+            "return", "if", "else", "while", "for", "in", "match", "async", "await",
+            "pre", "post", "assert", "true", "false", "Some", "None", "Ok", "Err",
+        };
+        for (const char* kw : kKeywords) push(kw, 14, "keyword");
+        static const char* kTypes[] = {
+            "i32", "i64", "u8", "u16", "u32", "f32", "f64", "bool", "str", "String",
+            "void", "Vec", "Option", "Result", "Map",
+        };
+        for (const char* ty : kTypes) push(ty, 25, "type");
+    }
+
+    std::string out = "[";
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i) out.push_back(',');
+        out += items[i];
+    }
+    out.push_back(']');
+    return out;
+}
+
+std::optional<std::string> resolve_cross_file_definition(const std::string& uri, const std::string& text,
+                                                         std::int64_t line_idx, std::int64_t ch_idx) {
+    const auto qual = qualified_ident_at(text, line_idx, ch_idx);
+    if (!qual) return std::nullopt;
+    const auto aliases = parse_import_aliases(text);
+    const auto it = aliases.find(qual->first);
+    if (it == aliases.end()) return std::nullopt;
+    const auto file = resolve_imported_module(it->second, module_root_for(uri));
+    if (!file || file->path.empty()) return std::nullopt;
+    try {
+        const salus::Program target = salus::parse(file->text);
+        std::optional<salus::Position> found;
+        for (const auto& fn : target.functions) {
+            if (fn.name == qual->second) { found = fn.pos; break; }
+        }
+        if (!found) {
+            for (const auto& st : target.structures) {
+                if (st.name == qual->second) { found = st.pos; break; }
+            }
+        }
+        if (!found) {
+            for (const auto& c : target.constants) {
+                if (c.name == qual->second) { found = c.pos; break; }
+            }
+        }
+        if (!found) return std::nullopt;
+        const int ln = std::max(0, found->line - 1);
+        const int col = std::max(0, found->column - 1);
+        return "{\"uri\":" + salus::editor::json_quoted(path_to_uri(file->path)) +
+               ",\"range\":{\"start\":{\"line\":" + std::to_string(ln) + ",\"character\":" + std::to_string(col) +
+               "},\"end\":{\"line\":" + std::to_string(ln) + ",\"character\":" +
+               std::to_string(col + static_cast<int>(qual->second.size())) + "}}}";
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 std::string inspect_document_json(const std::string& text, const std::optional<std::filesystem::path>& root) {
     std::ostringstream os;
     try {
@@ -384,9 +649,10 @@ int run_lsp(std::istream& in, std::ostream& out) {
         if (method == "initialize") {
             const std::string caps =
                 "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,"
-                "\"definitionProvider\":true,\"documentSymbolProvider\":true,"
-                "\"documentFormattingProvider\":true},"
-                "\"serverInfo\":{\"name\":\"salus-lsp\",\"version\":\"0.1.0\"}}";
+                "\"definitionProvider\":true,\"referencesProvider\":true,"
+                "\"documentSymbolProvider\":true,\"documentFormattingProvider\":true,"
+                "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},"
+                "\"serverInfo\":{\"name\":\"salus-lsp\",\"version\":\"0.2.0\"}}";
             if (id) send_response(out, *id, caps);
         } else if (method == "shutdown") {
             shutdown_requested = true;
@@ -473,6 +739,88 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                 }
                             }
                             break;
+                        }
+                    }
+                    if (method == "textDocument/definition" && result == "null") {
+                        if (const auto cross = resolve_cross_file_definition(uri, it->second, line, ch)) {
+                            result = *cross;
+                        }
+                    }
+                }
+            }
+            send_response(out, *id, result);
+        } else if (method == "textDocument/completion" && id) {
+            std::string result = "[]";
+            if (params && params->get("textDocument") && params->get("position")) {
+                const std::string uri = params->get("textDocument")->get("uri")
+                                            ? params->get("textDocument")->get("uri")->as_string()
+                                            : "";
+                const auto* pos = params->get("position");
+                const auto line = pos->get("line") ? pos->get("line")->as_int() : 0;
+                const auto ch = pos->get("character") ? pos->get("character")->as_int() : 0;
+                if (const auto it = docs.find(uri); it != docs.end()) {
+                    result = build_completions(uri, it->second, line, ch);
+                }
+            }
+            send_response(out, *id, result);
+        } else if (method == "textDocument/references" && id) {
+            std::string result = "[]";
+            if (params && params->get("textDocument") && params->get("position")) {
+                const std::string uri = params->get("textDocument")->get("uri")
+                                            ? params->get("textDocument")->get("uri")->as_string()
+                                            : "";
+                const auto* pos = params->get("position");
+                const auto line = pos->get("line") ? pos->get("line")->as_int() : 0;
+                const auto ch = pos->get("character") ? pos->get("character")->as_int() : 0;
+                bool include_decl = true;
+                if (const auto* ctx = params->get("context"); ctx && ctx->get("includeDeclaration")) {
+                    const auto& flag = *ctx->get("includeDeclaration");
+                    if (std::holds_alternative<bool>(flag.v)) include_decl = std::get<bool>(flag.v);
+                }
+                if (const auto it = docs.find(uri); it != docs.end()) {
+                    const auto inspected = JsonParser(inspect_document_json(it->second, module_root_for(uri))).parse();
+                    if (inspected && inspected->get("occurrences") && inspected->get("symbols")) {
+                        const auto& occs = inspected->get("occurrences")->as_array();
+                        const auto& syms = inspected->get("symbols")->as_array();
+                        std::optional<std::int64_t> target_sym;
+                        for (const auto& occ : occs) {
+                            const auto* rng = occ.get("range");
+                            if (!rng || !pos_in_range(line, ch, *rng)) continue;
+                            if (occ.get("symbol") && occ.get("symbol")->is_int()) {
+                                target_sym = occ.get("symbol")->as_int();
+                                break;
+                            }
+                        }
+                        if (target_sym) {
+                            std::vector<std::string> locs;
+                            std::set<std::string> seen_ranges;
+                            const std::string decl_range =
+                                (*target_sym >= 0 && static_cast<std::size_t>(*target_sym) < syms.size() &&
+                                 syms[static_cast<std::size_t>(*target_sym)].get("selectionRange"))
+                                    ? json_serialize(*syms[static_cast<std::size_t>(*target_sym)].get("selectionRange"))
+                                    : std::string{};
+                            if (include_decl && !decl_range.empty() && seen_ranges.insert(decl_range).second) {
+                                locs.push_back("{\"uri\":" + salus::editor::json_quoted(uri) +
+                                               ",\"range\":" + decl_range + "}");
+                            }
+                            for (const auto& occ : occs) {
+                                if (!occ.get("symbol") || !occ.get("symbol")->is_int() ||
+                                    occ.get("symbol")->as_int() != *target_sym)
+                                    continue;
+                                const auto* rng = occ.get("range");
+                                if (!rng) continue;
+                                const std::string rs = json_serialize(*rng);
+                                if (!include_decl && rs == decl_range) continue;
+                                if (!seen_ranges.insert(rs).second) continue;
+                                locs.push_back("{\"uri\":" + salus::editor::json_quoted(uri) +
+                                               ",\"range\":" + rs + "}");
+                            }
+                            result = "[";
+                            for (std::size_t i = 0; i < locs.size(); ++i) {
+                                if (i) result.push_back(',');
+                                result += locs[i];
+                            }
+                            result.push_back(']');
                         }
                     }
                 }
