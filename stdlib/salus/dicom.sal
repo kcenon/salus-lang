@@ -10,6 +10,9 @@ extern "C" {
     fn salus_rt_dicom_deidentify_ps315(handle: i32) -> i32;
     fn salus_rt_dicom_free(handle: i32) -> i32;
     fn salus_rt_bridge_hl7_orm_to_mwl(hl7_orm: str, dst_dicom_handle: i32) -> i32;
+    fn salus_rt_dimse_echo_scp_start(ae_title: str, port: i32) -> i32;
+    fn salus_rt_dimse_echo_scp_stop(server_handle: i32) -> i32;
+    fn salus_rt_dimse_c_echo(host: str, port: i32, calling_ae: str, called_ae: str, timeout_ms: i32) -> i32;
 }
 
 export fn backend_name() -> str {
@@ -55,4 +58,19 @@ export fn free_dataset(handle: i32) -> i32 {
 export fn bridge_hl7_orm_to_mwl(hl7_orm: str, dst_dicom_handle: i32) -> i32 {
     #[safety("salus_rt_bridge_hl7_orm_to_mwl validates MSH/PID/OBR segments and populates MWL tags")]
     unsafe { salus_rt_bridge_hl7_orm_to_mwl(hl7_orm, dst_dicom_handle) }
+}
+
+export fn echo_scp_start(ae_title: str, port: i32) -> i32 {
+    #[safety("salus_rt_dimse_echo_scp_start validates AE title/port and returns bounded server handle")]
+    unsafe { salus_rt_dimse_echo_scp_start(ae_title, port) }
+}
+
+export fn echo_scp_stop(server_handle: i32) -> i32 {
+    #[safety("salus_rt_dimse_echo_scp_stop shuts down and releases a validated SCP handle")]
+    unsafe { salus_rt_dimse_echo_scp_stop(server_handle) }
+}
+
+export fn c_echo(host: str, port: i32, calling_ae: str, called_ae: str, timeout_ms: i32) -> i32 {
+    #[safety("salus_rt_dimse_c_echo performs bounded-timeout DICOM Verification (C-ECHO) association")]
+    unsafe { salus_rt_dimse_c_echo(host, port, calling_ae, called_ae, timeout_ms) }
 }

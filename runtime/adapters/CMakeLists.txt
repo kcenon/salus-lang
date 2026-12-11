@@ -36,7 +36,7 @@ elseif(EXISTS "${_COMMON_DIR}/include/kcenon/common/patterns/result.h")
     set(COMMON_SYSTEM_INCLUDE_DIR "${_COMMON_DIR}/include" CACHE PATH "" FORCE)
 endif()
 
-if(SALUS_USE_KCENON_THREAD OR SALUS_USE_KCENON_LOGGER)
+if(SALUS_USE_KCENON_THREAD OR SALUS_USE_KCENON_LOGGER OR SALUS_USE_KCENON_PACS)
     set(_THREAD_DIR "${SALUS_KCENON_SRC_DIR}/thread_system")
     if(NOT EXISTS "${_THREAD_DIR}/CMakeLists.txt")
         message(FATAL_ERROR "thread_system not found at ${_THREAD_DIR}. Run tools/kcenon_deps.py --fetch first.")
@@ -179,8 +179,12 @@ endif()
 
 if(SALUS_USE_KCENON_PACS)
     set(_PACS_DIR "${SALUS_KCENON_SRC_DIR}/pacs_system")
+    set(_BRIDGE_DIR "${SALUS_KCENON_SRC_DIR}/pacs_bridge")
     if(NOT EXISTS "${_PACS_DIR}/CMakeLists.txt")
         message(FATAL_ERROR "pacs_system not found at ${_PACS_DIR}. Run tools/kcenon_deps.py --fetch first.")
+    endif()
+    if(NOT EXISTS "${_BRIDGE_DIR}/include/pacs/bridge/mapping/hl7_dicom_mapper.h")
+        message(FATAL_ERROR "pacs_bridge not found at ${_BRIDGE_DIR}. Run tools/kcenon_deps.py --fetch first.")
     endif()
     if(APPLE)
         if(EXISTS "/opt/homebrew/opt/icu4c")
@@ -197,13 +201,54 @@ if(SALUS_USE_KCENON_PACS)
     set(PACS_BUILD_CODECS OFF CACHE BOOL "" FORCE)
     set(PACS_WITH_REST_API OFF CACHE BOOL "" FORCE)
     set(PACS_WITH_OPENSSL OFF CACHE BOOL "" FORCE)
+    set(PACS_WITH_NETWORK_SYSTEM OFF CACHE BOOL "" FORCE)
+    set(KCENON_WITH_NETWORK_SYSTEM OFF CACHE BOOL "" FORCE)
     set(PACS_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
     add_subdirectory("${_PACS_DIR}" "${CMAKE_BINARY_DIR}/deps/pacs_system" EXCLUDE_FROM_ALL)
+
+    add_library(salus_pacs_dimse STATIC
+        "${_PACS_DIR}/src/network/association.cpp"
+        "${_PACS_DIR}/src/network/dicom_server.cpp"
+        "${_PACS_DIR}/src/network/pdu_buffer_pool.cpp"
+        "${_PACS_DIR}/src/network/pdu_decoder.cpp"
+        "${_PACS_DIR}/src/network/pdu_encoder.cpp"
+        "${_PACS_DIR}/src/network/dimse/dimse_message.cpp"
+        "${_PACS_DIR}/src/network/detail/accept_worker.cpp"
+        "${_PACS_DIR}/src/network/detail/dimse_framing.cpp"
+        "${_PACS_DIR}/src/network/detail/tcp_stream.cpp"
+        "${_PACS_DIR}/src/network/detail/tls_server.cpp"
+        "${_PACS_DIR}/src/services/verification_scp.cpp"
+        "${_PACS_DIR}/src/integration/thread_pool_adapter.cpp"
+    )
+    target_include_directories(salus_pacs_dimse PUBLIC "${_PACS_DIR}/include")
+    target_link_libraries(salus_pacs_dimse PUBLIC pacs_core pacs_encoding thread_system)
+
+    add_library(salus_pacs_bridge_hl7 STATIC
+        "${_BRIDGE_DIR}/src/protocol/hl7/hl7_types.cpp"
+        "${_BRIDGE_DIR}/src/protocol/hl7/hl7_message.cpp"
+        "${_BRIDGE_DIR}/src/protocol/hl7/hl7_parser.cpp"
+        "${_BRIDGE_DIR}/src/protocol/hl7/hl7_builder.cpp"
+        "${_BRIDGE_DIR}/src/mapping/hl7_dicom_mapper.cpp"
+        "${_BRIDGE_DIR}/src/tracing/span_wrapper.cpp"
+        "${_BRIDGE_DIR}/src/tracing/trace_manager.cpp"
+        "${_BRIDGE_DIR}/src/tracing/trace_propagation.cpp"
+        "${_BRIDGE_DIR}/src/tracing/tracing_types.cpp"
+        "${_BRIDGE_DIR}/src/tracing/exporter_factory.cpp"
+    )
+    target_compile_features(salus_pacs_bridge_hl7 PUBLIC cxx_std_23)
+    target_include_directories(salus_pacs_bridge_hl7 PUBLIC "${_BRIDGE_DIR}/include")
+    target_link_libraries(salus_pacs_bridge_hl7 PUBLIC common_system)
 
     add_library(salus_rt_kcenon_pacs STATIC
         "${CMAKE_CURRENT_SOURCE_DIR}/kcenon_pacs_bridge_adapter.cpp"
     )
+    target_compile_features(salus_rt_kcenon_pacs PRIVATE cxx_std_23)
     target_compile_definitions(salus_rt_kcenon_pacs PRIVATE SALUS_USE_KCENON_PACS=1)
     target_include_directories(salus_rt_kcenon_pacs PRIVATE "${SALUS_ABI_DIR}")
-    target_link_libraries(salus_rt_kcenon_pacs PUBLIC pacs_core pacs_encoding)
+    target_link_libraries(salus_rt_kcenon_pacs PUBLIC
+        pacs_core
+        pacs_encoding
+        salus_pacs_dimse
+        salus_pacs_bridge_hl7
+    )
 endif()

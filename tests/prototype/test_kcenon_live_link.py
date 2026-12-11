@@ -417,6 +417,20 @@ export fn main() -> i32 {
     if dicom::free_dataset(ds) != 0 {
         return 24;
     }
+
+    // Live DIMSE C-ECHO SCP + SCU verification via pacs_system
+    let srv: i32 = dicom::echo_scp_start("SALUS_SCP", 11182);
+    if srv < 1 {
+        return 25;
+    }
+    let echo_rc: i32 = dicom::c_echo("127.0.0.1", 11182, "SALUS_SCU", "SALUS_SCP", 5000);
+    let stop_rc: i32 = dicom::echo_scp_stop(srv);
+    if echo_rc != 0 {
+        return 26;
+    }
+    if stop_rc != 0 {
+        return 27;
+    }
     return 0;
 }
 """
