@@ -172,4 +172,91 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
     return packages;
 }
 
+std::vector<LockedKcenonRepo> read_kcenon_lock(const std::string& lock_path) {
+    const auto text = cli::read_file(lock_path);
+    if (!text) throw LoadError{lock_path, {{}, "E_PROJECT_IO", "cannot read kcenon lockfile '" + lock_path + "'"}, 2};
+
+    auto is_hex40 = [](std::string_view s) {
+        if (s.size() != 40) return false;
+        for (char c : s) {
+            const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    };
+
+    auto extract_quoted = [&](std::string_view s, std::size_t& pos) -> std::optional<std::string> {
+        const auto start = s.find('"', pos);
+        if (start == std::string_view::npos) return std::nullopt;
+        std::string out;
+        for (std::size_t i = start + 1; i < s.size(); ++i) {
+            if (s[i] == '\\' && i + 1 < s.size()) {
+                out.push_back(s[++i]);
+            } else if (s[i] == '"') {
+                pos = i + 1;
+                return out;
+            } else {
+                out.push_back(s[i]);
+            }
+        }
+        return std::nullopt;
+    };
+
+    if (text->find("\"salus.kcenon.lock.v1\"") == std::string::npos) {
+        throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "unsupported kcenon lockfile schema"}, 1};
+    }
+
+    const auto repos_key = text->find("\"repositories\"");
+    if (repos_key == std::string::npos) {
+        throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "kcenon lockfile is missing 'repositories'"}, 1};
+    }
+    const auto repos_open = text->find('{', repos_key);
+    if (repos_open == std::string::npos) {
+        throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "invalid 'repositories' object in kcenon lockfile"}, 1};
+    }
+
+    std::vector<LockedKcenonRepo> repos;
+    std::size_t pos = repos_open + 1;
+    const std::string_view view(*text);
+    while (pos < view.size()) {
+        while (pos < view.size() && (view[pos] == ' ' || view[pos] == '\t' || view[pos] == '\r' ||
+                                     view[pos] == '\n' || view[pos] == ',')) {
+            ++pos;
+        }
+        if (pos >= view.size() || view[pos] == '}') break;
+        const auto name = extract_quoted(view, pos);
+        if (!name) break;
+        const auto obj_open = view.find('{', pos);
+        if (obj_open == std::string_view::npos) break;
+        const auto obj_close = view.find('}', obj_open + 1);
+        if (obj_close == std::string_view::npos) {
+            throw LoadError{lock_path, {{1, 1}, "E_PROJECT", "unterminated entry for '" + *name + "' in kcenon lockfile"}, 1};
+        }
+        const std::string_view body = view.substr(obj_open + 1, obj_close - obj_open - 1);
+        LockedKcenonRepo entry;
+        entry.name = *name;
+        std::size_t bpos = 0;
+        while (bpos < body.size()) {
+            const auto k = extract_quoted(body, bpos);
+            if (!k) break;
+            const auto colon = body.find(':', bpos);
+            if (colon == std::string_view::npos) break;
+            bpos = colon + 1;
+            const auto v = extract_quoted(body, bpos);
+            if (!v) break;
+            if (*k == "repo") entry.repo = *v;
+            else if (*k == "ref") entry.ref = *v;
+            else if (*k == "commit_sha") entry.commit_sha = *v;
+        }
+        if (!is_hex40(entry.commit_sha)) {
+            throw LoadError{lock_path, {{1, 1}, "E_PROJECT",
+                "invalid commit_sha for kcenon repo '" + entry.name + "'"}, 1};
+        }
+        repos.push_back(std::move(entry));
+        pos = obj_close + 1;
+    }
+    std::ranges::sort(repos, {}, &LockedKcenonRepo::name);
+    return repos;
+}
+
 } // namespace salus::project

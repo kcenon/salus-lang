@@ -1692,10 +1692,39 @@ int bindgen_command(int argc, char** argv) {
     return exit_ok;
 }
 
+std::optional<std::string> resolve_kcenon_lock_path(const std::string& raw_arg,
+                                                    const std::string& explicit_lock,
+                                                    const char* driver) {
+    if (!explicit_lock.empty()) return explicit_lock;
+    if (!salus::project::is_manifest(raw_arg)) return std::nullopt;
+    const auto manifest = salus::project::load(raw_arg);
+    if (!manifest.runtime_backend || *manifest.runtime_backend != "kcenon") return std::nullopt;
+    std::error_code ec;
+    const auto local_lock = std::filesystem::path(raw_arg).parent_path() / "kcenon.lock.json";
+    if (std::filesystem::is_regular_file(local_lock, ec) && !ec) return local_lock.string();
+    std::filesystem::path cur = std::filesystem::weakly_canonical(std::filesystem::path(driver), ec).parent_path();
+    for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
+        const auto cand = cur / "runtime" / "adapters" / "kcenon.lock.json";
+        if (std::filesystem::is_regular_file(cand, ec) && !ec) return cand.string();
+        const auto parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    return std::nullopt;
+}
+
 int sbom_command(int argc, char** argv) {
+    std::string kcenon_lock_arg;
     int i = 2;
-    if (i < argc && std::string_view(argv[i]) == "--json") ++i;
-    if (i != argc - 1) return usage_error("expected sbom [--json] FILE.salproj|FILE.sal");
+    while (i + 1 < argc) {
+        const std::string_view flag = argv[i];
+        if (flag == "--json") { ++i; }
+        else if (flag == "--kcenon-lock" && kcenon_lock_arg.empty() && i + 2 < argc) {
+            kcenon_lock_arg = argv[i + 1];
+            i += 2;
+        } else break;
+    }
+    if (i != argc - 1) return usage_error("expected sbom [--json] [--kcenon-lock FILE] FILE.salproj|FILE.sal");
     const std::string raw_arg = argv[i];
     const std::string target = entry_file(raw_arg);
     const auto source = salus::cli::read_file(target);
@@ -1715,6 +1744,11 @@ int sbom_command(int argc, char** argv) {
             locked = salus::project::verify_lockfile(lock_path.string());
         }
 
+        std::vector<salus::project::LockedKcenonRepo> kcenon_soup;
+        if (const auto kl = resolve_kcenon_lock_path(raw_arg, kcenon_lock_arg, argv[0])) {
+            kcenon_soup = salus::project::read_kcenon_lock(*kl);
+        }
+
         std::cout << "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.5\",\"version\":1,\"components\":[";
         bool first = true;
         for (const auto& f : files) {
@@ -1731,6 +1765,15 @@ int sbom_command(int argc, char** argv) {
                       << ",\"scope\":\"soup\",\"hashes\":[{\"alg\":\"BLAKE2b-256\",\"content\":"
                       << json_escape(p.digest) << "}]}";
         }
+        for (const auto& k : kcenon_soup) {
+            if (!first) std::cout << ',';
+            first = false;
+            std::cout << "{\"type\":\"library\",\"name\":" << json_escape("kcenon/" + k.name)
+                      << ",\"version\":" << json_escape(k.commit_sha)
+                      << ",\"purl\":" << json_escape("pkg:github/kcenon/" + k.name + "@" + k.commit_sha)
+                      << ",\"scope\":\"soup\",\"hashes\":[{\"alg\":\"SHA-1\",\"content\":"
+                      << json_escape(k.commit_sha) << "}]}";
+        }
         std::cout << "]}\n";
         return exit_ok;
     } catch (const salus::Diagnostic& d) {
@@ -1741,15 +1784,17 @@ int sbom_command(int argc, char** argv) {
 
 int provenance_command(int argc, char** argv) {
     std::string binary_path;
+    std::string kcenon_lock_arg;
     int i = 2;
     while (i + 1 < argc) {
         const std::string_view flag = argv[i];
         if (flag == "--json") { ++i; }
         else if (flag == "-b" && binary_path.empty() && i + 2 < argc) { binary_path = argv[i + 1]; i += 2; }
+        else if (flag == "--kcenon-lock" && kcenon_lock_arg.empty() && i + 2 < argc) { kcenon_lock_arg = argv[i + 1]; i += 2; }
         else break;
     }
     if (binary_path.empty() || i != argc - 1)
-        return usage_error("expected provenance -b BINARY [--json] FILE.salproj|FILE.sal");
+        return usage_error("expected provenance -b BINARY [--json] [--kcenon-lock FILE] FILE.salproj|FILE.sal");
     const std::string raw_arg = argv[i];
     const std::string target = entry_file(raw_arg);
     const auto source = salus::cli::read_file(target);
@@ -1774,11 +1819,21 @@ int provenance_command(int argc, char** argv) {
                 lock_digest = salus::replay::source_digest(*lb);
         }
 
+        std::optional<std::string> kcenon_lock_digest;
+        if (const auto kl = resolve_kcenon_lock_path(raw_arg, kcenon_lock_arg, argv[0])) {
+            (void)salus::project::read_kcenon_lock(*kl);
+            if (const auto klb = salus::cli::read_file(*kl))
+                kcenon_lock_digest = salus::replay::source_digest(*klb);
+        }
+
         std::cout << "{\"schema\":\"salus.provenance.v1\",\"reproducible\":true"
                   << ",\"entry\":" << json_escape(target)
                   << ",\"source_digest\":" << json_escape(src_digest)
-                  << ",\"lockfile_digest\":" << (lock_digest ? json_escape(*lock_digest) : "null")
-                  << ",\"binary_digest\":" << json_escape(bin_digest)
+                  << ",\"lockfile_digest\":" << (lock_digest ? json_escape(*lock_digest) : "null");
+        if (kcenon_lock_digest) {
+            std::cout << ",\"kcenon_lock_digest\":" << json_escape(*kcenon_lock_digest);
+        }
+        std::cout << ",\"binary_digest\":" << json_escape(bin_digest)
                   << ",\"binary_size\":" << bin_bytes->size() << "}\n";
         return exit_ok;
     } catch (const salus::Diagnostic& d) {

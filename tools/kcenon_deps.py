@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = ROOT / "runtime/adapters/kcenon_ecosystem.json"
+DEFAULT_LOCK_PATH = ROOT / "runtime/adapters/kcenon.lock.json"
 DEFAULT_CACHE_DIR = ROOT / ".salus-build/kcenon"
 DEFAULT_BUILD_DIR = ROOT / ".salus-build/kcenon-build"
 
@@ -126,7 +127,7 @@ def _remote_has_ref(repo_url, ref):
     return res.returncode == 0 and bool(res.stdout.strip())
 
 
-def fetch_repository(name, info, cache_dir):
+def fetch_repository(name, info, cache_dir, pinned_sha=None):
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     dest = cache_dir / name
@@ -155,13 +156,76 @@ def fetch_repository(name, info, cache_dir):
         else:
             _run(["git", "-C", str(dest), "checkout", chosen_ref], check=True)
 
+    if pinned_sha:
+        co = _run(["git", "-C", str(dest), "checkout", "--force", pinned_sha], check=False)
+        if co.returncode != 0:
+            _run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", pinned_sha], check=True)
+            _run(["git", "-C", str(dest), "checkout", "--force", "FETCH_HEAD"], check=True)
+
     sha = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=True).stdout.strip()
+    if pinned_sha and sha != pinned_sha:
+        raise RuntimeError(f"pinned commit mismatch for {name}: expected {pinned_sha}, got {sha}")
     return {
         "name": name,
         "path": str(dest),
         "ref": chosen_ref,
         "commit_sha": sha,
     }
+
+
+def write_lockfile(lock_path, manifest, resolved, cache_dir, do_fetch=False):
+    entries = {}
+    for name in sorted(resolved.keys()):
+        info = resolved[name]
+        dest = Path(cache_dir) / name
+        if do_fetch or not (dest / ".git").exists():
+            fetched = fetch_repository(name, info, cache_dir)
+            sha = fetched["commit_sha"]
+            eff_ref = fetched["ref"]
+        else:
+            sha = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=True).stdout.strip()
+            branch = _run(["git", "-C", str(dest), "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
+            eff_ref = info["effective_ref"] if branch in ("HEAD", "") else branch
+        entries[name] = {
+            "repo": info["repo"],
+            "ref": eff_ref,
+            "commit_sha": sha,
+        }
+    doc = {
+        "schema": "salus.kcenon.lock.v1",
+        "default_ref": manifest.get("default_ref", "develop"),
+        "release_ref": manifest.get("release_ref", "main"),
+        "repositories": entries,
+    }
+    lock_file = Path(lock_path)
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    lock_file.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    return doc
+
+
+def load_lockfile(lock_path):
+    doc = json.loads(Path(lock_path).read_text(encoding="utf-8"))
+    if doc.get("schema") != "salus.kcenon.lock.v1":
+        raise RuntimeError(f"unsupported kcenon lockfile schema: {doc.get('schema')}")
+    return doc
+
+
+def verify_lockfile(lock_path, cache_dir):
+    doc = load_lockfile(lock_path)
+    mismatches = []
+    verified = {}
+    for name, entry in sorted(doc.get("repositories", {}).items()):
+        expected = entry.get("commit_sha", "")
+        dest = Path(cache_dir) / name
+        if not (dest / ".git").exists():
+            mismatches.append(f"{name}: checkout missing at {dest}")
+            continue
+        actual = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=False).stdout.strip()
+        if actual != expected:
+            mismatches.append(f"{name}: expected {expected}, got {actual}")
+        else:
+            verified[name] = actual
+    return len(mismatches) == 0, verified, mismatches
 
 
 def _find_archive(build_dir, filename):
@@ -343,6 +407,11 @@ def main(argv=None):
     parser.add_argument("--adapter", action="append", default=None, help="Adapter domain(s) to build (e.g. pool)")
     parser.add_argument("--fetch", action="store_true", help="Fetch selected repositories into --cache-dir")
     parser.add_argument("--build", action="store_true", help="Build selected --adapter static libraries via CMake")
+    parser.add_argument("--lock", nargs="?", const=str(DEFAULT_LOCK_PATH), default=None,
+                        help="Write pinned commit SHAs to kcenon.lock.json")
+    parser.add_argument("--verify-lock", nargs="?", const=str(DEFAULT_LOCK_PATH), default=None,
+                        help="Verify local checkouts match kcenon.lock.json")
+    parser.add_argument("--use-lock", default=None, help="Pin fetch to exact commit SHAs from kcenon.lock.json")
     parser.add_argument("--cached", action="store_true", help="Reuse already-built static archives when present")
     parser.add_argument("--emit-link-args", action="store_true", help="Print resolved linker flags one per line (with --build)")
     parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE_DIR), help="Directory for kcenon repo checkouts")
@@ -351,6 +420,22 @@ def main(argv=None):
 
     manifest = load_manifest(args.manifest)
     resolved = resolve_repositories(manifest, ref_override=args.ref, use_release_ref=args.release)
+
+    if args.lock:
+        doc = write_lockfile(args.lock, manifest, resolved, args.cache_dir, do_fetch=args.fetch)
+        print(json.dumps(doc, indent=2))
+        return 0
+
+    if args.verify_lock:
+        ok, verified, mismatches = verify_lockfile(args.verify_lock, args.cache_dir)
+        print(json.dumps({"ok": ok, "verified": verified, "mismatches": mismatches}, indent=2))
+        return 0 if ok else 1
+
+    pinned = {}
+    if args.use_lock:
+        lock_doc = load_lockfile(args.use_lock)
+        for name, entry in lock_doc.get("repositories", {}).items():
+            pinned[name] = entry.get("commit_sha")
 
     if args.build:
         adapters = expand_adapters(args.adapter)
@@ -376,7 +461,7 @@ def main(argv=None):
             if name not in resolved:
                 print(f"unknown kcenon repository: {name}", file=sys.stderr)
                 return 2
-            out[name] = fetch_repository(name, resolved[name], args.cache_dir)
+            out[name] = fetch_repository(name, resolved[name], args.cache_dir, pinned_sha=pinned.get(name))
         print(json.dumps(out, indent=2))
         return 0
 
