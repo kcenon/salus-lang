@@ -7,46 +7,92 @@ extern "C" {
     fn salus_sqlite_count(handle: i32) -> i32;
     fn salus_sqlite_close(handle: i32) -> i32;
     fn salus_sqlite_version() -> str;
+    fn salus_rt_db_backend_name() -> str;
+    fn salus_rt_db_begin(handle: i32) -> i32;
+    fn salus_rt_db_commit(handle: i32) -> i32;
+    fn salus_rt_db_rollback(handle: i32) -> i32;
+    fn salus_rt_db_journal_append(handle: i32, idempotency_key: str, payload: str, ts: i64) -> i32;
+    fn salus_rt_db_journal_mark_done(handle: i32, idempotency_key: str) -> i32;
+    fn salus_rt_db_journal_state(handle: i32, idempotency_key: str) -> i32;
+    fn salus_rt_db_journal_pending_count(handle: i32) -> i32;
+    fn salus_rt_db_journal_done_count(handle: i32) -> i32;
+}
+
+export fn journal_missing() -> i32 { 0 }
+export fn journal_pending() -> i32 { 1 }
+export fn journal_done() -> i32 { 2 }
+
+export fn backend_name() -> str {
+    #[safety("salus_rt_db_backend_name returns static immutable C string")]
+    unsafe { salus_rt_db_backend_name() }
 }
 
 export fn open_wal(path: str) -> i32 {
     #[safety("sqlite_shim validates path and manages opaque integer DB handle table")]
-    unsafe {
-        salus_sqlite_open_wal(path)
-    }
+    unsafe { salus_sqlite_open_wal(path) }
 }
 
 export fn put(handle: i32, key: str, val: str, ts: i64) -> i32 {
     #[safety("sqlite_shim uses parameterized sqlite3_bind_text statements")]
-    unsafe {
-        salus_sqlite_put(handle, key, val, ts)
-    }
+    unsafe { salus_sqlite_put(handle, key, val, ts) }
 }
 
 export fn get(handle: i32, key: str) -> str {
     #[safety("sqlite_shim returns a null-terminated copy owned by the handle slot")]
-    unsafe {
-        salus_sqlite_get(handle, key)
-    }
+    unsafe { salus_sqlite_get(handle, key) }
 }
 
 export fn count(handle: i32) -> i32 {
     #[safety("sqlite_shim validates handle before querying row count")]
-    unsafe {
-        salus_sqlite_count(handle)
-    }
+    unsafe { salus_sqlite_count(handle) }
 }
 
 export fn close(handle: i32) -> i32 {
     #[safety("sqlite_shim releases handle slot and closes sqlite3 connection")]
-    unsafe {
-        salus_sqlite_close(handle)
-    }
+    unsafe { salus_sqlite_close(handle) }
 }
 
 export fn version() -> str {
     #[safety("sqlite3_libversion returns static immutable version string")]
-    unsafe {
-        salus_sqlite_version()
-    }
+    unsafe { salus_sqlite_version() }
+}
+
+export fn begin(handle: i32) -> i32 {
+    #[safety("salus_rt_db_begin starts an IMMEDIATE WAL transaction on validated handle")]
+    unsafe { salus_rt_db_begin(handle) }
+}
+
+export fn commit(handle: i32) -> i32 {
+    #[safety("salus_rt_db_commit commits the active WAL transaction with synchronous=FULL")]
+    unsafe { salus_rt_db_commit(handle) }
+}
+
+export fn rollback(handle: i32) -> i32 {
+    #[safety("salus_rt_db_rollback rolls back the active WAL transaction")]
+    unsafe { salus_rt_db_rollback(handle) }
+}
+
+export fn journal_append(handle: i32, idempotency_key: str, payload: str, ts: i64) -> i32 {
+    #[safety("salus_rt_db_journal_append uses parameterized INSERT OR IGNORE for CL-29 idempotency")]
+    unsafe { salus_rt_db_journal_append(handle, idempotency_key, payload, ts) }
+}
+
+export fn journal_mark_done(handle: i32, idempotency_key: str) -> i32 {
+    #[safety("salus_rt_db_journal_mark_done transitions journal entry state to DONE")]
+    unsafe { salus_rt_db_journal_mark_done(handle, idempotency_key) }
+}
+
+export fn journal_state(handle: i32, idempotency_key: str) -> i32 {
+    #[safety("salus_rt_db_journal_state queries parameterized workflow_journal state")]
+    unsafe { salus_rt_db_journal_state(handle, idempotency_key) }
+}
+
+export fn journal_pending_count(handle: i32) -> i32 {
+    #[safety("salus_rt_db_journal_pending_count counts PENDING entries on validated handle")]
+    unsafe { salus_rt_db_journal_pending_count(handle) }
+}
+
+export fn journal_done_count(handle: i32) -> i32 {
+    #[safety("salus_rt_db_journal_done_count counts DONE entries on validated handle")]
+    unsafe { salus_rt_db_journal_done_count(handle) }
 }
