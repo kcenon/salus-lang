@@ -168,6 +168,10 @@
           "type": "string", "default": "", "scope": "machine-overridable",
           "description": "검사·실행·디버깅·빌드에 사용할 Salus 실행 파일입니다. 절대 경로, 작업 폴더 기준 상대 경로 또는 PATH의 명령 이름을 지정할 수 있습니다."
         },
+        "salus.lsp.mode": {
+          "type": "string", "enum": ["legacy", "native"], "default": "legacy", "scope": "window",
+          "description": "언어 서버 백엔드 모드입니다. 'native'는 내장 'salus lsp' stdio 서버를 직접 실행합니다."
+        },
         "salus.debug.reloadOnSave": {
           "type": "boolean", "default": false, "scope": "resource",
           "description": "일반 MIR 디버깅 중 원본(여러 파일 프로그램에서는 시작 소스나 실제로 읽은 모듈 파일)을 저장하면 다음 실행 지점에서 함수 본문을 적용합니다."

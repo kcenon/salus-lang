@@ -650,9 +650,10 @@ int run_lsp(std::istream& in, std::ostream& out) {
             const std::string caps =
                 "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,"
                 "\"definitionProvider\":true,\"referencesProvider\":true,"
+                "\"renameProvider\":{\"prepareProvider\":true},\"codeActionProvider\":true,"
                 "\"documentSymbolProvider\":true,\"documentFormattingProvider\":true,"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},"
-                "\"serverInfo\":{\"name\":\"salus-lsp\",\"version\":\"0.2.0\"}}";
+                "\"serverInfo\":{\"name\":\"salus-lsp\",\"version\":\"0.3.0\"}}";
             if (id) send_response(out, *id, caps);
         } else if (method == "shutdown") {
             shutdown_requested = true;
@@ -823,6 +824,144 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             result.push_back(']');
                         }
                     }
+                }
+            }
+            send_response(out, *id, result);
+        } else if (method == "textDocument/prepareRename" && id) {
+            std::string result = "null";
+            if (params && params->get("textDocument") && params->get("position")) {
+                const std::string uri = params->get("textDocument")->get("uri")
+                                            ? params->get("textDocument")->get("uri")->as_string()
+                                            : "";
+                const auto* pos = params->get("position");
+                const auto line = pos->get("line") ? pos->get("line")->as_int() : 0;
+                const auto ch = pos->get("character") ? pos->get("character")->as_int() : 0;
+                if (const auto it = docs.find(uri); it != docs.end()) {
+                    const auto inspected = JsonParser(inspect_document_json(it->second, module_root_for(uri))).parse();
+                    if (inspected && inspected->get("occurrences") && inspected->get("symbols")) {
+                        const auto& syms = inspected->get("symbols")->as_array();
+                        for (const auto& occ : inspected->get("occurrences")->as_array()) {
+                            const auto* rng = occ.get("range");
+                            if (!rng || !pos_in_range(line, ch, *rng)) continue;
+                            if (occ.get("symbol") && occ.get("symbol")->is_int()) {
+                                const auto idx = static_cast<std::size_t>(occ.get("symbol")->as_int());
+                                if (idx < syms.size() && syms[idx].get("name")) {
+                                    result = "{\"range\":" + json_serialize(*rng) +
+                                             ",\"placeholder\":" + salus::editor::json_quoted(syms[idx].get("name")->as_string()) + "}";
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            send_response(out, *id, result);
+        } else if (method == "textDocument/rename" && id) {
+            std::string result = "null";
+            if (params && params->get("textDocument") && params->get("position") && params->get("newName")) {
+                const std::string uri = params->get("textDocument")->get("uri")
+                                            ? params->get("textDocument")->get("uri")->as_string()
+                                            : "";
+                const std::string new_name = params->get("newName")->as_string();
+                const bool valid_ident = !new_name.empty() &&
+                                         (std::isalpha(static_cast<unsigned char>(new_name[0])) || new_name[0] == '_') &&
+                                         std::all_of(new_name.begin(), new_name.end(), is_ident_char);
+                const auto* pos = params->get("position");
+                const auto line = pos->get("line") ? pos->get("line")->as_int() : 0;
+                const auto ch = pos->get("character") ? pos->get("character")->as_int() : 0;
+                if (valid_ident) {
+                    if (const auto it = docs.find(uri); it != docs.end()) {
+                        const auto inspected = JsonParser(inspect_document_json(it->second, module_root_for(uri))).parse();
+                        if (inspected && inspected->get("occurrences") && inspected->get("symbols")) {
+                            const auto& occs = inspected->get("occurrences")->as_array();
+                            const auto& syms = inspected->get("symbols")->as_array();
+                            std::optional<std::int64_t> target_sym;
+                            for (const auto& occ : occs) {
+                                const auto* rng = occ.get("range");
+                                if (!rng || !pos_in_range(line, ch, *rng)) continue;
+                                if (occ.get("symbol") && occ.get("symbol")->is_int()) {
+                                    target_sym = occ.get("symbol")->as_int();
+                                    break;
+                                }
+                            }
+                            if (target_sym) {
+                                std::vector<std::string> edits;
+                                std::set<std::string> seen;
+                                auto push_edit = [&](const std::string& range_json) {
+                                    if (!range_json.empty() && seen.insert(range_json).second) {
+                                        edits.push_back("{\"range\":" + range_json + ",\"newText\":" +
+                                                        salus::editor::json_quoted(new_name) + "}");
+                                    }
+                                };
+                                if (*target_sym >= 0 && static_cast<std::size_t>(*target_sym) < syms.size() &&
+                                    syms[static_cast<std::size_t>(*target_sym)].get("selectionRange")) {
+                                    push_edit(json_serialize(*syms[static_cast<std::size_t>(*target_sym)].get("selectionRange")));
+                                }
+                                for (const auto& occ : occs) {
+                                    if (!occ.get("symbol") || !occ.get("symbol")->is_int() ||
+                                        occ.get("symbol")->as_int() != *target_sym)
+                                        continue;
+                                    if (const auto* rng = occ.get("range")) push_edit(json_serialize(*rng));
+                                }
+                                if (!edits.empty()) {
+                                    std::string arr = "[";
+                                    for (std::size_t i = 0; i < edits.size(); ++i) {
+                                        if (i) arr.push_back(',');
+                                        arr += edits[i];
+                                    }
+                                    arr.push_back(']');
+                                    result = "{\"changes\":{" + salus::editor::json_quoted(uri) + ":" + arr + "}}";
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            send_response(out, *id, result);
+        } else if (method == "textDocument/codeAction" && id) {
+            std::string result = "[]";
+            if (params && params->get("textDocument") && params->get("textDocument")->get("uri")) {
+                const std::string uri = params->get("textDocument")->get("uri")->as_string();
+                if (const auto it = docs.find(uri); it != docs.end()) {
+                    std::vector<std::string> actions;
+                    bool missing_module = false;
+                    if (const auto* ctx = params->get("context"); ctx && ctx->get("diagnostics") && ctx->get("diagnostics")->is_array()) {
+                        for (const auto& d : ctx->get("diagnostics")->as_array()) {
+                            const std::string code = d.get("code") ? d.get("code")->as_string() : "";
+                            const std::string msg = d.get("message") ? d.get("message")->as_string() : "";
+                            if (code == "E_SYNTAX" && msg.find("module") != std::string::npos) {
+                                missing_module = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (missing_module) {
+                        actions.push_back(
+                            "{\"title\":\"Add module declaration\",\"kind\":\"quickfix\",\"isPreferred\":true,"
+                            "\"edit\":{\"changes\":{" + salus::editor::json_quoted(uri) +
+                            ":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},"
+                            "\"newText\":\"module app;\\n\"}]}}}");
+                    }
+                    try {
+                        const std::string formatted = salus::formatting::format(it->second, "    ");
+                        if (formatted != it->second) {
+                            const std::size_t line_count =
+                                static_cast<std::size_t>(std::count(it->second.begin(), it->second.end(), '\n')) + 1;
+                            actions.push_back(
+                                "{\"title\":\"Format Salus document\",\"kind\":\"source.formatDocument\","
+                                "\"edit\":{\"changes\":{" + salus::editor::json_quoted(uri) +
+                                ":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":" +
+                                std::to_string(line_count) + ",\"character\":0}},\"newText\":" +
+                                salus::editor::json_quoted(formatted) + "}]}}}");
+                        }
+                    } catch (...) {
+                    }
+                    result = "[";
+                    for (std::size_t i = 0; i < actions.size(); ++i) {
+                        if (i) result.push_back(',');
+                        result += actions[i];
+                    }
+                    result.push_back(']');
                 }
             }
             send_response(out, *id, result);

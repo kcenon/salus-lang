@@ -289,6 +289,95 @@ class NativeLspTests(unittest.TestCase):
             self.assertIn("add", mod_labels)
             self.assertNotIn("secret_fn", mod_labels)
 
+    def test_lsp_rename_and_code_actions(self) -> None:
+        uri = "file:///tmp/salus_lsp_rename.sal"
+        unformatted_src = (
+            "module demo;\n"
+            "export fn main() -> i32 {\n"
+            "let count: i32 = 1;\n"
+            "let next: i32 = count + count;\n"
+            "return next;\n"
+            "}\n"
+        )
+        no_module_uri = "file:///tmp/salus_lsp_nomod.sal"
+        no_module_src = "export fn main() -> i32 { 0 }\n"
+
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}},
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": uri, "languageId": "salus", "version": 1, "text": unformatted_src}},
+            },
+            # prepareRename on `count` (line 3, col 18)
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "textDocument/prepareRename",
+                "params": {"textDocument": {"uri": uri}, "position": {"line": 3, "character": 18}},
+            },
+            # rename `count` -> `total_count`
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "textDocument/rename",
+                "params": {"textDocument": {"uri": uri}, "position": {"line": 3, "character": 18}, "newName": "total_count"},
+            },
+            # codeAction on unformatted valid document -> offers Format Salus document
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "textDocument/codeAction",
+                "params": {
+                    "textDocument": {"uri": uri},
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 5, "character": 1}},
+                    "context": {"diagnostics": []},
+                },
+            },
+            # didOpen missing-module doc + codeAction with E_SYNTAX diagnostic -> offers Add module declaration
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": no_module_uri, "languageId": "salus", "version": 1, "text": no_module_src}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "textDocument/codeAction",
+                "params": {
+                    "textDocument": {"uri": no_module_uri},
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 6}},
+                    "context": {"diagnostics": [{"code": "E_SYNTAX", "message": "expected 'module' declaration"}]},
+                },
+            },
+            {"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": None},
+            {"jsonrpc": "2.0", "method": "exit", "params": None},
+        ]
+
+        proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in requests), capture_output=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+        by_id = {m["id"]: m for m in _read_messages(proc.stdout) if "id" in m}
+
+        caps = by_id[1]["result"]["capabilities"]
+        self.assertTrue(caps["renameProvider"]["prepareProvider"])
+        self.assertTrue(caps["codeActionProvider"])
+
+        prep = by_id[2]["result"]
+        self.assertIsNotNone(prep)
+        self.assertEqual(prep["placeholder"], "count")
+
+        ren = by_id[3]["result"]
+        self.assertIsNotNone(ren)
+        edits = ren["changes"][uri]
+        self.assertEqual(len(edits), 3)
+        self.assertTrue(all(e["newText"] == "total_count" for e in edits))
+
+        fmt_actions = by_id[4]["result"]
+        self.assertTrue(any(a["kind"] == "source.formatDocument" for a in fmt_actions))
+
+        mod_actions = by_id[5]["result"]
+        self.assertTrue(any(a["kind"] == "quickfix" and "module" in a["title"].lower() for a in mod_actions))
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
