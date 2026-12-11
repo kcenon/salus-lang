@@ -54,6 +54,24 @@ class BuildAutolinkTests(unittest.TestCase):
                 ["standalone", "standalone-framing", "standalone-sqlite3", "standalone-dicom"],
             )
 
+            # Verify content-addressed obj-cache was populated and reused on rebuild
+            cache_dir = tmp_path / ".salus-build" / "obj-cache"
+            cached_objs = sorted(cache_dir.glob("*.o"))
+            self.assertGreaterEqual(len(cached_objs), 3, f"expected cached shim .o files in {cache_dir}")
+            mtimes_before = {p.name: p.stat().st_mtime_ns for p in cached_objs}
+
+            exe2 = tmp_path / "app2"
+            rebuild = subprocess.run(
+                [str(SALUS), "build", "-o", str(exe2), str(src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(rebuild.returncode, 0, f"rebuild failed:\n{rebuild.stderr}")
+            mtimes_after = {p.name: p.stat().st_mtime_ns for p in sorted(cache_dir.glob("*.o"))}
+            self.assertEqual(mtimes_before, mtimes_after, "cached shim objects should be reused without recompiling")
+            run2 = subprocess.run([str(exe2)], capture_output=True, text=True)
+            self.assertEqual(run2.returncode, 0, f"run2 stderr:\n{run2.stderr}")
+
     def test_salproj_runtime_backend_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

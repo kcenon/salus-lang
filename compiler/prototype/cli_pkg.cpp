@@ -1,0 +1,523 @@
+#include "cli_subcommands.hpp"
+#include "cli_file.hpp"
+#include "project.hpp"
+#include "replay_fingerprint.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace salus::cli_sub {
+int pkg_command(int argc, char** argv) {
+    if (argc < 3) return usage_error("expected pkg verify|lock|add|remove|update|list ...");
+    const std::string_view sub = argv[2];
+
+    struct LockEntry {
+        std::string name, path, digest, sig, git_url, git_rev, caps;
+    };
+
+    auto shell_quote = [](const std::string& s) {
+#ifdef _WIN32
+        std::string out = "\"";
+        for (char c : s) {
+            if (c == '"') out += "\\\"";
+            else out.push_back(c);
+        }
+        out.push_back('"');
+        return out;
+#else
+        std::string out = "'";
+        for (char c : s) {
+            if (c == '\'') out += "'\\''";
+            else out.push_back(c);
+        }
+        out.push_back('\'');
+        return out;
+#endif
+    };
+
+    auto capture_cmd = [](const std::string& cmd) -> std::optional<std::string> {
+#ifdef _WIN32
+        FILE* pipe = _popen(cmd.c_str(), "r");
+#else
+        FILE* pipe = popen(cmd.c_str(), "r");
+#endif
+        if (!pipe) return std::nullopt;
+        std::string out;
+        char buf[256];
+        while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out += buf;
+#ifdef _WIN32
+        const int rc = _pclose(pipe);
+#else
+        const int rc = pclose(pipe);
+#endif
+        if (rc != 0) return std::nullopt;
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
+        return out;
+    };
+
+    auto fetch_git_pkg = [&](const std::filesystem::path& lock_dir, const std::string& name,
+                             const std::string& raw_url, const std::string& ref,
+                             std::string& out_rel, std::string& out_rev) -> std::optional<std::string> {
+        std::error_code ec;
+        const std::filesystem::path pkgs_dir = lock_dir / ".salus-build" / "pkgs";
+        std::filesystem::create_directories(pkgs_dir, ec);
+        if (ec) return "cannot create package cache directory";
+        const std::filesystem::path dest = pkgs_dir / name;
+        const std::string qurl = shell_quote(raw_url);
+        const std::string qdest = shell_quote(dest.string());
+#ifdef _WIN32
+        const std::string devnull = " >NUL 2>&1";
+#else
+        const std::string devnull = " >/dev/null 2>&1";
+#endif
+        if (std::filesystem::is_directory(dest / ".git", ec) && !ec) {
+            std::string cmd = "git -C " + qdest + " fetch --depth 1 origin";
+            if (!ref.empty()) cmd += " " + shell_quote(ref);
+            cmd += devnull + " && git -C " + qdest + " checkout --detach FETCH_HEAD" + devnull;
+            if (std::system(cmd.c_str()) != 0) return "git fetch failed for '" + raw_url + "'";
+        } else {
+            if (std::filesystem::exists(dest, ec)) std::filesystem::remove_all(dest, ec);
+            std::string cmd = "git clone --depth 1 ";
+            if (!ref.empty()) cmd += "--branch " + shell_quote(ref) + " ";
+            cmd += qurl + " " + qdest + devnull;
+            if (std::system(cmd.c_str()) != 0) return "git clone failed for '" + raw_url + "'";
+        }
+        const auto rev = capture_cmd("git -C " + qdest + " rev-parse HEAD");
+        if (!rev || rev->empty()) return "cannot read git commit SHA for '" + name + "'";
+        out_rev = *rev;
+        const std::vector<std::filesystem::path> candidates{
+            dest / (name + ".sal"),
+            dest / "src" / (name + ".sal"),
+            dest / "lib.sal",
+            dest / "src" / "lib.sal",
+        };
+        for (const auto& c : candidates) {
+            if (std::filesystem::is_regular_file(c, ec) && !ec) {
+                out_rel = std::filesystem::relative(c, lock_dir, ec).generic_string();
+                return std::nullopt;
+            }
+        }
+        return "cannot locate entry .sal file in git repo for package '" + name + "'";
+    };
+
+    auto load_entries = [&](const std::string& lock_path, const std::string& key, bool verify_digests) {
+        std::map<std::string, LockEntry> entries;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(lock_path, ec) && !ec) {
+            for (const auto& p : salus::project::verify_lockfile(lock_path, key, verify_digests)) {
+                std::string joined;
+                for (const auto& c : p.capabilities) {
+                    if (!joined.empty()) joined.push_back(',');
+                    joined += c;
+                }
+                entries[p.name] = LockEntry{p.name, p.path, p.digest, p.signature, p.git_url, p.git_rev, joined};
+            }
+        }
+        return entries;
+    };
+
+    auto write_entries = [&](const std::string& lock_path, const std::map<std::string, LockEntry>& entries) -> bool {
+        std::ostringstream buf;
+        buf << "# salus.lock v1\n";
+        for (const auto& [k, e] : entries) {
+            buf << "\n[package]\n"
+                << "name = \"" << e.name << "\"\n"
+                << "path = \"" << e.path << "\"\n"
+                << "digest = \"" << e.digest << "\"\n"
+                << "signature = \"" << e.sig << "\"\n";
+            if (!e.git_url.empty()) buf << "git_url = \"" << e.git_url << "\"\n";
+            if (!e.git_rev.empty()) buf << "git_rev = \"" << e.git_rev << "\"\n";
+            if (!e.caps.empty()) {
+                buf << "capabilities = \"" << e.caps << "\"\n"
+                    << "granted = \"" << e.caps << "\"\n";
+            }
+        }
+        std::ofstream out(lock_path, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out << buf.str();
+        return static_cast<bool>(out);
+    };
+
+    if (sub == "verify" || sub == "list") {
+        bool as_json = false;
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 1 < argc) {
+            const std::string_view flag = argv[i];
+            if (flag == "--json" && !as_json) { as_json = true; ++i; }
+            else if (flag == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i != argc - 1)
+            return usage_error("expected pkg " + std::string(sub) + " [--json] [--key KEY] FILE.salproj|salus.lock");
+        std::string lock_path = argv[i];
+        if (salus::project::is_manifest(lock_path)) {
+            lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
+        }
+        const auto packages = salus::project::verify_lockfile(lock_path, key);
+        if (as_json) {
+            std::cout << "{\"packages\":[";
+            for (std::size_t idx = 0; idx < packages.size(); ++idx) {
+                const auto& p = packages[idx];
+                if (idx) std::cout << ',';
+                std::cout << "{\"name\":" << json_escape(p.name)
+                          << ",\"path\":" << json_escape(p.path)
+                          << ",\"digest\":" << json_escape(p.digest);
+                if (!p.git_url.empty()) std::cout << ",\"git_url\":" << json_escape(p.git_url);
+                if (!p.git_rev.empty()) std::cout << ",\"git_rev\":" << json_escape(p.git_rev);
+                std::cout << ",\"capabilities\":[";
+                std::size_t cidx = 0;
+                for (const auto& c : p.capabilities) {
+                    if (cidx++) std::cout << ',';
+                    std::cout << json_escape(c);
+                }
+                std::cout << "],\"granted\":[";
+                std::size_t gidx = 0;
+                for (const auto& g : p.granted) {
+                    if (gidx++) std::cout << ',';
+                    std::cout << json_escape(g);
+                }
+                std::cout << "]}";
+            }
+            std::cout << "]}\n";
+        } else {
+            std::cout << (sub == "list" ? "locked " : "verified ") << packages.size() << " package(s)\n";
+            for (const auto& p : packages) {
+                std::cout << "  " << p.name << " " << p.digest << " (" << p.path << ")";
+                if (!p.git_rev.empty()) std::cout << " @" << p.git_rev.substr(0, 12);
+                std::cout << '\n';
+            }
+        }
+        return exit_ok;
+    }
+    if (sub == "add") {
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 2 < argc) {
+            if (std::string_view(argv[i]) == "--key") { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i + 1 != argc - 1)
+            return usage_error("expected pkg add [--key KEY] FILE.salproj|salus.lock NAME=PATH[:CAP1,CAP2]|git+URL[#REF]");
+        std::string lock_path = argv[i];
+        if (salus::project::is_manifest(lock_path)) {
+            lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
+        }
+        const std::string spec = argv[i + 1];
+        const auto eq = spec.find('=');
+        if (eq == std::string::npos || eq == 0) return usage_error("invalid package spec '" + spec + "'");
+        const std::string name = spec.substr(0, eq);
+        const std::string rest = spec.substr(eq + 1);
+        const std::filesystem::path lock_dir = std::filesystem::absolute(lock_path).parent_path();
+
+        std::string rel;
+        std::string caps;
+        std::string git_url;
+        std::string git_rev;
+        if (rest.starts_with("git+")) {
+            const std::string url_and_ref = rest.substr(4);
+            const auto hash = url_and_ref.find('#');
+            const std::string raw_url = hash == std::string::npos ? url_and_ref : url_and_ref.substr(0, hash);
+            const std::string ref = hash == std::string::npos ? "" : url_and_ref.substr(hash + 1);
+            git_url = url_and_ref;
+            if (const auto err = fetch_git_pkg(lock_dir, name, raw_url, ref, rel, git_rev)) {
+                return usage_error(*err);
+            }
+        } else {
+            const auto colon = rest.find(':');
+            rel = colon == std::string::npos ? rest : rest.substr(0, colon);
+            caps = colon == std::string::npos ? "" : rest.substr(colon + 1);
+        }
+
+        const std::string full = (lock_dir / rel).lexically_normal().string();
+        const auto bytes = salus::cli::read_file(full);
+        if (!bytes) return usage_error("cannot read package source '" + full + "'");
+        const std::string digest = salus::replay::source_digest(*bytes);
+        const std::string sig = salus::project::package_signature(key, name, digest);
+
+        auto entries = load_entries(lock_path, key, true);
+        entries[name] = LockEntry{name, rel, digest, sig, git_url, git_rev, caps};
+        if (!write_entries(lock_path, entries)) return usage_error("cannot write lockfile '" + lock_path + "'");
+        std::cout << "locked " << name << " (" << digest << ") in " << lock_path << '\n';
+        return exit_ok;
+    }
+    if (sub == "remove") {
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 2 < argc) {
+            if (std::string_view(argv[i]) == "--key") { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i + 1 != argc - 1)
+            return usage_error("expected pkg remove [--key KEY] FILE.salproj|salus.lock NAME");
+        std::string lock_path = argv[i];
+        if (salus::project::is_manifest(lock_path)) {
+            lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
+        }
+        const std::string target = argv[i + 1];
+        auto entries = load_entries(lock_path, key, false);
+        if (entries.erase(target) == 0) return usage_error("package '" + target + "' not found in " + lock_path);
+        if (!write_entries(lock_path, entries)) return usage_error("cannot write lockfile '" + lock_path + "'");
+        std::cout << "removed " << target << " from " << lock_path << '\n';
+        return exit_ok;
+    }
+    if (sub == "update") {
+        std::string key = "salus-default-lock-key";
+        int i = 3;
+        while (i + 1 < argc) {
+            if (std::string_view(argv[i]) == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i >= argc || i + 2 < argc)
+            return usage_error("expected pkg update [--key KEY] FILE.salproj|salus.lock [NAME]");
+        std::string lock_path = argv[i];
+        if (salus::project::is_manifest(lock_path)) {
+            lock_path = (std::filesystem::path(lock_path).parent_path() / "salus.lock").string();
+        }
+        const std::string filter = (i + 1 < argc) ? std::string(argv[i + 1]) : "";
+        const std::filesystem::path lock_dir = std::filesystem::absolute(lock_path).parent_path();
+        auto entries = load_entries(lock_path, key, false);
+        std::size_t updated = 0;
+        for (auto& [name, e] : entries) {
+            if (!filter.empty() && name != filter) continue;
+            if (!e.git_url.empty()) {
+                const auto hash = e.git_url.find('#');
+                const std::string raw_url = hash == std::string::npos ? e.git_url : e.git_url.substr(0, hash);
+                const std::string ref = hash == std::string::npos ? "" : e.git_url.substr(hash + 1);
+                if (const auto err = fetch_git_pkg(lock_dir, name, raw_url, ref, e.path, e.git_rev)) {
+                    return usage_error(*err);
+                }
+            }
+            const std::string full = (lock_dir / e.path).lexically_normal().string();
+            const auto bytes = salus::cli::read_file(full);
+            if (!bytes) return usage_error("cannot read package source '" + full + "'");
+            e.digest = salus::replay::source_digest(*bytes);
+            e.sig = salus::project::package_signature(key, name, e.digest);
+            ++updated;
+        }
+        if (!filter.empty() && updated == 0) return usage_error("package '" + filter + "' not found in " + lock_path);
+        if (!write_entries(lock_path, entries)) return usage_error("cannot write lockfile '" + lock_path + "'");
+        std::cout << "updated " << updated << " package(s) in " << lock_path << '\n';
+        return exit_ok;
+    }
+    if (sub == "lock") {
+        std::string key = "salus-default-lock-key";
+        std::string out_path;
+        std::vector<std::string> specs;
+        for (int i = 3; i < argc; ++i) {
+            const std::string_view arg = argv[i];
+            if (arg == "--key" && i + 1 < argc) { key = argv[++i]; }
+            else if (arg == "-o" && i + 1 < argc) { out_path = argv[++i]; }
+            else specs.emplace_back(arg);
+        }
+        if (out_path.empty() || specs.empty())
+            return usage_error("expected pkg lock [--key KEY] -o salus.lock NAME=PATH[:CAP1,CAP2] ...");
+        const std::filesystem::path lock_dir = std::filesystem::absolute(out_path).parent_path();
+        std::ostringstream buf;
+        buf << "# salus.lock v1\n";
+        std::sort(specs.begin(), specs.end());
+        for (const auto& spec : specs) {
+            const auto eq = spec.find('=');
+            if (eq == std::string::npos || eq == 0) return usage_error("invalid package spec '" + spec + "'");
+            const std::string name = spec.substr(0, eq);
+            const std::string rest = spec.substr(eq + 1);
+            const auto colon = rest.find(':');
+            const std::string rel = colon == std::string::npos ? rest : rest.substr(0, colon);
+            const std::string caps = colon == std::string::npos ? "" : rest.substr(colon + 1);
+            const std::string full = (lock_dir / rel).lexically_normal().string();
+            const auto bytes = salus::cli::read_file(full);
+            if (!bytes) return usage_error("cannot read package source '" + full + "'");
+            const std::string digest = salus::replay::source_digest(*bytes);
+            const std::string sig = salus::project::package_signature(key, name, digest);
+            buf << "\n[package]\n"
+                << "name = \"" << name << "\"\n"
+                << "path = \"" << rel << "\"\n"
+                << "digest = \"" << digest << "\"\n"
+                << "signature = \"" << sig << "\"\n";
+            if (!caps.empty()) {
+                buf << "capabilities = \"" << caps << "\"\n"
+                    << "granted = \"" << caps << "\"\n";
+            }
+        }
+        std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
+        if (!out) return usage_error("cannot write lockfile '" + out_path + "'");
+        out << buf.str();
+        return out ? exit_ok : exit_usage;
+    }
+    return usage_error("expected pkg verify, lock, add, remove, update or list");
+}
+
+int bindgen_command(int argc, char** argv) {
+    bool as_json = false;
+    int i = 2;
+    while (i + 1 < argc) {
+        if (std::string_view(argv[i]) == "--json" && !as_json) { as_json = true; ++i; }
+        else break;
+    }
+    if (i != argc - 1) return usage_error("expected bindgen [--json] HEADER.h");
+    const std::string path = argv[i];
+    const auto text = salus::cli::read_file(path);
+    if (!text) return usage_error("cannot read C header '" + path + "'");
+
+    auto trim_sv = [](std::string_view s) -> std::string {
+        const auto a = s.find_first_not_of(" \t\r\n");
+        if (a == std::string_view::npos) return {};
+        const auto b = s.find_last_not_of(" \t\r\n");
+        return std::string(s.substr(a, b - a + 1));
+    };
+
+    auto map_c_type = [&](std::string raw, int line) -> std::optional<std::string> {
+        raw = trim_sv(raw);
+        bool is_const = false;
+        if (raw.starts_with("const ")) { is_const = true; raw = trim_sv(raw.substr(6)); }
+        bool is_ptr = false;
+        if (!raw.empty() && raw.back() == '*') {
+            is_ptr = true;
+            raw.pop_back();
+            raw = trim_sv(raw);
+            if (raw.starts_with("const ")) { is_const = true; raw = trim_sv(raw.substr(6)); }
+        }
+        if (raw.find('*') != std::string::npos) {
+            report(path, {{line, 1}, "E_SYNTAX", "multi-level pointer '" + raw + "' is not representable in Salus C ABI"});
+            return std::nullopt;
+        }
+        std::string base;
+        if (raw == "void") base = is_ptr ? "u8" : "void";
+        else if (raw == "int" || raw == "int32_t") base = "i32";
+        else if (raw == "long" || raw == "int64_t" || raw == "size_t") base = "i64";
+        else if (raw == "uint8_t" || raw == "unsigned char" || raw == "char") base = "u8";
+        else if (raw == "uint16_t") base = "u16";
+        else if (raw == "uint32_t" || raw == "unsigned int") base = "u32";
+        else if (raw == "double") base = "f64";
+        else if (raw == "float") base = "f32";
+        else if (raw == "bool" || raw == "_Bool") base = "bool";
+        else if (raw.starts_with("struct ")) base = trim_sv(raw.substr(7));
+        else {
+            report(path, {{line, 1}, "E_SYNTAX", "unsupported C type '" + raw + "' in bindgen"});
+            return std::nullopt;
+        }
+        if (is_ptr) return (is_const ? "*const " : "*mut ") + base;
+        return base;
+    };
+
+    struct Decl {
+        std::string name;
+        int line;
+        std::vector<std::pair<std::string, std::string>> params;
+        std::string ret;
+    };
+    std::vector<Decl> decls;
+    std::set<std::string> opaque_structs;
+
+    std::istringstream in(*text);
+    std::string raw_line;
+    int line_no = 0;
+    while (std::getline(in, raw_line)) {
+        ++line_no;
+        std::string line = trim_sv(raw_line);
+        if (line.empty() || line.starts_with("//") || line.starts_with("#") || line.starts_with("/*")) continue;
+        if (line.find("union ") != std::string::npos || line.starts_with("union ")) {
+            report(path, {{line_no, 1}, "E_SYNTAX", "C union declarations are not representable in safe Salus FFI"});
+            return exit_diagnosed;
+        }
+        if (line.find("...") != std::string::npos) {
+            report(path, {{line_no, 1}, "E_SYNTAX", "C variadic functions ('...') are not representable in Salus FFI"});
+            return exit_diagnosed;
+        }
+        if (line.find("(*") != std::string::npos) {
+            report(path, {{line_no, 1}, "E_SYNTAX", "C function pointer declarations are not representable in Salus FFI"});
+            return exit_diagnosed;
+        }
+        if (line.starts_with("struct ") && line.ends_with(';') && line.find('(') == std::string::npos) {
+            std::string sname = trim_sv(line.substr(7, line.size() - 8));
+            if (!sname.empty()) opaque_structs.insert(sname);
+            continue;
+        }
+        const auto open = line.find('(');
+        const auto close = line.rfind(')');
+        if (open == std::string::npos || close == std::string::npos || close < open || !line.ends_with(';')) continue;
+        const std::string header = trim_sv(line.substr(0, open));
+        const auto split = header.find_last_of(" \t*");
+        if (split == std::string::npos) continue;
+        const std::string ret_raw = trim_sv(header.substr(0, split + (header[split] == '*' ? 1 : 0)));
+        const std::string fn_name = trim_sv(header.substr(split + 1));
+        const auto ret_mapped = map_c_type(ret_raw, line_no);
+        if (!ret_mapped) return exit_diagnosed;
+
+        Decl d{fn_name, line_no, {}, *ret_mapped};
+        const std::string params_raw = trim_sv(line.substr(open + 1, close - open - 1));
+        if (!params_raw.empty() && params_raw != "void") {
+            std::size_t pos = 0;
+            int idx = 0;
+            while (pos <= params_raw.size()) {
+                const auto comma = params_raw.find(',', pos);
+                std::string p = trim_sv(comma == std::string::npos ? params_raw.substr(pos)
+                                                                   : params_raw.substr(pos, comma - pos));
+                const auto psplit = p.find_last_of(" \t*");
+                if (psplit == std::string::npos) {
+                    report(path, {{line_no, 1}, "E_SYNTAX", "malformed C parameter '" + p + "'"});
+                    return exit_diagnosed;
+                }
+                std::string ptype_raw = trim_sv(p.substr(0, psplit + (p[psplit] == '*' ? 1 : 0)));
+                std::string pname = trim_sv(p.substr(psplit + 1));
+                if (pname.empty()) pname = "arg" + std::to_string(idx);
+                const auto ptype = map_c_type(ptype_raw, line_no);
+                if (!ptype) return exit_diagnosed;
+                d.params.emplace_back(pname, *ptype);
+                ++idx;
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
+        }
+        decls.push_back(std::move(d));
+    }
+
+    const std::string stem = std::filesystem::path(path).stem().string();
+    if (as_json) {
+        std::cout << "{\"module\":" << json_escape("ffi." + stem) << ",\"opaque_structs\":[";
+        std::size_t si = 0;
+        for (const auto& s : opaque_structs) { if (si++) std::cout << ','; std::cout << json_escape(s); }
+        std::cout << "],\"functions\":[";
+        for (std::size_t di = 0; di < decls.size(); ++di) {
+            const auto& d = decls[di];
+            if (di) std::cout << ',';
+            std::cout << "{\"name\":" << json_escape(d.name) << ",\"line\":" << d.line
+                      << ",\"return\":" << json_escape(d.ret) << ",\"params\":[";
+            for (std::size_t pi = 0; pi < d.params.size(); ++pi) {
+                if (pi) std::cout << ',';
+                std::cout << "{\"name\":" << json_escape(d.params[pi].first)
+                          << ",\"type\":" << json_escape(d.params[pi].second) << '}';
+            }
+            std::cout << "]}";
+        }
+        std::cout << "]}\n";
+    } else {
+        std::cout << "module ffi." << stem << ";\n\n";
+        for (const auto& s : opaque_structs) std::cout << "struct " << s << ";\n";
+        if (!opaque_structs.empty()) std::cout << '\n';
+        std::cout << "extern \"C\" {\n";
+        for (const auto& d : decls) {
+            std::cout << "    fn " << d.name << '(';
+            for (std::size_t pi = 0; pi < d.params.size(); ++pi) {
+                if (pi) std::cout << ", ";
+                std::cout << d.params[pi].first << ": " << d.params[pi].second;
+            }
+            std::cout << ')';
+            if (d.ret != "void") std::cout << " -> " << d.ret;
+            std::cout << ";\n";
+        }
+        std::cout << "}\n";
+    }
+    return exit_ok;
+}
+
+} // namespace salus::cli_sub
