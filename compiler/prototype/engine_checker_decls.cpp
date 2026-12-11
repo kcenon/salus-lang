@@ -311,8 +311,8 @@ void Checker::require_constant_expression(const Expr& e, const Scope* locals) co
         return;
     }
     if (e.kind == K::Number || e.kind == K::Boolean || e.kind == K::String || e.kind == K::CodeLiteral) return;
-    const bool unary = e.kind == K::Unary && (e.text == "+" || e.text == "-" || e.text == "!");
-    const bool binary = e.kind == K::Binary && (constexpr_arithmetic(e.text) || is_short_circuit(e.text));
+    const bool unary = e.kind == K::Unary && (e.text == "+" || e.text == "-" || e.text == "!" || e.text == "~");
+    const bool binary = e.kind == K::Binary && (constexpr_arithmetic(e.text) || is_bitwise_op(e.text) || is_short_circuit(e.text));
     const bool call = e.kind == K::Call && !e.closure_invocation;
     if (builtin_duration_constructor(e))
         fail(e.pos, "E_TYPE", "a constant expression can only call a constexpr fn");
@@ -335,10 +335,10 @@ void Checker::require_constexpr_expression(const Expr& e) const {
         if (!e.closure_invocation) break;
         fail(e.pos, "E_TYPE", "constexpr fn can only call a named constexpr function");
     case K::Unary:
-        if (e.text == "+" || e.text == "-" || e.text == "!") break;
+        if (e.text == "+" || e.text == "-" || e.text == "!" || e.text == "~") break;
         fail(e.pos, "E_TYPE", "unsupported unary operator in constexpr fn");
     case K::Binary:
-        if (constexpr_arithmetic(e.text) || is_comparison(e.text) || is_short_circuit(e.text)) break;
+        if (constexpr_arithmetic(e.text) || is_bitwise_op(e.text) || is_comparison(e.text) || is_short_circuit(e.text)) break;
         fail(e.pos, "E_TYPE", "unsupported binary operator in constexpr fn");
     case K::Cast:
         if (constexpr_cast(e)) break;
@@ -481,8 +481,15 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
         } else if (info.type.kind == Kind::Int32) {
             try {
                 const auto lhs = *left.i32_literal;
-                if (!unary) info.i32_literal = eval_i32(op, lhs, *eval_right().i32_literal, e.pos);
-                else info.i32_literal = op == '-' ? eval_i32('-', 0, lhs, e.pos) : lhs;
+                if (!unary) {
+                    const auto rhs = *eval_right().i32_literal;
+                    info.i32_literal = is_bitwise_op(e.text) ? eval_i32_bit(e.text, lhs, rhs, e.pos)
+                                                             : eval_i32(op, lhs, rhs, e.pos);
+                } else if (op == '~') {
+                    info.i32_literal = ~lhs;
+                } else {
+                    info.i32_literal = op == '-' ? eval_i32('-', 0, lhs, e.pos) : lhs;
+                }
             } catch (const Diagnostic& diagnostic) {
                 if (diagnostic.code != "E_RUNTIME") throw;
                 fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
@@ -490,8 +497,31 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
         } else if (info.type.kind == Kind::Int64) {
             try {
                 const auto lhs = *left.i64_literal;
-                if (!unary) info.i64_literal = eval_i64(op, lhs, *eval_right().i64_literal, e.pos);
-                else info.i64_literal = op == '-' ? eval_i64('-', 0, lhs, e.pos) : lhs;
+                if (!unary) {
+                    const auto rhs = *eval_right().i64_literal;
+                    info.i64_literal = is_bitwise_op(e.text) ? eval_i64_bit(e.text, lhs, rhs, e.pos)
+                                                             : eval_i64(op, lhs, rhs, e.pos);
+                } else if (op == '~') {
+                    info.i64_literal = ~lhs;
+                } else {
+                    info.i64_literal = op == '-' ? eval_i64('-', 0, lhs, e.pos) : lhs;
+                }
+            } catch (const Diagnostic& diagnostic) {
+                if (diagnostic.code != "E_RUNTIME") throw;
+                fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
+            }
+        } else if (info.type.kind == Kind::UInt32) {
+            try {
+                const auto lhs = *left.unsigned_literal;
+                if (!unary) {
+                    const auto rhs = *eval_right().unsigned_literal;
+                    info.unsigned_literal = is_bitwise_op(e.text) ? eval_u32_bit(e.text, lhs, rhs, e.pos)
+                                                                  : eval_u32(op, lhs, rhs, e.pos);
+                } else if (op == '~') {
+                    info.unsigned_literal = ~lhs;
+                } else {
+                    info.unsigned_literal = lhs;
+                }
             } catch (const Diagnostic& diagnostic) {
                 if (diagnostic.code != "E_RUNTIME") throw;
                 fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");

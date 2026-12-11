@@ -2766,7 +2766,7 @@ private:
     }
 
     Expr parse_coalesce() {
-        Expr left = parse_additive();
+        Expr left = parse_bitor();
         if (!is_punct("??")) return left;
         DepthGuard guard(*this, cur_.pos);
         Expr coalesce = make_node(Expr::Kind::Coalesce, cur_.pos, {});
@@ -2775,6 +2775,59 @@ private:
         coalesce.args.push_back(parse_coalesce());
         seal(coalesce);
         return coalesce;
+    }
+
+    bool is_shift_op(std::string_view ch) const {
+        if (!is_punct(ch)) return false;
+        Lexer probe = lexer_;
+        const Token next = probe.next();
+        return next.kind == Tok::Punct && next.text == ch && !next.spaced;
+    }
+
+    Expr parse_bitor() {
+        Expr left = parse_bitxor();
+        while (is_punct("|")) {
+            const Position pos = cur_.pos;
+            advance();
+            Expr right = parse_bitxor();
+            left = make_binary("|", pos, std::move(left), std::move(right));
+        }
+        return left;
+    }
+
+    Expr parse_bitxor() {
+        Expr left = parse_bitand();
+        while (is_punct("^")) {
+            const Position pos = cur_.pos;
+            advance();
+            Expr right = parse_bitand();
+            left = make_binary("^", pos, std::move(left), std::move(right));
+        }
+        return left;
+    }
+
+    Expr parse_bitand() {
+        Expr left = parse_shift();
+        while (is_punct("&")) {
+            const Position pos = cur_.pos;
+            advance();
+            Expr right = parse_shift();
+            left = make_binary("&", pos, std::move(left), std::move(right));
+        }
+        return left;
+    }
+
+    Expr parse_shift() {
+        Expr left = parse_additive();
+        while (is_shift_op("<") || is_shift_op(">")) {
+            std::string op = is_punct("<") ? "<<" : ">>";
+            const Position pos = cur_.pos;
+            advance();
+            advance();
+            Expr right = parse_additive();
+            left = make_binary(std::move(op), pos, std::move(left), std::move(right));
+        }
+        return left;
     }
 
     // `{ statements }`를 중괄호 위치에 놓인 Block 식으로 구문 분석한다.
@@ -3243,7 +3296,7 @@ private:
 
     Expr parse_unary() {
         // 단항 `*`는 역참조다. 곱셈의 `*`는 parse_multiplicative가 왼쪽 피연산자 뒤에서 먼저 소비한다.
-        if (is_punct("-") || is_punct("!") || is_punct("&") || is_punct("*")) {
+        if (is_punct("-") || is_punct("!") || is_punct("~") || is_punct("&") || is_punct("*")) {
             mark(formatting::Role::Prefix);
             DepthGuard guard(*this, cur_.pos);
             const Position pos = cur_.pos;

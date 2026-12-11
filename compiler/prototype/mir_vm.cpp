@@ -1118,9 +1118,40 @@ private:
         }
     }
 
+    std::uint32_t checked_u32(char op, std::uint32_t left, std::uint32_t right, Position pos) {
+        try {
+            return eval_u32(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
+                pos);
+            throw;
+        }
+    }
+
+    Value checked_bit(std::string_view op, const Value& left, const Value& right, Position pos) {
+        try {
+            if (const auto* a = std::get_if<std::int32_t>(&left))
+                return eval_i32_bit(op, *a, as<std::int32_t>(right), pos);
+            if (const auto* a = std::get_if<std::int64_t>(&left))
+                return eval_i64_bit(op, *a, as<std::int64_t>(right), pos);
+            if (const auto* a = std::get_if<std::uint32_t>(&left))
+                return eval_u32_bit(op, *a, as<std::uint32_t>(right), pos);
+        } catch (const Diagnostic&) {
+            hit("panic.integer-overflow", pos);
+            throw;
+        }
+        throw std::logic_error("mir::run: bitwise op requires i32, i64, or u32 operands");
+    }
+
     Value unary(const Instruction& inst, const Value& operand) {
         if (inst.text == "!") {
             return !as<bool>(operand);
+        }
+        if (inst.text == "~") {
+            if (const auto* i = std::get_if<std::int32_t>(&operand)) return ~*i;
+            if (const auto* i64 = std::get_if<std::int64_t>(&operand)) return ~*i64;
+            if (const auto* u = std::get_if<std::uint32_t>(&operand)) return ~*u;
+            throw std::logic_error("mir::run: unary ~ on unsupported operand");
         }
         if (inst.text == "+") {
             if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<std::int64_t>(operand) ||
@@ -1193,7 +1224,10 @@ private:
             if (const auto* a = std::get_if<std::int64_t>(&left)) {
                 return checked_i64(c, *a, as<std::int64_t>(right), inst.pos);
             }
-            // 검사기는 `%`를 정수(i32/i64)에만 허용한다. 실수 나머지는 잘못된 MIR이다.
+            if (const auto* a = std::get_if<std::uint32_t>(&left)) {
+                return checked_u32(c, *a, as<std::uint32_t>(right), inst.pos);
+            }
+            // 검사기는 `%`를 정수(i32/i64/u32)에만 허용한다. 실수 나머지는 잘못된 MIR이다.
             if (c == '%') throw std::logic_error("mir::run: `%` requires integer operands");
             if (const auto* a = std::get_if<float>(&left)) {
                 const auto b = as<float>(right);
@@ -1221,6 +1255,9 @@ private:
                 fail("overflow", inst.pos, "numeric overflow: the result of `" + op + "` is not a finite f64");
             }
             return r;
+        }
+        if (is_bitwise_op(op)) {
+            return checked_bit(op, left, right, inst.pos);
         }
         if (!salus::is_comparison(op)) {
             throw std::logic_error("mir::run: unsupported binary operator " + op);

@@ -1043,6 +1043,14 @@ private:
             if (e.text == "*") co_return v;
             if (e.text == "!") {
                 v.boolean = !v.boolean;
+            } else if (e.text == "~") {
+                if (meta.type.kind == Kind::Int32) {
+                    v.integer = ~v.integer;
+                } else if (meta.type.kind == Kind::Int64) {
+                    v.i64 = ~v.i64;
+                } else {
+                    v.u32 = ~v.u32;
+                }
             } else if (e.text == "-") {
                 if (meta.type.kind == Kind::Int32) {
                     v.integer = eval_i32('-', 0, v.integer, e.pos);
@@ -1789,11 +1797,18 @@ private:
             co_return v;
         }
         if (result == Kind::Int32) {
-            v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
+            v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, e.pos)
+                                          : eval_i32(op.front(), left.integer, right.integer, e.pos);
             co_return v;
         }
         if (result == Kind::Int64) {
-            v.i64 = eval_i64(op.front(), left.i64, right.i64, e.pos);
+            v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, e.pos)
+                                      : eval_i64(op.front(), left.i64, right.i64, e.pos);
+            co_return v;
+        }
+        if (result == Kind::UInt32) {
+            v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, e.pos)
+                                      : eval_u32(op.front(), left.u32, right.u32, e.pos);
             co_return v;
         }
         if (result == Kind::Float32) {
@@ -2208,11 +2223,18 @@ private:
             return v;
         }
         if (result == Kind::Int32) {
-            v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
+            v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, e.pos)
+                                          : eval_i32(op.front(), left.integer, right.integer, e.pos);
             return v;
         }
         if (result == Kind::Int64) {
-            v.i64 = eval_i64(op.front(), left.i64, right.i64, e.pos);
+            v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, e.pos)
+                                      : eval_i64(op.front(), left.i64, right.i64, e.pos);
+            return v;
+        }
+        if (result == Kind::UInt32) {
+            v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, e.pos)
+                                      : eval_u32(op.front(), left.u32, right.u32, e.pos);
             return v;
         }
         if (result == Kind::Float32) {
@@ -2396,7 +2418,11 @@ private:
             Value v = eval_sync(e.args[0], env);
             if (e.text == "*") return v;
             if (e.text == "!") v.boolean = !v.boolean;
-            else if (e.text == "-") {
+            else if (e.text == "~") {
+                if (meta.type.kind == Kind::Int32) v.integer = ~v.integer;
+                else if (meta.type.kind == Kind::Int64) v.i64 = ~v.i64;
+                else v.u32 = ~v.u32;
+            } else if (e.text == "-") {
                 if (meta.type.kind == Kind::Int32) v.integer = eval_i32('-', 0, v.integer, e.pos);
                 else if (meta.type.kind == Kind::Int64) v.i64 = eval_i64('-', 0, v.i64, e.pos);
                 else if (meta.type.kind == Kind::Float32) v.number32 = -v.number32;
