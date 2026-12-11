@@ -1,0 +1,345 @@
+/* Standalone C99 separated audit, operational log, and metrics implementation
+ * of runtime/abi/salus_rt_observability.h (CL-04, CL-10).
+ *
+ * - Audit channel: append-only JSONL with 64-bit FNV-1a rolling hash chain and fsync.
+ * - Operational log channel: refuses to share a path with any open audit sink and
+ *   automatically redacts PHI:/SSN/RRN/Bearer patterns before writing.
+ * - Metrics channel: bounded counter and latency-histogram tables.
+ */
+
+#include "../../runtime/abi/salus_rt_observability.h"
+
+#include <ctype.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define MAX_SINKS 32
+#define MAX_METRICS 128
+#define MAX_PATH_LEN 1024
+
+typedef struct {
+    int in_use;
+    FILE* fp;
+    char path[MAX_PATH_LEN];
+    uint64_t last_hash;
+    int64_t seq;
+} AuditSink;
+
+typedef struct {
+    int in_use;
+    FILE* fp;
+    char path[MAX_PATH_LEN];
+    int64_t redactions;
+} LogSink;
+
+typedef struct {
+    int in_use;
+    char name[128];
+    int64_t value;
+} CounterEntry;
+
+typedef struct {
+    int in_use;
+    char name[128];
+    int64_t count;
+    int64_t max_ms;
+} HistEntry;
+
+static AuditSink g_audits[MAX_SINKS];
+static LogSink g_logs[MAX_SINKS];
+static CounterEntry g_counters[MAX_METRICS];
+static HistEntry g_hists[MAX_METRICS];
+
+static uint64_t fnv1a_step(uint64_t seed, const char* s) {
+    uint64_t h = seed;
+    while (*s) {
+        h ^= (uint8_t)(*s++);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static uint64_t compute_audit_hash(
+    uint64_t prev_hash,
+    int64_t seq,
+    const char* actor,
+    const char* action,
+    const char* resource_id,
+    int64_t ts_ms) {
+    char header[128];
+    snprintf(header, sizeof(header), "%016llx|%lld|%lld|",
+             (unsigned long long)prev_hash, (long long)seq, (long long)ts_ms);
+    uint64_t h = 14695981039346656037ULL;
+    h = fnv1a_step(h, header);
+    h = fnv1a_step(h, actor);
+    h = fnv1a_step(h, "|");
+    h = fnv1a_step(h, action);
+    h = fnv1a_step(h, "|");
+    h = fnv1a_step(h, resource_id);
+    return h;
+}
+
+static int path_in_audit_sinks(const char* path) {
+    for (int i = 0; i < MAX_SINKS; ++i) {
+        if (g_audits[i].in_use && strcmp(g_audits[i].path, path) == 0) return 1;
+    }
+    return 0;
+}
+
+static int path_in_log_sinks(const char* path) {
+    for (int i = 0; i < MAX_SINKS; ++i) {
+        if (g_logs[i].in_use && strcmp(g_logs[i].path, path) == 0) return 1;
+    }
+    return 0;
+}
+
+const char* salus_rt_obs_backend_name(void) {
+    return "standalone-obs";
+}
+
+int32_t salus_rt_audit_open(const char* path) {
+    if (!path || path[0] == '\0' || strlen(path) >= MAX_PATH_LEN) return SALUS_OBS_ERR_INVALID;
+    if (path_in_log_sinks(path)) return SALUS_OBS_ERR_CHANNEL_COLLISION;
+    for (int i = 0; i < MAX_SINKS; ++i) {
+        if (!g_audits[i].in_use) {
+            FILE* fp = fopen(path, "a+");
+            if (!fp) return SALUS_OBS_ERR_IO;
+            g_audits[i].in_use = 1;
+            g_audits[i].fp = fp;
+            snprintf(g_audits[i].path, sizeof(g_audits[i].path), "%s", path);
+            g_audits[i].last_hash = 0ULL;
+            g_audits[i].seq = 0;
+            return i + 1;
+        }
+    }
+    return SALUS_OBS_ERR_FULL;
+}
+
+int32_t salus_rt_audit_append(
+    int32_t handle,
+    const char* actor,
+    const char* action,
+    const char* resource_id,
+    int64_t ts_ms) {
+    if (handle < 1 || handle > MAX_SINKS || !g_audits[handle - 1].in_use) return SALUS_OBS_ERR_NOT_FOUND;
+    if (!actor || !action || !resource_id) return SALUS_OBS_ERR_INVALID;
+    if (strchr(actor, '\n') || strchr(action, '\n') || strchr(resource_id, '\n') ||
+        strchr(actor, '|') || strchr(action, '|') || strchr(resource_id, '|')) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+    AuditSink* s = &g_audits[handle - 1];
+    int64_t seq = s->seq + 1;
+    uint64_t prev = s->last_hash;
+    uint64_t hash = compute_audit_hash(prev, seq, actor, action, resource_id, ts_ms);
+
+    if (fprintf(s->fp, "%lld|%lld|%s|%s|%s|%016llx|%016llx\n",
+                (long long)seq, (long long)ts_ms, actor, action, resource_id,
+                (unsigned long long)prev, (unsigned long long)hash) < 0) {
+        return SALUS_OBS_ERR_IO;
+    }
+    fflush(s->fp);
+    fsync(fileno(s->fp));
+    s->seq = seq;
+    s->last_hash = hash;
+    return SALUS_OBS_OK;
+}
+
+int32_t salus_rt_audit_verify_chain(const char* path) {
+    if (!path || path[0] == '\0') return SALUS_OBS_ERR_INVALID;
+    FILE* fp = fopen(path, "r");
+    if (!fp) return SALUS_OBS_ERR_IO;
+
+    char line[4096];
+    uint64_t expected_prev = 0ULL;
+    int64_t expected_seq = 1;
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (len == 0) continue;
+
+        char* fields[7];
+        int count = 0;
+        char* p = line;
+        fields[count++] = p;
+        while (*p && count < 7) {
+            if (*p == '|') {
+                *p = '\0';
+                fields[count++] = p + 1;
+            }
+            ++p;
+        }
+        if (count != 7) {
+            fclose(fp);
+            return SALUS_OBS_ERR_TAMPERED;
+        }
+        int64_t seq = strtoll(fields[0], NULL, 10);
+        int64_t ts_ms = strtoll(fields[1], NULL, 10);
+        uint64_t prev = strtoull(fields[5], NULL, 16);
+        uint64_t stored_hash = strtoull(fields[6], NULL, 16);
+        if (seq != expected_seq || prev != expected_prev) {
+            fclose(fp);
+            return SALUS_OBS_ERR_TAMPERED;
+        }
+        uint64_t recomputed = compute_audit_hash(prev, seq, fields[2], fields[3], fields[4], ts_ms);
+        if (recomputed != stored_hash) {
+            fclose(fp);
+            return SALUS_OBS_ERR_TAMPERED;
+        }
+        expected_prev = stored_hash;
+        expected_seq++;
+    }
+    fclose(fp);
+    return SALUS_OBS_OK;
+}
+
+int32_t salus_rt_audit_close(int32_t handle) {
+    if (handle < 1 || handle > MAX_SINKS || !g_audits[handle - 1].in_use) return SALUS_OBS_ERR_NOT_FOUND;
+    fclose(g_audits[handle - 1].fp);
+    memset(&g_audits[handle - 1], 0, sizeof(g_audits[handle - 1]));
+    return SALUS_OBS_OK;
+}
+
+static int contains_sensitive_pattern(const char* msg) {
+    if (strstr(msg, "PHI:") != NULL || strstr(msg, "Bearer ") != NULL) return 1;
+    /* Check SSN (###-##-####) or Korean RRN (######-#######). */
+    size_t n = strlen(msg);
+    for (size_t i = 0; i < n; ++i) {
+        if (i + 11 <= n &&
+            isdigit((unsigned char)msg[i]) && isdigit((unsigned char)msg[i + 1]) && isdigit((unsigned char)msg[i + 2]) &&
+            msg[i + 3] == '-' &&
+            isdigit((unsigned char)msg[i + 4]) && isdigit((unsigned char)msg[i + 5]) &&
+            msg[i + 6] == '-' &&
+            isdigit((unsigned char)msg[i + 7]) && isdigit((unsigned char)msg[i + 8]) &&
+            isdigit((unsigned char)msg[i + 9]) && isdigit((unsigned char)msg[i + 10])) {
+            return 1;
+        }
+        if (i + 14 <= n && msg[i + 6] == '-') {
+            int ok = 1;
+            for (size_t k = 0; k < 6; ++k) if (!isdigit((unsigned char)msg[i + k])) ok = 0;
+            for (size_t k = 7; k < 14; ++k) if (!isdigit((unsigned char)msg[i + k])) ok = 0;
+            if (ok) return 1;
+        }
+    }
+    return 0;
+}
+
+int32_t salus_rt_log_open(const char* path) {
+    if (!path || path[0] == '\0' || strlen(path) >= MAX_PATH_LEN) return SALUS_OBS_ERR_INVALID;
+    if (path_in_audit_sinks(path)) return SALUS_OBS_ERR_CHANNEL_COLLISION;
+    for (int i = 0; i < MAX_SINKS; ++i) {
+        if (!g_logs[i].in_use) {
+            FILE* fp = fopen(path, "a");
+            if (!fp) return SALUS_OBS_ERR_IO;
+            g_logs[i].in_use = 1;
+            g_logs[i].fp = fp;
+            snprintf(g_logs[i].path, sizeof(g_logs[i].path), "%s", path);
+            g_logs[i].redactions = 0;
+            return i + 1;
+        }
+    }
+    return SALUS_OBS_ERR_FULL;
+}
+
+int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component, const char* message) {
+    if (handle < 1 || handle > MAX_SINKS || !g_logs[handle - 1].in_use) return SALUS_OBS_ERR_NOT_FOUND;
+    if (!component || !message || level < SALUS_LOG_INFO || level > SALUS_LOG_ERROR) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+    LogSink* s = &g_logs[handle - 1];
+    const char* lvl = (level == SALUS_LOG_ERROR) ? "ERROR" : (level == SALUS_LOG_WARN ? "WARN" : "INFO");
+    const char* out_msg = message;
+    if (contains_sensitive_pattern(message)) {
+        out_msg = "[REDACTED]";
+        s->redactions++;
+    }
+    if (fprintf(s->fp, "{\"level\":\"%s\",\"component\":\"%s\",\"msg\":\"%s\"}\n", lvl, component, out_msg) < 0) {
+        return SALUS_OBS_ERR_IO;
+    }
+    fflush(s->fp);
+    return SALUS_OBS_OK;
+}
+
+int64_t salus_rt_log_redaction_count(int32_t handle) {
+    if (handle < 1 || handle > MAX_SINKS || !g_logs[handle - 1].in_use) {
+        return (int64_t)SALUS_OBS_ERR_NOT_FOUND;
+    }
+    return g_logs[handle - 1].redactions;
+}
+
+int32_t salus_rt_log_close(int32_t handle) {
+    if (handle < 1 || handle > MAX_SINKS || !g_logs[handle - 1].in_use) return SALUS_OBS_ERR_NOT_FOUND;
+    fclose(g_logs[handle - 1].fp);
+    memset(&g_logs[handle - 1], 0, sizeof(g_logs[handle - 1]));
+    return SALUS_OBS_OK;
+}
+
+int32_t salus_rt_metric_counter_inc(const char* name, int64_t delta) {
+    if (!name || name[0] == '\0' || strlen(name) >= 128) return SALUS_OBS_ERR_INVALID;
+    for (int i = 0; i < MAX_METRICS; ++i) {
+        if (g_counters[i].in_use && strcmp(g_counters[i].name, name) == 0) {
+            g_counters[i].value += delta;
+            return SALUS_OBS_OK;
+        }
+    }
+    for (int i = 0; i < MAX_METRICS; ++i) {
+        if (!g_counters[i].in_use) {
+            g_counters[i].in_use = 1;
+            snprintf(g_counters[i].name, sizeof(g_counters[i].name), "%s", name);
+            g_counters[i].value = delta;
+            return SALUS_OBS_OK;
+        }
+    }
+    return SALUS_OBS_ERR_FULL;
+}
+
+int64_t salus_rt_metric_counter_get(const char* name) {
+    if (!name || name[0] == '\0') return 0;
+    for (int i = 0; i < MAX_METRICS; ++i) {
+        if (g_counters[i].in_use && strcmp(g_counters[i].name, name) == 0) {
+            return g_counters[i].value;
+        }
+    }
+    return 0;
+}
+
+int32_t salus_rt_metric_hist_observe_ms(const char* name, int64_t value_ms) {
+    if (!name || name[0] == '\0' || strlen(name) >= 128 || value_ms < 0) return SALUS_OBS_ERR_INVALID;
+    for (int i = 0; i < MAX_METRICS; ++i) {
+        if (g_hists[i].in_use && strcmp(g_hists[i].name, name) == 0) {
+            g_hists[i].count++;
+            if (value_ms > g_hists[i].max_ms) g_hists[i].max_ms = value_ms;
+            return SALUS_OBS_OK;
+        }
+    }
+    for (int i = 0; i < MAX_METRICS; ++i) {
+        if (!g_hists[i].in_use) {
+            g_hists[i].in_use = 1;
+            snprintf(g_hists[i].name, sizeof(g_hists[i].name), "%s", name);
+            g_hists[i].count = 1;
+            g_hists[i].max_ms = value_ms;
+            return SALUS_OBS_OK;
+        }
+    }
+    return SALUS_OBS_ERR_FULL;
+}
+
+int64_t salus_rt_metric_hist_count(const char* name) {
+    if (!name || name[0] == '\0') return 0;
+    for (int i = 0; i < MAX_METRICS; ++i) {
+        if (g_hists[i].in_use && strcmp(g_hists[i].name, name) == 0) return g_hists[i].count;
+    }
+    return 0;
+}
+
+int64_t salus_rt_metric_hist_max_ms(const char* name) {
+    if (!name || name[0] == '\0') return 0;
+    for (int i = 0; i < MAX_METRICS; ++i) {
+        if (g_hists[i].in_use && strcmp(g_hists[i].name, name) == 0) return g_hists[i].max_ms;
+    }
+    return 0;
+}
