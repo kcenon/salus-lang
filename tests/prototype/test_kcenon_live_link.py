@@ -10,7 +10,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -315,6 +317,44 @@ export fn main() -> i32 {
 }
 """
 
+SALUS_KCENON_NET_PROGRAM = """
+module kcenon_net_live;
+import salus.tls;
+import salus.http;
+import salus.json;
+
+export fn main() -> i32 {
+    let backend: str = tls::backend_name();
+    if backend != "kcenon::network" {
+        return 10;
+    }
+
+    let port: i32 = __PORT__;
+
+    let bad_to: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "", "", 0);
+    if bad_to != -1 {
+        return 11;
+    }
+
+    let rh: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "application/fhir+json", "", 5000);
+    if rh < 1 {
+        return 12;
+    }
+    let st: i32 = http::response_status(rh);
+    if st != 200 {
+        return 13;
+    }
+    let body: str = http::response_body(rh);
+    if !json::is_valid(body) {
+        return 14;
+    }
+    if http::response_close(rh) != 0 {
+        return 15;
+    }
+    return 0;
+}
+"""
+
 
 class KcenonLiveLinkTests(unittest.TestCase):
     def test_manifest_tracks_pacs_bridge_and_develop_default(self):
@@ -480,6 +520,57 @@ class KcenonLiveLinkTests(unittest.TestCase):
 
             run = subprocess.run([str(exe), str(db_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"kcenon::database binary failed (rc={run.returncode}):\n{run.stderr}")
+
+    def test_kcenon_network_http_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_net.a"):
+            self.skipTest("kcenon network static library not built (run tools/kcenon_deps.py --fetch --build --adapter network)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "network"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 8)
+
+        class FhirHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                payload = b'{"resourceType":"Patient","id":"1"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/fhir+json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), FhirHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory(prefix="salus_kcenon_net_") as tmp:
+                src = Path(tmp) / "main.sal"
+                exe = Path(tmp) / "kcenon_net_bin"
+                src.write_text(SALUS_KCENON_NET_PROGRAM.replace("__PORT__", str(port)), encoding="utf-8")
+
+                cmd = [str(BINARY), "build", "-o", str(exe)]
+                for arg in link_args:
+                    cmd.extend(["--link-arg", arg])
+                cmd.append(str(src))
+                built = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(run.returncode, 0, f"kcenon::network binary failed (rc={run.returncode}):\n{run.stderr}")
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
