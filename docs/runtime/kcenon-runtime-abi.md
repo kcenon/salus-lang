@@ -1,0 +1,61 @@
+# Salus Native Runtime C ABI and `kcenon` Ecosystem Integration
+
+This document defines the runtime-only integration boundary between the Salus
+language toolchain (`compiler/prototype`) and the `kcenon` C++20 ecosystem
+(tracked in GitHub Issue `#196`).
+
+## Architecture Boundary
+
+The Salus compiler core (`parse`, `engine`, `ownership`, `mir_*`, deterministic
+replay) stays self-contained on standard C++20 with zero external dependencies.
+All external runtime backends sit behind flat, exception-free C ABI headers
+under `runtime/abi/`:
+
+```text
+[Salus Application / Hospital Gateway]
+        |  import salus.{pool, tls, http, framing, db, audit, log, dicom}
+        v
+[Layer 1: stdlib/salus/*.sal]       -- Salus ownership, Phi<T>, timeout safety boundary
+        |  extern "C" (opaque integer handles, flat status codes, no C++ unwind)
+        v
+[Layer 2: runtime/abi/salus_rt_*.h] -- Stable C99/C++20 runtime ABI
+        |
+        +--> Standalone default shims (libsalus_rt.a + stdlib/salus/*_shim.c)
+        +--> Opt-in kcenon C++20 adapters (runtime/adapters/kcenon_*.cpp)
+```
+
+## Runtime C ABI Surface
+
+| Phase | C ABI Header | Salus Stdlib | Standalone Implementation | Opt-in `kcenon` Adapter |
+| --- | --- | --- | --- | --- |
+| R1 | `runtime/abi/salus_rt_pool.h` | `stdlib/salus/pool.sal` | `compiler/prototype/native_rt_pool.cpp` | `runtime/adapters/kcenon_thread_pool.cpp` (`SALUS_USE_KCENON_THREAD=1`) |
+| R2 | `runtime/abi/salus_rt_net.h` | `stdlib/salus/tls.sal`, `stdlib/salus/http.sal` | `stdlib/salus/tls_http_shim.c` (OpenSSL 3) | `runtime/adapters/kcenon_network_adapter.cpp` (`SALUS_USE_KCENON_NETWORK=1`) |
+| R3 | `runtime/abi/salus_rt_bytes.h` | `stdlib/salus/framing.sal` | `stdlib/salus/framing_shim.c` | `runtime/adapters/kcenon_container_adapter.cpp` (`SALUS_USE_KCENON_CONTAINER=1`) |
+| R4 | `runtime/abi/salus_rt_db.h` | `stdlib/salus/db.sal` | `stdlib/salus/sqlite_shim.c` (SQLite3 WAL) | `runtime/adapters/kcenon_database_adapter.cpp` (`SALUS_USE_KCENON_DB=1`) |
+| R5 | `runtime/abi/salus_rt_observability.h` | `stdlib/salus/audit.sal`, `stdlib/salus/log.sal` | `stdlib/salus/observability_shim.c` | `runtime/adapters/kcenon_logger_monitoring_adapter.cpp` (`SALUS_USE_KCENON_LOGGER=1`) |
+| R6 | `runtime/abi/salus_rt_pacs.h` | `stdlib/salus/dicom.sal` | `stdlib/salus/pacs_bridge_shim.c` | `runtime/adapters/kcenon_pacs_bridge_adapter.cpp` (`SALUS_USE_KCENON_PACS=1`) |
+
+## Branch Tracking (`develop` Default -> `main` Switch) & SOUP Provenance
+
+All `kcenon` ecosystem repositories are declared centrally in
+`runtime/adapters/kcenon_ecosystem.json` and resolved by `tools/kcenon_deps.py`:
+
+- **Pre-v1 default**: `"default_ref": "develop"` — every adapter tracks the
+  `develop` branch of its corresponding `kcenon` repository.
+- **Switching to `main` (release)**:
+  - CLI: `python3 tools/kcenon_deps.py --release` or `--ref main`
+  - Environment: `SALUS_KCENON_REF=main`
+  - Permanent switch: change `"default_ref"` in `runtime/adapters/kcenon_ecosystem.json`
+    from `"develop"` to `"main"` and pin exact commit SHAs for IEC 62304 SOUP
+    SBOM/provenance traceability (`salus sbom`, `salus.lock`).
+
+## Cross-Cutting Invariants
+
+1. **Zero C++ exceptions across `extern "C"`**: every adapter catches all C++
+   exceptions and translates them into negative flat status codes.
+2. **Default standalone `libsalus_rt.a`**: builds with zero external libraries
+   so CI, cross-compilation, and deterministic replay remain unaffected.
+3. **Medical safety guarantees**: `CL-04` (zero plaintext PHI in operational
+   logs), `CL-09` (mandatory network timeouts), `CL-10` (separated audit and log
+   channels), and `CL-29` (`SIGKILL` crash recovery without duplicate external
+   effects) are enforced and tested at the C ABI boundary.
