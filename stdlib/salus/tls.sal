@@ -1,0 +1,109 @@
+module salus.tls;
+
+extern "C" {
+    fn salus_rt_net_backend_name() -> str;
+    fn salus_rt_tls_listen(
+        host: str,
+        port: i32,
+        cert_pem: str,
+        key_pem: str,
+        client_ca_pem: str,
+        tls_profile: i32
+    ) -> i32;
+    fn salus_rt_tls_listener_port(listener_handle: i32) -> i32;
+    fn salus_rt_tls_accept(listener_handle: i32, timeout_ms: i32) -> i32;
+    fn salus_rt_tls_connect(
+        host: str,
+        port: i32,
+        ca_pem: str,
+        client_cert_pem: str,
+        client_key_pem: str,
+        tls_profile: i32,
+        timeout_ms: i32
+    ) -> i32;
+    fn salus_rt_tls_write_str(stream_handle: i32, data: str, timeout_ms: i32) -> i32;
+    fn salus_rt_tls_read_str(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> str;
+    fn salus_rt_tls_protocol_version(stream_handle: i32) -> str;
+    fn salus_rt_tls_close(handle: i32) -> i32;
+}
+
+export fn profile_tls13() -> i32 { 0 }
+export fn profile_tls12_min() -> i32 { 1 }
+
+export fn backend_name() -> str {
+    #[safety("salus_rt_net_backend_name returns static immutable C string")]
+    unsafe {
+        salus_rt_net_backend_name()
+    }
+}
+
+export fn listen(
+    host: str,
+    port: i32,
+    cert_pem: str,
+    key_pem: str,
+    client_ca_pem: str,
+    tls_profile: i32
+) -> i32 {
+    #[safety("salus_rt_tls_listen validates PEM paths, enforces TLS 1.3/1.2 profile, and manages opaque handles")]
+    unsafe {
+        salus_rt_tls_listen(host, port, cert_pem, key_pem, client_ca_pem, tls_profile)
+    }
+}
+
+export fn listener_port(listener_handle: i32) -> i32 {
+    #[safety("salus_rt_tls_listener_port validates handle before returning bound port")]
+    unsafe {
+        salus_rt_tls_listener_port(listener_handle)
+    }
+}
+
+export fn accept(listener_handle: i32, timeout_ms: i32) -> i32 {
+    #[safety("salus_rt_tls_accept enforces CL-09 timeout and completes TLS handshake")]
+    unsafe {
+        salus_rt_tls_accept(listener_handle, timeout_ms)
+    }
+}
+
+export fn connect(
+    host: str,
+    port: i32,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    tls_profile: i32,
+    timeout_ms: i32
+) -> i32 {
+    #[safety("salus_rt_tls_connect verifies peer cert against ca_pem and enforces CL-09 timeout")]
+    unsafe {
+        salus_rt_tls_connect(host, port, ca_pem, client_cert_pem, client_key_pem, tls_profile, timeout_ms)
+    }
+}
+
+export fn write_str(stream_handle: i32, data: str, timeout_ms: i32) -> i32 {
+    #[safety("salus_rt_tls_write_str validates handle and CL-09 timeout before writing")]
+    unsafe {
+        salus_rt_tls_write_str(stream_handle, data, timeout_ms)
+    }
+}
+
+export fn read_str(stream_handle: i32, max_bytes: i32, timeout_ms: i32) -> str {
+    #[safety("salus_rt_tls_read_str enforces bounded read size and CL-09 timeout")]
+    unsafe {
+        salus_rt_tls_read_str(stream_handle, max_bytes, timeout_ms)
+    }
+}
+
+export fn protocol_version(stream_handle: i32) -> str {
+    #[safety("salus_rt_tls_protocol_version reads negotiated TLS version from validated handle")]
+    unsafe {
+        salus_rt_tls_protocol_version(stream_handle)
+    }
+}
+
+export fn close(handle: i32) -> i32 {
+    #[safety("salus_rt_tls_close shuts down TLS session and frees handle slot")]
+    unsafe {
+        salus_rt_tls_close(handle)
+    }
+}
