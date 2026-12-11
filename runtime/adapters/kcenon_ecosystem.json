@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "default_ref": "develop",
+  "release_ref": "main",
+  "override_env": "SALUS_KCENON_REF",
+  "notes": "All kcenon runtime adapters track 'develop' during pre-v1 integration. Switch 'default_ref' to 'main' (or set SALUS_KCENON_REF=main / --ref main) and pin exact commit SHAs for v1 release SOUP provenance.",
+  "repositories": {
+    "common_system": {
+      "repo": "https://github.com/kcenon/common_system.git",
+      "phase": "R0",
+      "ref": null,
+      "release_ref": "main",
+      "opt_in_flag": "SALUS_USE_KCENON_COMMON",
+      "adapter": null
+    },
+    "thread_system": {
+      "repo": "https://github.com/kcenon/thread_system.git",
+      "phase": "R1",
+      "ref": null,
+      "release_ref": "main",
+      "opt_in_flag": "SALUS_USE_KCENON_THREAD",
+      "adapter": "runtime/adapters/kcenon_thread_pool.cpp"
+    },
+    "network_system": {
+      "repo": "https://github.com/kcenon/network_system.git",
+      "phase": "R2",
+      "ref": null,
+      "release_ref": "main",
+      "opt_in_flag": "SALUS_USE_KCENON_NETWORK",
+      "adapter": "runtime/adapters/kcenon_network_adapter.cpp"
+    },
+    "container_system": {
+      "repo": "https://github.com/kcenon/container_system.git",
+      "phase": "R3",
+      "ref": null,
+      "release_ref": "main",
+      "opt_in_flag": "SALUS_USE_KCENON_CONTAINER",
+      "adapter": "runtime/adapters/kcenon_container_adapter.cpp"
+    },
+    "database_system": {
+      "repo": "https://github.com/kcenon/database_system.git",
+      "phase": "R4",
+      "ref": null,
+      "release_ref": "main",
+      "opt_in_flag": "SALUS_USE_KCENON_DB",
+      "adapter": "runtime/adapters/kcenon_database_adapter.cpp"
+    },
+    "logger_system": {
+      "repo": "https://github.com/kcenon/logger_system.git",
+      "phase": "R5",
+      "ref": null,
+      "release_ref": "main",
+      "opt_in_flag": "SALUS_USE_KCENON_LOGGER",
+      "adapter": "runtime/adapters/kcenon_logger_monitoring_adapter.cpp"
+    },
+    "monitoring_system": {
+      "repo": "https://github.com/kcenon/monitoring_system.git",
+      "phase": "R5",
+      "ref": null,
+      "release_ref": "main",
+      "opt_in_flag": "SALUS_USE_KCENON_MONITORING",
+      "adapter": "runtime/adapters/kcenon_logger_monitoring_adapter.cpp"
+    },
+    "pacs_system": {
+      "repo": "https://github.com/kcenon/pacs_system.git",
+      "phase": "R6",
+      "ref": null,
+      "release_ref": "main",
+      "opt_in_flag": "SALUS_USE_KCENON_PACS",
+      "adapter": "runtime/adapters/kcenon_pacs_bridge_adapter.cpp"
+    },
+    "dicom_bridge": {
+      "repo": "https://github.com/kcenon/dicom_bridge.git",
+      "phase": "R6",
+      "ref": null,
+      "release_ref": "main",
+      "opt_in_flag": "SALUS_USE_KCENON_PACS",
+      "adapter": "runtime/adapters/kcenon_pacs_bridge_adapter.cpp"
+    }
+  }
+}

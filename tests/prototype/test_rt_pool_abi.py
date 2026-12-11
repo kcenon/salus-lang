@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Unit R1 tests: Salus native runtime C ABI for worker pools (salus_rt_pool_*)
+and opt-in kcenon::thread adapter boundary.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARY = ROOT / "compiler/prototype/build/salus"
+RUNTIME_LIB = ROOT / "compiler/prototype/build/libsalus_rt.a"
+ABI_DIR = ROOT / "runtime/abi"
+ADAPTER_SRC = ROOT / "runtime/adapters/kcenon_thread_pool.cpp"
+
+
+def find_cxx():
+    for name in (os.environ.get("SALUS_CLANGXX"), "clang++", "c++", "g++"):
+        if name and shutil.which(name):
+            return shutil.which(name)
+    return None
+
+
+SALUS_POOL_PROGRAM = """
+module pool_test;
+import salus.pool;
+
+export fn main() -> i32 {
+    let backend: str = pool::backend_name();
+    if backend != "standalone" {
+        return 10;
+    }
+
+    let bad0: i32 = pool::create(0);
+    if bad0 != -1 {
+        return 11;
+    }
+
+    let h: i32 = pool::create(4);
+    if h < 1 {
+        return 12;
+    }
+
+    let r1: i32 = pool::run_i32(h, pool::prio_high(), 42, 64);
+    let r2: i32 = pool::run_i32(h, pool::prio_normal(), 42, 64);
+    let r3: i32 = pool::run_i32(h, pool::prio_low(), 99, 32);
+    if r1 <= 0 || r1 != r2 || r3 <= 0 || r1 == r3 {
+        return 13;
+    }
+
+    let c: i64 = pool::claims(h);
+    if c < 3 {
+        return 14;
+    }
+
+    let peak: i32 = pool::peak_active(h);
+    if peak < 1 {
+        return 15;
+    }
+
+    let rc_cancel: i32 = pool::cancel_pending(h);
+    if rc_cancel != 0 {
+        return 16;
+    }
+
+    let after_close: i32 = pool::run_i32(h, pool::prio_normal(), 1, 1);
+    if after_close != -3 {
+        return 17;
+    }
+
+    let rc_destroy: i32 = pool::destroy(h);
+    if rc_destroy != 0 {
+        return 18;
+    }
+
+    let double_destroy: i32 = pool::destroy(h);
+    if double_destroy != -5 {
+        return 19;
+    }
+
+    return 0;
+}
+"""
+
+CPP_ABI_HARNESS = r"""
+#include "salus_rt_pool.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+
+struct AddCtx {
+    int32_t a;
+    int32_t b;
+};
+
+static int32_t add_job(void* raw) {
+    auto* ctx = static_cast<AddCtx*>(raw);
+    return ctx->a + ctx->b;
+}
+
+static int32_t throwing_job(void*) {
+    throw std::runtime_error("intentional panic inside C ABI callback");
+}
+
+int main() {
+    if (std::strcmp(salus_rt_pool_backend_name(), "standalone") != 0) return 1;
+    if (salus_rt_pool_create(0) != SALUS_RT_ERR_INVALID) return 2;
+    if (salus_rt_pool_create(65) != SALUS_RT_ERR_INVALID) return 3;
+
+    int32_t h = salus_rt_pool_create(2);
+    if (h < 1) return 4;
+
+    AddCtx c1{17, 25};
+    AddCtx c2{100, 234};
+    int64_t j1 = 0, j2 = 0, j3 = 0;
+    if (salus_rt_pool_submit(h, SALUS_RT_PRIO_HIGH, add_job, &c1, &j1) != SALUS_RT_OK) return 5;
+    if (salus_rt_pool_submit(h, SALUS_RT_PRIO_LOW, add_job, &c2, &j2) != SALUS_RT_OK) return 6;
+    if (salus_rt_pool_submit(h, SALUS_RT_PRIO_NORMAL, throwing_job, nullptr, &j3) != SALUS_RT_OK) return 7;
+
+    int32_t v1 = 0, v2 = 0, v3 = 0;
+    if (salus_rt_pool_wait(h, j1, &v1) != SALUS_RT_OK || v1 != 42) return 8;
+    if (salus_rt_pool_wait(h, j2, &v2) != SALUS_RT_OK || v2 != 334) return 9;
+    // Exception thrown inside callback must be translated to SALUS_RT_ERR_PANIC, never unwind.
+    if (salus_rt_pool_wait(h, j3, &v3) != SALUS_RT_ERR_PANIC) return 10;
+
+    if (salus_rt_pool_claims(h) < 3) return 11;
+    if (salus_rt_pool_peak_active(h) < 1) return 12;
+
+    if (salus_rt_pool_cancel_pending(h) != SALUS_RT_OK) return 13;
+    int64_t j4 = 0;
+    if (salus_rt_pool_submit(h, SALUS_RT_PRIO_NORMAL, add_job, &c1, &j4) != SALUS_RT_ERR_CLOSED) return 14;
+
+    if (salus_rt_pool_destroy(h) != SALUS_RT_OK) return 15;
+    if (salus_rt_pool_destroy(h) != SALUS_RT_ERR_NOT_FOUND) return 16;
+    return 0;
+}
+"""
+
+
+class TestRtPoolAbi(unittest.TestCase):
+    def test_salus_pool_stdlib_native_and_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "pool_app.sal"
+            src.write_text(SALUS_POOL_PROGRAM, encoding="utf-8")
+            for label, extra in (("default", []), ("release", ["--release"])):
+                out_bin = Path(tmp) / f"pool_app_{label}"
+                build = subprocess.run(
+                    [str(BINARY), "build", *extra, "-o", str(out_bin), str(src)],
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(build.returncode, 0, f"{label} build failed:\n{build.stdout}\n{build.stderr}")
+                run = subprocess.run([str(out_bin)], capture_output=True, text=True, timeout=30)
+                self.assertEqual(run.returncode, 0, f"{label} run failed (rc={run.returncode}): {run.stderr}")
+
+    def test_c_abi_direct_link_and_exception_containment(self):
+        cxx = find_cxx()
+        if not cxx:
+            self.skipTest("no C++ compiler found")
+        with tempfile.TemporaryDirectory() as tmp:
+            harness_cpp = Path(tmp) / "harness.cpp"
+            harness_bin = Path(tmp) / "harness"
+            harness_cpp.write_text(CPP_ABI_HARNESS, encoding="utf-8")
+            compile_cmd = [
+                cxx, "-std=c++20", "-pthread", "-O2",
+                f"-I{ABI_DIR}",
+                str(harness_cpp), str(RUNTIME_LIB),
+                "-o", str(harness_bin),
+            ]
+            comp = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=60)
+            self.assertEqual(comp.returncode, 0, f"harness compile failed:\n{comp.stderr}")
+            run = subprocess.run([str(harness_bin)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, f"harness failed with rc={run.returncode}")
+
+    def test_kcenon_adapter_guarded_syntax(self):
+        cxx = find_cxx()
+        if not cxx:
+            self.skipTest("no C++ compiler found")
+        self.assertTrue(ADAPTER_SRC.is_file())
+        check = subprocess.run(
+            [cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Wextra", "-Wpedantic", str(ADAPTER_SRC)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(check.returncode, 0, f"adapter guarded syntax check failed:\n{check.stderr}")
+
+    def test_kcenon_ecosystem_manifest_develop_default_and_main_switch(self):
+        import json
+        tool = ROOT / "tools/kcenon_deps.py"
+        # Default resolves every adapter to develop
+        env_clean = {k: v for k, v in os.environ.items() if k != "SALUS_KCENON_REF"}
+        res_dev = subprocess.run(
+            [sys.executable, str(tool)],
+            capture_output=True, text=True, timeout=20, env=env_clean,
+        )
+        self.assertEqual(res_dev.returncode, 0, res_dev.stderr)
+        data_dev = json.loads(res_dev.stdout)
+        self.assertEqual(data_dev["default_ref"], "develop")
+        self.assertEqual(data_dev["release_ref"], "main")
+        for name, info in data_dev["repositories"].items():
+            self.assertEqual(info["effective_ref"], "develop", f"{name} should default to develop")
+
+        # --release switches every adapter to main
+        res_rel = subprocess.run(
+            [sys.executable, str(tool), "--release"],
+            capture_output=True, text=True, timeout=20, env=env_clean,
+        )
+        self.assertEqual(res_rel.returncode, 0, res_rel.stderr)
+        data_rel = json.loads(res_rel.stdout)
+        for name, info in data_rel["repositories"].items():
+            self.assertEqual(info["effective_ref"], "main", f"{name} should switch to main with --release")
+
+        # SALUS_KCENON_REF env var overrides ref cleanly
+        env_main = dict(env_clean, SALUS_KCENON_REF="main")
+        res_env = subprocess.run(
+            [sys.executable, str(tool), "--repo", "thread_system"],
+            capture_output=True, text=True, timeout=20, env=env_main,
+        )
+        self.assertEqual(res_env.returncode, 0, res_env.stderr)
+        data_env = json.loads(res_env.stdout)
+        self.assertEqual(data_env["repositories"]["thread_system"]["effective_ref"], "main")
+        self.assertEqual(
+            data_env["repositories"]["thread_system"]["adapter"],
+            "runtime/adapters/kcenon_thread_pool.cpp",
+        )
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        BINARY = Path(sys.argv.pop(1)).resolve()
+        RUNTIME_LIB = BINARY.parent / "libsalus_rt.a"
+    unittest.main()
