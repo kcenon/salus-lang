@@ -19,6 +19,7 @@ set(SALUS_KCENON_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.salus-build/kcenon"
 
 option(SALUS_USE_KCENON_THREAD "Build kcenon::thread pool C ABI adapter" OFF)
 option(SALUS_USE_KCENON_CONTAINER "Build kcenon::container framing C ABI adapter" OFF)
+option(SALUS_USE_KCENON_LOGGER "Build kcenon::logger + monitoring observability C ABI adapter" OFF)
 
 # Always wire common_system if present (Tier 0 dependency for all kcenon adapters).
 set(_COMMON_DIR "${SALUS_KCENON_SRC_DIR}/common_system")
@@ -32,7 +33,7 @@ elseif(EXISTS "${_COMMON_DIR}/include/kcenon/common/patterns/result.h")
     set(COMMON_SYSTEM_INCLUDE_DIR "${_COMMON_DIR}/include" CACHE PATH "" FORCE)
 endif()
 
-if(SALUS_USE_KCENON_THREAD)
+if(SALUS_USE_KCENON_THREAD OR SALUS_USE_KCENON_LOGGER)
     set(_THREAD_DIR "${SALUS_KCENON_SRC_DIR}/thread_system")
     if(NOT EXISTS "${_THREAD_DIR}/CMakeLists.txt")
         message(FATAL_ERROR "thread_system not found at ${_THREAD_DIR}. Run tools/kcenon_deps.py --fetch first.")
@@ -41,7 +42,9 @@ if(SALUS_USE_KCENON_THREAD)
     set(THREAD_BUILD_INTEGRATION_TESTS OFF CACHE BOOL "" FORCE)
     set(THREAD_BUILD_ABI_TESTS OFF CACHE BOOL "" FORCE)
     add_subdirectory("${_THREAD_DIR}" "${CMAKE_BINARY_DIR}/deps/thread_system" EXCLUDE_FROM_ALL)
+endif()
 
+if(SALUS_USE_KCENON_THREAD)
     add_library(salus_rt_kcenon_pool STATIC
         "${CMAKE_CURRENT_SOURCE_DIR}/kcenon_thread_pool.cpp"
     )
@@ -70,4 +73,38 @@ if(SALUS_USE_KCENON_CONTAINER)
     target_compile_definitions(salus_rt_kcenon_container PRIVATE SALUS_USE_KCENON_CONTAINER=1)
     target_include_directories(salus_rt_kcenon_container PRIVATE "${SALUS_ABI_DIR}")
     target_link_libraries(salus_rt_kcenon_container PUBLIC container_system)
+endif()
+
+if(SALUS_USE_KCENON_LOGGER)
+    set(_LOGGER_DIR "${SALUS_KCENON_SRC_DIR}/logger_system")
+    set(_MON_DIR "${SALUS_KCENON_SRC_DIR}/monitoring_system")
+    if(NOT EXISTS "${_LOGGER_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "logger_system not found at ${_LOGGER_DIR}. Run tools/kcenon_deps.py --fetch first.")
+    endif()
+    if(NOT EXISTS "${_MON_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "monitoring_system not found at ${_MON_DIR}. Run tools/kcenon_deps.py --fetch first.")
+    endif()
+    set(LOGGER_BUILD_INTEGRATION_TESTS OFF CACHE BOOL "" FORCE)
+    set(LOGGER_WITH_SERVER OFF CACHE BOOL "" FORCE)
+    set(LOGGER_WITH_ANALYSIS OFF CACHE BOOL "" FORCE)
+    set(LOGGER_ENABLE_OTLP OFF CACHE BOOL "" FORCE)
+    set(NO_VCPKG ON CACHE BOOL "" FORCE)
+    add_subdirectory("${_LOGGER_DIR}" "${CMAKE_BINARY_DIR}/deps/logger_system" EXCLUDE_FROM_ALL)
+
+    set(MONITORING_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(MONITORING_BUILD_INTEGRATION_TESTS OFF CACHE BOOL "" FORCE)
+    set(MONITORING_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(MONITORING_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+    set(MONITORING_WITH_THREAD_SYSTEM ON CACHE BOOL "" FORCE)
+    set(MONITORING_WITH_LOGGER_SYSTEM OFF CACHE BOOL "" FORCE)
+    set(MONITORING_WITH_NETWORK_SYSTEM OFF CACHE BOOL "" FORCE)
+    set(MONITORING_WITH_GRPC OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${_MON_DIR}" "${CMAKE_BINARY_DIR}/deps/monitoring_system" EXCLUDE_FROM_ALL)
+
+    add_library(salus_rt_kcenon_observability STATIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/kcenon_logger_monitoring_adapter.cpp"
+    )
+    target_compile_definitions(salus_rt_kcenon_observability PRIVATE SALUS_USE_KCENON_LOGGER=1)
+    target_include_directories(salus_rt_kcenon_observability PRIVATE "${SALUS_ABI_DIR}")
+    target_link_libraries(salus_rt_kcenon_observability PUBLIC logger_system monitoring_system thread_system)
 endif()
