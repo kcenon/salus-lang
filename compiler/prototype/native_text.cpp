@@ -2,6 +2,7 @@
 #include "i32.hpp"
 #include "task_runtime.hpp"
 #include "scalar_io.hpp"
+#include "third_party/monocypher/monocypher.h"
 
 #include <array>
 #include <atomic>
@@ -220,6 +221,51 @@ void salus_text_cstr_free(char* ptr) {
 
 Text* salus_text_from_cstr(const char* value) {
     return new Builder(value ? std::string(value) : std::string{});
+}
+
+const char* salus_rt_crypto_blake2b_hex(const char* data) {
+    static thread_local char hex[65];
+    static constexpr char kHex[] = "0123456789abcdef";
+    const char* input = data ? data : "";
+    const std::size_t len = std::strlen(input);
+    std::uint8_t digest[32];
+    crypto_blake2b(digest, sizeof(digest), reinterpret_cast<const std::uint8_t*>(input), len);
+    for (std::size_t i = 0; i < 32; ++i) {
+        hex[i * 2] = kHex[(digest[i] >> 4) & 0x0F];
+        hex[i * 2 + 1] = kHex[digest[i] & 0x0F];
+    }
+    hex[64] = '\0';
+    return hex;
+}
+
+const char* salus_rt_crypto_hmac_blake2b_hex(const char* key, const char* data) {
+    static thread_local char hex[65];
+    static constexpr char kHex[] = "0123456789abcdef";
+    const char* k = key ? key : "";
+    const char* d = data ? data : "";
+    std::uint8_t mac[32];
+    crypto_blake2b_keyed(mac, sizeof(mac),
+                         reinterpret_cast<const std::uint8_t*>(k), std::strlen(k),
+                         reinterpret_cast<const std::uint8_t*>(d), std::strlen(d));
+    for (std::size_t i = 0; i < 32; ++i) {
+        hex[i * 2] = kHex[(mac[i] >> 4) & 0x0F];
+        hex[i * 2 + 1] = kHex[mac[i] & 0x0F];
+    }
+    hex[64] = '\0';
+    return hex;
+}
+
+std::int32_t salus_rt_crypto_ct_eq(const char* a, const char* b) {
+    const char* sa = a ? a : "";
+    const char* sb = b ? b : "";
+    const std::size_t la = std::strlen(sa);
+    const std::size_t lb = std::strlen(sb);
+    if (la != lb) return 0;
+    std::uint8_t diff = 0;
+    for (std::size_t i = 0; i < la; ++i) {
+        diff |= static_cast<std::uint8_t>(sa[i]) ^ static_cast<std::uint8_t>(sb[i]);
+    }
+    return diff == 0 ? 1 : 0;
 }
 
 } // extern "C"

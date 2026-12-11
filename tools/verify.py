@@ -231,6 +231,7 @@ STAGE_INPUTS = {
     "cli-lsp": (PROCESSOR, "tests/prototype/test_cli_lsp.py"),
     "u32-and-bitwise": (PROCESSOR, "tests/prototype/test_u32_and_bitwise.py"),
     "stdlib-codec-datetime": (PROCESSOR, "tests/prototype/test_stdlib_codec_datetime_worker.py"),
+    "stdlib-crypto-and-doc": (PROCESSOR, "tests/prototype/test_stdlib_crypto_and_doc.py", "stdlib/salus/crypto.sal"),
     "acceptance": (PROCESSOR, "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
@@ -281,7 +282,7 @@ FAST_STAGES = ("lint", "frontend-golden", "diagnostics", "cli-contract", "fronte
                "g2-prototype", "g2-linux-evidence-contract", "g1-comparison", "perf-guarantees", "p1b-acceptance", "supervisor-dev", "compiler-audit-allow", "phi-generic", "cli-lint-safety-class", "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance", "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow", "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract", "cli-cross-target", "semantic-units",
                "release-security", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3", "g3-defensive-fuzz", "m2-a08-a40",
                "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway", "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "regulatory-audit", "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit",
-               "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
+               "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "suite-registry", "coverage-tool", "mutate-tool", "acceptance-tool",
                "quality-tool")
 SKIP_REASONS = {"changed": "바뀐 경로가 이 단계의 입력에 없다", "fast": "빠른 검증(--fast)에 넣지 않은 단계다"}
 
@@ -992,6 +993,7 @@ def full_stages(binary):
     yield "cli-lsp", "unittest", py + ["tests/prototype/test_cli_lsp.py", str(binary)], None
     yield "u32-and-bitwise", "unittest", py + ["tests/prototype/test_u32_and_bitwise.py", str(binary)], None
     yield "stdlib-codec-datetime", "unittest", py + ["tests/prototype/test_stdlib_codec_datetime_worker.py", str(binary)], None
+    yield "stdlib-crypto-and-doc", "unittest", py + ["tests/prototype/test_stdlib_crypto_and_doc.py", str(binary)], None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
     yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),

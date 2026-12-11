@@ -28,5 +28,6 @@ int unseal_command(int argc, char** argv);
 int coverage_matrix_command(int argc, char** argv);
 int evidence_command(int argc, char** argv);
 int units_command(int argc, char** argv);
+int doc_command(int argc, char** argv);
 
 } // namespace salus::cli_sub

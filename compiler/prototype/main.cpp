@@ -1532,6 +1532,7 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "coverage-matrix") return salus::cli_sub::coverage_matrix_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "evidence") return salus::cli_sub::evidence_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "units") return salus::cli_sub::units_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "doc") return salus::cli_sub::doc_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "sources") return sources_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
