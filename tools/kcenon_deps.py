@@ -44,6 +44,15 @@ ADAPTER_SPECS = {
         "dep_archives": ["liblogger_system.a", "libmonitoring_system.a", "libthread_system.a"],
         "override_weak": False,
     },
+    "database": {
+        "repos": ["common_system", "database_system"],
+        "cmake_option": "SALUS_USE_KCENON_DB",
+        "target": "salus_rt_kcenon_db",
+        "adapter_archive": "libsalus_rt_kcenon_db.a",
+        "dep_archives": ["libdatabase.a"],
+        "extra_link_args": ["-lsqlite3"],
+        "override_weak": False,
+    },
 }
 
 
@@ -210,6 +219,8 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
         link_args.extend(_archive_link_flags(adapter_a, force_load=spec.get("override_weak", False)))
         for dep_a in dep_as:
             link_args.append(str(dep_a))
+        for extra in spec.get("extra_link_args", []):
+            link_args.append(extra)
 
     return {
         "adapters": adapters,
