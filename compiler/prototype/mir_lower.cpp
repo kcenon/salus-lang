@@ -1518,9 +1518,10 @@ private:
         case K::Assign: {
             const Expr& target = e.args.front();
             const bool field = target.kind == K::Field;
+            const bool indexed = target.kind == K::Index;
             const auto& checked = analysis_.exprs.at(&target);
-            const Index local = field ? none : *scope.find(target.text);
-            const Type bound = field ? types_.lower(checked.type, target.pos) : fn_.slots.at(local);
+            const Index local = (field || indexed) ? none : *scope.find(target.text);
+            const Type bound = (field || indexed) ? types_.lower(checked.type, target.pos) : fn_.slots.at(local);
             const Index left = e.text == "=" ? none : expression(target, scope);
             Index value = expression(e.args[1], scope);
             if (!live_) return none;
@@ -1532,6 +1533,11 @@ private:
             if (field) {
                 const Index receiver = expression(target.args.front(), scope, true);
                 fn_.code[append(Op::StoreField, e.pos, none, {receiver, value})].target = checked.field_index;
+            } else if (indexed) {
+                const Index receiver = expression(target.args.front(), scope, true);
+                const Index index = expression(target.args[1], scope);
+                if (!live_) return none;
+                append(Op::VecSet, e.pos, none, {receiver, index, value});
             } else {
                 if (types_.owns(bound)) append(Op::Drop, e.pos, none, {local});
                 append(Op::Bind, e.pos, local, {value});
@@ -1860,6 +1866,15 @@ private:
             case B::TextFieldCount: op = Op::TextFieldCount; break;
             case B::TextByteLen: op = Op::TextByteLen; break;
             case B::TextContainsOnly: op = Op::TextContainsOnly; break;
+            case B::TextTrim: op = Op::TextTrim; break;
+            case B::TextContains: op = Op::TextContains; break;
+            case B::TextStartsWith: op = Op::TextStartsWith; break;
+            case B::TextEndsWith: op = Op::TextEndsWith; break;
+            case B::TextReplace: op = Op::TextReplace; break;
+            case B::TextParseI32Ok: op = Op::TextParseIntOk; break;
+            case B::TextParseI32: op = Op::TextParseIntValue; break;
+            case B::TextParseI64Ok: op = Op::TextParseIntOk; break;
+            case B::TextParseI64: op = Op::TextParseIntValue; break;
             case B::FromAbsolute:
                 // 검사된 비율 수량은 이미 한 번 평가되었다.
                 // 정확한 변환은 캐스트가 사용하는 것과 같은 Scale이다.
@@ -1876,6 +1891,8 @@ private:
         const Index dst = slot(type, op == Op::Field || op == Op::IndexArray || op == Op::VecIndex);
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
         if (op == Op::LiveIo) i.integer = static_cast<std::int32_t>(meta.live_op);
+        if (meta.builtin == B::TextParseI32Ok || meta.builtin == B::TextParseI32) i.integer = 3;
+        if (meta.builtin == B::TextParseI64Ok || meta.builtin == B::TextParseI64) i.integer = 4;
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
         if (op == Op::MakeRange) i.integer = is_inclusive_range(e.text);
         if (op == Op::Call) {

@@ -37,6 +37,8 @@
 #include <algorithm>
 #include <exception>
 #include <charconv>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <cstddef>
@@ -228,13 +230,14 @@ void report(const std::string& path, const salus::Diagnostic& diagnostic) {
 }
 
 int format_source(int argc, char** argv) {
-    bool check_only = false, editor = false, indent_set = false;
+    bool check_only = false, editor = false, write_in_place = false, indent_set = false;
     std::string indent(4, ' ');
     int i = 2;
     for (; i < argc - 1; ++i) {
         const std::string_view flag = argv[i];
-        if (flag == "--check" && !check_only && !editor) check_only = true;
-        else if (flag == "--editor" && !editor && !check_only) editor = true;
+        if (flag == "--check" && !check_only && !editor && !write_in_place) check_only = true;
+        else if (flag == "--editor" && !editor && !check_only && !write_in_place) editor = true;
+        else if (flag == "--write" && !write_in_place && !check_only && !editor) write_in_place = true;
         else if (flag == "--use-tabs" && !indent_set) { indent = "\t"; indent_set = true; }
         else if (flag == "--indent-width" && !indent_set && i + 2 < argc) {
             const std::string_view number = argv[++i];
@@ -250,11 +253,17 @@ int format_source(int argc, char** argv) {
     const std::string path = argv[i];
     const bool from_stdin = path == "--stdin";
     if (!from_stdin && path.starts_with("--")) return usage_error("fmt requires a file or --stdin");
+    if (write_in_place && from_stdin) return usage_error("fmt --write cannot be combined with --stdin");
     const auto source = from_stdin ? salus::read_bytes(std::cin) : salus::cli::read_file(path);
     if (!source) return usage_error("cannot read source to format");
     try {
         const auto result = salus::formatting::format(*source, indent);
         if (check_only) return *source == result ? exit_ok : exit_diagnosed;
+        if (write_in_place) {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            if (!out || !(out << result)) return usage_error("cannot write formatted source");
+            return exit_ok;
+        }
         if (editor) {
             std::string reply = "{\"salusFormat\":1,\"text\":";
             salus::editor::json_string(reply, result);
@@ -265,6 +274,62 @@ int format_source(int argc, char** argv) {
         report(from_stdin ? "<stdin>" : path, error);
         return exit_diagnosed;
     }
+}
+
+int new_project(int argc, char** argv) {
+    if (argc != 3) return usage_error("new requires a target directory path");
+    const std::filesystem::path target(argv[2]);
+    const std::string raw_name = target.filename().string();
+    if (raw_name.empty() || raw_name == "." || raw_name == "..")
+        return usage_error("new requires a valid project directory name");
+    std::string module_name;
+    for (const char ch : raw_name) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9' && !module_name.empty()) || ch == '_') {
+            module_name.push_back(ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch);
+        } else if (ch == '-') {
+            module_name.push_back('_');
+        }
+    }
+    if (module_name.empty()) return usage_error("project directory name must contain ASCII letters");
+    std::error_code ec;
+    if (std::filesystem::exists(target, ec)) return usage_error("target directory already exists: " + target.string());
+    if (!std::filesystem::create_directories(target, ec) || ec)
+        return usage_error("cannot create project directory: " + target.string());
+    const auto salproj_path = target / (module_name + ".salproj");
+    const auto main_path = target / "main.sal";
+    const auto req_path = target / (module_name + ".requirements.txt");
+    {
+        std::ofstream proj(salproj_path, std::ios::binary);
+        proj << "entry \"main.sal\";\n"
+             << "requirements \"" << module_name << ".requirements.txt\";\n";
+        if (!proj) return usage_error("cannot write " + salproj_path.string());
+    }
+    {
+        std::ofstream req(req_path, std::ios::binary);
+        req << "REQ-APP-01\n";
+        if (!req) return usage_error("cannot write " + req_path.string());
+    }
+    {
+        std::ofstream src(main_path, std::ios::binary);
+        src << "module " << module_name << ";\n\n"
+            << "#[req(\"REQ-APP-01\")]\n"
+            << "fn greeting(name: str) -> String {\n"
+            << "    f\"Hello, {name}!\"\n"
+            << "}\n\n"
+            << "#[test]\n"
+            << "#[verifies(\"REQ-APP-01\")]\n"
+            << "fn test_greeting() {\n"
+            << "    assert(greeting(\"Salus\") == \"Hello, Salus!\");\n"
+            << "}\n\n"
+            << "#[req(\"REQ-APP-01\")]\n"
+            << "export fn main() {\n"
+            << "    io::println(greeting(\"Salus\"));\n"
+            << "}\n";
+        if (!src) return usage_error("cannot write " + main_path.string());
+    }
+    std::cout << "created Salus project in " << target.string() << '\n';
+    return exit_ok;
 }
 
 enum class Action { Check, CheckLibrary, RunAst, RunMir, EmitLlvm, Build, Debug };
@@ -2230,6 +2295,7 @@ int main(int argc, char** argv) try {
         }
     }
     if (argc >= 2 && std::string_view(argv[1]) == "fmt") return format_source(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "new") return new_project(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "inspect") return inspect_source(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "check") {
         Command settings;

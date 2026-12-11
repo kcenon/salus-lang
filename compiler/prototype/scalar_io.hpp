@@ -26,6 +26,11 @@ std::string_view text_field(std::string_view value, std::string_view separator, 
 std::int32_t text_field_count(std::string_view value, std::string_view separator);
 std::int32_t text_byte_len(std::string_view value);
 bool text_contains_only(std::string_view value, std::string_view alphabet);
+std::string_view text_trim(std::string_view value);
+bool text_contains(std::string_view value, std::string_view needle);
+bool text_starts_with(std::string_view value, std::string_view prefix);
+bool text_ends_with(std::string_view value, std::string_view suffix);
+std::string text_replace(std::string_view value, std::string_view from, std::string_view to);
 // 정수 범위 타입 역직렬화의 스칼라 종류 코드다: 0=u8, 1=u16, 2=u32, 3=i32, 4=i64.
 std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::int32_t scalar_kind);
 bool text_parse_int_ok(std::string_view value, std::int32_t scalar_kind);
