@@ -189,12 +189,18 @@ private:
 
     static std::optional<fs::path> resolve_locked_package(const std::string& name, const fs::path& root) {
         std::error_code ec;
-        std::vector<fs::path> lock_candidates{root / "salus.lock"};
+        std::vector<fs::path> queue{root / "salus.lock"};
         if (root.has_parent_path() && root.parent_path() != root) {
-            lock_candidates.push_back(root.parent_path() / "salus.lock");
+            queue.push_back(root.parent_path() / "salus.lock");
         }
-        for (const auto& lock_path : lock_candidates) {
+        std::set<std::string> visited;
+        for (std::size_t qidx = 0; qidx < queue.size(); ++qidx) {
+            const fs::path lock_path = queue[qidx];
             if (!fs::is_regular_file(lock_path, ec) || ec) continue;
+            const fs::path canon = fs::weakly_canonical(lock_path, ec);
+            const std::string key = ec ? lock_path.string() : canon.string();
+            if (!visited.insert(key).second) continue;
+
             const auto packages = project::verify_lockfile(lock_path.string());
             for (const auto& pkg : packages) {
                 if (pkg.name == name) {
@@ -206,6 +212,15 @@ private:
                     const fs::path base = fs::path(pkg.resolved_path).parent_path();
                     const fs::path candidate = base / relative_file(sub);
                     if (fs::is_regular_file(candidate, ec) && !ec) return candidate;
+                }
+                const fs::path dep_dir = fs::path(pkg.resolved_path).parent_path();
+                if (!dep_dir.empty()) {
+                    const fs::path child_lock = dep_dir / "salus.lock";
+                    if (fs::is_regular_file(child_lock, ec) && !ec) queue.push_back(child_lock);
+                    if (dep_dir.has_parent_path() && dep_dir.parent_path() != dep_dir) {
+                        const fs::path parent_lock = dep_dir.parent_path() / "salus.lock";
+                        if (fs::is_regular_file(parent_lock, ec) && !ec) queue.push_back(parent_lock);
+                    }
                 }
             }
         }

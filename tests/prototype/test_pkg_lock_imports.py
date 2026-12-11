@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,150 @@ class PkgLockImportTests(unittest.TestCase):
             )
             self.assertEqual(tampered.returncode, 1)
             self.assertIn("digest mismatch", tampered.stderr)
+
+            # 6) salus pkg update re-hashes the modified dependency and passes check again
+            upd = subprocess.run(
+                [str(SALUS), "pkg", "update", str(proj), "dose_math"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(upd.returncode, 0, f"update failed:\n{upd.stderr}")
+            recheck = subprocess.run([str(SALUS), "check", str(proj)], capture_output=True, text=True)
+            self.assertEqual(recheck.returncode, 0, f"recheck failed:\n{recheck.stderr}")
+
+            # 7) salus pkg remove removes unit_conv from salus.lock
+            rem = subprocess.run(
+                [str(SALUS), "pkg", "remove", str(proj), "unit_conv"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(rem.returncode, 0, f"remove failed:\n{rem.stderr}")
+            listed2 = subprocess.run(
+                [str(SALUS), "pkg", "list", "--json", str(proj)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(listed2.returncode, 0)
+            self.assertEqual([p["name"] for p in json.loads(listed2.stdout)["packages"]], ["dose_math"])
+
+    def test_pkg_git_fetch_update_and_transitive_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # Create a local git repo for `gitlib`
+            git_repo = root / "gitlib_repo"
+            git_repo.mkdir()
+            (git_repo / "gitlib.sal").write_text(
+                "module gitlib;\n"
+                "export fn version() -> i32 { 1 }\n",
+                encoding="utf-8",
+            )
+            git_env = {
+                "GIT_AUTHOR_NAME": "Salus Test",
+                "GIT_AUTHOR_EMAIL": "test@salus.local",
+                "GIT_COMMITTER_NAME": "Salus Test",
+                "GIT_COMMITTER_EMAIL": "test@salus.local",
+            }
+            for cmd in (
+                ["git", "init", "-b", "main"],
+                ["git", "add", "gitlib.sal"],
+                ["git", "commit", "-m", "v1"],
+            ):
+                r = subprocess.run(cmd, cwd=git_repo, capture_output=True, text=True, env={**os.environ, **git_env})
+                self.assertEqual(r.returncode, 0, f"{cmd} failed: {r.stderr}")
+
+            # Create transitive dependency chain: app -> mid_pkg -> leaf_pkg
+            leaf_dir = root / "leaf_dir"
+            mid_dir = root / "mid_dir"
+            app_dir = root / "app_dir"
+            leaf_dir.mkdir()
+            mid_dir.mkdir()
+            app_dir.mkdir()
+
+            (leaf_dir / "leaf_pkg.sal").write_text(
+                "module leaf_pkg;\n"
+                "export fn base_val() -> i32 { 40 }\n",
+                encoding="utf-8",
+            )
+            (mid_dir / "mid_pkg.sal").write_text(
+                "module mid_pkg;\n"
+                "import leaf_pkg;\n"
+                "export fn computed() -> i32 { leaf_pkg::base_val() + 2 }\n",
+                encoding="utf-8",
+            )
+            mid_lock = mid_dir / "salus.lock"
+            r_leaf = subprocess.run(
+                [str(SALUS), "pkg", "add", str(mid_lock), "leaf_pkg=../leaf_dir/leaf_pkg.sal"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_leaf.returncode, 0, f"leaf lock failed:\n{r_leaf.stderr}")
+
+            proj = app_dir / "app.salproj"
+            proj.write_text('entry "main.sal";\n', encoding="utf-8")
+            (app_dir / "main.sal").write_text(
+                "module app;\n"
+                "import gitlib;\n"
+                "import mid_pkg;\n"
+                "export fn main() -> i32 {\n"
+                "    let v: i32 = gitlib::version();\n"
+                "    let c: i32 = mid_pkg::computed();\n"
+                "    io::println(v);\n"
+                "    io::println(c);\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # Add gitlib via git+file:// and mid_pkg via local path
+            git_url = "git+" + git_repo.as_uri()
+            r_git = subprocess.run(
+                [str(SALUS), "pkg", "add", str(proj), f"gitlib={git_url}"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_git.returncode, 0, f"git pkg add failed:\n{r_git.stderr}")
+            r_mid = subprocess.run(
+                [str(SALUS), "pkg", "add", str(proj), "mid_pkg=../mid_dir/mid_pkg.sal"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_mid.returncode, 0, f"mid pkg add failed:\n{r_mid.stderr}")
+
+            # Verify list --json includes git_url and git_rev
+            listed = subprocess.run([str(SALUS), "pkg", "list", "--json", str(proj)], capture_output=True, text=True)
+            self.assertEqual(listed.returncode, 0, listed.stderr)
+            by_name = {p["name"]: p for p in json.loads(listed.stdout)["packages"]}
+            self.assertIn("git_rev", by_name["gitlib"])
+            rev1 = by_name["gitlib"]["git_rev"]
+
+            # Run v1 across MIR (resolves gitlib AND transitive leaf_pkg through mid_pkg/salus.lock)
+            run1 = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
+            self.assertEqual(run1.returncode, 0, f"v1 run failed:\n{run1.stderr}")
+            self.assertEqual(run1.stdout.strip().splitlines(), ["1", "42"])
+
+            # Commit v2 in gitlib_repo, then `salus pkg update` pulls v2
+            (git_repo / "gitlib.sal").write_text(
+                "module gitlib;\n"
+                "export fn version() -> i32 { 2 }\n",
+                encoding="utf-8",
+            )
+            for cmd in (
+                ["git", "add", "gitlib.sal"],
+                ["git", "commit", "-m", "v2"],
+            ):
+                r = subprocess.run(cmd, cwd=git_repo, capture_output=True, text=True, env={**os.environ, **git_env})
+                self.assertEqual(r.returncode, 0, f"{cmd} failed: {r.stderr}")
+
+            upd = subprocess.run([str(SALUS), "pkg", "update", str(proj), "gitlib"], capture_output=True, text=True)
+            self.assertEqual(upd.returncode, 0, f"git pkg update failed:\n{upd.stderr}")
+
+            listed2 = subprocess.run([str(SALUS), "pkg", "list", "--json", str(proj)], capture_output=True, text=True)
+            rev2 = {p["name"]: p for p in json.loads(listed2.stdout)["packages"]}["gitlib"]["git_rev"]
+            self.assertNotEqual(rev1, rev2)
+
+            run2 = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
+            self.assertEqual(run2.returncode, 0, f"v2 run failed:\n{run2.stderr}")
+            self.assertEqual(run2.stdout.strip().splitlines(), ["2", "42"])
 
 
 if __name__ == "__main__":

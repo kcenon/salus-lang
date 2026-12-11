@@ -89,7 +89,8 @@ std::string package_signature(std::string_view key, std::string_view name, std::
     return replay::source_digest(payload);
 }
 
-std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::string_view signing_key) {
+std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::string_view signing_key,
+                                           bool verify_digests) {
     const auto text = cli::read_file(lock_path);
     if (!text) throw LoadError{lock_path, {{}, "E_PROJECT_IO", "cannot read lockfile '" + lock_path + "'"}, 2};
 
@@ -137,6 +138,8 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
         else if (key == "path") current->path = val;
         else if (key == "digest") current->digest = val;
         else if (key == "signature") current->signature = val;
+        else if (key == "git_url") current->git_url = val;
+        else if (key == "git_rev") current->git_rev = val;
         else if (key == "capabilities") current->capabilities = split_csv(val);
         else if (key == "granted") current->granted = split_csv(val);
         else throw LoadError{lock_path, {{line_no, 1}, "E_PROJECT", "unknown key '" + key + "' in salus.lock"}, 1};
@@ -148,6 +151,7 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
         if (!seen.insert(pkg.name).second)
             throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT", "duplicate package '" + pkg.name + "' in salus.lock"}, 1};
 
+        if (!verify_digests) continue;
         const auto bytes = cli::read_file(pkg.resolved_path);
         if (!bytes)
             throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT", "cannot read locked dependency '" + pkg.name + "' at '" + pkg.resolved_path + "'"}, 1};
