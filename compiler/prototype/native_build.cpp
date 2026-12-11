@@ -35,6 +35,7 @@ void NativeReplLibrary::destroy(Index, std::int32_t, native::Object*) const {
 #else
 
 #include <algorithm>
+#include <sstream>
 #include <cerrno>
 #include <dlfcn.h>
 #include <fcntl.h>

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace salus::parse_detail {
 constexpr const char* kSyntaxCode = "E_SYNTAX";
