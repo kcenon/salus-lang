@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Unit R2 tests: TLS 1.3 / mTLS and HTTP/1.1 runtime C ABI (salus_rt_tls_*, salus_rt_http_*),
+stdlib/salus/{tls,http}.sal, and guarded kcenon::network adapter syntax.
+"""
+import http.server
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARY = ROOT / "compiler/prototype/build/salus"
+SHIM_C = ROOT / "stdlib/salus/tls_http_shim.c"
+ABI_DIR = ROOT / "runtime/abi"
+ADAPTER_SRC = ROOT / "runtime/adapters/kcenon_network_adapter.cpp"
+
+
+def find_cc():
+    for name in (os.environ.get("CC"), "clang", "cc", "gcc"):
+        if name and shutil.which(name):
+            return shutil.which(name)
+    return None
+
+
+def find_cxx():
+    for name in (os.environ.get("SALUS_CLANGXX"), "clang++", "c++", "g++"):
+        if name and shutil.which(name):
+            return shutil.which(name)
+    return None
+
+
+def find_openssl_flags():
+    """Returns (cflags, ldflags) for OpenSSL 3, or None if unavailable."""
+    pkg = shutil.which("pkg-config")
+    if pkg:
+        c = subprocess.run([pkg, "--cflags", "openssl"], capture_output=True, text=True)
+        l = subprocess.run([pkg, "--libs", "openssl"], capture_output=True, text=True)
+        if c.returncode == 0 and l.returncode == 0:
+            return c.stdout.split(), l.stdout.split()
+    for prefix in ("/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3", "/usr"):
+        inc = Path(prefix) / "include" / "openssl" / "ssl.h"
+        if inc.is_file():
+            cflags = [f"-I{prefix}/include"] if prefix != "/usr" else []
+            ldflags = ([f"-L{prefix}/lib"] if prefix != "/usr" else []) + ["-lssl", "-lcrypto"]
+            return cflags, ldflags
+    return None
+
+
+def generate_mtls_certs(tmpdir: Path):
+    """Generate ephemeral CA, server cert (SAN 127.0.0.1/localhost), client cert, and untrusted CA."""
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return None
+    ext_cfg = tmpdir / "server_ext.cnf"
+    ext_cfg.write_text(
+        "[v3_req]\n"
+        "subjectAltName = IP:127.0.0.1,DNS:localhost\n"
+        "extendedKeyUsage = serverAuth\n",
+        encoding="utf-8",
+    )
+    cli_ext = tmpdir / "client_ext.cnf"
+    cli_ext.write_text(
+        "[v3_req]\n"
+        "extendedKeyUsage = clientAuth\n",
+        encoding="utf-8",
+    )
+
+    def run_ossl(*args):
+        res = subprocess.run([openssl, *args], cwd=tmpdir, capture_output=True, text=True, timeout=30)
+        if res.returncode != 0:
+            raise RuntimeError(f"openssl {' '.join(args)} failed:\n{res.stderr}")
+
+    # Trusted CA
+    run_ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-subj", "/CN=SalusTestCA", "-keyout", "ca.key", "-out", "ca.pem")
+    # Untrusted CA (for fail-closed verify test)
+    run_ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-subj", "/CN=UntrustedCA", "-keyout", "bad_ca.key", "-out", "bad_ca.pem")
+    # Server cert signed by Trusted CA
+    run_ossl("req", "-newkey", "rsa:2048", "-nodes",
+             "-subj", "/CN=127.0.0.1", "-keyout", "server.key", "-out", "server.csr")
+    run_ossl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+             "-CAcreateserial", "-out", "server.pem", "-days", "1",
+             "-extfile", str(ext_cfg), "-extensions", "v3_req")
+    # Client cert signed by Trusted CA (for mTLS)
+    run_ossl("req", "-newkey", "rsa:2048", "-nodes",
+             "-subj", "/CN=SalusGatewayClient", "-keyout", "client.key", "-out", "client.csr")
+    run_ossl("x509", "-req", "-in", "client.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+             "-CAcreateserial", "-out", "client.pem", "-days", "1",
+             "-extfile", str(cli_ext), "-extensions", "v3_req")
+    return {
+        "ca": str(tmpdir / "ca.pem"),
+        "bad_ca": str(tmpdir / "bad_ca.pem"),
+        "server_cert": str(tmpdir / "server.pem"),
+        "server_key": str(tmpdir / "server.key"),
+        "client_cert": str(tmpdir / "client.pem"),
+        "client_key": str(tmpdir / "client.key"),
+    }
+
+
+MTLS_SERVER_SAL = """
+module mtls_fhir_server;
+import salus.tls;
+import salus.http;
+import salus.env;
+import salus.fs;
+
+export fn main() -> i32 {
+    let cert: str = env::arg(0);
+    let key: str = env::arg(1);
+    let ca: str = env::arg(2);
+    let port_file: str = env::arg(3);
+
+    let listener: i32 = tls::listen("127.0.0.1", 0, cert, key, ca, tls::profile_tls13());
+    if listener < 1 {
+        return 10;
+    }
+    let port: i32 = tls::listener_port(listener);
+    if port < 1 {
+        let _c: i32 = tls::close(listener);
+        return 11;
+    }
+    let _w: i32 = fs::write_text(port_file, f"{port}");
+
+    // First connection attempt is expected to fail TLS verification on client side;
+    // ignore negative handshake and proceed to accept the valid mTLS client.
+    let s0: i32 = tls::accept(listener, 5000);
+    if s0 >= 1 {
+        let _c0: i32 = tls::close(s0);
+    }
+
+    let s1: i32 = tls::accept(listener, 5000);
+    if s1 < 1 {
+        let _cl: i32 = tls::close(listener);
+        return 12;
+    }
+    let proto: str = tls::protocol_version(s1);
+    if proto != "TLSv1.3" {
+        let _c1: i32 = tls::close(s1);
+        let _cl: i32 = tls::close(listener);
+        return 13;
+    }
+    let req: str = tls::read_str(s1, 4096, 5000);
+    if !text::contains(req, "POST /fhir/Patient") || !text::contains(req, "pat-r2-in") {
+        let _c1: i32 = tls::close(s1);
+        let _cl: i32 = tls::close(listener);
+        return 14;
+    }
+    let resp_json: str = "{\\"resourceType\\":\\"Patient\\",\\"id\\":\\"pat-r2-01\\",\\"status\\":\\"accepted\\"}";
+    let sent: i32 = http::send_tls_response(s1, 201, "application/fhir+json", resp_json, 5000);
+    let _c1: i32 = tls::close(s1);
+    let _cl: i32 = tls::close(listener);
+    if sent < 1 {
+        return 15;
+    }
+    return 0;
+}
+"""
+
+MTLS_CLIENT_SAL = """
+module mtls_fhir_client;
+import salus.tls;
+import salus.http;
+import salus.env;
+import salus.json;
+
+export fn main() -> i32 {
+    if tls::backend_name() != "standalone-openssl" {
+        return 20;
+    }
+    let port_str: str = env::arg(0);
+    let port: i32 = text::parse_i32(port_str);
+    let ca: str = env::arg(1);
+    let bad_ca: str = env::arg(2);
+    let cli_cert: str = env::arg(3);
+    let cli_key: str = env::arg(4);
+
+    // CL-09: timeout <= 0 must fail closed with SALUS_NET_ERR_INVALID (-1).
+    let bad_to: i32 = tls::connect("127.0.0.1", port, ca, cli_cert, cli_key, tls::profile_tls13(), 0);
+    if bad_to != -1 {
+        return 21;
+    }
+
+    // Fail-closed: untrusted CA must fail verification (-4 or handshake error < 0).
+    let bad_verify: i32 = http::https_request(
+        "POST", "127.0.0.1", port, "/fhir/Patient", "application/fhir+json",
+        "{\\"id\\":\\"untrusted\\"}", bad_ca, cli_cert, cli_key, 3000
+    );
+    if bad_verify >= 0 {
+        let _cl: i32 = http::response_close(bad_verify);
+        return 22;
+    }
+
+    // Valid TLS 1.3 + mTLS FHIR R4 POST request.
+    let body: str = "{\\"resourceType\\":\\"Patient\\",\\"id\\":\\"pat-r2-in\\"}";
+    let resp: i32 = http::https_request(
+        "POST", "127.0.0.1", port, "/fhir/Patient", "application/fhir+json",
+        body, ca, cli_cert, cli_key, 5000
+    );
+    if resp < 1 {
+        return 23;
+    }
+    let status: i32 = http::response_status(resp);
+    let rbody: str = http::response_body(resp);
+    let _cl: i32 = http::response_close(resp);
+
+    if status != 201 {
+        return 24;
+    }
+    if !json::is_valid(rbody) {
+        return 25;
+    }
+    if json::get_str(rbody, "id") != "pat-r2-01" {
+        return 26;
+    }
+    if json::get_str(rbody, "status") != "accepted" {
+        return 27;
+    }
+    return 0;
+}
+"""
+
+HTTP_CLIENT_SAL = """
+module plain_http_client;
+import salus.http;
+import salus.env;
+import salus.json;
+
+export fn main() -> i32 {
+    let port: i32 = text::parse_i32(env::arg(0));
+    let bad: i32 = http::request("GET", "127.0.0.1", port, "/health", "application/json", "", 0);
+    if bad != -1 {
+        return 30;
+    }
+    let resp: i32 = http::request("GET", "127.0.0.1", port, "/health", "application/json", "", 3000);
+    if resp < 1 {
+        return 31;
+    }
+    let st: i32 = http::response_status(resp);
+    let body: str = http::response_body(resp);
+    let _c: i32 = http::response_close(resp);
+    if st != 200 || json::get_str(body, "ok") != "true" {
+        return 32;
+    }
+    return 0;
+}
+"""
+
+
+class TestRtTlsHttpAbi(unittest.TestCase):
+    def _compile_shim(self, tmpdir: Path):
+        cc = find_cc()
+        flags = find_openssl_flags()
+        if not cc or not flags:
+            self.skipTest("OpenSSL 3 development headers or C compiler not found")
+        cflags, ldflags = flags
+        obj = tmpdir / "tls_http_shim.o"
+        cmd = [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", *cflags, "-c", str(SHIM_C), "-o", str(obj)]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, f"shim compile failed:\n{res.stderr}")
+        return obj, ldflags
+
+    def _build_salus(self, src: Path, out: Path, shim_obj: Path, ldflags):
+        cmd = [str(BINARY), "build", "--link-arg", str(shim_obj)]
+        for f in ldflags:
+            cmd.extend(["--link-arg", f])
+        cmd.extend(["-o", str(out), str(src)])
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, f"salus build failed:\n{res.stdout}\n{res.stderr}")
+
+    def test_tls13_mtls_fhir_end_to_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            srv_src = tmpdir / "server.sal"
+            cli_src = tmpdir / "client.sal"
+            srv_bin = tmpdir / "server"
+            cli_bin = tmpdir / "client"
+            srv_src.write_text(MTLS_SERVER_SAL, encoding="utf-8")
+            cli_src.write_text(MTLS_CLIENT_SAL, encoding="utf-8")
+            self._build_salus(srv_src, srv_bin, shim_obj, ldflags)
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+
+            port_file = tmpdir / "port.txt"
+            srv = subprocess.Popen(
+                [str(srv_bin), certs["server_cert"], certs["server_key"], certs["ca"], str(port_file)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                deadline = time.time() + 5.0
+                while not port_file.is_file() and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(port_file.is_file(), "TLS server did not write bound port")
+                port = port_file.read_text(encoding="utf-8").strip()
+
+                cli = subprocess.run(
+                    [str(cli_bin), port, certs["ca"], certs["bad_ca"], certs["client_cert"], certs["client_key"]],
+                    capture_output=True, text=True, timeout=15,
+                )
+                srv_out, srv_err = srv.communicate(timeout=10)
+                self.assertEqual(cli.returncode, 0, f"mTLS client failed rc={cli.returncode}: {cli.stderr}")
+                self.assertEqual(srv.returncode, 0, f"mTLS server failed rc={srv.returncode}: {srv_out} {srv_err}")
+            finally:
+                if srv.poll() is None:
+                    srv.kill()
+
+    def test_http_client_loopback(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"ok":"true","service":"salus-r2"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            cli_src = tmpdir / "http_client.sal"
+            cli_bin = tmpdir / "http_client"
+            cli_src.write_text(HTTP_CLIENT_SAL, encoding="utf-8")
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+
+            httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.handle_request, daemon=True)
+            t.start()
+            try:
+                res = subprocess.run([str(cli_bin), str(port)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(res.returncode, 0, f"HTTP client failed rc={res.returncode}: {res.stderr}")
+            finally:
+                t.join(timeout=5)
+                httpd.server_close()
+
+    def test_kcenon_network_adapter_guarded_syntax(self):
+        cxx = find_cxx()
+        if not cxx:
+            self.skipTest("no C++ compiler found")
+        self.assertTrue(ADAPTER_SRC.is_file())
+        res = subprocess.run(
+            [cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Wextra", "-Wpedantic", str(ADAPTER_SRC)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, f"network adapter syntax check failed:\n{res.stderr}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        BINARY = Path(sys.argv.pop(1)).resolve()
+    unittest.main()

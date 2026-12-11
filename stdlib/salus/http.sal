@@ -1,0 +1,105 @@
+module salus.http;
+
+extern "C" {
+    fn salus_rt_http_request(
+        method: str,
+        host: str,
+        port: i32,
+        path: str,
+        content_type: str,
+        body: str,
+        timeout_ms: i32
+    ) -> i32;
+    fn salus_rt_https_request(
+        method: str,
+        host: str,
+        port: i32,
+        path: str,
+        content_type: str,
+        body: str,
+        ca_pem: str,
+        client_cert_pem: str,
+        client_key_pem: str,
+        timeout_ms: i32
+    ) -> i32;
+    fn salus_rt_http_response_status(resp_handle: i32) -> i32;
+    fn salus_rt_http_response_body(resp_handle: i32) -> str;
+    fn salus_rt_http_response_close(resp_handle: i32) -> i32;
+    fn salus_rt_http_send_response(
+        tls_stream_handle: i32,
+        status_code: i32,
+        content_type: str,
+        body: str,
+        timeout_ms: i32
+    ) -> i32;
+}
+
+export fn request(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    body: str,
+    timeout_ms: i32
+) -> i32 {
+    #[safety("salus_rt_http_request enforces CL-09 timeout and returns opaque response handle")]
+    unsafe {
+        salus_rt_http_request(method, host, port, path, content_type, body, timeout_ms)
+    }
+}
+
+export fn https_request(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    body: str,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    timeout_ms: i32
+) -> i32 {
+    #[safety("salus_rt_https_request enforces TLS 1.3 peer verification and CL-09 timeout")]
+    unsafe {
+        salus_rt_https_request(
+            method, host, port, path, content_type, body,
+            ca_pem, client_cert_pem, client_key_pem, timeout_ms
+        )
+    }
+}
+
+export fn response_status(resp_handle: i32) -> i32 {
+    #[safety("salus_rt_http_response_status validates handle before returning HTTP status")]
+    unsafe {
+        salus_rt_http_response_status(resp_handle)
+    }
+}
+
+export fn response_body(resp_handle: i32) -> str {
+    #[safety("salus_rt_http_response_body returns null-terminated body owned by handle slot")]
+    unsafe {
+        salus_rt_http_response_body(resp_handle)
+    }
+}
+
+export fn response_close(resp_handle: i32) -> i32 {
+    #[safety("salus_rt_http_response_close frees response buffer and handle slot")]
+    unsafe {
+        salus_rt_http_response_close(resp_handle)
+    }
+}
+
+export fn send_tls_response(
+    tls_stream_handle: i32,
+    status_code: i32,
+    content_type: str,
+    body: str,
+    timeout_ms: i32
+) -> i32 {
+    #[safety("salus_rt_http_send_response formats HTTP/1.1 response with CL-09 timeout")]
+    unsafe {
+        salus_rt_http_send_response(tls_stream_handle, status_code, content_type, body, timeout_ms)
+    }
+}
