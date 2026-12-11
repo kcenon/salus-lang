@@ -1,6 +1,7 @@
 #include "modules.hpp"
 
 #include "cli_file.hpp"
+#include "project.hpp"
 #include "recording.hpp"
 #include "replay_fingerprint.hpp"
 
@@ -186,6 +187,31 @@ private:
         return std::nullopt;
     }
 
+    static std::optional<fs::path> resolve_locked_package(const std::string& name, const fs::path& root) {
+        std::error_code ec;
+        std::vector<fs::path> lock_candidates{root / "salus.lock"};
+        if (root.has_parent_path() && root.parent_path() != root) {
+            lock_candidates.push_back(root.parent_path() / "salus.lock");
+        }
+        for (const auto& lock_path : lock_candidates) {
+            if (!fs::is_regular_file(lock_path, ec) || ec) continue;
+            const auto packages = project::verify_lockfile(lock_path.string());
+            for (const auto& pkg : packages) {
+                if (pkg.name == name) {
+                    const fs::path target(pkg.resolved_path);
+                    if (fs::is_regular_file(target, ec) && !ec) return target;
+                }
+                if (name.size() > pkg.name.size() && name.starts_with(pkg.name) && name[pkg.name.size()] == '.') {
+                    const std::string sub = name.substr(pkg.name.size() + 1);
+                    const fs::path base = fs::path(pkg.resolved_path).parent_path();
+                    const fs::path candidate = base / relative_file(sub);
+                    if (fs::is_regular_file(candidate, ec) && !ec) return candidate;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
     void require_root(const Import& imported) const {
         if (!root_ && (doc_omissions_ || !resolve_stdlib_file(imported.name, root_)))
             fail(imported.pos, "E_MODULE_UNSUPPORTED",
@@ -315,7 +341,7 @@ private:
     bool has_module(const std::string& name) const {
         if (name.empty()) return false;
         if (name == standard_geometry_module || is_provided(name) || by_name_.contains(name)) return true;
-        return !is_library_import(name) && root_ && probe_(name, (*root_ / relative_file(name)).string(), false).present;
+        return !is_library_import(name) && root_ && probe_(name, source_path(name), false).present;
     }
 
     bool has_public_item(const std::string& parent, const std::string& name) const {
@@ -366,6 +392,9 @@ private:
         if (root_) {
             const fs::path local = *root_ / relative_file(name);
             if (fs::is_regular_file(local, ec)) return local.string();
+            if (!doc_omissions_) {
+                if (const auto locked = resolve_locked_package(name, *root_)) return locked->string();
+            }
         }
         if (!doc_omissions_) {
             if (const auto std_file = resolve_stdlib_file(name, root_)) return std_file->string();
