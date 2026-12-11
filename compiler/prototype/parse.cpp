@@ -2972,7 +2972,7 @@ private:
                        cur_.text == "move" ||
                        async_closure_start() || async_move_start();
             case Tok::Punct:
-                return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") || is_punct("&") ||
+                return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") || is_punct("~") || is_punct("&") ||
                        (is_punct("{") && allow_struct_literal_);
             case Tok::End:
                 return false;
