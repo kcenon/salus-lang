@@ -1,0 +1,52 @@
+{
+  "schema": "salus.kcenon.lock.v1",
+  "default_ref": "develop",
+  "release_ref": "main",
+  "repositories": {
+    "common_system": {
+      "repo": "https://github.com/kcenon/common_system.git",
+      "ref": "develop",
+      "commit_sha": "4b47fd7a513585a0280c0b245823cce6430d7f28"
+    },
+    "container_system": {
+      "repo": "https://github.com/kcenon/container_system.git",
+      "ref": "develop",
+      "commit_sha": "d7e994501a83c96120dcb1b769b03c66cbda9106"
+    },
+    "database_system": {
+      "repo": "https://github.com/kcenon/database_system.git",
+      "ref": "develop",
+      "commit_sha": "6a2031bf75bb43db2ee9f48809ed19f5ed0aded3"
+    },
+    "logger_system": {
+      "repo": "https://github.com/kcenon/logger_system.git",
+      "ref": "develop",
+      "commit_sha": "3d97c7839ba3eb4315f83493067a695f873b84ef"
+    },
+    "monitoring_system": {
+      "repo": "https://github.com/kcenon/monitoring_system.git",
+      "ref": "develop",
+      "commit_sha": "c5c90388fe824872fc39c0b4006440b393d1a2f1"
+    },
+    "network_system": {
+      "repo": "https://github.com/kcenon/network_system.git",
+      "ref": "develop",
+      "commit_sha": "1452de88abab78890ad7c5bd7f8d0e3582fcf56b"
+    },
+    "pacs_bridge": {
+      "repo": "https://github.com/kcenon/pacs_bridge.git",
+      "ref": "main",
+      "commit_sha": "9fd85a92442e41c95a3bb8bd2f0bd7b9538ede27"
+    },
+    "pacs_system": {
+      "repo": "https://github.com/kcenon/pacs_system.git",
+      "ref": "develop",
+      "commit_sha": "01965768e0d5873901da07227c9f302eb8f861c3"
+    },
+    "thread_system": {
+      "repo": "https://github.com/kcenon/thread_system.git",
+      "ref": "develop",
+      "commit_sha": "ac337599d388f05b34597bb8161d851b0ba54a21"
+    }
+  }
+}

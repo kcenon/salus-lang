@@ -149,6 +149,116 @@ class BuildAutolinkTests(unittest.TestCase):
                 ["kcenon::thread", "kcenon::container", "kcenon::database", "kcenon::pacs+pacs_bridge"],
             )
 
+    def test_kcenon_lockfile_sbom_and_provenance_soup(self) -> None:
+        lock_path = ROOT / "runtime/adapters/kcenon.lock.json"
+        self.assertTrue(lock_path.is_file(), "runtime/adapters/kcenon.lock.json must exist")
+        lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
+        self.assertEqual(lock_doc["schema"], "salus.kcenon.lock.v1")
+        repos = lock_doc["repositories"]
+        for expected in (
+            "common_system",
+            "thread_system",
+            "container_system",
+            "database_system",
+            "logger_system",
+            "monitoring_system",
+            "network_system",
+            "pacs_system",
+            "pacs_bridge",
+        ):
+            self.assertIn(expected, repos)
+            sha = repos[expected]["commit_sha"]
+            self.assertEqual(len(sha), 40)
+            int(sha, 16)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "main.sal"
+            src.write_text("module app;\nfn main() -> i32 { return 0; }\n", encoding="utf-8")
+
+            # Standalone .salproj must NOT include kcenon SOUP components
+            proj_std = tmp_path / "std.salproj"
+            proj_std.write_text('entry "main.sal";\n', encoding="utf-8")
+            sbom_std = subprocess.run(
+                [str(SALUS), "sbom", "--json", str(proj_std)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(sbom_std.returncode, 0, f"stderr:\n{sbom_std.stderr}")
+            std_names = [c["name"] for c in json.loads(sbom_std.stdout)["components"]]
+            self.assertFalse(any(n.startswith("kcenon/") for n in std_names))
+
+            # kcenon .salproj automatically includes all 9 pinned kcenon SOUP components
+            proj_k = tmp_path / "kcenon.salproj"
+            proj_k.write_text('entry "main.sal";\nruntime_backend "kcenon";\n', encoding="utf-8")
+            sbom_k = subprocess.run(
+                [str(SALUS), "sbom", "--json", str(proj_k)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(sbom_k.returncode, 0, f"stderr:\n{sbom_k.stderr}")
+            comps = json.loads(sbom_k.stdout)["components"]
+            k_comps = {c["name"]: c for c in comps if c["name"].startswith("kcenon/")}
+            self.assertEqual(len(k_comps), 9)
+            self.assertEqual(k_comps["kcenon/thread_system"]["scope"], "soup")
+            self.assertEqual(
+                k_comps["kcenon/thread_system"]["version"],
+                repos["thread_system"]["commit_sha"],
+            )
+            self.assertEqual(
+                k_comps["kcenon/thread_system"]["purl"],
+                f"pkg:github/kcenon/thread_system@{repos['thread_system']['commit_sha']}",
+            )
+
+            # Provenance emits kcenon_lock_digest for kcenon .salproj
+            fake_bin = tmp_path / "fake.bin"
+            fake_bin.write_bytes(b"salus-test-binary")
+            prov = subprocess.run(
+                [str(SALUS), "provenance", "-b", str(fake_bin), "--json", str(proj_k)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(prov.returncode, 0, f"stderr:\n{prov.stderr}")
+            prov_doc = json.loads(prov.stdout)
+            self.assertIn("kcenon_lock_digest", prov_doc)
+            self.assertEqual(len(prov_doc["kcenon_lock_digest"]), 64)
+
+            # Invalid lockfile is rejected
+            bad_lock = tmp_path / "bad.lock.json"
+            bad_lock.write_text(
+                json.dumps(
+                    {
+                        "schema": "salus.kcenon.lock.v1",
+                        "repositories": {"common_system": {"repo": "x", "ref": "develop", "commit_sha": "not-hex"}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_sbom = subprocess.run(
+                [str(SALUS), "sbom", "--json", "--kcenon-lock", str(bad_lock), str(src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(bad_sbom.returncode, 1)
+            self.assertIn("invalid commit_sha", bad_sbom.stderr)
+
+            # tools/kcenon_deps.py --verify-lock fails when cache dir is empty
+            verify_missing = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "tools/kcenon_deps.py"),
+                    "--verify-lock",
+                    str(lock_path),
+                    "--cache-dir",
+                    str(tmp_path / "empty_cache"),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(verify_missing.returncode, 1)
+            self.assertFalse(json.loads(verify_missing.stdout)["ok"])
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

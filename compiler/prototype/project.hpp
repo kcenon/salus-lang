@@ -52,9 +52,17 @@ bool is_manifest(const std::string& path);
 // 프로젝트의 모든 소스(entry와 checks)가 로컬 import를 찾는 디렉터리다. entry 소스가 있는 디렉터리다.
 std::string module_root(const Manifest& manifest);
 
+struct LockedKcenonRepo {
+    std::string name;
+    std::string repo;
+    std::string ref;
+    std::string commit_sha;
+};
+
 // salus.lock의 해시·서명·권한(unsafe, ffi 등)을 검증하고 결정적 순서의 패키지 목록을 반환한다.
 std::string package_signature(std::string_view key, std::string_view name, std::string_view digest);
 std::vector<LockedPackage> verify_lockfile(const std::string& lock_path,
                                            std::string_view signing_key = "salus-default-lock-key");
+std::vector<LockedKcenonRepo> read_kcenon_lock(const std::string& lock_path);
 
 } // namespace salus::project
