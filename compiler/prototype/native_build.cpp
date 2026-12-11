@@ -1,5 +1,7 @@
 #include "mir.hpp"
+#include "cli_file.hpp"
 #include "native_object.hpp"
+#include "replay_fingerprint.hpp"
 #include "spatial.hpp"
 
 #include <stdexcept>
@@ -482,9 +484,31 @@ void build_native(const Module& module, const std::string& source, const std::st
             if (!fs::is_regular_file(shim_path, ec)) return;
             std::string openssl_prefix;
             if (needs_openssl) openssl_prefix = find_openssl_prefix();
-            const fs::path obj_path = tmp.path / obj_name;
-            compile_c_shim(shim_path, obj_path, *repo_root, target_triple, sysroot, sanitize_native,
-                           openssl_prefix.empty() ? "" : (fs::path(openssl_prefix) / "include").string());
+            const fs::path cache_dir =
+                (dest.has_parent_path() ? dest.parent_path() : fs::current_path(ec)) / ".salus-build" / "obj-cache";
+            std::string key_material = std::string(shim_name) + "|" + target_triple + "|" + sysroot + "|" +
+                                       (sanitize_native ? "1" : "0") + "|" + openssl_prefix;
+            if (const auto src_bytes = cli::read_file(shim_path.string())) {
+                key_material += "|" + replay::source_digest(*src_bytes);
+            }
+            const std::string key = replay::source_digest(key_material).substr(0, 16);
+            const fs::path cached_obj = cache_dir / (std::string(shim_name) + "-" + key + ".o");
+            fs::path obj_path = tmp.path / obj_name;
+            if (fs::is_regular_file(cached_obj, ec) && !ec) {
+                obj_path = cached_obj;
+            } else {
+                compile_c_shim(shim_path, obj_path, *repo_root, target_triple, sysroot, sanitize_native,
+                               openssl_prefix.empty() ? "" : (fs::path(openssl_prefix) / "include").string());
+                fs::create_directories(cache_dir, ec);
+                if (!ec) {
+                    const fs::path stage = cache_dir / (std::string(shim_name) + "-" + key + ".tmp.o");
+                    fs::copy_file(obj_path, stage, fs::copy_options::overwrite_existing, ec);
+                    if (!ec) {
+                        fs::rename(stage, cached_obj, ec);
+                        if (!ec) obj_path = cached_obj;
+                    }
+                }
+            }
             effective_link_flags.push_back(obj_path.string());
             if (needs_sqlite && !has_link_flag_containing(effective_link_flags, "sqlite3"))
                 effective_link_flags.emplace_back("-lsqlite3");
