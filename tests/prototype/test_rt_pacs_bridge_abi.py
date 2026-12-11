@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Unit R6 tests: DICOM Part 10 I/O with Korean UTF-8 (ISO_IR 192), PS3.15
+de-identification, HL7 ORM^O01 -> DICOM MWL bridge C ABI (salus_rt_dicom_*,
+salus_rt_bridge_*), and guarded kcenon::pacs + dicom_bridge adapter syntax.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARY = ROOT / "compiler/prototype/build/salus"
+SHIM_C = ROOT / "stdlib/salus/pacs_bridge_shim.c"
+ABI_DIR = ROOT / "runtime/abi"
+ADAPTER_SRC = ROOT / "runtime/adapters/kcenon_pacs_bridge_adapter.cpp"
+
+
+def find_cc():
+    for name in (os.environ.get("CC"), "clang", "cc", "gcc"):
+        if name and shutil.which(name):
+            return shutil.which(name)
+    return None
+
+
+def find_cxx():
+    for name in (os.environ.get("SALUS_CLANGXX"), "clang++", "c++", "g++"):
+        if name and shutil.which(name):
+            return shutil.which(name)
+    return None
+
+
+PACS_PROGRAM = """
+module pacs_bridge_test;
+import salus.dicom;
+import salus.env;
+import salus.fs;
+
+export fn main() -> i32 {
+    if dicom::backend_name() != "standalone-dicom" { return 10; }
+    let dcm_path: str = env::arg(0);
+    let bad_path: str = env::arg(1);
+
+    // 1. Bridge HL7 ORM^O01 -> DICOM MWL dataset (with Korean UTF-8 name + ISO_IR 192).
+    let ds: i32 = dicom::new_dataset();
+    if ds < 1 { return 11; }
+
+    let orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M1|P|2.5\\nPID|1||PAT-KR-01||홍길동^Hong||19850101|M\\nOBR|1||ACC-2026-01|CT-CHEST|||||||||||||||||||||CT";
+    if dicom::bridge_hl7_orm_to_mwl(orm, ds) != 0 { return 12; }
+    if dicom::get_tag(ds, "00080005") != "ISO_IR 192" { return 13; }
+    if dicom::get_tag(ds, "00100020") != "PAT-KR-01" { return 14; }
+    if dicom::get_tag(ds, "00100010") != "홍길동^Hong" { return 15; }
+    if dicom::get_tag(ds, "00080050") != "ACC-2026-01" { return 16; }
+    if dicom::get_tag(ds, "00080060") != "CT" { return 17; }
+
+    // 2. Write real DICOM Part 10 file and read it back from disk.
+    if dicom::write_part10(ds, dcm_path) != 0 { return 18; }
+    if dicom::free_dataset(ds) != 0 { return 19; }
+
+    let ds2: i32 = dicom::read_part10(dcm_path);
+    if ds2 < 1 { return 20; }
+    if dicom::get_tag(ds2, "00100010") != "홍길동^Hong" { return 21; }
+    if dicom::get_tag(ds2, "00080050") != "ACC-2026-01" { return 22; }
+
+    // 3. PS3.15 Basic Profile de-identification must scrub PHI tags.
+    if dicom::deidentify_ps315(ds2) != 0 { return 23; }
+    if dicom::get_tag(ds2, "00100010") != "ANONYMIZED" { return 24; }
+    if dicom::get_tag(ds2, "00100020") != "ANON-ID" { return 25; }
+    if dicom::get_tag(ds2, "00120062") != "YES" { return 26; }
+    if dicom::free_dataset(ds2) != 0 { return 27; }
+
+    // 4. Non-DICOM file must fail closed with SALUS_PACS_ERR_BAD_DICM (-3).
+    let _w: i32 = fs::write_text(bad_path, "not a dicom file");
+    if dicom::read_part10(bad_path) != -3 { return 28; }
+
+    return 0;
+}
+"""
+
+
+class TestRtPacsBridgeAbi(unittest.TestCase):
+    def test_dicom_part10_korean_ps315_and_hl7_mwl_bridge(self):
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler found")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj = tmpdir / "pacs_bridge_shim.o"
+            comp = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(comp.returncode, 0, f"pacs shim compile failed:\n{comp.stderr}")
+
+            src = tmpdir / "pacs_app.sal"
+            out = tmpdir / "pacs_app"
+            src.write_text(PACS_PROGRAM, encoding="utf-8")
+            build = subprocess.run(
+                [str(BINARY), "build", "--link-arg", str(shim_obj), "-o", str(out), str(src)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(build.returncode, 0, f"build failed:\n{build.stdout}\n{build.stderr}")
+
+            dcm_file = tmpdir / "study.dcm"
+            bad_file = tmpdir / "not_dicom.bin"
+            run = subprocess.run([str(out), str(dcm_file), str(bad_file)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, f"pacs run failed rc={run.returncode}: {run.stderr}")
+
+            # Independently verify DICOM Part 10 binary layout (128-byte zero preamble + 'DICM').
+            raw = dcm_file.read_bytes()
+            self.assertGreater(len(raw), 132)
+            self.assertEqual(raw[:128], b"\x00" * 128)
+            self.assertEqual(raw[128:132], b"DICM")
+
+    def test_kcenon_pacs_bridge_adapter_guarded_syntax(self):
+        cxx = find_cxx()
+        if not cxx:
+            self.skipTest("no C++ compiler found")
+        self.assertTrue(ADAPTER_SRC.is_file())
+        res = subprocess.run(
+            [cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Wextra", "-Wpedantic", str(ADAPTER_SRC)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, f"pacs/bridge adapter syntax check failed:\n{res.stderr}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        BINARY = Path(sys.argv.pop(1)).resolve()
+    unittest.main()
