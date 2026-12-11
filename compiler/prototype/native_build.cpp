@@ -193,6 +193,35 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
         throw std::runtime_error("native compilation or linking failed");
 }
+
+void compile_ll_to_obj(const fs::path& ll, const fs::path& obj_o, bool sanitize, bool release,
+                       const std::string& target_triple, const std::string& sysroot) {
+    const char* configured = std::getenv("SALUS_CLANGXX");
+    std::vector<std::string> words{configured && *configured ? configured : "clang++", "-c"};
+    if (!target_triple.empty()) words.push_back("--target=" + target_triple);
+    if (!sysroot.empty()) words.push_back("--sysroot=" + sysroot);
+    if (sanitize) {
+        words.insert(words.end(), {"-O1", "-g", "-fsanitize=address,undefined",
+                                   "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"});
+    } else if (release) {
+        words.insert(words.end(), {"-O2", "-fPIE", "-fstack-protector-strong"});
+    } else {
+        words.push_back("-O2");
+    }
+    words.insert(words.end(), {"-Wno-override-module", ll.string(), "-o", obj_o.string()});
+    std::vector<char*> argv;
+    for (std::string& word : words) argv.push_back(word.data());
+    argv.push_back(nullptr);
+    pid_t pid;
+    const int error = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
+    if (error != 0) throw std::system_error(error, std::generic_category(), "starting " + words.front());
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for clang++");
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        throw std::runtime_error("native LLVM IR compilation failed");
+}
 class FileDescriptor {
 public:
     explicit FileDescriptor(int fd) : fd(fd) {}
@@ -453,13 +482,39 @@ void build_native(const Module& module, const std::string& source, const std::st
     }
     BuildDirectory tmp(dest.parent_path());
     const fs::path ll = tmp.path / "program.ll", bin = tmp.path / "program";
-    {
-        std::ofstream ir;
-        ir.exceptions(std::ios::badbit | std::ios::failbit);
-        ir.open(ll);
-        emit_llvm(module, source, ir, release ? false : hits, options, sanitize_native,
-                  release ? nullptr : recording, target_triple);
-        ir.close();
+    std::ostringstream ir_buf;
+    emit_llvm(module, source, ir_buf, release ? false : hits, options, sanitize_native,
+              release ? nullptr : recording, target_triple);
+    const std::string ir_text = ir_buf.str();
+    std::error_code cache_ec;
+    const fs::path mod_cache_dir =
+        (dest.has_parent_path() ? dest.parent_path() : fs::current_path(cache_ec)) / ".salus-build" / "obj-cache";
+    const std::string mod_key_material =
+        ir_text + "|" + target_triple + "|" + sysroot + "|" + (release ? "R" : "D") + "|" +
+        (sanitize_native ? "S" : "N");
+    const std::string mod_key = replay::source_digest(mod_key_material).substr(0, 16);
+    const fs::path cached_mod_obj = mod_cache_dir / ("mod-" + mod_key + ".o");
+    fs::path mod_input = tmp.path / "program.o";
+    if (fs::is_regular_file(cached_mod_obj, cache_ec) && !cache_ec) {
+        mod_input = cached_mod_obj;
+    } else {
+        {
+            std::ofstream ir;
+            ir.exceptions(std::ios::badbit | std::ios::failbit);
+            ir.open(ll);
+            ir << ir_text;
+            ir.close();
+        }
+        compile_ll_to_obj(ll, mod_input, sanitize_native, release, target_triple, sysroot);
+        fs::create_directories(mod_cache_dir, cache_ec);
+        if (!cache_ec) {
+            const fs::path stage = mod_cache_dir / ("mod-" + mod_key + ".tmp.o");
+            fs::copy_file(mod_input, stage, fs::copy_options::overwrite_existing, cache_ec);
+            if (!cache_ec) {
+                fs::rename(stage, cached_mod_obj, cache_ec);
+                if (!cache_ec) mod_input = cached_mod_obj;
+            }
+        }
     }
     std::vector<std::string> effective_link_flags = link_flags;
     const auto repo_root = find_repo_root(compiler);
@@ -528,7 +583,7 @@ void build_native(const Module& module, const std::string& source, const std::st
         maybe_add_shim("network", "tls_http_shim", nullptr, "libsalus_rt_kcenon_net", "tls_http_shim.o", false, true);
         maybe_add_shim("pacs", "pacs_bridge_shim", nullptr, "libsalus_rt_kcenon_pacs", "pacs_bridge_shim.o", false, false);
     }
-    link(ll, archive, bin, sanitize_native, {}, release, target_triple, sysroot, effective_link_flags);
+    link(mod_input, archive, bin, sanitize_native, {}, release, target_triple, sysroot, effective_link_flags);
 #if defined(__APPLE__)
     if (release && target_is_apple(target_triple)) {
         std::vector<std::string> strip_words{"strip", "-x", bin.string()};

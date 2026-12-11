@@ -54,10 +54,11 @@ class BuildAutolinkTests(unittest.TestCase):
                 ["standalone", "standalone-framing", "standalone-sqlite3", "standalone-dicom"],
             )
 
-            # Verify content-addressed obj-cache was populated and reused on rebuild
+            # Verify content-addressed obj-cache was populated (both shims and mod-*.o) and reused on rebuild
             cache_dir = tmp_path / ".salus-build" / "obj-cache"
             cached_objs = sorted(cache_dir.glob("*.o"))
-            self.assertGreaterEqual(len(cached_objs), 3, f"expected cached shim .o files in {cache_dir}")
+            self.assertGreaterEqual(len(cached_objs), 4, f"expected cached shim + mod .o files in {cache_dir}")
+            self.assertTrue(any(p.name.startswith("mod-") for p in cached_objs), f"expected mod-*.o in {cached_objs}")
             mtimes_before = {p.name: p.stat().st_mtime_ns for p in cached_objs}
 
             exe2 = tmp_path / "app2"
