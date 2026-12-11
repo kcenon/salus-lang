@@ -1501,14 +1501,6 @@ int lint_command(int argc, char** argv) {
 
 } // namespace
 
-namespace salus::cli_sub {
-int usage_error(std::string_view problem) { return ::usage_error(problem); }
-void report(const std::string& path, const salus::Diagnostic& diagnostic) { ::report(path, diagnostic); }
-std::string json_escape(std::string_view text) { return ::json_escape(text); }
-std::string entry_file(const std::string& path) { return ::entry_file(path); }
-void enforce_safety_class(const salus::Program& program, char cls) { ::enforce_safety_class(program, cls); }
-} // namespace salus::cli_sub
-
 int main(int argc, char** argv) try {
     if (argc >= 1 && argv[0] && *argv[0]) salus::modules::set_compiler_path(argv[0]);
     if (argc >= 3 && std::string_view(argv[1]) == "project" && std::string_view(argv[2]) == "--check") {

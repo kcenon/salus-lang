@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -16,6 +17,85 @@
 #include <vector>
 
 namespace salus::cli_sub {
+
+int usage_error(std::string_view problem) {
+    std::cerr << "salus: " << problem << "\nuse 'salus --help' for usage\n";
+    return exit_usage;
+}
+
+void report(const std::string& path, const salus::Diagnostic& diagnostic) {
+    std::cerr << salus::cli::diagnostic_line(path, diagnostic);
+}
+
+std::string json_escape(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 2);
+    out.push_back('"');
+    for (unsigned char c : text) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::string entry_file(const std::string& path) {
+    if (!salus::project::is_manifest(path)) return path;
+    const auto manifest = salus::project::load(path);
+    const auto lock_path = std::filesystem::path(path).parent_path() / "salus.lock";
+    std::error_code ec;
+    if (std::filesystem::exists(lock_path, ec) && !ec) {
+        salus::project::verify_lockfile(lock_path.string());
+    }
+    return manifest.entry;
+}
+
+void enforce_safety_class(const salus::Program& program, char cls) {
+    if (cls != 'B' && cls != 'C') return;
+    std::function<void(const salus::Expr&)> walk_expr;
+    std::function<void(const std::vector<salus::Statement>&)> walk_stmts;
+    walk_expr = [&](const salus::Expr& e) {
+        if (cls == 'C' && e.is_unsafe) {
+            throw salus::Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
+        }
+        for (const auto& arg : e.args) walk_expr(arg);
+        walk_stmts(e.body);
+    };
+    walk_stmts = [&](const std::vector<salus::Statement>& stmts) {
+        for (const auto& st : stmts) {
+            if (st.plaintext_allow) {
+                const auto& a = *st.plaintext_allow;
+                if (cls == 'C') {
+                    throw salus::Diagnostic{a.pos, "E_PHI",
+                                            "plaintext network allowance is forbidden in IEC 62304 Class C [CL-49]"};
+                }
+                if (cls == 'B' && (!a.has_reason || a.reason.find_first_not_of(" \t\r\n") == std::string::npos)) {
+                    throw salus::Diagnostic{
+                        a.pos, "E_TYPE",
+                        "IEC 62304 Class B requires a non-empty reason = \"...\" on #[allow(plaintext)]"};
+                }
+            }
+            for (const auto& v : st.values) walk_expr(v);
+            if (st.function) walk_stmts(st.function->body);
+        }
+    };
+    for (const auto& fn : program.functions) walk_stmts(fn.body);
+}
 int pkg_command(int argc, char** argv) {
     if (argc < 3) return usage_error("expected pkg verify|lock|add|remove|update|list ...");
     const std::string_view sub = argv[2];
