@@ -20,6 +20,22 @@ export fn get_i64(doc: str, path: str) -> i64 {
     json::get_i64(doc, path)
 }
 
+/// Non-panicking string lookup: returns `Some(value)` if `doc` is valid JSON and `path` exists, else `None`.
+export fn try_get_str(doc: str, path: str) -> str? {
+    if !is_valid(doc) || !has_path(doc, path) {
+        return None;
+    }
+    return Some(json::get_str(doc, path));
+}
+
+/// Non-panicking 64-bit integer lookup: returns `Some(value)` if `doc` is valid JSON and `path` exists, else `None`.
+export fn try_get_i64(doc: str, path: str) -> i64? {
+    if !is_valid(doc) || !has_path(doc, path) {
+        return None;
+    }
+    return Some(json::get_i64(doc, path));
+}
+
 /// Escapes `value` for safe embedding inside a JSON string literal.
 export fn escape(value: str) -> str {
     json::escape(value)

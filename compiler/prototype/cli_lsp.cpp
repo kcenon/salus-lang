@@ -595,6 +595,32 @@ std::string to_lower_ascii(std::string_view s) {
     return out;
 }
 
+int utf8_byte_to_utf16(std::string_view line, std::size_t byte_offset) {
+    const std::size_t limit = std::min(byte_offset, line.size());
+    int units = 0;
+    std::size_t i = 0;
+    while (i < limit) {
+        const unsigned char b = static_cast<unsigned char>(line[i]);
+        if (b < 0x80u) {
+            units += 1;
+            i += 1;
+        } else if ((b & 0xE0u) == 0xC0u) {
+            units += 1;
+            i += 2;
+        } else if ((b & 0xF0u) == 0xE0u) {
+            units += 1;
+            i += 3;
+        } else if ((b & 0xF8u) == 0xF0u) {
+            units += 2;
+            i += 4;
+        } else {
+            units += 1;
+            i += 1;
+        }
+    }
+    return units;
+}
+
 std::string make_range_json(int line, int start_col, int end_col) {
     return "{\"start\":{\"line\":" + std::to_string(line) + ",\"character\":" + std::to_string(start_col) +
            "},\"end\":{\"line\":" + std::to_string(line) + ",\"character\":" + std::to_string(end_col) + "}}";
@@ -651,8 +677,8 @@ std::optional<std::string> find_ident_range_on_line(const std::string& text, int
         const bool left_ok = pos == 0 || !is_ident_char(line[pos - 1]);
         const bool right_ok = pos + name.size() == line.size() || !is_ident_char(line[pos + name.size()]);
         if (left_ok && right_ok) {
-            return make_range_json(one_based_line - 1, static_cast<int>(pos),
-                                   static_cast<int>(pos + name.size()));
+            return make_range_json(one_based_line - 1, utf8_byte_to_utf16(line, pos),
+                                   utf8_byte_to_utf16(line, pos + name.size()));
         }
         pos += name.size();
     }
@@ -694,9 +720,10 @@ std::vector<std::string> find_qualified_member_ranges(const std::string& text, c
             const bool left_ok = pos == 0 || !is_ident_char(code_line[pos - 1]);
             const bool right_ok = pos + needle.size() == code_line.size() || !is_ident_char(code_line[pos + needle.size()]);
             if (left_ok && right_ok) {
-                const int m_start = static_cast<int>(pos + alias.size() + 2);
-                const int m_end = m_start + static_cast<int>(member.size());
-                ranges.push_back(make_range_json(line_no, m_start, m_end));
+                const std::size_t m_start_b = pos + alias.size() + 2;
+                const std::size_t m_end_b = m_start_b + member.size();
+                ranges.push_back(make_range_json(line_no, utf8_byte_to_utf16(line, m_start_b),
+                                                 utf8_byte_to_utf16(line, m_end_b)));
             }
             pos += needle.size();
         }
