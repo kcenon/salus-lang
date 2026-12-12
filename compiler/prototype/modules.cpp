@@ -203,15 +203,18 @@ private:
 
             const auto packages = project::verify_lockfile(lock_path.string());
             for (const auto& pkg : packages) {
+                if (pkg.name == "salus" || pkg.name.starts_with("salus.")) continue;
                 if (pkg.name == name) {
                     const fs::path target(pkg.resolved_path);
                     if (fs::is_regular_file(target, ec) && !ec) return target;
                 }
                 if (name.size() > pkg.name.size() && name.starts_with(pkg.name) && name[pkg.name.size()] == '.') {
                     const std::string sub = name.substr(pkg.name.size() + 1);
-                    const fs::path base = fs::path(pkg.resolved_path).parent_path();
-                    const fs::path candidate = base / relative_file(sub);
-                    if (fs::is_regular_file(candidate, ec) && !ec) return candidate;
+                    const fs::path base = fs::weakly_canonical(fs::path(pkg.resolved_path).parent_path(), ec);
+                    const fs::path candidate = fs::weakly_canonical(base / relative_file(sub), ec);
+                    const auto rel = candidate.lexically_relative(base);
+                    const bool confined = !ec && !rel.empty() && rel.native().rfind("..", 0) != 0 && !rel.is_absolute();
+                    if (confined && fs::is_regular_file(candidate, ec) && !ec) return candidate;
                 }
                 const fs::path dep_dir = fs::path(pkg.resolved_path).parent_path();
                 if (!dep_dir.empty()) {
@@ -404,6 +407,9 @@ private:
         if (is_prelude(name)) return prelude_->path;
         if (const auto* fixture = doc_module(name)) return fixture->path;
         std::error_code ec;
+        if (!doc_omissions_ && (name == "salus" || name.starts_with("salus."))) {
+            if (const auto std_file = resolve_stdlib_file(name, root_)) return std_file->string();
+        }
         if (root_) {
             const fs::path local = *root_ / relative_file(name);
             if (fs::is_regular_file(local, ec)) return local.string();

@@ -82,14 +82,17 @@ std::string module_root(const Manifest& manifest) {
     return std::filesystem::path(manifest.entry).parent_path().string();
 }
 
-std::string package_signature(std::string_view key, std::string_view name, std::string_view digest) {
-    // Keyed 256-bit BLAKE2b MAC (monocypher) over "<name>:<digest>".
+std::string default_lock_key() {
+    if (const char* env_key = std::getenv("SALUS_LOCK_KEY"); env_key && *env_key) {
+        return std::string(env_key);
+    }
+    return "salus-default-lock-key";
+}
+
+namespace {
+
+std::string blake2b_keyed_hex(std::string_view key, std::string_view msg) {
     // RFC 7693 / Monocypher requires key_size <= 64; pre-hash longer keys to 64 bytes.
-    std::string msg;
-    msg.reserve(name.size() + digest.size() + 1);
-    msg.append(name);
-    msg.push_back(':');
-    msg.append(digest);
     std::uint8_t hashed_key[64] = {};
     const std::uint8_t* kptr = reinterpret_cast<const std::uint8_t*>(key.data());
     std::size_t klen = key.size();
@@ -114,10 +117,57 @@ std::string package_signature(std::string_view key, std::string_view name, std::
     return out;
 }
 
+bool ct_equal_str(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    volatile std::uint8_t diff = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        diff = static_cast<std::uint8_t>(diff | (static_cast<std::uint8_t>(a[i]) ^ static_cast<std::uint8_t>(b[i])));
+    }
+    return diff == 0;
+}
+
+} // namespace
+
+std::string package_signature(std::string_view key, std::string_view name, std::string_view digest) {
+    std::string msg;
+    msg.reserve(name.size() + digest.size() + 1);
+    msg.append(name);
+    msg.push_back(':');
+    msg.append(digest);
+    return blake2b_keyed_hex(key, msg);
+}
+
+std::string package_entry_signature(std::string_view key, const LockedPackage& pkg) {
+    std::string msg = "salus-lock-v2";
+    auto append_field = [&](std::string_view f) {
+        msg.push_back('\0');
+        msg.append(f);
+    };
+    append_field(pkg.name);
+    append_field(pkg.path);
+    append_field(pkg.digest);
+    append_field(pkg.git_url);
+    append_field(pkg.git_rev);
+    std::string caps;
+    for (const auto& c : pkg.capabilities) {
+        if (!caps.empty()) caps.push_back(',');
+        caps.append(c);
+    }
+    append_field(caps);
+    std::string granted;
+    for (const auto& g : pkg.granted) {
+        if (!granted.empty()) granted.push_back(',');
+        granted.append(g);
+    }
+    append_field(granted);
+    return blake2b_keyed_hex(key, msg);
+}
+
 namespace {
 
 bool is_valid_package_name(std::string_view name) {
     if (name.empty() || name.size() > 128) return false;
+    if (name == "salus" || name.starts_with("salus.")) return false;
     if (name == "." || name == ".." || name.find("..") != std::string_view::npos) return false;
     const unsigned char first = static_cast<unsigned char>(name.front());
     if (!std::isalnum(first)) return false;
@@ -152,6 +202,8 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
     if (signing_key == "salus-default-lock-key") {
         if (const char* env_key = std::getenv("SALUS_LOCK_KEY"); env_key && *env_key) {
             signing_key = env_key;
+        } else if (const char* strict = std::getenv("SALUS_LOCK_STRICT"); strict && std::string_view(strict) == "1") {
+            throw LoadError{lock_path, {{}, "E_PROJECT", "SALUS_LOCK_STRICT=1 refuses the default lock signing key; set SALUS_LOCK_KEY or pass --key"}, 1};
         }
     }
     const auto text = cli::read_file(lock_path);
@@ -229,16 +281,16 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
             throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
                 "digest mismatch for dependency '" + pkg.name + "': expected " + pkg.digest + ", got " + actual}, 1};
 
-        const std::string expected_sig = package_signature(signing_key, pkg.name, pkg.digest);
-        if (pkg.signature.empty() || pkg.signature != expected_sig)
-            throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
-                "signature verification failed for dependency '" + pkg.name + "'"}, 1};
-
         for (const auto& cap : pkg.capabilities) {
             if (!pkg.granted.contains(cap))
                 throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
                     "missing permission '" + cap + "' for dependency '" + pkg.name + "'; grant it in salus.lock"}, 1};
         }
+
+        const std::string expected_sig = package_entry_signature(signing_key, pkg);
+        if (pkg.signature.empty() || !ct_equal_str(pkg.signature, expected_sig))
+            throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
+                "signature verification failed for dependency '" + pkg.name + "'"}, 1};
     }
 
     std::ranges::sort(packages, {}, &LockedPackage::name);

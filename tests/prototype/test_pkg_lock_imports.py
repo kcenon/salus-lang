@@ -364,6 +364,81 @@ class PkgLockImportTests(unittest.TestCase):
                     chk = subprocess.run([str(SALUS), "check", str(main)], cwd=tmp_path, env=env, capture_output=True, text=True)
                     self.assertEqual(chk.returncode, 0, f"check failed with {key_len}B SALUS_LOCK_KEY:\n{chk.stderr}")
 
+    def test_q3_supply_chain_hardening(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dep_dir = tmp_path / "dep_pkg"
+            dep_dir.mkdir()
+            dep = dep_dir / "dep.sal"
+            dep.write_text("module dep;\nexport fn answer() -> i32 { 7 }\n", encoding="utf-8")
+            secret = tmp_path / "host_secret.txt"
+            secret.write_text("TOP-SECRET-KEY", encoding="utf-8")
+            (dep_dir / "leak_link.txt").symlink_to(secret)
+
+            lock = tmp_path / "salus.lock"
+            lock.write_text("", encoding="utf-8")
+
+            # 1. Reserved stdlib namespace 'salus' / 'salus.crypto' cannot be locked
+            for bad_name in ("salus", "salus.crypto"):
+                r_bad = subprocess.run(
+                    [str(SALUS), "pkg", "add", str(lock), f"{bad_name}=dep_pkg/dep.sal"],
+                    cwd=tmp_path, capture_output=True, text=True,
+                )
+                self.assertNotEqual(r_bad.returncode, 0, f"reserved name {bad_name} must be rejected")
+
+            # 2. SALUS_LOCK_KEY symmetry between write (pkg add) and read (check)
+            env_key = dict(os.environ, SALUS_LOCK_KEY="env-symmetric-secret-key")
+            r_add = subprocess.run(
+                [str(SALUS), "pkg", "add", str(lock), "dep=dep_pkg/dep.sal:ffi"],
+                cwd=tmp_path, env=env_key, capture_output=True, text=True,
+            )
+            self.assertEqual(r_add.returncode, 0, f"pkg add with SALUS_LOCK_KEY failed:\n{r_add.stderr}")
+            main = tmp_path / "main.sal"
+            main.write_text("module main;\nimport dep;\nfn main() { let _ = dep::answer(); }\n", encoding="utf-8")
+            r_chk = subprocess.run([str(SALUS), "check", str(main)], cwd=tmp_path, env=env_key, capture_output=True, text=True)
+            self.assertEqual(r_chk.returncode, 0, f"check with SALUS_LOCK_KEY failed:\n{r_chk.stderr}")
+
+            # 3. Full-entry MAC detects tampering of capabilities/granted without changing digest
+            orig_lock = lock.read_text(encoding="utf-8")
+            tampered = orig_lock.replace('capabilities = "ffi"', 'capabilities = "ffi,unsafe"').replace(
+                'granted = "ffi"', 'granted = "ffi,unsafe"'
+            )
+            self.assertNotEqual(orig_lock, tampered)
+            lock.write_text(tampered, encoding="utf-8")
+            r_tamp = subprocess.run([str(SALUS), "pkg", "verify", str(lock)], cwd=tmp_path, env=env_key, capture_output=True, text=True)
+            self.assertNotEqual(r_tamp.returncode, 0, "tampered capabilities/granted must fail MAC verification")
+            self.assertIn("signature verification failed", r_tamp.stderr)
+            r_tamp_chk = subprocess.run([str(SALUS), "check", str(main)], cwd=tmp_path, env=env_key, capture_output=True, text=True)
+            self.assertNotEqual(r_tamp_chk.returncode, 0, "check must fail on tampered lockfile")
+            lock.write_text(orig_lock, encoding="utf-8")
+
+            # 4. pkg vendor must skip symlinks and never copy external secret files
+            r_vend = subprocess.run(
+                [str(SALUS), "pkg", "vendor", str(lock)],
+                cwd=tmp_path, env=env_key, capture_output=True, text=True,
+            )
+            self.assertEqual(r_vend.returncode, 0, f"pkg vendor failed:\n{r_vend.stderr}")
+            self.assertTrue((tmp_path / "vendor" / "dep" / "dep.sal").is_file())
+            self.assertFalse((tmp_path / "vendor" / "dep" / "leak_link.txt").exists(),
+                             "symlink must not be copied into vendor/")
+
+            # 5. SALUS_LOCK_STRICT=1 rejects default key
+            lock2 = tmp_path / "strict.lock"
+            lock2.write_text("", encoding="utf-8")
+            env_default = {k: v for k, v in os.environ.items() if k not in ("SALUS_LOCK_KEY", "SALUS_LOCK_STRICT")}
+            r_add2 = subprocess.run(
+                [str(SALUS), "pkg", "add", str(lock2), "dep=dep_pkg/dep.sal"],
+                cwd=tmp_path, env=env_default, capture_output=True, text=True,
+            )
+            self.assertEqual(r_add2.returncode, 0, r_add2.stderr)
+            env_strict = dict(env_default, SALUS_LOCK_STRICT="1")
+            r_strict = subprocess.run(
+                [str(SALUS), "pkg", "verify", str(lock2)],
+                cwd=tmp_path, env=env_strict, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_strict.returncode, 0, "SALUS_LOCK_STRICT=1 must reject default key")
+            self.assertIn("SALUS_LOCK_STRICT=1", r_strict.stderr)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
