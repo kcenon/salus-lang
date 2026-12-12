@@ -1,0 +1,167 @@
+/* Live ASan/UBSan runtime harness exercising all 5 standalone C shims:
+ *   - framing_shim.c
+ *   - observability_shim.c
+ *   - pacs_bridge_shim.c
+ *   - tls_http_shim.c
+ *   - sqlite_shim.c
+ */
+#include "salus_rt_bytes.h"
+#include "salus_rt_db.h"
+#include "salus_rt_net.h"
+#include "salus_rt_observability.h"
+#include "salus_rt_pacs.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern int32_t salus_sqlite_open_wal(const char* path);
+extern int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64_t ts);
+extern const char* salus_sqlite_get(int32_t handle, const char* key);
+extern int32_t salus_sqlite_count(int32_t handle);
+extern int32_t salus_sqlite_close(int32_t handle);
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        if (!(cond)) {                                                           \
+            fprintf(stderr, "SANITIZER HARNESS FAIL at %s:%d: %s\n", __FILE__,   \
+                    __LINE__, #cond);                                            \
+            return 1;                                                            \
+        }                                                                        \
+    } while (0)
+
+static int test_framing(void) {
+    CHECK(strcmp(salus_rt_bytes_backend_name(), "standalone-framing") == 0);
+    int32_t h1 = salus_rt_bytes_new(1024);
+    CHECK(h1 > 0);
+    CHECK(salus_rt_bytes_mllp_encode(h1, "MSH|^~\\&|A|B") > 0);
+    CHECK(salus_rt_bytes_mllp_validate(h1) == SALUS_BYTES_OK);
+    CHECK(strcmp(salus_rt_bytes_mllp_decode(h1), "MSH|^~\\&|A|B") == 0);
+    CHECK(salus_rt_bytes_dicom_pdu_encode(h1, SALUS_PDU_P_DATA_TF, "hello") > 0);
+    CHECK(salus_rt_bytes_dicom_pdu_type(h1) == SALUS_PDU_P_DATA_TF);
+    CHECK(salus_rt_bytes_dicom_pdu_payload_len(h1) == 5);
+    CHECK(strcmp(salus_rt_bytes_dicom_pdu_payload_str(h1), "hello") == 0);
+    CHECK(salus_rt_bytes_free(h1) == SALUS_BYTES_OK);
+    /* Stale generational handle must not alias reopened slot. */
+    int32_t h2 = salus_rt_bytes_new(256);
+    CHECK(h2 > 0 && h2 != h1);
+    CHECK(salus_rt_bytes_len(h1) == SALUS_BYTES_ERR_NOT_FOUND);
+    CHECK(salus_rt_bytes_free(h2) == SALUS_BYTES_OK);
+    return 0;
+}
+
+static int test_observability(const char* dir) {
+    char audit_path[512];
+    char log_path[512];
+    snprintf(audit_path, sizeof(audit_path), "%s/audit.log", dir);
+    snprintf(log_path, sizeof(log_path), "%s/ops.log", dir);
+
+    CHECK(strcmp(salus_rt_obs_backend_name(), "standalone-obs") == 0);
+    int32_t ah = salus_rt_audit_open(audit_path);
+    CHECK(ah > 0);
+    CHECK(salus_rt_audit_open(audit_path) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+    CHECK(salus_rt_log_open(audit_path) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+
+    char long_res[601];
+    memset(long_res, 'R', 600);
+    long_res[600] = '\0';
+    CHECK(salus_rt_audit_append(ah, "svc", "WRITE", long_res, 1000) == SALUS_OBS_OK);
+    CHECK(salus_rt_audit_close(ah) == SALUS_OBS_OK);
+
+    int32_t ah2 = salus_rt_audit_open(audit_path);
+    CHECK(ah2 > 0 && ah2 != ah);
+    CHECK(salus_rt_audit_append(ah, "svc", "STALE", "x", 1001) == SALUS_OBS_ERR_NOT_FOUND);
+    CHECK(salus_rt_audit_append(ah2, "svc", "READ", "Patient/1", 1002) == SALUS_OBS_OK);
+    CHECK(salus_rt_audit_close(ah2) == SALUS_OBS_OK);
+    CHECK(salus_rt_audit_verify_chain(audit_path) == SALUS_OBS_OK);
+
+    int32_t lh = salus_rt_log_open(log_path);
+    CHECK(lh > 0);
+    CHECK(salus_rt_log_write(lh, SALUS_LOG_INFO, "comp\"x", "line1\nPHI:Secret") == SALUS_OBS_OK);
+    CHECK(salus_rt_log_redaction_count(lh) == 1);
+    CHECK(salus_rt_log_close(lh) == SALUS_OBS_OK);
+
+    CHECK(salus_rt_metric_counter_inc("req_total", 3) == SALUS_OBS_OK);
+    CHECK(salus_rt_metric_counter_get("req_total") == 3);
+    CHECK(salus_rt_metric_hist_observe_ms("lat_ms", 42) == SALUS_OBS_OK);
+    CHECK(salus_rt_metric_hist_count("lat_ms") == 1);
+    CHECK(salus_rt_metric_hist_max_ms("lat_ms") == 42);
+    return 0;
+}
+
+static int test_pacs_bridge(const char* dir) {
+    char dcm_path[512];
+    snprintf(dcm_path, sizeof(dcm_path), "%s/sample.dcm", dir);
+
+    CHECK(strcmp(salus_rt_pacs_backend_name(), "standalone-dicom") == 0);
+    int32_t ds = salus_rt_dicom_new();
+    CHECK(ds > 0);
+    CHECK(salus_rt_dicom_set_tag(ds, "00100010", "PN", "Kim^Minsu") == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_set_tag(ds, "00100020", "LO", "P-1234") == SALUS_PACS_OK);
+    CHECK(salus_rt_dicom_deidentify_ps315(ds) == SALUS_PACS_OK);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00100010"), "ANONYMIZED") == 0);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00120062"), "NO") == 0);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00120063"), "SALUS-DEID-BASIC-SUBSET") == 0);
+    CHECK(salus_rt_dicom_write_part10(ds, dcm_path) == SALUS_PACS_OK);
+
+    const char* hl7 =
+        "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|1|P|2.5\r"
+        "PID|1||PAT-99^^^HOSP||Doe\\S\\Jane||19850101|F\r"
+        "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
+    CHECK(salus_rt_bridge_hl7_orm_to_mwl(hl7, ds) == SALUS_PACS_OK);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00100020"), "PAT-99") == 0);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00080050"), "ACC-77") == 0);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00080060"), "MR") == 0);
+    CHECK(salus_rt_dicom_free(ds) == SALUS_PACS_OK);
+
+    int32_t ds2 = salus_rt_dicom_read_part10(dcm_path);
+    CHECK(ds2 > 0 && ds2 != ds);
+    CHECK(salus_rt_dicom_set_tag(ds, "00100010", "PN", "X") == SALUS_PACS_ERR_NOT_FOUND);
+    CHECK(salus_rt_dicom_free(ds2) == SALUS_PACS_OK);
+    return 0;
+}
+
+static int test_sqlite(const char* dir) {
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/journal.db", dir);
+
+    CHECK(strcmp(salus_rt_db_backend_name(), "standalone-sqlite3") == 0);
+    int32_t h1 = salus_sqlite_open_wal(db_path);
+    CHECK(h1 > 0);
+    CHECK(salus_sqlite_put(h1, "k1", "v1", 100) == 0);
+    CHECK(strcmp(salus_sqlite_get(h1, "k1"), "v1") == 0);
+    CHECK(salus_sqlite_count(h1) == 1);
+    CHECK(salus_rt_db_begin(h1) == SALUS_DB_OK);
+    CHECK(salus_rt_db_journal_append(h1, "idem-1", "payload", 101) == 1);
+    CHECK(salus_rt_db_journal_append(h1, "idem-1", "payload", 101) == 0);
+    CHECK(salus_rt_db_journal_mark_done(h1, "idem-1") == SALUS_DB_OK);
+    CHECK(salus_rt_db_commit(h1) == SALUS_DB_OK);
+    CHECK(salus_rt_db_journal_state(h1, "idem-1") == SALUS_JOURNAL_DONE);
+    CHECK(salus_sqlite_close(h1) == 0);
+
+    int32_t h2 = salus_sqlite_open_wal(db_path);
+    CHECK(h2 > 0 && h2 != h1);
+    CHECK(salus_sqlite_count(h1) < 0);
+    CHECK(salus_sqlite_close(h2) == 0);
+    return 0;
+}
+
+static int test_tls_http_guards(void) {
+    CHECK(strcmp(salus_rt_net_backend_name(), "standalone-openssl") == 0);
+    CHECK(salus_rt_tls_close(999) == SALUS_NET_ERR_NOT_FOUND);
+    CHECK(salus_rt_tls_write_str(999, "hi", 1000) == SALUS_NET_ERR_NOT_FOUND);
+    CHECK(salus_rt_http_request("GET\r\nBad", "127.0.0.1", 80, "/", "text/plain", "", 1000) ==
+          SALUS_NET_ERR_INVALID);
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    const char* dir = (argc > 1 && argv[1][0] != '\0') ? argv[1] : "/tmp";
+    if (test_framing() != 0) return 1;
+    if (test_observability(dir) != 0) return 2;
+    if (test_pacs_bridge(dir) != 0) return 3;
+    if (test_sqlite(dir) != 0) return 4;
+    if (test_tls_http_guards() != 0) return 5;
+    printf("shim_sanitizer_harness: all 5 shims OK under ASan/UBSan\n");
+    return 0;
+}
