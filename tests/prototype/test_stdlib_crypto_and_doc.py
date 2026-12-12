@@ -152,7 +152,8 @@ fn main() -> i32 {{
     if fs::path_join("/var/log/", "salus.log") != "/var/log/salus.log" {{ return 9; }}
     if fs::basename("/var/log/salus.log") != "salus.log" {{ return 10; }}
     if fs::dirname("/var/log/salus.log") != "/var/log" {{ return 11; }}
-    if fs::dirname("salus.log") != "." {{ return 12; }}
+    let dot_dir: str = fs::dirname("salus.log");
+    if text::byte_len(dot_dir) != 1 || text::byte_at(dot_dir, 0) != 46 {{ return 12; }}
 
     let path: str = "{data_file.as_posix()}";
     let _ = fs::write_text(path, "line1\\n");
@@ -188,6 +189,27 @@ fn main() -> i32 {{
             for label, res in (("ast", ast), ("mir", mir), ("native", nat)):
                 self.assertEqual(res.returncode, 0, f"{label} failed:\n{res.stderr}")
                 self.assertEqual(res.stdout.strip(), "ok", f"{label} stdout mismatch: {res.stdout!r}")
+
+    def test_salus_doc_all_stdlib_modules(self) -> None:
+        stdlib_dir = ROOT / "stdlib/salus"
+        expected_files = sorted(p.stem for p in stdlib_dir.glob("*.sal"))
+        self.assertGreaterEqual(len(expected_files), 15)
+
+        doc_json = subprocess.run([str(SALUS), "doc", "--json", str(stdlib_dir)], capture_output=True, text=True)
+        self.assertEqual(doc_json.returncode, 0, f"stdlib doc --json failed:\n{doc_json.stderr}")
+        modules = json.loads(doc_json.stdout)["modules"]
+        mod_names = {m["module"] for m in modules}
+        for stem in expected_files:
+            self.assertIn(f"salus.{stem}", mod_names, f"missing module salus.{stem} in salus doc output")
+        for m in modules:
+            self.assertGreater(len(m["items"]), 0, f"module {m['module']} has no exported items")
+
+        doc_md = subprocess.run([str(SALUS), "doc", "--markdown", str(stdlib_dir)], capture_output=True, text=True)
+        self.assertEqual(doc_md.returncode, 0, f"stdlib doc --markdown failed:\n{doc_md.stderr}")
+        self.assertIn("# Module `salus.crypto`", doc_md.stdout)
+        self.assertIn("# Module `salus.json`", doc_md.stdout)
+        self.assertIn("# Module `salus.fs`", doc_md.stdout)
+        self.assertIn("# Module `salus.http`", doc_md.stdout)
 
 
 if __name__ == "__main__":

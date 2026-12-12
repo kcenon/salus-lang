@@ -390,15 +390,18 @@ int pkg_command(int argc, char** argv) {
         std::cout << "updated " << updated << " package(s) in " << lock_path << '\n';
         return exit_ok;
     }
-    if (sub == "install") {
+    if (sub == "vendor") {
         std::string key = "salus-default-lock-key";
+        std::string out_dir;
         int i = 3;
         while (i + 1 < argc) {
-            if (std::string_view(argv[i]) == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
+            const std::string_view flag = argv[i];
+            if (flag == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
+            else if (flag == "--out" && i + 2 < argc) { out_dir = argv[i + 1]; i += 2; }
             else break;
         }
         if (i != argc - 1)
-            return usage_error("expected pkg install [--key KEY] FILE.salproj|salus.lock");
+            return usage_error("expected pkg vendor [--key KEY] [--out DIR] FILE.salproj|salus.lock");
         std::string root_lock = argv[i];
         if (salus::project::is_manifest(root_lock)) {
             root_lock = (std::filesystem::path(root_lock).parent_path() / "salus.lock").string();
@@ -407,12 +410,90 @@ int pkg_command(int argc, char** argv) {
         if (!std::filesystem::is_regular_file(root_lock, ec) || ec) {
             return usage_error("cannot read lockfile '" + root_lock + "'");
         }
+        const std::filesystem::path root_abs = std::filesystem::absolute(root_lock, ec);
+        const std::filesystem::path vendor_root =
+            out_dir.empty() ? (root_abs.parent_path() / "vendor") : std::filesystem::absolute(out_dir, ec);
+        std::filesystem::create_directories(vendor_root, ec);
+        if (ec) return usage_error("cannot create vendor directory '" + vendor_root.string() + "'");
+
+        std::vector<std::filesystem::path> queue{root_abs};
+        std::set<std::string> visited;
+        std::size_t vendored = 0;
+        for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+            const auto lp = queue[qi];
+            const auto canon = std::filesystem::weakly_canonical(lp, ec);
+            const std::string vkey = ec ? lp.string() : canon.string();
+            if (!visited.insert(vkey).second) continue;
+
+            const auto lock_dir = lp.parent_path();
+            const auto verified = salus::project::verify_lockfile(lp.string(), key, true);
+            for (const auto& p : verified) {
+                const std::filesystem::path resolved(p.resolved_path);
+                std::filesystem::path src_dir = resolved.parent_path();
+                if (!p.git_url.empty()) {
+                    const std::filesystem::path pkg_root = lock_dir / ".salus-build" / "pkgs" / p.name;
+                    if (std::filesystem::is_directory(pkg_root, ec) && !ec) src_dir = pkg_root;
+                }
+                const std::filesystem::path dst_dir = vendor_root / p.name;
+                std::filesystem::remove_all(dst_dir, ec);
+                std::filesystem::create_directories(dst_dir, ec);
+                for (auto it = std::filesystem::recursive_directory_iterator(src_dir, ec);
+                     !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+                    const auto& entry_path = it->path();
+                    if (it->is_directory(ec) && entry_path.filename() == ".git") {
+                        it.disable_recursion_pending();
+                        continue;
+                    }
+                    const auto rel = std::filesystem::relative(entry_path, src_dir, ec);
+                    if (ec) continue;
+                    const auto target = dst_dir / rel;
+                    if (it->is_directory(ec)) {
+                        std::filesystem::create_directories(target, ec);
+                    } else if (it->is_regular_file(ec)) {
+                        std::filesystem::create_directories(target.parent_path(), ec);
+                        std::filesystem::copy_file(
+                            entry_path, target, std::filesystem::copy_options::overwrite_existing, ec);
+                    }
+                }
+                ++vendored;
+                const auto child = resolved.parent_path() / "salus.lock";
+                if (std::filesystem::is_regular_file(child, ec) && !ec) queue.push_back(child);
+            }
+        }
+        std::cout << "vendored " << vendored << " package(s) into " << vendor_root.string() << '\n';
+        return exit_ok;
+    }
+    if (sub == "install") {
+        std::string key = "salus-default-lock-key";
+        std::string vendor_opt;
+        bool offline = false;
+        int i = 3;
+        while (i + 1 < argc) {
+            const std::string_view flag = argv[i];
+            if (flag == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
+            else if (flag == "--offline" && !offline) { offline = true; ++i; }
+            else if (flag == "--vendor" && i + 2 < argc) { vendor_opt = argv[i + 1]; i += 2; }
+            else break;
+        }
+        if (i != argc - 1)
+            return usage_error("expected pkg install [--offline] [--vendor DIR] [--key KEY] FILE.salproj|salus.lock");
+        std::string root_lock = argv[i];
+        if (salus::project::is_manifest(root_lock)) {
+            root_lock = (std::filesystem::path(root_lock).parent_path() / "salus.lock").string();
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(root_lock, ec) || ec) {
+            return usage_error("cannot read lockfile '" + root_lock + "'");
+        }
+        const std::filesystem::path root_abs = std::filesystem::absolute(root_lock, ec);
+        const std::filesystem::path vendor_root =
+            vendor_opt.empty() ? (root_abs.parent_path() / "vendor") : std::filesystem::absolute(vendor_opt, ec);
 #ifdef _WIN32
         const std::string devnull = " >NUL 2>&1";
 #else
         const std::string devnull = " >/dev/null 2>&1";
 #endif
-        std::vector<std::filesystem::path> queue{std::filesystem::absolute(root_lock, ec)};
+        std::vector<std::filesystem::path> queue{root_abs};
         std::set<std::string> visited;
         std::size_t restored = 0;
         std::size_t verified_total = 0;
@@ -426,11 +507,30 @@ int pkg_command(int argc, char** argv) {
             const auto raw_pkgs = salus::project::verify_lockfile(lp.string(), key, false);
             for (const auto& p : raw_pkgs) {
                 if (!p.git_url.empty()) {
-                    const auto hash = p.git_url.find('#');
-                    const std::string raw_url = hash == std::string::npos ? p.git_url : p.git_url.substr(0, hash);
                     const std::filesystem::path pkgs_dir = lock_dir / ".salus-build" / "pkgs";
                     std::filesystem::create_directories(pkgs_dir, ec);
                     const std::filesystem::path dest = pkgs_dir / p.name;
+                    if (offline) {
+                        if (!std::filesystem::is_regular_file(p.resolved_path, ec) || ec) {
+                            const std::filesystem::path vsrc = vendor_root / p.name;
+                            if (!std::filesystem::is_directory(vsrc, ec) || ec) {
+                                return usage_error("offline install: missing vendored package '" + p.name +
+                                                   "' in '" + vendor_root.string() + "'");
+                            }
+                            std::filesystem::remove_all(dest, ec);
+                            std::filesystem::copy(vsrc, dest,
+                                                  std::filesystem::copy_options::recursive |
+                                                      std::filesystem::copy_options::overwrite_existing,
+                                                  ec);
+                            if (ec) {
+                                return usage_error("offline install: failed to copy vendored package '" + p.name + "'");
+                            }
+                            ++restored;
+                        }
+                        continue;
+                    }
+                    const auto hash = p.git_url.find('#');
+                    const std::string raw_url = hash == std::string::npos ? p.git_url : p.git_url.substr(0, hash);
                     const std::string qurl = shell_quote(raw_url);
                     const std::string qdest = shell_quote(dest.string());
                     bool needs_checkout = true;
@@ -467,8 +567,9 @@ int pkg_command(int argc, char** argv) {
                 if (std::filesystem::is_regular_file(child, ec) && !ec) queue.push_back(child);
             }
         }
-        std::cout << "installed " << restored << " git package(s), verified " << verified_total
-                  << " locked package(s)\n";
+        std::cout << "installed " << restored
+                  << (offline ? " vendored package(s), verified " : " git package(s), verified ")
+                  << verified_total << " locked package(s)\n";
         return exit_ok;
     }
     if (sub == "tree") {
