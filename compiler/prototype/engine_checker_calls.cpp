@@ -82,6 +82,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             require_assignable(sig.params[i], actual, e.args[i].pos,
                                "argument " + std::to_string(i + 1) + " of extern `" + path + "`");
         }
+        if (current_function_) ffi_effects_.insert(current_function_);
         ExprInfo info;
         info.type = sig.result;
         info.extern_callee = path;

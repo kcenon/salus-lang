@@ -695,7 +695,7 @@ private:
         };
         return {with_loaded(writes_output_, &Effects::output), with_loaded(reads_input_, &Effects::input),
                 with_loaded(task_effects_, &Effects::tasks), with_loaded(live_io_effects_, &Effects::live_io),
-                with_loaded(cell_writes_, &Effects::cell_writes), {}, {}};
+                with_loaded(cell_writes_, &Effects::cell_writes), with_loaded(ffi_effects_, &Effects::ffi), {}, {}};
     }
 
     void check_effects(const Effects* loaded_effects);
@@ -1746,6 +1746,7 @@ private:
     std::unordered_set<const Function*> writes_output_;
     bool uses_owned_ = false;
     FunctionSet live_io_effects_;
+    FunctionSet ffi_effects_;
     std::unordered_set<const Function*> reads_input_; // io::read_line을 직접 호출하는 함수다.
     std::unordered_set<const Function*> task_effects_; // 태스크, 채널, 원자 변수 또는 시계에 대한 관찰 가능한 연산이다.
     struct RestrictedCall {

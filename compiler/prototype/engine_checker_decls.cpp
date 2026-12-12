@@ -1579,6 +1579,9 @@ void Checker::check_effects(const Effects* loaded_effects) {
         if (effects.tasks.contains(callee)) {
             fail(pos, "E_TYPE", who + "run tasks, create channels, access atomics or read the clock");
         }
+        if (effects.ffi.contains(callee)) {
+            fail(pos, "E_TYPE", who + "call extern \"C\" FFI");
+        }
         if (unknown_effects.contains(callee))
             fail(pos, "E_TYPE", target + ", whose effects cannot be verified because a function body is omitted");
     }

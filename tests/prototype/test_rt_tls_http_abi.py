@@ -345,6 +345,27 @@ class TestRtTlsHttpAbi(unittest.TestCase):
                 t.join(timeout=5)
                 httpd.server_close()
 
+    def test_spawn_parallel_rejects_extern_ffi(self):
+        src = """module par_ffi_reject;
+import salus.tls;
+
+fn bad_worker(h: i32) -> i32 {
+    return tls::close(h);
+}
+
+async fn main() {
+    task::scope(async |s| {
+        s.spawn_parallel(bad_worker(1));
+    }).await;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            prog = Path(tmp) / "par_ffi_reject.sal"
+            prog.write_text(src, encoding="utf-8")
+            res = subprocess.run([str(BINARY), "check", str(prog)], capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(res.returncode, 0, "spawn_parallel must reject transitive extern C FFI calls")
+            self.assertIn('extern "C" FFI', res.stderr)
+
     def test_kcenon_network_adapter_guarded_syntax(self):
         cxx = find_cxx()
         if not cxx:
