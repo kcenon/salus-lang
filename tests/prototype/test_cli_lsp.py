@@ -556,6 +556,68 @@ class NativeLspTests(unittest.TestCase):
             self.assertEqual(chk.returncode, 1)
             self.assertIn("E_MOVE", chk.stderr)
 
+    def test_lsp_rejects_negative_content_length_and_deep_json_and_param_rename_scope(self) -> None:
+        # H6 regression (#241): negative Content-Length must exit cleanly without crashing
+        bad_len = subprocess.run(
+            [str(SALUS), "lsp"],
+            input=b"Content-Length: -1\r\n\r\n{}",
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(bad_len.returncode, 0)
+
+        # H6 regression (#241): deeply nested JSON (>64) must not stack-overflow
+        deep = b"[" * 120 + b"]" * 120
+        deep_frame = f"Content-Length: {len(deep)}\r\n\r\n".encode("ascii") + deep
+        deep_run = subprocess.run([str(SALUS), "lsp"], input=deep_frame, capture_output=True, timeout=10)
+        self.assertEqual(deep_run.returncode, 0)
+
+        # H7 regression (#241): renaming parameter `weight_kg` on `export fn compute_dose(...)` line
+        # must NOT touch `main.sal`, and comments/strings mentioning `helper::compute_dose` must NOT be renamed.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            helper_path = tmp_path / "helper.sal"
+            main_path = tmp_path / "main.sal"
+            helper_src = "module helper;\nexport fn compute_dose(weight_kg: i32) -> i32 { return weight_kg * 2; }\n"
+            main_src = (
+                "module app;\nimport helper;\n"
+                "// comment: helper::compute_dose\n"
+                "export fn main() -> i32 {\n"
+                "    let note: str = \"helper::compute_dose\";\n"
+                "    return helper::compute_dose(10);\n"
+                "}\n"
+            )
+            helper_path.write_text(helper_src, encoding="utf-8")
+            main_path.write_text(main_src, encoding="utf-8")
+            helper_uri = helper_path.as_uri()
+            main_uri = main_path.as_uri()
+
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": tmp_path.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": helper_uri, "languageId": "salus", "version": 1, "text": helper_src}}},
+                # Rename parameter `weight_kg` at line 1, char 25 (same line as `export fn compute_dose`)
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": helper_uri}, "position": {"line": 1, "character": 25}, "newName": "mass_kg"}},
+                # Rename `compute_dose` itself at line 1, char 12
+                {"jsonrpc": "2.0", "id": 3, "method": "textDocument/rename", "params": {"textDocument": {"uri": helper_uri}, "position": {"line": 1, "character": 12}, "newName": "calc_dose"}},
+                {"jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in requests), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0)
+            by_id = {m["id"]: m for m in _read_messages(proc.stdout) if "id" in m}
+
+            # Param rename must only edit helper.sal, NOT main.sal
+            param_ren = by_id[2]["result"]
+            self.assertIsNotNone(param_ren)
+            self.assertNotIn(main_uri, param_ren["changes"])
+
+            # Exported fn rename must edit main.sal ONLY on line 5 (call), NOT line 2 (comment) or line 4 (string)
+            fn_ren = by_id[3]["result"]
+            self.assertIsNotNone(fn_ren)
+            self.assertIn(main_uri, fn_ren["changes"])
+            edited_lines = [e["range"]["start"]["line"] for e in fn_ren["changes"][main_uri]]
+            self.assertEqual(edited_lines, [5])
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

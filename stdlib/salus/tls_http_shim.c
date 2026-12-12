@@ -67,11 +67,24 @@ static int wait_fd(int fd, short events, int32_t timeout_ms) {
 }
 
 static int set_socket_timeouts(int fd, int32_t timeout_ms) {
+#if defined(SO_NOSIGPIPE)
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     struct timeval tv;
     tv.tv_sec = timeout_ms / 1000;
     tv.tv_usec = (timeout_ms % 1000) * 1000;
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) return -1;
     if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) return -1;
+    return 0;
+}
+
+static int has_crlf_or_ctl(const char* s, int forbid_space) {
+    if (!s) return 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; ++p) {
+        if (*p == '\r' || *p == '\n' || *p < 0x20 || *p == 0x7F) return 1;
+        if (forbid_space && (*p == ' ' || *p == '\t')) return 1;
+    }
     return 0;
 }
 
@@ -477,6 +490,10 @@ static char* build_http_request(
     const char* body,
     size_t* out_len) {
     const char* ct = (content_type && content_type[0] != '\0') ? content_type : "application/json";
+    if (has_crlf_or_ctl(method, 1) || has_crlf_or_ctl(host, 1) ||
+        has_crlf_or_ctl(path, 1) || has_crlf_or_ctl(ct, 0)) {
+        return NULL;
+    }
     const char* b = body ? body : "";
     size_t blen = strlen(b);
     size_t cap = blen + 512 + strlen(host) + strlen(path) + strlen(ct);
@@ -505,7 +522,7 @@ int32_t salus_rt_http_request(
     if (!method || !host || !path || !valid_timeout(timeout_ms)) return SALUS_NET_ERR_INVALID;
     size_t req_len = 0;
     char* req = build_http_request(method, host, port, path, content_type, body, &req_len);
-    if (!req) return SALUS_NET_ERR_IO;
+    if (!req) return SALUS_NET_ERR_INVALID;
 
     int fd = tcp_connect_timeout(host, port, timeout_ms);
     if (fd < 0) {
@@ -514,7 +531,11 @@ int32_t salus_rt_http_request(
     }
     size_t sent = 0;
     while (sent < req_len) {
+#ifdef MSG_NOSIGNAL
+        ssize_t n = send(fd, req + sent, req_len - sent, MSG_NOSIGNAL);
+#else
         ssize_t n = send(fd, req + sent, req_len - sent, 0);
+#endif
         if (n <= 0) {
             free(req);
             close(fd);
@@ -573,7 +594,7 @@ int32_t salus_rt_https_request(
     if (!method || !host || !path || !ca_pem || !valid_timeout(timeout_ms)) return SALUS_NET_ERR_INVALID;
     size_t req_len = 0;
     char* req = build_http_request(method, host, port, path, content_type, body, &req_len);
-    if (!req) return SALUS_NET_ERR_IO;
+    if (!req) return SALUS_NET_ERR_INVALID;
 
     int32_t stream = salus_rt_tls_connect(
         host, port, ca_pem, client_cert_pem, client_key_pem, SALUS_TLS_PROFILE_TLS13, timeout_ms);
@@ -658,6 +679,7 @@ int32_t salus_rt_http_send_response(
         return SALUS_NET_ERR_INVALID;
     }
     const char* ct = (content_type && content_type[0] != '\0') ? content_type : "application/json";
+    if (has_crlf_or_ctl(ct, 0)) return SALUS_NET_ERR_INVALID;
     const char* b = body ? body : "";
     size_t blen = strlen(b);
     size_t cap = blen + 256 + strlen(ct);

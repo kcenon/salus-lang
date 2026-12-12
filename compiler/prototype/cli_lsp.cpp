@@ -85,7 +85,13 @@ private:
         }
     }
 
+    static constexpr int kMaxDepth = 64;
+    int depth_ = 0;
+
     std::optional<Json> parse_value() {
+        if (depth_ >= kMaxDepth) return std::nullopt;
+        ++depth_;
+        struct Guard { int& d; ~Guard() { --d; } } guard{depth_};
         skip_ws();
         if (pos_ >= src_.size()) return std::nullopt;
         const char ch = src_[pos_];
@@ -260,13 +266,21 @@ std::optional<std::string> read_lsp_message(std::istream& in) {
             if (match) {
                 std::string num = header_line.substr(prefix.size());
                 const auto first = num.find_first_not_of(" \t");
-                if (first != std::string::npos) {
-                    try {
-                        content_length = static_cast<std::size_t>(std::stoull(num.substr(first)));
-                        got_header = true;
-                    } catch (...) {
-                        return std::nullopt;
-                    }
+                if (first == std::string::npos) return std::nullopt;
+                std::string trimmed = num.substr(first);
+                while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) trimmed.pop_back();
+                if (trimmed.empty() || !std::all_of(trimmed.begin(), trimmed.end(),
+                                                    [](unsigned char c) { return std::isdigit(c) != 0; })) {
+                    return std::nullopt;
+                }
+                constexpr std::size_t kMaxLspMessageBytes = 16u * 1024u * 1024u;
+                try {
+                    const auto parsed = std::stoull(trimmed);
+                    if (parsed > kMaxLspMessageBytes) return std::nullopt;
+                    content_length = static_cast<std::size_t>(parsed);
+                    got_header = true;
+                } catch (...) {
+                    return std::nullopt;
                 }
             }
         }
@@ -655,10 +669,30 @@ std::vector<std::string> find_qualified_member_ranges(const std::string& text, c
         const auto nl = text.find('\n', line_start);
         const std::string_view line = std::string_view(text).substr(
             line_start, nl == std::string::npos ? text.size() - line_start : nl - line_start);
+        // Strip // comments and mask string literals on the line to avoid corrupting comments/strings.
+        std::string code_line(line);
+        bool in_str = false;
+        for (std::size_t i = 0; i < code_line.size(); ++i) {
+            if (in_str) {
+                if (code_line[i] == '\\' && i + 1 < code_line.size()) {
+                    code_line[i] = ' ';
+                    code_line[++i] = ' ';
+                    continue;
+                }
+                if (code_line[i] == '"') in_str = false;
+                code_line[i] = ' ';
+            } else if (code_line[i] == '"') {
+                in_str = true;
+                code_line[i] = ' ';
+            } else if (code_line[i] == '/' && i + 1 < code_line.size() && code_line[i + 1] == '/') {
+                code_line.resize(i);
+                break;
+            }
+        }
         std::size_t pos = 0;
-        while ((pos = line.find(needle, pos)) != std::string_view::npos) {
-            const bool left_ok = pos == 0 || !is_ident_char(line[pos - 1]);
-            const bool right_ok = pos + needle.size() == line.size() || !is_ident_char(line[pos + needle.size()]);
+        while ((pos = code_line.find(needle, pos)) != std::string::npos) {
+            const bool left_ok = pos == 0 || !is_ident_char(code_line[pos - 1]);
+            const bool right_ok = pos + needle.size() == code_line.size() || !is_ident_char(code_line[pos + needle.size()]);
             if (left_ok && right_ok) {
                 const int m_start = static_cast<int>(pos + alias.size() + 2);
                 const int m_end = m_start + static_cast<int>(member.size());
@@ -835,6 +869,8 @@ std::string build_signature_help(const std::string& uri, const std::string& text
     return "null";
 }
 
+bool pos_in_range(std::int64_t line, std::int64_t ch, const Json& range);
+
 struct CrossFileSymbol {
     std::string module_name;
     std::string member_name;
@@ -875,6 +911,9 @@ std::optional<CrossFileSymbol> resolve_cross_file_symbol(
             if (pos.line != target_line) return std::nullopt;
             const auto rng = find_ident_range_on_line(text, pos.line, name);
             if (!rng) return std::nullopt;
+            // Require cursor column to actually fall within the declaration identifier, not a parameter on the same line.
+            const auto parsed_rng = JsonParser(*rng).parse();
+            if (!parsed_rng || !pos_in_range(line_idx, ch_idx, *parsed_rng)) return std::nullopt;
             return CrossFileSymbol{prog.module_name, name, uri, *rng};
         };
         for (const auto& fn : prog.functions) {

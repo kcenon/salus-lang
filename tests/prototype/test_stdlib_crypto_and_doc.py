@@ -166,7 +166,7 @@ fn main() -> i32 {{
     if http::parse_method(req) != "POST" {{ return 14; }}
     if http::parse_path(req) != "/fhir/Patient" {{ return 15; }}
     if http::parse_header(req, "Host") != "clinic.local" {{ return 16; }}
-    if http::parse_header(req, "Content-Type") != "application/fhir+json" {{ return 17; }}
+    if http::parse_header(req, "content-type") != "application/fhir+json" {{ return 17; }}
     if http::parse_body(req) != "{{\\"ok\\":true}}" {{ return 18; }}
 
     let resp: str = http::format_response(200, "OK", "application/json", built);
