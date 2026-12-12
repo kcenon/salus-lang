@@ -528,6 +528,34 @@ class NativeLspTests(unittest.TestCase):
             self.assertIsNone(cases["math_add_ok"].find("failure"))
             self.assertIsNotNone(cases["math_sub_fail"].find("failure"))
 
+            # H8 regression (#241): --filter + unmatched --verifies must fail with E_TEST_NONE (never false green)
+            unmatched = subprocess.run(
+                [str(SALUS), "test", "--filter", "math_add_ok", "--verifies", "REQ-999", str(suite)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(unmatched.returncode, 1)
+            self.assertIn("E_TEST_NONE", unmatched.stderr)
+
+    def test_index_assign_rejects_moving_container_on_rhs(self) -> None:
+        # C0 regression (#241): v[0] = consume(v) must be rejected by ownership checker with E_MOVE
+        with tempfile.TemporaryDirectory() as tmp:
+            prog = Path(tmp) / "uaf.sal"
+            prog.write_text(
+                "module uaf;\n"
+                "fn consume(x: Vec<i32>) -> i32 { return x.len(); }\n"
+                "fn main() -> i32 {\n"
+                "    var v = Vec::<i32>::new();\n"
+                "    v.push(1);\n"
+                "    v[0] = consume(v);\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            chk = subprocess.run([str(SALUS), "check", str(prog)], capture_output=True, text=True)
+            self.assertEqual(chk.returncode, 1)
+            self.assertIn("E_MOVE", chk.stderr)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

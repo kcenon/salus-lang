@@ -239,6 +239,7 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
         const auto& fn = program.functions[i];
         if (fn.pos.file != 0) break; // 시작 소스의 함수가 먼저 온다.
         if (!fn.is_test) continue;
+        if (opts.verifies && !fn.trace.verifies.contains(*opts.verifies)) continue;
         if (!opts.filters.empty()) {
             bool filter_hit = false;
             for (const auto& pat : opts.filters) {
@@ -248,9 +249,9 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
                 }
             }
             if (!filter_hit) continue;
+        } else {
+            matched.insert(fn.name);
         }
-        if (opts.verifies && !fn.trace.verifies.contains(*opts.verifies)) continue;
-        if (opts.filters.empty()) matched.insert(fn.name);
         Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, {}, 0.0};
         if (!opts.list) {
             analysis.main = &fn;
