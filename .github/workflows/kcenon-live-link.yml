@@ -49,7 +49,7 @@ jobs:
 
       - name: Fetch kcenon ecosystem repositories
         run: |
-          if [ "${{ inputs.use_lock != false }}" = "true" ]; then
+          if [ "${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}" = "true" ]; then
             python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
             python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
           else
@@ -83,7 +83,7 @@ jobs:
 
       - name: Fetch kcenon ecosystem repositories
         run: |
-          if [ "${{ inputs.use_lock != false }}" = "true" ]; then
+          if [ "${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}" = "true" ]; then
             python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
             python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
           else

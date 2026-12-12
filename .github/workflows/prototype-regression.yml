@@ -1,0 +1,67 @@
+name: prototype-regression
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "compiler/prototype/**"
+      - "stdlib/salus/**"
+      - "runtime/**"
+      - "tests/prototype/**"
+      - "tools/lint.py"
+      - "tools/verify.py"
+      - ".github/workflows/prototype-regression.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  prototype-suites:
+    name: Linux x86-64 Prototype & Stdlib Regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install native toolchain and runtime ABI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang g++ make python3 openssl libssl-dev libsqlite3-dev
+
+      - name: Build Salus compiler and runtime
+        run: make -C compiler/prototype -j"$(nproc)"
+
+      - name: Run C++ static lint (-Werror)
+        run: python3 -IB tools/lint.py
+
+      - name: Run compiler, stdlib, LSP, pkg, and runtime ABI regression suites
+        run: |
+          set -euo pipefail
+          for suite in \
+            tests/prototype/test_i64_arithmetic.py \
+            tests/prototype/test_u32_and_bitwise.py \
+            tests/prototype/test_pkg_lock_imports.py \
+            tests/prototype/test_cli_pkg_lock.py \
+            tests/prototype/test_cli_lsp.py \
+            tests/prototype/test_build_autolink.py \
+            tests/prototype/test_stdlib_codec_datetime_worker.py \
+            tests/prototype/test_stdlib_crypto_and_doc.py \
+            tests/prototype/test_rt_pool_abi.py \
+            tests/prototype/test_rt_framing_abi.py \
+            tests/prototype/test_rt_observability_abi.py \
+            tests/prototype/test_rt_pacs_bridge_abi.py \
+            tests/prototype/test_rt_tls_http_abi.py \
+            tests/prototype/test_rt_db_crash_recovery.py; do
+            echo "=== Running $suite ==="
+            python3 -IB "$suite" -v
+          done
+
+      - name: Verify stage input coverage contract
+        run: python3 -IB tests/verify/test_verify.py StageInputsCoverReads -v

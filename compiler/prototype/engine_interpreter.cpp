@@ -567,7 +567,6 @@ private:
             co_return co_await eval(e, env);
         }
         }
-        co_return Value{};
     }
 
     [[noreturn]] void return_value(Value value) {
