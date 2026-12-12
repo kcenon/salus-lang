@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -40,6 +41,24 @@ namespace {
 
 constexpr std::size_t kMaxSlots = 64;
 constexpr int32_t kMaxTimeoutMs = 300000;
+
+void ensure_sigpipe_ignored() noexcept {
+#if defined(SIGPIPE)
+    static const bool ignored = []() noexcept {
+        std::signal(SIGPIPE, SIG_IGN);
+        return true;
+    }();
+    (void)ignored;
+#endif
+}
+
+bool has_crlf(const char* s) noexcept {
+    if (!s) return false;
+    for (; *s; ++s) {
+        if (*s == '\r' || *s == '\n') return true;
+    }
+    return false;
+}
 
 struct TlsSlot {
     std::mutex mu;
@@ -196,6 +215,7 @@ int32_t salus_rt_tls_listen(
             SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
         }
 
+        ensure_sigpipe_ignored();
         int fd = ::socket(AF_INET, SOCK_STREAM, 0);
         if (fd < 0) {
             SSL_CTX_free(ctx);
@@ -208,8 +228,12 @@ int32_t salus_rt_tls_listen(
         std::memset(&addr, 0, sizeof(addr));
         addr.sin_family = AF_INET;
         addr.sin_port = htons(static_cast<uint16_t>(port));
-        if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+        if (std::strcmp(host, "localhost") == 0) {
             addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        } else if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+            ::close(fd);
+            SSL_CTX_free(ctx);
+            return SALUS_NET_ERR_INVALID;
         }
         if (::bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0 ||
             ::listen(fd, 16) != 0) {
@@ -595,9 +619,11 @@ int32_t salus_rt_http_send_response(
     const char* body,
     int32_t timeout_ms) {
     if (status_code < 100 || status_code > 599 || !content_type || !body ||
+        has_crlf(content_type) ||
         timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
         return SALUS_NET_ERR_INVALID;
     }
+    ensure_sigpipe_ignored();
     try {
         const std::size_t blen = std::strlen(body);
         std::string resp = "HTTP/1.1 " + std::to_string(status_code) + " OK\r\n"

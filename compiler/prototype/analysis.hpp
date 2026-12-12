@@ -395,7 +395,7 @@ using Callers = std::unordered_map<const Function*, std::vector<const Function*>
 using FunctionSet = std::unordered_set<const Function*>;
 FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);
 struct Effects {
-    FunctionSet output, input, tasks, live_io, cell_writes;
+    FunctionSet output, input, tasks, live_io, cell_writes, ffi;
     Callers callees;
     FunctionSet predicate_targets;
 };

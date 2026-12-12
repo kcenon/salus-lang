@@ -115,6 +115,13 @@ export fn main() -> i32 {
     if db::journal_state(h, "msg-rolled-back") != db::journal_missing() { return 46; }
 
     if db::close(h) != 0 { return 47; }
+    // Generational handle ABA guard: reopening reuses slot with a new generation;
+    // the closed handle `h` must remain invalid.
+    let h2: i32 = db::open_wal(db_path);
+    if h2 < 1 || h2 == h { return 48; }
+    if db::count(h) >= 0 { return 49; }
+    if db::close(h) >= 0 { return 50; }
+    if db::close(h2) != 0 { return 51; }
     return 0;
 }
 """
