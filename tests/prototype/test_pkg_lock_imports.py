@@ -420,6 +420,7 @@ class PkgLockImportTests(unittest.TestCase):
             self.assertEqual(r_vend.returncode, 0, f"pkg vendor failed:\n{r_vend.stderr}")
 
             # 5. Project-local stdlib/salus/*.sal must NOT hijack compiler-bundled stdlib
+            #    even when `salus` is invoked as bare `salus` via PATH.
             with tempfile.TemporaryDirectory() as hijack_tmp:
                 hijack_root = Path(hijack_tmp)
                 hijack_dir = hijack_root / "stdlib" / "salus"
@@ -430,14 +431,24 @@ class PkgLockImportTests(unittest.TestCase):
                 )
                 hijack_main = hijack_root / "hijack_check.sal"
                 hijack_main.write_text(
-                    'module hijack_check;\nimport salus.datetime;\nfn main() -> i32 { if datetime::is_leap_year(2024) { return 0; } return 1; }\n',
+                    'module hijack_check;\nimport salus.datetime;\n'
+                    'fn main() { if datetime::is_leap_year(2024) { io::println("BUNDLED"); } else { io::println("HIJACKED"); } }\n',
                     encoding="utf-8",
                 )
                 r_hijack = subprocess.run(
                     [str(SALUS), "run", "--engine", "mir", str(hijack_main)],
                     cwd=hijack_root, capture_output=True, text=True,
                 )
-                self.assertEqual(r_hijack.returncode, 0, f"bundled stdlib was hijacked by project-local stdlib:\n{r_hijack.stderr}")
+                self.assertEqual(r_hijack.returncode, 0, f"mir run failed:\n{r_hijack.stderr}")
+                self.assertEqual(r_hijack.stdout.strip(), "BUNDLED", "bundled stdlib was hijacked (abs path)")
+
+                env_path = dict(os.environ, PATH=f"{SALUS.parent}{os.pathsep}{os.environ.get('PATH', '')}")
+                r_path = subprocess.run(
+                    [SALUS.name, "run", "--engine", "mir", str(hijack_main)],
+                    cwd=hijack_root, env=env_path, capture_output=True, text=True,
+                )
+                self.assertEqual(r_path.returncode, 0, f"PATH run failed:\n{r_path.stderr}")
+                self.assertEqual(r_path.stdout.strip(), "BUNDLED", "bundled stdlib was hijacked via bare PATH invocation")
             self.assertTrue((tmp_path / "vendor" / "dep" / "dep.sal").is_file())
             self.assertFalse((tmp_path / "vendor" / "dep" / "leak_link.txt").exists(),
                              "symlink must not be copied into vendor/")

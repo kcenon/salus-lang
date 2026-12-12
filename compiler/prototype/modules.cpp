@@ -15,6 +15,14 @@
 #include <string_view>
 #include <utility>
 
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace salus::modules {
 namespace {
 
@@ -178,6 +186,8 @@ private:
             if (start.empty()) continue;
             fs::path cur = start;
             for (int depth = 0; depth < 8; ++depth) {
+                const fs::path installed = cur / "share" / "salus" / "stdlib" / rel;
+                if (fs::is_regular_file(installed, ec)) return installed;
                 const fs::path candidate = cur / "stdlib" / rel;
                 if (fs::is_regular_file(candidate, ec)) return candidate;
                 if (!cur.has_parent_path() || cur.parent_path() == cur) break;
@@ -660,11 +670,57 @@ const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, 
 
 void set_compiler_path(const std::filesystem::path& compiler_binary) {
     std::error_code ec;
-    const fs::path resolved = fs::weakly_canonical(compiler_binary, ec);
+    fs::path self_path;
+#if defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            self_path = fs::path(buf.c_str());
+        }
+    }
+#elif defined(_WIN32)
+    std::wstring buf(32768, L'\0');
+    const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (len > 0 && len < buf.size()) {
+        buf.resize(len);
+        self_path = fs::path(buf);
+    }
+#else
+    const fs::path proc_exe = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec && !proc_exe.empty()) self_path = proc_exe;
+    ec.clear();
+#endif
+    if (self_path.empty()) {
+        self_path = compiler_binary;
+        if (!compiler_binary.has_parent_path()) {
+            if (const char* path_env = std::getenv("PATH"); path_env && *path_env) {
+                const std::string paths(path_env);
+#ifdef _WIN32
+                constexpr char sep = ';';
+#else
+                constexpr char sep = ':';
+#endif
+                for (std::size_t start = 0; start <= paths.size();) {
+                    const auto end = paths.find(sep, start);
+                    const fs::path cand = fs::path(paths.substr(start, end - start)) / compiler_binary;
+                    if (fs::is_regular_file(cand, ec) && !ec) {
+                        self_path = cand;
+                        break;
+                    }
+                    ec.clear();
+                    if (end == std::string::npos) break;
+                    start = end + 1;
+                }
+            }
+        }
+    }
+    const fs::path resolved = fs::weakly_canonical(self_path, ec);
     if (!ec && resolved.has_parent_path()) {
         compiler_binary_dir() = resolved.parent_path();
-    } else if (compiler_binary.has_parent_path()) {
-        compiler_binary_dir() = compiler_binary.parent_path();
+    } else if (self_path.has_parent_path()) {
+        compiler_binary_dir() = self_path.parent_path();
     }
 }
 
