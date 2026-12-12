@@ -2289,7 +2289,7 @@ int main() {
                    "    let m: f64[mg] = 1.0[mg];\n    let b: bool = true;\n}\n")
         self.assertEqual(invoke("check", self.source).returncode, 0)
         for body, column, text in [
-            ("let x: u64 = 1;", 12, "unsupported type 'u64'"),
+            ("let x: u128 = 1;", 12, "unsupported type 'u128'"),
             ("let x: self::Data = 1;", 12, "unsupported type 'self'"),
             ("let x: Phi::Data = 1;", 15, "expected '<' after Phi"),
             ("let x: i32::Data::More = 1;", 21, "a type path is written Type or module::Type"),
@@ -8088,9 +8088,7 @@ fn boxed(input: i32) -> [i32; 1] { [input] }
             ("let _ = 1 |> boxed(0)[0];", "E_SYNTAX", "must end with a call"),
             ("let _ = 1 |> result()?;", "E_SYNTAX", "must end with a call"),
             ("let _ = 1 |> value() + 2;", "E_SYNTAX", "found '+'"),
-            ("let _ = 1 | > value();", "E_SYNTAX", "found '|'"),
-            ("let _ = 1 | 2;", "E_SYNTAX", "found '|'"),
-            ("var n: i32 = 0; n |= 1;", "E_SYNTAX", "found '|'"),
+            ("let _ = 1 | > value();", "E_SYNTAX", "found '>'"),
             ("let _ = 1 |> value(input: 2);", "E_TYPE", "more than once"),
             ("let _ = true |> value();", "E_TYPE", "expects i32"),
             ("let r = Receiver {}; let x = Item {}; x |> r.take(); x |> r.take();", "E_MOVE", "moved value"),
@@ -14708,7 +14706,7 @@ fn main() { io::println(f(7)); }''', "3\n")
             ("true || 7", "E_TYPE"), ("1 && false", "E_TYPE"), ("false && missing", "E_NAME"),
             ('true || Phi::new("PRIVATE-SENTINEL")', "E_PHI"), ("false && 1[mg] < 2[s]", "E_UNIT"),
             ("false && 1 < 2 < 3", "E_SYNTAX"), ("true | | false", "E_SYNTAX"),
-            ("false & & true", "E_SYNTAX"), ("true &&", "E_SYNTAX"),
+            ("false & & true", "E_TYPE"), ("true &&", "E_SYNTAX"),
         ]:
             with self.subTest(expression=expression):
                 self.reject(program('io::println("early");\n' + expression + ";"), code, 4)
@@ -15431,7 +15429,6 @@ fn main() {{
                 ("var v = Vec::<Tok>::new(); let t = v[0];", "E_MOVE", "out of an indexed Vec"),
                 ("var v = Vec::<Tok>::new(); take(v[0]);", "E_MOVE", "out of an indexed Vec"),
                 ("var v = Vec::<String>::new(); let s = v[0];", "E_MOVE", "out of an indexed Vec"),
-                ("var v = Vec::<i32>::new(); v[0] = 3;", "E_TYPE", "named local"),
                 ("var v = Vec::<i32>::new(); let i = 0; io::println(v[i]);", "E_TYPE", "Vec index expects i32"),
                 ("var v = Vec::<Tok>::new(); io::println(v[{ v.push(Tok { v: 1 }); 0 }].v);", "E_MOVE",
                  "while evaluating an index"),

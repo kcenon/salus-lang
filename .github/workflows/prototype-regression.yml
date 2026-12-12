@@ -63,5 +63,22 @@ jobs:
             python3 -IB "$suite" -v
           done
 
+      - name: Compile standalone C shims with ASan/UBSan and -Werror
+        run: |
+          set -euo pipefail
+          for f in \
+            stdlib/salus/framing_shim.c \
+            stdlib/salus/observability_shim.c \
+            stdlib/salus/pacs_bridge_shim.c \
+            stdlib/salus/tls_http_shim.c; do
+            echo "=== ASan/UBSan check: $f ==="
+            cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+              -Wall -Wextra -Werror -Iruntime/abi -c "$f" -o /tmp/san_shim.o
+          done
+          rm -f /tmp/san_shim.o
+
+      - name: Run full PrototypeCLI regression suite (test_cli.py)
+        run: python3 -IB tests/prototype/test_cli.py
+
       - name: Verify stage input coverage contract
         run: python3 -IB tests/verify/test_verify.py StageInputsCoverReads -v
