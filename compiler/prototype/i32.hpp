@@ -33,10 +33,12 @@ std::int32_t parse_i32_literal(std::string_view spelling, bool negative, Positio
 std::int32_t eval_i32(char op, std::int32_t left, std::int32_t right, Position pos);
 std::int64_t eval_i64(char op, std::int64_t left, std::int64_t right, Position pos);
 std::uint32_t eval_u32(char op, std::uint32_t left, std::uint32_t right, Position pos);
+std::uint64_t eval_u64(char op, std::uint64_t left, std::uint64_t right, Position pos);
 bool is_bitwise_op(std::string_view op);
 std::int32_t eval_i32_bit(std::string_view op, std::int32_t left, std::int32_t right, Position pos);
 std::int64_t eval_i64_bit(std::string_view op, std::int64_t left, std::int64_t right, Position pos);
 std::uint32_t eval_u32_bit(std::string_view op, std::uint32_t left, std::uint32_t right, Position pos);
+std::uint64_t eval_u64_bit(std::string_view op, std::uint64_t left, std::uint64_t right, Position pos);
 std::int32_t eval_i32_scale(std::int32_t value, std::int64_t factor, Position pos);
 std::int64_t eval_i64_scale(std::int64_t value, std::uint64_t factor, Position pos);
 

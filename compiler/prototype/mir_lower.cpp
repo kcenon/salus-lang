@@ -48,6 +48,7 @@ public:
         case Kind::UInt8: return Type::U8;
         case Kind::UInt16: return Type::U16;
         case Kind::UInt32: return Type::U32;
+        case Kind::UInt64: return Type::U64;
         case Kind::Int64: return Type::I64;
         case Kind::Range: return Type::Range;
         case Kind::RangeValue: {

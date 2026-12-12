@@ -301,7 +301,7 @@ private:
 
     static bool reserved_selection(std::string_view name) {
         if (is_builtin_namespace(name) || is_live_handle_name(name)) return true;
-        for (const std::string_view reserved : {"void", "i32", "i64", "u8", "u16", "u32", "f64", "f32", "bool", "str",
+        for (const std::string_view reserved : {"void", "i32", "i64", "u8", "u16", "u32", "u64", "f64", "f32", "bool", "str",
                                                "String", "PatientId", "assert"})
             if (name == reserved) return true;
         return false;

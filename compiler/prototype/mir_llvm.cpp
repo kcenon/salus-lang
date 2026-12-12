@@ -107,7 +107,7 @@ std::string llvm_type(Type type) {
     switch (type.kind) {
     case Type::Unit: return "void";
     case Type::I32: case Type::U32: return "i32";
-    case Type::I64: return "i64";
+    case Type::I64: case Type::U64: return "i64";
     case Type::U8: return "i8";
     case Type::U16: return "i16";
     case Type::Range: return "[3 x i64]";
@@ -258,6 +258,7 @@ struct RuntimeUse {
     bool write_i32 = false;
     bool write_i32_quantity = false;
     bool write_u32 = false;
+    bool write_u64 = false;
     bool write_i64 = false;
     bool write_i64_quantity = false;
     bool duration_from_seconds = false;
@@ -379,6 +380,7 @@ struct RuntimeUse {
             {write_i32, "declare void @salus_write_i32(i32)"},
             {write_i32_quantity, "declare void @salus_write_i32_quantity(i32, ptr, i64)"},
             {write_u32, "declare void @salus_write_u32(i32)"},
+            {write_u64, "declare void @salus_write_u64(i64)"},
             {write_i64, "declare void @salus_write_i64(i64)"},
             {write_i64_quantity, "declare void @salus_write_i64_quantity(i64, ptr, i64)"},
             {duration_from_seconds, "declare i32 @salus_duration_from_secs(double, ptr)"},
@@ -1003,10 +1005,10 @@ private:
 
     std::string extend_unsigned(Index src, Type target) {
         const Type source = slot_type(src);
-        const bool widens = target == Type::I64 ||
-            (source != Type::U32 && (target == Type::I32 || target == Type::U32)) ||
+        const bool widens = target == Type::I64 || target == Type::U64 ||
+            (source != Type::U32 && source != Type::U64 && (target == Type::I32 || target == Type::U32)) ||
             (source == Type::U8 && target == Type::U16);
-        if (!is_unsigned_integer(source) || !widens)
+        if (!is_unsigned_integer(source) || source == Type::U64 || !widens)
             invalid("expected lossless unsigned integer widening");
         const std::string value = load(src);
         const std::string result = temp();
@@ -1169,7 +1171,7 @@ private:
                 if (source != Type::U8 && source != Type::U16)
                     invalid("ToFloat to f32 requires u8 or u16");
             } else if (target != Type::F64 ||
-                       (source != Type::I32 && !is_unsigned_integer(source) && source != Type::F32)) {
+                       (source != Type::I32 && (!is_unsigned_integer(source) || source == Type::U64) && source != Type::F32)) {
                 invalid("ToFloat requires an integer or f32 operand");
             }
             const std::string value = load(src);
@@ -1554,7 +1556,7 @@ private:
             const std::string result = temp();
             line(result + " = xor i1 " + value + ", true");
             store(ins.dst, type, result);
-        } else if (ins.text == "~" && (type == Type::I32 || type == Type::I64 || type == Type::U32)) {
+        } else if (ins.text == "~" && (type == Type::I32 || type == Type::I64 || type == Type::U32 || type == Type::U64)) {
             const std::string result = temp();
             line(result + " = xor " + llvm_type(type) + " " + value + ", -1");
             store(ins.dst, type, result);
@@ -1580,6 +1582,8 @@ private:
                 i64_arithmetic(ins, a, b);
             } else if (type == Type::U32) {
                 u32_arithmetic(ins, a, b);
+            } else if (type == Type::U64) {
+                u64_arithmetic(ins, a, b);
             } else if (type == Type::F64 || type == Type::F32) {
                 float_arithmetic(ins, type, a, b);
             } else {
@@ -1708,8 +1712,40 @@ private:
         store(ins.dst, Type::U32, result);
     }
 
+    void u64_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
+        const std::string overflow = "u64 overflow in `" + ins.text + "`";
+        std::string result;
+        if (ins.text == "/" || ins.text == "%") {
+            const std::string nonzero = temp();
+            line(nonzero + " = icmp ne i64 " + b + ", 0");
+            check(nonzero, ins.pos, "panic.integer-div-zero", "u64 division by zero");
+            result = temp();
+            line(result + (ins.text == "/" ? " = udiv i64 " : " = urem i64 ") + a + ", " + b);
+        } else if (ins.text == "-") {
+            const std::string ok = temp();
+            line(ok + " = icmp uge i64 " + a + ", " + b);
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + " = sub i64 " + a + ", " + b);
+        } else {
+            const std::string opcode = ins.text == "+" ? "add" : "mul";
+            const std::string wide_a = temp();
+            const std::string wide_b = temp();
+            const std::string wide = temp();
+            const std::string ok = temp();
+            line(wide_a + " = zext i64 " + a + " to i128");
+            line(wide_b + " = zext i64 " + b + " to i128");
+            line(wide + " = " + opcode + " nuw i128 " + wide_a + ", " + wide_b);
+            line(ok + " = icmp ule i128 " + wide + ", 18446744073709551615");
+            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = temp();
+            line(result + " = trunc i128 " + wide + " to i64");
+        }
+        store(ins.dst, Type::U64, result);
+    }
+
     void bitwise_op(const Instruction& ins, Type type, const std::string& a, const std::string& b) {
-        if (type != Type::I32 && type != Type::I64 && type != Type::U32) {
+        if (type != Type::I32 && type != Type::I64 && type != Type::U32 && type != Type::U64) {
             invalid("bitwise operator on unsupported operand type");
         }
         const std::string ty = llvm_type(type);
@@ -1719,14 +1755,15 @@ private:
             result = temp();
             line(result + " = " + opcode + " " + ty + " " + a + ", " + b);
         } else {
-            const std::string limit = type == Type::I64 ? "64" : "32";
+            const std::string limit = (type == Type::I64 || type == Type::U64) ? "64" : "32";
             const std::string msg = type == Type::I32 ? "i32 shift count out of range [0, 31]"
                                   : type == Type::I64 ? "i64 shift count out of range [0, 63]"
-                                                      : "u32 shift count out of range [0, 31]";
+                                  : type == Type::U32 ? "u32 shift count out of range [0, 31]"
+                                                      : "u64 shift count out of range [0, 63]";
             const std::string ok = temp();
             line(ok + " = icmp ult " + ty + " " + b + ", " + limit);
             check(ok, ins.pos, "panic.integer-overflow", msg);
-            const std::string opcode = ins.text == "<<" ? "shl" : (type == Type::U32 ? "lshr" : "ashr");
+            const std::string opcode = ins.text == "<<" ? "shl" : (is_unsigned_integer(type) ? "lshr" : "ashr");
             result = temp();
             line(result + " = " + opcode + " " + ty + " " + a + ", " + b);
         }
@@ -1817,7 +1854,7 @@ private:
         const bool equality = op == "==" || op == "!=";
         const std::string result = temp();
         switch (type.kind) {
-        case Type::I32: case Type::I64: case Type::U8: case Type::U16: case Type::U32: {
+        case Type::I32: case Type::I64: case Type::U8: case Type::U16: case Type::U32: case Type::U64: {
             std::string pred = op == "==" ? "eq" : op == "!=" ? "ne" : op == "<" ? "slt"
                              : op == "<=" ? "sle" : op == ">" ? "sgt" : "sge";
             if (is_unsigned_integer(type) && !equality) pred.front() = 'u';
@@ -2532,6 +2569,10 @@ private:
             ctx_.runtime.write_u32 = true;
             print_call("@salus_write_u32", "i32 " + load(src));
             return;
+        case Type::U64:
+            ctx_.runtime.write_u64 = true;
+            print_call("@salus_write_u64", "i64 " + load(src));
+            return;
         case Type::I32: case Type::U8: case Type::U16: {
             const std::string value = type == Type::I32 ? load(src) : extend_unsigned(src, Type::I32);
             if (ins.text.empty()) {
@@ -2647,6 +2688,7 @@ private:
             case Type::U8: kind = FormatKind::U8; break;
             case Type::U16: kind = FormatKind::U16; break;
             case Type::U32: kind = FormatKind::U32; break;
+            case Type::U64: kind = FormatKind::U64; break;
             case Type::I64: kind = FormatKind::I64; break;
             case Type::Range: kind = FormatKind::Range; break;
             case Type::F64: kind = FormatKind::F64; break;

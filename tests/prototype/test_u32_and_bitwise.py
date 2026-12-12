@@ -131,6 +131,115 @@ fn main() -> i32 {
                     self.assertNotEqual(res.returncode, 0, f"{label} did not trap for {name}")
                     self.assertIn(expected_msg, res.stderr, f"{label} stderr mismatch for {name}: {res.stderr}")
 
+    def test_u64_arithmetic_bitwise_casts_vec_and_print_three_engines(self) -> None:
+        src = """\
+module u64_ops;
+
+const U64_MAX: u64 = ~0;
+const U64_HI: u64 = (1 << 63) | (0xFF << 55);
+const U64_CONST_MATH: u64 = (10000000000000000000 + 5000000000000000000) / 3;
+
+fn main() -> i32 {
+    let a: u64 = 10000000000000000000;
+    let b: u64 = 5000000000000000000;
+    let sum: u64 = a + b;
+    let diff: u64 = a - b;
+    let prod: u64 = 4000000000 * 4000000000;
+    let quot: u64 = prod / 1000000;
+    let rem: u64 = prod % 97;
+
+    var acc: u64 = 1;
+    acc <<= 63;
+    let is_gt: bool = acc > 1;
+    acc >>= 60;
+    acc |= 0xF0;
+    acc &= 0xF8;
+    acc ^= 0x08;
+    acc += 100;
+    acc -= 40;
+    acc *= 2;
+    acc /= 3;
+    acc %= 100;
+
+    let b8: u8 = 250;
+    let b16: u16 = 60000;
+    let b32: u32 = 4000000000;
+    let w8: u64 = b8 as u64;
+    let w16: u64 = b16 as u64;
+    let w32: u64 = b32 as u64;
+    let w64: u64 = w32 as u64;
+
+    var v = Vec::<u64>::new();
+    v.push(U64_MAX);
+    v.push(w32);
+    let v0: u64 = v[0];
+    let v1: u64 = v[1];
+
+    if U64_MAX != 18446744073709551615 { return 1; }
+    if U64_CONST_MATH != 5000000000000000000 { return 2; }
+    if sum != 15000000000000000000 { return 3; }
+    if diff != 5000000000000000000 { return 4; }
+    if prod != 16000000000000000000 { return 5; }
+    if quot != 16000000000000 { return 6; }
+    if rem != 66 { return 7; }
+    if !is_gt { return 8; }
+    if acc != 0 { return 9; }
+    if w8 != 250 || w16 != 60000 || w32 != 4000000000 || w64 != 4000000000 { return 10; }
+    if v.len() != 2 || v0 != 18446744073709551615 || v1 != 4000000000 { return 11; }
+    if (U64_HI >> 55) != 511 { return 12; }
+
+    io::println(U64_MAX);
+    io::println(f"u64={U64_MAX}");
+    return 0;
+}
+"""
+        ast, mir, nat = self._run_all_engines(src)
+        expected_out = "18446744073709551615\nu64=18446744073709551615\n"
+        for label, res in (("ast", ast), ("mir", mir), ("native", nat)):
+            self.assertEqual(res.returncode, 0, f"{label} failed: {res.stderr}")
+            self.assertEqual(res.stdout, expected_out, f"{label} stdout mismatch: {res.stdout!r}")
+
+    def test_bindgen_maps_uint64_t_to_u64(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hdr = Path(tmp) / "sample.h"
+            hdr.write_text("uint64_t hash64(uint64_t seed, unsigned long len);\n", encoding="utf-8")
+            res = subprocess.run([str(SALUS), "bindgen", str(hdr)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("fn hash64(seed: u64, len: u64) -> u64;", res.stdout)
+
+    def test_u64_traps_and_lossy_casts(self) -> None:
+        cases = [
+            ("u64_add_overflow", "let x: u64 = 18446744073709551615; let y: u64 = x + 1;", "u64 overflow in `+`"),
+            ("u64_sub_underflow", "let x: u64 = 5; let y: u64 = x - 6;", "u64 overflow in `-`"),
+            ("u64_mul_overflow", "let x: u64 = 5000000000; let y: u64 = x * x;", "u64 overflow in `*`"),
+            ("u64_div_zero", "let x: u64 = 10; let z: u64 = 0; let y: u64 = x / z;", "u64 division by zero"),
+            ("u64_rem_zero", "let x: u64 = 10; let z: u64 = 0; let y: u64 = x % z;", "u64 division by zero"),
+            ("u64_shl_oob", "let x: u64 = 1; let s: u64 = 64; let y: u64 = x << s;", "u64 shift count out of range [0, 63]"),
+            ("u64_shr_oob", "let x: u64 = 1; let s: u64 = 64; let y: u64 = x >> s;", "u64 shift count out of range [0, 63]"),
+        ]
+        for name, body, expected_msg in cases:
+            with self.subTest(case=name):
+                src = f"module trap64;\nfn main() -> i32 {{\n    {body}\n    return 0;\n}}\n"
+                ast, mir, nat = self._run_all_engines(src)
+                for label, res in (("ast", ast), ("mir", mir), ("native", nat)):
+                    self.assertNotEqual(res.returncode, 0, f"{label} did not trap for {name}")
+                    self.assertIn(expected_msg, res.stderr, f"{label} stderr mismatch for {name}: {res.stderr}")
+
+        bad_casts = [
+            ("u64_to_i64", "module m;\nfn main() -> i32 { let a: u64 = 1; let b: i64 = a as i64; return 0; }\n"),
+            ("u64_to_f64", "module m;\nfn main() -> i32 { let a: u64 = 1; let b: f64 = a as f64; return 0; }\n"),
+            ("u64_to_u32", "module m;\nfn main() -> i32 { let a: u64 = 1; let b: u32 = a as u32; return 0; }\n"),
+            ("i64_to_u64", "module m;\nfn main() -> i32 { let a: i64 = 1; let b: u64 = a as u64; return 0; }\n"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, src in bad_casts:
+                with self.subTest(case=name):
+                    p = Path(tmp) / f"{name}.sal"
+                    p.write_text(src, encoding="utf-8")
+                    chk = subprocess.run([str(SALUS), "check", str(p)], capture_output=True, text=True)
+                    self.assertEqual(chk.returncode, 1)
+                    self.assertIn("E_TYPE", chk.stderr)
+
     def test_bitwise_rejects_float_and_unit_quantities(self) -> None:
         bad_programs = [
             ("float_and", "module m;\nfn main() -> i32 { let a = 1.0 & 2.0; return 0; }\n", "E_TYPE"),

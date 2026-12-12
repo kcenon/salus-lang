@@ -638,6 +638,7 @@ int bindgen_command(int argc, char** argv) {
         else if (raw == "uint8_t" || raw == "unsigned char" || raw == "char") base = "u8";
         else if (raw == "uint16_t") base = "u16";
         else if (raw == "uint32_t" || raw == "unsigned int") base = "u32";
+        else if (raw == "uint64_t" || raw == "unsigned long" || raw == "unsigned long long") base = "u64";
         else if (raw == "double") base = "f64";
         else if (raw == "float") base = "f32";
         else if (raw == "bool" || raw == "_Bool") base = "bool";
