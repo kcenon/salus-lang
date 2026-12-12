@@ -2,8 +2,12 @@
 
 #include "cli_file.hpp"
 #include "replay_fingerprint.hpp"
+#include "third_party/monocypher/monocypher.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <sstream>
 #include <system_error>
@@ -79,18 +83,66 @@ std::string module_root(const Manifest& manifest) {
 }
 
 std::string package_signature(std::string_view key, std::string_view name, std::string_view digest) {
-    std::string payload;
-    payload.reserve(key.size() + name.size() + digest.size() + 2);
-    payload.append(key);
-    payload.push_back(':');
-    payload.append(name);
-    payload.push_back(':');
-    payload.append(digest);
-    return replay::source_digest(payload);
+    // Keyed 256-bit BLAKE2b MAC (monocypher) over "<name>:<digest>".
+    std::string msg;
+    msg.reserve(name.size() + digest.size() + 1);
+    msg.append(name);
+    msg.push_back(':');
+    msg.append(digest);
+    std::uint8_t mac[32];
+    crypto_blake2b_keyed(
+        mac, sizeof(mac),
+        reinterpret_cast<const std::uint8_t*>(key.data()), key.size(),
+        reinterpret_cast<const std::uint8_t*>(msg.data()), msg.size());
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(64, '\0');
+    for (std::size_t i = 0; i < 32; ++i) {
+        out[i * 2] = kHex[(mac[i] >> 4) & 0x0F];
+        out[i * 2 + 1] = kHex[mac[i] & 0x0F];
+    }
+    return out;
 }
+
+namespace {
+
+bool is_valid_package_name(std::string_view name) {
+    if (name.empty() || name.size() > 128) return false;
+    if (name == "." || name == ".." || name.find("..") != std::string_view::npos) return false;
+    const unsigned char first = static_cast<unsigned char>(name.front());
+    if (!std::isalnum(first)) return false;
+    for (const char c : name) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (!std::isalnum(u) && c != '_' && c != '-' && c != '.') return false;
+    }
+    return true;
+}
+
+bool is_valid_git_rev(std::string_view rev) {
+    if (rev.size() != 40) return false;
+    for (const char c : rev) {
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+    }
+    return true;
+}
+
+bool is_valid_git_url(std::string_view url) {
+    if (url.empty() || url.front() == '-') return false;
+    for (const char c : url) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u < 0x21 || u == 0x7F) return false;
+    }
+    return true;
+}
+
+} // namespace
 
 std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::string_view signing_key,
                                            bool verify_digests) {
+    if (signing_key == "salus-default-lock-key") {
+        if (const char* env_key = std::getenv("SALUS_LOCK_KEY"); env_key && *env_key) {
+            signing_key = env_key;
+        }
+    }
     const auto text = cli::read_file(lock_path);
     if (!text) throw LoadError{lock_path, {{}, "E_PROJECT_IO", "cannot read lockfile '" + lock_path + "'"}, 2};
 
@@ -108,8 +160,14 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
         if (!current) return;
         if (current->name.empty())
             throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "salus.lock package entry is missing 'name'"}, 1};
+        if (!is_valid_package_name(current->name))
+            throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "invalid package name '" + current->name + "' in salus.lock"}, 1};
         if (current->path.empty())
             throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' is missing 'path'"}, 1};
+        if (!current->git_rev.empty() && !is_valid_git_rev(current->git_rev))
+            throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' has invalid git_rev"}, 1};
+        if (!current->git_url.empty() && !is_valid_git_url(current->git_url))
+            throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' has invalid git_url"}, 1};
         if (!replay::is_digest(current->digest))
             throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' has invalid digest"}, 1};
         current->resolved_path = anchored(base, current->path);

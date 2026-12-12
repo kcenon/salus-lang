@@ -145,14 +145,39 @@ int pkg_command(int argc, char** argv) {
         return out;
     };
 
+    auto is_safe_pkg_name = [](std::string_view n) {
+        if (n.empty() || n.size() > 128) return false;
+        if (n == "." || n == ".." || n.find("..") != std::string_view::npos) return false;
+        if (!std::isalnum(static_cast<unsigned char>(n.front()))) return false;
+        for (const char c : n) {
+            const unsigned char u = static_cast<unsigned char>(c);
+            if (!std::isalnum(u) && c != '_' && c != '-' && c != '.') return false;
+        }
+        return true;
+    };
+
+    auto is_safe_child = [](const std::filesystem::path& base, const std::filesystem::path& child) {
+        std::error_code ec;
+        const auto c_base = std::filesystem::weakly_canonical(base, ec);
+        if (ec) return false;
+        const auto c_child = std::filesystem::weakly_canonical(child, ec);
+        if (ec) return false;
+        const auto rel = c_child.lexically_relative(c_base);
+        return !rel.empty() && rel != "." && *rel.begin() != ".." && rel.is_relative();
+    };
+
     auto fetch_git_pkg = [&](const std::filesystem::path& lock_dir, const std::string& name,
                              const std::string& raw_url, const std::string& ref,
                              std::string& out_rel, std::string& out_rev) -> std::optional<std::string> {
+        if (!is_safe_pkg_name(name)) return "invalid package name '" + name + "'";
+        if (raw_url.empty() || raw_url.front() == '-') return "invalid git URL '" + raw_url + "'";
+        if (!ref.empty() && ref.front() == '-') return "invalid git ref '" + ref + "'";
         std::error_code ec;
         const std::filesystem::path pkgs_dir = lock_dir / ".salus-build" / "pkgs";
         std::filesystem::create_directories(pkgs_dir, ec);
         if (ec) return "cannot create package cache directory";
         const std::filesystem::path dest = pkgs_dir / name;
+        if (!is_safe_child(pkgs_dir, dest)) return "package destination escapes cache directory";
         const std::string qurl = shell_quote(raw_url);
         const std::string qdest = shell_quote(dest.string());
 #ifdef _WIN32
@@ -161,7 +186,7 @@ int pkg_command(int argc, char** argv) {
         const std::string devnull = " >/dev/null 2>&1";
 #endif
         if (std::filesystem::is_directory(dest / ".git", ec) && !ec) {
-            std::string cmd = "git -C " + qdest + " fetch --depth 1 origin";
+            std::string cmd = "git -C " + qdest + " fetch --depth 1 origin --";
             if (!ref.empty()) cmd += " " + shell_quote(ref);
             cmd += devnull + " && git -C " + qdest + " checkout --detach FETCH_HEAD" + devnull;
             if (std::system(cmd.c_str()) != 0) return "git fetch failed for '" + raw_url + "'";
@@ -169,7 +194,7 @@ int pkg_command(int argc, char** argv) {
             if (std::filesystem::exists(dest, ec)) std::filesystem::remove_all(dest, ec);
             std::string cmd = "git clone --depth 1 ";
             if (!ref.empty()) cmd += "--branch " + shell_quote(ref) + " ";
-            cmd += qurl + " " + qdest + devnull;
+            cmd += "-- " + qurl + " " + qdest + devnull;
             if (std::system(cmd.c_str()) != 0) return "git clone failed for '" + raw_url + "'";
         }
         const auto rev = capture_cmd("git -C " + qdest + " rev-parse HEAD");
@@ -435,6 +460,9 @@ int pkg_command(int argc, char** argv) {
                     if (std::filesystem::is_directory(pkg_root, ec) && !ec) src_dir = pkg_root;
                 }
                 const std::filesystem::path dst_dir = vendor_root / p.name;
+                if (!is_safe_pkg_name(p.name) || !is_safe_child(vendor_root, dst_dir)) {
+                    return usage_error("vendor: unsafe package name '" + p.name + "'");
+                }
                 std::filesystem::remove_all(dst_dir, ec);
                 std::filesystem::create_directories(dst_dir, ec);
                 for (auto it = std::filesystem::recursive_directory_iterator(src_dir, ec);
@@ -510,10 +538,13 @@ int pkg_command(int argc, char** argv) {
                     const std::filesystem::path pkgs_dir = lock_dir / ".salus-build" / "pkgs";
                     std::filesystem::create_directories(pkgs_dir, ec);
                     const std::filesystem::path dest = pkgs_dir / p.name;
+                    if (!is_safe_pkg_name(p.name) || !is_safe_child(pkgs_dir, dest)) {
+                        return usage_error("install: unsafe package name '" + p.name + "'");
+                    }
                     if (offline) {
                         if (!std::filesystem::is_regular_file(p.resolved_path, ec) || ec) {
                             const std::filesystem::path vsrc = vendor_root / p.name;
-                            if (!std::filesystem::is_directory(vsrc, ec) || ec) {
+                            if (!is_safe_child(vendor_root, vsrc) || !std::filesystem::is_directory(vsrc, ec) || ec) {
                                 return usage_error("offline install: missing vendored package '" + p.name +
                                                    "' in '" + vendor_root.string() + "'");
                             }
@@ -531,6 +562,9 @@ int pkg_command(int argc, char** argv) {
                     }
                     const auto hash = p.git_url.find('#');
                     const std::string raw_url = hash == std::string::npos ? p.git_url : p.git_url.substr(0, hash);
+                    if (raw_url.empty() || raw_url.front() == '-') {
+                        return usage_error("install: invalid git URL '" + raw_url + "'");
+                    }
                     const std::string qurl = shell_quote(raw_url);
                     const std::string qdest = shell_quote(dest.string());
                     bool needs_checkout = true;
@@ -541,7 +575,7 @@ int pkg_command(int argc, char** argv) {
                     if (needs_checkout) {
                         if (!std::filesystem::is_directory(dest / ".git", ec) || ec) {
                             if (std::filesystem::exists(dest, ec)) std::filesystem::remove_all(dest, ec);
-                            const std::string cmd = "git clone " + qurl + " " + qdest + devnull;
+                            const std::string cmd = "git clone -- " + qurl + " " + qdest + devnull;
                             if (std::system(cmd.c_str()) != 0)
                                 return usage_error("git clone failed for '" + raw_url + "'");
                         } else {
@@ -551,7 +585,7 @@ int pkg_command(int argc, char** argv) {
                         }
                         if (!p.git_rev.empty()) {
                             const std::string cmd =
-                                "git -C " + qdest + " checkout --detach " + shell_quote(p.git_rev) + devnull;
+                                "git -C " + qdest + " checkout --detach " + shell_quote(p.git_rev) + " --" + devnull;
                             if (std::system(cmd.c_str()) != 0)
                                 return usage_error("git checkout failed for pinned rev '" + p.git_rev + "'");
                         }

@@ -319,6 +319,28 @@ class PkgLockImportTests(unittest.TestCase):
             )
             self.assertNotEqual(tampered.returncode, 0)
 
+    def test_pkg_lock_rejects_path_traversal_and_bad_git_fields(self) -> None:
+        # C1/C2 regression (#241): unsafe package names, bad git_rev, and option-injecting git_url
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            victim = tmp_path / "victim_dir"
+            victim.mkdir()
+            (victim / "keep.txt").write_text("do not delete", encoding="utf-8")
+            dummy_digest = "a" * 64
+            cases = [
+                ("abs_name", f'name = "{victim.as_posix()}"\npath = "a.sal"\ndigest = "{dummy_digest}"\ngit_url = "https://example.com/a.git"\n'),
+                ("dotdot_name", f'name = "../victim_dir"\npath = "a.sal"\ndigest = "{dummy_digest}"\n'),
+                ("bad_rev", f'name = "okpkg"\npath = "a.sal"\ndigest = "{dummy_digest}"\ngit_rev = "not-a-sha"\n'),
+                ("opt_url", f'name = "okpkg"\npath = "a.sal"\ndigest = "{dummy_digest}"\ngit_url = "--upload-pack=sh"\n'),
+            ]
+            for label, body in cases:
+                with self.subTest(case=label):
+                    lock = tmp_path / f"{label}.lock"
+                    lock.write_text("[package]\n" + body, encoding="utf-8")
+                    res = subprocess.run([str(SALUS), "pkg", "install", str(lock)], capture_output=True, text=True)
+                    self.assertNotEqual(res.returncode, 0, f"{label} should have been rejected")
+            self.assertTrue((victim / "keep.txt").is_file(), "victim_dir must never be touched")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
