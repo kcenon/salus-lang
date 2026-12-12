@@ -221,13 +221,24 @@ static void scrub_tag(DicomDataset* ds, uint16_t g, uint16_t e, const char* repl
 int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
     DicomDataset* ds = get_ds(handle);
     if (!ds) return SALUS_PACS_ERR_NOT_FOUND;
-    scrub_tag(ds, 0x0010, 0x0010, "ANONYMIZED");
-    scrub_tag(ds, 0x0010, 0x0020, "ANON-ID");
-    scrub_tag(ds, 0x0010, 0x0030, "");
-    scrub_tag(ds, 0x0008, 0x0050, "");
-    scrub_tag(ds, 0x0008, 0x0090, "");
+    scrub_tag(ds, 0x0010, 0x0010, "ANONYMIZED"); /* PatientName */
+    scrub_tag(ds, 0x0010, 0x0020, "ANON-ID");    /* PatientID */
+    scrub_tag(ds, 0x0010, 0x0030, "");           /* PatientBirthDate */
+    scrub_tag(ds, 0x0010, 0x0040, "");           /* PatientSex */
+    scrub_tag(ds, 0x0010, 0x1000, "");           /* OtherPatientIDs */
+    scrub_tag(ds, 0x0010, 0x1001, "");           /* OtherPatientNames */
+    scrub_tag(ds, 0x0010, 0x1010, "");           /* PatientAge */
+    scrub_tag(ds, 0x0010, 0x1040, "");           /* PatientAddress */
+    scrub_tag(ds, 0x0010, 0x2154, "");           /* PatientTelephoneNumbers */
+    scrub_tag(ds, 0x0008, 0x0050, "");           /* AccessionNumber */
+    scrub_tag(ds, 0x0008, 0x0080, "");           /* InstitutionName */
+    scrub_tag(ds, 0x0008, 0x0081, "");           /* InstitutionAddress */
+    scrub_tag(ds, 0x0008, 0x0090, "");           /* ReferringPhysicianName */
+    scrub_tag(ds, 0x0008, 0x1048, "");           /* PhysiciansOfRecord */
+    scrub_tag(ds, 0x0008, 0x1050, "");           /* PerformingPhysicianName */
+    scrub_tag(ds, 0x0008, 0x1070, "");           /* OperatorsName */
     salus_rt_dicom_set_tag(handle, "00120062", "CS", "YES");
-    salus_rt_dicom_set_tag(handle, "00120063", "LO", "PS3.15-Basic");
+    salus_rt_dicom_set_tag(handle, "00120063", "LO", "SALUS-DEID-BASIC-SUBSET");
     return SALUS_PACS_OK;
 }
 
@@ -257,13 +268,25 @@ static void extract_hl7_field(const char* seg, int field_idx, char* out, size_t 
     }
 }
 
+static const char* find_hl7_segment(const char* msg, const char* prefix) {
+    if (!msg || !prefix) return NULL;
+    const size_t plen = strlen(prefix);
+    const char* p = msg;
+    while (*p) {
+        if (strncmp(p, prefix, plen) == 0) return p;
+        while (*p && *p != '\r' && *p != '\n') ++p;
+        while (*p == '\r' || *p == '\n') ++p;
+    }
+    return NULL;
+}
+
 int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_handle) {
     DicomDataset* ds = get_ds(dst_dicom_handle);
     if (!ds) return SALUS_PACS_ERR_NOT_FOUND;
-    if (!hl7_orm || strstr(hl7_orm, "MSH|") == NULL) return SALUS_PACS_ERR_INVALID;
+    if (!hl7_orm || find_hl7_segment(hl7_orm, "MSH|") == NULL) return SALUS_PACS_ERR_INVALID;
 
-    const char* pid = strstr(hl7_orm, "PID|");
-    const char* obr = strstr(hl7_orm, "OBR|");
+    const char* pid = find_hl7_segment(hl7_orm, "PID|");
+    const char* obr = find_hl7_segment(hl7_orm, "OBR|");
     if (!pid || !obr) return SALUS_PACS_ERR_INVALID;
 
     char pat_id[128], pat_name[128], accession[128], modality[64];

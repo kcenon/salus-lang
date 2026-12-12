@@ -84,14 +84,42 @@ export fn iso_time_to_dicom_tm(iso_time: str) -> str {
     return f"{h}{m}{s}";
 }
 
+/// Parses an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) into Unix epoch milliseconds.
+/// Returns -1 if the format, timezone suffix (`Z`), or calendar bounds are invalid.
 export fn iso_datetime_to_unix_ms(iso: str) -> i64 {
+    if !text::contains(iso, "T") || !text::ends_with(iso, "Z") {
+        return -1;
+    }
+    if text::field_count(iso, "T") != 2 {
+        return -1;
+    }
     let date_part: str = text::field(iso, "T", 0);
-    let time_part: str = text::replace(text::field(iso, "T", 1), "Z", "");
-    let year: i32 = text::parse_i32(text::field(date_part, "-", 0));
-    let month: i32 = text::parse_i32(text::field(date_part, "-", 1));
-    let day: i32 = text::parse_i32(text::field(date_part, "-", 2));
-    let hour: i32 = text::parse_i32(text::field(time_part, ":", 0));
-    let min: i32 = text::parse_i32(text::field(time_part, ":", 1));
-    let sec: i32 = text::parse_i32(text::field(time_part, ":", 2));
+    let raw_time: str = text::field(iso, "T", 1);
+    let time_part: str = text::slice(raw_time, 0, text::byte_len(raw_time) - 1);
+    if text::field_count(date_part, "-") != 3 || text::field_count(time_part, ":") != 3 {
+        return -1;
+    }
+    let ys: str = text::field(date_part, "-", 0);
+    let ms: str = text::field(date_part, "-", 1);
+    let ds: str = text::field(date_part, "-", 2);
+    let hs: str = text::field(time_part, ":", 0);
+    let mins: str = text::field(time_part, ":", 1);
+    let ss: str = text::field(time_part, ":", 2);
+    if !text::parse_i32_ok(ys) || !text::parse_i32_ok(ms) || !text::parse_i32_ok(ds) ||
+       !text::parse_i32_ok(hs) || !text::parse_i32_ok(mins) || !text::parse_i32_ok(ss) {
+        return -1;
+    }
+    let year: i32 = text::parse_i32(ys);
+    let month: i32 = text::parse_i32(ms);
+    let day: i32 = text::parse_i32(ds);
+    let hour: i32 = text::parse_i32(hs);
+    let min: i32 = text::parse_i32(mins);
+    let sec: i32 = text::parse_i32(ss);
+    if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) {
+        return -1;
+    }
+    if hour < 0 || hour > 23 || min < 0 || min > 59 || sec < 0 || sec > 59 {
+        return -1;
+    }
     return unix_ms(year, month, day, hour, min, sec);
 }

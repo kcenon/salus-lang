@@ -56,6 +56,12 @@ export fn main() -> i32 {
     if audit::append(ah, "gateway-svc", "DICOM_STORE", "SOP/1.2.3", 1005) != 0 { return 15; }
     if audit::close(ah) != 0 { return 16; }
 
+    // H3 regression (#241): reopen existing audit log, append, and verify full chain across restart.
+    let ah2: i32 = audit::open(audit_path);
+    if ah2 < 1 { return 32; }
+    if audit::append(ah2, "gateway-svc", "DICOM_QUERY", "SOP/1.2.4", 1010) != 0 { return 33; }
+    if audit::close(ah2) != 0 { return 34; }
+
     if audit::verify_chain(audit_path) != 0 { return 17; }
 
     // Operational logs: clean message + 3 sensitive patterns (PHI:, SSN, Bearer token) must be redacted.
