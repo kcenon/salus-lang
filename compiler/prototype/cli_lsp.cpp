@@ -522,7 +522,7 @@ std::string build_completions(const std::string& uri, const std::string& text, s
         };
         for (const char* kw : kKeywords) push(kw, 14, "keyword");
         static const char* kTypes[] = {
-            "i32", "i64", "u8", "u16", "u32", "f32", "f64", "bool", "str", "String",
+            "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str", "String",
             "void", "Vec", "Option", "Result", "Map",
         };
         for (const char* ty : kTypes) push(ty, 25, "type");

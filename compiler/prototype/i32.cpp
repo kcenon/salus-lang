@@ -186,6 +186,29 @@ std::uint32_t eval_u32(char op, std::uint32_t left, std::uint32_t right, Positio
     }
 }
 
+std::uint64_t eval_u64(char op, std::uint64_t left, std::uint64_t right, Position pos) {
+    constexpr auto kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+    switch (op) {
+    case '+':
+        if (right > kMaxU64 - left) throw Diagnostic{pos, "E_RUNTIME", "u64 overflow in `+`"};
+        return left + right;
+    case '-':
+        if (left < right) throw Diagnostic{pos, "E_RUNTIME", "u64 overflow in `-`"};
+        return left - right;
+    case '*':
+        if (left != 0 && right > kMaxU64 / left) throw Diagnostic{pos, "E_RUNTIME", "u64 overflow in `*`"};
+        return left * right;
+    case '/':
+        if (right == 0) throw Diagnostic{pos, "E_RUNTIME", "u64 division by zero"};
+        return left / right;
+    case '%':
+        if (right == 0) throw Diagnostic{pos, "E_RUNTIME", "u64 division by zero"};
+        return left % right;
+    default:
+        throw std::logic_error(std::string("eval_u64: unsupported operator '") + op + "'");
+    }
+}
+
 bool is_bitwise_op(std::string_view op) {
     return op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>";
 }
@@ -239,6 +262,23 @@ std::uint32_t eval_u32_bit(std::string_view op, std::uint32_t left, std::uint32_
         return left >> right;
     }
     throw std::logic_error("eval_u32_bit: unsupported operator '" + std::string(op) + "'");
+}
+
+std::uint64_t eval_u64_bit(std::string_view op, std::uint64_t left, std::uint64_t right, Position pos) {
+    if (op == "&") return left & right;
+    if (op == "|") return left | right;
+    if (op == "^") return left ^ right;
+    if (op == "<<") {
+        if (right >= 64)
+            throw Diagnostic{pos, "E_RUNTIME", "u64 shift count out of range [0, 63]"};
+        return left << right;
+    }
+    if (op == ">>") {
+        if (right >= 64)
+            throw Diagnostic{pos, "E_RUNTIME", "u64 shift count out of range [0, 63]"};
+        return left >> right;
+    }
+    throw std::logic_error("eval_u64_bit: unsupported operator '" + std::string(op) + "'");
 }
 
 std::int32_t eval_i32_scale(std::int32_t value, std::int64_t factor, Position pos) {

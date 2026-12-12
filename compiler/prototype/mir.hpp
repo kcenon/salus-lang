@@ -33,14 +33,14 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, I64, PointSpace, F32 };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, I64, PointSpace, F32 };
     Kind kind;
     Index shape; // 배열, 명목 구조체 또는 선언된 점 좌표계의 모듈 내 인덱스다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
     auto operator<=>(const Type&) const = default;
 };
 
-constexpr bool is_unsigned_integer(Type type) { return type == Type::U8 || type == Type::U16 || type == Type::U32; }
+constexpr bool is_unsigned_integer(Type type) { return type == Type::U8 || type == Type::U16 || type == Type::U32 || type == Type::U64; }
 constexpr bool is_point(Type type) {
     return type.kind == Type::PointLps || type.kind == Type::PointRas || type.kind == Type::PointSpace;
 }

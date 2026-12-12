@@ -46,6 +46,7 @@ struct Value {
     std::uint8_t u8 = 0;
     std::uint16_t u16 = 0;
     std::uint32_t u32 = 0;
+    std::uint64_t u64 = 0;
     std::int64_t i64 = 0;
     std::int32_t* cell_ref = nullptr; // 어휘적 대여는 소유 셀의 저장 위치를 넘지 않는다.
     I32Range range{};
@@ -85,23 +86,25 @@ struct Owned {
     bool live() const { return object && object->owner == token && !object->released; }
 };
 
-std::uint32_t unsigned_value(const Value& value, Kind kind) {
+std::uint64_t unsigned_value(const Value& value, Kind kind) {
     if (kind == Kind::UInt8) return value.u8;
     if (kind == Kind::UInt16) return value.u16;
-    return value.u32;
+    if (kind == Kind::UInt32) return value.u32;
+    return value.u64;
 }
 
 std::int64_t to_i64(const Value& value, Kind source) {
     if (source == Kind::Int64) return value.i64;
     if (source == Kind::Int32) return value.integer;
-    return unsigned_value(value, source);
+    return static_cast<std::int64_t>(unsigned_value(value, source));
 }
 
-Value make_unsigned(std::uint32_t value, Kind kind) {
+Value make_unsigned(std::uint64_t value, Kind kind) {
     Value result;
     if (kind == Kind::UInt8) result.u8 = static_cast<std::uint8_t>(value);
     else if (kind == Kind::UInt16) result.u16 = static_cast<std::uint16_t>(value);
-    else result.u32 = value;
+    else if (kind == Kind::UInt32) result.u32 = static_cast<std::uint32_t>(value);
+    else result.u64 = value;
     return result;
 }
 
@@ -123,7 +126,7 @@ std::string display(const Value& value, const Type& type) {
         return std::to_string(value.integer) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
     case Kind::Int64:
         return std::to_string(value.i64) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
-    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32:
+    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64:
         return std::to_string(unsigned_value(value, type.kind));
     case Kind::RangeValue:
         return display(value, type.structure->bounded_range->base);
@@ -145,7 +148,7 @@ std::string display(const Value& value, const Type& type) {
 
 std::string console_value(const Value& value, const Type& type) {
     switch (type.kind) {
-    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::Int64: case Kind::RangeValue:
+    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32: case Kind::UInt64: case Kind::Int64: case Kind::RangeValue:
     case Kind::Number: case Kind::Float32: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
         return display(value, type);
     case Kind::Void: return {};
@@ -1048,8 +1051,10 @@ private:
                     v.integer = ~v.integer;
                 } else if (meta.type.kind == Kind::Int64) {
                     v.i64 = ~v.i64;
-                } else {
+                } else if (meta.type.kind == Kind::UInt32) {
                     v.u32 = ~v.u32;
+                } else {
+                    v.u64 = ~v.u64;
                 }
             } else if (e.text == "-") {
                 if (meta.type.kind == Kind::Int32) {
@@ -1120,7 +1125,7 @@ private:
                 const auto value = unsigned_value(v, source);
                 if (is_unsigned_integer(meta.type.kind)) co_return make_unsigned(value, meta.type.kind);
                 if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(value);
-                if (meta.type.kind == Kind::Number) v.number = value;
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(value);
                 if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(value);
                 co_return v;
             }
@@ -1833,6 +1838,11 @@ private:
                                       : eval_u32(op.front(), left.u32, right.u32, e.pos);
             co_return v;
         }
+        if (result == Kind::UInt64) {
+            v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, e.pos)
+                                      : eval_u64(op.front(), left.u64, right.u64, e.pos);
+            co_return v;
+        }
         if (result == Kind::Float32) {
             if (op == "/" && right.number32 == 0.0f) fail(e.pos, "E_RUNTIME", "division by zero");
             v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), e.pos,
@@ -2259,6 +2269,11 @@ private:
                                       : eval_u32(op.front(), left.u32, right.u32, e.pos);
             return v;
         }
+        if (result == Kind::UInt64) {
+            v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, e.pos)
+                                      : eval_u64(op.front(), left.u64, right.u64, e.pos);
+            return v;
+        }
         if (result == Kind::Float32) {
             if (op == "/" && right.number32 == 0.0f) fail(e.pos, "E_RUNTIME", "division by zero");
             v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), e.pos,
@@ -2443,7 +2458,8 @@ private:
             else if (e.text == "~") {
                 if (meta.type.kind == Kind::Int32) v.integer = ~v.integer;
                 else if (meta.type.kind == Kind::Int64) v.i64 = ~v.i64;
-                else v.u32 = ~v.u32;
+                else if (meta.type.kind == Kind::UInt32) v.u32 = ~v.u32;
+                else v.u64 = ~v.u64;
             } else if (e.text == "-") {
                 if (meta.type.kind == Kind::Int32) v.integer = eval_i32('-', 0, v.integer, e.pos);
                 else if (meta.type.kind == Kind::Int64) v.i64 = eval_i64('-', 0, v.i64, e.pos);
@@ -2506,7 +2522,7 @@ private:
                 const auto value = unsigned_value(v, source);
                 if (is_unsigned_integer(meta.type.kind)) return make_unsigned(value, meta.type.kind);
                 if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(value);
-                if (meta.type.kind == Kind::Number) v.number = value;
+                if (meta.type.kind == Kind::Number) v.number = static_cast<double>(value);
                 if (meta.type.kind == Kind::Float32) v.number32 = static_cast<float>(value);
                 return v;
             }

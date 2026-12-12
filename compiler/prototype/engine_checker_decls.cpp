@@ -511,17 +511,30 @@ ExprInfo Checker::fold_constant(const Expr& e, const ConstantScope& scope, std::
                 if (diagnostic.code != "E_RUNTIME") throw;
                 fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in const initializer");
             }
-        } else if (info.type.kind == Kind::UInt32) {
+        } else if (info.type.kind == Kind::UInt32 || info.type.kind == Kind::UInt64) {
             try {
                 const auto lhs = *left.unsigned_literal;
-                if (!unary) {
-                    const auto rhs = *eval_right().unsigned_literal;
-                    info.unsigned_literal = is_bitwise_op(e.text) ? eval_u32_bit(e.text, lhs, rhs, e.pos)
-                                                                  : eval_u32(op, lhs, rhs, e.pos);
-                } else if (op == '~') {
-                    info.unsigned_literal = ~lhs;
+                if (info.type.kind == Kind::UInt32) {
+                    const auto l32 = static_cast<std::uint32_t>(lhs);
+                    if (!unary) {
+                        const auto r32 = static_cast<std::uint32_t>(*eval_right().unsigned_literal);
+                        info.unsigned_literal = is_bitwise_op(e.text) ? eval_u32_bit(e.text, l32, r32, e.pos)
+                                                                      : eval_u32(op, l32, r32, e.pos);
+                    } else if (op == '~') {
+                        info.unsigned_literal = static_cast<std::uint32_t>(~l32);
+                    } else {
+                        info.unsigned_literal = l32;
+                    }
                 } else {
-                    info.unsigned_literal = lhs;
+                    if (!unary) {
+                        const auto rhs = *eval_right().unsigned_literal;
+                        info.unsigned_literal = is_bitwise_op(e.text) ? eval_u64_bit(e.text, lhs, rhs, e.pos)
+                                                                      : eval_u64(op, lhs, rhs, e.pos);
+                    } else if (op == '~') {
+                        info.unsigned_literal = ~lhs;
+                    } else {
+                        info.unsigned_literal = lhs;
+                    }
                 }
             } catch (const Diagnostic& diagnostic) {
                 if (diagnostic.code != "E_RUNTIME") throw;
@@ -665,7 +678,8 @@ const StructInfo& Checker::option_type(const Type& payload, Position pos) const 
 const StructInfo* Checker::vector_type(std::string_view spelling, Position pos) const {
     const Type element = scoped_type(spelling, pos);
     const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
-        widens_to_i64(element.kind) || (element.kind == Kind::Text && !element.text_view);
+        widens_to_i64(element.kind) || element.kind == Kind::UInt64 ||
+        (element.kind == Kind::Text && !element.text_view);
     const bool nominal_element = element.kind == Kind::Struct && !is_arc(element) &&
         !element.structure->vector_element && !element.structure->tuple &&
         !is_checked_result(element) && !is_option(element) && element.structure != checked_error_type().structure &&
@@ -940,7 +954,8 @@ BoundedRange Checker::resolve_bounded_range(const RangeTypeDeclaration& declarat
         const auto upper = parse_float32_bound(interval.args[1], type);
         return {type, checked_bounds(lower, upper, interval)};
     }
-    if (type.quantity || (type.kind != Kind::Int32 && type.kind != Kind::Int64 && !is_unsigned_integer(type.kind)))
+    if (type.quantity || (type.kind != Kind::Int32 && type.kind != Kind::Int64 &&
+        (!is_unsigned_integer(type.kind) || type.kind == Kind::UInt64)))
         fail(declaration.base.pos, "E_TYPE", "a range type requires f32 or a bare i32, i64, u8, u16 or u32 base");
     const auto maximum = type.kind == Kind::Int32 ? std::numeric_limits<std::int32_t>::max() :
         is_unsigned_integer(type.kind) ? static_cast<std::int64_t>(unsigned_max(type.kind)) :
@@ -2499,7 +2514,7 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
             constant = folded;
             analysis_.exprs.at(&value) = std::move(folded);
         } else if (!is_unsigned_integer(bound.kind)) {
-            fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16, u32, i32[unit] or a range type");
+            fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16, u32, u64, i32[unit] or a range type");
         } else constant.unsigned_literal = check_const_unsigned(value, bound, false, &scope);
     } else if (value.kind == Expr::Kind::MoveClosure || value.kind == Expr::Kind::Closure) {
         if ((st.is_mutable && value.kind != Expr::Kind::MoveClosure) || in_cell_ || !st.annotation.name.empty())

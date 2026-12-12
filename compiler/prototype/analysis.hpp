@@ -50,7 +50,7 @@ struct Frame {
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, Int64, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code };
+                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, Int64, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code };
 
 inline bool is_terminology_code(Kind kind) {
     return kind == Kind::LoincCode || kind == Kind::SnomedCode ||
@@ -229,7 +229,7 @@ struct ExprInfo {
     bool unit_result_argument = false; // 값 없는 Ok 인자도 효과를 평가한다.
     std::optional<std::int64_t> i64_literal;
     std::optional<float> f32_literal; // 컴파일할 때 검사를 마친 범위 값이다.
-    std::optional<std::uint32_t> unsigned_literal;
+    std::optional<std::uint64_t> unsigned_literal;
     std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
     bool explicit_nonfinite = false; // 명시 특수값이나 그 값을 담은 모듈 상수다.
     const Constant* constant = nullptr;
@@ -379,7 +379,7 @@ struct BindingType : Type {
     bool borrowed_string = false;  // 그 바인딩이 빌린 String 페이로드다. 진단에 원래 타입을 적는다.
     const Statement* checked_use = nullptr; // 읽어야 하는 지역 선언이다.
     std::optional<std::int32_t> constant_i32{};
-    std::optional<std::uint32_t> constant_unsigned{};
+    std::optional<std::uint64_t> constant_unsigned{};
     std::optional<std::int64_t> constant_i64{};
     std::optional<float> constant_f32{};
 };

@@ -1918,11 +1918,11 @@ private:
             advance();
             type.name = name;
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
-        } else if (name == "u8" || name == "u16" || name == "u32" || name == "str" || name == "String" ||
+        } else if (name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "str" || name == "String" ||
                    name == "void" || name == "PatientId" || name == "bool") {
             advance();
             type.name = name;
-            if ((name == "u8" || name == "u16" || name == "u32" || name == "bool") && is_punct("[")) {
+            if ((name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "bool") && is_punct("[")) {
                 syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]");
             }
         } else if (name == "Point3") {

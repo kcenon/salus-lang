@@ -540,7 +540,7 @@ private:
 
     static void require_user_structure_name(const std::string& name, Position pos) {
         static const std::unordered_set<std::string> builtin_names = {
-            "void", "f64", "f32", "i32", "i64", "u8", "u16", "u32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
+            "void", "f64", "f32", "i32", "i64", "u8", "u16", "u32", "u64", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
             atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap"
         };
         if (builtin_names.contains(name))
@@ -1158,15 +1158,16 @@ private:
         return check_expr(e, scope, expected.kind == Kind::Int32, &expected);
     }
 
-    static std::uint32_t unsigned_max(Kind kind) {
+    static std::uint64_t unsigned_max(Kind kind) {
         if (kind == Kind::UInt8) return std::numeric_limits<std::uint8_t>::max();
         if (kind == Kind::UInt16) return std::numeric_limits<std::uint16_t>::max();
-        return std::numeric_limits<std::uint32_t>::max();
+        if (kind == Kind::UInt32) return std::numeric_limits<std::uint32_t>::max();
+        return std::numeric_limits<std::uint64_t>::max();
     }
 
     std::optional<Type> check_unsigned_literal(const Expr& e, const Type& expected);
 
-    std::uint32_t check_const_unsigned(const Expr& e, const Type& expected, bool module_constant = false,
+    std::uint64_t check_const_unsigned(const Expr& e, const Type& expected, bool module_constant = false,
                                        const Scope* locals = nullptr);
 
     std::optional<Type> check_i64_literal(const Expr& e, const Type& expected, bool contextual_duration = true);

@@ -326,7 +326,7 @@ Type array_type(Type element, std::int32_t length, Position pos) {
 }
 
 bool is_unsigned_integer(Kind kind) {
-    return kind == Kind::UInt8 || kind == Kind::UInt16 || kind == Kind::UInt32;
+    return kind == Kind::UInt8 || kind == Kind::UInt16 || kind == Kind::UInt32 || kind == Kind::UInt64;
 }
 
 bool ordered_scalar(Kind kind) {
@@ -341,7 +341,7 @@ bool equatable(const Type& type) {
 }
 
 bool widens_to_i64(Kind kind) {
-    return kind == Kind::Int32 || kind == Kind::Int64 || is_unsigned_integer(kind);
+    return kind == Kind::Int32 || kind == Kind::Int64 || kind == Kind::UInt8 || kind == Kind::UInt16 || kind == Kind::UInt32;
 }
 
 bool is_i32_quantity(const Type& type) {
@@ -475,6 +475,7 @@ std::string type_text(const Type& t) {
     case Kind::UInt8: return "u8";
     case Kind::UInt16: return "u16";
     case Kind::UInt32: return "u32";
+    case Kind::UInt64: return "u64";
     case Kind::Cell: return "Cell<i32>";
     case Kind::CellRef: return "&Cell<i32>";
     case Kind::Closure: return t.closure && t.closure->body.local ? "closure" : "move closure";
@@ -650,6 +651,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     if (s == "u8") return simple_type(Kind::UInt8);
     if (s == "u16") return simple_type(Kind::UInt16);
     if (s == "u32") return simple_type(Kind::UInt32);
+    if (s == "u64") return simple_type(Kind::UInt64);
     if (s.starts_with("Cell<")) {
         if (s != "Cell<i32>") fail(pos, "E_TYPE", "only Cell<i32> is supported");
         return simple_type(Kind::Cell);
@@ -713,7 +715,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     }
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
-         "`; supported types are f64, f64[unit], i32, i32[unit], i64, u8, u16, u32, bool, str, &str, String, void, "
+         "`; supported types are f64, f64[unit], i32, i32[unit], i64, u8, u16, u32, u64, bool, str, &str, String, void, "
              "Point3<Frame>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
 }
 
