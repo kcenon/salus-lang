@@ -147,6 +147,7 @@ int pkg_command(int argc, char** argv) {
 
     auto is_safe_pkg_name = [](std::string_view n) {
         if (n.empty() || n.size() > 128) return false;
+        if (n == "salus" || n.starts_with("salus.")) return false;
         if (n == "." || n == ".." || n.find("..") != std::string_view::npos) return false;
         if (!std::isalnum(static_cast<unsigned char>(n.front()))) return false;
         for (const char c : n) {
@@ -154,6 +155,70 @@ int pkg_command(int argc, char** argv) {
             if (!std::isalnum(u) && c != '_' && c != '-' && c != '.') return false;
         }
         return true;
+    };
+
+    auto parse_caps_set = [](std::string_view csv) {
+        std::set<std::string> out;
+        std::size_t pos = 0;
+        while (pos < csv.size()) {
+            const auto comma = csv.find(',', pos);
+            std::string_view part = comma == std::string_view::npos ? csv.substr(pos) : csv.substr(pos, comma - pos);
+            while (!part.empty() && (part.front() == ' ' || part.front() == '\t')) part.remove_prefix(1);
+            while (!part.empty() && (part.back() == ' ' || part.back() == '\t')) part.remove_suffix(1);
+            if (!part.empty()) out.emplace(part);
+            if (comma == std::string_view::npos) break;
+            pos = comma + 1;
+        }
+        return out;
+    };
+
+    auto sign_entry = [&](std::string_view key, const std::string& name, const std::string& rel,
+                          const std::string& digest, const std::string& git_url,
+                          const std::string& git_rev, const std::string& caps_csv) {
+        salus::project::LockedPackage lp;
+        lp.name = name;
+        lp.path = rel;
+        lp.digest = digest;
+        lp.git_url = git_url;
+        lp.git_rev = git_rev;
+        lp.capabilities = parse_caps_set(caps_csv);
+        lp.granted = lp.capabilities;
+        return salus::project::package_entry_signature(key, lp);
+    };
+
+    auto copy_tree_no_symlinks = [](const std::filesystem::path& src_dir,
+                                    const std::filesystem::path& dst_dir,
+                                    std::error_code& ec) {
+        std::filesystem::create_directories(dst_dir, ec);
+        if (ec) return;
+        for (auto it = std::filesystem::recursive_directory_iterator(
+                 src_dir, std::filesystem::directory_options::none, ec);
+             !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+            const auto& entry_path = it->path();
+            if (it->is_symlink(ec)) {
+                if (it->is_directory(ec)) it.disable_recursion_pending();
+                ec.clear();
+                continue;
+            }
+            if (it->is_directory(ec) && entry_path.filename() == ".git") {
+                it.disable_recursion_pending();
+                continue;
+            }
+            const auto rel = std::filesystem::relative(entry_path, src_dir, ec);
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            const auto target = dst_dir / rel;
+            if (it->is_directory(ec)) {
+                std::filesystem::create_directories(target, ec);
+            } else if (it->is_regular_file(ec)) {
+                std::filesystem::create_directories(target.parent_path(), ec);
+                std::filesystem::copy_file(
+                    entry_path, target, std::filesystem::copy_options::overwrite_existing, ec);
+            }
+            ec.clear();
+        }
     };
 
     auto is_safe_child = [](const std::filesystem::path& base, const std::filesystem::path& child) {
@@ -255,7 +320,7 @@ int pkg_command(int argc, char** argv) {
 
     if (sub == "verify" || sub == "list") {
         bool as_json = false;
-        std::string key = "salus-default-lock-key";
+        std::string key = salus::project::default_lock_key();
         int i = 3;
         while (i + 1 < argc) {
             const std::string_view flag = argv[i];
@@ -306,7 +371,7 @@ int pkg_command(int argc, char** argv) {
         return exit_ok;
     }
     if (sub == "add") {
-        std::string key = "salus-default-lock-key";
+        std::string key = salus::project::default_lock_key();
         int i = 3;
         while (i + 2 < argc) {
             if (std::string_view(argv[i]) == "--key") { key = argv[i + 1]; i += 2; }
@@ -322,6 +387,7 @@ int pkg_command(int argc, char** argv) {
         const auto eq = spec.find('=');
         if (eq == std::string::npos || eq == 0) return usage_error("invalid package spec '" + spec + "'");
         const std::string name = spec.substr(0, eq);
+        if (!is_safe_pkg_name(name)) return usage_error("invalid package name '" + name + "'");
         const std::string rest = spec.substr(eq + 1);
         const std::filesystem::path lock_dir = std::filesystem::absolute(lock_path).parent_path();
 
@@ -348,7 +414,7 @@ int pkg_command(int argc, char** argv) {
         const auto bytes = salus::cli::read_file(full);
         if (!bytes) return usage_error("cannot read package source '" + full + "'");
         const std::string digest = salus::replay::source_digest(*bytes);
-        const std::string sig = salus::project::package_signature(key, name, digest);
+        const std::string sig = sign_entry(key, name, rel, digest, git_url, git_rev, caps);
 
         auto entries = load_entries(lock_path, key, true);
         entries[name] = LockEntry{name, rel, digest, sig, git_url, git_rev, caps};
@@ -357,7 +423,7 @@ int pkg_command(int argc, char** argv) {
         return exit_ok;
     }
     if (sub == "remove") {
-        std::string key = "salus-default-lock-key";
+        std::string key = salus::project::default_lock_key();
         int i = 3;
         while (i + 2 < argc) {
             if (std::string_view(argv[i]) == "--key") { key = argv[i + 1]; i += 2; }
@@ -377,7 +443,7 @@ int pkg_command(int argc, char** argv) {
         return exit_ok;
     }
     if (sub == "update") {
-        std::string key = "salus-default-lock-key";
+        std::string key = salus::project::default_lock_key();
         int i = 3;
         while (i + 1 < argc) {
             if (std::string_view(argv[i]) == "--key" && i + 2 < argc) { key = argv[i + 1]; i += 2; }
@@ -407,7 +473,7 @@ int pkg_command(int argc, char** argv) {
             const auto bytes = salus::cli::read_file(full);
             if (!bytes) return usage_error("cannot read package source '" + full + "'");
             e.digest = salus::replay::source_digest(*bytes);
-            e.sig = salus::project::package_signature(key, name, e.digest);
+            e.sig = sign_entry(key, name, e.path, e.digest, e.git_url, e.git_rev, e.caps);
             ++updated;
         }
         if (!filter.empty() && updated == 0) return usage_error("package '" + filter + "' not found in " + lock_path);
@@ -416,7 +482,7 @@ int pkg_command(int argc, char** argv) {
         return exit_ok;
     }
     if (sub == "vendor") {
-        std::string key = "salus-default-lock-key";
+        std::string key = salus::project::default_lock_key();
         std::string out_dir;
         int i = 3;
         while (i + 1 < argc) {
@@ -464,25 +530,7 @@ int pkg_command(int argc, char** argv) {
                     return usage_error("vendor: unsafe package name '" + p.name + "'");
                 }
                 std::filesystem::remove_all(dst_dir, ec);
-                std::filesystem::create_directories(dst_dir, ec);
-                for (auto it = std::filesystem::recursive_directory_iterator(src_dir, ec);
-                     !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
-                    const auto& entry_path = it->path();
-                    if (it->is_directory(ec) && entry_path.filename() == ".git") {
-                        it.disable_recursion_pending();
-                        continue;
-                    }
-                    const auto rel = std::filesystem::relative(entry_path, src_dir, ec);
-                    if (ec) continue;
-                    const auto target = dst_dir / rel;
-                    if (it->is_directory(ec)) {
-                        std::filesystem::create_directories(target, ec);
-                    } else if (it->is_regular_file(ec)) {
-                        std::filesystem::create_directories(target.parent_path(), ec);
-                        std::filesystem::copy_file(
-                            entry_path, target, std::filesystem::copy_options::overwrite_existing, ec);
-                    }
-                }
+                copy_tree_no_symlinks(src_dir, dst_dir, ec);
                 ++vendored;
                 const auto child = resolved.parent_path() / "salus.lock";
                 if (std::filesystem::is_regular_file(child, ec) && !ec) queue.push_back(child);
@@ -492,7 +540,7 @@ int pkg_command(int argc, char** argv) {
         return exit_ok;
     }
     if (sub == "install") {
-        std::string key = "salus-default-lock-key";
+        std::string key = salus::project::default_lock_key();
         std::string vendor_opt;
         bool offline = false;
         int i = 3;
@@ -549,10 +597,7 @@ int pkg_command(int argc, char** argv) {
                                                    "' in '" + vendor_root.string() + "'");
                             }
                             std::filesystem::remove_all(dest, ec);
-                            std::filesystem::copy(vsrc, dest,
-                                                  std::filesystem::copy_options::recursive |
-                                                      std::filesystem::copy_options::overwrite_existing,
-                                                  ec);
+                            copy_tree_no_symlinks(vsrc, dest, ec);
                             if (ec) {
                                 return usage_error("offline install: failed to copy vendored package '" + p.name + "'");
                             }
@@ -608,7 +653,7 @@ int pkg_command(int argc, char** argv) {
     }
     if (sub == "tree") {
         bool as_json = false;
-        std::string key = "salus-default-lock-key";
+        std::string key = salus::project::default_lock_key();
         int i = 3;
         while (i + 1 < argc) {
             const std::string_view flag = argv[i];
@@ -686,7 +731,7 @@ int pkg_command(int argc, char** argv) {
         return exit_ok;
     }
     if (sub == "lock") {
-        std::string key = "salus-default-lock-key";
+        std::string key = salus::project::default_lock_key();
         std::string out_path;
         std::vector<std::string> specs;
         for (int i = 3; i < argc; ++i) {
@@ -705,6 +750,7 @@ int pkg_command(int argc, char** argv) {
             const auto eq = spec.find('=');
             if (eq == std::string::npos || eq == 0) return usage_error("invalid package spec '" + spec + "'");
             const std::string name = spec.substr(0, eq);
+            if (!is_safe_pkg_name(name)) return usage_error("invalid package name '" + name + "'");
             const std::string rest = spec.substr(eq + 1);
             const auto colon = rest.find(':');
             const std::string rel = colon == std::string::npos ? rest : rest.substr(0, colon);
@@ -713,7 +759,7 @@ int pkg_command(int argc, char** argv) {
             const auto bytes = salus::cli::read_file(full);
             if (!bytes) return usage_error("cannot read package source '" + full + "'");
             const std::string digest = salus::replay::source_digest(*bytes);
-            const std::string sig = salus::project::package_signature(key, name, digest);
+            const std::string sig = sign_entry(key, name, rel, digest, "", "", caps);
             buf << "\n[package]\n"
                 << "name = \"" << name << "\"\n"
                 << "path = \"" << rel << "\"\n"
