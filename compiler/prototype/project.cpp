@@ -128,6 +128,60 @@ bool ct_equal_str(std::string_view a, std::string_view b) {
 
 } // namespace
 
+std::string package_tree_digest(const std::string& pkg_name, const std::string& resolved_entry_path, const std::string& lock_dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path entry_canon = fs::weakly_canonical(fs::path(resolved_entry_path), ec);
+    if (ec || entry_canon.empty()) return {};
+    const fs::path entry_dir = entry_canon.parent_path();
+    const fs::path base_dir = fs::weakly_canonical(fs::path(lock_dir), ec);
+    if (ec || entry_dir.empty() || entry_dir == base_dir) return {};
+
+    const std::string sub_prefix = "module " + pkg_name + ".";
+    std::vector<std::pair<std::string, std::string>> files;
+    std::size_t submodule_count = 0;
+    for (auto it = fs::recursive_directory_iterator(entry_dir, fs::directory_options::none, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (it->is_symlink(ec)) {
+            if (it->is_directory(ec)) it.disable_recursion_pending();
+            ec.clear();
+            continue;
+        }
+        if (it->is_directory(ec) && it->path().filename() == ".git") {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (it->is_regular_file(ec) && it->path().extension() == ".sal") {
+            const fs::path canon = fs::weakly_canonical(it->path(), ec);
+            if (!ec) {
+                const auto bytes = cli::read_file(canon.string());
+                if (bytes) {
+                    const bool is_entry = (canon == entry_canon);
+                    const bool is_sub = !is_entry && bytes->find(sub_prefix) != std::string::npos;
+                    if (is_entry || is_sub) {
+                        const fs::path rel = fs::relative(canon, entry_dir, ec);
+                        if (!ec) {
+                            files.emplace_back(rel.generic_string(), replay::source_digest(*bytes));
+                            if (is_sub) ++submodule_count;
+                        }
+                    }
+                }
+            }
+        }
+        ec.clear();
+    }
+    if (submodule_count == 0) return {};
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::string manifest;
+    for (const auto& [rel, dig] : files) {
+        manifest.append(rel);
+        manifest.push_back('\0');
+        manifest.append(dig);
+        manifest.push_back('\n');
+    }
+    return replay::source_digest(manifest);
+}
+
 std::string package_signature(std::string_view key, std::string_view name, std::string_view digest) {
     std::string msg;
     msg.reserve(name.size() + digest.size() + 1);
@@ -146,6 +200,10 @@ std::string package_entry_signature(std::string_view key, const LockedPackage& p
     append_field(pkg.name);
     append_field(pkg.path);
     append_field(pkg.digest);
+    if (!pkg.tree_digest.empty()) {
+        append_field("tree");
+        append_field(pkg.tree_digest);
+    }
     append_field(pkg.git_url);
     append_field(pkg.git_rev);
     std::string caps;
@@ -233,6 +291,8 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
             throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' has invalid git_url"}, 1};
         if (!replay::is_digest(current->digest))
             throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' has invalid digest"}, 1};
+        if (!current->tree_digest.empty() && !replay::is_digest(current->tree_digest))
+            throw LoadError{lock_path, {{current->line, 1}, "E_PROJECT", "package '" + current->name + "' has invalid tree_digest"}, 1};
         current->resolved_path = anchored(base, current->path);
         packages.push_back(std::move(*current));
         current.reset();
@@ -258,6 +318,7 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
         if (key == "name") current->name = val;
         else if (key == "path") current->path = val;
         else if (key == "digest") current->digest = val;
+        else if (key == "tree_digest") current->tree_digest = val;
         else if (key == "signature") current->signature = val;
         else if (key == "git_url") current->git_url = val;
         else if (key == "git_rev") current->git_rev = val;
@@ -280,6 +341,13 @@ std::vector<LockedPackage> verify_lockfile(const std::string& lock_path, std::st
         if (actual != pkg.digest)
             throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
                 "digest mismatch for dependency '" + pkg.name + "': expected " + pkg.digest + ", got " + actual}, 1};
+
+        if (!pkg.tree_digest.empty()) {
+            const std::string actual_tree = package_tree_digest(pkg.name, pkg.resolved_path, base.string());
+            if (actual_tree != pkg.tree_digest)
+                throw LoadError{lock_path, {{pkg.line, 1}, "E_PROJECT",
+                    "tree digest mismatch for dependency '" + pkg.name + "': expected " + pkg.tree_digest + ", got " + actual_tree}, 1};
+        }
 
         for (const auto& cap : pkg.capabilities) {
             if (!pkg.granted.contains(cap))

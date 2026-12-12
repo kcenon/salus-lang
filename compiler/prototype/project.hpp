@@ -27,6 +27,7 @@ struct LockedPackage {
     std::string path;
     std::string resolved_path;
     std::string digest;
+    std::string tree_digest;
     std::string signature;
     std::string git_url;
     std::string git_rev;
@@ -63,6 +64,7 @@ struct LockedKcenonRepo {
 
 // salus.lock의 해시·서명·권한(unsafe, ffi 등)을 검증하고 결정적 순서의 패키지 목록을 반환한다.
 std::string default_lock_key();
+std::string package_tree_digest(const std::string& pkg_name, const std::string& resolved_entry_path, const std::string& lock_dir);
 std::string package_signature(std::string_view key, std::string_view name, std::string_view digest);
 std::string package_entry_signature(std::string_view key, const LockedPackage& pkg);
 std::vector<LockedPackage> verify_lockfile(const std::string& lock_path,

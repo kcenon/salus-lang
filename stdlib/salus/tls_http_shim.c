@@ -643,6 +643,51 @@ int32_t salus_rt_tls_close(int32_t handle) {
     return SALUS_NET_OK;
 }
 
+static int parse_content_length(const char* headers, size_t hdr_len, int* has_cl, size_t* out_cl) {
+    *has_cl = 0;
+    *out_cl = 0;
+    const char* p = headers;
+    const char* end = headers + hdr_len;
+    while (p < end) {
+        const char* line_end = p;
+        while (line_end < end && *line_end != '\r' && *line_end != '\n') ++line_end;
+        size_t llen = (size_t)(line_end - p);
+        const char* key = "content-length:";
+        const size_t klen = 15;
+        if (llen >= klen) {
+            int match = 1;
+            for (size_t i = 0; i < klen; ++i) {
+                unsigned char c = (unsigned char)p[i];
+                if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+                if (c != (unsigned char)key[i]) {
+                    match = 0;
+                    break;
+                }
+            }
+            if (match) {
+                const char* v = p + klen;
+                while (v < line_end && (*v == ' ' || *v == '\t')) ++v;
+                if (v >= line_end || *v < '0' || *v > '9') return -1;
+                size_t val = 0;
+                while (v < line_end && *v >= '0' && *v <= '9') {
+                    size_t digit = (size_t)(*v - '0');
+                    if (val > (MAX_IO_BYTES - digit) / 10) return -1;
+                    val = val * 10 + digit;
+                    ++v;
+                }
+                while (v < line_end && (*v == ' ' || *v == '\t')) ++v;
+                if (v != line_end) return -1;
+                if (*has_cl && *out_cl != val) return -1;
+                *has_cl = 1;
+                *out_cl = val;
+            }
+        }
+        p = line_end;
+        while (p < end && (*p == '\r' || *p == '\n')) ++p;
+    }
+    return 0;
+}
+
 static int parse_http_response(const char* raw, size_t raw_len, int32_t* out_status, char** out_body) {
     const char* hdr_end = strstr(raw, "\r\n\r\n");
     if (!hdr_end) return SALUS_NET_ERR_HTTP_PARSE;
@@ -650,8 +695,17 @@ static int parse_http_response(const char* raw, size_t raw_len, int32_t* out_sta
     if (sscanf(raw, "HTTP/%*d.%*d %d", &status) != 1 || status < 100 || status > 599) {
         return SALUS_NET_ERR_HTTP_PARSE;
     }
+    int has_cl = 0;
+    size_t expected_cl = 0;
+    if (parse_content_length(raw, (size_t)(hdr_end - raw), &has_cl, &expected_cl) != 0) {
+        return SALUS_NET_ERR_HTTP_PARSE;
+    }
     const char* body_start = hdr_end + 4;
     size_t body_len = raw_len - (size_t)(body_start - raw);
+    if (has_cl) {
+        if (body_len < expected_cl) return SALUS_NET_ERR_HTTP_PARSE;
+        body_len = expected_cl;
+    }
     char* copy = (char*)malloc(body_len + 1);
     if (!copy) return SALUS_NET_ERR_IO;
     memcpy(copy, body_start, body_len);
