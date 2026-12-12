@@ -618,6 +618,38 @@ class NativeLspTests(unittest.TestCase):
             edited_lines = [e["range"]["start"]["line"] for e in fn_ren["changes"][main_uri]]
             self.assertEqual(edited_lines, [5])
 
+    def test_lsp_utf16_column_offsets_with_korean_prefix(self) -> None:
+        # Q6 regression (#247): non-ASCII (Korean) characters before a qualified call must report UTF-16 columns,
+        # not UTF-8 byte offsets.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            helper_path = tmp_path / "helper.sal"
+            main_path = tmp_path / "main.sal"
+            helper_src = "module helper;\nexport fn dose(x: i32) -> i32 { return x; }\n"
+            call_line = '    let s: str = "환자"; return helper::dose(1);'
+            main_src = f"module app;\nimport helper;\nexport fn main() -> i32 {{\n{call_line}\n}}\n"
+            helper_path.write_text(helper_src, encoding="utf-8")
+            main_path.write_text(main_src, encoding="utf-8")
+            helper_uri = helper_path.as_uri()
+            main_uri = main_path.as_uri()
+
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": tmp_path.as_uri(), "capabilities": {}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": helper_uri, "languageId": "salus", "version": 1, "text": helper_src}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/rename", "params": {"textDocument": {"uri": helper_uri}, "position": {"line": 1, "character": 11}, "newName": "calc"}},
+                {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+            proc = subprocess.run([str(SALUS), "lsp"], input=b"".join(_frame(m) for m in requests), capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0)
+            by_id = {m["id"]: m for m in _read_messages(proc.stdout) if "id" in m}
+            edits = by_id[2]["result"]["changes"][main_uri]
+            self.assertEqual(len(edits), 1)
+            expected_start = call_line.index("dose")  # Python str index == UTF-16 code units for BMP Korean
+            expected_end = expected_start + len("dose")
+            self.assertEqual(edits[0]["range"]["start"]["character"], expected_start)
+            self.assertEqual(edits[0]["range"]["end"]["character"], expected_end)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

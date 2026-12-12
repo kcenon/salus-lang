@@ -273,6 +273,50 @@ fn main() -> i32 {
             self.assertEqual(nat.returncode, 0, f"native failed (rc={nat.returncode}):\n{nat.stderr}")
             self.assertEqual(nat.stdout.strip(), "ok")
 
+    def test_q6_http_and_safe_json_accessors(self) -> None:
+        src = """module q6_http_json;
+import salus.http;
+import salus.json;
+
+fn main() -> i32 {
+    // 1. http::format_response rejects CR/LF injection in reason or content_type
+    if http::format_response(200, "OK\\r\\nSet-Cookie: evil=1", "text/plain", "hi") != "" { return 1; }
+    if http::format_response(200, "OK", "text/plain\\r\\nX-Bad: 1", "hi") != "" { return 2; }
+
+    // 2. http::parse_header requires a header/body separator
+    if http::parse_header("GET / HTTP/1.1\\r\\nHost: example.com", "Host") != "" { return 3; }
+    if http::parse_header("GET / HTTP/1.1\\r\\nHost: example.com\\r\\n\\r\\n", "host") != "example.com" { return 4; }
+
+    // 3. json::try_get_str / try_get_i64 return None without panicking on missing keys or invalid JSON
+    let doc: str = "{\\"name\\":\\"salus\\",\\"count\\":42}";
+    let hit_s: str = json::try_get_str(doc, "name") ?? "";
+    let miss_s: str = json::try_get_str(doc, "missing") ?? "fallback";
+    let bad_s: str = json::try_get_str("{broken", "name") ?? "invalid";
+    if hit_s != "salus" || miss_s != "fallback" || bad_s != "invalid" { return 5; }
+
+    let hit_i: i64 = json::try_get_i64(doc, "count") ?? -1;
+    let miss_i: i64 = json::try_get_i64(doc, "nope") ?? -9;
+    let bad_i: i64 = json::try_get_i64("not-json", "count") ?? -7;
+    if hit_i != 42 || miss_i != -9 || bad_i != -7 { return 6; }
+
+    io::println("ok");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            prog = tmp_path / "q6_test.sal"
+            exe = tmp_path / "q6_test"
+            prog.write_text(src, encoding="utf-8")
+            mir = subprocess.run([str(SALUS), "run", "--engine", "mir", str(prog)], capture_output=True, text=True)
+            self.assertEqual(mir.returncode, 0, f"mir failed:\n{mir.stderr}")
+            self.assertEqual(mir.stdout.strip(), "ok")
+            bld = subprocess.run([str(SALUS), "build", "-o", str(exe), str(prog)], capture_output=True, text=True)
+            self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stderr}")
+            nat = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(nat.returncode, 0, f"native failed:\n{nat.stderr}")
+            self.assertEqual(nat.stdout.strip(), "ok")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
