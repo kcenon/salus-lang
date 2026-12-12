@@ -378,6 +378,156 @@ class NativeLspTests(unittest.TestCase):
         mod_actions = by_id[5]["result"]
         self.assertTrue(any(a["kind"] == "quickfix" and "module" in a["title"].lower() for a in mod_actions))
 
+    def test_lsp_workspace_symbol_signature_help_and_cross_file_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            helper_path = tmp_path / "helper.sal"
+            main_path = tmp_path / "main.sal"
+            helper_src = (
+                "module helper;\n"
+                "\n"
+                "export fn compute_dose(weight_kg: i32, factor: i32) -> i32 {\n"
+                "    return weight_kg * factor;\n"
+                "}\n"
+                "\n"
+                "export struct DoseRecord { value: i32; }\n"
+            )
+            main_src = (
+                "module app;\n"
+                "import helper;\n"
+                "\n"
+                "export fn main() -> i32 {\n"
+                "    let d: i32 = helper::compute_dose(70, 2);\n"
+                "    return d;\n"
+                "}\n"
+            )
+            helper_path.write_text(helper_src, encoding="utf-8")
+            main_path.write_text(main_src, encoding="utf-8")
+            helper_uri = helper_path.as_uri()
+            main_uri = main_path.as_uri()
+
+            requests = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"rootUri": tmp_path.as_uri(), "capabilities": {}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/didOpen",
+                    "params": {"textDocument": {"uri": main_uri, "languageId": "salus", "version": 1, "text": main_src}},
+                },
+                # workspace/symbol query for "dose"
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "workspace/symbol",
+                    "params": {"query": "dose"},
+                },
+                # signatureHelp inside helper::compute_dose(70, 2) on 2nd param (line 4, char 43)
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "textDocument/signatureHelp",
+                    "params": {"textDocument": {"uri": main_uri}, "position": {"line": 4, "character": 43}},
+                },
+                # cross-file references from usage `helper::compute_dose` (line 4, char 30)
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "textDocument/references",
+                    "params": {
+                        "textDocument": {"uri": main_uri},
+                        "position": {"line": 4, "character": 30},
+                        "context": {"includeDeclaration": True},
+                    },
+                },
+                # cross-file rename from usage `helper::compute_dose` -> `calc_dose`
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "textDocument/rename",
+                    "params": {
+                        "textDocument": {"uri": main_uri},
+                        "position": {"line": 4, "character": 30},
+                        "newName": "calc_dose",
+                    },
+                },
+                {"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": None},
+                {"jsonrpc": "2.0", "method": "exit", "params": None},
+            ]
+
+            proc = subprocess.run(
+                [str(SALUS), "lsp"],
+                input=b"".join(_frame(m) for m in requests),
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+            by_id = {m["id"]: m for m in _read_messages(proc.stdout) if "id" in m}
+
+            caps = by_id[1]["result"]["capabilities"]
+            self.assertTrue(caps["workspaceSymbolProvider"])
+            self.assertIn("(", caps["signatureHelpProvider"]["triggerCharacters"])
+
+            ws_names = {s["name"] for s in by_id[2]["result"]}
+            self.assertIn("compute_dose", ws_names)
+            self.assertIn("DoseRecord", ws_names)
+
+            sig = by_id[3]["result"]
+            self.assertIsNotNone(sig)
+            self.assertEqual(sig["activeParameter"], 1)
+            self.assertIn("compute_dose(weight_kg: i32, factor: i32) -> i32", sig["signatures"][0]["label"])
+
+            refs = by_id[4]["result"]
+            ref_uris = {r["uri"] for r in refs}
+            self.assertIn(main_uri, ref_uris)
+            self.assertIn(helper_uri, ref_uris)
+
+            ren = by_id[5]["result"]
+            self.assertIsNotNone(ren)
+            self.assertIn(main_uri, ren["changes"])
+            self.assertIn(helper_uri, ren["changes"])
+            self.assertEqual(ren["changes"][main_uri][0]["newText"], "calc_dose")
+            self.assertEqual(ren["changes"][helper_uri][0]["newText"], "calc_dose")
+
+    def test_salus_test_glob_filter_and_junit_report(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            suite = tmp_path / "suite.sal"
+            suite.write_text(
+                "module suite;\n\n"
+                "#[test]\nfn math_add_ok() -> i32 { return 0; }\n\n"
+                "#[test]\nfn math_sub_fail() -> i32 { assert(1 == 2); return 0; }\n\n"
+                "#[test]\nfn other_case() -> i32 { return 0; }\n",
+                encoding="utf-8",
+            )
+            junit_path = tmp_path / "junit.xml"
+            res = subprocess.run(
+                [str(SALUS), "test", "--filter", "math_*", "--junit", str(junit_path), str(suite)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("passed math_add_ok", res.stdout)
+            self.assertIn("failed math_sub_fail", res.stdout)
+            self.assertNotIn("other_case", res.stdout)
+
+            tree = ET.parse(junit_path)
+            root = tree.getroot()
+            self.assertEqual(root.tag, "testsuites")
+            ts = root.find("testsuite")
+            self.assertIsNotNone(ts)
+            self.assertEqual(ts.attrib["tests"], "2")
+            self.assertEqual(ts.attrib["failures"], "1")
+            cases = {tc.attrib["name"]: tc for tc in ts.findall("testcase")}
+            self.assertEqual(set(cases.keys()), {"math_add_ok", "math_sub_fail"})
+            self.assertIsNone(cases["math_add_ok"].find("failure"))
+            self.assertIsNotNone(cases["math_sub_fail"].find("failure"))
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
