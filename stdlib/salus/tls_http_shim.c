@@ -7,6 +7,10 @@
  *   salus build --link-arg tls_http_shim.o --link-lib ssl --link-lib crypto ...
  */
 
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "../../runtime/abi/salus_rt_net.h"
 
 #include <arpa/inet.h>

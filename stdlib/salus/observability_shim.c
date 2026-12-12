@@ -7,6 +7,10 @@
  * - Metrics channel: bounded counter and latency-histogram tables.
  */
 
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "../../runtime/abi/salus_rt_observability.h"
 
 #include <ctype.h>
