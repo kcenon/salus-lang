@@ -8,27 +8,6 @@
 
 namespace salus::mir::llvm_detail {
 
-namespace {
-
-std::string escape_metadata_string(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    for (const char ch : text) {
-        const auto byte = static_cast<unsigned char>(ch);
-        if (ch == '\\') out += "\\\\";
-        else if (ch == '"') out += "\\\"";
-        else if (byte >= 0x20 && byte < 0x7F) out += ch;
-        else {
-            out += '\\';
-            out += kHexDigits[byte >> 4];
-            out += kHexDigits[byte & 0xF];
-        }
-    }
-    return out;
-}
-
-} // namespace
-
 [[noreturn]] void invalid(const std::string& what) {
     throw std::logic_error("emit_llvm: " + what);
 }
@@ -315,8 +294,8 @@ std::uint32_t DwarfBuilder::file(std::string_view path) {
     const std::string directory = fs_path.parent_path().empty() ? "." : fs_path.parent_path().string();
     records_.emplace_back(
         id,
-        "!DIFile(filename: \"" + escape_metadata_string(filename) +
-            "\", directory: \"" + escape_metadata_string(directory) + "\")");
+        "!DIFile(filename: \"" + escape_bytes(filename) +
+            "\", directory: \"" + escape_bytes(directory) + "\")");
     return id;
 }
 
@@ -328,8 +307,8 @@ std::uint32_t DwarfBuilder::subprogram(std::string_view name, std::string_view l
     subprogram_files_[id] = file_id;
     records_.emplace_back(
         id,
-        "distinct !DISubprogram(name: \"" + escape_metadata_string(name) +
-            "\", linkageName: \"" + escape_metadata_string(linkage_name) +
+        "distinct !DISubprogram(name: \"" + escape_bytes(name) +
+            "\", linkageName: \"" + escape_bytes(linkage_name) +
             "\", scope: !" + std::to_string(file_id) +
             ", file: !" + std::to_string(file_id) +
             ", line: " + std::to_string(safe_line) +
