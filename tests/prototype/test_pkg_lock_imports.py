@@ -290,6 +290,35 @@ class PkgLockImportTests(unittest.TestCase):
             self.assertEqual(run_restored.returncode, 0, f"restored run failed:\n{run_restored.stderr}")
             self.assertEqual(run_restored.stdout.strip().splitlines(), ["2", "42"])
 
+            # Unit O5: air-gapped `salus pkg vendor` + `salus pkg install --offline`
+            vend = subprocess.run([str(SALUS), "pkg", "vendor", str(proj)], capture_output=True, text=True)
+            self.assertEqual(vend.returncode, 0, f"pkg vendor failed:\n{vend.stderr}")
+            self.assertIn("vendored", vend.stdout)
+            self.assertTrue((app_dir / "vendor" / "gitlib" / "gitlib.sal").is_file())
+            self.assertFalse((app_dir / "vendor" / "gitlib" / ".git").exists())
+
+            # Remove BOTH upstream git repo and .salus-build to prove zero network/upstream access
+            shutil.rmtree(git_repo)
+            shutil.rmtree(app_dir / ".salus-build")
+
+            off = subprocess.run([str(SALUS), "pkg", "install", "--offline", str(proj)], capture_output=True, text=True)
+            self.assertEqual(off.returncode, 0, f"offline install failed:\n{off.stderr}")
+            self.assertIn("installed 1 vendored package(s)", off.stdout)
+
+            run_offline = subprocess.run([str(SALUS), "run", "--engine", "mir", str(proj)], capture_output=True, text=True)
+            self.assertEqual(run_offline.returncode, 0, f"offline run failed:\n{run_offline.stderr}")
+            self.assertEqual(run_offline.stdout.strip().splitlines(), ["2", "42"])
+
+            # Tampering with vendored source must fail offline digest verification
+            (app_dir / "vendor" / "gitlib" / "gitlib.sal").write_text(
+                "module gitlib;\nexport fn version() -> i32 { 999 }\n", encoding="utf-8"
+            )
+            shutil.rmtree(app_dir / ".salus-build")
+            tampered = subprocess.run(
+                [str(SALUS), "pkg", "install", "--offline", str(proj)], capture_output=True, text=True
+            )
+            self.assertNotEqual(tampered.returncode, 0)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

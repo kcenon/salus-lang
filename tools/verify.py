@@ -231,7 +231,7 @@ STAGE_INPUTS = {
     "cli-lsp": (PROCESSOR, "tests/prototype/test_cli_lsp.py"),
     "u32-and-bitwise": (PROCESSOR, "tests/prototype/test_u32_and_bitwise.py"),
     "stdlib-codec-datetime": (PROCESSOR, "tests/prototype/test_stdlib_codec_datetime_worker.py"),
-    "stdlib-crypto-and-doc": (PROCESSOR, "tests/prototype/test_stdlib_crypto_and_doc.py", "stdlib/salus/crypto.sal"),
+    "stdlib-crypto-and-doc": (PROCESSOR, "tests/prototype/test_stdlib_crypto_and_doc.py", "stdlib/salus/"),
     "acceptance": (PROCESSOR, "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
