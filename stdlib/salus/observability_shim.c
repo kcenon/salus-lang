@@ -107,11 +107,49 @@ int32_t salus_rt_audit_open(const char* path) {
         if (!g_audits[i].in_use) {
             FILE* fp = fopen(path, "a+");
             if (!fp) return SALUS_OBS_ERR_IO;
+            /* Recover existing chain state (seq, last_hash) on reopen so restarts preserve chain continuity. */
+            rewind(fp);
+            char line[4096];
+            uint64_t expected_prev = 0ULL;
+            int64_t expected_seq = 1;
+            uint64_t recovered_hash = 0ULL;
+            int64_t recovered_seq = 0;
+            while (fgets(line, sizeof(line), fp) != NULL) {
+                size_t len = strlen(line);
+                while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+                if (len == 0) continue;
+                char* fields[7];
+                int count = 0;
+                char* p = line;
+                fields[count++] = p;
+                while (*p && count < 7) {
+                    if (*p == '|') { *p = '\0'; fields[count++] = p + 1; }
+                    ++p;
+                }
+                if (count != 7) { fclose(fp); return SALUS_OBS_ERR_TAMPERED; }
+                int64_t seq = strtoll(fields[0], NULL, 10);
+                int64_t ts_ms = strtoll(fields[1], NULL, 10);
+                uint64_t prev = strtoull(fields[5], NULL, 16);
+                uint64_t stored_hash = strtoull(fields[6], NULL, 16);
+                if (seq != expected_seq || prev != expected_prev ||
+                    compute_audit_hash(prev, seq, fields[2], fields[3], fields[4], ts_ms) != stored_hash) {
+                    fclose(fp);
+                    return SALUS_OBS_ERR_TAMPERED;
+                }
+                recovered_hash = stored_hash;
+                recovered_seq = seq;
+                expected_prev = stored_hash;
+                expected_seq++;
+            }
+            if (fseek(fp, 0, SEEK_END) != 0) {
+                fclose(fp);
+                return SALUS_OBS_ERR_IO;
+            }
             g_audits[i].in_use = 1;
             g_audits[i].fp = fp;
             snprintf(g_audits[i].path, sizeof(g_audits[i].path), "%s", path);
-            g_audits[i].last_hash = 0ULL;
-            g_audits[i].seq = 0;
+            g_audits[i].last_hash = recovered_hash;
+            g_audits[i].seq = recovered_seq;
             return i + 1;
         }
     }
@@ -140,8 +178,9 @@ int32_t salus_rt_audit_append(
                 (unsigned long long)prev, (unsigned long long)hash) < 0) {
         return SALUS_OBS_ERR_IO;
     }
-    fflush(s->fp);
-    fsync(fileno(s->fp));
+    if (fflush(s->fp) != 0 || fsync(fileno(s->fp)) != 0) {
+        return SALUS_OBS_ERR_IO;
+    }
     s->seq = seq;
     s->last_hash = hash;
     return SALUS_OBS_OK;

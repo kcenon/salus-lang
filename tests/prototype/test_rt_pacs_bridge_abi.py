@@ -64,12 +64,23 @@ export fn main() -> i32 {
     if dicom::get_tag(ds2, "00100010") != "홍길동^Hong" { return 21; }
     if dicom::get_tag(ds2, "00080050") != "ACC-2026-01" { return 22; }
 
-    // 3. PS3.15 Basic Profile de-identification must scrub PHI tags.
+    // 3. PS3.15 Basic Profile subset de-identification must scrub PHI tags including OtherPatientIDs.
+    if dicom::set_tag(ds2, "00101000", "LO", "ALT-PAT-999") != 0 { return 29; }
     if dicom::deidentify_ps315(ds2) != 0 { return 23; }
     if dicom::get_tag(ds2, "00100010") != "ANONYMIZED" { return 24; }
     if dicom::get_tag(ds2, "00100020") != "ANON-ID" { return 25; }
+    if dicom::get_tag(ds2, "00101000") != "" { return 30; }
     if dicom::get_tag(ds2, "00120062") != "YES" { return 26; }
     if dicom::free_dataset(ds2) != 0 { return 27; }
+
+    // 3b. C5 regression (#241): MSH-3 containing "RAPID|" must NOT spoof PID| segment match.
+    let ds3: i32 = dicom::new_dataset();
+    if ds3 < 1 { return 31; }
+    let rapid_orm: str = "MSH|^~\\\\&|RAPID|HOSP|PACS|HOSP|20260410||ORM^O01|1|P|2.5\\rPID|1||REAL-99||Kim^Min\\rOBR|1||ACC-99|||||||||||||||||||||MR";
+    if dicom::bridge_hl7_orm_to_mwl(rapid_orm, ds3) != 0 { return 32; }
+    if dicom::get_tag(ds3, "00100020") != "REAL-99" { return 33; }
+    if dicom::get_tag(ds3, "00100010") != "Kim^Min" { return 34; }
+    if dicom::free_dataset(ds3) != 0 { return 35; }
 
     // 4. Non-DICOM file must fail closed with SALUS_PACS_ERR_BAD_DICM (-3).
     let _w: i32 = fs::write_text(bad_path, "not a dicom file");

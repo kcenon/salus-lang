@@ -64,6 +64,9 @@ fn main() -> i32 {
     if datetime::iso_date_to_dicom_da("2026-04-17") != "20260417" { return 18; }
     if datetime::iso_time_to_dicom_tm("14:30:05Z") != "143005" { return 19; }
     if datetime::iso_datetime_to_unix_ms("2026-04-17T14:30:05Z") != 1776436205000 { return 20; }
+    if datetime::iso_datetime_to_unix_ms("2026-01-01T10:00:00+09:00") != -1 { return 21; }
+    if datetime::iso_datetime_to_unix_ms("2026-13-40T00:00:00Z") != -1 { return 22; }
+    if datetime::iso_datetime_to_unix_ms("not-a-date") != -1 { return 23; }
 
     // Unit N1: text::byte_at, text::slice, text::index_of, bitwise compound assignments, codec decode
     if text::byte_at("ABC", 0) != 65 { return 21; }

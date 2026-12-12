@@ -68,11 +68,11 @@ export fn read_text_auto(path: str) -> str {
     return read_text(path, cap);
 }
 
-/// Appends UTF-8 `content` to `path` (creating the file if it does not exist).
+/// Appends UTF-8 `content` atomically via `O_APPEND` + `fsync` (creating the file if needed).
 export fn append_text(path: str, content: str) -> i32 {
-    let prev = read_text_auto(path);
-    let combined = f"{prev}{content}";
-    return write_text(path, combined);
+    let cap = text::byte_len(content) + 1;
+    let buf = bytes::from_text(content, cap);
+    file::append(path, buf)
 }
 
 /// Joins a directory path and child segment with a single `/`.
