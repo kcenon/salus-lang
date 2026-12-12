@@ -367,6 +367,23 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         }
     }
 
+    char msg_type[32];
+    extract_hl7_field(msh, 8, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, msg_type, sizeof(msg_type));
+    if (msg_type[0] != '\0' && strcmp(msg_type, "ORM") != 0 && strcmp(msg_type, "OMG") != 0) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+
+    char orc_prefix[5] = {'O', 'R', 'C', field_sep, '\0'};
+    const char* orc = find_hl7_segment(hl7_orm, orc_prefix);
+    if (orc) {
+        char order_ctrl[16];
+        extract_hl7_field(orc, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, order_ctrl, sizeof(order_ctrl));
+        if (strcmp(order_ctrl, "CA") == 0 || strcmp(order_ctrl, "OC") == 0 ||
+            strcmp(order_ctrl, "CR") == 0 || strcmp(order_ctrl, "DC") == 0) {
+            return SALUS_PACS_ERR_INVALID;
+        }
+    }
+
     char pid_prefix[5] = {'P', 'I', 'D', field_sep, '\0'};
     char obr_prefix[5] = {'O', 'B', 'R', field_sep, '\0'};
     const char* pid = find_hl7_segment(hl7_orm, pid_prefix);

@@ -102,7 +102,7 @@ int pkg_command(int argc, char** argv) {
     const std::string_view sub = argv[2];
 
     struct LockEntry {
-        std::string name, path, digest, sig, git_url, git_rev, caps;
+        std::string name, path, digest, tree_digest, sig, git_url, git_rev, caps;
     };
 
     auto shell_quote = [](const std::string& s) {
@@ -173,12 +173,13 @@ int pkg_command(int argc, char** argv) {
     };
 
     auto sign_entry = [&](std::string_view key, const std::string& name, const std::string& rel,
-                          const std::string& digest, const std::string& git_url,
-                          const std::string& git_rev, const std::string& caps_csv) {
+                          const std::string& digest, const std::string& tree_digest,
+                          const std::string& git_url, const std::string& git_rev, const std::string& caps_csv) {
         salus::project::LockedPackage lp;
         lp.name = name;
         lp.path = rel;
         lp.digest = digest;
+        lp.tree_digest = tree_digest;
         lp.git_url = git_url;
         lp.git_rev = git_rev;
         lp.capabilities = parse_caps_set(caps_csv);
@@ -290,7 +291,7 @@ int pkg_command(int argc, char** argv) {
                     if (!joined.empty()) joined.push_back(',');
                     joined += c;
                 }
-                entries[p.name] = LockEntry{p.name, p.path, p.digest, p.signature, p.git_url, p.git_rev, joined};
+                entries[p.name] = LockEntry{p.name, p.path, p.digest, p.tree_digest, p.signature, p.git_url, p.git_rev, joined};
             }
         }
         return entries;
@@ -303,8 +304,9 @@ int pkg_command(int argc, char** argv) {
             buf << "\n[package]\n"
                 << "name = \"" << e.name << "\"\n"
                 << "path = \"" << e.path << "\"\n"
-                << "digest = \"" << e.digest << "\"\n"
-                << "signature = \"" << e.sig << "\"\n";
+                << "digest = \"" << e.digest << "\"\n";
+            if (!e.tree_digest.empty()) buf << "tree_digest = \"" << e.tree_digest << "\"\n";
+            buf << "signature = \"" << e.sig << "\"\n";
             if (!e.git_url.empty()) buf << "git_url = \"" << e.git_url << "\"\n";
             if (!e.git_rev.empty()) buf << "git_rev = \"" << e.git_rev << "\"\n";
             if (!e.caps.empty()) {
@@ -414,10 +416,11 @@ int pkg_command(int argc, char** argv) {
         const auto bytes = salus::cli::read_file(full);
         if (!bytes) return usage_error("cannot read package source '" + full + "'");
         const std::string digest = salus::replay::source_digest(*bytes);
-        const std::string sig = sign_entry(key, name, rel, digest, git_url, git_rev, caps);
+        const std::string tree_digest = salus::project::package_tree_digest(name, full, lock_dir.string());
+        const std::string sig = sign_entry(key, name, rel, digest, tree_digest, git_url, git_rev, caps);
 
         auto entries = load_entries(lock_path, key, true);
-        entries[name] = LockEntry{name, rel, digest, sig, git_url, git_rev, caps};
+        entries[name] = LockEntry{name, rel, digest, tree_digest, sig, git_url, git_rev, caps};
         if (!write_entries(lock_path, entries)) return usage_error("cannot write lockfile '" + lock_path + "'");
         std::cout << "locked " << name << " (" << digest << ") in " << lock_path << '\n';
         return exit_ok;
@@ -473,7 +476,8 @@ int pkg_command(int argc, char** argv) {
             const auto bytes = salus::cli::read_file(full);
             if (!bytes) return usage_error("cannot read package source '" + full + "'");
             e.digest = salus::replay::source_digest(*bytes);
-            e.sig = sign_entry(key, name, e.path, e.digest, e.git_url, e.git_rev, e.caps);
+            e.tree_digest = salus::project::package_tree_digest(name, full, lock_dir.string());
+            e.sig = sign_entry(key, name, e.path, e.digest, e.tree_digest, e.git_url, e.git_rev, e.caps);
             ++updated;
         }
         if (!filter.empty() && updated == 0) return usage_error("package '" + filter + "' not found in " + lock_path);
@@ -759,12 +763,14 @@ int pkg_command(int argc, char** argv) {
             const auto bytes = salus::cli::read_file(full);
             if (!bytes) return usage_error("cannot read package source '" + full + "'");
             const std::string digest = salus::replay::source_digest(*bytes);
-            const std::string sig = sign_entry(key, name, rel, digest, "", "", caps);
+            const std::string tree_digest = salus::project::package_tree_digest(name, full, lock_dir.string());
+            const std::string sig = sign_entry(key, name, rel, digest, tree_digest, "", "", caps);
             buf << "\n[package]\n"
                 << "name = \"" << name << "\"\n"
                 << "path = \"" << rel << "\"\n"
-                << "digest = \"" << digest << "\"\n"
-                << "signature = \"" << sig << "\"\n";
+                << "digest = \"" << digest << "\"\n";
+            if (!tree_digest.empty()) buf << "tree_digest = \"" << tree_digest << "\"\n";
+            buf << "signature = \"" << sig << "\"\n";
             if (!caps.empty()) {
                 buf << "capabilities = \"" << caps << "\"\n"
                     << "granted = \"" << caps << "\"\n";

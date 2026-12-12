@@ -459,6 +459,25 @@ class PkgLockImportTests(unittest.TestCase):
             self.assertNotEqual(r_strict.returncode, 0, "SALUS_LOCK_STRICT=1 must reject default key")
             self.assertIn("SALUS_LOCK_STRICT=1", r_strict.stderr)
 
+            # 6. Multi-file package tree_digest detects submodule tampering without modifying entry file
+            sub_mod = dep_dir / "sub.sal"
+            sub_mod.write_text("module dep.sub;\nexport fn helper() -> i32 { 1 }\n", encoding="utf-8")
+            lock_tree = tmp_path / "tree.lock"
+            lock_tree.write_text("", encoding="utf-8")
+            r_tree_add = subprocess.run(
+                [str(SALUS), "pkg", "add", str(lock_tree), "dep=dep_pkg/dep.sal"],
+                cwd=tmp_path, env=env_key, capture_output=True, text=True,
+            )
+            self.assertEqual(r_tree_add.returncode, 0, r_tree_add.stderr)
+            self.assertIn("tree_digest =", lock_tree.read_text(encoding="utf-8"))
+            sub_mod.write_text("module dep.sub;\nexport fn helper() -> i32 { 999 }\n", encoding="utf-8")
+            r_tree_tamp = subprocess.run(
+                [str(SALUS), "pkg", "verify", str(lock_tree)],
+                cwd=tmp_path, env=env_key, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_tree_tamp.returncode, 0, "tampered submodule must fail tree_digest verification")
+            self.assertIn("tree digest mismatch", r_tree_tamp.stderr)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

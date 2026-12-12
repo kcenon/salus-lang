@@ -112,6 +112,20 @@ static int test_pacs_bridge(const char* dir) {
     CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00100020"), "PAT-99") == 0);
     CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00080050"), "ACC-77") == 0);
     CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00080060"), "MR") == 0);
+
+    const char* cancelled_hl7 =
+        "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|2|P|2.5\r"
+        "PID|1||PAT-99^^^HOSP||Doe^Jane||19850101|F\r"
+        "ORC|CA|ORD-1\r"
+        "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
+    CHECK(salus_rt_bridge_hl7_orm_to_mwl(cancelled_hl7, ds) == SALUS_PACS_ERR_INVALID);
+
+    const char* adt_hl7 =
+        "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ADT^A01|3|P|2.5\r"
+        "PID|1||PAT-99^^^HOSP||Doe^Jane||19850101|F\r"
+        "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
+    CHECK(salus_rt_bridge_hl7_orm_to_mwl(adt_hl7, ds) == SALUS_PACS_ERR_INVALID);
+
     CHECK(salus_rt_dicom_free(ds) == SALUS_PACS_OK);
 
     int32_t ds2 = salus_rt_dicom_read_part10(dcm_path);
