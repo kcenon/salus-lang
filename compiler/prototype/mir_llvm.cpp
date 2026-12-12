@@ -60,6 +60,7 @@
 // 실패 시 null을 반환하고 호출 지점이 런타임 패닉을 일으킨다.
 
 #include "mir.hpp"
+#include "mir_llvm_support.hpp"
 #include "duration.hpp"
 #include "float_bounds.hpp"
 #include "i32.hpp"
@@ -89,419 +90,7 @@ namespace salus::mir {
 
 namespace {
 
-constexpr std::string_view kTextHeader = "{ i64, ptr, i64 }"; // 참조 수, 바이트 포인터, 길이
-constexpr std::string_view kFormatSlot = "%fmt";
-constexpr std::string_view kPointType = "[3 x double]";
-constexpr std::string_view kHexDigits = "0123456789ABCDEF";
-constexpr std::string_view kDropHit = "@salus.drop_hit";
-constexpr std::string_view kEntryThunk = "@salus.entry";
-constexpr std::string_view kPersonality = "@__gxx_personality_v0";
-constexpr std::string_view kResultUnitShim = "@salus.result_unit";
-
-// 타입 검사를 지난 MIR의 모순은 백엔드 내부 오류다. 이 지점에서 중단해 잘못된 IR이 실행 파일로 이어지는 일을 막는다.
-[[noreturn]] void invalid(const std::string& what) {
-    throw std::logic_error("emit_llvm: " + what);
-}
-
-std::string llvm_type(Type type) {
-    switch (type.kind) {
-    case Type::Unit: return "void";
-    case Type::I32: case Type::U32: return "i32";
-    case Type::I64: case Type::U64: return "i64";
-    case Type::U8: return "i8";
-    case Type::U16: return "i16";
-    case Type::Range: return "[3 x i64]";
-    case Type::F64: return "double";
-    case Type::F32: return "float";
-    case Type::Bool: return "i1";
-    case Type::Text:
-    case Type::Phi:
-    case Type::PatientId: return "ptr"; // 텍스트 헤더 핸들이다.
-    case Type::CellRef: return "ptr";
-    case Type::Array: return "ptr";
-    case Type::Struct: return "ptr";
-    case Type::Channel:
-    case Type::TaskScope:
-    case Type::Atomic: return "i32";
-    case Type::PointLps:
-    case Type::PointRas:
-    case Type::PointSpace: return std::string(kPointType);
-    case Type::AffineLpsRas:
-    case Type::AffineRasLps: return "i1";       // 상태 없는 표지이며 항상 false다.
-    }
-    invalid("unknown type");
-}
-
-bool is_array(Type type) {
-    return type.kind == Type::Array;
-}
-
-bool is_text_like(Type type) {
-    return type == Type::Text || type == Type::Phi || type == Type::PatientId;
-}
-
-std::string task_symbol(std::size_t index) {
-    return "@salus.task." + std::to_string(index);
-}
-
-// LLVM c"..." 리터럴 안의 바이트: 따옴표와 백슬래시를 제외한 출력 가능한 ASCII는
-// 그대로 두고, 나머지는 모두 두 자리 16진 이스케이프로 쓴다.
-std::string escape_bytes(std::string_view bytes) {
-    std::string out;
-    out.reserve(bytes.size());
-    for (const char ch : bytes) {
-        const auto byte = static_cast<unsigned char>(ch);
-        if (byte >= 0x20 && byte < 0x7F && byte != '"' && byte != '\\') {
-            out += ch;
-        } else {
-            out += '\\';
-            out += kHexDigits[byte >> 4];
-            out += kHexDigits[byte & 0xF];
-        }
-    }
-    return out;
-}
-
-// 부호 있는 0을 보존하는 정확한 IEEE-754 비트 패턴이다.
-std::string double_bits(double value) {
-    const auto bits = std::bit_cast<std::uint64_t>(value);
-    std::string out = "0x";
-    for (int shift = 60; shift >= 0; shift -= 4) {
-        out += kHexDigits[(bits >> shift) & 0xF];
-    }
-    return out;
-}
-
-std::string float32_bits(float value) {
-    return "bitcast (i32 " + std::to_string(std::bit_cast<std::uint32_t>(value)) + " to float)";
-}
-
-std::string function_symbol(Index index) {
-    return "@salus.fn." + std::to_string(index);
-}
-
-std::string destructor_symbol(Index function) {
-    return "@salus.dtor." + std::to_string(function);
-}
-
-std::string slot_name(Index slot) {
-    return "%s" + std::to_string(slot);
-}
-
-std::string pc_label(Index pc) {
-    return "pc" + std::to_string(pc);
-}
-
-bool is_arithmetic(std::string_view op) {
-    return op == "+" || op == "-" || op == "*" || op == "/" || op == "%";
-}
-
-std::string position_args(Position pos) {
-    return "i32 " + std::to_string(pos.line) + ", i32 " + std::to_string(pos.column);
-}
-
-// 중복을 제거하고 처음 사용한 순서로 번호를 매긴 비공개 불변 바이트 배열이다.
-class ConstantPool {
-public:
-    std::string bytes(const std::string& data) {
-        return "@.str." + std::to_string(intern(data));
-    }
-
-    std::string c_string(std::string_view data) {
-        std::string terminated(data);
-        terminated.push_back('\0');
-        return bytes(terminated);
-    }
-
-    // 고유한 언어 문자열마다 풀링된 바이트를 가리키는
-    // 불멸 텍스트 헤더(references = 0) 하나를 둔다.
-    std::string text(const std::string& data) {
-        const auto index = intern(data);
-        text_headers_.insert(index);
-        return "@.text." + std::to_string(index);
-    }
-
-    void emit(std::ostream& out, std::string_view bytes_section = {}) const {
-        for (const auto i : text_headers_) {
-            out << "@.text." << i << " = private unnamed_addr constant " << kTextHeader << " { i64 0, ptr @.str."
-                << i << ", i64 " << entries_[i].size() << " }\n";
-        }
-        for (std::size_t i = 0; i < entries_.size(); ++i) {
-            const std::string& data = entries_[i];
-            out << "@.str." << i << " = private unnamed_addr constant [" << data.size() << " x i8] ";
-            if (data.empty()) {
-                out << "zeroinitializer";
-            } else {
-                out << "c\"" << escape_bytes(data) << '"';
-            }
-            out << bytes_section << ", align 1\n";
-        }
-        if (!entries_.empty()) {
-            out << '\n';
-        }
-    }
-
-private:
-    std::size_t intern(const std::string& data) {
-        const auto [it, inserted] = ids_.try_emplace(data, entries_.size());
-        if (inserted) entries_.push_back(data);
-        return it->second;
-    }
-
-    std::map<std::string, std::size_t> ids_;
-    std::vector<std::string> entries_;
-    std::set<std::size_t> text_headers_;
-};
-
-// 생성된 코드가 실제로 참조하는 외부 함수를 나타낸다.
-struct RuntimeUse {
-    bool write_i32 = false;
-    bool write_i32_quantity = false;
-    bool write_u32 = false;
-    bool write_u64 = false;
-    bool write_i64 = false;
-    bool write_i64_quantity = false;
-    bool duration_from_seconds = false;
-    bool write_range = false;
-    bool write_f64 = false;
-    bool write_f32 = false;
-    bool write_quantity = false;
-    bool write_bool = false;
-    bool write_text = false;
-    bool audit = false;
-    bool text_equal = false;
-    bool fail = false;
-    bool hit = false;
-    // 로컬 모듈을 연결한 모듈의 --trace-mir 적중은 파일 번호와 경로를 함께 넘기는 salus_hit_at을 쓴다.
-    bool hit_at = false;
-    // 소멸 적중 훅은 값을 만든 파일마다 하나씩 방출한다(@salus.drop_hit.N). 객체가 훅 포인터를 들고 다니므로
-    // 다른 파일로 옮겨져 해제되어도 생성 파일이 남고, 이전 salus_owned_new ABI를 그대로 쓴다.
-    std::set<std::uint32_t> drop_hit_files;
-    bool result_unit = false;
-    bool result_i32 = false;
-    bool fabs = false;
-    bool minimum = false;
-    bool maximum = false;
-    bool array_new = false;
-    bool array_at = false;
-    bool array_retain = false;
-    bool array_release = false;
-    bool owned_new = false;
-    bool owned_cell = false;
-    bool owned_tag = false;
-    bool owned_drop = false;
-    bool arc = false;
-    bool vector_len = false;
-    bool vector_append = false;
-    bool vector_erase = false;
-    bool vector_retain = false;
-    bool raise = false;
-    bool check_call = false;
-    bool try_main = false;
-    bool personality = false;
-    bool channel_new = false;
-    bool scope_open = false;
-    bool scope_join = false;
-    bool channel_send = false;
-    bool channel_receive = false;
-    bool args_new = false;
-    bool args_cell = false;
-    bool args_keep_array = false;
-    bool task_spawn = false;
-    bool task_supervise = false;
-    bool job_spawn = false;
-    bool job_spawn_ahead = false;
-    bool job_poll = false;
-    bool job_next = false;
-    bool tasks_main = false;
-    bool tasks_main_path = false;
-    bool tasks_main_pinned = false;
-    bool tasks_main_sources = false;
-    bool tasks_main_located = false;
-    // 기록 틀을 넣은 모듈의 진입 래퍼다(태스크 모듈, 태스크 없는 모듈).
-    bool tasks_main_native = false;
-    bool native_main = false;
-    bool tasks_main_native_result = false;
-    bool native_main_result = false;
-    bool result_checked = false;
-    // 다중 파일 모듈의 태스크 연산은 위치에 파일 번호를 더한 `_at` 진입점을 쓴다. 단일 파일 모듈은 이전과 같다.
-    bool located = false;
-    bool timed_open = false;
-    bool scope_close = false;
-    bool scope_expired = false;
-    bool task_cancelled = false;
-    bool clock_now = false;
-    bool sleep_until = false;
-    bool atomic_new = false;
-    bool atomic_load = false;
-    bool atomic_store = false;
-    bool hypot3 = false;
-    bool write_point = false;
-    bool text_retain = false;
-    bool text_release = false;
-    bool format_new = false;
-    bool format_append = false;
-    bool args_keep_text = false;
-    bool live_call = false;
-    bool live_task_options = false;
-    bool live_set_args = false;
-    bool read_line = false;
-    bool text_field = false;
-    bool text_field_count = false;
-    bool text_byte_len = false;
-    bool text_contains_only = false;
-    bool text_trim = false;
-    bool text_contains = false;
-    bool text_starts_with = false;
-    bool text_ends_with = false;
-    bool text_replace = false;
-    bool text_byte_at = false;
-    bool text_slice = false;
-    bool text_index_of = false;
-    bool text_parse_int_ok = false;
-    bool text_valid_code = false;
-    bool text_parse_int_value = false;
-    bool text_cstr = false;
-    bool text_from_cstr = false;
-
-    // 태스크 런타임 선언이다. 위치 인식 모듈에서는 `_at` 심볼이며, 행·열 앞에 파일 번호 i32가 하나 더 있다.
-    // 위치와 그 뒤의 매개변수(잡 우선순위)가 모두 i32이므로 목록 끝에 i32를 하나 더한 선언과 같다.
-    std::string task(std::string_view declaration) const {
-        std::string text(declaration);
-        if (!located) return text;
-        text.insert(text.find('('), "_at");
-        text.insert(text.rfind(')'), ", i32");
-        return text;
-    }
-
-    // 모듈에서 필요한 런타임 연산을 수집해 해당 LLVM 선언을 출력한다. 관측 기능을 쓰지 않는 코드에는 그 호출이 필요 없다.
-    void emit(std::ostream& out) const {
-        const std::pair<bool, std::string> declarations[] = {
-            {write_i32, "declare void @salus_write_i32(i32)"},
-            {write_i32_quantity, "declare void @salus_write_i32_quantity(i32, ptr, i64)"},
-            {write_u32, "declare void @salus_write_u32(i32)"},
-            {write_u64, "declare void @salus_write_u64(i64)"},
-            {write_i64, "declare void @salus_write_i64(i64)"},
-            {write_i64_quantity, "declare void @salus_write_i64_quantity(i64, ptr, i64)"},
-            {duration_from_seconds, "declare i32 @salus_duration_from_secs(double, ptr)"},
-            {write_range, "declare void @salus_write_range(ptr)"},
-            {write_f64, "declare void @salus_write_f64(double)"},
-            {write_f32, "declare void @salus_write_f32(float, ptr, i64)"},
-            {write_quantity, "declare void @salus_write_quantity(double, ptr, i64)"},
-            {write_bool, "declare void @salus_write_bool(i32)"},
-            {write_text, "declare void @salus_write_text(ptr, i64)"},
-            {audit, "declare void @salus_audit(ptr, i64)"},
-            {text_equal, "declare i32 @salus_text_equal(ptr, i64, ptr, i64)"},
-            {fail, "declare void @salus_fail(ptr, i32, i32, ptr) cold noreturn"},
-            {hit, "declare void @salus_hit(ptr, i32, i32)"},
-            {hit_at, "declare void @salus_hit_at(ptr, ptr, i32, i32, i32)"},
-            {result_unit, "declare void @salus_result_unit()"},
-            {result_i32, "declare void @salus_result_i32(i32)"},
-            {result_checked, "declare void @salus_result_checked(i32, i32)"},
-            {fabs, "declare double @llvm.fabs.f64(double)"},
-            {minimum, "declare double @llvm.minimum.f64(double, double)"},
-            {maximum, "declare double @llvm.maximum.f64(double, double)"},
-            {array_new, "declare ptr @salus_array_new(i32, i32)"},
-            {array_at, "declare ptr @salus_array_at(ptr, i32)"},
-            {array_retain, "declare void @salus_array_retain(ptr)"},
-            {array_release, "declare void @salus_array_release(ptr)"},
-            {owned_new, "declare ptr @salus_owned_new(i32, ptr, ptr, i32, i32)"},
-            {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
-            {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
-            {owned_drop, "declare void @salus_owned_drop(ptr, i32)"},
-            {arc, "declare ptr @salus_arc_wrap(ptr)"},
-            {arc, "declare ptr @salus_arc_clone(ptr)"},
-            {arc, "declare ptr @salus_arc_borrow(ptr)"},
-            {vector_len, "declare i32 @salus_vector_len(ptr)"},
-            {vector_append, "declare ptr @salus_vector_append(ptr, i32)"},
-            {vector_erase, "declare void @salus_vector_erase(ptr, i32)"},
-            {vector_retain, "declare void @salus_vector_retain_keep(ptr, i32)"},
-            {vector_retain, "declare void @salus_vector_retain_reject(ptr, i32)"},
-            {vector_retain, "declare void @salus_vector_retain_finish(ptr)"},
-            {raise, "declare void @salus_raise(ptr, i32, i32, ptr) cold noreturn"},
-            {check_call, "declare void @salus_check_call(i32, ptr, ptr, i32, i32)"},
-            {try_main, "declare i32 @salus_try_main(ptr)"},
-            {personality, "declare i32 @__gxx_personality_v0(...)"},
-            {channel_new, task("declare i32 @salus_channel_new(i32, i32, i32)")},
-            {scope_open, task("declare i32 @salus_scope_open(i32, i32)")},
-            {scope_join, task("declare void @salus_scope_join(i32, i32, i32)")},
-            {channel_send, task("declare void @salus_channel_send(i32, i32, i32, i32)")},
-            {channel_receive, task("declare i32 @salus_channel_receive(i32, i32, i32)")},
-            {args_new, "declare ptr @salus_args_new(i32)"},
-            {args_cell, "declare ptr @salus_args_cell(ptr, i32)"},
-            {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
-            {task_spawn, task("declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)")},
-            {task_supervise, "declare i32 @salus_task_supervise_at(i32, i32, ptr, ptr, ptr, i32, i32, i32)"},
-            {job_spawn, task("declare void @salus_job_spawn(i32, ptr, ptr, i32, i32, i32)")},
-            {job_spawn_ahead, task("declare void @salus_job_spawn_ahead(i32, ptr, ptr, i32, i32, i32)")},
-            {job_poll, "declare void @salus_job_poll()"},
-            {job_next, task("declare i32 @salus_job_next(i32, i32, i32)")},
-            {tasks_main, "declare i32 @salus_tasks_main(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr)"},
-            {tasks_main_path, "declare i32 @salus_tasks_main_path(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr)"},
-            {tasks_main_pinned, "declare i32 @salus_tasks_main_pinned(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
-            {tasks_main_sources, "declare i32 @salus_tasks_main_sources(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
-            {tasks_main_located, "declare i32 @salus_tasks_main_located(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
-            {tasks_main_native, "declare i32 @salus_tasks_main_native(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i64)"},
-            {native_main, "declare i32 @salus_native_main(i32, ptr, ptr, ptr, i32, i32, ptr, i64)"},
-            {tasks_main_native_result, "declare i32 @salus_tasks_main_native_result(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i64)"},
-            {native_main_result, "declare i32 @salus_native_main_result(i32, ptr, ptr, ptr, i32, i32, ptr, i64)"},
-            {timed_open, task("declare i32 @salus_timed_open(i32, i32, i32)")},
-            {scope_close, task("declare i32 @salus_scope_close(i32, i32, i32)")},
-            {scope_expired, "declare i32 @salus_scope_expired(i32)"},
-            {task_cancelled, "declare i32 @salus_task_cancelled()"},
-            {clock_now, task("declare i32 @salus_clock_now(i32, i32)")},
-            {sleep_until, task("declare void @salus_sleep_until(i32, i32, i32)")},
-            {atomic_new, task("declare i32 @salus_atomic_new(i32, i32, i32)")},
-            {atomic_load, task("declare i32 @salus_atomic_load(i32, i32, i32)")},
-            {atomic_store, task("declare void @salus_atomic_store(i32, i32, i32, i32)")},
-            {hypot3, "declare double @salus_hypot3(double, double, double)"},
-            {write_point, "declare void @salus_write_point(double, double, double, ptr, i64)"},
-            {text_retain, "declare void @salus_text_retain(ptr)"},
-            {text_release, "declare void @salus_text_release(ptr)"},
-            {format_new, "declare ptr @salus_format_new()"},
-            {format_append, "declare void @salus_format_append(ptr, i32, ptr, ptr, i64)"},
-            {args_keep_text, "declare void @salus_args_keep_text(ptr, i32, ptr)"},
-            {live_call, "declare i32 @salus_live_call(i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i32, i32)"},
-            {live_task_options, "declare i32 @salus_live_task_options(i32, ptr)"},
-            {live_set_args, "declare void @salus_live_set_args(i32, ptr)"},
-            {read_line, "declare ptr @salus_read_line()"},
-            {text_field, "declare ptr @salus_text_field(ptr, ptr, i32)"},
-            {text_field_count, "declare i32 @salus_text_field_count(ptr, ptr)"},
-            {text_byte_len, "declare i32 @salus_text_byte_len(ptr)"},
-            {text_contains_only, "declare i32 @salus_text_contains_only(ptr, ptr)"},
-            {text_trim, "declare ptr @salus_text_trim(ptr)"},
-            {text_contains, "declare i32 @salus_text_contains(ptr, ptr)"},
-            {text_starts_with, "declare i32 @salus_text_starts_with(ptr, ptr)"},
-            {text_ends_with, "declare i32 @salus_text_ends_with(ptr, ptr)"},
-            {text_replace, "declare ptr @salus_text_replace(ptr, ptr, ptr)"},
-            {text_byte_at, "declare i32 @salus_text_byte_at(ptr, i32)"},
-            {text_slice, "declare ptr @salus_text_slice(ptr, i32, i32)"},
-            {text_index_of, "declare i32 @salus_text_index_of(ptr, ptr)"},
-            {text_parse_int_ok, "declare i32 @salus_text_parse_int_ok(ptr, i32)"},
-            {text_valid_code, "declare i32 @salus_text_valid_code(ptr, i32)"},
-            {text_parse_int_value, "declare i64 @salus_text_parse_int_value(ptr, i32)"},
-            {text_cstr, "declare ptr @salus_text_cstr_alloc(ptr)\ndeclare void @salus_text_cstr_free(ptr)"},
-            {text_from_cstr, "declare ptr @salus_text_from_cstr(ptr)"},
-        };
-        bool any = false;
-        for (const auto& [used, text] : declarations) {
-            if (used) {
-                out << text << '\n';
-                any = true;
-            }
-        }
-        if (any) {
-            out << '\n';
-        }
-    }
-
-    // 런타임 아카이브의 심볼(@salus_)을 하나라도 부르는지다. LLVM 내장 함수만 쓰는 모듈은 런타임 없이 링크된다.
-    bool needs_runtime() const {
-        std::ostringstream declared;
-        emit(declared);
-        return declared.str().find("@salus_") != std::string::npos;
-    }
-};
+using namespace llvm_detail;
 
 struct Context {
     const Module& module;
@@ -516,6 +105,7 @@ struct Context {
     std::string_view attributes;
     bool repl = false;
     bool skip_identity_finite_check = false;
+    DwarfBuilder* dwarf = nullptr;
 
     // 실행 오류를 보고할 파일 경로다. 가져온 모듈의 위치는 그 모듈의 경로로 보고한다.
     std::string_view source_of(Position pos) const {
@@ -650,6 +240,10 @@ public:
             ctx_.runtime.personality = true;
         }
 
+        if (ctx_.dwarf) {
+            subprogram_id_ = ctx_.dwarf->subprogram(
+                fn_.name, function_symbol(index_).substr(1), ctx_.source_of(fn_.pos), fn_.pos.line);
+        }
         out_ << "define internal " << llvm_type(fn_.result) << ' ' << function_symbol(index_)
              << "(i32 %depth";
         if (exports_repl_bindings()) out_ << ", ptr %bindings_out";
@@ -662,6 +256,9 @@ public:
         out_ << ')' << ctx_.attributes;
         if (cleanup_) {
             out_ << " personality ptr " << kPersonality;
+        }
+        if (ctx_.dwarf) {
+            out_ << " !dbg !" << subprogram_id_;
         }
         out_ << " {\nentry:\n";
         for (Index s = 0; s < fn_.slots.size(); ++s) {
@@ -710,11 +307,16 @@ public:
                 out_ << pc_label(pc) << ":\n";
                 open_ = true;
             }
+            if (ctx_.dwarf && fn_.code[pc].pos.line > 0) {
+                current_dbg_loc_ = ctx_.dwarf->location(
+                    subprogram_id_, ctx_.source_of(fn_.code[pc].pos), fn_.code[pc].pos.line, fn_.code[pc].pos.column);
+            }
             if (job_poll_[pc]) {
                 ctx_.runtime.job_poll = true;
                 throwing_call("void", "@salus_job_poll", "");
             }
             instruction(fn_.code[pc]);
+            current_dbg_loc_ = 0;
         }
         if (open_) {
             line("unreachable");
@@ -743,8 +345,14 @@ private:
     bool lpad_used_ = false;
     std::vector<bool> leader_;
     std::vector<bool> job_poll_;
+    std::uint32_t subprogram_id_ = 0;
+    std::uint32_t current_dbg_loc_ = 0;
 
-    void line(std::string_view text) { out_ << "  " << text << '\n'; }
+    void line(std::string_view text) {
+        out_ << "  " << text;
+        if (current_dbg_loc_ != 0) out_ << ", !dbg !" << current_dbg_loc_;
+        out_ << '\n';
+    }
 
     std::string temp() { return "%t" + std::to_string(next_temp_++); }
 
@@ -811,7 +419,9 @@ private:
 
     std::string load(Index slot) {
         const std::string value = temp();
-        out_ << "  " << value << " = load " << llvm_type(slot_type(slot)) << ", ptr %s" << slot << '\n';
+        out_ << "  " << value << " = load " << llvm_type(slot_type(slot)) << ", ptr %s" << slot;
+        if (current_dbg_loc_ != 0) out_ << ", !dbg !" << current_dbg_loc_;
+        out_ << '\n';
         return value;
     }
 
@@ -822,7 +432,9 @@ private:
         if (slot_type(dst) != type) {
             invalid("destination slot type mismatch");
         }
-        out_ << "  store " << llvm_type(type) << ' ' << value << ", ptr %s" << dst << '\n';
+        out_ << "  store " << llvm_type(type) << ' ' << value << ", ptr %s" << dst;
+        if (current_dbg_loc_ != 0) out_ << ", !dbg !" << current_dbg_loc_;
+        out_ << '\n';
     }
 
     void clear(Index slot) {
@@ -3116,11 +2728,12 @@ void emit_trace(const Function& entry, bool result, RuntimeUse& runtime, std::os
     out << "  call void @salus_result_i32(i32 %result)\n";
 }
 
-std::string emit_entry_call(const Context& ctx, std::ostream& out) {
+std::string emit_entry_call(const Context& ctx, std::ostream& out, std::uint32_t dbg_loc = 0) {
     const auto& module = ctx.module;
     auto& runtime = ctx.runtime;
     const auto result = module.functions[module.entry].result;
-    const std::string invocation = "call " + llvm_type(result) + ' ' + function_symbol(module.entry) + "(i32 1)";
+    const std::string dbg = dbg_loc != 0 ? ", !dbg !" + std::to_string(dbg_loc) : "";
+    const std::string invocation = "call " + llvm_type(result) + ' ' + function_symbol(module.entry) + "(i32 1)" + dbg;
     if (result == Type::Unit) {
         out << "  " << invocation << '\n';
         return "0";
@@ -3176,8 +2789,16 @@ void emit_recordable_main(const Context& ctx, bool result, const RunOptions& opt
                           std::ostream& out) {
     const Module& module = ctx.module;
     RuntimeUse& runtime = ctx.runtime;
-    out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
-    const auto status = emit_entry_call(ctx, out);
+    std::uint32_t entry_loc = 0;
+    out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes;
+    if (ctx.dwarf) {
+        const auto& entry_fn = module.functions[module.entry];
+        const auto sp = ctx.dwarf->subprogram("salus.entry", "salus.entry", ctx.source_of(entry_fn.pos), entry_fn.pos.line);
+        entry_loc = ctx.dwarf->location(sp, ctx.source_of(entry_fn.pos), entry_fn.pos.line, entry_fn.pos.column);
+        out << " !dbg !" << sp;
+    }
+    out << " {\nentry:\n";
+    const auto status = emit_entry_call(ctx, out, entry_loc);
     emit_entry_report(ctx, result, status, out);
     out << "  ret i32 " << status << "\n}\n\n";
     const std::string table = emit_source_table(ctx, out);
@@ -3223,15 +2844,25 @@ void emit_main(const Context& ctx, bool result, std::ostream& out) {
     // 예외 기반 모듈(구조체나 동적 텍스트)은 프레임이 풀리고 해제된 뒤
     // salus_try_main에서 Salus 패닉을 잡는다.
     const bool guarded = ctx.owning;
-    if (guarded) out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
+    std::uint32_t entry_loc = 0;
+    std::string sp_suffix;
+    if (ctx.dwarf) {
+        const auto& entry_fn = module.functions[module.entry];
+        const auto sp = ctx.dwarf->subprogram(
+            guarded ? "salus.entry" : "main", guarded ? "salus.entry" : "main",
+            ctx.source_of(entry_fn.pos), entry_fn.pos.line);
+        entry_loc = ctx.dwarf->location(sp, ctx.source_of(entry_fn.pos), entry_fn.pos.line, entry_fn.pos.column);
+        sp_suffix = " !dbg !" + std::to_string(sp);
+    }
+    if (guarded) out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << sp_suffix << " {\nentry:\n";
     else if (module.live_io) {
         runtime.live_set_args = true;
-        out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n"
+        out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << sp_suffix << " {\nentry:\n"
             << "  call void @salus_live_set_args(i32 %argc, ptr %argv)\n";
     } else {
-        out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
+        out << "define i32 @main()" << ctx.attributes << sp_suffix << " {\nentry:\n";
     }
-    const auto status = emit_entry_call(ctx, out);
+    const auto status = emit_entry_call(ctx, out, entry_loc);
     emit_entry_report(ctx, result, status, out);
     out << "  ret i32 " << (module.result_main ? status : "0") << "\n}\n\n";
     if (!guarded) return;
@@ -3452,8 +3083,10 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     const bool self_contained = recording && recording->self_contained;
     // 무런타임 실행 파일은 외부에서 f64 값을 받고 들어오는 경로가 없다. 명시
     // 비유한 값도 없으면 항등 변환은 실패하지 않으므로 종전처럼 진단 호출을 생성하지 않는다.
+    DwarfBuilder dwarf(source);
     const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead,
-                          sanitize_native ? " sanitize_address" : "", false, self_contained && !explicit_nonfinite};
+                          sanitize_native ? " sanitize_address" : "", false,
+                          self_contained && !explicit_nonfinite, &dwarf};
 
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {
@@ -3503,6 +3136,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     }
     if (!module.externs.empty()) ir << '\n';
     ir << body.view();
+    dwarf.emit(ir);
 }
 
 static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitize) {
