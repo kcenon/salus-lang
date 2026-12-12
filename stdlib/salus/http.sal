@@ -127,7 +127,30 @@ export fn parse_path(raw_request: str) -> str {
     return text::slice(rest, 0, sp2);
 }
 
-/// Extracts the trimmed value of `header_name` (exact prefix match before `:`) from a raw HTTP/1.1 request.
+fn ascii_lower_byte(b: i32) -> i32 {
+    if b >= 65 && b <= 90 {
+        return b + 32;
+    }
+    return b;
+}
+
+fn starts_with_ignore_ascii_case(s: str, prefix: str) -> bool {
+    let sn = text::byte_len(s);
+    let pn = text::byte_len(prefix);
+    if pn > sn {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < pn {
+        if ascii_lower_byte(text::byte_at(s, i)) != ascii_lower_byte(text::byte_at(prefix, i)) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Extracts the trimmed value of `header_name` (case-insensitive per RFC 9110) from a raw HTTP/1.1 request.
 export fn parse_header(raw_request: str, header_name: str) -> str {
     let prefix = f"{header_name}:";
     let plen = text::byte_len(prefix);
@@ -137,7 +160,7 @@ export fn parse_header(raw_request: str, header_name: str) -> str {
     var i: i32 = 1;
     while i < count {
         let line = text::trim(text::field(head, "\n", i));
-        if text::starts_with(line, prefix) {
+        if starts_with_ignore_ascii_case(line, prefix) {
             return text::trim(text::slice(line, plen, text::byte_len(line)));
         }
         i += 1;
