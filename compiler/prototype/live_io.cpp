@@ -127,6 +127,13 @@ Fd configure(Fd fd) {
     if (fd.get() < 0) throw Error("cannot create a loopback TCP socket");
     if (::fcntl(fd.get(), F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(fd.get(), F_SETFL, O_NONBLOCK) < 0)
         throw Error("cannot configure the loopback TCP socket");
+#ifdef SIGPIPE
+    static const bool sigpipe_ignored = []() {
+        std::signal(SIGPIPE, SIG_IGN);
+        return true;
+    }();
+    (void)sigpipe_ignored;
+#endif
 #ifdef SO_NOSIGPIPE
     const int enabled = 1;
     if (::setsockopt(fd.get(), SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) < 0)

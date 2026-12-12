@@ -341,6 +341,29 @@ class PkgLockImportTests(unittest.TestCase):
                     self.assertNotEqual(res.returncode, 0, f"{label} should have been rejected")
             self.assertTrue((victim / "keep.txt").is_file(), "victim_dir must never be touched")
 
+    def test_pkg_long_mac_key_does_not_overflow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dep = tmp_path / "dep.sal"
+            dep.write_text("module dep;\nexport fn answer() -> i32 { 7 }\n", encoding="utf-8")
+            lock = tmp_path / "salus.lock"
+            for key_len in (65, 129, 512):
+                with self.subTest(key_len=key_len):
+                    lock.write_text("", encoding="utf-8")
+                    long_key = "K" * key_len
+                    add = subprocess.run(
+                        [str(SALUS), "pkg", "add", "--key", long_key, str(lock), f"dep={dep.name}"],
+                        cwd=tmp_path,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(add.returncode, 0, f"pkg add failed for {key_len}B key:\n{add.stderr}")
+                    main = tmp_path / "main.sal"
+                    main.write_text("module main;\nimport dep;\nfn main() { let _ = dep::answer(); }\n", encoding="utf-8")
+                    env = dict(os.environ, SALUS_LOCK_KEY=long_key)
+                    chk = subprocess.run([str(SALUS), "check", str(main)], cwd=tmp_path, env=env, capture_output=True, text=True)
+                    self.assertEqual(chk.returncode, 0, f"check failed with {key_len}B SALUS_LOCK_KEY:\n{chk.stderr}")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

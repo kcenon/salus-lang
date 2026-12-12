@@ -193,6 +193,27 @@ fn main() -> i32 {
             self.assertEqual(nat.returncode, 0, f"native failed (rc={nat.returncode}):\n{nat.stderr}")
             self.assertTrue(nat.stdout.strip().startswith("ok:20260417:090503:"), f"unexpected output: {nat.stdout}")
 
+    def test_datetime_out_of_range_year_returns_minus_one_without_panic(self) -> None:
+        src = """module dt_bounds;
+import salus.datetime;
+
+fn main() -> i32 {
+    if datetime::iso_datetime_to_unix_ms("2000000000-01-01T00:00:00Z") != -1 { return 1; }
+    if datetime::iso_datetime_to_unix_ms("10000-01-01T00:00:00Z") != -1 { return 2; }
+    if datetime::iso_datetime_to_unix_ms("-1-01-01T00:00:00Z") != -1 { return 3; }
+    if datetime::iso_datetime_to_unix_ms("9999-12-31T23:59:59Z") <= 0 { return 4; }
+    io::println("ok");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            prog = tmp_path / "dt_bounds.sal"
+            prog.write_text(src, encoding="utf-8")
+            res = subprocess.run([str(SALUS), "run", "--engine", "mir", str(prog)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"mir failed:\n{res.stderr}")
+            self.assertEqual(res.stdout.strip(), "ok")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

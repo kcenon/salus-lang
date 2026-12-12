@@ -84,22 +84,33 @@ std::string module_root(const Manifest& manifest) {
 
 std::string package_signature(std::string_view key, std::string_view name, std::string_view digest) {
     // Keyed 256-bit BLAKE2b MAC (monocypher) over "<name>:<digest>".
+    // RFC 7693 / Monocypher requires key_size <= 64; pre-hash longer keys to 64 bytes.
     std::string msg;
     msg.reserve(name.size() + digest.size() + 1);
     msg.append(name);
     msg.push_back(':');
     msg.append(digest);
+    std::uint8_t hashed_key[64] = {};
+    const std::uint8_t* kptr = reinterpret_cast<const std::uint8_t*>(key.data());
+    std::size_t klen = key.size();
+    if (klen > sizeof(hashed_key)) {
+        crypto_blake2b(hashed_key, sizeof(hashed_key), kptr, klen);
+        kptr = hashed_key;
+        klen = sizeof(hashed_key);
+    }
     std::uint8_t mac[32];
     crypto_blake2b_keyed(
         mac, sizeof(mac),
-        reinterpret_cast<const std::uint8_t*>(key.data()), key.size(),
+        kptr, klen,
         reinterpret_cast<const std::uint8_t*>(msg.data()), msg.size());
+    crypto_wipe(hashed_key, sizeof(hashed_key));
     static constexpr char kHex[] = "0123456789abcdef";
     std::string out(64, '\0');
     for (std::size_t i = 0; i < 32; ++i) {
         out[i * 2] = kHex[(mac[i] >> 4) & 0x0F];
         out[i * 2 + 1] = kHex[mac[i] & 0x0F];
     }
+    crypto_wipe(mac, sizeof(mac));
     return out;
 }
 
