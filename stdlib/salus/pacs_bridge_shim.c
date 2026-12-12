@@ -281,7 +281,7 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
     scrub_tag(ds, 0x0008, 0x1048, "");           /* PhysiciansOfRecord */
     scrub_tag(ds, 0x0008, 0x1050, "");           /* PerformingPhysicianName */
     scrub_tag(ds, 0x0008, 0x1070, "");           /* OperatorsName */
-    set_tag_locked(ds, "00120062", "CS", "YES");
+    set_tag_locked(ds, "00120062", "CS", "NO");
     set_tag_locked(ds, "00120063", "LO", "SALUS-DEID-BASIC-SUBSET");
     pthread_mutex_unlock(&g_pacs_mu);
     return SALUS_PACS_OK;

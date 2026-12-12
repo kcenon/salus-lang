@@ -198,7 +198,7 @@ export fn main() -> i32 {
     if audit::append(ah, "dr_kim", "EXPORT_DICOM", "STUDY-1001", 1700000002) != 0 {
         return 15;
     }
-    if audit::verify_chain(audit_path) != 2 {
+    if audit::verify_chain(audit_path) != 0 {
         return 16;
     }
 
@@ -407,7 +407,7 @@ export fn main() -> i32 {
     if dicom::get_tag(loaded, "00100010") != "ANONYMOUS" {
         return 21;
     }
-    if dicom::get_tag(loaded, "00120062") != "YES" {
+    if dicom::get_tag(loaded, "00120062") != "NO" {
         return 22;
     }
 

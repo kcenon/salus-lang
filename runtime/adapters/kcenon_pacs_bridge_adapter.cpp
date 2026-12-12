@@ -24,6 +24,7 @@
 #include <kcenon/pacs/services/verification_scp.h>
 #include <pacs/bridge/mapping/hl7_dicom_mapper.h>
 
+#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <cstdint>
@@ -192,10 +193,16 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
                 "1.2.840.10008.5.1.4.1.1.2");
         }
         if (copy.get_string(kcenon::pacs::core::dicom_tag{0x0008, 0x0018}, "").empty()) {
+            static std::atomic<uint64_t> uid_seq{1};
+            const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            const uint64_t seq = uid_seq.fetch_add(1, std::memory_order_relaxed);
+            const std::string generated_uid =
+                "1.2.826.0.1.3680043.8.498." + std::to_string(now_ns) + "." + std::to_string(seq);
             copy.set_string(
                 kcenon::pacs::core::dicom_tag{0x0008, 0x0018},
                 kcenon::pacs::encoding::vr_type::UI,
-                "1.2.826.0.1.3680043.8.498.1");
+                generated_uid);
         }
         auto file = kcenon::pacs::core::dicom_file::create(
             std::move(copy),
@@ -253,7 +260,7 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
         slot->ds.set_string(dicom_tag{0x0008, 0x1048}, vr_type::PN, "");
         slot->ds.set_string(dicom_tag{0x0008, 0x1050}, vr_type::PN, "");
         slot->ds.set_string(dicom_tag{0x0008, 0x1070}, vr_type::PN, "");
-        slot->ds.set_string(dicom_tag{0x0012, 0x0062}, vr_type::CS, "YES");
+        slot->ds.set_string(dicom_tag{0x0012, 0x0062}, vr_type::CS, "NO");
         slot->ds.set_string(dicom_tag{0x0012, 0x0063}, vr_type::LO, "SALUS-DEID-BASIC-SUBSET");
         return SALUS_PACS_OK;
     } catch (...) {

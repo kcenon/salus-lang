@@ -46,8 +46,9 @@ export fn main() -> i32 {
     let ah: i32 = audit::open(audit_path);
     if ah < 1 { return 11; }
 
-    // Channel separation (CL-10): opening operational log on active audit path must fail closed (-3).
+    // Channel separation (CL-10): opening operational log or duplicate audit handle on active audit path must fail closed (-3).
     if opslog::open(audit_path) != -3 { return 12; }
+    if audit::open(audit_path) != -3 { return 36; }
 
     let lh: i32 = opslog::open(log_path);
     if lh < 1 { return 13; }

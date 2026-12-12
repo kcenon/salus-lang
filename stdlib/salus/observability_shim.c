@@ -110,16 +110,36 @@ static uint64_t compute_audit_hash(
     return h;
 }
 
-static int path_in_audit_sinks(const char* path) {
+static void normalize_obs_path(const char* in, char* out, size_t out_cap) {
+    if (!in || out_cap == 0) return;
+    while (in[0] == '.' && in[1] == '/') {
+        in += 2;
+        while (*in == '/') ++in;
+    }
+    size_t w = 0;
+    int prev_slash = 0;
+    for (; *in && w + 1 < out_cap; ++in) {
+        if (*in == '/') {
+            if (prev_slash) continue;
+            prev_slash = 1;
+        } else {
+            prev_slash = 0;
+        }
+        out[w++] = *in;
+    }
+    out[w] = '\0';
+}
+
+static int path_in_audit_sinks(const char* norm_path) {
     for (int i = 0; i < MAX_SINKS; ++i) {
-        if (g_audits[i].in_use && strcmp(g_audits[i].path, path) == 0) return 1;
+        if (g_audits[i].in_use && strcmp(g_audits[i].path, norm_path) == 0) return 1;
     }
     return 0;
 }
 
-static int path_in_log_sinks(const char* path) {
+static int path_in_log_sinks(const char* norm_path) {
     for (int i = 0; i < MAX_SINKS; ++i) {
-        if (g_logs[i].in_use && strcmp(g_logs[i].path, path) == 0) return 1;
+        if (g_logs[i].in_use && strcmp(g_logs[i].path, norm_path) == 0) return 1;
     }
     return 0;
 }
@@ -130,8 +150,10 @@ const char* salus_rt_obs_backend_name(void) {
 
 int32_t salus_rt_audit_open(const char* path) {
     if (!path || path[0] == '\0' || strlen(path) >= MAX_PATH_LEN) return SALUS_OBS_ERR_INVALID;
+    char norm[MAX_PATH_LEN];
+    normalize_obs_path(path, norm, sizeof(norm));
     pthread_mutex_lock(&g_obs_mu);
-    if (path_in_log_sinks(path)) {
+    if (path_in_log_sinks(norm) || path_in_audit_sinks(norm)) {
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_CHANNEL_COLLISION;
     }
@@ -191,7 +213,7 @@ int32_t salus_rt_audit_open(const char* path) {
             g_audits[i].in_use = 1;
             g_audits[i].gen = next_gen;
             g_audits[i].fp = fp;
-            snprintf(g_audits[i].path, sizeof(g_audits[i].path), "%s", path);
+            snprintf(g_audits[i].path, sizeof(g_audits[i].path), "%s", norm);
             g_audits[i].last_hash = recovered_hash;
             g_audits[i].seq = recovered_seq;
             int32_t h = encode_obs_handle(i, next_gen);
@@ -335,8 +357,10 @@ static int contains_sensitive_pattern(const char* msg) {
 
 int32_t salus_rt_log_open(const char* path) {
     if (!path || path[0] == '\0' || strlen(path) >= MAX_PATH_LEN) return SALUS_OBS_ERR_INVALID;
+    char norm[MAX_PATH_LEN];
+    normalize_obs_path(path, norm, sizeof(norm));
     pthread_mutex_lock(&g_obs_mu);
-    if (path_in_audit_sinks(path)) {
+    if (path_in_audit_sinks(norm)) {
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_CHANNEL_COLLISION;
     }
@@ -352,7 +376,7 @@ int32_t salus_rt_log_open(const char* path) {
             g_logs[i].in_use = 1;
             g_logs[i].gen = next_gen;
             g_logs[i].fp = fp;
-            snprintf(g_logs[i].path, sizeof(g_logs[i].path), "%s", path);
+            snprintf(g_logs[i].path, sizeof(g_logs[i].path), "%s", norm);
             g_logs[i].redactions = 0;
             int32_t h = encode_obs_handle(i, next_gen);
             pthread_mutex_unlock(&g_obs_mu);
