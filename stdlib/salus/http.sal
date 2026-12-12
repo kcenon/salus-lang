@@ -157,7 +157,13 @@ export fn parse_header(raw_request: str, header_name: str) -> str {
     let plen = text::byte_len(prefix);
     let crlf = text::index_of(raw_request, "\r\n\r\n");
     let lf = text::index_of(raw_request, "\n\n");
-    let sep = if crlf >= 0 { crlf } else { lf };
+    let sep = if crlf >= 0 && lf >= 0 {
+        if crlf < lf { crlf } else { lf }
+    } else if crlf >= 0 {
+        crlf
+    } else {
+        lf
+    };
     if sep < 0 {
         return "";
     }
@@ -174,14 +180,14 @@ export fn parse_header(raw_request: str, header_name: str) -> str {
     return "";
 }
 
-/// Extracts the body payload after `\r\n\r\n` (or `\n\n`) from a raw HTTP/1.1 message.
+/// Extracts the body payload after the earliest `\r\n\r\n` or `\n\n` boundary from a raw HTTP/1.1 message.
 export fn parse_body(raw_request: str) -> str {
     let n = text::byte_len(raw_request);
     let crlf = text::index_of(raw_request, "\r\n\r\n");
-    if crlf >= 0 {
+    let lf = text::index_of(raw_request, "\n\n");
+    if crlf >= 0 && (lf < 0 || crlf < lf) {
         return text::slice(raw_request, crlf + 4, n);
     }
-    let lf = text::index_of(raw_request, "\n\n");
     if lf >= 0 {
         return text::slice(raw_request, lf + 2, n);
     }

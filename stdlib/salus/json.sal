@@ -20,17 +20,27 @@ export fn get_i64(doc: str, path: str) -> i64 {
     json::get_i64(doc, path)
 }
 
-/// Non-panicking string lookup: returns `Some(value)` if `doc` is valid JSON and `path` exists, else `None`.
+/// Returns true if `path` exists in `doc` and holds a JSON string value.
+export fn is_str(doc: str, path: str) -> bool {
+    json::is_str(doc, path) == 1
+}
+
+/// Returns true if `path` exists in `doc` and holds a JSON integer value.
+export fn is_i64(doc: str, path: str) -> bool {
+    json::is_i64(doc, path) == 1
+}
+
+/// Non-panicking string lookup: returns `Some(value)` if `doc` is valid JSON and `path` holds a string, else `None`.
 export fn try_get_str(doc: str, path: str) -> str? {
-    if !is_valid(doc) || !has_path(doc, path) {
+    if !is_str(doc, path) {
         return None;
     }
     return Some(json::get_str(doc, path));
 }
 
-/// Non-panicking 64-bit integer lookup: returns `Some(value)` if `doc` is valid JSON and `path` exists, else `None`.
+/// Non-panicking 64-bit integer lookup: returns `Some(value)` if `doc` is valid JSON and `path` holds an integer, else `None`.
 export fn try_get_i64(doc: str, path: str) -> i64? {
-    if !is_valid(doc) || !has_path(doc, path) {
+    if !is_i64(doc, path) {
         return None;
     }
     return Some(json::get_i64(doc, path));

@@ -418,6 +418,26 @@ class PkgLockImportTests(unittest.TestCase):
                 cwd=tmp_path, env=env_key, capture_output=True, text=True,
             )
             self.assertEqual(r_vend.returncode, 0, f"pkg vendor failed:\n{r_vend.stderr}")
+
+            # 5. Project-local stdlib/salus/*.sal must NOT hijack compiler-bundled stdlib
+            with tempfile.TemporaryDirectory() as hijack_tmp:
+                hijack_root = Path(hijack_tmp)
+                hijack_dir = hijack_root / "stdlib" / "salus"
+                hijack_dir.mkdir(parents=True)
+                (hijack_dir / "datetime.sal").write_text(
+                    'module salus.datetime;\nexport fn is_leap_year(year: i32) -> bool { return false; }\n',
+                    encoding="utf-8",
+                )
+                hijack_main = hijack_root / "hijack_check.sal"
+                hijack_main.write_text(
+                    'module hijack_check;\nimport salus.datetime;\nfn main() -> i32 { if datetime::is_leap_year(2024) { return 0; } return 1; }\n',
+                    encoding="utf-8",
+                )
+                r_hijack = subprocess.run(
+                    [str(SALUS), "run", "--engine", "mir", str(hijack_main)],
+                    cwd=hijack_root, capture_output=True, text=True,
+                )
+                self.assertEqual(r_hijack.returncode, 0, f"bundled stdlib was hijacked by project-local stdlib:\n{r_hijack.stderr}")
             self.assertTrue((tmp_path / "vendor" / "dep" / "dep.sal").is_file())
             self.assertFalse((tmp_path / "vendor" / "dep" / "leak_link.txt").exists(),
                              "symlink must not be copied into vendor/")

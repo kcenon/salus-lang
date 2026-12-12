@@ -1130,6 +1130,20 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
     }
     case Op::JsonEscape:
         return {0, {}, json_impl::escape_string(text)};
+    case Op::JsonIsStr: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) return {0, {}};
+        const auto* node = json_impl::lookup_path(root, extra);
+        return {(node && node->type == json_impl::Value::Type::String) ? 1 : 0, {}};
+    }
+    case Op::JsonIsI64: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) return {0, {}};
+        const auto* node = json_impl::lookup_path(root, extra);
+        return {(node && node->type == json_impl::Value::Type::Int) ? 1 : 0, {}};
+    }
 #ifndef _WIN32
     case Op::Listen: return {0, listen(ints[0])};
     case Op::ListenAddr: return {0, listen_addr(text, ints[1])};

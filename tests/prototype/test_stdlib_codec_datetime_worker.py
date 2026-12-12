@@ -202,6 +202,13 @@ fn main() -> i32 {
     if datetime::iso_datetime_to_unix_ms("10000-01-01T00:00:00Z") != -1 { return 2; }
     if datetime::iso_datetime_to_unix_ms("-1-01-01T00:00:00Z") != -1 { return 3; }
     if datetime::iso_datetime_to_unix_ms("9999-12-31T23:59:59Z") <= 0 { return 4; }
+    if datetime::iso_date_to_dicom_da("2024-02-30") != "" { return 5; }
+    if datetime::iso_date_to_dicom_da("2024-02-29") != "20240229" { return 6; }
+    if datetime::iso_date_to_dicom_da("2023-02-29") != "" { return 7; }
+    if datetime::format_dicom_da(2024, 13, 1) != "" { return 8; }
+    if datetime::format_dicom_tm(24, 0, 0) != "" { return 9; }
+    if datetime::iso_time_to_dicom_tm("25:00:00Z") != "" { return 10; }
+    if datetime::iso_time_to_dicom_tm("09:05:03Z") != "090503" { return 11; }
     io::println("ok");
     return 0;
 }
