@@ -70,10 +70,13 @@ jobs:
 
       - name: Package release archive and SHA-256 checksum
         run: |
-          mkdir -p dist "${RUNNER_TEMP}/pkg/${{ matrix.artifact }}/bin"
-          cp compiler/prototype/build/salus "${RUNNER_TEMP}/pkg/${{ matrix.artifact }}/bin/salus"
-          cp compiler/prototype/build/libsalus_rt.a "${RUNNER_TEMP}/pkg/${{ matrix.artifact }}/bin/libsalus_rt.a"
-          cp docs/container.md "${RUNNER_TEMP}/pkg/${{ matrix.artifact }}/CONTAINER.md"
+          PKG_DIR="${RUNNER_TEMP}/pkg/${{ matrix.artifact }}"
+          mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/salus/stdlib" "${PKG_DIR}/share/salus/runtime"
+          cp compiler/prototype/build/salus "${PKG_DIR}/bin/salus"
+          cp compiler/prototype/build/libsalus_rt.a "${PKG_DIR}/bin/libsalus_rt.a"
+          cp -R stdlib/salus "${PKG_DIR}/share/salus/stdlib/salus"
+          cp -R runtime/abi "${PKG_DIR}/share/salus/runtime/abi"
+          cp docs/container.md "${PKG_DIR}/CONTAINER.md"
           tar -C "${RUNNER_TEMP}/pkg" -czf "dist/${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
           (
             cd dist
@@ -82,6 +85,30 @@ jobs:
             else
               shasum -a 256 "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
             fi
+          )
+
+      - name: Verify self-contained release archive via PATH outside repo
+        run: |
+          EXTRACT_DIR="${RUNNER_TEMP}/verify_release"
+          WORK_DIR="${RUNNER_TEMP}/verify_work"
+          mkdir -p "$EXTRACT_DIR" "$WORK_DIR"
+          tar -xzf "dist/${{ matrix.artifact }}.tar.gz" -C "$EXTRACT_DIR"
+          cat > "$WORK_DIR/cli_smoke.sal" <<'EOF'
+          module release_smoke;
+          import salus.json;
+          import salus.datetime;
+          fn main() {
+              let v: str = json::try_get_str("{\"ok\":\"yes\"}", "ok") ?? "";
+              if v == "yes" && datetime::is_leap_year(2024) {
+                  io::println("release-stdlib-ok");
+              }
+          }
+          EOF
+          (
+            cd "$WORK_DIR"
+            PATH="$EXTRACT_DIR/${{ matrix.artifact }}/bin:$PATH" salus run --engine mir cli_smoke.sal | grep -qx "release-stdlib-ok"
+            PATH="$EXTRACT_DIR/${{ matrix.artifact }}/bin:$PATH" salus build --release -o cli_smoke_bin cli_smoke.sal
+            ./cli_smoke_bin | grep -qx "release-stdlib-ok"
           )
 
       - name: Upload platform archive artifact

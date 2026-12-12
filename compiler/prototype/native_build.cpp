@@ -308,6 +308,15 @@ std::optional<fs::path> find_repo_root(const fs::path& compiler) {
             fs::is_directory(cur / "stdlib" / "salus", ec)) {
             return cur;
         }
+        const fs::path installed_share = cur / "share" / "salus";
+        if (fs::is_directory(installed_share / "stdlib" / "salus", ec) &&
+            fs::is_directory(installed_share / "runtime" / "abi", ec)) {
+            return installed_share;
+        }
+        if (fs::is_directory(cur / "stdlib" / "salus", ec) &&
+            fs::is_directory(cur / "runtime" / "abi", ec)) {
+            return cur;
+        }
         const fs::path parent = cur.parent_path();
         if (parent == cur) break;
         cur = parent;
