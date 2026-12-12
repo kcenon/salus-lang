@@ -234,29 +234,55 @@ int32_t salus_rt_audit_open(const char* path) {
         std::FILE* fp = std::fopen(path, "a+");
         if (!fp) return SALUS_OBS_ERR_IO;
 
-        int64_t seq = 0;
-        uint64_t last_hash = 0;
+        int64_t expected_seq = 1;
+        uint64_t expected_prev = 0;
         std::rewind(fp);
-        char line[1024];
+        char line[4096];
         while (std::fgets(line, sizeof(line), fp)) {
-            int64_t lseq = 0;
-            int64_t lts = 0;
-            unsigned long long lprev = 0;
-            unsigned long long lhash = 0;
-            char actor[128], action[128], res[256];
-            if (std::sscanf(line, "%lld|%lld|%127[^|]|%127[^|]|%255[^|]|%llx|%llx",
-                            &lseq, &lts, actor, action, res, &lprev, &lhash) == 7) {
-                seq = lseq;
-                last_hash = static_cast<uint64_t>(lhash);
+            std::size_t len = std::strlen(line);
+            while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+                line[--len] = '\0';
             }
+            if (len == 0) continue;
+
+            char* fields[7];
+            int count = 0;
+            char* cur = line;
+            fields[count++] = cur;
+            while (*cur && count < 7) {
+                if (*cur == '|') {
+                    *cur = '\0';
+                    fields[count++] = cur + 1;
+                }
+                ++cur;
+            }
+            if (count != 7) {
+                std::fclose(fp);
+                return SALUS_OBS_ERR_TAMPERED;
+            }
+            const int64_t lseq = std::strtoll(fields[0], nullptr, 10);
+            const int64_t lts = std::strtoll(fields[1], nullptr, 10);
+            const uint64_t lprev = std::strtoull(fields[5], nullptr, 16);
+            const uint64_t lhash = std::strtoull(fields[6], nullptr, 16);
+            if (lseq != expected_seq || lprev != expected_prev) {
+                std::fclose(fp);
+                return SALUS_OBS_ERR_TAMPERED;
+            }
+            const uint64_t recomputed = compute_record_hash(lprev, lseq, lts, fields[2], fields[3], fields[4]);
+            if (recomputed != lhash) {
+                std::fclose(fp);
+                return SALUS_OBS_ERR_TAMPERED;
+            }
+            expected_prev = lhash;
+            expected_seq++;
         }
         std::fseek(fp, 0, SEEK_END);
 
         auto sink = std::make_shared<AuditSink>();
         sink->path = p;
         sink->fp = fp;
-        sink->seq = seq;
-        sink->last_hash = last_hash;
+        sink->seq = expected_seq - 1;
+        sink->last_hash = expected_prev;
 
         for (std::size_t i = 0; i < st.audits.size(); ++i) {
             if (!st.audits[i]) {
@@ -278,6 +304,9 @@ int32_t salus_rt_audit_append(
     int64_t ts_ms) {
     if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSinks) return SALUS_OBS_ERR_NOT_FOUND;
     if (has_ctrl_or_pipe(actor) || has_ctrl_or_pipe(action) || has_ctrl_or_pipe(resource_id)) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+    if (std::strlen(actor) > 256 || std::strlen(action) > 256 || std::strlen(resource_id) > 1024) {
         return SALUS_OBS_ERR_INVALID;
     }
     try {
@@ -303,9 +332,13 @@ int32_t salus_rt_audit_append(
                          static_cast<unsigned long long>(next_hash)) < 0) {
             return SALUS_OBS_ERR_IO;
         }
-        std::fflush(sink->fp);
+        if (std::fflush(sink->fp) != 0) {
+            return SALUS_OBS_ERR_IO;
+        }
 #if defined(__unix__) || defined(__APPLE__)
-        (void)fsync(fileno(sink->fp));
+        if (fsync(fileno(sink->fp)) != 0) {
+            return SALUS_OBS_ERR_IO;
+        }
 #endif
         sink->seq = next_seq;
         sink->last_hash = next_hash;

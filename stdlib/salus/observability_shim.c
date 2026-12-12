@@ -169,7 +169,11 @@ int32_t salus_rt_audit_append(
     if (handle < 1 || handle > MAX_SINKS || !g_audits[handle - 1].in_use) return SALUS_OBS_ERR_NOT_FOUND;
     if (!actor || !action || !resource_id) return SALUS_OBS_ERR_INVALID;
     if (strchr(actor, '\n') || strchr(action, '\n') || strchr(resource_id, '\n') ||
+        strchr(actor, '\r') || strchr(action, '\r') || strchr(resource_id, '\r') ||
         strchr(actor, '|') || strchr(action, '|') || strchr(resource_id, '|')) {
+        return SALUS_OBS_ERR_INVALID;
+    }
+    if (strlen(actor) > 256 || strlen(action) > 256 || strlen(resource_id) > 1024) {
         return SALUS_OBS_ERR_INVALID;
     }
     AuditSink* s = &g_audits[handle - 1];
@@ -288,6 +292,28 @@ int32_t salus_rt_log_open(const char* path) {
     return SALUS_OBS_ERR_FULL;
 }
 
+static int write_json_escaped(FILE* fp, const char* s) {
+    for (const unsigned char* p = (const unsigned char*)s; *p; ++p) {
+        unsigned char c = *p;
+        if (c == '"') {
+            if (fputs("\\\"", fp) == EOF) return -1;
+        } else if (c == '\\') {
+            if (fputs("\\\\", fp) == EOF) return -1;
+        } else if (c == '\n') {
+            if (fputs("\\n", fp) == EOF) return -1;
+        } else if (c == '\r') {
+            if (fputs("\\r", fp) == EOF) return -1;
+        } else if (c == '\t') {
+            if (fputs("\\t", fp) == EOF) return -1;
+        } else if (c < 0x20) {
+            if (fprintf(fp, "\\u%04x", (unsigned int)c) < 0) return -1;
+        } else {
+            if (fputc((int)c, fp) == EOF) return -1;
+        }
+    }
+    return 0;
+}
+
 int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component, const char* message) {
     if (handle < 1 || handle > MAX_SINKS || !g_logs[handle - 1].in_use) return SALUS_OBS_ERR_NOT_FOUND;
     if (!component || !message || level < SALUS_LOG_INFO || level > SALUS_LOG_ERROR) {
@@ -300,10 +326,16 @@ int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component,
         out_msg = "[REDACTED]";
         s->redactions++;
     }
-    if (fprintf(s->fp, "{\"level\":\"%s\",\"component\":\"%s\",\"msg\":\"%s\"}\n", lvl, component, out_msg) < 0) {
+    if (fprintf(s->fp, "{\"level\":\"%s\",\"component\":\"", lvl) < 0 ||
+        write_json_escaped(s->fp, component) < 0 ||
+        fputs("\",\"msg\":\"", s->fp) == EOF ||
+        write_json_escaped(s->fp, out_msg) < 0 ||
+        fputs("\"}\n", s->fp) == EOF) {
         return SALUS_OBS_ERR_IO;
     }
-    fflush(s->fp);
+    if (fflush(s->fp) != 0) {
+        return SALUS_OBS_ERR_IO;
+    }
     return SALUS_OBS_OK;
 }
 

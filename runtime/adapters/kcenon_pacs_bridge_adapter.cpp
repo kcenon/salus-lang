@@ -237,12 +237,24 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
         std::lock_guard<std::mutex> lock(slot->mu);
         using kcenon::pacs::core::dicom_tag;
         using kcenon::pacs::encoding::vr_type;
-        slot->ds.set_string(dicom_tag{0x0010, 0x0010}, vr_type::PN, "ANONYMOUS");
+        slot->ds.set_string(dicom_tag{0x0010, 0x0010}, vr_type::PN, "ANONYMIZED");
         slot->ds.set_string(dicom_tag{0x0010, 0x0020}, vr_type::LO, "ANON-ID");
         slot->ds.set_string(dicom_tag{0x0010, 0x0030}, vr_type::DA, "");
+        slot->ds.set_string(dicom_tag{0x0010, 0x0040}, vr_type::CS, "");
+        slot->ds.set_string(dicom_tag{0x0010, 0x1000}, vr_type::LO, "");
+        slot->ds.set_string(dicom_tag{0x0010, 0x1001}, vr_type::PN, "");
+        slot->ds.set_string(dicom_tag{0x0010, 0x1010}, vr_type::AS, "");
+        slot->ds.set_string(dicom_tag{0x0010, 0x1040}, vr_type::LO, "");
+        slot->ds.set_string(dicom_tag{0x0010, 0x2154}, vr_type::SH, "");
         slot->ds.set_string(dicom_tag{0x0008, 0x0050}, vr_type::SH, "");
+        slot->ds.set_string(dicom_tag{0x0008, 0x0080}, vr_type::LO, "");
+        slot->ds.set_string(dicom_tag{0x0008, 0x0081}, vr_type::ST, "");
+        slot->ds.set_string(dicom_tag{0x0008, 0x0090}, vr_type::PN, "");
+        slot->ds.set_string(dicom_tag{0x0008, 0x1048}, vr_type::PN, "");
+        slot->ds.set_string(dicom_tag{0x0008, 0x1050}, vr_type::PN, "");
+        slot->ds.set_string(dicom_tag{0x0008, 0x1070}, vr_type::PN, "");
         slot->ds.set_string(dicom_tag{0x0012, 0x0062}, vr_type::CS, "YES");
-        slot->ds.set_string(dicom_tag{0x0012, 0x0063}, vr_type::LO, "PS3.15 Basic Profile");
+        slot->ds.set_string(dicom_tag{0x0012, 0x0063}, vr_type::LO, "SALUS-DEID-BASIC-SUBSET");
         return SALUS_PACS_OK;
     } catch (...) {
         return SALUS_PACS_ERR_IO;

@@ -64,8 +64,9 @@ export fn main() -> i32 {
 
     if audit::verify_chain(audit_path) != 0 { return 17; }
 
-    // Operational logs: clean message + 3 sensitive patterns (PHI:, SSN, Bearer token) must be redacted.
+    // Operational logs: clean message + JSON-injection attempt + 3 sensitive patterns must be safely handled.
     if opslog::write(lh, opslog::level_info(), "gateway", "accepted request id=req-1") != 0 { return 18; }
+    if opslog::write(lh, opslog::level_info(), "gw\\"comp", "line1\\n\\"injected\\":true") != 0 { return 35; }
     if opslog::write(lh, opslog::level_warn(), "gateway", "PHI:HongGilDong") != 0 { return 19; }
     if opslog::write(lh, opslog::level_warn(), "gateway", "patient ssn=123-45-6789") != 0 { return 20; }
     if opslog::write(lh, opslog::level_error(), "auth", "header Bearer secret-jwt-xyz") != 0 { return 21; }
@@ -137,8 +138,13 @@ class TestRtObservabilityAbi(unittest.TestCase):
             run = subprocess.run([str(obs_bin), str(audit_file), str(log_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"obs run failed rc={run.returncode}: {run.stderr}")
 
-            # Verify zero plaintext PHI/credentials in operational log file (CL-04).
+            # Verify zero plaintext PHI/credentials and valid JSON per line in operational log file (CL-04 / Q4).
+            import json as _json
             log_text = log_file.read_text(encoding="utf-8")
+            parsed_lines = [_json.loads(line) for line in log_text.splitlines() if line.strip()]
+            self.assertEqual(len(parsed_lines), 5)
+            self.assertEqual(parsed_lines[1]["component"], 'gw"comp')
+            self.assertIn('"injected":true', parsed_lines[1]["msg"])
             self.assertIn("accepted request id=req-1", log_text)
             self.assertNotIn("HongGilDong", log_text)
             self.assertNotIn("123-45-6789", log_text)
