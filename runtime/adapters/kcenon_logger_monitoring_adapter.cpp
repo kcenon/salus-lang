@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -53,22 +54,53 @@ uint64_t compute_record_hash(
     const char* actor,
     const char* action,
     const char* resource_id) noexcept {
-    char payload[1024];
+    char header[128];
     const int n = std::snprintf(
-        payload,
-        sizeof(payload),
-        "%016llx|%lld|%lld|%s|%s|%s",
+        header,
+        sizeof(header),
+        "%016llx|%lld|%lld|",
         static_cast<unsigned long long>(prev_hash),
         static_cast<long long>(seq),
-        static_cast<long long>(ts_ms),
-        actor ? actor : "",
-        action ? action : "",
-        resource_id ? resource_id : "");
+        static_cast<long long>(ts_ms));
     if (n <= 0) return prev_hash;
-    const std::size_t len = (static_cast<std::size_t>(n) < sizeof(payload))
+    const std::size_t hlen = (static_cast<std::size_t>(n) < sizeof(header))
         ? static_cast<std::size_t>(n)
-        : sizeof(payload) - 1;
-    return fnv1a_update(14695981039346656037ULL, payload, len);
+        : sizeof(header) - 1;
+    uint64_t h = fnv1a_update(14695981039346656037ULL, header, hlen);
+    const char* a = actor ? actor : "";
+    const char* act = action ? action : "";
+    const char* res = resource_id ? resource_id : "";
+    h = fnv1a_update(h, a, std::strlen(a));
+    h = fnv1a_update(h, "|", 1);
+    h = fnv1a_update(h, act, std::strlen(act));
+    h = fnv1a_update(h, "|", 1);
+    h = fnv1a_update(h, res, std::strlen(res));
+    return h;
+}
+
+std::string normalize_path_key(const char* path) {
+    if (!path) return {};
+    std::error_code ec;
+    const auto canon = std::filesystem::weakly_canonical(std::filesystem::path(path), ec);
+    return ec ? std::string(path) : canon.string();
+}
+
+std::string escape_log_field(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (c < 0x20 || c == 0x7f) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\x%02x", static_cast<unsigned int>(c));
+            out += buf;
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
 }
 
 bool has_ctrl_or_pipe(const char* s) noexcept {
@@ -228,8 +260,10 @@ int32_t salus_rt_audit_open(const char* path) {
     try {
         auto& st = state();
         std::lock_guard<std::mutex> lock(st.mu);
-        const std::string p(path);
-        if (path_used_by_logs_locked(st, p)) return SALUS_OBS_ERR_CHANNEL_COLLISION;
+        const std::string p = normalize_path_key(path);
+        if (path_used_by_logs_locked(st, p) || path_used_by_audits_locked(st, p)) {
+            return SALUS_OBS_ERR_CHANNEL_COLLISION;
+        }
 
         std::FILE* fp = std::fopen(path, "a+");
         if (!fp) return SALUS_OBS_ERR_IO;
@@ -357,30 +391,45 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
         std::string line;
         int64_t expected_seq = 1;
         uint64_t expected_prev = 0;
-        int32_t count = 0;
         while (std::getline(in, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+                line.pop_back();
+            }
             if (line.empty()) continue;
-            int64_t lseq = 0;
-            int64_t lts = 0;
-            unsigned long long lprev = 0;
-            unsigned long long lhash = 0;
-            char actor[128], action[128], res[256];
-            if (std::sscanf(line.c_str(), "%lld|%lld|%127[^|]|%127[^|]|%255[^|]|%llx|%llx",
-                            &lseq, &lts, actor, action, res, &lprev, &lhash) != 7) {
+            std::vector<std::string> fields;
+            std::size_t start = 0;
+            for (int f = 0; f < 6; ++f) {
+                const std::size_t sep = line.find('|', start);
+                if (sep == std::string::npos) return SALUS_OBS_ERR_TAMPERED;
+                fields.push_back(line.substr(start, sep - start));
+                start = sep + 1;
+            }
+            if (line.find('|', start) != std::string::npos) return SALUS_OBS_ERR_TAMPERED;
+            fields.push_back(line.substr(start));
+            if (fields[2].size() > 256 || fields[3].size() > 256 || fields[4].size() > 1024) {
                 return SALUS_OBS_ERR_TAMPERED;
             }
-            if (lseq != expected_seq || static_cast<uint64_t>(lprev) != expected_prev) {
+            char* endp = nullptr;
+            const int64_t lseq = std::strtoll(fields[0].c_str(), &endp, 10);
+            if (!endp || *endp != '\0') return SALUS_OBS_ERR_TAMPERED;
+            const int64_t lts = std::strtoll(fields[1].c_str(), &endp, 10);
+            if (!endp || *endp != '\0') return SALUS_OBS_ERR_TAMPERED;
+            const uint64_t lprev = std::strtoull(fields[5].c_str(), &endp, 16);
+            if (!endp || *endp != '\0') return SALUS_OBS_ERR_TAMPERED;
+            const uint64_t lhash = std::strtoull(fields[6].c_str(), &endp, 16);
+            if (!endp || *endp != '\0') return SALUS_OBS_ERR_TAMPERED;
+            if (lseq != expected_seq || lprev != expected_prev) {
                 return SALUS_OBS_ERR_TAMPERED;
             }
-            const uint64_t recomputed = compute_record_hash(expected_prev, lseq, lts, actor, action, res);
-            if (recomputed != static_cast<uint64_t>(lhash)) {
+            const uint64_t recomputed = compute_record_hash(
+                expected_prev, lseq, lts, fields[2].c_str(), fields[3].c_str(), fields[4].c_str());
+            if (recomputed != lhash) {
                 return SALUS_OBS_ERR_TAMPERED;
             }
             expected_prev = recomputed;
             ++expected_seq;
-            ++count;
         }
-        return count;
+        return SALUS_OBS_OK;
     } catch (...) {
         return SALUS_OBS_ERR_IO;
     }
@@ -401,12 +450,12 @@ int32_t salus_rt_log_open(const char* path) {
     try {
         auto& st = state();
         std::lock_guard<std::mutex> lock(st.mu);
-        const std::string p(path);
+        const std::string p = normalize_path_key(path);
         if (path_used_by_audits_locked(st, p)) return SALUS_OBS_ERR_CHANNEL_COLLISION;
 
         auto sink = std::make_shared<OpLogSink>();
         sink->path = p;
-        sink->writer = std::make_unique<kcenon::logger::file_writer>(p, true);
+        sink->writer = std::make_unique<kcenon::logger::file_writer>(std::string(path), true);
 
         for (std::size_t i = 0; i < st.logs.size(); ++i) {
             if (!st.logs[i]) {
@@ -440,7 +489,8 @@ int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component,
             sink->redactions.fetch_add(redacted_now, std::memory_order_relaxed);
         }
 
-        const std::string formatted = std::string("[") + component + "] " + clean_msg;
+        const std::string formatted =
+            std::string("[") + escape_log_field(component) + "] " + escape_log_field(clean_msg);
         kcenon::logger::log_entry entry(to_kcenon_level(level), formatted);
 
         std::lock_guard<std::mutex> slock(sink->mu);

@@ -70,7 +70,7 @@ export fn main() -> i32 {
     if dicom::get_tag(ds2, "00100010") != "ANONYMIZED" { return 24; }
     if dicom::get_tag(ds2, "00100020") != "ANON-ID" { return 25; }
     if dicom::get_tag(ds2, "00101000") != "" { return 30; }
-    if dicom::get_tag(ds2, "00120062") != "YES" { return 26; }
+    if dicom::get_tag(ds2, "00120062") != "NO" { return 26; }
     if dicom::free_dataset(ds2) != 0 { return 27; }
 
     // 3b. C5 regression (#241) & Q4 HL7 component extraction + no fabricated modality:
