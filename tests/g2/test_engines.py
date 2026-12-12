@@ -2382,7 +2382,7 @@ fn main() {
                 definitions = [line for line in marked.stdout.splitlines() if line.startswith("define ")]
                 self.assertTrue(definitions)
                 for line in definitions:
-                    self.assertRegex(line, r"\) sanitize_address(?: personality ptr @\w+)? \{$")
+                    self.assertRegex(line, r"\) sanitize_address(?: personality ptr @\w+)?(?: !dbg !\d+)? \{$")
 
                 if source == "examples/arrays.sal":
                     ll, obj = self.dir / "array.ll", self.dir / "array.o"

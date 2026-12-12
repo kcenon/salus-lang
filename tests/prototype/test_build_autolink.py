@@ -346,6 +346,58 @@ class BuildAutolinkTests(unittest.TestCase):
                 )
 
 
+    def test_dwarf_debug_metadata_and_native_line_table(self) -> None:
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            helper = tmp_path / "helper.sal"
+            helper.write_text(
+                "module helper;\n\nexport fn add_one(x: i32) -> i32 {\n    let y: i32 = x + 1;\n    io::println(y);\n    return y;\n}\n",
+                encoding="utf-8",
+            )
+            main_src = tmp_path / "main.sal"
+            main_src.write_text(
+                "module main_mod;\nimport helper;\n\nfn main() -> i32 {\n    let v: i32 = helper::add_one(41);\n    io::println(v);\n    return 0;\n}\n",
+                encoding="utf-8",
+            )
+            ir = subprocess.run(
+                [str(SALUS), "emit-llvm", str(main_src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ir.returncode, 0, f"emit-llvm failed:\n{ir.stderr}")
+            self.assertIn("!llvm.dbg.cu", ir.stdout)
+            self.assertIn('producer: "salus"', ir.stdout)
+            self.assertIn("emissionKind: LineTablesOnly", ir.stdout)
+            self.assertIn('filename: "main.sal"', ir.stdout)
+            self.assertIn('filename: "helper.sal"', ir.stdout)
+            self.assertIn('name: "main"', ir.stdout)
+            self.assertIn('name: "add_one"', ir.stdout)
+            self.assertIn("!DILocation(", ir.stdout)
+            self.assertIn(", !dbg !", ir.stdout)
+
+            exe = tmp_path / "app"
+            built = subprocess.run(
+                [str(SALUS), "build", "-o", str(exe), str(main_src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built.returncode, 0, f"build failed:\n{built.stderr}")
+            ran = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, f"run failed:\n{ran.stderr}")
+            self.assertEqual(ran.stdout.strip(), "42\n42")
+
+            dwarfdump = shutil.which("llvm-dwarfdump") or shutil.which("dwarfdump")
+            if dwarfdump:
+                mod_objs = list((tmp_path / ".salus-build" / "obj-cache").glob("mod-*.o"))
+                self.assertEqual(len(mod_objs), 1)
+                dump = subprocess.run([dwarfdump, "--debug-line", str(mod_objs[0])], capture_output=True, text=True)
+                self.assertEqual(dump.returncode, 0, f"dwarfdump failed:\n{dump.stderr}")
+                self.assertIn("main.sal", dump.stdout)
+                self.assertIn("helper.sal", dump.stdout)
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
         SALUS = Path(sys.argv.pop(1)).resolve()
