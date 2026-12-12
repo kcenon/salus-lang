@@ -115,6 +115,9 @@ export fn iso_datetime_to_unix_ms(iso: str) -> i64 {
     let hour: i32 = text::parse_i32(hs);
     let min: i32 = text::parse_i32(mins);
     let sec: i32 = text::parse_i32(ss);
+    if year < 0 || year > 9999 {
+        return -1;
+    }
     if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) {
         return -1;
     }

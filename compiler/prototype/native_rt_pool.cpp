@@ -191,18 +191,21 @@ SALUS_RT_WEAK int32_t salus_rt_pool_run_i32(
         int32_t payload;
         int32_t work_iters;
     };
-    ComputeArgs args{payload, work_iters};
+    auto* args = new ComputeArgs{payload, work_iters};
     int64_t job_id = 0;
     const int32_t submit_rc = salus_rt_pool_submit(
         handle,
         priority,
         [](void* raw) -> int32_t {
-            const auto* a = static_cast<const ComputeArgs*>(raw);
+            std::unique_ptr<ComputeArgs> a(static_cast<ComputeArgs*>(raw));
             return compute_mix_i32(a->payload, a->work_iters);
         },
-        &args,
+        args,
         &job_id);
-    if (submit_rc != SALUS_RT_OK) return submit_rc;
+    if (submit_rc != SALUS_RT_OK) {
+        delete args;
+        return submit_rc;
+    }
     int32_t result = 0;
     const int32_t wait_rc = salus_rt_pool_wait(handle, job_id, &result);
     if (wait_rc != SALUS_RT_OK) return wait_rc;

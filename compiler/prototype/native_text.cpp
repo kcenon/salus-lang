@@ -254,14 +254,24 @@ const char* salus_rt_crypto_hmac_blake2b_hex(const char* key, const char* data) 
     static constexpr char kHex[] = "0123456789abcdef";
     const char* k = key ? key : "";
     const char* d = data ? data : "";
+    std::uint8_t hashed_key[64] = {};
+    const std::uint8_t* kptr = reinterpret_cast<const std::uint8_t*>(k);
+    std::size_t klen = std::strlen(k);
+    if (klen > sizeof(hashed_key)) {
+        crypto_blake2b(hashed_key, sizeof(hashed_key), kptr, klen);
+        kptr = hashed_key;
+        klen = sizeof(hashed_key);
+    }
     std::uint8_t mac[32];
     crypto_blake2b_keyed(mac, sizeof(mac),
-                         reinterpret_cast<const std::uint8_t*>(k), std::strlen(k),
+                         kptr, klen,
                          reinterpret_cast<const std::uint8_t*>(d), std::strlen(d));
+    crypto_wipe(hashed_key, sizeof(hashed_key));
     for (std::size_t i = 0; i < 32; ++i) {
         hex[i * 2] = kHex[(mac[i] >> 4) & 0x0F];
         hex[i * 2 + 1] = kHex[mac[i] & 0x0F];
     }
+    crypto_wipe(mac, sizeof(mac));
     hex[64] = '\0';
     return hex;
 }
@@ -272,9 +282,9 @@ std::int32_t salus_rt_crypto_ct_eq(const char* a, const char* b) {
     const std::size_t la = std::strlen(sa);
     const std::size_t lb = std::strlen(sb);
     if (la != lb) return 0;
-    std::uint8_t diff = 0;
+    volatile std::uint8_t diff = 0;
     for (std::size_t i = 0; i < la; ++i) {
-        diff |= static_cast<std::uint8_t>(sa[i]) ^ static_cast<std::uint8_t>(sb[i]);
+        diff = static_cast<std::uint8_t>(diff | (static_cast<std::uint8_t>(sa[i]) ^ static_cast<std::uint8_t>(sb[i])));
     }
     return diff == 0 ? 1 : 0;
 }

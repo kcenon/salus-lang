@@ -19,6 +19,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,6 +73,9 @@ static int wait_fd(int fd, short events, int32_t timeout_ms) {
 }
 
 static int set_socket_timeouts(int fd, int32_t timeout_ms) {
+#if defined(SIGPIPE)
+    (void)signal(SIGPIPE, SIG_IGN);
+#endif
 #if defined(SO_NOSIGPIPE)
     int one = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));

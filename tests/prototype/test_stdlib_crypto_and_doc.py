@@ -211,6 +211,38 @@ fn main() -> i32 {{
         self.assertIn("# Module `salus.fs`", doc_md.stdout)
         self.assertIn("# Module `salus.http`", doc_md.stdout)
 
+    def test_hmac_blake2b_long_keys_do_not_overflow(self) -> None:
+        k65 = "a" * 65
+        k129 = "b" * 129
+        k512 = "c" * 512
+        src = f"""module long_key_test;
+import salus.crypto;
+
+fn main() -> i32 {{
+    let m65: str = crypto::hmac_blake2b_hex("{k65}", "payload");
+    let m129: str = crypto::hmac_blake2b_hex("{k129}", "payload");
+    let m512: str = crypto::hmac_blake2b_hex("{k512}", "payload");
+    if text::byte_len(m65) != 64 {{ return 1; }}
+    if text::byte_len(m129) != 64 {{ return 2; }}
+    if text::byte_len(m512) != 64 {{ return 3; }}
+    if m65 == m129 || m129 == m512 {{ return 4; }}
+    let m512_again: str = crypto::hmac_blake2b_hex("{k512}", "payload");
+    if !crypto::constant_time_eq(m512, m512_again) {{ return 5; }}
+    io::println("ok");
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            prog = tmp_path / "long_key.sal"
+            exe = tmp_path / "long_key"
+            prog.write_text(src, encoding="utf-8")
+            bld = subprocess.run([str(SALUS), "build", "-o", str(exe), str(prog)], capture_output=True, text=True)
+            self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stderr}")
+            nat = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(nat.returncode, 0, f"native failed (rc={nat.returncode}):\n{nat.stderr}")
+            self.assertEqual(nat.stdout.strip(), "ok")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
