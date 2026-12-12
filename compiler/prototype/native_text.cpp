@@ -13,8 +13,12 @@
 #include <string_view>
 #include <utility>
 #if !defined(__APPLE__)
+#include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/random.h>
+#endif
 #endif
 
 namespace {
@@ -353,17 +357,34 @@ void sha256_raw(const std::uint8_t* data, std::size_t len, std::uint8_t out[32])
 void os_random_bytes(std::uint8_t* dst, std::size_t n) {
 #if defined(__APPLE__)
     arc4random_buf(dst, n);
+#elif defined(__linux__)
+    std::size_t got = 0;
+    while (got < n) {
+        const ssize_t r = ::getrandom(dst + got, n - got, 0);
+        if (r > 0) {
+            got += static_cast<std::size_t>(r);
+        } else if (r < 0 && errno == EINTR) {
+            continue;
+        } else {
+            std::abort(); // fail-closed: never return zero-filled CSPRNG bytes
+        }
+    }
 #else
     const int fd = ::open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) {
-        std::size_t got = 0;
-        while (got < n) {
-            const ssize_t r = ::read(fd, dst + got, n - got);
-            if (r <= 0) break;
+    if (fd < 0) std::abort();
+    std::size_t got = 0;
+    while (got < n) {
+        const ssize_t r = ::read(fd, dst + got, n - got);
+        if (r > 0) {
             got += static_cast<std::size_t>(r);
+        } else if (r < 0 && errno == EINTR) {
+            continue;
+        } else {
+            ::close(fd);
+            std::abort(); // fail-closed: never return zero-filled CSPRNG bytes
         }
-        ::close(fd);
     }
+    ::close(fd);
 #endif
 }
 
