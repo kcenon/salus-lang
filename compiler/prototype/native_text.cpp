@@ -234,29 +234,37 @@ Text* salus_text_from_cstr(const char* value) {
     return new Builder(value ? std::string(value) : std::string{});
 }
 
-const char* salus_rt_crypto_blake2b_hex(const char* data) {
+const char* salus_rt_crypto_blake2b_hex_n(const char* data, std::int64_t len) {
     static thread_local char hex[65];
     static constexpr char kHex[] = "0123456789abcdef";
     const char* input = data ? data : "";
-    const std::size_t len = std::strlen(input);
+    const std::size_t n = len > 0 ? static_cast<std::size_t>(len) : 0u;
     std::uint8_t digest[32];
-    crypto_blake2b(digest, sizeof(digest), reinterpret_cast<const std::uint8_t*>(input), len);
+    crypto_blake2b(digest, sizeof(digest), reinterpret_cast<const std::uint8_t*>(input), n);
     for (std::size_t i = 0; i < 32; ++i) {
         hex[i * 2] = kHex[(digest[i] >> 4) & 0x0F];
         hex[i * 2 + 1] = kHex[digest[i] & 0x0F];
     }
+    crypto_wipe(digest, sizeof(digest));
     hex[64] = '\0';
     return hex;
 }
 
-const char* salus_rt_crypto_hmac_blake2b_hex(const char* key, const char* data) {
+const char* salus_rt_crypto_blake2b_hex(const char* data) {
+    const char* input = data ? data : "";
+    return salus_rt_crypto_blake2b_hex_n(input, static_cast<std::int64_t>(std::strlen(input)));
+}
+
+const char* salus_rt_crypto_hmac_blake2b_hex_n(const char* key, std::int64_t key_len,
+                                               const char* data, std::int64_t data_len) {
     static thread_local char hex[65];
     static constexpr char kHex[] = "0123456789abcdef";
     const char* k = key ? key : "";
     const char* d = data ? data : "";
     std::uint8_t hashed_key[64] = {};
     const std::uint8_t* kptr = reinterpret_cast<const std::uint8_t*>(k);
-    std::size_t klen = std::strlen(k);
+    std::size_t klen = key_len > 0 ? static_cast<std::size_t>(key_len) : 0u;
+    const std::size_t dlen = data_len > 0 ? static_cast<std::size_t>(data_len) : 0u;
     if (klen > sizeof(hashed_key)) {
         crypto_blake2b(hashed_key, sizeof(hashed_key), kptr, klen);
         kptr = hashed_key;
@@ -265,7 +273,7 @@ const char* salus_rt_crypto_hmac_blake2b_hex(const char* key, const char* data) 
     std::uint8_t mac[32];
     crypto_blake2b_keyed(mac, sizeof(mac),
                          kptr, klen,
-                         reinterpret_cast<const std::uint8_t*>(d), std::strlen(d));
+                         reinterpret_cast<const std::uint8_t*>(d), dlen);
     crypto_wipe(hashed_key, sizeof(hashed_key));
     for (std::size_t i = 0; i < 32; ++i) {
         hex[i * 2] = kHex[(mac[i] >> 4) & 0x0F];
@@ -276,17 +284,34 @@ const char* salus_rt_crypto_hmac_blake2b_hex(const char* key, const char* data) 
     return hex;
 }
 
-std::int32_t salus_rt_crypto_ct_eq(const char* a, const char* b) {
+const char* salus_rt_crypto_hmac_blake2b_hex(const char* key, const char* data) {
+    const char* k = key ? key : "";
+    const char* d = data ? data : "";
+    return salus_rt_crypto_hmac_blake2b_hex_n(
+        k, static_cast<std::int64_t>(std::strlen(k)),
+        d, static_cast<std::int64_t>(std::strlen(d)));
+}
+
+std::int32_t salus_rt_crypto_ct_eq_n(const char* a, std::int64_t len_a,
+                                     const char* b, std::int64_t len_b) {
     const char* sa = a ? a : "";
     const char* sb = b ? b : "";
-    const std::size_t la = std::strlen(sa);
-    const std::size_t lb = std::strlen(sb);
+    const std::size_t la = len_a > 0 ? static_cast<std::size_t>(len_a) : 0u;
+    const std::size_t lb = len_b > 0 ? static_cast<std::size_t>(len_b) : 0u;
     if (la != lb) return 0;
     volatile std::uint8_t diff = 0;
     for (std::size_t i = 0; i < la; ++i) {
         diff = static_cast<std::uint8_t>(diff | (static_cast<std::uint8_t>(sa[i]) ^ static_cast<std::uint8_t>(sb[i])));
     }
     return diff == 0 ? 1 : 0;
+}
+
+std::int32_t salus_rt_crypto_ct_eq(const char* a, const char* b) {
+    const char* sa = a ? a : "";
+    const char* sb = b ? b : "";
+    return salus_rt_crypto_ct_eq_n(
+        sa, static_cast<std::int64_t>(std::strlen(sa)),
+        sb, static_cast<std::int64_t>(std::strlen(sb)));
 }
 
 } // extern "C"
@@ -402,27 +427,35 @@ void os_random_bytes(std::uint8_t* dst, std::size_t n) {
 
 extern "C" {
 
-const char* salus_rt_crypto_sha256_hex(const char* data) {
+const char* salus_rt_crypto_sha256_hex_n(const char* data, std::int64_t len) {
     static thread_local char hex[65];
     static constexpr char kHex[] = "0123456789abcdef";
     const char* s = data ? data : "";
+    const std::size_t n = len > 0 ? static_cast<std::size_t>(len) : 0u;
     std::uint8_t digest[32];
-    sha256_raw(reinterpret_cast<const std::uint8_t*>(s), std::strlen(s), digest);
+    sha256_raw(reinterpret_cast<const std::uint8_t*>(s), n, digest);
     for (std::size_t i = 0; i < 32; ++i) {
         hex[i * 2] = kHex[(digest[i] >> 4) & 0x0F];
         hex[i * 2 + 1] = kHex[digest[i] & 0x0F];
     }
+    crypto_wipe(digest, sizeof(digest));
     hex[64] = '\0';
     return hex;
 }
 
-const char* salus_rt_crypto_hmac_sha256_hex(const char* key, const char* data) {
+const char* salus_rt_crypto_sha256_hex(const char* data) {
+    const char* s = data ? data : "";
+    return salus_rt_crypto_sha256_hex_n(s, static_cast<std::int64_t>(std::strlen(s)));
+}
+
+const char* salus_rt_crypto_hmac_sha256_hex_n(const char* key, std::int64_t key_len,
+                                              const char* data, std::int64_t data_len) {
     static thread_local char hex[65];
     static constexpr char kHex[] = "0123456789abcdef";
     const char* k = key ? key : "";
     const char* d = data ? data : "";
-    const std::size_t klen = std::strlen(k);
-    const std::size_t dlen = std::strlen(d);
+    const std::size_t klen = key_len > 0 ? static_cast<std::size_t>(key_len) : 0u;
+    const std::size_t dlen = data_len > 0 ? static_cast<std::size_t>(data_len) : 0u;
     std::uint8_t kblock[64] = {};
     if (klen > 64) {
         sha256_raw(reinterpret_cast<const std::uint8_t*>(k), klen, kblock);
@@ -439,12 +472,25 @@ const char* salus_rt_crypto_hmac_sha256_hex(const char* key, const char* data) {
     std::memcpy(outer + 64, inner_hash, 32);
     std::uint8_t mac[32];
     sha256_raw(outer, sizeof(outer), mac);
+    crypto_wipe(kblock, sizeof(kblock));
+    crypto_wipe(inner.data(), inner.size());
+    crypto_wipe(inner_hash, sizeof(inner_hash));
+    crypto_wipe(outer, sizeof(outer));
     for (std::size_t i = 0; i < 32; ++i) {
         hex[i * 2] = kHex[(mac[i] >> 4) & 0x0F];
         hex[i * 2 + 1] = kHex[mac[i] & 0x0F];
     }
+    crypto_wipe(mac, sizeof(mac));
     hex[64] = '\0';
     return hex;
+}
+
+const char* salus_rt_crypto_hmac_sha256_hex(const char* key, const char* data) {
+    const char* k = key ? key : "";
+    const char* d = data ? data : "";
+    return salus_rt_crypto_hmac_sha256_hex_n(
+        k, static_cast<std::int64_t>(std::strlen(k)),
+        d, static_cast<std::int64_t>(std::strlen(d)));
 }
 
 const char* salus_rt_crypto_random_hex(std::int32_t num_bytes) {

@@ -1,43 +1,51 @@
 module salus.crypto;
 
 extern "C" {
-    fn salus_rt_crypto_blake2b_hex(data: str) -> str;
-    fn salus_rt_crypto_hmac_blake2b_hex(key: str, data: str) -> str;
-    fn salus_rt_crypto_ct_eq(a: str, b: str) -> i32;
-    fn salus_rt_crypto_sha256_hex(data: str) -> str;
-    fn salus_rt_crypto_hmac_sha256_hex(key: str, data: str) -> str;
+    fn salus_rt_crypto_blake2b_hex_n(data: str, len: i64) -> str;
+    fn salus_rt_crypto_hmac_blake2b_hex_n(key: str, key_len: i64, data: str, data_len: i64) -> str;
+    fn salus_rt_crypto_ct_eq_n(a: str, len_a: i64, b: str, len_b: i64) -> i32;
+    fn salus_rt_crypto_sha256_hex_n(data: str, len: i64) -> str;
+    fn salus_rt_crypto_hmac_sha256_hex_n(key: str, key_len: i64, data: str, data_len: i64) -> str;
     fn salus_rt_crypto_random_hex(num_bytes: i32) -> str;
     fn salus_rt_crypto_uuid_v4() -> str;
 }
 
-/// Computes the 256-bit (64 lowercase hex chars) BLAKE2b digest of `data`.
+/// Computes the 256-bit (64 lowercase hex chars) BLAKE2b digest of `data` (binary/NUL-safe).
 export fn blake2b_hex(data: str) -> str {
-    #[safety("salus_rt_crypto_blake2b_hex hashes a read-only UTF-8 string into a thread-local hex buffer")]
-    unsafe { salus_rt_crypto_blake2b_hex(data) }
+    let n: i64 = text::byte_len(data) as i64;
+    #[safety("salus_rt_crypto_blake2b_hex_n hashes exact byte_len bytes into a thread-local hex buffer")]
+    unsafe { salus_rt_crypto_blake2b_hex_n(data, n) }
 }
 
-/// Computes a 256-bit keyed BLAKE2b MAC (64 lowercase hex chars) for `data` under `key`.
+/// Computes a 256-bit keyed BLAKE2b MAC (64 lowercase hex chars) for `data` under `key` (binary/NUL-safe).
 export fn hmac_blake2b_hex(key: str, data: str) -> str {
-    #[safety("salus_rt_crypto_hmac_blake2b_hex computes keyed BLAKE2b over read-only strings")]
-    unsafe { salus_rt_crypto_hmac_blake2b_hex(key, data) }
+    let kl: i64 = text::byte_len(key) as i64;
+    let dl: i64 = text::byte_len(data) as i64;
+    #[safety("salus_rt_crypto_hmac_blake2b_hex_n computes keyed BLAKE2b over exact byte lengths")]
+    unsafe { salus_rt_crypto_hmac_blake2b_hex_n(key, kl, data, dl) }
 }
 
-/// Compares two strings in constant time with respect to their byte contents.
+/// Compares two strings in constant time over their exact byte lengths (binary/NUL-safe).
 export fn constant_time_eq(a: str, b: str) -> bool {
-    #[safety("salus_rt_crypto_ct_eq compares two read-only C strings without early exit")]
-    unsafe { salus_rt_crypto_ct_eq(a, b) != 0 }
+    let la: i64 = text::byte_len(a) as i64;
+    let lb: i64 = text::byte_len(b) as i64;
+    #[safety("salus_rt_crypto_ct_eq_n compares exact byte lengths without early exit")]
+    unsafe { salus_rt_crypto_ct_eq_n(a, la, b, lb) != 0 }
 }
 
-/// Computes the FIPS 180-4 SHA-256 digest (64 lowercase hex chars) of `data`.
+/// Computes the FIPS 180-4 SHA-256 digest (64 lowercase hex chars) of `data` (binary/NUL-safe).
 export fn sha256_hex(data: str) -> str {
-    #[safety("salus_rt_crypto_sha256_hex hashes a read-only UTF-8 string into a thread-local hex buffer")]
-    unsafe { salus_rt_crypto_sha256_hex(data) }
+    let n: i64 = text::byte_len(data) as i64;
+    #[safety("salus_rt_crypto_sha256_hex_n hashes exact byte_len bytes into a thread-local hex buffer")]
+    unsafe { salus_rt_crypto_sha256_hex_n(data, n) }
 }
 
-/// Computes RFC 2104 HMAC-SHA256 (64 lowercase hex chars) for `data` under `key`.
+/// Computes RFC 2104 HMAC-SHA256 (64 lowercase hex chars) for `data` under `key` (binary/NUL-safe).
 export fn hmac_sha256_hex(key: str, data: str) -> str {
-    #[safety("salus_rt_crypto_hmac_sha256_hex computes HMAC-SHA256 over read-only strings")]
-    unsafe { salus_rt_crypto_hmac_sha256_hex(key, data) }
+    let kl: i64 = text::byte_len(key) as i64;
+    let dl: i64 = text::byte_len(data) as i64;
+    #[safety("salus_rt_crypto_hmac_sha256_hex_n computes HMAC-SHA256 over exact byte lengths")]
+    unsafe { salus_rt_crypto_hmac_sha256_hex_n(key, kl, data, dl) }
 }
 
 /// Generates `num_bytes` (clamped to 0..128) from the OS CSPRNG encoded as lowercase hex.
