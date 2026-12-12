@@ -170,10 +170,10 @@ private:
             if (fs::is_regular_file(candidate, ec)) return candidate;
         }
         std::vector<fs::path> starts;
-        if (root) starts.push_back(*root);
-        std::error_code ec;
-        starts.push_back(fs::current_path(ec));
         if (!compiler_binary_dir().empty()) starts.push_back(compiler_binary_dir());
+        std::error_code ec;
+        if (root) starts.push_back(*root);
+        starts.push_back(fs::current_path(ec));
         for (const fs::path& start : starts) {
             if (start.empty()) continue;
             fs::path cur = start;

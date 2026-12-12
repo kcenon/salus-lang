@@ -20,6 +20,7 @@ enum class Op : std::int32_t {
     FileWrite, FileAppend, FileExists, FileSize, FileRemove, FsMkdirAll, FsListDir,
     MapNew, MapSet, MapGet, MapHas, MapRemove, MapLen, MapKeys,
     JsonValid, JsonHas, JsonGetStr, JsonGetI64, JsonEscape,
+    JsonIsStr, JsonIsI64,
     ListenAddr, ConnectAddr, TryConnectAddr,
 };
 

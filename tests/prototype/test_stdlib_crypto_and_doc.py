@@ -283,21 +283,25 @@ fn main() -> i32 {
     if http::format_response(200, "OK\\r\\nSet-Cookie: evil=1", "text/plain", "hi") != "" { return 1; }
     if http::format_response(200, "OK", "text/plain\\r\\nX-Bad: 1", "hi") != "" { return 2; }
 
-    // 2. http::parse_header requires a header/body separator
+    // 2. http::parse_header requires a header/body separator and picks earliest boundary
     if http::parse_header("GET / HTTP/1.1\\r\\nHost: example.com", "Host") != "" { return 3; }
     if http::parse_header("GET / HTTP/1.1\\r\\nHost: example.com\\r\\n\\r\\n", "host") != "example.com" { return 4; }
+    if http::parse_header("GET / HTTP/1.1\\nHost: legit\\n\\nX-Admin: true\\r\\n\\r\\n", "X-Admin") != "" { return 7; }
+    if http::parse_body("GET / HTTP/1.1\\nHost: legit\\n\\nX-Admin: true\\r\\n\\r\\n") != "X-Admin: true\\r\\n\\r\\n" { return 8; }
 
-    // 3. json::try_get_str / try_get_i64 return None without panicking on missing keys or invalid JSON
+    // 3. json::try_get_str / try_get_i64 return None without panicking on missing keys, invalid JSON, or type mismatch
     let doc: str = "{\\"name\\":\\"salus\\",\\"count\\":42}";
     let hit_s: str = json::try_get_str(doc, "name") ?? "";
     let miss_s: str = json::try_get_str(doc, "missing") ?? "fallback";
     let bad_s: str = json::try_get_str("{broken", "name") ?? "invalid";
-    if hit_s != "salus" || miss_s != "fallback" || bad_s != "invalid" { return 5; }
+    let wrong_s: str = json::try_get_str(doc, "count") ?? "not-a-str";
+    if hit_s != "salus" || miss_s != "fallback" || bad_s != "invalid" || wrong_s != "not-a-str" { return 5; }
 
     let hit_i: i64 = json::try_get_i64(doc, "count") ?? -1;
     let miss_i: i64 = json::try_get_i64(doc, "nope") ?? -9;
     let bad_i: i64 = json::try_get_i64("not-json", "count") ?? -7;
-    if hit_i != 42 || miss_i != -9 || bad_i != -7 { return 6; }
+    let wrong_i: i64 = json::try_get_i64(doc, "name") ?? -5;
+    if hit_i != 42 || miss_i != -9 || bad_i != -7 || wrong_i != -5 { return 6; }
 
     io::println("ok");
     return 0;

@@ -55,7 +55,24 @@ export fn format_iso8601(year: i32, month: i32, day: i32, hour: i32, min: i32, s
     return f"{y}-{mo}-{d}T{h}:{mi}:{s}Z";
 }
 
+fn valid_date(year: i32, month: i32, day: i32) -> bool {
+    if year < 0 || year > 9999 {
+        return false;
+    }
+    if month < 1 || month > 12 {
+        return false;
+    }
+    return day >= 1 && day <= days_in_month(year, month);
+}
+
+fn valid_time(hour: i32, min: i32, sec: i32) -> bool {
+    return hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && sec >= 0 && sec <= 59;
+}
+
 export fn format_dicom_da(year: i32, month: i32, day: i32) -> str {
+    if !valid_date(year, month, day) {
+        return "";
+    }
     let y: str = pad4(year);
     let mo: str = pad2(month);
     let d: str = pad2(day);
@@ -63,6 +80,9 @@ export fn format_dicom_da(year: i32, month: i32, day: i32) -> str {
 }
 
 export fn format_dicom_tm(hour: i32, min: i32, sec: i32) -> str {
+    if !valid_time(hour, min, sec) {
+        return "";
+    }
     let h: str = pad2(hour);
     let mi: str = pad2(min);
     let s: str = pad2(sec);
@@ -70,18 +90,30 @@ export fn format_dicom_tm(hour: i32, min: i32, sec: i32) -> str {
 }
 
 export fn iso_date_to_dicom_da(iso_date: str) -> str {
+    if text::field_count(iso_date, "-") != 3 {
+        return "";
+    }
     let y: str = text::field(iso_date, "-", 0);
     let m: str = text::field(iso_date, "-", 1);
     let d: str = text::field(iso_date, "-", 2);
-    return f"{y}{m}{d}";
+    if !text::parse_i32_ok(y) || !text::parse_i32_ok(m) || !text::parse_i32_ok(d) {
+        return "";
+    }
+    return format_dicom_da(text::parse_i32(y), text::parse_i32(m), text::parse_i32(d));
 }
 
 export fn iso_time_to_dicom_tm(iso_time: str) -> str {
     let clean: str = text::replace(iso_time, "Z", "");
+    if text::field_count(clean, ":") != 3 {
+        return "";
+    }
     let h: str = text::field(clean, ":", 0);
     let m: str = text::field(clean, ":", 1);
     let s: str = text::field(clean, ":", 2);
-    return f"{h}{m}{s}";
+    if !text::parse_i32_ok(h) || !text::parse_i32_ok(m) || !text::parse_i32_ok(s) {
+        return "";
+    }
+    return format_dicom_tm(text::parse_i32(h), text::parse_i32(m), text::parse_i32(s));
 }
 
 /// Parses an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) into Unix epoch milliseconds.
