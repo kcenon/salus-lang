@@ -249,21 +249,36 @@ int32_t salus_rt_dicom_free(int32_t handle) {
     return SALUS_PACS_OK;
 }
 
-static void extract_hl7_field(const char* seg, int field_idx, char* out, size_t out_cap) {
+static void extract_hl7_field(const char* seg, int field_idx, int first_component_only,
+                              char field_sep, char comp_sep, char rep_sep, char esc_char, char sub_sep,
+                              char* out, size_t out_cap) {
     out[0] = '\0';
     int cur = 0;
     const char* p = seg;
     while (*p && *p != '\r' && *p != '\n') {
         if (cur == field_idx) {
-            size_t len = 0;
-            while (p[len] && p[len] != '|' && p[len] != '\r' && p[len] != '\n' && len + 1 < out_cap) {
-                out[len] = p[len];
-                len++;
+            size_t out_len = 0;
+            while (*p && *p != field_sep && *p != '\r' && *p != '\n' && out_len + 1 < out_cap) {
+                if (first_component_only && (*p == comp_sep || *p == rep_sep)) break;
+                if (*p == esc_char && p[1] && p[2] == esc_char) {
+                    char decoded = 0;
+                    if (p[1] == 'F') decoded = field_sep;
+                    else if (p[1] == 'S') decoded = comp_sep;
+                    else if (p[1] == 'R') decoded = rep_sep;
+                    else if (p[1] == 'E') decoded = esc_char;
+                    else if (p[1] == 'T') decoded = sub_sep;
+                    if (decoded != 0) {
+                        out[out_len++] = decoded;
+                        p += 3;
+                        continue;
+                    }
+                }
+                out[out_len++] = *p++;
             }
-            out[len] = '\0';
+            out[out_len] = '\0';
             return;
         }
-        if (*p == '|') cur++;
+        if (*p == field_sep) cur++;
         p++;
     }
 }
@@ -283,27 +298,47 @@ static const char* find_hl7_segment(const char* msg, const char* prefix) {
 int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_handle) {
     DicomDataset* ds = get_ds(dst_dicom_handle);
     if (!ds) return SALUS_PACS_ERR_NOT_FOUND;
-    if (!hl7_orm || find_hl7_segment(hl7_orm, "MSH|") == NULL) return SALUS_PACS_ERR_INVALID;
+    const char* msh = find_hl7_segment(hl7_orm, "MSH");
+    if (!hl7_orm || !msh || msh[3] == '\0' || msh[3] == '\r' || msh[3] == '\n') {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    char field_sep = msh[3];
+    char comp_sep = '^', rep_sep = '~', esc_char = '\\', sub_sep = '&';
+    if (msh[4] && msh[4] != field_sep && msh[4] != '\r' && msh[4] != '\n') {
+        comp_sep = msh[4];
+        if (msh[5] && msh[5] != field_sep && msh[5] != '\r' && msh[5] != '\n') {
+            rep_sep = msh[5];
+            if (msh[6] && msh[6] != field_sep && msh[6] != '\r' && msh[6] != '\n') {
+                esc_char = msh[6];
+                if (msh[7] && msh[7] != field_sep && msh[7] != '\r' && msh[7] != '\n') {
+                    sub_sep = msh[7];
+                }
+            }
+        }
+    }
 
-    const char* pid = find_hl7_segment(hl7_orm, "PID|");
-    const char* obr = find_hl7_segment(hl7_orm, "OBR|");
+    char pid_prefix[5] = {'P', 'I', 'D', field_sep, '\0'};
+    char obr_prefix[5] = {'O', 'B', 'R', field_sep, '\0'};
+    const char* pid = find_hl7_segment(hl7_orm, pid_prefix);
+    const char* obr = find_hl7_segment(hl7_orm, obr_prefix);
     if (!pid || !obr) return SALUS_PACS_ERR_INVALID;
 
     char pat_id[128], pat_name[128], accession[128], modality[64];
-    extract_hl7_field(pid, 3, pat_id, sizeof(pat_id));
-    extract_hl7_field(pid, 5, pat_name, sizeof(pat_name));
-    extract_hl7_field(obr, 3, accession, sizeof(accession));
-    extract_hl7_field(obr, 24, modality, sizeof(modality));
+    extract_hl7_field(pid, 3, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_id, sizeof(pat_id));
+    extract_hl7_field(pid, 5, 0, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_name, sizeof(pat_name));
+    extract_hl7_field(obr, 3, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, accession, sizeof(accession));
+    extract_hl7_field(obr, 24, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, modality, sizeof(modality));
     if (pat_id[0] == '\0' || pat_name[0] == '\0' || accession[0] == '\0') {
         return SALUS_PACS_ERR_INVALID;
     }
-    if (modality[0] == '\0') snprintf(modality, sizeof(modality), "CT");
 
     salus_rt_dicom_set_tag(dst_dicom_handle, "00080005", "CS", "ISO_IR 192");
     salus_rt_dicom_set_tag(dst_dicom_handle, "00100020", "LO", pat_id);
     salus_rt_dicom_set_tag(dst_dicom_handle, "00100010", "PN", pat_name);
     salus_rt_dicom_set_tag(dst_dicom_handle, "00080050", "SH", accession);
-    salus_rt_dicom_set_tag(dst_dicom_handle, "00080060", "CS", modality);
+    if (modality[0] != '\0') {
+        salus_rt_dicom_set_tag(dst_dicom_handle, "00080060", "CS", modality);
+    }
     return SALUS_PACS_OK;
 }
 

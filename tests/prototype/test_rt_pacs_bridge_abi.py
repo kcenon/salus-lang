@@ -47,7 +47,7 @@ export fn main() -> i32 {
     let ds: i32 = dicom::new_dataset();
     if ds < 1 { return 11; }
 
-    let orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M1|P|2.5\\nPID|1||PAT-KR-01||홍길동^Hong||19850101|M\\nOBR|1||ACC-2026-01|CT-CHEST|||||||||||||||||||||CT";
+    let orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M1|P|2.5\\nPID|1||PAT-KR-01||홍길동^Hong||19850101|M\\nOBR|1||ACC-2026-01|CT-CHEST||||||||||||||||||||CT";
     if dicom::bridge_hl7_orm_to_mwl(orm, ds) != 0 { return 12; }
     if dicom::get_tag(ds, "00080005") != "ISO_IR 192" { return 13; }
     if dicom::get_tag(ds, "00100020") != "PAT-KR-01" { return 14; }
@@ -73,13 +73,16 @@ export fn main() -> i32 {
     if dicom::get_tag(ds2, "00120062") != "YES" { return 26; }
     if dicom::free_dataset(ds2) != 0 { return 27; }
 
-    // 3b. C5 regression (#241): MSH-3 containing "RAPID|" must NOT spoof PID| segment match.
+    // 3b. C5 regression (#241) & Q4 HL7 component extraction + no fabricated modality:
+    // MSH-3 containing "RAPID|" must NOT spoof PID|; PID-3 "12345^^^HOSP^MR" -> "12345"; missing OBR-24 -> "".
     let ds3: i32 = dicom::new_dataset();
     if ds3 < 1 { return 31; }
-    let rapid_orm: str = "MSH|^~\\\\&|RAPID|HOSP|PACS|HOSP|20260410||ORM^O01|1|P|2.5\\rPID|1||REAL-99||Kim^Min\\rOBR|1||ACC-99|||||||||||||||||||||MR";
+    let rapid_orm: str = "MSH|^~\\\\&|RAPID|HOSP|PACS|HOSP|20260410||ORM^O01|1|P|2.5\\rPID|1||12345^^^HOSP^MR||Kim^Min\\rOBR|1||ACC-99^HOSP";
     if dicom::bridge_hl7_orm_to_mwl(rapid_orm, ds3) != 0 { return 32; }
-    if dicom::get_tag(ds3, "00100020") != "REAL-99" { return 33; }
+    if dicom::get_tag(ds3, "00100020") != "12345" { return 33; }
     if dicom::get_tag(ds3, "00100010") != "Kim^Min" { return 34; }
+    if dicom::get_tag(ds3, "00080050") != "ACC-99" { return 36; }
+    if dicom::get_tag(ds3, "00080060") != "" { return 37; }
     if dicom::free_dataset(ds3) != 0 { return 35; }
 
     // 4. Non-DICOM file must fail closed with SALUS_PACS_ERR_BAD_DICM (-3).
