@@ -20,8 +20,8 @@ enum class Op : std::int32_t {
     FileWrite, FileAppend, FileExists, FileSize, FileRemove, FsMkdirAll, FsListDir,
     MapNew, MapSet, MapGet, MapHas, MapRemove, MapLen, MapKeys,
     JsonValid, JsonHas, JsonGetStr, JsonGetI64, JsonEscape,
-    JsonIsStr, JsonIsI64,
     ListenAddr, ConnectAddr, TryConnectAddr,
+    JsonIsStr, JsonIsI64,
 };
 
 void set_program_args(std::vector<std::string> args);
