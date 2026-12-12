@@ -4,11 +4,15 @@ extern "C" {
     fn salus_rt_crypto_blake2b_hex(data: str) -> str;
     fn salus_rt_crypto_hmac_blake2b_hex(key: str, data: str) -> str;
     fn salus_rt_crypto_ct_eq(a: str, b: str) -> i32;
+    fn salus_rt_crypto_sha256_hex(data: str) -> str;
+    fn salus_rt_crypto_hmac_sha256_hex(key: str, data: str) -> str;
+    fn salus_rt_crypto_random_hex(num_bytes: i32) -> str;
+    fn salus_rt_crypto_uuid_v4() -> str;
 }
 
 /// Computes the 256-bit (64 lowercase hex chars) BLAKE2b digest of `data`.
 export fn blake2b_hex(data: str) -> str {
-    #[safety("salus_rt_crypto_blake2b_hex hashes a read-only UTF-8 string into a static hex buffer")]
+    #[safety("salus_rt_crypto_blake2b_hex hashes a read-only UTF-8 string into a thread-local hex buffer")]
     unsafe { salus_rt_crypto_blake2b_hex(data) }
 }
 
@@ -22,4 +26,28 @@ export fn hmac_blake2b_hex(key: str, data: str) -> str {
 export fn constant_time_eq(a: str, b: str) -> bool {
     #[safety("salus_rt_crypto_ct_eq compares two read-only C strings without early exit")]
     unsafe { salus_rt_crypto_ct_eq(a, b) != 0 }
+}
+
+/// Computes the FIPS 180-4 SHA-256 digest (64 lowercase hex chars) of `data`.
+export fn sha256_hex(data: str) -> str {
+    #[safety("salus_rt_crypto_sha256_hex hashes a read-only UTF-8 string into a thread-local hex buffer")]
+    unsafe { salus_rt_crypto_sha256_hex(data) }
+}
+
+/// Computes RFC 2104 HMAC-SHA256 (64 lowercase hex chars) for `data` under `key`.
+export fn hmac_sha256_hex(key: str, data: str) -> str {
+    #[safety("salus_rt_crypto_hmac_sha256_hex computes HMAC-SHA256 over read-only strings")]
+    unsafe { salus_rt_crypto_hmac_sha256_hex(key, data) }
+}
+
+/// Generates `num_bytes` (clamped to 0..128) from the OS CSPRNG encoded as lowercase hex.
+export fn random_bytes_hex(num_bytes: i32) -> str {
+    #[safety("salus_rt_crypto_random_hex reads from OS CSPRNG into a thread-local hex buffer")]
+    unsafe { salus_rt_crypto_random_hex(num_bytes) }
+}
+
+/// Generates an RFC 4122 version-4 UUID string using the OS CSPRNG.
+export fn uuid_v4() -> str {
+    #[safety("salus_rt_crypto_uuid_v4 formats 16 OS CSPRNG bytes into a thread-local UUID string")]
+    unsafe { salus_rt_crypto_uuid_v4() }
 }

@@ -1,21 +1,100 @@
 module salus.json;
 
+/// Returns true if `doc` is syntactically valid JSON.
 export fn is_valid(doc: str) -> bool {
     json::valid(doc) == 1
 }
 
+/// Returns true if dot-separated `path` (including numeric array indices) exists in `doc`.
 export fn has_path(doc: str, path: str) -> bool {
     json::has(doc, path) == 1
 }
 
+/// Reads the string value at `path` in `doc`.
 export fn get_str(doc: str, path: str) -> str {
     json::get_str(doc, path)
 }
 
+/// Reads the 64-bit integer value at `path` in `doc`.
 export fn get_i64(doc: str, path: str) -> i64 {
     json::get_i64(doc, path)
 }
 
+/// Escapes `value` for safe embedding inside a JSON string literal.
 export fn escape(value: str) -> str {
     json::escape(value)
+}
+
+/// Returns true if element `index` exists in the JSON array at `path`.
+export fn has_at(doc: str, path: str, index: i32) -> bool {
+    let elem_path = f"{path}.{index}";
+    json::has(doc, elem_path) == 1
+}
+
+/// Returns the number of elements in the JSON array at `path` (0 if missing or empty).
+export fn array_len(doc: str, path: str) -> i32 {
+    var count: i32 = 0;
+    while has_at(doc, path, count) {
+        count += 1;
+    }
+    return count;
+}
+
+/// Reads the string element at `index` in the JSON array at `path`.
+export fn get_str_at(doc: str, path: str, index: i32) -> str {
+    let elem_path = f"{path}.{index}";
+    json::get_str(doc, elem_path)
+}
+
+/// Reads the 64-bit integer element at `index` in the JSON array at `path`.
+export fn get_i64_at(doc: str, path: str, index: i32) -> i64 {
+    let elem_path = f"{path}.{index}";
+    json::get_i64(doc, elem_path)
+}
+
+/// Wraps and escapes `value` as a JSON string literal (`"..."`).
+export fn quote(value: str) -> str {
+    let esc = json::escape(value);
+    f"\"{esc}\""
+}
+
+/// Formats a `"key":"value"` JSON object member with proper escaping.
+export fn kv_str(key: str, value: str) -> str {
+    let k = quote(key);
+    let v = quote(value);
+    f"{k}:{v}"
+}
+
+/// Formats a `"key":123` JSON object member.
+export fn kv_i64(key: str, value: i64) -> str {
+    let k = quote(key);
+    f"{k}:{value}"
+}
+
+/// Formats a `"key":true|false` JSON object member.
+export fn kv_bool(key: str, value: bool) -> str {
+    let k = quote(key);
+    let b = if value { "true" } else { "false" };
+    f"{k}:{b}"
+}
+
+/// Assembles a JSON object from 1 pre-formatted `kv_*` member.
+export fn object1(f1: str) -> str {
+    let ob = "{";
+    let cb = "}";
+    f"{ob}{f1}{cb}"
+}
+
+/// Assembles a JSON object from 2 pre-formatted `kv_*` members.
+export fn object2(f1: str, f2: str) -> str {
+    let ob = "{";
+    let cb = "}";
+    f"{ob}{f1},{f2}{cb}"
+}
+
+/// Assembles a JSON object from 3 pre-formatted `kv_*` members.
+export fn object3(f1: str, f2: str, f3: str) -> str {
+    let ob = "{";
+    let cb = "}";
+    f"{ob}{f1},{f2},{f3}{cb}"
 }

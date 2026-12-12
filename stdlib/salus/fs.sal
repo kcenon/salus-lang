@@ -1,33 +1,131 @@
 module salus.fs;
 
+/// Returns true if a file or directory exists at `path`.
 export fn exists(path: str) -> bool {
     file::exists(path) == 1
 }
 
+/// Returns the byte size of the file at `path`.
 export fn size(path: str) -> i64 {
     file::size(path)
 }
 
+/// Recursively creates directories for `path`.
 export fn mkdir_all(path: str) -> i32 {
     fs::mkdir_all(path)
 }
 
+/// Removes the file at `path`.
 export fn remove(path: str) -> i32 {
     file::remove(path)
 }
 
+/// Lists directory entries at `path` separated by newlines.
 export fn list_dir(path: str) -> str {
     fs::list_dir(path)
 }
 
+/// Writes UTF-8 `content` to `path`, replacing any existing file.
 export fn write_text(path: str, content: str) -> i32 {
     let cap = text::byte_len(content) + 1;
     let buf = bytes::from_text(content, cap);
     file::write(path, buf)
 }
 
+/// Reads up to `max_bytes` from `path` as UTF-8 text.
 export fn read_text(path: str, max_bytes: i32) -> str {
     let buf = bytes::new(max_bytes);
     let _ = file::read(path, buf);
     bytes::to_text(buf)
+}
+
+/// Reads the entire file at `path` (up to 4 MiB) without requiring a manual size hint.
+export fn read_text_auto(path: str) -> str {
+    if !exists(path) {
+        return "";
+    }
+    let sz: i64 = file::size(path);
+    if sz <= 0 {
+        return "";
+    }
+    let capped: i64 = if sz > 4194304 { 4194304 } else { sz };
+    // Convert bounded non-negative size into i32 via iterative doubling-free loop-less helper:
+    // Use chunked accumulation up to 4 MiB safely without lossy casts.
+    var cap: i32 = 1;
+    var rem: i64 = capped;
+    while rem >= 65536 {
+        cap += 65536;
+        rem -= 65536;
+    }
+    while rem >= 256 {
+        cap += 256;
+        rem -= 256;
+    }
+    while rem > 0 {
+        cap += 1;
+        rem -= 1;
+    }
+    return read_text(path, cap);
+}
+
+/// Appends UTF-8 `content` to `path` (creating the file if it does not exist).
+export fn append_text(path: str, content: str) -> i32 {
+    let prev = read_text_auto(path);
+    let combined = f"{prev}{content}";
+    return write_text(path, combined);
+}
+
+/// Joins a directory path and child segment with a single `/`.
+export fn path_join(dir: str, child: str) -> str {
+    let dlen = text::byte_len(dir);
+    if dlen == 0 {
+        return child;
+    }
+    if text::byte_len(child) == 0 {
+        return dir;
+    }
+    if text::ends_with(dir, "/") {
+        return f"{dir}{child}";
+    }
+    return f"{dir}/{child}";
+}
+
+/// Returns the final path component of `path` after the last `/`.
+export fn basename(path: str) -> str {
+    let n = text::byte_len(path);
+    if n == 0 {
+        return "";
+    }
+    var last_slash: i32 = -1;
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(path, i) == 47 {
+            last_slash = i;
+        }
+        i += 1;
+    }
+    if last_slash < 0 {
+        return path;
+    }
+    return text::slice(path, last_slash + 1, n);
+}
+
+/// Returns the directory portion of `path` before the last `/` (or `"."` if none).
+export fn dirname(path: str) -> str {
+    let n = text::byte_len(path);
+    var last_slash: i32 = -1;
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(path, i) == 47 {
+            last_slash = i;
+        }
+        i += 1;
+    }
+    if last_slash < 0 {
+        return ".";
+    }
+    if last_slash == 0 {
+        return "/";
+    }
+    return text::slice(path, 0, last_slash);
 }
