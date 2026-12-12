@@ -1,4 +1,5 @@
 #include "cli_lsp.hpp"
+#include "cli_file.hpp"
 
 #include "analysis.hpp"
 #include "editor_text.hpp"
@@ -574,6 +575,322 @@ std::optional<std::string> resolve_cross_file_definition(const std::string& uri,
     }
 }
 
+std::string to_lower_ascii(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+std::string make_range_json(int line, int start_col, int end_col) {
+    return "{\"start\":{\"line\":" + std::to_string(line) + ",\"character\":" + std::to_string(start_col) +
+           "},\"end\":{\"line\":" + std::to_string(line) + ",\"character\":" + std::to_string(end_col) + "}}";
+}
+
+std::map<std::string, std::string> collect_workspace_files(
+    const std::optional<std::filesystem::path>& workspace_root,
+    const std::unordered_map<std::string, std::string>& docs) {
+    std::map<std::string, std::string> files;
+    if (workspace_root && std::filesystem::is_directory(*workspace_root)) {
+        std::error_code ec;
+        for (auto it = std::filesystem::recursive_directory_iterator(*workspace_root, ec);
+             !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+            const auto& p = it->path();
+            const std::string fname = p.filename().string();
+            if (it->is_directory(ec)) {
+                if (fname == ".git" || fname == ".salus-build" || fname == "build" || fname == "node_modules") {
+                    it.disable_recursion_pending();
+                }
+                continue;
+            }
+            if (p.extension() != ".sal") continue;
+            if (const auto text = salus::cli::read_file(p.string())) {
+                files[path_to_uri(p)] = *text;
+            }
+        }
+    }
+    for (const auto& [u, text] : docs) {
+        if (const auto p = uri_to_path(u)) {
+            const std::string canon = path_to_uri(*p);
+            if (canon != u) files.erase(canon);
+        }
+        files[u] = text;
+    }
+    return files;
+}
+
+std::optional<std::string> find_ident_range_on_line(const std::string& text, int one_based_line,
+                                                    const std::string& name) {
+    if (one_based_line < 1 || name.empty()) return std::nullopt;
+    int cur_line = 1;
+    std::size_t line_start = 0;
+    while (cur_line < one_based_line && line_start < text.size()) {
+        const auto nl = text.find('\n', line_start);
+        if (nl == std::string::npos) return std::nullopt;
+        line_start = nl + 1;
+        ++cur_line;
+    }
+    const auto nl = text.find('\n', line_start);
+    const std::string_view line = std::string_view(text).substr(
+        line_start, nl == std::string::npos ? text.size() - line_start : nl - line_start);
+    std::size_t pos = 0;
+    while ((pos = line.find(name, pos)) != std::string_view::npos) {
+        const bool left_ok = pos == 0 || !is_ident_char(line[pos - 1]);
+        const bool right_ok = pos + name.size() == line.size() || !is_ident_char(line[pos + name.size()]);
+        if (left_ok && right_ok) {
+            return make_range_json(one_based_line - 1, static_cast<int>(pos),
+                                   static_cast<int>(pos + name.size()));
+        }
+        pos += name.size();
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string> find_qualified_member_ranges(const std::string& text, const std::string& alias,
+                                                      const std::string& member) {
+    std::vector<std::string> ranges;
+    const std::string needle = alias + "::" + member;
+    int line_no = 0;
+    std::size_t line_start = 0;
+    while (line_start <= text.size()) {
+        const auto nl = text.find('\n', line_start);
+        const std::string_view line = std::string_view(text).substr(
+            line_start, nl == std::string::npos ? text.size() - line_start : nl - line_start);
+        std::size_t pos = 0;
+        while ((pos = line.find(needle, pos)) != std::string_view::npos) {
+            const bool left_ok = pos == 0 || !is_ident_char(line[pos - 1]);
+            const bool right_ok = pos + needle.size() == line.size() || !is_ident_char(line[pos + needle.size()]);
+            if (left_ok && right_ok) {
+                const int m_start = static_cast<int>(pos + alias.size() + 2);
+                const int m_end = m_start + static_cast<int>(member.size());
+                ranges.push_back(make_range_json(line_no, m_start, m_end));
+            }
+            pos += needle.size();
+        }
+        if (nl == std::string::npos) break;
+        line_start = nl + 1;
+        ++line_no;
+    }
+    return ranges;
+}
+
+std::string build_workspace_symbols(const std::string& query,
+                                    const std::optional<std::filesystem::path>& workspace_root,
+                                    const std::unordered_map<std::string, std::string>& docs) {
+    const std::string q_lower = to_lower_ascii(query);
+    const auto files = collect_workspace_files(workspace_root, docs);
+    std::vector<std::string> results;
+    auto push_sym = [&](const std::string& name, int kind, const std::string& uri, const std::string& text,
+                        salus::Position pos) {
+        if (!q_lower.empty() && to_lower_ascii(name).find(q_lower) == std::string::npos) return;
+        const auto rng = find_ident_range_on_line(text, pos.line, name);
+        const std::string range_json = rng ? *rng
+                                           : make_range_json(std::max(0, pos.line - 1), std::max(0, pos.column - 1),
+                                                             std::max(0, pos.column - 1) + static_cast<int>(name.size()));
+        results.push_back("{\"name\":" + salus::editor::json_quoted(name) +
+                          ",\"kind\":" + std::to_string(kind) +
+                          ",\"location\":{\"uri\":" + salus::editor::json_quoted(uri) +
+                          ",\"range\":" + range_json + "}}");
+    };
+    for (const auto& [uri, text] : files) {
+        try {
+            const salus::Program prog = salus::parse(text);
+            for (const auto& fn : prog.functions) push_sym(fn.name, 12, uri, text, fn.pos);
+            for (const auto& st : prog.structures) push_sym(st.name, st.variants ? 10 : 23, uri, text, st.pos);
+            for (const auto& c : prog.constants) push_sym(c.name, 14, uri, text, c.pos);
+        } catch (...) {
+        }
+    }
+    std::string out = "[";
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        if (i) out.push_back(',');
+        out += results[i];
+    }
+    out.push_back(']');
+    return out;
+}
+
+std::string build_signature_help(const std::string& uri, const std::string& text,
+                                 std::int64_t line_idx, std::int64_t ch_idx) {
+    std::size_t offset = 0;
+    std::int64_t cur_line = 0;
+    while (cur_line < line_idx && offset < text.size()) {
+        if (text[offset++] == '\n') ++cur_line;
+    }
+    offset = std::min(text.size(), offset + static_cast<std::size_t>(std::max<std::int64_t>(0, ch_idx)));
+
+    int depth = 0;
+    int active_param = 0;
+    std::size_t open_paren = std::string::npos;
+    for (std::size_t i = offset; i > 0; --i) {
+        const char c = text[i - 1];
+        if (c == ')') ++depth;
+        else if (c == '(') {
+            if (depth == 0) { open_paren = i - 1; break; }
+            --depth;
+        } else if (c == ',' && depth == 0) {
+            ++active_param;
+        }
+    }
+    if (open_paren == std::string::npos) return "null";
+
+    std::size_t end = open_paren;
+    while (end > 0 && std::isspace(static_cast<unsigned char>(text[end - 1]))) --end;
+    std::size_t start = end;
+    while (start > 0 && is_ident_char(text[start - 1])) --start;
+    if (start == end) return "null";
+    const std::string fn_name = text.substr(start, end - start);
+
+    std::string qualifier;
+    if (start >= 2 && text[start - 1] == ':' && text[start - 2] == ':') {
+        std::size_t q_end = start - 2;
+        std::size_t q_start = q_end;
+        while (q_start > 0 && is_ident_char(text[q_start - 1])) --q_start;
+        qualifier = text.substr(q_start, q_end - q_start);
+    }
+
+    auto format_fn_sig = [&](const salus::Function& fn) -> std::string {
+        std::string label = "fn " + fn.name + "(";
+        std::string params_json = "[";
+        for (std::size_t i = 0; i < fn.params.size(); ++i) {
+            if (i) { label += ", "; params_json.push_back(','); }
+            const std::string plabel = fn.params[i].name + ": " + fn.params[i].type.name;
+            label += plabel;
+            params_json += "{\"label\":" + salus::editor::json_quoted(plabel) + "}";
+        }
+        params_json.push_back(']');
+        label += ")";
+        if (!fn.result.name.empty() && fn.result.name != "void") label += " -> " + fn.result.name;
+        const int clamped = fn.params.empty() ? 0 : std::min<int>(active_param, static_cast<int>(fn.params.size()) - 1);
+        return "{\"signatures\":[{\"label\":" + salus::editor::json_quoted(label) +
+               ",\"parameters\":" + params_json + "}],\"activeSignature\":0,\"activeParameter\":" +
+               std::to_string(clamped) + "}";
+    };
+
+    if (!qualifier.empty()) {
+        const auto aliases = parse_import_aliases(text);
+        if (const auto it = aliases.find(qualifier); it != aliases.end()) {
+            if (const auto file = resolve_imported_module(it->second, module_root_for(uri))) {
+                try {
+                    const salus::Program target = salus::parse(file->text);
+                    for (const auto& fn : target.functions) {
+                        if (fn.exported && fn.name == fn_name) return format_fn_sig(fn);
+                    }
+                } catch (...) {
+                }
+            }
+        }
+        return "null";
+    }
+
+    // Parse current doc (tolerant fallback: strip incomplete current call line if needed)
+    try {
+        const salus::Program prog = salus::parse(text);
+        for (const auto& fn : prog.functions) {
+            if (fn.name == fn_name) return format_fn_sig(fn);
+        }
+    } catch (...) {
+        // Fallback: scan lines for `fn <fn_name>(` signature when file is mid-edit
+        std::size_t pos = 0;
+        const std::string needle = "fn " + fn_name + "(";
+        while ((pos = text.find(needle, pos)) != std::string::npos) {
+            const bool left_ok = pos == 0 || !is_ident_char(text[pos - 1]);
+            if (left_ok) {
+                const auto close_p = text.find(')', pos + needle.size());
+                const auto brace = text.find('{', pos + needle.size());
+                if (close_p != std::string::npos && (brace == std::string::npos || close_p < brace)) {
+                    const std::string param_str = text.substr(pos + needle.size(), close_p - (pos + needle.size()));
+                    std::string ret_str;
+                    if (brace != std::string::npos) {
+                        ret_str = text.substr(close_p + 1, brace - (close_p + 1));
+                        while (!ret_str.empty() && std::isspace(static_cast<unsigned char>(ret_str.back()))) ret_str.pop_back();
+                        while (!ret_str.empty() && std::isspace(static_cast<unsigned char>(ret_str.front()))) ret_str.erase(ret_str.begin());
+                    }
+                    std::string label = "fn " + fn_name + "(" + param_str + ")" + (ret_str.empty() ? "" : " " + ret_str);
+                    std::vector<std::string> plist;
+                    std::size_t ps = 0;
+                    while (ps < param_str.size()) {
+                        const auto comma = param_str.find(',', ps);
+                        std::string item = param_str.substr(ps, comma == std::string::npos ? std::string::npos : comma - ps);
+                        while (!item.empty() && std::isspace(static_cast<unsigned char>(item.front()))) item.erase(item.begin());
+                        while (!item.empty() && std::isspace(static_cast<unsigned char>(item.back()))) item.pop_back();
+                        if (!item.empty()) plist.push_back(item);
+                        if (comma == std::string::npos) break;
+                        ps = comma + 1;
+                    }
+                    std::string params_json = "[";
+                    for (std::size_t i = 0; i < plist.size(); ++i) {
+                        if (i) params_json.push_back(',');
+                        params_json += "{\"label\":" + salus::editor::json_quoted(plist[i]) + "}";
+                    }
+                    params_json.push_back(']');
+                    const int clamped = plist.empty() ? 0 : std::min<int>(active_param, static_cast<int>(plist.size()) - 1);
+                    return "{\"signatures\":[{\"label\":" + salus::editor::json_quoted(label) +
+                           ",\"parameters\":" + params_json + "}],\"activeSignature\":0,\"activeParameter\":" +
+                           std::to_string(clamped) + "}";
+                }
+            }
+            pos += needle.size();
+        }
+    }
+    return "null";
+}
+
+struct CrossFileSymbol {
+    std::string module_name;
+    std::string member_name;
+    std::string decl_uri;
+    std::string decl_range;
+};
+
+std::optional<CrossFileSymbol> resolve_cross_file_symbol(
+    const std::string& uri, const std::string& text, std::int64_t line_idx, std::int64_t ch_idx) {
+    // Case 1: cursor on qualified `<alias>::<member>`
+    if (const auto qual = qualified_ident_at(text, line_idx, ch_idx)) {
+        const auto aliases = parse_import_aliases(text);
+        if (const auto it = aliases.find(qual->first); it != aliases.end()) {
+            if (const auto file = resolve_imported_module(it->second, module_root_for(uri)); file && !file->path.empty()) {
+                try {
+                    const salus::Program target = salus::parse(file->text);
+                    std::optional<salus::Position> found;
+                    for (const auto& fn : target.functions) if (fn.exported && fn.name == qual->second) { found = fn.pos; break; }
+                    if (!found) for (const auto& st : target.structures) if (st.exported && st.name == qual->second) { found = st.pos; break; }
+                    if (!found) for (const auto& c : target.constants) if (c.exported && c.name == qual->second) { found = c.pos; break; }
+                    if (found) {
+                        const auto rng = find_ident_range_on_line(file->text, found->line, qual->second);
+                        if (rng) {
+                            return CrossFileSymbol{it->second, qual->second, path_to_uri(file->path), *rng};
+                        }
+                    }
+                } catch (...) {
+                }
+            }
+        }
+    }
+    // Case 2: cursor on an exported declaration in the current file
+    try {
+        const salus::Program prog = salus::parse(text);
+        if (prog.module_name.empty()) return std::nullopt;
+        const int target_line = static_cast<int>(line_idx) + 1;
+        auto match_decl = [&](const std::string& name, salus::Position pos) -> std::optional<CrossFileSymbol> {
+            if (pos.line != target_line) return std::nullopt;
+            const auto rng = find_ident_range_on_line(text, pos.line, name);
+            if (!rng) return std::nullopt;
+            return CrossFileSymbol{prog.module_name, name, uri, *rng};
+        };
+        for (const auto& fn : prog.functions) {
+            if (fn.exported) if (auto r = match_decl(fn.name, fn.pos)) return r;
+        }
+        for (const auto& st : prog.structures) {
+            if (st.exported) if (auto r = match_decl(st.name, st.pos)) return r;
+        }
+        for (const auto& c : prog.constants) {
+            if (c.exported) if (auto r = match_decl(c.name, c.pos)) return r;
+        }
+    } catch (...) {
+    }
+    return std::nullopt;
+}
+
 std::string inspect_document_json(const std::string& text, const std::optional<std::filesystem::path>& root) {
     std::ostringstream os;
     try {
@@ -636,6 +953,7 @@ void publish_diagnostics(std::ostream& out, const std::string& uri, const std::s
 
 int run_lsp(std::istream& in, std::ostream& out) {
     std::unordered_map<std::string, std::string> docs;
+    std::optional<std::filesystem::path> workspace_root;
     bool shutdown_requested = false;
 
     while (const auto raw = read_lsp_message(in)) {
@@ -647,13 +965,22 @@ int run_lsp(std::istream& in, std::ostream& out) {
         const Json* params = msg->get("params");
 
         if (method == "initialize") {
+            if (params) {
+                if (params->get("rootUri") && params->get("rootUri")->is_string()) {
+                    workspace_root = uri_to_path(params->get("rootUri")->as_string());
+                } else if (params->get("rootPath") && params->get("rootPath")->is_string()) {
+                    workspace_root = std::filesystem::path(params->get("rootPath")->as_string());
+                }
+            }
             const std::string caps =
                 "{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,"
                 "\"definitionProvider\":true,\"referencesProvider\":true,"
                 "\"renameProvider\":{\"prepareProvider\":true},\"codeActionProvider\":true,"
-                "\"documentSymbolProvider\":true,\"documentFormattingProvider\":true,"
+                "\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,"
+                "\"documentFormattingProvider\":true,"
+                "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},"
-                "\"serverInfo\":{\"name\":\"salus-lsp\",\"version\":\"0.3.0\"}}";
+                "\"serverInfo\":{\"name\":\"salus-lsp\",\"version\":\"0.4.0\"}}";
             if (id) send_response(out, *id, caps);
         } else if (method == "shutdown") {
             shutdown_requested = true;
@@ -779,6 +1106,16 @@ int run_lsp(std::istream& in, std::ostream& out) {
                     if (std::holds_alternative<bool>(flag.v)) include_decl = std::get<bool>(flag.v);
                 }
                 if (const auto it = docs.find(uri); it != docs.end()) {
+                    std::vector<std::string> locs;
+                    std::set<std::string> seen_locs;
+                    auto add_loc = [&](const std::string& loc_uri, const std::string& range_json) {
+                        if (range_json.empty()) return;
+                        const std::string key = loc_uri + "|" + range_json;
+                        if (seen_locs.insert(key).second) {
+                            locs.push_back("{\"uri\":" + salus::editor::json_quoted(loc_uri) +
+                                           ",\"range\":" + range_json + "}");
+                        }
+                    };
                     const auto inspected = JsonParser(inspect_document_json(it->second, module_root_for(uri))).parse();
                     if (inspected && inspected->get("occurrences") && inspected->get("symbols")) {
                         const auto& occs = inspected->get("occurrences")->as_array();
@@ -793,17 +1130,12 @@ int run_lsp(std::istream& in, std::ostream& out) {
                             }
                         }
                         if (target_sym) {
-                            std::vector<std::string> locs;
-                            std::set<std::string> seen_ranges;
                             const std::string decl_range =
                                 (*target_sym >= 0 && static_cast<std::size_t>(*target_sym) < syms.size() &&
                                  syms[static_cast<std::size_t>(*target_sym)].get("selectionRange"))
                                     ? json_serialize(*syms[static_cast<std::size_t>(*target_sym)].get("selectionRange"))
                                     : std::string{};
-                            if (include_decl && !decl_range.empty() && seen_ranges.insert(decl_range).second) {
-                                locs.push_back("{\"uri\":" + salus::editor::json_quoted(uri) +
-                                               ",\"range\":" + decl_range + "}");
-                            }
+                            if (include_decl) add_loc(uri, decl_range);
                             for (const auto& occ : occs) {
                                 if (!occ.get("symbol") || !occ.get("symbol")->is_int() ||
                                     occ.get("symbol")->as_int() != *target_sym)
@@ -812,17 +1144,30 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                 if (!rng) continue;
                                 const std::string rs = json_serialize(*rng);
                                 if (!include_decl && rs == decl_range) continue;
-                                if (!seen_ranges.insert(rs).second) continue;
-                                locs.push_back("{\"uri\":" + salus::editor::json_quoted(uri) +
-                                               ",\"range\":" + rs + "}");
+                                add_loc(uri, rs);
                             }
-                            result = "[";
-                            for (std::size_t i = 0; i < locs.size(); ++i) {
-                                if (i) result.push_back(',');
-                                result += locs[i];
-                            }
-                            result.push_back(']');
                         }
+                    }
+                    if (const auto xsym = resolve_cross_file_symbol(uri, it->second, line, ch)) {
+                        if (include_decl) add_loc(xsym->decl_uri, xsym->decl_range);
+                        const auto root = workspace_root ? workspace_root : module_root_for(uri);
+                        for (const auto& [f_uri, f_text] : collect_workspace_files(root, docs)) {
+                            const auto aliases = parse_import_aliases(f_text);
+                            for (const auto& [alias, mod] : aliases) {
+                                if (mod != xsym->module_name) continue;
+                                for (const auto& r : find_qualified_member_ranges(f_text, alias, xsym->member_name)) {
+                                    add_loc(f_uri, r);
+                                }
+                            }
+                        }
+                    }
+                    if (!locs.empty()) {
+                        result = "[";
+                        for (std::size_t i = 0; i < locs.size(); ++i) {
+                            if (i) result.push_back(',');
+                            result += locs[i];
+                        }
+                        result.push_back(']');
                     }
                 }
             }
@@ -871,6 +1216,17 @@ int run_lsp(std::istream& in, std::ostream& out) {
                 const auto ch = pos->get("character") ? pos->get("character")->as_int() : 0;
                 if (valid_ident) {
                     if (const auto it = docs.find(uri); it != docs.end()) {
+                        std::map<std::string, std::vector<std::string>> edits_by_uri;
+                        std::set<std::string> seen;
+                        auto push_edit = [&](const std::string& edit_uri, const std::string& range_json) {
+                            if (range_json.empty()) return;
+                            const std::string key = edit_uri + "|" + range_json;
+                            if (seen.insert(key).second) {
+                                edits_by_uri[edit_uri].push_back(
+                                    "{\"range\":" + range_json + ",\"newText\":" +
+                                    salus::editor::json_quoted(new_name) + "}");
+                            }
+                        };
                         const auto inspected = JsonParser(inspect_document_json(it->second, module_root_for(uri))).parse();
                         if (inspected && inspected->get("occurrences") && inspected->get("symbols")) {
                             const auto& occs = inspected->get("occurrences")->as_array();
@@ -885,34 +1241,46 @@ int run_lsp(std::istream& in, std::ostream& out) {
                                 }
                             }
                             if (target_sym) {
-                                std::vector<std::string> edits;
-                                std::set<std::string> seen;
-                                auto push_edit = [&](const std::string& range_json) {
-                                    if (!range_json.empty() && seen.insert(range_json).second) {
-                                        edits.push_back("{\"range\":" + range_json + ",\"newText\":" +
-                                                        salus::editor::json_quoted(new_name) + "}");
-                                    }
-                                };
                                 if (*target_sym >= 0 && static_cast<std::size_t>(*target_sym) < syms.size() &&
                                     syms[static_cast<std::size_t>(*target_sym)].get("selectionRange")) {
-                                    push_edit(json_serialize(*syms[static_cast<std::size_t>(*target_sym)].get("selectionRange")));
+                                    push_edit(uri, json_serialize(*syms[static_cast<std::size_t>(*target_sym)].get("selectionRange")));
                                 }
                                 for (const auto& occ : occs) {
                                     if (!occ.get("symbol") || !occ.get("symbol")->is_int() ||
                                         occ.get("symbol")->as_int() != *target_sym)
                                         continue;
-                                    if (const auto* rng = occ.get("range")) push_edit(json_serialize(*rng));
-                                }
-                                if (!edits.empty()) {
-                                    std::string arr = "[";
-                                    for (std::size_t i = 0; i < edits.size(); ++i) {
-                                        if (i) arr.push_back(',');
-                                        arr += edits[i];
-                                    }
-                                    arr.push_back(']');
-                                    result = "{\"changes\":{" + salus::editor::json_quoted(uri) + ":" + arr + "}}";
+                                    if (const auto* rng = occ.get("range")) push_edit(uri, json_serialize(*rng));
                                 }
                             }
+                        }
+                        if (const auto xsym = resolve_cross_file_symbol(uri, it->second, line, ch)) {
+                            push_edit(xsym->decl_uri, xsym->decl_range);
+                            const auto root = workspace_root ? workspace_root : module_root_for(uri);
+                            for (const auto& [f_uri, f_text] : collect_workspace_files(root, docs)) {
+                                const auto aliases = parse_import_aliases(f_text);
+                                for (const auto& [alias, mod] : aliases) {
+                                    if (mod != xsym->module_name) continue;
+                                    for (const auto& r : find_qualified_member_ranges(f_text, alias, xsym->member_name)) {
+                                        push_edit(f_uri, r);
+                                    }
+                                }
+                            }
+                        }
+                        if (!edits_by_uri.empty()) {
+                            std::string changes = "{";
+                            bool first_uri = true;
+                            for (const auto& [e_uri, list] : edits_by_uri) {
+                                if (!first_uri) changes.push_back(',');
+                                first_uri = false;
+                                changes += salus::editor::json_quoted(e_uri) + ":[";
+                                for (std::size_t i = 0; i < list.size(); ++i) {
+                                    if (i) changes.push_back(',');
+                                    changes += list[i];
+                                }
+                                changes.push_back(']');
+                            }
+                            changes.push_back('}');
+                            result = "{\"changes\":" + changes + "}";
                         }
                     }
                 }
@@ -962,6 +1330,23 @@ int run_lsp(std::istream& in, std::ostream& out) {
                         result += actions[i];
                     }
                     result.push_back(']');
+                }
+            }
+            send_response(out, *id, result);
+        } else if (method == "workspace/symbol" && id) {
+            const std::string query = (params && params->get("query")) ? params->get("query")->as_string() : "";
+            send_response(out, *id, build_workspace_symbols(query, workspace_root, docs));
+        } else if (method == "textDocument/signatureHelp" && id) {
+            std::string result = "null";
+            if (params && params->get("textDocument") && params->get("position")) {
+                const std::string uri = params->get("textDocument")->get("uri")
+                                            ? params->get("textDocument")->get("uri")->as_string()
+                                            : "";
+                const auto* pos = params->get("position");
+                const auto line = pos->get("line") ? pos->get("line")->as_int() : 0;
+                const auto ch = pos->get("character") ? pos->get("character")->as_int() : 0;
+                if (const auto it = docs.find(uri); it != docs.end()) {
+                    result = build_signature_help(uri, it->second, line, ch);
                 }
             }
             send_response(out, *id, result);

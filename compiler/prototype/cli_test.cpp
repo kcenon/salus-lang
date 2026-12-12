@@ -8,6 +8,9 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <set>
 #include <sstream>
@@ -24,8 +27,48 @@ struct Options {
     std::optional<std::string> verifies;
     std::optional<std::string> root; // 프로젝트의 모듈 뿌리다. 없으면 범위로 받은 디렉터리나 파일의 디렉터리를 쓴다.
     std::optional<std::string> project; // --project로 받은 .salproj다. 범위는 넓히지 않고 모듈 뿌리만 정한다.
+    std::optional<std::string> junit;
     bool list = false, json = false;
 };
+
+bool glob_match(std::string_view pattern, std::string_view text) {
+    if (pattern.find('*') == std::string_view::npos && pattern.find('?') == std::string_view::npos) {
+        return pattern == text;
+    }
+    std::size_t p = 0, t = 0, star = std::string_view::npos, match = 0;
+    while (t < text.size()) {
+        if (p < pattern.size() && (pattern[p] == '?' || pattern[p] == text[t])) {
+            ++p;
+            ++t;
+        } else if (p < pattern.size() && pattern[p] == '*') {
+            star = p++;
+            match = t;
+        } else if (star != std::string_view::npos) {
+            p = star + 1;
+            t = ++match;
+        } else {
+            return false;
+        }
+    }
+    while (p < pattern.size() && pattern[p] == '*') ++p;
+    return p == pattern.size();
+}
+
+std::string xml_escape(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (const char c : s) {
+        switch (c) {
+        case '&': out += "&amp;"; break;
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '"': out += "&quot;"; break;
+        case '\'': out += "&apos;"; break;
+        default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
 
 Options options(int argc, char** argv) {
     Options opts;
@@ -46,6 +89,9 @@ Options options(int argc, char** argv) {
         } else if (arg == "--project" && !opts.project && i + 1 < argc) {
             opts.project = argv[++i];
             if (!project::is_manifest(*opts.project)) throw std::runtime_error("--project expects a .salproj file");
+        } else if ((arg.starts_with("--junit=") || (arg == "--junit" && i + 1 < argc)) && !opts.junit) {
+            opts.junit = arg == "--junit" ? argv[++i] : arg.substr(8);
+            if (opts.junit->empty()) throw std::runtime_error("--junit needs an output file path");
         } else if ((arg.starts_with("--engines=") || (arg == "--engines" && i + 1 < argc)) && !engine_set) {
             opts.engines = arg == "--engines" ? argv[++i] : arg.substr(10);
             if (opts.engines != "ast" && opts.engines != "mir" && opts.engines != "native" && opts.engines != "both")
@@ -66,6 +112,7 @@ struct Case {
     std::optional<Diagnostic> failure;
     std::set<std::string> verifies;
     std::string failure_file; // 실패 위치가 가져온 모듈에 있을 때 그 파일이며, 그 밖에는 비어 있다.
+    double duration_sec = 0.0;
 };
 
 struct Report {
@@ -191,10 +238,20 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
     for (std::size_t i = 0; i < program.functions.size(); ++i) {
         const auto& fn = program.functions[i];
         if (fn.pos.file != 0) break; // 시작 소스의 함수가 먼저 온다.
-        if (!fn.is_test || (!opts.filters.empty() && !opts.filters.contains(fn.name))) continue;
+        if (!fn.is_test) continue;
+        if (!opts.filters.empty()) {
+            bool filter_hit = false;
+            for (const auto& pat : opts.filters) {
+                if (glob_match(pat, fn.name)) {
+                    matched.insert(pat);
+                    filter_hit = true;
+                }
+            }
+            if (!filter_hit) continue;
+        }
         if (opts.verifies && !fn.trace.verifies.contains(*opts.verifies)) continue;
-        matched.insert(fn.name);
-        Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, {}};
+        if (opts.filters.empty()) matched.insert(fn.name);
+        Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, {}, 0.0};
         if (!opts.list) {
             analysis.main = &fn;
             if (opts.engines != "ast") {
@@ -204,7 +261,10 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
                 }
                 module->entry = i; // 최상위 함수는 MIR에서 소스 순서를 유지한다.
             }
+            const auto t0 = std::chrono::steady_clock::now();
             exercise(test, analysis, module ? &*module : nullptr, opts.engines, driver, input, files);
+            const auto t1 = std::chrono::steady_clock::now();
+            test.duration_sec = std::chrono::duration<double>(t1 - t0).count();
             if (test.failure) report.exit_code = std::max(1, report.exit_code);
         }
         report.cases.push_back(std::move(test));
@@ -219,7 +279,45 @@ void json_issue(const Diagnostic& d) {
     std::cout << ",\"code\":" << json_quoted(d.code) << ",\"message\":" << json_quoted(d.message);
 }
 
+void write_junit(const Report& report, const Options& opts) {
+    if (!opts.junit) return;
+    std::ofstream out(*opts.junit, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("cannot write JUnit report: " + *opts.junit);
+    std::size_t failures = 0;
+    double total_time = 0.0;
+    for (const auto& t : report.cases) {
+        if (t.failure) ++failures;
+        total_time += t.duration_sec;
+    }
+    out << std::fixed << std::setprecision(6);
+    out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        << "<testsuites>\n"
+        << "  <testsuite name=\"" << xml_escape(opts.target) << "\" tests=\"" << report.cases.size()
+        << "\" failures=\"" << failures << "\" errors=\"" << report.errors.size()
+        << "\" time=\"" << total_time << "\">\n";
+    for (const auto& t : report.cases) {
+        out << "    <testcase classname=\"" << xml_escape(t.file) << "\" name=\"" << xml_escape(t.name)
+            << "\" time=\"" << t.duration_sec << "\"";
+        if (t.failure) {
+            out << ">\n      <failure type=\"" << xml_escape(t.failure->code)
+                << "\" message=\"" << xml_escape(t.failure->message) << "\">"
+                << xml_escape(diagnostic_line(t.failure_file.empty() ? t.file : t.failure_file, *t.failure))
+                << "</failure>\n    </testcase>\n";
+        } else {
+            out << "/>\n";
+        }
+    }
+    for (const auto& [file, d] : report.errors) {
+        out << "    <testcase classname=\"" << xml_escape(file) << "\" name=\"&lt;load-error&gt;\" time=\"0.000000\">\n"
+            << "      <error type=\"" << xml_escape(d.code) << "\" message=\"" << xml_escape(d.message) << "\">"
+            << xml_escape(diagnostic_line(file, d)) << "</error>\n"
+            << "    </testcase>\n";
+    }
+    out << "  </testsuite>\n</testsuites>\n";
+}
+
 void print(const Report& report, const Options& opts) {
+    write_junit(report, opts);
     if (opts.json) {
         std::cout << "{\"salusTests\":1,\"engines\":" << json_quoted(opts.engines) << ",\"cases\":[";
         bool comma = false;
