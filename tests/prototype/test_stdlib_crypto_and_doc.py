@@ -243,6 +243,36 @@ fn main() -> i32 {{
             self.assertEqual(nat.returncode, 0, f"native failed (rc={nat.returncode}):\n{nat.stderr}")
             self.assertEqual(nat.stdout.strip(), "ok")
 
+    def test_crypto_binary_safe_with_embedded_nul(self) -> None:
+        src = """module nul_crypto_test;
+import salus.crypto;
+
+fn main() -> i32 {
+    let a: str = "tok\\0AAA";
+    let b: str = "tok\\0BBB";
+    if crypto::constant_time_eq(a, b) { return 1; }
+    if !crypto::constant_time_eq(a, "tok\\0AAA") { return 2; }
+    if crypto::blake2b_hex(a) == crypto::blake2b_hex(b) { return 3; }
+    if crypto::sha256_hex(a) == crypto::sha256_hex(b) { return 4; }
+    if crypto::hmac_blake2b_hex("k\\01", a) == crypto::hmac_blake2b_hex("k\\02", a) { return 5; }
+    if crypto::hmac_blake2b_hex("key", a) == crypto::hmac_blake2b_hex("key", b) { return 6; }
+    if crypto::hmac_sha256_hex("k\\01", a) == crypto::hmac_sha256_hex("k\\02", a) { return 7; }
+    if crypto::hmac_sha256_hex("key", a) == crypto::hmac_sha256_hex("key", b) { return 8; }
+    io::println("ok");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            prog = tmp_path / "nul_crypto.sal"
+            exe = tmp_path / "nul_crypto"
+            prog.write_text(src, encoding="utf-8")
+            bld = subprocess.run([str(SALUS), "build", "-o", str(exe), str(prog)], capture_output=True, text=True)
+            self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stderr}")
+            nat = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(nat.returncode, 0, f"native failed (rc={nat.returncode}):\n{nat.stderr}")
+            self.assertEqual(nat.stdout.strip(), "ok")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

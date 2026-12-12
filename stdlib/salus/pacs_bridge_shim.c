@@ -5,9 +5,14 @@
  * Little Endian elements), preserving ISO_IR 192 (UTF-8 Korean) and ISO 2022 IR 149 tags.
  */
 
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "../../runtime/abi/salus_rt_pacs.h"
 
 #include <ctype.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,14 +33,23 @@ typedef struct {
 
 typedef struct {
     int in_use;
+    uint32_t gen;
     DicomTag tags[MAX_TAGS_PER_DS];
 } DicomDataset;
 
 static DicomDataset g_ds[MAX_DATASETS];
+static pthread_mutex_t g_pacs_mu = PTHREAD_MUTEX_INITIALIZER;
 
-static DicomDataset* get_ds(int32_t handle) {
-    if (handle < 1 || handle > MAX_DATASETS) return NULL;
-    return g_ds[handle - 1].in_use ? &g_ds[handle - 1] : NULL;
+static int32_t encode_pacs_handle(int idx, uint32_t gen) {
+    return (int32_t)(((gen & 0x7FFFFFu) << 8) | (uint32_t)(idx + 1));
+}
+
+static DicomDataset* get_ds_locked(int32_t handle) {
+    if (handle < 1) return NULL;
+    int idx = (handle & 0xFF) - 1;
+    uint32_t gen = ((uint32_t)handle) >> 8;
+    if (idx < 0 || idx >= MAX_DATASETS || gen == 0) return NULL;
+    return (g_ds[idx].in_use && g_ds[idx].gen == gen) ? &g_ds[idx] : NULL;
 }
 
 static int parse_tag_hex(const char* tag_hex, uint16_t* out_g, uint16_t* out_e, char out_norm[9]) {
@@ -56,22 +70,7 @@ const char* salus_rt_pacs_backend_name(void) {
     return "standalone-dicom";
 }
 
-int32_t salus_rt_dicom_new(void) {
-    for (int i = 0; i < MAX_DATASETS; ++i) {
-        if (!g_ds[i].in_use) {
-            memset(&g_ds[i], 0, sizeof(g_ds[i]));
-            g_ds[i].in_use = 1;
-            int32_t h = i + 1;
-            salus_rt_dicom_set_tag(h, "00080005", "CS", "ISO_IR 192");
-            return h;
-        }
-    }
-    return SALUS_PACS_ERR_FULL;
-}
-
-int32_t salus_rt_dicom_set_tag(int32_t handle, const char* tag_hex, const char* vr, const char* value) {
-    DicomDataset* ds = get_ds(handle);
-    if (!ds) return SALUS_PACS_ERR_NOT_FOUND;
+static int32_t set_tag_locked(DicomDataset* ds, const char* tag_hex, const char* vr, const char* value) {
     if (!tag_hex || !vr || !value || strlen(vr) != 2) return SALUS_PACS_ERR_INVALID;
     uint16_t g = 0, e = 0;
     char norm[9];
@@ -99,18 +98,51 @@ int32_t salus_rt_dicom_set_tag(int32_t handle, const char* tag_hex, const char* 
     return SALUS_PACS_ERR_FULL;
 }
 
+int32_t salus_rt_dicom_new(void) {
+    pthread_mutex_lock(&g_pacs_mu);
+    for (int i = 0; i < MAX_DATASETS; ++i) {
+        if (!g_ds[i].in_use) {
+            uint32_t next_gen = (g_ds[i].gen & 0x7FFFFFu) + 1u;
+            if (next_gen == 0 || next_gen > 0x7FFFFFu) next_gen = 1u;
+            memset(&g_ds[i], 0, sizeof(g_ds[i]));
+            g_ds[i].in_use = 1;
+            g_ds[i].gen = next_gen;
+            set_tag_locked(&g_ds[i], "00080005", "CS", "ISO_IR 192");
+            int32_t h = encode_pacs_handle(i, next_gen);
+            pthread_mutex_unlock(&g_pacs_mu);
+            return h;
+        }
+    }
+    pthread_mutex_unlock(&g_pacs_mu);
+    return SALUS_PACS_ERR_FULL;
+}
+
+int32_t salus_rt_dicom_set_tag(int32_t handle, const char* tag_hex, const char* vr, const char* value) {
+    pthread_mutex_lock(&g_pacs_mu);
+    DicomDataset* ds = get_ds_locked(handle);
+    int32_t rc = ds ? set_tag_locked(ds, tag_hex, vr, value) : SALUS_PACS_ERR_NOT_FOUND;
+    pthread_mutex_unlock(&g_pacs_mu);
+    return rc;
+}
+
 const char* salus_rt_dicom_get_tag(int32_t handle, const char* tag_hex) {
-    DicomDataset* ds = get_ds(handle);
-    if (!ds || !tag_hex) return "";
+    if (!tag_hex) return "";
     uint16_t g = 0, e = 0;
     char norm[9];
     if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return "";
-    for (int i = 0; i < MAX_TAGS_PER_DS; ++i) {
-        if (ds->tags[i].in_use && ds->tags[i].group == g && ds->tags[i].elem == e) {
-            return ds->tags[i].value;
+    pthread_mutex_lock(&g_pacs_mu);
+    DicomDataset* ds = get_ds_locked(handle);
+    const char* result = "";
+    if (ds) {
+        for (int i = 0; i < MAX_TAGS_PER_DS; ++i) {
+            if (ds->tags[i].in_use && ds->tags[i].group == g && ds->tags[i].elem == e) {
+                result = ds->tags[i].value;
+                break;
+            }
         }
     }
-    return "";
+    pthread_mutex_unlock(&g_pacs_mu);
+    return result;
 }
 
 static void write_le16(FILE* fp, uint16_t v) {
@@ -126,12 +158,19 @@ static int read_le16(FILE* fp, uint16_t* out) {
 }
 
 int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
-    DicomDataset* ds = get_ds(handle);
-    if (!ds) return SALUS_PACS_ERR_NOT_FOUND;
     if (!path || path[0] == '\0') return SALUS_PACS_ERR_INVALID;
+    pthread_mutex_lock(&g_pacs_mu);
+    DicomDataset* ds = get_ds_locked(handle);
+    if (!ds) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
 
     FILE* fp = fopen(path, "wb");
-    if (!fp) return SALUS_PACS_ERR_IO;
+    if (!fp) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_IO;
+    }
 
     /* 128-byte zero preamble + "DICM" magic (DICOM PS3.10 Section 7.1). */
     uint8_t preamble[128];
@@ -154,6 +193,7 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
         }
     }
     fclose(fp);
+    pthread_mutex_unlock(&g_pacs_mu);
     return SALUS_PACS_OK;
 }
 
@@ -219,8 +259,12 @@ static void scrub_tag(DicomDataset* ds, uint16_t g, uint16_t e, const char* repl
 }
 
 int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
-    DicomDataset* ds = get_ds(handle);
-    if (!ds) return SALUS_PACS_ERR_NOT_FOUND;
+    pthread_mutex_lock(&g_pacs_mu);
+    DicomDataset* ds = get_ds_locked(handle);
+    if (!ds) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
     scrub_tag(ds, 0x0010, 0x0010, "ANONYMIZED"); /* PatientName */
     scrub_tag(ds, 0x0010, 0x0020, "ANON-ID");    /* PatientID */
     scrub_tag(ds, 0x0010, 0x0030, "");           /* PatientBirthDate */
@@ -237,15 +281,23 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
     scrub_tag(ds, 0x0008, 0x1048, "");           /* PhysiciansOfRecord */
     scrub_tag(ds, 0x0008, 0x1050, "");           /* PerformingPhysicianName */
     scrub_tag(ds, 0x0008, 0x1070, "");           /* OperatorsName */
-    salus_rt_dicom_set_tag(handle, "00120062", "CS", "YES");
-    salus_rt_dicom_set_tag(handle, "00120063", "LO", "SALUS-DEID-BASIC-SUBSET");
+    set_tag_locked(ds, "00120062", "CS", "YES");
+    set_tag_locked(ds, "00120063", "LO", "SALUS-DEID-BASIC-SUBSET");
+    pthread_mutex_unlock(&g_pacs_mu);
     return SALUS_PACS_OK;
 }
 
 int32_t salus_rt_dicom_free(int32_t handle) {
-    DicomDataset* ds = get_ds(handle);
-    if (!ds) return SALUS_PACS_ERR_NOT_FOUND;
+    pthread_mutex_lock(&g_pacs_mu);
+    DicomDataset* ds = get_ds_locked(handle);
+    if (!ds) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    uint32_t prev_gen = ds->gen;
     memset(ds, 0, sizeof(*ds));
+    ds->gen = prev_gen;
+    pthread_mutex_unlock(&g_pacs_mu);
     return SALUS_PACS_OK;
 }
 
@@ -296,8 +348,6 @@ static const char* find_hl7_segment(const char* msg, const char* prefix) {
 }
 
 int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_handle) {
-    DicomDataset* ds = get_ds(dst_dicom_handle);
-    if (!ds) return SALUS_PACS_ERR_NOT_FOUND;
     const char* msh = find_hl7_segment(hl7_orm, "MSH");
     if (!hl7_orm || !msh || msh[3] == '\0' || msh[3] == '\r' || msh[3] == '\n') {
         return SALUS_PACS_ERR_INVALID;
@@ -332,13 +382,20 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         return SALUS_PACS_ERR_INVALID;
     }
 
-    salus_rt_dicom_set_tag(dst_dicom_handle, "00080005", "CS", "ISO_IR 192");
-    salus_rt_dicom_set_tag(dst_dicom_handle, "00100020", "LO", pat_id);
-    salus_rt_dicom_set_tag(dst_dicom_handle, "00100010", "PN", pat_name);
-    salus_rt_dicom_set_tag(dst_dicom_handle, "00080050", "SH", accession);
-    if (modality[0] != '\0') {
-        salus_rt_dicom_set_tag(dst_dicom_handle, "00080060", "CS", modality);
+    pthread_mutex_lock(&g_pacs_mu);
+    DicomDataset* ds = get_ds_locked(dst_dicom_handle);
+    if (!ds) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_NOT_FOUND;
     }
+    set_tag_locked(ds, "00080005", "CS", "ISO_IR 192");
+    set_tag_locked(ds, "00100020", "LO", pat_id);
+    set_tag_locked(ds, "00100010", "PN", pat_name);
+    set_tag_locked(ds, "00080050", "SH", accession);
+    if (modality[0] != '\0') {
+        set_tag_locked(ds, "00080060", "CS", modality);
+    }
+    pthread_mutex_unlock(&g_pacs_mu);
     return SALUS_PACS_OK;
 }
 

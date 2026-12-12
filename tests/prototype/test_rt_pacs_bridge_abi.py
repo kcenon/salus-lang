@@ -85,6 +85,13 @@ export fn main() -> i32 {
     if dicom::get_tag(ds3, "00080060") != "" { return 37; }
     if dicom::free_dataset(ds3) != 0 { return 35; }
 
+    // 3c. Q5 generational handle ABA protection: closed handle must not alias a newly allocated slot.
+    let ds_reused: i32 = dicom::new_dataset();
+    if ds_reused < 1 { return 38; }
+    if ds_reused == ds3 { return 39; }
+    if dicom::set_tag(ds3, "00100020", "LO", "STALE") != -2 { return 40; }
+    if dicom::free_dataset(ds_reused) != 0 { return 41; }
+
     // 4. Non-DICOM file must fail closed with SALUS_PACS_ERR_BAD_DICM (-3).
     let _w: i32 = fs::write_text(bad_path, "not a dicom file");
     if dicom::read_part10(bad_path) != -3 { return 28; }
