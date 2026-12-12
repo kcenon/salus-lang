@@ -34,6 +34,28 @@ fn main() -> i32 {
     if crypto::constant_time_eq(mac1, mac3) { return 5; }
     if crypto::constant_time_eq("abc", "abcd") { return 6; }
 
+    // FIPS 180-4 SHA-256 official test vectors
+    let sha_empty: str = crypto::sha256_hex("");
+    if sha_empty != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" { return 7; }
+    let sha_abc: str = crypto::sha256_hex("abc");
+    if sha_abc != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" { return 8; }
+
+    // RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
+    let hmac_sha: str = crypto::hmac_sha256_hex("Jefe", "what do ya want for nothing?");
+    if hmac_sha != "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843" { return 9; }
+
+    let r1: str = crypto::random_bytes_hex(16);
+    let r2: str = crypto::random_bytes_hex(16);
+    if text::byte_len(r1) != 32 || text::byte_len(r2) != 32 { return 10; }
+    if r1 == r2 { return 11; }
+
+    let u1: str = crypto::uuid_v4();
+    let u2: str = crypto::uuid_v4();
+    if text::byte_len(u1) != 36 || text::byte_len(u2) != 36 { return 12; }
+    if text::byte_at(u1, 8) != 45 || text::byte_at(u1, 13) != 45 { return 13; }
+    if text::byte_at(u1, 14) != 52 { return 14; } // '4'
+    if u1 == u2 { return 15; }
+
     io::println("ok");
     return 0;
 }
@@ -59,7 +81,18 @@ fn main() -> i32 {
         mod = data["modules"][0]
         self.assertEqual(mod["module"], "salus.crypto")
         names = [it["name"] for it in mod["items"]]
-        self.assertEqual(names, ["blake2b_hex", "hmac_blake2b_hex", "constant_time_eq"])
+        self.assertEqual(
+            names,
+            [
+                "blake2b_hex",
+                "hmac_blake2b_hex",
+                "constant_time_eq",
+                "sha256_hex",
+                "hmac_sha256_hex",
+                "random_bytes_hex",
+                "uuid_v4",
+            ],
+        )
         self.assertIn("256-bit", mod["items"][0]["doc"])
 
         doc_md = subprocess.run([str(SALUS), "doc", "--markdown", str(crypto_sal)], capture_output=True, text=True)
@@ -85,6 +118,76 @@ fn main() -> i32 {
             item_names = {it["name"] for it in items}
             self.assertEqual(item_names, {"LIMIT", "Item"})
             self.assertNotIn("hidden", item_names)
+
+    def test_salus_json_fs_http_three_engines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            data_file = tmp_path / "notes.txt"
+            src = f"""\
+module stdlib_o3;
+
+import salus.json;
+import salus.fs;
+import salus.http;
+
+fn main() -> i32 {{
+    // 1) JSON array traversal & builder round-trip
+    let doc: str = "{{\\"items\\":[{{\\"id\\":\\"P-1\\",\\"score\\":10}},{{\\"id\\":\\"P-2\\",\\"score\\":20}}]}}";
+    if !json::is_valid(doc) {{ return 1; }}
+    if json::array_len(doc, "items") != 2 {{ return 2; }}
+    if json::get_str(doc, "items.0.id") != "P-1" {{ return 3; }}
+    if json::get_i64(doc, "items.1.score") != 20 {{ return 4; }}
+
+    let built: str = json::object3(
+        json::kv_str("resourceType", "Patient"),
+        json::kv_i64("version", 4),
+        json::kv_bool("active", true)
+    );
+    if !json::is_valid(built) {{ return 5; }}
+    if json::get_str(built, "resourceType") != "Patient" {{ return 6; }}
+    if json::get_i64(built, "version") != 4 {{ return 7; }}
+
+    // 2) FS path helpers + read_text_auto + append_text
+    if fs::path_join("/var/log", "salus.log") != "/var/log/salus.log" {{ return 8; }}
+    if fs::path_join("/var/log/", "salus.log") != "/var/log/salus.log" {{ return 9; }}
+    if fs::basename("/var/log/salus.log") != "salus.log" {{ return 10; }}
+    if fs::dirname("/var/log/salus.log") != "/var/log" {{ return 11; }}
+    if fs::dirname("salus.log") != "." {{ return 12; }}
+
+    let path: str = "{data_file.as_posix()}";
+    let _ = fs::write_text(path, "line1\\n");
+    let _ = fs::append_text(path, "line2\\n");
+    let content: str = fs::read_text_auto(path);
+    if content != "line1\\nline2\\n" {{ return 13; }}
+
+    // 3) HTTP request parser & response formatter
+    let req: str = "POST /fhir/Patient HTTP/1.1\\r\\nHost: clinic.local\\r\\nContent-Type: application/fhir+json\\r\\n\\r\\n{{\\"ok\\":true}}";
+    if http::parse_method(req) != "POST" {{ return 14; }}
+    if http::parse_path(req) != "/fhir/Patient" {{ return 15; }}
+    if http::parse_header(req, "Host") != "clinic.local" {{ return 16; }}
+    if http::parse_header(req, "Content-Type") != "application/fhir+json" {{ return 17; }}
+    if http::parse_body(req) != "{{\\"ok\\":true}}" {{ return 18; }}
+
+    let resp: str = http::format_response(200, "OK", "application/json", built);
+    if !text::starts_with(resp, "HTTP/1.1 200 OK\\r\\n") {{ return 19; }}
+    if http::parse_body(resp) != built {{ return 20; }}
+
+    io::println("ok");
+    return 0;
+}}
+"""
+            prog = tmp_path / "o3_test.sal"
+            exe = tmp_path / "o3_test"
+            prog.write_text(src, encoding="utf-8")
+
+            ast = subprocess.run([str(SALUS), "run", "--engine", "ast", str(prog)], capture_output=True, text=True)
+            mir = subprocess.run([str(SALUS), "run", "--engine", "mir", str(prog)], capture_output=True, text=True)
+            bld = subprocess.run([str(SALUS), "build", "-o", str(exe), str(prog)], capture_output=True, text=True)
+            self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stderr}")
+            nat = subprocess.run([str(exe)], capture_output=True, text=True)
+            for label, res in (("ast", ast), ("mir", mir), ("native", nat)):
+                self.assertEqual(res.returncode, 0, f"{label} failed:\n{res.stderr}")
+                self.assertEqual(res.stdout.strip(), "ok", f"{label} stdout mismatch: {res.stdout!r}")
 
 
 if __name__ == "__main__":

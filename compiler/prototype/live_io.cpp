@@ -912,12 +912,24 @@ const Value* lookup_path(const Value& root, std::string_view path) {
     if (path.empty()) return nullptr;
     const Value* cur = &root;
     while (!path.empty()) {
-        if (cur->type != Value::Type::Object) return nullptr;
         const auto dot = path.find('.');
         const auto seg = dot == std::string_view::npos ? path : path.substr(0, dot);
-        const auto it = cur->obj.find(std::string(seg));
-        if (it == cur->obj.end()) return nullptr;
-        cur = &it->second;
+        if (cur->type == Value::Type::Object) {
+            const auto it = cur->obj.find(std::string(seg));
+            if (it == cur->obj.end()) return nullptr;
+            cur = &it->second;
+        } else if (cur->type == Value::Type::Array) {
+            if (seg.empty()) return nullptr;
+            std::size_t idx = 0;
+            for (const char ch : seg) {
+                if (ch < '0' || ch > '9') return nullptr;
+                idx = idx * 10 + static_cast<std::size_t>(ch - '0');
+                if (idx >= cur->arr.size()) return nullptr;
+            }
+            cur = &cur->arr[idx];
+        } else {
+            return nullptr;
+        }
         if (dot == std::string_view::npos) break;
         path.remove_prefix(dot + 1);
     }
