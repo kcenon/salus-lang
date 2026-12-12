@@ -1,11 +1,11 @@
-# Salus Safety Manual (v1, IEC 62304 Class A/B)
+# Salus Safety Manual (Pre-Qualification Draft, Target: IEC 62304 Class A/B)
 
-This Safety Manual defines the validated scope, trusted computing base, known limitations, tool qualification procedures, and product-manufacturer responsibilities for building IEC 62304 Class A and Class B medical software with Salus (`#71`).
+> **Status**: Salus is currently a pre-qualification prototype toolchain. It has **not** completed formal IEC 62304 / ISO 13485 tool qualification, and no claim of regulatory compliance is made (see `docs/guide/faq.md`). This document defines the **intended** target scope, trusted computing base, known limitations, and product-manufacturer responsibilities for organizations evaluating or qualifying Salus.
 
-## 1. Applicable Scope and Safety Classes
+## 1. Target Scope and Safety Classes
 
-- **Supported**: IEC 62304 Class A and Class B medical software on the approved v1 target (`x86_64-unknown-linux-gnu`, plus validated cross-target builds where target runtime verification is executed).
-- **Out of Scope (v1)**: IEC 62304 Class C / hard real-time / allocation-free embedded targets (`#84`, `#86`), wasm32 web viewers (`#81`), 3D rendering (`#80`), and GUI frameworks (`#79`).
+- **Target Scope (Pre-Qualification)**: Intended to support development of IEC 62304 Class A and Class B medical software on `x86_64-unknown-linux-gnu` once independently validated and qualified by the product manufacturer.
+- **Out of Scope**: IEC 62304 Class C / hard real-time / allocation-free embedded targets (`#84`, `#86`), wasm32 web viewers (`#81`), 3D rendering (`#80`), and GUI frameworks (`#79`).
 
 ## 2. Trusted Computing Base (TCB) and Profile Enforcement
 
@@ -18,7 +18,7 @@ This Safety Manual defines the validated scope, trusted computing base, known li
 ## 3. Known Limitations and Residual Usability Risks
 
 - **Formative usability evaluation**: Per the 2026-12-06 roadmap decision (`docs/08-roadmap.md` 8.15 #19), representative-user formative evaluation of the quarantine reconciliation CLI is recorded as "not measured". Product manufacturers deploying the reconciliation CLI MUST review and mitigate residual use-error risks documented in `usability/handoff.json` within their own IEC 62366 usability engineering file.
-- **External SOUP**: TLS (`rustls-0.23`), AEAD (`monocypher`), and host OS libraries are tracked as SOUP in `sbom.cdx.json` with 90-day review cadence and 72-hour advisory SLA (`SECURITY.md`).
+- **External SOUP**: TLS (`OpenSSL`), SQLite (`libsqlite3`), AEAD/hashing (`monocypher`), optional `kcenon` C++ runtime libraries, and host OS libraries are tracked as SOUP in `sbom.cdx.json` with 90-day review cadence and 72-hour advisory SLA (`SECURITY.md`).
 
 ## 4. Tool Qualification Kit Execution (`#71`, `#27`)
 

@@ -63,19 +63,23 @@ jobs:
             python3 -IB "$suite" -v
           done
 
-      - name: Compile standalone C shims with ASan/UBSan and -Werror
+      - name: Build and run standalone C shims under ASan/UBSan and -Werror
         run: |
           set -euo pipefail
-          for f in \
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Wall -Wextra -Werror -Iruntime/abi \
+            tests/prototype/shim_sanitizer_harness.c \
             stdlib/salus/framing_shim.c \
             stdlib/salus/observability_shim.c \
             stdlib/salus/pacs_bridge_shim.c \
-            stdlib/salus/tls_http_shim.c; do
-            echo "=== ASan/UBSan check: $f ==="
-            cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
-              -Wall -Wextra -Werror -Iruntime/abi -c "$f" -o /tmp/san_shim.o
-          done
-          rm -f /tmp/san_shim.o
+            stdlib/salus/tls_http_shim.c \
+            stdlib/salus/sqlite_shim.c \
+            -lssl -lcrypto -lsqlite3 -lpthread \
+            -o /tmp/shim_san_harness
+          SAN_TMP="$(mktemp -d)"
+          trap 'rm -rf "$SAN_TMP" /tmp/shim_san_harness' EXIT
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            /tmp/shim_san_harness "$SAN_TMP"
 
       - name: Run full PrototypeCLI regression suite (test_cli.py)
         run: python3 -IB tests/prototype/test_cli.py
