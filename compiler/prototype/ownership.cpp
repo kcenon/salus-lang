@@ -76,7 +76,8 @@ public:
             params.push_back(declare(p.name, (p.name == "self" && fn.name.starts_with('~')) ||
                                             is_live_handle_borrow(p.type.name) ||
                                             is_shared_structure_parameter(p.type.name), p.pos,
-                                            p.name == "self" && fn.mutable_receiver()));
+                                            (p.name == "self" && fn.mutable_receiver()) ||
+                                            p.type.name.starts_with("&mut ")));
         parameter_count_ = static_cast<int>(bindings_.size());
 
         const State initial = state_;
@@ -520,7 +521,7 @@ private:
             call(e);
             break;
         case K::Unary:
-            if (e.text == "&") {
+            if (e.text == "&" || e.text == "&mut") {
                 const Expr& owner = e.args.front();
                 expr(owner, Mode::Borrow);
                 if (facts_(e).shared_cell_reference && bindings_.at(lookup(owner.text)).borrowed)

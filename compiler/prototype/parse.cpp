@@ -1935,9 +1935,13 @@ private:
             Lexer after_name = lexer_;
             if (is_word("mut")) {
                 advance();
-                if (cur_.kind != Tok::Ident || !is_live_handle_name(cur_.text))
-                    unexpected("Bytes, TcpListener, TcpStream, Terminal or StrMap after '&mut'");
-                type.name = "&mut " + cur_.text;
+                if (cur_.kind == Tok::Ident && is_live_handle_name(cur_.text)) {
+                    type.name = "&mut " + cur_.text;
+                } else {
+                    parse_named_type(type, in_cast, "a structure name after '&mut'");
+                    type.name = "&mut " + type.name;
+                    return type;
+                }
             } else if (is_word("Cell") || (is_word("Arc") && after_name.next().text == "<")) {
                 const std::string name = cur_.text;
                 DepthGuard guard(*this, type.pos);
@@ -2901,6 +2905,10 @@ private:
             const Position pos = cur_.pos;
             std::string op = cur_.text;
             advance();
+            if (op == "&" && is_word("mut")) {
+                op = "&mut";
+                advance();
+            }
             Expr operand = parse_unary();
             Expr unary = make_node(Expr::Kind::Unary, pos, std::move(op));
             unary.args.push_back(std::move(operand));

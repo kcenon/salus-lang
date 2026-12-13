@@ -1032,7 +1032,7 @@ private:
             co_return co_await eval(e.args.back(), env);
         }
         case Expr::Kind::Unary: {
-            if (e.text == "&") {
+            if (e.text == "&" || e.text == "&mut") {
                 if (meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
                 if (meta.type.shared_structure) co_return co_await borrow(e.args.front(), env);
                 Value reference;
@@ -2452,7 +2452,7 @@ private:
             return eval_block_sync(e.body, local);
         }
         case Expr::Kind::Unary: {
-            if (e.text == "&") {
+            if (e.text == "&" || e.text == "&mut") {
                 if (meta.type.kind == Kind::Text) return eval_sync(e.args.front(), env);
                 if (meta.type.shared_structure) return borrow_sync(e.args.front(), env);
                 Value reference;

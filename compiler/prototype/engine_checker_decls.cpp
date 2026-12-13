@@ -1291,15 +1291,19 @@ void Checker::collect_signature(const Function& fn) {
             if (fn.is_async) fail(type.pos, "E_TYPE", "a shared Cell parameter requires a synchronous function");
             t = cell_reference_type(type);
         } else if (receiver || is_shared_structure_parameter(type.name)) {
-            const bool exclusive = receiver && fn.mutable_receiver();
+            const bool exclusive = (receiver && fn.mutable_receiver()) || (!receiver && type.name.starts_with("&mut "));
             // 비동기 함수의 공유 구조체 매개변수는 호출한 자리에서 곧바로 기다리는 퓨처만 품을 수 있다(8.5의 1차).
-            // 저장·반환·태스크 전달은 호출 지점에서 거부한다. 배타 수신자는 아직 동기 함수에만 허용한다.
+            // 저장·반환·태스크 전달은 호출 지점에서 거부한다. 배타 대여 매개변수는 동기 함수에만 허용한다.
             if (fn.is_async && exclusive)
-                fail(type.pos, "E_BORROW", "a mutable method receiver requires a synchronous function");
+                fail(type.pos, "E_BORROW",
+                     receiver ? "a mutable method receiver requires a synchronous function"
+                              : "a mutable &mut parameter requires a synchronous function");
             type.name.erase(0, exclusive ? 5 : 1);
             t = resolve_type(type);
-            if (!(t.kind == Kind::PatientId && !receiver) && (t.kind != Kind::Struct || is_enum(t))) {
-                fail(type.pos, "E_TYPE", "a shared structure parameter needs a named struct type");
+            if (!(t.kind == Kind::PatientId && !receiver && !exclusive) && (t.kind != Kind::Struct || is_enum(t))) {
+                fail(type.pos, "E_TYPE",
+                     exclusive ? "a mutable &mut parameter needs a named struct type"
+                               : "a shared structure parameter needs a named struct type");
             }
             t.shared_structure = true;
             t.exclusive_structure = exclusive;
@@ -1813,6 +1817,34 @@ Type Checker::check_shared_structure_argument(const Expr& e, const Scope& scope)
     return record(e, type);
 }
 
+Type Checker::check_exclusive_structure_argument(const Expr& e, const Scope& scope) {
+    if (e.kind == Expr::Kind::Name) {
+        Type type = check_name(e, scope, true);
+        if (!type.exclusive_structure)
+            fail(e.pos, "E_BORROW", "a mutable &mut argument needs `&mut owner` or an `&mut` parameter");
+        return type;
+    }
+    if (!is_mut_borrow(e))
+        fail(e.pos, "E_BORROW", "a mutable &mut argument needs `&mut owner` or an `&mut` parameter");
+    const auto& owner = e.args.front();
+    const Expr& root = field_root(owner);
+    if (root.kind != Expr::Kind::Name)
+        fail(e.pos, "E_BORROW", "a mutable &mut argument needs `&mut owner`, a field of `&mut owner`, or an `&mut` parameter");
+    const auto* binding = scope.find(root.text);
+    if (!binding || (!binding->is_mutable && !binding->exclusive_structure))
+        fail(owner.pos, "E_BORROW", "cannot mutably borrow immutable binding `" + root.text + "`; declare it with `var`");
+    if (in_contract_ && predicate_outer_->find(root.text) == binding)
+        fail(e.pos, "E_TYPE", "a contract or assert predicate cannot mutably borrow an enclosing binding");
+    Type type = owner.kind == Expr::Kind::Name ? check_name(owner, scope, true) : check_expr(owner, scope);
+    if (type.shared_structure && !type.exclusive_structure)
+        fail(e.pos, "E_BORROW", "cannot mutably borrow through a shared `&` reference");
+    if (type.kind != Kind::Struct || is_enum(type))
+        fail(owner.pos, "E_TYPE", "a mutable &mut reference needs a named struct owner");
+    type.shared_structure = true;
+    type.exclusive_structure = true;
+    return record(e, type);
+}
+
 const Function* Checker::receiver_method(const Type& type, const std::string& name) const {
     if (type.kind != Kind::Struct || is_enum(type)) return nullptr;
     const auto& decl = *type.structure->decl;
@@ -2163,7 +2195,7 @@ std::vector<Checker::CaptureUse> Checker::closure_free_names(const Expr& closure
                         }
                     }
                 }
-                borrow_arg |= (e.kind == Expr::Kind::Unary && e.text == "&") || e.kind == Expr::Kind::Assign;
+                borrow_arg |= (e.kind == Expr::Kind::Unary && (e.text == "&" || e.text == "&mut")) || e.kind == Expr::Kind::Assign;
                 if (e.kind == Expr::Kind::Field || e.kind == Expr::Kind::Index) {
                     const Type* selected = place_type(place_type, e);
                     borrow_arg = borrowed || (selected && !is_owned(*selected));
