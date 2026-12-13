@@ -98,6 +98,8 @@ class StdlibPathCliTests(unittest.TestCase):
             '    io::println(cli::has_flag("--verbose"));\n'
             '    io::println(cli::has_flag("--quiet"));\n'
             '    io::println(cli::has_flag("--after-sep"));\n'
+            '    io::println(cli::has_flag_with_opts("--verbose", "--out,-o"));\n'
+            '    io::println(cli::has_flag_with_opts("bin.out", "--out,-o"));\n'
             '    io::println(cli::get_option("--mode", "default"));\n'
             '    io::println(cli::get_option("--out", "a.out"));\n'
             '    io::println(cli::get_option("--missing", "fallback"));\n'
@@ -115,6 +117,8 @@ class StdlibPathCliTests(unittest.TestCase):
             [
                 "true",
                 "false",
+                "false",
+                "true",
                 "false",
                 "fast",
                 "bin.out",

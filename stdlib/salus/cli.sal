@@ -125,6 +125,31 @@ export fn positional_at_with_opts(index: i32, value_opts: str) -> str {
     return "";
 }
 
+/// Returns true if `flag` appears before `--`, skipping the value token after any
+/// option listed in the comma-separated `value_opts` string (for example `"--out,-o"`).
+export fn has_flag_with_opts(flag: str, value_opts: str) -> bool {
+    let n = env::arg_count();
+    var i: i32 = 0;
+    while i < n {
+        let a = env::arg(i);
+        if a == "--" {
+            return false;
+        }
+        if is_in_csv(a, value_opts) {
+            if a == flag {
+                return true;
+            }
+            if i + 1 < n && env::arg(i + 1) != "--" {
+                i += 1;
+            }
+        } else if a == flag {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 /// Returns the count of positional arguments assuming options use `--opt=val` or take no value.
 /// For space-separated value options (e.g. `--out bin.out`), use `positional_count_with_opts`.
 export fn positional_count() -> i32 {

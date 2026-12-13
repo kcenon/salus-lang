@@ -277,8 +277,23 @@ int format_source(int argc, char** argv) {
         const auto result = salus::formatting::format(*source, indent);
         if (check_only) return *source == result ? exit_ok : exit_diagnosed;
         if (write_in_place) {
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            if (!out || !(out << result)) return usage_error("cannot write formatted source");
+            const std::filesystem::path target(path);
+            const std::filesystem::path tmp = target.string() + ".salus.fmt.tmp";
+            {
+                std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+                if (!out || !(out << result) || !out.flush()) {
+                    std::error_code rm_ec;
+                    std::filesystem::remove(tmp, rm_ec);
+                    return usage_error("cannot write formatted source");
+                }
+            }
+            std::error_code ren_ec;
+            std::filesystem::rename(tmp, target, ren_ec);
+            if (ren_ec) {
+                std::error_code rm_ec;
+                std::filesystem::remove(tmp, rm_ec);
+                return usage_error("cannot write formatted source");
+            }
             return exit_ok;
         }
         if (editor) {
@@ -1843,6 +1858,10 @@ int main(int argc, char** argv) try {
         const std::filesystem::path entry = entry_file(target_arg);
         std::error_code ec;
         const std::filesystem::path cand(stem);
+        if (std::filesystem::is_directory(cand, ec) && !ec) {
+            return usage_error("default build output path '" + stem +
+                               "' is an existing directory; specify -o OUTPUT");
+        }
         if (cand == entry || (std::filesystem::exists(cand, ec) && std::filesystem::exists(entry, ec) &&
                               std::filesystem::equivalent(cand, entry, ec))) {
             stem += ".out";

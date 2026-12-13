@@ -212,20 +212,40 @@ private:
             const std::string key = ec ? lock_path.string() : canon.string();
             if (!visited.insert(key).second) continue;
 
+            const auto is_safe_pkg_path = [](const fs::path& base, const fs::path& raw_target) -> bool {
+                std::error_code lec;
+                if (fs::is_symlink(raw_target, lec) || lec) return false;
+                for (const auto& part : raw_target) {
+                    if (part == ".git") return false;
+                }
+                if (!base.empty()) {
+                    const fs::path rel = raw_target.lexically_relative(base);
+                    if (rel.empty() || rel.native().rfind("..", 0) == 0 || rel.is_absolute()) return false;
+                    fs::path walk = base;
+                    for (const auto& part : rel) {
+                        if (part == ".git") return false;
+                        walk /= part;
+                        if (fs::is_symlink(walk, lec) || lec) return false;
+                    }
+                }
+                return true;
+            };
             const auto packages = project::verify_lockfile(lock_path.string());
             for (const auto& pkg : packages) {
                 if (pkg.name == "salus" || pkg.name.starts_with("salus.")) continue;
                 if (pkg.name == name) {
                     const fs::path target(pkg.resolved_path);
-                    if (fs::is_regular_file(target, ec) && !ec) return target;
+                    if (is_safe_pkg_path({}, target) && fs::is_regular_file(target, ec) && !ec) return target;
                 }
                 if (name.size() > pkg.name.size() && name.starts_with(pkg.name) && name[pkg.name.size()] == '.') {
                     const std::string sub = name.substr(pkg.name.size() + 1);
                     const fs::path base = fs::weakly_canonical(fs::path(pkg.resolved_path).parent_path(), ec);
-                    const fs::path candidate = fs::weakly_canonical(base / relative_file(sub), ec);
+                    const fs::path raw_candidate = base / relative_file(sub);
+                    const fs::path candidate = fs::weakly_canonical(raw_candidate, ec);
                     const auto rel = candidate.lexically_relative(base);
                     const bool confined = !ec && !rel.empty() && rel.native().rfind("..", 0) != 0 && !rel.is_absolute();
-                    if (confined && fs::is_regular_file(candidate, ec) && !ec) return candidate;
+                    if (confined && is_safe_pkg_path(base, raw_candidate) &&
+                        fs::is_regular_file(candidate, ec) && !ec) return candidate;
                 }
                 const fs::path dep_dir = fs::path(pkg.resolved_path).parent_path();
                 if (!dep_dir.empty()) {
