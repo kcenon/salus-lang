@@ -17,6 +17,7 @@
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <unistd.h>
 #elif defined(_WIN32)
 #include <windows.h>
 #else
@@ -705,7 +706,12 @@ std::filesystem::path resolve_self_executable(const std::filesystem::path& compi
                 for (std::size_t start = 0; start <= paths.size();) {
                     const auto end = paths.find(sep, start);
                     const fs::path cand = fs::path(paths.substr(start, end - start)) / compiler_binary;
-                    if (fs::is_regular_file(cand, ec) && !ec) {
+#ifdef _WIN32
+                    const bool executable = fs::is_regular_file(cand, ec) && !ec;
+#else
+                    const bool executable = fs::is_regular_file(cand, ec) && !ec && ::access(cand.c_str(), X_OK) == 0;
+#endif
+                    if (executable) {
                         self_path = cand;
                         break;
                     }

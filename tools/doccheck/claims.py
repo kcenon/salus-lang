@@ -23,7 +23,7 @@ MARKERS = (
     "does not compile", "never", "always", "guaranteed", "guarantees",
     "forbidden", "prohibited", "cannot",
 )
-CANDIDATE_PATH_RE = re.compile(r"^(README\.md|docs/0[1-7]-[^/]*\.md)$")
+CANDIDATE_PATH_RE = re.compile(r"^(README(?:\.ko)?\.md|docs/0[1-7]-[^/]*\.md)$")
 EXCERPT_LIMIT = 160
 
 
@@ -436,7 +436,8 @@ def _is_candidate(sentence):
     body = re.sub(r"^(?:[-*+]|[0-9]+[.)])\s+", "", body)
     body = re.sub(r"^\[[ xX]\]\s+", "", body)
     body = FIELD_LABEL_RE.sub("", body, count=1)
-    if not any(m in body for m in MARKERS):
+    lowered = body.lower()
+    if not any(m in lowered for m in MARKERS):
         return False
     words = re.findall(r"[^\s*_~]+", body)
     return len(words) >= 2
@@ -558,7 +559,7 @@ def check(root, lines):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if not any(m in strip_inline_code(raw) for m in MARKERS):
+        if not any(m in strip_inline_code(raw).lower() for m in MARKERS):
             continue
         nxt = by_pos.get((ln.path, ln.line + 1))
         if nxt is not None:
