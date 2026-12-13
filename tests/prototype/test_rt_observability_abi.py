@@ -86,6 +86,7 @@ export fn main() -> i32 {
     if opslog::hist_count("mllp.ack.latency") != 3 { return 30; }
     if opslog::hist_max_ms("mllp.ack.latency") != 47 { return 31; }
 
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -99,6 +100,7 @@ export fn main() -> i32 {
     let audit_path: str = env::arg(0);
     let rc: i32 = audit::verify_chain(audit_path);
     if rc == -4 {
+        io::println("SALUS_TEST_OK");
         return 0;
     }
     return 50;
@@ -138,6 +140,7 @@ class TestRtObservabilityAbi(unittest.TestCase):
             log_file = tmpdir / "ops.jsonl"
             run = subprocess.run([str(obs_bin), str(audit_file), str(log_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"obs run failed rc={run.returncode}: {run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"obs assertions failed:\n{run.stdout}\n{run.stderr}")
 
             # Verify zero plaintext PHI/credentials and valid JSON per line in operational log file (CL-04 / Q4).
             import json as _json
@@ -157,6 +160,7 @@ class TestRtObservabilityAbi(unittest.TestCase):
             audit_file.write_text(tampered, encoding="utf-8")
             ver = subprocess.run([str(ver_bin), str(audit_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(ver.returncode, 0, f"tamper detection failed rc={ver.returncode}: {ver.stderr}")
+            self.assertIn("SALUS_TEST_OK", ver.stdout, f"tamper assertions failed:\n{ver.stdout}\n{ver.stderr}")
 
     def test_kcenon_logger_monitoring_adapter_guarded_syntax(self):
         cxx = find_cxx()

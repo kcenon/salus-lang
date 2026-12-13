@@ -84,6 +84,7 @@ export fn main() -> i32 {
         return 19;
     }
 
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -158,6 +159,7 @@ export fn main() -> i32 {
         return 26;
     }
 
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -238,6 +240,7 @@ export fn main() -> i32 {
     if opslog::close(lh) != 0 {
         return 27;
     }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -313,6 +316,7 @@ export fn main() -> i32 {
     if db::close(h) != 0 {
         return 28;
     }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -351,6 +355,7 @@ export fn main() -> i32 {
     if http::response_close(rh) != 0 {
         return 15;
     }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -449,6 +454,7 @@ export fn main() -> i32 {
     if stop_rc != 0 {
         return 27;
     }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -513,6 +519,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
 
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"kcenon::thread binary failed (rc={run.returncode}):\n{run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::thread assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
     def test_kcenon_container_framing_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_container.a"):
@@ -544,6 +551,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
 
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"kcenon::container binary failed (rc={run.returncode}):\n{run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::container assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
     def test_kcenon_observability_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_observability.a"):
@@ -577,6 +585,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
 
             run = subprocess.run([str(exe), str(audit_file), str(ops_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"kcenon::logger+monitoring binary failed (rc={run.returncode}):\n{run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::observability assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
             ops_text = ops_file.read_text(encoding="utf-8")
             self.assertIn("[REDACTED_PHI]", ops_text)
@@ -618,6 +627,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
 
             run = subprocess.run([str(exe), str(db_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"kcenon::database binary failed (rc={run.returncode}):\n{run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::database assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
     def test_kcenon_network_http_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_net.a"):
@@ -666,6 +676,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
 
                 run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
                 self.assertEqual(run.returncode, 0, f"kcenon::network binary failed (rc={run.returncode}):\n{run.stderr}")
+                self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::network assertions did not complete:\n{run.stdout}\n{run.stderr}")
         finally:
             server.shutdown()
             server.server_close()
@@ -701,10 +712,13 @@ class KcenonLiveLinkTests(unittest.TestCase):
 
             run = subprocess.run([str(exe), str(dcm_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"kcenon::pacs binary failed (rc={run.returncode}):\n{run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::pacs assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
             raw = dcm_file.read_bytes()
             self.assertGreater(len(raw), 132)
             self.assertEqual(raw[128:132], b"DICM")
+            if os.name == "posix":
+                self.assertEqual(dcm_file.stat().st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

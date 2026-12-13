@@ -136,13 +136,14 @@ export fn main() -> i32 {
     let ds_reused: i32 = dicom::new_dataset();
     if ds_reused < 1 { return 38; }
     if ds_reused == ds3 { return 39; }
-    if dicom::set_tag(ds3, "00100020", "LO", "STALE") != -2 { return 40; }
+    if dicom::set_tag(ds3, "00100020", "LO", "STALE") != -6 { return 40; }
     if dicom::free_dataset(ds_reused) != 0 { return 41; }
 
     // 4. Non-DICOM file must fail closed with SALUS_PACS_ERR_BAD_DICM (-3).
     let _w: i32 = fs::write_text(bad_path, "not a dicom file");
     if dicom::read_part10(bad_path) != -3 { return 28; }
 
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -175,6 +176,7 @@ class TestRtPacsBridgeAbi(unittest.TestCase):
             bad_file = tmpdir / "not_dicom.bin"
             run = subprocess.run([str(out), str(dcm_file), str(bad_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"pacs run failed rc={run.returncode}: {run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"pacs assertions failed:\n{run.stdout}\n{run.stderr}")
 
             # Independently verify DICOM Part 10 binary layout (128-byte zero preamble + 'DICM' + Group 0002 File Meta).
             import struct

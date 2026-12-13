@@ -113,6 +113,7 @@ export fn main() -> i32 {
     if framing::free_buf(h) != -6 {
         return 27;
     }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -143,6 +144,7 @@ class TestRtFramingAbi(unittest.TestCase):
                 self.assertEqual(build.returncode, 0, f"{label} build failed:\n{build.stdout}\n{build.stderr}")
                 run = subprocess.run([str(out)], capture_output=True, text=True, timeout=15)
                 self.assertEqual(run.returncode, 0, f"{label} run failed rc={run.returncode}: {run.stderr}")
+                self.assertIn("SALUS_TEST_OK", run.stdout, f"{label} assertions failed:\n{run.stdout}\n{run.stderr}")
 
     def test_kcenon_container_adapter_guarded_syntax(self):
         cxx = find_cxx()
