@@ -66,10 +66,12 @@ jobs:
           BD=".salus-build/kcenon-build-tsan"
           g++ -std=c++20 -O1 -g -fsanitize=thread -fno-omit-frame-pointer -Iruntime/abi \
             tests/stress/cpu_job_pool_stress.cpp \
+            -Wl,--start-group \
             "$BD/libsalus_rt_kcenon_pool.a" \
             "$BD/libsalus_rt_kcenon_container.a" \
             "$BD/libsalus_rt_kcenon_pacs.a" \
-            $(find "$BD" -name 'libthread_system.a' -o -name 'libcontainer_system.a' -o -name 'libpacs*.a' -o -name 'libsalus_pacs_bridge_hl7.a' | sort) \
+            $(find "$BD" -name '*.a' ! -name 'libsalus_rt_kcenon_*.a' | sort) \
+            -Wl,--end-group \
             -licuuc -licudata -lcrypto -lpthread \
             -o /tmp/kcenon_stress_tsan
           TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" /tmp/kcenon_stress_tsan
