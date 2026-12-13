@@ -71,26 +71,36 @@ export fn main() -> i32 {
     if dicom::get_tag(ds2, "00080050") != "ACC-2026-01" { return 22; }
     if dicom::get_tag(ds2, "0040A160") != long_note { return 46; }
 
-    // 3. PS3.15 Basic Profile de-identification must scrub PHI, dates, remap UIDs, and strip private tags.
+    // 3. PS3.15 Basic Profile de-identification must scrub PHI, dates, remap UIDs, and strip private/overlay tags.
     if dicom::set_tag(ds2, "00101000", "LO", "ALT-PAT-999") != 0 { return 29; }
+    if dicom::set_tag(ds2, "00200052", "UI", "1.2.840.10008.99.52") != 0 { return 54; }
+    if dicom::set_tag(ds2, "60003000", "OB", "OVERLAY") != 0 { return 55; }
     if dicom::deidentify_ps315(ds2) != 0 { return 23; }
     if dicom::get_tag(ds2, "00100010") != "ANONYMIZED" { return 24; }
     if dicom::get_tag(ds2, "00100020") != "ANON-ID" { return 25; }
     if dicom::get_tag(ds2, "00101000") != "" { return 30; }
     if dicom::get_tag(ds2, "00080020") != "" { return 47; }
     if dicom::get_tag(ds2, "00090010") != "" { return 48; }
+    if dicom::get_tag(ds2, "60003000") != "" { return 56; }
     let remapped_uid: str = dicom::get_tag(ds2, "0020000D");
     if remapped_uid == "" || remapped_uid == "1.2.840.10008.99.1" { return 49; }
+    let remapped_for: str = dicom::get_tag(ds2, "00200052");
+    if remapped_for == "" || remapped_for == "1.2.840.10008.99.52" { return 57; }
     if dicom::get_tag(ds2, "00120062") != "YES" { return 26; }
     if dicom::free_dataset(ds2) != 0 { return 27; }
 
-    // 3d. HL7 multi-ORC cancel guard & empty MSH-9 rejection.
+    // 3d. HL7 multi-ORC cancel guard, SC+ORC-5 cancel, empty MSH-9 rejection, and MSH-18 charset.
     let ds4: i32 = dicom::new_dataset();
     if ds4 < 1 { return 50; }
     let multi_orc_cancel: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M2|P|2.5\\rPID|1||P1||Kim^A\\rORC|NW|O1\\rORC|CA|O2\\rOBR|1||ACC-2|CT";
     if dicom::bridge_hl7_orm_to_mwl(multi_orc_cancel, ds4) == 0 { return 51; }
+    let sc_cancel: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M2|P|2.5\\rPID|1||P1||Kim^A\\rORC|SC|O1|||CA\\rOBR|1||ACC-2|CT";
+    if dicom::bridge_hl7_orm_to_mwl(sc_cancel, ds4) == 0 { return 58; }
     let empty_msh9: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211|||M3|P|2.5\\rPID|1||P1||Kim^A\\rOBR|1||ACC-3|CT";
     if dicom::bridge_hl7_orm_to_mwl(empty_msh9, ds4) == 0 { return 52; }
+    let euckr_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M4|P|2.5||||||EUC-KR\\rPID|1||P2||Kim^B\\rOBR|1||ACC-4|MR";
+    if dicom::bridge_hl7_orm_to_mwl(euckr_orm, ds4) != 0 { return 59; }
+    if dicom::get_tag(ds4, "00080005") != "ISO 2022 IR 149" { return 60; }
     if dicom::free_dataset(ds4) != 0 { return 53; }
 
     // 3b. C5 regression (#241) & Q4 HL7 component extraction + no fabricated modality:
