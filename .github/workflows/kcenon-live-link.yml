@@ -38,11 +38,7 @@ jobs:
           persist-credentials: false
 
       - name: Install native build and kcenon dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang cmake ninja-build pkg-config \
-            libsqlite3-dev libicu-dev libssl-dev
+        run: bash scripts/ci/pin_apt.sh clang cmake ninja-build pkg-config libsqlite3-dev libicu-dev libssl-dev
 
       - name: Build Salus prototype compiler and runtime
         run: make -C compiler/prototype -j"$(nproc)"
@@ -82,11 +78,7 @@ jobs:
           persist-credentials: false
 
       - name: Install native build and kcenon dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang cmake ninja-build pkg-config \
-            libsqlite3-dev libicu-dev libssl-dev
+        run: bash scripts/ci/pin_apt.sh clang cmake ninja-build pkg-config libsqlite3-dev libicu-dev libssl-dev
 
       - name: Build Salus prototype compiler and runtime
         run: make -C compiler/prototype -j"$(nproc)"
@@ -127,8 +119,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Homebrew dependencies (cmake, ninja, openssl@3, icu4c)
-        run: |
-          brew install cmake ninja openssl@3 icu4c
+        run: bash scripts/ci/pin_brew.sh cmake ninja openssl@3 icu4c
 
       - name: Build Salus prototype compiler and runtime
         run: make -C compiler/prototype -j"$(sysctl -n hw.ncpu)"
@@ -166,8 +157,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Homebrew dependencies (cmake, ninja, openssl@3, icu4c)
-        run: |
-          brew install cmake ninja openssl@3 icu4c
+        run: bash scripts/ci/pin_brew.sh cmake ninja openssl@3 icu4c
 
       - name: Build Salus prototype compiler and runtime
         run: make -C compiler/prototype -j"$(sysctl -n hw.ncpu)"
