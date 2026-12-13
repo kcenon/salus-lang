@@ -103,6 +103,16 @@
 | `VecRetainKeep` | 없음 | — | `retain`에서 남길 원소를 빈 구간 앞으로 옮긴다. 순서 보존은 `test_vector_retain_borrows_each_element_and_keeps_encounter_order`가 대조한다. |
 | `VecRetainReject` | 없음 | — | 버릴 원소의 소유권을 꺼내 해제 경로로 넘긴다. 술어가 패닉할 때 남은 원소가 언와인드되는지는 `test_vector_retain_panic_preserves_the_remaining_elements_for_unwind`가 대조한다. |
 | `VecRetainFinish` | 없음 | — | `retain`이 끝나면 남은 빈 구간을 없앤다. `VecLen`·`VecPush`·`VecRemove`도 먼저 같은 정리를 한다. 등록 세트 밖이다. |
+| `VecSet` | 없음 | — | 경계 검사 후 벡터 원소를 갱신한다. 등록 세트 밖이며 별도 세 엔진 회귀에서 확인한다. |
+| `ExternCall` | 없음 | — | `#[safety("...")] unsafe` 블록 안의 네이티브 `extern "C"` FFI 호출이다. 등록 세트 밖이며 `test_native_extern_c.py`·`test_rt_*_abi.py`·`test_kcenon_live_link.py`에서 확인한다. |
+| `TextTrim` | 없음 | — | 확장 `text::trim` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `TextStartsWith` | 없음 | — | 확장 `text::starts_with` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `TextEndsWith` | 없음 | — | 확장 `text::ends_with` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `TextContains` | 없음 | — | 확장 `text::contains` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `TextIndexOf` | 없음 | — | 확장 `text::index_of` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `TextByteAt` | 없음 | — | 확장 `text::byte_at` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `TextSlice` | 없음 | — | 확장 `text::slice` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
+| `TextReplace` | 없음 | — | 확장 `text::replace` 연산이다. 등록 세트 밖이며 `test_ergonomics_text_dx.py`와 `test_diagnostics_catalog.py`에서 확인한다. |
 
 ## 패닉 종류와 가드 변형
 
