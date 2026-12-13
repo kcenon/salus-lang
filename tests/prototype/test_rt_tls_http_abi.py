@@ -345,6 +345,94 @@ class TestRtTlsHttpAbi(unittest.TestCase):
                 t.join(timeout=5)
                 httpd.server_close()
 
+    def test_http_client_chunked_and_smuggling_guard(self):
+        import socket
+
+        chunked_client = """
+module chunked_http_client;
+import salus.http;
+import salus.env;
+import salus.json;
+
+export fn main() -> i32 {
+    let port: i32 = text::parse_i32(env::arg(0));
+    let mode: str = env::arg(1);
+    let resp: i32 = http::request("GET", "127.0.0.1", port, "/chunked", "application/json", "", 3000);
+    if mode == "reject" {
+        if resp >= 0 {
+            let _c: i32 = http::response_close(resp);
+            return 40;
+        }
+        return 0;
+    }
+    if resp < 1 {
+        return 41;
+    }
+    let st: i32 = http::response_status(resp);
+    let body: str = http::response_body(resp);
+    let _c: i32 = http::response_close(resp);
+    if st != 200 || !json::is_valid(body) {
+        return 42;
+    }
+    if json::get_str(body, "mode") != "chunked" || json::get_str(body, "ok") != "true" {
+        return 43;
+    }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            cli_src = tmpdir / "chunked_client.sal"
+            cli_bin = tmpdir / "chunked_client"
+            cli_src.write_text(chunked_client, encoding="utf-8")
+            self._build_salus(cli_src, cli_bin, shim_obj, ldflags)
+
+            cases = [
+                (
+                    "ok",
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    b"a;ext=1\r\n{\"ok\":\"tru\r\n"
+                    b"14\r\ne\",\"mode\":\"chunked\"}\r\n"
+                    b"0\r\nX-Trailer: done\r\n\r\n",
+                ),
+                (
+                    "reject",
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n"
+                    b"5\r\nhello\r\n0\r\n\r\n",
+                ),
+                (
+                    "reject",
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    b"a\r\ntrunc",
+                ),
+            ]
+            for mode, raw_resp in cases:
+                srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                srv.bind(("127.0.0.1", 0))
+                srv.listen(1)
+                port = srv.getsockname()[1]
+
+                def serve_once(sock=srv, payload=raw_resp):
+                    try:
+                        conn, _ = sock.accept()
+                        with conn:
+                            conn.settimeout(3.0)
+                            try:
+                                conn.recv(4096)
+                            except OSError:
+                                pass
+                            conn.sendall(payload)
+                    finally:
+                        sock.close()
+
+                t = threading.Thread(target=serve_once, daemon=True)
+                t.start()
+                res = subprocess.run([str(cli_bin), str(port), mode], capture_output=True, text=True, timeout=15)
+                t.join(timeout=5)
+                self.assertEqual(res.returncode, 0, f"mode={mode} failed rc={res.returncode}: {res.stderr}")
+
     def test_spawn_parallel_rejects_extern_ffi(self):
         src = """module par_ffi_reject;
 import salus.tls;
