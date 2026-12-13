@@ -480,6 +480,7 @@ private:
     const StructInfo& option_type(const Type& payload, Position pos) const;
 
     const StructInfo* vector_type(std::string_view spelling, Position pos) const;
+    const StructInfo* vector_type_of(const Type& element, Position pos) const;
 
     const StructInfo& arc_type(const Type& payload, Position pos) const;
 
@@ -1100,7 +1101,7 @@ private:
 
     const ClosureInfo& check_closure(const Expr& e, const Scope& outer,
                                      const Type* retain_element = nullptr,
-                                     const Type* phi_map_input = nullptr);
+                                     const Type* phi_map_input = nullptr, bool phi_pure = true);
 
     Type record_closure(const Expr& e, const ClosureInfo& closure) {
         ExprInfo info;

@@ -620,7 +620,14 @@ private:
         decl.exported = exported;
         expect_punct("{", "to open the concept body");
         while (!is_punct("}") && cur_.kind != Tok::End) {
-            if (!is_word("fn")) unexpected("'fn' to declare a concept method");
+            if (is_word("type")) {
+                advance();
+                FieldName assoc{cur_.pos, expect_name("an associated type name")};
+                expect_punct(";", "after the associated type declaration");
+                decl.associated_types.push_back(std::move(assoc));
+                continue;
+            }
+            if (!is_word("fn")) unexpected("'fn' or 'type' in concept body");
             advance();
             ConceptMethod method;
             method.pos = cur_.pos;
@@ -710,7 +717,17 @@ private:
             expect_close_angle("to close target type arguments in impl");
         }
         expect_punct("{", "to open the impl body");
+        const std::size_t methods_start = methods.size();
         while (!is_punct("}") && cur_.kind != Tok::End) {
+            if (is_word("type")) {
+                advance();
+                FieldName assoc{cur_.pos, expect_name("an associated type name")};
+                expect_punct("=", "to bind the associated type");
+                TypeRef target = parse_type();
+                expect_punct(";", "after the associated type binding");
+                decl.associated_types.emplace_back(std::move(assoc), std::move(target));
+                continue;
+            }
             const Position method_start = cur_.pos;
             Function fn;
             fn.associated_type = decl.target_type;
@@ -722,7 +739,7 @@ private:
                 }
                 fn.uses_receiver_type_parameter = true;
             }
-            if (!is_word("fn")) unexpected("'fn' to implement a concept method");
+            if (!is_word("fn")) unexpected("'fn' or 'type' in impl body");
             parse_function(method_start, fn);
             const auto sep = fn.name.rfind("::");
             const std::string short_name = sep == std::string::npos ? fn.name : fn.name.substr(sep + 2);
@@ -732,6 +749,31 @@ private:
         }
         const Position end = cur_.pos;
         expect_punct("}", "to close the impl body");
+        if (!decl.associated_types.empty()) {
+            const auto rewrite_self_assoc = [&](std::string& type_name) {
+                for (const auto& [assoc, target] : decl.associated_types) {
+                    const std::string needle = "Self::" + assoc.name;
+                    std::size_t pos = 0;
+                    while ((pos = type_name.find(needle, pos)) != std::string::npos) {
+                        const bool left_ok = pos == 0 ||
+                            (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
+                        const std::size_t after = pos + needle.size();
+                        const bool right_ok = after == type_name.size() ||
+                            (!std::isalnum(static_cast<unsigned char>(type_name[after])) && type_name[after] != '_');
+                        if (left_ok && right_ok) {
+                            type_name.replace(pos, needle.size(), target.name);
+                            pos += target.name.size();
+                        } else {
+                            pos += needle.size();
+                        }
+                    }
+                }
+            };
+            for (std::size_t i = methods_start; i < methods.size(); ++i) {
+                for (auto& p : methods[i].params) rewrite_self_assoc(p.type.name);
+                rewrite_self_assoc(methods[i].result.name);
+            }
+        }
         extent(decl.pos, start, end);
         return decl;
     }
@@ -2163,6 +2205,10 @@ private:
                 advance();
                 type.name += "::" + expect_name("a type name after 'task::'");
             }
+        } else if (name == "Self" && next_is_path_separator()) {
+            advance();
+            advance();
+            type.name = "Self::" + expect_name("an associated type name after 'Self::'");
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
             syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i32[unit], i64, u8, u16, u32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
