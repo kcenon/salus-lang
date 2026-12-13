@@ -362,8 +362,8 @@ CHECK_CASES = (
 
 V1_ZERO = "v1." + "0" * 64 + "." + "0" * 64  # 형식만 맞는 재현 지문
 RUN_CASES = (
-    Cli("run-engine-unknown", "run --engine은 ast와 mir만 받는다", f"{MAIN}:690",
-        ("run", "--engine", "js", "app.sal"), 2, "", usage("expected --engine ast or --engine mir"), A),
+    Cli("run-engine-unknown", "run --engine은 ast, mir, native만 받는다", f"{MAIN}:690",
+        ("run", "--engine", "js", "app.sal"), 2, "", usage("expected --engine ast, mir or native"), A),
     Cli("run-engine-repeated", "--engine을 두 번 쓰면 반복 옵션이다", f"{MAIN}:688",
         ("run", "--engine", "mir", "--engine", "ast", "app.sal"), 2, "",
         usage("unknown, incomplete or repeated option '--engine'"), A),
@@ -420,8 +420,12 @@ RUN_CASES = (
         ("run", "--expect-replay", V1_ZERO, "app.sal"), 2, "", usage("--expect-replay requires --schedule-path"), A),
     Cli("run-trace-mir-ast", "AST 실행에는 MIR 적중 추적이 없다", f"{MAIN}:758",
         ("run", "--trace-mir", "app.sal"), 2, "", usage("--trace-mir requires a MIR backend"), A),
-    Cli("build-without-output", "build는 -o OUTPUT이 있어야 한다", f"{MAIN}:759",
-        ("build", "app.sal"), 2, "", usage("build requires -o OUTPUT"), A),
+    Cli("run-native-explore", "네이티브 실행은 --explore-schedules를 지원하지 않는다", f"{MAIN}:759",
+        ("run", "--engine", "native", "--explore-schedules", "app.sal"), 2, "",
+        usage("--explore-schedules requires ast or mir engine"), A),
+    Cli("run-native-record", "네이티브 실행은 --record를 지원하지 않는다", f"{MAIN}:761",
+        ("run", "--engine", "native", "--record", "r.salrec", "app.sal"), 2, "",
+        usage("--record requires ast or mir engine"), A),
     Cli("build-output-repeated", "-o를 두 번 쓰면 반복 옵션이다", f"{MAIN}:693",
         ("build", "-o", "out", "-o", "out2", "app.sal"), 2, "", usage("unknown, incomplete or repeated option '-o'"), A),
     Cli("build-input", "네이티브 명령은 --input을 받지 않는다(실행 파일이 실행 시점에 받는다)", f"{MAIN}:725",

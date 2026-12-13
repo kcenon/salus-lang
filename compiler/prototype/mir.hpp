@@ -523,7 +523,14 @@ void build_native(const Module& module, const std::string& source, const std::st
                   const NativeRecording* recording = nullptr, bool release = false,
                   const std::string& target_triple = {}, const std::string& sysroot = {},
                   const std::vector<std::string>& link_flags = {},
-                  const BuildBackendOptions& backend = {});
+                  const BuildBackendOptions& backend = {},
+                  const std::string& cache_dir_override = {});
+
+int run_native_exec(const Module& module, const std::string& source, const std::string& driver,
+                    bool hits, const RunOptions& options,
+                    const std::vector<std::string>& program_args,
+                    const std::optional<std::string>& input_file = std::nullopt,
+                    const BuildBackendOptions& backend = {});
 
 struct NativeTestOutput { int status; std::string out, err; };
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
