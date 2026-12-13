@@ -41,18 +41,18 @@ class OpcodeInventory(unittest.TestCase):
                         "unexpected mir::Op declaration")
         self.assertEqual(len(opcodes), len(set(opcodes)), "duplicate mir::Op name")
 
-        heading = "\n| MIR 명령 | 분류 | 등록 지점 | 현재 근거와 한계 |\n|---|---|---|---|\n"
+        heading = "\n| MIR Operation | Classification | Registered Points | Current Evidence and Limitations |\n|---|---|---|---|\n"
         self.assertEqual(inventory.count(heading), 1, "expected one MIR inventory table")
         table = inventory.split(heading, 1)[1].split("\n\n", 1)[0]
         names = set()
         referenced = set()
         for line in table.splitlines():
-            match = re.fullmatch(r"\| `([A-Za-z_]\w*)` \| (직접|간접|없음) \| ([^|]+) \| ([^|]+) \|", line)
+            match = re.fullmatch(r"\| `([A-Za-z_]\w*)` \| (Direct|Indirect|None) \| ([^|]+) \| ([^|]+) \|", line)
             self.assertIsNotNone(match, f"invalid MIR inventory row: {line}")
             name, coverage, refs, _ = match.groups()
             self.assertNotIn(name, names, f"duplicate inventory opcode: {name}")
             names.add(name)
-            if coverage == "직접":
+            if coverage == "Direct":
                 cells = refs.split(", ")
                 self.assertTrue(all(re.fullmatch(r"`[a-z][a-z0-9.-]*`", cell) for cell in cells),
                                 f"invalid registered points for {name}: {refs}")

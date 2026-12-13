@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
 
       - name: Build Salus prototype and test the CLI
-        run: make -C compiler/prototype test
+        run: make -C compiler/prototype test sanitized-runtime
 
       # design-docs 작업에는 시제품이 없어 이 시험을 건너뛰므로, 빌드한 실행 파일이 있는 여기서 실행한다.
       - name: Run the user guide examples on AST, MIR and native
