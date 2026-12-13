@@ -184,7 +184,8 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                      info.variant != nullptr, info.propagation_result != nullptr,
                      expr.kind == Expr::Kind::Binary && is_comparison(expr.text) &&
                          is_option(analysis_.exprs.at(&expr.args.front()).type), info.constant != nullptr,
-                     expr.kind == Expr::Kind::Call && info.closure ? info.closure->access : CaptureAccess::Read};
+                     expr.kind == Expr::Kind::Call && info.closure ? info.closure->access : CaptureAccess::Read,
+                     info.method == Method::OptionMap || info.method == Method::ResultMap};
 }
 
 std::string Checker::direct_import_hint(const std::string& qualifier, Position pos) const {
@@ -676,7 +677,10 @@ const StructInfo& Checker::option_type(const Type& payload, Position pos) const 
 }
 
 const StructInfo* Checker::vector_type(std::string_view spelling, Position pos) const {
-    const Type element = scoped_type(spelling, pos);
+    return vector_type_of(scoped_type(spelling, pos), pos);
+}
+
+const StructInfo* Checker::vector_type_of(const Type& element, Position pos) const {
     const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
         widens_to_i64(element.kind) || element.kind == Kind::UInt64 ||
         (element.kind == Kind::Text && !element.text_view);
@@ -1225,6 +1229,48 @@ void Checker::collect_signatures() {
             fail(impl_decl.target_pos, "E_NAME", "unknown type `" + impl_decl.target_type + "` in impl");
         const ConceptDecl& concept_decl = *concept_it->second;
         const StructInfo& target_info = target_it->second;
+        std::map<std::string, TypeRef> assoc_map;
+        for (const auto& [assoc, target_ref] : impl_decl.associated_types) {
+            const bool declared = std::ranges::any_of(
+                concept_decl.associated_types,
+                [&](const FieldName& req) { return req.name == assoc.name; });
+            if (!declared) {
+                fail(assoc.pos, "E_NAME",
+                     "concept `" + impl_decl.concept_name + "` has no associated type `" + assoc.name + "`");
+            }
+            if (!assoc_map.emplace(assoc.name, target_ref).second) {
+                fail(assoc.pos, "E_NAME",
+                     "duplicate associated type `" + assoc.name + "` in `impl " + impl_decl.concept_name +
+                         " for " + impl_decl.target_type + "`");
+            }
+        }
+        for (const FieldName& req_assoc : concept_decl.associated_types) {
+            if (!assoc_map.contains(req_assoc.name)) {
+                fail(impl_decl.pos, "E_TYPE",
+                     "impl `" + impl_decl.concept_name + "` for `" + impl_decl.target_type +
+                         "` is missing required associated type `" + req_assoc.name + "`");
+            }
+        }
+        const auto substitute_self_assoc = [&](TypeRef ref) -> TypeRef {
+            for (const auto& [aname, target_ref] : assoc_map) {
+                const std::string needle = "Self::" + aname;
+                std::size_t pos = 0;
+                while ((pos = ref.name.find(needle, pos)) != std::string::npos) {
+                    const bool left_ok = pos == 0 ||
+                        (!std::isalnum(static_cast<unsigned char>(ref.name[pos - 1])) && ref.name[pos - 1] != '_');
+                    const std::size_t after = pos + needle.size();
+                    const bool right_ok = after == ref.name.size() ||
+                        (!std::isalnum(static_cast<unsigned char>(ref.name[after])) && ref.name[after] != '_');
+                    if (left_ok && right_ok) {
+                        ref.name.replace(pos, needle.size(), target_ref.name);
+                        pos += target_ref.name.size();
+                    } else {
+                        pos += needle.size();
+                    }
+                }
+            }
+            return ref;
+        };
         for (const ConceptMethod& req : concept_decl.methods) {
             const auto fn_it = analysis_.functions.find(
                 scoped_name(impl_decl.pos.file, impl_decl.target_type + "::" + req.name));
@@ -1265,7 +1311,7 @@ void Checker::collect_signatures() {
             }
             const std::size_t offset = req.receiver.empty() ? 0 : 1;
             for (std::size_t i = 0; i < req.params.size(); ++i) {
-                const Type expected_param = resolve_type(req.params[i].type);
+                const Type expected_param = resolve_type(substitute_self_assoc(req.params[i].type));
                 if (!same_type(expected_param, impl_sig.params[offset + i])) {
                     fail(impl_fn.params[offset + i].type.pos, "E_TYPE",
                          "parameter `" + impl_fn.params[offset + i].name + "` of method `" + req.name +
@@ -1274,7 +1320,7 @@ void Checker::collect_signatures() {
                              type_text(impl_sig.params[offset + i]));
                 }
             }
-            const Type expected_result = resolve_type(req.result);
+            const Type expected_result = resolve_type(substitute_self_assoc(req.result));
             if (!same_type(expected_result, impl_sig.result)) {
                 fail(impl_fn.result.pos, "E_TYPE",
                      "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
@@ -2022,6 +2068,44 @@ const Function& Checker::specialize_method(const Function& declaration, std::vec
     }
     fn.name += "::<" + suffix + ">";
     fn.local = true; // 특수화는 MIR 호출자의 소스 판에 함께 고정한다.
+    if (!definition_probe) {
+        const auto bounds = declaration.all_type_bounds();
+        std::vector<std::pair<std::string, std::string>> assoc_subs;
+        for (std::size_t i = 0; i < tps.size() && i < bounds.size(); ++i) {
+            if (!bounds[i] || arguments[i].kind != Kind::Struct || !arguments[i].structure) continue;
+            const auto key = std::pair{scoped_name(declaration.pos.file, bounds[i]->name), arguments[i].structure};
+            if (const auto it = analysis_.concept_impls.find(key); it != analysis_.concept_impls.end()) {
+                for (const auto& [assoc, target_ref] : it->second->associated_types) {
+                    assoc_subs.emplace_back(tps[i].name + "::" + assoc.name, target_ref.name);
+                }
+            }
+        }
+        if (!assoc_subs.empty()) {
+            const auto rewrite_type_name = [&](std::string& type_name) {
+                for (const auto& [needle, repl] : assoc_subs) {
+                    std::size_t pos = 0;
+                    while ((pos = type_name.find(needle, pos)) != std::string::npos) {
+                        const bool left_ok = pos == 0 ||
+                            (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
+                        const std::size_t after = pos + needle.size();
+                        const bool right_ok = after == type_name.size() ||
+                            (!std::isalnum(static_cast<unsigned char>(type_name[after])) && type_name[after] != '_');
+                        if (left_ok && right_ok) {
+                            type_name.replace(pos, needle.size(), repl);
+                            pos += repl.size();
+                        } else {
+                            pos += needle.size();
+                        }
+                    }
+                }
+            };
+            for (auto& p : fn.params) rewrite_type_name(p.type.name);
+            rewrite_type_name(fn.result.name);
+            for (auto& st : fn.body) {
+                if (!st.annotation.name.empty()) rewrite_type_name(st.annotation.name);
+            }
+        }
+    }
     bind_method_tree(fn, instance.binding);
     if (definition_probe) probe_body_ = &fn;
     analysis_.local_functions.push_back(&fn);
@@ -2210,7 +2294,8 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
         return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`"};
     if ((receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite")) ||
         (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
-         (name == "len" || name == "push" || name == "remove" || name == "retain")) ||
+         (name == "len" || name == "push" || name == "remove" || name == "retain" || name == "map" || name == "filter")) ||
+        ((is_option(receiver) || is_checked_result(receiver)) && name == "map") ||
         (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) ||
         (receiver.kind == Kind::Atomic && (name == "load" || name == "store")) ||
         ((receiver.kind == Kind::Cell || receiver.kind == Kind::CellRef) && (name == "get" || name == "set")) ||
@@ -2338,7 +2423,9 @@ std::vector<Checker::CaptureUse> Checker::closure_free_names(const Expr& closure
                             (receiver->kind == Kind::Cell && (e.text == "get" || e.text == "set")) ||
                             (receiver->kind == Kind::Array && e.text == "len") ||
                             (receiver->kind == Kind::Struct && receiver->structure->vector_element &&
-                             (e.text == "len" || e.text == "push" || e.text == "remove" || e.text == "retain"));
+                             (e.text == "len" || e.text == "push" || e.text == "remove" || e.text == "retain" ||
+                              e.text == "map" || e.text == "filter")) ||
+                            ((is_option(*receiver) || is_checked_result(*receiver)) && e.text == "map");
                     }
                 }
             }
@@ -2512,7 +2599,7 @@ Type Checker::check_async_move(const Expr& e, const Scope& outer) {
 }
 
 const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
-                                          const Type* retain_element, const Type* phi_map_input) {
+                                          const Type* retain_element, const Type* phi_map_input, bool phi_pure) {
     reject_omitted_closure(e);
     const bool moving = e.kind == Expr::Kind::MoveClosure;
     if (current_function_->parameter_default)
@@ -2598,7 +2685,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
     auto& checked_signature = analysis_.signatures.emplace(&fn, std::move(signature)).first->second;
     {
         FunctionBodyContext boundary(*this, fn, true);
-        if (phi_map_input) {
+        if (phi_map_input && phi_pure) {
             in_phi_map_ = true;
             in_contract_ = true;
             predicate_outer_ = &outer;
@@ -2638,7 +2725,7 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
             };
             check_moves(fn, queries);
         }
-        if (phi_map_input && closure.access != CaptureAccess::Read) {
+        if (phi_map_input && phi_pure && closure.access != CaptureAccess::Read) {
             fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot mutate or consume captures [CL-72]");
         }
         for (std::size_t i = 0; i < closure.captures.size(); ++i) {

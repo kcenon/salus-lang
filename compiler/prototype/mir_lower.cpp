@@ -781,6 +781,181 @@ private:
         return mapped;
     }
 
+    Index option_map(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
+        const Index receiver = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const Type result_type = types_.lower(info.type, e.pos);
+        const Index result = slot(result_type);
+        const Index tag = pattern_tag(e.args.front(), receiver);
+        const Index some = integer(Type::I32, 0, e.pos);
+        const Index test = compare_branch(tag, some, e.pos, "==");
+
+        fn_.code[test].target = fn_.code.size();
+        const Index some_mark = active_.size();
+        const Type in_type = types_.lower(
+            analysis_.exprs.at(&e.args.front()).type.structure->variants.front().fields.front(), e.pos);
+        const Index payload = slot(in_type);
+        auto& ext = fn_.code[append(types_.owns(in_type) ? Op::TakeField : Op::Field, e.pos, payload, {receiver})];
+        ext.target = 1;
+        ext.integer = 0;
+        const auto& mapper = *info.closure;
+        std::vector<Index> args;
+        args.reserve(mapper.captures.size() + 1);
+        for (const auto& capture : mapper.captures) args.push_back(*scope.find(capture.name));
+        args.push_back(payload);
+        const Type out_inner = types_.lower(analysis_.signatures.at(&mapper.body).result, e.pos);
+        const Index mapped = slot(out_inner);
+        auto& call = fn_.code[append(Op::Call, e.pos, mapped, std::move(args))];
+        call.target = ids_.at(&mapper.body);
+        call.local_closure_call = true;
+        const Index wrapped = make_variant(result_type, 0, {mapped}, e.pos);
+        copy(result, wrapped, e.pos);
+        close(some_mark, e.pos);
+        const Index skip = append(Op::Jump, e.pos);
+
+        fn_.code[test].otherwise = fn_.code.size();
+        const Index none_mark = active_.size();
+        const Index none_val = make_variant(result_type, 1, {}, e.pos);
+        copy(result, none_val, e.pos);
+        close(none_mark, e.pos);
+
+        fn_.code[skip].target = fn_.code.size();
+        live_ = true;
+        return result;
+    }
+
+    Index result_map(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
+        const Index receiver = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const Type result_type = types_.lower(info.type, e.pos);
+        const Index result = slot(result_type);
+        const Index tag = pattern_tag(e.args.front(), receiver);
+        const Index ok = integer(Type::I32, 0, e.pos);
+        const Index test = compare_branch(tag, ok, e.pos, "==");
+
+        fn_.code[test].target = fn_.code.size();
+        const Index ok_mark = active_.size();
+        const auto& src_struct = *analysis_.exprs.at(&e.args.front()).type.structure;
+        const Type in_type = types_.lower(src_struct.variants.front().fields.front(), e.pos);
+        const Index payload = slot(in_type);
+        auto& ext = fn_.code[append(types_.owns(in_type) ? Op::TakeField : Op::Field, e.pos, payload, {receiver})];
+        ext.target = 1;
+        ext.integer = 0;
+        const auto& mapper = *info.closure;
+        std::vector<Index> args;
+        args.reserve(mapper.captures.size() + 1);
+        for (const auto& capture : mapper.captures) args.push_back(*scope.find(capture.name));
+        args.push_back(payload);
+        const Type out_inner = types_.lower(analysis_.signatures.at(&mapper.body).result, e.pos);
+        const Index mapped = slot(out_inner);
+        auto& call = fn_.code[append(Op::Call, e.pos, mapped, std::move(args))];
+        call.target = ids_.at(&mapper.body);
+        call.local_closure_call = true;
+        const Index wrapped = make_variant(result_type, 0, {mapped}, e.pos);
+        copy(result, wrapped, e.pos);
+        close(ok_mark, e.pos);
+        const Index skip = append(Op::Jump, e.pos);
+
+        fn_.code[test].otherwise = fn_.code.size();
+        const Index err_mark = active_.size();
+        const Type err_type = types_.lower(src_struct.variants.at(1).fields.front(), e.pos);
+        const Index err_val = slot(err_type);
+        auto& err_ext = fn_.code[append(types_.owns(err_type) ? Op::TakeField : Op::Field, e.pos, err_val, {receiver})];
+        err_ext.target = 1;
+        err_ext.integer = 1;
+        const Index wrapped_err = make_variant(result_type, 1, {err_val}, e.pos);
+        copy(result, wrapped_err, e.pos);
+        close(err_mark, e.pos);
+
+        fn_.code[skip].target = fn_.code.size();
+        live_ = true;
+        return result;
+    }
+
+    Index vector_map(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
+        const Index vector = expression(e.args.front(), scope, true);
+        if (!live_) return none;
+        const Type out_vec_type = types_.lower(info.type, e.pos);
+        const Index out_vec = slot(out_vec_type);
+        append(Op::MakeStruct, e.pos, out_vec, {});
+        const auto& mapper = *info.closure;
+        const Type in_elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.structure->vector_element, e.pos);
+        const Type out_elem = types_.lower(analysis_.signatures.at(&mapper.body).result, e.pos);
+        const Index index = slot(Type::I32);
+        const Index one = slot(Type::I32);
+        const Index end = slot(Type::I32);
+        fn_.code[append(Op::Integer, e.pos, index)].integer = 0;
+        fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
+        append(Op::VecLen, e.pos, end, {vector});
+
+        const Index head = fn_.code.size();
+        const Index more = slot(Type::Bool);
+        fn_.code[append(Op::Binary, e.pos, more, {index, end})].text = "<";
+        const Index test = append(Op::Branch, e.pos, none, {more});
+        fn_.code[test].target = fn_.code.size();
+        const Index iter_mark = active_.size();
+        const Index item = slot(in_elem, true);
+        append(Op::VecElement, e.pos, item, {vector, index});
+        std::vector<Index> args;
+        args.reserve(mapper.captures.size() + 1);
+        for (const auto& capture : mapper.captures) args.push_back(*scope.find(capture.name));
+        args.push_back(item);
+        const Index mapped = slot(out_elem);
+        auto& call = fn_.code[append(Op::Call, e.pos, mapped, std::move(args))];
+        call.target = ids_.at(&mapper.body);
+        call.local_closure_call = true;
+        append(Op::VecPush, e.pos, none, {out_vec, mapped});
+        close(iter_mark, e.pos);
+
+        fn_.code[append(Op::Binary, e.pos, index, {index, one})].text = "+";
+        fn_.code[append(Op::Jump, e.pos)].target = head;
+        fn_.code[test].otherwise = fn_.code.size();
+        return out_vec;
+    }
+
+    Index vector_filter(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
+        const Index vector = expression(e.args.front(), scope, true);
+        if (!live_) return none;
+        const Type out_vec_type = types_.lower(info.type, e.pos);
+        const Index out_vec = slot(out_vec_type);
+        append(Op::MakeStruct, e.pos, out_vec, {});
+        const auto& predicate = *info.closure;
+        const Type elem = types_.lower(*analysis_.exprs.at(&e.args.front()).type.structure->vector_element, e.pos);
+        const Index index = slot(Type::I32);
+        const Index one = slot(Type::I32);
+        const Index end = slot(Type::I32);
+        fn_.code[append(Op::Integer, e.pos, index)].integer = 0;
+        fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
+        append(Op::VecLen, e.pos, end, {vector});
+
+        const Index head = fn_.code.size();
+        const Index more = slot(Type::Bool);
+        fn_.code[append(Op::Binary, e.pos, more, {index, end})].text = "<";
+        const Index test = append(Op::Branch, e.pos, none, {more});
+        fn_.code[test].target = fn_.code.size();
+        const Index item = slot(elem, true);
+        append(Op::VecElement, e.pos, item, {vector, index});
+        std::vector<Index> args;
+        args.reserve(predicate.captures.size() + 1);
+        for (const auto& capture : predicate.captures) args.push_back(*scope.find(capture.name));
+        args.push_back(item);
+        const Index kept = slot(Type::Bool);
+        auto& call = fn_.code[append(Op::Call, e.pos, kept, std::move(args))];
+        call.target = ids_.at(&predicate.body);
+        call.local_closure_call = true;
+        const Index choose = append(Op::Branch, e.pos, none, {kept});
+        fn_.code[choose].target = fn_.code.size();
+        append(Op::VecPush, e.pos, none, {out_vec, item});
+        const Index advance = append(Op::Jump, e.pos);
+        fn_.code[choose].otherwise = fn_.code.size();
+        fn_.code[advance].target = fn_.code.size();
+
+        fn_.code[append(Op::Binary, e.pos, index, {index, one})].text = "+";
+        fn_.code[append(Op::Jump, e.pos)].target = head;
+        fn_.code[test].otherwise = fn_.code.size();
+        return out_vec;
+    }
+
     void finish_return(Position pos, Index value) {
         std::vector<Index> params;
         for (Index i : fn_.owners) {
@@ -1680,6 +1855,10 @@ private:
         }
         if (meta.method == detail::Method::VecRetain) return vector_retain(e, scope, meta);
         if (meta.method == detail::Method::PhiMap) return phi_map(e, scope, meta);
+        if (meta.method == detail::Method::OptionMap) return option_map(e, scope, meta);
+        if (meta.method == detail::Method::ResultMap) return result_map(e, scope, meta);
+        if (meta.method == detail::Method::VecMap) return vector_map(e, scope, meta);
+        if (meta.method == detail::Method::VecFilter) return vector_filter(e, scope, meta);
 
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.
@@ -1840,7 +2019,11 @@ private:
         } else if (e.kind == K::Method && !meta.callee) {
             switch (meta.method) {
             case detail::Method::Clone: return args.front();
-            case detail::Method::PhiMap: return none; // Handled before operand lowering in phi_map().
+            case detail::Method::PhiMap:
+            case detail::Method::OptionMap:
+            case detail::Method::ResultMap:
+            case detail::Method::VecMap:
+            case detail::Method::VecFilter: return none; // Handled before operand lowering.
             case detail::Method::PhiReveal: {
                 append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)});
                 if (fn_.slots.at(args.front()) == Type::Phi) {

@@ -411,7 +411,7 @@ private:
                 call(e);
                 break;
             }
-            expr(e.args[0], Mode::Borrow);
+            expr(e.args[0], facts_(e).consumes_receiver ? Mode::Move : Mode::Borrow);
             const auto base = call_borrows_.size();
             if (facts_(e).holds_receiver) {
                 const Place receiver = *place_of(e.args[0]);

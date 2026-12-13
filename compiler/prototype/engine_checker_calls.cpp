@@ -1173,7 +1173,7 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     if (receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite"))
         return check_float_method(e, scope, receiver);
     if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
-        (name == "len" || name == "push" || name == "remove" || name == "retain"))
+        (name == "len" || name == "push" || name == "remove" || name == "retain" || name == "map" || name == "filter"))
         return check_vector_method(e, scope, receiver);
     if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
         return check_channel_method(e, scope);
@@ -1245,13 +1245,62 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             return check_user_call(e, *fn, "." + name, scope, nullptr, &receiver);
         }
     }
+    if (is_option(receiver) && name == "map") {
+        require_arity(e, ".map", 1, e.args.size() - 1);
+        const auto& argument = e.args[1];
+        if ((argument.kind != Expr::Kind::Closure && argument.kind != Expr::Kind::MoveClosure) ||
+            argument.closure_async || argument.params.size() != 1)
+            fail(argument.pos, "E_TYPE", "Option.map requires a synchronous closure with one parameter");
+        const Type& inner = receiver.structure->variants.front().fields.front();
+        const ClosureInfo& mapper = check_closure(argument, scope, nullptr, &inner, false);
+        const Type& out_inner = analysis_.signatures.at(&mapper.body).result;
+        if (!storable_option_payload(out_inner))
+            fail(argument.pos, "E_TYPE", "Option.map closure must return a storable value");
+        ExprInfo closure_info;
+        closure_info.type = simple_type(Kind::Closure);
+        closure_info.type.closure = &mapper;
+        closure_info.closure = &mapper;
+        record(argument, std::move(closure_info));
+        note_call(mapper.body, e.pos);
+        ExprInfo info;
+        info.method = Method::OptionMap;
+        info.closure = &mapper;
+        info.type = struct_type(option_type(out_inner, e.pos));
+        return record(e, std::move(info));
+    }
+    if (is_checked_result(receiver) && name == "map") {
+        require_arity(e, ".map", 1, e.args.size() - 1);
+        const auto& argument = e.args[1];
+        if ((argument.kind != Expr::Kind::Closure && argument.kind != Expr::Kind::MoveClosure) ||
+            argument.closure_async || argument.params.size() != 1)
+            fail(argument.pos, "E_TYPE", "Result.map requires a synchronous closure with one parameter");
+        if (receiver.structure->variants.front().fields.empty())
+            fail(e.pos, "E_TYPE", "Result<void, E>.map is not supported; use match instead");
+        const Type& inner = receiver.structure->variants.front().fields.front();
+        const Type& err_type = receiver.structure->variants.at(1).fields.front();
+        const ClosureInfo& mapper = check_closure(argument, scope, nullptr, &inner, false);
+        const Type& out_inner = analysis_.signatures.at(&mapper.body).result;
+        if (out_inner.kind == Kind::Void || out_inner.kind == Kind::Never)
+            fail(argument.pos, "E_TYPE", "Result.map closure must return a value");
+        ExprInfo closure_info;
+        closure_info.type = simple_type(Kind::Closure);
+        closure_info.type.closure = &mapper;
+        closure_info.closure = &mapper;
+        record(argument, std::move(closure_info));
+        note_call(mapper.body, e.pos);
+        ExprInfo info;
+        info.method = Method::ResultMap;
+        info.closure = &mapper;
+        info.type = struct_type(*explicit_result(out_inner, err_type, e.pos));
+        return record(e, std::move(info));
+    }
     if (receiver.kind == Kind::Phi && name == "map") {
         require_arity(e, ".map", 1, e.args.size() - 1);
         const auto& argument = e.args[1];
         if (argument.kind != Expr::Kind::Closure || argument.closure_async || argument.params.size() != 1)
             fail(argument.pos, "E_TYPE", "Phi.map requires a synchronous closure with one parameter");
         const Type inner = phi_inner(receiver);
-        const ClosureInfo& mapper = check_closure(argument, scope, nullptr, &inner);
+        const ClosureInfo& mapper = check_closure(argument, scope, nullptr, &inner, true);
         const Type& out_inner = analysis_.signatures.at(&mapper.body).result;
         if (out_inner.kind == Kind::Void || out_inner.kind == Kind::Never)
             fail(argument.pos, "E_TYPE", "Phi.map closure must return a value");
@@ -1346,6 +1395,37 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
         require_arity(e, ".len", 0, e.args.size() - 1);
         info.method = Method::VecLen;
         info.type = simple_type(Kind::Int32);
+        return record(e, std::move(info));
+    }
+    if (e.text == "map" || e.text == "filter") {
+        const bool is_filter = e.text == "filter";
+        require_arity(e, "." + e.text, 1, e.args.size() - 1);
+        const Type& element = *vector.structure->vector_element;
+        if (is_owned(element))
+            fail(e.pos, "E_MOVE", "Vec." + e.text + " currently requires a Copy element type");
+        const auto& argument = e.args[1];
+        if ((argument.kind != Expr::Kind::Closure && argument.kind != Expr::Kind::MoveClosure) ||
+            argument.closure_async || argument.params.size() != 1)
+            fail(argument.pos, "E_TYPE", "Vec." + e.text + " requires a synchronous closure with one parameter");
+        const ClosureInfo& cb = is_filter
+            ? check_closure(argument, scope, &element)
+            : check_closure(argument, scope, nullptr, &element, false);
+        ExprInfo closure_info;
+        closure_info.type = simple_type(Kind::Closure);
+        closure_info.type.closure = &cb;
+        closure_info.closure = &cb;
+        record(argument, std::move(closure_info));
+        note_call(cb.body, e.pos);
+        info.method = is_filter ? Method::VecFilter : Method::VecMap;
+        info.closure = &cb;
+        if (is_filter) {
+            info.type = struct_type(*vector.structure);
+        } else {
+            const Type& out_inner = analysis_.signatures.at(&cb.body).result;
+            if (out_inner.kind == Kind::Void || out_inner.kind == Kind::Never)
+                fail(argument.pos, "E_TYPE", "Vec.map closure must return a value");
+            info.type = struct_type(*vector_type_of(out_inner, e.pos));
+        }
         return record(e, std::move(info));
     }
     const bool remove = e.text == "remove";

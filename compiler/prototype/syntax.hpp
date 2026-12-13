@@ -408,6 +408,7 @@ struct ConceptMethod {
 struct ConceptDecl {
     std::string name;
     Position pos{};
+    std::vector<FieldName> associated_types;
     std::vector<ConceptMethod> methods;
     bool exported = false;
 };
@@ -418,6 +419,7 @@ struct ImplDecl {
     std::string target_type;
     Position target_pos{};
     Position pos{};
+    std::vector<std::pair<FieldName, TypeRef>> associated_types;
     std::vector<std::string> method_names; // program.functions에 target::name으로 등록된 메서드 이름들
     std::vector<Position> method_positions;
 };

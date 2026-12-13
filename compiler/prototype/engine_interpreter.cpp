@@ -1678,6 +1678,72 @@ private:
             input.push_back(receiver);
             co_return co_await call(meta.closure->body, std::move(input), e.pos);
         }
+        if (meta.method == Method::OptionMap) {
+            const auto tag = receiver.object->slots.front().integer;
+            if (tag != 0) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(take_first_payload(receiver));
+            Value mapped = co_await call(meta.closure->body, std::move(input), e.pos);
+            Value some_tag;
+            some_tag.integer = 0;
+            co_return own(meta.type.structure, {some_tag, std::move(mapped)});
+        }
+        if (meta.method == Method::ResultMap) {
+            const auto tag = receiver.object->slots.front().integer;
+            if (tag != 0) {
+                Value err_tag;
+                err_tag.integer = 1;
+                co_return own(meta.type.structure, {err_tag, take_first_payload(receiver)});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(take_first_payload(receiver));
+            Value mapped = co_await call(meta.closure->body, std::move(input), e.pos);
+            Value ok_tag;
+            ok_tag.integer = 0;
+            co_return own(meta.type.structure, {ok_tag, std::move(mapped)});
+        }
+        if (meta.method == Method::VecMap) {
+            auto& object = *receiver.object;
+            std::vector<Value> out_slots;
+            out_slots.reserve(object.slots.size());
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 1);
+                for (const auto& capture : meta.closure->captures) {
+                    input.push_back(env.find(capture.name)->value);
+                }
+                input.push_back(object.slots[i]);
+                out_slots.push_back(co_await call(meta.closure->body, std::move(input), e.pos));
+            }
+            co_return own(meta.type.structure, std::move(out_slots));
+        }
+        if (meta.method == Method::VecFilter) {
+            auto& object = *receiver.object;
+            std::vector<Value> out_slots;
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 1);
+                for (const auto& capture : meta.closure->captures) {
+                    input.push_back(env.find(capture.name)->value);
+                }
+                input.push_back(object.slots[i]);
+                const Value kept = co_await call(meta.closure->body, std::move(input), e.pos);
+                if (kept.boolean) out_slots.push_back(object.slots[i]);
+            }
+            co_return own(meta.type.structure, std::move(out_slots));
+        }
         if (meta.method == Method::VecRetain) {
             auto& object = *receiver.object;
             object.retain_gap.finish(object.slots);
@@ -1799,6 +1865,7 @@ private:
         case Method::None: case Method::ArcClone:
             break;
         case Method::Spawn: case Method::SpawnJob: case Method::VecRetain: case Method::PhiMap:
+        case Method::OptionMap: case Method::ResultMap: case Method::VecMap: case Method::VecFilter:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
         }
@@ -1928,6 +1995,11 @@ private:
             case Method::AtomicLoad:
             case Method::AtomicStore:
             case Method::VecRetain:
+            case Method::PhiMap:
+            case Method::OptionMap:
+            case Method::ResultMap:
+            case Method::VecMap:
+            case Method::VecFilter:
                 return false;
             default:
                 break;
