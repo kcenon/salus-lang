@@ -48,12 +48,16 @@ jobs:
         run: make -C compiler/prototype -j"$(nproc)"
 
       - name: Fetch kcenon ecosystem repositories
+        env:
+          KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
+          KCENON_REF: ${{ inputs.ref || 'develop' }}
         run: |
-          if [ "${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}" = "true" ]; then
+          if [ "$KCENON_USE_LOCK" = "true" ]; then
             python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
             python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
           else
-            python3 -B tools/kcenon_deps.py --fetch --ref "${{ inputs.ref || 'develop' }}"
+            python3 -B tools/validate_ref.py --env KCENON_REF
+            python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
           fi
 
       - name: Build kcenon static-library adapters (pool, container, observability, database, pacs)
@@ -88,12 +92,16 @@ jobs:
         run: make -C compiler/prototype -j"$(nproc)"
 
       - name: Fetch kcenon ecosystem repositories
+        env:
+          KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
+          KCENON_REF: ${{ inputs.ref || 'develop' }}
         run: |
-          if [ "${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}" = "true" ]; then
+          if [ "$KCENON_USE_LOCK" = "true" ]; then
             python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
             python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
           else
-            python3 -B tools/kcenon_deps.py --fetch --ref "${{ inputs.ref || 'develop' }}"
+            python3 -B tools/validate_ref.py --env KCENON_REF
+            python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
           fi
 
       - name: Build kcenon static-library adapters with ASan and UBSan
@@ -126,12 +134,16 @@ jobs:
         run: make -C compiler/prototype -j"$(sysctl -n hw.ncpu)"
 
       - name: Fetch kcenon ecosystem repositories
+        env:
+          KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
+          KCENON_REF: ${{ inputs.ref || 'develop' }}
         run: |
-          if [ "${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}" = "true" ]; then
+          if [ "$KCENON_USE_LOCK" = "true" ]; then
             python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
             python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
           else
-            python3 -B tools/kcenon_deps.py --fetch --ref "${{ inputs.ref || 'develop' }}"
+            python3 -B tools/validate_ref.py --env KCENON_REF
+            python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
           fi
 
       - name: Build all 6 kcenon static-library adapters
@@ -161,12 +173,16 @@ jobs:
         run: make -C compiler/prototype -j"$(sysctl -n hw.ncpu)"
 
       - name: Fetch kcenon ecosystem repositories
+        env:
+          KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
+          KCENON_REF: ${{ inputs.ref || 'develop' }}
         run: |
-          if [ "${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}" = "true" ]; then
+          if [ "$KCENON_USE_LOCK" = "true" ]; then
             python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
             python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
           else
-            python3 -B tools/kcenon_deps.py --fetch --ref "${{ inputs.ref || 'develop' }}"
+            python3 -B tools/validate_ref.py --env KCENON_REF
+            python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
           fi
 
       - name: Build all 6 kcenon static-library adapters with ASan and UBSan

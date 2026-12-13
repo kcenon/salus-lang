@@ -6,6 +6,7 @@ To switch to 'main' (or a pinned release tag/SHA), pass --ref main, --release, o
 SALUS_KCENON_REF=main in the environment.
 """
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ MANIFEST_PATH = ROOT / "runtime/adapters/kcenon_ecosystem.json"
 DEFAULT_LOCK_PATH = ROOT / "runtime/adapters/kcenon.lock.json"
 DEFAULT_CACHE_DIR = ROOT / ".salus-build/kcenon"
 DEFAULT_BUILD_DIR = ROOT / ".salus-build/kcenon-build"
+BUILD_STAMP_SCHEMA = "salus.build_stamp.v2"
 
 ADAPTER_SPECS = {
     "pool": {
@@ -332,12 +334,72 @@ def _adapter_sources_digest():
         if not base.is_dir():
             continue
         for p in sorted(base.iterdir()):
-            if p.is_file() and p.suffix in (".c", ".cpp", ".h", ".hpp", ".txt"):
+            if p.is_file() and p.suffix in (".c", ".cpp", ".h", ".hpp", ".txt", ".json"):
                 h.update(str(p.relative_to(ROOT)).encode("utf-8"))
                 h.update(b"\0")
                 h.update(p.read_bytes())
                 h.update(b"\0")
     return h.hexdigest()
+
+
+def _file_sha256(path):
+    p = Path(path)
+    if not p.is_file():
+        return ""
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _tool_version(cmd):
+    if not shutil.which(cmd):
+        return ""
+    res = _run([cmd, "--version"], check=False)
+    text = (res.stdout or res.stderr or "").strip()
+    return text.splitlines()[0] if text else ""
+
+
+def _collect_upstream_shas(cache_dir, needed_repos):
+    shas = {}
+    for repo_name in sorted(needed_repos):
+        dest = Path(cache_dir) / repo_name
+        if dest.is_dir():
+            res = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=False)
+            shas[repo_name] = res.stdout.strip() if res.returncode == 0 else ""
+        else:
+            shas[repo_name] = ""
+    return shas
+
+
+def build_stamp_payload(sanitizers, current_digest, upstream_shas, adapters):
+    return {
+        "schema": BUILD_STAMP_SCHEMA,
+        "sanitizers": bool(sanitizers),
+        "sources_sha256": current_digest,
+        "lockfile_sha256": _file_sha256(DEFAULT_LOCK_PATH),
+        "manifest_sha256": _file_sha256(MANIFEST_PATH),
+        "upstream_sha": dict(sorted(upstream_shas.items())),
+        "adapters": list(adapters),
+        "toolchain": {
+            "cmake": _tool_version("cmake"),
+            "clang": _tool_version("clang++") or _tool_version("clang"),
+            "ld": _tool_version("ld"),
+        },
+        "platform": {
+            "os": platform.system(),
+            "arch": platform.machine(),
+            "openssl": _tool_version("openssl"),
+            "sqlite3": _tool_version("sqlite3"),
+        },
+        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def _cleanup_failed_build(build_dir, stamp_path, adapters):
+    stamp_path.unlink(missing_ok=True)
+    for adapter_name in adapters:
+        spec = ADAPTER_SPECS[adapter_name]
+        archive = _try_find_archive(build_dir, spec["adapter_archive"])
+        if archive is not None:
+            archive.unlink(missing_ok=True)
 
 
 def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=False, cached=False, sanitizers=False):
@@ -353,13 +415,25 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
     build_dir = Path(build_dir)
     stamp_path = build_dir / ".salus_build_stamp.json"
     current_digest = _adapter_sources_digest()
+    current_lock_sha = _file_sha256(DEFAULT_LOCK_PATH)
+    current_manifest_sha = _file_sha256(MANIFEST_PATH)
+    current_upstream = _collect_upstream_shas(cache_dir, needed_repos)
     if cached and not do_fetch and build_dir.is_dir() and stamp_path.is_file():
         stamp_ok = False
         try:
             stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+            stamp_upstream = stamp.get("upstream_sha", {})
+            upstream_match = isinstance(stamp_upstream, dict) and all(
+                stamp_upstream.get(r) == current_upstream.get(r) and bool(current_upstream.get(r))
+                for r in needed_repos
+            )
             stamp_ok = (
-                stamp.get("sanitizers") is bool(sanitizers)
+                stamp.get("schema") == BUILD_STAMP_SCHEMA
+                and stamp.get("sanitizers") is bool(sanitizers)
                 and stamp.get("sources_sha256") == current_digest
+                and stamp.get("lockfile_sha256") == current_lock_sha
+                and stamp.get("manifest_sha256") == current_manifest_sha
+                and upstream_match
             )
         except Exception:
             stamp_ok = False
@@ -418,20 +492,25 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
         opt = ADAPTER_SPECS[adapter_name]["cmake_option"]
         cmake_cmd.append(f"-D{opt}=ON")
 
-    cfg = _run(cmake_cmd, check=False)
-    if cfg.returncode != 0:
-        raise RuntimeError(f"cmake configure failed:\n{cfg.stdout}\n{cfg.stderr}")
+    # Invalidate any previous stamp before configuring/building so failures never leave stale stamps.
+    stamp_path.unlink(missing_ok=True)
+    try:
+        cfg = _run(cmake_cmd, check=False)
+        if cfg.returncode != 0:
+            raise RuntimeError(f"cmake configure failed:\n{cfg.stdout}\n{cfg.stderr}")
 
-    targets = [ADAPTER_SPECS[a]["target"] for a in adapters]
-    bld_cmd = ["cmake", "--build", str(build_dir), "--target", *targets]
-    bld = _run(bld_cmd, check=False)
-    if bld.returncode != 0:
-        raise RuntimeError(f"cmake build failed:\n{bld.stdout}\n{bld.stderr}")
+        targets = [ADAPTER_SPECS[a]["target"] for a in adapters]
+        bld_cmd = ["cmake", "--build", str(build_dir), "--target", *targets]
+        bld = _run(bld_cmd, check=False)
+        if bld.returncode != 0:
+            raise RuntimeError(f"cmake build failed:\n{bld.stdout}\n{bld.stderr}")
+    except Exception:
+        _cleanup_failed_build(build_dir, stamp_path, adapters)
+        raise
 
-    stamp_path.write_text(
-        json.dumps({"sanitizers": bool(sanitizers), "sources_sha256": current_digest}, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    upstream_shas = {name: info.get("commit_sha", "") for name, info in fetched.items()}
+    stamp_doc = build_stamp_payload(sanitizers, current_digest, upstream_shas, adapters)
+    stamp_path.write_text(json.dumps(stamp_doc, indent=2) + "\n", encoding="utf-8")
     built_archives, link_args = _collect_link_args(adapters, build_dir)
     if sanitizers:
         link_args.append("-fsanitize=address,undefined")

@@ -10,7 +10,10 @@ on:
       - "tests/prototype/**"
       - "tools/lint.py"
       - "tools/verify.py"
-      - ".github/workflows/prototype-regression.yml"
+      - "tools/audit_action_pins.py"
+      - "tools/validate_ref.py"
+      - "tools/kcenon_deps.py"
+      - ".github/workflows/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -41,6 +44,9 @@ jobs:
       - name: Run C++ static lint (-Werror)
         run: python3 -IB tools/lint.py
 
+      - name: Audit GitHub Actions 40-hex SHA pins
+        run: python3 -IB tools/audit_action_pins.py --check-sha
+
       - name: Run compiler, stdlib, LSP, pkg, and runtime ABI regression suites
         run: |
           set -euo pipefail
@@ -59,7 +65,9 @@ jobs:
             tests/prototype/test_rt_observability_abi.py \
             tests/prototype/test_rt_pacs_bridge_abi.py \
             tests/prototype/test_rt_tls_http_abi.py \
-            tests/prototype/test_rt_db_crash_recovery.py; do
+            tests/prototype/test_rt_db_crash_recovery.py \
+            tests/prototype/test_validate_ref.py \
+            tests/prototype/test_build_stamp_schema.py; do
             echo "=== Running $suite ==="
             python3 -IB "$suite" -v
           done
