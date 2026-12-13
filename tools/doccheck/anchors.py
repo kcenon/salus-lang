@@ -102,18 +102,30 @@ def check(root: Path) -> tuple[dict, list[dict]]:
                 href = m.group(2)
                 if href.startswith(("http://", "https://", "mailto:", "file://")):
                     continue
-                if "#" not in href:
-                    continue
-                target_rel, raw_anchor = href.split("#", 1)
-                anchor = unquote(raw_anchor)
-                if not anchor or LINE_ANCHOR_RE.match(anchor):
-                    continue
+                if "#" in href:
+                    target_rel, raw_anchor = href.split("#", 1)
+                else:
+                    target_rel, raw_anchor = href, ""
                 if target_rel == "":
                     target_path = p
                 else:
                     if not target_rel.endswith(".md"):
                         continue
                     target_path = (p.parent / target_rel).resolve()
+                    if target_path not in slugs_by_file and not target_path.is_file():
+                        checked_links += 1
+                        issues.append({
+                            "code": "broken-link",
+                            "path": p.relative_to(root).as_posix(),
+                            "line": lineno,
+                            "message": f"link target '{target_rel}' does not exist",
+                        })
+                        continue
+                if not raw_anchor:
+                    continue
+                anchor = unquote(raw_anchor)
+                if not anchor or LINE_ANCHOR_RE.match(anchor):
+                    continue
                 if target_path not in slugs_by_file:
                     continue
                 checked_links += 1

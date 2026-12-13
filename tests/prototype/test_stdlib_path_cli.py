@@ -160,6 +160,21 @@ class StdlibPathCliTests(unittest.TestCase):
                     probe.stderr,
                     f"advertised command `{cmd}` fell through to missing-command error: {probe.stderr}",
                 )
+        # Reverse parity: every dispatched subcommand in main.cpp and cli_pkg.cpp
+        # must appear in --help output so parser and help cannot silently drift.
+        import re
+        main_src = (ROOT / "compiler" / "prototype" / "main.cpp").read_text(encoding="utf-8")
+        dispatched = set(re.findall(r'string_view\(argv\[1\]\)\s*==\s*"([a-z][a-z0-9-]*)"', main_src))
+        for cmd in sorted(dispatched):
+            self.assertIn(cmd, advertised, f"dispatched command `{cmd}` missing from --help")
+        pkg_src = (ROOT / "compiler" / "prototype" / "cli_pkg.cpp").read_text(encoding="utf-8")
+        pkg_subs = set(re.findall(r'sub\s*==\s*"([a-z][a-z0-9-]*)"', pkg_src))
+        for sub in sorted(pkg_subs):
+            self.assertRegex(
+                res.stdout,
+                rf"salus pkg <[^>]*\b{re.escape(sub)}\b[^>]*>",
+                f"pkg subcommand `{sub}` missing from --help",
+            )
 
 
 if __name__ == "__main__":

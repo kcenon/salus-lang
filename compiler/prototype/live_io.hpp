@@ -24,15 +24,59 @@ enum class Op : std::int32_t {
     JsonIsStr, JsonIsI64,
 };
 
-// Pin Op discriminants so recording / native runtime ABI cannot silently shift.
+// Pin all Op discriminants so recording / native runtime ABI cannot silently shift.
 static_assert(static_cast<std::int32_t>(Op::BytesNew) == 0);
+static_assert(static_cast<std::int32_t>(Op::BytesFromText) == 1);
+static_assert(static_cast<std::int32_t>(Op::BytesLen) == 2);
+static_assert(static_cast<std::int32_t>(Op::BytesGet) == 3);
+static_assert(static_cast<std::int32_t>(Op::BytesPush) == 4);
+static_assert(static_cast<std::int32_t>(Op::BytesClear) == 5);
+static_assert(static_cast<std::int32_t>(Op::Listen) == 6);
+static_assert(static_cast<std::int32_t>(Op::Port) == 7);
+static_assert(static_cast<std::int32_t>(Op::Accept) == 8);
+static_assert(static_cast<std::int32_t>(Op::Connect) == 9);
+static_assert(static_cast<std::int32_t>(Op::Read) == 10);
+static_assert(static_cast<std::int32_t>(Op::Write) == 11);
+static_assert(static_cast<std::int32_t>(Op::BytesToText) == 12);
 static_assert(static_cast<std::int32_t>(Op::FileRead) == 13);
+static_assert(static_cast<std::int32_t>(Op::FilePublishNew) == 14);
+static_assert(static_cast<std::int32_t>(Op::TryConnect) == 15);
+static_assert(static_cast<std::int32_t>(Op::ConnectStatus) == 16);
 static_assert(static_cast<std::int32_t>(Op::TermIsTty) == 17);
+static_assert(static_cast<std::int32_t>(Op::TermOpen) == 18);
+static_assert(static_cast<std::int32_t>(Op::TermCols) == 19);
+static_assert(static_cast<std::int32_t>(Op::TermRows) == 20);
+static_assert(static_cast<std::int32_t>(Op::TermWrite) == 21);
+static_assert(static_cast<std::int32_t>(Op::TermReadEvent) == 22);
 static_assert(static_cast<std::int32_t>(Op::EnvArgCount) == 23);
+static_assert(static_cast<std::int32_t>(Op::EnvArg) == 24);
+static_assert(static_cast<std::int32_t>(Op::EnvHas) == 25);
+static_assert(static_cast<std::int32_t>(Op::EnvGet) == 26);
+static_assert(static_cast<std::int32_t>(Op::IoEprintln) == 27);
+static_assert(static_cast<std::int32_t>(Op::TimeNowUnixMs) == 28);
+static_assert(static_cast<std::int32_t>(Op::TimeMonotonicMs) == 29);
 static_assert(static_cast<std::int32_t>(Op::FileWrite) == 30);
+static_assert(static_cast<std::int32_t>(Op::FileAppend) == 31);
+static_assert(static_cast<std::int32_t>(Op::FileExists) == 32);
+static_assert(static_cast<std::int32_t>(Op::FileSize) == 33);
+static_assert(static_cast<std::int32_t>(Op::FileRemove) == 34);
+static_assert(static_cast<std::int32_t>(Op::FsMkdirAll) == 35);
+static_assert(static_cast<std::int32_t>(Op::FsListDir) == 36);
 static_assert(static_cast<std::int32_t>(Op::MapNew) == 37);
+static_assert(static_cast<std::int32_t>(Op::MapSet) == 38);
+static_assert(static_cast<std::int32_t>(Op::MapGet) == 39);
+static_assert(static_cast<std::int32_t>(Op::MapHas) == 40);
+static_assert(static_cast<std::int32_t>(Op::MapRemove) == 41);
+static_assert(static_cast<std::int32_t>(Op::MapLen) == 42);
+static_assert(static_cast<std::int32_t>(Op::MapKeys) == 43);
 static_assert(static_cast<std::int32_t>(Op::JsonValid) == 44);
+static_assert(static_cast<std::int32_t>(Op::JsonHas) == 45);
+static_assert(static_cast<std::int32_t>(Op::JsonGetStr) == 46);
+static_assert(static_cast<std::int32_t>(Op::JsonGetI64) == 47);
+static_assert(static_cast<std::int32_t>(Op::JsonEscape) == 48);
 static_assert(static_cast<std::int32_t>(Op::ListenAddr) == 49);
+static_assert(static_cast<std::int32_t>(Op::ConnectAddr) == 50);
+static_assert(static_cast<std::int32_t>(Op::TryConnectAddr) == 51);
 static_assert(static_cast<std::int32_t>(Op::JsonIsStr) == 52);
 static_assert(static_cast<std::int32_t>(Op::JsonIsI64) == 53);
 

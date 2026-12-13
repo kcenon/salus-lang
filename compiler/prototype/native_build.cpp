@@ -162,22 +162,66 @@ std::string abi_headers_digest(const fs::path& stdlib_root) {
     return manifest.empty() ? std::string{} : replay::source_digest(manifest);
 }
 
+std::string resolve_tool_identity(const std::string& tool) {
+    fs::path resolved;
+    std::error_code ec;
+    const fs::path raw(tool);
+    if (raw.has_parent_path()) {
+        if (fs::is_regular_file(raw, ec) && !ec) {
+            const fs::path canon = fs::canonical(raw, ec);
+            resolved = (!ec && !canon.empty()) ? canon : raw;
+        }
+    } else if (const char* path_env = std::getenv("PATH"); path_env && *path_env) {
+        const std::string paths(path_env);
+        for (std::size_t start = 0; start <= paths.size();) {
+            const auto end = paths.find(':', start);
+            const fs::path cand = fs::path(paths.substr(start, end - start)) / raw;
+            if (fs::is_regular_file(cand, ec) && !ec && ::access(cand.c_str(), X_OK) == 0) {
+                const fs::path canon = fs::canonical(cand, ec);
+                resolved = (!ec && !canon.empty()) ? canon : cand;
+                break;
+            }
+            ec.clear();
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+    }
+    if (resolved.empty()) return tool;
+    struct stat st{};
+    if (::stat(resolved.c_str(), &st) == 0) {
+        return resolved.string() + "@" + std::to_string(static_cast<long long>(st.st_size)) + ":" +
+               std::to_string(static_cast<long long>(st.st_mtime));
+    }
+    return resolved.string();
+}
+
 volatile sig_atomic_t g_native_exec_child_pid = 0;
 
 void forward_native_exec_signal(int sig) {
+    const int saved_errno = errno;
     const pid_t child = static_cast<pid_t>(g_native_exec_child_pid);
     if (child > 0) {
         (void)::kill(child, sig);
     }
+    errno = saved_errno;
 }
 
 struct NativeExecSignalGuard {
     struct sigaction prev_int{};
     struct sigaction prev_term{};
+    sigset_t prev_mask{};
+    bool masked = false;
     bool has_int = false;
     bool has_term = false;
 
-    explicit NativeExecSignalGuard(pid_t child) {
+    NativeExecSignalGuard() {
+        sigset_t block;
+        sigemptyset(&block);
+        sigaddset(&block, SIGINT);
+        sigaddset(&block, SIGTERM);
+        masked = (::sigprocmask(SIG_BLOCK, &block, &prev_mask) == 0);
+    }
+    void arm(pid_t child) {
         g_native_exec_child_pid = static_cast<sig_atomic_t>(child);
         struct sigaction sa{};
         sa.sa_handler = forward_native_exec_signal;
@@ -185,11 +229,16 @@ struct NativeExecSignalGuard {
         sa.sa_flags = 0;
         has_int = (::sigaction(SIGINT, &sa, &prev_int) == 0);
         has_term = (::sigaction(SIGTERM, &sa, &prev_term) == 0);
+        if (masked) {
+            (void)::sigprocmask(SIG_SETMASK, &prev_mask, nullptr);
+            masked = false;
+        }
     }
     ~NativeExecSignalGuard() {
         g_native_exec_child_pid = 0;
         if (has_int) (void)::sigaction(SIGINT, &prev_int, nullptr);
         if (has_term) (void)::sigaction(SIGTERM, &prev_term, nullptr);
+        if (masked) (void)::sigprocmask(SIG_SETMASK, &prev_mask, nullptr);
     }
 };
 
@@ -434,6 +483,20 @@ std::optional<fs::path> find_repo_root(const fs::path& compiler) {
 }
 
 std::optional<fs::path> find_stdlib_root(const fs::path& compiler) {
+    if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
+        std::error_code ec;
+        const fs::path p(env_dir);
+        if (fs::is_directory(p / "stdlib" / "salus", ec) && fs::is_directory(p / "runtime" / "abi", ec)) {
+            return p;
+        }
+        if (p.has_parent_path()) {
+            const fs::path parent = p.parent_path();
+            if (fs::is_directory(parent / "stdlib" / "salus", ec) &&
+                fs::is_directory(parent / "runtime" / "abi", ec)) {
+                return parent;
+            }
+        }
+    }
     if (auto repo = find_repo_root(compiler)) return repo;
     fs::path cur = compiler.parent_path();
     for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
@@ -466,17 +529,20 @@ std::vector<std::string> detect_stdlib_domains(const Module& module) {
     auto add = [&](const char* name) {
         if (std::find(domains.begin(), domains.end(), name) == domains.end()) domains.emplace_back(name);
     };
+    auto match_salus_file = [](const std::string& norm, const char* file) {
+        const std::string suffix = std::string("/salus/") + file;
+        const std::string rel = std::string("salus/") + file;
+        return norm.ends_with(suffix) || norm == rel;
+    };
     for (const auto& src : module.sources) {
         std::string norm = src;
         std::replace(norm.begin(), norm.end(), '\\', '/');
-        if (norm.find("stdlib/salus/pool.sal") != std::string::npos) add("pool");
-        else if (norm.find("stdlib/salus/framing.sal") != std::string::npos) add("container");
-        else if (norm.find("stdlib/salus/log.sal") != std::string::npos ||
-                 norm.find("stdlib/salus/audit.sal") != std::string::npos) add("observability");
-        else if (norm.find("stdlib/salus/db.sal") != std::string::npos) add("database");
-        else if (norm.find("stdlib/salus/http.sal") != std::string::npos ||
-                 norm.find("stdlib/salus/tls.sal") != std::string::npos) add("network");
-        else if (norm.find("stdlib/salus/dicom.sal") != std::string::npos) add("pacs");
+        if (match_salus_file(norm, "pool.sal")) add("pool");
+        else if (match_salus_file(norm, "framing.sal")) add("container");
+        else if (match_salus_file(norm, "log.sal") || match_salus_file(norm, "audit.sal")) add("observability");
+        else if (match_salus_file(norm, "db.sal")) add("database");
+        else if (match_salus_file(norm, "http.sal") || match_salus_file(norm, "tls.sal")) add("network");
+        else if (match_salus_file(norm, "dicom.sal")) add("pacs");
     }
     return domains;
 }
@@ -491,7 +557,7 @@ std::string find_openssl_prefix() {
 }
 
 void compile_c_shim(const fs::path& src_c, const fs::path& obj_o, const fs::path& repo_root,
-                    const std::string& target_triple, const std::string& sysroot, bool sanitize,
+                    const std::string& target_triple, const std::string& sysroot, bool sanitize, bool release,
                     const std::string& extra_include = {}) {
     const char* configured = std::getenv("SALUS_CC");
     std::vector<std::string> words{configured && *configured ? configured : "clang"};
@@ -500,7 +566,11 @@ void compile_c_shim(const fs::path& src_c, const fs::path& obj_o, const fs::path
     words.insert(words.end(), {"-std=c99", "-c", sanitize ? "-O1" : "-O2",
                                "-I" + (repo_root / "runtime" / "abi").string(),
                                "-I" + repo_root.string()});
-    if (sanitize) words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all"});
+    if (sanitize) {
+        words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all"});
+    } else if (release) {
+        words.insert(words.end(), {"-fPIE", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2"});
+    }
     if (!extra_include.empty()) words.push_back("-I" + extra_include);
     words.insert(words.end(), {src_c.string(), "-o", obj_o.string()});
     std::vector<char*> argv;
@@ -631,13 +701,17 @@ void build_native(const Module& module, const std::string& source, const std::st
     const bool cache_trusted = ensure_trusted_cache_dir(obj_cache_dir);
     const char* custom_cxx = std::getenv("SALUS_CLANGXX");
     const std::string effective_cxx = (custom_cxx && *custom_cxx) ? std::string(custom_cxx) : std::string("clang++");
+    const std::string effective_cxx_id = resolve_tool_identity(effective_cxx);
+    const char* custom_cc = std::getenv("SALUS_CC");
+    const std::string effective_cc = (custom_cc && *custom_cc) ? std::string(custom_cc) : std::string("clang");
+    const std::string effective_cc_id = resolve_tool_identity(effective_cc);
     // Preserve direct .ll -> link() invocation for custom SALUS_CLANGXX test wrappers
     // (which inspect/mutate the .ll argument), while keeping IR caching enabled for
     // standard clang++ paths such as /usr/bin/clang++ in Docker.
     const bool use_ir_cache = !(custom_cxx && *custom_cxx) ||
         fs::path(custom_cxx).filename() == "clang++";
     const std::string mod_key_material =
-        ir_text + "|" + effective_cxx + "|" + target_triple + "|" + sysroot + "|" +
+        ir_text + "|" + effective_cxx_id + "|" + target_triple + "|" + sysroot + "|" +
         (release ? "R" : "D") + "|" + (sanitize_native ? "S" : "N");
     const std::string mod_key = replay::source_digest(mod_key_material).substr(0, 16);
     const fs::path cached_mod_obj = obj_cache_dir / ("mod-" + mod_key + ".o");
@@ -689,8 +763,9 @@ void build_native(const Module& module, const std::string& source, const std::st
             if (!fs::is_regular_file(shim_path, ec)) return;
             std::string openssl_prefix;
             if (needs_openssl) openssl_prefix = find_openssl_prefix();
-            std::string key_material = std::string(shim_name) + "|" + effective_cxx + "|" + target_triple + "|" +
-                                       sysroot + "|" + (sanitize_native ? "1" : "0") + "|" + openssl_prefix + "|" +
+            std::string key_material = std::string(shim_name) + "|" + effective_cc_id + "|" + target_triple + "|" +
+                                       sysroot + "|" + (release ? "R" : "D") + "|" +
+                                       (sanitize_native ? "1" : "0") + "|" + openssl_prefix + "|" +
                                        abi_digest;
             if (const auto src_bytes = cli::read_file(shim_path.string())) {
                 key_material += "|" + replay::source_digest(*src_bytes);
@@ -701,7 +776,7 @@ void build_native(const Module& module, const std::string& source, const std::st
             if (cache_trusted && is_trusted_cache_file(cached_obj)) {
                 obj_path = cached_obj;
             } else {
-                compile_c_shim(shim_path, obj_path, *stdlib_root, target_triple, sysroot, sanitize_native,
+                compile_c_shim(shim_path, obj_path, *stdlib_root, target_triple, sysroot, sanitize_native, release,
                                openssl_prefix.empty() ? "" : (fs::path(openssl_prefix) / "include").string());
                 if (cache_trusted && store_cache_obj_atomic(obj_cache_dir, obj_path, cached_obj)) {
                     obj_path = cached_obj;
@@ -772,10 +847,11 @@ int run_native_exec(const Module& module, const std::string& source, const std::
         actions_ptr = &files.actions;
     }
 
+    NativeExecSignalGuard sig_guard;
     pid_t pid = 0;
     check_spawn(posix_spawn(&pid, words[0].c_str(), actions_ptr, nullptr, argv.data(), environ),
                 "starting native executable");
-    NativeExecSignalGuard sig_guard(pid);
+    sig_guard.arm(pid);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for native executable");

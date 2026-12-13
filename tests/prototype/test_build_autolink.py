@@ -493,6 +493,23 @@ class BuildAutolinkTests(unittest.TestCase):
             self.assertEqual(mod_objs[0].stat().st_mtime_ns, mod_mtime, "mod obj cache was not reused")
             self.assertEqual(shim_objs[0].stat().st_mtime_ns, shim_mtime, "shim obj cache was not reused")
 
+            # Building with --release must produce a distinct hardened shim object key.
+            rel_bin = tmp_path / "args_rel"
+            rel_build = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(rel_bin), str(args_src)],
+                cwd=tmp_path,
+                env=cache_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(rel_build.returncode, 0, f"release build failed:\n{rel_build.stderr}")
+            shim_objs_after_rel = list(cache_dir.glob("*-*.o"))
+            shim_only = [p for p in shim_objs_after_rel if not p.name.startswith("mod-")]
+            self.assertEqual(len(shim_only), 2, f"expected distinct debug and release shim objs, got {shim_only}")
+            rel_run = subprocess.run([str(rel_bin), "one", "two"], cwd=tmp_path, capture_output=True, text=True)
+            self.assertEqual(rel_run.returncode, 0, f"release binary failed:\n{rel_run.stderr}")
+            self.assertEqual(rel_run.stdout.splitlines()[:3], ["2", "one", "two"])
+
             # World-writable cache dir must be ignored (fail-closed) rather than trusted.
             poison_root = tmp_path / "poison-cache"
             poison_dir = poison_root / "obj-cache"

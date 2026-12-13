@@ -8,7 +8,7 @@ Core CLI Commands:
   salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
   salus fmt [--check | --write | --editor] [--indent-width N | --use-tabs] FILE | --stdin
   salus repl [--engine native] [--sanitize-native] [--input FILE] [MODULE.sal|FILE.salproj]
-  salus pkg <verify|lock|add|remove|update|install|tree|list> [options]
+  salus pkg <verify|lock|add|remove|update|install|tree|list|vendor> [options]
   salus doc [--json | --markdown] FILE|DIR
   salus lsp
   salus -h | --help
@@ -23,7 +23,7 @@ Verification, Debugging & Compliance Commands:
   salus replay SESSION.salrec [--sources-from DIR [--require-source-auth]] [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR [--authenticate-sources]]] | --engine ast|mir] [--trace-mir]
   salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]
   salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--require-source-auth] [--prune]
-  salus project [--check] FILE.salproj | --stdin NAME
+  salus project FILE.salproj | --check (FILE.salproj | --stdin NAME)
   salus inspect [--project FILE.salproj] (FILE | --stdin [NAME])
   salus emit-llvm [--no-salus-runtime] [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
   salus audit [options] FILE|DIR
