@@ -333,7 +333,7 @@ TYPE_CASES = (
     Case("E_TYPE-unknown-type", "선언하지 않은 타입 이름은 지원 타입 목록과 함께 거부한다",
          "compiler/prototype/engine.cpp:423", "module m;\nfn f(x: Foo) {}\nfn main() {}\n",
          (1, "", "$SRC:2:9: [E_TYPE] unsupported type `Foo`; supported types are f64, f64[unit], i32, i32[unit], "
-                 "i64, u8, u16, u32, bool, str, &str, String, void, Point3<Frame>, Affine<From,To>, Phi<str>, "
+                 "i64, u8, u16, u32, u64, bool, str, &str, String, void, Point3<Frame>, Affine<From,To>, Phi<str>, "
                  "PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums\n")),
     Case("E_TYPE-void-array-element", "배열 원소는 void일 수 없다",
          "compiler/prototype/engine.cpp:342", "module m;\nfn f(x: [void; 2]) {}\nfn main() {}\n",
@@ -1755,7 +1755,7 @@ MIR_CASES = (
          mir=(("type.kind", "Point Affine"), ("meta.method", "Distance"), ("meta.builtin", "PointNew AffineFlip"))),
     Case("OK-mir-protected", "Phi::new, Phi::reveal, 원소 타입이 PatientId인 빈 배열, log::info를 MIR이 낮춘다(PatientId 값을 만드는 생성자는 "
          "없어 배열 원소 타입으로 낮춘다)", f"{MIR_BASIS}; docs/usage.md:499; tests/g2/test_engines.py:1841",
-         "module m;\nfn main() {\n    let id = Phi::new(\"SYNTHETIC\");\n    let _shown = id.reveal(\"mir-check\");\n    let none: [PatientId; 0] = [];\n"
+         "module m;\nfn main() {\n    let pat = Phi::new(\"DEMO\");\n    let _shown = pat.reveal(\"mir-check\");\n    let none: [PatientId; 0] = [];\n"
          "    log::info(f\"accepted {none.len()}\");\n}\n",
          (0, "accepted 0\n", "audit:mir-check\n"), MIR,
          mir=(("type.kind", "Phi PatientId"), ("meta.builtin", "PhiNew LogInfo"), ("meta.method", "PhiReveal"))),
@@ -1805,6 +1805,23 @@ MIR_CASES = (
          "module m;\nfn first() -> i32 {\n    { return 1; }.clone()\n}\nfn main() {\n    io::println(first());\n}\n",
          (0, "1\n", ""), RUNTIME,
          mir=(("type.kind", "Never"), ("e.kind", "Block"), ("meta.method", "None"))),
+    Case("OK-mir-strmap-u64", "StrMap과 u64 타입을 MIR이 낮춘다",
+         f"{MIR_BASIS}; tests/prototype/test_map_and_json.py",
+         "module m;\nfn main() {\n    let m: StrMap = map::new();\n    map::set(m, \"k\", \"v\");\n"
+         "    let n: u64 = 42;\n    io::println(map::get(m, \"k\"));\n    io::println(n);\n    map::drop(m);\n}\n",
+         (0, "v\n42\n", ""), MIR,
+         mir=(("type.kind", "StrMap UInt64"),)),
+    Case("OK-mir-text-extended", "확장 text:: 연산 12종을 MIR이 낮춘다",
+         f"{MIR_BASIS}; tests/prototype/test_ergonomics_text_dx.py",
+         "module m;\nfn main() {\n    let s: str = \"  hello,42  \";\n    let t: str = text::trim(s);\n"
+         "    io::println(text::starts_with(t, \"he\"));\n    io::println(text::ends_with(t, \"42\"));\n"
+         "    io::println(text::contains(t, \",\"));\n    io::println(text::index_of(t, \",\"));\n"
+         "    io::println(text::byte_at(t, 0));\n    io::println(text::slice(t, 0, 5));\n"
+         "    io::println(text::replace(t, \"hello\", \"hi\"));\n"
+         "    io::println(text::parse_i32_ok(\"42\"));\n    io::println(text::parse_i32(\"42\"));\n"
+         "    io::println(text::parse_i64_ok(\"99\"));\n    io::println(text::parse_i64(\"99\"));\n}\n",
+         (0, "true\ntrue\ntrue\n5\n104\nhello\nhi,42\ntrue\n42\ntrue\n99\n", ""), MIR,
+         mir=(("meta.builtin", "TextTrim TextStartsWith TextEndsWith TextContains TextIndexOf TextByteAt TextSlice TextReplace TextParseI32Ok TextParseI32 TextParseI64Ok TextParseI64"),)),
 )
 
 DOCUMENTATION_CASES = (

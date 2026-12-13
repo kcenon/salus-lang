@@ -20,7 +20,7 @@ trap cleanup EXIT
 docker run --rm -d --name "$namespace" --network none --entrypoint sleep "$toolchain" infinity >/dev/null
 docker exec "$namespace" mkdir /salus
 COPYFILE_DISABLE=1 tar --format=ustar -C "$repo" --exclude=build --exclude='build-*' --exclude=.DS_Store \
-    -cf - compiler examples tests/dicom |
+    -cf - compiler runtime examples tests/dicom |
     docker exec -i "$namespace" tar -xf - -C /salus
 docker exec "$namespace" make -j "${SALUS_BUILD_JOBS:-3}" -C /salus/compiler/prototype
 
