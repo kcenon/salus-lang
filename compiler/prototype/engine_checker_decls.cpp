@@ -1595,7 +1595,7 @@ void Checker::check_return(Position pos, const std::vector<Expr>& values, const 
     if (in_closure_ && !fn.owned_future_body && !fn.annotated_move_closure) fail(pos, "E_TYPE", fn.local
         ? "use a tail expression to return a closure result"
         : "use a tail expression to return a move closure result");
-    if (in_contract_) fail(pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
+    if (in_contract_ && !in_phi_map_) fail(pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
     if (scope_depth_ > 0) {
         fail(pos, "E_TYPE",
              "`return` inside a `task::scope` or `task::timeout_at` body is not supported; "
@@ -2296,7 +2296,8 @@ Type Checker::check_async_move(const Expr& e, const Scope& outer) {
     return record(e, std::move(info));
 }
 
-const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer, const Type* retain_element) {
+const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
+                                          const Type* retain_element, const Type* phi_map_input) {
     reject_omitted_closure(e);
     const bool moving = e.kind == Expr::Kind::MoveClosure;
     if (current_function_->parameter_default)
@@ -2345,6 +2346,13 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer, con
                 require_signature_type(param, annotated, p.type.pos, "Vec.retain predicate parameter");
             }
             p.type = {p.pos, type_text(param)};
+        } else if (phi_map_input) {
+            param = *phi_map_input;
+            if (!p.type.name.empty()) {
+                Type annotated = resolve_type(p.type);
+                require_signature_type(param, annotated, p.type.pos, "Phi.map closure parameter");
+            }
+            p.type = {p.pos, type_text(param)};
         } else if (p.type.name.empty()) {
             if (!e.closure_invocation)
                 fail(p.pos, "E_TYPE", "closure parameter `" + p.name + "` needs a type annotation");
@@ -2375,6 +2383,11 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer, con
     auto& checked_signature = analysis_.signatures.emplace(&fn, std::move(signature)).first->second;
     {
         FunctionBodyContext boundary(*this, fn, true);
+        if (phi_map_input) {
+            in_phi_map_ = true;
+            in_contract_ = true;
+            predicate_outer_ = &outer;
+        }
         closure_captures_ = &capture_context;
         for (std::size_t i = closure.captures.size(); i < fn.params.size(); ++i)
             if (!checked_signature.params[i].shared_structure)
@@ -2409,6 +2422,9 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer, con
                     closure.access = std::max(closure.access, access);
             };
             check_moves(fn, queries);
+        }
+        if (phi_map_input && closure.access != CaptureAccess::Read) {
+            fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot mutate or consume captures [CL-72]");
         }
         for (std::size_t i = 0; i < closure.captures.size(); ++i) {
             auto& capture = checked_signature.params[i];

@@ -259,7 +259,32 @@ private:
         if (items_) items_->push_back({kind, begin, last_item_token_end_, std::nullopt});
     }
 
+    void parse_module_attribute(Program& program) {
+        const Position attr_pos = cur_.pos;
+        advance(); // '#!['
+        if (!is_word("safety_class")) {
+            syntax_error(cur_.pos, "unknown module attribute; supported: #![safety_class(A|B|C)]");
+        }
+        advance();
+        expect_punct("(", "after safety_class");
+        if (!is_word("A") && !is_word("B") && !is_word("C")) {
+            syntax_error(cur_.pos, "safety_class must be A, B, or C");
+        }
+        const char cls = cur_.text[0];
+        advance();
+        expect_punct(")", "after safety_class level");
+        expect_punct("]", "to close module attribute");
+        if (program.safety_class) {
+            syntax_error(attr_pos, "duplicate #![safety_class(...)] attribute");
+        }
+        program.safety_class = cls;
+        program.safety_class_pos = attr_pos;
+    }
+
     void parse_module(Program& program) {
+        while (is_punct("#![")) {
+            parse_module_attribute(program);
+        }
         if (!is_word("module")) {
             syntax_error(cur_.pos, "a Salus source file must begin with 'module <name>;', "
                                    "e.g. module clinic.dosing;");
@@ -739,7 +764,7 @@ private:
     void track_group() {
         if (cur_.kind != Tok::Punct) return;
         const std::string& p = cur_.text;
-        if (p == "(" || p == "[" || p == "#[" || p == "{") {
+        if (p == "(" || p == "[" || p == "#[" || p == "#![" || p == "{") {
             groups_ += p.back();
             if (p == "{") ++braces_;
         } else if (p == "}") {  // 중괄호 안에서 열린 채 남은 그룹도 닫는다
@@ -3633,8 +3658,8 @@ formatting::ConcreteSyntax formatting::parse_concrete(std::string_view source) {
         };
         if (raw == "(")
             enter(piece.role == Role::GroupOpen ? SyntaxKind::Grouping : SyntaxKind::Parentheses, ")");
-        else if (raw == "[" || raw == "#[")
-            enter(raw == "#[" ? SyntaxKind::Attribute :
+        else if (raw == "[" || raw == "#[" || raw == "#![")
+            enter((raw == "#[" || raw == "#![") ? SyntaxKind::Attribute :
                   piece.role == Role::IndexOpen ? SyntaxKind::Index : SyntaxKind::Brackets, "]");
         else if (raw == "{")
             enter(piece.role == Role::BlockOpen ? SyntaxKind::Block : SyntaxKind::Braces, "}");

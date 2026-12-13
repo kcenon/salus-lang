@@ -458,36 +458,43 @@ struct Command {
     std::optional<char> safety_class;
 };
 
-void enforce_safety_class(const salus::Program& program, char cls) {
-    if (cls != 'B' && cls != 'C') return;
-    std::function<void(const salus::Expr&)> walk_expr;
-    std::function<void(const std::vector<salus::Statement>&)> walk_stmts;
-    walk_expr = [&](const salus::Expr& e) {
-        if (cls == 'C' && e.is_unsafe) {
-            throw salus::Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
-        }
-        for (const auto& arg : e.args) walk_expr(arg);
-        walk_stmts(e.body);
-    };
-    walk_stmts = [&](const std::vector<salus::Statement>& stmts) {
-        for (const auto& st : stmts) {
-            if (st.plaintext_allow) {
-                const auto& a = *st.plaintext_allow;
-                if (cls == 'C') {
-                    throw salus::Diagnostic{a.pos, "E_PHI",
-                                            "plaintext network allowance is forbidden in IEC 62304 Class C [CL-49]"};
-                }
-                if (cls == 'B' && (!a.has_reason || a.reason.find_first_not_of(" \t\r\n") == std::string::npos)) {
-                    throw salus::Diagnostic{
-                        a.pos, "E_TYPE",
-                        "IEC 62304 Class B requires a non-empty reason = \"...\" on #[allow(plaintext)]"};
-                }
+void enforce_safety_class(const salus::Program& program, std::optional<char> cli_cls) {
+    auto rank = [](std::optional<char> c) { return c == 'C' ? 3 : c == 'B' ? 2 : c == 'A' ? 1 : 0; };
+    for (const auto& fn : program.functions) {
+        const std::optional<char> mod_cls =
+            fn.pos.file < program.modules.size() ? program.modules[fn.pos.file].safety_class : program.safety_class;
+        const int r = std::max(rank(mod_cls), rank(cli_cls));
+        const char cls = r == 3 ? 'C' : r == 2 ? 'B' : 0;
+        if (cls != 'B' && cls != 'C') continue;
+        std::function<void(const salus::Expr&)> walk_expr;
+        std::function<void(const std::vector<salus::Statement>&)> walk_stmts;
+        walk_expr = [&](const salus::Expr& e) {
+            if (cls == 'C' && e.is_unsafe) {
+                throw salus::Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
             }
-            for (const auto& v : st.values) walk_expr(v);
-            if (st.function) walk_stmts(st.function->body);
-        }
-    };
-    for (const auto& fn : program.functions) walk_stmts(fn.body);
+            for (const auto& arg : e.args) walk_expr(arg);
+            walk_stmts(e.body);
+        };
+        walk_stmts = [&](const std::vector<salus::Statement>& stmts) {
+            for (const auto& st : stmts) {
+                if (st.plaintext_allow) {
+                    const auto& a = *st.plaintext_allow;
+                    if (cls == 'C') {
+                        throw salus::Diagnostic{a.pos, "E_PHI",
+                                                "plaintext network allowance is forbidden in IEC 62304 Class C [CL-49]"};
+                    }
+                    if (cls == 'B' && (!a.has_reason || a.reason.find_first_not_of(" \t\r\n") == std::string::npos)) {
+                        throw salus::Diagnostic{
+                            a.pos, "E_TYPE",
+                            "IEC 62304 Class B requires a non-empty reason = \"...\" on #[allow(plaintext)]"};
+                    }
+                }
+                for (const auto& v : st.values) walk_expr(v);
+                if (st.function) walk_stmts(st.function->body);
+            }
+        };
+        walk_stmts(fn.body);
+    }
 }
 
 // 추측 실행은 사용자 터미널에 프로그램 출력이나 감사 텍스트를 반복하면 안 된다.
@@ -718,22 +725,22 @@ int compile(const std::string& path, const std::string& source, const Command& c
                 if (command.max_errors == 1 && !command.doc_omissions) salus::check(program, require_main);
                 else salus::detail::collect_diagnostics(program, require_main, command.max_errors,
                                                         diagnostics, command.doc_omissions);
-                if (diagnostics.empty() && command.safety_class) enforce_safety_class(program, *command.safety_class);
+                if (diagnostics.empty()) enforce_safety_class(program, command.safety_class);
             }
             for (const auto& diagnostic : diagnostics) report(salus::modules::path_of(files, diagnostic, path), diagnostic);
             return diagnostics.empty() ? exit_ok : exit_diagnosed;
         }
         case Action::RunAst:
-            if (command.safety_class) enforce_safety_class(program, *command.safety_class);
+            enforce_safety_class(program, command.safety_class);
             outcome = salus::detail::execute_checked(salus::detail::analyze(program), std::cout, std::cerr, options);
             break;
         case Action::RunMir:
-            if (command.safety_class) enforce_safety_class(program, *command.safety_class);
+            enforce_safety_class(program, command.safety_class);
             outcome = salus::mir::run(lower(false), std::cout, std::cerr,
                                       command.hits ? &std::cerr : nullptr, options);
             break;
         case Action::RunNative: {
-            if (command.safety_class) enforce_safety_class(program, *command.safety_class);
+            enforce_safety_class(program, command.safety_class);
             const auto module = lower(false);
             try {
                 return salus::mir::run_native_exec(module, path, driver, command.hits, options,
@@ -761,7 +768,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
             break;
         }
         case Action::Build: {
-            if (command.safety_class) enforce_safety_class(program, *command.safety_class);
+            enforce_safety_class(program, command.safety_class);
             const auto module = lower(false);
             const auto recordable = recording(module);
             try {
@@ -1288,7 +1295,7 @@ int audit_command(int argc, char** argv) {
         if (named.has_parent_path()) root = named.parent_path();
         salus::modules::link(program, root, files);
         salus::check(program, !library);
-        if (safety_class) enforce_safety_class(program, *safety_class);
+        enforce_safety_class(program, safety_class);
 
         struct AllowEntry {
             std::string file;

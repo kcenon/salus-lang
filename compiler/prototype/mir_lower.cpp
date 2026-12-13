@@ -749,6 +749,36 @@ private:
         return none;
     }
 
+    Index phi_map(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
+        const Index receiver = expression(e.args.front(), scope);
+        if (!live_) return none;
+        Index unwrapped = receiver;
+        if (fn_.slots.at(receiver) == Type::Phi) {
+            unwrapped = slot(Type::Text);
+            append(Op::Reveal, e.pos, unwrapped, {receiver});
+        }
+        const auto& mapper = *info.closure;
+        std::vector<Index> args;
+        args.reserve(mapper.captures.size() + 1);
+        for (const auto& capture : mapper.captures) {
+            args.push_back(*scope.find(capture.name));
+        }
+        args.push_back(unwrapped);
+        const Type result_type = types_.lower(info.type, e.pos);
+        const bool wrap_text_phi = result_type == Type::Phi;
+        const Type call_type = wrap_text_phi ? Type::Text : result_type;
+        const Index mapped = slot(call_type);
+        auto& call = fn_.code[append(Op::Call, e.pos, mapped, std::move(args))];
+        call.target = ids_.at(&mapper.body);
+        call.local_closure_call = true;
+        if (wrap_text_phi) {
+            const Index out = slot(Type::Phi);
+            append(Op::Protect, e.pos, out, {mapped});
+            return out;
+        }
+        return mapped;
+    }
+
     void finish_return(Position pos, Index value) {
         std::vector<Index> params;
         for (Index i : fn_.owners) {
@@ -1642,6 +1672,7 @@ private:
             return none;
         }
         if (meta.method == detail::Method::VecRetain) return vector_retain(e, scope, meta);
+        if (meta.method == detail::Method::PhiMap) return phi_map(e, scope, meta);
 
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.
@@ -1802,6 +1833,7 @@ private:
         } else if (e.kind == K::Method && !meta.callee) {
             switch (meta.method) {
             case detail::Method::Clone: return args.front();
+            case detail::Method::PhiMap: return none; // Handled before operand lowering in phi_map().
             case detail::Method::PhiReveal: {
                 append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)});
                 if (fn_.slots.at(args.front()) == Type::Phi) {

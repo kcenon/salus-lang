@@ -66,7 +66,15 @@ std::string entry_file(const std::string& path) {
     return manifest.entry;
 }
 
-void enforce_safety_class(const salus::Program& program, char cls) {
+namespace {
+char stricter_safety_class(std::optional<char> a, std::optional<char> b) {
+    auto rank = [](std::optional<char> c) { return c == 'C' ? 3 : c == 'B' ? 2 : c == 'A' ? 1 : 0; };
+    const int ra = rank(a), rb = rank(b);
+    const int r = ra >= rb ? ra : rb;
+    return r == 3 ? 'C' : r == 2 ? 'B' : r == 1 ? 'A' : 0;
+}
+
+void enforce_function_safety_class(const salus::Function& fn, char cls) {
     if (cls != 'B' && cls != 'C') return;
     std::function<void(const salus::Expr&)> walk_expr;
     std::function<void(const std::vector<salus::Statement>&)> walk_stmts;
@@ -95,7 +103,17 @@ void enforce_safety_class(const salus::Program& program, char cls) {
             if (st.function) walk_stmts(st.function->body);
         }
     };
-    for (const auto& fn : program.functions) walk_stmts(fn.body);
+    walk_stmts(fn.body);
+}
+} // namespace
+
+void enforce_safety_class(const salus::Program& program, char cls) {
+    const std::optional<char> cli_cls = cls ? std::optional<char>(cls) : std::nullopt;
+    for (const auto& fn : program.functions) {
+        const std::optional<char> mod_cls =
+            fn.pos.file < program.modules.size() ? program.modules[fn.pos.file].safety_class : program.safety_class;
+        enforce_function_safety_class(fn, stricter_safety_class(mod_cls, cli_cls));
+    }
 }
 int pkg_command(int argc, char** argv) {
     if (argc < 3) return usage_error("expected pkg verify|lock|add|remove|update|install|tree|list ...");

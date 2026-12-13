@@ -199,6 +199,13 @@ public:
             if (peek() == '=') { bump(); token.text += '='; }
             return token;
         }
+        if (c == '#' && peek(1) == '!' && peek(2) == '[') {
+            token.text = "#![";
+            bump();
+            bump();
+            bump();
+            return token;
+        }
         if ((c == ':' && peek(1) == ':') || ((c == '-' || c == '=') && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
             (c == '?' && peek(1) == '.') || (c == '|' && peek(1) == '>') ||
             ((c == '&' || c == '|' || c == '?') && peek(1) == c) ||

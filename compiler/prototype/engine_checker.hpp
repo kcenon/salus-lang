@@ -160,6 +160,7 @@ private:
         LoopBreaks* loop;
         int depth;
         bool contract;
+        bool phi_map;
         bool owns;
         bool closure;
         bool cell;
@@ -171,7 +172,8 @@ private:
               type_binding(std::exchange(c.type_binding_, c.body_type_binding(fn, is_closure || local_default))),
               captures(std::exchange(c.closure_captures_, nullptr)),
               loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
-              contract(std::exchange(c.in_contract_, false)), owns(std::exchange(c.uses_owned_, false)),
+              contract(std::exchange(c.in_contract_, false)), phi_map(std::exchange(c.in_phi_map_, false)),
+              owns(std::exchange(c.uses_owned_, false)),
               closure(std::exchange(c.in_closure_, is_closure)), cell(std::exchange(c.in_cell_, false)) {
             if (!is_closure && (!fn.local || fn.type_parameter) && !local_default) {
                 c.local_types_ = nullptr;
@@ -190,6 +192,7 @@ private:
             checker.loop_break_ = loop;
             checker.scope_depth_ = depth;
             checker.in_contract_ = contract;
+            checker.in_phi_map_ = phi_map;
             checker.uses_owned_ = owns;
             checker.in_closure_ = closure;
             checker.in_cell_ = cell;
@@ -670,7 +673,8 @@ private:
         if (in_cell_) restricted_calls_.push_back({at, &callee, "REPL call", display_name});
         // 콘솔 셀에는 호출자가 없다. 검사된 모듈의 효과 그래프를 셀 간에 유지한다.
         if (!in_cell_ && current_function_) callers_[&callee].push_back(current_function_);
-        if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate", std::move(display_name)});
+        if (in_phi_map_) restricted_calls_.push_back({at, &callee, "Phi.map closure", std::move(display_name)});
+        else if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate", std::move(display_name)});
     }
 
     void note_drops(const Type& type, Position at) {
@@ -1053,7 +1057,9 @@ private:
             fail(*e.omitted_block, "E_SYNTAX", "an omitted closure body is only allowed as a task scope body");
     }
 
-    const ClosureInfo& check_closure(const Expr& e, const Scope& outer, const Type* retain_element = nullptr);
+    const ClosureInfo& check_closure(const Expr& e, const Scope& outer,
+                                     const Type* retain_element = nullptr,
+                                     const Type* phi_map_input = nullptr);
 
     Type record_closure(const Expr& e, const ClosureInfo& closure) {
         ExprInfo info;
@@ -1738,6 +1744,7 @@ private:
     const Function* current_function_ = nullptr;
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
+    bool in_phi_map_ = false;
     int unsafe_depth_ = 0;
     std::unordered_map<std::string, Signature> extern_functions_;
     const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.
