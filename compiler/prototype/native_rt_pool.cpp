@@ -1,4 +1,5 @@
 #include "../../runtime/abi/salus_rt_pool.h"
+#include "../../runtime/adapters/kcenon_handle_registry.hpp"
 #include "cpu_job_pool.hpp"
 
 #include <atomic>
@@ -25,7 +26,7 @@ struct PoolSlot {
 
 struct PoolRegistry {
     std::mutex mu;
-    std::vector<std::shared_ptr<PoolSlot>> slots{kMaxPools};
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<PoolSlot>, kMaxPools> table;
 };
 
 PoolRegistry& registry() noexcept {
@@ -34,10 +35,9 @@ PoolRegistry& registry() noexcept {
 }
 
 std::shared_ptr<PoolSlot> lookup_slot(int32_t handle) noexcept {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxPools) return nullptr;
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.slots[static_cast<std::size_t>(handle - 1)];
+    return reg.table.get_locked(handle);
 }
 
 bool valid_priority(int32_t priority) noexcept {
@@ -99,13 +99,7 @@ SALUS_RT_WEAK int32_t salus_rt_pool_create(int32_t workers) {
         slot->pool = std::make_unique<salus::coop::CpuJobPool>(count, make_default_priorities(count));
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        for (std::size_t i = 0; i < reg.slots.size(); ++i) {
-            if (!reg.slots[i]) {
-                reg.slots[i] = std::move(slot);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_RT_ERR_FULL;
+        return reg.table.alloc_locked(std::move(slot), SALUS_RT_ERR_FULL);
     } catch (const std::invalid_argument&) {
         return SALUS_RT_ERR_INVALID;
     } catch (const std::length_error&) {
@@ -232,16 +226,11 @@ SALUS_RT_WEAK int64_t salus_rt_pool_claims(int32_t handle) {
 }
 
 SALUS_RT_WEAK int32_t salus_rt_pool_destroy(int32_t handle) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxPools) {
-        return SALUS_RT_ERR_NOT_FOUND;
-    }
     std::shared_ptr<PoolSlot> removed;
     {
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        const auto idx = static_cast<std::size_t>(handle - 1);
-        if (!reg.slots[idx]) return SALUS_RT_ERR_NOT_FOUND;
-        removed = std::move(reg.slots[idx]);
+        if (!reg.table.take_locked(handle, removed)) return SALUS_RT_ERR_NOT_FOUND;
     }
     if (removed && removed->pool) removed->pool->cancel_pending();
     return SALUS_RT_OK;

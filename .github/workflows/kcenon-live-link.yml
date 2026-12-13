@@ -62,9 +62,53 @@ jobs:
             --adapter pool,container,observability,database,pacs
 
       - name: Run live static-link and auto-link tests on Linux x86-64
+        env:
+          SALUS_TEST_KCENON_LIVE: "1"
+          SALUS_TEST_KCENON_SKIP_NETWORK: "1"
         run: |
           python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
           python3 -B -m unittest tests/prototype/test_build_autolink.py -v
+
+  linux-x86-64-sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install native build and kcenon dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Build Salus prototype compiler and runtime
+        run: make -C compiler/prototype -j"$(nproc)"
+
+      - name: Fetch kcenon ecosystem repositories
+        run: |
+          if [ "${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}" = "true" ]; then
+            python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+            python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          else
+            python3 -B tools/kcenon_deps.py --fetch --ref "${{ inputs.ref || 'develop' }}"
+          fi
+
+      - name: Build kcenon static-library adapters with ASan and UBSan
+        run: |
+          python3 -B tools/kcenon_deps.py --build --sanitizers \
+            --build-dir .salus-build/kcenon-build-asan \
+            --adapter pool,container,observability,database,pacs
+
+      - name: Run kcenon live-link tests under ASan and UBSan
+        env:
+          SALUS_TEST_KCENON_LIVE: "1"
+          SALUS_TEST_KCENON_SKIP_NETWORK: "1"
+          SALUS_TEST_SANITIZERS: "1"
+        run: |
+          python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
 
   macos-arm64:
     runs-on: macos-15

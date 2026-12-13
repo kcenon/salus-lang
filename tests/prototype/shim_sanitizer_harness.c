@@ -106,12 +106,19 @@ static int test_pacs_bridge(const char* dir) {
 
     const char* hl7 =
         "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|1|P|2.5\r"
-        "PID|1||PAT-99^^^HOSP||Doe\\S\\Jane||19850101|F\r"
+        "PID|1||PAT-99^^^HOSP||Doe^Jane||19850101|F\r"
         "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
     CHECK(salus_rt_bridge_hl7_orm_to_mwl(hl7, ds) == SALUS_PACS_OK);
     CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00100020"), "PAT-99") == 0);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00100010"), "Doe^Jane") == 0);
     CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00080050"), "ACC-77") == 0);
     CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00080060"), "MR") == 0);
+
+    const char* esc_xpn_hl7 =
+        "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|1b|P|2.5\r"
+        "PID|1||PAT-99^^^HOSP||Doe\\S\\Jane||19850101|F\r"
+        "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
+    CHECK(salus_rt_bridge_hl7_orm_to_mwl(esc_xpn_hl7, ds) == SALUS_PACS_ERR_INVALID);
 
     const char* cancelled_hl7 =
         "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|2|P|2.5\r"

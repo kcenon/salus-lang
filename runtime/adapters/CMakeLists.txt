@@ -23,6 +23,17 @@ option(SALUS_USE_KCENON_LOGGER "Build kcenon::logger + monitoring observability 
 option(SALUS_USE_KCENON_DB "Build kcenon::database transactional C ABI adapter" OFF)
 option(SALUS_USE_KCENON_NETWORK "Build kcenon::network TLS/HTTP C ABI adapter" OFF)
 option(SALUS_USE_KCENON_PACS "Build kcenon::pacs + pacs_bridge DICOM/MWL C ABI adapter" OFF)
+option(SALUS_ENABLE_SANITIZERS "Build Salus kcenon C ABI adapters with ASan and UBSan" OFF)
+
+function(salus_apply_adapter_sanitizers target_name)
+    if(SALUS_ENABLE_SANITIZERS)
+        target_compile_options(${target_name} PRIVATE
+            -O1 -g -fno-omit-frame-pointer
+            -fsanitize=address,undefined -fno-sanitize-recover=all)
+        target_link_options(${target_name} PUBLIC
+            -fsanitize=address,undefined)
+    endif()
+endfunction()
 
 # Always wire common_system if present (Tier 0 dependency for all kcenon adapters).
 set(_COMMON_DIR "${SALUS_KCENON_SRC_DIR}/common_system")
@@ -54,6 +65,7 @@ if(SALUS_USE_KCENON_THREAD)
     target_compile_definitions(salus_rt_kcenon_pool PRIVATE SALUS_USE_KCENON_THREAD=1)
     target_include_directories(salus_rt_kcenon_pool PRIVATE "${SALUS_ABI_DIR}")
     target_link_libraries(salus_rt_kcenon_pool PUBLIC thread_system)
+    salus_apply_adapter_sanitizers(salus_rt_kcenon_pool)
 endif()
 
 if(SALUS_USE_KCENON_CONTAINER OR SALUS_USE_KCENON_PACS)
@@ -78,6 +90,7 @@ if(SALUS_USE_KCENON_CONTAINER)
     target_compile_definitions(salus_rt_kcenon_container PRIVATE SALUS_USE_KCENON_CONTAINER=1)
     target_include_directories(salus_rt_kcenon_container PRIVATE "${SALUS_ABI_DIR}")
     target_link_libraries(salus_rt_kcenon_container PUBLIC container_system)
+    salus_apply_adapter_sanitizers(salus_rt_kcenon_container)
 endif()
 
 if(SALUS_USE_KCENON_LOGGER)
@@ -112,6 +125,7 @@ if(SALUS_USE_KCENON_LOGGER)
     target_compile_definitions(salus_rt_kcenon_observability PRIVATE SALUS_USE_KCENON_LOGGER=1)
     target_include_directories(salus_rt_kcenon_observability PRIVATE "${SALUS_ABI_DIR}")
     target_link_libraries(salus_rt_kcenon_observability PUBLIC logger_system monitoring_system thread_system)
+    salus_apply_adapter_sanitizers(salus_rt_kcenon_observability)
 endif()
 
 if(SALUS_USE_KCENON_DB)
@@ -142,6 +156,7 @@ if(SALUS_USE_KCENON_DB)
     target_compile_definitions(salus_rt_kcenon_db PRIVATE SALUS_USE_KCENON_DB=1)
     target_include_directories(salus_rt_kcenon_db PRIVATE "${SALUS_ABI_DIR}")
     target_link_libraries(salus_rt_kcenon_db PUBLIC database)
+    salus_apply_adapter_sanitizers(salus_rt_kcenon_db)
 endif()
 
 if(SALUS_USE_KCENON_NETWORK OR SALUS_USE_KCENON_PACS)
@@ -175,6 +190,7 @@ if(SALUS_USE_KCENON_NETWORK)
     target_compile_definitions(salus_rt_kcenon_net PRIVATE SALUS_USE_KCENON_NETWORK=1)
     target_include_directories(salus_rt_kcenon_net PRIVATE "${SALUS_ABI_DIR}")
     target_link_libraries(salus_rt_kcenon_net PUBLIC kcenon_network_facade kcenon_network_tls OpenSSL::SSL OpenSSL::Crypto)
+    salus_apply_adapter_sanitizers(salus_rt_kcenon_net)
 endif()
 
 if(SALUS_USE_KCENON_PACS)
@@ -251,4 +267,5 @@ if(SALUS_USE_KCENON_PACS)
         salus_pacs_dimse
         salus_pacs_bridge_hl7
     )
+    salus_apply_adapter_sanitizers(salus_rt_kcenon_pacs)
 endif()

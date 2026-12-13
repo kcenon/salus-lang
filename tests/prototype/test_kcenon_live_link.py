@@ -18,13 +18,35 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "compiler/prototype/build/salus"
 DEPS_TOOL = ROOT / "tools/kcenon_deps.py"
-KCENON_BUILD_DIR = ROOT / ".salus-build/kcenon-build"
+KCENON_BUILD_DIR = ROOT / (
+    ".salus-build/kcenon-build-asan"
+    if os.environ.get("SALUS_TEST_SANITIZERS", "").strip() == "1"
+    else ".salus-build/kcenon-build"
+)
+SANITIZERS_ENABLED = os.environ.get("SALUS_TEST_SANITIZERS", "").strip() == "1"
 
 
 def live_link_enabled(archive_name):
+    if archive_name == "libsalus_rt_kcenon_net.a" and os.environ.get("SALUS_TEST_KCENON_SKIP_NETWORK", "").strip() == "1":
+        return False
     if os.environ.get("SALUS_TEST_KCENON_LIVE", "").strip() == "1":
         return True
     return (KCENON_BUILD_DIR / archive_name).is_file()
+
+
+def _deps_build_cmd(adapter_name):
+    cmd = [sys.executable, "-B", str(DEPS_TOOL), "--build", "--cached", "--adapter", adapter_name]
+    if SANITIZERS_ENABLED:
+        cmd.extend(["--sanitizers", "--build-dir", str(KCENON_BUILD_DIR)])
+    return cmd
+
+
+def _run_env():
+    env = os.environ.copy()
+    if SANITIZERS_ENABLED:
+        env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=1"
+        env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
+    return env
 
 
 SALUS_KCENON_POOL_PROGRAM = """
@@ -82,6 +104,21 @@ export fn main() -> i32 {
     let double_destroy: i32 = pool::destroy(h);
     if double_destroy != -5 {
         return 19;
+    }
+
+    // L-b generational ABA check for pool registry
+    let h2: i32 = pool::create(2);
+    if h2 < 1 || h2 == h {
+        return 20;
+    }
+    if pool::run_i32(h, pool::prio_normal(), 1, 1) != -5 {
+        return 21;
+    }
+    if pool::destroy(h) != -5 {
+        return 22;
+    }
+    if pool::destroy(h2) != 0 {
+        return 23;
     }
 
     io::println("SALUS_TEST_OK");
@@ -157,6 +194,21 @@ export fn main() -> i32 {
     }
     if framing::free_buf(h) != -6 {
         return 26;
+    }
+
+    // L-b generational ABA check for container registry
+    let h2: i32 = framing::new_buf(64);
+    if h2 < 1 || h2 == h || h2 == tiny {
+        return 27;
+    }
+    if framing::mllp_validate(h) != -6 {
+        return 28;
+    }
+    if framing::free_buf(h) != -6 {
+        return 29;
+    }
+    if framing::free_buf(h2) != 0 {
+        return 30;
     }
 
     io::println("SALUS_TEST_OK");
@@ -240,6 +292,22 @@ export fn main() -> i32 {
     if opslog::close(lh) != 0 {
         return 27;
     }
+
+    // L-b generational ABA checks for both audit and log registries
+    let ah2: i32 = audit::open(audit_path);
+    let lh2: i32 = opslog::open(log_path);
+    if ah2 < 1 || ah2 == ah || lh2 < 1 || lh2 == lh {
+        return 28;
+    }
+    if audit::append(ah, "stale", "ACT", "OBJ", 1700000003) >= 0 {
+        return 29;
+    }
+    if opslog::write(lh, opslog::level_info(), "gw", "stale") >= 0 {
+        return 30;
+    }
+    if audit::close(ah2) != 0 || opslog::close(lh2) != 0 {
+        return 31;
+    }
     io::println("SALUS_TEST_OK");
     return 0;
 }
@@ -316,6 +384,34 @@ export fn main() -> i32 {
     if db::close(h) != 0 {
         return 28;
     }
+
+    // L-b generational ABA + multi-handle (8 concurrent) checks for database registry
+    let h2: i32 = db::open_wal(db_path);
+    if h2 < 1 || h2 == h {
+        return 29;
+    }
+    if db::put(h, "stale", "val", 1700000200) >= 0 {
+        return 30;
+    }
+    let d1: i32 = db::open_wal(db_path);
+    let d2: i32 = db::open_wal(db_path);
+    let d3: i32 = db::open_wal(db_path);
+    let d4: i32 = db::open_wal(db_path);
+    let d5: i32 = db::open_wal(db_path);
+    let d6: i32 = db::open_wal(db_path);
+    let d7: i32 = db::open_wal(db_path);
+    if d1 < 1 || d2 < 1 || d3 < 1 || d4 < 1 || d5 < 1 || d6 < 1 || d7 < 1 {
+        return 31;
+    }
+    if db::get(d7, "patient:1001") != "Kim" {
+        return 32;
+    }
+    if db::close(d1) != 0 || db::close(d2) != 0 || db::close(d3) != 0 || db::close(d4) != 0 {
+        return 33;
+    }
+    if db::close(d5) != 0 || db::close(d6) != 0 || db::close(d7) != 0 || db::close(h2) != 0 {
+        return 34;
+    }
     io::println("SALUS_TEST_OK");
     return 0;
 }
@@ -354,6 +450,21 @@ export fn main() -> i32 {
     }
     if http::response_close(rh) != 0 {
         return 15;
+    }
+
+    // L-b generational ABA check for HTTP response registry & stale TLS handle check
+    let rh2: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "application/fhir+json", "", 5000);
+    if rh2 < 1 || rh2 == rh {
+        return 16;
+    }
+    if http::response_status(rh) >= 0 || http::response_close(rh) >= 0 {
+        return 17;
+    }
+    if http::response_close(rh2) != 0 {
+        return 18;
+    }
+    if tls::close(1) >= 0 {
+        return 19;
     }
     io::println("SALUS_TEST_OK");
     return 0;
@@ -452,6 +563,11 @@ export fn main() -> i32 {
     if dicom::get_tag(aba_ds, "00100010") != "DOE^JOHN^Q^DR^JR" {
         return 35;
     }
+    // L-1 fail-closed check: escaped component separator (\S\) inside XPN must be rejected.
+    let esc_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M10|P|2.5\\rPID|1||P10||DOE\\\\S\\\\X^JOHN^Q^JR^DR\\rOBR|1||ACC-10|CT";
+    if dicom::bridge_hl7_orm_to_mwl(esc_xpn_orm, aba_ds) == 0 {
+        return 41;
+    }
     if dicom::free_dataset(aba_ds) != 0 {
         return 36;
     }
@@ -492,6 +608,17 @@ export fn main() -> i32 {
     }
     if stop_rc != 0 {
         return 27;
+    }
+    // L-b generational ABA check for DIMSE SCP server registry
+    let srv2: i32 = dicom::echo_scp_start("SALUS_SCP", 11183);
+    if srv2 < 1 || srv2 == srv {
+        return 42;
+    }
+    if dicom::echo_scp_stop(srv) >= 0 {
+        return 43;
+    }
+    if dicom::echo_scp_stop(srv2) != 0 {
+        return 44;
     }
     io::println("SALUS_TEST_OK");
     return 0;
@@ -535,7 +662,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             self.skipTest("salus compiler binary not built")
 
         build_res = subprocess.run(
-            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "pool"],
+            _deps_build_cmd("pool"),
             capture_output=True,
             text=True,
             check=True,
@@ -556,7 +683,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             built = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
 
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, env=_run_env())
             self.assertEqual(run.returncode, 0, f"kcenon::thread binary failed (rc={run.returncode}):\n{run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::thread assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
@@ -567,7 +694,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             self.skipTest("salus compiler binary not built")
 
         build_res = subprocess.run(
-            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "container"],
+            _deps_build_cmd("container"),
             capture_output=True,
             text=True,
             check=True,
@@ -588,7 +715,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             built = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
 
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, env=_run_env())
             self.assertEqual(run.returncode, 0, f"kcenon::container binary failed (rc={run.returncode}):\n{run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::container assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
@@ -599,7 +726,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             self.skipTest("salus compiler binary not built")
 
         build_res = subprocess.run(
-            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "observability"],
+            _deps_build_cmd("observability"),
             capture_output=True,
             text=True,
             check=True,
@@ -622,7 +749,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             built = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
 
-            run = subprocess.run([str(exe), str(audit_file), str(ops_file)], capture_output=True, text=True, timeout=15)
+            run = subprocess.run([str(exe), str(audit_file), str(ops_file)], capture_output=True, text=True, timeout=15, env=_run_env())
             self.assertEqual(run.returncode, 0, f"kcenon::logger+monitoring binary failed (rc={run.returncode}):\n{run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::observability assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
@@ -642,7 +769,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             self.skipTest("salus compiler binary not built")
 
         build_res = subprocess.run(
-            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "database"],
+            _deps_build_cmd("database"),
             capture_output=True,
             text=True,
             check=True,
@@ -664,7 +791,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             built = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
 
-            run = subprocess.run([str(exe), str(db_file)], capture_output=True, text=True, timeout=15)
+            run = subprocess.run([str(exe), str(db_file)], capture_output=True, text=True, timeout=15, env=_run_env())
             self.assertEqual(run.returncode, 0, f"kcenon::database binary failed (rc={run.returncode}):\n{run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::database assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
@@ -675,7 +802,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             self.skipTest("salus compiler binary not built")
 
         build_res = subprocess.run(
-            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "network"],
+            _deps_build_cmd("network"),
             capture_output=True,
             text=True,
             check=True,
@@ -716,7 +843,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
                 built = subprocess.run(cmd, capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
 
-                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, env=_run_env())
                 self.assertEqual(run.returncode, 0, f"kcenon::network binary failed (rc={run.returncode}):\n{run.stderr}")
                 self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::network assertions did not complete:\n{run.stdout}\n{run.stderr}")
         finally:
@@ -730,7 +857,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             self.skipTest("salus compiler binary not built")
 
         build_res = subprocess.run(
-            [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", "pacs"],
+            _deps_build_cmd("pacs"),
             capture_output=True,
             text=True,
             check=True,
@@ -752,7 +879,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             built = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
 
-            run = subprocess.run([str(exe), str(dcm_file)], capture_output=True, text=True, timeout=15)
+            run = subprocess.run([str(exe), str(dcm_file)], capture_output=True, text=True, timeout=15, env=_run_env())
             self.assertEqual(run.returncode, 0, f"kcenon::pacs binary failed (rc={run.returncode}):\n{run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::pacs assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
