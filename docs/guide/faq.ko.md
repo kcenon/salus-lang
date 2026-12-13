@@ -2,7 +2,7 @@
 
 > **언어**: [English](faq.md) | **한국어**
 
-Salus를 처음 본 사람이 흔히 묻는 것을 모았다. 2026-11-26 기준(주장 대장의 개수는 2026-11-30 기준)이며, 근거는 [현재 상태](status.md)와 [로드맵](../08-roadmap.md)에 있다. 낯선 용어는 [용어집](glossary.md)에서 찾는다.
+Salus를 처음 본 사람이 흔히 묻는 것을 모았다. 세부 근거는 [현재 상태](status.ko.md)와 [로드맵](../08-roadmap.ko.md)에 있다. 낯선 용어는 [용어집](glossary.ko.md)에서 찾는다.
 
 ## 프로젝트에 대하여
 
@@ -15,9 +15,9 @@ Salus를 처음 본 사람이 흔히 묻는 것을 모았다. 2026-11-26 기준(
 쓸 수 없다. 의료기기 소프트웨어, 실제 환자 데이터, 운영 환경에 쓰면 안 된다. 근거는 다음과 같다.
 
 - 공식 단계가 P1a(타입과 단순 대여)이고, 통과한 관문은 착수 관문 G0 하나다.
-- 보장 문장 78개 가운데 11개만 "시험함"이고 67개는 "설계만"이다. "시험함"도 표본 사례가 통과했다는 뜻이다.
+- `spec/claims.ko.md`의 보장 문장 78개 가운데 11건 이상만 시제품 범위 "시험함"이고 나머지는 "설계만"이다. "시험함"도 표본 사례가 통과했다는 뜻이다.
 - 실제 참가자 실험과 의료 도메인·규제 전문가의 검토는 0건이다.
-- 표준 라이브러리와 의료 라이브러리(`std.net`, `med.hl7`, `med.pacs`)가 구현 전이다.
+- 인증된 제품용 의료 라이브러리(`med.hl7`, `med.fhir`, `med.pacs`)는 아직 없다(현재의 독립 C99 심과 `kcenon` 어댑터는 합성 데이터용 시제품 런타임 계층이다).
 - 문법과 동작의 호환성 약속이 없다.
 
 학습, 평가, 언어 실험에는 쓸 수 있다. 합성 데이터만 쓴다.
@@ -110,10 +110,11 @@ MIR 변환기가 그 구문을 아직 내리지 못하는 경우다. AST 인터�
 
 ### HL7, FHIR, DICOM 라이브러리를 쓸 수 있나?
 
-제품 라이브러리는 없다. README와 설계 문서의 `med.hl7`·`med.fhir`·`med.pacs` 예제는 설계 예시다. 저장소에 있는 것은 두 가지 실험이다.
+인증된 제품 라이브러리는 아직 없다. README와 설계 문서의 `med.hl7`·`med.fhir`·`med.pacs` 예제는 설계 예시다. 프로토타이핑과 합성 데이터 검증을 위해 저장소는 다음을 제공한다.
 
-- HL7 ADT A01을 받아 ACK·FHIR Patient·감사 기록을 내는 리허설. [M2 A01](../prereg/m2-a01-equivalence.md)
-- DICOM 루프백 실습: C-ECHO, 비압축 CT C-STORE, Study Root 조회·전송(C-FIND·C-MOVE·C-GET). 합성 데이터와 평문 루프백 전용이다. [`examples/dicom/`](../../examples/dicom/README.md)
+- `runtime/abi/salus_rt_*.h` 아래의 독립 C99 런타임 심(`stdlib/salus/*_shim.c`)과 선택형 `kcenon` C++20 정적 링크 어댑터(`runtime/adapters/kcenon_*.cpp`): TLS/HTTPS, SQLite WAL, DICOM Part 10·PS3.15 비식별화, HL7 v2/MLLP, 프레이밍, 감사·로그. [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md)
+- HL7 ADT A01을 받아 ACK·FHIR Patient·감사 기록을 내는 리허설. [M2 A01](../prereg/m2-a01-equivalence.ko.md)
+- DICOM 루프백 실습(C-ECHO, 비압축 CT C-STORE, Study Root C-FIND·C-MOVE·C-GET) 및 DICOM/FHIR/3D 수용 예제 7종. [예제 모음](../../examples/README.ko.md) · [`examples/dicom/`](../../examples/dicom/README.ko.md)
 
 ### `Phi`로 감싸면 환자 정보가 안전한가?
 
@@ -177,4 +178,4 @@ MIR 변환기가 그 구문을 아직 내리지 못하는 경우다. AST 인터�
 
 ### 안내서를 고치고 싶다.
 
-`docs/guide/`의 `salus` 코드 블록은 문서 검사와 예제 시험의 대상이다. 고친 뒤 올리기 전에 로컬에서 `python3 -B tools/doccheck/check.py --syntax`와 `python3 -IB tests/doc/test_guide_examples.py`를 실행한다. 같은 시험이 CI 정의(`.github/workflows/`)에도 있으나 `main`으로 가는 pull request에서만 실행된다. [안내서를 고칠 때](README.ko.md#안내서를-고칠-때)
+`docs/guide/`의 `salus` 코드 블록은 CI(`.github/workflows/`)의 문서 검사와 예제 시험 대상이다. 고친 뒤 올리기 전에 로컬에서 `python3 -B tools/doccheck/check.py --syntax`와 `python3 -IB tests/doc/test_guide_examples.py`를 실행한다. [안내서를 고칠 때](README.ko.md#안내서를-고칠-때)

@@ -47,9 +47,10 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 | 종류 | 문서 | 성격 |
 |---|---|---|
 | **사용자 안내서** | 이 폴더 | 지금 동작하는 것을 과제 중심으로 설명한다 |
-| **상세 사용법** | [usage.md](../usage.md), [확장 설명서](../../editors/vscode/README.md) | 시제품의 모든 기능과 옵션, 검수 방법. 길고 자세하다 |
-| **설계 문서** | [01](../01-concept.md)~[07](../07-regulatory.md), [문법](../../spec/grammar.ebnf) | 제품이 도달할 목표. 구현되지 않은 내용이 많다 |
-| **계획과 근거** | [로드맵](../08-roadmap.md), [재검토](../09-conservative-review.md), [주장 대장](../../spec/claims.md), [사전 등록](../prereg/) | 무엇을 언제 어떻게 검증하는지 |
+| **상세 사용법과 예제** | [usage.ko.md](../usage.ko.md), [예제 모음](../../examples/README.ko.md), [확장 설명서](../../editors/vscode/README.ko.md) | 시제품의 전체 CLI 옵션, 분류별 실행 프로젝트, VS Code 확장 사용법 |
+| **런타임과 생태계** | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md), [TUI 아키텍처](../tui-architecture.ko.md) | 네이티브 C ABI 경계, 독립 C99 심 대 선택형 `kcenon` C++20 어댑터, Tier-0 TUI 설계 |
+| **설계 문서** | [01](../01-concept.ko.md)~[07](../07-regulatory.ko.md), [문법](../../spec/grammar.ebnf) | 제품이 도달할 목표. 구현되지 않은 내용이 많다 |
+| **계획과 근거** | [로드맵](../08-roadmap.ko.md), [재검토](../09-conservative-review.ko.md), [주장 대장](../../spec/claims.ko.md), [사전 등록](../prereg/) | 무엇을 언제 어떻게 검증하는지 |
 
 ## 예제 찾기
 
@@ -62,9 +63,10 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 | `match`, 열거형, 패턴 바인딩 | [`match.sal`](../../examples/match.sal), [`enum.sal`](../../examples/enum.sal), [`pattern_bindings.sal`](../../examples/pattern_bindings.sal) |
 | 소유권과 해제 순서 | [`examples/guards.sal`](../../examples/guards.sal) |
 | 계약, 배열 | [`contracts.sal`](../../examples/contracts.sal), [`arrays.sal`](../../examples/arrays.sal) |
-| 선택 값, 범위 타입, 코드 체계, 튜플, 클로저 | 저장소 예제는 아직 없다. 안내서 본문의 예제를 파일로 저장해 실행한다: [안전을 위한 타입](safety.md), [언어 둘러보기](language.md) |
+| 선택 값, 범위 타입, 코드 체계, 튜플, 클로저 | [예제 모음](../../examples/README.ko.md)의 의료 도메인 프로젝트(`vital_monitor`, `lab_pipeline`, `med_coding` 등)와 [안전을 위한 타입](safety.ko.md)·[언어 둘러보기](language.ko.md)의 본문 예제 참고 |
 | 채널, CPU 잡, 타임아웃 | [`channel.sal`](../../examples/channel.sal), [`cpu_jobs.sal`](../../examples/cpu_jobs.sal), [`timeout.sal`](../../examples/timeout.sal) |
-| 여러 파일 프로젝트 | [`examples/modules/`](../../examples/modules/), [`examples/bag_timer/`](../../examples/bag_timer/) |
+| 여러 파일·의료 도메인 프로젝트 | [`examples/modules/`](../../examples/modules/), [`examples/bag_timer/`](../../examples/bag_timer/), [예제 모음](../../examples/README.ko.md)의 의료 `.salproj` 프로젝트 10종 |
+| Tier-0 TUI 앱과 아키텍처 원형 | [`examples/med_ops_tui/`](../../examples/med_ops_tui/README.ko.md), [`examples/icu_dashboard_tui/`](../../examples/icu_dashboard_tui/README.ko.md), [`examples/embedded_pid/`](../../examples/embedded_pid/README.ko.md) 등([예제 모음](../../examples/README.ko.md)) |
 | DICOM 통신(C-ECHO, C-STORE, 조회·전송) | [`examples/dicom/`](../../examples/dicom/README.md). 루프백과 합성 데이터 전용 실습이다 |
 | 요구사항 추적 | [`traceability.sal`](../../examples/traceability.sal), [`traceability.salproj`](../../examples/traceability.salproj) |
 
@@ -72,7 +74,7 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 
 ## 안내서를 고칠 때
 
-이 폴더의 `salus` 코드 블록은 문서 검사 대상이다. CI 정의(`.github/workflows/design-docs.yml`)에도 같은 검사가 있으나 `main`으로 가는 pull request에서만 실행된다. 비공개 원격 저장소에 올리기 전에 같은 결과를 보려면 예제를 고친 뒤 저장소 루트에서 다음을 실행한다.
+이 폴더의 `salus` 코드 블록은 문서 검사기(`.github/workflows/design-docs.yml`)의 검증 대상이다. 올리기 전에 로컬에서 같은 검사를 실행하려면 예제를 고친 뒤 저장소 루트에서 다음을 실행한다.
 
 ```sh
 python3 -B tools/doccheck/check.py --syntax

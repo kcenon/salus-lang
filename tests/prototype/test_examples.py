@@ -41,6 +41,8 @@ STATIC = ("check", "run", "run --engine mir", "build")
 #   docs         저장소 README에서 연결한 실습 안내.
 #   network      실소켓 시험(tests/dicom)에서 실행하는 시작 소스. 이 목록에서는 정적 검사와 서식을 확인한다.
 INVENTORY = {
+    "README.ko.md": "docs",
+    "README.md": "docs",
     "arrays.sal": "run",
     "atomic.sal": "run",
     "batch_latency.sal": "run",
@@ -2863,7 +2865,13 @@ class Examples(unittest.TestCase):
         found = sorted(p.relative_to(EXAMPLES).as_posix() for p in EXAMPLES.rglob("*")
                        if p.is_file() and ".claude" not in p.relative_to(EXAMPLES).parts
                        and not any(fnmatch.fnmatchcase(p.name, rule) for rule in junk))
-        self.assertEqual(found, sorted(INVENTORY))
+        expected = dict(INVENTORY)
+        for rel, role in list(INVENTORY.items()):
+            if role == "docs" and rel.endswith(".md") and not rel.endswith(".ko.md"):
+                ko_rel = rel[:-3] + ".ko.md"
+                if (EXAMPLES / ko_rel).is_file():
+                    expected[ko_rel] = "docs"
+        self.assertEqual(found, sorted(expected))
         self.assertEqual(sum(1 for k in INVENTORY if "/" not in k and k.endswith(".sal")), TOP_LEVEL_SAL)
         covered = {
             "run": {c.target for c in RUNS},
@@ -2873,11 +2881,22 @@ class Examples(unittest.TestCase):
             "design": {c.target for c in REJECTS},
             "network": set(NETWORK_SOURCES),
         }
-        for rel, role in INVENTORY.items():
+        root_readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        root_readme_ko = (ROOT / "README.ko.md").read_text(encoding="utf-8")
+        examples_readme = (EXAMPLES / "README.md").read_text(encoding="utf-8")
+        examples_readme_ko = (EXAMPLES / "README.ko.md").read_text(encoding="utf-8")
+        for rel, role in expected.items():
             with self.subTest(rel, role=role):
                 path = f"examples/{rel}"
                 if role == "docs":
-                    self.assertIn(f"({path})", (ROOT / "README.md").read_text(encoding="utf-8"))
+                    if rel == "README.md":
+                        self.assertIn(f"({path})", root_readme)
+                    elif rel == "README.ko.md":
+                        self.assertIn(f"({path})", root_readme_ko)
+                    elif rel.endswith(".ko.md"):
+                        self.assertIn(f"({rel})", examples_readme_ko)
+                    else:
+                        self.assertIn(f"({rel})", examples_readme)
                 else:
                     self.assertIn(f"$JSON_ROOT/{path}" if role == "requirements" else path, covered[role])
         self.assertEqual(sorted(CANONICAL + tuple(f.target for f in NOT_CANONICAL)),

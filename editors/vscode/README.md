@@ -6,6 +6,11 @@ Opening a `.sal` file activates the **Salus** language mode. It highlights funct
 
 In a new `.sal` file, type `sal-main` and accept the completion to insert a runnable example. `sal-fn` inserts a function with parameters and a return type. You can check the active language mode in the status bar.
 
+### Quick Navigation
+
+- [Installation](#installation) · [Running and Building](#running-and-building-in-the-editor) · [Test Explorer](#running-in-test-explorer) · [Breakpoint Debugging & Replay](#inspecting-values-at-breakpoints)
+- [Definitions & Types](#navigating-definitions-and-types) · [Formatting](#formatting-salus-documents) · [Live Diagnostics](#checking-errors-while-editing) · [Building VSIX from Source](#building-the-package-from-source)
+
 ## Installation
 
 VSIX packages are not tracked in Git. In a fresh clone, build one yourself with `npm ci` and `npm run package`; the filename uses the version from `package.json` (currently `0.39.0` in source). The instructions below use the filename from `0.33.0`, the last release whose installed package was audited end-to-end. Features marked `(0.34.0)`–`(0.38.1)` in this document are included in packages built from source. [Building the Package from Source](#building-the-package-from-source) In VS Code, run **Extensions: Install from VSIX...** and select the VSIX matching your OS and CPU. On Apple Silicon Macs, you can also install from the terminal as shown below. The package bundles the Salus interpreter, compiler, and native runtime. [Installing from a VSIX in VS Code](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)

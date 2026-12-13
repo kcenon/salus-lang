@@ -47,7 +47,8 @@ The documentation in this repository is split into three purposes. Reading them 
 | Category | Documents | Nature |
 |---|---|---|
 | **User Guide** | This folder | Task-oriented documentation of what works right now |
-| **Detailed Usage** | [usage.md](../usage.md), [Extension Guide](../../editors/vscode/README.md) | Every feature, option, and acceptance procedure of the prototype. Long and detailed |
+| **Detailed Usage & Examples** | [usage.md](../usage.md), [Examples Index](../../examples/README.md), [Extension Guide](../../editors/vscode/README.md) | Full prototype CLI options, categorized runnable projects, and VS Code extension usage |
+| **Runtime & Ecosystem** | [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md), [TUI Architecture](../tui-architecture.md) | Native C ABI boundary, standalone C99 shims vs. opt-in `kcenon` C++20 adapters, and Tier-0 TUI design |
 | **Design Documents** | [01](../01-concept.md)–[07](../07-regulatory.md), [Grammar](../../spec/grammar.ebnf) | Target design for the product. Many parts are not yet implemented |
 | **Plans and Evidence** | [Roadmap](../08-roadmap.md), [Conservative Review](../09-conservative-review.md), [Claims Register](../../spec/claims.md), [Preregistrations](../prereg/) | What is verified, when, and how |
 
@@ -62,9 +63,10 @@ The documentation in this repository is split into three purposes. Reading them 
 | `match`, enums, pattern bindings | [`match.sal`](../../examples/match.sal), [`enum.sal`](../../examples/enum.sal), [`pattern_bindings.sal`](../../examples/pattern_bindings.sal) |
 | Ownership and drop order | [`examples/guards.sal`](../../examples/guards.sal) |
 | Contracts and arrays | [`contracts.sal`](../../examples/contracts.sal), [`arrays.sal`](../../examples/arrays.sal) |
-| Optionals, range types, code systems, tuples, closures | No standalone repository examples yet. Save and run the inline examples from [Types for Safety](safety.md) and [Language Tour](language.md) |
+| Optionals, range types, code systems, tuples, closures | See multi-module medical projects in [Examples Index](../../examples/README.md) (e.g., `vital_monitor`, `lab_pipeline`, `med_coding`) and inline examples in [Types for Safety](safety.md) and [Language Tour](language.md) |
 | Channels, CPU jobs, timeouts | [`channel.sal`](../../examples/channel.sal), [`cpu_jobs.sal`](../../examples/cpu_jobs.sal), [`timeout.sal`](../../examples/timeout.sal) |
-| Multi-file projects | [`examples/modules/`](../../examples/modules/), [`examples/bag_timer/`](../../examples/bag_timer/) |
+| Multi-file & medical domain projects | [`examples/modules/`](../../examples/modules/), [`examples/bag_timer/`](../../examples/bag_timer/), and 10 domain `.salproj` projects in [Examples Index](../../examples/README.md) |
+| Tier-0 TUI apps & architecture archetypes | [`examples/med_ops_tui/`](../../examples/med_ops_tui/README.md), [`examples/icu_dashboard_tui/`](../../examples/icu_dashboard_tui/README.md), [`examples/embedded_pid/`](../../examples/embedded_pid/README.md), and more in [Examples Index](../../examples/README.md) |
 | DICOM communication (C-ECHO, C-STORE, query/retrieve) | [`examples/dicom/`](../../examples/dicom/README.md). Loopback and synthetic data only |
 | Requirements traceability | [`traceability.sal`](../../examples/traceability.sal), [`traceability.salproj`](../../examples/traceability.salproj) |
 
@@ -72,7 +74,7 @@ Each example file has the run command and expected output in a trailing comment.
 
 ## Editing the Guide
 
-Every `salus` code block in this folder is checked by the documentation verifier. The CI workflow (`.github/workflows/design-docs.yml`) runs the same check, but only on pull requests targeting `main`. To get the same result locally before pushing to a private remote repository, run the following from the repository root after editing examples:
+Every `salus` code block in this folder is checked by the documentation verifier (`.github/workflows/design-docs.yml`). To run the same check locally before pushing, run the following from the repository root after editing examples:
 
 ```sh
 python3 -B tools/doccheck/check.py --syntax

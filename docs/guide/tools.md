@@ -10,7 +10,8 @@ A single `salus` command handles checking, running, testing, traceability, forma
 |---|---|
 | `salus check FILE` | Runs static checks only. Exits 0 with no output on success |
 | `salus run FILE` | Checks and runs `main`. Use `--engine mir` to select the MIR interpreter |
-| `salus build -o OUT FILE` | Builds a native executable (requires `clang++`) |
+| `salus build -o OUT FILE` | Builds a native executable (`--release` enables PIE, stack-protector, symbol stripping, and blocks trace hooks; requires `clang++`) |
+| `salus pkg SUBCMD` | Manages package dependencies, `salus.lock`, and local vendoring (`salus pkg --help`) |
 | `salus test [FILE\|DIR]` | Runs `#[test]` functions |
 | `salus trace [FILE\|DIR]` | Checks links between requirement IDs, implementations, and tests |
 | `salus verify FILE.salproj` | Runs check + trace + three-engine tests in one step |
