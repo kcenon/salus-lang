@@ -1,25 +1,27 @@
-# HL7 v2 스타일 응급실 메시지 파싱 및 병행 라우팅 (`hl7_triage`)
+# HL7 v2-Style Emergency Room Message Parsing and Concurrent Routing (`hl7_triage`)
 
-응급실 ADT/ORU 메시지(`MSH|...`)를 파싱해 ACK(`AA`/`AE`)를 생성하고, 중증도 우선순위(`High`/`Normal`/`Low`)에 따라 병렬 CPU 잡과 가상 시계 기한(`task::timeout_at`)으로 라우팅하는 다중 모듈 Salus 예제 프로젝트다.
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 다루는 Salus 기능
+A multi-module Salus example project that parses emergency room ADT/ORU messages (`MSH|...`), generates ACK responses (`AA`/`AE`), and routes messages according to acuity priority (`High`/`Normal`/`Low`) using parallel CPU jobs and virtual-clock deadlines (`task::timeout_at`).
 
-- **파이프 구분 텍스트 파싱**: `text::field`, `text::field_count`, `text::byte_len`으로 HL7 v2 스타일 세그먼트 필드를 추출하고 필수 필드 누락을 `Result<Envelope, ParseError>`로 거절한다.
-- **PHI 보호와 감사 기록**: 환자 식별자는 `Phi::new(...)`로 격리하고, 감사 스트림(`trace::audit`)에는 제어 ID와 ACK 코드만 기록한다.
-- **구조적 동시성과 병렬 CPU 잡**: `task::scope` 안에서 `s.spawn_parallel(..., task::Priority::High/Normal/Low)`로 우선순위별 작업을 제출하고 `s.join_next().await`로 제출 순서대로 회수한다.
-- **유한 채널·가상 시계·원자 변수**: `channel::bounded`, `time::sleep_until`, `task::timeout_at`, `AtomicI32`, RAII 소멸자(`~DispatchGuard`)로 기한 초과 취소 시 정리 보장을 검증한다.
-- **시간 단위와 `Duration`**: ACK SLA 예산(250 ms)을 `Duration`(`i64[ns]`)으로 표현해 단위 혼용을 방지한다.
+## Salus Features Covered
 
-## 파일 구성
+- **Pipe-delimited text parsing**: Extracts HL7 v2-style segment fields using `text::field`, `text::field_count`, and `text::byte_len`, rejecting missing required fields with `Result<Envelope, ParseError>`.
+- **PHI protection and audit logging**: Isolates patient identifiers with `Phi::new(...)` and records only control IDs and ACK codes to the audit stream (`trace::audit`).
+- **Structured concurrency and parallel CPU jobs**: Submits prioritized work inside `task::scope` via `s.spawn_parallel(..., task::Priority::High/Normal/Low)` and collects results in submission order with `s.join_next().await`.
+- **Bounded channels, virtual clock, and atomics**: Verifies cleanup guarantees on deadline cancellation using `channel::bounded`, `time::sleep_until`, `task::timeout_at`, `AtomicI32`, and an RAII destructor (`~DispatchGuard`).
+- **Time units and `Duration`**: Expresses the ACK SLA budget (250 ms) as a `Duration` (`i64[ns]`) to prevent unit mismatches.
 
-- `hl7_triage.salproj`: 프로젝트 설정 파일
-- `hl7_triage.requirements.txt`: 요구사항 ID 4건
-- `hl7/parser.sal`: `Envelope` 구조체, `ParseError` 열거형, HL7 스타일 메시지 파싱 및 ACK 문자열 생성
-- `hl7/triage.sal`: 이벤트 유형별 우선순위 분류, 중증도 가중치 계산(병렬 CPU 잡 커널), SLA 예산 검사(`Duration`)
-- `hl7/router.sal`: `task::scope`·`spawn_parallel`·`channel::bounded`·`timeout_at`·`AtomicI32` 기반 병행 라우터
-- `main.sal`: 비동기 진입점과 세 실행기 대조용 동기·비동기 `#[test]` 4건
+## File Structure
 
-## 실행과 검증
+- `hl7_triage.salproj`: Project configuration file
+- `hl7_triage.requirements.txt`: 4 requirement IDs
+- `hl7/parser.sal`: `Envelope` struct, `ParseError` enum, HL7-style message parsing, and ACK string generation
+- `hl7/triage.sal`: Event-type priority classification, acuity weight calculation (parallel CPU job kernel), and SLA budget checks (`Duration`)
+- `hl7/router.sal`: Concurrent router built on `task::scope`, `spawn_parallel`, `channel::bounded`, `timeout_at`, and `AtomicI32`
+- `main.sal`: Async entry point and 4 sync/async `#[test]` cases for cross-engine verification
+
+## Running and Verification
 
 ```sh
 salus=compiler/prototype/build/salus

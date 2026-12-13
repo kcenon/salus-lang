@@ -104,7 +104,7 @@ _EXAMPLES = Broad("examples/")
 _DOC_SCAN = ("README.md", "docs/**/*.md", "examples/**/*.md", "examples/**/*.sal")
 _DOC_REGISTRIES = ("spec/claims.md", "spec/diagnostics.md", "spec/grammar.ebnf")
 # 검수 사례와 같은 규칙으로 위해 표를 읽는다(tools/verify.py를 가져오면 tools/doccheck의 hazards·scan 등이 함께 온다).
-_VERIFY_IMPORT = ("tools/verify.py", "tools/doccheck/", "spec/p0-hazards.md", "spec/claims.md")
+_VERIFY_IMPORT = ("tools/verify.py", "tools/doccheck/", "spec/p0-hazards.md", "spec/p0-hazards.ko.md", "spec/claims.md")
 _CLI = (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "review/g2-coverage/linked/", "review/g2-coverage/sources/")
 _DIAGNOSTICS = (PROCESSOR, _PROTO_TESTS, "spec/diagnostics.md", "tests/ui/")
 # tests/unit/frontend.cpp가 tests/fuzz/valid_programs.hpp를 #include 한다.

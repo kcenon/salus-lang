@@ -1,15 +1,17 @@
-# 핵심 문법 조항과 시험 인덱스
+# Core Grammar Clauses and Test Index
 
-P0의 [설계 EBNF](grammar.ebnf) 일곱 절에 안정적인 조항 ID를 배정한다. 번호는 파일의 제목 절을 가리키고 파일을 다시 편집해도 바꾸지 않는다. 설계 파서는 이 EBNF의 결과를 대조한다. 시제품에서 확인한 경로는 별도로 읽으며, 장기에 배정된 문법의 타입 검사나 제품 동작까지 주장하지 않는다. 2026-11-24 동결 기준에서 EBNF를 마지막으로 바꾼 판은 `c860935`, SHA-256은 `3fbc764818efc1565ea0d56faa47d8fbf6abbee2eac445d6bf662c72df56dd37`이다. P0의 위해 검토 뒤 위 파일을 같은 SHA로 동결했다. [문법 동결 판정](../docs/prereg/p0-completion.md) [P0 단계](../docs/08-roadmap.md#84-p0-상세-책을-따라-하는-첫-단계)
+> **Language**: **English** | [한국어](grammar-conformance.ko.md)
 
-| 조항 ID | EBNF의 범위 | 적합성 대조와 범위 |
+Stable clause IDs are assigned to the seven sections of the P0 [design EBNF](grammar.ebnf). The numbers refer to the section headings in that file and remain fixed even if the file is edited. The design parser checks its results against this EBNF. Paths verified in the prototype are read separately and do not claim type checking or product behavior for grammar assigned to the long-term roadmap. At the 2026-11-24 freeze baseline, the last revision that modified the EBNF is `c860935`, with SHA-256 `3fbc764818efc1565ea0d56faa47d8fbf6abbee2eac445d6bf662c72df56dd37`. Following the P0 hazard review, the file was frozen at that same SHA. [Grammar Freeze Decision](../docs/prereg/p0-completion.md) [P0 Phase](../docs/08-roadmap.md#84-p0-상세-책을-따라-하는-첫-단계)
+
+| Clause ID | EBNF Scope | Conformance Verification and Scope |
 | --- | --- | --- |
-| GRAM-01 | §1 파일과 모듈 | [설계 검사](../tests/doc/test_design_syntax.py)의 전체 파일·가져오기, [프런트엔드](../tests/unit/frontend.cpp)의 strict/복구 및 모듈·가져오기 CST 범위. |
-| GRAM-02 | §2 항목 | [설계 검사](../tests/doc/test_design_syntax.py)의 혼합 선언과 생략 규칙, [정상 조합](../tests/fuzz/valid_programs.hpp)의 함수·레코드·열거형 및 [프로젝트 예제](../examples/traceability.sal)의 어트리뷰트. |
-| GRAM-03 | §3 제네릭 | [프런트엔드](../tests/unit/frontend.cpp)의 꺾쇠와 비교 연산, 닫는 각괄호와 대입의 경계. 시제품의 지원 타입 형태를 확인한다. |
-| GRAM-04 | §4 타입 | [설계 검사](../tests/doc/test_design_syntax.py)의 단위·첨자 어휘 문맥, [프런트엔드](../tests/unit/frontend.cpp)의 고정 배열과 원문 단위 보존. |
-| GRAM-05 | §5 문장 | 문서의 문장 감싸기·말미 반환과 [정상 조합](../tests/fuzz/valid_programs.hpp)의 바인딩·블록·범위 반복. |
-| GRAM-06 | §6 식 | [설계 검사](../tests/doc/test_design_syntax.py)의 호출·match 구분, [프런트엔드](../tests/unit/frontend.cpp)의 식 우선순위, [정상 조합](../tests/fuzz/valid_programs.hpp)의 산술·첨자·필드·패턴과 보간. |
-| GRAM-07 | §7 어휘 | [프런트엔드 골든](../tests/prototype/test_frontend_golden.py)의 렉서 경계·진단 위치와 [CST 시험](../tests/unit/frontend.cpp)의 BOM·CRLF·중첩 주석·문자열 철자. |
+| GRAM-01 | §1 Files and Modules | Whole files and imports in [design checks](../tests/doc/test_design_syntax.py); strict/recovery parsing and module/import CST coverage in [frontend tests](../tests/unit/frontend.cpp). |
+| GRAM-02 | §2 Items | Mixed declarations and elision rules in [design checks](../tests/doc/test_design_syntax.py); functions, records, and enums in [valid combinations](../tests/fuzz/valid_programs.hpp); attributes in [project example](../examples/traceability.sal). |
+| GRAM-03 | §3 Generics | Angle brackets vs. comparison operators and closing angle brackets vs. assignment boundaries in [frontend tests](../tests/unit/frontend.cpp). Verifies the type forms supported by the prototype. |
+| GRAM-04 | §4 Types | Unit and subscript lexical contexts in [design checks](../tests/doc/test_design_syntax.py); fixed-size arrays and verbatim unit preservation in [frontend tests](../tests/unit/frontend.cpp). |
+| GRAM-05 | §5 Statements | Document statement wrapping and trailing returns; bindings, blocks, and range loops in [valid combinations](../tests/fuzz/valid_programs.hpp). |
+| GRAM-06 | §6 Expressions | Call vs. `match` disambiguation in [design checks](../tests/doc/test_design_syntax.py); expression precedence in [frontend tests](../tests/unit/frontend.cpp); arithmetic, indexing, field access, patterns, and string interpolation in [valid combinations](../tests/fuzz/valid_programs.hpp). |
+| GRAM-07 | §7 Lexical | Lexer boundaries and diagnostic locations in [frontend golden tests](../tests/prototype/test_frontend_golden.py); BOM, CRLF, nested comments, and string literals in [CST tests](../tests/unit/frontend.cpp). |
 
-문서에서 선언한 의미와 위해 통제의 추적 ID는 기존 [보장 대장](claims.md), [진단 대장](diagnostics.md), [P0 위해 대장](p0-hazards.md)을 쓴다. 파싱 검사와 타입·런타임 통제의 검증은 이 ID와 실제 시험 범위에 따라 각각 확인한다.
+Tracking IDs for semantics and hazard controls declared in the documentation use the existing [Claim Registry](claims.md), [Diagnostics Registry](diagnostics.md), and [P0 Hazard Analysis](p0-hazards.md). Verification of parse checks and type/runtime controls is confirmed separately according to these IDs and their actual test scope.

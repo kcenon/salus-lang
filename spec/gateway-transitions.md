@@ -1,190 +1,192 @@
-# 영상 게이트웨이 전이표
+# Imaging Gateway Transition Table
 
-> [05](../docs/05-network-hl7.md) 5.8의 계약을 상태 × 사건으로 펼친 표다. G3b ③·⑧·⑪의 시험, M4와의 동등성 비교([08](../docs/08-roadmap.md) 8.6), 전이표의 소형 모델(08 8.6)이 이 표를 기준으로 한다. 05 5.8과 이 표가 어긋나면 결함이며, 고칠 때까지는 보류하는 쪽을 따른다.
+> **Language**: **English** | [한국어](gateway-transitions.ko.md)
+
+> Expands the contract of [05](../docs/05-network-hl7.md) 5.8 into a state × event matrix. G3b ③, ⑧, and ⑪ tests, equivalence comparisons with M4 ([08](../docs/08-roadmap.md) 8.6), and the small model of the transition table (08 8.6) use this table as their baseline. Any discrepancy between 05 5.8 and this table is a defect; until resolved, follow the more conservative (holding) behavior.
 >
-> - 2026-11-17 첫 판이다([09](../docs/09-conservative-review.md) §9.14). 같은 날 §9.15에서 보관 내용 충돌과 사람이 정한 연결의 다시 결정을, §9.16에서 알 수 없는 보관 내용(보관 불가)과 오더 0개·여러 개의 등록을, §9.17에서 조회의 분류와 원본이 남은 철회됨의 폐기와 환자 판을 반영했다. 이 초기 판에서 발견을 닫지 않았다. 현재 종결 절차는 [08 8.3.3](../docs/08-roadmap.md#833-관문)을 따른다.
-> - 상태 이름은 05 5.8의 표를 따른다. "착수"는 착수 확인 트랜잭션(보관 직전 확인, 등록 직전 확인)의 커밋이다.
+> - First edition: 2026-11-17 ([09](../docs/09-conservative-review.md) §9.14). On the same day, §9.15 incorporated archive content conflicts and re-decision of human-assigned links; §9.16 incorporated unknown archived content (Unarchivable) and registration with 0 or multiple orders; §9.17 incorporated query classification, discarding Withdrawn jobs that retain originals, and patient versions. Findings were not closed in this initial edition. The current closure procedure follows [08 8.3.3](../docs/08-roadmap.md#833-관문).
+> - State names follow the table in 05 5.8. "Initiation" is the commit of the pre-initiation check transaction (pre-archive check or pre-registration check).
 
-## 1. 사건
+## 1. Events
 
-| ID | 사건 | 설명 |
+| ID | Event | Description |
 |---|---|---|
-| E1 | 작업자의 처리 | 수신 대기의 결정, 연결의 보관 직전 확인, 등록 대기의 등록 직전 확인, 진행 중 상태의 요청 |
-| E2 | 결과: 성공 | 반영되었음을 확인했다 |
-| E3 | 결과: 실패 | 반영되지 않았음을 확인했다. 착수 기한이 지나 보내지 않은 경우와 버전 충돌을 포함한다. 본 보관소의 보관 내용 충돌도 실패의 한 갈래이며 ⑯을 따른다 |
-| E4 | 결과: 불확실 | 반영되었는지 모른다 |
-| E5 | 판 올림 | 결정이 기댄 오더 판이나 환자 판이 오른다(05 5.8의 결정의 판). 오더 판은 ORC-1의 변경·취소·중단, 그 환자에 대한 A40, 대조에 쓰는 값을 바꾸는 A08이 올린다. 환자 판은 A40(생존 환자가 바뀌는 환자)과 대조에 쓰는 값을 바꾸는 A08이 올린다. 해제(오더 없음)의 결정은 환자 판에만 기댄다 |
-| E6 | 작업자 시작 | 프로세스 시작, 감독자의 태스크 재시작 |
-| E7 | 감사 복구 | 보류 감사 기록을 감사에 합쳤다 |
-| E8 | 사람의 결정 | 배정·해제, 검사 단위의 정정 열기, 정정 결정(재배정, 대상 변경, 철회, 유지), 폐기(보관 불가 작업과 원본이 남은 철회됨 작업의 명시적인 폐기 포함), 사장 큐의 재처리, 기관 PACS의 확인 |
-| E9 | 재시도 한도 초과 | E3·E4 뒤의 재시도가 한도를 넘었다 |
-| E10 | 정정 과업 닫힘 | 05 5.8의 닫힘 조건을 모두 채웠다 |
+| E1 | Worker processing | Decision in Pending Receipt, pre-archive check in Linked, pre-registration check in Pending Registration, request dispatch in in-flight states |
+| E2 | Result: Success | Confirmed that the effect was applied |
+| E3 | Result: Failure | Confirmed that the effect was not applied. Includes not sending because the initiation deadline expired and version conflicts. An archive content conflict in the main archive is also a branch of failure and follows ⑯ |
+| E4 | Result: Uncertain | Unknown whether the effect was applied |
+| E5 | Version bump | The order version or patient version depended upon by the decision increments (decision version in 05 5.8). Order version is bumped by ORC-1 change/cancel/discontinue, A40 for that patient, and A08 changing matching fields. Patient version is bumped by A40 (patient whose surviving patient changes) and A08 changing matching fields. A release decision (no order) depends only on the patient version |
+| E6 | Worker startup | Process startup, supervisor task restart |
+| E7 | Audit recovery | Pending audit records have been merged into the audit log |
+| E8 | Human decision | Assignment/release, opening a study-level correction, correction decision (reassign, change target, withdraw, retain), discard (including explicit discard of Unarchivable jobs and Withdrawn jobs that retain originals), dead-letter queue reprocessing, institutional PACS confirmation |
+| E9 | Retry limit exceeded | Retries after E3/E4 exceeded the limit |
+| E10 | Correction task closed | All closure conditions in 05 5.8 have been satisfied |
 
-## 2. 작업 상태 × 사건
+## 2. Job State × Event
 
-`·`는 상태가 그대로라는 뜻이고, `×`는 그 상태에서 일어나지 않는 사건이다. 동그라미 숫자는 표 아래의 주다.
+`·` means the state remains unchanged, and `×` means the event does not occur in that state. Circled numbers refer to the notes below the table.
 
-| 상태 | E1 작업자 처리 | E2 성공 | E3 실패 | E4 불확실 | E5 판 올림 | E6 작업자 시작 | E7 감사 복구 | E8 사람의 결정 | E9 한도 초과 | E10 과업 닫힘 |
+| State | E1 Worker processing | E2 Success | E3 Failure | E4 Uncertain | E5 Version bump | E6 Worker startup | E7 Audit recovery | E8 Human decision | E9 Limit exceeded | E10 Task closed |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 수신 대기 | 결정 ① | × | × | × | · | · | · | 정정 결정 ⑪ | × | · |
-| 격리 | × | × | × | × | 수신 대기 ② | · | · | 배정·해제 → 연결 ③, 정정 열기, 정정 결정 ⑪, 폐기 → 끝 | × | 수신 대기 ④ |
-| 감사 대기 | × | × | × | × | · | · | 수신 대기 | 응급 조치 경로의 배정·해제 → 연결 ③, 응급 정정 결정 ⑪ | × | · |
-| 연결 | 보관 직전 확인 ⑤ | × | × | × | 수신 대기 | · | · | 정정 결정 ⑪ | × | · |
-| 보관 중 | 요청 ⑥ | 등록 대기 ⑦ | 연결 ⑦, 보관 내용 충돌이면 ⑯ | 연결 ⑦⑧ | 표시 ⑨ | 연결 ⑦⑧ | · | × | 사장 큐 ⑭ | · |
-| 등록 대기 | 등록 직전 확인 ⑩ | × | × | × | 수신 대기 | · | · | 정정 결정 ⑪ | × | · |
-| 보내는 중 | 요청 ⑥ | 등록됨, 철회 결정이면 철회됨(철회를 나르기만 한 작업은 폐기로 끝남) ⑦ | 등록 대기 ⑦, 영구 오류면 사장 큐 ⑭ | 등록 대기 ⑦⑧ | 표시 ⑨ | 등록 대기 ⑦⑧ | · | × | 사장 큐 ⑭ | · |
-| 등록됨 | × | × | × | × | 수신 대기 | · | · | 정정 결정 ⑪ | × | · |
-| 정정 필요 | × | × | × | × | · ⑫ | · | · | 정정 결정 ⑪ | × | × ⑮ |
-| 철회됨 | × | × | × | × | · | · | · | 원본이 남은 작업만 폐기 → 끝(그때 원본을 지운다) ⑰ | × | · |
-| 사장 큐 | × | × | × | × | · ⑬ | · | · | 재처리 ⑬, 정정 결정 ⑪, 폐기 → 끝 | × | · |
-| 보관 불가 | × | × | × | × | · | · | · | 폐기 → 끝(그때 원본을 지운다) | × | · |
+| Pending Receipt | Decide ① | × | × | × | · | · | · | Correction decision ⑪ | × | · |
+| Quarantined | × | × | × | × | Pending Receipt ② | · | · | Assign/Release → Linked ③, Open correction, Correction decision ⑪, Discard → Done | × | Pending Receipt ④ |
+| Pending Audit | × | × | × | × | · | · | Pending Receipt | Emergency-path assign/release → Linked ③, Emergency correction decision ⑪ | × | · |
+| Linked | Pre-archive check ⑤ | × | × | × | Pending Receipt | · | · | Correction decision ⑪ | × | · |
+| Archiving | Request ⑥ | Pending Registration ⑦ | Linked ⑦; if archive content conflict, ⑯ | Linked ⑦⑧ | Flag ⑨ | Linked ⑦⑧ | · | × | Dead-Letter Queue ⑭ | · |
+| Pending Registration | Pre-registration check ⑩ | × | × | × | Pending Receipt | · | · | Correction decision ⑪ | × | · |
+| Sending | Request ⑥ | Registered; if withdrawal decision, Withdrawn (jobs only carrying withdrawal end as Discarded) ⑦ | Pending Registration ⑦; if permanent error, Dead-Letter Queue ⑭ | Pending Registration ⑦⑧ | Flag ⑨ | Pending Registration ⑦⑧ | · | × | Dead-Letter Queue ⑭ | · |
+| Registered | × | × | × | × | Pending Receipt | · | · | Correction decision ⑪ | × | · |
+| Needs Correction | × | × | × | × | · ⑫ | · | · | Correction decision ⑪ | × | × ⑮ |
+| Withdrawn | × | × | × | × | · | · | · | Only jobs retaining originals: Discard → Done (deletes original then) ⑰ | × | · |
+| Dead-Letter Queue | × | × | × | × | · ⑬ | · | · | Reprocess ⑬, Correction decision ⑪, Discard → Done | × | · |
+| Unarchivable | × | × | × | × | · | · | · | Discard → Done (deletes original then) | × | · |
 
-1. **①** 판정 순서는 4절에 있다. 맞으면 결정 감사를 남기고 연결로 간다. 감사를 남길 수 없으면 감사 대기로 간다. 맞지 않거나 검사 단위의 비교에 걸린 작업은, 착수 표지가 없으면 격리로, 있으면 정정 필요로 간다. 정정 필요는 그 검사의 정정 과업을 연다.
-2. **②** 그 오더나 그 환자(A40)를 기다리던 격리만 해당한다. 다시 결정에서 또 걸리면 다시 격리된다.
-3. **③** 결정 감사(응급 조치 경로에서는 보류 결정 참조)를 남기고 검사 단위의 비교(4절)를 거친다. 검사의 연결과 다른 연결로는 배정할 수 없고, 검사 단위의 정정으로 한다. 배정한 환자가 헤더와 다르면 보관할 때 속성을 강제한다.
-4. **④** 사유가 검사 정정 중·검사 충돌인 격리만 해당한다.
-5. **⑤** 판이 다르면 수신 대기로 간다. 검사 단위의 비교에 걸리면 격리나 정정 필요로 간다. 정정 결정을 따르는 작업은 비교의 2를 거치지 않는다. 통과하면 보관 중으로 가고, 착수 기록과 착수 표지를 남기며, 검사 반영 기록에 보낼 내용을 더한다. 이미 있는 가능한 상태는 지우거나 바꾸지 않는다. 본 보관소에 이 원본의 보관본이 있음이 확정된 작업(보관 완료 표지, 또는 보관 내용 충돌·조회에서 해시가 이 원본의 시도와 맞음)은 내용을 더하지 않고, 있는지와 해시가 기록과 같은지만 확인한다. 알 수 없는 보관 내용과 충돌한 작업(보관 내용 충돌이나 조회로 확인한 작업, ⑯)은 착수하지 않고 붙잡는다. 정정 결정을 따르던 작업을 이 때문에 붙잡으면 그 결정이 효력을 잃는다. 착수 기한도 이때 정한다.
-6. **⑥** 요청 직전에 착수 기한을 확인한다. 지났으면 보내지 않으며, 결과는 E3이다. FHIR 요청은 보내기 직전에 시도와 조건 버전을 검사 반영 기록에 적는다. 버전 충돌을 받으면 클라이언트가 다시 쓰지 않고 E3으로 끝낸다.
-7. **⑦** 다시 결정할 표시가 있으면 결과와 상관없이 수신 대기로 간다. 결과 API는 착수할 때의 작업 판이 그대로일 때만 상태를 바꾼다. 보관이 성공하면 보관 완료 표지를 남기고 아웃박스 항목을 만든다. 원본은 그 트랜잭션을 커밋한 뒤 지운다. 등록이 성공하면 등록한 판을 적는다.
-8. **⑧** 결과 기록은 불확실이다. 검사 반영 기록은 "반영되었을 수 있음"으로 남는다(3절). 원본은 지우지 않는다.
-9. **⑨** 다시 결정할 표시를 남긴다. 이미 착수한 요청은 멈추지 않는다.
-10. **⑩** 4절 비교의 1~3을 본다. 다음 경우에는 그대로 기다린다.
-    - 결정이 진행 중인 작업이 있다.
-    - 보내는 중인 배치가 있다.
-    - 정정 과업이 열려 있는데, 이 작업이 그 과업의 정정 결정을 따르는 작업이 아니다. 이런 작업은 다음 정정 결정에 든다.
+1. **①** The evaluation order is in Section 4. On match, record the decision audit and transition to Linked. If the audit cannot be recorded, transition to Pending Audit. Jobs that do not match or are caught by the study-level comparison go to Quarantined if they have no initiation marker, or to Needs Correction if they do. Needs Correction opens a correction task for that study.
+2. **②** Applies only to Quarantined jobs waiting on that order or that patient (A40). If caught again on re-decision, the job is quarantined again.
+3. **③** Record the decision audit (or pending decision reference on the emergency path) and run the study-level comparison (Section 4). A job cannot be assigned to a link different from the study's link; that must go through a study-level correction. If the assigned patient differs from the header, coerce attributes on archive.
+4. **④** Applies only to Quarantined jobs whose reason is study-under-correction or study-conflict.
+5. **⑤** If the version differs, transition to Pending Receipt. If caught by the study-level comparison, transition to Quarantined or Needs Correction. Jobs following a correction decision skip step 2 of the comparison. On pass, transition to Archiving, record the initiation audit and initiation marker, and add the outbound content to the study reflection record without removing or altering existing possible states. For a job already confirmed to have an archived copy of this original in the main archive (archive-complete marker, or hash matched an attempt from this original on archive content conflict/query), do not add content—only verify presence and that the hash matches the record. Jobs that collided with unknown archived content (confirmed via archive content conflict or query, ⑯) are not initiated and are held; if a job following a correction decision is held for this reason, that decision loses effect. The initiation deadline is also set here.
+6. **⑥** Check the initiation deadline immediately before sending. If expired, do not send; the outcome is E3. For FHIR requests, record the attempt and conditional version in the study reflection record immediately before sending. On a version conflict, the client does not rewrite and terminates with E3.
+7. **⑦** If the re-decide flag is set, transition to Pending Receipt regardless of outcome. The result API updates state only if the job version from initiation is unchanged. On archive success, set the archive-complete marker and create the outbox entry; delete the original only after that transaction commits. On registration success, record the registered version.
+8. **⑧** Result audit is recorded as Uncertain. The study reflection record retains "may have been applied" (Section 3). Do not delete the original.
+9. **⑨** Set the re-decide flag. Do not abort an already-initiated request.
+10. **⑩** Check steps 1–3 of the Section 4 comparison. Wait as-is if any of the following holds:
+    - Another job has a decision in progress.
+    - A batch is currently Sending.
+    - A correction task is open and this job does not follow that task's correction decision (such jobs are included in the next correction decision).
 
-    판이 다른 작업은 수신 대기로 간다. 비교의 2나 3에 걸리면 정정 필요로 가고, 정정 과업이 열린다. 통과하면 보내는 중으로 가며, 착수 기록을 남기고 검사 반영 기록에 보낼 연결을 더한다.
-11. **⑪** 그 검사의 정정 결정이다. 결정 기록에는 그 검사의 작업들과 각 작업의 판이 들고, 정정 필요 작업은 모두 들어야 한다. 다음 경우에는 실행하지 않는다.
-    - 그 검사에 보관 중·보내는 중인 작업이 있다.
-    - 결정 기록의 작업 판이 지금과 다르다.
+    Jobs with a stale version transition to Pending Receipt. Jobs caught by step 2 or 3 transition to Needs Correction and open a correction task. On pass, transition to Sending, record the initiation audit, and add the outbound link to the study reflection record.
+11. **⑪** Study-level correction decision. The decision record contains the study's jobs and each job's version, and must include all Needs Correction jobs. Do not execute if either of the following holds:
+    - Any job in the study is Archiving or Sending.
+    - Any job version in the decision record differs from the current version.
 
-    결과는 결정의 종류에 따라 다르다.
-    - 재배정·대상 변경·유지: 새 결정 ID와 지금 판으로 연결로 간다. 유지는 지금의 연결로 다시 잇는 것이다. 사람이 정한 환자는 작업에 남아, 그 뒤의 다시 결정에서 헤더 대신 쓰인다.
-    - 철회: 철회 결정으로 등록 대기로 간다. FHIR 기록에 "없음"이 들어 있으면 `entered-in-error` 리소스를 조건부로 만들어 자리를 차지한다. 바깥에 아무것도 남기지 않은 작업(본 보관소 기록이 확정된 없음이고 보관을 마치지 않았으며, 그 검사의 FHIR 기록도 확정된 없음인 작업)은 등록 대기로 가지 않고 끝난다. 그 인스턴스는 철회 결정의 기록에 폐기로 함께 적고 원본을 지운다. FHIR 기록이 확정된 없음이 아니면, 본 보관소에 아무것도 없는 작업도 철회 배치에 묶여 등록 대기로 가서 FHIR 철회를 나르고, 철회가 성공하면 폐기로 끝난다.
-    - 폐기: 작업이 끝난다. 검사 반영 기록은 지우지 않는다.
-    - 알 수 없는 보관 내용과 충돌한 작업은 결정의 종류와 상관없이 보관 불가로 간다. 철회 결정이 FHIR 철회를 나를 작업으로 그 작업을 묶으면 철회됨으로 끝나지만, 어느 쪽이든 원본은 사람의 명시적인 폐기까지 지우지 않는다(⑰). 그 객체는 기관의 PACS 절차로 넘긴다.
+    The outcome depends on the decision kind:
+    - Reassign / Change target / Retain: transition to Linked with the new decision ID and current version. Retain re-links using the current link. The human-chosen patient stays on the job and is used instead of the header in subsequent re-decisions.
+    - Withdraw: transition to Pending Registration with a withdrawal decision. If the FHIR record contains "none", conditionally create an `entered-in-error` resource to claim the slot. Jobs that left nothing externally (main archive record is confirmed "none", archiving did not complete, and the study's FHIR record is also confirmed "none") finish without entering Pending Registration; record those instances as discarded in the withdrawal decision and delete their originals. If the FHIR record is not confirmed "none", even jobs with nothing in the main archive are bundled into the withdrawal batch to Pending Registration to carry the FHIR withdrawal, and finish as Discarded when withdrawal succeeds.
+    - Discard: the job finishes. Do not delete the study reflection record.
+    - Jobs that collided with unknown archived content transition to Unarchivable regardless of decision kind. If a withdrawal decision bundles such a job to carry the FHIR withdrawal, it ends as Withdrawn; in either case, do not delete the original until explicit human discard (⑰). Hand the object off to the institutional PACS procedure.
 
-    결정 기록에 없는 작업(결정한 뒤에 과업에 묶인 작업)은 그대로 있다가 E10에서 다시 결정된다. 감사 장애 중에는 응급 조치 경로가 보류 결정 참조로 이 결정을 할 수 있다(제품이 켠 경우).
-12. **⑫** 정정 항목에 바뀐 오더나 환자가 보인다.
-13. **⑬** 판 올림은 사장 큐를 건드리지 않는다. 재처리하는 트랜잭션이 판을 확인한다. 판이 그대로면 멈춘 단계의 앞 상태(연결, 등록 대기)로 돌리고, 바뀌었으면 수신 대기로 돌린다.
-14. **⑭** 다시 결정할 표시가 있으면 사장 큐로 보내지 않고 수신 대기로 보낸다.
-15. **⑮** 정정 필요 작업은 정정 결정에 반드시 들므로, 과업이 닫힐 때는 이미 결정을 따라 다른 상태로 가 있다.
-16. **⑯** 보관 내용 충돌: 같은 인스턴스가 다른 내용으로 본 보관소에 이미 있어 쓰지 않았다. 다음처럼 처리한다.
-    - 기록을 있는 내용으로 확정한다. 있는 내용의 해시가 이 원본에서 나온 시도의 것이면, 그 작업은 이 원본의 보관본이 있음이 확정된 작업이 된다. 아니면 알 수 없는 보관 내용이다. 그 작업은 어느 결정으로도 보관하지 않으며, 사람이 다루기 전까지 검사 단위의 비교에서 어느 결정과도 다른 연결로 본다.
-    - 다시 결정할 표시가 있으면 수신 대기로 간다.
-    - 그 밖에는 정정 필요로 가고 과업이 열린다. 정정 결정을 따르던 작업이면 그 결정이 효력을 잃고, 과업은 확정된 기록을 보인 채 다시 사람을 기다린다.
-    - 원본은 지우지 않는다.
-    - 조회(3절)가 알 수 없는 내용을 확인해도 분류는 같다. 그 작업은 알 수 없는 보관 내용과 충돌한 작업이 된다. 조회할 때는 진행 중이 아니므로, 붙잡는 것은 다음 보관 직전 확인이다(⑤). 그 뒤의 사람 결정은 그 작업을 보관 불가로 끝낸다(⑪). 철회를 나르는 중인 작업은 철회를 마치고 철회됨으로 끝나며 원본을 둔다(⑰).
-17. **⑰** 원본이 남은 철회됨: 철회 결정이 폐기로 끝내지 않은 작업이다. 철회가 성공할 때 본 보관소 기록이 확정된 없음이 아닌 작업이 여기에 든다. 반영되었을 수 있음, 이 원본의 내용, 알 수 없는 내용인 경우다. 뒤의 조회가 없음으로 확정해도 철회됨 그대로다. 원본은 사람의 명시적인 폐기로만 지운다. 폐기는 원본만 지운다. 검사 반영 기록과 정정 과업이 닫힐 조건(본 보관소 기록의 확정)은 바꾸지 않는다.
+    Jobs absent from the decision record (bound to the task after the decision was made) stay as-is and are re-decided at E10. During an audit outage, the emergency path may make this decision with a pending decision reference (if enabled by the product).
+12. **⑫** The changed order or patient is displayed on the correction item.
+13. **⑬** Version bumps do not touch the Dead-Letter Queue. The reprocessing transaction checks the version: if unchanged, it returns the job to the state prior to the stalled step (Linked or Pending Registration); if changed, it returns the job to Pending Receipt.
+14. **⑭** If the re-decide flag is set, route to Pending Receipt instead of the Dead-Letter Queue.
+15. **⑮** Because Needs Correction jobs must be included in the correction decision, they have already transitioned to another state by the time the task closes.
+16. **⑯** Archive content conflict: the same instance already exists in the main archive with different content, so the write was not performed. Handle as follows:
+    - Confirm the record as the existing content. If the existing content's hash matches an attempt derived from this original, the job becomes confirmed to have an archived copy of this original. Otherwise, it is unknown archived content: the job is never archived under any decision, and until handled by a human, the study-level comparison treats it as a link different from every decision.
+    - If the re-decide flag is set, transition to Pending Receipt.
+    - Otherwise, transition to Needs Correction and open a correction task. If the job was following a correction decision, that decision loses effect and the task waits for a human again while displaying the confirmed record.
+    - Do not delete the original.
+    - If a query (Section 3) confirms unknown content, the classification is identical: the job becomes one that collided with unknown archived content. Because a query is not in-flight, it is held at the next pre-archive check (⑤), and the subsequent human decision ends it as Unarchivable (⑪). A job carrying a withdrawal completes the withdrawal, ends as Withdrawn, and keeps the original (⑰).
+17. **⑰** Withdrawn retaining original: a job that a withdrawal decision did not end as Discarded. Jobs whose main archive record was not confirmed "none" when withdrawal succeeded belong here (may have been applied, content from this original, or unknown content). Even if a later query confirms "none", the job remains Withdrawn. The original is deleted only by explicit human discard. Discard deletes only the original; it does not alter the study reflection record or the closure condition of a correction task (confirming the main archive record).
 
-정정 결정을 실행한 뒤 그 효과가 끝나기 전에 판이 바뀌면(E5), 그 정정 결정은 효력을 잃는다. 그 결정을 따르는 작업이 사장 큐에 있을 때도 그렇다. 그 결정을 따르던 작업은 위 표대로 다시 결정되고, 정정 과업은 다시 사람의 결정을 기다린다.
+If a version changes (E5) after a correction decision executes and before its effects finish, that correction decision loses effect—even when a job following that decision is in the Dead-Letter Queue. Jobs following that decision are re-decided per the table above, and the correction task waits for a human decision again.
 
-## 3. 검사 반영 기록의 전이
+## 3. Study Reflection Record Transitions
 
-검사 반영 기록은 게이트웨이가 보낸 쓰기와 확인한 결과를 바탕으로 가능한 상태(없음, 어느 연결로 반영됨, 철회됨)를 담는다. 본 보관소는 연결이 아니라 내용(해시)으로 가능한 상태를 구분하고, 내용마다 연결을 적는다. 같은 인스턴스라도 결정마다 내용이 다를 수 있기 때문이다(속성 강제). 연결은 오더(그룹 배정에서는 사람이 배정한 오더 묶음, 해제에서는 오더 없음)와 생존 환자이고, 결정 ID는 연결이 아니다. 가능한 상태가 하나뿐이면 확정이고, 둘 이상이면 "반영되었을 수 있음"이다. FHIR 칸에는 보낸 시도와 그 조건 버전의 기록도 둔다.
+The study reflection record holds the set of possible states (none, reflected under some link, withdrawn) based on writes sent by the gateway and confirmed results. For the main archive, possible states are distinguished by content (hash) rather than link, recording the link for each content, because the same instance can have different content under different decisions (attribute coercion). A link is an order (a human-assigned order bundle for group assignment, or no order for release) plus the surviving patient; decision ID is not part of the link. A single possible state is confirmed; two or more is "may have been applied". The FHIR slot also records sent attempts and their conditional versions.
 
-본 보관소 기록에 "없음"이 가능하면, 다른 시스템이 그 빈자리에 같은 UID의 다른 객체를 먼저 쓸 수 있다. 게이트웨이가 이를 확인하기 전에는 기록에 "없음"만 있어도 실제로는 외부 객체가 있을 수 있다. 보관 내용 충돌 응답이나 조회로 객체를 확인하면 기록을 실제 해시로 확정한다. 그 해시가 이 원본의 어느 보관 시도와도 일치하지 않으면 ⑯의 "알 수 없는 보관 내용"으로 분류하고 원본을 보존한다(P-7).
+When "none" is possible in the main archive record, another system may first write a different object with the same UID into that empty slot. Before the gateway checks, an external object may exist even if the record shows only "none". Once an archive content conflict response or query observes the object, confirm the record with its actual hash. If that hash matches none of this original's archive attempts, classify it as "unknown archived content" per ⑯ and preserve the original (P-7).
 
-| 사건 | FHIR(검사마다 하나) | 본 보관소(인스턴스마다) |
+| Event | FHIR (one per study) | Main Archive (one per instance) |
 |---|---|---|
-| 착수(보관 직전 확인) | · | 보낼 내용을 더한다. 이미 있는 가능한 상태는 그대로 둔다. 있음이 확정된 작업(있는지만 확인)은 · |
-| 착수(등록 직전 확인) | 보낼 연결이나 철회를 더한다 | · |
-| 요청 직전 | 시도와 조건 버전을 적는다 | · |
-| 성공 | 보낸 것만 남긴다. 그 시도와, 조건 버전이 성공한 쓰기의 버전보다 앞선 시도의 기록을 지운다 | 보낸 내용만 남긴다 |
-| 실패 | 착수 전으로 되돌리고, 그 시도의 기록만 지운다 | 착수 전으로 되돌린다 |
-| 보관 내용 충돌 | · | 있는 내용만 남긴다(확정). 그 해시가 이 원본의 시도가 아니면 알 수 없는 내용으로 남긴다 |
-| 불확실, 진행 중 상태의 복구 | · | · |
-| 조회 | 지금 내용과, 조건 버전이 지금 버전과 같은 시도의 내용만 남긴다. 앞선 조건의 시도 기록은 지운다 | 있으면 있는 내용만 남긴다(이 원본의 시도가 아니면 알 수 없는 내용이고, 그 작업은 ⑯처럼 분류한다). 없으면, 늦게 반영될 수 있는 쓰기가 없을 때만 없음만 남긴다(원격 보관소는 ·) |
-| 정정의 조건부 쓰기 성공 | 성공과 같다 | 정정하지 않는다(v1) |
-| 기관 PACS의 확인(사람) | · | 확인한 결과만 남긴다. 없음은 조회와 같은 조건에서만 남긴다 |
-| 정정 과업 닫힘 | · | 연결이 정정 결정과 다른 확정 인스턴스를 받아들인 것으로 적는다 |
+| Initiation (pre-archive check) | · | Add outbound content; keep existing possible states. For jobs confirmed present (existence check only), · |
+| Initiation (pre-registration check) | Add outbound link or withdrawal | · |
+| Immediately before request | Record attempt and conditional version | · |
+| Success | Keep only what was sent; remove that attempt and any attempts whose conditional version precedes the version of the succeeded write | Keep only the sent content |
+| Failure | Revert to pre-initiation state and remove only that attempt's record | Revert to pre-initiation state |
+| Archive content conflict | · | Keep only the existing content (confirmed); if its hash is not from an attempt of this original, record as unknown content |
+| Uncertain, in-flight recovery | · | · |
+| Query | Keep only current content and attempts whose conditional version equals the current version; remove attempts with earlier conditional versions | If present, keep only the existing content (if not an attempt of this original, unknown content, classified per ⑯). If absent, keep only "none" only when no late-arriving write is possible (for remote archives, ·) |
+| Correction conditional write success | Same as Success | Not corrected (v1) |
+| Institutional PACS confirmation (human) | · | Keep only the confirmed result; "none" only under the same condition as Query |
+| Correction task closed | · | Mark confirmed instances whose link differs from the correction decision as accepted |
 
-과업은 FHIR 칸과 그 결정의 본 보관소 칸에 "반영되었을 수 있음"이 없을 때만 닫힌다(05 5.8). 비교(4절)에 쓰는 연결은 가능한 상태에 든 모든 연결이다. 받아들인 인스턴스는 정정 결정의 연결로 본다. FHIR에 철회됨이 들어 있으면 어느 자동 결정과도 다르다.
+A task closes only when neither the FHIR slot nor any main archive slot of that decision has "may have been applied" (05 5.8). The links used in comparison (Section 4) are all links present in possible states. Accepted instances are treated as having the correction decision's link. If FHIR contains "withdrawn", it differs from every automatic decision.
 
-## 4. 작업자 처리의 판정 순서
+## 4. Worker Decision Order
 
-**결정(수신 대기)**
+**Decision (Pending Receipt)**
 
-사람이 정한 연결(오더 묶음과 환자)이 있는 작업은 헤더의 대조 키를 보지 않는다. 1~6 대신 다음을 보고, 그 뒤 7·8로 간다.
+Jobs with a human-chosen link (order bundle and patient) ignore the header matching keys. Check the following instead of steps 1–6, then proceed to steps 7–8:
 
-- 묶음의 오더 하나라도 찾을 수 없다(취소·중단) → 격리(모르는 오더)
-- 묶음의 한 오더라도 그 환자가 사람이 정한 환자와 같은 생존 환자에 이르지 않는다 → 격리(환자 불일치)
-- 해제(오더 없음)는 사람이 정한 환자의 생존 환자로 잇는다
+- Any order in the bundle cannot be found (cancelled/discontinued) → Quarantined (unknown order)
+- Any order in the bundle has a patient that does not resolve to the same surviving patient as the human-chosen patient → Quarantined (patient mismatch)
+- Release (no order) links to the surviving patient of the human-chosen patient
 
-그 밖의 작업은 다음 순서로 본다.
+All other jobs are evaluated in the following order:
 
-1. 대조 키의 형식이 틀렸다 → 격리(잘못된 대조 키)
-2. 검사 번호가 둘 이상이다 → 격리(여러 오더)
-3. 검사 번호가 없다 → 격리(검사 번호 없음)
-4. 오더를 찾을 수 없다(취소·중단, 새 대조에서의 만료) → 격리(모르는 오더)
-5. 환자 식별자가 없다 → 격리(환자 식별자 없음)
-6. A40 병합 기록을 따라도 같은 생존 환자에 이르지 않는다 → 격리(환자 불일치)
-7. 검사 단위의 비교(아래)에 걸린다 → 격리(검사 정정 중, 검사 충돌)
-8. 결정 감사를 남긴다 → 연결. 남길 수 없으면 감사 대기
+1. Matching key format is invalid → Quarantined (invalid matching key)
+2. Two or more accession numbers → Quarantined (multiple orders)
+3. No accession number → Quarantined (missing accession number)
+4. Order not found (cancelled/discontinued, expired on fresh match) → Quarantined (unknown order)
+5. No patient identifier → Quarantined (missing patient identifier)
+6. Following A40 merge records still does not reach the same surviving patient → Quarantined (patient mismatch)
+7. Caught by study-level comparison (below) → Quarantined (study under correction, study conflict)
+8. Record decision audit → Linked. If audit cannot be recorded → Pending Audit
 
-1~7에서 착수 표지가 있는 작업은 격리 대신 정정 필요로 간다.
+In steps 1–7, any job with an initiation marker goes to Needs Correction instead of Quarantined.
 
-**검사 단위의 비교**(결정, 보관 직전 확인, 등록 직전 확인에 공통)
+**Study-Level Comparison** (common to Decision, Pre-archive check, and Pre-registration check)
 
-1. 정정 과업이 열려 있을 때:
-   - 그 과업의 정정 결정을 따르는 작업은 2를 거치지 않는다. 등록 직전 확인에서는 3의 기다림과 판 확인만 받는다.
-   - 다른 작업은 결정과 보관 직전 확인에서 붙잡는다(검사 정정 중). 등록 직전 확인에서는 기다린다.
-2. 검사 반영 기록의 연결(3절)과 결정된 다른 작업(연결, 보관 중, 등록 대기, 보내는 중, 등록됨)의 결정이 모두 이 결정과 같은 연결이어야 한다. 알 수 없는 보관 내용은 사람이 다루기 전까지 어느 결정과도 다른 연결이다. 다르면 검사 충돌이다.
-3. 등록 직전 확인만 더 본다. 결정이 진행 중인 작업(수신 대기, 연결, 보관 중)이나 보내는 중인 배치가 있으면 기다린다. 판이 다른 작업은 수신 대기로 돌린다. 그래도 결정이 갈리면 결정된 작업을 정정 필요로 올린다.
+1. When a correction task is open:
+   - Jobs following that task's correction decision skip step 2. In Pre-registration check, they undergo only the wait and version checks of step 3.
+   - Other jobs are held in Decision and Pre-archive check (study under correction), and wait in Pre-registration check.
+2. Every link in the study reflection record (Section 3) and every decision of other decided jobs (Linked, Archiving, Pending Registration, Sending, Registered) must match this decision's link. Unknown archived content differs from every decision until handled by a human. Any mismatch is a study conflict.
+3. Checked only in Pre-registration check: wait if any job has a decision in progress (Pending Receipt, Linked, Archiving) or if a batch is Sending. Return jobs with a stale version to Pending Receipt. If decisions still diverge, escalate decided jobs to Needs Correction.
 
-## 5. 고정한 반례와 기대 결과
+## 5. Pinned Counterexamples and Expected Outcomes
 
-| ID | 출처 | 순서 | 기대 결과 | 시험 |
+| ID | Source | Sequence | Expected Outcome | Test |
 |---|---|---|---|---|
-| R-01 | 외부 검토 2차 Y1(09 §9.14) | 검사 S를 P1로 등록한다 → 오더의 환자를 P2로 바꾼다 → 기존 작업이 정정 필요가 되고 정정 과업이 열린다 → 같은 S의 P2 영상이 온다 | 새 영상은 격리(검사 정정 중)되어 과업에 묶인다. FHIR의 대상은 P1 그대로이고, 새 영상은 본 보관소에 들어가지 않는다. 기존 작업을 다시 결정하기 전에 새 영상이 먼저 결정되면 검사 충돌로 격리된다 | 예제 `image_for_study_under_correction_is_held`, G3b ③ |
-| R-02 | Y2 | 등록 요청이 서버에 반영된다 → 응답이 사라진다(보낸 뒤의 타임아웃) | 결과 기록은 불확실이다(실패가 아니다). FHIR 기록은 "반영되었을 수 있음"이다. 같은 결정으로 다시 보내 성공하면 풀리고, 등록은 한 번뿐이다. 다시 보내기 전에 오더가 다른 환자로 바뀌면 정정 필요로 가고, 정정 항목에 "반영되었을 수 있음"과 조회 결과가 보인다(같은 환자나 A40이면 자동 정정이다) | 예제 `lost_response_is_recorded_as_uncertain`, G3b ③ |
-| R-03 | Y3 | 등록 착수를 커밋한다 → 오더 변경을 커밋한다 → 실제 요청이 나간다 | 요청은 나간다(이미 승인한 진행 중 작업). 결과가 나오면 다시 결정된다. 착수 기한이 지났으면 요청을 보내지 않는다(실패). 오더 변경 뒤에 이전 판으로 새로 착수하는 일은 없다 | G3b ③(착수와 요청 사이) |
-| R-04 | Y4 | 결정 감사를 남긴다 → 결정 반영을 커밋한다 → 감사 아웃박스가 아직 보내지 않았다 | 감사 저장소의 판단은 "확인 중"이다. 전이 기록이 도착하면 "반영됨"이 된다. 기록이 없다는 것만으로 "반영 안 됨"이라 판단하지 않는다 | G3b ⑧ |
-| R-05 | AI 소형 모델(09 §9.14) | 보관 실패로 사장 큐에 간다 → 오더가 바뀐다 → 재처리한다 | 재처리 트랜잭션이 판이 바뀐 것을 보고 수신 대기로 돌린다(다시 결정). 이전 판의 결정으로 연결에 돌아가지 않는다 | G3b ③ |
-| R-06 | AI 소형 모델 | P1로 등록한다 → 오더가 P2로 바뀌어 정정 필요가 된다 → 사람이 철회(또는 대상 변경)하는데 그 쓰기가 불확실이 된다(늦게 도착할 수 있다) → 오더가 다시 바뀌어 그 결정이 효력을 잃는다 → 사람이 지금 FHIR에 있는 내용(P1)대로 다시 정정한다 | 두 번째 정정의 쓰기도 결정 ID가 달라 새 버전을 만들고, 늦게 도착한 첫 번째 정정은 버전 조건에 걸린다. 서버가 같은 내용의 갱신을 건너뛰어도 그렇다. FHIR 기록은 두 번째 쓰기가 성공한 뒤에야 확정된다. 결정 ID가 없으면 두 번째 정정이 "같은 내용"으로 건너뛰어지고 첫 번째 정정이 나중에 반영된다 | G3b ③ |
-| R-07 | 외부 검토 1차 X1(09 §9.13) | 대조·보관 뒤 등록 대기에서 오더가 다른 환자로 바뀐다 | 등록하지 않는다. 착수 표지가 있으므로 정정 필요로 간다 | 예제 `order_moved_to_other_patient_is_not_registered` |
-| R-08 | X2 | 본 보관소에 쓴 뒤 결과를 커밋하기 전에 멈춘다 | 재시작하면 연결로 돌아가 결과를 불확실로 적고, 착수 확인을 다시 거쳐 보관한다. 한 번만 보관되고 한 번만 등록된다 | 예제 `crash_between_archive_and_outbox_is_recovered`, G3b ⑪ |
-| R-09 | N-01(09 §9.13) | 등록 뒤 A40(P1→P9)을 받는다 | 다시 결정해 자동 정정한다. 보관 단계는 본 보관소에 있는지만 확인하고, FHIR 대상이 P9로 바뀐다 | 예제 `merge_after_registration_relinks_without_original` |
-| R-10 | V-04(09 §9.13) | 감사 장애 중에 오더가 바뀌어 다시 결정한다 | 맞으면 감사 대기로 간다(정정 필요가 아니다). 감사가 복구되면 다시 결정한다 | G3b ⑧ |
-| R-11 | AI 사전 검토 Z-01(09 §9.14) | P1로 등록한다 → 오더가 P2로 바뀌어 정정 필요가 된다 → 사람이 P2로 대상 변경한다 | 정정 결정을 따르는 작업은 비교의 2를 거치지 않으므로, 본 보관소와 FHIR 기록(P1)에 걸리지 않는다. 정정이 끝나고 과업이 닫힌다(교착하지 않는다) | G3b ③ |
-| R-12 | Z-03 | 보관 도중에 멈춘다(실제로는 쓰지 못함) → 복구가 불확실로 적는다 → 오더가 바뀌어 정정 필요가 된다 → 사람이 철회한다 | 과업은 본 보관소의 불확실을 확정하기 전에는 닫히지 않는다. 원본은 본 보관소 반영이 확정되거나 사람이 폐기할 때까지 지우지 않는다. 응답한 영상은 어디에선가 남는다 | G3b ⑪ |
-| R-13 | Z-04 | 등록 착수 → 리소스를 읽은 뒤 요청이 늦어진다(프로세스 일시 정지 등) → 그 사이 다른 쓰기(이전 시도의 늦은 도착, 다른 시스템)가 반영된다 → 버전 충돌을 받는다 | 클라이언트가 다시 읽어 쓰지 않고 실패로 끝낸다. 다시 보낼 때는 착수 확인부터 다시 거친다. 결과 API는 작업 판이 바뀌었으면 상태를 바꾸지 않는다. 같은 워크플로 DB로는 두 번째 게이트웨이 프로세스가 시작하지 못하므로, 재시작 복구가 살아 있는 프로세스의 요청을 되돌리는 일이 없다 | G3b ⑪ |
-| R-14 | Z-05 | 사람의 대상 변경(P2) 쓰기가 실패를 거듭해 사장 큐로 간다 | 과업은 닫히지 않는다(사장 큐는 끝이 아니다). FHIR 기록은 P1 그대로다. 과업을 닫는 일로 FHIR 기록이 바뀌지 않는다 | G3b ③ |
-| R-15 | Z-06 | 첫 등록의 응답이 사라진다 → 오더가 바뀌어 정정 필요가 된다 → 사람이 등록하지 않기로(철회) 한다 | 철회가 `entered-in-error` 리소스를 조건부로 만들어 자리를 차지한다. 늦게 도착한 첫 등록은 조건에 걸려 반영되지 않는다. 조건부 생성이 이미 있는 리소스를 돌려주면 성공으로 적지 않는다 | G3b ③ |
-| R-16 | Z-08 | 등록이 불확실이 된다(실제로는 반영되어 버전 v1) → 사람의 정정이 v1을 조건으로 보낸 쓰기도 불확실이 된다 → 조회하니 v1의 내용이 첫 등록과 같다 | 조회는 조건 버전이 v1인 정정 시도를 남긴다. FHIR 기록은 "반영되었을 수 있음"으로 남고, 정정 시도가 늦게 반영될 수 있다는 것을 놓치지 않는다 | G3b ③ |
-| R-17 | AI 소형 모델(조회 규칙을 넣은 뒤) | 같은 결정을 같은 조건 버전으로 두 번 보낸다 → 첫 시도는 불확실(늦게 도착할 수 있다), 둘째 시도는 실패로 확인된다 → 조회한다 | 실패로 확인된 둘째 시도의 기록만 지운다. 첫 시도의 기록은 남으므로 조회 뒤에도 "반영되었을 수 있음"이다. 시도의 기록을 내용으로만 구분하면 첫 시도의 기록까지 지워진다 | G3b ③ |
-| R-18 | Z-09 | 사람이 P2로 대상 변경해 정정이 끝난다(헤더는 P1) → 그 오더의 절차 코드만 바뀐다(판 올림) | 다시 결정은 사람이 정한 P2로 대조하므로 자동 정정으로 간다. 정정 과업이 다시 열리지 않는다 | G3b ③ |
-| R-19 | Z-02 | 환자 불일치로 격리된 영상을 사람이 다른 환자 P5의 오더에 배정한다(헤더는 임시 ID) | 보관할 때 환자·오더 속성을 P5로 강제하고 원래 값은 Original Attributes Sequence에 남긴다. 강제하는 방법을 정하지 못했으면 v1에서는 본 보관소에 넣지 않고 검토용 내보내기로 넘긴다 | G3b ③, ⑤(상호운용) |
-| R-20 | 외부 검토 3차(09 §9.15) | 작업이 P1로 연결되어 보관을 착수한다 → 그 요청이 불확실이 된다(늦게 도착할 수 있다) → 오더가 P2로 바뀌어 정정 필요가 된다 → 사람이 P2로 대상 변경한다 → 정정 결정의 보관(P2로 속성 강제)을 착수한다 → 앞의 P1 보관 요청이 먼저 도착한다 | 정정 결정의 착수는 기록의 "P1 내용일 수 있음"을 지우지 않고 P2 내용을 더한다. 정정 결정의 보관은 보관 내용 충돌을 받는다. 기록은 P1 내용으로 확정되고, 정정 결정은 효력을 잃으며, 과업은 확정된 기록을 보인 채 다시 사람을 기다린다. 사람이 다시 결정하면 보관 단계는 있는지만 확인하고, 그 인스턴스는 과업이 닫힐 때 받아들인 것으로 적혀 PACS 절차로 넘어간다. 기록이 P2로 확정되고 본 보관소에는 P1이 있는 상태는 생기지 않는다 | G3b ③, 모델(09 §9.15) |
-| R-21 | 외부 검토 3차 | 검사 번호가 둘인 영상(그룹 케이스)이 격리된다 → 사람이 두 오더와 P1로 배정해 등록된다 → 묶음의 한 오더가 같은 환자로 바뀐다(판 올림) | 다시 결정은 헤더의 여러 오더를 보지 않고 사람이 정한 오더 묶음과 환자로 대조해 자동 정정으로 간다. 정정 필요로 가지 않는다. 등록된 ImagingStudy에는 두 오더의 검사 번호와 절차 코드가 모두 담기고, 다시 결정한 뒤에도 그대로다. 묶음의 한 오더라도 다른 환자로 바뀌거나 취소되면 맞지 않는다 | 예제 `group_assignment_survives_order_change`, G3b ③ |
-| R-22 | 작성자의 모델 점검(09 §9.15의 A-5) | 작업이 P1로 연결되어 보관이 불확실이 된다 → 오더가 P2로 바뀌어 정정 필요가 된다 → 사람이 철회한다 → 본 보관소는 조회로 없음이 확정된다 → 철회의 FHIR 쓰기가 불확실이 된다 → 오더가 다시 바뀌어 철회 결정이 효력을 잃는다 → 사람이 다시 철회한다 | 작업은 본 보관소에 아무것도 없지만 FHIR 기록에 "철회되었을 수 있음"이 남아 있으므로, 철회 배치에 묶여 FHIR 철회를 다시 나른다. 철회가 성공하면 FHIR 기록이 확정되고, 작업은 폐기로 끝나며, 과업이 닫힌다. 이 규칙이 없으면 작업이 그냥 끝나고 FHIR의 불확실을 풀 쓰기가 없어 과업이 닫히지 않는다(15걸음) | G3b ③, 모델(09 §9.15) |
-| R-23 | 외부 검토 4차(09 §9.16) | 같은 SOP Instance UID의 다른 객체(픽셀 데이터가 다름)가 본 보관소에 이미 있다 → 영상이 오고 자동 대조로 보관을 착수한다 → 보관 내용 충돌을 받는다 → 사람이 재배정한다 | 충돌한 내용의 해시가 이 원본의 시도가 아니므로 알 수 없는 보관 내용이다. 작업은 정정 필요가 되고, 사람의 재배정은 그 작업을 보관 불가로 끝낸다. 있는지 확인으로 보관 단계를 끝내지 않으며, 원본을 지우지 않고, 그 객체를 가리키는 FHIR 등록을 하지 않는다. 원본은 사람의 명시적인 폐기 결정으로만 지운다 | 예제 `unknown_archived_object_keeps_original`, G3b ⑪, 모델(09 §9.16) |
-| R-24 | 외부 검토 4차 | 오더 없이 찍은 영상(검사 번호 없음)이 격리된다 → 사람이 오더 없이 P1로 해제한다 → 그 뒤 A40(P1→P9)을 받는다 | ImagingStudy는 검사 번호와 절차 코드 없이 대상 P1로 등록된다. 해제의 결정은 P1의 환자 판에만 기댄다. A40은 P1의 환자 판을 올리고, 같은 트랜잭션에서 그 판에 기댄 해제 작업(등록됨)을 수신 대기로 되돌린다. 다시 결정은 사람이 정한 P1의 생존 환자 P9로 잇는다. 대상이 P9로 바뀌고, 정정 필요로 가지 않는다. 오더 판만 보면 이 작업은 A40 뒤에도 다시 결정되지 않는다(외부 검토 5차, 09 §9.17) | 예제 `release_registers_without_accession`, G3b ③ |
-| R-25 | 작성자의 모델 점검(09 §9.16의 A-9) | 정정 과업이 열리고 사람이 P1로 재배정한다 → 그 결정을 따르는 작업이 보관에 실패해 사장 큐로 간다 → 오더가 P2로 바뀐다 → 재처리한다 | 오더가 바뀌는 순간 정정 결정이 효력을 잃고 과업은 다시 사람을 기다린다. 재처리는 판이 바뀐 것을 보고 다시 결정하며, 맞지 않으면 정정 필요로 간다. 사람이 다시 결정하면 과업이 닫힌다. 사장 큐의 작업을 빼고 판단하면, 효력을 가진 채 남은 결정 때문에 과업이 닫히지 않는다(15걸음) | G3b ③, 모델(09 §9.16) |
-| R-26 | 외부 검토 5차(09 §9.17) | 같은 UID의 다른 객체가 본 보관소에 있다 → 영상의 보관이 보관 내용 충돌을 받는데 그 응답이 사라진다(불확실) → 조회가 그 객체를 확인한다 → 정정 과업이 열린다 → 사람이 철회하거나 재배정한다 | 조회는 충돌 응답과 같게 분류한다. 그 작업은 알 수 없는 보관 내용과 충돌한 작업이 된다. 철회든 재배정이든 그 작업은 보관 불가로 끝나고(FHIR 철회를 나를 작업이면 철회됨), 원본은 폐기할 수 있다. 재배정이 같은 충돌을 다시 겪지 않는다. 조회가 분류하지 않으면, 재배정이 그 작업의 보관을 다시 착수하고(P-9, 10걸음) 철회 뒤에는 원본을 지울 길이 없다(12걸음) | G3b ⑪, 모델(09 §9.17) |
-| R-27 | 외부 검토 5차 | 검사의 첫 영상이 보관·등록된다 → 다음 영상의 보관이 같은 UID의 알 수 없는 객체와 충돌해 정정 과업이 열린다 → 사람이 철회한다 | FHIR 기록이 없음이 아니므로 두 작업이 모두 철회 배치에 묶여 철회됨이 된다. 충돌한 작업은 원본을 둔다. 그 원본은 원본이 남은 철회됨으로 사람의 명시적인 폐기를 기다리고, 폐기하면 지운다(18걸음) | 예제 `withdrawn_blocked_image_can_be_discarded`, G3b ⑪, 모델(09 §9.17) |
-| R-28 | 작성자의 모델 점검(09 §9.17의 A-10) | 작업이 P1로 연결되어 보관이 불확실이 된다(실제로는 반영됨) → 오더가 P2로 바뀌어 정정 필요가 된다 → 사람이 철회한다 → 철회가 성공한다 | 본 보관소 기록이 확정된 없음이 아니므로 철회는 그 작업을 폐기로 끝내지 않는다. 작업은 철회됨이 되고 원본을 둔다. 과업은 조회로 본 보관소 기록이 확정된 뒤 닫힌다. 원본은 사람의 명시적인 폐기로 지운다. 조회가 없음으로 확정해도 같다. 폐기 경로가 없으면 원본을 지울 길이 없다(12걸음) | G3b ⑪, 모델(09 §9.17) |
-| R-29 | 작성자의 모델 점검(09 §9.17의 A-11) | 작업의 보관이 불확실이 된다 → 오더가 P2로 바뀌어 정정 필요가 된다 → 같은 UID의 다른 객체가 본 보관소의 빈 자리에 들어간다 → 사람이 재배정한다 → 조회가 그 객체를 확인한다 → 보관 직전 확인 | 작업은 알 수 없는 보관 내용으로 붙잡히고 정정 결정은 효력을 잃는다. 과업은 다시 사람을 기다리고, 사람의 결정은 그 작업을 보관 불가로 끝낸다. 결정이 효력을 잃지 않으면 과업이 닫히지도 다시 결정되지도 않는다(12걸음) | G3b ⑪, 모델(09 §9.17) |
+| R-01 | External review pass 2 Y1 (09 §9.14) | Register study S to P1 → change order's patient to P2 → existing job enters Needs Correction and correction task opens → P2 image for the same S arrives | New image is Quarantined (study under correction) and bound to the task. FHIR target stays P1 and the new image does not enter the main archive. If the new image is decided before the existing job is re-decided, it is Quarantined for study conflict | Example `image_for_study_under_correction_is_held`, G3b ③ |
+| R-02 | Y2 | Registration request applies on server → response is lost (post-send timeout) | Result audit is Uncertain (not Failure). FHIR record is "may have been applied". Resending under the same decision and succeeding clears it with only one registration. If the order changes to another patient before resend, the job enters Needs Correction and the correction item displays "may have been applied" and the query result (auto-corrects if same patient or A40) | Example `lost_response_is_recorded_as_uncertain`, G3b ③ |
+| R-03 | Y3 | Commit registration initiation → commit order change → actual request goes out | The request goes out (already-approved in-flight work). Once the outcome returns, it is re-decided. If the initiation deadline expired, the request is not sent (Failure). No new initiation occurs on the old version after the order change | G3b ③ (between initiation and request) |
+| R-04 | Y4 | Record decision audit → commit decision application → audit outbox has not flushed yet | Audit store judgment is "verifying". Once the transition record arrives, it becomes "applied". Absence of a record alone is never judged "not applied" | G3b ⑧ |
+| R-05 | AI small model (09 §9.14) | Archive failure sends job to Dead-Letter Queue → order changes → reprocess | The reprocessing transaction sees the version bump and returns the job to Pending Receipt (re-decide). It never returns to Linked under the old version's decision | G3b ③ |
+| R-06 | AI small model | Register to P1 → order changes to P2, Needs Correction → human withdraws (or changes target) and that write becomes Uncertain (may arrive late) → order changes again, invalidating that decision → human corrects again to match current FHIR content (P1) | The second correction's write carries a distinct decision ID so it creates a new version, causing the late first correction to fail its version condition—even if the server would otherwise skip identical-content updates. The FHIR record is confirmed only after the second write succeeds. Without a decision ID, the second correction would be skipped as "same content" and the first correction would apply later | G3b ③ |
+| R-07 | External review pass 1 X1 (09 §9.13) | After match and archive, in Pending Registration, order changes to another patient | Does not register. Because the initiation marker is set, transitions to Needs Correction | Example `order_moved_to_other_patient_is_not_registered` |
+| R-08 | X2 | Crash after writing to main archive and before committing the result | On restart, returns to Linked, records Uncertain, and re-runs pre-archive check to archive. Archived once and registered once | Example `crash_between_archive_and_outbox_is_recovered`, G3b ⑪ |
+| R-09 | N-01 (09 §9.13) | Receive A40 (P1→P9) after registration | Re-decides and auto-corrects. Archive step only checks presence in main archive, and FHIR target updates to P9 | Example `merge_after_registration_relinks_without_original` |
+| R-10 | V-04 (09 §9.13) | Order changes during audit outage and triggers re-decision | On match, transitions to Pending Audit (not Needs Correction). Re-decides when audit recovers | G3b ⑧ |
+| R-11 | AI prior review Z-01 (09 §9.14) | Register to P1 → order changes to P2, Needs Correction → human changes target to P2 | Jobs following the correction decision skip step 2 of comparison, so they are not blocked by main archive/FHIR records (P1). Correction completes and the task closes (no deadlock) | G3b ③ |
+| R-12 | Z-03 | Crash during archive (write did not actually occur) → recovery records Uncertain → order changes, Needs Correction → human withdraws | The task does not close until the main archive's Uncertain state is confirmed. The original is not deleted until main archive reflection is confirmed or a human discards it. The acknowledged image survives in at least one place | G3b ⑪ |
+| R-13 | Z-04 | Registration initiation → request delayed after reading resource (e.g., process pause) → another write (late prior attempt or external system) applies in the meantime → version conflict | Client does not re-read and overwrite; it terminates with Failure. Retrying starts from pre-registration check. Result API does not change state if job version changed. Because a second gateway process cannot start on the same workflow DB, restart recovery never reverts a live process's request | G3b ⑪ |
+| R-14 | Z-05 | Human target-change (P2) write fails repeatedly and enters Dead-Letter Queue | Task does not close (Dead-Letter Queue is not terminal). FHIR record remains P1. Closing a task never alters the FHIR record | G3b ③ |
+| R-15 | Z-06 | First registration's response is lost → order changes, Needs Correction → human decides not to register (withdraw) | Withdrawal conditionally creates an `entered-in-error` resource to claim the slot. A late-arriving first registration fails its condition and does not apply. If conditional creation returns an already-existing resource, it is not recorded as Success | G3b ③ |
+| R-16 | Z-08 | Registration becomes Uncertain (actually applied as version v1) → human correction write conditioned on v1 also becomes Uncertain → query shows v1 matches first registration | Query retains the correction attempt whose conditional version is v1. FHIR record stays "may have been applied", not missing that the correction attempt could still apply late | G3b ③ |
+| R-17 | AI small model (after adding query rule) | Same decision sent twice with the same conditional version → first attempt is Uncertain (may arrive late), second attempt is confirmed Failure → query | Only the second attempt (confirmed Failure) is removed. The first attempt remains, so the record stays "may have been applied" after query. Identifying attempts only by content would erroneously delete the first attempt too | G3b ③ |
+| R-18 | Z-09 | Human changes target to P2 and correction finishes (header is P1) → only that order's procedure code changes (version bump) | Re-decision matches using the human-chosen P2 and auto-corrects. No correction task is reopened | G3b ③ |
+| R-19 | Z-02 | Image quarantined for patient mismatch is assigned by a human to another patient P5's order (header has temporary ID) | On archive, patient/order attributes are coerced to P5 and original values are recorded in Original Attributes Sequence. If no coercion method is defined, v1 does not write to main archive and routes to review export | G3b ③, ⑤ (interoperability) |
+| R-20 | External review pass 3 (09 §9.15) | Job linked to P1 initiates archive → request becomes Uncertain (may arrive late) → order changes to P2, Needs Correction → human changes target to P2 → correction decision initiates archive (coercing to P2) → earlier P1 archive request arrives first | Correction initiation adds P2 content without erasing "may be P1 content". Correction archive receives an archive content conflict. The record is confirmed as P1 content, the correction decision loses effect, and the task waits for a human again showing the confirmed record. When the human decides again, the archive step only checks presence, and upon task closure the instance is marked accepted and handed to the PACS procedure. A state where the record is confirmed as P2 while main archive holds P1 never occurs | G3b ③, model (09 §9.15) |
+| R-21 | External review pass 3 | Image with two accession numbers (group case) is Quarantined → human assigns both orders and P1 and registers → one order in the bundle changes under the same patient (version bump) | Re-decision ignores the header's multiple orders and matches against the human-chosen order bundle and patient, auto-correcting rather than entering Needs Correction. The registered ImagingStudy retains accession numbers and procedure codes for both orders even after re-decision. If any order in the bundle changes to another patient or is cancelled, it no longer matches | Example `group_assignment_survives_order_change`, G3b ③ |
+| R-22 | Author's model check (09 §9.15 A-5) | Job linked to P1 has Uncertain archive → order changes to P2, Needs Correction → human withdraws → main archive confirmed "none" by query → withdrawal FHIR write becomes Uncertain → order changes again, invalidating withdrawal decision → human withdraws again | Even though the job has nothing in main archive, the FHIR record still has "may have been withdrawn", so the job is bundled into the withdrawal batch to carry FHIR withdrawal again. On success, FHIR record is confirmed, job ends as Discarded, and task closes. Without this rule, the job would simply finish with nothing left to resolve FHIR uncertainty and the task would never close (15 steps) | G3b ③, model (09 §9.15) |
+| R-23 | External review pass 4 (09 §9.16) | A different object (different pixel data) with the same SOP Instance UID already exists in main archive → image arrives, auto-match initiates archive → archive content conflict → human reassigns | Because the conflicting hash is not from an attempt of this original, it is unknown archived content. Job enters Needs Correction, and human reassignment ends it as Unarchivable. It does not finish archiving via existence check, does not delete the original, and does not register FHIR pointing to that object. The original is deleted only by explicit human discard | Example `unknown_archived_object_keeps_original`, G3b ⑪, model (09 §9.16) |
+| R-24 | External review pass 4 | Image acquired without an order (missing accession number) is Quarantined → human releases to P1 without an order → A40 (P1→P9) arrives later | ImagingStudy is registered to target P1 without accession number or procedure code. Release decision depends only on P1's patient version. A40 bumps P1's patient version and in the same transaction returns the dependent release job (Registered) to Pending Receipt. Re-decision links to P1's surviving patient P9; target updates to P9 without entering Needs Correction. Tracking only order version would fail to re-decide this job after A40 (external review pass 5, 09 §9.17) | Example `release_registers_without_accession`, G3b ③ |
+| R-25 | Author's model check (09 §9.16 A-9) | Correction task opens and human reassigns to P1 → job following that decision fails archiving and enters Dead-Letter Queue → order changes to P2 → reprocess | The instant the order changes, the correction decision loses effect and the task waits for a human again. Reprocessing sees the version bump and re-decides; on mismatch it enters Needs Correction. Once the human decides again, the task closes. Excluding Dead-Letter Queue jobs from this check would leave a live decision blocking task closure (15 steps) | G3b ③, model (09 §9.16) |
+| R-26 | External review pass 5 (09 §9.17) | Different object with same UID exists in main archive → image archive receives archive content conflict whose response is lost (Uncertain) → query observes that object → correction task opens → human withdraws or reassigns | Query classifies identically to a conflict response: the job collided with unknown archived content. Whether withdrawn or reassigned, it ends as Unarchivable (or Withdrawn if carrying FHIR withdrawal) and the original can be discarded; reassignment never hits the same conflict again. Without query classification, reassignment would re-initiate archiving (P-9, 10 steps) and withdrawal would leave no path to delete the original (12 steps) | G3b ⑪, model (09 §9.17) |
+| R-27 | External review pass 5 | First image of study is archived and registered → second image's archive collides with an unknown object of the same UID, opening a correction task → human withdraws | Because the FHIR record is not "none", both jobs are bundled into the withdrawal batch and become Withdrawn. The colliding job keeps its original. That original waits in Withdrawn-retaining-original for explicit human discard, and is deleted when discarded (18 steps) | Example `withdrawn_blocked_image_can_be_discarded`, G3b ⑪, model (09 §9.17) |
+| R-28 | Author's model check (09 §9.17 A-10) | Job linked to P1 has Uncertain archive (actually applied) → order changes to P2, Needs Correction → human withdraws → withdrawal succeeds | Because main archive record is not confirmed "none", withdrawal does not end the job as Discarded; it becomes Withdrawn and keeps its original. The task closes after query confirms the main archive record. The original is deleted by explicit human discard—even if the query confirms "none". Without this discard path, there would be no way to delete the original (12 steps) | G3b ⑪, model (09 §9.17) |
+| R-29 | Author's model check (09 §9.17 A-11) | Job archive becomes Uncertain → order changes to P2, Needs Correction → different object with same UID enters the empty slot in main archive → human reassigns → query observes that object → pre-archive check | Job is held as unknown archived content and the correction decision loses effect. Task waits for a human again, and human decision ends the job as Unarchivable. If the decision did not lose effect, the task would neither close nor re-decide (12 steps) | G3b ⑪, model (09 §9.17) |
 
-## 6. 안전 성질과 활성 성질
+## 6. Safety and Liveness Properties
 
-전이표의 소형 모델(08 8.6)은 작은 범위에서 상태 공간을 전수 탐색해 다음 성질을 확인한다. 감사 저장소의 판단(R-04)은 모델의 대상이 아니며 05 5.8의 논증과 G3b ⑧로 확인한다.
+The small model of the transition table (08 8.6) exhaustively explores a bounded state space to verify the following properties. Audit store judgment (R-04) is outside the model and is verified by the argument in 05 5.8 and G3b ⑧.
 
-| ID | 성질 |
+| ID | Property |
 |---|---|
-| P-1 | 자동 처리는 바깥(본 보관소, FHIR)에서 한 검사를 다른 생존 환자와 새로 잇지 않는다. 예외는 하나다. 정정 과업이 열리기 전에 착수한 요청이 과업 중에 늦게 도착하는 경우로, 정정 항목이 "반영되었을 수 있음"으로 보여 주고 사람이 결정한다 |
-| P-2 | 실제 FHIR 상태(없음·연결·철회)와 실제 본 보관소 상태(없음 또는 내용 해시), 그리고 늦게 도착해 반영될 수 있는 게이트웨이 요청의 결과는 각각 기록의 가능한 상태에 든다. 본 보관소의 실제 내용에는 한 가지 예외가 있다. "없음"이 가능한 자리에 다른 시스템이 쓴 같은 UID의 객체는 게이트웨이가 확인하기 전까지 기록 밖에 있을 수 있다. 확인한 뒤에는 그 내용으로 확정한다(3절) |
-| P-3 | 판이 바뀐 뒤에 이전 판으로 착수하지 않는다 |
-| P-4 | 정정 과업이 열린 검사에서는 그 과업의 정정 결정만 착수한다 |
-| P-5 | 연결·등록 대기·등록됨인 작업의 결정의 판(결정이 기댄 오더 판과 환자 판)은 지금 판이다. 보관 중·보내는 중인데 판이 다르면 다시 결정할 표시가 있다 |
-| P-6(활성) | 바깥 장애와 오더 변경이 멈추고 사람이 정정 결정(필요하면 기관 PACS의 확인도)을 내리면, 그 결정은 끝나고 정정 과업이 닫힌다 |
-| P-7 | C-STORE에 성공으로 응답한 영상은, 사람이 명시적으로 폐기하지 않는 한 격리 저장소의 원본으로, 또는 본 보관소의 그 원본에서 나온 내용으로 적어도 한 곳에 있다. 같은 UID의 다른 객체가 본 보관소에 있다는 것으로는 이 조건을 채우지 못한다 |
-| P-8 | 정정 과업이 닫힐 때, FHIR의 검사 반영 기록은 정정 결정의 결과와 같다. 대상 변경·유지는 그 환자로 반영됨(그 결정으로 등록된 작업이 없으면 확정된 없음)이고, 철회는 철회됨(바깥에 아무것도 없었으면 확정된 없음)이다 |
-| P-9 | 본 보관소 기록에 알 수 없는 내용이 든 작업은 어느 결정으로도 보관을 착수하지 않는다 |
-| P-10 | 철회됨·보관 불가로 끝난 작업에 원본이 남아 있으면, 사람이 그 원본을 명시적으로 폐기할 수 있다. 대상은 원본을 둔 채 끝나는 이 두 상태다. 그런 상태가 새로 생기면 대상에 더한다 |
+| P-1 | Automatic processing never newly links a single study to a different surviving patient externally (main archive, FHIR). Sole exception: a request initiated before a correction task opened arrives late during the task, in which case the correction item shows "may have been applied" and a human decides |
+| P-2 | Actual FHIR state (none / linked / withdrawn), actual main archive state (none or content hash), and the outcome of any late-arriving gateway request that could apply are each contained in the record's possible states. Sole exception for actual main archive content: an object with the same UID written by another system into a slot where "none" is possible may lie outside the record until observed by the gateway, after which the record is confirmed to that content (Section 3) |
+| P-3 | No initiation occurs under an old version after a version bump |
+| P-4 | While a correction task is open for a study, only that task's correction decision initiates |
+| P-5 | For any job in Linked, Pending Registration, or Registered, its decision version (depended order version and patient version) equals the current version. For any job in Archiving or Sending with a stale version, the re-decide flag is set |
+| P-6 (liveness) | Once external outages and order changes stop and a human makes a correction decision (plus institutional PACS confirmation if needed), that decision completes and the correction task closes |
+| P-7 | Unless explicitly discarded by a human, every image acknowledged with C-STORE success exists in at least one place: as the original in quarantine storage, or as content derived from that original in the main archive. A different object with the same UID in the main archive does not satisfy this condition |
+| P-8 | When a correction task closes, the FHIR study reflection record matches the correction decision's outcome: reflected under that patient for target change/retain (or confirmed "none" if no job registered under that decision), and withdrawn for withdrawal (or confirmed "none" if nothing existed externally) |
+| P-9 | A job whose main archive record contains unknown content never initiates archiving under any decision |
+| P-10 | Whenever a job that terminated in Withdrawn or Unarchivable still retains an original, a human can explicitly discard that original. This covers these two terminal states that keep originals; any future state with that property must be added to this scope |
 
-탐색 범위의 하한과 모델을 만드는 사람은 08 8.6이 정한다. 09 §9.17의 사전 점검(`review/gateway-model`)은 P-1~P-5, P-7~P-10과 P-6의 일부(막다른 상태가 없음)를 확인했다. 모델에는 오더가 하나뿐이고 오더 묶음, 해제, 환자 판이 없다. 모델의 판 하나가 결정의 판 전체를 대신한다. 모델에는 다른 시스템이 같은 UID의 객체를 본 보관소에 쓰는 사건이 있다. P-7은 모델 안에서 본 보관소가 인스턴스를 잃거나 바꾸지 않는다는 가정 아래에서다. P-6의 나머지(끝없이 도는 경로가 없음)는 확인하지 않았다.
+Lower bounds on exploration scope and model authorship are specified in 08 8.6. The pre-check in 09 §9.17 (`review/gateway-model`) verified P-1–P-5, P-7–P-10, and part of P-6 (no dead-end states). That model has only a single order and omits order bundles, release, and patient versions; a single model version stands in for the full decision version. The model includes an event where another system writes an object with the same UID to the main archive. P-7 holds under the model assumption that the main archive does not lose or mutate stored instances. The remainder of P-6 (absence of infinite loops) was not checked.
 
-## 실행 근거의 범위
+## Scope of Executable Evidence
 
-이 전이표를 검토할 때는 저장한 위반 경로와 그 경로를 재생한 모델 버전을 함께 본다. A01 수신기의 재시작 리허설은 Patient·ACK·감사에 대한 별도 관측이다. 두 자료의 상태와 사건이 다르므로 P3b 판정에는 이 표가 지정한 보관·등록·정정 결과를 직접 대조해야 한다. [게이트웨이 모델 재현](../review/gateway-model/README.md) · [A01 재시작 시험](../docs/prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+When reviewing this transition table, inspect both the saved violation traces and the model version that replayed them. The A01 receiver restart rehearsal is a separate observation covering Patient, ACK, and audit. Because the two artifacts have different states and events, P3b acceptance must directly verify the archive, registration, and correction outcomes specified in this table. [Gateway Model Reproduction](../review/gateway-model/README.md) · [A01 Restart Test](../docs/prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)

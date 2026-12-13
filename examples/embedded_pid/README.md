@@ -1,24 +1,26 @@
-# 임베디드 무런타임 PID 온도 제어 커널 (`embedded_pid`)
+# Embedded Freestanding PID Temperature Control Kernel (`embedded_pid`)
 
-`libsalus_rt.a` 런타임 아카이브 없이 독립 링크되는 **무런타임(freestanding) LLVM IR** 형태의 Salus 예제 프로젝트입니다.
-신생아 인큐베이터 및 혈액가온기의 폐루프 PID 온도 제어기와 비상 과온 차단(over-temperature cutoff) 로직을 순수 스칼라 연산만으로 구성합니다.
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 프로젝트 형태
+A Salus example project demonstrating **freestanding LLVM IR** linked independently without the `libsalus_rt.a` runtime archive.
+It implements a closed-loop PID temperature controller and emergency over-temperature cutoff logic for neonatal incubators and blood warmers using pure scalar operations.
 
-- **형태**: 무런타임 임베디드 제어 커널 (`salus emit-llvm --no-salus-runtime`)
-- **특징**: `main()` 경로에 `io::println`, `trace::audit`, 태스크, 런타임 패닉이 전혀 없어 Salus 런타임 없이도 호스트/임베디드 툴체인으로 직접 링크할 수 있습니다.
+## Project Form
 
-## 구성 파일
+- **Form**: Freestanding embedded control kernel (`salus emit-llvm --no-salus-runtime`)
+- **Highlights**: The `main()` path contains no `io::println`, `trace::audit`, tasks, or runtime panics, allowing direct linking with host or embedded toolchains without the Salus runtime.
 
-- `embedded_pid.salproj` — 프로젝트 진입점, 검사 범위, 요구사항 목록 정의
-- `embedded_pid.requirements.txt` — 추적 요구사항(`REQ-PID-001`~`003`)
-- `pid/gains.sal` — 인큐베이터/혈액가온기 PID 계수 및 과온 차단 임계값
-- `pid/clamp.sal` — 듀티율 포화, 안티-와인드업 적분 제한, 비상 과온 차단
-- `pid/step.sal` — 이산 시간 PID 1스텝 상태 전이 함수
-- `main.sal` — 다중 모듈 4틱 폐루프 시뮬레이션 진입점과 4개 단위 테스트
-- `standalone_cutoff.sal` — `libsalus_rt.a` 없이 단독 링크되는 무런타임(`--no-salus-runtime`) 3중 서미스터 과온 차단 워치독 커널
+## Project Files
 
-## 실행 및 검증
+- `embedded_pid.salproj` — Project entry point, check scope, and requirements list
+- `embedded_pid.requirements.txt` — Tracked requirements (`REQ-PID-001`–`003`)
+- `pid/gains.sal` — Incubator/blood-warmer PID gains and over-temperature cutoff thresholds
+- `pid/clamp.sal` — Duty-cycle saturation, anti-windup integral clamping, and emergency over-temperature cutoff
+- `pid/step.sal` — Discrete-time single-step PID state transition function
+- `main.sal` — Multi-module 4-tick closed-loop simulation entry point and 4 unit tests
+- `standalone_cutoff.sal` — Freestanding (`--no-salus-runtime`) triple-thermistor over-temperature cutoff watchdog kernel linked without `libsalus_rt.a`
+
+## Run and Verify
 
 ```sh
 # 1. 프로젝트 전체 검증 (정적 검사 + 요구사항 추적 + AST/MIR/네이티브 테스트 대조)

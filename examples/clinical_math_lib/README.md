@@ -1,25 +1,27 @@
-# 임상 약동학·생체지표 라이브러리 패키지 (`clinical_math_lib`)
+# Clinical Pharmacokinetics & Biomarker Library Package (`clinical_math_lib`)
 
-`main()` 없는 재사용 가능한 **라이브러리 전용 모듈(`--library`)** 과 **네이티브 대화형 REPL(`salus repl --engine native`)** 워크플로를 보여주는 예제 프로젝트입니다.
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 프로젝트 형태
+An example project demonstrating reusable **library-only modules (`--library`)** without `main()` alongside a **native interactive REPL (`salus repl --engine native`)** workflow.
 
-- **형태**: 라이브러리 패키지 + 네이티브 REPL 워크플로
-- **특징**:
-  - `pk/*.sal` 각 모듈은 `main()` 없이 `salus check --library` 로 독립 검증됩니다.
-  - 순수 스칼라 모듈 그래프이므로 macOS/Linux에서 `salus repl --engine native` 로 컴파일해 즉시 함수를 호출하고, 수정 후 `:reload` 로 함수 본문을 핫 리로드할 수 있습니다.
-  - 모든 공개 함수에 `pre(...)` / `post(r: ...)` 계약과 IEC 62304 추적 태그를 부착했습니다.
+## Project Form
 
-## 구성 파일
+- **Form**: Library package + native REPL workflow
+- **Highlights**:
+  - Each `pk/*.sal` module is independently checked without `main()` via `salus check --library`.
+  - Because the module graph is pure scalar code, it can be compiled and invoked immediately on macOS/Linux with `salus repl --engine native`, and function bodies can be hot-reloaded after edits via `:reload`.
+  - All public functions carry `pre(...)` / `post(r: ...)` contracts and IEC 62304 traceability tags.
 
-- `clinical_math_lib.salproj` — 프로젝트 정의 및 요구사항 연결
-- `clinical_math_lib.requirements.txt` — 요구사항 목록 (`REQ-PK-001`~`003`)
-- `pk/bsa.sal` — 뉴턴법 제곱근, Mosteller 체표면적(BSA), Devine 이상체중(IBW)
-- `pk/clearance.sal` — Cockcroft-Gault 크레아티닌 청소율(CrCl) 및 신기능 등급 판정
-- `pk/dosing.sal` — 반코마이신 부하 용량 상한(3000 mg) 및 신기능별 유지 투여율(mg/h)
-- `demo.sal` — REPL/검증 진입점과 3개 단위 테스트
+## Project Files
 
-## 실행 및 검증
+- `clinical_math_lib.salproj` — Project definition and requirements linkage
+- `clinical_math_lib.requirements.txt` — Requirements list (`REQ-PK-001`–`003`)
+- `pk/bsa.sal` — Newton's method square root, Mosteller body surface area (BSA), and Devine ideal body weight (IBW)
+- `pk/clearance.sal` — Cockcroft-Gault creatinine clearance (CrCl) and renal function tier classification
+- `pk/dosing.sal` — Vancomycin loading dose cap (3000 mg) and renal-tier maintenance infusion rate (mg/h)
+- `demo.sal` — REPL/verification entry point and 3 unit tests
+
+## Run and Verify
 
 ```sh
 # 1. 라이브러리 모듈 독립 정적 검사

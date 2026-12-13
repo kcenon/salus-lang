@@ -1,25 +1,27 @@
-# 원자적 파일 발행·무결성 검증 리포트 보관함 (`report_vault`)
+# Atomic File Publishing & Integrity-Verified Report Vault (`report_vault`)
 
-실제 파일시스템의 **원자적 신규 파일 발행(`file::publish_new`)** 과 **읽기·무결성 검증(`file::read`)** 파이프라인 형태로 구성한 Salus 예제 프로젝트입니다.
-기존 파일을 절대 덮어쓰지 않는 `create-new` 의미론으로 불변(immutable) 임상 판독 리포트를 보호합니다.
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 프로젝트 형태
+A Salus example project structured as a filesystem pipeline for **atomic new-file publishing (`file::publish_new`)** and **read/integrity verification (`file::read`)**.
+It protects immutable clinical reading reports with `create-new` semantics that never overwrite an existing file.
 
-- **형태**: 파일시스템 아티팩트 발행/검증 파이프라인 (`main.sal` + `publish_cli.sal` + `verify_cli.sal`)
-- **바이너리 포맷 (`SLVR`)**: 4바이트 매직(`"SLVR"`) + 1바이트 버전(`1`) + 2바이트 Big-Endian 길이 + 본문 + 1바이트 가산 체크섬
+## Project Structure
 
-## 구성 파일
+- **Type**: Filesystem artifact publishing/verification pipeline (`main.sal` + `publish_cli.sal` + `verify_cli.sal`)
+- **Binary Format (`SLVR`)**: 4-byte magic (`"SLVR"`) + 1-byte version (`1`) + 2-byte big-endian length + payload + 1-byte additive checksum
 
-- `report_vault.salproj` — 프로젝트 정의 및 요구사항 연결
-- `report_vault.requirements.txt` — 요구사항 목록 (`REQ-VLT-001`~`003`)
-- `vault/checksum.sal` — 8비트 가산 체크섬 계산
-- `vault/format.sal` — SLVR 봉투 인코더/디코더 및 1바이트 변조 탐지
-- `vault/storage.sal` — `file::publish_new` 원자적 발행 및 `file::read` 검증 로더
-- `main.sal` — 인메모리 직렬화·변조 탐지 데모와 3개 단위 테스트
-- `publish_cli.sal` — 실제 디스크에 SLVR 파일을 신규 발행하는 CLI
-- `verify_cli.sal` — 실제 디스크에서 SLVR 파일을 읽어 무결성을 검증하는 CLI
+## Files
 
-## 실행 및 검증
+- `report_vault.salproj` — Project definition and requirement linkage
+- `report_vault.requirements.txt` — Requirement list (`REQ-VLT-001`–`003`)
+- `vault/checksum.sal` — 8-bit additive checksum calculation
+- `vault/format.sal` — SLVR envelope encoder/decoder and single-byte tamper detection
+- `vault/storage.sal` — Atomic publishing with `file::publish_new` and verified loader with `file::read`
+- `main.sal` — In-memory serialization and tamper-detection demo plus 3 unit tests
+- `publish_cli.sal` — CLI that publishes a new SLVR file to disk
+- `verify_cli.sal` — CLI that reads an SLVR file from disk and verifies its integrity
+
+## Running and Verification
 
 ```sh
 # 1. 프로젝트 전체 검증 (정적 검사 + 요구사항 추적 + AST/MIR/네이티브 테스트 대조)

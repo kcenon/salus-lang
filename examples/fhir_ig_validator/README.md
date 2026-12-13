@@ -1,5 +1,7 @@
 # FHIR R4 Base vs IG Profile Validation Acceptance Example
 
+> **Language**: **English** | [한국어](README.ko.md)
+
 Issue `#95` (`v1.1` candidate) evaluation project demonstrating the clear
 responsibility boundary between base FHIR R4 structural validation and
 KR Core / US Core Implementation Guide (IG) profile validation.
