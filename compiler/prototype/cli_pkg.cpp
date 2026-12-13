@@ -74,13 +74,98 @@ char stricter_safety_class(std::optional<char> a, std::optional<char> b) {
     return r == 3 ? 'C' : r == 2 ? 'B' : r == 1 ? 'A' : 0;
 }
 
-void enforce_function_safety_class(const salus::Function& fn, char cls) {
+bool is_bare_float_type(std::string_view raw) {
+    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) raw.remove_prefix(1);
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t')) raw.remove_suffix(1);
+    return raw == "f64" || raw == "f32";
+}
+
+bool is_dynamic_alloc_call(std::string_view path) {
+    return path == "String::from" ||
+           (path.starts_with("Vec::<") && path.ends_with(">::new")) ||
+           (path.starts_with("Arc::<") && path.ends_with(">::new")) ||
+           path == "Vec::new" || path == "Arc::new";
+}
+
+void enforce_function_safety_class(const salus::Function& fn, char cls,
+                                   std::vector<std::pair<std::string, salus::Position>>& callees_out) {
     if (cls != 'B' && cls != 'C') return;
+
+    // Class B/C: exported non-test functions must carry #[req("...")] traceability.
+    if (!fn.is_test && fn.exported && fn.name != "main" && fn.trace.requirements.empty()) {
+        throw salus::Diagnostic{
+            fn.pos, "E_PROFILE",
+            "IEC 62304 Class " + std::string(1, cls) + " requires #[req(\"...\")] on exported function `" +
+                fn.name + "` [CL-13]"};
+    }
+
+    // Class C: async functions and bare f64/f32 public boundaries are forbidden.
+    if (cls == 'C' && !fn.is_test) {
+        if (fn.is_async) {
+            throw salus::Diagnostic{fn.pos, "E_PROFILE",
+                                    "async fn is forbidden in IEC 62304 Class C [CL-13]"};
+        }
+        if (fn.exported) {
+            for (const auto& p : fn.params) {
+                if (is_bare_float_type(p.type.name)) {
+                    throw salus::Diagnostic{
+                        p.type.pos, "E_PROFILE",
+                        "bare `" + p.type.name +
+                            "` cannot cross an exported Class C boundary; use a range type or quantity [CL-13]"};
+                }
+            }
+            if (is_bare_float_type(fn.result.name)) {
+                throw salus::Diagnostic{
+                    fn.result.pos, "E_PROFILE",
+                    "bare `" + fn.result.name +
+                        "` cannot cross an exported Class C boundary; use a range type or quantity [CL-13]"};
+            }
+        }
+    }
+
     std::function<void(const salus::Expr&)> walk_expr;
     std::function<void(const std::vector<salus::Statement>&)> walk_stmts;
     walk_expr = [&](const salus::Expr& e) {
         if (cls == 'C' && e.is_unsafe) {
             throw salus::Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
+        }
+        if (!fn.is_test) {
+            if (e.kind == salus::Expr::Kind::Call) {
+                if (e.text == "panic") {
+                    throw salus::Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "explicit `panic` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+                }
+                if (cls == 'C') {
+                    if (e.text.starts_with("task::")) {
+                        throw salus::Diagnostic{e.pos, "E_PROFILE",
+                                                "`" + e.text + "` is forbidden in IEC 62304 Class C [CL-13]"};
+                    }
+                    if (!fn.is_init && is_dynamic_alloc_call(e.text)) {
+                        throw salus::Diagnostic{
+                            e.pos, "E_PROFILE",
+                            "dynamic allocation (`" + e.text +
+                                "`) is only permitted inside #[init] functions in IEC 62304 Class C [CL-13]"};
+                    }
+                    callees_out.emplace_back(e.text, e.pos);
+                }
+            } else if (e.kind == salus::Expr::Kind::Method) {
+                if (e.text == "unwrap" || e.text == "expect") {
+                    throw salus::Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "`." + e.text + "()` is forbidden in IEC 62304 Class " + std::string(1, cls) + " [CL-13]"};
+                }
+            } else if (cls == 'C') {
+                if (e.kind == salus::Expr::Kind::Await || e.kind == salus::Expr::Kind::AsyncMove || e.closure_async) {
+                    throw salus::Diagnostic{e.pos, "E_PROFILE",
+                                            "async/.await is forbidden in IEC 62304 Class C [CL-13]"};
+                }
+                if ((e.kind == salus::Expr::Kind::While || e.kind == salus::Expr::Kind::Loop) && !e.loop_bound) {
+                    throw salus::Diagnostic{
+                        e.pos, "E_PROFILE",
+                        "unbounded loop is forbidden in IEC 62304 Class C; annotate with #[bounded(N)] [CL-13]"};
+                }
+            }
         }
         for (const auto& arg : e.args) walk_expr(arg);
         walk_stmts(e.body);
@@ -107,13 +192,48 @@ void enforce_function_safety_class(const salus::Function& fn, char cls) {
 }
 } // namespace
 
-void enforce_safety_class(const salus::Program& program, char cls) {
-    const std::optional<char> cli_cls = cls ? std::optional<char>(cls) : std::nullopt;
+void enforce_safety_class(const salus::Program& program, std::optional<char> cli_cls) {
+    std::map<std::string, std::vector<std::pair<std::string, salus::Position>>> class_c_edges;
+    std::map<std::string, salus::Position> class_c_fns;
     for (const auto& fn : program.functions) {
         const std::optional<char> mod_cls =
             fn.pos.file < program.modules.size() ? program.modules[fn.pos.file].safety_class : program.safety_class;
-        enforce_function_safety_class(fn, stricter_safety_class(mod_cls, cli_cls));
+        const char eff = stricter_safety_class(mod_cls, cli_cls);
+        std::vector<std::pair<std::string, salus::Position>> callees;
+        enforce_function_safety_class(fn, eff, callees);
+        if (eff == 'C' && !fn.is_test) {
+            class_c_fns.emplace(fn.name, fn.pos);
+            class_c_edges[fn.name] = std::move(callees);
+        }
     }
+    // Class C: detect direct and mutual recursion via DFS cycle detection.
+    if (!class_c_fns.empty()) {
+        std::map<std::string, int> state; // 0=unvisited, 1=visiting, 2=done
+        std::function<void(const std::string&)> dfs = [&](const std::string& name) {
+            state[name] = 1;
+            if (const auto it = class_c_edges.find(name); it != class_c_edges.end()) {
+                for (const auto& [callee, call_pos] : it->second) {
+                    if (!class_c_fns.contains(callee)) continue;
+                    const int st = state[callee];
+                    if (st == 1) {
+                        throw salus::Diagnostic{
+                            call_pos, "E_PROFILE",
+                            "recursion (`" + name + "` -> `" + callee +
+                                "`) is forbidden in IEC 62304 Class C [CL-13]"};
+                    }
+                    if (st == 0) dfs(callee);
+                }
+            }
+            state[name] = 2;
+        };
+        for (const auto& [name, _] : class_c_fns) {
+            if (state[name] == 0) dfs(name);
+        }
+    }
+}
+
+void enforce_safety_class(const salus::Program& program, char cls) {
+    enforce_safety_class(program, cls ? std::optional<char>(cls) : std::nullopt);
 }
 int pkg_command(int argc, char** argv) {
     if (argc < 3) return usage_error("expected pkg verify|lock|add|remove|update|install|tree|list ...");

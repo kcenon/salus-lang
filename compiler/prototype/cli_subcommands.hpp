@@ -2,6 +2,7 @@
 
 #include "syntax.hpp"
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -17,6 +18,7 @@ void report(const std::string& path, const salus::Diagnostic& diagnostic);
 std::string json_escape(std::string_view text);
 std::string entry_file(const std::string& path);
 void enforce_safety_class(const salus::Program& program, char cls);
+void enforce_safety_class(const salus::Program& program, std::optional<char> cli_cls);
 
 int pkg_command(int argc, char** argv);
 int bindgen_command(int argc, char** argv);
