@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-02",
+  "status": "evidenced",
+  "scope": "prototype-verified",
+  "ci_workflows": [
+    "linux-x86-64-g2.yml",
+    "prototype-quality.yml"
+  ],
+  "verification_tests": [
+    "tests/fuzz/differential/test_differential_parity.py"
+  ],
+  "verified_at": "2026-12-13",
+  "approved_by": "kcenon"
+}
