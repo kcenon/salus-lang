@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](README.ko.md)
 
-This is a single technical pre-review item. It is not included in the current plan's 16 cases / 24 points. Whether to register it and its lower bound are decided in the [freeze procedure](../../../docs/prereg/g2-coverage.md#정식-시험으로-옮기는-조건).
+This is a single technical pre-review item. It is not included in the current plan's 16 cases / 24 points. Whether to register it and its lower bound are decided in the [freeze procedure](../../../docs/prereg/g2-coverage.md#conditions-for-moving-to-formal-testing).
 
 ## Input, Schedule, and Expected Values
 

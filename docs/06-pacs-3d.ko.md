@@ -10,7 +10,7 @@
 
 ## 6.1 DICOM 데이터 모델
 
-시제품에서 재현할 수 있는 영상 관련 연산은 LPS·RAS 좌표 변환과 거리 계산, 정수 배열을 나눠 처리하는 타일 잡이다. JPEG-LS 프레임 복호화 실험은 C++ 비교 도구에서 잡 크기와 워커 배정을 바꿔 측정했다. Salus로 쓴 루프백 실습은 합성 데이터로 C-ECHO와 비압축 CT C-STORE를 주고받고 PS3.10 파일을 보관하며, Study Root의 C-FIND·C-MOVE·C-GET으로 조회하고 가져온다([DICOM 실습](../examples/dicom/README.md)). 컴파일 타임 사전을 쓰는 DICOM 파일 파서, 제품 PACS 서비스와 화면 렌더러는 아래 제품 단계에 속한다. [좌표 실습](usage.md#ras와-lps를-맞춰-거리-계산하기) · [코덱 실험의 조건](prereg/thread-pool-jobs.md#jpeg-ls-프레임-복호화-비교)
+시제품에서 재현할 수 있는 영상 관련 연산은 LPS·RAS 좌표 변환과 거리 계산, 정수 배열을 나눠 처리하는 타일 잡이다. JPEG-LS 프레임 복호화 실험은 C++ 비교 도구에서 잡 크기와 워커 배정을 바꿔 측정했다. Salus로 쓴 루프백 실습은 합성 데이터로 C-ECHO와 비압축 CT C-STORE를 주고받고 PS3.10 파일을 보관하며, Study Root의 C-FIND·C-MOVE·C-GET으로 조회하고 가져온다([DICOM 실습](../examples/dicom/README.md)). 컴파일 타임 사전을 쓰는 DICOM 파일 파서, 제품 PACS 서비스와 화면 렌더러는 아래 제품 단계에 속한다. [좌표 실습](usage.ko.md#ras와-lps를-맞춰-거리-계산하기) · [코덱 실험의 조건](prereg/thread-pool-jobs.ko.md#jpeg-ls-프레임-복호화-비교)
 
 ```salus
 import med.dicom.{Dataset, Tag, tag};
@@ -37,7 +37,7 @@ let csa      = ds.get_private("SIEMENS CSA HEADER", 0x0029, 0x10)?;   // 사설 
 - Specific Character Set (0008,0005)에 따라 디코딩한다. `ISO_IR 192`(UTF-8), `ISO 2022 IR 149`(KS X 1001 한글) 등을 지원하고, 내부 표현은 UTF-8로 통일한다.
 - PN 값의 세 표기 그룹을 모두 다룬다. 알파벳, 한자, 한글 표기를 `=`로 구분한다(예: `Hong^Gildong=洪^吉洞=홍^길동`).
 - Specific Character Set이 빠졌거나 틀린 국내 장비가 있다. 그래서 AE별로 기본 문자셋을 설정으로 덮어쓸 수 있다.
-- KS X 1001(`ISO 2022 IR 149`)의 단일 2바이트 완성형 한글 음절은 2,350자다. `힣`처럼 그 범위 밖의 음절을 교환하려면 `ISO_IR 192`(UTF-8)를 권장한다. 레거시 PN에서 구분자 뒤에 필요한 문자셋 지정과 두 전송 구문은 합성 파일에서 대조한다. [M1 Part 10 말뭉치](prereg/dicom-network.md#m1-합성-part-10-말뭉치)
+- KS X 1001(`ISO 2022 IR 149`)의 단일 2바이트 완성형 한글 음절은 2,350자다. `힣`처럼 그 범위 밖의 음절을 교환하려면 `ISO_IR 192`(UTF-8)를 권장한다. 레거시 PN에서 구분자 뒤에 필요한 문자셋 지정과 두 전송 구문은 합성 파일에서 대조한다. [M1 Part 10 말뭉치](prereg/dicom-network.ko.md#m1-합성-part-10-말뭉치)
 - 디코딩에 실패하면 대체 문자를 넣지 않고 오류로 보고한다. [CL-50]
 - 국내 장비에서 환자 이름이 깨지는 문제를 라이브러리 한 곳에서 다룬다. 다만 원본의 문자셋 정보가 빠졌거나 틀리면, 설정 없이 자동으로 해결할 수는 없다.
 

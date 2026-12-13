@@ -90,7 +90,7 @@ total 3 at tick 4
 
 `let pending = async move { time::sleep_until(3).await; value };` captures only the outer bindings used by its body. Owned values are moved when the block is created, and copyable values are copied at that point. The body starts running when `pending.await` executes. A future can be awaited only once. Discarding an unstarted future with `let _ = pending;` only drops its captures. Inside the body, `return` and `?` return from that future.
 
-Each `async move` block has a unique inferred type. You can store it in a local, pass it to a type-inferred closure, or return it from a synchronous `move` closure. Borrowed references cannot be captured. `s.spawn(…)` continues to take a direct async function call. [Ownership, cancellation, and source comparison](../prereg/p1a-doc-typecheck.md#소유-async-move-퓨처)
+Each `async move` block has a unique inferred type. You can store it in a local, pass it to a type-inferred closure, or return it from a synchronous `move` closure. Borrowed references cannot be captured. `s.spawn(…)` continues to take a direct async function call. [Ownership, cancellation, and source comparison](../prereg/p1a-doc-typecheck.md#owned-async-move-futures)
 
 ## Shared Ownership Handles
 
@@ -132,7 +132,7 @@ audit:drop-config
 
 `second` is moved into the `async move` block, and `first` is dropped when `main` returns. Once both handles are gone, `Config`'s destructor runs once.
 
-Task submission in this prototype follows the existing transfer rules: you cannot pass an `Arc` handle or an aggregate containing an `Arc` to `s.spawn` or `s.spawn_parallel`. [Ownership, thread boundaries, and source comparison](../prereg/p1a-doc-typecheck.md#arc의-공유-소유권)
+Task submission in this prototype follows the existing transfer rules: you cannot pass an `Arc` handle or an aggregate containing an `Arc` to `s.spawn` or `s.spawn_parallel`. [Ownership, thread boundaries, and source comparison](../prereg/p1a-doc-typecheck.md#shared-ownership-with-arc)
 
 ## CPU Jobs
 
@@ -270,7 +270,7 @@ salus run --engine mir --schedule-path "$path" examples/lost_update.sal     # �
 salus debug --schedule-path "$path" examples/lost_update.sal                # 디버거에서 panic on, c, locals
 ```
 
-A schedule path identifies the same execution only when the source and input are unchanged. Add `--fingerprint` during exploration and pass `--expect-replay digest` during reproduction to reject mismatched sources or inputs before running. In VS Code, the **Explore Task Schedules** command does the same thing and opens the selected result directly in the debugger. [Extension Guide](../../editors/vscode/README.md#태스크-실행-순서에-따라-달라지는-오류-찾기)
+A schedule path identifies the same execution only when the source and input are unchanged. Add `--fingerprint` during exploration and pass `--expect-replay digest` during reproduction to reject mismatched sources or inputs before running. In VS Code, the **Explore Task Schedules** command does the same thing and opens the selected result directly in the debugger. [Extension Guide](../../editors/vscode/README.md#finding-schedule-dependent-task-errors)
 
 Several predefined schedules can be selected by name: `--schedule receiver-first` (default), `sender-first`, `deadline-first`, `store-first`, and `load-first`. Passing `--trace-tasks` prints task creation, suspension, and resumption to stderr.
 
@@ -283,4 +283,4 @@ Several predefined schedules can be selected by name: `--schedule receiver-first
 - References (`&`) cannot be passed to tasks. Pass owned values or shared handles such as channels and `AtomicI32`.
 - Schedule exploration covers scheduling choice points of cooperative tasks, not every real-time interleaving of native worker threads. CPU jobs avoid worker-count-dependent results by forbidding external effects and returning results in submission order.
 
-For detailed run examples and trace output, see the channel, CPU job, virtual clock, and atomic sections in [Usage](../usage.md#채널의-수신-순서-확인하기).
+For detailed run examples and trace output, see the channel, CPU job, virtual clock, and atomic sections in [Usage](../usage.md#verifying-channel-receive-order).

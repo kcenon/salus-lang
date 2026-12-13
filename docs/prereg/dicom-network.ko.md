@@ -2,15 +2,15 @@
 
 > **언어**: [English](dicom-network.md) | **한국어**
 
-Salus 프로그램이 DICOM TCP 연결에서 C-ECHO와 C-STORE 요청을 직접 처리하는 경로를 만든다. 첫 목표는 Verification SCP와 이를 확인하는 시험용 SCU다. 그다음 CT Image Storage SCP로 확장한다. 수신은 P3b의 작업이며 시험용 SCU는 협상과 응답을 검증하는 도구다. 제품용 C-STORE SCU와 조회·전송 서비스는 P4 일정에 따르며, 조회·전송의 루프백 선행 실습은 아래 절에 있다. [로드맵](../08-roadmap.md) · [PACS 설계](../06-pacs-3d.md#62-pacs-네트워크-서비스dimse)
+Salus 프로그램이 DICOM TCP 연결에서 C-ECHO와 C-STORE 요청을 직접 처리하는 경로를 만든다. 첫 목표는 Verification SCP와 이를 확인하는 시험용 SCU다. 그다음 CT Image Storage SCP로 확장한다. 수신은 P3b의 작업이며 시험용 SCU는 협상과 응답을 검증하는 도구다. 제품용 C-STORE SCU와 조회·전송 서비스는 P4 일정에 따르며, 조회·전송의 루프백 선행 실습은 아래 절에 있다. [로드맵](../08-roadmap.md) · [PACS 설계](../06-pacs-3d.ko.md#62-pacs-네트워크-서비스dimse)
 
 ## 현재 구현과 기능 경계
 
-현재 시제품의 `io::read_line()`은 UTF-8 텍스트 전용이다. 동적 바이트 버퍼와 소켓은 공개 타입에 없고, `u8`과 `extern`은 파서에서 예약되어 있다. 현재 모듈 로더는 진입 파일 기준으로 로컬 모듈을 연결한다. 기존 A01 리허설의 TCP 호스트는 시험 하네스의 전송 경계다. [입력 API](../usage.md#실행-중-표준-입력에서-읽기) · [타입과 내장 함수](../../compiler/prototype/analysis.hpp) · [예약어](../../compiler/prototype/parse.cpp) · [모듈 연결](../../compiler/prototype/modules.cpp) · [A01 TCP 하네스](../../review/m2-equivalence/tcp_transport.py)
+현재 시제품의 `io::read_line()`은 UTF-8 텍스트 전용이다. 동적 바이트 버퍼와 소켓은 공개 타입에 없고, `u8`과 `extern`은 파서에서 예약되어 있다. 현재 모듈 로더는 진입 파일 기준으로 로컬 모듈을 연결한다. 기존 A01 리허설의 TCP 호스트는 시험 하네스의 전송 경계다. [입력 API](../usage.ko.md#실행-중-표준-입력에서-읽기) · [타입과 내장 함수](../../compiler/prototype/analysis.hpp) · [예약어](../../compiler/prototype/parse.cpp) · [모듈 연결](../../compiler/prototype/modules.cpp) · [A01 TCP 하네스](../../review/m2-equivalence/tcp_transport.py)
 
 Salus 소스가 Association 상태, Presentation Context 선택, PDU·PDV 구성과 해석, DIMSE 명령과 상태 응답, 수신 데이터셋을 보관할 시점을 소유한다. 공통 C++ 런타임은 운영체제 TCP 리스너·스트림, 길이 제한 바이트 버퍼, 파일 쓰기·게시와 자원 해제를 제공한다. DCMTK와 pynetdicom은 독립 시험 피어로 사용한다. 기본 실행과 빌드에서 이 도구들을 설치할 필요가 없다. 첫 구현은 독립 worktree에서 macOS와 Linux의 숫자형 IPv4 루프백 주소로 시작한다.
 
-시험 리스너는 `127.0.0.1`만 바인딩하고, 시험 SCU도 같은 주소에만 연결한다. 평문 사용은 이름에 드러내고 생성한 합성 데이터로 시험한다. 운영 환경으로 확장할 때에는 `std.net` 설계의 TLS 기본값, mTLS 피어 인증, 명시적인 평문 예외 및 PHI 정책을 적용한다. AE 제목은 호출 라우팅에 쓰며 노드 인증은 인증서와 연결한다. [네트워크 기본값](../05-network-hl7.md#51-network-보안이-기본값)
+시험 리스너는 `127.0.0.1`만 바인딩하고, 시험 SCU도 같은 주소에만 연결한다. 평문 사용은 이름에 드러내고 생성한 합성 데이터로 시험한다. 운영 환경으로 확장할 때에는 `std.net` 설계의 TLS 기본값, mTLS 피어 인증, 명시적인 평문 예외 및 PHI 정책을 적용한다. AE 제목은 호출 라우팅에 쓰며 노드 인증은 인증서와 연결한다. [네트워크 기본값](../05-network-hl7.ko.md#51-network-보안이-기본값)
 
 ## P3b 시제품 결과
 
@@ -20,11 +20,11 @@ macOS에서 AST·MIR·네이티브와 pynetdicom 3.0.4를 양방향으로 실행
 
 Linux 공유 루프백에서는 `dcmtk-docker` 리비전 `3ff75935d622039c0317ffb44fdd7df96c10cfbd`의 DCMTK 3.6.9 Test SCU와 PACS를 사용했다. 각 Salus 엔진에서 C-ECHO 양방향을 확인했다. C-STORE는 엔진·방향·전송 구문을 조합한 12건이 성공했고, 독립 파일 검사에서 양쪽 보관본의 SOP UID, 전송 구문, 영상 위치·방향, 치수와 합성 픽셀 바이트가 기대값과 일치했다. 참조한 DICOM 표준은 PS3.5·PS3.7·PS3.8·PS3.10 2026e 판이다. [Docker 상호운용 검사](../../tests/dicom/test_dcmtk.sh) · [DCMTK 시험 환경](https://github.com/kcenon/dcmtk-docker)
 
-시제품 CT 프로필은 Implicit VR Little Endian과 Explicit VR Little Endian의 비압축 데이터셋으로 제한한다. 압축 전송 구문 및 미정 길이 데이터셋은 지원 범위 밖이다. 운영 TLS·mTLS, PHI 정책, 지속 수신 서비스, 영상 게이트웨이의 저널·복구 통합과 제품 관문의 퍼징은 후속 검증 범위에 둔다. [P3b 관문](../08-roadmap.md#833-관문)
+시제품 CT 프로필은 Implicit VR Little Endian과 Explicit VR Little Endian의 비압축 데이터셋으로 제한한다. 압축 전송 구문 및 미정 길이 데이터셋은 지원 범위 밖이다. 운영 TLS·mTLS, PHI 정책, 지속 수신 서비스, 영상 게이트웨이의 저널·복구 통합과 제품 관문의 퍼징은 후속 검증 범위에 둔다. [P3b 관문](../08-roadmap.ko.md#833-관문)
 
 ## Query/Retrieve 루프백 실습
 
-2026-11-26에 Study Root Query/Retrieve의 C-FIND, C-MOVE, C-GET을 같은 루프백 실습에 더했다. 제품 계획에서 이 서비스는 v1 다음 단계인 P4(미니 PACS)에 있다. 여기 있는 것은 그 선행 실험이며, 평문 루프백과 합성 데이터로만 실행한다. 색인 복구, AE 인증, PHI 정책은 없다. [실행 방법과 지원 프로필](../../examples/dicom/README.md#queryretrieve-지원-프로필) · [P4의 범위](../08-roadmap.md#831-트랙-l의-단계)
+2026-11-26에 Study Root Query/Retrieve의 C-FIND, C-MOVE, C-GET을 같은 루프백 실습에 더했다. 제품 계획에서 이 서비스는 v1 다음 단계인 P4(미니 PACS)에 있다. 여기 있는 것은 그 선행 실험이며, 평문 루프백과 합성 데이터로만 실행한다. 색인 복구, AE 인증, PHI 정책은 없다. [실행 방법과 지원 프로필](../../examples/dicom/README.ko.md#queryretrieve-지원-프로필) · [P4의 범위](../08-roadmap.ko.md#831-트랙-l의-단계)
 
 | 항목 | 내용 |
 |---|---|
@@ -78,7 +78,7 @@ pynetdicom은 필요한 문맥만 제안하고 응답을 가지런히 보내지�
 
 UL 계층의 PDU·PDV와 연결 상태는 PS3.8을, 명령 집합과 응답 연계는 PS3.7을 따른다. 서비스별 상태는 PS3.4를 따른다. 이 계획의 Verification 및 비압축 CT Image Storage 시험 프로필에서 SCU는 제안하는 추상 구문마다 기본 전송 구문인 Implicit VR Little Endian을 포함한다. 저장 파일 메타의 전송 구문 UID는 수신 데이터셋 인코딩을 가리킨다. 시험에 사용한 표준 판과 외부 피어 버전은 실행 결과에 남긴다. [PS3.8](https://dicom.nema.org/medical/dicom/current/output/html/part08.html) · [PS3.7](https://dicom.nema.org/medical/dicom/current/output/html/part07.html) · [PS3.4](https://dicom.nema.org/medical/dicom/current/output/html/part04.html) · [PS3.5 §10.1](https://dicom.nema.org/medical/dicom/current/output/chtml/part05/chapter_10.html#sect_10.1) · [PS3.10](https://dicom.nema.org/medical/dicom/current/output/html/part10.html)
 
-전송 바이트와 PDU·명령·데이터셋 크기의 상한은 배정 전에 확인한다. C-STORE에서는 최종 이름에 쓰기 전 임시 파일을 닫고 게시를 마친다. 발신자가 타임아웃을 관찰하면 보관 여부는 불확실하다. 이 시험에서 검증하는 저장은 단일 파일 게시다. 제품 영상 게이트웨이의 작업 저널, 실패 복구와 감사는 별도 통합 기준을 적용한다. [영상 게이트웨이 계약](../05-network-hl7.md#58-영상-게이트웨이의-작업-저널과-오더-변경v1)
+전송 바이트와 PDU·명령·데이터셋 크기의 상한은 배정 전에 확인한다. C-STORE에서는 최종 이름에 쓰기 전 임시 파일을 닫고 게시를 마친다. 발신자가 타임아웃을 관찰하면 보관 여부는 불확실하다. 이 시험에서 검증하는 저장은 단일 파일 게시다. 제품 영상 게이트웨이의 작업 저널, 실패 복구와 감사는 별도 통합 기준을 적용한다. [영상 게이트웨이 계약](../05-network-hl7.ko.md#58-영상-게이트웨이의-작업-저널과-오더-변경v1)
 
 ### 바이트와 길이 필드
 
@@ -96,7 +96,7 @@ AST·MIR·네이티브에서 `00`, `7F`, `80`, `FF`가 각각 `0`, `127`, `128`,
 
 내장 호출은 `engine.cpp`의 타입 검사와 AST 실행기, `mir_lower.cpp`·`mir_vm.cpp`의 MIR 경로, `mir_llvm.cpp`의 C ABI 호출로 연결한다. 세 실행기의 소켓·파일 동작은 공통 런타임을 사용한다. Makefile의 컴파일러, 일반 런타임, 새니타이저 런타임 대상에 같은 진입점이 있게 한다. 입출력에 부수 효과가 있으므로 계약과 `assert` 조건식, CPU 잡에서 호출할 수 없다. 첫 버전에서는 라이브 네트워크·파일 효과를 기록·재생하거나 네이티브 REPL에서 실행하는 요청을 효과 발생 전에 진단한다. [타입 검사와 AST](../../compiler/prototype/engine.cpp) · [MIR 변환](../../compiler/prototype/mir_lower.cpp) · [MIR 실행](../../compiler/prototype/mir_vm.cpp) · [LLVM 방출](../../compiler/prototype/mir_llvm.cpp) · [빌드 대상](../../compiler/prototype/Makefile)
 
-단위 시험에서 Salus 모듈에 바이트 픽스처를 넣어 엔진별 상태 및 출력 바이트를 대조하고, 실소켓 시험은 독립 외부 피어로 수행한다. 루프백 C-ECHO 통과를 먼저 판정한 뒤 CT 수신으로 넘어간다. 제품 P3b 관문에서는 두 외부 DICOM 구현과의 상호운용, UL·파서 퍼징 및 게이트웨이 복구 시나리오를 추가로 검증한다. [DCMTK SCU API](https://support.dcmtk.org/docs/classDcmSCU.html) · [pynetdicom SCP 문서](https://pydicom.github.io/pynetdicom/stable/tutorials/create_scp.html) · [G3b 관문](../08-roadmap.md#833-관문)
+단위 시험에서 Salus 모듈에 바이트 픽스처를 넣어 엔진별 상태 및 출력 바이트를 대조하고, 실소켓 시험은 독립 외부 피어로 수행한다. 루프백 C-ECHO 통과를 먼저 판정한 뒤 CT 수신으로 넘어간다. 제품 P3b 관문에서는 두 외부 DICOM 구현과의 상호운용, UL·파서 퍼징 및 게이트웨이 복구 시나리오를 추가로 검증한다. [DCMTK SCU API](https://support.dcmtk.org/docs/classDcmSCU.html) · [pynetdicom SCP 문서](https://pydicom.github.io/pynetdicom/stable/tutorials/create_scp.html) · [G3b 관문](../08-roadmap.ko.md#833-관문)
 
 ## M1 PS3.6 태그 사전 생성
 

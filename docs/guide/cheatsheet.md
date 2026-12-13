@@ -152,4 +152,4 @@ Exit codes: 0 success, 1 source diagnostic / failed test / panic, 2 tool or envi
 
 ## Not Yet Implemented
 
-Indexed assignment on arrays and `Vec`, `%` on floating-point numbers, generic functions and `concept`, general `&mut` references, parsing numbers from strings, files / networking / wall-clock time, `unsafe` and FFI, standard and medical libraries (`std.net`, `med.hl7`, `med.pacs`). [Current Status](status.md#아직-없는-것)
+Indexed assignment on arrays and `Vec`, `%` on floating-point numbers, generic functions and `concept`, general `&mut` references, parsing numbers from strings, files / networking / wall-clock time, `unsafe` and FFI, standard and medical libraries (`std.net`, `med.hl7`, `med.pacs`). [Current Status](status.md#what-is-still-missing)

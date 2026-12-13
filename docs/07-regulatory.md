@@ -106,9 +106,9 @@ export fn raw_rate(rate: PumpRate) -> f64[mL/h] { rate.get() } // 공개 실수 
 
 ## 7.3 Traceability
 
-In the executable example, `REQ-BATCH-SIZE` links to the implementation function and boundary tests, while risk control `RC-CAPACITY` links to a hazard and two tests. The project's `requirements` entry points to an external requirements list. `salus trace --json` outputs locations and gaps, and `salus verify` checks links and then runs the actual tests. The evidence produced by this output pertains to the selected sources, tests, and that specific run. [Project example](../examples/traceability.salproj) · [Reading the output](usage.md#요구사항과-테스트-연결-검사하기)
+In the executable example, `REQ-BATCH-SIZE` links to the implementation function and boundary tests, while risk control `RC-CAPACITY` links to a hazard and two tests. The project's `requirements` entry points to an external requirements list. `salus trace --json` outputs locations and gaps, and `salus verify` checks links and then runs the actual tests. The evidence produced by this output pertains to the selected sources, tests, and that specific run. [Project example](../examples/traceability.salproj) · [Reading the output](usage.md#checking-requirements-and-test-traceability)
 
-In the prototype, functions can be annotated with requirement, risk-control, and verification IDs, and `salus trace` checks cross-file links and omissions. `salus test --verifies ID --engines=both` runs tests for the selected ID across all three execution engines. In 0.20.0, `salus trace --impact BASE..TIP` identifies impacted IDs and the target commit's re-run list from changed functions and call graphs. The adequacy of boundary and abnormal-value choices is judged by reviewing test assertions. MC/DC measurement in the integrated report below belongs to the product design. [Traceability check](usage.md#요구사항과-테스트-연결-검사하기) · [Change impact analysis](usage.md#커밋-사이의-변경-영향-분석하기)
+In the prototype, functions can be annotated with requirement, risk-control, and verification IDs, and `salus trace` checks cross-file links and omissions. `salus test --verifies ID --engines=both` runs tests for the selected ID across all three execution engines. In 0.20.0, `salus trace --impact BASE..TIP` identifies impacted IDs and the target commit's re-run list from changed functions and call graphs. The adequacy of boundary and abnormal-value choices is judged by reviewing test assertions. MC/DC measurement in the integrated report below belongs to the product design. [Traceability check](usage.md#checking-requirements-and-test-traceability) · [Change impact analysis](usage.md#analyzing-change-impact-between-commits)
 
 ```salus
 #[req("SRS-PUMP-012")]
@@ -166,7 +166,7 @@ SRS-PUMP-013   (구현 없음)                       —                        
 
 ## 7.4 SOUP and SBOM
 
-Below is an example of SOUP metadata to be collected in the release package design. Directives currently read by prototype projects are documented in [Project usage](usage.md#salproj로-프로그램과-검증-자료-공유하기).
+Below is an example of SOUP metadata to be collected in the release package design. Directives currently read by prototype projects are documented in [Project usage](usage.md#sharing-programs-and-verification-materials-with-salproj).
 
 | Item | Example |
 |---|---|

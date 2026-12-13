@@ -21,7 +21,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | Missing `module name;` on the first line of the file | Add the module declaration as the first declaration |
 | Missing expression or semicolon (`total += ;`) | Fill in what is missing at the indicated column |
 | Struct literal written directly in an `if` or `for` header | Wrap it in parentheses, e.g. `(Feed { … })` |
-| Used syntax that is not yet implemented | Check [Syntax Not Yet Available](language.md#아직-쓸-수-없는-문법) |
+| Used syntax that is not yet implemented | Check [Syntax Not Yet Available](language.md#syntax-not-yet-available) |
 
 ### E_NAME — Name not found
 

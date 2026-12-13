@@ -111,7 +111,7 @@ fn main() {
 }
 ```
 
-[정수 환산과 오버플로 시험](../prereg/p1a-doc-typecheck.md#손실-없는-i32-단위-환산) · [단위 지수와 BMI](../prereg/p1a-doc-typecheck.md#단위-지수와-bmi)
+[정수 환산과 오버플로 시험](../prereg/p1a-doc-typecheck.ko.md#손실-없는-i32-단위-환산) · [단위 지수와 BMI](../prereg/p1a-doc-typecheck.ko.md#단위-지수와-bmi)
 
 ### 온도: 점과 차이
 
@@ -256,7 +256,7 @@ fn main() {
 - 일반 문자열은 코드 인자에 넘길 수 없다. 체크 숫자가 틀린 리터럴(`loinc!("2345-8")`)은 `E_TYPE`이다.
 - 검사하는 것은 **철자**까지다. 그 코드가 용어집에 실제로 등재되어 있는지, 현재 릴리스에서 유효한지는 확인하지 않는다.
 
-[LOINC Mod 10 규칙](https://loinc.org/kb/users-guide/calculating-mod-10-check-digits) · [SNOMED CT 식별자 명세](https://docs.snomed.org/snomed-ct-specifications/snomed-ct-release-file-specification/snomed-ct-identifiers) · [통계청 KCD 제9차 개정 자료](https://kostat.go.kr/boardDownload.es?bid=246&list_no=437418&seq=1#page=4) · [원문 시험](../prereg/p1a-doc-typecheck.md#loinc-리터럴과-명목-코드)
+[LOINC Mod 10 규칙](https://loinc.org/kb/users-guide/calculating-mod-10-check-digits) · [SNOMED CT 식별자 명세](https://docs.snomed.org/snomed-ct-specifications/snomed-ct-release-file-specification/snomed-ct-identifiers) · [통계청 KCD 제9차 개정 자료](https://kostat.go.kr/boardDownload.es?bid=246&list_no=437418&seq=1#page=4) · [원문 시험](../prereg/p1a-doc-typecheck.ko.md#loinc-리터럴과-명목-코드)
 
 ## 보호 값(PHI)
 
@@ -407,7 +407,7 @@ fn main() {
 
 직접 기다리는 비동기 `&self` 메서드는 뒤 인자를 계산하는 때부터 반환·취소까지 수신자를 공유로 빌린다. 뒤 인자의 계산이 잠시 멈출 수 있으며, 그동안 겹치는 필드의 변경이나 이동은 계속 금지된다. 배열 원소가 수신자이면 그 배열 경로를 빌리고, 다른 구조체 필드는 계속 쓸 수 있다. 메서드는 공유 수신자를 읽고 다른 공유 메서드에 다시 빌려줄 수 있다. 임시 수신자는 호출자에서 정리한다. 퓨처는 보관·반환하거나 별도 태스크로 넘길 수 없다.
 
-비동기 함수의 공유 구조체 매개변수(`async fn fetch(client: &Client, n: i32)`)와 `&PatientId` 매개변수도 같은 규칙을 따른다. `fetch(&client, n).await`처럼 부른 자리에서 기다리면 되고, 뒤 인자의 계산이 잠시 멈추는 동안에도 `client`를 옮기거나 바꿀 수 없다. 이미 빌린 매개변수는 `fetch(client, 1).await`처럼 이름만 써서 다시 빌려준다. `&Vec<T>`·`&Arc<T>` 매개변수와 `&self` 수신자에 공유 매개변수를 더한 비동기 메서드(`a.compare(&b, later().await).await`)도 같다. 빌린 `Vec`은 기다리는 동안 원소를 옮기지 않고, 빌린 `Arc`는 참조 수를 바꾸지 않는다. 이런 호출의 퓨처를 이름에 묶거나 반환하거나 `let _ =`로 버리면 `E_TYPE`, `s.spawn(…)`으로 자식 태스크에 넘기면 `E_BORROW`다. 태스크로 넘기는 대여는 대여 검사 2차의 범위다. [로드맵 8.5](../08-roadmap.md#85-p1a의-핵심-난제-대여-검사기)
+비동기 함수의 공유 구조체 매개변수(`async fn fetch(client: &Client, n: i32)`)와 `&PatientId` 매개변수도 같은 규칙을 따른다. `fetch(&client, n).await`처럼 부른 자리에서 기다리면 되고, 뒤 인자의 계산이 잠시 멈추는 동안에도 `client`를 옮기거나 바꿀 수 없다. 이미 빌린 매개변수는 `fetch(client, 1).await`처럼 이름만 써서 다시 빌려준다. `&Vec<T>`·`&Arc<T>` 매개변수와 `&self` 수신자에 공유 매개변수를 더한 비동기 메서드(`a.compare(&b, later().await).await`)도 같다. 빌린 `Vec`은 기다리는 동안 원소를 옮기지 않고, 빌린 `Arc`는 참조 수를 바꾸지 않는다. 이런 호출의 퓨처를 이름에 묶거나 반환하거나 `let _ =`로 버리면 `E_TYPE`, `s.spawn(…)`으로 자식 태스크에 넘기면 `E_BORROW`다. 태스크로 넘기는 대여는 대여 검사 2차의 범위다. [로드맵 8.5](../08-roadmap.ko.md#85-p1a의-핵심-난제-대여-검사기)
 
 ## 소유하는 컬렉션 Vec
 
@@ -490,7 +490,7 @@ fn main() {
 out of range
 ```
 
-- `Result`를 내는 식을 단독 문장으로 쓰면 `E_TYPE`(`unused Result`)이다. 이름에 묶어 두고 한 번도 읽지 않는 것(`let saved = store();`)도 버린 것이어서 `E_TYPE`(``unused Result bound to `saved` ``)이다. `_saved`처럼 밑줄로 시작하는 이름도 마찬가지다. 일부러 버리려면 정확히 `let _ = …;`으로 적는다. `var _ = …;`이나 `let _ | _ = …;` 같은 다른 철자는 받지 않는다. `var`에 담은 `Result`를 다시 대입할 때는 지금 값을 모든 경로에서 먼저 읽어야 한다. 한 갈래에서만 처리했거나 반복문의 앞 바퀴가 넣은 값을 읽지 않고 덮어쓰면 그 대입에서 ``unused Result in `pending` is overwritten``이고, 마지막으로 대입한 값을 그 `var`를 선언한 스코프의 끝까지(`return`·`break`·`continue`로 떠나기 전까지 포함) 읽지 않으면 ``unused Result assigned to `pending` ``이다(둘 다 `E_TYPE`). 오른쪽에서 앞 값을 읽는 `pending = retry(pending);`은 읽은 뒤에 덮어쓰는 것이다. 검사하는 것은 `Result` 전체를 버리는 경우까지다. 튜플이나 구조체 안에 든 `Result`, 그리고 읽기는 했지만 실패를 처리하지 않은 경우는 잡지 못한다. `?` 전파나 패닉으로 함수를 떠나는 경로는 실패를 보고하며 끝나므로 다시 대입한 값을 읽지 않아도 거부하지 않는다. 바깥 `var`는 일반 클로저가 캡처할 수 없고, `move` 클로저로 옮기면 읽은 것으로 치므로 그 클로저를 부르지 않으면 실패가 사라질 수 있다. 소유 퓨처도 같은 표기로 폐기한다. `let _ = g(args);`로 대여 없는 비동기 함수를 폐기하면 인자만 평가하고 함수 본문은 실행하지 않는다. 동기 `Result` 함수는 실행해서 얻은 결과를 버린다. [폐기 검수](../../spec/p0-hazards.md#검증-id-읽기)
+- `Result`를 내는 식을 단독 문장으로 쓰면 `E_TYPE`(`unused Result`)이다. 이름에 묶어 두고 한 번도 읽지 않는 것(`let saved = store();`)도 버린 것이어서 `E_TYPE`(``unused Result bound to `saved` ``)이다. `_saved`처럼 밑줄로 시작하는 이름도 마찬가지다. 일부러 버리려면 정확히 `let _ = …;`으로 적는다. `var _ = …;`이나 `let _ | _ = …;` 같은 다른 철자는 받지 않는다. `var`에 담은 `Result`를 다시 대입할 때는 지금 값을 모든 경로에서 먼저 읽어야 한다. 한 갈래에서만 처리했거나 반복문의 앞 바퀴가 넣은 값을 읽지 않고 덮어쓰면 그 대입에서 ``unused Result in `pending` is overwritten``이고, 마지막으로 대입한 값을 그 `var`를 선언한 스코프의 끝까지(`return`·`break`·`continue`로 떠나기 전까지 포함) 읽지 않으면 ``unused Result assigned to `pending` ``이다(둘 다 `E_TYPE`). 오른쪽에서 앞 값을 읽는 `pending = retry(pending);`은 읽은 뒤에 덮어쓰는 것이다. 검사하는 것은 `Result` 전체를 버리는 경우까지다. 튜플이나 구조체 안에 든 `Result`, 그리고 읽기는 했지만 실패를 처리하지 않은 경우는 잡지 못한다. `?` 전파나 패닉으로 함수를 떠나는 경로는 실패를 보고하며 끝나므로 다시 대입한 값을 읽지 않아도 거부하지 않는다. 바깥 `var`는 일반 클로저가 캡처할 수 없고, `move` 클로저로 옮기면 읽은 것으로 치므로 그 클로저를 부르지 않으면 실패가 사라질 수 있다. 소유 퓨처도 같은 표기로 폐기한다. `let _ = g(args);`로 대여 없는 비동기 함수를 폐기하면 인자만 평가하고 함수 본문은 실행하지 않는다. 동기 `Result` 함수는 실행해서 얻은 결과를 버린다. [폐기 검수](../../spec/p0-hazards.ko.md#검증-id-읽기)
 - `?`는 오류 타입이 같은 `Result`를 돌려주는 함수 안에서 쓴다. 성공 타입은 달라도 된다. 다른 오류 타입으로 바꿀 때는 예제처럼 `match`로 변환한다.
 - 기대 타입이 `Result`인 반환식·타입 주석·함수 인자에서는 `Ok(value)`와 `Err(error)`로 값을 만든다. 같은 이름의 함수·클로저·가져온 함수가 있으면 그 이름을 먼저 해석한다. `Result::Ok(…)`와 `Result::Err(…)`는 `Result`가 내장 이름공간을 가리킬 때 내장 생성자를 뜻한다. `Result`라는 모듈 별칭이나 같은 이름의 타입이 있으면 일반 한정 이름 규칙을 따른다.
 - 오류에는 선언한 구조체·열거형을 쓸 수 있다. `Err(error)`에 소유 값을 넣으면 결과가 소유권을 받는다.

@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](g1-decision-package.ko.md)
 
-As of 2026-12-07 at commit `75098fd` (macOS arm64), this document consolidates the three areas required for the G1 gate pass determination: ① remaining schedule estimate and draft alternative comparison (`#17`), ② IEC 62304 development, verification, configuration management, and defect closure procedures for product components (`#36`), and ③ independent reuse verification of Track M assets and the handoff checklist if Track L is halted (`#101`). The final continue/defer/halt determination is made by project owner `kcenon` after fixing the initial data cutoff timestamp (UTC). [Investment Rules](g1-investment.md) · [Comparison Suites](g1-comparison.md) · [Hypothesis A](g1-hypothesis-a.md) · [M1 Readiness](m1-readiness.md) · [Roadmap §8.3.3](../08-roadmap.md#833-관문)
+As of 2026-12-07 at commit `75098fd` (macOS arm64), this document consolidates the three areas required for the G1 gate pass determination: ① remaining schedule estimate and draft alternative comparison (`#17`), ② IEC 62304 development, verification, configuration management, and defect closure procedures for product components (`#36`), and ③ independent reuse verification of Track M assets and the handoff checklist if Track L is halted (`#101`). The final continue/defer/halt determination is made by project owner `kcenon` after fixing the initial data cutoff timestamp (UTC). [Investment Rules](g1-investment.md) · [Comparison Suites](g1-comparison.md) · [Hypothesis A](g1-hypothesis-a.md) · [M1 Readiness](m1-readiness.md) · [Roadmap §8.3.3](../08-roadmap.md#833-gates)
 
 ---
 
@@ -53,7 +53,7 @@ Pre-filled draft for applying the `g1-investment.md` weights (Cost 25 · Risk 35
 
 ## 2. IEC 62304 Development and Verification Procedure for Product Components (`#36`)
 
-To satisfy G1 ② ("establish an IEC 62304 development procedure for components shipped in products and apply it starting in P1b"), lifecycle procedures for P1b–P5 product components are detailed below. [Regulatory Compliance](../07-regulatory.md) · [Component Allocation](../08-roadmap.md#834-구성-요소-배정-표)
+To satisfy G1 ② ("establish an IEC 62304 development procedure for components shipped in products and apply it starting in P1b"), lifecycle procedures for P1b–P5 product components are detailed below. [Regulatory Compliance](../07-regulatory.md) · [Component Allocation](../08-roadmap.md#834-component-allocation-table)
 
 ### 2.1 Per-Component IEC 62304 Activity Mapping (Class A/B v1 Baseline)
 

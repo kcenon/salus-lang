@@ -18,7 +18,11 @@ SEP_CELL_RE = re.compile(r"^\s*:?-+:?\s*$")
 SECTION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
 DOC_RE = re.compile(r"^(README|[0-9]{2})\s+(\S.*)$")
 INTRO_WORDS = ("머리말", "intro", "Introduction")
-MARKERS = ("컴파일되지 않는다", "않는다", "없다", "항상", "보장", "금지")
+MARKERS = (
+    "컴파일되지 않는다", "않는다", "없다", "항상", "보장", "금지",
+    "does not compile", "never", "always", "guaranteed", "guarantees",
+    "forbidden", "prohibited", "cannot",
+)
 CANDIDATE_PATH_RE = re.compile(r"^(README\.md|docs/0[1-7]-[^/]*\.md)$")
 EXCERPT_LIMIT = 160
 

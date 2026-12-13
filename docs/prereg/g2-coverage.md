@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](g2-coverage.ko.md)
 
-G0 defines the required number of tests per MIR construct, panic site, and concurrency operation. The preregistration assigns 16 cases to 24 observation points and records source-level semantics and expected results. The current prototype cross-checks source locations, effects, and final outcomes between the actual MIR interpreter and native executables across all 16 cases. [16-Case Measurement](#가상-시간과-원자-연산까지-포함한-16건-실측) · [Roadmap Gates](../08-roadmap.md#833-관문) · [Behaviors Compared Between Engines](../04-dual-execution.md#46-의미-일치-보장)
+G0 defines the required number of tests per MIR construct, panic site, and concurrency operation. The preregistration assigns 16 cases to 24 observation points and records source-level semantics and expected results. The current prototype cross-checks source locations, effects, and final outcomes between the actual MIR interpreter and native executables across all 16 cases. [16-Case Measurement](#full-16-case-measurement-including-virtual-time-and-atomics) · [Roadmap Gates](../08-roadmap.md#833-gates) · [Behaviors Compared Between Engines](../04-dual-execution.md#46-guaranteeing-semantic-equivalence)
 
 ## Lower Bounds Fixed Before Implementation
 
@@ -53,9 +53,9 @@ G0 fixes the lower bounds and aggregation rules, and actual test artifacts are f
 | Panics & guards | At least 1 failure pair per executable site and termination variant; if a passing check path exists, at least 1 passing contrast pair as well. Beyond the 6 registered sites, separately list per-operation integer overflow, negative/empty array bounds, `f64` division by zero / non-finite arithmetic / conversion / distance, UTF-8 and input state, call/task failures, and double panic. Pin site, pre-panic effects, permitted cleanup, and terminal state as independent expectations. |
 | Concurrency | At least 1 pair per meaningful outcome/transition variant of each operation. Paths whose state or result depends on execution order require at least 2 distinct reproducible schedules with per-schedule independent expectations. Distinguish FIFO, backpressure, ready/suspend, normal/cancel/global-abort wakeups and cleanup, timer registration/expiry/races, atomic load/store orderings, and logical start/collection of CPU jobs. Native-only effects of true parallel execution carry separate rationale. |
 
-Of the 60 MIR instructions in the current inventory, 16 are directly registered, 16 indirectly, and 28 unregistered. A different caller or outcome sharing the same hit ID, a hit in only one engine, or checking only indirect effects leaves that instruction/variant unverified until direct observation is secured. Existing regressions are eligible for registration when each variant's source/execution path and fixed expectations are traceable and meet the bounds above. Debugger-only, internally unreachable, and host-dependent conditions stay in the list and are cross-checked against [Comparison Scope](../04-dual-execution.md#46-의미-일치-보장) and both implementations. Missing observations, unsupported instrumentation, or absent expected results are not grounds for exclusion; without an explicit exclusion decision, items remain unverified. Missing required observations or expectations in final testing blocks passing G2.
+Of the 60 MIR instructions in the current inventory, 16 are directly registered, 16 indirectly, and 28 unregistered. A different caller or outcome sharing the same hit ID, a hit in only one engine, or checking only indirect effects leaves that instruction/variant unverified until direct observation is secured. Existing regressions are eligible for registration when each variant's source/execution path and fixed expectations are traceable and meet the bounds above. Debugger-only, internally unreachable, and host-dependent conditions stay in the list and are cross-checked against [Comparison Scope](../04-dual-execution.md#46-guaranteeing-semantic-equivalence) and both implementations. Missing observations, unsupported instrumentation, or absent expected results are not grounds for exclusion; without an explicit exclusion decision, items remain unverified. Missing required observations or expectations in final testing blocks passing G2.
 
-Before P2 starts, `kcenon` freezes in a single commit: sources, inputs, virtual clocks, schedules, per-engine instrumentation sites and observation rules, expectations derived independently of implementation output, mandatory scope and exclusion rationales, and a separate Sol review record — alongside approved targets, build environments, and compiler/binary hashes for each subsequent run. If scope or instructions change after freeze, record the change rationale, new expectations, separate review, and a new revision; affected verdicts remain incomplete until the revised suite is re-run. Current rehearsal file hashes and passes are distinct from the final freeze and formal G2 verdict. [Test Freeze and G2 Pass Criteria](../08-roadmap.md#833-관문)
+Before P2 starts, `kcenon` freezes in a single commit: sources, inputs, virtual clocks, schedules, per-engine instrumentation sites and observation rules, expectations derived independently of implementation output, mandatory scope and exclusion rationales, and a separate Sol review record — alongside approved targets, build environments, and compiler/binary hashes for each subsequent run. If scope or instructions change after freeze, record the change rationale, new expectations, separate review, and a new revision; affected verdicts remain incomplete until the revised suite is re-run. Current rehearsal file hashes and passes are distinct from the final freeze and formal G2 verdict. [Test Freeze and G2 Pass Criteria](../08-roadmap.md#833-gates)
 
 ## 2026-11-18 Technical Rehearsal
 
@@ -76,9 +76,9 @@ Before implementing `i32` in the prototype, the following sources were mapped to
 
 Valid boundary values are −2,147,483,648 and 2,147,483,647. Integer division truncates toward zero. Dividing the minimum value by −1 or negating it must overflow. Out-of-range integer literals and implicit assignment of already-typed `f64` are static errors. The existing expression `7 / 2` without integer context still evaluates to `3.5`.
 
-On 2026-11-18, running both files confirmed the outputs, exit codes, and locations above using the expectations registered in earlier commit `096c95b`. At the time integer panics were added, external behavior of 4 of 16 G2 planned cases had been verified on the C++ prototype, with 12 still at the scenario stage. Formal G2 applies dual-engine instrumentation and the [Test Freeze Procedure](#정식-시험으로-옮기는-조건).
+On 2026-11-18, running both files confirmed the outputs, exit codes, and locations above using the expectations registered in earlier commit `096c95b`. At the time integer panics were added, external behavior of 4 of 16 G2 planned cases had been verified on the C++ prototype, with 12 still at the scenario stage. Formal G2 applies dual-engine instrumentation and the [Test Freeze Procedure](#conditions-for-moving-to-formal-testing).
 
-CLI regression tests apply all four arithmetic operations to every ordered pair of seven boundary values and compare against expectations computed with Python arbitrary-precision integers. Out of 196 cases, 150 normal results, 39 overflows, and 7 divisions by zero all matched across both optimized and ASan/UBSan builds. A separate build that floored negative quotients produced `-4` for `-7 / 2` and failed the regression test. [Independent CLI Tests](../../tests/prototype/test_cli.py) · [Signed 32-Bit Integer Usage](../usage.md#부호-있는-32비트-정수로-계산하기)
+CLI regression tests apply all four arithmetic operations to every ordered pair of seven boundary values and compare against expectations computed with Python arbitrary-precision integers. Out of 196 cases, 150 normal results, 39 overflows, and 7 divisions by zero all matched across both optimized and ASan/UBSan builds. A separate build that floored negative quotients produced `-4` for `-7 / 2` and failed the regression test. [Independent CLI Tests](../../tests/prototype/test_cli.py) · [Signed 32-Bit Integer Usage](../usage.md#computing-with-signed-32-bit-integers)
 
 Integer arithmetic, type checking, and engine wiring were implemented in two external `claude-opus-5-5` calls. Parallel wall time was ~3m 18s and sum of individual runtimes ~3m 43s. CLI measurements: 322,084 input tokens (24 standard, 47,210 cache write, 274,850 cache read) and 20,555 output tokens. These figures record those calls and may differ in subsequent work.
 
@@ -114,7 +114,7 @@ Three `claude-opus-5-5` calls for parser, move-checker, and engine unit implemen
 
 ## Immediate vs. Suspended Channel Receive
 
-On 2026-11-18, `channel-ready` and `channel-suspend` were executed using the same Salus source: on an empty capacity-1 channel, a child sends `7` and the parent receives and prints it. Under both schedules, stdout was a single line `7` and exit code was 0. [Channel Source](../../examples/channel.sal) · [Schedule Selection Command](../usage.md#채널의-수신-순서-확인하기)
+On 2026-11-18, `channel-ready` and `channel-suspend` were executed using the same Salus source: on an empty capacity-1 channel, a child sends `7` and the parent receives and prints it. Under both schedules, stdout was a single line `7` and exit code was 0. [Channel Source](../../examples/channel.sal) · [Schedule Selection Command](../usage.md#verifying-channel-receive-order)
 
 | Planned Case | Observed Order Relative to Parent's First Receive |
 |---|---|
@@ -127,7 +127,7 @@ Three Claude Code `claude-opus-5-5` calls for parser/type-checker, scheduler, an
 
 ## Observing Scope Cancellation on a Virtual Clock
 
-On 2026-11-18, `timeout-cancel` was run with `deadline-first`. At tick 0, the parent set a 3-tick deadline and the child created a guard and slept until tick 5. When the deadline expired at tick 3, the child emitted `audit:drop-child` once, and after joining, the parent printed `timeout`. A subsequent wait by the parent advanced the clock to tick 5 with no further output from the child. [Salus Source](../../examples/timeout.sal) · [Command and Expected Output](../usage.md#가상-시계로-타임아웃-재현하기)
+On 2026-11-18, `timeout-cancel` was run with `deadline-first`. At tick 0, the parent set a 3-tick deadline and the child created a guard and slept until tick 5. When the deadline expired at tick 3, the child emitted `audit:drop-child` once, and after joining, the parent printed `timeout`. A subsequent wait by the parent advanced the clock to tick 5 with no further output from the child. [Salus Source](../../examples/timeout.sal) · [Command and Expected Output](../usage.md#reproducing-timeouts-with-the-virtual-clock)
 
 On a separate build that delivered cancellation only to the scope owner, the child woke at tick 5 and printed `late`, failing the test. Changing the parent's final wait to 4 ticks kept audit and stdout identical, yet the verification script caught the final tick difference. Including timeout, 14 of 16 preregistered cases were verified on the C++ prototype. [G2 Observation Tests](../../tests/g2/test_prototype.py) · [Verification Script Tests](../../tests/verify/test_verify.py)
 
@@ -135,7 +135,7 @@ Two parallel Claude Code `claude-opus-5-5` calls for type/syntax checking and sc
 
 ## SeqCst Store/Load Ordering and Return Values
 
-On 2026-11-18, `atomic-before` and `atomic-after` were executed with the same source: writer and reader share an `AtomicI32` initialized to 0; the reader sends its single loaded value over a channel to the parent, which returns it from `main`. Both runs had empty stdout and audit logs and exit code 0. [Salus Source](../../examples/atomic.sal) · [How to Run](../usage.md#원자적-읽기의-반환값-확인하기)
+On 2026-11-18, `atomic-before` and `atomic-after` were executed with the same source: writer and reader share an `AtomicI32` initialized to 0; the reader sends its single loaded value over a channel to the parent, which returns it from `main`. Both runs had empty stdout and audit logs and exit code 0. [Salus Source](../../examples/atomic.sal) · [How to Run](../usage.md#checking-return-values-of-atomic-loads)
 
 | Case | Order Observed in Execution Trace | Return Value Read via `--trace-result` |
 |---|---|---|
@@ -144,13 +144,13 @@ On 2026-11-18, `atomic-before` and `atomic-after` were executed with the same so
 
 A separate build modified to always enqueue new children at the back returned 1 in both runs and failed `atomic-after`. The public verification script also failed both cases if the loaded value had 1 added before returning, even with matching operation order. Both branch cases likewise verify that `main` returns `sign`'s return value directly, comparing stdout and return values separately. [Return Value & Effect Tests](../../tests/g2/test_prototype.py) · [Verification Script Tests](../../tests/verify/test_verify.py)
 
-All **16 preregistered cases** were executed on the C++ prototype and compared against expected effects and results. Formal G2 verdicts still require running the same inputs and schedules on both MIR and native engines and comparing observation points, effects, and return values or panics. [Preregistered Plan](../../review/g2-coverage/plan.json) · [Conditions for Moving to Formal Testing](#정식-시험으로-옮기는-조건)
+All **16 preregistered cases** were executed on the C++ prototype and compared against expected effects and results. Formal G2 verdicts still require running the same inputs and schedules on both MIR and native engines and comparing observation points, effects, and return values or panics. [Preregistered Plan](../../review/g2-coverage/plan.json) · [Conditions for Moving to Formal Testing](#conditions-for-moving-to-formal-testing)
 
 The Claude Code `claude-opus-5-5` call for atomic type checking and interpreter unit implementation took 2m 55s, 521,890 input tokens (18 standard, 74,567 cache write, 447,305 cache read), and 15,350 output tokens. Scheduler, CLI, integration fixes, and verification were separate.
 
 ## Serial Cases Measured on MIR and Native
 
-On 2026-11-18 on macOS arm64, Salus sources passing shared type checking were lowered to typed MIR. The MIR interpreter executed frame slots and instructions, while the native path optimized LLVM IR generated from the same MIR with Clang into standalone binaries. [MIR Instruction Definitions](../../compiler/prototype/mir.hpp) · [Running Both Engines](../usage.md#같은-소스를-mir과-네이티브로-실행하기)
+On 2026-11-18 on macOS arm64, Salus sources passing shared type checking were lowered to typed MIR. The MIR interpreter executed frame slots and instructions, while the native path optimized LLVM IR generated from the same MIR with Clang into standalone binaries. [MIR Instruction Definitions](../../compiler/prototype/mir.hpp) · [Running Both Engines](../usage.md#running-the-same-source-on-mir-and-native)
 
 | Preregistered Case | Results Observed on Both Engines |
 |---|---|
@@ -161,7 +161,7 @@ On 2026-11-18 on macOS arm64, Salus sources passing shared type checking were lo
 
 `python3 -IB review/g2-coverage/measure.py` collects program and trace outputs separately, then re-runs on a merged stream to verify ordering up to termination. For each case, both engines' observations are compared individually against preregistered expectations, and points, lines, columns, and ordering are compared between the two runs. The JSON report records SHA-256 hashes of the plan, compiler, input sources, and generated binaries. Inverting an integer comparison in native IR detected a single-engine mismatch; inverting a condition in the input source so both engines produced the same wrong answer detected a dual mismatch. [Measurement Tool](../../review/g2-coverage/measure.py) · [Regression & Mutation Tests](../../tests/g2/test_engines.py)
 
-The initial serial implementation cross-checked 8 of 16 cases across both real engines (compared to 16 on the existing AST prototype). Formal G2 verdicts require all cases, observation point lower bounds, and per-target-platform verification. [Formal Testing Conditions](#정식-시험으로-옮기는-조건)
+The initial serial implementation cross-checked 8 of 16 cases across both real engines (compared to 16 on the existing AST prototype). Formal G2 verdicts require all cases, observation point lower bounds, and per-target-platform verification. [Formal Testing Conditions](#conditions-for-moving-to-formal-testing)
 
 Two parallel Claude Code `claude-opus-5-5` calls for MIR interpreter and LLVM generator unit implementations took 1m 18s and 3m 41s, totaling 119,366 input tokens including cache (16 standard, 45,201 cache write, 74,149 cache read) and 34,585 output tokens. Type wiring, MIR lowering, build integration, and verification were separate.
 
@@ -177,7 +177,7 @@ Two parallel Claude Code `claude-opus-5-5` calls for array unit implementation t
 
 ### Dual-Engine Comparison of Normal and Unwind Drops
 
-On 2026-11-18, adding `drop-normal` and `unwind-assert` brought dual-engine cross-checking to **11 of 16 cases** in the G2 plan. Across macOS arm64 and Ubuntu 24.04 x86-64 user space, input source hashes and all 11 observation records matched (Ubuntu ran the GCC 13.3-built compiler and Clang 18.1-generated x86-64 ELFs under Rosetta on Apple Silicon). Remaining cases at this milestone were 2 channel receive cases, 1 timeout cancel case, and 2 atomic load-ordering cases. [Preregistered Plan](../../review/g2-coverage/plan.json) · [Measurement Command](../usage.md#같은-소스를-mir과-네이티브로-실행하기)
+On 2026-11-18, adding `drop-normal` and `unwind-assert` brought dual-engine cross-checking to **11 of 16 cases** in the G2 plan. Across macOS arm64 and Ubuntu 24.04 x86-64 user space, input source hashes and all 11 observation records matched (Ubuntu ran the GCC 13.3-built compiler and Clang 18.1-generated x86-64 ELFs under Rosetta on Apple Silicon). Remaining cases at this milestone were 2 channel receive cases, 1 timeout cancel case, and 2 atomic load-ordering cases. [Preregistered Plan](../../review/g2-coverage/plan.json) · [Measurement Command](../usage.md#running-the-same-source-on-mir-and-native)
 
 | Case | Sequence Observed on Both Engines | Exit |
 |---|---|---|
@@ -190,7 +190,7 @@ Two parallel Claude Code `claude-opus-5-5` calls for guard unit implementations 
 
 ### Cross-Checking Both Channel Receive Paths from the Same Binary
 
-On 2026-11-18, source hashes and dual-engine observation records matched for **13 of 16 cases** in the G2 plan across macOS arm64 and Ubuntu 24.04 x86-64 user space (x86-64 ELFs run under Rosetta on Apple Silicon). Both channel cases use the same `examples/channel.sal` and the same native binary on a given platform, varying only runtime arguments. Remaining cases were `timeout-cancel`, `atomic-before`, and `atomic-after`. [Measurement Script](../../review/g2-coverage/measure.py) · [Run Commands](../usage.md#채널의-수신-순서-확인하기)
+On 2026-11-18, source hashes and dual-engine observation records matched for **13 of 16 cases** in the G2 plan across macOS arm64 and Ubuntu 24.04 x86-64 user space (x86-64 ELFs run under Rosetta on Apple Silicon). Both channel cases use the same `examples/channel.sal` and the same native binary on a given platform, varying only runtime arguments. Remaining cases were `timeout-cancel`, `atomic-before`, and `atomic-after`. [Measurement Script](../../review/g2-coverage/measure.py) · [Run Commands](../usage.md#verifying-channel-receive-order)
 
 | Case | First Receive at Line 11, Col 27 | Subsequent Observed Behavior |
 |---|---|---|
@@ -211,25 +211,25 @@ On November 18–19, 2026, all 16 preregistered cases were executed. Across macO
 | `atomic-before` | Task 1 stored 1 at line 4, col 10, then task 2 loaded once at line 8, col 22. | `i32:1` |
 | `atomic-after` | Same source and same binary run with `load-first`. Task 2 loaded initial 0, then task 1 stored 1. | `i32:0` |
 
-A native mutant shortening the parent's final sleep by 1 tick produced identical audit and stdout yet failed virtual-time verification. A mutant recording the actual atomic load and then returning a hardcoded 1 preserved `load-first` operation order yet failed return-value verification. Lifetime tests run a program with shared arrays and owned slots across a timed-out call 20 times in one process, verifying live allocation counts return to baseline each time. [Regression & Mutation Tests](../../tests/g2/test_engines.py) · [Timeout Reproduction](../usage.md#가상-시계로-타임아웃-재현하기) · [Load-Order Reproduction](../usage.md#원자적-읽기의-반환값-확인하기)
+A native mutant shortening the parent's final sleep by 1 tick produced identical audit and stdout yet failed virtual-time verification. A mutant recording the actual atomic load and then returning a hardcoded 1 preserved `load-first` operation order yet failed return-value verification. Lifetime tests run a program with shared arrays and owned slots across a timed-out call 20 times in one process, verifying live allocation counts return to baseline each time. [Regression & Mutation Tests](../../tests/g2/test_engines.py) · [Timeout Reproduction](../usage.md#reproducing-timeouts-with-the-virtual-clock) · [Load-Order Reproduction](../usage.md#checking-return-values-of-atomic-loads)
 
-These results are a technical rehearsal record for the current 16 cases and coverage lower bounds. Formal G2 verdicts apply roadmap gate conditions including test-suite freeze after separate prior review by `kcenon` and unit-conversion oracle cross-checks. [Formal G2 Conditions](../08-roadmap.md#833-관문)
+These results are a technical rehearsal record for the current 16 cases and coverage lower bounds. Formal G2 verdicts apply roadmap gate conditions including test-suite freeze after separate prior review by `kcenon` and unit-conversion oracle cross-checks. [Formal G2 Conditions](../08-roadmap.md#833-gates)
 
 Three parallel Claude Code `claude-opus-5-5` calls for MIR lowering, LLVM generator, and MIR interpreter unit implementations took 2m 44s, 1m 17s, and 47s, totaling 266,780 input tokens (24 standard, 88,846 cache write, 177,910 cache read) and 27,505 output tokens. Integration, review, and per-platform verification were separate.
 
 ### Reproducing All 16 Cases with Native Sanitizers
 
-On 2026-11-19, the same plan was executed with both regular builds and `--sanitize-native` on macOS arm64 and Ubuntu 24.04 x86-64 user space. All four runs satisfied the 16 preregistered cases and all 24 point lower bounds, matching per-case output, panic locations, audit ordering, and schedule records across all four runs (Ubuntu x86-64 ELFs ran under Rosetta on Apple Silicon). [Reproduction Commands](../usage.md#단위-환산과-네이티브-메모리-검사-재현하기)
+On 2026-11-19, the same plan was executed with both regular builds and `--sanitize-native` on macOS arm64 and Ubuntu 24.04 x86-64 user space. All four runs satisfied the 16 preregistered cases and all 24 point lower bounds, matching per-case output, panic locations, audit ordering, and schedule records across all four runs (Ubuntu x86-64 ELFs ran under Rosetta on Apple Silicon). [Reproduction Commands](../usage.md#reproducing-unit-conversions-and-native-memory-checks)
 
 The LLVM generator attaches ASan attributes to functions, destructors, and task entry points; compiling the array example to an object file confirmed read/write instrumentation symbols. Clang applies ASan and UBSan to the C++ runtime built as a separate archive, and the measurer verifies the archive's instrumentation symbols and hash. A regression test placing a plain archive at the sanitized archive path fails with an environment error. Sanitizer diagnostics emitted alongside an intended language panic also count as measurement failures. [Measurement Tool](../../review/g2-coverage/measure.py) · [Regression Tests](../../tests/g2/test_engines.py)
 
-Two parallel Claude Code `claude-opus-5-5` calls for the M1 comparator and LLVM function instrumentation took 67.0s and 56.5s, totaling 136,122 input tokens (14 standard, 57,054 cache write, 79,054 cache read) and 10,798 output tokens. Integration, review, and testing on both platforms were separate. [M1 Execution Results](m1-unit-oracle.md#2026-11-19-mir과-네이티브-대조)
+Two parallel Claude Code `claude-opus-5-5` calls for the M1 comparator and LLVM function instrumentation took 67.0s and 56.5s, totaling 136,122 input tokens (14 standard, 57,054 cache write, 79,054 cache read) and 10,798 output tokens. Integration, review, and testing on both platforms were separate. [M1 Execution Results](m1-unit-oracle.md#2026-11-19-mir-vs-native-comparison)
 
 In the same Ubuntu environment, enabling ASan and UBSan on the compiler with GCC 13 caused the AST engine to exhaust the 8 MiB host stack while evaluating `count(254)`. Coroutine call/return was refactored to drive the next frame to resume in a loop. Under the same stack size, `count(254)` returned 254, and a case exceeding the 256-level call limit panicked at the original location and dropped guards. A regression test evaluating nested contracts, suspending on a channel receive 32 async calls deep, and resuming at the same point also passed. The Opus call for this fix took 50.0s, 33,556 input tokens (6 standard, 15,612 cache write, 17,938 cache read), and 4,371 output tokens. [Coroutine Execution](../../compiler/prototype/routine.hpp) · [Recursion & Resume Tests](../../tests/g2/test_engines.py)
 
 ## 2026-11-19 Coordinate Transforms and Distance Rounding
 
-The representative RAS/LPS transform and distance example was run across AST, MIR, and native; all three emitted `1 g`, `0 mm`, and `accepted`. Regression tests added both transform directions, points passed through arrays and structs, transforms passed to tasks, and normal completion and timeout of async functions returning coordinates. When distance overflows, panic location at `distance` and destructor order are checked even if the return value is unused. [Reproduction Command](../usage.md#ras와-lps를-맞춰-거리-계산하기) · [Engine Regression Tests](../../tests/g2/test_engines.py)
+The representative RAS/LPS transform and distance example was run across AST, MIR, and native; all three emitted `1 g`, `0 mm`, and `accepted`. Regression tests added both transform directions, points passed through arrays and structs, transforms passed to tasks, and normal completion and timeout of async functions returning coordinates. When distance overflows, panic location at `distance` and destructor order are checked even if the return value is unused. [Reproduction Command](../usage.md#aligning-ras-and-lps-to-compute-distance) · [Engine Regression Tests](../../tests/g2/test_engines.py)
 
 Evaluating 729 integer vectors with each axis in 1–9 mm using three-argument `std::hypot` produced 170 differing results between macOS arm64 and Ubuntu 24.04 x86-64 — for example, `(1, 1, 3) mm` yielded adjacent `f64` values on the two platforms. The current distance function clears signs of axis differences and compares the sum of squares against rounding boundaries in integer arithmetic; both platforms return bit pattern `0x400a887293fd6f34` for that example. [Distance Function](../../compiler/prototype/spatial.cpp)
 
@@ -244,7 +244,7 @@ Claude Code `claude-opus-5-5` calls for MIR lowering, MIR interpreter, LLVM gene
 
 ## 2026-11-19 String Interpolation and Value Lifetimes
 
-Previously, `f"안녕, {name}!"` from the syntax guide halted with `E_MIR` in MIR execution and native build. Running the same source across AST, MIR, and LLVM native confirmed stdout `안녕, Salus!`. Returning interpolated strings from functions, storing them in arrays and structs, and joining or cancelling tasks that capture strings were also tested. [How to Run the Example](../usage.md#보간한-문자열을-세-실행기에서-출력하기)
+Previously, `f"안녕, {name}!"` from the syntax guide halted with `E_MIR` in MIR execution and native build. Running the same source across AST, MIR, and LLVM native confirmed stdout `안녕, Salus!`. Returning interpolated strings from functions, storing them in arrays and structs, and joining or cancelling tasks that capture strings were also tested. [How to Run the Example](../usage.md#printing-interpolated-strings-across-all-three-executors)
 
 Regression tests compare unit/coordinate formatting, Korean text, nested interpolation, NUL bytes, and audit-log escaping against independent expectations. A test interpolating 512 expressions verifies order and output bytes. If an earlier hole returns from the function, panics, or is cancelled by a virtual-clock timeout, no audit entry from later holes may appear. Programs interpolating protected values must emit `E_PHI` at the same location across all entry points. [Engine Regression Tests](../../tests/g2/test_engines.py)
 
@@ -259,7 +259,7 @@ Three parallel Claude Code `claude-opus-5-5` calls for MIR lowering/execution, n
 
 ## Project Verification and G2 Measurement
 
-`verify` in `.salproj` cross-checks AST, MIR, and native outputs of user-selected tests. Lower bounds for the preregistered 16 cases and 24 points are computed by `review/g2-coverage/measure.py` from per-case source locations and observations in the plan. When handing off either result, record the command, baseline commit, and whether native sanitizers were enabled. [Dual-Engine Measurement Commands](../usage.md#단위-환산과-네이티브-메모리-검사-재현하기)
+`verify` in `.salproj` cross-checks AST, MIR, and native outputs of user-selected tests. Lower bounds for the preregistered 16 cases and 24 points are computed by `review/g2-coverage/measure.py` from per-case source locations and observations in the plan. When handing off either result, record the command, baseline commit, and whether native sanitizers were enabled. [Dual-Engine Measurement Commands](../usage.md#reproducing-unit-conversions-and-native-memory-checks)
 
 ## Per-File Hits in Programs Linking Local Modules
 

@@ -210,7 +210,7 @@ salus> :quit
 | `:trace on` / `:trace off` | 태스크 스케줄 이벤트 표시 |
 | `:help`, `:quit` | 도움말, 종료 |
 
-타입·소유권 오류가 있는 입력은 실행하지 않는다. 문자열과 보호 값의 결과는 `<masked>`로 표시한다. `salus repl --engine native 모듈.sal`은 함수를 네이티브 코드로 컴파일해 부르고, `:reload`로 함수 본문을 바꿔 넣는다. [네이티브 REPL](../usage.md#네이티브-repl에서-함수-본문-교체하기)
+타입·소유권 오류가 있는 입력은 실행하지 않는다. 문자열과 보호 값의 결과는 `<masked>`로 표시한다. `salus repl --engine native 모듈.sal`은 함수를 네이티브 코드로 컴파일해 부르고, `:reload`로 함수 본문을 바꿔 넣는다. [네이티브 REPL](../usage.ko.md#네이티브-repl에서-함수-본문-교체하기)
 
 ## AI에게 코드를 맡길 때
 
@@ -220,4 +220,4 @@ AI에게 Salus 함수를 요청할 때는 세 가지를 함께 준다.
 2. 함수 시그니처: 매개변수와 반환값의 타입·단위
 3. 경계 조건: 끝점을 포함하는지, 빈 입력은 어떻게 하는지
 
-받은 코드는 `salus check --library`로 먼저 검사하고, 경계값을 담은 `#[test]`를 붙여 `salus test --engines=both`로 실행한다. 요청 예시와 측정 결과는 [사용법](../usage.md#ai에-salus-함수-작성을-맡기기)에 있다.
+받은 코드는 `salus check --library`로 먼저 검사하고, 경계값을 담은 `#[test]`를 붙여 `salus test --engines=both`로 실행한다. 요청 예시와 측정 결과는 [사용법](../usage.ko.md#ai에-salus-함수-작성을-맡기기)에 있다.

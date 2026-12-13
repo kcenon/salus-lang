@@ -153,23 +153,23 @@ Ownership and moves, shared borrows, `Result`/`Option`/`?`, exhaustive `match`, 
 | `unsafe`, `extern "C"` | Not implemented |
 | `cargo` and crates | No package manager or external crates; only local modules are imported |
 
-The biggest practical difference is that borrow checking is at Phase 1. Problems solved with references in Rust are solved in today's Salus by moving values in and returning them, or reading needed fields into local variables first. [Borrowing](safety.md#빌려주기)
+The biggest practical difference is that borrow checking is at Phase 1. Problems solved with references in Rust are solved in today's Salus by moving values in and returning them, or reading needed fields into local variables first. [Borrowing](safety.md#borrowing)
 
 ## Features Not in Either Language
 
 | Feature | One-line summary | Guide |
 |---|---|---|
-| Unit quantities | `5[mg]`, `f64[mL/h]`. Checks dimensions and scales with no implicit conversion | [Units](safety.md#단위가-있는-수량) |
-| Temperature points and differences | `4[Cel] + 3[K]` works; `4[Cel] + 4[Cel]` is rejected | [Temperature](safety.md#온도-점과-차이) |
-| Coordinate frame types | Mixing `Point3<Lps>` and `Point3<Ras>` produces `E_SPACE` | [Coordinate Frames](safety.md#좌표계) |
-| Range types | `type HeartRate = u16 in 0..=350;` | [Range Types](safety.md#범위를-가진-타입) |
-| Code systems | Validates `loinc!("2345-7")` check digits at compile time | [Code Systems](safety.md#코드-체계) |
-| Protected values | `Phi::new(…)` cannot be passed to output or logs (`E_PHI`) | [Protected Values](safety.md#보호-값phi) |
-| Three-executor comparison | Runs the same tests on both interpreters and native, comparing results | [Testing](tools.md#테스트) |
-| Requirements traceability | Compiler tooling reads `#[req]` and `#[verifies]` directly | [Traceability](tools.md#요구사항-추적) |
+| Unit quantities | `5[mg]`, `f64[mL/h]`. Checks dimensions and scales with no implicit conversion | [Units](safety.md#quantities-with-units) |
+| Temperature points and differences | `4[Cel] + 3[K]` works; `4[Cel] + 4[Cel]` is rejected | [Temperature](safety.md#temperature-points-and-differences) |
+| Coordinate frame types | Mixing `Point3<Lps>` and `Point3<Ras>` produces `E_SPACE` | [Coordinate Frames](safety.md#coordinate-frames) |
+| Range types | `type HeartRate = u16 in 0..=350;` | [Range Types](safety.md#range-types) |
+| Code systems | Validates `loinc!("2345-7")` check digits at compile time | [Code Systems](safety.md#code-systems) |
+| Protected values | `Phi::new(…)` cannot be passed to output or logs (`E_PHI`) | [Protected Values](safety.md#protected-values-phi) |
+| Three-executor comparison | Runs the same tests on both interpreters and native, comparing results | [Testing](tools.md#testing) |
+| Requirements traceability | Compiler tooling reads `#[req]` and `#[verifies]` directly | [Traceability](tools.md#requirements-traceability) |
 | Deterministic schedules and exploration | Varies task schedules to find failures and reproduces them deterministically | [Concurrency](concurrency.md#exploring-all-possible-schedules) |
 | Execution recording and replay | Records a native run and reopens it in the debugger | [Recording and Replay](debugging.md#recording-and-replay) |
-| Pipe `\|>` | `x \|> f(a)` is `f(x, a)` | [Pipes](language.md#값을-소유하는-클로저와-파이프) |
+| Pipe `\|>` | `x \|> f(a)` is `f(x, a)` | [Pipes](language.md#capturing-closures-and-pipes) |
 
 ## What Not to Expect Yet
 
@@ -178,4 +178,4 @@ The biggest practical difference is that borrow checking is at Phase 1. Problems
 - **Unverified performance targets.** Native builds are development artifacts used to verify equivalence with the interpreters. Measurements exist only for isolated experiments such as the CPU job worker pool.
 - **No compatibility promises.** Syntax and behavior may change between revisions.
 
-See [Current Status: Not Yet Implemented](status.md#아직-없는-것) for the full list. For a comparison with adding libraries and lints to Rust or C++, see [Roadmap 8.8](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나).
+See [Current Status: Not Yet Implemented](status.md#what-is-still-missing) for the full list. For a comparison with adding libraries and lints to Rust or C++, see [Roadmap 8.8](../08-roadmap.md#88-alternative-review-must-it-be-a-new-language).

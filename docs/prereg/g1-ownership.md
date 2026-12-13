@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](g1-ownership.ko.md)
 
-A4 and B4 are formal G1 review drafts authored by AI and verified against the actual compilers. Zero live participants have performed these candidates. By the 2026-12-06 decision, participant experiments are not a condition for G1 ([Decision Record #19](../08-roadmap.md#815-결정-기록)). The [reviewer case file](../../review/g1-ownership/candidates.json) holds starter code, reference solutions, plausible-but-wrong fixes, public/private entry points, and expected outputs for both languages. These are not included in the existing 6 pilot tasks or participant assignments. Participants receive only the starter code and public task; the reviewer file containing reference solutions and private grading inputs is not distributed.
+A4 and B4 are formal G1 review drafts authored by AI and verified against the actual compilers. Zero live participants have performed these candidates. By the 2026-12-06 decision, participant experiments are not a condition for G1 ([Decision Record #19](../08-roadmap.md#815-decision-log)). The [reviewer case file](../../review/g1-ownership/candidates.json) holds starter code, reference solutions, plausible-but-wrong fixes, public/private entry points, and expected outputs for both languages. These are not included in the existing 6 pilot tasks or participant assignments. Participants receive only the starter code and public task; the reviewer file containing reference solutions and private grading inputs is not distributed.
 
 | Candidate | Defect and Task | Wrong Fix Passing Public Input and Private Discrimination |
 |---|---|---|
@@ -24,4 +24,4 @@ Run from the repository root with Python 3.9+, a C++20 build toolchain, Cargo, a
 python3 -IB review/g1-ownership/check.py
 ```
 
-`kcenon` will prepare the two formal sets and verify the idiomaticity of the starter code and Rust solutions, task difficulty, diagnostic clues, assignment order, and single-author bias via a separate Sol pre-review and a live participant pilot. Task suitability judgment and adoption decision have not yet been recorded. [G0 Decision Record](g0-review.md#채택한-사전-등록-정책과-후속-동결) · [G1 Pre-Registration Rules](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나)
+`kcenon` will prepare the two formal sets and verify the idiomaticity of the starter code and Rust solutions, task difficulty, diagnostic clues, assignment order, and single-author bias via a separate Sol pre-review and a live participant pilot. Task suitability judgment and adoption decision have not yet been recorded. [G0 Decision Record](g0-review.md#adopted-preregistration-policies-and-subsequent-freezes) · [G1 Pre-Registration Rules](../08-roadmap.md#88-alternative-review-must-it-be-a-new-language)
