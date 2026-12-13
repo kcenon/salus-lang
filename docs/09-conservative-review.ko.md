@@ -1312,3 +1312,13 @@ AI의 검토는 사전 검토로만 쓰므로(08 8.3.3), 이 확인은 관문 �
 | U1·U2·U3·U4, A-10·A-11 | 전이표 R-24·26~29와 05 §5.8에서 조회 분류·원본이 남은 철회됨·오더 없는 해제의 환자 판·정정 효력 무효화, §9.17 원시 집계를 대조했다. 현 모델의 저장 경로 27개를 다시 재생했고 환자 판·오더 묶음·해제, 활성 성질 전체와 실제 서버는 P3b에서 확인한다. |
 
 §9.12의 초기 차수에는 후속 차수에서 해결로 분류한 항목에서도 ID와 집계만 남은 경우가 있다. 해당 차수의 원문 재현을 주장하지 않는다. 현재 적용하는 범위·경계·커밋을 직접 대조하며, 본문과 표의 개별 확인 근거가 없는 과거 항목을 새 실행 시험으로 세지 않았다. 과거의 인간 독립 검토 요구는 당시 계획의 기록이다. 이후의 개인 프로젝트 판정과 이번 G0의 위임 범위는 현재 로드맵과 G0 기록을 따른다.
+
+
+## 9.19 v12 이후 시제품 범위 5.0 공학 기준 (v13, 2026-12-13)
+
+v12 무조건 사인오프(`686a92d`, Critical 0 / High 0 / Medium 0 / Low 0) 이후, 시제품 범위에서 보수적 **5.0 / 5.0** 공학 기준을 충족하기 위한 4개 트랙(**Y1–Y4**, 이슈 `#311`, `#314`, `#316`, `#319`)을 완료했다.
+
+- **평가 축의 명시적 분리**: **실제 의료기기 출시 준비도(`1.5 / 5.0`)**는 Phase 2 대여 검사기, 인증된 `med.*` 제품 라이브러리, 전체 P5 규제 수명주기 산출물, 독립 임상·규제 심사를 요구하는 별도 축이다. 시제품 범위 품질 점수는 임상·규제 승인을 대체하지 않으며, Salus는 실제 환자 데이터나 임상 배포에 사용할 수 없다.
+- **독립 C99 백엔드 + 컴파일러 시제품**: CMake 프리셋(`default`/`asan`/`fuzz`/`tsan`/`msan`/`coverage`), 12종 libFuzzer 하네스·시드 코퍼스·야간 연속 퍼징(`fuzz-nightly.yml`), ThreadSanitizer(`prototype-tsan.yml`)·MemorySanitizer(`prototype-msan.yml`) CI, 3종 차등 파리티 오라클(`tests/fuzz/differential/`), LLVM 소스 커버리지 및 `tools/quality.py --gate`(`prototype-quality.yml`), 이상치 12건(`ANO-001`–`ANO-012`) 전수 공식 종결.
+- **`kcenon` C++20 실링크 백엔드**: 6종 어댑터 libFuzzer 하네스 및 야간 퍼징(`kcenon-fuzz-nightly.yml`), `GenSlotTable` 100만 회 동시 ABA/래핑 스트레스 및 `kcenon` TSan CI(`kcenon-tsan.yml`), ASan `detect_leaks=1` + Valgrind soak CI(`kcenon-soak.yml`), Linux·macOS CI에 배선된 C99↔`kcenon` 크로스 백엔드 차등 파리티(`tests/backends/test_c99_vs_kcenon_parity.py`), 빌드 스탬프 v2(`salus.build_stamp.v2`) 및 실패 시 자동 정리, `inputs.ref` 검증, 전체 워크플로우 40-hex SHA 핀(`tools/audit_action_pins.py`), `runtime/adapters/kcenon.lock.json`의 `commit_sha` + `tree_sha`/`tree_sha256` 이중 검증.
+- **교차 축 시제품 범위 품질**: 이중 빌드 바이트 동일 재현 빌드 CI(`reproducible-build.yml`), ECDSA P-256 릴리스 서명·CycloneDX 1.5 SBOM·provenance(`release-multiplatform.yml`), 멀티 컴파일러·Python CI 매트릭스(`ci-matrix.yml`), lint/typecheck 게이트(`prototype-lint.yml`), 시제품 범위 23개 클레임 `Evidenced` 승격(`tests/claims/CL-XX/evidence.json`).
