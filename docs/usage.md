@@ -4,7 +4,13 @@
 
 The prototype checks and executes a `.sal` source file or the entry file specified by a `.salproj` project file. Building requires a C++20 compiler (`clang++` or `g++`) and GNU Make 3.81 or later. Run the commands below from the repository root containing `README.md` and `compiler/`. [Build configuration](../compiler/prototype/Makefile)
 
-This document details commands, options, and verification procedures by task. If you are learning the language for the first time or want to see the scope of currently supported syntax, start with the [User Guide](guide/README.md). Syntax added after 2026-11-25—such as tuples, optional values (`T?`, `??`, `?.`), range types, code systems (`loinc!`, `snomed!`, `kcd!`), integer quantities and `Duration`, `move` closures, pipes `|>`, `for await`, and `Arc`—is covered in the guide's [Language Tour](guide/language.md), [Types for Safety](guide/safety.md), and [Concurrency](guide/concurrency.md) with examples verified across all three executors.
+This document details commands, options, and verification procedures by task. If you are learning the language for the first time or want a concise overview, start with the [User Guide](guide/README.md) or [Examples Index](../examples/README.md).
+
+### Quick Navigation
+
+- **Verification & Quality**: [Verify Everything at Once](#verify-everything-at-once) · [Local Checks Before Pushing](#local-checks-before-pushing) · [Hazard Controls](#verifying-a-single-hazard-control) · [Coverage](#measuring-toolchain-source-coverage) · [Mutation Testing](#running-mutation-testing-on-toolchain-sources) · [Quality Metrics](#collecting-toolchain-quality-metrics)
+- **Core CLI Workflows**: [Building & Running Examples](#building-and-running-examples) · [Unit Tests](#running-salus-unit-tests) · [Traceability](#checking-requirements-and-test-traceability) · [Git Change Impact](#analyzing-change-impact-between-commits) · [Formatting](#formatting-source-files) · [REPL](#testing-functions-in-the-interactive-interpreter-repl)
+- **Debugging, Concurrency & Replay**: [MIR Breakpoint Debugger](#inspecting-mir-execution-at-breakpoints) · [CPU Job Priorities](#checking-cpu-job-priorities-and-results) · [Schedule Exploration](#exploring-task-schedules-and-reproducing-failures) · [Hot Reload](#hot-reloading-function-bodies-while-debugging) · [Execution Recording & Replay](#recording-execution-and-reopening-at-breakpoints)
 
 ## Verify Everything at Once
 
@@ -69,7 +75,7 @@ In the report, `cases` contains per-case exit codes and outputs, and `stages` co
 
 ## Local Checks Before Pushing
 
-CI on the remote repository runs only on pull requests targeting `main`. Changes going from a working branch to `develop` rely on local verification, so checks are split into three tiers by cost: cheap checks on every edit, change-scoped checks at commit time, and full verification once right before opening a pull request.
+Local verification is split into three tiers by cost: cheap checks on every edit, change-scoped checks at commit time, and full verification right before opening a pull request.
 
 ```sh
 python3 -IB tools/verify.py --fast                  # 수정할 때마다: 빌드, 검수 사례, 린트와 싼 시험

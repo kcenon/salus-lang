@@ -10,7 +10,8 @@
 |---|---|
 | `salus check FILE` | 정적 검사만 한다. 통과하면 출력 없이 0 |
 | `salus run FILE` | 검사한 뒤 `main`을 실행한다. `--engine mir`로 MIR 인터프리터를 고른다 |
-| `salus build -o OUT FILE` | 네이티브 실행 파일을 만든다(`clang++` 필요) |
+| `salus build -o OUT FILE` | 네이티브 실행 파일을 만든다(`--release`로 PIE·stack-protector·심볼 제거·트레이스 훅 차단 적용; `clang++` 필요) |
+| `salus pkg SUBCMD` | 패키지 의존성, `salus.lock`, 로컬 벤더링을 관리한다(`salus pkg --help`) |
 | `salus test [FILE\|DIR]` | `#[test]` 함수를 실행한다 |
 | `salus trace [FILE\|DIR]` | 요구사항 ID와 구현·테스트의 연결을 검사한다 |
 | `salus verify FILE.salproj` | 검사 + 추적 + 세 실행기 테스트를 한 번에 한다 |

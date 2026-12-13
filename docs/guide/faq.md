@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](faq.ko.md)
 
-Answers to common questions from people encountering Salus for the first time. Accurate as of 2026-11-26 (claims register counts as of 2026-11-30), with supporting details in [Current Status](status.md) and the [Roadmap](../08-roadmap.md). Unfamiliar terms are defined in the [Glossary](glossary.md).
+Answers to common questions from people encountering Salus for the first time. Supporting details live in [Current Status](status.md) and the [Roadmap](../08-roadmap.md). Unfamiliar terms are defined in the [Glossary](glossary.md).
 
 ## About the Project
 
@@ -14,10 +14,10 @@ A **design draft and prototype** of a safety-first systems programming language 
 
 No. Do not use it for medical device software, real patient data, or production environments. The reasons:
 
-- The official stage is P1a (types and simple borrows), and only the kickoff gate G0 has been passed.
-- Of 78 claim statements, only 11 are "tested" and 67 are "design only". Even "tested" means sample cases pass.
+- Official stage is P1a (types and simple borrows), and only the kickoff gate G0 has been passed.
+- Of 78 claim statements in `spec/claims.md`, only 11+ are "tested" in prototype scope and the rest are "design only". Even "tested" means sample cases pass.
 - Real participant experiments and reviews by medical-domain or regulatory experts stand at 0.
-- Standard and medical libraries (`std.net`, `med.hl7`, `med.pacs`) are not yet implemented.
+- Certified product medical libraries (`med.hl7`, `med.fhir`, `med.pacs`) do not exist yet (current standalone C99 shims and `kcenon` adapters are prototype runtime layers for synthetic data only).
 - There are no syntax or behavioral compatibility guarantees.
 
 It may be used for learning, evaluation, and language experimentation, with synthetic data only.
@@ -110,10 +110,11 @@ Return `Result` for failures the caller can handle (invalid input, out-of-range 
 
 ### Can I use HL7, FHIR, or DICOM libraries?
 
-No product libraries exist yet. The `med.hl7`, `med.fhir`, and `med.pacs` examples in the README and design docs are design illustrations. What exists in the repository are two experiments:
+No certified product libraries exist yet. The `med.hl7`, `med.fhir`, and `med.pacs` examples in the README and design docs are design illustrations. For prototyping and synthetic-data testing, the repository provides:
 
-- A rehearsal taking HL7 ADT A01 and emitting ACK, FHIR Patient, and audit records. [M2 A01](../prereg/m2-a01-equivalence.md)
-- A DICOM loopback exercise: C-ECHO, uncompressed CT C-STORE, and Study Root query/retrieve (C-FIND, C-MOVE, C-GET). Synthetic data and plaintext loopback only. [`examples/dicom/`](../../examples/dicom/README.md)
+- Standalone C99 runtime shims (`stdlib/salus/*_shim.c`) and optional `kcenon` C++20 static-link adapters (`runtime/adapters/kcenon_*.cpp`) behind `runtime/abi/salus_rt_*.h` covering TLS/HTTPS, SQLite WAL, DICOM Part 10 / PS3.15 de-identification, HL7 v2 / MLLP, framing, and audit/log observability. [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md)
+- An HL7 ADT A01 rehearsal emitting ACK, FHIR Patient, and audit records. [M2 A01](../prereg/m2-a01-equivalence.md)
+- DICOM loopback exercises (C-ECHO, uncompressed CT C-STORE, Study Root C-FIND/C-MOVE/C-GET) and 7 DICOM/FHIR/3D acceptance projects. [Examples Index](../../examples/README.md) · [`examples/dicom/`](../../examples/dicom/README.md)
 
 ### Does wrapping data in `Phi` keep patient information secure?
 
@@ -177,4 +178,4 @@ When committed behavior diverges from the specification, claims register, or doc
 
 ### I want to edit the guide.
 
-Every `salus` code block in `docs/guide/` is checked by the doc checker and example test suite. Before pushing edits, run `python3 -B tools/doccheck/check.py --syntax` and `python3 -IB tests/doc/test_guide_examples.py` locally. The same checks exist in CI (`.github/workflows/`), but run only on pull requests to `main`. [Editing the Guide](README.md#editing-the-guide)
+Every `salus` code block in `docs/guide/` is checked by the doc checker and example test suite in CI (`.github/workflows/`). Before pushing edits, run `python3 -B tools/doccheck/check.py --syntax` and `python3 -IB tests/doc/test_guide_examples.py` locally. [Editing the Guide](README.md#editing-the-guide)
