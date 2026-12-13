@@ -2,10 +2,10 @@
 
 > **Language**: **English** | [한국어](09-conservative-review.ko.md)
 
-> This document contains records of plans and reviews prior to 2026-11-24. Current development, verification, and gate evaluation practices for this solo project follow [8.3.3](08-roadmap.md#833-관문) and [8.11](08-roadmap.md#811-역할-개발-기록-원문-확인).
+> This document contains records of plans and reviews prior to 2026-11-24. Current development, verification, and gate evaluation practices for this solo project follow [8.3.3](08-roadmap.md#833-gates) and [8.11](08-roadmap.md#811-roles-development-records-and-primary-source-verification).
 > 2026-11-17 · Scope: entire v0.1 draft (README, docs/01~08, spec/grammar.ebnf, examples/)
 
-The execution evidence and follow-up work for the 2026-11-20 prototype are in the roadmap handoff section. Versions, hashes, and model results in each section below refer to the revision as of that review. The subsequent technical test baseline approved by the senior reviewer is `3ed62fa`, and the gateway product/domain review serves as the basis for later stages. [Current implementation](08-roadmap.md#다음-세션에서-이어갈-위치) · [Original technical verification approval](../review/prototype-pilot/technical-review-3ed62fa.json)
+The execution evidence and follow-up work for the 2026-11-20 prototype are in the roadmap handoff section. Versions, hashes, and model results in each section below refer to the revision as of that review. The subsequent technical test baseline approved by the senior reviewer is `3ed62fa`, and the gateway product/domain review serves as the basis for later stages. [Current implementation](08-roadmap.md#where-to-resume-in-the-next-session) · [Original technical verification approval](../review/prototype-pilot/technical-review-3ed62fa.json)
 
 ## 9.0 Conclusion
 

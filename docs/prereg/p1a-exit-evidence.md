@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](p1a-exit-evidence.ko.md)
 
-As of 2026-12-07 at commit `75098fd` (macOS arm64, updated from `143c62e`), this document compiles the frozen UI baseline results required for the P1a exit judgment, the mapping of blocked design-example sources, verification IDs and second-pass analysis updates for the 23 hazard controls, cross-review results for `CL-07` and `CL-12`, remaining unmet criteria, and `kcenon`'s final approval checklist. [P1a Entry Judgment](p1a-entry.md) · [22-Item Exhaustive Cross-Check Table](p1a-doc-typecheck.md#기준판eb01755-22개-차단-원문의-좌표단계기대-오류-대조-이슈-35) · [P0 Hazard Analysis](../../spec/p0-hazards.md)
+As of 2026-12-07 at commit `75098fd` (macOS arm64, updated from `143c62e`), this document compiles the frozen UI baseline results required for the P1a exit judgment, the mapping of blocked design-example sources, verification IDs and second-pass analysis updates for the 23 hazard controls, cross-review results for `CL-07` and `CL-12`, remaining unmet criteria, and `kcenon`'s final approval checklist. [P1a Entry Judgment](p1a-entry.md) · [22-Item Exhaustive Cross-Check Table](p1a-doc-typecheck.md#exhaustive-coordinate-phase-and-expected-error-audit-of-the-22-blocked-originals-from-baseline-eb01755-issue-35) · [P0 Hazard Analysis](../../spec/p0-hazards.md)
 
 ## 1. Frozen P1a UI Set Results
 

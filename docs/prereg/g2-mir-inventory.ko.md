@@ -2,7 +2,7 @@
 
 > **언어**: [English](g2-mir-inventory.md) | **한국어**
 
-현재 시제품의 [`mir::Op`](../../compiler/prototype/mir.hpp)를 [로워링](../../compiler/prototype/mir_lower.cpp), [MIR VM](../../compiler/prototype/mir_vm.cpp), [네이티브 LLVM 생성](../../compiler/prototype/mir_llvm.cpp)과 대조했다. 태스크 관측은 두 엔진이 공유하는 [스택 태스크 API](../../compiler/prototype/task_runtime.cpp)와 [스케줄러](../../compiler/prototype/scheduler.cpp)를 함께 대조했다. 등록 범위는 [G2 계획](../../review/g2-coverage/plan.json)의 16개 사례와 24개 지점이다. [측정기](../../review/g2-coverage/measure.py)는 `--trace-mir`와 `--trace-result`로 소스 위치·효과·결과를 확인하고 동시성 사례에는 `--trace-tasks`를 더한다. 릴리스 산출물의 계측 제거는 [별도 기준](../04-dual-execution.md#452-릴리스-바이너리의-관찰-차단-다섯-겹과-각각의-지위)에서 확인한다.
+현재 시제품의 [`mir::Op`](../../compiler/prototype/mir.hpp)를 [로워링](../../compiler/prototype/mir_lower.cpp), [MIR VM](../../compiler/prototype/mir_vm.cpp), [네이티브 LLVM 생성](../../compiler/prototype/mir_llvm.cpp)과 대조했다. 태스크 관측은 두 엔진이 공유하는 [스택 태스크 API](../../compiler/prototype/task_runtime.cpp)와 [스케줄러](../../compiler/prototype/scheduler.cpp)를 함께 대조했다. 등록 범위는 [G2 계획](../../review/g2-coverage/plan.json)의 16개 사례와 24개 지점이다. [측정기](../../review/g2-coverage/measure.py)는 `--trace-mir`와 `--trace-result`로 소스 위치·효과·결과를 확인하고 동시성 사례에는 `--trace-tasks`를 더한다. 릴리스 산출물의 계측 제거는 [별도 기준](../04-dual-execution.ko.md#452-릴리스-바이너리의-관찰-차단-다섯-겹과-각각의-지위)에서 확인한다.
 
 **직접**은 해당 명령의 실행 또는 검사에 연결한 등록 적중이다. 공용 적중은 표에 적은 사례와 변형의 근거다. **간접**은 실행 소스와 로워링을 따라 특정 효과나 결과와 대응시킨 근거다. 그 명령만 바꿔도 시험이 실패한다는 뜻은 아니다. **없음**은 이 계획에서 명령에 대응시킨 관측이 없다는 뜻이다. 별도 회귀 시험의 증거는 아래에 적었다.
 
@@ -145,5 +145,5 @@ CPU 잡의 `task.spawn-job`, `task.job-start`, `task.collect`는 등록 ID가 �
 ## 정식 하한을 검토할 때
 
 - 명령 대조표와 위 두 표는 현재 코드에서 보이는 변형의 목록과 근거다. `read_line` 상태 주입은 두 실행 경로에서 확인했다. f64·입력 오류·이중 패닉·취소 깨움·잡 제출/시작/수거에는 별도 회귀가 있고, 정식 사례 등록과 관측 위치 지정은 남아 있다. 실제 OS 입력 오류를 유발하는 환경은 별도로 검토한다. 관측 ID가 없거나 별도 시험에 있다는 이유만으로 정식 비교 범위에서 빠지지 않는다.
-- 기술 작업은 비교 후보마다 실제 소스·계측 위치, 독립 기대 효과·결과, 기존 시험의 엔진·스케줄 범위와 누락 변형을 연결하는 것이다. 현 측정기는 미등록 적중을 오류로 보고하므로 등록안을 바꿀 때 수집과 판정도 대조한다. 변형별 최소 관측 수는 [G2 하한 규칙](g2-coverage.md#정식-시험으로-옮기는-조건)을 적용한다. 호스트 경계와 개별 제외는 `kcenon`이 별도 사전 검토와 재현 근거를 확인하고 [의미 비교 범위](../04-dual-execution.md#46-의미-일치-보장)와 대조해 결정한다. 제외마다 근거, 사전 검토 결과와 판정을 남긴다. `kcenon`이 P2 시작 전에 시험 세트를 고정한다.
-- [드리프트 시험](../../tests/g2/test_coverage.py)은 enum과 명령 표의 이름, 계획과 명령 표의 관측 ID를 양방향으로 검사한다. 변형이나 기대 결과에 대한 판단은 별도로 기록한다. [동결 규칙](g2-coverage.md#정식-시험으로-옮기는-조건) · [G0 검토 기록](g0-review.md)
+- 기술 작업은 비교 후보마다 실제 소스·계측 위치, 독립 기대 효과·결과, 기존 시험의 엔진·스케줄 범위와 누락 변형을 연결하는 것이다. 현 측정기는 미등록 적중을 오류로 보고하므로 등록안을 바꿀 때 수집과 판정도 대조한다. 변형별 최소 관측 수는 [G2 하한 규칙](g2-coverage.ko.md#정식-시험으로-옮기는-조건)을 적용한다. 호스트 경계와 개별 제외는 `kcenon`이 별도 사전 검토와 재현 근거를 확인하고 [의미 비교 범위](../04-dual-execution.ko.md#46-의미-일치-보장)와 대조해 결정한다. 제외마다 근거, 사전 검토 결과와 판정을 남긴다. `kcenon`이 P2 시작 전에 시험 세트를 고정한다.
+- [드리프트 시험](../../tests/g2/test_coverage.py)은 enum과 명령 표의 이름, 계획과 명령 표의 관측 ID를 양방향으로 검사한다. 변형이나 기대 결과에 대한 판단은 별도로 기록한다. [동결 규칙](g2-coverage.ko.md#정식-시험으로-옮기는-조건) · [G0 검토 기록](g0-review.md)

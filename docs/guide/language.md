@@ -4,7 +4,7 @@
 
 This tour introduces the syntax currently supported by the prototype in order. Every example in this document has been executed on all three engines (AST, MIR, and native) and verified to produce the same output. Because the design document [02-syntax](../02-syntax.md) includes syntax that is not yet implemented, treat this document and [Current Status](status.md) as the reference for what works today.
 
-Units, ownership, protected values, and `Result` are covered in [Types for Safety](safety.md). [Concurrency](concurrency.md) introduces tasks, channels, and [`async move { ... }` owned futures](concurrency.md#소유-퓨처).
+Units, ownership, protected values, and `Result` are covered in [Types for Safety](safety.md). [Concurrency](concurrency.md) introduces tasks, channels, and [`async move { ... }` owned futures](concurrency.md#owned-futures).
 
 ## Program Shape
 
@@ -30,7 +30,7 @@ fn main() {
 - Comments start with `//`.
 - Built-in names such as `io::println` and `text::field` are available without `import`.
 
-The entry function `main()` takes no parameters. Both synchronous and asynchronous `main` functions may return `void`, `i32`, or `Result<void>` using the built-in `Error` type. A `Result<void>` entry point implicitly returns `Ok()` when it reaches the end. Returning `Err` or propagating an error with `?` runs cleanup and exits with code 1 and a fixed diagnostic. [Entry-point results](../usage.md#진입점의-결과)
+The entry function `main()` takes no parameters. Both synchronous and asynchronous `main` functions may return `void`, `i32`, or `Result<void>` using the built-in `Error` type. A `Result<void>` entry point implicitly returns `Ok()` when it reaches the end. Returning `Err` or propagating an error with `?` runs cleanup and exits with code 1 and a fixed diagnostic. [Entry-point results](../usage.md#entry-point-results)
 
 ## Values and Variables
 
@@ -88,7 +88,7 @@ fn main() {
 - Exporting with `export const MAX_RATE: ...` lets other modules read it as `limits::MAX_RATE` or import it selectively. Local bindings shadow module constants of the same name.
 - Local `const` declarations inside functions accept constant expressions of small unsigned integers and `i32[unit]`.
 
-[Execution and limits of constant functions](../prereg/p1a-doc-typecheck.md#상수-함수)
+[Execution and limits of constant functions](../prereg/p1a-doc-typecheck.md#constant-functions)
 
 ### Primitive Types
 
@@ -141,7 +141,7 @@ Special `f64` values are written by name only. Unitless `f64` provides `f64::NAN
 | `a.is_finite()` | True for finite values and both signed zeros; false for NaN and infinity. Also works on unit quantities |
 | `a.min(b)`, `a.max(b)` | Returns NaN if either operand is NaN, so NaN is never silently dropped |
 
-Separate finiteness checks apply to arithmetic and unit conversions. Dividing a floating-point number by `0.0` or `-0.0` (including `0.0 / 0.0`) does not return infinity or NaN; it halts at that operator with `E_RUNTIME` (`division by zero`). Any `f64` or `f32` `+`, `-`, `*`, or `/` whose result is infinite or NaN also halts at that operator. `1.0 / 0.0` in a module constant initializer is rejected before execution by `check` with `E_TYPE`. Operations with finite results, such as dividing a finite number by `f64::INFINITY` to get `0`, do not halt. [03 §3.3](../03-safety.md#33-c의-ub를-하나씩-없애기) · [NaN verification](../../spec/p0-hazards.md#검증-id-읽기)
+Separate finiteness checks apply to arithmetic and unit conversions. Dividing a floating-point number by `0.0` or `-0.0` (including `0.0 / 0.0`) does not return infinity or NaN; it halts at that operator with `E_RUNTIME` (`division by zero`). Any `f64` or `f32` `+`, `-`, `*`, or `/` whose result is infinite or NaN also halts at that operator. `1.0 / 0.0` in a module constant initializer is rejected before execution by `check` with `E_TYPE`. Operations with finite results, such as dividing a finite number by `f64::INFINITY` to get `0`, do not halt. [03 §3.3](../03-safety.md#33-eliminating-c-undefined-behavior-one-by-one) · [NaN verification](../../spec/p0-hazards.md#reading-verification-ids)
 
 ## Control Flow
 
@@ -181,7 +181,7 @@ fn main() {
 1
 ```
 
-`for` iterates over fixed-length arrays, integer ranges (`a..b`, `a..=b`), and shared-borrowed `Vec`s (`for value in &values`). `for await`, which iterates over asynchronous producers, is covered in [Concurrency](concurrency.md#비동기-순회).
+`for` iterates over fixed-length arrays, integer ranges (`a..b`, `a..=b`), and shared-borrowed `Vec`s (`for value in &values`). `for await`, which iterates over asynchronous producers, is covered in [Concurrency](concurrency.md#async-iteration).
 
 An unconditional `loop` exits only via `break`. Writing `break value` makes that value the result of the `loop` expression.
 
@@ -373,7 +373,7 @@ true from sensor
 
 - Explicitly listed fields are evaluated first in source order, followed by a single evaluation of the base expression. The base must have the same type.
 - If a copied-over field is an owned value, it is moved out of the base. Owned fields cannot be taken from a borrowed value or from a struct with a destructor.
-- Updating a struct from another module requires every field—including those taken from the base—to be public. [Behavior and source checks](../prereg/p1a-doc-typecheck.md#구조체-갱신-리터럴)
+- Updating a struct from another module requires every field—including those taken from the base—to be public. [Behavior and source checks](../prereg/p1a-doc-typecheck.md#struct-update-literals)
 
 A struct may declare one **type parameter**.
 
@@ -382,7 +382,7 @@ A struct may declare one **type parameter**.
 - Synchronous methods on ordinary structs may also take a single type parameter, such as `fn echo<T>(&self, value: T) -> T`, called with `order.echo::<i32>(7)`. Definition-site checking follows the same narrow rules as above.
 - `fn apply<F: Fn>(&self, callback: F, value: i32) -> i32 { callback(value) }` is a method accepting a closure parameter. Call it as `apply(|n: i32| n + 1, 7)`; the method may invoke the callback multiple times during the call. The body of such a method is checked only at call sites.
 
-[Type specialization](../prereg/p1a-doc-typecheck.md#단일-타입-인자를-받는-명목-구조체) · [Explicit type arguments](../prereg/p1a-doc-typecheck.md#명시적-타입-인자를-받는-동기-메서드) · [Callback scope](../prereg/p1a-doc-typecheck.md#동기-메서드의-fn-콜백)
+[Type specialization](../prereg/p1a-doc-typecheck.md#nominal-structs-taking-a-single-type-argument) · [Explicit type arguments](../prereg/p1a-doc-typecheck.md#synchronous-methods-taking-explicit-type-arguments) · [Callback scope](../prereg/p1a-doc-typecheck.md#fn-callbacks-on-synchronous-methods)
 
 ## Enums and match
 
@@ -556,7 +556,7 @@ A **`move` closure** takes ownership of outer values used in its body. Copyable 
 | Mutates fields or calls `&mut self` methods | `var` | Multiple |
 | Consumes an owned value (moves it elsewhere) | `let` | Once |
 
-Reassigning an entire captured binding is not yet supported. [Ownership checks](../prereg/p1a-doc-typecheck.md#동기-소유-클로저의-식-본문과-호출-모드)
+Reassigning an entire captured binding is not yet supported. [Ownership checks](../prereg/p1a-doc-typecheck.md#expression-bodies-and-call-modes-of-synchronous-owned-closures)
 
 The **pipe operator** `x |> f(a)` is equivalent to `f(x, a)`. It passes the left-hand value as the first argument to the right-hand call, letting multi-step pipelines read in execution order.
 
@@ -565,11 +565,11 @@ The **pipe operator** `x |> f(a)` is equivalent to `f(x, a)`. It passes the left
 - To apply `?` to a piped call result, parenthesize it: `(x |> f(a))?`.
 - In `x |> opt?.run(a)`, if `opt` is `None`, neither `x` nor `a` is evaluated.
 
-[Pipe source checks](../prereg/p1a-doc-typecheck.md#파이프-연산자와-직접-호출)
+[Pipe source checks](../prereg/p1a-doc-typecheck.md#pipe-operator-and-direct-calls)
 
 ### Async Closures
 
-Inside an `async` function, you can define `let next = async |n: i32| -> i32 { n + 1 };` and call it directly with `next(2).await`. Like synchronous non-capturing closures, it cannot borrow outer values (`E_BORROW`), nor can it be passed as a callback or spawned as an independent task. To hold outer values for deferred execution, use an [`async move { ... }` owned future](concurrency.md#소유-퓨처). The body of `task::scope(async |scope| { ... })` is a separate structured-task construct.
+Inside an `async` function, you can define `let next = async |n: i32| -> i32 { n + 1 };` and call it directly with `next(2).await`. Like synchronous non-capturing closures, it cannot borrow outer values (`E_BORROW`), nor can it be passed as a callback or spawned as an independent task. To hold outer values for deferred execution, use an [`async move { ... }` owned future](concurrency.md#owned-futures). The body of `task::scope(async |scope| { ... })` is a separate structured-task construct.
 
 ### Contracts
 
@@ -679,7 +679,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 - Structs with the same name defined in different modules are distinct types.
 - Errors inside an imported module are reported with that module file's line and column.
 
-A larger example is in [`examples/modules/`](../../examples/modules/), and the complete rules are in [Modules in Usage](../usage.md#여러-파일을-모듈로-나누어-호출하기).
+A larger example is in [`examples/modules/`](../../examples/modules/), and the complete rules are in [Modules in Usage](../usage.md#splitting-code-across-multiple-files-into-modules).
 
 ## Syntax Not Yet Available
 

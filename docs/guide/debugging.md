@@ -50,11 +50,11 @@ breakpoint on line 9
 
 ### Hot-Reloading Function Bodies During Execution
 
-While paused at a breakpoint, you can edit and save a function's **body** and enter `reload`. Subsequent calls to that function will run the new body, while calls already in progress finish with the original body. If you change a function signature, struct layout, or imports, restart the session. [Detailed rules](../usage.md#디버깅-중-함수-본문-바꾸기)
+While paused at a breakpoint, you can edit and save a function's **body** and enter `reload`. Subsequent calls to that function will run the new body, while calls already in progress finish with the original body. If you change a function signature, struct layout, or imports, restart the session. [Detailed rules](../usage.md#hot-reloading-function-bodies-while-debugging)
 
 ### In VS Code
 
-Press **F5** to start and click next to line numbers to set breakpoints. Right-click a breakpoint to add a condition or hit count. Variables, the call stack, and the task list appear in the **Run and Debug** view. Saving a file applies body hot-reload automatically. [Extension Guide](../../editors/vscode/README.md#중단점에서-값-확인하기)
+Press **F5** to start and click next to line numbers to set breakpoints. Right-click a breakpoint to add a condition or hit count. Variables, the call stack, and the task list appear in the **Run and Debug** view. Saving a file applies body hot-reload automatically. [Extension Guide](../../editors/vscode/README.md#inspecting-values-at-breakpoints)
 
 ## Recording and Replay
 
@@ -114,7 +114,7 @@ A native run can be inspected afterward in the interpreter and debugger. Runs th
 
 ### Advanced Usage
 
-Recording a debug session itself (`debug --record`), replaying a hot-reloaded session across revisions (`--keep-sources`, `--sources-from`), resuming an interrupted session in place (`resume`), and managing the source store (`salus sources`) are covered step by step in [Usage: Execution Recording](../usage.md#실행을-기록하고-중단점에서-다시-열기).
+Recording a debug session itself (`debug --record`), replaying a hot-reloaded session across revisions (`--keep-sources`, `--sources-from`), resuming an interrupted session in place (`resume`), and managing the source store (`salus sources`) are covered step by step in [Usage: Execution Recording](../usage.md#recording-execution-and-reopening-at-breakpoints).
 
 ## Which Tool to Use
 

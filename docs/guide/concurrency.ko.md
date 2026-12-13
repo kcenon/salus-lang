@@ -90,7 +90,7 @@ total 3 at tick 4
 
 `let pending = async move { time::sleep_until(3).await; value };`는 본문이 사용할 바깥 바인딩만 캡처한다. 소유 값은 블록을 만들 때 이동하고 복사 가능한 값은 그 시점에 복사한다. 본문은 `pending.await`가 실행될 때 시작한다. 퓨처는 한 번만 기다릴 수 있다. `let _ = pending;`으로 아직 실행하지 않은 퓨처를 폐기하는 경우 캡처만 해제한다. 본문에서 `return`과 `?`는 그 퓨처에서 반환한다.
 
-퓨처는 블록마다 고유한 추론 타입을 가진다. 지역에 저장하거나, 타입을 추론하는 클로저에 넘기거나, 동기 `move` 클로저의 결과로 돌려줄 수 있다. 대여 중인 참조는 캡처할 수 없다. `s.spawn(…)`은 기존대로 직접 비동기 함수 호출을 받는다. [소유·취소 및 원문 대조](../prereg/p1a-doc-typecheck.md#소유-async-move-퓨처)
+퓨처는 블록마다 고유한 추론 타입을 가진다. 지역에 저장하거나, 타입을 추론하는 클로저에 넘기거나, 동기 `move` 클로저의 결과로 돌려줄 수 있다. 대여 중인 참조는 캡처할 수 없다. `s.spawn(…)`은 기존대로 직접 비동기 함수 호출을 받는다. [소유·취소 및 원문 대조](../prereg/p1a-doc-typecheck.ko.md#소유-async-move-퓨처)
 
 ## 공유 소유 핸들
 
@@ -132,7 +132,7 @@ audit:drop-config
 
 `second`는 `async move` 블록이 가져갔고, `first`는 `main`이 끝날 때 해제된다. 두 핸들이 모두 사라진 뒤에 `Config`의 소멸자가 한 번 실행된다.
 
-이 시제품의 태스크 제출은 기존 전달 규칙을 적용한다. `s.spawn`과 `s.spawn_parallel`에 Arc 핸들이나 Arc를 포함한 집합체를 보낼 수 없다. [소유권·스레드 경계와 원문 대조](../prereg/p1a-doc-typecheck.md#arc의-공유-소유권)
+이 시제품의 태스크 제출은 기존 전달 규칙을 적용한다. `s.spawn`과 `s.spawn_parallel`에 Arc 핸들이나 Arc를 포함한 집합체를 보낼 수 없다. [소유권·스레드 경계와 원문 대조](../prereg/p1a-doc-typecheck.ko.md#arc의-공유-소유권)
 
 ## CPU 잡
 
@@ -270,7 +270,7 @@ salus run --engine mir --schedule-path "$path" examples/lost_update.sal     # �
 salus debug --schedule-path "$path" examples/lost_update.sal                # 디버거에서 panic on, c, locals
 ```
 
-경로는 소스·입력이 같을 때만 같은 실행을 가리킨다. 탐색에 `--fingerprint`를 더하고 재현에 `--expect-replay 식별값`을 주면 소스나 입력이 달라졌을 때 실행 전에 거부한다. VS Code에서는 **태스크 스케줄 탐색** 명령이 같은 일을 하고, 고른 결과를 바로 디버거로 연다. [확장 설명서](../../editors/vscode/README.md#태스크-실행-순서에-따라-달라지는-오류-찾기)
+경로는 소스·입력이 같을 때만 같은 실행을 가리킨다. 탐색에 `--fingerprint`를 더하고 재현에 `--expect-replay 식별값`을 주면 소스나 입력이 달라졌을 때 실행 전에 거부한다. VS Code에서는 **태스크 스케줄 탐색** 명령이 같은 일을 하고, 고른 결과를 바로 디버거로 연다. [확장 설명서](../../editors/vscode/README.ko.md#태스크-실행-순서에-따라-달라지는-오류-찾기)
 
 미리 정의된 순서 몇 가지는 이름으로 고를 수 있다: `--schedule receiver-first`(기본), `sender-first`, `deadline-first`, `store-first`, `load-first`. `--trace-tasks`를 주면 태스크의 생성·대기·재개가 표준 오류에 나온다.
 
@@ -283,4 +283,4 @@ salus debug --schedule-path "$path" examples/lost_update.sal                # �
 - 태스크에 참조(`&`)를 넘길 수 없다. 값이나 채널·`AtomicI32` 같은 공유 핸들을 넘긴다.
 - 스케줄 탐색은 협력 태스크의 선택 지점을 다룬다. 네이티브 워커 스레드의 실제 타이밍을 모두 탐색하는 것은 아니다. CPU 잡은 외부 효과를 금지하고 결과를 제출 순서로 돌려주는 규칙으로 결과가 워커 수에 따라 달라지지 않게 한다.
 
-자세한 실행 예와 추적 출력은 [사용법](../usage.md#채널의-수신-순서-확인하기)의 채널·CPU 잡·가상 시계·원자 연산 절에 있다.
+자세한 실행 예와 추적 출력은 [사용법](../usage.ko.md#채널의-수신-순서-확인하기)의 채널·CPU 잡·가상 시계·원자 연산 절에 있다.

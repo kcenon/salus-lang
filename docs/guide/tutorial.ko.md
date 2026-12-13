@@ -46,7 +46,7 @@ salus run check.sal
 ```
 
 - `500.0[mL]`처럼 숫자 뒤에 `[단위]`를 붙이면 수량이 된다. 나눗셈의 결과 단위 `mL/h`는 검사기가 계산해 반환 타입과 맞춰 본다.
-- 여기서는 바탕 타입으로 `f32`를 골랐다. 3단계에서 쓸 범위 타입이 실수 가운데 `f32`만 받기 때문이다. 범위 타입이 필요 없는 계산에는 보통 `f64`를 쓴다. [단위가 있는 수량](safety.md#단위가-있는-수량)
+- 여기서는 바탕 타입으로 `f32`를 골랐다. 3단계에서 쓸 범위 타입이 실수 가운데 `f32`만 받기 때문이다. 범위 타입이 필요 없는 계산에는 보통 `f64`를 쓴다. [단위가 있는 수량](safety.ko.md#단위가-있는-수량)
 
 ## 2단계: 검사기가 잡는 실수 보기
 
@@ -313,7 +313,7 @@ printf 'entry "check.sal";\nrequirements "requirements.txt";\n' > check.salproj
 salus verify check.salproj
 ```
 
-`verify`는 검사, 추적, 세 실행기 테스트를 차례로 하고 하나라도 실패하면 0이 아닌 종료 코드를 낸다. 마지막 줄이 `2 passed, 0 failed, 0 errors`이면 통과다. CI에는 이 한 줄을 넣으면 된다. [프로젝트 파일](tools.md#프로젝트-파일salproj)
+`verify`는 검사, 추적, 세 실행기 테스트를 차례로 하고 하나라도 실패하면 0이 아닌 종료 코드를 낸다. 마지막 줄이 `2 passed, 0 failed, 0 errors`이면 통과다. CI에는 이 한 줄을 넣으면 된다. [프로젝트 파일](tools.ko.md#프로젝트-파일salproj)
 
 ### 실행 파일 만들기
 
@@ -360,19 +360,19 @@ breakpoint on line 36
 | 250 mL 백 `P`를 더한다 | `bag_volume`에 분기 추가, 테스트 추가 |
 | 거부 사유에 "지시 없음"을 더한다. 빈 속도 코드를 따로 구분한다 | `Rejected`에 변형 추가. 검사기가 고칠 `match`를 알려 준다 |
 | 받아들인 주문의 최대 속도를 마지막에 출력한다 | `PumpRate?` 선택 값과 `??`, 또는 `var`와 비교 |
-| 백과 속도를 구조체 `Order`로 묶고 `plan(&order)`로 넘긴다 | [구조체](language.md#구조체), [빌려주기](safety.md#빌려주기) |
-| 표를 다른 파일 `pump/tables.sal`로 옮긴다 | [여러 파일로 나누기](language.md#여러-파일로-나누기). `export fn`과 `import pump.tables;` |
-| 실패한 실행을 기록해 두었다가 다시 연다 | `salus run --record`, `salus replay --debug`. [실행 기록](debugging.md#실행-기록과-재생) |
+| 백과 속도를 구조체 `Order`로 묶고 `plan(&order)`로 넘긴다 | [구조체](language.ko.md#구조체), [빌려주기](safety.ko.md#빌려주기) |
+| 표를 다른 파일 `pump/tables.sal`로 옮긴다 | [여러 파일로 나누기](language.ko.md#여러-파일로-나누기). `export fn`과 `import pump.tables;` |
+| 실패한 실행을 기록해 두었다가 다시 연다 | `salus run --record`, `salus replay --debug`. [실행 기록](debugging.ko.md#실행-기록과-재생) |
 
 ## 이 실습에서 쓴 것
 
 | 주제 | 자세한 설명 |
 |---|---|
-| 단위 수량, 명시적 환산 | [안전: 단위가 있는 수량](safety.md#단위가-있는-수량) |
-| 범위 타입 | [안전: 범위를 가진 타입](safety.md#범위를-가진-타입) |
-| `Result`, `?`, 오류 열거형 | [안전: 실패를 값으로](safety.md#실패를-값으로-result와-) |
-| `match`와 전수 검사 | [언어: 열거형과 match](language.md#열거형과-match) |
-| 입력 읽기 | [언어: 문자열과 입출력](language.md#문자열과-입출력) |
+| 단위 수량, 명시적 환산 | [안전: 단위가 있는 수량](safety.ko.md#단위가-있는-수량) |
+| 범위 타입 | [안전: 범위를 가진 타입](safety.ko.md#범위를-가진-타입) |
+| `Result`, `?`, 오류 열거형 | [안전: 실패를 값으로](safety.ko.md#실패를-값으로-result와-) |
+| `match`와 전수 검사 | [언어: 열거형과 match](language.ko.md#열거형과-match) |
+| 입력 읽기 | [언어: 문자열과 입출력](language.ko.md#문자열과-입출력) |
 | 테스트, 추적, 프로젝트 파일 | [도구 사용하기](tools.md) |
 | 디버거 | [디버깅과 실행 기록](debugging.md) |
 | 진단 코드의 뜻 | [진단 해결하기](diagnostics.md) |

@@ -35,10 +35,10 @@ A guide for anyone looking to write and run programs with the Salus prototype. I
 | Terms in the docs (gate, claims register, MIR, etc.) are unfamiliar | [Glossary](glossary.md) |
 | I ran into an error message | [Resolving Diagnostics](diagnostics.md) |
 | I need to evaluate whether I can trust and use this project | [Current Status](status.md), [Frequently Asked Questions](faq.md#about-the-project) |
-| I tried it before and only want to see what is new | [Current Status: Recent Changes](status.md#최근에-달라진-것) |
-| I want to handle lab/diagnosis codes or measurement ranges as types | [Code Systems](safety.md#코드-체계), [Range Types](safety.md#범위를-가진-타입) |
+| I tried it before and only want to see what is new | [Current Status: Recent Changes](status.md#recent-changes) |
+| I want to handle lab/diagnosis codes or measurement ranges as types | [Code Systems](safety.md#code-systems), [Range Types](safety.md#range-types) |
 | I want to use it in VS Code | [Extension Guide](../../editors/vscode/README.md) |
-| I want an AI to write Salus code for me | [Using the Tools](tools.md#ai에게-코드를-맡길-때) |
+| I want an AI to write Salus code for me | [Using the Tools](tools.md#delegating-code-to-ai) |
 
 ## Relationship to Other Documents
 

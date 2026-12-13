@@ -8,7 +8,7 @@
 
 ## 6.1 DICOM Data Model
 
-The imaging-related operations reproducible in the prototype are LPS/RAS coordinate transformations, distance calculations, and tile jobs that partition and process integer arrays. The JPEG-LS frame decoding experiment was measured in a C++ comparison tool by varying job size and worker assignment. The loopback exercise written in Salus exchanges C-ECHO and uncompressed CT C-STORE using synthetic data, stores PS3.10 files, and queries and retrieves via Study Root C-FIND, C-MOVE, and C-GET ([DICOM exercise](../examples/dicom/README.md)). The DICOM file parser using a compile-time dictionary, production PACS services, and screen renderer belong to the product phases below. [Coordinate exercise](usage.md#ras와-lps를-맞춰-거리-계산하기) · [Codec experiment conditions](prereg/thread-pool-jobs.md#jpeg-ls-프레임-복호화-비교)
+The imaging-related operations reproducible in the prototype are LPS/RAS coordinate transformations, distance calculations, and tile jobs that partition and process integer arrays. The JPEG-LS frame decoding experiment was measured in a C++ comparison tool by varying job size and worker assignment. The loopback exercise written in Salus exchanges C-ECHO and uncompressed CT C-STORE using synthetic data, stores PS3.10 files, and queries and retrieves via Study Root C-FIND, C-MOVE, and C-GET ([DICOM exercise](../examples/dicom/README.md)). The DICOM file parser using a compile-time dictionary, production PACS services, and screen renderer belong to the product phases below. [Coordinate exercise](usage.md#aligning-ras-and-lps-to-compute-distance) · [Codec experiment conditions](prereg/thread-pool-jobs.md#jpeg-ls-frame-decoding-comparison)
 
 ```salus
 import med.dicom.{Dataset, Tag, tag};
@@ -35,7 +35,7 @@ let csa      = ds.get_private("SIEMENS CSA HEADER", 0x0029, 0x10)?;   // 사설 
 - Decoding follows Specific Character Set `(0008,0005)`. `ISO_IR 192` (UTF-8), `ISO 2022 IR 149` (KS X 1001 Korean), and others are supported, and the internal representation is unified as UTF-8.
 - All three component groups of a `PN` value are handled: alphabetic, ideographic, and phonetic representations separated by `=` (e.g., `Hong^Gildong=<ideographic>=<phonetic>`).
 - Some domestic devices omit or misconfigure Specific Character Set. Therefore, a default character set can be overridden per AE in configuration.
-- KS X 1001 (`ISO 2022 IR 149`) covers 2,350 single 2-byte precomposed Hangul syllables. To exchange syllables outside that range (such as `U+D7A3`), `ISO_IR 192` (UTF-8) is recommended. Character set designations required after delimiters in legacy `PN` values and the two transfer syntaxes are cross-checked on synthetic files. [M1 Part 10 corpus](prereg/dicom-network.md#m1-합성-part-10-말뭉치)
+- KS X 1001 (`ISO 2022 IR 149`) covers 2,350 single 2-byte precomposed Hangul syllables. To exchange syllables outside that range (such as `U+D7A3`), `ISO_IR 192` (UTF-8) is recommended. Character set designations required after delimiters in legacy `PN` values and the two transfer syntaxes are cross-checked on synthetic files. [M1 Part 10 corpus](prereg/dicom-network.md#m1-synthetic-part-10-corpus)
 - Decoding failure does not silently insert replacement characters; it is reported as an error. [CL-50]
 - Corrupted patient names from domestic devices are addressed in a single place in the library. However, if the original character set metadata is missing or wrong, it cannot be resolved automatically without configuration.
 

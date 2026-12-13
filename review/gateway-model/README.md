@@ -31,4 +31,4 @@ Running `python3 -I -m unittest discover -s review/gateway-model` from the repos
 
 Even comment edits change a source file's SHA-256. Use the files at the baseline commit above for historical hash comparisons, and verify current model behavior by replaying the 27 saved paths.
 
-`salus verify` in the subsequent prototype runs the Salus tests specified by `.salproj`. When reviewing this model's state transitions and the §9.17 violation paths, compare the replay command output above against the original raw outputs. [Scope of execution basis in the transition table](../../spec/gateway-transitions.md#실행-근거의-범위)
+`salus verify` in the subsequent prototype runs the Salus tests specified by `.salproj`. When reviewing this model's state transitions and the §9.17 violation paths, compare the replay command output above against the original raw outputs. [Scope of execution basis in the transition table](../../spec/gateway-transitions.md#scope-of-executable-evidence)

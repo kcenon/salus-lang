@@ -2,11 +2,11 @@
 
 > **Language**: **English** | [한국어](tui-architecture.ko.md)
 
-> Before embarking on the GUI foundation ([08 §8.14](08-roadmap.md#814-gui-지원-계획)), this document defines a **deterministic UI model (Display List)** and a **Zero-SOUP terminal runtime (`term::*`)** as a bridge between the v1 reconciliation CLI (`med.ops`) and the long-term GUI.
+> Before embarking on the GUI foundation ([08 §8.14](08-roadmap.md#814-gui-support-plan)), this document defines a **deterministic UI model (Display List)** and a **Zero-SOUP terminal runtime (`term::*`)** as a bridge between the v1 reconciliation CLI (`med.ops`) and the long-term GUI.
 
 ## 1. Purpose and Design Scope
 
-[08 §8.14](08-roadmap.md#814-gui-지원-계획) specifies that v1 product UIs are built outside Salus, while operator interfaces provided directly by Salus (the `med.ops` reconciliation CLI) must adhere to IEC 62304, IEC 62366-1, and PHI display policies. Meanwhile, the long-term GUI foundation requires managing SOUP scope, IME/accessibility/HiDPI, and recording/replaying deterministic Display Lists and input event streams.
+[08 §8.14](08-roadmap.md#814-gui-support-plan) specifies that v1 product UIs are built outside Salus, while operator interfaces provided directly by Salus (the `med.ops` reconciliation CLI) must adhere to IEC 62304, IEC 62366-1, and PHI display policies. Meanwhile, the long-term GUI foundation requires managing SOUP scope, IME/accessibility/HiDPI, and recording/replaying deterministic Display Lists and input event streams.
 
 The TUI (Terminal User Interface) is the minimal precursor stage between these two:
 
@@ -96,11 +96,11 @@ A single `i32` return value absorbs platform-specific escape-sequence difference
 1. **Mandatory Alternate Screen**: `term::open()` always enters the alternate screen (`\x1b[?1049h`) so the original shell screen is preserved on exit and main scrollback pollution is minimized.
 2. **Dual Restoration Path**: Both normal exit (`term::close`) and exception/panic unwind (`~TerminalResource`) execute the same idempotent `restore()` path.
 3. **Signal Safety**: On `SIGINT` or `SIGTERM`, an async-signal-safe flag is set so `read_event` immediately returns `1099` (exit request), or saved `termios` is restored right before abnormal termination.
-4. **Record/Replay Compatibility**: Initially, direct `term::*` calls are rejected under `--record`/`--replay` (`salus_live_task_options`), matching existing `live_io` binary I/O; later, `read_event` sequences will be wired into the external input event stream slot of `.salrec` ([04 §4.4](04-dual-execution.md#44-실행-기록과-재생)) to extend deterministic UI replay.
+4. **Record/Replay Compatibility**: Initially, direct `term::*` calls are rejected under `--record`/`--replay` (`salus_live_task_options`), matching existing `live_io` binary I/O; later, `read_event` sequences will be wired into the external input event stream slot of `.salrec` ([04 §4.4](04-dual-execution.md#445-record-and-replay)) to extend deterministic UI replay.
 
 ## 5. Medical Safety, PHI, and Usability Boundaries
 
-The `med.ops` reconciliation CLI rules in [08 §8.14](08-roadmap.md#814-gui-지원-계획) apply directly to the TUI design:
+The `med.ops` reconciliation CLI rules in [08 §8.14](08-roadmap.md#814-gui-support-plan) apply directly to the TUI design:
 
 1. **PHI Display Boundary**: Screen rendering functions accept `Phi<T>` (or explicitly de-identified/masked summary types) rather than plain text, and audit logs (`trace::audit`) and status bars record only surrogate keys (Accession/Study surrogate IDs).
 2. **Idle Session Lock**: Accumulates timeout (`0`) ticks from `term::read_event`; once idle time exceeds the threshold, immediately clears the entire screen (`\x1b[2J\x1b[H`) and displays only a lock banner.

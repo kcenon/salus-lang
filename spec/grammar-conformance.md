@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](grammar-conformance.ko.md)
 
-Stable clause IDs are assigned to the seven sections of the P0 [design EBNF](grammar.ebnf). The numbers refer to the section headings in that file and remain fixed even if the file is edited. The design parser checks its results against this EBNF. Paths verified in the prototype are read separately and do not claim type checking or product behavior for grammar assigned to the long-term roadmap. At the 2026-11-24 freeze baseline, the last revision that modified the EBNF is `c860935`, with SHA-256 `3fbc764818efc1565ea0d56faa47d8fbf6abbee2eac445d6bf662c72df56dd37`. Following the P0 hazard review, the file was frozen at that same SHA. [Grammar Freeze Decision](../docs/prereg/p0-completion.md) [P0 Phase](../docs/08-roadmap.md#84-p0-상세-책을-따라-하는-첫-단계)
+Stable clause IDs are assigned to the seven sections of the P0 [design EBNF](grammar.ebnf). The numbers refer to the section headings in that file and remain fixed even if the file is edited. The design parser checks its results against this EBNF. Paths verified in the prototype are read separately and do not claim type checking or product behavior for grammar assigned to the long-term roadmap. At the 2026-11-24 freeze baseline, the last revision that modified the EBNF is `c860935`, with SHA-256 `3fbc764818efc1565ea0d56faa47d8fbf6abbee2eac445d6bf662c72df56dd37`. Following the P0 hazard review, the file was frozen at that same SHA. [Grammar Freeze Decision](../docs/prereg/p0-completion.md) [P0 Phase](../docs/08-roadmap.md#84-p0-details-the-first-step-following-the-book)
 
 | Clause ID | EBNF Scope | Conformance Verification and Scope |
 | --- | --- | --- |

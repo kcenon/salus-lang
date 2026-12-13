@@ -2,7 +2,7 @@
 
 > **Language**: **English** | [한국어](g3b-ct-hu.ko.md)
 
-Adopted a minimum of **42 synthetic inputs per approved target with 0 mismatches on each of the two execution paths**, along with the sub-composition, scope, and numerical policy below. [2026-11-24 G0 Delegated Determination](g0-review.md) To catch common-mode errors in medical calculations, each implementation's output is compared directly against pre-determined expected values. Target programs, test data, and adapters are frozen prior to formal P3b execution. The 398-case G2 unit conversion suite is a separate criterion. [G3b Gate](../08-roadmap.md#833-관문) · [G2 Adopted Criteria](m1-unit-oracle.md#g2-최소-사례와-채택-기준)
+Adopted a minimum of **42 synthetic inputs per approved target with 0 mismatches on each of the two execution paths**, along with the sub-composition, scope, and numerical policy below. [2026-11-24 G0 Delegated Determination](g0-review.md) To catch common-mode errors in medical calculations, each implementation's output is compared directly against pre-determined expected values. Target programs, test data, and adapters are frozen prior to formal P3b execution. The 398-case G2 unit conversion suite is a separate criterion. [G3b Gate](../08-roadmap.md#833-gates) · [G2 Adopted Criteria](m1-unit-oracle.md#g2-minimum-cases-and-adoption-criteria)
 
 ## DICOM Basis and Input Boundaries
 
@@ -22,7 +22,7 @@ The oracle accepts extracted metadata, pixel count, and synthetic cell bytes. DI
 | Invalid input | 17 | Rejection classification for storage format/length, missing/malformed/out-of-range coefficients, invalid padding, unit contradictions, and arithmetic overflow |
 | Outside scope | 6 | No HU from this path for Enhanced CT, compressed/Big Endian, localizer, or derived/multi-energy CT even with explicit HU |
 
-The numerical policy converts DS coefficients to binary64 round-to-nearest-even and rounds multiplication and addition separately. The oracle treats mathematical zero in DS as positive zero. Zero slope, nonzero coefficients that underflow to zero in binary64, and non-finite coefficients or results are rejected. Absolute DS exponents up to 400 are accepted in the Python oracle to bound rational arithmetic size. This numerical policy is a project policy set independently of DICOM. On rejection, no previously processed partial pixels are emitted. [Salus Numerical Determinism Design](../02-syntax.md#23-바인딩과-기본-타입)
+The numerical policy converts DS coefficients to binary64 round-to-nearest-even and rounds multiplication and addition separately. The oracle treats mathematical zero in DS as positive zero. Zero slope, nonzero coefficients that underflow to zero in binary64, and non-finite coefficients or results are rejected. Absolute DS exponents up to 400 are accepted in the Python oracle to bound rational arithmetic size. This numerical policy is a project policy set independently of DICOM. On rejection, no previously processed partial pixels are emitted. [Salus Numerical Determinism Design](../02-syntax.md#23-bindings-and-primitive-types)
 
 Case counts are tracked by unique input ID; pixel counts, reruns, and dual-engine observations do not inflate counts. Once product paths for MIR and generated native are ready, compare all 42 cases on both paths for each approved target. Valid cases must match stored value, padding flag, and all binary64 HU bits. Outside-scope and invalid cases must be rejected with the agreed status/reason without emitting fallback values or partial HU. Any omitted test or unobservable case leaves determination incomplete. `kcenon` finalizes formal targets, adapters, status/reason mappings, raw bit extraction, and observation log retention.
 
@@ -39,7 +39,7 @@ All 42 cases matched expected values on macOS arm64 Python 3.9.6. The synthetic 
 
 Copied the same corpus and code to a temporary directory and mutated one behavior at a time: changing `(modulus >> 1)` to `(1 << 15)` so sign is always read from bit 15 broke 4 signed 12–15-bit cases and 1 signed padding case (37/42, exit 1). Replacing `product + intercept` with `float(Fraction.from_float(slope) * stored + Fraction.from_float(intercept))` while keeping the non-finite rejection path broke `binary64-two-rounds` (41/42, exit 1).
 
-Current C-STORE tests cross-check pixel metadata and stored bytes of received DICOM files, and the viewer example shows the planned `measure::sample` interface. [C-STORE Storage Tests](../../tests/dicom/test_store.py) · [Viewer Example](../../examples/viewer_4panel.sal) · [v1 Target](../08-roadmap.md#812-v1의-범위)
+Current C-STORE tests cross-check pixel metadata and stored bytes of received DICOM files, and the viewer example shows the planned `measure::sample` interface. [C-STORE Storage Tests](../../tests/dicom/test_store.py) · [Viewer Example](../../examples/viewer_4panel.sal) · [v1 Target](../08-roadmap.md#812-scope-of-v1)
 
 ## 2026-12-10 Linux x86-64 Dual-Path (MIR & Native) Comparison Results (Issue #25)
 

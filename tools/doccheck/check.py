@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import anchors  # noqa: E402
 import claims  # noqa: E402
 import markers  # noqa: E402
 import scan  # noqa: E402
@@ -38,8 +39,9 @@ def run(root: Path, syntax: bool = False, compiler=None) -> dict:
     lines, snippets, scan_issues = scan.scan(root)
     claim_stats, claim_issues = claims.check(root, lines)
     example_stats, example_issues = markers.check(root, snippets)
-    errors = list(scan_issues) + list(claim_issues) + list(example_issues)
-    result = {"claims": claim_stats, "examples": example_stats}
+    anchor_stats, anchor_issues = anchors.check(root)
+    errors = list(scan_issues) + list(claim_issues) + list(example_issues) + list(anchor_issues)
+    result = {"claims": claim_stats, "examples": example_stats, "anchors": anchor_stats}
     if syntax:
         import design_examples
         result["syntax"], syntax_issues = design_examples.check(root, snippets)
@@ -100,6 +102,8 @@ def print_text(result: dict, show_candidates: bool) -> None:
             print(f"  {_format_candidate(item)}")
     print(_summarize("claims", result["claims"]))
     print(_summarize("examples", result["examples"]))
+    if "anchors" in result:
+        print(_summarize("anchors", result["anchors"]))
     if "syntax" in result:
         stats = result["syntax"]
         print(f"design syntax: {stats['passed']}/{stats['checked']} passed ({stats['grammar']})")

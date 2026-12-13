@@ -4,7 +4,7 @@
 
 G0에서 이 문서의 A01 동등성, 정규화·정지 상태·독립 기대값·장애 대조 규칙을 채택했다. 이후 기능은 해당 단계에서 별도 고정한다. [2026-11-24 G0 위임 판정](g0-review.md)
 
-채택한 A01 비교 범위의 첫 사례는 같은 합성 입원 메시지(ADT A01)를 순서대로 처리한 두 실행이다. 각 실행에서 수집한 ACK, 최종 FHIR Patient, 감사를 비교한다. 수기 관측 파일로 비교 규칙을 시험하고, 로컬 Rust와 Salus의 세 실행기에 같은 입력을 보내 실제 관측을 사례별 기대값과 대조한다. G0에서 위임 판정으로 이 비교 규칙을 채택했다. M2와 Salus MVP가 준비되면 각 구현의 수집기가 같은 형식으로 관측을 내보낸다. [로드맵 8.6](../08-roadmap.md#86-검증-전략)
+채택한 A01 비교 범위의 첫 사례는 같은 합성 입원 메시지(ADT A01)를 순서대로 처리한 두 실행이다. 각 실행에서 수집한 ACK, 최종 FHIR Patient, 감사를 비교한다. 수기 관측 파일로 비교 규칙을 시험하고, 로컬 Rust와 Salus의 세 실행기에 같은 입력을 보내 실제 관측을 사례별 기대값과 대조한다. G0에서 위임 판정으로 이 비교 규칙을 채택했다. M2와 Salus MVP가 준비되면 각 구현의 수집기가 같은 형식으로 관측을 내보낸다. [로드맵 8.6](../08-roadmap.ko.md#86-검증-전략)
 
 ## 실행과 판독
 
@@ -50,7 +50,7 @@ python3 -IB tests/m2/test_rehearsal.py
 
 종료 코드는 위 비교기와 같다. `different`이면 저장한 관측에서 해당 영역을 확인한다. `incomparable`의 `rustc_unavailable`은 빌드 도구 경로, `ack_route`는 응답 수신처와 송신처, `processor_timeout`은 입력 종료를 포함한 사례 전체의 제한 시간(기본 10초), `output_exists`는 결과 파일 경로를 가리킨다. `--timeout`으로 로컬 실행의 제한 시간을 조정할 수 있다.
 
-리허설은 MSH-18이 비어 있는 ASCII 원문에서 합성 식별자 하나를 쓰는 순차 A01, 프로세스 안의 Patient 상태와 감사 전달을 다룬다. 이름은 Patient에 매핑하지 않는다. 재전송 키는 (송신 앱, 송신 시설, 원본 메시지 ID)다. 이미 승인한 키로 다른 원문을 받으면 실행을 종료하고 완결된 관측을 발행하지 않는다. TCP와 FHIR R4 서버를 쓰는 리허설 절차는 아래에 있다. [Rust 처리기](../../review/m2-equivalence/processor.rs) · [실행 수집기](../../review/m2-equivalence/rehearse.py) · [문자셋과 상관 ACK의 시험 경계](m3-mvp-hazards.md#a01-문자셋-경계)
+리허설은 MSH-18이 비어 있는 ASCII 원문에서 합성 식별자 하나를 쓰는 순차 A01, 프로세스 안의 Patient 상태와 감사 전달을 다룬다. 이름은 Patient에 매핑하지 않는다. 재전송 키는 (송신 앱, 송신 시설, 원본 메시지 ID)다. 이미 승인한 키로 다른 원문을 받으면 실행을 종료하고 완결된 관측을 발행하지 않는다. TCP와 FHIR R4 서버를 쓰는 리허설 절차는 아래에 있다. [Rust 처리기](../../review/m2-equivalence/processor.rs) · [실행 수집기](../../review/m2-equivalence/rehearse.py) · [문자셋과 상관 ACK의 시험 경계](m3-mvp-hazards.ko.md#a01-문자셋-경계)
 
 ## Rust와 Salus의 실행 비교
 
@@ -65,11 +65,11 @@ python3 -IB review/m2-equivalence/compare.py "$m2_dir/captures/rust.json" "$m2_d
 python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
 ```
 
-터미널에서 stderr를 볼 수 있는 실행은 인자를 확인한 뒤 합성 시연의 훈련·디버깅 전용 표지를 한 줄 표시한다. stdout은 JSON 보고서 전용이다. stderr를 파이프나 파일로 받는 실행에는 표지를 쓰지 않는다. [시연 표지의 시험과 범위](m3-mvp-hazards.md#a01-시연-시작-표지)
+터미널에서 stderr를 볼 수 있는 실행은 인자를 확인한 뒤 합성 시연의 훈련·디버깅 전용 표지를 한 줄 표시한다. stdout은 JSON 보고서 전용이다. stderr를 파이프나 파일로 받는 실행에는 표지를 쓰지 않는다. [시연 표지의 시험과 범위](m3-mvp-hazards.ko.md#a01-시연-시작-표지)
 
 보고서의 `expected`에는 네 실행과 고정 기대값의 대조 결과가, `against_rust`에는 Rust와 각 Salus 실행 사이의 대조 결과가 들어간다. 일곱 대조가 모두 일치하면 종료 코드는 0이다. 어느 한 대조에서 차이가 나면 1이고, 한 실행이라도 관측이 불완전하면 2다. 네 실행이 같은 잘못된 ACK를 반환하면 `against_rust`의 세 항목이 일치해도 `expected`에서 차이가 검출된다. `--output`은 단일 실행에서는 새 관측 파일, 전체 비교에서는 `rust.json`, `ast.json`, `mir.json`, `native.json`을 담을 새 디렉터리 경로다. [실행기별 검증 시험](../../tests/m2/test_salus.py)
 
-Salus는 세그먼트와 필드를 해석하고, 송신처·원본 ID로 재전송 여부를 판정하고, ACK 원문과 FHIR Patient·감사 JSON을 직접 만든다. Python 어댑터는 원문 한 건마다 같은 Salus 프로그램을 호출한다. 조회와 쓰기는 키·값으로 주고받고, 어댑터는 처리기가 마지막 ACK를 출력하고 정상 종료한 뒤 쓰기와 감사 전달을 함께 반영한다. 처리 중 실패하면 해당 ACK를 보내지 않는다. 기본 파이프 모드는 해당 프로세스의 최종 파일을 관측한다. [Salus 처리기](../../review/m2-equivalence/admission.sal) · [전송·저장 어댑터](../../review/m2-equivalence/salus_transport.py) · [분류기 위해 통제 검증](m3-mvp-hazards.md#salus-a01-분류기-추적)
+Salus는 세그먼트와 필드를 해석하고, 송신처·원본 ID로 재전송 여부를 판정하고, ACK 원문과 FHIR Patient·감사 JSON을 직접 만든다. Python 어댑터는 원문 한 건마다 같은 Salus 프로그램을 호출한다. 조회와 쓰기는 키·값으로 주고받고, 어댑터는 처리기가 마지막 ACK를 출력하고 정상 종료한 뒤 쓰기와 감사 전달을 함께 반영한다. 처리 중 실패하면 해당 ACK를 보내지 않는다. 기본 파이프 모드는 해당 프로세스의 최종 파일을 관측한다. [Salus 처리기](../../review/m2-equivalence/admission.sal) · [전송·저장 어댑터](../../review/m2-equivalence/salus_transport.py) · [분류기 위해 통제 검증](m3-mvp-hazards.ko.md#salus-a01-분류기-추적)
 
 ## TCP와 FHIR R4로 재현하기
 
@@ -99,7 +99,7 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --fhir-base "$m2_base
 
 ## M2 로컬 확정 시작 경합
 
-합성 TCP 리허설에서는 FHIR 내용을 확인한 뒤 `Journal.finish`의 `BEGIN IMMEDIATE`가 SQLite 쓰기 잠금 경합으로 실패하면 상관 `AR`을 반환한다. 연결에 시작 전후 모두 활성 트랜잭션이 없을 때만 이 경우로 분류한다. 준비한 의도와 원격 Patient를 보존하므로 같은 요청이 도착하거나 수신기가 다시 시작할 때 조회 후 확정을 다시 시도한다. 시작 중 경합에는 응답을 받을 요청이 없고 작업은 보류 상태로 남는다. 보류가 남은 채 결과를 수집하면 `not_quiescent`다. COMMIT 단계의 BUSY, 감사 INSERT 무결성 오류, 저널의 다른 실패와 롤백 불확실성에는 이 AR 분류를 적용하지 않는다. [SQLite 트랜잭션](https://www.sqlite.org/lang_transaction.html) · [M3 감사 실패 경계](m3-mvp-hazards.md#a01-로컬-감사-쓰기-실패와-복구)
+합성 TCP 리허설에서는 FHIR 내용을 확인한 뒤 `Journal.finish`의 `BEGIN IMMEDIATE`가 SQLite 쓰기 잠금 경합으로 실패하면 상관 `AR`을 반환한다. 연결에 시작 전후 모두 활성 트랜잭션이 없을 때만 이 경우로 분류한다. 준비한 의도와 원격 Patient를 보존하므로 같은 요청이 도착하거나 수신기가 다시 시작할 때 조회 후 확정을 다시 시도한다. 시작 중 경합에는 응답을 받을 요청이 없고 작업은 보류 상태로 남는다. 보류가 남은 채 결과를 수집하면 `not_quiescent`다. COMMIT 단계의 BUSY, 감사 INSERT 무결성 오류, 저널의 다른 실패와 롤백 불확실성에는 이 AR 분류를 적용하지 않는다. [SQLite 트랜잭션](https://www.sqlite.org/lang_transaction.html) · [M3 감사 실패 경계](m3-mvp-hazards.ko.md#a01-로컬-감사-쓰기-실패와-복구)
 
 Python 3.11 이상은 이 문장의 `sqlite_errorcode`가 기본 코드 `SQLITE_BUSY`와 정확히 같아야 한다. 코드가 없거나 다른 코드면 이 AR로 처리하지 않는다. 코드 속성이 없는 Python 3.9·3.10에서는 같은 문장의 `OperationalError` 인자 하나가 정확히 `database is locked`일 때만 분류한다. 리허설의 SQLite 연결은 기본 잠금 대기 5초를 유지한다. 회귀 시험에서만 `busy_timeout=0`을 써서 읽기·쓰기 경합의 끝을 제어한다. 수집기의 전체 기한·요청별 ACK 기한이 이 대기보다 짧으면 발신자가 AR보다 먼저 시간 초과를 볼 수 있다. 250 ms 적합성 관측에는 넣지 않는다. [Python 3.11 sqlite3 오류 속성](https://docs.python.org/3.11/library/sqlite3.html#sqlite3.Error) · [Python 연결 대기](https://docs.python.org/3.9/library/sqlite3.html#sqlite3.connect) · [SQLite busy_timeout](https://www.sqlite.org/pragma.html#pragma_busy_timeout)
 
@@ -110,7 +110,7 @@ Python 3.11 이상은 이 문장의 `sqlite_errorcode`가 기본 코드 `SQLITE_
 | 도구 | 재현한 범위 | 별도 검증 |
 |---|---|---|
 | MLLP 송신기 | `rehearse.py`가 단일 입원과 재전송·거부 합성 원문을 파이프 또는 TCP로 보낸다. 루프백에서 송신 완료 뒤 상관 ACK의 검증까지 재며, 250 ms 기준과 Linux QEMU 실측은 아래에 남겼다. 네트워크 시험은 분할 프레임, 연결 종료와 재전송도 확인한다. | 실제망·부하·현장 장애 연습, A08·A40·오더 처리의 응답 판정. [루프백 리허설](#루프백-기술-리허설과-채택-기준) · [Linux 실측](#linux-x86-64-qemu-재측정) |
-| 모달리티 SCU | 기존 합성 CT를 보내는 시험 SCU와 보관본 대조를 재사용한다. 지정 `kcenon/dcmtk-docker`와의 기존 루프백 기록은 양방향 C-ECHO 6건과 C-STORE 12건이다. | G3b의 외부 구현 두 가지 이상과의 상호운용, 제품의 게이트웨이 상태·장애 경계. [DCMTK 기록과 시험 범위](dicom-network.md#p3b-시제품-결과) |
+| 모달리티 SCU | 기존 합성 CT를 보내는 시험 SCU와 보관본 대조를 재사용한다. 지정 `kcenon/dcmtk-docker`와의 기존 루프백 기록은 양방향 C-ECHO 6건과 C-STORE 12건이다. | G3b의 외부 구현 두 가지 이상과의 상호운용, 제품의 게이트웨이 상태·장애 경계. [DCMTK 기록과 시험 범위](dicom-network.ko.md#p3b-시제품-결과) |
 | FHIR 목 서버 | 로컬 HTTP Patient 저장소가 현재 자원과 성공한 쓰기의 버전별 사본을 같은 잠금에서 확정한다. 대기 중인 요청은 다른 요청의 저장을 막지 않는다. 실제 `GET Patient/{id}`와 `GET Patient/{id}/_history`로 내용과 판을 읽는다. | 모의 이력은 시험 중 실제 커밋만 기록하며 영속 서버의 복구, 전체 FHIR REST 적합성 및 M4의 영상 전이 비교는 별도다. [목 서버와 시험](../../tests/m2/test_network.py) |
 
 Rust와 Salus MIR의 실제 A01 워커에 같은 합성 원문을 보낸 두 시험은 공용 TCP 수신기·SQLite·FHIR 클라이언트를 쓴다. 첫 시험은 Patient 판 1을 저장한 뒤 HTTP 응답만 끊는다. 두 워커 모두 상관 `AR` ACK를 반환하고, HTTP 재조회에서는 기대한 Patient와 이력 판 1이 보인다. 같은 원문을 두 번 더 보내면 동일한 상관 `AA`로 끝나고 Patient 내용·판 1과 등록 감사 1건을 확인한다.
@@ -381,4 +381,4 @@ Claude Opus(`claude-opus-5-5`)에 SQLite 저널과 프로세스 강제 종료 �
 
 ## 후속 세션에서 결과 읽기
 
-일상 회귀는 `python3 -IB tools/verify.py --full --json`의 `m2-live`, `m2-salus`, `m2-network`, `m2-restart` 단계로 확인한다. HAPI FHIR 실서버에서 관측을 새로 만들 때는 위 절의 `--fhir-base`와 서버 버전을 기록한다. 공개 입력 8건, ACK·Patient·감사의 고정 기대값과 재시작 위치는 당시 리허설 조건을 유지한다. [전체 회귀와 종료 코드](../usage.md#한-번에-검증하기)
+일상 회귀는 `python3 -IB tools/verify.py --full --json`의 `m2-live`, `m2-salus`, `m2-network`, `m2-restart` 단계로 확인한다. HAPI FHIR 실서버에서 관측을 새로 만들 때는 위 절의 `--fhir-base`와 서버 버전을 기록한다. 공개 입력 8건, ACK·Patient·감사의 고정 기대값과 재시작 위치는 당시 리허설 조건을 유지한다. [전체 회귀와 종료 코드](../usage.ko.md#한-번에-검증하기)

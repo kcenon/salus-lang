@@ -4,7 +4,7 @@
 
 > Expands the contract of [05](../docs/05-network-hl7.md) 5.8 into a state × event matrix. G3b ③, ⑧, and ⑪ tests, equivalence comparisons with M4 ([08](../docs/08-roadmap.md) 8.6), and the small model of the transition table (08 8.6) use this table as their baseline. Any discrepancy between 05 5.8 and this table is a defect; until resolved, follow the more conservative (holding) behavior.
 >
-> - First edition: 2026-11-17 ([09](../docs/09-conservative-review.md) §9.14). On the same day, §9.15 incorporated archive content conflicts and re-decision of human-assigned links; §9.16 incorporated unknown archived content (Unarchivable) and registration with 0 or multiple orders; §9.17 incorporated query classification, discarding Withdrawn jobs that retain originals, and patient versions. Findings were not closed in this initial edition. The current closure procedure follows [08 8.3.3](../docs/08-roadmap.md#833-관문).
+> - First edition: 2026-11-17 ([09](../docs/09-conservative-review.md) §9.14). On the same day, §9.15 incorporated archive content conflicts and re-decision of human-assigned links; §9.16 incorporated unknown archived content (Unarchivable) and registration with 0 or multiple orders; §9.17 incorporated query classification, discarding Withdrawn jobs that retain originals, and patient versions. Findings were not closed in this initial edition. The current closure procedure follows [08 8.3.3](../docs/08-roadmap.md#833-gates).
 > - State names follow the table in 05 5.8. "Initiation" is the commit of the pre-initiation check transaction (pre-archive check or pre-registration check).
 
 ## 1. Events
@@ -189,4 +189,4 @@ Lower bounds on exploration scope and model authorship are specified in 08 8.6. 
 
 ## Scope of Executable Evidence
 
-When reviewing this transition table, inspect both the saved violation traces and the model version that replayed them. The A01 receiver restart rehearsal is a separate observation covering Patient, ACK, and audit. Because the two artifacts have different states and events, P3b acceptance must directly verify the archive, registration, and correction outcomes specified in this table. [Gateway Model Reproduction](../review/gateway-model/README.md) · [A01 Restart Test](../docs/prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+When reviewing this transition table, inspect both the saved violation traces and the model version that replayed them. The A01 receiver restart rehearsal is a separate observation covering Patient, ACK, and audit. Because the two artifacts have different states and events, P3b acceptance must directly verify the archive, registration, and correction outcomes specified in this table. [Gateway Model Reproduction](../review/gateway-model/README.md) · [A01 Restart Test](../docs/prereg/m2-a01-equivalence.md#receiver-restart-and-replay)

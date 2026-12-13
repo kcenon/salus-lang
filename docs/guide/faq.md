@@ -24,15 +24,15 @@ It may be used for learning, evaluation, and language experimentation, with synt
 
 ### When will v1 be released?
 
-There is no schedule. Timelines will be estimated only after measuring actual development velocity at Gate G1. Reaching v1 requires completing P0–P3b and P5; the project is currently in the second of those phases. [Roadmap Summary](status.md#로드맵)
+There is no schedule. Timelines will be estimated only after measuring actual development velocity at Gate G1. Reaching v1 requires completing P0–P3b and P5; the project is currently in the second of those phases. [Roadmap Summary](status.md#roadmap)
 
 ### Could the project be discontinued?
 
-Yes — though not for lack of participant observations. Gate G1 decides whether to continue investing in the language track. A participant comparison experiment against Rust (with unit libraries and lints) was originally preregistered to measure diagnostic value, but because recruiting participants for a solo project is impractical, that experiment was removed from G1's criteria on 2026-12-06. G1 is instead decided by remaining schedule estimates, alternative comparisons, and development process; if the schedule exceeds acceptable bounds and the alternative comparison argues against continuing, the language track will stop. If a participant experiment is run later and fails to meet the hypothesis, it will also stop. Repeated failure to pass the same gate remains a stop criterion as well. Even if the language track stops, the medical testing assets (Track M: conformance corpus, oracle, reference implementation) will be wrapped up for use from other languages. Participant observations currently stand at 0, and the claim that the new language's diagnostics are easier to read has not been validated with human subjects. [G1 Decision Rules](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나)
+Yes — though not for lack of participant observations. Gate G1 decides whether to continue investing in the language track. A participant comparison experiment against Rust (with unit libraries and lints) was originally preregistered to measure diagnostic value, but because recruiting participants for a solo project is impractical, that experiment was removed from G1's criteria on 2026-12-06. G1 is instead decided by remaining schedule estimates, alternative comparisons, and development process; if the schedule exceeds acceptable bounds and the alternative comparison argues against continuing, the language track will stop. If a participant experiment is run later and fails to meet the hypothesis, it will also stop. Repeated failure to pass the same gate remains a stop criterion as well. Even if the language track stops, the medical testing assets (Track M: conformance corpus, oracle, reference implementation) will be wrapped up for use from other languages. Participant observations currently stand at 0, and the claim that the new language's diagnostics are easier to read has not been validated with human subjects. [G1 Decision Rules](../08-roadmap.md#88-alternative-review-must-it-be-a-new-language)
 
 ### Why build a new language instead of using Rust or C++?
 
-The roadmap acknowledges that adding libraries and lints to existing languages achieves a large portion of the goal. Three things are proposed as unique value of a new language: handling units, coordinate frames, and PHI at the syntax and diagnostic level; making semantic equivalence between interpreter and native execution a design principle; and having the compiler understand safety classes, traceability, and SBOMs. Whether the first actually helps developers is a **hypothesis**. It was preregistered for a participant experiment, removed as a G1 condition as of 2026-12-06, and remains unverified with human subjects. [Alternative Review](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나) · [Guide for C++ and Rust Developers](from-cpp-rust.md)
+The roadmap acknowledges that adding libraries and lints to existing languages achieves a large portion of the goal. Three things are proposed as unique value of a new language: handling units, coordinate frames, and PHI at the syntax and diagnostic level; making semantic equivalence between interpreter and native execution a design principle; and having the compiler understand safety classes, traceability, and SBOMs. Whether the first actually helps developers is a **hypothesis**. It was preregistered for a participant experiment, removed as a G1 condition as of 2026-12-06, and remains unverified with human subjects. [Alternative Review](../08-roadmap.md#88-alternative-review-must-it-be-a-new-language) · [Guide for C++ and Rust Developers](from-cpp-rust.md)
 
 ### Something is in the docs, but it does not run. Why?
 
@@ -50,7 +50,7 @@ There is no license file in the repository (as of 2026-11-26). Redistribution an
 
 ### What platforms are supported?
 
-Tested environments are macOS arm64 and Linux x86-64. The planned official product target is Linux x86-64 only, while macOS arm64 is used for development. Windows has not been tested. [Prerequisites](getting-started.md#준비물)
+Tested environments are macOS arm64 and Linux x86-64. The planned official product target is Linux x86-64 only, while macOS arm64 is used for development. Windows has not been tested. [Prerequisites](getting-started.md#prerequisites)
 
 ### Is `clang++` strictly required?
 
@@ -58,7 +58,7 @@ Any C++20 compiler (`clang++` or `g++`) can build the `salus` prototype itself. 
 
 ### Are there installers or packages?
 
-No. Build directly from the repository with `make -C compiler/prototype` and run `compiler/prototype/build/salus`. The VS Code extension is also packaged as a VSIX from the repository. [Building](getting-started.md#빌드하기) · [Using in VS Code](getting-started.md#vs-code에서-쓰기)
+No. Build directly from the repository with `make -C compiler/prototype` and run `compiler/prototype/build/salus`. The VS Code extension is also packaged as a VSIX from the repository. [Building](getting-started.md#building) · [Using in VS Code](getting-started.md#using-vs-code)
 
 ### How do I verify my installation works?
 
@@ -72,27 +72,27 @@ Only a VS Code extension exists. In other editors, run `salus check --max-errors
 
 ### Why is `7 / 2` equal to 3.5?
 
-Untyped numeric literals default to `f64`. When you want integer division, establish an `i32` context with a type annotation such as `let n: i32 = 7;`. The `E_TYPE` diagnostic `operator … needs two i32 operands … got f64 and i32` has the same cause. [Integers and Floats](language.md#정수와-실수)
+Untyped numeric literals default to `f64`. When you want integer division, establish an `i32` context with a type annotation such as `let n: i32 = 7;`. The `E_TYPE` diagnostic `operator … needs two i32 operands … got f64 and i32` has the same cause. [Integers and Floats](language.md#integers-and-floats)
 
 ### Why does Salus not convert `mg` and `g` automatically?
 
-So that the conversion direction is explicit in code. Automatic conversion is convenient, but hides the resulting unit and precision from the reader. Write the conversion explicitly on one side, such as `0.75[g] as f64[mg]`. [Unit Quantities](safety.md#단위가-있는-수량)
+So that the conversion direction is explicit in code. Automatic conversion is convenient, but hides the resulting unit and precision from the reader. Write the conversion explicitly on one side, such as `0.75[g] as f64[mg]`. [Unit Quantities](safety.md#quantities-with-units)
 
 ### Can the remainder operator `%` be used on floats?
 
-No. `%` applies only to two unitless `i32` operands. The sign follows the left operand (`-7 % 3` is `-1`), and dividing by 0 halts with `E_RUNTIME`, just like `/`. Using `%` on `f64` or unit quantities produces `E_TYPE` or `E_UNIT`. Floating-point remainder is not specified by the design, so the prototype rejects it. [Integers and Floats](language.md#정수와-실수)
+No. `%` applies only to two unitless `i32` operands. The sign follows the left operand (`-7 % 3` is `-1`), and dividing by 0 halts with `E_RUNTIME`, just like `/`. Using `%` on `f64` or unit quantities produces `E_TYPE` or `E_UNIT`. Floating-point remainder is not specified by the design, so the prototype rejects it. [Integers and Floats](language.md#integers-and-floats)
 
 ### How do I parse a string into a number?
 
-There is no built-in string-to-number parser yet. For now, accept code strings as input and map them to values with `match`. The [Tutorial](tutorial.md#4단계-입력을-읽고-테스트-붙이기) uses this approach.
+There is no built-in string-to-number parser yet. For now, accept code strings as input and map them to values with `match`. The [Tutorial](tutorial.md#step-4-reading-input-and-adding-tests) uses this approach.
 
 ### Passing a struct triggered `E_MOVE`.
 
-Structs move ownership when passed as arguments or assigned to another binding. For read-only access, declare the parameter as `&T` and borrow with `&value`. Alternatively, have the function take the value and return it back. [Ownership and Moves](safety.md#소유권과-이동)
+Structs move ownership when passed as arguments or assigned to another binding. For read-only access, declare the parameter as `&T` and borrow with `&value`. Alternatively, have the function take the value and return it back. [Ownership and Moves](safety.md#ownership-and-move)
 
 ### I cannot use outer variables inside a closure.
 
-`|x| …` closures and local functions do not capture outer local variables (`E_BORROW`). Pass needed values as parameters, or transfer ownership into the closure with `move |x| …`. [Closures](language.md#값을-소유하는-클로저와-파이프)
+`|x| …` closures and local functions do not capture outer local variables (`E_BORROW`). Pass needed values as parameters, or transfer ownership into the closure with `move |x| …`. [Closures](language.md#capturing-closures-and-pipes)
 
 ### `check` passed, but `build` or `run --engine mir` failed with `E_MIR`.
 
@@ -104,7 +104,7 @@ When `main() -> Result<void>` returns `Err`, it prints only the fixed line `salu
 
 ### When should I use panics versus `Result`?
 
-Return `Result` for failures the caller can handle (invalid input, out-of-range values). Panic for situations representing program bugs (contract violations, out-of-bounds indices, overflow). Panics cannot be caught to continue execution. [Panics](safety.md#패닉-계속할-수-없는-오류)
+Return `Result` for failures the caller can handle (invalid input, out-of-range values). Panic for situations representing program bugs (contract violations, out-of-bounds indices, overflow). Panics cannot be caught to continue execution. [Panics](safety.md#panics-unrecoverable-errors)
 
 ## Medical Features
 
@@ -117,15 +117,15 @@ No product libraries exist yet. The `med.hl7`, `med.fhir`, and `med.pacs` exampl
 
 ### Does wrapping data in `Phi` keep patient information secure?
 
-No. `Phi` prevents **accidental** explicit flow of protected values into stdout, logs, and string interpolation at compile time. It is not a security boundary against intentional exfiltration, memory dumps, or external observation. `reveal`, which logs authorized access to the audit stream, is not implemented yet either. [Protected Values](safety.md#보호-값phi)
+No. `Phi` prevents **accidental** explicit flow of protected values into stdout, logs, and string interpolation at compile time. It is not a security boundary against intentional exfiltration, memory dumps, or external observation. `reveal`, which logs authorized access to the audit stream, is not implemented yet either. [Protected Values](safety.md#protected-values-phi)
 
 ### If `loinc!("2345-7")` compiles, is it a valid code?
 
-It means the syntax and Mod 10 check digit are valid. It does not check whether the code actually exists in the terminology or is active in the current release. [Code Systems](safety.md#코드-체계)
+It means the syntax and Mod 10 check digit are valid. It does not check whether the code actually exists in the terminology or is active in the current release. [Code Systems](safety.md#code-systems)
 
 ### Should range types use clinical normal ranges?
 
-No. Set the bounds to the **range the device can produce**. Narrowing to clinical normal ranges would reject genuinely critical measurements. [Range Types](safety.md#범위를-가진-타입)
+No. Set the bounds to the **range the device can produce**. Narrowing to clinical normal ranges would reject genuinely critical measurements. [Range Types](safety.md#range-types)
 
 ### Does Salus satisfy standards like IEC 62304?
 
@@ -139,7 +139,7 @@ No. Recording files are encrypted, but `--embed-input` embeds the raw consumed i
 
 ### There are three execution engines — which one should I use?
 
-`salus run` (AST) is fastest for day-to-day runs. The debugger and execution recording run on the MIR interpreter. `salus build` produces a standalone executable that runs without source files. Before committing, run `salus test --engines=both` to verify all three agree. [Choosing an Execution Mode](tools.md#실행-방식-고르기)
+`salus run` (AST) is fastest for day-to-day runs. The debugger and execution recording run on the MIR interpreter. `salus build` produces a standalone executable that runs without source files. Before committing, run `salus test --engines=both` to verify all three agree. [Choosing an Execution Mode](tools.md#choosing-an-execution-mode)
 
 ### I got `E_TEST_DIFF`. Is my code wrong?
 
@@ -151,15 +151,15 @@ Usually not. It means the same test produced different results across the three 
 
 ### How is the compiler/runtime itself tested?
 
-`python3 tools/verify.py --full` runs the unit, CLI, documentation, and three-engine comparison suites in sequence. In addition, there are line/branch coverage for the implementation source (`tools/coverage.py`), mutation testing (`tools/mutate.py`) that injects faults to check test sensitivity, and acceptance scenarios (`tools/acceptance.py`) that exercise hazard control statements clause by clause and flag clauses lacking execution evidence. `tools/quality.py` collects these results into one table with provenance. [Testing the Implementation](../08-roadmap.md#처리계-자체의-시험)
+`python3 tools/verify.py --full` runs the unit, CLI, documentation, and three-engine comparison suites in sequence. In addition, there are line/branch coverage for the implementation source (`tools/coverage.py`), mutation testing (`tools/mutate.py`) that injects faults to check test sensitivity, and acceptance scenarios (`tools/acceptance.py`) that exercise hazard control statements clause by clause and flag clauses lacking execution evidence. `tools/quality.py` collects these results into one table with provenance. [Testing the Implementation](../08-roadmap.md#testing-the-implementation-itself)
 
 ### Running mutation tests triggers macOS crash reports.
 
-Those reports are generated by macOS when a deliberately mutated copy of the compiler/runtime crashes with SIGSEGV or SIGABRT under `tools/mutate.py`. That is expected behavior for the mutation tool and does not affect mutation verdicts. Instructions for disabling the crash dialog are in [Usage](../usage.md#처리계-소스에-변이-넣어-보기). If a crash report appears during tests outside the mutation tool, it may be a bug in the implementation or test suite — report it following "I found a bug or documentation error" below.
+Those reports are generated by macOS when a deliberately mutated copy of the compiler/runtime crashes with SIGSEGV or SIGABRT under `tools/mutate.py`. That is expected behavior for the mutation tool and does not affect mutation verdicts. Instructions for disabling the crash dialog are in [Usage](../usage.md#running-mutation-testing-on-toolchain-sources). If a crash report appears during tests outside the mutation tool, it may be a bug in the implementation or test suite — report it following "I found a bug or documentation error" below.
 
 ### Can I ask an AI to write Salus code?
 
-Yes. Because there is very little training data for Salus, include the module declaration, function signatures (with types and units), and boundary conditions in your prompt. Check the output with `salus check --library` and run boundary tests with `--engines=both`. Attaching the [Quick Reference](cheatsheet.md) to the prompt also helps. [Delegating Code to an AI](tools.md#ai에게-코드를-맡길-때)
+Yes. Because there is very little training data for Salus, include the module declaration, function signatures (with types and units), and boundary conditions in your prompt. Check the output with `salus check --library` and run boundary tests with `--engines=both`. Attaching the [Quick Reference](cheatsheet.md) to the prompt also helps. [Delegating Code to an AI](tools.md#delegating-code-to-ai)
 
 ## Reporting Problems
 
@@ -173,7 +173,7 @@ Report it to the repository owner with the following information:
 4. Exact command run, actual output, and expected output
 5. If executors disagree, the output of each of `salus run`, `salus run --engine mir`, and the built executable
 
-When committed behavior diverges from the specification, claims register, or documented expectations, it is logged with a numbered entry in the [Anomaly List](../anomalies.md) with severity and status (Open, Pending Verification, Closed, Environment Limited). The workflow is described in [Roadmap: Defects and Change Handling](../08-roadmap.md#결함과-변경의-처리).
+When committed behavior diverges from the specification, claims register, or documented expectations, it is logged with a numbered entry in the [Anomaly List](../anomalies.md) with severity and status (Open, Pending Verification, Closed, Environment Limited). The workflow is described in [Roadmap: Defects and Change Handling](../08-roadmap.md#handling-defects-and-changes).
 
 ### I want to edit the guide.
 

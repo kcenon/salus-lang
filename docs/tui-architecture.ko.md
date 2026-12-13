@@ -2,11 +2,11 @@
 
 > **언어**: [English](tui-architecture.md) | **한국어**
 
-> GUI 기반([08 §8.14](08-roadmap.md#814-gui-지원-계획))에 착수하기 전에, v1 조정 CLI(`med.ops`)와 장기 GUI 사이의 교량으로 **결정적 UI 모델(Display List)**과 **Zero-SOUP 터미널 런타임(`term::*`)**을 정의한다.
+> GUI 기반([08 §8.14](08-roadmap.ko.md#814-gui-지원-계획))에 착수하기 전에, v1 조정 CLI(`med.ops`)와 장기 GUI 사이의 교량으로 **결정적 UI 모델(Display List)**과 **Zero-SOUP 터미널 런타임(`term::*`)**을 정의한다.
 
 ## 1. 목적과 설계 범위
 
-[08 §8.14](08-roadmap.md#814-gui-지원-계획)는 v1 제품 화면을 Salus 밖에서 만들되, Salus가 직접 제공하는 운영자 인터페이스(`med.ops` 조정 CLI)에는 IEC 62304·IEC 62366-1과 PHI 표시 정책을 적용하도록 정한다. 한편 장기 GUI 기반은 SOUP 규모, IME·접근성·HiDPI, 그리고 결정적 표시 목록(Display List)과 입력 이벤트 스트림의 기록·재생을 요구한다.
+[08 §8.14](08-roadmap.ko.md#814-gui-지원-계획)는 v1 제품 화면을 Salus 밖에서 만들되, Salus가 직접 제공하는 운영자 인터페이스(`med.ops` 조정 CLI)에는 IEC 62304·IEC 62366-1과 PHI 표시 정책을 적용하도록 정한다. 한편 장기 GUI 기반은 SOUP 규모, IME·접근성·HiDPI, 그리고 결정적 표시 목록(Display List)과 입력 이벤트 스트림의 기록·재생을 요구한다.
 
 TUI(Terminal User Interface)는 이 둘 사이의 최소 선행 단계다.
 
@@ -96,11 +96,11 @@ Salus TUI는 **결정적 UI 모델 계층**과 **얇은 터미널 백엔드 계�
 1. **대체 화면 강제**: `term::open()`은 항상 대체 화면(`\x1b[?1049h`)으로 진입해 종료 시 본래 셸 화면을 보존하고 메인 스크롤백 오염을 최소화한다.
 2. **이중 원복 경로**: 정상 종료(`term::close`)와 예외·패닉 언와인드(`~TerminalResource`) 모두 동일한 idempotent `restore()` 경로를 탄다.
 3. **시그널 안전성**: `SIGINT`·`SIGTERM` 수신 시 비동기 시그널 안전한 플래그를 세워 `read_event`가 즉시 `1099`(종료 요청)를 반환하게 하거나, 비정상 종료 직전 저장해 둔 `termios`를 복구한다.
-4. **기록·재생 호환성**: 초기 단계에서는 기존 `live_io` 바이너리 I/O와 동일하게 `--record`/`--replay`에서 `term::*` 직접 호출을 거부하되(`salus_live_task_options`), 추후 `.salrec`의 외부 입력 이벤트 스트림 자리([04 §4.4](04-dual-execution.md#44-실행-기록과-재생))에 `read_event` 시퀀스를 연결해 UI 결정적 재생으로 확장한다.
+4. **기록·재생 호환성**: 초기 단계에서는 기존 `live_io` 바이너리 I/O와 동일하게 `--record`/`--replay`에서 `term::*` 직접 호출을 거부하되(`salus_live_task_options`), 추후 `.salrec`의 외부 입력 이벤트 스트림 자리([04 §4.4](04-dual-execution.ko.md#445-기록과-재생))에 `read_event` 시퀀스를 연결해 UI 결정적 재생으로 확장한다.
 
 ## 5. 의료 안전·PHI·사용적합성 경계
 
-[08 §8.14](08-roadmap.md#814-gui-지원-계획)의 `med.ops` 조정 CLI 규칙을 TUI 설계에 그대로 적용한다.
+[08 §8.14](08-roadmap.ko.md#814-gui-지원-계획)의 `med.ops` 조정 CLI 규칙을 TUI 설계에 그대로 적용한다.
 
 1. **PHI 표시 경계**: 화면 렌더링 함수는 평문이 아닌 `Phi<T>`(또는 명시적 비식별화/마스킹을 거친 요약 타입)를 입력으로 받으며, 감사 로그(`trace::audit`)와 상태 표시줄에는 대리 키(Accession/Study 대리 ID)만 기록한다.
 2. **유휴 세션 잠금**: `term::read_event`의 타임아웃(`0`) 틱을 누적해 유휴 시간이 임계값을 넘으면 즉시 화면 전체를 지우고(`\x1b[2J\x1b[H`) 잠금 배너만 표시한다.

@@ -130,5 +130,5 @@ This glossary collects terms used across the repository's documentation, ordered
 ## Where to Look Next
 
 - Meanings of diagnostic codes: [Resolving Diagnostics](diagnostics.md)
-- Phase and gate pass criteria: [Roadmap 8.3](../08-roadmap.md#83-두-트랙-단계-관문)
+- Phase and gate pass criteria: [Roadmap 8.3](../08-roadmap.md#83-dual-tracks-phases-and-gates)
 - Claim status rules: [Claims Register](../../spec/claims.md)

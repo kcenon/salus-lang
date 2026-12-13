@@ -210,7 +210,7 @@ salus> :quit
 | `:trace on` / `:trace off` | Toggles task schedule event output |
 | `:help`, `:quit` | Shows help or exits |
 
-Inputs with type or ownership errors are not executed. String and protected-value results are displayed as `<masked>`. `salus repl --engine native module.sal` compiles functions to native code before calling them and lets you replace function bodies with `:reload`. [Native REPL hot reload](../usage.md#네이티브-repl에서-함수-본문-교체하기)
+Inputs with type or ownership errors are not executed. String and protected-value results are displayed as `<masked>`. `salus repl --engine native module.sal` compiles functions to native code before calling them and lets you replace function bodies with `:reload`. [Native REPL hot reload](../usage.md#hot-reloading-function-bodies-in-the-native-repl)
 
 ## Delegating Code to AI
 
@@ -220,4 +220,4 @@ When asking an AI to write a Salus function, provide three things:
 2. The function signature: parameter and return types and units
 3. Boundary conditions: whether endpoints are inclusive and how empty input should be handled
 
-Check the generated code first with `salus check --library`, then add `#[test]` cases covering boundary values and run `salus test --engines=both`. Prompt examples and measured results are in [Usage](../usage.md#ai에-salus-함수-작성을-맡기기).
+Check the generated code first with `salus check --library`, then add `#[test]` cases covering boundary values and run `salus test --engines=both`. Prompt examples and measured results are in [Usage](../usage.md#delegating-salus-function-authoring-to-ai).

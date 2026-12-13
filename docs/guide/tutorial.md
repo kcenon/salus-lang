@@ -362,7 +362,7 @@ breakpoint on line 36
 | Print the maximum accepted rate at the end | Optional `PumpRate?` with `??`, or a `var` with comparisons |
 | Group bag and pace into an `Order` struct and pass `plan(&order)` | [Structs](language.md#structs), [Borrowing](safety.md#borrowing) |
 | Move the lookup tables to `pump/tables.sal` | [Splitting Across Files](language.md#splitting-across-files): `export fn` and `import pump.tables;` |
-| Record a failing run and inspect it later | `salus run --record`, `salus replay --debug`. [Execution Recording](debugging.md#실행-기록과-재생) |
+| Record a failing run and inspect it later | `salus run --record`, `salus replay --debug`. [Execution Recording](debugging.md#recording-and-replay) |
 
 ## Features Used in This Tutorial
 
