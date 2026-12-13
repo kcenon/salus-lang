@@ -465,8 +465,9 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
             return "";
         }
         buf.resize(static_cast<std::size_t>(n));
-        slot->read_buf = std::move(buf);
-        return slot->read_buf.c_str();
+        static thread_local std::string tls_read_buf;
+        tls_read_buf = std::move(buf);
+        return tls_read_buf.c_str();
     } catch (...) {
         return "";
     }
@@ -475,7 +476,10 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
 const char* salus_rt_tls_protocol_version(int32_t stream_handle) {
     auto slot = lookup_tls(stream_handle);
     if (!slot || slot->is_listener) return "";
-    return slot->version_buf.c_str();
+    std::lock_guard<std::mutex> lock(slot->mu);
+    static thread_local std::string tls_ver_buf;
+    tls_ver_buf = slot->version_buf;
+    return tls_ver_buf.c_str();
 }
 
 int32_t salus_rt_tls_close(int32_t handle) {
@@ -597,7 +601,9 @@ int32_t salus_rt_http_response_status(int32_t resp_handle) {
 const char* salus_rt_http_response_body(int32_t resp_handle) {
     auto slot = lookup_resp(resp_handle);
     if (!slot) return "";
-    return slot->body.c_str();
+    static thread_local std::string tls_body_buf;
+    tls_body_buf = slot->body;
+    return tls_body_buf.c_str();
 }
 
 int32_t salus_rt_http_response_close(int32_t resp_handle) {

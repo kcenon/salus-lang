@@ -172,8 +172,9 @@ const char* salus_rt_dicom_get_tag(int32_t handle, const char* tag_hex) {
     if (!parse_tag_hex(tag_hex, tag)) return "";
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
-        slot->last_val = slot->ds.get_string(tag, "");
-        return slot->last_val.c_str();
+        static thread_local std::string tls_val;
+        tls_val = slot->ds.get_string(tag, "");
+        return tls_val.c_str();
     } catch (...) {
         return "";
     }
@@ -244,24 +245,52 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
         std::lock_guard<std::mutex> lock(slot->mu);
         using kcenon::pacs::core::dicom_tag;
         using kcenon::pacs::encoding::vr_type;
-        slot->ds.set_string(dicom_tag{0x0010, 0x0010}, vr_type::PN, "ANONYMIZED");
-        slot->ds.set_string(dicom_tag{0x0010, 0x0020}, vr_type::LO, "ANON-ID");
-        slot->ds.set_string(dicom_tag{0x0010, 0x0030}, vr_type::DA, "");
-        slot->ds.set_string(dicom_tag{0x0010, 0x0040}, vr_type::CS, "");
-        slot->ds.set_string(dicom_tag{0x0010, 0x1000}, vr_type::LO, "");
-        slot->ds.set_string(dicom_tag{0x0010, 0x1001}, vr_type::PN, "");
-        slot->ds.set_string(dicom_tag{0x0010, 0x1010}, vr_type::AS, "");
-        slot->ds.set_string(dicom_tag{0x0010, 0x1040}, vr_type::LO, "");
-        slot->ds.set_string(dicom_tag{0x0010, 0x2154}, vr_type::SH, "");
-        slot->ds.set_string(dicom_tag{0x0008, 0x0050}, vr_type::SH, "");
-        slot->ds.set_string(dicom_tag{0x0008, 0x0080}, vr_type::LO, "");
-        slot->ds.set_string(dicom_tag{0x0008, 0x0081}, vr_type::ST, "");
-        slot->ds.set_string(dicom_tag{0x0008, 0x0090}, vr_type::PN, "");
-        slot->ds.set_string(dicom_tag{0x0008, 0x1048}, vr_type::PN, "");
-        slot->ds.set_string(dicom_tag{0x0008, 0x1050}, vr_type::PN, "");
-        slot->ds.set_string(dicom_tag{0x0008, 0x1070}, vr_type::PN, "");
-        slot->ds.set_string(dicom_tag{0x0012, 0x0062}, vr_type::CS, "NO");
-        slot->ds.set_string(dicom_tag{0x0012, 0x0063}, vr_type::LO, "SALUS-DEID-BASIC-SUBSET");
+        // Fail closed on Burned-In Annotation (0028,0301 == "YES").
+        if (slot->ds.get_string(dicom_tag{0x0028, 0x0301}, "") == "YES") {
+            return SALUS_PACS_ERR_INVALID;
+        }
+        // Build a strict allow-listed clean dataset so no unlisted PHI, private tags,
+        // 50xx curves, or 60xx overlays can survive de-identification.
+        kcenon::pacs::core::dicom_dataset clean;
+        const auto copy_if_present = [&](uint16_t g, uint16_t e, vr_type vr) {
+            const std::string v = slot->ds.get_string(dicom_tag{g, e}, "");
+            if (!v.empty()) clean.set_string(dicom_tag{g, e}, vr, v);
+        };
+        copy_if_present(0x0008, 0x0005, vr_type::CS); // SpecificCharacterSet
+        copy_if_present(0x0008, 0x0008, vr_type::CS); // ImageType
+        copy_if_present(0x0008, 0x0016, vr_type::UI); // SOPClassUID
+        copy_if_present(0x0008, 0x0060, vr_type::CS); // Modality
+        copy_if_present(0x0008, 0x0064, vr_type::CS); // ConversionType
+        copy_if_present(0x0018, 0x0015, vr_type::CS); // BodyPartExamined
+        copy_if_present(0x0018, 0x0050, vr_type::DS); // SliceThickness
+        copy_if_present(0x0018, 0x0060, vr_type::DS); // KVP
+        copy_if_present(0x0018, 0x0088, vr_type::DS); // SpacingBetweenSlices
+        copy_if_present(0x0020, 0x0011, vr_type::IS); // SeriesNumber
+        copy_if_present(0x0020, 0x0013, vr_type::IS); // InstanceNumber
+        copy_if_present(0x0020, 0x0032, vr_type::DS); // ImagePositionPatient
+        copy_if_present(0x0020, 0x0037, vr_type::DS); // ImageOrientationPatient
+        copy_if_present(0x0020, 0x1041, vr_type::DS); // SliceLocation
+        copy_if_present(0x0028, 0x0002, vr_type::US); // SamplesPerPixel
+        copy_if_present(0x0028, 0x0004, vr_type::CS); // PhotometricInterpretation
+        copy_if_present(0x0028, 0x0010, vr_type::US); // Rows
+        copy_if_present(0x0028, 0x0011, vr_type::US); // Columns
+        copy_if_present(0x0028, 0x0030, vr_type::DS); // PixelSpacing
+        copy_if_present(0x0028, 0x0100, vr_type::US); // BitsAllocated
+        copy_if_present(0x0028, 0x0101, vr_type::US); // BitsStored
+        copy_if_present(0x0028, 0x0102, vr_type::US); // HighBit
+        copy_if_present(0x0028, 0x0103, vr_type::US); // PixelRepresentation
+        copy_if_present(0x0028, 0x0301, vr_type::CS); // BurnedInAnnotation (checked != YES)
+        copy_if_present(0x0028, 0x1050, vr_type::DS); // WindowCenter
+        copy_if_present(0x0028, 0x1051, vr_type::DS); // WindowWidth
+        copy_if_present(0x0028, 0x1052, vr_type::DS); // RescaleIntercept
+        copy_if_present(0x0028, 0x1053, vr_type::DS); // RescaleSlope
+        copy_if_present(0x0028, 0x1054, vr_type::LO); // RescaleType
+
+        clean.set_string(dicom_tag{0x0010, 0x0010}, vr_type::PN, "ANONYMIZED");
+        clean.set_string(dicom_tag{0x0010, 0x0020}, vr_type::LO, "ANON-ID");
+        clean.set_string(dicom_tag{0x0012, 0x0062}, vr_type::CS, "YES");
+        clean.set_string(dicom_tag{0x0012, 0x0063}, vr_type::LO, "PS3.15-Basic-Profile");
+        slot->ds = std::move(clean);
         return SALUS_PACS_OK;
     } catch (...) {
         return SALUS_PACS_ERR_IO;
@@ -299,29 +328,45 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         auto parsed = pacs::bridge::hl7::hl7_message::parse(normalized);
         if (!parsed) return SALUS_PACS_ERR_INVALID;
 
-        // Enforce MSH-9 (ORM/OMG) and reject cancelled/discontinued/held orders across all ORC segments.
+        // Enforce MSH-9 (ORM/OMG), dynamic MSH-1 field separator, MSH-18 charset,
+        // and reject cancelled/discontinued/held orders across all ORC segments.
+        if (normalized.size() < 4 || normalized.compare(0, 3, "MSH") != 0) return SALUS_PACS_ERR_INVALID;
+        const char field_sep = normalized[3];
         const auto msh9 = std::string(parsed.value().get_value("MSH.9.1"));
         if (msh9 != "ORM" && msh9 != "OMG") return SALUS_PACS_ERR_INVALID;
+        const auto msh18 = std::string(parsed.value().get_value("MSH.18.1"));
+        std::string dicom_charset = "ISO_IR 192";
+        if (!msh18.empty()) {
+            if (msh18 == "UNICODE UTF-8" || msh18 == "UTF-8" || msh18 == "ISO_IR 192" || msh18 == "ASCII") {
+                dicom_charset = "ISO_IR 192";
+            } else if (msh18 == "ISO 2022 IR 149" || msh18 == "EUC-KR" || msh18 == "KS X 1001") {
+                dicom_charset = "ISO 2022 IR 149";
+            } else if (msh18 == "8859/1" || msh18 == "ISO-8859-1") {
+                dicom_charset = "ISO_IR 100";
+            } else {
+                return SALUS_PACS_ERR_INVALID;
+            }
+        }
         {
+            const std::string orc_tag = std::string("ORC") + field_sep;
             std::size_t pos = 0;
             while (pos < normalized.size()) {
                 std::size_t end = normalized.find('\r', pos);
                 if (end == std::string::npos) end = normalized.size();
-                if (end - pos >= 4 && normalized.compare(pos, 4, "ORC|") == 0) {
+                if (end - pos >= 4 && normalized.compare(pos, 4, orc_tag) == 0) {
                     const std::string seg = normalized.substr(pos, end - pos);
-                    std::size_t p1 = seg.find('|', 4);
+                    std::size_t p1 = seg.find(field_sep, 4);
                     const std::string ctrl = seg.substr(4, (p1 == std::string::npos ? seg.size() : p1) - 4);
                     if (ctrl == "CA" || ctrl == "OC" || ctrl == "CR" || ctrl == "DC" ||
                         ctrl == "OD" || ctrl == "DR" || ctrl == "OH" || ctrl == "HD") {
                         return SALUS_PACS_ERR_INVALID;
                     }
                     if (ctrl == "SC") {
-                        // Inspect ORC-5 order status
                         int field = 0;
                         std::size_t cur = 0;
                         std::string orc5;
                         while (cur < seg.size()) {
-                            std::size_t nxt = seg.find('|', cur);
+                            std::size_t nxt = seg.find(field_sep, cur);
                             if (nxt == std::string::npos) nxt = seg.size();
                             if (field == 5) {
                                 orc5 = seg.substr(cur, nxt - cur);
@@ -330,7 +375,7 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
                             field++;
                             cur = nxt + 1;
                         }
-                        if (orc5 == "CA" || orc5 == "DC") return SALUS_PACS_ERR_INVALID;
+                        if (orc5 == "CA" || orc5 == "DC" || orc5 == "HD") return SALUS_PACS_ERR_INVALID;
                     }
                 }
                 pos = end + 1;
@@ -361,16 +406,31 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         if (accession.empty()) accession = std::string(parsed.value().get_value("OBR.3.1"));
         if (modality.empty()) modality = std::string(parsed.value().get_value("OBR.24.1"));
 
-        if (pid_id.empty() || pid_name.empty()) return SALUS_PACS_ERR_INVALID;
+        if (pid_id.empty() || pid_name.empty() || accession.empty()) return SALUS_PACS_ERR_INVALID;
+        if (pid_id.size() > 64 || pid_name.size() > 64 || accession.size() > 16 || modality.size() > 16) {
+            return SALUS_PACS_ERR_INVALID;
+        }
+        const auto has_bad_chars = [](const std::string& s) {
+            for (unsigned char c : s) {
+                if (c == '\\' || c < 0x20 || c == 0x7F) return true;
+            }
+            return false;
+        };
+        if (has_bad_chars(pid_id) || has_bad_chars(pid_name) || has_bad_chars(accession)) {
+            return SALUS_PACS_ERR_INVALID;
+        }
+        for (unsigned char c : modality) {
+            const bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '_';
+            if (!ok) return SALUS_PACS_ERR_INVALID;
+        }
 
         std::lock_guard<std::mutex> lock(slot->mu);
         using kcenon::pacs::core::dicom_tag;
         using kcenon::pacs::encoding::vr_type;
+        slot->ds.set_string(dicom_tag{0x0008, 0x0005}, vr_type::CS, dicom_charset);
         slot->ds.set_string(dicom_tag{0x0010, 0x0020}, vr_type::LO, pid_id);
         slot->ds.set_string(dicom_tag{0x0010, 0x0010}, vr_type::PN, pid_name);
-        if (!accession.empty()) {
-            slot->ds.set_string(dicom_tag{0x0008, 0x0050}, vr_type::SH, accession);
-        }
+        slot->ds.set_string(dicom_tag{0x0008, 0x0050}, vr_type::SH, accession);
         if (!modality.empty()) {
             slot->ds.set_string(dicom_tag{0x0008, 0x0060}, vr_type::CS, modality);
         }
