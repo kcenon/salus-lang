@@ -733,7 +733,7 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
             expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
             expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
                                            : check_expected(e.args[i], scope, expected);
-        if (expected.shared_structure) {
+        if (expected.shared_structure && !(i == 0 && checked_receiver)) {
             const Expr& place = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
                 ? e.args[i].args.front()
                 : e.args[i];
