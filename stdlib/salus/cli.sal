@@ -30,7 +30,11 @@ export fn get_option(name: str, default_value: str) -> str {
             return default_value;
         }
         if a == name && i + 1 < n {
-            return env::arg(i + 1);
+            let next = env::arg(i + 1);
+            if next == "--" {
+                return default_value;
+            }
+            return next;
         }
         if text::starts_with(a, prefix) {
             return text::slice(a, plen, text::byte_len(a));
@@ -38,6 +42,25 @@ export fn get_option(name: str, default_value: str) -> str {
         i += 1;
     }
     return default_value;
+}
+
+fn is_in_csv(needle: str, csv: str) -> bool {
+    let clen = text::byte_len(csv);
+    if clen == 0 || text::byte_len(needle) == 0 {
+        return false;
+    }
+    var start: i32 = 0;
+    var i: i32 = 0;
+    while i <= clen {
+        if i == clen || text::byte_at(csv, i) == 44 {
+            if text::slice(csv, start, i) == needle {
+                return true;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return false;
 }
 
 fn is_positional_arg(arg: str, after_sep: bool) -> bool {
@@ -50,8 +73,9 @@ fn is_positional_arg(arg: str, after_sep: bool) -> bool {
     return !text::starts_with(arg, "-");
 }
 
-/// Returns the count of positional arguments (non-flag args before `--`, plus all args after `--`).
-export fn positional_count() -> i32 {
+/// Returns the count of positional arguments, skipping the value token after any option
+/// listed in the comma-separated `value_opts` string (for example `"--out,-o"`).
+export fn positional_count_with_opts(value_opts: str) -> i32 {
     let n = env::arg_count();
     var count: i32 = 0;
     var after_sep: bool = false;
@@ -60,6 +84,10 @@ export fn positional_count() -> i32 {
         let a = env::arg(i);
         if !after_sep && a == "--" {
             after_sep = true;
+        } else if !after_sep && is_in_csv(a, value_opts) {
+            if i + 1 < n && env::arg(i + 1) != "--" {
+                i += 1;
+            }
         } else if is_positional_arg(a, after_sep) {
             count += 1;
         }
@@ -68,8 +96,9 @@ export fn positional_count() -> i32 {
     return count;
 }
 
-/// Returns the 0-based positional argument at `index`, or `""` if out of bounds.
-export fn positional_at(index: i32) -> str {
+/// Returns the 0-based positional argument at `index`, skipping the value token after any
+/// option listed in the comma-separated `value_opts` string, or `""` if out of bounds.
+export fn positional_at_with_opts(index: i32, value_opts: str) -> str {
     if index < 0 {
         return "";
     }
@@ -81,6 +110,10 @@ export fn positional_at(index: i32) -> str {
         let a = env::arg(i);
         if !after_sep && a == "--" {
             after_sep = true;
+        } else if !after_sep && is_in_csv(a, value_opts) {
+            if i + 1 < n && env::arg(i + 1) != "--" {
+                i += 1;
+            }
         } else if is_positional_arg(a, after_sep) {
             if seen == index {
                 return a;
@@ -90,4 +123,16 @@ export fn positional_at(index: i32) -> str {
         i += 1;
     }
     return "";
+}
+
+/// Returns the count of positional arguments assuming options use `--opt=val` or take no value.
+/// For space-separated value options (e.g. `--out bin.out`), use `positional_count_with_opts`.
+export fn positional_count() -> i32 {
+    return positional_count_with_opts("");
+}
+
+/// Returns the 0-based positional argument at `index`, or `""` if out of bounds.
+/// For space-separated value options (e.g. `--out bin.out`), use `positional_at_with_opts`.
+export fn positional_at(index: i32) -> str {
+    return positional_at_with_opts(index, "");
 }

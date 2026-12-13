@@ -1,16 +1,15 @@
 usage: salus <command> [options] [target]
 
 Core CLI Commands:
-  salus new <name> [--template cli|service|gateway] [--dir DIR]
-  salus init [--template cli|service|gateway] [DIR]
+  salus new [--template basic|service|gateway] [--backend standalone|kcenon] DIR
   salus run [--engine ast|mir|native] [--input FILE] [options] FILE [-- ARGS...]
   salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [options] FILE
   salus check [--library] [--max-errors N] [--project FILE.salproj] FILE | --stdin NAME
   salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
-  salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin
+  salus fmt [--check | --write | --editor] [--indent-width N | --use-tabs] FILE | --stdin
   salus repl [--engine native] [--sanitize-native] [--input FILE] [MODULE.sal|FILE.salproj]
-  salus pkg <init|add|list|verify|update|fetch> [options]
-  salus doc [--format markdown|json] [--out FILE] FILE|DIR
+  salus pkg <verify|lock|add|remove|update|install|tree|list> [options]
+  salus doc [--json | --markdown] FILE|DIR
   salus lsp
   salus -h | --help
 
@@ -27,7 +26,17 @@ Verification, Debugging & Compliance Commands:
   salus project [--check] FILE.salproj | --stdin NAME
   salus inspect [--project FILE.salproj] (FILE | --stdin [NAME])
   salus emit-llvm [--no-salus-runtime] [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
+  salus audit [options] FILE|DIR
+  salus lint [options] FILE|DIR
+  salus bindgen [options] HEADER.h
   salus sbom [options] FILE.salproj
+  salus provenance [options] FILE
+  salus verify-binary [options] BINARY
+  salus seal [options] FILE
+  salus unseal [options] FILE
+  salus coverage-matrix [options] FILE.salproj
+  salus evidence [options] FILE.salproj
+  salus units [options]
 
 Details:
   check  parse and verify FILE without running it

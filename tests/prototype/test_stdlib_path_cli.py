@@ -101,11 +101,11 @@ class StdlibPathCliTests(unittest.TestCase):
             '    io::println(cli::get_option("--mode", "default"));\n'
             '    io::println(cli::get_option("--out", "a.out"));\n'
             '    io::println(cli::get_option("--missing", "fallback"));\n'
-            '    io::println(cli::positional_count());\n'
-            '    io::println(cli::positional_at(0));\n'
-            '    io::println(cli::positional_at(1));\n'
-            '    io::println(cli::positional_at(2));\n'
-            '    io::println(cli::positional_at(9));\n'
+            '    io::println(cli::positional_count_with_opts("--out,-o"));\n'
+            '    io::println(cli::positional_at_with_opts(0, "--out,-o"));\n'
+            '    io::println(cli::positional_at_with_opts(1, "--out,-o"));\n'
+            '    io::println(cli::positional_at_with_opts(2, "--out,-o"));\n'
+            '    io::println(cli::positional_at_with_opts(9, "--out,-o"));\n'
             '}\n'
         )
         args = ["--verbose", "--mode=fast", "--out", "bin.out", "input.sal", "--", "--after-sep"]
@@ -119,21 +119,47 @@ class StdlibPathCliTests(unittest.TestCase):
                 "fast",
                 "bin.out",
                 "fallback",
-                "3",
-                "bin.out",
+                "2",
                 "input.sal",
                 "--after-sep",
+                "",
                 "",
             ],
         )
 
-    def test_structured_help_sections(self) -> None:
+    def test_structured_help_sections_and_parser_parity(self) -> None:
         res = subprocess.run([str(SALUS), "--help"], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("Core CLI Commands:", res.stdout)
         self.assertIn("Verification, Debugging & Compliance Commands:", res.stdout)
         self.assertIn("salus run [--engine ast|mir|native]", res.stdout)
         self.assertIn("salus build [-o OUTPUT]", res.stdout)
+        # Ensure every command advertised in --help is recognized by the parser
+        # (not rejected with the unknown-command fallback "expected a command and a source file").
+        advertised: list[str] = []
+        for line in res.stdout.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("salus "):
+                tok = stripped.split()[1]
+                if not tok.startswith("-") and not tok.startswith("<"):
+                    if tok not in advertised:
+                        advertised.append(tok)
+        self.assertGreaterEqual(len(advertised), 15)
+        for cmd in advertised:
+            if cmd in ("lsp", "repl"):
+                continue
+            probe = subprocess.run([str(SALUS), cmd], capture_output=True, text=True)
+            self.assertNotIn(
+                "unknown command",
+                probe.stderr.lower(),
+                f"advertised command `{cmd}` was unknown: {probe.stderr}",
+            )
+            if cmd not in ("run", "build", "debug", "emit-llvm"):
+                self.assertNotIn(
+                    "expected a command and a source file",
+                    probe.stderr,
+                    f"advertised command `{cmd}` fell through to missing-command error: {probe.stderr}",
+                )
 
 
 if __name__ == "__main__":

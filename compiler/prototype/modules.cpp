@@ -668,7 +668,7 @@ const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, 
     return d.pos.file < files.size() ? files[d.pos.file].path : fallback;
 }
 
-void set_compiler_path(const std::filesystem::path& compiler_binary) {
+std::filesystem::path resolve_self_executable(const std::filesystem::path& compiler_binary) {
     std::error_code ec;
     fs::path self_path;
 #if defined(__APPLE__)
@@ -717,10 +717,13 @@ void set_compiler_path(const std::filesystem::path& compiler_binary) {
         }
     }
     const fs::path resolved = fs::weakly_canonical(self_path, ec);
-    if (!ec && resolved.has_parent_path()) {
+    return (!ec && !resolved.empty()) ? resolved : self_path;
+}
+
+void set_compiler_path(const std::filesystem::path& compiler_binary) {
+    const fs::path resolved = resolve_self_executable(compiler_binary);
+    if (resolved.has_parent_path()) {
         compiler_binary_dir() = resolved.parent_path();
-    } else if (self_path.has_parent_path()) {
-        compiler_binary_dir() = self_path.parent_path();
     }
 }
 
