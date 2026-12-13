@@ -483,7 +483,19 @@ private:
 
     const StructInfo& arc_type(const Type& payload, Position pos) const;
 
-    const StructInfo& structure_instance(const StructInfo& origin, Type argument, Position pos) const;
+    std::vector<GenericEnumKey> generic_args_key(const std::vector<Type>& arguments) const {
+        std::vector<GenericEnumKey> out;
+        out.reserve(arguments.size());
+        for (const auto& arg : arguments) out.push_back(generic_enum_key(arg));
+        return out;
+    }
+
+    const StructInfo& structure_instance(const StructInfo& origin, std::vector<Type> arguments, Position pos) const;
+    const StructInfo& structure_instance(const StructInfo& origin, Type argument, Position pos) const {
+        std::vector<Type> one;
+        one.push_back(std::move(argument));
+        return structure_instance(origin, std::move(one), pos);
+    }
 
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const;
@@ -874,15 +886,39 @@ private:
         }
     }
 
-    const Function& specialize_method(const Function& declaration, Type argument, Position call,
+    const Function& specialize_method(const Function& declaration, std::vector<Type> arguments, Position call,
                                       bool definition_probe = false);
-
-    const Function& specialize_explicit_method(const Function& declaration, const TypeRef& syntax, Position call) {
-        Type argument = resolve_type(syntax); // 호출 모듈에서 해석한 타입으로 특수화한다.
-        if (argument.kind != Kind::Void && !storable_option_payload(argument))
-            fail(syntax.pos, "E_TYPE", "a method type argument must be a storable value type or void");
-        return specialize_method(declaration, std::move(argument), call);
+    const Function& specialize_method(const Function& declaration, Type argument, Position call,
+                                      bool definition_probe = false) {
+        std::vector<Type> one;
+        one.push_back(std::move(argument));
+        return specialize_method(declaration, std::move(one), call, definition_probe);
     }
+
+    const Function& specialize_explicit_method(const Function& declaration, const TypeRef& first,
+                                               const std::vector<TypeRef>& extras, Position call) {
+        const auto tps = declaration.all_type_parameters();
+        const std::size_t got = 1 + extras.size();
+        if (got != tps.size()) {
+            fail(first.pos, "E_TYPE",
+                 "method `" + declaration.name + "` expects " + std::to_string(tps.size()) +
+                     " type argument(s), got " + std::to_string(got));
+        }
+        std::vector<Type> args;
+        args.reserve(got);
+        auto check_one = [&](const TypeRef& ref) {
+            Type argument = resolve_type(ref);
+            if (argument.kind != Kind::Void && !storable_option_payload(argument))
+                fail(ref.pos, "E_TYPE", "a method type argument must be a storable value type or void");
+            args.push_back(std::move(argument));
+        };
+        check_one(first);
+        for (const auto& extra : extras) check_one(extra);
+        return specialize_method(declaration, std::move(args), call);
+    }
+
+    const Function& specialize_explicit_free(const Function& declaration, const std::vector<std::string>& raw_args,
+                                             Position call);
 
     // 02 §2.7은 제네릭 본문을 정의하는 지점에서 검사한다. 시제품의 타입 매개변수에는 컨셉 제약이 없어서
     // `T`에 닿는 연산의 허용 여부는 정의만으로 정할 수 없다. 그래서 한 번도 특수화하지 않은 메서드만 시험

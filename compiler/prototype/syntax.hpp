@@ -170,6 +170,7 @@ struct Expr {
     std::optional<Position> for_await{}; // For의 암묵적 중단 지점이다.
     std::optional<Position> update_base{}; // Construct의 '..' 위치이며, 기반 식은 args의 마지막이다.
     std::optional<TypeRef> method_type_argument{};
+    std::vector<TypeRef> extra_method_type_arguments{};
     bool is_unsafe = false;                // unsafe { ... } 블록 식이다.
     std::string safety_rationale{};        // #[safety("...")] 근거 문자열이다.
 };
@@ -235,8 +236,24 @@ struct Function {
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
     std::optional<FieldName> type_parameter{};
     std::optional<FieldName> type_bound{};
+    std::vector<FieldName> extra_type_parameters{};
+    std::vector<std::optional<FieldName>> extra_type_bounds{};
     bool uses_receiver_type_parameter = false;
     bool is_constexpr = false;
+
+    std::vector<FieldName> all_type_parameters() const {
+        std::vector<FieldName> out;
+        if (type_parameter) out.push_back(*type_parameter);
+        out.insert(out.end(), extra_type_parameters.begin(), extra_type_parameters.end());
+        return out;
+    }
+
+    std::vector<std::optional<FieldName>> all_type_bounds() const {
+        std::vector<std::optional<FieldName>> out;
+        if (type_parameter) out.push_back(type_bound);
+        out.insert(out.end(), extra_type_bounds.begin(), extra_type_bounds.end());
+        return out;
+    }
 
     bool has_receiver() const {
         return !associated_type.empty() && !params.empty() && params.front().name == "self";
@@ -265,8 +282,16 @@ struct Structure {
     bool marker = false; // `struct Name;`는 선언으로 식별하는 좌표계 마커다.
     std::optional<Position> omitted_body{};
     std::optional<FieldName> type_parameter{};
+    std::vector<FieldName> extra_type_parameters{};
     std::optional<RangeTypeDeclaration> range_type{};
     std::vector<FieldName> derives{};
+
+    std::vector<FieldName> all_type_parameters() const {
+        std::vector<FieldName> out;
+        if (type_parameter) out.push_back(*type_parameter);
+        out.insert(out.end(), extra_type_parameters.begin(), extra_type_parameters.end());
+        return out;
+    }
 };
 
 struct ReloadPoint {
