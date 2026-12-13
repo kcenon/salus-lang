@@ -1,38 +1,38 @@
-# 07. 규제 대응: 산출물은 코드에서 나온다
+# 07. Regulatory Readiness: Artifacts Come from Code
 
-> 언어가 인허가를 대신할 수는 없다. 목표는 IEC 62304 등이 요구하는 산출물을 **코드와 빌드에서 일관되게 뽑아내는 것**이다. 그만큼 수작업과 문서 간 불일치가 줄어든다.
+> A programming language cannot replace regulatory clearance. The goal is to **consistently extract the artifacts required by IEC 62304 and related standards directly from code and builds**, reducing manual effort and drift between code and documentation.
 
-## 7.1 관련 규격과 Salus의 접점
+## 7.1 Applicable Standards and Salus Touchpoints
 
-IEC·ISO 공개 본문과 목차에서 확인한 범위 및 전문 대조 항목은 [G0 설계 근거](prereg/g0-standards.md)에 기록한다.
+The scope verified against publicly available IEC/ISO texts and tables of contents, along with full-text cross-check items, is recorded in [G0 Design Basis](prereg/g0-standards.md).
 
-| 규격·법령 | 요구의 핵심 | Salus 기능 |
+| Standard / Regulation | Core Requirements | Salus Capabilities |
 |---|---|---|
-| IEC 62304:2006+A1:2015 | SW 안전 등급(A/B/C)과 등급별 활동, 추적성(5.1.1, 모든 등급), SOUP(5.3.3·5.3.4·7.1.3·8.1.2), 변경의 위험 관리(6.2.3·7.4), 형상 관리(8장), 문제 해결(9장). 2판은 아직 발행되지 않았다(7.2) | 안전 등급 프로파일, `#[req]`/`#[verifies]`, SOUP 메타데이터, 영향 분석, 크래시 서명 |
-| ISO 14971:2019, ISO/TR 24971:2020(지침) | 위험 분석, 위험 통제, 통제의 구현과 효과 검증(7.2) | `#[risk_control("RC-…", hazard = "HAZ-…")]`, 비정상값 검증 의무, unsafe 근거 보고서, 평문 구간 보고 |
-| IEC 81001-5-1:2021 | 보안 SW 수명주기: 위협 모델, 보안 코딩, 취약점 관리 | 메모리 안전성, TLS 기본, SBOM, `salus audit` |
-| IEC 82304-1:2016 | 범용 플랫폼에서 도는 헬스 소프트웨어 제품의 요구사항. 전용 하드웨어에 내장된 소프트웨어(펌프 등)는 범위 밖이다 | 릴리스 증거와 사용 설명서 자료. 재현 가능 빌드와 출처 증명은 보조 수단이다 |
-| IEC 62443-4-1·4-2 | 제품 보안 개발 수명주기, 구성 요소의 보안 요구(감사 대상 이벤트 CR 2.8 등). 의료기기에서는 IEC 81001-5-1과 IEC TR 60601-4-5가 이 내용을 이어받는다 | mTLS 노드 인증, 보안 이벤트 채널, 타임아웃 의무 |
-| IEC 80001-1:2021 | 의료기기가 연결된 IT 네트워크의 위험 관리(병원의 책임). 제조사는 보안 정보(MDS2 등)를 제공한다 | 평문 구간 목록, SBOM, 보안 이벤트 내보내기 |
-| 디지털의료제품법 제5조·제14조·제32조(2026-10-08 시행본), 식약처 고시·안내서 | 디지털의료기기에는 디지털의료제품법을 우선 적용한다. 제조·수입업자와 제26조에 따른 소프트웨어 유지·관리 수탁자는 보안지침을 준수한다. 디지털융합의약품을 구성하는 디지털의료기기에도 제14조가 적용된다. [법 원문](https://www.law.go.kr/LSW/lsInfoR.do?chrClsCd=010202&efYd=20261008&lsiSeq=285333) | `salus sbom`과 `salus audit`는 구성 요소 식별과 취약점 점검을 지원한다(7.4). 제품 조직이 보안활동과 자료 보호를 운영하고 적용되는 제출자료를 판단한다. |
-| 의료법 | 전자의무기록의 관리·보존(제23조), 진료정보 침해사고의 통지(제23조의3) | 감사 로그, 보안 이벤트 |
-| FD&C Act §524B(a)–(d) | §524B(c)의 cyber device를 §524B(a)에 열거된 경로로 제출하는 경우에 적용되며, §524B(d)에 따른 면제 가능성이 있다. 제출 주체는 ① 시판 후 사이버보안 취약점과 그 악용을 감시·식별하고, 적절한 경우 합리적인 기간 내에 대응하는 계획을 제출한다. 이 계획에는 조율된 취약점 공개(CVD)와 관련 절차가 포함된다. ② 기기와 관련 시스템의 사이버보안에 대한 합리적 확신을 제공하는 절차를 설계·개발·유지하고, 시판 후 기기와 관련 시스템에 업데이트·패치를 제공한다. 이미 알려진 수용 불가 취약점은 합리적 근거가 있는 정기 주기에, 통제되지 않는 위험을 일으킬 수 있는 치명적 취약점은 정기 주기 밖에서 가능한 한 빨리 대응한다. ③ 상용·오픈소스·기성 소프트웨어 구성 요소를 포함하는 SBOM을 제출하고 ④ 규정으로 정하는 추가 요구사항을 따른다. [21 U.S.C. §360n–2](https://uscode.house.gov/us/usc/119-124/t21/s360n-2/) | `salus sbom`과 `salus audit`는 제품의 제출 자료와 점검을 지원한다. 제품 조직이 제품과 관련 시스템의 CVD·패치·지원 절차를 운영한다. G4는 Salus의 CVD·패치·결함 통지 절차와 지원 기간을 확인한다. |
-| FDA 프리마켓 사이버보안 최종 가이던스(2026-02-03), QMSR(2026-02-02 시행) | 가이던스는 위협 모델과 사이버보안 위험 관리 자료(V.A), 기계 판독 가능한 SBOM과 구성 요소의 지원 상태·종료일(V.A.4.b), 사이버보안 관리 계획의 내용(VI.B, VII.C)을 권고한다. 구성 요소의 지원 정보는 SBOM에 포함하거나 부록 등 별도 자료로 제출할 수 있다. §524B의 법률상 의무와 함께 읽는 비구속 권고다. [사이버보안 가이던스](https://www.fda.gov/media/119933/download) · [QMSR](https://www.fda.gov/medical-devices/postmarket-requirements-devices/quality-management-system-regulation-qmsr) | Salus는 지원 상태와 종료일을 SBOM 자체에 담기로 했다(7.4). 제품 조직이 제품 범위의 위협 모델·관리 계획·제출 자료를 작성한다. |
-| 개인정보보호법·HIPAA·GDPR | 민감정보·고유식별정보 보호, 주민등록번호 암호화 보관(제24조의2), 접속기록(안전성 확보조치 기준), 가명정보 처리(제28조의2 이하) | `Phi<T>`/`Secret<T>`(저장할 때 암호화를 강제), 감사 로그, 가명화·익명화 타입 |
-| IEC 62366-1:2015+A1:2020 | 의료기기의 사용적합성 공학: 사용 사양, 사용 관련 위해 분석, 형성·총괄 평가 | 제품의 화면은 제품의 사용적합성 공학 파일이 맡는다. 예외로, Salus가 만드는 조정 CLI는 Salus가 사용적합성 공학(사용 사양, UI 사양, 과업 점검)을 하고, 그 결과를 안전 매뉴얼과 증거 패키지의 `usability/`로 제품에 넘긴다. 대표 사용자의 형성 평가는 사용자를 구할 수 있을 때 하며 관문의 조건이 아니다. 하지 못했으면 그 사실도 함께 넘긴다([08](08-roadmap.md) 8.15 #19). 경계 API의 사용 관련 위해도 위해 분석에 넣는다([08](08-roadmap.md) 8.14) |
-| IEC 60601-1-8:2006+A1:2012+A2:2020(경보 시스템), IEC TR 80001-2-5:2014(분산 경보 시스템) | 경보의 우선순위, 확인과 유지, 전달 확인. 60601-1-8은 ME 장비 대상이라 단독 소프트웨어에 적용되는지는 확인이 필요하다 | `med.alert`(기술 경보, v1): 확인될 때까지 유지, 상향, 알림 경로의 생존 신호. 임상 경보는 Class C와 함께 장기 로드맵이다 |
-| FDA 사용적합성(HF) 최종 가이던스(2016-02-03 초판, 2026-08-03 개정)와 CDRH 제출 자료 가이던스(2026-05-29) | 비구속 권고다. 개발 가이던스는 사용 관련 위해 분석, 잘못 수행하거나 생략하면 중대한 위해가 생길 수 있는 중요 과업의 식별, 형성 평가, 최종 사용적합성 검증과 기록을 다룬다(§§6–9). 제출 가이던스는 사용 관련 위해 분석과 중요 과업, 기기 변경 등을 고려해 제품별 제출 범주를 정하고 범주 1은 평가 결론과 개요, 범주 2는 새 기기에 중요 과업이 없다는 근거, 변경 기기에 새 중요 과업이 생기지 않고 기존 중요 과업도 영향을 받지 않는다는 근거, 또는 위험 분석과 관련 자료를 바탕으로 검증 시험 자료 제출이 불필요하다고 판단한 근거, 범주 3은 검증 시험을 포함한 보고서를 제출하도록 권고한다(§§IV–V). [HF 개발 가이던스](https://www.fda.gov/media/80481/download) · [HF 제출 가이던스](https://www.fda.gov/media/163694/download) | Salus는 조정 CLI의 사용 사양·사용 관련 위해·과업 점검 결과를 안전 매뉴얼과 `usability/`로 제품에 넘긴다(8.14). 대표 사용자의 형성 평가를 했으면 그 결과를, 하지 않았으면 하지 않았다는 사실을 함께 넘긴다. 제품 조직이 전체 사용 흐름의 중요 과업과 잔여 위험을 평가하고 최종 제품의 위험에 맞춰 HF 검증을 수행하고 적용되는 범주에 맞춰 근거 또는 검증 자료를 제출한다. |
+| IEC 62304:2006+A1:2015 | SW safety classification (A/B/C) and class-specific activities, traceability (5.1.1, all classes), SOUP (5.3.3, 5.3.4, 7.1.3, 8.1.2), change risk management (6.2.3, 7.4), configuration management (Clause 8), problem resolution (Clause 9). Edition 2 has not yet been published (7.2) | Safety class profiles, `#[req]`/`#[verifies]`, SOUP metadata, impact analysis, crash signatures |
+| ISO 14971:2019, ISO/TR 24971:2020 (guidance) | Risk analysis, risk control, verification of control implementation and effectiveness (7.2) | `#[risk_control("RC-...", hazard = "HAZ-...")]`, mandatory abnormal-value verification, `unsafe` rationale report, plaintext channel report |
+| IEC 81001-5-1:2021 | Secure SW lifecycle: threat modeling, secure coding, vulnerability management | Memory safety, TLS by default, SBOM, `salus audit` |
+| IEC 82304-1:2016 | Requirements for health software products running on general-purpose platforms. Software embedded in dedicated hardware (e.g., pumps) is out of scope | Release evidence and instructions-for-use materials. Reproducible builds and provenance attestations are supporting means |
+| IEC 62443-4-1·4-2 | Secure product development lifecycle, component security requirements (auditable events CR 2.8, etc.). For medical devices, IEC 81001-5-1 and IEC TR 60601-4-5 inherit this content | mTLS node authentication, security event channel, mandatory timeouts |
+| IEC 80001-1:2021 | Risk management for IT networks incorporating medical devices (hospital responsibility). Manufacturers provide security information (MDS2, etc.) | Plaintext channel list, SBOM, security event export |
+| Digital Medical Products Act Articles 5, 14, 32 (effective 2026-10-08), MFDS notices & guidelines | The Digital Medical Products Act takes precedence for digital medical devices. Manufacturers/importers and software maintenance contractors under Article 26 must follow security guidelines. Article 14 also applies to digital medical devices forming part of digital combination drug-device products. [Statute text](https://www.law.go.kr/LSW/lsInfoR.do?chrClsCd=010202&efYd=20261008&lsiSeq=285333) | `salus sbom` and `salus audit` support component identification and vulnerability checks (7.4). The product organization operates security activities and data protection, and determines applicable submission materials. |
+| Medical Service Act | Management and preservation of electronic medical records (Article 23), notification of medical information breach incidents (Article 23-3) | Audit logs, security events |
+| FD&C Act §524B(a)–(d) | Applies when submitting a cyber device under §524B(c) via pathways enumerated in §524B(a), with potential exemptions under §524B(d). Sponsors must: (1) submit a plan to monitor, identify, and address postmarket cybersecurity vulnerabilities and exploits in a reasonable time, including Coordinated Vulnerability Disclosure (CVD) and related procedures; (2) design, develop, and maintain processes providing reasonable assurance of cybersecurity for the device and related systems, and make postmarket updates/patches available—on a reasonably justified regular cycle for known unacceptable vulnerabilities, and as soon as possible out of cycle for critical vulnerabilities that could cause uncontrolled risks; (3) submit an SBOM including commercial, open-source, and off-the-shelf software components; and (4) comply with additional regulatory requirements. [21 U.S.C. §360n–2](https://uscode.house.gov/us/usc/119-124/t21/s360n-2/) | `salus sbom` and `salus audit` support product submission materials and checks. The product organization operates CVD, patching, and support processes for the product and related systems. G4 verifies Salus's own CVD, patching, defect notification procedures, and support period. |
+| FDA Premarket Cybersecurity Final Guidance (2026-02-03), QMSR (effective 2026-02-02) | The guidance recommends a threat model and cybersecurity risk management documentation (V.A), a machine-readable SBOM with component support status and end-of-support dates (V.A.4.b), and cybersecurity management plan content (VI.B, VII.C). Component support information may be included in the SBOM or submitted separately (e.g., as an appendix). Non-binding recommendations read alongside statutory §524B obligations. [Cybersecurity Guidance](https://www.fda.gov/media/119933/download) · [QMSR](https://www.fda.gov/medical-devices/postmarket-requirements-devices/quality-management-system-regulation-qmsr) | Salus chooses to embed support status and end-of-support dates directly in the SBOM (7.4). The product organization authors product-scoped threat models, management plans, and submission packages. |
+| Personal Information Protection Act (PIPA) · HIPAA · GDPR | Protection of sensitive and unique identifying information, encrypted storage of resident registration numbers (Article 24-2), access logs (Security Safeguards Standards), pseudonymized information processing (Article 28-2 et seq.) | `Phi<T>`/`Secret<T>` (enforcing encryption at rest), audit logs, pseudonymized/anonymized types |
+| IEC 62366-1:2015+A1:2020 | Usability engineering for medical devices: use specification, use-related risk analysis, formative and summative evaluation | Product UIs are owned by the product's usability engineering file. As an exception, for the reconciliation CLI built by Salus, Salus performs usability engineering (use specification, UI specification, task walkthroughs) and hands off the results to the product via the safety manual and `usability/` in the evidence package. Formative evaluation with representative users is conducted when users can be recruited and is not a gate condition; if not conducted, that fact is handed off as well ([08](08-roadmap.md) 8.15 #19). Use-related hazards of the boundary API are also included in the hazard analysis ([08](08-roadmap.md) 8.14) |
+| IEC 60601-1-8:2006+A1:2012+A2:2020 (alarm systems), IEC TR 80001-2-5:2014 (distributed alarm systems) | Alarm prioritization, acknowledgment and latching, delivery confirmation. Because 60601-1-8 targets ME equipment, applicability to standalone software must be confirmed | `med.alert` (technical alerts, v1): latching until acknowledged, escalation, notification-path heartbeat. Clinical alarms are on the long-term roadmap alongside Class C |
+| FDA Human Factors (HF) Final Guidance (initial 2016-02-03, revised 2026-08-03) and CDRH Submission Content Guidance (2026-05-29) | Non-binding recommendations. The development guidance covers use-related risk analysis, identification of critical tasks whose incorrect performance or omission could cause serious harm, formative evaluation, and final HF validation and documentation (§§6–9). The submission guidance determines product-specific submission categories based on use-related risk analysis, critical tasks, and device modifications: Category 1 submits evaluation conclusions and overview; Category 2 submits rationale that a new device has no critical tasks, that a modified device introduces no new critical tasks and does not affect existing ones, or that validation test data submission is unnecessary based on risk analysis and supporting materials; Category 3 submits a report including validation testing (§§IV–V). [HF Development Guidance](https://www.fda.gov/media/80481/download) · [HF Submission Guidance](https://www.fda.gov/media/163694/download) | Salus hands off the reconciliation CLI's use specification, use-related hazards, and task walkthrough results to the product via the safety manual and `usability/` (8.14). If formative evaluation with representative users was conducted, its results are included; if not, that fact is explicitly stated. The product organization evaluates critical tasks and residual risk across the full workflow, conducts HF validation matched to final product risk, and submits rationale or validation data per the applicable category. |
 
-**국내 SBOM과 보안 심사 자료(2026-11-24 확인)**
+**Domestic SBOM and Security Review Materials (verified 2026-11-24)**
 
-- 보안지침(식약처 고시 제2025-30호, 2025-04-29 시행) 제16조제1·2항은 제조업자등이 취약점 발견·대응 등에 SBOM을 활용하고 의료서비스제공자가 구매·설치 전에 확인을 고려할 수 있게 한다. 제3항은 SBOM 정보를 보호하도록 하고 생성·저장·송수신 시 데이터 보안을 고려할 수 있게 한다. 보안지침 민원인 안내서(안내서-1458-01, 2025-11-13 등록)는 표준 형식(SPDX, CycloneDX 등), 최신 상태로 유지하는 방법, 의료서비스제공자 요청 시의 제공을 설명하고, SBOM 보유 시 관리 절차의 예를 제시한다(pp.158–161, 191). [보안지침 원문](https://www.law.go.kr/LSW/admRulLsInfoR.do?admRulSeq=2100000258410#J16-0:0) · [식약처 보안지침 안내서](https://www.mfds.go.kr/brd/m_1060/view.do?seq=15757)
-- 시행규칙(총리령 제2088호, 2026-01-24 시행) 제7조제1항제3호·별표 2 제1호마목·제2호와 허가·심사 고시(제2026-54호, 2026-07-27 시행) 제24조제1항제5호·제2항제1호마목 및 제26조제1항제5호·제2항제2호는 전자적 침해행위 보호 조치 자료를 다룬다. 심사 대상의 통신 기능과 환경, 보호 대책과 시험 결과 등을 제출한다. 통신 경로가 있는 제품에 대해서는 사이버보안 민원인 안내서(안내서-0995-06, 2026-10-30 개정) Ⅰ.2·Ⅳ.1–3이 체크리스트와 검증 자료, 미적용 근거, 변경 시 자료 요건을 설명한다. [시행규칙 별표 2](https://www.law.go.kr/LSW/flDownload.do?flSeq=161140373) · [허가·심사 고시 원문](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000283212) · [식약처 사이버보안 허가·심사 안내서](https://www.mfds.go.kr/brd/m_1060/view.do?seq=15987)
-- 확인한 허가·심사 원문에서 SBOM은 국내 디지털의료기기 사이버보안 심사의 일반 필수 제출자료에 포함되지 않는다. 식약처도 2026-10-28 업무설명회(2026-11-04 게시)에서 해당 심사에서 SBOM 제출은 적용되지 않고 규제 도입 시기는 미정이라고 설명했다(p.18). 보호 조치 자료의 면제는 별도다. 고시 제25조제1항제1·2호의 예로는 우수 관리체계 인증을 받은 자가 등급 미지정 또는 2등급 독립형 디지털의료기기소프트웨어의 허가·인증을 신청하며 해당 인증서를 제출하는 경우와 사전 검토 결과통지서를 제출하여 이미 검토받은 자료를 생략하는 경우가 있다. 고시 제37조제2항의 제품별 보완 요구는 해당 신청에서 확인한다. [식약처 업무설명회 발표자료](https://www.mfds.go.kr/brd/m_220/down.do?brd_id=data0014&data_tp=A&file_seq=4&seq=32931) · [허가·심사 고시 원문](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000283212)
+- Article 16(1)–(2) of the Security Guidelines (MFDS Notice No. 2025-30, effective 2025-04-29) enables manufacturers and others to use SBOMs for vulnerability discovery and response, and allows healthcare providers to consider reviewing them before purchase or installation. Article 16(3) requires protecting SBOM information and considering data security during generation, storage, and transmission. The Security Guidelines Civil Affairs Guide (Guide-1458-01, registered 2025-11-13) explains standard formats (SPDX, CycloneDX, etc.), keeping SBOMs current, providing them upon healthcare provider request, and example management procedures when maintaining an SBOM (pp. 158–161, 191). [Security Guidelines text](https://www.law.go.kr/LSW/admRulLsInfoR.do?admRulSeq=2100000258410#J16-0:0) · [MFDS Security Guidelines Guide](https://www.mfds.go.kr/brd/m_1060/view.do?seq=15757)
+- Enforcement Rules (Prime Ministerial Decree No. 2088, effective 2026-01-24) Article 7(1)(3), Annex 2 Item 1(e) and Item 2, and the Approval and Review Notice (No. 2026-54, effective 2026-07-27) Article 24(1)(5), Article 24(2)(1)(e), Article 26(1)(5), and Article 26(2)(2) govern electronic intrusion protection materials, requiring submission of communication functions and environments under review, protective measures, and test results. For products with communication paths, the Cybersecurity Civil Affairs Guide (Guide-0995-06, revised 2026-10-30) I.2 and IV.1–3 describe checklists, verification data, non-applicability rationale, and documentation requirements upon modification. [Enforcement Rules Annex 2](https://www.law.go.kr/LSW/flDownload.do?flSeq=161140373) · [Approval and Review Notice text](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000283212) · [MFDS Cybersecurity Approval/Review Guide](https://www.mfds.go.kr/brd/m_1060/view.do?seq=15987)
+- In the verified approval/review texts, an SBOM is not included among the general mandatory submission materials for domestic digital medical device cybersecurity review. MFDS also stated at its 2026-10-28 briefing (posted 2026-11-04) that SBOM submission does not apply to that review and the timing of regulatory introduction is undecided (p. 18). Exemptions from protection-measure materials are separate: examples under Article 25(1)(1)–(2) of the Notice include an applicant certified for an Excellent Management System applying for approval/certification of an unclassified or Class 2 standalone digital medical device software with that certificate, or omitting previously reviewed materials by submitting a prior-review result notice. Product-specific supplemental requests under Article 37(2) of the Notice are confirmed per application. [MFDS briefing slides](https://www.mfds.go.kr/brd/m_220/down.do?brd_id=data0014&data_tp=A&file_seq=4&seq=32931) · [Approval and Review Notice text](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000283212)
 
-- 제품마다 의도된 사용과 기능을 기준으로 기기에 해당하는지를 판단한다. 국내에서는 디지털의료기기 해당 여부를, FDA에서는 device와 cyber device 해당 여부를 본다. FD&C Act §520(o)(1)(D)는 기기 데이터 등의 전송·저장·형식 변환·표시를 위한 소프트웨어 기능을 다루며, 해당 데이터를 해석·분석하려는 기능은 이 조항의 제외 범위 밖이다. 게이트웨이와 뷰어의 판단은 제품별로 남긴다. [21 U.S.C. §360j(o)](https://uscode.house.gov/us/usc/119-124/t21/s360j/)
-- FDA의 소프트웨어 제출 가이던스(2023)는 IEC 62304 등급이 아니라 문서화 수준(Basic/Enhanced)으로 나눈다. 그래서 7.2의 매핑 표에 이 기준도 함께 넣는다.
+- Device qualification is determined per product based on intended use and functionality: digital medical device status domestically, and device / cyber device status under FDA. FD&C Act §520(o)(1)(D) addresses software functions for transferring, storing, converting formats, or displaying device data; functions intended to interpret or analyze such data fall outside this exclusion. Qualification determinations for gateways and viewers are recorded per product. [21 U.S.C. §360j(o)](https://uscode.house.gov/us/usc/119-124/t21/s360j/)
+- FDA's software submission guidance (2023) classifies by Documentation Level (Basic/Enhanced) rather than IEC 62304 safety class. This criterion is therefore included alongside the mapping table in 7.2.
 
-## 7.2 안전 등급 프로파일
+## 7.2 Safety Class Profiles
 
 ```salus
 // doc: roadmap(Class C 제품 적용, Class C 안전 등급을 선언한다, Codex)
@@ -40,48 +40,48 @@ IEC·ISO 공개 본문과 목차에서 확인한 범위 및 전문 대조 항목
 module pump.control; // 위 등급은 이 모듈의 공개 경계와 검사 규칙에 적용하는 설계 선언이다.
 ```
 
-아래 표는 **Salus의 기본 프로파일**이다. 규격이 요구하는 항목이 아니라, IEC 62304의 등급별 활동을 뒷받침하기 위해 Salus가 정한 코딩 표준이다. 프로파일의 규칙 가운데 컴파일러가 검사하는 것을 어긴 코드는 컴파일되지 않는다 [CL-13]. 이중 리뷰나 커버리지 기준 같은 절차 규칙은 컴파일러가 아니라 검토와 증거 패키지로 확인한다. v1은 Class A/B 프로파일까지 다룬다. Class C 프로파일의 검사는 Class C 제품 적용과 함께 장기 로드맵의 과제다([08](08-roadmap.md) 8.13) [CL-18].
+The table below defines **Salus's default profiles**. These are not items mandated by the standard itself, but a coding standard established by Salus to support IEC 62304 class-specific activities. Code violating compiler-checked profile rules does not compile [CL-13]. Procedural rules such as dual review or coverage thresholds are verified through reviews and the evidence package rather than the compiler. v1 covers up to Class A/B profiles; Class C profile checks are on the long-term roadmap alongside Class C product adoption ([08](08-roadmap.md) 8.13) [CL-18].
 
-| 규칙 | A | B | C |
+| Rule | A | B | C |
 |---|---|---|---|
-| 기본 언어 안전 규칙(소유권·검사·계약) | ● | ● | ● |
-| `unsafe` / FFI | 근거 필수 | 승인된 래퍼 모듈에서만 | 승인된 HAL(하드웨어 추상화) 모듈에서만. 근거, 이중 리뷰, 전용 검증 테스트 필수 |
-| `unwrap`·`expect`·명시적 `panic` | 허용 | 금지 | 금지 |
-| 허용되는 패닉 원천 | 제한 없음 | 명시적 panic 외의 원천 | 계약 위반과 산술·경계 검사 실패만. 모두 안전 상태 전이로 이어져야 한다. `RefCell`처럼 실행 중에 패닉하는 타입은 쓸 수 없다 |
-| 외부 입력의 검증 | 제한 없음 | 범위 타입 권장 | 범위 타입이나 `Result`로 검증한다. 계약(`pre`)은 내부 불변식에만 쓴다 |
-| 패닉할 수 있는 인덱싱 `a[i]` | 허용 | 허용 | 증명된 인덱스 타입(`Index<N>`)만 |
-| 평문 네트워크(보안 규칙, 아래 설명) | 위험 통제 ID 필요 | 위험 통제 ID 필요 | 금지 |
-| 단위 배율 자동 환산 | 허용 | 허용 | 명시적 `as`만 |
-| 초기화 이후 동적 할당 | 허용 | 허용 | 금지(`#[init]` 구간에서만 할당) |
-| async, `dyn`, 함수 포인터 | 허용 | 허용 | 금지(할당 금지와 정적 스택 상한 계산을 지키기 위해) |
-| 재귀 | 허용 | 허용 | 금지(스택 상한을 정적으로 계산) |
-| 무한 루프 | 허용 | 허용 | 감독 루프 또는 `#[bounded(N)]`만 |
-| 오류 타입 | 기본 `Error` 허용 | 기본 `Error` 허용 | 명시한 오류 타입만(`#[test]` 함수는 제품 코드가 아니므로 예외) |
-| 함수 단위 추적성(`#[req]`) | 권장 | 필수 | 필수 |
-| 권장 커버리지 기준(조직 정책으로 조정) | 문장 | 분기 | MC/DC |
-| 공개 경계(반환값·출력·액추에이터 명령)로 나가는 실수 | 제한 없음 | 제한 없음 | `Finite` 또는 범위 타입만 |
+| Base language safety rules (ownership, checks, contracts) | ● | ● | ● |
+| `unsafe` / FFI | Rationale required | Approved wrapper modules only | Approved HAL (hardware abstraction) modules only; rationale, dual review, and dedicated verification tests required |
+| `unwrap`, `expect`, explicit `panic` | Allowed | Forbidden | Forbidden |
+| Permitted panic sources | Unrestricted | Sources other than explicit panic | Contract violations and arithmetic/bounds check failures only; all must lead to a safe-state transition. Runtime-panicking types like `RefCell` are forbidden |
+| Validation of external input | Unrestricted | Range types recommended | Validated via range types or `Result`. Contracts (`pre`) are used only for internal invariants |
+| Potentially panicking indexing `a[i]` | Allowed | Allowed | Proven index types (`Index<N>`) only |
+| Plaintext networking (security rule, see below) | Risk control ID required | Risk control ID required | Forbidden |
+| Automatic unit-scale conversion | Allowed | Allowed | Explicit `as` only |
+| Dynamic allocation after initialization | Allowed | Allowed | Forbidden (allocation only inside `#[init]`) |
+| `async`, `dyn`, function pointers | Allowed | Allowed | Forbidden (to preserve no-allocation and static stack-bound analysis) |
+| Recursion | Allowed | Allowed | Forbidden (static stack-bound analysis) |
+| Unbounded loops | Allowed | Allowed | Supervisor loops or `#[bounded(N)]` only |
+| Error types | Default `Error` allowed | Default `Error` allowed | Explicit error types only (`#[test]` functions are exempt as non-product code) |
+| Per-function traceability (`#[req]`) | Recommended | Required | Required |
+| Recommended coverage criterion (adjustable by organizational policy) | Statement | Branch | MC/DC |
+| Floating-point values crossing public boundaries (return values, outputs, actuator commands) | Unrestricted | Unrestricted | `Finite` or range types only |
 
-- IEC 62304는 특정 커버리지 기준(MC/DC 등)이나 코딩 규칙을 요구하지 않는다. MC/DC는 항공 분야 DO-178C의 레벨 A 기준이다. 위 표는 Salus가 기본으로 제공하는 프로파일이고, 조직이 자기 기준에 맞게 조정한다.
-- 요구사항–시험–위험 통제 사이의 추적성은 **모든 등급**에서 필요하다(IEC 62304 5.1.1). 표의 함수 단위 `#[req]`는 그보다 세밀한 Salus의 정책이다.
-- 평문 네트워크 규칙은 안전 등급과 무관한 보안 규칙이다. 그래서 Class A에서도 위험 통제 ID가 필요하다. 평문 채널로 PHI가 흐르면 PHI 정책도 따로 선언해야 한다([05](05-network-hl7.md) 5.1). [CL-49]
-- Class C에서 unsafe를 전면 금지하면 모터나 센서에 접근할 수 없다. 그래서 승인된 HAL 모듈에만 unsafe를 허용한다.
-- **신뢰 기반과 표준 라이브러리의 등급**
-  - 할당자, 런타임, 원자 연산, 수학 함수 같은 컴파일러 내장 core는 unsafe 없이 구현할 수 없다. 그래서 core는 등급 밖의 신뢰 기반으로 두고, 그 근거는 안전 매뉴얼로 제공한다.
-  - core 위의 std·med 패키지는 패키지마다 등급을 명시한다(예: v1의 `med.units`는 B. Class C로 쓰려면 Class C 자격이 필요하고, 이는 장기 로드맵의 과제다).
-  - unsafe를 쓰는 패키지는 "인증된 unsafe 래퍼"로 분류한다. 근거, 리뷰, 검증 증거를 갖춘 경우에만 높은 등급 모듈이 import할 수 있다. HAL도 이 분류에 속한다.
-- **등급은 모듈 단위로 매긴다.** 의존 방향에도 규칙이 있다.
-  - 높은 등급 모듈은 같거나 더 높은 등급의 모듈만 import할 수 있다. 예를 들어 Class C 모듈이 Class A 모듈에 의존하면 컴파일 오류다. [CL-13]
-  - 낮은 등급 모듈이 높은 등급 모듈을 쓰는 것은 자유다.
-  - 이 규칙이 강제하는 것은 **코드 재사용의 방향**뿐이다. IEC 62304 5.3.5가 Class C에서 위험 통제에 필요할 때 요구하는 항목 간 분리는 보장하지 못한다. 같은 프로세스에 있는 낮은 등급 코드도 자원 고갈, 교착, unsafe·FFI를 통해 높은 등급 코드에 영향을 줄 수 있다.
-  - 그래서 한 프로세스는 기본적으로 그 안에서 가장 높은 등급으로 본다. 등급이 다른 항목을 분리하려면 프로세스나 하드웨어 수준의 설계와 그 근거가 필요하다. 분리의 효과를 검증한다. IEC 62304 5.3.5의 Class C 요구와 별개로 Salus가 등급이 다른 항목의 분리 근거에 적용하는 방침이다.
-  - 등급이 다른 모듈이 한 바이너리에 링크되면 린트가 경고한다. [CL-13]
-- **규격 개정에 대비한다.**
-  - IEC 62304 2판은 2026년 11월 현재 발행되지 않았다. 발행 시점은 자료마다 다르게 전망한다.
-  - 2판에서는 A/B/C 등급이 두 단계의 엄격성 수준(rigour level)으로 바뀔 것으로 알려져 있다.
-  - 그래서 당분간 `safety_class(A|B|C)`라는 이름을 쓰되, 각 프로파일의 규칙 묶음은 규격 등급과 분리해 정의하고 매핑 표로 연결한다. 2판이 나오면 매핑만 바꾸면 된다. 현재 기준은 IEC 62304:2006+A1:2015다.
-- **장기 목표**: Class C 부분집합에 SMT 기반 정적 증명을 붙여 런타임 오류가 없음을 보인다. Ada/SPARK의 접근법이다.
+- IEC 62304 does not mandate specific coverage criteria (such as MC/DC) or coding rules. MC/DC is the aviation DO-178C Level A criterion. The table above is Salus's default profile, which organizations tailor to their own standards.
+- Traceability among requirements, tests, and risk controls is required for **all classes** (IEC 62304 5.1.1). Per-function `#[req]` in the table is a finer-grained Salus policy.
+- The plaintext networking rule is a security rule independent of safety class, so a risk control ID is required even in Class A. If PHI flows over a plaintext channel, a PHI policy must also be declared separately ([05](05-network-hl7.md) 5.1). [CL-49]
+- Banning `unsafe` outright in Class C would prevent accessing motors or sensors; therefore, `unsafe` is permitted only in approved HAL modules.
+- **Trusted base and standard library classes**
+  - Compiler-intrinsic `core` (allocator, runtime, atomics, math functions) cannot be implemented without `unsafe`. `core` is therefore placed as a trusted base outside the class hierarchy, with its rationale provided in the safety manual.
+  - `std` and `med` packages above `core` declare their class per package (e.g., `med.units` in v1 is Class B; using it in Class C requires Class C qualification, which is on the long-term roadmap).
+  - Packages using `unsafe` are classified as "certified `unsafe` wrappers." Higher-class modules may import them only when rationale, review, and verification evidence are present. HAL modules fall into this category.
+- **Classes are assigned per module.** Dependency direction is also constrained:
+  - A higher-class module may import only modules of equal or higher class. For example, a Class C module depending on a Class A module is a compile error. [CL-13]
+  - Lower-class modules may freely use higher-class modules.
+  - This rule enforces only **the direction of code reuse**. It does not guarantee the inter-item segregation that IEC 62304 5.3.5 requires in Class C when needed for risk control. Lower-class code in the same process can still affect higher-class code through resource exhaustion, deadlock, or `unsafe`/FFI.
+  - Therefore, a single process is treated by default as having the highest class of any module inside it. Segregating items of different classes requires process- or hardware-level architecture and rationale, with verified segregation effectiveness. This is Salus's policy for segregation rationale across classes, separate from IEC 62304 5.3.5's Class C requirement.
+  - Linking modules of different classes into a single binary triggers a lint warning. [CL-13]
+- **Preparing for standard revisions**
+  - As of November 2026, IEC 62304 Edition 2 has not been published; publication estimates vary across sources.
+  - Edition 2 is expected to replace classes A/B/C with two rigour levels.
+  - Accordingly, Salus uses `safety_class(A|B|C)` for now, while defining each profile's rule set separately from the standard's class names and connecting them via a mapping table. When Edition 2 arrives, only the mapping needs to change. The current baseline is IEC 62304:2006+A1:2015.
+- **Long-term goal**: Attach SMT-based static proof to a Class C subset to demonstrate absence of runtime errors, following the Ada/SPARK approach.
 
-주입 속도 예제의 다음 다섯 함수는 각각 표시한 줄에서 거부되어야 한다. 앞의 두 줄은 수량과 타입 규칙을, 뒤의 세 줄은 Class C 프로파일을 검증할 입력이다. [정상 예제](../examples/infusion_rate.sal) · [진단 ID](../spec/diagnostics.md)
+The five functions below from the infusion-rate example must each be rejected on the marked line. The first two validate quantity and type rules, and the last three serve as inputs to verify the Class C profile. [Valid example](../examples/infusion_rate.sal) · [Diagnostic IDs](../spec/diagnostics.md)
 
 ```salus
 // doc: roadmap(Class C 제품 적용, Class C 프로파일의 예상 진단을 기록한다, Codex)
@@ -104,11 +104,11 @@ fn extend_history(history: &mut Vec<PumpRate>, rate: PumpRate) {
 export fn raw_rate(rate: PumpRate) -> f64[mL/h] { rate.get() } // 공개 실수 반환에 범위 보장이 없다 // expect-error: E_PROFILE
 ```
 
-## 7.3 추적성
+## 7.3 Traceability
 
-실행 가능한 예제에서 `REQ-BATCH-SIZE`는 구현 함수와 경계값 테스트에, 위험 통제 `RC-CAPACITY`는 위해와 두 테스트에 연결된다. 프로젝트의 `requirements`는 외부 요구사항 목록을 가리킨다. `salus trace --json`은 위치와 누락을 출력하고, `salus verify`는 연결 확인 뒤 실제 테스트를 실행한다. 이 출력이 제공하는 증거는 선택한 소스·테스트와 해당 실행에 관한 것이다. [프로젝트 예제](../examples/traceability.salproj) · [출력 판독](usage.md#요구사항과-테스트-연결-검사하기)
+In the executable example, `REQ-BATCH-SIZE` links to the implementation function and boundary tests, while risk control `RC-CAPACITY` links to a hazard and two tests. The project's `requirements` entry points to an external requirements list. `salus trace --json` outputs locations and gaps, and `salus verify` checks links and then runs the actual tests. The evidence produced by this output pertains to the selected sources, tests, and that specific run. [Project example](../examples/traceability.salproj) · [Reading the output](usage.md#요구사항과-테스트-연결-검사하기)
 
-시제품에서는 함수에 요구사항·위험 통제·검증 ID를 붙이고 `salus trace`로 파일 간 연결과 누락을 검사할 수 있다. `salus test --verifies ID --engines=both`는 선택한 ID의 테스트를 세 실행기에서 수행한다. 0.20.0의 `salus trace --impact BASE..TIP`는 변경된 함수와 호출 관계에서 영향을 받는 ID와 대상 커밋의 재실행 목록을 찾는다. 경계값·비정상값 선정의 적절성은 테스트 단언을 검토해 판단한다. 아래 통합 보고서의 MC/DC 측정은 제품 설계에 해당한다. [추적 검사](usage.md#요구사항과-테스트-연결-검사하기) · [변경 영향 분석](usage.md#커밋-사이의-변경-영향-분석하기)
+In the prototype, functions can be annotated with requirement, risk-control, and verification IDs, and `salus trace` checks cross-file links and omissions. `salus test --verifies ID --engines=both` runs tests for the selected ID across all three execution engines. In 0.20.0, `salus trace --impact BASE..TIP` identifies impacted IDs and the target commit's re-run list from changed functions and call graphs. The adequacy of boundary and abnormal-value choices is judged by reviewing test assertions. MC/DC measurement in the integrated report below belongs to the product design. [Traceability check](usage.md#요구사항과-테스트-연결-검사하기) · [Change impact analysis](usage.md#커밋-사이의-변경-영향-분석하기)
 
 ```salus
 #[req("SRS-PUMP-012")]
@@ -142,7 +142,7 @@ fn check_rate_rejects_invalid_input() {
 }
 ```
 
-`salus trace`의 출력 예:
+Example output of `salus trace`:
 
 ```text
 ID             구현                              검증 테스트                         결과(인터프리터/네이티브)  커버리지
@@ -152,56 +152,56 @@ RC-031         〃                                check_rate_rejects_above_max, 
 SRS-PUMP-013   (구현 없음)                       —                                   —                          ⚠ 누락
 ```
 
-- **위험 통제의 검증**: `#[risk_control]`이 붙은 함수에는 해당 위해에 맞는 경계값·비정상값을 검증하는 테스트를 연결한다. `salus trace`는 검증 시험 연결이 없으면 누락으로 보고한다 [CL-60]. 연결된 시험의 값 선정과 단언은 검토자가 확인한다.
-- **처음 버전의 결함**: 이 예제의 처음 버전은 `clamp_rate`라는 이름의 `r.min(MAX_RATE)` 한 줄이었다. 결함이 둘 있었다.
-  - NaN을 넣으면 최대 속도를 지시했다. 정상값 테스트만 있었으므로 사후 조건과 테스트를 모두 통과했다([09](09-conservative-review.md) D1).
-  - 상한을 넘는 요청을 상한으로 잘랐다. 입력 오류를 숨기고, 처방과 다른 속도로 주입하는 동작이다.
-- **이 통제의 범위**: 기계 한계 검사는 과주입 통제의 일부일 뿐이다. 10배 처방 같은 오류는 기계 한계 안에 들어온다(0.1→1.0 mg/kg/h이면 7→70 mL/h). 이런 오류는 약물·진료 영역별 소프트·하드 한계(약물 라이브러리, DERS)와 확인 절차로 따로 통제한다.
+- **Verification of risk controls**: Functions annotated with `#[risk_control]` are linked to tests verifying boundary and abnormal values appropriate to the hazard. `salus trace` reports an omission if no verification test is linked [CL-60]. Reviewers inspect the value selection and assertions of the linked tests.
+- **Defects in the initial version**: The first version of this example was a one-liner named `clamp_rate` computing `r.min(MAX_RATE)`. It had two defects:
+  - Passing `NaN` commanded the maximum rate. Because only normal-value tests existed, it passed both the postcondition and all tests ([09](09-conservative-review.md) D1).
+  - Requests above the upper limit were clamped to the limit, hiding input errors and infusing at a rate different from the prescription.
+- **Scope of this control**: Mechanical limit checking is only part of over-infusion control. Errors such as a 10x dosing mistake still fall within mechanical limits (`0.1 -> 1.0 mg/kg/h` yields `7 -> 70 mL/h`). Such errors are controlled separately through drug- and care-area-specific soft/hard limits (drug library, DERS) and confirmation procedures.
 
-- **내보내기**: CSV, HTML, ReqIF 형식으로 내보내 요구사항 관리 도구와 연동한다.
-- **양방향 누락 검사**: 외부 도구에서 요구사항 ID 목록을 가져와 두 방향의 누락을 모두 찾는다. [CL-60]
-  - 구현이 없는 요구사항
-  - 요구사항에 연결되지 않은 공개 함수
-- **변경 영향 분석**: `salus trace --impact <rev-range>`는 바뀐 함수에 연결된 요구사항, 위험 통제, 다시 돌려야 할 테스트 목록을 뽑는다. 변경 요청 분석(IEC 62304 6.2.3), 소프트웨어 변경의 위험 관리(7.4), 형상 관리(8장)의 자료로 쓴다.
+- **Export**: Exports to CSV, HTML, and ReqIF formats for integration with requirements management tools.
+- **Bidirectional gap analysis**: Imports a list of requirement IDs from an external tool and detects gaps in both directions [CL-60]:
+  - Requirements with no implementation
+  - Public functions not linked to any requirement
+- **Change impact analysis**: `salus trace --impact <rev-range>` extracts requirements, risk controls, and tests to re-run linked to changed functions, serving as input to change-request analysis (IEC 62304 6.2.3), software change risk management (7.4), and configuration management (Clause 8).
 
-## 7.4 SOUP과 SBOM
+## 7.4 SOUP and SBOM
 
-배포용 패키지 설계에서 수집할 SOUP 메타데이터의 예다. 현재 시제품 프로젝트가 읽는 지시어는 [프로젝트 사용법](usage.md#salproj로-프로그램과-검증-자료-공유하기)에 있다.
+Below is an example of SOUP metadata to be collected in the release package design. Directives currently read by prototype projects are documented in [Project usage](usage.md#salproj로-프로그램과-검증-자료-공유하기).
 
-| 항목 | 예시 |
+| Item | Example |
 |---|---|
-| 구성 요소·제조자·고유 버전(8.1.2) | `med-codec-j2k` · Example Codec Ltd. · 2.3.1 |
-| 사용 목적 | JPEG 2000 디코딩 |
-| 기능·성능 요구(5.3.3) | `docs/soup/j2k-requirements.md` |
-| 필요한 시스템(5.3.4) | x86-64/AArch64, 별도 프로세스 샌드박스 |
-| 알려진 이상 목록(7.1.3) | `https://example.org/med-codec-j2k/anomalies` |
-| 지원 상태·종료일(FDA 권고 제출 정보) | maintained · 2029-12-31 |
-| 검증 방법 | 퍼징과 적합성 시험 |
+| Component · Manufacturer · Unique Version (8.1.2) | `med-codec-j2k` · Example Codec Ltd. · 2.3.1 |
+| Intended use | JPEG 2000 decoding |
+| Functional & performance requirements (5.3.3) | `docs/soup/j2k-requirements.md` |
+| Required system (5.3.4) | x86-64/AArch64, separate-process sandbox |
+| Known anomaly list (7.1.3) | `https://example.org/med-codec-j2k/anomalies` |
+| Support status & end-of-support date (FDA-recommended submission info) | maintained · 2029-12-31 |
+| Verification method | Fuzzing and conformance testing |
 
-안전 등급은 이 SOUP를 사용하는 항목의 등급을 의존성 그래프에서 확인한다.
+The safety class is determined from the dependency graph by checking the class of items that use the SOUP.
 
 - `salus sbom --format cyclonedx|spdx`
-  - Salus 패키지, 네이티브 C/C++ 의존성, 컴파일러와 런타임까지 SBOM에 포함한다. [CL-64]
-  - Salus SBOM은 구성 요소마다 지원 수준과 지원 종료일을 담는다. FDA 가이던스는 이 정보를 SBOM 또는 부록 등 별도 자료로 제출할 수 있다고 설명한다(7.1). [CL-64]
-  - 국내 제품 조직은 SBOM을 공급망 점검과 보안 근거에 활용할 수 있다. SBOM을 보유하거나 공유하는 경우 그 정보를 보호한다(7.1). 제품별 보안 대책과 검증 자료는 제품 조직이 작성한다.
+  - Includes Salus packages, native C/C++ dependencies, and the compiler and runtime in the SBOM. [CL-64]
+  - Salus SBOMs embed each component's support level and end-of-support date. FDA guidance notes this information may be submitted either in the SBOM or as separate documentation such as an appendix (7.1). [CL-64]
+  - Domestic product organizations can use the SBOM for supply-chain checks and security evidence. When retaining or sharing an SBOM, protect its contents (7.1). Product-specific security measures and verification materials are authored by the product organization.
 - `salus audit`
-  - 취약점 DB(OSV 등)와 대조한다.
-  - 라이선스를 검사한다. 용어 체계(SNOMED CT 등)의 라이선스와 판도 함께 점검한다.
-  - unsafe·FFI를 쓰는 패키지와 평문 통신 구간을 목록으로 만든다.
-- **SOUP 목록 문서**는 이 메타데이터에서 생성한다. 이상 목록 URL과 검증 방법이 함께 들어간다.
+  - Cross-checks against vulnerability databases (OSV, etc.).
+  - Checks licenses, including licenses and editions of terminology systems (SNOMED CT, etc.).
+  - Lists packages using `unsafe`/FFI and all plaintext communication channels.
+- **The SOUP list document** is generated from this metadata, including anomaly list URLs and verification methods.
 
-## 7.5 재현 가능 빌드, 서명, 출처
+## 7.5 Reproducible Builds, Signing, and Provenance
 
-- **재현 가능 빌드**: 동일한 소스와 해시로 고정한 컴파일러·링커·런타임으로 **비트 단위로 같은 바이너리**가 나오는 것을 목표로 한다.
-  - 산출물에 타임스탬프, 빌드 경로, 난수 시드를 넣지 않는다.
-  - 서명은 바이너리와 분리해 재현성을 깨지 않게 한다.
-  - 목표를 지키는지는 CI에서 서로 다른 환경의 두 빌드를 비교해 확인한다.
-- **서명과 출처**: 산출물에 서명하고, 빌드 출처 증명(SLSA/in-toto 형식)을 만든다.
-- **동일성 증명**: "검증한 바이너리와 배포한 바이너리가 같다"는 사실을 해시로 증명한다. [CL-59]
+- **Reproducible builds**: The goal is **bit-for-bit identical binaries** from identical sources and hash-pinned compiler, linker, and runtime.
+  - Timestamps, build paths, and random seeds are excluded from outputs.
+  - Signatures are detached from the binary so they do not break reproducibility.
+  - Compliance is checked in CI by comparing two builds from different environments.
+- **Signing and provenance**: Artifacts are signed and accompanied by build provenance attestations (SLSA/in-toto format).
+- **Identity proof**: Proves via hash that "the verified binary and the deployed binary are identical." [CL-59]
 
-## 7.6 증거 패키지
+## 7.6 Evidence Package
 
-`salus evidence --release v1.4.0`은 다음과 같은 서명된 아카이브를 만든다.
+`salus evidence --release v1.4.0` produces a signed archive with the following layout:
 
 ```text
 evidence-v1.4.0/
@@ -216,46 +216,49 @@ evidence-v1.4.0/
 └── usability/  사용적합성 공학 파일(자동 생성 대상이 아니다). 제품 화면은 제품이, 조정 CLI는 Salus가 채운다(형성 평가를 하지 않았으면 그 사실을 적는다)
 ```
 
-커버리지 측정과 릴리스 빌드의 관계는 다음과 같이 정리한다.
+The relationship between coverage measurement and release builds is structured as follows:
 
-- 커버리지는 계측 빌드와 인터프리터에서 측정한다. 측정 단위는 MIR 수준의 결정(decision)과 조건이다.
-- 계측 빌드와 릴리스 빌드가 같은 MIR에서 출발했다는 것을 해시로 확인한다. 그러므로 측정한 결정 목록은 릴리스의 소스 수준 결정과 같다. [CL-59]
-- 최적화가 바꾸는 기계어 수준의 분기는 측정 대상이 아니다. 기계어 수준의 커버리지(object code coverage)를 요구받으면 따로 측정해야 한다.
-- 계측하지 않은 릴리스 바이너리도 같은 테스트를 통과하고, 두 빌드의 결과가 같다는 것은 차등 테스트로 보인다. 하지만 결과가 같다고 해서 커버리지가 같다는 증명이 되지는 않는다. 그래서 위의 MIR 해시 확인이 필요하다.
+- Coverage is measured on instrumented builds and in the interpreter, at the granularity of MIR-level decisions and conditions.
+- A hash verifies that the instrumented build and the release build started from the exact same MIR; hence, the measured decision list matches the source-level decisions of the release. [CL-59]
+- Machine-code-level branches introduced or altered by optimization are not measured. If object code coverage is required, it must be measured separately.
+- Differential testing shows that the uninstrumented release binary passes the same tests and produces identical results as the instrumented build. However, identical results alone do not prove identical coverage, which is why the MIR hash check above is necessary.
 
-## 7.7 컴파일러 자체에 대한 신뢰
+## 7.7 Trust in the Compiler Itself
 
-툴체인의 구성 요소는 제품에 들어가는지에 따라 지위가 다르다.
+Toolchain components have different regulatory statuses depending on whether they ship inside the product:
 
-- **컴파일러와 인터프리터**는 제품에 들어가지 않는 **개발 도구**다.
-  - IEC 62304는 Class C에서 개발 도구를 개발 계획에 명시하도록 요구한다(5.1.4).
-  - DO-330 같은 별도의 도구 자격 절차는 없다. 그래도 조직은 도구를 신뢰하는 근거를 남겨야 한다.
-  - 생산 또는 품질경영시스템에서 쓰는 소프트웨어의 사용 근거는 ISO 13485:2016 4.1.6과 [FDA CSA 가이던스](https://www.fda.gov/media/188844/download)의 적용 범위를 실제 사용별로 검토한다. 컴파일러·인터프리터의 판, 사용 조건과 시험 근거는 아래 방식으로 기록한다.
-- **런타임, 표준 라이브러리, `med.*` 라이브러리**는 제품 안에 들어간다.
-  - 그래서 SOUP이거나, IEC 62304 프로세스로 개발한 소프트웨어 항목이어야 한다.
-  - Salus로 만든 제품은 모두 이것들을 평가해야 한다. 따라서 Salus 프로젝트는 요구사항, 이상 목록, 검증 증거를 담은 안전 매뉴얼을 함께 내야 한다.
-  - 참고 사례로, Ferrocene은 Rust 툴체인용 자격 키트를 제공한다.
+- **The compiler and interpreter** are **development tools** that do not ship in the product.
+  - IEC 62304 requires identifying development tools in the development plan for Class C (5.1.4).
+  - There is no separate tool qualification procedure like DO-330, yet organizations must still document the basis for trusting the tool.
+  - Justification for software used in production or the quality management system is evaluated per actual use case against ISO 13485:2016 4.1.6 and the scope of [FDA CSA Guidance](https://www.fda.gov/media/188844/download). Compiler/interpreter versions, usage conditions, and test evidence are recorded as described below.
+- **The runtime, standard library, and `med.*` libraries** ship inside the product.
+  - They must therefore be treated as SOUP or as software items developed under an IEC 62304 process.
+  - Every product built with Salus must evaluate them. Consequently, the Salus project must provide a safety manual containing requirements, anomaly lists, and verification evidence.
+  - As a reference precedent, Ferrocene provides a qualification kit for the Rust toolchain.
 
-이를 위해 다음을 갖춘다.
+To support this, Salus maintains:
 
-- **명세와 적합성 테스트**: 언어 명세의 버전을 고정하고(`spec/`), 명세의 절마다 적합성 테스트를 둔다.
-- **컴파일러 버그 탐지**:
-  - 인터프리터와 네이티브의 결과를 비교하는 차등 테스트를 돌린다.
-  - 무작위 프로그램을 생성하는 퍼징(Csmith 방식)을 함께 쓴다.
-- **이상 목록 공개**: 툴체인 릴리스마다 알려진 이상(anomaly) 목록을 공개한다. 사용 기관은 이 목록을 SOUP 평가에 바로 쓸 수 있다.
-- **개발 기록을 처음부터 남긴다**: 명세 조항 ID, 설계 결정 기록, 이상 목록, 재검토 기록은 P0부터 남긴다([08](08-roadmap.md) 8.11). 도구를 신뢰할 근거를 나중에 소급해 만들 수도 있지만, 그러면 비용이 크다.
-- **사용 이력이 긴 백엔드**: 코드 생성을 직접 구현하지 않고 LLVM을 쓴다. 하지만 사용 이력이 길다고 해서 자격(qualification)을 갖춘 것은 아니다. LLVM에서도 잘못된 최적화 결함은 계속 보고된다. 그래서 LLVM 버전을 고정하고, 알려진 결함 목록을 추적하며, 차등 테스트와 퍼징을 상시 돌린다.
+- **Specification and conformance tests**: Version-pinned language specification (`spec/`) with conformance tests for each clause.
+- **Compiler bug detection**:
+  - Differential testing comparing interpreter and native execution results.
+  - Random-program fuzzing (Csmith-style) alongside differential testing.
+- **Public anomaly list**: Publishing a known anomaly list with every toolchain release so adopting organizations can use it directly in SOUP evaluations.
+- **Development records from the start**: Specification clause IDs, design decision records, anomaly lists, and review logs are maintained from P0 ([08](08-roadmap.md) 8.11). Retroactively reconstructing tool-trust evidence later is far more costly.
+- **A backend with long operational history**: Rather than implementing code generation from scratch, Salus uses LLVM. However, operational history alone does not constitute qualification, and miscompilation bugs continue to be reported in LLVM. Therefore, LLVM versions are pinned, known defects are tracked, and differential testing and fuzzing run continuously.
 
-## 7.8 보안 위협과 언어 기능
+## 7.8 Security Threats and Language Features
 
-| 위협 | 언어·툴체인의 대응 |
+| Threat | Language / Toolchain Countermeasure |
 |---|---|
-| 메모리 손상을 통한 원격 코드 실행 | 소유권·대여, 경계 검사, unsafe 격리 |
-| PHI 유출(로그·덤프·평문) | `Phi<T>`, 코어 덤프 금지, TLS 기본 |
-| 바이너리 분석·변조 | 기본: 심볼 제거, 공격 완화, OS 코드 서명 강제. 선택: 부착 차단, 자가 검증. 분석 자체를 막을 수는 없다 |
-| 공급망(악성 패키지) | 패키지 서명, 잠금 해시, SBOM, 컴파일 타임 매크로 샌드박스. 패키지 권한 선언은 감사 정보일 뿐 보안 경계가 아니다 |
-| 서비스 거부 | 타임아웃 의무, 크기 상한, 바운디드 큐 |
-| 인증 우회 | mTLS·SMART on FHIR 기본 제공. AE 허용 목록은 인증이 아니다(AE 제목은 위조할 수 있다). 그래서 mTLS와 함께 쓴다 |
-| 탐지 실패 | 보안 이벤트 채널과 진단 지표([04](04-dual-execution.md) 4.5.3), 시판 후 취약점 모니터링(`salus audit`) |
-| 패치 지연 | 서명된 업데이트 패키지, 롤백 방지, SBOM 기반 영향 분석 |
-| 화면을 통한 PHI 노출 | v1: 운영자 경계 API의 PHI 표시 정책, 자동 잠금, 열람 감사. 화면 캡처·접근성 API·클립보드처럼 막을 수 없는 경로는 남는 위험으로 적는다([08](08-roadmap.md) 8.14) |
+| Remote code execution via memory corruption | Ownership and borrowing, bounds checking, `unsafe` isolation |
+| PHI leakage (logs, dumps, plaintext) | `Phi<T>`, core dumps disabled, TLS by default |
+| Binary analysis / tampering | Default: symbol stripping, exploit mitigations, mandatory OS code signing. Optional: anti-attach, self-integrity check. Analysis itself cannot be completely prevented |
+| Supply chain (malicious packages) | Package signing, lockfile hashes, SBOM, compile-time macro sandbox. Package permission declarations are audit metadata, not a security boundary |
+| Denial of service | Mandatory timeouts, size limits, bounded queues |
+| Authentication bypass | Built-in mTLS and SMART on FHIR. An AE allowlist is not authentication (AE Titles can be spoofed) and is therefore paired with mTLS |
+| Detection failure | Security event channel and diagnostic metrics ([04](04-dual-execution.md) 4.5.3), postmarket vulnerability monitoring (`salus audit`) |
+| Patching delay | Signed update packages, rollback protection, SBOM-based impact analysis |
+| PHI exposure via screen | v1: PHI display policy in the operator boundary API, auto-lock, access auditing. Unblockable channels such as screen capture, accessibility APIs, and clipboard are documented as residual risk ([08](08-roadmap.md) 8.14) |
+
+---
+> **Language**: **English** | [한국어](07-regulatory.ko.md)

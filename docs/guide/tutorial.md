@@ -1,25 +1,27 @@
-# 실습: 수액 주입 점검기 만들기
+# Tutorial: Building an Infusion Rate Checker
 
-작은 프로그램 하나를 처음부터 끝까지 만들어 본다. 수액 백과 주입 속도 지시를 읽어 펌프에 설정할 시간당 주입량을 계산하고, 펌프가 설정할 수 없는 값은 거부하는 점검기다. 만드는 동안 단위, 범위 타입, `Result`, `match`, 입력 처리, 테스트, 요구사항 추적, 프로젝트 파일, 디버거를 한 번씩 쓴다. 30분쯤 걸린다.
+> **Language**: **English** | [한국어](tutorial.ko.md)
 
-[시작하기](getting-started.md)를 마쳐 `salus` 명령을 쓸 수 있다고 가정한다. 이 문서의 Salus 예제는 모두 세 실행기(AST·MIR·네이티브)에서 실행해 적힌 출력을 확인했다.
+In this tutorial, you will build a small program from start to finish: a checker that reads an IV bag code and an infusion pace, calculates the hourly pump rate, and rejects any rate the pump cannot be set to. Along the way you will use units, range types, `Result`, `match`, input handling, tests, requirements traceability, a project file, and the debugger. Expect about 30 minutes.
 
-> 이 실습의 수치와 규칙은 문법을 익히기 위해 지어낸 것이다. 임상 기준이 아니며, 실제 주입 펌프나 처방 점검에 쓸 수 없다.
+This tutorial assumes you have completed [Getting Started](getting-started.md) and have the `salus` command available. Every Salus example below has been executed on all three engines (AST, MIR, and native) and verified to produce the shown output.
 
-## 만들 것
+> The numbers and rules in this tutorial are invented solely for learning the syntax. They are not clinical guidelines and must not be used for real infusion pumps or prescription checks.
 
-| 입력 한 줄 | 뜻 | 출력 |
+## What We Will Build
+
+| Input line | Meaning | Output |
 |---|---|---|
-| `M\|STD` | 500 mL 백을 표준 속도(4시간)로 | `M STD: 125 mL/h` |
-| `L\|STAT` | 1000 mL 백을 30분에 | `L STAT: rate out of range` |
-| `X\|STD` | 없는 백 코드 | `unknown bag X` |
-| `END` | 입력 끝 | 받아들인 건수 |
+| `M\|STD` | 500 mL bag at standard pace (4 hours) | `M STD: 125 mL/h` |
+| `L\|STAT` | 1000 mL bag in 30 minutes | `L STAT: rate out of range` |
+| `X\|STD` | Unknown bag code | `unknown bag X` |
+| `END` | End of input | Count of accepted orders |
 
-작업 폴더를 하나 만들고 그 안에서 진행한다. 파일 이름은 `check.sal`이다.
+Create a working directory and work inside it. Name the source file `check.sal`.
 
-## 1단계: 단위로 계산하기
+## Step 1: Computing with Units
 
-부피를 시간으로 나누면 주입 속도다. 매개변수와 반환값에 단위를 적는다.
+Dividing volume by time gives an infusion rate. Put units directly on the parameters and return type.
 
 ```salus
 module infusion_check;
@@ -43,12 +45,12 @@ fn main() {
 salus run check.sal
 ```
 
-- `500.0[mL]`처럼 숫자 뒤에 `[단위]`를 붙이면 수량이 된다. 나눗셈의 결과 단위 `mL/h`는 검사기가 계산해 반환 타입과 맞춰 본다.
-- 여기서는 바탕 타입으로 `f32`를 골랐다. 3단계에서 쓸 범위 타입이 실수 가운데 `f32`만 받기 때문이다. 범위 타입이 필요 없는 계산에는 보통 `f64`를 쓴다. [단위가 있는 수량](safety.md#단위가-있는-수량)
+- Appending `[unit]` to a number such as `500.0[mL]` produces a quantity. The checker derives the resulting unit `mL/h` from the division and checks it against the return type.
+- We chose `f32` as the underlying type here because the range type in Step 3 accepts `f32` (not `f64`) among floating-point types. For calculations that do not need a range type, `f64` is the usual choice. [Quantities with Units](safety.md#quantities-with-units)
 
-## 2단계: 검사기가 잡는 실수 보기
+## Step 2: Seeing What the Checker Catches
 
-30분을 그대로 분 단위로 넘겨 본다.
+Try passing 30 minutes directly in minutes.
 
 ```salus
 module infusion_check;
@@ -66,16 +68,16 @@ fn main() {
 check.sal:8:33: [E_UNIT] argument 2 (`duration`) of `rate` expects f32[h] but receives f32[min]
 ```
 
-분과 시간은 같은 차원이지만 Salus는 자동으로 환산하지 않는다. 30을 시간으로 읽어 60배 느리게, 또는 60배 빠르게 주입하는 종류의 실수를 실행 전에 막기 위해서다. 프로그램은 실행되지 않고 종료 코드는 1이다.
+Minutes and hours share the same dimension, yet Salus never converts implicitly. This prevents mistakes like reading 30 as hours and infusing 60x too slowly or 60x too fast before the program ever runs. Execution does not start and the exit code is 1.
 
-고치는 방법은 두 가지다.
+There are two ways to fix this:
 
-- 값을 받는 쪽의 단위로 적는다: `0.5[h]`. 이 실습은 이 방법을 쓴다.
-- `f64` 수량이라면 `30[min] as f64[h]`로 환산을 명시한다. `f32` 수량의 `as`는 단위를 바꾸지 못한다(`an f32 cast cannot remove or change a unit`).
+- Write the value in the expected unit: `0.5[h]`. This tutorial takes that approach.
+- For `f64` quantities, convert explicitly with `30[min] as f64[h]`. An `as` cast on `f32` quantities cannot change units (`an f32 cast cannot remove or change a unit`).
 
-## 3단계: 범위 타입과 실패 값
+## Step 3: Range Types and Failure Values
 
-펌프가 설정할 수 있는 속도를 시간당 0.1~999 mL라고 하자. 이 범위를 타입에 담으면, `PumpRate` 값을 받은 쪽은 범위를 다시 검사할 필요가 없다. 백 코드를 모르는 경우와 속도가 범위를 벗어난 경우는 서로 다른 실패이므로 열거형으로 구분한다.
+Suppose the pump can only be set between 0.1 and 999 mL/h. Encoding that range in a type means any function receiving a `PumpRate` never needs to re-validate its bounds. Because an unknown bag code and an out-of-range rate are distinct failures, model them with an enum.
 
 ```salus
 module infusion_check;
@@ -125,28 +127,28 @@ L: rate out of range
 unknown bag X
 ```
 
-새로 쓴 것은 네 가지다.
+Four new constructs were introduced:
 
-| 코드 | 하는 일 |
+| Code | What it does |
 |---|---|
-| `type PumpRate = f32[mL/h] in 0.1..=999.0;` | 범위 밖의 값으로는 만들 수 없는 타입. `PumpRate::new(값)`은 `Result`를 돌려준다 |
-| `Result<f32[mL], Rejected>` | 실패할 수 있는 함수의 반환 타입. 성공은 `Ok(값)`, 실패는 `Err(오류)` |
-| `bag_volume(bag)?` | 실패면 같은 오류를 그대로 돌려주고 함수를 끝낸다. 성공이면 값을 꺼낸다 |
-| `other => Err(Rejected::UnknownBag(other))` | 남은 문자열 전체를 `other`에 받아 오류에 담는다 |
+| `type PumpRate = f32[mL/h] in 0.1..=999.0;` | A type that cannot hold out-of-range values; `PumpRate::new(value)` returns a `Result` |
+| `Result<f32[mL], Rejected>` | Return type for fallible functions: `Ok(value)` on success, `Err(error)` on failure |
+| `bag_volume(bag)?` | Returns the same error immediately on failure, or unwraps the value on success |
+| `other => Err(Rejected::UnknownBag(other))` | Binds any remaining string to `other` and wraps it in the error |
 
-`PumpRate::new`의 실패는 내장 `Error`라서 `?`로 바로 넘길 수 없다. `?`는 오류 타입이 같을 때만 쓰므로, 다른 오류 타입으로 바꿀 때는 `plan`처럼 `match`로 옮겨 적는다.
+Because `PumpRate::new` fails with the built-in `Error` type, you cannot forward it directly with `?`. `?` requires matching error types, so `plan` translates the error with `match`.
 
-**빠뜨린 경우를 검사기가 찾는다.** `report`에서 `Err(Rejected::OutOfRange) => …` 줄을 지우고 `salus check check.sal`을 실행하면 `match`가 시작하는 줄을 가리키는 진단이 나온다.
+**The checker catches missing cases.** Delete the `Err(Rejected::OutOfRange) => ...` line in `report` and run `salus check check.sal`; the checker points to the start of the `match`:
 
 ```text
 check.sal:28:5: [E_MATCH] non-exhaustive match: missing a payload of Result<PumpRate, Rejected>::Err; add an unguarded arm
 ```
 
-나중에 `Rejected`에 변형을 더하면, 그 변형을 처리하지 않는 모든 `match`가 같은 방식으로 드러난다. 지운 줄을 되돌리고 다음 단계로 간다.
+Whenever you add a new variant to `Rejected` later, every `match` that forgets to handle it is flagged the same way. Restore the deleted line and continue.
 
-## 4단계: 입력을 읽고 테스트 붙이기
+## Step 4: Reading Input and Adding Tests
 
-지시 속도도 코드로 받고, 표준 입력에서 한 줄씩 읽어 처리한다. 끝에는 테스트 두 개를 붙이고, 요구사항과 위험 통제의 ID를 구현과 테스트에 연결한다. 아래가 완성본이다. `check.sal`을 이 내용으로 바꾼다.
+Accept the infusion pace as a code too, and read orders line by line from standard input. At the bottom, add two tests and link requirement and risk-control IDs to the implementation and tests. Here is the complete file—replace `check.sal` with this:
 
 ```salus
 module infusion_check;
@@ -252,22 +254,22 @@ unknown pace NOW
 1 of 4 accepted
 ```
 
-입력을 파일에 담아 실행한다.
+Save the sample input to a file and run the program:
 
 ```sh
 printf 'M|STD\nL|STAT\n\nX|STD\nM|NOW\nEND\nS|STD\n' > orders.txt
 salus run --input orders.txt check.sal
 ```
 
-- 셋째 줄의 `// stdin: …` 주석은 이 안내서의 자동 시험이 읽는 표지다. 언어 기능이 아니므로 지워도 된다.
-- `io::read_line()`은 줄 끝 문자까지 돌려주고, 입력이 끝나면 빈 문자열을 돌려준다. `text::field(raw, "\n", 0)`으로 줄 끝을 뗀다.
-- 빈 줄은 `continue`로 건너뛰고, `END` 뒤의 `S|STD`는 읽지 않는다.
-- 숫자를 문자열에서 읽는 내장 함수는 아직 없다. 그래서 속도를 숫자가 아닌 코드(`SLOW`, `STD`, `STAT`)로 받았다.
-- `#[test]` 함수는 `main`과 같은 파일에 둔다. `PumpRate::of(…)`는 상수 자리에서 범위를 컴파일할 때 검사하는 생성자다.
+- The `// stdin: ...` comment on line 3 is a marker read by this guide's automated test runner; it is not a language feature and can be removed.
+- `io::read_line()` includes the trailing newline and returns an empty string at EOF. `text::field(raw, "\n", 0)` strips the newline.
+- Blank lines are skipped with `continue`, and `S|STD` after `END` is never read.
+- There is no built-in string-to-number parser yet, so paces are passed as symbolic codes (`SLOW`, `STD`, `STAT`) rather than numbers.
+- `#[test]` functions live in the same file as `main`. `PumpRate::of(...)` is a compile-time-checked constructor for constant values.
 
-## 5단계: 도구로 확인하기
+## Step 5: Verifying with the Tools
 
-### 세 실행기에서 테스트하기
+### Testing Across All Three Engines
 
 ```sh
 salus test --engines=both check.sal
@@ -279,11 +281,11 @@ passed rejects_rates_the_pump_cannot_set (check.sal:84)
 2 passed, 0 failed, 0 errors
 ```
 
-`--engines=both`는 같은 테스트를 AST 인터프리터, MIR 인터프리터, 네이티브 실행 파일에서 따로 돌려 결과를 대조한다(`clang++` 필요). 개발할 때 인터프리터에서 본 동작이 빌드한 실행 파일에서도 같다는 것을 확인하는 수단이다.
+`--engines=both` runs each test separately in the AST interpreter, MIR interpreter, and native executable and compares the results (requires `clang++`). This confirms that behavior seen in the interpreter matches the compiled binary.
 
-### 요구사항이 구현·검증되었는지 보기
+### Checking Requirements Traceability
 
-`#[req]`·`#[risk_control]`·`#[verifies]`로 붙인 ID의 연결을 도구가 찾아 준다.
+The tool locates links across IDs attached with `#[req]`, `#[risk_control]`, and `#[verifies]`.
 
 ```sh
 salus trace check.sal
@@ -299,11 +301,11 @@ REQ-RATE [requirement]
 2 IDs, 0 issues (static links)
 ```
 
-`rejects_rates_the_pump_cannot_set`의 `#[verifies(…)]` 줄을 지우고 다시 실행하면, 위험 통제 `RC-RATE-LIMIT`을 검증하는 테스트가 없다는 `E_TRACE_TEST`가 나온다. 도구가 확인하는 것은 **연결이 있다**는 사실까지다. 그 테스트가 충분한지는 사람이 판단한다.
+If you remove the `#[verifies(...)]` line from `rejects_rates_the_pump_cannot_set` and rerun, `trace` emits `E_TRACE_TEST` reporting that risk control `RC-RATE-LIMIT` has no verifying test. The tool checks only that **a static link exists**; whether the test is sufficient remains a human judgment.
 
-### 프로젝트 파일로 한 번에 검증하기
+### Verifying Everything with a Project File
 
-같은 폴더에 두 파일을 만든다. 요구사항 목록에는 요구사항 ID만 한 줄에 하나씩 적는다. 위험 통제 ID(`RC-…`)는 소스의 `#[risk_control]`에서 읽으므로 목록에 넣지 않는다. 넣으면 `E_TRACE_CONFLICT`다.
+Create two files in the same directory. Put only requirement IDs (one per line) in the requirements list; risk-control IDs (`RC-...`) are read from `#[risk_control]` in source and should not be listed there (listing them causes `E_TRACE_CONFLICT`).
 
 ```sh
 printf 'REQ-RATE\n' > requirements.txt
@@ -311,20 +313,20 @@ printf 'entry "check.sal";\nrequirements "requirements.txt";\n' > check.salproj
 salus verify check.salproj
 ```
 
-`verify`는 검사, 추적, 세 실행기 테스트를 차례로 하고 하나라도 실패하면 0이 아닌 종료 코드를 낸다. 마지막 줄이 `2 passed, 0 failed, 0 errors`이면 통과다. CI에는 이 한 줄을 넣으면 된다. [프로젝트 파일](tools.md#프로젝트-파일salproj)
+`verify` runs checking, traceability, and three-engine testing in sequence and exits non-zero if any step fails. Seeing `2 passed, 0 failed, 0 errors` on the final line means everything passed—a single line you can drop into CI. [Project Files](tools.md#project-files-salproj)
 
-### 실행 파일 만들기
+### Building a Native Executable
 
 ```sh
 salus build -o check check.sal
 ./check < orders.txt
 ```
 
-출력은 인터프리터와 같다. 만든 실행 파일은 `salus`와 소스 없이 실행된다. 다만 지금의 `build` 산출물은 개발용이며, 서명·하드닝을 거친 배포용 빌드(`build --release`)는 아직 설계 단계다.
+The output matches the interpreter, and the built binary runs without `salus` or the source file. Note that current `build` outputs are for development only; signed, hardened release builds (`build --release`) are still in the design stage.
 
-## 6단계: 디버거로 들여다보기
+## Step 6: Inspecting with the Debugger
 
-범위를 검사하는 줄(36행)에 중단점을 걸고 값을 본다.
+Set a breakpoint on line 36 (the range check) and inspect the values.
 
 ```sh
 salus debug --input orders.txt check.sal
@@ -346,31 +348,31 @@ breakpoint on line 36
 (salus) q
 ```
 
-- 수량은 단위와 함께 보인다.
-- 문자열은 `<masked>`로 가려진다. 문자열에는 환자 정보가 들어 있을 수 있으므로 디버거 화면에 남기지 않는다. 중단점 조건에도 문자열 비교는 쓸 수 없다.
-- 특정 주문에서만 멈추려면 스칼라 값으로 조건을 건다. `b 36 if duration == 0.5[h]`는 30분 지시(`L|STAT`)에서만 멈춘다.
-- `c`를 다시 누르면 다음 주문에서 멈춘다. VS Code에서는 **F5**가 같은 디버거를 연다. [디버깅과 실행 기록](debugging.md)
+- Quantities are displayed with their units.
+- Strings are shown as `<masked>`. Because strings may contain patient information, the debugger never displays them, and breakpoint conditions cannot compare strings.
+- To stop only on a specific order, add a scalar condition: `b 36 if duration == 0.5[h]` breaks only on the 30-minute order (`L|STAT`).
+- Pressing `c` again stops at the next order. In VS Code, **F5** opens the same debugger. [Debugging and Execution Recording](debugging.md)
 
-## 더 해 보기
+## Try Going Further
 
-| 과제 | 써 볼 것 |
+| Exercise | What to use |
 |---|---|
-| 250 mL 백 `P`를 더한다 | `bag_volume`에 분기 추가, 테스트 추가 |
-| 거부 사유에 "지시 없음"을 더한다. 빈 속도 코드를 따로 구분한다 | `Rejected`에 변형 추가. 검사기가 고칠 `match`를 알려 준다 |
-| 받아들인 주문의 최대 속도를 마지막에 출력한다 | `PumpRate?` 선택 값과 `??`, 또는 `var`와 비교 |
-| 백과 속도를 구조체 `Order`로 묶고 `plan(&order)`로 넘긴다 | [구조체](language.md#구조체), [빌려주기](safety.md#빌려주기) |
-| 표를 다른 파일 `pump/tables.sal`로 옮긴다 | [여러 파일로 나누기](language.md#여러-파일로-나누기). `export fn`과 `import pump.tables;` |
-| 실패한 실행을 기록해 두었다가 다시 연다 | `salus run --record`, `salus replay --debug`. [실행 기록](debugging.md#실행-기록과-재생) |
+| Add a 250 mL bag `P` | Add an arm to `bag_volume` and add a test |
+| Add a "missing pace" rejection reason for empty pace codes | Add a variant to `Rejected`; the checker points out every `match` to update |
+| Print the maximum accepted rate at the end | Optional `PumpRate?` with `??`, or a `var` with comparisons |
+| Group bag and pace into an `Order` struct and pass `plan(&order)` | [Structs](language.md#structs), [Borrowing](safety.md#borrowing) |
+| Move the lookup tables to `pump/tables.sal` | [Splitting Across Files](language.md#splitting-across-files): `export fn` and `import pump.tables;` |
+| Record a failing run and inspect it later | `salus run --record`, `salus replay --debug`. [Execution Recording](debugging.md#실행-기록과-재생) |
 
-## 이 실습에서 쓴 것
+## Features Used in This Tutorial
 
-| 주제 | 자세한 설명 |
+| Topic | Detailed reference |
 |---|---|
-| 단위 수량, 명시적 환산 | [안전: 단위가 있는 수량](safety.md#단위가-있는-수량) |
-| 범위 타입 | [안전: 범위를 가진 타입](safety.md#범위를-가진-타입) |
-| `Result`, `?`, 오류 열거형 | [안전: 실패를 값으로](safety.md#실패를-값으로-result와-) |
-| `match`와 전수 검사 | [언어: 열거형과 match](language.md#열거형과-match) |
-| 입력 읽기 | [언어: 문자열과 입출력](language.md#문자열과-입출력) |
-| 테스트, 추적, 프로젝트 파일 | [도구 사용하기](tools.md) |
-| 디버거 | [디버깅과 실행 기록](debugging.md) |
-| 진단 코드의 뜻 | [진단 해결하기](diagnostics.md) |
+| Unit quantities, explicit conversions | [Safety: Quantities with Units](safety.md#quantities-with-units) |
+| Range types | [Safety: Range Types](safety.md#range-types) |
+| `Result`, `?`, error enums | [Safety: Failures as Values](safety.md#failures-as-values-result-and-) |
+| `match` and exhaustiveness checking | [Language: Enums and match](language.md#enums-and-match) |
+| Reading input | [Language: Strings and I/O](language.md#strings-and-io) |
+| Testing, traceability, project files | [Using the Tools](tools.md) |
+| Debugger | [Debugging and Execution Recording](debugging.md) |
+| Diagnostic code meanings | [Resolving Diagnostics](diagnostics.md) |

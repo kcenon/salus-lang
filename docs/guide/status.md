@@ -1,160 +1,162 @@
-# 현재 상태
+# Current Status
 
-2026-11-26 검수 기준이다(주장 대장의 개수와 상태는 2026-11-30, 관문의 조건은 2026-12-06 기준). Salus를 써 보려는 사람이 **지금 무엇을 믿고 쓸 수 있고 무엇은 아직 계획인지**를 한 곳에서 볼 수 있게 정리했다. 근거와 세부 판정은 [로드맵](../08-roadmap.md)에 있고, 이 문서와 로드맵이 다르면 로드맵이 맞다.
+> **Language**: **English** | [한국어](status.ko.md)
 
-## 한 줄 요약
+Based on the 2026-11-26 verification baseline (claims register counts and statuses as of 2026-11-30; gate criteria as of 2026-12-06). This page summarizes **what you can rely on today and what is still planned** in one place. Evidence and detailed decisions live in the [Roadmap](../08-roadmap.md); if this page disagrees with the roadmap, the roadmap is authoritative.
 
-Salus는 **언어 설계 초안(v0.1.6)과 그것을 실험하는 시제품** 단계다. 시제품으로 프로그램을 작성·검사·실행·디버깅·빌드할 수 있지만, 제품(v1)이 아니며 **의료기기 소프트웨어나 실제 환자 데이터에 써서는 안 된다.**
+## One-Line Summary
 
-- 공식 진행 단계: 트랙 L(언어)의 **P1a(타입과 단순 대여)**. P0(문법 실험)은 완료했다.
-- 통과한 관문: **G0(착수)** 하나. G1(투자 판단) 이후의 관문은 통과 기록이 없다.
-- 주장 대장의 78개 가운데 **11개가 "시험함"**이고 67개는 "설계만"이다. "증거 있음"은 없다. 시험한 것은 단위 차원, 버린 `Result`와 퓨처, 좌표계 혼용, 전수 `match`와 null·예외 없음, 온도의 점과 차이, 이동과 대여, 수치 변환, 계약, 모듈 경계, 검사한 프로그램만 실행하는 것, 범위 밖 첨자와 정수 0 나눗셈의 패닉이며, 항목마다 범위가 있다. 버린 `Result`(CL-08)는 교차 검토에서 나온 반례를 처리계에서 고친 뒤에 올렸다. 좌표계 혼용(CL-11), 계약(CL-35), 범위 밖 첨자와 0 나눗셈의 패닉(CL-70)은 2026-11-27에 사례를 더하고, 2026-11-30에 소유자가 관제의 권고대로 진행을 지시해 판정 기준을 바꿔 올렸다. 시험 단계가 P1a 밖까지 걸쳐 있어 DICOM 코어의 좌표 값, 릴리스 비교, 옵티마이저 구성 같은 뒤 단계의 몫은 시험하지 않았고, 좁은 재확인 없이 올렸고, 같은 날 커밋 전에 별도 세션이 재확인했다. 사례 30건의 기대값 출처와 상태 열 범위를 대조했고, 처리계 사본에 넣은 변이 22건이 모두 해당 사례에서 실패했다. 차단 지적은 없었다. [시험한 주장](../prereg/claims-p1a-tested.md)
-- 실제 참가자 실험과 의료 도메인·규제 전문가 검토는 0건이다. 지금까지의 근거는 자동 시험과 기술 리허설이다. 참가자 실험은 2026-12-06 결정으로 관문의 조건이 아니며, 그 실험이 확인하려던 가치(새 언어의 진단이 더 읽기 쉽다)는 증명되지 않은 가설로 남는다.
+Salus is at the **language design draft (v0.1.6) and experimental prototype** stage. You can write, check, run, debug, and build programs with the prototype, but it is not a product (v1) and **must not be used for medical device software or real patient data.**
 
-## 최근에 달라진 것
+- Official phase: Track L (language) **P1a (types and simple borrows)**. P0 (syntax experiment) is complete.
+- Gates passed: **G0 (kickoff)** only. No gate from G1 (investment decision) onward has a recorded pass.
+- Of 78 claims in the claims register, **11 are "Tested"** and 67 are "Design-only"; none is "Evidenced". The tested claims cover unit dimensions, discarded `Result` and futures, coordinate-frame mixing, exhaustive `match` with no null/exceptions, temperature points vs. differences, moves and borrows, numeric conversions, contracts, module boundaries, running only checked programs, and panics on out-of-bounds indexing and integer division by zero—each within a defined scope. Discarded `Result` (CL-08) was promoted after fixing a counterexample surfaced in cross-review. Coordinate-frame mixing (CL-11), contracts (CL-35), and panics on out-of-bounds indexing and division by zero (CL-70) had additional cases added on 2026-11-27, and on 2026-11-30 the owner directed proceeding per control recommendations and updated the pass criteria to promote them. Because their test phases extend beyond P1a, later-phase scope such as DICOM core coordinate values, release comparison, and optimizer configuration was not tested; they were promoted without narrow re-verification and then re-verified by a separate session before commit the same day. Expected-value sources and status-column scopes were checked across 30 cases, and all 22 mutations injected into a copy of the toolchain failed their corresponding cases, with no blocking findings. [Tested claims](../prereg/claims-p1a-tested.md)
+- Real participant experiments and medical-domain / regulatory expert reviews stand at 0. All evidence to date comes from automated tests and technical rehearsals. By a 2026-12-06 decision, participant experiments are no longer a gate condition, leaving the value they were meant to test (that the new language's diagnostics are easier to read) as an unproven hypothesis.
 
-안내서 초판(2026-11-25) 뒤로 언어 기능이 많이 늘었다. 도구 쪽에서는 `check --max-errors`가 지역 함수 본문의 오류 뒤에도 검사를 계속하게 됐고, 실행·기록·재생이 `main`의 `Result` 반환을 종료 코드에 반영한다. 그 밖의 도구와 VS Code 확장의 사용법은 그대로다.
+## Recent Changes
 
-| 영역 | 새로 쓸 수 있는 것 | 안내 |
+Many language features have been added since the initial edition of this guide (2026-11-25). On the tooling side, `check --max-errors` now continues checking after errors inside local function bodies, and `run`, recording, and replay reflect `main`'s `Result` return value in the exit code. Usage of the other tools and the VS Code extension is unchanged.
+
+| Area | Newly available | Guide |
 |---|---|---|
-| 값이 없을 수 있는 경우 | `Option<T>`·`T?`, `??`, `?.` | [안전: 값이 있을 수도 있을 때](safety.md#값이-있을-수도-있을-때) |
-| 실패 | 직접 선언한 오류 타입, 한정자 없는 `Ok`·`Err`, `main`의 `Result<void>` 반환, 이름에 묶고 쓰지 않은 `Result`·퓨처의 거부 | [안전: Result와 ?](safety.md#실패를-값으로-result와-) |
-| 의료 타입 | 범위 타입, LOINC·SNOMED CT·KCD 코드, 정수 수량과 `Duration`, `f32`, 단위 지수, `mcg` 별칭과 `cc` 금지 | [안전을 위한 타입](safety.md) |
-| 자료 | 튜플, 구조체 갱신 리터럴, 타입 매개변수 하나인 구조체, `Vec`의 순회·삭제·`retain` | [언어 둘러보기](language.md#튜플) |
-| 메서드 | `&mut self`, 값 수신자 `self`, 비동기 `&self`, 타입 매개변수와 `Fn` 콜백 | [언어: 구조체](language.md#구조체) |
-| 함수 | `move` 클로저, 파이프 `\|>`, `constexpr fn`, 모듈 상수, 식 위치의 `return` | [언어: 함수 더 보기](language.md#함수-더-보기) |
-| 제어 흐름과 산술 | `loop`와 값 있는 `break`, `i32`의 나머지 `%`·`%=`, `Vec`의 첨자 읽기 `v[i]` | [언어: 제어 흐름](language.md#제어-흐름) |
-| 동시성 | `for await`, `async move`, `Arc<T>`, 공유 구조체·`&PatientId` 매개변수를 받는 비동기 함수(부른 자리에서 기다림) | [동시성](concurrency.md#비동기-순회) · [안전: 빌려주기](safety.md#빌려주기) |
-| DICOM 실습 | Study Root 조회·전송(C-FIND·C-MOVE·C-GET)의 수신기와 요청 샘플, 실패를 값으로 받는 루프백 연결 내장 | [DICOM 루프백 실습](../../examples/dicom/README.md) |
-| 안내서 | 처음부터 만들어 보는 실습, C++·Rust 대응, 빠른 참조, 자주 묻는 질문, 용어집 | [실습](tutorial.md) · [C++·Rust](from-cpp-rust.md) · [빠른 참조](cheatsheet.md) · [질문](faq.md) · [용어집](glossary.md) |
+| Potentially absent values | `Option<T>` / `T?`, `??`, `?.` | [Safety: Optional Values](safety.md#optional-values) |
+| Failures | User-defined error types, unqualified `Ok` / `Err`, `Result<void>` return from `main`, rejecting unused `Result` / future bindings | [Safety: Result and ?](safety.md#failures-as-values-result-and-) |
+| Medical types | Range types, LOINC / SNOMED CT / KCD codes, integer quantities and `Duration`, `f32`, unit exponents, `mcg` alias and `cc` ban | [Types for Safety](safety.md) |
+| Data | Tuples, struct update literals, single-type-parameter structs, `Vec` iteration / removal / `retain` | [Language Tour](language.md#tuples) |
+| Methods | `&mut self`, value receiver `self`, async `&self`, type parameters and `Fn` callbacks | [Language: Structs](language.md#structs) |
+| Functions | `move` closures, pipe `\|>`, `constexpr fn`, module constants, `return` in expression position | [Language: More on Functions](language.md#more-on-functions) |
+| Control flow and arithmetic | `loop` with valued `break`, `i32` remainder `%` / `%=`, `Vec` index reads `v[i]` | [Language: Control Flow](language.md#control-flow) |
+| Concurrency | `for await`, `async move`, `Arc<T>`, async functions taking shared struct / `&PatientId` parameters (awaited at call site) | [Concurrency](concurrency.md#비동기-순회) · [Safety: Borrowing](safety.md#borrowing) |
+| DICOM exercises | Study Root query/retrieve (C-FIND / C-MOVE / C-GET) receiver and request samples, loopback connection built-ins returning failures as values | [DICOM Loopback Exercises](../../examples/dicom/README.md) |
+| Guides | End-to-end tutorial, C++ / Rust mapping, quick reference, FAQ, glossary | [Tutorial](tutorial.md) · [C++ / Rust](from-cpp-rust.md) · [Cheatsheet](cheatsheet.md) · [FAQ](faq.md) · [Glossary](glossary.md) |
 
-## 지금 쓸 수 있는 것
+## What Works Today
 
-아래는 시제품에서 실제로 동작하고 회귀 시험이 있는 기능이다.
+The features below work in the prototype and have regression tests.
 
-### 언어
+### Language
 
-| 영역 | 구현된 범위 |
+| Area | Implemented scope |
 |---|---|
-| 기본 | 모듈, 함수, `let`/`var`, 10진·16진·2진 정수 철자, `i32`·`i64`·`u8`·`u16`·`u32`·`f32`·`f64`·`bool`·`str`·`String`, `if`·`return` 식, `while`, `for`(배열·정수 범위·공유 대여한 `Vec`), `loop`(값 있는 `break`), `break`/`continue`, `i32`의 나머지 `%`, `f64`의 명시 NaN·무한과 단위 수량의 유한성 판정, 단위 없는 `f64`의 경계 선택, 모듈 `const`와 `constexpr fn` |
-| 자료 | 구조체(필드, 갱신 리터럴, 연관 함수, 동기·비동기 `&self`·`self` 메서드, 동기 `&mut self`, 소멸자), 단일 타입 인자의 제네릭 구조체의 필드·리터럴·동기 수신자 메서드, 열거형(세 가지 변형 형태), 고정 길이 배열, 튜플(위치 접근·분해), `Vec<T>`(생성·추가·길이·첨자 읽기·공유 순회·삭제·`retain`) |
-| 패턴 | 전수 `match`(전체 값 바인딩, 정수 범위, 문자열, 열거형, `\|`, 가드), `if let`, `while let`, `let … else`, 대여한 원소의 패턴이 묶은 스칼라의 역참조(`*measured`) |
-| 함수 | 이름 있는 인자, 기본값, 지역 함수, 동기 제네릭 수신자 메서드(명시 타입과 범위 한정 `Fn` 콜백), 비캡처·동기 `move` 클로저, 파이프 연산자 `\|>`, `pre`/`post`/`assert` 계약 |
-| 안전 타입 | `f64`·`i32`·`i64` 단위 수량(20개 정규 단위, 정수 지수, `mcg` 별칭, 명시적 환산), `Duration`, 정수와 `f32` 기반 명목 범위 타입, `f32`의 단위 구분, 코드 체계 `Code<Loinc>`·`Code<Snomed>`·`Code<Kcd<8\|9>>`(철자와 체크 숫자 검사), 온도의 점·차이 구분, 좌표계 `Lps`·`Ras`, 보호 값 `Phi` |
-| 소유권 | 이동 검사, 소멸 순서(정상 종료·패닉), 공유 대여(`&구조체`, `&str`, `&PatientId`. 비동기 함수의 공유 매개변수는 부른 자리에서 기다리는 호출만), 지역 `String`의 수명 검사·명시 복제, 배타 수신자(`&mut self`) |
-| 실패 | `Result<T, E>`, 문맥에서의 `Ok(…)`·`Err(…)` 생성과 패턴, 단위 성공 `Ok(())`·`Ok()`, `?`(기본 `Error` 또는 선언한 오류 구조체·열거형), 패닉과 되감기 |
-| 선택 값 | `Option<T>`와 `T?`, `Some(…)`·`None` 생성과 패턴, `??` 기본값, `?.` 체이닝, 비교 가능한 페이로드의 동등성 |
-| 동시성 | `async`/`.await`(직접 기다리는 공유 수신자와 공유 구조체 매개변수 포함), 명목 생산자의 `for await`, `async move` 소유 퓨처, `let _ =`로 대여 없는 직접 비동기 호출 폐기, `Arc<T>` 공유 소유 핸들, 태스크 스코프, `Channel<i32>`, CPU 잡과 우선순위, 가상 시계·타임아웃, `AtomicI32` |
-| 모듈 | 로컬 모듈 import(별칭·선택·와일드카드·재수출), 모듈 `const`의 타입과 컴파일 타임 평가, 공개/비공개 검사 |
+| Basics | Modules, functions, `let`/`var`, decimal/hex/binary integer literals, `i32`/`i64`/`u8`/`u16`/`u32`/`f32`/`f64`/`bool`/`str`/`String`, `if`/`return` expressions, `while`, `for` (arrays, integer ranges, shared-borrowed `Vec`), `loop` (valued `break`), `break`/`continue`, `i32` remainder `%`, explicit `f64` NaN/infinity and finiteness checks on unit quantities, unitless `f64` min/max, module `const` and `constexpr fn` |
+| Data | Structs (fields, update literals, associated functions, sync/async `&self` and `self` methods, sync `&mut self`, destructors), single-type-argument generic structs (fields, literals, sync receiver methods), enums (all three variant forms), fixed-length arrays, tuples (positional access and destructuring), `Vec<T>` (construction, push, length, index read, shared iteration, remove, `retain`) |
+| Patterns | Exhaustive `match` (whole-value binding, integer ranges, strings, enums, `\|`, guards), `if let`, `while let`, `let ... else`, dereferencing pattern-bound scalars from borrowed elements (`*measured`) |
+| Functions | Named arguments, defaults, local functions, sync generic receiver methods (explicit type arguments and scoped `Fn` callbacks), non-capturing and sync `move` closures, pipe operator `\|>`, `pre`/`post`/`assert` contracts |
+| Safety types | `f64`/`i32`/`i64` unit quantities (20 canonical units, integer exponents, `mcg` alias, explicit conversions), `Duration`, integer- and `f32`-based nominal range types, `f32` unit checking, code systems `Code<Loinc>` / `Code<Snomed>` / `Code<Kcd<8\|9>>` (syntax and check-digit validation), temperature point vs. difference distinction, coordinate frames `Lps` / `Ras`, protected values `Phi` |
+| Ownership | Move checking, destruction order (normal exit and panic), shared borrows (`&Struct`, `&str`, `&PatientId`; shared parameters on async functions only when awaited at call site), local `String` lifetime checking and explicit cloning, exclusive receiver (`&mut self`) |
+| Failures | `Result<T, E>`, contextual `Ok(...)`/`Err(...)` construction and patterns, unit success `Ok(())`/`Ok()`, `?` (default `Error` or user-defined error structs/enums), panics and unwinding |
+| Optional values | `Option<T>` and `T?`, `Some(...)`/`None` construction and patterns, `??` fallback, `?.` chaining, equality for comparable payloads |
+| Concurrency | `async`/`.await` (including directly awaited shared receivers and shared struct parameters), `for await` on nominal producers, `async move` owned futures, discarding borrow-free direct async calls with `let _ =`, `Arc<T>` shared-ownership handles, task scopes, `Channel<i32>`, CPU jobs and priorities, virtual clock and timeouts, `AtomicI32` |
+| Modules | Local module imports (alias, selective, wildcard, re-export), module `const` typing and compile-time evaluation, visibility checking |
 
-### 도구
+### Tools
 
-| 도구 | 상태 |
+| Tool | Status |
 |---|---|
-| 세 실행기 | AST 인터프리터, MIR 인터프리터, LLVM 네이티브 빌드. 같은 소스의 결과를 `test --engines=both`로 대조한다 |
-| 테스트·추적 | `#[test]`, 요구사항 추적(`trace`), Git 변경 영향 분석(`trace --impact`), 프로젝트 검증(`verify`) |
-| 디버거 | 중단점(조건·횟수), 단계 실행, 변수·스택, 패닉 정지, 데이터 중단점, 여러 파일, 실행 중 본문 교체 |
-| 스케줄 탐색 | 태스크 순서를 탐색해 실패하는 순서를 찾고 재현한다 |
-| 실행 기록 | 암호화한 기록과 재생, 디버거 재생, 빌드한 실행 파일의 자체 기록 |
-| REPL, 서식 | AST·네이티브 REPL, `fmt` |
-| VS Code 확장 | 진단, 실행, 테스트 탐색기, 디버깅, 정의 이동, 서식, 스케줄 탐색, 기록 재생. macOS arm64와 Linux x86-64용 VSIX |
+| Three engines | AST interpreter, MIR interpreter, LLVM native build; compare results on the same source via `test --engines=both` |
+| Testing & traceability | `#[test]`, requirements traceability (`trace`), Git change impact analysis (`trace --impact`), project verification (`verify`) |
+| Debugger | Breakpoints (conditional and hit-count), stepping, variables and call stack, break on panic, data breakpoints, multi-file, live body reload |
+| Schedule exploration | Explores task interleavings to find and reproduce failing schedules |
+| Execution recording | Encrypted recording and replay, debugger replay, self-recording in built executables |
+| REPL, formatting | AST and native REPL, `fmt` |
+| VS Code extension | Diagnostics, run, Test Explorer, debugging, go-to-definition, formatting, schedule exploration, recording replay; VSIX for macOS arm64 and Linux x86-64 |
 
-### 확인된 수치
+### Verified Numbers
 
-| 항목 | 결과 |
+| Item | Result |
 |---|---|
-| 기본 검수(`tools/verify.py`) | 사례 55/55 통과 |
-| 설계 문서·예제의 설계 문법 검사 | 107/107 통과(이 안내서의 예제 50건을 더하면 157/157) |
-| 설계 문서·예제의 시제품 타입 검사 | 107건 중 통과 73, 기대 진단 일치 6, **차단 20**, **진단 불일치 1**, 장기 과제 유보 7. 기대 진단 일치는 표시한 진단이 났다는 뜻이고 블록 전체를 검사했다는 뜻은 아니다(README 영상 게이트웨이는 65행 진단에서 멈춰 그 뒤 본문을 검사하지 않는다). 시제품은 함수 본문 검사가 진단으로 끝나면 그 함수의 뒤 문장을 검사하지 않는다(지역 함수 본문, 앞 문장의 이동 검사, 읽지 않은 `Result` 바인딩의 진단은 예외). 진단 불일치 1건은 §2.10 288행으로, 표지는 `E_BORROW`이지만 시제품에 값을 돌려주는 `spawn`이 없어 `E_TYPE`이 난다. 이 안내서의 예제 50건은 실행 41건이 세 실행기에서 같은 출력을, 오류 9건이 표시한 줄의 진단을 낸다 |
-| 단위 환산 오라클 대조 | 398건(MIR·네이티브 각각) |
-| 의미 일치 사전 등록 사례(G2 준비) | 16/16, 관측 지점 하한 24/24(Linux x86-64 QEMU, 일반 빌드) |
-| P0 위해 통제 | 실행으로 확인 13건, 설계 연결만 확인 10건 |
-| 주장 대장의 시험 묶음(`tests/claims`) | "시험함" 주장 11개의 사례가 통과하고, 시험이 어긋난 기대값과 잘못된 처리계 동작을 잡는지 보는 변이 시험 17건이 통과. 2026-11-26에 올린 8개의 사례와 처리계 수정은 별도 세션의 교차 검토와 좁은 재확인을 거쳤고, 2026-11-30에 올린 3개(CL-11 좌표계, CL-35 계약, CL-70 첨자와 0 나눗셈의 패닉)는 좁은 재확인 없이 올렸고 같은 날 커밋 전에 별도 세션이 재확인했다(변이 22건이 모두 잡혔고 차단 지적은 없었다) |
+| Baseline verification (`tools/verify.py`) | 55/55 cases passing |
+| Design-syntax parse check on design docs & examples | 107/107 passing (157/157 including the 50 examples in this guide) |
+| Prototype typecheck on design docs & examples | Out of 107: 73 passing, 6 matching expected diagnostics, **20 blocked**, **1 diagnostic mismatch**, 7 deferred to long-term roadmap. "Matching expected diagnostic" means the marked diagnostic was emitted, not that the entire block was checked (the README imaging gateway stops at the line 65 diagnostic without checking the rest of the body). When checking a function body ends with a diagnostic, the prototype does not check subsequent statements in that function (except local function bodies, move checks on prior statements, and unused `Result` binding diagnostics). The 1 diagnostic mismatch is §2.10 line 288, where the doc expects `E_BORROW` but the prototype emits `E_TYPE` because value-returning `spawn` is not implemented. For the 50 examples in this guide, all 41 runnable examples produce identical output across all three engines and all 9 error examples emit the marked diagnostic on the indicated line |
+| Unit-conversion oracle comparison | 398 cases (each on MIR and native) |
+| Semantic-equivalence preregistered cases (G2 prep) | 16/16, observation-point lower bound 24/24 (Linux x86-64 QEMU, normal build) |
+| P0 hazard controls | 13 verified by execution, 10 design-link verified only |
+| Claims-register test suite (`tests/claims`) | Cases for all 11 "Tested" claims pass, and 17 mutation tests verifying that the suite catches wrong expectations and faulty toolchain behavior pass. The 8 claims and toolchain fixes promoted on 2026-11-26 underwent independent cross-review and narrow re-verification; the 3 promoted on 2026-11-30 (CL-11 coordinate frames, CL-35 contracts, CL-70 indexing/divide-by-zero panics) were promoted without narrow re-verification and re-verified by a separate session before commit the same day (all 22 mutations caught, no blocking findings) |
 
-**"차단 20건"과 "진단 불일치 1건"이 뜻하는 것.** README와 설계 문서 [01](../01-concept.md)~[07](../07-regulatory.md), 그리고 `examples/`에 실린 예제 107건 가운데 설계 예시는 제품이 도달할 모습을 적은 것이다. 그중 20건은 지금의 시제품이 표시한 진단이나 블록 끝까지 가지 못하고 다른 진단에서 막힌다. 진단 불일치 1건(§2.10)은 문서가 `E_BORROW`라고 표시한 288행에서 시제품이 다른 코드(`E_TYPE`, 값을 돌려주는 자식 태스크를 지원하지 않음)를 낸 것이다. 기대 진단 일치는 표시한 진단이 났다는 뜻이고, 그 블록의 나머지가 모두 검사됐다는 뜻은 아니다. README의 영상 게이트웨이가 그런 경우다. 65행 클로저 머리의 `E_BORROW`가 일치하지만 이 블록에서 나는 진단은 그 하나뿐이고, 65행 `.on_store` 호출과 66–75행(선언되지 않은 `journal.receive` 포함)은 검사되지 않는다. 그 본문에 타입 오류를 넣은 사본도 같은 진단 하나만 냈다. 문법을 아직 읽지 못해 막히는 것이 10건이고, 나머지는 `Scp`·`Client` 같은 표준·의료 라이브러리나 대여 검사 2차가 필요한 것이다. 차단 수가 0에 가까워지는 것이 P1a를 끝내는 조건의 하나다. 진단 불일치는 문서와 시제품이 어긋난 곳이라 수를 줄이려고 표지를 고치지 않고, 원인과 일치 조건을 기록에 둔다. 설계 문서의 예제를 그대로 옮겨 실행하려 하지 말고, 실행되는 문법은 [언어 둘러보기](language.md)를 기준으로 삼는다.
+**What "20 blocked" and "1 diagnostic mismatch" mean.** Among the 107 examples in the README, design documents [01](../01-concept.md)–[07](../07-regulatory.md), and `examples/`, design illustrations show what the finished product aims to support. Twenty of them cannot yet reach their expected diagnostic or the end of the block in the prototype because they hit an earlier diagnostic. The 1 diagnostic mismatch (§2.10) is line 288, where the doc marks `E_BORROW` but the prototype emits `E_TYPE` (value-returning child tasks are not supported). "Matching expected diagnostic" means the marked diagnostic fired, not that the rest of the block was checked—for example, the README imaging gateway matches `E_BORROW` on the line 65 closure header, which is the only diagnostic emitted for that block, leaving the line 65 `.on_store` call and lines 66–75 (including undeclared `journal.receive`) unchecked; a copy with a type error injected into that body produced only the same single diagnostic. Ten of the blocked cases fail to parse unimplemented syntax, and the rest require standard/medical libraries such as `Scp` and `Client` or Borrow Checking Phase 2. Driving the blocked count toward 0 is one of P1a's exit criteria. Diagnostic mismatches represent divergences between docs and prototype, so markers are not edited just to lower the count; causes and match conditions are recorded instead. Do not copy examples from the design documents expecting them to run today—use [Language Tour](language.md) as the reference for runnable syntax.
 
-원문별로 어디까지 검사되는지는 [로드맵의 다음 작업](../08-roadmap.md#다음-작업의-순서)과 [문서 타입 검사 기록](../prereg/p1a-doc-typecheck.md)에 있다.
+Per-source checking status is tracked in [Next Work Order in Roadmap](../08-roadmap.md#다음-작업의-순서) and [Document Typecheck Record](../prereg/p1a-doc-typecheck.md).
 
-저장소 전체의 회귀 명령 `python3 tools/verify.py --full`은 `tests/`·`review/` 아래의 `test_*.py`가 모두 단계에 있거나 사유와 함께 제외 목록에 있는지도 확인한다. 처리계 소스의 줄·분기 커버리지는 `python3 -B tools/coverage.py`로 잰다. 2026-11-27의 1회차는 실행 파일 경로를 받는 기본 묶음 8개에서 줄 71.3%·분기 57.7%, `tests/prototype/test_cli.py`까지 넣으면 줄 95.1%·분기 85.3%였고, 시험을 더한 뒤의 2회차(`8a85a6e`)는 줄 71.7%·분기 58.0%, `cli`까지 줄 95.2%·분기 85.3%였다. 줄이 한 번 실행되었다는 값이며 시험이 그 동작을 검사했다는 뜻은 아니다. 임계값은 아직 정하지 않았다. 소스 변이 시험은 `python3 -B tools/mutate.py`로 하며, 1회차에서 `ownership.cpp`(이동·대여 검사)는 변이 356건 중 93건, `units.cpp`(단위 차원)는 239건 중 47건이 시험을 모두 통과했다. 시험을 더하거나 동치로 기록해 처리한 뒤(2026-11-28) 생존으로 남은 것은 `ownership.cpp` 8건(`cli` 시험이 잡지만 판정 묶음의 선택 밖이다)과 `units.cpp` 5건(원본에 없는 미정의 동작을 만들어 시험으로 고정하지 않았다)이다. 위해 통제의 수용 시나리오(`python3 -B tools/acceptance.py`)는 실행 사례가 연결된 통제 13개(HZ-P0-01~13)의 문장을 구절 35개로 나눠 33개를 세 실행기에서 실행하고(펼친 시나리오 160건 통과), 실행 근거를 만들 수 없는 2개를 사유와 함께 "근거 없음"으로 남겼다. 시나리오가 없는 통제 10개(HZ-P0-14~23)는 모두 연결된 실행 사례가 없는 `design_only` 행이다. 이 결과들은 `python3 -B tools/quality.py`가 출처와 함께 한 표로 모은다. 이 지표의 기준선 1회차는 `8a85a6e`에서 샌드박스 밖의 전체 회귀 결과(`verify.py --full --json`)로 쟀다. 이 기계에 Rust 도구 체인이 없어 Rust가 필요한 7단계를 사유와 함께 뺀 부분 기준선이고, 실행한 46단계는 모두 통과했다. 변이 값은 이전 커밋의 결과 파일을 읽어 "낡음"으로 표시된다. 지표 기준선 2회차는 2026-12-06에 `eb01755`에서 같은 조건으로 쟀다. 같은 7단계를 뺀 부분 기준선이고 실행한 47단계가 모두 통과했으며, 같은 커밋의 커버리지 3회차는 기본 묶음 줄 73.1%·분기 59.5%, `cli`까지 줄 95.2%·분기 85.4%다. 변이 시험은 다시 돌리지 않았다. [처리계 자체의 시험](../08-roadmap.md#처리계-자체의-시험) · [처리계 품질 지표](../prereg/toolchain-quality.md)
+The full repository regression command `python3 tools/verify.py --full` also verifies that every `test_*.py` under `tests/` and `review/` is either included in a step or listed with a justification in the exclusion list. Toolchain C++ line/branch coverage is measured with `python3 -B tools/coverage.py`. Run 1 (2026-11-27) measured 71.3% line / 57.7% branch across the 8 default suites taking an executable path, and 95.1% line / 85.3% branch including `tests/prototype/test_cli.py`; Run 2 (`8a85a6e`, after adding tests) measured 71.7% line / 58.0% branch, and 95.2% line / 85.3% branch with `cli`. Coverage only indicates that a line executed once, not that its behavior was asserted; thresholds are not yet set. Source mutation testing runs via `python3 -B tools/mutate.py`: in Run 1, 93 of 356 mutations in `ownership.cpp` (move/borrow checking) and 47 of 239 mutations in `units.cpp` (unit dimensions) survived all tests. After adding tests or recording equivalent mutants (2026-11-28), remaining survivors were 8 in `ownership.cpp` (caught by `cli` tests outside the selected judgment suite) and 5 in `units.cpp` (introducing undefined behavior absent from the original and thus not pinned by tests). Hazard-control acceptance scenarios (`python3 -B tools/acceptance.py`) split the 13 execution-linked controls (HZ-P0-01 through HZ-P0-13) into 35 clauses, executing 33 across all three engines (160 expanded scenarios passing) and recording 2 as "no evidence" with reasons. The 10 controls without scenarios (HZ-P0-14 through HZ-P0-23) are all `design_only` rows without linked runtime cases. `python3 -B tools/quality.py` aggregates these results with sources into a single table. Baseline Run 1 was measured at `8a85a6e` from unsandboxed full-regression output (`verify.py --full --json`); because this machine lacks a Rust toolchain, it is a partial baseline omitting the 7 Rust-dependent steps with justification, with all 46 executed steps passing (mutation values read from an earlier commit's output file and marked "stale"). Baseline Run 2 was measured on 2026-12-06 at `eb01755` under the same conditions—the same 7 steps omitted, all 47 executed steps passing—with Coverage Run 3 at the same commit measuring 73.1% line / 59.5% branch for the default suites and 95.2% line / 85.4% branch including `cli`; mutation testing was not rerun. [Testing the Toolchain Itself](../08-roadmap.md#처리계-자체의-시험) · [Toolchain Quality Metrics](../prereg/toolchain-quality.md)
 
-## 아직 없는 것
+## What Is Still Missing
 
-### 언어에서
+### In the Language
 
-- 제네릭 독립 함수·열거형, 제네릭 구조체의 다중 타입 인자·연관 함수·소멸자, 제네릭 비동기 메서드, `concept`, 배열의 컴파일 시 계산
-- 일반 구조체 `&mut` 참조, 참조의 보관, 태스크로 넘기는 대여, 공유 열거형 매개변수(`a: &Alarm`), 스칼라 밖의 역참조와 `*r = v`. 대여 검사 2차는 P3 기간의 과제다. [로드맵 8.5·8.10](../08-roadmap.md#85-p1a의-핵심-난제-대여-검사기)
-- 그 밖의 표준 컬렉션, 배열·`Vec`의 첨자 대입(`v[i] = x`), 실수·`i64`·단위 수량의 나머지
-- `f64` 기반 범위 타입, LOINC·SNOMED CT·KCD 밖의 코드 체계와 코드의 용어집 등재 확인, `mcg` 밖의 임상 별칭과 `cc` 밖의 금지 약어, `Phi`의 `reveal`과 감사 연동
-- 안전 등급 프로파일(`#![safety_class(B)]`), `unsafe`와 FFI
+- Generic free functions and enums, multiple type parameters / associated functions / destructors on generic structs, generic async methods, `concept`, and compile-time array evaluation
+- General struct `&mut` references, storing references, borrows passed to tasks, shared enum parameters (`a: &Alarm`), non-scalar dereferencing, and `*r = v`. Borrow Checking Phase 2 is planned for P3. [Roadmap 8.5 & 8.10](../08-roadmap.md#85-p1a의-핵심-난제-대여-검사기)
+- Additional standard collections, index assignment on arrays and `Vec` (`v[i] = x`), remainder on floats, `i64`, and unit quantities
+- `f64`-based range types, code systems outside LOINC / SNOMED CT / KCD and terminology-release lookup, clinical aliases beyond `mcg` and forbidden abbreviations beyond `cc`, and `Phi` `reveal` with audit integration
+- Safety class profiles (`#![safety_class(B)]`), `unsafe`, and FFI
 
-### 라이브러리에서
+### In Libraries
 
-README와 설계 문서의 영상 게이트웨이·HL7·FHIR·DICOM 예제는 **제품 설계 예시**이며 지금 실행되지 않는다. `std.net`, `med.hl7`, `med.fhir`, `med.pacs`, `med.workflow`는 구현 전이다. 저장소에는 다음 실험만 있다.
+The imaging gateway, HL7, FHIR, and DICOM examples in the README and design docs are **product design illustrations** and do not run today. `std.net`, `med.hl7`, `med.fhir`, `med.pacs`, and `med.workflow` are not yet implemented. Only the following experiments exist in the repository:
 
-- HL7 ADT A01을 받아 ACK·FHIR Patient·감사 기록을 내는 리허설(Rust 구현과 대조): [M2 A01](../prereg/m2-a01-equivalence.md)
-- DICOM 루프백 실습: C-ECHO, 비압축 CT C-STORE, 그리고 Study Root 조회·전송(C-FIND·C-MOVE·C-GET). 합성 데이터와 평문 루프백 전용이다. pynetdicom 3.0.4와 DCMTK 3.6.9 두 구현과 양방향으로 붙여 확인했다. [`examples/dicom/`](../../examples/dicom/README.md)
+- A rehearsal accepting HL7 ADT A01 and producing ACK, FHIR Patient, and audit logs (compared against a Rust implementation): [M2 A01](../prereg/m2-a01-equivalence.md)
+- DICOM loopback exercises: C-ECHO, uncompressed CT C-STORE, and Study Root query/retrieve (C-FIND, C-MOVE, C-GET), restricted to synthetic data and plaintext loopback, verified bidirectionally against both pynetdicom 3.0.4 and DCMTK 3.6.9. [`examples/dicom/`](../../examples/dicom/README.md)
 
-### 도구에서
+### In Tools
 
-- 제품 툴체인의 `new`, `lint`, `doc`, `sbom`, `audit`, `evidence`, `build --release`(서명·하드닝·디버그 수단 제거)는 설계만 있다.
-- 릴리스 바이너리에서 디버그·추적 수단을 제거한다는 보장(CL-01)은 설계 목표다. 현재 `salus build`의 산출물은 개발용이다.
-- 정식 지원 타깃은 Linux x86-64 하나로 계획되어 있다. macOS arm64는 개발 중에 쓰는 환경이고, Windows는 시험하지 않았다.
-- 네이티브 실행 중 본문 교체(핫 리로드)는 REPL에만 있다.
+- Production toolchain commands `new`, `lint`, `doc`, `sbom`, `audit`, `evidence`, and `build --release` (signing, hardening, stripping debug hooks) are design-only.
+- The guarantee that release binaries strip debug and tracing hooks (CL-01) is a design goal. Current `salus build` outputs are for development use only.
+- Linux x86-64 is the only planned officially supported target. macOS arm64 is a development environment, and Windows has not been tested.
+- Hot-reloading function bodies in native execution is available only in the REPL.
 
-## 로드맵
+## Roadmap
 
 ```text
 [G0 통과] ─┬─ 트랙 L: P0(완료) → P1a(진행 중) → [G1] → P1b → P2 → [G2] → P3(MVP) → [G3] → P3b → [G3b] → P5 → [G4] → v1
            └─ 트랙 M: M1 → M2·M3 → M4 …   (어느 언어에서나 쓸 의료 시험 자산)
 ```
 
-| 단계 | 목표 | 상태 |
+| Phase | Goal | Status |
 |---|---|---|
-| P0 문법 실험 | 문법 확정, 문서 예제 파싱, AST 인터프리터 | 완료 |
-| **P1a 타입과 단순 대여** | 타입·단위·1차 대여 검사, MIR 인터프리터 | **진행 중.** 문서 예제 차단 20건·진단 불일치 1건과 2차 위해 분석이 남았다 |
-| G1 투자 판단 | 남은 일정의 추정과 대안 비교, 제품 구성 요소의 개발 절차로 계속할지 결정 | 준비 중. Rust와의 참가자 비교 실험은 2026-12-06 결정으로 조건이 아니다(참가자 관측 0명) |
-| P1b 디버거 | REPL, DAP, 기록·재생, 스케줄러 | 시제품에 선행 구현이 있다. 단계로서는 G1 뒤 |
-| P2 네이티브 | LLVM 백엔드(Linux x86-64), 하드닝, 차등 테스트 | 시제품에 선행 구현이 있다. 단계로서는 G1 뒤 |
-| P3 의료 1차(MVP) | `std.net`, HL7 v2 + MLLP, FHIR R4 클라이언트, 대여 검사 2차 | 미착수 |
-| P3b PACS 수신 | DICOM 코어, C-ECHO·C-STORE SCP, 영상 게이트웨이 | 미착수(루프백 실험만 있음) |
-| P4 PACS 조회·전송(v1 다음) | C-FIND·C-MOVE·C-GET, 미니 PACS, DICOMweb, 비식별화 | 미착수(조회·전송의 루프백 실험만 있음) |
-| P5 규제 툴링 | 안전 등급 프로파일(A/B), 추적성·SBOM·증거 패키지 | 미착수 |
-| **v1** | Class A/B 의료 소프트웨어(인터페이스 엔진, PACS 게이트웨이)를 만들 수 있는 툴체인 | P0~P3b와 P5가 끝나야 한다 |
-| 그 뒤 | PACS 조회·전송(P4), 3D 렌더링, GUI, `import cpp`, Class C 적용 | 장기 로드맵. 일정 없음 |
+| P0 Syntax experiment | Finalize syntax, parse doc examples, AST interpreter | Complete |
+| **P1a Types and simple borrows** | Types, units, Phase 1 borrow checking, MIR interpreter | **In progress.** 20 blocked doc examples, 1 diagnostic mismatch, and Phase 2 hazard analysis remain |
+| G1 Investment decision | Decide whether to continue based on remaining schedule estimate, alternative comparison, and product development process | In preparation. Participant comparison against Rust is no longer a condition as of 2026-12-06 (0 participant observations) |
+| P1b Debugger | REPL, DAP, recording/replay, scheduler | Early prototype implementation exists; phase formally follows G1 |
+| P2 Native | LLVM backend (Linux x86-64), hardening, differential testing | Early prototype implementation exists; phase formally follows G1 |
+| P3 Medical phase 1 (MVP) | `std.net`, HL7 v2 + MLLP, FHIR R4 client, Borrow Checking Phase 2 | Not started |
+| P3b PACS receive | DICOM core, C-ECHO/C-STORE SCP, imaging gateway | Not started (loopback experiment only) |
+| P4 PACS query/retrieve (post-v1) | C-FIND/C-MOVE/C-GET, mini PACS, DICOMweb, de-identification | Not started (query/retrieve loopback experiment only) |
+| P5 Regulatory tooling | Safety class profiles (A/B), traceability, SBOM, evidence package | Not started |
+| **v1** | Toolchain capable of building Class A/B medical software (interface engine, PACS gateway) | Requires completing P0–P3b and P5 |
+| Beyond | PACS query/retrieve (P4), 3D rendering, GUI, `import cpp`, Class C applicability | Long-term roadmap; unscheduled |
 
-알아 둘 점이 두 가지 있다.
+Two things to keep in mind:
 
-1. **참가자 관측이 없다는 이유로는 멈추지 않는다.** G1은 언어 트랙에 계속 투자할지를 정하는 관문이다. Rust와의 참가자 비교 실험으로 진단의 가치를 재서 판정하도록 사전 등록했으나, 혼자 개발하는 프로젝트라 참가자를 모집하기 어려워 2026-12-06에 이 실험을 관문의 조건에서 뺐다. G1은 진단의 가치가 아니라 남은 일정의 추정(수용 상한 12개월)과 대안 비교, 개발 절차로 판정한다. 일정이 상한을 넘어 대안 비교에서 계속하지 않기로 하거나, 참가자 실험을 해서 가설을 충족하지 못한 것으로 나오면 언어 트랙을 멈출 수 있고, 그 경우에도 트랙 M의 의료 시험 자산은 다른 언어에서 쓸 수 있게 마무리한다. 진단이 더 읽기 쉽다는 가치는 사람에게서 확인되지 않은 채 남는다. [결정 기록](../08-roadmap.md#815-결정-기록)
-2. **일정은 정해져 있지 않다.** 기간은 G1에서 실제 속도를 잰 뒤에 정한다.
+1. **The project will not halt solely for lack of participant observations.** G1 decides whether to continue investing in Track L. A participant comparison experiment against Rust was originally preregistered to measure diagnostic value, but because this is a solo project and recruiting participants is difficult, that experiment was removed from G1's conditions on 2026-12-06. G1 is instead judged on remaining schedule estimate (12-month acceptance ceiling), alternative comparison, and development process. If the estimate exceeds the ceiling and the alternative comparison favors stopping—or if a participant experiment is run and fails to support the hypothesis—Track L may stop, in which case Track M's medical test assets will still be finished for use with other languages. The claim that diagnostics are easier to read remains unverified with human participants. [Decision Log](../08-roadmap.md#815-결정-기록)
+2. **There is no fixed calendar schedule.** Durations will be set after measuring actual velocity at G1.
 
-## 알려진 이상
+## Known Anomalies
 
-| ID | 내용 | 상태 |
+| ID | Description | Status |
 |---|---|---|
-| ANO-003 | Linux x86-64 QEMU에서 네이티브 처리기가 250 ms ACK 한도를 한 번 넘겼다 | 열림(원인 미확인) |
-| ANO-004 | 같은 환경에서 계측(새니타이저) 네이티브 16건이 메모리 부족으로 끝났다 | 환경 제한. 통과로 세지 않는다 |
-| ANO-007 | `f64`를 0으로 나누면 세 실행기가 `division by zero`로 멈추는데, 설계(03 §3.3)는 실수 나눗셈이 IEEE 754를 따른다고 적었다. 소유자가 2026-11-29에 관제의 권고대로 진행을 지시해, 2026-11-30에 설계 문서를 시제품의 동작(멈춤)에 맞췄다. 처리계는 바꾸지 않았다 | 수정 확인 대기(별도 세션이 재현 표를 다시 실행해 같은 결과를 얻었다. 종결 기록은 없다) |
-| ANO-008 | 한 번도 부르지 않은 제네릭 메서드의 본문이 검사되지 않던 차이다. 이제 `T`와 전혀 얽히지 않은 문장의 오류(미선언 이름, `let x: i32 = true;` 같은 타입 오류)는 정의 지점에서 거부한다. 얽힘은 낱말 단위로 넓게 잡아서, `T`에 닿은 문장과 낱말(타입·변형·메서드 이름 포함)을 공유하는 문장은 보지 않고 메서드마다 진단은 많아야 하나다. `T`에 닿는 문장, 서명, 진입 조건, 효과 검사와 부르지 않은 `F: Fn` 콜백 메서드의 본문은 여전히 특수화(호출) 시점에만 검사한다 | 수정 확인 대기(남은 범위가 있다) |
-| ANO-010 | 읽지 않은 `Result`를 담은 `var`에 다시 대입하면 첫 값의 실패가 진단 없이 사라졌다(심각도 치명, 잠정). 이제 덮어쓰기 전에 모든 경로에서 읽어야 하고 마지막으로 대입한 값도 그 `var`를 선언한 스코프의 끝까지(`return`·`break`·`continue`로 떠나기 전까지 포함) 읽어야 한다. `?` 전파·패닉으로 떠나는 경로, 선언에서 넣은 첫 값이 탈출 경로에서 읽히지 않는 것, 튜플·필드 안쪽의 값, `move` 클로저로 옮기고 부르지 않는 것은 여전히 보지 않는다 | 수정 확인 대기(남은 범위가 있다) |
-| ANO-011 | 비동기 클로저 안에서 캡처한 지역 값에 없는 메서드를 부르거나 없는 필드를 읽으면 `E_NAME` 대신 클로저 머리의 소유 캡처 `E_TYPE`이 났다(심각도 미분류, `kcenon` 판정 전). 이제 선언되지 않은 메서드·필드는 호출·접근 위치에서 `E_NAME`으로 보고하며, 같은 클로저에 실제 공유 대여 캡처가 있으면 `E_BORROW`를 먼저 보고한다 | 수정 확인 대기 |
-| ANO-012 | 캡처한 값을 바꾸는 `move` 클로저(`FnMut`)를 `let`으로 받으면 호출하지 않아도 바인딩 위치에서 `a FnMut closure must be bound with var`(`E_TYPE`)로 거부한다. 02 §2.9는 "호출하려면 `var`로 받는다"고 적어 시제품이 그 서술보다 엄격하다. 이 안내서의 [클로저 표](language.md#값을-소유하는-클로저와-파이프)는 바인딩을 `var`로 적어 시제품과 같다(심각도 미분류, `kcenon` 판정 전) | 열림(문서와 처리계 가운데 어느 쪽을 고칠지 정하지 않았다. 처리계는 바꾸지 않았다) |
+| ANO-003 | On Linux x86-64 QEMU, the native handler once exceeded the 250 ms ACK limit | Open (cause unconfirmed) |
+| ANO-004 | In the same environment, 16 sanitizer-instrumented native cases terminated due to out-of-memory | Environment limit; not counted as passing |
+| ANO-007 | Dividing `f64` by 0 halts with `division by zero` on all three engines, whereas the design (03 §3.3) stated floating-point division followed IEEE 754. On 2026-11-29 the owner directed proceeding per control recommendations, and on 2026-11-30 the design doc was aligned with the prototype's halting behavior. Toolchain unchanged | Awaiting fix verification (separate session re-ran the repro table with matching results; no closure record yet) |
+| ANO-008 | Bodies of never-called generic methods were not checked. Statements completely unrelated to `T` (undeclared names, type errors like `let x: i32 = true;`) are now rejected at definition site. Entanglement is approximated conservatively by token: any statement sharing a token (including type, variant, or method names) with a statement touching `T` is skipped, and at most one diagnostic per method is reported. Statements touching `T`, signatures, preconditions, effect checks, and bodies of uncalled `F: Fn` callback methods are still checked only at specialization (call) time | Awaiting fix verification (remaining scope exists) |
+| ANO-010 | Reassigning a `var` holding an unread `Result` silently dropped the first failure (severity critical, provisional). Every path must now read the value before overwriting, and the last assigned value must be read before leaving the `var`'s declaring scope (including `return`/`break`/`continue`). Paths exiting via `?` propagation or panic, unread initial values on early exit, values inside tuples/fields, and uncalled `move` closures that captured a `Result` are still not checked | Awaiting fix verification (remaining scope exists) |
+| ANO-011 | Calling a nonexistent method or reading a nonexistent field on a captured local inside an async closure emitted an owning-capture `E_TYPE` on the closure header instead of `E_NAME` (severity unclassified, pending `kcenon` triage). Undeclared methods/fields are now reported as `E_NAME` at the call/access site, while genuine shared-borrow captures in the same closure still report `E_BORROW` first | Awaiting fix verification |
+| ANO-012 | Binding a `move` closure that mutates captured values (`FnMut`) with `let` is rejected at the binding site with `a FnMut closure must be bound with var` (`E_TYPE`) even if never called. 02 §2.9 says "bind with `var` to call it," making the prototype stricter than the prose. This guide's [closure table](language.md#capturing-closures-and-pipes) specifies `var`, matching the prototype (severity unclassified, pending `kcenon` triage) | Open (undecided whether to update doc or toolchain; toolchain unchanged) |
 
-주장 시험을 만들며 찾은 ANO-005(값을 잃지 않는 정수→`f32` 변환의 거부)와 ANO-006(이름에 묶고 쓰지 않은 `Result`의 통과, 심각도 치명. 2026-11-30에 잠정을 지우고 확정했다)은 수정했고, ANO-001·002와 함께 종결 기록을 기다리는 "수정 확인 대기"다. ANO-009(출발 좌표계가 틀린 `flip_xy` 변환의 `E_SPACE`가 처리계 스스로 거부하는 변환을 안내하던 문구)도 안내만 고쳐 "수정 확인 대기"다. 전체 목록과 심각도는 [이상 목록](../anomalies.md)에 있다.
+ANO-005 (rejecting lossless integer-to-`f32` conversion) and ANO-006 (accepting unused `Result` bound to a name; severity critical, confirmed on 2026-11-30 removing provisional status), both found while writing claim tests, have been fixed and sit in "awaiting fix verification" alongside ANO-001 and ANO-002 pending closure records. ANO-009 (an `E_SPACE` message for `flip_xy` with the wrong source frame suggesting a transform the toolchain itself rejects) had its guidance text fixed and is also "awaiting fix verification". The full list and severities are in the [Anomaly List](../anomalies.md).
 
-## 써 볼 때의 권고
+## Recommendations When Trying Salus
 
-- 학습·평가·언어 실험 용도로 쓴다. 합성 데이터만 쓴다.
-- 중요한 동작은 `salus test --engines=both`로 세 실행기에서 확인한다.
-- 문법과 동작이 버전 사이에 바뀔 수 있다. 호환성 약속은 아직 없다.
-- 문서에서 `[CL-01]` 같은 태그가 붙은 문장은 "제품이 만족하려는 보장"이다. 지금 성립하는지는 [주장 대장](../../spec/claims.md)의 상태 열로 확인한다. "시험함"도 표본 사례가 통과했다는 뜻이며 제품 수준의 보증은 아니다.
+- Use it for learning, evaluation, and language experimentation with synthetic data only.
+- Verify important behavior across all three engines with `salus test --engines=both`.
+- Syntax and behavior may change between versions; there are no compatibility guarantees yet.
+- Sentences tagged with markers like `[CL-01]` in documentation represent "guarantees the product aims to satisfy." Check the status column in the [Claims Register](../../spec/claims.md) to see what holds today. Even "Tested" means sample cases pass, not a production-grade assurance.
 
-## 더 읽을 곳
+## Further Reading
 
-| 알고 싶은 것 | 문서 |
+| What you want to know | Document |
 |---|---|
-| 다음에 할 일과 관문별 근거 | [로드맵: 다음 세션에서 이어갈 위치](../08-roadmap.md#다음-세션에서-이어갈-위치) |
-| 각 보장의 조건·한계·검증 수단 | [주장 대장](../../spec/claims.md) |
-| 설계에 대한 비판적 검토와 결정 | [보수적 재검토](../09-conservative-review.md) |
-| 왜 새 언어인가, 대안은 무엇인가 | [로드맵 8.8](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나) |
-| 자주 나오는 질문의 짧은 답 | [자주 묻는 질문](faq.md) |
-| 문서에 나오는 용어의 뜻 | [용어집](glossary.md) |
+| Next tasks and per-gate evidence | [Roadmap: Where the Next Session Resumes](../08-roadmap.md#다음-세션에서-이어갈-위치) |
+| Conditions, limits, and verification means for each guarantee | [Claims Register](../../spec/claims.md) |
+| Critical review of the design and resulting decisions | [Conservative Review](../09-conservative-review.md) |
+| Why a new language and what the alternatives are | [Roadmap 8.8](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나) |
+| Short answers to common questions | [FAQ](faq.md) |
+| Definitions of terms used in the docs | [Glossary](glossary.md) |

@@ -1,132 +1,134 @@
-# 용어집
+# Glossary
 
-이 저장소의 문서에 나오는 용어를 모았다. 언어 용어, 처리계와 도구의 용어, 프로젝트 진행을 가리키는 용어, 의료 정보 용어 순서다. 정의는 이 프로젝트에서 쓰는 뜻을 기준으로 적었다.
+> **Language**: **English** | [한국어](glossary.ko.md)
 
-## 언어
+This glossary collects terms used across the repository's documentation, ordered by language terms, toolchain and implementation terms, project progress terms, and medical informatics terms. Definitions reflect how each term is used in this project.
 
-| 용어 | 뜻 |
+## Language
+
+| Term | Meaning |
 |---|---|
-| 소유권 | 값 하나를 한 번에 한 이름만 가진다는 규칙. 소유자가 범위를 벗어나면 값이 해제된다 |
-| 이동 | 값을 다른 이름이나 함수에 넘기면서 소유권을 옮기는 것. 옮긴 뒤 원래 이름을 쓰면 `E_MOVE` |
-| 대여(빌려주기) | 소유권을 넘기지 않고 `&`로 접근만 허락하는 것. 공유 대여는 읽기, 배타 대여(`&mut self`)는 쓰기 |
-| 대여 검사 1차·2차 | 1차는 지금 구현된 범위(동기 함수의 공유 대여, `&mut self` 등). 2차는 일반 `&mut` 참조, 참조 보관, 태스크로 넘기는 대여이며 P3 기간의 과제다 |
-| 소멸자 | `~타입() { … }`. 소유자의 수명이 끝날 때 한 번 실행된다. 여러 값은 만든 역순으로 해제된다 |
-| RAII | 자원의 획득과 해제를 값의 수명에 묶는 C++의 관용법. Salus의 소멸자가 이 방식을 따른다 |
-| 수신자 | 메서드가 받는 `self`. `&self`(읽기), `&mut self`(쓰기), `self`(소유권을 받음) |
-| 연관 함수 | 수신자가 없는 구조체 안의 함수. `Order::routine(7)`처럼 부른다 |
-| 명목 타입 | 구조가 같아도 이름(과 정의한 모듈)이 다르면 다른 타입으로 보는 것. 범위 타입과 코드 체계가 이 규칙을 따른다 |
-| 단위 수량 | `5[mg]`처럼 단위가 붙은 수. 타입은 `f64[mg]` |
-| 차원과 배율 | 차원은 질량·시간 같은 양의 종류, 배율은 `mg`와 `g`의 차이. 차원이 다르면 섞을 수 없고, 배율이 다르면 환산을 명시해야 한다 |
-| 온도의 점과 차이 | `Cel`·`[degF]`는 눈금 위의 점, `K`는 여기서 차이. 점끼리는 더할 수 없다 |
-| 범위 타입 | `type HeartRate = u16 in 0..=350;`처럼 값의 범위를 타입에 담은 것 |
-| 코드 체계 타입 | `Code<Loinc>`, `Code<Snomed>`, `Code<Kcd<9>>`. 체계가 다르면 다른 타입이다 |
-| 보호 값 | `Phi::new(…)`로 감싼 값. 출력·로그·보간에 넣으면 `E_PHI` |
-| 좌표계 타입 | `Point3<Lps>`, `Point3<Ras>`. 환자 기준 좌표의 축 방향을 타입으로 구분한다 |
-| 선택 값 | 없을 수 있는 값. `T?` 또는 `Option<T>` |
-| 전수 `match` | 모든 경우를 처리해야 컴파일되는 분기. 빠뜨리면 `E_MATCH` |
-| 가드 | `match` 분기에 붙이는 `if 조건` |
-| 계약 | 함수의 전제 `pre(…)`, 결과 `post(…)`, 중간 단언 `assert(…)`. 실행 중에 검사한다 |
-| 패닉 | 계속할 수 없는 오류로 프로그램을 멈추는 것. 살아 있는 값의 소멸자를 실행한 뒤 종료 코드 1로 끝난다. 진단은 `E_RUNTIME` |
-| 되감기 | 패닉이 났을 때 호출 스택을 거슬러 올라가며 소멸자를 실행하는 과정 |
-| 태스크 스코프 | `task::scope(…)`. 안에서 시작한 태스크가 모두 끝나야 끝나는 범위. 태스크는 스코프보다 오래 살 수 없다 |
-| CPU 잡 | `s.spawn_parallel(…)`로 제출하는 순수 계산. 네이티브에서는 워커 스레드에서 돈다 |
-| 소유 퓨처 | `async move { … }`. 바깥 값을 소유한 채 나중에 실행할 일 |
-| 가상 틱 | 시제품의 시간 단위. 실제 시계가 아니며, 실행할 태스크가 없을 때만 다음 기한으로 넘어간다 |
-| `unsafe` | 검사기가 보증하지 않는 연산을 격리하는 구역. 설계에만 있고 미구현이다 |
-| UB(정의되지 않은 동작) | 언어가 결과를 정하지 않은 동작. safe 코드에서 이를 없애는 것이 설계 목표다 |
+| Ownership | The rule that a value has only one owning binding at a time. When the owner leaves scope, the value is released |
+| Move | Transferring ownership of a value to another binding or function. Using the original binding afterward produces `E_MOVE` |
+| Borrow | Granting access via `&` without transferring ownership. A shared borrow allows reading; an exclusive borrow (`&mut self`) allows writing |
+| Borrow checking Phase 1 / Phase 2 | Phase 1 is the currently implemented scope (shared borrows in synchronous functions, `&mut self`, etc.). Phase 2 covers general `&mut` references, storing references, and borrows passed to tasks, and is scheduled for P3 |
+| Destructor | `~Type() { ... }`. Runs once when the owner's lifetime ends. Multiple values are released in reverse creation order |
+| RAII | The C++ idiom of tying resource acquisition and release to value lifetimes. Salus destructors follow this model |
+| Receiver | The `self` parameter of a method: `&self` (read), `&mut self` (write), or `self` (takes ownership) |
+| Associated function | A function inside a struct without a receiver, called as `Order::routine(7)` |
+| Nominal type | A type distinguished by its name (and defining module) rather than structure alone. Range types and code systems follow this rule |
+| Quantity with unit | A number carrying a unit, such as `5[mg]`, with type `f64[mg]` |
+| Dimension and scale | Dimension is the kind of physical quantity (such as mass or time); scale is the difference between `mg` and `g`. Different dimensions cannot be mixed, and different scales require explicit conversion |
+| Temperature point vs. difference | `Cel` and `[degF]` represent points on a scale, while `K` here represents a difference. Two temperature points cannot be added |
+| Range type | A type encoding a value range, such as `type HeartRate = u16 in 0..=350;` |
+| Code system type | `Code<Loinc>`, `Code<Snomed>`, `Code<Kcd<9>>`. Different code systems are distinct types |
+| Protected value | A value wrapped with `Phi::new(...)`. Passing it to output, logs, or string interpolation produces `E_PHI` |
+| Coordinate frame type | `Point3<Lps>`, `Point3<Ras>`. Distinguishes patient-based coordinate axis orientations at the type level |
+| Optional value | A value that may be absent, written `T?` or `Option<T>` |
+| Exhaustive `match` | A branch expression that compiles only when all cases are handled. Missing cases produce `E_MATCH` |
+| Guard | An `if condition` attached to a `match` arm |
+| Contract | Function precondition `pre(...)`, postcondition `post(...)`, and inline assertion `assert(...)`, checked at runtime |
+| Panic | Halting execution on an unrecoverable error. Destructors of live values run, then the process exits with code 1 and diagnostic `E_RUNTIME` |
+| Unwinding | Walking back up the call stack during a panic to run destructors |
+| Task scope | `task::scope(...)`. A scope that does not finish until all tasks spawned inside it complete; tasks cannot outlive the scope |
+| CPU job | Pure computation submitted with `s.spawn_parallel(...)`. Runs on worker threads in native builds |
+| Owned future | `async move { ... }`. Deferred work that owns captured outer values |
+| Virtual tick | The prototype's unit of time. Not a wall clock; advances to the next deadline only when no task is ready to run |
+| `unsafe` | A block isolating operations not guaranteed by the checker. Design-only and not yet implemented |
+| UB (Undefined Behavior) | Behavior whose result is unspecified by the language. Eliminating UB in safe code is a design goal |
 
-## 처리계와 도구
+## Implementation and Tools
 
-| 용어 | 뜻 |
+| Term | Meaning |
 |---|---|
-| 시제품 | `compiler/prototype`의 `salus` 실행 파일. 언어 설계를 실험하는 구현이며 제품이 아니다 |
-| 처리계 | 소스를 검사하고 실행하는 구현 전체(검사기, 인터프리터, 컴파일러) |
-| AST | 구문 트리. 소스의 구조를 나무 모양으로 나타낸 것 |
-| MIR | 중간 표현. 검사를 통과한 프로그램을 단순한 명령으로 내린 것. 디버거·실행 기록·네이티브 빌드가 이것을 쓴다 |
-| 세 실행기 | AST 인터프리터, MIR 인터프리터, LLVM 네이티브 빌드 |
-| 의미 일치 | 인터프리터와 네이티브가 같은 프로그램에서 같은 결과를 내는 성질. 설계 원칙이자 관문 G2의 대상 |
-| 차등 테스트 | 같은 입력을 여러 실행기에 넣고 결과를 비교하는 시험. `salus test --engines=both`가 한다 |
-| 진단 | 처리계가 내는 오류 한 줄. `파일:행:열: [코드] 설명` |
-| 스케줄 | 태스크가 선택되는 순서. 시제품에서는 결정적이다 |
-| 스케줄 탐색 | 가능한 태스크 순서를 바꿔 가며 실행해 실패하는 순서를 찾는 것(`--explore-schedules`) |
-| 스케줄 경로 | 한 가지 실행 순서를 가리키는 문자열(`v1.0/2.0/…`). `--schedule-path`로 그 순서를 재현한다 |
-| 실행 기록 | 한 번의 실행을 담은 암호화된 파일(`.salrec`). `salus replay`로 재생한다 |
-| 원문 저장소 | 실행 중 본문을 바꾼 세션을 재생하려고 소스 판을 보관하는 폴더 |
-| 핫 리로드 | 디버깅 중에 함수 본문을 바꿔 넣는 것(`reload`) |
-| REPL | 식을 한 줄씩 평가하는 대화형 인터프리터(`salus repl`) |
-| DAP | 디버그 어댑터 프로토콜. VS Code가 디버거와 통신하는 방식 |
-| VSIX | VS Code 확장의 패키지 파일 |
-| `.salproj` | 프로젝트 파일. 시작 소스(`entry`), 검사 범위(`checks`), 요구사항 목록(`requirements`)을 적는다 |
-| 요구사항 추적 | 요구사항·위험 통제 ID가 어느 함수에서 구현되고 어느 테스트로 검증되는지 찾는 것(`salus trace`) |
-| 변경 영향 분석 | 두 커밋 사이에 바뀐 함수와 다시 실행할 테스트를 찾는 것(`trace --impact`) |
-| doccheck | 문서의 주장 태그와 예제를 검사하는 도구(`tools/doccheck`) |
-| 검수 스크립트 | `tools/verify.py`. 시제품의 기본 사례를 한 번에 실행한다 |
-| 새니타이저 | 메모리 오류와 정의되지 않은 동작을 실행 중에 찾는 계측(ASan, UBSan) |
-| 하드닝 | 공격을 어렵게 하는 빌드 설정. 설계의 `build --release`에 해당하며 미구현이다 |
+| Prototype | The `salus` executable in `compiler/prototype`. An experimental implementation for testing language design, not a production release |
+| Implementation (toolchain) | The complete system that checks and executes source code (checker, interpreters, compiler) |
+| AST | Abstract Syntax Tree representing the syntactic structure of source code |
+| MIR | Mid-level Intermediate Representation. A simplified form lowered from checked programs, used by the debugger, execution recorder, and native builds |
+| Three engines | The AST interpreter, MIR interpreter, and LLVM native build |
+| Semantic equivalence | The property that interpreters and native builds produce the same results for the same program. Both a design principle and the target of gate G2 |
+| Differential testing | Running the same input across multiple engines and comparing results, performed by `salus test --engines=both` |
+| Diagnostic | A single error line emitted by the toolchain: `file:line:column: [CODE] description` |
+| Schedule | The order in which tasks are selected to run. Deterministic in the prototype |
+| Schedule exploration | Executing a program across alternative task orderings to find failing schedules (`--explore-schedules`) |
+| Schedule path | A string identifying a specific execution ordering (`v1.0/2.0/...`), replayed with `--schedule-path` |
+| Execution recording | An encrypted file (`.salrec`) capturing a single execution, replayed with `salus replay` |
+| Source store | A directory storing source revisions so sessions that edited function bodies during execution can be replayed |
+| Hot reload | Replacing a function body during debugging (`reload`) |
+| REPL | Interactive interpreter that evaluates expressions line by line (`salus repl`) |
+| DAP | Debug Adapter Protocol, used by VS Code to communicate with the debugger |
+| VSIX | Package file for a VS Code extension |
+| `.salproj` | Project file specifying the entry source (`entry`), check scope (`checks`), and requirements list (`requirements`) |
+| Requirements traceability | Finding which functions implement and which tests verify each requirement or risk-control ID (`salus trace`) |
+| Change impact analysis | Finding functions changed between two commits and the tests to rerun (`trace --impact`) |
+| doccheck | Tool (`tools/doccheck`) that checks claim tags and examples in documentation |
+| Verification script | `tools/verify.py`. Runs the prototype's baseline verification cases in one command |
+| Sanitizers | Runtime instrumentation for detecting memory errors and undefined behavior (ASan, UBSan) |
+| Hardening | Build settings that make exploitation harder. Corresponds to `build --release` in the design and is not yet implemented |
 
-## 프로젝트 진행
+## Project Progress
 
-| 용어 | 뜻 |
+| Term | Meaning |
 |---|---|
-| 트랙 L | 언어와 처리계, 표준·의료 라이브러리를 만드는 흐름 |
-| 트랙 M | 어느 언어에서나 쓸 수 있는 의료 시험 자산(말뭉치, 오라클, 참조 구현)을 만드는 흐름. 트랙 L이 멈춰도 남는다 |
-| 단계 P0~P5 | 트랙 L의 순서. P0 문법 실험, P1a 타입과 단순 대여, P1b 디버거, P2 네이티브, P3 의료 1차(MVP), P3b PACS 수신, P5 규제 툴링. P4(PACS 조회·전송)는 v1 다음이다 |
-| 관문 | 다음 단계로 갈지 판정하는 지점. 통과 기준과 통과하지 못했을 때의 조치를 미리 정해 둔다 |
-| G0 | 착수 관문. 통과했다 |
-| G1 | 투자 판단 관문. 남은 일정의 추정과 대안 비교, 개발 절차로 언어 트랙을 계속할지 정한다. Rust와의 참가자 비교 실험은 2026-12-06부터 조건이 아니다 |
-| G2 | 의미 일치 관문. 인터프리터와 네이티브의 불일치가 없는지 본다 |
-| G3·G3b | 의료 정확성(MVP)과 영상 게이트웨이의 관문 |
-| G4 | 규제 준비 관문. 통과하면 v1이다 |
-| v1 | Class A/B 의료 소프트웨어(인터페이스 엔진, PACS 게이트웨이)를 처음 만들 수 있는 툴체인 |
-| MVP | 첫 마일스톤. HL7 v2 ADT^A01을 받아 FHIR Patient로 등록하고 ACK를 돌려주는 인터페이스 |
-| 주장 대장 | 문서의 보장 문장을 번호(`CL-01`…)로 모아 조건·한계·검증 수단·상태를 적은 표(`spec/claims.md`) |
-| 보장 문장 | 언어·도구가 어떤 성질을 항상 만족한다고 단정하는 문장 |
-| 설계만·시험함·증거 있음 | 주장의 상태. 설계만은 문서에만 있음, 시험함은 독립 기대값의 시험을 통과함, 증거 있음은 별도 검토를 거쳐 승격을 기록함 |
-| 사전 등록 | 실험이나 판정의 기준을 결과를 보기 전에 적어 고정하는 것(`docs/prereg/`) |
-| 가설 A·B | A는 "결함을 고치는 시간이 Salus에서 더 짧다"(G1), B는 "MVP 작성 비용이 대안과 비슷하거나 낮다"(G3) |
-| 교차 검토 | 작성한 세션과 다른 별도 세션이 독립적으로 검토하는 것 |
-| 기술 리허설 | 참가자 없이 절차와 도구를 미리 돌려 보는 것. 실험 결과로 세지 않는다 |
-| 이상 목록 | 시제품에서 관측한 결함과 미해결 관측의 목록(`docs/anomalies.md`, `ANO-001`…) |
-| 위해 분석 | 무엇이 해를 끼칠 수 있는지와 그 통제를 정리한 표(`spec/p0-hazards.md`, `HZ-…`) |
-| 수용 시나리오 | 위해 통제 문장의 구절마다 처리계가 어떻게 거부·동작하는지를 사용자 관점 문장(거킨 `.feature`)으로 적어 실행하는 시험(`tests/acceptance`, `tools/acceptance.py`). 실행 근거를 만들 수 없는 구절은 "근거 없음"과 사유로 남긴다 |
-| 층 1 커버리지 | 처리계 C++ 소스의 줄·분기 가운데 시험이 실행한 비율(`tools/coverage.py`). Salus 프로그램의 커버리지(층 2)와는 다르다 |
-| 품질 지표(층 1) | 처리계 시험 활동의 결과를 자동으로 모은 값(묶음별 실패, 커버리지, 변이 점수, 미해결 이상 등, `tools/quality.py`). 시험 건수는 넣지 않는다 |
-| 변이 시험 | 처리계 소스에 작은 변이를 하나씩 넣고 시험이 그것을 잡는지 보는 시험(`tools/mutate.py`). 잡히지 않은 생존 변이가 시험의 빈 곳을 가리킨다 |
-| 차단 | 설계 문서의 예제를 시제품이 끝까지 검사하지 못하는 상태. 건수가 줄어드는 것이 P1a의 완료 조건 가운데 하나다 |
-| 설계 예시 | 제품이 도달할 모습을 적은 예제. 지금 실행되지 않을 수 있다 |
-| 장기 로드맵 | v1 뒤의 과제(3D 렌더링, GUI, `import cpp`, Class C 적용 등). 일정이 없다 |
+| Track L | The workstream building the language, implementation, and standard/medical libraries |
+| Track M | The workstream building language-agnostic medical test assets (corpora, oracles, reference implementations). Remains useful even if Track L stops |
+| Phases P0–P5 | Sequence of Track L phases: P0 syntax experiment, P1a types and simple borrows, P1b debugger, P2 native, P3 medical phase 1 (MVP), P3b PACS receive, P5 regulatory tooling. P4 (PACS query/retrieve) is post-v1 |
+| Gate | A decision point determining whether to advance to the next phase, with predefined pass criteria and fallback actions |
+| G0 | Kickoff gate. Passed |
+| G1 | Investment decision gate. Decides whether to continue Track L based on remaining schedule estimates, alternative comparison, and development process. Participant comparison experiments against Rust are no longer a condition as of 2026-12-06 |
+| G2 | Semantic equivalence gate. Checks that there are no discrepancies between interpreters and native builds |
+| G3 / G3b | Gates for medical correctness (MVP) and the imaging gateway |
+| G4 | Regulatory readiness gate. Passing it delivers v1 |
+| v1 | The first toolchain capable of building Class A/B medical software (interface engine, PACS gateway) |
+| MVP | First milestone: an interface receiving HL7 v2 ADT^A01, registering a FHIR Patient, and returning an ACK |
+| Claims register | Table (`spec/claims.md`) indexing guarantee statements (`CL-01`...) with conditions, limits, verification means, and status |
+| Guarantee statement | A statement asserting that the language or tooling always satisfies a given property |
+| Design-only / Tested / Evidenced | Claim statuses: Design-only exists only in docs; Tested passes tests with independent expectations; Evidenced has recorded promotion after separate review |
+| Preregistration | Recording and locking experiment or decision criteria before seeing results (`docs/prereg/`) |
+| Hypotheses A / B | Hypothesis A: "fixing defects takes less time in Salus" (G1); Hypothesis B: "MVP implementation cost is comparable to or lower than alternatives" (G3) |
+| Cross-review | Independent review conducted by a separate session from the one that authored the work |
+| Technical rehearsal | Running procedures and tools beforehand without participants. Not counted as experimental results |
+| Anomaly list | List of observed prototype defects and unresolved observations (`docs/anomalies.md`, `ANO-001`...) |
+| Hazard analysis | Table documenting potential sources of harm and their controls (`spec/p0-hazards.md`, `HZ-...`) |
+| Acceptance scenarios | Tests (`tests/acceptance`, `tools/acceptance.py`) written as user-facing Gherkin (`.feature`) scenarios checking how the toolchain rejects or handles each clause of a hazard control statement. Clauses without executable evidence are recorded as "no evidence" with a reason |
+| Layer 1 coverage | Fraction of toolchain C++ source lines and branches executed by tests (`tools/coverage.py`). Distinct from Salus program coverage (Layer 2) |
+| Quality metrics (Layer 1) | Automatically collected results of toolchain testing activities (suite failures, coverage, mutation score, open anomalies, etc., `tools/quality.py`). Does not include raw test counts |
+| Mutation testing | Introducing small mutations one by one into toolchain source code to see whether tests catch them (`tools/mutate.py`). Surviving mutations indicate gaps in test coverage |
+| Blocked | A state where the prototype cannot check a design-document example through to completion. Reducing the count is one of P1a's exit criteria |
+| Design illustration | An example showing what the finished product aims to support. May not run today |
+| Long-term roadmap | Post-v1 items (3D rendering, GUI, `import cpp`, Class C applicability, etc.) with no schedule |
 
-## 의료 정보와 규제
+## Medical Informatics and Regulation
 
-| 용어 | 뜻 |
+| Term | Meaning |
 |---|---|
-| PHI | 보호 대상 건강 정보. 환자를 식별할 수 있는 건강 관련 정보 |
-| 합성 데이터 | 실제 환자와 무관하게 만든 시험용 데이터. 이 저장소의 예제와 시험은 합성 데이터만 쓴다 |
-| UCUM | 측정 단위의 표준 표기법. `mg`, `mL/h`, `mm[Hg]`, `[degF]` 같은 철자가 여기서 온다 |
-| LOINC | 검사·관찰 항목의 코드 체계 |
-| SNOMED CT | 임상 용어의 코드 체계 |
-| KCD | 한국표준질병·사인분류. 판에 따라 코드가 다르다 |
-| ISMP 금지 약어 | 오독 위험 때문에 쓰지 말라고 권고된 표기. 시제품은 `cc`를 막는다 |
-| HL7 v2 | 병원 시스템 사이에서 환자·오더 메시지를 주고받는 형식. ADT(입퇴원), ORM(오더) 등의 메시지가 있다 |
-| MLLP | HL7 v2 메시지를 TCP로 실어 보내는 프레이밍 |
-| ACK | HL7 메시지를 받았다는 응답. AA(수락), AE(오류), AR(거부) |
-| FHIR | HL7의 리소스 기반 표준. REST로 `Patient`, `ImagingStudy` 같은 리소스를 주고받는다 |
-| DICOM | 의료 영상의 저장과 통신 표준 |
-| PACS | 의료 영상 저장·전송 시스템 |
-| SCU·SCP | DICOM 통신에서 서비스를 요청하는 쪽(SCU)과 제공하는 쪽(SCP) |
-| C-ECHO·C-STORE·C-FIND·C-MOVE·C-GET | DICOM의 연결 확인, 저장, 조회, 전송, 같은 연결에서 받기 |
-| AE | DICOM 통신의 참여자를 가리키는 이름(Application Entity) |
-| LPS·RAS | 환자 기준 좌표계. 축의 양의 방향이 각각 왼쪽·뒤·위, 오른쪽·앞·위다 |
-| 루프백 | 같은 장비 안에서만 도는 통신. 저장소의 DICOM 실습은 평문 루프백 전용이다 |
-| IEC 62304 | 의료기기 소프트웨어의 수명주기 규격. 소프트웨어를 안전 등급 Class A·B·C로 나눈다 |
-| 안전 등급 프로파일 | 등급별 코딩 규칙을 컴파일러가 검사하게 하는 설계(`#![safety_class(B)]`). 미구현이다 |
-| 위해·위험 통제 | 위해는 해를 끼칠 수 있는 원천, 위험 통제는 그 위험을 줄이는 수단. 소스에서는 `#[risk_control("RC-…", hazard = "HZ-…")]`로 연결한다 |
-| SOUP | 출처를 알 수 없거나 의료용으로 개발되지 않은 기성 소프트웨어. 사용하려면 평가가 필요하다 |
-| SBOM | 소프트웨어 구성 요소 명세 |
-| 감사 기록 | 누가 무엇을 열람·변경했는지 남기는 기록. 시제품에서는 `trace::audit`가 표준 오류에 쓴다 |
+| PHI | Protected Health Information: health-related information that can identify a patient |
+| Synthetic data | Test data created without reference to real patients. Examples and tests in this repository use synthetic data exclusively |
+| UCUM | Unified Code for Units of Measure. Spellings like `mg`, `mL/h`, `mm[Hg]`, and `[degF]` come from UCUM |
+| LOINC | Code system for laboratory tests and clinical observations |
+| SNOMED CT | Code system for clinical terminology |
+| KCD | Korean Standard Classification of Diseases. Codes vary by edition |
+| ISMP error-prone abbreviations | Abbreviations recommended against due to misreading risk. The prototype blocks `cc` |
+| HL7 v2 | Format for exchanging patient and order messages between hospital systems, including ADT (admission/discharge/transfer) and ORM (orders) |
+| MLLP | Framing protocol for sending HL7 v2 messages over TCP |
+| ACK | Response acknowledging an HL7 message: AA (accept), AE (error), AR (reject) |
+| FHIR | HL7's resource-based standard exchanging resources such as `Patient` and `ImagingStudy` over REST |
+| DICOM | Standard for storing and transmitting medical imaging |
+| PACS | Picture Archiving and Communication System |
+| SCU / SCP | Service Class User (requester) and Service Class Provider (responder) in DICOM communication |
+| C-ECHO / C-STORE / C-FIND / C-MOVE / C-GET | DICOM operations for connectivity check, storage, query, push-retrieve, and same-connection retrieve |
+| AE | Application Entity: identifier for a participant in DICOM communication |
+| LPS / RAS | Patient-based coordinate systems whose positive axes point Left-Posterior-Superior and Right-Anterior-Superior, respectively |
+| Loopback | Communication restricted to the same machine. DICOM exercises in this repository use plaintext loopback only |
+| IEC 62304 | Software lifecycle standard for medical devices, classifying software into safety classes A, B, and C |
+| Safety class profile | Design feature (`#![safety_class(B)]`) enabling compiler-enforced coding rules per safety class. Not yet implemented |
+| Hazard / Risk control | A hazard is a potential source of harm; a risk control reduces that risk. Linked in source code via `#[risk_control("RC-...", hazard = "HZ-...")]` |
+| SOUP | Software of Unknown Provenance: off-the-shelf software not developed for medical use, requiring evaluation before adoption |
+| SBOM | Software Bill of Materials |
+| Audit log | Record of who accessed or modified what. In the prototype, `trace::audit` writes to standard error |
 
-## 더 찾아볼 곳
+## Where to Look Next
 
-- 진단 코드의 뜻: [진단 해결하기](diagnostics.md)
-- 단계와 관문의 통과 기준: [로드맵 8.3](../08-roadmap.md#83-두-트랙-단계-관문)
-- 주장의 상태 규칙: [주장 대장](../../spec/claims.md)
+- Meanings of diagnostic codes: [Resolving Diagnostics](diagnostics.md)
+- Phase and gate pass criteria: [Roadmap 8.3](../08-roadmap.md#83-두-트랙-단계-관문)
+- Claim status rules: [Claims Register](../../spec/claims.md)

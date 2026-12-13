@@ -1,5 +1,7 @@
 # Salus Multi-Platform Container Guide
 
+> **Language**: **English** | [한국어](container.ko.md)
+
 Salus provides multi-architecture Docker images (`linux/amd64` and `linux/arm64`) built on native GitHub Actions runners (`ubuntu-latest` and `ubuntu-24.04-arm`) and published as a unified OCI Image Index.
 
 ## Image Targets

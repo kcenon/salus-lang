@@ -17,7 +17,7 @@ FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 SEP_CELL_RE = re.compile(r"^\s*:?-+:?\s*$")
 SECTION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
 DOC_RE = re.compile(r"^(README|[0-9]{2})\s+(\S.*)$")
-INTRO_WORDS = ("머리말",)
+INTRO_WORDS = ("머리말", "intro", "Introduction")
 MARKERS = ("컴파일되지 않는다", "않는다", "없다", "항상", "보장", "금지")
 CANDIDATE_PATH_RE = re.compile(r"^(README\.md|docs/0[1-7]-[^/]*\.md)$")
 EXCERPT_LIMIT = 160
@@ -281,7 +281,7 @@ def _resolve_doc(root, doc):
                 raise ValueError("README.md not found")
             return "README.md"
         matches = sorted((root / "docs").glob(doc + "-*.md"))
-        matches = [p for p in matches if p.is_file()]
+        matches = [p for p in matches if p.is_file() and not p.name.endswith(".ko.md")]
     except OSError as exc:
         raise RuntimeError("cannot inspect documents for %s: %s" % (doc, exc)) from exc
     if len(matches) != 1:

@@ -1,5 +1,7 @@
 # Salus Safety Manual (Pre-Qualification Draft, Target: IEC 62304 Class A/B)
 
+> **Language**: **English** | [한국어](safety-manual.ko.md)
+
 > **Status**: Salus is currently a pre-qualification prototype toolchain. It has **not** completed formal IEC 62304 / ISO 13485 tool qualification, and no claim of regulatory compliance is made (see `docs/guide/faq.md`). This document defines the **intended** target scope, trusted computing base, known limitations, and product-manufacturer responsibilities for organizations evaluating or qualifying Salus.
 
 ## 1. Target Scope and Safety Classes

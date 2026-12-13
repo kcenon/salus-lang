@@ -1,14 +1,16 @@
-# 디버깅과 실행 기록
+# Debugging and Execution Recording
 
-문제를 찾는 도구는 세 가지다. 지금 실행을 멈춰 가며 보는 **디버거**, 실행 순서에 따라 달라지는 문제를 찾는 **스케줄 탐색**([동시성](concurrency.md#가능한-순서를-모두-찾아보기)), 이미 일어난 실행을 그대로 다시 돌리는 **실행 기록**이다. 디버거와 재생은 MIR 인터프리터 위에서 동작한다.
+> **Language**: **English** | [한국어](debugging.ko.md)
 
-## 디버거
+There are three tools for finding bugs: the **debugger** for stepping through a live run, **schedule exploration** ([Concurrency](concurrency.md#exploring-all-possible-schedules)) for finding order-dependent bugs, and **execution recording** for replaying a run that already happened. Both the debugger and replay run on the MIR interpreter.
+
+## Debugger
 
 ```sh
 salus debug examples/prototype.sal
 ```
 
-디버거 명령은 표준 입력으로 받고, 디버거의 출력은 표준 오류로 나간다. 프로그램의 출력은 표준 출력에 그대로 남는다.
+Debugger commands are read from stdin and debugger output goes to stderr. Program output remains on stdout.
 
 ```text
 (salus) b 9
@@ -26,37 +28,37 @@ breakpoint on line 9
 (salus) q
 ```
 
-| 명령 | 동작 |
+| Command | Action |
 |---|---|
-| `c` | 다음 중단점이나 프로그램 끝까지 실행한다. 처음에는 프로그램을 시작한다 |
-| `s` / `n` / `o` | 안으로 들어가기 / 다음 문장 / 호출자로 나가기 |
-| `b 행` | 그 행에 중단점을 건다. `b`만 치면 목록을 본다 |
-| `b 행 hit N` · `hit >=N` · `hit %N` | N번째 방문에서, N번째부터, N번마다 멈춘다 |
-| `b 행 if 식` | 식이 참일 때만 멈춘다. 횟수 조건과 함께 쓸 수 있다 |
-| `d 행` | 중단점을 지운다 |
-| `locals` / `bt` | 현재 프레임의 지역 변수 / 호출 스택 |
-| `panic on` | 패닉이 나면 정리(소멸자 실행) 전에 멈춘다 |
-| `watch 이름` | 보이는 `AtomicI32`의 값이 바뀌면, 바꾼 태스크에서 멈춘다 |
-| `sources` | 여러 파일 프로그램의 파일 번호를 본다. 모듈의 중단점은 `b 파일번호:행` |
-| `reload` | 저장한 소스의 함수 본문을 실행 중에 바꿔 넣는다 |
-| `q` | 끝낸다 |
+| `c` | Continue to the next breakpoint or program end. Starts the program on the first call |
+| `s` / `n` / `o` | Step in / next statement / step out to caller |
+| `b line` | Set a breakpoint on that line. Run `b` alone to list breakpoints |
+| `b line hit N` · `hit >=N` · `hit %N` | Stop on the Nth hit, from the Nth hit onward, or every Nth hit |
+| `b line if expr` | Stop only when `expr` is true. Can be combined with hit counts |
+| `d line` | Delete a breakpoint |
+| `locals` / `bt` | Local variables in the current frame / call stack |
+| `panic on` | Stop on panic before unwinding (before destructors run) |
+| `watch name` | Stop in the modifying task when a visible `AtomicI32` changes |
+| `sources` | List file IDs in a multi-file program. Set breakpoints in other modules with `b file_id:line` |
+| `reload` | Hot-swap saved function bodies during execution |
+| `q` | Quit |
 
-- 문자열과 보호 값은 변수 보기에서 `<masked>`로 가려진다. 디버거 화면에 환자 정보가 남지 않게 하기 위한 것이다.
-- 튜플과 `Option` 같은 복합 값은 타입만 보이고 값은 `<opaque>`로 나온다(`maybe: Option<i32> = <opaque>`). 안의 값을 보려면 스칼라 지역 변수로 꺼내 둔다.
-- 조건부 중단점 예: `b 4 hit 1 if n == 0`은 조건이 참인 첫 방문에서 멈춘다.
-- 패닉이 난 순간의 값을 보려면 `panic on`을 먼저 입력한 뒤 `c`를 누른다.
+- Strings and protected values are masked as `<masked>` in variable views so patient information is not exposed in the debugger UI.
+- Composite values such as tuples and `Option` show their type with `<opaque>` as the value (`maybe: Option<i32> = <opaque>`). Extract inner values into scalar locals to inspect them.
+- Conditional breakpoint example: `b 4 hit 1 if n == 0` stops on the first visit where the condition is true.
+- To inspect values at the moment of a panic, enter `panic on` first and then `c`.
 
-### 실행 중에 함수 본문 바꾸기
+### Hot-Reloading Function Bodies During Execution
 
-중단점에서 멈춘 채로 소스의 함수 **본문**을 고쳐 저장하고 `reload`를 입력하면, 그 뒤에 시작하는 호출부터 새 본문이 실행된다. 이미 실행 중이던 호출은 원래 본문으로 끝난다. 함수 시그니처, 구조체 배치, import를 바꾼 경우에는 다시 시작해야 한다. [자세한 규칙](../usage.md#디버깅-중-함수-본문-바꾸기)
+While paused at a breakpoint, you can edit and save a function's **body** and enter `reload`. Subsequent calls to that function will run the new body, while calls already in progress finish with the original body. If you change a function signature, struct layout, or imports, restart the session. [Detailed rules](../usage.md#디버깅-중-함수-본문-바꾸기)
 
-### VS Code에서
+### In VS Code
 
-**F5**로 시작하고, 줄 번호 옆을 눌러 중단점을 건다. 중단점을 우클릭해 조건과 적중 횟수를 넣는다. 변수·호출 스택·태스크 목록이 **실행 및 디버그** 보기에 나온다. 저장하면 본문 교체가 적용된다. [확장 설명서](../../editors/vscode/README.md#중단점에서-값-확인하기)
+Press **F5** to start and click next to line numbers to set breakpoints. Right-click a breakpoint to add a condition or hit count. Variables, the call stack, and the task list appear in the **Run and Debug** view. Saving a file applies body hot-reload automatically. [Extension Guide](../../editors/vscode/README.md#중단점에서-값-확인하기)
 
-## 실행 기록과 재생
+## Recording and Replay
 
-실행을 한 번 기록해 두면, 나중에 같은 실행을 그대로 재생하고 디버거로 열 수 있다. "현장에서 한 번 일어난 실패"를 책상에서 다시 볼 때 쓴다.
+If you record a run once, you can replay the exact same run later and open it in the debugger — useful for reproducing a one-off failure at your desk.
 
 ```sh
 salus run --record timeout.salrec examples/timeout.sal      # 실행하면서 기록한다
@@ -69,29 +71,29 @@ salus replay timeout.salrec --debug                         # 디버거에서 �
 {"version":1,"engine":"ast","input":"empty","events":3}
 ```
 
-재생은 실행 전에 소스와 입력이 기록과 같은지 확인하고, 실행 중에는 태스크 선택과 가상 시계가 기록과 일치하는지, 끝에서는 반환값이나 패닉 위치가 같은지 대조한다.
+Before running, replay verifies that the source and input match the recording; during execution, it checks that task scheduling and virtual clock ticks match; at the end, it verifies that the return value or panic location matches.
 
-| 재생의 종료 코드 | 뜻 |
+| Replay exit code | Meaning |
 |---|---|
-| 0 | 기록과 같은 정상 종료 |
-| 1 | 기록된 패닉을 그대로 재현했다 |
-| 2 | 키·소스·입력이 다르거나 재생이 기록과 어긋났다 |
+| 0 | Normal exit matching the recording |
+| 1 | Reproduced the recorded panic |
+| 2 | Key, source, or input mismatch, or replay diverged from the recording |
 
-### 입력이 있는 프로그램
+### Programs with Input
 
-기록에는 기본으로 프로그램이 읽은 입력의 **길이와 해시**만 들어간다. 재생할 때 같은 입력을 다시 준다.
+By default, a recording stores only the **length and hash** of the input the program read. Supply the same input again when replaying.
 
-| 상황 | 기록 | 재생 |
+| Case | Record | Replay |
 |---|---|---|
-| 입력을 읽지 않음 | `run --record R.salrec app.sal` | `replay R.salrec` |
-| 입력 파일을 읽음 | `run --record R.salrec --input in.txt app.sal` | `replay R.salrec --input in.txt` |
-| 입력까지 기록에 담기 | `run --record R.salrec --embed-input --input in.txt app.sal` | `replay R.salrec` |
+| Reads no input | `run --record R.salrec app.sal` | `replay R.salrec` |
+| Reads an input file | `run --record R.salrec --input in.txt app.sal` | `replay R.salrec --input in.txt` |
+| Embed input in the recording | `run --record R.salrec --embed-input --input in.txt app.sal` | `replay R.salrec` |
 
-`--embed-input`은 읽은 원문을 기록 안에 넣는다. 합성 데이터에만 쓴다. 실제 환자 데이터를 기록에 담는 용도로 만든 기능이 아니다.
+`--embed-input` stores the raw input text inside the recording. Use it only with synthetic data; it is not intended for storing real patient data.
 
-### 빌드한 실행 파일의 기록
+### Recording from Built Executables
 
-`salus build`로 만든 실행 파일은 컴파일러와 소스 없이 스스로 기록한다.
+Executables created with `salus build` can record themselves without the compiler or source files:
 
 ```sh
 salus build -o shift examples/cleanup_panic.sal
@@ -101,26 +103,26 @@ salus replay shift.salrec --input in.txt        # 개발 장비에서 MIR 인터
 salus replay shift.salrec --input in.txt --debug
 ```
 
-네이티브로 실행한 것을 인터프리터와 디버거로 다시 볼 수 있다. 패닉으로 끝난 실행은 파일·행·열까지 기록하므로, 재생하면 같은 자리에서 멈춘다.
+A native run can be inspected afterward in the interpreter and debugger. Runs that end in a panic record the file, line, and column, so replay stops at the exact same location.
 
-### 기록 파일의 보호
+### Protecting Recording Files
 
-- `.salrec`은 파일마다 새 난수로 인증·암호화한다(XChaCha20-Poly1305).
-- 키는 처음 기록할 때 `$XDG_STATE_HOME/salus/record.key`(없으면 `~/.local/state/salus/record.key`)에 생긴다. **재생에는 같은 키가 필요하다.** 다른 장비에서 재생하려면 키도 함께 옮겨야 한다.
-- 기록과 키는 소유자만 읽고 쓸 수 있게 만든다.
-- 한 실행의 한도는 소비 입력 16 MiB, 이벤트 100만 건이다.
+- Each `.salrec` file is authenticated and encrypted with a fresh nonce (XChaCha20-Poly1305).
+- The key is created on the first recording at `$XDG_STATE_HOME/salus/record.key` (or `~/.local/state/salus/record.key`). **Replay requires the same key.** To replay on another machine, transfer the key as well.
+- Recordings and keys are created with owner-only read/write permissions.
+- Per-run limits are 16 MiB of consumed input and 1,000,000 events.
 
-### 더 나아간 사용
+### Advanced Usage
 
-디버그 세션 자체를 기록하기(`debug --record`), 본문을 바꾼 세션을 판마다 다시 재생하기(`--keep-sources`, `--sources-from`), 중단한 세션을 그 자리에서 이어 가기(`resume`), 원문 저장소 정리(`salus sources`)는 [사용법의 실행 기록 절](../usage.md#실행을-기록하고-중단점에서-다시-열기)에 단계별로 있다.
+Recording a debug session itself (`debug --record`), replaying a hot-reloaded session across revisions (`--keep-sources`, `--sources-from`), resuming an interrupted session in place (`resume`), and managing the source store (`salus sources`) are covered step by step in [Usage: Execution Recording](../usage.md#실행을-기록하고-중단점에서-다시-열기).
 
-## 어떤 도구를 쓸까
+## Which Tool to Use
 
-| 증상 | 먼저 써 볼 것 |
+| Symptom | Try first |
 |---|---|
-| 값이 예상과 다르다 | `salus debug`에서 `b 행`, `locals` |
-| 특정 입력에서만 틀린다 | 조건부 중단점 `b 행 if 식`, 또는 그 입력으로 `#[test]` 추가 |
-| 패닉이 난다 | `panic on` 후 `c`, 그 자리에서 `bt`와 `locals` |
-| 가끔만 실패한다(태스크 순서) | `run --explore-schedules` → `debug --schedule-path` |
-| 인터프리터와 빌드 결과가 다르다 | `salus test --engines=both`의 `E_TEST_DIFF` |
-| 이미 일어난 실패를 다시 보고 싶다 | `--record`로 기록한 뒤 `replay --debug` |
+| A value is not what you expected | `b line` and `locals` in `salus debug` |
+| Fails only on specific input | Conditional breakpoint `b line if expr`, or add a `#[test]` for that input |
+| A panic occurs | `panic on` then `c`, then inspect `bt` and `locals` |
+| Fails intermittently (task order) | `run --explore-schedules` → `debug --schedule-path` |
+| Interpreter and native build disagree | `E_TEST_DIFF` via `salus test --engines=both` |
+| Want to re-examine a failure that already happened | Record with `--record`, then `replay --debug` |
