@@ -41,6 +41,7 @@ struct DbSlot {
 struct DbRegistry {
     std::mutex mu;
     std::vector<std::shared_ptr<DbSlot>> slots{kMaxDbSlots};
+    std::vector<uint32_t> gens{kMaxDbSlots, 0};
 };
 
 DbRegistry& registry() noexcept {
@@ -48,11 +49,29 @@ DbRegistry& registry() noexcept {
     return *state;
 }
 
+int32_t encode_db_handle(std::size_t idx, uint32_t gen) noexcept {
+    return static_cast<int32_t>(((gen & 0x7FFFFFu) << 8) | static_cast<uint32_t>(idx + 1));
+}
+
+bool decode_db_handle(int32_t handle, std::size_t& out_idx, uint32_t& out_gen) noexcept {
+    if (handle < 1) return false;
+    const uint32_t u = static_cast<uint32_t>(handle);
+    const std::size_t idx = static_cast<std::size_t>((u & 0xFFu) - 1u);
+    const uint32_t gen = u >> 8;
+    if (idx >= kMaxDbSlots || gen == 0) return false;
+    out_idx = idx;
+    out_gen = gen;
+    return true;
+}
+
 std::shared_ptr<DbSlot> lookup_slot(int32_t handle) noexcept {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxDbSlots) return nullptr;
+    std::size_t idx = 0;
+    uint32_t gen = 0;
+    if (!decode_db_handle(handle, idx, gen)) return nullptr;
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.slots[static_cast<std::size_t>(handle - 1)];
+    if (!reg.slots[idx] || reg.gens[idx] != gen) return nullptr;
+    return reg.slots[idx];
 }
 
 int64_t extract_i64(const kcenon::database::core::database_value& v, int64_t fallback = 0) noexcept {
@@ -125,8 +144,11 @@ int32_t salus_sqlite_open_wal(const char* path) {
         std::lock_guard<std::mutex> lock(reg.mu);
         for (std::size_t i = 0; i < reg.slots.size(); ++i) {
             if (!reg.slots[i]) {
+                uint32_t next_gen = (reg.gens[i] & 0x7FFFFFu) + 1u;
+                if (next_gen == 0 || next_gen > 0x7FFFFFu) next_gen = 1u;
+                reg.gens[i] = next_gen;
                 reg.slots[i] = std::move(slot);
-                return static_cast<int32_t>(i + 1);
+                return encode_db_handle(i, next_gen);
             }
         }
         return SALUS_DB_ERR_FULL;
@@ -199,15 +221,16 @@ int32_t salus_sqlite_count(int32_t handle) {
 }
 
 int32_t salus_sqlite_close(int32_t handle) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxDbSlots) {
+    std::size_t idx = 0;
+    uint32_t gen = 0;
+    if (!decode_db_handle(handle, idx, gen)) {
         return SALUS_DB_ERR_NOT_FOUND;
     }
     std::shared_ptr<DbSlot> removed;
     {
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        const auto idx = static_cast<std::size_t>(handle - 1);
-        if (!reg.slots[idx]) return SALUS_DB_ERR_NOT_FOUND;
+        if (!reg.slots[idx] || reg.gens[idx] != gen) return SALUS_DB_ERR_NOT_FOUND;
         removed = std::move(reg.slots[idx]);
     }
     if (removed && removed->backend) {

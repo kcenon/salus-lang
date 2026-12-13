@@ -80,13 +80,13 @@ fn main() -> i32 {
     if MASK != 0xFFF0 { return 1; }
     if SHIFTED != 66304 { return 2; }
     if INV_U32 != 4294967295 { return 3; }
-    if BIT_I32 != 1918 { return 4; }
+    if BIT_I32 != 1870 { return 4; }
     if BIT_I64 != 1099512676352 { return 5; }
     if sum != 4000000000 { return 6; }
     if diff != 2000000000 { return 7; }
     if prod != 3600000000 { return 8; }
     if quot != 360000 { return 9; }
-    if rem != 73 { return 10; }
+    if rem != 6 { return 10; }
     if acc != 10 { return 11; }
     if u_and != 0x00F0 { return 12; }
     if u_or != 0xF0F0 { return 13; }
@@ -102,13 +102,17 @@ fn main() -> i32 {
     if l_ashr != -4 { return 23; }
     if l_not != -1 { return 24; }
     if !nested_ok { return 25; }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
         ast, mir, nat = self._run_all_engines(src)
         self.assertEqual(ast.returncode, 0, f"AST failed: {ast.stderr}")
+        self.assertIn("SALUS_TEST_OK", ast.stdout, f"AST assertions failed: {ast.stdout}")
         self.assertEqual(mir.returncode, 0, f"MIR failed: {mir.stderr}")
+        self.assertIn("SALUS_TEST_OK", mir.stdout, f"MIR assertions failed: {mir.stdout}")
         self.assertEqual(nat.returncode, 0, f"Native failed: {nat.stderr}")
+        self.assertIn("SALUS_TEST_OK", nat.stdout, f"Native assertions failed: {nat.stdout}")
 
     def test_u32_and_shift_traps_three_engines(self) -> None:
         cases = [

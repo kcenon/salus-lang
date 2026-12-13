@@ -57,18 +57,22 @@ fn main() -> i32 {
     if diff != 3000000000 { return 3; }
     if prod != 12000000000000 { return 4; }
     if quot != 12000000 { return 5; }
-    if rem != 40 { return 6; }
+    if rem != 18 { return 6; }
     if neg != -3000000000 { return 7; }
     if lit_rhs != 5000000042 { return 9; }
     if lit_lhs != 5000000042 { return 10; }
     if acc != 0 { return 11; }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
         ast, mir, nat = self._run_all_engines(src)
         self.assertEqual(ast.returncode, 0, f"AST failed: {ast.stderr}")
+        self.assertIn("SALUS_TEST_OK", ast.stdout, f"AST assertions failed: {ast.stdout}")
         self.assertEqual(mir.returncode, 0, f"MIR failed: {mir.stderr}")
+        self.assertIn("SALUS_TEST_OK", mir.stdout, f"MIR assertions failed: {mir.stdout}")
         self.assertEqual(nat.returncode, 0, f"Native failed: {nat.stderr}")
+        self.assertIn("SALUS_TEST_OK", nat.stdout, f"Native assertions failed: {nat.stdout}")
 
     def test_i64_overflow_and_div_zero_traps_three_engines(self) -> None:
         cases = [

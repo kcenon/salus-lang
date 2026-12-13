@@ -1025,13 +1025,46 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
     const char* obr = find_hl7_segment_from(hl7_orm, obr_prefix);
     if (!pid || !obr) return SALUS_PACS_ERR_INVALID;
 
-    char pat_id[128], pat_name[128], accession[64], modality[32], proc_desc[128];
+    char pat_id[128], raw_xpn[128], pat_name[128], accession[64], modality[32], proc_desc[128];
     if (extract_hl7_field(pid, 3, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_id, sizeof(pat_id)) != 0 ||
-        extract_hl7_field(pid, 5, 0, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_name, sizeof(pat_name)) != 0 ||
+        extract_hl7_field(pid, 5, 0, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, raw_xpn, sizeof(raw_xpn)) != 0 ||
         extract_hl7_field(obr, 3, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, accession, sizeof(accession)) != 0 ||
         extract_hl7_field(obr, 24, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, modality, sizeof(modality)) != 0 ||
         extract_hl7_field(obr, 4, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, proc_desc, sizeof(proc_desc)) != 0) {
         return SALUS_PACS_ERR_INVALID;
+    }
+    /* Map HL7 XPN (1:Family^2:Given^3:Middle^4:Suffix^5:Prefix^6:Degree^7:Type)
+     * to DICOM PS3.5 PN (Family^Given^Middle^Prefix^Suffix, max 5 components). */
+    {
+        const char* seg_starts[5] = {"", "", "", "", ""};
+        size_t seg_lens[5] = {0, 0, 0, 0, 0};
+        const char* p = raw_xpn;
+        for (int c = 0; c < 5; ++c) {
+            seg_starts[c] = p;
+            const char* sep_pos = strchr(p, comp_sep);
+            if (sep_pos) {
+                seg_lens[c] = (size_t)(sep_pos - p);
+                p = sep_pos + 1;
+            } else {
+                seg_lens[c] = strlen(p);
+                break;
+            }
+        }
+        const int order[5] = {0, 1, 2, 4, 3}; /* Family, Given, Middle, Prefix, Suffix */
+        int last = 5;
+        while (last > 0 && seg_lens[order[last - 1]] == 0) --last;
+        size_t out_len = 0;
+        for (int idx = 0; idx < last; ++idx) {
+            if (idx > 0) {
+                if (out_len + 1 >= sizeof(pat_name)) return SALUS_PACS_ERR_INVALID;
+                pat_name[out_len++] = '^';
+            }
+            size_t clen = seg_lens[order[idx]];
+            if (out_len + clen >= sizeof(pat_name)) return SALUS_PACS_ERR_INVALID;
+            if (clen > 0) memcpy(pat_name + out_len, seg_starts[order[idx]], clen);
+            out_len += clen;
+        }
+        pat_name[out_len] = '\0';
     }
     if (pat_id[0] == '\0' || pat_name[0] == '\0' || accession[0] == '\0') {
         return SALUS_PACS_ERR_INVALID;
