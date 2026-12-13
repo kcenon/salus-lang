@@ -1755,14 +1755,14 @@ MIR_CASES = (
          mir=(("type.kind", "Point Affine"), ("meta.method", "Distance"), ("meta.builtin", "PointNew AffineFlip"))),
     Case("OK-mir-protected", "Phi::new, Phi::reveal, 원소 타입이 PatientId인 빈 배열, log::info를 MIR이 낮춘다(PatientId 값을 만드는 생성자는 "
          "없어 배열 원소 타입으로 낮춘다)", f"{MIR_BASIS}; docs/usage.md:499; tests/g2/test_engines.py:1841",
-         "module m;\nfn main() {\n    let wrapped = Phi::new(\"sample\");\n    let _shown = wrapped.reveal(\"audit-tag\");\n    let none: [PatientId; 0] = [];\n"
+         "module m;\nfn main() {\n    let wrapped = Phi::new(\"sample\");\n    let mapped = wrapped.map(|s| text::byte_len(s) > 0);\n    let _shown = wrapped.reveal(\"audit-tag\");\n    let _flag = mapped.reveal(\"map-tag\");\n    let none: [PatientId; 0] = [];\n"
          "    log::info(f\"accepted {none.len()}\");\n}\n",
-         (0, "accepted 0\n", "audit:audit-tag\n"), MIR,
+         (0, "accepted 0\n", "audit:audit-tag\naudit:map-tag\n"), MIR,
          mir=(
              ("type.kind", "Phi"),
              ("type.kind", "PatientId"),
              ("meta.builtin", "PhiNew LogInfo"),
-             ("meta.method", "PhiReveal"),
+             ("meta.method", "PhiReveal PhiMap"),
          )),
     Case("OK-mir-audit-assert", "trace::audit(stderr)와 성립하는 assert를 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md:143 (audit: 줄은 표준 오류)",

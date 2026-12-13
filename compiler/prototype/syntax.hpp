@@ -359,6 +359,7 @@ struct LinkedModule {
     std::map<std::string, LinkedExport> reexports{};
     std::map<std::string, LinkedExport> selections{};
     bool document_fixture = false;
+    std::optional<char> safety_class = std::nullopt;
 };
 
 struct Constant {
@@ -413,6 +414,8 @@ struct Program {
     std::string module_name;
     std::vector<Import> imports;
     Position module_pos{};                // 모듈 이름의 첫 성분 위치다.
+    std::optional<char> safety_class = std::nullopt;     // #![safety_class(A|B|C)]
+    Position safety_class_pos{};
     // 모듈 로더가 채운다. 비어 있으면 로컬 import를 따라가지 않은 단일 소스다. 채워져 있으면
     // functions와 structures에 시작 소스(0번)의 선언이 먼저 오고, 가져온 모듈의 선언이 번호 순서로 뒤따른다.
     std::vector<LinkedModule> modules;

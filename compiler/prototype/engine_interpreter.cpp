@@ -1667,6 +1667,15 @@ private:
             co_return clone;
         }
         if (meta.builtin == Builtin::StringFrom) co_return receiver;
+        if (meta.method == Method::PhiMap) {
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(receiver);
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
         if (meta.method == Method::VecRetain) {
             auto& object = *receiver.object;
             object.retain_gap.finish(object.slots);
@@ -1787,7 +1796,7 @@ private:
         case Method::Clone:
         case Method::None: case Method::ArcClone:
             break;
-        case Method::Spawn: case Method::SpawnJob: case Method::VecRetain:
+        case Method::Spawn: case Method::SpawnJob: case Method::VecRetain: case Method::PhiMap:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
         }

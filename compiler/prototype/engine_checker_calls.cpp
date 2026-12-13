@@ -167,6 +167,7 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             require_displayable(t, e.args[0].pos, "`" + path + "`");
             info.builtin = path == "io::println" ? Builtin::Println : Builtin::LogInfo;
         }
+        if (in_phi_map_) fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot write output [CL-72]");
         if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot write output");
         writes_output_.insert(current_function_);
         info.type = void_type();
@@ -1034,6 +1035,7 @@ Type Checker::check_cell_method(const Expr& e, const Scope& scope) {
     info.method = setter ? Method::CellSet : Method::CellGet;
     info.type = setter ? void_type() : i32;
     if (setter) {
+        if (in_phi_map_) fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot modify a Cell [CL-72]");
         if (in_contract_) fail(e.pos, "E_TYPE", "a contract or assert predicate cannot modify a Cell");
         cell_writes_.insert(current_function_);
         const Type t = check_expected(e.args[1], scope, i32);
@@ -1186,6 +1188,32 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             return check_user_call(e, *fn, "." + name, scope, nullptr, &receiver);
         }
     }
+    if (receiver.kind == Kind::Phi && name == "map") {
+        require_arity(e, ".map", 1, e.args.size() - 1);
+        const auto& argument = e.args[1];
+        if (argument.kind != Expr::Kind::Closure || argument.closure_async || argument.params.size() != 1)
+            fail(argument.pos, "E_TYPE", "Phi.map requires a synchronous closure with one parameter");
+        const Type inner = phi_inner(receiver);
+        const ClosureInfo& mapper = check_closure(argument, scope, nullptr, &inner);
+        const Type& out_inner = analysis_.signatures.at(&mapper.body).result;
+        if (out_inner.kind == Kind::Void || out_inner.kind == Kind::Never)
+            fail(argument.pos, "E_TYPE", "Phi.map closure must return a value");
+        if (out_inner.kind == Kind::Phi)
+            fail(argument.pos, "E_TYPE", "nested Phi<Phi<...>> is not allowed");
+        if (leaf_type(out_inner).kind == Kind::Closure)
+            fail(argument.pos, "E_TYPE", "Phi.map closure cannot return a closure");
+        ExprInfo closure_info;
+        closure_info.type = simple_type(Kind::Closure);
+        closure_info.type.closure = &mapper;
+        closure_info.closure = &mapper;
+        record(argument, std::move(closure_info));
+        note_call(mapper.body, e.pos);
+        ExprInfo info;
+        info.method = Method::PhiMap;
+        info.closure = &mapper;
+        info.type = phi_type(out_inner);
+        return record(e, std::move(info));
+    }
     const std::vector<Type> args = check_args(e, 1, scope);
     ExprInfo info;
 
@@ -1224,6 +1252,7 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     }
 
     if (receiver.kind == Kind::Phi && name == "reveal") {
+        if (in_phi_map_) fail(e.pos, "E_PHI", "Phi.map closure must be pure and cannot call `.reveal()` [CL-72]");
         require_arity(e, ".reveal", 1, args.size());
         require_assignable(simple_type(Kind::Text), args[0], e.args[1].pos, "audit reason for `.reveal()`");
         info.method = Method::PhiReveal;
