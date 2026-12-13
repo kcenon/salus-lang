@@ -563,7 +563,7 @@ export fn main() -> i32 {
     if dicom::get_tag(aba_ds, "00100010") != "DOE^JOHN^Q^DR^JR" {
         return 35;
     }
-    // L-1 fail-closed checks: escaped separator (\S\), PN group separator '=',
+    // L-1 fail-closed checks: escaped separator (\\S\\), PN group separator '=',
     // and literal '^' inside an XPN component under custom MSH-2 ('!') must all be rejected.
     let esc_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M10|P|2.5\\rPID|1||P10||DOE\\\\S\\\\X^JOHN^Q^JR^DR\\rOBR|1||ACC-10|CT";
     if dicom::bridge_hl7_orm_to_mwl(esc_xpn_orm, aba_ds) == 0 {
