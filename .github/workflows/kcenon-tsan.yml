@@ -50,7 +50,6 @@ jobs:
           python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
           python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
           cmake -S runtime/adapters -B .salus-build/kcenon-build-tsan -G Ninja \
-            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
             -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
@@ -64,16 +63,13 @@ jobs:
       - name: Run multithreaded kcenon adapter stress under ThreadSanitizer
         run: |
           set -euo pipefail
-          LINK_ARGS=$(python3 -B tools/kcenon_deps.py --build --cached \
-            --build-dir .salus-build/kcenon-build-tsan \
-            --adapter pool,container,pacs --emit-link-args 2>/dev/null || true)
           BD=".salus-build/kcenon-build-tsan"
-          clang++ -std=c++20 -O1 -g -fsanitize=thread -fno-omit-frame-pointer -Iruntime/abi \
+          g++ -std=c++20 -O1 -g -fsanitize=thread -fno-omit-frame-pointer -Iruntime/abi \
             tests/stress/cpu_job_pool_stress.cpp \
             "$BD/libsalus_rt_kcenon_pool.a" \
             "$BD/libsalus_rt_kcenon_container.a" \
             "$BD/libsalus_rt_kcenon_pacs.a" \
-            $(find "$BD" -name 'libthread_system.a' -o -name 'libcontainer_system.a' -o -name 'libpacs*.a' | sort) \
+            $(find "$BD" -name 'libthread_system.a' -o -name 'libcontainer_system.a' -o -name 'libpacs*.a' -o -name 'libsalus_pacs_bridge_hl7.a' | sort) \
             -licuuc -licudata -lcrypto -lpthread \
             -o /tmp/kcenon_stress_tsan
           TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" /tmp/kcenon_stress_tsan
