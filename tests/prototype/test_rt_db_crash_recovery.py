@@ -122,6 +122,7 @@ export fn main() -> i32 {
     if db::count(h) >= 0 { return 49; }
     if db::close(h) >= 0 { return 50; }
     if db::close(h2) != 0 { return 51; }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -175,6 +176,7 @@ class TestRtDbCrashRecovery(unittest.TestCase):
 
             rec = subprocess.run([str(recover_bin), str(db_path)], capture_output=True, text=True, timeout=15)
             self.assertEqual(rec.returncode, 0, f"recovery failed rc={rec.returncode}: {rec.stderr}")
+            self.assertIn("SALUS_TEST_OK", rec.stdout, f"recovery assertions failed:\n{rec.stdout}\n{rec.stderr}")
             if os.name == "posix":
                 self.assertEqual(db_path.stat().st_mode & 0o777, 0o600, "SQLite DB file must be 0600")
 

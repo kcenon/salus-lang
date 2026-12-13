@@ -36,6 +36,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -186,9 +187,21 @@ std::string trim_ascii(std::string_view s) {
     return std::string(s.substr(a, b - a));
 }
 
-std::string first_component(std::string_view s, char comp_sep) {
-    const std::size_t pos = s.find(comp_sep);
-    return std::string(pos == std::string_view::npos ? s : s.substr(0, pos));
+std::string first_component(std::string_view s, char comp_sep, char rep_sep = '~') {
+    std::size_t pos = s.size();
+    const std::size_t cpos = s.find(comp_sep);
+    if (cpos != std::string_view::npos && cpos < pos) pos = cpos;
+    const std::size_t rpos = s.find(rep_sep);
+    if (rpos != std::string_view::npos && rpos < pos) pos = rpos;
+    return std::string(s.substr(0, pos));
+}
+
+bool is_yes_ci(std::string_view raw) {
+    const std::string t = trim_ascii(raw);
+    return t.size() == 3 &&
+           (t[0] == 'Y' || t[0] == 'y') &&
+           (t[1] == 'E' || t[1] == 'e') &&
+           (t[2] == 'S' || t[2] == 's');
 }
 
 constexpr std::size_t kMaxDatasets = 128;
@@ -361,8 +374,23 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
         auto file = kcenon::pacs::core::dicom_file::create(
             std::move(copy),
             kcenon::pacs::encoding::transfer_syntax::explicit_vr_little_endian);
-        auto res = file.save(path);
-        return res.is_err() ? SALUS_PACS_ERR_IO : SALUS_PACS_OK;
+        // Atomic 0600 write via sibling mkstemp + chmod(0600) + rename.
+        const std::string dst(path);
+        const std::size_t slash = dst.rfind('/');
+        std::string tmp_path = (slash == std::string::npos)
+                                   ? std::string(".salus-kdcm-XXXXXX")
+                                   : (dst.substr(0, slash + 1) + ".salus-kdcm-XXXXXX");
+        int tmp_fd = ::mkstemp(tmp_path.data());
+        if (tmp_fd < 0) return SALUS_PACS_ERR_IO;
+        (void)::fchmod(tmp_fd, 0600);
+        ::close(tmp_fd);
+        auto res = file.save(tmp_path);
+        if (res.is_err() || ::chmod(tmp_path.c_str(), 0600) != 0 ||
+            ::rename(tmp_path.c_str(), dst.c_str()) != 0) {
+            ::unlink(tmp_path.c_str());
+            return SALUS_PACS_ERR_IO;
+        }
+        return SALUS_PACS_OK;
     } catch (...) {
         return SALUS_PACS_ERR_IO;
     }
@@ -398,8 +426,8 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
         std::lock_guard<std::mutex> lock(slot->mu);
         using kcenon::pacs::core::dicom_tag;
         using kcenon::pacs::encoding::vr_type;
-        // Fail closed on Burned-In Annotation (0028,0301 == "YES", ignoring leading/trailing whitespace).
-        if (trim_ascii(slot->ds.get_string(dicom_tag{0x0028, 0x0301}, "")) == "YES") {
+        // Fail closed on Burned-In Annotation (0028,0301 == "YES", case-insensitive & trimmed).
+        if (is_yes_ci(slot->ds.get_string(dicom_tag{0x0028, 0x0301}, ""))) {
             return SALUS_PACS_ERR_INVALID;
         }
         std::array<uint8_t, 32> uid_key{};
@@ -572,8 +600,24 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
 
         // Extract fields directly from parsed HL7 segments so upstream mapper defaults
         // (OBR-2 accession fallback and fabricated "OT" modality) cannot bypass fail-closed policy.
+        // Reconstruct full multi-component PN from PID.5.1..5 (get_value("PID.5") returns only component 1).
         const std::string pid_id = std::string(parsed.value().get_value("PID.3.1"));
-        const std::string pid_name = std::string(parsed.value().get_value("PID.5"));
+        std::string pid_name;
+        {
+            const std::array<std::string, 5> comps = {
+                std::string(parsed.value().get_value("PID.5.1")),
+                std::string(parsed.value().get_value("PID.5.2")),
+                std::string(parsed.value().get_value("PID.5.3")),
+                std::string(parsed.value().get_value("PID.5.4")),
+                std::string(parsed.value().get_value("PID.5.5")),
+            };
+            std::size_t last = 5;
+            while (last > 0 && comps[last - 1].empty()) --last;
+            for (std::size_t idx = 0; idx < last; ++idx) {
+                if (idx > 0) pid_name.push_back('^');
+                pid_name += comps[idx];
+            }
+        }
         const std::string accession = std::string(parsed.value().get_value("OBR.3.1"));
         const std::string modality = std::string(parsed.value().get_value("OBR.24.1"));
         const std::string proc_desc = std::string(parsed.value().get_value("OBR.4.1"));

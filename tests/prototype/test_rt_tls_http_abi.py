@@ -158,6 +158,7 @@ export fn main() -> i32 {
     if sent < 1 {
         return 15;
     }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -221,6 +222,7 @@ export fn main() -> i32 {
     if json::get_str(rbody, "status") != "accepted" {
         return 27;
     }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -247,6 +249,7 @@ export fn main() -> i32 {
     if st != 200 || json::get_str(body, "ok") != "true" {
         return 32;
     }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -308,7 +311,9 @@ class TestRtTlsHttpAbi(unittest.TestCase):
                 )
                 srv_out, srv_err = srv.communicate(timeout=10)
                 self.assertEqual(cli.returncode, 0, f"mTLS client failed rc={cli.returncode}: {cli.stderr}")
+                self.assertIn("SALUS_TEST_OK", cli.stdout, f"mTLS client assertions failed:\n{cli.stdout}\n{cli.stderr}")
                 self.assertEqual(srv.returncode, 0, f"mTLS server failed rc={srv.returncode}: {srv_out} {srv_err}")
+                self.assertIn("SALUS_TEST_OK", srv_out, f"mTLS server assertions failed:\n{srv_out}\n{srv_err}")
             finally:
                 if srv.poll() is None:
                     srv.kill()
@@ -341,6 +346,7 @@ class TestRtTlsHttpAbi(unittest.TestCase):
             try:
                 res = subprocess.run([str(cli_bin), str(port)], capture_output=True, text=True, timeout=15)
                 self.assertEqual(res.returncode, 0, f"HTTP client failed rc={res.returncode}: {res.stderr}")
+                self.assertIn("SALUS_TEST_OK", res.stdout, f"HTTP client assertions failed:\n{res.stdout}\n{res.stderr}")
             finally:
                 t.join(timeout=5)
                 httpd.server_close()
@@ -363,6 +369,7 @@ export fn main() -> i32 {
             let _c: i32 = http::response_close(resp);
             return 40;
         }
+        io::println("SALUS_TEST_OK");
         return 0;
     }
     if resp < 1 {
@@ -377,6 +384,7 @@ export fn main() -> i32 {
     if json::get_str(body, "mode") != "chunked" || json::get_str(body, "ok") != "true" {
         return 43;
     }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -432,6 +440,7 @@ export fn main() -> i32 {
                 res = subprocess.run([str(cli_bin), str(port), mode], capture_output=True, text=True, timeout=15)
                 t.join(timeout=5)
                 self.assertEqual(res.returncode, 0, f"mode={mode} failed rc={res.returncode}: {res.stderr}")
+                self.assertIn("SALUS_TEST_OK", res.stdout, f"mode={mode} assertions failed:\n{res.stdout}\n{res.stderr}")
 
     def test_http_head_interim_100_timeout_and_server_framing(self):
         import socket
@@ -478,6 +487,7 @@ export fn main() -> i32 {
             Ok(_) => { return 73; },
             Err(_) => {},
         }
+        io::println("SALUS_TEST_OK");
         return 0;
     }
     let method: str = if mode == "head" { "HEAD" } else { "GET" };
@@ -487,6 +497,7 @@ export fn main() -> i32 {
             let _c: i32 = http::response_close(resp);
             return 66;
         }
+        io::println("SALUS_TEST_OK");
         return 0;
     }
     if resp < 1 {
@@ -497,10 +508,12 @@ export fn main() -> i32 {
     let _c: i32 = http::response_close(resp);
     if mode == "head" {
         if st != 200 || body != "" { return 68; }
+        io::println("SALUS_TEST_OK");
         return 0;
     }
     if mode == "interim100" {
         if st != 200 || body != "done" { return 69; }
+        io::println("SALUS_TEST_OK");
         return 0;
     }
     return 70;
@@ -516,6 +529,7 @@ export fn main() -> i32 {
 
             res_f = subprocess.run([str(exe), "0", "framing"], capture_output=True, text=True, timeout=15)
             self.assertEqual(res_f.returncode, 0, f"server framing failed rc={res_f.returncode}: {res_f.stderr}")
+            self.assertIn("SALUS_TEST_OK", res_f.stdout, f"server framing assertions failed:\n{res_f.stdout}\n{res_f.stderr}")
 
             cases = [
                 ("head", b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\nConnection: close\r\n\r\n", False),
@@ -549,6 +563,7 @@ export fn main() -> i32 {
                 res = subprocess.run([str(exe), str(port), mode], capture_output=True, text=True, timeout=15)
                 t.join(timeout=5)
                 self.assertEqual(res.returncode, 0, f"mode={mode} failed rc={res.returncode}: {res.stderr}")
+                self.assertIn("SALUS_TEST_OK", res.stdout, f"mode={mode} assertions failed:\n{res.stdout}\n{res.stderr}")
 
     def test_spawn_parallel_rejects_extern_ffi(self):
         src = """module par_ffi_reject;

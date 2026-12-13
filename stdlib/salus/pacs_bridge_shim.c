@@ -795,7 +795,8 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
         if (ds->tags[i].group == 0x0028 && ds->tags[i].elem == 0x0301 && ds->tags[i].value) {
             const char* p = ds->tags[i].value;
             while (*p == ' ' || *p == '\t') ++p;
-            if (strncmp(p, "YES", 3) == 0 && (p[3] == '\0' || p[3] == ' ' || p[3] == '\t')) {
+            if ((p[0] == 'Y' || p[0] == 'y') && (p[1] == 'E' || p[1] == 'e') &&
+                (p[2] == 'S' || p[2] == 's') && (p[3] == '\0' || p[3] == ' ' || p[3] == '\t')) {
                 pthread_mutex_unlock(&g_pacs_mu);
                 return SALUS_PACS_ERR_INVALID;
             }
