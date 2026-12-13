@@ -3,8 +3,14 @@
 #include "scalar_io.hpp"
 #include "syntax.hpp"
 
+#include <cerrno>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace salus::cli {
 
@@ -18,6 +24,72 @@ inline bool open_binary(std::ifstream& stream, const std::string& path) {
 inline std::optional<std::string> read_file(const std::string& path) {
     std::ifstream in;
     return open_binary(in, path) ? read_bytes(in) : std::nullopt;
+}
+
+inline bool write_file_atomic(const std::string& path, std::string_view content) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path target(path);
+    // Preserve symlink target rather than replacing symlink with a regular file.
+    if (fs::is_symlink(target, ec) && !ec) {
+        const fs::path canon = fs::canonical(target, ec);
+        if (!ec && !canon.empty()) target = canon;
+    }
+#ifndef _WIN32
+    mode_t mode = 0644;
+    bool has_existing = false;
+    struct stat st{};
+    if (::stat(target.c_str(), &st) == 0) {
+        mode = st.st_mode & 0777;
+        has_existing = true;
+    }
+    const fs::path parent = target.has_parent_path() ? target.parent_path() : fs::path(".");
+    std::string pattern = (parent / (".salus-tmp-" + target.filename().string() + "-XXXXXX")).string();
+    const int fd = ::mkstemp(pattern.data());
+    if (fd < 0) return false;
+    std::size_t off = 0;
+    while (off < content.size()) {
+        const ssize_t n = ::write(fd, content.data() + off, content.size() - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            ::unlink(pattern.c_str());
+            return false;
+        }
+        off += static_cast<std::size_t>(n);
+    }
+    if (has_existing) {
+        (void)::fchmod(fd, mode);
+    } else {
+        const mode_t cur_umask = ::umask(0);
+        ::umask(cur_umask);
+        (void)::fchmod(fd, static_cast<mode_t>(0666 & ~cur_umask));
+    }
+    if (::close(fd) != 0) {
+        ::unlink(pattern.c_str());
+        return false;
+    }
+    if (::rename(pattern.c_str(), target.c_str()) != 0) {
+        ::unlink(pattern.c_str());
+        return false;
+    }
+    return true;
+#else
+    const fs::path tmp = target.string() + ".salus.tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out || !(out << content) || !out.flush()) {
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    fs::rename(tmp, target, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+#endif
 }
 
 // 디렉터리에서는 소스를 모아 정렬한다. 파일 시스템 순서가 달라도 테스트 탐색과 요구사항 추적 결과가 같은 순서로 나온다.

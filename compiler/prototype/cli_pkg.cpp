@@ -314,27 +314,7 @@ int pkg_command(int argc, char** argv) {
                     << "granted = \"" << e.caps << "\"\n";
             }
         }
-        const std::filesystem::path target(lock_path);
-        const std::filesystem::path tmp = target.string() + ".salus.tmp";
-        {
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            if (!out) return false;
-            out << buf.str();
-            out.flush();
-            if (!out) {
-                std::error_code rm_ec;
-                std::filesystem::remove(tmp, rm_ec);
-                return false;
-            }
-        }
-        std::error_code ren_ec;
-        std::filesystem::rename(tmp, target, ren_ec);
-        if (ren_ec) {
-            std::error_code rm_ec;
-            std::filesystem::remove(tmp, rm_ec);
-            return false;
-        }
-        return true;
+        return salus::cli::write_file_atomic(lock_path, buf.str());
     };
 
     if (sub == "verify" || sub == "list") {
