@@ -1,74 +1,76 @@
-# 가설 B의 MVP 작성 비용 비교 사전 등록안
+# Hypothesis B MVP Authoring Cost Comparison Preregistration
 
-아래 공통 인수와 시작판, 기록·집계, 누락·미달의 후속 결정 절차도 채택했다. 절의 “제안”은 초안에서 이 절차를 구분한 표기다. 실제 시작판·공수와 G3 결과는 이후에 기록한다. [2026-11-24 G0 위임 판정](g0-review.md)
+> **Language**: **English** | [한국어](mvp-authoring-cost.ko.md)
 
-G3에서 같은 HL7 v2 ADT A01 업무의 Salus MVP와 Rust M2를 비교한다. `kcenon`이 양쪽을 작성하므로 작성 순서·사전 지식·재사용을 기록한다. 관측은 이 작성자와 시작판에 한정한다. 2026-11-24 사용자 결정으로 작성 인·시 120%, 리뷰 결함 100%, M2 결함 0건일 때 Salus도 0건이라는 기준을 채택했다. 인수·집계·후속 결정 절차는 G0 확정 전 제안이다. 진단 파일럿과 A01 기술 리허설의 시간·결함·실행 횟수는 본 비교에 합산하지 않는다. [가설 B](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나) · [MVP 완료 기준](../08-roadmap.md#89-첫-마일스톤mvp의-정의)
+The common acceptance, starting baseline, recording/accounting, and missing/shortfall follow-up decision procedures below have also been adopted. The word "Proposal" in section headings reflects how the draft distinguished these procedures. Actual starting baselines, effort, and G3 results will be recorded later. [2026-11-24 G0 Delegated Determination](g0-review.md)
 
-## 공통 업무와 시작판
+At G3, compare the Salus MVP and Rust M2 on the same HL7 v2 ADT A01 workflow. Because `kcenon` authors both implementations, authoring order, prior knowledge, and reuse are recorded. Observations are scoped to this author and starting baseline. By user decision on 2026-11-24, thresholds of 120% authoring person-hours, 100% review defects, and 0 Salus defects when M2 has 0 defects were adopted. Acceptance, accounting, and follow-up decision procedures were drafted prior to G0 confirmation. Time, defects, and run counts from the diagnostics pilot and A01 technical rehearsals are not aggregated into this comparison. [Hypothesis B](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나) · [MVP Exit Criteria](../08-roadmap.md#89-첫-마일스톤mvp의-정의)
 
-- **업무와 인수** · 합성 A01의 MLLP 수신, FHIR R4 Patient의 보존, 원문 ID와 연계한 ACK, 감사와 정지 상태를 같은 입력과 고정 기대값에 대조한다. 단일 입원, 재전송·거부, 재시작·응답 유실 후 중복 억제를 포함한다. 각 구현은 상대 구현의 관측뿐 아니라 별도 기대값과도 비교한다. 양쪽에 적용할 M3 MVP 통제, 허용 배포 설정과 요청별 루프백 ACK 기준은 같은 인수 명세에 둔다. 2026-11-24에 루프백 250 ms 이하를 채택했다. A08·A40와 Salus 고유의 이중 실행·디버거 등은 공통 비교 밖의 작업으로 기록하며, Salus의 G3 완료 기준에서는 해당 항목을 그대로 검증한다. [공통 인수와 시작판 판정 제안](b-a01-acceptance.md) · [A01 기대값과 재현 명령](m2-a01-equivalence.md) · [M3와 G3 조건](../08-roadmap.md#833-관문) · [계측 경계와 채택 근거](m2-a01-equivalence.md#루프백-기술-리허설과-채택-기준)
-- **시작점** · G0에서 인수 조건과 시작판의 적격 기준을 확정한다. 어느 쪽의 측정 대상 작업도 시작하기 전에 두 구현의 실제 커밋, 잠금 파일·툴체인·런타임 판, 실행 환경과 허용 재사용 목록을 고정한다. M2의 MVP 작성이 P3에 앞서므로 이 판 기록도 M2의 측정 대상 작업보다 앞선다. 공통 사례·FHIR 서버·인수 시험의 판, 입력 해시·명령과 합격 판정도 함께 묶는다. 시작판에 있는 A01 업무 코드와 공통 사례별 시작 상태(통과·실패·미실행과 사유)를 양쪽에 기록한다. 기존부터 통과하는 기능과 새로 구현할 기능이 양쪽에서 같은지 사례별로 대조한다. 차이를 해소해 동등한 시작점을 고정할 때까지 집계를 시작하지 않는다. 기존 공용 시험 장비와 미리 허용한 라이브러리 사용은 인정하고, 양쪽 모두 새로 필요한 업무 구현·연동은 비용에 넣는다. 리허설의 업무 코드를 재사용한다면 대칭 조건과 시작 시점의 동작을 명시한다.
-- **변경** · 요구사항이나 인수 명세가 바뀌면 이전 기록을 보존하고 변경 사유를 양쪽에 함께 적용한다. 작업과 동시에 원기록을 남긴다. 합계를 본 뒤 판단에 유리하도록 범위나 원기록을 바꾸지 않으며, 근거 있는 정정은 변경 전 값과 사유까지 보존한다. 같은 명세 아래의 추가 보완은 누적한다. 시작 조건이나 공통 요구를 바꿔야 하면 별도 비교로 사전 등록하고 이전 관측과 합치지 않는다.
+## Common Workflow and Starting Baseline
 
-| 사전 등록과 시작판 기록 | 시점 | 입력할 값 |
+- **Workflow and acceptance** · Compare MLLP receipt of synthetic A01, preservation of FHIR R4 Patient, ACK correlated to the original control ID, audit, and halt state against the same inputs and fixed expected values. Covers single admission, redelivery/rejection, and duplicate suppression after restart and response loss. Each implementation is compared both against the other implementation's observations and against independent expected values. M3 MVP controls applied to both sides, allowed deployment configurations, and the per-request loopback ACK criterion reside in the same acceptance specification. On 2026-11-24, ≤ 250 ms loopback was adopted. A08/A40 and Salus-specific dual execution/debugger features are recorded as work outside the common comparison, while still verified under Salus's G3 exit criteria. [Common Acceptance and Starting Baseline Proposal](b-a01-acceptance.md) · [A01 Expected Values and Reproduction Commands](m2-a01-equivalence.md) · [M3 and G3 Criteria](../08-roadmap.md#833-관문) · [Instrumentation Boundary and Adoption Rationale](m2-a01-equivalence.md#루프백-기술-리허설과-채택-기준)
+- **Starting point** · Confirm acceptance criteria and starting-baseline eligibility rules at G0. Before starting measured work on either side, freeze both implementations' actual commits, lockfiles/toolchain/runtime revisions, execution environment, and allowed reuse list. Because M2 MVP authoring precedes P3, this baseline record also precedes measured M2 work. Pin the revisions of common cases, FHIR server, and acceptance tests, along with input hashes, commands, and pass criteria. Record existing A01 workflow code in the starting baseline and per-case initial statuses (pass/fail/unexecuted with reasons) for both sides. Cross-check case by case that already-passing functionality and newly required functionality match across both sides; do not start accounting until discrepancies are resolved and an equivalent starting point is frozen. Use of existing shared test harnesses and pre-approved libraries is permitted; new workflow implementation and integration required on either side counts toward cost. If rehearsal workflow code is reused, document symmetric conditions and initial behavior.
+- **Changes** · If requirements or acceptance specifications change, preserve prior records and apply the change rationale equally to both sides. Maintain raw logs contemporaneously with work. Never alter scope or raw records to favor a verdict after inspecting totals; justified corrections preserve both the prior value and reason. Incremental fixes under the same specification accumulate. If starting conditions or common requirements must change, preregister a separate comparison and do not merge it with prior observations.
+
+| Preregistration & Starting Baseline Record | Timing | Values to Enter |
 |---|---|---|
-| 공통 요구·위해 통제 | G0에 조건 확정 | 인수 명세 리비전 __ · M3 통제 목록 __ · 루프백 ACK 250 ms 이하(2026-11-24 채택) |
-| 소스·환경 | 측정 대상 작업 전 판 고정 | Salus 시작 커밋·도구·잠금 판 __ · Rust M2 시작 커밋·도구·잠금 판 __ · 지원 환경·FHIR 서버 판 __ |
-| 공통 인수 시험 | G0에 조건 확정, 작업 전 판 고정 | 시험 리비전 및 사례·입력 해시 __ · 동일 합격 기준 및 실행 명령 __ · 독립 기대값 판 __ · 시작판별 사례 결과 __ |
-| 재사용·순서 | G0에 적격 기준 확정, 작업 전 비교 조건 고정 | 허용되는 양쪽 의존성·재사용·지원 경로 __ · 작업 순서 __ · 시작판의 기존 동작 __ |
-| 사전 등록 | G0 | 사용자 결정(2026-11-24) · 나머지 절차의 확정일·리비전 __ · 별도 Sol 사전 검토 결과 __ |
+| Common requirements & hazard controls | Conditions fixed at G0 | Acceptance spec revision __ · M3 control list __ · Loopback ACK ≤ 250 ms (adopted 2026-11-24) |
+| Source & environment | Revisions frozen before measured work | Salus start commit/tools/lockfile __ · Rust M2 start commit/tools/lockfile __ · Supported env & FHIR server rev __ |
+| Common acceptance tests | Conditions fixed at G0; revisions frozen before work | Test revision & case/input hashes __ · Identical pass criteria & commands __ · Independent expected values rev __ · Per-case starting results __ |
+| Reuse & order | Eligibility fixed at G0; comparison conditions frozen before work | Allowed dependencies/reuse/support paths on both sides __ · Work order __ · Existing behavior at starting baseline __ |
+| Preregistration | G0 | User decision (2026-11-24) · Confirmation date/rev of remaining procedures __ · Separate Sol pre-review result __ |
 
-## 양쪽에 적용할 집계 규칙
+## Accounting Rules Applied to Both Sides
 
-| 지표 | 공통 규칙 |
+| Metric | Common Rule |
 |---|---|
-| 작성 인·시 | 시작판을 고정하고 해당 구현의 첫 작업을 시작한 때부터 마지막 수정판이 재현 가능한 공통 인수 합격과 아래 리뷰 절차를 모두 마칠 때까지 쓴 능동 작업 시간을 초 단위로 합산해 인·시로 보고한다. 설계·구현·한쪽 전용 연동·시험 준비와 분석·리뷰 대응 및 수정 작업을 담는다. AI 프롬프트 작성·결과 확인·통합은 해당 작업에 넣고, 무인 도구·AI 대기·휴식은 따로 기록한다. 동시 작업 시간을 중복 입력하지 않는다. 공통 요구·시험·인프라를 준비한 시간은 별도 공용 항목으로 한 번 기록하고, 한쪽에만 필요한 변경·어댑터를 공용으로 돌리지 않는다. |
-| 코드량 | 시작판 대비 최종 인수판의 추적 대상 제품 소스와 한쪽 전용 연동 소스의 추가 행 수를 합한다. 예를 들어 `git diff --no-ext-diff --no-textconv -M --numstat START END -- PATH...`에서 추가 열을 더한다. 수정행은 추가된 새 행으로 세며, 삭제·시험·공통 장비·문서·자동 생성물·벤더 코드는 별도 보고한다. 양쪽 모두 경로와 제외 기준을 먼저 고정한다. 이 수치는 변경량이며 언어 생산성이나 안전성의 독립 판정 기준으로 사용하지 않는다. |
-| 리뷰 결함 수 | 공통 요구·위해 통제·인수 기준을 위반한 재현 가능한 결함을 그 구현에서 원인마다 한 건 센다. 양쪽에서 공통 인수 시험 전체를 처음 통과한 리비전을 첫 정식 리뷰에 올린다. 같은 리뷰 범위·점검표·절차를 적용하고, 첫 검토 대상판에서 인수판까지의 수정 검토를 기록한다. 같은 원인의 중복 지적·수정 후 재개는 기존 ID로 연결하고 한 번만 센다. 독립 원인은 별도 ID로 기록하며, 같은 문제가 양쪽에 있으면 양쪽에서 각각 센다. 스타일·개선 제안은 별도 기록한다. 지적 0건은 검토 범위와 완료 기록이 있을 때만 유효하다. |
-| 시험 반복 횟수 | 고정된 공통 인수 묶음 전체를 실행한 첫 시도부터 인수판이 통과한 실행까지 센다. 수정 전 실패와 인수판 합격을 포함한다. 실행 상태(소스·도구·환경·설정·입력)가 같으면 한 번만 세고 재실행 로그를 보존한다. 인프라·도구 설치 장애로 업무 결과를 얻지 못한 실행은 제외하고 증거를 붙인다. 구현의 빌드 실패, 시험 대상의 기동 오류·실제 미완료는 실패 시도로 센다. 같은 상태에서 결과가 바뀌면 변동 결함을 기록·조사하고 원인이 해결되기 전에는 해당 실행으로 인수를 인정하지 않는다. |
+| Authoring person-hours | Sum active working seconds from freezing the starting baseline and starting the first task on that implementation until the final revision completes both reproducible common acceptance passage and the review procedure below, reported in person-hours. Includes design, implementation, one-sided integration, test prep/analysis, and review response/fixes. AI prompt writing, output review, and integration count toward the relevant task; unattended tool runs, AI waits, and breaks are logged separately. Do not double-count concurrent tasks. Time preparing shared requirements, tests, and infrastructure is logged once as a separate shared item; never classify one-sided changes or adapters as shared. |
+| Code volume | Sum added lines in tracked product source and one-sided integration source from starting baseline to final accepted revision—e.g., summing the added column of `git diff --no-ext-diff --no-textconv -M --numstat START END -- PATH...`. Modified lines count as added new lines; deletions, tests, shared harnesses, docs, generated artifacts, and vendored code are reported separately. Freeze included paths and exclusions for both sides beforehand. This metric measures churn and is not an independent criterion for language productivity or safety. |
+| Review defect count | Count one reproducible defect per root cause violating common requirements, hazard controls, or acceptance criteria in that implementation. Submit the first revision passing the entire common acceptance suite on each side for the first formal review. Apply the same review scope, checklist, and procedure, recording fix reviews from the first reviewed revision through acceptance. Duplicate reports of the same root cause or reopenings after a fix link to the original ID and count once. Independent root causes get separate IDs; if the same bug occurs on both sides, count it on each side. Style and improvement suggestions are logged separately. A count of 0 defects is valid only with documented review scope and completion records. |
+| Test iteration count | Count from the first full run of the frozen common acceptance suite through the passing run of the accepted revision, including pre-fix failures and the final passing run. Runs with identical execution state (source, tools, environment, config, inputs) count once while preserving re-run logs. Exclude runs that failed to produce workflow results due to infrastructure/tooling setup failures, attaching evidence. Implementation build failures, SUT startup errors, and incomplete runs count as failed attempts. If results vary under identical state, log and investigate a flaky defect and do not accept that run until the root cause is resolved. |
 
-| 비교판 | 시작·인수 리비전 | 공통 명세·시험 판 | 원기록 위치 |
+| Comparison Revision | Start & Accepted Revisions | Common Spec & Test Revision | Raw Record Location |
 |---|---|---|---|
 | Salus / Rust M2 | __ | __ | __ |
 
-| 원기록 | 행마다 기록할 값 |
+| Raw Record | Fields Recorded Per Row |
 |---|---|
-| 작업 구간 | 날짜·비교판·활동·능동 초·제외 초·공용 여부·근거 |
-| 코드량 | 시작판·인수판·포함 및 제외 경로·명령·각 합계 |
-| 리뷰 지적 | 결함 ID·대상판·위반 기준과 재현·중복/재개 ID·확인 상태 |
-| 시험 실행 | 순번·실행 상태·시험 버전·명령·결과·제외 사유·로그 |
+| Work intervals | Date · revision · activity · active seconds · excluded seconds · shared flag · evidence |
+| Code volume | Start rev · accepted rev · included & excluded paths · command · totals |
+| Review findings | Defect ID · target rev · violated criterion & repro · duplicate/reopen ID · verification status |
+| Test runs | Sequence # · execution state · test version · command · result · exclusion reason · log |
 
-같은 시행에서 설계 40분, 한쪽 전용 연동 20분, 실패 분석 10분을 썼고 공용 인프라 30분과 무인 대기 15분이 있었다면 그 구현에는 4,200초(70분)를 산입한다. 결함 A가 두 번 보고되고 수정 후 재개됐으며 별도 결함 B가 있다면 2건이다. 같은 판의 실패 두 번, 무관한 시험 서버의 설치 실패 한 번, 수정판의 전체 합격 한 번은 반복 2회이며 모든 실행 로그를 보관한다.
+In a single session where design took 40 min, one-sided integration 20 min, failure analysis 10 min, shared infrastructure 30 min, and unattended waiting 15 min, that implementation is charged 4,200 seconds (70 min). If defect A is reported twice and reopened after a fix alongside a separate defect B, the count is 2. Two failures on the same revision, one unrelated test-server setup failure, and one full pass on the fixed revision count as 2 iterations, with all run logs retained.
 
-## 채택한 판정 기준과 제안 절차
+## Adopted Determination Criteria and Proposed Procedures
 
-- **채택 · 작성 인·시 ≤ 120%** · 초기 툴체인과 연동에 드는 작은 추가 노력을 허용하는 계획 한도다. 예를 들어 Rust 10시간이면 Salus에서 2시간을 더 허용한다. 실측 통계나 합격 예상치에서 얻은 수치는 아니다.
-- **채택 · 리뷰 결함 수 ≤ 100%** · 새 언어의 작성 비용을 비교할 때 확인된 추가 결함을 시간 절감으로 상쇄하지 않는다. M2가 0건이면 Salus도 0건이어야 이 조건을 통과한다. 관측 건수가 작으므로 결함별 위해와 원인도 함께 판단한다. 별도의 안전·품질·수용 기준은 각 관문에서 평가한다.
-- **집계와 판정 절차 제안** · 입력이 비교 가능하고 양쪽이 인수에 도달했을 때만 판정한다. 전체 인·시는 양쪽 모두 양수여야 한다. 집계한 능동 초에 대해 `5 × Salus ≤ 6 × M2`로 비교해 반올림에 따른 경계 변경을 막는다. 결함 수는 `Salus ≤ M2`로 비교한다. M2가 0건이면 채택한 0건 기준을 적용하고 비율에는 `정의되지 않음`을 적는다. 보고용 비율은 M2 값이 양수일 때만 계산한다. 시간·결함 조건을 모두 통과해야 가설 B를 충족한다. 코드량과 시험 반복은 함께 보고한다.
-- **누락·미완료 처리 제안** · 인수 미완료, 집계 근거의 누락, 범위를 맞출 수 없는 시작점, 한쪽의 능동 작업 합계가 0초인 기록은 판정 불가다. 빠진 구간을 0으로 채우거나 제외하지 않는다. 원기록으로 복구하면 처음부터의 누적값을 사용한다. 비교 조건을 바꿔야 한다면 새 사전 등록이 필요하며 기존 결과도 남긴다.
-- **후속 결정 제안** · 판정 불가면 먼저 비교 조건이나 증거를 보완하고 판정을 보류한다. M2가 늦으면 8.3.2의 한 차례 G3 유예와 사전 등록한 기한을 적용한다. 비교 가능한 미충족이면 `kcenon`이 비용·결함의 원인과 남은 비용, 위험, 일정, 인력을 기록한다. 원인이 국소적이고 기존 필수 통제를 유지하면서 해결할 근거가 있으면 계속 개발한다. 원인이 분리할 수 있는 비필수 기능에 한정되면 범위 축소를 검토한다. 언어·툴체인에 걸친 원인이고 Rust 경로에서 필수 통제를 유지할 근거가 있으면 진단 기술을 대안으로 이전한다. 어느 쪽도 필수 조건과 남은 작업을 감당할 근거가 없으면 중단한다. 이 결정으로 가설 B의 원래 결과나 G3 기술 요구를 바꾸지 않는다.
+- **Adopted · Authoring person-hours ≤ 120%** · A planning allowance for modest extra effort in early tooling and integration (e.g., 2 extra hours in Salus for 10 hours in Rust). Not derived from empirical statistics or predicted pass probabilities.
+- **Adopted · Review defect count ≤ 100%** · Confirmed extra defects in a new language are never offset by faster authoring. If M2 has 0 defects, Salus must also have 0 to pass this condition. Because counts are small, evaluate each defect's hazard and root cause as well. Separate safety, quality, and acceptance criteria are evaluated at each gate.
+- **Proposed aggregation and determination procedure** · Determine only when inputs are comparable and both sides reach acceptance. Total person-hours must be positive on both sides. Compare aggregated active seconds via `5 × Salus ≤ 6 × M2` to prevent rounding from shifting the boundary. Compare defect counts via `Salus ≤ M2`. When M2 has 0 defects, apply the adopted 0-defect rule and record `undefined` for the ratio. Compute reporting ratios only when M2 is positive. Both time and defect conditions must pass for Hypothesis B to be met. Report code volume and test iterations alongside.
+- **Proposed handling of missing/incomplete data** · Incomplete acceptance, missing accounting evidence, irreconcilable starting points, or a record with 0 active seconds on either side renders the result inconclusive. Never zero-fill or omit missing intervals. If recovered from raw records, use cumulative totals from the start. If comparison conditions must change, create a new preregistration while keeping prior results.
+- **Proposed follow-up decisions** · If inconclusive, first supplement comparison conditions or evidence and hold the determination. If M2 is delayed, apply the one-time G3 grace period in 8.3.2 and its preregistered deadline. If comparable and not met, `kcenon` records the causes of cost/defects alongside remaining cost, risk, schedule, and effort. Continue development if causes are localized and there is evidence they can be resolved while preserving required controls. Consider scope reduction if causes are confined to separable non-essential features. Migrate diagnostic techniques to the alternative if causes span the language/toolchain and there is evidence the Rust path preserves required controls. Halt if neither path has evidence to cover required conditions and remaining work. This decision does not alter Hypothesis B's original outcome or G3's technical requirements.
 
-### 경계 예시
+### Boundary Examples
 
-아래의 각 행에서는 따로 적은 예외 외에 인수·기록이 완결됐다고 가정한다. 실제 관측값은 아직 없다.
+Each row below assumes acceptance and records are complete except where noted. No actual observations exist yet.
 
-| 인·분 Salus / M2 | 결함 Salus / M2 | 판정 이유 | 결과 |
+| Person-min Salus / M2 | Defects Salus / M2 | Determination Rationale | Result |
 |---:|---:|---|---|
-| 720 / 600 | 2 / 2 | 120%, 100%로 두 한도와 같다. | 충족 |
-| 721 / 600 | 0 / 0 | `5 × 721 > 6 × 600`. 결함은 양쪽 0건이다. | 미충족 |
-| 600 / 600 | 1 / 0 | 시간은 100%, M2 0건에 Salus 1건이다. | 미충족 |
-| 600 / 600 | 0 / 0 | 시간은 100%, 검토 완료 후 양쪽 0건이다. | 충족 |
-| 600 / 0 | 0 / 0 | 한쪽의 능동 작업 합계가 0초다. | 판정 불가 |
-| 600 / 600 | 누락 / 1 | Salus 결함 수의 근거가 없다. | 판정 불가 |
-| 600 / 600 | 0 / 0 | 한쪽이 공통 인수에 도달하지 않았다. | 판정 불가 |
+| 720 / 600 | 2 / 2 | Exactly 120% and 100%, matching both limits. | Met |
+| 721 / 600 | 0 / 0 | `5 × 721 > 6 × 600`. Both have 0 defects. | Not met |
+| 600 / 600 | 1 / 0 | Time is 100%, but Salus has 1 defect vs. M2's 0. | Not met |
+| 600 / 600 | 0 / 0 | Time is 100%, both 0 defects after completed review. | Met |
+| 600 / 0 | 0 / 0 | Active work total on one side is 0 seconds. | Inconclusive |
+| 600 / 600 | Missing / 1 | Missing evidence for Salus defect count. | Inconclusive |
+| 600 / 600 | 0 / 0 | One side did not reach common acceptance. | Inconclusive |
 
-| 지표 | Salus | M2 | 집계 근거 또는 예외 |
+| Metric | Salus | M2 | Accounting Evidence or Exceptions |
 |---|---|---|---|
-| 작성 인·시 | __ | __ | __ |
-| 코드량 | __ | __ | __ |
-| 리뷰 결함 수 | __ | __ | __ |
-| 시험 통과까지의 반복 횟수 | __ | __ | __ |
+| Authoring person-hours | __ | __ | __ |
+| Code volume | __ | __ | __ |
+| Review defect count | __ | __ | __ |
+| Test iterations to pass | __ | __ | __ |
 
-| 판정일·판정자 | 가설 B 판정 | 근거 자료와 G0 확정 리비전 | 후속 결정과 사유 |
+| Determination Date & Owner | Hypothesis B Verdict | Evidence & G0 Confirmed Revision | Follow-up Decision & Rationale |
 |---|---|---|---|
 | __ | __ | __ | __ |

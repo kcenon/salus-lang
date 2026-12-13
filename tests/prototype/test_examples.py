@@ -2976,7 +2976,8 @@ class Examples(unittest.TestCase):
     def test_documented_format_sizes(self):
         for case in FORMAT_SIZES:  # 문서 대조는 세지 않는다. fmt의 (종료 코드, stderr)와 출력 크기를 센다.
             with self.row(case, 2):
-                usage = (ROOT / "docs/usage.md").read_text(encoding="utf-8")
+                usage_path = ROOT / "docs/usage.ko.md" if (ROOT / "docs/usage.ko.md").is_file() else ROOT / "docs/usage.md"
+                usage = usage_path.read_text(encoding="utf-8")
                 self.assertEqual(usage.count(case.quote), 1, "문서의 문구가 바뀌었다. 불일치 표시를 검토하고 이 행을 고친다")
                 lines, size = re.findall(r"(\d+)줄·([\d,]+)바이트", case.quote)[-1]
                 self.assertEqual((int(lines), int(size.replace(",", ""))), case.documented)

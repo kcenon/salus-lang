@@ -1,132 +1,134 @@
-# G1 관문 투자·절차·인계 판정 자료 모음 (이슈 #17, #36, #101)
+# G1 Gate Investment, Process, and Handoff Decision Package (Issues #17, #36, #101)
 
-2026-12-07 기준 커밋 `75098fd`(macOS arm64)에서 G1 관문 통과 판단에 필요한 세 영역 — ① 잔여 일정 추정 및 대안 비교 초안(`#17`), ② 제품 구성 요소의 IEC 62304 개발·검증·형상관리·결함 종결 절차(`#36`), ③ 트랙 M 자산의 독립 재사용 검증 및 트랙 L 중단 시 인계 체크리스트(`#101`) — 을 종합 정리한다. 최종 계속·유예·중단 판정은 프로젝트 소유자 `kcenon`이 최초 자료 마감 시각(UTC)을 고정한 뒤 내린다. [투자 규칙](g1-investment.md) · [비교 묶음](g1-comparison.md) · [가설 A](g1-hypothesis-a.md) · [M1 준비](m1-readiness.md) · [로드맵 §8.3.3](../08-roadmap.md#833-관문)
+> **Language**: **English** | [한국어](g1-decision-package.ko.md)
+
+As of 2026-12-07 at commit `75098fd` (macOS arm64), this document consolidates the three areas required for the G1 gate pass determination: ① remaining schedule estimate and draft alternative comparison (`#17`), ② IEC 62304 development, verification, configuration management, and defect closure procedures for product components (`#36`), and ③ independent reuse verification of Track M assets and the handoff checklist if Track L is halted (`#101`). The final continue/defer/halt determination is made by project owner `kcenon` after fixing the initial data cutoff timestamp (UTC). [Investment Rules](g1-investment.md) · [Comparison Suites](g1-comparison.md) · [Hypothesis A](g1-hypothesis-a.md) · [M1 Readiness](m1-readiness.md) · [Roadmap §8.3.3](../08-roadmap.md#833-관문)
 
 ---
 
-## 1. 투자 판정 자료: 일정 추정·대안 비교·자료 마감 절차 (`#17`)
+## 1. Investment Decision Materials: Schedule Estimate, Alternative Comparison, and Data Cutoff Procedure (`#17`)
 
-### 1.1 2026-12-06 결정(§8.15 #19) 대조 결과
+### 1.1 Cross-Check Against the 2026-12-06 Decision (§8.15 #19)
 
-| 사전 등록 문서 | 기존 규칙 | 2026-12-06 개정 반영 상태 | G1 판정 영향 |
+| Preregistration Document | Prior Rule | 2026-12-06 Revision Status | Impact on G1 Determination |
 |---|---|---|---|
-| `docs/prereg/g1-investment.md` | 가설 A 참가자 관측 미달 시 유예/중단 | 개정 반영 완료: 관측 없음("측정하지 않음")·모집 미달("판정 불가")은 중단 사유 제외 | G1은 **일정 추정(12개월 상한)**, **상한 초과 시 대안 비교**, **IEC 62304 개발 절차(`#36`)**로 판정 |
-| `docs/prereg/g1-comparison.md` | Rust 비교판과 4범주 결함 묶음 동결 | 기술 리허설 완료 (`g1-comparison` 4/4 통과, 실제 참가자 0명) | 기술 리허설은 참가자 관측으로 계상하지 않음; 가설 A는 **"측정하지 않음"** 기록 |
-| `docs/prereg/g1-hypothesis-a.md` | 예비 8명·본 실험(하한 72명) 신뢰구간 판정 | 개정 반영 완료: 참가자 실험을 수행하는 경우에만 적용 | 실험 미수행 시 자료 준비 유예(90일)는 발동하지 않음 |
+| `docs/prereg/g1-investment.md` | Defer/halt if Hypothesis A participant observations fall short | Revision applied: no observations ("not measured") and recruitment shortfall ("inconclusive") excluded from halt grounds | G1 is determined by **schedule estimate (12-month ceiling)**, **alternative comparison if ceiling exceeded**, and **IEC 62304 development procedure (`#36`)** |
+| `docs/prereg/g1-comparison.md` | Freeze Rust comparison build and 4-category defect suites | Technical rehearsal complete (`g1-comparison` 4/4 passed, 0 actual participants) | Technical rehearsal does not count as participant observation; Hypothesis A recorded as **"not measured"** |
+| `docs/prereg/g1-hypothesis-a.md` | 8-participant pilot and main study (72-participant floor) CI determination | Revision applied: applies only if the participant study is conducted | If the study is not conducted, the 90-day preparation grace period is not triggered |
 
-- 경계 검산 재확인(`75098fd`): `python3 -IB review/g1-hypothesis-a/investment_boundaries.py` → `G1/G3 investment proposal boundaries matched` 통과.
+- Boundary check re-verified (`75098fd`): `python3 -IB review/g1-hypothesis-a/investment_boundaries.py` → passed `G1/G3 investment proposal boundaries matched`.
 
-### 1.2 P1b~P3 잔여 일정 추정 초안 (12개월 수용 상한 대조)
+### 1.2 Draft Remaining Schedule Estimate for P1b–P3 (vs. 12-Month Acceptance Ceiling)
 
-실적 기준: 2026-11-18~2026-12-07(약 3주) 동안 P0·P1a 핵심 구현(`compiler/prototype/` 약 39k LOC C++20, PR #1~#124, 검수 55건, `doccheck` 157/157 문법 통과)과 M1 산출물 5종을 완료했다. 다만 P1b~P3에는 외부 프로토콜(TLS/HL7/FHIR), Linux x86-64 정식 타깃 검증, 규제·보안 검토 및 외부 대기 시간이 포함되므로 보수 시나리오에 1.8~2.2배의 재작업·대기 계수를 적용한다.
+Actuals baseline: Between 2026-11-18 and 2026-12-07 (~3 weeks), P0 and P1a core implementation (`compiler/prototype/` ~39k LOC C++20, PRs #1–#124, 55 verification cases, `doccheck` 157/157 syntax passes) and all 5 M1 deliverable types were completed. However, because P1b–P3 involve external protocols (TLS/HL7/FHIR), formal Linux x86-64 target verification, regulatory/security reviews, and external wait times, a 1.8–2.2x rework and wait factor is applied to the conservative scenario.
 
-| 단계 | 남은 오픈 이슈 수 | 주요 범위 | 기준 시나리오 (주) | 보수 시나리오 (주) | 선행·외부 대기 요소 |
+| Phase | Remaining Open Issues | Primary Scope | Baseline Scenario (weeks) | Conservative Scenario (weeks) | Prerequisite / External Wait Factors |
 |---|---:|---|---:|---:|---|
-| P1b (디버거·결정적 동시성) | 5 (`#18`, `#37`, `#38`, `#39`, `#103`) | 감독자, dev 경계, 디버거/재생 인수 묶음, LSP/fmt, 동차원 수량 타입 | 4주 | 7주 | G1 개발 절차(`#36`) 적용 |
-| P2·G2 (네이티브·의미 일치) | 6 (`#13`, `#19`, `#40`~`#43`) | LLVM/런타임 검수, Linux x86-64 동결·ASan 16건, 릴리스 하드닝·서명 | 5주 | 10주 | Linux x86-64 러너/CI 검증, G2 398건 오라클 대조 |
-| P3·G3 (표준·의료·MVP) | 21 (`#12`, `#20`, `#21`, `#23`, `#30`, `#44`~`#57`, `#104`, `#105`) | `std.net`/TLS, `med.units`/`phi`/`coding`/`audit`/`alert`/`hl7`/`fhir`/`ops`, M2/M3 대조, 린트·대여 2차 | 14주 | 26주 | 외부 사용적합성 검토(G3 ④), M2 Rust 대조, 퍼징 CPU 예산 |
-| **P1b~P3 합계** | **32건** | G1 통과 후 P3 완료 증거 확보까지 | **23주 (~5.3개월)** | **43주 (~9.9개월)** | **12개월 상한(52주) 이내 (여유 ~9주)** |
+| P1b (Debugger & deterministic concurrency) | 5 (`#18`, `#37`, `#38`, `#39`, `#103`) | Supervisor, dev boundary, debugger/replay acceptance suite, LSP/fmt, same-dimension quantity types | 4 wks | 7 wks | Apply G1 development procedure (`#36`) |
+| P2·G2 (Native & semantic equivalence) | 6 (`#13`, `#19`, `#40`–`#43`) | LLVM/runtime verification, Linux x86-64 freeze & 16 ASan cases, release hardening & signing | 5 wks | 10 wks | Linux x86-64 runner/CI verification, G2 398-case oracle comparison |
+| P3·G3 (Stdlib, medical & MVP) | 21 (`#12`, `#20`, `#21`, `#23`, `#30`, `#44`–`#57`, `#104`, `#105`) | `std.net`/TLS, `med.units`/`phi`/`coding`/`audit`/`alert`/`hl7`/`fhir`/`ops`, M2/M3 comparison, lint & Phase-2 borrow | 14 wks | 26 wks | External usability review (G3 ④), M2 Rust comparison, fuzzing CPU budget |
+| **P1b–P3 Total** | **32 issues** | From G1 pass to securing P3 completion evidence | **23 wks (~5.3 mos)** | **43 wks (~9.9 mos)** | **Within 12-month ceiling (52 wks) (~9 wks margin)** |
 
-- **주의**: 위 수치는 단일 개발자(`kcenon`)의 주당 투입 가능 시간(예: 주 20~30시간 가정)과 AI 보조 구현 속도를 전제로 한 **초안**이다. `kcenon`이 실제 확인된 주별 투입 시간과 P0/P1a 실측 인·시를 기입해 확정해야 한다.
-- 보수 시나리오(9.9개월)가 12개월 상한 이내이면 `g1-investment.md` 규칙에 따라 트랙 L 계속이 적격이며, 실제 투입 시간이 줄어 보수 시나리오가 12개월을 넘기면 아래 대안 비교표를 정식 기입한다.
+- **Note**: The figures above are a **draft** assuming a solo developer's (`kcenon`) weekly available hours (e.g., 20–30 hours/week) and AI-assisted implementation pace. `kcenon` must fill in verified weekly available hours and measured P0/P1a person-hours to finalize.
+- If the conservative scenario (9.9 months) stays within the 12-month ceiling, continuing Track L is eligible under `g1-investment.md`. If reduced actual available hours push the conservative scenario past 12 months, the alternative comparison table below must be formally completed.
 
-### 1.3 상한 초과 시 대안 비교표 초안 (트랙 L 계속 vs Rust 진단 이전)
+### 1.3 Draft Alternative Comparison Table if Ceiling Exceeded (Continue Track L vs. Migrate Diagnostics to Rust)
 
-`g1-investment.md`의 가중치(비용 25 · 위험 35 · 일정 25 · 인력 15)와 환산식 `가중치 × (L − Rust) / max(L, Rust)`를 적용하기 위한 사전 입력 초안이다. 실제 현금 지출(KRW)과 확인된 12개월 투입 가능 인·시는 `kcenon`이 최초 자료 마감 전에 확정한다.
+Pre-filled draft for applying the `g1-investment.md` weights (Cost 25 · Risk 35 · Schedule 25 · Effort 15) and conversion formula `weight × (L − Rust) / max(L, Rust)`. Actual cash outlay (KRW) and confirmed 12-month available person-hours must be finalized by `kcenon` before the initial data cutoff.
 
-| 항목 | 가중치 | 트랙 L 계속 `[낮음, 높음]` (초안) | Rust 진단 이전 `[낮음, 높음]` (초안) | 근거 및 확인 필요 사항 |
+| Factor | Weight | Continue Track L `[low, high]` (draft) | Migrate Diagnostics to Rust `[low, high]` (draft) | Rationale & Items Requiring Confirmation |
 |---|---:|---|---|---|
-| 남은 비용 (KRW) | 25 | `[미확정, 미확정]` (API·CI·검토 비용) | `[미확정, 미확정]` (크레이트·린트·검토 비용) | 동일 기준일·KRW 단위로 `kcenon` 실측 기입 필요 (자신의 시간 현금화 제외) |
-| 남은 위험 (높음×3 + 중간) | 35 | `[9, 18]` (자체 컴파일러/LLVM 런타임·SOUP·표준 라이브러리 결함 위험) | `[6, 12]` (rustc 성숙도 이점 vs 도메인 특화 단위/PHI/좌표계 린트 우회 위험) | P0 위해 23건 + M3 MVP 6건 기준 동일 분류표 적용 필요 |
-| 남은 일정 (달력 일수) | 25 | `[161, 301]` (23~43주) | `[140, 245]` (20~35주: 기존 Rust 생태계 활용 + 커스텀 린트/매크로 구축) | 공통 A01 인수 + M3 통제 충족 기준 |
-| 인력 부담 (남은 인·시 / 12개월 가용 인·시) | 15 | `[미확정, 미확정]` | `[미확정, 미확정]` | `kcenon`의 12개월 확정 가용 인·시(분모) 확정 필요 |
+| Remaining Cost (KRW) | 25 | `[TBD, TBD]` (API, CI, review costs) | `[TBD, TBD]` (crates, lints, review costs) | `kcenon` must enter actuals in KRW on the same pricing date (excluding monetization of own time) |
+| Remaining Risk (High×3 + Medium) | 35 | `[9, 18]` (in-house compiler/LLVM runtime, SOUP, stdlib defect risks) | `[6, 12]` (rustc maturity advantage vs. domain-specific unit/PHI/coordinate lint bypass risk) | Apply the same classification rubric across 23 P0 hazards + 6 M3 MVP hazards |
+| Remaining Schedule (calendar days) | 25 | `[161, 301]` (23–43 wks) | `[140, 245]` (20–35 wks: leverage existing Rust ecosystem + build custom lints/macros) | Based on common A01 acceptance + M3 control satisfaction |
+| Effort Load (remaining person-hours / 12-mo available person-hours) | 15 | `[TBD, TBD]` | `[TBD, TBD]` | Confirmed 12-month available person-hours (denominator) for `kcenon` required |
 
-### 1.4 최초 자료 마감 시각(UTC) 기록 절차
+### 1.4 Initial Data Cutoff Timestamp (UTC) Recording Procedure
 
-1. `kcenon`이 G1 판정 개시 전 `YYYY-MM-DDTHH:MM:SSZ` 형식의 **최초 자료 마감 시각(UTC)**을 이 문서(또는 `docs/08-roadmap.md` §8.15)에 커밋으로 기록한다.
-2. 마감 전까지 §1.2의 주별 투입 시간, §1.3의 미확정 칸(상한 초과 시), §2의 개발 절차 승인 여부를 채운다.
-3. 참가자 실험을 하지 않으므로 가설 A는 **"측정하지 않음"**으로 기록하고, 자료 준비 유예(90일)는 발동하지 않는다.
+1. Before starting the G1 determination, `kcenon` records the **initial data cutoff timestamp (UTC)** in `YYYY-MM-DDTHH:MM:SSZ` format via a commit to this document (or `docs/08-roadmap.md` §8.15).
+2. Before the cutoff, fill in weekly available hours in §1.2, any TBD cells in §1.3 (if the ceiling is exceeded), and approval of the development procedure in §2.
+3. Because the participant study is not conducted, Hypothesis A is recorded as **"not measured"**, and the 90-day preparation grace period is not triggered.
 
 ---
 
-## 2. 제품 구성 요소의 IEC 62304 개발·검증 절차 (`#36`)
+## 2. IEC 62304 Development and Verification Procedure for Product Components (`#36`)
 
-G1 ② 통과 기준("제품에 들어가는 구성 요소를 IEC 62304 프로세스로 개발할 절차를 세우고 P1b부터 적용한다")을 충족하기 위해 P1b~P5 제품 구성 요소의 수명주기 절차를 아래와 같이 구체화한다. [규제 대응](../07-regulatory.md) · [구성 요소 배정](../08-roadmap.md#834-구성-요소-배정-표)
+To satisfy G1 ② ("establish an IEC 62304 development procedure for components shipped in products and apply it starting in P1b"), lifecycle procedures for P1b–P5 product components are detailed below. [Regulatory Compliance](../07-regulatory.md) · [Component Allocation](../08-roadmap.md#834-구성-요소-배정-표)
 
-### 2.1 구성 요소별 IEC 62304 활동 매핑 (Class A/B v1 기준)
+### 2.1 Per-Component IEC 62304 Activity Mapping (Class A/B v1 Baseline)
 
-| 구성 요소 (단계) | 요구사항 식별 (5.2) | 아키텍처·상세설계 (5.3·5.4) | 단위 구현·검증 (5.5) | 통합·시스템 시험 (5.6·5.7) | 형상·변경 관리 (8장) | 결함·문제 해결 (9장) |
+| Component (Phase) | Requirements Identification (5.2) | Architecture & Detailed Design (5.3·5.4) | Unit Implementation & Verification (5.5) | Integration & System Testing (5.6·5.7) | Configuration & Change Mgmt (Clause 8) | Problem Resolution (Clause 9) |
 |---|---|---|---|---|---|---|
-| 감독자·결정적 스케줄러 (`P1b`) | `#[req("SRS-SUP-*")]`, `docs/03-safety.md` §3.5 | 상태 전이·재시작 한도 명세 (`spec/`·ADR) | AST/MIR/네이티브 단위 시험 + 가상 시계 재생 시험 | `verify.py` P1b 인수 묶음 (`#18`, `#37`) | Git 커밋·PR·이슈 번호 연결 | `docs/anomalies.md` 등록→재현→독립 재확인→`kcenon` 종결 |
-| 네이티브 런타임·할당자·언와인드 (`P2`) | `#[req("SRS-RT-*")]`, `docs/04-dual-execution.md` | LLVM IR 생성·소멸 순서·취소 계약 문서화 (`#43`) | ASan/UBSan 계측 단위 시험 (`#13`, `#43`) | G2 의미 일치 398+건·Linux x86-64 CI (`#19`) | 커밋 해시 + 빌드 플래그·하드닝 기록 (`#40`) | `docs/anomalies.md` + `release-symbols` 크래시 서명 (`#41`) |
-| `std.net`·TLS(SOUP)·C ABI (`P3`) | `#[req("SRS-NET-*")]`, SOUP 목록·버전 고정 | 위협 모델·평문 차단(`CL-49`) 설계 | 단위 시험 + 퍼징 시드 회귀 | MLLP/TLS 통합 시험 + 취약점 점검 (`salus audit`) | `salus.lock`·SBOM·SOUP 이력 관리 | 보안 권고·CVD 절차 연계 (G4 ②) |
-| `med.*` (`units`, `phi`, `coding`, `audit`, `alert`, `hl7`, `fhir`, `dicom`, `workflow`) (`P3`·`P3b`) | `#[req]` + `#[risk_control("RC-*", hazard="HAZ-*")]` | `spec/p0-hazards.md`, `spec/gateway-transitions.md` | 경계값·비정상값(`NaN`/`Inf`/범위 이탈) `#[verifies]` | M1 오라클·M2/M4 참조 대조·G3b 장애 주입 | 요구사항–코드–시험 추적표 (`salus trace`) | 위해 재평가(ISO 14971) 포함 변경 영향 분석 (`salus trace --impact`) |
-| `med.ops` 운영자 경계 API·CLI (`P3`·`P3b`) | `#[req("SRS-OPS-*")]`, 사용 사양(`usability/`) | 권한·감사·응급 경로 위협 모델 | 권한 거부·위조 요청 단위 시험 | `kcenon` 과업 점검(G3b ⑨)·외부 침투 시험(G4 ③) | 변경 시 사용 관련 위해 재검토 | 사용 오류 관측 시 통제 반영 및 안전 매뉴얼 갱신 |
+| Supervisor & deterministic scheduler (`P1b`) | `#[req("SRS-SUP-*")]`, `docs/03-safety.md` §3.5 | State transition & restart limit specs (`spec/`, ADR) | AST/MIR/native unit tests + virtual-clock replay tests | `verify.py` P1b acceptance suite (`#18`, `#37`) | Linked Git commits, PRs, and issue numbers | `docs/anomalies.md` log → repro → independent re-check → `kcenon` closure |
+| Native runtime, allocator & unwind (`P2`) | `#[req("SRS-RT-*")]`, `docs/04-dual-execution.md` | Document LLVM IR codegen, drop order & cancellation contract (`#43`) | ASan/UBSan instrumented unit tests (`#13`, `#43`) | G2 semantic equivalence 398+ cases & Linux x86-64 CI (`#19`) | Commit hash + build flags & hardening record (`#40`) | `docs/anomalies.md` + `release-symbols` crash signatures (`#41`) |
+| `std.net`, TLS (SOUP) & C ABI (`P3`) | `#[req("SRS-NET-*")]`, pinned SOUP inventory & versions | Threat model & plaintext blocking (`CL-49`) design | Unit tests + fuzzing seed regressions | MLLP/TLS integration tests + vulnerability audit (`salus audit`) | `salus.lock`, SBOM & SOUP history tracking | Security advisories & CVD procedure link (G4 ②) |
+| `med.*` (`units`, `phi`, `coding`, `audit`, `alert`, `hl7`, `fhir`, `dicom`, `workflow`) (`P3`·`P3b`) | `#[req]` + `#[risk_control("RC-*", hazard="HAZ-*")]` | `spec/p0-hazards.md`, `spec/gateway-transitions.md` | Boundary & abnormal-value (`NaN`/`Inf`/out-of-range) `#[verifies]` | M1 oracles, M2/M4 reference comparisons & G3b fault injection | Requirements–code–test trace matrix (`salus trace`) | Change impact analysis (`salus trace --impact`) incl. hazard re-evaluation (ISO 14971) |
+| `med.ops` operator boundary API & CLI (`P3`·`P3b`) | `#[req("SRS-OPS-*")]`, use specification (`usability/`) | Authorization, audit & break-glass threat model | Authorization denial & forged-request unit tests | `kcenon` task check (G3b ⑨) & external pentest (G4 ③) | Re-review use-related hazards upon change | Incorporate controls & update safety manual when use errors are observed |
 
-### 2.2 누락 체크포인트 보완 항목
+### 2.2 Supplementary Checkpoints for Identified Gaps
 
-기존 `docs/07-regulatory.md`와 `docs/08-roadmap.md` 대조 시 P1b 착수 전에 고정해야 할 4개 체크포인트를 보완한다:
-1. **SOUP 목록 고정 시점**: P3 착수 전 외부 의존성(LLVM 런타임 지원 라이브러리, TLS 라이브러리, SQLite 등)의 버전·라이선스·알려진 이상 목록(SOUP Annex)을 `spec/soup-inventory.md`로 생성한다.
-2. **변경 승인 및 영향 분석 게이트**: 모든 제품 구성 요소 PR에 `salus trace --impact BASE..TIP` 실행 결과와 영향받는 `#[req]`/`#[risk_control]` 재시험 증거를 첨부한다.
-3. **결함 종결 4단계 의무화**: `docs/anomalies.md` 접수 → 회귀 시험 추가 및 수정 커밋 → 별도 세션 독립 재확인 → `kcenon` 심각도 확정 및 `종결` 기록(임의 종결 금지).
-4. **미실행 타깃 분리 기록**: 로컬(macOS arm64)에서 실행하지 못한 Linux x86-64·Rust 검증은 통과로 표기하지 않고 CI/Linux 증적 링크가 붙을 때까지 "미실행(보완 대기)"로 유지한다.
+Cross-checking existing `docs/07-regulatory.md` and `docs/08-roadmap.md` adds four checkpoints to freeze before P1b entry:
+1. **SOUP inventory freeze point**: Before P3 entry, create `spec/soup-inventory.md` recording versions, licenses, and known anomalies (SOUP Annex) for external dependencies (LLVM runtime support libraries, TLS library, SQLite, etc.).
+2. **Change approval and impact analysis gate**: Attach `salus trace --impact BASE..TIP` output and retest evidence for affected `#[req]`/`#[risk_control]` items to every product component PR.
+3. **Mandatory 4-step defect closure**: Log in `docs/anomalies.md` → add regression test and fix commit → independent re-verification in a separate session → `kcenon` confirms severity and records `종결` (closed) (no ad-hoc closure).
+4. **Separate tracking of unexecuted targets**: Linux x86-64 and Rust verifications that could not be executed locally (macOS arm64) must not be marked passed; keep them marked "unexecuted (pending)" until CI/Linux evidence links are attached.
 
-### 2.3 샘플 변경 1건 종단 간 추적 시연 (이슈 #36 완료 기준)
+### 2.3 End-to-End Traceability Demonstration for One Sample Change (Issue #36 Exit Criterion)
 
-실제 완료된 변경 **이슈 #10 (`CL-12` 정수 범위 타입 역직렬화, PR #115, 커밋 `c27fb41`)**을 IEC 62304 절차로 추적한 예시:
+Example tracing an actually completed change — **Issue #10 (`CL-12` integer range type deserialization, PR #115, commit `c27fb41`)** — through the IEC 62304 procedure:
 
-| IEC 62304 단계 | 추적 산출물 및 저장소 위치 |
+| IEC 62304 Step | Traceability Artifacts and Repository Locations |
 |---|---|
-| 1. 요구사항·위해 식별 | `spec/p0-hazards.md` (`HZ-P0-11` 범위 밖 값 유입), `spec/claims.md` (`CL-12`), `docs/03-safety.md` §3.6 |
-| 2. 아키텍처·설계 결정 | `T::from_str(s: str) -> Result<T, ParseError>` 경로로 `new`/`of`와 동일한 하드 범위 검사 강제 |
-| 3. 구현 및 형상 관리 | 브랜치 `feat/issue-10-range-deserialize` → PR #115 → `develop` 커밋 `c27fb41` |
-| 4. 단위·경계 검증 | `tests/claims/CL-12/` 5건(경계값·구조체 우회 거부·상수 이탈 거부·코드 체계 혼용 거부) + `tests/claims/test_claims.py` 통과 |
-| 5. 독립 검토·변경 승인 | 2026-12-07 교차 검토(`docs/prereg/p1a-exit-evidence.md` §4: 선행 0 수용·실수 `from_str` 미지원 한계 기록) → `kcenon` 최종 승인 대기 |
+| 1. Requirements & hazard identification | `spec/p0-hazards.md` (`HZ-P0-11` out-of-range value ingress), `spec/claims.md` (`CL-12`), `docs/03-safety.md` §3.6 |
+| 2. Architecture & design decision | Enforce the same hard range check as `new`/`of` via `T::from_str(s: str) -> Result<T, ParseError>` |
+| 3. Implementation & configuration mgmt | Branch `feat/issue-10-range-deserialize` → PR #115 → `develop` commit `c27fb41` |
+| 4. Unit & boundary verification | 5 cases in `tests/claims/CL-12/` (boundary values, struct bypass rejection, constant out-of-bounds rejection, code-system mixing rejection) + `tests/claims/test_claims.py` passed |
+| 5. Independent review & change approval | 2026-12-07 cross-review (`docs/prereg/p1a-exit-evidence.md` §4: recorded leading-zero acceptance and lack of float `from_str` support) → awaiting final `kcenon` approval |
 
-- **P1b 적용 판정 제안**: 위 5단계 절차는 현재 저장소 구조(`git` + `tests/` + `docs/anomalies.md` + `salus trace`)에서 추가 인프라 없이 P1b(`#18`, `#103`)부터 즉시 적용 가능하다.
+- **P1b Adoption Proposal**: The 5-step procedure above can be applied immediately from P1b (`#18`, `#103`) within the current repository structure (`git` + `tests/` + `docs/anomalies.md` + `salus trace`) without additional infrastructure.
 
 ---
 
-## 3. 트랙 M 독립 재사용 검증 및 트랙 L 중단 시 인계 체크리스트 (`#101`)
+## 3. Track M Independent Reuse Verification and Track L Halt Handoff Checklist (`#101`)
 
-### 3.1 `75098fd` 기준 트랙 M 자산 재현 검증 (macOS arm64)
+### 3.1 Track M Asset Reproduction Verification at `75098fd` (macOS arm64)
 
-트랙 L(Salus 컴파일러) 없이도 독립 실행·재사용할 수 있는 M1·M2 자산의 현재 실행 결과와 의존성을 대조했다.
+Cross-checked current execution results and dependencies of M1 and M2 assets that can be run and reused independently without Track L (the Salus compiler).
 
-| 자산 | 경로 | 독립 실행 명령 | `75098fd` 실행 결과 (macOS arm64) | Salus 컴파일러 의존성 | 비고 / 미실행 환경 한계 |
+| Asset | Path | Independent Run Command | Execution Result at `75098fd` (macOS arm64) | Salus Compiler Dependency | Notes / Unexecuted Environment Limits |
 |---|---|---|---|---|---|
-| M1 퍼징 시드 목록·해시 | `review/m1-seeds.tsv`, `tests/m1/test_seed_catalog.py` | `python3 -IB -m unittest discover -s tests/m1 -p 'test_seed_catalog.py'` | 통과 (17개 파일 경로·SHA-256 일치) | **없음** | 완전 독립 재사용 가능 |
-| M1 HL7/FHIR/DICOM/UCUM 말뭉치·사전 | `review/m1-hl7/`, `review/m1-fhir/`, `review/m1-dicom/`, `review/m1-units/` | `python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py'` | 통과 (`60/65` 통과, `5`건 공식 외부 XML/JSON 환경변수 미설정으로 skip, 54.0초) | **없음** | 공식 원본 재현 시 `SALUS_*` 환경변수 + `pydicom`/`jsonschema` 필요 |
-| M1 독립 CT HU 오라클 | `review/m1-hu/oracle.py`, `tests/m1/test_hu_oracle.py` | `python3 -IB review/m1-hu/oracle.py` | 통과 (`42/42 matched: cell=10, affine=6, padding=3, invalid=17, outside-scope=6`) | **없음** | 완전 독립 재사용 가능 |
-| M1 독립 UCUM 단위 오라클 | `review/m1-units/rehearse.py` | `python3 -IB review/m1-units/rehearse.py --engines ast` | 오라클 분수 계산 자체는 독립; 엔진 대조만 Salus CLI 호출 | 오라클 **없음** / 대조기만 선택 의존 | Rust 등 대안 구현 어댑터로 교체 가능 |
-| M2 A01 동등성 오프라인 시험 | `review/m2-equivalence/`, `tests/m2/test_equivalence.py` | `python3 -IB -m unittest discover -s tests/m2 -p 'test_equivalence.py'` | 통과 (17/17, 2.58초) | **없음** | 완전 독립 재사용 가능 |
-| M2 Rust 참조 구현 (`m2-live`, `m2-network`, `m2-restart`) | `review/m2-equivalence/rust/` | `python3 -IB review/m2-equivalence/rehearse.py --engine rust --case training-admission` | **미실행** (로컬 macOS에 `cargo`/`rustc` 없음) | **없음** (Rust 툴체인만 필요) | Rust 설치 환경 또는 Linux CI에서 재현 필요 |
+| M1 fuzzing seed catalog & hashes | `review/m1-seeds.tsv`, `tests/m1/test_seed_catalog.py` | `python3 -IB -m unittest discover -s tests/m1 -p 'test_seed_catalog.py'` | Passed (17 file paths & SHA-256 matched) | **None** | Fully independent and reusable |
+| M1 HL7/FHIR/DICOM/UCUM corpora & dictionaries | `review/m1-hl7/`, `review/m1-fhir/`, `review/m1-dicom/`, `review/m1-units/` | `python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py'` | Passed (`60/65` passed, `5` skipped due to unset official external XML/JSON env vars, 54.0s) | **None** | Official source reproduction requires `SALUS_*` env vars + `pydicom`/`jsonschema` |
+| M1 independent CT HU oracle | `review/m1-hu/oracle.py`, `tests/m1/test_hu_oracle.py` | `python3 -IB review/m1-hu/oracle.py` | Passed (`42/42 matched: cell=10, affine=6, padding=3, invalid=17, outside-scope=6`) | **None** | Fully independent and reusable |
+| M1 independent UCUM unit oracle | `review/m1-units/rehearse.py` | `python3 -IB review/m1-units/rehearse.py --engines ast` | Rational oracle calculation itself is independent; only engine comparison invokes Salus CLI | **None** for oracle / optional for comparator | Replaceable with alternative implementation adapter (e.g., Rust) |
+| M2 A01 equivalence offline tests | `review/m2-equivalence/`, `tests/m2/test_equivalence.py` | `python3 -IB -m unittest discover -s tests/m2 -p 'test_equivalence.py'` | Passed (17/17, 2.58s) | **None** | Fully independent and reusable |
+| M2 Rust reference implementation (`m2-live`, `m2-network`, `m2-restart`) | `review/m2-equivalence/rust/` | `python3 -IB review/m2-equivalence/rehearse.py --engine rust --case training-admission` | **Not executed** (no `cargo`/`rustc` on local macOS) | **None** (Rust toolchain only) | Requires reproduction on a Rust-equipped host or Linux CI |
 
-### 3.2 트랙 L 중단 시 대안 경로(Rust 등) 인계 체크리스트
+### 3.2 Handoff Checklist for Alternative Path (Rust, etc.) if Track L Is Halted
 
-트랙 L을 G1에서 중단하기로 결정할 경우, 아래 체크리스트를 완료하고 트랙 M을 독립 의료 검증 자산 저장소(또는 브랜치)로 마감한다.
+If a decision is made to halt Track L at G1, complete the checklist below and close out Track M as a standalone medical verification asset repository (or branch).
 
-- [ ] **입력·시드 동결**: `review/m1-seeds.tsv`(SHA-256 `cb134d21...`)와 `review/m1-hl7/`, `review/m1-fhir/`, `review/m1-dicom/` 원본 보존 확인
-- [ ] **오라클 어댑터 분리**: `review/m1-units/rehearse.py`와 `review/m1-hu/oracle.py`의 출력 기대값(JSON/CSV)을 Salus CLI 없이 호출 가능한 독립 인터페이스로 문서화
-- [ ] **M2 Rust 참조 구현 검증**: `rustc`/`cargo` 환경에서 `tests/m2/test_network.py`, `tests/m2/test_restart.py`, `rehearse.py --engine rust` 전수 통과 기록
-- [ ] **지원 범위 및 후속 책임 명시**:
-  - 유지 범위: M1 적합성 말뭉치·시드·사전 생성기·독립 오라클(UCUM/HU), M2 A01 Rust 참조 구현, M3 위해 목록(`docs/prereg/m3-mvp-hazards.md`), 전이표(`spec/gateway-transitions.md`)
-  - 중단·보관 범위: `compiler/prototype/` 시제품, Salus 전용 `tests/claims/`·`editors/vscode/`는 아카이브 태그로 보존
-  - 후속 책임자: `kcenon` (대안 구현 저장소 이관 또는 아카이브 판정)
+- [ ] **Freeze inputs and seeds**: Verify intact preservation of `review/m1-seeds.tsv` (SHA-256 `cb134d21...`) and originals in `review/m1-hl7/`, `review/m1-fhir/`, `review/m1-dicom/`
+- [ ] **Decouple oracle adapters**: Document standalone interfaces for expected outputs (JSON/CSV) of `review/m1-units/rehearse.py` and `review/m1-hu/oracle.py` callable without the Salus CLI
+- [ ] **Verify M2 Rust reference implementation**: Record full pass of `tests/m2/test_network.py`, `tests/m2/test_restart.py`, and `rehearse.py --engine rust` in a `rustc`/`cargo` environment
+- [ ] **Specify support scope and follow-up ownership**:
+  - Retained scope: M1 conformance corpora, seeds, dictionary generators, independent oracles (UCUM/HU), M2 A01 Rust reference implementation, M3 hazard register (`docs/prereg/m3-mvp-hazards.md`), transition table (`spec/gateway-transitions.md`)
+  - Halted/archived scope: `compiler/prototype/` prototype and Salus-specific `tests/claims/`, `editors/vscode/` preserved under an archive tag
+  - Follow-up owner: `kcenon` (migration to alternative implementation repo or archival determination)
 
 ---
 
-## 4. `kcenon` G1 계속/중단 최종 판정 요약 보고서
+## 4. `kcenon` G1 Continue/Halt Final Determination Summary Report
 
-| G1 통과 기준 (§8.3.3) | 준비 상태 (`75098fd`) | 남은 소유자 입력·판정 |
+| G1 Pass Criterion (§8.3.3) | Readiness Status (`75098fd`) | Remaining Owner Input / Determination |
 |---|---|---|
-| 선행: P1a 종료 승인 (`#16`, `#100`) | 기술 근거·3-엔진 재확인·`CL-07`/`12` 교차 검토 완료 | `kcenon` 이상 종결·주장 승격·P1a 종료 서명 |
-| G1 ① 투자·일정·대안 비교 (`#17`) | 2026-12-06 개정 반영, 보수 일정 초안 9.9개월(<12개월 상한), 경계 검산 통과, 가설 A "측정하지 않음" | `kcenon` 최초 자료 마감 시각(UTC) 기록, 실측 주별 투입 시간 확정 (12개월 초과 시 대안 비교표 KRW·인·시 기입) |
-| G1 ② IEC 62304 개발 절차 (`#36`) | P1b~P5 구성 요소별 절차·누락 체크포인트 4건·샘플 추적(`#10`) 완료 | `kcenon` 절차 승인 및 P1b 적용 확정 |
-| 트랙 M 독립성·인계 준비 (`#101`) | M1 오프라인 50+건·HU 42건·M2 오프라인 17건 통과 확인, 인계 체크리스트 작성 | Rust 환경에서 M2 라이브 재현 보완(선택); 중단 선택 시 인계 체크리스트 실행 |
+| Prerequisite: P1a exit approval (`#16`, `#100`) | Technical evidence, 3-engine re-verification, `CL-07`/`12` cross-review complete | `kcenon` closes anomalies, promotes claims, signs off P1a exit |
+| G1 ① Investment, schedule & alternative comparison (`#17`) | 2026-12-06 revision applied, draft conservative schedule 9.9 mos (<12-mo ceiling), boundary checks passed, Hypothesis A "not measured" | `kcenon` records initial data cutoff (UTC), confirms actual weekly hours (fill in KRW & person-hours in comparison table if >12 mos) |
+| G1 ② IEC 62304 development procedure (`#36`) | Per-component P1b–P5 procedures, 4 gap checkpoints, sample trace (`#10`) complete | `kcenon` approves procedure and confirms P1b application |
+| Track M independence & handoff readiness (`#101`) | M1 offline 50+ cases, HU 42 cases, M2 offline 17 cases verified; handoff checklist drafted | Optional M2 live reproduction in Rust environment; execute handoff checklist if halting |
 
-- **권고 판정**: P1a 소유자 서명 및 최초 자료 마감 시각(UTC) 기록을 마친 뒤, 실측 가용 시간 기준 보수 일정이 12개월 상한 이내임을 확인하면 **G1 통과(트랙 L 계속, P1b 착수)**를 권고한다. 보수 일정이 12개월을 초과하면 §1.3 대안 비교표의 미확정 칸을 채워 `g1-investment.md` 가중치 규칙으로 재판정한다.
-- **최종 서명란 (`kcenon`)**:
-  - 최초 자료 마감 시각 (UTC): `____________________`
-  - G1 판정: `[ ] 계속 (P1b 착수)` / `[ ] 유예` / `[ ] 중단 (트랙 M 인계)`
-  - 판정일 및 비고: `____________________`
+- **Recommended Determination**: After completing P1a owner sign-off and recording the initial data cutoff timestamp (UTC), if the conservative schedule based on confirmed available hours remains within the 12-month ceiling, **G1 Pass (Continue Track L, enter P1b)** is recommended. If the conservative schedule exceeds 12 months, fill in the TBD cells in §1.3 and re-evaluate under the `g1-investment.md` weighting rules.
+- **Final Sign-Off (`kcenon`)**:
+  - Initial Data Cutoff Timestamp (UTC): `____________________`
+  - G1 Determination: `[ ] Continue (Enter P1b)` / `[ ] Defer` / `[ ] Halt (Handoff Track M)`
+  - Determination Date & Notes: `____________________`

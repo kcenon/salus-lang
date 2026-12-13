@@ -122,7 +122,7 @@ STAGE_INPUTS = {
     "cli-contract": (PROCESSOR, _PROTO_TESTS),
     # examples/ 아래 모든 파일의 목록을 대조하고, README.md의 링크, docs/usage.md의 문구와 줄·바이트 수치, 위해 시험
     # 픽스처(tests/run·tests/ui의 p0-*.sal)를 읽는다.
-    "examples": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "README.md", "docs/usage.md", "tests/run/", "tests/ui/"),
+    "examples": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "README.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
     "frontend-unit": _FRONTEND_UNIT,
     # check.py --syntax는 scan.py로 README.md·docs·examples의 문서와 예제를 훑고 주장 대장·진단 목록·문법을 읽는다.
     "doccheck": ("tools/doccheck/", *_DOC_SCAN, *_DOC_REGISTRIES),

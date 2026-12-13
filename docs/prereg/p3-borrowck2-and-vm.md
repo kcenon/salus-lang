@@ -1,24 +1,26 @@
-# P3 대여 검사 2차(`#20`) 및 바이트코드 VM 도입 판정(`#55`)
+# P3 Borrow Checker Pass 2 (`#20`) and Bytecode VM Adoption Decision (`#55`)
 
-2026-12-07 기준 커밋 `75098fd`(macOS arm64)에서 P3 핵심 언어·성능 의사결정 두 건을 기록한다.
+> **Language**: **English** | [한국어](p3-borrowck2-and-vm.ko.md)
 
-## 1. 스코프 내 비동기 대여(대여 검사 2차) 허용 범위와 폴백 대안 (`#20`, `CL-15`)
+As of 2026-12-07 at commit `75098fd` (macOS arm64), this document records two core P3 language and performance decisions.
 
-- **허용 범위 (borrowck-2 목표)**: `task::scope(async |s| { ... }).await` 안에서 `s.spawn(f(&x))`로 스코프 바깥의 불변 공유 대여(`&T`, 단 `Sync` 또는 단일 스레드 협동 태스크)를 전달할 때, 스코프가 닫히기 전에 모든 자식 태스크가 합류하므로 `x`가 스코프 동안 이동·가변 대여되지 않으면 허용한다.
-- **거부 경계**: ① 스코프 밖으로 탈출하는 비구조화 태스크나 `async move` 퓨처에 `&T` 캡처 거부(`E_LIFETIME`/`E_BORROW`), ② `s.spawn_parallel`에 non-`Sync` 공유 대여 전달 거부(`E_TYPE`, `CL-07`), ③ 스코프 본문 안에서 대여 중인 `x`의 이동·`&mut` 대여 충돌 거부(`E_BORROW`).
-- **현재 시제품 상태 및 P3b 확정 형태**: 현재 검사기(`engine.cpp`)는 `docs/02-syntax.md:288`의 `// expect-error: E_BORROW` 기대값과 정합성을 유지하며 `s.spawn` 공유 구조체 대여를 거부한다. P3b 영상 게이트웨이가 사용할 확정 형태는 **Copy 스칼라·`Channel<i32>`·`AtomicI32` 전달(`s.spawn`) + `Arc<T>` 공유 핸들 + `task::scope` 합류·부모 해제 순서 보장**이며, `tests/prototype/test_scoped_async_borrow.py`가 동일 스레드 스코프 합류·부모 해제 순서(AST/MIR/Native 3-엔진 일치)와 탈출 대여 거부 진단을 고정한다.
+## 1. Scoped Async Borrows (Borrow Checker Pass 2) Scope and Fallback Alternative (`#20`, `CL-15`)
 
-## 2. 인터프리터 성능 실측 및 바이트코드 VM 도입 판정 (`#55`)
+- **Allowed scope (borrowck-2 target)**: Inside `task::scope(async |s| { ... }).await`, passing an immutable shared borrow (`&T`, where `T: Sync` or within a single-threaded cooperative task) from outside the scope via `s.spawn(f(&x))` is permitted when `x` is neither moved nor mutably borrowed for the duration of the scope, because all child tasks join before the scope closes.
+- **Rejection boundaries**: (1) reject capturing `&T` in unstructured tasks that escape the scope or in `async move` futures (`E_LIFETIME`/`E_BORROW`), (2) reject passing non-`Sync` shared borrows to `s.spawn_parallel` (`E_TYPE`, `CL-07`), and (3) reject conflicting moves or `&mut` borrows of `x` while borrowed inside the scope body (`E_BORROW`).
+- **Current prototype state and P3b finalized form**: The current checker (`engine.cpp`) stays consistent with the `// expect-error: E_BORROW` expectation at `docs/02-syntax.md:288` and rejects shared struct borrows in `s.spawn`. The finalized form for the P3b imaging gateway is **passing `Copy` scalars / `Channel<i32>` / `AtomicI32` (`s.spawn`) + `Arc<T>` shared handles + `task::scope` join and parent-drop ordering guarantees**, and `tests/prototype/test_scoped_async_borrow.py` pins same-thread scope join and parent-drop order (3-engine AST/MIR/Native parity) as well as escaping-borrow rejection diagnostics.
 
-PR #147 (`56b75c6`, Darwin arm64, 8 CPU, `--runs 7`)에서 MIR VM에 **24바이트 사전 디코딩 바이트코드 캐시(`FastInst` / `run_fast`) + 오브젝트 풀**을, AST 인터프리터에 **동기 고속 경로(`eval_sync` / `call_sync`)**를 통합했다.
+## 2. Interpreter Performance Measurements and Bytecode VM Adoption Decision (`#55`)
 
-| 워크로드 | AST 개선 전 → 후 (ms) | MIR VM 개선 전 → 후 (ms) | Native (ms) | MIR / Native |
+In PR #147 (`56b75c6`, Darwin arm64, 8 CPUs, `--runs 7`), a **24-byte pre-decoded bytecode cache (`FastInst` / `run_fast`) + object pool** was integrated into the MIR VM, and a **synchronous fast path (`eval_sync` / `call_sync`)** was integrated into the AST interpreter.
+
+| Workload | AST Before → After (ms) | MIR VM Before → After (ms) | Native (ms) | MIR / Native |
 |---|---:|---:|---:|---:|
 | `unit_loop` | 326.64 → **56.68** (-82.6%) | 33.22 → **11.55** (-65.2%) | 6.69 | **1.73x** |
 | `int_arith` | 456.16 → **86.39** (-81.1%) | 45.52 → **15.73** (-65.4%) | 7.10 | **2.22x** |
 | `call_loop` | 152.89 → **36.92** (-75.9%) | 15.73 → **10.17** (-35.3%) | 6.88 | **1.48x** |
 | `range_deserialize` | 43.20 → **17.06** (-60.5%) | 16.43 → **11.07** (-32.6%) | 9.94 | **1.11x** |
 
-- 컴파일러 처리량(500함수): `check = 5.25ms`, `emit-llvm = 7.85ms`.
-- 병렬 워커 스케일링(`s.spawn_parallel`, 4 CPU 잡): 1워커 `252.51ms` → 4워커 `72.29ms` (`3.49x` 가속).
-- **최종 판정**: MIR VM에 내장된 사전 디코딩 바이트코드 캐시(`run_fast`)로 네이티브 대비 **1.11x~2.22x**(프로세스 기동 하한 근접)를 달성했고, 디버거·`--trace-mir` 경로는 기존 `step()`으로 완전 호환된다. 따라서 **별도 외부 바이트코드 VM 계층은 도입하지 않고 현재 MIR 사전 디코딩 바이트코드 캐시 구조를 v1 표준으로 확정**한다. (Linux x86-64 정식 타깃 실측은 CI에서 보완한다.)
+- Compiler throughput (500 functions): `check = 5.25ms`, `emit-llvm = 7.85ms`.
+- Parallel worker scaling (`s.spawn_parallel`, 4 CPU jobs): 1 worker `252.51ms` → 4 workers `72.29ms` (`3.49x` speedup).
+- **Final decision**: The pre-decoded bytecode cache built into the MIR VM (`run_fast`) achieves **1.11x–2.22x** of native (near the process-startup floor), while debugger and `--trace-mir` paths remain fully compatible via the existing `step()`. Accordingly, **no separate external bytecode VM layer will be introduced; the current MIR pre-decoded bytecode cache architecture is finalized as the v1 standard.** (Official Linux x86-64 target measurements are supplemented in CI.)

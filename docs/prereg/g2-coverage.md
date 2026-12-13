@@ -1,22 +1,24 @@
-# G2 두 엔진 시험의 커버리지 하한
+# Coverage Lower Bounds for G2 Dual-Engine Testing
 
-G0에서는 MIR 구문, 패닉 지점, 동시성 연산마다 필요한 시험 수를 정한다. 사전 등록안은 24개 관측 지점에 16개 사례를 배정하고 소스 수준의 의미와 기대 결과를 기록했다. 현재 시제품은 16건 모두에서 실제 MIR 실행기와 네이티브 실행 파일의 소스 위치·효과·최종 결과를 대조한다. [16건 실측](#가상-시간과-원자-연산까지-포함한-16건-실측) · [로드맵의 관문](../08-roadmap.md#833-관문) · [두 엔진이 비교하는 동작](../04-dual-execution.md#46-의미-일치-보장)
+> **Language**: **English** | [한국어](g2-coverage.ko.md)
 
-## 구현 전에 정한 하한
+G0 defines the required number of tests per MIR construct, panic site, and concurrency operation. The preregistration assigns 16 cases to 24 observation points and records source-level semantics and expected results. The current prototype cross-checks source locations, effects, and final outcomes between the actual MIR interpreter and native executables across all 16 cases. [16-Case Measurement](#가상-시간과-원자-연산까지-포함한-16건-실측) · [Roadmap Gates](../08-roadmap.md#833-관문) · [Behaviors Compared Between Engines](../04-dual-execution.md#46-의미-일치-보장)
 
-| 분류 | 관측 지점 | 지점마다 필요한 서로 다른 사례 수 |
+## Lower Bounds Fixed Before Implementation
+
+| Category | Observation Points | Required Distinct Cases per Point |
 |---|---|---|
-| MIR 구문 후보 8개 | 바인딩, 산술, 함수 호출·반환, 분기의 참·거짓 간선, 정상 종료·언와인드 중 해제 | 산술·호출·반환은 각각 2건, 나머지는 각각 1건 |
-| 패닉 지점 후보 6개 | 정수의 0 나눗셈, 배열 경계, 부호 있는 정수 오버플로, 사전조건·사후조건·단언 | 각각 1건. 해당 위치에서 패닉이 발생하고, 패닉 전 출력과 언와인드 중 해제가 기대 순서와 횟수에 맞아야 한다. |
-| 동시성 연산 후보 10개 | 태스크 생성·스코프 합류, 채널 송신·수신, 즉시 완료·일시 중단되는 대기, 가상 타이머·취소, SeqCst 저장·읽기 | 생성·합류·송신·수신과 저장·읽기는 각각 스케줄이 다른 2건, 나머지는 각각 1건 |
+| 8 MIR construct candidates | Binding, arithmetic, function call/return, true/false branch edges, normal-exit/unwind drops | 2 each for arithmetic, call, and return; 1 each for the rest |
+| 6 panic site candidates | Integer division by zero, array bounds, signed integer overflow, precondition, postcondition, assertion | 1 each. A panic must occur at that location, and pre-panic output and unwind drops must match expected order and counts. |
+| 10 concurrency operation candidates | Task spawn / scope join, channel send / receive, immediate-ready / suspending await, virtual timer / cancel, SeqCst store / load | 2 each with distinct schedules for spawn, join, send, receive, store, and load; 1 each for the rest |
 
-사례 하나에는 입력 하나, 고정 스케줄 하나, 순서 있는 관찰 효과와 최종 반환값 또는 패닉 종류·위치를 적는다. `argument-order`는 왼쪽 인수와 오른쪽 인수의 출력 뒤에 `23`이 나와야 한다. `div-zero`는 `first`, `second`만 출력하고 정수 나눗셈 식에서 패닉이 나야 한다. 채널 사례 두 개는 같은 값 7을 받아도 부모가 대기하는지에 따라 다른 경로를 검증한다. [전체 입력과 기대값](../../review/g2-coverage/plan.json)
+Each case specifies one input, one fixed schedule, ordered observable effects, and a final return value or panic kind and location. `argument-order` must print `23` after the left and right argument outputs. `div-zero` must print only `first`, `second` and panic at the integer division expression. The two channel cases receive the same value 7 yet exercise different paths depending on whether the parent suspends. [Full Inputs and Expectations](../../review/g2-coverage/plan.json)
 
-같은 입력 본문과 스케줄을 새 ID로 등록하면 입력 오류다. 동시성 하한 2건을 채우려면 서로 다른 스케줄에서 한 번씩 재현해야 한다. 두 엔진이 같은 입력·스케줄에서 사례에 배정된 지점을 **각각 모두** 관측하고 사전에 적은 기대 결과와 일치해야 그 사례를 센다. 각 패닉 사례는 하나의 최종 패닉 위치를 확인한다. 가상 시계와 시나리오에 고정한 I/O를 사용한다. 실시간 장비나 운영 환경의 출력은 별도로 검증한다.
+Registering the same input body and schedule under a new ID is an input error. Satisfying the concurrency lower bound of 2 requires reproducing once under each of two distinct schedules. A case counts only when **both** engines observe every point assigned to the case on the same input and schedule and match the preregistered expectation. Each panic case verifies one final panic location. Virtual clocks and scenario-fixed I/O are used; outputs on real-time hardware or production environments are verified separately.
 
-## 저장소에서 실행하기
+## Running in the Repository
 
-저장소 루트에서 Python 3.9 이상으로 실행한다. 첫 명령은 사례 배정이 각 하한을 채우는지 계산한다. 둘째 명령은 함께 제공하는 합성 MIR·네이티브 관측 파일을 읽어 두 관측이 각각 기대값과 일치하는지 검사한다.
+Run from the repository root with Python 3.9 or later. The first command computes whether the case assignments meet every lower bound. The second reads the bundled synthetic MIR and native observation files and verifies that both match expectations.
 
 ```sh
 python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json
@@ -24,273 +26,273 @@ python3 -B review/g2-coverage/audit.py compare review/g2-coverage/plan.json \
   review/g2-coverage/examples/mir.json review/g2-coverage/examples/native.json
 ```
 
-| 종료 코드 | 보고서의 `status` | 읽는 법 |
+| Exit Code | Report `status` | Interpretation |
 |---|---|---|
-| 0 | `plan-ready`, `rehearsal-match` | 전자는 계획의 사례 배정이 하한을 채웠다는 뜻이다. 후자는 합성 관측 쌍이 기대값과 하한을 모두 충족했다는 뜻이다. |
-| 1 | `plan-gap`, `rehearsal-gap` | `failures`에서 누락된 사례·지점이나 어긋난 관측을 찾는다. `points`에는 하한(`minimum`), 계획 수(`planned`), 비교 시 인정한 수(`matched`)가 있다. |
-| 2 | `invalid` | `error`에 적힌 잘못된 파일, 중복 ID, 계획 해시 또는 실행 조건을 확인한다. |
+| 0 | `plan-ready`, `rehearsal-match` | The former means the plan's case assignments meet all lower bounds; the latter means the synthetic observation pair satisfied both expectations and lower bounds. |
+| 1 | `plan-gap`, `rehearsal-gap` | Check `failures` for missing cases/points or mismatched observations. `points` shows lower bound (`minimum`), planned count (`planned`), and matched count (`matched`). |
+| 2 | `invalid` | Check `error` for malformed files, duplicate IDs, plan hash mismatches, or execution conditions. |
 
-계획의 `form`이 `salus`이면 `input`에 실행할 소스 전체가 있다. `scenario`이면 후속 처리계에 구현할 입력과 자극을 글로 기록한 것이다. 관측 파일은 `plan_sha256`으로 계획 파일의 정확한 바이트에 묶인다. `kind`는 `synthetic`, `clock`은 `virtual`, `io`는 `scripted`다. 각 행은 사례 ID, 스케줄, 도달한 지점 목록(`hits`), 순서 있는 효과(`effects`), 최종 결과(`outcome`)를 담는다. 패닉의 `site`는 시나리오에서 이름을 붙인 식이다. 효과는 순서와 중복까지 비교한다. [MIR 관측 예제](../../review/g2-coverage/examples/mir.json) · [네이티브 관측 예제](../../review/g2-coverage/examples/native.json)
+When a plan entry has `form` `salus`, `input` holds the full executable source; when `scenario`, it describes in prose the input and stimulus to implement in later toolchains. Observation files bind to the exact bytes of the plan file via `plan_sha256`. `kind` is `synthetic`, `clock` is `virtual`, and `io` is `scripted`. Each row records case ID, schedule, reached point list (`hits`), ordered effects (`effects`), and final outcome (`outcome`). A panic `site` is the expression named in the scenario. Effects are compared including order and duplicates. [MIR Observation Example](../../review/g2-coverage/examples/mir.json) · [Native Observation Example](../../review/g2-coverage/examples/native.json)
 
-오류 검출을 재현하려면 `native.json`의 사본에서 `div-zero` 행의 `effects` 순서를 뒤집고 둘째 명령의 마지막 인자에 사본 경로를 넣는다. 종료 코드 1과 함께 `div-zero`의 네이티브 출력 불일치가 나오며, `panic.integer-div-zero`의 인정 건수는 0이 된다.
+To reproduce error detection, reverse the order of `effects` in the `div-zero` row of a copy of `native.json` and pass the copy as the last argument of the second command. It exits with code 1, reports a native output mismatch on `div-zero`, and drops `panic.integer-div-zero`'s matched count to 0.
 
-C++20 컴파일러, GNU Make, LLVM IR을 빌드할 `clang++`가 있으면 아래 명령으로 시제품·두 엔진·비교기 회귀 시험을 함께 실행한다. 시제품 시험은 함수 호출·분기·정수 패닉·함수 계약·배열 경계·자원 해제 사례에 `check`와 `run`을 실행해 사전 등록한 결과와 대조한다. 별도의 시제품 전용 `f64` 사례에서는 런타임 오류 직전의 출력과 정확한 진단 위치를 확인한다. [시제품 시험](../../tests/g2/test_prototype.py) · [비교기 시험](../../tests/g2/test_coverage.py)
+With a C++20 compiler, GNU Make, and `clang++` for building LLVM IR, run the prototype, dual-engine, and comparator regression tests together with the commands below. Prototype tests run `check` and `run` on function call, branch, integer panic, contract, array bounds, and resource-drop cases and compare against preregistered results. A separate prototype-only `f64` case checks pre-error output and exact diagnostic location. [Prototype Tests](../../tests/g2/test_prototype.py) · [Comparator Tests](../../tests/g2/test_coverage.py)
 
 ```sh
 make -C compiler/prototype
 python3 -IB -m unittest discover -s tests/g2 -p 'test_*.py' -v
 ```
 
-## 정식 시험으로 옮기는 조건
+## Conditions for Moving to Formal Testing
 
-G0은 하한과 집계 규칙을 정하고 P2 시작 전에는 실제 시험 산출물을 동결한다. [096c95b의 계획](../../review/g2-coverage/plan.json) 16건과 지점 24개의 하한(구문 8·패닉 6·동시성 10)은 유지한다. 추가 하한은 [명령·패닉·스케줄러 재고](g2-mir-inventory.md)의 **비교 가능한 변형별, 승인 타깃별, MIR·생성 네이티브 각각**에 적용한다.
+G0 fixes the lower bounds and aggregation rules, and actual test artifacts are frozen before P2 begins. The 16 cases and 24-point lower bounds (8 constructs, 6 panics, 10 concurrency) from [the 096c95b plan](../../review/g2-coverage/plan.json) remain in force. Additional lower bounds apply **per comparable variant, per approved target, and separately to MIR and generated native** from the [Instruction, Panic, and Scheduler Inventory](g2-mir-inventory.md).
 
-| 범위 | 추가 최소 관측과 기대값 |
+| Scope | Additional Minimum Observations and Expectations |
 | --- | --- |
-| MIR 명령 | 현재 60명령과 P2 전 추가 명령을 목록에 올린다. 양쪽에 의미가 있는 명령마다 같은 소스 위치에서 독립 기대 결과를 갖는 실제 1쌍 이상. 결과나 소유권 효과가 다른 변형은 따로 1쌍씩 둔다(정상 반환/취소 반환, 필드·원소의 복사/이동, 정상·정리 중 해제, 런타임 가드의 정상·실패 등). |
-| 패닉·가드 | 실행 가능한 지점·종료 변형마다 실패 1쌍 이상. 성공 검사 경로가 있으면 성공 대조도 1쌍 이상. 등록 6지점 외에 정수 연산별 넘침, 음수·빈 배열 경계, f64 0 나눗셈·비유한 산술·환산·거리, UTF-8과 입력 상태, 호출·태스크 실패, 이중 패닉을 별도 목록으로 잡는다. 지점·패닉 전 효과·허용 정리·끝 상태를 독립 기대값으로 고정한다. |
-| 동시성 | 연산의 각 의미 있는 결과·전이 변형마다 1쌍 이상. 실행 순서에 따라 상태나 결과가 달라지는 경로는 서로 다른 재현 가능한 스케줄 2개 이상과 스케줄별 독립 기대값을 둔다. FIFO·배압·즉시/중단·정상/취소/전역 중단 깨움과 정리, 타이머 등록/기한 만료/경합, 원자 읽기·저장 순서, CPU 잡의 논리 시작·수거를 구분한다. 실제 병렬 실행의 네이티브 전용 효과는 별도 근거를 남긴다. |
+| MIR instructions | List the current 60 instructions plus any added before P2. For every instruction meaningful on both sides, at least 1 real pair with independent expected results at the same source location. Variants with different outcomes or ownership effects require 1 pair each (normal vs. cancel return, field/element copy vs. move, normal vs. unwind drop, pass vs. fail of runtime guards, etc.). |
+| Panics & guards | At least 1 failure pair per executable site and termination variant; if a passing check path exists, at least 1 passing contrast pair as well. Beyond the 6 registered sites, separately list per-operation integer overflow, negative/empty array bounds, `f64` division by zero / non-finite arithmetic / conversion / distance, UTF-8 and input state, call/task failures, and double panic. Pin site, pre-panic effects, permitted cleanup, and terminal state as independent expectations. |
+| Concurrency | At least 1 pair per meaningful outcome/transition variant of each operation. Paths whose state or result depends on execution order require at least 2 distinct reproducible schedules with per-schedule independent expectations. Distinguish FIFO, backpressure, ready/suspend, normal/cancel/global-abort wakeups and cleanup, timer registration/expiry/races, atomic load/store orderings, and logical start/collection of CPU jobs. Native-only effects of true parallel execution carry separate rationale. |
 
-현 재고의 MIR 60명령 가운데 등록 직접 16, 간접 16, 등록 없음 28이다. 같은 적중 ID의 다른 호출자나 결과, 한쪽 엔진만의 적중, 간접 효과만 확인한 경우는 해당 명령·변형의 관측이 확보될 때까지 미검증으로 둔다. 기존 회귀는 각 변형의 소스·실행 경로와 고정 기대값을 추적할 수 있고 위 하한을 충족할 때 등록 대상으로 삼는다. 디버거 전용·내부 불능 경로 및 호스트에 의존하는 조건은 목록에 계속 두고 [비교 범위](../04-dual-execution.md#46-의미-일치-보장)와 두 구현의 근거를 대조한다. 관측 누락, 계측 미지원, 예상 결과 없음은 제외 사유가 아니다. 개별 제외 결정이 없다면 미검증 상태로 남는다. 최종 시험에서 필요한 관측과 기대값이 빠지면 G2를 통과할 수 없다.
+Of the 60 MIR instructions in the current inventory, 16 are directly registered, 16 indirectly, and 28 unregistered. A different caller or outcome sharing the same hit ID, a hit in only one engine, or checking only indirect effects leaves that instruction/variant unverified until direct observation is secured. Existing regressions are eligible for registration when each variant's source/execution path and fixed expectations are traceable and meet the bounds above. Debugger-only, internally unreachable, and host-dependent conditions stay in the list and are cross-checked against [Comparison Scope](../04-dual-execution.md#46-의미-일치-보장) and both implementations. Missing observations, unsupported instrumentation, or absent expected results are not grounds for exclusion; without an explicit exclusion decision, items remain unverified. Missing required observations or expectations in final testing blocks passing G2.
 
-P2 시작 전에 `kcenon`이 소스·입력·가상 시계·스케줄, 엔진별 계측 위치·관찰 규칙, 구현 출력과 별도로 만든 기대값, 필수 범위·제외 이유와 별도 Sol 검토 기록을 한 커밋에 고정한다. 승인 타깃·빌드 환경과 이후 각 실행의 컴파일러·바이너리 해시를 함께 적는다. 동결 뒤 범위나 명령이 달라지면 변경 근거·새 기대값·별도 검토와 새 판을 기록한다. 영향을 받은 판정은 수정판을 재실행하기 전까지 미완료다. 현재 리허설 파일의 해시와 통과는 최종 동결이나 정식 G2 판정과 구분한다. [시험 동결 및 G2 통과 기준](../08-roadmap.md#833-관문)
+Before P2 starts, `kcenon` freezes in a single commit: sources, inputs, virtual clocks, schedules, per-engine instrumentation sites and observation rules, expectations derived independently of implementation output, mandatory scope and exclusion rationales, and a separate Sol review record — alongside approved targets, build environments, and compiler/binary hashes for each subsequent run. If scope or instructions change after freeze, record the change rationale, new expectations, separate review, and a new revision; affected verdicts remain incomplete until the revised suite is re-run. Current rehearsal file hashes and passes are distinct from the final freeze and formal G2 verdict. [Test Freeze and G2 Pass Criteria](../08-roadmap.md#833-관문)
 
-## 2026-11-18 기술 리허설
+## 2026-11-18 Technical Rehearsal
 
-합성 관측 16쌍이 24개 지점에 제안한 하한을 채웠다. 두 관측에 똑같은 오답을 넣거나 각 엔진에 필요한 지점의 절반씩만 넣으면 비교기가 해당 사례를 탈락시켰다. 검토 중에는 같은 입력과 스케줄을 새 ID로 다시 등록하거나 정상 반환에 패닉 지점을 배정해도 계획이 통과하는 문제를 찾아 수정했다.
+16 synthetic observation pairs met the proposed lower bounds across all 24 points. Injecting the same wrong answer into both observations, or giving each engine only half the required points, caused the comparator to reject the case. Review caught and fixed bugs where registering the same input and schedule under a new ID or assigning a panic point to a normal return still passed plan validation.
 
-첫 리허설에서 시제품으로 실행한 계획 사례는 2건이었다. 함수 인수 평가 순서만 반대로 바꾼 별도 빌드에서는 최종 숫자 `23`이 같아도 `right`가 `left`보다 먼저 출력되어 시험이 실패했다. 별도의 시제품 전용 오류 사례에서는 `first`, `second` 다음에 5행 17열의 `E_RUNTIME`이 나왔다. 당시 나머지 14건은 시나리오로 등록했다. 비교기와 시제품을 포함한 회귀 시험 20개가 macOS의 Python 3.9와 3.13에서 각각 통과했다. [CI 실행 정의](../../.github/workflows/prototype-units.yml)
+Two planned cases were executed on the prototype in the first rehearsal. On a separate build that reversed function argument evaluation order, even though the final number `23` matched, `right` printed before `left` and the test failed. On a separate prototype-only error case, `first` and `second` were followed by `E_RUNTIME` at line 5, column 17. The remaining 14 cases were registered as scenarios at that time. All 20 regression tests covering the comparator and prototype passed on macOS with Python 3.9 and 3.13. [CI Workflow](../../.github/workflows/prototype-units.yml)
 
-비교기의 구현과 수정에는 외부 `claude-opus-5-5`를 두 번 실행했다. CLI 기록상 입력은 78,234토큰(일반 14, 캐시 쓰기 31,819, 캐시 읽기 46,401), 출력은 15,275토큰이었다. 두 호출의 실행 시간 합계는 2분 9초였고, 첫 호출 시작부터 수정 호출 종료까지는 약 5분 5초였다. 이 실측치는 해당 호출의 작업량이며 후속 개발의 소요량은 달라질 수 있다.
+Implementation and fixes for the comparator used two external `claude-opus-5-5` calls. CLI logs recorded 78,234 input tokens (14 standard, 31,819 cache write, 46,401 cache read) and 15,275 output tokens. Combined execution time was 2m 9s, and wall time from start of the first call to end of the fix call was ~5m 5s. These measurements reflect those specific calls and may differ in subsequent work.
 
-## 정수 패닉 두 사례의 시제품 검증
+## Prototype Verification of Two Integer Panic Cases
 
-시제품에 `i32`를 구현하기 전에 기존 계획의 두 패닉 위치에 다음 소스를 대응시켰다. 두 파일 모두 `check`는 조용히 성공하고, `run`은 종료 코드 1을 돌려주어야 한다.
+Before implementing `i32` in the prototype, the following sources were mapped to the two panic sites in the existing plan. Both files must pass `check` silently and return exit code 1 from `run`.
 
-| 사례와 계획의 위치 표지 | 실제 소스의 연산자 | 오류 전 표준 출력 | 예상 런타임 진단 |
+| Case and Planned Site Marker | Actual Operator in Source | Pre-Error Stdout | Expected Runtime Diagnostic |
 |---|---|---|---|
-| `div-zero` / `divide` | [4행 18열의 나눗셈](../../review/g2-coverage/sources/div-zero.sal) | `first`, `second` 순서로 두 줄 | `E_RUNTIME`과 `i32 division by zero` |
-| `overflow-add` / `checked-add` | [4행 18열의 덧셈](../../review/g2-coverage/sources/overflow-add.sal) | 0줄 | `E_RUNTIME`과 `i32 overflow` |
+| `div-zero` / `divide` | [Division at line 4, col 18](../../review/g2-coverage/sources/div-zero.sal) | Two lines: `first`, `second` | `E_RUNTIME` with `i32 division by zero` |
+| `overflow-add` / `checked-add` | [Addition at line 4, col 18](../../review/g2-coverage/sources/overflow-add.sal) | 0 lines | `E_RUNTIME` with `i32 overflow` |
 
-정상 경계값은 −2,147,483,648과 2,147,483,647이다. 정수 나눗셈은 0 방향으로 절삭한다. 최솟값을 −1로 나누거나 부호를 반전하면 오버플로가 나야 한다. 범위 밖 정수 리터럴과 이미 타입이 정해진 `f64`의 암묵적 대입은 정적 오류다. 정수 문맥이 없는 기존 식 `7 / 2`의 기대 출력은 `3.5`다.
+Valid boundary values are −2,147,483,648 and 2,147,483,647. Integer division truncates toward zero. Dividing the minimum value by −1 or negating it must overflow. Out-of-range integer literals and implicit assignment of already-typed `f64` are static errors. The existing expression `7 / 2` without integer context still evaluates to `3.5`.
 
-2026-11-18에 두 파일을 실행해 위의 출력, 종료 코드와 위치를 확인했다. 이전 커밋 `096c95b`에 등록된 기대값을 그대로 사용했다. 정수 패닉을 추가한 시점에는 G2 계획 16건 중 4건의 외부 동작을 C++ 시제품에서 확인했고, 12건은 시나리오 단계였다. 정식 G2는 두 엔진의 계측과 [시험 동결 절차](#정식-시험으로-옮기는-조건)를 적용한다.
+On 2026-11-18, running both files confirmed the outputs, exit codes, and locations above using the expectations registered in earlier commit `096c95b`. At the time integer panics were added, external behavior of 4 of 16 G2 planned cases had been verified on the C++ prototype, with 12 still at the scenario stage. Formal G2 applies dual-engine instrumentation and the [Test Freeze Procedure](#정식-시험으로-옮기는-조건).
 
-CLI 회귀 시험은 일곱 경계값의 모든 순서쌍에 사칙연산을 적용하고 Python의 임의 정밀도 정수로 구한 기대 결과와 대조한다. 총 196건 중 정상 결과 150건, 오버플로 39건, 0 나눗셈 7건이 일치했다. 최적화 빌드와 ASan·UBSan 빌드에서 같은 결과를 얻었다. 음수 몫을 내림하는 별도 빌드에서는 `-7 / 2`의 정수 결과가 `-4`가 되어 회귀 시험이 실패했다. [독립 CLI 시험](../../tests/prototype/test_cli.py) · [정수 계산 사용법](../usage.md#부호-있는-32비트-정수로-계산하기)
+CLI regression tests apply all four arithmetic operations to every ordered pair of seven boundary values and compare against expectations computed with Python arbitrary-precision integers. Out of 196 cases, 150 normal results, 39 overflows, and 7 divisions by zero all matched across both optimized and ASan/UBSan builds. A separate build that floored negative quotients produced `-4` for `-7 / 2` and failed the regression test. [Independent CLI Tests](../../tests/prototype/test_cli.py) · [Signed 32-Bit Integer Usage](../usage.md#부호-있는-32비트-정수로-계산하기)
 
-정수 연산과 타입 검사·실행기 연동은 외부 `claude-opus-5-5` 두 호출로 나누어 구현했다. 병렬 호출의 경과 시간은 약 3분 18초, 개별 실행 시간 합계는 약 3분 43초였다. CLI 실측은 입력 322,084토큰(일반 24, 캐시 쓰기 47,210, 캐시 읽기 274,850), 출력 20,555토큰이다. 이 수치는 이번 구현 호출의 기록이며 후속 작업의 소요량은 달라질 수 있다.
+Integer arithmetic, type checking, and engine wiring were implemented in two external `claude-opus-5-5` calls. Parallel wall time was ~3m 18s and sum of individual runtimes ~3m 43s. CLI measurements: 322,084 input tokens (24 standard, 47,210 cache write, 274,850 cache read) and 20,555 output tokens. These figures record those calls and may differ in subsequent work.
 
-## 참·거짓 분기의 시제품 검증
+## Prototype Verification of True/False Branches
 
-2026-11-18에 사전 등록한 `branch-true`와 `branch-false`를 같은 `sign(n: i32) -> i32` 함수로 실행했다. `check`는 출력 없이 종료했다. 입력 1에서 `run`은 `then`을 출력하고 함수는 `1`을 반환했다. 입력 0에서는 `else`를 출력하고 `-1`을 반환했다. 시험은 함수가 낸 출력과 호출자가 `return=` 뒤에 기록한 반환값을 계획의 `effects`, `outcome`에 각각 대조한다. [실행한 소스](../../examples/branches.sal) · [시험과 사전 기대값](../../tests/g2/test_prototype.py)
+On 2026-11-18, preregistered `branch-true` and `branch-false` were executed with the same `sign(n: i32) -> i32` function. `check` exited silently. On input 1, `run` printed `then` and returned `1`; on input 0, it printed `else` and returned `-1`. Tests compare function stdout and the return value printed after `return=` by the caller against `effects` and `outcome` in the plan. [Executed Source](../../examples/branches.sal) · [Tests and Preregistered Expectations](../../tests/g2/test_prototype.py)
 
-조건의 참·거짓을 뒤집은 별도 빌드는 입력 1에서 `else`와 `-1`을 냈고, 등록된 분기 시험이 실패했다. 원래 빌드로 확인한 사례는 계획 16건 중 6건이다. 나머지 10건과 실제 MIR·네이티브 두 엔진의 계측은 후속 작업이다.
+A separate build flipping condition truth produced `else` and `-1` on input 1 and failed the registered branch test. Verified cases on the original build reached 6 of 16; the remaining 10 and actual MIR/native instrumentation remained follow-up work.
 
-분기 파서 단위 구현에 쓴 `claude-opus-5-5` 한 번의 실측은 약 2분 45초, 입력 121,297토큰(일반 10, 캐시 쓰기 34,348, 캐시 읽기 86,939), 출력 16,471토큰이다. 이 시간은 해당 모델 호출에 든 시간이다.
+One `claude-opus-5-5` call for the branch parser unit implementation took ~2m 45s, 121,297 input tokens (10 standard, 34,348 cache write, 86,939 cache read), and 16,471 output tokens. This reflects only that model call.
 
-## 함수 계약의 시제품 검증
+## Prototype Verification of Function Contracts
 
-`positive-input`의 진입 조건과 `positive-result`의 반환 조건을 각각 4행 5열의 계약에 대응시켰다. 두 소스 모두 `check`를 통과한다. 0을 넘기면 전자는 표준 출력 없이 실패하고, 후자는 `body` 한 줄 뒤에 실패한다. 시험은 각 계약의 종류·위치와 오류 전 출력 순서를 대조한다. 계약 단계까지 C++ 시제품에서 확인한 계획 사례는 16건 중 8건이다. `unwind-assert`에는 단언 뒤 두 가드의 해제 순서를 관측하는 조건도 있다. [진입 소스](../../review/g2-coverage/sources/precondition.sal) · [반환 소스](../../review/g2-coverage/sources/postcondition.sal) · [시험](../../tests/g2/test_prototype.py)
+The entry condition of `positive-input` and return condition of `positive-result` were mapped to contracts at line 4, column 5 in each file. Both pass `check`. Passing 0 fails with no stdout for the former and after one `body` line for the latter. Tests compare contract kind, location, and pre-error output order. Verified planned cases on the C++ prototype reached 8 of 16. `unwind-assert` also specifies observing drop order of two guards after assertion failure. [Entry Source](../../review/g2-coverage/sources/precondition.sal) · [Return Source](../../review/g2-coverage/sources/postcondition.sal) · [Tests](../../tests/g2/test_prototype.py)
 
-계약 구문 파서를 작성한 `claude-opus-5-5` 호출의 실측은 약 41초, 입력 47,691토큰(일반 6, 캐시 쓰기 22,097, 캐시 읽기 25,588), 출력 3,377토큰이다.
+The `claude-opus-5-5` call authoring the contract parser took ~41s, 47,691 input tokens (6 standard, 22,097 cache write, 25,588 cache read), and 3,377 output tokens.
 
-## 배열 범위 오류의 시제품 검증
+## Prototype Verification of Array Bounds Errors
 
-2026-11-18에 `out-of-bounds`를 실행했다. 길이 2인 배열과 첨자 2를 받은 함수는 `before`를 한 번 출력하고 `values[index]`의 여는 대괄호인 5행 11열에서 `E_RUNTIME`으로 종료했다. 진단을 배열 이름의 시작인 5행 5열로 옮긴 별도 빌드는 위치 대조에서 실패했다. 정상 예제는 양 끝 원소에서 각각 `5 mg`, `9 mg`을 출력했다. [범위 오류 소스](../../review/g2-coverage/sources/out-of-bounds.sal) · [양 끝 원소를 읽는 예제](../../examples/arrays.sal) · [위치·순서 대조 시험](../../tests/g2/test_prototype.py)
+On 2026-11-18, `out-of-bounds` was executed: a function receiving a length-2 array and index 2 printed `before` once and exited with `E_RUNTIME` at line 5, column 11 (the opening bracket of `values[index]`). A separate build moving the diagnostic to line 5, column 5 (start of the array name) failed location checking. The normal example printed `5 mg` and `9 mg` for the two endpoint elements. [Bounds Error Source](../../review/g2-coverage/sources/out-of-bounds.sal) · [Endpoint Elements Example](../../examples/arrays.sal) · [Location & Order Tests](../../tests/g2/test_prototype.py)
 
-배열 단계까지 C++ 시제품에서 계획과 대조한 사례는 16건 중 9건이었다. 정식 G2 판정에는 MIR·네이티브 양쪽의 실행 관측이 필요하다. [사전 등록 계획](../../review/g2-coverage/plan.json)
+By the array milestone, 9 of 16 planned cases had been cross-checked on the C++ prototype. Formal G2 verdicts require execution observations from both MIR and native. [Preregistered Plan](../../review/g2-coverage/plan.json)
 
-배열 파서와 타입 검사·실행기의 단위 구현에 사용한 `claude-opus-5-5` 두 호출은 각각 약 1분 25초, 6분 23초 걸렸다. 입력 합계는 891,229토큰(일반 38, 캐시 쓰기 96,922, 캐시 읽기 794,269), 출력 합계는 44,835토큰이다. 이 수치는 해당 모델 호출의 실측이며 통합·검증 시간은 별도다.
+Two `claude-opus-5-5` calls for the array parser and type-checker/engine unit implementations took ~1m 25s and 6m 23s respectively, totaling 891,229 input tokens (38 standard, 96,922 cache write, 794,269 cache read) and 44,835 output tokens. Integration and verification time were separate.
 
-## 정상 종료와 패닉에서의 가드 해제
+## Guard Drops on Normal Exit and Panic
 
-2026-11-18에 `drop-normal`과 `unwind-assert`를 실행했다. 가드는 두 프로그램 모두에서 소스에 선언한 소멸자를 통해 `trace::audit(self.label)`을 호출한다. 정상 종료는 `stdout:body`, `audit:drop-inner`, `audit:drop-outer` 순으로 끝난다. 단언 실패도 같은 순서로 가드를 해제한 뒤 `check-state`에 해당하는 13행 9열의 `assert`에서 `E_RUNTIME`을 보고한다. 단언 다음의 `after`는 출력되지 않았다. 시험은 표준 출력과 감사 레이블을 개별 스트림에서 확인하고, 두 스트림을 합쳐 효과의 순서까지 비교한다. [정상 종료 소스](../../review/g2-coverage/sources/drop-normal.sal) · [단언 실패 소스](../../review/g2-coverage/sources/unwind-assert.sal) · [사전 등록값과 비교하는 시험](../../tests/g2/test_prototype.py)
+On 2026-11-18, `drop-normal` and `unwind-assert` were executed. In both programs, guards call `trace::audit(self.label)` through source-declared destructors. Normal exit finishes in order `stdout:body`, `audit:drop-inner`, `audit:drop-outer`. Assertion failure drops guards in the same order and then reports `E_RUNTIME` at the `assert` at line 13, column 9 corresponding to `check-state`, without printing `after`. Tests verify stdout and audit labels per stream and also compare combined effect ordering across both streams. [Normal Exit Source](../../review/g2-coverage/sources/drop-normal.sal) · [Assertion Failure Source](../../review/g2-coverage/sources/unwind-assert.sal) · [Preregistered Comparison Tests](../../tests/g2/test_prototype.py)
 
-패닉으로 빠져나갈 때의 해제만 생략한 별도 빌드는 정상 종료 사례를 통과했다. 단언 실패 사례에서는 `body`만 출력하고 감사 두 건을 누락해 시험이 실패했다. 가드 단계까지 C++ 시제품에서 사전 등록 기대값과 대조한 사례는 16건 중 11건이었다. [G2 계획](../../review/g2-coverage/plan.json)
+A separate build omitting drops only on panic exit passed the normal-exit case and failed the assertion-failure case by printing only `body` and missing both audit entries. By the guard milestone, 11 of 16 planned cases had been cross-checked against preregistered expectations on the C++ prototype. [G2 Plan](../../review/g2-coverage/plan.json)
 
-구문 파서·이동 검사·실행기의 단위 구현에는 `claude-opus-5-5`를 세 번 사용했다. 각 호출은 약 4분 24초, 2분 45초, 8분 6초 걸렸다. 세 호출의 입력 합계는 862,365토큰(일반 46, 캐시 쓰기 151,000, 캐시 읽기 711,319), 출력 합계는 90,392토큰이다. 통합·교정과 시험은 이 호출 시간 집계에서 별도로 진행했다.
+Three `claude-opus-5-5` calls for parser, move-checker, and engine unit implementations took ~4m 24s, 2m 45s, and 8m 6s respectively, totaling 862,365 input tokens (46 standard, 151,000 cache write, 711,319 cache read) and 90,392 output tokens. Integration, fixes, and testing were separate.
 
-## 채널의 즉시 수신과 대기 후 수신
+## Immediate vs. Suspended Channel Receive
 
-2026-11-18에 `channel-ready`와 `channel-suspend`를 같은 Salus 소스로 실행했다. 용량 1의 빈 채널에서 자식이 `7`을 보내고 부모가 받아 출력한다. 두 스케줄 모두 표준 출력은 `7` 한 줄이고 종료 코드는 0이었다. [채널 소스](../../examples/channel.sal) · [스케줄을 지정하는 명령](../usage.md#채널의-수신-순서-확인하기)
+On 2026-11-18, `channel-ready` and `channel-suspend` were executed using the same Salus source: on an empty capacity-1 channel, a child sends `7` and the parent receives and prints it. Under both schedules, stdout was a single line `7` and exit code was 0. [Channel Source](../../examples/channel.sal) · [Schedule Selection Command](../usage.md#채널의-수신-순서-확인하기)
 
-| 계획 사례 | 부모의 첫 수신을 기준으로 관측한 순서 |
+| Planned Case | Observed Order Relative to Parent's First Receive |
 |---|---|
-| `channel-ready` | 부모가 자식을 생성한다. 자식이 송신하고 종료한 뒤 부모의 첫 수신 폴링이 `await-ready`가 된다. 부모가 값을 받고 출력한 뒤 합류한다. |
-| `channel-suspend` | 자식 생성 후 부모의 첫 수신 폴링이 `await-suspend`가 된다. 자식이 송신하면 부모가 깨어난다. 부모가 값을 받고 한 번 출력한 뒤 합류한다. |
+| `channel-ready` | Parent spawns child; child sends and finishes; parent's first receive poll hits `await-ready`; parent receives, prints, and joins. |
+| `channel-suspend` | After child spawn, parent's first receive poll hits `await-suspend`; child sends and wakes parent; parent receives, prints once, and joins. |
 
-송신자 우선을 무시하도록 바꾼 별도 빌드에서도 두 실행 모두 `7`을 출력했다. 관측 순서를 대조한 시험은 `channel-ready`에서만 실패했다. 채널 단계까지 C++ 시제품에서 등록된 동작을 대조한 사례는 16건 중 13건이었다. [관측 시험](../../tests/g2/test_prototype.py) · [사전 등록 계획](../../review/g2-coverage/plan.json)
+On a separate build modified to ignore sender-first scheduling, both runs still printed `7`, while the test checking observed ordering failed only on `channel-ready`. By the channel milestone, 13 of 16 planned cases had been verified on the C++ prototype. [Observation Tests](../../tests/g2/test_prototype.py) · [Preregistered Plan](../../review/g2-coverage/plan.json)
 
-파서·타입 검사, 스케줄러, 인터프리터의 단위 구현에 Claude Code의 `claude-opus-5-5`를 세 번 사용했다. 각 호출은 약 6분 56초, 5분 23초, 6분 12초 걸렸다. 입력 합계는 1,963,448토큰(일반 56, 캐시 쓰기 246,087, 캐시 읽기 1,717,305), 출력 합계는 117,009토큰이었다. 세 호출은 병렬로 실행했고, 이 수치는 해당 호출에서 측정한 사용량이다. 통합 수정과 독립 실행 시험은 그 뒤에도 이어졌다.
+Three Claude Code `claude-opus-5-5` calls for parser/type-checker, scheduler, and interpreter unit implementations ran in parallel (~6m 56s, 5m 23s, 6m 12s), totaling 1,963,448 input tokens (56 standard, 246,087 cache write, 1,717,305 cache read) and 117,009 output tokens. Integration fixes and independent runtime tests followed separately.
 
-## 가상 시계에서 스코프 취소 관측
+## Observing Scope Cancellation on a Virtual Clock
 
-2026-11-18에 `timeout-cancel`을 `deadline-first`로 실행했다. 0틱에서 부모가 3틱 기한을 정하고 자식이 가드를 만든 뒤 5틱까지 대기했다. 3틱에 기한이 만료되자 자식이 `audit:drop-child`를 한 번 남겼고, 합류를 마친 부모가 `timeout`을 출력했다. 부모의 다음 대기로 시계가 실제로 5틱에 도달했으며 이후에도 자식의 출력은 없었다. [Salus 소스](../../examples/timeout.sal) · [실행 명령과 예상 출력](../usage.md#가상-시계로-타임아웃-재현하기)
+On 2026-11-18, `timeout-cancel` was run with `deadline-first`. At tick 0, the parent set a 3-tick deadline and the child created a guard and slept until tick 5. When the deadline expired at tick 3, the child emitted `audit:drop-child` once, and after joining, the parent printed `timeout`. A subsequent wait by the parent advanced the clock to tick 5 with no further output from the child. [Salus Source](../../examples/timeout.sal) · [Command and Expected Output](../usage.md#가상-시계로-타임아웃-재현하기)
 
-취소를 스코프 소유자에게만 전달한 별도 빌드에서는 자식이 5틱에 깨어나 `late`를 출력해 시험이 실패했다. 부모의 마지막 대기를 4틱으로 바꾼 경우에는 감사·표준 출력의 내용과 순서가 같았지만 검증 스크립트가 마지막 틱의 차이를 발견했다. 타임아웃을 포함해 C++ 시제품에서 확인한 사전 등록 사례는 16건 중 14건이다. [G2 관측 시험](../../tests/g2/test_prototype.py) · [검증 스크립트 시험](../../tests/verify/test_verify.py)
+On a separate build that delivered cancellation only to the scope owner, the child woke at tick 5 and printed `late`, failing the test. Changing the parent's final wait to 4 ticks kept audit and stdout identical, yet the verification script caught the final tick difference. Including timeout, 14 of 16 preregistered cases were verified on the C++ prototype. [G2 Observation Tests](../../tests/g2/test_prototype.py) · [Verification Script Tests](../../tests/verify/test_verify.py)
 
-타입·구문 검사와 스케줄러 단위 구현에 사용한 Claude Code `claude-opus-5-5`의 두 호출은 각각 3분 18초와 4분 49초 걸렸다. 입력은 총 856,588토큰(일반 28, 캐시 쓰기 135,321, 캐시 읽기 721,239), 출력은 51,461토큰이었다. 두 호출은 병렬로 진행했고 통합과 시험은 별도로 수행했다.
+Two parallel Claude Code `claude-opus-5-5` calls for type/syntax checking and scheduler unit implementation took 3m 18s and 4m 49s, totaling 856,588 input tokens (28 standard, 135,321 cache write, 721,239 cache read) and 51,461 output tokens. Integration and testing were separate.
 
-## SeqCst 저장·읽기 순서와 반환값
+## SeqCst Store/Load Ordering and Return Values
 
-2026-11-18에 `atomic-before`와 `atomic-after`를 같은 소스로 실행했다. 작성자와 독자가 초깃값 0인 `AtomicI32` 셀을 공유한다. 독자는 한 번 읽은 값을 채널로 부모에게 보내고 부모는 그 값을 `main`에서 반환한다. 두 실행 모두 표준 출력과 감사 기록이 비어 있었고 종료 코드는 0이었다. [Salus 소스](../../examples/atomic.sal) · [실행 방법](../usage.md#원자적-읽기의-반환값-확인하기)
+On 2026-11-18, `atomic-before` and `atomic-after` were executed with the same source: writer and reader share an `AtomicI32` initialized to 0; the reader sends its single loaded value over a channel to the parent, which returns it from `main`. Both runs had empty stdout and audit logs and exit code 0. [Salus Source](../../examples/atomic.sal) · [How to Run](../usage.md#원자적-읽기의-반환값-확인하기)
 
-| 사례 | 실행 추적에 나타난 순서 | `--trace-result`로 읽은 반환값 |
+| Case | Order Observed in Execution Trace | Return Value Read via `--trace-result` |
 |---|---|---|
-| `atomic-before` | 태스크 1이 1을 저장한 뒤 태스크 2가 읽었다. | `i32:1` |
-| `atomic-after` | 태스크 2가 먼저 읽은 뒤 태스크 1이 1을 저장했다. | `i32:0` |
+| `atomic-before` | Task 1 stored 1, then task 2 loaded it. | `i32:1` |
+| `atomic-after` | Task 2 loaded first, then task 1 stored 1. | `i32:0` |
 
-새 자식을 항상 대기열 뒤에 넣도록 바꾼 별도 빌드는 두 실행에서 모두 1을 반환해 `atomic-after`에서 실패했다. 공개 검증 스크립트는 연산 순서가 맞더라도 읽은 값에 1을 더해 반환하면 두 사례를 모두 실패로 판정했다. 분기 두 사례도 입력별로 `sign`의 반환값을 `main`에서 직접 반환하도록 검사해, 프로그램 출력과 반환값을 각각 비교한다. [반환값과 효과 대조 시험](../../tests/g2/test_prototype.py) · [검증 스크립트 시험](../../tests/verify/test_verify.py)
+A separate build modified to always enqueue new children at the back returned 1 in both runs and failed `atomic-after`. The public verification script also failed both cases if the loaded value had 1 added before returning, even with matching operation order. Both branch cases likewise verify that `main` returns `sign`'s return value directly, comparing stdout and return values separately. [Return Value & Effect Tests](../../tests/g2/test_prototype.py) · [Verification Script Tests](../../tests/verify/test_verify.py)
 
-C++ 시제품에서 사전 등록한 **16건 모두**를 실행해 해당 소스의 효과와 결과를 대조했다. 정식 G2 판정에는 같은 입력과 스케줄을 MIR·네이티브 엔진에서 각각 실행해 관측 지점, 효과, 반환값 또는 패닉을 비교하는 절차가 남아 있다. [사전 등록 계획](../../review/g2-coverage/plan.json) · [정식 시험으로 옮기는 조건](#정식-시험으로-옮기는-조건)
+All **16 preregistered cases** were executed on the C++ prototype and compared against expected effects and results. Formal G2 verdicts still require running the same inputs and schedules on both MIR and native engines and comparing observation points, effects, and return values or panics. [Preregistered Plan](../../review/g2-coverage/plan.json) · [Conditions for Moving to Formal Testing](#정식-시험으로-옮기는-조건)
 
-원자 타입 검사와 인터프리터의 단위 구현에 사용한 Claude Code `claude-opus-5-5` 호출은 2분 55초 걸렸다. 입력은 총 521,890토큰(일반 18, 캐시 쓰기 74,567, 캐시 읽기 447,305), 출력은 15,350토큰이었다. 스케줄러, CLI, 통합 수정과 검증 작업은 이 호출과 별도로 진행했다.
+The Claude Code `claude-opus-5-5` call for atomic type checking and interpreter unit implementation took 2m 55s, 521,890 input tokens (18 standard, 74,567 cache write, 447,305 cache read), and 15,350 output tokens. Scheduler, CLI, integration fixes, and verification were separate.
 
-## MIR과 네이티브에서 실측한 직렬 사례
+## Serial Cases Measured on MIR and Native
 
-2026-11-18에 macOS arm64에서 공통 타입 검사를 마친 Salus 소스를 타입이 지정된 MIR로 변환했다. MIR 인터프리터는 프레임의 슬롯과 명령을 실행했고, 네이티브 경로는 같은 MIR에서 생성한 LLVM IR을 Clang으로 최적화해 독립 실행 파일을 만들었다. [MIR 명령 정의](../../compiler/prototype/mir.hpp) · [두 실행 방법](../usage.md#같은-소스를-mir과-네이티브로-실행하기)
+On 2026-11-18 on macOS arm64, Salus sources passing shared type checking were lowered to typed MIR. The MIR interpreter executed frame slots and instructions, while the native path optimized LLVM IR generated from the same MIR with Clang into standalone binaries. [MIR Instruction Definitions](../../compiler/prototype/mir.hpp) · [Running Both Engines](../usage.md#같은-소스를-mir과-네이티브로-실행하기)
 
-| 사전 등록 사례 | 두 엔진에서 관측한 결과 |
+| Preregistered Case | Results Observed on Both Engines |
 |---|---|
-| `argument-order`, `nested-call` | 각각 `left → right → 23`, `inner → outer → 7`을 출력하고 `unit`을 반환했다. 호출·산술·반환 지점을 실행했고 첫 사례에서 바인딩도 관측했다. |
-| `branch-true`, `branch-false` | 입력 1은 참 간선만 지나 `then`을 출력하고 1을 반환했다. 입력 0은 거짓 간선만 지나 `else`를 출력하고 −1을 반환했다. |
-| `div-zero`, `overflow-add` | 0 나눗셈은 `first`, `second` 출력 뒤에, 덧셈 오버플로는 출력 전에 발생했다. 둘 다 해당 소스의 4행 18열에서 멈췄다. |
-| `precondition`, `postcondition` | 두 패닉은 각 소스의 4행 5열에 대응했다. 사전조건 위반은 출력 전에, 사후조건 위반은 `body` 출력 뒤에 발생했다. |
+| `argument-order`, `nested-call` | Printed `left → right → 23` and `inner → outer → 7` respectively and returned `unit`. Executed call, arithmetic, and return points, plus binding in the first case. |
+| `branch-true`, `branch-false` | Input 1 traversed only the true edge, printed `then`, and returned 1; input 0 traversed only the false edge, printed `else`, and returned −1. |
+| `div-zero`, `overflow-add` | Division by zero occurred after printing `first` and `second`; addition overflow occurred before any output. Both halted at line 4, column 18 of their respective sources. |
+| `precondition`, `postcondition` | Both panics corresponded to line 4, column 5 of their sources: precondition violation before output, postcondition violation after printing `body`. |
 
-`python3 -IB review/g2-coverage/measure.py`는 프로그램과 추적 출력을 각각 수집하고, 한 스트림으로 다시 실행해 종료 직전까지의 순서를 확인한다. 사례마다 두 엔진의 관측을 사전 등록 기대값과 각각 대조하고, 두 실행의 지점·행·열과 순서도 비교한다. JSON 보고서에는 계획·컴파일러·입력 소스·생성한 실행 파일의 SHA-256이 담긴다. 네이티브 IR의 정수 비교를 뒤집으면 한 엔진의 불일치를, 입력 소스의 조건을 뒤집어 두 엔진이 같은 오답을 내면 양쪽의 불일치를 검출했다. [실측 도구](../../review/g2-coverage/measure.py) · [회귀·변이 시험](../../tests/g2/test_engines.py)
+`python3 -IB review/g2-coverage/measure.py` collects program and trace outputs separately, then re-runs on a merged stream to verify ordering up to termination. For each case, both engines' observations are compared individually against preregistered expectations, and points, lines, columns, and ordering are compared between the two runs. The JSON report records SHA-256 hashes of the plan, compiler, input sources, and generated binaries. Inverting an integer comparison in native IR detected a single-engine mismatch; inverting a condition in the input source so both engines produced the same wrong answer detected a dual mismatch. [Measurement Tool](../../review/g2-coverage/measure.py) · [Regression & Mutation Tests](../../tests/g2/test_engines.py)
 
-첫 직렬 구현에서 실제 두 엔진으로 대조한 범위는 16건 중 8건이었다. 기존 AST 시제품에서 확인한 소스 동작은 16건이다. 정식 G2 판정에는 전체 사례, 관측 지점 하한과 대상 플랫폼별 검증이 필요하다. [정식 시험 조건](#정식-시험으로-옮기는-조건)
+The initial serial implementation cross-checked 8 of 16 cases across both real engines (compared to 16 on the existing AST prototype). Formal G2 verdicts require all cases, observation point lower bounds, and per-target-platform verification. [Formal Testing Conditions](#정식-시험으로-옮기는-조건)
 
-MIR 실행기와 LLVM 생성기의 단위 구현에 사용한 Claude Code `claude-opus-5-5` 두 호출은 각각 1분 18초와 3분 41초 걸렸다. 실측 입력은 캐시 포함 119,366토큰(일반 16, 캐시 쓰기 45,201, 캐시 읽기 74,149), 출력은 34,585토큰이었다. 두 호출을 병렬로 실행했으며 타입 정보 연결, MIR 변환, 빌드 통합과 검증 시간은 별도다.
+Two parallel Claude Code `claude-opus-5-5` calls for MIR interpreter and LLVM generator unit implementations took 1m 18s and 3m 41s, totaling 119,366 input tokens including cache (16 standard, 45,201 cache write, 74,149 cache read) and 34,585 output tokens. Type wiring, MIR lowering, build integration, and verification were separate.
 
-### 고정 길이 배열과 Linux x86-64 실행
+### Fixed-Length Arrays and Linux x86-64 Execution
 
-2026-11-18에 `out-of-bounds`를 추가해 실제 두 엔진에서 **16건 중 9건**을 대조했다. 길이 2인 배열에 첨자 2를 넘겼을 때 두 엔진은 `before`를 출력한 뒤 여는 대괄호에서 `panic.index`를 기록했다. 진단은 5행 11열의 `E_RUNTIME`이었고 종료 코드는 1이었다. 네이티브 쪽 위치만 12열로 바꾸면 출력과 패닉 종류가 같아도 위치 검사에서 실패했다. [사례 소스](../../review/g2-coverage/sources/out-of-bounds.sal) · [측정 도구](../../review/g2-coverage/measure.py)
+On 2026-11-18, adding `out-of-bounds` brought real dual-engine cross-checking to **9 of 16 cases**. Passing index 2 to a length-2 array caused both engines to print `before` and record `panic.index` at the opening bracket, emitting `E_RUNTIME` at line 5, column 11 with exit code 1. Shifting only the native location to column 12 failed location checking even though output and panic kind matched. [Case Source](../../review/g2-coverage/sources/out-of-bounds.sal) · [Measurement Tool](../../review/g2-coverage/measure.py)
 
-macOS arm64와 Ubuntu 24.04 x86-64 사용자 공간에서 측정한 9건은 소스 해시, 실행 지점, 출력 순서와 최종 결과가 모두 일치했다. Linux 측정은 Apple Silicon의 arm64 가상 머신에서 Rosetta로 x86-64 명령을 실행했다. 그 안에서 GCC 13.3으로 Salus 컴파일러를 빌드하고 Clang 18.1로 x86-64 ELF를 생성해 실행했다. 당시 남은 사례는 정상 해제와 패닉 중 해제 2건, 채널 수신 2건, 타임아웃 취소 1건, 원자적 읽기 순서 2건이었다. [사전 등록 계획](../../review/g2-coverage/plan.json)
+Across macOS arm64 and Ubuntu 24.04 x86-64 user space, all 9 measured cases matched in source hashes, execution points, output order, and final results. Linux measurements ran x86-64 instructions under Rosetta inside an arm64 VM on Apple Silicon, building the Salus compiler with GCC 13.3 and generating/running x86-64 ELFs with Clang 18.1. Remaining cases at that time were 2 normal/unwind drop cases, 2 channel receive cases, 1 timeout cancel case, and 2 atomic load-ordering cases. [Preregistered Plan](../../review/g2-coverage/plan.json)
 
-배열 회귀 시험은 길이 0과 2,147,483,647에서 반복 초기식의 평가 횟수, 음수·끝 첨자의 오류 위치, 중첩 배열의 반환, 단위 환산과 보호 값의 출력 제한을 확인한다. 네이티브 수명 시험은 재귀 호출에서 반환한 하위 배열을 읽고, 이를 같은 프로세스에서 20회 반복해 매회 살아 있는 할당 수가 시작값으로 돌아오는지 확인한다. [엔진 회귀 시험](../../tests/g2/test_engines.py) · [할당 검증 코드](../../tests/g2/array_lifetime.cpp)
+Array regression tests check evaluation counts of repeat initializers at lengths 0 and 2,147,483,647, error locations for negative and end indices, returning nested arrays, unit conversion, and protected-value output restrictions. Native lifetime tests read sub-arrays returned from recursive calls across 20 iterations in the same process, verifying that live allocation counts return to baseline each time. [Engine Regression Tests](../../tests/g2/test_engines.py) · [Allocation Checker](../../tests/g2/array_lifetime.cpp)
 
-이번 배열 단위 구현에 사용한 Claude Code `claude-opus-5-5` 두 호출은 병렬로 실행했으며 각각 1분 27초와 2분 40초 걸렸다. 실측 입력은 115,548토큰(일반 16, 캐시 쓰기 49,597, 캐시 읽기 65,935), 출력은 29,012토큰이었다. 이 수치는 두 호출의 기록이며 통합, 리뷰와 플랫폼 검증 시간은 별도다.
+Two parallel Claude Code `claude-opus-5-5` calls for array unit implementation took 1m 27s and 2m 40s, totaling 115,548 input tokens (16 standard, 49,597 cache write, 65,935 cache read) and 29,012 output tokens. Integration, review, and platform verification were separate.
 
-### 정상 해제와 패닉 중 해제의 두 엔진 비교
+### Dual-Engine Comparison of Normal and Unwind Drops
 
-2026-11-18에 `drop-normal`과 `unwind-assert`를 추가해 G2 계획 **16건 중 11건**을 두 엔진에서 대조했다. macOS arm64와 Ubuntu 24.04 x86-64 사용자 공간에서 입력 소스 해시와 11건의 관측 기록이 일치했다. Ubuntu에서는 Apple Silicon의 Rosetta를 통해 GCC 13.3으로 빌드한 컴파일러와 Clang 18.1로 생성한 x86-64 ELF를 실행했다. 이 단계에서 남은 사례는 채널 수신 2건, 타임아웃 취소 1건, 원자적 읽기 순서 2건이었다. [사전 등록 계획](../../review/g2-coverage/plan.json) · [측정 명령](../usage.md#같은-소스를-mir과-네이티브로-실행하기)
+On 2026-11-18, adding `drop-normal` and `unwind-assert` brought dual-engine cross-checking to **11 of 16 cases** in the G2 plan. Across macOS arm64 and Ubuntu 24.04 x86-64 user space, input source hashes and all 11 observation records matched (Ubuntu ran the GCC 13.3-built compiler and Clang 18.1-generated x86-64 ELFs under Rosetta on Apple Silicon). Remaining cases at this milestone were 2 channel receive cases, 1 timeout cancel case, and 2 atomic load-ordering cases. [Preregistered Plan](../../review/g2-coverage/plan.json) · [Measurement Command](../usage.md#같은-소스를-mir과-네이티브로-실행하기)
 
-| 사례 | 두 엔진에서 관측한 순서 | 종료 |
+| Case | Sequence Observed on Both Engines | Exit |
 |---|---|---|
-| `drop-normal` | `body` 출력 뒤에 11행 21열에서 만든 가드, 9행 17열에서 만든 가드 순서로 `mir.drop.normal`을 관측했다. 각 소멸자가 `drop-inner`, `drop-outer`를 감사에 썼다. | `unit` 반환, 종료 코드 0 |
-| `unwind-assert` | `body` 출력 뒤 13행 9열에서 `panic.assert`를 관측했다. 같은 두 가드에서 `mir.drop.unwind`와 각각의 감사를 기록했다. | 최초 단언 위치의 `E_RUNTIME`, 종료 코드 1 |
+| `drop-normal` | After printing `body`, observed `mir.drop.normal` for the guard created at line 11, col 21, then the guard created at line 9, col 17. Each destructor wrote `drop-inner` and `drop-outer` to audit. | Returns `unit`, exit code 0 |
+| `unwind-assert` | After printing `body`, observed `panic.assert` at line 13, col 9, followed by `mir.drop.unwind` and each audit entry for the same two guards. | `E_RUNTIME` at initial assertion location, exit code 1 |
 
-네이티브 예외 처리 블록에서 해제 호출을 생략한 변이 빌드는 정상 종료 사례를 통과했다. 단언 실패 사례에서는 최초 진단이 같았지만 감사 두 건이 누락돼 실패했다. 해제는 수행하고 관측 지점 이름만 정상 해제로 바꾼 빌드도 시험이 검출했다. 별도 수명 시험에서는 중첩 구조체와 공유 배열을 같은 프로세스에서 각각 20회 정상 반환·패닉으로 종료시키고 매회 할당 수가 시작값으로 돌아오는지 확인했다. [회귀·변이 시험](../../tests/g2/test_engines.py) · [할당 검증 코드](../../tests/g2/array_lifetime.cpp)
+A mutated build omitting drop calls in native exception-handling blocks passed normal exit and failed assertion failure due to missing both audit entries despite matching the initial diagnostic. A build performing drops while reporting the point name as normal drop was also caught by the test. A separate lifetime test ran nested structs and shared arrays through 20 normal returns and 20 panics each in the same process, confirming live allocation counts returned to baseline every time. [Regression & Mutation Tests](../../tests/g2/test_engines.py) · [Allocation Checker](../../tests/g2/array_lifetime.cpp)
 
-MIR 실행기와 LLVM 생성기의 가드 단위 구현에 사용한 Claude Code `claude-opus-5-5` 두 호출은 병렬로 실행해 각각 3분 15초와 5분 39초 걸렸다. 실측 입력은 256,797토큰(일반 16, 캐시 쓰기 100,126, 캐시 읽기 156,655), 출력은 63,650토큰이었다. 통합, 코드 리뷰, 플랫폼 검증 시간은 별도다.
+Two parallel Claude Code `claude-opus-5-5` calls for guard unit implementations in the MIR interpreter and LLVM generator took 3m 15s and 5m 39s, totaling 256,797 input tokens (16 standard, 100,126 cache write, 156,655 cache read) and 63,650 output tokens. Integration, code review, and platform verification were separate.
 
-### 같은 실행 파일에서 채널의 두 수신 경로 대조
+### Cross-Checking Both Channel Receive Paths from the Same Binary
 
-2026-11-18에 macOS arm64와 Ubuntu 24.04 x86-64 사용자 공간에서 G2 계획 **16건 중 13건**의 소스 해시와 두 엔진의 관측 기록이 일치했다. Ubuntu에서는 Apple Silicon의 Rosetta로 x86-64 ELF를 실행했다. 두 채널 사례는 한 플랫폼 안에서 같은 `examples/channel.sal`과 같은 네이티브 실행 파일을 사용하고 실행 인수만 바꾼다. 당시 남은 사례는 `timeout-cancel`, `atomic-before`, `atomic-after`였다. [측정 스크립트](../../review/g2-coverage/measure.py) · [실행 명령](../usage.md#채널의-수신-순서-확인하기)
+On 2026-11-18, source hashes and dual-engine observation records matched for **13 of 16 cases** in the G2 plan across macOS arm64 and Ubuntu 24.04 x86-64 user space (x86-64 ELFs run under Rosetta on Apple Silicon). Both channel cases use the same `examples/channel.sal` and the same native binary on a given platform, varying only runtime arguments. Remaining cases were `timeout-cancel`, `atomic-before`, and `atomic-after`. [Measurement Script](../../review/g2-coverage/measure.py) · [Run Commands](../usage.md#채널의-수신-순서-확인하기)
 
-| 사례 | 11행 27열의 첫 수신 | 이어서 관측한 동작 |
+| Case | First Receive at Line 11, Col 27 | Subsequent Observed Behavior |
 |---|---|---|
-| `channel-ready` · `sender-first` | 자식이 송신하고 종료한 뒤 부모가 `task.await-ready`를 기록했다. | 부모가 수신하고 `7`을 한 번 출력한 뒤 합류했다. |
-| `channel-suspend` · `receiver-first` | 부모가 빈 채널에서 `task.await-suspend`를 기록했다. | 자식의 송신으로 부모가 한 번 깨어났다. 부모가 수신하고 `7`을 한 번 출력한 뒤 합류했다. |
+| `channel-ready` · `sender-first` | Child sent and exited first, so parent recorded `task.await-ready`. | Parent received, printed `7` once, and joined. |
+| `channel-suspend` · `receiver-first` | Parent recorded `task.await-suspend` on the empty channel. | Child's send woke parent once; parent received, printed `7` once, and joined. |
 
-측정기는 수신 위치의 첫 폴링 결과와 송신·깨움·출력·합류 순서를 등록된 기대값과 대조한다. 네이티브 실행 인수가 무시되는 변이와 수신 위치가 한 열 밀린 변이는 모두 `7`을 출력하고 `unit`을 반환했지만 측정에 실패했다. 회귀 시험에는 FIFO로 대기하던 송신자 둘의 재개, 대기 중인 가드의 패닉 해제, 시작 전 취소된 자식의 배열 인수 회수를 포함한다. [두 엔진 회귀·변이 시험](../../tests/g2/test_engines.py)
+The measurer compares the first poll result at the receive site and the send/wake/output/join sequence against registered expectations. Both a mutant ignoring native runtime arguments and a mutant shifting the receive location by one column printed `7` and returned `unit`, yet failed measurement. Regression tests cover FIFO wakeup of two blocked senders, panic drop of a waiting guard, and reclamation of array arguments of a child cancelled before starting. [Dual-Engine Regression & Mutation Tests](../../tests/g2/test_engines.py)
 
-태스크 대기·재개, MIR 실행기, LLVM 생성기의 단위 구현에 사용한 Claude Code `claude-opus-5-5` 세 호출은 병렬로 실행해 각각 2분 52초, 1분 26초, 2분 45초가 걸렸다. 호출 기록의 합계는 입력 429,600토큰(일반 34, 캐시 쓰기 101,699, 캐시 읽기 327,867), 출력 42,828토큰이다. 통합, 코드 리뷰, 플랫폼별 검증 시간은 별도다.
+Three parallel Claude Code `claude-opus-5-5` calls for task suspend/resume, MIR interpreter, and LLVM generator unit implementations took 2m 52s, 1m 26s, and 2m 45s, totaling 429,600 input tokens (34 standard, 101,699 cache write, 327,867 cache read) and 42,828 output tokens. Integration, code review, and per-platform verification were separate.
 
-### 가상 시간과 원자 연산까지 포함한 16건 실측
+### Full 16-Case Measurement Including Virtual Time and Atomics
 
-2026년 11월 18~19일에 사전 등록 16건을 모두 실행했다. macOS arm64와 Ubuntu 24.04 x86-64 사용자 공간에서 16건의 소스 해시와 두 엔진이 관측한 순서·위치·최종 결과가 같았다. Linux에서는 Apple Silicon의 arm64 가상 머신에서 Rosetta로 x86-64 컴파일러와 ELF 실행 파일을 구동했다. 두 엔진이 각각 등록 기대값을 충족한 사례만 세었을 때, 24개 지점이 모두 하한에 도달했다. 측정 명령은 `python3 -IB review/g2-coverage/measure.py`다. [측정 도구](../../review/g2-coverage/measure.py) · [사전 등록 계획](../../review/g2-coverage/plan.json)
+On November 18–19, 2026, all 16 preregistered cases were executed. Across macOS arm64 and Ubuntu 24.04 x86-64 user space, source hashes and the sequence, locations, and final outcomes observed by both engines matched across all 16 cases (Linux ran the x86-64 compiler and ELF binaries under Rosetta inside an arm64 VM on Apple Silicon). Counting only cases where both engines independently met registered expectations, all 24 points reached their lower bounds. Measurement command: `python3 -IB review/g2-coverage/measure.py`. [Measurement Tool](../../review/g2-coverage/measure.py) · [Preregistered Plan](../../review/g2-coverage/plan.json)
 
-| 사례 | 실행에서 확인한 동작 | 최종 결과 |
+| Case | Behavior Verified in Execution | Final Result |
 |---|---|---|
-| `timeout-cancel` | 부모가 3틱 기한을 설정하고 자식이 5틱까지 대기했다. 3틱에 자식을 깨우고 가드를 정상 해제해 `audit:drop-child`를 기록했다. 자식의 종료와 합류 뒤 부모가 `timeout`을 출력했다. 5틱에는 부모만 깨어났다. | `unit` |
-| `atomic-before` | 태스크 1이 4행 10열에서 1을 저장한 뒤 태스크 2가 8행 22열에서 한 번 읽었다. | `i32:1` |
-| `atomic-after` | 같은 소스와 같은 실행 파일에 `load-first`를 지정했다. 태스크 2가 초기값 0을 읽고 태스크 1이 1을 저장했다. | `i32:0` |
+| `timeout-cancel` | Parent set a 3-tick deadline and child waited until tick 5. At tick 3, child woke and dropped its guard normally, emitting `audit:drop-child`. After child exited and joined, parent printed `timeout`. At tick 5, only parent woke. | `unit` |
+| `atomic-before` | Task 1 stored 1 at line 4, col 10, then task 2 loaded once at line 8, col 22. | `i32:1` |
+| `atomic-after` | Same source and same binary run with `load-first`. Task 2 loaded initial 0, then task 1 stored 1. | `i32:0` |
 
-부모의 마지막 수면을 한 틱 단축한 네이티브 변이는 같은 감사와 출력을 남겼지만 가상 시각 검사에서 실패했다. 실제 원자적 읽기를 기록한 뒤 고정값 1을 반환하는 변이는 `load-first`의 연산 순서를 지켰지만 반환값 검사에서 실패했다. 수명 시험에서는 기한에 걸린 호출의 공유 배열과 소유 슬롯을 포함한 프로그램을 한 프로세스에서 20회 실행해 매회 할당 수가 기준값으로 돌아오는지 검사한다. [회귀·변이 시험](../../tests/g2/test_engines.py) · [타임아웃 재현](../usage.md#가상-시계로-타임아웃-재현하기) · [읽기 순서 재현](../usage.md#원자적-읽기의-반환값-확인하기)
+A native mutant shortening the parent's final sleep by 1 tick produced identical audit and stdout yet failed virtual-time verification. A mutant recording the actual atomic load and then returning a hardcoded 1 preserved `load-first` operation order yet failed return-value verification. Lifetime tests run a program with shared arrays and owned slots across a timed-out call 20 times in one process, verifying live allocation counts return to baseline each time. [Regression & Mutation Tests](../../tests/g2/test_engines.py) · [Timeout Reproduction](../usage.md#가상-시계로-타임아웃-재현하기) · [Load-Order Reproduction](../usage.md#원자적-읽기의-반환값-확인하기)
 
-이 결과는 현재 16건과 커버리지 하한의 기술 리허설 기록이다. 정식 G2의 판정에는 `kcenon`의 별도 사전 검토를 거친 시험 세트 동결과 단위 환산 오라클 대조 등 로드맵의 관문 조건이 적용된다. [정식 G2 조건](../08-roadmap.md#833-관문)
+These results are a technical rehearsal record for the current 16 cases and coverage lower bounds. Formal G2 verdicts apply roadmap gate conditions including test-suite freeze after separate prior review by `kcenon` and unit-conversion oracle cross-checks. [Formal G2 Conditions](../08-roadmap.md#833-관문)
 
-MIR 변환기, LLVM 생성기, MIR 실행기의 단위 구현에 사용한 Claude Code `claude-opus-5-5` 세 호출은 병렬로 실행해 각각 2분 44초, 1분 17초, 47초가 걸렸다. 합계는 입력 266,780토큰(일반 24, 캐시 쓰기 88,846, 캐시 읽기 177,910), 출력 27,505토큰이다. 통합, 리뷰와 플랫폼별 검증 시간은 별도다.
+Three parallel Claude Code `claude-opus-5-5` calls for MIR lowering, LLVM generator, and MIR interpreter unit implementations took 2m 44s, 1m 17s, and 47s, totaling 266,780 input tokens (24 standard, 88,846 cache write, 177,910 cache read) and 27,505 output tokens. Integration, review, and per-platform verification were separate.
 
-### 네이티브 새니타이저로 재현한 16건
+### Reproducing All 16 Cases with Native Sanitizers
 
-2026-11-19에 macOS arm64와 Ubuntu 24.04 x86-64 사용자 공간에서 같은 계획을 일반 빌드와 `--sanitize-native`로 각각 실행했다. 네 실행 모두 사전 등록 16건과 24개 지점의 하한을 충족했다. 사례별 출력, 패닉 위치, 감사 순서와 스케줄 기록까지 네 실행에서 일치했다. Ubuntu의 x86-64 ELF는 Apple Silicon의 Rosetta에서 실행했다. [재현 명령](../usage.md#단위-환산과-네이티브-메모리-검사-재현하기)
+On 2026-11-19, the same plan was executed with both regular builds and `--sanitize-native` on macOS arm64 and Ubuntu 24.04 x86-64 user space. All four runs satisfied the 16 preregistered cases and all 24 point lower bounds, matching per-case output, panic locations, audit ordering, and schedule records across all four runs (Ubuntu x86-64 ELFs ran under Rosetta on Apple Silicon). [Reproduction Commands](../usage.md#단위-환산과-네이티브-메모리-검사-재현하기)
 
-LLVM 생성기는 함수, 소멸자와 태스크 진입점에 ASan 속성을 붙인다. 배열 예제를 목적 파일로 컴파일해 읽기·쓰기 검사 심볼을 확인했다. Clang은 별도 아카이브로 빌드하는 C++ 런타임에 ASan과 UBSan을 적용한다. 측정기는 아카이브의 계측 심볼과 해시를 확인한다. 일반 아카이브를 검사 전용 이름에 놓은 회귀 시험은 환경 오류로 끝난다. 언어가 의도한 패닉과 함께 별도 새니타이저 진단이 출력되는 경우도 측정 실패로 처리한다. [측정 도구](../../review/g2-coverage/measure.py) · [회귀 시험](../../tests/g2/test_engines.py)
+The LLVM generator attaches ASan attributes to functions, destructors, and task entry points; compiling the array example to an object file confirmed read/write instrumentation symbols. Clang applies ASan and UBSan to the C++ runtime built as a separate archive, and the measurer verifies the archive's instrumentation symbols and hash. A regression test placing a plain archive at the sanitized archive path fails with an environment error. Sanitizer diagnostics emitted alongside an intended language panic also count as measurement failures. [Measurement Tool](../../review/g2-coverage/measure.py) · [Regression Tests](../../tests/g2/test_engines.py)
 
-M1 대조기와 LLVM 함수 계측의 단위 구현에 Claude Code `claude-opus-5-5`를 병렬로 두 번 사용했다. 각 호출의 경과 시간은 67.0초와 56.5초였다. 실측 합계는 입력 136,122토큰(일반 14, 캐시 쓰기 57,054, 캐시 읽기 79,054), 출력 10,798토큰이다. 통합·검토와 두 플랫폼에서의 시험 시간은 별도다. [M1 실행 결과](m1-unit-oracle.md#2026-11-19-mir과-네이티브-대조)
+Two parallel Claude Code `claude-opus-5-5` calls for the M1 comparator and LLVM function instrumentation took 67.0s and 56.5s, totaling 136,122 input tokens (14 standard, 57,054 cache write, 79,054 cache read) and 10,798 output tokens. Integration, review, and testing on both platforms were separate. [M1 Execution Results](m1-unit-oracle.md#2026-11-19-mir과-네이티브-대조)
 
-같은 Ubuntu 환경에서 GCC 13으로 컴파일러에 ASan·UBSan을 적용하자, AST 실행기가 `count(254)`를 계산하는 도중 8 MiB 호스트 스택을 소진했다. 코루틴을 호출하거나 복귀할 때 다음에 재개할 프레임을 반복문에서 처리하도록 수정했다. 같은 스택 크기에서 `count(254)`가 254를 반환했고, 256단계 호출 한도를 넘기는 사례는 원래 위치에서 패닉을 내고 가드를 해제했다. 중첩 계약을 평가한 뒤 32단계 비동기 호출 안에서 채널 수신을 대기했다가 같은 위치에서 재개하는 회귀 시험도 통과했다. 이 수정의 Opus 호출은 50.0초, 입력 33,556토큰(일반 6, 캐시 쓰기 15,612, 캐시 읽기 17,938), 출력 4,371토큰이었다. [코루틴 실행](../../compiler/prototype/routine.hpp) · [재귀·재개 회귀 시험](../../tests/g2/test_engines.py)
+In the same Ubuntu environment, enabling ASan and UBSan on the compiler with GCC 13 caused the AST engine to exhaust the 8 MiB host stack while evaluating `count(254)`. Coroutine call/return was refactored to drive the next frame to resume in a loop. Under the same stack size, `count(254)` returned 254, and a case exceeding the 256-level call limit panicked at the original location and dropped guards. A regression test evaluating nested contracts, suspending on a channel receive 32 async calls deep, and resuming at the same point also passed. The Opus call for this fix took 50.0s, 33,556 input tokens (6 standard, 15,612 cache write, 17,938 cache read), and 4,371 output tokens. [Coroutine Execution](../../compiler/prototype/routine.hpp) · [Recursion & Resume Tests](../../tests/g2/test_engines.py)
 
-## 2026-11-19 좌표 변환과 거리 반올림
+## 2026-11-19 Coordinate Transforms and Distance Rounding
 
-대표 예제의 RAS·LPS 변환과 거리 계산을 AST, MIR, 네이티브에서 실행했다. 세 실행기의 출력은 모두 `1 g`, `0 mm`, `accepted`였다. 두 방향의 변환, 배열과 구조체를 거친 점, 태스크에 전달한 변환, 좌표를 반환하는 비동기 함수의 정상 종료와 타임아웃을 회귀 시험에 넣었다. 거리 초과 시에는 결과 값을 사용하지 않아도 `distance` 위치의 패닉과 소멸자 실행 순서를 검사한다. [재현 명령](../usage.md#ras와-lps를-맞춰-거리-계산하기) · [실행기 회귀 시험](../../tests/g2/test_engines.py)
+The representative RAS/LPS transform and distance example was run across AST, MIR, and native; all three emitted `1 g`, `0 mm`, and `accepted`. Regression tests added both transform directions, points passed through arrays and structs, transforms passed to tasks, and normal completion and timeout of async functions returning coordinates. When distance overflows, panic location at `distance` and destructor order are checked even if the return value is unused. [Reproduction Command](../usage.md#ras와-lps를-맞춰-거리-계산하기) · [Engine Regression Tests](../../tests/g2/test_engines.py)
 
-각 축이 1~9 mm인 729개 정수 벡터를 기존 세 인자 `std::hypot`로 계산했더니 macOS arm64와 Ubuntu 24.04 x86-64에서 170개의 결과가 달랐다. 예를 들어 `(1, 1, 3) mm`의 입력에 대해 두 플랫폼이 낸 값은 인접한 두 `f64`였다. 현재 거리 함수는 세 축의 차에서 부호를 지운 뒤 제곱합과 반올림 경계를 정수로 비교한다. 두 플랫폼 모두 이 예에서 `0x400a887293fd6f34` 비트열을 반환한다. [거리 함수](../../compiler/prototype/spatial.cpp)
+Evaluating 729 integer vectors with each axis in 1–9 mm using three-argument `std::hypot` produced 170 differing results between macOS arm64 and Ubuntu 24.04 x86-64 — for example, `(1, 1, 3) mm` yielded adjacent `f64` values on the two platforms. The current distance function clears signs of axis differences and compares the sum of squares against rounding boundaries in integer arithmetic; both platforms return bit pattern `0x400a887293fd6f34` for that example. [Distance Function](../../compiler/prototype/spatial.cpp)
 
-729개 벡터에 0, 비정규수, 지수 범위 양끝, 정확히 반인 경우 등을 더한 744개 거리의 표준 출력을 비교했다. 시험은 각 출력과 인접한 두 `f64`의 중점을 Python `Fraction`으로 구해, 정확한 제곱합이 해당 반올림 구간에 드는지 독립적으로 검사한다. macOS와 Ubuntu에서 744줄의 SHA-256은 모두 `0b5c1d9b611c960550a182ccc146420b1ccec4e649f961ac88ce97bc89c698ee`였다. Ubuntu의 x86-64 ELF는 Apple Silicon의 Rosetta에서 실행했다. 이 거리 시험은 사전 등록된 G2 16건·24개 지점과 별도로 집계한다.
+Stdout of 744 distances (the 729 vectors plus zero, subnormals, exponent extremes, and exact halfways) was compared. The test computes midpoints between each output and its adjacent `f64` values using Python `Fraction` to independently check that the exact sum of squares lies in the rounding interval. On both macOS and Ubuntu, the SHA-256 of all 744 lines was `0b5c1d9b611c960550a182ccc146420b1ccec4e649f961ac88ce97bc89c698ee` (Ubuntu x86-64 ELFs ran under Rosetta on Apple Silicon). These distance tests are tracked separately from the preregistered 16 G2 cases and 24 points.
 
 ```sh
 make -C compiler/prototype all sanitized-runtime
 python3 -IB tests/g2/test_engines.py compiler/prototype/build/salus --sanitize-native DualEngines.test_spatial_distances_round_to_the_nearest_even_binary64
 ```
 
-MIR 변환, MIR 실행기, LLVM 생성, 거리 함수의 단위 구현에 Claude Code `claude-opus-5-5`를 사용했다. 각 호출의 경과 시간은 순서대로 80.3초, 50.2초, 91.1초, 70.5초였다. CLI가 보고한 합계는 입력 455,039토큰(일반 38, 캐시 쓰기 118,290, 캐시 읽기 336,711), 출력 24,421토큰이다. 처음 세 호출은 병렬로 실행했다. 이 수치는 네 번의 구현 호출 실측이며, 통합·검토·빌드·시험 시간은 별도로 소요됐다.
+Claude Code `claude-opus-5-5` calls for MIR lowering, MIR interpreter, LLVM generation, and the distance function took 80.3s, 50.2s, 91.1s, and 70.5s respectively (first three in parallel), totaling 455,039 input tokens (38 standard, 118,290 cache write, 336,711 cache read) and 24,421 output tokens. Integration, review, build, and testing were separate.
 
-## 2026-11-19 문자열 보간과 값의 수명
+## 2026-11-19 String Interpolation and Value Lifetimes
 
-구현 전에는 문법 안내의 `f"안녕, {name}!"`에서 MIR 실행과 네이티브 빌드가 `E_MIR`로 중단됐다. 같은 소스를 AST, MIR과 LLVM 네이티브에서 실행해 표준 출력 `안녕, Salus!`를 확인했다. 보간 결과를 함수에서 반환하거나 배열·구조체에 저장하고, 문자열을 캡처한 태스크가 합류하거나 취소되는 경로도 시험했다. [예제 실행 방법](../usage.md#보간한-문자열을-세-실행기에서-출력하기)
+Previously, `f"안녕, {name}!"` from the syntax guide halted with `E_MIR` in MIR execution and native build. Running the same source across AST, MIR, and LLVM native confirmed stdout `안녕, Salus!`. Returning interpolated strings from functions, storing them in arrays and structs, and joining or cancelling tasks that capture strings were also tested. [How to Run the Example](../usage.md#보간한-문자열을-세-실행기에서-출력하기)
 
-회귀 시험은 단위와 좌표계 표기, 한글, 중첩 보간, NUL 바이트, 감사 기록의 이스케이프 처리를 독립적인 기대값과 비교한다. 512개 식을 보간하는 시험은 순서와 출력 바이트를 검사한다. 앞의 식이 함수에서 반환되거나 패닉을 일으키거나 가상 시계의 타임아웃으로 취소되면 뒤의 식이 남겼을 감사 기록이 없어야 한다. 보호 값을 보간한 프로그램은 모든 진입점에서 같은 위치의 `E_PHI`를 반환해야 한다. [실행기 회귀 시험](../../tests/g2/test_engines.py)
+Regression tests compare unit/coordinate formatting, Korean text, nested interpolation, NUL bytes, and audit-log escaping against independent expectations. A test interpolating 512 expressions verifies order and output bytes. If an earlier hole returns from the function, panics, or is cancelled by a virtual-clock timeout, no audit entry from later holes may appear. Programs interpolating protected values must emit `E_PHI` at the same location across all entry points. [Engine Regression Tests](../../tests/g2/test_engines.py)
 
-네이티브 실행 파일은 문자열 리터럴을 읽기 전용으로 보관하고, 동적으로 만든 문자열의 참조를 프레임·집합 값·태스크 인수에서 관리한다. 정상 반환, 패닉, 취소를 각각 같은 프로세스에서 20회 반복해 매회 실행 전후의 미해제 할당 수를 비교했다. 문자열만 사용하는 패닉 사례의 LLVM IR에서 참조 해제를 생략한 대조 실행은 첫 회에 실패했다. 원본은 같은 위치의 패닉을 20회 확인하며 통과했다. [네이티브 문자열 구현](../../compiler/prototype/native_text.cpp) · [할당 수 검사기](../../tests/g2/array_lifetime.cpp)
+Native binaries store string literals read-only and manage references to dynamically created strings across frames, aggregates, and task arguments. Normal return, panic, and cancellation were each repeated 20 times in the same process, comparing live allocations before and after each run. A control run omitting ref-release in LLVM IR for a string-only panic failed on the first iteration, whereas the original passed all 20 iterations confirming the same panic location. [Native String Implementation](../../compiler/prototype/native_text.cpp) · [Allocation Counter](../../tests/g2/array_lifetime.cpp)
 
 ```sh
 make -C compiler/prototype all sanitized-runtime
 python3 -IB tests/g2/test_engines.py compiler/prototype/build/salus --sanitize-native DualEngines.test_text_only_panic_releases_every_dynamic_string DualEngines.test_interpolation_resumes_a_hole_and_skips_later_holes_on_timeout
 ```
 
-MIR 변환·실행, 네이티브 문자열 런타임, LLVM 생성을 Claude Code `claude-opus-5-5`로 병렬 수행했다. 각 호출의 경과 시간은 순서대로 119.1초, 99.1초, 293.8초였다. CLI가 보고한 합계는 입력 1,089,878토큰(일반 60, 캐시 쓰기 124,967, 캐시 읽기 964,851), 출력 44,271토큰이다. 통합·코드 검토·시험은 별도로 수행했다. 문자열 회귀는 사전 등록된 G2 16건·24개 지점과 별도로 집계한다.
+Three parallel Claude Code `claude-opus-5-5` calls for MIR lowering/execution, native string runtime, and LLVM generation took 119.1s, 99.1s, and 293.8s, totaling 1,089,878 input tokens (60 standard, 124,967 cache write, 964,851 cache read) and 44,271 output tokens. Integration, code review, and testing were separate. String regressions are tracked separately from the preregistered 16 G2 cases and 24 points.
 
-## 프로젝트 검증과 G2 측정
+## Project Verification and G2 Measurement
 
-`.salproj`의 `verify`는 사용자가 선택한 테스트의 AST·MIR·네이티브 결과를 대조한다. 사전 등록된 16건·24개 지점의 하한은 `review/g2-coverage/measure.py`가 계획의 사례별 소스 위치와 관측값으로 계산한다. 두 결과를 인계할 때는 해당 명령, 기준 커밋과 네이티브 새니타이저 사용 여부를 함께 기록한다. [두 엔진의 측정 명령](../usage.md#단위-환산과-네이티브-메모리-검사-재현하기)
+`verify` in `.salproj` cross-checks AST, MIR, and native outputs of user-selected tests. Lower bounds for the preregistered 16 cases and 24 points are computed by `review/g2-coverage/measure.py` from per-case source locations and observations in the plan. When handing off either result, record the command, baseline commit, and whether native sanitizers were enabled. [Dual-Engine Measurement Commands](../usage.md#단위-환산과-네이티브-메모리-검사-재현하기)
 
-## 로컬 모듈을 연결한 프로그램의 파일별 적중
+## Per-File Hits in Programs Linking Local Modules
 
-여러 파일 프로그램의 `--trace-mir` 적중은 사전 등록한 16건·24개 지점에 넣지 않고 따로 확인한다. `measure.py`의 단일 파일 정규식과 사례, 보고서 형식은 그대로다. `review/g2-coverage/linked.py`는 `linked/`의 세 사례를 따옴표·역슬래시·콜론·공백·한글이 든 임시 디렉터리에 복사해 MIR VM과 네이티브 실행 파일에서 실행한다. 적중 줄마다 JSON을 엄격하게 읽고, 파일 번호가 연결 순서의 경로와 맞는지, 지점·경로·행·열과 출력·감사·태스크 사건의 순서가 기록한 기대값과 같은지 본다. 출력은 LF로만 줄을 나눈다. 임시 디렉터리 이름에는 `str.splitlines()`가 줄 끝으로 보는 U+0085·U+2028·U+2029도 넣는다. 네이티브 실행 파일은 소스 디렉터리를 옮긴 뒤 실행한다. 한 사례는 MIR VM과 네이티브 실행 파일을 모두 실제로 실행했을 때만 맞은 것으로 센다. 빌드가 성공을 보고했어도 실행 파일이 없거나 실행할 수 없으면, 또는 한 엔진의 기록이 빠졌거나 형식이 틀리면 출력 비교와 상관없이 실패다. `--sanitize-native`를 주면 세 사례의 네이티브 빌드가 ASan/UBSan 런타임(`make sanitized-runtime`)을 링크하며, 엔진 시험의 sanitizer 모드도 이 옵션으로 검사기를 실행한다. 모든 사례가 맞으면 `linked-match`와 종료 코드 0, 불일치는 1, 도구 오류는 2다.
+`--trace-mir` hits for multi-file programs are verified separately rather than included in the preregistered 16 cases and 24 points; `measure.py`'s single-file regex, cases, and report format remain unchanged. `review/g2-coverage/linked.py` copies the three cases in `linked/` into a temporary directory whose name contains quotes, backslashes, colons, spaces, and Hangul, and runs them on the MIR VM and native binary. Every hit line is parsed strictly as JSON, checking that file indices match linked-order paths and that points, paths, lines, columns, and output/audit/task event ordering match recorded expectations. Output is split strictly on LF, and temporary directory names also include U+0085, U+2028, and U+2029 (which `str.splitlines()` treats as line breaks). Native binaries are executed after moving the source directory. A case counts as matching only when both the MIR VM and native binary actually ran; if build reported success without producing an executable binary, or if either engine's record is missing or malformed, it fails regardless of output comparison. Passing `--sanitize-native` links all three native builds against the ASan/UBSan runtime (`make sanitized-runtime`), and sanitizer mode of engine tests invokes the checker with this option. Exit code 0 (`linked-match`) when all cases match, 1 on mismatch, 2 on tool error.
 
-| 사례 | 확인하는 동작 |
+| Case | Verified Behavior |
 |---|---|
-| `app` | 시작 소스(0)와 `ward/left.sal`(1)·`ward/right.sal`(3)의 5행 18열 덧셈은 파일로만 구별된다. left에서 만들어 right를 거쳐 app에서 해제한 값의 `mir.drop.normal`은 left의 생성 위치다. |
-| `unwind` | right의 `panic.assert` 뒤 left에서 만든 값의 `mir.drop.unwind`, 소멸자 본문의 `mir.return`, 패닉 파일의 진단 순서다. |
-| `tasks` | 스케줄러가 고른 기한·잠들기·취소·원자 쓰기는 `care/clock.sal`, 원자 읽기는 시작 소스다. `--explore-schedules`의 `linked.sources`와 파일 번호가 같다. |
+| `app` | Additions at line 5, col 18 in the entry source (0), `ward/left.sal` (1), and `ward/right.sal` (3) are distinguished solely by file. `mir.drop.normal` of a value created in left, passed through right, and dropped in app reports left's creation site. |
+| `unwind` | After `panic.assert` in right, verifies `mir.drop.unwind` of the value created in left, `mir.return` of the destructor body, and diagnostic order in the panicking file. |
+| `tasks` | Scheduler-selected deadline, sleep, cancel, and atomic store reside in `care/clock.sal`, while atomic load is in the entry source; file indices match `linked.sources` from `--explore-schedules`. |
 
-엔진 시험은 이 검사기가 소유 파일만 바꾼 소스(`left::make`↔`right::make`)와 import 순서를 바꾼 소스, 두 파일의 경로를 맞바꾼 기록, 빌드 성공만 보고하고 실행 파일을 만들지 않거나 실행할 수 없는 파일을 만든 컴파일러, 빠지거나 형식이 틀린 엔진 기록을 모두 실패로 보고하는지 확인한다. [검사기](../../review/g2-coverage/linked.py) · [엔진 시험](../../tests/g2/test_engines.py)
+Engine tests verify that this checker reports failures for sources swapping only the owning file (`left::make`↔`right::make`), sources swapping import order, records swapping two file paths, a compiler reporting build success without producing a runnable binary, and missing or malformed engine records. [Checker](../../review/g2-coverage/linked.py) · [Engine Tests](../../tests/g2/test_engines.py)
 
 ```sh
 python3 -IB review/g2-coverage/linked.py
 ```
 
-## 2026-11-24 QEMU의 Linux x86-64 재현
+## 2026-11-24 Linux x86-64 Reproduction on QEMU
 
-커밋 `c8640104d8873f548749dcfab9d6ea60feb6ac2f`의 Git 아카이브와 컨테이너의 추적 파일 447개를 바이트 단위로 대조했다. Apple Silicon의 Colima aarch64 VM에서 QEMU 7.0.0 사용자 모드로 Ubuntu 24.04.5 LTS `linux/amd64` 컨테이너를 실행했다. 컨테이너는 `Linux x86_64`를 보고했다. 도구는 GCC 13.3.0, Clang 18.1.3, Python 3.12.3, GNU Make 4.3이다. Salus는 GCC `-O1`과 2병렬, 일반 런타임은 Makefile 기본 `-O2`로 빌드했다. Salus가 낸 LLVM IR을 ELF로 컴파일하고 링크할 때는 Clang을 썼다.
+All 447 tracked files in the container were byte-compared against the Git archive of commit `c8640104d8873f548749dcfab9d6ea60feb6ac2f`. An Ubuntu 24.04.5 LTS `linux/amd64` container ran under QEMU 7.0.0 user mode inside a Colima aarch64 VM on Apple Silicon, reporting `Linux x86_64`. Tools: GCC 13.3.0, Clang 18.1.3, Python 3.12.3, GNU Make 4.3. Salus was built with GCC `-O1` (`-j2`), the regular runtime with the Makefile default `-O2`, and Clang compiled and linked Salus-emitted LLVM IR into ELFs.
 
-일반 빌드는 등록 사례 **16/16**, 관측 지점 하한 **24/24**를 충족했다. 단위 하네스의 두 시험도 통과했다. 여기에는 `TakeField`·`TakeElement`와 대여·복사 및 해제 순서를 확인하는 10개 행이 포함된다. 측정기 임시 디렉터리의 생성물을 보존해 Salus와 네이티브 실행 파일 14개를 `file`·`readelf -h`로 확인했다. 모두 ELF64 x86-64이며, 14개 해시를 16건의 JSON 관측에 연결했다. 채널·원자 연산의 두 스케줄 쌍은 각각 한 실행 파일을 공유한다. [측정기](../../review/g2-coverage/measure.py) · [단위 시험](../../tests/unit/frontend.cpp)
+The regular build satisfied **16/16** registered cases and **24/24** observation point lower bounds. Both unit harness tests also passed, including 10 rows checking `TakeField`/`TakeElement`, borrow/copy, and drop order. Preserving the measurer's temporary artifacts, `file` and `readelf -h` confirmed Salus and all 14 native binaries were ELF64 x86-64, linking all 14 hashes to the 16 JSON observations (each of the channel and atomic schedule pairs shares one binary). [Measurer](../../review/g2-coverage/measure.py) · [Unit Tests](../../tests/unit/frontend.cpp)
 
-| 산출물 | 실행 당시 SHA-256 |
+| Artifact | SHA-256 at Execution Time |
 |---|---|
 | `review/g2-coverage/plan.json` | `64a2f9ec1ab15fb4cea28c39f47e5d5ba83071c165a70e8a6bc11575eef63909` |
 | `compiler/prototype/build/salus` | `630874ff93f87099dc9e9bbda0b3ae68a742449a48cdce15ecba31f11be305fc` |
 | `libsalus_rt.a` | `897353643d52586f17b0eaed52b50f61b0d5a037ce6c038947f9a2432e2f9c1a` |
 | `timeout.out` | `45637cd106e56277b323fd380a14544f8ab4a74b8d6a9e315e38c64e99f2281e` |
-| 일반 측정 JSON | `058800470cb3af901d7afa3c5b63115bd6f891a1d5f4d1d547b9ef5d5d04aeee` |
-| GCC 계측 런타임 `libsalus_rt_sanitized.a` | `ded47cb92a9846769310a3197d3a3424c2ef6f0678c52073fb5f33a5c8e1bdcc` |
+| Regular measurement JSON | `058800470cb3af901d7afa3c5b63115bd6f891a1d5f4d1d547b9ef5d5d04aeee` |
+| GCC sanitized runtime `libsalus_rt_sanitized.a` | `ded47cb92a9846769310a3197d3a3424c2ef6f0678c52073fb5f33a5c8e1bdcc` |
 
-같은 버전의 소스와 도구를 준비한 컨테이너의 저장소 루트에서 실행한다. 원본 JSON에는 사례별 소스·실행 파일 해시와 두 엔진의 기록이 있다. 위 해시는 이 실행의 산출물에 해당한다. 독립 재실행에서도 소스 해시·관측·하한은 일치했고, 임시 경로가 내장된 네이티브 ELF 14개의 해시는 달라졌다. [측정 JSON](../../review/g2-coverage/evidence/c864010-linux-x86-64/normal.json) · [ELF 대조](../../review/g2-coverage/evidence/c864010-linux-x86-64/normal-elf.txt) · [단위 하네스 로그](../../review/g2-coverage/evidence/c864010-linux-x86-64/unit.txt) 사람 독립 검토와 정식 동결은 [G0 검토 자료](g0-review.md)의 절차를 따른다.
+Run from the repository root of a container prepared with the same source and tool versions. The raw JSON contains per-case source/binary hashes and both engines' records; the hashes above belong to that run's artifacts. In an independent re-run, source hashes, observations, and lower bounds matched, while hashes of the 14 native ELFs differed due to embedded temporary paths. [Measurement JSON](../../review/g2-coverage/evidence/c864010-linux-x86-64/normal.json) · [ELF Cross-Check](../../review/g2-coverage/evidence/c864010-linux-x86-64/normal-elf.txt) · [Unit Harness Log](../../review/g2-coverage/evidence/c864010-linux-x86-64/unit.txt) Independent human review and formal freeze follow the procedure in [G0 Review Materials](g0-review.md).
 
 ```sh
 make -C compiler/prototype -j2 CXX=g++ CXXFLAGS=-O1
@@ -300,28 +302,28 @@ file compiler/prototype/build/salus
 readelf -h compiler/prototype/build/salus
 ```
 
-기준판의 기본 Clang 계측 런타임 빌드는 `syntax.hpp`의 미완성 `PatternField` 형식 때문에 컴파일에 실패했다. `make -C compiler/prototype -j1 CXX=g++ CXXFLAGS=-O1 SALUS_RT_CXX=g++ sanitized-runtime`으로 계측 런타임을 만들고, 오브젝트 21개가 모두 GCC 13.3.0으로 생성됐음을 확인했다. 이어 `python3 -IB review/g2-coverage/measure.py --sanitize-native`를 새니타이저 기본 옵션으로 실행했다. 실행 파일은 생성됐지만 네이티브 16건 모두 종료 상태 `-9`로 최종 관측을 남기지 못했다. VM 커널이 메모리 부족으로 해당 프로세스를 종료했고, 이 실행에서는 0/16이 인정됐으며 하한 24개가 모두 미충족이다. 당시 VM 메모리는 3.8 GiB였고 스왑 없이 별도 컴파일이 진행 중이었다. [계측 시도 JSON](../../review/g2-coverage/evidence/c864010-linux-x86-64/sanitized.json) · [VM 커널 OOM 기록](../../review/g2-coverage/evidence/c864010-linux-x86-64/sanitized-oom.txt)
+On the baseline revision, the default Clang sanitized runtime build failed to compile due to an incomplete `PatternField` type in `syntax.hpp`. Building with `make -C compiler/prototype -j1 CXX=g++ CXXFLAGS=-O1 SALUS_RT_CXX=g++ sanitized-runtime` produced all 21 objects with GCC 13.3.0. Running `python3 -IB review/g2-coverage/measure.py --sanitize-native` with default sanitizer options generated binaries, but all 16 native runs terminated with status `-9` without final observations: the VM kernel killed the processes for out-of-memory (0/16 matched, all 24 lower bounds unmet; VM had 3.8 GiB RAM, no swap, and another compilation running concurrently). [Sanitized Attempt JSON](../../review/g2-coverage/evidence/c864010-linux-x86-64/sanitized.json) · [VM Kernel OOM Log](../../review/g2-coverage/evidence/c864010-linux-x86-64/sanitized-oom.txt)
 
-### 재귀 패턴 헤더 수정판
+### Recursive Pattern Header Fix Revision
 
-같은 Linux 환경의 별도 소스 트리에서 새 단위 검사가 기준판 Clang 18.1.3에서 실패하고, 재귀 `Pattern`에 대한 벡터 초기화 수정 뒤 통과했다. 단위 검사는 집합체 형태와 기본·중첩 패턴의 생성을 확인한다. 새 트리에서 `make -C compiler/prototype -j3 CXX=g++ CXXFLAGS=-O1 all sanitized-runtime`이 성공했고, 계측 런타임 오브젝트 21개는 모두 기본 Clang 18.1.3으로 빌드됐다. 일반 빌드의 두 엔진 측정은 16/16과 하한 24/24를 충족했고, 새 검사를 포함한 프런트엔드 하네스 3개 시험이 통과했다. [단위 하네스](../../tests/unit/test_frontend.py) · [검증한 변경 파일 해시](../../review/g2-coverage/evidence/pattern-header-fix-linux-x86-64/changed-source.sha256)
+In a separate source tree in the same Linux environment, a new unit test failed on baseline Clang 18.1.3 and passed after fixing vector initialization for recursive `Pattern` (checking aggregate shape and basic/nested pattern construction). On the fixed tree, `make -C compiler/prototype -j3 CXX=g++ CXXFLAGS=-O1 all sanitized-runtime` succeeded with all 21 sanitized runtime objects built by default Clang 18.1.3. Dual-engine measurement on the regular build satisfied 16/16 and 24/24, and all 3 frontend harness tests (including the new check) passed. [Unit Harness](../../tests/unit/test_frontend.py) · [Verified Changed-File Hashes](../../review/g2-coverage/evidence/pattern-header-fix-linux-x86-64/changed-source.sha256)
 
-다른 빌드가 끝나고 가용 메모리가 3519 MiB인 상태에서 기본 새니타이저 옵션으로 등록 사례 `argument-order`의 계측 x86-64 ELF를 단독 실행했다. 출력 없이 `-9`로 끝났고 컨테이너의 `oom_kill`은 32에서 33으로 늘었다. 수정판의 계측 실행은 이 사례에서 중단했다. [단독 실행 관측](../../review/g2-coverage/evidence/pattern-header-fix-linux-x86-64/sanitized-smoke.json)
+After other builds finished with 3519 MiB free RAM, running the sanitized x86-64 ELF of registered case `argument-order` standalone with default sanitizer options exited `-9` with no output and incremented the container's `oom_kill` counter from 32 to 33. Sanitized execution on the fixed revision stopped at this case. [Standalone Run Observation](../../review/g2-coverage/evidence/pattern-header-fix-linux-x86-64/sanitized-smoke.json)
 
-### 2026-12-10 Linux x86-64 CI 재검증 (이슈 #13, #19)
+### 2026-12-10 Linux x86-64 CI Re-Verification (Issues #13, #19)
 
-충분한 메모리(16,366,632 KiB)를 갖춘 GitHub Actions `ubuntu-latest` Linux x86-64 러너(`.github/workflows/linux-x86-64-g2.yml`, run `48285360398`)에서 커밋 `e6a359b73f98406d8c603bf03cc99f4c38480786`의 일반·계측 빌드를 동일 커밋으로 맞춰 전수 실행했다.
+On a GitHub Actions `ubuntu-latest` Linux x86-64 runner with ample memory (16,366,632 KiB; `.github/workflows/linux-x86-64-g2.yml`, run `48285360398`), both regular and sanitized builds were executed in full at the exact same commit `e6a359b73f98406d8c603bf03cc99f4c38480786`.
 
-| 항목 | 값 |
+| Item | Value |
 | --- | --- |
-| 기준 커밋 | `e6a359b73f98406d8c603bf03cc99f4c38480786` |
-| 호스트·커널·메모리 | `x86_64`, Linux `7.0.0-1020-azure`, `16366632 KiB` (~15.6 GiB) |
-| 컴파일러·Python | `Ubuntu clang version 21.1.8 (6ubuntu1)`, `Python 3.14.4` |
-| 새니타이저 옵션 | LLVM `-fsanitize=address` + 런타임 ASan/UBSan (`["address", "undefined"]`) |
-| 일반 ELF (`normal.json`) | `status=scalar-match`, `16/16` 사례 일치, `24/24` 관측 지점 하한 충족, `unmeasured=[]`, `floor_failures=[]` |
-| 계측 ELF (`sanitized.json`, `ANO-004`) | `status=scalar-match`, `16/16` 사례 일치, `24/24` 관측 지점 하한 충족, `unmeasured=[]`, `floor_failures=[]`, 새니타이저 오류 `0`건 |
-| 독립 UCUM 오라클 (`unit-oracle-398.json`, `#19`) | `status=pass`, `398/398` (`convert=88`, `dimension=302`, `precision=3`, `absolute-required=5`), `mir=398`, `native=398`, `failures=[]` |
-| 원자료 | [env.txt](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/env.txt) · [normal.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/normal.json) · [sanitized.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/sanitized.json) · [unit-oracle-398.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/unit-oracle-398.json) |
-| 계약 검증 시험 | `python3 -IB tests/g2/test_g2_evidence_contract.py -v` |
+| Baseline commit | `e6a359b73f98406d8c603bf03cc99f4c38480786` |
+| Host / kernel / memory | `x86_64`, Linux `7.0.0-1020-azure`, `16366632 KiB` (~15.6 GiB) |
+| Compiler / Python | `Ubuntu clang version 21.1.8 (6ubuntu1)`, `Python 3.14.4` |
+| Sanitizer options | LLVM `-fsanitize=address` + runtime ASan/UBSan (`["address", "undefined"]`) |
+| Regular ELF (`normal.json`) | `status=scalar-match`, `16/16` cases matched, `24/24` observation point lower bounds met, `unmeasured=[]`, `floor_failures=[]` |
+| Sanitized ELF (`sanitized.json`, `ANO-004`) | `status=scalar-match`, `16/16` cases matched, `24/24` observation point lower bounds met, `unmeasured=[]`, `floor_failures=[]`, `0` sanitizer errors |
+| Independent UCUM oracle (`unit-oracle-398.json`, `#19`) | `status=pass`, `398/398` (`convert=88`, `dimension=302`, `precision=3`, `absolute-required=5`), `mir=398`, `native=398`, `failures=[]` |
+| Raw evidence | [env.txt](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/env.txt) · [normal.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/normal.json) · [sanitized.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/sanitized.json) · [unit-oracle-398.json](../../review/g2-coverage/evidence/e6a359b-linux-x86-64/unit-oracle-398.json) |
+| Contract verification test | `python3 -IB tests/g2/test_g2_evidence_contract.py -v` |
 
-QEMU 3.5 GiB 컨테이너에서의 OOM 종료(`ANO-004`)는 충분한 메모리를 갖춘 정식 Linux x86-64 환경에서 재현되지 않았으며, 16건 전수(`argument-order`, `nested-call`, `branch-true`, `branch-false`, `drop-normal`, `div-zero`, `out-of-bounds`, `overflow-add`, `precondition`, `postcondition`, `unwind-assert`, `channel-ready`, `channel-suspend`, `timeout-cancel`, `atomic-before`, `atomic-after`)와 24개 관측 지점이 모두 통과했다.
+The OOM termination in the 3.5 GiB QEMU container (`ANO-004`) did not reproduce in a formal Linux x86-64 environment with sufficient memory; all 16 cases (`argument-order`, `nested-call`, `branch-true`, `branch-false`, `drop-normal`, `div-zero`, `out-of-bounds`, `overflow-add`, `precondition`, `postcondition`, `unwind-assert`, `channel-ready`, `channel-suspend`, `timeout-cancel`, `atomic-before`, `atomic-after`) and all 24 observation points passed.
