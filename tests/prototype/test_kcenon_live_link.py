@@ -35,7 +35,7 @@ def live_link_enabled(archive_name):
 
 
 def _deps_build_cmd(adapter_name):
-    cmd = [sys.executable, "-B", str(DEPS_TOOL), "--build", "--cached", "--adapter", adapter_name]
+    cmd = [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", adapter_name]
     if SANITIZERS_ENABLED:
         cmd.extend(["--sanitizers", "--build-dir", str(KCENON_BUILD_DIR)])
     return cmd
@@ -563,10 +563,19 @@ export fn main() -> i32 {
     if dicom::get_tag(aba_ds, "00100010") != "DOE^JOHN^Q^DR^JR" {
         return 35;
     }
-    // L-1 fail-closed check: escaped component separator (\S\) inside XPN must be rejected.
+    // L-1 fail-closed checks: escaped separator (\S\), PN group separator '=',
+    // and literal '^' inside an XPN component under custom MSH-2 ('!') must all be rejected.
     let esc_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M10|P|2.5\\rPID|1||P10||DOE\\\\S\\\\X^JOHN^Q^JR^DR\\rOBR|1||ACC-10|CT";
     if dicom::bridge_hl7_orm_to_mwl(esc_xpn_orm, aba_ds) == 0 {
         return 41;
+    }
+    let eq_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M11|P|2.5\\rPID|1||P11||DOE=X^JOHN\\rOBR|1||ACC-11|CT";
+    if dicom::bridge_hl7_orm_to_mwl(eq_xpn_orm, aba_ds) == 0 {
+        return 45;
+    }
+    let custom_sep_caret_orm: str = "MSH|!~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM!O01|M12|P|2.5\\rPID|1||P12||DOE^X!JOHN\\rOBR|1||ACC-12|CT";
+    if dicom::bridge_hl7_orm_to_mwl(custom_sep_caret_orm, aba_ds) == 0 {
+        return 46;
     }
     if dicom::free_dataset(aba_ds) != 0 {
         return 36;

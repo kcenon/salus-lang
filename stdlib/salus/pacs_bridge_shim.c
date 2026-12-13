@@ -980,7 +980,7 @@ static int extract_hl7_xpn_to_pn(const char* seg, int field_idx,
         }
         char ch = (decoded != 0) ? decoded : *p;
         if (comp_idx < 5) {
-            if (ch == '^') return -1;
+            if (ch == '^' || ch == '=') return -1;
             if (comp_lens[comp_idx] + 1 >= sizeof(comps[comp_idx])) return -1;
             comps[comp_idx][comp_lens[comp_idx]++] = ch;
             comps[comp_idx][comp_lens[comp_idx]] = '\0';

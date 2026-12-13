@@ -633,9 +633,10 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
                 std::string(parsed.value().get_value("PID.5.5")), // Prefix (XPN.5 -> PN.4)
                 std::string(parsed.value().get_value("PID.5.4")), // Suffix (XPN.4 -> PN.5)
             };
-            // Fail closed if any unescaped component contains '^' (would shift or exceed 5 DICOM PN components).
+            // Fail closed if any unescaped component contains '^' (component shift/>5 components)
+            // or '=' (DICOM PN alphabetic/ideographic/phonetic component group separator).
             for (const auto& c : comps) {
-                if (c.find('^') != std::string::npos) {
+                if (c.find('^') != std::string::npos || c.find('=') != std::string::npos) {
                     return SALUS_PACS_ERR_INVALID;
                 }
             }
