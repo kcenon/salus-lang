@@ -397,6 +397,111 @@ class BuildAutolinkTests(unittest.TestCase):
                 self.assertIn("main.sal", dump.stdout)
                 self.assertIn("helper.sal", dump.stdout)
 
+    def test_s3_build_default_output_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "hello_app.sal"
+            src.write_text('module hello_app;\nfn main() {\n    io::println("hello default build");\n}\n', encoding="utf-8")
+
+            built = subprocess.run(
+                [str(SALUS), "build", str(src)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built.returncode, 0, f"default build failed:\n{built.stderr}")
+            default_bin = tmp_path / "hello_app"
+            self.assertTrue(default_bin.is_file(), f"expected {default_bin} to exist")
+            ran = subprocess.run([str(default_bin)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertEqual(ran.stdout.strip(), "hello default build")
+
+            proj = tmp_path / "my_tool.salproj"
+            proj.write_text('entry "hello_app.sal";\n', encoding="utf-8")
+            built_proj = subprocess.run(
+                [str(SALUS), "build", str(proj)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built_proj.returncode, 0, f"project default build failed:\n{built_proj.stderr}")
+            proj_bin = tmp_path / "my_tool"
+            self.assertTrue(proj_bin.is_file(), f"expected {proj_bin} to exist")
+            ran_proj = subprocess.run([str(proj_bin)], capture_output=True, text=True)
+            self.assertEqual(ran_proj.returncode, 0, ran_proj.stderr)
+            self.assertEqual(ran_proj.stdout.strip(), "hello default build")
+
+    def test_s3_run_engine_native_args_exit_and_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            args_src = tmp_path / "cli_args.sal"
+            args_src.write_text(
+                'module cli_args;\n'
+                'import salus.env;\n'
+                'import salus.framing;\n'
+                'fn main() {\n'
+                '    let n: i32 = env::arg_count();\n'
+                '    io::println(n);\n'
+                '    if (n >= 2) {\n'
+                '        io::println(env::arg(0));\n'
+                '        io::println(env::arg(1));\n'
+                '    }\n'
+                '    io::println(framing::backend_name());\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            run1 = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(args_src), "--", "alpha", "beta"],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run1.returncode, 0, f"native run1 failed:\n{run1.stderr}")
+            self.assertEqual(run1.stdout.splitlines()[:3], ["2", "alpha", "beta"])
+            self.assertTrue(len(run1.stdout.splitlines()) == 4 and len(run1.stdout.splitlines()[3]) > 0)
+
+            cache_dir = tmp_path / ".salus-build" / "obj-cache"
+            mod_objs = list(cache_dir.glob("mod-*.o"))
+            shim_objs = list(cache_dir.glob("framing_shim-*.o"))
+            self.assertEqual(len(mod_objs), 1, f"expected 1 cached mod obj, got {mod_objs}")
+            self.assertEqual(len(shim_objs), 1, f"expected 1 cached shim obj, got {shim_objs}")
+            mod_mtime = mod_objs[0].stat().st_mtime_ns
+            shim_mtime = shim_objs[0].stat().st_mtime_ns
+
+            run2 = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(args_src), "--", "gamma", "delta"],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run2.returncode, 0, f"native run2 failed:\n{run2.stderr}")
+            self.assertEqual(run2.stdout.splitlines()[:3], ["2", "gamma", "delta"])
+            self.assertEqual(mod_objs[0].stat().st_mtime_ns, mod_mtime, "mod obj cache was not reused")
+            self.assertEqual(shim_objs[0].stat().st_mtime_ns, shim_mtime, "shim obj cache was not reused")
+
+            fail_src = tmp_path / "fail_exit.sal"
+            fail_src.write_text('module fail_exit;\nfn main() -> Result<i32, str> {\n    Err("boom")\n}\n', encoding="utf-8")
+            run_fail = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(fail_src)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run_fail.returncode, 1, f"expected exit 1, got {run_fail.returncode}: {run_fail.stderr}")
+
+            in_file = tmp_path / "in.txt"
+            in_file.write_text("from-file\n", encoding="utf-8")
+            reader_src = tmp_path / "reader.sal"
+            reader_src.write_text('module reader;\nfn main() {\n    io::println(io::read_line());\n}\n', encoding="utf-8")
+            run_in = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", "--input", str(in_file), str(reader_src)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run_in.returncode, 0, f"native --input failed:\n{run_in.stderr}")
+            self.assertEqual(run_in.stdout.strip(), "from-file")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

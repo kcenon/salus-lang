@@ -399,7 +399,7 @@ int new_project(int argc, char** argv) {
     return exit_ok;
 }
 
-enum class Action { Check, CheckLibrary, RunAst, RunMir, EmitLlvm, Build, Debug };
+enum class Action { Check, CheckLibrary, RunAst, RunMir, RunNative, EmitLlvm, Build, Debug };
 
 struct Command {
     Action action = Action::Check;
@@ -415,6 +415,7 @@ struct Command {
     std::string target_triple;
     std::string sysroot;
     std::vector<std::string> link_flags;
+    std::vector<std::string> program_args;
     salus::mir::BuildBackendOptions backend;
     bool backend_cli_set = false;
     bool explore = false;
@@ -715,6 +716,17 @@ int compile(const std::string& path, const std::string& source, const Command& c
             outcome = salus::mir::run(lower(false), std::cout, std::cerr,
                                       command.hits ? &std::cerr : nullptr, options);
             break;
+        case Action::RunNative: {
+            if (command.safety_class) enforce_safety_class(program, *command.safety_class);
+            const auto module = lower(false);
+            try {
+                return salus::mir::run_native_exec(module, path, driver, command.hits, options,
+                                                   command.program_args, command.input_file, command.backend);
+            } catch (const std::exception& e) {
+                std::cerr << "salus: " << e.what() << '\n';
+                return exit_usage;
+            }
+        }
         case Action::Debug:
             // 로더가 읽고 검사한 파일 묶음 그대로 디버깅한다. 시작 소스만 다시 파싱하지 않는다.
             salus::mir::debug(lower(true), program, files, command.editor, std::cout, std::cerr,
@@ -1663,6 +1675,7 @@ int main(int argc, char** argv) try {
                     if (option_end < 3) return usage_error("expected a source file before '--'");
                     std::vector<std::string> program_args;
                     for (int k = j + 1; k < argc; ++k) program_args.emplace_back(argv[k]);
+                    settings.program_args = program_args;
                     salus::live_io::set_program_args(std::move(program_args));
                     break;
                 }
@@ -1679,8 +1692,11 @@ int main(int argc, char** argv) try {
             const std::string_view arg = argv[i];
             if (arg == "--engine" && command == "run" && !engine_set && i + 1 < option_end - 1) {
                 const std::string_view engine = argv[++i];
-                if (engine != "ast" && engine != "mir") return usage_error("expected --engine ast or --engine mir");
-                settings.action = engine == "mir" ? Action::RunMir : Action::RunAst;
+                if (engine != "ast" && engine != "mir" && engine != "native")
+                    return usage_error("expected --engine ast, mir or native");
+                settings.action = engine == "mir"      ? Action::RunMir
+                                  : engine == "native" ? Action::RunNative
+                                                       : Action::RunAst;
                 engine_set = true;
             } else if (arg == "-o" && command == "build" && settings.output.empty() && i + 1 < option_end - 1) {
                 settings.output = argv[++i];
@@ -1788,7 +1804,10 @@ int main(int argc, char** argv) try {
         settings.debug_sources = protocol.has_value();
         if (settings.expected && !settings.schedule_path) return usage_error("--expect-replay requires --schedule-path");
         if (settings.action == Action::RunAst && settings.hits) return usage_error("--trace-mir requires a MIR backend");
-        if (settings.action == Action::Build && settings.output.empty()) return usage_error("build requires -o OUTPUT");
+        if (settings.action == Action::RunNative && settings.explore)
+            return usage_error("--explore-schedules requires ast or mir engine");
+        if (settings.action == Action::RunNative && settings.record)
+            return usage_error("--record requires ast or mir engine");
         if (settings.editor && !salus::mir::editor_channels_open())
             return usage_error("debug --editor requires a readable descriptor 3 and a writable descriptor 4");
     } else {
@@ -1796,12 +1815,24 @@ int main(int argc, char** argv) try {
     }
 
     const std::string target_arg = argv[option_end - 1];
-    if (command == "build" && salus::project::is_manifest(target_arg)) {
+    if ((command == "build" || settings.action == Action::RunNative) && salus::project::is_manifest(target_arg)) {
         const auto manifest = salus::project::load(target_arg);
         if (!settings.backend_cli_set && manifest.runtime_backend)
             settings.backend.backend = *manifest.runtime_backend;
         if (settings.backend.kcenon_adapters.empty() && manifest.kcenon_adapters)
             settings.backend.kcenon_adapters.push_back(*manifest.kcenon_adapters);
+    }
+    if (command == "build" && settings.output.empty()) {
+        std::string stem = std::filesystem::path(target_arg).stem().string();
+        if (stem.empty() || stem == "." || stem == "..") stem = "a.out";
+        const std::filesystem::path entry = entry_file(target_arg);
+        std::error_code ec;
+        const std::filesystem::path cand(stem);
+        if (cand == entry || (std::filesystem::exists(cand, ec) && std::filesystem::exists(entry, ec) &&
+                              std::filesystem::equivalent(cand, entry, ec))) {
+            stem += ".out";
+        }
+        settings.output = std::move(stem);
     }
     return compile_file(entry_file(target_arg), settings, argv[0]);
 } catch (const salus::project::LoadError& error) {

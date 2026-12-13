@@ -13,8 +13,13 @@
 namespace salus::mir {
 void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool,
                   const NativeRecording*, bool, const std::string&, const std::string&,
-                  const std::vector<std::string>&, const BuildBackendOptions&) {
+                  const std::vector<std::string>&, const BuildBackendOptions&, const std::string&) {
     throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
+}
+int run_native_exec(const Module&, const std::string&, const std::string&, bool, const RunOptions&,
+                    const std::vector<std::string>&, const std::optional<std::string>&,
+                    const BuildBackendOptions&) {
+    throw std::runtime_error("native run requires the POSIX Salus linker driver");
 }
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
     throw std::runtime_error("native tests require the POSIX Salus linker driver");
@@ -458,7 +463,8 @@ void build_native(const Module& module, const std::string& source, const std::st
                   const NativeRecording* recording, bool release,
                   const std::string& target_triple, const std::string& sysroot,
                   const std::vector<std::string>& link_flags,
-                  const BuildBackendOptions& backend) {
+                  const BuildBackendOptions& backend,
+                  const std::string& cache_dir_override) {
     if (release && (hits || sanitize_native))
         throw std::runtime_error("--release cannot be combined with --trace-mir or --sanitize-native");
     if (!target_triple.empty() && !is_valid_target_triple(target_triple))
@@ -497,8 +503,10 @@ void build_native(const Module& module, const std::string& source, const std::st
               release ? nullptr : recording, target_triple);
     const std::string ir_text = ir_buf.str();
     std::error_code cache_ec;
-    const fs::path mod_cache_dir =
-        (dest.has_parent_path() ? dest.parent_path() : fs::current_path(cache_ec)) / ".salus-build" / "obj-cache";
+    const fs::path obj_cache_dir = !cache_dir_override.empty()
+        ? fs::path(cache_dir_override)
+        : (dest.has_parent_path() ? dest.parent_path() : fs::current_path(cache_ec)) / ".salus-build" / "obj-cache";
+    const fs::path& mod_cache_dir = obj_cache_dir;
     const std::string mod_key_material =
         ir_text + "|" + target_triple + "|" + sysroot + "|" + (release ? "R" : "D") + "|" +
         (sanitize_native ? "S" : "N");
@@ -558,8 +566,7 @@ void build_native(const Module& module, const std::string& source, const std::st
             if (!fs::is_regular_file(shim_path, ec)) return;
             std::string openssl_prefix;
             if (needs_openssl) openssl_prefix = find_openssl_prefix();
-            const fs::path cache_dir =
-                (dest.has_parent_path() ? dest.parent_path() : fs::current_path(ec)) / ".salus-build" / "obj-cache";
+            const fs::path& cache_dir = obj_cache_dir;
             std::string key_material = std::string(shim_name) + "|" + target_triple + "|" + sysroot + "|" +
                                        (sanitize_native ? "1" : "0") + "|" + openssl_prefix;
             if (const auto src_bytes = cli::read_file(shim_path.string())) {
@@ -617,6 +624,50 @@ void build_native(const Module& module, const std::string& source, const std::st
     }
 #endif
     fs::rename(bin, dest);
+}
+
+int run_native_exec(const Module& module, const std::string& source, const std::string& driver,
+                    bool hits, const RunOptions& options,
+                    const std::vector<std::string>& program_args,
+                    const std::optional<std::string>& input_file,
+                    const BuildBackendOptions& backend) {
+    BuildDirectory tmp(fs::temp_directory_path());
+    const fs::path program = tmp.path / "program";
+    std::error_code ec;
+    const fs::path cwd = fs::current_path(ec);
+    const std::string cache_dir = ec ? std::string{} : (cwd / ".salus-build" / "obj-cache").string();
+    build_native(module, source, program.string(), driver, hits, options, false,
+                 nullptr, false, {}, {}, {}, backend, cache_dir);
+
+    std::vector<std::string> words;
+    words.push_back(program.string());
+    if (module.tasks && !program_args.empty()) {
+        words.emplace_back("--");
+    }
+    for (const auto& a : program_args) words.push_back(a);
+    std::vector<char*> argv;
+    argv.reserve(words.size() + 1);
+    for (std::string& w : words) argv.push_back(w.data());
+    argv.push_back(nullptr);
+
+    FileActions files;
+    posix_spawn_file_actions_t* actions_ptr = nullptr;
+    if (input_file) {
+        check_spawn(posix_spawn_file_actions_addopen(&files.actions, STDIN_FILENO, input_file->c_str(), O_RDONLY, 0),
+                    "opening native run input file");
+        actions_ptr = &files.actions;
+    }
+
+    pid_t pid = 0;
+    check_spawn(posix_spawn(&pid, words[0].c_str(), actions_ptr, nullptr, argv.data(), environ),
+                "starting native executable");
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for native executable");
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
 }
 
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
