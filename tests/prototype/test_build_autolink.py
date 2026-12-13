@@ -550,6 +550,17 @@ class BuildAutolinkTests(unittest.TestCase):
             self.assertEqual(run_in.returncode, 0, f"native --input failed:\n{run_in.stderr}")
             self.assertEqual(run_in.stdout.strip(), "from-file")
 
+            # Default build output must refuse to overwrite an existing directory.
+            (tmp_path / "reader").mkdir()
+            dir_clash = subprocess.run(
+                [str(SALUS), "build", str(reader_src)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(dir_clash.returncode, 2, f"expected usage error on dir clash:\n{dir_clash.stderr}")
+            self.assertIn("existing directory", dir_clash.stderr)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
