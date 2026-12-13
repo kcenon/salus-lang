@@ -518,7 +518,15 @@ std::string type_text(const Type& t) {
         const auto& structure = *t.structure;
         std::string spelling = prefix + (structure.module.empty() ? structure.decl->name
                                        : structure.module + "::" + structure.decl->name);
-        if (structure.type_argument) spelling += "<" + payload_spelling(*structure.type_argument) + ">";
+        if (structure.type_argument) {
+            spelling += "<";
+            const auto args = structure.all_type_arguments();
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (i) spelling += ", ";
+                spelling += payload_spelling(args[i]);
+            }
+            spelling += ">";
+        }
         return spelling;
     }
     case Kind::Channel:
@@ -619,11 +627,18 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     if (is_shared_structure_parameter(raw))
         fail(pos, "E_TYPE", "a shared structure reference is only allowed as a function or method parameter");
     const std::string s = compact(raw);
-    if (binding && s == binding->parameter) return binding->argument;
+    if (binding) {
+        if (const Type* bound = binding->find(s)) return *bound;
+    }
     const std::string name = raw.find('<') != raw.npos || raw.starts_with('(') ? std::string(raw) : s;
     if (const StructInfo* info = named(name, pos, TypeLookup::Ordinary)) {
-        if (info->decl->type_parameter && !info->type_argument)
-            fail(pos, "E_TYPE", "generic struct `" + name + "` requires one type argument");
+        if (info->decl->type_parameter && !info->type_argument) {
+            const std::size_t need = info->decl->all_type_parameters().size();
+            fail(pos, "E_TYPE",
+                 "generic struct `" + name + "` requires " +
+                     (need == 1 ? std::string("one type argument")
+                                : std::to_string(need) + " type arguments"));
+        }
         return struct_type(*info);
     }
     if (s.empty() || s == "void") {

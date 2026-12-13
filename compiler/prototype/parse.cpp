@@ -1150,10 +1150,21 @@ private:
             if (!associated) syntax_error(cur_.pos, "a generic struct must be declared at module scope");
             mark(formatting::Role::GenericOpen);
             advance();
-            const Position parameter = cur_.pos;
-            structure.type_parameter = FieldName{parameter, expect_name("a struct type parameter")};
-            skip_trailing_comma();
-            expect_close_angle("to close the single struct type parameter");
+            const Position first_pos = cur_.pos;
+            structure.type_parameter = FieldName{first_pos, expect_name("a struct type parameter")};
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                const Position next_pos = cur_.pos;
+                FieldName extra{next_pos, expect_name("a struct type parameter")};
+                if (extra.name == structure.type_parameter->name ||
+                    std::ranges::any_of(structure.extra_type_parameters,
+                                        [&](const FieldName& p) { return p.name == extra.name; })) {
+                    syntax_error(next_pos, "duplicate struct type parameter '" + extra.name + "'");
+                }
+                structure.extra_type_parameters.push_back(std::move(extra));
+            }
+            expect_close_angle("to close the struct type parameter list");
         }
         if (is_punct(";")) {  // 표지 구조체
             structure.marker = true;
@@ -1197,6 +1208,8 @@ private:
                     if (function.is_async)
                         syntax_error(cur_.pos, "a generic struct method must be synchronous in this prototype");
                     function.type_parameter = structure.type_parameter;
+                    function.extra_type_parameters = structure.extra_type_parameters;
+                    function.extra_type_bounds.assign(structure.extra_type_parameters.size(), std::nullopt);
                     function.uses_receiver_type_parameter = true;
                 }
                 if (function.is_async) advance();
@@ -1371,10 +1384,30 @@ private:
                 const Position bound = cur_.pos;
                 function.type_bound = FieldName{bound, expect_name("a function type bound")};
             }
-            skip_trailing_comma();
-            expect_close_angle("after the single function type parameter");
-            if (!function.associated_type.empty() && function.type_parameter->name == function.associated_type)
-                syntax_error(opening, "the type parameter cannot shadow the receiver type");
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                const Position next_pos = cur_.pos;
+                FieldName extra{next_pos, expect_name("a function type parameter")};
+                if (extra.name == function.type_parameter->name ||
+                    std::ranges::any_of(function.extra_type_parameters,
+                                        [&](const FieldName& p) { return p.name == extra.name; })) {
+                    syntax_error(next_pos, "duplicate function type parameter '" + extra.name + "'");
+                }
+                std::optional<FieldName> extra_bound;
+                if (is_punct(":")) {
+                    advance();
+                    const Position bpos = cur_.pos;
+                    extra_bound = FieldName{bpos, expect_name("a function type bound")};
+                }
+                function.extra_type_parameters.push_back(std::move(extra));
+                function.extra_type_bounds.push_back(std::move(extra_bound));
+            }
+            expect_close_angle("after the function type parameter list");
+            for (const auto& tp : function.all_type_parameters()) {
+                if (!function.associated_type.empty() && tp.name == function.associated_type)
+                    syntax_error(opening, "the type parameter cannot shadow the receiver type");
+            }
         }
 
         expect_punct("(", "to open the parameter list");
@@ -1398,8 +1431,15 @@ private:
                     name_at(param.pos);
                     param.name = "self";
                     param.type = {param.pos, prefix + function.associated_type};
-                    if (function.uses_receiver_type_parameter)
-                        param.type.name += "<" + function.type_parameter->name + ">";
+                    if (function.uses_receiver_type_parameter) {
+                        param.type.name += "<";
+                        const auto tps = function.all_type_parameters();
+                        for (std::size_t idx = 0; idx < tps.size(); ++idx) {
+                            if (idx) param.type.name += ", ";
+                            param.type.name += tps[idx].name;
+                        }
+                        param.type.name += ">";
+                    }
                     advance();
                     if (is_punct("=")) syntax_error(cur_.pos, "a method receiver cannot have a default value");
                 } else {
@@ -2065,8 +2105,12 @@ private:
             const auto argument = type.name == "Kcd" && cur_.kind == Tok::Number
                 ? expect_kcd_edition() : parse_type().name;
             type.name += "<" + argument;
-            skip_trailing_comma();
-            expect_close_angle("to close the single struct type argument");
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                type.name += "," + parse_type().name;
+            }
+            expect_close_angle("to close the generic type arguments");
             type.name += ">";
         }
     }
@@ -2961,18 +3005,24 @@ private:
         }
         std::string member = expect_name("a field or method name after '.'");
         std::optional<TypeRef> type_argument;
+        std::vector<TypeRef> extra_type_arguments;
         if (is_punct("::")) {
             advance();
             const DepthGuard generic(*this, cur_.pos);
             expect_punct("<", "after '::' in an explicit method type argument");
             type_argument = parse_type();
-            skip_trailing_comma();
-            expect_close_angle("after the single method type argument");
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                extra_type_arguments.push_back(parse_type());
+            }
+            expect_close_angle("after the method type argument list");
         }
         const bool call = type_argument || is_punct("(");
         Expr access = make_node(call ? Expr::Kind::Method : Expr::Kind::Field, pos, std::move(member));
         access.args.push_back(std::move(receiver));
         access.method_type_argument = std::move(type_argument);
+        access.extra_method_type_arguments = std::move(extra_type_arguments);
         if (call) parse_arguments(access);
         seal(access);
         return access;
@@ -3273,12 +3323,18 @@ private:
                 if (spatial && last_segment == "Affine") {
                     expect_punct(",", "between the Affine frame arguments");
                     generics += "," + expect_frame();
+                } else if (!spatial) {
+                    while (is_punct(",")) {
+                        advance();
+                        if (is_punct(">") || is_punct(">>")) break;
+                        generics += "," + parse_type().name;
+                    }
                 }
                 skip_trailing_comma();
                 expect_close_angle("to close the generic arguments");
                 path += "::<" + generics + ">";
                 if (structure_literal) {
-                    if (!is_punct("{")) invalid();
+                    if (!is_punct("{") && !is_punct("(")) invalid();
                     break;
                 }
                 generic = true;

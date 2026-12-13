@@ -433,6 +433,20 @@ Type Checker::check_call(const Expr& e, const Scope& scope, bool want_i32, const
             info.type = affine_type(from, to);
             return record(e, std::move(info));
         }
+        if (rest.empty() && !params.empty()) {
+            if (const Function* imported = module_callee(e, base, owner)) {
+                if (imported->type_parameter) {
+                    const Function& target = specialize_explicit_free(*imported, params, e.pos);
+                    return check_user_call(e, target, path, scope);
+                }
+            }
+            const auto gen_it = analysis_.functions.find(scoped_name(e.pos.file, base));
+            if (gen_it != analysis_.functions.end() && gen_it->second->associated_type.empty() &&
+                gen_it->second->type_parameter) {
+                const Function& target = specialize_explicit_free(*gen_it->second, params, e.pos);
+                return check_user_call(e, target, path, scope);
+            }
+        }
         fail(e.pos, "E_NAME",
              "unknown function `" + path +
                  "`; available generic builtins are Phi::<str>::new, Point3::<Frame>::new and "
@@ -1146,8 +1160,8 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         if (selected->type_parameter && in_cell_)
             fail(e.pos, "E_TYPE", "call a generic method from a function in the loaded module");
         const Function& method = selected->type_bound ? specialize_callback_method(*selected, e, scope) :
-            selected->uses_receiver_type_parameter ? specialize_method(*selected, *target_type.structure->type_argument, e.pos) :
-            e.method_type_argument ? specialize_explicit_method(*selected, *e.method_type_argument, e.pos) : *selected;
+            selected->uses_receiver_type_parameter ? specialize_method(*selected, target_type.structure->all_type_arguments(), e.pos) :
+            e.method_type_argument ? specialize_explicit_method(*selected, *e.method_type_argument, e.extra_method_type_arguments, e.pos) : *selected;
         if (decl.pos.file != e.pos.file)
             require_imported_signature(method, e.pos, "." + name);
         if (shared_owner && (!method.borrowed_receiver() || method.mutable_receiver()))

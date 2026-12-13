@@ -4050,7 +4050,7 @@ struct Echo {
         for fragment, code, message in (
             ("let n = echo.echo(9);", "E_TYPE", "requires an explicit type argument"),
             ("let n = echo.plain::<i32>();", "E_TYPE", "does not take a type argument"),
-            ("let n = echo.echo::<i32, bool>(9);", "E_SYNTAX", "single method type argument"),
+            ("let n = echo.echo::<i32, bool>(9);", "E_TYPE", "expects 1 type argument(s), got 2"),
             ("let n = echo.echo::<i32>(true);", "E_TYPE", "expects i32"),
             ("struct Echo; let other = Echo {}; let n = other.echo::<i32>(9);", "E_NAME", "has no generic method"),
             ("let n = echo.fixed::<String>(1);", "E_TYPE", "must reuse the same type argument"),

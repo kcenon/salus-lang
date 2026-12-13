@@ -166,9 +166,9 @@ PARSER_CASES = (
          "compiler/prototype/parse.cpp:1186", "module m;\nstruct i64 { x: i32; }\nfn main() {}\n",
          (1, "", "$SRC:2:8: [E_SYNTAX] 'i64' names a primitive type and cannot be used as a struct name; "
                  "choose another name\n")),
-    Case("E_SYNTAX-generic-struct", "제네릭 구조체는 타입 매개변수 하나를 받는다",
-         "compiler/prototype/parse.cpp:1351", "module m;\nstruct Box<T,U> { x: T; }\nfn main() {}\n",
-         (1, "", "$SRC:2:14: [E_SYNTAX] expected '>' to close the single struct type parameter, found identifier 'U'\n")),
+    Case("E_SYNTAX-generic-struct", "제네릭 구조체의 타입 매개변수 목록은 쉼표로 구분하고 '>'로 닫는다",
+         "compiler/prototype/parse.cpp:1150", "module m;\nstruct Box<T U> { x: T; }\nfn main() {}\n",
+         (1, "", "$SRC:2:14: [E_SYNTAX] expected '>' to close the struct type parameter list, found identifier 'U'\n")),
     Case("E_SYNTAX-tuple-struct", "튜플 구조체는 문법 초안에 있지만 시제품은 이름 있는 필드를 요구한다",
          "spec/grammar.ebnf (struct_decl 튜플 구조체); compiler/prototype/parse.cpp:1199",
          "module m;\nstruct Dose(f64);\nfn main() {}\n",
@@ -280,8 +280,8 @@ PARSER_CASES = (
          "compiler/prototype/parse.cpp:2590",
          "module m;\nasync fn main() { task::scope(async |s| -> i32 { 1 }).await; }\n",
          (1, "", "$SRC:2:41: [E_SYNTAX] the task::scope body must return void\n")),
-    Case("E_SYNTAX-generic-call", "제네릭 인자는 Vec, Arc, Point3, Affine에 쓴다",
-         "compiler/prototype/parse.cpp:2516", in_main("let x = f::<i32>(1);"),
+    Case("E_SYNTAX-generic-call", "제네릭 인자 경로는 호출이나 구조체 리터럴이 뒤따라야 한다",
+         "compiler/prototype/parse.cpp:3327", in_main("let x = f::<i32>;"),
          (1, "", "$SRC:3:12: [E_SYNTAX] generic arguments are only supported as Vec::<T>, Arc::<T>, Point3::<Frame> and "
                  "Affine::<Ras,Lps>\n")),
     Case("E_SYNTAX-missing-semicolon", "let 뒤 ';' 누락은 다음 줄의 토큰을 가리킨다",

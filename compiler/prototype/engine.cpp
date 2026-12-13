@@ -99,7 +99,12 @@ struct CellMetadata {
             return true;
         if (leaf.structure == marker) return true;
         if (leaf.kind != Kind::Struct) return false;
-        if (leaf.structure->type_argument) return keeps_marker(*leaf.structure->type_argument, marker);
+        if (leaf.structure->type_argument) {
+            for (const auto& arg : leaf.structure->all_type_arguments()) {
+                if (keeps_marker(arg, marker)) return true;
+            }
+            return false;
+        }
         if (leaf.structure->vector_element) return keeps_marker(*leaf.structure->vector_element, marker);
         if (leaf.structure->tuple)
             return std::ranges::any_of(leaf.structure->fields, [&](const Type& field) { return keeps_marker(field, marker); });
@@ -458,7 +463,15 @@ std::string detail::type_identity(const Type& type) {
         if (structure.arc) return "Arc<" + type_identity(structure.fields.front()) + ">";
         if (structure.coordinate_marker) return "struct:" + structure.coordinate_marker->qualified_name;
         const auto nominal = "nominal:" + scoped_name(structure.decl->pos.file, structure.decl->name);
-        return structure.type_argument ? nominal + "<" + type_identity(*structure.type_argument) + ">" : nominal;
+        if (!structure.type_argument) return nominal;
+        std::string out = nominal + "<";
+        const auto args = structure.all_type_arguments();
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (i) out += ",";
+            out += type_identity(args[i]);
+        }
+        out += ">";
+        return out;
     }
     if (type.kind == Kind::Point && type.frame.marker)
         return "Point3<" + type.frame.marker->qualified_name + ">";

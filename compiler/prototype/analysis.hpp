@@ -122,7 +122,15 @@ struct StructInfo : FieldLayout {
     bool arc = false; // 감춘 fields[0]은 공유 상자의 페이로드다.
     const ClosureInfo* owned_future = nullptr;
     std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
-    std::optional<Type> type_argument; // 사용자 제네릭 구조체의 구체 타입 인자다.
+    std::optional<Type> type_argument; // 사용자 제네릭 구조체의 첫 번째 구체 타입 인자다.
+    std::vector<Type> extra_type_arguments{};
+
+    std::vector<Type> all_type_arguments() const {
+        std::vector<Type> out;
+        if (type_argument) out.push_back(*type_argument);
+        out.insert(out.end(), extra_type_arguments.begin(), extra_type_arguments.end());
+        return out;
+    }
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
@@ -290,11 +298,20 @@ struct GenericEnumHash {
 struct MethodTypeBinding {
     std::string parameter;
     Type argument;
+    std::vector<std::pair<std::string, Type>> extra{};
+
+    const Type* find(std::string_view name) const {
+        if (name == parameter) return &argument;
+        for (const auto& [k, v] : extra) {
+            if (k == name) return &v;
+        }
+        return nullptr;
+    }
 };
 
 struct MethodInstance {
     const Function* origin;
-    GenericEnumKey key;
+    std::vector<GenericEnumKey> key;
     MethodTypeBinding binding;
     Function body;
     bool checking = true;
@@ -311,7 +328,7 @@ struct Analysis {
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> explicit_results;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> options;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> arcs;
-    std::unordered_map<const Structure*, std::unordered_map<GenericEnumKey, StructInfo, GenericEnumHash>>
+    std::unordered_map<const Structure*, std::unordered_map<std::vector<GenericEnumKey>, StructInfo, TupleHash>>
         structure_instances;
     std::unordered_map<std::vector<GenericEnumKey>, SyntheticStructure, TupleHash> tuples;
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;

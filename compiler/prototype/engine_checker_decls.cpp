@@ -726,12 +726,45 @@ const StructInfo& Checker::arc_type(const Type& payload, Position pos) const {
     return arc.info;
 }
 
-const StructInfo& Checker::structure_instance(const StructInfo& origin, Type argument, Position pos) const {
-    if (!storable_option_payload(argument))
-        fail(pos, "E_TYPE", "a struct type argument must be a storable value type");
+static std::vector<std::string_view> split_top_level_type_args(std::string_view text) {
+    std::vector<std::string_view> parts;
+    int depth = 0;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '<' || c == '(' || c == '[') ++depth;
+        else if (c == '>' || c == ')' || c == ']') --depth;
+        else if (c == ',' && depth == 0) {
+            parts.push_back(text.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    parts.push_back(text.substr(start));
+    return parts;
+}
+
+static MethodTypeBinding make_type_binding(const std::vector<FieldName>& params, const std::vector<Type>& arguments) {
+    MethodTypeBinding binding{params[0].name, arguments[0], {}};
+    for (std::size_t i = 1; i < params.size() && i < arguments.size(); ++i) {
+        binding.extra.emplace_back(params[i].name, arguments[i]);
+    }
+    return binding;
+}
+
+const StructInfo& Checker::structure_instance(const StructInfo& origin, std::vector<Type> arguments, Position pos) const {
     const Structure& decl = *origin.decl;
+    const auto params = decl.all_type_parameters();
+    if (arguments.size() != params.size()) {
+        fail(pos, "E_TYPE",
+             "generic struct `" + decl.name + "` expects " + std::to_string(params.size()) +
+                 " type argument(s), got " + std::to_string(arguments.size()));
+    }
+    for (const auto& argument : arguments) {
+        if (!storable_option_payload(argument))
+            fail(pos, "E_TYPE", "a struct type argument must be a storable value type");
+    }
     auto& instances = analysis_.structure_instances[&decl];
-    auto key = generic_enum_key(argument);
+    auto key = generic_args_key(arguments);
     if (auto found = instances.find(key); found != instances.end()) {
         if (structures_collected_ && active_structure_instances_.empty()) resolve_layout(found->second, 0);
         return found->second;
@@ -743,10 +776,11 @@ const StructInfo& Checker::structure_instance(const StructInfo& origin, Type arg
     StructInfo info;
     info.decl = &decl;
     info.module = origin.module;
-    info.type_argument = argument;
+    info.type_argument = arguments[0];
+    for (std::size_t i = 1; i < arguments.size(); ++i) info.extra_type_arguments.push_back(arguments[i]);
     active_structure_instances_.insert(&decl);
     try {
-        const MethodTypeBinding binding{decl.type_parameter->name, std::move(argument)};
+        const MethodTypeBinding binding = make_type_binding(params, arguments);
         const StructureFieldContext fields(*this, binding);
         collect_fields(info, decl.fields, decl.name);
     } catch (...) {
@@ -779,7 +813,13 @@ const StructInfo* Checker::nominal(const std::string& path, Position pos, TypeLo
         if (!origin) return nullptr;
         if (!origin->decl->type_parameter)
             fail(pos, "E_TYPE", "type `" + base + "` does not take a type argument");
-        return &structure_instance(*origin, scoped_type(std::string_view(path).substr(open + 1, path.size() - open - 2), pos), pos);
+        const auto raw_args = split_top_level_type_args(std::string_view(path).substr(open + 1, path.size() - open - 2));
+        std::vector<Type> resolved_args;
+        resolved_args.reserve(raw_args.size());
+        for (const auto raw_arg : raw_args) {
+            resolved_args.push_back(scoped_type(raw_arg, pos));
+        }
+        return &structure_instance(*origin, std::move(resolved_args), pos);
     }
     const auto sep = path.find("::");
     if (sep == std::string::npos) {
@@ -850,7 +890,9 @@ void Checker::require_visible(const Type& type, Position at, const std::string& 
         require_visible(structure->fields.front(), at, what);
         return;
     }
-    if (structure && structure->type_argument) require_visible(*structure->type_argument, at, what);
+    if (structure && structure->type_argument) {
+        for (const auto& arg : structure->all_type_arguments()) require_visible(arg, at, what);
+    }
     if (leaf.kind == Kind::Point && leaf.frame.marker) {
         const CoordinateMarker& marker = *leaf.frame.marker;
         if (marker.local) {
@@ -909,7 +951,7 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
                 } else if (is_option(leaf)) {
                     resolve_layout(analysis_.options.at(generic_enum_key(option_payload(child))).info, nesting + 1);
                 } else if (child.type_argument) {
-                    resolve_layout(analysis_.structure_instances.at(child.decl).at(generic_enum_key(*child.type_argument)), nesting + 1);
+                    resolve_layout(analysis_.structure_instances.at(child.decl).at(generic_args_key(child.all_type_arguments())), nesting + 1);
                 } else {
                     const Structure& decl = *child.decl;
                     resolve_layout(analysis_.structures.at(scoped_name(decl.pos.file, decl.name)), nesting + 1);
@@ -1009,11 +1051,13 @@ void Checker::collect_structures() {
     for (const Structure& decl : program_.structures) {
         StructInfo& info = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
         if (decl.type_parameter) {
-            require_user_structure_name(decl.type_parameter->name, decl.type_parameter->pos);
             static const std::unordered_set<std::string_view> reserved = {
                 "_", "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec", "Error"};
-            if (reserved.contains(decl.type_parameter->name))
-                fail(decl.type_parameter->pos, "E_NAME", "choose a struct type parameter distinct from built-in types");
+            for (const auto& tp : decl.all_type_parameters()) {
+                require_user_structure_name(tp.name, tp.pos);
+                if (reserved.contains(tp.name))
+                    fail(tp.pos, "E_NAME", "choose a struct type parameter distinct from built-in types");
+            }
             continue;
         }
         if (decl.range_type) info.bounded_range = resolve_bounded_range(*decl.range_type);
@@ -1117,21 +1161,23 @@ void Checker::collect_signatures() {
                 "_", "void", "i32", "i64", "u8", "u16", "u32", "f64", "bool", "str", "String",
                 "PatientId", "Phi", "Range", "Cell", "Channel", "AtomicI32", "Point3", "Affine",
                 "Vec", "Arc", "Result", "Option", "Error"};
-            if (reserved.contains(fn.type_parameter->name) || is_live_handle_name(fn.type_parameter->name))
-                fail(fn.type_parameter->pos, "E_NAME", "choose a method type parameter distinct from built-in types");
+            const auto tps = fn.all_type_parameters();
+            const auto bounds = fn.all_type_bounds();
+            for (const auto& tp : tps) {
+                if (reserved.contains(tp.name) || is_live_handle_name(tp.name))
+                    fail(tp.pos, "E_NAME", "choose a method type parameter distinct from built-in types");
+            }
             if (fn.associated_type.empty()) {
-                const bool is_quantity = fn.type_bound && fn.type_bound->name == "Quantity";
-                const bool is_concept = fn.type_bound &&
-                    analysis_.concepts.contains(scoped_name(fn.pos.file, fn.type_bound->name));
-                if (!fn.type_bound || (!is_quantity && !is_concept))
-                    fail(fn.type_bound ? fn.type_bound->pos : fn.type_parameter->pos, "E_TYPE",
-                         "free generic functions require a `Quantity` or declared concept bound");
-                const std::string& tp = fn.type_parameter->name;
-                if (std::ranges::none_of(fn.params, [&](const Parameter& parameter) {
-                        return parameter.type.name == tp || parameter.type.name == "&" + tp;
-                    }))
-                    fail(fn.type_parameter->pos, "E_TYPE",
-                         "a generic function requires at least one parameter of type `" + tp + "` or `&" + tp + "`");
+                for (std::size_t idx = 0; idx < tps.size(); ++idx) {
+                    const auto& bound = idx < bounds.size() ? bounds[idx] : std::nullopt;
+                    if (bound) {
+                        const bool is_quantity = bound->name == "Quantity";
+                        const bool is_concept = analysis_.concepts.contains(scoped_name(fn.pos.file, bound->name));
+                        if (!is_quantity && !is_concept)
+                            fail(bound->pos, "E_TYPE",
+                                 "unknown type bound `" + bound->name + "`; expected `Quantity` or a declared concept");
+                    }
+                }
             } else if (fn.type_bound) {
                 if (fn.type_bound->name != "Fn")
                     fail(fn.type_bound->pos, "E_TYPE", "only the reusable Fn callback bound is supported");
@@ -1782,17 +1828,20 @@ const Function* Checker::receiver_method(const Type& type, const std::string& na
     return member->second;
 }
 
-const Function& Checker::specialize_method(const Function& declaration, Type argument, Position call,
+const Function& Checker::specialize_method(const Function& declaration, std::vector<Type> arguments, Position call,
                                       bool definition_probe) {
-    const auto key = generic_enum_key(argument);
+    const auto tps = declaration.all_type_parameters();
+    if (arguments.size() != tps.size()) {
+        fail(call, "E_TYPE",
+             "generic function `" + declaration.name + "` expects " + std::to_string(tps.size()) +
+                 " type argument(s), got " + std::to_string(arguments.size()));
+    }
+    const auto key = generic_args_key(arguments);
     const MethodInstance* same = nullptr;
     for (const auto& existing : analysis_.method_instances) {
         if (existing->origin != &declaration) continue;
         if (existing->key == key) same = existing.get();
         else if (existing->checking) {
-            // 시험 대상이 다른 타입 인자로 자기 자신을 다시 특수화하려 했다. 명시 타입 인자 없이 수신자의
-            // 구체 타입으로도 일어나므로(`Node::<i32> { … }.count()`), 문장의 낱말로는 가를 수 없다.
-            // 시험 타입에 따라 갈리는 실패라 남의 실패처럼 판정하지 않는다.
             if (probe_root_ && &declaration == probe_root_) probe_foreign_failure_ = true;
             fail(call, "E_TYPE", "recursive method specialization must reuse the same type argument");
         }
@@ -1802,10 +1851,14 @@ const Function& Checker::specialize_method(const Function& declaration, Type arg
         return same->body;
     }
     auto& instance = *analysis_.method_instances.emplace_back(std::make_unique<MethodInstance>(
-        MethodInstance{&declaration, key, {declaration.type_parameter->name, argument}, declaration}));
+        MethodInstance{&declaration, key, make_type_binding(tps, arguments), declaration}));
     auto& fn = instance.body;
-    // 정의 지점 검사의 시험 특수화는 진단에 시험 타입 대신 선언의 타입 매개변수 이름을 쓴다.
-    fn.name += "::<" + (definition_probe ? declaration.type_parameter->name : type_identity(argument)) + ">";
+    std::string suffix;
+    for (std::size_t i = 0; i < tps.size(); ++i) {
+        if (i) suffix += ",";
+        suffix += definition_probe ? tps[i].name : type_identity(arguments[i]);
+    }
+    fn.name += "::<" + suffix + ">";
     fn.local = true; // 특수화는 MIR 호출자의 소스 판에 함께 고정한다.
     bind_method_tree(fn, instance.binding);
     if (definition_probe) probe_body_ = &fn;
@@ -1931,7 +1984,7 @@ std::optional<Diagnostic> Checker::probe_generic_definition(const Function& fn, 
     checker.probe_root_ = &fn;
     try {
         checker.collect_declarations();
-        checker.specialize_method(fn, std::move(argument), fn.pos, true);
+        checker.specialize_method(fn, std::vector<Type>(fn.all_type_parameters().size(), argument), fn.pos, true);
         return std::nullopt;
     } catch (const Diagnostic& diagnostic) {
         // 다른 함수의 본문(다른 제네릭 메서드의 특수화, 지연 검사한 최상위 함수)에서 난 오류는 그 함수의 몫이다.
@@ -2468,42 +2521,91 @@ Type Checker::check_callback_argument(const Expr& e, const Scope& scope) {
     fail(e.pos, "E_TYPE", "a Fn argument must be a reusable synchronous closure by name or literal");
 }
 
+const Function& Checker::specialize_explicit_free(const Function& declaration,
+                                                  const std::vector<std::string>& raw_args, Position call) {
+    const auto tps = declaration.all_type_parameters();
+    const auto bounds = declaration.all_type_bounds();
+    if (raw_args.size() != tps.size()) {
+        fail(call, "E_TYPE",
+             "generic function `" + declaration.name + "` expects " + std::to_string(tps.size()) +
+                 " type argument(s), got " + std::to_string(raw_args.size()));
+    }
+    std::vector<Type> resolved;
+    resolved.reserve(raw_args.size());
+    for (std::size_t i = 0; i < raw_args.size(); ++i) {
+        Type t = resolve_type({call, raw_args[i]});
+        if (t.kind != Kind::Void && !storable_option_payload(t))
+            fail(call, "E_TYPE", "a generic type argument must be a storable value type or void");
+        const auto& bound = i < bounds.size() ? bounds[i] : std::nullopt;
+        if (bound) {
+            if (bound->name == "Quantity") {
+                if (!t.quantity)
+                    fail(call, "E_TYPE",
+                         "type `" + type_text(t) + "` does not satisfy `Quantity` bound for `" + tps[i].name + "`");
+            } else {
+                const std::string concept_key = scoped_name(declaration.pos.file, bound->name);
+                const StructInfo* target = t.kind == Kind::Struct ? t.structure : nullptr;
+                if (!target || !analysis_.concept_impls.contains(std::pair{concept_key, target}))
+                    fail(call, "E_TYPE",
+                         "type `" + type_text(t) + "` does not implement concept `" + bound->name + "`");
+            }
+        }
+        resolved.push_back(std::move(t));
+    }
+    return specialize_method(declaration, std::move(resolved), call);
+}
+
 const Function& Checker::specialize_quantity_function(const Function& declaration, const Expr& call,
                                                  const Scope& scope) {
-    const std::string& tp = declaration.type_parameter->name;
-    const auto param_it = std::ranges::find_if(declaration.params, [&](const Parameter& p) {
-        return p.type.name == tp || p.type.name == "&" + tp;
-    });
-    const std::size_t param_index = static_cast<std::size_t>(param_it - declaration.params.begin());
-    const bool borrowed_param = param_it->type.name == "&" + tp;
-    const Expr* sample_arg = nullptr;
-    for (std::size_t i = 0; i < call.args.size(); ++i) {
-        if (i < call.argument_labels.size() && !call.argument_labels[i].name.empty()) {
-            if (call.argument_labels[i].name == param_it->name) {
+    const auto tps = declaration.all_type_parameters();
+    const auto bounds = declaration.all_type_bounds();
+    std::vector<Type> inferred_args;
+    inferred_args.reserve(tps.size());
+    for (std::size_t k = 0; k < tps.size(); ++k) {
+        const std::string& tp = tps[k].name;
+        const auto param_it = std::ranges::find_if(declaration.params, [&](const Parameter& p) {
+            return p.type.name == tp || p.type.name == "&" + tp;
+        });
+        if (param_it == declaration.params.end()) {
+            fail(call.pos, "E_TYPE",
+                 "cannot infer type parameter `" + tp + "` for `" + declaration.name +
+                     "`; specify explicit type arguments with `::<...>`");
+        }
+        const std::size_t param_index = static_cast<std::size_t>(param_it - declaration.params.begin());
+        const bool borrowed_param = param_it->type.name == "&" + tp;
+        const Expr* sample_arg = nullptr;
+        for (std::size_t i = 0; i < call.args.size(); ++i) {
+            if (i < call.argument_labels.size() && !call.argument_labels[i].name.empty()) {
+                if (call.argument_labels[i].name == param_it->name) {
+                    sample_arg = &call.args[i];
+                    break;
+                }
+            } else if (i == param_index) {
                 sample_arg = &call.args[i];
                 break;
             }
-        } else if (i == param_index) {
-            sample_arg = &call.args[i];
-            break;
         }
+        if (!sample_arg)
+            fail(call.pos, "E_TYPE", "missing argument for `" + param_it->name + "` to infer `" + tp + "`");
+        Type inferred = borrowed_param ? check_shared_structure_argument(*sample_arg, scope) : check_expr(*sample_arg, scope);
+        if (borrowed_param) inferred.shared_structure = false;
+        const auto& bound = k < bounds.size() ? bounds[k] : std::nullopt;
+        if (bound) {
+            if (bound->name == "Quantity") {
+                if (!inferred.quantity)
+                    fail(sample_arg->pos, "E_TYPE",
+                         "type `" + type_text(inferred) + "` does not satisfy `Quantity` bound for `" + tp + "`");
+            } else {
+                const std::string concept_key = scoped_name(declaration.pos.file, bound->name);
+                const StructInfo* target = inferred.kind == Kind::Struct ? inferred.structure : nullptr;
+                if (!target || !analysis_.concept_impls.contains(std::pair{concept_key, target}))
+                    fail(sample_arg->pos, "E_TYPE",
+                         "type `" + type_text(inferred) + "` does not implement concept `" + bound->name + "`");
+            }
+        }
+        inferred_args.push_back(std::move(inferred));
     }
-    if (!sample_arg)
-        fail(call.pos, "E_TYPE", "missing argument for `" + param_it->name + "` to infer `" + tp + "`");
-    Type inferred = borrowed_param ? check_shared_structure_argument(*sample_arg, scope) : check_expr(*sample_arg, scope);
-    if (borrowed_param) inferred.shared_structure = false;
-    if (declaration.type_bound->name == "Quantity") {
-        if (!inferred.quantity)
-            fail(sample_arg->pos, "E_TYPE", "type `" + type_text(inferred) + "` does not satisfy `Quantity` bound for `" +
-                 tp + "`");
-    } else {
-        const std::string concept_key = scoped_name(declaration.pos.file, declaration.type_bound->name);
-        const StructInfo* target = inferred.kind == Kind::Struct ? inferred.structure : nullptr;
-        if (!target || !analysis_.concept_impls.contains(std::pair{concept_key, target}))
-            fail(sample_arg->pos, "E_TYPE", "type `" + type_text(inferred) + "` does not implement concept `" +
-                 declaration.type_bound->name + "`");
-    }
-    return specialize_method(declaration, inferred, call.pos);
+    return specialize_method(declaration, std::move(inferred_args), call.pos);
 }
 
 const Function& Checker::specialize_callback_method(const Function& declaration, const Expr& call, const Scope& scope) {
