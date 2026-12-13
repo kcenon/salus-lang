@@ -6,47 +6,65 @@
     "common_system": {
       "repo": "https://github.com/kcenon/common_system.git",
       "ref": "develop",
-      "commit_sha": "4b47fd7a513585a0280c0b245823cce6430d7f28"
+      "commit_sha": "4b47fd7a513585a0280c0b245823cce6430d7f28",
+      "tree_sha": "45d2f096db14a20bc59ab0433d9bd8dbec63be9f",
+      "tree_sha256": "f9b6a31d0dc781bcc2491f815c407053bb6f2d9b1f41e312aaa7349cdb63d181"
     },
     "container_system": {
       "repo": "https://github.com/kcenon/container_system.git",
       "ref": "develop",
-      "commit_sha": "d7e994501a83c96120dcb1b769b03c66cbda9106"
+      "commit_sha": "d7e994501a83c96120dcb1b769b03c66cbda9106",
+      "tree_sha": "8dd47ad6c8cbc847078fab8904ae885c3807f7fa",
+      "tree_sha256": "891fb5d638b96eec9007e6e632687d9142776ab75f3b1d69fba9b60b3e0a6722"
     },
     "database_system": {
       "repo": "https://github.com/kcenon/database_system.git",
       "ref": "develop",
-      "commit_sha": "6a2031bf75bb43db2ee9f48809ed19f5ed0aded3"
+      "commit_sha": "6a2031bf75bb43db2ee9f48809ed19f5ed0aded3",
+      "tree_sha": "00f6e73653a53863a52bc62d6f9199d1bc61e026",
+      "tree_sha256": "962f058b881152a0956b1d9c2ad74a8232d9c33bcdbe279feb69a8f9fc39b19f"
     },
     "logger_system": {
       "repo": "https://github.com/kcenon/logger_system.git",
       "ref": "develop",
-      "commit_sha": "3d97c7839ba3eb4315f83493067a695f873b84ef"
+      "commit_sha": "3d97c7839ba3eb4315f83493067a695f873b84ef",
+      "tree_sha": "a2ae52cc062e5127008968f01b4d717c5b2f3069",
+      "tree_sha256": "4d5b7468f361abe2a30ac120e74d137cb5eb7db427c863bcc9f17a43d2d80652"
     },
     "monitoring_system": {
       "repo": "https://github.com/kcenon/monitoring_system.git",
       "ref": "develop",
-      "commit_sha": "c5c90388fe824872fc39c0b4006440b393d1a2f1"
+      "commit_sha": "c5c90388fe824872fc39c0b4006440b393d1a2f1",
+      "tree_sha": "f90c2732aab52532dec0fb5225f52328aac67973",
+      "tree_sha256": "092c39d75d9591a0f4c5e4a9f17fb98d5dfe4cd01842b2b6341299937b36ab5c"
     },
     "network_system": {
       "repo": "https://github.com/kcenon/network_system.git",
       "ref": "develop",
-      "commit_sha": "1452de88abab78890ad7c5bd7f8d0e3582fcf56b"
+      "commit_sha": "1452de88abab78890ad7c5bd7f8d0e3582fcf56b",
+      "tree_sha": "c20444fdbf0789a02bd477ad1f11c4a85751dfee",
+      "tree_sha256": "fbb72623283f40a3895d48757f31f7018f2172c0863cdac54abc582dbeb96cba"
     },
     "pacs_bridge": {
       "repo": "https://github.com/kcenon/pacs_bridge.git",
       "ref": "main",
-      "commit_sha": "9fd85a92442e41c95a3bb8bd2f0bd7b9538ede27"
+      "commit_sha": "9fd85a92442e41c95a3bb8bd2f0bd7b9538ede27",
+      "tree_sha": "6fc982060ae3543e31df8978c20d7bcb845a4d04",
+      "tree_sha256": "e71a0f9df351407d55aea8400299953c5787c8aff1de63a39a97f9c40a8eb150"
     },
     "pacs_system": {
       "repo": "https://github.com/kcenon/pacs_system.git",
       "ref": "develop",
-      "commit_sha": "01965768e0d5873901da07227c9f302eb8f861c3"
+      "commit_sha": "01965768e0d5873901da07227c9f302eb8f861c3",
+      "tree_sha": "05a3bf5e0271375d53d4d5a6d0f82d8c4c049aa0",
+      "tree_sha256": "7c7d0a887c7135cbf3e8070ce076f6b44efa1c6988f52fe7a26301b377f92853"
     },
     "thread_system": {
       "repo": "https://github.com/kcenon/thread_system.git",
       "ref": "develop",
-      "commit_sha": "ac337599d388f05b34597bb8161d851b0ba54a21"
+      "commit_sha": "ac337599d388f05b34597bb8161d851b0ba54a21",
+      "tree_sha": "d065ede350dace914bae175df76cb452a5f9319a",
+      "tree_sha256": "cd9456fb98919ba0540c7d9563587bc47db210a848d89053eb8a3ff80b438a70"
     }
   }
 }

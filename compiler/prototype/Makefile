@@ -19,6 +19,8 @@ export SALUS_RT_CXX := $(value SALUS_CLANGXX)
 STD_FLAGS  := -std=c++20 -pthread
 WARN_FLAGS := -Wall -Wextra -Wpedantic
 DEP_FLAGS   = -MMD -MP
+REPRO_FLAGS := $(if $(or $(SOURCE_DATE_EPOCH),$(filter 1,$(SALUS_REPRODUCIBLE))),-ffile-prefix-map=$(CURDIR)=. -frandom-seed=salus,)
+AR_FLAGS   := $(if $(filter Linux,$(shell uname -s)),rcsD,rcs)
 
 SOURCES := parse.cpp project.cpp modules.cpp format.cpp units.cpp i32.cpp scalar_io.cpp live_io.cpp spatial.cpp ownership.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp recording.cpp recording_file.cpp cli_recording.cpp cli_test.cpp cli_trace.cpp cli_impact.cpp cli_lsp.cpp cli_pkg.cpp cli_sbom.cpp git_history.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp engine_types.cpp engine_interpreter.cpp engine_checker_decls.cpp engine_checker_expr.cpp engine_checker_calls.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_vm.cpp mir_breakpoints.cpp reload_interface.cpp mir_reload.cpp mir_debug.cpp mir_llvm_support.cpp mir_llvm.cpp native_build.cpp native_text.cpp native_arrays.cpp native_object.cpp main.cpp
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o)) $(BUILD_DIR)/monocypher.o
@@ -50,21 +52,21 @@ $(BINARY): $(OBJECTS) | $(RUNTIME)
 	$(CXX) -pthread $(CXXFLAGS) $(LDFLAGS) -o "$@" $(call quote,$(OBJECTS)) $(NATIVE_LOADER_LIBS)
 
 $(BUILD_DIR)/monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(BUILD_DIR)
-	$(CC) -std=c99 -O2 $(CPPFLAGS) $(CFLAGS) -c -o "$@" "$<"
+	$(CC) -std=c99 -O2 $(REPRO_FLAGS) $(CPPFLAGS) $(CFLAGS) -c -o "$@" "$<"
 
 $(BUILD_DIR)/%.o: %.cpp | $(BUILD_DIR)
-	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(CXXFLAGS) $(DEP_FLAGS) -c -o "$@" "$<"
+	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(REPRO_FLAGS) $(CXXFLAGS) $(DEP_FLAGS) -c -o "$@" "$<"
 
 # 독립 실행형 런타임은 대상 실행 파일에 링크되며, 컴파일러 자체를 빌드하는 데 쓰는
 # 플래그(새니타이저 포함)와는 무관하다.
 $(BUILD_DIR)/rt-%.o: %.cpp | $(BUILD_DIR)
-	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) -O2 $(DEP_FLAGS) -c -o "$@" "$<"
+	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(REPRO_FLAGS) -O2 $(DEP_FLAGS) -c -o "$@" "$<"
 
 $(BUILD_DIR)/rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(BUILD_DIR)
-	$(CC) -std=c99 -O2 -c -o "$@" "$<"
+	$(CC) -std=c99 -O2 $(REPRO_FLAGS) -c -o "$@" "$<"
 
 $(RUNTIME): $(RT_OBJS)
-	$(AR) rcs "$@" $(call quote,$(RT_OBJS))
+	$(AR) $(AR_FLAGS) "$@" $(call quote,$(RT_OBJS))
 
 # 네이티브 테스트가 검사된 런타임을 명시적으로 선택할 수 있도록 일반 아카이브와 다른 이름으로 빌드한다.
 sanitized-runtime: $(SAN_RUNTIME)
