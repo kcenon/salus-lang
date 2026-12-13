@@ -2368,7 +2368,7 @@ fn main() {
         for options in (["run", "--trace-mir"], ["build", "--trace-tasks", "--trace-tasks", "-o", self.bin],
                         ["run", "--engine", "mir", "--schedule", "unknown"], ["emit-llvm", "-o", self.bin],
                         ["run", "--engine", "unknown"], ["run", "--sanitize-native"],
-                        ["emit-llvm", "--sanitize-native", "--sanitize-native"], ["build"]):
+                        ["emit-llvm", "--sanitize-native", "--sanitize-native"], ["build", "-o"]):
             self.assertEqual(self.run_command(SALUS, *options, self.src).returncode, 2)
 
     def test_sanitized_ir_marks_every_definition_and_instruments_array_access(self):
