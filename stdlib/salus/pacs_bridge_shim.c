@@ -1,14 +1,15 @@
-/* Standalone C99 DICOM Part 10, PS3.15 Basic Profile de-identification, and
- * HL7 ORM^O01 -> MWL bridge implementation of runtime/abi/salus_rt_pacs.h.
+/* Standalone C99 DICOM Part 10, allow-list PS3.15 Basic Profile de-identification,
+ * and HL7 ORM^O01 -> MWL bridge implementation of runtime/abi/salus_rt_pacs.h.
  *
  * Implements real DICOM Part 10 Explicit VR Little Endian encoding/decoding:
  *   - 128-byte zero preamble + "DICM" magic
- *   - Group 0002 File Meta Information (0002,0000 Group Length .. 0002,0012)
- *   - Transfer Syntax UID (0002,0010) validation on read (Explicit VR Little Endian)
+ *   - Mandatory Group 0002 File Meta Information with (0002,0010) Transfer Syntax UID
+ *     validated before dataset body (Explicit VR Little Endian 1.2.840.10008.1.2.1)
  *   - Both 2-byte length VRs and 4-byte length VRs (OB/OD/OF/OL/OV/OW/SQ/SV/UC/UN/UR/UT/UV)
  *   - Lossless raw-byte preservation for binary VRs (no strlen truncation or padding strip)
  *   - Ascending (group, element) tag ordering and mkstemp + fsync + 0600 atomic writes
- *   - Fail-closed PS3.15 Basic Profile de-identification with CSPRNG-keyed UID remapping
+ *   - Fail-closed allow-list PS3.15 Basic Profile de-identification with HMAC-SHA-256 UID remapping
+ *   - Thread-local return buffers (eliminating cross-thread UAF races)
  *
  * Note: DIMSE network operations (C-ECHO SCP/SCU) are intentionally unimplemented
  * in the standalone C shim (returning SALUS_PACS_ERR_IO); full DIMSE networking
@@ -75,6 +76,123 @@ static const char* pacs_copy_thread_local(const char* src) {
     free(prev);
     return copy;
 }
+
+/* ---------------- Compact FIPS 180-4 SHA-256 + RFC 2104 HMAC-SHA-256 ---------------- */
+
+typedef struct {
+    uint32_t state[8];
+    uint64_t bitlen;
+    uint8_t buf[64];
+    size_t buflen;
+} Sha256Ctx;
+
+static const uint32_t kSha256K[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+};
+
+static uint32_t rotr32(uint32_t x, unsigned int n) {
+    return (x >> n) | (x << (32u - n));
+}
+
+static void sha256_transform(Sha256Ctx* ctx, const uint8_t block[64]) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = ((uint32_t)block[i * 4] << 24) | ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) | (uint32_t)block[i * 4 + 3];
+    }
+    for (int i = 16; i < 64; ++i) {
+        uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = ctx->state[0], b = ctx->state[1], c = ctx->state[2], d = ctx->state[3];
+    uint32_t e = ctx->state[4], f = ctx->state[5], g = ctx->state[6], h = ctx->state[7];
+    for (int i = 0; i < 64; ++i) {
+        uint32_t s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = h + s1 + ch + kSha256K[i] + w[i];
+        uint32_t s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = s0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d;
+    ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
+}
+
+static void sha256_init(Sha256Ctx* ctx) {
+    ctx->state[0] = 0x6a09e667u; ctx->state[1] = 0xbb67ae85u;
+    ctx->state[2] = 0x3c6ef372u; ctx->state[3] = 0xa54ff53au;
+    ctx->state[4] = 0x510e527fu; ctx->state[5] = 0x9b05688cu;
+    ctx->state[6] = 0x1f83d9abu; ctx->state[7] = 0x5be0cd19u;
+    ctx->bitlen = 0;
+    ctx->buflen = 0;
+}
+
+static void sha256_update(Sha256Ctx* ctx, const uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        ctx->buf[ctx->buflen++] = data[i];
+        if (ctx->buflen == 64u) {
+            sha256_transform(ctx, ctx->buf);
+            ctx->bitlen += 512u;
+            ctx->buflen = 0;
+        }
+    }
+}
+
+static void sha256_final(Sha256Ctx* ctx, uint8_t out[32]) {
+    ctx->bitlen += (uint64_t)ctx->buflen * 8u;
+    ctx->buf[ctx->buflen++] = 0x80u;
+    if (ctx->buflen > 56u) {
+        while (ctx->buflen < 64u) ctx->buf[ctx->buflen++] = 0;
+        sha256_transform(ctx, ctx->buf);
+        ctx->buflen = 0;
+    }
+    while (ctx->buflen < 56u) ctx->buf[ctx->buflen++] = 0;
+    for (int i = 7; i >= 0; --i) {
+        ctx->buf[56 + (7 - i)] = (uint8_t)((ctx->bitlen >> (i * 8)) & 0xFFu);
+    }
+    sha256_transform(ctx, ctx->buf);
+    for (int i = 0; i < 8; ++i) {
+        out[i * 4]     = (uint8_t)((ctx->state[i] >> 24) & 0xFFu);
+        out[i * 4 + 1] = (uint8_t)((ctx->state[i] >> 16) & 0xFFu);
+        out[i * 4 + 2] = (uint8_t)((ctx->state[i] >> 8) & 0xFFu);
+        out[i * 4 + 3] = (uint8_t)(ctx->state[i] & 0xFFu);
+    }
+}
+
+static void hmac_sha256(const uint8_t key[32], const char* domain, const char* input, uint8_t out[32]) {
+    uint8_t ipad[64], opad[64];
+    for (size_t i = 0; i < 64u; ++i) {
+        uint8_t kb = (i < 32u) ? key[i] : 0u;
+        ipad[i] = (uint8_t)(kb ^ 0x36u);
+        opad[i] = (uint8_t)(kb ^ 0x5cu);
+    }
+    uint8_t inner[32];
+    Sha256Ctx ctx;
+    sha256_init(&ctx);
+    sha256_update(&ctx, ipad, 64u);
+    sha256_update(&ctx, (const uint8_t*)domain, strlen(domain));
+    const uint8_t sep = 0x1fu;
+    sha256_update(&ctx, &sep, 1u);
+    sha256_update(&ctx, (const uint8_t*)input, strlen(input));
+    sha256_final(&ctx, inner);
+
+    sha256_init(&ctx);
+    sha256_update(&ctx, opad, 64u);
+    sha256_update(&ctx, inner, 32u);
+    sha256_final(&ctx, out);
+}
+
+/* ---------------- Handle & Tag Helpers ---------------- */
 
 static int32_t encode_pacs_handle(int idx, uint32_t gen) {
     return (int32_t)(((gen & 0x7FFFFFu) << 8) | (uint32_t)(idx + 1));
@@ -254,6 +372,8 @@ const char* salus_rt_dicom_get_tag(int32_t handle, const char* tag_hex) {
     return result;
 }
 
+/* ---------------- Part 10 Binary I/O ---------------- */
+
 static int write_all_fp(FILE* fp, const void* buf, size_t len) {
     if (len == 0) return 0;
     return fwrite(buf, 1, len, fp) == len ? 0 : -1;
@@ -343,27 +463,18 @@ static int init_uid_key_locked(void) {
     return 0;
 }
 
-static uint64_t keyed_hash64(const uint8_t key[32], const char* domain, const char* input) {
-    uint64_t h = 14695981039346656037ULL;
-    for (size_t i = 0; i < 32; ++i) {
-        h ^= (uint64_t)key[i];
-        h *= 1099511628211ULL;
+static void format_hmac_uid(const uint8_t key[32], const char* domain, const char* input,
+                            char out[64]) {
+    uint8_t mac[32];
+    hmac_sha256(key, domain, input, mac);
+    uint64_t hi = 0, lo = 0;
+    for (int i = 0; i < 8; ++i) {
+        hi = (hi << 8) | (uint64_t)mac[i];
+        lo = (lo << 8) | (uint64_t)mac[8 + i];
     }
-    for (const char* p = domain; *p; ++p) {
-        h ^= (uint64_t)(unsigned char)(*p);
-        h *= 1099511628211ULL;
-    }
-    h ^= 0xFFULL;
-    h *= 1099511628211ULL;
-    for (const char* p = input; *p; ++p) {
-        h ^= (uint64_t)(unsigned char)(*p);
-        h *= 1099511628211ULL;
-    }
-    for (size_t i = 0; i < 32; ++i) {
-        h ^= (uint64_t)key[31u - i];
-        h *= 1099511628211ULL;
-    }
-    return h;
+    snprintf(out, 64u, "2.25.%llu%010llu",
+             (unsigned long long)(hi % 1000000000000000ULL),
+             (unsigned long long)(lo % 10000000000ULL));
 }
 
 int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
@@ -375,7 +486,6 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
         return SALUS_PACS_ERR_NOT_FOUND;
     }
 
-    /* Build unpredictable sibling mkstemp template in target directory. */
     const char* slash = strrchr(path, '/');
     size_t dir_len = slash ? (size_t)(slash - path + 1) : 0u;
     size_t tmp_cap = dir_len + 32u;
@@ -407,14 +517,12 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
     }
 
     int io_err = 0;
-    /* 128-byte zero preamble + "DICM" magic (DICOM PS3.10 Section 7.1). */
     uint8_t preamble[128];
     memset(preamble, 0, sizeof(preamble));
     if (write_all_fp(fp, preamble, sizeof(preamble)) != 0 || write_all_fp(fp, "DICM", 4) != 0) {
         io_err = 1;
     }
 
-    /* Group 0002 File Meta Information (Explicit VR Little Endian). */
     const uint8_t meta_ver[2] = {0x00, 0x01};
     const char* sop_class = find_tag_value_locked(ds, 0x0008, 0x0016);
     if (!sop_class || sop_class[0] == '\0') sop_class = "1.2.840.10008.5.1.4.1.1.7";
@@ -427,11 +535,7 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
         } else {
             char seed_buf[64];
             snprintf(seed_buf, sizeof(seed_buf), "%p:%u", (const void*)ds, (unsigned int)ds->gen);
-            uint64_t h1 = keyed_hash64(g_uid_key, "sop-default-1", seed_buf);
-            uint64_t h2 = keyed_hash64(g_uid_key, "sop-default-2", seed_buf);
-            snprintf(gen_sop, sizeof(gen_sop), "2.25.%llu%010llu",
-                     (unsigned long long)(h1 % 1000000000000ULL),
-                     (unsigned long long)(h2 % 10000000000ULL));
+            format_hmac_uid(g_uid_key, "sop-default", seed_buf, gen_sop);
             sop_inst = gen_sop;
         }
     }
@@ -462,7 +566,6 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
         }
     }
 
-    /* Sort dataset tags in ascending (group, element) order (PS3.5 Section 7.1). */
     const DicomTag** sorted = NULL;
     size_t n_data = 0;
     if (!io_err && ds->count > 0) {
@@ -521,16 +624,26 @@ int32_t salus_rt_dicom_read_part10(const char* path) {
         return h;
     }
 
+    int seen_valid_ts = 0;
+    int seen_body = 0;
+
     while (1) {
-        uint16_t g = 0, e = 0;
+        uint8_t gbytes[2];
+        size_t gr = fread(gbytes, 1, 2, fp);
+        if (gr == 0) break;
+        if (gr != 2) {
+            salus_rt_dicom_free(h);
+            fclose(fp);
+            return SALUS_PACS_ERR_BAD_DICM;
+        }
+        uint16_t g = (uint16_t)((uint16_t)gbytes[0] | ((uint16_t)gbytes[1] << 8));
+        uint16_t e = 0;
         char vr[3] = {0, 0, 0};
-        if (read_le16(fp, &g) != 0) break;
         if (read_le16(fp, &e) != 0 || fread(vr, 1, 2, fp) != 2 || !is_valid_vr(vr)) {
             salus_rt_dicom_free(h);
             fclose(fp);
             return SALUS_PACS_ERR_BAD_DICM;
         }
-        /* Sequence (SQ) elements are not supported by the flat standalone tag table: fail closed. */
         if (strcmp(vr, "SQ") == 0) {
             salus_rt_dicom_free(h);
             fclose(fp);
@@ -571,8 +684,15 @@ int32_t salus_rt_dicom_read_part10(const char* path) {
             return SALUS_PACS_ERR_BAD_DICM;
         }
         val[vlen] = '\0';
-        /* Group 0002 is File Meta Information; validate Transfer Syntax UID (0002,0010). */
+
+        /* Group 0002 must precede dataset body and MUST declare Explicit VR Little Endian TS. */
         if (g == 0x0002) {
+            if (seen_body) {
+                free(val);
+                salus_rt_dicom_free(h);
+                fclose(fp);
+                return SALUS_PACS_ERR_BAD_DICM;
+            }
             if (e == 0x0010) {
                 size_t tlen = vlen;
                 while (tlen > 0 && (val[tlen - 1] == ' ' || val[tlen - 1] == '\0')) {
@@ -584,12 +704,20 @@ int32_t salus_rt_dicom_read_part10(const char* path) {
                     fclose(fp);
                     return SALUS_PACS_ERR_BAD_DICM;
                 }
+                seen_valid_ts = 1;
             }
             free(val);
             continue;
         }
+        if (!seen_valid_ts) {
+            free(val);
+            salus_rt_dicom_free(h);
+            fclose(fp);
+            return SALUS_PACS_ERR_BAD_DICM;
+        }
+        seen_body = 1;
+
         size_t store_len = vlen;
-        /* Strip trailing DICOM padding ONLY for non-binary (string) VRs. */
         if (!is_binary_vr(vr)) {
             while (store_len > 0 && (val[store_len - 1] == ' ' || val[store_len - 1] == '\0')) {
                 val[--store_len] = '\0';
@@ -610,54 +738,37 @@ int32_t salus_rt_dicom_read_part10(const char* path) {
     }
 
     fclose(fp);
+    if (!seen_valid_ts) {
+        salus_rt_dicom_free(h);
+        return SALUS_PACS_ERR_BAD_DICM;
+    }
     return h;
 }
 
-static int32_t scrub_tag_locked(DicomDataset* ds, uint16_t g, uint16_t e, const char* replacement) {
-    for (size_t i = 0; i < ds->count; ++i) {
-        if (ds->tags[i].group == g && ds->tags[i].elem == e) {
-            size_t rlen = strlen(replacement);
-            char* dup = (char*)malloc(rlen + 1u);
-            if (!dup) return SALUS_PACS_ERR_IO;
-            memcpy(dup, replacement, rlen + 1u);
-            free(ds->tags[i].value);
-            ds->tags[i].value = dup;
-            ds->tags[i].len = rlen;
-            return SALUS_PACS_OK;
-        }
-    }
-    return SALUS_PACS_OK;
+/* ---------------- Allow-List PS3.15 Basic Profile De-identification ---------------- */
+
+static int is_safe_technical_tag(uint16_t g, uint16_t e, const char* vr) {
+    if (strcmp(vr, "UN") == 0 || strcmp(vr, "SQ") == 0) return 0;
+    if ((g & 1u) != 0u) return 0; /* private */
+    if ((g & 0xFF00u) == 0x5000u || (g & 0xFF00u) == 0x6000u) return 0; /* curves / overlays */
+    if (g == 0x0028) return 1; /* Image Pixel Module technical attributes */
+    if (g == 0x7FE0 && e == 0x0010) return 1; /* PixelData */
+    if (g == 0x0008 && (e == 0x0005 || e == 0x0008 || e == 0x0016 || e == 0x0060 || e == 0x0064)) return 1;
+    if (g == 0x0012 && (e == 0x0062 || e == 0x0063)) return 1;
+    if (g == 0x0018 && (e == 0x0015 || e == 0x0050 || e == 0x0060 || e == 0x0088)) return 1;
+    if (g == 0x0020 && (e == 0x0011 || e == 0x0013 || e == 0x0032 || e == 0x0037 || e == 0x1041)) return 1;
+    return 0;
 }
 
-static int32_t remap_uid_tag_locked(DicomDataset* ds, uint16_t g, uint16_t e, const char* domain) {
-    const char* orig = find_tag_value_locked(ds, g, e);
-    if (!orig || orig[0] == '\0') return SALUS_PACS_OK;
-    if (init_uid_key_locked() != 0) return SALUS_PACS_ERR_IO;
-    uint64_t h1 = keyed_hash64(g_uid_key, domain, orig);
-    uint64_t h2 = keyed_hash64(g_uid_key, orig, domain);
-    char new_uid[64];
-    snprintf(new_uid, sizeof(new_uid), "2.25.%llu%010llu",
-             (unsigned long long)(h1 % 1000000000000ULL),
-             (unsigned long long)(h2 % 10000000000ULL));
-    return scrub_tag_locked(ds, g, e, new_uid);
-}
-
-static void strip_private_and_overlay_tags_locked(DicomDataset* ds) {
-    size_t write_idx = 0;
-    for (size_t i = 0; i < ds->count; ++i) {
-        uint16_t grp = ds->tags[i].group;
-        int is_private = (grp & 1u) != 0u;
-        int is_overlay = (grp & 0xFF00u) == 0x6000u;
-        if (is_private || is_overlay) {
-            free(ds->tags[i].value);
-            continue;
-        }
-        if (write_idx != i) {
-            ds->tags[write_idx] = ds->tags[i];
-        }
-        ++write_idx;
-    }
-    ds->count = write_idx;
+static const char* uid_remap_domain(uint16_t g, uint16_t e) {
+    if (g == 0x0020 && e == 0x000D) return "salus-study-uid";
+    if (g == 0x0020 && e == 0x000E) return "salus-series-uid";
+    if (g == 0x0008 && e == 0x0018) return "salus-sop-uid";
+    if (g == 0x0020 && e == 0x0052) return "salus-for-uid";
+    if (g == 0x0008 && e == 0x0014) return "salus-creator-uid";
+    if (g == 0x0020 && e == 0x0200) return "salus-sync-for-uid";
+    if (g == 0x0008 && e == 0x3010) return "salus-irrad-uid";
+    return NULL;
 }
 
 int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
@@ -675,66 +786,56 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
         }
     }
 
-    int32_t rc = SALUS_PACS_OK;
-    /* Patient & clinical identity tags (PS3.15 Table E.1-1 Basic Profile). */
-    static const struct { uint16_t g; uint16_t e; const char* rep; } scrub_table[] = {
-        {0x0010, 0x0010, "ANONYMIZED"}, /* PatientName */
-        {0x0010, 0x0020, "ANON-ID"},    /* PatientID */
-        {0x0010, 0x0030, ""},           /* PatientBirthDate */
-        {0x0010, 0x0032, ""},           /* PatientBirthTime */
-        {0x0010, 0x0040, ""},           /* PatientSex */
-        {0x0010, 0x1000, ""},           /* OtherPatientIDs */
-        {0x0010, 0x1001, ""},           /* OtherPatientNames */
-        {0x0010, 0x1010, ""},           /* PatientAge */
-        {0x0010, 0x1040, ""},           /* PatientAddress */
-        {0x0010, 0x2154, ""},           /* PatientTelephoneNumbers */
-        {0x0010, 0x4000, ""},           /* PatientComments */
-        {0x0008, 0x0012, ""},           /* InstanceCreationDate */
-        {0x0008, 0x0013, ""},           /* InstanceCreationTime */
-        {0x0008, 0x0020, ""},           /* StudyDate */
-        {0x0008, 0x0021, ""},           /* SeriesDate */
-        {0x0008, 0x0022, ""},           /* AcquisitionDate */
-        {0x0008, 0x0023, ""},           /* ContentDate */
-        {0x0008, 0x002A, ""},           /* AcquisitionDateTime */
-        {0x0008, 0x0030, ""},           /* StudyTime */
-        {0x0008, 0x0031, ""},           /* SeriesTime */
-        {0x0008, 0x0032, ""},           /* AcquisitionTime */
-        {0x0008, 0x0033, ""},           /* ContentTime */
-        {0x0008, 0x0050, ""},           /* AccessionNumber */
-        {0x0008, 0x0080, ""},           /* InstitutionName */
-        {0x0008, 0x0081, ""},           /* InstitutionAddress */
-        {0x0008, 0x0090, ""},           /* ReferringPhysicianName */
-        {0x0008, 0x1010, ""},           /* StationName */
-        {0x0008, 0x1030, ""},           /* StudyDescription */
-        {0x0008, 0x103E, ""},           /* SeriesDescription */
-        {0x0008, 0x1048, ""},           /* PhysiciansOfRecord */
-        {0x0008, 0x1050, ""},           /* PerformingPhysicianName */
-        {0x0008, 0x1070, ""},           /* OperatorsName */
-        {0x0018, 0x1000, ""},           /* DeviceSerialNumber */
-        {0x0020, 0x0010, ""},           /* StudyID */
-        {0x0020, 0x4000, ""},           /* ImageComments */
-    };
-    for (size_t i = 0; i < sizeof(scrub_table) / sizeof(scrub_table[0]); ++i) {
-        rc = scrub_tag_locked(ds, scrub_table[i].g, scrub_table[i].e, scrub_table[i].rep);
-        if (rc != SALUS_PACS_OK) {
-            pthread_mutex_unlock(&g_pacs_mu);
-            return rc;
+    /* Strict allow-list pass: retain ONLY safe technical tags, fixed pseudonymized
+     * PatientName/PatientID, and HMAC-SHA-256 remapped UIDs. Strip everything else
+     * (all unlisted PHI, private tags, 50xx curves, 60xx overlays, even-group UN). */
+    size_t write_idx = 0;
+    for (size_t i = 0; i < ds->count; ++i) {
+        DicomTag* t = &ds->tags[i];
+        if (t->group == 0x0010 && t->elem == 0x0010) {
+            const char* rep = "ANONYMIZED";
+            char* dup = (char*)malloc(strlen(rep) + 1u);
+            if (!dup) { pthread_mutex_unlock(&g_pacs_mu); return SALUS_PACS_ERR_IO; }
+            memcpy(dup, rep, strlen(rep) + 1u);
+            free(t->value);
+            t->value = dup;
+            t->len = strlen(rep);
+        } else if (t->group == 0x0010 && t->elem == 0x0020) {
+            const char* rep = "ANON-ID";
+            char* dup = (char*)malloc(strlen(rep) + 1u);
+            if (!dup) { pthread_mutex_unlock(&g_pacs_mu); return SALUS_PACS_ERR_IO; }
+            memcpy(dup, rep, strlen(rep) + 1u);
+            free(t->value);
+            t->value = dup;
+            t->len = strlen(rep);
+        } else if (uid_remap_domain(t->group, t->elem) != NULL && strcmp(t->vr, "UI") == 0) {
+            if (t->value && t->value[0] != '\0') {
+                if (init_uid_key_locked() != 0) {
+                    pthread_mutex_unlock(&g_pacs_mu);
+                    return SALUS_PACS_ERR_IO;
+                }
+                char new_uid[64];
+                format_hmac_uid(g_uid_key, uid_remap_domain(t->group, t->elem), t->value, new_uid);
+                size_t ulen = strlen(new_uid);
+                char* dup = (char*)malloc(ulen + 1u);
+                if (!dup) { pthread_mutex_unlock(&g_pacs_mu); return SALUS_PACS_ERR_IO; }
+                memcpy(dup, new_uid, ulen + 1u);
+                free(t->value);
+                t->value = dup;
+                t->len = ulen;
+            }
+        } else if (!is_safe_technical_tag(t->group, t->elem, t->vr)) {
+            free(t->value);
+            continue;
         }
+        if (write_idx != i) {
+            ds->tags[write_idx] = *t;
+        }
+        ++write_idx;
     }
+    ds->count = write_idx;
 
-    /* Keyed CSPRNG remapping of Study/Series/SOP/FrameOfReference UIDs. */
-    if (rc == SALUS_PACS_OK) rc = remap_uid_tag_locked(ds, 0x0020, 0x000D, "salus-study-uid");
-    if (rc == SALUS_PACS_OK) rc = remap_uid_tag_locked(ds, 0x0020, 0x000E, "salus-series-uid");
-    if (rc == SALUS_PACS_OK) rc = remap_uid_tag_locked(ds, 0x0008, 0x0018, "salus-sop-uid");
-    if (rc == SALUS_PACS_OK) rc = remap_uid_tag_locked(ds, 0x0020, 0x0052, "salus-for-uid");
-    if (rc != SALUS_PACS_OK) {
-        pthread_mutex_unlock(&g_pacs_mu);
-        return rc;
-    }
-
-    strip_private_and_overlay_tags_locked(ds);
-
-    rc = set_tag_locked(ds, "00120062", "CS", "YES");
+    int32_t rc = set_tag_locked(ds, "00120062", "CS", "YES");
     if (rc == SALUS_PACS_OK) rc = set_tag_locked(ds, "00120063", "LO", "PS3.15-Basic-Profile");
     pthread_mutex_unlock(&g_pacs_mu);
     return rc;
@@ -755,8 +856,28 @@ int32_t salus_rt_dicom_free(int32_t handle) {
     return SALUS_PACS_OK;
 }
 
+/* ---------------- HL7 ORM^O01 -> MWL Bridge ---------------- */
+
+static int has_invalid_dicom_str_chars(const char* s) {
+    for (const unsigned char* p = (const unsigned char*)s; *p; ++p) {
+        if (*p == '\\' || *p < 0x20u || *p == 0x7Fu) return 1;
+    }
+    return 0;
+}
+
+static int is_valid_cs_str(const char* s) {
+    size_t n = strlen(s);
+    if (n > 16u) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        int ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '_';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 /* Returns 0 on success, -1 if field exceeded out_cap (no silent truncation). */
-static int extract_hl7_field(const char* seg, int field_idx, int first_component_only,
+static int extract_hl7_field(const char* seg, int field_idx, int first_component_only, int stop_at_rep,
                              char field_sep, char comp_sep, char rep_sep, char esc_char, char sub_sep,
                              char* out, size_t out_cap) {
     out[0] = '\0';
@@ -766,6 +887,7 @@ static int extract_hl7_field(const char* seg, int field_idx, int first_component
         if (cur == field_idx) {
             size_t out_len = 0;
             while (*p && *p != field_sep && *p != '\r' && *p != '\n') {
+                if (stop_at_rep && *p == rep_sep) break;
                 if (first_component_only && (*p == comp_sep || *p == rep_sep)) break;
                 if (out_len + 1 >= out_cap) {
                     out[0] = '\0';
@@ -835,22 +957,30 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
     }
 
     char msg_type[32];
-    if (extract_hl7_field(msh, 8, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
+    if (extract_hl7_field(msh, 8, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
                           msg_type, sizeof(msg_type)) != 0 ||
         (strcmp(msg_type, "ORM") != 0 && strcmp(msg_type, "OMG") != 0)) {
         return SALUS_PACS_ERR_INVALID;
     }
 
-    /* Inspect MSH-18 (Character Set, field index 17 after MSH) to preserve charset. */
+    /* Inspect MSH-18 (Character Set): map known charsets, reject unknown ones. */
     char msh18[64];
     const char* dicom_charset = "ISO_IR 192";
-    if (extract_hl7_field(msh, 17, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
-                          msh18, sizeof(msh18)) == 0 && msh18[0] != '\0') {
-        if (strcmp(msh18, "ISO 2022 IR 149") == 0 || strcmp(msh18, "EUC-KR") == 0 ||
-            strcmp(msh18, "KS X 1001") == 0) {
+    if (extract_hl7_field(msh, 17, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
+                          msh18, sizeof(msh18)) != 0) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    if (msh18[0] != '\0') {
+        if (strcmp(msh18, "UNICODE UTF-8") == 0 || strcmp(msh18, "UTF-8") == 0 ||
+            strcmp(msh18, "ISO_IR 192") == 0 || strcmp(msh18, "ASCII") == 0) {
+            dicom_charset = "ISO_IR 192";
+        } else if (strcmp(msh18, "ISO 2022 IR 149") == 0 || strcmp(msh18, "EUC-KR") == 0 ||
+                   strcmp(msh18, "KS X 1001") == 0) {
             dicom_charset = "ISO 2022 IR 149";
         } else if (strcmp(msh18, "8859/1") == 0 || strcmp(msh18, "ISO-8859-1") == 0) {
             dicom_charset = "ISO_IR 100";
+        } else {
+            return SALUS_PACS_ERR_INVALID;
         }
     }
 
@@ -861,7 +991,7 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         const char* orc = find_hl7_segment_from(scan, orc_prefix);
         if (!orc) break;
         char order_ctrl[16];
-        if (extract_hl7_field(orc, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
+        if (extract_hl7_field(orc, 1, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
                               order_ctrl, sizeof(order_ctrl)) != 0) {
             return SALUS_PACS_ERR_INVALID;
         }
@@ -873,7 +1003,7 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         }
         if (strcmp(order_ctrl, "SC") == 0) {
             char order_status[16];
-            if (extract_hl7_field(orc, 5, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
+            if (extract_hl7_field(orc, 5, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
                                   order_status, sizeof(order_status)) != 0) {
                 return SALUS_PACS_ERR_INVALID;
             }
@@ -890,15 +1020,26 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
     const char* obr = find_hl7_segment_from(hl7_orm, obr_prefix);
     if (!pid || !obr) return SALUS_PACS_ERR_INVALID;
 
-    char pat_id[512], pat_name[512], accession[512], modality[64], proc_desc[512];
-    if (extract_hl7_field(pid, 3, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_id, sizeof(pat_id)) != 0 ||
-        extract_hl7_field(pid, 5, 0, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_name, sizeof(pat_name)) != 0 ||
-        extract_hl7_field(obr, 3, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, accession, sizeof(accession)) != 0 ||
-        extract_hl7_field(obr, 24, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, modality, sizeof(modality)) != 0 ||
-        extract_hl7_field(obr, 4, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, proc_desc, sizeof(proc_desc)) != 0) {
+    char pat_id[128], pat_name[128], accession[64], modality[32], proc_desc[128];
+    if (extract_hl7_field(pid, 3, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_id, sizeof(pat_id)) != 0 ||
+        extract_hl7_field(pid, 5, 0, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_name, sizeof(pat_name)) != 0 ||
+        extract_hl7_field(obr, 3, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, accession, sizeof(accession)) != 0 ||
+        extract_hl7_field(obr, 24, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, modality, sizeof(modality)) != 0 ||
+        extract_hl7_field(obr, 4, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, proc_desc, sizeof(proc_desc)) != 0) {
         return SALUS_PACS_ERR_INVALID;
     }
     if (pat_id[0] == '\0' || pat_name[0] == '\0' || accession[0] == '\0') {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    /* Enforce DICOM VR length & character constraints (no backslash VM injection / control chars). */
+    if (strlen(pat_id) > 64u || strlen(pat_name) > 64u || strlen(accession) > 16u || strlen(proc_desc) > 64u) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    if (has_invalid_dicom_str_chars(pat_id) || has_invalid_dicom_str_chars(pat_name) ||
+        has_invalid_dicom_str_chars(accession) || has_invalid_dicom_str_chars(proc_desc)) {
+        return SALUS_PACS_ERR_INVALID;
+    }
+    if (modality[0] != '\0' && !is_valid_cs_str(modality)) {
         return SALUS_PACS_ERR_INVALID;
     }
 

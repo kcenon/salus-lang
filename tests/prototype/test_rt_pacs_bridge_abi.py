@@ -71,14 +71,20 @@ export fn main() -> i32 {
     if dicom::get_tag(ds2, "00080050") != "ACC-2026-01" { return 22; }
     if dicom::get_tag(ds2, "0040A160") != long_note { return 46; }
 
-    // 3. PS3.15 Basic Profile de-identification must scrub PHI, dates, remap UIDs, and strip private/overlay tags.
+    // 3. Allow-list PS3.15 Basic Profile de-identification must scrub PHI, strip unlisted PHI/curves/overlays/private tags, and remap UIDs.
     if dicom::set_tag(ds2, "00101000", "LO", "ALT-PAT-999") != 0 { return 29; }
+    if dicom::set_tag(ds2, "001021B0", "LT", "UNLISTED-PHI-HISTORY") != 0 { return 61; }
+    if dicom::set_tag(ds2, "00380010", "LO", "ADMISSION-99") != 0 { return 62; }
+    if dicom::set_tag(ds2, "50003000", "OB", "CURVE-DATA") != 0 { return 63; }
     if dicom::set_tag(ds2, "00200052", "UI", "1.2.840.10008.99.52") != 0 { return 54; }
     if dicom::set_tag(ds2, "60003000", "OB", "OVERLAY") != 0 { return 55; }
     if dicom::deidentify_ps315(ds2) != 0 { return 23; }
     if dicom::get_tag(ds2, "00100010") != "ANONYMIZED" { return 24; }
     if dicom::get_tag(ds2, "00100020") != "ANON-ID" { return 25; }
     if dicom::get_tag(ds2, "00101000") != "" { return 30; }
+    if dicom::get_tag(ds2, "001021B0") != "" { return 64; }
+    if dicom::get_tag(ds2, "00380010") != "" { return 65; }
+    if dicom::get_tag(ds2, "50003000") != "" { return 66; }
     if dicom::get_tag(ds2, "00080020") != "" { return 47; }
     if dicom::get_tag(ds2, "00090010") != "" { return 48; }
     if dicom::get_tag(ds2, "60003000") != "" { return 56; }
@@ -89,7 +95,7 @@ export fn main() -> i32 {
     if dicom::get_tag(ds2, "00120062") != "YES" { return 26; }
     if dicom::free_dataset(ds2) != 0 { return 27; }
 
-    // 3d. HL7 multi-ORC cancel guard, SC+ORC-5 cancel, empty MSH-9 rejection, and MSH-18 charset.
+    // 3d. HL7 multi-ORC cancel guard, SC+ORC-5 cancel, empty MSH-9, VM injection, unknown MSH-18, and EUC-KR charset.
     let ds4: i32 = dicom::new_dataset();
     if ds4 < 1 { return 50; }
     let multi_orc_cancel: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M2|P|2.5\\rPID|1||P1||Kim^A\\rORC|NW|O1\\rORC|CA|O2\\rOBR|1||ACC-2|CT";
@@ -98,6 +104,10 @@ export fn main() -> i32 {
     if dicom::bridge_hl7_orm_to_mwl(sc_cancel, ds4) == 0 { return 58; }
     let empty_msh9: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211|||M3|P|2.5\\rPID|1||P1||Kim^A\\rOBR|1||ACC-3|CT";
     if dicom::bridge_hl7_orm_to_mwl(empty_msh9, ds4) == 0 { return 52; }
+    let vm_inject: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M3|P|2.5\\rPID|1||P1\\\\E\\\\INJ||Kim^A\\rOBR|1||ACC-3|CT";
+    if dicom::bridge_hl7_orm_to_mwl(vm_inject, ds4) == 0 { return 67; }
+    let bad_msh18: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M4|P|2.5||||||UNKNOWN-CS\\rPID|1||P2||Kim^B\\rOBR|1||ACC-4|MR";
+    if dicom::bridge_hl7_orm_to_mwl(bad_msh18, ds4) == 0 { return 68; }
     let euckr_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M4|P|2.5||||||EUC-KR\\rPID|1||P2||Kim^B\\rOBR|1||ACC-4|MR";
     if dicom::bridge_hl7_orm_to_mwl(euckr_orm, ds4) != 0 { return 59; }
     if dicom::get_tag(ds4, "00080005") != "ISO 2022 IR 149" { return 60; }
