@@ -2731,10 +2731,12 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
             fail(st.pos, "E_TYPE", "a shared Cell reference requires an immutable let binding");
         if (!st.annotation.name.empty()) cell_reference_type(st.annotation);
         bound = check_cell_reference(value, scope);
-    } else if ((is_mut_borrow(value) || cell_address(value) || is_shared_structure_parameter(st.annotation.name)) &&
-               st.annotation.name != "&str" &&
-               !(cell_address(value) && value.args.front().kind == Expr::Kind::Name &&
-                 scope.find(value.args.front().text) && scope.find(value.args.front().text)->kind == Kind::Text)) {
+    } else if (is_shared_structure_parameter(st.annotation.name) ||
+               ((is_mut_borrow(value) || cell_address(value)) &&
+                field_root(value.args.front()).kind == Expr::Kind::Name &&
+                scope.find(field_root(value.args.front()).text) &&
+                scope.find(field_root(value.args.front()).text)->kind == Kind::Struct &&
+                !is_enum(*scope.find(field_root(value.args.front()).text)))) {
         if (st.is_mutable)
             fail(st.pos, "E_BORROW", "a local reference binding must be declared with `let`");
         if (in_cell_)
