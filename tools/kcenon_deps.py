@@ -325,7 +325,7 @@ def _collect_link_args(adapters, build_dir):
     return built_archives, link_args
 
 
-def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=False, cached=False):
+def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=False, cached=False, sanitizers=False):
     adapters = expand_adapters(adapters)
     needed_repos = []
     for adapter_name in adapters:
@@ -348,12 +348,15 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
                 break
         if all_present:
             built_archives, link_args = _collect_link_args(adapters, build_dir)
+            if sanitizers:
+                link_args.append("-fsanitize=address,undefined")
             return {
                 "adapters": adapters,
                 "cache_dir": str(Path(cache_dir).resolve()),
                 "build_dir": str(build_dir.resolve()),
                 "fetched": {},
                 "cached": True,
+                "sanitizers": sanitizers,
                 "archives": built_archives,
                 "link_args": link_args,
             }
@@ -379,7 +382,8 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
         "-B",
         str(build_dir),
         f"-DSALUS_KCENON_SRC_DIR={Path(cache_dir).resolve()}",
-        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_BUILD_TYPE=RelWithDebInfo" if sanitizers else "-DCMAKE_BUILD_TYPE=Release",
+        f"-DSALUS_ENABLE_SANITIZERS={'ON' if sanitizers else 'OFF'}",
     ]
     if shutil.which("ninja"):
         cmake_cmd.extend(["-G", "Ninja"])
@@ -398,12 +402,15 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
         raise RuntimeError(f"cmake build failed:\n{bld.stdout}\n{bld.stderr}")
 
     built_archives, link_args = _collect_link_args(adapters, build_dir)
+    if sanitizers:
+        link_args.append("-fsanitize=address,undefined")
     return {
         "adapters": adapters,
         "cache_dir": str(Path(cache_dir).resolve()),
         "build_dir": str(build_dir.resolve()),
         "fetched": fetched,
         "cached": False,
+        "sanitizers": sanitizers,
         "archives": built_archives,
         "link_args": link_args,
     }
@@ -424,6 +431,7 @@ def main(argv=None):
                         help="Verify local checkouts match kcenon.lock.json")
     parser.add_argument("--use-lock", default=None, help="Pin fetch to exact commit SHAs from kcenon.lock.json")
     parser.add_argument("--cached", action="store_true", help="Reuse already-built static archives when present")
+    parser.add_argument("--sanitizers", action="store_true", help="Build adapters with ASan and UBSan instrumentation")
     parser.add_argument("--emit-link-args", action="store_true", help="Print resolved linker flags one per line (with --build)")
     parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE_DIR), help="Directory for kcenon repo checkouts")
     parser.add_argument("--build-dir", default=str(DEFAULT_BUILD_DIR), help="CMake build directory")
@@ -457,6 +465,7 @@ def main(argv=None):
             resolved,
             do_fetch=args.fetch,
             cached=args.cached,
+            sanitizers=args.sanitizers,
         )
         if args.emit_link_args:
             for flag in result["link_args"]:

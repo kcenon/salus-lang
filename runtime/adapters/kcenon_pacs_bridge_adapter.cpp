@@ -29,6 +29,7 @@
 #include <array>
 #include <chrono>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -372,7 +373,11 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
         auto file = kcenon::pacs::core::dicom_file::create(
             std::move(copy),
             kcenon::pacs::encoding::transfer_syntax::explicit_vr_little_endian);
-        // Atomic 0600 write via sibling mkstemp + RAII cleanup + fsync + chmod(0600) + rename.
+        // Atomic 0600 write directly to mkstemp fd (zero close-and-reopen TOCTOU),
+        // followed by fsync(fd), rename, and parent directory fsync.
+        const auto bytes = file.to_bytes();
+        if (bytes.empty()) return SALUS_PACS_ERR_IO;
+
         const std::string dst(path);
         const std::size_t slash = dst.rfind('/');
         std::string tmp_path = (slash == std::string::npos)
@@ -382,24 +387,42 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
         if (tmp_fd < 0) return SALUS_PACS_ERR_IO;
         struct TmpCleanup {
             std::string p;
+            int fd = -1;
             bool armed = true;
             ~TmpCleanup() {
+                if (fd >= 0) ::close(fd);
                 if (armed && !p.empty()) ::unlink(p.c_str());
             }
-        } cleanup{tmp_path, true};
-        (void)::fchmod(tmp_fd, 0600);
-        ::close(tmp_fd);
-        auto res = file.save(tmp_path);
-        if (res.is_err()) return SALUS_PACS_ERR_IO;
-        int sync_fd = ::open(tmp_path.c_str(), O_RDONLY);
-        if (sync_fd < 0) return SALUS_PACS_ERR_IO;
-        const bool synced = (::fsync(sync_fd) == 0);
-        ::close(sync_fd);
-        if (!synced || ::chmod(tmp_path.c_str(), 0600) != 0 ||
-            ::rename(tmp_path.c_str(), dst.c_str()) != 0) {
+        } cleanup{tmp_path, tmp_fd, true};
+
+        if (::fchmod(tmp_fd, 0600) != 0) return SALUS_PACS_ERR_IO;
+        std::size_t written = 0;
+        while (written < bytes.size()) {
+            const ssize_t n = ::write(tmp_fd, bytes.data() + written, bytes.size() - written);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                return SALUS_PACS_ERR_IO;
+            }
+            if (n == 0) return SALUS_PACS_ERR_IO;
+            written += static_cast<std::size_t>(n);
+        }
+        if (::fsync(tmp_fd) != 0) return SALUS_PACS_ERR_IO;
+        const int close_rc = ::close(tmp_fd);
+        cleanup.fd = -1;
+        if (close_rc != 0) return SALUS_PACS_ERR_IO;
+
+        if (::rename(tmp_path.c_str(), dst.c_str()) != 0) {
             return SALUS_PACS_ERR_IO;
         }
         cleanup.armed = false;
+
+        const std::string parent_dir =
+            (slash == std::string::npos) ? "." : ((slash == 0) ? "/" : dst.substr(0, slash));
+        const int dir_fd = ::open(parent_dir.c_str(), O_RDONLY | O_DIRECTORY);
+        if (dir_fd >= 0) {
+            (void)::fsync(dir_fd);
+            ::close(dir_fd);
+        }
         return SALUS_PACS_OK;
     } catch (...) {
         return SALUS_PACS_ERR_IO;
@@ -610,6 +633,12 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
                 std::string(parsed.value().get_value("PID.5.5")), // Prefix (XPN.5 -> PN.4)
                 std::string(parsed.value().get_value("PID.5.4")), // Suffix (XPN.4 -> PN.5)
             };
+            // Fail closed if any unescaped component contains '^' (would shift or exceed 5 DICOM PN components).
+            for (const auto& c : comps) {
+                if (c.find('^') != std::string::npos) {
+                    return SALUS_PACS_ERR_INVALID;
+                }
+            }
             std::size_t last = 5;
             while (last > 0 && comps[last - 1].empty()) --last;
             for (std::size_t idx = 0; idx < last; ++idx) {

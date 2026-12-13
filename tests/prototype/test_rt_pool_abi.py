@@ -81,6 +81,21 @@ export fn main() -> i32 {
         return 19;
     }
 
+    // L-c generational ABA check: newly created pool must not alias freed handle.
+    let h2: i32 = pool::create(2);
+    if h2 < 1 || h2 == h {
+        return 20;
+    }
+    if pool::run_i32(h, pool::prio_normal(), 7, 4) != -5 {
+        return 21;
+    }
+    if pool::destroy(h) != -5 {
+        return 22;
+    }
+    if pool::destroy(h2) != 0 {
+        return 23;
+    }
+
     io::println("SALUS_TEST_OK");
     return 0;
 }
