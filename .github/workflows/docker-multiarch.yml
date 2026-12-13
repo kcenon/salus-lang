@@ -10,6 +10,8 @@ on:
       - Dockerfile
       - .dockerignore
       - compiler/prototype/**
+      - stdlib/**
+      - runtime/abi/**
       - .github/workflows/docker-multiarch.yml
   workflow_dispatch:
 
@@ -117,6 +119,9 @@ jobs:
             docker run --rm -v "$RUNNER_TEMP/smoke:/workspace" "salus-test:cli-${{ matrix.arch }}" run --engine mir /workspace/hello.sal
             docker run --rm -v "$RUNNER_TEMP/smoke:/workspace" "salus-test:cli-${{ matrix.arch }}" build --release -o /workspace/hello_bin /workspace/hello.sal
             docker run --rm -v "$RUNNER_TEMP/smoke:/workspace" --entrypoint /workspace/hello_bin "salus-test:cli-${{ matrix.arch }}"
+            printf 'module net_db_smoke;\nimport salus.http;\nimport salus.db;\nexport fn main() -> i32 {\n    io::println(db::backend_name());\n    return 0;\n}\n' > "$RUNNER_TEMP/smoke/net_db.sal"
+            docker run --rm -v "$RUNNER_TEMP/smoke:/workspace" "salus-test:cli-${{ matrix.arch }}" build -o /workspace/net_db_bin /workspace/net_db.sal
+            docker run --rm -v "$RUNNER_TEMP/smoke:/workspace" --entrypoint /workspace/net_db_bin "salus-test:cli-${{ matrix.arch }}"
           else
             docker run --rm -v "$RUNNER_TEMP/smoke:/workspace" "salus-test:dev-${{ matrix.arch }}" -c '
               test "$(uname -m)" = "'"${{ matrix.uname_m }}"'"

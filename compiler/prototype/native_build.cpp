@@ -45,6 +45,7 @@ void NativeReplLibrary::destroy(Index, std::int32_t, native::Object*) const {
 #include <cerrno>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -160,6 +161,37 @@ std::string abi_headers_digest(const fs::path& stdlib_root) {
     }
     return manifest.empty() ? std::string{} : replay::source_digest(manifest);
 }
+
+volatile sig_atomic_t g_native_exec_child_pid = 0;
+
+void forward_native_exec_signal(int sig) {
+    const pid_t child = static_cast<pid_t>(g_native_exec_child_pid);
+    if (child > 0) {
+        (void)::kill(child, sig);
+    }
+}
+
+struct NativeExecSignalGuard {
+    struct sigaction prev_int{};
+    struct sigaction prev_term{};
+    bool has_int = false;
+    bool has_term = false;
+
+    explicit NativeExecSignalGuard(pid_t child) {
+        g_native_exec_child_pid = static_cast<sig_atomic_t>(child);
+        struct sigaction sa{};
+        sa.sa_handler = forward_native_exec_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        has_int = (::sigaction(SIGINT, &sa, &prev_int) == 0);
+        has_term = (::sigaction(SIGTERM, &sa, &prev_term) == 0);
+    }
+    ~NativeExecSignalGuard() {
+        g_native_exec_child_pid = 0;
+        if (has_int) (void)::sigaction(SIGINT, &prev_int, nullptr);
+        if (has_term) (void)::sigaction(SIGTERM, &prev_term, nullptr);
+    }
+};
 
 class BuildDirectory {
 public:
@@ -743,6 +775,7 @@ int run_native_exec(const Module& module, const std::string& source, const std::
     pid_t pid = 0;
     check_spawn(posix_spawn(&pid, words[0].c_str(), actions_ptr, nullptr, argv.data(), environ),
                 "starting native executable");
+    NativeExecSignalGuard sig_guard(pid);
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for native executable");

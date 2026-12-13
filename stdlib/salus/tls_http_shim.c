@@ -688,6 +688,156 @@ static int parse_content_length(const char* headers, size_t hdr_len, int* has_cl
     return 0;
 }
 
+static int parse_transfer_encoding_chunked(const char* headers, size_t hdr_len, int* is_chunked) {
+    *is_chunked = 0;
+    const char* p = headers;
+    const char* end = headers + hdr_len;
+    int seen_te = 0;
+    while (p < end) {
+        const char* line_end = p;
+        while (line_end < end && *line_end != '\r' && *line_end != '\n') ++line_end;
+        size_t llen = (size_t)(line_end - p);
+        const char* key = "transfer-encoding:";
+        const size_t klen = 18;
+        if (llen >= klen) {
+            int match = 1;
+            for (size_t i = 0; i < klen; ++i) {
+                unsigned char c = (unsigned char)p[i];
+                if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+                if (c != (unsigned char)key[i]) {
+                    match = 0;
+                    break;
+                }
+            }
+            if (match) {
+                const char* v = p + klen;
+                while (v < line_end && (*v == ' ' || *v == '\t')) ++v;
+                const char* ve = line_end;
+                while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) --ve;
+                size_t vlen = (size_t)(ve - v);
+                if (vlen != 7) return -1;
+                const char* expected = "chunked";
+                for (size_t i = 0; i < 7; ++i) {
+                    unsigned char c = (unsigned char)v[i];
+                    if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+                    if (c != (unsigned char)expected[i]) return -1;
+                }
+                if (seen_te) return -1;
+                seen_te = 1;
+                *is_chunked = 1;
+            }
+        }
+        p = line_end;
+        while (p < end && (*p == '\r' || *p == '\n')) ++p;
+    }
+    return 0;
+}
+
+static int decode_chunked_body(const char* src, size_t src_len, char** out_body) {
+    size_t pos = 0;
+    size_t cap = 256;
+    size_t out_len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) return SALUS_NET_ERR_IO;
+
+    for (;;) {
+        if (pos >= src_len) {
+            free(buf);
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        size_t chunk_size = 0;
+        int digits = 0;
+        while (pos < src_len) {
+            unsigned char c = (unsigned char)src[pos];
+            size_t d = 0;
+            if (c >= '0' && c <= '9') d = (size_t)(c - '0');
+            else if (c >= 'a' && c <= 'f') d = (size_t)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') d = (size_t)(c - 'A' + 10);
+            else break;
+            if (chunk_size > (MAX_IO_BYTES - d) / 16) {
+                free(buf);
+                return SALUS_NET_ERR_HTTP_PARSE;
+            }
+            chunk_size = chunk_size * 16 + d;
+            digits = 1;
+            ++pos;
+        }
+        if (!digits) {
+            free(buf);
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        /* Optional chunk extensions starting with ';' or OWS before CRLF. */
+        while (pos < src_len && (src[pos] == ' ' || src[pos] == '\t')) ++pos;
+        if (pos < src_len && src[pos] == ';') {
+            while (pos < src_len && src[pos] != '\r' && src[pos] != '\n') ++pos;
+        }
+        if (pos + 1 >= src_len || src[pos] != '\r' || src[pos + 1] != '\n') {
+            free(buf);
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        pos += 2;
+
+        if (chunk_size == 0) {
+            /* Consume optional trailer lines ending with an empty CRLF line. */
+            for (;;) {
+                if (pos + 1 < src_len && src[pos] == '\r' && src[pos + 1] == '\n') {
+                    pos += 2;
+                    break;
+                }
+                const char* crlf = NULL;
+                for (size_t q = pos; q + 1 < src_len; ++q) {
+                    if (src[q] == '\r' && src[q + 1] == '\n') {
+                        crlf = src + q;
+                        break;
+                    }
+                }
+                if (!crlf) {
+                    free(buf);
+                    return SALUS_NET_ERR_HTTP_PARSE;
+                }
+                pos = (size_t)(crlf - src) + 2;
+            }
+            buf[out_len] = '\0';
+            *out_body = buf;
+            return SALUS_NET_OK;
+        }
+
+        if (chunk_size > src_len - pos || src_len - pos - chunk_size < 2) {
+            free(buf);
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        if (chunk_size > MAX_IO_BYTES - out_len) {
+            free(buf);
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        if (out_len + chunk_size + 1 > cap) {
+            size_t new_cap = cap;
+            while (new_cap < out_len + chunk_size + 1) {
+                if (new_cap > MAX_IO_BYTES / 2) {
+                    new_cap = out_len + chunk_size + 1;
+                    break;
+                }
+                new_cap *= 2;
+            }
+            char* grown = (char*)realloc(buf, new_cap);
+            if (!grown) {
+                free(buf);
+                return SALUS_NET_ERR_IO;
+            }
+            buf = grown;
+            cap = new_cap;
+        }
+        memcpy(buf + out_len, src + pos, chunk_size);
+        out_len += chunk_size;
+        pos += chunk_size;
+        if (src[pos] != '\r' || src[pos + 1] != '\n') {
+            free(buf);
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        pos += 2;
+    }
+}
+
 static int parse_http_response(const char* raw, size_t raw_len, int32_t* out_status, char** out_body) {
     const char* hdr_end = strstr(raw, "\r\n\r\n");
     if (!hdr_end) return SALUS_NET_ERR_HTTP_PARSE;
@@ -700,8 +850,23 @@ static int parse_http_response(const char* raw, size_t raw_len, int32_t* out_sta
     if (parse_content_length(raw, (size_t)(hdr_end - raw), &has_cl, &expected_cl) != 0) {
         return SALUS_NET_ERR_HTTP_PARSE;
     }
+    int is_chunked = 0;
+    if (parse_transfer_encoding_chunked(raw, (size_t)(hdr_end - raw), &is_chunked) != 0) {
+        return SALUS_NET_ERR_HTTP_PARSE;
+    }
+    if (has_cl && is_chunked) {
+        return SALUS_NET_ERR_HTTP_PARSE;
+    }
     const char* body_start = hdr_end + 4;
     size_t body_len = raw_len - (size_t)(body_start - raw);
+    if (is_chunked) {
+        char* decoded = NULL;
+        int rc = decode_chunked_body(body_start, body_len, &decoded);
+        if (rc != SALUS_NET_OK) return rc;
+        *out_status = status;
+        *out_body = decoded;
+        return SALUS_NET_OK;
+    }
     if (has_cl) {
         if (body_len < expected_cl) return SALUS_NET_ERR_HTTP_PARSE;
         body_len = expected_cl;
