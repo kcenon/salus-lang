@@ -80,13 +80,13 @@ Detailed open/pending-verification anomalies are tracked in the [Anomaly List](.
 
 ## Conservative Quality Assessment
 
-To avoid overstating prototype maturity, Salus is periodically evaluated with conservative, read-only external cross-audits (baseline `292e549`, v10 sign-off):
+To avoid overstating prototype maturity, Salus is periodically evaluated with conservative, read-only external cross-audits (baseline `686a92d`, v12 unconditional sign-off):
 
 | Dimension | Score (out of 5.0) | Basis & Remaining Gaps |
 |---|---|---|
-| **Standalone C99 backend + compiler prototype** | **4.3 / 5.0** | 3-engine parity (AST/MIR/LLVM), hardened `--release`, ASan/UBSan-verified C99 shims (OpenSSL 3 TLS/HTTPS, SQLite WAL, DICOM Part 10 / allow-list PS3.15 de-id, HL7 v2/MLLP), and `SALUS_TEST_OK` test sentinels. |
-| **`kcenon` C++20 live-link backend** | **3.8 / 5.0** | Live-linked on Linux x86-64 and macOS arm64 CI with uniform `std::array`-backed generational handles (`GenSlotTable`) across all 9 adapter registries; capped below 4.0 by absence of a dedicated `kcenon` ASan/UBSan CI lane and broader stale-handle negative tests. |
-| **Overall prototype-scope quality** | **4.0 / 5.0** | Zero open Critical, High, or Medium findings across both backends (Severity tally: **Critical 0 / High 0 / Medium 0 / Low 6**). |
+| **Standalone C99 backend + compiler prototype** | **4.4 / 5.0** | 3-engine parity (AST/MIR/LLVM), hardened `--release`, generational handles across 100% of shims and standalone pool, fail-closed DICOM PN validation (`^`/`=`), parent-dir `fsync`, ASan/UBSan-verified C99 shims, and `SALUS_TEST_OK` sentinels (0 open findings). |
+| **`kcenon` C++20 live-link backend** | **4.1 / 5.0** | Live-linked on Linux x86-64 and macOS arm64 CI with dedicated ASan/UBSan sanitizer lanes covering all 6 adapters (including `network`), uniform `GenSlotTable` (23-bit/22-bit generation) with ABA negative tests across all 9 registries, and TOCTOU-free `write_part10`; capped conservatively at 4.1 until continuous fuzzing is added. |
+| **Overall prototype-scope quality** | **4.2 / 5.0** | Zero open findings across all severities on both backends (Severity tally: **Critical 0 / High 0 / Medium 0 / Low 0**). |
 | **Production medical device readiness** | **1.5 / 5.0** | Officially still in Track L **P1a** (`G0` passed only); missing Phase 2 borrow checker, certified `med.*` product libraries, P5 regulatory tooling (SBOM/signing/evidence), and external clinical/regulatory review. **Not for clinical or real-patient use.** |
 
 ## Recommendations When Trying Salus
