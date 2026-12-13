@@ -53,6 +53,7 @@ jobs:
             tests/prototype/test_build_autolink.py \
             tests/prototype/test_stdlib_codec_datetime_worker.py \
             tests/prototype/test_stdlib_crypto_and_doc.py \
+            tests/prototype/test_stdlib_path_cli.py \
             tests/prototype/test_rt_pool_abi.py \
             tests/prototype/test_rt_framing_abi.py \
             tests/prototype/test_rt_observability_abi.py \
