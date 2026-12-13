@@ -10,6 +10,7 @@
  */
 
 #include "../abi/salus_rt_pool.h"
+#include "kcenon_handle_registry.hpp"
 
 #if defined(SALUS_USE_KCENON_THREAD) && SALUS_USE_KCENON_THREAD
 
@@ -45,7 +46,7 @@ struct KcenonPoolSlot {
 
 struct KcenonPoolRegistry {
     std::mutex mu;
-    std::vector<std::shared_ptr<KcenonPoolSlot>> slots{kMaxPools};
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<KcenonPoolSlot>, kMaxPools> table;
 };
 
 KcenonPoolRegistry& registry() noexcept {
@@ -54,10 +55,9 @@ KcenonPoolRegistry& registry() noexcept {
 }
 
 std::shared_ptr<KcenonPoolSlot> lookup_slot(int32_t handle) noexcept {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxPools) return nullptr;
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.slots[static_cast<std::size_t>(handle - 1)];
+    return reg.table.get_locked(handle);
 }
 
 bool valid_priority(int32_t priority) noexcept {
@@ -106,13 +106,7 @@ int32_t salus_rt_pool_create(int32_t workers) {
 
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        for (std::size_t i = 0; i < reg.slots.size(); ++i) {
-            if (!reg.slots[i]) {
-                reg.slots[i] = std::move(slot);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_RT_ERR_FULL;
+        return reg.table.alloc_locked(std::move(slot), SALUS_RT_ERR_FULL);
     } catch (...) {
         return SALUS_RT_ERR_PANIC;
     }
@@ -248,16 +242,11 @@ int64_t salus_rt_pool_claims(int32_t handle) {
 }
 
 int32_t salus_rt_pool_destroy(int32_t handle) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxPools) {
-        return SALUS_RT_ERR_NOT_FOUND;
-    }
     std::shared_ptr<KcenonPoolSlot> removed;
     {
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        const auto idx = static_cast<std::size_t>(handle - 1);
-        if (!reg.slots[idx]) return SALUS_RT_ERR_NOT_FOUND;
-        removed = std::move(reg.slots[idx]);
+        if (!reg.table.take_locked(handle, removed)) return SALUS_RT_ERR_NOT_FOUND;
     }
     if (removed && removed->pool) {
         removed->closed.store(true, std::memory_order_release);

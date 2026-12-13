@@ -455,6 +455,27 @@ export fn main() -> i32 {
     if dicom::free_dataset(aba_ds) != 0 {
         return 36;
     }
+    // H-1 regression check: open 8+ concurrent datasets to exercise slots >= 2
+    let m0: i32 = dicom::new_dataset();
+    let m1: i32 = dicom::new_dataset();
+    let m2: i32 = dicom::new_dataset();
+    let m3: i32 = dicom::new_dataset();
+    let m4: i32 = dicom::new_dataset();
+    let m5: i32 = dicom::new_dataset();
+    let m6: i32 = dicom::new_dataset();
+    let m7: i32 = dicom::new_dataset();
+    if m0 < 1 || m1 < 1 || m2 < 1 || m3 < 1 || m4 < 1 || m5 < 1 || m6 < 1 || m7 < 1 {
+        return 37;
+    }
+    if dicom::set_tag(m7, "00100020", "LO", "SLOT7") != 0 || dicom::get_tag(m7, "00100020") != "SLOT7" {
+        return 38;
+    }
+    if dicom::free_dataset(m0) != 0 || dicom::free_dataset(m1) != 0 || dicom::free_dataset(m2) != 0 || dicom::free_dataset(m3) != 0 {
+        return 39;
+    }
+    if dicom::free_dataset(m4) != 0 || dicom::free_dataset(m5) != 0 || dicom::free_dataset(m6) != 0 || dicom::free_dataset(m7) != 0 {
+        return 40;
+    }
     if dicom::free_dataset(ds) != 0 {
         return 24;
     }
