@@ -66,12 +66,12 @@ void stress_c99_framing_and_pacs() {
             for (int i = 0; i < kIters; ++i) {
                 int32_t fh = salus_rt_bytes_new(1024);
                 assert(fh >= 1);
-                assert(salus_rt_bytes_mllp_encode(fh, orm.c_str()) == SALUS_BYTES_OK);
+                assert(salus_rt_bytes_mllp_encode(fh, orm.c_str()) > 0);
                 assert(salus_rt_bytes_mllp_validate(fh) == SALUS_BYTES_OK);
                 const char* dec = salus_rt_bytes_mllp_decode(fh);
                 assert(dec && std::strcmp(dec, orm.c_str()) == 0);
 
-                assert(salus_rt_bytes_dicom_pdu_encode(fh, SALUS_PDU_P_DATA_TF, "PDU-DATA") == SALUS_BYTES_OK);
+                assert(salus_rt_bytes_dicom_pdu_encode(fh, SALUS_PDU_P_DATA_TF, "PDU-DATA") > 0);
                 assert(salus_rt_bytes_dicom_pdu_type(fh) == SALUS_PDU_P_DATA_TF);
                 assert(salus_rt_bytes_free(fh) == SALUS_BYTES_OK);
 

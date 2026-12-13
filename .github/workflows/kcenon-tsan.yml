@@ -59,7 +59,7 @@ jobs:
             -DSALUS_USE_KCENON_CONTAINER=ON \
             -DSALUS_USE_KCENON_PACS=ON
           cmake --build .salus-build/kcenon-build-tsan \
-            --target salus_rt_kcenon_pool salus_rt_kcenon_container salus_rt_kcenon_pacs_bridge -j"$(nproc)"
+            --target salus_rt_kcenon_pool salus_rt_kcenon_container salus_rt_kcenon_pacs -j"$(nproc)"
 
       - name: Run multithreaded kcenon adapter stress under ThreadSanitizer
         run: |
@@ -72,7 +72,7 @@ jobs:
             tests/stress/cpu_job_pool_stress.cpp \
             "$BD/libsalus_rt_kcenon_pool.a" \
             "$BD/libsalus_rt_kcenon_container.a" \
-            "$BD/libsalus_rt_kcenon_pacs_bridge.a" \
+            "$BD/libsalus_rt_kcenon_pacs.a" \
             $(find "$BD" -name 'libthread_system.a' -o -name 'libcontainer_system.a' -o -name 'libpacs*.a' | sort) \
             -licuuc -licudata -lcrypto -lpthread \
             -o /tmp/kcenon_stress_tsan

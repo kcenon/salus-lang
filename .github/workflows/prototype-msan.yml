@@ -45,10 +45,10 @@ jobs:
               int32_t fh = salus_rt_bytes_new(1024);
               assert(fh >= 1);
               const char* msg = "MSH|^~\\&|HIS|HOSP|RIS|PACS|20261213||ORM^O01|M1|P|2.5\rPID|1||P1||DOE^JOHN^Q^JR^DR\rOBR|1||ACC-1|CT";
-              assert(salus_rt_bytes_mllp_encode(fh, msg) == SALUS_BYTES_OK);
+              assert(salus_rt_bytes_mllp_encode(fh, msg) > 0);
               assert(salus_rt_bytes_mllp_validate(fh) == SALUS_BYTES_OK);
               assert(strcmp(salus_rt_bytes_mllp_decode(fh), msg) == 0);
-              assert(salus_rt_bytes_dicom_pdu_encode(fh, SALUS_PDU_P_DATA_TF, "PDU-MSAN") == SALUS_BYTES_OK);
+              assert(salus_rt_bytes_dicom_pdu_encode(fh, SALUS_PDU_P_DATA_TF, "PDU-MSAN") > 0);
               assert(salus_rt_bytes_dicom_pdu_type(fh) == SALUS_PDU_P_DATA_TF);
               assert(salus_rt_bytes_free(fh) == SALUS_BYTES_OK);
 

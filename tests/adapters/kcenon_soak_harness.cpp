@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
         // 2. Framing / Container
         int32_t fh = salus_rt_bytes_new(512);
         assert(fh >= 1);
-        assert(salus_rt_bytes_mllp_encode(fh, "MSH|^~\\&|A|B|C|D|2026||ADT^A01|1|P|2.5") == SALUS_BYTES_OK);
+        assert(salus_rt_bytes_mllp_encode(fh, "MSH|^~\\&|A|B|C|D|2026||ADT^A01|1|P|2.5") > 0);
         assert(salus_rt_bytes_mllp_validate(fh) == SALUS_BYTES_OK);
         assert(salus_rt_bytes_free(fh) == SALUS_BYTES_OK);
 
