@@ -1,0 +1,79 @@
+name: kcenon-tsan
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "runtime/adapters/**"
+      - "tests/adapters/test_gen_slot_table.cpp"
+      - ".github/workflows/kcenon-tsan.yml"
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  kcenon-tsan-stress:
+    name: Linux x86-64 kcenon & GenSlotTable ThreadSanitizer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Clang and kcenon dependencies
+        run: bash scripts/ci/pin_apt.sh clang cmake ninja-build pkg-config libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Run GenSlotTable 1M concurrent ABA stress under TSan and ASan/UBSan
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
+            -Iruntime/adapters tests/adapters/test_gen_slot_table.cpp -lpthread \
+            -o /tmp/test_gen_slot_table_tsan
+          TSAN_OPTIONS="halt_on_error=1" /tmp/test_gen_slot_table_tsan
+
+          clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+            -Iruntime/adapters tests/adapters/test_gen_slot_table.cpp -lpthread \
+            -o /tmp/test_gen_slot_table_asan
+          ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1" /tmp/test_gen_slot_table_asan
+
+      - name: Fetch and build kcenon adapters under ThreadSanitizer
+        run: |
+          set -euo pipefail
+          python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+          python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          cmake -S runtime/adapters -B .salus-build/kcenon-build-tsan -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DSALUS_KCENON_SRC_DIR="$(pwd)/.salus-build/kcenon" \
+            -DSALUS_USE_KCENON_THREAD=ON \
+            -DSALUS_USE_KCENON_CONTAINER=ON \
+            -DSALUS_USE_KCENON_PACS=ON
+          cmake --build .salus-build/kcenon-build-tsan \
+            --target salus_rt_kcenon_pool salus_rt_kcenon_container salus_rt_kcenon_pacs_bridge -j"$(nproc)"
+
+      - name: Run multithreaded kcenon adapter stress under ThreadSanitizer
+        run: |
+          set -euo pipefail
+          LINK_ARGS=$(python3 -B tools/kcenon_deps.py --build --cached \
+            --build-dir .salus-build/kcenon-build-tsan \
+            --adapter pool,container,pacs --emit-link-args 2>/dev/null || true)
+          BD=".salus-build/kcenon-build-tsan"
+          clang++ -std=c++20 -O1 -g -fsanitize=thread -fno-omit-frame-pointer -Iruntime/abi \
+            tests/stress/cpu_job_pool_stress.cpp \
+            "$BD/libsalus_rt_kcenon_pool.a" \
+            "$BD/libsalus_rt_kcenon_container.a" \
+            "$BD/libsalus_rt_kcenon_pacs_bridge.a" \
+            $(find "$BD" -name 'libthread_system.a' -o -name 'libcontainer_system.a' -o -name 'libpacs*.a' | sort) \
+            -licuuc -licudata -lcrypto -lpthread \
+            -o /tmp/kcenon_stress_tsan
+          TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" /tmp/kcenon_stress_tsan

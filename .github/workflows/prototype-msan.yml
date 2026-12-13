@@ -1,0 +1,76 @@
+name: prototype-msan
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "stdlib/salus/framing_shim.c"
+      - "stdlib/salus/pacs_bridge_shim.c"
+      - "compiler/prototype/CMakeLists.txt"
+      - ".github/workflows/prototype-msan.yml"
+  schedule:
+    - cron: "30 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  msan-c99-shims:
+    name: Linux x86-64 MemorySanitizer (C99 Shims)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Clang
+        run: bash scripts/ci/pin_apt.sh clang
+
+      - name: Build and run C99 framing and PACS/HL7 shims under MemorySanitizer
+        run: |
+          set -euo pipefail
+          cat > /tmp/msan_driver.c << 'EOF'
+          #include "salus_rt_bytes.h"
+          #include "salus_rt_pacs.h"
+          #include <assert.h>
+          #include <stdio.h>
+          #include <string.h>
+          int main(void) {
+              int32_t fh = salus_rt_bytes_new(1024);
+              assert(fh >= 1);
+              const char* msg = "MSH|^~\\&|HIS|HOSP|RIS|PACS|20261213||ORM^O01|M1|P|2.5\rPID|1||P1||DOE^JOHN^Q^JR^DR\rOBR|1||ACC-1|CT";
+              assert(salus_rt_bytes_mllp_encode(fh, msg) == SALUS_BYTES_OK);
+              assert(salus_rt_bytes_mllp_validate(fh) == SALUS_BYTES_OK);
+              assert(strcmp(salus_rt_bytes_mllp_decode(fh), msg) == 0);
+              assert(salus_rt_bytes_dicom_pdu_encode(fh, SALUS_PDU_P_DATA_TF, "PDU-MSAN") == SALUS_BYTES_OK);
+              assert(salus_rt_bytes_dicom_pdu_type(fh) == SALUS_PDU_P_DATA_TF);
+              assert(salus_rt_bytes_free(fh) == SALUS_BYTES_OK);
+
+              int32_t ds = salus_rt_dicom_new();
+              assert(ds >= 1);
+              assert(salus_rt_bridge_hl7_orm_to_mwl(msg, ds) == SALUS_PACS_OK);
+              assert(strcmp(salus_rt_dicom_get_tag(ds, "00100010"), "DOE^JOHN^Q^DR^JR") == 0);
+              assert(salus_rt_dicom_write_part10(ds, "/tmp/msan_out.dcm") == SALUS_PACS_OK);
+              int32_t ds2 = salus_rt_dicom_read_part10("/tmp/msan_out.dcm");
+              assert(ds2 >= 1);
+              assert(salus_rt_dicom_deidentify_ps315(ds2) == SALUS_PACS_OK);
+              assert(salus_rt_dicom_free(ds2) == SALUS_PACS_OK);
+              assert(salus_rt_dicom_free(ds) == SALUS_PACS_OK);
+              remove("/tmp/msan_out.dcm");
+              printf("SALUS_MSAN_OK\n");
+              return 0;
+          }
+          EOF
+          MSAN_FLAGS="-std=c99 -O1 -g -fsanitize=memory -fsanitize-memory-track-origins -fno-omit-frame-pointer -Wall -Wextra -Werror"
+          clang $MSAN_FLAGS -Iruntime/abi \
+            /tmp/msan_driver.c \
+            stdlib/salus/framing_shim.c \
+            stdlib/salus/pacs_bridge_shim.c \
+            -lpthread -o /tmp/msan_driver
+          MSAN_OPTIONS="halt_on_error=1:print_stats=1" /tmp/msan_driver
