@@ -30,6 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /src/salus-lang
 COPY runtime/abi ./runtime/abi
+COPY runtime/adapters/kcenon_handle_registry.hpp ./runtime/adapters/kcenon_handle_registry.hpp
 COPY stdlib/salus ./stdlib/salus
 COPY compiler/prototype ./compiler/prototype
 
