@@ -24,6 +24,18 @@ enum class Op : std::int32_t {
     JsonIsStr, JsonIsI64,
 };
 
+// Pin Op discriminants so recording / native runtime ABI cannot silently shift.
+static_assert(static_cast<std::int32_t>(Op::BytesNew) == 0);
+static_assert(static_cast<std::int32_t>(Op::FileRead) == 13);
+static_assert(static_cast<std::int32_t>(Op::TermIsTty) == 17);
+static_assert(static_cast<std::int32_t>(Op::EnvArgCount) == 23);
+static_assert(static_cast<std::int32_t>(Op::FileWrite) == 30);
+static_assert(static_cast<std::int32_t>(Op::MapNew) == 37);
+static_assert(static_cast<std::int32_t>(Op::JsonValid) == 44);
+static_assert(static_cast<std::int32_t>(Op::ListenAddr) == 49);
+static_assert(static_cast<std::int32_t>(Op::JsonIsStr) == 52);
+static_assert(static_cast<std::int32_t>(Op::JsonIsI64) == 53);
+
 void set_program_args(std::vector<std::string> args);
 
 constexpr bool may_block(Op op) {

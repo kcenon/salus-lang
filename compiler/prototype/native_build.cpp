@@ -1,5 +1,6 @@
 #include "mir.hpp"
 #include "cli_file.hpp"
+#include "modules.hpp"
 #include "native_object.hpp"
 #include "replay_fingerprint.hpp"
 #include "spatial.hpp"
@@ -62,22 +63,7 @@ namespace {
 namespace fs = std::filesystem;
 
 fs::path compiler_path(const fs::path& driver) {
-    fs::path binary = driver;
-    if (!driver.has_parent_path()) {
-        const char* search = std::getenv("PATH");
-        const std::string paths = search ? search : "";
-        for (std::size_t start = 0; start <= paths.size();) {
-            const auto end = paths.find(':', start);
-            const fs::path candidate = fs::path(paths.substr(start, end - start)) / driver;
-            if (access(candidate.c_str(), X_OK) == 0 && fs::is_regular_file(candidate)) {
-                binary = candidate;
-                break;
-            }
-            if (end == std::string::npos) break;
-            start = end + 1;
-        }
-    }
-    return fs::canonical(binary);
+    return salus::modules::resolve_self_executable(driver);
 }
 
 class BuildDirectory {
@@ -313,6 +299,18 @@ std::optional<fs::path> find_repo_root(const fs::path& compiler) {
             fs::is_directory(cur / "stdlib" / "salus", ec)) {
             return cur;
         }
+        const fs::path parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    return std::nullopt;
+}
+
+std::optional<fs::path> find_stdlib_root(const fs::path& compiler) {
+    if (auto repo = find_repo_root(compiler)) return repo;
+    fs::path cur = compiler.parent_path();
+    for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
+        std::error_code ec;
         const fs::path installed_share = cur / "share" / "salus";
         if (fs::is_directory(installed_share / "stdlib" / "salus", ec) &&
             fs::is_directory(installed_share / "runtime" / "abi", ec)) {
@@ -545,6 +543,7 @@ void build_native(const Module& module, const std::string& source, const std::st
     }
     std::vector<std::string> effective_link_flags = link_flags;
     const auto repo_root = find_repo_root(compiler);
+    const auto stdlib_root = find_stdlib_root(compiler);
     const auto detected_domains = detect_stdlib_domains(module);
     if (backend.backend == "kcenon") {
         if (!repo_root) throw std::runtime_error("--backend kcenon requires tools/kcenon_deps.py in the Salus repository");
@@ -552,8 +551,8 @@ void build_native(const Module& module, const std::string& source, const std::st
         if (adapters.empty()) adapters.emplace_back("pool");
         const auto kcenon_flags = resolve_kcenon_link_flags(*repo_root, adapters, backend);
         effective_link_flags.insert(effective_link_flags.end(), kcenon_flags.begin(), kcenon_flags.end());
-    } else if (repo_root && !detected_domains.empty()) {
-        const fs::path stdlib_dir = *repo_root / "stdlib" / "salus";
+    } else if (stdlib_root && !detected_domains.empty()) {
+        const fs::path stdlib_dir = *stdlib_root / "stdlib" / "salus";
         auto maybe_add_shim = [&](const char* domain, const char* shim_name, const char* alt_name,
                                   const char* kcenon_archive, const char* obj_name,
                                   bool needs_sqlite, bool needs_openssl) {
@@ -578,7 +577,7 @@ void build_native(const Module& module, const std::string& source, const std::st
             if (fs::is_regular_file(cached_obj, ec) && !ec) {
                 obj_path = cached_obj;
             } else {
-                compile_c_shim(shim_path, obj_path, *repo_root, target_triple, sysroot, sanitize_native,
+                compile_c_shim(shim_path, obj_path, *stdlib_root, target_triple, sysroot, sanitize_native,
                                openssl_prefix.empty() ? "" : (fs::path(openssl_prefix) / "include").string());
                 fs::create_directories(cache_dir, ec);
                 if (!ec) {
