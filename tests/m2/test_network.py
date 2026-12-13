@@ -177,7 +177,7 @@ class NetworkRehearsal(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.rust = Path(tmp.name) / "a01-rust"
         subprocess.run(["rustc", "--edition=2021", M2 / "processor.rs", "-o", cls.rust], check=True, timeout=60)
-        subprocess.run(["make", "-s", "-C", ROOT / "compiler/prototype", "all"],
+        subprocess.run(["make", "-s", f"-j{os.cpu_count() or 2}", "-C", ROOT / "compiler/prototype", "all"],
                        check=True, stdout=subprocess.PIPE, timeout=300)
         cls.message = json.loads((M2 / "examples/reference.json").read_bytes())["inputs"][0].encode()
 
