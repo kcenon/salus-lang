@@ -1032,6 +1032,7 @@ int32_t salus_rt_http_request(
         return SALUS_NET_ERR_IO;
     }
     int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
+    int got_eof = 0;
     while (len + 1 < MAX_IO_BYTES) {
         int64_t rem = deadline_ms - monotonic_now_ms();
         if (rem <= 0) {
@@ -1068,7 +1069,10 @@ int32_t salus_rt_http_request(
             cap = ncap;
         }
         ssize_t n = recv(fd, resp + len, cap - len - 1, 0);
-        if (n == 0) break;
+        if (n == 0) {
+            got_eof = 1;
+            break;
+        }
         if (n < 0) {
             if (errno == EINTR) continue;
             int err = errno;
@@ -1079,6 +1083,10 @@ int32_t salus_rt_http_request(
         len += (size_t)n;
     }
     close(fd);
+    if (!got_eof) {
+        free(resp);
+        return SALUS_NET_ERR_HTTP_PARSE;
+    }
     resp[len] = '\0';
 
     int32_t status = 0;
@@ -1134,6 +1142,7 @@ int32_t salus_rt_https_request(
         return SALUS_NET_ERR_IO;
     }
     int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
+    int got_eof = 0;
     while (len + 1 < MAX_IO_BYTES) {
         int64_t rem = deadline_ms - monotonic_now_ms();
         if (rem <= 0) {
@@ -1153,20 +1162,38 @@ int32_t salus_rt_https_request(
             resp = tmp;
             cap = ncap;
         }
+        errno = 0;
         int n = SSL_read(ssl, resp + len, (int)(cap - len - 1));
         if (n > 0) {
             len += (size_t)n;
             continue;
         }
         int ssl_err = SSL_get_error(ssl, n);
-        if (ssl_err == SSL_ERROR_ZERO_RETURN) break;
-        if (ssl_err == SSL_ERROR_SYSCALL && n == 0 && errno == 0) break;
+        if (ssl_err == SSL_ERROR_ZERO_RETURN) {
+            got_eof = 1;
+            break;
+        }
+        if (ssl_err == SSL_ERROR_SYSCALL && n == 0 && errno == 0) {
+            got_eof = 1;
+            break;
+        }
+#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
+        if (ssl_err == SSL_ERROR_SSL && ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING) {
+            ERR_clear_error();
+            got_eof = 1;
+            break;
+        }
+#endif
         int err = errno;
         free(resp);
         salus_rt_tls_close(stream);
         return (err == EAGAIN || err == EWOULDBLOCK) ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_IO;
     }
     salus_rt_tls_close(stream);
+    if (!got_eof) {
+        free(resp);
+        return SALUS_NET_ERR_HTTP_PARSE;
+    }
     resp[len] = '\0';
 
     int32_t status = 0;

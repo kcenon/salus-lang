@@ -27,7 +27,14 @@ typedef struct {
 static SalusDbSlot g_slots[SALUS_MAX_DB_HANDLES];
 static pthread_mutex_t g_db_mu = PTHREAD_MUTEX_INITIALIZER;
 
-static int tx_allowed_locked(const SalusDbSlot* slot) {
+static void sync_tx_state_locked(SalusDbSlot* slot) {
+    if (slot->in_tx && sqlite3_get_autocommit(slot->db) != 0) {
+        slot->in_tx = 0;
+    }
+}
+
+static int tx_allowed_locked(SalusDbSlot* slot) {
+    sync_tx_state_locked(slot);
     if (!slot->in_tx) return 1;
     return pthread_equal(slot->tx_owner, pthread_self()) ? 1 : 0;
 }
@@ -169,7 +176,7 @@ const char* salus_sqlite_get(int32_t handle, const char* key) {
     if (!key) return "";
     pthread_mutex_lock(&g_db_mu);
     SalusDbSlot* slot = get_slot_locked(handle);
-    if (!slot) {
+    if (!slot || !tx_allowed_locked(slot)) {
         pthread_mutex_unlock(&g_db_mu);
         return "";
     }
@@ -201,7 +208,7 @@ const char* salus_sqlite_get(int32_t handle, const char* key) {
 int32_t salus_sqlite_count(int32_t handle) {
     pthread_mutex_lock(&g_db_mu);
     SalusDbSlot* slot = get_slot_locked(handle);
-    if (!slot) {
+    if (!slot || !tx_allowed_locked(slot)) {
         pthread_mutex_unlock(&g_db_mu);
         return -1;
     }
@@ -248,6 +255,7 @@ int32_t salus_rt_db_begin(int32_t handle) {
         pthread_mutex_unlock(&g_db_mu);
         return SALUS_DB_ERR_NOT_FOUND;
     }
+    sync_tx_state_locked(slot);
     if (slot->in_tx) {
         pthread_mutex_unlock(&g_db_mu);
         return SALUS_DB_ERR_SQL;
@@ -275,9 +283,7 @@ int32_t salus_rt_db_commit(int32_t handle) {
     }
     int32_t rc = sqlite3_exec(slot->db, "COMMIT;", NULL, NULL, NULL) == SQLITE_OK
         ? SALUS_DB_OK : SALUS_DB_ERR_SQL;
-    if (rc == SALUS_DB_OK) {
-        slot->in_tx = 0;
-    }
+    sync_tx_state_locked(slot);
     pthread_mutex_unlock(&g_db_mu);
     return rc;
 }
@@ -295,9 +301,7 @@ int32_t salus_rt_db_rollback(int32_t handle) {
     }
     int32_t rc = sqlite3_exec(slot->db, "ROLLBACK;", NULL, NULL, NULL) == SQLITE_OK
         ? SALUS_DB_OK : SALUS_DB_ERR_SQL;
-    if (rc == SALUS_DB_OK) {
-        slot->in_tx = 0;
-    }
+    sync_tx_state_locked(slot);
     pthread_mutex_unlock(&g_db_mu);
     return rc;
 }
@@ -372,6 +376,10 @@ int32_t salus_rt_db_journal_state(int32_t handle, const char* idempotency_key) {
         pthread_mutex_unlock(&g_db_mu);
         return SALUS_DB_ERR_NOT_FOUND;
     }
+    if (!tx_allowed_locked(slot)) {
+        pthread_mutex_unlock(&g_db_mu);
+        return SALUS_DB_ERR_SQL;
+    }
 
     sqlite3_stmt* stmt = NULL;
     const char* sql = "SELECT state FROM workflow_journal WHERE idempotency_key = ?1;";
@@ -400,6 +408,10 @@ static int32_t count_journal_by_state(int32_t handle, const char* state) {
     if (!slot) {
         pthread_mutex_unlock(&g_db_mu);
         return SALUS_DB_ERR_NOT_FOUND;
+    }
+    if (!tx_allowed_locked(slot)) {
+        pthread_mutex_unlock(&g_db_mu);
+        return SALUS_DB_ERR_SQL;
     }
     sqlite3_stmt* stmt = NULL;
     const char* sql = "SELECT COUNT(*) FROM workflow_journal WHERE state = ?1;";
