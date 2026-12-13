@@ -834,19 +834,22 @@ private:
                     continue;
                 }
             }
-            if (st.kind == Statement::Kind::Let) {
+            const bool borrowed_let = st.kind == Statement::Kind::Let && analysis_.locals.at(&st).shared_structure;
+            if (st.kind == Statement::Kind::Let && !borrowed_let) {
                 const auto& init = st.values.front();
-                local = slot(types_.lower(analysis_.locals.at(&st), init.pos));
+                const auto& local_type = analysis_.locals.at(&st);
+                local = slot(types_.lower(local_type, init.pos));
             }
             const Index temps = active_.size();
             const Index v = st.values.empty() ? none : expression(st.values.front(), scope);
             if (!live_) break;
             switch (st.kind) {
             case Statement::Kind::Let: {
-                append(Op::Bind, st.pos, local, {v});
-                scope.locals.emplace(st.name, local);
-                if (&st == repl_root_) repl_binding_outputs_->push_back(local);
-                bind(st.name, local, analysis_.locals.at(&st));
+                const Index bound_slot = borrowed_let ? v : local;
+                if (!borrowed_let) append(Op::Bind, st.pos, local, {v});
+                scope.locals.emplace(st.name, bound_slot);
+                if (&st == repl_root_) repl_binding_outputs_->push_back(bound_slot);
+                bind(st.name, bound_slot, analysis_.locals.at(&st));
                 break;
             }
             case Statement::Kind::Tail: tail = v; break;

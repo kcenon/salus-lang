@@ -2731,6 +2731,27 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
             fail(st.pos, "E_TYPE", "a shared Cell reference requires an immutable let binding");
         if (!st.annotation.name.empty()) cell_reference_type(st.annotation);
         bound = check_cell_reference(value, scope);
+    } else if (is_shared_structure_parameter(st.annotation.name) ||
+               ((is_mut_borrow(value) || cell_address(value)) &&
+                field_root(value.args.front()).kind == Expr::Kind::Name &&
+                scope.find(field_root(value.args.front()).text) &&
+                scope.find(field_root(value.args.front()).text)->kind == Kind::Struct &&
+                !is_enum(*scope.find(field_root(value.args.front()).text)))) {
+        if (st.is_mutable)
+            fail(st.pos, "E_BORROW", "a local reference binding must be declared with `let`");
+        if (in_cell_)
+            fail(st.pos, "E_BORROW", "local references are not supported at the prompt");
+        const bool expect_mut = is_mut_borrow(value) || st.annotation.name.starts_with("&mut ");
+        bound = expect_mut ? check_exclusive_structure_argument(value, scope)
+                           : check_shared_structure_argument(value, scope);
+        if (!st.annotation.name.empty()) {
+            TypeRef stripped = st.annotation;
+            stripped.name.erase(0, expect_mut ? 5 : 1);
+            Type expected_ref = resolve_type(stripped);
+            expected_ref.shared_structure = true;
+            expected_ref.exclusive_structure = expect_mut;
+            require_signature_type(expected_ref, bound, value.pos, "local reference binding");
+        }
     } else {
         bound = binding_type(st, scope, false);
     }

@@ -137,7 +137,13 @@ private:
     struct Scope {
         std::unordered_map<std::string, int> names;
         std::vector<int> loan_owners;
+        struct LocalBorrow {
+            int var;
+            Path path;
+            bool exclusive;
+        };
         std::vector<int> text_loan_owners;
+        std::vector<LocalBorrow> local_borrows;
     };
     std::vector<Scope> scopes_;
     // 타임아웃은 본문을 건너뛰거나, 캡처된 값이 이동된 상태로 중단 지점에서 취소할 수 있다.
@@ -305,9 +311,17 @@ private:
         if (!s.values.empty()) expr(s.values[0], Mode::Move);
         if (s.kind == Statement::Kind::Let) {
             const Expr& value = s.values.front();
+            const bool local_struct_ref = value.kind == Expr::Kind::Unary &&
+                                          (value.text == "&" || value.text == "&mut") &&
+                                          !facts_(value).shared_cell_reference;
             const int owner = facts_(value).shared_cell_reference ? cell_loan_owner(value) : -1;
-            const int id = declare(s.name, false, s.pos);
+            const int id = declare(s.name, local_struct_ref, s.pos, local_struct_ref && value.text == "&mut");
             bindings_[id].loan_owner = owner;
+            if (local_struct_ref) {
+                if (const auto place = place_of(value.args.front()); place && place->var >= 0) {
+                    scopes_.back().local_borrows.push_back({place->var, place->path, value.text == "&mut"});
+                }
+            }
             if (s.is_mutable && check_unread_ && queries_.checked_binding) {
                 bindings_[id].checked = queries_.checked_binding(s);
                 if (bindings_[id].checked != MoveQueries::CheckedValue::None) state_.unread[id] = {nullptr};
@@ -526,6 +540,20 @@ private:
                 expr(owner, Mode::Borrow);
                 if (facts_(e).shared_cell_reference && bindings_.at(lookup(owner.text)).borrowed)
                     fail(owner.pos, "cannot take a shared Cell reference to '" + owner.text + "': it is only borrowed here");
+                if (!facts_(e).shared_cell_reference) {
+                    if (const auto place = place_of(owner); place && place->var >= 0) {
+                        for (const Scope& scope : scopes_) {
+                            for (const auto& b : scope.local_borrows) {
+                                if (b.var == place->var && overlaps(b.path, place->path) &&
+                                    (b.exclusive || e.text == "&mut")) {
+                                    throw Diagnostic{e.pos, "E_BORROW",
+                                                     "cannot borrow '" + describe(place->root, place->path) +
+                                                         "' while it is already borrowed"};
+                                }
+                            }
+                        }
+                    }
+                }
                 break;
             }
             [[fallthrough]];
@@ -817,6 +845,15 @@ private:
                 return holds_text(scope.text_loan_owners);
             })) {
             throw Diagnostic{pos, "E_BORROW", "cannot change '" + place.root + "' while a shared string reference is live"};
+        }
+        for (const Scope& scope : scopes_) {
+            for (const auto& b : scope.local_borrows) {
+                if (b.var == place.var && overlaps(b.path, place.path)) {
+                    throw Diagnostic{pos, "E_BORROW",
+                                     "cannot move or change '" + describe(place.root, place.path) +
+                                         "' while it is borrowed"};
+                }
+            }
         }
         const auto loan_error = [&] {
             conflict("cannot change '" + place.root + "' while a shared Cell reference is live");
