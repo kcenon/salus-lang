@@ -485,8 +485,10 @@ private:
     }
 
     void bind(const Statement& st, Env& env, std::size_t mark, Value v) {
-        adopt_at(mark, v);
-        drain(mark + (v.object ? 1 : 0));
+        const auto local_it = analysis_.locals.find(&st);
+        const bool borrowed_local = local_it != analysis_.locals.end() && local_it->second.shared_structure;
+        if (!borrowed_local) adopt_at(mark, v);
+        drain(mark + (!borrowed_local && v.object ? 1 : 0));
         env.locals.emplace(st.name, Local(std::move(v), mark));
     }
 

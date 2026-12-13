@@ -720,8 +720,30 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
         infer_result(fn, e.pos);
         if (fn.pos.file != e.pos.file) require_visible(sig.result, e.pos, "the result of `" + path + "`");
     }
+    struct BorrowedPlace {
+        const BindingType* root;
+        std::vector<std::string> path;
+        bool exclusive;
+    };
+    auto extract_field_path = [](const Expr& place) {
+        std::vector<std::string> segments;
+        const Expr* cur = &place;
+        while (cur->kind == Expr::Kind::Field && !cur->args.empty()) {
+            segments.push_back(cur->text);
+            cur = &cur->args.front();
+        }
+        std::reverse(segments.begin(), segments.end());
+        return std::pair{cur, std::move(segments)};
+    };
+    auto paths_overlap = [](const std::vector<std::string>& a, const std::vector<std::string>& b) {
+        const std::size_t n = std::min(a.size(), b.size());
+        for (std::size_t k = 0; k < n; ++k) {
+            if (a[k] != b[k]) return false;
+        }
+        return true;
+    };
     std::vector<std::pair<std::size_t, std::vector<TextLoan>>> borrowed_text;
-    std::unordered_map<const BindingType*, bool> borrowed_roots;
+    std::vector<BorrowedPlace> borrowed_places;
     for (std::size_t i = 0; i < e.args.size(); ++i) {
         const std::size_t param = hidden + info.argument_slot(i);
         const Type& expected = sig.params[param];
@@ -737,15 +759,18 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
             const Expr& place = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
                 ? e.args[i].args.front()
                 : e.args[i];
-            const Expr& root = field_root(place);
-            if (root.kind == Expr::Kind::Name) {
-                if (const auto* root_binding = scope.find(root.text)) {
-                    const auto [it, inserted] = borrowed_roots.emplace(root_binding, expected.exclusive_structure);
-                    if (!inserted && (it->second || expected.exclusive_structure)) {
-                        fail(e.args[i].pos, "E_BORROW",
-                             "cannot borrow `" + root.text +
-                                 "` as mutable while it is already borrowed in the same call");
+            const auto [root_ptr, field_path] = extract_field_path(place);
+            if (root_ptr->kind == Expr::Kind::Name) {
+                if (const auto* root_binding = scope.find(root_ptr->text)) {
+                    for (const auto& prev : borrowed_places) {
+                        if (prev.root == root_binding && paths_overlap(prev.path, field_path) &&
+                            (prev.exclusive || expected.exclusive_structure)) {
+                            fail(e.args[i].pos, "E_BORROW",
+                                 "cannot borrow `" + root_ptr->text +
+                                     "` as mutable while it is already borrowed in the same call");
+                        }
                     }
+                    borrowed_places.push_back({root_binding, field_path, expected.exclusive_structure});
                 }
             }
         }
