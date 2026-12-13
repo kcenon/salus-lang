@@ -78,6 +78,25 @@ typedef struct {
 static TlsSlot g_tls[MAX_TLS_SLOTS];
 static HttpRespSlot g_resp[MAX_RESP_SLOTS];
 static pthread_mutex_t g_net_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_key_t g_net_tls_key;
+static pthread_once_t g_net_tls_once = PTHREAD_ONCE_INIT;
+
+static void net_tls_key_init(void) {
+    (void)pthread_key_create(&g_net_tls_key, free);
+}
+
+static const char* net_copy_thread_local(const char* src) {
+    if (!src || src[0] == '\0') return "";
+    (void)pthread_once(&g_net_tls_once, net_tls_key_init);
+    size_t len = strlen(src);
+    char* prev = (char*)pthread_getspecific(g_net_tls_key);
+    char* copy = (char*)malloc(len + 1u);
+    if (!copy) return "";
+    memcpy(copy, src, len + 1u);
+    (void)pthread_setspecific(g_net_tls_key, copy);
+    free(prev);
+    return copy;
+}
 
 static int32_t encode_net_handle(int idx, uint32_t gen) {
     return (int32_t)(((gen & 0x7FFFFFu) << 8) | (uint32_t)(idx + 1));
@@ -651,9 +670,8 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
                 should_free = 1;
             }
         } else {
-            free(slot->last_read);
-            slot->last_read = buf;
-            ret = buf;
+            ret = net_copy_thread_local(buf);
+            free(buf);
         }
     } else {
         free(buf);
@@ -668,7 +686,7 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
 const char* salus_rt_tls_protocol_version(int32_t stream_handle) {
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* slot = get_tls_slot_locked(stream_handle);
-    const char* proto = (slot && !slot->is_listener) ? slot->proto : "";
+    const char* proto = (slot && !slot->is_listener) ? net_copy_thread_local(slot->proto) : "";
     pthread_mutex_unlock(&g_net_mu);
     return proto;
 }
@@ -892,7 +910,8 @@ static int decode_chunked_body(const char* src, size_t src_len, char** out_body)
     }
 }
 
-static int parse_http_response(const char* raw, size_t raw_len, int is_head, int32_t* out_status, char** out_body) {
+static int parse_http_response(const char* raw, size_t raw_len, int is_head, int require_explicit_framing,
+                               int32_t* out_status, char** out_body) {
     const char* cur = raw;
     size_t rem_len = raw_len;
     const char* hdr_end = NULL;
@@ -950,6 +969,8 @@ static int parse_http_response(const char* raw, size_t raw_len, int is_head, int
     if (has_cl) {
         if (body_len < expected_cl) return SALUS_NET_ERR_HTTP_PARSE;
         body_len = expected_cl;
+    } else if (require_explicit_framing) {
+        return SALUS_NET_ERR_IO;
     }
     char* copy = (char*)malloc(body_len + 1);
     if (!copy) return SALUS_NET_ERR_IO;
@@ -1091,7 +1112,7 @@ int32_t salus_rt_http_request(
 
     int32_t status = 0;
     char* parsed_body = NULL;
-    int prc = parse_http_response(resp, len, is_method_head(method), &status, &parsed_body);
+    int prc = parse_http_response(resp, len, is_method_head(method), 0, &status, &parsed_body);
     free(resp);
     if (prc != SALUS_NET_OK) return prc;
     return alloc_resp_slot(status, parsed_body);
@@ -1143,6 +1164,7 @@ int32_t salus_rt_https_request(
     }
     int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
     int got_eof = 0;
+    int clean_eof = 0;
     while (len + 1 < MAX_IO_BYTES) {
         int64_t rem = deadline_ms - monotonic_now_ms();
         if (rem <= 0) {
@@ -1162,6 +1184,7 @@ int32_t salus_rt_https_request(
             resp = tmp;
             cap = ncap;
         }
+        ERR_clear_error();
         errno = 0;
         int n = SSL_read(ssl, resp + len, (int)(cap - len - 1));
         if (n > 0) {
@@ -1171,6 +1194,7 @@ int32_t salus_rt_https_request(
         int ssl_err = SSL_get_error(ssl, n);
         if (ssl_err == SSL_ERROR_ZERO_RETURN) {
             got_eof = 1;
+            clean_eof = 1;
             break;
         }
         if (ssl_err == SSL_ERROR_SYSCALL && n == 0 && errno == 0) {
@@ -1198,7 +1222,7 @@ int32_t salus_rt_https_request(
 
     int32_t status = 0;
     char* parsed_body = NULL;
-    int prc = parse_http_response(resp, len, is_method_head(method), &status, &parsed_body);
+    int prc = parse_http_response(resp, len, is_method_head(method), !clean_eof, &status, &parsed_body);
     free(resp);
     if (prc != SALUS_NET_OK) return prc;
     return alloc_resp_slot(status, parsed_body);
@@ -1215,7 +1239,7 @@ int32_t salus_rt_http_response_status(int32_t resp_handle) {
 const char* salus_rt_http_response_body(int32_t resp_handle) {
     pthread_mutex_lock(&g_net_mu);
     HttpRespSlot* s = get_resp_slot_locked(resp_handle);
-    const char* body = (s && s->body) ? s->body : "";
+    const char* body = (s && s->body) ? net_copy_thread_local(s->body) : "";
     pthread_mutex_unlock(&g_net_mu);
     return body;
 }

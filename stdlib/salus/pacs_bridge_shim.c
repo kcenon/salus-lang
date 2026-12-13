@@ -56,6 +56,25 @@ static DicomDataset g_ds[MAX_DATASETS];
 static pthread_mutex_t g_pacs_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_uid_key_ready = 0;
 static uint8_t g_uid_key[32];
+static pthread_key_t g_pacs_tls_key;
+static pthread_once_t g_pacs_tls_once = PTHREAD_ONCE_INIT;
+
+static void pacs_tls_key_init(void) {
+    (void)pthread_key_create(&g_pacs_tls_key, free);
+}
+
+static const char* pacs_copy_thread_local(const char* src) {
+    if (!src || src[0] == '\0') return "";
+    (void)pthread_once(&g_pacs_tls_once, pacs_tls_key_init);
+    size_t len = strlen(src);
+    char* prev = (char*)pthread_getspecific(g_pacs_tls_key);
+    char* copy = (char*)malloc(len + 1u);
+    if (!copy) return "";
+    memcpy(copy, src, len + 1u);
+    (void)pthread_setspecific(g_pacs_tls_key, copy);
+    free(prev);
+    return copy;
+}
 
 static int32_t encode_pacs_handle(int idx, uint32_t gen) {
     return (int32_t)(((gen & 0x7FFFFFu) << 8) | (uint32_t)(idx + 1));
@@ -229,7 +248,7 @@ const char* salus_rt_dicom_get_tag(int32_t handle, const char* tag_hex) {
     const char* result = "";
     if (ds) {
         const char* found = find_tag_value_locked(ds, g, e);
-        if (found) result = found;
+        if (found) result = pacs_copy_thread_local(found);
     }
     pthread_mutex_unlock(&g_pacs_mu);
     return result;
