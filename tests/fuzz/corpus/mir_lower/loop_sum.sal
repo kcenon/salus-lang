@@ -1,0 +1,2 @@
+module m;
+fn main() -> i32 { var s: i32 = 0; for i in 0..5 { s = s + i; } s }
