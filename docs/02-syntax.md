@@ -243,7 +243,7 @@ let name = ward_name(&id)? ?? "미배정".into();  // ?? : None일 때 쓸 기�
 
 ```salus
 let doubled = values.map(|x| x * 2);
-var sender  = move |msg: Message| queue.push(msg);   // queue의 소유권을 가져간다. 캡처한 값을 바꾸므로 FnMut이고, 호출하려면 var로 받는다
+var sender  = move |msg: Message| queue.push(msg);   // queue의 소유권을 가져간다. 캡처한 값을 바꾸므로 FnMut이고, var로 받는다
 
 // x |> f(a, b) 는 f(x, a, b) 와 같다(순수한 문법 설탕)
 let report = instances
@@ -267,7 +267,7 @@ Closures follow these rules:
 
 - **Call concepts**: depending on how a closure uses captured values, the compiler determines which of the following it implements:
   - `Fn`: only reads captured values; callable multiple times and concurrently.
-  - `FnMut`: mutates captured values; must be bound as `var` to call (exclusive borrow).
+  - `FnMut`: mutates captured values; must be bound as `var` (exclusive borrow).
   - `FnOnce`: consumes ownership of captured values; callable at most once.
 - **Capture mode**: without `move`, captures borrow only as strongly as needed (shared borrow if sufficient, else exclusive borrow, else move). With `move`, all captured values are moved.
 - **Concurrently invoked handlers**: server handlers such as `on_message` and `on_store` may run concurrently and therefore require `Fn` (and `Sync` when called across threads). Mutating state inside them requires interior mutability types such as `Mutex` ([03](03-safety.md) 3.9).
