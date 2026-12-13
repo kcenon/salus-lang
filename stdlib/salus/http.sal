@@ -270,6 +270,16 @@ fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
         }
         pos = pos + eol + 2;
         if chunk_sz == 0 {
+            if pos + 2 > total {
+                return Err(HttpFrameError::TruncatedBody);
+            }
+            if text::byte_at(raw_body, pos) == 13 && text::byte_at(raw_body, pos + 1) == 10 {
+                return Ok(out);
+            }
+            let trailer = text::slice(raw_body, pos, total);
+            if text::index_of(trailer, "\r\n\r\n") < 0 {
+                return Err(HttpFrameError::TruncatedBody);
+            }
             return Ok(out);
         }
         if pos + chunk_sz + 2 > total {

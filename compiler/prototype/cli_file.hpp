@@ -58,14 +58,14 @@ inline bool write_file_atomic(const std::string& path, std::string_view content)
         }
         off += static_cast<std::size_t>(n);
     }
-    if (has_existing) {
-        (void)::fchmod(fd, mode);
-    } else {
+    const mode_t target_mode = [&]() -> mode_t {
+        if (has_existing) return mode;
         const mode_t cur_umask = ::umask(0);
         ::umask(cur_umask);
-        (void)::fchmod(fd, static_cast<mode_t>(0666 & ~cur_umask));
-    }
-    if (::close(fd) != 0) {
+        return static_cast<mode_t>(0666 & ~cur_umask);
+    }();
+    const bool ok = (::fchmod(fd, target_mode) == 0 && ::fsync(fd) == 0);
+    if (::close(fd) != 0 || !ok) {
         ::unlink(pattern.c_str());
         return false;
     }

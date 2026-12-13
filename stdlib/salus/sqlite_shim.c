@@ -26,6 +26,25 @@ typedef struct {
 
 static SalusDbSlot g_slots[SALUS_MAX_DB_HANDLES];
 static pthread_mutex_t g_db_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_key_t g_db_tls_key;
+static pthread_once_t g_db_tls_once = PTHREAD_ONCE_INIT;
+
+static void db_tls_key_init(void) {
+    (void)pthread_key_create(&g_db_tls_key, free);
+}
+
+static const char* db_copy_thread_local(const char* src) {
+    if (!src || src[0] == '\0') return "";
+    (void)pthread_once(&g_db_tls_once, db_tls_key_init);
+    size_t len = strlen(src);
+    char* prev = (char*)pthread_getspecific(g_db_tls_key);
+    char* copy = (char*)malloc(len + 1u);
+    if (!copy) return "";
+    memcpy(copy, src, len + 1u);
+    (void)pthread_setspecific(g_db_tls_key, copy);
+    free(prev);
+    return copy;
+}
 
 static void sync_tx_state_locked(SalusDbSlot* slot) {
     if (slot->in_tx && sqlite3_get_autocommit(slot->db) != 0) {
@@ -189,18 +208,14 @@ const char* salus_sqlite_get(int32_t handle, const char* key) {
         return "";
     }
     sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT);
+    const char* out = "";
     if (sqlite3_step(stmt) == SQLITE_ROW) {
         const unsigned char* text = sqlite3_column_text(stmt, 0);
         if (text) {
-            size_t len = strlen((const char*)text);
-            slot->last_value = (char*)malloc(len + 1);
-            if (slot->last_value) {
-                memcpy(slot->last_value, text, len + 1);
-            }
+            out = db_copy_thread_local((const char*)text);
         }
     }
     sqlite3_finalize(stmt);
-    const char* out = slot->last_value ? slot->last_value : "";
     pthread_mutex_unlock(&g_db_mu);
     return out;
 }
