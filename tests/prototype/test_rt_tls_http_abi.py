@@ -463,6 +463,21 @@ export fn main() -> i32 {
             Ok(_) => { return 65; },
             Err(_) => {},
         }
+        let req_dup_cl = "POST /d HTTP/1.1\\r\\nContent-Length: 2\\r\\nContent-Length: 5\\r\\n\\r\\nhello";
+        match http::parse_body_framed(req_dup_cl) {
+            Ok(_) => { return 71; },
+            Err(_) => {},
+        }
+        let req_sp_colon = "POST /e HTTP/1.1\\r\\nContent-Length : 5\\r\\n\\r\\nhello";
+        match http::parse_body_framed(req_sp_colon) {
+            Ok(_) => { return 72; },
+            Err(_) => {},
+        }
+        let req_obs_fold = "POST /f HTTP/1.1\\r\\nContent-Length: 5\\r\\n  continued\\r\\n\\r\\nhello";
+        match http::parse_body_framed(req_obs_fold) {
+            Ok(_) => { return 73; },
+            Err(_) => {},
+        }
         return 0;
     }
     let method: str = if mode == "head" { "HEAD" } else { "GET" };

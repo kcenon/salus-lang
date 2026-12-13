@@ -286,24 +286,70 @@ fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
 }
 
 /// Parses and validates an HTTP/1.1 request body honoring `Content-Length` and
-/// `Transfer-Encoding: chunked`, while rejecting CL+TE request smuggling.
+/// `Transfer-Encoding: chunked`, while rejecting CL+TE, duplicate CL/TE,
+/// whitespace before header colon, and obs-fold request smuggling.
 export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
-    let te = text::trim(parse_header(raw_request, "Transfer-Encoding"));
-    let cl = text::trim(parse_header(raw_request, "Content-Length"));
-    let has_te = text::byte_len(te) > 0;
-    let has_cl = text::byte_len(cl) > 0;
-    if has_te && has_cl {
+    let crlf = text::index_of(raw_request, "\r\n\r\n");
+    let lf = text::index_of(raw_request, "\n\n");
+    let sep = if crlf >= 0 && lf >= 0 {
+        if crlf < lf { crlf } else { lf }
+    } else if crlf >= 0 {
+        crlf
+    } else {
+        lf
+    };
+    if sep < 0 {
+        return Err(HttpFrameError::Smuggling);
+    }
+    let head = text::slice(raw_request, 0, sep);
+    let count = text::field_count(head, "\n");
+    var cl_count: i32 = 0;
+    var te_count: i32 = 0;
+    var cl_val = "";
+    var te_val = "";
+    var i: i32 = 1;
+    while i < count {
+        let raw_line = text::field(head, "\n", i);
+        let rlen = text::byte_len(raw_line);
+        if rlen > 0 {
+            let first_ch = text::byte_at(raw_line, 0);
+            if first_ch == 32 || first_ch == 9 {
+                return Err(HttpFrameError::Smuggling);
+            }
+        }
+        let line = text::trim(raw_line);
+        if text::byte_len(line) > 0 {
+            let colon = text::index_of(line, ":");
+            if colon <= 0 {
+                return Err(HttpFrameError::Smuggling);
+            }
+            let name = text::slice(line, 0, colon);
+            if text::contains(name, " ") || text::contains(name, "\t") {
+                return Err(HttpFrameError::Smuggling);
+            }
+            let val = text::trim(text::slice(line, colon + 1, text::byte_len(line)));
+            if starts_with_ignore_ascii_case(name, "content-length") && text::byte_len(name) == 14 {
+                cl_count += 1;
+                cl_val = val;
+            } else if starts_with_ignore_ascii_case(name, "transfer-encoding") && text::byte_len(name) == 17 {
+                te_count += 1;
+                te_val = val;
+            }
+        }
+        i += 1;
+    }
+    if cl_count > 1 || te_count > 1 || (cl_count > 0 && te_count > 0) {
         return Err(HttpFrameError::Smuggling);
     }
     let raw_body = parse_body(raw_request);
-    if has_te {
-        if !starts_with_ignore_ascii_case(te, "chunked") || text::byte_len(te) != 7 {
+    if te_count == 1 {
+        if !starts_with_ignore_ascii_case(te_val, "chunked") || text::byte_len(te_val) != 7 {
             return Err(HttpFrameError::UnsupportedEncoding);
         }
         return decode_chunked_str(raw_body);
     }
-    if has_cl {
-        let expected = parse_dec_nonneg(cl);
+    if cl_count == 1 {
+        let expected = parse_dec_nonneg(cl_val);
         if expected < 0 {
             return Err(HttpFrameError::InvalidContentLength);
         }
