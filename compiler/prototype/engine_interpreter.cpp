@@ -525,8 +525,11 @@ private:
                     break;
                 }
             }
-            adopt_at(mark, result);
-            drain(mark + (result.object ? 1 : 0));
+            const bool borrowed_tail = !statements.empty() && statements.back().kind == Statement::Kind::Tail &&
+                analysis_.exprs.contains(&statements.back().values.front()) &&
+                analysis_.exprs.at(&statements.back().values.front()).type.shared_structure;
+            if (!borrowed_tail) adopt_at(mark, result);
+            drain(mark + (!borrowed_tail && result.object ? 1 : 0));
             co_return result;
         } catch (FunctionReturn&) {
             drain(mark);
@@ -2074,8 +2077,11 @@ private:
                     break;
                 }
             }
-            adopt_at(mark, result);
-            drain(mark + (result.object ? 1 : 0));
+            const bool borrowed_tail = !statements.empty() && statements.back().kind == Statement::Kind::Tail &&
+                analysis_.exprs.contains(&statements.back().values.front()) &&
+                analysis_.exprs.at(&statements.back().values.front()).type.shared_structure;
+            if (!borrowed_tail) adopt_at(mark, result);
+            drain(mark + (!borrowed_tail && result.object ? 1 : 0));
             return result;
         } catch (FunctionReturn&) {
             drain(mark);

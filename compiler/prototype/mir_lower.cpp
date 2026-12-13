@@ -326,8 +326,9 @@ private:
         }
         for (const Contract& clause : decl.contracts)
             if (clause.kind == Contract::Kind::Post) has_post_ = true;
-        if (has_post_ || types_.owns(fn_.result)) result_ = slot(fn_.result);
-        if (types_.owns(fn_.result)) {
+        const bool owned_result = types_.owns(fn_.result) && !signature.result.shared_structure;
+        if (has_post_ || owned_result) result_ = slot(fn_.result, signature.result.shared_structure);
+        if (owned_result) {
             fn_.protected_result = result_;
             active_.clear(); // 본문 정리와 사후조건을 거치는 동안 유지된다.
         }
@@ -338,7 +339,9 @@ private:
         const bool implicit_ok = detail::is_unit_result(signature.result) &&
             (decl.body.empty() || decl.body.back().kind != Statement::Kind::Tail ||
              analysis_.exprs.at(&decl.body.back().values.front()).type.kind == detail::Kind::Void);
-        Index tail = statements(decl.body, locals, implicit_ok ? Type::Unit : fn_.result, decl.pos);
+        Index tail = statements(
+            decl.body, locals, implicit_ok ? Type::Unit : fn_.result, decl.pos,
+            !implicit_ok && signature.result.shared_structure);
         if (live_) {
             const Position pos = decl.body.empty() ? decl.pos : decl.body.back().pos;
             if (implicit_ok) tail = make_variant(fn_.result, 0, {}, pos);
@@ -805,10 +808,12 @@ private:
         live_ = false;
     }
 
-    Index statements(const std::vector<Statement>& stmts, Scope& scope, Type type, Position pos) {
+    Index statements(
+        const std::vector<Statement>& stmts, Scope& scope, Type type, Position pos,
+        bool borrowed_result = false) {
         // 결과는 블록 정리 후에도 살아남는다. let 바인딩도 마찬가지로 소멸자가 패닉하더라도
         // 초기화 식이 만든 임시 값보다 오래 산다.
-        const Index saved = types_.owns(type) ? slot(type) : none;
+        const Index saved = (types_.owns(type) && !borrowed_result) ? slot(type) : none;
         const Index block = active_.size();
         const Visible restore(visible_);
         Index tail = none;
@@ -870,11 +875,11 @@ private:
     }
 
     // 살아 있는 각 분기에서 나온 값을 공통 결과 슬롯에 복사한다. 반환 등으로 이미 빠져나간 분기에서는 값을 읽지 않는다.
-    Index branch(const Expr& e, Scope& scope, Type type) {
+    Index branch(const Expr& e, Scope& scope, Type type, bool borrowed_result = false) {
         const Index condition = expression(e.args[0], scope);
         if (!live_) return none;
         const Index at = append(Op::Branch, e.pos, none, {condition});
-        const Index result = slot(type);
+        const Index result = slot(type, borrowed_result);
         fn_.code[at].target = fn_.code.size();
         const Index yes = expression(e.args[1], scope);
         Index skip = none;
@@ -1072,10 +1077,10 @@ private:
         publish_bindings(st.patterns.front(), slots, scope);
     }
 
-    Index match(const Expr& e, Scope& scope, Type type) {
+    Index match(const Expr& e, Scope& scope, Type type, bool borrowed_result = false) {
         const bool conditional = e.kind == Expr::Kind::IfLet;
         const bool shared = analysis_.exprs.at(&e.args.front()).type.shared_structure;
-        Index result = conditional ? slot(type) : none;
+        Index result = conditional ? slot(type, borrowed_result) : none;
         const Index head = active_.size();
         const Index subject = expression(e.args.front(), scope);
         if (!live_) return none;
@@ -1085,7 +1090,7 @@ private:
             return none;
         }
         const Index tag = pattern_tag(e.args.front(), subject);
-        if (!conditional) result = slot(type);
+        if (!conditional) result = slot(type, borrowed_result);
         std::vector<Index> exits, misses;
         for (const MatchArm& arm : e.arms) {
             patch_misses(misses);
@@ -1553,7 +1558,7 @@ private:
         switch (e.kind) {
         case K::Block: {
             Scope local{&scope, {}};
-            return statements(e.body, local, type, e.pos);
+            return statements(e.body, local, type, e.pos, meta.type.shared_structure);
         }
         case K::Assign: {
             const Expr& target = e.args.front();
@@ -1584,7 +1589,7 @@ private:
             }
             return none;
         }
-        case K::If: return branch(e, scope, type);
+        case K::If: return branch(e, scope, type, meta.type.shared_structure);
         case K::While: case K::WhileLet: return while_loop(e, scope);
         case K::For: return for_loop(e, scope);
         case K::Loop: return loop_expression(e, scope, type);
@@ -1594,7 +1599,7 @@ private:
             if (live_) exit(value, e.pos);
             return none;
         }
-        case K::Match: case K::IfLet: return match(e, scope, type);
+        case K::Match: case K::IfLet: return match(e, scope, type, meta.type.shared_structure);
         case K::Await: return expression(e.args.front(), scope);
         case K::Scope: case K::Timeout: return task_scope(e, scope);
         case K::Name: {
@@ -1935,7 +1940,7 @@ private:
             default: unsupported(e.pos, "this built-in function");
             }
         }
-        const Index dst = slot(type, op == Op::Field || op == Op::IndexArray || op == Op::VecIndex);
+        const Index dst = slot(type, op == Op::Field || op == Op::IndexArray || op == Op::VecIndex || meta.type.shared_structure);
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
         if (op == Op::LiveIo) i.integer = static_cast<std::int32_t>(meta.live_op);
         if (meta.builtin == B::TextParseI32Ok || meta.builtin == B::TextParseI32) i.integer = 3;
