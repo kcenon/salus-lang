@@ -1,26 +1,28 @@
-# 생체신호 조기경보 모니터 (`vital_monitor`)
+# Vital Signs Early Warning Monitor (`vital_monitor`)
 
-병동·ICU 환자의 생체신호를 검증하고 NEWS2(National Early Warning Score 2) 스타일의 조기경보 점수와 대응 등급을 산출하는 다중 모듈 Salus 예제 프로젝트다.
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 다루는 Salus 기능
+A multi-module Salus example project that validates ward and ICU patient vital signs and computes a NEWS2 (National Early Warning Score 2)-style early warning score and response tier.
 
-- **범위 타입**: `HeartRate = u16 in 0..=350`, `SpO2 = f32[%] in 0.0..=100.0`, `SystolicBp = u16 in 0..=300`으로 장치 측정 가능 범위를 타입으로 고정하고, 범위 밖 입력은 `Result`의 `Err`로 거절한다.
-- **단위 수량과 온도 구분**: 체온은 온도점(`f64[Cel]`)과 온도 차이(`f64[K]`)를 구분하고 화씨(`as f64[[degF]]`)로 명시 환산한다. 혈압은 `f64[mm[Hg]]` 단위를 쓴다.
-- **의료 코드 체계**: LOINC(`loinc!`), SNOMED CT(`snomed!`), KCD-9(`kcd!`) 리터럴의 철자와 체크 숫자를 컴파일 시점에 검증한다.
-- **보호 값(PHI)과 감사 기록**: 환자 식별자는 `Phi::new(...)`로 감싸 평문 출력·로그 유출을 컴파일 타임(`E_PHI`)에 막고, 비식별 이벤트 코드만 `trace::audit`로 기록한다.
-- **소유권과 소멸자(RAII)**: `MonitorSession` 소멸자(`~MonitorSession()`)로 세션 종료 감사 기록을 보장한다.
-- **요구사항 추적성과 위험 통제**: `#[req]`, `#[risk_control]`, `#[verifies]`와 `vital_monitor.requirements.txt`를 `salus verify`로 대조한다.
+## Salus Features Covered
 
-## 파일 구성
+- **Range Types**: Encodes device-measurable bounds in types (`HeartRate = u16 in 0..=350`, `SpO2 = f32[%] in 0.0..=100.0`, `SystolicBp = u16 in 0..=300`) and rejects out-of-range inputs as `Result::Err`.
+- **Unit Quantities & Temperature Distinction**: Separates absolute temperature (`f64[Cel]`) from temperature delta (`f64[K]`), converts explicitly to Fahrenheit (`as f64[[degF]]`), and uses `f64[mm[Hg]]` for blood pressure.
+- **Medical Coding Systems**: Validates the syntax and check digits of LOINC (`loinc!`), SNOMED CT (`snomed!`), and KCD-9 (`kcd!`) literals at compile time.
+- **Protected Values (PHI) & Audit Logging**: Wraps patient identifiers in `Phi::new(...)` to prevent plaintext output and log leakage at compile time (`E_PHI`), recording only de-identified event codes via `trace::audit`.
+- **Ownership & Destructors (RAII)**: Guarantees session-termination audit logging via the `MonitorSession` destructor (`~MonitorSession()`).
+- **Requirement Traceability & Risk Controls**: Cross-checks `#[req]`, `#[risk_control]`, `#[verifies]`, and `vital_monitor.requirements.txt` with `salus verify`.
 
-- `vital_monitor.salproj`: 프로젝트 진입점, 검사 범위, 요구사항 파일 정의
-- `vital_monitor.requirements.txt`: 추적 대상 요구사항 ID 5개
-- `vitals/types.sal`: 범위 타입, 의료 코드 상수, 경보 등급 열거형 및 오류 타입
-- `vitals/news2.sal`: 생체신호별 점수 계산, 체온 변화량(`f64[K]`), `pre`/`post` 계약
-- `vitals/alert.sal`: 경보 등급 분류, PHI 비노출 감사 기록, `MonitorSession` RAII 가드
-- `main.sal`: 예제 실행 흐름 및 세 실행기 대조용 `#[test]` 5건
+## Files
 
-## 실행과 검증
+- `vital_monitor.salproj`: Project entry point, inspection scope, and requirements file definition
+- `vital_monitor.requirements.txt`: 5 traced requirement IDs
+- `vitals/types.sal`: Range types, medical code constants, alert tier enum, and error types
+- `vitals/news2.sal`: Per-vital scoring, temperature delta (`f64[K]`), and `pre`/`post` contracts
+- `vitals/alert.sal`: Alert tier classification, PHI-free audit logging, and `MonitorSession` RAII guard
+- `main.sal`: Example execution flow and 5 `#[test]` cases for 3-engine comparison
+
+## Running and Verification
 
 ```sh
 salus=compiler/prototype/build/salus

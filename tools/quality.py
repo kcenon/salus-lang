@@ -45,10 +45,45 @@ COMMAND_TIMEOUT = 600
 VERIFY_TIMEOUT = 4 * 3600
 
 ANOMALY_HEADER = ["ID", "대상과 확인된 영향", "심각도", "상태와 근거"]
+ANOMALY_HEADERS = (
+    ANOMALY_HEADER,
+    ["ID", "Target and Confirmed Impact", "Severity", "Status and Evidence"],
+)
 ANOMALY_STATES = ("수정 확인 대기", "열림", "종결", "환경 제한")  # 긴 것부터 맞춘다
+ANOMALY_STATE_ALIASES = {
+    "수정 확인 대기": "수정 확인 대기",
+    "열림": "열림",
+    "종결": "종결",
+    "환경 제한": "환경 제한",
+    "Pending fix verification": "수정 확인 대기",
+    "Open": "열림",
+    "Closed": "종결",
+    "Environment limit": "환경 제한",
+}
 UNRESOLVED = ("열림", "수정 확인 대기")
 SEVERITIES = ("치명", "높음", "중간", "낮음", "미분류")
+SEVERITY_ALIASES = {
+    "치명": "치명",
+    "높음": "높음",
+    "중간": "중간",
+    "낮음": "낮음",
+    "미분류": "미분류",
+    "Critical": "치명",
+    "High": "높음",
+    "Medium": "중간",
+    "Low": "낮음",
+    "Unclassified": "미분류",
+}
 CLAIM_STATES = ("설계만", "시험함", "증거 있음")
+CLAIM_STATE_ALIASES = {
+    "설계만": "설계만",
+    "시험함": "시험함",
+    "증거 있음": "증거 있음",
+    "Design only": "설계만",
+    "Tested": "시험함",
+    "Evidenced": "증거 있음",
+    "With evidence": "증거 있음",
+}
 SANITIZER_FINDING = re.compile(r"ERROR: (?:Address|Leak|Memory|Thread)Sanitizer|runtime error:")
 
 STATE_LABEL = {"measured": "측정", "stale": "낡음", "not_measured": "측정 없음"}
@@ -151,7 +186,7 @@ def parse_anomalies(text, path=ANOMALIES):
     """이상 목록 표의 행을 읽는다. 표가 없거나 형식이 어긋나면 일부만 세지 않고 QualityError다."""
     lines = text.split("\n")
     heads = [i for i, line in enumerate(lines)
-             if line.lstrip().startswith("|") and claim_registry.split_row(line) == ANOMALY_HEADER]
+             if line.lstrip().startswith("|") and claim_registry.split_row(line) in ANOMALY_HEADERS]
     if len(heads) != 1:
         raise QualityError(f"{path}: 머리 줄 `| {' | '.join(ANOMALY_HEADER)} |`인 표가 {len(heads)}개다(하나여야 한다)")
     start = heads[0]
@@ -169,8 +204,8 @@ def parse_anomalies(text, path=ANOMALIES):
         if ident in seen:
             raise QualityError(f"{path}:{no}: 이상 ID {ident}가 두 번 있다")
         seen.add(ident)
-        severity = next((word for word in SEVERITIES if severity_cell.startswith(word)), None)
-        state = next((word for word in ANOMALY_STATES
+        severity = next((canon for word, canon in SEVERITY_ALIASES.items() if severity_cell.startswith(word)), None)
+        state = next((canon for word, canon in ANOMALY_STATE_ALIASES.items()
                       if state_cell.startswith(word) and re.match(r"(?:$|[.,(\s])", state_cell[len(word):])), None)
         if severity is None:
             raise QualityError(f"{path}:{no}: {ident}의 심각도는 {'·'.join(SEVERITIES)} 가운데 하나로 시작해야 한다")
@@ -219,7 +254,7 @@ def parse_claims(text, path=CLAIMS):
     out = []
     for row in rows:
         cell = row["cells"][6]
-        state = next((word for word in CLAIM_STATES if cell.startswith(word)
+        state = next((canon for word, canon in CLAIM_STATE_ALIASES.items() if cell.startswith(word)
                       and re.match(r"(?:$|[(\s])", cell[len(word):])), None)
         if state is None:
             raise QualityError(f"{path}:{row['line']}: {row['id']}의 상태 {cell[:20]!r}는 {'·'.join(CLAIM_STATES)} 가운데 하나로 "

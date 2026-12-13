@@ -1,15 +1,17 @@
-# Salus 언어 실습
+# Salus Language Walkthrough
 
-저장소 루트에서 시제품을 빌드한다. C++20 컴파일러와 GNU Make가 필요하며, 네이티브 예제에는 `clang++`이 필요하다.
+> **Language**: **English** | [한국어](README.ko.md)
+
+Build the prototype from the repository root. A C++20 compiler and GNU Make are required, and `clang++` is required for the native example.
 
 ```sh
 make -C compiler/prototype
 salus=compiler/prototype/build/salus
 ```
 
-## 주문별 포장 계획
+## Packing Plan by Order
 
-`plan`은 세 주문을 고정 길이 배열 `[i32; 3]`로 받는다. `for order in orders`로 주문을 하나씩 읽고 `var`로 선언한 상자 수와 낱개 수를 갱신한다. 정수 나눗셈으로 주문마다 채울 수 있는 상자 수를 구한다. 결과는 이름 있는 구조체 필드로 반환하며, `if` 식으로 처리 상태를 정한다. [포장 계획 소스](packing_plan.sal)
+`plan` takes three orders as a fixed-length array `[i32; 3]`. It iterates over each order with `for order in orders` and updates the box and loose-item counters declared with `var`. Integer division computes how many full boxes each order fills. The result is returned in named struct fields, and an `if` expression determines the processing status. [Packing plan source](packing_plan.sal)
 
 ```sh
 "$salus" run examples/language/packing_plan.sal
@@ -22,11 +24,11 @@ box 3
 manual: 6 loose
 ```
 
-크기 4인 상자를 쓴다. 주문량 10, 6, 2에서 채우는 상자는 각각 2개, 1개, 0개다. 각 주문의 낱개 2개를 합산하면 수작업으로 분류할 물건은 6개다. 주문을 `[4, 8, 0]`으로 바꾸면 상자 번호는 그대로이고 마지막 줄은 `ready: 0 loose`가 된다. `1..=count`에서 `=`를 빼면 상자 3의 라벨이 빠진다.
+Each box holds 4 items. Order quantities of 10, 6, and 2 fill 2, 1, and 0 boxes respectively. Summing the 2 loose items from each order leaves 6 items for manual sorting. Changing the orders to `[4, 8, 0]` keeps the box numbers the same while changing the final line to `ready: 0 loose`. Removing `=` from `1..=count` omits the label for box 3.
 
-## 냉장고 온도 기록
+## Cold Storage Temperature Log
 
-`f64[Cel]`은 섭씨 눈금 위의 온도점이고 `f64[K]`는 여기서 온도 차이를 나타낸다. 온도점에 차이를 더해 최종 온도를 얻고, 두 온도점을 빼서 상승폭을 구한다. `as f64[[degF]]`로 최종 온도점을 화씨로 명시적으로 환산한다. [온도 기록 소스](cold_storage.sal)
+`f64[Cel]` represents a temperature point on the Celsius scale, while `f64[K]` represents a temperature difference here. Adding a difference to a temperature point produces the final temperature, and subtracting two temperature points yields the temperature rise. `as f64[[degF]]` explicitly converts the final temperature point to Fahrenheit. [Cold storage source](cold_storage.sal)
 
 ```sh
 "$salus" run examples/language/cold_storage.sal
@@ -38,11 +40,11 @@ change 3 K
 review true
 ```
 
-검토 한도와 상승폭이 모두 3 K이므로 `review true`가 나온다. 마지막 호출의 한도를 `4[K]`로 올리면 `review false`가 나오고, `-1[K]`로 바꾸면 `pre` 계약에서 `E_RUNTIME`이 발생한다. `start + 3[K]`를 `start + 3[Cel]`로 바꾸면 `check`가 두 온도점을 더하는 식을 `E_UNIT`으로 거부한다.
+Both the review threshold and the temperature rise are 3 K, so the output is `review true`. Raising the threshold in the last call to `4[K]` produces `review false`, and changing it to `-1[K]` triggers `E_RUNTIME` in the `pre` contract. Changing `start + 3[K]` to `start + 3[Cel]` causes `check` to reject adding two temperature points with `E_UNIT`.
 
-## 검사 기록 분류
+## Inspection Log Classification
 
-표준 입력에서 읽은 값을 `Entry::Line`과 `Entry::End`로 구분한다. `while let`은 읽을 줄이 있는 동안 반복하고, `if let`은 빈 줄을 건너뛰거나 `END`에서 반복을 멈춘다. `let … else`가 `SCAN` 레코드만 골라내면 `match`가 응답 코드를 분류한다. `BUSY`가 처음 들어오면 가드가 붙은 분기에서 `retry`를 반환하고 이후에는 다음 분기에서 `hold`를 반환한다. [검사 기록 소스](inspection_log.sal)
+Values read from standard input are classified into `Entry::Line` and `Entry::End`. `while let` loops while lines remain, and `if let` skips blank lines or breaks out of the loop on `END`. `let … else` selects only `SCAN` records, and `match` classifies the response codes. The first `BUSY` hits the guarded arm and returns `retry`; subsequent ones fall through to the next arm and return `hold`. [Inspection log source](inspection_log.sal)
 
 ```sh
 printf 'SCAN|PASS\n\nSCAN|BUSY\nSCAN|BUSY\nNOTE|OK\nSCAN|NEW\nEND\nSCAN|OK\n' |
@@ -58,11 +60,11 @@ review
 done
 ```
 
-`PASS`와 `OK`는 같은 분기에서 처리한다. `NOTE|OK`는 `ignored`, 처음 보는 `SCAN|NEW`는 `review`로 분류한다. `END` 뒤의 `SCAN|OK`는 읽지 않는다.
+`PASS` and `OK` are handled by the same arm. `NOTE|OK` is classified as `ignored`, and the unseen `SCAN|NEW` is classified as `review`. `SCAN|OK` after `END` is not read.
 
-## 다른 실행기에서 결과 확인
+## Checking Results Across Execution Engines
 
-`run --engine mir`로도 같은 출력을 얻는다. 아래 명령은 포장 계획의 네이티브 실행 파일을 임시 디렉터리에 빌드한다. 마지막 명령은 세 예제의 테스트 6건을 AST·MIR·네이티브에서 대조한다.
+`run --engine mir` produces the same output. The commands below build a native executable for the packing plan in a temporary directory. The final command cross-verifies all 6 tests across the three examples on the AST, MIR, and native engines.
 
 ```sh
 "$salus" run --engine mir examples/language/packing_plan.sal
@@ -72,4 +74,4 @@ work=$(mktemp -d)
 "$salus" test --engines=both examples/language
 ```
 
-함수 계약, 모듈, 소유권과 병행 작업의 개별 실행 예제는 [시제품 사용법](../../docs/usage.md)에서 찾아볼 수 있다. 튜플, 선택 값(`T?`), 범위 타입, 코드 체계, 클로저와 파이프처럼 이 실습 뒤에 더해진 문법은 [사용자 안내서](../../docs/guide/README.md)의 예제로 익힌다.
+Standalone runnable examples for function contracts, modules, ownership, and concurrency can be found in [Prototype Usage](../../docs/usage.md). Syntax added after this walkthrough—such as tuples, optional values (`T?`), range types, code systems, closures, and pipes—is covered with examples in the [User Guide](../../docs/guide/README.md).
