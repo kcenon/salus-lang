@@ -676,17 +676,52 @@ private:
         advance(); // impl
         ImplDecl decl;
         decl.pos = start;
+        std::vector<FieldName> impl_type_params;
+        if (is_punct("<")) {
+            advance();
+            impl_type_params.push_back(FieldName{cur_.pos, expect_name("an impl type parameter")});
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                const Position next_pos = cur_.pos;
+                FieldName extra{next_pos, expect_name("an impl type parameter")};
+                if (std::ranges::any_of(impl_type_params,
+                                        [&](const FieldName& p) { return p.name == extra.name; })) {
+                    syntax_error(next_pos, "duplicate impl type parameter '" + extra.name + "'");
+                }
+                impl_type_params.push_back(std::move(extra));
+            }
+            expect_close_angle("to close impl type parameters");
+        }
         decl.concept_pos = cur_.pos;
         decl.concept_name = expect_name("a concept name");
         if (!is_word("for")) unexpected("'for' after the concept name in impl");
         advance();
         decl.target_pos = cur_.pos;
         decl.target_type = expect_name("a target type name");
+        if (is_punct("<")) {
+            advance();
+            (void)expect_name("a target type parameter");
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                (void)expect_name("a target type parameter");
+            }
+            expect_close_angle("to close target type arguments in impl");
+        }
         expect_punct("{", "to open the impl body");
         while (!is_punct("}") && cur_.kind != Tok::End) {
             const Position method_start = cur_.pos;
             Function fn;
             fn.associated_type = decl.target_type;
+            if (!impl_type_params.empty()) {
+                fn.type_parameter = impl_type_params[0];
+                for (std::size_t i = 1; i < impl_type_params.size(); ++i) {
+                    fn.extra_type_parameters.push_back(impl_type_params[i]);
+                    fn.extra_type_bounds.push_back(std::nullopt);
+                }
+                fn.uses_receiver_type_parameter = true;
+            }
             if (!is_word("fn")) unexpected("'fn' to implement a concept method");
             parse_function(method_start, fn);
             const auto sep = fn.name.rfind("::");
@@ -1197,9 +1232,21 @@ private:
             const bool exported = is_word("export");
             if (exported) advance();
             if (is_punct("~")) {
-                if (structure.type_parameter)
-                    syntax_error(cur_.pos, "a generic struct cannot declare a destructor in this prototype");
                 parse_destructor(structure);
+                if (structure.type_parameter) {
+                    structure.destructor->type_parameter = structure.type_parameter;
+                    structure.destructor->extra_type_parameters = structure.extra_type_parameters;
+                    structure.destructor->extra_type_bounds.assign(structure.extra_type_parameters.size(), std::nullopt);
+                    structure.destructor->uses_receiver_type_parameter = true;
+                    std::string self_type = structure.name + "<";
+                    const auto tps = structure.all_type_parameters();
+                    for (std::size_t idx = 0; idx < tps.size(); ++idx) {
+                        if (idx) self_type += ", ";
+                        self_type += tps[idx].name;
+                    }
+                    self_type += ">";
+                    structure.destructor->params.front().type.name = std::move(self_type);
+                }
                 structure.destructor->exported = exported;
                 continue;
             }
@@ -1255,8 +1302,23 @@ private:
         }
         enumeration.name = expect_name("an enum name");
         if (is_punct("<")) {
-            syntax_error(cur_.pos, "generic enums are not supported in this prototype; "
-                                   "declare the payload types concretely");
+            mark(formatting::Role::GenericOpen);
+            advance();
+            const Position first_pos = cur_.pos;
+            enumeration.type_parameter = FieldName{first_pos, expect_name("an enum type parameter")};
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                const Position next_pos = cur_.pos;
+                FieldName extra{next_pos, expect_name("an enum type parameter")};
+                if (extra.name == enumeration.type_parameter->name ||
+                    std::ranges::any_of(enumeration.extra_type_parameters,
+                                        [&](const FieldName& p) { return p.name == extra.name; })) {
+                    syntax_error(next_pos, "duplicate enum type parameter '" + extra.name + "'");
+                }
+                enumeration.extra_type_parameters.push_back(std::move(extra));
+            }
+            expect_close_angle("to close the enum type parameter list");
         }
         mark(formatting::Role::BlockOpen);
         expect_punct("{", "to open the enum body");
@@ -3382,8 +3444,10 @@ private:
                 expect_close_angle("to close the generic arguments");
                 path += "::<" + generics + ">";
                 if (structure_literal) {
-                    if (!is_punct("{") && !is_punct("(")) invalid();
-                    break;
+                    if (is_punct("{") || is_punct("(")) break;
+                    if (!is_punct("::")) invalid();
+                    generic_pending = true;
+                    continue;
                 }
                 generic = true;
                 generic_pending = true;

@@ -133,8 +133,7 @@ public:
                         fields.push_back(lower(v.fields[i], v.decl->fields[i].pos));
                     layout.variants.push_back(std::move(fields));
                 }
-                if (info.decl->destructor) {
-                    const auto* destructor = &*info.decl->destructor;
+                if (const auto* destructor = info.effective_destructor()) {
                     const auto [id, added] = ids_.try_emplace(destructor, declarations_.size());
                     layout.destructor = id->second;
                     if (added) declarations_.push_back(destructor);

@@ -319,10 +319,7 @@ private:
         object.resource.reset();
         if (auto arc = std::exchange(object.arc, {}); arc && arc->release())
             release(Owned{arc->box, object.children});
-        const Function* destructor = nullptr;
-        if (object.structure && object.structure->decl->destructor) {
-            destructor = &*object.structure->decl->destructor;
-        }
+        const Function* destructor = object.structure ? object.structure->effective_destructor() : nullptr;
         const std::size_t n = object.slots.size();
         cleanup(n + 1, [&](std::size_t i) {
             if (i == 0) {
