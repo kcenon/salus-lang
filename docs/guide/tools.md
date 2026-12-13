@@ -1,39 +1,41 @@
-# 도구 사용하기
+# Using the Tools
 
-`salus` 명령 하나로 검사·실행·테스트·추적·서식·빌드를 한다. 이 문서는 일상적으로 쓰는 명령을 다룬다. 디버거와 실행 기록은 [디버깅과 실행 기록](debugging.md)에 따로 있다. 모든 옵션은 `salus --help`와 [사용법](../usage.md)에 있다.
+> **Language**: **English** | [한국어](tools.ko.md)
 
-## 명령 한눈에 보기
+A single `salus` command handles checking, running, testing, traceability, formatting, and building. This document covers the commands used in everyday work. The debugger and execution recordings are covered separately in [Debugging and Execution Recording](debugging.md). All options are listed in `salus --help` and [Usage](../usage.md).
 
-| 명령 | 하는 일 |
+## Command Overview
+
+| Command | What it does |
 |---|---|
-| `salus check FILE` | 정적 검사만 한다. 통과하면 출력 없이 0 |
-| `salus run FILE` | 검사한 뒤 `main`을 실행한다. `--engine mir`로 MIR 인터프리터를 고른다 |
-| `salus build -o OUT FILE` | 네이티브 실행 파일을 만든다(`clang++` 필요) |
-| `salus test [FILE\|DIR]` | `#[test]` 함수를 실행한다 |
-| `salus trace [FILE\|DIR]` | 요구사항 ID와 구현·테스트의 연결을 검사한다 |
-| `salus verify FILE.salproj` | 검사 + 추적 + 세 실행기 테스트를 한 번에 한다 |
-| `salus fmt FILE` | 서식을 맞춘 소스를 출력한다 |
-| `salus repl [FILE]` | 대화형으로 식을 평가한다 |
-| `salus debug FILE` | MIR 소스 디버거를 연다 |
-| `salus replay REC.salrec` | 기록한 실행을 재생한다 |
-| `salus inspect FILE` | 편집기용 심볼·타입·참조 정보를 JSON으로 낸다 |
-| `salus project FILE.salproj` | 프로젝트 파일이 가리키는 시작 소스·검사 범위·요구사항 목록의 경로를 JSON으로 낸다 |
-| `salus sources DIR --keep REC.salrec` | 기록 재생에 쓰는 원문 저장소에서 어느 기록에도 필요 없는 원문을 찾는다(`--prune`을 줄 때만 지운다) |
+| `salus check FILE` | Runs static checks only. Exits 0 with no output on success |
+| `salus run FILE` | Checks and runs `main`. Use `--engine mir` to select the MIR interpreter |
+| `salus build -o OUT FILE` | Builds a native executable (requires `clang++`) |
+| `salus test [FILE\|DIR]` | Runs `#[test]` functions |
+| `salus trace [FILE\|DIR]` | Checks links between requirement IDs, implementations, and tests |
+| `salus verify FILE.salproj` | Runs check + trace + three-engine tests in one step |
+| `salus fmt FILE` | Prints formatted source code |
+| `salus repl [FILE]` | Evaluates expressions interactively |
+| `salus debug FILE` | Launches the MIR source debugger |
+| `salus replay REC.salrec` | Replays a recorded execution |
+| `salus inspect FILE` | Emits symbol, type, and reference information as JSON for editors |
+| `salus project FILE.salproj` | Emits resolved entry source, check scope, and requirements paths as JSON |
+| `salus sources DIR --keep REC.salrec` | Finds source files in a replay source store not needed by any recording (deletes only when `--prune` is passed) |
 
-전체 옵션은 `salus --help`가 보여 준다.
+Run `salus --help` to see all options.
 
-`FILE` 자리에는 `.sal` 소스나 `.salproj` 프로젝트 파일을 줄 수 있다.
+The `FILE` argument accepts either a `.sal` source file or a `.salproj` project file.
 
-종료 코드는 명령마다 같은 뜻을 쓴다.
+Exit codes have consistent meanings across commands:
 
-| 코드 | 뜻 |
+| Code | Meaning |
 |---|---|
-| 0 | 성공 |
-| 1 | 소스의 진단, 실패한 테스트, 실행 중 패닉 |
-| 2 | 잘못된 옵션, 읽을 수 없는 파일, 재생 불일치 같은 도구·환경 문제 |
-| 3 | 스케줄 탐색이 한도에 걸려 끝까지 보지 못함 |
+| 0 | Success |
+| 1 | Source diagnostic, failed test, or runtime panic |
+| 2 | Tool or environment problem such as invalid options, unreadable files, or replay mismatch |
+| 3 | Schedule exploration hit its limit before finishing |
 
-## 검사하기
+## Checking
 
 ```sh
 salus check app.sal                     # 첫 오류 하나를 보고한다
@@ -41,9 +43,9 @@ salus check --max-errors 50 app.sal     # 서로 독립인 오류를 50개까지
 salus check --library units.sal         # main이 없는 모듈을 검사한다
 ```
 
-`run`, `build`, `test`, `debug`는 모두 같은 검사를 먼저 거친다. 검사를 통과하지 못한 프로그램은 실행되지 않는다.
+`run`, `build`, `test`, and `debug` all run the same static checks first. A program that fails checking does not execute.
 
-## 실행 방식 고르기
+## Choosing an Execution Mode
 
 ```sh
 salus run app.sal                       # AST 인터프리터
@@ -54,11 +56,11 @@ salus run --trace-result app.sal        # main의 반환값을 표준 오류에 
 salus build -o app app.sal && ./app
 ```
 
-네이티브 빌드에 쓸 컴파일러는 환경 변수 `SALUS_CLANGXX`로 바꿀 수 있다. `salus build --sanitize-native`는 ASan·UBSan을 켠 실행 파일을 만든다(먼저 `make -C compiler/prototype all sanitized-runtime`).
+You can override the compiler used for native builds with the `SALUS_CLANGXX` environment variable. `salus build --sanitize-native` builds an executable with ASan and UBSan enabled (first run `make -C compiler/prototype all sanitized-runtime`).
 
-## 테스트
+## Testing
 
-테스트는 인자 없는 함수에 `#[test]`를 붙인다. 동기·비동기 함수 모두 된다. 정상 반환하면 통과, 단언이나 계약에서 패닉이 나면 실패다. 테스트만 담은 파일에는 `main`이 없어도 된다.
+Mark a zero-argument function with `#[test]` to define a test. Both synchronous and asynchronous functions are supported. Returning normally passes; panicking on an assertion or contract fails. A file containing only tests does not need a `main` function.
 
 ```sh
 salus test examples/logic.sal                                   # AST에서 실행
@@ -74,13 +76,13 @@ passed group_size_boundary (examples/logic.sal:21)
 2 passed, 0 failed, 0 errors
 ```
 
-`--engines=both`는 같은 테스트를 세 실행기에서 따로 실행해 표준 출력, 감사 기록, 반환값, 패닉 위치를 바이트 단위로 대조한다. 하나라도 다르면 `E_TEST_DIFF`다. 이 대조는 "인터프리터에서 본 동작이 배포 바이너리에서도 같다"는 것을 확인하는 수단이므로, 커밋 전에는 이 옵션으로 실행하는 것을 권한다.
+`--engines=both` runs each test separately on all three engines and compares standard output, audit logs, return values, and panic locations byte-for-byte. Any mismatch reports `E_TEST_DIFF`. Because this verifies that behavior observed in the interpreter matches the compiled binary, running with this option before committing is recommended.
 
-테스트는 매번 빈 입력과 새 스케줄에서 시작한다. 입력이 필요하면 `--input FILE`을 준다.
+Each test starts with empty input and a fresh schedule. Pass `--input FILE` if a test requires input.
 
-## 요구사항 추적
+## Requirements Traceability
 
-요구사항·위험 통제 ID를 소스에 속성으로 붙이면, 어떤 함수가 구현하고 어떤 테스트가 검증하는지 도구가 찾아 준다.
+Annotating source code with requirement and risk-control IDs lets the tool locate which functions implement them and which tests verify them.
 
 ```salus
 module batch;
@@ -114,11 +116,11 @@ fn rejects_outside_range() {
 true
 ```
 
-| 속성 | 붙이는 곳 | 뜻 |
+| Attribute | Target | Meaning |
 |---|---|---|
-| `#[req("ID")]` | 구현 함수 | 이 함수가 그 요구사항을 구현한다 |
-| `#[risk_control("ID", hazard = "HZ-…")]` | 구현 함수 | 이 함수가 그 위험 통제를 구현하고, 관련 위해는 `hazard`다 |
-| `#[verifies("ID", …)]` | `#[test]` 함수 | 이 테스트가 그 ID들을 검증한다 |
+| `#[req("ID")]` | Implementation function | This function implements the requirement |
+| `#[risk_control("ID", hazard = "HZ-...")]` | Implementation function | This function implements the risk control for the named `hazard` |
+| `#[verifies("ID", ...)]` | `#[test]` function | This test verifies the listed IDs |
 
 ```sh
 salus trace examples/traceability.sal                                   # ID별 구현과 테스트 위치
@@ -137,21 +139,21 @@ REQ-BATCH-SIZE [requirement]
 2 IDs, 0 issues (static links)
 ```
 
-요구사항 목록 파일은 ID를 한 줄에 하나씩 적은 텍스트다. 목록에 있는데 구현이 없으면 `E_TRACE_IMPLEMENTATION`, 검증하는 테스트가 없으면 `E_TRACE_TEST`가 나고 종료 코드는 1이다.
+A requirements list file is a plain text file with one ID per line. If a listed ID has no implementation, `E_TRACE_IMPLEMENTATION` is reported; if it has no verifying test, `E_TRACE_TEST` is reported, and the exit code is 1.
 
-`trace`가 확인하는 것은 **연결이 있다**는 사실이다(정적 연결). 테스트가 그 요구사항을 충분히 검증하는지는 사람이 판단해야 한다.
+`trace` only verifies that **static links exist**. Determining whether a test adequately verifies its requirement remains a human judgment.
 
-### 바뀐 코드에 맞춰 다시 실행할 테스트 찾기
+### Finding Tests to Rerun After Code Changes
 
 ```sh
 salus trace --impact 970f286..b6912f6 examples/traceability.sal
 ```
 
-두 Git 커밋 사이에 바뀐 함수, 그 함수에 연결된 ID, 다시 실행해야 할 테스트를 알려 준다. 호출 관계(계약식과 소멸자 포함)를 따라가며, 주석이나 공백만 바뀐 함수는 넣지 않는다. 커밋하지 않은 편집은 비교하지 않는다. 범위 표기는 `REV`, `BASE..TIP`, `BASE...TIP`을 쓴다.
+This reports functions modified between two Git commits, the IDs linked to them, and the tests that should be rerun. It follows call relationships (including contracts and destructors) and ignores functions with only comment or whitespace changes. Uncommitted edits are not compared. Range notations `REV`, `BASE..TIP`, and `BASE...TIP` are supported.
 
-## 프로젝트 파일(.salproj)
+## Project Files (.salproj)
 
-시작 파일과 검증 범위를 팀·CI·편집기가 함께 쓰려면 `.salproj`에 적는다.
+Use a `.salproj` file to share the entry file and verification scope across your team, CI, and editor.
 
 ```salproj
 entry "app.sal";                        // 필수. 실행할 시작 소스
@@ -159,7 +161,7 @@ checks ".";                             // 테스트와 추적에서 읽을 파�
 requirements "requirements.txt";        // 구현·검증되어야 할 요구사항 ID 목록
 ```
 
-경로는 `.salproj`가 있는 폴더를 기준으로 한다. `entry`가 있는 폴더가 모듈 뿌리가 된다.
+Paths are resolved relative to the directory containing the `.salproj` file. The directory containing `entry` becomes the module root.
 
 ```sh
 salus run examples/traceability.salproj         # entry를 실행한다
@@ -167,9 +169,9 @@ salus verify examples/traceability.salproj      # 검사 → 추적 → 세 실�
 salus project examples/traceability.salproj     # 해석된 경로를 JSON으로 본다
 ```
 
-`verify`는 CI에서 한 줄로 쓰기 좋은 명령이다. 시작 소스를 검사하고, `requirements`가 있으면 연결을 확인하고, AST·MIR·네이티브의 테스트 결과를 대조한다. 테스트가 하나도 없으면 `E_TEST_NONE`으로 실패한다.
+`verify` is convenient as a single-line CI check. It checks the entry source, verifies traceability links when `requirements` is set, and compares test results across AST, MIR, and native engines. If no tests are found, it fails with `E_TEST_NONE`.
 
-## 서식 맞추기
+## Formatting
 
 ```sh
 salus fmt app.sal                       # 서식을 맞춘 소스를 표준 출력에 쓴다
@@ -177,9 +179,9 @@ salus fmt --check app.sal               # 바꿀 것이 있으면 종료 코드 
 salus fmt --indent-width 2 --stdin < app.sal
 ```
 
-기본 들여쓰기는 공백 4칸이다. `--indent-width 1`~`16` 또는 `--use-tabs`로 바꾼다. 파일을 직접 고치지는 않으므로, 덮어쓰려면 출력을 임시 파일에 받은 뒤 옮긴다.
+The default indentation is 4 spaces. Use `--indent-width 1` through `16` or `--use-tabs` to customize it. Because `fmt` does not modify files in place, redirect output to a temporary file and move it over the original to overwrite.
 
-## 대화형 인터프리터(REPL)
+## Interactive Interpreter (REPL)
 
 ```sh
 salus repl examples/prototype.sal
@@ -197,25 +199,25 @@ mass : f64[g] (copy)
 salus> :quit
 ```
 
-| 입력 | 동작 |
+| Input | Action |
 |---|---|
-| 식, `let 이름 = 식` | 평가하고 바인딩을 유지한다. 끝에 `;`를 붙이면 결과를 표시하지 않는다 |
-| `:type 식` | 실행하지 않고 타입만 본다 |
-| `:own 이름` | 소유권 상태(`copy`, `owned`, `moved`, `partially moved`)를 본다 |
-| `:load 경로` | 모듈을 검사하고 새 범위를 연다 |
-| `:reset` | 바인딩을 지우고 같은 모듈에서 다시 시작한다 |
-| `:{` … `:}` | 여러 줄에 걸친 입력 하나 |
-| `:trace on` / `:trace off` | 태스크 스케줄 이벤트 표시 |
-| `:help`, `:quit` | 도움말, 종료 |
+| Expression, `let name = expr` | Evaluates and keeps bindings. Adding a trailing `;` suppresses printing the result |
+| `:type expr` | Shows the type without executing |
+| `:own name` | Shows ownership state (`copy`, `owned`, `moved`, `partially moved`) |
+| `:load path` | Checks a module and opens a fresh scope |
+| `:reset` | Clears bindings and restarts in the same module |
+| `:{` ... `:}` | Multi-line input block |
+| `:trace on` / `:trace off` | Toggles task schedule event output |
+| `:help`, `:quit` | Shows help or exits |
 
-타입·소유권 오류가 있는 입력은 실행하지 않는다. 문자열과 보호 값의 결과는 `<masked>`로 표시한다. `salus repl --engine native 모듈.sal`은 함수를 네이티브 코드로 컴파일해 부르고, `:reload`로 함수 본문을 바꿔 넣는다. [네이티브 REPL](../usage.md#네이티브-repl에서-함수-본문-교체하기)
+Inputs with type or ownership errors are not executed. String and protected-value results are displayed as `<masked>`. `salus repl --engine native module.sal` compiles functions to native code before calling them and lets you replace function bodies with `:reload`. [Native REPL hot reload](../usage.md#네이티브-repl에서-함수-본문-교체하기)
 
-## AI에게 코드를 맡길 때
+## Delegating Code to AI
 
-AI에게 Salus 함수를 요청할 때는 세 가지를 함께 준다.
+When asking an AI to write a Salus function, provide three things:
 
-1. 첫 줄에 쓸 모듈 선언(예: `module study;`)
-2. 함수 시그니처: 매개변수와 반환값의 타입·단위
-3. 경계 조건: 끝점을 포함하는지, 빈 입력은 어떻게 하는지
+1. The module declaration for the first line (for example, `module study;`)
+2. The function signature: parameter and return types and units
+3. Boundary conditions: whether endpoints are inclusive and how empty input should be handled
 
-받은 코드는 `salus check --library`로 먼저 검사하고, 경계값을 담은 `#[test]`를 붙여 `salus test --engines=both`로 실행한다. 요청 예시와 측정 결과는 [사용법](../usage.md#ai에-salus-함수-작성을-맡기기)에 있다.
+Check the generated code first with `salus check --library`, then add `#[test]` cases covering boundary values and run `salus test --engines=both`. Prompt examples and measured results are in [Usage](../usage.md#ai에-salus-함수-작성을-맡기기).

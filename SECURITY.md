@@ -1,5 +1,7 @@
 # Security Policy, Support Lifecycle, and Coordinated Vulnerability Disclosure (CVD)
 
+> **Language**: **English** | [한국어](SECURITY.ko.md)
+
 This document defines the public support lifecycle, private defect/vulnerability intake channel, impact assessment, user notification, and patch verification responsibilities for Salus (`#72`, FD&C Act §524B).
 
 ## 1. Supported Versions and Support Lifecycle

@@ -1,8 +1,8 @@
-# 05. 의료 표준 라이브러리 ①: Network · HL7
+# 05. Medical Standard Library ①: Network · HL7
 
-## 5.0 라이브러리 지도
+## 5.0 Library Map
 
-현재 실행 근거는 합성 ADT A01 메시지 8건의 ACK, 최종 FHIR Patient와 감사 기록이다. Salus 처리기는 메시지 처리 결과를 계산하고 Python 수신 어댑터가 TCP·FHIR 통신과 SQLite 저널을 맡는다. Rust 비교판과 세 Salus 실행기를 고정 기대값에 대조하며, HAPI FHIR를 사용한 시험은 서버 버전과 재시작 지점을 별도로 기록했다. 아래 지도는 앞으로 언어 라이브러리가 맡을 API까지 포함한다. [A01 실행 방법과 관측 결과](prereg/m2-a01-equivalence.md)
+Current execution evidence consists of ACKs, final FHIR `Patient` resources, and audit records for 8 synthetic ADT A01 messages. The Salus handler computes the message processing result, while a Python receiver adapter handles TCP/FHIR communication and the SQLite journal. A Rust reference implementation and the three Salus engines are compared against fixed expectations, and tests using HAPI FHIR separately record the server version and restart points. The map below also includes APIs the language library will provide going forward. [A01 execution method and observed results](prereg/m2-a01-equivalence.md)
 
 ```text
 std.net       tcp · udp · tls · dns · http(1.1/2) · 타임아웃 · 재시도 · 배압
@@ -22,16 +22,16 @@ med.image     Volume · 좌표계 · 리샘플링 · 측정                 → 
 med.render    GPU 추상화 · MPR · 볼륨 렌더링 · 뷰 위젯(장기 로드맵) → 06 문서
 ```
 
-## 5.1 Network: 보안이 기본값
+## 5.1 Network: Secure by Default
 
-| 항목 | 기본값 | 바꾸려면 |
+| Item | Default | To Override |
 |---|---|---|
-| 전송 보안 | TLS 1.3 우선. TLS 1.2(승인된 암호 스위트)는 설정으로 허용하고, 1.1 이하는 금지한다. 인증서 검증은 필수다. 폐기 확인(OCSP/CRL)에 닿지 못하는 격리망에서 어떻게 동작할지는 설정에 명시한다. TLS는 직접 구현하지 않고 검증된 구현을 SOUP로 쓴다 [CL-49] | `bind_plaintext`/`connect_plaintext`와 `#[allow(plaintext, ...)]`가 함께 필요하다(아래) |
-| 노드 인증 | mTLS를 1급으로 지원(IHE ATNA 노드 인증) | — |
-| 타임아웃 | 연결, 쓰기, 메시지를 받는 도중의 읽기에 기본 타임아웃이 걸린다. MLLP처럼 오래 유휴 상태로 두는 연결에는 유휴 타임아웃과 keepalive를 따로 둔다 | 값을 조정할 수만 있고, "무한"은 없다 [CL-09] |
-| 메시지 크기·중첩 | 프로토콜별 크기 상한(HL7 메시지, DICOM PDU)과 중첩 깊이 상한(DICOM SQ, FHIR JSON) | 명시적으로 상향 |
-| 큐 | 바운디드, 배압 적용 | 크기 조정 |
-| 재시도 | 지수 백오프 + 지터, 멱등 연산에만 자동 적용 | 정책 객체로 지정 |
+| Transport security | TLS 1.3 preferred. TLS 1.2 (approved cipher suites) allowed via configuration; TLS 1.1 and below forbidden. Certificate verification is mandatory. Behavior in isolated networks that cannot reach revocation checks (OCSP/CRL) is specified in configuration. TLS is not implemented from scratch; a vetted implementation is used as SOUP [CL-49] | Requires both `bind_plaintext`/`connect_plaintext` and `#[allow(plaintext, ...)]` (below) |
+| Node authentication | First-class mTLS support (IHE ATNA node authentication) | — |
+| Timeouts | Default timeouts apply to connect, write, and mid-message read. Long-lived idle connections such as MLLP have separate idle timeout and keepalive settings | Values may be adjusted, but "infinite" does not exist [CL-09] |
+| Message size & nesting | Protocol-specific size caps (HL7 messages, DICOM PDUs) and nesting depth caps (DICOM SQ, FHIR JSON) | Explicitly raise limits |
+| Queues | Bounded, with backpressure | Adjust capacity |
+| Retries | Exponential backoff + jitter, applied automatically only to idempotent operations | Specify via policy object |
 
 ```salus
 import std.net.{tls, TcpListener};
@@ -47,9 +47,9 @@ let listener = TcpListener::bind("0.0.0.0:2575", tls: cfg)?
     .max_connections(64); // 동시에 열린 연결의 수를 제한해 한 수신기의 자원 사용량을 묶는다.
 ```
 
-`Tls::from_env()`는 배포 설정(인증서 경로, CA, 허용 피어)을 환경에서 읽어 위 설정을 만든다.
+`Tls::from_env()` reads deployment settings (certificate paths, CA, allowed peers) from the environment to build the configuration above.
 
-**현실과의 타협**: 병원에는 평문 MLLP나 DICOM만 지원하는 구형 장비가 많다. 그래서 평문 통신을 막지는 않되, 숨길 수 없게 만든다.
+**Pragmatic compromise**: Hospitals have many legacy devices that support only plaintext MLLP or DICOM. Plaintext communication is therefore not impossible, but it cannot be hidden.
 
 ```salus
 #[allow(plaintext, risk = "RC-021", phi = "plaintext-accepted",
@@ -57,32 +57,32 @@ let listener = TcpListener::bind("0.0.0.0:2575", tls: cfg)?
 let legacy = TcpListener::bind_plaintext("10.20.0.5:2576")?; // 위 예외 사유와 통제 ID는 이 평문 리스너에 적용된다.
 ```
 
-- 평문 통신은 **모든 등급**에서 위험 통제 ID(`risk`)가 있어야 컴파일된다. 안전 등급과 무관한 보안 규칙이기 때문이다. Class C에서는 금지다. [CL-49]
-- 평문 채널로 PHI(예: HL7 메시지)를 보내려면 `phi = "plaintext-accepted"`로 PHI 정책도 선언해야 한다. 이 선언이 없으면 평문 소켓은 `Phi`를 받지 않는다([03](03-safety.md) 3.7).
-- 평문 구간에서는 AE 제목을 위조할 수 있다. 그래서 AE 허용 목록과 망 분리를 함께 위험 통제로 적는다.
-- 평문 구간은 `salus audit`와 증거 패키지에 목록으로 자동 보고된다.
+- Plaintext communication requires a risk control ID (`risk`) in **all safety classes** to compile, because it is a security rule independent of safety class. It is forbidden in Class C. [CL-49]
+- To send PHI (e.g., HL7 messages) over a plaintext channel, a PHI policy must also be declared via `phi = "plaintext-accepted"`. Without this declaration, a plaintext socket rejects `Phi` ([03](03-safety.md) 3.7).
+- On plaintext segments, AE Titles can be spoofed; therefore, AE allowlists and network segmentation are documented together as risk controls.
+- All plaintext segments are automatically reported as a list in `salus audit` and the evidence package.
 
 ## 5.2 HL7 v2
 
-### 메시지 모델
+### Message Model
 
 ```text
 Message ─ Segment(MSH, PID, PV1, ORC, OBR, OBX, …) ─ Field ─ Repetition(~) ─ Component(^) ─ Subcomponent(&)
 ```
 
-- 구분자는 고정값이 아니라 MSH-1, MSH-2에서 읽는다.
-- 이스케이프 시퀀스는 파서가 자동으로 처리한다. 대상은 다음과 같다.
-  - 구분자: `\F\ \S\ \T\ \R\ \E\`
-  - 16진수: `\X..\`
-  - 강조: `\H\ \N\`
-  - 문자셋 전환: `\Cxxyy\ \Mxxyyzz\`
-  - 기관 정의: `\Z..\`
-- 문자셋은 MSH-18을 따르고(`UNICODE UTF-8`, `KS X 1001` 등), 내부 표현은 항상 UTF-8이다. 이때 다음 세 가지에 주의한다.
-  - **MSH-18이 빈 메시지**: 표준에서는 ASCII로 본다. 하지만 국내에는 MSH-18 없이 CP949/EUC-KR을 보내는 시스템이 흔하다. 그래서 인터페이스마다 기본 문자셋을 설정으로 덮어쓸 수 있게 한다.
-  - **KS X 1001의 범위**: 단일 2바이트로 대응하는 완성형 한글 음절은 2,350자다. 예를 들어 `힣`은 그 범위 밖이다. CPython의 `euc_kr`은 `힣`을 여덟 바이트 조합으로 인코딩할 수 있다. 상대 장비가 그 조합을 받아 같은 글자로 읽는지는 인터페이스별로 확인한다. 새 연동에는 `UNICODE UTF-8`을 권장한다. [합성 문자셋 사례](../review/m1-hl7/README.md#합성-원시-hl7-말뭉치) · [CPython EUC-KR 구현](https://github.com/python/cpython/blob/v3.13.0/Modules/cjkcodecs/_codecs_kr.c#L50-L140)
-  - **디코딩 실패**: 대체 문자로 조용히 바꾸지 않는다. 그 값으로는 `Phi<PersonName>`을 만들지 않고 오류로 보고한다. [CL-50]
+- Delimiters are read from MSH-1 and MSH-2 rather than hard-coded.
+- Escape sequences are handled automatically by the parser:
+  - Delimiters: `\F\ \S\ \T\ \R\ \E\`
+  - Hexadecimal: `\X..\`
+  - Highlighting: `\H\ \N\`
+  - Character set switching: `\Cxxyy\ \Mxxyyzz\`
+  - Locally defined: `\Z..\`
+- Character set follows MSH-18 (`UNICODE UTF-8`, `KS X 1001`, etc.), and the internal representation is always UTF-8. Three caveats apply:
+  - **Messages with empty MSH-18**: The standard treats this as ASCII, but in Korea many systems send CP949/EUC-KR without setting MSH-18. Therefore, a default character set can be overridden per interface in configuration.
+  - **Scope of KS X 1001**: Single 2-byte precomposed Hangul syllables cover 2,350 characters; for example, `U+D7A3` falls outside that range. CPython's `euc_kr` can encode `U+D7A3` as an eight-byte combining sequence, but whether the peer device decodes that sequence back to the same character must be verified per interface. `UNICODE UTF-8` is recommended for new integrations. [Synthetic charset cases](../review/m1-hl7/README.md#합성-원시-hl7-말뭉치) · [CPython EUC-KR implementation](https://github.com/python/cpython/blob/v3.13.0/Modules/cjkcodecs/_codecs_kr.c#L50-L140)
+  - **Decoding failure**: Never silently substitute replacement characters. Do not construct `Phi<PersonName>` from such a value; report an error instead. [CL-50]
 
-### 세 가지 접근 수준
+### Three Access Levels
 
 ```salus
 // (1) 동적 경로: 빠른 스크립팅용 경로 표기
@@ -103,19 +103,19 @@ struct ZbdBed {                              // Z-세그먼트의 필드는 기�
 }
 ```
 
-- 스키마 생성기는 식별 정보 필드를 `Phi<…>`로 감싼다. PID-3(환자 식별자), PID-5(이름), PID-7(생년월일), PID-11(주소), PID-13/14(전화) 등이 여기에 해당한다. NK1·GT1·IN1의 인적 사항도 마찬가지다. 자유 텍스트 필드(TX/FT 형식의 OBX-5, NTE)에도 이름이나 번호가 섞일 수 있으므로 기본적으로 `Phi`로 본다.
-- 선택 세그먼트와 그룹은 `T?`로 생성한다. 예를 들어 ORM^O01의 PATIENT 그룹(PID)은 선택 항목이므로 `orm.patient`의 타입은 `Patient?`다.
-- 버전 모듈(`v231`, `v251`, ...)은 따로 존재한다. 같은 이름의 세그먼트라도 버전 사이에서 섞어 쓰면 컴파일 오류다. [CL-51]
-- 예제의 오더 메시지는 v2.3.1 시절부터 널리 쓰인 ORM^O01이다. IHE SWF.b(v2.5.1)는 OMI^O23을 쓴다.
+- The schema generator wraps identifying fields in `Phi<...>`: PID-3 (patient identifier), PID-5 (name), PID-7 (date of birth), PID-11 (address), PID-13/14 (phone), as well as personal details in NK1, GT1, and IN1. Free-text fields (TX/FT-typed OBX-5, NTE) may also contain names or numbers and are treated as `Phi` by default.
+- Optional segments and groups are generated as `T?`. For example, the `PATIENT` group (`PID`) in `ORM^O01` is optional, so `orm.patient` has type `Patient?`.
+- Version modules (`v231`, `v251`, ...) are separate. Mixing segments of the same name across versions is a compile error. [CL-51]
+- The example order message uses `ORM^O01`, widely deployed since v2.3.1. IHE SWF.b (v2.5.1) uses `OMI^O23`.
 
-### 파싱 정책
+### Parsing Policy
 
-- **수신의 기본값은 엄격하다.** 식별과 오더에 필요한 필드(PID-3, MSH-10, ORC-1, OBR-4, 검사 번호 등)가 빠지면 오류로 처리한다 [CL-21]. 응답은 ERR 세그먼트(Table 0357의 101 "Required field missing")를 붙인 AE다.
-- **관대한 처리는 명시적으로 켠다.** 비표준 구분자나 끝의 빈 필드 같은 구문상의 차이는 인터페이스별 적합성 프로파일에 적었을 때만 허용한다. 허용한 경우에도 구조화된 경고(`ParseReport`)로 남긴다. "받을 때는 관대하게"라는 견고성 원칙은 보안과 안전 면에서 재검토되고 있다(RFC 9413). [CL-51]
-- **송신은 엄격하게**: 생성기로는 스키마를 벗어나는 메시지를 만들 수 없다. [CL-71]
-- 중복 재수신을 감지하는 헬퍼를 제공한다. 키는 MSH-10 하나가 아니라 (MSH-3, MSH-4, MSH-10)이다. 송신 시스템이 여럿이면 MSH-10이 겹칠 수 있기 때문이다.
+- **Receiving is strict by default.** Missing fields required for identification and orders (PID-3, MSH-10, ORC-1, OBR-4, accession number, etc.) are treated as errors [CL-21]. The response is `AE` with an `ERR` segment (Table 0357 code `101` "Required field missing").
+- **Lenient handling is opt-in.** Syntactic deviations such as non-standard delimiters or trailing empty fields are accepted only when declared in a per-interface conformance profile, and even then are recorded as structured warnings (`ParseReport`). The robustness principle ("be liberal in what you accept") is being reconsidered for security and safety (RFC 9413). [CL-51]
+- **Sending is strict**: The generator cannot emit messages that deviate from the schema. [CL-71]
+- A helper is provided to detect duplicate retransmissions. The key is `(MSH-3, MSH-4, MSH-10)` rather than `MSH-10` alone, because multiple sending systems may produce overlapping `MSH-10` values.
 
-### MLLP 서버와 자동 ACK
+### MLLP Server and Automatic ACK
 
 ```salus
 module interface.adt;
@@ -151,15 +151,15 @@ export async fn main() -> Result<void> {
 }
 ```
 
-- **ACK 고르기**(original 모드): [CL-51]
-  - 내용 오류: AE. ERR 세그먼트(Table 0357 코드)를 붙인다.
-  - 지원하지 않는 메시지 유형·처리 ID·버전: AR.
-  - FHIR 서버 다운이나 내부 오류 같은 일시 장애: AR. 메시지 내용과 무관한 이유로 처리하지 못했다는 뜻이다. 이를 받은 송신 측이 재전송할지는 인터페이스 합의로 정한다. 일시 장애에 AE를 보내면 재전송하지 않고 수정만 기다리는 엔진에서 메시지가 사라질 수 있다.
-- enhanced 모드(MSH-15/16, CA·CE·CR)는 인터페이스 설정으로 켠다.
-- 이 예제는 A01만 처리한다. 실제 ADT 인터페이스는 A08(갱신), A40(병합) 같은 이벤트도 처리해야 한다. 처리하지 않는 이벤트를 AR로 거절하면 송신 측이 메시지를 버릴 수 있다. 그러면 환자 정보의 갱신이나 병합이 사라진다.
-- FHIR 서버가 느리면 ACK도 늦어진다. 그래서 운영에서는 메시지를 먼저 영속 저장하고 ACK를 보낸 뒤, FHIR 반영은 아웃박스로 처리하는 구성을 권장한다. 영상 게이트웨이의 작업 저널(5.8, [examples/radiology_gateway.sal](../examples/radiology_gateway.sal))이 같은 구성이다.
+- **Choosing ACK codes** (original mode): [CL-51]
+  - Content error: `AE`, with an `ERR` segment (Table 0357 code).
+  - Unsupported message type, processing ID, or version: `AR`.
+  - Transient failure such as FHIR server outage or internal error: `AR`, indicating the message could not be processed for reasons unrelated to its content. Whether the sender retries upon `AR` is defined by interface agreement. Returning `AE` for a transient failure can cause interface engines that wait for manual edits instead of retrying to drop messages.
+- Enhanced mode (MSH-15/16, `CA`/`CE`/`CR`) is enabled via interface configuration.
+- This example handles only `A01`. A real ADT interface must also handle events such as `A08` (update) and `A40` (merge). Rejecting unhandled events with `AR` can cause the sender to discard them, losing patient updates or merges.
+- If the FHIR server is slow, ACKs are delayed as well. In production, it is recommended to persist the message first, send the ACK, and update FHIR via an outbox—the same architecture as the radiology gateway's job journal (5.8, [examples/radiology_gateway.sal](../examples/radiology_gateway.sal)).
 
-### v2에서 FHIR로 변환
+### Converting v2 to FHIR
 
 ```salus
 import med.fhir.r4;
@@ -174,24 +174,24 @@ fn adt_to_patient(adt: &v251::AdtA01) -> Result<r4::Patient> {
 }
 ```
 
-변환 규칙의 기본값은 HL7 v2-to-FHIR 매핑 가이드를 따르고, 기관마다 덮어쓸 수 있다.
+Default mapping rules follow the HL7 v2-to-FHIR Mapping Guide and can be overridden per institution.
 
 ## 5.3 FHIR
 
-저장된 합성 R4 자료에서 필수 구조, 값 없는 원시 확장과 decimal 철자의 기대값을 대조한다. 공개 JSON Schema와 StructureDefinition의 관찰 범위도 구분한다. [M1 FHIR 말뭉치](../review/m1-fhir/README.md)
+On a stored synthetic R4 dataset, expectations for required structure, value-less primitive extensions, and decimal lexical spelling are cross-checked. The observation scopes of public JSON Schema and `StructureDefinition` are also distinguished. [M1 FHIR corpus](../review/m1-fhir/README.md)
 
-### 리소스 타입
+### Resource Types
 
-- 리소스 타입은 공식 StructureDefinition에서 생성한다.
-  - `0..1`은 `T?`, `0..*`는 `Vec<T>`가 된다.
-  - `value[x]` 같은 선택형 요소는 열거형이 된다.
-  - 필수 요소가 빠지면 생성 단계에서 거부한다. [CL-52]
-- 버전별 모듈을 분리한다(`med.fhir.r4`, `med.fhir.r5`).
-- **프로파일(IG) 검증**: IG 패키지(`.tgz`)를 의존성으로 선언하면 `resource.validate(&profile)`을 쓸 수 있다. 국내 프로파일도 같은 방식으로 검증한다. 다만 FHIR 검증 전체(용어 바인딩, 불변식, 슬라이싱)는 규모가 크다. 그래서 처음에는 구조 검증만 제공하고, 전체 적합성은 CI에서 공식 검증기로 확인한다.
-- **직렬화**: JSON(기본)과 XML을 지원한다. 알 수 없는 일반 확장(extension)은 그대로 보존한다. 왕복 변환을 안전하게 하기 위해 decimal의 원래 정밀도(예: `1.50`)와 값 없는 primitive 확장(`_birthDate`)도 보존한다. [CL-52]
-- **modifierExtension**: 요소의 의미를 바꾸는 확장이므로 보존만 하고 넘어가지 않는다. 모르는 modifier가 붙은 요소에 타입 접근자로 접근하면 `Err(UnknownModifier)`를 돌려준다 [CL-22]. 표시만 할 때는 `Unverified<T>`로 받는다(FHIR R4 2.5.0.2).
+- Resource types are generated from official `StructureDefinition`s:
+  - `0..1` becomes `T?`, and `0..*` becomes `Vec<T>`.
+  - Choice elements such as `value[x]` become enums.
+  - Missing required elements are rejected at construction time. [CL-52]
+- Versioned modules are separated (`med.fhir.r4`, `med.fhir.r5`).
+- **Profile (IG) validation**: Declaring an IG package (`.tgz`) as a dependency enables `resource.validate(&profile)`. Domestic profiles are validated the same way. Because full FHIR validation (terminology bindings, invariants, slicing) is large in scope, initial releases provide structural validation while full conformance is verified in CI using the official validator.
+- **Serialization**: Supports JSON (default) and XML. Unknown regular extensions are preserved verbatim. To ensure safe round-tripping, original decimal precision (e.g., `1.50`) and value-less primitive extensions (`_birthDate`) are also preserved. [CL-52]
+- **`modifierExtension`**: Because a modifier alters the meaning of an element, it is not merely preserved and ignored. Accessing an element carrying an unknown modifier through a typed accessor returns `Err(UnknownModifier)` [CL-22]. For display-only use, receive it as `Unverified<T>` (FHIR R4 2.5.0.2).
 
-### REST 클라이언트
+### REST Client
 
 ```salus
 let fhir = Client::connect("https://fhir.hospital.local/r4", auth: Smart::backend_services(&cfg)?)?;
@@ -212,27 +212,27 @@ for await obs in labs {
 }
 ```
 
-- 트랜잭션 번들, 조건부 생성(`If-None-Exist`), 조건부 갱신(`PUT [base]/[type]?[검색 조건]`), `_include`를 지원한다. ETag와 `If-Match`를 쓰는 낙관적 잠금도 지원한다.
-- **쓰기 결과의 세 갈래**: 쓰기 요청의 오류는 반영 여부를 함께 알린다. 반영되지 않았음이 확인된 실패(요청을 보내기 전의 실패, 서버가 처리하지 않았다고 정해진 응답)와, 반영되었는지 모르는 불확실(보낸 뒤의 타임아웃과 연결 끊김, 뜻이 정해지지 않은 서버 오류)을 나눈다. 분류할 수 없는 오류는 불확실이다. 쓰기 전의 읽기 오류는 반영할 것이 없으므로 실패다. 한 요청 안에서 쓰기를 보낸 뒤에 난 오류는 읽기의 오류여도 불확실이다. 어떤 응답이 실패인지는 P3에서 FHIR R4 원문을 근거로 목록으로 정한다(5.8, [08](08-roadmap.md) 8.11). [CL-53]
-- SMART on FHIR의 EHR 실행 흐름과 백엔드 서비스 흐름(client credentials + JWT)을 내장한다.
-  - 사용자가 쓰는 앱(뷰어 등)은 App Launch(EHR 실행 또는 독립 실행, PKCE)로 사용자 맥락을 받는다.
-  - Backend Services는 사용자 없는 서버 간 접근에만 쓴다. 웹(wasm) 클라이언트는 공개 클라이언트여서 개인키를 안전하게 둘 곳이 없다.
-- FHIRPath: `fhirpath!(...)` 리터럴은 컴파일 타임에 파싱하고 타입을 검사한다.
+- Supports transaction bundles, conditional create (`If-None-Exist`), conditional update (`PUT [base]/[type]?[search params]`), `_include`, and optimistic locking using `ETag` and `If-Match`.
+- **Three-way write outcomes**: Errors on write requests report whether the write may have taken effect. They distinguish confirmed **failure** (failure before sending the request, or responses defined as not processed by the server) from **uncertain** (post-send timeout or disconnect, server errors with undefined semantics). Unclassifiable errors are treated as uncertain. A read error before writing has nothing to apply and is a failure; an error after sending a write within the same request is uncertain even if it occurs while reading the response. Which responses count as failure will be listed in P3 based on the FHIR R4 specification (5.8, [08](08-roadmap.md) 8.11). [CL-53]
+- Built-in SMART on FHIR EHR Launch flow and Backend Services flow (client credentials + JWT):
+  - User-facing apps (such as viewers) obtain user context via App Launch (EHR launch or standalone launch, PKCE).
+  - Backend Services is used strictly for server-to-server access without a user. Web (`wasm`) clients are public clients and have no safe place to hold private keys.
+- FHIRPath: `fhirpath!(...)` literals are parsed and type-checked at compile time.
 
-## 5.4 CDA(선택 모듈)
+## 5.4 CDA (Optional Module)
 
-- CDA R2 기반 문서(국내 진료정보교류 등)를 생성하고 파싱한다.
-- 템플릿 ID를 기준으로 타입을 생성하고, 전자서명·암호화와 연계한다.
+- Generates and parses CDA R2 documents (such as domestic Health Information Exchange documents).
+- Generates types from Template IDs and integrates with digital signatures and encryption.
 
-## 5.5 인터프리터에서 보이는 것
+## 5.5 What Is Visible in the Interpreter
 
-- `--trace=net`(HL7 디코딩은 `net` 범주에 들어간다, [04](04-dual-execution.md) 4.4.4)
-  - 수신한 메시지를 세그먼트 트리로 디코딩해 보여 준다(PHI는 마스킹).
-  - ACK 왕복 시간과 파싱 경고도 함께 보여 준다.
-- 이벤트 중단점: "ADT^A08 수신 시 멈춤", "AE ACK 송신 직전 멈춤".
-- `salus replay`: `.salrec` 기록은 결정적으로 재현한다. 메시지 보관소나 평문 구간의 pcap은 입력으로 다시 흘려 넣을 수 있지만, 같은 실행이라는 보장은 없다([04](04-dual-execution.md) 4.4.5).
+- `--trace=net` (HL7 decoding belongs to the `net` category, [04](04-dual-execution.md) 4.4.4)
+  - Decodes received messages into a segment tree (with PHI masked).
+  - Displays ACK round-trip time and parsing warnings alongside.
+- Event breakpoints: "break on receiving `ADT^A08`", "break right before sending an `AE` ACK".
+- `salus replay`: Replays `.salrec` recordings deterministically. Message archives or plaintext pcaps can be re-fed as input, but identical execution is not guaranteed ([04](04-dual-execution.md) 4.4.5).
 
-## 5.6 감사 로그
+## 5.6 Audit Logging
 
 ```salus
 audit::record(Event::PatientRecordAccess {
@@ -244,252 +244,255 @@ audit::record(Event::PatientRecordAccess {
 })?;                                // 시각은 기록할 때 자동으로 붙는다. 기록하지 못하면 Err이고, 그 열람은 하지 않는다
 ```
 
-- **실제 식별자를 쓰는 이유**: 감사의 목적은 "누가 어떤 환자의 기록을 봤는가"에 답하는 것이다. 그래서 병원 감사 저장소로 가는 기록에는 실제 환자 식별자가 들어간다(IHE ATNA의 ParticipantObject). 이 기록은 TLS syslog 같은 보안 채널로만 보낸다.
-- **반출 사본은 가명화한다**: 제조사로 반출하는 사본은 가명화한다. 이 가명화는 기술적 조치이며, 개인정보 보호법의 가명정보 특례(제28조의2 이하)와는 다르다.
-- **접속기록의 범위**. 「개인정보의 안전성 확보조치 기준」 제2조제3호의 접속기록에는 접속자의 식별자, 접속 일시와 접속지, 처리 대상 정보주체의 정보, 수행한 업무 내역 등이 들어간다. 접속은 시스템과 연결돼 데이터를 송신하거나 수신할 수 있는 상태다. 위의 열람 감사는 그중 한 업무를 기록하는 예다. 배포에서는 접속 일시가 열람 이벤트의 기록 시각과 다르면 접속 일시를 따로 남긴다. [고시 제2026-9호 원문](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000281400)
-- **보관·점검**. 제8조제1항에 따라 개인정보처리자는 시스템에 접속한 자의 접속기록을 정보주체의 접속을 제외하고 1년 이상 보관·관리한다. 5만 명 이상의 정보주체에 관한 개인정보를 처리하는 시스템, 고유식별정보나 민감정보를 처리하는 시스템, 또는 「전기통신사업법」 제6조제1항에 따라 등록하거나 같은 항 단서에 따라 신고한 기간통신사업자인 개인정보처리자에는 2년 이상 기준이 적용된다. 처리자는 개인정보취급자의 접속기록과 개인정보 다운로드 상황을 확인·점검할 주기·방법·사후조치 절차를 내부 관리계획으로 정해 이행하고, 기록의 위조·변조·도난·분실을 막기 위한 안전한 보관 조치를 한다(제8조제2·3항). Salus 설계의 감사 기록과 전송 경로를 그 조치에 사용할 수 있다. 개인정보처리자가 적용 조문과 시행 시점을 확인해 실제 기록 범위와 보관·점검 설정을 정한다. [제8조 및 부칙 원문](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000281400)
-- **해시 체인**: 각 레코드에는 이전 레코드의 해시가 들어간다. 그래서 중간 레코드의 삭제나 변조를 감지할 수 있다. 하지만 끝부분을 잘라 내거나 체인 전체를 다시 계산하면 외부 기준점 없이는 알 수 없다. 그래서 서명한 체크포인트를 주기적으로 외부(원격 syslog, WORM 저장소)에 보낸다. [CL-54]
-- **전송 형식**: IHE ATNA 형식(감사 메시지 + TLS syslog, RFC 5425)으로 병원 감사 저장소에 보낸다. FHIR AuditEvent로도 보낼 수 있다.
-- **컴파일 모드에서 남는 운영 기록**: 감사 로그, 보안 이벤트, 진단 지표의 세 채널이다([04](04-dual-execution.md) 4.5.3). 셋 모두 코드에 명시한 항목만 남는다. 기술 경보, 운영자 경계 API, 검토용 내보내기는 기록이 아니라 출력 경로이며, 04 4.5.3의 허용 목록에 함께 있다. [CL-67]
+- **Why real identifiers are used**: The purpose of auditing is to answer "who viewed which patient's record." Therefore, records sent to the hospital audit repository contain real patient identifiers (IHE ATNA `ParticipantObject`), transmitted strictly over a secure channel such as TLS syslog.
+- **Exported copies are pseudonymized**: Copies exported to the manufacturer are pseudonymized. This pseudonymization is a technical measure and is distinct from the pseudonymized-information exception under the Personal Information Protection Act (Article 28-2 et seq.).
+- **Scope of access logs**: Access logs under Article 2(3) of the Standards for Measures to Ensure the Security of Personal Information include the accessor's identifier, access date/time and access location, information on the data subject processed, and details of tasks performed. "Access" refers to a state of being connected to the system capable of sending or receiving data. The read audit above is an example of recording one such task; in deployment, if the access timestamp differs from the read-event timestamp, the access timestamp is recorded separately. [Notice No. 2026-9 text](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000281400)
+- **Retention and inspection**: Under Article 8(1), personal information controllers must retain and manage access logs of persons accessing the system (excluding data subjects' own access) for at least 1 year. A 2-year minimum applies to systems processing personal information of 50,000 or more data subjects, systems processing unique identifying or sensitive information, or controllers that are facilities-based telecommunications business operators registered or reported under Article 6(1) of the Telecommunications Business Act. Controllers must establish and execute an internal management plan specifying the frequency, method, and follow-up procedures for inspecting personal information handlers' access logs and downloads, and implement secure storage measures to prevent forgery, alteration, theft, or loss of logs (Article 8(2)–(3)). Salus's audit records and transmission paths can be used for these measures; the controller verifies applicable provisions and effective dates to configure actual logging scope, retention, and inspection settings. [Article 8 and Addenda text](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000281400)
+- **Hash chain**: Each record includes the hash of the preceding record, enabling detection of deletion or tampering of intermediate records. However, truncation of the tail or recomputation of the entire chain cannot be detected without an external anchor; therefore, signed checkpoints are periodically sent externally (remote syslog, WORM storage). [CL-54]
+- **Transport format**: Sent to the hospital audit repository in IHE ATNA format (audit message + TLS syslog, RFC 5425). Can also be emitted as FHIR `AuditEvent`.
+- **Operational records retained in compiled mode**: Three channels—audit logs, security events, and diagnostic metrics ([04](04-dual-execution.md) 4.5.3). All three record only items explicitly specified in code. Technical alerts, the operator boundary API, and review exports are output channels rather than logs, and appear alongside them in the allowlist of 04 4.5.3. [CL-67]
 
-## 5.7 운영자 경계 API와 기술 경보(v1)
+## 5.7 Operator Boundary API and Technical Alerts (v1)
 
-v1 제품의 화면은 Salus 밖에서 만든다([08](08-roadmap.md) 8.14). Salus는 화면이 쓸 HTTP API(`med.ops`)와 기술 경보(`med.alert`)를 제공한다. 아래는 스텁과 시험의 근거가 되는 최소 서술이고, 세부 스키마는 P3에서 정한다.
+The UI for v1 products is built outside Salus ([08](08-roadmap.md) 8.14). Salus provides the HTTP API (`med.ops`) consumed by the UI and technical alerts (`med.alert`). Below is the minimum specification serving as the basis for stubs and tests; detailed schemas will be finalized in P3.
 
-| 자원 | 조작 | 권한 |
+| Resource | Operations | Role |
 |---|---|---|
-| 격리·감사 대기 항목(5.8) | 목록, 상세(헤더), 오더 배정, 해제, 폐기, 검토용 내보내기, 검사 단위의 정정 열기(검사 충돌 항목). 감사 대기 항목의 배정·해제는 응급 조치 경로로만 한다 | 조정 담당 |
-| 정정 과업(5.8, 검사 단위) | 목록, 상세(헤더, 바뀐 오더, 그 검사의 작업과 각 작업의 판, 검사 반영 기록: 본 보관소와 FHIR 각각 반영됨·반영되었을 수 있음·없음·철회됨. 반영되었을 수 있음이면 조회 결과), 정정(다른 오더 배정, FHIR 등록의 대상 변경이나 철회), 유지 결정, 기관 PACS 확인 결과의 입력(본 보관소의 불확실을 조회로 확정할 수 없을 때), 검토용 내보내기(격리 저장소에 원본이 남아 있을 때. 본 보관소에 들어간 영상은 기관의 PACS에서 본다) | 조정 담당 |
-| 보관 불가 항목과 원본이 남은 철회됨 항목(5.8) | 목록, 상세(수신 원본의 헤더, 본 보관소 기록. 알 수 없는 객체면 그 객체의 해시와 헤더, 철회됨이면 철회 결정), 검토용 내보내기, 폐기(명시적인 결정. 그때 원본을 지운다. 검사 반영 기록과 정정 과업은 바꾸지 않는다). 본 보관소의 객체 처리는 기관의 PACS 절차로 한다 | 조정 담당 |
-| 사장 큐 항목 | 목록, 원인, 검사 반영 기록, 재처리(판이 바뀌었으면 다시 결정으로 돌리고, 아니면 착수 확인을 다시 거친다), 폐기 | 운영 담당 |
-| 경보 | 목록, 확인, 상향 이력 | 운영 담당 |
-| 설정 변경 | 제안, 미리 보기(표본 메시지), 승인(환자 대조 설정은 두 사람), 되돌리기 | 설정 담당, 승인자 |
+| Quarantined / Pending-Audit items (5.8) | List, detail (headers), assign order, release, discard, review export, open study-level correction (for study-conflict items). Assigning/releasing pending-audit items is allowed only via the emergency action path | Reconciliation operator |
+| Correction tasks (5.8, per study) | List, detail (headers, changed order, jobs in the study and each job's revision, study reflection record: Primary Archive and FHIR each as reflected / possibly reflected / none / retracted; if possibly reflected, query result), correct (assign another order, change FHIR registration target or retract), keep decision, enter institutional PACS check result (when archive uncertainty cannot be resolved by query), review export (while originals remain in quarantine store; archived images are viewed in the institutional PACS) | Reconciliation operator |
+| Unarchivable items and retracted-with-original items (5.8) | List, detail (headers of received original, primary archive record; if unknown object, its hash and headers; if retracted, retraction decision), review export, discard (explicit decision that deletes the original without altering the study reflection record or correction task). Handling objects in the primary archive follows institutional PACS procedures | Reconciliation operator |
+| Dead-letter queue items | List, cause, study reflection record, reprocess (re-decide if revisions changed, otherwise re-run initiation check), discard | Operations staff |
+| Alerts | List, acknowledge, escalation history | Operations staff |
+| Configuration changes | Propose, preview (sample messages), approve (two-person approval for patient-matching settings), roll back | Config operator, approver |
 
-**응답 계약**
+**Response contract**
 
-- 값은 원래 값, `med.units`의 표시 정책으로 만든 표시 문자열, 갱신 시각을 함께 담는다. 외부 화면이 수치를 다시 서식화하지 않게 하고, 낡은 값을 알아볼 수 있게 하기 위해서다.
-- PHI는 표시 정책을 거쳐서만 응답에 들어간다. 목록에는 마스킹한 값을, 상세에는 정책이 허용한 값을 넣는다. [CL-55]
-- 오류는 오류 코드와 PHI가 없는 메시지로 돌려준다. [CL-55]
+- Values carry the raw value, the display string formatted via `med.units` display policy, and the update timestamp, preventing external UIs from re-formatting numbers and allowing stale values to be recognized.
+- PHI enters responses only through the display policy: masked values in list views, policy-permitted values in detail views. [CL-55]
+- Errors return an error code and a PHI-free message. [CL-55]
 
-**인증·세션·감사**
+**Authentication, session, and auditing**
 
-- 인증은 병원의 ID 체계와 연동한다(예: OIDC). 역할별 권한을 두고, 격리 해제 같은 조치는 해당 역할에만 허용한다. [CL-55]
-- 브라우저 클라이언트를 위해 요청 위조(CSRF) 방지와 출처 정책(CORS)을 둔다. 토큰의 수명은 짧게 둔다. [CL-55]
-- `med.ops`는 설정한 업무 유휴 시간이 지나면 서버에서 운영자 세션을 만료시켜 접속을 차단하고 재인증을 요구한다 [CL-55]. 고시 제6조제4항은 개인정보취급자가 일정 시간 이상 업무를 처리하지 않을 때 자동 접속 차단 등 필요한 조치를 개인정보처리자에게 요구한다. 고시에는 공통 유휴 시간 값이 명시돼 있지 않다. 업무처리를 어떻게 판단할지와 유휴 시간 설정, 화면의 PHI 가림과 잠금은 제품을 운영하는 개인정보처리자가 정한다. [제6조 원문](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000281400)
-- 정보통신망을 통해 외부에서 접속하려는 권한 보유자에게는 안전한 인증수단을 적용한다. 정보주체는 제6조제2항의 대상에서 제외된다. 정보통신서비스 이용자가 아닌 정보주체의 개인정보를 처리하는 시스템에는 VPN 등 안전한 접속수단 또는 안전한 인증수단을 적용할 수 있다. 개인정보처리자는 배포 환경의 외부 접속 경계를 확인하고 제6조제2항의 적용 범위에 맞는 인증·접속 수단을 설정한다. [제6조 제2항 원문](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000281400)
-- 감사의 단위는 API가 관측할 수 있는 "인증된 사용자 세션에 환자 상세를 전달"이다. 감사를 남길 수 없으면 상세 전달과 그 환자에 대한 조치를 모두 거부한다. [CL-55]
-- **응급 조치 경로**: 감사 버퍼 장애 중에도 응급 영상의 해제 같은 조치가 필요할 수 있다. 그래서 응급 조치 경로를 둔다.
-  - 조치에 필요한 상세 조회도 이 경로로 함께 연다. 식별 정보를 보지 못한 채 배정하는 일이 없게 하기 위해서다. 배정할 때는 평소처럼 두 식별자를 나란히 보이고 확인 단계를 거친다.
-  - 응급 배정도 검사 단위의 비교(5.8)를 거친다. 정정 과업이 열린 검사에서는 이 경로가 검사 단위의 정정 결정을 할 수 있다(5.8의 감사 장애 중의 정정). 그 기능을 켜지 않은 제품에서는 "감사 장애 중에는 정정할 수 없음"을 바로 보이고 경보를 높인다.
-  - 지정한 역할만 쓸 수 있고, 사유를 입력해야 한다.
-  - 기록은 보류 감사 기록에 남기고, 복구한 뒤 감사에 합친다. 보류 감사 기록은 장애가 난 감사 버퍼와 따로 있는 내구성 있는 로컬 기록이다. 실제 식별자를 담으므로 암호화하고 접근을 통제한다([04](04-dual-execution.md) 4.5.3). 감사 장애 중에 받은 영상의 감사도 여기에 남는다([03](03-safety.md) 3.7).
-  - 쓰면 높은 우선순위의 기술 경보가 나고, 시간 제한이 있다. [CL-55]
-  - 디스크를 채워 감사 장애를 일으키면 이 경로가 열린다. 그래서 위협 모델과 G3b의 시험 대상에 넣는다.
-  - 켤지는 제품이 위험 분석으로 정한다.
-- 이 API와 조정 CLI는 위협 모델, 퍼징, 침투 시험의 대상이다(08 8.6).
+- Authentication integrates with the hospital's identity system (e.g., OIDC). Role-based permissions restrict actions such as releasing from quarantine to authorized roles. [CL-55]
+- For browser clients, CSRF protection and CORS policies are enforced, with short token lifetimes. [CL-55]
+- `med.ops` expires operator sessions server-side after a configured work-idle period, blocking access and requiring re-authentication [CL-55]. Article 6(4) of the Notice requires controllers to take necessary measures such as automatic session blocking when a personal information handler does not process work for a certain period. The Notice does not specify a universal idle duration; how work activity is judged, the idle timeout value, and UI PHI masking/locking are configured by the operating controller. [Article 6 text](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000281400)
+- Authorized users accessing externally via an information and communications network must use secure authentication means; data subjects are excluded from Article 6(2). For systems processing personal information of data subjects who are not information and communications service users, either secure access means (such as VPN) or secure authentication means may be applied. The controller verifies external access boundaries in the deployment environment and configures authentication/access controls matching Article 6(2). [Article 6(2) text](https://www.law.go.kr/LSW/admRulInfoR.do?admRulSeq=2100000281400)
+- The unit of auditing is what the API can observe: "delivering patient details to an authenticated user session." If an audit record cannot be written, both detail delivery and any action on that patient are refused. [CL-55]
+- **Emergency action path**: Even during an audit buffer outage, urgent actions such as releasing an emergency study may be necessary, so an emergency action path is provided:
+  - Detail viewing required for the action is also opened through this path so operators never assign without seeing identifying information. Assignment still shows both identifiers side by side and requires a confirmation step.
+  - Emergency assignment still undergoes study-level comparison (5.8). For a study with an open correction task, this path may make a study-level correction decision (correction during audit outage in 5.8). Products that do not enable this capability immediately display "Cannot correct during audit outage" and escalate the alert.
+  - Restricted to designated roles and requires entering a reason.
+  - Records are written to the deferred audit log and merged into the audit log upon recovery. The deferred audit log is a durable local log separate from the failed audit buffer; because it contains real identifiers, it is encrypted and access-controlled ([04](04-dual-execution.md) 4.5.3). Audits for images received during an audit outage are also recorded here ([03](03-safety.md) 3.7).
+  - Using this path raises a high-priority technical alert and is time-bounded. [CL-55]
+  - Because filling the disk to trigger an audit outage opens this path, it is included in the threat model and G3b test scope.
+  - Whether to enable it is decided by the product's risk analysis.
+- This API and the reconciliation CLI are targets of threat modeling, fuzzing, and penetration testing (08 8.6).
 
-**기술 경보(`med.alert`)**
+**Technical alerts (`med.alert`)**
 
-- `raise`는 `Result`를 돌려준다. 실패하면 진단 지표와 보안 이벤트로 남는다. 격리 체류 경보처럼 주기적으로 다시 평가하는 경보가 일시적인 실패를 보완한다.
-- 경보는 코드와 묶음 키로 묶고 횟수를 센다. 경보 싱크와 묶음 키는 타입 수준에서 `Phi`를 받지 않는다 [CL-26].
-- 확인은 그 시점까지의 발생에만 적용한다. 확인 뒤에 새로 생긴 발생은 다시 알린다. 묶인 경보는 원인 항목이 모두 해소되어야 닫힌다. 안전 관련 경보(격리, 감사 대기, 정정 과업, 사장 큐, 등록 지연, 결과 불확실)는 묶음 키에 사유와 함께 PHI가 없는 검사 단위의 대리 키를 넣어 검사마다 추적한다. 같은 검사에 영상이 더 오면 횟수를 늘리고, 확인한 뒤라면 다시 알린다(정정 중인 검사에 더 온 영상은 본 보관소에 가지 않기 때문이다). 체류 시간도 검사마다 평가한다.
-- 우선순위, 확인될 때까지 유지, 상향 타이머, 전달 확인, 알림 경로의 생존 신호를 둔다. 확인은 위의 API로 받는다 [CL-24]. 우선순위와 상향 경로의 값은 제품이 정한다.
-- 기술 경보를 내는 사건은 다음과 같다. 다른 문서는 이 목록을 가리킨다.
-  - 감사 버퍼 장애
-  - 격리·감사 대기의 체류 시간 초과
-  - 등록 지연: 등록 대기의 체류 시간 초과(FHIR 장기 장애)
-  - 진행 중 상태(보관 중, 보내는 중)의 체류 시간 초과
-  - 결과 불확실: 외부 효과의 불확실한 결과가 정해진 시간 안에 풀리지 않음
-  - 정정 과업의 발생, 검사 충돌·내용 충돌로 인한 격리, 알 수 없는 보관 내용(보관 불가)
-  - 사장 큐의 적체
-  - 감사 아웃박스의 전달 지연
-  - 감독자의 재시작 포기
+- `raise` returns a `Result`. On failure, it is recorded via diagnostic metrics and security events. Periodically re-evaluated alerts (such as quarantine dwell-time alerts) compensate for transient failures.
+- Alerts are grouped by code and grouping key, tracking occurrence counts. Alert sinks and grouping keys reject `Phi` at the type level [CL-26].
+- Acknowledgment applies only to occurrences up to that point; new occurrences afterward alert again. A grouped alert closes only when all underlying items are resolved. Safety-related alerts (quarantine, pending audit, correction task, dead-letter queue, registration delay, uncertain outcome) include a PHI-free per-study surrogate key alongside the reason in the grouping key to track per study. When additional images arrive for the same study, the count increments and re-alerts if already acknowledged (since additional images for a study under correction do not go to the primary archive). Dwell time is also evaluated per study.
+- Provides priority, latching until acknowledged, escalation timers, delivery confirmation, and notification-path heartbeats. Acknowledgment is received via the API above [CL-24]. Priority and escalation paths are configured by the product.
+- Events that raise technical alerts are listed below (referenced by other documents):
+  - Audit buffer outage
+  - Dwell-time exceedance in quarantine or pending audit
+  - Registration delay: dwell-time exceedance in pending registration (prolonged FHIR outage)
+  - Dwell-time exceedance in in-progress states (Archiving, Sending)
+  - Uncertain outcome: external-effect uncertainty not resolved within the configured time
+  - Creation of a correction task, quarantine due to study conflict or content conflict, unknown archive content (Unarchivable)
+  - Dead-letter queue backlog
+  - Audit outbox delivery delay
+  - Supervisor restart abandonment
 
-## 5.8 영상 게이트웨이의 작업 저널과 오더 변경(v1)
+## 5.8 Radiology Gateway Job Journal and Order Changes (v1)
 
-영상 게이트웨이([examples/radiology_gateway.sal](../examples/radiology_gateway.sal), P3b)에서는 수신, 대조, 보관, FHIR 등록이 시간차를 두고 일어난다. 그 사이에 프로세스가 멈추거나, 오더가 바뀌거나, 외부 시스템의 응답이 사라질 수 있다. 아래는 `med.workflow`의 계약이고, 예제와 M4 참조 구현이 따른다. 상태와 사건의 조합마다 기대 결과는 [전이표](../spec/gateway-transitions.md)에 있다. 이 절과 전이표가 어긋나면 결함이며, 고칠 때까지는 보류하는 쪽을 따른다. 세부 스키마는 P3b 시작 전에 정한다.
+In the radiology gateway ([examples/radiology_gateway.sal](../examples/radiology_gateway.sal), P3b), receipt, matching, archival, and FHIR registration occur with time gaps in between. During those gaps, the process may crash, orders may change, or external system responses may be lost. Below is the contract of `med.workflow`, followed by the example and the M4 reference implementation. Expected outcomes for every state-event combination are specified in the [transition table](../spec/gateway-transitions.md). Any discrepancy between this section and the transition table is a defect, and until fixed, the more conservative (holding) behavior applies. Detailed schemas will be finalized before P3b starts.
 
-**한 트랜잭션으로 바꾸는 것**
+**What changes in a single transaction**
 
-- 오더 대장, 작업 저널, 격리 색인, 검사 반영 기록, 아웃박스, 감사 아웃박스를 워크플로 DB 하나에 둔다. 트랜잭션은 직렬화 가능 격리 수준으로 처리한다. 같은 검사의 두 결정이 서로를 보지 못한 채 함께 커밋되는 일(쓰기 치우침)도 이 격리 수준이 막는다.
-- 한 워크플로 DB에는 게이트웨이 프로세스 하나만 붙는다(v1). 두 번째 프로세스는 DB 잠금으로 시작하지 못하게 하며, 방법은 P3b에서 정한다. 그래서 재시작 복구가 살아 있는 다른 프로세스의 진행 중 작업을 되돌리는 일이 없다. [CL-29]
-- 오더 반영, 작업의 상태 변경, 아웃박스에 넣고 빼는 일은 모두 이 DB의 트랜잭션이다. 그래서 "보관했지만 등록 작업이 없다" 같은 중간 상태는 커밋되지 않는다.
-- 작업의 상태를 바꾸는 `med.workflow` API는 작업의 판(작업 판)을 하나 올리고, 같은 트랜잭션에서 전이 기록(작업, 이전 판과 새 판, 원인)을 감사 아웃박스에 적는다. 애플리케이션 코드가 따로 적지 않으므로 전이마다 기록이 남는다.
-- 영상 원본은 DB 밖의 격리 저장소와 본 보관소에 둔다. 원본을 먼저 쓰고(fsync), 그 원본을 가리키는 상태를 나중에 커밋한다.
-- **외부 효과**는 본 보관소 쓰기와 FHIR 등록·갱신·철회다.
-  - 외부 효과는 착수한 뒤에만 보낸다. **착수**는 그 효과를 맡는 트랜잭션(보관 직전 확인, 등록 직전 확인)의 커밋이다. 이 트랜잭션이 결정의 판(결정이 기댄 오더 판과 환자 판, 아래)과 검사 단위의 일관성(아래)을 확인한다. 둘을 합쳐 착수 확인이라 한다.
-  - 착수에는 기한이 있다. 작업자는 요청을 보내기 직전에 기한을 확인하고, 지났으면 보내지 않는다(결과는 실패). 그래서 착수에서 요청까지의 시간이 묶인다. 다만 기한을 확인한 뒤 프로세스가 멈췄다가 이어지는 경우는 막지 못한다.
-  - 착수한 뒤에 커밋된 오더 변경은 그 요청을 멈추지 않는다. 그 요청은 이미 승인한 진행 중 작업으로 끝까지 가고, 결과가 나오면 다시 결정된다(아래의 다시 결정할 표시).
-  - 결과 API는 착수할 때의 작업 판이 그대로일 때만 결과를 상태에 반영한다. 그 사이 다른 경로(재시작 복구 등)가 작업을 되돌렸으면 결과 기록만 남긴다. 보낸 연결은 착수할 때 이미 검사 반영 기록에 들어 있다.
-- 워크플로 DB는 실제 식별자(오더의 환자 식별자, 감사 아웃박스의 기록)를 담고, 격리 저장소는 PHI 영상을 담는다. 그래서 보류 감사 기록과 같은 보호(저장 암호화, 접근 통제, 감사 아웃박스의 무결성)를 요구하며, 배포 설정이 이를 보증한다([04](04-dual-execution.md) 4.5.3).
+- The order ledger, job journal, quarantine index, study reflection record, outbox, and audit outbox live in a single workflow DB. Transactions run at serializable isolation, preventing write skew where two decisions for the same study commit without seeing each other.
+- Only a single gateway process attaches to one workflow DB (v1). A second process is prevented from starting via a DB lock (mechanism finalized in P3b), ensuring restart recovery never rolls back in-progress work of another live process. [CL-29]
+- Order updates, job state transitions, and outbox enqueue/dequeue are all transactions in this DB, so intermediate states like "archived but no registration job" are never committed.
+- Every `med.workflow` API that mutates a job's state increments the job's revision (`job_rev`) and writes a transition record (job, old revision, new revision, cause) to the audit outbox in the same transaction. Application code does not write these separately, so every transition is recorded.
+- Image originals live outside the DB in the quarantine store and primary archive. The original is written and `fsync`ed first, and the state referencing it is committed afterward.
+- **External effects** are primary archive writes and FHIR create/update/retract operations:
+  - An external effect is sent only after initiation. **Initiation** is the commit of the transaction claiming that effect (pre-archive check, pre-registration check). This transaction verifies the decision revisions (order revisions and patient revisions on which the decision relied, below) and study-level consistency (below). Together, these form the **initiation check**.
+  - Initiation carries a deadline. The worker checks the deadline immediately before sending the request and does not send if expired (outcome: failure), bounding the window from initiation to dispatch. (It cannot prevent a process pause occurring after the deadline check.)
+  - An order change committed after initiation does not cancel the in-flight request. That request runs to completion as an already-approved in-progress operation and is re-decided once its result arrives (the re-decide flag below).
+  - The result API applies a result to job state only if the job revision still matches the revision at initiation. If another path (such as restart recovery) already rolled back the job, only the result record is written; the sent link is already recorded in the study reflection record at initiation.
+- The workflow DB holds real identifiers (order patient identifiers, audit outbox records), and the quarantine store holds PHI images. Both therefore require the same protections as the deferred audit log (encryption at rest, access control, audit outbox integrity), assured by deployment configuration ([04](04-dual-execution.md) 4.5.3).
 
-**작업과 상태**
+**Jobs and states**
 
-작업 하나는 인스턴스(SOP Instance UID) 하나다. 원본을 격리 저장소에 쓴 뒤 대조 키(검사 번호와 발급 기관, 환자 식별자와 발급 기관, Study Instance UID)를 뽑아 작업에 적는다. 키를 뽑는 일은 실패하지 않는다. 형식이 틀린 값은 잘못된 키로 적고, 대조할 때 격리 사유(잘못된 대조 키)가 된다. 그래서 키 때문에 영상을 거부하는 일이 없다. 대조와 다시 결정은 이 키(사람이 정한 연결이 있으면 그 연결, 아래)로 하므로 원본을 다시 읽지 않는다.
+One job corresponds to one instance (SOP Instance UID). After writing the original to the quarantine store, matching keys (accession number and issuer, patient identifier and issuer, Study Instance UID) are extracted and stored on the job. Key extraction never fails: malformed values are recorded as invalid keys and become a quarantine reason (`invalid matching key`) during matching, so images are never rejected because of key issues. Matching and re-decision operate on these keys (or on a human-specified link if one exists, below), so the original does not need to be re-read.
 
-| 상태 | 뜻 | 다음 걸음 |
+| State | Meaning | Next Step |
 |---|---|---|
-| 수신 대기 | 원본을 격리 저장소에 쓰고 작업을 커밋했다. C-STORE에는 이때 성공으로 응답한다 | 결정 |
-| 격리 | 대조가 맞지 않았거나 검사 단위의 비교에 걸렸다(사유: 검사 정정 중, 검사 충돌). 조정 큐에 있다 | 오더 도착, A08·A40 → 수신 대기(다시 결정). 사람의 배정·해제 → 연결. 사유가 검사 정정 중·검사 충돌이면 그 검사의 정정 과업이 닫힐 때도 수신 대기 |
-| 감사 대기 | 결정 감사를 남길 수 없어 결정을 미뤘다(수신 예외, [03](03-safety.md) 3.7). 조정 큐에 "감사 불가"로 보인다 | 감사 복구 → 수신 대기. 응급 조치 경로(5.7)의 배정·해제 → 연결 |
-| 연결 | 대조가 맞았고 결정 감사를 남겼다. 작업에 결정 ID와 오더 키·판을 적었다 | 보관 직전 확인을 거쳐 보관 중 |
-| 보관 중 | 보관을 착수했다. 본 보관소에 쓰는 중이다. 이미 보관을 마친 작업이면 본 보관소에 있는지만 확인한다 | 성공하면 등록 대기, 실패나 불확실이면 연결. 다시 결정할 표시가 있으면 결과와 상관없이 수신 대기(사장 큐로 보내지 않는다) |
-| 등록 대기 | 본 보관소에 있다(철회를 나르는 작업은 없을 수 있다, 아래의 정정). 아웃박스 항목이 있다 | 등록 직전 확인을 거쳐 보내는 중 |
-| 보내는 중 | 등록을 착수했다 | 성공하면 등록됨(철회 결정이면 철회됨), 실패나 불확실이면 등록 대기, 영구 오류면 사장 큐. 다시 결정할 표시가 있으면 결과와 상관없이 수신 대기(사장 큐로 보내지 않는다) |
-| 등록됨 | FHIR에 등록했다 | 오더가 바뀌면 다시 결정 |
-| 정정 필요 | 착수한 적이 있는 작업이 다시 대조나 검사 단위의 비교에 걸렸다. 그 검사의 정정 과업이 열린다 | 사람의 정정(아래) |
-| 철회됨 | 사람의 철회 결정에 따라 FHIR의 ImagingStudy를 `entered-in-error`로 갱신했다 | 끝. 원본이 남았으면(아래의 원본의 수명) 사람의 명시적인 폐기 → 끝(그때 원본을 지운다) |
-| 보관 불가 | 본 보관소에 같은 SOP Instance UID의 알 수 없는 객체가 있어, 이 원본을 어느 결정으로도 보관할 수 없다(아래의 보관 내용 충돌). 원본은 격리 저장소에 둔다 | 사람의 명시적인 폐기 → 끝. 그 객체는 기관의 PACS 절차로 다룬다 |
-| 사장 큐 | 한 단계가 영구 오류를 냈거나 재시도 한도를 넘었다. 그 작업이 바깥에 남겼을 수 있는 연결은 검사 반영 기록에 남는다 | 사람의 재처리 → 판이 그대로면 멈춘 단계의 앞 상태(착수 확인을 다시 거친다), 바뀌었으면 수신 대기. 폐기 → 끝 |
+| Pending | Original written to quarantine store and job committed. C-STORE responds with success at this point | Decision |
+| Quarantined | Matching failed or blocked by study-level comparison (reason: study under correction, study conflict). Sits in the reconciliation queue | Order arrival, A08/A40 → Pending (re-decide). Human assignment/release → Linked. If reason is study under correction / study conflict, also → Pending when that study's correction task closes |
+| Pending Audit | Decision deferred because decision audit could not be written (receipt exception, [03](03-safety.md) 3.7). Shown in reconciliation queue as "audit unavailable" | Audit recovery → Pending. Assignment/release via emergency action path (5.7) → Linked |
+| Linked | Matching succeeded and decision audit was written. Decision ID and order key/revision are recorded on the job | Pre-archive check → Archiving |
+| Archiving | Archival initiated; writing to primary archive. If the job was already archived previously, only checks presence in primary archive | Success → Pending Registration; failure or uncertain → Linked. If re-decide flag is set → Pending regardless of outcome (never sent to dead-letter queue) |
+| Pending Registration | Present in primary archive (a job carrying a retraction may not be, see Correction below). Has an outbox entry | Pre-registration check → Sending |
+| Sending | Registration initiated | Success → Registered (or Retracted for a retraction decision); failure or uncertain → Pending Registration; permanent error → Dead-letter Queue. If re-decide flag is set → Pending regardless of outcome (never sent to dead-letter queue) |
+| Registered | Registered in FHIR | Re-decide if order changes |
+| Needs Correction | A job that had previously initiated an external effect failed re-matching or study-level comparison. Opens a correction task for the study | Human correction (below) |
+| Retracted | Updated FHIR `ImagingStudy` to `entered-in-error` per human retraction decision | Terminal. If original remains (see Original's lifetime below), explicit human discard → terminal (deletes original at that time) |
+| Unarchivable | An unknown object with the same SOP Instance UID exists in the primary archive, so this original cannot be archived under any decision (see Archive content conflict below). Original stays in quarantine store | Explicit human discard → terminal. The archive object is handled via institutional PACS procedures |
+| Dead-letter Queue | A stage hit a permanent error or exceeded retry limits. Any link the job may have left externally remains in the study reflection record | Human reprocess → prior state of the stopped stage if revisions unchanged (re-runs initiation check), or Pending if changed. Discard → terminal |
 
-**그룹 케이스**: 한 검사가 여러 오더를 채우는 경우(Request Attribute Sequence에 검사 번호가 둘 이상)는 v1의 자동 대조 대상이 아니다. 대조 키에 검사 번호가 둘 이상이면 격리하고(사유: 여러 오더) 사람이 배정한다. 사람의 배정은 그 검사의 작업들을 결정 하나(같은 환자, 여러 오더)로 적고, 결정 기록에는 오더마다 키와 판을 적는다.
+**Grouped cases**: When a single study fulfills multiple orders (two or more accession numbers in Request Attribute Sequence), it is outside v1 automatic matching. If matching keys contain multiple accession numbers, the job is quarantined (reason: multiple orders) for human assignment. Human assignment records the study's jobs under one decision (same patient, multiple orders), recording each order's key and revision in the decision record.
 
-**외부 효과의 결과와 멱등성**
+**External-effect outcomes and idempotency**
 
-- 외부 효과를 맡는 라이브러리(`med.pacs.store`, `med.fhir`)는 결과를 세 갈래로 돌려준다. 결과를 반영하는 `med.workflow` API(보관 결과, 등록 결과)가 이 분류를 그대로 적는다.
-  - **성공**: 반영되었음을 확인했다.
-  - **실패**: 반영되지 않았음을 확인했다. 요청을 보내기 전의 실패(연결 실패, 착수 기한 초과, 쓰기 전의 읽기 오류)와, 서버가 처리하지 않았다고 정해진 응답이 여기에 든다. 본 보관소의 보관 내용 충돌(아래)도 실패의 한 갈래다. 어떤 응답이 그런지는 FHIR는 P3(`med.fhir`)에서, 본 보관소는 P3b(`med.pacs.store`)에서 원문을 근거로 목록으로 정한다([08](08-roadmap.md) 8.11).
-  - **불확실**: 반영되었는지 모른다. 요청을 보낸 뒤의 타임아웃과 연결 끊김, 뜻이 정해지지 않은 서버 오류가 여기에 든다. 분류할 수 없는 오류와, 착수한 뒤 다른 코드에서 난 오류도 불확실로 본다. 한 요청 안에서 쓰기를 보낸 뒤에 난 오류는 읽기의 오류여도 불확실이다.
-- **수신의 내용 충돌**: 수신에서 같은 SOP Instance UID가 다른 내용으로 다시 오면 앞의 것을 덮어쓰지 않는다. 새 것을 따로 보존해 격리하고(사유: 내용 충돌) 경보를 낸다. 이 규칙은 `med.workflow`가 수신할 때 스스로 지킨다.
-- **본 보관소 쓰기**는 덮어쓰지 않는 쓰기다(`med.pacs.store`). 그 SOP Instance UID가 본 보관소에 없으면 쓰고, 이미 있으면 쓰지 않는다. 있는 내용의 해시가 쓰려는 내용과 같으면 성공(멱등)이고, 다르면 **보관 내용 충돌**이다. 보관 내용 충돌은 실패의 한 갈래로, 이번 쓰기가 반영되지 않았다는 것과 본 보관소에 있는 내용의 해시를 함께 알려 준다. 덮어쓰지 않는 쓰기를 보장할 수 없는 보관소에는 연결하지 않는다. 확인 방법은 P3b 시작 전에 정한다(08 8.11).
-  - 같은 인스턴스라도 결정에 따라 보관할 내용이 다르다(아래의 속성 강제). 그래서 불확실한 보관 뒤에 다른 결정으로 다시 보관하면 보관 내용 충돌이 날 수 있다(09 §9.15).
-  - 보관 내용 충돌을 받으면 그 인스턴스의 검사 반영 기록을 있는 내용으로 확정한다. 다만 있는 내용이 무엇인지에 따라 다르게 다룬다.
-    - 있는 내용의 해시가 **이 원본에서 나온 시도**(이 작업이 원본 그대로나 속성을 강제해 보낸 내용)의 것이면, 그 시도의 연결로 확정한다. 그 인스턴스는 본 보관소에 이 원본의 보관본이 있음이 확정된 것이 된다.
-    - 아니면 **알 수 없는 보관 내용**이다. 같은 UID의 다른 객체(다른 시스템이 쓴 것, 픽셀 데이터가 다를 수 있는 것)가 본 보관소에 있다는 뜻이다. 그것을 이 원본의 보관본으로 보지 않는다. 검사 단위의 비교에서는, 사람이 그 작업을 다루기 전까지 어느 결정과도 다른 연결로 본다. 그 작업은 어느 결정으로도 보관할 수 없으므로 붙잡고(사유: 알 수 없는 보관 내용) 경보를 낸다(09 §9.16).
-  - 작업은 붙잡는다. 자동 처리의 작업은 정정 필요로 간다. 정정 결정을 따르던 작업이면 그 정정 결정이 효력을 잃고, 과업은 확정된 기록을 보인 채 다시 사람을 기다린다. 다시 결정할 표시가 있으면 수신 대기로 간다. 원본은 지우지 않는다. 알 수 없는 보관 내용이면, 그 뒤의 사람 결정(재배정, 대상 변경, 유지)은 그 작업을 보관하지 않고 보관 불가로 끝낸다. 원본은 사람의 명시적인 폐기 결정이 있을 때까지 둔다. 연결을 정하는 결정이 원본의 폐기까지 일으키지 않게 하기 위해서다.
-  - 조회(아래)로 알 수 없는 보관 내용을 확인한 것도 보관 내용 충돌을 받은 것과 같게 분류한다. 그 작업은 알 수 없는 보관 내용과 충돌한 작업이 되고, 그 뒤의 사람 결정은 그 작업을 보관 불가로 끝낸다. 조회할 때 작업은 진행 중이 아니므로, 붙잡는 것은 그 작업의 다음 보관 직전 확인이다. 그때 정정 결정을 따르던 작업이면 그 결정이 효력을 잃는다. 그러지 않으면 재배정이 이미 확인한 충돌을 다시 겪고, 철회 뒤에는 원본을 지울 길이 없다(09 §9.17).
-- **속성 강제**: 결정의 환자가 헤더의 환자와 다르면(사람의 배정이나 정정. 자동 대조는 같은 생존 환자일 때만 맞으므로 해당하지 않는다), 보관할 때 환자와 오더 속성을 결정에 맞춰 바꾸고 원래 값은 Original Attributes Sequence에 남긴다. 그래서 본 보관소의 헤더는 그 인스턴스를 보관한 결정과 같다. 멱등은 강제한 뒤의 내용 해시로 판단한다. 바꿀 속성과 방법은 P3b 시작 전에 DICOM·IHE 원문(PS3.3, PIR)으로 정하고 도메인 검토자가 확인한다(08 8.11, 8.15의 결정 13). 정하지 못하면 그런 인스턴스는 v1에서 본 보관소에 넣지 않고 검토용 내보내기로 넘긴다. 이미 보관한 인스턴스는 다시 강제하지 않는다(본 보관소의 정정은 v1 밖). [CL-78]
-- FHIR 쓰기는 모두 조건을 건다. 쓰기는 지금 리소스를 읽고, 그 위에 이 배치의 내용(아래의 등록 내용)을 얹어, 읽은 버전을 조건으로 보낸다. 리소스가 없으면 "아직 없음"을 조건으로 만든다(조건부 생성). 등록은 Study Instance UID로 찾는다. 그래서 늦게 도착한 이전 요청은 그 뒤의 쓰기를 덮어쓰지 못한다.
-  - **등록 내용**: 배치의 작업은 모두 같은 결정의 연결(오더 묶음과 환자)이다. 쓰는 내용은 대상 환자, 인스턴스, 결정 ID와, 묶음의 오더마다 검사 번호(ACSN 식별자)와 절차 코드다. 묶음은 자동 대조면 하나, 그룹 배정이면 여럿이다. 해제(오더 없음)면 검사 번호와 절차 코드 없이 쓴다. R4 ImagingStudy의 identifier와 procedureCode는 0..*다. 갱신할 때는 이전 결정이 담은 검사 번호와 절차 코드를 이번 결정의 것으로 바꾼다. 철회 결정의 배치는 상태를 `entered-in-error`로 쓴다(아래의 정정).
-  - 조건이 맞지 않으면(버전 충돌) 쓰지 않고 실패로 끝낸다. 클라이언트 안에서 다시 읽어 다시 쓰지 않는다. 다시 보낼 때는 착수 확인부터 다시 거친다. 조건부 생성이 이미 있는 리소스를 돌려주면(만들지 않음) 이것도 성공이 아니라 버전 충돌로 본다.
-  - 쓰는 내용에는 그 결정의 ID를 담는다. 그래서 다른 결정의 쓰기는 대상과 절차 코드가 같아도 새 버전을 만들고, 늦게 도착한 이전 결정의 요청은 버전 조건에 걸린다. 서버가 같은 내용의 갱신을 건너뛰더라도 그렇다. 같은 결정의 요청이 늦게 도착하면 내용이 같으므로 바뀌는 것이 없다. 결정 ID는 PHI가 아닌 내부 ID이고 커지는 순서로 매긴다. 배치에 결정이 여럿이면(같은 연결) 가장 나중 것을 담는다. 담는 자리는 P3b 시작 전에 정한다.
-  - 같은 결정으로 이미 등록한 내용이면 FHIR를 갱신하지 않는다. 다시 결정하면 결정 ID가 바뀌므로 새 버전을 쓴다.
-  - 자동 처리의 쓰기는, 읽은 ImagingStudy의 대상 환자가 결정과 다른 생존 환자이거나 상태가 `entered-in-error`이면 쓰지 않고 실패(내용 충돌)로 끝낸다.
-  - 조건을 거는 방법(조건부 생성, `If-Match`)과, 서버가 그것을 지원하는지 확인하는 방법은 P3b 시작 전에 FHIR R4 원문으로 정한다(08 8.11). 지원하지 않는 서버에는 연결하지 않는다.
-- **불확실이 풀리는 방법**은 셋이다.
-  - 같은 결정으로 다시 보내 성공한다.
-  - 조회한다. 본 보관소는 SOP Instance UID로 찾아, 있으면 있는 내용(해시)으로 확정한다. 그 해시가 이 원본에서 나온 시도의 것이 아니면 알 수 없는 보관 내용으로 다룬다(위의 분류와 상태 전이를 그대로 따른다). 없으면, 늦게 반영될 수 있는 쓰기가 없음이 확인될 때만 "없음"으로 확정한다(아래). FHIR는 조건 버전으로 판단한다. 검사 반영 기록에는 보낸 FHIR 요청을 시도마다, 조건으로 건 버전과 함께 적어 둔다(요청을 보내기 직전에 적는다). 조회로 지금 버전과 내용을 읽으면, 조건 버전이 지금 버전보다 앞선 시도는 더는 반영될 수 없으므로 지운다. 가능한 상태로는 지금 내용과, 조건 버전이 지금 버전과 같은 시도의 내용만 남긴다.
-  - 그 뒤의 조건부 쓰기(정정)가 성공한다. 그러면 조건 버전이 그보다 앞선 시도는 더는 반영될 수 없다.
-  - 시도의 결과가 실패로 확인되면 그 시도의 기록만 지운다. 같은 내용을 같은 조건으로 보낸 다른 시도의 기록은 남는다. 성공하면 성공한 쓰기의 버전보다 앞선 조건의 시도도 함께 지운다.
-  - 본 보관소에서 찾지 못한 것으로 "없음"을 확정하려면, 그 인스턴스에 늦게 반영될 수 있는 쓰기가 없어야 한다. 게이트웨이 프로세스 안에서 하는 로컬 쓰기는 호출이 돌아오면 진행 중이 아니다. 원격 보관소로 보낸 쓰기는 연결이 끝난 뒤에도 서버가 처리할 수 있으므로, 원격 보관소에서는 조회로 "없음"을 확정하지 않는다. 사람이 기관의 PACS에서 확인하는 경우도 같다. v1의 본 보관소가 어느 쪽인지는 P3b 시작 전에 정한다(08 8.15의 결정 13).
-- 격리 저장소의 원본은 그 작업의 보관 단계가 성공으로 끝난 뒤나, 사람의 폐기(바깥에 아무것도 남기지 않은 작업의 철회 포함, 아래)가 끝난 뒤에만 지운다. 보관 단계의 성공은 보관 성공을 커밋했거나, 본 보관소의 내용이 이 원본에서 나온 것임을 해시로 확인해 커밋한 것이다. 지우기 전에 멈추면 작업자가 시작할 때 지운다. 그 밖의 작업(격리, 감사 대기, 사장 큐, 정정 필요, 보관 불가, 원본이 남은 철회됨, 보관이 불확실한 작업, 보관 내용 충돌이 난 작업)의 원본은 그때까지 둔다. 그래서 C-STORE에 성공으로 응답한 영상은 격리 저장소의 원본으로, 또는 본 보관소의 그 원본에서 나온 내용으로 적어도 한 곳에 있다. 같은 UID의 다른 객체가 본 보관소에 있다는 것으로는 이 조건을 채우지 못한다. 격리 저장소에 오래 남은 원본은 체류 경보로 드러나므로(5.7), 격리 저장소가 PHI 영상의 두 번째 영구 보관소가 되지 않는다.
-  - **원본이 남은 철회됨**: 철회 결정은, 바깥에 아무것도 남기지 않았음이 그때 확정된 작업만 폐기로 끝낸다(아래의 정정). 다음 작업은 철회됨으로 끝나도 원본이 남는다.
-    - 철회할 때 본 보관소 반영이 불확실했던 작업. 뒤의 조회가 없음이나 이 원본의 내용으로 확정해도 그렇다.
-    - 본 보관소 기록이 이 원본의 내용으로 확정되었지만 보관 단계를 성공으로 끝내지 않은 작업.
-    - 알 수 없는 보관 내용과 충돌한 작업.
+- Libraries performing external effects (`med.pacs.store`, `med.fhir`) return three-way outcomes, which `med.workflow` result APIs (archive result, registration result) record verbatim:
+  - **Success**: Confirmed applied.
+  - **Failure**: Confirmed not applied. Includes pre-send failures (connection failure, initiation deadline exceeded, pre-write read error) and responses defined as not processed by the server. Primary-archive content conflict (below) is also a form of failure. Which responses qualify is specified from authoritative standards in P3 (`med.fhir`) and P3b (`med.pacs.store`) ([08](08-roadmap.md) 8.11).
+  - **Uncertain**: Unknown whether applied. Includes post-send timeouts and disconnects, server errors with undefined semantics, unclassifiable errors, and errors thrown elsewhere after initiation. Any error after sending a write within a request is uncertain even if it happens during a read.
+- **Content conflict on receipt**: If the same SOP Instance UID arrives again with different content, the previous copy is not overwritten. The new copy is preserved separately, quarantined (reason: content conflict), and raises an alert. `med.workflow` enforces this rule itself on receipt.
+- **Primary archive writes** are non-overwriting (`med.pacs.store`). If the SOP Instance UID is absent from the primary archive, it is written; if already present, it is not overwritten. If the existing content hash matches the content being written, the result is success (idempotent); if it differs, it is an **archive content conflict**. An archive content conflict is a form of failure that reports both that this write was not applied and the hash of the content currently in the primary archive. Do not connect to an archive that cannot guarantee non-overwriting writes; the verification method is finalized before P3b starts (08 8.11).
+  - Even for the same instance, the archived content varies by decision (see Attribute coercion below). Thus, re-archiving under a different decision after an uncertain archive can produce an archive content conflict (09 §9.15).
+  - Upon receiving an archive content conflict, the instance's study reflection record is confirmed to the existing content, handled differently depending on what that content is:
+    - If the existing hash matches **an attempt derived from this original** (the original as-is or with coerced attributes sent by this job), it is confirmed as that attempt's link. The instance is now confirmed to have an archived copy of this original in the primary archive.
+    - Otherwise, it is **unknown archive content**—meaning a different object with the same UID (written by another system, potentially with different pixel data) is in the primary archive. It is not treated as an archived copy of this original. In study-level comparison, until a human handles the job, it is treated as a link differing from every decision. Because the job cannot be archived under any decision, it is held (reason: unknown archive content) and raises an alert (09 §9.16).
+  - The job is held: an automatic job moves to Needs Correction; a job following a correction decision invalidates that correction decision so the task awaits human input again while displaying the confirmed record; if the re-decide flag is set, it moves to Pending. The original is not deleted. For unknown archive content, any subsequent human decision (reassign, change target, keep) ends that job as Unarchivable without archiving it, keeping the original until an explicit human discard decision—so a linking decision never implicitly discards the original.
+  - Discovering unknown archive content via query (below) is classified identically to receiving an archive content conflict: the job is marked as conflicted with unknown archive content, and any subsequent human decision ends it as Unarchivable. Because the job is not in progress during a query, it is held at its next pre-archive check, invalidating any correction decision it was following; otherwise reassignment would hit the already-known conflict again and there would be no way to delete the original after retraction (09 §9.17).
+- **Attribute coercion**: When the decision's patient differs from the header's patient (human assignment or correction; automatic matching succeeds only for the same surviving patient and thus does not trigger this), patient and order attributes are rewritten at archival time to match the decision, preserving original values in Original Attributes Sequence so the primary archive header matches the archiving decision. Idempotency is judged by the post-coercion content hash. Exact attributes and rules are finalized before P3b from DICOM/IHE standards (PS3.3, PIR) and verified by domain reviewers (08 8.11, 8.15 Decision 13). If not finalized, such instances are not placed in the primary archive in v1 and instead go to review export. Already-archived instances are not coerced again (primary archive correction is outside v1). [CL-78]
+- All FHIR writes are conditional. A write reads the current resource, overlays this batch's content (see Registration content below), and sends the update conditioned on the version read. If no resource exists, it creates one conditioned on "does not exist yet" (conditional create). Lookup uses Study Instance UID, preventing delayed earlier requests from overwriting later writes.
+  - **Registration content**: All jobs in a batch share the same decision link (order bundle and patient). The written content includes the target patient, instances, decision ID, and for each order in the bundle, the accession number (ACSN identifier) and procedure code (one order for automatic matching, multiple for grouped assignment; none for release without an order). R4 `ImagingStudy.identifier` and `procedureCode` have cardinality `0..*`. Updates replace the previous decision's accession numbers and procedure codes with those of the current decision. A retraction batch sets status to `entered-in-error` (see Correction below).
+  - If the condition fails (version conflict), the write fails without writing. The client does not internally re-read and retry; retrying goes through the initiation check again. If conditional create returns an already-existing resource (did not create), that is also treated as a version conflict rather than success.
+  - Written content includes the decision ID, so a write from a different decision creates a new version even if target and procedure codes are identical, causing delayed requests from earlier decisions to fail the version condition—even if the server skips no-op updates. If a delayed request from the same decision arrives, its content is identical so nothing changes. Decision IDs are non-PHI monotonic internal IDs; if a batch spans multiple decisions (with the same link), the latest ID is stored. The exact field location is finalized before P3b.
+  - If the same decision has already been registered, FHIR is not updated again. Re-deciding assigns a new decision ID and writes a new version.
+  - An automatic write fails (content conflict) without writing if the read `ImagingStudy` targets a different surviving patient than the decision or has status `entered-in-error`.
+  - Conditional mechanisms (conditional create, `If-Match`) and how to verify server support are finalized before P3b from the FHIR R4 specification (08 8.11). Do not connect to servers lacking support.
+- **Three ways uncertainty is resolved**:
+  - Resending under the same decision succeeds.
+  - Querying. For the primary archive, look up by SOP Instance UID: if present, confirm to the existing content (hash); if that hash does not match any attempt from this original, treat as unknown archive content (following the classification and transitions above); if absent, confirm "none" only when it is certain no delayed write can still apply (below). For FHIR, judge by conditional version: the study reflection record logs every sent FHIR attempt along with its conditional version (written right before sending). Reading the current version and content via query eliminates attempts whose conditional version precedes the current version, leaving only the current content and attempts whose conditional version equals the current version as possible states.
+  - A subsequent conditional write (correction) succeeds, ruling out attempts conditioned on earlier versions.
+  - When an attempt is confirmed failed, only that attempt's record is removed (other attempts with the same content and condition remain). When an attempt succeeds, attempts conditioned on versions earlier than the succeeded write are also removed.
+  - Confirming "none" from an archive miss requires that no delayed write can still land for that instance. A local write inside the gateway process is no longer in flight once the call returns; a write sent to a remote archive may still be processed by the server after disconnect, so remote archives never confirm "none" by query (likewise for human checks in institutional PACS). Whether v1's primary archive is local or remote is decided before P3b (08 8.15 Decision 13).
+- Originals in the quarantine store are deleted only after the job's archive stage succeeds or after human discard completes (including retraction of a job that left nothing externally, below). Archive-stage success means either archival success was committed, or the primary archive's content was confirmed by hash to come from this original and committed. If the process stops before deletion, the worker deletes it on startup. For all other jobs (Quarantined, Pending Audit, Dead-letter Queue, Needs Correction, Unarchivable, Retracted with original retained, uncertain archive, archive content conflict), the original is kept until then. Thus, every image acknowledged with C-STORE success exists in at least one place—either as the quarantine original or as content derived from that original in the primary archive (another object with the same UID in the primary archive does not satisfy this). Originals lingering in quarantine trigger dwell-time alerts (5.7), preventing the quarantine store from becoming a second permanent PHI image archive.
+  - **Retracted with original retained**: A retraction decision ends as discard only for jobs confirmed at that time to have left nothing externally (see Correction below). The following jobs retain their originals even after ending as Retracted:
+    - Jobs whose primary archive status was uncertain at retraction time (even if a later query confirms none or this original's content).
+    - Jobs whose primary archive record was confirmed as this original's content but never completed the archive stage as success.
+    - Jobs that conflicted with unknown archive content.
 
-    이 원본도 보관 불가와 같이 사람의 명시적인 폐기로 지운다. 폐기는 원본만 지운다. 검사 반영 기록과 정정 과업이 닫힐 조건은 바꾸지 않는다. 이 경로가 없으면 원본을 지울 수 없어 격리 저장소에 영구히 남는다(09 §9.17). 체류 경보는 그런 원본을 드러내지만, 지울 길이 있어야 경보를 닫을 수 있다.
-- 본 보관소에 이 원본의 보관본이 있음이 확정된 작업(보관 완료 표지가 있거나, 보관 내용 충돌이나 조회에서 해시가 이 원본의 시도와 맞음)을 다시 연결하면(자동 정정, 사람의 재배정) 보관 단계는 다시 쓰지 않는다. 그 인스턴스가 있는지와 해시가 기록의 확정된 내용과 같은지만 확인하고 넘어간다. 원본을 이미 지웠을 수 있고, 본 보관소의 인스턴스는 덮어쓰지 않기 때문이다. 해시가 다르면 알 수 없는 보관 내용으로 다룬다(위). 있는 내용의 연결이 결정과 다르면, 그 인스턴스는 정정 과업이 닫힐 때 받아들인 것으로 적혀 기관의 PACS 절차로 넘어간다(아래의 정정). 본 보관소에서 없어졌으면 오류이고, 재시도 한도를 넘으면 사장 큐로 간다.
+    These originals are deleted via explicit human discard, just like Unarchivable items. Discard deletes only the original and does not alter the study reflection record or correction-task closure conditions. Without this path, originals could never be deleted and would remain in quarantine forever (09 §9.17); dwell-time alerts surface them, and a deletion path allows closing the alert.
+- When re-linking a job confirmed to have an archived copy of this original in the primary archive (archived marker set, or hash matched this original's attempt via conflict or query) through automatic correction or human reassignment, the archive stage does not write again; it only verifies the instance exists and its hash matches the confirmed record, because the original may already be deleted and primary archive instances are never overwritten. A hash mismatch is handled as unknown archive content (above). If the existing content's link differs from the decision, that instance is recorded as accepted when the correction task closes and handed off to institutional PACS procedures (see Correction below). If missing from the primary archive, it is an error and moves to Dead-letter Queue once retries are exhausted.
 
-**재시작 복구** [CL-29]
+**Restart recovery** [CL-29]
 
-- 작업자(작업 저널, 아웃박스)는 시작할 때 자기 단계의 진행 중 상태를 되돌린다. 프로세스를 시작할 때와 감독자가 태스크를 다시 띄울 때가 모두 그렇다.
-  - 보관 중은 연결로, 보내는 중은 등록 대기로 되돌린다. 다시 결정할 표시(아래)가 있으면 수신 대기로 되돌린다. 결과를 커밋하지 못한 효과이므로 되돌리는 트랜잭션은 결과를 불확실로 적고, 검사 반영 기록(보낸 시도의 기록 포함)은 그대로 둔다.
-  - 그래서 외부 효과는 언제나 착수 확인을 다시 거친 뒤에 다시 보낸다. 멈추기 전에 보낸 요청이 서버에 닿았는지 모르더라도, 다시 보내기 전에 판과 검사 단위의 일관성을 확인한다.
-  - 격리 저장소에 원본만 있고 작업이 없으면(원본을 쓴 뒤 커밋하기 전에 멈춘 경우) 수신 대기 작업으로 올린다. 이때도 수신과 같은 규칙(같은 인스턴스는 같은 작업, 내용 충돌은 격리)을 쓰고, 대조 키는 원본에서 뽑는다. 수신과 복구가 같은 원본을 동시에 올려도 SOP Instance UID와 내용 해시로 직렬화되므로 작업은 하나다. C-STORE에 응답하지 않았으므로 모달리티가 다시 보낼 수도 있다. 다시 온 인스턴스도 같은 작업이 된다.
-- 한 작업의 실패는 그 작업에만 머문다. 외부 효과의 결과는 결과 API가 세 갈래로 반영한다.
-  - 보관 내용 충돌은 위의 처리를 따른다. 실패와 불확실이면 진행 중 상태를 앞 상태로 되돌린다(보관 중은 연결로, 보내는 중은 등록 대기로, 다시 결정할 표시가 있으면 수신 대기로). 검사 반영 기록은 실패면 착수 전으로 돌아가고, 불확실이면 "반영되었을 수 있음"으로 남는다. 백오프 뒤 다시 시도하고, 한도를 넘으면 사장 큐로 가며 경보가 난다.
-  - 진행 중 상태를 결과 API 말고 다른 경로(작업자의 오류 처리, 재시작 복구)로 벗어나면 결과는 불확실이다.
-- 등록 대기나 감사 대기에 오래 머물거나(FHIR나 감사의 장기 장애), 보관 중·보내는 중에 오래 머물거나(응답 없는 외부 시스템), 불확실이 오래 풀리지 않으면 체류 경보가 난다(5.7).
+- Workers (job journal, outbox) roll back their own stage's in-progress states on startup—both at process start and when the supervisor restarts a task:
+  - Archiving rolls back to Linked; Sending rolls back to Pending Registration; if the re-decide flag (below) is set, either rolls back to Pending. Because the outcome was never committed, the rollback transaction records the result as uncertain and leaves the study reflection record (including sent attempt records) intact.
+  - External effects are therefore always re-sent only after passing the initiation check again: even if a pre-crash request may have reached the server, revisions and study-level consistency are re-verified before resending.
+  - If an original exists in the quarantine store with no job (crash after writing original, before committing), it is promoted to a Pending job using the same receipt rules (same instance = same job, content conflict = Quarantined) with keys extracted from the original. Concurrent receipt and recovery serialize on SOP Instance UID and content hash, yielding one job. Because C-STORE never responded, the modality may resend; the resent instance merges into the same job.
+- One job's failure stays isolated to that job. External-effect outcomes are applied in three ways by the result API:
+  - Archive content conflicts follow the handling above. Failure and uncertain roll back the in-progress state to its predecessor (Archiving → Linked, Sending → Pending Registration, or Pending if the re-decide flag is set). The study reflection record reverts to pre-initiation on failure and remains "possibly reflected" on uncertain. Retries occur after backoff; exceeding the limit moves the job to Dead-letter Queue and raises an alert.
+  - Leaving an in-progress state via any path other than the result API (worker error handling, restart recovery) records the outcome as uncertain.
+- Lingering in Pending Registration or Pending Audit (prolonged FHIR or audit outage), lingering in Archiving or Sending (unresponsive external system), or unresolved uncertainty triggers dwell-time alerts (5.7).
 
-**오더 판·환자 판과 다시 결정하기** [CL-30]
+**Order revisions, patient revisions, and re-deciding** [CL-30]
 
-- 오더 대장은 오더마다 판(rev)을 둔다. 판을 올리는 것은 ORC-1의 변경·취소·중단, 그 환자에 대한 ADT A40, 그리고 대조에 쓰는 값을 바꾸는 A08이다. 대조에 쓰는 값은 식별자와, 제품이 대조에 쓰기로 정한 2차 식별자다. 그룹 배정은 그 오더들 가운데 어느 하나의 판이 올라도 다시 결정한다.
-- 환자 대장도 환자마다 판을 둔다. A40은 생존 환자가 바뀌는 환자(병합되는 환자와, 이미 그 환자에게 병합된 환자)의 판을 올린다. 대조에 쓰는 값을 바꾸는 A08은 그 환자의 판을 올린다.
-- **결정의 판**은 결정이 기댄 판을 함께 이르는 말이다. 결정은 그 판을 모두 적는다.
-  - 묶음의 오더마다 오더 판.
-  - 대조에서 기댄 환자 식별자마다 환자 판. 자동 대조면 오더의 환자와 헤더의 환자이고, 사람이 정한 연결이면 사람이 정한 환자다.
-  - 해제(오더 없음)의 결정은 환자 판에만 기댄다. 오더 판만 보면 해제한 작업은 A40 뒤에도 다시 결정되지 않는다(09 §9.17).
+- The order ledger maintains a revision (`rev`) per order. Revisions increment on ORC-1 change/cancel/discontinue, ADT A40 for that patient, and A08 modifying matching fields (identifiers and any secondary identifiers the product uses for matching). Grouped assignments re-decide if any order in the bundle increments its revision.
+- The patient ledger also maintains a revision per patient. A40 increments the revision of every patient whose surviving patient changes (the merged patient and any patient already merged into it). A08 modifying matching fields increments that patient's revision.
+- **Decision revisions** collectively refer to all revisions a decision relied upon, all of which are recorded on the decision:
+  - Order revision for each order in the bundle.
+  - Patient revision for each patient identifier relied upon in matching (both order patient and header patient for automatic matching; the human-chosen patient for human links).
+  - A release decision (no order) relies solely on the patient revision; checking only order revisions would fail to re-decide released jobs after A40 (09 §9.17).
 
-  착수 확인과 재처리의 판 확인은 결정의 판이 모두 지금 판과 같은지 본다.
-- 판을 올리는 트랜잭션은 같은 트랜잭션 안에서 그 판에 기댄 작업을 처리한다. 오더 판이면 그 오더에 걸린 작업이고, 환자 판이면 그 환자에 기댄 결정의 작업이다(해제한 작업도 든다). 그래서 오더·환자 반영과 작업 무효화 사이에 틈이 없다.
-  - 연결, 등록 대기, 등록됨인 작업과, 그 오더나 환자를 기다리던 격리 작업은 수신 대기로 되돌린다(다시 결정).
-  - 보관 중·보내는 중인 작업에는 다시 결정할 표시를 남긴다. 그 외부 효과가 끝나면 결과(성공, 실패, 불확실)와 상관없이 수신 대기로 간다. 재시도 한도를 넘었어도 사장 큐로 보내지 않는다. 등록이 끝났으면 등록한 판을 작업에 적는다.
-  - 감사 대기, 정정 필요, 사장 큐는 그대로 둔다. 감사 대기는 감사가 복구되면 다시 결정하고, 정정 필요는 사람이 정정하며(정정 항목에 바뀐 오더나 환자가 보인다), 사장 큐는 재처리할 때 판을 확인한다.
-  - 판을 올리는 트랜잭션과 착수 트랜잭션은 같은 DB에서 직렬화된다. 그래서 판이 바뀐 뒤에 이전 판으로 착수하는 일은 없다. 판이 바뀌기 전에 착수한 효과는 위의 표시로 다시 결정된다.
-  - 정정 결정을 실행한 뒤 그 효과가 끝나기 전에 판이 바뀌면, 그 정정 결정은 효력을 잃는다. 정정 과업은 다시 사람의 결정을 기다린다. 그 결정을 따르는 작업이 사장 큐에 있을 때도 그렇다(사장 큐는 끝이 아니다). 그러지 않으면 재처리가 판이 바뀐 것을 보고 그 작업을 다시 결정해 붙잡은 뒤, 효력을 가진 채 남은 결정 때문에 과업이 닫히지도 다시 결정되지도 않는다(09 §9.16의 A-9).
-- **만료**: 만료는 판을 올리지 않는다. 만료된 오더는 새 영상의 대조에만 쓰지 않는다. 그 오더로 이미 연결한 작업을 다시 결정할 때는 살아 있는 오더로 보고, 판을 올릴 대상에도 남긴다. 정정 과업에 묶인 작업이 기다리는 동안에는 그 검사의 오더를 만료된 것으로 보지 않는다. 보존 기간이 지나 지운 오더에는 그 뒤의 변경이 반영되지 않는다. 그래서 보존 기간은 제품이 정하고 안전 매뉴얼에 적는다.
-- **다시 결정**은 처음 결정과 같은 대조이고, 검사 단위의 비교(아래)도 똑같이 거친다. 오더가 살아 있고(취소·중단이 아님), 작업의 환자 식별자와 오더의 환자 식별자가 A40 병합 기록을 따라 같은 생존 환자에 이르면 맞는다고 본다. 격리된 영상의 자동 재대조(늦게 온 오더, A08·A40)도 다시 결정의 한 경우다.
-  - 사람이 정한 연결(배정, 해제, 재배정·대상 변경·유지, 그룹 배정)은 오더 묶음과 환자로 작업에 남는다. 그 작업을 다시 결정할 때는 헤더의 대조 키(검사 번호, 환자 식별자)를 보지 않고 그 연결로 대조한다.
-    - 연결의 오더(그룹 배정이면 묶음의 모든 오더)가 살아 있고, 각 오더의 환자와 사람이 정한 환자가 A40 병합 기록을 따라 같은 생존 환자에 이르면 맞는다. 묶음의 오더 하나라도 취소·중단되었거나 환자가 갈리면 맞지 않는다.
-    - 해제(오더 없음)는 사람이 정한 환자의 생존 환자로 잇는다.
-    - 그래서 잘못된 대조 키, 여러 오더, 환자 불일치 때문에 사람이 다룬 영상도, 그 뒤의 판 올림(절차 코드 변경, A40)에서 같은 사유로 다시 걸리지 않는다. 사람이 정정한 검사도 판 올림마다 다시 정정 과업에 들어가지 않는다.
-    - Study Instance UID의 형식이 틀린 영상은 검사 단위로 묶을 수 없으므로 v1에서는 배정할 수 없다. 검토용 내보내기와 폐기만 할 수 있다.
-- 결과는 그 작업이 외부 효과를 착수한 적이 있는지에 따라 다르다. 이 표지(착수 표지)는 착수를 커밋할 때 남는다. 바깥에 실제로 반영되었는지로는 판단하지 않는다.
+  Initiation checks and reprocess revision checks verify that all decision revisions still match current revisions.
+- The transaction that increments a revision processes all jobs relying on that revision within the same transaction (jobs on that order for an order revision; jobs whose decision relied on that patient, including released jobs, for a patient revision), leaving zero gap between order/patient update and job invalidation:
+  - Linked, Pending Registration, Registered jobs, and Quarantined jobs waiting on that order or patient return to Pending (re-decide).
+  - Archiving and Sending jobs receive the re-decide flag; once their external effect finishes, they move to Pending regardless of outcome (success, failure, uncertain) and are never sent to Dead-letter Queue even if retries are exceeded. If registration succeeded, the registered revision is recorded on the job.
+  - Pending Audit, Needs Correction, and Dead-letter Queue remain as-is: Pending Audit re-decides on audit recovery, Needs Correction is handled by a human (showing the changed order or patient), and Dead-letter Queue checks revisions upon reprocessing.
+  - Revision-incrementing transactions and initiation transactions serialize in the same DB, so an effect never initiates on a stale revision; effects initiated before the revision change are re-decided via the flag above.
+  - If a revision changes after executing a correction decision but before its effects complete, that correction decision is invalidated and the correction task awaits human input again—even if a job following that decision is in Dead-letter Queue (Dead-letter Queue is not terminal). Otherwise, reprocessing would see the revision change, re-decide and hold the job, while the still-valid decision would prevent the task from either closing or re-deciding (09 §9.16 A-9).
+- **Expiration**: Expiration does not increment revisions. Expired orders are excluded only from matching new images; when re-deciding jobs already linked to an order, that order is still treated as live and remains eligible for revision increments. While jobs bound to a correction task are waiting, that study's orders are not treated as expired. Orders purged after the retention period no longer reflect later changes; the retention period is therefore chosen by the product and documented in the safety manual.
+- **Re-deciding** runs the same matching and study-level comparison (below) as initial decision. A match succeeds if the order is live (not canceled/discontinued) and the job's patient identifier and order's patient identifier resolve to the same surviving patient via A40 merge records. Automatic re-matching of quarantined images (late orders, A08/A40) is a case of re-deciding.
+  - Human-specified links (assign, release, reassign/change target/keep, grouped assignment) persist on the job as an order bundle and patient. Re-deciding such a job matches against that link rather than the header's matching keys (accession number, patient identifier):
+    - Matches if all orders in the link (all orders in the bundle for grouped assignment) are live and each order's patient and the human-chosen patient resolve to the same surviving patient via A40 merge records. Fails if any order in the bundle is canceled/discontinued or patients diverge.
+    - Release (no order) links to the surviving patient of the human-chosen patient.
+    - Consequently, images handled by a human due to invalid matching keys, multiple orders, or patient mismatch do not trip on the same reason on subsequent revision increments (procedure code change, A40), nor do human-corrected studies re-enter correction tasks on every revision increment.
+    - Images with malformed Study Instance UID cannot be grouped into a study and therefore cannot be assigned in v1; only review export and discard are permitted.
+- The outcome depends on whether the job has ever initiated an external effect. This **initiation marker** is set when initiation commits, regardless of whether the effect actually landed externally.
 
-| 다시 결정한 결과 | 착수한 적이 없는 작업 | 착수한 적이 있는 작업 |
+| Re-decision Outcome | Never Initiated | Previously Initiated |
 |---|---|---|
-| 맞음(같은 환자의 내용 변경, A40으로 같은 사람임이 확정됨) | 새 결정 감사를 남기고 연결한다 | 자동 정정: 새 결정 감사를 남기고 새 판으로 진행한다. 이미 등록했으면 FHIR를 갱신한다(A40이면 대상을 생존 환자로 바꾼다) |
-| 맞지 않음(다른 환자로 바뀜, 취소·중단), 또는 검사 단위의 비교에 걸림 | 격리 | 정정 필요: 더 보내지 않고 그 검사의 정정 과업을 열며 경보를 낸다 |
-| 맞지만 결정 감사를 남길 수 없음 | 감사 대기 | 감사 대기. 정정 필요로 보내지 않고, 감사가 복구되면 다시 결정한다 |
+| Match (same patient content change, or confirmed same person via A40) | Write new decision audit and move to Linked | Automatic correction: write new decision audit and proceed with new revision. If already registered, update FHIR (switching target to surviving patient on A40) |
+| Mismatch (changed to different patient, canceled/discontinued), or blocked by study-level comparison | Quarantined | Needs Correction: stop sending, open a correction task for the study, and raise an alert |
+| Match, but decision audit cannot be written | Pending Audit | Pending Audit (do not move to Needs Correction; re-decide once audit recovers) |
 
-- 자동 정정은 다시 대조해도 같은 환자이거나, A40처럼 원천 시스템(ADT)이 같은 사람임을 확정한 경우로 한정한다. 그 밖의 경우는 사람이 조정 CLI로 정한다.
+- Automatic correction is restricted to cases where re-matching still yields the same patient or where the source system (ADT A40) confirms the same person. All other cases are decided by a human via the reconciliation CLI.
 
-**검사 단위의 일관성** [CL-30]
+**Study-level consistency** [CL-30]
 
-자동 처리는 한 검사(Study Instance UID)를 한 연결에만 반영한다. 같은 연결은 같은 오더(그룹 배정에서는 사람이 배정한 같은 오더 묶음)와, A40 병합 기록을 따라 같은 생존 환자에 이르는 환자다. 사람의 해제는 오더 없이 환자에게만 잇는 결정이고, 그 연결은 (오더 없음, 환자)다. 작업의 상태만 비교하면, 정정 필요나 사장 큐로 간 작업이 바깥에 남긴 연결을 놓친다. 그래서 바깥(본 보관소, FHIR)에 반영되었거나 반영되었을 수 있는 연결을 따로 적고, 그것과 비교한다.
+Automatic processing reflects a single study (Study Instance UID) to at most one link. The "same link" means the same order (or same human-assigned order bundle for grouped assignment) and a patient resolving to the same surviving patient via A40 merge records. Human release links to a patient without an order: `(no order, patient)`. Comparing only job states would miss links left externally by jobs now in Needs Correction or Dead-letter Queue; therefore, links reflected or possibly reflected externally (primary archive, FHIR) are tracked separately and compared against.
 
-- **검사 반영 기록**은 검사마다 FHIR의 ImagingStudy 하나와 본 보관소의 인스턴스 하나하나에 대해, 게이트웨이가 보낸 쓰기와 확인한 결과로부터 가능한 상태(없음, 어느 연결로 반영됨, 철회됨)를 적는다. 가능한 상태가 하나뿐이면 확정(반영됨, 없음, 철회됨)이고, 둘 이상이면 "반영되었을 수 있음"이다. 결정 ID는 연결이 아니므로, 같은 연결의 두 결정은 하나로 센다. 본 보관소 인스턴스의 연결은 그 인스턴스를 보관한 결정의 연결이다(속성 강제로 헤더도 같다). 본 보관소의 가능한 상태는 연결이 아니라 내용(해시)으로 구분하고, 내용마다 연결을 적는다. 같은 인스턴스라도 결정마다 내용이 다를 수 있기 때문이다. 보낸 내용의 해시는 시도마다 적는다. FHIR에는 보낸 시도와 조건 버전의 기록(위의 풀리는 방법)도 함께 둔다.
-  - 본 보관소 기록에 "없음"이 가능하면, 다른 시스템이 그 빈자리에 같은 UID의 다른 객체를 썼을 수 있다. 게이트웨이가 충돌 응답이나 조회로 이를 확인하면 기록을 실제 해시로 확정한다. 이 원본의 어느 보관 시도와도 해시가 일치하지 않으면 원본을 보존한다([전이표 P-2·P-7](../spec/gateway-transitions.md#6-안전-성질과-활성-성질)).
-  - 착수 트랜잭션이 보낼 연결(본 보관소는 보낼 내용)을 가능한 상태에 더한다. 이미 있는 가능한 상태는 지우거나 바꾸지 않는다. 성공하면 보낸 것만 남기고, 실패하면 착수 전으로 되돌린다. 보관 내용 충돌이면 있는 내용으로 확정한다. 불확실이면 그대로 둔다(위의 풀리는 방법).
-  - 작업의 상태와 상관없이 남는다. 작업이 다시 결정되거나 정정 필요·사장 큐·격리로 가도, 그 작업이 바깥에 남겼을 수 있는 연결은 이 기록에 있다.
-  - 이 기록은 결과와 조회로만 바뀐다. 다만 정정 과업을 닫을 때 받아들인 인스턴스는 정정 결정의 연결로 센다(아래의 정정).
-  - 오더 대장과 같은 보존 기간을 따른다. 정정 과업이 열린 검사의 기록은 과업이 닫힐 때까지 지우지 않는다.
-- **비교**: 결정 트랜잭션과 착수 트랜잭션은 다음 순서로 본다.
-  1. 그 검사에 열린 정정 과업이 있을 때:
-     - 그 과업의 정정 결정을 따르는 작업은 2를 거치지 않는다. 사람이 검사 반영 기록을 보고 결정했기 때문이다. 등록 직전 확인에서는 3의 기다림과 판 확인만 받는다.
-     - 다른 작업은 결정과 보관 직전 확인에서 붙잡는다(사유: 검사 정정 중). 등록 직전 확인에서는 붙잡지 않고 기다린다. 그런 작업은 다음 정정 결정에 든다.
-  2. 검사 반영 기록의 "반영됨"·"반영되었을 수 있음" 연결과, 그 검사의 결정된 다른 작업(연결, 보관 중, 등록 대기, 보내는 중, 등록됨)의 결정이 모두 이 결정과 같은 연결이어야 한다. FHIR 기록이 철회됨이면 어느 자동 결정과도 다르다고 본다. 다르면 붙잡는다(사유: 검사 충돌).
-  3. 등록 직전 확인은 더 본다. 결정이 진행 중인 작업(수신 대기, 연결, 보관 중)이 있거나 그 검사에 보내는 중인 배치가 있으면 기다린다. 판이 다른 작업은 수신 대기로 되돌린다(다시 결정). 그래도 결정이 갈리면 그 검사의 결정된 작업을 정정 필요로 올린다.
-- 붙잡힌 작업은 착수한 적이 없으면 격리로, 있으면 정정 필요로 간다. 정정 필요는 그 검사의 정정 과업을 연다. 검사 정정 중이나 검사 충돌로 격리된 작업은 정정 과업이 닫히면 수신 대기로 돌아간다(다시 결정). 사람이 그런 작업을 검사의 연결과 다른 연결로 배정하려면 검사 단위의 정정으로 한다.
-- 결정이 없는 작업(격리, 감사 대기)은 결정으로서는 비교에 들어가지 않는다. 그래서 한 장만 격리되었거나 사람이 하나씩 배정하는 중이어도 나머지는 등록된다. 다만 그 작업이 전에 바깥에 남겼을 수 있는 연결은 검사 반영 기록으로 비교에 들어간다.
+- The **study reflection record** tracks, per study, for the single FHIR `ImagingStudy` and each primary archive instance, the set of possible states (`none`, `reflected under link L`, `retracted`) derived from writes sent by the gateway and confirmed outcomes. A singleton set is confirmed (`reflected`, `none`, `retracted`); two or more states mean "possibly reflected." Decision ID is not part of the link, so two decisions with the same link count as one. A primary archive instance's link is that of the archiving decision (headers match via attribute coercion). Possible states in the primary archive are keyed by content (hash) rather than link, recording the link per content, because the same instance can have different content under different decisions; sent content hashes are logged per attempt. For FHIR, sent attempts and their conditional versions (see resolution methods above) are also stored.
+  - If `none` is possible in the primary archive record, another system may have written a different object with the same UID into that slot. When the gateway observes this via conflict response or query, it confirms the record to the actual hash; if the hash matches no archive attempt from this original, the original is preserved ([transition table P-2, P-7](../spec/gateway-transitions.md#6-안전-성질과-활성-성질)).
+  - An initiation transaction adds the link (or content, for primary archive) to be sent to the set of possible states without removing or altering existing possible states. Success retains only what was sent; failure reverts to pre-initiation; archive content conflict confirms to existing content; uncertain leaves the set as-is (see resolution methods above).
+  - Persists independently of job state: even if a job re-decides or moves to Needs Correction, Dead-letter Queue, or Quarantined, any link it may have left externally stays in this record.
+  - Mutated only by outcomes and queries, except that when closing a correction task, accepted instances count under the correction decision's link (see Correction below).
+  - Follows the same retention period as the order ledger; records for studies with open correction tasks are never purged until the task closes.
+- **Comparison**: Decision transactions and initiation transactions check in the following order:
+  1. When the study has an open correction task:
+     - Jobs following that task's correction decision skip step 2, because a human decided after inspecting the study reflection record. Pre-registration checks still apply step 3's waiting and revision checks.
+     - Other jobs are held at decision and pre-archive checks (reason: study under correction). At pre-registration checks, they wait rather than being held; such jobs belong to the next correction decision.
+  2. All `reflected` / `possibly reflected` links in the study reflection record and all decided sibling jobs in the study (Linked, Archiving, Pending Registration, Sending, Registered) must share the same link as this decision. A `retracted` FHIR record is treated as differing from every automatic decision. Any mismatch holds the job (reason: study conflict).
+  3. Pre-registration checks additionally verify: if any job in the study is mid-decision (Pending, Linked, Archiving) or another batch for the study is Sending, wait. Jobs with stale revisions return to Pending (re-decide). If decisions still diverge, decided jobs in the study are escalated to Needs Correction.
+- Held jobs move to Quarantined if never initiated, or Needs Correction if previously initiated (which opens the study's correction task). Jobs quarantined for study under correction or study conflict return to Pending (re-decide) when the correction task closes. To assign such a job to a link different from the study's link, a human uses study-level correction.
+- Undecided jobs (Quarantined, Pending Audit) do not participate in comparison as decisions, so one quarantined image or one-by-one human assignment does not block registering the rest. However, any link such a job may previously have left externally still participates via the study reflection record.
 
-**정정**
+**Correction**
 
-- 정정 과업은 검사 단위다. 그 검사의 작업이 정정 필요가 되면 열린다. 사람이 검사 충돌로 격리된 항목에서 검사 단위의 정정을 고를 때도 열린다.
-- 정정 항목의 상세에는 검사 식별자, 바뀐 오더, 그 검사의 작업들(과업에 묶인 작업 포함)과 각 작업의 판, 검사 반영 기록(본 보관소와 FHIR 각각)을 담는다. "반영되었을 수 있음"이 있으면 조회 결과를 함께 보인다. 조회에서 찾지 못했어도 "반영되었을 수 있음"으로 보인다.
-- 정정은 사람의 결정(결정 감사)으로 시작한다. 결정 기록에는 그 검사의 작업들과 각 작업의 판을 적는다. 그 검사의 정정 필요 작업은 모두 결정 기록에 들어야 한다.
-  - 그 검사에 진행 중인 작업(보관 중, 보내는 중)이 있으면 실행하지 않는다. 그 효과의 결과가 나온 뒤에 실행한다.
-  - 실행할 때 작업의 판이 결정 기록과 다르면 실행하지 않는다. 다시 보고 결정한다. 결정 기록에 없는 작업(결정한 뒤에 과업에 묶인 작업)은 이 결정에 들지 않고, 과업이 닫힌 뒤 다시 결정된다.
-  - 다른 오더 배정과 대상 변경은 새 결정으로 연결 상태가 되어 같은 단계를 거친다. 헤더와 다른 환자이면 보관할 때 속성 강제를 거친다(위). 알 수 없는 보관 내용과 충돌한 작업은 어떤 정정 결정으로도 보관하지 않고 보관 불가로 끝낸다(위). 철회 결정이 FHIR 철회를 나를 작업으로 그런 작업을 묶어도, 철회됨으로 끝난 뒤 원본은 지우지 않는다. 그 원본은 원본이 남은 철회됨으로 사람의 명시적인 폐기를 기다린다(위의 원본의 수명).
-  - 등록 철회는 철회 결정으로 등록 대기에 들어가 등록 직전 확인과 보내는 중을 거친다. 아웃박스가 FHIR의 ImagingStudy를 `entered-in-error`로 갱신하면 철회됨으로 끝난다. FHIR 기록에 "없음"이 들어 있으면(첫 등록이 불확실), 철회는 `entered-in-error` 상태의 리소스를 조건부로 만들어 자리를 차지한다. 늦게 도착한 첫 등록 요청이 그 뒤에 반영되지 못하게 하기 위해서다. 사람이 "등록하지 않음"을 원할 때도 이 철회를 쓴다. 바깥에 아무것도 남기지 않은 작업(본 보관소 기록이 확정된 없음이고 보관을 마치지 않았으며, 그 검사의 FHIR 기록도 확정된 없음인 작업)은 등록 대기로 가지 않고 끝난다. 그 인스턴스는 철회 결정의 기록에 폐기로 함께 적고 원본을 지운다. 정정 화면은 결정하기 전에 그런 작업을 "폐기됨"으로 보인다. 그 검사의 FHIR 기록이 확정된 없음이 아니면(앞선 철회나 등록이 불확실), 본 보관소에 아무것도 없는 작업도 철회 배치에 묶여 등록 대기로 들어가 FHIR 철회를 나른다. 그런 작업은 철회가 성공하면 폐기로 끝나고 원본을 지운다. 그러지 않으면 FHIR의 불확실을 풀 쓰기가 없어 과업이 닫히지 않는다(09 §9.15의 A-5). 철회가 성공할 때 본 보관소 기록이 확정된 없음이 아닌 작업(반영되었을 수 있음, 이 원본의 내용, 알 수 없는 내용)은 철회됨으로 끝나고 원본을 둔다. 그 원본은 사람의 명시적인 폐기로 지운다(위의 원본이 남은 철회됨).
-  - 유지는 지금의 연결로 다시 잇는 정정이다. 새 결정 ID와 지금 판으로 연결 상태가 되어 같은 단계를 거치고, 등록됨으로 끝난다. FHIR에는 새 결정 ID로 다시 쓰므로 늦게 도착한 이전 요청이 막힌다. 근거는 결정 감사에 남긴다.
-  - 폐기는 작업을 끝내지만, 바깥의 연결 기록(검사 반영 기록)은 지우지 않는다.
-  - FHIR를 바꾸는 정정도 착수 확인, 재시작 복구, 결과의 세 갈래와 결과 감사를 똑같이 거친다.
-- 정정 과업은 다음을 모두 채울 때 닫힌다.
-  - 정정 결정을 따르는 작업이 모두 성공으로 끝났거나(등록됨, 철회됨) 사람의 폐기나 보관 불가로 끝났다. 실패, 재시도 중, 사장 큐는 끝이 아니다.
-  - 그 검사의 FHIR 기록에 "반영되었을 수 있음"이 없다.
-  - 그 검사의 FHIR 기록이 정정 결정의 결과와 같다. 대상 변경·유지면 그 환자로 반영됨이고(그 결정으로 등록된 작업이 없으면, 예를 들어 모두 보관 불가로 끝났으면 확정된 없음), 철회면 철회됨(바깥에 아무것도 없었으면 확정된 없음)이다. 결정 ID가 있으면 앞의 두 조건을 채울 때 이 조건도 채워진다(09 §9.14). 그래도 닫는 트랜잭션이 확인하고, 다르면 닫지 않고 정정 항목에 다시 보인다.
-  - 그 결정의 작업들의 본 보관소 기록에 "반영되었을 수 있음"이 없다. 보관하는 결정이면 원본으로 다시 보관해(멱등) 확정한다. 보관하지 않는 결정(철회, 폐기)이면 조회로 확정하고, 조회로 확정할 수 없으면 사람이 기관의 PACS에서 확인해 그 결과를 결정 감사로 남긴다. 어느 쪽이든 "없음"은 늦게 반영될 수 있는 쓰기가 없을 때만 확정한다(위). 원격 보관소에서 끝내 확정할 수 없으면 과업은 닫히지 않고 체류 경보로 드러난다.
-- 닫는 트랜잭션은 FHIR 기록을 바꾸지 않는다. 본 보관소에 이미 들어간 인스턴스 가운데 연결이 정정 결정과 다른 것은 정정 결정이 받아들인 것으로 적고, 기관의 PACS 절차로 넘긴다. 과업에 묶인 작업과 검사 충돌로 격리된 작업은 수신 대기로 돌아간다.
-- **철회된 검사**: 자동으로 등록하지 않는다. 철회한 뒤에 온 그 검사의 영상은 검사 충돌로 격리되고, 사람이 검사 단위의 정정으로 다룬다. 철회한 ImagingStudy를 다시 쓸지(되살리기) 새 리소스를 둘지는 P3b 시작 전에 FHIR R4·IHE 원문으로 정한다(08 8.11). 그동안 원본은 격리 저장소에 남고 체류 경보로 드러난다(5.7).
-- **감사 장애 중의 정정**: 정정 과업이 열린 검사의 영상을 감사 장애 중에 응급으로 다뤄야 하면, 응급 조치 경로(5.7)가 검사 단위의 정정 결정을 보류 결정 참조로 할 수 있다. 정정의 다른 규칙(진행 중 작업, 작업 판, 닫힘 조건)은 같다. 켤지는 제품이 위험 분석으로 정한다. 켜지 않으면 조정 화면에 "감사 장애 중에는 정정할 수 없음"을 바로 보이고 경보를 높인다.
-- 본 보관소에 들어간 영상은 게이트웨이가 자동으로 지우거나 옮기지 않는다. 이미 판독 중일 수 있기 때문이다. 본 보관소의 정정(IHE IOCM의 거부 노트 등)은 v1 밖이며, 기관의 PACS 절차로 한다. 정정 결정과 연결이 다른 인스턴스는 정정 항목과 결정 기록에 적어 그 절차로 넘긴다.
+- Correction tasks are per study. One opens when any job in the study enters Needs Correction, or when a human chooses study-level correction from a study-conflict quarantined item.
+- Task details include the study identifier, changed order, jobs in the study (including jobs bound to the task) with each job's revision, and the study reflection record (both primary archive and FHIR). Any "possibly reflected" entry includes query results; even if the query found nothing, it still displays as "possibly reflected."
+- Correction begins with a human decision (decision audit). The decision record lists the study's jobs and their revisions; all Needs Correction jobs in the study must be included.
+  - Will not execute while any job in the study is in progress (Archiving, Sending); wait for those effects to finish.
+  - Will not execute if any job's revision differs from the decision record at execution time; re-inspect and re-decide. Jobs absent from the decision record (bound to the task after the decision) are excluded from this decision and re-decide after the task closes.
+  - Reassigning another order or changing target moves jobs to Linked under the new decision and runs the normal stages, applying attribute coercion at archival if the patient differs from the header (above). Jobs that conflicted with unknown archive content end as Unarchivable under any correction decision without archiving (above). Even if a retraction decision groups such a job to carry FHIR retraction, its original is not deleted after ending as Retracted—it waits as Retracted with original retained for explicit human discard (see Original's lifetime above).
+  - Registration retraction moves jobs to Pending Registration under the retraction decision, passing through pre-registration check and Sending; once the outbox updates FHIR `ImagingStudy` to `entered-in-error`, they end as Retracted. If the FHIR record includes `none` (initial registration uncertain), retraction conditionally creates an `entered-in-error` resource to claim the slot so a delayed initial registration cannot land afterward. Humans also use retraction for "do not register." Jobs that left nothing externally (primary archive confirmed `none` and not archived, and study FHIR record confirmed `none`) finish without entering Pending Registration, recorded as discarded in the retraction decision with originals deleted (shown as "discarded" in the UI before confirmation). If the study's FHIR record is not confirmed `none` (prior retraction or registration uncertain), even jobs with nothing in the primary archive join the retraction batch to carry FHIR retraction, ending as discarded with originals deleted upon retraction success; otherwise no write would resolve FHIR uncertainty and the task could never close (09 §9.15 A-5). Upon retraction success, jobs whose primary archive record is not confirmed `none` (possibly reflected, this original's content, unknown content) end as Retracted while keeping originals for explicit human discard (see Retracted with original retained above).
+  - Keep is a correction that re-links under the current link: jobs move to Linked with a new decision ID and current revisions, run the normal stages, and end as Registered. Writing the new decision ID to FHIR blocks delayed earlier requests. The rationale is recorded in the decision audit.
+  - Discard terminates the job but does not erase external link records (study reflection record).
+  - Corrections modifying FHIR go through the same initiation checks, restart recovery, three-way outcomes, and outcome audits.
+- A correction task closes only when all of the following hold:
+  - Every job following the correction decision has ended in success (Registered, Retracted), human discard, or Unarchivable. Failure, retrying, and Dead-letter Queue are not terminal.
+  - The study's FHIR record has no "possibly reflected" state.
+  - The study's FHIR record matches the correction decision's outcome: reflected for that patient on target change / keep (or confirmed `none` if no job registered under that decision, e.g., all ended Unarchivable), or `retracted` on retraction (or confirmed `none` if nothing existed externally). With decision IDs, satisfying the first two conditions implies this one (09 §9.14), yet the closing transaction still verifies it and refuses to close if mismatched, re-displaying the task.
+  - Primary archive records of the decision's jobs have no "possibly reflected" state. For archiving decisions, re-archiving from the original (idempotent) confirms it; for non-archiving decisions (retraction, discard), query confirms it, or if query cannot confirm, a human checks institutional PACS and records the result as a decision audit. In either case, `none` is confirmed only when no delayed write can land (above). If a remote archive can never confirm, the task stays open and surfaces via dwell-time alerts.
+- The closing transaction does not alter the FHIR record. Already-archived instances whose link differs from the correction decision are recorded as accepted by the correction decision and handed off to institutional PACS procedures. Jobs bound to the task and jobs quarantined for study conflict return to Pending.
+- **Retracted studies**: Never registered automatically. Images arriving later for a retracted study are quarantined for study conflict and handled by a human via study-level correction. Whether to reuse (revive) the retracted `ImagingStudy` or create a new resource is finalized before P3b from FHIR R4 and IHE standards (08 8.11); meanwhile, originals stay in quarantine and surface via dwell-time alerts (5.7).
+- **Correction during audit outage**: If a study with an open correction task requires emergency handling during an audit outage, the emergency action path (5.7) may issue a study-level correction decision using a deferred decision reference. All other correction rules (in-progress jobs, job revisions, closure conditions) remain identical. Whether to enable this is decided by product risk analysis; if disabled, the reconciliation UI immediately displays "Cannot correct during audit outage" and escalates the alert.
+- The gateway never automatically deletes or moves images already in the primary archive, as they may already be under clinical reading. Primary archive correction (such as IHE IOCM rejection notes) is outside v1 and follows institutional PACS procedures; instances whose link differs from the correction decision are listed in the correction item and decision record for handoff.
 
-**감사의 적용 시점** [CL-28]
+**When audits apply** [CL-28]
 
-- **결정 감사**: 환자 연결을 새로 만들거나 바꾸는 결정마다 먼저 남긴다. 그런 결정은 자동 대조의 연결과, 사람의 배정·해제·정정·폐기다. 보관과 FHIR 등록은 그 결정을 따르는 단계다.
-  - 기록에는 작업 ID와 작업 판, 결정의 종류, 대상 환자, 오더 키와 판(그룹 배정은 오더마다), 행위자(사람이나 자동 처리), 사유가 들어간다.
-  - `audit::decide`가 결정 감사를 남기고 결정 참조(`DecisionRef`)를 돌려준다. `DecisionRef`는 `audit::decide`만 만들 수 있고, 복사할 수 없다(이동만 된다). 열람 감사 같은 일반 감사(`audit::record`)는 이 타입을 만들지 않는다.
-  - 결정을 만드는 `med.workflow` API(연결, 배정, 해제, 정정, 폐기)는 `DecisionRef`를 받아 소비하고, 작업에는 결정 ID(복사할 수 있는 식별자)를 적는다. 그래서 결정 감사를 남기지 않은 경로에서는 이 API를 부를 수 없고, 결정 기록에 없는 작업에 쓸 수도 없다. 자동 대조의 결정은 작업 하나를, 사람의 정정은 검사 하나의 작업들을 기록에 적는다. 실행할 때는 API가 참조의 내용(작업과 작업 판, 환자, 오더의 판)과 조치를 대조하고, 다르면 `Err`를 돌려준다. 그래서 결정을 남긴 뒤 작업이 바뀌었으면 그 결정은 반영되지 않는다.
-- **허가 범위**: 결정 하나는 그 내용 그대로의 연결과, 그 뒤의 보관·등록만 허가한다.
-  - 재시도와 검사 단위의 등록은 작업에 적힌 결정 ID로 한다. 새 결정 감사는 필요 없다. 착수 확인이 결정의 판(결정이 기댄 오더 판과 환자 판)을 지금 판과 대조한다.
-  - 결정의 판(오더 판, 환자 판)이 바뀌면 그 결정은 더 이상 아무것도 허가하지 않는다. 다시 결정하고 새 결정 감사를 남긴다.
-  - 사장 큐의 재처리는 같은 결정을 다시 시도하는 것이어서 새 결정 감사가 필요 없다. 재처리 조작은 감사에 남는다. 폐기는 결정이다.
-- **응급 조치 경로**(5.7): 감사 장애 중의 응급 결정은 `audit::decide_deferred`가 보류 감사 기록에 남기고, 보류 결정 참조(`DeferredDecisionRef`)를 돌려준다. 이 타입은 응급 조치 경로의 API만 받는다. 작업에는 보류 결정 ID를 적고, 보관과 등록은 그 결정을 따른다. 감사가 복구되면 보류 기록이 감사에 합쳐진다. 이때 새 결정은 남기지 않는다.
-- **그 밖의 감사는 감사 아웃박스로**: 아래 감사는 상태를 바꾸는 트랜잭션에 "보낼 감사"로 함께 적고, 커밋한 뒤 감사로 보낸다. 작업의 전이 기록은 `med.workflow` API가 적고(위), 원인은 아래 가운데 하나다. 검사 반영 기록의 변경도 같은 방식으로 적는다.
-  - 수신
-  - 결정 반영: 결정을 작업에 적는 트랜잭션(연결, 배정, 해제, 정정, 폐기, 유지)이 결정 ID를 담아 적는다.
-  - 보류: 격리, 감사 대기, 정정 필요(사유 포함)
-  - 외부 효과의 착수: 착수 트랜잭션이 적는다.
-  - 외부 효과의 결과: 결과 API가 성공, 실패, 불확실을 적는다. 작업자가 시작할 때 진행 중 상태를 되돌리는 트랜잭션은 불확실을 적는다.
-  - 불확실의 해소: 같은 결정의 성공, 조회, 정정의 조건부 쓰기, 사람의 PACS 확인 가운데 무엇으로 풀렸는지 적는다.
-  - 다시 결정할 표시
-- 그래서 커밋된 상태 변경만 감사에 남는다. 보내기 전에 멈추면 시작할 때 다시 보낸다. 중복은 감사 버퍼에 넣을 때 기록 ID로 없앤다. 병원 감사 저장소로 보낼 때도 기록 ID를 함께 보내, 저장소가 다시 받은 기록을 알아볼 수 있게 한다.
-- 맞지 않음(격리, 정정 필요)은 연결을 만들지 않으므로 결정 감사가 필요 없다. 감사 장애 중이면 그 보류 감사는 보류 감사 기록으로 간다.
-- 감사가 장애이면 보류 감사 기록으로 보낸다(수신 예외, [03](03-safety.md) 3.7). 이미 결정한 작업의 보관·등록은 감사 장애 중에도 진행되고, 그 착수·결과 감사는 보류 감사 기록에 남는다.
-- **실행 여부**: 결정이 반영되었는지는 감사만 보고 판단할 수 있다. 작업 저널은 복구에만 쓴다. 다만 감사 아웃박스의 기록은 커밋한 뒤 비동기로 가므로, 감사 저장소에 아직 도착하지 않은 기록이 있을 수 있다. 그래서 기록이 없다는 것만으로는 판단하지 않는다.
-  - 결정 D가 작업 J의 판 v에 대해 내려졌다고 하자. J가 판 v에서 나간 전이 기록의 원인이 D이면 D는 반영되었다. 원인이 D가 아니면 D는 반영되지 않았다. 반영하는 트랜잭션은 작업의 판이 결정 기록의 판과 같을 때만 커밋되고, 판 v에서 나가는 전이는 하나뿐이기 때문이다.
-  - 판 v에서 나간 전이 기록이 아직 없으면 "확인 중"이다. 반영 트랜잭션이 커밋 전이거나, 기록이 전달 중이거나, 결정을 남긴 뒤 멈춘 작업을 아직 다시 처리하지 않은 경우다. 감사 아웃박스의 전달 지연과 작업의 체류는 경보로 드러난다(5.7).
-  - 착수 기록마다 결과 기록(성공, 실패, 불확실)이 하나 이상 따른다. 결과 기록이 아직 없으면 확인 중이다. 효과가 끝난 뒤 커밋 전에 멈추면 결과는 불확실로 남는다.
-  - 불확실은 해소 기록으로 풀린다. 다만 정정의 조건부 쓰기로 풀린 불확실은, 이전 요청이 한때 반영되었는지까지 감사로 알 수는 없다. 감사가 답하는 것은 지금 바깥에 무엇이 남을 수 있는가이다.
+- **Decision audit**: Written first before every decision that creates or changes a patient link—automatic matching links and human assign, release, correct, and discard decisions. Archival and FHIR registration follow that decision.
+  - Records include job ID and job revision, decision type, target patient, order key and revision (per order for grouped assignment), actor (human or automatic), and reason.
+  - `audit::decide` writes the decision audit and returns a decision reference (`DecisionRef`). `DecisionRef` can be constructed only by `audit::decide` and is non-copyable (move-only). Ordinary audits such as read audits (`audit::record`) cannot construct this type.
+  - `med.workflow` APIs that create a decision (link, assign, release, correct, discard) take and consume a `DecisionRef`, writing the decision ID (a copyable identifier) onto the job. Thus no code path can invoke these APIs without first writing a decision audit, nor apply a reference to jobs not listed in the decision record (one job for automatic matching; a study's jobs for human correction). At execution time, the API checks the reference's contents (jobs, job revisions, patient, order revisions) against the action and returns `Err` on mismatch, so a decision is never applied if the job changed after auditing.
+- **Scope of authorization**: One decision authorizes only that exact link and subsequent archival/registration:
+  - Retries and study-level registration use the decision ID stored on the job without needing a new decision audit; initiation checks verify decision revisions (order and patient revisions) against current revisions.
+  - Once any decision revision changes, that decision authorizes nothing further; the job re-decides and writes a new decision audit.
+  - Reprocessing from Dead-letter Queue retries the same decision and needs no new decision audit (the reprocess operation itself is audited). Discard is a decision.
+- **Emergency action path** (5.7): Emergency decisions during an audit outage are written by `audit::decide_deferred` to the deferred audit log, returning a deferred decision reference (`DeferredDecisionRef`) accepted only by emergency-path APIs. The deferred decision ID is stored on the job, and archival/registration follow it. Upon audit recovery, deferred records merge into the audit log without creating new decisions.
+- **Other audits via the audit outbox**: The following audits are written as "pending audits" inside the state-mutating transaction and dispatched after commit. Job transition records are written by `med.workflow` APIs (above) with one of the causes below; changes to the study reflection record are written the same way:
+  - Receipt
+  - Decision applied: written with the decision ID by the transaction recording the decision on the job (link, assign, release, correct, discard, keep)
+  - Hold: Quarantined, Pending Audit, Needs Correction (with reason)
+  - External-effect initiation: written by the initiation transaction
+  - External-effect outcome: written by the result API (success, failure, uncertain); worker startup rollback transactions write uncertain
+  - Uncertainty resolution: records whether resolved by same-decision success, query, correction conditional write, or human PACS verification
+  - Re-decide flag set
+- Thus only committed state changes appear in the audit log. Crashes before dispatch resend on startup; duplicates are eliminated by record ID when inserting into the audit buffer, and record IDs are also sent to the hospital audit repository so it can recognize redeliveries.
+- Mismatches (Quarantined, Needs Correction) create no link and need no decision audit; during an audit outage, their hold audits go to the deferred audit log.
+- During an audit outage, audits route to the deferred audit log (receipt exception, [03](03-safety.md) 3.7). Archival and registration of already-decided jobs continue during an audit outage, recording their initiation and outcome audits in the deferred audit log.
+- **Determining execution**: Whether a decision was applied can be judged from the audit log alone; the job journal is used only for recovery. Because audit outbox records arrive asynchronously after commit, absence of a record alone is not conclusive:
+  - Suppose decision `D` was made for job `J` at revision `v`. If the transition record leaving revision `v` of `J` has cause `D`, then `D` was applied; if its cause is not `D`, then `D` was not applied (because the applying transaction commits only when the job's revision matches the decision record, and only one transition leaves revision `v`).
+  - If no transition record leaving revision `v` exists yet, the status is "pending verification"—the applying transaction has not committed, the record is in transit, or the job stopped after auditing and has not yet been reprocessed. Audit outbox delivery delays and job dwell times surface via alerts (5.7).
+  - Each initiation record is followed by at least one outcome record (success, failure, uncertain); if none exists yet, it is pending verification. Crashing after the effect finishes but before commit leaves the outcome as uncertain.
+  - Uncertainty is cleared by a resolution record. Note that when uncertainty is cleared by a correction conditional write, the audit log cannot tell whether the earlier request had briefly landed; what the audit answers is what can currently remain externally.
+
+---
+> **Language**: **English** | [한국어](05-network-hl7.ko.md)

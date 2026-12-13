@@ -1,5 +1,7 @@
 # Salus Native Runtime C ABI and `kcenon` Ecosystem Integration
 
+> **Language**: **English** | [한국어](kcenon-runtime-abi.ko.md)
+
 This document defines the runtime-only integration boundary between the Salus
 language toolchain (`compiler/prototype`) and the `kcenon` C++20 ecosystem
 (tracked in GitHub Issue `#196`).

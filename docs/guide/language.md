@@ -1,10 +1,12 @@
-# 언어 둘러보기
+# Language Tour
 
-현재 시제품에서 실행되는 문법을 차례로 소개한다. 이 문서의 예제는 모두 세 실행기(AST·MIR·네이티브)에서 실행해 같은 출력을 확인했다. 설계 문서 [02-syntax](../02-syntax.md)에는 아직 구현하지 않은 문법도 있으므로, 지금 쓸 수 있는 범위는 이 문서와 [현재 상태](status.md)를 기준으로 삼는다.
+> **Language**: **English** | [한국어](language.ko.md)
 
-단위·소유권·보호 값·`Result`는 [안전을 위한 타입](safety.md)에서 다룬다. [동시성](concurrency.md)은 태스크와 채널, [`async move { … }` 소유 퓨처](concurrency.md#소유-퓨처)를 소개한다.
+This tour introduces the syntax currently supported by the prototype in order. Every example in this document has been executed on all three engines (AST, MIR, and native) and verified to produce the same output. Because the design document [02-syntax](../02-syntax.md) includes syntax that is not yet implemented, treat this document and [Current Status](status.md) as the reference for what works today.
 
-## 프로그램의 모양
+Units, ownership, protected values, and `Result` are covered in [Types for Safety](safety.md). [Concurrency](concurrency.md) introduces tasks, channels, and [`async move { ... }` owned futures](concurrency.md#소유-퓨처).
+
+## Program Shape
 
 ```salus
 module clinic.queue;
@@ -22,15 +24,15 @@ fn main() {
 7
 ```
 
-- 첫 선언은 `module 이름;`이다. 이름은 점으로 구분할 수 있다.
-- 함수는 `fn 이름(매개변수: 타입) -> 반환타입 { 본문 }`으로 쓴다. 반환 타입을 생략하면 값을 돌려주지 않는다.
-- 블록의 마지막 식에 세미콜론이 없으면 그 값이 블록의 결과다. 함수 본문도 블록이므로 `return` 없이 값을 돌려준다. 중간에서 빠져나갈 때는 `return 값;`을 쓴다.
-- 주석은 `//`로 시작한다.
-- `io::println`, `text::field` 같은 내장 이름은 `import` 없이 쓸 수 있다.
+- The first declaration is `module name;`. Module names may be dot-separated.
+- Functions are written `fn name(param: Type) -> ReturnType { body }`. Omitting the return type means the function returns no value.
+- If the last expression in a block has no trailing semicolon, its value is the result of the block. A function body is also a block, so it returns a value without `return`. Use `return value;` for early returns.
+- Comments start with `//`.
+- Built-in names such as `io::println` and `text::field` are available without `import`.
 
-프로그램의 시작 함수 `main()`은 매개변수 없이 선언한다. 동기·비동기 시작 함수는 `void`, `i32`, 또는 내장 `Error`를 쓰는 `Result<void>`를 반환할 수 있다. `Result<void>`는 끝까지 실행하면 암묵적으로 `Ok()`를 반환한다. `Err`로 반환하거나 `?`로 오류를 전파하면 정리 작업 뒤 고정 진단과 함께 종료 코드 1을 낸다. [실행과 기록의 결과](../usage.md#진입점의-결과)
+The entry function `main()` takes no parameters. Both synchronous and asynchronous `main` functions may return `void`, `i32`, or `Result<void>` using the built-in `Error` type. A `Result<void>` entry point implicitly returns `Ok()` when it reaches the end. Returning `Err` or propagating an error with `?` runs cleanup and exits with code 1 and a fixed diagnostic. [Entry-point results](../usage.md#진입점의-결과)
 
-## 값과 변수
+## Values and Variables
 
 ```salus
 module bindings;
@@ -50,13 +52,13 @@ fn main() {
 open: 4 of 8
 ```
 
-- `let`은 불변, `var`는 가변이다. `let`으로 만든 이름에 대입하면 `E_TYPE`(`declare it with var`)이다.
-- 타입은 `이름: 타입`으로 적고, 지역에서는 대부분 생략해도 추론한다. 다만 타입을 적지 않은 숫자 리터럴은 `f64`가 되므로, 정수로 쓸 값에는 `: i32`를 적는다(아래 [정수와 실수](#정수와-실수)).
-- `if`는 값을 내는 식이다. 두 갈래의 타입이 같아야 한다.
+- `let` is immutable and `var` is mutable. Assigning to a `let` binding produces `E_TYPE` (`declare it with var`).
+- Types are annotated as `name: Type` and are usually inferred for local bindings. However, an untyped numeric literal defaults to `f64`, so annotate integer values with `: i32` (see [Integers and Floats](#integers-and-floats) below).
+- `if` is an expression that produces a value. Both branches must have the same type.
 
-### 상수와 컴파일 시 계산
+### Constants and Compile-Time Evaluation
 
-모듈의 `const`는 타입을 적고, 값은 컴파일할 때 정해진다. `constexpr fn`으로 선언한 함수는 상수 초기자에서 부를 수 있다.
+Module `const` declarations require a type annotation, and their values are evaluated at compile time. Functions declared with `constexpr fn` may be called in constant initializers.
 
 ```salus
 module constants;
@@ -80,28 +82,28 @@ fn main() {
 42
 ```
 
-- 상수에는 정수·실수와 그 단위 수량, `bool`, `str`, [코드 값](safety.md#코드-체계), [범위 타입](safety.md#범위를-가진-타입)의 값을 둘 수 있다. 초기자에는 리터럴, 다른 상수, 사칙 연산과 논리 연산, 정수 수량의 단위 환산, `constexpr fn` 호출을 쓴다.
-- 같은 모듈의 뒤쪽 상수를 참조할 수 있다. 서로를 참조하는 순환은 진단한다.
-- `constexpr fn`은 스칼라 인자와 결과, 불변 지역 바인딩, 조건 분기, 조기 반환, 다른 `constexpr fn` 호출을 쓸 수 있다. 실행 중에도 보통 함수처럼 부른다.
-- `export const MAX_RATE: …`로 공개하면 다른 모듈에서 `limits::MAX_RATE`처럼 읽거나 이름을 골라 가져온다. 지역 바인딩은 같은 이름의 모듈 상수를 가린다.
-- 함수 안의 지역 `const`는 작은 부호 없는 정수와 `i32[단위]`의 상수식을 받는다.
+- Constants may hold integers, floats, their unit quantities, `bool`, `str`, [code values](safety.md#code-systems), and [range type](safety.md#range-types) values. Initializers may use literals, other constants, arithmetic and logical operators, integer-quantity unit conversions, and `constexpr fn` calls.
+- A constant may reference constants declared later in the same module. Mutual cycles are diagnosed.
+- A `constexpr fn` may use scalar parameters and return values, immutable local bindings, conditional branches, early returns, and calls to other `constexpr fn` functions. It can also be called like a normal function at runtime.
+- Exporting with `export const MAX_RATE: ...` lets other modules read it as `limits::MAX_RATE` or import it selectively. Local bindings shadow module constants of the same name.
+- Local `const` declarations inside functions accept constant expressions of small unsigned integers and `i32[unit]`.
 
-[상수 함수의 실행과 제약](../prereg/p1a-doc-typecheck.md#상수-함수)
+[Execution and limits of constant functions](../prereg/p1a-doc-typecheck.md#상수-함수)
 
-### 기본 타입
+### Primitive Types
 
-| 타입 | 값 | 비고 |
+| Type | Values | Notes |
 |---|---|---|
-| `i32` | 부호 있는 32비트 정수 | 정수 계산의 기본. 오버플로와 0 나눗셈은 실행 중 `E_RUNTIME`으로 멈춘다 |
-| `i64`, `u8`, `u16`, `u32` | 다른 폭의 정수 | 리터럴 범위를 검사한다. 값을 잃지 않는 변환은 `as`로 적는다(`count as i64`, `count as f64`, `small as f32`). 원본 타입의 모든 값이 대상에 정확히 들 때만 되므로 `f32`로는 `u8`·`u16`까지, `f64`로는 `i32`·`u32`까지다. 값을 잃을 수 있는 변환은 `u8::try_from(값)`으로 한다 |
-| `f32`, `f64` | 단정밀도·배정밀도 실수 | 무문맥 리터럴은 `f64`다. `let p: f32[%] = 98.0[%];`는 원문에서 binary32로 직접 반올림한다. 두 폭의 동적 값은 암묵적으로 섞지 않는다 |
-| `bool` | `true`, `false` | `&&`, `\|\|`는 단락 평가한다 |
-| `str` | 문자열 값 | 리터럴은 `"..."`, 보간은 `f"..."` |
-| `String` | 소유하는 문자열 | `String::from("...")`이나 기대 타입이 `String`인 `"...".into()`로 만든다. `.clone()`으로 별도 소유 값을 얻고 `&이름`으로 빌려준다 |
+| `i32` | Signed 32-bit integer | Default for integer arithmetic. Overflow and division by zero halt at runtime with `E_RUNTIME` |
+| `i64`, `u8`, `u16`, `u32` | Other integer widths | Literal ranges are checked. Lossless conversions use `as` (`count as i64`, `count as f64`, `small as f32`). Allowed only when every value of the source type fits exactly in the target: up to `u8`/`u16` for `f32`, and up to `i32`/`u32` for `f64`. Potentially lossy conversions use `u8::try_from(value)` |
+| `f32`, `f64` | Single- and double-precision floats | Unconstrained numeric literals are `f64`. `let p: f32[%] = 98.0[%];` rounds directly from source text to binary32. Dynamic values of the two widths are never mixed implicitly |
+| `bool` | `true`, `false` | `&&` and `\|\|` short-circuit |
+| `str` | String value | Literals are `"..."`; interpolation is `f"..."` |
+| `String` | Owned string | Created with `String::from("...")` or `"...".into()` when `String` is expected. Use `.clone()` for a separate owned copy and `&name` to borrow |
 
-### 정수와 실수
+### Integers and Floats
 
-타입을 적지 않은 숫자식은 `f64`로 계산한다. 정수 나눗셈이 필요하면 `i32` 문맥을 만든다.
+Numeric expressions without a type context evaluate as `f64`. Provide an `i32` context when you need integer division.
 
 ```salus
 module numbers;
@@ -125,23 +127,23 @@ fn main() {
 3000000000
 ```
 
-정수 철자는 10진수와 `0x` 16진수, `0b` 2진수를 지원하고, 첫 자릿수 뒤에 `_`로 자리를 구분할 수 있다(`1_000_000`, `0xFF_FF`). 실수의 가수에도 구분자를 쓸 수 있다.
+Integer literals support decimal, `0x` hexadecimal, and `0b` binary forms, and may contain `_` separators after the first digit (`1_000_000`, `0xFF_FF`). Floating-point significands also allow separators.
 
-- `let n: i32 = 2147483648;`처럼 범위를 벗어난 리터럴은 `check`가 `E_TYPE`으로 거부한다.
-- 실행 중에 범위를 넘는 계산(`2147483647 + 1`)은 그 연산자 위치에서 `E_RUNTIME`으로 멈춘다. 조용히 넘쳐 돌아가는 일은 없다.
-- 나머지 연산자 `%`는 단위 없는 `i32` 두 개에 쓰고, `*`·`/`와 우선순위가 같다. 몫을 0 쪽으로 버리는 `/`의 나머지라 부호가 왼쪽 피연산자를 따른다(`-7 % 3`은 `-1`, `7 % -3`은 `1`). 0으로 나누거나 `-2147483648 % -1`이면 `/`와 같이 그 연산자에서 `E_RUNTIME`으로 멈춘다. `%=`도 쓸 수 있다. `f64`·`f32`·`i64`의 `%`는 `E_TYPE`, 정수 단위 수량의 `%`는 `E_UNIT`이다.
+- Out-of-range literals such as `let n: i32 = 2147483648;` are rejected by `check` with `E_TYPE`.
+- Runtime arithmetic overflow (`2147483647 + 1`) halts at that operator with `E_RUNTIME`. Values never wrap silently.
+- The remainder operator `%` operates on two unitless `i32` values and has the same precedence as `*` and `/`. Because `/` truncates toward zero, the sign of the remainder matches the left operand (`-7 % 3` is `-1`, `7 % -3` is `1`). Dividing by zero or evaluating `-2147483648 % -1` halts at that operator with `E_RUNTIME`, just like `/`. `%=` is also supported. `%` on `f64`, `f32`, or `i64` is `E_TYPE`, and `%` on integer unit quantities is `E_UNIT`.
 
-`f64`의 특수값은 이름으로만 쓴다. 단위 없는 `f64`에는 `f64::NAN`과 `f64::INFINITY`가 있고, 단위를 붙이려면 `f64::NAN as f64[mg]`처럼 명시한다.
+Special `f64` values are written by name only. Unitless `f64` provides `f64::NAN` and `f64::INFINITY`; to attach a unit, write an explicit cast such as `f64::NAN as f64[mg]`.
 
-| 메서드 | 결과 |
+| Method | Result |
 |---|---|
-| `a.is_nan()` | NaN이면 참 |
-| `a.is_finite()` | 유한값과 두 부호의 0에 참, NaN과 무한에 거짓. 단위 수량에도 쓸 수 있다 |
-| `a.min(b)`, `a.max(b)` | 어느 한쪽이 NaN이면 NaN을 돌려준다. NaN이 조용히 사라지지 않는다 |
+| `a.is_nan()` | True if NaN |
+| `a.is_finite()` | True for finite values and both signed zeros; false for NaN and infinity. Also works on unit quantities |
+| `a.min(b)`, `a.max(b)` | Returns NaN if either operand is NaN, so NaN is never silently dropped |
 
-산술과 단위 환산에는 따로 유한성 검사가 적용된다. 실수를 `0.0`이나 `-0.0`으로 나누면(`0.0 / 0.0` 포함) 무한대나 NaN을 돌려주지 않고 그 연산자에서 `E_RUNTIME`의 `division by zero`로 멈춘다. 결과가 무한대나 NaN이 되는 `f64`·`f32`의 `+`·`-`·`*`·`/`도 그 연산자에서 멈춘다. 모듈 상수 초기식에 쓴 `1.0 / 0.0`은 실행하기 전에 `check`가 `E_TYPE`으로 거부한다. 유한한 수를 `f64::INFINITY`로 나눈 0처럼 결과가 유한하면 멈추지 않는다. [03 §3.3](../03-safety.md#33-c의-ub를-하나씩-없애기) · [NaN 검수](../../spec/p0-hazards.md#검증-id-읽기)
+Separate finiteness checks apply to arithmetic and unit conversions. Dividing a floating-point number by `0.0` or `-0.0` (including `0.0 / 0.0`) does not return infinity or NaN; it halts at that operator with `E_RUNTIME` (`division by zero`). Any `f64` or `f32` `+`, `-`, `*`, or `/` whose result is infinite or NaN also halts at that operator. `1.0 / 0.0` in a module constant initializer is rejected before execution by `check` with `E_TYPE`. Operations with finite results, such as dividing a finite number by `f64::INFINITY` to get `0`, do not halt. [03 §3.3](../03-safety.md#33-c의-ub를-하나씩-없애기) · [NaN verification](../../spec/p0-hazards.md#검증-id-읽기)
 
-## 제어 흐름
+## Control Flow
 
 ```salus
 module loops;
@@ -179,9 +181,9 @@ fn main() {
 1
 ```
 
-`for`는 고정 길이 배열, 정수 범위(`a..b`, `a..=b`), 공유 대여한 `Vec`(`for value in &values`)를 순회한다. 기다림이 있는 생산자를 순회하는 `for await`는 [동시성](concurrency.md#비동기-순회)에서 다룬다.
+`for` iterates over fixed-length arrays, integer ranges (`a..b`, `a..=b`), and shared-borrowed `Vec`s (`for value in &values`). `for await`, which iterates over asynchronous producers, is covered in [Concurrency](concurrency.md#비동기-순회).
 
-조건 없이 반복하는 `loop`는 `break`로만 끝난다. `break 값`을 쓰면 그 값이 `loop` 식의 값이 된다.
+An unconditional `loop` exits only via `break`. Writing `break value` makes that value the result of the `loop` expression.
 
 ```salus
 module search;
@@ -210,15 +212,15 @@ fn main() {
 -1
 ```
 
-- `break`와 `continue`는 가장 가까운 반복문에 적용된다. 값 있는 `break`는 그 반복문이 `loop`일 때만 쓸 수 있고, `while`·`for`에서는 `E_TYPE`이다.
-- 한 `loop`의 `break`는 모두 값을 주거나 모두 주지 않는다. 값의 타입이 `loop` 식의 타입이고, 값 없는 `break`만 있으면 `void`다.
-- `break`가 없는 `loop`는 끝나지 않는 식이라 `return`이나 패닉으로만 빠져나간다. 그래서 `i32`를 반환하는 함수의 본문 끝에 둘 수 있다. `break return 1;`처럼 모든 `break`의 값이 끝나지 않는 식인 `loop`도 같다.
-- 값 있는 `loop`를 `loop { break 5; }`처럼 문장으로 쓰면 값은 오류 없이 버려진다. 소유 값이면 그 문장이 끝날 때 해제된다.
-- 반복마다 같은 값을 옮기면 `while`과 같이 `loop may move … more than once`로 거부한다.
+- `break` and `continue` apply to the innermost enclosing loop. A valued `break` is allowed only inside `loop`; using it in `while` or `for` produces `E_TYPE`.
+- Within a single `loop`, either every `break` carries a value or none does. The value's type becomes the type of the `loop` expression; a `loop` with only valueless `break` has type `void`.
+- A `loop` with no `break` is a diverging expression that can exit only via `return` or panic, so it may sit at the end of a function returning `i32`. The same holds for a `loop` where every `break` expression diverges, such as `break return 1;`.
+- When a valued `loop` is used as a statement such as `loop { break 5; }`, its value is discarded without error. If the value is owned, it is released at the end of the statement.
+- Moving the same value on every iteration is rejected with `loop may move ... more than once`, just as in `while`.
 
-## 배열
+## Arrays
 
-고정 길이 배열의 타입은 `[원소타입; 길이]`다. 첨자는 `i32`이고, 범위 밖 첨자는 실행 중 `E_RUNTIME`으로 멈춘다.
+Fixed-length arrays have type `[ElemType; length]`. Indices are `i32`, and out-of-bounds indexing halts at runtime with `E_RUNTIME`.
 
 ```salus
 module arrays;
@@ -240,11 +242,11 @@ fn main() {
 0
 ```
 
-길이가 실행 중에 정해지는 컬렉션은 `Vec<T>`다. `Vec::<T>::new()`로 만들고 `push`로 추가하고 `len()`으로 길이를 읽는다. 원소는 공유 순회나 첨자 `values[i]`로 읽으며, `remove(index)`로 원소 하나를 꺼내거나 `retain(|value| …)`으로 조건을 만족하는 원소만 남길 수 있다. 첨자는 배열처럼 원소를 빌려 읽는다. 복사되는 원소(`i32` 등)는 값으로 꺼내고, 구조체·`String` 같은 이동 전용 원소는 `values[i].field`, `values[i].read()`, `io::println(values[i])`처럼 그 자리에서만 쓴다. 꺼내려면 `remove(i)`를 쓴다. 범위 밖 첨자는 `E_RUNTIME`(`Vec index out of bounds`)이다. 첨자에 대입하는 `values[i] = x`는 배열과 같이 아직 없다. 예제는 [안전을 위한 타입](safety.md#소유하는-컬렉션-vec)에 있다.
+For dynamically sized collections, use `Vec<T>`. Create one with `Vec::<T>::new()`, append with `push`, and check its length with `len()`. Read elements through shared iteration or indexing `values[i]`, remove an element with `remove(index)`, or keep matching elements with `retain(|value| ...)`. Indexing borrows the element just like arrays: copyable elements (`i32`, etc.) are read by value, while move-only elements such as structs and `String` are used in place (`values[i].field`, `values[i].read()`, `io::println(values[i])`). Use `remove(i)` to take an element out. Out-of-bounds indexing halts with `E_RUNTIME` (`Vec index out of bounds`). Index assignment (`values[i] = x`) is not yet supported for either arrays or `Vec`. See [Types for Safety](safety.md#owned-collection-vec) for an example.
 
-## 튜플
+## Tuples
 
-이름을 붙일 만큼은 아닌 값 몇 개를 묶을 때 튜플을 쓴다. 함수가 값 두 개를 돌려줄 때 흔히 쓴다.
+Use tuples to group a few values without naming a struct, such as returning two values from a function.
 
 ```salus
 module pairs;
@@ -272,13 +274,13 @@ fn main() {
 tag 1
 ```
 
-- 타입은 `(i32, bool)`처럼 원소 타입을 차례로 적는다. 원소의 순서와 개수, 각 타입이 모두 맞아야 같은 타입이다.
-- 원소는 `pair.0`, `pair.1`로 고르고, 중첩 튜플은 `nested.0.1`처럼 이어 쓴다.
-- `let (a, b) = pair;`로 분해한다. 자리에는 이름, `_`(버림), 중첩 튜플 패턴을 쓴다. `_issues`처럼 밑줄로 시작하는 이름은 읽을 수 있는 보통 이름이다.
-- 분해는 튜플의 소유권을 옮긴다. 위 예제에서 `nested.0.1`을 분해 뒤에 읽으면 `E_MOVE`다.
-- 원소가 하나인 튜플은 타입 `(T,)`, 값 `(value,)`로 적는다. `(value)`는 괄호식이고 `()`는 값 없는 `void`다.
+- Tuple types list their element types in order, such as `(i32, bool)`. Two tuple types match only when their element count, order, and types all match.
+- Access elements with `pair.0`, `pair.1`, and chain accesses for nested tuples such as `nested.0.1`.
+- Destructure with `let (a, b) = pair;`. Pattern positions accept identifiers, `_` (discard), and nested tuple patterns. An identifier starting with an underscore like `_issues` is a regular readable binding.
+- Destructuring moves ownership of the tuple. Reading `nested.0.1` after destructuring in the example above produces `E_MOVE`.
+- Single-element tuples are written `(T,)` for the type and `(value,)` for the value. `(value)` is a parenthesized expression, and `()` is `void`.
 
-## 구조체
+## Structs
 
 ```salus
 module order;
@@ -324,14 +326,14 @@ async fn main() {
 8 urgent
 ```
 
-- 필드는 `이름: 타입;`으로 선언하고 `타입 { 필드: 값 }`으로 만든다.
-- 수신자가 없는 함수는 연관 함수이고 `Order::routine(…)`으로 부른다.
-- 동기 메서드는 `&self`로 읽거나 `&mut self`로 필드를 바꾼다. `&mut self` 메서드는 `var`로 만든 이름이나 그 필드에서 부른다.
-- `self`(값 수신자)는 수신자를 메서드로 옮긴다. 예제의 `second.finish()`가 끝난 뒤에는 `second`를 쓸 수 없다.
-- 비동기 `&self` 메서드는 `first.label_after_wait().await`처럼 부른 자리에서 바로 기다린다. 기다리는 동안에도 `first`는 호출자가 소유하고, 끝난 뒤 다시 쓸 수 있다. 비동기 값 수신자 메서드도 `item.close().await`처럼 바로 기다린다. 수신자가 아닌 공유 매개변수를 받는 비동기 함수(`async fn f(o: &Order)`)도 `f(&first).await`처럼 부른 자리에서 기다린다.
-- 소멸자 `~타입() { … }`는 [안전을 위한 타입](safety.md#소유권과-이동)에서 다룬다.
+- Declare fields as `name: Type;` and construct instances with `Type { field: value }`.
+- Functions without a receiver are associated functions and are called as `Order::routine(...)`.
+- Synchronous methods take `&self` to read or `&mut self` to mutate fields. `&mut self` methods can be called on `var` bindings or their fields.
+- `self` (a value receiver) moves the receiver into the method. After `second.finish()` in the example above, `second` can no longer be used.
+- An `async` `&self` method is awaited directly at the call site, as in `first.label_after_wait().await`. The caller retains ownership of `first` during the wait and can use it again afterward. Async value-receiver methods are also awaited directly (`item.close().await`), as are async functions taking shared non-receiver parameters (`async fn f(o: &Order)` called as `f(&first).await`).
+- Destructors `~Type() { ... }` are covered in [Types for Safety](safety.md#ownership-and-move).
 
-### 갱신 리터럴과 타입 매개변수
+### Update Literals and Type Parameters
 
 ```salus
 module settings;
@@ -367,24 +369,24 @@ fn main() {
 true from sensor
 ```
 
-**갱신 리터럴** `Alarm { muted: true, ..base }`는 적은 필드만 새 값으로 하고 나머지를 `base`에서 가져온다.
+**Update literals** such as `Alarm { muted: true, ..base }` set the explicitly listed fields and take the remaining fields from `base`.
 
-- 적은 필드를 소스 순서대로 먼저 평가하고, 그 뒤에 기반 식을 한 번 평가한다. 기반은 같은 타입이어야 한다.
-- 가져오는 필드가 소유 값이면 기반에서 이동한다. 대여한 값이나 소멸자가 있는 구조체에서는 소유 필드를 가져올 수 없다.
-- 다른 모듈의 구조체를 갱신하려면 기반에서 가져오는 필드까지 모두 공개여야 한다. [동작과 원문 대조](../prereg/p1a-doc-typecheck.md#구조체-갱신-리터럴)
+- Explicitly listed fields are evaluated first in source order, followed by a single evaluation of the base expression. The base must have the same type.
+- If a copied-over field is an owned value, it is moved out of the base. Owned fields cannot be taken from a borrowed value or from a struct with a destructor.
+- Updating a struct from another module requires every field—including those taken from the base—to be public. [Behavior and source checks](../prereg/p1a-doc-typecheck.md#구조체-갱신-리터럴)
 
-**타입 매개변수**는 구조체에 하나 둘 수 있다.
+A struct may declare one **type parameter**.
 
-- `Tagged::<i32> { … }`처럼 타입 인자를 적어 만든다. `Tagged<i32>`와 `Tagged<bool>`은 다른 타입이다. 필드가 없는 `struct State<T>;`도 인자가 다르면 다른 타입이어서, 값의 상태를 타입으로 구분하는 데 쓸 수 있다.
-- 메서드 안의 `T`는 수신자의 타입 인자로 정해진다. 본문은 구체 타입마다 검사한다. 한 번도 쓰지 않은 메서드라도 `let x = undeclared_name;`처럼 `T`와 전혀 얽히지 않은 문장의 오류는 `check`가 그 행에서 알려 줄 수 있다. 다만 이 검사는 좁다. `T`, `T` 타입의 값, 그리고 그런 것을 적은 앞 문장과 같은 낱말(타입·변형·메서드 이름까지)을 적은 문장은 보지 않고, 메서드마다 오류 하나만 알려 준다. 나머지는 그 타입으로 부를 때 검사한다.
-- 보통 구조체의 동기 메서드도 `fn echo<T>(&self, value: T) -> T`처럼 타입 매개변수 하나를 받을 수 있다. 부를 때 `order.echo::<i32>(7)`로 타입을 적는다. 본문의 검사 범위는 위의 구조체 메서드와 같다.
-- `fn apply<F: Fn>(&self, callback: F, value: i32) -> i32 { callback(value) }`는 클로저를 인자로 받는 메서드다. `apply(|n: i32| n + 1, 7)`처럼 넘기고, 메서드는 호출 중에 콜백을 여러 번 부를 수 있다. 이런 메서드의 본문은 부를 때만 검사한다.
+- Construct instances with an explicit type argument such as `Tagged::<i32> { ... }`. `Tagged<i32>` and `Tagged<bool>` are distinct types. Even a fieldless `struct State<T>;` produces distinct types for different arguments, which can be used to encode state in the type system.
+- Inside methods, `T` is bound to the receiver's type argument, and the body is checked for each concrete instantiation. Even for a method that is never called, `check` can report errors on statements completely unrelated to `T` (such as `let x = undeclared_name;`) at that line. However, this definition-site check is narrow: it skips statements mentioning `T`, values of type `T`, or any token (including type, variant, or method names) shared with an earlier statement that touches `T`, and reports at most one error per method. Everything else is checked when called with a concrete type.
+- Synchronous methods on ordinary structs may also take a single type parameter, such as `fn echo<T>(&self, value: T) -> T`, called with `order.echo::<i32>(7)`. Definition-site checking follows the same narrow rules as above.
+- `fn apply<F: Fn>(&self, callback: F, value: i32) -> i32 { callback(value) }` is a method accepting a closure parameter. Call it as `apply(|n: i32| n + 1, 7)`; the method may invoke the callback multiple times during the call. The body of such a method is checked only at call sites.
 
-[타입 특수화](../prereg/p1a-doc-typecheck.md#단일-타입-인자를-받는-명목-구조체) · [명시 타입 인자](../prereg/p1a-doc-typecheck.md#명시적-타입-인자를-받는-동기-메서드) · [콜백 범위](../prereg/p1a-doc-typecheck.md#동기-메서드의-fn-콜백)
+[Type specialization](../prereg/p1a-doc-typecheck.md#단일-타입-인자를-받는-명목-구조체) · [Explicit type arguments](../prereg/p1a-doc-typecheck.md#명시적-타입-인자를-받는-동기-메서드) · [Callback scope](../prereg/p1a-doc-typecheck.md#동기-메서드의-fn-콜백)
 
-## 열거형과 match
+## Enums and match
 
-열거형의 변형은 값이 없는 형태, 위치 필드 형태, 이름 있는 필드 형태를 쓸 수 있다. `match`는 모든 경우를 처리해야 하며, 빠뜨리면 `E_MATCH`가 누락된 값을 알려 준다.
+Enum variants may have no payload, positional fields, or named fields. `match` must be exhaustive; omitting a case produces `E_MATCH` identifying what is missing.
 
 ```salus
 module triage;
@@ -431,18 +433,18 @@ low
 high
 ```
 
-- 분기는 위에서 아래로 처음 맞는 것을 고른다. `if 조건`(가드)이 거짓이면 다음 분기를 본다.
-- `other => return value`는 선택한 분기에서 현재 함수를 바로 끝낸다. 반환값에는 함수의 반환 타입이 적용되고, 이 분기 자체에는 `match`에 합칠 값이 없다. `void` 함수에서는 `other => return`으로 값을 생략할 수 있다.
-- `_`는 남은 값을 무시하고, `other => …`는 남은 값 전체를 `other`에 바인딩한다. 이 이름은 해당 분기의 가드와 본문에서만 보인다. 소유 값은 가드에서 읽고 분기가 선택되면 본문에서 옮길 수 있다.
-- `|`의 각 대안은 같은 이름을 같은 타입으로 바인딩한다. `..`으로 나머지 필드를 무시한다.
-- 공유 대여한 `Vec`의 원소(`for a in &alarms { match a { … } }`)를 맞추면 패턴이 묶은 `bool`·`i32`·`i64`·`f32`·`f64`(단위 수량 포함)는 공유 참조로 보고 `*measured`로 읽을 수 있다. 결과는 단위를 그대로 가진 사본이고, 가드와 본문 어디서나 같지만 클로저 안에서는 쓸 수 없다(`move || *n`은 `E_TYPE`, `|| *n`은 캡처 거부 `E_BORROW`). 이름만 써도 같은 값을 읽는다. 참조가 아닌 값의 `*`는 `E_TYPE`, 구조체·문자열·열거형처럼 복사할 수 없는 대여 값의 `*`는 `E_BORROW`, 대여한 바인딩이지만 아직 받지 않는 타입(`u8` 등 다른 정수, 범위 타입, `str`)의 `*`는 `E_TYPE`이며, `*r = v`는 아직 지원하지 않는다.
-- 정수는 리터럴과 범위(`1..=3`), 문자열은 리터럴로 맞춘다.
-- 변형은 `Job::Queued`처럼 열거형 이름을 붙여 쓴다. 이름 없이 `Idle =>`이라고 쓰면 변형이 아니라 남은 값 전체를 `Idle`이라는 이름에 바인딩하는 분기가 되어, 뒤 분기에 `unreachable match arm`이 난다.
-- `Option`의 `None`·`Some(…)`와 `Result`의 `Ok(…)`·`Err(…)`만 한정자를 생략할 수 있다. [선택 값과 Result](safety.md#값이-있을-수도-있을-때)
+- Arms are tested top to bottom, and the first matching arm is chosen. If an `if condition` guard evaluates to false, matching continues with the next arm.
+- `other => return value` returns immediately from the enclosing function when that arm is selected. The return value is checked against the function's return type, and the arm does not contribute a value to the `match`. In a `void` function, `other => return` may omit the value.
+- `_` ignores remaining values, while `other => ...` binds the entire remaining value to `other`. That binding is visible only in the arm's guard and body. An owned value can be read in the guard and moved in the body once the arm is selected.
+- Alternatives joined by `|` must bind the same names with the same types. Use `..` to ignore remaining fields.
+- When matching elements of a shared-borrowed `Vec` (`for a in &alarms { match a { ... } }`), pattern-bound `bool`, `i32`, `i64`, `f32`, and `f64` (including unit quantities) are treated as shared references and may be read with `*measured`. The result is a copy preserving any unit, and works identically in guards and bodies, though not inside closures (`move || *n` is `E_TYPE`, and `|| *n` is rejected as a capture with `E_BORROW`). Writing the bare name reads the same value. Applying `*` to a non-reference value is `E_TYPE`; applying `*` to a non-copy borrowed value such as a struct, string, or enum is `E_BORROW`; applying `*` to a borrowed binding of an unsupported type (other integers such as `u8`, range types, or `str`) is `E_TYPE`; and `*r = v` is not yet supported.
+- Integers match literals and ranges (`1..=3`), and strings match literals.
+- Qualify variants with their enum name, as in `Job::Queued`. Writing `Idle =>` without qualification binds the entire remaining value to a variable named `Idle`, causing subsequent arms to trigger `unreachable match arm`.
+- Only `Option`'s `None` and `Some(...)` and `Result`'s `Ok(...)` and `Err(...)` may omit their qualifier. [Optional values and Result](safety.md#optional-values)
 
-### 패턴으로 값 꺼내기
+### Extracting Values with Patterns
 
-`if let`, `while let`, `let … else`는 패턴이 맞을 때만 값을 꺼낸다. `let … else`의 `else` 블록은 반드시 `return`·`break`·`continue`로 빠져나가야 한다.
+`if let`, `while let`, and `let ... else` extract values only when a pattern matches. The `else` block of `let ... else` must diverge via `return`, `break`, or `continue`.
 
 ```salus
 module records;
@@ -481,7 +483,7 @@ empty
 end
 ```
 
-## 함수 더 보기
+## More on Functions
 
 ```salus
 module calls;
@@ -508,11 +510,11 @@ fn main() {
 5
 ```
 
-- 위치 인자를 먼저 쓰고 나머지를 `이름: 값`으로 줄 수 있다. 인자 식은 적은 순서대로 한 번씩 평가한다.
-- 매개변수에 `= 식`으로 기본값을 둔다.
-- 지역 함수와 `|x| …` 클로저는 바깥 지역 변수를 쓰지 않는다. 쓰면 `E_BORROW`(`a non-capturing closure cannot capture …`)다. 필요한 값은 매개변수로 넘기거나, 아래의 `move` 클로저로 소유권을 넘긴다.
+- Positional arguments come first, followed by named arguments written `name: value`. Argument expressions are evaluated once each in the order written.
+- Parameters may specify default values with `= expr`.
+- Local functions and `|x| ...` closures cannot access outer local variables; doing so produces `E_BORROW` (`a non-capturing closure cannot capture ...`). Pass needed values as parameters, or transfer ownership with a `move` closure as shown below.
 
-### 값을 소유하는 클로저와 파이프
+### Capturing Closures and Pipes
 
 ```salus
 module tally;
@@ -546,32 +548,32 @@ fn main() {
 11
 ```
 
-**`move` 클로저**는 본문이 쓰는 바깥 값을 자기 것으로 가져간다. 복사되는 값은 복사하고, 구조체나 `Vec` 같은 소유 값은 이동한다. 위 예제에서 `counter`는 `bump` 안으로 옮겨져 그 뒤로는 `bump`를 통해서만 쓸 수 있다.
+A **`move` closure** takes ownership of outer values used in its body. Copyable values are copied, while owned values such as structs and `Vec` are moved. In the example above, `counter` is moved into `bump` and can only be accessed through `bump` afterward.
 
-| 클로저가 캡처한 값으로 하는 일 | 바인딩 | 호출 |
+| What the closure does with captured values | Binding | Calls |
 |---|---|---|
-| 읽기만 한다 | `let` | 여러 번 |
-| 필드를 바꾸거나 `&mut self` 메서드를 부른다 | `var` | 여러 번 |
-| 소유 값을 소비한다(다른 곳으로 옮긴다) | `let` | 한 번 |
+| Reads only | `let` | Multiple |
+| Mutates fields or calls `&mut self` methods | `var` | Multiple |
+| Consumes an owned value (moves it elsewhere) | `let` | Once |
 
-캡처한 바인딩 전체를 다시 대입하는 것은 아직 지원하지 않는다. [소유권 검증](../prereg/p1a-doc-typecheck.md#동기-소유-클로저의-식-본문과-호출-모드)
+Reassigning an entire captured binding is not yet supported. [Ownership checks](../prereg/p1a-doc-typecheck.md#동기-소유-클로저의-식-본문과-호출-모드)
 
-**파이프 연산자** `x |> f(a)`는 `f(x, a)`와 같다. 왼쪽 값을 오른쪽 호출의 첫 인자로 넣으므로, 여러 단계를 읽는 순서대로 적을 수 있다.
+The **pipe operator** `x |> f(a)` is equivalent to `f(x, a)`. It passes the left-hand value as the first argument to the right-hand call, letting multi-step pipelines read in execution order.
 
-- `x |> t.run(a)`는 `t.run(x, a)`다. 오른쪽은 반드시 호출로 끝나야 한다.
-- 왼쪽부터 묶인다. `5 |> double() |> add(1)`은 `add(double(5), 1)`이다.
-- 호출 결과에 `?`를 쓰려면 `(x |> f(a))?`처럼 괄호로 묶는다.
-- `x |> opt?.run(a)`에서 `opt`가 `None`이면 `x`와 `a`를 평가하지 않는다.
+- `x |> t.run(a)` is equivalent to `t.run(x, a)`. The right-hand side must end in a call.
+- Pipes are left-associative: `5 |> double() |> add(1)` means `add(double(5), 1)`.
+- To apply `?` to a piped call result, parenthesize it: `(x |> f(a))?`.
+- In `x |> opt?.run(a)`, if `opt` is `None`, neither `x` nor `a` is evaluated.
 
-[파이프 원문 대조](../prereg/p1a-doc-typecheck.md#파이프-연산자와-직접-호출)
+[Pipe source checks](../prereg/p1a-doc-typecheck.md#파이프-연산자와-직접-호출)
 
-### 비동기 클로저
+### Async Closures
 
-비동기 함수 안에서 `let next = async |n: i32| -> i32 { n + 1 };`를 정의하고 `next(2).await`로 바로 부를 수 있다. 이 클로저도 바깥 값을 빌려 쓸 수 없고(`E_BORROW`), 콜백으로 넘기거나 독립 태스크로 보낼 수 없다. 바깥 값을 가지고 나중에 실행할 일은 [`async move { … }` 소유 퓨처](concurrency.md#소유-퓨처)로 만든다. `task::scope(async |scope| { … })`의 본문은 이와 별개인 구조적 태스크 본문이다.
+Inside an `async` function, you can define `let next = async |n: i32| -> i32 { n + 1 };` and call it directly with `next(2).await`. Like synchronous non-capturing closures, it cannot borrow outer values (`E_BORROW`), nor can it be passed as a callback or spawned as an independent task. To hold outer values for deferred execution, use an [`async move { ... }` owned future](concurrency.md#소유-퓨처). The body of `task::scope(async |scope| { ... })` is a separate structured-task construct.
 
-### 계약
+### Contracts
 
-함수의 전제와 결과를 `pre`, `post`로 적는다. 실행 중에 검사하고, 어기면 그 계약의 위치에서 `E_RUNTIME`으로 멈춘다.
+Declare function preconditions and postconditions with `pre` and `post`. They are checked at runtime, and a violation halts with `E_RUNTIME` at the contract's source location.
 
 ```salus
 module contracts;
@@ -594,19 +596,19 @@ fn main() {
 4
 ```
 
-`difference(3, 7)`을 부르면 `pre` 줄에서 `precondition failed in difference`로 멈춘다. 계약 조건은 `bool`이어야 하고, 조건식 안에서 출력하거나 입력을 읽을 수 없다(`E_TYPE`).
+Calling `difference(3, 7)` halts at the `pre` line with `precondition failed in difference`. Contract conditions must evaluate to `bool` and cannot perform output or read input (`E_TYPE`).
 
-## 문자열과 입출력
+## Strings and I/O
 
-| 함수 | 하는 일 |
+| Function | Behavior |
 |---|---|
-| `io::println(값)` | 값을 한 줄로 출력한다. 단위가 있으면 함께 출력한다 |
-| `io::read_line()` | 표준 입력에서 한 줄을 줄 끝 문자와 함께 읽는다. EOF에서는 빈 문자열을 돌려준다 |
-| `text::field(문자열, 구분자, 번호)` | 구분자로 나눈 필드 하나를 돌려준다. 번호는 0부터, 없는 필드는 빈 문자열이다 |
-| `text::field_count(문자열, 구분자)` | 필드 수를 돌려준다 |
-| `text::byte_len(문자열)` | UTF-8 바이트 수를 돌려준다 |
-| `log::info(문자열)` | 일반 로그를 한 줄 남긴다. 보호 값은 넣을 수 없다 |
-| `trace::audit(문자열)` | 감사 스트림(표준 오류)에 `audit:` 접두사와 함께 남긴다 |
+| `io::println(value)` | Prints a value on its own line, including its unit if present |
+| `io::read_line()` | Reads one line from standard input including its line ending; returns an empty string at EOF |
+| `text::field(string, delimiter, index)` | Returns a single field split by `delimiter` (0-based; missing fields return an empty string) |
+| `text::field_count(string, delimiter)` | Returns the number of fields |
+| `text::byte_len(string)` | Returns the UTF-8 byte length |
+| `log::info(string)` | Writes one general log line; cannot accept protected values |
+| `trace::audit(string)` | Writes to the audit stream (standard error) prefixed with `audit:` |
 
 ```salus
 module echo;
@@ -643,11 +645,11 @@ retry
 2 replies
 ```
 
-위 출력은 `printf 'ACK\n\nBUSY\nSTOP\nOK\n' | salus run echo.sal`의 결과다. 입력 파일은 `salus run --input 파일 echo.sal`로도 줄 수 있다.
+The output above comes from `printf 'ACK\n\nBUSY\nSTOP\nOK\n' | salus run echo.sal`. You can also supply an input file with `salus run --input file echo.sal`.
 
-## 여러 파일로 나누기
+## Splitting Across Files
 
-`import a.b;`는 시작 소스가 있는 디렉터리(모듈 뿌리)의 `a/b.sal`을 읽는다. 그 파일은 `module a.b;`를 선언해야 한다. 다른 모듈에서는 `export`를 붙인 함수·구조체·열거형만 쓸 수 있고, 마지막 이름 성분을 붙여 부른다.
+`import a.b;` loads `a/b.sal` relative to the directory containing the entry source (the module root). That file must declare `module a.b;`. Other modules can only access functions, structs, and enums marked with `export`, qualified by the last path segment.
 
 ```text
 bag_timer/
@@ -657,38 +659,38 @@ bag_timer/
     └── bag.sal         module pump.bag;      export fn minutes_left(…) -> i32 { … }
 ```
 
-`main.sal`에서는 `settings::rate("RUN")`, `bag::minutes_left(400, 100)`처럼 부른다. 이 구조는 [`examples/bag_timer/`](../../examples/bag_timer/)에 그대로 있다.
+In `main.sal`, call them as `settings::rate("RUN")` and `bag::minutes_left(400, 100)`. This exact layout lives in [`examples/bag_timer/`](../../examples/bag_timer/).
 
 ```sh
 printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 ```
 
-| import 형태 | 쓰는 법 |
+| Import form | Usage |
 |---|---|
-| `import dose.rate;` | `rate::ml_per_hour(…)` |
-| `import dose.rate as r;` | `r::ml_per_hour(…)` |
-| `import dose.rate.ml_per_hour as dose_per_hour;` | `dose_per_hour(…)` |
-| `import dose.rate.{ml_per_hour};` | `ml_per_hour(…)` |
-| `import dose.rate.*;` | 공개 이름을 모두 바로 쓴다 |
-| `export import dose.order.{Order};` | 가져온 이름을 이 모듈의 공개 이름으로 다시 내보낸다 |
+| `import dose.rate;` | `rate::ml_per_hour(...)` |
+| `import dose.rate as r;` | `r::ml_per_hour(...)` |
+| `import dose.rate.ml_per_hour as dose_per_hour;` | `dose_per_hour(...)` |
+| `import dose.rate.{ml_per_hour};` | `ml_per_hour(...)` |
+| `import dose.rate.*;` | Uses all exported names directly |
+| `export import dose.order.{Order};` | Re-exports imported names as public items of this module |
 
-- 점 경로 끝이 모듈이면 모듈 한정자를 만들고, 모듈이 없으면 바로 앞 모듈의 공개 이름을 고른다. 두 가지가 모두 가능하면 `E_NAME`이다. `.{이름}`으로 항목을 명시할 수 있다.
-- 다른 모듈의 `export`하지 않은 이름과 비공개 필드는 `E_MODULE_PRIVATE`로 막는다.
-- 이름이 같은 구조체라도 정의한 모듈이 다르면 다른 타입이다.
-- 가져온 모듈 안에서 난 오류는 그 모듈 파일의 행·열로 보고한다.
+- If the end of a dotted path resolves to a module, it creates a module qualifier; otherwise it selects an exported item from the preceding module. If both are possible, `E_NAME` is reported. Use `.{name}` to select an item explicitly.
+- Accessing unexported items or private fields from another module is rejected with `E_MODULE_PRIVATE`.
+- Structs with the same name defined in different modules are distinct types.
+- Errors inside an imported module are reported with that module file's line and column.
 
-더 큰 예제는 [`examples/modules/`](../../examples/modules/)에, 전체 규칙은 [사용법의 모듈 절](../usage.md#여러-파일을-모듈로-나누어-호출하기)에 있다.
+A larger example is in [`examples/modules/`](../../examples/modules/), and the complete rules are in [Modules in Usage](../usage.md#여러-파일을-모듈로-나누어-호출하기).
 
-## 아직 쓸 수 없는 문법
+## Syntax Not Yet Available
 
-설계 문서에는 있지만 시제품이 아직 받지 못하는 것들이다. 쓰면 대개 `E_SYNTAX`나 `E_NAME`, `E_TYPE`이 난다.
+These features appear in the design documents but are not yet accepted by the prototype. Using them typically produces `E_SYNTAX`, `E_NAME`, or `E_TYPE`.
 
-- 제네릭 독립 함수·열거형·비동기 메서드, 제네릭 구조체의 다중 타입 인자·연관 함수·소멸자, `concept`, 배열의 컴파일 시 계산
-- 일반 구조체 `&mut` 참조, 비동기 `&mut self`, 부른 자리에서 바로 기다리지 않는 비동기 구조체 대여(퓨처의 보관·반환·태스크 전달), 참조를 구조체에 보관하기
-- 배열과 `Vec`의 첨자 대입(`v[i] = x`), 실수와 단위 수량의 나머지, 스트림 처리 API
-- 독립 함수의 클로저 매개변수, 제네릭 `FnMut`·`FnOnce` 제약, 비동기 `async move |…|` 클로저
-- `f64` 기반 범위 타입, LOINC·SNOMED CT·KCD 밖의 코드 체계, 일반 매크로
-- `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)
-- 안전 등급 프로파일(`#![safety_class(B)]`), `unsafe`와 FFI
+- Generic free functions, generic enums, generic async methods, multiple type parameters / associated functions / destructors on generic structs, `concept`, and compile-time array evaluation
+- General struct `&mut` references, async `&mut self`, async struct borrows not awaited directly at the call site (storing, returning, or passing futures to tasks), and storing references inside structs
+- Index assignment on arrays and `Vec` (`v[i] = x`), remainder on floats and unit quantities, and stream-processing APIs
+- Closure parameters on free functions, generic `FnMut` and `FnOnce` bounds, and `async move |...|` closures
+- `f64`-based range types, code systems outside LOINC, SNOMED CT, and KCD, and general macros
+- Standard and medical libraries such as `std.net`, `med.hl7`, and `med.pacs` (only limited experimental modules exist)
+- Safety class profiles (`#![safety_class(B)]`), `unsafe`, and FFI
 
-무엇이 어느 단계에 계획되어 있는지는 [현재 상태](status.md)에서 볼 수 있다.
+See [Current Status](status.md) for which phase each feature is planned for.

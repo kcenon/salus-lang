@@ -1,178 +1,180 @@
-# 자주 묻는 질문
+# Frequently Asked Questions
 
-Salus를 처음 본 사람이 흔히 묻는 것을 모았다. 2026-11-26 기준(주장 대장의 개수는 2026-11-30 기준)이며, 근거는 [현재 상태](status.md)와 [로드맵](../08-roadmap.md)에 있다. 낯선 용어는 [용어집](glossary.md)에서 찾는다.
+> **Language**: **English** | [한국어](faq.ko.md)
 
-## 프로젝트에 대하여
+Answers to common questions from people encountering Salus for the first time. Accurate as of 2026-11-26 (claims register counts as of 2026-11-30), with supporting details in [Current Status](status.md) and the [Roadmap](../08-roadmap.md). Unfamiliar terms are defined in the [Glossary](glossary.md).
 
-### Salus는 무엇인가?
+## About the Project
 
-의료 시스템(HL7 연동, PACS, 영상 처리)을 첫 대상으로 삼는 안전 우선 시스템 프로그래밍 언어의 **설계 초안과 시제품**이다. C++의 값 의미론과 RAII 위에 Rust식 소유권과 `Result`를 얹고, 단위·좌표계·보호 값(PHI) 같은 의료 도메인의 실수를 타입으로 막는 것이 목표다. 같은 프로그램을 인터프리터에서 디버깅하고 네이티브로 빌드해 같은 결과를 얻는 것도 설계 원칙이다. [컨셉](../01-concept.md)
+### What is Salus?
 
-### 지금 실제 업무에 쓸 수 있나?
+A **design draft and prototype** of a safety-first systems programming language targeting medical systems (HL7 integration, PACS, medical imaging) first. It combines C++ value semantics and RAII with Rust-style ownership and `Result`, aiming to catch medical-domain mistakes — units, coordinate frames, protected health information (PHI) — in the type system. A core design principle is running the same program in an interpreter for debugging and building it to native code with identical results. [Concept](../01-concept.md)
 
-쓸 수 없다. 의료기기 소프트웨어, 실제 환자 데이터, 운영 환경에 쓰면 안 된다. 근거는 다음과 같다.
+### Can I use it in real work today?
 
-- 공식 단계가 P1a(타입과 단순 대여)이고, 통과한 관문은 착수 관문 G0 하나다.
-- 보장 문장 78개 가운데 11개만 "시험함"이고 67개는 "설계만"이다. "시험함"도 표본 사례가 통과했다는 뜻이다.
-- 실제 참가자 실험과 의료 도메인·규제 전문가의 검토는 0건이다.
-- 표준 라이브러리와 의료 라이브러리(`std.net`, `med.hl7`, `med.pacs`)가 구현 전이다.
-- 문법과 동작의 호환성 약속이 없다.
+No. Do not use it for medical device software, real patient data, or production environments. The reasons:
 
-학습, 평가, 언어 실험에는 쓸 수 있다. 합성 데이터만 쓴다.
+- The official stage is P1a (types and simple borrows), and only the kickoff gate G0 has been passed.
+- Of 78 claim statements, only 11 are "tested" and 67 are "design only". Even "tested" means sample cases pass.
+- Real participant experiments and reviews by medical-domain or regulatory experts stand at 0.
+- Standard and medical libraries (`std.net`, `med.hl7`, `med.pacs`) are not yet implemented.
+- There are no syntax or behavioral compatibility guarantees.
 
-### 언제 v1이 나오나?
+It may be used for learning, evaluation, and language experimentation, with synthetic data only.
 
-일정이 없다. 기간은 관문 G1에서 실제 개발 속도를 잰 뒤에 정한다. v1은 P0~P3b와 P5가 끝나야 하며, 지금은 그 둘째 단계다. [로드맵 요약](status.md#로드맵)
+### When will v1 be released?
 
-### 프로젝트가 중단될 수도 있나?
+There is no schedule. Timelines will be estimated only after measuring actual development velocity at Gate G1. Reaching v1 requires completing P0–P3b and P5; the project is currently in the second of those phases. [Roadmap Summary](status.md#로드맵)
 
-있다. 다만 참가자 관측이 없다는 이유로는 멈추지 않는다. 관문 G1은 언어 트랙에 계속 투자할지를 정한다. Rust(단위 라이브러리와 린트를 더한 구성)와의 참가자 비교 실험으로 진단의 가치를 재서 판정하도록 사전 등록했으나, 혼자 개발하는 프로젝트라 참가자를 모집하기 어려워 2026-12-06에 이 실험을 관문의 조건에서 뺐다. G1은 진단의 가치가 아니라 남은 일정의 추정과 대안 비교, 개발 절차로 판정하고, 일정이 수용 상한을 넘어 대안 비교에서 계속하지 않기로 하면 언어 트랙을 멈춘다. 참가자 실험을 해서 가설을 충족하지 못한 것으로 나와도 멈춘다. 같은 관문을 거듭 통과하지 못할 때의 중단 판단도 그대로 있다. 멈추는 경우에도 의료 시험 자산(트랙 M: 적합성 말뭉치, 오라클, 참조 구현)은 다른 언어에서 쓸 수 있게 마무리한다. 현재 참가자 관측은 0명이고, 새 언어의 진단이 더 읽기 쉽다는 가치는 사람에게서 확인되지 않았다. [G1의 판정 규칙](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나)
+### Could the project be discontinued?
 
-### 왜 Rust나 C++을 쓰지 않고 새 언어를 만드나?
+Yes — though not for lack of participant observations. Gate G1 decides whether to continue investing in the language track. A participant comparison experiment against Rust (with unit libraries and lints) was originally preregistered to measure diagnostic value, but because recruiting participants for a solo project is impractical, that experiment was removed from G1's criteria on 2026-12-06. G1 is instead decided by remaining schedule estimates, alternative comparisons, and development process; if the schedule exceeds acceptable bounds and the alternative comparison argues against continuing, the language track will stop. If a participant experiment is run later and fails to meet the hypothesis, it will also stop. Repeated failure to pass the same gate remains a stop criterion as well. Even if the language track stops, the medical testing assets (Track M: conformance corpus, oracle, reference implementation) will be wrapped up for use from other languages. Participant observations currently stand at 0, and the claim that the new language's diagnostics are easier to read has not been validated with human subjects. [G1 Decision Rules](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나)
 
-기존 언어에 라이브러리와 린트를 더해도 상당 부분을 얻을 수 있다는 점은 로드맵이 인정한다. 새 언어만의 가치로 내세우는 것은 세 가지다. 단위·좌표계·PHI를 문법과 진단 메시지 수준에서 다루는 것, 인터프리터와 네이티브의 의미 일치를 설계 원칙으로 삼는 것, 안전 등급·추적성·SBOM을 컴파일러가 이해하는 것이다. 첫째가 실제로 개발자에게 도움이 되는지는 **가설**이다. 참가자 실험으로 재도록 사전 등록했으나 2026-12-06부터 그 실험은 G1의 조건이 아니며, 아직 사람에게서 확인되지 않았다. [대안 검토](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나) · [C++·Rust 개발자를 위한 안내](from-cpp-rust.md)
+### Why build a new language instead of using Rust or C++?
 
-### 문서에는 있는데 실행이 안 된다. 왜 그런가?
+The roadmap acknowledges that adding libraries and lints to existing languages achieves a large portion of the goal. Three things are proposed as unique value of a new language: handling units, coordinate frames, and PHI at the syntax and diagnostic level; making semantic equivalence between interpreter and native execution a design principle; and having the compiler understand safety classes, traceability, and SBOMs. Whether the first actually helps developers is a **hypothesis**. It was preregistered for a participant experiment, removed as a G1 condition as of 2026-12-06, and remains unverified with human subjects. [Alternative Review](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나) · [Guide for C++ and Rust Developers](from-cpp-rust.md)
 
-이 저장소의 문서는 성격이 넷으로 나뉜다. README의 영상 게이트웨이 예제와 설계 문서 [01](../01-concept.md)~[07](../07-regulatory.md)의 예제는 **제품이 도달할 모습**이며 상당수가 지금 실행되지 않는다. 지금 동작하는 것만 다루는 문서는 이 사용자 안내서(`docs/guide/`)다. 실행되는 문법은 [언어 둘러보기](language.md)를 기준으로 삼는다. [문서의 종류](README.md#다른-문서와의-관계)
+### Something is in the docs, but it does not run. Why?
 
-### `[CL-01]` 같은 태그는 무엇인가?
+Repository documentation falls into four categories. The imaging gateway example in the root README and examples in design documents [01](../01-concept.md)–[07](../07-regulatory.md) depict the **target product**, and many do not run today. This User Guide (`docs/guide/`) covers only what works right now; treat [Language Tour](language.md) as the baseline for runnable syntax. [Document Categories](README.md#relationship-to-other-documents)
 
-보장 문장에 붙인 번호다. "항상 이렇다"고 단정하는 문장마다 [주장 대장](../../spec/claims.md)에 조건, 한계, 검증 수단, 상태를 적어 둔다. 태그가 붙은 문장은 제품이 만족하려는 보장이며, 지금 성립하는지는 대장의 상태 열(설계만 → 시험함 → 증거 있음)로 확인한다.
+### What are tags like `[CL-01]`?
 
-### 라이선스는 무엇인가?
+Identifiers attached to guarantee statements. Every "always holds" claim is tracked in the [Claims Register](../../spec/claims.md) with its conditions, limitations, verification method, and status. A tagged statement is a guarantee the product aims to satisfy; check the status column in the register (Design only → Tested → Evidenced) to see whether it holds today.
 
-저장소에 라이선스 파일이 없다(2026-11-26 기준). 재배포나 파생 작업의 조건이 정해지지 않은 상태이므로, 그런 용도로 쓰려면 저장소 소유자에게 먼저 확인한다. 시제품에 포함된 Monocypher는 자체 라이선스(`compiler/prototype/third_party/monocypher/LICENCE.md`)를 따른다.
+### What is the license?
 
-## 설치와 환경
+There is no license file in the repository (as of 2026-11-26). Redistribution and derivative-work terms are unspecified, so check with the repository owner before using it for those purposes. Monocypher, bundled with the prototype, follows its own license (`compiler/prototype/third_party/monocypher/LICENCE.md`).
 
-### 어떤 환경에서 되나?
+## Installation and Environment
 
-시험한 환경은 macOS arm64와 Linux x86-64다. 제품의 정식 타깃은 Linux x86-64 하나로 계획되어 있고, macOS arm64는 개발에 쓰는 환경이다. Windows는 시험하지 않았다. [준비물](getting-started.md#준비물)
+### What platforms are supported?
 
-### `clang++`가 꼭 필요한가?
+Tested environments are macOS arm64 and Linux x86-64. The planned official product target is Linux x86-64 only, while macOS arm64 is used for development. Windows has not been tested. [Prerequisites](getting-started.md#준비물)
 
-시제품 `salus`를 빌드하는 데는 C++20 컴파일러(`clang++` 또는 `g++`)면 된다. `salus build`와 `salus test --engines=both`의 네이티브 실행에는 `clang++`가 필요하다. 없으면 인터프리터(`run`, `debug`, `repl`)만 쓸 수 있다. 다른 경로의 컴파일러는 환경 변수 `SALUS_CLANGXX`로 지정한다.
+### Is `clang++` strictly required?
 
-### 설치 프로그램이나 패키지가 있나?
+Any C++20 compiler (`clang++` or `g++`) can build the `salus` prototype itself. `clang++` is required for `salus build` and the native leg of `salus test --engines=both`. Without it, only the interpreters (`run`, `debug`, `repl`) are available. Point to a compiler at another path with the `SALUS_CLANGXX` environment variable.
 
-없다. 저장소에서 `make -C compiler/prototype`로 빌드해 `compiler/prototype/build/salus`를 직접 쓴다. VS Code 확장도 저장소에서 VSIX를 만들어 설치한다. [빌드하기](getting-started.md#빌드하기) · [VS Code에서 쓰기](getting-started.md#vs-code에서-쓰기)
+### Are there installers or packages?
 
-### 설치가 제대로 됐는지 어떻게 확인하나?
+No. Build directly from the repository with `make -C compiler/prototype` and run `compiler/prototype/build/salus`. The VS Code extension is also packaged as a VSIX from the repository. [Building](getting-started.md#빌드하기) · [Using in VS Code](getting-started.md#vs-code에서-쓰기)
 
-저장소 루트에서 `python3 -IB tools/verify.py`를 실행한다. 마지막에 `자동 검증 통과 · 검수 사례 55/55건 통과`가 나오면 된다.
+### How do I verify my installation works?
 
-### VS Code 말고 다른 편집기에서는?
+Run `python3 -IB tools/verify.py` from the repository root. It succeeds when the final summary reports automated verification passing with 55/55 acceptance cases passing.
 
-편집기 확장은 VS Code용만 있다. 다른 편집기에서는 터미널에서 `salus check --max-errors 50 파일.sal`로 진단을 보고 `salus fmt`로 서식을 맞춘다. `salus inspect`가 심볼·타입 정보를 JSON으로 내므로 이를 읽는 도구를 직접 만들 수는 있다.
+### What about editors other than VS Code?
 
-## 언어를 쓰면서
+Only a VS Code extension exists. In other editors, run `salus check --max-errors 50 file.sal` in a terminal for diagnostics and `salus fmt` for formatting. `salus inspect` outputs symbol and type information as JSON, so custom editor integrations can be built on top of it.
 
-### `7 / 2`가 왜 3.5인가?
+## Using the Language
 
-타입을 적지 않은 숫자는 `f64`다. 정수 나눗셈이 필요하면 `let n: i32 = 7;`처럼 타입을 적어 `i32` 문맥을 만든다. `operator … needs two i32 operands … got f64 and i32`라는 `E_TYPE`도 같은 원인이다. [정수와 실수](language.md#정수와-실수)
+### Why is `7 / 2` equal to 3.5?
 
-### `mg`와 `g`를 왜 자동으로 환산해 주지 않나?
+Untyped numeric literals default to `f64`. When you want integer division, establish an `i32` context with a type annotation such as `let n: i32 = 7;`. The `E_TYPE` diagnostic `operator … needs two i32 operands … got f64 and i32` has the same cause. [Integers and Floats](language.md#정수와-실수)
 
-어느 쪽으로 환산할지를 코드에 드러내기 위해서다. 자동 환산은 편하지만, 결과의 단위와 정밀도가 읽는 사람에게 보이지 않는다. `0.75[g] as f64[mg]`처럼 한쪽을 직접 적는다. [단위가 있는 수량](safety.md#단위가-있는-수량)
+### Why does Salus not convert `mg` and `g` automatically?
 
-### 나머지 연산자 `%`는 실수에도 쓸 수 있나?
+So that the conversion direction is explicit in code. Automatic conversion is convenient, but hides the resulting unit and precision from the reader. Write the conversion explicitly on one side, such as `0.75[g] as f64[mg]`. [Unit Quantities](safety.md#단위가-있는-수량)
 
-아니다. `%`는 단위 없는 `i32` 두 개에만 쓴다. 부호는 왼쪽 피연산자를 따르고(`-7 % 3`은 `-1`), 0으로 나누면 `/`와 같이 `E_RUNTIME`으로 멈춘다. `f64`나 단위 수량에 쓰면 `E_TYPE`·`E_UNIT`이다. 실수의 나머지는 설계가 정하지 않아 시제품도 받지 않는다. [정수와 실수](language.md#정수와-실수)
+### Can the remainder operator `%` be used on floats?
 
-### 문자열을 숫자로 바꾸려면?
+No. `%` applies only to two unitless `i32` operands. The sign follows the left operand (`-7 % 3` is `-1`), and dividing by 0 halts with `E_RUNTIME`, just like `/`. Using `%` on `f64` or unit quantities produces `E_TYPE` or `E_UNIT`. Floating-point remainder is not specified by the design, so the prototype rejects it. [Integers and Floats](language.md#정수와-실수)
 
-문자열에서 숫자를 읽는 내장 함수가 아직 없다. 지금은 입력을 코드 문자열로 받아 `match`로 값에 대응시킨다. [실습](tutorial.md#4단계-입력을-읽고-테스트-붙이기)이 이 방식을 쓴다.
+### How do I parse a string into a number?
 
-### 구조체를 넘겼더니 `E_MOVE`가 난다.
+There is no built-in string-to-number parser yet. For now, accept code strings as input and map them to values with `match`. The [Tutorial](tutorial.md#4단계-입력을-읽고-테스트-붙이기) uses this approach.
 
-구조체는 인자로 넘기거나 다른 이름에 대입하면 소유권이 이동한다. 읽기만 하려면 매개변수를 `&T`로 선언하고 `&값`으로 빌려준다. 함수가 값을 받아 쓴 뒤 다시 돌려주게 할 수도 있다. [소유권과 이동](safety.md#소유권과-이동)
+### Passing a struct triggered `E_MOVE`.
 
-### 클로저에서 바깥 변수를 쓸 수 없다.
+Structs move ownership when passed as arguments or assigned to another binding. For read-only access, declare the parameter as `&T` and borrow with `&value`. Alternatively, have the function take the value and return it back. [Ownership and Moves](safety.md#소유권과-이동)
 
-`|x| …` 클로저와 지역 함수는 바깥 지역 변수를 캡처하지 않는다(`E_BORROW`). 필요한 값을 매개변수로 넘기거나, `move |x| …`로 값을 클로저에 넘겨준다. [클로저](language.md#값을-소유하는-클로저와-파이프)
+### I cannot use outer variables inside a closure.
 
-### `check`는 통과했는데 `build`나 `run --engine mir`가 `E_MIR`로 실패한다.
+`|x| …` closures and local functions do not capture outer local variables (`E_BORROW`). Pass needed values as parameters, or transfer ownership into the closure with `move |x| …`. [Closures](language.md#값을-소유하는-클로저와-파이프)
 
-MIR 변환기가 그 구문을 아직 내리지 못하는 경우다. AST 인터프리터(`salus run`)로는 실행된다. 디버거, 실행 기록, 네이티브 빌드는 MIR을 쓰므로 그 구문을 다른 형태로 바꿔야 쓸 수 있다.
+### `check` passed, but `build` or `run --engine mir` failed with `E_MIR`.
 
-### 실패의 내용을 사용자에게 알리려면? `main`이 `Err`를 돌려주면 메시지가 한 줄뿐이다.
+The MIR lowering pass does not yet support that construct. It runs on the AST interpreter (`salus run`), but because the debugger, execution recording, and native build all use MIR, rewrite that construct into a supported form to use them.
 
-`main() -> Result<void>`가 `Err`로 끝나면 고정 문구 `salus: [E_MAIN_ERR] main returned Err`와 종료 코드 1만 나온다. 원인을 알리려면 `main` 안에서 `match`로 받아 직접 출력한다. [main이 Err를 돌려줬을 때](diagnostics.md#main이-err를-돌려줬을-때)
+### How do I show error details to the user? When `main` returns `Err`, only one line is printed.
 
-### 패닉과 `Result`는 어떻게 나눠 쓰나?
+When `main() -> Result<void>` returns `Err`, it prints only the fixed line `salus: [E_MAIN_ERR] main returned Err` and exits with code 1. To report the cause, `match` the error inside `main` and print it yourself. [When main returns Err](diagnostics.md#when-main-returns-err)
 
-호출자가 대처할 수 있는 실패(잘못된 입력, 범위 밖의 값)는 `Result`로 돌려준다. 프로그램의 버그로 볼 상황(계약 위반, 범위 밖 첨자, 오버플로)은 패닉으로 멈춘다. 패닉은 잡아서 계속할 수 없다. [패닉](safety.md#패닉-계속할-수-없는-오류)
+### When should I use panics versus `Result`?
 
-## 의료 기능에 대하여
+Return `Result` for failures the caller can handle (invalid input, out-of-range values). Panic for situations representing program bugs (contract violations, out-of-bounds indices, overflow). Panics cannot be caught to continue execution. [Panics](safety.md#패닉-계속할-수-없는-오류)
 
-### HL7, FHIR, DICOM 라이브러리를 쓸 수 있나?
+## Medical Features
 
-제품 라이브러리는 없다. README와 설계 문서의 `med.hl7`·`med.fhir`·`med.pacs` 예제는 설계 예시다. 저장소에 있는 것은 두 가지 실험이다.
+### Can I use HL7, FHIR, or DICOM libraries?
 
-- HL7 ADT A01을 받아 ACK·FHIR Patient·감사 기록을 내는 리허설. [M2 A01](../prereg/m2-a01-equivalence.md)
-- DICOM 루프백 실습: C-ECHO, 비압축 CT C-STORE, Study Root 조회·전송(C-FIND·C-MOVE·C-GET). 합성 데이터와 평문 루프백 전용이다. [`examples/dicom/`](../../examples/dicom/README.md)
+No product libraries exist yet. The `med.hl7`, `med.fhir`, and `med.pacs` examples in the README and design docs are design illustrations. What exists in the repository are two experiments:
 
-### `Phi`로 감싸면 환자 정보가 안전한가?
+- A rehearsal taking HL7 ADT A01 and emitting ACK, FHIR Patient, and audit records. [M2 A01](../prereg/m2-a01-equivalence.md)
+- A DICOM loopback exercise: C-ECHO, uncompressed CT C-STORE, and Study Root query/retrieve (C-FIND, C-MOVE, C-GET). Synthetic data and plaintext loopback only. [`examples/dicom/`](../../examples/dicom/README.md)
 
-아니다. `Phi`는 보호 값을 **실수로** 출력·로그·보간에 넣는 명시적 흐름을 컴파일 단계에서 막는다. 의도적인 유출, 메모리 덤프, 외부 도구의 관찰을 막는 보안 장치가 아니다. 열람을 감사 기록에 남기는 `reveal`도 아직 구현하지 않았다. [보호 값](safety.md#보호-값phi)
+### Does wrapping data in `Phi` keep patient information secure?
 
-### `loinc!("2345-7")`가 통과하면 올바른 코드인가?
+No. `Phi` prevents **accidental** explicit flow of protected values into stdout, logs, and string interpolation at compile time. It is not a security boundary against intentional exfiltration, memory dumps, or external observation. `reveal`, which logs authorized access to the audit stream, is not implemented yet either. [Protected Values](safety.md#보호-값phi)
 
-철자가 맞다는 뜻이다. 체크 숫자와 형식을 검사할 뿐, 그 코드가 용어집에 실제로 등재되어 있는지와 현재 릴리스에서 유효한지는 확인하지 않는다. [코드 체계](safety.md#코드-체계)
+### If `loinc!("2345-7")` compiles, is it a valid code?
 
-### 범위 타입의 범위는 임상 정상 범위로 정하나?
+It means the syntax and Mod 10 check digit are valid. It does not check whether the code actually exists in the terminology or is active in the current release. [Code Systems](safety.md#코드-체계)
 
-아니다. **장치가 낼 수 있는 값**의 범위로 정한다. 임상 정상 범위로 좁히면 실제로 위급한 측정값을 버리게 된다. [범위를 가진 타입](safety.md#범위를-가진-타입)
+### Should range types use clinical normal ranges?
 
-### IEC 62304 같은 규격을 만족하나?
+No. Set the bounds to the **range the device can produce**. Narrowing to clinical normal ranges would reject genuinely critical measurements. [Range Types](safety.md#범위를-가진-타입)
 
-만족한다고 말할 근거가 없다. 안전 등급 프로파일, SBOM, 증거 패키지 같은 규제 툴링은 P5 단계의 설계이고 구현 전이다. 지금 있는 요구사항 추적(`salus trace`)은 ID의 연결이 있다는 사실만 확인한다. 설계가 목표로 하는 범위도 "IEC 62304 개발을 돕는 것"이며, 규격 적합성은 제품을 만드는 조직이 입증해야 한다. [규제](../07-regulatory.md)
+### Does Salus satisfy standards like IEC 62304?
 
-### 실제 데이터로 실행 기록(`--record`)을 남겨도 되나?
+There is no evidence to claim compliance. Regulatory tooling such as safety class profiles, SBOMs, and evidence packages is designed for Phase P5 and not yet implemented. Today's requirements traceability (`salus trace`) only verifies that ID links exist. Even the target design only aims to "assist IEC 62304 development" — regulatory compliance must be demonstrated by the organization building the product. [Regulatory](../07-regulatory.md)
 
-안 된다. 기록 파일은 암호화하지만, `--embed-input`은 읽은 원문을 기록 안에 넣는다. 이 기능은 합성 데이터로 만든 재현용이다. [실행 기록](debugging.md#실행-기록과-재생)
+### Can I use execution recording (`--record`) with real data?
 
-## 도구에 대하여
+No. Recording files are encrypted, but `--embed-input` embeds the raw consumed input inside the recording. This feature is for reproducing bugs with synthetic data. [Recording and Replay](debugging.md#recording-and-replay)
 
-### 실행 방식이 셋인데 무엇을 쓰나?
+## Tools
 
-평소에는 `salus run`(AST)이 가장 빠르다. 디버거와 실행 기록은 MIR 인터프리터 위에서 돈다. `salus build`는 소스 없이 실행할 파일을 만든다. 커밋 전에는 `salus test --engines=both`로 셋의 결과가 같은지 확인한다. [실행 방식 고르기](tools.md#실행-방식-고르기)
+### There are three execution engines — which one should I use?
 
-### `E_TEST_DIFF`가 나왔다. 내 코드가 틀린 건가?
+`salus run` (AST) is fastest for day-to-day runs. The debugger and execution recording run on the MIR interpreter. `salus build` produces a standalone executable that runs without source files. Before committing, run `salus test --engines=both` to verify all three agree. [Choosing an Execution Mode](tools.md#실행-방식-고르기)
 
-대개 아니다. 같은 테스트의 결과가 세 실행기에서 다르다는 뜻이고, 처리계의 결함일 가능성이 크다. 소스와 세 출력을 함께 보고한다. 알려진 이상은 [이상 목록](../anomalies.md)에 있다.
+### I got `E_TEST_DIFF`. Is my code wrong?
 
-### 가끔만 실패하는 동시성 버그는 어떻게 찾나?
+Usually not. It means the same test produced different results across the three executors, which is likely a bug in the compiler/runtime. Report the source and all three outputs together. Known issues are listed in the [Anomaly List](../anomalies.md).
 
-`salus run --engine mir --explore-schedules 파일.sal`이 태스크 순서를 바꿔 가며 실행해 실패하는 순서를 찾는다. 보고서의 경로를 `--schedule-path`에 주면 그 순서를 그대로 재현하고, 디버거에서도 연다. [실행 순서 탐색](concurrency.md#가능한-순서를-모두-찾아보기)
+### How do I find intermittent concurrency bugs?
 
-### 처리계 자체는 어떻게 시험하나?
+`salus run --engine mir --explore-schedules file.sal` varies task scheduling choices to find a failing order. Pass the path from the report to `--schedule-path` to reproduce that exact schedule or open it in the debugger. [Exploring Schedules](concurrency.md#exploring-all-possible-schedules)
 
-`python3 tools/verify.py --full`이 단위·CLI·문서·세 실행기 대조 등 시험 묶음을 차례로 돌린다. 그 밖에 처리계 소스의 줄·분기 커버리지(`tools/coverage.py`), 소스에 변이를 넣어 시험의 구별력을 보는 변이 시험(`tools/mutate.py`), 위해 통제 문장을 구절마다 실행하는 수용 시나리오(`tools/acceptance.py`)가 있다. 수용 시나리오는 통제의 어느 구절에 실행 근거가 없는지도 보여 준다. 이 결과들은 `tools/quality.py`가 출처와 함께 한 표로 모은다. [처리계 자체의 시험](../08-roadmap.md#처리계-자체의-시험)
+### How is the compiler/runtime itself tested?
 
-### 변이 시험을 돌리면 macOS 크래시 보고가 뜬다.
+`python3 tools/verify.py --full` runs the unit, CLI, documentation, and three-engine comparison suites in sequence. In addition, there are line/branch coverage for the implementation source (`tools/coverage.py`), mutation testing (`tools/mutate.py`) that injects faults to check test sensitivity, and acceptance scenarios (`tools/acceptance.py`) that exercise hazard control statements clause by clause and flag clauses lacking execution evidence. `tools/quality.py` collects these results into one table with provenance. [Testing the Implementation](../08-roadmap.md#처리계-자체의-시험)
 
-`tools/mutate.py`가 일부러 고장 낸 처리계 사본이 시험 중 SIGSEGV·SIGABRT로 죽을 때 macOS가 남기는 보고다. 이 변이 도구에서 생기는 일이며 변이의 판정과는 무관하다. 대화 상자를 끄는 설정은 [사용법](../usage.md#처리계-소스에-변이-넣어-보기)에 있다. 변이 도구 밖의 시험에서 보고가 뜨면 처리계나 시험의 결함일 수 있으므로 아래 "버그나 문서 오류를 찾았다"의 순서로 알린다.
+### Running mutation tests triggers macOS crash reports.
 
-### AI에게 Salus 코드를 맡겨도 되나?
+Those reports are generated by macOS when a deliberately mutated copy of the compiler/runtime crashes with SIGSEGV or SIGABRT under `tools/mutate.py`. That is expected behavior for the mutation tool and does not affect mutation verdicts. Instructions for disabling the crash dialog are in [Usage](../usage.md#처리계-소스에-변이-넣어-보기). If a crash report appears during tests outside the mutation tool, it may be a bug in the implementation or test suite — report it following "I found a bug or documentation error" below.
 
-된다. 학습 자료가 거의 없는 언어이므로 요청에 모듈 선언, 함수 시그니처(타입과 단위), 경계 조건을 함께 준다. 받은 코드는 `salus check --library`로 검사하고 경계값 테스트를 붙여 `--engines=both`로 실행한다. [빠른 참조](cheatsheet.md)를 요청에 함께 붙이는 것도 방법이다. [AI에게 코드를 맡길 때](tools.md#ai에게-코드를-맡길-때)
+### Can I ask an AI to write Salus code?
 
-## 문제를 발견했을 때
+Yes. Because there is very little training data for Salus, include the module declaration, function signatures (with types and units), and boundary conditions in your prompt. Check the output with `salus check --library` and run boundary tests with `--engines=both`. Attaching the [Quick Reference](cheatsheet.md) to the prompt also helps. [Delegating Code to an AI](tools.md#ai에게-코드를-맡길-때)
 
-### 버그나 문서 오류를 찾았다.
+## Reporting Problems
 
-다음을 함께 적어 저장소 소유자에게 알린다.
+### I found a bug or documentation error.
 
-1. `git rev-parse --short HEAD`로 확인한 커밋
-2. 운영체제와 컴파일러 버전
-3. 문제를 재현하는 가장 작은 `.sal` 파일(`module` 선언 포함)과 입력
-4. 실행한 명령, 실제 출력, 기대한 출력
-5. 실행기에 따라 다르면 `salus run`, `salus run --engine mir`, 빌드한 실행 파일 각각의 결과
+Report it to the repository owner with the following information:
 
-커밋된 동작이 명세·주장 대장·문서의 기대 결과와 다르면 [이상 목록](../anomalies.md)에 번호를 붙여 접수하고, 심각도와 상태(열림, 수정 확인 대기, 종결, 환경 제한)를 적는다. 처리 순서는 [로드맵의 결함과 변경의 처리](../08-roadmap.md#결함과-변경의-처리)에 있다.
+1. Commit hash from `git rev-parse --short HEAD`
+2. Operating system and compiler version
+3. Minimal `.sal` file reproducing the issue (including its `module` declaration) and any input
+4. Exact command run, actual output, and expected output
+5. If executors disagree, the output of each of `salus run`, `salus run --engine mir`, and the built executable
 
-### 안내서를 고치고 싶다.
+When committed behavior diverges from the specification, claims register, or documented expectations, it is logged with a numbered entry in the [Anomaly List](../anomalies.md) with severity and status (Open, Pending Verification, Closed, Environment Limited). The workflow is described in [Roadmap: Defects and Change Handling](../08-roadmap.md#결함과-변경의-처리).
 
-`docs/guide/`의 `salus` 코드 블록은 문서 검사와 예제 시험의 대상이다. 고친 뒤 올리기 전에 로컬에서 `python3 -B tools/doccheck/check.py --syntax`와 `python3 -IB tests/doc/test_guide_examples.py`를 실행한다. 같은 시험이 CI 정의(`.github/workflows/`)에도 있으나 `main`으로 가는 pull request에서만 실행된다. [안내서를 고칠 때](README.md#안내서를-고칠-때)
+### I want to edit the guide.
+
+Every `salus` code block in `docs/guide/` is checked by the doc checker and example test suite. Before pushing edits, run `python3 -B tools/doccheck/check.py --syntax` and `python3 -IB tests/doc/test_guide_examples.py` locally. The same checks exist in CI (`.github/workflows/`), but run only on pull requests to `main`. [Editing the Guide](README.md#editing-the-guide)

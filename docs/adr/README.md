@@ -1,45 +1,47 @@
-# 설계 결정 기록
+# Architecture Decision Records
 
-2026-11-24에 P0의 기록을 시작하며 이미 내린 결정과 근거판을 옮겼다. 표의 시점은 각 결정의 원래 시점이다. 당시 선택의 근거는 09에, 현재 적용 범위는 08과 이 표가 연결하는 판에 있다. 결정을 바꿀 때에는 같은 ID에 새 적용판과 사유를 연결하고 이전 결정의 근거를 보존한다. [개발 기록](../08-roadmap.md#개발-기록p0부터) · [판정 기록](../prereg/g0-review.md) · [문법 조항과 시험](../../spec/grammar-conformance.md) · [이상 목록](../anomalies.md)
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 첫 설계 검토의 열 가지 결정
+On 2026-11-24, when P0 recording began, previously made decisions and their basis revisions were migrated here. The date in each entry reflects the original time of the decision. The rationale at the time of selection is in 09, while the current scope of application is in 08 and the revisions linked from this table. When a decision changes, the new applicable revision and reason are linked under the same ID while preserving the rationale of the prior decision. [Development Log](../08-roadmap.md#개발-기록p0부터) · [Decision Records](../prereg/g0-review.md) · [Grammar Clauses and Tests](../../spec/grammar-conformance.md) · [Anomaly List](../anomalies.md)
 
-2026-11-17의 검토와 처음 보존한 Git 판 `0a49604`를 출처로 삼았다. 현재 내용이 달라진 곳은 적용 근거를 함께 연결했다. [원래 발견과 대안](../09-conservative-review.md#90-결론)
+## Ten Decisions from the Initial Design Review
 
-| ID | 선택과 근거 | 현재 적용 |
+Based on the 2026-11-17 review and the initial preserved Git revision `0a49604`. Where current content has changed, the applicable basis is linked alongside. [Original Findings and Alternatives](../09-conservative-review.md#90-결론)
+
+| ID | Decision and Rationale | Current Application |
 | --- | --- | --- |
-| ADR-001 | 릴리스의 관찰 제한을 툴체인이 제공하는 수단의 제거로 한정했다. 외부 관찰까지 막는다고 단정할 수 없고 부착 차단·자가 검증은 제품에서 위험을 따져 선택한다. | [릴리스 경계](../04-dual-execution.md#452-릴리스-바이너리의-관찰-차단-다섯-겹과-각각의-지위) |
-| ADR-002 | 운영 기록을 감사·보안 이벤트·진단/운영 로그로 나누고, 오프셋 기반 크래시 서명과 선택적 봉인 진단을 둔다. 기록 채널별 목적과 현장 재현을 모두 고려한 선택이다. | [현장 대응](../04-dual-execution.md#453-그래도-현장-문제는-풀어야-한다) |
-| ADR-003 | 빌린 자식 태스크는 부모와 같은 스레드에서 폴링하고, 다른 스레드에 넘길 때는 소유값으로 제한한다. 대여 프레임의 이동이나 취소 후 대여 사용을 피한다. | [태스크와 취소](../02-syntax.md#210-비동기와-구조적-동시성) |
-| ADR-004 | 옵셔널 연산과 오류 전파를 구분하고 버린 `Result`는 정적 오류로 처리하기로 했다. 초기 단위 환산은 `x × c`로 정의하고 정수의 `as`는 곱셈 방향만 허용했다. 원점이 다른 아핀 환산의 곱셈·덧셈 분리 반올림은 후속 결정이다. | [수치 규칙](../02-syntax.md#23-바인딩과-기본-타입) · [오류와 옵셔널](../02-syntax.md#28-오류와-옵셔널) |
-| ADR-005 | NaN 등에 범위 검사와 비정상값 시험을 적용한다. 최대값으로 보정하면 잘못된 입력을 안전한 값으로 오인할 수 있다. 추적 도구는 시험 연결을, 검토는 단언의 적절성을 확인한다. | [범위 타입](../03-safety.md#36-범위-타입과-코드-체계-타입) · [추적성](../07-regulatory.md#73-추적성) |
-| ADR-006 | Class C의 장기 설계에서 승인된 HAL과 신뢰 기반의 경계를 허용한다. import 방향 제한과 실행 중 분리는 따로 확인한다. | [프로파일과 장기 범위](../07-regulatory.md#72-안전-등급-프로파일) |
-| ADR-007 | 오더 불일치 영상을 격리하고 환자 식별자의 발급 기관을 비교한다. 영속 오더 대장은 ORC-1을 처리하고 FHIR 쓰기는 아웃박스에 둔다. 환자·오더 판의 검증은 원본 유실과 잘못된 환자 등록을 줄이는 후속 설계다. | [게이트웨이 작업 전이](../../spec/gateway-transitions.md) |
-| ADR-008 | DICOM 저장값·단위·행/열, FHIR modifierExtension, 문자셋, 비식별화의 문맥을 각각 해석한다. 단일 기본값이나 타입 이름으로 의료적 의미를 단정할 수 없다. | [FHIR](../05-network-hl7.md#53-fhir) · [DICOM](../06-pacs-3d.md#61-dicom-데이터-모델) |
-| ADR-009 | 표준판과 법률 적용 범위, Salus 코딩 규칙, 제품 조직의 제출 판단을 분리한다. | [표준과 책임](../07-regulatory.md#71-관련-규격과-salus의-접점) · [G0 공개 근거](../prereg/g0-standards.md) |
-| ADR-010 | 언어 독립 자산을 일찍 쌓고 단일 A01 MVP와 중단 규칙을 둔다. 3D·정밀 모드·Class C·C++ 헤더 상호운용은 뒤로 배정한다. | [단계와 관문](../08-roadmap.md#83-두-트랙-단계-관문) · [투자 판정](../prereg/g1-investment.md) |
-| ADR-011 | 장기 GUI 기반 착수 전에 결정적 UI 모델(Display List)과 Zero-SOUP 선형 리소스(`term::*`) 기반 TUI 아키텍처를 선행 도입한다. 모델 계층은 3엔진(`salus verify`)으로 검증하고, 터미널 제어는 `live_io`에 격리한다. | [TUI 아키텍처 및 API 명세](../tui-architecture.md) · [GUI 경계](../08-roadmap.md#814-gui-지원-계획) |
+| ADR-001 | Scoped release observation restrictions to the removal of toolchain-provided facilities. Blocking external observation cannot be guaranteed; anti-attach and self-verification are selected per product based on risk. | [Release Boundary](../04-dual-execution.md#452-릴리스-바이너리의-관찰-차단-다섯-겹과-각각의-지위) |
+| ADR-002 | Split operational records into audit, security events, and diagnostic/operational logs, with offset-based crash signatures and optional sealed diagnostics. Chosen to address both per-channel purpose and field reproduction. | [Field Response](../04-dual-execution.md#453-그래도-현장-문제는-풀어야-한다) |
+| ADR-003 | Poll borrowed child tasks on the same thread as the parent, and restrict cross-thread transfers to owned values. Avoids moving borrowed frames or using borrows after cancellation. | [Tasks and Cancellation](../02-syntax.md#210-비동기와-구조적-동시성) |
+| ADR-004 | Separated optional operations from error propagation and made discarded `Result` values a static error. Defined initial unit conversion as `x × c` and restricted integer `as` casts to the multiplicative direction. Separate rounding for multiplication and addition in affine conversions with differing origins is a follow-up decision. | [Numeric Rules](../02-syntax.md#23-바인딩과-기본-타입) · [Errors and Optionals](../02-syntax.md#28-오류와-옵셔널) |
+| ADR-005 | Applied range checks and abnormal-value tests to NaN and similar values. Clamping to a maximum can cause invalid input to be mistaken for a safe value. Traceability tools verify test links, while review verifies the adequacy of assertions. | [Range Types](../03-safety.md#36-범위-타입과-코드-체계-타입) · [Traceability](../07-regulatory.md#73-추적성) |
+| ADR-006 | Permitted an approved HAL and trusted-base boundary in the long-term Class C design. Import-direction restrictions and runtime isolation are verified separately. | [Profiles and Long-Term Scope](../07-regulatory.md#72-안전-등급-프로파일) |
+| ADR-007 | Quarantined order-mismatched images and compared patient identifier assigning authorities. The persistent order ledger handles ORC-1, and FHIR writes are placed in an outbox. Validation of patient/order revisions is a follow-up design to reduce source loss and erroneous patient registration. | [Gateway Work Transitions](../../spec/gateway-transitions.md) |
+| ADR-008 | Interpreted DICOM stored values/units/rows-columns, FHIR modifierExtension, character sets, and de-identification context individually. Medical meaning cannot be assumed from a single default or type name. | [FHIR](../05-network-hl7.md#53-fhir) · [DICOM](../06-pacs-3d.md#61-dicom-데이터-모델) |
+| ADR-009 | Separated standard editions and legal applicability, Salus coding rules, and product-organization submission judgments. | [Standards and Responsibilities](../07-regulatory.md#71-관련-규격과-salus의-접점) · [G0 Public Basis](../prereg/g0-standards.md) |
+| ADR-010 | Accumulated language-independent assets early and established a single A01 MVP with stop rules. Deferred 3D, precision mode, Class C, and C++ header interoperability. | [Phases and Gates](../08-roadmap.md#83-두-트랙-단계-관문) · [Investment Decision](../prereg/g1-investment.md) |
+| ADR-011 | Introduced a deterministic UI model (Display List) and Zero-SOUP linear-resource (`term::*`) TUI architecture ahead of long-term GUI infrastructure. The model layer is verified across three engines (`salus verify`), and terminal control is isolated in `live_io`. | [TUI Architecture and API Specification](../tui-architecture.md) · [GUI Boundary](../08-roadmap.md#814-gui-지원-계획) |
 
-## 프로젝트 결정의 인덱스
+## Index of Project Decisions
 
-[08 §8.15 결정 기록](../08-roadmap.md#815-결정-기록)에 적힌 번호를 그대로 유지한다. 적용 조건과 실제 검증 시점을 새로 정한 표가 아니다.
+Preserves the exact numbering listed in [08 §8.15 Decision Log](../08-roadmap.md#815-결정-기록). This table does not redefine applicability conditions or actual verification timing.
 
-| 원래 번호 | 결정 | 근거판 또는 적용 문서 |
+| Original Number | Decision | Basis Revision or Applicable Document |
 | --- | --- | --- |
-| 1 | 트랙 L·M 및 G0~G4/G3b | 2026-11-17 계획 · [단계와 관문](../08-roadmap.md#83-두-트랙-단계-관문) |
-| 2 | Rust 참조 M2·M4와 G1 비교 구성 | 2026-11-24 G0 확인 `c5a1185` · [M2 동등성](../prereg/m2-a01-equivalence.md) |
-| 3 | 3D 렌더링을 장기로 배정 | 2026-11-17 결정 · [장기 범위](../08-roadmap.md#813-장기-로드맵) |
-| 4 | v1은 Linux x86-64 한 타깃 | G0 `c5a1185` · [v1 범위](../08-roadmap.md#812-v1의-범위) |
-| 5 | P0·P1a·트랙 M 무상한, P1b 이후 별도 | `3af9f8e` · [투자 및 유예](../prereg/g1-investment.md) |
-| 6 | G1 가설 A의 대조, 분석·표본 등록 방법 | `024c0de`, G0 `c5a1185` · [사전 등록](../prereg/g1-hypothesis-a.md) · 2026-12-06 #19로 참가자 실험은 선택 사항 |
-| 7 | 개인 개발·검증·판정과 별도 Sol 검토 | `f1b086e`, 일회 G0 위임 `c5a1185` · [역할](../08-roadmap.md#811-역할-개발-기록-원문-확인) |
-| 8 | 관찰 차단 4·5겹은 제품별 선택 | [릴리스 경계](../04-dual-execution.md#452-릴리스-바이너리의-관찰-차단-다섯-겹과-각각의-지위) |
-| 9 | 로컬 Git, 검토판 식별 후 반영, 커밋 서명은 선택 | 첫 커밋 `0a49604`, G0 `c5a1185` · [버전 관리](../08-roadmap.md#개발-기록p0부터) |
-| 10 | 제품 화면은 외부, GUI 기반은 장기 | G0 `c5a1185` · [GUI 경계](../08-roadmap.md#814-gui-지원-계획) |
-| 11 | P3b 뒤 영상 게이트웨이 관문 | [G3b ①~⑪](../08-roadmap.md#833-관문) |
-| 12 | 조정 CLI는 제품 구성 요소, 지정 PHI 내보내기 | G0 `c5a1185` · [조정 CLI 형성 평가](../prereg/g3b-med-ops-formative.md) · 2026-12-06 #19로 대표 사용자의 형성 평가는 관문의 조건에서 뺌 |
-| 13 | 환자·오더 판과 검사 단위 정정·불확실의 경계 | [외부 검토 2차](../09-conservative-review.md#914-외부-검토-2차-반영2026-11-17) · [전이표](../../spec/gateway-transitions.md) |
-| 14 | 발신자 관측 MLLP 루프백 ACK 250 ms | `bce65f1` · [계측과 현 관측 한계](../prereg/m2-a01-equivalence.md#루프백-기술-리허설과-채택-기준) |
-| 15 | G2 `f64` 단위 오라클 398건과 하위 구성 | `9dd771a` · [수치·정적 거부의 구성](../prereg/m1-unit-oracle.md#g2-최소-사례와-채택-기준) |
-| 16 | G0 자동 위임 판정과 P0 착수 | `c5a1185` · [판정과 남은 단계](../prereg/g0-review.md) |
-| 19 | 참가자·대표 사용자의 관측을 관문의 조건과 중단 사유에서 뺌. 사유: 혼자 개발하는 프로젝트라 외부 관측을 얻기 어렵다 | 2026-12-06 사용자 결정 · [결정 기록](../08-roadmap.md#815-결정-기록) · [G1 판정](../prereg/g1-investment.md) · [G3b ⑨](../prereg/g3b-med-ops-formative.md) |
+| 1 | Tracks L & M and gates G0–G4/G3b | 2026-11-17 plan · [Phases and Gates](../08-roadmap.md#83-두-트랙-단계-관문) |
+| 2 | Rust reference M2/M4 and G1 comparison setup | 2026-11-24 G0 confirmation `c5a1185` · [M2 Equivalence](../prereg/m2-a01-equivalence.md) |
+| 3 | Deferred 3D rendering to long-term scope | 2026-11-17 decision · [Long-Term Scope](../08-roadmap.md#813-장기-로드맵) |
+| 4 | v1 targets Linux x86-64 only | G0 `c5a1185` · [v1 Scope](../08-roadmap.md#812-v1의-범위) |
+| 5 | Uncapped P0/P1a/Track M; separate budget from P1b onward | `3af9f8e` · [Investment and Deferral](../prereg/g1-investment.md) |
+| 6 | G1 Hypothesis A control, analysis, and sample registration method | `024c0de`, G0 `c5a1185` · [Preregistration](../prereg/g1-hypothesis-a.md) · Participant experiments made optional on 2026-12-06 by #19 |
+| 7 | Solo development, verification, and judgment with separate Sol review | `f1b086e`, one-time G0 delegation `c5a1185` · [Roles](../08-roadmap.md#811-역할-개발-기록-원문-확인) |
+| 8 | Observation-blocking layers 4 and 5 are per-product choices | [Release Boundary](../04-dual-execution.md#452-릴리스-바이너리의-관찰-차단-다섯-겹과-각각의-지위) |
+| 9 | Local Git, apply after identifying reviewed revision, commit signing optional | Initial commit `0a49604`, G0 `c5a1185` · [Version Control](../08-roadmap.md#개발-기록p0부터) |
+| 10 | Product UI is external; GUI foundation is long-term | G0 `c5a1185` · [GUI Boundary](../08-roadmap.md#814-gui-지원-계획) |
+| 11 | Imaging gateway gate after P3b | [G3b ①–⑪](../08-roadmap.md#833-관문) |
+| 12 | Reconciliation CLI is a product component; designated PHI export | G0 `c5a1185` · [Reconciliation CLI Formative Evaluation](../prereg/g3b-med-ops-formative.md) · Representative-user formative evaluation removed from gate conditions on 2026-12-06 by #19 |
+| 13 | Patient/order revisions and boundary of lab unit correction/uncertainty | [External Review Round 2](../09-conservative-review.md#914-외부-검토-2차-반영2026-11-17) · [Transition Table](../../spec/gateway-transitions.md) |
+| 14 | Sender-observed MLLP loopback ACK 250 ms | `bce65f1` · [Instrumentation and Current Observation Limits](../prereg/m2-a01-equivalence.md#루프백-기술-리허설과-채택-기준) |
+| 15 | G2 `f64` unit oracle (398 cases) and sub-composition | `9dd771a` · [Numeric and Static-Rejection Composition](../prereg/m1-unit-oracle.md#g2-최소-사례와-채택-기준) |
+| 16 | G0 automatic delegated judgment and P0 kickoff | `c5a1185` · [Judgment and Remaining Steps](../prereg/g0-review.md) |
+| 19 | Removed participant and representative-user observations from gate conditions and stop criteria. Rationale: as a solo project, obtaining external observations is difficult | 2026-12-06 owner decision · [Decision Log](../08-roadmap.md#815-결정-기록) · [G1 Judgment](../prereg/g1-investment.md) · [G3b ⑨](../prereg/g3b-med-ops-formative.md) |

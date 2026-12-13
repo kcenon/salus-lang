@@ -37,7 +37,11 @@ FENCE = re.compile(r"^```(\w*)\s*$")
 # 이 시험이 읽지 못하는 펜스: 물결표, 네 개 이상의 백틱, 들여쓴 펜스.
 OTHER_FENCE = re.compile(r"^(?:\s+(?:`{3,}|~{3,})|~{3,}|`{4,})")
 ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
-COUNTS = {"total": r"예제 (\d+)건은", "runnable": r"실행 예제 (\d+)건", "errors": r"오류 예제 (\d+)건"}
+COUNTS = {
+    "total": r"(?:예제 (\d+)건은|all (\d+) Salus examples)",
+    "runnable": r"(?:실행 예제 (\d+)건|all (\d+) runnable examples)",
+    "errors": r"(?:오류 예제 (\d+)건|all (\d+) error examples)",
+}
 TIMEOUT = 60
 
 
@@ -86,7 +90,7 @@ class GuideExamples(unittest.TestCase):
             (item["path"], item["line"]): {(e["line"] - item["line"] + 1, e["code"]) for e in item["expectations"]}
             for item in stats["items"] if in_guide(item)}
         cls.rows = {path.relative_to(ROOT).as_posix(): split_lines(path.read_text(encoding="utf-8"))
-                    for path in sorted((ROOT / GUIDE).glob("*.md"))}
+                    for path in sorted((ROOT / GUIDE).glob("*.md")) if not path.name.endswith(".ko.md")}
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -123,7 +127,10 @@ class GuideExamples(unittest.TestCase):
         errors = sum(1 for s in self.snippets if self.expected(s))
         actual = {"total": len(self.snippets), "runnable": len(self.snippets) - errors, "errors": errors}
         index = "\n".join(self.rows[GUIDE + "README.md"])
-        stated = {name: int(re.search(pattern, index).group(1)) for name, pattern in COUNTS.items()}
+        stated = {
+            name: int(next(g for g in re.search(pattern, index, re.IGNORECASE).groups() if g is not None))
+            for name, pattern in COUNTS.items()
+        }
         self.assertEqual(stated, actual, "docs/guide/README.md 첫 문단의 건수를 실제 예제 수에 맞춘다")
         self.assertGreaterEqual(errors, 1)
         self.assertGreaterEqual(actual["runnable"], 1)
