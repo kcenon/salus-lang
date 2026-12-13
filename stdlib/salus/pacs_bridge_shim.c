@@ -751,7 +751,13 @@ static int is_safe_technical_tag(uint16_t g, uint16_t e, const char* vr) {
     if (strcmp(vr, "UN") == 0 || strcmp(vr, "SQ") == 0) return 0;
     if ((g & 1u) != 0u) return 0; /* private */
     if ((g & 0xFF00u) == 0x5000u || (g & 0xFF00u) == 0x6000u) return 0; /* curves / overlays */
-    if (g == 0x0028) return 1; /* Image Pixel Module technical attributes */
+    if (g == 0x0028) {
+        /* Explicit safe Image Pixel Module technical tags (excludes 0028,1199/1214 UIDs & 0028,4000 free text). */
+        return e == 0x0002 || e == 0x0004 || e == 0x0006 || e == 0x0008 ||
+               e == 0x0010 || e == 0x0011 || e == 0x0030 || e == 0x0100 ||
+               e == 0x0101 || e == 0x0102 || e == 0x0103 || e == 0x0301 ||
+               e == 0x1050 || e == 0x1051 || e == 0x1052 || e == 0x1053 || e == 0x1054;
+    }
     if (g == 0x7FE0 && e == 0x0010) return 1; /* PixelData */
     if (g == 0x0008 && (e == 0x0005 || e == 0x0008 || e == 0x0016 || e == 0x0060 || e == 0x0064)) return 1;
     if (g == 0x0012 && (e == 0x0062 || e == 0x0063)) return 1;
@@ -768,6 +774,8 @@ static const char* uid_remap_domain(uint16_t g, uint16_t e) {
     if (g == 0x0008 && e == 0x0014) return "salus-creator-uid";
     if (g == 0x0020 && e == 0x0200) return "salus-sync-for-uid";
     if (g == 0x0008 && e == 0x3010) return "salus-irrad-uid";
+    if (g == 0x0028 && e == 0x1199) return "salus-pal-uid";
+    if (g == 0x0028 && e == 0x1214) return "salus-lpal-uid";
     return NULL;
 }
 
@@ -778,67 +786,59 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
         pthread_mutex_unlock(&g_pacs_mu);
         return SALUS_PACS_ERR_NOT_FOUND;
     }
-    /* Fail closed if any un-deidentifiable Sequence (SQ) tags are present. */
+    /* Fail closed if any un-deidentifiable Sequence (SQ) or Burned-In Annotation (0028,0301=YES) is present. */
     for (size_t i = 0; i < ds->count; ++i) {
         if (strcmp(ds->tags[i].vr, "SQ") == 0) {
             pthread_mutex_unlock(&g_pacs_mu);
             return SALUS_PACS_ERR_INVALID;
         }
+        if (ds->tags[i].group == 0x0028 && ds->tags[i].elem == 0x0301 &&
+            ds->tags[i].value && strcmp(ds->tags[i].value, "YES") == 0) {
+            pthread_mutex_unlock(&g_pacs_mu);
+            return SALUS_PACS_ERR_INVALID;
+        }
     }
 
-    /* Strict allow-list pass: retain ONLY safe technical tags, fixed pseudonymized
-     * PatientName/PatientID, and HMAC-SHA-256 remapped UIDs. Strip everything else
-     * (all unlisted PHI, private tags, 50xx curves, 60xx overlays, even-group UN). */
-    size_t write_idx = 0;
-    for (size_t i = 0; i < ds->count; ++i) {
-        DicomTag* t = &ds->tags[i];
+    /* Phase 1: build a brand-new allow-listed tag array without mutating `ds` until all allocations succeed.
+     * On any failure, free only the staging array so `ds` remains intact with zero double-free risk. */
+    if (init_uid_key_locked() != 0) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_IO;
+    }
+    DicomDataset staged;
+    memset(&staged, 0, sizeof(staged));
+    int32_t rc = SALUS_PACS_OK;
+    for (size_t i = 0; i < ds->count && rc == SALUS_PACS_OK; ++i) {
+        const DicomTag* t = &ds->tags[i];
         if (t->group == 0x0010 && t->elem == 0x0010) {
-            const char* rep = "ANONYMIZED";
-            char* dup = (char*)malloc(strlen(rep) + 1u);
-            if (!dup) { pthread_mutex_unlock(&g_pacs_mu); return SALUS_PACS_ERR_IO; }
-            memcpy(dup, rep, strlen(rep) + 1u);
-            free(t->value);
-            t->value = dup;
-            t->len = strlen(rep);
+            rc = set_tag_locked(&staged, t->tag_hex, t->vr, "ANONYMIZED");
         } else if (t->group == 0x0010 && t->elem == 0x0020) {
-            const char* rep = "ANON-ID";
-            char* dup = (char*)malloc(strlen(rep) + 1u);
-            if (!dup) { pthread_mutex_unlock(&g_pacs_mu); return SALUS_PACS_ERR_IO; }
-            memcpy(dup, rep, strlen(rep) + 1u);
-            free(t->value);
-            t->value = dup;
-            t->len = strlen(rep);
+            rc = set_tag_locked(&staged, t->tag_hex, t->vr, "ANON-ID");
         } else if (uid_remap_domain(t->group, t->elem) != NULL && strcmp(t->vr, "UI") == 0) {
             if (t->value && t->value[0] != '\0') {
-                if (init_uid_key_locked() != 0) {
-                    pthread_mutex_unlock(&g_pacs_mu);
-                    return SALUS_PACS_ERR_IO;
-                }
                 char new_uid[64];
                 format_hmac_uid(g_uid_key, uid_remap_domain(t->group, t->elem), t->value, new_uid);
-                size_t ulen = strlen(new_uid);
-                char* dup = (char*)malloc(ulen + 1u);
-                if (!dup) { pthread_mutex_unlock(&g_pacs_mu); return SALUS_PACS_ERR_IO; }
-                memcpy(dup, new_uid, ulen + 1u);
-                free(t->value);
-                t->value = dup;
-                t->len = ulen;
+                rc = set_tag_locked(&staged, t->tag_hex, t->vr, new_uid);
             }
-        } else if (!is_safe_technical_tag(t->group, t->elem, t->vr)) {
-            free(t->value);
-            continue;
+        } else if (is_safe_technical_tag(t->group, t->elem, t->vr)) {
+            rc = set_tag_bytes_locked(&staged, t->tag_hex, t->vr, t->value, t->len);
         }
-        if (write_idx != i) {
-            ds->tags[write_idx] = *t;
-        }
-        ++write_idx;
     }
-    ds->count = write_idx;
+    if (rc == SALUS_PACS_OK) rc = set_tag_locked(&staged, "00120062", "CS", "YES");
+    if (rc == SALUS_PACS_OK) rc = set_tag_locked(&staged, "00120063", "LO", "PS3.15-Basic-Profile");
+    if (rc != SALUS_PACS_OK) {
+        free_dataset_tags_locked(&staged);
+        pthread_mutex_unlock(&g_pacs_mu);
+        return rc;
+    }
 
-    int32_t rc = set_tag_locked(ds, "00120062", "CS", "YES");
-    if (rc == SALUS_PACS_OK) rc = set_tag_locked(ds, "00120063", "LO", "PS3.15-Basic-Profile");
+    /* Phase 2: commit staged dataset atomically. */
+    free_dataset_tags_locked(ds);
+    ds->tags = staged.tags;
+    ds->count = staged.count;
+    ds->cap = staged.cap;
     pthread_mutex_unlock(&g_pacs_mu);
-    return rc;
+    return SALUS_PACS_OK;
 }
 
 int32_t salus_rt_dicom_free(int32_t handle) {
@@ -1007,7 +1007,8 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
                                   order_status, sizeof(order_status)) != 0) {
                 return SALUS_PACS_ERR_INVALID;
             }
-            if (strcmp(order_status, "CA") == 0 || strcmp(order_status, "DC") == 0) {
+            if (strcmp(order_status, "CA") == 0 || strcmp(order_status, "DC") == 0 ||
+                strcmp(order_status, "HD") == 0) {
                 return SALUS_PACS_ERR_INVALID;
             }
         }

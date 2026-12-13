@@ -188,8 +188,9 @@ const char* salus_rt_bytes_mllp_decode(int32_t handle) {
         if (data[0] != 0x0B || data[data.size() - 2] != 0x1C || data[data.size() - 1] != 0x0D) {
             return "";
         }
-        slot->decoded.assign(reinterpret_cast<const char*>(data.data() + 1), data.size() - 3);
-        return slot->decoded.c_str();
+        static thread_local std::string tls_mllp;
+        tls_mllp.assign(reinterpret_cast<const char*>(data.data() + 1), data.size() - 3);
+        return tls_mllp.c_str();
     } catch (...) {
         return "";
     }
@@ -263,8 +264,9 @@ const char* salus_rt_bytes_dicom_pdu_payload_str(int32_t handle) {
         if (!read_bytes_locked(*slot, data)) return "";
         uint32_t plen = 0;
         if (validate_pdu_bytes(data, &plen) < 0) return "";
-        slot->decoded.assign(reinterpret_cast<const char*>(data.data() + 6), static_cast<std::size_t>(plen));
-        return slot->decoded.c_str();
+        static thread_local std::string tls_pdu;
+        tls_pdu.assign(reinterpret_cast<const char*>(data.data() + 6), static_cast<std::size_t>(plen));
+        return tls_pdu.c_str();
     } catch (...) {
         return "";
     }

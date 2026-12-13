@@ -174,8 +174,9 @@ const char* salus_sqlite_get(int32_t handle, const char* key) {
             slot->last_val.clear();
             return "";
         }
-        slot->last_val = extract_str(it->second);
-        return slot->last_val.c_str();
+        static thread_local std::string tls_val;
+        tls_val = extract_str(it->second);
+        return tls_val.c_str();
     } catch (...) {
         return "";
     }

@@ -95,6 +95,13 @@ export fn main() -> i32 {
     if dicom::get_tag(ds2, "00120062") != "YES" { return 26; }
     if dicom::free_dataset(ds2) != 0 { return 27; }
 
+    // 3e. M-2 Burned-In Annotation (0028,0301 == "YES") must fail closed on de-identification.
+    let ds_burn: i32 = dicom::new_dataset();
+    if ds_burn < 1 { return 69; }
+    if dicom::set_tag(ds_burn, "00280301", "CS", "YES") != 0 { return 70; }
+    if dicom::deidentify_ps315(ds_burn) == 0 { return 71; }
+    if dicom::free_dataset(ds_burn) != 0 { return 72; }
+
     // 3d. HL7 multi-ORC cancel guard, SC+ORC-5 cancel, empty MSH-9, VM injection, unknown MSH-18, and EUC-KR charset.
     let ds4: i32 = dicom::new_dataset();
     if ds4 < 1 { return 50; }

@@ -404,10 +404,10 @@ export fn main() -> i32 {
     if dicom::deidentify_ps315(loaded) != 0 {
         return 20;
     }
-    if dicom::get_tag(loaded, "00100010") != "ANONYMOUS" {
+    if dicom::get_tag(loaded, "00100010") != "ANONYMIZED" {
         return 21;
     }
-    if dicom::get_tag(loaded, "00120062") != "NO" {
+    if dicom::get_tag(loaded, "00120062") != "YES" {
         return 22;
     }
 
