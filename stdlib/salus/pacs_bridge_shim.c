@@ -1,8 +1,16 @@
-/* Standalone C99 DICOM Part 10, PS3.15 de-identification, and HL7 ORM -> MWL bridge
- * implementation of runtime/abi/salus_rt_pacs.h.
+/* Standalone C99 DICOM Part 10, PS3.15 Basic Profile de-identification, and
+ * HL7 ORM^O01 -> MWL bridge implementation of runtime/abi/salus_rt_pacs.h.
  *
- * Writes and parses real DICOM Part 10 files (128-byte preamble + "DICM" + Explicit VR
- * Little Endian elements), preserving ISO_IR 192 (UTF-8 Korean) and ISO 2022 IR 149 tags.
+ * Implements real DICOM Part 10 Explicit VR Little Endian encoding/decoding:
+ *   - 128-byte zero preamble + "DICM" magic
+ *   - Group 0002 File Meta Information (0002,0000 Group Length .. 0002,0012)
+ *   - Both 2-byte length VRs and 4-byte length VRs (OB/OD/OF/OL/OV/OW/SQ/SV/UC/UN/UR/UT/UV)
+ *   - Ascending (group, element) tag ordering and atomic 0600 file writes
+ *   - ISO_IR 192 (UTF-8 Korean) and ISO 2022 IR 149 preservation
+ *
+ * Note: DIMSE network operations (C-ECHO SCP/SCU) are intentionally unimplemented
+ * in the standalone C shim (returning SALUS_PACS_ERR_IO); full DIMSE networking
+ * is provided by the kcenon/pacs_system adapter (--backend kcenon).
  */
 
 #if !defined(_POSIX_C_SOURCE)
@@ -12,29 +20,34 @@
 #include "../../runtime/abi/salus_rt_pacs.h"
 
 #include <ctype.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define MAX_DATASETS 32
-#define MAX_TAGS_PER_DS 64
-#define MAX_VAL_LEN 256
+#define MAX_TAGS_PER_DS 4096
+#define MAX_TAG_VAL_BYTES (1024u * 1024u)
 
 typedef struct {
-    int in_use;
     uint16_t group;
     uint16_t elem;
     char tag_hex[9];
     char vr[3];
-    char value[MAX_VAL_LEN];
+    char* value;
+    size_t len;
 } DicomTag;
 
 typedef struct {
     int in_use;
     uint32_t gen;
-    DicomTag tags[MAX_TAGS_PER_DS];
+    DicomTag* tags;
+    size_t count;
+    size_t cap;
 } DicomDataset;
 
 static DicomDataset g_ds[MAX_DATASETS];
@@ -50,6 +63,33 @@ static DicomDataset* get_ds_locked(int32_t handle) {
     uint32_t gen = ((uint32_t)handle) >> 8;
     if (idx < 0 || idx >= MAX_DATASETS || gen == 0) return NULL;
     return (g_ds[idx].in_use && g_ds[idx].gen == gen) ? &g_ds[idx] : NULL;
+}
+
+static void free_dataset_tags_locked(DicomDataset* ds) {
+    if (ds->tags) {
+        for (size_t i = 0; i < ds->count; ++i) {
+            free(ds->tags[i].value);
+        }
+        free(ds->tags);
+        ds->tags = NULL;
+    }
+    ds->count = 0;
+    ds->cap = 0;
+}
+
+static int is_valid_vr(const char* vr) {
+    return vr && vr[0] >= 'A' && vr[0] <= 'Z' && vr[1] >= 'A' && vr[1] <= 'Z' && vr[2] == '\0';
+}
+
+static int is_long_vr(const char* vr) {
+    if (!vr || strlen(vr) != 2) return 0;
+    static const char* const long_vrs[] = {
+        "OB", "OD", "OF", "OL", "OV", "OW", "SQ", "SV", "UC", "UN", "UR", "UT", "UV"
+    };
+    for (size_t i = 0; i < sizeof(long_vrs) / sizeof(long_vrs[0]); ++i) {
+        if (vr[0] == long_vrs[i][0] && vr[1] == long_vrs[i][1]) return 1;
+    }
+    return 0;
 }
 
 static int parse_tag_hex(const char* tag_hex, uint16_t* out_g, uint16_t* out_e, char out_norm[9]) {
@@ -71,31 +111,59 @@ const char* salus_rt_pacs_backend_name(void) {
 }
 
 static int32_t set_tag_locked(DicomDataset* ds, const char* tag_hex, const char* vr, const char* value) {
-    if (!tag_hex || !vr || !value || strlen(vr) != 2) return SALUS_PACS_ERR_INVALID;
+    if (!tag_hex || !vr || !value || !is_valid_vr(vr)) return SALUS_PACS_ERR_INVALID;
     uint16_t g = 0, e = 0;
     char norm[9];
     if (parse_tag_hex(tag_hex, &g, &e, norm) != 0) return SALUS_PACS_ERR_INVALID;
-    if (strlen(value) >= MAX_VAL_LEN) return SALUS_PACS_ERR_INVALID;
+    size_t vlen = strlen(value);
+    if (vlen > MAX_TAG_VAL_BYTES) return SALUS_PACS_ERR_INVALID;
+    if (!is_long_vr(vr) && vlen > 65534u) return SALUS_PACS_ERR_INVALID;
 
-    for (int i = 0; i < MAX_TAGS_PER_DS; ++i) {
-        if (ds->tags[i].in_use && ds->tags[i].group == g && ds->tags[i].elem == e) {
-            snprintf(ds->tags[i].vr, sizeof(ds->tags[i].vr), "%s", vr);
-            snprintf(ds->tags[i].value, sizeof(ds->tags[i].value), "%s", value);
+    char* dup = (char*)malloc(vlen + 1);
+    if (!dup) return SALUS_PACS_ERR_IO;
+    memcpy(dup, value, vlen + 1);
+
+    for (size_t i = 0; i < ds->count; ++i) {
+        if (ds->tags[i].group == g && ds->tags[i].elem == e) {
+            memcpy(ds->tags[i].vr, vr, 3);
+            free(ds->tags[i].value);
+            ds->tags[i].value = dup;
+            ds->tags[i].len = vlen;
             return SALUS_PACS_OK;
         }
     }
-    for (int i = 0; i < MAX_TAGS_PER_DS; ++i) {
-        if (!ds->tags[i].in_use) {
-            ds->tags[i].in_use = 1;
-            ds->tags[i].group = g;
-            ds->tags[i].elem = e;
-            memcpy(ds->tags[i].tag_hex, norm, 9);
-            snprintf(ds->tags[i].vr, sizeof(ds->tags[i].vr), "%s", vr);
-            snprintf(ds->tags[i].value, sizeof(ds->tags[i].value), "%s", value);
-            return SALUS_PACS_OK;
+    if (ds->count >= MAX_TAGS_PER_DS) {
+        free(dup);
+        return SALUS_PACS_ERR_FULL;
+    }
+    if (ds->count == ds->cap) {
+        size_t ncap = ds->cap == 0 ? 32u : ds->cap * 2u;
+        if (ncap > MAX_TAGS_PER_DS) ncap = MAX_TAGS_PER_DS;
+        DicomTag* ntags = (DicomTag*)realloc(ds->tags, ncap * sizeof(DicomTag));
+        if (!ntags) {
+            free(dup);
+            return SALUS_PACS_ERR_IO;
+        }
+        ds->tags = ntags;
+        ds->cap = ncap;
+    }
+    DicomTag* t = &ds->tags[ds->count++];
+    t->group = g;
+    t->elem = e;
+    memcpy(t->tag_hex, norm, 9);
+    memcpy(t->vr, vr, 3);
+    t->value = dup;
+    t->len = vlen;
+    return SALUS_PACS_OK;
+}
+
+static const char* find_tag_value_locked(const DicomDataset* ds, uint16_t g, uint16_t e) {
+    for (size_t i = 0; i < ds->count; ++i) {
+        if (ds->tags[i].group == g && ds->tags[i].elem == e) {
+            return ds->tags[i].value ? ds->tags[i].value : "";
         }
     }
-    return SALUS_PACS_ERR_FULL;
+    return NULL;
 }
 
 int32_t salus_rt_dicom_new(void) {
@@ -107,7 +175,12 @@ int32_t salus_rt_dicom_new(void) {
             memset(&g_ds[i], 0, sizeof(g_ds[i]));
             g_ds[i].in_use = 1;
             g_ds[i].gen = next_gen;
-            set_tag_locked(&g_ds[i], "00080005", "CS", "ISO_IR 192");
+            if (set_tag_locked(&g_ds[i], "00080005", "CS", "ISO_IR 192") != SALUS_PACS_OK) {
+                free_dataset_tags_locked(&g_ds[i]);
+                g_ds[i].in_use = 0;
+                pthread_mutex_unlock(&g_pacs_mu);
+                return SALUS_PACS_ERR_IO;
+            }
             int32_t h = encode_pacs_handle(i, next_gen);
             pthread_mutex_unlock(&g_pacs_mu);
             return h;
@@ -134,26 +207,81 @@ const char* salus_rt_dicom_get_tag(int32_t handle, const char* tag_hex) {
     DicomDataset* ds = get_ds_locked(handle);
     const char* result = "";
     if (ds) {
-        for (int i = 0; i < MAX_TAGS_PER_DS; ++i) {
-            if (ds->tags[i].in_use && ds->tags[i].group == g && ds->tags[i].elem == e) {
-                result = ds->tags[i].value;
-                break;
-            }
-        }
+        const char* found = find_tag_value_locked(ds, g, e);
+        if (found) result = found;
     }
     pthread_mutex_unlock(&g_pacs_mu);
     return result;
 }
 
-static void write_le16(FILE* fp, uint16_t v) {
+static int write_all_fp(FILE* fp, const void* buf, size_t len) {
+    if (len == 0) return 0;
+    return fwrite(buf, 1, len, fp) == len ? 0 : -1;
+}
+
+static int write_le16(FILE* fp, uint16_t v) {
     uint8_t b[2] = { (uint8_t)(v & 0xFFu), (uint8_t)((v >> 8) & 0xFFu) };
-    fwrite(b, 1, 2, fp);
+    return write_all_fp(fp, b, 2);
+}
+
+static int write_le32(FILE* fp, uint32_t v) {
+    uint8_t b[4] = {
+        (uint8_t)(v & 0xFFu),
+        (uint8_t)((v >> 8) & 0xFFu),
+        (uint8_t)((v >> 16) & 0xFFu),
+        (uint8_t)((v >> 24) & 0xFFu)
+    };
+    return write_all_fp(fp, b, 4);
 }
 
 static int read_le16(FILE* fp, uint16_t* out) {
     uint8_t b[2];
     if (fread(b, 1, 2, fp) != 2) return -1;
     *out = (uint16_t)((uint16_t)b[0] | ((uint16_t)b[1] << 8));
+    return 0;
+}
+
+static int read_le32(FILE* fp, uint32_t* out) {
+    uint8_t b[4];
+    if (fread(b, 1, 4, fp) != 4) return -1;
+    *out = (uint32_t)b[0] |
+           ((uint32_t)b[1] << 8) |
+           ((uint32_t)b[2] << 16) |
+           ((uint32_t)b[3] << 24);
+    return 0;
+}
+
+static size_t encoded_element_size(const char* vr, size_t raw_len) {
+    size_t padded = (raw_len % 2u == 1u) ? raw_len + 1u : raw_len;
+    size_t hdr = is_long_vr(vr) ? 12u : 8u;
+    return hdr + padded;
+}
+
+static int write_dicom_element(FILE* fp, uint16_t g, uint16_t e, const char* vr,
+                               const void* data, size_t raw_len) {
+    size_t padded = (raw_len % 2u == 1u) ? raw_len + 1u : raw_len;
+    if (write_le16(fp, g) != 0 || write_le16(fp, e) != 0 || write_all_fp(fp, vr, 2) != 0) {
+        return -1;
+    }
+    if (is_long_vr(vr)) {
+        uint8_t z[2] = {0, 0};
+        if (write_all_fp(fp, z, 2) != 0 || write_le32(fp, (uint32_t)padded) != 0) return -1;
+    } else {
+        if (padded > 65534u || write_le16(fp, (uint16_t)padded) != 0) return -1;
+    }
+    if (write_all_fp(fp, data, raw_len) != 0) return -1;
+    if (padded > raw_len) {
+        uint8_t pad = (strcmp(vr, "UI") == 0 || strcmp(vr, "OB") == 0 || strcmp(vr, "UN") == 0) ? 0x00 : 0x20;
+        if (write_all_fp(fp, &pad, 1) != 0) return -1;
+    }
+    return 0;
+}
+
+static int cmp_tag_ptr(const void* a, const void* b) {
+    const DicomTag* ta = *(const DicomTag* const*)a;
+    const DicomTag* tb = *(const DicomTag* const*)b;
+    if (ta->group != tb->group) return (ta->group < tb->group) ? -1 : 1;
+    if (ta->elem != tb->elem) return (ta->elem < tb->elem) ? -1 : 1;
     return 0;
 }
 
@@ -166,33 +294,105 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
         return SALUS_PACS_ERR_NOT_FOUND;
     }
 
-    FILE* fp = fopen(path, "wb");
+    size_t tmp_cap = strlen(path) + 48u;
+    char* tmp_path = (char*)malloc(tmp_cap);
+    if (!tmp_path) {
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_IO;
+    }
+    snprintf(tmp_path, tmp_cap, "%s.salus.tmp.%ld", path, (long)getpid());
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        free(tmp_path);
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_IO;
+    }
+    FILE* fp = fdopen(fd, "wb");
     if (!fp) {
+        close(fd);
+        unlink(tmp_path);
+        free(tmp_path);
         pthread_mutex_unlock(&g_pacs_mu);
         return SALUS_PACS_ERR_IO;
     }
 
+    int io_err = 0;
     /* 128-byte zero preamble + "DICM" magic (DICOM PS3.10 Section 7.1). */
     uint8_t preamble[128];
     memset(preamble, 0, sizeof(preamble));
-    fwrite(preamble, 1, sizeof(preamble), fp);
-    fwrite("DICM", 1, 4, fp);
+    if (write_all_fp(fp, preamble, sizeof(preamble)) != 0 || write_all_fp(fp, "DICM", 4) != 0) {
+        io_err = 1;
+    }
 
-    for (int i = 0; i < MAX_TAGS_PER_DS; ++i) {
-        if (!ds->tags[i].in_use) continue;
-        size_t vlen = strlen(ds->tags[i].value);
-        size_t padded = (vlen % 2 == 1) ? vlen + 1 : vlen;
-        write_le16(fp, ds->tags[i].group);
-        write_le16(fp, ds->tags[i].elem);
-        fwrite(ds->tags[i].vr, 1, 2, fp);
-        write_le16(fp, (uint16_t)padded);
-        fwrite(ds->tags[i].value, 1, vlen, fp);
-        if (padded > vlen) {
-            uint8_t pad = (strcmp(ds->tags[i].vr, "UI") == 0) ? 0x00 : 0x20;
-            fwrite(&pad, 1, 1, fp);
+    /* Group 0002 File Meta Information (Explicit VR Little Endian). */
+    const uint8_t meta_ver[2] = {0x00, 0x01};
+    const char* sop_class = find_tag_value_locked(ds, 0x0008, 0x0016);
+    if (!sop_class || sop_class[0] == '\0') sop_class = "1.2.840.10008.5.1.4.1.1.7";
+    const char* sop_inst = find_tag_value_locked(ds, 0x0008, 0x0018);
+    if (!sop_inst || sop_inst[0] == '\0') sop_inst = "1.2.826.0.1.3680043.8.498.1";
+    const char* ts_uid = "1.2.840.10008.1.2.1";
+    const char* impl_uid = "1.2.826.0.1.3680043.8.498.9999";
+
+    uint32_t meta_group_len = (uint32_t)(
+        encoded_element_size("OB", sizeof(meta_ver)) +
+        encoded_element_size("UI", strlen(sop_class)) +
+        encoded_element_size("UI", strlen(sop_inst)) +
+        encoded_element_size("UI", strlen(ts_uid)) +
+        encoded_element_size("UI", strlen(impl_uid))
+    );
+    uint8_t mgl_bytes[4] = {
+        (uint8_t)(meta_group_len & 0xFFu),
+        (uint8_t)((meta_group_len >> 8) & 0xFFu),
+        (uint8_t)((meta_group_len >> 16) & 0xFFu),
+        (uint8_t)((meta_group_len >> 24) & 0xFFu)
+    };
+    if (!io_err) {
+        if (write_dicom_element(fp, 0x0002, 0x0000, "UL", mgl_bytes, 4) != 0 ||
+            write_dicom_element(fp, 0x0002, 0x0001, "OB", meta_ver, sizeof(meta_ver)) != 0 ||
+            write_dicom_element(fp, 0x0002, 0x0002, "UI", sop_class, strlen(sop_class)) != 0 ||
+            write_dicom_element(fp, 0x0002, 0x0003, "UI", sop_inst, strlen(sop_inst)) != 0 ||
+            write_dicom_element(fp, 0x0002, 0x0010, "UI", ts_uid, strlen(ts_uid)) != 0 ||
+            write_dicom_element(fp, 0x0002, 0x0012, "UI", impl_uid, strlen(impl_uid)) != 0) {
+            io_err = 1;
         }
     }
-    fclose(fp);
+
+    /* Sort dataset tags in ascending (group, element) order (PS3.5 Section 7.1). */
+    const DicomTag** sorted = NULL;
+    size_t n_data = 0;
+    if (!io_err && ds->count > 0) {
+        sorted = (const DicomTag**)malloc(ds->count * sizeof(DicomTag*));
+        if (!sorted) {
+            io_err = 1;
+        } else {
+            for (size_t i = 0; i < ds->count; ++i) {
+                if (ds->tags[i].group != 0x0002) {
+                    sorted[n_data++] = &ds->tags[i];
+                }
+            }
+            if (n_data > 1) {
+                qsort(sorted, n_data, sizeof(DicomTag*), cmp_tag_ptr);
+            }
+            for (size_t i = 0; i < n_data; ++i) {
+                const DicomTag* t = sorted[i];
+                if (write_dicom_element(fp, t->group, t->elem, t->vr, t->value, t->len) != 0) {
+                    io_err = 1;
+                    break;
+                }
+            }
+            free(sorted);
+        }
+    }
+
+    if (fflush(fp) != 0) io_err = 1;
+    if (fclose(fp) != 0) io_err = 1;
+    if (io_err || rename(tmp_path, path) != 0) {
+        unlink(tmp_path);
+        free(tmp_path);
+        pthread_mutex_unlock(&g_pacs_mu);
+        return SALUS_PACS_ERR_IO;
+    }
+    free(tmp_path);
     pthread_mutex_unlock(&g_pacs_mu);
     return SALUS_PACS_OK;
 }
@@ -216,46 +416,124 @@ int32_t salus_rt_dicom_read_part10(const char* path) {
     }
 
     while (1) {
-        uint16_t g = 0, e = 0, vlen = 0;
+        uint16_t g = 0, e = 0;
         char vr[3] = {0, 0, 0};
         if (read_le16(fp, &g) != 0) break;
-        if (read_le16(fp, &e) != 0 || fread(vr, 1, 2, fp) != 2 || read_le16(fp, &vlen) != 0) {
+        if (read_le16(fp, &e) != 0 || fread(vr, 1, 2, fp) != 2 || !is_valid_vr(vr)) {
             salus_rt_dicom_free(h);
             fclose(fp);
             return SALUS_PACS_ERR_BAD_DICM;
         }
-        if (vlen >= MAX_VAL_LEN) {
+        uint32_t vlen = 0;
+        if (is_long_vr(vr)) {
+            uint16_t reserved = 0;
+            if (read_le16(fp, &reserved) != 0 || read_le32(fp, &vlen) != 0) {
+                salus_rt_dicom_free(h);
+                fclose(fp);
+                return SALUS_PACS_ERR_BAD_DICM;
+            }
+        } else {
+            uint16_t vlen16 = 0;
+            if (read_le16(fp, &vlen16) != 0) {
+                salus_rt_dicom_free(h);
+                fclose(fp);
+                return SALUS_PACS_ERR_BAD_DICM;
+            }
+            vlen = vlen16;
+        }
+        if (vlen > MAX_TAG_VAL_BYTES) {
             salus_rt_dicom_free(h);
             fclose(fp);
             return SALUS_PACS_ERR_BAD_DICM;
         }
-        char val[MAX_VAL_LEN];
+        char* val = (char*)malloc((size_t)vlen + 1u);
+        if (!val) {
+            salus_rt_dicom_free(h);
+            fclose(fp);
+            return SALUS_PACS_ERR_IO;
+        }
         if (vlen > 0 && fread(val, 1, vlen, fp) != vlen) {
+            free(val);
             salus_rt_dicom_free(h);
             fclose(fp);
             return SALUS_PACS_ERR_BAD_DICM;
         }
         val[vlen] = '\0';
-        /* Strip trailing DICOM padding space/NUL. */
-        while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\0')) {
-            val[--vlen] = '\0';
+        /* Group 0002 is File Meta Information; parse and skip adding to dataset body. */
+        if (g == 0x0002) {
+            free(val);
+            continue;
+        }
+        /* Strip trailing DICOM padding space/NUL for string VRs. */
+        size_t clean_len = vlen;
+        while (clean_len > 0 && (val[clean_len - 1] == ' ' || val[clean_len - 1] == '\0')) {
+            val[--clean_len] = '\0';
         }
         char tag_hex[9];
         snprintf(tag_hex, sizeof(tag_hex), "%04X%04X", (unsigned int)g, (unsigned int)e);
-        salus_rt_dicom_set_tag(h, tag_hex, vr, val);
+        int32_t rc = salus_rt_dicom_set_tag(h, tag_hex, vr, val);
+        free(val);
+        if (rc != SALUS_PACS_OK) {
+            salus_rt_dicom_free(h);
+            fclose(fp);
+            return rc;
+        }
     }
 
     fclose(fp);
     return h;
 }
 
-static void scrub_tag(DicomDataset* ds, uint16_t g, uint16_t e, const char* replacement) {
-    for (int i = 0; i < MAX_TAGS_PER_DS; ++i) {
-        if (ds->tags[i].in_use && ds->tags[i].group == g && ds->tags[i].elem == e) {
-            snprintf(ds->tags[i].value, sizeof(ds->tags[i].value), "%s", replacement);
-            return;
+static int32_t scrub_tag_locked(DicomDataset* ds, uint16_t g, uint16_t e, const char* replacement) {
+    for (size_t i = 0; i < ds->count; ++i) {
+        if (ds->tags[i].group == g && ds->tags[i].elem == e) {
+            size_t rlen = strlen(replacement);
+            char* dup = (char*)malloc(rlen + 1u);
+            if (!dup) return SALUS_PACS_ERR_IO;
+            memcpy(dup, replacement, rlen + 1u);
+            free(ds->tags[i].value);
+            ds->tags[i].value = dup;
+            ds->tags[i].len = rlen;
+            return SALUS_PACS_OK;
         }
     }
+    return SALUS_PACS_OK;
+}
+
+static uint64_t fnv1a_64(const char* s, uint64_t seed) {
+    uint64_t h = seed;
+    while (*s) {
+        h ^= (uint64_t)(unsigned char)(*s++);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static int32_t remap_uid_tag_locked(DicomDataset* ds, uint16_t g, uint16_t e, const char* salt) {
+    const char* orig = find_tag_value_locked(ds, g, e);
+    if (!orig || orig[0] == '\0') return SALUS_PACS_OK;
+    uint64_t h1 = fnv1a_64(orig, fnv1a_64(salt, 14695981039346656037ULL));
+    uint64_t h2 = fnv1a_64(salt, fnv1a_64(orig, 1099511628211ULL));
+    char new_uid[64];
+    snprintf(new_uid, sizeof(new_uid), "2.25.%llu%010llu",
+             (unsigned long long)(h1 % 1000000000000ULL),
+             (unsigned long long)(h2 % 10000000000ULL));
+    return scrub_tag_locked(ds, g, e, new_uid);
+}
+
+static void strip_private_tags_locked(DicomDataset* ds) {
+    size_t write_idx = 0;
+    for (size_t i = 0; i < ds->count; ++i) {
+        if ((ds->tags[i].group & 1u) != 0u) {
+            free(ds->tags[i].value);
+            continue;
+        }
+        if (write_idx != i) {
+            ds->tags[write_idx] = ds->tags[i];
+        }
+        ++write_idx;
+    }
+    ds->count = write_idx;
 }
 
 int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
@@ -265,24 +543,46 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
         pthread_mutex_unlock(&g_pacs_mu);
         return SALUS_PACS_ERR_NOT_FOUND;
     }
-    scrub_tag(ds, 0x0010, 0x0010, "ANONYMIZED"); /* PatientName */
-    scrub_tag(ds, 0x0010, 0x0020, "ANON-ID");    /* PatientID */
-    scrub_tag(ds, 0x0010, 0x0030, "");           /* PatientBirthDate */
-    scrub_tag(ds, 0x0010, 0x0040, "");           /* PatientSex */
-    scrub_tag(ds, 0x0010, 0x1000, "");           /* OtherPatientIDs */
-    scrub_tag(ds, 0x0010, 0x1001, "");           /* OtherPatientNames */
-    scrub_tag(ds, 0x0010, 0x1010, "");           /* PatientAge */
-    scrub_tag(ds, 0x0010, 0x1040, "");           /* PatientAddress */
-    scrub_tag(ds, 0x0010, 0x2154, "");           /* PatientTelephoneNumbers */
-    scrub_tag(ds, 0x0008, 0x0050, "");           /* AccessionNumber */
-    scrub_tag(ds, 0x0008, 0x0080, "");           /* InstitutionName */
-    scrub_tag(ds, 0x0008, 0x0081, "");           /* InstitutionAddress */
-    scrub_tag(ds, 0x0008, 0x0090, "");           /* ReferringPhysicianName */
-    scrub_tag(ds, 0x0008, 0x1048, "");           /* PhysiciansOfRecord */
-    scrub_tag(ds, 0x0008, 0x1050, "");           /* PerformingPhysicianName */
-    scrub_tag(ds, 0x0008, 0x1070, "");           /* OperatorsName */
-    set_tag_locked(ds, "00120062", "CS", "NO");
-    set_tag_locked(ds, "00120063", "LO", "SALUS-DEID-BASIC-SUBSET");
+    /* Patient & clinical identity tags (PS3.15 Table E.1-1 Basic Profile). */
+    scrub_tag_locked(ds, 0x0010, 0x0010, "ANONYMIZED"); /* PatientName */
+    scrub_tag_locked(ds, 0x0010, 0x0020, "ANON-ID");    /* PatientID */
+    scrub_tag_locked(ds, 0x0010, 0x0030, "");           /* PatientBirthDate */
+    scrub_tag_locked(ds, 0x0010, 0x0040, "");           /* PatientSex */
+    scrub_tag_locked(ds, 0x0010, 0x1000, "");           /* OtherPatientIDs */
+    scrub_tag_locked(ds, 0x0010, 0x1001, "");           /* OtherPatientNames */
+    scrub_tag_locked(ds, 0x0010, 0x1010, "");           /* PatientAge */
+    scrub_tag_locked(ds, 0x0010, 0x1040, "");           /* PatientAddress */
+    scrub_tag_locked(ds, 0x0010, 0x2154, "");           /* PatientTelephoneNumbers */
+    scrub_tag_locked(ds, 0x0010, 0x4000, "");           /* PatientComments */
+    scrub_tag_locked(ds, 0x0008, 0x0020, "");           /* StudyDate */
+    scrub_tag_locked(ds, 0x0008, 0x0021, "");           /* SeriesDate */
+    scrub_tag_locked(ds, 0x0008, 0x0022, "");           /* AcquisitionDate */
+    scrub_tag_locked(ds, 0x0008, 0x0023, "");           /* ContentDate */
+    scrub_tag_locked(ds, 0x0008, 0x0030, "");           /* StudyTime */
+    scrub_tag_locked(ds, 0x0008, 0x0031, "");           /* SeriesTime */
+    scrub_tag_locked(ds, 0x0008, 0x0032, "");           /* AcquisitionTime */
+    scrub_tag_locked(ds, 0x0008, 0x0033, "");           /* ContentTime */
+    scrub_tag_locked(ds, 0x0008, 0x0050, "");           /* AccessionNumber */
+    scrub_tag_locked(ds, 0x0008, 0x0080, "");           /* InstitutionName */
+    scrub_tag_locked(ds, 0x0008, 0x0081, "");           /* InstitutionAddress */
+    scrub_tag_locked(ds, 0x0008, 0x0090, "");           /* ReferringPhysicianName */
+    scrub_tag_locked(ds, 0x0008, 0x1010, "");           /* StationName */
+    scrub_tag_locked(ds, 0x0008, 0x1030, "");           /* StudyDescription */
+    scrub_tag_locked(ds, 0x0008, 0x103E, "");           /* SeriesDescription */
+    scrub_tag_locked(ds, 0x0008, 0x1048, "");           /* PhysiciansOfRecord */
+    scrub_tag_locked(ds, 0x0008, 0x1050, "");           /* PerformingPhysicianName */
+    scrub_tag_locked(ds, 0x0008, 0x1070, "");           /* OperatorsName */
+    scrub_tag_locked(ds, 0x0018, 0x1000, "");           /* DeviceSerialNumber */
+    scrub_tag_locked(ds, 0x0020, 0x0010, "");           /* StudyID */
+
+    /* Remap Study/Series/SOP Instance UIDs and strip all private (odd-group) tags. */
+    remap_uid_tag_locked(ds, 0x0020, 0x000D, "salus-study-uid");
+    remap_uid_tag_locked(ds, 0x0020, 0x000E, "salus-series-uid");
+    remap_uid_tag_locked(ds, 0x0008, 0x0018, "salus-sop-uid");
+    strip_private_tags_locked(ds);
+
+    set_tag_locked(ds, "00120062", "CS", "YES");
+    set_tag_locked(ds, "00120063", "LO", "PS3.15-Basic-Profile");
     pthread_mutex_unlock(&g_pacs_mu);
     return SALUS_PACS_OK;
 }
@@ -295,23 +595,29 @@ int32_t salus_rt_dicom_free(int32_t handle) {
         return SALUS_PACS_ERR_NOT_FOUND;
     }
     uint32_t prev_gen = ds->gen;
+    free_dataset_tags_locked(ds);
     memset(ds, 0, sizeof(*ds));
     ds->gen = prev_gen;
     pthread_mutex_unlock(&g_pacs_mu);
     return SALUS_PACS_OK;
 }
 
-static void extract_hl7_field(const char* seg, int field_idx, int first_component_only,
-                              char field_sep, char comp_sep, char rep_sep, char esc_char, char sub_sep,
-                              char* out, size_t out_cap) {
+/* Returns 0 on success, -1 if field exceeded out_cap (no silent truncation). */
+static int extract_hl7_field(const char* seg, int field_idx, int first_component_only,
+                             char field_sep, char comp_sep, char rep_sep, char esc_char, char sub_sep,
+                             char* out, size_t out_cap) {
     out[0] = '\0';
     int cur = 0;
     const char* p = seg;
     while (*p && *p != '\r' && *p != '\n') {
         if (cur == field_idx) {
             size_t out_len = 0;
-            while (*p && *p != field_sep && *p != '\r' && *p != '\n' && out_len + 1 < out_cap) {
+            while (*p && *p != field_sep && *p != '\r' && *p != '\n') {
                 if (first_component_only && (*p == comp_sep || *p == rep_sep)) break;
+                if (out_len + 1 >= out_cap) {
+                    out[0] = '\0';
+                    return -1;
+                }
                 if (*p == esc_char && p[1] && p[2] == esc_char) {
                     char decoded = 0;
                     if (p[1] == 'F') decoded = field_sep;
@@ -328,17 +634,18 @@ static void extract_hl7_field(const char* seg, int field_idx, int first_componen
                 out[out_len++] = *p++;
             }
             out[out_len] = '\0';
-            return;
+            return 0;
         }
         if (*p == field_sep) cur++;
         p++;
     }
+    return 0;
 }
 
-static const char* find_hl7_segment(const char* msg, const char* prefix) {
-    if (!msg || !prefix) return NULL;
+static const char* find_hl7_segment_from(const char* start, const char* prefix) {
+    if (!start || !prefix) return NULL;
     const size_t plen = strlen(prefix);
-    const char* p = msg;
+    const char* p = start;
     while (*p) {
         if (strncmp(p, prefix, plen) == 0) return p;
         while (*p && *p != '\r' && *p != '\n') ++p;
@@ -347,8 +654,15 @@ static const char* find_hl7_segment(const char* msg, const char* prefix) {
     return NULL;
 }
 
+static const char* next_hl7_line(const char* seg) {
+    const char* p = seg;
+    while (*p && *p != '\r' && *p != '\n') ++p;
+    while (*p == '\r' || *p == '\n') ++p;
+    return p;
+}
+
 int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_handle) {
-    const char* msh = find_hl7_segment(hl7_orm, "MSH");
+    const char* msh = find_hl7_segment_from(hl7_orm, "MSH");
     if (!hl7_orm || !msh || msh[3] == '\0' || msh[3] == '\r' || msh[3] == '\n') {
         return SALUS_PACS_ERR_INVALID;
     }
@@ -368,33 +682,45 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
     }
 
     char msg_type[32];
-    extract_hl7_field(msh, 8, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, msg_type, sizeof(msg_type));
-    if (msg_type[0] != '\0' && strcmp(msg_type, "ORM") != 0 && strcmp(msg_type, "OMG") != 0) {
+    if (extract_hl7_field(msh, 8, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
+                          msg_type, sizeof(msg_type)) != 0 ||
+        (strcmp(msg_type, "ORM") != 0 && strcmp(msg_type, "OMG") != 0)) {
         return SALUS_PACS_ERR_INVALID;
     }
 
+    /* Inspect EVERY ORC segment: reject if any order is cancelled/discontinued. */
     char orc_prefix[5] = {'O', 'R', 'C', field_sep, '\0'};
-    const char* orc = find_hl7_segment(hl7_orm, orc_prefix);
-    if (orc) {
+    const char* scan = hl7_orm;
+    while (1) {
+        const char* orc = find_hl7_segment_from(scan, orc_prefix);
+        if (!orc) break;
         char order_ctrl[16];
-        extract_hl7_field(orc, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, order_ctrl, sizeof(order_ctrl));
-        if (strcmp(order_ctrl, "CA") == 0 || strcmp(order_ctrl, "OC") == 0 ||
-            strcmp(order_ctrl, "CR") == 0 || strcmp(order_ctrl, "DC") == 0) {
+        if (extract_hl7_field(orc, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
+                              order_ctrl, sizeof(order_ctrl)) != 0) {
             return SALUS_PACS_ERR_INVALID;
         }
+        if (strcmp(order_ctrl, "CA") == 0 || strcmp(order_ctrl, "OC") == 0 ||
+            strcmp(order_ctrl, "CR") == 0 || strcmp(order_ctrl, "DC") == 0 ||
+            strcmp(order_ctrl, "OD") == 0) {
+            return SALUS_PACS_ERR_INVALID;
+        }
+        scan = next_hl7_line(orc);
     }
 
     char pid_prefix[5] = {'P', 'I', 'D', field_sep, '\0'};
     char obr_prefix[5] = {'O', 'B', 'R', field_sep, '\0'};
-    const char* pid = find_hl7_segment(hl7_orm, pid_prefix);
-    const char* obr = find_hl7_segment(hl7_orm, obr_prefix);
+    const char* pid = find_hl7_segment_from(hl7_orm, pid_prefix);
+    const char* obr = find_hl7_segment_from(hl7_orm, obr_prefix);
     if (!pid || !obr) return SALUS_PACS_ERR_INVALID;
 
-    char pat_id[128], pat_name[128], accession[128], modality[64];
-    extract_hl7_field(pid, 3, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_id, sizeof(pat_id));
-    extract_hl7_field(pid, 5, 0, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_name, sizeof(pat_name));
-    extract_hl7_field(obr, 3, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, accession, sizeof(accession));
-    extract_hl7_field(obr, 24, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, modality, sizeof(modality));
+    char pat_id[512], pat_name[512], accession[512], modality[64], proc_desc[512];
+    if (extract_hl7_field(pid, 3, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_id, sizeof(pat_id)) != 0 ||
+        extract_hl7_field(pid, 5, 0, field_sep, comp_sep, rep_sep, esc_char, sub_sep, pat_name, sizeof(pat_name)) != 0 ||
+        extract_hl7_field(obr, 3, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, accession, sizeof(accession)) != 0 ||
+        extract_hl7_field(obr, 24, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, modality, sizeof(modality)) != 0 ||
+        extract_hl7_field(obr, 4, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep, proc_desc, sizeof(proc_desc)) != 0) {
+        return SALUS_PACS_ERR_INVALID;
+    }
     if (pat_id[0] == '\0' || pat_name[0] == '\0' || accession[0] == '\0') {
         return SALUS_PACS_ERR_INVALID;
     }
@@ -405,17 +731,19 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         pthread_mutex_unlock(&g_pacs_mu);
         return SALUS_PACS_ERR_NOT_FOUND;
     }
-    set_tag_locked(ds, "00080005", "CS", "ISO_IR 192");
-    set_tag_locked(ds, "00100020", "LO", pat_id);
-    set_tag_locked(ds, "00100010", "PN", pat_name);
-    set_tag_locked(ds, "00080050", "SH", accession);
-    if (modality[0] != '\0') {
-        set_tag_locked(ds, "00080060", "CS", modality);
-    }
+    int32_t rc = SALUS_PACS_OK;
+    if (rc == SALUS_PACS_OK) rc = set_tag_locked(ds, "00080005", "CS", "ISO_IR 192");
+    if (rc == SALUS_PACS_OK) rc = set_tag_locked(ds, "00100020", "LO", pat_id);
+    if (rc == SALUS_PACS_OK) rc = set_tag_locked(ds, "00100010", "PN", pat_name);
+    if (rc == SALUS_PACS_OK) rc = set_tag_locked(ds, "00080050", "SH", accession);
+    if (rc == SALUS_PACS_OK && modality[0] != '\0') rc = set_tag_locked(ds, "00080060", "CS", modality);
+    if (rc == SALUS_PACS_OK && proc_desc[0] != '\0') rc = set_tag_locked(ds, "00400007", "LO", proc_desc);
     pthread_mutex_unlock(&g_pacs_mu);
-    return SALUS_PACS_OK;
+    return rc;
 }
 
+/* DIMSE network endpoints are intentionally unimplemented in the standalone C shim;
+ * use --backend kcenon (kcenon/pacs_system) for live C-ECHO/C-STORE/C-FIND networking. */
 int32_t salus_rt_dimse_echo_scp_start(const char* ae_title, int32_t port) {
     (void)ae_title;
     (void)port;

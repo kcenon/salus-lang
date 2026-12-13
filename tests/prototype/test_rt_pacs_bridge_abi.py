@@ -55,7 +55,13 @@ export fn main() -> i32 {
     if dicom::get_tag(ds, "00080050") != "ACC-2026-01" { return 16; }
     if dicom::get_tag(ds, "00080060") != "CT" { return 17; }
 
-    // 2. Write real DICOM Part 10 file and read it back from disk.
+    // 2. Add a 4-byte length VR (UT > 256B), StudyDate, StudyInstanceUID, and private tag,
+    //    then write real DICOM Part 10 file (with Group 0002 File Meta + sorted tags) and read back.
+    if dicom::set_tag(ds, "00080020", "DA", "20261213") != 0 { return 42; }
+    if dicom::set_tag(ds, "0020000D", "UI", "1.2.840.10008.99.1") != 0 { return 43; }
+    if dicom::set_tag(ds, "00090010", "LO", "PRIVATE-CREATOR-PHI") != 0 { return 44; }
+    let long_note: str = "Clinical narrative text exceeding legacy 256-byte limit: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    if dicom::set_tag(ds, "0040A160", "UT", long_note) != 0 { return 45; }
     if dicom::write_part10(ds, dcm_path) != 0 { return 18; }
     if dicom::free_dataset(ds) != 0 { return 19; }
 
@@ -63,15 +69,29 @@ export fn main() -> i32 {
     if ds2 < 1 { return 20; }
     if dicom::get_tag(ds2, "00100010") != "홍길동^Hong" { return 21; }
     if dicom::get_tag(ds2, "00080050") != "ACC-2026-01" { return 22; }
+    if dicom::get_tag(ds2, "0040A160") != long_note { return 46; }
 
-    // 3. PS3.15 Basic Profile subset de-identification must scrub PHI tags including OtherPatientIDs.
+    // 3. PS3.15 Basic Profile de-identification must scrub PHI, dates, remap UIDs, and strip private tags.
     if dicom::set_tag(ds2, "00101000", "LO", "ALT-PAT-999") != 0 { return 29; }
     if dicom::deidentify_ps315(ds2) != 0 { return 23; }
     if dicom::get_tag(ds2, "00100010") != "ANONYMIZED" { return 24; }
     if dicom::get_tag(ds2, "00100020") != "ANON-ID" { return 25; }
     if dicom::get_tag(ds2, "00101000") != "" { return 30; }
-    if dicom::get_tag(ds2, "00120062") != "NO" { return 26; }
+    if dicom::get_tag(ds2, "00080020") != "" { return 47; }
+    if dicom::get_tag(ds2, "00090010") != "" { return 48; }
+    let remapped_uid: str = dicom::get_tag(ds2, "0020000D");
+    if remapped_uid == "" || remapped_uid == "1.2.840.10008.99.1" { return 49; }
+    if dicom::get_tag(ds2, "00120062") != "YES" { return 26; }
     if dicom::free_dataset(ds2) != 0 { return 27; }
+
+    // 3d. HL7 multi-ORC cancel guard & empty MSH-9 rejection.
+    let ds4: i32 = dicom::new_dataset();
+    if ds4 < 1 { return 50; }
+    let multi_orc_cancel: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M2|P|2.5\\rPID|1||P1||Kim^A\\rORC|NW|O1\\rORC|CA|O2\\rOBR|1||ACC-2|CT";
+    if dicom::bridge_hl7_orm_to_mwl(multi_orc_cancel, ds4) == 0 { return 51; }
+    let empty_msh9: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211|||M3|P|2.5\\rPID|1||P1||Kim^A\\rOBR|1||ACC-3|CT";
+    if dicom::bridge_hl7_orm_to_mwl(empty_msh9, ds4) == 0 { return 52; }
+    if dicom::free_dataset(ds4) != 0 { return 53; }
 
     // 3b. C5 regression (#241) & Q4 HL7 component extraction + no fabricated modality:
     // MSH-3 containing "RAPID|" must NOT spoof PID|; PID-3 "12345^^^HOSP^MR" -> "12345"; missing OBR-24 -> "".
@@ -129,11 +149,19 @@ class TestRtPacsBridgeAbi(unittest.TestCase):
             run = subprocess.run([str(out), str(dcm_file), str(bad_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"pacs run failed rc={run.returncode}: {run.stderr}")
 
-            # Independently verify DICOM Part 10 binary layout (128-byte zero preamble + 'DICM').
+            # Independently verify DICOM Part 10 binary layout (128-byte zero preamble + 'DICM' + Group 0002 File Meta).
+            import struct
             raw = dcm_file.read_bytes()
             self.assertGreater(len(raw), 132)
             self.assertEqual(raw[:128], b"\x00" * 128)
             self.assertEqual(raw[128:132], b"DICM")
+            # First element must be (0002,0000) UL Group Length
+            g0, e0 = struct.unpack_from("<HH", raw, 132)
+            self.assertEqual((g0, e0), (0x0002, 0x0000))
+            self.assertEqual(raw[136:138], b"UL")
+            self.assertIn(b"1.2.840.10008.1.2.1", raw)
+            if os.name == "posix":
+                self.assertEqual(dcm_file.stat().st_mode & 0o777, 0o600)
 
     def test_kcenon_pacs_bridge_adapter_guarded_syntax(self):
         cxx = find_cxx()
