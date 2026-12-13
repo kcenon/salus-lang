@@ -89,7 +89,7 @@ jobs:
             fi
           )
 
-      - name: Generate CycloneDX SBOM, provenance, and Ed25519 release signature
+      - name: Generate CycloneDX SBOM, provenance, and ECDSA P-256 release signature
         env:
           ARTIFACT_NAME: ${{ matrix.artifact }}
           SOURCE_COMMIT: ${{ github.sha }}
