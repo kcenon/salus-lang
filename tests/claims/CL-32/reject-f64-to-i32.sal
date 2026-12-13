@@ -1,0 +1,9 @@
+module cl32_reject_f64_to_i32;
+// claim: CL-32
+// rule: f64에서 i32로의 as는 소수부와 범위를 잃을 수 있다
+
+fn main() {
+    let ratio: f64 = 2.5;
+    let result = ratio as i32; // reject: E_TYPE
+    io::println(result == result);
+}

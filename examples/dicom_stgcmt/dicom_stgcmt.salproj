@@ -1,0 +1,8 @@
+// DICOM Storage Commitment Push Model (SOP Class 1.2.840.10008.1.20.1) 예제 프로젝트다.
+// N-ACTION 요청, fsync 영속 확인 기반 인스턴스별 판정, N-EVENT-REPORT 응답 지연·부분 실패·재시작 복구,
+// 그리고 모달리티 로컬 사본 삭제 허용 게이트를 세 실행기(AST, MIR, LLVM 네이티브)에서 검증한다.
+// 실행: compiler/prototype/build/salus run examples/dicom_stgcmt/main.sal
+// 검증: compiler/prototype/build/salus verify examples/dicom_stgcmt/dicom_stgcmt.salproj
+entry "main.sal";                                // 시작 소스이자 stgcmt.* 모듈의 뿌리다.
+checks ".";                                      // stgcmt/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "dicom_stgcmt.requirements.txt";    // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.

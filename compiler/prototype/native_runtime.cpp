@@ -1,0 +1,71 @@
+#include "duration.hpp"
+#include "native_record.hpp"
+#include "scalar_io.hpp"
+
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <string_view>
+
+// 정수/부동소수점 연산, 제어 흐름, 호출은 생성된 LLVM 모듈에 있다.
+// 이 호스트 호출은 바이트 문자열, I/O, 프로세스 종료를 처리한다.
+extern "C" {
+
+std::int32_t salus_duration_from_secs(double seconds, std::int64_t* nanos) {
+    return static_cast<std::int32_t>(salus::round_duration_seconds(seconds, *nanos));
+}
+
+void salus_write_i32(std::int32_t n) { std::cout << std::to_string(n) << '\n'; }
+void salus_write_i32_quantity(std::int32_t n, const char* unit, std::int64_t size) {
+    std::cout << std::to_string(n) << ' ';
+    std::cout.write(unit, size).put('\n');
+}
+void salus_write_u32(std::uint32_t n) { std::cout << std::to_string(n) << '\n'; }
+void salus_write_u64(std::uint64_t n) { std::cout << std::to_string(n) << '\n'; }
+void salus_write_i64(std::int64_t n) { std::cout << std::to_string(n) << '\n'; }
+void salus_write_i64_quantity(std::int64_t n, const char* unit, std::int64_t size) {
+    std::cout << std::to_string(n) << ' ';
+    std::cout.write(unit, size).put('\n');
+}
+void salus_write_f32(float n, const char* unit, std::int64_t size) {
+    std::cout << salus::format_float32(n);
+    if (size) std::cout.put(' ').write(unit, size);
+    std::cout.put('\n');
+}
+void salus_write_f64(double n) { std::cout << salus::format_number(n) << '\n'; }
+void salus_write_quantity(double n, const char* unit, std::int64_t size) {
+    std::cout << salus::format_number(n) << ' ';
+    std::cout.write(unit, size).put('\n');
+}
+void salus_write_bool(std::int32_t yes) { std::cout << (yes ? "true\n" : "false\n"); }
+void salus_write_point(double x, double y, double z, const char* name, std::int64_t size) {
+    std::cout << salus::format_point(std::string_view(name, size), {x, y, z}) << '\n';
+}
+void salus_write_text(const char* text, std::int64_t size) {
+    std::cout.write(text, size).put('\n');
+}
+
+std::int32_t salus_text_equal(const char* a, std::int64_t an, const char* b, std::int64_t bn) {
+    return std::string_view(a, an) == std::string_view(b, bn);
+}
+
+void salus_audit(const char* text, std::int64_t size) {
+    std::cout.flush();
+    std::cerr << salus::audit_line(std::string_view(text, size));
+}
+
+// 생성된 코드에서 받은 파일·행·열을 사용해 인터프리터와 같은 위치에 실행 오류를 보고한다.
+void salus_report_error(const char* source, std::int32_t line, std::int32_t col, const char* message) {
+    std::cout.flush();
+    std::cerr << source << ':' << line << ':' << col << ": [E_RUNTIME] " << message << '\n';
+}
+
+// 되감기 없는 모듈의 패닉은 여기서 곧바로 끝난다. 기록 중이면 원래 진단보다 먼저 그 위치로 게시한다.
+[[noreturn]] void salus_fail(const char* source, std::int32_t line, std::int32_t col, const char* message) {
+    salus::native::record_terminal_panic(source, line, col);
+    salus_report_error(source, line, col, message);
+    salus::native::record_terminal_note();
+    std::exit(1);
+}
+
+} // extern "C"

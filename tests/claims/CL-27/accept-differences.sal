@@ -1,0 +1,29 @@
+module cl27_accept_differences;
+// claim: CL-27
+// rule: 점 − 점 = 차이(7 − 4 = 3 K, 68 − 50 = 18 [degR]), 점 ± 차이 = 점(4 + 3 = 7 Cel, 68 − 18 = 50 [degF]), 차이끼리의 합(2 + 3 = 5 K), 차이의 변화율(3 K ÷ 2 s = 1.5 K/s), 점의 명시 환산(100 Cel = 212 [degF]), 절대 온도임을 밝힌 변환(273.15 K = 0 Cel)
+// out: true
+// out: true
+// out: true
+// out: true
+// out: true
+// out: true
+// out: true
+// out: true
+
+fn main() {
+    let start = 4.0[Cel];
+    let end = 7.0[Cel];
+    let change: f64[K] = end - start;
+    io::println(change == 3.0[K]);
+    io::println(start + change == end);
+    let warm = 68.0[[degF]];
+    let cool = 50.0[[degF]];
+    let drop: f64[[degR]] = warm - cool;
+    io::println(drop == 18.0[[degR]]);
+    io::println(warm - drop == cool);
+    io::println(2.0[K] + 3.0[K] == 5.0[K]);
+    let rate: f64[K/s] = change / 2.0[s];
+    io::println(rate == 1.5[K/s]);
+    io::println(100.0[Cel] as f64[[degF]] == 212.0[[degF]]);
+    io::println(Cel::from_absolute(273.15[K]) == 0.0[Cel]);
+}

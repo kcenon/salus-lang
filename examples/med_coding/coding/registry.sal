@@ -1,0 +1,42 @@
+// 임상 용어 게이트웨이 감사 및 보고 모듈(coding.registry):
+// 용어 코드 검증 결과와 위험 등급을 결합해 승인/거부 판정을 내리고
+// trace::audit으로 규제 감사 로그를 남긴다.
+module coding.registry;
+
+import coding.validator;
+import coding.protocol;
+
+// 검사·진단·시술 코드 3종과 처방 번호를 모두 검증해 통과 건수를 반환하고 감사 로그를 남긴다.
+#[req("REQ-COD-AUDIT")]
+#[risk_control("RC-COD-AUDIT", hazard = "HAZ-COD-UNAUDITED-CODE")]
+export fn audit_bundle(order_id: str, loinc_raw: str, snomed_raw: str, kcd9_raw: str) -> i32 {
+    var passed: i32 = 0;
+    if validator::is_valid_order_id(order_id) {
+        passed = passed + 1;
+    }
+    if validator::is_valid_loinc(loinc_raw) {
+        passed = passed + 1;
+    }
+    if validator::is_valid_snomed(snomed_raw) {
+        passed = passed + 1;
+    }
+    if validator::is_valid_kcd9(kcd9_raw) {
+        passed = passed + 1;
+    }
+    let status = if passed == 4 {
+        "ACCEPTED"
+    } else {
+        "REJECTED"
+    };
+    trace::audit(f"coding-bundle order={order_id} passed={passed}/4 status={status}");
+    passed
+}
+
+// 총 위험 가중치로부터 한 줄 감사 요약을 만든다.
+#[req("REQ-COD-AUDIT")]
+export fn build_summary(total_weight: i32) -> str
+pre(total_weight >= 0)
+{
+    let tier = protocol::risk_tier(total_weight);
+    f"total-risk={total_weight} tier={tier}"
+}

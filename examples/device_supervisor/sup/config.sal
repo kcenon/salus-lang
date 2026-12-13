@@ -1,0 +1,55 @@
+// 감시자 설정 모듈(sup.config):
+// 의료기기 감시 정책(최대 재시작 횟수, 시간 창, 장치 ID)을 정의하고
+// Arc<SupervisorConfig>로 감싸 여러 작업자·재시작 회차에서 읽기 전용으로 공유한다.
+module sup.config;
+
+// 감시 정책 설정이다. 불변 값으로 Arc에 담아 공유한다.
+// Arc<T>는 내부 타입의 &self 메서드를 통해 필드를 안전하게 읽기 전용으로 노출한다.
+export struct SupervisorConfig {
+    device_id: i32; // 감시 대상 장치 번호(양수)
+    max_restarts: i32; // 시간 창 안에서 허용하는 최대 재시작 횟수(0 이상)
+    window_ticks: i32; // 재시작 빈도를 집계하는 가상 시간 창 길이(1 이상)
+
+    fn get_device_id(&self) -> i32 {
+        self.device_id
+    }
+    fn get_max_restarts(&self) -> i32 {
+        self.max_restarts
+    }
+    fn get_window_ticks(&self) -> i32 {
+        self.window_ticks
+    }
+}
+
+// 계약(pre/post)으로 유효한 감시 정책만 생성하도록 보장하고 Arc로 감싼다.
+// 요구사항 REQ-SUP-CONFIG에 연결된다.
+#[req("REQ-SUP-CONFIG")]
+export fn make_config(device_id: i32, max_restarts: i32, window_ticks: i32) -> Arc<SupervisorConfig>
+pre(device_id > 0)
+pre(max_restarts >= 0)
+pre(window_ticks > 0)
+{
+    Arc::new(SupervisorConfig {
+        device_id,
+        max_restarts,
+        window_ticks,
+    })
+}
+
+// Arc에서 장치 번호를 읽는 읽기 전용 헬퍼다.
+#[req("REQ-SUP-CONFIG")]
+export fn config_device_id(cfg: &Arc<SupervisorConfig>) -> i32 {
+    cfg.get_device_id()
+}
+
+// Arc에서 최대 재시작 한도를 읽는다.
+#[req("REQ-SUP-CONFIG")]
+export fn config_max_restarts(cfg: &Arc<SupervisorConfig>) -> i32 {
+    cfg.get_max_restarts()
+}
+
+// Arc에서 시간 창 길이를 읽는다.
+#[req("REQ-SUP-CONFIG")]
+export fn config_window_ticks(cfg: &Arc<SupervisorConfig>) -> i32 {
+    cfg.get_window_ticks()
+}

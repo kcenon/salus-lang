@@ -1,0 +1,47 @@
+// 패닉으로 되감는 중에 소멸자가 다시 실패하는 이중 패닉이 실행과 그 기록에 어떻게 남는지 보여 준다.
+// 야간 교대의 환자 줄 수로 Shift를 만들고, 환자가 없으면 main의 단언이 실패한다(첫 패닉).
+// 되감기에서 night의 소멸자가 환자 수 0으로 나누면(두 번째 패닉) 프로세스는 그 자리에서 멈춘다.
+// 남은 정리(day의 소멸자)는 실행하지 않으며, 진단·기록에는 두 번째 위치만 한 번 남는다. 종료 코드는 1이다.
+//
+// 저장소 루트에서 실행한다. WORK는 새 mktemp -d 디렉터리다.
+//   compiler/prototype/build/salus build -o "$WORK/shift" examples/cleanup_panic.sal
+//   printf 'bed 1\nbed 2\n' | "$WORK/shift" 2>&1
+// 위 명령은 night patients 2 뒤에 audit:close night, audit:night checks per patient 6, audit:close day,
+// audit:day checks per patient 4를 차례로 쓰고 종료 코드 0이다(나중에 만든 night부터 해제한다).
+//   "$WORK/shift" --record "$WORK/shift.salrec" < /dev/null
+// 빈 입력에서는 night patients 0, audit:close night 뒤에
+// examples/cleanup_panic.sal:25:30: [E_RUNTIME] double panic while unwinding: i32 division by zero, 종료 코드 1이다.
+// 사용법: docs/usage.md의 "반환값과 패닉을 기록하고 재생하기" 절
+module cleanup_panic;
+
+// 교대 근무 동안 열어 둔 기록 묶음이다. 닫을 때 감사 스트림에 닫힘과 환자 1명당 확인 횟수를 남긴다.
+// 소멸자는 스코프를 벗어날 때와 패닉으로 되감을 때 실행된다(이중 패닉으로 멈춘 뒤의 남은 소멸자는 실행하지 않는다). 그래서 소멸자 안의 계산이 실패할 수 있으면
+// 첫 패닉의 정리 도중에 두 번째 패닉이 난다. 소멸자에는 실패할 수 있는 연산을 두지 않는 것이 안전하다.
+struct Shift {
+    label: str;
+    patients: i32;
+    ~Shift() {
+        trace::audit(f"close {self.label}");
+        let per_patient = 12 / self.patients; // 환자 0명이면 여기서 i32 division by zero다(이 파일의 25행 30열).
+        trace::audit(f"{self.label} checks per patient {per_patient}");
+    }
+}
+
+// 입력의 줄 수를 센다. io::read_line()은 EOF에서 빈 문자열을 돌려주며, 빈 줄("\n")도 한 명으로 센다.
+fn count_patients() -> i32 {
+    var n: i32 = 0;
+    while io::read_line() != "" {
+        n += 1;
+    }
+    n
+}
+
+fn main() {
+    let day = Shift { label: "day", patients: 3 };
+    let night = Shift { label: "night", patients: count_patients() };
+    io::println(f"night patients {night.patients}");
+    // 첫 패닉이다. 이 단언을 지우면 빈 입력에서 night의 소멸자가 정상 해제 중에 처음 실패하므로 이중 패닉이 아니다.
+    // 그때는 되감기가 이어져 audit:close day와 audit:day checks per patient 4까지 쓰고 25행 30열의
+    // i32 division by zero(종료 코드 1)로 끝난다.
+    assert(night.patients >= 1);
+}

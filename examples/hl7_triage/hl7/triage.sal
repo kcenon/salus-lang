@@ -1,0 +1,41 @@
+// HL7 메시지의 중증도 우선순위 분류, 병렬 CPU 잡 커널, 그리고 ACK SLA 예산 검사 모듈이다.
+module hl7.triage;
+
+// ACK 응답 목표 상한: 250 ms를 Duration(i64[ns]) 상수로 정의한다.
+export const ACK_SLA_BUDGET: Duration = 250[ms];
+
+// 중증도 문자열을 병렬 CPU 잡 우선순위(task::Priority)로 매핑한다.
+#[req("REQ-HL7-DISPATCH")]
+export fn priority_for(severity: str) -> task::Priority {
+    match severity {
+        "STAT" => task::Priority::High,
+        "ROUTINE" => task::Priority::Low,
+        _ => task::Priority::Normal,
+    }
+}
+
+// 병렬 CPU 잡으로 실행되는 순수 동기 커널이다(입출력·태스크 효과 없음).
+// 이벤트 종류와 중증도를 조합해 트리아지 가중치 점수를 계산한다.
+#[req("REQ-HL7-DISPATCH")]
+export fn triage_weight(event_type: str, severity: str) -> i32 {
+    let base: i32 = match event_type {
+        "ADT_A01" => 20,
+        "ORU_R01" => 30,
+        _ => 10,
+    };
+    let boost: i32 = match severity {
+        "STAT" => 50,
+        "URGENT" => 25,
+        _ => 0,
+    };
+    base + boost
+}
+
+// 관측된 ACK 지연 시간(Duration = i64[ns])이 250 ms SLA 예산 이내인지 판정한다.
+#[req("REQ-HL7-SLA")]
+#[risk_control("RC-HL7-SLA", hazard = "HZ-HL7-LATE-ACK")]
+export fn meets_ack_sla(elapsed: Duration) -> bool
+pre(elapsed >= 0[ns])
+{
+    elapsed <= ACK_SLA_BUDGET
+}

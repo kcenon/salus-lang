@@ -1,0 +1,286 @@
+# Concurrency
+
+> **Language**: **English** | [한국어](concurrency.ko.md)
+
+Concurrency in Salus is built around **scoped tasks**. A task cannot outlive the scope that created it, and a scope does not finish until all work started inside it has completed. The prototype makes this execution **deterministic**: given the same source, input, and schedule, it always runs in the exact same order, making order-dependent bugs findable and reproducibly debuggable.
+
+| Goal | Construct |
+|---|---|
+| Run waiting work (channels, timers) concurrently | `s.spawn(async_fn_call)` |
+| Run independent computations across multiple CPUs | `s.spawn_parallel(fn_call, priority)` |
+| Exchange values between tasks | `Channel<i32>` |
+| Cancel work if a deadline passes | `task::timeout_at(tick, …)` |
+| Share an integer across tasks | `AtomicI32` |
+| Process arriving items one by one | `for await item in producer` |
+| Deferred work that owns its values (for server callbacks; rarely useful today) | `async move { … }` |
+| Share a single value across multiple owners | `Arc<T>` |
+
+## Tasks and Channels
+
+```salus
+module relay;
+
+async fn produce(ch: Channel<i32>, value: i32) {
+    ch.send(value).await;               // 버퍼가 가득 차면 여기서 기다린다
+}
+
+async fn main() {
+    let ch = channel::bounded(1);       // 한 칸짜리 버퍼
+    task::scope(async |s| {
+        s.spawn(produce(ch, 7));
+        let received = ch.recv().await; // 값이 올 때까지 기다린다
+        io::println(received);
+    }).await;                           // 스코프 안의 태스크가 모두 끝나야 지나간다
+}
+```
+
+```text
+7
+```
+
+- Functions that can wait are declared with `async fn`, and suspension points are marked with `.await`. Call sites make it visible where execution may yield to another task.
+- Spawn tasks with `s.spawn(…)` inside `task::scope(async |s| { … }).await`.
+- Channels currently carry `i32` values (`Channel<i32>`). Sending another type produces `E_TYPE`.
+- If no runnable task remains to wake waiting tasks (deadlock), the runtime reports `E_RUNTIME`.
+
+## Async Iteration
+
+`for await` awaits the producer's `async fn next(&self) -> Option<T>` in turn, runs the loop body for each `Some` item, and ends on `None`.
+
+```salus
+module feed;
+
+struct Ticks {
+    start: i32;
+    limit: i32;
+
+    async fn next(&self) -> Option<i32> {
+        let now = time::now();
+        let n = now - self.start;
+        time::sleep_until(now + 1).await;       // 다음 항목이 준비될 때까지 기다린다
+        if n == self.limit { None } else { Some(n) }
+    }
+}
+
+async fn main() {
+    var total: i32 = 0;
+    for await n in (Ticks { start: time::now(), limit: 3 }) {
+        total += n;
+        io::println(n);
+    }
+    io::println(f"total {total} at tick {time::now()}");
+}
+```
+
+```text
+0
+1
+2
+total 3 at tick 4
+```
+
+- The producer expression is evaluated once and dropped when iteration ends. Wrap a struct literal in parentheses when writing it directly, as in the example above.
+- The loop waits for the next item only after the current item's body finishes; items are not processed concurrently.
+- If an item is a `Result`, handle it inside the body with `?` or a pattern. `break`, `continue`, and `return` are also supported.
+- You can destructure items directly with tuple patterns such as `(item, n)`.
+
+## Owned Futures
+
+**This feature has few practical uses today.** Owned futures are designed for server architectures where a server invokes a handler per message and executes the returned future later. If that future borrowed outer values, those references would dangle once the handler returned, so the future must own its values. The MLLP server example in the design uses this pattern ([05 §5.2](../05-network-hl7.md#52-hl7-v2)). However, callback-registering server APIs (`std.net`, `med.hl7`) do not exist yet, and `s.spawn(…)` does not accept owned futures. Right now, all you can do is store a future in a local variable and await it in the same function, which produces the same result as calling and immediately awaiting an `async fn`. To run work concurrently, use [Tasks and Channels](#tasks-and-channels) above.
+
+`let pending = async move { time::sleep_until(3).await; value };` captures only the outer bindings used by its body. Owned values are moved when the block is created, and copyable values are copied at that point. The body starts running when `pending.await` executes. A future can be awaited only once. Discarding an unstarted future with `let _ = pending;` only drops its captures. Inside the body, `return` and `?` return from that future.
+
+Each `async move` block has a unique inferred type. You can store it in a local, pass it to a type-inferred closure, or return it from a synchronous `move` closure. Borrowed references cannot be captured. `s.spawn(…)` continues to take a direct async function call. [Ownership, cancellation, and source comparison](../prereg/p1a-doc-typecheck.md#owned-async-move-futures)
+
+## Shared Ownership Handles
+
+`Arc::new(value)` moves a value into a shared box. `handle.clone()` creates a separate owning handle pointing to the same box. `let moved = handle` moves a single handle, and the payload is destroyed once when the last handle is dropped. The type argument of `Arc<T>` preserves the value's nominal type.
+
+You can call `&self` methods of the payload through a handle. Async shared methods are awaited immediately at the call site, and temporary handles stay alive until the await completes. Direct field access on the payload, by-value receivers, `&mut self`, and borrows escaping a method are out of scope. A synchronous `move` closure can own an `Arc` handle and call `clone()` on each invocation to create a new handle. An `async move` block owns the handles it uses.
+
+```salus
+module shared;
+
+struct Config {
+    name: str;
+    ~Config() { trace::audit("drop-config"); }
+
+    fn label(&self) -> str { self.name }
+}
+
+async fn main() {
+    let first = Arc::new(Config { name: "ward-a" });
+    let second = first.clone();
+    io::println(first.label());
+    let pending = async move {
+        time::sleep_until(2).await;
+        second.label()
+    };
+    io::println("created");
+    io::println(pending.await);
+    io::println("done");
+}
+```
+
+```text
+ward-a
+created
+ward-a
+done
+audit:drop-config
+```
+
+`second` is moved into the `async move` block, and `first` is dropped when `main` returns. Once both handles are gone, `Config`'s destructor runs once.
+
+Task submission in this prototype follows the existing transfer rules: you cannot pass an `Arc` handle or an aggregate containing an `Arc` to `s.spawn` or `s.spawn_parallel`. [Ownership, thread boundaries, and source comparison](../prereg/p1a-doc-typecheck.md#shared-ownership-with-arc)
+
+## CPU Jobs
+
+Pure computations that do not wait on channels or timers are submitted as CPU jobs. In native executables, they run concurrently on real worker threads.
+
+```salus
+module tiles;
+
+fn tile_total(tile: [i32; 4]) -> i32 {
+    var total: i32 = 0;
+    for value in tile {
+        total += value;
+    }
+    total
+}
+
+async fn main() {
+    task::scope(async |s| {
+        s.spawn_parallel(tile_total([1, 2, 3, 4]), task::Priority::Low);
+        s.spawn_parallel(tile_total([10, 20, 30, 40]), task::Priority::High);
+        let first = s.join_next().await;    // 먼저 제출한 잡의 결과
+        let second = s.join_next().await;
+        io::println(f"{first}, {second}");
+    }).await;
+}
+```
+
+```text
+10, 100
+```
+
+- Priorities are `task::Priority::Low`, `Normal`, and `High` (default `Normal`). Priority affects **start order**.
+- `s.join_next().await` returns results in **submission order**, not completion order, so output is invariant to the number of workers.
+- Job functions cannot perform external effects such as I/O; doing so triggers `E_TYPE` at the submission site.
+
+Built executables let you choose the worker count at runtime:
+
+```sh
+salus build -o tiles tiles.sal
+./tiles                       # 첫 잡에서 워커를 최대 4개까지 자동으로 시작한다
+./tiles --job-workers 0       # 워커 없이 순차로 실행한다(참조 실행)
+./tiles --job-workers 8       # 고정 크기 풀(1~64)
+./tiles --job-stats           # 워커별 처리 건수를 표준 오류에 쓴다
+```
+
+Splitting jobs too finely makes execution slower than running sequentially. In Apple M1 measurements, aggregating a 4096×1024 image in 256-row chunks with 4 workers was about 2.7× faster than sequential execution, whereas splitting a 512×256 image into 128 jobs of 4 rows each was slower. See [`examples/windowed_jobs.sal`](../../examples/windowed_jobs.sal) for bounding unjoined jobs on streams of unknown length, and [CPU Job Review Log](../prereg/thread-pool-jobs.md) for measurement conditions.
+
+## Virtual Clock and Timeouts
+
+Time in the prototype is a **virtual tick**, not a wall clock. The clock advances to the next deadline only when all runnable tasks are waiting. Timeout tests therefore finish immediately without sleeping and always produce the same result.
+
+```salus
+module deadline;
+
+struct Guard {
+    ~Guard() { trace::audit("drop-child"); }    // 취소되어도 소멸자는 실행된다
+}
+
+async fn delayed() {
+    let guard = Guard {};
+    time::sleep_until(5).await;                 // 틱 5까지 잔다
+    io::println("late");
+}
+
+async fn main() {
+    let completed = task::timeout_at(3, async |s| {
+        s.spawn(delayed());
+    }).await;                                   // 틱 3에 기한이 지나 자식을 취소한다
+    if !completed {
+        io::println("timeout");
+    }
+}
+```
+
+```text
+audit:drop-child
+timeout
+```
+
+`task::timeout_at(tick, …)` returns `true` if the scope completes before the deadline, or `false` if the deadline expires and cancels the tasks inside. Values held by cancelled tasks still run their destructors. In the example above, `late` is never printed.
+
+## Shared Values and Execution Order
+
+`AtomicI32` is an integer read and written by multiple tasks. Each individual load or store is atomic, but another task can interleave **between a load and a store**.
+
+```salus
+module counter;
+
+fn increment(cell: AtomicI32) {
+    let previous = cell.load();
+    cell.store(previous + 1);       // 읽기와 쓰기 사이에 다른 태스크가 들어올 수 있다
+}
+
+async fn update(cell: AtomicI32) {
+    increment(cell);
+}
+
+async fn main() -> i32 {
+    let cell = AtomicI32::new(0);
+    task::scope(async |s| {
+        s.spawn(update(cell));
+        s.spawn(update(cell));
+    }).await;
+    let count = cell.load();
+    assert(count == 2);
+    count
+}
+```
+
+Under the default schedule, this program returns 2 with no issue (`salus run --trace-result` prints `result i32:2`). However, there is an interleaving where both tasks read 0 before either writes, and in that schedule the assertion fails.
+
+### Exploring All Possible Schedules
+
+`--explore-schedules` runs the program repeatedly across different task scheduling choices. The repository includes the same example:
+
+```sh
+salus run --engine mir --explore-schedules examples/lost_update.sal
+```
+
+When a failing schedule is found, the command exits with code 1 and prints a JSON report on stdout containing the reproducing schedule path (`failure.schedulePath`).
+
+| Report `status` | Exit code | Meaning |
+|---|---|---|
+| `complete` | 0 | All possible schedules for this input were explored with no failures |
+| `panic` | 1 | A failing schedule was found; `failure` gives the location and reproduction path |
+| `limited` | 3 | Exploration hit a limit before finishing. Increase with `--max-schedules N` (default 256) and `--schedule-depth N` (default 8) |
+
+### Reproducing a Found Schedule
+
+Pass the reported path to `--schedule-path` to replay only that exact schedule. You can also stop inside the debugger under the same schedule:
+
+```sh
+path='v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2'
+salus run --engine mir --schedule-path "$path" examples/lost_update.sal     # 같은 실패를 재현한다
+salus debug --schedule-path "$path" examples/lost_update.sal                # 디버거에서 panic on, c, locals
+```
+
+A schedule path identifies the same execution only when the source and input are unchanged. Add `--fingerprint` during exploration and pass `--expect-replay digest` during reproduction to reject mismatched sources or inputs before running. In VS Code, the **Explore Task Schedules** command does the same thing and opens the selected result directly in the debugger. [Extension Guide](../../editors/vscode/README.md#finding-schedule-dependent-task-errors)
+
+Several predefined schedules can be selected by name: `--schedule receiver-first` (default), `sender-first`, `deadline-first`, `store-first`, and `load-first`. Passing `--trace-tasks` prints task creation, suspension, and resumption to stderr.
+
+## Current Limitations
+
+- Channels carry `i32` only.
+- `Arc` handles cannot be passed to tasks (`s.spawn`, `s.spawn_parallel`). They are currently limited to sharing ownership within a single task.
+- Calling an async function without awaiting it is `E_TYPE`. Either `.await` it directly or `spawn` it in a scope. To discard it intentionally, write `let _ = f(…);`, in which case the function body does not execute. Binding an owned future to a name without awaiting it is also `E_TYPE`.
+- Time uses virtual ticks. Async integration with wall-clock time, networking, and file I/O does not exist yet.
+- References (`&`) cannot be passed to tasks. Pass owned values or shared handles such as channels and `AtomicI32`.
+- Schedule exploration covers scheduling choice points of cooperative tasks, not every real-time interleaving of native worker threads. CPU jobs avoid worker-count-dependent results by forbidding external effects and returning results in submission order.
+
+For detailed run examples and trace output, see the channel, CPU job, virtual clock, and atomic sections in [Usage](../usage.md#verifying-channel-receive-order).

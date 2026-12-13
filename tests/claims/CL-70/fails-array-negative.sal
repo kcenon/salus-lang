@@ -1,0 +1,15 @@
+module cl70_fails_array_negative;
+// claim: CL-70
+// rule: 음수 첨자 -1은 아래쪽으로 범위 밖이므로 그 첨자에서 패닉하고 값을 돌려주지 않는다. 위쪽 경계만 검사해 음수 첨자로 배열 앞의 메모리를 읽는 결함을 가려낸다
+// out: before
+
+fn pick(values: [i32; 3], index: i32) -> i32 {
+    values[index] // fails: E_RUNTIME
+}
+
+fn main() {
+    let values: [i32; 3] = [10, 20, 30];
+    io::println("before");
+    io::println(pick(values, -1));
+    io::println("after");
+}

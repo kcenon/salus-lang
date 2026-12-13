@@ -1,0 +1,8 @@
+// FHIRPath IG 불변식 부분집합 평가기 및 미지원 연산 진단 예제 프로젝트다 (#94).
+// 3치 논리·빈 컬렉션 전파(obs-6/obs-7/implies), 대표 IG 불변식 평가,
+// 미지원 연산(resolve/memberOf/repeat/matches 등)의 fail-closed 진단, 깊이 상한 제어를 검증한다.
+// 실행: compiler/prototype/build/salus run examples/fhirpath_subset/main.sal
+// 검증: compiler/prototype/build/salus verify examples/fhirpath_subset/fhirpath_subset.salproj
+entry "main.sal";
+checks ".";
+requirements "fhirpath_subset.requirements.txt";

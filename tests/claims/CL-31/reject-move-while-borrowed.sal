@@ -1,0 +1,10 @@
+module cl31_reject_move_while_borrowed;
+// claim: CL-31
+// rule: 공유 참조가 뒤에서 쓰이는 동안 소유자를 옮길 수 없다
+
+fn main() {
+    let owner = String::from("abc");
+    let view = &owner;
+    let moved = owner; // reject: E_BORROW
+    io::println(view);
+}

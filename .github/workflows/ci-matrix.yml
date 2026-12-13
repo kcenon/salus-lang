@@ -1,0 +1,66 @@
+name: ci-matrix
+
+on:
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compiler-matrix:
+    name: Compiler Matrix (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86-64-clang
+            runner: ubuntu-24.04
+            cxx: clang++
+          - label: linux-x86-64-gcc
+            runner: ubuntu-24.04
+            cxx: g++
+          - label: macos-arm64-clang
+            runner: macos-15
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Linux compiler if needed
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/pin_apt.sh clang g++ make
+
+      - name: Build Salus compiler and run 3-engine smoke test
+        run: |
+          jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+          make -C compiler/prototype CXX="${{ matrix.cxx }}" -j"$jobs" all
+          ./compiler/prototype/build/salus check examples/prototype.sal
+          ./compiler/prototype/build/salus test --engines=both examples/logic.sal
+
+  python-matrix:
+    name: Python Matrix (${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Verify Python tooling on system Python and check compatibility
+        run: |
+          python3 --version
+          python3 -IB tools/audit_action_pins.py --check-sha
+          python3 -IB tests/prototype/test_validate_ref.py -v
+          python3 -IB tests/prototype/test_build_stamp_schema.py -v
+          python3 -B tools/doccheck/check.py --syntax

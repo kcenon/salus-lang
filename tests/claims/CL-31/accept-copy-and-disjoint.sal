@@ -1,0 +1,65 @@
+module cl31_accept_copy_and_disjoint;
+// claim: CL-31
+// rule: 복사되는 값은 넘긴 뒤에도 쓸 수 있다. 대여한 블록이 끝난 뒤에는 같은 소유자를 옮길 수 있다. 서로 다른 필드는 한쪽을 배타로, 다른 쪽을 공유로 동시에 빌릴 수 있다(2 + 3 = 5). 옮긴 소유자는 받은 쪽에서 한 번만 해제된다
+// audit: line
+// out: 3
+// out: 3
+// out: 3
+// out: 3
+// out: 5
+// out: line
+// out: end
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+struct Counter {
+    total: i32;
+
+    fn add(&mut self, amount: i32) { self.total += amount; }
+    fn value(&self) -> i32 { self.total }
+}
+
+struct Pair {
+    left: Counter;
+    right: Counter;
+}
+
+fn show(n: i32) {
+    io::println(n);
+}
+
+fn length(text: &str) -> i32 {
+    text::byte_len(text)
+}
+
+fn keep(text: String) -> i32 {
+    text::byte_len(&text)
+}
+
+fn consume(guard: Guard) {
+    io::println(guard.label);
+}
+
+fn main() {
+    let count: i32 = 3;
+    show(count);
+    show(count);
+
+    let owner = String::from("abc");
+    {
+        let view = &owner;
+        io::println(length(view));
+    }
+    io::println(keep(owner));
+
+    var pair = Pair { left: Counter { total: 2 }, right: Counter { total: 3 } };
+    pair.left.add(pair.right.value());
+    io::println(pair.left.value());
+
+    let guard = Guard { label: "line" };
+    consume(guard);
+    io::println("end");
+}

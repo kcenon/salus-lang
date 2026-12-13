@@ -1,0 +1,65 @@
+// 주입 펌프 통합 제어 및 감사 모듈(pump.controller):
+// 약물 용량 가드레일(pump.dosing)과 상태 머신(pump.state)을 연동하고,
+// RAII 밸브 클램프(~ValveClamp)와 trace::audit으로 안전한 주입 세션을 관리한다.
+module pump.controller;
+
+import pump.dosing;
+import pump.state;
+
+// 주입 세션 동안 밸브를 열고, 스코프 종료 시 자동으로 밸브를 잠그는 RAII 가드다.
+struct ValveClamp {
+    channel_id: i32;
+
+    ~ValveClamp() {
+        io::println(f"valve-clamped ch={self.channel_id}");
+    }
+}
+
+// 프라이밍된 펌프에 약물 처방을 적용해 주입 시작을 시도한다.
+// 경성 한도(HardLimitBlocked)를 넘으면 상태 머신을 Infusing으로 전이하지 않고 차단한다.
+#[req("REQ-PUMP-AUDIT")]
+#[risk_control("RC-PUMP-OVERDOSE", hazard = "HAZ-PUMP-OVERINFUSION")]
+export fn run_guarded_session(
+    channel_id: i32,
+    weight: f64[kg],
+    dose_per_kg: f64[mg/kg],
+    concentration: f64[mg/mL],
+    duration: f64[h],
+    soft_max: f64[mL/h],
+    hard_max: f64[mL/h],
+) -> str {
+    let clamp = ValveClamp { channel_id };
+    let total_mg = dosing::total_dose_mg(weight, dose_per_kg);
+    let mg_h = dosing::mass_rate_mg_per_h(total_mg, duration);
+    let ml_h = dosing::flow_rate_ml_per_h(mg_h, concentration);
+    let verdict = dosing::evaluate_guardrail(ml_h, soft_max, hard_max);
+
+    // 1단계: 대기(Idle) -> 프라이밍(Primed)
+    let primed = match state::transition(state::PumpState::Idle, state::PumpCommand::Prime) {
+        Ok(next) => next,
+        Err(err) => {
+            let err_str = state::error_name(err);
+            trace::audit(f"pump ch={channel_id} prime-failed={err_str}");
+            return f"PRIME_ERR:{err_str}";
+        },
+    };
+
+    // 2단계: 경성 한도 초과 시 주입 시작 원천 차단
+    let verdict_str = dosing::verdict_name(verdict);
+    if verdict_str == "HARD_LIMIT_BLOCKED" {
+        trace::audit(f"pump ch={channel_id} blocked rate={ml_h} verdict={verdict_str}");
+        return f"BLOCKED:{verdict_str}:state={state::state_name(primed)}";
+    }
+
+    // 3단계: Primed -> Infusing -> Stopped 정상 생명주기 수행
+    let infusing = match state::transition(primed, state::PumpCommand::Start) {
+        Ok(next) => next,
+        Err(err) => return f"START_ERR:{state::error_name(err)}",
+    };
+    trace::audit(f"pump ch={channel_id} started rate={ml_h} verdict={verdict_str}");
+    let stopped = match state::transition(infusing, state::PumpCommand::Stop) {
+        Ok(next) => next,
+        Err(err) => return f"STOP_ERR:{state::error_name(err)}",
+    };
+    f"COMPLETED:{verdict_str}:final={state::state_name(stopped)}"
+}

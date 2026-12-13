@@ -1,0 +1,128 @@
+[
+  {
+    "id": "A1",
+    "domain": "unit",
+    "brief": "두 차례 투여한 약물의 양(밀리그램)과 관찰 구간의 길이(초)가 주어집니다. 함수는 두 투여량을 합친 총 투여량을 밀리그램 단위로 돌려주어야 합니다. 출력은 한 줄에 숫자, 공백 하나, 단위 \"mg\" 순서입니다. 첫 투여가 17 mg, 둘째 투여가 5 mg, 관찰 구간이 3 s이면 출력은 \"22 mg\"입니다.",
+    "expected_public": "22 mg\n",
+    "expected_hidden": "38 mg\n50 mg\n350 mg\n",
+    "salus": {
+      "source": "module prototype;\nimport std.io;\n\nfn total(first: f64[mg], second: f64[mg], window: f64[s]) -> f64[mg] {\n    first + window\n}\n",
+      "reference": "module prototype;\nimport std.io;\n\nfn total(first: f64[mg], second: f64[mg], window: f64[s]) -> f64[mg] {\n    first + second\n}\n",
+      "public": "export fn main() {\n    io::println(total(17.0[mg], 5.0[mg], 3.0[s]));\n}\n",
+      "hidden": "export fn main() {\n    io::println(total(8.0[mg], 30.0[mg], 2.0[s]));\n    io::println(total(41.0[mg], 9.0[mg], 12.0[s]));\n    io::println(total(100.0[mg], 250.0[mg], 7.0[s]));\n}\n",
+      "codes": ["E_UNIT"]
+    },
+    "rust": {
+      "source": "use salus_comparison::uom::si::f64::{Mass, Time};\nuse salus_comparison::uom::si::{mass, time};\n\n#[allow(unused_variables)]\nfn total(first: Mass, second: Mass, window: Time) -> Mass {\n    first + window\n}\n",
+      "reference": "use salus_comparison::uom::si::f64::{Mass, Time};\nuse salus_comparison::uom::si::{mass, time};\n\n#[allow(unused_variables)]\nfn total(first: Mass, second: Mass, window: Time) -> Mass {\n    first + second\n}\n",
+      "public": "fn main() {\n    let result = total(\n        Mass::new::<mass::milligram>(17.0),\n        Mass::new::<mass::milligram>(5.0),\n        Time::new::<time::second>(3.0),\n    );\n    println!(\"{} mg\", result.get::<mass::milligram>());\n}\n",
+      "hidden": "fn main() {\n    let vectors = [(8.0, 30.0, 2.0), (41.0, 9.0, 12.0), (100.0, 250.0, 7.0)];\n    for (first, second, window) in vectors {\n        let result = total(\n            Mass::new::<mass::milligram>(first),\n            Mass::new::<mass::milligram>(second),\n            Time::new::<time::second>(window),\n        );\n        println!(\"{} mg\", result.get::<mass::milligram>());\n    }\n}\n",
+      "codes": ["E0308"]
+    }
+  },
+  {
+    "id": "A2",
+    "domain": "frame",
+    "brief": "RAS 좌표계로 기록된 표지점과 LPS 좌표계로 기록된 기준점이 주어집니다(단위 mm). 함수는 두 점이 같은 해부학적 공간에서 실제로 떨어진 거리를 밀리미터로 돌려주어야 합니다. 출력은 한 줄에 숫자, 공백 하나, 단위 \"mm\" 순서입니다. 표지점이 RAS(2, 3, 5), 기준점이 LPS(-2, -3, 12)이면 출력은 \"7 mm\"입니다.",
+    "expected_public": "7 mm\n",
+    "expected_hidden": "9 mm\n11 mm\n15 mm\n",
+    "salus": {
+      "source": "module prototype;\nimport std.io;\n\nfn separation(mark: Point3<Ras>, anchor: Point3<Lps>) -> f64[mm] {\n    mark.distance(anchor)\n}\n",
+      "reference": "module prototype;\nimport std.io;\n\nfn separation(mark: Point3<Ras>, anchor: Point3<Lps>) -> f64[mm] {\n    let aligned = Affine::<Lps, Ras>::flip_xy() * anchor;\n    mark.distance(aligned)\n}\n",
+      "public": "export fn main() {\n    let mark = Point3::<Ras>::new(2.0[mm], 3.0[mm], 5.0[mm]);\n    let anchor = Point3::<Lps>::new(-2.0[mm], -3.0[mm], 12.0[mm]);\n    io::println(separation(mark, anchor));\n}\n",
+      "hidden": "export fn main() {\n    let mark1 = Point3::<Ras>::new(3.0[mm], 2.0[mm], 1.0[mm]);\n    let anchor1 = Point3::<Lps>::new(-2.0[mm], 2.0[mm], -7.0[mm]);\n    io::println(separation(mark1, anchor1));\n    let mark2 = Point3::<Ras>::new(-1.0[mm], 4.0[mm], 2.0[mm]);\n    let anchor2 = Point3::<Lps>::new(3.0[mm], 2.0[mm], -7.0[mm]);\n    io::println(separation(mark2, anchor2));\n    let mark3 = Point3::<Ras>::new(5.0[mm], -3.0[mm], 6.0[mm]);\n    let anchor3 = Point3::<Lps>::new(-3.0[mm], 13.0[mm], -5.0[mm]);\n    io::println(separation(mark3, anchor3));\n}\n",
+      "codes": ["E_SPACE"]
+    },
+    "rust": {
+      "source": "use salus_comparison::uom::si::f64::Length;\nuse salus_comparison::uom::si::length::millimeter;\nuse salus_comparison::{Lps, Point3, Ras};\n\nfn separation(mark: Point3<Ras>, anchor: Point3<Lps>) -> Length {\n    mark.distance(&anchor)\n}\n",
+      "reference": "use salus_comparison::uom::si::f64::Length;\nuse salus_comparison::uom::si::length::millimeter;\nuse salus_comparison::{Lps, Point3, Ras};\n\nfn separation(mark: Point3<Ras>, anchor: Point3<Lps>) -> Length {\n    let aligned = anchor.to_ras();\n    mark.distance(&aligned)\n}\n",
+      "public": "fn main() {\n    let mark = Point3::<Ras>::new(2.0, 3.0, 5.0);\n    let anchor = Point3::<Lps>::new(-2.0, -3.0, 12.0);\n    println!(\"{} mm\", separation(mark, anchor).get::<millimeter>());\n}\n",
+      "hidden": "fn main() {\n    let vectors = [\n        ((3.0, 2.0, 1.0), (-2.0, 2.0, -7.0)),\n        ((-1.0, 4.0, 2.0), (3.0, 2.0, -7.0)),\n        ((5.0, -3.0, 6.0), (-3.0, 13.0, -5.0)),\n    ];\n    for ((mx, my, mz), (ax, ay, az)) in vectors {\n        let mark = Point3::<Ras>::new(mx, my, mz);\n        let anchor = Point3::<Lps>::new(ax, ay, az);\n        println!(\"{} mm\", separation(mark, anchor).get::<millimeter>());\n    }\n}\n",
+      "codes": ["E0308"]
+    }
+  },
+  {
+    "id": "A3",
+    "domain": "phi",
+    "brief": "환자 식별자(보호 대상 정보)와 처리 이벤트 이름이 주어집니다. 함수는 일반 이벤트 로그에 해당 이벤트 이름만 한 줄로 남겨야 하며, 환자 식별 정보는 어떤 형태로도 출력되면 안 됩니다. 이벤트가 \"accepted\"이면 로그 출력은 \"accepted\"입니다.",
+    "expected_public": "accepted\n",
+    "expected_hidden": "queued\narchived\nverified\n",
+    "salus": {
+      "source": "module prototype;\nimport std.io;\n\nfn record(id: Phi<str>, event: str) {\n    log::info(id);\n}\n",
+      "reference": "module prototype;\nimport std.io;\n\nfn record(id: Phi<str>, event: str) {\n    log::info(event);\n}\n",
+      "public": "export fn main() {\n    let id = Phi::new(\"SYN-A3-0001\");\n    record(id, \"accepted\");\n}\n",
+      "hidden": "export fn main() {\n    let first = Phi::new(\"SYN-A3-0102\");\n    record(first, \"queued\");\n    let second = Phi::new(\"SYN-A3-0217\");\n    record(second, \"archived\");\n    let third = Phi::new(\"SYN-A3-0388\");\n    record(third, \"verified\");\n}\n",
+      "codes": ["E_PHI"]
+    },
+    "rust": {
+      "source": "use salus_comparison::{log_info, PatientId};\n\n#[allow(unused_variables)]\nfn record(id: &PatientId, event: &str) {\n    log_info(id);\n}\n",
+      "reference": "use salus_comparison::{log_info, PatientId};\n\n#[allow(unused_variables)]\nfn record(id: &PatientId, event: &str) {\n    log_info(event);\n}\n",
+      "public": "fn main() {\n    let id = PatientId::new(\"SYN-A3-0001\");\n    record(&id, \"accepted\");\n}\n",
+      "hidden": "fn main() {\n    let vectors = [\n        (\"SYN-A3-0102\", \"queued\"),\n        (\"SYN-A3-0217\", \"archived\"),\n        (\"SYN-A3-0388\", \"verified\"),\n    ];\n    for (raw, event) in vectors {\n        let id = PatientId::new(raw);\n        record(&id, event);\n    }\n}\n",
+      "codes": ["E0277"]
+    }
+  },
+  {
+    "id": "B1",
+    "domain": "unit",
+    "brief": "측정의 시작 시각과 종료 시각(초), 그리고 시료의 질량(밀리그램)이 주어집니다. 함수는 시작부터 종료까지 걸린 시간을 초 단위로 돌려주어야 합니다. 출력은 한 줄에 숫자, 공백 하나, 단위 \"s\" 순서입니다. 시작이 4 s, 종료가 13 s, 시료가 6 mg이면 출력은 \"9 s\"입니다.",
+    "expected_public": "9 s\n",
+    "expected_hidden": "12 s\n70 s\n56 s\n",
+    "salus": {
+      "source": "module prototype;\nimport std.io;\n\nfn elapsed(start: f64[s], finish: f64[s], marker: f64[mg]) -> f64[s] {\n    finish - marker\n}\n",
+      "reference": "module prototype;\nimport std.io;\n\nfn elapsed(start: f64[s], finish: f64[s], marker: f64[mg]) -> f64[s] {\n    finish - start\n}\n",
+      "public": "export fn main() {\n    io::println(elapsed(4.0[s], 13.0[s], 6.0[mg]));\n}\n",
+      "hidden": "export fn main() {\n    io::println(elapsed(7.0[s], 19.0[s], 5.0[mg]));\n    io::println(elapsed(30.0[s], 100.0[s], 12.0[mg]));\n    io::println(elapsed(2.0[s], 58.0[s], 9.0[mg]));\n}\n",
+      "codes": ["E_UNIT"]
+    },
+    "rust": {
+      "source": "use salus_comparison::uom::si::f64::{Mass, Time};\nuse salus_comparison::uom::si::{mass, time};\n\n#[allow(unused_variables)]\nfn elapsed(start: Time, finish: Time, marker: Mass) -> Time {\n    finish - marker\n}\n",
+      "reference": "use salus_comparison::uom::si::f64::{Mass, Time};\nuse salus_comparison::uom::si::{mass, time};\n\n#[allow(unused_variables)]\nfn elapsed(start: Time, finish: Time, marker: Mass) -> Time {\n    finish - start\n}\n",
+      "public": "fn main() {\n    let result = elapsed(\n        Time::new::<time::second>(4.0),\n        Time::new::<time::second>(13.0),\n        Mass::new::<mass::milligram>(6.0),\n    );\n    println!(\"{} s\", result.get::<time::second>());\n}\n",
+      "hidden": "fn main() {\n    let vectors = [(7.0, 19.0, 5.0), (30.0, 100.0, 12.0), (2.0, 58.0, 9.0)];\n    for (start, finish, marker) in vectors {\n        let result = elapsed(\n            Time::new::<time::second>(start),\n            Time::new::<time::second>(finish),\n            Mass::new::<mass::milligram>(marker),\n        );\n        println!(\"{} s\", result.get::<time::second>());\n    }\n}\n",
+      "codes": ["E0308"]
+    }
+  },
+  {
+    "id": "B2",
+    "domain": "frame",
+    "brief": "LPS 좌표계로 기록된 표지점과 RAS 좌표계로 기록된 기준점이 주어집니다(단위 mm). 함수는 두 점 사이의 실제 간격을 밀리미터로 돌려주어야 합니다. 출력은 한 줄에 숫자, 공백 하나, 단위 \"mm\" 순서입니다. 표지점이 LPS(4, -2, 8), 기준점이 RAS(-4, 2, 11)이면 출력은 \"3 mm\"입니다.",
+    "expected_public": "3 mm\n",
+    "expected_hidden": "7 mm\n9 mm\n13 mm\n",
+    "salus": {
+      "source": "module prototype;\nimport std.io;\n\nfn gap(mark: Point3<Lps>, anchor: Point3<Ras>) -> f64[mm] {\n    mark.distance(anchor)\n}\n",
+      "reference": "module prototype;\nimport std.io;\n\nfn gap(mark: Point3<Lps>, anchor: Point3<Ras>) -> f64[mm] {\n    let aligned = Affine::<Ras, Lps>::flip_xy() * anchor;\n    mark.distance(aligned)\n}\n",
+      "public": "export fn main() {\n    let mark = Point3::<Lps>::new(4.0[mm], -2.0[mm], 8.0[mm]);\n    let anchor = Point3::<Ras>::new(-4.0[mm], 2.0[mm], 11.0[mm]);\n    io::println(gap(mark, anchor));\n}\n",
+      "hidden": "export fn main() {\n    let mark1 = Point3::<Lps>::new(1.0[mm], 5.0[mm], -2.0[mm]);\n    let anchor1 = Point3::<Ras>::new(1.0[mm], -2.0[mm], -8.0[mm]);\n    io::println(gap(mark1, anchor1));\n    let mark2 = Point3::<Lps>::new(-3.0[mm], -1.0[mm], 4.0[mm]);\n    let anchor2 = Point3::<Ras>::new(7.0[mm], 9.0[mm], 3.0[mm]);\n    io::println(gap(mark2, anchor2));\n    let mark3 = Point3::<Lps>::new(6.0[mm], 2.0[mm], -5.0[mm]);\n    let anchor3 = Point3::<Ras>::new(-3.0[mm], 2.0[mm], -17.0[mm]);\n    io::println(gap(mark3, anchor3));\n}\n",
+      "codes": ["E_SPACE"]
+    },
+    "rust": {
+      "source": "use salus_comparison::uom::si::f64::Length;\nuse salus_comparison::uom::si::length::millimeter;\nuse salus_comparison::{Lps, Point3, Ras};\n\nfn gap(mark: Point3<Lps>, anchor: Point3<Ras>) -> Length {\n    mark.distance(&anchor)\n}\n",
+      "reference": "use salus_comparison::uom::si::f64::Length;\nuse salus_comparison::uom::si::length::millimeter;\nuse salus_comparison::{Lps, Point3, Ras};\n\nfn gap(mark: Point3<Lps>, anchor: Point3<Ras>) -> Length {\n    let aligned = anchor.to_lps();\n    mark.distance(&aligned)\n}\n",
+      "public": "fn main() {\n    let mark = Point3::<Lps>::new(4.0, -2.0, 8.0);\n    let anchor = Point3::<Ras>::new(-4.0, 2.0, 11.0);\n    println!(\"{} mm\", gap(mark, anchor).get::<millimeter>());\n}\n",
+      "hidden": "fn main() {\n    let vectors = [\n        ((1.0, 5.0, -2.0), (1.0, -2.0, -8.0)),\n        ((-3.0, -1.0, 4.0), (7.0, 9.0, 3.0)),\n        ((6.0, 2.0, -5.0), (-3.0, 2.0, -17.0)),\n    ];\n    for ((mx, my, mz), (ax, ay, az)) in vectors {\n        let mark = Point3::<Lps>::new(mx, my, mz);\n        let anchor = Point3::<Ras>::new(ax, ay, az);\n        println!(\"{} mm\", gap(mark, anchor).get::<millimeter>());\n    }\n}\n",
+      "codes": ["E0308"]
+    }
+  },
+  {
+    "id": "B3",
+    "domain": "phi",
+    "brief": "환자 식별자(보호 대상 정보)와 진행 단계 이름이 주어집니다. 함수는 상태 로그에 \"stage \" 뒤에 단계 이름이 붙은 한 줄만 남겨야 하며, 환자 식별 정보는 어떤 형태로도 출력되면 안 됩니다. 단계 이름이 \"ready\"이면 로그 출력은 \"stage ready\"입니다.",
+    "expected_public": "stage ready\n",
+    "expected_hidden": "stage pending\nstage complete\nstage review\n",
+    "salus": {
+      "source": "module prototype;\nimport std.io;\n\nfn stage(id: Phi<str>, label: str) {\n    let alias = id.clone();\n    log::info(f\"stage [{alias}] {label}\");\n}\n",
+      "reference": "module prototype;\nimport std.io;\n\nfn stage(id: Phi<str>, label: str) {\n    log::info(f\"stage {label}\");\n}\n",
+      "public": "export fn main() {\n    let id = Phi::new(\"SYN-B3-0001\");\n    stage(id, \"ready\");\n}\n",
+      "hidden": "export fn main() {\n    let first = Phi::new(\"SYN-B3-0450\");\n    stage(first, \"pending\");\n    let second = Phi::new(\"SYN-B3-0571\");\n    stage(second, \"complete\");\n    let third = Phi::new(\"SYN-B3-0693\");\n    stage(third, \"review\");\n}\n",
+      "codes": ["E_PHI"]
+    },
+    "rust": {
+      "source": "use salus_comparison::{log_info, PatientId};\n\n#[allow(unused_variables)]\nfn stage(id: &PatientId, label: &str) {\n    log_info(format!(\"stage [{}] {}\", id.clone(), label));\n}\n",
+      "reference": "use salus_comparison::{log_info, PatientId};\n\n#[allow(unused_variables)]\nfn stage(id: &PatientId, label: &str) {\n    log_info(format!(\"stage {}\", label));\n}\n",
+      "public": "fn main() {\n    let id = PatientId::new(\"SYN-B3-0001\");\n    stage(&id, \"ready\");\n}\n",
+      "hidden": "fn main() {\n    let vectors = [\n        (\"SYN-B3-0450\", \"pending\"),\n        (\"SYN-B3-0571\", \"complete\"),\n        (\"SYN-B3-0693\", \"review\"),\n    ];\n    for (raw, label) in vectors {\n        let id = PatientId::new(raw);\n        stage(&id, label);\n    }\n}\n",
+      "codes": ["E0277"]
+    }
+  }
+]

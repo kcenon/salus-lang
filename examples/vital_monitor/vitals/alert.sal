@@ -1,0 +1,62 @@
+// 생체신호 경보 분류, PHI 보호 감사 기록, 그리고 세션 RAII 정리 모듈이다.
+// 환자 식별자(Phi)는 절대 평문 출력·로그·보간에 쓰지 않고, 병상 코드와 경보 등급만 기록한다.
+module vitals.alert;
+
+import vitals.types;
+import vitals.news2;
+
+// 모니터링 세션의 수명을 관리하는 RAII 가드다.
+// 함수가 정상 종료하거나 조기 반환하더라도 소멸자가 반드시 세션 종료 감사 기록을 남긴다.
+export struct MonitorSession {
+    export ward: str;
+    ~MonitorSession() {
+        trace::audit(f"session-closed:{self.ward}");
+    }
+}
+
+// NEWS2 총점과 단일 항목 극단값(3점) 여부를 기준으로 대응 등급을 판정한다.
+#[req("REQ-VM-SCORE")]
+#[risk_control("RC-VM-ALERT", hazard = "HZ-VM-MISSED-ALERT")]
+export fn classify(s: &types::VitalSnapshot) -> types::AlertLevel {
+    let score = news2::total_score(s);
+    let extreme = news2::heart_rate_points(s.hr_bpm) == 3
+    || news2::spo2_points(s.spo2_pct) == 3
+    || news2::systolic_points(s.systolic) == 3
+    || news2::temperature_points(s.temp) == 3;
+    if score >= 7 {
+        types::AlertLevel::Critical { score, reason: "high-aggregate-score" }
+    } else if score >= 5 || extreme {
+        types::AlertLevel::Urgent { score, reason: "threshold-or-extreme-vital" }
+    } else if score >= 1 {
+        types::AlertLevel::Watch { score }
+    } else {
+        types::AlertLevel::Normal
+    }
+}
+
+// 경보 등급을 사람이 읽을 수 있는 요약 문자열로 변환한다.
+// 네 가지 변형 중 하나라도 빠지면 E_MATCH로 컴파일이 거부된다.
+#[req("REQ-VM-SCORE")]
+export fn format_alert(bed_id: str, level: types::AlertLevel) -> str {
+    match level {
+        types::AlertLevel::Normal => f"{bed_id}: normal",
+        types::AlertLevel::Watch { score } => f"{bed_id}: watch (score={score})",
+        types::AlertLevel::Urgent { score, reason } => f"{bed_id}: urgent (score={score}, {reason})",
+        types::AlertLevel::Critical { score, reason } => f"{bed_id}: critical (score={score}, {reason})",
+    }
+}
+
+// 환자 식별자(Phi)를 받아 보관하되, 감사 스트림에는 비식별 병상 ID와 등급 태그만 남긴다.
+// 여기서 `trace::audit(f"{patient_id}")`처럼 Phi를 직접 보간하면 컴파일 타임에 E_PHI 오류가 난다.
+#[req("REQ-VM-PHI")]
+#[risk_control("RC-VM-PHI", hazard = "HZ-VM-PHI-LEAK")]
+export fn record_deidentified_audit(bed_id: str, level: types::AlertLevel, _patient_id: Phi<str>) -> str {
+    let tag = match level {
+        types::AlertLevel::Normal => "normal",
+        types::AlertLevel::Watch { score: _ } => "watch",
+        types::AlertLevel::Urgent { score: _, reason: _ } => "urgent",
+        types::AlertLevel::Critical { score: _, reason: _ } => "critical",
+    };
+    trace::audit(f"bed={bed_id} alert={tag}");
+    tag
+}

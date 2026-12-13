@@ -1,0 +1,41 @@
+# Salus 안전 매뉴얼 (적격성 평가 전 초안, 대상: IEC 62304 Class A/B)
+
+> **언어**: [English](safety-manual.md) | **한국어**
+
+> **상태**: Salus는 현재 적격성 평가 전 시제품 툴체인이다. 공식적인 IEC 62304 / ISO 13485 도구 적격성 평가(tool qualification)를 완료하지 **않았으며**, 규제 준수를 주장하지 않는다(`docs/guide/faq.md` 참고). 이 문서는 Salus를 평가하거나 적격성을 검증하려는 조직을 위해 **의도된** 대상 범위, 신뢰 컴퓨팅 기반(TCB), 알려진 제한 사항 및 제품 제조사 책임을 정의한다.
+
+## 1. 대상 범위 및 안전 등급
+
+- **대상 범위 (적격성 평가 전)**: 제품 제조사가 독립적으로 검증하고 적격성을 평가한 이후 `x86_64-unknown-linux-gnu` 환경에서 IEC 62304 Class A 및 Class B 의료 소프트웨어 개발을 지원하는 것을 목적으로 한다.
+- **범위 외**: IEC 62304 Class C / 경성 실시간 / 무할당 임베디드 타깃(`#84`, `#86`), wasm32 웹 뷰어(`#81`), 3D 렌더링(`#80`), GUI 프레임워크(`#79`).
+
+## 2. 신뢰 컴퓨팅 기반(TCB) 및 프로파일 강제
+
+- **TCB 경계**: Salus 컴파일러 프런트엔드·타입 검사기·MIR-to-LLVM 백엔드(`compiler/prototype/`), 네이티브 런타임 라이브러리(`libsalus_rt.a`), 그리고 `sbom.cdx.json`에서 추적되는 선언된 SOUP 구성 요소.
+- **정적 프로파일 규칙(`#![safety_class(A|B)]`, `#65`)**:
+  - 상위 등급 모듈(Class B)은 하위 등급 모듈(Class A)을 가져올 수 없다(`E_PROFILE`, `CL-13`).
+  - Class B는 `.unwrap()`, `.expect()` 및 명시적 `panic(...)`을 금지한다.
+- **`unsafe` 감사(`#106`)**: 모든 `unsafe { ... }` 블록은 `unsafe-audit.json`에서 감사되는 비어 있지 않은 `#[safety("...")]` 정당화 사유를 포함해야 한다(`CL-42`).
+
+## 3. 알려진 제한 사항 및 잔여 사용적합성 위험
+
+- **형성 사용적합성 평가**: 2026-12-06 로드맵 결정(`docs/08-roadmap.md` 8.15 #19)에 따라 격리 조정 CLI에 대한 대표 사용자 형성 평가는 "측정하지 않음"으로 기록된다. 조정 CLI를 배포하는 제품 제조사는 자체 IEC 62366 사용적합성 엔지니어링 파일 내에서 `usability/handoff.json`에 문서화된 잔여 사용 오류 위험을 검토하고 완화해야 한다(MUST).
+- **외부 SOUP**: TLS(`OpenSSL`), SQLite(`libsqlite3`), AEAD/해싱(`monocypher`), 선택적 `kcenon` C++ 런타임 라이브러리 및 호스트 OS 라이브러리는 90일 검토 주기와 72시간 권고 SLA(`SECURITY.md`)를 적용하여 `sbom.cdx.json`에서 SOUP로 추적된다.
+
+## 4. 도구 적격성 평가 키트 실행(`#71`, `#27`)
+
+특정 Salus 컴파일러 릴리스의 적격성을 평가하는 제품 팀은 정확한 컴파일러 바이너리를 대상으로 도구 적격성 평가 키트(Tool Qualification Kit)를 실행하고(MUST) 결과 보고서와 릴리스 증거 패키지를 보관해야 한다:
+
+```sh
+python3 -IB tools/qualification_kit.py
+python3 -IB tests/prototype/test_qualification_kit.py -v
+```
+
+이 키트는 Class B 프로파일 강제, `unsafe` 목록 감사, 요구사항-MIR 커버리지 추적성, CycloneDX SBOM 생성, 재현 가능한 빌드 프로비넌스 및 릴리스 전용 증거 패키징(`salus_evidence.py`, 비릴리스 프로파일 거부)을 검증한다.
+
+## 5. 제품 제조사 책임
+
+1. `provenance.json`에 Salus 컴파일러 바이너리 SHA-256과 타깃 런타임을 고정한다.
+2. 대상 빌드 환경에서 적격성 평가 키트를 실행하고 출력을 제품의 릴리스 증거 패키지(`evidence-manifest.json`)와 함께 보관한다.
+3. [SECURITY.md](../SECURITY.md)에 따라 패치된 릴리스와 보안 권고를 검증한다.
+4. 임상 배포 전에 외부 인허가(RA) 검토, 침투 테스트 및 임상 도메인 승인을 완료한다(`docs/prereg/g4-decision-package.md`).

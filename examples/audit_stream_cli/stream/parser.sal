@@ -1,0 +1,56 @@
+// 파이프('|') 구분 감사 로그 한 줄을 파싱하는 모듈이다.
+// 형식: KIND|SEVERITY|DEVICE|DETAIL (예: ALARM|CRIT|VENT-02|apnea-15s)
+module stream.parser;
+
+// 파싱된 단일 감사 이벤트다.
+export struct AuditEvent {
+    export kind: str;
+    export severity: str;
+    export device: str;
+    export detail: str;
+    export valid: bool;
+}
+
+// CRLF 또는 LF 개행 문자를 제거해 순수 레코드 줄을 반환한다.
+#[req("REQ-AUD-001")]
+export fn strip_newline(raw: str) -> str {
+    text::field(text::field(raw, "\r\n", 0), "\n", 0)
+}
+
+// 4개 필드(KIND|SEVERITY|DEVICE|DETAIL)와 장치 ID 문자셋을 검증해 AuditEvent를 구성한다.
+#[req("REQ-AUD-001")]
+export fn parse_line(line: str) -> AuditEvent {
+    if text::field_count(line, "|") != 4 {
+        return AuditEvent {
+            kind: "",
+            severity: "",
+            device: "",
+            detail: "",
+            valid: false,
+        };
+    }
+    let kind = text::field(line, "|", 0);
+    let severity = text::field(line, "|", 1);
+    let device = text::field(line, "|", 2);
+    let detail = text::field(line, "|", 3);
+
+    // 장치 ID는 1~24바이트 영숫자·하이픈·밑줄만 허용한다.
+    let dev_len = text::byte_len(device);
+    let dev_ok = dev_len >= 1 && dev_len <= 24 && text::contains_only(device, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_");
+    if !dev_ok || text::byte_len(kind) == 0 || text::byte_len(severity) == 0 {
+        return AuditEvent {
+            kind: kind,
+            severity: severity,
+            device: device,
+            detail: detail,
+            valid: false,
+        };
+    }
+    AuditEvent {
+        kind: kind,
+        severity: severity,
+        device: device,
+        detail: detail,
+        valid: true,
+    }
+}

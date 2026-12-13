@@ -1,0 +1,116 @@
+// 생체신호 이진 패킷 직렬화·역직렬화 모듈(wire.packet):
+// 11바이트 고정 프레임(매직 헤더 2B + 버전 1B + 센서ID 2B + 순번 2B + 전위 2B + SpO2 1B + 체크섬 1B)을
+// Bytes 버퍼로 인코딩하고, 손상·버전 불일치·길이 오류를 FrameError 열거형으로 검출한다.
+module wire.packet;
+
+import wire.codec;
+
+const MAGIC_0: i32 = 83; // ASCII 'S' (0x53)
+
+const MAGIC_1: i32 = 76; // ASCII 'L' (0x4C)
+
+const PROTOCOL_VERSION: i32 = 1;
+
+const FRAME_BYTES: i32 = 11;
+
+// 디코딩된 병상 생체신호 프레임이다.
+export struct SensorFrame {
+    export sensor_id: i32; // 0..65535
+    export seq: i32; // 0..65535
+    export sample_mv: i32; // 심전도 전위(0.1 mV 단위, 0..5000)
+    export spo2_pct: i32; // 산소포화도(0..100%)
+}
+
+// 이진 프레임 디코딩 실패 사유를 열거형으로 명시한다.
+export enum FrameError {
+    TooShort,
+    BadMagic,
+    UnsupportedVersion,
+    BadChecksum,
+    InvalidSpo2,
+}
+
+// SensorFrame을 11바이트 이진 프레임으로 인코딩해 소유권 있는 Bytes 버퍼를 반환한다.
+#[req("REQ-TF-ENCODE")]
+export fn encode_frame(frame: SensorFrame) -> Bytes
+pre(frame.sensor_id >= 0 && frame.sensor_id <= 65535)
+pre(frame.seq >= 0 && frame.seq <= 65535)
+pre(frame.sample_mv >= 0 && frame.sample_mv <= 5000)
+pre(frame.spo2_pct >= 0 && frame.spo2_pct <= 100)
+{
+    let buf = bytes::new(FRAME_BYTES);
+    bytes::push(buf, MAGIC_0);
+    bytes::push(buf, MAGIC_1);
+    bytes::push(buf, PROTOCOL_VERSION);
+    codec::push_u16_be(buf, frame.sensor_id);
+    codec::push_u16_be(buf, frame.seq);
+    codec::push_u16_be(buf, frame.sample_mv);
+    bytes::push(buf, frame.spo2_pct);
+    let sum = codec::checksum_prefix(buf, FRAME_BYTES - 1);
+    bytes::push(buf, sum);
+    buf
+}
+
+// Bytes 버퍼에서 11바이트 생체신호 프레임을 검증·디코딩한다.
+// 체크섬이 어긋나거나 헤더가 손상되면 Err(FrameError)를 반환한다.
+#[req("REQ-TF-DECODE")]
+#[risk_control("RC-TF-CHECKSUM", hazard = "HAZ-TF-CORRUPT-PACKET")]
+export fn decode_frame(buf: &mut Bytes) -> Result<SensorFrame, FrameError> {
+    if bytes::len(buf) < FRAME_BYTES {
+        return Err(FrameError::TooShort);
+    }
+    if bytes::get(buf, 0) != MAGIC_0 || bytes::get(buf, 1) != MAGIC_1 {
+        return Err(FrameError::BadMagic);
+    }
+    if bytes::get(buf, 2) != PROTOCOL_VERSION {
+        return Err(FrameError::UnsupportedVersion);
+    }
+    let expected = codec::checksum_prefix(buf, FRAME_BYTES - 1);
+    let actual = bytes::get(buf, FRAME_BYTES - 1);
+    if expected != actual {
+        return Err(FrameError::BadChecksum);
+    }
+    let spo2_pct = bytes::get(buf, 9);
+    if spo2_pct > 100 {
+        return Err(FrameError::InvalidSpo2);
+    }
+    Ok(SensorFrame {
+        sensor_id: codec::read_u16_be(buf, 3),
+        seq: codec::read_u16_be(buf, 5),
+        sample_mv: codec::read_u16_be(buf, 7),
+        spo2_pct,
+    })
+}
+
+// 체크섬 손상 테스트용으로 마지막 체크섬 바이트를 1만큼 변조한 사본 버퍼를 만든다.
+#[req("REQ-TF-CHECKSUM")]
+export fn tamper_checksum(src: &mut Bytes) -> Bytes {
+    let n = bytes::len(src);
+    let copy = bytes::new(n);
+    for idx in 0..n {
+        let b = bytes::get(src, idx);
+        if idx == n - 1 {
+            let flipped = if b == 255 {
+                0
+            } else {
+                b + 1
+            };
+            bytes::push(copy, flipped);
+        } else {
+            bytes::push(copy, b);
+        }
+    }
+    copy
+}
+
+// FrameError를 로그용 짧은 코드 문자열로 변환한다.
+#[req("REQ-TF-DECODE")]
+export fn error_code(err: FrameError) -> str {
+    match err {
+        FrameError::TooShort => "TOO_SHORT",
+        FrameError::BadMagic => "BAD_MAGIC",
+        FrameError::UnsupportedVersion => "UNSUPPORTED_VERSION",
+        FrameError::BadChecksum => "BAD_CHECKSUM",
+        FrameError::InvalidSpo2 => "INVALID_SPO2",
+    }
+}

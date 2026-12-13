@@ -1,0 +1,21 @@
+// 실제 파일시스템에 SLVR 임상 리포트를 원자적으로 발행(create-new)하는 CLI 진입점이다.
+// 표준 입력 1행: 출력 파일 경로, 2행: 리포트 본문 문자열.
+// 이미 파일이 존재하면 덮어쓰지 않고 오류 코드를 출력해 불변 기록을 보호한다.
+module report_vault.publish_cli;
+
+import vault.storage;
+
+fn main() {
+    let path = storage::read_line_trimmed();
+    let payload = storage::read_line_trimmed();
+    if path == "" || payload == "" {
+        io::println("invalid-input");
+        return;
+    }
+    let rc = storage::publish_report(path, payload);
+    if rc == 0 {
+        io::println(f"published {path}");
+    } else {
+        io::println(f"publish-refused {rc}");
+    }
+}

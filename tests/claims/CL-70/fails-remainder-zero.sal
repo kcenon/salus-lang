@@ -1,0 +1,14 @@
+module cl70_fails_remainder_zero;
+// claim: CL-70
+// rule: 나머지 `%`도 0으로 나누는 연산이므로 i32 % 0은 그 연산자에서 패닉한다(03 3.3의 정수 0 나누기). `/`와 따로 구현된 `%`에서 0 검사를 빠뜨린 결함을 가려낸다
+// out: 1
+
+fn remainder(value: i32, divisor: i32) -> i32 {
+    value % divisor // fails: E_RUNTIME
+}
+
+fn main() {
+    io::println(remainder(7, 3));
+    io::println(remainder(7, 0));
+    io::println("after");
+}

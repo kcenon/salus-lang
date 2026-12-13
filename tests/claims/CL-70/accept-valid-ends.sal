@@ -1,0 +1,39 @@
+module cl70_accept_valid_ends;
+// claim: CL-70
+// rule: 유효 범위의 양끝 첨자(0과 길이 - 1)와 0이 아닌 제수(음수 포함)의 정수 나눗셈·나머지는 패닉하지 않고 값을 돌려준다. 몫은 0 쪽으로 버리고 나머지의 부호는 왼쪽을 따른다(7 / -2 = -3, 7 % -3 = 1). 이 버림 방향은 설계 문서(03 3.3)에 적혀 있지 않고 언어 안내(docs/guide/language.md의 정수와 실수)에만 있으므로, 두 값은 그 안내에서 정했다. 실수 나눗셈은 주장의 제외여서 다루지 않는다. 경계를 한 칸 안쪽까지 막는 검사, 음수 제수를 0처럼 다루는 검사를 가려낸다
+// out: 10
+// out: 30
+// out: 4
+// out: 6
+// out: -3
+// out: 1
+
+fn pick(values: [i32; 3], index: i32) -> i32 {
+    values[index]
+}
+
+fn pick_vec(values: &Vec<i32>, index: i32) -> i32 {
+    values[index]
+}
+
+fn divide(value: i32, divisor: i32) -> i32 {
+    value / divisor
+}
+
+fn remainder(value: i32, divisor: i32) -> i32 {
+    value % divisor
+}
+
+fn main() {
+    let values: [i32; 3] = [10, 20, 30];
+    io::println(pick(values, 0));
+    io::println(pick(values, values.len() - 1));
+    var readings = Vec::<i32>::new();
+    readings.push(4);
+    readings.push(5);
+    readings.push(6);
+    io::println(pick_vec(&readings, 0));
+    io::println(pick_vec(&readings, readings.len() - 1));
+    io::println(divide(7, -2));
+    io::println(remainder(7, -3));
+}

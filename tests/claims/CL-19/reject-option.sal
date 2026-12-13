@@ -1,0 +1,13 @@
+module cl19_reject_option;
+// claim: CL-19
+// rule: 선택 값의 None을 다루지 않는다
+
+fn value(maybe: i32?) -> i32 {
+    match maybe { // reject: E_MATCH
+        Some(n) => n,
+    }
+}
+
+fn main() {
+    io::println(value(Some(1)));
+}

@@ -1,0 +1,50 @@
+// 3D 볼륨 구성 및 측정 인수 검증 통합 실행기다.
+// IPP 단조 정렬, 슬라이스 간격 균일성, 갠트리 틸트 감지, 3D 거리(<= 0.1 mm),
+// LPS->RAS 명시 변환, 병변 부피 계산 6개 시나리오를 세 실행기에서 대조한다.
+module vol.main;
+
+import vol.geometry;
+
+fn main() {
+    let s_good = geometry::SliceStack3 {
+        z0: 100.0[mm],
+        z1: 102.5[mm],
+        z2: 105.0[mm],
+        gantry_tilt_deg: 0.0,
+    };
+    io::println(f"STACK uniform_axial: {geometry::validate_stack(&s_good)}");
+
+    let s_gap = geometry::SliceStack3 {
+        z0: 100.0[mm],
+        z1: 102.5[mm],
+        z2: 107.5[mm],
+        gantry_tilt_deg: 0.0,
+    };
+    io::println(f"STACK missing_slice_gap: {geometry::validate_stack(&s_gap)}");
+
+    let s_tilt = geometry::SliceStack3 {
+        z0: 100.0[mm],
+        z1: 102.5[mm],
+        z2: 105.0[mm],
+        gantry_tilt_deg: 15.0,
+    };
+    io::println(f"STACK gantry_tilt_15deg: {geometry::validate_stack(&s_tilt)}");
+
+    let s_rev = geometry::SliceStack3 {
+        z0: 105.0[mm],
+        z1: 102.5[mm],
+        z2: 100.0[mm],
+        gantry_tilt_deg: 0.0,
+    };
+    io::println(f"STACK non_monotonic_ipp: {geometry::validate_stack(&s_rev)}");
+
+    let p0 = Point3::<Lps>::new(0.0[mm], 0.0[mm], 0.0[mm]);
+    let p1 = Point3::<Lps>::new(3.0[mm], 4.0[mm], 12.0[mm]);
+    let dist = geometry::measure_distance_lps(p0, p1);
+    let ras = geometry::lps_to_ras(p1);
+    io::println(f"MEASURE dist_3_4_12: {dist}");
+    io::println(f"FRAME lps_to_ras: {ras}");
+
+    let vol = geometry::lesion_volume_ml(2500.0, 0.5, 0.5, 2.0);
+    io::println(f"MEASURE lesion_volume: {vol}");
+}

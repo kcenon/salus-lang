@@ -1,0 +1,66 @@
+// 스트림 처리 중 누적 통계를 유지하고 최종 요약 줄을 생성하는 모듈이다.
+module stream.stats;
+
+import stream.rules;
+
+// 스트림 처리 집계 카운터다.
+export struct Summary {
+    export total: i32;
+    export escalated: i32;
+    export warned: i32;
+    export archived: i32;
+    export rejected: i32;
+}
+
+// 0으로 초기화된 요약 구조체를 반환한다.
+#[req("REQ-AUD-003")]
+export fn empty() -> Summary {
+    Summary {
+        total: 0,
+        escalated: 0,
+        warned: 0,
+        archived: 0,
+        rejected: 0,
+    }
+}
+
+// 단일 분류 결과를 누적 카운터에 반영한 새 Summary를 반환한다.
+#[req("REQ-AUD-003")]
+export fn record(s: &Summary, act: rules::Action) -> Summary {
+    match act {
+        rules::Action::Escalate => Summary {
+            total: s.total + 1,
+            escalated: s.escalated + 1,
+            warned: s.warned,
+            archived: s.archived,
+            rejected: s.rejected,
+        },
+        rules::Action::Warn => Summary {
+            total: s.total + 1,
+            escalated: s.escalated,
+            warned: s.warned + 1,
+            archived: s.archived,
+            rejected: s.rejected,
+        },
+        rules::Action::Archive => Summary {
+            total: s.total + 1,
+            escalated: s.escalated,
+            warned: s.warned,
+            archived: s.archived + 1,
+            rejected: s.rejected,
+        },
+        rules::Action::Reject => Summary {
+            total: s.total + 1,
+            escalated: s.escalated,
+            warned: s.warned,
+            archived: s.archived,
+            rejected: s.rejected + 1,
+        },
+    }
+}
+
+// 집계 결과를 1줄 CLI 요약 문자열로 포맷한다.
+#[req("REQ-AUD-003")]
+export fn format_summary(s: &Summary) -> str {
+    f"SUMMARY total={s.total} escalate={s.escalated} warn={s.warned} archive={s.archived} reject={s.rejected}"
+}

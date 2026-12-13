@@ -1,0 +1,18 @@
+// 임상 리포트 아카이브(SLVR)의 8비트 가산 체크섬 계산 모듈이다.
+module vault.checksum;
+
+// 양수 정수 나눗셈의 나머지를 구한다.
+#[req("REQ-VLT-001")]
+export fn mod_u8(value: i32) -> i32 {
+    value - (value / 256) * 256
+}
+
+// 버퍼의 앞에서 count 바이트에 대한 8비트 가산 체크섬(0..255)을 계산한다.
+#[req("REQ-VLT-001")]
+export fn compute(buf: &mut Bytes, count: i32) -> i32 {
+    var acc: i32 = 0;
+    for idx in 0..count {
+        acc = mod_u8(acc + bytes::get(buf, idx));
+    }
+    acc
+}

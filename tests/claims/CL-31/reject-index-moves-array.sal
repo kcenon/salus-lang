@@ -1,0 +1,17 @@
+module cl31_reject_index_moves_array;
+// claim: CL-31
+// rule: 인덱스 식을 평가하는 동안 인덱싱하는 소유 수신자는 바뀌면 안 된다. 수신자가 배열 원소의 필드(`bags[0].items`)이면 막을 장소는 배열 전체다. 필드와 인덱스 투영을 끝까지 벗기지 못해 막을 장소를 잃는 검사기를 가려낸다(벗기는 반복이 멈추지 않는 검사기는 시간 제한으로 실패한다)
+
+struct Bag {
+    items: Vec<i32>;
+}
+
+fn discard(bags: [Bag; 1]) -> i32 {
+    0
+}
+
+fn main() {
+    let bags = [Bag { items: Vec::<i32>::new() }];
+    let n = bags[0].items[discard(bags)]; // reject: E_MOVE
+    io::println(n);
+}

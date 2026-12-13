@@ -1,0 +1,34 @@
+// 고정 길이 4-샘플 생체신호 윈도우([i32; 4])의 순수 CPU 특징량 추출 모듈이다.
+// 외부 I/O 효과가 전혀 없는 순수 함수로 작성되어 `s.spawn_parallel(...)` 워커 풀에 안전하게 제출된다.
+module dsp.window;
+
+// 4개 샘플(마이크로볼트, uV)의 피크-투-피크 진폭(max - min)을 계산한다.
+#[req("REQ-SIG-001")]
+export fn peak_to_peak(samples: [i32; 4]) -> i32 {
+    var lo: i32 = samples[0];
+    var hi: i32 = samples[0];
+    for v in samples {
+        if v < lo {
+            lo = v;
+        }
+        if v > hi {
+            hi = v;
+        }
+    }
+    hi - lo
+}
+
+// 4개 샘플의 절대 변화량 합(기울기 에너지 근사치)을 계산한다.
+#[req("REQ-SIG-001")]
+export fn total_variation(samples: [i32; 4]) -> i32 {
+    var acc: i32 = 0;
+    for idx in 1..4 {
+        let diff = samples[idx] - samples[idx - 1];
+        if diff < 0 {
+            acc -= diff;
+        } else {
+            acc += diff;
+        }
+    }
+    acc
+}

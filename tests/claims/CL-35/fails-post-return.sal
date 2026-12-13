@@ -1,0 +1,19 @@
+module cl35_fails_post_return;
+// claim: CL-35
+// rule: 명시적 return으로 돌려주는 값도 사후 조건을 거친다. 꼬리 식 경로에만 검사를 달아 return 경로가 계약을 건너뛰는 결함을 가려낸다
+// out: body
+
+fn left(limit: i32, used: i32) -> i32
+    post(result: result >= 0) // fails: E_RUNTIME
+{
+    io::println("body");
+    if used > limit {
+        return limit - used;
+    }
+    0
+}
+
+fn main() {
+    io::println(left(2, 5));
+    io::println("after");
+}

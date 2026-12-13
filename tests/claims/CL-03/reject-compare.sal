@@ -1,0 +1,9 @@
+module cl03_reject_compare;
+// claim: CL-03
+// rule: 질량과 부피는 차원이 달라 크기를 비교할 수 없다
+
+fn main() {
+    let dose = 5.0[mg];
+    let volume = 2.0[mL];
+    io::println(dose < volume); // reject: E_UNIT
+}

@@ -1,0 +1,55 @@
+// 랜드마크 정합 품질 판정(QC) 모듈이다.
+// 값 있는 break를 사용하는 loop 식과 세 가지 변형 형태를 모두 가진 QcVerdict 열거형을 시연한다.
+module geo.qc;
+
+// 품질 검증 결과다(단위, 튜플, 이름 있는 구조체 변형을 모두 포함한다).
+export enum QcVerdict {
+    Passed,
+    Marginal(f64[mm]),
+    Failed { landmark_index: i32, error: f64[mm] },
+}
+
+// 4개 랜드마크의 정합 오차 배열에서 허용 한도(limit)를 처음 넘는 인덱스를 찾는다.
+// 모든 랜드마크가 한도 이내이면 -1을 반환한다.
+#[req("REQ-GEO-QC")]
+export fn first_exceeding_index(errors: [f64[mm]; 4], limit: f64[mm]) -> i32
+pre(limit >= 0[mm])
+{
+    var i: i32 = 0;
+    // loop는 break 뒤의 값을 식의 결과로 돌려줄 수 있다.
+    loop {
+        if i >= errors.len() {
+            break -1;
+        }
+        if errors[i] > limit {
+            break i;
+        }
+        i += 1;
+    }
+}
+
+// 4개 랜드마크의 오차를 hard_limit(불합격 기준)과 warn_limit(주의 기준)으로 평가한다.
+#[req("REQ-GEO-QC")]
+export fn evaluate_landmarks(errors: [f64[mm]; 4], warn_limit: f64[mm], hard_limit: f64[mm]) -> QcVerdict
+pre(warn_limit >= 0[mm] && hard_limit >= warn_limit)
+{
+    let bad = first_exceeding_index(errors, hard_limit);
+    if bad >= 0 {
+        return QcVerdict::Failed { landmark_index: bad, error: errors[bad] };
+    }
+    let warn = first_exceeding_index(errors, warn_limit);
+    if warn >= 0 {
+        return QcVerdict::Marginal(errors[warn]);
+    }
+    QcVerdict::Passed
+}
+
+// 판정 결과를 사람이 읽을 수 있는 보고서 문자열로 변환한다.
+#[req("REQ-GEO-REPORT")]
+export fn format_verdict(verdict: QcVerdict) -> str {
+    match verdict {
+        QcVerdict::Passed => "qc: passed",
+        QcVerdict::Marginal(err) => f"qc: marginal ({err})",
+        QcVerdict::Failed { landmark_index, error } => f"qc: failed at landmark#{landmark_index} ({error})",
+    }
+}

@@ -1,0 +1,1205 @@
+{
+ "schema": 1,
+ "tool": "tools/mutate.py",
+ "file": "ownership.cpp",
+ "source_sha256": "3a58c0933d4337f444af466ca4a24e7bfdd6a56d3f10f978b67b50355d448244",
+ "operators": "toolchain-quality.md 2026-11-27: lt-le, le-lt, gt-ge, ge-gt, eq-ne, ne-eq, and-or, or-and, stmt-del",
+ "mutants": [
+  {
+   "id": "ownership.cpp:74:52:eq-ne",
+   "line": 74,
+   "column": 52,
+   "operator": "eq-ne",
+   "original": "p.name == \"self\" && fn.mutable_receiver()));",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 391.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 389.1
+    }
+   ],
+   "failed_tests": [
+    "test_mutable_receiver_changes_fields_and_supports_disjoint_reborrows (__main__.PrototypeCLI)",
+    "test_owned_move_closures_preserve_mutation_and_distinguish_read_and_consume (__main__.PrototypeCLI)"
+   ]
+  },
+  {
+   "id": "ownership.cpp:74:62:and-or",
+   "line": 74,
+   "column": 62,
+   "operator": "and-or",
+   "original": "p.name == \"self\" && fn.mutable_receiver()));",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 391.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 389.1
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:92:17:stmt-del",
+   "line": 92,
+   "column": 17,
+   "operator": "stmt-del",
+   "original": "state_ = State{};",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 391.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 389.1
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:96:37:stmt-del",
+   "line": 96,
+   "column": 37,
+   "operator": "stmt-del",
+   "original": "declare(c.binding, true);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 344.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 342.7
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:98:13:stmt-del",
+   "line": 98,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "scopes_.pop_back();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 344.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 342.2
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:100:9:stmt-del",
+   "line": 100,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "scopes_.pop_back();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 341.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 338.9
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:221:38:and-or",
+   "line": 221,
+   "column": 38,
+   "operator": "and-or",
+   "original": "if (s.values.size() == 2 && !facts_(s.values.front()).pattern_exhaustive) {",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 329.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 327.2
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:227:13:stmt-del",
+   "line": 227,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "text_loan_owners(facts_(s.values.front()), scopes_.back().text_loan_owners);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 331.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 329.4
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:230:13:stmt-del",
+   "line": 230,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "state_.live = false;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 328.5,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 326.4
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:266:13:stmt-del",
+   "line": 266,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "observe_parameter(place, CaptureAccess::Mutate);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 333.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 330.4
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:273:13:stmt-del",
+   "line": 273,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "text_operands(e, Mode::Borrow);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 330.5,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 328.5
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:289:21:stmt-del",
+   "line": 289,
+   "column": 21,
+   "operator": "stmt-del",
+   "original": "observe_parameter(receiver, CaptureAccess::Mutate);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 328.8,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 326.7
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:295:35:or-and",
+   "line": 295,
+   "column": 35,
+   "operator": "or-and",
+   "original": "if (e.text == \"spawn\" || e.text == \"spawn_parallel\") suspension(e.pos);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 356.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 354.4
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:295:45:eq-ne",
+   "line": 295,
+   "column": 45,
+   "operator": "eq-ne",
+   "original": "if (e.text == \"spawn\" || e.text == \"spawn_parallel\") suspension(e.pos);",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 356.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 354.1
+    }
+   ],
+   "failed_tests": [
+    "test_vector_shared_iteration_preserves_elements_and_releases_the_loan (__main__.PrototypeCLI)"
+   ]
+  },
+  {
+   "id": "ownership.cpp:295:66:stmt-del",
+   "line": 295,
+   "column": 66,
+   "operator": "stmt-del",
+   "original": "suspension(e.pos);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 356.0,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 353.9
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:313:17:stmt-del",
+   "line": 313,
+   "column": 17,
+   "operator": "stmt-del",
+   "original": "expr(e.args.front(), Mode::Move);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 360.0,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 357.7
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:314:34:stmt-del",
+   "line": 314,
+   "column": 34,
+   "operator": "stmt-del",
+   "original": "record_return();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 359.8,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 357.7
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:315:17:stmt-del",
+   "line": 315,
+   "column": 17,
+   "operator": "stmt-del",
+   "original": "expr(e.args.back(), Mode::Move);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 359.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 357.5
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:357:48:eq-ne",
+   "line": 357,
+   "column": 48,
+   "operator": "eq-ne",
+   "original": "if (e.kind == K::IfLet && &arm == &e.arms.back() && facts_(e.args.front()).pattern_exhaustive) break;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 349.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 347.0
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:357:66:and-or",
+   "line": 357,
+   "column": 66,
+   "operator": "and-or",
+   "original": "if (e.kind == K::IfLet && &arm == &e.arms.back() && facts_(e.args.front()).pattern_exhaustive) break;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 347.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 345.8
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:378:13:stmt-del",
+   "line": 378,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "scope_body(e);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 349.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 347.0
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:386:13:stmt-del",
+   "line": 386,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "timeouts_.pop_back();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 367.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 365.4
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:396:22:stmt-del",
+   "line": 396,
+   "column": 22,
+   "operator": "stmt-del",
+   "original": "use_place(source, e);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 368.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 366.6
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:413:21:stmt-del",
+   "line": 413,
+   "column": 21,
+   "operator": "stmt-del",
+   "original": "fail(owner.pos, \"cannot take a shared Cell reference to '\" + owner.text + \"': it is only borrowed here\");",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 369.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 367.5
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:429:48:stmt-del",
+   "line": 429,
+   "column": 48,
+   "operator": "stmt-del",
+   "original": "state_.live = false;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 365.9,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 363.1
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:448:13:stmt-del",
+   "line": 448,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "use_place(*closure, e);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 363.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 360.8
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:449:13:stmt-del",
+   "line": 449,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "require_writable(*closure, e.pos, true);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 362.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 360.0
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:479:47:and-or",
+   "line": 479,
+   "column": 47,
+   "operator": "and-or",
+   "original": "if (held.var == place.var && overlaps(held.path, place.path))",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 367.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 364.9
+    }
+   ],
+   "failed_tests": [
+    "test_live_io_loopback_short_read_deadline_capacity_and_eof (__main__.LiveIoTests)",
+    "test_live_io_loopback_short_read_deadline_capacity_and_eof (__main__.LiveIoTests) (command=…)",
+    "test_live_io_loopback_short_read_deadline_capacity_and_eof (__main__.LiveIoTests) (command=…)",
+    "test_try_connect_keeps_running_and_releases_failed_descriptors (__main__.LiveIoTests)",
+    "test_try_connect_keeps_running_and_releases_failed_descriptors (__main__.LiveIoTests) (command=…)",
+    "test_try_connect_keeps_running_and_releases_failed_descriptors (__main__.LiveIoTests) (command=…)"
+   ]
+  },
+  {
+   "id": "ownership.cpp:488:13:stmt-del",
+   "line": 488,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "text_loan_owners(facts_(argument), text_call_loans_);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 366.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 364.5
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:490:9:stmt-del",
+   "line": 490,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "call_borrows_.resize(exclusive_base);",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 366.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 364.1
+    }
+   ],
+   "failed_tests": [
+    "test_live_io_lexical_release_and_bounded_file_publication (__main__.LiveIoTests)",
+    "test_live_io_loopback_short_read_deadline_capacity_and_eof (__main__.LiveIoTests)",
+    "test_live_io_loopback_short_read_deadline_capacity_and_eof (__main__.LiveIoTests) (command=…)",
+    "test_live_io_loopback_short_read_deadline_capacity_and_eof (__main__.LiveIoTests) (command=…)",
+    "test_try_connect_keeps_running_and_releases_failed_descriptors (__main__.LiveIoTests)",
+    "test_try_connect_keeps_running_and_releases_failed_descriptors (__main__.LiveIoTests) (command=…)",
+    "test_try_connect_keeps_running_and_releases_failed_descriptors (__main__.LiveIoTests) (command=…)"
+   ]
+  },
+  {
+   "id": "ownership.cpp:495:21:and-or",
+   "line": 495,
+   "column": 21,
+   "operator": "and-or",
+   "original": "if (closure && state_.live && checked.closure_call == CaptureAccess::Consume)",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 367.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 365.2
+    }
+   ],
+   "failed_tests": [
+    "test_owned_move_closures_preserve_mutation_and_distinguish_read_and_consume (__main__.PrototypeCLI)"
+   ]
+  },
+  {
+   "id": "ownership.cpp:495:36:and-or",
+   "line": 495,
+   "column": 36,
+   "operator": "and-or",
+   "original": "if (closure && state_.live && checked.closure_call == CaptureAccess::Consume)",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 367.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 365.2
+    }
+   ],
+   "failed_tests": [
+    "test_owned_move_closures_preserve_mutation_and_distinguish_read_and_consume (__main__.PrototypeCLI)"
+   ]
+  },
+  {
+   "id": "ownership.cpp:506:13:stmt-del",
+   "line": 506,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "text_loan_owners(facts_(arg), text_call_loans_);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 367.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 364.7
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:513:9:stmt-del",
+   "line": 513,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "expr(left, Mode::Borrow);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 349.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 347.3
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:519:65:or-and",
+   "line": 519,
+   "column": 65,
+   "operator": "or-and",
+   "original": "while (!place && (projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index)) {",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 349.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 347.4
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:520:13:stmt-del",
+   "line": 520,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "projection = &projection->args.front();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 349.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 347.3
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:535:25:and-or",
+   "line": 535,
+   "column": 25,
+   "operator": "and-or",
+   "original": "if (!always && state_.live) flow.exits = state_;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 361.4,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 359.1
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:561:21:stmt-del",
+   "line": 561,
+   "column": 21,
+   "operator": "stmt-del",
+   "original": "iterated_vectors_.pop_back();",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 357.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 355.3
+    }
+   ],
+   "failed_tests": [
+    "test_mutable_receiver_changes_fields_and_supports_disjoint_reborrows (__main__.PrototypeCLI)",
+    "test_vector_remove_transfers_ownership_and_preserves_remaining_order (__main__.PrototypeCLI)",
+    "test_vector_retain_borrows_each_element_and_keeps_encounter_order (__main__.PrototypeCLI)",
+    "test_vector_shared_iteration_preserves_elements_and_releases_the_loan (__main__.PrototypeCLI)"
+   ]
+  },
+  {
+   "id": "ownership.cpp:575:13:stmt-del",
+   "line": 575,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "bindings_.resize(first_local);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 361.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 359.5
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:577:13:stmt-del",
+   "line": 577,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "flow.exits.moved.erase(flow.exits.moved.lower_bound(first_local), flow.exits.moved.end());",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 341.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 338.9
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:636:22:stmt-del",
+   "line": 636,
+   "column": 22,
+   "operator": "stmt-del",
+   "original": "text_loan_owners(facts_(*subject), scopes_.back().text_loan_owners);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 341.0,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 338.8
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:639:61:stmt-del",
+   "line": 639,
+   "column": 61,
+   "operator": "stmt-del",
+   "original": "state_.moved.erase(id);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 339.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 337.5
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:645:9:stmt-del",
+   "line": 645,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "declare(e.text, true);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 341.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 339.0
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:647:9:stmt-del",
+   "line": 647,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "scopes_.pop_back();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 338.5,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 336.5
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:666:9:stmt-del",
+   "line": 666,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "expr(*receiver, Mode::Borrow);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 339.8,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 337.8
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:670:36:eq-ne",
+   "line": 670,
+   "column": 36,
+   "operator": "eq-ne",
+   "original": "(receiver->kind == Expr::Kind::Field || receiver->kind == Expr::Kind::Index))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 365.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 363.1
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:670:57:or-and",
+   "line": 670,
+   "column": 57,
+   "operator": "or-and",
+   "original": "(receiver->kind == Expr::Kind::Field || receiver->kind == Expr::Kind::Index))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 365.6,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 363.1
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:670:75:eq-ne",
+   "line": 670,
+   "column": 75,
+   "operator": "eq-ne",
+   "original": "(receiver->kind == Expr::Kind::Field || receiver->kind == Expr::Kind::Index))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 363.3,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 361.0
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:679:9:stmt-del",
+   "line": 679,
+   "column": 9,
+   "operator": "stmt-del",
+   "original": "require_receiver_access(place, pos);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 354.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 351.8
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:684:39:and-or",
+   "line": 684,
+   "column": 39,
+   "operator": "and-or",
+   "original": "if (held.var == place.var && overlaps(held.path, place.path))",
+   "status": "killed",
+   "killed_by": "cli",
+   "seconds": 352.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "failed",
+     "seconds": 350.2
+    }
+   ],
+   "failed_tests": [
+    "test_async_shared_vector_and_arc_parameters_wait_in_place_in_every_engine (__main__.PrototypeCLI)",
+    "test_mutable_receiver_changes_fields_and_supports_disjoint_reborrows (__main__.PrototypeCLI)",
+    "test_vector_shared_iteration_in_loaded_repl_functions (__main__.PrototypeCLI) (args=('--engine', 'native'))",
+    "test_vector_shared_iteration_in_loaded_repl_functions (__main__.PrototypeCLI) (args=())",
+    "test_vector_shared_iteration_preserves_elements_and_releases_the_loan (__main__.PrototypeCLI)"
+   ]
+  },
+  {
+   "id": "ownership.cpp:710:39:and-or",
+   "line": 710,
+   "column": 39,
+   "operator": "and-or",
+   "original": "if (held.var == place.var && overlaps(held.path, place.path))",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 354.2,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 351.8
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:735:13:stmt-del",
+   "line": 735,
+   "column": 13,
+   "operator": "stmt-del",
+   "original": "cur = &cur->args.front();",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 382.7,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 380.4
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:744:21:stmt-del",
+   "line": 744,
+   "column": 21,
+   "operator": "stmt-del",
+   "original": "expr(base, Mode::Borrow);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 381.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 379.0
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:753:22:stmt-del",
+   "line": 753,
+   "column": 22,
+   "operator": "stmt-del",
+   "original": "use_place(*place, base);",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 381.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 379.0
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:763:26:or-and",
+   "line": 763,
+   "column": 26,
+   "operator": "or-and",
+   "original": "if (!state_.live || p.var < 0) return;",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 365.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 362.9
+    }
+   ]
+  },
+  {
+   "id": "ownership.cpp:786:70:lt-le",
+   "line": 786,
+   "column": 70,
+   "operator": "lt-le",
+   "original": "if (queries_.parameter_access && place.var >= 0 && place.var < parameter_count_)",
+   "status": "survived",
+   "killed_by": null,
+   "seconds": 365.1,
+   "judged": "2026-11-28",
+   "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+   "tests_dirty": [],
+   "suites": [
+    {
+     "suite": "cli",
+     "status": "passed",
+     "seconds": 362.9
+    }
+   ]
+  }
+ ],
+ "sample": {
+  "sites_total": 356,
+  "note": "진단용 --suites 실행의 결과다. 판정한 변이만 담고, 판정 묶음이 등록한 것과 달라 기준선 점수에 넣지 않는다",
+  "selection": "측정 1의 미처리 생존 변이 74건 가운데 ownership-cli-sample.json의 표본 19건(이 가운데 93:17은 그 뒤 시험으로 잡혔다)을 뺀 나머지 56건 전부. 동치로 기록한 10건도 들어 있다(2026-11-28)"
+ },
+ "commit": "08cacaa44cb49a26e0c844a284cd5e7f6e891702",
+ "tests_dirty": [],
+ "plan": [
+  {
+   "suite": "cli",
+   "selection": null,
+   "include": [],
+   "exclude": [
+    {
+     "test": "PrototypeCLI.test_repl_native_session_commands_show_interactive_prompts",
+     "reason": "샌드박스의 os.openpty 권한 오류"
+    }
+   ]
+  }
+ ],
+ "workers": 3,
+ "baseline": [
+  {
+   "suite": "cli",
+   "seconds": 384.2,
+   "tests_run": 692
+  }
+ ],
+ "timeouts": {
+  "cli": 1212.6
+ },
+ "updated": "2026-11-28",
+ "elapsed_last_run_seconds": 6782.3
+}

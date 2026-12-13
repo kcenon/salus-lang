@@ -1,0 +1,67 @@
+#pragma once
+
+#include "arc_storage.hpp"
+#include "native_cell.hpp"
+#include "live_io.hpp"
+#include "syntax.hpp"
+#include "vector_retain.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace salus::native {
+
+using Destructor = void (*)(std::int32_t, void*);
+using DropHit = void (*)(std::int32_t, std::int32_t, std::int32_t);
+
+struct Member {
+    Cell cell;
+    OwnedChild kind = OwnedChild::Scalar;
+};
+
+struct DestructorIdentity {
+    std::uint32_t file;
+    std::string name;
+};
+
+struct Object {
+    std::vector<Member> members;
+    Destructor destructor;
+    DropHit hit;
+    Position created;
+    std::unique_ptr<live_io::Resource> resource{};
+
+    std::unique_ptr<DestructorIdentity> repl_destructor{};
+    VectorRetainGap retain_gap{};
+    std::shared_ptr<ArcStorage<Object*>> arc{};
+
+    template<class Drop>
+    void drop_children(std::size_t& remaining, Drop drop) {
+        if (auto shared = std::exchange(arc, {}); shared && shared->release()) drop(shared->box);
+        while (remaining > 0) {
+            const Member& field = members[--remaining];
+            if (field.kind == OwnedChild::Owned) drop(static_cast<Object*>(field.cell.handle()));
+            if (field.kind == OwnedChild::SharedArray) salus_array_release(static_cast<Array*>(field.cell.handle()));
+            if (field.kind == OwnedChild::SharedText) salus_text_release(static_cast<Text*>(field.cell.handle()));
+        }
+    }
+};
+
+} // namespace salus::native
+
+extern "C" salus::native::Object* salus_owned_new(std::int32_t count, salus::native::Destructor destructor,
+                                                 salus::native::DropHit hit, std::int32_t line, std::int32_t col);
+extern "C" void* salus_owned_cell(salus::native::Object* object, std::int32_t i);
+extern "C" void salus_owned_tag(salus::native::Object* object, std::int32_t i, std::int32_t kind);
+extern "C" salus::native::Object* salus_arc_wrap(salus::native::Object* box);
+extern "C" salus::native::Object* salus_arc_clone(salus::native::Object* source);
+extern "C" salus::native::Object* salus_arc_borrow(salus::native::Object* source);
+extern "C" std::int32_t salus_vector_len(salus::native::Object* object);
+extern "C" void* salus_vector_append(salus::native::Object* object, std::int32_t kind);
+extern "C" void salus_vector_erase(salus::native::Object* object, std::int32_t index);
+extern "C" void salus_vector_retain_keep(salus::native::Object* object, std::int32_t index);
+extern "C" void salus_vector_retain_reject(salus::native::Object* object, std::int32_t index);
+extern "C" void salus_vector_retain_finish(salus::native::Object* object);

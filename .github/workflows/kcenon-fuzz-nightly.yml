@@ -1,0 +1,188 @@
+name: kcenon-fuzz-nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      fuzz_time:
+        description: "Seconds per kcenon adapter fuzz harness (default 3600 for nightly, 10 for smoke)"
+        required: false
+        default: "30"
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "runtime/adapters/fuzz/**"
+      - ".github/workflows/kcenon-fuzz-nightly.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz-kcenon-adapters:
+    name: libFuzzer (kcenon C++20 Adapters)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Clang/libFuzzer and kcenon dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Fetch and build kcenon static-library adapters with ASan/UBSan
+        run: |
+          python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+          python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          python3 -B tools/kcenon_deps.py --build --sanitizers \
+            --build-dir .salus-build/kcenon-build-asan \
+            --adapter pool,container,observability,database,pacs
+
+      - name: Build and run kcenon adapter libFuzzer harnesses
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_FUZZ_TIME: ${{ inputs.fuzz_time }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            FUZZ_TIME=3600
+          elif [ -n "$INPUT_FUZZ_TIME" ]; then
+            FUZZ_TIME="$INPUT_FUZZ_TIME"
+          else
+            FUZZ_TIME=5
+          fi
+          mkdir -p /tmp/salus-kcenon-fuzz-bin /tmp/salus-kcenon-fuzz-artifacts
+          FUZZ_FLAGS="-std=c++20 -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -Iruntime/abi"
+
+          build_and_run() {
+            local adapter="$1"
+            local src="$2"
+            local corpus="$3"
+            local bin="/tmp/salus-kcenon-fuzz-bin/${adapter}_fuzz"
+            local link_args
+            link_args=$(python3 -B tools/kcenon_deps.py --build --sanitizers --cached \
+              --build-dir .salus-build/kcenon-build-asan --adapter "$adapter" --emit-link-args | tr '\n' ' ')
+            # shellcheck disable=SC2086
+            clang++ $FUZZ_FLAGS "$src" $link_args -o "$bin"
+            mkdir -p "$corpus"
+            echo "=== Fuzzing kcenon $adapter (${FUZZ_TIME}s) ==="
+            ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+              "$bin" "$corpus" -max_total_time="$FUZZ_TIME" \
+              -artifact_prefix="/tmp/salus-kcenon-fuzz-artifacts/${adapter}_"
+          }
+
+          build_and_run pool runtime/adapters/fuzz/kcenon_thread_pool_fuzz.cc tests/fuzz/corpus/framing
+          build_and_run container runtime/adapters/fuzz/kcenon_container_fuzz.cc tests/fuzz/corpus/framing
+          build_and_run observability runtime/adapters/fuzz/kcenon_logger_monitoring_fuzz.cc tests/fuzz/corpus/observability
+          build_and_run database runtime/adapters/fuzz/kcenon_database_fuzz.cc tests/fuzz/corpus/sqlite
+          build_and_run pacs runtime/adapters/fuzz/kcenon_pacs_bridge_fuzz.cc tests/fuzz/corpus/pacs_bridge
+
+      - name: Upload fuzz crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-crashes-kcenon
+          path: /tmp/salus-kcenon-fuzz-artifacts/
+          if-no-files-found: ignore
+
+  fuzz-kcenon-network-macos:
+    name: Fuzz (kcenon network C++20 Adapter on macOS arm64 ASan/UBSan)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Homebrew dependencies
+        run: bash scripts/ci/pin_brew.sh cmake ninja openssl@3 icu4c
+
+      - name: Fetch and build kcenon network adapter with ASan/UBSan
+        run: |
+          python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+          python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          python3 -B tools/kcenon_deps.py --build --sanitizers \
+            --build-dir .salus-build/kcenon-build-asan \
+            --adapter network
+
+      - name: Build and run kcenon_network_fuzz.cc against tls_http corpus
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_FUZZ_TIME: ${{ inputs.fuzz_time }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            FUZZ_TIME=3600
+          elif [ -n "$INPUT_FUZZ_TIME" ]; then
+            FUZZ_TIME="$INPUT_FUZZ_TIME"
+          else
+            FUZZ_TIME=5
+          fi
+          cat > /tmp/kcenon_net_fuzz_driver.cc <<'EOF'
+          #include <chrono>
+          #include <cstdint>
+          #include <cstdlib>
+          #include <filesystem>
+          #include <fstream>
+          #include <iostream>
+          #include <random>
+          #include <vector>
+
+          extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
+
+          int main(int argc, char** argv) {
+              const char* corpus_dir = argc >= 2 ? argv[1] : "tests/fuzz/corpus/tls_http";
+              int max_sec = argc >= 3 ? std::atoi(argv[2]) : 5;
+              if (max_sec <= 0) max_sec = 5;
+
+              std::vector<std::vector<uint8_t>> seeds;
+              for (const auto& entry : std::filesystem::directory_iterator(corpus_dir)) {
+                  if (!entry.is_regular_file()) continue;
+                  std::ifstream in(entry.path(), std::ios::binary);
+                  std::vector<uint8_t> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                  if (!buf.empty()) seeds.push_back(std::move(buf));
+              }
+              if (seeds.empty()) seeds.push_back({'G', 'E', 'T', '/', 'h'});
+
+              uint64_t execs = 0;
+              for (const auto& s : seeds) {
+                  LLVMFuzzerTestOneInput(s.data(), s.size());
+                  ++execs;
+              }
+              std::mt19937_64 rng(20261213ULL);
+              auto start = std::chrono::steady_clock::now();
+              while (std::chrono::duration_cast<std::chrono::seconds>(
+                         std::chrono::steady_clock::now() - start)
+                         .count() < max_sec) {
+                  auto cur = seeds[rng() % seeds.size()];
+                  size_t muts = (rng() % 4) + 1;
+                  for (size_t m = 0; m < muts && !cur.empty(); ++m) {
+                      cur[rng() % cur.size()] ^= static_cast<uint8_t>(rng() & 0xff);
+                  }
+                  if ((rng() & 3) == 0 && cur.size() < 512) {
+                      cur.push_back(static_cast<uint8_t>(rng() & 0xff));
+                  }
+                  LLVMFuzzerTestOneInput(cur.data(), cur.size());
+                  ++execs;
+              }
+              std::cout << "KCENON_NETWORK_FUZZ_OK execs=" << execs << " sec=" << max_sec << "\n";
+              return 0;
+          }
+          EOF
+          LINK_ARGS=$(python3 -B tools/kcenon_deps.py --build --sanitizers --cached \
+            --build-dir .salus-build/kcenon-build-asan --adapter network --emit-link-args | tr '\n' ' ')
+          # shellcheck disable=SC2086
+          clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime/abi \
+            runtime/adapters/fuzz/kcenon_network_fuzz.cc /tmp/kcenon_net_fuzz_driver.cc \
+            $LINK_ARGS -o /tmp/kcenon_network_fuzz
+          ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+            /tmp/kcenon_network_fuzz tests/fuzz/corpus/tls_http "$FUZZ_TIME"

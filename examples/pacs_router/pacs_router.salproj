@@ -1,0 +1,10 @@
+// PACS 연동 워크플로우 오케스트레이터 예제 프로젝트다.
+// DICOM AE Title 검증(text::contains_only, 1..16B), MWL(Modality Worklist) 처방 대조 및 Phi 격리,
+// task::supervise 기반 C-STORE 일시 연결 장애 복구 및 지속 장애 격상(Dead-Letter),
+// 그리고 task::scope + channel::bounded + timeout_at + AtomicI32 기반 다중 PACS 목적지 병행 팬아웃과
+// ATNA 스타일 trace::audit 감사 기록을 한 프로젝트에서 시연한다.
+// 실행: compiler/prototype/build/salus run examples/pacs_router/main.sal
+// 검증: compiler/prototype/build/salus verify examples/pacs_router/pacs_router.salproj
+entry "main.sal";                           // 시작 소스이자 pacs.* 모듈의 뿌리다.
+checks ".";                                 // pacs/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "pacs_router.requirements.txt"; // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.

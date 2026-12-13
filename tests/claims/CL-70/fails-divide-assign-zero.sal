@@ -1,0 +1,16 @@
+module cl70_fails_divide_assign_zero;
+// claim: CL-70
+// rule: 복합 대입 `/=`도 정수를 0으로 나누는 연산이므로(03 3.3) 그 문장에서 패닉하고, 함수는 값을 돌려주지 않는다. 앞의 정상 호출은 값을 낸다. 시제품은 복합 대입을 AST 평가와 MIR 낮추기의 대입 처리 자리에서 따로 받아 산술로 넘기므로, 그 자리가 0 검사를 거치는 산술 대신 다른 연산으로 바뀌는 결함(`/` 사례만으로는 지나친다)을 가려낸다
+// out: 3
+
+fn split(total: i32, parts: i32) -> i32 {
+    var share = total;
+    share /= parts; // fails: E_RUNTIME
+    share
+}
+
+fn main() {
+    io::println(split(7, 2));
+    io::println(split(7, 0));
+    io::println("after");
+}

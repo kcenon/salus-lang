@@ -1,0 +1,210 @@
+// examples/fhir_r5_compat/main.sal — FHIR R4 vs R5 리소스 차이·버전 협상 데모 (#90)
+//
+// 실행:
+//   compiler/prototype/build/salus run examples/fhir_r5_compat/main.sal
+//   compiler/prototype/build/salus verify examples/fhir_r5_compat/fhir_r5_compat.salproj
+module r5.main;
+
+import r5.version_diff as vd;
+import r5.negotiate as neg;
+
+fn emit_case(label: str, env: &vd::ResourceEnvelope, v: &vd::CompatVerdict) {
+    let status = if v.accepted {
+        "ACCEPT"
+    } else {
+        "REJECT"
+    };
+    io::println(f"CASE {label}: type={env.resource_type} ver={env.payload_version}->{env.endpoint_version} impact={v.impact_class} diag={v.diag_code} status={status}");
+}
+
+fn main() {
+    let r4_ok = neg::is_known_version("4.0.1");
+    let r5_ok = neg::is_known_version("5.0.0");
+    io::println(f"FHIR_COMPAT r4={r4_ok} r5={r5_ok}");
+
+    // 1) R4 MedicationRequest (medication[x]) -> R4 인수 불변성 유지
+    let c1 = vd::ResourceEnvelope {
+        resource_type: "MedicationRequest",
+        payload_version: "4.0.1",
+        endpoint_version: "4.0.1",
+        field_shape: "medication_x",
+        has_modifier_extension: false
+    };
+    let r1 = vd::evaluate_resource_compat(&c1);
+    emit_case("medreq_r4_ok", &c1, &r1);
+
+    // 2) R5 MedicationRequest (CodeableReference) -> R5 스키마 통과
+    let c2 = vd::ResourceEnvelope {
+        resource_type: "MedicationRequest",
+        payload_version: "5.0.0",
+        endpoint_version: "5.0.0",
+        field_shape: "codeable_reference",
+        has_modifier_extension: false
+    };
+    let r2 = vd::evaluate_resource_compat(&c2);
+    emit_case("medreq_r5_ok", &c2, &r2);
+
+    // 3) R4 MedicationRequest 스키마를 R5 엔드포인트로 전송 -> 버전 불일치 거부
+    let c3 = vd::ResourceEnvelope {
+        resource_type: "MedicationRequest",
+        payload_version: "4.0.1",
+        endpoint_version: "5.0.0",
+        field_shape: "medication_x",
+        has_modifier_extension: false
+    };
+    let r3 = vd::evaluate_resource_compat(&c3);
+    emit_case("medreq_cross_version_reject", &c3, &r3);
+
+    // 4) R5 엔드포인트에 R4 필드명(medication_x) 혼입 -> 스키마 불일치 거부
+    let c4 = vd::ResourceEnvelope {
+        resource_type: "MedicationRequest",
+        payload_version: "5.0.0",
+        endpoint_version: "5.0.0",
+        field_shape: "medication_x",
+        has_modifier_extension: false
+    };
+    let r4 = vd::evaluate_resource_compat(&c4);
+    emit_case("medreq_r5_wrong_shape", &c4, &r4);
+
+    // 5) DiagnosticReport R4 imagingStudy vs R5 study
+    let c5 = vd::ResourceEnvelope {
+        resource_type: "DiagnosticReport",
+        payload_version: "5.0.0",
+        endpoint_version: "5.0.0",
+        field_shape: "imagingStudy",
+        has_modifier_extension: false
+    };
+    let r5 = vd::evaluate_resource_compat(&c5);
+    emit_case("diagreport_r5_legacy_field", &c5, &r5);
+
+    // 6) Observation R5-only triggeredBy 필드가 R4로 유입 -> 무음 폐기 금지
+    let c6 = vd::ResourceEnvelope {
+        resource_type: "Observation",
+        payload_version: "4.0.1",
+        endpoint_version: "4.0.1",
+        field_shape: "triggeredBy",
+        has_modifier_extension: false
+    };
+    let r6 = vd::evaluate_resource_compat(&c6);
+    emit_case("obs_r5_field_in_r4", &c6, &r6);
+
+    // 7) Patient 핵심 인구통계는 R4/R5 공통 호환
+    let c7 = vd::ResourceEnvelope {
+        resource_type: "Patient",
+        payload_version: "5.0.0",
+        endpoint_version: "5.0.0",
+        field_shape: "core_demographics",
+        has_modifier_extension: false
+    };
+    let r7 = vd::evaluate_resource_compat(&c7);
+    emit_case("patient_r5_core_compat", &c7, &r7);
+
+    // 8) 미지원 버전(4.3.0 R4B) 협상 거부
+    let c8 = vd::ResourceEnvelope {
+        resource_type: "Patient",
+        payload_version: "4.3.0",
+        endpoint_version: "4.0.1",
+        field_shape: "core_demographics",
+        has_modifier_extension: false
+    };
+    let r8 = vd::evaluate_resource_compat(&c8);
+    emit_case("unknown_version_r4b", &c8, &r8);
+
+    // 9) modifierExtension 존재 시 R5에서도 fail-closed 거부
+    let c9 = vd::ResourceEnvelope {
+        resource_type: "Patient",
+        payload_version: "5.0.0",
+        endpoint_version: "5.0.0",
+        field_shape: "core_demographics",
+        has_modifier_extension: true
+    };
+    let r9 = vd::evaluate_resource_compat(&c9);
+    emit_case("modext_rejected_r5", &c9, &r9);
+}
+
+#[test]
+#[verifies("REQ-R5-01")]
+#[verifies("RC-R5-VERSION-GUARD")]
+fn test_version_negotiation_guard() {
+    let ok = neg::negotiate_version("4.0.1", "4.0.1");
+    assert(ok.accepted);
+    assert(ok.negotiated_version == "4.0.1");
+
+    let mismatch = neg::negotiate_version("4.0.1", "5.0.0");
+    assert(!mismatch.accepted);
+    assert(mismatch.diag_code == "ERR_FHIR_VERSION_MISMATCH");
+
+    let unknown = neg::negotiate_version("4.3.0", "4.0.1");
+    assert(!unknown.accepted);
+    assert(unknown.diag_code == "ERR_FHIR_VERSION_UNSUPPORTED");
+}
+
+#[test]
+#[verifies("REQ-R5-02")]
+#[verifies("RC-R5-BREAKING-DIFF")]
+fn test_breaking_resource_diffs() {
+    let med_r5_bad = vd::ResourceEnvelope {
+        resource_type: "MedicationRequest",
+        payload_version: "5.0.0",
+        endpoint_version: "5.0.0",
+        field_shape: "medication_x",
+        has_modifier_extension: false
+    };
+    let r1 = vd::evaluate_resource_compat(&med_r5_bad);
+    assert(!r1.accepted);
+    assert(r1.diag_code == "ERR_MEDREQ_SHAPE_MISMATCH");
+
+    let dr_r5_ok = vd::ResourceEnvelope {
+        resource_type: "DiagnosticReport",
+        payload_version: "5.0.0",
+        endpoint_version: "5.0.0",
+        field_shape: "study",
+        has_modifier_extension: false
+    };
+    let r2 = vd::evaluate_resource_compat(&dr_r5_ok);
+    assert(r2.accepted);
+    assert(r2.impact_class == "R5_BREAKING_SCHEMA_OK");
+}
+
+#[test]
+#[verifies("REQ-R5-03")]
+#[verifies("RC-R5-NO-SILENT-COERCE")]
+fn test_r4_invariants_preserved_without_silent_coercion() {
+    let med_r4 = vd::ResourceEnvelope {
+        resource_type: "MedicationRequest",
+        payload_version: "4.0.1",
+        endpoint_version: "4.0.1",
+        field_shape: "medication_x",
+        has_modifier_extension: false
+    };
+    let r1 = vd::evaluate_resource_compat(&med_r4);
+    assert(r1.accepted);
+    assert(r1.impact_class == "R4_INVARIANT_PRESERVED");
+
+    let obs_r5_in_r4 = vd::ResourceEnvelope {
+        resource_type: "Observation",
+        payload_version: "4.0.1",
+        endpoint_version: "4.0.1",
+        field_shape: "triggeredBy",
+        has_modifier_extension: false
+    };
+    let r2 = vd::evaluate_resource_compat(&obs_r5_in_r4);
+    assert(!r2.accepted);
+    assert(r2.diag_code == "ERR_R5_FIELD_IN_R4");
+}
+
+#[test]
+#[verifies("REQ-R5-04")]
+#[verifies("RC-R5-MODEXT-LOCK")]
+fn test_modifier_extension_fail_closed() {
+    let env = vd::ResourceEnvelope {
+        resource_type: "Observation",
+        payload_version: "5.0.0",
+        endpoint_version: "5.0.0",
+        field_shape: "core_value",
+        has_modifier_extension: true
+    };
+    let r = vd::evaluate_resource_compat(&env);
+    assert(!r.accepted);
+    assert(r.diag_code == "ERR_MODEXT_REJECTED");
+}

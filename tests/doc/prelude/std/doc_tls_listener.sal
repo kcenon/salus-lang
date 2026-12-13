@@ -1,0 +1,8 @@
+module std.net;
+import std.net.tls.{ServerConfig};
+
+export struct TcpListener {
+    export fn bind(addr: str, tls: ServerConfig) -> Result<TcpListener> { ... }
+    export fn read_timeout(self, time: f64[s]) -> TcpListener { ... }
+    export fn max_connections(self, limit: i32) -> TcpListener { ... }
+}

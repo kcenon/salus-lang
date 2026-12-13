@@ -1,0 +1,23 @@
+module bench.range_deserialize;
+
+type HeartRate = u16 in 20..=300;
+
+fn main() {
+    var i: i32 = 0;
+    var ok_count: i32 = 0;
+    var err_count: i32 = 0;
+    while i < 10000 {
+        let a = HeartRate::from_str("72");
+        match a {
+            Ok(_) => { ok_count += 1; }
+            Err(_) => { err_count += 1; }
+        }
+        let b = HeartRate::from_str("301");
+        match b {
+            Ok(_) => { ok_count += 1; }
+            Err(_) => { err_count += 1; }
+        }
+        i += 1;
+    }
+    io::println(f"ok={ok_count},err={err_count}");
+}

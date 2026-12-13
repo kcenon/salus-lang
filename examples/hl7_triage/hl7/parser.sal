@@ -1,0 +1,58 @@
+// HL7 v2 스타일 파이프('|') 구분 메시지 파싱 및 ACK(AA/AE) 생성 모듈이다.
+// 입력 형식: "MSH|<control_id>|<event_type>|<patient_id>|<severity>" (5개 필드)
+// 환자 식별자 필드는 파싱 직후 Phi로 감싸 평문 유출을 타입 차원에서 차단한다.
+module hl7.parser;
+
+// 파싱 실패 사유를 표현하는 사용자 정의 오류 열거형이다.
+export enum ParseError {
+    BadHeader,
+    MissingFields,
+    EmptyControlId,
+}
+
+// 파싱된 HL7 메시지 봉투(비식별 메타데이터)다.
+export struct Envelope {
+    export control_id: str;
+    export event_type: str;
+    export severity: str;
+    export payload_bytes: i32;
+}
+
+// 파이프 구분 HL7 스타일 문자열을 검증하고 Envelope로 파싱한다.
+// 환자 ID(3번 필드)는 Phi::new로 즉시 격리하며, 감사 로그에는 control_id와 event_type만 남긴다.
+#[req("REQ-HL7-PARSE")]
+#[risk_control("RC-HL7-PARSE", hazard = "HZ-HL7-MALFORMED-MSG")]
+export fn parse_message(raw: str) -> Result<Envelope, ParseError> {
+    if text::field_count(raw, "|") < 5 {
+        return Err(ParseError::MissingFields);
+    }
+    if text::field(raw, "|", 0) != "MSH" {
+        return Err(ParseError::BadHeader);
+    }
+    let control_id = text::field(raw, "|", 1);
+    if control_id == "" {
+        return Err(ParseError::EmptyControlId);
+    }
+    let event_type = text::field(raw, "|", 2);
+    // 환자 식별자는 보호 값(Phi)으로 격리해 출력·로그에 실수로 쓰이지 않게 한다.
+    let _patient = Phi::new(text::field(raw, "|", 3));
+    let severity = text::field(raw, "|", 4);
+    Ok(Envelope {
+        control_id,
+        event_type,
+        severity,
+        payload_bytes: text::byte_len(raw),
+    })
+}
+
+// 정상 수락(AA) 또는 오류 거절(AE) ACK 응답 문자열을 생성하고 감사 스트림에 비식별 기록을 남긴다.
+#[req("REQ-HL7-ACK")]
+export fn build_ack(control_id: str, accepted: bool) -> str {
+    let code = if accepted {
+        "AA"
+    } else {
+        "AE"
+    };
+    trace::audit(f"ack:{code}:{control_id}");
+    f"MSA|{code}|{control_id}"
+}

@@ -1,0 +1,13 @@
+module cl19_reject_bool;
+// claim: CL-19
+// rule: bool의 false를 다루지 않는 match는 전수가 아니다
+
+fn label(flag: bool) -> str {
+    match flag { // reject: E_MATCH
+        true => "on",
+    }
+}
+
+fn main() {
+    io::println(label(true));
+}

@@ -1,0 +1,77 @@
+name: kcenon-soak
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "tests/adapters/kcenon_soak_harness.cpp"
+      - ".github/workflows/kcenon-soak.yml"
+  schedule:
+    - cron: "0 1 * * 0"
+  workflow_dispatch:
+    inputs:
+      duration_sec:
+        description: "Soak duration in seconds (default 1800 on schedule, 10 on PR)"
+        required: false
+        default: "15"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  soak-and-leak-check:
+    name: Linux x86-64 Soak (ASan detect_leaks=1 & Valgrind)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Clang, Valgrind, and runtime dependencies
+        run: bash scripts/ci/pin_apt.sh clang cmake ninja-build valgrind pkg-config libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Build Salus runtime and standalone soak binary (ASan detect_leaks=1)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DUR: ${{ inputs.duration_sec }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            DUR=1800
+          elif [ -n "$INPUT_DUR" ]; then
+            DUR="$INPUT_DUR"
+          else
+            DUR=10
+          fi
+          make -C compiler/prototype sanitized-runtime -j"$(nproc)"
+          ASAN_C="-std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime/abi"
+          for shim in framing observability pacs_bridge sqlite; do
+            clang $ASAN_C -c "stdlib/salus/${shim}_shim.c" -o "/tmp/${shim}_soak.o"
+          done
+          clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime/abi \
+            tests/adapters/kcenon_soak_harness.cpp \
+            /tmp/framing_soak.o /tmp/observability_soak.o /tmp/pacs_bridge_soak.o /tmp/sqlite_soak.o \
+            compiler/prototype/build/libsalus_rt_sanitized.a \
+            -lcrypto -lsqlite3 -lpthread -o /tmp/soak_asan
+          ASAN_OPTIONS="detect_leaks=1:halt_on_error=1" UBSAN_OPTIONS="halt_on_error=1" \
+            /tmp/soak_asan "$DUR"
+
+      - name: Run Valgrind full leak check on soak harness
+        run: |
+          set -euo pipefail
+          make -C compiler/prototype -j"$(nproc)"
+          for shim in framing observability pacs_bridge sqlite; do
+            clang -std=c99 -O1 -g -Iruntime/abi -c "stdlib/salus/${shim}_shim.c" -o "/tmp/${shim}_vg.o"
+          done
+          clang++ -std=c++20 -O1 -g -Iruntime/abi \
+            tests/adapters/kcenon_soak_harness.cpp \
+            /tmp/framing_vg.o /tmp/observability_vg.o /tmp/pacs_bridge_vg.o /tmp/sqlite_vg.o \
+            compiler/prototype/build/libsalus_rt.a \
+            -lcrypto -lsqlite3 -lpthread -o /tmp/soak_vg
+          valgrind --leak-check=full --show-leak-kinds=definite,indirect --errors-for-leak-kinds=definite,indirect --error-exitcode=1 \
+            /tmp/soak_vg 5

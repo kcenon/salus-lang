@@ -1,0 +1,18 @@
+module experiment.channel;
+
+async fn produce(ch: Channel<i32>, value: i32) {
+    ch.send(value).await; // 수신자에게 넘길 값 하나를 전송한다. 큐가 가득 차면 여기서 기다린다.
+}
+
+export async fn main() {
+    let ch = channel::bounded(1); // 버퍼 한 칸이므로 송신 태스크가 먼저 실행되어도 값을 맡길 수 있다.
+    task::scope(async |s| {
+        s.spawn(produce(ch, 7));
+        let received = ch.recv().await; // 수신이 먼저라면 송신 때까지 대기한다. 어느 순서든 출력은 7이다.
+        io::println(received);
+    }).await;
+}
+
+// 구조적 동시성(task::scope)과 유한 버퍼 채널(channel::bounded)의 기본 동기화 예제다.
+// task::scope는 블록이 끝나기 전에 spawn한 모든 자식 태스크(produce)의 완료를 보장하므로
+// 고아 태스크가 남지 않고, 어떤 스케줄에서도 결정적으로 7을 출력한다.

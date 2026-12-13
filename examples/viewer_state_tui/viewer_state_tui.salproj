@@ -1,0 +1,6 @@
+// ADR-011 Phase 1 (Tier 0): 4패널 영상 뷰어(MPR 3면 + 3D)의 결정적 UI 상태 모델 TUI 예제 프로젝트다.
+// 장기 설계 예제(examples/viewer_4panel.sal)의 핵심 UI 안전 규칙(LPS/RAS 크로스헤어,
+// Window/Level 프리셋, 환자 맥락 전환 시 임상 화면 즉시 가림)을 세 엔진에서 검증한다.
+entry "main.sal";
+checks ".";
+requirements "viewer_state_tui.requirements.txt";

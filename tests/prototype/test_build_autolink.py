@@ -1,0 +1,599 @@
+"""Tests for Unit A1 (#210): automatic stdlib and kcenon static-library linking in salus build."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SALUS = ROOT / "compiler/prototype/build/salus"
+KCENON_BUILD_DIR = ROOT / ".salus-build/kcenon-build"
+
+MULTI_DOMAIN_SRC = """\
+module app;
+
+import salus.pool;
+import salus.framing;
+import salus.db;
+import salus.dicom;
+
+fn main() -> i32 {
+    io::println(pool::backend_name());
+    io::println(framing::backend_name());
+    io::println(db::backend_name());
+    io::println(dicom::backend_name());
+    return 0;
+}
+"""
+
+
+class BuildAutolinkTests(unittest.TestCase):
+    def test_standalone_autolink_without_link_args(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "app.sal"
+            exe = tmp_path / "app"
+            src.write_text(MULTI_DOMAIN_SRC, encoding="utf-8")
+
+            cache_root = tmp_path / "cache"
+            cache_env = dict(os.environ, SALUS_CACHE_DIR=str(cache_root))
+            build = subprocess.run(
+                [str(SALUS), "build", "-o", str(exe), str(src)],
+                env=cache_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(build.returncode, 0, f"stderr:\n{build.stderr}")
+
+            run = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, f"stderr:\n{run.stderr}")
+            lines = [ln.strip() for ln in run.stdout.splitlines() if ln.strip()]
+            self.assertEqual(
+                lines,
+                ["standalone", "standalone-framing", "standalone-sqlite3", "standalone-dicom"],
+            )
+
+            # Verify content-addressed obj-cache was populated (both shims and mod-*.o) and reused on rebuild
+            cache_dir = cache_root / "obj-cache"
+            cached_objs = sorted(cache_dir.glob("*.o"))
+            self.assertGreaterEqual(len(cached_objs), 4, f"expected cached shim + mod .o files in {cache_dir}")
+            self.assertTrue(any(p.name.startswith("mod-") for p in cached_objs), f"expected mod-*.o in {cached_objs}")
+            mtimes_before = {p.name: p.stat().st_mtime_ns for p in cached_objs}
+
+            exe2 = tmp_path / "app2"
+            rebuild = subprocess.run(
+                [str(SALUS), "build", "-o", str(exe2), str(src)],
+                env=cache_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(rebuild.returncode, 0, f"rebuild failed:\n{rebuild.stderr}")
+            mtimes_after = {p.name: p.stat().st_mtime_ns for p in sorted(cache_dir.glob("*.o"))}
+            self.assertEqual(mtimes_before, mtimes_after, "cached shim objects should be reused without recompiling")
+            run2 = subprocess.run([str(exe2)], capture_output=True, text=True)
+            self.assertEqual(run2.returncode, 0, f"run2 stderr:\n{run2.stderr}")
+
+    def test_salproj_runtime_backend_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "main.sal"
+            src.write_text("fn main() -> i32 { return 0; }\n", encoding="utf-8")
+            proj = tmp_path / "app.salproj"
+            proj.write_text(
+                'entry "main.sal";\n'
+                'runtime_backend "kcenon";\n'
+                'kcenon_adapters "pool,container";\n',
+                encoding="utf-8",
+            )
+            info = subprocess.run(
+                [str(SALUS), "project", str(proj)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(info.returncode, 0, f"stderr:\n{info.stderr}")
+            data = json.loads(info.stdout)
+            self.assertEqual(data["runtimeBackend"], "kcenon")
+            self.assertEqual(data["kcenonAdapters"], "pool,container")
+
+            bad_proj = tmp_path / "bad.salproj"
+            bad_proj.write_text(
+                'entry "main.sal";\n'
+                'runtime_backend "bogus";\n',
+                encoding="utf-8",
+            )
+            bad = subprocess.run(
+                [str(SALUS), "project", str(bad_proj)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn("E_PROJECT", bad.stderr)
+            self.assertIn("runtime_backend", bad.stderr)
+
+    def test_cli_backend_invalid_value(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "main.sal"
+            src.write_text("fn main() -> i32 { return 0; }\n", encoding="utf-8")
+            res = subprocess.run(
+                [str(SALUS), "build", "--backend=bogus", "-o", str(tmp_path / "app"), str(src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("--backend expects standalone or kcenon", res.stderr)
+
+    def test_kcenon_autolink_cli_and_salproj_live(self) -> None:
+        if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1" and not KCENON_BUILD_DIR.is_dir():
+            self.skipTest("kcenon live build cache not present (set SALUS_TEST_KCENON_LIVE=1 to run)")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "app.sal"
+            exe_cli = tmp_path / "app_cli"
+            exe_proj = tmp_path / "app_proj"
+            src.write_text(MULTI_DOMAIN_SRC, encoding="utf-8")
+
+            # 1) Direct CLI: salus build --backend=kcenon (auto-detects pool, container, database, pacs)
+            build_cli = subprocess.run(
+                [str(SALUS), "build", "--backend=kcenon", "-o", str(exe_cli), str(src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(build_cli.returncode, 0, f"stderr:\n{build_cli.stderr}")
+            run_cli = subprocess.run([str(exe_cli)], capture_output=True, text=True)
+            self.assertEqual(run_cli.returncode, 0, f"stderr:\n{run_cli.stderr}")
+            self.assertEqual(
+                [ln.strip() for ln in run_cli.stdout.splitlines() if ln.strip()],
+                ["kcenon::thread", "kcenon::container", "kcenon::database", "kcenon::pacs+pacs_bridge"],
+            )
+
+            # 2) Via .salproj manifest with runtime_backend "kcenon";
+            proj = tmp_path / "gateway.salproj"
+            proj.write_text(
+                'entry "app.sal";\n'
+                'runtime_backend "kcenon";\n',
+                encoding="utf-8",
+            )
+            build_proj = subprocess.run(
+                [str(SALUS), "build", "-o", str(exe_proj), str(proj)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(build_proj.returncode, 0, f"stderr:\n{build_proj.stderr}")
+            run_proj = subprocess.run([str(exe_proj)], capture_output=True, text=True)
+            self.assertEqual(run_proj.returncode, 0, f"stderr:\n{run_proj.stderr}")
+            self.assertEqual(
+                [ln.strip() for ln in run_proj.stdout.splitlines() if ln.strip()],
+                ["kcenon::thread", "kcenon::container", "kcenon::database", "kcenon::pacs+pacs_bridge"],
+            )
+
+    def test_kcenon_lockfile_sbom_and_provenance_soup(self) -> None:
+        lock_path = ROOT / "runtime/adapters/kcenon.lock.json"
+        self.assertTrue(lock_path.is_file(), "runtime/adapters/kcenon.lock.json must exist")
+        lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
+        self.assertEqual(lock_doc["schema"], "salus.kcenon.lock.v1")
+        repos = lock_doc["repositories"]
+        for expected in (
+            "common_system",
+            "thread_system",
+            "container_system",
+            "database_system",
+            "logger_system",
+            "monitoring_system",
+            "network_system",
+            "pacs_system",
+            "pacs_bridge",
+        ):
+            self.assertIn(expected, repos)
+            sha = repos[expected]["commit_sha"]
+            self.assertEqual(len(sha), 40)
+            int(sha, 16)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "main.sal"
+            src.write_text("module app;\nfn main() -> i32 { return 0; }\n", encoding="utf-8")
+
+            # Standalone .salproj must NOT include kcenon SOUP components
+            proj_std = tmp_path / "std.salproj"
+            proj_std.write_text('entry "main.sal";\n', encoding="utf-8")
+            sbom_std = subprocess.run(
+                [str(SALUS), "sbom", "--json", str(proj_std)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(sbom_std.returncode, 0, f"stderr:\n{sbom_std.stderr}")
+            std_names = [c["name"] for c in json.loads(sbom_std.stdout)["components"]]
+            self.assertFalse(any(n.startswith("kcenon/") for n in std_names))
+
+            # kcenon .salproj automatically includes all 9 pinned kcenon SOUP components
+            proj_k = tmp_path / "kcenon.salproj"
+            proj_k.write_text('entry "main.sal";\nruntime_backend "kcenon";\n', encoding="utf-8")
+            sbom_k = subprocess.run(
+                [str(SALUS), "sbom", "--json", str(proj_k)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(sbom_k.returncode, 0, f"stderr:\n{sbom_k.stderr}")
+            comps = json.loads(sbom_k.stdout)["components"]
+            k_comps = {c["name"]: c for c in comps if c["name"].startswith("kcenon/")}
+            self.assertEqual(len(k_comps), 9)
+            self.assertEqual(k_comps["kcenon/thread_system"]["scope"], "soup")
+            self.assertEqual(
+                k_comps["kcenon/thread_system"]["version"],
+                repos["thread_system"]["commit_sha"],
+            )
+            self.assertEqual(
+                k_comps["kcenon/thread_system"]["purl"],
+                f"pkg:github/kcenon/thread_system@{repos['thread_system']['commit_sha']}",
+            )
+
+            # Provenance emits kcenon_lock_digest for kcenon .salproj
+            fake_bin = tmp_path / "fake.bin"
+            fake_bin.write_bytes(b"salus-test-binary")
+            prov = subprocess.run(
+                [str(SALUS), "provenance", "-b", str(fake_bin), "--json", str(proj_k)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(prov.returncode, 0, f"stderr:\n{prov.stderr}")
+            prov_doc = json.loads(prov.stdout)
+            self.assertIn("kcenon_lock_digest", prov_doc)
+            self.assertEqual(len(prov_doc["kcenon_lock_digest"]), 64)
+
+            # Invalid lockfile is rejected
+            bad_lock = tmp_path / "bad.lock.json"
+            bad_lock.write_text(
+                json.dumps(
+                    {
+                        "schema": "salus.kcenon.lock.v1",
+                        "repositories": {"common_system": {"repo": "x", "ref": "develop", "commit_sha": "not-hex"}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_sbom = subprocess.run(
+                [str(SALUS), "sbom", "--json", "--kcenon-lock", str(bad_lock), str(src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(bad_sbom.returncode, 1)
+            self.assertIn("invalid commit_sha", bad_sbom.stderr)
+
+            # tools/kcenon_deps.py --verify-lock fails when cache dir is empty
+            verify_missing = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "tools/kcenon_deps.py"),
+                    "--verify-lock",
+                    str(lock_path),
+                    "--cache-dir",
+                    str(tmp_path / "empty_cache"),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(verify_missing.returncode, 1)
+            self.assertFalse(json.loads(verify_missing.stdout)["ok"])
+
+    def test_new_project_service_and_gateway_templates_outside_repo_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1) Scaffold service template and build from outside repo root (cwd=tmp_path)
+            svc_dir = tmp_path / "my-svc"
+            created = subprocess.run(
+                [str(SALUS), "new", "--template", "service", str(svc_dir)],
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(created.returncode, 0, f"stderr:\n{created.stderr}")
+            svc_proj = svc_dir / "my_svc.salproj"
+            svc_exe = svc_dir / "app"
+            built = subprocess.run(
+                [str(SALUS), "build", "-o", str(svc_exe), str(svc_proj)],
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built.returncode, 0, f"stderr:\n{built.stderr}")
+            ran = subprocess.run([str(svc_exe)], cwd=str(tmp_path), capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, f"stderr:\n{ran.stderr}")
+            self.assertEqual(
+                [ln.strip() for ln in ran.stdout.splitlines() if ln.strip()],
+                ["standalone", "standalone-framing", "standalone-sqlite3"],
+            )
+
+            # 2) Scaffold gateway template with --backend kcenon and verify SBOM + optional live build
+            gw_dir = tmp_path / "clinic-gw"
+            created_gw = subprocess.run(
+                [str(SALUS), "new", "--template=gateway", "--backend=kcenon", str(gw_dir)],
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(created_gw.returncode, 0, f"stderr:\n{created_gw.stderr}")
+            gw_proj = gw_dir / "clinic_gw.salproj"
+            self.assertIn('runtime_backend "kcenon";', gw_proj.read_text(encoding="utf-8"))
+
+            sbom = subprocess.run(
+                [str(SALUS), "sbom", "--json", str(gw_proj)],
+                cwd=str(tmp_path),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(sbom.returncode, 0, f"stderr:\n{sbom.stderr}")
+            soup_names = [c["name"] for c in json.loads(sbom.stdout)["components"] if c["name"].startswith("kcenon/")]
+            self.assertEqual(len(soup_names), 9)
+
+            if os.environ.get("SALUS_TEST_KCENON_LIVE") == "1" or KCENON_BUILD_DIR.is_dir():
+                gw_exe = gw_dir / "gw_app"
+                built_gw = subprocess.run(
+                    [str(SALUS), "build", "-o", str(gw_exe), str(gw_proj)],
+                    cwd=str(tmp_path),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(built_gw.returncode, 0, f"stderr:\n{built_gw.stderr}")
+                ran_gw = subprocess.run([str(gw_exe)], cwd=str(tmp_path), capture_output=True, text=True)
+                self.assertEqual(ran_gw.returncode, 0, f"stderr:\n{ran_gw.stderr}")
+                self.assertEqual(
+                    [ln.strip() for ln in ran_gw.stdout.splitlines() if ln.strip()],
+                    ["kcenon::thread", "kcenon::pacs+pacs_bridge"],
+                )
+
+
+    def test_dwarf_debug_metadata_and_native_line_table(self) -> None:
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            helper = tmp_path / "helper.sal"
+            helper.write_text(
+                "module helper;\n\nexport fn add_one(x: i32) -> i32 {\n    let y: i32 = x + 1;\n    io::println(y);\n    return y;\n}\n",
+                encoding="utf-8",
+            )
+            main_src = tmp_path / "main.sal"
+            main_src.write_text(
+                "module main_mod;\nimport helper;\n\nfn main() -> i32 {\n    let v: i32 = helper::add_one(41);\n    io::println(v);\n    return 0;\n}\n",
+                encoding="utf-8",
+            )
+            ir = subprocess.run(
+                [str(SALUS), "emit-llvm", str(main_src)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ir.returncode, 0, f"emit-llvm failed:\n{ir.stderr}")
+            self.assertIn("!llvm.dbg.cu", ir.stdout)
+            self.assertIn('producer: "salus"', ir.stdout)
+            self.assertIn("emissionKind: LineTablesOnly", ir.stdout)
+            self.assertIn('filename: "main.sal"', ir.stdout)
+            self.assertIn('filename: "helper.sal"', ir.stdout)
+            self.assertIn('name: "main"', ir.stdout)
+            self.assertIn('name: "add_one"', ir.stdout)
+            self.assertIn("!DILocation(", ir.stdout)
+            self.assertIn(", !dbg !", ir.stdout)
+
+            exe = tmp_path / "app"
+            cache_root = tmp_path / "cache"
+            built = subprocess.run(
+                [str(SALUS), "build", "-o", str(exe), str(main_src)],
+                env=dict(os.environ, SALUS_CACHE_DIR=str(cache_root)),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built.returncode, 0, f"build failed:\n{built.stderr}")
+            ran = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, f"run failed:\n{ran.stderr}")
+            self.assertEqual(ran.stdout.strip(), "42\n42")
+
+            dwarfdump = shutil.which("llvm-dwarfdump") or shutil.which("dwarfdump")
+            if dwarfdump:
+                mod_objs = list((cache_root / "obj-cache").glob("mod-*.o"))
+                self.assertEqual(len(mod_objs), 1)
+                dump = subprocess.run([dwarfdump, "--debug-line", str(mod_objs[0])], capture_output=True, text=True)
+                self.assertEqual(dump.returncode, 0, f"dwarfdump failed:\n{dump.stderr}")
+                self.assertIn("main.sal", dump.stdout)
+                self.assertIn("helper.sal", dump.stdout)
+
+    def test_s3_build_default_output_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "hello_app.sal"
+            src.write_text('module hello_app;\nfn main() {\n    io::println("hello default build");\n}\n', encoding="utf-8")
+
+            built = subprocess.run(
+                [str(SALUS), "build", str(src)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built.returncode, 0, f"default build failed:\n{built.stderr}")
+            default_bin = tmp_path / "hello_app"
+            self.assertTrue(default_bin.is_file(), f"expected {default_bin} to exist")
+            ran = subprocess.run([str(default_bin)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertEqual(ran.stdout.strip(), "hello default build")
+
+            proj = tmp_path / "my_tool.salproj"
+            proj.write_text('entry "hello_app.sal";\n', encoding="utf-8")
+            built_proj = subprocess.run(
+                [str(SALUS), "build", str(proj)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(built_proj.returncode, 0, f"project default build failed:\n{built_proj.stderr}")
+            proj_bin = tmp_path / "my_tool"
+            self.assertTrue(proj_bin.is_file(), f"expected {proj_bin} to exist")
+            ran_proj = subprocess.run([str(proj_bin)], capture_output=True, text=True)
+            self.assertEqual(ran_proj.returncode, 0, ran_proj.stderr)
+            self.assertEqual(ran_proj.stdout.strip(), "hello default build")
+
+    def test_s3_run_engine_native_args_exit_and_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            args_src = tmp_path / "cli_args.sal"
+            args_src.write_text(
+                'module cli_args;\n'
+                'import salus.env;\n'
+                'import salus.framing;\n'
+                'fn main() {\n'
+                '    let n: i32 = env::arg_count();\n'
+                '    io::println(n);\n'
+                '    if (n >= 2) {\n'
+                '        io::println(env::arg(0));\n'
+                '        io::println(env::arg(1));\n'
+                '    }\n'
+                '    io::println(framing::backend_name());\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            cache_root = tmp_path / "user-cache"
+            cache_env = dict(os.environ, SALUS_CACHE_DIR=str(cache_root))
+            run1 = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(args_src), "--", "alpha", "beta"],
+                cwd=tmp_path,
+                env=cache_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run1.returncode, 0, f"native run1 failed:\n{run1.stderr}")
+            self.assertEqual(run1.stdout.splitlines()[:3], ["2", "alpha", "beta"])
+            self.assertTrue(len(run1.stdout.splitlines()) == 4 and len(run1.stdout.splitlines()[3]) > 0)
+
+            # Default cache must NOT be placed in untrusted CWD .salus-build/obj-cache.
+            self.assertFalse((tmp_path / ".salus-build" / "obj-cache").exists())
+
+            cache_dir = cache_root / "obj-cache"
+            self.assertEqual(cache_dir.stat().st_mode & 0o777, 0o700, "obj-cache dir must be 0700")
+            mod_objs = list(cache_dir.glob("mod-*.o"))
+            shim_objs = list(cache_dir.glob("framing_shim-*.o"))
+            self.assertEqual(len(mod_objs), 1, f"expected 1 cached mod obj, got {mod_objs}")
+            self.assertEqual(len(shim_objs), 1, f"expected 1 cached shim obj, got {shim_objs}")
+            mod_mtime = mod_objs[0].stat().st_mtime_ns
+            shim_mtime = shim_objs[0].stat().st_mtime_ns
+
+            run2 = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(args_src), "--", "gamma", "delta"],
+                cwd=tmp_path,
+                env=cache_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run2.returncode, 0, f"native run2 failed:\n{run2.stderr}")
+            self.assertEqual(run2.stdout.splitlines()[:3], ["2", "gamma", "delta"])
+            self.assertEqual(mod_objs[0].stat().st_mtime_ns, mod_mtime, "mod obj cache was not reused")
+            self.assertEqual(shim_objs[0].stat().st_mtime_ns, shim_mtime, "shim obj cache was not reused")
+
+            # Building with --release must produce a distinct hardened shim object key.
+            rel_bin = tmp_path / "args_rel"
+            rel_build = subprocess.run(
+                [str(SALUS), "build", "--release", "-o", str(rel_bin), str(args_src)],
+                cwd=tmp_path,
+                env=cache_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(rel_build.returncode, 0, f"release build failed:\n{rel_build.stderr}")
+            shim_objs_after_rel = list(cache_dir.glob("*-*.o"))
+            shim_only = [p for p in shim_objs_after_rel if not p.name.startswith("mod-")]
+            self.assertEqual(len(shim_only), 2, f"expected distinct debug and release shim objs, got {shim_only}")
+            rel_run = subprocess.run([str(rel_bin), "one", "two"], cwd=tmp_path, capture_output=True, text=True)
+            self.assertEqual(rel_run.returncode, 0, f"release binary failed:\n{rel_run.stderr}")
+            self.assertEqual(rel_run.stdout.splitlines()[:3], ["2", "one", "two"])
+
+            # World-writable cache dir must be ignored (fail-closed) rather than trusted.
+            poison_root = tmp_path / "poison-cache"
+            poison_dir = poison_root / "obj-cache"
+            poison_dir.mkdir(parents=True)
+            poison_dir.chmod(0o777)
+            for src_obj in (mod_objs[0], shim_objs[0]):
+                (poison_dir / src_obj.name).write_bytes(b"NOT_AN_OBJECT_FILE")
+            run_poison = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(args_src), "--", "safe", "run"],
+                cwd=tmp_path,
+                env=dict(os.environ, SALUS_CACHE_DIR=str(poison_root)),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run_poison.returncode, 0, f"untrusted cache dir should fail closed:\n{run_poison.stderr}")
+            self.assertEqual(run_poison.stdout.splitlines()[:3], ["2", "safe", "run"])
+
+            fail_src = tmp_path / "fail_exit.sal"
+            fail_src.write_text('module fail_exit;\nfn main() -> Result<i32, str> {\n    Err("boom")\n}\n', encoding="utf-8")
+            run_fail = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(fail_src)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run_fail.returncode, 1, f"expected exit 1, got {run_fail.returncode}: {run_fail.stderr}")
+
+            in_file = tmp_path / "in.txt"
+            in_file.write_text("from-file\n", encoding="utf-8")
+            reader_src = tmp_path / "reader.sal"
+            reader_src.write_text('module reader;\nfn main() {\n    io::println(io::read_line());\n}\n', encoding="utf-8")
+            run_in = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", "--input", str(in_file), str(reader_src)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run_in.returncode, 0, f"native --input failed:\n{run_in.stderr}")
+            self.assertEqual(run_in.stdout.strip(), "from-file")
+
+            # Default build output must refuse to overwrite an existing directory.
+            (tmp_path / "reader").mkdir()
+            dir_clash = subprocess.run(
+                [str(SALUS), "build", str(reader_src)],
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(dir_clash.returncode, 2, f"expected usage error on dir clash:\n{dir_clash.stderr}")
+            self.assertIn("existing directory", dir_clash.stderr)
+
+            # H1 regression: SIGTERM to `salus run --engine native` must terminate child (rc 143).
+            if os.name == "posix":
+                import signal
+                import time
+                wait_src = tmp_path / "wait_sig.sal"
+                wait_src.write_text(
+                    'module wait_sig;\nfn main() {\n    io::println("READY");\n    let _ = io::read_line();\n}\n',
+                    encoding="utf-8",
+                )
+                proc = subprocess.Popen(
+                    [str(SALUS), "run", "--engine", "native", str(wait_src)],
+                    cwd=tmp_path,
+                    env=cache_env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    ready_line = proc.stdout.readline().strip() if proc.stdout else ""
+                    self.assertEqual(ready_line, "READY", "native child did not start")
+                    proc.send_signal(signal.SIGTERM)
+                    rc = proc.wait(timeout=5)
+                    self.assertEqual(rc, 128 + signal.SIGTERM, f"expected 143 on SIGTERM, got {rc}")
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    for stream in (proc.stdin, proc.stdout, proc.stderr):
+                        if stream:
+                            stream.close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        SALUS = Path(sys.argv.pop(1)).resolve()
+    unittest.main()

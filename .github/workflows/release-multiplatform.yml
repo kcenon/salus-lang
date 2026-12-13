@@ -1,0 +1,216 @@
+name: Multi-Platform Native Toolchain Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - compiler/prototype/**
+      - stdlib/**
+      - runtime/abi/**
+      - .github/workflows/release-multiplatform.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-native-archive:
+    name: Build Native Toolchain (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: salus-linux-amd64
+            cxx: clang++
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: salus-linux-arm64
+            cxx: clang++
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            artifact: salus-darwin-arm64
+            cxx: clang++
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build Salus compiler and static runtime
+        run: |
+          jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+          make -C compiler/prototype -j"$jobs" CXX="${{ matrix.cxx }}" all
+
+      - name: Smoke test 3 engines and explicit --target build
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke"
+          cat > "$RUNNER_TEMP/smoke/hello.sal" <<'EOF'
+          module smoke;
+
+          fn main() -> i32 {
+              let x: i32 = 20 + 22;
+              return x;
+          }
+          EOF
+          ./compiler/prototype/build/salus check "$RUNNER_TEMP/smoke/hello.sal"
+          ./compiler/prototype/build/salus run --engine ast "$RUNNER_TEMP/smoke/hello.sal"
+          ./compiler/prototype/build/salus run --engine mir "$RUNNER_TEMP/smoke/hello.sal"
+          ./compiler/prototype/build/salus emit-llvm --target "${{ matrix.target }}" "$RUNNER_TEMP/smoke/hello.sal" \
+            | grep -q 'target triple = "${{ matrix.target }}"'
+          ./compiler/prototype/build/salus build --release --target "${{ matrix.target }}" \
+            -o "$RUNNER_TEMP/smoke/hello_bin" "$RUNNER_TEMP/smoke/hello.sal"
+          "$RUNNER_TEMP/smoke/hello_bin"
+
+      - name: Package release archive and SHA-256 checksum
+        run: |
+          PKG_DIR="${RUNNER_TEMP}/pkg/${{ matrix.artifact }}"
+          mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/salus/stdlib" "${PKG_DIR}/share/salus/runtime"
+          cp compiler/prototype/build/salus "${PKG_DIR}/bin/salus"
+          cp compiler/prototype/build/libsalus_rt.a "${PKG_DIR}/bin/libsalus_rt.a"
+          cp -R stdlib/salus "${PKG_DIR}/share/salus/stdlib/salus"
+          cp -R runtime/abi "${PKG_DIR}/share/salus/runtime/abi"
+          cp docs/container.md "${PKG_DIR}/CONTAINER.md"
+          tar -C "${RUNNER_TEMP}/pkg" -czf "dist/${{ matrix.artifact }}.tar.gz" "${{ matrix.artifact }}"
+          (
+            cd dist
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
+            else
+              shasum -a 256 "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256"
+            fi
+          )
+
+      - name: Generate CycloneDX SBOM, provenance, and ECDSA P-256 release signature
+        env:
+          ARTIFACT_NAME: ${{ matrix.artifact }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          CXX_NAME: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          python3 -B - <<'EOF'
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, "tools")
+          import salus_sbom_provenance as prov
+
+          art = Path("dist") / f"{os.environ['ARTIFACT_NAME']}.tar.gz"
+          digest = prov.sha256_bytes(art.read_bytes())
+          sbom = prov.generate_sbom(
+              product_name=os.environ["ARTIFACT_NAME"],
+              product_version="0.1.6",
+              components=[
+                  prov.SoupComponent(
+                      name="monocypher",
+                      version="4.0.2",
+                      license="BSD-2-Clause OR CC0-1.0",
+                      support_status="supported",
+                      eol_date="2028-12-31",
+                      sha256=prov.sha256_bytes(Path("compiler/prototype/third_party/monocypher/monocypher.c").read_bytes()),
+                  )
+              ],
+          )
+          Path(f"dist/{os.environ['ARTIFACT_NAME']}.cyclonedx.sbom.json").write_text(
+              json.dumps(sbom, indent=2) + "\n", encoding="utf-8"
+          )
+          rec = prov.generate_provenance(
+              artifact_path=art,
+              source_commit=os.environ["SOURCE_COMMIT"],
+              toolchain=os.environ["CXX_NAME"],
+              source_date_epoch=1700000000,
+              profile="release",
+          )
+          Path(f"dist/{os.environ['ARTIFACT_NAME']}.provenance.json").write_text(
+              json.dumps(rec, indent=2) + "\n", encoding="utf-8"
+          )
+          print(f"SBOM + provenance generated for {art.name} ({digest})")
+          EOF
+
+          # Sign release archive with ECDSA P-256 and verify signature
+          openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/release_signing.pem"
+          openssl pkey -in "$RUNNER_TEMP/release_signing.pem" -pubout -out "dist/${{ matrix.artifact }}.tar.gz.pub"
+          python3 -B tools/release_sign.py sign \
+            --profile release \
+            --artifact "dist/${{ matrix.artifact }}.tar.gz" \
+            --key "$RUNNER_TEMP/release_signing.pem" \
+            --output "dist/${{ matrix.artifact }}.tar.gz.sig"
+          python3 -B tools/release_sign.py verify \
+            --artifact "dist/${{ matrix.artifact }}.tar.gz" \
+            --signature "dist/${{ matrix.artifact }}.tar.gz.sig" \
+            --pubkey "dist/${{ matrix.artifact }}.tar.gz.pub"
+          rm -f "$RUNNER_TEMP/release_signing.pem"
+
+      - name: Verify self-contained release archive via PATH outside repo
+        run: |
+          EXTRACT_DIR="${RUNNER_TEMP}/verify_release"
+          WORK_DIR="${RUNNER_TEMP}/verify_work"
+          mkdir -p "$EXTRACT_DIR" "$WORK_DIR"
+          tar -xzf "dist/${{ matrix.artifact }}.tar.gz" -C "$EXTRACT_DIR"
+          cat > "$WORK_DIR/cli_smoke.sal" <<'EOF'
+          module release_smoke;
+          import salus.json;
+          import salus.datetime;
+          fn main() {
+              let v: str = json::try_get_str("{\"ok\":\"yes\"}", "ok") ?? "";
+              if v == "yes" && datetime::is_leap_year(2024) {
+                  io::println("release-stdlib-ok");
+              }
+          }
+          EOF
+          (
+            cd "$WORK_DIR"
+            PATH="$EXTRACT_DIR/${{ matrix.artifact }}/bin:$PATH" salus run --engine mir cli_smoke.sal | grep -qx "release-stdlib-ok"
+            PATH="$EXTRACT_DIR/${{ matrix.artifact }}/bin:$PATH" salus build --release -o cli_smoke_bin cli_smoke.sal
+            ./cli_smoke_bin | grep -qx "release-stdlib-ok"
+          )
+
+      - name: Upload platform archive artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/${{ matrix.artifact }}.tar.gz*
+            dist/${{ matrix.artifact }}.cyclonedx.sbom.json
+            dist/${{ matrix.artifact }}.provenance.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish Multi-Platform GitHub Release
+    needs: build-native-archive
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: salus-*
+          path: dist
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS
+        run: |
+          cd dist
+          cat salus-*.sha256 | sort > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/salus-*.tar.gz dist/SHA256SUMS --clobber
+          else
+            gh release create "$tag" dist/salus-*.tar.gz dist/SHA256SUMS \
+              --title "Salus ${tag}" \
+              --generate-notes
+          fi

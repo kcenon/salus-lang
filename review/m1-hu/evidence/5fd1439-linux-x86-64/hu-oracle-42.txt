@@ -1,0 +1,1 @@
+42/42 matched: cell=10, affine=6, padding=3, invalid=17, outside-scope=6

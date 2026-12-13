@@ -1,0 +1,77 @@
+// ADR-011 Phase 2/3: term::* 선형 리소스 기반 풀스크린 4패널 영상 뷰어 상태 모델 TUI 진입점이다.
+// 실행: compiler/prototype/build/salus run --engine mir examples/viewer_state_tui/tui_app.sal
+module viewer_state_tui.tui_app;
+
+import view.viewport;
+import view.display_list;
+
+fn write_frame(t: &mut Terminal, frame: str) {
+    let size = text::byte_len(frame);
+    let buf = bytes::from_text(frame, size);
+    let _ = term::write(t, buf);
+    bytes::drop(buf);
+}
+
+fn event_to_cmd(ev: i32) -> str {
+    if ev == 49 { // '1'
+        return "soft";
+    }
+    if ev == 50 { // '2'
+        return "lung";
+    }
+    if ev == 51 { // '3'
+        return "bone";
+    }
+    if ev == 52 { // '4'
+        return "brain";
+    }
+    if ev == 1010 { // Up
+        return "z+";
+    }
+    if ev == 1011 { // Down
+        return "z-";
+    }
+    if ev == 115 { // 's' (switch patient context -> blank)
+        return "switch";
+    }
+    if ev == 118 || ev == 1001 { // 'v' or Enter (verify context)
+        return "verify";
+    }
+    ""
+}
+
+fn main() {
+    if term::is_tty() == 0 {
+        io::println("viewer_state_tui/tui_app.sal requires an interactive TTY");
+        return;
+    }
+
+    let term = term::open();
+    var state = viewport::initial_state();
+    var cols = term::cols(term);
+    var rows = term::rows(term);
+    write_frame(term, display_list::render_fullscreen(&state, cols, rows, true));
+
+    while true {
+        let ev = term::read_event(term, 500);
+        if ev == -1 || ev == 113 || ev == 1099 { // EOF, 'q', Ctrl-C
+            break;
+        }
+        if ev == 0 {
+            continue;
+        }
+        if ev == 2000 {
+            cols = term::cols(term);
+            rows = term::rows(term);
+            write_frame(term, display_list::render_fullscreen(&state, cols, rows, true));
+            continue;
+        }
+        let cmd = event_to_cmd(ev);
+        if cmd != "" {
+            state = viewport::apply_event(&state, cmd);
+            write_frame(term, display_list::render_fullscreen(&state, cols, rows, true));
+        }
+    }
+
+    term::close(term);
+}

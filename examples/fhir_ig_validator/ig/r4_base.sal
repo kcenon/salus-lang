@@ -1,0 +1,110 @@
+// FHIR R4 기본 구조 검사 모듈이다.
+// 리소스 타입, R4 기본 필수 필드(Observation의 status/code), 행정 성별 코드,
+// 그리고 미지원 modifierExtension의 fail-closed 차단을 담당한다.
+module ig.r4_base;
+
+// FHIR R4 Patient 리소스 핵심 요소 요약이다.
+export struct PatientResource {
+    export resource_type: str; // "Patient"
+    export has_identifier: bool; // R4 기본 0..*, KR/US Core 1..*
+    export identifier_system: str; // 식별자 코드 체계 URI
+    export has_name: bool; // R4 기본 0..*, KR/US Core 1..*
+    export gender: str; // R4 기본 0..1, KR/US Core 1..1
+    export has_unknown_modifier_ext: bool; // 미지원 modifierExtension 존재 여부
+}
+
+// FHIR R4 Observation 리소스 핵심 요소 요약이다.
+export struct ObservationResource {
+    export resource_type: str; // "Observation"
+    export status: str; // R4 필수 1..1 (registered|preliminary|final|amended)
+    export code_system: str; // R4 임의, Vital Signs IG는 http://loinc.org 필수
+    export code_value: str; // R4 필수 1..1
+    export category_system: str; // IG 필수 바인딩
+    export category_code: str; // IG 필수 ("vital-signs")
+    export has_subject: bool; // R4 0..1, KR/US Core 1..1
+    export has_effective_dt: bool; // R4 0..1, Vital Signs IG 1..1
+    export has_unknown_modifier_ext: bool; // 미지원 modifierExtension 존재 여부
+}
+
+// FHIR R4 행정 성별 코드(http://hl7.org/fhir/administrative-gender)를 검사한다.
+#[req("REQ-IG-BASE-R4")]
+export fn is_valid_r4_gender(gender: str) -> bool {
+    gender == ""
+    || gender == "male"
+    || gender == "female"
+    || gender == "other"
+    || gender == "unknown"
+}
+
+// FHIR R4 Observation.status 코드(http://hl7.org/fhir/observation-status)를 검사한다.
+#[req("REQ-IG-BASE-R4")]
+export fn is_valid_r4_obs_status(status: str) -> bool {
+    status == "registered"
+    || status == "preliminary"
+    || status == "final"
+    || status == "amended"
+}
+
+// Patient 리소스의 FHIR R4 기본 구조 검사를 수행한다.
+// 반환값: "OK" 또는 위반 코드 문자열.
+#[req("REQ-IG-BASE-R4")]
+#[req("REQ-IG-MODEXT")]
+#[risk_control("RC-FHIR-MODIFIER-EXT", hazard = "HAZ-FHIR-SILENT-MODEXT")]
+export fn validate_patient_base_r4(p: &PatientResource) -> str {
+    if p.has_unknown_modifier_ext {
+        return "ERR_MODIFIER_EXTENSION_UNSUPPORTED";
+    }
+    if p.resource_type != "Patient" {
+        return "ERR_BASE_INVALID_RESOURCE_TYPE";
+    }
+    if !is_valid_r4_gender(p.gender) {
+        return "ERR_BASE_INVALID_GENDER_CODE";
+    }
+    "OK"
+}
+
+// Observation 리소스의 FHIR R4 기본 구조 검사를 수행한다.
+#[req("REQ-IG-BASE-R4")]
+#[req("REQ-IG-MODEXT")]
+#[risk_control("RC-FHIR-MODIFIER-EXT", hazard = "HAZ-FHIR-SILENT-MODEXT")]
+export fn validate_observation_base_r4(o: &ObservationResource) -> str {
+    if o.has_unknown_modifier_ext {
+        return "ERR_MODIFIER_EXTENSION_UNSUPPORTED";
+    }
+    if o.resource_type != "Observation" {
+        return "ERR_BASE_INVALID_RESOURCE_TYPE";
+    }
+    if !is_valid_r4_obs_status(o.status) {
+        return "ERR_BASE_INVALID_OBS_STATUS";
+    }
+    if o.code_value == "" {
+        return "ERR_BASE_MISSING_OBS_CODE";
+    }
+    "OK"
+}
+
+#[test]
+#[verifies("REQ-IG-BASE-R4")]
+#[verifies("REQ-IG-MODEXT")]
+#[verifies("RC-FHIR-MODIFIER-EXT")]
+fn test_base_r4_accepts_minimal_patient_and_rejects_modifier_ext() {
+    let minimal = PatientResource {
+        resource_type: "Patient",
+        has_identifier: false,
+        identifier_system: "",
+        has_name: false,
+        gender: "",
+        has_unknown_modifier_ext: false,
+    };
+    assert(validate_patient_base_r4(&minimal) == "OK");
+
+    let mod_ext = PatientResource {
+        resource_type: "Patient",
+        has_identifier: true,
+        identifier_system: "urn:oid:2.16.410.100001.1",
+        has_name: true,
+        gender: "female",
+        has_unknown_modifier_ext: true,
+    };
+    assert(validate_patient_base_r4(&mod_ext) == "ERR_MODIFIER_EXTENSION_UNSUPPORTED");
+}

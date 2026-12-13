@@ -1,0 +1,19 @@
+module cl08_reject_awaited_result;
+// claim: CL-08
+// rule: 설계 문서가 든 위해다. 기다린 뒤의 Result에서 ?를 빠뜨리면 버린 것이다
+
+async fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+async fn outer() -> Result<void> {
+    store(300).await; // reject: E_TYPE
+}
+
+async fn main() {
+    match outer().await {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

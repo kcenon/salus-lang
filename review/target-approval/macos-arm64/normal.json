@@ -1,0 +1,2597 @@
+{
+  "status": "scalar-match",
+  "planned": 16,
+  "measured": 16,
+  "matched": 16,
+  "unmeasured": [],
+  "points": {
+    "mir.bind": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "mir.arithmetic": {
+      "minimum": 2,
+      "planned": 2,
+      "matched": 2
+    },
+    "mir.call": {
+      "minimum": 2,
+      "planned": 2,
+      "matched": 2
+    },
+    "mir.return": {
+      "minimum": 2,
+      "planned": 2,
+      "matched": 2
+    },
+    "mir.branch.true": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "mir.branch.false": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "mir.drop.normal": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "mir.drop.unwind": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "panic.integer-div-zero": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "panic.index": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "panic.integer-overflow": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "panic.pre": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "panic.post": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "panic.assert": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "task.spawn": {
+      "minimum": 2,
+      "planned": 2,
+      "matched": 2
+    },
+    "task.scope-join": {
+      "minimum": 2,
+      "planned": 2,
+      "matched": 2
+    },
+    "task.send": {
+      "minimum": 2,
+      "planned": 2,
+      "matched": 2
+    },
+    "task.receive": {
+      "minimum": 2,
+      "planned": 2,
+      "matched": 2
+    },
+    "task.await-ready": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "task.await-suspend": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "task.timer": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "task.cancel": {
+      "minimum": 1,
+      "planned": 1,
+      "matched": 1
+    },
+    "task.seqcst-store": {
+      "minimum": 2,
+      "planned": 2,
+      "matched": 2
+    },
+    "task.seqcst-load": {
+      "minimum": 2,
+      "planned": 2,
+      "matched": 2
+    }
+  },
+  "floor_failures": [],
+  "plan_sha256": "64a2f9ec1ab15fb4cea28c39f47e5d5ba83071c165a70e8a6bc11575eef63909",
+  "compiler_sha256": "58b46f2bb2fe5908f3b2bea8c3e579d6d7029f189be9a8b1ac9d4d28761129be",
+  "native_sanitizers": {
+    "llvm": [],
+    "runtime": []
+  },
+  "host": "Darwin-arm64",
+  "runs": [
+    {
+      "id": "argument-order",
+      "source_sha256": "c145c97a357d9eb778a5f1bbee361da39819732dda20a29964dc599c18efc474",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.return",
+            "mir.arithmetic",
+            "mir.bind"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              8,
+              26
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.call",
+              8,
+              43
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.call",
+              8,
+              18
+            ],
+            [
+              "mir.arithmetic",
+              6,
+              46
+            ],
+            [
+              "mir.arithmetic",
+              6,
+              51
+            ],
+            [
+              "mir.return",
+              6,
+              37
+            ],
+            [
+              "mir.bind",
+              8,
+              5
+            ],
+            [
+              "mir.return",
+              9,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:left",
+            "stdout:right",
+            "stdout:23"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit mir.call 8:26",
+            "stdout:left",
+            "hit mir.return 4:5",
+            "hit mir.call 8:43",
+            "stdout:right",
+            "hit mir.return 4:5",
+            "hit mir.call 8:18",
+            "hit mir.arithmetic 6:46",
+            "hit mir.arithmetic 6:51",
+            "hit mir.return 6:37",
+            "hit mir.bind 8:5",
+            "stdout:23",
+            "hit mir.return 9:5",
+            "result unit"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.return",
+            "mir.arithmetic",
+            "mir.bind"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              8,
+              26
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.call",
+              8,
+              43
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.call",
+              8,
+              18
+            ],
+            [
+              "mir.arithmetic",
+              6,
+              46
+            ],
+            [
+              "mir.arithmetic",
+              6,
+              51
+            ],
+            [
+              "mir.return",
+              6,
+              37
+            ],
+            [
+              "mir.bind",
+              8,
+              5
+            ],
+            [
+              "mir.return",
+              9,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:left",
+            "stdout:right",
+            "stdout:23"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit mir.call 8:26",
+            "stdout:left",
+            "hit mir.return 4:5",
+            "hit mir.call 8:43",
+            "stdout:right",
+            "hit mir.return 4:5",
+            "hit mir.call 8:18",
+            "hit mir.arithmetic 6:46",
+            "hit mir.arithmetic 6:51",
+            "hit mir.return 6:37",
+            "hit mir.bind 8:5",
+            "stdout:23",
+            "hit mir.return 9:5",
+            "result unit"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "0d0b86fee8f02aad1fef2dd4328e8c857b662c6b21f07651e97810966d12f4b1"
+    },
+    {
+      "id": "nested-call",
+      "source_sha256": "d6a65a1953de9950b718389d0d24c1ec105a16b2e2c1e043d6eaf9fa524c3822",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.arithmetic",
+            "mir.return"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              7,
+              31
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              14
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              18
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.call",
+              7,
+              17
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              14
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              18
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.return",
+              7,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:inner",
+            "stdout:outer",
+            "stdout:7"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit mir.call 7:31",
+            "stdout:inner",
+            "hit mir.arithmetic 4:14",
+            "hit mir.arithmetic 4:18",
+            "hit mir.return 4:5",
+            "hit mir.call 7:17",
+            "stdout:outer",
+            "hit mir.arithmetic 4:14",
+            "hit mir.arithmetic 4:18",
+            "hit mir.return 4:5",
+            "stdout:7",
+            "hit mir.return 7:5",
+            "result unit"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.arithmetic",
+            "mir.return"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              7,
+              31
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              14
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              18
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.call",
+              7,
+              17
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              14
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              18
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.return",
+              7,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:inner",
+            "stdout:outer",
+            "stdout:7"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit mir.call 7:31",
+            "stdout:inner",
+            "hit mir.arithmetic 4:14",
+            "hit mir.arithmetic 4:18",
+            "hit mir.return 4:5",
+            "hit mir.call 7:17",
+            "stdout:outer",
+            "hit mir.arithmetic 4:14",
+            "hit mir.arithmetic 4:18",
+            "hit mir.return 4:5",
+            "stdout:7",
+            "hit mir.return 7:5",
+            "result unit"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "9f8b9efad681a92edfd905cd0012c98f89bd38b309276ebc00337aa679fd18d8"
+    },
+    {
+      "id": "branch-true",
+      "source_sha256": "58167ef5a85f24bd5f235dac6fb7291259bb0f26afac40f0bf5c29591b41d937",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.branch.true",
+            "mir.return"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              13,
+              20
+            ],
+            [
+              "mir.branch.true",
+              4,
+              5
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.return",
+              13,
+              20
+            ]
+          ],
+          "effects": [
+            "stdout:then"
+          ],
+          "outcome": {
+            "return": "i32:1"
+          },
+          "timeline": [
+            "hit mir.call 13:20",
+            "hit mir.branch.true 4:5",
+            "stdout:then",
+            "hit mir.return 4:5",
+            "hit mir.return 13:20",
+            "result i32:1"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.branch.true",
+            "mir.return"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              13,
+              20
+            ],
+            [
+              "mir.branch.true",
+              4,
+              5
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.return",
+              13,
+              20
+            ]
+          ],
+          "effects": [
+            "stdout:then"
+          ],
+          "outcome": {
+            "return": "i32:1"
+          },
+          "timeline": [
+            "hit mir.call 13:20",
+            "hit mir.branch.true 4:5",
+            "stdout:then",
+            "hit mir.return 4:5",
+            "hit mir.return 13:20",
+            "result i32:1"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "431833728e0ce103b89678d95ca60d31697fc39d408c7ecb1cd59d834d03975f"
+    },
+    {
+      "id": "branch-false",
+      "source_sha256": "c49147d32a7306663420fe5addec50c5b22c6f4bee4782a3f1667906ccd78070",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.branch.false",
+            "mir.return"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              13,
+              20
+            ],
+            [
+              "mir.branch.false",
+              4,
+              5
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.return",
+              13,
+              20
+            ]
+          ],
+          "effects": [
+            "stdout:else"
+          ],
+          "outcome": {
+            "return": "i32:-1"
+          },
+          "timeline": [
+            "hit mir.call 13:20",
+            "hit mir.branch.false 4:5",
+            "stdout:else",
+            "hit mir.return 4:5",
+            "hit mir.return 13:20",
+            "result i32:-1"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.branch.false",
+            "mir.return"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              13,
+              20
+            ],
+            [
+              "mir.branch.false",
+              4,
+              5
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "mir.return",
+              13,
+              20
+            ]
+          ],
+          "effects": [
+            "stdout:else"
+          ],
+          "outcome": {
+            "return": "i32:-1"
+          },
+          "timeline": [
+            "hit mir.call 13:20",
+            "hit mir.branch.false 4:5",
+            "stdout:else",
+            "hit mir.return 4:5",
+            "hit mir.return 13:20",
+            "result i32:-1"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "1e139e3bf7087bc5037c1f4c372a55a8cdf9be7ccd29eb7bf2407dfa73a7233f"
+    },
+    {
+      "id": "drop-normal",
+      "source_sha256": "5c812434ddb9b8cf641b985409062c6743cfd080bd8f7b40f9227e613594ed9e",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.bind",
+            "mir.drop.normal",
+            "mir.return"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              9,
+              5
+            ],
+            [
+              "mir.bind",
+              11,
+              9
+            ],
+            [
+              "mir.drop.normal",
+              11,
+              21
+            ],
+            [
+              "mir.return",
+              5,
+              16
+            ],
+            [
+              "mir.drop.normal",
+              9,
+              17
+            ],
+            [
+              "mir.return",
+              5,
+              16
+            ],
+            [
+              "mir.return",
+              10,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:body",
+            "audit:drop-inner",
+            "audit:drop-outer"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit mir.bind 9:5",
+            "hit mir.bind 11:9",
+            "stdout:body",
+            "hit mir.drop.normal 11:21",
+            "audit:drop-inner",
+            "hit mir.return 5:16",
+            "hit mir.drop.normal 9:17",
+            "audit:drop-outer",
+            "hit mir.return 5:16",
+            "hit mir.return 10:5",
+            "result unit"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.bind",
+            "mir.drop.normal",
+            "mir.return"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              9,
+              5
+            ],
+            [
+              "mir.bind",
+              11,
+              9
+            ],
+            [
+              "mir.drop.normal",
+              11,
+              21
+            ],
+            [
+              "mir.return",
+              5,
+              16
+            ],
+            [
+              "mir.drop.normal",
+              9,
+              17
+            ],
+            [
+              "mir.return",
+              5,
+              16
+            ],
+            [
+              "mir.return",
+              10,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:body",
+            "audit:drop-inner",
+            "audit:drop-outer"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit mir.bind 9:5",
+            "hit mir.bind 11:9",
+            "stdout:body",
+            "hit mir.drop.normal 11:21",
+            "audit:drop-inner",
+            "hit mir.return 5:16",
+            "hit mir.drop.normal 9:17",
+            "audit:drop-outer",
+            "hit mir.return 5:16",
+            "hit mir.return 10:5",
+            "result unit"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "172673069d24ebc656127e2ccd4d18356011cdb15785701185fe4950c14a1b1f"
+    },
+    {
+      "id": "div-zero",
+      "source_sha256": "6c62bbbac590f3b54c7ff65d5ae6e0bb0808c9c6700b0689ae2490251affb28a",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.arithmetic",
+            "panic.integer-div-zero"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              10,
+              18
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              18
+            ],
+            [
+              "panic.integer-div-zero",
+              4,
+              18
+            ]
+          ],
+          "effects": [
+            "stdout:first",
+            "stdout:second"
+          ],
+          "outcome": {
+            "panic": {
+              "code": "integer-div-zero",
+              "site": "divide"
+            }
+          },
+          "timeline": [
+            "stdout:first",
+            "stdout:second",
+            "hit mir.call 10:18",
+            "hit mir.arithmetic 4:18",
+            "hit panic.integer-div-zero 4:18",
+            "div-zero.sal:4:18: [E_RUNTIME] i32 division by zero"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.arithmetic",
+            "panic.integer-div-zero"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              10,
+              18
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              18
+            ],
+            [
+              "panic.integer-div-zero",
+              4,
+              18
+            ]
+          ],
+          "effects": [
+            "stdout:first",
+            "stdout:second"
+          ],
+          "outcome": {
+            "panic": {
+              "code": "integer-div-zero",
+              "site": "divide"
+            }
+          },
+          "timeline": [
+            "stdout:first",
+            "stdout:second",
+            "hit mir.call 10:18",
+            "hit mir.arithmetic 4:18",
+            "hit panic.integer-div-zero 4:18",
+            "div-zero.sal:4:18: [E_RUNTIME] i32 division by zero"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "714716fd30d44a86f3411332bd5b4656ceec9fb510b41b2d6b52667b532c8b61"
+    },
+    {
+      "id": "out-of-bounds",
+      "source_sha256": "2269de55e9f9432ca0d91234e6aaba137f3cb6a8a79c55ed4c55a0af75524ac9",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "panic.index"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              8,
+              25
+            ],
+            [
+              "panic.index",
+              5,
+              11
+            ]
+          ],
+          "effects": [
+            "stdout:before"
+          ],
+          "outcome": {
+            "panic": {
+              "code": "bounds",
+              "site": "read-index"
+            }
+          },
+          "timeline": [
+            "hit mir.call 8:25",
+            "stdout:before",
+            "hit panic.index 5:11",
+            "out-of-bounds.sal:5:11: [E_RUNTIME] array index out of bounds"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "panic.index"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              8,
+              25
+            ],
+            [
+              "panic.index",
+              5,
+              11
+            ]
+          ],
+          "effects": [
+            "stdout:before"
+          ],
+          "outcome": {
+            "panic": {
+              "code": "bounds",
+              "site": "read-index"
+            }
+          },
+          "timeline": [
+            "hit mir.call 8:25",
+            "stdout:before",
+            "hit panic.index 5:11",
+            "out-of-bounds.sal:5:11: [E_RUNTIME] array index out of bounds"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "9eb54371c3746af1016428389034273d48bbfceb251ae18d891a8c9ada88f925"
+    },
+    {
+      "id": "overflow-add",
+      "source_sha256": "864f1cef33831c3a575e090ea44c2d5e9fea9854f1f48987bb70b1d211200eb8",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.arithmetic",
+            "panic.integer-overflow"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              8,
+              18
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              18
+            ],
+            [
+              "panic.integer-overflow",
+              4,
+              18
+            ]
+          ],
+          "effects": [],
+          "outcome": {
+            "panic": {
+              "code": "overflow",
+              "site": "checked-add"
+            }
+          },
+          "timeline": [
+            "hit mir.call 8:18",
+            "hit mir.arithmetic 4:18",
+            "hit panic.integer-overflow 4:18",
+            "overflow-add.sal:4:18: [E_RUNTIME] i32 overflow in `+`"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "mir.arithmetic",
+            "panic.integer-overflow"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              8,
+              18
+            ],
+            [
+              "mir.arithmetic",
+              4,
+              18
+            ],
+            [
+              "panic.integer-overflow",
+              4,
+              18
+            ]
+          ],
+          "effects": [],
+          "outcome": {
+            "panic": {
+              "code": "overflow",
+              "site": "checked-add"
+            }
+          },
+          "timeline": [
+            "hit mir.call 8:18",
+            "hit mir.arithmetic 4:18",
+            "hit panic.integer-overflow 4:18",
+            "overflow-add.sal:4:18: [E_RUNTIME] i32 overflow in `+`"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "157832f8c4666bbe1e2c0d66f4456e4ad1c6554a46a52cb88e1c79f649f4a9a8"
+    },
+    {
+      "id": "precondition",
+      "source_sha256": "8adefa1401c2d8687b962f51c1dd08fe73beb7f7d867a7fb47aa465a669aa8d8",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "panic.pre"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              10,
+              25
+            ],
+            [
+              "panic.pre",
+              4,
+              5
+            ]
+          ],
+          "effects": [],
+          "outcome": {
+            "panic": {
+              "code": "pre",
+              "site": "positive-input"
+            }
+          },
+          "timeline": [
+            "hit mir.call 10:25",
+            "hit panic.pre 4:5",
+            "precondition.sal:4:5: [E_RUNTIME] precondition failed in `positive`"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "panic.pre"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              10,
+              25
+            ],
+            [
+              "panic.pre",
+              4,
+              5
+            ]
+          ],
+          "effects": [],
+          "outcome": {
+            "panic": {
+              "code": "pre",
+              "site": "positive-input"
+            }
+          },
+          "timeline": [
+            "hit mir.call 10:25",
+            "hit panic.pre 4:5",
+            "precondition.sal:4:5: [E_RUNTIME] precondition failed in `positive`"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "9fe9d01d856ae905f6f31ad6346fd8469ffa37ca7d00b7a0feccf350f2216b04"
+    },
+    {
+      "id": "postcondition",
+      "source_sha256": "1ca9aa66c50d774da4d47b505fe44ee9e95641511332e6525e2ae78a74a5eb42",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "panic.post"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              10,
+              25
+            ],
+            [
+              "panic.post",
+              4,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:body"
+          ],
+          "outcome": {
+            "panic": {
+              "code": "post",
+              "site": "positive-result"
+            }
+          },
+          "timeline": [
+            "hit mir.call 10:25",
+            "stdout:body",
+            "hit panic.post 4:5",
+            "postcondition.sal:4:5: [E_RUNTIME] postcondition failed in `positive`"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.call",
+            "panic.post"
+          ],
+          "trace": [
+            [
+              "mir.call",
+              10,
+              25
+            ],
+            [
+              "panic.post",
+              4,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:body"
+          ],
+          "outcome": {
+            "panic": {
+              "code": "post",
+              "site": "positive-result"
+            }
+          },
+          "timeline": [
+            "hit mir.call 10:25",
+            "stdout:body",
+            "hit panic.post 4:5",
+            "postcondition.sal:4:5: [E_RUNTIME] postcondition failed in `positive`"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "a691a46d88ed4ba01843b9d714c47cbb79f3d391c674161aea5c92f49c443e37"
+    },
+    {
+      "id": "unwind-assert",
+      "source_sha256": "a0b45ac90b5bcacee88edb9bc567f18daf9f806105c74b75bf07b87ea5fa121b",
+      "engines": {
+        "mir": {
+          "schedule": "serial",
+          "hits": [
+            "mir.bind",
+            "panic.assert",
+            "mir.drop.unwind",
+            "mir.return"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              9,
+              5
+            ],
+            [
+              "mir.bind",
+              11,
+              9
+            ],
+            [
+              "panic.assert",
+              13,
+              9
+            ],
+            [
+              "mir.drop.unwind",
+              11,
+              21
+            ],
+            [
+              "mir.return",
+              5,
+              16
+            ],
+            [
+              "mir.drop.unwind",
+              9,
+              17
+            ],
+            [
+              "mir.return",
+              5,
+              16
+            ]
+          ],
+          "effects": [
+            "stdout:body",
+            "audit:drop-inner",
+            "audit:drop-outer"
+          ],
+          "outcome": {
+            "panic": {
+              "code": "assert",
+              "site": "check-state"
+            }
+          },
+          "timeline": [
+            "hit mir.bind 9:5",
+            "hit mir.bind 11:9",
+            "stdout:body",
+            "hit panic.assert 13:9",
+            "hit mir.drop.unwind 11:21",
+            "audit:drop-inner",
+            "hit mir.return 5:16",
+            "hit mir.drop.unwind 9:17",
+            "audit:drop-outer",
+            "hit mir.return 5:16",
+            "unwind-assert.sal:13:9: [E_RUNTIME] assertion failed"
+          ]
+        },
+        "native": {
+          "schedule": "serial",
+          "hits": [
+            "mir.bind",
+            "panic.assert",
+            "mir.drop.unwind",
+            "mir.return"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              9,
+              5
+            ],
+            [
+              "mir.bind",
+              11,
+              9
+            ],
+            [
+              "panic.assert",
+              13,
+              9
+            ],
+            [
+              "mir.drop.unwind",
+              11,
+              21
+            ],
+            [
+              "mir.return",
+              5,
+              16
+            ],
+            [
+              "mir.drop.unwind",
+              9,
+              17
+            ],
+            [
+              "mir.return",
+              5,
+              16
+            ]
+          ],
+          "effects": [
+            "stdout:body",
+            "audit:drop-inner",
+            "audit:drop-outer"
+          ],
+          "outcome": {
+            "panic": {
+              "code": "assert",
+              "site": "check-state"
+            }
+          },
+          "timeline": [
+            "hit mir.bind 9:5",
+            "hit mir.bind 11:9",
+            "stdout:body",
+            "hit panic.assert 13:9",
+            "hit mir.drop.unwind 11:21",
+            "audit:drop-inner",
+            "hit mir.return 5:16",
+            "hit mir.drop.unwind 9:17",
+            "audit:drop-outer",
+            "hit mir.return 5:16",
+            "unwind-assert.sal:13:9: [E_RUNTIME] assertion failed"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "5ec15abb524d638888dceb364faacbd937267138b9e8059c7bbffdd0763f39be"
+    },
+    {
+      "id": "channel-ready",
+      "source_sha256": "a41a4a41e24a2c7723fe59919d022100c9df030e94639206ef4cea7111419875",
+      "engines": {
+        "mir": {
+          "schedule": "sender-first",
+          "hits": [
+            "mir.bind",
+            "task.spawn",
+            "task.await-ready",
+            "task.send",
+            "mir.return",
+            "task.receive",
+            "task.scope-join"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              8,
+              5
+            ],
+            [
+              "task.spawn",
+              10,
+              11
+            ],
+            [
+              "task.await-ready",
+              4,
+              8
+            ],
+            [
+              "task.send",
+              4,
+              8
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "task.await-ready",
+              11,
+              27
+            ],
+            [
+              "task.receive",
+              11,
+              27
+            ],
+            [
+              "mir.bind",
+              11,
+              9
+            ],
+            [
+              "task.await-ready",
+              9,
+              5
+            ],
+            [
+              "task.scope-join",
+              9,
+              5
+            ],
+            [
+              "mir.return",
+              9,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:7"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit mir.bind 8:5",
+            "hit task.spawn 10:11",
+            "task=0 spawn child=1",
+            "hit task.await-ready 4:8",
+            "task=1 await-ready op=send",
+            "hit task.send 4:8",
+            "task=1 send",
+            "hit mir.return 4:5",
+            "task=1 finish",
+            "hit task.await-ready 11:27",
+            "task=0 await-ready op=receive",
+            "hit task.receive 11:27",
+            "task=0 receive",
+            "hit mir.bind 11:9",
+            "stdout:7",
+            "hit task.await-ready 9:5",
+            "task=0 await-ready op=join",
+            "hit task.scope-join 9:5",
+            "task=0 join",
+            "hit mir.return 9:5",
+            "task=0 finish",
+            "result unit"
+          ]
+        },
+        "native": {
+          "schedule": "sender-first",
+          "hits": [
+            "mir.bind",
+            "task.spawn",
+            "task.await-ready",
+            "task.send",
+            "mir.return",
+            "task.receive",
+            "task.scope-join"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              8,
+              5
+            ],
+            [
+              "task.spawn",
+              10,
+              11
+            ],
+            [
+              "task.await-ready",
+              4,
+              8
+            ],
+            [
+              "task.send",
+              4,
+              8
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "task.await-ready",
+              11,
+              27
+            ],
+            [
+              "task.receive",
+              11,
+              27
+            ],
+            [
+              "mir.bind",
+              11,
+              9
+            ],
+            [
+              "task.await-ready",
+              9,
+              5
+            ],
+            [
+              "task.scope-join",
+              9,
+              5
+            ],
+            [
+              "mir.return",
+              9,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:7"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit mir.bind 8:5",
+            "hit task.spawn 10:11",
+            "task=0 spawn child=1",
+            "hit task.await-ready 4:8",
+            "task=1 await-ready op=send",
+            "hit task.send 4:8",
+            "task=1 send",
+            "hit mir.return 4:5",
+            "task=1 finish",
+            "hit task.await-ready 11:27",
+            "task=0 await-ready op=receive",
+            "hit task.receive 11:27",
+            "task=0 receive",
+            "hit mir.bind 11:9",
+            "stdout:7",
+            "hit task.await-ready 9:5",
+            "task=0 await-ready op=join",
+            "hit task.scope-join 9:5",
+            "task=0 join",
+            "hit mir.return 9:5",
+            "task=0 finish",
+            "result unit"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "44e207e7ee4cec2ed7f70b06140e962a79f24ec8d5ead3798fa5fc932e0c1f7d"
+    },
+    {
+      "id": "channel-suspend",
+      "source_sha256": "a41a4a41e24a2c7723fe59919d022100c9df030e94639206ef4cea7111419875",
+      "engines": {
+        "mir": {
+          "schedule": "receiver-first",
+          "hits": [
+            "mir.bind",
+            "task.spawn",
+            "task.await-suspend",
+            "task.await-ready",
+            "task.send",
+            "mir.return",
+            "task.receive",
+            "task.scope-join"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              8,
+              5
+            ],
+            [
+              "task.spawn",
+              10,
+              11
+            ],
+            [
+              "task.await-suspend",
+              11,
+              27
+            ],
+            [
+              "task.await-ready",
+              4,
+              8
+            ],
+            [
+              "task.send",
+              4,
+              8
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "task.receive",
+              11,
+              27
+            ],
+            [
+              "mir.bind",
+              11,
+              9
+            ],
+            [
+              "task.await-ready",
+              9,
+              5
+            ],
+            [
+              "task.scope-join",
+              9,
+              5
+            ],
+            [
+              "mir.return",
+              9,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:7"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit mir.bind 8:5",
+            "hit task.spawn 10:11",
+            "task=0 spawn child=1",
+            "hit task.await-suspend 11:27",
+            "task=0 await-suspend op=receive",
+            "hit task.await-ready 4:8",
+            "task=1 await-ready op=send",
+            "hit task.send 4:8",
+            "task=1 send",
+            "task=0 wake op=receive",
+            "hit mir.return 4:5",
+            "task=1 finish",
+            "hit task.receive 11:27",
+            "task=0 receive",
+            "hit mir.bind 11:9",
+            "stdout:7",
+            "hit task.await-ready 9:5",
+            "task=0 await-ready op=join",
+            "hit task.scope-join 9:5",
+            "task=0 join",
+            "hit mir.return 9:5",
+            "task=0 finish",
+            "result unit"
+          ]
+        },
+        "native": {
+          "schedule": "receiver-first",
+          "hits": [
+            "mir.bind",
+            "task.spawn",
+            "task.await-suspend",
+            "task.await-ready",
+            "task.send",
+            "mir.return",
+            "task.receive",
+            "task.scope-join"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              8,
+              5
+            ],
+            [
+              "task.spawn",
+              10,
+              11
+            ],
+            [
+              "task.await-suspend",
+              11,
+              27
+            ],
+            [
+              "task.await-ready",
+              4,
+              8
+            ],
+            [
+              "task.send",
+              4,
+              8
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "task.receive",
+              11,
+              27
+            ],
+            [
+              "mir.bind",
+              11,
+              9
+            ],
+            [
+              "task.await-ready",
+              9,
+              5
+            ],
+            [
+              "task.scope-join",
+              9,
+              5
+            ],
+            [
+              "mir.return",
+              9,
+              5
+            ]
+          ],
+          "effects": [
+            "stdout:7"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit mir.bind 8:5",
+            "hit task.spawn 10:11",
+            "task=0 spawn child=1",
+            "hit task.await-suspend 11:27",
+            "task=0 await-suspend op=receive",
+            "hit task.await-ready 4:8",
+            "task=1 await-ready op=send",
+            "hit task.send 4:8",
+            "task=1 send",
+            "task=0 wake op=receive",
+            "hit mir.return 4:5",
+            "task=1 finish",
+            "hit task.receive 11:27",
+            "task=0 receive",
+            "hit mir.bind 11:9",
+            "stdout:7",
+            "hit task.await-ready 9:5",
+            "task=0 await-ready op=join",
+            "hit task.scope-join 9:5",
+            "task=0 join",
+            "hit mir.return 9:5",
+            "task=0 finish",
+            "result unit"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "44e207e7ee4cec2ed7f70b06140e962a79f24ec8d5ead3798fa5fc932e0c1f7d"
+    },
+    {
+      "id": "timeout-cancel",
+      "source_sha256": "4f6339be48e47e7252acb33300e52394837381a706f94aeffeb3fba612b0978d",
+      "engines": {
+        "mir": {
+          "schedule": "deadline-first",
+          "hits": [
+            "task.timer",
+            "task.spawn",
+            "task.await-suspend",
+            "mir.bind",
+            "task.cancel",
+            "mir.drop.normal",
+            "mir.return",
+            "task.scope-join",
+            "mir.branch.true"
+          ],
+          "trace": [
+            [
+              "task.timer",
+              14,
+              21
+            ],
+            [
+              "task.spawn",
+              15,
+              11
+            ],
+            [
+              "task.await-suspend",
+              14,
+              21
+            ],
+            [
+              "mir.bind",
+              8,
+              5
+            ],
+            [
+              "task.await-suspend",
+              9,
+              5
+            ],
+            [
+              "task.timer",
+              9,
+              5
+            ],
+            [
+              "task.cancel",
+              14,
+              21
+            ],
+            [
+              "task.await-suspend",
+              14,
+              21
+            ],
+            [
+              "mir.drop.normal",
+              8,
+              17
+            ],
+            [
+              "mir.return",
+              4,
+              16
+            ],
+            [
+              "task.scope-join",
+              14,
+              21
+            ],
+            [
+              "mir.bind",
+              14,
+              5
+            ],
+            [
+              "mir.branch.true",
+              17,
+              5
+            ],
+            [
+              "task.await-suspend",
+              18,
+              5
+            ],
+            [
+              "task.timer",
+              18,
+              5
+            ],
+            [
+              "mir.return",
+              18,
+              5
+            ]
+          ],
+          "effects": [
+            "audit:drop-child",
+            "stdout:timeout"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit task.timer 14:21",
+            "task=0 timer op=deadline tick=3",
+            "hit task.spawn 15:11",
+            "task=0 spawn child=1",
+            "hit task.await-suspend 14:21",
+            "task=0 await-suspend op=join",
+            "hit mir.bind 8:5",
+            "hit task.await-suspend 9:5",
+            "task=1 await-suspend op=sleep",
+            "hit task.timer 9:5",
+            "task=1 timer op=sleep tick=5",
+            "clock tick=3",
+            "hit task.cancel 14:21",
+            "task=0 cancel tick=3",
+            "task=0 wake op=join reason=cancel",
+            "task=1 wake op=sleep reason=cancel",
+            "hit task.await-suspend 14:21",
+            "task=0 await-suspend op=join",
+            "hit mir.drop.normal 8:17",
+            "audit:drop-child",
+            "hit mir.return 4:16",
+            "task=1 finish reason=cancel",
+            "task=0 wake op=join",
+            "hit task.scope-join 14:21",
+            "task=0 join",
+            "hit mir.bind 14:5",
+            "hit mir.branch.true 17:5",
+            "stdout:timeout",
+            "hit task.await-suspend 18:5",
+            "task=0 await-suspend op=sleep",
+            "hit task.timer 18:5",
+            "task=0 timer op=sleep tick=5",
+            "clock tick=5",
+            "task=0 wake op=sleep",
+            "hit mir.return 18:5",
+            "task=0 finish",
+            "result unit"
+          ]
+        },
+        "native": {
+          "schedule": "deadline-first",
+          "hits": [
+            "task.timer",
+            "task.spawn",
+            "task.await-suspend",
+            "mir.bind",
+            "task.cancel",
+            "mir.drop.normal",
+            "mir.return",
+            "task.scope-join",
+            "mir.branch.true"
+          ],
+          "trace": [
+            [
+              "task.timer",
+              14,
+              21
+            ],
+            [
+              "task.spawn",
+              15,
+              11
+            ],
+            [
+              "task.await-suspend",
+              14,
+              21
+            ],
+            [
+              "mir.bind",
+              8,
+              5
+            ],
+            [
+              "task.await-suspend",
+              9,
+              5
+            ],
+            [
+              "task.timer",
+              9,
+              5
+            ],
+            [
+              "task.cancel",
+              14,
+              21
+            ],
+            [
+              "task.await-suspend",
+              14,
+              21
+            ],
+            [
+              "mir.drop.normal",
+              8,
+              17
+            ],
+            [
+              "mir.return",
+              4,
+              16
+            ],
+            [
+              "task.scope-join",
+              14,
+              21
+            ],
+            [
+              "mir.bind",
+              14,
+              5
+            ],
+            [
+              "mir.branch.true",
+              17,
+              5
+            ],
+            [
+              "task.await-suspend",
+              18,
+              5
+            ],
+            [
+              "task.timer",
+              18,
+              5
+            ],
+            [
+              "mir.return",
+              18,
+              5
+            ]
+          ],
+          "effects": [
+            "audit:drop-child",
+            "stdout:timeout"
+          ],
+          "outcome": {
+            "return": "unit"
+          },
+          "timeline": [
+            "hit task.timer 14:21",
+            "task=0 timer op=deadline tick=3",
+            "hit task.spawn 15:11",
+            "task=0 spawn child=1",
+            "hit task.await-suspend 14:21",
+            "task=0 await-suspend op=join",
+            "hit mir.bind 8:5",
+            "hit task.await-suspend 9:5",
+            "task=1 await-suspend op=sleep",
+            "hit task.timer 9:5",
+            "task=1 timer op=sleep tick=5",
+            "clock tick=3",
+            "hit task.cancel 14:21",
+            "task=0 cancel tick=3",
+            "task=0 wake op=join reason=cancel",
+            "task=1 wake op=sleep reason=cancel",
+            "hit task.await-suspend 14:21",
+            "task=0 await-suspend op=join",
+            "hit mir.drop.normal 8:17",
+            "audit:drop-child",
+            "hit mir.return 4:16",
+            "task=1 finish reason=cancel",
+            "task=0 wake op=join",
+            "hit task.scope-join 14:21",
+            "task=0 join",
+            "hit mir.bind 14:5",
+            "hit mir.branch.true 17:5",
+            "stdout:timeout",
+            "hit task.await-suspend 18:5",
+            "task=0 await-suspend op=sleep",
+            "hit task.timer 18:5",
+            "task=0 timer op=sleep tick=5",
+            "clock tick=5",
+            "task=0 wake op=sleep",
+            "hit mir.return 18:5",
+            "task=0 finish",
+            "result unit"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "76387d49b91a79fc0cd9f304d07eeaa2a55559a02498917059d2457178df46ce"
+    },
+    {
+      "id": "atomic-before",
+      "source_sha256": "8194268738e2789b15d110930fcab95489764c69dee66a69722a69aebe151945",
+      "engines": {
+        "mir": {
+          "schedule": "store-first",
+          "hits": [
+            "mir.bind",
+            "task.spawn",
+            "task.await-suspend",
+            "task.seqcst-store",
+            "mir.return",
+            "task.seqcst-load",
+            "task.await-ready",
+            "task.send",
+            "task.scope-join",
+            "task.receive"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              12,
+              5
+            ],
+            [
+              "mir.bind",
+              13,
+              5
+            ],
+            [
+              "task.spawn",
+              15,
+              11
+            ],
+            [
+              "task.spawn",
+              16,
+              11
+            ],
+            [
+              "task.await-suspend",
+              14,
+              5
+            ],
+            [
+              "task.seqcst-store",
+              4,
+              10
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "task.seqcst-load",
+              8,
+              22
+            ],
+            [
+              "task.await-ready",
+              8,
+              12
+            ],
+            [
+              "task.send",
+              8,
+              12
+            ],
+            [
+              "mir.return",
+              8,
+              5
+            ],
+            [
+              "task.scope-join",
+              14,
+              5
+            ],
+            [
+              "task.await-ready",
+              18,
+              12
+            ],
+            [
+              "task.receive",
+              18,
+              12
+            ],
+            [
+              "mir.return",
+              18,
+              5
+            ]
+          ],
+          "effects": [],
+          "outcome": {
+            "return": "i32:1"
+          },
+          "timeline": [
+            "hit mir.bind 12:5",
+            "hit mir.bind 13:5",
+            "hit task.spawn 15:11",
+            "task=0 spawn child=1",
+            "hit task.spawn 16:11",
+            "task=0 spawn child=2",
+            "hit task.await-suspend 14:5",
+            "task=0 await-suspend op=join",
+            "hit task.seqcst-store 4:10",
+            "task=1 seqcst-store",
+            "hit mir.return 4:5",
+            "task=1 finish",
+            "hit task.seqcst-load 8:22",
+            "task=2 seqcst-load",
+            "hit task.await-ready 8:12",
+            "task=2 await-ready op=send",
+            "hit task.send 8:12",
+            "task=2 send",
+            "hit mir.return 8:5",
+            "task=2 finish",
+            "task=0 wake op=join",
+            "hit task.scope-join 14:5",
+            "task=0 join",
+            "hit task.await-ready 18:12",
+            "task=0 await-ready op=receive",
+            "hit task.receive 18:12",
+            "task=0 receive",
+            "hit mir.return 18:5",
+            "task=0 finish",
+            "result i32:1"
+          ]
+        },
+        "native": {
+          "schedule": "store-first",
+          "hits": [
+            "mir.bind",
+            "task.spawn",
+            "task.await-suspend",
+            "task.seqcst-store",
+            "mir.return",
+            "task.seqcst-load",
+            "task.await-ready",
+            "task.send",
+            "task.scope-join",
+            "task.receive"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              12,
+              5
+            ],
+            [
+              "mir.bind",
+              13,
+              5
+            ],
+            [
+              "task.spawn",
+              15,
+              11
+            ],
+            [
+              "task.spawn",
+              16,
+              11
+            ],
+            [
+              "task.await-suspend",
+              14,
+              5
+            ],
+            [
+              "task.seqcst-store",
+              4,
+              10
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "task.seqcst-load",
+              8,
+              22
+            ],
+            [
+              "task.await-ready",
+              8,
+              12
+            ],
+            [
+              "task.send",
+              8,
+              12
+            ],
+            [
+              "mir.return",
+              8,
+              5
+            ],
+            [
+              "task.scope-join",
+              14,
+              5
+            ],
+            [
+              "task.await-ready",
+              18,
+              12
+            ],
+            [
+              "task.receive",
+              18,
+              12
+            ],
+            [
+              "mir.return",
+              18,
+              5
+            ]
+          ],
+          "effects": [],
+          "outcome": {
+            "return": "i32:1"
+          },
+          "timeline": [
+            "hit mir.bind 12:5",
+            "hit mir.bind 13:5",
+            "hit task.spawn 15:11",
+            "task=0 spawn child=1",
+            "hit task.spawn 16:11",
+            "task=0 spawn child=2",
+            "hit task.await-suspend 14:5",
+            "task=0 await-suspend op=join",
+            "hit task.seqcst-store 4:10",
+            "task=1 seqcst-store",
+            "hit mir.return 4:5",
+            "task=1 finish",
+            "hit task.seqcst-load 8:22",
+            "task=2 seqcst-load",
+            "hit task.await-ready 8:12",
+            "task=2 await-ready op=send",
+            "hit task.send 8:12",
+            "task=2 send",
+            "hit mir.return 8:5",
+            "task=2 finish",
+            "task=0 wake op=join",
+            "hit task.scope-join 14:5",
+            "task=0 join",
+            "hit task.await-ready 18:12",
+            "task=0 await-ready op=receive",
+            "hit task.receive 18:12",
+            "task=0 receive",
+            "hit mir.return 18:5",
+            "task=0 finish",
+            "result i32:1"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "67ffbc2b9562cf2c1db5960056d88dbc2bde2698ed3131b117a41ce3c9139403"
+    },
+    {
+      "id": "atomic-after",
+      "source_sha256": "8194268738e2789b15d110930fcab95489764c69dee66a69722a69aebe151945",
+      "engines": {
+        "mir": {
+          "schedule": "load-first",
+          "hits": [
+            "mir.bind",
+            "task.spawn",
+            "task.await-suspend",
+            "task.seqcst-load",
+            "task.await-ready",
+            "task.send",
+            "mir.return",
+            "task.seqcst-store",
+            "task.scope-join",
+            "task.receive"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              12,
+              5
+            ],
+            [
+              "mir.bind",
+              13,
+              5
+            ],
+            [
+              "task.spawn",
+              15,
+              11
+            ],
+            [
+              "task.spawn",
+              16,
+              11
+            ],
+            [
+              "task.await-suspend",
+              14,
+              5
+            ],
+            [
+              "task.seqcst-load",
+              8,
+              22
+            ],
+            [
+              "task.await-ready",
+              8,
+              12
+            ],
+            [
+              "task.send",
+              8,
+              12
+            ],
+            [
+              "mir.return",
+              8,
+              5
+            ],
+            [
+              "task.seqcst-store",
+              4,
+              10
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "task.scope-join",
+              14,
+              5
+            ],
+            [
+              "task.await-ready",
+              18,
+              12
+            ],
+            [
+              "task.receive",
+              18,
+              12
+            ],
+            [
+              "mir.return",
+              18,
+              5
+            ]
+          ],
+          "effects": [],
+          "outcome": {
+            "return": "i32:0"
+          },
+          "timeline": [
+            "hit mir.bind 12:5",
+            "hit mir.bind 13:5",
+            "hit task.spawn 15:11",
+            "task=0 spawn child=1",
+            "hit task.spawn 16:11",
+            "task=0 spawn child=2",
+            "hit task.await-suspend 14:5",
+            "task=0 await-suspend op=join",
+            "hit task.seqcst-load 8:22",
+            "task=2 seqcst-load",
+            "hit task.await-ready 8:12",
+            "task=2 await-ready op=send",
+            "hit task.send 8:12",
+            "task=2 send",
+            "hit mir.return 8:5",
+            "task=2 finish",
+            "hit task.seqcst-store 4:10",
+            "task=1 seqcst-store",
+            "hit mir.return 4:5",
+            "task=1 finish",
+            "task=0 wake op=join",
+            "hit task.scope-join 14:5",
+            "task=0 join",
+            "hit task.await-ready 18:12",
+            "task=0 await-ready op=receive",
+            "hit task.receive 18:12",
+            "task=0 receive",
+            "hit mir.return 18:5",
+            "task=0 finish",
+            "result i32:0"
+          ]
+        },
+        "native": {
+          "schedule": "load-first",
+          "hits": [
+            "mir.bind",
+            "task.spawn",
+            "task.await-suspend",
+            "task.seqcst-load",
+            "task.await-ready",
+            "task.send",
+            "mir.return",
+            "task.seqcst-store",
+            "task.scope-join",
+            "task.receive"
+          ],
+          "trace": [
+            [
+              "mir.bind",
+              12,
+              5
+            ],
+            [
+              "mir.bind",
+              13,
+              5
+            ],
+            [
+              "task.spawn",
+              15,
+              11
+            ],
+            [
+              "task.spawn",
+              16,
+              11
+            ],
+            [
+              "task.await-suspend",
+              14,
+              5
+            ],
+            [
+              "task.seqcst-load",
+              8,
+              22
+            ],
+            [
+              "task.await-ready",
+              8,
+              12
+            ],
+            [
+              "task.send",
+              8,
+              12
+            ],
+            [
+              "mir.return",
+              8,
+              5
+            ],
+            [
+              "task.seqcst-store",
+              4,
+              10
+            ],
+            [
+              "mir.return",
+              4,
+              5
+            ],
+            [
+              "task.scope-join",
+              14,
+              5
+            ],
+            [
+              "task.await-ready",
+              18,
+              12
+            ],
+            [
+              "task.receive",
+              18,
+              12
+            ],
+            [
+              "mir.return",
+              18,
+              5
+            ]
+          ],
+          "effects": [],
+          "outcome": {
+            "return": "i32:0"
+          },
+          "timeline": [
+            "hit mir.bind 12:5",
+            "hit mir.bind 13:5",
+            "hit task.spawn 15:11",
+            "task=0 spawn child=1",
+            "hit task.spawn 16:11",
+            "task=0 spawn child=2",
+            "hit task.await-suspend 14:5",
+            "task=0 await-suspend op=join",
+            "hit task.seqcst-load 8:22",
+            "task=2 seqcst-load",
+            "hit task.await-ready 8:12",
+            "task=2 await-ready op=send",
+            "hit task.send 8:12",
+            "task=2 send",
+            "hit mir.return 8:5",
+            "task=2 finish",
+            "hit task.seqcst-store 4:10",
+            "task=1 seqcst-store",
+            "hit mir.return 4:5",
+            "task=1 finish",
+            "task=0 wake op=join",
+            "hit task.scope-join 14:5",
+            "task=0 join",
+            "hit task.await-ready 18:12",
+            "task=0 await-ready op=receive",
+            "hit task.receive 18:12",
+            "task=0 receive",
+            "hit mir.return 18:5",
+            "task=0 finish",
+            "result i32:0"
+          ]
+        }
+      },
+      "failures": [],
+      "native_sha256": "67ffbc2b9562cf2c1db5960056d88dbc2bde2698ed3131b117a41ce3c9139403"
+    }
+  ]
+}

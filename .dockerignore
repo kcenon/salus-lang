@@ -1,0 +1,14 @@
+.git
+.github
+.claude
+.vscode
+artifacts
+build
+compiler/prototype/build*
+default.profraw
+**/__pycache__
+**/*.pyc
+.salus-build
+*.salrec
+!tests/prototype/cases/recording/single-v1.salrec
+!tests/prototype/cases/recording/linked-v2.salrec

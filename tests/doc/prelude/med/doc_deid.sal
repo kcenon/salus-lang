@@ -1,0 +1,19 @@
+module med.doc_deid;
+
+export struct Original;
+export struct Pseudonymized;
+export struct Anonymized;
+export struct UidMap { ... }
+
+export enum Profile { Basic }
+export enum DeidOption {
+    RetainLongitudinalModifiedDates,
+    CleanPixelData,
+    CleanRecognizableVisualFeatures,
+}
+
+export fn with(profile: Profile, option: DeidOption) -> Profile { ... }
+
+export struct Dataset<State> {
+    export fn deidentify(&self, profile: Profile, uid_map: &UidMap) -> Result<Dataset<Pseudonymized>> { ... }
+}
