@@ -68,6 +68,7 @@ jobs:
         run: |
           python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
           python3 -B -m unittest tests/prototype/test_build_autolink.py -v
+          python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
 
   linux-x86-64-sanitizers:
     runs-on: ubuntu-24.04
@@ -147,6 +148,7 @@ jobs:
         run: |
           python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
           python3 -B -m unittest tests/prototype/test_build_autolink.py -v
+          python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
 
   macos-arm64-sanitizers:
     runs-on: macos-15
