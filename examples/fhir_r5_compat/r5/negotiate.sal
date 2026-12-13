@@ -1,0 +1,43 @@
+// r5/negotiate.sal — FHIR R4/R5 MIME fhirVersion 협상 및 실패-닫힘 가드 (#90)
+//
+// 클라이언트와 서버가 지원하는 FHIR 버전(4.0.1 또는 5.0.0)을 명시적으로 대조한다.
+// 미지원 버전이나 불일치 조합은 무음 다운그레이드하지 않고 거부한다.
+module r5.negotiate;
+
+export struct NegotiationResult {
+    export accepted: bool;
+    export negotiated_version: str;
+    export diag_code: str;
+}
+
+#[req("REQ-R5-01")]
+#[req("RC-R5-VERSION-GUARD")]
+export fn is_known_version(ver: str) -> bool {
+    return ver == "4.0.1" || ver == "5.0.0";
+}
+
+#[req("REQ-R5-01")]
+#[req("REQ-R5-03")]
+#[req("RC-R5-VERSION-GUARD")]
+#[req("RC-R5-NO-SILENT-COERCE")]
+export fn negotiate_version(client_ver: str, server_ver: str) -> NegotiationResult {
+    if !is_known_version(client_ver) || !is_known_version(server_ver) {
+        return NegotiationResult {
+            accepted: false,
+            negotiated_version: "NONE",
+            diag_code: "ERR_FHIR_VERSION_UNSUPPORTED"
+        };
+    }
+    if client_ver != server_ver {
+        return NegotiationResult {
+            accepted: false,
+            negotiated_version: "NONE",
+            diag_code: "ERR_FHIR_VERSION_MISMATCH"
+        };
+    }
+    return NegotiationResult {
+        accepted: true,
+        negotiated_version: client_ver,
+        diag_code: "OK"
+    };
+}

@@ -1,0 +1,18 @@
+module shop.stock;
+
+struct Hidden {
+    count: i32;
+}
+
+export enum Item {
+    Empty,
+    Box(Hidden),
+}
+
+export fn boxed() -> Item {
+    Item::Box(Hidden { count: 1 })
+}
+
+export fn leak() -> Hidden {
+    Hidden { count: 1 }
+}

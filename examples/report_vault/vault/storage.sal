@@ -1,0 +1,51 @@
+// 실제 파일시스템에 임상 리포트를 원자적으로 발행(create-new)하고 다시 읽어 무결성을 검증하는 모듈이다.
+// file::publish_new는 이미 존재하는 파일을 덮어쓰지 않고 오류를 돌려주어 불변(immutable) 임상 기록을 보호한다.
+module vault.storage;
+
+import vault.format;
+
+// 표준 입력에서 한 줄을 읽어 CRLF/LF 개행을 제거한다.
+#[req("REQ-VLT-003")]
+export fn read_line_trimmed() -> str {
+    let raw = io::read_line();
+    if raw == "" {
+        return "";
+    }
+    text::field(text::field(raw, "\r\n", 0), "\n", 0)
+}
+
+// 리포트를 SLVR 포맷으로 인코딩한 뒤 file::publish_new로 원자적 생성·발행한다.
+// 성공 시 0, 인코딩 실패 시 -1, 기존 파일 존재/파일시스템 오류 시 file::publish_new의 비영 코드를 반환한다.
+#[req("REQ-VLT-003")]
+#[risk_control("RC-VLT-ATOMIC-NO-OVERWRITE", hazard = "HAZ-VLT-RECORD-OVERWRITE")]
+export fn publish_report(path: str, payload: str) -> i32 {
+    if text::byte_len(path) == 0 {
+        return -1;
+    }
+    let buf = bytes::new(4104);
+    if !format::pack_report(payload, buf) {
+        bytes::drop(buf);
+        return -1;
+    }
+    let rc = file::publish_new(path, buf);
+    bytes::drop(buf);
+    rc
+}
+
+// 지정 경로의 SLVR 파일을 읽어 매직·길이·체크섬을 검증한 뒤 본문을 반환한다.
+// 파일이 없거나 1바이트라도 변조된 경우 빈 문자열("")을 반환한다.
+#[req("REQ-VLT-003")]
+export fn load_and_verify(path: str) -> str {
+    if text::byte_len(path) == 0 {
+        return "";
+    }
+    let buf = bytes::new(4104);
+    let size = file::read(path, buf);
+    if size <= 0 {
+        bytes::drop(buf);
+        return "";
+    }
+    let text_out = format::unpack_report(buf);
+    bytes::drop(buf);
+    text_out
+}

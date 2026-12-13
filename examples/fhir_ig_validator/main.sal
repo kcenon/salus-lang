@@ -1,0 +1,99 @@
+// FHIR R4 기본 구조 검사 vs KR Core IG 프로파일 검증 통합 실행기다.
+// 동일 리소스의 기본 구조 통과와 프로파일 위반을 구별하는 6개 사례를
+// 세 실행기(AST, MIR, LLVM 네이티브)에서 결정적으로 검증한다.
+module ig.main;
+
+import ig.profile;
+import ig.r4_base;
+
+fn print_report(label: str, r: &profile::ValidationReport) {
+    io::println(
+        f"CASE {label}: class={r.outcome_class} base={r.base_r4_status} profile={r.profile_status}",
+    );
+}
+
+fn main() {
+    io::println(f"IG_PROFILE_PATIENT={profile::krcore_patient_profile()}");
+    io::println(f"IG_PROFILE_VITALS={profile::krcore_vitals_profile()}");
+
+    // 1) KR Core Patient 완전 적합 -> 기본 R4 통과 + 프로파일 통과
+    let p_ok = r4_base::PatientResource {
+        resource_type: "Patient",
+        has_identifier: true,
+        identifier_system: "urn:oid:2.16.410.100001.1",
+        has_name: true,
+        gender: "female",
+        has_unknown_modifier_ext: false,
+    };
+    let r1 = profile::validate_krcore_patient(&p_ok);
+    print_report("patient_krcore_valid", &r1);
+
+    // 2) 식별자 없는 Patient -> 기본 R4는 통과하지만 KR Core 1..* 카디널리티 위반
+    let p_no_id = r4_base::PatientResource {
+        resource_type: "Patient",
+        has_identifier: false,
+        identifier_system: "",
+        has_name: true,
+        gender: "male",
+        has_unknown_modifier_ext: false,
+    };
+    let r2 = profile::validate_krcore_patient(&p_no_id);
+    print_report("patient_base_ok_profile_missing_id", &r2);
+
+    // 3) 미지원 modifierExtension 포함 Patient -> 즉시 fail-closed 거부
+    let p_modext = r4_base::PatientResource {
+        resource_type: "Patient",
+        has_identifier: true,
+        identifier_system: "urn:oid:2.16.410.100001.1",
+        has_name: true,
+        gender: "female",
+        has_unknown_modifier_ext: true,
+    };
+    let r3 = profile::validate_krcore_patient(&p_modext);
+    print_report("patient_unknown_modext", &r3);
+
+    // 4) KR Core Vital Signs 완전 적합 (LOINC 8867-4 Heart Rate) -> 기본 + 프로파일 통과
+    let o_ok = r4_base::ObservationResource {
+        resource_type: "Observation",
+        status: "final",
+        code_system: "http://loinc.org",
+        code_value: "8867-4",
+        category_system: "http://terminology.hl7.org/CodeSystem/observation-category",
+        category_code: "vital-signs",
+        has_subject: true,
+        has_effective_dt: true,
+        has_unknown_modifier_ext: false,
+    };
+    let r4 = profile::validate_krcore_vitals(&o_ok);
+    print_report("vitals_krcore_valid", &r4);
+
+    // 5) 로컬 코드 체계 사용 Observation -> 기본 R4 통과, KR Core LOINC 바인딩 위반
+    let o_local = r4_base::ObservationResource {
+        resource_type: "Observation",
+        status: "final",
+        code_system: "http://hospital.local/codes",
+        code_value: "LOCAL-HR-01",
+        category_system: "http://terminology.hl7.org/CodeSystem/observation-category",
+        category_code: "vital-signs",
+        has_subject: true,
+        has_effective_dt: true,
+        has_unknown_modifier_ext: false,
+    };
+    let r5 = profile::validate_krcore_vitals(&o_local);
+    print_report("vitals_base_ok_profile_non_loinc", &r5);
+
+    // 6) 잘못된 status를 가진 Observation -> 기본 R4 단계에서 거부
+    let o_bad_base = r4_base::ObservationResource {
+        resource_type: "Observation",
+        status: "invalid-status",
+        code_system: "http://loinc.org",
+        code_value: "8867-4",
+        category_system: "http://terminology.hl7.org/CodeSystem/observation-category",
+        category_code: "vital-signs",
+        has_subject: true,
+        has_effective_dt: true,
+        has_unknown_modifier_ext: false,
+    };
+    let r6 = profile::validate_krcore_vitals(&o_bad_base);
+    print_report("vitals_base_invalid_status", &r6);
+}

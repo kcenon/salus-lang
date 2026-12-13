@@ -1,0 +1,5 @@
+module lib.bad;
+
+export fn unused() -> i32 {
+    "wrong" // reject: E_TYPE
+}

@@ -1,0 +1,761 @@
+#include "modules.hpp"
+
+#include "cli_file.hpp"
+#include "project.hpp"
+#include "recording.hpp"
+#include "replay_fingerprint.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
+#include <set>
+#include <string_view>
+#include <utility>
+
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <unistd.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace salus::modules {
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path& compiler_binary_dir() {
+    static fs::path dir;
+    return dir;
+}
+
+constexpr std::size_t kMaxModules = max_files;
+constexpr std::uint32_t pending_geometry = std::numeric_limits<std::uint32_t>::max();
+constexpr std::uint32_t pending_unlinked = pending_geometry - 1;
+constexpr std::string_view geometry_source = "module med.geometry;\nexport struct Lps;\nexport struct Ras;\n";
+
+[[noreturn]] void fail(Position pos, const char* code, std::string message) {
+    throw Diagnostic{pos, code, std::move(message)};
+}
+
+bool declares_type(const Program& program, std::string_view name) {
+    return std::ranges::any_of(program.structures, [&](const Structure& s) { return s.name == name; });
+}
+
+std::string import_text(const Import& imported) {
+    return "`import " + imported.name + (imported.alias.empty() ? "" : " as " + imported.alias) + ";`";
+}
+
+// 점으로 구분한 모듈 이름을 뿌리 아래의 상대 경로로 바꾼다. 각 성분은 파서가 검사한 식별자이므로
+// '..'이나 경로 구분자가 들어올 수 없다.
+fs::path relative_file(const std::string& name) {
+    fs::path relative;
+    std::size_t start = 0;
+    for (;;) {
+        const auto dot = name.find('.', start);
+        relative /= name.substr(start, dot - start);
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+    }
+    relative += ".sal";
+    return relative;
+}
+
+std::string parent_of(const std::string& name) {
+    const auto dot = name.rfind('.');
+    return dot == name.npos ? std::string() : name.substr(0, dot);
+}
+
+Probe probe_file(const std::string&, const std::string& path, bool declarations) {
+    std::error_code error;
+    const auto status = fs::symlink_status(path, error);
+    if (status.type() == fs::file_type::not_found || error == std::errc::no_such_file_or_directory ||
+        error == std::errc::not_a_directory) return {};
+    if (!declarations || error) return {true};
+    const auto real = fs::canonical(path, error);
+    return {true, error ? std::nullopt : replay::regular_file(real)};
+}
+
+struct MemberDeclarations {
+    const Function* function;
+    const Structure* type;
+    const Constant* constant;
+
+    bool exists() const { return function || type || constant; }
+    bool public_function() const { return function && function->exported; }
+    bool public_type() const { return type && type->exported; }
+    bool public_constant() const { return constant && constant->exported; }
+    unsigned public_count() const { return public_function() + public_type() + public_constant(); }
+};
+
+MemberDeclarations member_declarations(const Program& source, const std::string& name) {
+    const auto fn = std::ranges::find(source.functions, name, &Function::name);
+    const auto type = std::ranges::find(source.structures, name, &Structure::name);
+    const auto constant = std::ranges::find(source.constants, name, &Constant::name);
+    return {fn == source.functions.end() ? nullptr : &*fn, type == source.structures.end() ? nullptr : &*type,
+            constant == source.constants.end() ? nullptr : &*constant};
+}
+
+class Linker {
+public:
+    Linker(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read,
+           const DocPrelude* prelude = nullptr, bool standard_only = false,
+           const DocModules* doc_modules = nullptr, bool doc_omissions = false, const Prober& probe = {},
+           std::set<std::string> probing_parents = {})
+        : entry_(entry), root_(root), files_(files), read_(read), prelude_(prelude), standard_only_(standard_only),
+          doc_modules_(doc_modules), doc_omissions_(doc_omissions), probe_(probe ? probe : Prober(probe_file)),
+          probing_parents_(std::move(probing_parents)) {
+        modules_.emplace_back();
+        states_.push_back(State::New);
+        // 시작 소스의 이름을 먼저 등록한다. 다른 모듈이 이 이름을 가져오면 항상 순환이다.
+        by_name_.emplace(entry.module_name, 0);
+    }
+
+    void run() {
+        if (entry_.module_name == standard_geometry_module)
+            fail(entry_.module_pos, "E_MODULE_NAME", "`med.geometry` is reserved for the Salus standard library");
+        visit(0);
+        for (auto& library : libraries_) {
+            std::ranges::move(library->functions, std::back_inserter(entry_.functions));
+            std::ranges::move(library->structures, std::back_inserter(entry_.structures));
+            std::ranges::move(library->constants, std::back_inserter(entry_.constants));
+            std::ranges::move(library->extern_functions, std::back_inserter(entry_.extern_functions));
+        }
+        if (uses_geometry_) append_geometry();
+        entry_.modules = std::move(modules_);
+        entry_.standard_geometry_only = standard_only_;
+    }
+
+private:
+    enum class State { New, Visiting, Done };
+
+    const Program& program(std::uint32_t index) const {
+        if (index == pending_geometry) {
+            static const Program builtin = parse(geometry_source);
+            return builtin;
+        }
+        return index == 0 ? entry_ : *libraries_.at(index - 1);
+    }
+
+    const LinkedModule& module(std::uint32_t index) const {
+        if (index == pending_geometry) {
+            static const LinkedModule builtin{std::string(standard_geometry_module), {}};
+            return builtin;
+        }
+        return modules_.at(index);
+    }
+
+    void append_geometry() {
+        const auto index = static_cast<std::uint32_t>(modules_.size());
+        auto adjusted = [index](std::uint32_t& target) {
+            if (target == pending_geometry) target = index;
+        };
+        for (auto& linked : modules_) {
+            for (auto& [_, target] : linked.imports) adjusted(target);
+            for (auto* exports : {&linked.selections, &linked.reexports}) {
+                for (auto& [_, member] : *exports) {
+                    adjusted(member.owner);
+                    adjusted(member.via);
+                }
+            }
+        }
+        auto builtin = parse(geometry_source, index);
+        std::ranges::move(builtin.structures, std::back_inserter(entry_.structures));
+        modules_.push_back({std::move(builtin.module_name), {}});
+        entry_.standard_geometry = index;
+    }
+
+    static std::optional<fs::path> resolve_stdlib_file(const std::string& name, const std::optional<fs::path>& root) {
+        if (!name.starts_with("salus.")) return std::nullopt;
+        const fs::path rel = relative_file(name);
+        if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
+            std::string raw(env_dir);
+            while (raw.size() > 1 && (raw.back() == '/' || raw.back() == '\\')) raw.pop_back();
+            const fs::path base = fs::path(raw).lexically_normal();
+            std::error_code ec;
+            const fs::path direct = base / rel;
+            if (fs::is_regular_file(direct, ec)) return direct;
+            const fs::path nested = base / "stdlib" / rel;
+            if (fs::is_regular_file(nested, ec)) return nested;
+        }
+        std::vector<fs::path> starts;
+        if (!compiler_binary_dir().empty()) starts.push_back(compiler_binary_dir());
+        std::error_code ec;
+        if (root) starts.push_back(*root);
+        starts.push_back(fs::current_path(ec));
+        for (const fs::path& start : starts) {
+            if (start.empty()) continue;
+            fs::path cur = start;
+            for (int depth = 0; depth < 8; ++depth) {
+                const fs::path installed = cur / "share" / "salus" / "stdlib" / rel;
+                if (fs::is_regular_file(installed, ec)) return installed;
+                const fs::path candidate = cur / "stdlib" / rel;
+                if (fs::is_regular_file(candidate, ec)) return candidate;
+                if (!cur.has_parent_path() || cur.parent_path() == cur) break;
+                cur = cur.parent_path();
+            }
+        }
+        return std::nullopt;
+    }
+
+    static std::optional<fs::path> resolve_locked_package(const std::string& name, const fs::path& root) {
+        std::error_code ec;
+        std::vector<fs::path> queue{root / "salus.lock"};
+        if (root.has_parent_path() && root.parent_path() != root) {
+            queue.push_back(root.parent_path() / "salus.lock");
+        }
+        std::set<std::string> visited;
+        for (std::size_t qidx = 0; qidx < queue.size(); ++qidx) {
+            const fs::path lock_path = queue[qidx];
+            if (!fs::is_regular_file(lock_path, ec) || ec) continue;
+            const fs::path canon = fs::weakly_canonical(lock_path, ec);
+            const std::string key = ec ? lock_path.string() : canon.string();
+            if (!visited.insert(key).second) continue;
+
+            const auto is_safe_pkg_path = [](const fs::path& base, const fs::path& raw_target) -> bool {
+                std::error_code lec;
+                if (fs::is_symlink(raw_target, lec) || lec) return false;
+                for (const auto& part : raw_target) {
+                    if (part == ".git") return false;
+                }
+                if (!base.empty()) {
+                    const fs::path rel = raw_target.lexically_relative(base);
+                    if (rel.empty() || rel.native().rfind("..", 0) == 0 || rel.is_absolute()) return false;
+                    fs::path walk = base;
+                    for (const auto& part : rel) {
+                        if (part == ".git") return false;
+                        walk /= part;
+                        if (fs::is_symlink(walk, lec) || lec) return false;
+                    }
+                }
+                return true;
+            };
+            const auto packages = project::verify_lockfile(lock_path.string());
+            for (const auto& pkg : packages) {
+                if (pkg.name == "salus" || pkg.name.starts_with("salus.")) continue;
+                if (pkg.name == name) {
+                    const fs::path target(pkg.resolved_path);
+                    if (is_safe_pkg_path({}, target) && fs::is_regular_file(target, ec) && !ec) return target;
+                }
+                if (name.size() > pkg.name.size() && name.starts_with(pkg.name) && name[pkg.name.size()] == '.') {
+                    const std::string sub = name.substr(pkg.name.size() + 1);
+                    const fs::path base = fs::weakly_canonical(fs::path(pkg.resolved_path).parent_path(), ec);
+                    const fs::path raw_candidate = base / relative_file(sub);
+                    const fs::path candidate = fs::weakly_canonical(raw_candidate, ec);
+                    const auto rel = candidate.lexically_relative(base);
+                    const bool confined = !ec && !rel.empty() && rel.native().rfind("..", 0) != 0 && !rel.is_absolute();
+                    if (confined && is_safe_pkg_path(base, raw_candidate) &&
+                        fs::is_regular_file(candidate, ec) && !ec) return candidate;
+                }
+                const fs::path dep_dir = fs::path(pkg.resolved_path).parent_path();
+                if (!dep_dir.empty()) {
+                    const fs::path child_lock = dep_dir / "salus.lock";
+                    if (fs::is_regular_file(child_lock, ec) && !ec) queue.push_back(child_lock);
+                    if (dep_dir.has_parent_path() && dep_dir.parent_path() != dep_dir) {
+                        const fs::path parent_lock = dep_dir.parent_path() / "salus.lock";
+                        if (fs::is_regular_file(parent_lock, ec) && !ec) queue.push_back(parent_lock);
+                    }
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    void require_root(const Import& imported) const {
+        if (!root_ && (doc_omissions_ || !resolve_stdlib_file(imported.name, root_)))
+            fail(imported.pos, "E_MODULE_UNSUPPORTED",
+                 "a source read from standard input under a name without a directory has no module "
+                 "directory, so local module `" + imported.name + "` cannot be loaded; name the buffer by its saved "
+                 "path (`--stdin DIR/FILE.sal`) or check the file");
+    }
+
+    void bind_member(const Program& source, LinkedModule& link, std::uint32_t target, const Reexport& item,
+                     bool publish, bool explicit_selection = true) {
+        const auto& binding = item.binding();
+        const std::string action = publish ? "re-export" : "selected import";
+        const bool skipped = target == pending_unlinked;
+        if (!skipped && !publish && reserved_selection(binding.name) &&
+            !is_document_listener_selection(target, item, explicit_selection))
+            fail(binding.pos, "E_NAME", "selected import `" + binding.name + "` conflicts with a built-in name");
+        const auto occupied = [&](const auto& bindings) {
+            const auto found = bindings.find(binding.name);
+            return found != bindings.end() && (!skipped || found->second.owner != pending_unlinked);
+        };
+        const auto qualifier = link.imports.find(binding.name);
+        if ((!skipped && member_declarations(source, binding.name).exists()) ||
+            occupied(link.reexports) || occupied(link.selections) ||
+            (!publish && qualifier != link.imports.end() && (!skipped || qualifier->second != pending_unlinked)))
+            fail(binding.pos, "E_NAME", action + " `" + binding.name + "` conflicts with another declaration in this module");
+        auto& bindings = publish ? link.reexports : link.selections;
+        const auto& name = item.member.name;
+        if (skipped) {
+            // 이름을 직접 지정한 바인딩은 대상 모듈을 읽지 않고도 알 수 있다.
+            bindings.emplace(binding.name, LinkedExport{LinkedExport::Kind::Type, target, name, target, item.member, binding.pos});
+            return;
+        }
+        const auto& linked_target = module(target);
+        const std::string child_name = linked_target.name + "." + name;
+        const auto* child = publish ? nullptr : doc_module(child_name);
+        const auto prior = linked_target.reexports.find(name);
+        if (prior != linked_target.reexports.end()) {
+            if (child && child->public_child) child_conflict(item.member, linked_target.name);
+            const auto& origin = prior->second;
+            bindings.emplace(binding.name, LinkedExport{origin.kind, origin.owner, origin.member, target, item.member, binding.pos});
+            return;
+        }
+        const auto declarations = member_declarations(program(target), name);
+        const bool exported_fn = declarations.public_function();
+        const bool exported_type = declarations.public_type();
+        if (child && child->public_child) {
+            if (declarations.public_count()) child_conflict(item.member, linked_target.name);
+            const auto owner = resolve(child_name, item.member.pos);
+            link.imports.emplace(binding.name, owner);
+            bindings.emplace(binding.name, LinkedExport{LinkedExport::Kind::Module, owner, name, target, item.member, binding.pos});
+            return;
+        }
+        if (exported_fn && exported_type)
+            fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` exports both a function and a type named `" + name + "`");
+        if (declarations.public_constant() && (exported_fn || exported_type))
+            fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` exports conflicting declarations named `" + name + "`");
+        if (!declarations.public_count()) {
+            if (child || declarations.exists())
+                fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + linked_target.name +
+                     (publish ? "` and cannot be re-exported" : "` and cannot be imported"));
+            fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` has no member `" + name +
+                 (publish ? "` to re-export" : "` to import"));
+        }
+        const auto kind = exported_fn ? LinkedExport::Kind::Function :
+            exported_type ? LinkedExport::Kind::Type : LinkedExport::Kind::Constant;
+        bindings.emplace(binding.name, LinkedExport{kind, target, name, target, item.member, binding.pos});
+    }
+
+    [[noreturn]] static void child_conflict(const FieldName& member, const std::string& parent) {
+        fail(member.pos, "E_NAME", "module `" + parent + "` exports both a member and a submodule named `" + member.name + "`");
+    }
+
+    static bool reserved_selection(std::string_view name) {
+        if (is_builtin_namespace(name) || is_live_handle_name(name)) return true;
+        for (const std::string_view reserved : {"void", "i32", "i64", "u8", "u16", "u32", "u64", "f64", "f32", "bool", "str",
+                                               "String", "PatientId", "assert"})
+            if (name == reserved) return true;
+        return false;
+    }
+
+    bool is_document_listener_selection(std::uint32_t target, const Reexport& item, bool explicit_selection) const {
+        if (!explicit_selection || item.binding().name != "TcpListener" || item.member.name != "TcpListener") return false;
+        const auto& owner = module(target);
+        if (!owner.document_fixture || owner.name != "std.net") return false;
+        const auto* type = member_declarations(program(target), "TcpListener").type;
+        return type && type->exported && !type->variants && !type->type_parameter;
+    }
+
+    // 공개 재수출도 와일드카드가 보는 이름에 포함한다. 정렬된 이름을 공통 바인딩 경로에
+    // 전달해 충돌 검사와 정의 모듈 식별을 이름을 직접 선택할 때와 같이 적용한다.
+    void select_public(const Program& source, LinkedModule& link, std::uint32_t target, Position pos) {
+        std::set<std::string> names;
+        const Program& imported = program(target);
+        for (const auto& fn : imported.functions)
+            if (fn.exported && fn.associated_type.empty()) names.insert(fn.name);
+        for (const auto& type : imported.structures)
+            if (type.exported) names.insert(type.name);
+        for (const auto& constant : imported.constants)
+            if (constant.exported) names.insert(constant.name);
+        for (const auto& [name, item] : module(target).reexports) names.insert(name);
+        if (doc_modules_) {
+            const std::string prefix = imported.module_name + ".";
+            for (const auto& [name, child] : *doc_modules_) {
+                if (!child.public_child || !name.starts_with(prefix)) continue;
+                const auto leaf = std::string_view(name).substr(prefix.size());
+                if (leaf.find('.') == leaf.npos) names.emplace(leaf);
+            }
+        }
+        for (const auto& name : names)
+            bind_member(source, link, target, Reexport{{pos, name}, {}}, false, false);
+    }
+
+    bool is_prelude(const std::string& name) const { return prelude_ && name == prelude_->module; }
+    const DocModule* doc_module(std::string_view name) const {
+        if (!doc_modules_) return nullptr;
+        const auto found = doc_modules_->find(name);
+        return found == doc_modules_->end() ? nullptr : &found->second;
+    }
+    bool is_provided(const std::string& name) const {
+        return is_prelude(name) || doc_module(name) ||
+               (!doc_omissions_ && resolve_stdlib_file(name, root_).has_value());
+    }
+    bool is_unavailable_library(const std::string& name) const {
+        return is_library_import(name) && name != standard_geometry_module && !is_provided(name);
+    }
+
+    bool has_module(const std::string& name) const {
+        if (name.empty()) return false;
+        if (name == standard_geometry_module || is_provided(name) || by_name_.contains(name)) return true;
+        return !is_library_import(name) && root_ && probe_(name, source_path(name), false).present;
+    }
+
+    bool has_public_item(const std::string& parent, const std::string& name) const {
+        if (parent == standard_geometry_module)
+            return member_declarations(program(pending_geometry), name).public_count() != 0;
+        if (const auto known = by_name_.find(parent); known != by_name_.end())
+            return module(known->second).reexports.contains(name) || member_declarations(program(known->second), name).public_count();
+        auto parents = probing_parents_;
+        if (parents.size() >= kMaxModules || !parents.insert(parent).second) return false;
+        try {
+            Program declarations;
+            File candidate;
+            candidate.path = source_path(parent);
+            auto peeked = probe_(parent, candidate.path, true);
+            if (!peeked.text) return false;
+            candidate.text = std::move(*peeked.text);
+            const bool provided = is_provided(parent) && doc_omissions_;
+            declarations = parse(candidate.text, 0, provided, doc_modules_, provided);
+            if (declarations.module_name != parent) return false;
+            if (!member_declarations(declarations, name).public_count() &&
+                std::ranges::none_of(declarations.imports, [&](const Import& imported) {
+                    return std::ranges::any_of(imported.reexports, [&](const Reexport& item) { return item.binding().name == name; });
+                })) return false;
+            // 선택 후보의 import도 같은 규칙으로 연결한다. 파일 번호와 진단은 이 후보에만 속한다.
+            std::vector<File> files{std::move(candidate)};
+            Linker trial(declarations, root_, files, read_, prelude_, false, doc_modules_, doc_omissions_, probe_, std::move(parents));
+            trial.visit(0);
+            return trial.module(0).reexports.contains(name) || member_declarations(declarations, name).public_count();
+        } catch (const Diagnostic&) {
+            // 실제로 가져오지 않은 부모의 진단을 전체 모듈 import에 붙이지 않는다.
+            return false;
+        }
+    }
+
+    void check_child_ambiguity(const std::string& parent, FieldName member) {
+        if (const auto known = by_name_.find(parent); known != by_name_.end() && states_[known->second] == State::Visiting) {
+            // 부모의 이름을 모두 바인딩한 뒤 검사한다. 연결 중인 부모를 다시 열지 않는다.
+            pending_ambiguities_[known->second].push_back(std::move(member));
+        } else if (has_public_item(parent, member.name)) {
+            child_conflict(member, parent);
+        }
+    }
+
+    std::string source_path(const std::string& name) const {
+        if (is_prelude(name)) return prelude_->path;
+        if (const auto* fixture = doc_module(name)) return fixture->path;
+        std::error_code ec;
+        if (!doc_omissions_ && (name == "salus" || name.starts_with("salus."))) {
+            if (const auto std_file = resolve_stdlib_file(name, root_)) return std_file->string();
+        }
+        if (root_) {
+            const fs::path local = *root_ / relative_file(name);
+            if (fs::is_regular_file(local, ec)) return local.string();
+            if (!doc_omissions_) {
+                if (const auto locked = resolve_locked_package(name, *root_)) return locked->string();
+            }
+        }
+        if (!doc_omissions_) {
+            if (const auto std_file = resolve_stdlib_file(name, root_)) return std_file->string();
+        }
+        return root_ ? (*root_ / relative_file(name)).string() : relative_file(name).string();
+    }
+
+    void visit(std::uint32_t index) {
+        states_[index] = State::Visiting;
+        stack_.push_back(index);
+        LinkedModule link{program(index).module_name, {}};
+        link.document_fixture = index != 0 && doc_omissions_ && doc_module(link.name);
+        std::map<std::string, std::size_t> seen; // 한정자 → 이 파일의 import 순번
+        const std::size_t count = program(index).imports.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            // 재귀 중 libraries_가 늘어도 Program 객체 자체는 옮겨지지 않는다.
+            const Program& source = program(index);
+            const Import& imported = source.imports[i];
+            const std::string& name = imported.name;
+            const std::string parent = parent_of(name);
+            const bool geometry_item = parent == standard_geometry_module && !imported.selective() && imported.reexports.empty();
+            const bool skipped = standard_only_ && name != standard_geometry_module && !geometry_item;
+            const bool library = is_unavailable_library(name);
+            if (!imported.reexports.empty() || imported.selective()) {
+                if (library) {
+                    if (skipped) continue;
+                    fail(imported.pos, "E_MODULE_UNSUPPORTED", "selected imports are only supported for local modules; no member list for `" + name + "` is available");
+                }
+                if (!skipped && !is_provided(name) && name != standard_geometry_module) require_root(imported);
+                const auto target = skipped ? pending_unlinked : resolve(name, imported.pos);
+                for (const auto& item : imported.reexports) bind_member(source, link, target, item, true);
+                for (const auto& item : imported.selections) bind_member(source, link, target, item, false);
+                if (imported.wildcard && !skipped) select_public(source, link, target, imported.pos);
+                continue;
+            }
+            const bool parent_exists = !skipped && has_module(parent);
+            const std::string member(name.substr(parent.size() + (parent.empty() ? 0 : 1)));
+            if (parent_exists && !has_module(name)) {
+                const auto target = resolve(parent, imported.pos);
+                bind_member(source, link, target, {{imported.member_pos, member}, {imported.alias_pos, imported.alias}}, false);
+                continue;
+            }
+            const Position qualifier_pos = imported.alias.empty() ? imported.pos : imported.alias_pos;
+            const std::string qualifier(imported.qualifier());
+            const auto selection = link.selections.find(qualifier);
+            if (!library && selection != link.selections.end() && (!skipped || selection->second.owner != pending_unlinked))
+                fail(qualifier_pos, "E_MODULE_QUALIFIER", "module qualifier `" + qualifier + "` conflicts with a selected import");
+            // 내장 라이브러리 import끼리는 시제품이 해석하지 않으므로 기존처럼 겹쳐도 된다.
+            const auto prior = seen.find(qualifier);
+            if (prior != seen.end()) {
+                const Import& earlier = source.imports[prior->second];
+                if (!(skipped && earlier.name != standard_geometry_module) &&
+                    !(library && is_unavailable_library(earlier.name)))
+                    fail(qualifier_pos, "E_MODULE_QUALIFIER",
+                         import_text(imported) + " reuses the qualifier `" + qualifier + "` of " +
+                             import_text(earlier) + " on line " + std::to_string(earlier.pos.line) +
+                             "; choose a distinct local import alias with `as`");
+            }
+            seen.emplace(qualifier, i);
+            if (library) continue;
+            if (skipped) {
+                link.imports.emplace(qualifier, pending_unlinked);
+                continue;
+            }
+            if (is_builtin_namespace(qualifier)) {
+                fail(qualifier_pos, "E_MODULE_QUALIFIER",
+                     "the qualifier `" + qualifier + "` of local module `" + name +
+                         "` is a built-in namespace; choose another import alias with `as`");
+            }
+            if (declares_type(source, qualifier)) {
+                fail(qualifier_pos, "E_MODULE_QUALIFIER",
+                     "the qualifier `" + qualifier + "` of " + import_text(imported) +
+                         " is also a struct or enum declared in this file; choose another import alias with `as`");
+            }
+            if (std::ranges::find(source.constants, qualifier, &Constant::name) != source.constants.end())
+                fail(qualifier_pos, "E_MODULE_QUALIFIER",
+                     "the module qualifier `" + qualifier + "` is also a constant declared in this file");
+            if (!is_provided(name) && name != standard_geometry_module) require_root(imported);
+            const auto target = resolve(name, imported.pos);
+            if (parent_exists) check_child_ambiguity(parent, {imported.member_pos, member});
+            link.imports.emplace(qualifier, target);
+        }
+        if (standard_only_) {
+            std::erase_if(link.imports, [](const auto& entry) { return entry.second == pending_unlinked; });
+            const auto unlinked = [](const auto& entry) { return entry.second.owner == pending_unlinked; };
+            std::erase_if(link.selections, unlinked);
+            std::erase_if(link.reexports, unlinked);
+        }
+        if (auto checks = pending_ambiguities_.extract(index); checks) {
+            for (const auto& member : checks.mapped()) {
+                if (link.reexports.contains(member.name) || member_declarations(program(index), member.name).public_count())
+                    child_conflict(member, link.name);
+            }
+        }
+        modules_[index] = std::move(link);
+        stack_.pop_back();
+        states_[index] = State::Done;
+    }
+
+    std::uint32_t resolve(const std::string& name, Position at) {
+        if (name == standard_geometry_module) {
+            uses_geometry_ = true;
+            return pending_geometry;
+        }
+        if (const auto known = by_name_.find(name); known != by_name_.end()) {
+            if (states_[known->second] == State::Visiting) {
+                std::string cycle;
+                const auto start = std::ranges::find(stack_, known->second);
+                for (auto it = start; it != stack_.end(); ++it) cycle += "`" + program(*it).module_name + "` -> ";
+                fail(at, "E_MODULE_CYCLE",
+                     "import cycle " + cycle + "`" + name + "`; move the shared functions into a module that both can import");
+            }
+            return known->second;
+        }
+        if (files_.size() >= kMaxModules) {
+            fail(at, "E_MODULE_UNSUPPORTED",
+                 "a program can link at most " + std::to_string(kMaxModules) + " source files");
+        }
+        const bool prelude = is_prelude(name);
+        const auto* fixture = doc_module(name);
+        const std::string path = source_path(name);
+        auto text = probing_parents_.empty() ? read_(path) : probe_(name, path, true).text;
+        if (!text) {
+            fail(at, "E_MODULE_NOT_FOUND",
+                 "cannot read module `" + name + "` from `" + path +
+                     (prelude ? "`; check the path passed to --doc-prelude"
+                              : fixture ? "`; check the path passed to --doc-module"
+                                        : "`; local modules are found relative to the directory of the entry source"));
+        }
+        const auto index = static_cast<std::uint32_t>(files_.size());
+        files_.push_back({path, std::move(*text), name});
+        const bool documentation = (prelude || fixture) && doc_omissions_;
+        libraries_.push_back(std::make_unique<Program>(parse(files_.back().text, index,
+                                                            documentation, doc_modules_, documentation)));
+        modules_.emplace_back();
+        states_.push_back(State::New);
+        const Program& library = *libraries_.back();
+        if (library.module_name != name) {
+            fail(library.module_pos, "E_MODULE_NAME",
+                 "this file is imported as `" + name + "` and must declare `module " + name + ";`, not `module " +
+                     library.module_name + ";`");
+        }
+        by_name_.emplace(name, index);
+        if (prelude) entry_.doc_prelude = index;
+        visit(index);
+        return index;
+    }
+
+    Program& entry_;
+    const std::optional<fs::path>& root_;
+    std::vector<File>& files_;
+    const Reader& read_;
+    const DocPrelude* prelude_;
+    const bool standard_only_;
+    const DocModules* doc_modules_;
+    bool doc_omissions_;
+    Prober probe_;
+    std::set<std::string> probing_parents_;
+    std::map<std::uint32_t, std::vector<FieldName>> pending_ambiguities_;
+    std::vector<std::unique_ptr<Program>> libraries_; // 번호 1부터의 모듈이다.
+    std::vector<LinkedModule> modules_;
+    std::vector<State> states_;
+    std::vector<std::uint32_t> stack_;
+    std::map<std::string, std::uint32_t> by_name_;
+    bool uses_geometry_ = false;
+};
+
+} // namespace
+
+void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files) {
+    link(entry, root, files, [](const std::string& path) { return cli::read_file(path); });
+}
+
+void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read,
+          const Prober& probe) {
+    Linker(entry, root, files, read, nullptr, false, nullptr, false, probe).run();
+}
+
+void link_doc(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files,
+              const std::optional<DocPrelude>& prelude, const DocModules& doc_modules, bool doc_omissions) {
+    const Reader read = [](const std::string& path) { return cli::read_file(path); };
+    Linker(entry, root, files, read, prelude ? &*prelude : nullptr, false, &doc_modules, doc_omissions).run();
+}
+
+Program load(const std::string& path, std::string text, const std::optional<std::string>& root,
+             std::vector<File>& files) {
+    files.assign(1, File{path, std::move(text), {}});
+    Program program = parse(files.front().text);
+    link(program, root ? fs::path(*root) : fs::path(path).parent_path(), files);
+    return program;
+}
+
+std::optional<Position> first_local_import(const Program& program) {
+    for (const auto& imported : program.imports)
+        if (!is_library_import(imported.name)) return imported.pos;
+    return std::nullopt;
+}
+
+bool imports_standard_geometry(const Program& program) {
+    return std::ranges::any_of(program.imports, [](const Import& item) {
+        return item.name == standard_geometry_module || (!item.selective() && item.reexports.empty() &&
+                                                         parent_of(item.name) == standard_geometry_module);
+    });
+}
+
+// 편집 버퍼·콘솔·과거 Git 소스는 로컬 모듈의 파일 집합을 갖지 않을 수 있다.
+// 내장 geometry만 연결하고 로컬 import의 일반 진단과 해석은 기존 경로에 맡긴다.
+void link_standard(Program& program) {
+    if (program.standard_geometry || !imports_standard_geometry(program)) return;
+    std::vector<File> files(1);
+    const Reader no_files = [](const std::string&) { return std::nullopt; };
+    Linker(program, std::nullopt, files, no_files, nullptr, true).run();
+}
+
+const LinkedExport* selected_member(const std::vector<LinkedModule>& graph, std::uint32_t file,
+                                    const std::string& name) {
+    if (graph.empty()) return nullptr;
+    const auto& selections = graph.at(file).selections;
+    const auto found = selections.find(name);
+    return found == selections.end() ? nullptr : &found->second;
+}
+
+std::pair<std::uint32_t, std::string> member_origin(const std::vector<LinkedModule>& graph, std::uint32_t module,
+                                                   const std::string& name, LinkedExport::Kind kind) {
+    const auto& exports = graph.at(module).reexports;
+    if (const auto found = exports.find(name); found != exports.end() && found->second.kind == kind)
+        return {found->second.owner, found->second.member};
+    return {module, name};
+}
+
+std::string digest(const std::vector<File>& files) {
+    if (files.size() == 1) return replay::source_digest(files.front().text);
+    // 소스 경계를 길이로 표시해, 내용을 다른 파일로 옮긴 경우도 다른 프로그램으로 식별한다.
+    std::string framed = "salus-linked-sources-v1\n";
+    for (const File& file : files) framed += std::to_string(file.text.size()) + ':' + file.text;
+    return replay::source_digest(framed);
+}
+
+const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, const std::string& fallback) {
+    return d.pos.file < files.size() ? files[d.pos.file].path : fallback;
+}
+
+std::filesystem::path resolve_self_executable(const std::filesystem::path& compiler_binary) {
+    std::error_code ec;
+    fs::path self_path;
+#if defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            self_path = fs::path(buf.c_str());
+        }
+    }
+#elif defined(_WIN32)
+    std::wstring buf(32768, L'\0');
+    const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (len > 0 && len < buf.size()) {
+        buf.resize(len);
+        self_path = fs::path(buf);
+    }
+#else
+    const fs::path proc_exe = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec && !proc_exe.empty()) self_path = proc_exe;
+    ec.clear();
+#endif
+    if (self_path.empty()) {
+        self_path = compiler_binary;
+        if (!compiler_binary.has_parent_path()) {
+            if (const char* path_env = std::getenv("PATH"); path_env && *path_env) {
+                const std::string paths(path_env);
+#ifdef _WIN32
+                constexpr char sep = ';';
+#else
+                constexpr char sep = ':';
+#endif
+                for (std::size_t start = 0; start <= paths.size();) {
+                    const auto end = paths.find(sep, start);
+                    const fs::path cand = fs::path(paths.substr(start, end - start)) / compiler_binary;
+#ifdef _WIN32
+                    const bool executable = fs::is_regular_file(cand, ec) && !ec;
+#else
+                    const bool executable = fs::is_regular_file(cand, ec) && !ec && ::access(cand.c_str(), X_OK) == 0;
+#endif
+                    if (executable) {
+                        self_path = cand;
+                        break;
+                    }
+                    ec.clear();
+                    if (end == std::string::npos) break;
+                    start = end + 1;
+                }
+            }
+        }
+    }
+    const fs::path resolved = fs::weakly_canonical(self_path, ec);
+    return (!ec && !resolved.empty()) ? resolved : self_path;
+}
+
+void set_compiler_path(const std::filesystem::path& compiler_binary) {
+    const fs::path resolved = resolve_self_executable(compiler_binary);
+    if (resolved.has_parent_path()) {
+        compiler_binary_dir() = resolved.parent_path();
+    }
+}
+
+} // namespace salus::modules

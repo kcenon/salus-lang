@@ -1,0 +1,19 @@
+module cl08_reject_bound_result;
+// claim: CL-08
+// rule: 실패한 Result를 이름에 묶고 쓰지 않으면 버린 것이다. 함수 끝의 암묵 Ok(())와 겹쳐 실패가 성공으로 끝난다(ANO-006의 반례)
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    let pending = store(300); // reject: E_TYPE
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

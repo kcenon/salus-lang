@@ -1,0 +1,19 @@
+module cl35_reject_state_in_pre;
+// claim: CL-35
+// rule: 바깥 상태를 바꾸는 것도 부작용이다. 사전 조건이 공유 셀의 값을 바꾸는 함수를 부르면 거부한다. 입출력만 부작용으로 세고 상태 변경을 놓치는 순수성 검사를 가려낸다. 진단 ID는 spec/diagnostics.md에 `Cell` 변경이 적혀 있지 않아, 같은 목록이 출력·입력의 계약식에 적은 E_TYPE에서 유추했다
+
+fn counted(calls: &Cell<i32>) -> bool {
+    calls.set(calls.get() + 1);
+    true
+}
+
+fn dose(calls: &Cell<i32>, units: i32) -> i32
+    pre(counted(calls)) // reject: E_TYPE
+{
+    units * 2
+}
+
+fn main() {
+    let calls = Cell::new(0);
+    io::println(dose(&calls, 1));
+}

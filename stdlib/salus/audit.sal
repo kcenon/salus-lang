@@ -1,0 +1,34 @@
+module salus.audit;
+
+extern "C" {
+    fn salus_rt_obs_backend_name() -> str;
+    fn salus_rt_audit_open(path: str) -> i32;
+    fn salus_rt_audit_append(handle: i32, actor: str, action: str, resource_id: str, ts_ms: i64) -> i32;
+    fn salus_rt_audit_verify_chain(path: str) -> i32;
+    fn salus_rt_audit_close(handle: i32) -> i32;
+}
+
+export fn backend_name() -> str {
+    #[safety("salus_rt_obs_backend_name returns static immutable C string")]
+    unsafe { salus_rt_obs_backend_name() }
+}
+
+export fn open(path: str) -> i32 {
+    #[safety("salus_rt_audit_open validates path and prevents collision with operational logs")]
+    unsafe { salus_rt_audit_open(path) }
+}
+
+export fn append(handle: i32, actor: str, action: str, resource_id: str, ts_ms: i64) -> i32 {
+    #[safety("salus_rt_audit_append writes fsynced hash-chained audit record")]
+    unsafe { salus_rt_audit_append(handle, actor, action, resource_id, ts_ms) }
+}
+
+export fn verify_chain(path: str) -> i32 {
+    #[safety("salus_rt_audit_verify_chain recomputes rolling hash chain across audit log")]
+    unsafe { salus_rt_audit_verify_chain(path) }
+}
+
+export fn close(handle: i32) -> i32 {
+    #[safety("salus_rt_audit_close closes file descriptor and releases audit handle slot")]
+    unsafe { salus_rt_audit_close(handle) }
+}

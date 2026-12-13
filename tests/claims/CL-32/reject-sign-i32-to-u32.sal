@@ -1,0 +1,9 @@
+module cl32_reject_sign_i32_to_u32;
+// claim: CL-32
+// rule: 폭이 같아도 음수는 u32에 없다
+
+fn main() {
+    let count: i32 = 7;
+    let result = count as u32; // reject: E_TYPE
+    io::println(result == result);
+}

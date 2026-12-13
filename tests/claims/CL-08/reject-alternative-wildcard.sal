@@ -1,0 +1,19 @@
+module cl08_alternative_wildcard;
+// claim: CL-08
+// rule: 일부러 버리는 표기는 let _ = 하나다. 대안으로 쓴 와일드카드와 var는 같은 버림을 다른 철자로 숨긴다
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    var _ | _ = store(300); // reject: E_TYPE
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

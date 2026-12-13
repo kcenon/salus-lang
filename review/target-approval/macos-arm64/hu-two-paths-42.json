@@ -1,0 +1,25 @@
+{
+  "categories": {
+    "affine": 6,
+    "cell": 10,
+    "invalid": 17,
+    "outside-scope": 6,
+    "padding": 3
+  },
+  "corpus_sha256": "dce6cc1b46db01d769b7491b906fa701750d048bf7a7cbbe3f5cd82307a86820",
+  "host": "Darwin-arm64",
+  "paths": {
+    "mir": {
+      "matched": 42,
+      "mismatches": [],
+      "rejected": 23
+    },
+    "native": {
+      "matched": 42,
+      "mismatches": [],
+      "rejected": 23
+    }
+  },
+  "status": "pass",
+  "total": 42
+}

@@ -1,0 +1,6 @@
+// 원자적 파일 발행(file::publish_new)과 무결성 검증(file::read)을 이용한 임상 리포트 보관함 프로젝트다.
+// main.sal은 인메모리 포맷·변조 탐지 검증과 단위 테스트를 수행하고,
+// publish_cli.sal / verify_cli.sal은 실제 파일시스템에 덮어쓰기 금지(create-new) 방식으로 발행·검증한다.
+entry "main.sal";
+checks ".";
+requirements "report_vault.requirements.txt";

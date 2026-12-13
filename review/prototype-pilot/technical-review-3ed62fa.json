@@ -1,0 +1,283 @@
+{
+  "review": {
+    "status": "approved",
+    "scope": "prototype_test_results",
+    "reviewed_commit": "3ed62fa20107e3dda9dbbc94f19318c78c005592",
+    "reviewed_on": "2026-11-18",
+    "reviewer": "사용자 (시니어 독립 검토자)",
+    "basis": "사용자가 시제품의 기본 검수, 전체 회귀 시험, 새니타이저 재실행 결과를 기술 검증의 근거로 수용했다."
+  },
+  "evidence": {
+    "command": "python3 tools/verify.py --full --json",
+    "source_tree": "929446ccfe60dacb43a6fea2c6d61c0f95a79ddc",
+    "report": {
+      "mode": "full",
+      "status": "passed",
+      "git_head": null,
+      "human_review": "pending",
+      "cases": [
+        {
+          "id": "integer-context",
+          "status": "passed",
+          "observations": [
+            {
+              "phase": "check",
+              "returncode": 0,
+              "stdout": "",
+              "stderr": ""
+            },
+            {
+              "phase": "run",
+              "returncode": 0,
+              "stdout": "-3\n-3.5\n13\n",
+              "stderr": ""
+            }
+          ]
+        },
+        {
+          "id": "literal-range",
+          "status": "passed",
+          "observations": [
+            {
+              "phase": "check",
+              "returncode": 1,
+              "stdout": "",
+              "stderr": "tests/prototype/cases/i32-range.sal:3:22: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]\n"
+            },
+            {
+              "phase": "run",
+              "returncode": 1,
+              "stdout": "",
+              "stderr": "tests/prototype/cases/i32-range.sal:3:22: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]\n"
+            }
+          ]
+        },
+        {
+          "id": "div-zero",
+          "status": "passed",
+          "observations": [
+            {
+              "phase": "check",
+              "returncode": 0,
+              "stdout": "",
+              "stderr": ""
+            },
+            {
+              "phase": "run",
+              "returncode": 1,
+              "stdout": "first\nsecond\n",
+              "stderr": "review/g2-coverage/sources/div-zero.sal:4:18: [E_RUNTIME] i32 division by zero\n"
+            },
+            {
+              "phase": "combined",
+              "returncode": 1,
+              "stdout": "first\nsecond\nreview/g2-coverage/sources/div-zero.sal:4:18: [E_RUNTIME] i32 division by zero\n",
+              "stderr": ""
+            }
+          ]
+        },
+        {
+          "id": "overflow-add",
+          "status": "passed",
+          "observations": [
+            {
+              "phase": "check",
+              "returncode": 0,
+              "stdout": "",
+              "stderr": ""
+            },
+            {
+              "phase": "run",
+              "returncode": 1,
+              "stdout": "",
+              "stderr": "review/g2-coverage/sources/overflow-add.sal:4:18: [E_RUNTIME] i32 overflow in `+`\n"
+            },
+            {
+              "phase": "combined",
+              "returncode": 1,
+              "stdout": "review/g2-coverage/sources/overflow-add.sal:4:18: [E_RUNTIME] i32 overflow in `+`\n",
+              "stderr": ""
+            }
+          ]
+        },
+        {
+          "id": "unit",
+          "status": "passed",
+          "observations": [
+            {
+              "phase": "check",
+              "returncode": 1,
+              "stdout": "",
+              "stderr": "tests/prototype/cases/unit.sal:5:22: [E_UNIT] cannot add f64[mg] and f64[s]; cannot convert f64[s] (time) to f64[mg] (mass): the units measure different quantities; convert only between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the missing units\n"
+            },
+            {
+              "phase": "run",
+              "returncode": 1,
+              "stdout": "",
+              "stderr": "tests/prototype/cases/unit.sal:5:22: [E_UNIT] cannot add f64[mg] and f64[s]; cannot convert f64[s] (time) to f64[mg] (mass): the units measure different quantities; convert only between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the missing units\n"
+            }
+          ]
+        },
+        {
+          "id": "frame",
+          "status": "passed",
+          "observations": [
+            {
+              "phase": "check",
+              "returncode": 1,
+              "stdout": "",
+              "stderr": "tests/prototype/cases/frame.sal:5:33: [E_SPACE] cannot measure distance between Point3<Lps> and Point3<Ras>; transform one point explicitly first, e.g. `Affine::<Ras,Lps>::flip_xy() * point`\n"
+            },
+            {
+              "phase": "run",
+              "returncode": 1,
+              "stdout": "",
+              "stderr": "tests/prototype/cases/frame.sal:5:33: [E_SPACE] cannot measure distance between Point3<Lps> and Point3<Ras>; transform one point explicitly first, e.g. `Affine::<Ras,Lps>::flip_xy() * point`\n"
+            }
+          ]
+        },
+        {
+          "id": "phi",
+          "status": "passed",
+          "observations": [
+            {
+              "phase": "check",
+              "returncode": 1,
+              "stdout": "",
+              "stderr": "tests/prototype/cases/phi.sal:4:26: [E_PHI] f-string placeholder would render protected Phi<str> as text; remove the protected value from the message\n"
+            },
+            {
+              "phase": "run",
+              "returncode": 1,
+              "stdout": "",
+              "stderr": "tests/prototype/cases/phi.sal:4:26: [E_PHI] f-string placeholder would render protected Phi<str> as text; remove the protected value from the message\n"
+            }
+          ]
+        },
+        {
+          "id": "unit-fixed",
+          "status": "passed",
+          "observations": [
+            {
+              "phase": "check",
+              "returncode": 0,
+              "stdout": "",
+              "stderr": ""
+            },
+            {
+              "phase": "run",
+              "returncode": 0,
+              "stdout": "250 mg/s\n",
+              "stderr": ""
+            }
+          ]
+        },
+        {
+          "id": "frame-fixed",
+          "status": "passed",
+          "observations": [
+            {
+              "phase": "check",
+              "returncode": 0,
+              "stdout": "",
+              "stderr": ""
+            },
+            {
+              "phase": "run",
+              "returncode": 0,
+              "stdout": "0 mm\n",
+              "stderr": ""
+            }
+          ]
+        },
+        {
+          "id": "phi-fixed",
+          "status": "passed",
+          "observations": [
+            {
+              "phase": "check",
+              "returncode": 0,
+              "stdout": "",
+              "stderr": ""
+            },
+            {
+              "phase": "run",
+              "returncode": 0,
+              "stdout": "accepted\n",
+              "stderr": ""
+            }
+          ]
+        }
+      ],
+      "stages": [
+        {
+          "id": "build",
+          "status": "passed"
+        },
+        {
+          "id": "cli",
+          "status": "passed",
+          "tests": 27
+        },
+        {
+          "id": "doccheck",
+          "status": "passed"
+        },
+        {
+          "id": "doc-tests",
+          "status": "passed",
+          "tests": 20
+        },
+        {
+          "id": "m1",
+          "status": "passed",
+          "tests": 16
+        },
+        {
+          "id": "m2",
+          "status": "passed",
+          "tests": 17
+        },
+        {
+          "id": "g2-audit",
+          "status": "passed",
+          "tests": 18
+        },
+        {
+          "id": "g2-prototype",
+          "status": "passed",
+          "tests": 3
+        },
+        {
+          "id": "sanitizer-build",
+          "status": "passed"
+        },
+        {
+          "id": "sanitizer-cli",
+          "status": "passed",
+          "tests": 27
+        },
+        {
+          "id": "rust",
+          "status": "passed",
+          "tests": 13
+        },
+        {
+          "id": "comparison",
+          "status": "passed",
+          "tests": 4
+        },
+        {
+          "id": "pilot",
+          "status": "passed",
+          "tests": 9
+        },
+        {
+          "id": "verify-tests",
+          "status": "passed",
+          "tests": 8
+        }
+      ]
+    }
+  }
+}

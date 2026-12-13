@@ -1,0 +1,73 @@
+name: reproducible-build
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "compiler/prototype/**"
+      - "tools/salus_sbom_provenance.py"
+      - ".github/workflows/reproducible-build.yml"
+  schedule:
+    - cron: "0 7 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  dual-build-byte-identical:
+    name: Linux x86-64 Dual-Build Reproducibility Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install build toolchain
+        run: bash scripts/ci/pin_apt.sh clang make python3
+
+      - name: Perform two independent deterministic builds and verify byte-identical outputs
+        env:
+          SOURCE_DATE_EPOCH: "1700000000"
+          SALUS_REPRODUCIBLE: "1"
+        run: |
+          set -euo pipefail
+          make -C compiler/prototype BUILD_DIR=build-repro-a CXX=clang++ CXXFLAGS="-O2" -j"$(nproc)" all
+          make -C compiler/prototype BUILD_DIR=build-repro-b CXX=clang++ CXXFLAGS="-O2" -j"$(nproc)" all
+
+          python3 -B - <<'EOF'
+          import json
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "tools")
+          import salus_sbom_provenance as prov
+
+          a_bin = Path("compiler/prototype/build-repro-a/salus")
+          b_bin = Path("compiler/prototype/build-repro-b/salus")
+          a_rt = Path("compiler/prototype/build-repro-a/libsalus_rt.a")
+          b_rt = Path("compiler/prototype/build-repro-b/libsalus_rt.a")
+
+          assert prov.verify_reproducible(a_bin, b_bin), "salus binaries are not byte-identical!"
+          assert prov.verify_reproducible(a_rt, b_rt), "libsalus_rt.a archives are not byte-identical!"
+
+          rec = prov.generate_provenance(
+              artifact_path=a_bin,
+              source_commit="ci",
+              toolchain="clang++",
+              source_date_epoch=1700000000,
+              profile="release",
+          )
+          Path("/tmp/repro-provenance.json").write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
+          print("REPRODUCIBLE_BUILD_OK sha256=" + rec["sha256"])
+          EOF
+
+      - name: Upload reproducibility provenance artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: reproducible-build-provenance
+          path: /tmp/repro-provenance.json

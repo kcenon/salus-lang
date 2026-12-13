@@ -1,0 +1,13 @@
+module cl62_accept_runtime_failure;
+// claim: CL-62
+// rule: 정적 검사가 통과한 프로그램의 실행 중 오류는 별개다. 검사는 통과하고, 실행은 오류 지점 앞의 출력을 낸 뒤 그 줄에서 멈춘다
+// out: entered
+
+fn ratio(total: i32, parts: i32) -> i32 {
+    total / parts // fails: E_RUNTIME
+}
+
+fn main() {
+    io::println("entered");
+    io::println(ratio(6, 0));
+}

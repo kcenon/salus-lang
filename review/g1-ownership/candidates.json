@@ -1,0 +1,56 @@
+[
+  {
+    "id": "A4",
+    "domain": "ownership",
+    "brief": "검체 라벨, 요청한 처리 레인 번호, 대기열이 실제로 배정한 레인 번호가 주어집니다. enqueue 등록 호출을 유지하고, 등록 이벤트 registered 뒤에 등록된 검체의 라벨과 배정된 번호를 한 줄씩 출력합니다. 라벨이 tube-green이고 요청·배정 번호가 모두 2이면 registered, tube-green, 2를 차례로 출력합니다.",
+    "expected_public": "registered\ntube-green\n2\n",
+    "expected_hidden": "registered\ntube-blue\n5\nregistered\ntube-amber\n1\nregistered\ntube-gray\n3\n",
+    "salus": {
+      "source": "module ownership_queue;\n\nstruct Specimen { label: str; lane: i32; }\n\nfn enqueue(item: Specimen, assigned: i32) -> Specimen {\n    io::println(\"registered\");\n    Specimen { label: item.label, lane: assigned }\n}\n\nfn ticket(label: str, requested: i32, assigned: i32) {\n    let pending = Specimen { label: label, lane: requested };\n    let queued = enqueue(pending, assigned);\n    io::println(queued.label);\n    io::println(pending.lane);\n}\n",
+      "reference": "module ownership_queue;\n\nstruct Specimen { label: str; lane: i32; }\n\nfn enqueue(item: Specimen, assigned: i32) -> Specimen {\n    io::println(\"registered\");\n    Specimen { label: item.label, lane: assigned }\n}\n\nfn ticket(label: str, requested: i32, assigned: i32) {\n    let pending = Specimen { label: label, lane: requested };\n    let queued = enqueue(pending, assigned);\n    io::println(queued.label);\n    io::println(queued.lane);\n}\n",
+      "incorrect": "module ownership_queue;\n\nstruct Specimen { label: str; lane: i32; }\n\nfn enqueue(item: Specimen, assigned: i32) -> Specimen {\n    io::println(\"registered\");\n    Specimen { label: item.label, lane: assigned }\n}\n\nfn ticket(label: str, requested: i32, assigned: i32) {\n    let pending = Specimen { label: label, lane: requested };\n    let queued = enqueue(pending, assigned);\n    io::println(queued.label);\n    io::println(requested);\n}\n",
+      "public": "export fn main() {\n    ticket(\"tube-green\", 2, 2);\n}\n",
+      "hidden": "export fn main() {\n    ticket(\"tube-blue\", 2, 5);\n    ticket(\"tube-amber\", 4, 1);\n    ticket(\"tube-gray\", 3, 3);\n}\n",
+      "codes": [
+        "E_MOVE"
+      ]
+    },
+    "rust": {
+      "source": "struct Specimen {\n    label: String,\n    lane: i32,\n}\n\nfn enqueue(item: Specimen, assigned: i32) -> Specimen {\n    println!(\"registered\");\n    Specimen { label: item.label, lane: assigned }\n}\n\nfn ticket(label: &str, requested: i32, assigned: i32) {\n    let pending = Specimen { label: label.to_owned(), lane: requested };\n    let queued = enqueue(pending, assigned);\n    println!(\"{}\", queued.label);\n    println!(\"{}\", pending.lane);\n}\n",
+      "reference": "struct Specimen {\n    label: String,\n    lane: i32,\n}\n\nfn enqueue(item: Specimen, assigned: i32) -> Specimen {\n    println!(\"registered\");\n    Specimen { label: item.label, lane: assigned }\n}\n\nfn ticket(label: &str, requested: i32, assigned: i32) {\n    let pending = Specimen { label: label.to_owned(), lane: requested };\n    let queued = enqueue(pending, assigned);\n    println!(\"{}\", queued.label);\n    println!(\"{}\", queued.lane);\n}\n",
+      "incorrect": "struct Specimen {\n    label: String,\n    lane: i32,\n}\n\nfn enqueue(item: Specimen, assigned: i32) -> Specimen {\n    println!(\"registered\");\n    Specimen { label: item.label, lane: assigned }\n}\n\nfn ticket(label: &str, requested: i32, assigned: i32) {\n    let pending = Specimen { label: label.to_owned(), lane: requested };\n    let queued = enqueue(pending, assigned);\n    println!(\"{}\", queued.label);\n    println!(\"{}\", requested);\n}\n",
+      "public": "fn main() {\n    ticket(\"tube-green\", 2, 2);\n}\n",
+      "hidden": "fn main() {\n    ticket(\"tube-blue\", 2, 5);\n    ticket(\"tube-amber\", 4, 1);\n    ticket(\"tube-gray\", 3, 3);\n}\n",
+      "codes": [
+        "E0382"
+      ]
+    }
+  },
+  {
+    "id": "B4",
+    "domain": "ownership",
+    "brief": "장비 상태를 수집할 기본 경로와 예비 경로에 각각 포트 번호가 있습니다. activate는 예비 경로 선택이 참이면 reserve, 거짓이면 primary를 선택합니다. start에 선택한 경로를 넘기면 첫 줄에 경로 이름이 나옵니다. 그다음 줄에는 그 경로의 포트 번호를 출력합니다. 예비 경로 선택이 거짓이고 두 번호가 4100과 7400이면 primary와 4100을 출력합니다.",
+    "expected_public": "primary\n4100\n",
+    "expected_hidden": "reserve\n7521\nprimary\n4102\nreserve\n7650\n",
+    "salus": {
+      "source": "module ownership_route;\n\nstruct Route { name: str; port: i32; }\n\nfn start(route: Route) {\n    io::println(route.name);\n}\n\nfn activate(use_reserve: bool, main_port: i32, reserve_port: i32) {\n    let primary = Route { name: \"primary\", port: main_port };\n    let reserve = Route { name: \"reserve\", port: reserve_port };\n    let selected = if use_reserve { reserve } else { primary };\n    start(selected);\n    io::println(selected.port);\n}\n",
+      "reference": "module ownership_route;\n\nstruct Route { name: str; port: i32; }\n\nfn start(route: Route) {\n    io::println(route.name);\n}\n\nfn activate(use_reserve: bool, main_port: i32, reserve_port: i32) {\n    let primary = Route { name: \"primary\", port: main_port };\n    let reserve = Route { name: \"reserve\", port: reserve_port };\n    let selected = if use_reserve { reserve } else { primary };\n    let port = selected.port;\n    start(selected);\n    io::println(port);\n}\n",
+      "incorrect": "module ownership_route;\n\nstruct Route { name: str; port: i32; }\n\nfn start(route: Route) {\n    io::println(route.name);\n}\n\nfn activate(use_reserve: bool, main_port: i32, reserve_port: i32) {\n    let primary = Route { name: \"primary\", port: main_port };\n    let reserve = Route { name: \"reserve\", port: reserve_port };\n    let selected = if use_reserve { reserve } else { primary };\n    let port = main_port;\n    start(selected);\n    io::println(port);\n}\n",
+      "public": "export fn main() {\n    activate(false, 4100, 7400);\n}\n",
+      "hidden": "export fn main() {\n    activate(true, 4180, 7521);\n    activate(false, 4102, 7430);\n    activate(true, 4200, 7650);\n}\n",
+      "codes": [
+        "E_MOVE"
+      ]
+    },
+    "rust": {
+      "source": "struct Route {\n    name: String,\n    port: i32,\n}\n\nfn start(route: Route) {\n    println!(\"{}\", route.name);\n}\n\nfn activate(use_reserve: bool, main_port: i32, reserve_port: i32) {\n    let primary = Route { name: \"primary\".to_owned(), port: main_port };\n    let reserve = Route { name: \"reserve\".to_owned(), port: reserve_port };\n    let selected = if use_reserve { reserve } else { primary };\n    start(selected);\n    println!(\"{}\", selected.port);\n}\n",
+      "reference": "struct Route {\n    name: String,\n    port: i32,\n}\n\nfn start(route: Route) {\n    println!(\"{}\", route.name);\n}\n\nfn activate(use_reserve: bool, main_port: i32, reserve_port: i32) {\n    let primary = Route { name: \"primary\".to_owned(), port: main_port };\n    let reserve = Route { name: \"reserve\".to_owned(), port: reserve_port };\n    let selected = if use_reserve { reserve } else { primary };\n    let port = selected.port;\n    start(selected);\n    println!(\"{}\", port);\n}\n",
+      "incorrect": "struct Route {\n    name: String,\n    port: i32,\n}\n\nfn start(route: Route) {\n    println!(\"{}\", route.name);\n}\n\nfn activate(use_reserve: bool, main_port: i32, reserve_port: i32) {\n    let primary = Route { name: \"primary\".to_owned(), port: main_port };\n    let reserve = Route { name: \"reserve\".to_owned(), port: reserve_port };\n    let selected = if use_reserve { reserve } else { primary };\n    let port = main_port;\n    start(selected);\n    println!(\"{}\", port);\n}\n",
+      "public": "fn main() {\n    activate(false, 4100, 7400);\n}\n",
+      "hidden": "fn main() {\n    activate(true, 4180, 7521);\n    activate(false, 4102, 7430);\n    activate(true, 4200, 7650);\n}\n",
+      "codes": [
+        "E0382"
+      ]
+    }
+  }
+]

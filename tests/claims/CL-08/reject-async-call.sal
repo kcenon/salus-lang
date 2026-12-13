@@ -1,0 +1,11 @@
+module cl08_reject_async_call;
+// claim: CL-08
+// rule: 비동기 함수를 부르고 기다리지 않으면 퓨처를 버린 것이다(시제품은 저장할 수 없는 퓨처라는 제한으로 거부한다)
+
+async fn work() -> i32 {
+    1
+}
+
+async fn main() {
+    work(); // reject: E_TYPE
+}

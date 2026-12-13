@@ -1,0 +1,9 @@
+module cl35_reject_assign_in_assert;
+// claim: CL-35
+// rule: 계약식 안에서 바깥 바인딩에 대입하는 것도 부작용이다(03 3.4: 평가 횟수가 달라지면 n의 값이 달라진다). 함수를 부르지 않고 계약식에 직접 쓴 대입을 거부한다. 호출 그래프로 함수의 효과만 찾고 계약식 자체의 대입은 지나치는 순수성 검사를 가려낸다. 진단 ID는 spec/diagnostics.md에 대입이 적혀 있지 않아, 같은 목록이 출력·입력의 계약식에 적은 E_TYPE에서 유추했다
+
+fn main() {
+    var n: i32 = 0;
+    assert({ n = n + 1; n > 0 }); // reject: E_TYPE
+    io::println(n);
+}

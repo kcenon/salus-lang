@@ -1,0 +1,10 @@
+module cl11_reject_relabel;
+// claim: CL-11
+// rule: 좌표계는 이름만 바꿔 다른 좌표계로 만들 수 없고 변환을 명시해야 한다(06 6.6). `as`로 RAS 점을 LPS 점이라 부르는 것을 거부한다. `as`를 좌표 값 보존 변환으로 받아들여 섞임을 우회시키는 결함을 가려낸다
+
+fn main() {
+    let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    let q = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);
+    let relabeled = q as Point3<Lps>; // reject: E_SPACE
+    io::println(p.distance(relabeled) == 0.0[mm]);
+}

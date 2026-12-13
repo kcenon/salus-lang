@@ -1,0 +1,54 @@
+// 구조적 동시성(task::scope, spawn_parallel, channel::bounded, timeout_at, AtomicI32) 기반
+// HL7 메시지 병행 라우터 모듈이다.
+module hl7.router;
+
+import hl7.triage;
+
+// 다운스트림 전송 태스크가 끝나거나 기한 초과로 취소될 때 정리 감사 기록을 남기는 RAII 가드다.
+struct DispatchGuard {
+    label: str;
+    ~DispatchGuard() {
+        trace::audit(f"dispatch-done:{self.label}");
+    }
+}
+
+// 가상 시계 시각 `deliver_at`에 다운스트림 채널로 전달 완료 신호(1)를 보내는 비동기 태스크다.
+async fn deliver(done: Channel<i32>, delivered: AtomicI32, label: str, deliver_at: i32) {
+    let _guard = DispatchGuard { label };
+    time::sleep_until(deliver_at).await;
+    done.send(1).await;
+    delivered.store(delivered.load() + 1);
+}
+
+// 3건의 응급실 메시지를 우선순위별 병렬 CPU 잡으로 계산해 가중치 합계를 구한다.
+// High 잡이 먼저 스케줄되어도 join_next()는 제출 순서대로 결과를 회수한다.
+#[req("REQ-HL7-DISPATCH")]
+export async fn score_batch_parallel() -> i32 {
+    var total: i32 = 0;
+    task::scope(async |s| {
+        s.spawn_parallel(triage::triage_weight("ADT_A01", "ROUTINE"), triage::priority_for("ROUTINE"));
+        s.spawn_parallel(triage::triage_weight("ORU_R01", "STAT"), triage::priority_for("STAT"));
+        s.spawn_parallel(triage::triage_weight("ADT_A01", "URGENT"), triage::priority_for("URGENT"));
+        let w1 = s.join_next().await;
+        let w2 = s.join_next().await;
+        let w3 = s.join_next().await;
+        total = w1 + w2 + w3;
+    }).await;
+    total
+}
+
+// 두 다운스트림 대상(빠른 대상: +2틱, 느린 대상: +5틱)에 현재 시각 기준 `budget` 틱 안에 전달을 시도한다.
+// 기한 안에 모두 끝나면 (true, 2), 하나라도 기한을 넘겨 취소되면 (false, 완료 수)를 반환한다.
+#[req("REQ-HL7-SLA")]
+export async fn dispatch_with_deadline(budget: i32) -> (bool, i32) {
+    let base = time::now();
+    let done = channel::bounded(2);
+    let delivered = AtomicI32::new(0);
+    let completed = task::timeout_at(base + budget, async |s| {
+        s.spawn(deliver(done, delivered, "fast-ward", base + 2));
+        s.spawn(deliver(done, delivered, "slow-archive", base + 5));
+        let _ = done.recv().await;
+        let _ = done.recv().await;
+    }).await;
+    (completed, delivered.load())
+}

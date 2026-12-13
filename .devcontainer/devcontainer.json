@@ -1,0 +1,30 @@
+{
+  "name": "Salus Language Dev Container",
+  "build": {
+    "dockerfile": "../Dockerfile",
+    "context": "..",
+    "target": "dev"
+  },
+  "remoteUser": "salus",
+  "containerEnv": {
+    "SALUS_CLANGXX": "/usr/bin/clang++"
+  },
+  "runArgs": [
+    "--cap-add=SYS_PTRACE",
+    "--security-opt=seccomp=unconfined"
+  ],
+  "postCreateCommand": "salus --help >/dev/null && clang++ --version | head -n 1 && python3 --version",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "llvm-vs-code-extensions.vscode-clangd",
+        "ms-python.python",
+        "redhat.vscode-yaml"
+      ],
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "C_Cpp.default.cppStandard": "c++20"
+      }
+    }
+  }
+}

@@ -1,0 +1,81 @@
+module salus.framing;
+
+extern "C" {
+    fn salus_rt_bytes_backend_name() -> str;
+    fn salus_rt_bytes_new(max_bytes: i32) -> i32;
+    fn salus_rt_bytes_len(handle: i32) -> i32;
+    fn salus_rt_bytes_free(handle: i32) -> i32;
+    fn salus_rt_bytes_mllp_encode(handle: i32, hl7_payload: str) -> i32;
+    fn salus_rt_bytes_mllp_validate(handle: i32) -> i32;
+    fn salus_rt_bytes_mllp_decode(handle: i32) -> str;
+    fn salus_rt_bytes_dicom_pdu_encode(handle: i32, pdu_type: i32, payload: str) -> i32;
+    fn salus_rt_bytes_dicom_pdu_type(handle: i32) -> i32;
+    fn salus_rt_bytes_dicom_pdu_payload_len(handle: i32) -> i32;
+    fn salus_rt_bytes_dicom_pdu_payload_str(handle: i32) -> str;
+    fn salus_rt_bytes_truncate(handle: i32, new_len: i32) -> i32;
+}
+
+export fn pdu_associate_rq() -> i32 { 1 }
+export fn pdu_associate_ac() -> i32 { 2 }
+export fn pdu_p_data_tf() -> i32 { 4 }
+export fn pdu_release_rq() -> i32 { 5 }
+
+export fn backend_name() -> str {
+    #[safety("salus_rt_bytes_backend_name returns static immutable C string")]
+    unsafe { salus_rt_bytes_backend_name() }
+}
+
+export fn new_buf(max_bytes: i32) -> i32 {
+    #[safety("salus_rt_bytes_new enforces bounded capacity 1..16 MiB and manages handle table")]
+    unsafe { salus_rt_bytes_new(max_bytes) }
+}
+
+export fn len(handle: i32) -> i32 {
+    #[safety("salus_rt_bytes_len validates handle before reading length")]
+    unsafe { salus_rt_bytes_len(handle) }
+}
+
+export fn free_buf(handle: i32) -> i32 {
+    #[safety("salus_rt_bytes_free releases buffer memory and handle slot")]
+    unsafe { salus_rt_bytes_free(handle) }
+}
+
+export fn mllp_encode(handle: i32, hl7_payload: str) -> i32 {
+    #[safety("salus_rt_bytes_mllp_encode validates control bytes and buffer capacity")]
+    unsafe { salus_rt_bytes_mllp_encode(handle, hl7_payload) }
+}
+
+export fn mllp_validate(handle: i32) -> i32 {
+    #[safety("salus_rt_bytes_mllp_validate checks 0x0B..0x1C 0x0D envelope bounds")]
+    unsafe { salus_rt_bytes_mllp_validate(handle) }
+}
+
+export fn mllp_decode(handle: i32) -> str {
+    #[safety("salus_rt_bytes_mllp_decode validates frame before returning owned C string")]
+    unsafe { salus_rt_bytes_mllp_decode(handle) }
+}
+
+export fn dicom_pdu_encode(handle: i32, pdu_type: i32, payload: str) -> i32 {
+    #[safety("salus_rt_bytes_dicom_pdu_encode validates PDU type 1..7 and capacity")]
+    unsafe { salus_rt_bytes_dicom_pdu_encode(handle, pdu_type, payload) }
+}
+
+export fn dicom_pdu_type(handle: i32) -> i32 {
+    #[safety("salus_rt_bytes_dicom_pdu_type validates 6-byte big-endian PDU header and length")]
+    unsafe { salus_rt_bytes_dicom_pdu_type(handle) }
+}
+
+export fn dicom_pdu_payload_len(handle: i32) -> i32 {
+    #[safety("salus_rt_bytes_dicom_pdu_payload_len validates PDU header before reading length")]
+    unsafe { salus_rt_bytes_dicom_pdu_payload_len(handle) }
+}
+
+export fn dicom_pdu_payload_str(handle: i32) -> str {
+    #[safety("salus_rt_bytes_dicom_pdu_payload_str validates PDU before returning owned copy")]
+    unsafe { salus_rt_bytes_dicom_pdu_payload_str(handle) }
+}
+
+export fn truncate(handle: i32, new_len: i32) -> i32 {
+    #[safety("salus_rt_bytes_truncate checks bounds 0..current_len")]
+    unsafe { salus_rt_bytes_truncate(handle, new_len) }
+}

@@ -1,0 +1,69 @@
+// 임상병리 검체 분석 파이프라인 시작 소스다.
+// 제네릭 구조체, Vec 필터링, 파이프 보정, 구조체 갱신 리터럴, 선택 값, 단위 수량을 실행한다.
+// 실행: compiler/prototype/build/salus run examples/lab_pipeline/main.sal
+// 검증: compiler/prototype/build/salus verify examples/lab_pipeline/lab_pipeline.salproj
+module lab_pipeline;
+
+import lab.sample;
+import lab.analyzer;
+import lab.report;
+
+fn main() {
+    // 1) 구조체 연관 함수 + 갱신 리터럴(..base) + &mut self / self 메서드
+    io::println(sample::format_stat_repeat("SPEC-101"));
+
+    // 2) 질량·부피 단위 수량과 파생 농도(mg/mL), mcg 별칭 환산
+    let conc = sample::dilution_mg_per_ml(0.5[g], 0.25[L]);
+    let reagent = sample::microgram_to_milligram(250[mcg]);
+    io::println(f"dilution {conc}, reagent {reagent}");
+
+    // 3) 파이프(|>) 보정 + Vec<i32> retain 필터링 + 튜플 분해 + 제네릭 Tagged<i32>
+    let (valid_count, total) = analyzer::filter_and_sum([2, 18, 48, 120, 73]);
+    let batch_id = sample::tagged_batch_id(42, total);
+    let note: report::Note? = Some(report::Note { text: "qc-passed" });
+    io::println(report::format_batch_summary(batch_id, valid_count, total, note));
+
+    // 4) Vec::remove + Option(??) 기본값 처리
+    let first_after_cal = analyzer::drop_calibration_head(999, 44, 55) ?? 0;
+    io::println(f"first-after-cal {first_after_cal}");
+}
+
+#[test]
+#[verifies("REQ-LAB-DILUTION", "RC-LAB-DILUTION")]
+fn computes_exact_dilution_and_mcg_conversion() {
+    assert(sample::dilution_mg_per_ml(0.5[g], 0.25[L]) == 2.0[mg/mL]);
+    assert(sample::microgram_to_milligram(500[mcg]) == 0.5[mg]);
+}
+
+#[test]
+#[verifies("REQ-LAB-PIPE")]
+fn calibrates_readings_through_pipe() {
+    assert(analyzer::calibrate(0) == 4);
+    assert(analyzer::calibrate(48) == 100);
+    assert(analyzer::add_offset(10) == 10);
+    assert(analyzer::scale_reading(7) == 7);
+}
+
+#[test]
+#[verifies("REQ-LAB-FILTER")]
+fn filters_outliers_and_drops_calibration_head() {
+    // 보정 결과: [8, 40, 100, 244, 150] -> 범위 10..=200 안의 값은 40, 100, 150 (3건, 합 290)
+    let (count, total) = analyzer::filter_and_sum([2, 18, 48, 120, 73]);
+    assert(count == 3);
+    assert(total == 290);
+    assert((analyzer::drop_calibration_head(999, 44, 55) ?? -1) == 44);
+}
+
+#[test]
+#[verifies("REQ-LAB-SUMMARY")]
+fn formats_summary_with_optional_note_and_zero_guard() {
+    let empty_note: report::Note? = None;
+    let default_text = report::note_or_default(empty_note);
+    assert(default_text == "no-note");
+    let present: report::Note? = Some(report::Note { text: "verified" });
+    let summary_with_note = report::format_batch_summary(7, 2, 150, present);
+    assert(summary_with_note == "batch#7 valid=2 mean=75 (verified)");
+    let second_empty: report::Note? = None;
+    let summary_empty = report::format_batch_summary(8, 0, 0, second_empty);
+    assert(summary_empty == "batch#8 valid=0 mean=0 (no-note)");
+}

@@ -1,0 +1,3 @@
+2a855db2c3b24ff8ef4a0fd092139177fff049f336692b7946d564901cde2d11  compiler/prototype/syntax.hpp
+d35d01e77adf27e00e61b1eccd8b0b986b803c227cb44f35c64fe9caf3831d93  compiler/prototype/parse.cpp
+c688adc12a0a164b3be5205581b4ac079e533dea15d54c69b828a5eb16d84ebd  tests/unit/test_frontend.py

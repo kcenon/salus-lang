@@ -1,0 +1,2 @@
+module u;
+fn main() { let d: f64[mg] = 5.0[mg]; }

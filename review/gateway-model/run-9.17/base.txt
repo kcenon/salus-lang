@@ -1,0 +1,59 @@
+### old --oc=1 --rs=0 --hm=0 --dl=0 --infl=0
+mut=-
+mode=old merge=False bounds(oc=1 rs=0 hm=0 dl=0 infl=0 fu=2) states=6143 (전수)
+위반: P-1: 자동 보관이 검사에 다른 생존 환자를 더했다
+  최단 경로(9걸음): arrive0-h1 → arrive1-h2 → decide-link → claimA → sendA-S → order->2 → decide-link → claimA → sendA-S
+위반: P-1: 자동 쓰기가 FHIR 대상을 다른 생존 환자로 바꿨다
+  최단 경로(17걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → arrive1-h2 → sendF-S → resF-S → order->2 → decide-link → claimA → decide-mismatch → sendA-S → resA-S → claimF → sendF-S
+elapsed=0s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=2
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=0 infl=1 fu=2) states=662495 (전수)
+위반 없음
+elapsed=20s
+### new --oc=1 --rs=1 --hm=1 --dl=1 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=1 infl=1 fu=1) states=9000000 (상한에서 멈춤, 큐에 416437개 남음)
+위반 없음
+elapsed=394s
+### new --oc=1 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=0 infl=1 fu=1) states=1176253 (전수)
+위반 없음
+elapsed=40s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=2952175 (전수)
+위반 없음
+elapsed=95s
+### new --oc=2 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=2 rs=1 hm=1 dl=0 infl=1 fu=1) states=5864363 (전수)
+위반 없음
+elapsed=261s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=2 --fu=2
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=0 infl=2 fu=2) states=1398295 (전수)
+위반 없음
+elapsed=52s
+### new --oc=1 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1 --merge
+mut=-
+mode=new merge=True bounds(oc=1 rs=1 hm=1 dl=0 infl=1 fu=1) states=9000000 (상한에서 멈춤, 큐에 247496개 남음)
+위반 없음
+elapsed=416s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=1 --merge
+mut=-
+mode=new merge=True bounds(oc=1 rs=0 hm=1 dl=0 infl=1 fu=1) states=3125072 (전수)
+위반 없음
+elapsed=101s
+### new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=2 rs=0 hm=2 dl=0 infl=1 fu=1) states=7223144 (전수)
+위반 없음
+elapsed=275s
+### new --oc=2 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=2 rs=0 hm=1 dl=1 infl=1 fu=1) states=9000001 (상한에서 멈춤, 큐에 1211626개 남음)
+위반 없음
+elapsed=420s
+ALL-DONE

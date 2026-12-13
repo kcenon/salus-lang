@@ -1,0 +1,21 @@
+module cl08_reject_reassigned_result;
+// claim: CL-08
+// rule: 읽지 않은 Result를 담은 var에 다시 대입하면 첫 값의 실패가 버려진다. 뒤에서 그 이름을 읽어도 두 번째 값만 본다(이슈 #14, ANO-010의 반례)
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    var pending = store(300);
+    pending = store(7); // reject: E_TYPE
+    pending?;
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

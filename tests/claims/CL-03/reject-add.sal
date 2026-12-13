@@ -1,0 +1,9 @@
+module cl03_reject_add;
+// claim: CL-03
+// rule: 질량(mg)과 부피(mL)는 차원이 달라 더할 수 없다
+
+fn main() {
+    let dose = 5.0[mg];
+    let volume = 2.0[mL];
+    io::println(dose + volume); // reject: E_UNIT
+}

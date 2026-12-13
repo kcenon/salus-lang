@@ -1,0 +1,6 @@
+{
+  "docs/02-syntax.md": {
+    "app": "examples/modules/infusion.salproj",
+    "dose.rate": "examples/modules/infusion.salproj"
+  }
+}

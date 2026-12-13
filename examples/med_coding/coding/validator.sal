@@ -1,0 +1,70 @@
+// 임상 용어 코드 런타임 검증 모듈(coding.validator):
+// 외부 입력 문자열을 LOINC, SNOMED CT, KCD-8, KCD-9 규격(체크 디지트 포함)으로
+// 런타임 파싱하고, 처방 식별자의 허용 문자 집합을 검사한다.
+module coding.validator;
+
+// 검증된 LOINC 코드 타입을 받아 유효성을 확인하는 타입 안전 소비 함수다.
+// Code<Loinc>와 Code<Snomed>는 서로 다른 타입이므로 컴파일 타임에 혼용이 차단된다.
+fn accept_loinc(code: Code<Loinc>) -> bool {
+    true
+}
+
+fn accept_snomed(code: Code<Snomed>) -> bool {
+    true
+}
+
+fn accept_kcd8(code: Code<Kcd<8>>) -> bool {
+    true
+}
+
+fn accept_kcd9(code: Code<Kcd<9>>) -> bool {
+    true
+}
+
+// LOINC 코드 문자열을 런타임 파싱(Mod-10 체크 디지트 검증 포함)한다.
+#[req("REQ-COD-PARSE")]
+#[risk_control("RC-COD-PARSE", hazard = "HAZ-COD-INVALID-TERM")]
+export fn is_valid_loinc(raw: str) -> bool {
+    match loinc::parse(raw) {
+        Ok(c) => accept_loinc(c),
+        Err(_) => false,
+    }
+}
+
+// SNOMED CT 코드 문자열을 런타임 파싱(Verhoeff 체크 디지트 검증 포함)한다.
+#[req("REQ-COD-PARSE")]
+#[risk_control("RC-COD-PARSE", hazard = "HAZ-COD-INVALID-TERM")]
+export fn is_valid_snomed(raw: str) -> bool {
+    match snomed::parse(raw) {
+        Ok(c) => accept_snomed(c),
+        Err(_) => false,
+    }
+}
+
+// KCD-8 진단 코드 형식을 런타임 검증한다.
+#[req("REQ-COD-PARSE")]
+export fn is_valid_kcd8(raw: str) -> bool {
+    match kcd8::parse(raw) {
+        Ok(c) => accept_kcd8(c),
+        Err(_) => false,
+    }
+}
+
+// KCD-9 진단 코드 형식을 런타임 검증한다.
+#[req("REQ-COD-PARSE")]
+export fn is_valid_kcd9(raw: str) -> bool {
+    match kcd9::parse(raw) {
+        Ok(c) => accept_kcd9(c),
+        Err(_) => false,
+    }
+}
+
+// 원내 처방 번호가 대문자 영문·숫자·하이픈으로만 구성되었는지 검사한다.
+#[req("REQ-COD-PARSE")]
+export fn is_valid_order_id(order_id: str) -> bool {
+    let len = text::byte_len(order_id);
+    if len == 0 {
+        return false;
+    }
+    text::contains_only(order_id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
+}

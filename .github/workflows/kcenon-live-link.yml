@@ -1,0 +1,190 @@
+name: kcenon-live-link
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "kcenon git ref to test when use_lock is false (e.g. develop or main)"
+        required: false
+        default: "develop"
+      use_lock:
+        description: "Pin checkouts to runtime/adapters/kcenon.lock.json"
+        required: false
+        type: boolean
+        default: true
+  schedule:
+    - cron: "0 4 * * 0"
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "runtime/**"
+      - "tools/kcenon_deps.py"
+      - ".github/workflows/kcenon-live-link.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x86-64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install native build and kcenon dependencies
+        run: bash scripts/ci/pin_apt.sh clang cmake ninja-build pkg-config libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Build Salus prototype compiler and runtime
+        run: make -C compiler/prototype -j"$(nproc)"
+
+      - name: Fetch kcenon ecosystem repositories
+        env:
+          KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
+          KCENON_REF: ${{ inputs.ref || 'develop' }}
+        run: |
+          if [ "$KCENON_USE_LOCK" = "true" ]; then
+            python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+            python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          else
+            python3 -B tools/validate_ref.py --env KCENON_REF
+            python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
+          fi
+
+      - name: Build kcenon static-library adapters (pool, container, observability, database, pacs)
+        run: |
+          python3 -B tools/kcenon_deps.py --build \
+            --adapter pool,container,observability,database,pacs
+
+      - name: Run live static-link and auto-link tests on Linux x86-64
+        env:
+          SALUS_TEST_KCENON_LIVE: "1"
+          SALUS_TEST_KCENON_SKIP_NETWORK: "1"
+        run: |
+          python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
+          python3 -B -m unittest tests/prototype/test_build_autolink.py -v
+          python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
+
+  linux-x86-64-sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install native build and kcenon dependencies
+        run: bash scripts/ci/pin_apt.sh clang cmake ninja-build pkg-config libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Build Salus prototype compiler and runtime
+        run: make -C compiler/prototype -j"$(nproc)"
+
+      - name: Fetch kcenon ecosystem repositories
+        env:
+          KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
+          KCENON_REF: ${{ inputs.ref || 'develop' }}
+        run: |
+          if [ "$KCENON_USE_LOCK" = "true" ]; then
+            python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+            python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          else
+            python3 -B tools/validate_ref.py --env KCENON_REF
+            python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
+          fi
+
+      - name: Build kcenon static-library adapters with ASan and UBSan
+        run: |
+          python3 -B tools/kcenon_deps.py --build --sanitizers \
+            --build-dir .salus-build/kcenon-build-asan \
+            --adapter pool,container,observability,database,pacs
+
+      - name: Run kcenon live-link tests under ASan and UBSan
+        env:
+          SALUS_TEST_KCENON_LIVE: "1"
+          SALUS_TEST_KCENON_SKIP_NETWORK: "1"
+          SALUS_TEST_SANITIZERS: "1"
+        run: |
+          python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
+
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Homebrew dependencies (cmake, ninja, openssl@3, icu4c)
+        run: bash scripts/ci/pin_brew.sh cmake ninja openssl@3 icu4c
+
+      - name: Build Salus prototype compiler and runtime
+        run: make -C compiler/prototype -j"$(sysctl -n hw.ncpu)"
+
+      - name: Fetch kcenon ecosystem repositories
+        env:
+          KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
+          KCENON_REF: ${{ inputs.ref || 'develop' }}
+        run: |
+          if [ "$KCENON_USE_LOCK" = "true" ]; then
+            python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+            python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          else
+            python3 -B tools/validate_ref.py --env KCENON_REF
+            python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
+          fi
+
+      - name: Build all 6 kcenon static-library adapters
+        run: |
+          python3 -B tools/kcenon_deps.py --build --adapter all
+
+      - name: Run all 6 live static-link and auto-link tests on macOS arm64
+        env:
+          SALUS_TEST_KCENON_LIVE: "1"
+        run: |
+          python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
+          python3 -B -m unittest tests/prototype/test_build_autolink.py -v
+          python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
+
+  macos-arm64-sanitizers:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Homebrew dependencies (cmake, ninja, openssl@3, icu4c)
+        run: bash scripts/ci/pin_brew.sh cmake ninja openssl@3 icu4c
+
+      - name: Build Salus prototype compiler and runtime
+        run: make -C compiler/prototype -j"$(sysctl -n hw.ncpu)"
+
+      - name: Fetch kcenon ecosystem repositories
+        env:
+          KCENON_USE_LOCK: ${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}
+          KCENON_REF: ${{ inputs.ref || 'develop' }}
+        run: |
+          if [ "$KCENON_USE_LOCK" = "true" ]; then
+            python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+            python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          else
+            python3 -B tools/validate_ref.py --env KCENON_REF
+            python3 -B tools/kcenon_deps.py --fetch --ref "$KCENON_REF"
+          fi
+
+      - name: Build all 6 kcenon static-library adapters with ASan and UBSan
+        run: |
+          python3 -B tools/kcenon_deps.py --build --sanitizers \
+            --build-dir .salus-build/kcenon-build-asan --adapter all
+
+      - name: Run all 6 kcenon live-link tests under ASan and UBSan on macOS arm64
+        env:
+          SALUS_TEST_KCENON_LIVE: "1"
+          SALUS_TEST_SANITIZERS: "1"
+        run: |
+          python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v

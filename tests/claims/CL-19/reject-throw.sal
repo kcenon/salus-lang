@@ -1,0 +1,7 @@
+module cl19_reject_throw;
+// claim: CL-19
+// rule: 예외를 던지는 문장은 문법에 없다
+
+fn main() {
+    throw 1; // reject: E_SYNTAX
+}

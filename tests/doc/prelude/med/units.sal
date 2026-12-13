@@ -1,0 +1,4 @@
+// 문서 타입 검사에 쓰는 합성 센서다. 실제 기기에 연결하지 않는다.
+module med.units;
+export struct Sensor { raw: f64; }
+export fn read_f64(sensor: Sensor) -> f64 { sensor.raw }

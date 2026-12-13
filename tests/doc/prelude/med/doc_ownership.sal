@@ -1,0 +1,14 @@
+module med.doc_ownership;
+
+export struct Instance { export index: i32; export fn is_duplicate(&self) -> bool { ... } }
+
+export struct Series { export instances: Vec<Instance>; }
+
+export struct Volume {
+    export fn load(series: &Series) -> Result<Volume> { ... }
+    export fn dims(&self) -> [i32; 3] { ... }
+}
+
+export struct RenderJob {
+    export fn new(volume: Volume) -> RenderJob { ... }
+}

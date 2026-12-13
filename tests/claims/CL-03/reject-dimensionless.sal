@@ -1,0 +1,8 @@
+module cl03_reject_dimensionless;
+// claim: CL-03
+// rule: 단위 없는 수는 질량과 차원이 다르다. 단위를 빠뜨린 값이 수량에 더해지면 안 된다
+
+fn main() {
+    let dose = 5.0[mg];
+    io::println(dose + 1.0); // reject: E_UNIT
+}

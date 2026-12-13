@@ -1,0 +1,10 @@
+module med.fhir;
+
+// §5.2는 환경에서 가져온 소유 URL과 Smart 설정을 넘긴다.
+export struct Smart {
+    export fn from_env() -> Result<Smart> { ... }
+}
+
+export struct Client {
+    export fn connect(url: String, auth: Smart) -> Result<Client> { ... }
+}

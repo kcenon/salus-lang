@@ -1,0 +1,73 @@
+{
+  "format": "m2-a01-v1",
+  "scenario": "training-admission",
+  "inputs": [
+    "MSH|^~\\&|LAB-A|SYNTH|SALUS|SYNTH|20261118080000+0000||ADT^A01^ADT_A01|IN-A01-01|T|2.5.1\rEVN|A01|20261118080000+0000\rPID|1||TEST-001^^^SYNTH^MR||SYNTH^ONE\rPV1|1|I\r"
+  ],
+  "boundary": {
+    "input_closed": true,
+    "in_flight": 0,
+    "pending": {
+      "work": 0,
+      "fhir": 0,
+      "audit": 0
+    }
+  },
+  "acks": [
+    {
+      "MSH-7": "2026-11-18T08:00:02.125Z",
+      "MSH-9": "ACK^A01^ACK",
+      "MSH-10": "ACK-31",
+      "MSH-11": "T",
+      "MSA-1": "AA",
+      "MSA-2": "IN-A01-01"
+    }
+  ],
+  "patients": {
+    "case-a": {
+      "resourceType": "Patient",
+      "id": "p-95",
+      "meta": {
+        "versionId": "2",
+        "lastUpdated": "2026-11-18T08:00:02.125Z",
+        "tag": [
+          {
+            "system": "urn:salus:example:kind",
+            "code": "synthetic"
+          }
+        ]
+      },
+      "identifier": [
+        {
+          "system": "urn:salus:example:patient",
+          "value": "TEST-001"
+        }
+      ],
+      "active": true
+    }
+  },
+  "audit": [
+    {
+      "record_id": "r-607",
+      "recorded_at": "2026-11-18T08:00:02.125Z",
+      "body": {
+        "event": "patient-registered",
+        "subject": {
+          "reference": "Patient/p-95"
+        },
+        "outcome": "success"
+      }
+    },
+    {
+      "record_id": "r-607",
+      "recorded_at": "2026-11-18T08:00:02.125Z",
+      "body": {
+        "event": "patient-registered",
+        "subject": {
+          "reference": "Patient/p-95"
+        },
+        "outcome": "success"
+      }
+    }
+  ]
+}

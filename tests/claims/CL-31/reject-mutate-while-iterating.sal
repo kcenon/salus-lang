@@ -1,0 +1,12 @@
+module cl31_reject_mutate_while_iterating;
+// claim: CL-31
+// rule: 공유 대여로 순회하는 동안 같은 Vec를 바꾸는 것은 공유 대여와 배타 대여의 겹침이다
+
+fn main() {
+    var values = Vec::<i32>::new();
+    values.push(1);
+    for value in &values {
+        values.push(value); // reject: E_BORROW
+    }
+    io::println(values.len());
+}

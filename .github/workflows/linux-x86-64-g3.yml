@@ -1,0 +1,58 @@
+name: Linux x86-64 G3 A01 Equivalence & 250ms ACK Latency (#12, #21, #56)
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+jobs:
+  linux-x86-64-g3-a01:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install Rust toolchain for M2 reference (#21)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Build Salus prototype
+        run: make -C compiler/prototype -j$(nproc) CXX=clang++
+
+      - name: Record host and toolchain metadata (#12, #21)
+        run: |
+          mkdir -p artifacts/g3-linux-x86-64
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "arch=$(uname -m)"
+            echo "kernel=$(uname -r)"
+            echo "mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
+            echo "clang=$(clang++ --version | head -n 1)"
+            echo "rustc=$(rustc --version)"
+            echo "python=$(python3 --version)"
+          } | tee artifacts/g3-linux-x86-64/env.txt
+
+      - name: Run M2 Rust vs Salus A01 equivalence and per-stage 250ms ACK latency (#12, #21)
+        run: |
+          python3 -IB review/m2-equivalence/rehearse.py --engine all --case training-admission \
+            | tee artifacts/g3-linux-x86-64/a01-training-admission.json
+          python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-rejection \
+            | tee artifacts/g3-linux-x86-64/a01-retry-and-rejection.json
+          python3 -IB review/m2-equivalence/measure_ack.py \
+            --repeats 10 \
+            --ack-deadline-ms 250 \
+            --raw-jsonl artifacts/g3-linux-x86-64/ack-measure.jsonl \
+            --summary-out artifacts/g3-linux-x86-64/ack-summary.json \
+            --fail-on-error
+          python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py' -v 2>&1 \
+            | tee artifacts/g3-linux-x86-64/m2-suite.txt
+          python3 -IB tests/prototype/test_hl7_fhir_g3.py -v
+          python3 -IB tests/prototype/test_g3_defensive_fuzz.py -v \
+            --report-json artifacts/g3-linux-x86-64/g3-defensive-fuzz.json
+
+      - name: Upload G3 Linux x86-64 evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: g3-linux-x86-64-evidence
+          path: artifacts/g3-linux-x86-64/

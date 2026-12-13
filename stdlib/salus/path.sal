@@ -1,0 +1,211 @@
+module salus.path;
+
+/// Returns true if `path` starts with `/`.
+export fn is_absolute(path: str) -> bool {
+    text::starts_with(path, "/")
+}
+
+/// Joins `base` and `child` with a single `/`. If `child` is absolute, returns `child`.
+export fn join(base: str, child: str) -> str {
+    if text::byte_len(child) == 0 {
+        return base;
+    }
+    if is_absolute(child) {
+        return child;
+    }
+    if text::byte_len(base) == 0 {
+        return child;
+    }
+    if text::ends_with(base, "/") {
+        return f"{base}{child}";
+    }
+    return f"{base}/{child}";
+}
+
+fn trim_trailing_slashes(path: str) -> str {
+    var end: i32 = text::byte_len(path);
+    while end > 1 && text::byte_at(path, end - 1) == 47 {
+        end -= 1;
+    }
+    return text::slice(path, 0, end);
+}
+
+/// Returns the final component of `path`, ignoring trailing slashes.
+export fn basename(path: str) -> str {
+    let n = text::byte_len(path);
+    if n == 0 {
+        return "";
+    }
+    let trimmed = trim_trailing_slashes(path);
+    let tn = text::byte_len(trimmed);
+    if trimmed == "/" {
+        return "/";
+    }
+    var last_slash: i32 = -1;
+    var i: i32 = 0;
+    while i < tn {
+        if text::byte_at(trimmed, i) == 47 {
+            last_slash = i;
+        }
+        i += 1;
+    }
+    if last_slash < 0 {
+        return trimmed;
+    }
+    return text::slice(trimmed, last_slash + 1, tn);
+}
+
+/// Returns the directory portion of `path` before the final component, or `"."` if none.
+export fn dirname(path: str) -> str {
+    let n = text::byte_len(path);
+    if n == 0 {
+        return ".";
+    }
+    let trimmed = trim_trailing_slashes(path);
+    let tn = text::byte_len(trimmed);
+    if trimmed == "/" {
+        return "/";
+    }
+    var last_slash: i32 = -1;
+    var i: i32 = 0;
+    while i < tn {
+        if text::byte_at(trimmed, i) == 47 {
+            last_slash = i;
+        }
+        i += 1;
+    }
+    if last_slash < 0 {
+        return ".";
+    }
+    if last_slash == 0 {
+        return "/";
+    }
+    return text::slice(trimmed, 0, last_slash);
+}
+
+/// Returns the file extension of `path` without the leading `.`, or `""` if none.
+export fn extension(path: str) -> str {
+    let base = basename(path);
+    let bn = text::byte_len(base);
+    if bn == 0 || base == "/" {
+        return "";
+    }
+    var last_dot: i32 = -1;
+    var i: i32 = 0;
+    while i < bn {
+        if text::byte_at(base, i) == 46 {
+            last_dot = i;
+        }
+        i += 1;
+    }
+    if last_dot <= 0 || last_dot == bn - 1 {
+        return "";
+    }
+    return text::slice(base, last_dot + 1, bn);
+}
+
+/// Returns the file name of `path` without its final extension.
+export fn stem(path: str) -> str {
+    let base = basename(path);
+    let bn = text::byte_len(base);
+    if bn == 0 || base == "/" {
+        return base;
+    }
+    var last_dot: i32 = -1;
+    var i: i32 = 0;
+    while i < bn {
+        if text::byte_at(base, i) == 46 {
+            last_dot = i;
+        }
+        i += 1;
+    }
+    if last_dot <= 0 {
+        return base;
+    }
+    return text::slice(base, 0, last_dot);
+}
+
+fn last_segment(acc: str) -> str {
+    let n = text::byte_len(acc);
+    var last_slash: i32 = -1;
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(acc, i) == 47 {
+            last_slash = i;
+        }
+        i += 1;
+    }
+    if last_slash < 0 {
+        return acc;
+    }
+    return text::slice(acc, last_slash + 1, n);
+}
+
+fn pop_segment(acc: str) -> str {
+    let n = text::byte_len(acc);
+    var last_slash: i32 = -1;
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(acc, i) == 47 {
+            last_slash = i;
+        }
+        i += 1;
+    }
+    if last_slash < 0 {
+        return "";
+    }
+    return text::slice(acc, 0, last_slash);
+}
+
+/// Normalizes a POSIX path by collapsing duplicate `/`, resolving `.` and `..` segments.
+export fn normalize(path: str) -> str {
+    let n = text::byte_len(path);
+    if n == 0 {
+        return ".";
+    }
+    let abs = is_absolute(path);
+    var acc: str = "";
+    var i: i32 = 0;
+    while i < n {
+        while i < n && text::byte_at(path, i) == 47 {
+            i += 1;
+        }
+        let start = i;
+        while i < n && text::byte_at(path, i) != 47 {
+            i += 1;
+        }
+        if i > start {
+            let seg = text::slice(path, start, i);
+            if seg == "." {
+                // skip current-directory segment
+            } else if seg == ".." {
+                let acc_len = text::byte_len(acc);
+                if acc_len > 0 && last_segment(acc) != ".." {
+                    acc = pop_segment(acc);
+                } else if !abs {
+                    if acc_len == 0 {
+                        acc = "..";
+                    } else {
+                        acc = f"{acc}/..";
+                    }
+                }
+            } else {
+                if text::byte_len(acc) == 0 {
+                    acc = seg;
+                } else {
+                    acc = f"{acc}/{seg}";
+                }
+            }
+        }
+    }
+    if abs {
+        if text::byte_len(acc) == 0 {
+            return "/";
+        }
+        return f"/{acc}";
+    }
+    if text::byte_len(acc) == 0 {
+        return ".";
+    }
+    return acc;
+}

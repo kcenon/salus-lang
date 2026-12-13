@@ -1,0 +1,77 @@
+### new --oc=1 --rs=1 --hm=1 --dl=1 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=1 infl=1 fu=1) states=9000001 (상한에서 멈춤)
+위반 없음
+elapsed=262s
+### new --oc=2 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=2 rs=1 hm=1 dl=0 infl=1 fu=1) states=5868183 (전수)
+위반 없음
+elapsed=164s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=2 --fu=2
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=0 infl=2 fu=2) states=1444924 (전수)
+위반 없음
+elapsed=41s
+### new --oc=1 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1 --merge
+mut=-
+mode=new merge=True bounds(oc=1 rs=1 hm=1 dl=0 infl=1 fu=1) states=9000000 (상한에서 멈춤)
+위반 없음
+elapsed=258s
+### new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=2 rs=0 hm=2 dl=0 infl=1 fu=1) states=6358606 (전수)
+위반 없음
+elapsed=172s
+### new --oc=1 --rs=1 --hm=1 --dl=1 --infl=1 --fu=1 --mut=nolock
+mut=nolock
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=1 infl=1 fu=1) states=5729903 (전수)
+위반: P-4: 정정 과업이 열린 검사에서 자동 착수(보관)
+  최단 경로(10걸음): arrive0-h1 → arrive1-h2 → decide-link → claimA → sendA-F → resA-F → order->2 → decide-mismatch → decide-link → claimA
+elapsed=156s
+### new --oc=1 --rs=1 --hm=1 --dl=1 --infl=1 --fu=1 --mut=noledger
+mut=noledger
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=1 infl=1 fu=1) states=9000000 (상한에서 멈춤)
+위반: P-1: 자동 보관이 검사에 다른 생존 환자를 더했다
+  최단 경로(10걸음): arrive0-h1 → arrive1-h2 → decide-link → claimA → sendA-S → resA-S → order->2 → decide-link → claimA → sendA-S
+elapsed=253s
+### new --oc=1 --rs=1 --hm=1 --dl=1 --infl=1 --fu=1 --mut=ufail
+mut=ufail
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=1 infl=1 fu=1) states=1983589 (전수)
+위반: P-2: 검사 반영 기록(본 보관소)이 없음인데 바깥에 있다
+  최단 경로(5걸음): arrive0-h1 → decide-link → claimA → sendA-U-applied → resA-U
+위반: P-2: 없음으로 확정했는데 늦게 도착할 보관 요청이 있다
+  최단 경로(5걸음): arrive0-h1 → decide-link → claimA → sendA-U-inflight → resA-U
+위반: P-2: 검사 반영 기록(FHIR)이 확정인데 바깥의 연결과 다르다
+  최단 경로(8걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-applied → resF-U
+위반: P-2: 확정된 FHIR 연결을 바꿀 수 있는 요청이 남아 있다
+  최단 경로(8걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-inflight → resF-U
+elapsed=47s
+### new --oc=1 --rs=1 --hm=1 --dl=1 --infl=1 --fu=1 --mut=nofence
+mut=nofence
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=1 infl=1 fu=1) states=9000000 (상한에서 멈춤)
+위반: P-1: 자동 쓰기가 철회된 검사를 되살렸다
+  최단 경로(15걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-inflight → resF-U → order->2 → decide-mismatch → human-W0 → claimF → sendF-S → resF-S → landF
+위반: P-2: 검사 반영 기록(FHIR)이 확정인데 바깥의 연결과 다르다
+  최단 경로(15걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-inflight → resF-U → order->2 → decide-mismatch → human-W0 → claimF → sendF-S → landF → resF-S
+위반: P-1: 자동 쓰기가 FHIR 대상을 다른 생존 환자로 바꿨다
+  최단 경로(18걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-inflight → resF-U → order->2 → decide-mismatch → human-Y2 → claimA → sendA-ensure-S → resA-S → claimF → sendF-S → resF-S → landF
+elapsed=245s
+### new --oc=1 --rs=1 --hm=1 --dl=1 --infl=1 --fu=1 --mut=noreproc
+mut=noreproc
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=1 infl=1 fu=1) states=9000001 (상한에서 멈춤)
+위반: P-5: 연결·등록 대기·등록됨인데 결정의 판이 오더의 판과 다르다
+  최단 경로(7걸음): arrive0-h1 → decide-link → claimA → sendA-F → resA-F-DL → order->2 → reprocess
+elapsed=253s
+### new --oc=1 --rs=1 --hm=1 --dl=1 --infl=1 --fu=1 --mut=noqprec
+mut=noqprec
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=1 infl=1 fu=1) states=9000000 (상한에서 멈춤)
+위반: P-2: 확정된 FHIR 연결을 바꿀 수 있는 요청이 남아 있다
+  최단 경로(9걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-inflight → resF-U → queryF
+elapsed=246s
+### new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1 --mut=nodid
+mut=nodid
+mode=new merge=False bounds(oc=2 rs=0 hm=2 dl=0 infl=1 fu=1) states=6014831 (전수)
+위반 없음
+elapsed=163s
+ALL-DONE

@@ -1,0 +1,133 @@
+# Salus TUI Architecture and `term::*` API Specification (ADR-011)
+
+> **Language**: **English** | [한국어](tui-architecture.ko.md)
+
+> Before embarking on the GUI foundation ([08 §8.14](08-roadmap.md#814-gui-support-plan)), this document defines a **deterministic UI model (Display List)** and a **Zero-SOUP terminal runtime (`term::*`)** as a bridge between the v1 reconciliation CLI (`med.ops`) and the long-term GUI.
+
+## 1. Purpose and Design Scope
+
+[08 §8.14](08-roadmap.md#814-gui-support-plan) specifies that v1 product UIs are built outside Salus, while operator interfaces provided directly by Salus (the `med.ops` reconciliation CLI) must adhere to IEC 62304, IEC 62366-1, and PHI display policies. Meanwhile, the long-term GUI foundation requires managing SOUP scope, IME/accessibility/HiDPI, and recording/replaying deterministic Display Lists and input event streams.
+
+The TUI (Terminal User Interface) is the minimal precursor stage between these two:
+
+1. **Zero-SOUP**: Built exclusively with OS native APIs (POSIX `termios`, `poll`, `ioctl(TIOCGWINSZ)`, Windows Console API) and ANSI/VT100 escape sequences, without external terminal libraries such as `ncurses`.
+2. **Deterministic 3-Engine Verification**: Separates UI state transitions and frame rendering (`State -> Bytes`) into pure Salus modules so byte-for-byte equivalence across AST, MIR, and LLVM native can be verified with `salus verify`.
+3. **Linear-Ownership Safe Recovery**: Treats the terminal handle (`Terminal`) as a linear resource identical to `TcpListener`, `TcpStream`, and `Bytes`, guaranteeing raw-mode exit, alternate-screen leave, and cursor restoration even on panic or unwind.
+4. **Early Validation of Medical UI Safety Rules**: Validates `Phi<T>` display boundaries, side-by-side identifier comparison, confirmation steps, idle session lock, and Hangul display-width calculation before GUI work begins.
+
+## 2. Two-Layer Architecture
+
+The Salus TUI strictly separates the **deterministic UI model layer** from the **thin terminal backend layer**.
+
+```text
++-------------------------------------------------------------------+
+| 1. 결정적 UI 모델 계층 (Pure Salus — AST / MIR / Native 3엔진 검증) |
+|    - AppState + UiEvent -> AppState   (순수 상태 전이)             |
+|    - render_frame(&AppState, cols, rows, &mut Bytes)              |
+|    - Phi<T> 마스킹/표시 정책, 경보 우선순위, 유휴 잠금 판정         |
++-------------------------------+-----------------------------------+
+                                | 정규화된 UiEvent (i32) / 프레임 Bytes
++-------------------------------v-----------------------------------+
+| 2. 얇은 터미널 백엔드 계층 (salus::live_io — term::* / 실 TTY 실행) |
+|    - Terminal 선형 리소스 (RAII raw mode + 대체 화면 + 커서 복원)   |
+|    - term::read_event (poll 기반 타임아웃 키/리사이즈 수신)         |
+|    - term::write (개행 없는 ANSI 프레임 버퍼 출력 및 flush)         |
++-------------------------------------------------------------------+
+```
+
+Under this separation:
+
+- The **model layer** is covered by 3-engine equivalence verification via `salus verify` and `tests/prototype/test_examples.py`.
+- The **terminal backend entry point** is managed under the `network` role (automated static checking and formatting, with dedicated smoke tests for real TTY execution), just like the real-socket entry points in `examples/dicom/` and `examples/mllp_bridge/`.
+
+## 3. Staged Composition: Tier 0 vs Tier 1
+
+### 3.1 Tier 0 — Line-Driven TUI Runnable Immediately on the Current Compiler
+
+Even on the current prototype compiler, ANSI/VT100 escape strings (`ESC[...]`) can be constructed with `bytes::push(buf, 27)` and `bytes::to_text(buf)`, printed via `io::println`, and driven by command-line input via `io::read_line()`.
+
+- **What is possible**: Deterministic 2D frame/row buffer generation, ANSI SGR colors and emphasis, `med.ops` side-by-side identifier comparison screens, ICU multi-bed dashboards, and a 4-panel imaging viewer state model (LPS crosshair, Window/Level, patient context masking).
+- **Limitations**: Immediate single-key input without Enter, live window-size queries (`TIOCGWINSZ`), and partial updates without newlines require Tier 1.
+
+### 3.2 Tier 1 — Interactive TUI Built on Minimal `salus::live_io` Extension (`term::*`)
+
+Adds 1 linear resource (`Terminal`) and 7 built-in operations to `salus::live_io::Op` and `Kind` in `compiler/prototype/live_io.hpp`. Because it shares the `live_io` layer, it connects with a consistent ABI across all three executors: AST (`engine.cpp`), MIR (`mir_vm.cpp`), and LLVM native (`mir_llvm.cpp` + `native_live_io.cpp`).
+
+## 4. `term::*` Built-in API Specification
+
+### 4.1 Types and Linear Ownership Rules
+
+- **`Terminal`**: A linearly owned (move-only) opaque resource type (`live_io::Kind::Terminal`), identical in ownership semantics to `TcpListener`, `TcpStream`, and `Bytes`.
+- Borrowed into functions as `&mut Terminal` and consumed on exit via `term::close(term)`.
+- Even if a panic, early return, or unwind occurs before an explicit `term::close` call, the C++ destructor (`~TerminalResource()`) restores the terminal state.
+
+### 4.2 Operations
+
+| Function Signature | `live_io::Op` | Blocking | Behavior and Return Value |
+|---|---|---|---|
+| `term::is_tty() -> i32` | `TermIsTty` | No | Returns `1` if both `stdin` and `stdout` are interactive TTYs; `0` if piped or redirected. |
+| `term::open() -> Terminal` | `TermOpen` | No | Saves the current `termios`, enters raw mode, enables the alternate screen (`\x1b[?1049h`), hides the cursor (`\x1b[?25l`), and registers the `SIGWINCH` flag. Runtime error if not a TTY. |
+| `term::close(t: Terminal)` | `TermClose` | No | Restores the cursor (`\x1b[?25h`), returns to the main screen (`\x1b[?1049l`), restores saved `termios`, and releases the resource. |
+| `term::cols(t: &mut Terminal) -> i32` | `TermCols` | No | Current terminal width in columns (`1..=1000`). Defaults to `80` if the query fails. |
+| `term::rows(t: &mut Terminal) -> i32` | `TermRows` | No | Current terminal height in rows (`1..=500`). Defaults to `24` if the query fails. |
+| `term::write(t: &mut Terminal, buf: &mut Bytes) -> i32` | `TermWrite` | Yes (`may_block`) | Writes the bytes in `buf` to `stdout` without a trailing newline and flushes immediately. Returns bytes written, or a negative error code on failure. |
+| `term::read_event(t: &mut Terminal, timeout_ms: i32) -> i32` | `TermReadEvent` | Yes (`may_block`) | Waits via `poll` for up to `timeout_ms` milliseconds for input or resize and returns a normalized event code (`i32`). |
+
+### 4.3 `term::read_event` Normalized Event Codes
+
+A single `i32` return value absorbs platform-specific escape-sequence differences, keeping `match` branches in the UI model layer simple and deterministic.
+
+| Code Range / Value | Meaning | Notes |
+|---|---|---|
+| `-1` | EOF or fatal read error | Loop termination signal |
+| `0` | Timeout (`timeout_ms` elapsed) | Used for periodic refresh and idle-timer checks |
+| `32..=126` | Printable ASCII character | e.g., `113` = `'q'`, `106` = `'j'`, `107` = `'k'` |
+| `1001` | Enter (`\r` / `\n`) | Confirm / select |
+| `1002` | Escape (`0x1B` alone) | Cancel / previous screen |
+| `1003` | Tab (`0x09`) | Move panel/field focus |
+| `1004` | Backspace (`0x7F` / `0x08`) | Delete input |
+| `1010` / `1011` / `1012` / `1013` | Arrow keys Up / Down / Left / Right | Decoded from `ESC[A`–`ESC[D` |
+| `1020` / `1021` | PageUp / PageDown | `ESC[5~`, `ESC[6~` |
+| `1099` | Ctrl-C (`0x03`) | Safe graceful exit request |
+| `2000` | Terminal window resized (`SIGWINCH`) | Re-query `term::cols`/`term::rows` afterward |
+
+### 4.4 Terminal Restoration and Crash-Safety Contract
+
+1. **Mandatory Alternate Screen**: `term::open()` always enters the alternate screen (`\x1b[?1049h`) so the original shell screen is preserved on exit and main scrollback pollution is minimized.
+2. **Dual Restoration Path**: Both normal exit (`term::close`) and exception/panic unwind (`~TerminalResource`) execute the same idempotent `restore()` path.
+3. **Signal Safety**: On `SIGINT` or `SIGTERM`, an async-signal-safe flag is set so `read_event` immediately returns `1099` (exit request), or saved `termios` is restored right before abnormal termination.
+4. **Record/Replay Compatibility**: Initially, direct `term::*` calls are rejected under `--record`/`--replay` (`salus_live_task_options`), matching existing `live_io` binary I/O; later, `read_event` sequences will be wired into the external input event stream slot of `.salrec` ([04 §4.4](04-dual-execution.md#445-record-and-replay)) to extend deterministic UI replay.
+
+## 5. Medical Safety, PHI, and Usability Boundaries
+
+The `med.ops` reconciliation CLI rules in [08 §8.14](08-roadmap.md#814-gui-support-plan) apply directly to the TUI design:
+
+1. **PHI Display Boundary**: Screen rendering functions accept `Phi<T>` (or explicitly de-identified/masked summary types) rather than plain text, and audit logs (`trace::audit`) and status bars record only surrogate keys (Accession/Study surrogate IDs).
+2. **Idle Session Lock**: Accumulates timeout (`0`) ticks from `term::read_event`; once idle time exceeds the threshold, immediately clears the entire screen (`\x1b[2J\x1b[H`) and displays only a lock banner.
+3. **Hazardous-Task Confirmation**: Clinically impactful operations such as order assignment, release, and correction display identifiers side by side, require an explicit confirmation step, and forbid wildcard bulk release.
+4. **UTF-8 and Hangul Display Width**: Because `text::byte_len()` returns UTF-8 byte length (1 Hangul character = 3 bytes), border and column alignment uses a dedicated display-width helper in the UI utility module that distinguishes ASCII (1 column) from CJK (2 columns).
+5. **No Color-Only Reliance**: Alarm severities (CRITICAL/WARN/NORMAL) always output text tags (`[CRIT]`, `[WARN]`, `[OK]`) alongside ANSI colors.
+
+## 6. Phased Implementation Roadmap
+
+| Phase | Scope of Work | Verification Criteria |
+|---|---|---|
+| **Phase 1 (Tier 0)** | Write 3 pure-Salus + ANSI frame-buffer TUI examples without compiler changes (`med_ops_tui`, `icu_dashboard_tui`, `viewer_state_tui`) | `salus verify`, `test_examples.py` 3-engine equivalence, `doccheck --syntax` |
+| **Phase 2 (Tier 1 Runtime)** | Add the 7 `term::*` operations and the `Terminal` linear resource to `compiler/prototype/live_io.{hpp,cpp}`, `engine.cpp`, `mir_vm.cpp`, `mir_llvm.cpp`, `native_live_io.cpp` | AST/MIR/native unit and contract tests, terminal restoration verification on panic |
+| **Phase 3 (Interactive TUI)** | Add `term::*`-based full-screen interactive TUI samples (`med_ops_tui` extension, real-time monitoring dashboard) and TTY smoke tests | `salus verify` + virtual PTY (`pty.openpty`) integration tests |
+
+## 7. Full-Screen Fixed-Layout TUI Screenshots
+
+These full-screen TUI screenshots were captured from an actual virtual terminal (`80x24` PTY) updated in place on single-key input using `term::open()` (alternate screen + raw mode) and `term::write()` (`\x1b[H` in-place redraw).
+
+### 7.1 `med.ops` Quarantined Imaging & Alarm Reconciliation TUI ([examples/med_ops_tui](../examples/med_ops_tui/README.md))
+
+![med_ops_tui full-screen TUI screenshot](images/tui/med_ops_tui.svg)
+
+### 7.2 ICU Multi-Bed Vital Monitor TUI ([examples/icu_dashboard_tui](../examples/icu_dashboard_tui/README.md))
+
+![icu_dashboard_tui full-screen TUI screenshot](images/tui/icu_dashboard_tui.svg)
+
+### 7.3 4-Panel Imaging Viewer Deterministic State Model TUI ([examples/viewer_state_tui](../examples/viewer_state_tui/README.md))
+
+![viewer_state_tui full-screen TUI screenshot](images/tui/viewer_state_tui.svg)

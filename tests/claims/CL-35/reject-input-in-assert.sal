@@ -1,0 +1,13 @@
+module cl35_reject_input_in_assert;
+// claim: CL-35
+// rule: 입력을 읽는 것도 부작용이다(읽기 위치가 바뀌어 평가 횟수에 따라 결과가 달라진다). assert의 조건식에서 입력을 읽는 함수를 부르면 거부한다. 출력 계열만 막는 검사와 assert에 순수성 검사를 달지 않은 결함을 가려낸다
+
+fn exhausted() -> bool {
+    let line = io::read_line();
+    line == ""
+}
+
+fn main() {
+    assert(exhausted()); // reject: E_TYPE
+    io::println("done");
+}

@@ -1,0 +1,16 @@
+module std.net.tls;
+
+export struct ServerConfig {
+    export fn builder() -> Builder { ... }
+}
+
+export struct ClientAuth {
+    export fn Required(ca: str) -> ClientAuth { ... }
+}
+
+export struct Builder {
+    export fn cert_chain_file(self, path: str) -> Result<Builder> { ... }
+    export fn private_key_file(self, path: str) -> Result<Builder> { ... }
+    export fn client_auth(self, mode: ClientAuth) -> Builder { ... }
+    export fn build(self) -> Result<ServerConfig> { ... }
+}

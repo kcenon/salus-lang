@@ -1,0 +1,18 @@
+fn kernel(x: i32) -> i32 { x }
+
+async fn publish(first: i32, last: i32) {
+    task::scope(async |s| {
+        var n: i32 = 0;
+        for id in first..=last {
+            if id == last {
+                s.spawn_parallel(kernel(id), task::Priority::High);
+            } else {
+                s.spawn_parallel(kernel(id), task::Priority::Low);
+            }
+            n += 1;
+        }
+        for i in 0..n {
+            io::println(s.join_next().await);
+        }
+    }).await;
+}

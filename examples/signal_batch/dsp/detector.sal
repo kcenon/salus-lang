@@ -1,0 +1,29 @@
+// 보정된 생체신호 진폭에 따라 채널 이상 등급(정상/주의/위험)을 판정하는 모듈이다.
+module dsp.detector;
+
+// 피크-투-피크 진폭(pp)과 기준선 보정값(offset)을 합산해 심각도 코드를 반환한다.
+//   0 = NORMAL (< 400 uV), 1 = WARN (400..799 uV), 2 = CRITICAL (>= 800 uV 또는 포화 이상)
+#[req("REQ-SIG-002")]
+#[risk_control("RC-SIG-CRIT-THRESHOLD", hazard = "HAZ-SIG-MISSED-ARRHYTHMIA")]
+export fn classify_amplitude(pp: i32, offset: i32) -> i32 {
+    let adjusted = pp + offset;
+    if adjusted >= 800 {
+        2
+    } else if adjusted >= 400 {
+        1
+    } else {
+        0
+    }
+}
+
+// 심각도 코드를 사람이 읽을 수 있는 문자열 태그로 변환한다.
+#[req("REQ-SIG-002")]
+export fn severity_label(level: i32) -> str {
+    if level == 2 {
+        "CRITICAL"
+    } else if level == 1 {
+        "WARN"
+    } else {
+        "NORMAL"
+    }
+}

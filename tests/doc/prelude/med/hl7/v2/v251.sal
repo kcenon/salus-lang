@@ -1,0 +1,5 @@
+module med.hl7.v2.v251;
+
+// §5.2에 나타난 v2.5.1 메시지 분기와 그 페이로드의 명목 타입이다.
+export struct AdtA01;
+export enum Message { AdtA01(AdtA01) }

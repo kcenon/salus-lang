@@ -1,0 +1,383 @@
+module salus.http;
+
+extern "C" {
+    fn salus_rt_http_request(
+        method: str,
+        host: str,
+        port: i32,
+        path: str,
+        content_type: str,
+        body: str,
+        timeout_ms: i32
+    ) -> i32;
+    fn salus_rt_https_request(
+        method: str,
+        host: str,
+        port: i32,
+        path: str,
+        content_type: str,
+        body: str,
+        ca_pem: str,
+        client_cert_pem: str,
+        client_key_pem: str,
+        timeout_ms: i32
+    ) -> i32;
+    fn salus_rt_http_response_status(resp_handle: i32) -> i32;
+    fn salus_rt_http_response_body(resp_handle: i32) -> str;
+    fn salus_rt_http_response_close(resp_handle: i32) -> i32;
+    fn salus_rt_http_send_response(
+        tls_stream_handle: i32,
+        status_code: i32,
+        content_type: str,
+        body: str,
+        timeout_ms: i32
+    ) -> i32;
+}
+
+export fn request(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    body: str,
+    timeout_ms: i32
+) -> i32 {
+    #[safety("salus_rt_http_request enforces CL-09 timeout and returns opaque response handle")]
+    unsafe {
+        salus_rt_http_request(method, host, port, path, content_type, body, timeout_ms)
+    }
+}
+
+export fn https_request(
+    method: str,
+    host: str,
+    port: i32,
+    path: str,
+    content_type: str,
+    body: str,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    timeout_ms: i32
+) -> i32 {
+    #[safety("salus_rt_https_request enforces TLS 1.3 peer verification and CL-09 timeout")]
+    unsafe {
+        salus_rt_https_request(
+            method, host, port, path, content_type, body,
+            ca_pem, client_cert_pem, client_key_pem, timeout_ms
+        )
+    }
+}
+
+export fn response_status(resp_handle: i32) -> i32 {
+    #[safety("salus_rt_http_response_status validates handle before returning HTTP status")]
+    unsafe {
+        salus_rt_http_response_status(resp_handle)
+    }
+}
+
+export fn response_body(resp_handle: i32) -> str {
+    #[safety("salus_rt_http_response_body returns null-terminated body owned by handle slot")]
+    unsafe {
+        salus_rt_http_response_body(resp_handle)
+    }
+}
+
+export fn response_close(resp_handle: i32) -> i32 {
+    #[safety("salus_rt_http_response_close frees response buffer and handle slot")]
+    unsafe {
+        salus_rt_http_response_close(resp_handle)
+    }
+}
+
+export fn send_tls_response(
+    tls_stream_handle: i32,
+    status_code: i32,
+    content_type: str,
+    body: str,
+    timeout_ms: i32
+) -> i32 {
+    #[safety("salus_rt_http_send_response formats HTTP/1.1 response with CL-09 timeout")]
+    unsafe {
+        salus_rt_http_send_response(tls_stream_handle, status_code, content_type, body, timeout_ms)
+    }
+}
+
+/// Extracts the HTTP method (e.g. `"GET"`, `"POST"`) from a raw HTTP/1.1 request.
+export fn parse_method(raw_request: str) -> str {
+    let sp = text::index_of(raw_request, " ");
+    if sp <= 0 {
+        return "";
+    }
+    return text::slice(raw_request, 0, sp);
+}
+
+/// Extracts the request target path (e.g. `"/fhir/Patient/1"`) from a raw HTTP/1.1 request.
+export fn parse_path(raw_request: str) -> str {
+    let sp1 = text::index_of(raw_request, " ");
+    if sp1 < 0 {
+        return "";
+    }
+    let rest = text::slice(raw_request, sp1 + 1, text::byte_len(raw_request));
+    let sp2 = text::index_of(rest, " ");
+    if sp2 <= 0 {
+        return "";
+    }
+    return text::slice(rest, 0, sp2);
+}
+
+fn ascii_lower_byte(b: i32) -> i32 {
+    if b >= 65 && b <= 90 {
+        return b + 32;
+    }
+    return b;
+}
+
+fn starts_with_ignore_ascii_case(s: str, prefix: str) -> bool {
+    let sn = text::byte_len(s);
+    let pn = text::byte_len(prefix);
+    if pn > sn {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < pn {
+        if ascii_lower_byte(text::byte_at(s, i)) != ascii_lower_byte(text::byte_at(prefix, i)) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Extracts the trimmed value of `header_name` (case-insensitive per RFC 9110) from a raw HTTP/1.1 request.
+/// Requires a complete header block terminated by `\r\n\r\n` (or `\n\n`); returns `""` if missing.
+export fn parse_header(raw_request: str, header_name: str) -> str {
+    let prefix = f"{header_name}:";
+    let plen = text::byte_len(prefix);
+    let crlf = text::index_of(raw_request, "\r\n\r\n");
+    let lf = text::index_of(raw_request, "\n\n");
+    let sep = if crlf >= 0 && lf >= 0 {
+        if crlf < lf { crlf } else { lf }
+    } else if crlf >= 0 {
+        crlf
+    } else {
+        lf
+    };
+    if sep < 0 {
+        return "";
+    }
+    let head = text::slice(raw_request, 0, sep);
+    let count = text::field_count(head, "\n");
+    var i: i32 = 1;
+    while i < count {
+        let line = text::trim(text::field(head, "\n", i));
+        if starts_with_ignore_ascii_case(line, prefix) {
+            return text::trim(text::slice(line, plen, text::byte_len(line)));
+        }
+        i += 1;
+    }
+    return "";
+}
+
+/// Extracts the body payload after the earliest `\r\n\r\n` or `\n\n` boundary from a raw HTTP/1.1 message.
+export fn parse_body(raw_request: str) -> str {
+    let n = text::byte_len(raw_request);
+    let crlf = text::index_of(raw_request, "\r\n\r\n");
+    let lf = text::index_of(raw_request, "\n\n");
+    if crlf >= 0 && (lf < 0 || crlf < lf) {
+        return text::slice(raw_request, crlf + 4, n);
+    }
+    if lf >= 0 {
+        return text::slice(raw_request, lf + 2, n);
+    }
+    return "";
+}
+
+fn parse_dec_nonneg(s: str) -> i32 {
+    let n = text::byte_len(s);
+    if n == 0 {
+        return -1;
+    }
+    var acc: i32 = 0;
+    var i: i32 = 0;
+    while i < n {
+        let ch = text::byte_at(s, i);
+        if ch < 48 || ch > 57 {
+            return -1;
+        }
+        if acc > 200000000 {
+            return -1;
+        }
+        acc = acc * 10 + (ch - 48);
+        i += 1;
+    }
+    return acc;
+}
+
+fn parse_hex_nonneg(s: str) -> i32 {
+    let n = text::byte_len(s);
+    if n == 0 {
+        return -1;
+    }
+    var acc: i32 = 0;
+    var i: i32 = 0;
+    while i < n {
+        let ch = text::byte_at(s, i);
+        var d: i32 = -1;
+        if ch >= 48 && ch <= 57 {
+            d = ch - 48;
+        } else if ch >= 65 && ch <= 70 {
+            d = ch - 55;
+        } else if ch >= 97 && ch <= 102 {
+            d = ch - 87;
+        } else {
+            return -1;
+        }
+        if acc > 10000000 {
+            return -1;
+        }
+        acc = acc * 16 + d;
+        i += 1;
+    }
+    return acc;
+}
+
+export enum HttpFrameError {
+    Smuggling,
+    UnsupportedEncoding,
+    InvalidContentLength,
+    TruncatedBody,
+    InvalidChunk,
+}
+
+fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
+    let total = text::byte_len(raw_body);
+    var pos: i32 = 0;
+    var out = "";
+    while pos < total {
+        let rest = text::slice(raw_body, pos, total);
+        let eol = text::index_of(rest, "\r\n");
+        if eol < 0 {
+            return Err(HttpFrameError::InvalidChunk);
+        }
+        let size_line_raw = text::slice(rest, 0, eol);
+        let semi = text::index_of(size_line_raw, ";");
+        let size_tok = text::trim(if semi >= 0 { text::slice(size_line_raw, 0, semi) } else { size_line_raw });
+        let chunk_sz = parse_hex_nonneg(size_tok);
+        if chunk_sz < 0 {
+            return Err(HttpFrameError::InvalidChunk);
+        }
+        pos = pos + eol + 2;
+        if chunk_sz == 0 {
+            if pos + 2 > total {
+                return Err(HttpFrameError::TruncatedBody);
+            }
+            if text::byte_at(raw_body, pos) == 13 && text::byte_at(raw_body, pos + 1) == 10 {
+                return Ok(out);
+            }
+            let trailer = text::slice(raw_body, pos, total);
+            if text::index_of(trailer, "\r\n\r\n") < 0 {
+                return Err(HttpFrameError::TruncatedBody);
+            }
+            return Ok(out);
+        }
+        if pos + chunk_sz + 2 > total {
+            return Err(HttpFrameError::TruncatedBody);
+        }
+        let chunk_data = text::slice(raw_body, pos, pos + chunk_sz);
+        if text::byte_at(raw_body, pos + chunk_sz) != 13 || text::byte_at(raw_body, pos + chunk_sz + 1) != 10 {
+            return Err(HttpFrameError::InvalidChunk);
+        }
+        out = f"{out}{chunk_data}";
+        pos = pos + chunk_sz + 2;
+    }
+    return Err(HttpFrameError::TruncatedBody);
+}
+
+/// Parses and validates an HTTP/1.1 request body honoring `Content-Length` and
+/// `Transfer-Encoding: chunked`, while rejecting CL+TE, duplicate CL/TE,
+/// whitespace before header colon, and obs-fold request smuggling.
+export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
+    let crlf = text::index_of(raw_request, "\r\n\r\n");
+    let lf = text::index_of(raw_request, "\n\n");
+    let sep = if crlf >= 0 && lf >= 0 {
+        if crlf < lf { crlf } else { lf }
+    } else if crlf >= 0 {
+        crlf
+    } else {
+        lf
+    };
+    if sep < 0 {
+        return Err(HttpFrameError::Smuggling);
+    }
+    let head = text::slice(raw_request, 0, sep);
+    let count = text::field_count(head, "\n");
+    var cl_count: i32 = 0;
+    var te_count: i32 = 0;
+    var cl_val = "";
+    var te_val = "";
+    var i: i32 = 1;
+    while i < count {
+        let raw_line = text::field(head, "\n", i);
+        let rlen = text::byte_len(raw_line);
+        if rlen > 0 {
+            let first_ch = text::byte_at(raw_line, 0);
+            if first_ch == 32 || first_ch == 9 {
+                return Err(HttpFrameError::Smuggling);
+            }
+        }
+        let line = text::trim(raw_line);
+        if text::byte_len(line) > 0 {
+            let colon = text::index_of(line, ":");
+            if colon <= 0 {
+                return Err(HttpFrameError::Smuggling);
+            }
+            let name = text::slice(line, 0, colon);
+            if text::contains(name, " ") || text::contains(name, "\t") {
+                return Err(HttpFrameError::Smuggling);
+            }
+            let val = text::trim(text::slice(line, colon + 1, text::byte_len(line)));
+            if starts_with_ignore_ascii_case(name, "content-length") && text::byte_len(name) == 14 {
+                cl_count += 1;
+                cl_val = val;
+            } else if starts_with_ignore_ascii_case(name, "transfer-encoding") && text::byte_len(name) == 17 {
+                te_count += 1;
+                te_val = val;
+            }
+        }
+        i += 1;
+    }
+    if cl_count > 1 || te_count > 1 || (cl_count > 0 && te_count > 0) {
+        return Err(HttpFrameError::Smuggling);
+    }
+    let raw_body = parse_body(raw_request);
+    if te_count == 1 {
+        if !starts_with_ignore_ascii_case(te_val, "chunked") || text::byte_len(te_val) != 7 {
+            return Err(HttpFrameError::UnsupportedEncoding);
+        }
+        return decode_chunked_str(raw_body);
+    }
+    if cl_count == 1 {
+        let expected = parse_dec_nonneg(cl_val);
+        if expected < 0 {
+            return Err(HttpFrameError::InvalidContentLength);
+        }
+        if text::byte_len(raw_body) < expected {
+            return Err(HttpFrameError::TruncatedBody);
+        }
+        return Ok(text::slice(raw_body, 0, expected));
+    }
+    return Ok(raw_body);
+}
+
+/// Formats a complete HTTP/1.1 response with `Content-Type`, `Content-Length`, and `Connection: close`.
+/// Returns `""` if `reason` or `content_type` contains CR/LF (prevents HTTP response splitting).
+export fn format_response(status_code: i32, reason: str, content_type: str, body: str) -> str {
+    if text::contains(reason, "\r") || text::contains(reason, "\n") ||
+       text::contains(content_type, "\r") || text::contains(content_type, "\n") {
+        return "";
+    }
+    let clen = text::byte_len(body);
+    return f"HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {clen}\r\nConnection: close\r\n\r\n{body}";
+}

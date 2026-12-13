@@ -1,0 +1,16 @@
+// claim: CL-07
+// rule: Sync 구조체의 공유 참조라도 네이티브 워커(spawn_parallel) 경계로 빌려 넘기면 1차 대여 규칙(E_BORROW)으로 거부한다.
+module cl07_reject_shared_struct_ref;
+
+struct Config {
+    limit: i32;
+}
+
+fn read_limit(cfg: &Config) -> i32 { cfg.limit }
+
+async fn main() {
+    let cfg = Config { limit: 50 };
+    task::scope(async |s| {
+        s.spawn_parallel(read_limit(&cfg)); // reject: E_BORROW
+    }).await;
+}

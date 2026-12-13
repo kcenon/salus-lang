@@ -1,0 +1,20 @@
+module p0.optional_chain;
+
+struct Payload { values: [i32; 1]; }
+struct Packet { payload: Payload; }
+
+fn index(allowed: bool) -> i32 {
+    assert(allowed);
+    0
+}
+
+fn read(packet: Packet?, allowed: bool) -> i32? {
+    packet?.payload.values[index(allowed)]
+}
+
+fn main() {
+    assert(read(None, false) == None); // 수신 값이 없으면 첨자 식도 건너뛰어야 한다. 평가된다면 index의 단언이 실패한다.
+    let packet = Packet { payload: Payload { values: [7] } };
+    let result = read(Some(packet), true);
+    assert(result == Some(7));
+}

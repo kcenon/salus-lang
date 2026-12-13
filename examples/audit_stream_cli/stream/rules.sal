@@ -1,0 +1,53 @@
+// 파싱된 감사 이벤트의 심각도와 조치(Action)를 판정하는 규칙 엔진 모듈이다.
+module stream.rules;
+
+import stream.parser;
+
+// 이벤트 분류 결과다.
+export enum Action {
+    Escalate, // 치명적 알람 또는 보안 접근 거부 -> 즉시 대응
+    Warn, // 주의 알람 -> 모니터링 대기열 기록
+    Archive, // 정상 정보 이벤트 -> 감사 보관
+    Reject, // 형식 오류 또는 미등록 코드 -> 격리
+}
+
+// 이벤트를 분석해 대응 조치를 결정한다.
+// 치명적 알람(ALARM + CRIT)과 접근 거부(ACCESS + DENY)는 반드시 Escalate로 분류한다.
+#[req("REQ-AUD-002")]
+#[risk_control("RC-AUD-CRIT-ESCALATE", hazard = "HAZ-AUD-MISSED-ALARM")]
+export fn classify(ev: &parser::AuditEvent) -> Action {
+    if !ev.valid {
+        return Action::Reject;
+    }
+    match ev.kind {
+        "ALARM" => match ev.severity {
+            "CRIT" => Action::Escalate,
+            "WARN" => Action::Warn,
+            "INFO" => Action::Archive,
+            _ => Action::Reject,
+        },
+        "ACCESS" => match ev.severity {
+            "DENY" => Action::Escalate,
+            "INFO" => Action::Archive,
+            _ => Action::Reject,
+        },
+        "DOSE" => match ev.severity {
+            "OVERRUN" => Action::Escalate,
+            "WARN" => Action::Warn,
+            "OK" => Action::Archive,
+            _ => Action::Reject,
+        },
+        _ => Action::Reject,
+    }
+}
+
+// Action 열거형을 표준 출력/감사 로그용 문자열 태그로 변환한다.
+#[req("REQ-AUD-002")]
+export fn action_label(act: Action) -> str {
+    match act {
+        Action::Escalate => "ESCALATE",
+        Action::Warn => "WARN",
+        Action::Archive => "ARCHIVE",
+        Action::Reject => "REJECT",
+    }
+}

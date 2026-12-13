@@ -1,0 +1,21 @@
+{
+  "trial": "latency-for-2",
+  "brief": "module-line",
+  "model": "claude-opus-5-5",
+  "cli": "2.1.327 (Claude Code)",
+  "turns": 1,
+  "elapsed_ms": 6609,
+  "duration_ms": 5873,
+  "tokens": {
+    "inputTokens": 2,
+    "cacheCreationInputTokens": 368,
+    "cacheReadInputTokens": 803,
+    "outputTokens": 89,
+    "thinkingTokens": 0
+  },
+  "usage_cost_usd": 0.0048926,
+  "cost_basis": "list",
+  "prompt_sha256": "4e43d4f4b69b02da8e1b546828730ce144b68288f95192c7f4c239fb771de5d7",
+  "protocol_sha256": "1e65ebd25a051116455abe723f7e990d93b1a102b62a8cfce4b550f1193d2f1f",
+  "source_sha256": "d9372468ac3dcdecf0a713ad7fceccedcabe9f02fcc61c1ea74ad6c4f81b0e80"
+}

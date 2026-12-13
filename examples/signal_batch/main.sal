@@ -1,0 +1,71 @@
+// 멀티코어 병렬 CPU 워커 풀(s.spawn_parallel)과 협력 비동기 태스크(s.spawn)를 결합한
+// 다중 채널 생체신호(ECG/PPG) 배치 분석기 진입점이다.
+// 워커 배정은 우선순위(High -> Normal -> Low)를 따르되, s.join_next()는 항상 제출 순서대로 결과를 회수해
+// AST, MIR, 네이티브(--job-workers auto) 및 --explore-schedules 에서 동일한 결정적 결과를 보장한다.
+module signal_batch.main;
+
+import dsp.window;
+import dsp.detector;
+import dsp.summary;
+
+// 기준선 보정값(15 uV)을 가상 시각 2에 채널로 전달하는 협력 비동기 태스크다.
+async fn deliver_baseline(ch: Channel<i32>) {
+    time::sleep_until(2).await;
+    ch.send(15).await;
+}
+
+async fn main() {
+    let baseline = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(deliver_baseline(baseline));
+
+        // 낮은 우선순위(Low)부터 제출해 배정 순서(High 우선)와 회수 순서(제출 순)의 분리를 시연한다.
+        s.spawn_parallel(window::peak_to_peak([110, 140, 125, 130]), task::Priority::Low);
+        s.spawn_parallel(window::peak_to_peak([200, 650, 310, 240]), task::Priority::Normal);
+        s.spawn_parallel(window::peak_to_peak([100, 980, 150, 120]), task::Priority::High);
+
+        let offset = baseline.recv().await;
+        // s.join_next()는 워커 완료 순서와 무관하게 제출 순서(PPG -> Ward -> ICU)대로 회수한다.
+        let ppg_pp = s.join_next().await;
+        let ward_pp = s.join_next().await;
+        let icu_pp = s.join_next().await;
+
+        let line = summary::format_batch(ppg_pp, ward_pp, icu_pp, offset);
+        trace::audit(f"signal.batch.done {line}");
+        io::println(line);
+    }).await;
+}
+
+#[test]
+#[verifies("REQ-SIG-001")]
+fn computes_window_amplitude_and_variation() {
+    assert(window::peak_to_peak([100, 980, 150, 120]) == 880);
+    assert(window::peak_to_peak([50, 50, 50, 50]) == 0);
+    assert(window::total_variation([10, 30, 20, 50]) == 60);
+}
+
+#[test]
+#[verifies("REQ-SIG-002")]
+#[verifies("RC-SIG-CRIT-THRESHOLD")]
+fn classifies_normal_warn_and_critical_amplitudes() {
+    assert(detector::classify_amplitude(30, 15) == 0);
+    assert(detector::classify_amplitude(450, 15) == 1);
+    assert(detector::classify_amplitude(880, 15) == 2);
+    assert(detector::severity_label(2) == "CRITICAL");
+}
+
+#[test]
+#[verifies("REQ-SIG-003")]
+async fn collects_priority_jobs_deterministically_in_submission_order() {
+    task::scope(async |s| {
+        s.spawn_parallel(window::peak_to_peak([110, 140, 125, 130]), task::Priority::Low);
+        s.spawn_parallel(window::peak_to_peak([200, 650, 310, 240]), task::Priority::Normal);
+        s.spawn_parallel(window::peak_to_peak([100, 980, 150, 120]), task::Priority::High);
+
+        let first = s.join_next().await;
+        let second = s.join_next().await;
+        let third = s.join_next().await;
+        assert(first == 30 && second == 450 && third == 880);
+        assert(summary::format_batch(first, second, third, 15) == "batch ppg=30(NORMAL) ward=450(WARN) icu=880(CRITICAL) offset=15");
+    }).await;
+}

@@ -1,0 +1,8 @@
+module cl03_reject_area_plus_length;
+// claim: CL-03
+// rule: 길이의 곱(면적)과 길이는 지수가 달라 차원이 다르다
+
+fn main() {
+    let area = 2.0[m] * 2.0[m];
+    io::println(area + 1.0[m]); // reject: E_UNIT
+}

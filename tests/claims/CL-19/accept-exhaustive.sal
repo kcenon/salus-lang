@@ -1,0 +1,31 @@
+module cl19_accept_exhaustive;
+// claim: CL-19
+// rule: 모든 경우를 다룬 match는 허용한다. 와일드카드 없이 두 범위로 i32 전체를 덮거나 페이로드의 두 값을 모두 적어도 전수다. 값이 없는 경우는 ??로 처리한다
+// out: off
+// out: other
+// out: clear
+// out: other
+// out: 0
+// out: 7
+// out: 8
+// out: failed
+
+enum Event {
+    Idle,
+    Flag(bool),
+}
+
+fn find(code: i32) -> i32? {
+    if code == 1 { Some(7) } else { None }
+}
+
+fn main() {
+    io::println(match false { true => "on", false => "off" });
+    io::println(match 0 { -2147483648..0 => "negative", 0..=2147483647 => "other" });
+    io::println(match Event::Flag(false) { Event::Idle => "idle", Event::Flag(true) => "set", Event::Flag(false) => "clear" });
+    io::println(match "X" { "ACK" => "accepted", _ => "other" });
+    io::println(match find(2) { Some(n) => n, None => 0 });
+    io::println(find(1) ?? 0);
+    io::println(find(2) ?? 8);
+    io::println(match u8::try_from(300) { Ok(_) => "stored", Err(_) => "failed" });
+}

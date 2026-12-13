@@ -1,0 +1,46 @@
+# G4 Gate v1 Release Regulatory Readiness Package and End-to-End Completion Traceability Table (Issues #27, #28, #71~#73, #32)
+
+> **Language**: **English** | [한국어](g4-decision-package.ko.md)
+
+As of 2026-12-07 at commit `75098fd`, this document compiles all evidence and external review forms required for the P5 regulatory tooling, M5 corpus, v1 release evidence package, and G4 gate passage judgment. Final v1 release approval will be signed by `kcenon` upon completion of external RA review, penetration testing, and domain review.
+
+## 1. Safety Manual & Tool Qualification Kit (`#71`) and CVD, Patching & Support Procedures (`#72`)
+
+- **Safety Manual and Tool Qualification Kit (`#71`)**:
+  - Safety Manual: [docs/safety-manual.md](../safety-manual.md) (Class A/B applicability scope, TCB boundary, known limitations, residual use-risk handoff, product manufacturer responsibilities)
+  - Executable Tool Qualification Kit: `python3 -IB tools/qualification_kit.py` (`tests/prototype/test_qualification_kit.py`, batch verification of `#65`·`#106`·`#68`·`#66`·`#67`·`#27` against a sample Class B product and confirmation of non-release profile rejection)
+  - Reconciliation CLI use specification, task inspection results, and residual use-risk handoff (`usability/handoff.json`) noting that representative-user formative evaluation has not been performed ("not measured")
+- **CVD, Patching, Defect Notification & Support Period (`#72`, FD&C Act §524B alignment)**:
+  - Public policy and intake channel: [SECURITY.md](../../SECURITY.md) (48-hour initial acknowledgment, emergency patches for critical/high issues, regular quarterly patches, minimum 3-year security support for v1)
+  - All SOUP components in SBOM (`sbom.cdx.json`) include `support_status` and `eol_date` (`tools/salus_sbom_provenance.py`, `#67`)
+  - Mock defect intake, affected-version identification, notification, and patched-release verification drill completed: `python3 -IB tools/cvd_drill.py` (`CVD-DRILL-2026-001`, contract test `tests/prototype/test_cvd_drill.py`)
+
+## 2. External Review Package and Sign-Off Form (`#73`, G4 ①·③·④)
+
+| External Review Item | Submitted Artifacts (`evidence/`) | Pass Criterion (G4) | Verdict |
+|---|---|---|---|
+| External Regulatory Affairs (RA) review (G4 ①) | Safety Manual, Qualification Kit, `evidence-manifest.json`, `sbom.cdx.json` | 0 blocking findings on Class A/B SOUP or tool evidence | [ ] Pass / [ ] Remediate |
+| External penetration test (G4 ③) | `salus build --release` binaries, `med.ops` operator boundary API, HL7/DICOM receivers | 0 unresolved critical/high vulnerabilities | [ ] Pass / [ ] Remediate |
+| Domain reviewer approval (G4 ④) | A01 interface engine & imaging gateway acceptance evidence, M5 volume corpus (`#28`) | Full approval of v1 clinical functionality | [ ] Pass / [ ] Remediate |
+
+## 3. P1a ~ v1 End-to-End Completion Evidence Traceability Table (`#32`)
+
+| Phase / Gate | Key Issues | Completion Evidence Docs / Implementation Locations | Status (as of 2026-12-10 `develop`) |
+|---|---|---|---|
+| P1a | `#16`, `#100` | `docs/anomalies.md`, `docs/prereg/p1a-exit-evidence.md`, `linux-x86-64-g2.yml` (including `ANO-001` Linux Clang) | Technical evidence complete · awaiting `kcenon` closure & approval |
+| G1 | `#17`, `#36`, `#101` | `docs/prereg/g1-decision-package.md`, `tests/m1/test_track_m_reproducibility.py` | Decision & Track M reproducibility verified · awaiting `kcenon` judgment |
+| P1b | `#18`, `#37`, `#38`, `#39`, `#103` | 3-engine supervisor, `dev::` boundary, P1b acceptance bundle, `Gy`/`Sv`/`HU` kind tags | Implemented and verified |
+| P2·G2 | `#13` (closed), `#19` (closed), `#40`~`#43` | `review/g2-coverage/evidence/e6a359b-linux-x86-64/`, `tests/g2/test_g2_evidence_contract.py`, `g2-native-freeze.md` | **Linux x86-64 CI 16/16 · 24/24 · 398/398 complete** (`#13`, `#19` closed) |
+| P3·G3 | `#12` (closed), `#21` (closed), `#57` (closed), `#20`, `#23`, `#30`, `#44`~`#56`, `#104`, `#105` | `review/m2-equivalence/evidence/4b3ec05-linux-x86-64/`, `measure_ack.py`, `test_g3_defensive_fuzz.py`, `g3-security-dependency-review.md` | **Linux x86-64 CI 80/80 · 360/360 ACK · defensive fuzzing complete** (`#12`, `#21`, `#57` closed) · awaiting Hypothesis B effort tally (`#105`) and usability approval |
+| P3b·G3b | `#24` (closed), `#25` (closed), `#60` (closed), `#64` (closed), `#22`, `#26`, `#58`~`#63` | `review/m1-hu/evidence/5fd1439-linux-x86-64/`, `review/m4-gateway/`, `test_g3b_dicom_defensive_fuzz.py`, `g3b-security-review.md` | **Linux x86-64 HU 42/42 dual-path · M4 differential 8/8 · DICOM defensive fuzzing complete** (`#24`, `#25`, `#60`, `#64` closed) · awaiting external domain & usability approval |
+| P5·G4 | `#72` (closed), `#27`, `#28`, `#32`, `#65`~`#71`, `#73`, `#106` | `SECURITY.md`, `tools/cvd_drill.py`, `docs/safety-manual.md`, `tools/qualification_kit.py`, `salus_evidence.py`, this document | **CVD mock defect drill (`#72` closed), Safety Manual & Qualification Kit runs complete** · awaiting external RA (`#71`), pentest/domain approval (`#73`), and `kcenon` G4 sign-off |
+
+## 4. `kcenon` G4 Final Checklist
+
+- [ ] G4 ① Confirm 0 blocking items in external RA review (`docs/safety-manual.md`, `tools/qualification_kit.py`)
+- [x] G4 ② Finalize CVD, patching, and defect-notification procedures and complete mock defect drill (`SECURITY.md`, `tools/cvd_drill.py`, `#72`)
+- [ ] G4 ③ Confirm 0 critical/high findings in external penetration test (`#73`)
+- [ ] G4 ④ Obtain full v1 approval from domain reviewer (`#73`)
+- [ ] G4 ⑤ Pass field failure drill for sealed diagnostics (`#69`)
+- [x] G4 ⑥ Confirm `salus_evidence.py` rejects non-release profiles (`tools/qualification_kit.py`)
+- [ ] G4 ⑦ Complete long-term roadmap re-evaluation (Stage 9) and sign off on v1 release

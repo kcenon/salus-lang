@@ -1,0 +1,19 @@
+module cl08_reject_shadowed_binding;
+// claim: CL-08
+// rule: 안쪽 블록에서 같은 이름으로 다시 묶어 읽어도, 가려진 바깥의 Result는 읽히지 않았다. 이름이 아니라 바인딩마다 따져야 한다
+
+fn parse(raw: i32) -> Result<u8> {
+    let byte = u8::try_from(raw)?;
+    Ok(byte)
+}
+
+fn main() {
+    let outcome = parse(300); // reject: E_TYPE
+    {
+        let outcome = parse(1);
+        match outcome {
+            Ok(byte) => io::println(byte),
+            Err(_) => io::println("failed"),
+        }
+    }
+}

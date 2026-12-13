@@ -1,0 +1,13 @@
+module cl41_reject_private_payload_bound;
+// claim: CL-41
+// rule: 공개 열거형의 페이로드에 든 비공개 타입의 값을 패턴으로 꺼내면, 읽지 않아도 모듈 밖에 드러난 것이다
+
+import shop.stock;
+
+fn main() {
+    let count = match stock::boxed() {
+        stock::Item::Empty => 0,
+        stock::Item::Box(inner) => 7, // reject: E_MODULE_PRIVATE
+    };
+    io::println(count);
+}

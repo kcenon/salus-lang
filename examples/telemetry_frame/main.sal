@@ -1,0 +1,111 @@
+// 이진 생체신호 패킷 인코더·디코더 진입점:
+// 선형 소유 Bytes 버퍼로 11바이트 프레임을 인코딩·디코딩하고,
+// 체크섬 변조 거부 및 [i32; 4] 파형 창 통계를 실행·검증한다.
+module telemetry_frame;
+
+import wire.codec;
+import wire.packet;
+import wire.waveform;
+
+fn main() {
+    // 1) 정상 프레임 인코딩 및 디코딩 왕복
+    let frame = packet::SensorFrame {
+        sensor_id: 4102,
+        seq: 17,
+        sample_mv: 1240,
+        spo2_pct: 98,
+    };
+    let wire_buf = packet::encode_frame(frame);
+    let wire_len = bytes::len(wire_buf);
+    let csum = bytes::get(wire_buf, wire_len - 1);
+    io::println(f"encoded bytes={wire_len} checksum={csum}");
+
+    match packet::decode_frame(wire_buf) {
+        Ok(decoded) => io::println(
+            f"decoded sensor={decoded.sensor_id} seq={decoded.seq} mv={decoded.sample_mv} spo2={decoded.spo2_pct}"
+        ),
+        Err(err) => io::println(f"decode-error={packet::error_code(err)}"),
+    }
+
+    // 2) 체크섬 1바이트 변조 후 무결성 거부 확인
+    let corrupted = packet::tamper_checksum(wire_buf);
+    match packet::decode_frame(corrupted) {
+        Ok(_) => io::println("tampered=UNEXPECTED_OK"),
+        Err(err) => io::println(f"tampered={packet::error_code(err)}"),
+    }
+
+    // 선형 소유 버퍼를 명시적으로 해제한다.
+    bytes::drop(corrupted);
+    bytes::drop(wire_buf);
+
+    // 3) 4-샘플 파형 창([i32; 4]) 통계 계산
+    let window: [i32; 4] = [1180, 1240, 1410, 1210];
+    let amp = waveform::peak_to_peak(window);
+    let avg = waveform::mean_mv(window);
+    let sat = waveform::has_saturation(window);
+    io::println(f"waveform amp={amp} avg={avg} saturated={sat}");
+}
+
+// --- 단위 테스트: 요구사항 REQ-TF-* 및 위험 통제 RC-TF-* 검증 ---
+
+#[test]
+#[verifies("REQ-TF-ENCODE", "REQ-TF-DECODE")]
+fn frame_roundtrip_preserves_all_fields() {
+    let orig = packet::SensorFrame {
+        sensor_id: 512,
+        seq: 65530,
+        sample_mv: 2350,
+        spo2_pct: 99,
+    };
+    let buf = packet::encode_frame(orig);
+    let n = bytes::len(buf);
+    assert(n == 11);
+    let matched = match packet::decode_frame(buf) {
+        Ok(d) => d.sensor_id == 512 && d.seq == 65530 && d.sample_mv == 2350 && d.spo2_pct == 99,
+        Err(_) => false,
+    };
+    bytes::drop(buf);
+    assert(matched);
+}
+
+#[test]
+#[verifies("REQ-TF-CHECKSUM", "RC-TF-CHECKSUM")]
+fn tampered_checksum_and_short_frame_are_rejected() {
+    let orig = packet::SensorFrame {
+        sensor_id: 77,
+        seq: 1,
+        sample_mv: 900,
+        spo2_pct: 97,
+    };
+    let buf = packet::encode_frame(orig);
+    let bad = packet::tamper_checksum(buf);
+    let bad_code = match packet::decode_frame(bad) {
+        Ok(_) => "OK",
+        Err(e) => packet::error_code(e),
+    };
+    bytes::drop(bad);
+    bytes::drop(buf);
+    assert(bad_code == "BAD_CHECKSUM");
+
+    let tiny = bytes::new(3);
+    bytes::push(tiny, 83);
+    let short_code = match packet::decode_frame(tiny) {
+        Ok(_) => "OK",
+        Err(e) => packet::error_code(e),
+    };
+    bytes::drop(tiny);
+    assert(short_code == "TOO_SHORT");
+}
+
+#[test]
+#[verifies("REQ-TF-WAVEFORM")]
+fn waveform_window_computes_amplitude_mean_and_saturation() {
+    let normal: [i32; 4] = [1000, 1200, 1400, 1200];
+    assert(waveform::peak_to_peak(normal) == 400);
+    assert(waveform::mean_mv(normal) == 1200);
+    assert(!waveform::has_saturation(normal));
+
+    let clipped: [i32; 4] = [1200, 4600, 1300, 1100];
+    assert(waveform::peak_to_peak(clipped) == 3500);
+    assert(waveform::has_saturation(clipped));
+}

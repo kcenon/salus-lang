@@ -1,0 +1,37 @@
+// DICOM AE Title 검증 및 PACS 라우팅 정책 모듈(pacs.aet):
+// DICOM PS3.5 AE VR 규칙(1..16바이트, 제어문자·역슬래시 금지)을 검사하고
+// 모달리티(CT/MR/CR)와 응급도(STAT/ROUTINE)에 따라 전송 목적지를 결정한다.
+module pacs.aet;
+
+// DICOM AE Title 유효성 검사: 1..16바이트, 대문자 영문·숫자·밑줄·하이픈만 허용한다.
+#[req("REQ-PACS-AET")]
+#[risk_control("RC-PACS-AET", hazard = "HAZ-PACS-INVALID-AET")]
+export fn is_valid_ae_title(aet: str) -> bool {
+    let n = text::byte_len(aet);
+    if n < 1 || n > 16 {
+        return false;
+    }
+    text::contains_only(aet, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+}
+
+// 모달리티와 응급도에 따른 1차 PACS/AI 목적지 AE Title을 반환한다.
+#[req("REQ-PACS-AET")]
+export fn primary_destination(modality: str, stat_priority: bool) -> str {
+    if stat_priority && modality == "CT" {
+        "AI_STROKE"
+    } else if stat_priority && modality == "MR" {
+        "AI_NEURO"
+    } else {
+        "PACS_MAIN"
+    }
+}
+
+// 2차 장기 보관(VNA) 또는 백업 PACS 목적지 AE Title을 반환한다.
+#[req("REQ-PACS-AET")]
+export fn secondary_destination(stat_priority: bool) -> str {
+    if stat_priority {
+        "PACS_MAIN"
+    } else {
+        "VNA_ARCHIVE"
+    }
+}

@@ -1,0 +1,10 @@
+// 스마트 주입 펌프 상태 머신 & 복합 UCUM 약물 용량 가드레일 예제 프로젝트다.
+// 복합 물리 단위 연산(kg, mg, mL, h, min, mg/mL, mL/h, mg/h, mg/kg),
+// DERS(Dose Error Reduction System) 연성/경성 한도 판정,
+// 완전 일치(exhaustive match) 기반 펌프 상태 머신 전이(Result<PumpState, TransitionError>),
+// RAII 밸브 클램프 소멸자(~ValveClamp), 그리고 trace::audit 감사 기록을 한 프로젝트에서 시연한다.
+// 실행: compiler/prototype/build/salus run examples/infusion_pump/main.sal
+// 검증: compiler/prototype/build/salus verify examples/infusion_pump/infusion_pump.salproj
+entry "main.sal";                              // 시작 소스이자 pump.* 모듈의 뿌리다.
+checks ".";                                    // pump/ 하위 모듈과 모든 #[test]를 세 실행기에서 대조한다.
+requirements "infusion_pump.requirements.txt"; // 요구사항 4건과 위험 통제의 구현·테스트 연결을 검증한다.

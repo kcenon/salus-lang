@@ -1,0 +1,4 @@
+찾음(18걸음, 상태 509170개 탐색): arrive0-h1 decide-link claimA sendA-S resA-S claimF arrive1-h1 decide-link claimA sendF-S resF-S foreign1 sendA-conflict resA-conflict human-W0 claimF sendF-S resF-S
+  job1: st=WD orig=True fx=True archived=False dorg=W larch=(frozenset({9}), -2) earch=(True, 9)
+  task=None lfhir=frozenset({('wd', 0, 3)}) efhir=('wd', 0, 2, 'W', 3)
+  폐기 전이: ['discard1']

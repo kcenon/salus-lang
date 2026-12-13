@@ -1,0 +1,6 @@
+// HL7 v2 MLLP(Minimal Lower Layer Protocol, 0x0B ... 0x1C 0x0D) 실소켓 루프백 TCP 브리지 프로젝트다.
+// server.sal(수신 서버)과 client.sal(송신 클라이언트)이 공유 mllp/* 모듈을 사용하며,
+// `salus verify` 로 프레이밍·ACK 생성·오류 거부 단위 테스트를 세 엔진(AST/MIR/네이티브)에서 검증한다.
+entry "server.sal";
+checks ".";
+requirements "mllp_bridge.requirements.txt";

@@ -1,0 +1,4 @@
+module ward.base; // 두 병동 모듈이 함께 가져오는 공통 모듈이다(다이아몬드 import).
+export fn scale(n: i32) -> i32 {
+    n * 2
+}

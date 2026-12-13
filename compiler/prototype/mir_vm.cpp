@@ -1,0 +1,2274 @@
+#include "mir.hpp"
+#include "arc_storage.hpp"
+#include "vector_retain.hpp"
+#include "mir_reload.hpp"
+
+#include "i32.hpp"
+#include "duration.hpp"
+#include "float_bounds.hpp"
+#include "mir_breakpoints.hpp"
+#include "native_text.hpp"
+#include "scalar_io.hpp"
+#include "units.hpp"
+#include "spatial.hpp"
+#include "task_runtime.hpp"
+#include "trace_hit.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace salus::mir {
+
+namespace {
+
+// 불투명한 보호 바이트(Phi 또는 PatientId)이다. print/audit/compare가 이를 받아들이지 못하도록
+// 출력 가능한 std::string과 의도적으로 구별한다.
+struct Protected {
+    std::string bytes;
+};
+
+// 검사된 슬롯 타입이 프레임 또는 변환 방향을 담는다.
+using Point = std::array<double, 3>;
+struct Affine {};
+
+struct ArrayValue;
+using ArrayHandle = std::shared_ptr<const ArrayValue>;
+
+// 변경 가능한 소유 집합체로, 구조체이거나 구조체에 도달하는 배열이다. 소유
+// 슬롯은 유일한 소유 핸들을 가진다. 빌린 투영(필드, 인덱스로 접근한
+// 요소, 소멸자 self)은 결코 해제되지 않는 추가 공유 핸들을 가진다.
+struct Object;
+using ObjectHandle = std::shared_ptr<Object>;
+
+using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
+                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
+
+// 불변 복사 배열이다. 반복 배열은 논리적 길이와 관계없이 물리적 요소를
+// 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
+struct ArrayValue {
+    std::vector<Value> elements;
+};
+
+struct Object {
+    std::shared_ptr<const CodeRevision> retained;
+    const Module* origin; // 이 값의 형태와 소멸자 인덱스를 정의한다.
+    Type type;
+    Position created;            // MakeStruct 위치(또는 배열 생성 위치)이다.
+    std::vector<Value> children; // 선언 순서대로 나열한 구조체 필드 또는 배열 요소이다.
+    bool released = false;
+    std::unique_ptr<live_io::Resource> resource;
+    VectorRetainGap retain_gap{};
+    std::shared_ptr<ArcStorage<ObjectHandle>> arc{};
+};
+
+struct Frame {
+    const Module* image;
+    const Function* function;
+    unsigned revision;
+    std::shared_ptr<const CodeRevision> retained;
+    std::shared_ptr<int> async_lease;
+    std::vector<Value> slots;
+    Index pc = 0;
+    Index result_slot = none; // 반환값을 받는 호출자 슬롯이다.
+    std::uint64_t debug_id = 0; // 디버거 아래에서 호출마다 고유하다.
+    Index site = none;          // 이 프레임의 가장 최근 Site이다(디버그 lowering).
+    Index debug_pc = none;      // 중단된 호출이나 채널 연산을 포함한 활성 명령이다.
+    std::shared_ptr<const CallRequirements> call_lease{};
+};
+
+// 이미 되감기 중에 발생한 패닉은 이후의 모든 정리를 건너뛰고,
+// 공유 coop::Halt를 통해 모든 협조적 태스크를 즉시 정지시킨다.
+using Halt = coop::Halt;
+
+constexpr int destructor_call_limit = call_limit + cleanup_call_reserve;
+
+// 일반 출력을 먼저 flush해 히트 로그와 출력의 순서를 맞춘다. 로컬 모듈을 연결한 모듈(sources가 있음)은
+// 모든 적중을 파일 번호와 진단 경로가 있는 JSON 줄로 쓰고, 단일 파일 모듈은 이전 형식을 그대로 쓴다.
+void write_hit(const Module& module, std::ostream& out, std::ostream& hits, std::string_view point, Position pos) {
+    out.flush();
+    if (module.sources.empty()) {
+        hits << legacy_hit_line(point, pos.line, pos.column);
+    } else {
+        const std::uint32_t file = pos.file < module.sources.size() ? pos.file : 0;
+        hits << linked_hit_line(point, file, module.sources[file], pos.line, pos.column);
+    }
+    hits.flush();
+}
+
+class Machine {
+public:
+    Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits,
+            Debugger* debugger, const std::function<void()>* before_input = nullptr,
+            std::shared_ptr<const CodeRevision> job_image = {})
+        : module_(module), out_(out), audit_(audit), hits_(hits), debugger_(debugger),
+          before_input_(before_input), job_image_(std::move(job_image)) {}
+
+    // 주어진 인수로 `function_index`를 새 태스크 루트로 실행한다.
+    Value run_task(Index function_index, std::vector<Value> arguments,
+                   std::shared_ptr<const CodeRevision> local_image = {});
+    int run_entry();
+
+private:
+    const Module& module_;
+    std::ostream& out_;
+    std::ostream& audit_;
+    std::ostream* hits_;
+    Debugger* debugger_;       // 디버그 세션 밖에서는 null이다.
+    const std::function<void()>* before_input_;
+    std::shared_ptr<const CodeRevision> job_image_; // CPU 작업 제출 시 검사한 리비전이다.
+    std::uint64_t task_ = 0;   // 이 머신의 디버그 태스크 id이다.
+    std::deque<Frame> frames_; // push 이후에도 안정적인 참조이다.
+    std::vector<std::vector<Value>> slot_pool_; // 프레임 슬롯 버퍼 재사용 풀(호출당 힙 할당 회피).
+    std::vector<ObjectHandle> object_pool_;     // 해제된 Object 재사용 풀(열거형/구조체 힙 할당 회피).
+    Value final_result_;
+    int unwinding_ = 0;
+    std::function<void()> panic_notifier_;
+    int in_destructor_ = 0;
+
+    enum class FastOp : std::uint8_t {
+        Fallback,
+        ConstI32, ConstU8, ConstU16, ConstU32, ConstU64, ConstI64, ConstF64, ConstBool, ConstString,
+        CopyScalar,
+        AddI32, SubI32, MulI32, DivI32, ModI32, NegI32,
+        AddF64, SubF64, MulF64, DivF64, NegF64, ScaleMulF64,
+        LtI32, LeI32, GtI32, GeI32, EqI32, NeI32,
+        LtU16, LeU16, GtU16, GeU16, EqU16, NeU16,
+        LtF64, LeF64, GtF64, GeF64, EqF64, NeF64,
+        NotBool, EqBool, NeBool,
+        TextParseIntOk, TextParseIntValue,
+        FieldRead, GuardCheck,
+        BranchBool, Jump,
+        RangeHasNext, RangeTake,
+        CallSimple,
+        ReturnSimple,
+    };
+
+    struct FastInst {
+        FastOp op = FastOp::Fallback;
+        std::uint8_t argc = 0;
+        std::uint16_t flags = 0;
+        Index dst = none;
+        Index a = none;
+        Index b = none;
+        union {
+            std::int64_t i64;
+            double f64;
+        } imm{0};
+    };
+
+    std::unordered_map<const Function*, std::vector<FastInst>> fast_cache_;
+
+    static void set_i32(Value& slot, std::int32_t v) noexcept {
+        if (auto* p = std::get_if<std::int32_t>(&slot)) *p = v;
+        else slot.emplace<std::int32_t>(v);
+    }
+
+    static void set_f64(Value& slot, double v) noexcept {
+        if (auto* p = std::get_if<double>(&slot)) *p = v;
+        else slot.emplace<double>(v);
+    }
+
+    static void set_bool(Value& slot, bool v) noexcept {
+        if (auto* p = std::get_if<bool>(&slot)) *p = v;
+        else slot.emplace<bool>(v);
+    }
+
+    const std::vector<FastInst>& get_fast_code(const Module& image, const Function& fn) {
+        auto it = fast_cache_.find(&fn);
+        if (it != fast_cache_.end()) return it->second;
+        std::vector<FastInst> out;
+        out.resize(fn.code.size());
+        const auto slot_is = [&](Index idx, Type::Kind k) {
+            return idx < fn.slots.size() && fn.slots[idx].kind == k;
+        };
+        for (std::size_t i = 0; i < fn.code.size(); ++i) {
+            const Instruction& ins = fn.code[i];
+            FastInst& fi = out[i];
+            switch (ins.op) {
+            case Op::Integer:
+                if (ins.dst < fn.slots.size()) {
+                    switch (fn.slots[ins.dst].kind) {
+                    case Type::I32: fi.op = FastOp::ConstI32; break;
+                    case Type::U8:  fi.op = FastOp::ConstU8;  break;
+                    case Type::U16: fi.op = FastOp::ConstU16; break;
+                    case Type::U32: fi.op = FastOp::ConstU32; break;
+                    case Type::U64: fi.op = FastOp::ConstU64; break;
+                    case Type::I64: fi.op = FastOp::ConstI64; break;
+                    default: break;
+                    }
+                    if (fi.op != FastOp::Fallback) {
+                        fi.dst = ins.dst;
+                        fi.imm.i64 = ins.integer;
+                    }
+                }
+                break;
+            case Op::String:
+                if (ins.dst < fn.slots.size()) {
+                    fi.op = FastOp::ConstString;
+                    fi.dst = ins.dst;
+                }
+                break;
+            case Op::Float:
+                if (slot_is(ins.dst, Type::F64) && std::isfinite(ins.number)) {
+                    fi.op = FastOp::ConstF64;
+                    fi.dst = ins.dst;
+                    fi.imm.f64 = ins.number;
+                }
+                break;
+            case Op::Boolean:
+                fi.op = FastOp::ConstBool;
+                fi.dst = ins.dst;
+                fi.imm.i64 = ins.integer != 0 ? 1 : 0;
+                break;
+            case Op::Copy:
+            case Op::Bind:
+                if (ins.args.size() == 1 && ins.args[0] < fn.slots.size() && ins.dst < fn.slots.size() &&
+                    !image.owns(fn.slots[ins.args[0]]) && !image.owns(fn.slots[ins.dst])) {
+                    fi.op = FastOp::CopyScalar;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                }
+                break;
+            case Op::Scale:
+                if (ins.args.size() == 1 && ins.offset == 0.0 && slot_is(ins.args[0], Type::F64) &&
+                    slot_is(ins.dst, Type::F64)) {
+                    fi.op = FastOp::ScaleMulF64;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                    fi.imm.f64 = ins.number;
+                }
+                break;
+            case Op::Unary:
+                if (ins.args.size() == 1) {
+                    if (ins.text == "!" && slot_is(ins.args[0], Type::Bool)) {
+                        fi.op = FastOp::NotBool;
+                        fi.dst = ins.dst;
+                        fi.a = ins.args[0];
+                    } else if (ins.text == "-" && slot_is(ins.args[0], Type::I32)) {
+                        fi.op = FastOp::NegI32;
+                        fi.dst = ins.dst;
+                        fi.a = ins.args[0];
+                    } else if (ins.text == "-" && slot_is(ins.args[0], Type::F64)) {
+                        fi.op = FastOp::NegF64;
+                        fi.dst = ins.dst;
+                        fi.a = ins.args[0];
+                    }
+                }
+                break;
+            case Op::Binary:
+                if (ins.args.size() == 2) {
+                    const Index lhs = ins.args[0];
+                    const Index rhs = ins.args[1];
+                    const std::string_view op = ins.text;
+                    if (slot_is(lhs, Type::I32) && slot_is(rhs, Type::I32)) {
+                        if (op == "+") fi.op = FastOp::AddI32;
+                        else if (op == "-") fi.op = FastOp::SubI32;
+                        else if (op == "*") fi.op = FastOp::MulI32;
+                        else if (op == "/") fi.op = FastOp::DivI32;
+                        else if (op == "%") fi.op = FastOp::ModI32;
+                        else if (op == "<") fi.op = FastOp::LtI32;
+                        else if (op == "<=") fi.op = FastOp::LeI32;
+                        else if (op == ">") fi.op = FastOp::GtI32;
+                        else if (op == ">=") fi.op = FastOp::GeI32;
+                        else if (op == "==") fi.op = FastOp::EqI32;
+                        else if (op == "!=") fi.op = FastOp::NeI32;
+                        if (fi.op != FastOp::Fallback) { fi.dst = ins.dst; fi.a = lhs; fi.b = rhs; }
+                    } else if (slot_is(lhs, Type::F64) && slot_is(rhs, Type::F64)) {
+                        if (op == "+") fi.op = FastOp::AddF64;
+                        else if (op == "-") fi.op = FastOp::SubF64;
+                        else if (op == "*") fi.op = FastOp::MulF64;
+                        else if (op == "/") fi.op = FastOp::DivF64;
+                        else if (op == "<") fi.op = FastOp::LtF64;
+                        else if (op == "<=") fi.op = FastOp::LeF64;
+                        else if (op == ">") fi.op = FastOp::GtF64;
+                        else if (op == ">=") fi.op = FastOp::GeF64;
+                        else if (op == "==") fi.op = FastOp::EqF64;
+                        else if (op == "!=") fi.op = FastOp::NeF64;
+                        if (fi.op != FastOp::Fallback) { fi.dst = ins.dst; fi.a = lhs; fi.b = rhs; }
+                    } else if (slot_is(lhs, Type::U16) && slot_is(rhs, Type::U16)) {
+                        if (op == "<") fi.op = FastOp::LtU16;
+                        else if (op == "<=") fi.op = FastOp::LeU16;
+                        else if (op == ">") fi.op = FastOp::GtU16;
+                        else if (op == ">=") fi.op = FastOp::GeU16;
+                        else if (op == "==") fi.op = FastOp::EqU16;
+                        else if (op == "!=") fi.op = FastOp::NeU16;
+                        if (fi.op != FastOp::Fallback) { fi.dst = ins.dst; fi.a = lhs; fi.b = rhs; }
+                    } else if (slot_is(lhs, Type::Bool) && slot_is(rhs, Type::Bool)) {
+                        if (op == "==") fi.op = FastOp::EqBool;
+                        else if (op == "!=") fi.op = FastOp::NeBool;
+                        if (fi.op != FastOp::Fallback) { fi.dst = ins.dst; fi.a = lhs; fi.b = rhs; }
+                    }
+                }
+                break;
+            case Op::TextParseIntOk:
+                if (ins.args.size() == 1 && ins.dst < fn.slots.size()) {
+                    fi.op = FastOp::TextParseIntOk;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                    fi.imm.i64 = ins.integer;
+                }
+                break;
+            case Op::TextParseIntValue:
+                if (ins.args.size() == 1 && ins.dst < fn.slots.size() && ins.integer >= 0 && ins.integer <= 4) {
+                    fi.op = FastOp::TextParseIntValue;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                    fi.imm.i64 = ins.integer;
+                }
+                break;
+            case Op::Field:
+                if (ins.args.size() == 1 && ins.dst < fn.slots.size()) {
+                    fi.op = FastOp::FieldRead;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                    fi.b = ins.target;
+                }
+                break;
+            case Op::Guard:
+                if (ins.args.size() == 1 && slot_is(ins.args[0], Type::Bool)) {
+                    fi.op = FastOp::GuardCheck;
+                    fi.a = ins.args[0];
+                }
+                break;
+            case Op::Branch:
+                if (ins.args.size() == 1 && slot_is(ins.args[0], Type::Bool)) {
+                    fi.op = FastOp::BranchBool;
+                    fi.a = ins.args[0];
+                    fi.b = ins.target;
+                    fi.dst = ins.otherwise;
+                }
+                break;
+            case Op::Jump:
+                fi.op = FastOp::Jump;
+                fi.dst = ins.target;
+                break;
+            case Op::RangeHasNext:
+                if (ins.args.size() == 1) {
+                    fi.op = FastOp::RangeHasNext;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                }
+                break;
+            case Op::RangeTake:
+                if (ins.args.size() == 1) {
+                    fi.op = FastOp::RangeTake;
+                    fi.dst = ins.dst;
+                    fi.a = ins.args[0];
+                }
+                break;
+            case Op::Call:
+                if (!ins.local_closure_call && ins.target < image.functions.size() && ins.args.size() <= 2) {
+                    const Function& callee = image.functions[ins.target];
+                    if (callee.owners.empty() && callee.parameters == ins.args.size() &&
+                        callee.parameters <= callee.slots.size()) {
+                        fi.op = FastOp::CallSimple;
+                        fi.argc = static_cast<std::uint8_t>(ins.args.size());
+                        fi.dst = ins.dst;
+                        fi.a = ins.args.size() >= 1 ? ins.args[0] : none;
+                        fi.b = ins.args.size() >= 2 ? ins.args[1] : none;
+                        fi.imm.i64 = static_cast<std::int64_t>(ins.target);
+                    }
+                }
+                break;
+            case Op::Return:
+                if (fn.owners.empty() && fn.protected_result == none) {
+                    fi.op = FastOp::ReturnSimple;
+                    fi.argc = ins.args.empty() ? 0 : 1;
+                    fi.a = ins.args.empty() ? none : ins.args[0];
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        return fast_cache_.emplace(&fn, std::move(out)).first->second;
+    }
+
+    // 소멸 적중의 pos는 값을 만든 위치(Object::created)이므로 다른 파일에서 옮기거나 해제해도 생성 파일을 쓴다.
+    void hit(std::string_view event, Position pos) {
+        if (hits_ != nullptr) write_hit(module_, out_, *hits_, event, pos);
+    }
+
+    [[noreturn]] void fail(const char* kind, Position pos, std::string message) {
+        out_.flush();
+        if (unwinding_ == 0 && panic_notifier_) {
+            auto notifier = std::move(panic_notifier_);
+            panic_notifier_ = {};
+            notifier();
+        }
+        panic(kind, pos);
+        throw Diagnostic{pos, "E_RUNTIME", std::move(message)};
+    }
+
+    [[noreturn]] void halt(const Diagnostic& secondary) {
+        out_.flush();
+        throw Halt{Diagnostic{secondary.pos, "E_RUNTIME",
+                              "double panic while unwinding: " + secondary.message}};
+    }
+
+    std::vector<Value> acquire_slots(std::size_t count) {
+        std::vector<Value> slots;
+        if (!slot_pool_.empty()) {
+            slots = std::move(slot_pool_.back());
+            slot_pool_.pop_back();
+        }
+        slots.resize(count);
+        return slots;
+    }
+
+    void pop_frame() {
+        auto slots = std::move(frames_.back().slots);
+        frames_.pop_back();
+        slots.clear();
+        if (slot_pool_.size() < 64) slot_pool_.push_back(std::move(slots));
+    }
+
+    void push_frame(const Module& origin, Index index, Index result_slot,
+                    std::shared_ptr<const CodeRevision> local_closure_image = {}) {
+        const Module* image = &origin;
+        unsigned revision = 1;
+        std::shared_ptr<int> lease;
+        auto retained = local_closure_image ? std::move(local_closure_image) : job_image_;
+        if (debugger_ && debugger_->live) {
+            auto& live = *debugger_->live;
+            const Function& declared = origin.functions.at(index);
+            if (!retained) {
+                retained = live.image();
+                lease = live.retain_async(declared.pos.file, declared.name);
+                // 다른 판의 모듈 함수는 새 인덱스로 다시 찾는다.
+                index = retained->functions.at({declared.pos.file, declared.name});
+            }
+            image = &retained->code;
+            revision = retained->id;
+        }
+        const Function& fn = image->functions.at(index);
+        frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), acquire_slots(fn.slots.size()),
+                                0, result_slot, debugger_ ? debugger_->frame_started() : 0, none});
+        if (debugger_ && debugger_->live && !job_image_)
+            frames_.back().call_lease = debugger_->live->retain_call_requirements(fn.call_requirements);
+    }
+
+    // -- 디버깅 -------------------------------------------------------------
+
+    // 바인딩의 표시 텍스트이다. 모든 종류의 문자열은 어떤 세션이든 직렬화하기 전에
+    // 여기서 마스킹된다. 집합체와 태스크 핸들은 불투명하다.
+    std::string render(const Frame& frame, const Binding& binding) const {
+        if (binding.slot == none) return "()";
+        const Type type = frame.function->slots.at(binding.slot);
+        const Value& value = slot(frame, binding.slot);
+        if (std::holds_alternative<std::monostate>(value)) {
+            return frame.image->owns(type) ? "<moved>" : "<uninitialized>";
+        }
+        if (binding.type == "task::Priority")
+            return "task::Priority::" + std::string(job_priority_names.at(std::get<std::int32_t>(value)));
+        switch (type.kind) {
+        case Type::Text:
+        case Type::Phi:
+        case Type::PatientId: return "<masked>";
+        case Type::I32: case Type::I64:
+        case Type::U8: case Type::U16: case Type::U32: case Type::U64:
+        case Type::Range:
+        case Type::Bool:
+        case Type::F64: case Type::F32:
+        case Type::PointLps:
+        case Type::PointRas:
+        case Type::PointSpace:
+        case Type::AffineLpsRas:
+        case Type::AffineRasLps: {
+            std::string text;
+            display(*frame.image, text, type, binding.unit, value);
+            return text;
+        }
+        default: return "<opaque>";
+        }
+    }
+
+    // 이 태스크의 프레임을 가장 안쪽부터 나열한다. 호출자는 자신이 중단된
+    // site를 보고한다. 보이는 각 이름의 가장 안쪽 바인딩만
+    // 선언 순서대로 나열한다.
+    // 오류로 멈춘 경우 가장 위 프레임에 실제 실패 위치를 표시한다. 호출자의 다음 명령 위치와 혼동하지 않게 한다.
+    std::vector<DebugFrame> debug_stack(std::optional<Position> fault = std::nullopt) const {
+        std::vector<DebugFrame> stack;
+        for (auto frame = frames_.rbegin(); frame != frames_.rend(); ++frame) {
+            const Function& fn = *frame->function;
+            DebugFrame entry{frame->debug_id, fn.name, fn.pos, {}, frame->revision, fn.pos.file};
+            Index scope = fn.parameters > 0 && fn.bindings.size() >= fn.parameters ? fn.parameters - 1 : none;
+            if (fault && frame->debug_pc != none) {
+                entry.pos = frame == frames_.rbegin() ? *fault : fn.code.at(frame->debug_pc).pos;
+                scope = fn.debug_scopes.at(frame->debug_pc);
+            } else if (frame->site != none) {
+                entry.pos = fn.code.at(frame->site).pos;
+                scope = fn.code.at(frame->site).target;
+            }
+            std::vector<const Binding*> visible;
+            for (Index b = scope; b != none; b = fn.bindings.at(b).previous) {
+                const Binding& binding = fn.bindings.at(b);
+                bool shadowed = false;
+                for (const Binding* inner : visible) shadowed = shadowed || inner->name == binding.name;
+                if (!shadowed) visible.push_back(&binding);
+            }
+            for (auto it = visible.rbegin(); it != visible.rend(); ++it) {
+                const auto& binding = **it;
+                DebugLocal local{binding.name, binding.type, render(*frame, binding)};
+                if (binding.slot != none && fn.slots.at(binding.slot) == Type::Atomic) {
+                    if (auto cell = std::get_if<std::int32_t>(&slot(*frame, binding.slot))) local.atomic = *cell;
+                }
+                entry.locals.push_back(std::move(local));
+            }
+            stack.push_back(std::move(entry));
+        }
+        return stack;
+    }
+
+    void panic(const char* kind, Position pos) {
+        if (!debugger_) return;
+        out_.flush();
+        const DebugSite at{task_, frames_.back().debug_id, frames_.size(), pos, false, nullptr, frames_.back().revision,
+                           debugger_->stop_started()};
+        debugger_->panic(at, kind, unwinding_ > 0, [this, pos] { return debug_stack(pos); });
+    }
+
+    bool test_condition(const Frame& frame, const DebugPredicate& predicate) const {
+        std::vector<Value> arguments;
+        for (Index index : predicate.inputs) {
+            const Value& value = slot(frame, index);
+            if (!std::holds_alternative<std::int32_t>(value) && !std::holds_alternative<double>(value) &&
+                !std::holds_alternative<float>(value) && !std::holds_alternative<bool>(value)) throw Diagnostic{{}, "E_DEBUG", "scalar unavailable"};
+            arguments.push_back(value);
+        }
+        std::ostringstream sink;
+        Machine isolated(predicate.code, sink, sink, nullptr, nullptr);
+        return std::get<bool>(isolated.run_task(predicate.code.entry, std::move(arguments)));
+    }
+
+    void site(Frame& frame, const Instruction& inst) {
+        const Position previous = frame.site == none ? Position{0, 0} : frame.function->code.at(frame.site).pos;
+        frame.site = frame.pc;
+        if (!debugger_) return;
+        out_.flush(); // 지금까지의 프로그램 출력이 정지보다 앞선다.
+        const bool entry = previous.file != inst.pos.file || previous.line != inst.pos.line ||
+                           inst.pos.column <= previous.column;
+        debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, entry, &inst, frame.revision,
+                         debugger_->stop_started()},
+                        [this] { return debug_stack(); },
+                        [&](const DebugPredicate& predicate) { return test_condition(frame, predicate); });
+    }
+
+    static const Value& slot(const Frame& frame, Index index) {
+        if (index >= frame.slots.size()) {
+            throw std::logic_error("mir::run: slot index out of range");
+        }
+        return frame.slots[index];
+    }
+
+    static const Value& arg(const Frame& frame, const Instruction& inst, std::size_t i) {
+        if (i >= inst.args.size()) {
+            throw std::logic_error("mir::run: missing instruction operand");
+        }
+        return slot(frame, inst.args[i]);
+    }
+
+    static void store(Frame& frame, Index dst, Value value) {
+        if (dst == none) {
+            return;
+        }
+        if (dst >= frame.slots.size()) {
+            throw std::logic_error("mir::run: destination slot out of range");
+        }
+        frame.slots[dst] = std::move(value);
+    }
+
+    template <typename T>
+    static const T& as(const Value& value) {
+        if (const T* p = std::get_if<T>(&value)) {
+            return *p;
+        }
+        throw std::logic_error("mir::run: operand has unexpected type");
+    }
+
+    // -- 소유권: 이동과 비우기 -------------------------------------
+
+    bool move_only(const Frame& frame, Index index) const {
+        return frame.image->owns(frame.function->slots.at(index));
+    }
+
+    // 슬롯에서 값을 이동하고 슬롯을 비워 둔다.
+    static Value take(Frame& frame, Index index) {
+        if (index >= frame.slots.size()) {
+            throw std::logic_error("mir::run: slot index out of range");
+        }
+        return std::exchange(frame.slots[index], Value{});
+    }
+
+    // 이동 전용 값은 이동하고, 그 밖의 값은 복사한다.
+    Value transfer(Frame& frame, Index index) {
+        if (move_only(frame, index)) {
+            return take(frame, index);
+        }
+        return slot(frame, index);
+    }
+
+    // 각 정리 단계를 순서대로 한 번씩 실행한다. 기존 되감기 밖에서 처음 발생한
+    // 패닉이 주 패닉이 된다. 이후 나머지 단계는 되감기 상태에서 실행되고
+    // 주 패닉이 전파된다. 되감기 중 패닉이 발생하면 정지한다.
+    template <class StepFn>
+    // 정리 단계에서 예외가 발생해도 남은 정리 항목을 처리한다. 최초 실패를 보존해 정리가 끝난 뒤 호출자에게 전달한다.
+    void cleanup(std::size_t count, StepFn&& fn) {
+        std::optional<Diagnostic> primary;
+        for (std::size_t i = 0; i < count; ++i) {
+            try {
+                fn(i);
+            } catch (const Diagnostic& d) {
+                if (unwinding_ > 0) {
+                    halt(d);
+                }
+                primary = d;
+                ++unwinding_;
+            }
+        }
+        if (primary) {
+            --unwinding_;
+            throw *primary;
+        }
+    }
+
+    void drop_value(Value value) {
+        if (auto* object = std::get_if<ObjectHandle>(&value)) {
+            ObjectHandle handle = std::move(*object);
+            release(handle);
+            if (handle && handle.use_count() == 1 && object_pool_.size() < 64) {
+                handle->children.clear();
+                handle->retained.reset();
+                handle->origin = nullptr;
+                handle->released = false;
+                handle->retain_gap = {};
+                object_pool_.push_back(std::move(handle));
+            }
+        }
+        // null, 스칼라, 불변 복사 배열은 소멸이 필요 없다.
+    }
+
+    // 구조체는 빌린 self로 소멸자를 실행한 뒤 자식을 선언의 역순으로
+    // 해제한다. 배열은 인덱스의 역순으로 해제한다.
+    void release(const ObjectHandle& object) {
+        if (!object || object->released) {
+            return;
+        }
+        object->released = true;
+        object->resource.reset();
+        if (auto arc = std::exchange(object->arc, {}); arc && arc->release()) release(arc->box);
+        Index destructor = none;
+        if (object->type.kind == Type::Struct) {
+            destructor = object->origin->structures.at(object->type.shape).destructor;
+        }
+        const std::size_t n = object->children.size();
+        cleanup(n + 1, [&](std::size_t i) {
+            if (i == 0) {
+                if (destructor != none) {
+                    invoke_destructor(destructor, object);
+                }
+                return;
+            }
+            Value child = std::exchange(object->children[n - i], Value{});
+            drop_value(std::move(child));
+        });
+    }
+
+    struct Counter {
+        int& count;
+        explicit Counter(int& c) : count(c) { ++count; }
+        ~Counter() { --count; }
+        Counter(const Counter&) = delete;
+        Counter& operator=(const Counter&) = delete;
+    };
+
+    // lowering된 소멸자 프레임을 빌린 self에 대해 동기적으로 실행한다.
+    void invoke_destructor(Index function_index, const ObjectHandle& self) {
+        const Function& fn = self->origin->functions.at(function_index);
+        hit(unwinding_ > 0 ? "mir.drop.unwind" : "mir.drop.normal", self->created);
+        if (frames_.size() >= static_cast<std::size_t>(destructor_call_limit)) {
+            fail("recursion", fn.pos, "recursion limit of " + std::to_string(destructor_call_limit) +
+                             " nested calls exceeded in `" + fn.name + "`");
+        }
+        if (fn.parameters < 1 || fn.slots.empty()) {
+            throw std::logic_error("mir::run: destructor `" + fn.name + "` lacks a self parameter");
+        }
+        const std::size_t base = frames_.size();
+        const Counter active(in_destructor_);
+        coop::detail::SyncRegion synchronous;
+        push_frame(*self->origin, function_index, none);
+        frames_.back().slots[0] = ObjectHandle(self); // 빌린 것이므로 owners에 절대 들어가지 않는다.
+        run_frames(base);
+    }
+
+    // `base` 위의 프레임에서 살아 있는 모든 소유 슬롯을 가장 새 프레임부터 해제하며,
+    // 각 프레임에서는 할당의 역순으로 해제하고 보호된 결과는 마지막에 해제한다.
+    void unwind_frames(std::size_t base) {
+        const Counter unwinding(unwinding_);
+        while (frames_.size() > base) {
+            Frame& frame = frames_.back();
+            const Function& fn = *frame.function;
+            try {
+                for (auto it = fn.owners.rbegin(); it != fn.owners.rend(); ++it) {
+                    if (*it != fn.protected_result) drop_value(take(frame, *it));
+                }
+                if (fn.protected_result != none) drop_value(take(frame, fn.protected_result));
+            } catch (const Diagnostic& secondary) {
+                halt(secondary);
+            }
+            pop_frame();
+        }
+    }
+
+    void run_fast(std::size_t base) {
+        constexpr std::int64_t kMin = std::numeric_limits<std::int32_t>::min();
+        constexpr std::int64_t kMax = std::numeric_limits<std::int32_t>::max();
+        while (frames_.size() > base) {
+            Frame* frame = &frames_.back();
+            const Module* image = frame->image;
+            const Function* fn = frame->function;
+            const FastInst* code = get_fast_code(*image, *fn).data();
+            const std::size_t code_size = fn->code.size();
+            Value* slots = frame->slots.data();
+            Index pc = frame->pc;
+
+            for (;;) {
+                if (pc >= code_size) [[unlikely]] {
+                    frame->pc = pc;
+                    throw std::logic_error("mir::run: control fell off the end of `" + fn->name + "`");
+                }
+                const FastInst& fi = code[pc];
+                switch (fi.op) {
+                case FastOp::ConstI32:
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstU8:
+                    slots[fi.dst].emplace<std::uint8_t>(static_cast<std::uint8_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstU16:
+                    slots[fi.dst].emplace<std::uint16_t>(static_cast<std::uint16_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstU32:
+                    slots[fi.dst].emplace<std::uint32_t>(static_cast<std::uint32_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstU64:
+                    slots[fi.dst].emplace<std::uint64_t>(static_cast<std::uint64_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstI64:
+                    slots[fi.dst].emplace<std::int64_t>(fi.imm.i64);
+                    ++pc;
+                    continue;
+                case FastOp::ConstString:
+                    if (auto* p = std::get_if<std::string>(&slots[fi.dst])) *p = fn->code[pc].text;
+                    else slots[fi.dst].emplace<std::string>(fn->code[pc].text);
+                    ++pc;
+                    continue;
+                case FastOp::ConstF64:
+                    set_f64(slots[fi.dst], fi.imm.f64);
+                    ++pc;
+                    continue;
+                case FastOp::ConstBool:
+                    set_bool(slots[fi.dst], fi.imm.i64 != 0);
+                    ++pc;
+                    continue;
+                case FastOp::CopyScalar:
+                    slots[fi.dst] = slots[fi.a];
+                    ++pc;
+                    continue;
+                case FastOp::AddI32: {
+                    const std::int64_t r = static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.a]))
+                                         + static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.b]));
+                    if (r < kMin || r > kMax) [[unlikely]] { frame->pc = pc; i32_fail(false, '+', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(r));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::SubI32: {
+                    const std::int64_t r = static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.a]))
+                                         - static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.b]));
+                    if (r < kMin || r > kMax) [[unlikely]] { frame->pc = pc; i32_fail(false, '-', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(r));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::MulI32: {
+                    const std::int64_t r = static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.a]))
+                                         * static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.b]));
+                    if (r < kMin || r > kMax) [[unlikely]] { frame->pc = pc; i32_fail(false, '*', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(r));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::DivI32: {
+                    const std::int64_t a = *std::get_if<std::int32_t>(&slots[fi.a]);
+                    const std::int64_t b = *std::get_if<std::int32_t>(&slots[fi.b]);
+                    if (b == 0) [[unlikely]] { frame->pc = pc; i32_fail(true, '/', fn->code[pc].pos); }
+                    if (a == kMin && b == -1) [[unlikely]] { frame->pc = pc; i32_fail(false, '/', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(a / b));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::ModI32: {
+                    const std::int64_t a = *std::get_if<std::int32_t>(&slots[fi.a]);
+                    const std::int64_t b = *std::get_if<std::int32_t>(&slots[fi.b]);
+                    if (b == 0) [[unlikely]] { frame->pc = pc; i32_fail(true, '%', fn->code[pc].pos); }
+                    if (a == kMin && b == -1) [[unlikely]] { frame->pc = pc; i32_fail(false, '%', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(a % b));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::NegI32: {
+                    const std::int64_t r = -static_cast<std::int64_t>(*std::get_if<std::int32_t>(&slots[fi.a]));
+                    if (r < kMin || r > kMax) [[unlikely]] { frame->pc = pc; i32_fail(false, '-', fn->code[pc].pos); }
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(r));
+                    ++pc;
+                    continue;
+                }
+                case FastOp::AddF64: {
+                    const double r = *std::get_if<double>(&slots[fi.a]) + *std::get_if<double>(&slots[fi.b]);
+                    if (!std::isfinite(r)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("overflow", fn->code[pc].pos, "numeric overflow: the result of `+` is not a finite f64");
+                    }
+                    set_f64(slots[fi.dst], r);
+                    ++pc;
+                    continue;
+                }
+                case FastOp::SubF64: {
+                    const double r = *std::get_if<double>(&slots[fi.a]) - *std::get_if<double>(&slots[fi.b]);
+                    if (!std::isfinite(r)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("overflow", fn->code[pc].pos, "numeric overflow: the result of `-` is not a finite f64");
+                    }
+                    set_f64(slots[fi.dst], r);
+                    ++pc;
+                    continue;
+                }
+                case FastOp::MulF64: {
+                    const double r = *std::get_if<double>(&slots[fi.a]) * *std::get_if<double>(&slots[fi.b]);
+                    if (!std::isfinite(r)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("overflow", fn->code[pc].pos, "numeric overflow: the result of `*` is not a finite f64");
+                    }
+                    set_f64(slots[fi.dst], r);
+                    ++pc;
+                    continue;
+                }
+                case FastOp::DivF64: {
+                    const double b = *std::get_if<double>(&slots[fi.b]);
+                    if (b == 0.0) [[unlikely]] { frame->pc = pc; fail("division", fn->code[pc].pos, "division by zero"); }
+                    const double r = *std::get_if<double>(&slots[fi.a]) / b;
+                    if (!std::isfinite(r)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("overflow", fn->code[pc].pos, "numeric overflow: the result of `/` is not a finite f64");
+                    }
+                    set_f64(slots[fi.dst], r);
+                    ++pc;
+                    continue;
+                }
+                case FastOp::NegF64:
+                    set_f64(slots[fi.dst], -(*std::get_if<double>(&slots[fi.a])));
+                    ++pc;
+                    continue;
+                case FastOp::ScaleMulF64: {
+                    const double r = *std::get_if<double>(&slots[fi.a]) * fi.imm.f64;
+                    if (!std::isfinite(r)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("overflow", fn->code[pc].pos, "numeric overflow: the unit conversion result is not a finite f64");
+                    }
+                    set_f64(slots[fi.dst], r);
+                    ++pc;
+                    continue;
+                }
+                case FastOp::LtI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) < *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::LeI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) <= *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GtI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) > *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GeI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) >= *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::EqI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) == *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::NeI32:
+                    set_bool(slots[fi.dst], *std::get_if<std::int32_t>(&slots[fi.a]) != *std::get_if<std::int32_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::LtU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) < *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::LeU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) <= *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GtU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) > *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GeU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) >= *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::EqU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) == *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::NeU16:
+                    set_bool(slots[fi.dst], *std::get_if<std::uint16_t>(&slots[fi.a]) != *std::get_if<std::uint16_t>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::LtF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) < *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::LeF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) <= *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GtF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) > *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::GeF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) >= *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::EqF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) == *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::NeF64:
+                    set_bool(slots[fi.dst], *std::get_if<double>(&slots[fi.a]) != *std::get_if<double>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::NotBool:
+                    set_bool(slots[fi.dst], !(*std::get_if<bool>(&slots[fi.a])));
+                    ++pc; continue;
+                case FastOp::EqBool:
+                    set_bool(slots[fi.dst], *std::get_if<bool>(&slots[fi.a]) == *std::get_if<bool>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::NeBool:
+                    set_bool(slots[fi.dst], *std::get_if<bool>(&slots[fi.a]) != *std::get_if<bool>(&slots[fi.b]));
+                    ++pc; continue;
+                case FastOp::TextParseIntOk: {
+                    const bool ok = salus::text_parse_int_ok(*std::get_if<std::string>(&slots[fi.a]),
+                                                             static_cast<std::int32_t>(fi.imm.i64));
+                    set_bool(slots[fi.dst], ok);
+                    ++pc; continue;
+                }
+                case FastOp::TextParseIntValue: {
+                    const std::int64_t val = salus::text_parse_int_value(*std::get_if<std::string>(&slots[fi.a]),
+                                                                         static_cast<std::int32_t>(fi.imm.i64));
+                    switch (fi.imm.i64) {
+                    case 0: slots[fi.dst].emplace<std::uint8_t>(static_cast<std::uint8_t>(val)); break;
+                    case 1: slots[fi.dst].emplace<std::uint16_t>(static_cast<std::uint16_t>(val)); break;
+                    case 2: slots[fi.dst].emplace<std::uint32_t>(static_cast<std::uint32_t>(val)); break;
+                    case 3: set_i32(slots[fi.dst], static_cast<std::int32_t>(val)); break;
+                    case 4: slots[fi.dst].emplace<std::int64_t>(val); break;
+                    default: break;
+                    }
+                    ++pc; continue;
+                }
+                case FastOp::FieldRead: {
+                    const auto& obj = *std::get_if<ObjectHandle>(&slots[fi.a]);
+                    slots[fi.dst] = obj->children[fi.b];
+                    ++pc; continue;
+                }
+                case FastOp::GuardCheck:
+                    if (*std::get_if<bool>(&slots[fi.a])) [[likely]] {
+                        ++pc; continue;
+                    }
+                    frame->pc = pc;
+                    step();
+                    break;
+                case FastOp::BranchBool:
+                    pc = *std::get_if<bool>(&slots[fi.a]) ? fi.b : fi.dst;
+                    continue;
+                case FastOp::Jump:
+                    pc = fi.dst;
+                    continue;
+                case FastOp::RangeHasNext: {
+                    const auto& range = *std::get_if<I32Range>(&slots[fi.a]);
+                    set_bool(slots[fi.dst], range.first < range.past);
+                    ++pc; continue;
+                }
+                case FastOp::RangeTake: {
+                    auto& range = *std::get_if<I32Range>(&slots[fi.a]);
+                    set_i32(slots[fi.dst], static_cast<std::int32_t>(range.first++));
+                    ++pc; continue;
+                }
+                case FastOp::CallSimple: {
+                    const int limit = in_destructor_ > 0 ? destructor_call_limit : call_limit;
+                    const Index target = static_cast<Index>(fi.imm.i64);
+                    if (frames_.size() >= static_cast<std::size_t>(limit)) [[unlikely]] {
+                        frame->pc = pc;
+                        fail("recursion", fn->code[pc].pos,
+                             "recursion limit of " + std::to_string(limit) + " nested calls exceeded in `" +
+                                 image->functions[target].name + "`");
+                    }
+                    Value arg0, arg1;
+                    if (fi.argc >= 1) arg0 = slots[fi.a];
+                    if (fi.argc >= 2) arg1 = slots[fi.b];
+                    frame->pc = pc + 1;
+                    push_frame(*image, target, fi.dst, nullptr);
+                    Frame& callee_frame = frames_.back();
+                    if (fi.argc >= 1) callee_frame.slots[0] = std::move(arg0);
+                    if (fi.argc >= 2) callee_frame.slots[1] = std::move(arg1);
+                    break;
+                }
+                case FastOp::ReturnSimple: {
+                    Value ret = fi.argc ? std::move(slots[fi.a]) : Value{};
+                    const Index result_slot = frame->result_slot;
+                    pop_frame();
+                    if (frames_.empty()) {
+                        final_result_ = std::move(ret);
+                        return;
+                    }
+                    if (result_slot != none) frames_.back().slots[result_slot] = std::move(ret);
+                    break;
+                }
+                case FastOp::Fallback:
+                    frame->pc = pc;
+                    step();
+                    break;
+                }
+                break; // reload frame pointers after CallSimple / ReturnSimple / Fallback
+            }
+        }
+    }
+
+    // 이 호출이 추가한 프레임 범위만 되감는다. 언와인드 중 또 실패하면 이중 패닉 경로로 처리한다.
+    // 정상 경로의 매 명령어마다 try/catch 프레임 진입 비용을 피하기 위해 루프 바깥에 둔다.
+    void run_frames(std::size_t base) {
+        try {
+            if (!hits_ && !debugger_) {
+                run_fast(base);
+            } else {
+                while (frames_.size() > base) {
+                    step();
+                }
+            }
+        } catch (const Diagnostic& d) {
+            if (unwinding_ > 0) {
+                halt(d);
+            }
+            unwind_frames(base);
+            throw;
+        }
+    }
+
+    // -- 스칼라 -------------------------------------------------------------
+
+    [[noreturn]] void i32_fail(bool zero, char op, Position pos) {
+        hit(zero ? "panic.integer-div-zero" : "panic.integer-overflow", pos);
+        out_.flush();
+        if (unwinding_ == 0 && panic_notifier_) {
+            auto notifier = std::move(panic_notifier_);
+            panic_notifier_ = {};
+            notifier();
+        }
+        panic(zero ? "division" : "overflow", pos);
+        if (zero) throw Diagnostic{pos, "E_RUNTIME", "i32 division by zero"};
+        throw Diagnostic{pos, "E_RUNTIME", std::string("i32 overflow in `") + op + "`"};
+    }
+
+    std::int32_t checked_i32(char op, std::int32_t left, std::int32_t right, Position pos) {
+        constexpr std::int64_t kMin = std::numeric_limits<std::int32_t>::min();
+        constexpr std::int64_t kMax = std::numeric_limits<std::int32_t>::max();
+        const std::int64_t a = left;
+        const std::int64_t b = right;
+        std::int64_t result = 0;
+        switch (op) {
+        case '+': result = a + b; break;
+        case '-': result = a - b; break;
+        case '*': result = a * b; break;
+        case '/':
+            if (b == 0) i32_fail(true, op, pos);
+            result = a / b;
+            break;
+        case '%':
+            if (b == 0) i32_fail(true, op, pos);
+            if (a == kMin && b == -1) i32_fail(false, op, pos);
+            result = a % b;
+            break;
+        default:
+            throw std::logic_error(std::string("eval_i32: unsupported operator '") + op + "'");
+        }
+        if (result < kMin || result > kMax) i32_fail(false, op, pos);
+        return static_cast<std::int32_t>(result);
+    }
+
+    std::int64_t checked_i64(char op, std::int64_t left, std::int64_t right, Position pos) {
+        try {
+            return eval_i64(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
+                pos);
+            throw;
+        }
+    }
+
+    std::uint32_t checked_u32(char op, std::uint32_t left, std::uint32_t right, Position pos) {
+        try {
+            return eval_u32(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
+                pos);
+            throw;
+        }
+    }
+
+    std::uint64_t checked_u64(char op, std::uint64_t left, std::uint64_t right, Position pos) {
+        try {
+            return eval_u64(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
+                pos);
+            throw;
+        }
+    }
+
+    Value checked_bit(std::string_view op, const Value& left, const Value& right, Position pos) {
+        try {
+            if (const auto* a = std::get_if<std::int32_t>(&left))
+                return eval_i32_bit(op, *a, as<std::int32_t>(right), pos);
+            if (const auto* a = std::get_if<std::int64_t>(&left))
+                return eval_i64_bit(op, *a, as<std::int64_t>(right), pos);
+            if (const auto* a = std::get_if<std::uint32_t>(&left))
+                return eval_u32_bit(op, *a, as<std::uint32_t>(right), pos);
+            if (const auto* a = std::get_if<std::uint64_t>(&left))
+                return eval_u64_bit(op, *a, as<std::uint64_t>(right), pos);
+        } catch (const Diagnostic&) {
+            hit("panic.integer-overflow", pos);
+            throw;
+        }
+        throw std::logic_error("mir::run: bitwise op requires i32, i64, u32, or u64 operands");
+    }
+
+    Value unary(const Instruction& inst, const Value& operand) {
+        if (inst.text == "!") {
+            return !as<bool>(operand);
+        }
+        if (inst.text == "~") {
+            if (const auto* i = std::get_if<std::int32_t>(&operand)) return ~*i;
+            if (const auto* i64 = std::get_if<std::int64_t>(&operand)) return ~*i64;
+            if (const auto* u = std::get_if<std::uint32_t>(&operand)) return ~*u;
+            if (const auto* u64 = std::get_if<std::uint64_t>(&operand)) return ~*u64;
+            throw std::logic_error("mir::run: unary ~ on unsupported operand");
+        }
+        if (inst.text == "+") {
+            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<std::int64_t>(operand) ||
+                std::holds_alternative<double>(operand) || std::holds_alternative<float>(operand)) {
+                return operand;
+            }
+            throw std::logic_error("mir::run: unary + on non-numeric operand");
+        }
+        if (inst.text == "-") {
+            if (const auto* i = std::get_if<std::int32_t>(&operand)) {
+                return checked_i32('-', 0, *i, inst.pos);
+            }
+            if (const auto* i64 = std::get_if<std::int64_t>(&operand)) {
+                return checked_i64('-', 0, *i64, inst.pos);
+            }
+            if (const auto* f32 = std::get_if<float>(&operand)) return -*f32;
+            return -as<double>(operand);
+        }
+        throw std::logic_error("mir::run: unsupported unary operator " + inst.text);
+    }
+
+    static std::int64_t integer_value(const Value& value) {
+        if (const auto* wide = std::get_if<std::int64_t>(&value)) return *wide;
+        if (const auto* u64 = std::get_if<std::uint64_t>(&value)) return static_cast<std::int64_t>(*u64);
+        if (const auto* small = std::get_if<std::uint8_t>(&value)) return *small;
+        if (const auto* large = std::get_if<std::uint16_t>(&value)) return *large;
+        if (const auto* word = std::get_if<std::uint32_t>(&value)) return *word;
+        return as<std::int32_t>(value);
+    }
+
+    static Value integer_slot(Type type, std::int64_t value) {
+        if (type == Type::I64) return value;
+        if (type == Type::U64) return static_cast<std::uint64_t>(value);
+        if (type == Type::U8) return static_cast<std::uint8_t>(value);
+        if (type == Type::U16) return static_cast<std::uint16_t>(value);
+        if (type == Type::U32) return static_cast<std::uint32_t>(value);
+        return static_cast<std::int32_t>(value);
+    }
+
+    template <typename T>
+    static Value compare(std::string_view op, const T& a, const T& b) {
+        if (op.size() == 2 && op[1] == '=') {
+            if (op[0] == '=') return a == b;
+            if (op[0] == '!') return a != b;
+            if constexpr ((std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_floating_point_v<T>) {
+                if (op[0] == '<') return a <= b;
+                if (op[0] == '>') return a >= b;
+            }
+        } else if (op.size() == 1) {
+            if constexpr ((std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_floating_point_v<T>) {
+                if (op[0] == '<') return a < b;
+                if (op[0] == '>') return a > b;
+            }
+        }
+        throw std::logic_error("mir::run: unsupported comparison " + std::string(op));
+    }
+
+    static bool is_arithmetic(std::string_view op) {
+        if (op.size() != 1) return false;
+        const char c = op[0];
+        return c == '+' || c == '-' || c == '*' || c == '/' || c == '%';
+    }
+
+    Value binary(const Instruction& inst, const Value& left, const Value& right) {
+        const std::string& op = inst.text;
+        if (is_arithmetic(op)) {
+            hit("mir.arithmetic", inst.pos);
+            const char c = op.front();
+            if (const auto* a = std::get_if<std::int32_t>(&left)) {
+                return checked_i32(c, *a, as<std::int32_t>(right), inst.pos);
+            }
+            if (const auto* a = std::get_if<std::int64_t>(&left)) {
+                return checked_i64(c, *a, as<std::int64_t>(right), inst.pos);
+            }
+            if (const auto* a = std::get_if<std::uint32_t>(&left)) {
+                return checked_u32(c, *a, as<std::uint32_t>(right), inst.pos);
+            }
+            if (const auto* a = std::get_if<std::uint64_t>(&left)) {
+                return checked_u64(c, *a, as<std::uint64_t>(right), inst.pos);
+            }
+            // 검사기는 `%`를 정수(i32/i64/u32)에만 허용한다. 실수 나머지는 잘못된 MIR이다.
+            if (c == '%') throw std::logic_error("mir::run: `%` requires integer operands");
+            if (const auto* a = std::get_if<float>(&left)) {
+                const auto b = as<float>(right);
+                if (c == '/' && b == 0.0f) fail("division", inst.pos, "division by zero");
+                const auto result = float32_arithmetic(c, *a, b);
+                if (!std::isfinite(result))
+                    fail("overflow", inst.pos, "numeric overflow: the result of `" + op + "` is not a finite f32");
+                return result;
+            }
+            const double a = as<double>(left);
+            const double b = as<double>(right);
+            double r = 0;
+            switch (c) {
+            case '+': r = a + b; break;
+            case '-': r = a - b; break;
+            case '*': r = a * b; break;
+            default:
+                if (b == 0) {
+                    fail("division", inst.pos, "division by zero");
+                }
+                r = a / b;
+                break;
+            }
+            if (!std::isfinite(r)) {
+                fail("overflow", inst.pos, "numeric overflow: the result of `" + op + "` is not a finite f64");
+            }
+            return r;
+        }
+        if (is_bitwise_op(op)) {
+            return checked_bit(op, left, right, inst.pos);
+        }
+        if (!salus::is_comparison(op)) {
+            throw std::logic_error("mir::run: unsupported binary operator " + op);
+        }
+        return std::visit(
+            [&](const auto& a) -> Value {
+                using T = std::decay_t<decltype(a)>;
+                if constexpr (std::is_integral_v<T> || std::is_floating_point_v<T> || std::is_same_v<T, std::string>) {
+                    return compare<T>(op, a, as<T>(right));
+                } else {
+                    throw std::logic_error("mir::run: operands cannot be compared");
+                }
+            },
+            left);
+    }
+
+    // Print와 Format이 사용하는 단일 스칼라 표시이다. 검사된 슬롯
+    // 타입이 렌더링 방식을 고른다. 보호 바이트, 집합체, 핸들,
+    // unit 값은 절대 렌더링하지 않는다. 텍스트 바이트는 그대로 덧붙인다.
+    static void display(const Module& module, std::string& text, Type type, std::string_view unit, const Value& value) {
+        if (!unit.empty() && type != Type::F64 && type != Type::F32 && type != Type::I32 && type != Type::I64)
+            throw std::logic_error("mir::run: unit suffix on a non-quantity display");
+        switch (type.kind) {
+        case Type::I32: case Type::I64:
+            text += std::to_string(integer_value(value));
+            if (!unit.empty()) { text += ' '; text += unit; }
+            return;
+        case Type::U8: case Type::U16: case Type::U32: text += std::to_string(integer_value(value)); return;
+        case Type::U64: text += std::to_string(as<std::uint64_t>(value)); return;
+        case Type::Range: text += as<I32Range>(value).text(); return;
+        case Type::Bool: text += as<bool>(value) ? "true" : "false"; return;
+        case Type::Text: text += as<std::string>(value); return;
+        case Type::F64: case Type::F32:
+            text += type == Type::F32 ? salus::format_float32(as<float>(value)) : salus::format_number(as<double>(value));
+            if (!unit.empty()) {
+                text += ' ';
+                text += unit;
+            }
+            return;
+        case Type::PointRas:
+        case Type::PointLps:
+        case Type::PointSpace:
+            text += salus::format_point(module.spatial_label(type), as<Point>(value));
+            return;
+        case Type::AffineRasLps:
+        case Type::AffineLpsRas:
+            (void)as<Affine>(value);
+            text += spatial_label(type);
+            return;
+        default: throw std::logic_error("mir::run: value cannot be displayed");
+        }
+    }
+
+    void print(const Frame& frame, const Instruction& inst, const Value& value) {
+        std::string line;
+        display(*frame.image, line, frame.function->slots.at(inst.args.at(0)), inst.text, value);
+        out_ << line << '\n';
+    }
+
+    void format(Frame& frame, const Instruction& inst) {
+        if (inst.format_units.size() != inst.args.size()) {
+            throw std::logic_error("mir::run: format units do not match its operands");
+        }
+        std::string text;
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            display(*frame.image, text, frame.function->slots.at(inst.args[i]), inst.format_units[i], arg(frame, inst, i));
+        }
+        store(frame, inst.dst, std::move(text));
+    }
+
+    // -- 집합체 ------------------------------------------------------------
+
+    const ArrayShape& array_shape(const Frame& frame, Index slot) const {
+        const Type type = frame.function->slots.at(slot);
+        if (type.kind != Type::Array) {
+            throw std::logic_error("mir::run: expected an array slot");
+        }
+        return frame.image->arrays.at(type.shape);
+    }
+
+    void make_object(Frame& frame, const Instruction& inst, std::size_t count) {
+        ObjectHandle object;
+        if (!object_pool_.empty()) {
+            object = std::move(object_pool_.back());
+            object_pool_.pop_back();
+        } else {
+            object = std::make_shared<Object>();
+        }
+        object->origin = frame.image;
+        object->retained = frame.retained;
+        object->type = frame.function->slots.at(inst.dst);
+        object->created = inst.pos;
+        object->children.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            object->children.push_back(transfer(frame, inst.args[i]));
+        }
+        store(frame, inst.dst, std::move(object));
+    }
+
+    void make_array(Frame& frame, const Instruction& inst) {
+        const ArrayShape& shape = array_shape(frame, inst.dst);
+        const bool repeat = inst.op == Op::RepeatArray;
+        const auto operands = repeat ? std::size_t{1} : static_cast<std::size_t>(shape.length);
+        if (inst.args.size() != operands) {
+            throw std::logic_error("mir::run: array initializer count does not match its shape");
+        }
+        const Type type = frame.function->slots.at(inst.dst);
+        if (frame.image->owns(type)) {
+            if (repeat && shape.length > 1) {
+                throw std::logic_error("mir::run: repeat of a move-only value");
+            }
+            // 길이가 0인 반복은 초기화 값을 문장 정리에 맡긴다.
+            make_object(frame, inst, shape.length == 0 ? 0 : operands);
+            return;
+        }
+        auto array = std::make_shared<ArrayValue>();
+        if (shape.length > 0) {
+            array->elements.reserve(operands);
+            for (Index src : inst.args) {
+                array->elements.push_back(slot(frame, src));
+            }
+        }
+        store(frame, inst.dst, ArrayHandle(std::move(array)));
+    }
+
+    void index_array(Frame& frame, const Instruction& inst) {
+        const Value& receiver = arg(frame, inst, 0);
+        const std::int32_t index = as<std::int32_t>(arg(frame, inst, 1));
+        const auto& shape = array_shape(frame, inst.args[0]);
+        if (index < 0 || index >= shape.length) {
+            hit("panic.index", inst.pos);
+            fail("bounds", inst.pos, "array index out of bounds");
+        }
+        if (const auto* object = std::get_if<ObjectHandle>(&receiver)) {
+            auto& cell = (*object)->children.at(static_cast<std::size_t>(index));
+            Value element = inst.op == Op::TakeElement ? std::exchange(cell, Value{}) : cell;
+            store(frame, inst.dst, std::move(element));
+            return;
+        }
+        if (inst.op == Op::TakeElement) throw std::logic_error("mir::run: taking a Copy array element");
+        const auto& array = as<ArrayHandle>(receiver);
+        const auto physical = array->elements.size() == 1 ? 0 : static_cast<std::size_t>(index);
+        Value element = array->elements.at(physical);
+        store(frame, inst.dst, std::move(element));
+    }
+
+    void make_struct(Frame& frame, const Instruction& inst) {
+        const Type type = frame.function->slots.at(inst.dst);
+        if (type.kind != Type::Struct) {
+            throw std::logic_error("mir::run: expected a struct slot");
+        }
+        const StructShape& shape = frame.image->structures.at(type.shape);
+        const auto& fields = shape.layout(inst.integer);
+        if (inst.args.size() != fields.size()) {
+            throw std::logic_error("mir::run: struct initializer count does not match its shape");
+        }
+        make_object(frame, inst, fields.size());
+    }
+
+    Object& struct_operand(const Frame& frame, const Instruction& inst) {
+        const auto& object = as<ObjectHandle>(arg(frame, inst, 0));
+        if (!object || object->type.kind != Type::Struct) {
+            throw std::logic_error("mir::run: field access on a non-struct value");
+        }
+        if (inst.target >= object->children.size()) {
+            throw std::logic_error("mir::run: field index out of range");
+        }
+        return *object;
+    }
+
+    void field(Frame& frame, const Instruction& inst) {
+        Object& object = struct_operand(frame, inst);
+        // 이동 전용 필드는 빌리고(공유 핸들), 복사 필드는 복사한다.
+        Value value = object.children[inst.target];
+        store(frame, inst.dst, std::move(value));
+    }
+
+    // 소유 필드를 꺼낸 뒤 원래 슬롯을 빈 값으로 만든다. 이후 구조체가 해제될 때 꺼내 간 필드까지 다시 정리하지 않게 한다.
+    void take_field(Frame& frame, const Instruction& inst) {
+        Object& object = struct_operand(frame, inst);
+        Value value = std::exchange(object.children[inst.target], Value{});
+        store(frame, inst.dst, std::move(value));
+    }
+
+    void guard(const Instruction& inst, const Frame& frame) {
+        if (as<bool>(arg(frame, inst, 0))) {
+            return;
+        }
+        const std::string& name = frame.function->name;
+        if (inst.text == "pre") {
+            hit("panic.pre", inst.pos);
+            fail("pre", inst.pos, "precondition failed in `" + name + "`");
+        }
+        if (inst.text == "post") {
+            hit("panic.post", inst.pos);
+            fail("post", inst.pos, "postcondition failed in `" + name + "`");
+        }
+        if (inst.text == "assert") {
+            hit("panic.assert", inst.pos);
+            fail("assert", inst.pos, "assertion failed");
+        }
+        throw std::logic_error("mir::run: unknown guard kind " + inst.text);
+    }
+
+    // -- 태스크 ---------------------------------------------------------------
+
+    // 자식의 인수를 왼쪽에서 오른쪽으로 즉시 캡처한 뒤 새 태스크
+    // Machine을 스케줄러에 넘긴다. 자식 본문은 실행 전체에 걸친
+    // 객체(모듈과 스트림)만 참조하며, 이 Machine이나 프레임은 절대 참조하지 않는다.
+    void spawn(Frame& frame, const Instruction& inst) {
+        if (inst.args.empty()) {
+            throw std::logic_error("mir::run: spawn lacks a scope operand");
+        }
+        if (inst.target >= frame.image->functions.size()) {
+            throw std::logic_error("mir::run: spawn target out of range");
+        }
+        const Function& callee = frame.image->functions[inst.target];
+        const bool job = inst.op == Op::SpawnJob;
+        if (inst.args.size() != 1 + callee.parameters + job || callee.parameters > callee.slots.size()) {
+            throw std::logic_error("mir::run: spawn arity mismatch for `" + callee.name + "`");
+        }
+        const std::int32_t scope = as<std::int32_t>(arg(frame, inst, 0));
+        std::vector<Value> captured;
+        captured.reserve(callee.parameters);
+        for (std::size_t i = 1; i <= callee.parameters; ++i) {
+            captured.push_back(transfer(frame, inst.args[i]));
+        }
+        const Module& module = *frame.image;
+        auto lease = debugger_ && debugger_->live ? debugger_->live->retain_async(callee.pos.file, callee.name) : nullptr;
+        std::ostream& out = out_;
+        std::ostream& audit = audit_;
+        std::ostream* hits = hits_;
+        Debugger* debugger = debugger_;
+        const Index target = inst.target;
+        // 지역 태스크의 진입점은 제출하는 프레임의 판에 고정하고, 모듈 호출은 리로드를 따른다.
+        // CPU 잡은 진입점부터 하위 호출까지 제출하는 프레임의 이미지에서 실행한다.
+        auto body = [&module, &out, &audit, before_input = before_input_, hits, debugger, target, job,
+                     local = inst.local_closure_call,
+                     retained = frame.retained,
+                     lease = std::move(lease), arguments = std::move(captured)]() mutable {
+            (void)lease; // 제출된 future는 완료되거나 취소될 때까지 살아 있다.
+            Machine child(module, out, audit, hits, debugger, before_input, job ? retained : nullptr);
+            Value result = child.run_task(target, std::move(arguments), local ? retained : nullptr);
+            return job ? std::get<std::int32_t>(result) : 0;
+        };
+        if (job) {
+            const auto priority = as<std::int32_t>(arg(frame, inst, inst.args.size() - 1));
+            coop::StackTasks::spawn_job(scope, std::move(body), inst.pos, static_cast<JobPriority>(priority));
+        } else coop::StackTasks::spawn(scope, std::move(body), inst.pos);
+    }
+
+    void step();
+};
+
+void Machine::step() {
+    Frame& frame = frames_.back();
+    const auto& code = frame.function->code;
+    if (frame.pc >= code.size()) {
+        throw std::logic_error("mir::run: control fell off the end of `" + frame.function->name + "`");
+    }
+    const Instruction& inst = code[frame.pc];
+    if (debugger_) frame.debug_pc = frame.pc;
+    Index next = frame.pc + 1;
+
+    switch (inst.op) {
+    case Op::Integer:
+        store(frame, inst.dst, integer_slot(frame.function->slots.at(inst.dst), inst.integer));
+        break;
+    case Op::Float:
+        if (frame.function->slots.at(inst.dst) == Type::F32) {
+            if (!std::isfinite(inst.number32))
+                fail("overflow", inst.pos, "numeric overflow: the numeric literal is not a finite f32");
+            store(frame, inst.dst, inst.number32);
+            break;
+        }
+        if (!std::isfinite(inst.number)) {
+            fail("overflow", inst.pos, "numeric overflow: the numeric literal is not a finite f64");
+        }
+        store(frame, inst.dst, inst.number);
+        break;
+    case Op::ExplicitNonfinite:
+        if (frame.function->slots.at(inst.dst) == Type::F32) store(frame, inst.dst, inst.number32);
+        else store(frame, inst.dst, inst.number);
+        break;
+    case Op::FloatMin:
+    case Op::FloatMax:
+        store(frame, inst.dst, float_bound(as<double>(arg(frame, inst, 0)), as<double>(arg(frame, inst, 1)),
+                                           inst.op == Op::FloatMin));
+        break;
+    case Op::FloatIsNan:
+        store(frame, inst.dst, std::isnan(as<double>(arg(frame, inst, 0))));
+        break;
+    case Op::FloatIsFinite:
+        store(frame, inst.dst, std::isfinite(as<double>(arg(frame, inst, 0))));
+        break;
+    case Op::Boolean:
+        store(frame, inst.dst, inst.integer != 0);
+        break;
+    case Op::String:
+        store(frame, inst.dst, inst.text);
+        break;
+    case Op::Copy:
+    case Op::Bind:
+        if (inst.op == Op::Bind) hit("mir.bind", inst.pos);
+        store(frame, inst.dst, transfer(frame, inst.args.at(0)));
+        break;
+    case Op::Unary:
+        store(frame, inst.dst, unary(inst, arg(frame, inst, 0)));
+        break;
+    case Op::Binary:
+        store(frame, inst.dst, binary(inst, arg(frame, inst, 0), arg(frame, inst, 1)));
+        break;
+    case Op::ToFloat: {
+        const auto& operand = arg(frame, inst, 0);
+        if (frame.function->slots.at(inst.dst) == Type::F32)
+            store(frame, inst.dst, static_cast<float>(integer_value(operand)));
+        else {
+            const auto* binary32 = std::get_if<float>(&operand);
+            store(frame, inst.dst, binary32 ? static_cast<double>(*binary32) : static_cast<double>(integer_value(operand)));
+        }
+        break;
+    }
+    case Op::WidenSigned:
+    case Op::WidenUnsigned:
+        store(frame, inst.dst, integer_slot(frame.function->slots.at(inst.dst), integer_value(arg(frame, inst, 0))));
+        break;
+    case Op::NarrowI32U8: {
+        const auto value = as<std::int32_t>(arg(frame, inst, 0));
+        if (value < 0 || value > std::numeric_limits<std::uint8_t>::max())
+            throw std::logic_error("mir::run: unchecked byte narrowing");
+        store(frame, inst.dst, static_cast<std::uint8_t>(value));
+        break;
+    }
+    case Op::Scale: {
+        // AST 인터프리터와 같이 각각 반올림되는 곱셈 후 덧셈이다.
+        const double r = convert_unit_value(as<double>(arg(frame, inst, 0)), inst.number, inst.offset);
+        if (!std::isfinite(r)) {
+            fail("overflow", inst.pos, "numeric overflow: the unit conversion result is not a finite f64");
+        }
+        store(frame, inst.dst, r);
+        break;
+    }
+    case Op::ScaleI32:
+        try { store(frame, inst.dst, eval_i32_scale(as<std::int32_t>(arg(frame, inst, 0)), inst.integer, inst.pos)); }
+        catch (const Diagnostic& error) {
+            hit("panic.integer-overflow", inst.pos);
+            fail("overflow", inst.pos, error.message);
+        }
+        break;
+    case Op::ScaleI64:
+        try { store(frame, inst.dst, eval_i64_scale(as<std::int64_t>(arg(frame, inst, 0)), inst.i64_scale, inst.pos)); }
+        catch (const Diagnostic& error) {
+            hit("panic.integer-overflow", inst.pos);
+            fail("overflow", inst.pos, error.message);
+        }
+        break;
+    case Op::DurationFromSeconds: {
+        std::int64_t value = 0;
+        const auto error = round_duration_seconds(as<double>(arg(frame, inst, 0)), value);
+        if (error != DurationError::None) {
+            hit(error == DurationError::NonFinite ? "panic.float-overflow" : "panic.integer-overflow", inst.pos);
+            fail("overflow", inst.pos, std::string(duration_error(error)));
+        }
+        store(frame, inst.dst, value);
+        break;
+    }
+    case Op::Protect:
+        store(frame, inst.dst, Protected{as<std::string>(arg(frame, inst, 0))});
+        break;
+    case Op::Reveal:
+        store(frame, inst.dst, as<Protected>(arg(frame, inst, 0)).bytes);
+        break;
+    case Op::MakeRange:
+        store(frame, inst.dst, I32Range::bounded(as<std::int32_t>(arg(frame, inst, 0)),
+                                                 as<std::int32_t>(arg(frame, inst, 1)), inst.integer != 0));
+        break;
+    case Op::RangeHasNext: {
+        const auto& range = as<I32Range>(arg(frame, inst, 0));
+        store(frame, inst.dst, range.first < range.past);
+        break;
+    }
+    case Op::RangeTake: {
+        auto& cursor = std::get<I32Range>(frame.slots.at(inst.args.at(0)));
+        store(frame, inst.dst, static_cast<std::int32_t>(cursor.first++));
+        break;
+    }
+    case Op::MakeArray:
+    case Op::RepeatArray:
+        make_array(frame, inst);
+        break;
+    case Op::IndexArray: case Op::TakeElement:
+        index_array(frame, inst);
+        break;
+    case Op::MakeStruct:
+        make_struct(frame, inst);
+        break;
+    case Op::ArcWrap: case Op::ArcClone: {
+        const auto& input = as<ObjectHandle>(arg(frame, inst, 0));
+        auto handle = std::make_shared<Object>();
+        handle->origin = frame.image;
+        handle->retained = frame.retained;
+        handle->type = frame.function->slots.at(inst.dst);
+        handle->created = inst.pos;
+        if (inst.op == Op::ArcWrap) {
+            handle->arc = std::make_shared<ArcStorage<ObjectHandle>>(input);
+            frame.slots.at(inst.args.front()) = Value{};
+        } else {
+            handle->arc = input->arc;
+            handle->arc->retain();
+        }
+        store(frame, inst.dst, std::move(handle));
+        break;
+    }
+    case Op::ArcBorrow:
+        store(frame, inst.dst, as<ObjectHandle>(arg(frame, inst, 0))->arc->box);
+        break;
+    case Op::VecLen: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        vector.retain_gap.finish(vector.children);
+        store(frame, inst.dst, static_cast<std::int32_t>(vector.children.size()));
+        break;
+    }
+    case Op::VecElement: {
+        const auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
+        const auto index = as<std::int32_t>(arg(frame, inst, 1));
+        store(frame, inst.dst, entries.at(static_cast<std::size_t>(index)));
+        break;
+    }
+    case Op::VecIndex: {
+        // 배열 첨자처럼 범위를 먼저 검사한다. 원소는 옮기지 않고 빌린다.
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        vector.retain_gap.finish(vector.children);
+        const auto index = as<std::int32_t>(arg(frame, inst, 1));
+        if (index < 0 || static_cast<std::size_t>(index) >= vector.children.size()) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, std::string(vector_index_error));
+        }
+        store(frame, inst.dst, vector.children[static_cast<std::size_t>(index)]);
+        break;
+    }
+    case Op::VecPush: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        auto& entries = vector.children;
+        vector.retain_gap.finish(entries);
+        const auto growth_failed = [&] {
+            hit("panic.vector", inst.pos);
+            fail("vector", inst.pos, std::string(vector_growth_error));
+        };
+        if (entries.size() >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) growth_failed();
+        // 확장이 성공하기 전에는 원래 프레임의 원소를 비우지 않는다.
+        try { entries.push_back(arg(frame, inst, 1)); }
+        catch (const std::bad_alloc&) { growth_failed(); }
+        if (frame.image->owns(frame.function->slots.at(inst.args[1]))) take(frame, inst.args[1]);
+        break;
+    }
+    case Op::VecSet: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        auto& entries = vector.children;
+        vector.retain_gap.finish(entries);
+        const auto index = as<std::int32_t>(arg(frame, inst, 1));
+        if (index < 0 || static_cast<std::size_t>(index) >= entries.size()) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, std::string(vector_index_error));
+        }
+        Value value = transfer(frame, inst.args.at(2));
+        hit("mir.bind", inst.pos);
+        drop_value(std::exchange(entries[static_cast<std::size_t>(index)], std::move(value)));
+        break;
+    }
+    case Op::VecRemove: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        auto& entries = vector.children;
+        vector.retain_gap.finish(entries);
+        const auto index = static_cast<std::size_t>(as<std::int32_t>(arg(frame, inst, 1)));
+        if (index >= entries.size()) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, std::string(vector_index_error));
+        }
+        const auto entry = entries.begin() + static_cast<std::ptrdiff_t>(index);
+        Value value = std::move(*entry);
+        entries.erase(entry);
+        store(frame, inst.dst, std::move(value));
+        break;
+    }
+    case Op::VecRetainKeep: case Op::VecRetainReject: case Op::VecRetainFinish: {
+        auto& vector = *as<ObjectHandle>(arg(frame, inst, 0));
+        if (inst.op == Op::VecRetainFinish) {
+            vector.retain_gap.finish(vector.children);
+        } else {
+            const auto index = static_cast<std::size_t>(as<std::int32_t>(arg(frame, inst, 1)));
+            if (inst.op == Op::VecRetainKeep) vector.retain_gap.keep(vector.children, index);
+            else store(frame, inst.dst, vector.retain_gap.reject(vector.children, index));
+        }
+        break;
+    }
+    case Op::Field:
+        field(frame, inst);
+        break;
+    case Op::TakeField:
+        take_field(frame, inst);
+        break;
+    case Op::StoreField: {
+        Object& object = struct_operand(frame, inst);
+        Value value = transfer(frame, inst.args.at(1));
+        hit("mir.bind", inst.pos);
+        drop_value(std::exchange(object.children[inst.target], std::move(value)));
+        break;
+    }
+    case Op::Drop:
+        // 각 슬롯의 값을 해제하기 직전에 그 슬롯을 비운다.
+        cleanup(inst.args.size(), [&](std::size_t i) { drop_value(take(frame, inst.args[i])); });
+        break;
+    case Op::ChannelNew: {
+        const std::int32_t capacity = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::channel(capacity, inst.pos));
+        break;
+    }
+    case Op::Send: {
+        const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
+        coop::StackTasks::send(channel, value, inst.pos);
+        break;
+    }
+    case Op::Receive: {
+        const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t value = coop::StackTasks::receive(channel, inst.pos);
+        store(frame, inst.dst, value);
+        break;
+    }
+    case Op::ScopeOpen:
+        store(frame, inst.dst, coop::StackTasks::open(inst.pos));
+        break;
+    case Op::TimedOpen: {
+        const std::int32_t deadline = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::timed_open(deadline, inst.pos));
+        break;
+    }
+    case Op::ScopeJoin:
+        coop::StackTasks::join(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        break;
+    case Op::NextJob:
+        store(frame, inst.dst, coop::StackTasks::next_job(as<std::int32_t>(arg(frame, inst, 0)), inst.pos));
+        break;
+    case Op::ScopeClose: {
+        const bool completed = coop::StackTasks::close(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        store(frame, inst.dst, completed);
+        break;
+    }
+    case Op::ClockNow:
+        store(frame, inst.dst, coop::StackTasks::now());
+        break;
+    case Op::SleepUntil:
+        coop::StackTasks::sleep_until(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        break;
+    case Op::CellAddress: {
+        auto& source = frame.slots.at(inst.args.front());
+        auto& cell = inst.target == none ? source : std::get<ObjectHandle>(source)->children.at(inst.target);
+        store(frame, inst.dst, &std::get<std::int32_t>(cell));
+        break;
+    }
+    case Op::CellRead:
+        store(frame, inst.dst, *as<std::int32_t*>(arg(frame, inst, 0)));
+        break;
+    case Op::CellWrite:
+        *as<std::int32_t*>(arg(frame, inst, 0)) = as<std::int32_t>(arg(frame, inst, 1));
+        break;
+    case Op::AtomicNew: {
+        const std::int32_t initial = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::atomic(initial, inst.pos));
+        break;
+    }
+    case Op::AtomicLoad: {
+        const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::load(cell, inst.pos));
+        break;
+    }
+    case Op::AtomicStore: {
+        const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
+        std::optional<std::int32_t> previous;
+        coop::StackTasks::store(cell, value, inst.pos, debugger_ ? &previous : nullptr);
+        if (previous && *previous != value) {
+            const DebugSite at{task_, frame.debug_id, frames_.size(), inst.pos, false, &inst, frame.revision,
+                               debugger_->stop_started()};
+            debugger_->data_change(at, cell, *previous, value, [this, &inst] { return debug_stack(inst.pos); });
+        }
+        break;
+    }
+    case Op::JumpExpired:
+        if (coop::StackTasks::expired(as<std::int32_t>(arg(frame, inst, 0)))) {
+            next = inst.target;
+        }
+        break;
+    case Op::JumpCancelled:
+        if (coop::StackTasks::cancelled()) {
+            next = inst.target;
+        }
+        break;
+    case Op::Spawn: case Op::SpawnJob:
+        spawn(frame, inst);
+        break;
+    case Op::Supervise: {
+        const std::int32_t max_restarts = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t within_ticks = as<std::int32_t>(arg(frame, inst, 1));
+        if (max_restarts < 0) fail("supervisor", inst.pos, "supervisor max_restarts must be non-negative");
+        if (within_ticks < 0) fail("supervisor", inst.pos, "supervisor within_ticks must be non-negative");
+        if (inst.target >= frame.image->functions.size() || inst.secondary_target >= frame.image->functions.size()) {
+            throw std::logic_error("mir::run: supervise target out of range");
+        }
+        const Module& origin = *frame.image;
+        const Index child_idx = inst.target;
+        const Index fail_idx = inst.secondary_target;
+        const Index dst = inst.dst;
+        std::vector<Value> child_args;
+        for (std::size_t i = 2; i < inst.args.size(); ++i) child_args.push_back(slot(frame, inst.args[i]));
+
+        std::deque<std::int32_t> failures;
+        std::int32_t attempt = 0;
+        bool succeeded = false;
+        const std::size_t base = frames_.size();
+        while (true) {
+            ++attempt;
+            bool failed = false;
+            auto prev_notifier = std::move(panic_notifier_);
+            panic_notifier_ = [this, &origin, fail_idx, attempt]() {
+                const std::size_t notify_base = frames_.size();
+                push_frame(origin, fail_idx, none);
+                frames_.back().slots[0] = Value{attempt};
+                run_frames(notify_base);
+            };
+            try {
+                push_frame(origin, child_idx, none);
+                for (std::size_t i = 0; i < child_args.size(); ++i) frames_.back().slots[i] = child_args[i];
+                run_frames(base);
+                succeeded = true;
+            } catch (const Diagnostic&) {
+                failed = true;
+            }
+            panic_notifier_ = std::move(prev_notifier);
+            if (!failed) break;
+            const std::int32_t now = coop::StackTasks::now();
+            failures.push_back(now);
+            while (!failures.empty() && (now - failures.front()) > within_ticks) failures.pop_front();
+            if (max_restarts == 0 || static_cast<std::int32_t>(failures.size()) > max_restarts) {
+                succeeded = false;
+                break;
+            }
+        }
+        // `frames_` may have reallocated during child execution; re-fetch current frame.
+        store(frames_.back(), dst, succeeded);
+        break;
+    }
+    case Op::ExternCall:
+        fail("ffi", inst.pos, "extern \"C\" calls require native compilation (salus build)");
+    case Op::Call: {
+        hit("mir.call", inst.pos);
+        if (inst.target >= frame.image->functions.size()) {
+            throw std::logic_error("mir::run: call target out of range");
+        }
+        const Function& callee = frame.image->functions[inst.target];
+        const int limit = in_destructor_ > 0 ? destructor_call_limit : call_limit;
+        if (frames_.size() >= static_cast<std::size_t>(limit)) {
+            fail("recursion", inst.pos, "recursion limit of " + std::to_string(limit) +
+                               " nested calls exceeded in `" + callee.name + "`");
+        }
+        if (inst.args.size() != callee.parameters || callee.parameters > callee.slots.size()) {
+            throw std::logic_error("mir::run: call arity mismatch for `" + callee.name + "`");
+        }
+        frame.pc = next;
+        push_frame(*frame.image, inst.target, inst.dst, inst.local_closure_call ? frame.retained : nullptr);
+        Frame& callee_frame = frames_.back();
+        const bool has_owners = !callee.owners.empty();
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            const bool transfer_owner =
+                has_owners && std::find(callee.owners.begin(), callee.owners.end(), i) != callee.owners.end();
+            callee_frame.slots[i] = transfer_owner ? transfer(frame, inst.args[i]) : slot(frame, inst.args[i]);
+        }
+        return;
+    }
+    case Op::Print:
+        print(frame, inst, arg(frame, inst, 0));
+        break;
+    case Op::Format:
+        format(frame, inst);
+        break;
+    case Op::MakePoint: {
+        if (inst.args.size() != 3) {
+            throw std::logic_error("mir::run: make_point expects three operands");
+        }
+        Point p{as<double>(arg(frame, inst, 0)), as<double>(arg(frame, inst, 1)),
+                as<double>(arg(frame, inst, 2))};
+        store(frame, inst.dst, p);
+        break;
+    }
+    case Op::AffineFlip:
+        store(frame, inst.dst, Affine{});
+        break;
+    case Op::ApplyAffine: {
+        hit("mir.arithmetic", inst.pos);
+        (void)as<Affine>(arg(frame, inst, 0));
+        const Point& p = as<Point>(arg(frame, inst, 1));
+        Point r{-p[0], -p[1], p[2]};
+        store(frame, inst.dst, r);
+        break;
+    }
+    case Op::Distance: {
+        hit("mir.arithmetic", inst.pos);
+        const Point& a = as<Point>(arg(frame, inst, 0));
+        const Point& b = as<Point>(arg(frame, inst, 1));
+        const double d = salus_hypot3(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        if (!std::isfinite(d)) {
+            fail("overflow", inst.pos, "numeric overflow: the distance is not a finite f64");
+        }
+        store(frame, inst.dst, d);
+        break;
+    }
+    case Op::Audit:
+        out_.flush();
+        audit_ << salus::audit_line(as<std::string>(arg(frame, inst, 0)));
+        audit_.flush();
+        break;
+    case Op::DevBreakpointIf:
+        if (as<bool>(arg(frame, inst, 0))) hit("dev.breakpoint", inst.pos);
+        break;
+    case Op::DevTrace:
+        (void)as<std::string>(arg(frame, inst, 0));
+        hit("dev.trace", inst.pos);
+        break;
+    case Op::LiveIo: {
+        live_io::Scalars scalars{};
+        live_io::Resources resources{};
+        std::string_view text;
+        std::string_view extra;
+        bool has_text = false;
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            const Value& value = arg(frame, inst, i);
+            if (const auto* scalar = std::get_if<std::int32_t>(&value)) scalars[i] = *scalar;
+            else if (const auto* object = std::get_if<ObjectHandle>(&value)) resources[i] = (*object)->resource.get();
+            else {
+                if (!has_text) { text = as<std::string>(value); has_text = true; }
+                else extra = as<std::string>(value);
+            }
+        }
+        const auto op = static_cast<live_io::Op>(inst.integer);
+        if (live_io::may_block(op)) out_.flush();
+        try {
+            auto result = live_io::call(op, scalars, resources, text, extra);
+            if (result.resource) {
+                auto object = std::make_shared<Object>();
+                object->origin = frame.image;
+                object->type = frame.function->slots.at(inst.dst);
+                object->created = inst.pos;
+                object->resource = std::move(result.resource);
+                store(frame, inst.dst, std::move(object));
+            } else if (result.text) {
+                store(frame, inst.dst, std::move(*result.text));
+            } else if (result.has_i64) {
+                if (inst.dst != none) store(frame, inst.dst, result.integer64);
+            } else if (inst.dst != none) {
+                store(frame, inst.dst, result.integer);
+            }
+        } catch (const live_io::Error& error) {
+            fail("binary_io", inst.pos, error.what());
+        } catch (const std::bad_alloc&) {
+            fail("binary_io", inst.pos, "binary I/O allocation failed");
+        }
+        break;
+    }
+    case Op::ReadLine: {
+        out_.flush(); // 블로킹하기 전에 프롬프트가 보이게 한다.
+        if (before_input_) (*before_input_)();
+        std::string line;
+        bool read = false;
+        if (debugger_ && debugger_->watches_reading()) {
+            // 읽는 동안의 위치와 스택을 디버거에 알린다(정지가 아니므로 순번을 세지 않는다). 입력을 기다리던 자리에서 끝난
+            // 세션을 기록하거나 그 자리까지 재생한다(mir.hpp의 Debugger::reading).
+            const DebugSite at{task_, frame.debug_id, frames_.size(), inst.pos, false, &inst, frame.revision,
+                               debugger_->stops()};
+            const DebugStack stack = [this, pos = inst.pos] { return debug_stack(pos); };
+            struct Reading {
+                Debugger& debugger;
+                ~Reading() { debugger.reading(nullptr, nullptr); }
+            };
+            debugger_->reading(&at, &stack);
+            const Reading scope{*debugger_};
+            read = salus::read_text_line(coop::StackTasks::input(), line);
+        } else read = salus::read_text_line(coop::StackTasks::input(), line);
+        if (!read) {
+            fail("input", inst.pos, "cannot read a UTF-8 input line");
+        }
+        store(frame, inst.dst, std::move(line));
+        break;
+    }
+    case Op::TextField: {
+        // 어떤 슬롯에든 덮어써 저장하기 전에 뷰를 소유 문자열로 복사한다.
+        std::string field(salus::text_field(as<std::string>(arg(frame, inst, 0)),
+                                            as<std::string>(arg(frame, inst, 1)),
+                                            as<std::int32_t>(arg(frame, inst, 2))));
+        store(frame, inst.dst, std::move(field));
+        break;
+    }
+    case Op::TextFieldCount: {
+        const std::int32_t count = salus::text_field_count(as<std::string>(arg(frame, inst, 0)),
+                                                           as<std::string>(arg(frame, inst, 1)));
+        store(frame, inst.dst, count);
+        break;
+    }
+    case Op::TextByteLen: {
+        const std::int32_t length = salus::text_byte_len(as<std::string>(arg(frame, inst, 0)));
+        store(frame, inst.dst, length);
+        break;
+    }
+    case Op::TextContainsOnly: {
+        const bool only = salus::text_contains_only(as<std::string>(arg(frame, inst, 0)),
+                                                    as<std::string>(arg(frame, inst, 1)));
+        store(frame, inst.dst, only);
+        break;
+    }
+    case Op::TextTrim: {
+        store(frame, inst.dst, std::string(salus::text_trim(as<std::string>(arg(frame, inst, 0)))));
+        break;
+    }
+    case Op::TextContains: {
+        store(frame, inst.dst, salus::text_contains(as<std::string>(arg(frame, inst, 0)),
+                                                    as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextStartsWith: {
+        store(frame, inst.dst, salus::text_starts_with(as<std::string>(arg(frame, inst, 0)),
+                                                       as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextEndsWith: {
+        store(frame, inst.dst, salus::text_ends_with(as<std::string>(arg(frame, inst, 0)),
+                                                     as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextReplace: {
+        store(frame, inst.dst, salus::text_replace(as<std::string>(arg(frame, inst, 0)),
+                                                   as<std::string>(arg(frame, inst, 1)),
+                                                   as<std::string>(arg(frame, inst, 2))));
+        break;
+    }
+    case Op::TextByteAt: {
+        store(frame, inst.dst, salus::text_byte_at(as<std::string>(arg(frame, inst, 0)),
+                                                   as<std::int32_t>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextSlice: {
+        store(frame, inst.dst, salus::text_slice(as<std::string>(arg(frame, inst, 0)),
+                                                 as<std::int32_t>(arg(frame, inst, 1)),
+                                                 as<std::int32_t>(arg(frame, inst, 2))));
+        break;
+    }
+    case Op::TextIndexOf: {
+        store(frame, inst.dst, salus::text_index_of(as<std::string>(arg(frame, inst, 0)),
+                                                    as<std::string>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::CodeValid:
+        store(frame, inst.dst, salus::native::is_valid_terminology_code(as<std::string>(arg(frame, inst, 0)), inst.integer));
+        break;
+    case Op::TextParseIntOk: {
+        const bool ok = salus::text_parse_int_ok(as<std::string>(arg(frame, inst, 0)),
+                                                 static_cast<std::int32_t>(inst.integer));
+        store(frame, inst.dst, ok);
+        break;
+    }
+    case Op::TextParseIntValue: {
+        const std::int64_t val = salus::text_parse_int_value(as<std::string>(arg(frame, inst, 0)),
+                                                             static_cast<std::int32_t>(inst.integer));
+        switch (inst.integer) {
+        case 0: store(frame, inst.dst, static_cast<std::uint8_t>(val)); break;
+        case 1: store(frame, inst.dst, static_cast<std::uint16_t>(val)); break;
+        case 2: store(frame, inst.dst, static_cast<std::uint32_t>(val)); break;
+        case 3: store(frame, inst.dst, static_cast<std::int32_t>(val)); break;
+        case 4: store(frame, inst.dst, val); break;
+        default: throw std::logic_error("invalid integer scalar kind in MIR VM");
+        }
+        break;
+    }
+    case Op::Guard:
+        guard(inst, frame);
+        break;
+    case Op::Site:
+        site(frame, inst);
+        break;
+    case Op::Branch:
+        if (as<bool>(arg(frame, inst, 0))) {
+            hit("mir.branch.true", inst.pos);
+            next = inst.target;
+        } else {
+            hit("mir.branch.false", inst.pos);
+            next = inst.otherwise;
+        }
+        break;
+    case Op::Jump:
+        next = inst.target;
+        break;
+    case Op::Unreachable:
+        throw std::logic_error("entered an unreachable MIR instruction");
+    case Op::CancelReturn:
+    case Op::Return: {
+        // 취소된 호출은 빈 결과를 담는다. 호출자는 그 슬롯을 읽기 전에 토큰을
+        // 검사한다. 정상적인 소유 결과는 호출자에게 이전된다.
+        if (inst.op == Op::Return) hit("mir.return", inst.pos);
+        Value value = inst.args.empty() ? Value{} : transfer(frame, inst.args[0]);
+        const Index result_slot = frame.result_slot;
+        pop_frame(); // `frame`을 무효화한다.
+        if (frames_.empty()) {
+            final_result_ = std::move(value);
+            return;
+        }
+        store(frames_.back(), result_slot, std::move(value));
+        return;
+    }
+    }
+    frame.pc = next;
+}
+
+Value Machine::run_task(Index function_index, std::vector<Value> arguments,
+                        std::shared_ptr<const CodeRevision> local_image) {
+    // 디버그 중인 태스크는 반환, 패닉, 취소 중 어떤 방식으로 끝나든 종료를 보고한다.
+    struct Finish {
+        Debugger* debugger;
+        std::uint64_t task;
+        ~Finish() {
+            if (debugger) debugger->task_finished(task);
+        }
+    };
+    if (debugger_) {
+        task_ = debugger_->task_started();
+        if (module_.tasks || debugger_->live) coop::StackTasks::observe_panics([this](const char* kind, Position pos) {
+            panic(kind, pos); // 조정자가 프레임을 검사하는 동안 이 워커는 대기한다.
+        });
+    }
+    const Finish finish{debugger_, task_};
+    push_frame(module_, function_index, none, std::move(local_image));
+    Frame& root = frames_.back();
+    if (arguments.size() != root.function->parameters) {
+        throw std::logic_error("mir::run: task arity mismatch for `" + root.function->name + "`");
+    }
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+        root.slots[i] = std::move(arguments[i]);
+    }
+    run_frames(0);
+    return std::move(final_result_);
+}
+
+} // namespace
+
+int Machine::run_entry() {
+    Value value = run_task(module_.entry, {});
+    if (coop::StackTasks::cancelled()) return 0;
+    if (module_.result_main) {
+        const auto tag = std::get<std::int32_t>(std::get<ObjectHandle>(value)->children.front());
+        drop_value(std::move(value));
+        return tag;
+    }
+    return module_.entry_kind() == EntryKind::I32 ? std::get<std::int32_t>(value) : 0;
+}
+
+EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
+         std::ostream* hits, const RunOptions& options, Debugger* debugger) {
+    const auto& entry = module.functions.at(module.entry);
+    if (module.live_io && (options.tape || options.choices || debugger))
+        throw Diagnostic{entry.pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay, debugging or schedule exploration"};
+    auto main = [&] {
+        Machine machine(module, out, audit, hits, debugger, options.before_input ? &options.before_input : nullptr);
+        return machine.run_entry();
+    };
+    int value;
+    try {
+        if (module.tasks || options.choices || options.input || (debugger && debugger->live)) {
+            coop::TaskHit observe;
+            // 스케줄러가 고른 대기자·타이머·취소·원자 연산의 위치는 그 연산의 원래 파일을 유지한다.
+            if (hits) observe = [&](const char* name, Position pos) { write_hit(module, out, *hits, name, pos); };
+            value = coop::StackTasks::run(options, std::move(observe), entry.pos, main);
+        } else {
+            value = main();
+        }
+    } catch (const coop::Halt& halted) {
+        throw halted.diagnostic;
+    }
+    out.flush();
+    const EntryOutcome outcome{module.entry_kind(), value};
+    report_entry_outcome(outcome, audit, options.result_trace);
+    return outcome;
+}
+
+} // namespace salus::mir

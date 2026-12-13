@@ -1,0 +1,47 @@
+module p0_range_boundaries;
+
+type HeartRate = u16 in 0..=350;
+type BeforeLimit = u16 in 0..350;
+type SignedWindow = i32 in -2..2;
+const MAX_HR: HeartRate = HeartRate::of(300);
+
+fn checked(raw: u16) -> Result<HeartRate> {
+    let hr = HeartRate::new(raw)?;
+    Ok(hr)
+}
+
+fn closed_ok(raw: u16) -> bool {
+    match checked(raw) {
+        Ok(_) => true,
+        Err(Error::OutOfRange(_, _, _)) => false,
+    }
+}
+
+fn open_ok(raw: u16) -> bool {
+    match BeforeLimit::new(raw) {
+        Ok(_) => true,
+        Err(Error::OutOfRange(_, _, _)) => false,
+    }
+}
+
+fn signed_ok(raw: i32) -> bool {
+    match SignedWindow::new(raw) {
+        Ok(_) => true,
+        Err(Error::OutOfRange(_, _, _)) => false,
+    }
+}
+
+fn main() {
+    assert(closed_ok(0));
+    assert(closed_ok(350));
+    assert(!closed_ok(351));
+    assert(open_ok(0));
+    assert(open_ok(349));
+    assert(!open_ok(350));
+    assert(!open_ok(351));
+    assert(!signed_ok(-3));
+    assert(signed_ok(-2));
+    let copied = MAX_HR;
+    assert(copied == MAX_HR);
+    assert(copied == HeartRate::of(300));
+}

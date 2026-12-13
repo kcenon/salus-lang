@@ -1,0 +1,19 @@
+module cl08_alternative_name;
+// claim: CL-08
+// rule: 대안 패턴으로 받아도 Result 전체를 이름에 묶은 것이다. 단순 let 이름 선언에만 검사를 단 구현을 가려낸다
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    let pending | pending = store(300); // reject: E_TYPE
+}
+
+fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+}

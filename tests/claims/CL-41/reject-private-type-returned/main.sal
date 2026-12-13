@@ -1,0 +1,10 @@
+module cl41_reject_private_type_returned;
+// claim: CL-41
+// rule: 비공개 타입의 값이 공개 함수의 결과로 모듈 밖에 나오는 위치는 거부한다
+
+import shop.stock;
+
+fn main() {
+    let leaked = stock::leak(); // reject: E_MODULE_PRIVATE
+    io::println("unreachable");
+}

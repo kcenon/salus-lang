@@ -1,0 +1,40 @@
+// 신생아 인큐베이터/혈액가온기용 PID 제어 계수 상수 모듈이다.
+// 힙 할당(struct/str)과 런타임 호출을 전혀 쓰지 않는 순수 스칼라(f64) 함수로 구성해
+// `salus emit-llvm --no-salus-runtime` 에서 libsalus_rt.a 없이 독립 링크된다.
+module pid.gains;
+
+// 인큐베이터 비례 계수 Kp (duty % / degC)
+#[req("REQ-PID-001")]
+export fn incubator_kp() -> f64 {
+    24.0
+}
+
+// 인큐베이터 적분 계수 Ki (duty % / (degC * s))
+#[req("REQ-PID-001")]
+export fn incubator_ki() -> f64 {
+    4.0
+}
+
+// 인큐베이터 미분 계수 Kd (duty % * s / degC)
+#[req("REQ-PID-001")]
+export fn incubator_kd() -> f64 {
+    6.0
+}
+
+// 적분 항 안티-와인드업 상한
+#[req("REQ-PID-002")]
+export fn incubator_integral_limit() -> f64 {
+    25.0
+}
+
+// 히터 최대 듀티율 (%)
+#[req("REQ-PID-002")]
+export fn incubator_max_duty() -> f64 {
+    100.0
+}
+
+// 비상 과온 차단 임계 온도 (degC)
+#[req("REQ-PID-003")]
+export fn incubator_cutoff_temp() -> f64 {
+    38.5
+}

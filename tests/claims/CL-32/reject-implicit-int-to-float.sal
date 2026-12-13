@@ -1,0 +1,9 @@
+module cl32_reject_implicit_int_to_float;
+// claim: CL-32
+// rule: i32를 f64 자리에 변환 표기 없이 넣는 것은 묵시적 변환이다
+
+fn main() {
+    let count: i32 = 7;
+    let result: f64 = count; // reject: E_TYPE
+    io::println(result == result);
+}

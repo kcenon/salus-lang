@@ -1,0 +1,139 @@
+module cl08_accept_reassigned;
+// claim: CL-08
+// rule: 모든 경로에서 앞 값을 읽은 뒤의 재대입은 허용한다. 다시 대입한 값을 처리한 뒤의 return과, 재대입과 읽기 사이에 다른 식의 ? 전파가 있는 것도 허용한다(?까지 명시적 탈출로 쳐서 흔한 코드를 막는 결함을 가린다). ?로 넘긴 뒤 다시 대입한 값의 실패는 호출자가 받는다(300은 u8 밖). 두 갈래 모두에서 처리한 뒤, let _ =로 일부러 버린 뒤, 오른쪽에서 앞 값을 읽는 재대입과 본문에서 읽고 다시 대입하는 반복, 기다린 퓨처의 재대입은 버림이 아니다(무엇이든 거부하는 검사를 가린다). break는 그 반복문 본문에서 선언한 var만 떠난다. 반복문 밖의 var를 본문에서 다시 대입하고 break로 나온 뒤 밖에서 읽는 재시도는 허용하고, 마지막 값(300)의 실패는 호출자가 받는다(break가 바깥 var까지 떠난다고 보고 재시도 루프를 막는 결함을 가린다)
+// out: 7
+// out: failed
+// out: 7
+// out: stopped
+// out: success
+// out: 7
+// out: failed
+// out: 7
+// out: 150
+// out: failed
+// out: both handled
+// out: true
+// out: true
+// out: 2
+// out: 1
+// out: 3
+
+fn store(raw: i32) -> Result<void> {
+    let byte = u8::try_from(raw)?;
+    io::println(byte);
+}
+
+fn outer() -> Result<void> {
+    var pending = store(7);
+    pending?;
+    pending = store(300);
+    pending?;
+    io::println("unreachable");
+}
+
+fn checkpoint(stop: bool) -> Result<void> {
+    var pending = store(7);
+    pending?;
+    pending = store(300);
+    let byte = u8::try_from(5)?;
+    if stop {
+        match pending {
+            Ok(()) => io::println("stored"),
+            Err(_) => io::println("stopped"),
+        }
+        return Ok(());
+    }
+    pending?;
+    io::println(byte);
+}
+
+fn retry_until_break() -> Result<void> {
+    var pending = store(7);
+    pending?;
+    var attempt: i32 = 0;
+    loop {
+        attempt = attempt + 1;
+        pending = store(attempt * 150);
+        if attempt == 2 {
+            break;
+        }
+        pending?;
+    }
+    pending?;
+}
+
+fn parse(raw: i32) -> Result<u8> {
+    let byte = u8::try_from(raw)?;
+    Ok(byte)
+}
+
+fn retry(previous: Result<u8>) -> Result<u8> {
+    match previous {
+        Ok(byte) => Ok(byte),
+        Err(_) => parse(5),
+    }
+}
+
+async fn main() {
+    match outer() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+    for stop in [true, false] {
+        match checkpoint(stop) {
+            Ok(()) => io::println("success"),
+            Err(_) => io::println("failed"),
+        }
+    }
+    match retry_until_break() {
+        Ok(()) => io::println("success"),
+        Err(_) => io::println("failed"),
+    }
+
+    let urgent = false;
+    var branched = parse(300);
+    if urgent {
+        let _ = branched;
+    } else {
+        match branched {
+            Ok(_) => io::println("stored"),
+            Err(_) => io::println("both handled"),
+        }
+    }
+    branched = parse(7);
+    match branched {
+        Ok(byte) => io::println(byte == 7),
+        Err(_) => io::println("rejected"),
+    }
+
+    var dropped = parse(300);
+    let _ = dropped;
+    dropped = parse(300);
+    dropped = retry(dropped);
+    match dropped {
+        Ok(byte) => io::println(byte == 5),
+        Err(_) => io::println("rejected"),
+    }
+
+    var failures = 0;
+    var attempt = parse(300);
+    for raw in 254..257 {
+        match attempt {
+            Ok(_) => {}
+            Err(_) => failures = failures + 1,
+        }
+        attempt = parse(raw);
+    }
+    match attempt {
+        Ok(_) => {}
+        Err(_) => failures = failures + 1,
+    }
+    io::println(failures);
+
+    let make = || async move { 1 };
+    var pending_task = make();
+    let first = pending_task.await;
+    pending_task = make();
+    io::println(first);
+    io::println(first + pending_task.await + 1);
+}

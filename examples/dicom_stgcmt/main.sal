@@ -1,0 +1,130 @@
+// DICOM Storage Commitment (SOP Class 1.2.840.10008.1.20.1) 통합 검증 실행기다.
+// 영속 fsync 판정, 응답 지연, 부분 실패, 재시작 후 저널 복구, 중복 응답 무시 6개 시나리오를
+// 세 실행기(AST, MIR, LLVM 네이티브)에서 결정적으로 검증한다.
+module stgcmt.main;
+
+import stgcmt.protocol;
+import stgcmt.recovery;
+
+fn print_outcome(label: str, out: &recovery::RecoveryOutcome) {
+    let del_flag = if out.allow_delete_all {
+        "ALLOW_ALL"
+    } else {
+        "HOLD"
+    };
+    io::println(
+        f"SCENARIO {label}: phase={out.phase_code} event={out.event_type_id} committed={out.committed_count} failed={out.failed_count} delete={del_flag}",
+    );
+}
+
+fn main() {
+    io::println(f"STGCMT SOP={protocol::sop_class_uid()} INST={protocol::sop_instance_uid()}");
+
+    let durable_1 = protocol::InstanceDurableState {
+        sop_instance_uid: "2.25.102.1",
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: true,
+        checksum_valid: true,
+    };
+    let durable_2 = protocol::InstanceDurableState {
+        sop_instance_uid: "2.25.102.2",
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: true,
+        checksum_valid: true,
+    };
+    let durable_3 = protocol::InstanceDurableState {
+        sop_instance_uid: "2.25.102.3",
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: true,
+        checksum_valid: true,
+    };
+    let unflushed_2 = protocol::InstanceDurableState {
+        sop_instance_uid: "2.25.102.2",
+        sop_class_supported: true,
+        file_present: true,
+        fsync_completed: false,
+        checksum_valid: true,
+    };
+    let missing_3 = protocol::InstanceDurableState {
+        sop_instance_uid: "2.25.102.3",
+        sop_class_supported: true,
+        file_present: false,
+        fsync_completed: false,
+        checksum_valid: false,
+    };
+
+    // 1) 정상 지연 응답(지연 허용 시간 내 별도 어소시에이션으로 도착) -> 3/3 커밋, 전체 삭제 허용
+    let rep_full = protocol::build_event_report("2.25.901.1", &durable_1, &durable_2, &durable_3);
+    let j1 = recovery::JournalEntry {
+        transaction_uid: "2.25.901.1",
+        created_tick: 100,
+        max_delay_ticks: 300,
+        already_resolved: false,
+        restarted_before_reply: false,
+    };
+    let out1 = recovery::reconcile_event_report(&j1, &rep_full, 240);
+    print_outcome("delayed_full_commit", &out1);
+
+    // 2) 부분 실패(2번 fsync 미완료 + 3번 미존재) -> EventTypeID=2, 1건만 삭제 허용, 전체 삭제 차단
+    let rep_partial = protocol::build_event_report("2.25.902.1", &durable_1, &unflushed_2, &missing_3);
+    let j2 = recovery::JournalEntry {
+        transaction_uid: "2.25.902.1",
+        created_tick: 100,
+        max_delay_ticks: 300,
+        already_resolved: false,
+        restarted_before_reply: false,
+    };
+    let out2 = recovery::reconcile_event_report(&j2, &rep_partial, 120);
+    print_outcome("partial_failure", &out2);
+    let d1 = protocol::can_delete_local_instance("2.25.902.1", rep_partial.transaction_uid, rep_partial.inst1_status);
+    let d2 = protocol::can_delete_local_instance("2.25.902.1", rep_partial.transaction_uid, rep_partial.inst2_status);
+    let d3 = protocol::can_delete_local_instance("2.25.902.1", rep_partial.transaction_uid, rep_partial.inst3_status);
+    io::println(f"PARTIAL_DELETE_GATE: i1={d1} i2={d2} i3={d3}");
+
+    // 3) 최대 지연 시간 초과 -> 재시도 필요, 로컬 삭제 차단
+    let j3 = recovery::JournalEntry {
+        transaction_uid: "2.25.901.1",
+        created_tick: 100,
+        max_delay_ticks: 300,
+        already_resolved: false,
+        restarted_before_reply: false,
+    };
+    let out3 = recovery::reconcile_event_report(&j3, &rep_full, 450);
+    print_outcome("expired_delay", &out3);
+
+    // 4) 프로세스 재시작 뒤 저널 복구(전체 영속 확인됨) -> RECOVERED_AFTER_BOOT, 삭제 허용
+    let j4 = recovery::JournalEntry {
+        transaction_uid: "2.25.901.1",
+        created_tick: 100,
+        max_delay_ticks: 300,
+        already_resolved: false,
+        restarted_before_reply: true,
+    };
+    let out4 = recovery::reconcile_event_report(&j4, &rep_full, 520);
+    print_outcome("restart_full_recovery", &out4);
+
+    // 5) 프로세스 재시작 뒤 저널 복구(일부 미완료 존재) -> RECOVERED_AFTER_BOOT이지만 삭제 차단
+    let j5 = recovery::JournalEntry {
+        transaction_uid: "2.25.902.1",
+        created_tick: 100,
+        max_delay_ticks: 300,
+        already_resolved: false,
+        restarted_before_reply: true,
+    };
+    let out5 = recovery::reconcile_event_report(&j5, &rep_partial, 530);
+    print_outcome("restart_partial_recovery", &out5);
+
+    // 6) 이미 종결된 트랜잭션에 대한 중복 N-EVENT-REPORT -> 멱등 무시
+    let j6 = recovery::JournalEntry {
+        transaction_uid: "2.25.901.1",
+        created_tick: 100,
+        max_delay_ticks: 300,
+        already_resolved: true,
+        restarted_before_reply: false,
+    };
+    let out6 = recovery::reconcile_event_report(&j6, &rep_full, 600);
+    print_outcome("duplicate_reply", &out6);
+}

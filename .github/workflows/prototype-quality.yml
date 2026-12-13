@@ -1,0 +1,80 @@
+name: prototype-quality
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "compiler/prototype/**"
+      - "tools/quality.py"
+      - "tools/coverage.py"
+      - "tools/mutate.py"
+      - "tests/fuzz/differential/**"
+      - "tests/backends/**"
+      - ".github/workflows/prototype-quality.yml"
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  quality-and-coverage-gate:
+    name: Linux x86-64 Quality, Differential Parity & Coverage Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Clang, LLVM coverage tools, and build dependencies
+        run: bash scripts/ci/pin_apt.sh clang llvm cmake ninja-build make python3
+
+      - name: Build Salus compiler and runtime
+        run: make -C compiler/prototype -j"$(nproc)"
+
+      - name: Run differential parity suites (C99 framing, AST vs MIR vs LLVM, standalone backend)
+        run: |
+          python3 -B -m unittest tests/fuzz/differential/test_differential_parity.py -v
+          python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
+
+      - name: Build instrumented binary and collect LLVM source coverage
+        run: |
+          set -euo pipefail
+          cmake -S compiler/prototype -B compiler/prototype/build-cmake-coverage -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSALUS_ENABLE_COVERAGE=ON
+          cmake --build compiler/prototype/build-cmake-coverage -j"$(nproc)"
+          mkdir -p /tmp/salus-cov
+          LLVM_PROFILE_FILE="/tmp/salus-cov/salus-%p.profraw" \
+            compiler/prototype/build-cmake-coverage/salus test --engines=both examples/logic.sal
+          LLVM_PROFILE_FILE="/tmp/salus-cov/salus-%p.profraw" \
+            compiler/prototype/build-cmake-coverage/salus check examples/prototype.sal
+          llvm-profdata merge -sparse /tmp/salus-cov/*.profraw -o /tmp/salus-cov/salus.profdata
+          llvm-cov export --summary-only compiler/prototype/build-cmake-coverage/salus \
+            -instr-profile=/tmp/salus-cov/salus.profdata > /tmp/salus-cov/coverage-summary.json
+          llvm-cov report compiler/prototype/build-cmake-coverage/salus \
+            -instr-profile=/tmp/salus-cov/salus.profdata > /tmp/salus-cov/coverage-report.txt
+          tail -n 5 /tmp/salus-cov/coverage-report.txt
+
+      - name: Run Salus quality gate (tools/quality.py --gate)
+        run: |
+          mkdir -p /tmp/salus-quality
+          python3 -B tools/quality.py --gate --format text --no-commands \
+            --json /tmp/salus-quality/quality.json \
+            --markdown /tmp/salus-quality/quality.md
+
+      - name: Upload coverage and quality report artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: prototype-quality-and-coverage
+          path: |
+            /tmp/salus-cov/coverage-summary.json
+            /tmp/salus-cov/coverage-report.txt
+            /tmp/salus-quality/quality.json
+            /tmp/salus-quality/quality.md

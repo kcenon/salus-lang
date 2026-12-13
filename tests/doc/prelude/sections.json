@@ -1,0 +1,217 @@
+[
+  {
+    "path": "docs/02-syntax.md",
+    "line": 114,
+    "snippet_sha256": "618864074a76d4b2d77f5c0d814c2e70674903fcc95caa621b0366e5ab1cf881",
+    "doc_modules": [
+      {"module": "med.doc_connect", "source": "tests/doc/prelude/med/doc_connect.sal"}
+    ],
+    "doc_imports": {
+      "med.doc_connect": ["Conn"]
+    }
+  },
+  {
+    "path": "docs/02-syntax.md",
+    "line": 138,
+    "snippet_sha256": "daa5114e92c64b28ac70494bf27ada9dab295671e2967a0e649f47959f5a9580",
+    "doc_modules": [
+      {"module": "med.doc_association", "source": "tests/doc/prelude/med/doc_association.sal"}
+    ],
+    "extend_structure": {
+      "name": "Association",
+      "module": "med.doc_association",
+      "members": ["TlsStream", "PresentationContext", "SocketAddr", "AeTitle"],
+      "shared_void_methods": ["abort_quietly"]
+    }
+  },
+  {
+    "path": "docs/02-syntax.md",
+    "line": 219,
+    "snippet_sha256": "80ee33aaa169c272178cb6b0bedad25ddf043ce5d519ed6cf04e6e0ae10766d6",
+    "project": "tests/doc/prelude/db.salproj",
+    "module": "med.db",
+    "source": "tests/doc/prelude/med/db.sal",
+    "parameters": "id: PatientId",
+    "import_prelude": true
+  },
+  {
+    "path": "docs/02-syntax.md",
+    "line": 245,
+    "snippet_sha256": "726ff2d08738dd8e806bc705d7fa68ab559dc924706de7fe2823927e15a6d12d",
+    "parameters": "values: Vec<i32>, queue: Queue, instances: Vec<Instance>",
+    "doc_modules": [
+      {"module": "med.doc_pipeline", "source": "tests/doc/prelude/med/doc_pipeline.sal"}
+    ],
+    "doc_imports": {
+      "med.doc_pipeline": ["Message", "Queue", "Instance", "sort_by_position", "check_spacing", "summarize"]
+    }
+  },
+  {
+    "path": "docs/02-syntax.md",
+    "line": 281,
+    "snippet_sha256": "e65fb8d337be580d41bd72ac37892a7c98e3c5e9d9cdfd73ffd5993212b3032d",
+    "parameters": "pacs: PacsClient, pid: PatientId, ris: RisClient, mllp_stream: MllpStream",
+    "doc_modules": [
+      {"module": "med.doc_priors", "source": "tests/doc/prelude/med/doc_priors.sal"}
+    ],
+    "doc_imports": {
+      "med.doc_priors": ["PacsClient", "Study", "RisClient", "load_reports", "MllpStream"]
+    }
+  },
+  {
+    "path": "docs/02-syntax.md",
+    "line": 471,
+    "snippet_sha256": "85cf24ee160c28f442c0f45d5a5c41efa61b724f1e7ab00f0dada6b6875afb6b",
+    "doc_modules": [
+      {"module": "med.fixtures", "source": "tests/doc/prelude/med/fixtures.sal"}
+    ],
+    "doc_imports": {
+      "med.fixtures": ["reconstruct"]
+    }
+  },
+  {
+    "path": "docs/03-safety.md",
+    "line": 34,
+    "snippet_sha256": "8136851527a76435726ce0d719d6d3b6c5e63cd2ab893c65b6cb4e2900b8f0a5",
+    "project": "tests/doc/prelude/ownership.salproj",
+    "module": "med.doc_ownership",
+    "source": "tests/doc/prelude/med/doc_ownership.sal",
+    "parameters": "initial_series: Series",
+    "body_prelude": "var series = initial_series;",
+    "prelude_members": ["Series", "Volume", "RenderJob"]
+  },
+  {
+    "path": "docs/03-safety.md",
+    "line": 82,
+    "snippet_sha256": "a6cab52590d44e5828a886222ec77ffd4e2137d5d950714dca98b343cb61e95a",
+    "doc_modules": [
+      {"module": "med.doc_pump", "source": "tests/doc/prelude/med/doc_pump.sal"}
+    ],
+    "receiver": {
+      "name": "Pump",
+      "fields": {"rate": "f64[mL/h]"},
+      "module": "med.doc_pump",
+      "members": ["PumpError", "MAX_RATE"]
+    }
+  },
+  {
+    "path": "docs/03-safety.md",
+    "line": 98,
+    "snippet_sha256": "3773d71ce2219c19f82e4a1c7cd95662fe5b074fedd9ba4d655da31340a42008",
+    "project": "tests/doc/prelude/pressure.salproj",
+    "module": "med.units",
+    "source": "tests/doc/prelude/med/units.sal",
+    "parameters": "sensor: Sensor"
+  },
+  {
+    "path": "docs/03-safety.md",
+    "line": 129,
+    "snippet_sha256": "a53d500d4b298749c41e5ce8ee45f1f6289dabba9ea4a26570bc756acf1087d7",
+    "parameters": "raw: u16"
+  },
+  {
+    "path": "docs/06-pacs-3d.md",
+    "line": 14,
+    "snippet_sha256": "ec89983e109d6f2fedfd3773eb9afc88647f3b6f65514a51f6fde3f68c4939be",
+    "doc_modules": [
+      {"module": "med.dicom", "source": "tests/doc/prelude/med/dicom.sal"},
+      {"module": "med.dicom.tag", "source": "tests/doc/prelude/med/dicom/tag.sal", "public": true}
+    ]
+  },
+  {
+    "path": "docs/06-pacs-3d.md",
+    "line": 141,
+    "snippet_sha256": "8fffd3c95b9be402fc73d989601a9821fc3d6d0c5f377cada743c3019313e281",
+    "project": "tests/doc/prelude/deid.salproj",
+    "module": "med.doc_deid",
+    "source": "tests/doc/prelude/med/doc_deid.sal",
+    "parameters": "ds: Dataset<Original>, uid_map: UidMap",
+    "prelude_members": ["Dataset", "Original", "Profile", "DeidOption", "UidMap", "with"]
+  },
+  {
+    "path": "docs/06-pacs-3d.md",
+    "line": 173,
+    "snippet_sha256": "185532c051812f748bf761793434da9a2f447670e70cb204d8c9bb1d6d4eca5e",
+    "project": "tests/doc/prelude/coordinates.salproj",
+    "module": "med.doc_coordinates",
+    "source": "tests/doc/prelude/med/doc_coordinates.sal",
+    "parameters": "slice: doc_coordinates::Slice, nifti: doc_coordinates::Nifti",
+    "import_prelude": true
+  },
+  {
+    "path": "README.md",
+    "line": 47,
+    "snippet_sha256": "efb7e238a261df92bd24bbf48842b3843fb1b61a01aa7ce697c6ee0a29482cb3",
+    "doc_modules": [
+      {"module": "std.env", "source": "tests/doc/prelude/std/env.sal"},
+      {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
+      {"module": "med.pacs", "source": "tests/doc/prelude/med/doc_gateway_pacs.sal"},
+      {"module": "med.pacs.sop", "source": "tests/doc/prelude/med/pacs/sop.sal", "public": true},
+      {"module": "med.pacs.store", "source": "tests/doc/prelude/med/pacs/store.sal"},
+      {"module": "med.audit", "source": "tests/doc/prelude/med/audit.sal"},
+      {"module": "med.workflow", "source": "tests/doc/prelude/med/workflow.sal"}
+    ]
+  },
+  {
+    "path": "docs/06-pacs-3d.md",
+    "line": 77,
+    "snippet_sha256": "1723b793f337a5bafa33354d7647f47bc75916256062acb5715947364ceea6c8",
+    "doc_modules": [
+      {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
+      {"module": "med.pacs", "source": "tests/doc/prelude/med/pacs.sal"},
+      {"module": "med.pacs.sop", "source": "tests/doc/prelude/med/pacs/sop.sal", "public": true},
+      {"module": "med.pacs.ts", "source": "tests/doc/prelude/med/pacs/ts.sal", "public": true},
+      {"module": "med.pacs.store", "source": "tests/doc/prelude/med/pacs/store.sal"}
+    ]
+  },
+  {
+    "path": "docs/05-network-hl7.md",
+    "line": 37,
+    "snippet_sha256": "9de8b42e3d8cf7280e99d9b4740d1a96bff74813d0656c76bdaa3e80d9597d3a",
+    "doc_modules": [
+      {"module": "std.net", "source": "tests/doc/prelude/std/doc_tls_listener.sal"},
+      {"module": "std.net.tls", "source": "tests/doc/prelude/std/net/tls.sal", "public": true}
+    ]
+  },
+  {
+    "path": "docs/05-network-hl7.md",
+    "line": 121,
+    "snippet_sha256": "a1049002f2a91e2d618c5351d326bba4f469b827f492ecfcf2ae5227243082b4",
+    "doc_modules": [
+      {"module": "std.env", "source": "tests/doc/prelude/std/env.sal"},
+      {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
+      {"module": "med.hl7.v2", "source": "tests/doc/prelude/med/hl7/v2.sal"},
+      {"module": "med.hl7.v2.mllp", "source": "tests/doc/prelude/med/hl7/v2/mllp.sal", "public": true},
+      {"module": "med.hl7.v2.v251", "source": "tests/doc/prelude/med/hl7/v2/v251.sal"},
+      {"module": "med.fhir", "source": "tests/doc/prelude/med/fhir.sal"}
+    ]
+  },
+  {
+    "path": "docs/05-network-hl7.md",
+    "line": 165,
+    "snippet_sha256": "4d457bf6411efc04258107d777344bb65f72605f2482a8fdbfcdfee78015cfea",
+    "doc_modules": [
+      {"module": "med.hl7.v2.v251", "source": "tests/doc/prelude/med/hl7/v2/v251.sal"}
+    ],
+    "module_imports": ["med.hl7.v2.v251"]
+  },
+  {
+    "path": "docs/05-network-hl7.md",
+    "line": 238,
+    "snippet_sha256": "2d1165620970b262c49ae930a3bd31771eb9a2fb186c0829549e61e03a78333a",
+    "parameters": "user: audit::User, session: audit::Session, p: audit::Patient",
+    "doc_modules": [
+      {"module": "med.audit", "source": "tests/doc/prelude/med/doc_audit_access.sal"}
+    ],
+    "doc_imports": {"med.audit": ["Event", "Action", "Purpose"]}
+  },
+  {
+    "path": "docs/07-regulatory.md",
+    "line": 114,
+    "snippet_sha256": "a53fbaee3c9eb79b5ced447f2311bfa4dce612667a0c09b27691b25615198c58",
+    "doc_modules": [
+      {"module": "med.doc_rate", "source": "tests/doc/prelude/med/doc_rate.sal"}
+    ],
+    "doc_imports": {"med.doc_rate": ["RateError", "MAX_RATE"]}
+  }
+]

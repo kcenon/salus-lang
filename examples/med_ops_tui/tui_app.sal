@@ -1,0 +1,77 @@
+// ADR-011 Phase 2/3: term::* 선형 리소스 기반 풀스크린 고정 레이아웃 med.ops TUI 진입점이다.
+// 대체 화면(\x1b[?1049h)과 raw mode로 진입해 헤더·좌우 분할 패널·하단 단축키 바를 고정 유지하고,
+// 단일 키 입력(Up/Down/j/k/a/y/n/l/u/q/Ctrl-C)마다 커서를 (1,1)으로 옮겨 제자리에서 갱신한다.
+// 실행: compiler/prototype/build/salus run --engine mir examples/med_ops_tui/tui_app.sal
+module med_ops_tui.tui_app;
+
+import tui.model;
+import tui.render;
+
+fn write_frame(t: &mut Terminal, frame: str) {
+    let size = text::byte_len(frame);
+    let buf = bytes::from_text(frame, size);
+    let _ = term::write(t, buf);
+    bytes::drop(buf);
+}
+
+fn event_to_cmd(ev: i32) -> str {
+    if ev == 1010 || ev == 107 { // Up or 'k'
+        return "k";
+    }
+    if ev == 1011 || ev == 106 { // Down or 'j'
+        return "j";
+    }
+    if ev == 97 { // 'a'
+        return "a";
+    }
+    if ev == 121 || ev == 1001 { // 'y' or Enter
+        return "y";
+    }
+    if ev == 110 || ev == 1002 { // 'n' or Esc
+        return "n";
+    }
+    if ev == 108 { // 'l' (idle lock)
+        return "idle";
+    }
+    if ev == 117 { // 'u' (unlock)
+        return "unlock";
+    }
+    ""
+}
+
+fn main() {
+    if term::is_tty() == 0 {
+        io::println("med_ops_tui/tui_app.sal requires an interactive TTY");
+        return;
+    }
+
+    let term = term::open();
+    var state = model::initial_state();
+    var cols = term::cols(term);
+    var rows = term::rows(term);
+    write_frame(term, render::render_fullscreen(&state, cols, rows, true));
+
+    while true {
+        let ev = term::read_event(term, 500);
+        if ev == -1 || ev == 113 || ev == 1099 { // EOF, 'q', Ctrl-C
+            break;
+        }
+        if ev == 0 { // 타임아웃: 변경 없으면 화면 유지
+            continue;
+        }
+        if ev == 2000 { // SIGWINCH 창 크기 변경
+            cols = term::cols(term);
+            rows = term::rows(term);
+            write_frame(term, render::render_fullscreen(&state, cols, rows, true));
+            continue;
+        }
+        let cmd = event_to_cmd(ev);
+        if cmd != "" {
+            state = model::apply_command(&state, cmd);
+            write_frame(term, render::render_fullscreen(&state, cols, rows, true));
+        }
+    }
+
+    // 대체 화면 해제·커서 복원·termios 원복을 보장한다.
+    term::close(term);
+}
