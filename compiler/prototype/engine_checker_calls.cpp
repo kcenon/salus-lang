@@ -721,6 +721,7 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
         if (fn.pos.file != e.pos.file) require_visible(sig.result, e.pos, "the result of `" + path + "`");
     }
     std::vector<std::pair<std::size_t, std::vector<TextLoan>>> borrowed_text;
+    std::unordered_map<const BindingType*, bool> borrowed_roots;
     for (std::size_t i = 0; i < e.args.size(); ++i) {
         const std::size_t param = hidden + info.argument_slot(i);
         const Type& expected = sig.params[param];
@@ -728,9 +729,26 @@ Type Checker::check_user_call(const Expr& e, const Function& fn, const std::stri
             ? analysis_.exprs.at(&e.args[i]).type
             : i == 0 && checked_receiver ? *checked_receiver :
             expected.kind == Kind::Closure ? check_callback_argument(e.args[i], scope) :
+            expected.exclusive_structure ? check_exclusive_structure_argument(e.args[i], scope) :
             expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
             expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
                                            : check_expected(e.args[i], scope, expected);
+        if (expected.shared_structure && !(i == 0 && checked_receiver)) {
+            const Expr& place = (cell_address(e.args[i]) || is_mut_borrow(e.args[i]))
+                ? e.args[i].args.front()
+                : e.args[i];
+            const Expr& root = field_root(place);
+            if (root.kind == Expr::Kind::Name) {
+                if (const auto* root_binding = scope.find(root.text)) {
+                    const auto [it, inserted] = borrowed_roots.emplace(root_binding, expected.exclusive_structure);
+                    if (!inserted && (it->second || expected.exclusive_structure)) {
+                        fail(e.args[i].pos, "E_BORROW",
+                             "cannot borrow `" + root.text +
+                                 "` as mutable while it is already borrowed in the same call");
+                    }
+                }
+            }
+        }
         const bool method = fn.has_receiver();
         const std::string argument = method && i == 0 ? "receiver" :
             "argument " + std::to_string(i + 1 - (method ? 1 : 0)) + " (`" + fn.params[param].name + "`)";

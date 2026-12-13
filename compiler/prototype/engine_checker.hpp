@@ -783,6 +783,10 @@ private:
         return e.kind == Expr::Kind::Unary && e.text == "&";
     }
 
+    static bool is_mut_borrow(const Expr& e) {
+        return e.kind == Expr::Kind::Unary && e.text == "&mut";
+    }
+
     static bool cell_alias(const Expr& e, const Scope& scope) {
         if (e.kind != Expr::Kind::Name) return false;
         const auto* binding = scope.find(e.text);
@@ -836,6 +840,7 @@ private:
     Type check_cell_reference(const Expr& e, const Scope& scope);
 
     Type check_shared_structure_argument(const Expr& e, const Scope& scope);
+    Type check_exclusive_structure_argument(const Expr& e, const Scope& scope);
 
     static const Expr& field_root(const Expr& e) {
         const Expr* root = &e;
