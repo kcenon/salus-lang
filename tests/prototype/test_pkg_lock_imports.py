@@ -48,6 +48,7 @@ class PkgLockImportTests(unittest.TestCase):
                 "    let b: i32 = unit_conv::mg_to_ug(2);\n"
                 "    if a != 42 { return 1; }\n"
                 "    if b != 2000 { return 2; }\n"
+                '    io::println("SALUS_TEST_OK");\n'
                 "    return 0;\n"
                 "}\n",
                 encoding="utf-8",
@@ -88,6 +89,7 @@ class PkgLockImportTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(run.returncode, 0, f"{engine} failed:\n{run.stderr}")
+                self.assertIn("SALUS_TEST_OK", run.stdout, f"{engine} assertions failed:\n{run.stdout}")
 
             exe = app / "app_bin"
             bld = subprocess.run(
@@ -98,6 +100,7 @@ class PkgLockImportTests(unittest.TestCase):
             self.assertEqual(bld.returncode, 0, f"build failed:\n{bld.stderr}")
             nat = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(nat.returncode, 0, f"native failed:\n{nat.stderr}")
+            self.assertIn("SALUS_TEST_OK", nat.stdout, f"native assertions failed:\n{nat.stdout}")
 
             # 5) Tampering with a locked package source is rejected before compilation
             lib_sal.write_text(

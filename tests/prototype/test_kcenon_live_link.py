@@ -437,6 +437,24 @@ export fn main() -> i32 {
     if dicom::free_dataset(loaded) != 0 {
         return 23;
     }
+    // M-2 generational ABA check: newly allocated dataset must not alias freed handle
+    let aba_ds: i32 = dicom::new_dataset();
+    if aba_ds < 1 || aba_ds == loaded {
+        return 32;
+    }
+    if dicom::set_tag(loaded, "00100020", "LO", "STALE") != -6 {
+        return 33;
+    }
+    let xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M9|P|2.5\\rPID|1||P9||DOE^JOHN^Q^JR^DR^MD^L\\rOBR|1||ACC-9|CT";
+    if dicom::bridge_hl7_orm_to_mwl(xpn_orm, aba_ds) != 0 {
+        return 34;
+    }
+    if dicom::get_tag(aba_ds, "00100010") != "DOE^JOHN^Q^DR^JR" {
+        return 35;
+    }
+    if dicom::free_dataset(aba_ds) != 0 {
+        return 36;
+    }
     if dicom::free_dataset(ds) != 0 {
         return 24;
     }

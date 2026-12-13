@@ -115,9 +115,10 @@ export fn main() -> i32 {
     if dicom::bridge_hl7_orm_to_mwl(vm_inject, ds4) == 0 { return 67; }
     let bad_msh18: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M4|P|2.5||||||UNKNOWN-CS\\rPID|1||P2||Kim^B\\rOBR|1||ACC-4|MR";
     if dicom::bridge_hl7_orm_to_mwl(bad_msh18, ds4) == 0 { return 68; }
-    let euckr_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M4|P|2.5||||||EUC-KR\\rPID|1||P2||Kim^B\\rOBR|1||ACC-4|MR";
+    let euckr_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M4|P|2.5||||||EUC-KR\\rPID|1||P2||DOE^JOHN^Q^JR^DR^MD^L\\rOBR|1||ACC-4|MR";
     if dicom::bridge_hl7_orm_to_mwl(euckr_orm, ds4) != 0 { return 59; }
     if dicom::get_tag(ds4, "00080005") != "ISO 2022 IR 149" { return 60; }
+    if dicom::get_tag(ds4, "00100010") != "DOE^JOHN^Q^DR^JR" { return 73; }
     if dicom::free_dataset(ds4) != 0 { return 53; }
 
     // 3b. C5 regression (#241) & Q4 HL7 component extraction + no fabricated modality:

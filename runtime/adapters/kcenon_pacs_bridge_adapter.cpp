@@ -226,6 +226,7 @@ struct PacsSlot {
 struct PacsRegistry {
     std::mutex mu;
     std::vector<std::shared_ptr<PacsSlot>> slots{kMaxDatasets};
+    std::vector<uint32_t> gens{kMaxDatasets, 0};
 };
 
 PacsRegistry& registry() noexcept {
@@ -233,11 +234,42 @@ PacsRegistry& registry() noexcept {
     return *state;
 }
 
+int32_t encode_pacs_handle(std::size_t idx, uint32_t gen) noexcept {
+    return static_cast<int32_t>(((gen & 0x7FFFFFu) << 8) | static_cast<uint32_t>(idx + 1));
+}
+
+bool decode_pacs_handle(int32_t handle, std::size_t& out_idx, uint32_t& out_gen) noexcept {
+    if (handle < 1) return false;
+    const uint32_t u = static_cast<uint32_t>(handle);
+    const std::size_t idx = static_cast<std::size_t>((u & 0xFFu) - 1u);
+    const uint32_t gen = u >> 8;
+    if (idx >= kMaxDatasets || gen == 0) return false;
+    out_idx = idx;
+    out_gen = gen;
+    return true;
+}
+
+int32_t alloc_pacs_slot_locked(PacsRegistry& reg, std::shared_ptr<PacsSlot> slot) noexcept {
+    for (std::size_t i = 0; i < reg.slots.size(); ++i) {
+        if (!reg.slots[i]) {
+            uint32_t next_gen = (reg.gens[i] & 0x7FFFFFu) + 1u;
+            if (next_gen == 0 || next_gen > 0x7FFFFFu) next_gen = 1u;
+            reg.gens[i] = next_gen;
+            reg.slots[i] = std::move(slot);
+            return encode_pacs_handle(i, next_gen);
+        }
+    }
+    return SALUS_PACS_ERR_FULL;
+}
+
 std::shared_ptr<PacsSlot> lookup_slot(int32_t handle) noexcept {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxDatasets) return nullptr;
+    std::size_t idx = 0;
+    uint32_t gen = 0;
+    if (!decode_pacs_handle(handle, idx, gen)) return nullptr;
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.slots[static_cast<std::size_t>(handle - 1)];
+    if (!reg.slots[idx] || reg.gens[idx] != gen) return nullptr;
+    return reg.slots[idx];
 }
 
 bool parse_tag_hex(const char* tag_hex, kcenon::pacs::core::dicom_tag& out_tag) noexcept {
@@ -296,13 +328,7 @@ int32_t salus_rt_dicom_new(void) {
 
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        for (std::size_t i = 0; i < reg.slots.size(); ++i) {
-            if (!reg.slots[i]) {
-                reg.slots[i] = std::move(slot);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_PACS_ERR_FULL;
+        return alloc_pacs_slot_locked(reg, std::move(slot));
     } catch (...) {
         return SALUS_PACS_ERR_IO;
     }
@@ -374,7 +400,7 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
         auto file = kcenon::pacs::core::dicom_file::create(
             std::move(copy),
             kcenon::pacs::encoding::transfer_syntax::explicit_vr_little_endian);
-        // Atomic 0600 write via sibling mkstemp + chmod(0600) + rename.
+        // Atomic 0600 write via sibling mkstemp + RAII cleanup + fsync + chmod(0600) + rename.
         const std::string dst(path);
         const std::size_t slash = dst.rfind('/');
         std::string tmp_path = (slash == std::string::npos)
@@ -382,14 +408,26 @@ int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path) {
                                    : (dst.substr(0, slash + 1) + ".salus-kdcm-XXXXXX");
         int tmp_fd = ::mkstemp(tmp_path.data());
         if (tmp_fd < 0) return SALUS_PACS_ERR_IO;
+        struct TmpCleanup {
+            std::string p;
+            bool armed = true;
+            ~TmpCleanup() {
+                if (armed && !p.empty()) ::unlink(p.c_str());
+            }
+        } cleanup{tmp_path, true};
         (void)::fchmod(tmp_fd, 0600);
         ::close(tmp_fd);
         auto res = file.save(tmp_path);
-        if (res.is_err() || ::chmod(tmp_path.c_str(), 0600) != 0 ||
+        if (res.is_err()) return SALUS_PACS_ERR_IO;
+        int sync_fd = ::open(tmp_path.c_str(), O_RDONLY);
+        if (sync_fd < 0) return SALUS_PACS_ERR_IO;
+        const bool synced = (::fsync(sync_fd) == 0);
+        ::close(sync_fd);
+        if (!synced || ::chmod(tmp_path.c_str(), 0600) != 0 ||
             ::rename(tmp_path.c_str(), dst.c_str()) != 0) {
-            ::unlink(tmp_path.c_str());
             return SALUS_PACS_ERR_IO;
         }
+        cleanup.armed = false;
         return SALUS_PACS_OK;
     } catch (...) {
         return SALUS_PACS_ERR_IO;
@@ -407,13 +445,7 @@ int32_t salus_rt_dicom_read_part10(const char* path) {
 
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        for (std::size_t i = 0; i < reg.slots.size(); ++i) {
-            if (!reg.slots[i]) {
-                reg.slots[i] = std::move(slot);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_PACS_ERR_FULL;
+        return alloc_pacs_slot_locked(reg, std::move(slot));
     } catch (...) {
         return SALUS_PACS_ERR_BAD_DICM;
     }
@@ -511,13 +543,14 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
 }
 
 int32_t salus_rt_dicom_free(int32_t handle) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxDatasets) {
+    std::size_t idx = 0;
+    uint32_t gen = 0;
+    if (!decode_pacs_handle(handle, idx, gen)) {
         return SALUS_PACS_ERR_NOT_FOUND;
     }
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    const auto idx = static_cast<std::size_t>(handle - 1);
-    if (!reg.slots[idx]) return SALUS_PACS_ERR_NOT_FOUND;
+    if (!reg.slots[idx] || reg.gens[idx] != gen) return SALUS_PACS_ERR_NOT_FOUND;
     reg.slots[idx].reset();
     return SALUS_PACS_OK;
 }
@@ -600,7 +633,8 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
 
         // Extract fields directly from parsed HL7 segments so upstream mapper defaults
         // (OBR-2 accession fallback and fabricated "OT" modality) cannot bypass fail-closed policy.
-        // Reconstruct full multi-component PN from PID.5.1..5 (get_value("PID.5") returns only component 1).
+        // Map HL7 XPN (1:Family^2:Given^3:Middle^4:Suffix^5:Prefix^6:Degree^7:Type)
+        // to DICOM PS3.5 PN (Family^Given^Middle^Prefix^Suffix, max 5 components).
         const std::string pid_id = std::string(parsed.value().get_value("PID.3.1"));
         std::string pid_name;
         {
@@ -608,8 +642,8 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
                 std::string(parsed.value().get_value("PID.5.1")),
                 std::string(parsed.value().get_value("PID.5.2")),
                 std::string(parsed.value().get_value("PID.5.3")),
-                std::string(parsed.value().get_value("PID.5.4")),
-                std::string(parsed.value().get_value("PID.5.5")),
+                std::string(parsed.value().get_value("PID.5.5")), // Prefix (XPN.5 -> PN.4)
+                std::string(parsed.value().get_value("PID.5.4")), // Suffix (XPN.4 -> PN.5)
             };
             std::size_t last = 5;
             while (last > 0 && comps[last - 1].empty()) --last;
