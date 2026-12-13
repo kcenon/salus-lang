@@ -491,6 +491,30 @@ class PkgLockImportTests(unittest.TestCase):
             self.assertIn("tree digest mismatch", r_tree_tamp.stderr)
             self.assertNotIn("internal error", r_tree_tamp.stderr)
 
+            # 7. Submodules with UTF-8 BOM, nested comments, or spaced dotted names
+            #    must NOT bypass tree_digest verification (T2 / H3).
+            for label, header in (
+                ("bom", "\ufeffmodule dep.sub;\n"),
+                ("nested_comment", "/* a /* b */ c */ module dep.sub;\n"),
+                ("spaced_dot", "module dep .sub;\n"),
+            ):
+                sub_mod.write_text(f"{header}export fn helper() -> i32 {{ 1 }}\n", encoding="utf-8")
+                lock_case = tmp_path / f"tree_{label}.lock"
+                lock_case.write_text("", encoding="utf-8")
+                r_add_case = subprocess.run(
+                    [str(SALUS), "pkg", "add", str(lock_case), "dep=dep_pkg/dep.sal"],
+                    cwd=tmp_path, env=env_key, capture_output=True, text=True,
+                )
+                self.assertEqual(r_add_case.returncode, 0, f"{label} add failed:\n{r_add_case.stderr}")
+                self.assertIn("tree_digest =", lock_case.read_text(encoding="utf-8"), f"{label} omitted tree_digest")
+                sub_mod.write_text(f"{header}export fn helper() -> i32 {{ 777 }}\n", encoding="utf-8")
+                r_ver_case = subprocess.run(
+                    [str(SALUS), "pkg", "verify", str(lock_case)],
+                    cwd=tmp_path, env=env_key, capture_output=True, text=True,
+                )
+                self.assertNotEqual(r_ver_case.returncode, 0, f"{label} tampered submodule bypassed tree_digest")
+                self.assertIn("tree digest mismatch", r_ver_case.stderr)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

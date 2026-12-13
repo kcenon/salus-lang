@@ -39,8 +39,11 @@ class BuildAutolinkTests(unittest.TestCase):
             exe = tmp_path / "app"
             src.write_text(MULTI_DOMAIN_SRC, encoding="utf-8")
 
+            cache_root = tmp_path / "cache"
+            cache_env = dict(os.environ, SALUS_CACHE_DIR=str(cache_root))
             build = subprocess.run(
                 [str(SALUS), "build", "-o", str(exe), str(src)],
+                env=cache_env,
                 capture_output=True,
                 text=True,
             )
@@ -55,7 +58,7 @@ class BuildAutolinkTests(unittest.TestCase):
             )
 
             # Verify content-addressed obj-cache was populated (both shims and mod-*.o) and reused on rebuild
-            cache_dir = tmp_path / ".salus-build" / "obj-cache"
+            cache_dir = cache_root / "obj-cache"
             cached_objs = sorted(cache_dir.glob("*.o"))
             self.assertGreaterEqual(len(cached_objs), 4, f"expected cached shim + mod .o files in {cache_dir}")
             self.assertTrue(any(p.name.startswith("mod-") for p in cached_objs), f"expected mod-*.o in {cached_objs}")
@@ -64,6 +67,7 @@ class BuildAutolinkTests(unittest.TestCase):
             exe2 = tmp_path / "app2"
             rebuild = subprocess.run(
                 [str(SALUS), "build", "-o", str(exe2), str(src)],
+                env=cache_env,
                 capture_output=True,
                 text=True,
             )
@@ -378,8 +382,10 @@ class BuildAutolinkTests(unittest.TestCase):
             self.assertIn(", !dbg !", ir.stdout)
 
             exe = tmp_path / "app"
+            cache_root = tmp_path / "cache"
             built = subprocess.run(
                 [str(SALUS), "build", "-o", str(exe), str(main_src)],
+                env=dict(os.environ, SALUS_CACHE_DIR=str(cache_root)),
                 capture_output=True,
                 text=True,
             )
@@ -390,7 +396,7 @@ class BuildAutolinkTests(unittest.TestCase):
 
             dwarfdump = shutil.which("llvm-dwarfdump") or shutil.which("dwarfdump")
             if dwarfdump:
-                mod_objs = list((tmp_path / ".salus-build" / "obj-cache").glob("mod-*.o"))
+                mod_objs = list((cache_root / "obj-cache").glob("mod-*.o"))
                 self.assertEqual(len(mod_objs), 1)
                 dump = subprocess.run([dwarfdump, "--debug-line", str(mod_objs[0])], capture_output=True, text=True)
                 self.assertEqual(dump.returncode, 0, f"dwarfdump failed:\n{dump.stderr}")
@@ -450,9 +456,12 @@ class BuildAutolinkTests(unittest.TestCase):
                 '}\n',
                 encoding="utf-8",
             )
+            cache_root = tmp_path / "user-cache"
+            cache_env = dict(os.environ, SALUS_CACHE_DIR=str(cache_root))
             run1 = subprocess.run(
                 [str(SALUS), "run", "--engine", "native", str(args_src), "--", "alpha", "beta"],
                 cwd=tmp_path,
+                env=cache_env,
                 capture_output=True,
                 text=True,
             )
@@ -460,7 +469,11 @@ class BuildAutolinkTests(unittest.TestCase):
             self.assertEqual(run1.stdout.splitlines()[:3], ["2", "alpha", "beta"])
             self.assertTrue(len(run1.stdout.splitlines()) == 4 and len(run1.stdout.splitlines()[3]) > 0)
 
-            cache_dir = tmp_path / ".salus-build" / "obj-cache"
+            # Default cache must NOT be placed in untrusted CWD .salus-build/obj-cache.
+            self.assertFalse((tmp_path / ".salus-build" / "obj-cache").exists())
+
+            cache_dir = cache_root / "obj-cache"
+            self.assertEqual(cache_dir.stat().st_mode & 0o777, 0o700, "obj-cache dir must be 0700")
             mod_objs = list(cache_dir.glob("mod-*.o"))
             shim_objs = list(cache_dir.glob("framing_shim-*.o"))
             self.assertEqual(len(mod_objs), 1, f"expected 1 cached mod obj, got {mod_objs}")
@@ -471,6 +484,7 @@ class BuildAutolinkTests(unittest.TestCase):
             run2 = subprocess.run(
                 [str(SALUS), "run", "--engine", "native", str(args_src), "--", "gamma", "delta"],
                 cwd=tmp_path,
+                env=cache_env,
                 capture_output=True,
                 text=True,
             )
@@ -478,6 +492,23 @@ class BuildAutolinkTests(unittest.TestCase):
             self.assertEqual(run2.stdout.splitlines()[:3], ["2", "gamma", "delta"])
             self.assertEqual(mod_objs[0].stat().st_mtime_ns, mod_mtime, "mod obj cache was not reused")
             self.assertEqual(shim_objs[0].stat().st_mtime_ns, shim_mtime, "shim obj cache was not reused")
+
+            # World-writable cache dir must be ignored (fail-closed) rather than trusted.
+            poison_root = tmp_path / "poison-cache"
+            poison_dir = poison_root / "obj-cache"
+            poison_dir.mkdir(parents=True)
+            poison_dir.chmod(0o777)
+            for src_obj in (mod_objs[0], shim_objs[0]):
+                (poison_dir / src_obj.name).write_bytes(b"NOT_AN_OBJECT_FILE")
+            run_poison = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(args_src), "--", "safe", "run"],
+                cwd=tmp_path,
+                env=dict(os.environ, SALUS_CACHE_DIR=str(poison_root)),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run_poison.returncode, 0, f"untrusted cache dir should fail closed:\n{run_poison.stderr}")
+            self.assertEqual(run_poison.stdout.splitlines()[:3], ["2", "safe", "run"])
 
             fail_src = tmp_path / "fail_exit.sal"
             fail_src.write_text('module fail_exit;\nfn main() -> Result<i32, str> {\n    Err("boom")\n}\n', encoding="utf-8")
