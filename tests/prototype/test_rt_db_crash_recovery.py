@@ -175,6 +175,8 @@ class TestRtDbCrashRecovery(unittest.TestCase):
 
             rec = subprocess.run([str(recover_bin), str(db_path)], capture_output=True, text=True, timeout=15)
             self.assertEqual(rec.returncode, 0, f"recovery failed rc={rec.returncode}: {rec.stderr}")
+            if os.name == "posix":
+                self.assertEqual(db_path.stat().st_mode & 0o777, 0o600, "SQLite DB file must be 0600")
 
     def test_kcenon_database_adapter_guarded_syntax(self):
         cxx = find_cxx()

@@ -194,6 +194,127 @@ export fn parse_body(raw_request: str) -> str {
     return "";
 }
 
+fn parse_dec_nonneg(s: str) -> i32 {
+    let n = text::byte_len(s);
+    if n == 0 {
+        return -1;
+    }
+    var acc: i32 = 0;
+    var i: i32 = 0;
+    while i < n {
+        let ch = text::byte_at(s, i);
+        if ch < 48 || ch > 57 {
+            return -1;
+        }
+        if acc > 200000000 {
+            return -1;
+        }
+        acc = acc * 10 + (ch - 48);
+        i += 1;
+    }
+    return acc;
+}
+
+fn parse_hex_nonneg(s: str) -> i32 {
+    let n = text::byte_len(s);
+    if n == 0 {
+        return -1;
+    }
+    var acc: i32 = 0;
+    var i: i32 = 0;
+    while i < n {
+        let ch = text::byte_at(s, i);
+        var d: i32 = -1;
+        if ch >= 48 && ch <= 57 {
+            d = ch - 48;
+        } else if ch >= 65 && ch <= 70 {
+            d = ch - 55;
+        } else if ch >= 97 && ch <= 102 {
+            d = ch - 87;
+        } else {
+            return -1;
+        }
+        if acc > 10000000 {
+            return -1;
+        }
+        acc = acc * 16 + d;
+        i += 1;
+    }
+    return acc;
+}
+
+export enum HttpFrameError {
+    Smuggling,
+    UnsupportedEncoding,
+    InvalidContentLength,
+    TruncatedBody,
+    InvalidChunk,
+}
+
+fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
+    let total = text::byte_len(raw_body);
+    var pos: i32 = 0;
+    var out = "";
+    while pos < total {
+        let rest = text::slice(raw_body, pos, total);
+        let eol = text::index_of(rest, "\r\n");
+        if eol < 0 {
+            return Err(HttpFrameError::InvalidChunk);
+        }
+        let size_line_raw = text::slice(rest, 0, eol);
+        let semi = text::index_of(size_line_raw, ";");
+        let size_tok = text::trim(if semi >= 0 { text::slice(size_line_raw, 0, semi) } else { size_line_raw });
+        let chunk_sz = parse_hex_nonneg(size_tok);
+        if chunk_sz < 0 {
+            return Err(HttpFrameError::InvalidChunk);
+        }
+        pos = pos + eol + 2;
+        if chunk_sz == 0 {
+            return Ok(out);
+        }
+        if pos + chunk_sz + 2 > total {
+            return Err(HttpFrameError::TruncatedBody);
+        }
+        let chunk_data = text::slice(raw_body, pos, pos + chunk_sz);
+        if text::byte_at(raw_body, pos + chunk_sz) != 13 || text::byte_at(raw_body, pos + chunk_sz + 1) != 10 {
+            return Err(HttpFrameError::InvalidChunk);
+        }
+        out = f"{out}{chunk_data}";
+        pos = pos + chunk_sz + 2;
+    }
+    return Err(HttpFrameError::TruncatedBody);
+}
+
+/// Parses and validates an HTTP/1.1 request body honoring `Content-Length` and
+/// `Transfer-Encoding: chunked`, while rejecting CL+TE request smuggling.
+export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
+    let te = text::trim(parse_header(raw_request, "Transfer-Encoding"));
+    let cl = text::trim(parse_header(raw_request, "Content-Length"));
+    let has_te = text::byte_len(te) > 0;
+    let has_cl = text::byte_len(cl) > 0;
+    if has_te && has_cl {
+        return Err(HttpFrameError::Smuggling);
+    }
+    let raw_body = parse_body(raw_request);
+    if has_te {
+        if !starts_with_ignore_ascii_case(te, "chunked") || text::byte_len(te) != 7 {
+            return Err(HttpFrameError::UnsupportedEncoding);
+        }
+        return decode_chunked_str(raw_body);
+    }
+    if has_cl {
+        let expected = parse_dec_nonneg(cl);
+        if expected < 0 {
+            return Err(HttpFrameError::InvalidContentLength);
+        }
+        if text::byte_len(raw_body) < expected {
+            return Err(HttpFrameError::TruncatedBody);
+        }
+        return Ok(text::slice(raw_body, 0, expected));
+    }
+    return Ok(raw_body);
+}
+
 /// Formats a complete HTTP/1.1 response with `Content-Type`, `Content-Length`, and `Connection: close`.
 /// Returns `""` if `reason` or `content_type` contains CR/LF (prevents HTTP response splitting).
 export fn format_response(status_code: i32, reason: str, content_type: str, body: str) -> str {
