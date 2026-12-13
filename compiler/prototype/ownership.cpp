@@ -70,6 +70,7 @@ public:
     explicit MoveChecker(const MoveQueries& queries) : queries_(queries), facts_(queries.expression) {}
 
     void run(const Function& fn, std::optional<std::size_t> checked_prefix) {
+        returns_ref_ = is_shared_structure_parameter(fn.result.name);
         scopes_.push_back({});
         std::vector<int> params;
         for (const Parameter& p : fn.params)
@@ -101,7 +102,8 @@ public:
                 state_ = State{};
                 state_.live = false; // 정상 반환이 없다: 사후 조건은 결코 평가되지 않는다.
             }
-            scopes_.push_back({});
+            returns_ref_ = is_shared_structure_parameter(fn.result.name);
+        scopes_.push_back({});
             if (!c.binding.empty()) declare(c.binding, true);
             expr(c.predicate, Mode::Borrow);
             scopes_.pop_back();
@@ -172,6 +174,7 @@ private:
     State state_;
     std::optional<State> returned_; // 모든 정상 반환에 대한 합집합이다.
     bool in_contract_ = false;
+    bool returns_ref_ = false;
     bool check_unread_ = true; // 읽지 않은 Result·소유 퓨처의 재대입을 검사한다.
     int parameter_count_ = 0;
     int borrowed_until_ = 0; // assert 술어 시작 시점에 이미 스코프에 있는 바인딩들이다.
@@ -308,7 +311,11 @@ private:
     }
 
     void visit_statement(const Statement& s) {
-        if (!s.values.empty()) expr(s.values[0], Mode::Move);
+        if (!s.values.empty()) {
+            const bool borrow_return = returns_ref_ &&
+                (s.kind == Statement::Kind::Return || s.kind == Statement::Kind::Tail);
+            expr(s.values[0], borrow_return ? Mode::Borrow : Mode::Move);
+        }
         if (s.kind == Statement::Kind::Let) {
             const Expr& value = s.values.front();
             const bool local_struct_ref = value.kind == Expr::Kind::Unary &&

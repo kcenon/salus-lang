@@ -1295,6 +1295,64 @@ void Checker::collect_signatures() {
             fail(ext.pos, "E_NAME", "duplicate extern \"C\" function `" + ext.name + "`");
         analysis_.extern_functions.emplace(ext.name, std::move(sig));
     }
+
+    // Definition-site concept-bound checking for generic functions (even if never called).
+    for (const Function& fn : program_.functions) {
+        if (!fn.type_parameter || fn.omitted_body) continue;
+        const auto tps = fn.all_type_parameters();
+        const auto bounds = fn.all_type_bounds();
+        std::map<std::string, std::pair<std::string, const ConceptDecl*>> param_concepts;
+        for (const auto& p : fn.params) {
+            std::string raw = p.type.name;
+            if (raw.starts_with("&mut ")) raw.erase(0, 5);
+            else if (raw.starts_with('&')) raw.erase(0, 1);
+            for (std::size_t idx = 0; idx < tps.size(); ++idx) {
+                if (raw == tps[idx].name && idx < bounds.size() && bounds[idx]) {
+                    const std::string& bname = bounds[idx]->name;
+                    if (bname == "Quantity" || bname == "Fn") continue;
+                    const auto cit = analysis_.concepts.find(scoped_name(fn.pos.file, bname));
+                    if (cit != analysis_.concepts.end()) {
+                        param_concepts.emplace(p.name, std::pair{tps[idx].name, cit->second});
+                    }
+                }
+            }
+        }
+        if (param_concepts.empty()) continue;
+        std::function<void(const Expr&)> walk_e;
+        std::function<void(const std::vector<Statement>&)> walk_s;
+        walk_e = [&](const Expr& e) {
+            if (e.kind == Expr::Kind::Method && !e.args.empty() && e.args[0].kind == Expr::Kind::Name) {
+                if (const auto pit = param_concepts.find(e.args[0].text); pit != param_concepts.end()) {
+                    const std::string& tp_name = pit->second.first;
+                    const ConceptDecl& cdecl = *pit->second.second;
+                    if (e.text != "clone") {
+                        const auto mit = std::ranges::find_if(cdecl.methods,
+                                                              [&](const ConceptMethod& m) { return m.name == e.text; });
+                        if (mit == cdecl.methods.end()) {
+                            fail(e.pos, "E_TYPE",
+                                 "method `." + e.text + "()` is not declared on concept `" + cdecl.name +
+                                     "` for type parameter `" + tp_name + "`");
+                        }
+                        if (e.args.size() - 1 != mit->params.size()) {
+                            fail(e.pos, "E_TYPE",
+                                 "concept method `" + cdecl.name + "::" + e.text + "` expects " +
+                                     std::to_string(mit->params.size()) + " argument(s), got " +
+                                     std::to_string(e.args.size() - 1));
+                        }
+                    }
+                }
+            }
+            for (const auto& arg : e.args) walk_e(arg);
+            walk_s(e.body);
+        };
+        walk_s = [&](const std::vector<Statement>& stmts) {
+            for (const auto& st : stmts) {
+                for (const auto& v : st.values) walk_e(v);
+                if (st.function) walk_s(st.function->body);
+            }
+        };
+        walk_s(fn.body);
+    }
 }
 
 void Checker::collect_signature(const Function& fn) {
@@ -1359,6 +1417,18 @@ void Checker::collect_signature(const Function& fn) {
         auto result = analysis_.inferred_results.try_emplace(&fn, "Result<_>", std::move(variants),
                                                             StructInfo::ResultKind::Inferred).first;
         sig.result = struct_type(result->second.info);
+    } else if (!fn.is_async && is_shared_structure_parameter(fn.result.name) &&
+               !fn.result.name.starts_with("&mut ") &&
+               std::ranges::any_of(sig.params, [](const Type& p) { return p.shared_structure; })) {
+        TypeRef stripped = fn.result;
+        stripped.name.erase(0, 1);
+        Type ret = resolve_type(stripped);
+        if (ret.kind != Kind::Struct || is_enum(ret)) {
+            fail(fn.result.pos, "E_TYPE", "a returned `&T` reference needs a named struct type");
+        }
+        ret.shared_structure = true;
+        ret.exclusive_structure = false;
+        sig.result = std::move(ret);
     } else {
         sig.result = resolve_type(fn.result);
         if (leaf_type(sig.result).kind == Kind::Closure)
@@ -1483,7 +1553,9 @@ void Checker::check_body(const Function& fn) try {
         Type parameter = sig.params[i];
         if (fn.params[i].type.name == "&str")
             parameter.text_loans.push_back({TextLoan::Origin::Parameter, i, fn.params[i].pos, fn.params[i].name});
-        scope.locals.emplace(fn.params[i].name, BindingType(std::move(parameter), false, fn.params[i].pos));
+        const bool is_borrowed_param = parameter.shared_structure;
+        auto& bound_param = scope.locals.emplace(fn.params[i].name, BindingType(std::move(parameter), false, fn.params[i].pos)).first->second;
+        bound_param.param_borrow = is_borrowed_param;
         if (!fn.name.starts_with('~') && !sig.params[i].shared_structure)
             note_drops(sig.params[i], fn.params[i].pos);
     }
@@ -1694,7 +1766,20 @@ void Checker::check_return(Position pos, const std::vector<Expr>& values, const 
         check_future_return(values.front(), scope, false);
     } else {
         const Expr& expr = values.front();
-        const Type returned = check_expected(expr, scope, sig.result);
+        Type returned;
+        if (sig.result.shared_structure && (cell_address(expr) || expr.kind == Expr::Kind::Name)) {
+            returned = check_shared_structure_argument(expr, scope);
+            const Expr& place = cell_address(expr) ? expr.args.front() : expr;
+            const Expr& root = field_root(place);
+            const auto* b = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+            if (!b || !b->param_borrow) {
+                fail(expr.pos, "E_BORROW",
+                     "cannot return a reference to local variable `" +
+                         (root.kind == Expr::Kind::Name ? root.text : std::string("value")) + "`");
+            }
+        } else {
+            returned = check_expected(expr, scope, sig.result);
+        }
         require_function_result(fn, sig, returned, expr.pos);
     }
 }
@@ -1747,6 +1832,19 @@ Type Checker::check_statements(const std::vector<Statement>& statements, Scope& 
             const Expr& expr = single_value(st);
             if (function_body && fn.owned_future_body) {
                 tail = check_future_return(expr, scope, true);
+                break;
+            }
+            if (function_body && sig.result.shared_structure && (cell_address(expr) || expr.kind == Expr::Kind::Name)) {
+                tail = check_shared_structure_argument(expr, scope);
+                const Expr& place = cell_address(expr) ? expr.args.front() : expr;
+                const Expr& root = field_root(place);
+                const auto* b = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+                if (!b || !b->param_borrow) {
+                    fail(expr.pos, "E_BORROW",
+                         "cannot return a reference to local variable `" +
+                             (root.kind == Expr::Kind::Name ? root.text : std::string("value")) + "`");
+                }
+                require_function_result(fn, sig, tail, expr.pos);
                 break;
             }
             tail = check_expr(expr, scope, want_i32, expect);
@@ -2742,8 +2840,14 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
         if (in_cell_)
             fail(st.pos, "E_BORROW", "local references are not supported at the prompt");
         const bool expect_mut = is_mut_borrow(value) || st.annotation.name.starts_with("&mut ");
-        bound = expect_mut ? check_exclusive_structure_argument(value, scope)
-                           : check_shared_structure_argument(value, scope);
+        if (!is_mut_borrow(value) && !cell_address(value) && value.kind != Expr::Kind::Name) {
+            bound = check_expr(value, scope);
+            if (!bound.shared_structure)
+                fail(value.pos, "E_BORROW", "expected a borrowed reference value");
+        } else {
+            bound = expect_mut ? check_exclusive_structure_argument(value, scope)
+                               : check_shared_structure_argument(value, scope);
+        }
         if (!st.annotation.name.empty()) {
             TypeRef stripped = st.annotation;
             stripped.name.erase(0, expect_mut ? 5 : 1);
@@ -2758,8 +2862,22 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
     if (!bound.text_loans.empty() && (st.is_mutable || in_cell_))
         fail(value.pos, "E_BORROW", "a borrowed string requires an immutable local binding in a function");
     if (!bound.text_loans.empty()) bound.owned_text = false;
+    const bool derived_param_borrow = [&]() -> bool {
+        if (!bound.shared_structure) return false;
+        if (value.kind == Expr::Kind::Unary && (value.text == "&" || value.text == "&mut")) {
+            const Expr& root = field_root(value.args.front());
+            const auto* b = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+            return b && b->param_borrow;
+        }
+        if (value.kind == Expr::Kind::Name) {
+            const auto* b = scope.find(value.text);
+            return b && b->param_borrow;
+        }
+        return false;
+    }();
     analysis_.locals.insert_or_assign(&st, bound);
     auto& binding = scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable, st.pos)).first->second;
+    binding.param_borrow = derived_param_borrow;
     binding.constant_i32 = constant.i32_literal;
     binding.constant_unsigned = constant.unsigned_literal;
     binding.constant_i64 = constant.i64_literal;
