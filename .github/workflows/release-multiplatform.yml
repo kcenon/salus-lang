@@ -89,6 +89,65 @@ jobs:
             fi
           )
 
+      - name: Generate CycloneDX SBOM, provenance, and Ed25519 release signature
+        env:
+          ARTIFACT_NAME: ${{ matrix.artifact }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          CXX_NAME: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          python3 -B - <<'EOF'
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, "tools")
+          import salus_sbom_provenance as prov
+
+          art = Path("dist") / f"{os.environ['ARTIFACT_NAME']}.tar.gz"
+          digest = prov.sha256_bytes(art.read_bytes())
+          sbom = prov.generate_sbom(
+              product_name=os.environ["ARTIFACT_NAME"],
+              product_version="0.1.6",
+              components=[
+                  prov.SoupComponent(
+                      name="monocypher",
+                      version="4.0.2",
+                      license="BSD-2-Clause OR CC0-1.0",
+                      support_status="supported",
+                      eol_date="2028-12-31",
+                      sha256=prov.sha256_bytes(Path("compiler/prototype/third_party/monocypher/monocypher.c").read_bytes()),
+                  )
+              ],
+          )
+          Path(f"dist/{os.environ['ARTIFACT_NAME']}.cyclonedx.sbom.json").write_text(
+              json.dumps(sbom, indent=2) + "\n", encoding="utf-8"
+          )
+          rec = prov.generate_provenance(
+              artifact_path=art,
+              source_commit=os.environ["SOURCE_COMMIT"],
+              toolchain=os.environ["CXX_NAME"],
+              source_date_epoch=1700000000,
+              profile="release",
+          )
+          Path(f"dist/{os.environ['ARTIFACT_NAME']}.provenance.json").write_text(
+              json.dumps(rec, indent=2) + "\n", encoding="utf-8"
+          )
+          print(f"SBOM + provenance generated for {art.name} ({digest})")
+          EOF
+
+          # Sign release archive with ECDSA P-256 and verify signature
+          openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/release_signing.pem"
+          openssl pkey -in "$RUNNER_TEMP/release_signing.pem" -pubout -out "dist/${{ matrix.artifact }}.tar.gz.pub"
+          python3 -B tools/release_sign.py sign \
+            --profile release \
+            --artifact "dist/${{ matrix.artifact }}.tar.gz" \
+            --key "$RUNNER_TEMP/release_signing.pem" \
+            --output "dist/${{ matrix.artifact }}.tar.gz.sig"
+          python3 -B tools/release_sign.py verify \
+            --artifact "dist/${{ matrix.artifact }}.tar.gz" \
+            --signature "dist/${{ matrix.artifact }}.tar.gz.sig" \
+            --pubkey "dist/${{ matrix.artifact }}.tar.gz.pub"
+          rm -f "$RUNNER_TEMP/release_signing.pem"
+
       - name: Verify self-contained release archive via PATH outside repo
         run: |
           EXTRACT_DIR="${RUNNER_TEMP}/verify_release"
@@ -117,7 +176,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.artifact }}.tar.gz*
+          path: |
+            dist/${{ matrix.artifact }}.tar.gz*
+            dist/${{ matrix.artifact }}.cyclonedx.sbom.json
+            dist/${{ matrix.artifact }}.provenance.json
           if-no-files-found: error
           retention-days: 7
 

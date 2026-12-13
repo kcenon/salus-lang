@@ -13,12 +13,16 @@ option(SALUS_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 option(SALUS_ENABLE_MSAN "Enable MemorySanitizer (Linux Clang)" OFF)
 option(SALUS_ENABLE_COVERAGE "Enable LLVM source-based code coverage" OFF)
 option(SALUS_ENABLE_FUZZER "Enable libFuzzer instrumentation (fuzzer-no-link)" OFF)
+option(SALUS_REPRODUCIBLE "Enable deterministic reproducible build flags" OFF)
 
 find_package(Threads REQUIRED)
 
 set(SALUS_WARN_FLAGS)
 if(NOT MSVC)
   list(APPEND SALUS_WARN_FLAGS -Wall -Wextra -Wpedantic)
+  if(SALUS_REPRODUCIBLE OR DEFINED ENV{SOURCE_DATE_EPOCH})
+    list(APPEND SALUS_WARN_FLAGS "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=." -frandom-seed=salus)
+  endif()
 endif()
 
 set(SALUS_INST_COMPILE_FLAGS)

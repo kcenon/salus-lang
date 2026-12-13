@@ -197,10 +197,14 @@ def write_lockfile(lock_path, manifest, resolved, cache_dir, do_fetch=False):
             sha = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=True).stdout.strip()
             branch = _run(["git", "-C", str(dest), "rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
             eff_ref = info["effective_ref"] if branch in ("HEAD", "") else branch
+        tree_sha = _run(["git", "-C", str(dest), "rev-parse", "HEAD^{tree}"], check=True).stdout.strip()
+        tree_sha256 = hashlib.sha256(tree_sha.encode("utf-8")).hexdigest()
         entries[name] = {
             "repo": info["repo"],
             "ref": eff_ref,
             "commit_sha": sha,
+            "tree_sha": tree_sha,
+            "tree_sha256": tree_sha256,
         }
     doc = {
         "schema": "salus.kcenon.lock.v1",
@@ -233,9 +237,20 @@ def verify_lockfile(lock_path, cache_dir):
             continue
         actual = _run(["git", "-C", str(dest), "rev-parse", "HEAD"], check=False).stdout.strip()
         if actual != expected:
-            mismatches.append(f"{name}: expected {expected}, got {actual}")
-        else:
-            verified[name] = actual
+            mismatches.append(f"{name}: expected commit {expected}, got {actual}")
+            continue
+        expected_tree = entry.get("tree_sha", "")
+        expected_tree_sha256 = entry.get("tree_sha256", "")
+        if expected_tree or expected_tree_sha256:
+            actual_tree = _run(["git", "-C", str(dest), "rev-parse", "HEAD^{tree}"], check=False).stdout.strip()
+            actual_tree_sha256 = hashlib.sha256(actual_tree.encode("utf-8")).hexdigest() if actual_tree else ""
+            if expected_tree and actual_tree != expected_tree:
+                mismatches.append(f"{name}: expected tree {expected_tree}, got {actual_tree}")
+                continue
+            if expected_tree_sha256 and actual_tree_sha256 != expected_tree_sha256:
+                mismatches.append(f"{name}: expected tree_sha256 {expected_tree_sha256}, got {actual_tree_sha256}")
+                continue
+        verified[name] = actual
     return len(mismatches) == 0, verified, mismatches
 
 
