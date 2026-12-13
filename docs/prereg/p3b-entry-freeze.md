@@ -1,29 +1,31 @@
-# P3b 착수 전 동결: M3 영상 게이트웨이 위해 통제 및 M4 전이 대조 (이슈 #22, #60)
+# Pre-P3b Entry Freeze: M3 Imaging Gateway Risk Controls and M4 Transition Cross-Check (Issues #22, #60)
 
-2026-12-07 기준 커밋 `75098fd`에서 P3b 영상 게이트웨이 구현 착수 전에 고정해야 할 ① M2 FHIR `A08`/`A40` 반영(`#22`)과 ② `spec/gateway-transitions.md` 및 `review/gateway-model/gwmodel.py` 기반 M3·M4 대조 동결(`#60`)을 기록한다.
+> **Language**: **English** | [한국어](p3b-entry-freeze.ko.md)
 
-## 1. M2 `A08`/`A40` 반영 (`#22`)
+As of 2026-12-07 at commit `75098fd`, this document records the items frozen prior to starting P3b imaging gateway implementation: (1) M2 FHIR `A08`/`A40` integration (`#22`) and (2) the M3/M4 cross-check freeze based on `spec/gateway-transitions.md` and `review/gateway-model/gwmodel.py` (`#60`).
 
-- `tools/m2_adt_a08_a40.py` 및 `tests/prototype/test_m2_a08_a40.py`에서 `A08`(환자 정보 갱신 + 환자 판 `E5` 올림)과 `A40`(폐기 MRN 비활성화·생존 MRN 리다이렉트·중복 병합 멱등성·자기 병합 거부·감사 기록)을 검증했다.
-- Rust M2 정식 경로 반영 및 통합 실행은 Rust 툴체인 환경(CI)에서 보완한다.
+## 1. M2 `A08`/`A40` Integration (`#22`)
 
-## 2. `spec/gateway-transitions.md` ↔ M3·M4 동결 대조표 (`#60`)
+- Verified `A08` (patient demographic update + patient version bump `E5`) and `A40` (deprecated MRN deactivation, surviving MRN redirect, duplicate merge idempotency, self-merge rejection, and audit logging) in `tools/m2_adt_a08_a40.py` and `tests/prototype/test_m2_a08_a40.py`.
+- Integration into the formal Rust M2 path and end-to-end execution will be completed in the Rust toolchain environment (CI).
 
-| 전이표 사건 / 규칙 | M3 게이트웨이 위해 통제 | M4 소형 모델(`review/gateway-model/gwmodel.py`) | P3b 구현 연결 |
+## 2. `spec/gateway-transitions.md` ↔ M3/M4 Freeze Cross-Check Table (`#60`)
+
+| Transition Table Event / Rule | M3 Gateway Risk Control | M4 Small Model (`review/gateway-model/gwmodel.py`) | P3b Implementation Link |
 |---|---|---|---|
-| `E1`~`E4` 착수·성공·실패·불확실 | 응답 유실을 실패가 아니라 불확실로 기록(`CL-28`, `CL-29`) | `run-9.15`~`run-9.17` 모델 검증 완료 | `tools/gateway_journal.py` (`#24`) |
-| `E5` 판 올림 (`A08`/`A40`/오더 변경) | 대조 완료 후 오더 변경·병합 시 자동 재대조 | `gwmodel.py` 판 올림 전이 고정 | `tools/quarantine_cli.py` (`#62`) |
-| `E6` 작업자 시작(강제 종료 복구) | 단계 경계 강제 종료 후 마지막 커밋 상태에서 재개·중복 등록 0건 | `run-9.17` 재시작 경로 대조 | `tools/gateway_journal.py` (`#24`) |
-| `E7` 감사 복구 | 감사 장애 중 수신 영상 격리 보존·결정 감사 없이 외부 효과 금지 | 감사 대기 전이 고정 | `tools/quarantine_cli.py` (`#63`) |
-| `E8`·`E10` 사람의 결정·정정 과업 닫힘 | 격리 배정·해제·정정·폐기 RBAC 및 교착 없음 확인(`CL-30`) | `find-9.17` 교착 부재 탐색 완료 | `tools/quarantine_cli.py` (`#26`, `#61`) |
+| `E1`~`E4` start / success / failure / uncertain | Record lost response as uncertain rather than failed (`CL-28`, `CL-29`) | `run-9.15`~`run-9.17` model verification complete | `tools/gateway_journal.py` (`#24`) |
+| `E5` version bump (`A08`/`A40`/order change) | Automatic re-reconciliation on order change or merge after prior match | `gwmodel.py` version-bump transition frozen | `tools/quarantine_cli.py` (`#62`) |
+| `E6` worker start (crash recovery) | Resume from last committed state after stage-boundary crash with 0 duplicate registrations | `run-9.17` restart path cross-checked | `tools/gateway_journal.py` (`#24`) |
+| `E7` audit recovery | Preserve received images in quarantine during audit outage; forbid external effects without decision audit | Audit-pending transition frozen | `tools/quarantine_cli.py` (`#63`) |
+| `E8`/`E10` human decision / correction task closure | Quarantine assignment, release, correction, disposal RBAC and deadlock-freedom verified (`CL-30`) | `find-9.17` deadlock-freedom search complete | `tools/quarantine_cli.py` (`#26`, `#61`) |
 
-## 3. M4 독립 참조 구현 및 차등 검증 실행 (`#60`, `#24`)
+## 3. M4 Independent Reference Implementation and Differential Verification (`#60`, `#24`)
 
-- **독립 참조 구현**: `review/m4-gateway/m4_reference.py` (`M4-S01`~`M4-S08`, `HZ-GW-01`~`HZ-GW-08`, `spec/gateway-transitions.md` 전이 ID `E1`~`E8`·강제 종료 복구 `E6` 매핑).
-- **차등 검증기**: `review/m4-gateway/diff_verify.py`가 `GatewayJournal`·`QuarantineController`와 독립 참조 결과를 8개 시나리오 전수 대조하며, 불일치 시 전이 ID·입력 순서·단일 재실행 명령(`--scenario M4-Sxx`)을 보고한다.
-- **실행 명령**:
+- **Independent reference implementation**: `review/m4-gateway/m4_reference.py` (`M4-S01`~`M4-S08`, `HZ-GW-01`~`HZ-GW-08`, mapped to `spec/gateway-transitions.md` transition IDs `E1`~`E8` and crash recovery `E6`).
+- **Differential verifier**: `review/m4-gateway/diff_verify.py` exhaustively compares `GatewayJournal` and `QuarantineController` against the independent reference across all 8 scenarios, and on mismatch reports the transition ID, input sequence, and single-scenario re-run command (`--scenario M4-Sxx`).
+- **Execution commands**:
   ```sh
   python3 -IB review/m4-gateway/diff_verify.py
   python3 -IB tests/prototype/test_m4_gateway_differential.py -v
   ```
-- **결과**: 8/8 시나리오 일치(불일치 `0`건), `tools/verify.py`(`m4-gateway-differential`) 및 `.github/workflows/linux-x86-64-g3b.yml` 상시 연결.
+- **Result**: 8/8 scenarios matched (`0` mismatches), permanently wired into `tools/verify.py` (`m4-gateway-differential`) and `.github/workflows/linux-x86-64-g3b.yml`.

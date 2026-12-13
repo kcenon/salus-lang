@@ -1,284 +1,286 @@
-# P1a에서 시험한 주장
+# Claims Tested in P1a
 
-2026-11-26에 주장 대장의 보장 여덟 개를 시제품에서 시험하고 상태를 "시험함"으로 올렸다. CL-08은 교차 검토에서 반례가 나와 한 번 되돌렸다가, 처리계를 고친 뒤 다시 올렸다. 일곱 개를 시험한 처리계의 소스는 `f8a1582`와 같고, CL-08과 CL-32의 추가 사례는 두 차이를 고친 `32f4230`에서 시험했다. 환경은 macOS arm64다. [주장 대장](../../spec/claims.md) · [승격 규칙](../08-roadmap.md#주장-대장) · [시험 묶음](../../tests/claims/README.md)
+> **Language**: **English** | [한국어](claims-p1a-tested.ko.md)
 
-## 판정
+On 2026-11-26, eight guarantees from the Claims Registry were tested on the prototype and promoted to "tested". CL-08 was reverted once after a counterexample emerged during cross-review, and then promoted again after fixing the toolchain. The toolchain source for testing the first seven matches `f8a1582`, and the additional cases for CL-08 and CL-32 were tested on `32f4230`, which fixed two discrepancies. The environment is macOS arm64. [Claims Registry](../../spec/claims.md) · [Promotion Rules](../08-roadmap.md#주장-대장) · [Test Suite](../../tests/claims/README.md)
 
-대장의 "시험함"은 음성·경계 사례를 포함한 시험이 있고, 기대값을 구현 출력과 별도로 도출한 그 시험이 통과했을 때다. 대상은 "시험할 수 있는 단계"가 P1a 하나이고, "검증 수단"에 적힌 시험을 지금의 시제품에서 실행할 수 있는 주장으로 한정했다. 단계의 한정은 2026-11-30에 바꿨다(아래 [2026-11-30](#2026-11-30-판정-기준을-바꿔-올린-주장)).
+## Verdicts
 
-| 주장 | 판정 | 범위와 사유 |
+In the registry, "tested" means there are tests including negative and boundary cases, expectations were derived independently of implementation output, and those tests pass. Initially, targets were restricted to claims whose "testable phase" was solely P1a and whose tests listed under "verification means" could be executed on the current prototype. That phase restriction was changed on 2026-11-30 (see [2026-11-30](#2026-11-30-판정-기준을-바꿔-올린-주장) below).
+
+| Claim | Verdict | Scope and Rationale |
 |---|---|---|
-| CL-03 차원이 다른 양 | 시험함 | 시제품의 단위 집합에서 덧셈·뺄셈·비교·대입 |
-| CL-19 null·예외 없음, 전수 `match` | 시험함 | 전수성은 지원하는 패턴 타입에서. null과 예외는 설계 문법에 그 표기가 없는 것, 대표 철자의 거부, 선택 값(`Option`)을 값처럼 대입하거나 계산할 수 없는 것, `Result`의 `Err`를 빠뜨린 `match`의 거부까지. `Result`를 값 자리에 직접 쓰는 것의 거부는 시험하지 않았다 |
-| CL-27 원점이 다른 온도 | 시험함 | `f64` 수량. `f32` 온도점은 점−점도 계산하지 못한다(아래 "드러난 차이") |
-| CL-31 이동과 대여 | 시험함 | 1차 대여 검사기의 범위 |
-| CL-32 수치 변환 | 시험함 | 묵시적 변환의 거부, 시험한 손실 가능 타입 쌍(`i64→i32`, `i32→u8`, `u32↔i32`, `i64→f64`, `i32→f32`, `u32→f32`, `f64→i32`, `f64→f32`)의 거부, 허용은 시험한 타입 쌍(`i32→i64`, `i32→f64`, `u32→f64`, `u8→i32`, `u8→u16`, `f32→f64`, `u8→f32`, `u16→f32`) |
-| CL-41 모듈 경계 | 시험함 | 로컬 모듈과 재수출 |
-| CL-62 검사한 프로그램만 실행 | 시험함 | `check`·`run`(AST, MIR)·`build`의 정적 차단. 기본 `run`은 검사한 AST를 실행하고 `--engine mir`가 MIR을 실행한다 |
-| CL-08 버린 `Result`와 퓨처 | 시험함 | 문장과 선언에서 `Result`·소유 퓨처 **전체**를 쓰지 않고 버리는 것. 이름은 한 갈래에서라도 읽으면 쓴 것으로 본다. 지역 `var`에 담긴 값은 덮어쓰기 전에 모든 경로에서 읽어야 하고 마지막으로 대입한 값도 그 `var`를 선언한 스코프의 끝까지(`return`·`break`·`continue`로 떠나기 전까지 포함) 읽어야 한다(2026-12-06, ANO-010). 튜플·필드·`Option` 안쪽에 든 값, 쓰지 않은 매개변수, `?` 전파·패닉으로 떠나는 경로, 선언에서 넣은 첫 값이 탈출 경로에서 읽히지 않는 것, `move` 클로저로 옮기고 부르지 않는 것, REPL 셀 사이의 `var`, 읽은 뒤 실패를 처리했는지는 범위 밖이다. 안전 등급 프로파일이 없으므로 "모든 등급"도 시험하지 않았다 |
-| CL-07 데이터 경쟁 없음 | 설계만 유지(Send/Sync 사례 추가) | 2026-12-06에 네이티브 워커(`spawn_parallel`) 경계의 `Send`·`Sync` 정적 검사와 UI 사례 6건을 `OBSERVED`에 더했다(아래 [2026-12-06: CL-07 Send/Sync 검사](#2026-12-06-cl-07-sendsync-검사)). 대장 승격은 교차 검토·소유자 확인 대기이며, `Mutex<T>`·`RwLock<T>`·`RefCell<T>`·사용자 `unsafe concept Send/Sync` 및 TSan 보조 계측은 남아 있다 |
-| CL-12 범위 타입과 코드 체계 | 설계만 유지(역직렬화 사례 추가) | 경계·혼용 거부(HZ-P0-11)에 더해 2026-12-06에 정수 범위 타입의 외부 문자열 역직렬화(`from_str`) 경계 사례를 `OBSERVED`에 더했다(아래 [2026-12-06: CL-12 역직렬화 경로](#2026-12-06-cl-12-역직렬화-경로)). 대장 승격은 교차 검토·소유자 확인 대기이며, `f32` `from_str`·`f64` 기반 범위 타입·구조체/프로토콜 파서 경로는 남아 있다 |
-| CL-04, CL-34, CL-36, CL-37 등 | 설계만 유지 | P1a의 규칙 부분은 동작하지만 시험 단계가 P2·P3·P3b까지 걸쳐 있다 |
-| CL-11, CL-35, CL-70 | 2026-11-30에 시험함 | 11-26에는 위 행과 같은 이유로 설계만에 두었다. 2026-11-27에 사례를 더했으나 상태는 그대로 두었고(아래 [2026-11-27](#2026-11-27-사례를-더하고-올리지-않은-주장)), 2026-11-30에 바뀐 기준으로 올렸다(아래 [2026-11-30](#2026-11-30-판정-기준을-바꿔-올린-주장)) |
+| CL-03 Quantities of different dimensions | Tested | Addition, subtraction, comparison, and assignment within the prototype's unit set |
+| CL-19 No null/exceptions, exhaustive `match` | Tested | Exhaustiveness for supported pattern types. For null and exceptions: absence of those tokens in the design grammar, rejection of representative spellings, inability to assign or compute with `Option` as a bare value, and rejection of `match` omitting `Err` on `Result`. Rejection of using `Result` directly in a value position was not tested |
+| CL-27 Temperatures with different origins | Tested | `f64` quantities. `f32` temperature points cannot even compute point − point (see "Discrepancies Found" below) |
+| CL-31 Moves and borrows | Tested | Scope of the first-pass borrow checker |
+| CL-32 Numeric conversions | Tested | Rejection of implicit conversions, rejection of tested potentially lossy type pairs (`i64→i32`, `i32→u8`, `u32↔i32`, `i64→f64`, `i32→f32`, `u32→f32`, `f64→i32`, `f64→f32`), and acceptance of tested lossless type pairs (`i32→i64`, `i32→f64`, `u32→f64`, `u8→i32`, `u8→u16`, `f32→f64`, `u8→f32`, `u16→f32`) |
+| CL-41 Module boundaries | Tested | Local modules and re-exports |
+| CL-62 Execute only checked programs | Tested | Static blocking in `check`, `run` (AST, MIR), and `build`. Default `run` executes the checked AST, and `--engine mir` executes MIR |
+| CL-08 Discarded `Result` and futures | Tested | Discarding a **whole** `Result` or owned future in statements and declarations. A named binding is considered used if read on at least one branch. Values stored in a local `var` must be read on all paths before being overwritten, and the last assigned value must also be read before leaving the scope that declared the `var` (including via `return`, `break`, or `continue`; 2026-12-06, ANO-010). Out of scope: values inside tuples, fields, or `Option`; unused parameters; paths exiting via `?` propagation or panic; an initial value from a declaration not being read on an exit path; moving into a `move` closure without calling it; `var` across REPL cells; and whether a failure was handled after reading. Because safety-class profiles do not exist yet, "all safety classes" was not tested either |
+| CL-07 No data races | Kept design-only (Send/Sync cases added) | On 2026-12-06, static `Send`/`Sync` checking at native worker (`spawn_parallel`) boundaries and 6 UI cases were added to `OBSERVED` (see [2026-12-06: CL-07 Send/Sync Checks](#2026-12-06-cl-07-sendsync-검사) below). Registry promotion awaits cross-review and owner confirmation; `Mutex<T>`, `RwLock<T>`, `RefCell<T>`, user `unsafe concept Send/Sync`, and auxiliary TSan instrumentation remain |
+| CL-12 Range types and code systems | Kept design-only (deserialization cases added) | In addition to bounds and mixing rejections (HZ-P0-11), on 2026-12-06 external string deserialization (`from_str`) boundary cases for integer range types were added to `OBSERVED` (see [2026-12-06: CL-12 Deserialization Path](#2026-12-06-cl-12-역직렬화-경로) below). Registry promotion awaits cross-review and owner confirmation; `f32` `from_str`, `f64`-based range types, and struct/protocol parser paths remain |
+| CL-04, CL-34, CL-36, CL-37, etc. | Kept design-only | The P1a rule portions work, but their testable phases extend to P2, P3, and P3b |
+| CL-11, CL-35, CL-70 | Tested on 2026-11-30 | Kept design-only on 11-26 for the same reason as the row above. Cases were added on 2026-11-27 without changing status (see [2026-11-27](#2026-11-27-사례를-더하고-올리지-않은-주장) below), and promoted on 2026-11-30 under the revised criteria (see [2026-11-30](#2026-11-30-판정-기준을-바꿔-올린-주장) below) |
 
-## 사례가 가려내는 것
+## What the Cases Discriminate
 
-사례의 수는 근거가 아니다. 사례마다 그것이 없으면 놓칠 결함이 있어야 하고, 그 이유를 사례의 `// rule:` 줄에 적었다. 같은 검사 경로를 표기만 바꿔 반복한 사례는 뺐다.
+Case count is not evidence. Every case must catch a defect that would be missed without it, and that rationale is recorded in each case's `// rule:` line. Cases that merely repeated the same check path with different syntax were removed.
 
-| 주장 | 거부 사례가 가려내는 결함 | 허용 사례가 가려내는 결함 |
+| Claim | Defects Caught by Reject Cases | Defects Caught by Accept Cases |
 |---|---|---|
-| CL-03 | 연산별 누락(덧셈, 뺄셈, 비교). 단위를 빠뜨린 수를 수량에 더하는 것. 지수가 다른 단위(면적과 길이). 나눗셈이 만든 단위를 계산하지 않는 대입. 정수 수량의 별도 경로. 대입의 진입점별 누락(선언, 재대입, 인자, 반환, 필드) | 수량 연산을 일괄 거부하는 것. 결과 단위를 잘못 계산하는 것. 같은 단위의 다른 표기(`kg/m2`, `kg/m/m`)를 다른 것으로 보는 것. 명시한 배율 환산의 값 |
-| CL-19 | 타입별 전수성 누락(`bool`, 열거형, 문자열, `Option`, `Result`). 범위 경계에서 값 하나가 빠진 것(`..0`과 `1..=`). 변형은 다 적었지만 페이로드 값이 빠진 것. 가드를 전수로 세는 것. `null` 표기와 `throw` 문장. 참조에 부재 값을 넣는 것. 선택 값을 값처럼 대입·계산하는 것 | 와일드카드 없이 범위 두 개로 `i32` 전체를 덮은 것을 비전수로 보는 것. 페이로드의 두 값을 모두 적은 것을 비전수로 보는 것. `??`가 값이 있을 때와 없을 때를 뒤바꾸는 것 |
-| CL-27 | 점+점(배율이 같은 섭씨끼리여서 거부 이유가 이것뿐이다). 점×수. 점이 나누는 쪽에 오는 경우. 점으로 만든 변화율. `K as Cel`. 두 점의 차이를 `as`로 다시 점으로. `[degR] as [degF]` | 점−점의 결과 단위(섭씨는 `K`, 화씨는 `[degR]`). 점±차이. 차이의 합과 변화율. 점의 명시 환산 값. 절대 온도 변환 값 |
-| CL-31 | 이동 뒤 사용. 한 갈래에서만 이동한 뒤의 사용(then 갈래, 2026-11-27에 더한 else 갈래와 뒤쪽 `match` 갈래). 지역 소유자의 참조 반환(`&local` 직접, 이름에 담았다가 반환). 순회 중 변경. 수신자 겹침. 대여 중 이동. 배열 원소 필드의 `Option` 비교와 인덱스 평가 중 배열 이동, 소멸자가 있는 임시 값 안쪽의 필드 연쇄에서 필드 이동(2026-11-28에 더했다) | 복사 값까지 이동으로 취급하는 것. 대여한 블록이 끝난 뒤에도 같은 소유자의 이동을 막는 것. 서로 다른 필드의 동시 대여를 겹침으로 보는 것. 옮긴 값을 두 번 해제하거나 해제하지 않는 것(감사 줄 대조) |
-| CL-32 | 표기 없는 변환(확장, 정수→실수, 혼합 산술). **지금 값이 맞아도** 타입 쌍이 손실 가능하면 거부(`i64(1) as i32`, `i64(1) as f64`). 폭이 같은 부호 변환 양방향. 가수 폭 초과(`i32 as f32`). 실수→정수, 실수 축소 | 무손실 확장을 거부하는 것. `try_from`이 `u8`의 양 끝 0과 255를 거절하거나 −1과 256을 받는 것 |
-| CL-41 | 비공개 함수 호출. 비공개 필드 읽기. 비공개 필드가 있는 구조체의 외부 생성. 같은 모양의 다른 타입 대입. 비공개 타입의 반환. 페이로드의 비공개 값을 패턴으로 꺼내는 것 | 공개 값의 전달을 막는 것. 재수출 경로와 직접 경로를 다른 타입으로 보는 것. 쓰지 않는 공개 선언이나 `_`로 버린 페이로드까지 거부하는 것 |
-| CL-08 | 단독 문장의 버림(`Result`, 암묵 `Ok(())`와 겹치는 `Result<void>`). 설계 문서가 든 위해인 `?` 빠진 `.await;`. 기다리지 않은 비동기 호출과 소유 퓨처. 이름에 묶고 읽지 않은 `Result`와 소유 퓨처. 밑줄로 시작하는 이름을 면제하는 것. 이름만으로 읽힘을 세어 가려진 바깥 바인딩을 놓치는 것. 단순 선언에만 검사를 단 것(대안 이름 패턴, 무조건 일치하는 `let … else`). 다른 철자의 폐기(`var _ \| _`). 읽지 않은 `var`의 재대입(이슈 #14의 재현), 한 갈래에서만 읽고 덮어쓰는 것(선언 단위의 "한 갈래에서라도 읽으면 쓴 것"을 재대입에 쓰는 결함), 반복문의 되돌이 간선을 보지 않는 것, 마지막으로 대입한 값을 보지 않는 것, 재대입 검사를 `Result`에만 다는 것(같은 클로저가 만든 소유 퓨처), 마지막 값을 흘러 내려간 끝에서만 보는 것(`return Ok(());`, 반복문 본문의 `continue`), 마지막 값을 함수 본문 끝에서만 보는 것(반복문 본문에서 선언한 `var`) | 읽은 바인딩까지 거부하는 것(뒤에서 `match`, 한 갈래에서만 읽기, 묶어 둔 퓨처의 `.await`, 읽는 대안 이름 패턴). 변형을 가르는 `let Ok(…) = … else`를 버림으로 보는 것. `?`가 실패를 호출자에게 넘기지 않는 것. `Result`가 아닌 값의 호출 문장까지 거부하는 것. 처리한 뒤의 재대입까지 거부하는 것(두 갈래 모두에서 처리, `let _ =`로 버린 뒤, 오른쪽에서 앞 값을 읽는 재대입, 읽고 다시 대입하는 반복, 기다린 퓨처, 처리한 뒤의 `return`, 반복문 밖의 `var`를 본문에서 다시 대입하고 `break`로 나와 밖에서 읽는 재시도). `break`가 반복문 밖에서 선언한 `var`까지 떠난다고 보고 재시도 루프를 막는 것. `?` 전파까지 명시적 탈출로 쳐서 재대입과 읽기 사이에 다른 식의 `?`가 있는 코드를 막는 것. 다시 대입한 값의 실패가 호출자에게 가지 않는 것 |
-| CL-62 | 실행하면서 검사하는 처리계(부르지 않는 함수의 오류, 타입 검사와 따로 도는 이동 검사의 오류, 가져오기만 한 모듈의 오류) | 모든 실행을 막는 것. 실행 중 오류를 정적 거부와 구분하지 못하는 것(검사는 통과, 앞의 출력을 낸 뒤 그 줄에서 멈춤) |
+| CL-03 | Per-operator omissions (addition, subtraction, comparison). Adding a unitless number to a quantity. Units with different exponents (area vs. length). Assignment that fails to compute the unit produced by division. Separate path for integer quantities. Per-entry-point omissions in assignment (declaration, reassignment, argument, return, field) | Blanket rejection of quantity operations. Computing the wrong result unit. Treating different spellings of the same unit (`kg/m2`, `kg/m/m`) as distinct. Value of explicit scale conversion |
+| CL-19 | Per-type exhaustiveness omissions (`bool`, enum, string, `Option`, `Result`). Missing a single value at a range boundary (`..0` and `1..=`). Listing all variants while omitting a payload value. Counting a guarded arm as exhaustive. `null` syntax and `throw` statements. Putting an absent value into a reference. Assigning or computing with an optional value as a bare value | Treating two ranges covering all of `i32` without a wildcard as non-exhaustive. Treating exhaustive payload enumeration as non-exhaustive. Swapping present vs. absent behavior of `??` |
+| CL-27 | Point + point (both Celsius with identical scale, so this is the sole rejection reason). Point × scalar. Point as divisor. Rate of change formed from a point. `K as Cel`. Converting a difference back to a point via `as`. `[degR] as [degF]` | Result unit of point − point (`K` for Celsius, `[degR]` for Fahrenheit). Point ± difference. Sum of differences and rates of change. Explicit point conversion values. Absolute temperature conversion values |
+| CL-31 | Use after move. Use after move in only one branch (`then` branch; `else` branch and later `match` arm added 2026-11-27). Returning a reference to a local owner (`&local` directly, or via a binding). Mutation during iteration. Receiver aliasing. Move while borrowed. `Option` comparison of an array element field, moving an array during index evaluation, and moving a field in a field chain inside a temporary with a destructor (added 2026-11-28) | Treating copy values as moves. Blocking moves of the same owner after a borrowing block ends. Treating simultaneous borrows of disjoint fields as aliasing. Double-dropping or leaking moved values (verified via audit lines) |
+| CL-32 | Unannotated conversions (widening, int→float, mixed arithmetic). Rejecting lossy type pairs **even when the current value fits** (`i64(1) as i32`, `i64(1) as f64`). Same-width signedness conversion in both directions. Exceeding significand width (`i32 as f32`). Float→int, float narrowing | Rejecting lossless widening. `try_from` rejecting `u8` endpoints 0 and 255 or accepting −1 and 256 |
+| CL-41 | Calling private functions. Reading private fields. External construction of structs with private fields. Assigning distinct types with identical shape. Returning private types. Extracting private payload values via patterns | Blocking passing public values. Treating re-export paths and direct paths as different types. Rejecting unused public declarations or payloads discarded with `_` |
+| CL-08 | Standalone statement discard (`Result`, `Result<void>` overlapping implicit `Ok(())`). Missing `?` on `.await;` (the hazard cited in the design doc). Unawaited async calls and owned futures. Named `Result` and owned future bindings never read. Exempting underscore-prefixed names. Counting reads by name alone and missing shadowed outer bindings. Attaching the check only to simple declarations (or-name patterns, irrefutable `let … else`). Alternative discard spellings (`var _ \| _`). Reassigning an unread `var` (repro of issue #14), overwriting after reading on only one branch (bug of applying declaration-level "read on any branch counts as used" to reassignment), ignoring loop back-edges, ignoring the last assigned value, attaching reassignment checks only to `Result` (owned futures created by the same closure), checking the last value only at fallthrough end (`return Ok(());`, `continue` in loop body), checking the last value only at function body end (`var` declared in loop body) | Rejecting read bindings (`match` later, read on one branch, `.await` on a bound future, read or-name pattern). Treating variant-splitting `let Ok(…) = … else` as discard. `?` failing to propagate failure to the caller. Rejecting statement calls returning non-`Result` values. Rejecting reassignment after handling (handled on both branches, after `let _ =` discard, reassignment reading the previous value on RHS, loop that reads and reassigns, awaited future, `return` after handling, retry loop reassigning an outer `var` in the body and reading it after `break`). Treating `break` as exiting a `var` declared outside the loop and blocking retry loops. Treating `?` propagation as an explicit exit and blocking code with another expression's `?` between reassignment and read. Failing to propagate a reassigned value's failure to the caller |
+| CL-62 | A toolchain that checks lazily during execution (errors in uncalled functions, move-check errors running separately from type checking, errors in merely imported modules) | Blocking all execution. Failing to distinguish runtime errors from static rejections (check passes, prior output is printed, then halts at that line) |
 
-CL-31의 else 갈래·뒤쪽 `match` 갈래 사례는 2026-11-27의 소스 변이 시험에서 더했다. 갈래가 합쳐질 때 뒤 갈래의 이동 상태를 버리는 변이(`ownership.cpp`의 `merge`에서 `into.insert(…)`를 지운 것)가 기존 사례를 모두 통과했기 때문이다. 두 사례는 원본에서 통과하고 그 변이 처리계에서 실패하는 것을 확인했다. 2026-11-28에는 측정 1의 미처리 생존 변이를 다시 보며 세 사례를 더했다. `reject-compare-option-of-indexed-element`(배열 원소 필드의 `Option` 비교 중 오른쪽이 배열을 옮김), `reject-index-moves-array`(원소 필드를 인덱싱하는 동안 인덱스 식이 배열을 옮김), `reject-move-field-inside-destructor-temporary`(소멸자가 있는 임시 값 안쪽의 필드 연쇄에서 필드를 옮김)다. 투영을 벗기거나 필드 연쇄를 올라가는 반복의 전진 문장을 지운 변이는 처리계가 끝나지 않으므로, 단위 시험 표가 아니라 사례마다 시간 제한이 있는 이 묶음에 두었다. 주장의 상태는 바꾸지 않았다. [변이 시험 기준선](toolchain-quality.md#변이-시험)
+The `else`-branch and later-`match`-arm cases for CL-31 were added during source mutation testing on 2026-11-27, because a mutant that discarded the second branch's move state during branch merge (deleting `into.insert(…)` in `merge` of `ownership.cpp`) passed all existing cases. Both cases were verified to pass on the original and fail on that mutant. On 2026-11-28, three more cases were added while reviewing unprocessed survivors from Measurement 1: `reject-compare-option-of-indexed-element` (RHS moves the array during `Option` comparison of an array element field), `reject-index-moves-array` (index expression moves the array while indexing an element field), and `reject-move-field-inside-destructor-temporary` (moving a field in a field chain inside a temporary with a destructor). Because mutants deleting the loop-advance statement when stripping projections or climbing field chains make the toolchain non-terminating, they were placed in this suite (which has a per-case time limit) rather than the unit test table. Claim status was not changed. [Mutation Testing Baseline](toolchain-quality.md#변이-시험)
 
-CL-41의 같은 이름 타입의 직접 대입과 페이로드의 생성·분해는 기존 회귀 시험도 다룬다. [모듈 경계 회귀](../../tests/prototype/test_cli.py) (`test_nominal_module_boundaries_reject_private_types_fields_and_mismatches_before_output`)
+Direct assignment of same-named types and payload construction/destructuring for CL-41 are also covered by an existing regression test. [Module Boundary Regression](../../tests/prototype/test_cli.py) (`test_nominal_module_boundaries_reject_private_types_fields_and_mismatches_before_output`)
 
-CL-27의 검증 수단에는 독립 오라클과의 환산 대조가 있다. 이것은 M1 단위 오라클이 맡으며, 값과 단위를 UCUM 정의에서 따로 구한 유리수와 대조한다. [단위 오라클](m1-unit-oracle.md#온도-환산과-반올림)
+CL-27's verification means includes conversion cross-checks against an independent oracle. This is handled by the M1 unit oracle, which compares values and units against exact rationals computed independently from UCUM definitions. [Unit Oracle](m1-unit-oracle.md#온도-환산과-반올림)
 
-## 시험이 확인하는 것
+## What the Tests Verify
 
-- **거부 사례**: `check --max-errors 20`의 진단 목록이 표시한 파일·행·진단 ID 하나와 같다(같은 진단이 두 번 나와도 실패한다). AST와 MIR의 `run`도 **같은 정적 진단**으로 끝나고 표준 출력이 없다. `build`는 같은 진단을 내고 실행 파일을 만들지 않는다.
-- **허용 사례**: `check`가 출력 없이 통과하고 AST·MIR·네이티브의 표준 출력이 기대와 같다. 감사 줄을 적은 사례는 표준 오류의 감사 줄도 대조한다.
-- **실행 중 오류 사례**: `check`는 통과하고, 세 실행기가 앞의 출력을 낸 뒤 표시한 줄의 `E_RUNTIME`으로 종료 코드 1을 낸다.
-- **문법**: 설계 문법의 종결 기호에 `null`, `throw`, `try`, `catch` 등이 없다. 이것은 그 표기가 들어오는 것만 잡는다.
+- **Reject cases**: The diagnostic list from `check --max-errors 20` matches the single annotated file, line, and diagnostic ID (even duplicate emission of the same diagnostic fails). `run` on both AST and MIR exits with the **same static diagnostic** and empty stdout. `build` emits the same diagnostic and produces no binary.
+- **Accept cases**: `check` passes with no output, and stdout of AST, MIR, and native matches expectations. Cases listing audit lines also check `audit:` lines on stderr.
+- **Runtime error cases**: `check` passes, and all three engines emit prior output followed by `E_RUNTIME` at the annotated line with exit code 1.
+- **Grammar**: Terminal symbols of the design grammar contain no `null`, `throw`, `try`, `catch`, etc. This catches only the introduction of those tokens.
 
-시험 자체의 민감도는 변이 시험이 본다. 기대값이나 소스를 한 곳 바꾼 사본, 그리고 처리계를 감싼 가짜 실행 파일(프로그램에 들어간 뒤 실패하는 것, 진단을 두 번 내는 것, 실행 중 패닉을 숨기고 정상 종료하는 것)에서 해당 사례가 실패한다. [변이 시험](../../tests/claims/test_claims_harness.py)
+Test sensitivity itself is checked by mutation tests: copies with a single altered expectation or source line, plus fake wrapper binaries around the toolchain (failing after entering the program, emitting duplicate diagnostics, swallowing a runtime panic and exiting normally) must fail the corresponding cases. [Mutation Tests](../../tests/claims/test_claims_harness.py)
 
-## 기대값을 구현과 따로 정한 방법
+## How Expectations Were Derived Independently of the Implementation
 
-- 거부 사례의 진단 ID는 위반한 규칙의 종류로, 행은 위반이 성립하는 문장의 줄로 정했다. `match`는 `match` 키워드의 줄이다. 열과 영문 설명은 대조하지 않는다.
-- 허용 사례는 **표시 형식에 기대지 않는다.** 프로그램 안에서 값을 손으로 계산한 기대값과 비교해 `true`·`false`를 출력하거나, 정수와 고정 문자열만 출력한다. 예를 들어 `500 mL ÷ 4 h`의 결과는 `rate == 125.0[mL/h]`로 확인한다.
-- 사례와 기대값을 먼저 쓰고 실행했다. 1차 묶음과 교차 검토 뒤의 2차 묶음 모두 첫 실행에서 기대값과 일치했다. 다만 2차에서 더한 사례의 다수는 그 전에 임시 폴더에서 탐색으로 실행해 본 것이다.
-- 사례를 쓰기 전에 시제품이 받는 표기를 확인하려고 변환 예제 하나를 실행했다. 시험 작성자는 같은 날 사용자 안내서를 고치면서 이 시제품의 진단을 여러 번 보았으므로 눈을 가린 작성은 아니다. 시제품을 구현한 작업과는 별개의 세션이다.
-- 같은 진단 ID가 다른 원인에서 나올 수 있다. 예를 들어 기다리지 않은 비동기 호출과 버린 소유 퓨처는 둘 다 `E_TYPE`이지만 검사 경로가 다르다. 시험은 ID와 행까지만 본다.
+- Diagnostic IDs for reject cases were determined from the category of violated rule, and line numbers from the statement where the violation occurs (`match` uses the `match` keyword line). Columns and English wording are not compared.
+- Accept cases **do not rely on display formatting.** Programs compare values against hand-computed expectations internally and print `true`/`false`, or print only integers and fixed strings. For example, `500 mL ÷ 4 h` is checked via `rate == 125.0[mL/h]`.
+- Cases and expectations were written before running. Both the first batch and the second batch after cross-review matched expectations on the first run — though many cases added in the second batch had been run exploratorily in a temporary directory beforehand.
+- Before writing cases, one conversion example was run to verify syntax accepted by the prototype. Because the test author had seen this prototype's diagnostics several times earlier that day while editing the user guide, authoring was not blind, though it was a separate session from the prototype implementation.
+- The same diagnostic ID can arise from different causes — for example, an unawaited async call and a discarded owned future both emit `E_TYPE` via different check paths. Tests check only ID and line.
 
-## 교차 검토
+## Cross-Review
 
-별도 세션의 Codex Astra가 1차 묶음을 검토했다. 검토 기준은 사례 수가 아니라 사례의 구별력, 빠진 경계, 주장과의 대응, 기대값의 독립성, 승격의 타당성이었다.
+Codex Astra in a separate session reviewed the first batch. Review criteria were not case count, but discriminatory power, missing boundaries, alignment with claims, independence of expectations, and validity of promotion.
 
-| 지적 | 등급 | 처리 |
+| Finding | Severity | Resolution |
 |---|---|---|
-| CL-08: 실패한 `Result`를 `let pending = store();`로 묶고 쓰지 않으면 바깥 함수가 성공으로 끝난다 | 차단 | 재현했다. 승격을 되돌리고 ANO-006으로 등록했다. 뒤에 처리계를 고치고 다시 올렸다(아래 "처리계의 수정") |
-| CL-62: 시험이 `run`의 종료 코드와 빈 출력만 보아, 프로그램에 들어간 뒤 실패해도 통과했다 | 차단 | 실행기의 진단까지 대조하게 고쳤다. 가짜 처리계 변이로 확인한다 |
-| CL-08: `?`를 빠뜨린 `.await;`(설계 문서가 든 위해)가 빠졌다 | 주요 | 거부 사례와, `?`를 붙이면 호출자가 `Err`를 받는 허용 사례를 더했다 |
-| CL-19: 표기의 부재와 값의 안전성은 다른 관측이다 | 주요 | 범위를 좁혀 적고, 참조에 `None`을 넣는 사례와 페이로드·범위 경계 사례를 더했다 |
-| CL-27: 혼합 온도점 사례는 배율 불일치로도 거부된다. `f32` 온도점은 점−점도 못 한다 | 주요 | 혼합 사례를 빼고 같은 눈금의 점+점을 남겼다. 범위를 `f64`로 적었다 |
-| CL-31: 허용 사례가 설명한 것(같은 소유자의 대여 뒤 이동, 한 번 해제)을 실제로 보지 않았다 | 주요 | 사례를 다시 쓰고 감사 줄을 대조한다. 필드별 동시 대여를 더했다 |
-| CL-31: "문법이 없다"는 한계 서술이 부정확하다 | 주요 | 아래 "범위"에 세 경우로 나눠 적었다 |
-| CL-32: `u8 as f32`처럼 정확히 표현되는 변환도 거부한다 | 주요 | 주장을 깨지는 않으나 설계 규칙과 다르다. ANO-005로 등록하고 허용 범위를 타입 쌍으로 적었다. 값이 맞아도 거부하는 사례를 더했다 |
-| CL-41: 페이로드 노출 사례가 없고, 기존 회귀 시험이 근거로 연결되지 않았다 | 주요 | 사례를 더하고 기존 시험을 연결했다 |
-| 진단을 집합으로 비교해 중복을 놓친다. 허용 사례가 출력 철자에 기댄다 | 사소 | 목록으로 비교한다. 허용 사례를 값 비교로 바꿨다 |
+| CL-08: Binding a failing `Result` with `let pending = store();` and not using it lets the outer function succeed | Blocker | Reproduced. Reverted promotion and filed ANO-006. Later fixed in the toolchain and re-promoted (see "Toolchain Fixes" below) |
+| CL-62: Tests checked only `run` exit code and empty output, so failing after entering the program still passed | Blocker | Fixed to also compare engine diagnostics; verified with a fake-toolchain mutant |
+| CL-08: Missing `.await;` without `?` (the hazard cited in the design doc) was absent | Major | Added a reject case and an accept case where adding `?` delivers `Err` to the caller |
+| CL-19: Absence of syntax and safety of values are distinct observations | Major | Narrowed scope wording; added cases for passing `None` to a reference, plus payload and range boundaries |
+| CL-27: Mixed-scale temperature point case is also rejected for scale mismatch; `f32` temperature points cannot even do point − point | Major | Removed mixed case and kept same-scale point + point; narrowed scope to `f64` |
+| CL-31: Accept cases did not actually verify what they claimed (move after borrow of same owner, single drop) | Major | Rewrote cases and added audit-line checks; added simultaneous disjoint-field borrows |
+| CL-31: The limitation statement "no syntax" was inaccurate | Major | Split into three cases under "Scope" below |
+| CL-32: Rejects exactly representable conversions like `u8 as f32` | Major | Does not break the claim, but diverges from the design rule. Filed ANO-005 and listed accepted type pairs explicitly; added cases rejecting lossy pairs even when the value fits |
+| CL-41: No payload-exposure case, and existing regression test was not linked as evidence | Major | Added the case and linked the existing test |
+| Comparing diagnostics as a set misses duplicates; accept cases relied on output formatting | Minor | Changed to list comparison; switched accept cases to value comparisons |
 
-검토자는 CL-07과 CL-12를 설계만으로 둔 판단이 맞다고 확인했다.
+The reviewer confirmed that keeping CL-07 and CL-12 as design-only was appropriate.
 
-고친 뒤 같은 검토자가 위 항목만 다시 확인했다. 차단과 주요 지적은 모두 해소로 판정했고 새 차단·주요 문제는 없었다. 남은 것은 범위 문구의 과장 두 곳(CL-19의 `Result` 서술, CL-32의 "거부 전체")이었고 판정 표와 대장의 문구를 고쳤다. 재검증은 이 한 번으로 끝냈다.
+After fixes, the same reviewer re-checked only the items above. All blockers and majors were judged resolved with no new blockers or majors. Two minor scope overstatements remained (the `Result` description in CL-19 and "all rejections" in CL-32), and both the verdict table and registry wording were corrected. Re-verification concluded with this single pass.
 
-## 처리계의 수정
+## Toolchain Fixes
 
-드러난 차이 가운데 둘은 프로젝트 소유자의 결정에 따라 처리계에서 고쳤다. 구현은 Codex Sol이, 교차 검증은 Codex Astra가 맡았고, 주장 사례는 구현과 따로 계약에서 기대값을 정해 썼다.
+Two of the discrepancies found were fixed in the toolchain per the project owner's decision. Codex Sol handled implementation, Codex Astra handled cross-verification, and claim cases were authored with expectations derived independently from the contract.
 
-| 결정 | 계약 | 경과 |
+| Decision | Contract | Outcome |
 |---|---|---|
-| CL-08은 주장 문장을 좁히지 않고 구현을 넓힌다 | 선언이 `Result`나 소유 퓨처 전체를 이름에 묶고 그 이름을 읽지 않으면 `E_TYPE`. 일부러 버리는 표기는 `let _ = 식;` 하나 | 첫 구현은 단순 `let 이름 =`만 막았다. 교차 검증이 같은 값을 대안 패턴(`let r \| r =`, `var _ \| _ =`)과 무조건 일치하는 `let … else`로 받으면 여전히 `success`가 나오는 것을 찾았고(차단), 기본 REPL에서 다음 셀에서 읽는 바인딩이 거부되는 회귀도 찾았다(주요). 재작업 뒤의 좁은 재검증에서 모두 해소로 판정했다 |
-| 정수→실수의 `as`는 값에 오차가 생기지 않는 범위에서 허용한다 | 원본 정수 타입의 모든 값이 대상에 정확히 들면 허용. 판정은 값이 아니라 타입 쌍. `f32`로는 `u8`·`u16`, `f64`로는 `u8`·`u16`·`u32`·`i32` | 일반 식은 첫 구현에서 맞았다. 상수 초기자의 `as f64`가 일반 식과 다르게 거부되던 것(기존부터의 제한)을 재작업에서 맞췄다 |
+| For CL-08, widen the implementation rather than narrowing the claim text | Binding a whole `Result` or owned future to a name in a declaration without reading it yields `E_TYPE`; the sole intentional discard form is `let _ = expr;` | First implementation blocked only simple `let name =`. Cross-verification found that receiving the same value via or-patterns (`let r \| r =`, `var _ \| _ =`) or irrefutable `let … else` still produced `success` (blocker), and found a regression rejecting bindings read in a subsequent cell of the default REPL (major). Both were judged resolved in targeted re-verification after rework |
+| Allow integer→float `as` whenever no value can lose precision | Allowed when every value of the source integer type is exactly representable in the target; decided by type pair, not value (`u8`·`u16` to `f32`; `u8`·`u16`·`u32`·`i32` to `f64`) | Regular expressions passed on the first implementation. Constant initializers rejecting `as f64` differently from regular expressions (a pre-existing limitation) were aligned during rework |
 
-주장 사례를 쓰면서 틀린 전제가 하나 있었다. 가려진 바인딩 사례를 같은 범위에서 `let outcome`을 두 번 쓰는 모양으로 만들었는데, Salus는 같은 범위의 재선언을 `E_NAME`으로 금지한다. 처리계가 아니라 사례의 전제가 틀린 것이어서 안쪽 블록에서 가리는 모양으로 고쳤다.
+One flawed premise surfaced while authoring claim cases: the shadowed-binding case was initially written with two `let outcome` declarations in the same scope, which Salus forbids with `E_NAME`. Because the case's premise rather than the toolchain was wrong, it was rewritten to shadow in an inner block.
 
-CL-08에 남긴 경계는 다음과 같다. 특수화되지 않은 제네릭 메서드의 본문은 검사되지 않는다(호출해 특수화하면 검사된다). 이 경계는 2026-11-29의 ANO-008 수정으로 좁아졌다. 부르지 않은 메서드에서 `T`와 무관하게 묶고 읽지 않은 `Result`는 정의 지점에서 `E_TYPE`이다. 부르지 않은 `F: Fn` 콜백 메서드와 `T`에 따라 성립 여부가 갈리는 본문은 여전히 특수화할 때만 검사된다. 타입 주석을 붙인 `let _: Result<…> = 식;`은 폐기 표기로 받지 않는다. 기본 REPL의 셀 최상위 바인딩은 다음 셀에서 읽을 수 있으므로 미사용으로 판정하지 않는다.
+Boundaries remaining for CL-08 are as follows. Unspecialized generic method bodies are not checked (they are checked when called and specialized). This boundary narrowed with the ANO-008 fix on 2026-11-29: an unread `Result` bound in an uncalled method independently of `T` now emits `E_TYPE` at the definition site, while uncalled `F: Fn` callback methods and bodies whose validity depends on `T` are still checked only upon specialization. A type-annotated `let _: Result<…> = expr;` is not accepted as a discard form. Top-level cell bindings in the default REPL can be read in subsequent cells and are not flagged as unused.
 
-2026-12-06에 이슈 #14(ANO-010)로 `var` 재대입의 경계를 좁혔다. 지역 `var`에 담긴 `Result`·소유 퓨처는 덮어쓰기 전에 모든 경로에서 읽어야 하고, 마지막으로 대입한 값도 그 `var`를 선언한 스코프의 끝까지 읽어야 한다. 스코프의 끝은 흘러 내려간 끝과 명시적 탈출(`return`은 함수의 모든 `var`, `break`·`continue`는 그 반복문 본문에서 선언한 `var`)이다. 처음 수정은 흘러 내려간 끝만 보았고, 교차 검증이 `pending = store(300); return Ok(());`와 반복문 본문의 `continue`가 실패를 버리는 것을 찾아 같은 날 넓혔다. 이 규칙은 선언 단위의 기존 규칙("한 갈래에서라도 읽으면 쓴 것")보다 엄격한 안전 쪽 규칙이며, 기존 규칙은 그대로 두었다. 한 갈래에서만 읽은 `let`은 여전히 통과한다. 검사는 흐름을 따르는 이동 검사에 얹었으므로 갈래 합류, 반복문의 되돌이 간선, 시간 제한 본문의 취소 경로를 이동 검사와 같은 방식으로 따른다. 남은 경계는 다음과 같다. `?` 전파와 패닉으로 떠나는 경로는 판정하지 않는다. 함수가 실패를 보고하며 끝나는 경로이고, 넣으면 `pending = f(); let x = g()?; pending?;` 같은 흔한 코드를 막는다. 선언에서 넣은 첫 값이 탈출 경로에서 읽히지 않는 것은 선언 단위 규칙의 한계로 남는다. 튜플·구조체 필드·`Option`·`Vec` 안쪽에 든 `Result`와 매개변수는 검사하지 않는다. 기본 REPL에서 셀 최상위 `var`를 다른 셀에서 다시 대입하는 것도 판정하지 않는다. 일반 클로저는 바깥 `var`를 캡처할 수 없고(`E_BORROW`), `move` 클로저로 옮기는 것은 읽기로 치므로 그 클로저를 부르지 않으면 실패가 사라질 수 있다. 같은 본문의 어느 문장에서든(재대입보다 뒤 문장이어도) 다른 타입 오류가 나면 그 본문의 재대입은 판정하지 않고, 그 오류를 고친 뒤 보고한다. 같은 상황에서 앞 문장까지의 `E_MOVE`는 보고된다는 점이 다르다. 새 사례 아홉 건(거부 여덟, 허용 하나)은 수정 전 처리계(`6540fad`)에서 거부 여덟 건이 모두 실패하는 것을 확인했다. 명시적 탈출의 두 사례(`return`, `continue`)는 흘러 내려간 끝만 보던 첫 수정의 처리계에서도 검사를 통과해 사례가 실패하는 것을 확인했다. 규칙의 부분을 하나씩 바꾼 처리계로도 돌렸다. 반복문의 고정점 비교에서 읽지 않은 값을 빼면 반복문 사례만, 갈래 합류를 "한쪽에서라도 읽으면 읽음"으로 바꾸면 한쪽 갈래 사례와 반복문 사례가, 마지막 값의 검사를 끄면 마지막 값 사례만, 재대입 검사를 `Result`에만 달면 소유 퓨처 사례만, 읽기를 기록하지 않으면 허용 사례만, `return`의 검사를 끄면 `return` 사례만, `break`·`continue`의 검사를 끄면 `continue` 사례만, 마지막 값을 함수 본문 끝에서만 보면 안쪽 스코프 사례만, `?`까지 탈출로 치면 허용 사례만, `break`·`continue`가 함수의 모든 `var`를 판정하게 하면 허용 사례(재시도 루프)만 실패했다. 시간 제한 본문의 취소 경로는 `tests/unit/frontend.cpp`의 `ownership` 표에 한 행을 두었고, 중단 지점의 읽지 않은 값을 취소 경로에 합치지 않는 처리계가 그 입력을 통과시키는 것을 확인했다.
+On 2026-12-06, issue #14 (ANO-010) narrowed the `var` reassignment boundary. A `Result` or owned future stored in a local `var` must be read on all paths before being overwritten, and the last assigned value must also be read before leaving the scope that declared the `var`. Scope exits include fallthrough end and explicit exits (`return` checks all `var`s of the function; `break` and `continue` check `var`s declared in that loop body). The initial fix checked only fallthrough end; cross-verification found that `pending = store(300); return Ok(());` and `continue` in a loop body still dropped failures, and it was widened the same day. This rule is strictly safer than the existing declaration-level rule ("read on any branch counts as used"), which was left intact — a `let` read on only one branch still passes. Because the check rides on flow-sensitive move checking, it follows branch merges, loop back-edges, and timeout-body cancellation paths in the same way. Remaining boundaries: paths exiting via `?` propagation or panic are not checked (they report failure on exit, and checking them would reject common code like `pending = f(); let x = g()?; pending?;`); an initial value from a declaration not being read on an exit path remains a limitation of the declaration-level rule; `Result` inside tuples, struct fields, `Option`, `Vec`, and parameters are not checked; reassigning a top-level `var` across cells in the default REPL is not checked; regular closures cannot capture outer `var`s (`E_BORROW`), and moving into a `move` closure counts as a read so failing to call the closure can lose a failure; if any other type error occurs anywhere in the same body (even in a statement after the reassignment), reassignments in that body are not judged until that error is fixed (unlike `E_MOVE`, which is still reported for earlier statements). For the 9 new cases (8 reject, 1 accept), all 8 reject cases were confirmed to fail on the pre-fix toolchain (`6540fad`). The two explicit-exit cases (`return`, `continue`) were also confirmed to pass checking (and thus fail the test) on the initial fallthrough-only fix. The cases were also run against single-part mutated toolchains: omitting unread values from loop fixpoint comparison failed only the loop case; changing branch merge to "read on either branch counts as read" failed the one-branch and loop cases; disabling the last-value check failed only the last-value case; restricting reassignment checks to `Result` failed only the owned-future case; not recording reads failed only the accept case; disabling `return` checks failed only the `return` case; disabling `break`/`continue` checks failed only the `continue` case; checking last values only at function end failed only the inner-scope case; treating `?` as an exit failed only the accept case; and having `break`/`continue` check all function `var`s failed only the accept case (retry loop). The timeout-body cancellation path was given one row in the `ownership` table of `tests/unit/frontend.cpp`, confirming that a toolchain omitting unread values at suspension points from cancellation merges lets that input pass.
 
-## 드러난 차이
+## Discrepancies Found
 
-시험을 만들고 검토하는 과정에서 설계 규칙과 시제품 사이의 차이 세 가지가 나왔다. 넷째 행은 2026-12-06에 이슈 #14로 더한 것이다.
+Three discrepancies between design rules and the prototype surfaced during test authoring and review; the fourth row was added on 2026-12-06 via issue #14.
 
-| 차이 | 규칙 | 시제품 | 처리 |
+| Discrepancy | Rule | Prototype | Resolution |
 |---|---|---|---|
-| 이름에 묶고 쓰지 않은 `Result`와 소유 퓨처 | CL-08: "쓰지 않고 버리면 컴파일되지 않는다" | `let pending = store();` 뒤 `pending`을 쓰지 않아도 통과하고, 실패가 성공으로 끝난다 | ANO-006. `32f4230`에서 고쳤다 |
-| 읽지 않은 `Result`를 덮어쓰는 `var` 재대입 | CL-08: "쓰지 않고 버리면 컴파일되지 않는다" | `var pending = store(300); pending = store(7); pending?;`이 통과하고 첫 실패가 사라져 `success`로 끝난다(`6540fad`) | ANO-010. 2026-12-06에 고쳤다 |
-| 정확히 표현되는 정수→`f32` 변환 | [02 §2.3](../02-syntax.md#23-바인딩과-기본-타입): 값을 잃지 않는 수치 변환은 `as`로 한다 | `u8 as f32`, `u16 as f32`를 `cannot cast … without losing values`로 거부한다 | ANO-005. `32f4230`에서 고쳤다 |
-| `f32` 온도점의 연산 | 03 §3.5: 점−점은 차이다 | `f32[Cel]`의 점−점을 `arithmetic on f32 temperature points is not supported`로 거부한다 | 미구현. CL-27의 범위를 `f64`로 적었다 |
+| Bound but unused `Result` and owned futures | CL-08: "discarding without using does not compile" | `let pending = store();` without using `pending` passes, and failure ends as success | ANO-006. Fixed in `32f4230` |
+| `var` reassignment overwriting an unread `Result` | CL-08: "discarding without using does not compile" | `var pending = store(300); pending = store(7); pending?;` passes and the first failure vanishes, ending in `success` (`6540fad`) | ANO-010. Fixed on 2026-12-06 |
+| Exactly representable int→`f32` conversion | [02 §2.3](../02-syntax.md#23-바인딩과-기본-타입): lossless numeric conversions use `as` | Rejects `u8 as f32` and `u16 as f32` with `cannot cast … without losing values` | ANO-005. Fixed in `32f4230` |
+| Operations on `f32` temperature points | 03 §3.5: point − point is a difference | Rejects `f32[Cel]` point − point with `arithmetic on f32 temperature points is not supported` | Unimplemented. Scoped CL-27 to `f64` |
 
-## 이 "시험함"이 뜻하는 범위
+## What This "Tested" Status Means
 
-- **시제품의 지원 범위까지다.** CL-31의 대여는 1차 검사기에서 시험했다. 태스크에 대여를 넘기는 것(`s.spawn(read(&owner))`)은 문법은 있고 정적으로 금지된다. 일반 구조체 `&mut S` 참조는 문법이 없다. 직접 기다리는 비동기 `&self`는 지원하지만 이 묶음에서 시험하지 않았다. CL-19는 제네릭 열거형과 리터럴이 든 튜플 패턴처럼 아직 없는 패턴의 전수성을 다루지 않는다. CL-32의 `.into()`는 `i64` 대상만 있다.
-- **표본 시험이다.** 사례가 통과했다는 것은 그 사례들에서 규칙이 지켜졌다는 뜻이고, 검사기가 건전하다는 논증이 아니다. CL-08의 반례가 보여 주듯 표본 밖에 반례가 있을 수 있다. 처리계를 고친 첫 구현에도 교차 검증이 찾은 반례가 있었다.
-- **macOS arm64에서 실행했다.** 정적 검사는 플랫폼과 무관하지만, 허용 사례의 네이티브 실행은 정식 타깃인 Linux x86-64에서 확인하지 않았다. 같은 시험을 CI의 Linux 작업에 넣었으나 그 결과는 아직 보지 못했다.
-- **교차 검증의 범위에도 한계가 있다.** 검토자는 전체 회귀 묶음과 모든 제네릭 특수화·단위 변환 조합을 실행하지 않았다.
-- **"증거 있음"은 아니다.** 그 승격에는 별도 사전 검토와 재현 근거를 대조한 `kcenon`의 기록이 필요하다.
+- **Limited to prototype support.** Borrowing in CL-31 was tested on the first-pass checker. Passing a borrow to a task (`s.spawn(read(&owner))`) has syntax and is statically forbidden. General struct `&mut S` references have no syntax. Directly awaited async `&self` is supported but was not tested in this suite. CL-19 does not cover exhaustiveness of unimplemented patterns such as generic enums or tuple patterns containing literals. CL-32's `.into()` supports only `i64` targets.
+- **Sample-based testing.** Passing cases show that the rule held on those samples, not a soundness proof of the checker. As the CL-08 counterexample demonstrated, counterexamples can exist outside the sample — even the first fix had counterexamples found during cross-verification.
+- **Run on macOS arm64.** Static checks are platform-independent, but native execution of accept cases was not verified on the target platform Linux x86-64. The same suite was added to the Linux CI job, whose results have not yet been observed.
+- **Cross-verification also has scope limits.** The reviewer did not run the full regression suite or all combinations of generic specialization and unit conversion.
+- **Not "evidenced".** That promotion requires separate prior review and a record by `kcenon` cross-checking reproducible evidence.
 
-## 2026-11-27: 사례를 더하고 올리지 않은 주장
+## 2026-11-27: Claims with Cases Added but Not Promoted
 
-`474b9a0`의 처리계(소스는 바꾸지 않았다)에서 CL-11, CL-35, CL-70의 사례를 더했다. 세 주장의 상태는 "설계만"으로 두었고 `test_claims.py`의 `OBSERVED`에 넣었다. 환경은 macOS arm64다.
+On the `474b9a0` toolchain (source unchanged), cases were added for CL-11, CL-35, and CL-70. All three remained "design-only" and were placed in `OBSERVED` of `test_claims.py`. Environment: macOS arm64.
 
-### 올리지 않은 이유
+### Reasons for Not Promoting
 
-- **시험 단계**: 11-26의 판정은 대상을 "시험할 수 있는 단계"가 P1a 하나인 주장으로 한정했고, 단계가 P2·P3·P3b까지 걸친 주장은 설계만으로 두었다(위 판정 표). 세 주장은 모두 단계가 P1a 밖까지 걸친다(CL-11은 P3b, CL-35·CL-70은 P2). 대장의 승격 규칙 문장은 단계를 조건으로 적지 않지만, 이 한정을 바꾸는 것은 판정 기준을 바꾸는 일이라 소유자(`kcenon`)가 정한다.
-- **교차 검토가 끝나지 않았다**: 11-26의 여덟 개는 별도 세션의 교차 검토와 좁은 재확인을 거친 뒤 올렸다. 이번 사례는 첫 검토의 지적을 고쳤고(아래 [교차 검토](#교차-검토-1)), 11-27 당시 좁은 재확인은 아직이었다.
+- **Testable phase**: The 11-26 verdicts limited targets to claims whose "testable phase" was solely P1a, keeping claims spanning P2, P3, or P3b as design-only (verdict table above). All three claims extend beyond P1a (CL-11 to P3b, CL-35 and CL-70 to P2). Although the registry's promotion rules do not state phase as a condition, changing this restriction changes the verdict criteria and is `kcenon`'s decision.
+- **Cross-review incomplete**: The eight claims on 11-26 were promoted after separate-session cross-review and targeted re-verification. For these cases, findings from the first review were fixed (see [Cross-Review](#교차-검토-1) below), but targeted re-verification had not yet completed as of 11-27.
 
-단계 한정을 풀기로 정하고 교차 검토가 끝나면, 아래 "시험한 범위"를 상태 열의 범위로 적어 올릴 수 있다. 2026-11-30에 앞의 조건(단계 한정)을 바꿔 올렸고, 뒤의 조건(좁은 재확인)은 올린 뒤 같은 날 커밋 전에 채웠다(아래 [2026-11-30](#2026-11-30-판정-기준을-바꿔-올린-주장)).
+Once the phase restriction is lifted and cross-review completes, they can be promoted by recording the "Tested Scope" below in the status column. On 2026-11-30, the first condition (phase restriction) was changed and they were promoted, and the second condition (targeted re-verification) was completed the same day before committing (see [2026-11-30](#2026-11-30-판정-기준을-바꿔-올린-주장) below).
 
-### 후보별 판정
+### Per-Candidate Verdicts
 
-후보는 대장에서 상태가 설계만이고 시험 단계에 P1a가 든 주장이다.
+Candidates are claims in the registry with status "design-only" whose testable phases include P1a.
 
-| 주장 | 판정 | 시험한 범위 | 시험하지 못한 범위와 사유 |
+| Claim | Verdict | Tested Scope | Untested Scope and Rationale |
 |---|---|---|---|
-| CL-11 좌표계 | 사례 추가(일부) | `Point3`의 좌표계 혼용 거부: 거리, 선언, 재대입, 인자, 반환, 필드, 배열 원소, 변환 입력, `as` 재표기, 선언한 두 마커. 허용: 같은 좌표계, `Affine`으로 명시 변환한 점, 함수·구조체·배열을 거친 점, 같은 선언 마커 | 벡터(시제품에 벡터 타입이 없다). 선언 마커 사이의 `Affine`(내장 LPS·RAS만 지원한다). P3b의 DICOM 코어가 만드는 좌표 값 |
-| CL-35 계약 | 사례 추가(일부) | AST·MIR·네이티브에서 거짓 `pre`·`post`(꼬리 식과 `return`)·`assert`가 그 위치에서 패닉하고 본문·호출 뒤의 효과가 없는 것, 참인 계약과 경계값, 순수한 함수 호출의 허용. 호출 경로는 동기 자유 함수와, `&mut self` 메서드의 `post`(본문이 바꾼 필드로 평가) 하나다. 부작용 거부: 두 단계 건너 부른 출력, 감사 기록, 입력 읽기, `Cell` 변경, 계약식에 직접 쓴 바깥 바인딩 대입 | 아래 "CL-35에서 시험하지 못한 범위" |
-| CL-70 첨자와 0 나눗셈 | 사례 추가(일부) | 고정 길이 배열과 `Vec`의 양쪽 범위 밖 첨자(-1과 길이), `i32`의 `/`·`%`·`/=`에서 0으로 나누기가 세 실행기에서 그 위치에 패닉하고 값을 돌려주지 않는 것. 양끝의 유효 첨자와 음수 제수의 정상 나눗셈. 첨자 사례는 모두 `i32` 원소이고, 배열·`Vec`과 첨자를 함수 매개변수로 받아 읽는 경로다 | 옵티마이저 구성(선택할 수 없다), `i32` 밖의 정수(`i64`·`u8` 등의 산술과 정수 수량의 나눗셈은 시제품이 `check`에서 거부한다), `%=`(시제품은 지원한다. 복합 대입은 연산자 글자만 떼어 `/=`와 같은 대입 처리 자리를 거치므로 그 자리는 `/=` 사례가 보고, `%`의 0 검사는 `%` 사례가 본다. 두 조합을 따로 시험하지는 않았다), `i32`가 아닌 원소(단위 수량·구조체 등), 지역 이름이나 상수로 정한 첨자, 첨자 쓰기(`values[i] = …`), 범위 안임을 증명해 검사를 없애는 것(관찰 수단이 없다), `get`·`checked_div`(없다) |
-| CL-04 PHI 흐름 | 지금 하지 않음 | — | 출력·로그·보간의 `E_PHI`는 있으나, 검증 수단이 요구하는 `Phi::map` 클로저 반례를 만들 수 없고(`map`이 없다), 두 예외(`plaintext-accepted` 채널, `review-export`)와 위험 통제 ID 선언이 없어 예외 경계를 시험할 수 없다 |
-| CL-72 PHI 전파·집계 | 지금 불가 | — | `Phi::map`과 집계 API가 없다(P3) |
-| CL-34 소멸자 | 지금 하지 않음 | — | 정상·언와인드 해제와 이중 패닉은 관찰할 수 있으나, 대기·실패 반환 소멸자의 거부와 `into_parts`가 없고 감독 경계는 P1b다. 범위를 나눠 따로 다룰 만큼 크다 |
-| CL-36 초기화 | 지금 하지 않음 | — | 초기화 없는 `let`이 문법에 없어 확정 대입 분석을 관찰할 수 없다(구문 오류가 먼저 난다). 필드 누락 거부와 부분 초기화의 역순 해제는 관찰할 수 있으나 임시값 수명의 관찰 사례를 아직 정하지 못했다 |
-| CL-37 단위 환산 | 지금 하지 않음 | — | 계수와 아핀 환산의 값은 M1 오라클이, 정수 손실 환산 거부는 HZ-P0-12 시험이 이미 본다. 두 엔진의 비트 대조(P2·G2)와 FMA 사례는 이번 범위가 아니다 |
-| CL-07 데이터 경쟁 | 설계만 유지 | — | `Send`/`Sync` 검사가 없다(11-26 판정과 같다) |
-| CL-12 범위 타입 | 설계만 유지 | — | 역직렬화 시험을 실행할 경로가 없다(11-26 판정과 같다) |
-| CL-20 `dev::` | 지금 불가 | — | `dev::`·`#[test_only]`와 프로필 구분이 시제품에 없다 |
-| CL-40 매크로 격리 | 지금 불가 | — | 사용자 매크로와 `derive`가 없다(내장 코드 매크로뿐이다) |
-| CL-42 unsafe | 지금 불가 | — | `unsafe` 블록과 외부 C ABI 호출이 없다 |
+| CL-11 Coordinate systems | Cases added (partial) | Rejecting `Point3` coordinate-frame mixing: distance, declaration, reassignment, argument, return, field, array element, transform input, `as` re-annotation, two declared markers. Accept: same frame, point explicitly transformed via `Affine`, points passed through functions/structs/arrays, same declared marker | Vectors (no vector type in prototype). `Affine` between declared markers (only built-in LPS/RAS supported). Coordinate values produced by the P3b DICOM core |
+| CL-35 Contracts | Cases added (partial) | False `pre`, `post` (tail expression and `return`), and `assert` panicking at the site across AST, MIR, and native with no body/post-call effects; accepting true contracts, boundary values, and pure function calls. Call paths: sync free functions plus one `&mut self` method `post` (evaluated on fields mutated by the body). Side-effect rejections: printing two calls deep, audit logging, input reading, `Cell` mutation, direct assignment to an outer binding inside a contract expression | See "Untested Scope in CL-35" below |
+| CL-70 Indexing and division by zero | Cases added (partial) | Out-of-bounds indexing on both ends (−1 and length) for fixed arrays and `Vec`, and division by zero in `i32` `/`, `%`, `/=` panicking at the site across all three engines without returning a value. Valid endpoint indices and normal division by negative divisors. All indexing cases use `i32` elements with arrays/`Vec` and indices passed as function parameters | Optimizer configurations (not selectable); integers outside `i32` (arithmetic on `i64`, `u8`, etc. and integer quantity division are rejected by prototype `check`); `%=` (supported by prototype; compound assignment strips the operator character and shares the `/=` assignment path covered by the `/=` case, while `%` zero-checking is covered by the `%` case, though the combination was not tested separately); non-`i32` elements (unit quantities, structs, etc.); local-variable or constant indices; indexed writes (`values[i] = …`); eliminating checks via in-bounds proofs (no observation mechanism); `get`/`checked_div` (not present) |
+| CL-04 PHI flow | Deferred | — | `E_PHI` exists for print/log/interpolation, but the `Phi::map` closure counterexample required by verification means cannot be built (`map` does not exist), and neither exception (`plaintext-accepted` channel, `review-export`) nor risk-control ID declarations exist to test exception boundaries |
+| CL-72 PHI propagation & aggregation | Not currently possible | — | `Phi::map` and aggregation APIs do not exist (P3) |
+| CL-34 Destructors | Deferred | — | Normal/unwind drops and double panics are observable, but rejecting awaiting/fallible destructors and `into_parts` do not exist and supervision boundaries are P1b; too large without scoping separately |
+| CL-36 Initialization | Deferred | — | Uninitialized `let` is not in the grammar, so definite assignment analysis cannot be observed (syntax error fires first). Missing-field rejection and reverse-order drop on partial init are observable, but temporary-lifetime observation cases are not yet designed |
+| CL-37 Unit conversion | Deferred | — | Scale and affine conversion values are already checked by the M1 oracle, and lossy integer conversion rejection by HZ-P0-12 tests. Two-engine bit comparison (P2, G2) and FMA cases are outside this scope |
+| CL-07 Data races | Kept design-only | — | No `Send`/`Sync` checking (same verdict as 11-26) |
+| CL-12 Range types | Kept design-only | — | No path to run deserialization tests (same verdict as 11-26) |
+| CL-20 `dev::` | Not currently possible | — | `dev::`, `#[test_only]`, and profile separation do not exist in the prototype |
+| CL-40 Macro isolation | Not currently possible | — | No user macros or `derive` (only built-in code macros) |
+| CL-42 unsafe | Not currently possible | — | No `unsafe` blocks or external C ABI calls |
 
-#### CL-35에서 시험하지 못한 범위
+#### Untested Scope in CL-35
 
-- **검증 수단의 비교 축**: 대장의 검증 수단은 참·거짓 계약을 "기본 실행과 릴리스에서 비교"하라고 적는다. 시제품에는 릴리스 프로필이 없어(`build --release`는 알 수 없는 옵션으로 끝난다) 이 비교는 실행할 수 없었다. 최적화 수준도 선택할 수 없다. 이번 사례는 AST·MIR·네이티브 세 실행기의 대조까지다.
-- **부작용의 종류**: 사례가 있는 것은 출력(두 단계 건너 부른 함수), 감사 기록, 입력 읽기, `Cell` 변경, 계약식에 직접 쓴 바깥 바인딩 대입이다. 원자 연산, 태스크·채널, 시계, 일반 로그(`log::info`), 이진 입출력, 계약식 안의 가변 메서드 호출, `Vec` 변경, `FnMut` 클로저 호출, `.await`는 사례가 없다. 이것들은 시제품에서 출력·`Cell`과 다른 검사 자리를 거치므로 위 사례로 대신할 수 없다.
-- **호출 경로**: 거짓 계약의 패닉은 동기 자유 함수와 `&mut self` 메서드의 `post` 하나에서 보았다. 메서드의 `pre`, `&self`·값 수신자 메서드, 연관 함수, 비동기 함수, 제네릭 함수와 제네릭 메서드, CPU 잡의 계약과, 메서드 계약식의 부작용 거부는 사례가 없다.
-- **실패 모델**: 위반 뒤의 처리(3.10)는 CL-34의 범위로 남겼다.
+- **Verification comparison axis**: The registry's verification means specifies comparing true/false contracts "between default execution and release". The prototype has no release profile (`build --release` fails as an unknown option), so this comparison could not be run; optimization level is also not selectable. These cases cover cross-checking across AST, MIR, and native only.
+- **Side-effect kinds**: Cases exist for stdout printing (function called two levels deep), audit logging, input reading, `Cell` mutation, and direct assignment to an outer binding in a contract expression. Atomic operations, tasks/channels, clocks, regular logging (`log::info`), binary I/O, mutable method calls in contract expressions, `Vec` mutation, `FnMut` closure calls, and `.await` have no cases; because they pass through different check sites in the prototype than printing/`Cell`, the existing cases do not substitute for them.
+- **Call paths**: Panics on false contracts were checked on sync free functions and one `&mut self` method `post`. Method `pre`, `&self`/by-value receiver methods, associated functions, async functions, generic functions and methods, CPU job contracts, and side-effect rejection in method contract expressions have no cases.
+- **Failure model**: Post-violation handling (3.10) is left to CL-34's scope.
 
-### 사례가 가려내는 것
+### What the Cases Discriminate
 
-| 주장 | 음성 사례가 가려내는 결함 | 허용 사례가 가려내는 결함 |
+| Claim | Defects Caught by Negative Cases | Defects Caught by Accept Cases |
 |---|---|---|
-| CL-11 | 좌표계 비교의 진입점별 누락(선언, 재대입, 인자, 반환, 필드, 배열 원소. 아래 문단의 한계가 있다). 거리 계산의 두 좌표계 비교가 모두 빠진 것. 변환이 결과 좌표계만 보고 입력의 좌표계를 보지 않는 것. `as`로 좌표계 이름만 바꿔 섞임을 우회하는 것. 내장 LPS·RAS만 구분하고 선언한 마커끼리는 같은 것으로 보는 것 | 좌표계 타입이 있는 연산을 일괄 거부하는 것. 변환 결과에 원래 좌표계를 남기는 것. `flip_xy`가 x·y 밖의 축을 바꾸는 것(거리 0과 13 mm로 확인). 함수·구조체·배열을 거치며 좌표계를 잃는 것 |
-| CL-35 | 거짓 계약을 검사하지 않는 것(`pre`, 꼬리 식의 `post`, `return`의 `post`, `assert`를 각각). 사전 조건을 본문 뒤에 검사하는 것. 한 번 통과한 함수의 계약을 다시 보지 않는 것. 계약식에 직접 쓴 호출만 보거나 한 단계만 따라가는 순수성 검사. 출력만 부작용으로 세는 것(감사, 입력, `Cell` 변경). 함수 호출의 효과만 찾고 계약식에 직접 쓴 대입은 지나치는 것. `post`나 `assert`에 순수성 검사를 달지 않은 것. 자유 함수에만 계약 검사를 달고 메서드는 빠뜨린 것. 메서드의 `post`를 본문 전의 수신자 값으로 평가하는 것 | 참인 계약까지 패닉하는 것. 등호 경계에서 막는 것. 함수 호출이 든 계약식을 일괄 거부하는 것 |
-| CL-70 | 위쪽 경계를 `>`로 비교해 길이와 같은 첨자를 통과시키는 것. 위쪽만 검사해 음수 첨자를 통과시키는 것. 배열에만 검사를 달고 `Vec`은 빠뜨린 것. `/`나 따로 구현한 `%`의 0 검사 누락. 복합 대입 `/=`의 대입 처리 자리가 0 검사를 거치지 않는 것. 패닉한 호출이 값을 돌려주는 것(호출 뒤의 출력이 없어야 한다) | 경계를 한 칸 안쪽까지 막는 것(첨자 0과 길이 - 1). 음수 제수를 0처럼 다루는 것 |
+| CL-11 | Per-entry-point omissions of frame comparison (declaration, reassignment, argument, return, field, array element — see caveat below). Omitting frame comparison in distance calculation. Transform checking only the output frame and ignoring the input frame. Bypassing mixing by re-annotating frame name with `as`. Distinguishing only built-in LPS/RAS while treating declared markers as identical | Blanket rejection of operations on frame-typed values. Leaving the original frame on a transformed result. `flip_xy` altering axes other than x and y (verified via distances 0 and 13 mm). Losing frame information through functions, structs, or arrays |
+| CL-35 | Not checking false contracts (`pre`, tail-expr `post`, `return` `post`, and `assert` individually). Checking preconditions after the body. Skipping contract checks on a function after it passes once. Purity checking that inspects only direct calls or only one call level deep. Counting only stdout printing as a side effect (audit, input, `Cell` mutation). Checking only function-call effects while missing direct assignments in contract expressions. Omitting purity checks on `post` or `assert`. Checking contracts only on free functions while omitting methods. Evaluating method `post` on the pre-body receiver value | Panicking on true contracts. Blocking at equality boundaries. Blanket rejection of contract expressions containing function calls |
+| CL-70 | Comparing upper bound with `>` and allowing index equal to length. Checking only upper bound and allowing negative indices. Checking bounds on arrays while omitting `Vec`. Omitting zero checks in `/` or separately implemented `%`. Compound assignment `/=` bypassing the zero check. A panicking call returning a value (no post-call output may appear) | Blocking one slot inside the valid boundary (index 0 and length − 1). Treating negative divisors as zero |
 
-CL-11의 진입점 사례 여섯 건(`reject-let`·`reject-reassign`·`reject-argument`·`reject-return`·`reject-field`·`reject-array-element`)은 모두 공통 대입 검사(`require_assignable`)의 점 갈래에서 같은 형식의 진단("… expects Point3<Lps> but receives Point3<Ras>; transform it explicitly")으로 거부된다. 좌표계에 고유한 결함으로는 `same_type`의 좌표계 비교 하나를 구별하고, 그 밖에 구별하는 것은 진입점마다 공통 대입 검사를 부르지 않는 결함(단위나 일반 타입에서도 함께 드러날 결함)이다. 여섯 건을 좌표계 검사의 여섯 근거로 세지 않는다. 대입 진입점의 사례(선언, 재대입, 인자, 반환, 필드)가 공통 대입 검사의 단위 갈래로 거부되는 CL-03과 같은 모양이다. 진입점의 호출 누락을 잡는 몫이 있어 사례는 그대로 두었다.
+All six entry-point cases for CL-11 (`reject-let`, `reject-reassign`, `reject-argument`, `reject-return`, `reject-field`, `reject-array-element`) are rejected by the point branch of the shared assignment check (`require_assignable`) with the same diagnostic format ("… expects Point3<Lps> but receives Point3<Ras>; transform it explicitly"). As a coordinate-frame-specific defect they distinguish a single frame comparison in `same_type`, and beyond that they catch failure to invoke the shared assignment check at each entry point (a defect that would also surface for units or plain types). They are not counted as six independent pieces of evidence for frame checking — the same structure as CL-03, where assignment entry-point cases (declaration, reassignment, argument, return, field) are rejected by the unit branch of the shared assignment check. Because they do catch missing entry-point calls, all six cases were retained.
 
-음성 사례가 실행 중 패닉인 주장이 있으므로, 시험은 주장마다 갖춰야 할 사례 종류(정적 거부, 실행 중 실패, 허용)를 `REQUIRED`에 가산식으로 적고 하나라도 빠지면 실패한다. 허용 사례는 `reject`도 `fails`도 없는 사례만 센다. 기본은 거부와 허용이고, CL-35와 CL-62는 셋을 모두, CL-70은 실행 중 실패와 허용을 요구한다. 처음에는 CL-70만 따로 다루는 목록(`PANICS`)이었는데, 교차 검토에서 CL-35의 `fails-*` 네 건이나 `accept-true-contracts`를 지운 사본도 통과한다는 지적이 나와 바꿨다. 기존 여덟 주장의 요구는 약해지지 않았다. 허용 사례에서 `fails` 사례를 빼고 세게 되었고, CL-62는 `fails` 사례도 요구받는다. 하네스에는 CL-70의 두 요구가 빠진 사본, CL-35의 `fails-*`가 모두 빠진 사본과 허용 사례가 빠진 사본, 실행 중 패닉을 숨기고 정상 종료하는 가짜 처리계에서 시험이 실패하는지 보는 변이 다섯 건을 더했다.
+Because some claims have runtime panics as negative cases, the test suite lists the required case kinds per claim (static reject, runtime failure, accept) additively in `REQUIRED` and fails if any kind is missing. Accept cases count only cases with neither `reject` nor `fails`. The default requires reject and accept; CL-35 and CL-62 require all three; CL-70 requires runtime failure and accept. Initially there was only a separate list (`PANICS`) for CL-70, which was changed after cross-review pointed out that a copy deleting all four `fails-*` cases or `accept-true-contracts` from CL-35 still passed. Requirements for the existing eight claims did not weaken: `fails` cases are now excluded when counting accept cases, and CL-62 now also requires a `fails` case. Five harness mutations were added to verify that copies missing either CL-70 requirement, missing all CL-35 `fails-*` cases, missing CL-35 accept cases, or using a fake toolchain that swallows runtime panics and exits normally all fail.
 
-### 기대값과 실행 결과
+### Expectations and Execution Results
 
-사례와 기대값을 먼저 쓰고 실행했다. 첫 실행에서 어긋난 것은 둘이다. 하나는 사례의 전제가 틀린 것이고, 다른 하나는 설계와 시제품의 차이다.
+Cases and expectations were written before running. Two items diverged on the first run: one was a wrong premise in the case, and the other was a discrepancy between the design and the prototype.
 
-| 어긋난 것 | 판단 | 처리 |
+| Divergence | Judgment | Resolution |
 |---|---|---|
-| `let values = [10, 20, 30];`을 `[i32; 3]` 매개변수에 넘기면 `E_TYPE` | 타입을 적지 않은 숫자 리터럴은 `f64`다([언어 안내](../guide/language.md#정수와-실수)). 사례의 전제가 틀렸다 | 배열에 `[i32; 3]`을 적었다 |
-| `f64`의 `1.0 / 0.0`이 세 실행기에서 `E_RUNTIME` | 설계와 시제품의 차이였다. 당시의 03 3.3은 "실수는 IEEE 754를 따른다"고 적었는데, 시제품은 실수 제수 0을 따로 검사해 `division by zero`로 멈추고, 이항 산술의 비유한 결과를 거부하는 정책을 [f64의 NaN과 경계 선택](p1a-doc-typecheck.md#f64의-nan과-경계-선택)에 적어 두었다. CL-70은 실수 나눗셈을 제외하므로 이 주장의 위반은 아니다 | 허용 사례에서 실수 나눗셈을 뺐다. 차이는 [ANO-007](../anomalies.md)로 접수했다. 소유자가 2026-11-29에 관제의 권고대로 진행을 지시해, 2026-11-30에 설계 문서([03 3.3](../03-safety.md#33-c의-ub를-하나씩-없애기))를 시제품의 동작(실행 오류로 멈춤)에 맞췄다 |
+| Passing `let values = [10, 20, 30];` to an `[i32; 3]` parameter yields `E_TYPE` | Untyped numeric literals default to `f64` ([Language Guide](../guide/language.md#정수와-실수)). The case's premise was wrong | Annotated the array as `[i32; 3]` |
+| `1.0 / 0.0` in `f64` yields `E_RUNTIME` across all three engines | Discrepancy between design and prototype. At the time, 03 3.3 stated "floats follow IEEE 754", whereas the prototype checks float divisor zero separately to halt with `division by zero` and documents rejecting non-finite results of binary arithmetic in [f64 NaN and Boundary Selection](p1a-doc-typecheck.md#f64의-nan과-경계-선택). Because CL-70 excludes float division, this is not a violation of CL-70 | Removed float division from the accept case and filed [ANO-007](../anomalies.md). On 2026-11-29 the owner directed proceeding per control's recommendation, and on 2026-11-30 the design doc ([03 3.3](../03-safety.md#33-c의-ub를-하나씩-없애기)) was aligned with prototype behavior (halting with a runtime error) |
 
-나머지(거부 사례 14건의 진단 ID와 행, `fails` 사례 10건의 패닉 행과 앞선 출력, 허용 사례 세 건의 출력)는 첫 실행에서 기대와 같았다. 교차 검토 뒤에 더한 세 사례(`CL-35/reject-assign-in-assert`, `CL-35/fails-method-post`, `CL-70/fails-divide-assign-zero`)는 묶음에 넣기 전에 같은 프로그램을 임시 폴더에서 실행해 보았으므로 "먼저 쓰고 실행한" 사례로 세지 않는다. 계약식 안의 대입이 그 줄에서 `E_TYPE`으로 거부되는 것은 검토 단계에서 이미 확인된 것이다. 지금 묶음은 거부 15건, `fails` 12건, 허용 3건이다.
+The remaining cases (diagnostic IDs and lines of 14 reject cases, panic lines and prior output of 10 `fails` cases, outputs of 3 accept cases) matched expectations on the first run. Three cases added after cross-review (`CL-35/reject-assign-in-assert`, `CL-35/fails-method-post`, `CL-70/fails-divide-assign-zero`) had been run in a temporary directory before being added to the suite and are therefore not counted as "written before running"; rejection of assignment inside contract expressions with `E_TYPE` on that line had already been confirmed during review. The suite now has 15 reject cases, 12 `fails` cases, and 3 accept cases.
 
-### 기대값의 출처
+### Sources of Expectations
 
-기대값은 주장 문장과 설계 문서에서 정하는 것이 원칙인데, 다음은 설계 문서에 근거가 적혀 있지 않아 다른 곳에서 정했다.
+In principle, expectations are derived from claim text and design docs; the following lacked explicit basis in design docs and were determined elsewhere.
 
-| 기대값 | 사례 | 출처와 한계 |
+| Expectation | Case | Source and Limitation |
 |---|---|---|
-| 정수 나눗셈의 버림 방향(`7 / -2 = -3`, `7 % -3 = 1`) | `CL-70/accept-valid-ends` | 03 3.3은 0 나누기의 패닉만 적고 몫의 방향은 적지 않는다. 방향은 [언어 안내](../guide/language.md#정수와-실수)에만 있다. 이 사례가 가려내려는 결함(음수 제수를 0처럼 다루는 것)은 값을 돌려주는지로 드러나므로, 두 값의 정확한 크기는 안내를 따른 부가 확인이다 |
-| `Cell` 변경을 부르는 계약식의 `E_TYPE` | `CL-35/reject-state-in-pre` | 03 3.4는 계약식에 부작용이 없어야 하고 컴파일러가 이를 검사한다고만 적는다. [진단 목록](../../spec/diagnostics.md)은 계약식의 출력, `bool` 아닌 값, 원자 연산, 입력에 `E_TYPE`을 적고 `Cell`은 적지 않으므로 진단 ID는 유추다 |
-| 감사 기록을 부르는 계약식의 `E_TYPE` | `CL-35/reject-audit-in-post` | 진단 목록의 "출력"에 감사 기록이 드는지 정해져 있지 않아 같은 방식으로 유추했다 |
-| 계약식 안의 바깥 바인딩 대입의 `E_TYPE` | `CL-35/reject-assign-in-assert` | 진단 목록에 대입이 적혀 있지 않아 같은 방식으로 유추했다 |
+| Truncation direction of integer division (`7 / -2 = -3`, `7 % -3 = 1`) | `CL-70/accept-valid-ends` | 03 3.3 specifies only panic on division by zero, not quotient direction; direction appears only in [Language Guide](../guide/language.md#정수와-실수). Because the defect this case targets (treating negative divisors like zero) is exposed by returning a value, the exact magnitude is an additional check following the guide |
+| `E_TYPE` for contract expression calling `Cell` mutation | `CL-35/reject-state-in-pre` | 03 3.4 states only that contract expressions must be side-effect-free and checked by the compiler. [Diagnostic Catalog](../../spec/diagnostics.md) lists `E_TYPE` for output, non-`bool`, atomics, and input in contracts, but not `Cell`, so the diagnostic ID is inferred |
+| `E_TYPE` for contract expression calling audit logging | `CL-35/reject-audit-in-post` | Inferred the same way because the catalog does not specify whether "output" includes audit logging |
+| `E_TYPE` for outer-binding assignment inside a contract expression | `CL-35/reject-assign-in-assert` | Inferred the same way because the catalog does not list assignment |
 
-유추한 진단 ID가 틀렸다면 처리계가 다른 ID로 거부해도 주장은 깨지지 않으므로, 이 세 사례가 근거로 삼는 것은 "검사 단계에서 거부한다"까지이고 ID는 진단 목록이 정할 몫이다.
+If an inferred diagnostic ID were wrong, the toolchain rejecting with a different ID would not violate the claim; these three cases thus substantiate "rejected at check time", while the exact ID belongs to the diagnostic catalog.
 
-기대값의 독립성에는 한계가 있다. CL-11 사례를 쓰기 전에 시제품이 지원하는 점 연산을 알려고 처리계 소스의 `E_SPACE` 위치 목록을 읽었고, 지원하는 문법(필드 선언, `&Vec<i32>` 첨자, `Point3`의 `==` 미지원)을 임시 폴더의 작은 소스로 확인했다. 계약 위반의 보고 위치는 [진단 목록](../../spec/diagnostics.md)의 규칙("`pre`, `post` 위치에서")에서 정했다. 작성자는 시제품을 구현한 세션과 별개다.
+Independence of expectations has limitations: before writing CL-11 cases, the author read the list of `E_SPACE` sites in toolchain source to see which point operations the prototype supports, and checked supported syntax (field declarations, `&Vec<i32>` indexing, lack of `==` on `Point3`) using small programs in a temporary directory. Reporting locations for contract violations were taken from the rule in [Diagnostic Catalog](../../spec/diagnostics.md) ("at the `pre`/`post` location"). The author was a separate session from the prototype implementation.
 
-### 구별력 확인
+### Discrimination Checks
 
-`python3 -B tools/mutate.py --suites claims --only …`로 세 주장을 구현하는 자리의 변이를 넣은 처리계에서 주장 시험만 돌렸다. 결과 파일은 임시 폴더에 두었고 기준선 점수에 넣지 않는다.
+Mutants at sites implementing the three claims were tested against the claims suite alone via `python3 -B tools/mutate.py --suites claims --only …`. Result files were kept in a temporary directory and are not included in baseline scores.
 
-| 변이 | 바뀐 동작 | 실패한 사례 |
+| Mutant | Altered Behavior | Failing Cases |
 |---|---|---|
-| `mir_vm.cpp:686:32:ge-gt` | MIR 배열 첨자의 위쪽 경계 `>=`→`>` | CL-70 `fails-array-past-end` |
-| `mir_vm.cpp:987:23:or-and` | MIR `Vec` 첨자 검사의 `\|\|`→`&&`(길이 이상을 통과) | CL-70 `fails-vec-past-end` |
-| `engine.cpp:8761:27:lt-le` | AST 배열 첨자의 아래쪽 경계 `< 0`→`<= 0`(첨자 0도 패닉) | CL-70 `accept-valid-ends`, CL-11 `accept-same-frame` |
-| `engine.cpp:8755:35:or-and` | AST `Vec` 첨자 검사의 `\|\|`→`&&` | CL-70 `fails-vec-past-end` |
-| `i32.cpp:104:15:eq-ne` | `%`의 0 검사 `== 0`→`!= 0` | CL-70 `accept-valid-ends`, `fails-remainder-zero` |
-| `mir_llvm.cpp:1765:9:stmt-del` | 네이티브 배열 첨자 검사 삭제 | CL-70 `fails-array-negative`, `fails-array-past-end`(네이티브) |
-| `mir_llvm.cpp:1855:17:stmt-del` | 네이티브 `Vec` 첨자 검사 삭제 | CL-70 `fails-vec-negative`, `fails-vec-past-end`(네이티브) |
-| `mir_vm.cpp:748:13:stmt-del` | MIR의 사전 조건 위반 패닉 삭제 | CL-35 `fails-pre` |
-| `engine.cpp:8008:21:stmt-del` | AST의 사후 조건 위반 패닉 삭제 | CL-35 `fails-post-tail`, `fails-post-return` |
-| `mir_llvm.cpp:2520:22:eq-ne` | 네이티브에서 `pre` 계약의 식별 `==`→`!=` | CL-35 `accept-true-contracts`, `fails-pre`(네이티브) |
-| `engine.cpp:2819:17:stmt-del` | 계약식의 입력 읽기 거부 삭제 | CL-35 `reject-input-in-assert` |
-| `engine.cpp:2821:55:stmt-del` | 계약식의 `Cell` 변경 거부 삭제 | CL-35 `reject-state-in-pre` |
-| `engine.cpp:6558:58:ne-eq` | 거리 계산의 좌표계 비교 `!=`→`==` | CL-11 `accept-same-frame`, `reject-argument`, `reject-return` |
+| `mir_vm.cpp:686:32:ge-gt` | MIR array upper bound `>=`→`>` | CL-70 `fails-array-past-end` |
+| `mir_vm.cpp:987:23:or-and` | MIR `Vec` index check `\|\|`→`&&` (allows ≥ length) | CL-70 `fails-vec-past-end` |
+| `engine.cpp:8761:27:lt-le` | AST array lower bound `< 0`→`<= 0` (panics on index 0) | CL-70 `accept-valid-ends`, CL-11 `accept-same-frame` |
+| `engine.cpp:8755:35:or-and` | AST `Vec` index check `\|\|`→`&&` | CL-70 `fails-vec-past-end` |
+| `i32.cpp:104:15:eq-ne` | `%` zero check `== 0`→`!= 0` | CL-70 `accept-valid-ends`, `fails-remainder-zero` |
+| `mir_llvm.cpp:1765:9:stmt-del` | Delete native array index check | CL-70 `fails-array-negative`, `fails-array-past-end` (native) |
+| `mir_llvm.cpp:1855:17:stmt-del` | Delete native `Vec` index check | CL-70 `fails-vec-negative`, `fails-vec-past-end` (native) |
+| `mir_vm.cpp:748:13:stmt-del` | Delete MIR precondition violation panic | CL-35 `fails-pre` |
+| `engine.cpp:8008:21:stmt-del` | Delete AST postcondition violation panic | CL-35 `fails-post-tail`, `fails-post-return` |
+| `mir_llvm.cpp:2520:22:eq-ne` | Native `pre` contract identification `==`→`!=` | CL-35 `accept-true-contracts`, `fails-pre` (native) |
+| `engine.cpp:2819:17:stmt-del` | Delete contract input-read rejection | CL-35 `reject-input-in-assert` |
+| `engine.cpp:2821:55:stmt-del` | Delete contract `Cell` mutation rejection | CL-35 `reject-state-in-pre` |
+| `engine.cpp:6558:58:ne-eq` | Distance frame comparison `!=`→`==` | CL-11 `accept-same-frame`, `reject-argument`, `reject-return` |
 
-13건이 모두 잡혔고, 어느 변이에서도 기존 여덟 주장의 사례는 실패하지 않았다(실패한 시험 목록에 새 사례만 있다). 네이티브 검사를 지운 두 변이는 네이티브 실행에서만 잡혔다. 거리의 좌표계 비교를 뒤집은 변이에서 `reject-distance`는 그대로 `E_SPACE`로 거부되었고, 이 변이는 허용 사례와 같은 좌표계 거리를 쓰는 두 사례가 잡았다. 표본 13건이고 전수 변이 시험이 아니다. 교차 검토 뒤에 더한 세 사례는 이 변이 표본에 넣어 보지 않았다.
+All 13 were caught, and none caused any of the existing eight claims' cases to fail (failing test lists contained only the new cases). The two mutants deleting native checks were caught only by native execution. Under the mutant inverting distance frame comparison, `reject-distance` still produced `E_SPACE`, while the accept case and two cases computing same-frame distance caught it. This is a sample of 13, not exhaustive mutation testing; the three cases added after cross-review were not included in this sample.
 
-#### 거리 전용 검사는 공통 대입 검사와 겹친다
+#### Distance-Specific Check Overlaps the Shared Assignment Check
 
-교차 검토에서, 거리 전용 좌표계 검사를 지운 변이(`engine.cpp:6559:17:stmt-del`)가 주장 시험에서 살아남는다는 지적이 나왔다. 같은 명령으로 다시 돌려 생존을 확인했다(잡힘 0, 생존 1). 원인은 `.distance()`의 타입 검사 순서다. 거리 전용 검사(6558–6563행)가 인자의 좌표계를 비교한 바로 뒤에, 같은 인자에 공통 대입 검사(`require_assignable`, 6564행)가 다시 돈다. 공통 대입 검사는 `same_type`으로 좌표계를 비교하고, 다르면 같은 위치(`e.args[1].pos`)에 같은 `E_SPACE`를 낸다. 두 진단은 영문 설명만 다르고, 시험은 파일·행·진단 ID만 대조한다.
+Cross-review noted that a mutant deleting the distance-specific frame check (`engine.cpp:6559:17:stmt-del`) survives the claims suite. Re-running with the same command confirmed survival (killed 0, survived 1). The cause is type-checking order in `.distance()`: immediately after the distance-specific check (lines 6558–6563) compares the argument's frame, the shared assignment check (`require_assignable`, line 6564) runs on the same argument, compares frames via `same_type`, and emits the same `E_SPACE` at the same location (`e.args[1].pos`). The two diagnostics differ only in English wording, whereas the suite compares only file, line, and diagnostic ID.
 
-거리 전용 검사만 잡는 형태를 찾았으나 한 가지 이유로만 거부되는 소스로는 만들 수 없었다. 인자가 점이 아니면 두 검사 모두 해당하지 않고, 공통 대입 검사가 좌표계보다 먼저 보는 것(보호 값 여부의 `E_PHI`)을 이용하는 형태는 좌표계 말고도 거부 이유가 하나 더 있는 소스여서 근거가 되지 못한다. 그래서 거리 전용 검사는 이 시험이 관찰하는 범위에서 공통 대입 검사와 중복이다. 영문 설명을 대조하면 구별할 수 있지만, 설명을 대조하지 않는 규약(위 "기대값을 구현과 따로 정한 방법")은 바꾸지 않았다. `reject-distance`는 06 6.6이 든 위해 상황을 그대로 옮긴 사례여서 남기고, `// rule:`을 "두 비교가 모두 빠진 결함을 가려내며, 거리 전용 검사만 빠진 것은 가려내지 못한다"로 고쳤다. 처리계의 중복을 없앨지는 처리계 변경의 몫으로 남긴다.
+Attempts to construct a program triggering only the distance-specific check could not produce a source rejected for a single reason: if the argument is not a point, neither check applies, and exploiting a check that `require_assignable` performs before frame comparison (`E_PHI` for protected values) yields a source with a second rejection reason, disqualifying it as evidence. Within the scope observed by this suite, the distance-specific check is therefore redundant with `require_assignable`. Comparing English wording would distinguish them, but the convention of not comparing wording ("How Expectations Were Derived Independently of the Implementation" above) was not changed. `reject-distance` was retained as a direct transcription of the hazard in 06 6.6, and its `// rule:` was updated to state "catches omission of both comparisons; does not catch omission of only the distance-specific check". Whether to remove the redundancy in the toolchain is left to a toolchain change.
 
-### 교차 검토
+### Cross-Review
 
-별도 세션의 검증 담당이 이 절의 사례와 기록을 한 번 검토했다. 지적과 처리는 다음과 같다. 고친 뒤의 좁은 재확인은 2026-11-30에 세 주장을 올린 뒤 커밋 전에 했다(아래 [2026-11-30의 교차 검토](#2026-11-30-판정-기준을-바꿔-올린-주장)).
+A reviewer in a separate session reviewed the cases and records in this section once. Findings and resolutions are below. Targeted re-verification after fixes was performed on 2026-11-30 after promoting the three claims and before committing (see [2026-11-30 Cross-Review](#2026-11-30-판정-기준을-바꿔-올린-주장) below).
 
-| 지적 | 등급 | 처리 |
+| Finding | Severity | Resolution |
 |---|---|---|
-| CL-35: "시험하지 못한 범위"가 빠진 부작용 종류(대입, 가변 메서드, `Vec` 변경, `FnMut` 호출, `.await`), 호출 경로(메서드, 연관 함수, 비동기, 제네릭 메서드, CPU 잡), 실행할 수 없는 릴리스 비교를 적지 않았다 | 차단 | 위 "CL-35에서 시험하지 못한 범위"에 적었다. 계약식 안의 대입 거부와 메서드 `post`의 패닉 사례 두 건을 더했다 |
-| `PANICS` 규칙이 CL-35를 지키지 못한다(`fails-*`나 허용 사례를 지운 사본이 통과) | 사소 | 사례 종류를 `REQUIRED`에 가산식으로 적게 바꾸고 하네스 변이 두 건을 더했다 |
-| CL-11 `reject-distance`가 `// rule:`에 적은 결함을 단독으로 구별하지 못한다 | 사소 | 위 "거리 전용 검사는 공통 대입 검사와 겹친다" |
-| CL-11 진입점 사례 여섯 건이 한 결함만 구별한다 | 사소 | 위 "사례가 가려내는 것"의 문단에 적었다 |
-| CL-70: `/=`·`%=`의 미시험 사유가 없고, 사례가 `i32` 원소와 매개변수 경로뿐이다 | 사소 | `/=` 사례를 더하고 `%=`와 나머지 범위의 사유를 판정 표에 적었다 |
-| 설계 문서에 없는 기대값(버림 방향, `Cell`·감사의 `E_TYPE`) | 사소 | 위 "기대값의 출처"에 적었다 |
-| `f64` 0 나눗셈을 "사례의 전제가 틀린 것"으로 적었다 | 사소 | 설계와 시제품의 차이로 고쳐 적고 ANO-007로 접수했다 |
-| 문구(시험 묶음 안내의 "두 목록", 가짜 처리계 목록의 누락) | 사소 | 고쳤다 |
-| `u8` 산술 거부 메시지의 오타("uu16 arithmetic") | 사소 | 재현하지 못했다. `u8` 두 값의 덧셈은 `u8/u16 arithmetic requires explicit widening`(engine.cpp 7090행)으로 거부되고, 처리계 소스에 "uu16"이라는 철자는 보이지 않는다. 오타로 적을 근거가 없어 README에는 남기지 않았다 |
+| CL-35: "Untested Scope" omitted missing side-effect kinds (assignment, mutable methods, `Vec` mutation, `FnMut` calls, `.await`), call paths (methods, associated functions, async, generic methods, CPU jobs), and the unexecutable release comparison | Blocker | Documented under "Untested Scope in CL-35" above; added two cases for assignment rejection in contracts and method `post` panic |
+| `PANICS` rule does not guard CL-35 (copies deleting `fails-*` or accept cases pass) | Minor | Switched to additive case-kind requirements in `REQUIRED` and added two harness mutations |
+| CL-11 `reject-distance` does not independently distinguish the defect stated in `// rule:` | Minor | Documented under "Distance-Specific Check Overlaps the Shared Assignment Check" above |
+| Six CL-11 entry-point cases distinguish only a single frame-checking defect | Minor | Documented in the paragraph under "What the Cases Discriminate" above |
+| CL-70: missing rationale for untested `/=` and `%=`, and cases cover only `i32` elements and parameter paths | Minor | Added `/=` case and documented rationale for `%=` and remaining scope in the verdict table |
+| Expectations absent from design docs (truncation direction, `E_TYPE` for `Cell`/audit) | Minor | Documented under "Sources of Expectations" above |
+| `f64` division by zero was classified as "wrong case premise" | Minor | Corrected to design-vs-prototype discrepancy and filed ANO-007 |
+| Wording ("two lists" in suite README, missing entry in fake-toolchain list) | Minor | Fixed |
+| Typo ("uu16 arithmetic") in `u8` arithmetic rejection message | Minor | Could not reproduce: adding two `u8` values is rejected with `u8/u16 arithmetic requires explicit widening` (`engine.cpp` line 7090), and "uu16" does not appear in toolchain source; omitted from README for lack of basis |
 
-## 2026-11-30: 판정 기준을 바꿔 올린 주장
+## 2026-11-30: Claims Promoted After Revising Verdict Criteria
 
-CL-11, CL-35, CL-70을 범위를 적은 "시험함"으로 올렸다. 소유자가 2026-11-29에 관제의 권고대로 진행을 지시했다. 사례와 처리계 소스는 바꾸지 않았다.
+CL-11, CL-35, and CL-70 were promoted to "tested" with explicit scope. On 2026-11-29 the owner directed proceeding per control's recommendation. Neither cases nor toolchain source changed.
 
-### 바뀐 판정 기준
+### Revised Verdict Criteria
 
-11-26의 판정은 대상을 "시험할 수 있는 단계"가 P1a 하나인 주장으로 한정했다. 2026-11-30부터는 단계가 P1a 밖까지 걸친 주장도, P1a에서 시험할 수 있는 몫을 대장의 "시험함" 정의(음성·경계 사례를 포함하고 기대값을 구현 출력과 따로 도출한 시험의 통과)대로 시험했으면 올릴 수 있다. 이때 상태 열의 범위에는 시험한 것과, 뒤 단계(P2·P3b 등)의 몫으로 시험하지 않은 것을 함께 적는다. 대장의 승격 규칙 문장(08 8.6의 "상태와 승격")은 원래 단계를 조건으로 적지 않았으므로 고치지 않았다.
+The 11-26 verdicts restricted targets to claims whose "testable phase" was solely P1a. Starting 2026-11-30, claims whose phases extend beyond P1a may also be promoted once the portion testable in P1a has been tested per the registry's "tested" definition (passing tests with negative/boundary cases and independently derived expectations). In such cases, the status column's scope records both what was tested and what remains untested for later phases (P2, P3b, etc.). Because the registry's promotion rule text (08 8.6 "Statuses and Promotion") never stated phase as a condition, it required no edit.
 
-### 올린 상태와 시험하지 않은 몫
+### Promoted Status and Untested Portion
 
-상태 열의 범위는 위 [후보별 판정](#후보별-판정)의 "시험한 범위"와 "시험하지 못한 범위"를 줄여 적은 것이다.
+The status column scopes summarize "Tested Scope" and "Untested Scope" from [Per-Candidate Verdicts](#후보별-판정) above.
 
-| 주장 | 상태 열의 범위 | 시험하지 않은 뒤 단계의 몫 |
+| Claim | Status Column Scope | Untested Portion for Later Phases |
 |---|---|---|
-| CL-11 | `Point3`에서 LPS·RAS를 섞는 거리·선언·재대입·인자·반환·필드·배열 원소·변환 입력·`as` 재표기와 서로 다른 선언 마커를 섞는 거리의 거부, 같은 좌표계와 명시 변환의 허용 | P3b의 DICOM 코어가 만드는 좌표 값. 벡터(시제품에 없다)와 선언 마커 사이의 `Affine`(내장 LPS·RAS만 지원한다)도 시험하지 않았다 |
-| CL-35 | AST·MIR·네이티브에서 동기 자유 함수의 거짓 `pre`·`post`·`assert`와 `&mut self` 메서드의 거짓 `post`의 패닉, 출력·감사·입력·`Cell` 변경·바깥 바인딩 대입을 하는 계약식의 거부 | 검증 수단의 릴리스 비교(릴리스 프로필이 없다). 그 밖의 부작용 종류와 호출 경로는 위 CL-35의 [시험하지 못한 범위](#cl-35에서-시험하지-못한-범위)에 있다 |
-| CL-70 | 매개변수로 받은 `i32` 원소의 배열·`Vec`을 -1·길이 첨자로 읽는 것과 `i32`의 `/`·`%`·`/=` 0 나눗셈이 세 실행기에서 그 위치에 패닉하고 값을 돌려주지 않는 것 | 옵티마이저 구성(선택할 수 없다), `i32` 밖의 정수(시제품이 산술을 거부한다), 첨자 쓰기, 범위 안임을 증명한 검사 제거 |
+| CL-11 | Rejection of LPS/RAS mixing in `Point3` distance, declaration, reassignment, argument, return, field, array element, transform input, `as` re-annotation, and mixing distinct declared markers in distance; acceptance of same frame and explicit transforms | Coordinate values produced by the P3b DICOM core. Vectors (absent from prototype) and `Affine` between declared markers (only built-in LPS/RAS supported) are also untested |
+| CL-35 | Panics on false `pre`, `post`, and `assert` in sync free functions and false `post` in `&mut self` methods across AST, MIR, and native; rejection of contract expressions performing output, audit, input, `Cell` mutation, or outer-binding assignment | Release comparison in verification means (no release profile). Other side-effect kinds and call paths are listed under CL-35's [Untested Scope](#cl-35에서-시험하지-못한-범위) above |
+| CL-70 | Reading parameter-passed `i32` arrays/`Vec` at indices −1 and length, and `i32` `/`, `%`, `/=` division by zero panicking at the site across all three engines without returning a value | Optimizer configurations (not selectable), integers outside `i32` (prototype rejects arithmetic), indexed writes, and bounds-check elimination via in-bounds proofs |
 
-CL-35와 CL-70의 단계에는 P2(네이티브)가 들어 있으나, 시제품에 네이티브 실행기가 있어 세 사례 묶음은 네이티브에서도 돈다. 네이티브 실행은 macOS arm64에서 했고 정식 타깃(Linux x86-64)에서는 확인하지 않았다(위 ["시험함"이 뜻하는 범위](#이-시험함이-뜻하는-범위)).
+Although CL-35 and CL-70 include P2 (native) in their phases, the prototype includes a native engine, so all three suites also run natively. Native execution ran on macOS arm64 and has not been verified on the target platform Linux x86-64 (see [What This "Tested" Status Means](#이-시험함이-뜻하는-범위) above).
 
-### 교차 검토
+### Cross-Review
 
-11-27에 적은 두 조건 가운데 단계 한정은 이 결정으로 바꿨다. 다른 조건인 교차 검토의 좁은 재확인은 올리기 전에 하지 않았다. 첫 검토의 지적은 모두 처리한 상태였다(위 [교차 검토](#교차-검토-1)). 순서는 11-26의 여덟 개와 달리 "올린 뒤 재확인"이다. 좁은 재확인 없이 올렸고, 같은 날 커밋 전에 별도 세션이 재확인했다. 사례 30건의 기대값 출처와 상태 열 범위를 대조했고, 처리계 사본에 넣은 변이 22건이 모두 해당 사례에서 실패했다. 차단 지적은 없었다.
+Of the two conditions noted on 11-27, the phase restriction was changed by this decision. The other condition — targeted re-verification of cross-review — had not been performed before promotion (all findings from the first review had been resolved; see [Cross-Review](#교차-검토-1) above). Unlike the eight claims on 11-26, the order was "promote then re-verify": promoted without prior targeted re-verification, then re-verified by a separate session the same day before committing. Expectation sources and status-column scopes for all 30 cases were cross-checked, and all 22 mutants applied to a toolchain copy failed their corresponding cases. No blocker findings arose.
 
-| 주장 | 변이(건수) | 결과 |
+| Claim | Mutants (Count) | Result |
 |---|---|---|
-| CL-11 | `same_type`의 좌표계 비교 제거, 변환 입력의 좌표계 비교 제거, `as` 재표기 검사 제거, 거리의 두 비교 제거, 선언 마커끼리 같다고 봄(5) | 모두 해당 사례에서 실패 |
-| CL-35 | AST `pre` 검사 제거, MIR `post` 검사 제거, 네이티브 `assert` 검사 제거, `return` 경로만 `post` 생략, 메서드만 `post` 생략, 계약식 안 대입 거부 제거, 감사를 출력 효과로 세지 않음, 효과를 한 단계만 추적, 입력 효과 거부 제거, `Cell` 효과 거부 제거(10) | 모두 해당 사례에서 실패 |
-| CL-70 | AST 배열 위쪽 경계 `>=`→`>`, MIR `Vec` 음수 검사 제거, 네이티브 배열 `ult`→`ule`, `i32` `/`의 0 검사 제거, 네이티브 `%`의 0 검사 제거, AST `/=`만 0 검사 우회, MIR 낮추기의 `/=`를 다른 연산으로(7) | 모두 해당 사례에서 실패 |
+| CL-11 | Remove frame comparison in `same_type`, remove frame comparison on transform input, remove `as` re-annotation check, remove both distance comparisons, treat distinct declared markers as equal (5) | All failed on corresponding cases |
+| CL-35 | Remove AST `pre` check, remove MIR `post` check, remove native `assert` check, omit `post` on `return` path only, omit `post` on methods only, remove contract assignment rejection, stop counting audit as output effect, track effects only one level deep, remove input-effect rejection, remove `Cell`-effect rejection (10) | All failed on corresponding cases |
+| CL-70 | AST array upper bound `>=`→`>`, remove MIR `Vec` negative check, native array `ult`→`ule`, remove `i32` `/` zero check, remove native `%` zero check, bypass zero check on AST `/=` only, change MIR lowering of `/=` to another op (7) | All failed on corresponding cases |
 
-재확인의 한계는 다음과 같다. 변이는 표본 22건이고 전수 변이 시험이 아니다. 실행 환경은 macOS arm64뿐이다. CL-35의 부작용 다섯 종류(출력, 감사 기록, 입력 읽기, `Cell` 변경, 바깥 바인딩 대입)는 각각 계약 종류(`pre`·`post`·`assert`) 하나에서만 사례로 고정되어 있다. 나머지 조합 가운데 9개는 재확인에서 실행으로만 보았고 사례는 없다.
+Limitations of re-verification: 22 sample mutants rather than exhaustive mutation testing; execution environment macOS arm64 only; each of CL-35's five side-effect kinds (output, audit logging, input reading, `Cell` mutation, outer-binding assignment) is pinned by a case in only one contract kind (`pre`, `post`, or `assert`), and 9 of the remaining combinations were checked only by ad-hoc execution during re-verification with no committed cases.
 
-### 등록을 미룬 보장 문장
+### Guarantee Statement Deferred from Registration
 
-같은 날 ANO-007의 결정에 따라 [03 3.3](../03-safety.md#33-c의-ub를-하나씩-없애기)의 표 행에 실수 제수 0과 결과가 무한대·NaN인 실수 사칙연산의 패닉을 적었다. 이 문장은 주장 ID가 없는 보장 문장이다. 같은 행의 [CL-70]은 일반 정수의 0 나눗셈만 다루므로, 그 조건을 "실수 나눗셈은 이 주장의 범위 밖이다(03 3.3이 따로 정한다)"로 고쳤다. 새 주장으로 등록할지는 소유자가 정할 일이어서 등록하지 않았다. 등록하기 전까지 이 규칙은 대장의 상태 집계에 들지 않는다.
+On the same day, following the ANO-007 decision, panicking on float divisor zero and on float arithmetic producing infinity or NaN was added to the table row in [03 3.3](../03-safety.md#33-c의-ub를-하나씩-없애기). This guarantee statement has no claim ID. Because `[CL-70]` in the same row covers only plain integer division by zero, its condition was updated to "float division is outside this claim's scope (specified separately in 03 3.3)". Whether to register a new claim is the owner's decision, so it was not registered; until registered, this rule is not counted in registry status totals.
 
-### 이 셋만 올린 이유
+### Why Only These Three Were Promoted
 
-결정의 대상이 이 셋이고, 11-27의 후보 가운데 사례가 있는 주장도 이 셋뿐이다. 같은 조건(설계만이고 단계에 P1a가 든다)의 다른 후보는 [후보별 판정](#후보별-판정)대로 사례가 없다. CL-04·CL-34·CL-36·CL-37은 "지금 하지 않음", CL-20·CL-40·CL-42·CL-72는 "지금 불가"다. CL-07과 CL-12는 단계가 P1a 하나이고, 검증 수단을 실행할 수 없어 설계만으로 둔 것이라 이번 기준 변경과 관계가 없다. 바뀐 기준을 이들에 적용하려면 먼저 사례를 써야 한다.
+These three were the subject of the decision and the only 11-27 candidates with cases. Other candidates meeting the same condition (design-only and including P1a) have no cases per [Per-Candidate Verdicts](#후보별-판정): CL-04, CL-34, CL-36, and CL-37 are "deferred", and CL-20, CL-40, CL-42, and CL-72 are "not currently possible". CL-07 and CL-12 have P1a as their sole phase and were kept design-only because their verification means cannot be run, unrelated to this criterion change. Applying the revised criteria to them requires writing cases first.
 
-### 시험 묶음의 변경
+### Test Suite Changes
 
-`test_claims.py`에서 세 주장을 `OBSERVED`에서 `PROMOTED`로 옮겼고 `OBSERVED`는 비었다. `REQUIRED`는 두 목록의 주장 모두에 이미 적혀 있어서 옮겨도 요구가 바뀌지 않는다. CL-11은 기본(거부와 허용), CL-35는 거부·실행 중 실패·허용, CL-70은 실행 중 실패와 허용이다. 지금 사례는 CL-11이 거부 10건과 허용 1건, CL-35가 거부 5건, 실행 중 실패 5건, 허용 1건, CL-70이 실행 중 실패 7건과 허용 1건이라 요구를 채운다.
+Moved the three claims from `OBSERVED` to `PROMOTED` in `test_claims.py`, leaving `OBSERVED` empty. Because `REQUIRED` already covered claims in both lists, moving them did not alter requirements: CL-11 uses the default (reject + accept), CL-35 requires reject + runtime failure + accept, and CL-70 requires runtime failure + accept. Current counts satisfy these requirements: CL-11 has 10 reject and 1 accept; CL-35 has 5 reject, 5 runtime failure, and 1 accept; CL-70 has 7 runtime failure and 1 accept.
 
-## 재현
+## Reproduction
 
 ```sh
 make -C compiler/prototype
@@ -287,40 +289,40 @@ python3 -IB tests/claims/test_claims_harness.py   # 시험이 어긋난 기대�
 python3 -IB tests/m1/test_unit_oracle.py          # CL-27의 독립 환산 대조
 ```
 
-2026-11-26의 결과는 차례로 4개 시험 통과, 12개 시험 통과, 27개 시험 통과다. 2026-11-27에 CL-11·CL-35·CL-70의 사례와 하네스 변이 세 건을 더한 뒤에는 4개, 15개, 27개 시험 통과였고, 교차 검토를 반영해 사례 세 건과 하네스 변이 두 건을 더한 뒤에는 4개, 17개, 27개 시험 통과다. 2026-11-30에 세 주장을 `PROMOTED`로 옮긴 뒤 앞의 두 명령은 4개, 17개 시험 통과다(세 번째는 다시 돌리지 않았다).
+Results on 2026-11-26 were 4, 12, and 27 tests passing respectively. After adding CL-11, CL-35, CL-70 cases and 3 harness mutations on 2026-11-27, results were 4, 15, and 27 passing; after adding 3 cases and 2 harness mutations from cross-review, results were 4, 17, and 27 passing. After moving the three claims to `PROMOTED` on 2026-11-30, the first two commands passed 4 and 17 tests (the third was not re-run).
 
-## 2026-12-06: CL-12 역직렬화 경로
+## 2026-12-06: CL-12 Deserialization Path
 
-이슈 #10에서 정수 기반 범위 타입(`u8`, `u16`, `u32`, `i32`, `i64`)의 외부 스칼라 문자열 역직렬화 경로 `T::from_str(text: str) -> Result<T, ParseError>`를 AST·MIR·네이티브 세 실행기에 더했다.
+Issue #10 added the external scalar string deserialization path `T::from_str(text: str) -> Result<T, ParseError>` for integer-based range types (`u8`, `u16`, `u32`, `i32`, `i64`) across all three engines (AST, MIR, native).
 
-- **입력 표현**: 엄격한 10진 정수 문자열(`str`). 빈 문자열, 선행·후행 공백, `+`, `_`, 비숫자 문자, 부호 없는 기반 타입의 `-`(`-1`, `-0` 포함), 기반 정수 타입 표현 범위를 넘는 값(`u16`에 `65536`, `i32`에 `2147483648` 등)은 모두 거부한다.
-- **오류 전달**: 내장 열거형 `ParseError`의 두 변형으로 전달한다. 잘못된 스칼라 문자열 또는 기반 타입 범위 초과는 `Err(ParseError::InvalidScalar)`, 기반 타입으로 파싱됐으나 선언한 범위 경계 밖인 값은 `Err(ParseError::OutOfRange)`로 호출자에게 돌려준다. 실패 시 유효한 범위 값은 생성되지 않는다. 상수 문맥에서의 `from_str` 호출은 `E_TYPE`으로 거부한다(`of`만 허용).
-- **지원 타입과 사례(`tests/claims/CL-12/`)**:
-  - `accept-deserialize-boundaries.sal`: `HeartRate = u16 in 0..=350`(포함 경계 `0`, `350`, 안 `120`, 밖 `351`), `BeforeLimit = u16 in 0..350`(포함 하한 `0`, 제외 상한 직전 `349`, 제외 경계 `350`, 밖 `351`), `SignedWindow = i32 in -2..2`(범위 밖 `-3`, 포함 하한 `-2`, 제외 상한 직전 `1`, 제외 경계 `2`), 잘못된 입력 8종, `?` 오류 전파, `HeartRate::of(350)`과의 동등 비교를 AST·MIR·네이티브에서 대조한다.
-  - 거부 사례 4건: `reject-const-out-of-range.sal`(상수 `of` 범위 초과), `reject-struct-literal-bypass.sal`(구조체 리터럴 우회 생성 거부), `reject-from-str-in-const.sal`(상수 문맥 `from_str` 거부), `reject-code-system-mix.sal`(`Code<Snomed>`→`Code<Loinc>` 혼용 거부).
-- **남은 생성 경로**: `f32` 기반 범위 타입의 `from_str`, `f64` 기반 범위 타입, 복합 구조체/JSON/HL7/FHIR 파서의 자동 역직렬화 경로는 아직 없다. 대장의 `CL-12` 상태는 `OBSERVED`로 두고, 별도 교차 검토와 소유자(`kcenon`) 확인 뒤에 승격 여부를 정한다.
-- **시험 명령**: `make -C compiler/prototype` 뒤 `python3 -IB tests/claims/test_claims.py`와 `python3 -IB tests/claims/test_claims_harness.py`.
+- **Input representation**: Strict decimal integer strings (`str`). Empty strings, leading/trailing whitespace, `+`, `_`, non-digit characters, `-` for unsigned base types (including `-1`, `-0`), and values exceeding the base integer type's representable range (e.g., `65536` for `u16`, `2147483648` for `i32`) are all rejected.
+- **Error delivery**: Delivered via two variants of the built-in `ParseError` enum. Malformed scalar strings or base-type overflows return `Err(ParseError::InvalidScalar)`, while values that parse into the base type but fall outside the declared range bounds return `Err(ParseError::OutOfRange)` to the caller. No valid range value is constructed on failure. Calling `from_str` in a constant context is rejected with `E_TYPE` (only `of` is allowed).
+- **Supported types and cases (`tests/claims/CL-12/`)**:
+  - `accept-deserialize-boundaries.sal`: Cross-checks across AST, MIR, and native for `HeartRate = u16 in 0..=350` (inclusive bounds `0`, `350`, interior `120`, outside `351`), `BeforeLimit = u16 in 0..350` (inclusive lower `0`, just below exclusive upper `349`, exclusive bound `350`, outside `351`), `SignedWindow = i32 in -2..2` (outside `-3`, inclusive lower `-2`, just below exclusive upper `1`, exclusive bound `2`), 8 malformed inputs, `?` error propagation, and equality comparison with `HeartRate::of(350)`.
+  - 4 reject cases: `reject-const-out-of-range.sal` (out-of-range constant `of`), `reject-struct-literal-bypass.sal` (rejecting struct-literal construction bypass), `reject-from-str-in-const.sal` (rejecting `from_str` in constant context), and `reject-code-system-mix.sal` (rejecting `Code<Snomed>`→`Code<Loinc>` mixing).
+- **Remaining construction paths**: `from_str` for `f32`-based range types, `f64`-based range types, and automatic deserialization paths in composite struct/JSON/HL7/FHIR parsers do not exist yet. `CL-12` remains in `OBSERVED` in the registry; promotion will be decided after separate cross-review and `kcenon`'s confirmation.
+- **Test commands**: `make -C compiler/prototype`, then `python3 -IB tests/claims/test_claims.py` and `python3 -IB tests/claims/test_claims_harness.py`.
 
-## 2026-12-06: CL-07 Send/Sync 검사
+## 2026-12-06: CL-07 Send/Sync Checks
 
-이슈 #11에서 실제 OS 워커 스레드 풀로 작업을 넘기는 진입점(`s.spawn_parallel`)을 기준으로 소유 값 이동(`Send`)과 공유 참조(`Sync`)의 정적 판정(`is_send_type`, `is_sync_type`)을 컴파일러에 연결하고 단일 스레드 협력 태스크(`s.spawn`)와 경계를 구분했다.
+Issue #11 wired static `Send` (owned value transfer) and `Sync` (shared reference) checks (`is_send_type`, `is_sync_type`) into the compiler at the entry point dispatching work to the actual OS worker thread pool (`s.spawn_parallel`), distinguishing its boundary from single-threaded cooperative tasks (`s.spawn`).
 
-### 작업 전달 경로와 타입 분류
+### Dispatch Paths and Type Classification
 
-| 타입 범주 | 단일 스레드 태스크 (`s.spawn`) | 네이티브 워커 (`s.spawn_parallel`) | 판정 근거 |
+| Type Category | Single-Thread Task (`s.spawn`) | Native Worker (`s.spawn_parallel`) | Rationale |
 |---|---|---|---|
-| 복사 스칼라(`bool`·`i32`·`i64`·`u8`·`u16`·`u32`·`f32`·`f64`·단위 수량·`Duration`·범위 타입·`Point3`·`Affine`·코드 체계·`str` 값·이들의 고정 배열 `[T; N]`) | 허용 | 허용 (`Send`) | 불변 값 복사, 데이터 경쟁 없음 |
-| `Channel<i32>`, `AtomicI32` | 허용 | 거부 (`E_TYPE`) | 단일 스레드 협력 실행에서는 허용, 현재 워커 풀 ABI에서는 공유 핸들 전달 미지원 |
-| `&Cell<i32>` | 거부(비동기 매개변수 제한) | 거부 (`E_TYPE`, `!Sync`) | `Cell<i32>`는 단일 스레드 전용 내부 가변성(`!Sync`) |
-| `&S` (`Cell<i32>` 등 `!Sync` 필드를 포함한 구조체) | 거부 (`E_BORROW`) | 거부 (`E_TYPE`, `!Sync`) | `is_sync_type` 재귀 검사로 `!Sync` 공유 참조를 스레드 경계에서 차단 |
-| `&S` (`Sync` 구조체 공유 참조) | 거부 (`E_BORROW`) | 거부 (`E_BORROW`) | 1차 대여 검사기 규칙(자식 태스크의 구조체 참조 캡처 금지) |
-| `&str` | 거부 (`E_TYPE`) | 거부 (`E_TYPE`) | 워커 경계는 값 `str` 전달만 허용 |
-| `Arc<T>` (`T`가 `!Sync`, 예: `Arc<Cell<i32>>`) | 거부 (`E_MOVE`) | 거부 (`E_TYPE`, `!Send`) | `Arc<T>`는 `T: Send + Sync`일 때만 `Send` |
-| 이동 전용 소유 값(`struct`, `enum`, `String`, `Vec<T>`, `Cell<i32>`, `Arc<i32>`) | 거부 (`E_MOVE`) | 거부 (`E_MOVE`) | 현재 참조 실행기·워커 ABI는 복사 가능한 값만 전달 |
+| Copy scalars (`bool`, `i32`, `i64`, `u8`, `u16`, `u32`, `f32`, `f64`, unit quantities, `Duration`, range types, `Point3`, `Affine`, code systems, `str` values, and fixed arrays `[T; N]` thereof) | Allowed | Allowed (`Send`) | Immutable value copy; no data races |
+| `Channel<i32>`, `AtomicI32` | Allowed | Rejected (`E_TYPE`) | Allowed in single-threaded cooperative execution; shared handle transfer unsupported in current worker-pool ABI |
+| `&Cell<i32>` | Rejected (async parameter restriction) | Rejected (`E_TYPE`, `!Sync`) | `Cell<i32>` is single-thread-only interior mutability (`!Sync`) |
+| `&S` (struct containing `!Sync` field such as `Cell<i32>`) | Rejected (`E_BORROW`) | Rejected (`E_TYPE`, `!Sync`) | Recursive `is_sync_type` check blocks `!Sync` shared references at thread boundaries |
+| `&S` (shared reference to `Sync` struct) | Rejected (`E_BORROW`) | Rejected (`E_BORROW`) | First-pass borrow checker rule (forbids child tasks from capturing struct references) |
+| `&str` | Rejected (`E_TYPE`) | Rejected (`E_TYPE`) | Worker boundary allows only by-value `str` |
+| `Arc<T>` (`T` is `!Sync`, e.g., `Arc<Cell<i32>>`) | Rejected (`E_MOVE`) | Rejected (`E_TYPE`, `!Send`) | `Arc<T>` is `Send` only when `T: Send + Sync` |
+| Move-only owned values (`struct`, `enum`, `String`, `Vec<T>`, `Cell<i32>`, `Arc<i32>`) | Rejected (`E_MOVE`) | Rejected (`E_MOVE`) | Current reference engine and worker ABI pass only copyable values |
 
-### 시험 사례 (`tests/claims/CL-07/`)와 남은 범위
+### Test Cases (`tests/claims/CL-07/`) and Remaining Scope
 
-- `accept-worker-and-single-thread.sal`: 네이티브 워커의 허용 전달(`i32`, `f64[mg]`, `str`, `[i32; 3]`)과 단일 스레드 태스크의 `Channel<i32>`·`AtomicI32` 공유를 AST·MIR·네이티브에서 대조한다.
-- 거부 사례 5건: `reject-non-sync-cell-ref.sal`(`&Cell<i32>` `E_TYPE`), `reject-non-sync-struct-ref.sal`(`!Sync` 필드 중첩 `&Counter` `E_TYPE`), `reject-non-send-arc-cell.sal`(`Arc<Cell<i32>>` `!Send` `E_TYPE`), `reject-shared-struct-ref.sal`(`Sync` 구조체 `&Config` `E_BORROW`), `reject-move-only-value.sal`(이동 전용 구조체 `E_MOVE`).
-- **미지원 타입과 남은 범위**: `Mutex<T>`, `RwLock<T>`, `RefCell<T>`, `Rc<T>`, 사용자 정의 `unsafe concept Send/Sync`, 이동 전용 `Send` 값의 워커 소유권 이전, 그리고 TSan 계측 네이티브 빌드 보조 검증은 아직 없다. 대장의 `CL-07` 상태는 `OBSERVED`로 두고 별도 교차 검토와 소유자(`kcenon`) 확인 뒤에 승격 여부를 정한다.
-- **시험 명령**: `make -C compiler/prototype` 뒤 `python3 -IB tests/claims/test_claims.py`.
+- `accept-worker-and-single-thread.sal`: Cross-checks allowed native-worker transfers (`i32`, `f64[mg]`, `str`, `[i32; 3]`) and single-thread task sharing of `Channel<i32>` and `AtomicI32` across AST, MIR, and native.
+- 5 reject cases: `reject-non-sync-cell-ref.sal` (`&Cell<i32>` `E_TYPE`), `reject-non-sync-struct-ref.sal` (nested `!Sync` field `&Counter` `E_TYPE`), `reject-non-send-arc-cell.sal` (`Arc<Cell<i32>>` `!Send` `E_TYPE`), `reject-shared-struct-ref.sal` (`Sync` struct `&Config` `E_BORROW`), and `reject-move-only-value.sal` (move-only struct `E_MOVE`).
+- **Unsupported types and remaining scope**: `Mutex<T>`, `RwLock<T>`, `RefCell<T>`, `Rc<T>`, user-defined `unsafe concept Send/Sync`, ownership transfer of move-only `Send` values to workers, and auxiliary verification with TSan-instrumented native builds do not exist yet. `CL-07` remains in `OBSERVED` in the registry; promotion will be decided after separate cross-review and `kcenon`'s confirmation.
+- **Test commands**: `make -C compiler/prototype`, then `python3 -IB tests/claims/test_claims.py`.

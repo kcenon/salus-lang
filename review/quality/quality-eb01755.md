@@ -1,40 +1,42 @@
-# 처리계 품질 지표 (2026-12-06)
+# Toolchain Quality Metrics (2026-12-06)
 
-HEAD `eb01755`, 커밋 전 변경 0건. 임계값 판정은 하지 않는다. 상태: 측정(출처 커밋이 HEAD), 낡음(출처가 HEAD보다 오래됐거나 대상이 바뀌었다), 측정 없음(출처가 없다).
+> **Language**: **English** | [한국어](quality-eb01755.ko.md)
 
-부분 측정: 빠진 단계 7개(rust, m2-live, m2-salus, m2-network, m2-restart, comparison, pilot). verify 실행에서 도구 부재로 뺀 단계이며 그 단계에서 오는 지표는 측정 없음이다. 다른 측정과는 빠진 단계 집합이 같을 때만 비교한다.
+HEAD `eb01755`, 0 uncommitted changes. No threshold judgment is made. Status: measured (source commit is HEAD), stale (source is older than HEAD or target changed), not measured (no source).
 
-| 빠진 단계 | 사유 |
+Partial measurement: 7 omitted stages (rust, m2-live, m2-salus, m2-network, m2-restart, comparison, pilot). Stages omitted from the verify run due to missing tools; metrics coming from those stages are not measured. Compare with other measurements only when the omitted-stage set is identical.
+
+| Omitted Stage | Reason |
 |---|---|
-| rust | cargo 없음: 이 기계에 Rust 도구 체인(cargo)이 설치되지 않았고 설치하지 않기로 했다; rustc 없음: 이 기계에 Rust 도구 체인(rustc)이 설치되지 않았고 설치하지 않기로 했다 |
-| m2-live | rustc 없음: 이 기계에 Rust 도구 체인(rustc)이 설치되지 않았고 설치하지 않기로 했다 |
-| m2-salus | rustc 없음: 이 기계에 Rust 도구 체인(rustc)이 설치되지 않았고 설치하지 않기로 했다 |
-| m2-network | rustc 없음: 이 기계에 Rust 도구 체인(rustc)이 설치되지 않았고 설치하지 않기로 했다 |
-| m2-restart | rustc 없음: 이 기계에 Rust 도구 체인(rustc)이 설치되지 않았고 설치하지 않기로 했다 |
-| comparison | cargo 없음: 이 기계에 Rust 도구 체인(cargo)이 설치되지 않았고 설치하지 않기로 했다; rustc 없음: 이 기계에 Rust 도구 체인(rustc)이 설치되지 않았고 설치하지 않기로 했다 |
-| pilot | cargo 없음: 이 기계에 Rust 도구 체인(cargo)이 설치되지 않았고 설치하지 않기로 했다; rustc 없음: 이 기계에 Rust 도구 체인(rustc)이 설치되지 않았고 설치하지 않기로 했다 |
+| rust | cargo absent: Rust toolchain (cargo) is not installed on this machine and will not be installed; rustc absent: Rust toolchain (rustc) is not installed on this machine and will not be installed |
+| m2-live | rustc absent: Rust toolchain (rustc) is not installed on this machine and will not be installed |
+| m2-salus | rustc absent: Rust toolchain (rustc) is not installed on this machine and will not be installed |
+| m2-network | rustc absent: Rust toolchain (rustc) is not installed on this machine and will not be installed |
+| m2-restart | rustc absent: Rust toolchain (rustc) is not installed on this machine and will not be installed |
+| comparison | cargo absent: Rust toolchain (cargo) is not installed on this machine and will not be installed; rustc absent: Rust toolchain (rustc) is not installed on this machine and will not be installed |
+| pilot | cargo absent: Rust toolchain (cargo) is not installed on this machine and will not be installed; rustc absent: Rust toolchain (rustc) is not installed on this machine and will not be installed |
 
-| 지표 | 값 | 출처(파일·명령, 커밋, 날짜) | 상태 |
+| Metric | Value | Source (file/command, commit, date) | Status |
 |---|---|---|---|
-| 등록되지 않은 시험 파일 | 등록 누락 0, 제외 목록 5건(사유 있음), 낡은 항목 0 | `tests/verify/test_suite_registry.py의 검사`, eb01755, 2026-12-06 | 측정 |
-| 묶음별 실패·오류(verify.py --full) | 통과 47 · 실패 0 · 오류 0, 빠짐 7(rust, m2-live, m2-salus, m2-network, m2-restart, comparison, pilot), 첫 실패 없음, 도달하지 않은 단계 0 | `verify-full-eb01755.json`, eb01755, 2026-12-06 | 측정 |
-| 단계별 건너뜀(verify.py --full) | 합계 29 (cli 11, m1-hl7-dictionary 1, m1-fhir-corpus 2, m1-dicom-corpus 1, m1-dicom-dictionary 1, g2-engines 1, sanitizer-cli 11, sanitizer-engines 1) | `verify-full-eb01755.json`, eb01755, 2026-12-06 | 측정 |
-| 실행기 대조 불일치(verify.py의 g2 단계) | 실패 시험 0 | `verify-full-eb01755.json`, eb01755, 2026-12-06 | 측정 |
-| 새니타이저 지적 | sanitizer-build passed, sanitizer-cli passed, sanitizer-diagnostics passed, sanitizer-frontend passed, sanitizer-engines passed, 지적 0 | `verify-full-eb01755.json`, eb01755, 2026-12-06 | 측정 |
-| 사유별 건너뜀(suite_runner로 돈 묶음) | 합계 12, 사유 9종: SALUS_BASELINE_SINGLE_SOURCE_REPLAY_COMPILER is not set 3; SALUS_BASELINE_INPUT_BOUNDARIES_COMPILER is not set 2; SALUS_BASELINE_EDITOR_REVISION_REPLAY_COMPILER is not set 1; SALUS_BASELINE_INTERRUPTED_REPLAY_COMPILER is not set 1 … | `review/quality/coverage-8a85a6e-with-cli.json`, 8a85a6e, 2026-11-27, HEAD보다 커밋 7개 이전 | 낡음 |
-| 실행기 대조 불일치(g2 묶음의 실패 시험) | 실패 시험 0 | `review/quality/coverage-8a85a6e-default.json`, 8a85a6e, 2026-11-27, HEAD보다 커밋 7개 이전 | 낡음 |
-| 줄·분기 커버리지(기본 묶음) | 줄 71.7%(20977/29273), 분기 58.0%(13770/23749), 파일 62개(대상 밖 27개) | `review/quality/coverage-8a85a6e-default.json`, 8a85a6e, 2026-11-27, HEAD보다 커밋 7개 이전 | 낡음 |
-| 줄·분기 커버리지(기본 + cli) | 줄 95.2%(27856/29273), 분기 85.3%(20260/23749), 파일 62개(대상 밖 27개) | `review/quality/coverage-8a85a6e-with-cli.json`, 8a85a6e, 2026-11-27, HEAD보다 커밋 7개 이전 | 낡음 |
-| 변이 점수와 생존·미처리·동치(ownership.cpp) | 점수 97.7%(334/342), 생존(미처리) 8, 동치 12, 시간 초과 2, 빌드 실패 0, 실행 오류 0, 미판정 0, 처음 판정 73.7% | `review/mutation/ownership.json`, 08cacaa, 2026-11-28, HEAD보다 커밋 5개 이전 | 낡음 |
-| 변이 점수와 생존·미처리·동치(units.cpp) | 점수 97.9%(228/233), 생존(미처리) 5, 동치 5, 시간 초과 1, 빌드 실패 0, 실행 오류 0, 미판정 0, 처음 판정 80.3% | `review/mutation/units.json`, 08cacaa, 2026-11-28, HEAD보다 커밋 5개 이전 | 낡음 |
-| 미해결 이상 건수와 나이 | 미해결 8(열림 1, 수정 확인 대기 7; 치명 1, 미분류 7), 가장 오래된 미해결 12일(추정), 환경 제한 1, 종결 0 | `docs/anomalies.md`, eb01755, 2026-12-06 | 측정 |
-| 주장 상태 분포 | 설계만 67 · 시험함 11 · 증거 있음 0 (전체 78) | `spec/claims.md`, eb01755, 2026-12-06 | 측정 |
-| 문서 예제의 통과·차단·유보 | 통과 114, 기대 진단 일치 14, 차단 22, 유보 7 (전체 157 = README·설계 문서의 코드 블록 47 + examples/의 예제 파일 60 + 안내서(docs/guide)의 예제 50) | `python3 -B tools/doccheck/check.py --compiler compiler/prototype/build/salus --json`, eb01755, 2026-12-06 | 측정 |
-| 수용 시나리오 | 통과 160 · 실패 0 · 정의되지 않음 0 · 오류 0 · 미실행 0, 구절 35 중 근거 없음 2, 시나리오가 없는 통제 10 | `python3 -B tools/acceptance.py --json -`, eb01755, 2026-12-06 | 측정 |
+| Unregistered test files | 0 missing registrations, 5 exclusions (with reason), 0 stale entries | `tests/verify/test_suite_registry.py` check, eb01755, 2026-12-06 | measured |
+| Per-suite failures/errors (`verify.py --full`) | 47 passed · 0 failed · 0 errors, 7 omitted (rust, m2-live, m2-salus, m2-network, m2-restart, comparison, pilot), no first failure, 0 unreached stages | `verify-full-eb01755.json`, eb01755, 2026-12-06 | measured |
+| Per-stage skips (`verify.py --full`) | Total 29 (cli 11, m1-hl7-dictionary 1, m1-fhir-corpus 2, m1-dicom-corpus 1, m1-dicom-dictionary 1, g2-engines 1, sanitizer-cli 11, sanitizer-engines 1) | `verify-full-eb01755.json`, eb01755, 2026-12-06 | measured |
+| Executor parity mismatches (g2 stage of verify.py) | 0 failed tests | `verify-full-eb01755.json`, eb01755, 2026-12-06 | measured |
+| Sanitizer findings | sanitizer-build passed, sanitizer-cli passed, sanitizer-diagnostics passed, sanitizer-frontend passed, sanitizer-engines passed, 0 findings | `verify-full-eb01755.json`, eb01755, 2026-12-06 | measured |
+| Skips by reason (suites run via suite_runner) | Total 12, 9 reasons: SALUS_BASELINE_SINGLE_SOURCE_REPLAY_COMPILER is not set 3; SALUS_BASELINE_INPUT_BOUNDARIES_COMPILER is not set 2; SALUS_BASELINE_EDITOR_REVISION_REPLAY_COMPILER is not set 1; SALUS_BASELINE_INTERRUPTED_REPLAY_COMPILER is not set 1 … | `review/quality/coverage-8a85a6e-with-cli.json`, 8a85a6e, 2026-11-27, 7 commits behind HEAD | stale |
+| Executor parity mismatches (failed tests in g2 suite) | 0 failed tests | `review/quality/coverage-8a85a6e-default.json`, 8a85a6e, 2026-11-27, 7 commits behind HEAD | stale |
+| Line/branch coverage (default suite) | Line 71.7%(20977/29273), branch 58.0%(13770/23749), 62 files (27 out of scope) | `review/quality/coverage-8a85a6e-default.json`, 8a85a6e, 2026-11-27, 7 commits behind HEAD | stale |
+| Line/branch coverage (default + cli) | Line 95.2%(27856/29273), branch 85.3%(20260/23749), 62 files (27 out of scope) | `review/quality/coverage-8a85a6e-with-cli.json`, 8a85a6e, 2026-11-27, 7 commits behind HEAD | stale |
+| Mutation score and survived/untriaged/equivalent (`ownership.cpp`) | Score 97.7%(334/342), survived (untriaged) 8, equivalent 12, timeout 2, build failure 0, runtime error 0, undetermined 0, initial verdict 73.7% | `review/mutation/ownership.json`, 08cacaa, 2026-11-28, 5 commits behind HEAD | stale |
+| Mutation score and survived/untriaged/equivalent (`units.cpp`) | Score 97.9%(228/233), survived (untriaged) 5, equivalent 5, timeout 1, build failure 0, runtime error 0, undetermined 0, initial verdict 80.3% | `review/mutation/units.json`, 08cacaa, 2026-11-28, 5 commits behind HEAD | stale |
+| Open anomaly count and age | 8 open (1 open, 7 awaiting fix verification; 1 critical, 7 unclassified), oldest open 12 days (estimated), 1 environment limitation, 0 closed | `docs/anomalies.md`, eb01755, 2026-12-06 | measured |
+| Claim status distribution | 67 design-only · 11 tested · 0 evidenced (total 78) | `spec/claims.md`, eb01755, 2026-12-06 | measured |
+| Doc examples pass/blocked/deferred | 114 passed, 14 expected-diagnostic match, 22 blocked, 7 deferred (total 157 = 47 code blocks in README/design docs + 60 example files in examples/ + 50 examples in guide (`docs/guide`)) | `python3 -B tools/doccheck/check.py --compiler compiler/prototype/build/salus --json`, eb01755, 2026-12-06 | measured |
+| Acceptance scenarios | 160 passed · 0 failed · 0 undefined · 0 error · 0 not run, 2 ungrounded of 35 clauses, 10 controls without scenarios | `python3 -B tools/acceptance.py --json -`, eb01755, 2026-12-06 | measured |
 
-## 줄·분기 커버리지(기본 묶음): 파일별
+## Line and Branch Coverage (Default Suite): By File
 
-| 파일 | 줄 | 분기 |
+| File | Line | Branch |
 |---|---|---|
 | `analysis.hpp` | 92.9%(39/42) | 60.4%(29/48) |
 | `arc_storage.hpp` | 75.0%(3/4) | -(0/0) |
@@ -99,9 +101,9 @@ HEAD `eb01755`, 커밋 전 변경 0건. 임계값 판정은 하지 않는다. �
 | `units.hpp` | 100.0%(1/1) | -(0/0) |
 | `vector_retain.hpp` | 25.0%(4/16) | 33.3%(2/6) |
 
-## 줄·분기 커버리지(기본 + cli): 파일별
+## Line and Branch Coverage (Default + cli): By File
 
-| 파일 | 줄 | 분기 |
+| File | Line | Branch |
 |---|---|---|
 | `analysis.hpp` | 100.0%(42/42) | 97.9%(47/48) |
 | `arc_storage.hpp` | 100.0%(4/4) | -(0/0) |
@@ -166,30 +168,30 @@ HEAD `eb01755`, 커밋 전 변경 0건. 임계값 판정은 하지 않는다. �
 | `units.hpp` | 100.0%(1/1) | -(0/0) |
 | `vector_retain.hpp` | 100.0%(16/16) | 100.0%(6/6) |
 
-## 미해결 이상
+## Open Anomalies
 
-| ID | 상태 | 심각도 | 접수일 | 나이(일) | 접수일의 근거 |
+| ID | Status | Severity | Logged Date | Age (days) | Basis for Logged Date |
 |---|---|---|---|---|---|
-| ANO-001 | 수정 확인 대기 | 미분류 | 2026-11-24 | 12 | 추정: git에서 이 행을 처음 넣은 커밋 c0e60c2의 날짜 |
-| ANO-002 | 수정 확인 대기 | 미분류 | 2026-11-24 | 12 | 추정: git에서 이 행을 처음 넣은 커밋 c0e60c2의 날짜 |
-| ANO-003 | 열림 | 미분류 | 2026-11-24 | 12 | 추정: git에서 이 행을 처음 넣은 커밋 c0e60c2의 날짜 |
-| ANO-005 | 수정 확인 대기 | 미분류 | 2026-11-26 | 10 | 추정: git에서 이 행을 처음 넣은 커밋 3eb457b의 날짜 |
-| ANO-006 | 수정 확인 대기 | 치명 | 2026-11-26 | 10 | 추정: git에서 이 행을 처음 넣은 커밋 3eb457b의 날짜 |
-| ANO-007 | 수정 확인 대기 | 미분류 | 2026-11-27 | 9 | 추정: git에서 이 행을 처음 넣은 커밋 f6b13fe의 날짜 |
-| ANO-008 | 수정 확인 대기 | 미분류 | 2026-11-27 | 9 | 추정: git에서 이 행을 처음 넣은 커밋 f11ac10의 날짜 |
-| ANO-009 | 수정 확인 대기 | 미분류 | 2026-11-28 | 8 | 추정: git에서 이 행을 처음 넣은 커밋 08cacaa의 날짜 |
+| ANO-001 | Awaiting fix verification | Unclassified | 2026-11-24 | 12 | Estimated: date of commit c0e60c2 that first added this row in git |
+| ANO-002 | Awaiting fix verification | Unclassified | 2026-11-24 | 12 | Estimated: date of commit c0e60c2 that first added this row in git |
+| ANO-003 | Open | Unclassified | 2026-11-24 | 12 | Estimated: date of commit c0e60c2 that first added this row in git |
+| ANO-005 | Awaiting fix verification | Unclassified | 2026-11-26 | 10 | Estimated: date of commit 3eb457b that first added this row in git |
+| ANO-006 | Awaiting fix verification | Critical | 2026-11-26 | 10 | Estimated: date of commit 3eb457b that first added this row in git |
+| ANO-007 | Awaiting fix verification | Unclassified | 2026-11-27 | 9 | Estimated: date of commit f6b13fe that first added this row in git |
+| ANO-008 | Awaiting fix verification | Unclassified | 2026-11-27 | 9 | Estimated: date of commit f11ac10 that first added this row in git |
+| ANO-009 | Awaiting fix verification | Unclassified | 2026-11-28 | 8 | Estimated: date of commit 08cacaa that first added this row in git |
 
-## 문서 예제의 모집단
+## Documentation Example Population
 
-| 모집단 | 전체 | 통과 | 기대 진단 일치 | 차단 | 유보 |
+| Population | Total | Passed | Expected-Diagnostic Match | Blocked | Deferred |
 |---|---|---|---|---|---|
-| README·설계 문서의 코드 블록 | 47 | 16 | 5 | 21 | 5 |
-| examples/의 예제 파일 | 60 | 57 | 0 | 1 | 2 |
-| 안내서(docs/guide)의 예제 | 50 | 41 | 9 | 0 | 0 |
+| Code blocks in README and design docs | 47 | 16 | 5 | 21 | 5 |
+| Example files in examples/ | 60 | 57 | 0 | 1 | 2 |
+| Examples in guide (docs/guide) | 50 | 41 | 9 | 0 | 0 |
 
-## 수용 시나리오의 근거 없음 구절
+## Ungrounded Clauses in Acceptance Scenarios
 
-| 통제 | 구절 | 사유 |
+| Control | Clause | Reason |
 |---|---|---|
-| HZ-P0-04 | 3. 시제품의 i32 사례로 확인한다 | 처리계의 동작이 아니라 확인 범위를 정하는 문장이다. 이 파일의 시나리오는 모두 i32이고, 다른 정수 폭의 범위 밖 리터럴과 넘침은 이 통제의 시나리오로 확인하지 않았다 |
-| HZ-P0-12 | 2. 호출자가 검사 환산이나 반올림 방식을 선택한다 | 시제품에 검사 환산과 반올림 환산(`checked_convert`, `round_convert`)이 없다. docs/prereg/p1a-doc-typecheck.md가 후속 범위로 적었다. 거부 뒤에 호출자가 고를 수단이 실행되는지는 이 시제품으로 확인할 수 없다 |
+| HZ-P0-04 | 3. Verify with prototype i32 cases | This sentence defines verification scope rather than compiler behavior. All scenarios in this file use i32, and out-of-range literals and overflow for other integer widths were not verified by scenarios for this control |
+| HZ-P0-12 | 2. Caller chooses checked conversion or rounding mode | The prototype lacks checked conversion and rounding conversion (`checked_convert`, `round_convert`). `docs/prereg/p1a-doc-typecheck.md` notes them as follow-up scope. Whether the caller's chosen mechanism executes after rejection cannot be verified with this prototype |

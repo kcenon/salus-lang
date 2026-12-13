@@ -1,31 +1,33 @@
-# P3 착수 전 동결 기록: M3 MVP 위해 통제 및 가설 B 측정 기준 (이슈 #105)
+# Pre-P3 Entry Freeze Record: M3 MVP Hazard Controls and Hypothesis B Measurement Criteria (Issue #105)
 
-2026-12-07 기준 커밋 `75098fd`에서 P3 구현 착수 전에 고정해야 하는 ① M3 MVP 위해 통제 6건의 정식 추적 기준(`docs/prereg/m3-mvp-hazards.md`)과 ② 가설 B(Salus MVP vs Rust M2 작성 비용 비교)의 공통 시작판·허용 재사용 범위·집계 규칙(`docs/prereg/mvp-authoring-cost.md`)을 동결한다. 실제 P3 착수 및 최초 측정 개시 서명은 `kcenon`이 기록한다.
+> **Language**: **English** | [한국어](p3-entry-freeze.ko.md)
 
-## 1. M3 MVP 위해 통제 6건 동결 목록 (`HZ-M3-A01-01` ~ `06`)
+As of 2026-12-07 at commit `75098fd`, this document freezes the two items that must be locked prior to starting P3 implementation: (1) formal traceability criteria for the 6 M3 MVP hazard controls (`docs/prereg/m3-mvp-hazards.md`), and (2) the common baseline, allowed reuse scope, and accounting rules for Hypothesis B (Salus MVP vs. Rust M2 authoring-cost comparison, `docs/prereg/mvp-authoring-cost.md`). Actual P3 entry and initial measurement start sign-off will be recorded by `kcenon`.
 
-| 위해 ID | 통제 ID | 동결된 제품 인수 조건 (P3 구현·시험 필수) | `#[req]` / `#[verifies]` 연결 대상 |
+## 1. Frozen List of 6 M3 MVP Hazard Controls (`HZ-M3-A01-01` ~ `06`)
+
+| Hazard ID | Control ID | Frozen Product Acceptance Condition (Mandatory for P3 Impl & Tests) | `#[req]` / `#[verifies]` Link Target |
 |---|---|---|---|
-| `HZ-M3-A01-01` | `RC-M3-A01-01` | 허용 발급처·신원 경계 외 오환자 병합 거부(AR, 원격 PUT 0건), 기존 경쟁 Patient 덮어쓰기 금지 | `med.hl7` 분류기 + `med.fhir` 조건부 쓰기 + 환자 대조 설정(`#53`) |
-| `HZ-M3-A01-02` | `RC-M3-A01-02` | `(송신 앱, 시설, 원문 제어 ID)` 영수증 멱등 재사용, 동일 키 상이 원문 거부, 동일 환자 재입원 시 단일 Patient + 개별 감사 | `med.hl7` + 영속 저널 + `med.fhir` 재조회(`#51`) |
-| `HZ-M3-A01-03` | `RC-M3-A01-03` | MSH-18 명시 문자셋(`UNICODE UTF-8`, `KS X 1001`, `ASCII`)과 인터페이스 기본 정책 고정, 손상·절단 바이트 저장 차단 | `med.hl7` 엄격 디코더(`#50`) |
-| `HZ-M3-A01-04` | `RC-M3-A01-04` | 원격 FHIR 보존 확인 및 로컬 영수증 확정 후에만 상관 AA 송신, ACK 유실 재전송 시 동일 프레임 재사용 | `med.hl7` MLLP + `med.fhir` 응답 유실 복구(`#50`, `#51`) |
-| `HZ-M3-A01-05` | `RC-M3-A01-05` | 감사 쓰기 실패 시 ACK 미송신·트랜잭션 롤백·미완료 의도 보존 및 재시작 복구 후 단일 확정 | `med.audit` 분리 채널·버퍼(`#48`) + 영속 저널 |
-| `HZ-M3-A01-06` | `RC-M3-A01-06` | 시연 산출물은 `MSH-11` T/D 전용·시작 표지 출력·비서명(`release` 프로필 외 서명 거부 `#42`) | `med.hl7` 처리 ID 검사 + `tools/release_sign.py`(`#42`) |
+| `HZ-M3-A01-01` | `RC-M3-A01-01` | Reject cross-patient merge outside allowed assigning authority / identity boundary (AR, 0 remote PUTs); prohibit overwriting an existing competing Patient | `med.hl7` classifier + `med.fhir` conditional write + patient-matching config (`#53`) |
+| `HZ-M3-A01-02` | `RC-M3-A01-02` | Idempotent receipt reuse for `(sending app, facility, control ID)`; reject conflicting payload for the same key; single Patient + separate audits on readmission of the same patient | `med.hl7` + persistent journal + `med.fhir` re-query (`#51`) |
+| `HZ-M3-A01-03` | `RC-M3-A01-03` | Fix MSH-18 explicit charsets (`UNICODE UTF-8`, `KS X 1001`, `ASCII`) and interface default policy; block storage of corrupted or truncated bytes | `med.hl7` strict decoder (`#50`) |
+| `HZ-M3-A01-04` | `RC-M3-A01-04` | Send correlated AA only after remote FHIR persistence confirmation and local receipt commit; reuse the identical frame on retransmission after ACK loss | `med.hl7` MLLP + `med.fhir` response-loss recovery (`#50`, `#51`) |
+| `HZ-M3-A01-05` | `RC-M3-A01-05` | On audit write failure: withhold ACK, roll back transaction, preserve incomplete intent, and finalize once upon restart recovery | `med.audit` isolated channel & buffer (`#48`) + persistent journal |
+| `HZ-M3-A01-06` | `RC-M3-A01-06` | Demo builds restricted to `MSH-11` T/D only, print startup banner, and remain unsigned (reject signing outside `release` profile `#42`) | `med.hl7` processing-ID check + `tools/release_sign.py` (`#42`) |
 
-## 2. 가설 B (작성 비용 비교) 공통 시작판 및 허용 재사용 범위 동결
+## 2. Frozen Common Baseline and Allowed Reuse Scope for Hypothesis B (Authoring-Cost Comparison)
 
-| 동결 항목 | 고정 값 (`75098fd` 기준) |
+| Frozen Item | Fixed Value (as of `75098fd`) |
 |---|---|
-| 공통 시작 커밋 | `develop` `75098fd76e71bf8c1f93db835786c461fadc1ffa` (Salus P3 및 Rust M2 공통 기준점) |
-| 공통 루프백 ACK 상한 | 요청당 250 ms 이하 (2026-11-24 채택, Linux x86-64 정식 타깃 측정, `#12` / `ANO-003`) |
-| 채택 판정 기준 | 작성 인·시 `5 × Salus ≤ 6 × M2` (≤ 120%) **AND** 리뷰 결함 `Salus ≤ M2` (≤ 100%, M2 0건이면 Salus 0건) |
-| 허용 공용 재사용 자산 | M1 적합성 말뭉치·시드(`review/m1-seeds.tsv`, SHA-256 `cb134d21...`), M1 독립 오라클(`review/m1-units/`, `review/m1-hu/`), 공유 시험용 FHIR 목 서버(`review/m2-equivalence/fhir_http.py`), 공통 인수 기대값(`review/m2-equivalence/examples/reference.json`) |
-| 비용 산입 대상 (양쪽 대칭) | P3 제품 업무 코드(`med.hl7`, `med.fhir`, `med.audit`, A01 서비스 진입점) 및 한쪽 전용 연동·리뷰 결함 수정의 능동 작업 초(AI 프롬프트·검토 포함, 무인 도구 대기 제외) |
-| 비용 제외(별도 기록) | 진단 파일럿·A01 기술 리허설의 과거 시간·결함, A08/A40(P3b 범위), Salus 고유 이중 실행·디버거·IDE 작업 |
+| Common starting commit | `develop` `75098fd76e71bf8c1f93db835786c461fadc1ffa` (common baseline for Salus P3 and Rust M2) |
+| Common loopback ACK ceiling | ≤ 250 ms per request (adopted 2026-11-24, measured on Linux x86-64 official target, `#12` / `ANO-003`) |
+| Adoption criterion | Authoring effort `5 × Salus ≤ 6 × M2` (≤ 120%) **AND** review defects `Salus ≤ M2` (≤ 100%; if M2 has 0, Salus must have 0) |
+| Allowed shared reusable assets | M1 conformance corpus & seeds (`review/m1-seeds.tsv`, SHA-256 `cb134d21...`), M1 independent oracles (`review/m1-units/`, `review/m1-hu/`), shared mock FHIR server for testing (`review/m2-equivalence/fhir_http.py`), common acceptance expected values (`review/m2-equivalence/examples/reference.json`) |
+| Cost-included scope (symmetric on both sides) | Active working seconds on P3 product business code (`med.hl7`, `med.fhir`, `med.audit`, A01 service entry point) plus side-specific integration and review-defect fixes (including AI prompting & review; excluding unattended tool wait) |
+| Cost-excluded (recorded separately) | Historical time/defects from diagnostic pilot and A01 technical rehearsals, A08/A40 (P3b scope), Salus-specific dual-execution/debugger/IDE work |
 
-## 3. `kcenon` 동결 승인 체크리스트 (P3 착수 전)
+## 3. `kcenon` Freeze Approval Checklist (Before P3 Entry)
 
-- [ ] 공통 시작 커밋(`75098fd`) 및 Rust/Salus 툴체인·잠금 파일 판 확인
-- [ ] M3 MVP 위해 통제 6건의 제품 인수 범위 승인
-- [ ] 가설 B 원기록 시트(작업 구간·코드량·리뷰 지적·시험 반복) 개시 승인
+- [ ] Verify common starting commit (`75098fd`) and Rust/Salus toolchain & lockfile versions
+- [ ] Approve product acceptance scope for the 6 M3 MVP hazard controls
+- [ ] Approve opening the Hypothesis B raw log sheet (work intervals, code size, review findings, test iterations)
