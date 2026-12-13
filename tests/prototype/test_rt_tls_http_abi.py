@@ -433,6 +433,108 @@ export fn main() -> i32 {
                 t.join(timeout=5)
                 self.assertEqual(res.returncode, 0, f"mode={mode} failed rc={res.returncode}: {res.stderr}")
 
+    def test_http_head_interim_100_timeout_and_server_framing(self):
+        import socket
+
+        probe_sal = """
+module http_edge_probe;
+import salus.http;
+import salus.env;
+
+export fn main() -> i32 {
+    let port: i32 = text::parse_i32(env::arg(0));
+    let mode: str = env::arg(1);
+    if mode == "framing" {
+        let req_cl = "POST /a HTTP/1.1\\r\\nContent-Length: 5\\r\\n\\r\\nhelloEXTRA";
+        let r1 = http::parse_body_framed(req_cl);
+        match r1 {
+            Ok(b) => { if b != "hello" { return 61; } },
+            Err(_) => { return 62; },
+        }
+        let req_ch = "POST /b HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n2\\r\\nhi\\r\\n0\\r\\n\\r\\n";
+        let r2 = http::parse_body_framed(req_ch);
+        match r2 {
+            Ok(b) => { if b != "hi" { return 63; } },
+            Err(_) => { return 64; },
+        }
+        let req_smug = "POST /c HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\nContent-Length: 2\\r\\n\\r\\n0\\r\\n\\r\\n";
+        let r3 = http::parse_body_framed(req_smug);
+        match r3 {
+            Ok(_) => { return 65; },
+            Err(_) => {},
+        }
+        return 0;
+    }
+    let method: str = if mode == "head" { "HEAD" } else { "GET" };
+    let resp: i32 = http::request(method, "127.0.0.1", port, "/probe", "text/plain", "", 400);
+    if mode == "timeout" {
+        if resp >= 0 {
+            let _c: i32 = http::response_close(resp);
+            return 66;
+        }
+        return 0;
+    }
+    if resp < 1 {
+        return 67;
+    }
+    let st: i32 = http::response_status(resp);
+    let body: str = http::response_body(resp);
+    let _c: i32 = http::response_close(resp);
+    if mode == "head" {
+        if st != 200 || body != "" { return 68; }
+        return 0;
+    }
+    if mode == "interim100" {
+        if st != 200 || body != "done" { return 69; }
+        return 0;
+    }
+    return 70;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            src = tmpdir / "http_edge_probe.sal"
+            exe = tmpdir / "http_edge_probe"
+            src.write_text(probe_sal, encoding="utf-8")
+            self._build_salus(src, exe, shim_obj, ldflags)
+
+            res_f = subprocess.run([str(exe), "0", "framing"], capture_output=True, text=True, timeout=15)
+            self.assertEqual(res_f.returncode, 0, f"server framing failed rc={res_f.returncode}: {res_f.stderr}")
+
+            cases = [
+                ("head", b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\nConnection: close\r\n\r\n", False),
+                ("interim100", b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone", False),
+                ("timeout", b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npartial", True),
+            ]
+            for mode, raw_resp, stall in cases:
+                srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                srv.bind(("127.0.0.1", 0))
+                srv.listen(1)
+                port = srv.getsockname()[1]
+
+                def serve_once(payload=raw_resp, do_stall=stall, sock=srv):
+                    try:
+                        conn, _ = sock.accept()
+                        conn.settimeout(3.0)
+                        try:
+                            conn.recv(4096)
+                        except OSError:
+                            pass
+                        conn.sendall(payload)
+                        if do_stall:
+                            time.sleep(1.0)
+                        conn.close()
+                    finally:
+                        sock.close()
+
+                t = threading.Thread(target=serve_once, daemon=True)
+                t.start()
+                res = subprocess.run([str(exe), str(port), mode], capture_output=True, text=True, timeout=15)
+                t.join(timeout=5)
+                self.assertEqual(res.returncode, 0, f"mode={mode} failed rc={res.returncode}: {res.stderr}")
+
     def test_spawn_parallel_rejects_extern_ffi(self):
         src = """module par_ffi_reject;
 import salus.tls;
