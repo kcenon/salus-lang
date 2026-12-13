@@ -1,0 +1,95 @@
+name: kcenon-fuzz-nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      fuzz_time:
+        description: "Seconds per kcenon adapter fuzz harness (default 3600 for nightly, 10 for smoke)"
+        required: false
+        default: "30"
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "runtime/adapters/fuzz/**"
+      - ".github/workflows/kcenon-fuzz-nightly.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz-kcenon-adapters:
+    name: libFuzzer (kcenon C++20 Adapters)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Clang/libFuzzer and kcenon dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            libsqlite3-dev libicu-dev libssl-dev
+
+      - name: Fetch and build kcenon static-library adapters with ASan/UBSan
+        run: |
+          python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+          python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          python3 -B tools/kcenon_deps.py --build --sanitizers \
+            --build-dir .salus-build/kcenon-build-asan \
+            --adapter pool,container,observability,database,pacs
+
+      - name: Build and run kcenon adapter libFuzzer harnesses
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_FUZZ_TIME: ${{ inputs.fuzz_time }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            FUZZ_TIME=3600
+          elif [ -n "$INPUT_FUZZ_TIME" ]; then
+            FUZZ_TIME="$INPUT_FUZZ_TIME"
+          else
+            FUZZ_TIME=5
+          fi
+          mkdir -p /tmp/salus-kcenon-fuzz-bin /tmp/salus-kcenon-fuzz-artifacts
+          FUZZ_FLAGS="-std=c++20 -O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -Iruntime/abi"
+
+          build_and_run() {
+            local adapter="$1"
+            local src="$2"
+            local corpus="$3"
+            local bin="/tmp/salus-kcenon-fuzz-bin/${adapter}_fuzz"
+            local link_args
+            link_args=$(python3 -B tools/kcenon_deps.py --build --sanitizers --cached \
+              --build-dir .salus-build/kcenon-build-asan --adapter "$adapter" --emit-link-args | tr '\n' ' ')
+            # shellcheck disable=SC2086
+            clang++ $FUZZ_FLAGS "$src" $link_args -o "$bin"
+            mkdir -p "$corpus"
+            echo "=== Fuzzing kcenon $adapter (${FUZZ_TIME}s) ==="
+            ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+              "$bin" "$corpus" -max_total_time="$FUZZ_TIME" \
+              -artifact_prefix="/tmp/salus-kcenon-fuzz-artifacts/${adapter}_"
+          }
+
+          build_and_run pool runtime/adapters/fuzz/kcenon_thread_pool_fuzz.cc tests/fuzz/corpus/framing
+          build_and_run container runtime/adapters/fuzz/kcenon_container_fuzz.cc tests/fuzz/corpus/framing
+          build_and_run observability runtime/adapters/fuzz/kcenon_logger_monitoring_fuzz.cc tests/fuzz/corpus/observability
+          build_and_run database runtime/adapters/fuzz/kcenon_database_fuzz.cc tests/fuzz/corpus/sqlite
+          build_and_run pacs runtime/adapters/fuzz/kcenon_pacs_bridge_fuzz.cc tests/fuzz/corpus/pacs_bridge
+
+      - name: Upload fuzz crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-crashes-kcenon
+          path: /tmp/salus-kcenon-fuzz-artifacts/
+          if-no-files-found: ignore

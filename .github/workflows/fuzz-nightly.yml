@@ -1,0 +1,100 @@
+name: fuzz-nightly
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      fuzz_time:
+        description: "Seconds per fuzz harness (default 3600 for nightly, 10 for smoke)"
+        required: false
+        default: "30"
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "tests/fuzz/**"
+      - "stdlib/salus/*_shim.c"
+      - "tools/merge_fuzz_corpus.py"
+      - ".github/workflows/fuzz-nightly.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz-c99-and-compiler:
+    name: libFuzzer (C99 Shims, Compiler, .sal Decoders)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Clang/libFuzzer and runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build libssl-dev libsqlite3-dev
+
+      - name: Build Salus compiler static library with fuzzer+ASan+UBSan
+        run: |
+          cmake -S compiler/prototype -B compiler/prototype/build-fuzz -G Ninja \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DSALUS_ENABLE_ASAN=ON -DSALUS_ENABLE_FUZZER=ON
+          cmake --build compiler/prototype/build-fuzz --target salus_compiler_lib -j"$(nproc)"
+
+      - name: Build and run all 12 libFuzzer harnesses
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_FUZZ_TIME: ${{ inputs.fuzz_time }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            FUZZ_TIME=3600
+          elif [ -n "$INPUT_FUZZ_TIME" ]; then
+            FUZZ_TIME="$INPUT_FUZZ_TIME"
+          else
+            FUZZ_TIME=5
+          fi
+          mkdir -p /tmp/salus-fuzz-bin /tmp/salus-fuzz-artifacts
+          FUZZ_FLAGS="-O1 -g -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer"
+
+          # 5 standalone C99 shim fuzzers
+          clang++ -std=c++20 $FUZZ_FLAGS -Iruntime/abi tests/fuzz/framing_fuzz.cc stdlib/salus/framing_shim.c -o /tmp/salus-fuzz-bin/framing_fuzz
+          clang++ -std=c++20 $FUZZ_FLAGS -Iruntime/abi tests/fuzz/observability_fuzz.cc stdlib/salus/observability_shim.c -lcrypto -lpthread -o /tmp/salus-fuzz-bin/observability_fuzz
+          clang++ -std=c++20 $FUZZ_FLAGS -Iruntime/abi tests/fuzz/pacs_bridge_fuzz.cc stdlib/salus/pacs_bridge_shim.c -lpthread -o /tmp/salus-fuzz-bin/pacs_bridge_fuzz
+          clang++ -std=c++20 $FUZZ_FLAGS -Iruntime/abi tests/fuzz/tls_http_fuzz.cc stdlib/salus/tls_http_shim.c -lssl -lcrypto -lpthread -o /tmp/salus-fuzz-bin/tls_http_fuzz
+          clang++ -std=c++20 $FUZZ_FLAGS -Iruntime/abi tests/fuzz/sqlite_fuzz.cc stdlib/salus/sqlite_shim.c -lsqlite3 -lpthread -o /tmp/salus-fuzz-bin/sqlite_fuzz
+
+          # 3 compiler fuzzers + 4 .sal decoder fuzzers
+          COMP_LIB="compiler/prototype/build-fuzz/libsalus_compiler_lib.a"
+          for name in parse check mir_lower; do
+            clang++ -std=c++20 $FUZZ_FLAGS -Icompiler/prototype "tests/fuzz/${name}_fuzz.cc" "$COMP_LIB" -ldl -lpthread -o "/tmp/salus-fuzz-bin/${name}_fuzz"
+          done
+          for name in json dicom framing http; do
+            clang++ -std=c++20 $FUZZ_FLAGS -Icompiler/prototype "tests/fuzz/sal/${name}_fuzz.cc" "$COMP_LIB" -ldl -lpthread -o "/tmp/salus-fuzz-bin/sal_${name}_fuzz"
+          done
+
+          export ASAN_OPTIONS=detect_leaks=0:halt_on_error=1
+          export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+
+          for name in framing observability pacs_bridge tls_http sqlite parse check mir_lower sal_json sal_dicom sal_framing sal_http; do
+            echo "=== Fuzzing $name (${FUZZ_TIME}s) ==="
+            mkdir -p "tests/fuzz/corpus/$name"
+            "/tmp/salus-fuzz-bin/${name}_fuzz" "tests/fuzz/corpus/$name" \
+              -max_total_time="$FUZZ_TIME" \
+              -artifact_prefix="/tmp/salus-fuzz-artifacts/${name}_"
+          done
+
+      - name: Upload fuzz crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-crashes-c99-compiler
+          path: /tmp/salus-fuzz-artifacts/
+          if-no-files-found: ignore
