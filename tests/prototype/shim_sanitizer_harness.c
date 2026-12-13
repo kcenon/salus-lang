@@ -100,8 +100,8 @@ static int test_pacs_bridge(const char* dir) {
     CHECK(salus_rt_dicom_set_tag(ds, "00100020", "LO", "P-1234") == SALUS_PACS_OK);
     CHECK(salus_rt_dicom_deidentify_ps315(ds) == SALUS_PACS_OK);
     CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00100010"), "ANONYMIZED") == 0);
-    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00120062"), "NO") == 0);
-    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00120063"), "SALUS-DEID-BASIC-SUBSET") == 0);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00120062"), "YES") == 0);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00120063"), "PS3.15-Basic-Profile") == 0);
     CHECK(salus_rt_dicom_write_part10(ds, dcm_path) == SALUS_PACS_OK);
 
     const char* hl7 =
