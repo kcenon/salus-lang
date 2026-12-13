@@ -401,6 +401,9 @@ export fn main() -> i32 {
         return 19;
     }
 
+    if dicom::set_tag(loaded, "0020000D", "UI", "1.2.840.10008.99.8801") != 0 {
+        return 27;
+    }
     if dicom::deidentify_ps315(loaded) != 0 {
         return 20;
     }
@@ -410,6 +413,21 @@ export fn main() -> i32 {
     if dicom::get_tag(loaded, "00120062") != "YES" {
         return 22;
     }
+    let remapped_study: str = dicom::get_tag(loaded, "0020000D");
+    if remapped_study == "" || remapped_study == "1.2.840.10008.99.8801" {
+        return 28;
+    }
+    let burn_ds: i32 = dicom::new_dataset();
+    if burn_ds < 1 {
+        return 29;
+    }
+    if dicom::set_tag(burn_ds, "00280301", "CS", "YES") != 0 {
+        return 30;
+    }
+    if dicom::deidentify_ps315(burn_ds) == 0 {
+        return 31;
+    }
+    let _fb: i32 = dicom::free_dataset(burn_ds);
 
     if dicom::free_dataset(loaded) != 0 {
         return 23;

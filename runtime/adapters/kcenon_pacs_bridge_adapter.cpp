@@ -25,18 +25,171 @@
 #include <pacs/bridge/mapping/hl7_dicom_mapper.h>
 
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <vector>
 
 namespace {
+
+struct Sha256State {
+    uint32_t h[8];
+    uint64_t bitlen;
+    uint8_t buf[64];
+    std::size_t buflen;
+};
+
+constexpr uint32_t kSha256K[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+};
+
+inline uint32_t rotr32(uint32_t x, unsigned n) { return (x >> n) | (x << (32u - n)); }
+
+void sha256_transform(Sha256State& st, const uint8_t block[64]) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = (uint32_t(block[i * 4]) << 24) | (uint32_t(block[i * 4 + 1]) << 16) |
+               (uint32_t(block[i * 4 + 2]) << 8) | uint32_t(block[i * 4 + 3]);
+    }
+    for (int i = 16; i < 64; ++i) {
+        uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = st.h[0], b = st.h[1], c = st.h[2], d = st.h[3];
+    uint32_t e = st.h[4], f = st.h[5], g = st.h[6], h = st.h[7];
+    for (int i = 0; i < 64; ++i) {
+        uint32_t s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = h + s1 + ch + kSha256K[i] + w[i];
+        uint32_t s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = s0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    st.h[0] += a; st.h[1] += b; st.h[2] += c; st.h[3] += d;
+    st.h[4] += e; st.h[5] += f; st.h[6] += g; st.h[7] += h;
+}
+
+void sha256_init(Sha256State& st) {
+    st.h[0] = 0x6a09e667u; st.h[1] = 0xbb67ae85u; st.h[2] = 0x3c6ef372u; st.h[3] = 0xa54ff53au;
+    st.h[4] = 0x510e527fu; st.h[5] = 0x9b05688cu; st.h[6] = 0x1f83d9abu; st.h[7] = 0x5be0cd19u;
+    st.bitlen = 0;
+    st.buflen = 0;
+}
+
+void sha256_update(Sha256State& st, const uint8_t* data, std::size_t len) {
+    for (std::size_t i = 0; i < len; ++i) {
+        st.buf[st.buflen++] = data[i];
+        if (st.buflen == 64u) {
+            sha256_transform(st, st.buf);
+            st.bitlen += 512u;
+            st.buflen = 0;
+        }
+    }
+}
+
+void sha256_final(Sha256State& st, uint8_t out[32]) {
+    st.bitlen += static_cast<uint64_t>(st.buflen) * 8u;
+    st.buf[st.buflen++] = 0x80u;
+    if (st.buflen > 56u) {
+        while (st.buflen < 64u) st.buf[st.buflen++] = 0;
+        sha256_transform(st, st.buf);
+        st.buflen = 0;
+    }
+    while (st.buflen < 56u) st.buf[st.buflen++] = 0;
+    for (int i = 7; i >= 0; --i) st.buf[56 + (7 - i)] = static_cast<uint8_t>((st.bitlen >> (i * 8)) & 0xFFu);
+    sha256_transform(st, st.buf);
+    for (int i = 0; i < 8; ++i) {
+        out[i * 4] = static_cast<uint8_t>((st.h[i] >> 24) & 0xFFu);
+        out[i * 4 + 1] = static_cast<uint8_t>((st.h[i] >> 16) & 0xFFu);
+        out[i * 4 + 2] = static_cast<uint8_t>((st.h[i] >> 8) & 0xFFu);
+        out[i * 4 + 3] = static_cast<uint8_t>(st.h[i] & 0xFFu);
+    }
+}
+
+bool get_uid_hmac_key(std::array<uint8_t, 32>& out_key) {
+    static std::mutex mu;
+    static bool ready = false;
+    static std::array<uint8_t, 32> key{};
+    std::lock_guard<std::mutex> lock(mu);
+    if (!ready) {
+        int fd = ::open("/dev/urandom", O_RDONLY);
+        if (fd < 0) return false;
+        std::size_t got = 0;
+        while (got < key.size()) {
+            ssize_t n = ::read(fd, key.data() + got, key.size() - got);
+            if (n <= 0) { ::close(fd); return false; }
+            got += static_cast<std::size_t>(n);
+        }
+        ::close(fd);
+        ready = true;
+    }
+    out_key = key;
+    return true;
+}
+
+std::string hmac_remap_uid(const std::array<uint8_t, 32>& key, std::string_view domain, std::string_view input) {
+    uint8_t ipad[64], opad[64];
+    for (std::size_t i = 0; i < 64u; ++i) {
+        uint8_t kb = (i < 32u) ? key[i] : 0u;
+        ipad[i] = static_cast<uint8_t>(kb ^ 0x36u);
+        opad[i] = static_cast<uint8_t>(kb ^ 0x5cu);
+    }
+    uint8_t inner[32], mac[32];
+    Sha256State st{};
+    sha256_init(st);
+    sha256_update(st, ipad, 64u);
+    sha256_update(st, reinterpret_cast<const uint8_t*>(domain.data()), domain.size());
+    const uint8_t sep = 0x1fu;
+    sha256_update(st, &sep, 1u);
+    sha256_update(st, reinterpret_cast<const uint8_t*>(input.data()), input.size());
+    sha256_final(st, inner);
+    sha256_init(st);
+    sha256_update(st, opad, 64u);
+    sha256_update(st, inner, 32u);
+    sha256_final(st, mac);
+    uint64_t hi = 0, lo = 0;
+    for (int i = 0; i < 8; ++i) {
+        hi = (hi << 8) | uint64_t(mac[i]);
+        lo = (lo << 8) | uint64_t(mac[8 + i]);
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "2.25.%llu%010llu",
+                  static_cast<unsigned long long>(hi % 1000000000000000ULL),
+                  static_cast<unsigned long long>(lo % 10000000000ULL));
+    return std::string(buf);
+}
+
+std::string trim_ascii(std::string_view s) {
+    std::size_t a = 0;
+    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+    std::size_t b = s.size();
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+    return std::string(s.substr(a, b - a));
+}
+
+std::string first_component(std::string_view s, char comp_sep) {
+    const std::size_t pos = s.find(comp_sep);
+    return std::string(pos == std::string_view::npos ? s : s.substr(0, pos));
+}
 
 constexpr std::size_t kMaxDatasets = 128;
 constexpr std::size_t kMaxServers = 16;
@@ -245,46 +398,78 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
         std::lock_guard<std::mutex> lock(slot->mu);
         using kcenon::pacs::core::dicom_tag;
         using kcenon::pacs::encoding::vr_type;
-        // Fail closed on Burned-In Annotation (0028,0301 == "YES").
-        if (slot->ds.get_string(dicom_tag{0x0028, 0x0301}, "") == "YES") {
+        // Fail closed on Burned-In Annotation (0028,0301 == "YES", ignoring leading/trailing whitespace).
+        if (trim_ascii(slot->ds.get_string(dicom_tag{0x0028, 0x0301}, "")) == "YES") {
             return SALUS_PACS_ERR_INVALID;
         }
-        // Build a strict allow-listed clean dataset so no unlisted PHI, private tags,
-        // 50xx curves, or 60xx overlays can survive de-identification.
+        std::array<uint8_t, 32> uid_key{};
+        if (!get_uid_hmac_key(uid_key)) {
+            return SALUS_PACS_ERR_IO;
+        }
+        // Build a strict allow-listed clean dataset copying original dicom_element objects
+        // verbatim so binary/numeric VRs (US, OB, OW, PixelData) are preserved losslessly.
         kcenon::pacs::core::dicom_dataset clean;
-        const auto copy_if_present = [&](uint16_t g, uint16_t e, vr_type vr) {
-            const std::string v = slot->ds.get_string(dicom_tag{g, e}, "");
-            if (!v.empty()) clean.set_string(dicom_tag{g, e}, vr, v);
+        const auto copy_elem_if_present = [&](uint16_t g, uint16_t e) {
+            if (const auto* elem = slot->ds.get(dicom_tag{g, e})) {
+                clean.insert(*elem);
+            }
         };
-        copy_if_present(0x0008, 0x0005, vr_type::CS); // SpecificCharacterSet
-        copy_if_present(0x0008, 0x0008, vr_type::CS); // ImageType
-        copy_if_present(0x0008, 0x0016, vr_type::UI); // SOPClassUID
-        copy_if_present(0x0008, 0x0060, vr_type::CS); // Modality
-        copy_if_present(0x0008, 0x0064, vr_type::CS); // ConversionType
-        copy_if_present(0x0018, 0x0015, vr_type::CS); // BodyPartExamined
-        copy_if_present(0x0018, 0x0050, vr_type::DS); // SliceThickness
-        copy_if_present(0x0018, 0x0060, vr_type::DS); // KVP
-        copy_if_present(0x0018, 0x0088, vr_type::DS); // SpacingBetweenSlices
-        copy_if_present(0x0020, 0x0011, vr_type::IS); // SeriesNumber
-        copy_if_present(0x0020, 0x0013, vr_type::IS); // InstanceNumber
-        copy_if_present(0x0020, 0x0032, vr_type::DS); // ImagePositionPatient
-        copy_if_present(0x0020, 0x0037, vr_type::DS); // ImageOrientationPatient
-        copy_if_present(0x0020, 0x1041, vr_type::DS); // SliceLocation
-        copy_if_present(0x0028, 0x0002, vr_type::US); // SamplesPerPixel
-        copy_if_present(0x0028, 0x0004, vr_type::CS); // PhotometricInterpretation
-        copy_if_present(0x0028, 0x0010, vr_type::US); // Rows
-        copy_if_present(0x0028, 0x0011, vr_type::US); // Columns
-        copy_if_present(0x0028, 0x0030, vr_type::DS); // PixelSpacing
-        copy_if_present(0x0028, 0x0100, vr_type::US); // BitsAllocated
-        copy_if_present(0x0028, 0x0101, vr_type::US); // BitsStored
-        copy_if_present(0x0028, 0x0102, vr_type::US); // HighBit
-        copy_if_present(0x0028, 0x0103, vr_type::US); // PixelRepresentation
-        copy_if_present(0x0028, 0x0301, vr_type::CS); // BurnedInAnnotation (checked != YES)
-        copy_if_present(0x0028, 0x1050, vr_type::DS); // WindowCenter
-        copy_if_present(0x0028, 0x1051, vr_type::DS); // WindowWidth
-        copy_if_present(0x0028, 0x1052, vr_type::DS); // RescaleIntercept
-        copy_if_present(0x0028, 0x1053, vr_type::DS); // RescaleSlope
-        copy_if_present(0x0028, 0x1054, vr_type::LO); // RescaleType
+        static constexpr std::pair<uint16_t, uint16_t> kSafeTags[] = {
+            {0x0008, 0x0005}, // SpecificCharacterSet
+            {0x0008, 0x0008}, // ImageType
+            {0x0008, 0x0016}, // SOPClassUID
+            {0x0008, 0x0060}, // Modality
+            {0x0008, 0x0064}, // ConversionType
+            {0x0018, 0x0015}, // BodyPartExamined
+            {0x0018, 0x0050}, // SliceThickness
+            {0x0018, 0x0060}, // KVP
+            {0x0018, 0x0088}, // SpacingBetweenSlices
+            {0x0020, 0x0011}, // SeriesNumber
+            {0x0020, 0x0013}, // InstanceNumber
+            {0x0020, 0x0032}, // ImagePositionPatient
+            {0x0020, 0x0037}, // ImageOrientationPatient
+            {0x0020, 0x1041}, // SliceLocation
+            {0x0028, 0x0002}, // SamplesPerPixel
+            {0x0028, 0x0004}, // PhotometricInterpretation
+            {0x0028, 0x0006}, // PlanarConfiguration
+            {0x0028, 0x0008}, // NumberOfFrames
+            {0x0028, 0x0010}, // Rows
+            {0x0028, 0x0011}, // Columns
+            {0x0028, 0x0030}, // PixelSpacing
+            {0x0028, 0x0100}, // BitsAllocated
+            {0x0028, 0x0101}, // BitsStored
+            {0x0028, 0x0102}, // HighBit
+            {0x0028, 0x0103}, // PixelRepresentation
+            {0x0028, 0x0301}, // BurnedInAnnotation (checked != YES)
+            {0x0028, 0x1050}, // WindowCenter
+            {0x0028, 0x1051}, // WindowWidth
+            {0x0028, 0x1052}, // RescaleIntercept
+            {0x0028, 0x1053}, // RescaleSlope
+            {0x0028, 0x1054}, // RescaleType
+            {0x7FE0, 0x0010}, // PixelData
+        };
+        for (const auto& [g, e] : kSafeTags) {
+            copy_elem_if_present(g, e);
+        }
+
+        // Remap PS3.15 U-action UIDs via HMAC-SHA-256 keyed by per-process CSPRNG key.
+        static constexpr struct { uint16_t g; uint16_t e; const char* domain; } kUidTags[] = {
+            {0x0020, 0x000D, "salus-study-uid"},
+            {0x0020, 0x000E, "salus-series-uid"},
+            {0x0008, 0x0018, "salus-sop-uid"},
+            {0x0020, 0x0052, "salus-for-uid"},
+            {0x0008, 0x0014, "salus-creator-uid"},
+            {0x0020, 0x0200, "salus-sync-for-uid"},
+            {0x0008, 0x3010, "salus-irrad-uid"},
+            {0x0028, 0x1199, "salus-pal-uid"},
+            {0x0028, 0x1214, "salus-lpal-uid"},
+        };
+        for (const auto& u : kUidTags) {
+            const std::string orig = slot->ds.get_string(dicom_tag{u.g, u.e}, "");
+            if (!orig.empty()) {
+                clean.set_string(dicom_tag{u.g, u.e}, vr_type::UI, hmac_remap_uid(uid_key, u.domain, orig));
+            }
+        }
 
         clean.set_string(dicom_tag{0x0010, 0x0010}, vr_type::PN, "ANONYMIZED");
         clean.set_string(dicom_tag{0x0010, 0x0020}, vr_type::LO, "ANON-ID");
@@ -332,6 +517,8 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         // and reject cancelled/discontinued/held orders across all ORC segments.
         if (normalized.size() < 4 || normalized.compare(0, 3, "MSH") != 0) return SALUS_PACS_ERR_INVALID;
         const char field_sep = normalized[3];
+        const char comp_sep = (normalized.size() >= 5 && normalized[4] != field_sep && normalized[4] != '\r')
+                                  ? normalized[4] : '^';
         const auto msh9 = std::string(parsed.value().get_value("MSH.9.1"));
         if (msh9 != "ORM" && msh9 != "OMG") return SALUS_PACS_ERR_INVALID;
         const auto msh18 = std::string(parsed.value().get_value("MSH.18.1"));
@@ -356,7 +543,8 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
                 if (end - pos >= 4 && normalized.compare(pos, 4, orc_tag) == 0) {
                     const std::string seg = normalized.substr(pos, end - pos);
                     std::size_t p1 = seg.find(field_sep, 4);
-                    const std::string ctrl = seg.substr(4, (p1 == std::string::npos ? seg.size() : p1) - 4);
+                    const std::string ctrl = first_component(
+                        seg.substr(4, (p1 == std::string::npos ? seg.size() : p1) - 4), comp_sep);
                     if (ctrl == "CA" || ctrl == "OC" || ctrl == "CR" || ctrl == "DC" ||
                         ctrl == "OD" || ctrl == "DR" || ctrl == "OH" || ctrl == "HD") {
                         return SALUS_PACS_ERR_INVALID;
@@ -369,7 +557,7 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
                             std::size_t nxt = seg.find(field_sep, cur);
                             if (nxt == std::string::npos) nxt = seg.size();
                             if (field == 5) {
-                                orc5 = seg.substr(cur, nxt - cur);
+                                orc5 = first_component(seg.substr(cur, nxt - cur), comp_sep);
                                 break;
                             }
                             field++;
@@ -382,32 +570,17 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
             }
         }
 
-        pacs::bridge::mapping::hl7_dicom_mapper mapper;
-        auto mapped = mapper.to_mwl(parsed.value());
-
-        std::string pid_id;
-        std::string pid_name;
-        std::string accession;
-        std::string modality;
-
-        if (mapped.is_ok()) {
-            const auto& mwl = mapped.value();
-            pid_id = mwl.patient.patient_id;
-            pid_name = mwl.patient.patient_name;
-            accession = mwl.imaging_service_request.accession_number;
-            if (!mwl.scheduled_steps.empty()) {
-                modality = mwl.scheduled_steps.front().modality;
-            }
-        }
-
-        // Fall back to direct pacs_bridge parsed segments for optional fields (never fabricate modality from OBR-4).
-        if (pid_id.empty()) pid_id = std::string(parsed.value().get_value("PID.3.1"));
-        if (pid_name.empty()) pid_name = std::string(parsed.value().get_value("PID.5"));
-        if (accession.empty()) accession = std::string(parsed.value().get_value("OBR.3.1"));
-        if (modality.empty()) modality = std::string(parsed.value().get_value("OBR.24.1"));
+        // Extract fields directly from parsed HL7 segments so upstream mapper defaults
+        // (OBR-2 accession fallback and fabricated "OT" modality) cannot bypass fail-closed policy.
+        const std::string pid_id = std::string(parsed.value().get_value("PID.3.1"));
+        const std::string pid_name = std::string(parsed.value().get_value("PID.5"));
+        const std::string accession = std::string(parsed.value().get_value("OBR.3.1"));
+        const std::string modality = std::string(parsed.value().get_value("OBR.24.1"));
+        const std::string proc_desc = std::string(parsed.value().get_value("OBR.4.1"));
 
         if (pid_id.empty() || pid_name.empty() || accession.empty()) return SALUS_PACS_ERR_INVALID;
-        if (pid_id.size() > 64 || pid_name.size() > 64 || accession.size() > 16 || modality.size() > 16) {
+        if (pid_id.size() > 64 || pid_name.size() > 64 || accession.size() > 16 ||
+            modality.size() > 16 || proc_desc.size() > 64) {
             return SALUS_PACS_ERR_INVALID;
         }
         const auto has_bad_chars = [](const std::string& s) {
@@ -416,7 +589,8 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
             }
             return false;
         };
-        if (has_bad_chars(pid_id) || has_bad_chars(pid_name) || has_bad_chars(accession)) {
+        if (has_bad_chars(pid_id) || has_bad_chars(pid_name) ||
+            has_bad_chars(accession) || has_bad_chars(proc_desc)) {
             return SALUS_PACS_ERR_INVALID;
         }
         for (unsigned char c : modality) {
@@ -433,6 +607,9 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         slot->ds.set_string(dicom_tag{0x0008, 0x0050}, vr_type::SH, accession);
         if (!modality.empty()) {
             slot->ds.set_string(dicom_tag{0x0008, 0x0060}, vr_type::CS, modality);
+        }
+        if (!proc_desc.empty()) {
+            slot->ds.set_string(dicom_tag{0x0040, 0x0007}, vr_type::LO, proc_desc);
         }
         return SALUS_PACS_OK;
     } catch (...) {
