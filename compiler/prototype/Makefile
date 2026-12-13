@@ -33,9 +33,15 @@ RUNTIME := $(BUILD_DIR)/libsalus_rt.a
 SAN_RUNTIME := $(BUILD_DIR)/libsalus_rt_sanitized.a
 SAN_FLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-.PHONY: all test sanitized-runtime target-runtime clean
+.PHONY: all test sanitized-runtime tsan msan target-runtime clean
 
 all: $(BINARY)
+
+tsan:
+	$(MAKE) BUILD_DIR="$(BUILD_DIR)-tsan" CXXFLAGS="-O1 -g -fsanitize=thread -fno-omit-frame-pointer" LDFLAGS="-fsanitize=thread" all
+
+msan:
+	$(MAKE) BUILD_DIR="$(BUILD_DIR)-msan" CXXFLAGS="-O1 -g -fsanitize=memory -fsanitize-memory-track-origins -fno-omit-frame-pointer" LDFLAGS="-fsanitize=memory" all
 
 quote = $(foreach f,$(1),"$(f)")
 
