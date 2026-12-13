@@ -143,6 +143,7 @@ private:
             int var;
             Path path;
             bool exclusive;
+            int ref_var = -1;
         };
         std::vector<int> text_loan_owners;
         std::vector<LocalBorrow> local_borrows;
@@ -220,11 +221,32 @@ private:
         }
     }
 
+    static void collect_expr_uses(const Expr& e, std::size_t idx,
+                                  std::unordered_map<std::string_view, std::size_t>& last_use) {
+        if (e.kind == Expr::Kind::Name) last_use[e.text] = idx;
+        for (const Expr& arg : e.args) collect_expr_uses(arg, idx, last_use);
+        for (const Statement& st : e.body) collect_stmt_uses(st, idx, last_use);
+    }
+
+    static void collect_stmt_uses(const Statement& s, std::size_t idx,
+                                  std::unordered_map<std::string_view, std::size_t>& last_use) {
+        for (const Expr& v : s.values) collect_expr_uses(v, idx, last_use);
+    }
+
     void block(std::span<const Statement> body) {
+        std::unordered_map<std::string_view, std::size_t> last_use;
+        for (std::size_t i = 0; i < body.size(); ++i) collect_stmt_uses(body[i], i, last_use);
         scopes_.push_back({});
-        for (const Statement& s : body) {
+        for (std::size_t i = 0; i < body.size(); ++i) {
             if (!state_.live) break; // 나머지는 도달할 수 없다.
-            visit_statement(s);
+            visit_statement(body[i]);
+            // NLL: release local borrows whose reference binding has no further uses in this block.
+            auto& borrows = scopes_.back().local_borrows;
+            std::erase_if(borrows, [&](const Scope::LocalBorrow& b) {
+                if (b.ref_var < 0 || static_cast<std::size_t>(b.ref_var) >= bindings_.size()) return false;
+                const auto it = last_use.find(bindings_[b.ref_var].name);
+                return it == last_use.end() || it->second <= i;
+            });
         }
         require_last_read();
         for (const auto& entry : scopes_.back().names) {
@@ -326,7 +348,17 @@ private:
             bindings_[id].loan_owner = owner;
             if (local_struct_ref) {
                 if (const auto place = place_of(value.args.front()); place && place->var >= 0) {
-                    scopes_.back().local_borrows.push_back({place->var, place->path, value.text == "&mut"});
+                    scopes_.back().local_borrows.push_back({place->var, place->path, value.text == "&mut", id});
+                }
+            } else if (value.kind == Expr::Kind::Name) {
+                if (const int src_id = lookup(value.text); src_id >= 0) {
+                    std::vector<Scope::LocalBorrow> propagated;
+                    for (const auto& scope : scopes_) {
+                        for (const auto& b : scope.local_borrows) {
+                            if (b.ref_var == src_id) propagated.push_back({b.var, b.path, b.exclusive, id});
+                        }
+                    }
+                    for (auto& p : propagated) scopes_.back().local_borrows.push_back(std::move(p));
                 }
             }
             if (s.is_mutable && check_unread_ && queries_.checked_binding) {
@@ -948,6 +980,13 @@ private:
             if (held.var == place.var && overlaps(held.path, place.path))
                 throw Diagnostic{pos, "E_BORROW", "cannot access '" + describe(place.root, place.path) +
                                     "' while it is borrowed as a mutable method receiver"};
+        for (const auto& scope : scopes_) {
+            for (const auto& b : scope.local_borrows) {
+                if (b.exclusive && b.var == place.var && overlaps(b.path, place.path))
+                    throw Diagnostic{pos, "E_BORROW", "cannot access '" + describe(place.root, place.path) +
+                                        "' while it is mutably borrowed"};
+            }
+        }
     }
 
     void observe_parameter(const Place& place, CaptureAccess access) const {

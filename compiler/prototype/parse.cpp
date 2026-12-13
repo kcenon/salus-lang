@@ -751,22 +751,28 @@ private:
         expect_punct("}", "to close the impl body");
         if (!decl.associated_types.empty()) {
             const auto rewrite_self_assoc = [&](std::string& type_name) {
-                for (const auto& [assoc, target] : decl.associated_types) {
-                    const std::string needle = "Self::" + assoc.name;
-                    std::size_t pos = 0;
-                    while ((pos = type_name.find(needle, pos)) != std::string::npos) {
-                        const bool left_ok = pos == 0 ||
-                            (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
-                        const std::size_t after = pos + needle.size();
-                        const bool right_ok = after == type_name.size() ||
-                            (!std::isalnum(static_cast<unsigned char>(type_name[after])) && type_name[after] != '_');
-                        if (left_ok && right_ok) {
-                            type_name.replace(pos, needle.size(), target.name);
-                            pos += target.name.size();
-                        } else {
-                            pos += needle.size();
+                for (int round = 0; round < 16; ++round) {
+                    bool changed = false;
+                    for (const auto& [assoc, target] : decl.associated_types) {
+                        const std::string needle = "Self::" + assoc.name;
+                        if (target.name.find(needle) != std::string::npos) continue;
+                        std::size_t pos = 0;
+                        while ((pos = type_name.find(needle, pos)) != std::string::npos) {
+                            const bool left_ok = pos == 0 ||
+                                (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
+                            const std::size_t after = pos + needle.size();
+                            const bool right_ok = after == type_name.size() ||
+                                (!std::isalnum(static_cast<unsigned char>(type_name[after])) && type_name[after] != '_');
+                            if (left_ok && right_ok) {
+                                type_name.replace(pos, needle.size(), target.name);
+                                pos += target.name.size();
+                                changed = true;
+                            } else {
+                                pos += needle.size();
+                            }
                         }
                     }
+                    if (!changed) break;
                 }
             };
             for (std::size_t i = methods_start; i < methods.size(); ++i) {

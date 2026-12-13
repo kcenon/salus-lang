@@ -19,7 +19,7 @@ Key additions beyond the initial P1a prototype baseline:
 
 | Area | Implemented in Prototype | Reference |
 |---|---|---|
-| **Language & Types** | `concept`/`impl` generic bounds, `#[derive(Clone)]`, `Quantity` unit polymorphism, semantic same-dimension units (`Gy`/`Sv`, `Bq`/`Hz`, `HU`), `T::from_str` range deserialization, `Option<T>`/`T?`/`??`/`?.`, `Result` unused-overwrite checks, `Send`/`Sync` checks on native workers, `dev::` module boundaries | [Language Tour](language.md) · [Types for Safety](safety.md) |
+| **Language & Types** | Multi-parameter generics (`struct`/`enum`/`fn`), generic destructors & `impl<T>`, `concept` with associated types (`type Item;`, `Self::Item`, `T::Item`) and definition-site bound checks, Phase 2 borrow checker (general `&mut T` params, local `&T`/`&mut T` bindings with NLL, disjoint field borrows, `&T` reference returns with dangling-ref rejection), `#![safety_class(A\|B\|C)]` static profile rules (`#[init]`, `#[bounded(N)]`, `#[req]`), pure `Phi::map`, `Option::map`/`Result::map`/`Vec::map`/`Vec::filter`, `Quantity` unit polymorphism, semantic same-dimension units (`Gy`/`Sv`, `Bq`/`Hz`, `HU`), `T::from_str`, `Send`/`Sync` checks | [Language Tour](language.md) · [Types for Safety](safety.md) |
 | **Concurrency & Reliability** | `for await`, `async move`, `Arc<T>`, `task::supervise` restart budgets across all 3 engines, prioritized native CPU worker pools (`--job-worker-order`), deterministic schedule exploration | [Concurrency](concurrency.md) |
 | **Toolchain & Packaging** | `salus build --release` (PIE, stack-protector, symbol stripping, trace-hook blocking, hardened C shims), `salus pkg` (`salus.lock`, vendoring), multi-file MIR debugger, live hot reload, encrypted execution record/replay | [Using the Tools](tools.md) · [CLI Usage](../usage.md) |
 | **Standalone Runtime Shims** | Flat C ABI (`runtime/abi/salus_rt_*.h`) backed by C99 shims (`stdlib/salus/*_shim.c`): OpenSSL 3 TLS/HTTPS, SQLite3 WAL + durable transactions, DICOM Part 10 codec & allow-list PS3.15 de-identification, HL7 v2/MLLP validation, framing, separated audit/log observability — verified under ASan/UBSan | [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md) |
@@ -33,10 +33,10 @@ Key additions beyond the initial P1a prototype baseline:
 | Area | Implemented Scope |
 |---|---|
 | **Basics** | Modules, functions, `let`/`var`, `i32`/`i64`/`u8`/`u16`/`u32`/`f32`/`f64`/`bool`/`str`/`String`, `if`/`return` expressions, `while`/`for`/`loop`, `const` and `constexpr fn`, checked integer overflow and finiteness checks on unit quantities |
-| **Data & Generics** | Structs (`&self`, `&mut self`, `self`, `~T()` destructors), single-parameter generic structs, `concept`/`impl` with free-function bounds, `#[derive(Clone)]`, enums, arrays, tuples, `Vec<T>`, `Bytes` |
-| **Patterns** | Exhaustive `match` (literals, ranges, strings, enums, `\|`, guards, borrowed scalar deref), `if let`, `while let`, `let ... else` |
-| **Safety Types** | UCUM unit quantities (20 canonical units, exponents, `mcg` alias, `cc` ban, `Quantity` polymorphism, semantic units `Gy`/`Sv`/`Bq`/`Hz`/`HU`), `Duration`, nominal range types + `T::from_str`, `Code<Loinc\|Snomed\|Kcd<8\|9>>`, `Point3<Lps\|Ras>`, `Phi<T>` |
-| **Ownership & Errors** | Move checking, deterministic drop order (normal return and panic), shared borrows, `&mut self`, `Result<T, E>` + `?` (with unread-overwrite diagnostics), `Option<T>` / `T?`, `pre`/`post`/`assert` contracts |
+| **Data & Generics** | Structs (`&self`, `&mut self`, `self`, `~T()` destructors), multi-parameter generic structs/enums/functions, generic struct destructors, generic `impl<T>`, `concept` with associated types & definition-site checking, `#[derive(Clone)]`, arrays, tuples, `Vec<T>` (`map`/`filter`/`retain`), `Bytes` |
+| **Patterns** | Exhaustive `match` (literals, ranges, strings, generic & non-generic enums, `\|`, guards, borrowed scalar deref), `if let`, `while let`, `let ... else` |
+| **Safety Types** | UCUM unit quantities (20 canonical units, exponents, `mcg` alias, `cc` ban, `Quantity` polymorphism, semantic units `Gy`/`Sv`/`Bq`/`Hz`/`HU`), `Duration`, nominal range types + `T::from_str`, `Code<Loinc\|Snomed\|Kcd<8\|9>>`, `Point3<Lps\|Ras>`, `Phi<T>` (pure `Phi::map` + audited `reveal`), `#![safety_class(A\|B\|C)]` static profiles |
+| **Ownership & Errors** | Move checking, deterministic drop order (normal return and panic), local `&T`/`&mut T` bindings with NLL, general `&mut T` params with call-site aliasing checks, disjoint field borrows, `&T` reference returns with dangling-ref rejection, `Result<T, E>` + `?` + `.map()`, `Option<T>` / `T?` + `.map()`, `pre`/`post`/`assert` contracts |
 | **Concurrency** | `async`/`.await`, `for await`, `async move`, `Arc<T>`, `AtomicI32`, task scopes, `Channel<i32>`, prioritized CPU jobs, virtual clock/timeouts, `task::supervise`, `Send`/`Sync` checks |
 
 ### Tools & Runtimes
@@ -51,7 +51,7 @@ Key additions beyond the initial P1a prototype baseline:
 
 ## What Is Still Missing
 
-- **Language**: Phase 2 borrow checker (general `&mut` references, borrows across tasks, storing references), multi-parameter generics, safety class profiles (`#![safety_class(A|B)]`), and full `Phi::reveal` audit enforcement in the type checker.
+- **Language**: Storing references inside structs, async `&mut self` / storable borrowed futures, index assignment (`v[i] = x`), and general compile-time macros.
 - **Medical Product Libraries**: Production-certified `med.hl7`, `med.fhir`, `med.pacs`, and `med.workflow` APIs. Current standalone shims and `kcenon` adapters are prototype runtime layers for synthetic data and integration testing only.
 - **Regulatory Tooling**: `salus new`, `lint`, `doc`, `sbom`, `audit`, `evidence`, cryptographic release signing, and external penetration/regulatory review.
 - **Platforms**: Linux x86-64 is the planned official v1 target; macOS arm64 is a tested development environment; Windows is untested.
