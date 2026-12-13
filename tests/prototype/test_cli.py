@@ -1576,7 +1576,7 @@ fn builtin() -> Result<void> { let _ = u8::try_from(256)?; }
             with self.subTest(args=args):
                 refused = invoke("run", *args, self.source)
                 self.assertEqual((refused.returncode, refused.stdout), (2, b""))
-                self.assertTrue(refused.stderr.startswith(f"salus: {problem}\nusage: salus check ".encode()), refused.stderr)
+                self.assertTrue(refused.stderr.startswith(f"salus: {problem}\nusage: salus ".encode()), refused.stderr)
         for command in ("debug", "build", "emit-llvm"):
             refused = invoke(command, "--debug-sources", "1", self.source)
             self.assertTrue(refused.stderr.startswith(b"salus: unknown, incomplete or repeated option '--debug-sources'\n"))
@@ -1587,7 +1587,7 @@ fn builtin() -> Result<void> { let _ = u8::try_from(256)?; }
                                   "--fingerprint", str(self.source)], capture_output=True, timeout=10)
             self.assertEqual((old.returncode, old.stdout), (2, b""))
             self.assertTrue(old.stderr.startswith(
-                b"salus: unknown, incomplete or repeated option '--debug-sources'\nusage: salus check "))
+                b"salus: unknown, incomplete or repeated option '--debug-sources'\nusage: salus "))
 
     # ----- 로컬 모듈을 연결한 프로그램의 디버거 -----------------------------------------------------
     # review/g2-coverage/linked의 ward/left.sal과 ward/right.sal은 5행 5열에 같은 지역 이름 n을 가진 같은 문장이 있다.

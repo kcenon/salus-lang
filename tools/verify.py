@@ -232,6 +232,7 @@ STAGE_INPUTS = {
     "u32-and-bitwise": (PROCESSOR, "tests/prototype/test_u32_and_bitwise.py"),
     "stdlib-codec-datetime": (PROCESSOR, "tests/prototype/test_stdlib_codec_datetime_worker.py"),
     "stdlib-crypto-and-doc": (PROCESSOR, "tests/prototype/test_stdlib_crypto_and_doc.py", "stdlib/salus/"),
+    "stdlib-path-cli": (PROCESSOR, "tests/prototype/test_stdlib_path_cli.py", "stdlib/salus/"),
     "acceptance": (PROCESSOR, "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
@@ -994,6 +995,7 @@ def full_stages(binary):
     yield "u32-and-bitwise", "unittest", py + ["tests/prototype/test_u32_and_bitwise.py", str(binary)], None
     yield "stdlib-codec-datetime", "unittest", py + ["tests/prototype/test_stdlib_codec_datetime_worker.py", str(binary)], None
     yield "stdlib-crypto-and-doc", "unittest", py + ["tests/prototype/test_stdlib_crypto_and_doc.py", str(binary)], None
+    yield "stdlib-path-cli", "unittest", py + ["tests/prototype/test_stdlib_path_cli.py", str(binary)], None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
     yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),

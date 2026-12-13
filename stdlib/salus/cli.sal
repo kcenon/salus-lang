@@ -1,0 +1,93 @@
+module salus.cli;
+
+/// Returns true if `flag` (for example `"--verbose"` or `"-v"`) appears before `--`.
+export fn has_flag(flag: str) -> bool {
+    let n = env::arg_count();
+    var i: i32 = 0;
+    while i < n {
+        let a = env::arg(i);
+        if a == "--" {
+            return false;
+        }
+        if a == flag {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Returns the value for option `name` (supports both `--name value` and `--name=value`),
+/// or `default_value` if not present before `--`.
+export fn get_option(name: str, default_value: str) -> str {
+    let n = env::arg_count();
+    let prefix = f"{name}=";
+    let plen = text::byte_len(prefix);
+    var i: i32 = 0;
+    while i < n {
+        let a = env::arg(i);
+        if a == "--" {
+            return default_value;
+        }
+        if a == name && i + 1 < n {
+            return env::arg(i + 1);
+        }
+        if text::starts_with(a, prefix) {
+            return text::slice(a, plen, text::byte_len(a));
+        }
+        i += 1;
+    }
+    return default_value;
+}
+
+fn is_positional_arg(arg: str, after_sep: bool) -> bool {
+    if after_sep {
+        return true;
+    }
+    if arg == "-" {
+        return true;
+    }
+    return !text::starts_with(arg, "-");
+}
+
+/// Returns the count of positional arguments (non-flag args before `--`, plus all args after `--`).
+export fn positional_count() -> i32 {
+    let n = env::arg_count();
+    var count: i32 = 0;
+    var after_sep: bool = false;
+    var i: i32 = 0;
+    while i < n {
+        let a = env::arg(i);
+        if !after_sep && a == "--" {
+            after_sep = true;
+        } else if is_positional_arg(a, after_sep) {
+            count += 1;
+        }
+        i += 1;
+    }
+    return count;
+}
+
+/// Returns the 0-based positional argument at `index`, or `""` if out of bounds.
+export fn positional_at(index: i32) -> str {
+    if index < 0 {
+        return "";
+    }
+    let n = env::arg_count();
+    var seen: i32 = 0;
+    var after_sep: bool = false;
+    var i: i32 = 0;
+    while i < n {
+        let a = env::arg(i);
+        if !after_sep && a == "--" {
+            after_sep = true;
+        } else if is_positional_arg(a, after_sep) {
+            if seen == index {
+                return a;
+            }
+            seen += 1;
+        }
+        i += 1;
+    }
+    return "";
+}
