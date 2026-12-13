@@ -80,14 +80,14 @@ Detailed open/pending-verification anomalies are tracked in the [Anomaly List](.
 
 ## Conservative Quality Assessment
 
-To avoid overstating prototype maturity, Salus is periodically evaluated with conservative, read-only external cross-audits (baseline `686a92d`, v12 unconditional sign-off):
+To avoid overstating prototype maturity, Salus is periodically evaluated with conservative, read-only external cross-audits (baseline `fb9aa79`, v14 unconditional sign-off):
 
 | Dimension | Score (out of 5.0) | Basis & Remaining Gaps |
 |---|---|---|
-| **Standalone C99 backend + compiler prototype** | **4.4 / 5.0** | 3-engine parity (AST/MIR/LLVM), hardened `--release`, generational handles across 100% of shims and standalone pool, fail-closed DICOM PN validation (`^`/`=`), parent-dir `fsync`, ASan/UBSan-verified C99 shims, and `SALUS_TEST_OK` sentinels (0 open findings). |
-| **`kcenon` C++20 live-link backend** | **4.1 / 5.0** | Live-linked on Linux x86-64 and macOS arm64 CI with dedicated ASan/UBSan sanitizer lanes covering all 6 adapters (including `network`), uniform `GenSlotTable` (23-bit/22-bit generation) with ABA negative tests across all 9 registries, and TOCTOU-free `write_part10`; capped conservatively at 4.1 until continuous fuzzing is added. |
-| **Overall prototype-scope quality** | **4.2 / 5.0** | Zero open findings across all severities on both backends (Severity tally: **Critical 0 / High 0 / Medium 0 / Low 0**). |
-| **Production medical device readiness** | **1.5 / 5.0** | Officially still in Track L **P1a** (`G0` passed only); missing Phase 2 borrow checker, certified `med.*` product libraries, P5 regulatory tooling (SBOM/signing/evidence), and external clinical/regulatory review. **Not for clinical or real-patient use.** |
+| **Standalone C99 backend + compiler prototype** | **5.0 / 5.0** | 3-engine parity (AST/MIR/LLVM), CMake presets (`compiler/prototype/CMakePresets.json`), 12 libFuzzer harnesses + nightly fuzzing (`fuzz-nightly.yml`), TSan/MSan CI, 3 differential parity oracles, LLVM coverage + `tools/quality.py --gate`, and all 12 anomalies (`ANO-001`–`ANO-012`) formally closed (0 open findings). |
+| **`kcenon` C++20 live-link backend** | **5.0 / 5.0** | Live-linked on Linux x86-64 and macOS arm64 CI (ASan/UBSan + TSan + Valgrind/ASan soak), all 6 adapters wired in `kcenon-fuzz-nightly.yml` (5 Linux libFuzzer + macOS `network` ASan/UBSan fuzz), `GenSlotTable` 1M concurrent ABA stress, C99 vs `kcenon` cross-backend parity CI, build stamp v2 (`salus.build_stamp.v2`) with unlink-on-failure, `inputs.ref` validation, and dual `commit_sha` + `tree_sha`/`tree_sha256` lockfile verification (0 open findings). |
+| **Overall prototype-scope quality** | **5.0 / 5.0** | Byte-identical dual-build reproducibility CI (`reproducible-build.yml`), ECDSA P-256 release signing + CycloneDX 1.5 SBOM + provenance (`release-multiplatform.yml`), multi-compiler/Python CI matrix, 100% 40-hex SHA action pinning, lint/typecheck gate (`prototype-lint.yml`), 23 claims promoted to `Evidenced` within prototype scope, and zero defects (**Critical 0 / High 0 / Medium 0 / Low 0**). |
+| **Production medical device readiness** | **1.5 / 5.0** | Explicitly separate clinical/regulatory axis: officially still in Track L **P1a** (`G0` passed only); missing Phase 2 borrow checker, certified `med.*` product libraries, full P5 regulatory lifecycle artifacts, and external clinical/regulatory review. **Not for clinical or real-patient use.** |
 
 ## Recommendations When Trying Salus
 
