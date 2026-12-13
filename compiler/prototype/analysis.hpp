@@ -124,6 +124,12 @@ struct StructInfo : FieldLayout {
     std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
     std::optional<Type> type_argument; // 사용자 제네릭 구조체의 첫 번째 구체 타입 인자다.
     std::vector<Type> extra_type_arguments{};
+    const Function* specialized_destructor = nullptr; // 제네릭 구조체 인스턴스의 특수화된 소멸자다.
+
+    const Function* effective_destructor() const {
+        if (specialized_destructor) return specialized_destructor;
+        return decl && decl->destructor ? &*decl->destructor : nullptr;
+    }
 
     std::vector<Type> all_type_arguments() const {
         std::vector<Type> out;

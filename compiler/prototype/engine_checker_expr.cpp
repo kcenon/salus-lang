@@ -475,6 +475,9 @@ PatternInfo Checker::resolve_variant_pattern(const Pattern& p, const StructInfo&
     const bool option_pattern = is_option(owner_type) &&
         (bare_option_variant(p.path) || p.path == "Option::Some" || p.path == "Option::None");
     const auto* written = builtin_pattern || option_pattern ? &owner : enum_owner(p.path, p.pos);
+    if (written && written != &owner && owner.type_argument && written->decl == owner.decl && !written->type_argument) {
+        written = &owner;
+    }
     if (written != &owner) {
         // 경로를 이 파일에서 열거형으로 해석하지 못했고 고칠 import·한정이 있으면 식의 변형 경로와 같은 이름
         // 진단이다. 기대한 타입은 이 파일에서 보이지 않는 모듈일 수 있으므로 메시지에 넣지 않는다.
@@ -961,6 +964,13 @@ const StructInfo* Checker::enum_owner(const std::string& path, Position pos) con
     const auto sep = path.find("::");
     if (sep == std::string::npos) return nullptr;
     const auto last = path.rfind("::");
+    if (last != sep) {
+        const std::string type_part = path.substr(0, last);
+        if (type_part.find('<') != std::string::npos && type_part.ends_with('>')) {
+            const StructInfo* info = nominal(type_part, pos, TypeLookup::Ordinary);
+            return info && info->decl->variants ? info : nullptr;
+        }
+    }
     if (sep == last) {
         const std::string name = path.substr(0, sep);
         if (local_types_ && local_types_->find(name)) return nullptr;

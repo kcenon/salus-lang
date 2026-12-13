@@ -66,7 +66,7 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
     }
     for (const Structure& structure : program_.structures) {
         if (full()) return;
-        if (structure.destructor) independent([&] { check_body(*structure.destructor); });
+        if (structure.destructor && !structure.type_parameter) independent([&] { check_body(*structure.destructor); });
     }
     // 모든 본문을 검사한 뒤에야 어떤 제네릭 메서드가 한 번도 특수화되지 않았는지 안다.
     if (mode != ModuleCheck::Editor) {
@@ -783,6 +783,20 @@ const StructInfo& Checker::structure_instance(const StructInfo& origin, std::vec
         const MethodTypeBinding binding = make_type_binding(params, arguments);
         const StructureFieldContext fields(*this, binding);
         collect_fields(info, decl.fields, decl.name);
+        if (decl.variants) {
+            for (const EnumVariant& variant : *decl.variants) {
+                const auto tag = info.variants.size();
+                if (tag >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+                    fail(variant.name.pos, "E_TYPE", "too many enum variants");
+                if (!info.variant_indices.emplace(variant.name.name, tag).second)
+                    fail(variant.name.pos, "E_NAME",
+                         "duplicate variant `" + variant.name.name + "` in `" + decl.name + "`");
+                VariantInfo& layout = info.variants.emplace_back();
+                layout.decl = &variant;
+                layout.tag = static_cast<std::int32_t>(tag);
+                collect_fields(layout, variant.fields, decl.name + "::" + variant.name.name);
+            }
+        }
     } catch (...) {
         active_structure_instances_.erase(&decl);
         throw;
@@ -931,7 +945,9 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
     } attempt{info};
     info.depth = 1;
     std::unordered_set<const Function*> seen;
-    if (info.decl->destructor) info.destructors.push_back(&*info.decl->destructor);
+    if (info.decl->destructor && !info.type_argument) {
+        info.destructors.push_back(&*info.decl->destructor);
+    }
     const auto include = [&](const Type& field) {
         const Type& leaf = leaf_type(field);
         // Result의 변형 페이로드 경계도 추론한 Result와 같이 깊이에 포함한다.
@@ -973,6 +989,12 @@ void Checker::resolve_layout(StructInfo& info, int nesting) const {
     for (const VariantInfo& variant : info.variants)
         for (const Type& field : variant.fields) include(field);
     info.state = StructInfo::State::Ready;
+    if (info.decl->destructor && info.type_argument && !info.specialized_destructor) {
+        info.specialized_destructor =
+            &const_cast<Checker*>(this)->specialize_method(*info.decl->destructor, info.all_type_arguments(),
+                                                           info.decl->destructor->pos);
+        info.destructors.insert(info.destructors.begin(), info.specialized_destructor);
+    }
 }
 
 float Checker::parse_float32_bound(const Expr& e, const Type& base) {
@@ -1214,7 +1236,6 @@ void Checker::collect_signatures() {
                          "` is missing required method `" + req.name + "`");
             }
             const Function& impl_fn = *fn_it->second;
-            const Signature& impl_sig = analysis_.signatures.at(&impl_fn);
             const std::string actual_receiver = !impl_fn.has_receiver() ? "" :
                 impl_fn.mutable_receiver() ? "&mut self" :
                 impl_fn.borrowed_receiver() ? "&self" : "self";
@@ -1224,6 +1245,17 @@ void Checker::collect_signatures() {
                          impl_decl.target_type + "` expects receiver `" + req.receiver + "` but got `" +
                          actual_receiver + "`");
             }
+            if (impl_fn.type_parameter) {
+                const std::size_t expected_params = req.params.size() + (req.receiver.empty() ? 0 : 1);
+                if (impl_fn.params.size() != expected_params) {
+                    fail(impl_fn.pos, "E_TYPE",
+                         "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
+                             impl_decl.target_type + "` expects " + std::to_string(req.params.size()) +
+                             " parameter(s)");
+                }
+                continue;
+            }
+            const Signature& impl_sig = analysis_.signatures.at(&impl_fn);
             const std::size_t expected_total = req.params.size() + (req.receiver.empty() ? 0 : 1);
             if (impl_sig.params.size() != expected_total) {
                 fail(impl_fn.pos, "E_TYPE",
@@ -2577,7 +2609,14 @@ const Function& Checker::specialize_explicit_free(const Function& declaration,
             } else {
                 const std::string concept_key = scoped_name(declaration.pos.file, bound->name);
                 const StructInfo* target = t.kind == Kind::Struct ? t.structure : nullptr;
-                if (!target || !analysis_.concept_impls.contains(std::pair{concept_key, target}))
+                bool satisfied = target && analysis_.concept_impls.contains(std::pair{concept_key, target});
+                if (!satisfied && target && target->type_argument) {
+                    const auto base_it =
+                        analysis_.structures.find(scoped_name(target->decl->pos.file, target->decl->name));
+                    satisfied = base_it != analysis_.structures.end() &&
+                                analysis_.concept_impls.contains(std::pair{concept_key, &base_it->second});
+                }
+                if (!satisfied)
                     fail(call, "E_TYPE",
                          "type `" + type_text(t) + "` does not implement concept `" + bound->name + "`");
             }
@@ -2630,7 +2669,14 @@ const Function& Checker::specialize_quantity_function(const Function& declaratio
             } else {
                 const std::string concept_key = scoped_name(declaration.pos.file, bound->name);
                 const StructInfo* target = inferred.kind == Kind::Struct ? inferred.structure : nullptr;
-                if (!target || !analysis_.concept_impls.contains(std::pair{concept_key, target}))
+                bool satisfied = target && analysis_.concept_impls.contains(std::pair{concept_key, target});
+                if (!satisfied && target && target->type_argument) {
+                    const auto base_it =
+                        analysis_.structures.find(scoped_name(target->decl->pos.file, target->decl->name));
+                    satisfied = base_it != analysis_.structures.end() &&
+                                analysis_.concept_impls.contains(std::pair{concept_key, &base_it->second});
+                }
+                if (!satisfied)
                     fail(sample_arg->pos, "E_TYPE",
                          "type `" + type_text(inferred) + "` does not implement concept `" + bound->name + "`");
             }
