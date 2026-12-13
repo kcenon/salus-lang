@@ -81,6 +81,22 @@ export fn main() -> i32 {
         return 19;
     }
 
+    // L-c generational ABA check: newly created pool must not alias freed handle.
+    let h2: i32 = pool::create(2);
+    if h2 < 1 || h2 == h {
+        return 20;
+    }
+    if pool::run_i32(h, pool::prio_normal(), 7, 4) != -5 {
+        return 21;
+    }
+    if pool::destroy(h) != -5 {
+        return 22;
+    }
+    if pool::destroy(h2) != 0 {
+        return 23;
+    }
+
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -156,6 +172,7 @@ class TestRtPoolAbi(unittest.TestCase):
                 self.assertEqual(build.returncode, 0, f"{label} build failed:\n{build.stdout}\n{build.stderr}")
                 run = subprocess.run([str(out_bin)], capture_output=True, text=True, timeout=30)
                 self.assertEqual(run.returncode, 0, f"{label} run failed (rc={run.returncode}): {run.stderr}")
+                self.assertIn("SALUS_TEST_OK", run.stdout, f"{label} assertions failed:\n{run.stdout}\n{run.stderr}")
 
     def test_c_abi_direct_link_and_exception_containment(self):
         cxx = find_cxx()

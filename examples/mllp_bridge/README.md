@@ -1,24 +1,26 @@
-# HL7 v2 MLLP 루프백 TCP 클라이언트/서버 브리지 (`mllp_bridge`)
+# HL7 v2 MLLP Loopback TCP Client/Server Bridge (`mllp_bridge`)
 
-실제 루프백 TCP 소켓(`tcp::listen_loopback_plaintext`, `tcp::accept`, `tcp::connect_loopback_plaintext`)과 선형 소유 `Bytes` 버퍼를 사용해 **클라이언트/서버 네트워크 서비스** 형태로 구성한 Salus 예제 프로젝트입니다.
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 프로젝트 형태
+A Salus example project structured as a **client/server network service** using real loopback TCP sockets (`tcp::listen_loopback_plaintext`, `tcp::accept`, `tcp::connect_loopback_plaintext`) and linearly owned `Bytes` buffers.
 
-- **형태**: 다중 진입점(서버 + 클라이언트) 루프백 TCP 네트워크 서비스
-- **프로토콜**: HL7 v2 MLLP (`0x0B` 시작 + HL7 페이로드 + `0x1C 0x0D` 종료)
-- **검증**: 프레이밍 스머글링 차단, MSH 메시지 유형 화이트리스트(`ADT^A01`, `ORM^O01`, `ORU^R01`), `MSA|AA`/`MSA|AE` ACK 응답
+## Project Structure
 
-## 구성 파일
+- **Type**: Multi-entry-point (server + client) loopback TCP network service
+- **Protocol**: HL7 v2 MLLP (`0x0B` start + HL7 payload + `0x1C 0x0D` end)
+- **Validation**: Framing smuggling prevention, MSH message type allowlist (`ADT^A01`, `ORM^O01`, `ORU^R01`), and `MSA|AA`/`MSA|AE` ACK responses
 
-- `mllp_bridge.salproj` — 프로젝트 정의 및 요구사항 연결
-- `mllp_bridge.requirements.txt` — 요구사항 목록 (`REQ-MLLP-001`~`003`)
-- `mllp/frame.sal` — MLLP 인코더/디코더 및 내부 경계 바이트 스머글링 차단
-- `mllp/ack.sal` — HL7 MSH 검증 및 `MSA|AA`/`MSA|AE` 응답 생성
-- `mllp/transport.sal` — TCP 스트림 MLLP 송수신 및 포트 파서
-- `server.sal` — 루프백 TCP MLLP 서버 진입점
-- `client.sal` — 루프백 TCP MLLP 클라이언트 진입점
+## Files
 
-## 실행 및 검증
+- `mllp_bridge.salproj` — Project definition and requirement linkage
+- `mllp_bridge.requirements.txt` — Requirement list (`REQ-MLLP-001`–`003`)
+- `mllp/frame.sal` — MLLP encoder/decoder and interior framing-byte smuggling prevention
+- `mllp/ack.sal` — HL7 MSH validation and `MSA|AA`/`MSA|AE` response generation
+- `mllp/transport.sal` — TCP stream MLLP send/receive and port parser
+- `server.sal` — Loopback TCP MLLP server entry point
+- `client.sal` — Loopback TCP MLLP client entry point
+
+## Running and Verification
 
 ```sh
 # 1. 프로젝트 전체 검증 (정적 검사 + 요구사항 추적 + AST/MIR/네이티브 단위 테스트)

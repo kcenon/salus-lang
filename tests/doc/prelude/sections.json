@@ -37,7 +37,7 @@
   {
     "path": "docs/02-syntax.md",
     "line": 245,
-    "snippet_sha256": "88ba7eac9d96feeb481f98a0741edd3bd744e95ae4a5518e5f76d7044310b30a",
+    "snippet_sha256": "726ff2d08738dd8e806bc705d7fa68ab559dc924706de7fe2823927e15a6d12d",
     "parameters": "values: Vec<i32>, queue: Queue, instances: Vec<Instance>",
     "doc_modules": [
       {"module": "med.doc_pipeline", "source": "tests/doc/prelude/med/doc_pipeline.sal"}

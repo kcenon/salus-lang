@@ -181,6 +181,7 @@ void check_native_cell_support(const Statement& cell, const detail::Analysis& an
             builtin == Builtin::TextTrim || builtin == Builtin::TextContains ||
             builtin == Builtin::TextStartsWith || builtin == Builtin::TextEndsWith ||
             builtin == Builtin::TextReplace ||
+            builtin == Builtin::TextSlice ||
             builtin == Builtin::TextParseI32Ok || builtin == Builtin::TextParseI32 ||
             builtin == Builtin::TextParseI64Ok || builtin == Builtin::TextParseI64 ||
             builtin == Builtin::BoundedRangeFromStr ||
@@ -254,7 +255,7 @@ struct ActiveNativeCell {
 };
 
 bool changes_required_effects(const detail::Effects& effects, const PureFunctions& required) {
-    for (const auto* functions : {&effects.output, &effects.input, &effects.tasks, &effects.live_io, &effects.cell_writes})
+    for (const auto* functions : {&effects.output, &effects.input, &effects.tasks, &effects.live_io, &effects.cell_writes, &effects.ffi})
         for (const auto* fn : *functions)
             if (!fn->local && required.contains({fn->pos.file, fn->name})) return true;
     return false;

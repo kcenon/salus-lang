@@ -18,8 +18,25 @@ function activateNavigation(context) {
     if (document.validatePosition(at).isEqual(at)) return at;
   }
 
-  function start() {
+  async function start() {
     if (!vscode.workspace.isTrusted || client) return;
+    const lspMode = vscode.workspace.getConfiguration("salus").get("lsp.mode", "legacy");
+    if (lspMode === "native") {
+      const sampleDoc = vscode.workspace.textDocuments.find(d => d.languageId === "salus");
+      const executable = await resolveCompiler(sampleDoc, context);
+      if (executable) {
+        client = new LanguageClient(
+          "salusNavigation",
+          "Salus Language Server (native)",
+          { command: executable, args: ["lsp"] },
+          { documentSelector: selector }
+        );
+        starting = client.start().catch(() => {
+          vscode.window.showErrorMessage("Salus 네이티브 언어 서버(salus lsp)를 시작하지 못했습니다.");
+        });
+        return;
+      }
+    }
     const command = { module: context.asAbsolutePath("src/language-server.cjs"), transport: TransportKind.stdio };
     client = new LanguageClient("salusNavigation", "Salus Language Server", command, {
       documentSelector: selector,

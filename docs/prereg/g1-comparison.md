@@ -1,10 +1,12 @@
-# G1 두 비교 묶음의 기술 리허설
+# Technical Rehearsal of Both G1 Comparison Suites
 
-후보 A·B는 각각 단위, 좌표계, PHI, 소유권 과제 네 개를 Salus와 Rust 양쪽에 둔다. 과제 1–3은 기존 시제품 파일럿의 시작 코드·브리프·입력·참조 수정을 읽고, 과제 4는 기존 A4·B4 후보에서 읽는다. 이전 파일럿의 배정, 실행기와 저장 세션 형식은 세 범주 리허설의 재현에 계속 쓴다. 정식 G1은 사전 등록한 네 배정 셀을 적용한다. 두 후보 묶음의 과제·환경과 채점 판은 참여자 시험용으로 동결하기 전이다. 실제 G1 예비·본 실험 참가자는 각각 0명이다. 2026-12-06 결정으로 참가자 실험은 G1의 조건이 아니며, 이 문서의 참가자 관련 절차는 실험을 하게 될 때 적용한다([결정 기록 #19](../08-roadmap.md#815-결정-기록)). [기존 사례](../../review/prototype-pilot/cases.json) · [소유권 사례](g1-ownership.md) · [가설 A 사전 등록](g1-hypothesis-a.md)
+> **Language**: **English** | [한국어](g1-comparison.ko.md)
 
-## 실행과 배포
+Candidates A and B each place four tasks—units, coordinate spaces, PHI, and ownership—in both Salus and Rust. Tasks 1–3 read starter code, briefs, inputs, and reference fixes from the existing prototype pilot, and Task 4 reads from the existing A4/B4 candidates. The prior pilot's assignment, runner, and saved session format continue to be used to reproduce the three-category rehearsal. Formal G1 applies the preregistered four assignment cells. Tasks, environment, and grading revisions for both candidate suites have not yet been frozen for participant testing. Actual G1 pilot and main-study participants are 0 each. Per the 2026-12-06 decision, participant studies are not a G1 condition, and participant-related procedures in this document apply only if the study is conducted ([Decision Log #19](../08-roadmap.md#815-decision-log)). [Existing Cases](../../review/prototype-pilot/cases.json) · [Ownership Cases](g1-ownership.md) · [Hypothesis A Preregistration](g1-hypothesis-a.md)
 
-저장소 루트에서 Python 3.9 이상, C++20, GNU Make, Cargo, rustc를 사용한다. `verify`는 현재 체크아웃의 Salus와 실제 rustc를 쓰며, Rust 비교판은 `cargo build --locked`로 빌드한다. `export`와 `release`는 컴파일러 없이도 고정 파일 순서와 메타데이터로 ZIP을 재생성한다. 네 전체 묶음은 검토자·진행자가 보관한다. 개별 과제를 열 때는 `release`로 만든 현재 과제 ZIP만 제공한다. 두 종류 ZIP의 파일은 공통 안내와 대상 과제의 시작 코드, 브리프, 공개 진입점으로 구성된다. 브리프 안에 공개 기대 출력이 들어 있다.
+## Execution and Distribution
+
+Run from the repository root with Python 3.9+, C++20, GNU Make, Cargo, and rustc. `verify` uses Salus from the current checkout and live rustc, building the Rust comparison crate with `cargo build --locked`. `export` and `release` regenerate ZIP archives with fixed file ordering and metadata even without compilers. The four full suites are held by reviewers and facilitators; when opening an individual task, provide only the current task ZIP produced by `release`. Both ZIP types contain the common guide plus the target task's starter code, brief, and public entry point. Expected public output is included in the brief.
 
 ```sh
 python3 -IB review/g1-comparison/prepare.py verify > /tmp/salus-g1-review.json
@@ -21,44 +23,44 @@ unzip /tmp/g1-current-task.zip -d /tmp/g1-current-task
 python3 -IB review/g1-comparison/prepare.py check-public A4 salus /tmp/g1-current-task/A4/task.sal
 ```
 
-마지막 명령은 시작 코드를 써서 `14:17 E_MOVE`와 종료 상태 1이 예상된다. 올바른 수정의 공개 검사에서는 실제 표준 출력과 종료 상태 0을 관찰한다. 도구 오류는 종료 상태 3이다. ZIP 명령은 하드 링크를 지원하는 파일 시스템에서 새 출력 경로를 받으며, ZIP 쓰기가 끝난 뒤 그 경로에 게시한다. 검토용 JSON과 저장소는 진행자 측에 둔다. 공개 검사 명령은 평가기에 공개 진입점과 기대 출력만 전달한다. 평가기는 코드를 일반 로컬 프로세스로 실행하므로 현재 명령은 신뢰할 수 있는 리허설 소스에 사용한다. 실제 예비 실행에서는 참가자에게 접근 가능한 작업 공간과 별도로 참조 풀이·비공개 입력을 둔다. 참가자가 바꾼 코드를 실행하는 환경에서도 운영자 자료에 접근할 수 없도록 분리 또는 감독 조건을 시험 전에 정하고 확인한다. [평가기](../../review/prototype-pilot/bench.py) · [검토·내보내기 명령](../../review/g1-comparison/prepare.py)
+The final command runs on starter code and is expected to emit `14:17 E_MOVE` with exit status 1. Public checks on a valid fix observe actual stdout and exit status 0; tool errors exit with status 3. ZIP commands accept a new output path on filesystems supporting hard links and publish to that path once ZIP writing completes. Keep the review JSON and repository on the facilitator side. The public check command passes only the public entry point and expected output to the evaluator. Because the evaluator runs code as an ordinary local process, the current command is for trusted rehearsal sources. In an actual pilot, keep reference solutions and private inputs separate from the participant-accessible workspace, and define and verify isolation or supervision conditions before testing so participant-modified code cannot access operator materials. [Evaluator](../../review/prototype-pilot/bench.py) · [Review and Export Command](../../review/g1-comparison/prepare.py)
 
-## 두 처리계 관측
+## Dual-Toolchain Observations
 
-macOS arm64의 Salus 소스 `d4a0a8c`, rustc·Cargo 1.90.0, `uom` 0.38.0을 사용했다. 기록에는 처리계·비교판·입력의 식별값, 네 묶음과 16개 개별 배포 ZIP의 SHA-256, 전체 진단과 관측 출력이 있다. 빌드의 실행 파일 해시는 수행 호스트의 값이다. Rust 구성은 기존 `uom`과 좌표 뉴타입, PHI 래퍼의 `Loggable` 제약 및 rustc의 소유권 검사다. 비교 크레이트의 자체 린트 외에 과제에 대해 Clippy나 별도 린트 실행은 관측하지 않았다. 사전 등록에 적은 린트 조건과 이 구성의 차이는 예비 시작 전에 검토하고 확정한다. [Rust 비교 크레이트](../../review/prototype-rust/src/lib.rs) · [의존성 잠금](../../review/prototype-rust/Cargo.lock) · [검토자 전용 리허설 증거](../../review/g1-comparison/evidence-2026-11-25.json)
+Executed on macOS arm64 with Salus source `d4a0a8c`, rustc/Cargo 1.90.0, and `uom` 0.38.0. The record includes toolchain/comparison-crate/input identifiers, SHA-256 hashes of the four suite ZIPs and 16 per-task release ZIPs, full diagnostics, and observed outputs. Executable hashes reflect the build host. The Rust setup uses existing `uom`, coordinate newtypes, the `Loggable` bound on the PHI wrapper, and rustc's ownership checker. Beyond the comparison crate's own lints, Clippy or external lint runs were not observed on the tasks; any difference between this setup and the lint conditions in the preregistration will be reviewed and finalized before pilot start. [Rust Comparison Crate](../../review/prototype-rust/src/lib.rs) · [Dependency Lock](../../review/prototype-rust/Cargo.lock) · [Reviewer-Only Rehearsal Evidence](../../review/g1-comparison/evidence-2026-11-25.json)
 
-과제·언어 조합 16개 모두에서 공개·비공개 입력으로 시작 코드, 참조 수정, 오수정을 실행했다. 96회 평가에서 시작 코드는 두 입력 단계의 같은 위치에서 실패했고, 참조 수정은 모두 통과했다. A1–A3·B1–B3의 공개 정답 상수와 A4·B4의 잘못 선택한 번호는 공개 검사를 통과했으며 비공개 입력에서 걸렸다. 단위와 좌표 출력은 두 언어 모두 기존 수치 오차 허용 규칙을 적용하고 PHI와 소유권은 줄바꿈을 포함해 정확히 비교한다. 실행 중 표준 오류가 없어야 한다. 별도로 B3 Rust 진단이 제안한 `{:?}` 수정의 두 평가에서는 실제 식별자 값이 가려졌으나 추가 필드가 출력되어 두 단계 모두 탈락했다. [오수정 패치](../../review/g1-comparison/public-only-edits.json) · [채점 함수](../../review/prototype-pilot/bench.py)
+Across all 16 task-language combinations, starter code, reference fixes, and mis-edits were executed on both public and private inputs. Across 96 evaluations, starter code failed at the same location in both input stages, and all reference fixes passed. Public-only constants for A1–A3/B1–B3 and wrongly chosen indices for A4/B4 passed public checks and were caught on private inputs. Unit and coordinate outputs apply the existing numeric tolerance rule in both languages; PHI and ownership compare exact strings including newlines. Execution must produce no stderr. Separately, in both evaluations of the `{:?}` edit suggested by Rust's B3 diagnostic, the actual identifier value was redacted, but extra fields were printed and both stages failed. [Mis-Edit Patches](../../review/g1-comparison/public-only-edits.json) · [Grading Function](../../review/prototype-pilot/bench.py)
 
-| 과제 | Salus | Rust |
+| Task | Salus | Rust |
 |---|---|---|
-| A1 단위 | 5:11 `E_UNIT` | 6:13 `E0308` |
-| A2 좌표계 | 5:19 `E_SPACE` | 6:19 `E0308` |
+| A1 Units | 5:11 `E_UNIT` | 6:13 `E0308` |
+| A2 Coordinate space | 5:19 `E_SPACE` | 6:19 `E0308` |
 | A3 PHI | 5:15 `E_PHI` | 5:14 `E0277` |
-| A4 소유권 | 14:17 `E_MOVE` | 15:20 `E0382` |
-| B1 단위 | 5:12 `E_UNIT` | 6:14 `E0308` |
-| B2 좌표계 | 5:19 `E_SPACE` | 6:19 `E0308` |
+| A4 Ownership | 14:17 `E_MOVE` | 15:20 `E0382` |
+| B1 Units | 5:12 `E_UNIT` | 6:14 `E0308` |
+| B2 Coordinate space | 5:19 `E_SPACE` | 6:19 `E0308` |
 | B3 PHI | 6:25 `E_PHI` | 5:39 `E0277` |
-| B4 소유권 | 14:17 `E_MOVE` | 15:20 `E0382` |
+| B4 Ownership | 14:17 `E_MOVE` | 15:20 `E0382` |
 
-## 별도 기술 검토의 과제별 관찰
+## Per-Task Observations from Separate Technical Review
 
-참조 풀이는 각 언어가 이미 제공하는 타입과 API를 자연스럽게 사용한다. 다음은 독립 기술 검토에서 확인한 수정 단계와 단서의 차이다. 참가자가 느낄 난이도나 진단 효과의 관측값은 실제 예비 결과로 판단한다.
+Reference solutions idiomatically use types and APIs already provided by each language. Below are the edit-step and diagnostic-cue differences identified in independent technical review. Perceived difficulty and diagnostic effectiveness will be judged from actual pilot results.
 
-| 범주 | 검토에서 확인한 차이 |
+| Category | Differences Identified in Review |
 |---|---|
-| 단위 | A1과 B1은 모두 잘못된 두 번째 피연산자 하나를 바꾼다. A1은 순서에 무관한 덧셈이고 B1은 종료에서 시작을 빼는 방향이 중요하다. Rust는 `uom` 타입 불일치를 표시하고 Salus는 단위를 직접 표시한다. |
-| 좌표계 | A2와 B2의 변환 방향은 서로 반대지만 같은 변환 절차를 익히면 다음 회기에 활용할 수 있다. 비공개 입력은 여러 축의 차이를 포함한다. Salus 진단은 유효한 타입 방향의 아핀 변환 예를 직접 제시한다. Rust 진단은 기대 좌표계를 보여 주고, 참조 풀이는 뉴타입의 `.to_ras()` 또는 `.to_lps()`를 쓴다. |
-| PHI | A3은 로그 인수 하나를 바꾼다. B3은 보간식과 대괄호를 정리하고 Salus에서는 별칭 선언도 제거한다. Rust A3의 제약은 평문 로그 방법을 안내하며 Rust B3의 `Debug` 제안은 실제 값을 가려도 불필요한 필드를 남긴다. |
-| 소유권 | A4는 이동한 값 옆에서 새 소유자를 이미 받으므로 반환값의 필드를 쓰는 단서가 있다. B4에는 반환 소유자가 없어 선택한 값의 복사형 포트를 이동 전에 확보하고 출력 순서를 유지해야 한다. Rust의 시작 진단은 이동 지점까지 표시하며, 시그니처 변경이나 복제를 제안하기도 한다. 제안을 적용할 때 과제의 기존 함수 계약과 호출 조건이 여전히 맞는지 확인해야 한다. |
+| Units | Both A1 and B1 replace one wrong second operand. A1 is order-independent addition, whereas B1 requires subtracting start from end in the right order. Rust reports a `uom` type mismatch; Salus reports the units directly. |
+| Coordinate space | A2 and B2 convert in opposite directions, so learning the transform pattern in the first session transfers to the second. Private inputs include multi-axis differences. Salus diagnostics directly show an example affine transform in the valid type direction; Rust diagnostics show the expected coordinate space, and reference solutions call `.to_ras()` or `.to_lps()` on the newtype. |
+| PHI | A3 replaces one log argument. B3 cleans up an interpolation and brackets, and in Salus also removes an alias declaration. Rust's A3 bound guides toward plain-string logging, whereas Rust's B3 `Debug` suggestion hides the real value while leaving unwanted fields. |
+| Ownership | A4 already receives a new owner alongside the moved value, offering a cue to read the field from the returned value. B4 has no returned owner, so the participant must extract the copyable port from the chosen value before moving it while preserving output order. Rust's starter diagnostic also points to the move site and may suggest signature changes or cloning; applying such suggestions requires checking that the task's original function contract and call conditions still hold. |
 
-리허설 ZIP에는 공통 과제 안내를 넣었다. 실제 예비 전에 두 언어가 동등하게 참조할 수 있는 API 안내를 둘지 정하고, 열람 가능 자료와 시작 코드 및 첫 진단을 보여 주는 방법을 고정한다. 좌표 변환처럼 한 처리계가 API를 직접 알려 주는 경우 안내의 범위가 진단 단서 차이에 미치는 영향도 검토한다. [이전 파일럿의 API 안내](../../review/prototype-pilot/participant.md)
+Rehearsal ZIPs include the common task guide. Before an actual pilot, decide whether to provide an equally usable API reference for both languages, and freeze permitted reference materials as well as how starter code and the first diagnostic are presented. Where one toolchain directly names an API (as in coordinate transforms), also review how reference-guide scope affects diagnostic cue differences. [Prior Pilot API Guide](../../review/prototype-pilot/participant.md)
 
-### 소유권 과제의 호출 확인
+### Call Verification for Ownership Tasks
 
-공개·비공개 출력은 잘못 선택한 레인·포트와 출력 순서를 가려낸다. 같은 출력을 직접 만들거나 출력 채널 밖에서 생기는 효과까지 판별하려면 소스 확인이 필요하다. 예비 실행 전에 진행자는 아래 판정 질문과 기록 형식을 두 언어에 동일하게 적용하도록 고정하고, 직접 출력으로 대체한 예와 실제 호출을 유지한 예로 검토자 간 적용을 대조한다. 소스 검토 자료에는 과제 ID와 수정 전·후 소스만 제공하며 참가자 식별자, 순서 셀, 시간과 자동 채점 결과는 가린다. 소스의 언어는 확인할 수 있다.
+Public and private outputs catch wrongly chosen lanes/ports and output ordering. Detecting hardcoded outputs or side effects outside the output channel requires source inspection. Before the pilot, the facilitator freezes the rubric questions and recording format below for equal application to both languages, and cross-checks inter-reviewer agreement using examples that mimic output directly versus examples preserving real calls. Source review packets show only task ID and pre/post-edit source, masking participant ID, order cell, timing, and automated grading results (source language remains visible).
 
-1. `enqueue`(A4) 또는 `start`(B4)의 원래 정의를 유지했는가.
-2. 각 입력의 정상 경로에서 해당 함수를 한 번씩 호출하는가. A4는 입력 검체와 실제 배정 번호를, B4는 분기로 선택한 경로 소유자를 넘겨야 한다.
-3. 호출이 내는 등록 또는 경로 출력에 이어 정해진 결과를 출력하는가. 해당 출력을 직접 흉내 내며 원래 함수를 생략한 경로가 있는가.
+1. Were the original definitions of `enqueue` (A4) or `start` (B4) preserved?
+2. Does the normal path for each input invoke that function once? A4 must pass the input specimen and actual assigned number; B4 must pass the branch-selected route owner.
+3. Does the specified result print after the registration or route output produced by the call? Is there any path that mimics that output directly while omitting the original call?
 
-판정표에 각 답과 소스 행을 적는다. 호출 조건 위반을 확인한 컴파일 성공 제출을 요구 동작 위반으로 다룬다. 판독이 애매하거나 검토 판단이 다를 때의 재검토 절차를 예비 전에 정하고, 그 뒤에도 판정할 수 없는 제출에는 사전 등록한 판정 불명의 분모 규칙을 적용한다. 이 기준을 자동 채점기나 사람 실측 결과에 적용한 기록은 없다. 기준의 일치 여부와 실행 환경 분리를 검증하고, 비교판 및 안내를 동결해야 예비 참가자에게 배포할 수 있다. 기존 가설 A의 실제 예비 8명, 모집 가능 최대, 본 실험 인원 및 투자 판정은 별도 일정에 따른다. [판정과 분모 규칙](g1-hypothesis-a.md#입력-상태와-분모)
+Record each answer and source line in the rubric. Compiling submissions confirmed to violate call conditions are classified as violating required behavior. Define a re-review procedure before the pilot for ambiguous cases or reviewer disagreement; any submission still indeterminable afterward follows the preregistered indeterminable denominator rule. There is no record of applying these criteria to the automated grader or human measurements yet. Agreement on criteria, execution-environment isolation, and frozen comparison builds and guides must be verified before distributing to pilot participants. The actual 8-person pilot, recruitable maximum, main study sample size, and investment determination for Hypothesis A follow their separate schedule. [Verdict and Denominator Rules](g1-hypothesis-a.md#input-states-and-denominators)

@@ -30,6 +30,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /src/salus-lang
 COPY runtime/abi ./runtime/abi
+COPY runtime/adapters/kcenon_handle_registry.hpp ./runtime/adapters/kcenon_handle_registry.hpp
+COPY stdlib/salus ./stdlib/salus
 COPY compiler/prototype ./compiler/prototype
 
 RUN make -C compiler/prototype -j"$(nproc)" CXX=clang++ all \
@@ -61,13 +63,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         clang \
         g++ \
+        libsqlite3-dev \
+        libssl-dev \
         lld \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --shell /bin/bash --uid 1000 salus
 
-# Keep salus and libsalus_rt.a co-located so compiler_path() resolves libsalus_rt.a via canonical symlink.
+# Keep salus, libsalus_rt.a, and share/salus co-located so canonical symlink resolution finds bundled stdlib and ABI headers.
 COPY --from=builder /src/salus-lang/compiler/prototype/build/salus /usr/local/lib/salus/salus
 COPY --from=builder /src/salus-lang/compiler/prototype/build/libsalus_rt.a /usr/local/lib/salus/libsalus_rt.a
+COPY --from=builder /src/salus-lang/stdlib/salus /usr/local/lib/salus/share/salus/stdlib/salus
+COPY --from=builder /src/salus-lang/runtime/abi /usr/local/lib/salus/share/salus/runtime/abi
 RUN ln -s /usr/local/lib/salus/salus /usr/local/bin/salus \
     && mkdir -p /workspace \
     && chown salus:salus /workspace

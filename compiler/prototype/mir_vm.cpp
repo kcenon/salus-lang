@@ -58,7 +58,7 @@ struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
 using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t, std::uint32_t, std::int64_t>;
+                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
 
 // 불변 복사 배열이다. 반복 배열은 논리적 길이와 관계없이 물리적 요소를
 // 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
@@ -144,7 +144,7 @@ private:
 
     enum class FastOp : std::uint8_t {
         Fallback,
-        ConstI32, ConstU8, ConstU16, ConstU32, ConstI64, ConstF64, ConstBool, ConstString,
+        ConstI32, ConstU8, ConstU16, ConstU32, ConstU64, ConstI64, ConstF64, ConstBool, ConstString,
         CopyScalar,
         AddI32, SubI32, MulI32, DivI32, ModI32, NegI32,
         AddF64, SubF64, MulF64, DivF64, NegF64, ScaleMulF64,
@@ -209,6 +209,7 @@ private:
                     case Type::U8:  fi.op = FastOp::ConstU8;  break;
                     case Type::U16: fi.op = FastOp::ConstU16; break;
                     case Type::U32: fi.op = FastOp::ConstU32; break;
+                    case Type::U64: fi.op = FastOp::ConstU64; break;
                     case Type::I64: fi.op = FastOp::ConstI64; break;
                     default: break;
                     }
@@ -482,7 +483,7 @@ private:
         case Type::Phi:
         case Type::PatientId: return "<masked>";
         case Type::I32: case Type::I64:
-        case Type::U8: case Type::U16: case Type::U32:
+        case Type::U8: case Type::U16: case Type::U32: case Type::U64:
         case Type::Range:
         case Type::Bool:
         case Type::F64: case Type::F32:
@@ -769,6 +770,10 @@ private:
                     continue;
                 case FastOp::ConstU32:
                     slots[fi.dst].emplace<std::uint32_t>(static_cast<std::uint32_t>(fi.imm.i64));
+                    ++pc;
+                    continue;
+                case FastOp::ConstU64:
+                    slots[fi.dst].emplace<std::uint64_t>(static_cast<std::uint64_t>(fi.imm.i64));
                     ++pc;
                     continue;
                 case FastOp::ConstI64:
@@ -1108,13 +1113,67 @@ private:
         return static_cast<std::int32_t>(result);
     }
 
+    std::int64_t checked_i64(char op, std::int64_t left, std::int64_t right, Position pos) {
+        try {
+            return eval_i64(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
+                pos);
+            throw;
+        }
+    }
+
+    std::uint32_t checked_u32(char op, std::uint32_t left, std::uint32_t right, Position pos) {
+        try {
+            return eval_u32(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
+                pos);
+            throw;
+        }
+    }
+
+    std::uint64_t checked_u64(char op, std::uint64_t left, std::uint64_t right, Position pos) {
+        try {
+            return eval_u64(op, left, right, pos);
+        } catch (const Diagnostic& d) {
+            hit(d.message.find("division") != std::string::npos ? "panic.integer-div-zero" : "panic.integer-overflow",
+                pos);
+            throw;
+        }
+    }
+
+    Value checked_bit(std::string_view op, const Value& left, const Value& right, Position pos) {
+        try {
+            if (const auto* a = std::get_if<std::int32_t>(&left))
+                return eval_i32_bit(op, *a, as<std::int32_t>(right), pos);
+            if (const auto* a = std::get_if<std::int64_t>(&left))
+                return eval_i64_bit(op, *a, as<std::int64_t>(right), pos);
+            if (const auto* a = std::get_if<std::uint32_t>(&left))
+                return eval_u32_bit(op, *a, as<std::uint32_t>(right), pos);
+            if (const auto* a = std::get_if<std::uint64_t>(&left))
+                return eval_u64_bit(op, *a, as<std::uint64_t>(right), pos);
+        } catch (const Diagnostic&) {
+            hit("panic.integer-overflow", pos);
+            throw;
+        }
+        throw std::logic_error("mir::run: bitwise op requires i32, i64, u32, or u64 operands");
+    }
+
     Value unary(const Instruction& inst, const Value& operand) {
         if (inst.text == "!") {
             return !as<bool>(operand);
         }
+        if (inst.text == "~") {
+            if (const auto* i = std::get_if<std::int32_t>(&operand)) return ~*i;
+            if (const auto* i64 = std::get_if<std::int64_t>(&operand)) return ~*i64;
+            if (const auto* u = std::get_if<std::uint32_t>(&operand)) return ~*u;
+            if (const auto* u64 = std::get_if<std::uint64_t>(&operand)) return ~*u64;
+            throw std::logic_error("mir::run: unary ~ on unsupported operand");
+        }
         if (inst.text == "+") {
-            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<double>(operand) ||
-                std::holds_alternative<float>(operand)) {
+            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<std::int64_t>(operand) ||
+                std::holds_alternative<double>(operand) || std::holds_alternative<float>(operand)) {
                 return operand;
             }
             throw std::logic_error("mir::run: unary + on non-numeric operand");
@@ -1122,6 +1181,9 @@ private:
         if (inst.text == "-") {
             if (const auto* i = std::get_if<std::int32_t>(&operand)) {
                 return checked_i32('-', 0, *i, inst.pos);
+            }
+            if (const auto* i64 = std::get_if<std::int64_t>(&operand)) {
+                return checked_i64('-', 0, *i64, inst.pos);
             }
             if (const auto* f32 = std::get_if<float>(&operand)) return -*f32;
             return -as<double>(operand);
@@ -1131,6 +1193,7 @@ private:
 
     static std::int64_t integer_value(const Value& value) {
         if (const auto* wide = std::get_if<std::int64_t>(&value)) return *wide;
+        if (const auto* u64 = std::get_if<std::uint64_t>(&value)) return static_cast<std::int64_t>(*u64);
         if (const auto* small = std::get_if<std::uint8_t>(&value)) return *small;
         if (const auto* large = std::get_if<std::uint16_t>(&value)) return *large;
         if (const auto* word = std::get_if<std::uint32_t>(&value)) return *word;
@@ -1139,6 +1202,7 @@ private:
 
     static Value integer_slot(Type type, std::int64_t value) {
         if (type == Type::I64) return value;
+        if (type == Type::U64) return static_cast<std::uint64_t>(value);
         if (type == Type::U8) return static_cast<std::uint8_t>(value);
         if (type == Type::U16) return static_cast<std::uint16_t>(value);
         if (type == Type::U32) return static_cast<std::uint32_t>(value);
@@ -1177,8 +1241,17 @@ private:
             if (const auto* a = std::get_if<std::int32_t>(&left)) {
                 return checked_i32(c, *a, as<std::int32_t>(right), inst.pos);
             }
-            // 검사기는 `%`를 i32에만 허용한다. 실수 나머지는 잘못된 MIR이다.
-            if (c == '%') throw std::logic_error("mir::run: `%` requires i32 operands");
+            if (const auto* a = std::get_if<std::int64_t>(&left)) {
+                return checked_i64(c, *a, as<std::int64_t>(right), inst.pos);
+            }
+            if (const auto* a = std::get_if<std::uint32_t>(&left)) {
+                return checked_u32(c, *a, as<std::uint32_t>(right), inst.pos);
+            }
+            if (const auto* a = std::get_if<std::uint64_t>(&left)) {
+                return checked_u64(c, *a, as<std::uint64_t>(right), inst.pos);
+            }
+            // 검사기는 `%`를 정수(i32/i64/u32)에만 허용한다. 실수 나머지는 잘못된 MIR이다.
+            if (c == '%') throw std::logic_error("mir::run: `%` requires integer operands");
             if (const auto* a = std::get_if<float>(&left)) {
                 const auto b = as<float>(right);
                 if (c == '/' && b == 0.0f) fail("division", inst.pos, "division by zero");
@@ -1205,6 +1278,9 @@ private:
                 fail("overflow", inst.pos, "numeric overflow: the result of `" + op + "` is not a finite f64");
             }
             return r;
+        }
+        if (is_bitwise_op(op)) {
+            return checked_bit(op, left, right, inst.pos);
         }
         if (!salus::is_comparison(op)) {
             throw std::logic_error("mir::run: unsupported binary operator " + op);
@@ -1233,6 +1309,7 @@ private:
             if (!unit.empty()) { text += ' '; text += unit; }
             return;
         case Type::U8: case Type::U16: case Type::U32: text += std::to_string(integer_value(value)); return;
+        case Type::U64: text += std::to_string(as<std::uint64_t>(value)); return;
         case Type::Range: text += as<I32Range>(value).text(); return;
         case Type::Bool: text += as<bool>(value) ? "true" : "false"; return;
         case Type::Text: text += as<std::string>(value); return;
@@ -2045,6 +2122,22 @@ void Machine::step() {
         store(frame, inst.dst, salus::text_replace(as<std::string>(arg(frame, inst, 0)),
                                                    as<std::string>(arg(frame, inst, 1)),
                                                    as<std::string>(arg(frame, inst, 2))));
+        break;
+    }
+    case Op::TextByteAt: {
+        store(frame, inst.dst, salus::text_byte_at(as<std::string>(arg(frame, inst, 0)),
+                                                   as<std::int32_t>(arg(frame, inst, 1))));
+        break;
+    }
+    case Op::TextSlice: {
+        store(frame, inst.dst, salus::text_slice(as<std::string>(arg(frame, inst, 0)),
+                                                 as<std::int32_t>(arg(frame, inst, 1)),
+                                                 as<std::int32_t>(arg(frame, inst, 2))));
+        break;
+    }
+    case Op::TextIndexOf: {
+        store(frame, inst.dst, salus::text_index_of(as<std::string>(arg(frame, inst, 0)),
+                                                    as<std::string>(arg(frame, inst, 1))));
         break;
     }
     case Op::CodeValid:

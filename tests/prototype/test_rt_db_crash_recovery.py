@@ -115,6 +115,14 @@ export fn main() -> i32 {
     if db::journal_state(h, "msg-rolled-back") != db::journal_missing() { return 46; }
 
     if db::close(h) != 0 { return 47; }
+    // Generational handle ABA guard: reopening reuses slot with a new generation;
+    // the closed handle `h` must remain invalid.
+    let h2: i32 = db::open_wal(db_path);
+    if h2 < 1 || h2 == h { return 48; }
+    if db::count(h) >= 0 { return 49; }
+    if db::close(h) >= 0 { return 50; }
+    if db::close(h2) != 0 { return 51; }
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -168,6 +176,9 @@ class TestRtDbCrashRecovery(unittest.TestCase):
 
             rec = subprocess.run([str(recover_bin), str(db_path)], capture_output=True, text=True, timeout=15)
             self.assertEqual(rec.returncode, 0, f"recovery failed rc={rec.returncode}: {rec.stderr}")
+            self.assertIn("SALUS_TEST_OK", rec.stdout, f"recovery assertions failed:\n{rec.stdout}\n{rec.stderr}")
+            if os.name == "posix":
+                self.assertEqual(db_path.stat().st_mode & 0o777, 0o600, "SQLite DB file must be 0600")
 
     def test_kcenon_database_adapter_guarded_syntax(self):
         cxx = find_cxx()

@@ -127,6 +127,13 @@ Fd configure(Fd fd) {
     if (fd.get() < 0) throw Error("cannot create a loopback TCP socket");
     if (::fcntl(fd.get(), F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(fd.get(), F_SETFL, O_NONBLOCK) < 0)
         throw Error("cannot configure the loopback TCP socket");
+#ifdef SIGPIPE
+    static const bool sigpipe_ignored = []() {
+        std::signal(SIGPIPE, SIG_IGN);
+        return true;
+    }();
+    (void)sigpipe_ignored;
+#endif
 #ifdef SO_NOSIGPIPE
     const int enabled = 1;
     if (::setsockopt(fd.get(), SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) < 0)
@@ -912,12 +919,24 @@ const Value* lookup_path(const Value& root, std::string_view path) {
     if (path.empty()) return nullptr;
     const Value* cur = &root;
     while (!path.empty()) {
-        if (cur->type != Value::Type::Object) return nullptr;
         const auto dot = path.find('.');
         const auto seg = dot == std::string_view::npos ? path : path.substr(0, dot);
-        const auto it = cur->obj.find(std::string(seg));
-        if (it == cur->obj.end()) return nullptr;
-        cur = &it->second;
+        if (cur->type == Value::Type::Object) {
+            const auto it = cur->obj.find(std::string(seg));
+            if (it == cur->obj.end()) return nullptr;
+            cur = &it->second;
+        } else if (cur->type == Value::Type::Array) {
+            if (seg.empty()) return nullptr;
+            std::size_t idx = 0;
+            for (const char ch : seg) {
+                if (ch < '0' || ch > '9') return nullptr;
+                idx = idx * 10 + static_cast<std::size_t>(ch - '0');
+                if (idx >= cur->arr.size()) return nullptr;
+            }
+            cur = &cur->arr[idx];
+        } else {
+            return nullptr;
+        }
         if (dot == std::string_view::npos) break;
         path.remove_prefix(dot + 1);
     }
@@ -1111,6 +1130,20 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
     }
     case Op::JsonEscape:
         return {0, {}, json_impl::escape_string(text)};
+    case Op::JsonIsStr: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) return {0, {}};
+        const auto* node = json_impl::lookup_path(root, extra);
+        return {(node && node->type == json_impl::Value::Type::String) ? 1 : 0, {}};
+    }
+    case Op::JsonIsI64: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) return {0, {}};
+        const auto* node = json_impl::lookup_path(root, extra);
+        return {(node && node->type == json_impl::Value::Type::Int) ? 1 : 0, {}};
+    }
 #ifndef _WIN32
     case Op::Listen: return {0, listen(ints[0])};
     case Op::ListenAddr: return {0, listen_addr(text, ints[1])};

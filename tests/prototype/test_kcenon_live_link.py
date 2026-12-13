@@ -1,0 +1,905 @@
+#!/usr/bin/env python3
+"""Live-linked kcenon static library integration tests for Salus native binaries.
+
+Manifest/resolver tests always run (zero external dependencies).
+Live static-link tests run whenever built kcenon archives are present under
+.salus-build/kcenon-build or when SALUS_TEST_KCENON_LIVE=1 is set.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARY = ROOT / "compiler/prototype/build/salus"
+DEPS_TOOL = ROOT / "tools/kcenon_deps.py"
+KCENON_BUILD_DIR = ROOT / (
+    ".salus-build/kcenon-build-asan"
+    if os.environ.get("SALUS_TEST_SANITIZERS", "").strip() == "1"
+    else ".salus-build/kcenon-build"
+)
+SANITIZERS_ENABLED = os.environ.get("SALUS_TEST_SANITIZERS", "").strip() == "1"
+
+
+def live_link_enabled(archive_name):
+    if archive_name == "libsalus_rt_kcenon_net.a" and os.environ.get("SALUS_TEST_KCENON_SKIP_NETWORK", "").strip() == "1":
+        return False
+    if os.environ.get("SALUS_TEST_KCENON_LIVE", "").strip() == "1":
+        return True
+    return (KCENON_BUILD_DIR / archive_name).is_file()
+
+
+def _deps_build_cmd(adapter_name):
+    cmd = [sys.executable, "-B", str(DEPS_TOOL), "--build", "--adapter", adapter_name]
+    if SANITIZERS_ENABLED:
+        cmd.extend(["--sanitizers", "--build-dir", str(KCENON_BUILD_DIR)])
+    return cmd
+
+
+def _run_env():
+    env = os.environ.copy()
+    if SANITIZERS_ENABLED:
+        env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=1"
+        env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
+    return env
+
+
+SALUS_KCENON_POOL_PROGRAM = """
+module kcenon_pool_live;
+import salus.pool;
+
+export fn main() -> i32 {
+    let backend: str = pool::backend_name();
+    if backend != "kcenon::thread" {
+        return 10;
+    }
+
+    let bad0: i32 = pool::create(0);
+    if bad0 != -1 {
+        return 11;
+    }
+
+    let h: i32 = pool::create(4);
+    if h < 1 {
+        return 12;
+    }
+
+    let r1: i32 = pool::run_i32(h, pool::prio_high(), 42, 64);
+    let r2: i32 = pool::run_i32(h, pool::prio_normal(), 42, 64);
+    let r3: i32 = pool::run_i32(h, pool::prio_low(), 99, 32);
+    if r1 <= 0 || r1 != r2 || r3 <= 0 || r1 == r3 {
+        return 13;
+    }
+
+    let c: i64 = pool::claims(h);
+    if c < 3 {
+        return 14;
+    }
+
+    let peak: i32 = pool::peak_active(h);
+    if peak < 1 {
+        return 15;
+    }
+
+    let rc_cancel: i32 = pool::cancel_pending(h);
+    if rc_cancel != 0 {
+        return 16;
+    }
+
+    let after_close: i32 = pool::run_i32(h, pool::prio_normal(), 1, 1);
+    if after_close != -3 {
+        return 17;
+    }
+
+    let rc_destroy: i32 = pool::destroy(h);
+    if rc_destroy != 0 {
+        return 18;
+    }
+
+    let double_destroy: i32 = pool::destroy(h);
+    if double_destroy != -5 {
+        return 19;
+    }
+
+    // L-b generational ABA check for pool registry
+    let h2: i32 = pool::create(2);
+    if h2 < 1 || h2 == h {
+        return 20;
+    }
+    if pool::run_i32(h, pool::prio_normal(), 1, 1) != -5 {
+        return 21;
+    }
+    if pool::destroy(h) != -5 {
+        return 22;
+    }
+    if pool::destroy(h2) != 0 {
+        return 23;
+    }
+
+    io::println("SALUS_TEST_OK");
+    return 0;
+}
+"""
+
+SALUS_KCENON_CONTAINER_PROGRAM = """
+module kcenon_container_live;
+import salus.framing;
+
+export fn main() -> i32 {
+    let backend: str = framing::backend_name();
+    if backend != "kcenon::container" {
+        return 10;
+    }
+
+    let h: i32 = framing::new_buf(128);
+    if h < 1 {
+        return 11;
+    }
+
+    let mllp_len: i32 = framing::mllp_encode(h, "MSH|^~\\\\&|HIS|HOSP|GW|HOSP|2026||ADT^A01|1|P|2.5");
+    if mllp_len < 10 {
+        return 12;
+    }
+    if framing::mllp_validate(h) != 0 {
+        return 13;
+    }
+    let decoded: str = framing::mllp_decode(h);
+    if decoded != "MSH|^~\\\\&|HIS|HOSP|GW|HOSP|2026||ADT^A01|1|P|2.5" {
+        return 14;
+    }
+
+    if framing::truncate(h, mllp_len - 1) != 0 {
+        return 15;
+    }
+    if framing::mllp_validate(h) != -3 {
+        return 16;
+    }
+
+    let pdu_len: i32 = framing::dicom_pdu_encode(h, framing::pdu_p_data_tf(), "DIMSE-C-STORE");
+    if pdu_len != 19 {
+        return 17;
+    }
+    if framing::dicom_pdu_type(h) != framing::pdu_p_data_tf() {
+        return 18;
+    }
+    if framing::dicom_pdu_payload_len(h) != 13 {
+        return 19;
+    }
+    if framing::dicom_pdu_payload_str(h) != "DIMSE-C-STORE" {
+        return 20;
+    }
+
+    let bad_type: i32 = framing::dicom_pdu_encode(h, 99, "bad");
+    if bad_type != -1 {
+        return 21;
+    }
+
+    let tiny: i32 = framing::new_buf(4);
+    if tiny < 1 {
+        return 22;
+    }
+    if framing::mllp_encode(tiny, "TOO_LONG") != -2 {
+        return 23;
+    }
+    if framing::free_buf(tiny) != 0 {
+        return 24;
+    }
+    if framing::free_buf(h) != 0 {
+        return 25;
+    }
+    if framing::free_buf(h) != -6 {
+        return 26;
+    }
+
+    // L-b generational ABA check for container registry
+    let h2: i32 = framing::new_buf(64);
+    if h2 < 1 || h2 == h || h2 == tiny {
+        return 27;
+    }
+    if framing::mllp_validate(h) != -6 {
+        return 28;
+    }
+    if framing::free_buf(h) != -6 {
+        return 29;
+    }
+    if framing::free_buf(h2) != 0 {
+        return 30;
+    }
+
+    io::println("SALUS_TEST_OK");
+    return 0;
+}
+"""
+
+SALUS_KCENON_OBS_PROGRAM = """
+module kcenon_obs_live;
+import salus.audit;
+import salus.log as opslog;
+import salus.env;
+
+export fn main() -> i32 {
+    let backend: str = audit::backend_name();
+    if backend != "kcenon::logger+monitoring" {
+        return 10;
+    }
+
+    let audit_path: str = env::arg(0);
+    let log_path: str = env::arg(1);
+
+    let ah: i32 = audit::open(audit_path);
+    if ah < 1 {
+        return 11;
+    }
+
+    let collide: i32 = opslog::open(audit_path);
+    if collide != -3 {
+        return 12;
+    }
+
+    let lh: i32 = opslog::open(log_path);
+    if lh < 1 {
+        return 13;
+    }
+
+    if audit::append(ah, "dr_kim", "READ_STUDY", "STUDY-1001", 1700000001) != 0 {
+        return 14;
+    }
+    if audit::append(ah, "dr_kim", "EXPORT_DICOM", "STUDY-1001", 1700000002) != 0 {
+        return 15;
+    }
+    if audit::verify_chain(audit_path) != 0 {
+        return 16;
+    }
+
+    if opslog::write(lh, opslog::level_info(), "gw", "req PHI:Kim ssn=123-45-6789 rrn=900101-1234567 Bearer secret-jwt-xyz") != 0 {
+        return 17;
+    }
+    if opslog::redaction_count(lh) < 4 {
+        return 18;
+    }
+
+    if opslog::counter_inc("fhir_requests_total", 3) != 0 {
+        return 19;
+    }
+    if opslog::counter_inc("fhir_requests_total", 2) != 0 {
+        return 20;
+    }
+    if opslog::counter_get("fhir_requests_total") != 5 {
+        return 21;
+    }
+
+    if opslog::hist_observe_ms("dicom_store_ms", 12) != 0 {
+        return 22;
+    }
+    if opslog::hist_observe_ms("dicom_store_ms", 45) != 0 {
+        return 23;
+    }
+    if opslog::hist_count("dicom_store_ms") != 2 {
+        return 24;
+    }
+    if opslog::hist_max_ms("dicom_store_ms") != 45 {
+        return 25;
+    }
+
+    if audit::close(ah) != 0 {
+        return 26;
+    }
+    if opslog::close(lh) != 0 {
+        return 27;
+    }
+
+    // L-b generational ABA checks for both audit and log registries
+    let ah2: i32 = audit::open(audit_path);
+    let lh2: i32 = opslog::open(log_path);
+    if ah2 < 1 || ah2 == ah || lh2 < 1 || lh2 == lh {
+        return 28;
+    }
+    if audit::append(ah, "stale", "ACT", "OBJ", 1700000003) >= 0 {
+        return 29;
+    }
+    if opslog::write(lh, opslog::level_info(), "gw", "stale") >= 0 {
+        return 30;
+    }
+    if audit::close(ah2) != 0 || opslog::close(lh2) != 0 {
+        return 31;
+    }
+    io::println("SALUS_TEST_OK");
+    return 0;
+}
+"""
+
+SALUS_KCENON_DB_PROGRAM = """
+module kcenon_db_live;
+import salus.db;
+import salus.env;
+
+export fn main() -> i32 {
+    let backend: str = db::backend_name();
+    if backend != "kcenon::database" {
+        return 10;
+    }
+
+    let db_path: str = env::arg(0);
+    let h: i32 = db::open_wal(db_path);
+    if h < 1 {
+        return 11;
+    }
+
+    if db::put(h, "patient:1001", "Kim", 1700000100) != 0 {
+        return 12;
+    }
+    if db::get(h, "patient:1001") != "Kim" {
+        return 13;
+    }
+    if db::count(h) != 1 {
+        return 14;
+    }
+
+    if db::begin(h) != 0 {
+        return 15;
+    }
+    if db::journal_append(h, "evt-commit-1", "ADT^A01", 1700000101) != 1 {
+        return 16;
+    }
+    if db::journal_append(h, "evt-commit-1", "ADT^A01-dup", 1700000102) != 0 {
+        return 17;
+    }
+    if db::commit(h) != 0 {
+        return 18;
+    }
+
+    if db::begin(h) != 0 {
+        return 19;
+    }
+    if db::journal_append(h, "evt-rollback-1", "ADT^A08", 1700000103) != 1 {
+        return 20;
+    }
+    if db::rollback(h) != 0 {
+        return 21;
+    }
+
+    if db::journal_state(h, "evt-commit-1") != db::journal_pending() {
+        return 22;
+    }
+    if db::journal_state(h, "evt-rollback-1") != db::journal_missing() {
+        return 23;
+    }
+    if db::journal_pending_count(h) != 1 {
+        return 24;
+    }
+    if db::journal_mark_done(h, "evt-commit-1") != 0 {
+        return 25;
+    }
+    if db::journal_state(h, "evt-commit-1") != db::journal_done() {
+        return 26;
+    }
+    if db::journal_done_count(h) != 1 {
+        return 27;
+    }
+    if db::close(h) != 0 {
+        return 28;
+    }
+
+    // L-b generational ABA + multi-handle (8 concurrent) checks for database registry
+    let h2: i32 = db::open_wal(db_path);
+    if h2 < 1 || h2 == h {
+        return 29;
+    }
+    if db::put(h, "stale", "val", 1700000200) >= 0 {
+        return 30;
+    }
+    let d1: i32 = db::open_wal(db_path);
+    let d2: i32 = db::open_wal(db_path);
+    let d3: i32 = db::open_wal(db_path);
+    let d4: i32 = db::open_wal(db_path);
+    let d5: i32 = db::open_wal(db_path);
+    let d6: i32 = db::open_wal(db_path);
+    let d7: i32 = db::open_wal(db_path);
+    if d1 < 1 || d2 < 1 || d3 < 1 || d4 < 1 || d5 < 1 || d6 < 1 || d7 < 1 {
+        return 31;
+    }
+    if db::get(d7, "patient:1001") != "Kim" {
+        return 32;
+    }
+    if db::close(d1) != 0 || db::close(d2) != 0 || db::close(d3) != 0 || db::close(d4) != 0 {
+        return 33;
+    }
+    if db::close(d5) != 0 || db::close(d6) != 0 || db::close(d7) != 0 || db::close(h2) != 0 {
+        return 34;
+    }
+    io::println("SALUS_TEST_OK");
+    return 0;
+}
+"""
+
+SALUS_KCENON_NET_PROGRAM = """
+module kcenon_net_live;
+import salus.tls;
+import salus.http;
+import salus.json;
+
+export fn main() -> i32 {
+    let backend: str = tls::backend_name();
+    if backend != "kcenon::network" {
+        return 10;
+    }
+
+    let port: i32 = __PORT__;
+
+    let bad_to: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "", "", 0);
+    if bad_to != -1 {
+        return 11;
+    }
+
+    let rh: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "application/fhir+json", "", 5000);
+    if rh < 1 {
+        return 12;
+    }
+    let st: i32 = http::response_status(rh);
+    if st != 200 {
+        return 13;
+    }
+    let body: str = http::response_body(rh);
+    if !json::is_valid(body) {
+        return 14;
+    }
+    if http::response_close(rh) != 0 {
+        return 15;
+    }
+
+    // L-b generational ABA check for HTTP response registry & stale TLS handle check
+    let rh2: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "application/fhir+json", "", 5000);
+    if rh2 < 1 || rh2 == rh {
+        return 16;
+    }
+    if http::response_status(rh) >= 0 || http::response_close(rh) >= 0 {
+        return 17;
+    }
+    if http::response_close(rh2) != 0 {
+        return 18;
+    }
+    if tls::close(1) >= 0 {
+        return 19;
+    }
+    io::println("SALUS_TEST_OK");
+    return 0;
+}
+"""
+
+SALUS_KCENON_PACS_PROGRAM = """
+module kcenon_pacs_live;
+import salus.dicom;
+import salus.env;
+
+export fn main() -> i32 {
+    let backend: str = dicom::backend_name();
+    if backend != "kcenon::pacs+pacs_bridge" {
+        return 10;
+    }
+
+    let out_path: str = env::arg(0);
+    let ds: i32 = dicom::new_dataset();
+    if ds < 1 {
+        return 11;
+    }
+
+    let orm: str = "MSH|^~\\\\&|HIS|HOSP|PACS|HOSP|2026||ORM^O01|1|P|2.5\\nPID|1||MRN-8801||Hong^Gildong\\nOBR|1|ORD-1|ACC-9901|CT_CHEST||||||||||||||||||||CT";
+    if dicom::bridge_hl7_orm_to_mwl(orm, ds) != 0 {
+        return 12;
+    }
+    if dicom::get_tag(ds, "00100020") != "MRN-8801" {
+        return 13;
+    }
+    if dicom::get_tag(ds, "00080050") != "ACC-9901" {
+        return 14;
+    }
+    if dicom::get_tag(ds, "00080060") != "CT" {
+        return 15;
+    }
+
+    if dicom::write_part10(ds, out_path) != 0 {
+        return 16;
+    }
+
+    let loaded: i32 = dicom::read_part10(out_path);
+    if loaded < 1 {
+        return 17;
+    }
+    if dicom::get_tag(loaded, "00100020") != "MRN-8801" {
+        return 18;
+    }
+    if dicom::get_tag(loaded, "00100010") != "Hong^Gildong" {
+        return 19;
+    }
+
+    if dicom::set_tag(loaded, "0020000D", "UI", "1.2.840.10008.99.8801") != 0 {
+        return 27;
+    }
+    if dicom::deidentify_ps315(loaded) != 0 {
+        return 20;
+    }
+    if dicom::get_tag(loaded, "00100010") != "ANONYMIZED" {
+        return 21;
+    }
+    if dicom::get_tag(loaded, "00120062") != "YES" {
+        return 22;
+    }
+    let remapped_study: str = dicom::get_tag(loaded, "0020000D");
+    if remapped_study == "" || remapped_study == "1.2.840.10008.99.8801" {
+        return 28;
+    }
+    let burn_ds: i32 = dicom::new_dataset();
+    if burn_ds < 1 {
+        return 29;
+    }
+    if dicom::set_tag(burn_ds, "00280301", "CS", "YES") != 0 {
+        return 30;
+    }
+    if dicom::deidentify_ps315(burn_ds) == 0 {
+        return 31;
+    }
+    let _fb: i32 = dicom::free_dataset(burn_ds);
+
+    if dicom::free_dataset(loaded) != 0 {
+        return 23;
+    }
+    // M-2 generational ABA check: newly allocated dataset must not alias freed handle
+    let aba_ds: i32 = dicom::new_dataset();
+    if aba_ds < 1 || aba_ds == loaded {
+        return 32;
+    }
+    if dicom::set_tag(loaded, "00100020", "LO", "STALE") != -6 {
+        return 33;
+    }
+    let xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M9|P|2.5\\rPID|1||P9||DOE^JOHN^Q^JR^DR^MD^L\\rOBR|1||ACC-9|CT";
+    if dicom::bridge_hl7_orm_to_mwl(xpn_orm, aba_ds) != 0 {
+        return 34;
+    }
+    if dicom::get_tag(aba_ds, "00100010") != "DOE^JOHN^Q^DR^JR" {
+        return 35;
+    }
+    // L-1 fail-closed checks: escaped separator (\\S\\), PN group separator '=',
+    // and literal '^' inside an XPN component under custom MSH-2 ('!') must all be rejected.
+    let esc_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M10|P|2.5\\rPID|1||P10||DOE\\\\S\\\\X^JOHN^Q^JR^DR\\rOBR|1||ACC-10|CT";
+    if dicom::bridge_hl7_orm_to_mwl(esc_xpn_orm, aba_ds) == 0 {
+        return 41;
+    }
+    let eq_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M11|P|2.5\\rPID|1||P11||DOE=X^JOHN\\rOBR|1||ACC-11|CT";
+    if dicom::bridge_hl7_orm_to_mwl(eq_xpn_orm, aba_ds) == 0 {
+        return 45;
+    }
+    let custom_sep_caret_orm: str = "MSH|!~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM!O01|M12|P|2.5\\rPID|1||P12||DOE^X!JOHN\\rOBR|1||ACC-12|CT";
+    if dicom::bridge_hl7_orm_to_mwl(custom_sep_caret_orm, aba_ds) == 0 {
+        return 46;
+    }
+    if dicom::free_dataset(aba_ds) != 0 {
+        return 36;
+    }
+    // H-1 regression check: open 8+ concurrent datasets to exercise slots >= 2
+    let m0: i32 = dicom::new_dataset();
+    let m1: i32 = dicom::new_dataset();
+    let m2: i32 = dicom::new_dataset();
+    let m3: i32 = dicom::new_dataset();
+    let m4: i32 = dicom::new_dataset();
+    let m5: i32 = dicom::new_dataset();
+    let m6: i32 = dicom::new_dataset();
+    let m7: i32 = dicom::new_dataset();
+    if m0 < 1 || m1 < 1 || m2 < 1 || m3 < 1 || m4 < 1 || m5 < 1 || m6 < 1 || m7 < 1 {
+        return 37;
+    }
+    if dicom::set_tag(m7, "00100020", "LO", "SLOT7") != 0 || dicom::get_tag(m7, "00100020") != "SLOT7" {
+        return 38;
+    }
+    if dicom::free_dataset(m0) != 0 || dicom::free_dataset(m1) != 0 || dicom::free_dataset(m2) != 0 || dicom::free_dataset(m3) != 0 {
+        return 39;
+    }
+    if dicom::free_dataset(m4) != 0 || dicom::free_dataset(m5) != 0 || dicom::free_dataset(m6) != 0 || dicom::free_dataset(m7) != 0 {
+        return 40;
+    }
+    if dicom::free_dataset(ds) != 0 {
+        return 24;
+    }
+
+    // Live DIMSE C-ECHO SCP + SCU verification via pacs_system
+    let srv: i32 = dicom::echo_scp_start("SALUS_SCP", 11182);
+    if srv < 1 {
+        return 25;
+    }
+    let echo_rc: i32 = dicom::c_echo("127.0.0.1", 11182, "SALUS_SCU", "SALUS_SCP", 5000);
+    let stop_rc: i32 = dicom::echo_scp_stop(srv);
+    if echo_rc != 0 {
+        return 26;
+    }
+    if stop_rc != 0 {
+        return 27;
+    }
+    // L-b generational ABA check for DIMSE SCP server registry
+    let srv2: i32 = dicom::echo_scp_start("SALUS_SCP", 11183);
+    if srv2 < 1 || srv2 == srv {
+        return 42;
+    }
+    if dicom::echo_scp_stop(srv) >= 0 {
+        return 43;
+    }
+    if dicom::echo_scp_stop(srv2) != 0 {
+        return 44;
+    }
+    io::println("SALUS_TEST_OK");
+    return 0;
+}
+"""
+
+
+class KcenonLiveLinkTests(unittest.TestCase):
+    def test_manifest_tracks_pacs_bridge_and_develop_default(self):
+        res = subprocess.run(
+            [sys.executable, "-B", str(DEPS_TOOL)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = json.loads(res.stdout)
+        self.assertEqual(data["default_ref"], "develop")
+        self.assertEqual(data["release_ref"], "main")
+        repos = data["repositories"]
+        self.assertIn("common_system", repos)
+        self.assertIn("thread_system", repos)
+        self.assertIn("pacs_bridge", repos)
+        self.assertNotIn("dicom_bridge", repos)
+        self.assertEqual(repos["pacs_bridge"]["repo"], "https://github.com/kcenon/pacs_bridge.git")
+        self.assertEqual(repos["pacs_bridge"]["fallback_ref"], "main")
+
+        rel = subprocess.run(
+            [sys.executable, "-B", str(DEPS_TOOL), "--release"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        rel_data = json.loads(rel.stdout)
+        for name, info in rel_data["repositories"].items():
+            self.assertEqual(info["effective_ref"], "main", f"{name} should switch to main on --release")
+
+    def test_kcenon_thread_pool_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_pool.a"):
+            self.skipTest("kcenon pool static library not built (run tools/kcenon_deps.py --fetch --build --adapter pool)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            _deps_build_cmd("pool"),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 2)
+
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_pool_") as tmp:
+            src = Path(tmp) / "main.sal"
+            exe = Path(tmp) / "kcenon_pool_bin"
+            src.write_text(SALUS_KCENON_POOL_PROGRAM, encoding="utf-8")
+
+            cmd = [str(BINARY), "build", "-o", str(exe)]
+            for arg in link_args:
+                cmd.extend(["--link-arg", arg])
+            cmd.append(str(src))
+            built = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, env=_run_env())
+            self.assertEqual(run.returncode, 0, f"kcenon::thread binary failed (rc={run.returncode}):\n{run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::thread assertions did not complete:\n{run.stdout}\n{run.stderr}")
+
+    def test_kcenon_container_framing_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_container.a"):
+            self.skipTest("kcenon container static library not built (run tools/kcenon_deps.py --fetch --build --adapter container)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            _deps_build_cmd("container"),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 2)
+
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_container_") as tmp:
+            src = Path(tmp) / "main.sal"
+            exe = Path(tmp) / "kcenon_container_bin"
+            src.write_text(SALUS_KCENON_CONTAINER_PROGRAM, encoding="utf-8")
+
+            cmd = [str(BINARY), "build", "-o", str(exe)]
+            for arg in link_args:
+                cmd.extend(["--link-arg", arg])
+            cmd.append(str(src))
+            built = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, env=_run_env())
+            self.assertEqual(run.returncode, 0, f"kcenon::container binary failed (rc={run.returncode}):\n{run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::container assertions did not complete:\n{run.stdout}\n{run.stderr}")
+
+    def test_kcenon_observability_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_observability.a"):
+            self.skipTest("kcenon observability static library not built (run tools/kcenon_deps.py --fetch --build --adapter observability)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            _deps_build_cmd("observability"),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 4)
+
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_obs_") as tmp:
+            src = Path(tmp) / "main.sal"
+            exe = Path(tmp) / "kcenon_obs_bin"
+            audit_file = Path(tmp) / "audit.log"
+            ops_file = Path(tmp) / "ops.log"
+            src.write_text(SALUS_KCENON_OBS_PROGRAM, encoding="utf-8")
+
+            cmd = [str(BINARY), "build", "-o", str(exe)]
+            for arg in link_args:
+                cmd.extend(["--link-arg", arg])
+            cmd.append(str(src))
+            built = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+            run = subprocess.run([str(exe), str(audit_file), str(ops_file)], capture_output=True, text=True, timeout=15, env=_run_env())
+            self.assertEqual(run.returncode, 0, f"kcenon::logger+monitoring binary failed (rc={run.returncode}):\n{run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::observability assertions did not complete:\n{run.stdout}\n{run.stderr}")
+
+            ops_text = ops_file.read_text(encoding="utf-8")
+            self.assertIn("[REDACTED_PHI]", ops_text)
+            self.assertIn("[REDACTED_SSN]", ops_text)
+            self.assertIn("[REDACTED_RRN]", ops_text)
+            self.assertIn("[REDACTED_TOKEN]", ops_text)
+            self.assertNotIn("123-45-6789", ops_text)
+            self.assertNotIn("900101-1234567", ops_text)
+            self.assertNotIn("secret-jwt-xyz", ops_text)
+
+    def test_kcenon_database_wal_and_journal_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_db.a"):
+            self.skipTest("kcenon database static library not built (run tools/kcenon_deps.py --fetch --build --adapter database)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            _deps_build_cmd("database"),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 3)
+
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_db_") as tmp:
+            src = Path(tmp) / "main.sal"
+            exe = Path(tmp) / "kcenon_db_bin"
+            db_file = Path(tmp) / "gateway.db"
+            src.write_text(SALUS_KCENON_DB_PROGRAM, encoding="utf-8")
+
+            cmd = [str(BINARY), "build", "-o", str(exe)]
+            for arg in link_args:
+                cmd.extend(["--link-arg", arg])
+            cmd.append(str(src))
+            built = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+            run = subprocess.run([str(exe), str(db_file)], capture_output=True, text=True, timeout=15, env=_run_env())
+            self.assertEqual(run.returncode, 0, f"kcenon::database binary failed (rc={run.returncode}):\n{run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::database assertions did not complete:\n{run.stdout}\n{run.stderr}")
+
+    def test_kcenon_network_http_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_net.a"):
+            self.skipTest("kcenon network static library not built (run tools/kcenon_deps.py --fetch --build --adapter network)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            _deps_build_cmd("network"),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 8)
+
+        class FhirHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                payload = b'{"resourceType":"Patient","id":"1"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/fhir+json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), FhirHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory(prefix="salus_kcenon_net_") as tmp:
+                src = Path(tmp) / "main.sal"
+                exe = Path(tmp) / "kcenon_net_bin"
+                src.write_text(SALUS_KCENON_NET_PROGRAM.replace("__PORT__", str(port)), encoding="utf-8")
+
+                cmd = [str(BINARY), "build", "-o", str(exe)]
+                for arg in link_args:
+                    cmd.extend(["--link-arg", arg])
+                cmd.append(str(src))
+                built = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, env=_run_env())
+                self.assertEqual(run.returncode, 0, f"kcenon::network binary failed (rc={run.returncode}):\n{run.stderr}")
+                self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::network assertions did not complete:\n{run.stdout}\n{run.stderr}")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_kcenon_pacs_dicom_and_bridge_live_static_link(self):
+        if not live_link_enabled("libsalus_rt_kcenon_pacs.a"):
+            self.skipTest("kcenon pacs static library not built (run tools/kcenon_deps.py --fetch --build --adapter pacs)")
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+
+        build_res = subprocess.run(
+            _deps_build_cmd("pacs"),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        meta = json.loads(build_res.stdout)
+        link_args = meta["link_args"]
+        self.assertTrue(len(link_args) >= 4)
+
+        with tempfile.TemporaryDirectory(prefix="salus_kcenon_pacs_") as tmp:
+            src = Path(tmp) / "main.sal"
+            exe = Path(tmp) / "kcenon_pacs_bin"
+            dcm_file = Path(tmp) / "mwl_study.dcm"
+            src.write_text(SALUS_KCENON_PACS_PROGRAM, encoding="utf-8")
+
+            cmd = [str(BINARY), "build", "-o", str(exe)]
+            for arg in link_args:
+                cmd.extend(["--link-arg", arg])
+            cmd.append(str(src))
+            built = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
+
+            run = subprocess.run([str(exe), str(dcm_file)], capture_output=True, text=True, timeout=15, env=_run_env())
+            self.assertEqual(run.returncode, 0, f"kcenon::pacs binary failed (rc={run.returncode}):\n{run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::pacs assertions did not complete:\n{run.stdout}\n{run.stderr}")
+
+            raw = dcm_file.read_bytes()
+            self.assertGreater(len(raw), 132)
+            self.assertEqual(raw[128:132], b"DICM")
+            if os.name == "posix":
+                self.assertEqual(dcm_file.stat().st_mode & 0o777, 0o600)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        BINARY = Path(sys.argv.pop(1)).resolve()
+    unittest.main()

@@ -1,26 +1,28 @@
-# 4패널 영상 뷰어 결정적 상태 모델 TUI (`viewer_state_tui`)
+# 4-Panel Image Viewer Deterministic State Model TUI (`viewer_state_tui`)
 
-[ADR-011 (TUI 아키텍처)](../../docs/tui-architecture.md) 기반의 4패널 영상 뷰어(MPR 3면 + 3D) 풀스크린 TUI입니다. 장기 GUI 설계 예제([viewer_4panel.sal](../viewer_4panel.sal))의 **결정적 UI 모델(Display List)**과 고정 4분할 레이아웃 제자리 갱신(`tui_app.sal`)을 구현합니다.
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 실행 화면 (실제 TTY 풀스크린)
+A fullscreen 4-panel image viewer (3 MPR planes + 3D) TUI based on [ADR-011 (TUI Architecture)](../../docs/tui-architecture.md). It implements the **deterministic UI model (Display List)** from the long-term GUI design example ([viewer_4panel.sal](../viewer_4panel.sal)) with in-place refresh over a fixed 4-quadrant layout (`tui_app.sal`).
 
-![viewer_state_tui 실행 화면](../../docs/images/tui/viewer_state_tui.svg)
+## Screenshot (Live TTY Fullscreen)
 
-## 안전·UI 설계 포인트
+![viewer_state_tui screenshot](../../docs/images/tui/viewer_state_tui.svg)
 
-- **명시적 LPS/RAS 좌표 변환 (`RC-VWR-FRAME-EXPLICIT`)**: 4패널이 공유하는 크로스헤어(`Point3<Lps>`)를 `Affine::<Lps, Ras>::flip_xy()`로 명시 변환해 좌우 반전 오류를 컴파일 시점에 차단합니다.
-- **Window/Level 프리셋**: `lung`(W1500/L-600), `bone`(W2000/L300), `brain`(W80/L40), `soft`(W400/L40) 프리셋 전환 및 축상면 슬라이스 이동(`z+`/`z-`)을 결정적으로 처리합니다.
-- **환자 맥락 전환 시 즉시 가림 (`RC-VWR-CONTEXT-BLANK`)**: `switch`로 환자 맥락이 바뀌면 `context_verified = false`가 되어 모든 임상 좌표·프리셋을 가리고 `[BLANKED]` 배너만 출력하며, `verify` 전까지 뷰포트 조작을 차단합니다.
+## Safety & UI Design Highlights
 
-## 구성 파일
+- **Explicit LPS/RAS Coordinate Transform (`RC-VWR-FRAME-EXPLICIT`)**: Explicitly converts the crosshair shared across all 4 panels (`Point3<Lps>`) via `Affine::<Lps, Ras>::flip_xy()`, preventing left-right flip errors at compile time.
+- **Window/Level Presets**: Deterministically handles `lung` (W1500/L-600), `bone` (W2000/L300), `brain` (W80/L40), and `soft` (W400/L40) preset switching as well as axial slice stepping (`z+`/`z-`).
+- **Immediate Blanking on Patient Context Switch (`RC-VWR-CONTEXT-BLANK`)**: When `switch` changes the patient context, `context_verified = false` immediately blanks all clinical coordinates and presets, renders only the `[BLANKED]` banner, and blocks viewport manipulation until `verify` is issued.
 
-- `viewer_state_tui.salproj` / `viewer_state_tui.requirements.txt` — 프로젝트 및 추적 요구사항(`REQ-VWR-001`~`003`)
-- `view/viewport.sal` — 공유 크로스헤어, LPS↔RAS 변환, 프리셋 및 환자 맥락 가림 상태 머신
-- `view/display_list.sal` — 고정 4분할 풀스크린 2D 표시 목록(Display List) 렌더러
-- `tui_app.sal` — `term::*` 기반 실시간 풀스크린 TTY 진입점(`1/2/3/4`, `Up/Down`, `s/v/q`)
-- `main.sal` — 비-TTY 자동 검증용 명령 루프 진입점 및 3개 단위 테스트
+## Files
 
-## 실행 및 검증
+- `viewer_state_tui.salproj` / `viewer_state_tui.requirements.txt` — Project definition and traced requirements (`REQ-VWR-001`–`003`)
+- `view/viewport.sal` — Shared crosshair, LPS↔RAS transform, presets, and patient-context blanking state machine
+- `view/display_list.sal` — Fixed 4-quadrant fullscreen 2D Display List renderer
+- `tui_app.sal` — Real-time fullscreen TTY entry point built on `term::*` (`1/2/3/4`, `Up/Down`, `s/v/q`)
+- `main.sal` — Non-TTY command-loop entry point for automated verification and 3 unit tests
+
+## Running and Verification
 
 ```sh
 # 1. 실제 터미널에서 풀스크린 인터랙티브 4패널 TUI 실행

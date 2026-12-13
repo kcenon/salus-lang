@@ -1,29 +1,44 @@
-usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
-       salus check [--library] [--max-errors N] [--project FILE.salproj] --stdin NAME
-       salus inspect [--project FILE.salproj] (FILE | --stdin [NAME])
-       salus project FILE.salproj
-       salus project --check FILE.salproj | --stdin NAME
-       salus verify FILE.salproj
-       salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin
-       salus repl [--input FILE] [MODULE.sal]
-       salus repl --engine native [--sanitize-native] [--input FILE] MODULE.sal|FILE.salproj
-       salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
-       salus trace [--json] [--requirements IDS.txt] [FILE|DIR]
-       salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]
-       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
-       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE
-       salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE
-       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE
-       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR [--authenticate-sources]]] | --engine ast|mir] [--trace-mir]
-       salus replay SESSION.salrec --sources-from DIR [--require-source-auth] [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR [--authenticate-sources]]]] [--trace-mir]
-       salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]
-       salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--require-source-auth] [--prune]
-       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
-       salus emit-llvm --no-salus-runtime [--sanitize-native] FILE
-       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
-       salus debug [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
-       salus -h | --help
+usage: salus <command> [options] [target]
 
+Core CLI Commands:
+  salus new [--template basic|service|gateway] [--backend standalone|kcenon] DIR
+  salus run [--engine ast|mir|native] [--input FILE] [options] FILE [-- ARGS...]
+  salus build [-o OUTPUT] [--release] [--backend standalone|kcenon] [options] FILE
+  salus check [--library] [--max-errors N] [--project FILE.salproj] FILE | --stdin NAME
+  salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
+  salus fmt [--check | --write | --editor] [--indent-width N | --use-tabs] FILE | --stdin
+  salus repl [--engine native] [--sanitize-native] [--input FILE] [MODULE.sal|FILE.salproj]
+  salus pkg <verify|lock|add|remove|update|install|tree|list|vendor> [options]
+  salus doc [--json | --markdown] FILE|DIR
+  salus lsp
+  salus -h | --help
+
+Verification, Debugging & Compliance Commands:
+  salus verify FILE.salproj
+  salus trace [--json] [--requirements IDS.txt] [FILE|DIR]
+  salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]
+  salus debug [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
+  salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--fingerprint --debug-sources 1] [--input FILE] FILE
+  salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE
+  salus replay SESSION.salrec [--sources-from DIR [--require-source-auth]] [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR [--authenticate-sources]]] | --engine ast|mir] [--trace-mir]
+  salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]
+  salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--require-source-auth] [--prune]
+  salus project FILE.salproj | --check (FILE.salproj | --stdin NAME)
+  salus inspect [--project FILE.salproj] (FILE | --stdin [NAME])
+  salus emit-llvm [--no-salus-runtime] [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
+  salus audit [options] FILE|DIR
+  salus lint [options] FILE|DIR
+  salus bindgen [options] HEADER.h
+  salus sbom [options] FILE.salproj
+  salus provenance [options] FILE
+  salus verify-binary [options] BINARY
+  salus seal [options] FILE
+  salus unseal [options] FILE
+  salus coverage-matrix [options] FILE.salproj
+  salus evidence [options] FILE.salproj
+  salus units [options]
+
+Details:
   check  parse and verify FILE without running it
          --library allows a module without a main function
          --max-errors N reports up to N independent diagnostics (default 1)

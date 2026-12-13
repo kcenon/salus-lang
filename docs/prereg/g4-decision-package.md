@@ -1,44 +1,46 @@
-# G4 관문 v1 출시 규제 준비 패키지 및 전 단계 완료 추적표 (이슈 #27, #28, #71~#73, #32)
+# G4 Gate v1 Release Regulatory Readiness Package and End-to-End Completion Traceability Table (Issues #27, #28, #71~#73, #32)
 
-2026-12-07 기준 커밋 `75098fd`에서 P5 규제 툴링·M5 말뭉치·v1 출시 증거 패키지 및 G4 관문 통과 판단에 필요한 모든 근거와 외부 검토 양식을 정리한다. 최종 v1 출시 승인은 외부 RA·침투 시험·도메인 검토 완료 후 `kcenon`이 서명한다.
+> **Language**: **English** | [한국어](g4-decision-package.ko.md)
 
-## 1. 안전 매뉴얼·도구 자격 키트(`#71`) 및 CVD·패치·지원 절차(`#72`)
+As of 2026-12-07 at commit `75098fd`, this document compiles all evidence and external review forms required for the P5 regulatory tooling, M5 corpus, v1 release evidence package, and G4 gate passage judgment. Final v1 release approval will be signed by `kcenon` upon completion of external RA review, penetration testing, and domain review.
 
-- **안전 매뉴얼 및 도구 자격 키트 구성 (`#71`)**:
-  - 안전 매뉴얼: [docs/safety-manual.md](../safety-manual.md) (Class A/B 적용 범위, TCB 경계, 알려진 제한, 잔여 사용 위험 이관, 제품 제조사 책임)
-  - 실행형 도구 자격 키트: `python3 -IB tools/qualification_kit.py` (`tests/prototype/test_qualification_kit.py`, 샘플 Class B 제품 대상 `#65`·`#106`·`#68`·`#66`·`#67`·`#27` 일괄 검증 및 비릴리스 프로필 거부 확인)
-  - 조정 CLI 사용 사양·과업 점검 결과 및 대표 사용자 형성 평가 미수행("측정하지 않음") 잔여 사용 위험 이관서(`usability/handoff.json`)
-- **CVD·패치·결함 통지 및 지원 기간 (`#72`, FD&C Act §524B 대응)**:
-  - 공개 정책·접수 창구 안내: [SECURITY.md](../../SECURITY.md) (48시간 초기 확인, 치명·높음 긴급 패치, 일반 분기 패치, v1 최소 3년 보안 지원)
-  - SBOM(`sbom.cdx.json`)에 모든 SOUP 구성 요소의 `support_status`와 `eol_date`를 포함(`tools/salus_sbom_provenance.py`, `#67`)
-  - 모의 결함 접수·영향 버전 식별·통지·수정판 검증 연습 완료: `python3 -IB tools/cvd_drill.py` (`CVD-DRILL-2026-001`, 계약 시험 `tests/prototype/test_cvd_drill.py`)
+## 1. Safety Manual & Tool Qualification Kit (`#71`) and CVD, Patching & Support Procedures (`#72`)
 
-## 2. 외부 검토 패키지 및 기록 양식 (`#73`, G4 ①·③·④)
+- **Safety Manual and Tool Qualification Kit (`#71`)**:
+  - Safety Manual: [docs/safety-manual.md](../safety-manual.md) (Class A/B applicability scope, TCB boundary, known limitations, residual use-risk handoff, product manufacturer responsibilities)
+  - Executable Tool Qualification Kit: `python3 -IB tools/qualification_kit.py` (`tests/prototype/test_qualification_kit.py`, batch verification of `#65`·`#106`·`#68`·`#66`·`#67`·`#27` against a sample Class B product and confirmation of non-release profile rejection)
+  - Reconciliation CLI use specification, task inspection results, and residual use-risk handoff (`usability/handoff.json`) noting that representative-user formative evaluation has not been performed ("not measured")
+- **CVD, Patching, Defect Notification & Support Period (`#72`, FD&C Act §524B alignment)**:
+  - Public policy and intake channel: [SECURITY.md](../../SECURITY.md) (48-hour initial acknowledgment, emergency patches for critical/high issues, regular quarterly patches, minimum 3-year security support for v1)
+  - All SOUP components in SBOM (`sbom.cdx.json`) include `support_status` and `eol_date` (`tools/salus_sbom_provenance.py`, `#67`)
+  - Mock defect intake, affected-version identification, notification, and patched-release verification drill completed: `python3 -IB tools/cvd_drill.py` (`CVD-DRILL-2026-001`, contract test `tests/prototype/test_cvd_drill.py`)
 
-| 외부 검토 항목 | 제출 산출물 (`evidence/`) | 통과 기준 (G4) | 판정 입력란 |
+## 2. External Review Package and Sign-Off Form (`#73`, G4 ①·③·④)
+
+| External Review Item | Submitted Artifacts (`evidence/`) | Pass Criterion (G4) | Verdict |
 |---|---|---|---|
-| 외부 규제 전문가(RA) 검토 (G4 ①) | 안전 매뉴얼, 자격 키트, `evidence-manifest.json`, `sbom.cdx.json` | Class A/B SOUP·도구 근거 차단 사항 0건 | [ ] 통과 / [ ] 보완 |
-| 외부 침투 시험 (G4 ③) | `salus build --release` 바이너리, `med.ops` 운영자 경계 API, HL7/DICOM 수신기 | 미해결 치명·높음 취약점 0건 | [ ] 통과 / [ ] 보완 |
-| 도메인 검토자 승인 (G4 ④) | A01 인터페이스 엔진·영상 게이트웨이 인수 근거, M5 볼륨 말뭉치(`#28`) | v1 의료 기능 전체 승인 | [ ] 통과 / [ ] 보완 |
+| External Regulatory Affairs (RA) review (G4 ①) | Safety Manual, Qualification Kit, `evidence-manifest.json`, `sbom.cdx.json` | 0 blocking findings on Class A/B SOUP or tool evidence | [ ] Pass / [ ] Remediate |
+| External penetration test (G4 ③) | `salus build --release` binaries, `med.ops` operator boundary API, HL7/DICOM receivers | 0 unresolved critical/high vulnerabilities | [ ] Pass / [ ] Remediate |
+| Domain reviewer approval (G4 ④) | A01 interface engine & imaging gateway acceptance evidence, M5 volume corpus (`#28`) | Full approval of v1 clinical functionality | [ ] Pass / [ ] Remediate |
 
-## 3. P1a ~ v1 전 단계 완료 근거 추적표 (`#32`)
+## 3. P1a ~ v1 End-to-End Completion Evidence Traceability Table (`#32`)
 
-| 단계 / 관문 | 핵심 이슈 | 완료 근거 문서 / 구현 위치 | 상태 (2026-12-10 `develop` 기준) |
+| Phase / Gate | Key Issues | Completion Evidence Docs / Implementation Locations | Status (as of 2026-12-10 `develop`) |
 |---|---|---|---|
-| P1a | `#16`, `#100` | `docs/anomalies.md`, `docs/prereg/p1a-exit-evidence.md`, `linux-x86-64-g2.yml` (`ANO-001` Linux Clang 포함) | 기술 근거 완료 · `kcenon` 종결·승인 대기 |
-| G1 | `#17`, `#36`, `#101` | `docs/prereg/g1-decision-package.md`, `tests/m1/test_track_m_reproducibility.py` | 판정·트랙 M 재현 검증 완료 · `kcenon` 판정 대기 |
-| P1b | `#18`, `#37`, `#38`, `#39`, `#103` | 3-엔진 감독자·`dev::` 경계·P1b 인수 묶음·`Gy`/`Sv`/`HU` 종류 꼬리표 | 구현 및 검증 완료 |
-| P2·G2 | `#13`(닫힘), `#19`(닫힘), `#40`~`#43` | `review/g2-coverage/evidence/e6a359b-linux-x86-64/`, `tests/g2/test_g2_evidence_contract.py`, `g2-native-freeze.md` | **Linux x86-64 CI 16/16·24/24·398/398 완료** (`#13`, `#19` 닫힘) |
-| P3·G3 | `#12`(닫힘), `#21`(닫힘), `#57`(닫힘), `#20`, `#23`, `#30`, `#44`~`#56`, `#104`, `#105` | `review/m2-equivalence/evidence/4b3ec05-linux-x86-64/`, `measure_ack.py`, `test_g3_defensive_fuzz.py`, `g3-security-dependency-review.md` | **Linux x86-64 CI 80/80·360/360 ACK·방어 퍼징 완료** (`#12`, `#21`, `#57` 닫힘) · 가설 B 인·시 집계(`#105`) 및 사용적합성 승인 대기 |
-| P3b·G3b | `#24`(닫힘), `#25`(닫힘), `#60`(닫힘), `#64`(닫힘), `#22`, `#26`, `#58`~`#63` | `review/m1-hu/evidence/5fd1439-linux-x86-64/`, `review/m4-gateway/`, `test_g3b_dicom_defensive_fuzz.py`, `g3b-security-review.md` | **Linux x86-64 HU 42/42 두 경로·M4 차등 8/8·DICOM 방어 퍼징 완료** (`#24`, `#25`, `#60`, `#64` 닫힘) · 외부 도메인·사용적합성 승인 대기 |
-| P5·G4 | `#72`(닫힘), `#27`, `#28`, `#32`, `#65`~`#71`, `#73`, `#106` | `SECURITY.md`, `tools/cvd_drill.py`, `docs/safety-manual.md`, `tools/qualification_kit.py`, `salus_evidence.py`, 본 문서 | **CVD 모의 결함 연습(`#72` 닫힘)·안전 매뉴얼·자격 키트 실행 완료** · 외부 RA(`#71`)·침투/도메인 승인(`#73`) 및 `kcenon` G4 서명 대기 |
+| P1a | `#16`, `#100` | `docs/anomalies.md`, `docs/prereg/p1a-exit-evidence.md`, `linux-x86-64-g2.yml` (including `ANO-001` Linux Clang) | Technical evidence complete · awaiting `kcenon` closure & approval |
+| G1 | `#17`, `#36`, `#101` | `docs/prereg/g1-decision-package.md`, `tests/m1/test_track_m_reproducibility.py` | Decision & Track M reproducibility verified · awaiting `kcenon` judgment |
+| P1b | `#18`, `#37`, `#38`, `#39`, `#103` | 3-engine supervisor, `dev::` boundary, P1b acceptance bundle, `Gy`/`Sv`/`HU` kind tags | Implemented and verified |
+| P2·G2 | `#13` (closed), `#19` (closed), `#40`~`#43` | `review/g2-coverage/evidence/e6a359b-linux-x86-64/`, `tests/g2/test_g2_evidence_contract.py`, `g2-native-freeze.md` | **Linux x86-64 CI 16/16 · 24/24 · 398/398 complete** (`#13`, `#19` closed) |
+| P3·G3 | `#12` (closed), `#21` (closed), `#57` (closed), `#20`, `#23`, `#30`, `#44`~`#56`, `#104`, `#105` | `review/m2-equivalence/evidence/4b3ec05-linux-x86-64/`, `measure_ack.py`, `test_g3_defensive_fuzz.py`, `g3-security-dependency-review.md` | **Linux x86-64 CI 80/80 · 360/360 ACK · defensive fuzzing complete** (`#12`, `#21`, `#57` closed) · awaiting Hypothesis B effort tally (`#105`) and usability approval |
+| P3b·G3b | `#24` (closed), `#25` (closed), `#60` (closed), `#64` (closed), `#22`, `#26`, `#58`~`#63` | `review/m1-hu/evidence/5fd1439-linux-x86-64/`, `review/m4-gateway/`, `test_g3b_dicom_defensive_fuzz.py`, `g3b-security-review.md` | **Linux x86-64 HU 42/42 dual-path · M4 differential 8/8 · DICOM defensive fuzzing complete** (`#24`, `#25`, `#60`, `#64` closed) · awaiting external domain & usability approval |
+| P5·G4 | `#72` (closed), `#27`, `#28`, `#32`, `#65`~`#71`, `#73`, `#106` | `SECURITY.md`, `tools/cvd_drill.py`, `docs/safety-manual.md`, `tools/qualification_kit.py`, `salus_evidence.py`, this document | **CVD mock defect drill (`#72` closed), Safety Manual & Qualification Kit runs complete** · awaiting external RA (`#71`), pentest/domain approval (`#73`), and `kcenon` G4 sign-off |
 
-## 4. `kcenon` G4 최종 체크리스트
+## 4. `kcenon` G4 Final Checklist
 
-- [ ] G4 ① 외부 RA 검토 차단 사항 0건 확인 (`docs/safety-manual.md`, `tools/qualification_kit.py`)
-- [x] G4 ② CVD·패치·결함 통지 절차 확정 및 모의 결함 연습 완료 (`SECURITY.md`, `tools/cvd_drill.py`, `#72`)
-- [ ] G4 ③ 외부 침투 시험 치명·높음 0건 확인 (`#73`)
-- [ ] G4 ④ 도메인 검토자 v1 전체 승인 (`#73`)
-- [ ] G4 ⑤ 봉인 진단(`#69`) 현장 장애 연습 통과
-- [x] G4 ⑥ `salus_evidence.py` 비릴리스 프로필 거부 확인 (`tools/qualification_kit.py`)
-- [ ] G4 ⑦ 장기 로드맵 재평가(Stage 9) 완료 및 v1 출시 서명
+- [ ] G4 ① Confirm 0 blocking items in external RA review (`docs/safety-manual.md`, `tools/qualification_kit.py`)
+- [x] G4 ② Finalize CVD, patching, and defect-notification procedures and complete mock defect drill (`SECURITY.md`, `tools/cvd_drill.py`, `#72`)
+- [ ] G4 ③ Confirm 0 critical/high findings in external penetration test (`#73`)
+- [ ] G4 ④ Obtain full v1 approval from domain reviewer (`#73`)
+- [ ] G4 ⑤ Pass field failure drill for sealed diagnostics (`#69`)
+- [x] G4 ⑥ Confirm `salus_evidence.py` rejects non-release profiles (`tools/qualification_kit.py`)
+- [ ] G4 ⑦ Complete long-term roadmap re-evaluation (Stage 9) and sign off on v1 release

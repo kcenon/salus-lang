@@ -357,10 +357,13 @@ private:
             const Expr& target = e.args.front();
             if (target.kind == K::Index) {
                 expr(target.args[0], Mode::Borrow);
+                const auto place = place_of(target.args[0]);
+                if (place) indexed_.push_back(*place);
                 expr(target.args[1], Mode::Borrow);
                 expr(e.args[1], Mode::Move);
+                if (place) indexed_.pop_back();
                 if (!state_.live) return;
-                if (const auto place = place_of(target.args[0])) {
+                if (place) {
                     require_writable(*place, target.pos);
                     observe_parameter(*place, CaptureAccess::Mutate);
                 }

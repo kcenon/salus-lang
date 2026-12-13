@@ -1,0 +1,61 @@
+name: prototype-lint
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-format:
+    name: C/C++ & Python Lint / Typecheck / Action Pins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install lint and static analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang clang-format clang-tidy cmake ninja-build python3-pip
+          python3 -m pip install --break-system-packages ruff==0.8.4 mypy==1.14.1
+
+      - name: Audit GitHub Actions 40-hex SHA pins
+        run: python3 -IB tools/audit_action_pins.py --check-sha
+
+      - name: Run Ruff lint on tools/ and tests/prototype/
+        run: ruff check --config ruff.toml tools/ tests/prototype/
+
+      - name: Run Mypy type check on tools/
+        run: mypy --config-file mypy.ini tools/audit_action_pins.py tools/validate_ref.py tools/kcenon_deps.py tools/release_sign.py tools/salus_sbom_provenance.py
+
+      - name: Run C++ static lint (-Werror)
+        run: python3 -IB tools/lint.py
+
+      - name: Verify CMake default build and compile_commands.json
+        run: |
+          cmake -S compiler/prototype -B compiler/prototype/build-cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build compiler/prototype/build-cmake -j"$(nproc)"
+          test -f compiler/prototype/build-cmake/compile_commands.json
+
+      - name: Run clang-tidy on compiler/prototype/native_rt_pool.cpp and runtime/abi
+        run: |
+          clang-tidy -p compiler/prototype/build-cmake \
+            compiler/prototype/native_rt_pool.cpp \
+            compiler/prototype/i32.cpp \
+            compiler/prototype/units.cpp
+
+      - name: Verify clang-format configuration syntax
+        run: clang-format --dump-config >/dev/null

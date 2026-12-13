@@ -1,283 +1,285 @@
-# 09. 보수적 재검토
+# 09. Conservative Review
 
-> 이 문서는 2026-11-24 이전 계획과 검토의 기록을 포함한다. 개인 프로젝트의 현재 개발·검증·관문 판정 방식은 [8.3.3](08-roadmap.md#833-관문)과 [8.11](08-roadmap.md#811-역할-개발-기록-원문-확인)에 따른다.
-> 2026-11-17 · 대상: v0.1 초안 전체(README, docs/01~08, spec/grammar.ebnf, examples/)
+> **Language**: **English** | [한국어](09-conservative-review.ko.md)
 
-2026-11-20 시제품의 실행 근거와 후속 작업은 로드맵 인계 절에 있다. 아래 각 절의 버전·해시·모델 결과는 검토한 당시 판을 가리킨다. 이후 시니어가 승인한 기술 시험의 기준은 `3ed62fa`이며, 게이트웨이의 제품·도메인 검토는 이후 단계의 근거다. [현재 구현](08-roadmap.md#다음-세션에서-이어갈-위치) · [기술 검증 승인 원본](../review/prototype-pilot/technical-review-3ed62fa.json)
+> This document contains records of plans and reviews prior to 2026-11-24. Current development, verification, and gate evaluation practices for this solo project follow [8.3.3](08-roadmap.md#833-gates) and [8.11](08-roadmap.md#811-roles-development-records-and-primary-source-verification).
+> 2026-11-17 · Scope: entire v0.1 draft (README, docs/01~08, spec/grammar.ebnf, examples/)
 
-## 9.0 결론
+The execution evidence and follow-up work for the 2026-11-20 prototype are in the roadmap handoff section. Versions, hashes, and model results in each section below refer to the revision as of that review. The subsequent technical test baseline approved by the senior reviewer is `3ed62fa`, and the gateway product/domain review serves as the basis for later stages. [Current implementation](08-roadmap.md#where-to-resume-in-the-next-session) · [Original technical verification approval](../review/prototype-pilot/technical-review-3ed62fa.json)
 
-**방법**: 세 갈래로 검토했다.
+## 9.0 Conclusion
 
-1. 작성자가 직접 다시 읽었다.
-2. 독립 검토 두 건을 따로 돌렸다. 하나는 언어·처리계 레드팀(40건)이고, 다른 하나는 의료 표준·규제 사실 검증(35건)이다. 두 검토자에게는 작성자의 결론을 주지 않고 원문만 보게 했다.
-3. 불확실한 외부 사실은 웹에서 확인했다(9.11).
+**Method**: Reviewed along three independent tracks.
 
-겹치는 지적을 하나로 묶으니 고유한 발견은 **125건**이다. 심각도별로는 치명 5건, 높음 50건, 중간 54건, 낮음 16건이다. 검토자 사이에 심각도가 갈리면 높은 쪽을 따랐다.
+1. The author re-read the entire draft directly.
+2. Two independent reviews were run separately: one language/implementation red-team review (40 findings) and one medical standards/regulatory fact-check (35 findings). Neither reviewer was given the author's conclusions—only the raw draft.
+3. Uncertain external facts were verified on the web (9.11).
 
-**한 줄 결론**: 설계의 골격은 유지한다. 대신 성립하지 않는 보장을 걷어 내고, 환자 위해로 이어질 수 있는 기본값을 고쳤다. 범위는 처음 한 번 증명해 볼 수 있는 크기로 줄였다.
+After deduplicating overlapping points, there are **125** unique findings. By severity: 5 Critical, 50 High, 54 Medium, and 16 Low. Where reviewers disagreed on severity, the higher severity was adopted.
 
-**유지하는 것**
+**One-line conclusion**: Keep the core architecture, strip out guarantees that do not hold, fix defaults that could lead to patient harm, and narrow the scope to a size that can be proven once end-to-end.
 
-- 공통 MIR에서 두 엔진으로 갈라지는 구조와 차등 테스트
-- 단위·PHI·좌표계·범위 타입, 측정과 표시의 분리, 볼륨 구성 검증
-- 추적성 어트리뷰트, SOUP/SBOM, 증거 패키지
+**What we keep**
 
-**바꾼 것(핵심 결정 열 가지)**
+- The architecture splitting from a shared MIR into two engines, plus differential testing
+- Unit, PHI, coordinate-system, and range types; separation of measurement and display; volume-composition validation
+- Traceability attributes, SOUP/SBOM, and evidence packages
 
-1. **"배포 후 관찰 불가"를 "관찰 수단을 싣지 않음"으로 낮췄다.** 부착 차단과 자가 검증은 위험 분석을 거쳐 켜는 선택 사항으로 바꿨다(A1·A2·B10·B11·B20).
-2. **현장 대응 채널을 정했다.** 감사, 보안 이벤트, 진단 지표·운영 로그의 세 채널을 둔다. 여기에 오프셋 기반 크래시 서명, 그리고 선택 사항인 봉인 진단과 봉인 입력 캡처를 더한다(B7~B9).
-3. **비동기 대여를 건전한 범위로 제한했다.** 대여를 캡처한 태스크는 같은 스레드에서만 돌고, 비동기 프레임은 이동하지 않는다(C1·C2).
-4. **`?`/`?.`, `as`, 단위 환산의 의미를 하나로 정했다.** 환산은 `x × c` 한 번으로 계산하고, 정수 환산은 곱셈 방향만 허용한다. 결과를 버리면 컴파일 오류다(C3~C5·C23~C25).
-5. **NaN과 비정상값이 위험 통제를 통과하던 결함을 고쳤다.** 예제의 `clamp_rate`는 NaN 입력에 최대 속도를 지시했다. 이제 위험 통제에는 비정상값 시험이 의무이고, 외부 입력은 범위 타입으로 검증한다(D1·D12·D14).
-6. **Class C 규칙을 지킬 수 있게 고쳤다.** HAL과 인증된 unsafe 래퍼를 허용하고, core를 신뢰 기반으로 둔다. 의존 규칙이 실행 중의 분리를 대신하지 못한다는 점도 명시했다(D2·D5·D15).
-7. **영상은 거부하지 않고 격리한다.** 환자 식별자는 발급 기관까지 비교한다. 오더 대장은 영속화하고 ORC-1을 처리한다. FHIR 등록은 아웃박스로 분리한다(E1~E4).
-8. **의료 데이터 모델의 오류를 바로잡았다.** Rescale Type(다중 에너지 CT), Pixel Spacing의 값 순서, modifierExtension, 문자셋(KS X 1001의 한계), 비식별화 옵션과 가명·익명 구분이 대상이다(E5·E6·E11~E13).
-9. **규제 서술을 판과 조항 기준으로 고쳤다.** Salus 코딩 규칙과 규격의 요구를 분리했다. IEC 62304 2판, FDA 2026-02 가이던스, QMSR, 524B의 네 요구, 국내법(의료법, 개인정보보호법)도 반영했다(F1~F7).
-10. **로드맵을 줄였다.** 언어 독립 자산을 먼저 만들고, 측정할 수 있는 투자 관문과 중단 기준을 둔다. MVP는 하나로 정했다. Class C, 정밀 모드, C++ 헤더 상호운용은 뒤로 미뤘고, GPU 백엔드 4종과 safe 코덱은 SOUP로 대체했다(A3·A4·G1~G6).
+**What we changed (ten core decisions)**
 
-**남은 일**은 9.10에 모았다. 이번 수정은 문서 수준의 결정이다. 구현이 없으므로 "컴파일된다", "파싱된다"는 판단은 문서의 규칙을 글자 그대로 적용해 내린 것이다.
+1. **Lowered "unobservable after deployment" to "does not ship observation facilities."** Anti-attach and self-verification were moved to opt-in features enabled after risk analysis (A1·A2·B10·B11·B20).
+2. **Defined field-response channels.** Three channels are provided: audit, security events, and diagnostic metrics/operational logs, plus offset-based crash signatures and optional sealed diagnostics and sealed input capture (B7~B9).
+3. **Restricted async borrowing to a sound subset.** Tasks that capture borrows run only on the same thread, and async frames do not move (C1·C2).
+4. **Unified the semantics of `?`/`?.`, `as`, and unit conversion.** Conversion computes `x × c` once, and integer conversion permits only the multiplication direction. Discarding a result is a compile error (C3~C5·C23~C25).
+5. **Fixed defects where NaN and abnormal values bypassed risk controls.** The example `clamp_rate` commanded maximum infusion rate on NaN input. Abnormal-value tests are now mandatory for risk controls, and external inputs are validated with range types (D1·D12·D14).
+6. **Made Class C rules satisfiable.** Approved HALs and certified unsafe wrappers are allowed, and `core` is placed in the trusted computing base. We also clarified that dependency rules do not substitute for runtime segregation (D2·D5·D15).
+7. **Quarantine rather than reject images.** Patient identifiers are compared including assigning authority. The order ledger is persisted and handles ORC-1. FHIR registration is decoupled via an outbox (E1~E4).
+8. **Corrected medical data model errors.** Addressed Rescale Type (multi-energy CT), Pixel Spacing value order, `modifierExtension`, character sets (KS X 1001 limitations), de-identification options, and pseudonymization vs. anonymization (E5·E6·E11~E13).
+9. **Aligned regulatory descriptions with specific editions and clauses.** Separated Salus coding rules from standard requirements. Reflected IEC 62304 Edition 2, FDA 2026-02 guidance, QMSR, the four requirements of 524B, and domestic law (Medical Service Act, Personal Information Protection Act) (F1~F7).
+10. **Trimmed the roadmap.** Build language-independent assets first, add measurable investment gates and stop criteria, and focus on a single MVP. Deferred Class C, precision mode, and C++ header interoperability; replaced the four GPU backends and safe codecs with SOUP (A3·A4·G1~G6).
 
-## 재검토 원칙
+**Remaining work** is collected in 9.10. These revisions are document-level decisions. Since there is no implementation yet, judgments such as "compiles" or "parses" are made by applying the documented rules literally.
 
-1. **최악의 경우를 가정한다.** 환자 위해, 데이터 유실, 보안 사고가 일어나는 쪽으로 판단한다.
-2. **확인하지 않은 것은 주장하지 않는다.** 외부 사실에는 출처를 달고, 확인하지 못한 것은 "미확인"으로 표시한다.
-3. **새 위험을 만드는 장치는 기본값에서 뺀다.** 필요하면 위험 분석을 거쳐 켜는 선택 사항으로 둔다.
-4. **언어가 정할 일과 위험 분석·조직 정책이 정할 일을 나눈다.**
+## Review Principles
 
-| 심각도 | 기준 |
+1. **Assume the worst case.** Judge toward scenarios where patient harm, data loss, or security incidents occur.
+2. **Do not claim what has not been verified.** Cite sources for external facts, and mark unverified items as "unverified."
+3. **Remove mechanisms that introduce new hazards from defaults.** If needed, keep them opt-in behind risk analysis.
+4. **Separate what the language decides from what risk analysis and organizational policy decide.**
+
+| Severity | Criterion |
 |---|---|
-| 치명 | 핵심 주장이 성립하지 않는다. 또는 그대로 따르면 환자 위해나 데이터 유실로 이어질 수 있다 |
-| 높음 | 문서 사이의 모순, 규격 오해, 현실적으로 구현할 수 없는 범위 |
-| 중간 | 명세 누락, 예제 오류, 과장된 표현 |
-| 낮음 | 표기와 인용의 정확성 |
+| Critical | A core claim does not hold, or following it as written can lead to patient harm or data loss |
+| High | Contradictions between documents, misunderstandings of standards, or an unrealistically implementable scope |
+| Medium | Specification omissions, example errors, or overstated claims |
+| Low | Precision of notation and citations |
 
-위치는 줄 번호가 아니라 절(§)로 적는다. 이번 수정으로 줄 번호가 바뀌기 때문이다.
+Locations are written by section (§) rather than line numbers, because line numbers shift with this revision.
 
-## 9.1 요구사항 해석과 범위
+## 9.1 Requirements Interpretation and Scope
 
-| ID | 심각도 | 위치 | 문제 | 결정 |
+| ID | Severity | Location | Issue | Decision |
 |---|---|---|---|---|
-| A1 | 높음 | README §1, 04 §4.5.2 | 요구사항 "컴파일 후에는 … 디버깅과 트래킹이 불가능하다"를 "제3자의 관찰을 막으라"는 보안 요구로만 읽었다. 그래서 부착 차단과 자가 검증까지 기본값에 넣었다. 이 문장은 "기계어가 되므로 인터프리터식 관찰이 없다"는 서술로도 읽힌다 | 겹별로 지위를 나눈다. 1·2겹(관찰 코드를 생성하지 않음, 언어 차원의 차단)은 **언어가 보장**한다. 3겹(하드닝)은 **보안 기본값**이다. 4·5겹(부착 차단, 자가 검증)은 **제품별 선택**이며, 위협 모델과 위험 분석을 근거로 켠다(B9~B11) |
-| A2 | 치명 | 01 §1.2, README, 04 §4.3 | "배포한 뒤에는 아무도 들여다볼 수 없다", "디버깅·추적 불가"는 기술적으로 거짓이다. 관리자 권한, 디스어셈블러, 동적 계측(Frida, eBPF uprobe, DTrace), 하이퍼바이저, 내장 기기의 JTAG로 관찰할 수 있다 | 보장 문장을 "언어와 툴체인이 관찰 수단을 싣지 않고, 외부에서 관찰하는 비용을 높인다"로 바꾼다. 정직한 한계는 표 뒤가 아니라 앞에 둔다 |
-| A3 | 높음 | 08 전체 | 한 프로젝트에 담은 범위가 너무 넓다. 새 언어, 대여 검사기, MIR 인터프리터·디버거·시간 여행, LLVM 백엔드, HL7·FHIR·CDA·DICOM·DICOMweb, 코덱, GPU 백엔드 4종, 규제 도구가 모두 들어 있다. 게다가 의료 쪽 가치가 처음 나오는 MVP(P3) 전에 컴파일러 전체가 먼저 완성되어야 한다. 참고로 Rust는 개인 프로젝트로 시작한 2006년부터 1.0(2015년)까지 약 9년이 걸렸다 | 언어와 무관하게 쓸 수 있는 자산을 먼저 만든다. 적합성 테스트 말뭉치, 퍼징 시드, UCUM·DICOM 사전 생성기, 진단 메시지 목록이 여기에 해당한다. 투자 관문(8.8)은 측정할 수 있는 기준과 중단 기준으로 바꾼다. 범위도 줄인다(E 절) |
-| A4 | 높음 | 01 §1.6, examples/infusion_rate.sal | IEC 62304 Class C 기기 제어를 대상 시나리오에 넣었다. 하지만 새 컴파일러와 런타임에는 사용 이력도 도구 자격도 없다. 비교 대상인 Rust 쪽에서는 Ferrocene이 2025년 1월에 IEC 62304 Class C 자격을 획득했다고 발표했다(벤더 발표) | Class C를 v1의 제품 적용 대상에서 뺀다. 주입 속도 예제에는 "설계 시연용"이라고 표시한다. Class C 적용은 툴체인 자격 키트를 갖춘 뒤의 목표로 둔다 |
-| A5 | 중간 | 01 §1.4, 02 | "새로 배울 것은 대여 규칙 하나"는 학습 부담을 과소평가했다. 표면 문법(`let`/`var`, `fn`, `match`, 데이터를 품는 `enum`, `T?`, `?`)은 C++보다 Rust·Carbon에 가깝다 | 문서에 다음을 명시한다. 계승하는 것은 C++의 의미론(RAII, 값 의미론, 단형화, 모듈, 계약)과 상호운용이다. 선언 문법은 Carbon·Cpp2처럼 "이름: 타입"을 쓴다. 새로 배울 항목은 숨기지 않고 나열한다 |
+| A1 | High | README §1, 04 §4.5.2 | The requirement "after compilation … debugging and tracking are impossible" was read solely as a security requirement ("prevent third-party observation"), causing anti-attach and self-verification to be enabled by default. The sentence can also be read as stating that compiled machine code lacks interpreter-style observation | Assign distinct statuses per layer. Layers 1–2 (no observation code generated, language-level blocking) are **language guarantees**. Layer 3 (hardening) is a **security default**. Layers 4–5 (anti-attach, self-verification) are **product-specific opt-ins**, enabled based on threat modeling and risk analysis (B9~B11) |
+| A2 | Critical | 01 §1.2, README, 04 §4.3 | "No one can inspect it after deployment" and "debugging/tracing impossible" are technically false. Observation remains possible via admin privileges, disassemblers, dynamic instrumentation (Frida, eBPF uprobe, DTrace), hypervisors, and JTAG on embedded devices | Revise the guarantee statement to "the language and toolchain do not ship observation facilities and raise the cost of external observation." Place honest limitations before the table rather than after it |
+| A3 | High | 08 (all) | Too much scope packed into one project: a new language, borrow checker, MIR interpreter/debugger/time-travel, LLVM backend, HL7/FHIR/CDA/DICOM/DICOMweb, codecs, four GPU backends, and regulatory tooling—and the entire compiler must be finished before the first medical MVP (P3). For reference, Rust took ~9 years from its personal start in 2006 to 1.0 (2015) | Build language-independent assets first: conformance test corpus, fuzzing seeds, UCUM/DICOM dictionary generators, and diagnostic catalogs. Replace investment gates (8.8) with measurable criteria and stop criteria, and reduce scope (Section E) |
+| A4 | High | 01 §1.6, examples/infusion_rate.sal | Included IEC 62304 Class C device control as a target scenario, despite a new compiler and runtime having neither operational history nor tool qualification. By comparison, in Rust, Ferrocene announced IEC 62304 Class C qualification in January 2025 (vendor announcement) | Exclude Class C from v1 product deployment targets. Mark the infusion-rate example as "design demonstration only." Defer Class C deployment until a toolchain qualification kit is in place |
+| A5 | Medium | 01 §1.4, 02 | Claiming "the only new thing to learn is borrowing rules" understates the learning curve. Surface syntax (`let`/`var`, `fn`, `match`, data-carrying `enum`, `T?`, `?`) is closer to Rust and Carbon than to C++ | State explicitly in the docs: what is inherited from C++ is semantics (RAII, value semantics, monomorphization, modules, contracts) and interoperability. Declaration syntax uses "name: type" like Carbon and Cpp2. List all new concepts to learn without hiding them |
 
-## 9.2 이중 실행
+## 9.2 Dual Execution
 
-| ID | 심각도 | 위치 | 문제 | 결정 |
+| ID | Severity | Location | Issue | Decision |
 |---|---|---|---|---|
-| B1 | 높음 | 04 §4.4.2 | 혼합 실행에서는 인터프리터 기능 일부가 동작하지 않는다. 네이티브 모듈(코덱, 암호, `med.render`)과 `import cpp` 코드 안은 UB 검출, PHI 동적 추적, 시간 여행, 기록/재생의 범위 밖이다. "경계 가드가 소유권·수명을 검증한다"는 과장이다. 네이티브 코드가 포인터를 보관하는지는 경계에서 알 수 없다 | 네이티브 호출을 "외부 효과"로 정의한다. 기록할 때는 반환값과 출력 버퍼를 남기고, 재생할 때는 기록한 값으로 대체한다. 역방향 스텝은 부작용이 있는 네이티브 호출을 넘어가지 않는다. 검출과 추적의 범위는 Salus 코드로 한정한다고 명시한다. 안전 래퍼는 크기·수명 조건을 실행 시점에 확인하고, PHI를 네이티브로 넘길 때는 정책 객체를 요구한다 |
-| B2 | 높음 | 04 §4.3 | "바이트코드 단계에서 10~50배 이내"라는 성능 목표는 출처 기반 UB 검출(Miri식), 동적 오염 추적, 체크포인트를 모두 켠 상태와 맞지 않는다. Miri가 개발용 실행 환경으로 쓰이지 않는 데에는 속도와 FFI라는 이유가 있다 | 실행 모드를 둘로 나눈다. 기본 모드는 정적 보장과 런타임 검사만 한다. 정밀 모드는 UB 검출, 오염 추적, 시간 여행을 한다. 성능 목표는 기본 모드에만 두고, 정밀 모드의 목표는 측정한 뒤 정한다. 정밀 모드 자체는 P6으로 미룬다 |
-| B3 | 높음 | 04 §4.6, 05 §5.1 | 인터프리터가 느리면 의무 타임아웃이 네이티브와 다르게 발동한다. 그러면 두 엔진의 결과가 달라진다. 4.6의 대책 표에는 시간 항목이 없다 | 차등 테스트는 가상 시계와 결정적 I/O 하네스에서만 한다. 실제 시간에 의존하는 동작은 비교 대상에서 빼고, 뺐다는 사실을 명시한다 |
-| B4 | 높음 | 01 §1.4, 04 §4.6 | "인터프리터에서 통과한 프로그램은 컴파일한 뒤에도 같은 결과를 낸다"는 조건이 붙어야 성립한다. 조건은 UB가 없고, 결정적이고, 실제로 실행된 경로라는 것이다. 이 조건 아래에서도 깨지는 지점이 있다. ① NaN 비트 패턴은 플랫폼과 wasm에서 비결정적이다. ② FFI가 부동소수점 환경(FTZ/DAZ)을 바꿀 수 있다. ③ AArch64의 약한 메모리 모델에서는 원자 연산의 순서가 달라진다 | 보장 문장에 조건을 붙인다. 깨지는 지점마다 대책을 둔다. ① NaN은 정규화하거나 비교에서 뺀다. ② FFI 경계에서 부동소수점 환경을 저장·복원하고 확인한다. ③ safe 코드의 원자 연산은 SeqCst만 허용한다 |
-| B5 | 중간 | 04 §4.6 | "constexpr 결과와 런타임 결과가 같다"는 교차 컴파일에서는 조건부다. 인터프리터가 대상 플랫폼의 데이터 레이아웃(`usize` 폭, 정렬)으로 평가해야 성립한다 | constexpr을 대상 레이아웃으로 평가한다고 명시한다 |
-| B6 | 높음 | 04 §4.4.5, 05 §5.5 | 기록/재생을 과장했다. ① TLS가 기본값이라 pcap은 대부분 암호문이고, 그대로 재생할 수 없다. ② HL7 보관소와 DICOM 파일은 같은 입력일 뿐, 시계와 스케줄까지 같은 실행은 아니다. ③ 가명화한 기록으로는 값 자체가 원인인 결함(인코딩, 길이, 특정 음절)을 재현하지 못할 수 있다. ④ 병원 데이터를 사무실로 반출하려면 개인정보 처리 근거가 필요하다 | 결정적 재현은 `.salrec`으로 한정한다. 나머지 입력은 "입력 재주입"으로 부른다. 재현은 병원 안에서 하는 것을 기본으로 한다. 반출이 필요하면 형식을 보존하는 가명화를 거치고 정해진 반출 절차를 따른다 |
-| B7 | 높음 | 04 §4.5.3 | 크래시 서명이 "빌드 ID + 오류 코드 + 스택 해시"뿐이다. 해시는 단방향이어서, 심볼 맵이 있어도 해시로는 크래시 위치를 알아낼 수 없다 | 모듈 기준 오프셋 목록(주소만, 값은 넣지 않음)을 남긴다. 해시는 같은 크래시를 묶는 용도로만 쓴다 |
-| B8 | 치명 | 04 §4.5.3 | 현장 대응에 빈틈이 있어, 이대로는 IEC 62304 9장의 문제 해결을 할 수 없다. ① 릴리스 바이너리는 입력을 기록하지 않는다. 그래서 재생하려면 병원 측 데이터가 있어야 한다. ② 네이티브에서만 생기는 결함(컴파일러 버그, FFI 메모리 손상, 하드웨어, 타이밍)은 인터프리터로 재현되지 않는다. 가장 심각한 부류의 결함일수록 재현이 어렵다 | 제조사 전용 "봉인 진단"을 선택 사항으로 둔다. 기본값은 꺼짐이고, 병원 동의를 받아 켠다. 켜면 제조사 공개키로 암호화한 최소 덤프를 남기며, PHI 영역은 제외한다. 제3자가 관찰할 수 없다는 원칙은 그대로 유지한다. 재현에 쓸 입력이 필요하면 봉인 입력 캡처(선택, 기관 승인 필요)를 켠다 |
-| B9 | 높음 | 04 §4.1·§4.5.3, 05 §5.6 | 감사 로그를 "유일한 운영 기록"이라고 했다. 하지만 FDA 프리마켓 사이버보안 가이던스(2026-02 개정판)의 보안 통제 범주에는 Event Detection and Logging이 있다. FD&C Act 524B는 시판 후 취약점 모니터링도 요구한다 | 운영 기록을 세 채널로 정의한다. ① 감사(업무 기록, ATNA), ② 보안 이벤트, ③ PHI가 없는 진단 지표. 셋 다 코드에 명시적으로 쓴 항목만 남으며, 실시간 추적이 아니다. `log::*`는 ③에 속한다(릴리스에서도 남고, PHI를 받지 않는다) |
-| B10 | 중간 | 04 §4.5.2(3·4겹) | 3겹(CFI, CET 등)은 디버깅을 막는 장치가 아니라 공격 완화 장치다. macOS에서 플랫폼 표준 수단은 `PT_DENY_ATTACH`가 아니라 Hardened Runtime(`get-task-allow` 없음)과 공증이다. Windows에서 "디버거가 감지되면 실행을 거부"하면 보안 제품의 오탐을 부르고 가용성 위험을 만든다 | 3겹의 이름을 "공격 완화"로 바꾼다. 4겹은 플랫폼 표준 수단으로 바꾸고 실행 거부는 없앤다. 디버거가 감지되면 보안 이벤트만 남기고, 필요하면 PHI 기능만 잠근다. 서명 정보를 보안 벤더·병원과 공유해 허용 목록에 올린다 |
-| B11 | 높음 | 04 §4.5.2(5겹) | 바이너리 안에서 하는 자가 검증은 패치로 쉽게 제거된다. 게다가 실패하면 "안전하게 정지"하는데, 치료 기기에서는 정지 자체가 위해가 될 수 있다 | 무결성은 기본적으로 OS의 코드 서명 강제(WDAC, Gatekeeper, IMA/dm-verity)에 맡긴다. 자가 검증은 선택 사항으로 두고, 실패했을 때의 동작은 위험 분석으로 정한다 |
-| B12 | 중간 | 02 §2.14, 01 §1.4 | `dev::`가 릴리스에서 컴파일 오류가 되므로 배포 전에 소스를 고쳐야 한다. 그러면 디버깅한 소스와 배포한 소스가 달라진다 | `dev::`는 제품 모듈에서 금지하고 테스트·실험 모듈에서만 허용한다. 제품 코드는 소스를 고치지 않는 디버거 기능(조건부 중단점, 로그포인트)으로만 관찰한다 |
-| B13 | 중간 | 04 §4.4 | 인터프리터 모드가 PHI 노출 경로가 된다. 변수 보기, REPL, 기록 파일에 실제 값이 보인다. DAP 서버를 네트워크에 열어 두면 그 자체가 공격면이다 | 디버거에서도 `Phi`는 기본으로 마스킹하고, 펼쳐 보면 감사에 남긴다. DAP는 localhost에 바인딩하고 토큰을 요구한다. 운영 엔드포인트에 연결할 때는 사용자의 명시적인 확인을 받는다 |
-| B14 | 중간 | 04 §4.4.5·§4.6 | "스케줄 탐색으로 동시성 버그를 체계적으로 찾는다"는 과장이다. 탐색은 유한 깊이까지만 하고, 약한 메모리 효과는 탐색하지 않는다 | "일부를 찾는다"로 고치고, 탐색의 한계(깊이, 메모리 모델)를 명시한다 |
-| B15 | 높음 | 04 §4.4.2·§4.6 | 인터프리터는 미리 빌드한 네이티브 모듈을 쓰는데, 릴리스는 같은 모듈을 LTO로 다시 컴파일한다. 그래서 두 쪽의 기계어가 다르다. 게다가 선형대수와 코덱은 CPU별 디스패치(AVX2/AVX-512/NEON)로 합산 순서가 바뀐다. 그 결과 측정값의 마지막 비트가 PC마다 달라질 수 있다 | 결정적 경로의 네이티브 모듈은 같은 기계어(같은 해시)로 고정하고, CPU 디스패치를 금지한다 |
-| B16 | 높음 | 04 §4.6, 03 §3.3 | 자원과 타깃이 다르면 의미가 갈라진다. 네이티브에서는 스택 오버플로를 언와인드할 수 없고, 인터프리터에서는 OOM이 다른 지점에서 난다. wasm32에서는 usize가 32비트다. 예를 들어 SQ를 깊게 중첩한 조작된 DICOM을 보내면 릴리스 바이너리만 죽는다(DoS) | 인터프리터가 타깃의 usize·스택·메모리 한도를 흉내 낸다. 신뢰할 수 없는 입력을 다루는 파서는 등급과 상관없이 중첩 깊이에 상한을 둔다 |
-| B17 | 높음 | 04 §4.4.3·§4.4.5 | 시간 여행의 체크포인트는 Salus 힙만 되돌린다. 그래서 TLS 세션을 되감은 뒤 다시 송신하면 AEAD nonce가 재사용되고, VTK 객체를 다시 해제하면 이중 해제가 된다. 기록 대상에서도 mmap, 환경 변수, CPU 수가 빠졌다 | 시간 여행은 관찰 전용으로 바꾼다. 되감은 뒤에는 외부 효과를 기록값으로 대체한다. 기록 대상을 목록으로 명시하고, TLS는 레코드 계층 위에서 기록한다 |
-| B18 | 높음 | 04 §4.4.4 | 트레이스의 PHI 마스킹이 정적 타입에만 기댄다. 그래서 다음 값들이 trace.json에 평문으로 남는다: reveal한 뒤의 문자열, Z-세그먼트(St 타입), 자유 텍스트, 파싱에 실패한 메시지, 원시 바이트 덤프. 트레이스 파일을 암호화한다는 규정도 없다 | 마스킹은 허용 목록 방식으로 한다. 원시 바이트 덤프는 기본으로 끄고, 트레이스 파일은 기본으로 암호화한다. Z-세그먼트 필드는 기본적으로 Phi로 다룬다 |
-| B19 | 중간 | 06 §6.10, 04 §4.4.3 | 핫 리로드가 성능과 재현성을 깨뜨린다. 전달 함수를 코드로 핫 리로드하면 레이캐스팅 샘플마다 인터프리터를 불러 실시간 렌더링이 불가능하다. async 함수는 본문만 바꿔도 상태 기계의 레이아웃이 바뀐다. 핫 리로드를 거친 세션은 재생할 수 없다 | 전달 함수는 데이터(LUT)로만 핫 리로드한다. 대기 중인 async 함수의 본문은 교체하지 않는다. 핫 리로드한 세션은 결정적 재현 대상에서 뺀다 |
-| B20 | 높음 | 04 §4.5.2 | 웹(wasm) 타깃에서는 4·5겹을 적용할 수 없다. 브라우저 개발자 도구로 선형 메모리를 그대로 볼 수 있다. 네이티브에도 관리자 권한 말고 다른 관찰 경로가 있다. 스왑·하이버네이션 파일, VM 스냅샷, 커널 덤프, GPU 드라이버 덤프, JTAG가 그것이다. 언와인드 표(.eh_frame)에는 함수 경계가 남는다. "단일 바이너리"라는 표현도 과장이다 | 타깃별 보장 범위 표를 넣고, 웹은 "보장 없음"으로 적는다. PHI·Secret 버퍼는 mlock하고 덤프에서 뺀다. 과장된 표현을 고친다 |
-| B21 | 중간 | 04 §4.6 | LLVM이 오버플로 검사를 앞으로 끌어올리거나 합치면, 패닉 전에 일어난 부작용(감사 기록 수 등)이 엔진마다 달라질 수 있다 | 정밀한 패닉 규칙을 둔다. 관찰 가능한 부작용은 패닉 지점 너머로 옮기지 않는다 |
+| B1 | High | 04 §4.4.2 | In mixed execution, some interpreter features do not operate. Native modules (codecs, crypto, `med.render`) and `import cpp` code are outside the scope of UB detection, dynamic PHI tracking, time-travel, and record/replay. Claiming "boundary guards verify ownership and lifetimes" is overstated—the boundary cannot tell whether native code retains a pointer | Define native calls as "external effects." During recording, capture return values and output buffers; during replay, substitute recorded values. Reverse stepping does not cross side-effecting native calls. State explicitly that detection and tracking apply only to Salus code. Safe wrappers check size/lifetime conditions at runtime and require a policy object when passing PHI to native code |
+| B2 | High | 04 §4.3 | The performance target "within 10–50× at the bytecode stage" is incompatible with having provenance-based UB detection (Miri-style), dynamic taint tracking, and checkpoints all enabled. Speed and FFI are precisely why Miri is not used as a daily dev execution environment | Split execution into two modes. Default mode runs only static guarantees and runtime checks. Precision mode runs UB detection, taint tracking, and time-travel. Apply the performance target only to default mode; set precision mode targets after measurement, and defer precision mode itself to P6 |
+| B3 | High | 04 §4.6, 05 §5.1 | When the interpreter is slower, mandatory timeouts trigger differently than in native execution, causing the two engines to diverge. The mitigation table in 4.6 lacks a time entry | Run differential tests only under a virtual clock and deterministic I/O harness. Exclude behaviors dependent on wall-clock time from comparison and state the exclusion explicitly |
+| B4 | High | 01 §1.4, 04 §4.6 | "A program that passes in the interpreter produces the same result after compilation" holds only under conditions: no UB, deterministic execution, and paths actually executed. Even under these conditions, divergence points remain: ① NaN bit patterns are nondeterministic across platforms and wasm; ② FFI can alter floating-point state (FTZ/DAZ); ③ AArch64's weak memory model changes atomic operation ordering | Add conditions to the guarantee statement and mitigate each divergence point: ① canonicalize NaN or exclude it from comparison; ② save, restore, and verify floating-point state across FFI boundaries; ③ allow only SeqCst for atomic operations in safe code |
+| B5 | Medium | 04 §4.6 | "constexpr results match runtime results" is conditional under cross-compilation: it holds only if the interpreter evaluates using the target platform's data layout (`usize` width, alignment) | Specify that constexpr is evaluated using the target layout |
+| B6 | High | 04 §4.4.5, 05 §5.5 | Record/replay was overstated: ① TLS is default, so pcaps are mostly ciphertext and cannot be replayed directly; ② HL7 archives and DICOM files provide the same input, not the same execution with identical clocks and scheduling; ③ pseudonymized logs may fail to reproduce defects caused by the values themselves (encoding, length, specific syllables); ④ exporting hospital data to an office requires a legal basis for personal data processing | Restrict deterministic reproduction to `.salrec`. Call other inputs "input re-injection." Default to reproducing inside the hospital; if export is required, apply format-preserving pseudonymization and follow formal export procedures |
+| B7 | High | 04 §4.5.3 | Crash signatures contain only "build ID + error code + stack hash." Because a hash is one-way, even with a symbol map the crash location cannot be recovered from the hash | Record a list of module-relative offsets (addresses only, no values). Use the hash solely to group identical crashes |
+| B8 | Critical | 04 §4.5.3 | Gaps in field response make IEC 62304 Clause 9 problem resolution impossible as written: ① release binaries do not record inputs, so replay requires hospital-side data; ② native-only defects (compiler bugs, FFI memory corruption, hardware, timing) cannot be reproduced in the interpreter—the most severe defects are the hardest to reproduce | Add vendor-only "sealed diagnostics" as an opt-in feature (off by default, enabled with hospital consent). When enabled, emit a minimal dump encrypted with the vendor's public key, excluding PHI regions, preserving the principle that third parties cannot observe it. If inputs are needed for reproduction, enable sealed input capture (opt-in, requires institutional approval) |
+| B9 | High | 04 §4.1·§4.5.3, 05 §5.6 | Audit logs were called the "only operational record." However, the FDA premarket cybersecurity guidance (2026-02 revision) includes Event Detection and Logging among security control categories, and FD&C Act 524B also requires postmarket vulnerability monitoring | Define three operational record channels: ① Audit (business records, ATNA), ② Security events, ③ PHI-free diagnostic metrics. All three record only items explicitly written in code and are not live tracing. `log::*` belongs to ③ (persists in release builds and does not accept PHI) |
+| B10 | Medium | 04 §4.5.2 (Layers 3–4) | Layer 3 (CFI, CET, etc.) is exploit mitigation, not anti-debugging. On macOS, the standard platform mechanism is Hardened Runtime (without `get-task-allow`) and notarization, not `PT_DENY_ATTACH`. On Windows, "refusing to run when a debugger is detected" triggers security-product false positives and creates availability hazards | Rename Layer 3 to "Exploit Mitigation." Replace Layer 4 with standard platform mechanisms and remove execution refusal. On debugger detection, emit only a security event and optionally lock PHI features. Share signing metadata with security vendors and hospitals for allowlisting |
+| B11 | High | 04 §4.5.2 (Layer 5) | In-binary self-verification is trivially patched out. Moreover, "safely halting" on failure can itself cause harm in therapeutic devices | Delegate integrity primarily to OS code-signing enforcement (WDAC, Gatekeeper, IMA/dm-verity). Keep self-verification opt-in, with failure behavior determined by risk analysis |
+| B12 | Medium | 02 §2.14, 01 §1.4 | Because `dev::` is a compile error in release builds, source code must be modified before deployment—causing debugged source and deployed source to differ | Prohibit `dev::` in product modules and allow it only in test/experiment modules. Observe product code solely via non-intrusive debugger features (conditional breakpoints, logpoints) |
+| B13 | Medium | 04 §4.4 | Interpreter mode becomes a PHI exposure path: variable inspection, REPL, and recording files expose real values. Leaving the DAP server open on the network is itself an attack surface | Mask `Phi` by default even in the debugger, and log an audit entry when expanded. Bind DAP to localhost and require a token. Require explicit user confirmation before connecting to production endpoints |
+| B14 | Medium | 04 §4.4.5·§4.6 | "Systematically finds concurrency bugs via schedule exploration" is overstated. Exploration is bounded in depth and does not explore weak memory effects | Change to "finds a subset of concurrency bugs" and state the exploration limits (depth, memory model) explicitly |
+| B15 | High | 04 §4.4.2·§4.6 | The interpreter uses prebuilt native modules, while release recompiles the same modules with LTO, producing different machine code. Furthermore, linear algebra and codecs use per-CPU dispatch (AVX2/AVX-512/NEON) that changes summation order, causing measurement LSBs to differ across PCs | Pin native modules on deterministic paths to identical machine code (same hash) and disable CPU dispatch |
+| B16 | High | 04 §4.6, 03 §3.3 | Resource and target differences cause semantic divergence: native cannot unwind stack overflow, OOM occurs at different points in the interpreter, and `usize` is 32-bit on wasm32. For example, a crafted DICOM with deeply nested SQs crashes only the release binary (DoS) | Have the interpreter emulate target `usize`, stack, and memory limits. Parsers handling untrusted input must enforce nesting-depth limits regardless of safety class |
+| B17 | High | 04 §4.4.3·§4.4.5 | Time-travel checkpoints roll back only the Salus heap. Rewinding a TLS session and retransmitting reuses AEAD nonces; freeing a VTK object again causes double-free. `mmap`, environment variables, and CPU count were also omitted from recorded inputs | Make time-travel read-only (observation-only). After rewinding, substitute recorded values for external effects. Enumerate recorded inputs explicitly and record TLS above the record layer |
+| B18 | High | 04 §4.4.4 | Trace PHI masking relied solely on static types, leaving the following in plaintext in `trace.json`: strings after `reveal`, Z-segments (`St` type), free text, unparsed messages, and raw byte dumps. There was also no requirement to encrypt trace files | Switch masking to an allowlist approach. Disable raw byte dumps by default and encrypt trace files by default. Treat Z-segment fields as `Phi` by default |
+| B19 | Medium | 06 §6.10, 04 §4.4.3 | Hot reload breaks performance and reproducibility. Hot-reloading transfer functions as code would invoke the interpreter per raycasting sample, making real-time rendering impossible. Changing an `async` function body alters its state-machine layout. Hot-reloaded sessions cannot be replayed | Hot-reload transfer functions only as data (LUT). Do not swap bodies of suspended `async` functions. Exclude hot-reloaded sessions from deterministic reproduction |
+| B20 | High | 04 §4.5.2 | Layers 4–5 cannot be applied on web (wasm) targets: browser DevTools can inspect linear memory directly. Native targets also have observation paths beyond admin privileges: swap/hibernation files, VM snapshots, kernel dumps, GPU driver dumps, and JTAG. Unwind tables (`.eh_frame`) retain function boundaries. "Single binary" is also overstated | Add a per-target guarantee coverage table, marking web as "no guarantee." `mlock` PHI/Secret buffers and exclude them from dumps. Correct overstated wording |
+| B21 | Medium | 04 §4.6 | If LLVM hoists or merges overflow checks, side effects occurring before a panic (such as audit log counts) can differ between engines | Establish precise panic rules: observable side effects must not be moved across panic points |
 
-## 9.3 언어 의미론과 문법
+## 9.3 Language Semantics and Grammar
 
-| ID | 심각도 | 위치 | 문제 | 결정 |
+| ID | Severity | Location | Issue | Decision |
 |---|---|---|---|---|
-| C1 | 치명 | 02 §2.10, README 맛보기, 05·06 예제 | 구조적 동시성이 건전하지 않다. `task::scope`와 서버 핸들러의 자식 태스크가 바깥 지역 값을 대여한 채 다른 스레드에서 돌 수 있다. 부모 퓨처가 버려지거나 누수되면 대여가 끝난 뒤에도 자식이 그 값을 쓴다(해제 후 사용). 이는 알려진 "Scoped Task trilemma"다. 동시성, 병렬성, 대여 가운데 둘만 가질 수 있다 | 대여를 캡처한 자식 태스크는 부모와 같은 스레드에서 함께 폴링한다. 병행은 되지만 병렬은 아니다. 다른 스레드로 보내는 태스크는 소유한 값(`Arc` 등)만 캡처할 수 있다. 병렬 대여는 연구 과제로 미룬다. 부모 퓨처를 버리면 자식도 함께 버려지므로 취소(select, 타임아웃)에도 안전하다. `forget`은 safe API로 두지 않는다. Rc 순환으로 인한 누수에 대비해 Secret과 하드웨어 핸들은 Rc에 넣을 수 없게 한다 |
-| C2 | 높음 | 02 §2.10 | `.await`를 넘는 대여가 있으면 퓨처가 자기 참조 구조가 된다. 이런 퓨처는 이동하면 깨진다(Rust는 `Pin`으로 해결한다). 설계에는 이 문제에 대한 언급이 없다 | 비동기 프레임을 C++20 코루틴처럼 이동할 수 없는 객체로 둔다. 프레임은 힙이나 부모 프레임에 할당하며, `Pin`은 사용자에게 노출하지 않는다. Class C에서는 async를 금지한다. 프레임 할당이 초기화 이후 할당 금지 규칙과 충돌하기 때문이다 |
-| C3 | 높음 | 02 §2.8, grammar §6, gateway 예제 | `?.` 하나가 두 뜻으로 쓰였다. 02의 `p?.admission`은 옵셔널 체이닝이고, 게이트웨이의 `o.procedure_code()?.to_string()`은 `Result` 전파 뒤의 메서드 호출이다. 렉서는 둘을 똑같이 `?.` 토큰으로 읽는다 | 뜻은 수신자 타입으로 정한다. 수신자가 `Result`면 전파한 뒤 멤버에 접근하고, `T?`면 그 식 안에서 단락한다. 단독 `?`는 `Result`에만 쓴다 |
-| C4 | 높음 | 02 §2.3·§2.13 | `as` 하나가 세 가지 일을 한다. 무손실 변환, 단위 환산(실수 반올림이 생긴다), 포인터 재해석(unsafe)이다. C++가 `static_cast`와 `reinterpret_cast`를 나눈 이유를 거스른다 | 포인터 재해석은 `ptr.cast::<T>()`로 분리하고 unsafe에서만 허용한다. `as`는 무손실 수치 변환, 단위 부여, 단위 환산에만 쓴다. 단위 환산에서는 반올림이 한 번 일어난다고 명시한다 |
-| C5 | 높음 | 03 §3.5 | 단위를 "정확히 환산"한다고 했지만, 실수 환산에는 반올림이 생긴다. 정수를 큰 단위로 바꾸면(ns→s) 버림이 생긴다 | 문구를 고치고 계산 방법을 하나로 정한다. 유리수 계수에 가장 가까운 실수 c를 컴파일 타임에 정하고, 실행할 때는 `x × c`를 한 번만 계산한다. 독립 검토에서 실측해 보니, 연산 순서를 정하지 않으면 무작위 입력 20만 개 가운데 96,543개의 결과가 달랐다. 정수 환산은 C25를 따른다 |
-| C6 | 높음 | 03 §3.5 | 차원만으로는 구분할 수 없는 경우가 있다. ① `mg/kg/h`와 `1/h`는 차원이 같다(`mg/kg`이 무차원으로 약분된다). ② 인슐린 `[iU]`와 헤파린 `[iU]`가 같은 단위가 된다. ③ `mg/dL`과 `mmol/L` 사이의 환산에는 물질별 몰질량이 필요하다 | 차원이 같아도 기호가 다르면 자동으로 약분하지 않는다(종류 보존). `[iU]`·`[arb'U]`에 물질 꼬리표를 붙이는 기능은 P1 연구 과제로 둔다. 몰 환산은 물질별로 명시한 함수로만 한다. 같은 차원의 다른 양(Gy와 Sv, Bq와 Hz)은 종류 꼬리표가 생기기 전까지 뉴타입으로 감싼다 |
-| C7 | 높음 | 03 §3.5(별칭) | UCUM의 `U`는 효소 단위(µmol/min)여서, 임상에서 인슐린 단위를 뜻하는 "U"와 다르다. 별칭을 열어 두면 이 혼동이 오류 없이 컴파일된다. ISMP는 U와 IU를 사용 금지 약어로 지정했다 | 별칭은 닫힌 목록으로만 허용한다. 금지 약어는 오류로 막고 올바른 UCUM 코드를 제안한다. 소스에 `U`가 나오면 경고한다 |
-| C8 | 중간 | grammar §4 | 단위 하위 렉서를 "수치 타입 바로 뒤의 `[`"에서 켜도록 했다. 그런데 `f64`가 키워드가 아니므로 렉서가 이 조건을 판단할 수 없고, 타입 별칭과 제네릭에서도 깨진다. 또 UCUM의 `10*3`, `{주석}`(예: eGFR의 `mL/min/{1.73_m2}`), 음수 지수가 빠져 있다 | 전환은 파서가 주도한다. 타입 위치에서는 타입 뒤의 `[`, 식 위치에서는 숫자 리터럴 바로 뒤의 `[`에서 하위 렉서를 켠다. 기본 수치 타입 이름은 예약어로 만든다. UCUM 문법을 보강한다 |
-| C9 | 높음 | grammar | 예제가 문법대로 파싱되지 않는다. ① 문장 앞 어트리뷰트가 없어서 `#[safety] unsafe {}`와 `#[allow] let`을 쓸 수 없다. ② 터보피시 뒤에 경로를 이을 수 없다(`Cursor3D::<Lps>::new`). ③ 지수만 있는 실수 리터럴(`1e-9`)을 쓸 수 없다. ④ 필드 없는 나머지 패턴(`{ .. }`)을 쓸 수 없다. ⑤ 마지막 `match` 팔에도 쉼표가 필수다. ⑥ 클로저 매개변수 패턴의 `|`가 매개변수 목록의 끝과 겹친다. ⑦ 제네릭을 닫는 `>>`를 분리하는 규칙이 없다 | 문법을 고친다(이번 수정에 포함) |
-| C10 | 중간 | 02 §2.8, gateway 테스트 | `Result<T>`의 기본 오류 타입이 정의되지 않았다. `err_as::<GwError>()` 같은 다운캐스트는 타입 소거와 런타임 타입 정보를 전제하므로 할당이 필요하고, Class C의 할당 금지와 충돌한다 | `Result<T>`를 `Result<T, Error>`로 정한다. `Error`는 고정 크기(코드, 정적 메시지, 발생 위치)로 만들고, 원인 연결은 할당이 허용된 구간에서만 한다. Class C에서는 오류 타입을 명시해야 한다. 오류 코드를 프로토콜 상태(DIMSE, ACK)로 바꾸므로 다운캐스트가 필요 없다 |
-| C11 | 중간 | 02 §2.1·§2.4 | 문자열을 값(`host: str`)으로 받는 코드가 대응표의 `&str`과 맞지 않는다 | `&str`로 통일한다 |
-| C12 | 중간 | 02 §2.5, 06 §6.2 | 소멸자가 네트워크 왕복(A-RELEASE)을 한다. async 문맥에서는 실행기를 막고, 타임아웃도 필요해진다 | 소멸자는 즉시 A-ABORT를 보내거나 정리 작업을 예약만 한다. 정상 종료는 `close().await`로 하고, 이를 린트로 요구한다 |
-| C13 | 중간 | 02 §2.9 | `stream::stage(workers: 4)`는 출력 순서를 보장하지 않는다. HL7에서는 같은 환자의 A01→A08→A03이나 결과 정정 메시지의 순서가 바뀌면 상태가 망가진다. 차등 테스트도 비결정적이 된다 | 기본 동작을 입력 순서 보존으로 정한다. 병렬화는 키(환자) 단위로 나눌 때만 허용한다 |
-| C14 | 중간 | 03 §3.4, 02 §2.2 | 계약 식에 부작용이 있어도 되는지 정하지 않았다. 또 C++26의 단언 키워드는 `assert`가 아니라 `contract_assert`이고, 평가 방식에는 quick_enforce도 있다 | 계약 식은 순수해야 하며, 컴파일러가 이를 검사한다. C++26 관련 표기를 바로잡는다 |
-| C15 | 낮음 | grammar §6 | `??`의 우선순위가 `||`보다 낮다. 그래서 `x ?? 0 > 5`가 `x ?? (0 > 5)`로 묶인다 | Swift처럼 비교 연산보다 높게 둔다 |
-| C16 | 중간 | 02 §2.12 | 패키지 권한은 import를 근거로 한 정적 표시일 뿐 보안 경계가 아니다. 콜백, 전이 의존, unsafe로 우회할 수 있다 | 권한을 "감사 정보"로 낮춰 부른다. 실행 경계는 프로세스 샌드박스로 만든다 |
-| C17 | 중간 | 02 §2.11 | 컴파일 타임 매크로(derive, `loinc!`)가 코드를 실행하고 데이터를 읽는다. 공급망 위험이다 | 매크로는 인터프리터 샌드박스에서 I/O 없이 실행한다. 읽을 데이터는 미리 선언하고 해시로 고정한다 |
-| C18 | 중간 | 03 §3.7 | `Secret<T>`를 해제할 때 제로화해도, 이동은 바이트 복사이므로 이전 위치에 사본이 남는다 | `Secret`을 이동할 수 없는 고정 주소 값으로 만든다. 스왑을 막는 mlock은 선택 사항으로 둔다 |
-| C19 | 낮음 | 02 §2.2·§2.5, grammar | 표기가 부정확한 곳이 있다. ① Streem의 파이프는 `|`이고, `|>`는 F#·Elixir 계열이다. ② 드롭 플래그를 "정적"이라고 했지만, 조건부 이동에는 런타임 플래그가 필요하다. ③ 03의 unsafe 권한 목록에 나오는 `static`·`union` 선언이 문법에 없다. ④ 게이트웨이 예제는 `Restart`를 두 번 쓰므로 `Restart`가 Copy여야 한다 | 각각 바로잡는다 |
-| C20 | 높음 | viewer 예제, 03 §3.9 | 문서 규칙을 그대로 적용하면 뷰어 예제가 컴파일되지 않는다. layout이 `&cursor`를 쥐고 있는 동안 `on_change`가 콜백을 등록하는데, 등록은 상태를 바꾸는 일이다. 그런데 내부 가변성(Cell/RefCell) 규칙이 없다. 또 app.run이 layout을 안에 저장하면 대여 순환이 생긴다 | 03에 내부 가변성 타입과 그 Sync 규칙을 넣는다(Class C에서는 RefCell 금지). 예제에는 `on_change(&self)`, `run(&self, layout)` 같은 시그니처를 명시한다 |
-| C21 | 높음 | 02 §2.9 | 클로저 호출 컨셉(Fn/FnMut/FnOnce)과 캡처 규칙이 없다. 그래서 `sender(m)`이 컴파일되는지 판정할 수 없다. 동시에 호출되는 핸들러가 무엇을 만족해야 하는지도 정할 수 없다 | 세 컨셉과 캡처 추론 규칙을 둔다. 동시에 호출되는 핸들러는 `Fn + Sync`를 요구한다. async 클로저가 돌려주는 퓨처의 수명 규칙도 둔다 |
-| C22 | 높음 | 02 §2.5 | 소멸 규칙에 세 가지가 빠져 있다. ① 소멸자가 있는 타입에서 필드를 부분 이동할 때. ② `?`로 빠져나갈 때 이미 초기화된 필드를 해제하는 순서. ③ 임시값이 해제되는 시점 | ① 소멸자 타입에서는 부분 이동을 금지하고 분해 메서드를 둔다. ② 이미 초기화된 필드는 역순으로 해제한다. ③ 임시값은 문장 끝에서 해제하고, 꼬리 식의 임시값은 지역 변수보다 먼저 해제한다 |
-| C23 | 높음 | 02 §2.8, README | 버린 `Result`에 대한 규칙이 없다. 끝에 도달하면 `Ok(())`를 돌려주는 규칙과 겹치기 때문에, `?` 하나를 빠뜨리면 저장에 실패해도 Success(0000)로 응답한다. 모달리티가 그 영상을 지우면 영상이 유실된다 | `Result`와 퓨처를 버리면 모든 등급에서 컴파일 오류로 한다. 일부러 버릴 때는 `let _ =`로 쓴다 |
-| C24 | 높음 | 03 §3.5·§3.6 | 무차원 결과의 배율 규칙이 없다. 그래서 `250.0[mL] / 1.0[L]`이 0.25인지 250인지 정할 수 없다. %는 10^-2다 | 기호가 다른 단위끼리 상쇄되면 배율이 남는다. 무차원 타입이나 %에 대입할 때는 `as`로 정규화한다. 범위 경계는 기반 타입의 단위를 따른다 |
-| C25 | 높음 | 02 §2.3·§2.4 | 정수 단위 환산의 절삭·오버플로 규칙이 없다. `1500[ms]`를 s로 바꾸면 0.5초가 사라지고, `100[ms]`를 `u16[us]`로 바꾸면 넘친다. `0.5[s]`를 Duration에 넣을 수 있는지도 정해져 있지 않다 | `as`는 작은 단위로 가는 곱셈만 허용한다. 넘치면 패닉하고, 상수라면 컴파일 오류다. 나머지 경우에는 `checked_convert`나 `round_convert(mode)`를 쓴다. 실수를 Duration으로 바꿀 때는 반올림 방식을 명시한다 |
-| C26 | 중간 | grammar §6 | 구조체 리터럴을 쓸 수 없는 위치에 대한 제약이 주석에만 있고, 그 목록에 `for`가 빠져 있다. 그래서 `for await msg in mllp_stream {`가 구조체 리터럴로 파싱된다 | `cond_expr` 비단말을 두고, if·while·match·for의 머리와 let-else의 우변에 적용한다 |
-| C27 | 중간 | grammar §7 | 어휘 기호(UNIT_SYM, FORMAT_SPEC, TOKEN, DIGIT, ESCAPE 등)가 정의되지 않았다. `&&x`나 튜플 인덱스 뒤의 `[` 같은 토큰 분할 규칙도 없다. 또 파서가 렉서의 모드를 바꾸는 구조라서 단순한 lex/yacc로는 구현하기 어렵다 | 어휘 규칙과 토큰 분할 규칙을 정의한다. P0의 문법 생성기는 외부 스캐너나 렉서 상태 피드백을 지원하는 것으로 고른다 |
-| C28 | 중간 | grammar §6, 02 §2.8 | `x as T?`가 `(x as T?)`인지 `(x as T)?`인지 모호하다. 옵셔널 체이닝이 어디까지 단락되는지도 정해져 있지 않다 | `as` 뒤의 타입에는 `?`를 쓸 수 없게 한다. 체이닝은 뒤따르는 후위 연산 전체에 걸린다(Swift와 같다) |
-| C29 | 중간 | grammar §2, gateway 테스트 | 고유 impl이 없어서 구조체 밖에서는 메서드를 정의할 수 없다. 테스트 전용 코드를 조건부로 컴파일하는 수단도 없다. 그래서 가짜 PHI를 만드는 API가 릴리스 바이너리에 들어갈 수 있다 | 고유 impl을 추가하고 `#[test_only]`를 도입한다. `#[test_only]` 항목을 제품 코드에서 쓰면 오류이고, 릴리스 바이너리에는 들어가지 않는다 |
-| C30 | 중간 | 03 §3.2 | 어떤 타입이 `Copy`가 될 수 있는지 정해져 있지 않다. 그래서 `Restart`, 단위·범위 타입, `Phi<T>`가 Copy인지 알 수 없다 | Copy 조건을 명시한다. `Phi`와 `#[phi]` 뉴타입은 Copy가 아니다(복사하는 곳이 `.clone()`으로 드러나야 한다). `Secret`은 Clone도 아니다 |
-| C31 | 중간 | 06 §6.1, gateway 예제 | 사전이 돌려주는 타입이 `Phi<VR 타입>`인지 `#[phi]` 뉴타입인지 정해져 있지 않다 | 식별 속성은 `Phi<…>`로 돌려준다. 비교와 해시에 쓰는 식별자는 전용 접근자가 뉴타입(`PatientId`, `AccessionNo`)으로 돌려준다. 태그별 반환 타입 표는 생성기가 만든다 |
-| C32 | 중간 | 03 §3.5 | 단위에 대해 다형인 함수(`approx_eq`, `min`)의 시그니처를 쓸 문법이 없다 | `Quantity` 컨셉으로 쓴다. 결과 단위를 계산해야 하는 다형 함수는 P1 연구 과제로 둔다 |
-| C33 | 낮음 | 03 §3.6, 02 §2.5 | `const MAX_HR: HeartRate = 300;`은 "묵시적 변환 없음" 규칙과 어긋난다. 필드 기본값과 `..expr`도 "모든 필드를 채운다"는 규칙과 맞지 않는다 | 범위 타입 상수는 constexpr 생성자(`HeartRate::of(300)`)로 만든다. 구조체 리터럴의 규칙은 "모든 필드의 값이 정해져야 한다"로 고친다 |
-| C34 | 낮음 | grammar, 02 §2.9, README | 문법에 빈 곳이 넷 있다. ① 파이프의 오른쪽이 호출 식이어야 한다는 제약이 없다. ② `async move {}` 블록을 쓸 수 없다. ③ import 경로를 해석하는 규칙이 없다. ④ README의 인라인 범위 타입은 type 선언 안에서만 쓸 수 있다 | 각각 규칙을 추가하거나 표기를 고친다 |
+| C1 | Critical | 02 §2.10, README preview, 05·06 examples | Structured concurrency is unsound. Child tasks in `task::scope` and server handlers can run on another thread while borrowing outer local values. If the parent future is dropped or leaked, the child accesses the value after the borrow ends (use-after-free). This is the known "Scoped Task trilemma": you can have at most two of concurrency, parallelism, and borrowing | Child tasks that capture borrows are polled on the same thread as the parent (concurrent, not parallel). Tasks sent to other threads may capture only owned values (`Arc`, etc.). Parallel borrowing is deferred as a research topic. Dropping a parent future also drops its children, making cancellation (`select`, timeout) safe. Do not expose `forget` as a safe API. Prevent `Secret` and hardware handles from being placed in `Rc` to guard against `Rc` cycle leaks |
+| C2 | High | 02 §2.10 | Borrows across `.await` make futures self-referential; moving such a future corrupts it (Rust solves this with `Pin`). The design did not address this | Make async frames immovable objects like C++20 coroutines, allocated on the heap or in the parent frame, without exposing `Pin` to users. Prohibit `async` in Class C, since frame allocation conflicts with the no-allocation-after-init rule |
+| C3 | High | 02 §2.8, grammar §6, gateway example | `?.` was used with two meanings: optional chaining (`p?.admission` in 02) and `Result` propagation followed by method call (`o.procedure_code()?.to_string()` in gateway). The lexer reads both as the same `?.` token | Determine meaning from receiver type: if the receiver is `Result`, propagate then access member; if `T?`, short-circuit within the expression. Use standalone `?` only for `Result` |
+| C4 | High | 02 §2.3·§2.13 | `as` performed three roles: lossless conversion, unit conversion (introduces floating-point rounding), and pointer reinterpretation (`unsafe`), contradicting why C++ separates `static_cast` and `reinterpret_cast` | Separate pointer reinterpretation into `ptr.cast::<T>()` (allowed only in `unsafe`). Restrict `as` to lossless numeric conversion, unit attachment, and unit conversion. Specify that unit conversion performs a single rounding |
+| C5 | High | 03 §3.5 | Claimed units are "converted accurately," yet floating-point conversion introduces rounding and integer conversion to a larger unit (ns→s) truncates | Fix the wording and fix a single evaluation rule: choose the float `c` closest to the rational factor at compile time and compute `x × c` once at runtime. Independent review measurements showed that without fixing operation order, 96,543 of 200,000 random inputs produced different results. Integer conversion follows C25 |
+| C6 | High | 03 §3.5 | Dimensional analysis alone cannot distinguish certain quantities: ① `mg/kg/h` and `1/h` have the same dimension (`mg/kg` cancels to dimensionless); ② insulin `[iU]` and heparin `[iU]` become the same unit; ③ converting between `mg/dL` and `mmol/L` requires substance-specific molar mass | Do not auto-cancel units with different symbols even when dimensions match (kind preservation). Defer substance tags on `[iU]`/`[arb'U]` to a P1 research topic. Molar conversions are performed only via explicit substance-specific functions. Wrap distinct quantities of the same dimension (Gy vs. Sv, Bq vs. Hz) in newtypes until kind tags exist |
+| C7 | High | 03 §3.5 (aliases) | UCUM `U` is the enzyme unit (µmol/min), distinct from clinical "U" for insulin units. Allowing open aliases lets this confusion compile without error. ISMP designates U and IU as do-not-use abbreviations | Restrict aliases to a closed list. Reject prohibited abbreviations as errors and suggest the proper UCUM code. Emit a warning when `U` appears in source |
+| C8 | Medium | grammar §4 | The unit sub-lexer was triggered on `[` immediately following a numeric type. Since `f64` is not a keyword, the lexer cannot decide this, and it breaks with type aliases and generics. UCUM `10*3`, `{annotation}` (e.g., `mL/min/{1.73_m2}` for eGFR), and negative exponents were also missing | Let the parser drive mode switching: enter the sub-lexer on `[` after a type in type position, and on `[` immediately after a numeric literal in expression position. Reserve primitive numeric type names as keywords. Extend UCUM grammar |
+| C9 | High | grammar | Examples fail to parse under the grammar: ① no attributes before statements, breaking `#[safety] unsafe {}` and `#[allow] let`; ② cannot continue a path after turbofish (`Cursor3D::<Lps>::new`); ③ no exponent-only float literals (`1e-9`); ④ no fieldless rest pattern (`{ .. }`); ⑤ trailing comma mandatory on final `match` arm; ⑥ `|` in closure parameter patterns collides with parameter list delimiter; ⑦ no rule to split `>>` closing generics | Fix the grammar (included in this revision) |
+| C10 | Medium | 02 §2.8, gateway test | Default error type for `Result<T>` was undefined. Downcasts like `err_as::<GwError>()` assume type erasure and RTTI, requiring allocation and conflicting with Class C's no-allocation rule | Define `Result<T>` as `Result<T, Error>`. Make `Error` fixed-size (code, static message, location), allowing cause chaining only where allocation is permitted. Require explicit error types in Class C. Map error codes to protocol statuses (DIMSE, ACK) so downcasting is unnecessary |
+| C11 | Medium | 02 §2.1·§2.4 | Code taking strings by value (`host: str`) contradicted `&str` in the mapping table | Standardize on `&str` |
+| C12 | Medium | 02 §2.5, 06 §6.2 | Destructors performed network round-trips (`A-RELEASE`), blocking executors in async contexts and requiring timeouts | Destructors either send `A-ABORT` immediately or only schedule cleanup. Perform graceful shutdown via `close().await`, enforced by a lint |
+| C13 | Medium | 02 §2.9 | `stream::stage(workers: 4)` did not guarantee output ordering. In HL7, reordering A01→A08→A03 or result corrections for the same patient corrupts state, and differential testing becomes nondeterministic | Make input-order preservation the default. Allow parallelism only when partitioned by key (patient) |
+| C14 | Medium | 03 §3.4, 02 §2.2 | Did not specify whether contract expressions may have side effects. Also, C++26's assertion keyword is `contract_assert` (not `assert`), and evaluation semantics include `quick_enforce` | Require contract expressions to be pure, checked by the compiler. Correct C++26 terminology |
+| C15 | Low | grammar §6 | `??` had lower precedence than `||`, grouping `x ?? 0 > 5` as `x ?? (0 > 5)` | Place `??` above comparison operators, as in Swift |
+| C16 | Medium | 02 §2.12 | Package permissions were static declarations based on imports, not a security boundary—bypassable via callbacks, transitive dependencies, or `unsafe` | Downgrade permissions to "audit information." Build execution boundaries with process sandboxes |
+| C17 | Medium | 02 §2.11 | Compile-time macros (`derive`, `loinc!`) execute code and read data, creating supply-chain risk | Execute macros inside an interpreter sandbox with no I/O. Pre-declare data files to read and pin them by hash |
+| C18 | Medium | 03 §3.7 | Zeroizing `Secret<T>` on drop still leaves copies at prior locations because moves are byte copies | Make `Secret` an immovable pinned-address value. Provide `mlock` (to prevent swapping) as an option |
+| C19 | Low | 02 §2.2·§2.5, grammar | Several notation inaccuracies: ① Streem's pipe is `|`, whereas `|>` is from F#/Elixir; ② drop flags were called "static," but conditional moves need runtime flags; ③ `static` and `union` declarations listed under `unsafe` capabilities in 03 were missing from the grammar; ④ the gateway example uses `Restart` twice, requiring `Restart: Copy` | Correct each item |
+| C20 | High | viewer example, 03 §3.9 | Applying documented rules literally, the viewer example does not compile: while `layout` holds `&cursor`, `on_change` registers a callback (mutating state), yet there are no interior mutability (`Cell`/`RefCell`) rules. Also, if `app.run` stores `layout` internally, a borrow cycle occurs | Add interior mutability types and their `Sync` rules to 03 (prohibit `RefCell` in Class C). Specify signatures like `on_change(&self)` and `run(&self, layout)` in the example |
+| C21 | High | 02 §2.9 | Missing closure call concepts (`Fn`/`FnMut`/`FnOnce`) and capture rules, making it undecidable whether `sender(m)` compiles or what concurrently invoked handlers must satisfy | Define the three concepts and capture inference rules. Require `Fn + Sync` for concurrently invoked handlers, and specify lifetime rules for futures returned by async closures |
+| C22 | High | 02 §2.5 | Three omissions in drop rules: ① partial moves of fields from types with destructors; ② drop order of already-initialized fields when exiting via `?`; ③ when temporaries are dropped | ① Prohibit partial moves on types with destructors and provide destructuring methods; ② drop already-initialized fields in reverse order; ③ drop temporaries at statement end, and drop tail-expression temporaries before local variables |
+| C23 | High | 02 §2.8, README | No rule for discarded `Result`s. Combined with implicit `Ok(())` at function end, omitting one `?` causes a failed store to return Success (0000); if the modality then deletes the image, the image is lost | Make discarding `Result` or futures a compile error in all safety classes. Require `let _ =` when intentionally discarding |
+| C24 | High | 03 §3.5·§3.6 | No scaling rule for dimensionless results, leaving `250.0[mL] / 1.0[L]` ambiguous between 0.25 and 250 (`%` is 10^-2) | Preserve scale factors when different unit symbols cancel. Require `as` to normalize when assigning to dimensionless types or `%`. Range bounds follow the base type's unit |
+| C25 | High | 02 §2.3·§2.4 | No truncation/overflow rules for integer unit conversions: converting `1500[ms]` to `s` loses 0.5 s, and converting `100[ms]` to `u16[us]` overflows. Whether `0.5[s]` can construct a `Duration` was also unspecified | Restrict `as` to multiplication toward smaller units (panic on overflow; compile error for constants). Use `checked_convert` or `round_convert(mode)` otherwise. Require explicit rounding mode when converting floats to `Duration` |
+| C26 | Medium | grammar §6 | Restrictions on where struct literals are disallowed appeared only in comments and omitted `for`, causing `for await msg in mllp_stream {` to parse as a struct literal | Introduce a `cond_expr` nonterminal and apply it to `if`/`while`/`match`/`for` headers and the RHS of `let-else` |
+| C27 | Medium | grammar §7 | Lexical symbols (`UNIT_SYM`, `FORMAT_SPEC`, `TOKEN`, `DIGIT`, `ESCAPE`, etc.) were undefined, as were token-splitting rules (e.g., `&&x`, `[` after tuple index). Parser-driven lexer mode switching is also hard to implement with plain lex/yacc | Define lexical and token-splitting rules. Choose a P0 parser generator that supports external scanners or lexer-state feedback |
+| C28 | Medium | grammar §6, 02 §2.8 | `x as T?` was ambiguous between `(x as T?)` and `(x as T)?`, and the short-circuit extent of optional chaining was unspecified | Disallow `?` on the type after `as`. Optional chaining short-circuits across the entire following postfix chain (as in Swift) |
+| C29 | Medium | grammar §2, gateway test | No inherent `impl` blocks to define methods outside structs, and no conditional compilation for test-only code—allowing fake-PHI helper APIs into release binaries | Add inherent `impl` blocks and introduce `#[test_only]`. Using `#[test_only]` items in product code is an error, and they are excluded from release binaries |
+| C30 | Medium | 03 §3.2 | No specification of which types can be `Copy`, leaving it unclear whether `Restart`, unit/range types, or `Phi<T>` are `Copy` | Specify `Copy` eligibility. `Phi` and `#[phi]` newtypes are not `Copy` (copies must be visible via `.clone()`). `Secret` is not even `Clone` |
+| C31 | Medium | 06 §6.1, gateway example | Unspecified whether dictionary getters return `Phi<VR type>` or `#[phi]` newtypes | Identifying attributes return `Phi<…>`. Identifiers used for comparison and hashing have dedicated accessors returning newtypes (`PatientId`, `AccessionNo`). The generator produces the per-tag return type table |
+| C32 | Medium | 03 §3.5 | No syntax to write signatures for unit-polymorphic functions (`approx_eq`, `min`) | Express via the `Quantity` concept. Polymorphic functions that compute result units are deferred as a P1 research topic |
+| C33 | Low | 03 §3.6, 02 §2.5 | `const MAX_HR: HeartRate = 300;` contradicts the "no implicit conversions" rule, and field defaults / `..expr` contradict "all fields must be filled" | Construct range-type constants via constexpr constructors (`HeartRate::of(300)`). Revise the struct literal rule to "every field's value must be determined" |
+| C34 | Low | grammar, 02 §2.9, README | Four grammar gaps: ① no constraint that pipe RHS is a call expression; ② no `async move {}` block; ③ no import path resolution rule; ④ README inline range type is only valid in `type` declarations | Add the respective rules or fix notation |
 
-## 9.4 안전성과 실패 모델
+## 9.4 Safety and Failure Model
 
-| ID | 심각도 | 위치 | 문제 | 결정 |
+| ID | Severity | Location | Issue | Decision |
 |---|---|---|---|---|
-| D1 | 치명 | 07 §7.3 | 추적성 예제 `clamp_rate`는 `r.min(MAX_RATE)`로 구현했다. Rust의 `f64::min`이나 C의 `fmin`과 같은 의미라면 NaN을 넣었을 때 `MAX_RATE`가 나온다. 과주입을 막아야 할 위험 통제가 NaN 입력에서 최대 속도를 지시하고, 음수 입력도 그대로 통과시킨다. 그런데도 사후 조건 `out <= MAX_RATE`는 만족하므로 검증 테스트는 PASS로 끝난다 | 입력을 `pre(r.is_finite() && r >= 0.0[mL/h])`로 막거나 `Result`를 반환하게 한다. NaN·음수·Inf 테스트를 추가한다. `min`/`max`의 NaN 의미는 NaN을 전파하는 쪽(IEEE 754-2019 `minimum`)으로 명세한다. 위험 통제를 검증할 때는 경계값과 비정상값 테스트를 필수로 한다 |
-| D2 | 치명 | 07 §7.2 | Class C에서는 unsafe와 FFI가 전면 금지되고, import도 같은 등급 이상의 모듈만 할 수 있다. 이 두 규칙을 합치면 모터나 센서 같은 하드웨어에 접근할 길이 사라진다. 결국 Class C 제품을 만들 수 없다 | 승인된 HAL(하드웨어 추상화) 모듈 안의 unsafe만 허용한다. 이때 근거 문서, 이중 리뷰, 전용 검증 테스트를 필수로 한다 |
-| D3 | 높음 | README §3 | "Class C에서 패닉 경로를 금지한다(IEC 62304)"는 두 가지 점에서 틀렸다. ① 오버플로·경계 검사를 항상 켜 두므로(위반하면 패닉) 패닉 경로는 없앨 수 없다. 07과 03도 "명시적 패닉 금지", "줄인다"라고 썼다. ② IEC 62304는 이런 코딩 규칙을 요구하지 않는다 | 문장을 "명시적 패닉(`unwrap` 등)을 금지하고, 패닉할 수 있는 연산은 검사형 API나 증명된 타입으로 바꾼다"로 고친다. 규격에 귀속시킨 표현은 지운다 |
-| D4 | 높음 | 01 §1.4, 03 §3.10 | 프로세스 안의 감독자만으로는 안전 상태를 보장할 수 없다. 스택 오버플로, 메모리 부족, FFI 안의 abort, 교착, 하드웨어 고장은 감독자를 거치지 않는다. 또 언와인드 도중 잡고 있던 락이 보호하는 데이터는 불변식이 깨진 상태일 수 있다 | 외부 워치독(하드웨어 또는 별도 프로세스)을 최종 수단으로 둔다. 하드웨어 핸들의 소멸자에서 안전 상태로 전이한다(RAII). 락 포이즌 규칙을 정한다 |
-| D5 | 높음 | 07 §7.2 | 의존 방향 규칙이 "IEC 62304의 소프트웨어 항목 분리 논리를 강제한다"고 했다. 하지만 의존 그래프가 강제하는 것은 코드 재사용의 방향뿐이고, 실행 중의 분리(5.3.5)는 보장하지 못한다. 같은 프로세스에 있는 낮은 등급 코드는 높은 등급 코드에 영향을 줄 수 있다. unsafe·FFI가 허용된 Class A 코드라면 더욱 그렇다 | 한 프로세스는 기본적으로 그 안에서 가장 높은 등급으로 본다. 분리는 프로세스나 하드웨어 수준의 설계와 근거가 있을 때만 인정한다 |
-| D6 | 높음 | 07 §7.2, 05 §5.1, 03 §3.7 | 두 가지 문제가 있다. ① 안전 등급과 보안 정책을 한 축에 묶었다. 평문 통신 규칙이 등급마다 다르고 A는 경고뿐이지만, PHI를 평문으로 보내는 것은 안전 등급과 상관없는 보안·개인정보 위험이다. ② 03은 "평문 소켓은 타입 수준에서 `Phi`를 받지 않는다"고 했는데, 05는 레거시 장비와의 평문 MLLP를 허용했다. HL7 메시지에는 PHI가 들어 있으므로 두 규칙은 서로 모순된다 | 평문 통신은 모든 등급에서 위험 통제 ID가 있어야 허용한다. PHI가 흐르는 평문 채널은 PHI 정책을 따로 선언해야 한다. Class C의 평문 금지는 유지한다 |
-| D7 | 중간 | 03 §3.3, 07 §7.2 | Class C 규칙 "NaN·Inf가 나올 수 있는 실수 연산은 검사 의무"는 컴파일러가 판정할 수 있는 규칙이 아니다 | 판정할 수 있는 규칙으로 바꾼다. "Class C 모듈의 공개 경계(반환값, 출력, 액추에이터 명령)로 나가는 실수는 `Finite`이거나 범위 타입이어야 한다" |
-| D8 | 높음 | 03 §3.6, infusion 예제 | 범위 타입을 임상 정상 범위처럼 썼다. `HeartRate = u16 in 20..=300`은 심정지(0)를 표현할 수 없으므로, 가장 위급한 값을 버리게 된다. `Weight`에 붙인 "신생아부터 성인까지"라는 설명도 틀렸다. 300 g 미만의 초미숙아가 범위에서 빠진다 | 범위 타입에는 측정 장치가 낼 수 있는 범위나, 사용 목적(intended use)으로 근거를 댈 수 있는 범위만 쓴다. 임상 정상 범위는 경보 설정에서 다루고 타입으로 만들지 않는다. 예제를 고친다 |
-| D9 | 중간 | 07 §7.2 | Class C의 할당 금지가 async 프레임, 타입 소거 오류(`Result<void>`), f-문자열, `Vec`·`Map`과 충돌한다. 또 재귀 금지는 정적 스택 상한 계산에 기대는데, `dyn` 호출과 함수 포인터가 있으면 이 계산을 검사할 수 없다 | Class C에서 쓸 수 있는 무할당 표준 라이브러리 부분집합을 정의한다. Class C에서는 `dyn`과 함수 포인터를 제한한다 |
-| D10 | 중간 | 03 §3.4 | 계약을 항상 enforce하므로, 잘못 쓴 계약 하나가 치료를 멈출 수 있다 | enforce 기본값은 유지한다. 대신 계약 위반 처리를 위험 분석 대상에 넣고, 위반이 일어나면 3.10의 안전 상태 전이로 이어지게 한다 |
-| D11 | 낮음 | 07 §7.2 | "검사 없는 인덱싱 `a[i]`"라는 표현이 틀렸다. Salus의 `a[i]`는 항상 범위를 검사하고, 벗어나면 패닉한다 | "패닉할 수 있는 인덱싱"으로 고친다 |
-| D12 | 높음 | infusion 예제, 07 §7.3 | 과주입 위험 통제(RC-030, RC-031)가 펌프의 기계 상한만 본다. 그래서 10배 처방 오류(0.1→1.0 mg/kg/h이면 7→70 mL/h)는 그대로 통과한다. 07 예제는 한술 더 떠서, 상한을 넘는 요청을 상한으로 잘라 입력 오류를 숨겼다 | 통제의 범위를 "기계 한계 보호"로 좁혀 표기한다. 상한을 넘는 요청은 거부하고 경보를 낸다. 과주입 통제는 약물 라이브러리의 소프트·하드 한계(DERS)로 따로 정의한다. 단위 환산에도 위험 통제(RC-032)를 연결한다 |
-| D13 | 높음 | 03 §3.10 | 패닉이 나면 감독자가 알기 전에 소멸자가 먼저 실행된다. 소멸자가 A-RELEASE를 기다리는 동안(최대 30초) 안전 상태 전이(StopInfusion)가 늦어진다. 이중 패닉을 어떻게 처리할지도 정해져 있지 않다 | 감독자에게 먼저 알리고, 그다음에 언와인드한다. 언와인드 중의 소멸자는 무언가를 기다리지 못하게 한다. 이중 패닉이 나면 프로세스를 중단하고 워치독에 넘긴다 |
-| D14 | 높음 | 07 §7.2, infusion 예제 | Class C에서 허용하는 패닉 원천이 정해져 있지 않다. 외부 입력을 계약(`pre`)으로 검사하면, 잘못된 처방 입력에 오류 응답 대신 패닉이 난다 | Class C의 패닉 원천은 계약 위반과 산술·경계 검사로 한정한다. 외부 입력은 범위 타입이나 `Result`로 검증하고, 계약은 내부 불변식에만 쓴다. 주입 예제는 `Dose` 범위 타입을 쓰도록 고친다 |
-| D15 | 높음 | 07 §7.2 | 런타임, 할당자, 수학 함수, `med.units`는 unsafe 없이 구현할 수 없다. 그런데 표준 라이브러리와 런타임의 등급이 정의되어 있지 않다. 그래서 Class C 모듈이 `med.units`를 import하는 순간 규칙끼리 충돌한다 | 컴파일러 내장 core는 등급 밖의 신뢰 기반으로 두고, 그 근거는 안전 매뉴얼로 제공한다. std·med는 패키지마다 등급을 명시한다. unsafe를 쓰는 패키지는 "인증된 unsafe 래퍼"로 분류한다 |
+| D1 | Critical | 07 §7.3 | The traceability example `clamp_rate` used `r.min(MAX_RATE)`. With Rust `f64::min` or C `fmin` semantics, NaN input produces `MAX_RATE`: a risk control meant to prevent over-infusion commands maximum rate on NaN and passes negative inputs untouched—yet postcondition `out <= MAX_RATE` still passes verification tests | Reject invalid inputs via `pre(r.is_finite() && r >= 0.0[mL/h])` or return `Result`. Add NaN/negative/Inf tests. Specify `min`/`max` NaN semantics to propagate NaN (IEEE 754-2019 `minimum`). Make boundary and abnormal-value tests mandatory for risk control verification |
+| D2 | Critical | 07 §7.2 | Class C banned `unsafe` and FFI outright and restricted imports to same-or-higher class modules. Together, these rules eliminate any way to access hardware (motors, sensors), making Class C products impossible to build | Allow `unsafe` strictly inside approved HAL (Hardware Abstraction Layer) modules, with mandatory rationale documentation, dual review, and dedicated verification tests |
+| D3 | High | README §3 | "Prohibit panic paths in Class C (IEC 62304)" is wrong on two counts: ① overflow and bounds checks are always enabled (panicking on violation), so panic paths cannot be eliminated—07 and 03 themselves say "prohibit explicit panics" and "reduce"; ② IEC 62304 does not mandate such coding rules | Revise to "prohibit explicit panics (`unwrap`, etc.) and replace potentially panicking operations with checked APIs or proven types." Remove attribution to the standard |
+| D4 | High | 01 §1.4, 03 §3.10 | An in-process supervisor alone cannot guarantee safe state: stack overflow, OOM, aborts in FFI, deadlocks, and hardware faults bypass the supervisor. Data guarded by locks held during unwinding may also have broken invariants | Place an external watchdog (hardware or separate process) as the final backstop. Transition to safe state in hardware-handle destructors (RAII). Define lock-poisoning rules |
+| D5 | High | 07 §7.2 | Claimed dependency-direction rules "enforce IEC 62304 software item segregation logic." Dependency graphs enforce only code-reuse direction, not runtime segregation (5.3.5). Lower-class code in the same process can affect higher-class code—especially Class A code where `unsafe`/FFI is allowed | Treat a single process by default as having the highest safety class within it. Recognize segregation only with process- or hardware-level design and rationale |
+| D6 | High | 07 §7.2, 05 §5.1, 03 §3.7 | Two issues: ① safety class and security policy were conflated—plaintext rules varied by class (only a warning in Class A), yet sending PHI in plaintext is a security/privacy risk independent of safety class; ② 03 stated "plaintext sockets reject `Phi` at the type level," while 05 allowed plaintext MLLP with legacy devices—contradictory since HL7 messages contain PHI | Require a risk-control ID for plaintext communication in all classes. Require a separate PHI policy declaration for plaintext channels carrying PHI. Keep Class C plaintext prohibition |
+| D7 | Medium | 03 §3.3, 07 §7.2 | The Class C rule "floating-point operations that may produce NaN/Inf must be checked" is not decidable by a compiler | Replace with a decidable rule: "floats crossing a Class C module's public boundary (return values, outputs, actuator commands) must be `Finite` or a range type" |
+| D8 | High | 03 §3.6, infusion example | Range types were used like clinical normal ranges. `HeartRate = u16 in 20..=300` cannot represent cardiac arrest (0), discarding the most critical value. The comment "neonate to adult" on `Weight` was also wrong, excluding extremely low birth weight infants under 300 g | Use range types only for device-measurable ranges or ranges justified by intended use. Handle clinical normal ranges in alarm configuration, not types. Fix the examples |
+| D9 | Medium | 07 §7.2 | Class C's no-allocation rule conflicts with async frames, type-erased errors (`Result<void>`), f-strings, `Vec`, and `Map`. Prohibiting recursion relies on static stack-bound analysis, which breaks in the presence of `dyn` calls and function pointers | Define a no-allocation standard library subset usable in Class C. Restrict `dyn` and function pointers in Class C |
+| D10 | Medium | 03 §3.4 | Always enforcing contracts means a single miscoded contract can halt therapy | Keep `enforce` as default, but include contract-violation handling in risk analysis and route violations into §3.10 safe-state transitions |
+| D11 | Low | 07 §7.2 | Calling `a[i]` "unchecked indexing" was inaccurate—Salus `a[i]` always bounds-checks and panics out of range | Change to "potentially panicking indexing" |
+| D12 | High | infusion example, 07 §7.3 | Over-infusion risk controls (RC-030, RC-031) checked only the pump's mechanical upper limit, allowing a 10× prescription error (0.1→1.0 mg/kg/h, i.e., 7→70 mL/h) to pass. Worse, the 07 example clamped over-limit requests to the upper bound, masking input errors | Narrow control scope wording to "mechanical limit protection." Reject over-limit requests and raise an alarm. Define over-infusion controls separately via drug-library soft/hard limits (DERS). Link unit conversion to a risk control (RC-032) |
+| D13 | High | 03 §3.10 | On panic, destructors ran before the supervisor was notified. If a destructor waited on `A-RELEASE` (up to 30 s), safe-state transition (`StopInfusion`) was delayed. Double-panic handling was also unspecified | Notify the supervisor first, then unwind. Prevent destructors during unwinding from blocking/waiting. On double panic, abort the process and hand off to the watchdog |
+| D14 | High | 07 §7.2, infusion example | Permitted panic sources in Class C were unspecified. Validating external inputs with contracts (`pre`) caused invalid prescriptions to panic instead of returning an error response | Limit Class C panic sources to contract violations and arithmetic/bounds checks. Validate external inputs with range types or `Result`; reserve contracts for internal invariants. Update the infusion example to use a `Dose` range type |
+| D15 | High | 07 §7.2 | The runtime, allocator, math functions, and `med.units` cannot be implemented without `unsafe`, yet standard library and runtime safety classes were undefined—causing immediate rule conflicts when a Class C module imports `med.units` | Place compiler built-in `core` outside the class hierarchy as a trusted computing base, backed by a safety manual. Assign explicit classes per `std`/`med` package, and classify packages using `unsafe` as "certified unsafe wrappers" |
 
-## 9.5 의료 도메인
+## 9.5 Medical Domain
 
-| ID | 심각도 | 위치 | 문제 | 결정 |
+| ID | Severity | Location | Issue | Decision |
 |---|---|---|---|---|
-| E1 | 높음 | gateway 예제 | 오더와 맞지 않는 영상을 C-STORE 실패로 거부했다. Accession Number는 Type 2라서 비어 있어도 표준에 맞다. 그런데 응급·비예약 검사, 늦게 도착한 오더, 병합(A40) 뒤 바뀐 ID가 모두 거부된다. 거부하면 모달리티가 재전송을 포기하거나 원본을 지워 영상이 사라질 수 있다. 사람이 정보를 손으로 고치는 과정에서 새 식별 오류도 생긴다 | 격리 저장소에 받고 Success로 응답한다. 본 보관소와 FHIR 등록은 막고, 조정 큐와 알림을 띄운다(IHE PIR). 테스트는 "본 보관소는 비어 있고 격리 1건"을 확인하도록 바꾼다 |
-| E2 | 높음 | gateway 예제 | 환자 대조 키가 약하다. 발급 기관 없이 ID만 비교한다. PID-3의 반복 중 무엇을 고를지 규칙이 없다. DICOM LO 값의 앞뒤 공백 패딩을 정규화하지 않는다. 검사 번호의 발급 기관(0008,0051)을 무시한다 | `PatientId`를 (값, 발급 기관)으로 만들고, 비교 전에 정규화한다. 반복 선택은 인터페이스 설정으로 정한다. 2차 식별자 대조 정책은 RC-012에 문서화한다 |
-| E3 | 높음 | gateway 예제 | 오더 대장에 문제가 셋 있다. ① ORC-1(NW/CA/XO/DC)을 무시한다. ② 메모리에만 있어서 재시작하면 사라진다. ③ 반복문 중간의 `?` 때문에 일부만 반영될 수 있다 | 대장을 영속화하고, ORC-1별로 상태를 전이한다. 메시지 단위 트랜잭션으로 반영해 소멸자가 롤백하게 한다. 만료 정책을 두고, 재시작 한도를 넘으면 알린다 |
-| E4 | 높음 | gateway 예제, README | FHIR ImagingStudy 처리에 문제가 넷 있다. ① basedOn(Reference 타입)에 시술 코드 문자열을 넣었다. R4에서 시술 코드는 procedureCode에 들어간다. ② 인스턴스마다 upsert해서 서로의 갱신을 지운다. ③ 보관한 뒤 FHIR 등록이 실패하면 DIMSE 실패로 응답해 재전송과 중복을 부른다. ④ subject(1..1)를 확정하지 않았다 | 아웃박스로 분리하고, 검사 단위로 모아 If-Match로 갱신한다. procedure_code, ACSN identifier, subject를 채운다. 일시 오류와 영구 오류를 나눠 처리한다 |
-| E5 | 높음 | 06 §6.1, viewer 예제 | CT 매핑이 세 가지를 무시했다. Rescale Type(다중 에너지 CT의 MGML, Z_EFF 등), 부호 없는 픽셀, Pixel Spacing의 값 순서(행, 열)다. 그래서 HU가 아닌 값에도 HU가 붙는다 | `RescaledValue`를 쓰고 단위는 Rescale Type으로 정한다. 저장값 타입은 Pixel Representation과 Bits Stored로 정한다. 간격은 `PixelSpacing { row, col }`로 받는다 |
-| E6 | 높음 | 05 §5.3 | 모르는 modifierExtension도 "보존하므로 안전하다"고 했다. FHIR는 modifier를 확인하도록 요구한다(SHALL) | 접근자가 `Err(UnknownModifier)`나 `Unverified<T>`를 돌려준다. decimal 정밀도와 primitive 확장도 보존한다 |
-| E7 | 높음 | viewer 예제 | 볼륨 경고가 로그에만 남는다. 화면에 환자 식별 정보와 방향 표지가 없다. 불러온 시리즈의 환자를 실행 맥락의 환자와 대조하지 않는다 | 경고 배너, 환자 배너(열람은 감사에 남김), 방향 표지, 맥락 대조를 넣는다 |
-| E8 | 높음 | viewer 예제 | 진단용 뷰어를 Class A로 두었다. 측정이나 표시의 오류는 오진으로 이어질 수 있다. 참고로 FDA는 영상 처리 시스템을 Class II(21 CFR 892.2050)로 분류한다 | B로 올리고, "등급은 위험 분석이 정한다"는 주석을 단다 |
-| E9 | 중간 | 05 §5.2 | 세 가지 문제가 있다. ① 핸들러 오류를 모두 AE로 응답한다. original 모드에서 일시 장애는 AR이다. ② 중복 감지 키가 MSH-10 하나뿐이다. ③ ADT 예제는 A08·A40을 AR로 거절한다 | 오류 종류를 ACK에 매핑한다. 중복 감지 키는 (MSH-3, MSH-4, MSH-10)으로 한다. 처리하지 않는 이벤트의 위험을 명시한다 |
-| E10 | 중간 | 05 §5.2 | "누락된 필드를 오류로 처리하지 않는다"고 했다. 그러면 식별·오더 필드가 빠져도 AA가 나간다 | 기본값은 엄격하게 한다. 필수 필드가 빠지면 ERR(0357-101)을 붙여 AE로 응답한다. 관대한 처리는 적합성 프로파일에 적은 경우에만 허용한다 |
-| E11 | 중간 | 05 §5.2, 06 §6.1 | 문자셋을 다룰 때 놓친 것이 셋 있다. ① MSH-18이 비면 표준은 ASCII로 보지만, 표기 없이 CP949를 보내는 시스템이 있다. ② KS X 1001에는 완성형 한글이 2,350자뿐이다. ③ 문자셋 전환 이스케이프가 빠졌다. 그래서 "한 곳에서 해결"은 과장이다 | 인터페이스·AE별로 기본 문자셋을 정한다. 디코딩에 실패하면 오류로 처리한다. 신규 연동은 UTF-8로 한다. 이스케이프 목록을 보완한다 |
-| E12 | 중간 | 06 §6.4 | 비식별화에 문제가 넷 있다. ① Full Dates와 Modified Dates 옵션을 구분하지 않았다. ② 얼굴 처리 옵션이 없다. ③ 재식별 키를 보관하면 결과는 가명정보인데, 타입 이름은 "비식별 완료"로 읽힌다. ④ Burned In Annotation은 Type 3이라 자주 빠진다 | 옵션을 나누고 얼굴 처리 옵션을 넣는다. 타입은 `Pseudonymized`와 `Anonymized`로 나눈다. 값이 없으면 "알 수 없음"으로 보고 막는다. US·SC는 사람이 검토한다 |
-| E13 | 중간 | 06 §6.1 | 사전이 담지 못하는 것들이 있다. 다중 VR(OB/OW, US/SS), 사설 태그(사설 생성자), 사전과 다른 실제 VR, 확장 가능한 CS 정의어, Type 2의 "빈 값"과 "없음" 구분이 그것이다 | `OneOf<…>`, `get_private`, 열린 열거형, `attr()`(Absent/Empty/Value)로 각각 다룬다 |
-| E14 | 중간 | viewer 예제, 06 §6.3 | 사용자 앱인 뷰어가 SMART 자격을 환경 변수(Backend Services)에서 읽는다. 그러면 사용자별 권한과 접속기록이 남지 않는다. wasm 공개 클라이언트에는 개인키를 둘 곳도 없다 | 뷰어는 SMART App Launch(PKCE)를 쓴다. Backend Services는 서버에서만 쓴다 |
-| E15 | 중간 | infusion 예제 | 체중 하한 0.3 kg이 실제로 생존한 초미숙아를 막는다. 2024년 국내에서 260 g으로 태어나 퇴원한 사례가 있다 | 하드 범위(물리적으로 불가능)와 소프트 범위(확인 후 진행)를 나눈다 |
-| E16 | 중간 | 05 §5.0, 03 §3.6 | 용어 체계의 라이선스와 판을 관리하지 않는다. SNOMED CT는 회원국(한국은 2020년부터)이라도 사용 등록이 필요하다. KCD는 제9차가 2026-01-01부터 시행되었다 | 판을 타입에 담는다(`Code<Kcd<9>>`). 용어 내용은 사용자가 공급한다. `salus audit`에서 라이선스를 점검한다 |
-| E17 | 중간 | 03 §3.5, 06 §6.1 | UCUM에서 HU(`[hnsf'U]`)는 값이 1인 무차원 단위다. 그래서 %나 Z_EFF 같은 다른 무차원 값과 섞여도 차원 오류가 나지 않는다 | 임상 무차원 양에 종류 꼬리표를 붙인다 |
-| E18 | 중간 | 05 §5.6 | 감사 로그를 가명화해서 병원 감사 저장소로 보냈다. 감사의 목적("누가 어떤 환자를 봤나")을 이루려면 실제 식별자가 있어야 한다. 접속지 정보도 빠졌다. 해시 체인만으로는 꼬리 삭제를 감지하지 못한다 | 병원 감사 저장소에는 실제 ID를 보안 채널로 보낸다. 반출하는 사본만 가명화한다. 접속기록 항목을 갖추고 외부 체크포인트를 둔다 |
-| E19 | 중간 | 03 §3.7 | 로그에 마스킹한 이름("홍*동")을 쓰라고 권했다. 부분 마스킹은 비식별이 아니다. 가명화와 집계가 `Phi`를 벗긴다고 했지만, 가명정보도 개인정보이고 소집단 집계는 재식별될 수 있다 | 로그에는 가명 ID를 쓴다. 가명화 결과는 `Pseudonym<T>`로 둔다. 집계에는 최소 집단 크기를 요구한다 |
-| E20 | 중간 | 06 §6.2 | 보관 경로에서 `validate()?`로 표준 위반 영상을 거부한다. 실제 영상에는 표준 위반이 흔하므로 영상을 잃을 수 있다 | 보관할 때는 원본을 보존하고, 파싱할 수 없는 경우만 거부한다. 엄격한 검증은 사용 시점에 한다 |
-| E21 | 중간 | 06 §6.9 | GPU 백엔드 네 개를 직접 구현하기로 해서 범위가 과하다. "같은 코드가 웹 뷰어가 된다"는 문장은 진단 품질(GSDF, 고비트)을 보장하지 못한다 | 그래픽 API는 WebGPU 하나로 하고 Dawn이나 wgpu를 SOUP로 쓴다. 웹 뷰어는 참조·검토용으로 둔다 |
-| E22 | 중간 | 06 §6.5 | 코덱을 safe Salus로 재구현하는 것을 기본 방침으로 했다 | 검증된 SOUP 코덱을 별도 프로세스의 샌드박스에서 쓴다. 재구현은 장기 과제로 둔다 |
-| E23 | 중간 | 05 §5.1 | TLS 1.3만 기본으로 적어서, 1.2까지만 지원하는 병원 시스템과 연동이 막힐 수 있다. MLLP의 장시간 유휴 연결에 읽기 타임아웃을 걸면 정상 연결이 끊긴다 | 1.3을 우선하되 1.2를 허용하고, 검증된 TLS 구현을 쓴다. 유휴 타임아웃과 keepalive를 따로 둔다 |
-| E24 | 중간 | 05 §5.2 | PHI 필드 목록에서 자유 텍스트 필드(TX/FT 형식의 OBX-5, NTE)와 NK1·GT1·IN1이 빠졌다 | 기본적으로 `Phi`로 본다 |
-| E25 | 중간 | 06 §6.1 | 같은 mm라도 기준면이 다르다. 투사 영상의 Imager Pixel Spacing은 검출기 면에서 잰 값이다 | 측정 API가 Pixel Spacing Calibration Type 같은 기준 정보를 함께 받는다 |
-| E26 | 중간 | 06 §6.2, 07 §7.8, gateway 예제 | AE 허용 목록을 인증 수단처럼 적었다. AE 제목은 위조할 수 있다 | 라우팅 필터로 다시 규정한다. mTLS 인증서 주체와 AE를 묶는다. 평문 구간에서는 망 분리와 함께 위험 통제로 적는다 |
-| E27 | 낮음 | 06 §6.2 | C-FIND에서 STUDY 레벨에 Modality(시리즈 키)를 썼다. Modalities in Study는 선택 키라서 무시될 수 있다. 응답 순서도 정해져 있지 않다 | `modalities_in_study`로 질의하고, 받은 뒤 다시 걸러 날짜순으로 정렬한다 |
-| E28 | 낮음 | 05 §5.2, gateway 예제 | ORM^O01은 v2.3.1 시절의 관행이고, IHE SWF.b(v2.5.1)는 OMI^O23을 쓴다. ORM^O01의 PATIENT 그룹은 선택 항목이다 | 주석으로 밝히고, `orm.patient`를 `T?`로 생성한다 |
-| E29 | 낮음 | 05 §5.2·§5.3 | HAPI Terser 방식이라는 표기는 확인할 수 없다. 조건부 갱신을 If-None-Exist로 적었다 | "경로 표기"로 일반화한다. 조건부 갱신은 `PUT [type]?[검색]`으로 적는다 |
+| E1 | High | gateway example | Rejected images that did not match an order with C-STORE failure. Accession Number is Type 2 (may be empty and still conformant), so emergency/unscheduled studies, late orders, and post-merge (A40) changed IDs were all rejected. Rejection risks modalities giving up retries or deleting originals, causing image loss, and manual re-entry introduces new identification errors | Accept into a quarantine store and reply Success. Block main archive and FHIR registration, and raise a reconciliation queue entry and alert (IHE PIR). Update the test to verify "main archive empty, 1 item in quarantine" |
+| E2 | High | gateway example | Weak patient matching key: compared ID without assigning authority, no rule for selecting among PID-3 repetitions, did not normalize leading/trailing space padding of DICOM LO values, and ignored Issuer of Accession Number (0008,0051) | Make `PatientId` a `(value, assigning authority)` pair and normalize before comparison. Configure repetition selection per interface. Document secondary identifier matching policy in RC-012 |
+| E3 | High | gateway example | Three issues with the order ledger: ① ignored ORC-1 (NW/CA/XO/DC); ② in-memory only, lost on restart; ③ `?` mid-loop could apply partial updates | Persist the ledger and transition states per ORC-1. Apply per-message transactions so destructors roll back on failure. Add expiration policy and alert when restart limits are exceeded |
+| E4 | High | gateway example, README | Four issues with FHIR `ImagingStudy` handling: ① put a procedure-code string into `basedOn` (`Reference` type)—in R4, procedure codes belong in `procedureCode`; ② upserted per instance, overwriting each other's updates; ③ returned DIMSE failure when FHIR registration failed after archiving, causing retransmissions and duplicates; ④ did not confirm `subject` (1..1) | Decouple via an outbox, batch by study, and update with `If-Match`. Populate `procedure_code`, `ACSN` identifier, and `subject`. Separate transient and permanent error handling |
+| E5 | High | 06 §6.1, viewer example | CT mapping ignored three things: Rescale Type (e.g., `MGML`, `Z_EFF` in multi-energy CT), unsigned pixels, and `Pixel Spacing` value order `(row, col)`—attaching HU even to non-HU values | Use `RescaledValue` and determine the unit from Rescale Type. Determine stored pixel type from Pixel Representation and Bits Stored. Represent spacing as `PixelSpacing { row, col }` |
+| E6 | High | 05 §5.3 | Claimed unknown `modifierExtension`s are "safe because they are preserved." FHIR requires (`SHALL`) checking modifiers | Have accessors return `Err(UnknownModifier)` or `Unverified<T>`. Preserve decimal precision and primitive extensions as well |
+| E7 | High | viewer example | Volume warnings went only to logs. The screen lacked patient identification and orientation markers, and the loaded series' patient was not matched against the execution-context patient | Add warning banners, patient banner (viewing logged to audit), orientation markers, and context matching |
+| E8 | High | viewer example | Classified a diagnostic viewer as Class A, even though measurement or display errors can lead to misdiagnosis. For reference, FDA classifies medical image processing systems as Class II (21 CFR 892.2050) | Raise to Class B and add a comment noting "safety class is determined by risk analysis" |
+| E9 | Medium | 05 §5.2 | Three issues: ① replied `AE` to all handler errors (in original mode, transient failures are `AR`); ② deduplication key used only `MSH-10`; ③ ADT example rejected `A08`/`A40` with `AR` | Map error categories to ACK codes. Use `(MSH-3, MSH-4, MSH-10)` as the deduplication key. Document the risks of unhandled events |
+| E10 | Medium | 05 §5.2 | Stated "missing fields are not treated as errors," causing `AA` to be returned even when identification or order fields are missing | Make strict mode the default: reply `AE` with `ERR` (0357-101) when required fields are missing. Allow lenient handling only where stated in a conformance profile |
+| E11 | Medium | 05 §5.2, 06 §6.1 | Three gaps in character-set handling: ① empty `MSH-18` defaults to ASCII per standard, yet some systems send CP949 unlabeled; ② KS X 1001 covers only 2,350 precomposed Hangul syllables; ③ character-set switching escapes were incomplete—so "solved in one place" is overstated | Configure default character set per interface/AE. Fail on decoding errors. Use UTF-8 for new integrations. Complete the escape list |
+| E12 | Medium | 06 §6.4 | Four issues in de-identification: ① did not distinguish Full Dates vs. Modified Dates options; ② no face-handling option; ③ retaining a re-identification key yields pseudonymized data, yet the type name read as "de-identification complete"; ④ `Burned In Annotation` is Type 3 and often absent | Separate date options and add face-handling options. Split types into `Pseudonymized` and `Anonymized`. Treat absent values as "unknown" and block. Require human review for US and SC |
+| E13 | Medium | 06 §6.1 | Cases the dictionary cannot express: multi-VR (`OB`/`OW`, `US`/`SS`), private tags (private creators), actual VR differing from dictionary, extensible CS defined terms, and Type 2 "empty" vs. "absent" | Handle respectively with `OneOf<…>`, `get_private`, open enums, and `attr()` (`Absent`/`Empty`/`Value`) |
+| E14 | Medium | viewer example, 06 §6.3 | The viewer (a user app) read SMART credentials from environment variables (Backend Services), losing per-user authorization and access logs—and a wasm public client has nowhere to keep a private key | Use SMART App Launch (PKCE) for viewers; use Backend Services only on servers |
+| E15 | Medium | infusion example | Lower weight bound of 0.3 kg blocks surviving extremely low birth weight infants (in Korea in 2024, an infant born at 260 g was discharged healthy) | Separate hard bounds (physically impossible) from soft bounds (proceed after confirmation) |
+| E16 | Medium | 05 §5.0, 03 §3.6 | Did not manage terminology licenses or editions. SNOMED CT requires usage registration even in member countries (Korea joined in 2020), and KCD-9 took effect on 2026-01-01 | Encode edition in the type (`Code<Kcd<9>>`). Users supply terminology content. Check licenses in `salus audit` |
+| E17 | Medium | 03 §3.5, 06 §6.1 | In UCUM, HU (`[hnsf'U]`) is a dimensionless unit of value 1, so mixing it with other dimensionless values like `%` or `Z_EFF` does not trigger a dimensional error | Attach kind tags to clinical dimensionless quantities |
+| E18 | Medium | 05 §5.6 | Sent pseudonymized audit logs to the hospital audit repository. Fulfilling audit's purpose ("who viewed which patient") requires real identifiers. Access-origin fields were also missing, and a hash chain alone cannot detect tail truncation | Send real IDs to the hospital audit repository over a secure channel; pseudonymize only exported copies. Include required access-log fields and maintain external checkpoints |
+| E19 | Medium | 03 §3.7 | Recommended masked names (`"홍*동"`) in logs. Partial masking is not de-identification. Claimed pseudonymization and aggregation strip `Phi`, yet pseudonymized data is still personal data and small-group aggregates can be re-identified | Use pseudonym IDs in logs. Keep pseudonymized results as `Pseudonym<T>`. Require minimum group sizes for aggregation |
+| E20 | Medium | 06 §6.2 | Rejected non-conformant images via `validate()?` on the archive path. Standard violations are common in real images, risking image loss | Preserve originals on ingest and reject only unparseable inputs; apply strict validation at point of use |
+| E21 | Medium | 06 §6.9 | Implementing four GPU backends in-house is excessive scope. "The same code becomes a web viewer" cannot guarantee diagnostic quality (GSDF, high bit depth) | Unify on WebGPU as the single graphics API using Dawn or wgpu as SOUP. Designate the web viewer as reference/review-only |
+| E22 | Medium | 06 §6.5 | Set re-implementing codecs in safe Salus as the default policy | Use proven SOUP codecs inside a separate-process sandbox; defer re-implementation to long-term work |
+| E23 | Medium | 05 §5.1 | Defaulting strictly to TLS 1.3 can block interoperability with hospital systems supporting only up to 1.2. Setting a read timeout on long-lived idle MLLP connections drops healthy connections | Prefer TLS 1.3 while allowing 1.2, using a proven TLS implementation. Separate idle timeout from keepalive |
+| E24 | Medium | 05 §5.2 | Free-text fields (`OBX-5` of TX/FT type, `NTE`) and `NK1`/`GT1`/`IN1` were omitted from the PHI field list | Treat them as `Phi` by default |
+| E25 | Medium | 06 §6.1 | Even in mm, reference planes differ: `Imager Pixel Spacing` on projection images is measured at the detector plane | Have measurement APIs also accept calibration/reference metadata such as `Pixel Spacing Calibration Type` |
+| E26 | Medium | 06 §6.2, 07 §7.8, gateway example | Described AE allowlists as if they were authentication. AE Titles are trivially spoofable | Redefine as routing filters. Bind AE Titles to mTLS certificate subjects. On plaintext segments, document alongside network segmentation as a risk control |
+| E27 | Low | 06 §6.2 | Used `Modality` (a series-level key) at the STUDY level in C-FIND. `Modalities in Study` is an optional key that may be ignored, and response order is undefined | Query with `modalities_in_study`, then post-filter and sort by date after receiving responses |
+| E28 | Low | 05 §5.2, gateway example | `ORM^O01` is a v2.3.1-era convention; IHE SWF.b (v2.5.1) uses `OMI^O23`. The `PATIENT` group in `ORM^O01` is optional | Clarify via comments and generate `orm.patient` as `T?` |
+| E29 | Low | 05 §5.2·§5.3 | The "HAPI Terser style" claim could not be verified. Conditional update was written as `If-None-Exist` | Generalize to "path notation." Write conditional update as `PUT [type]?[search]` |
 
-## 9.6 규제
+## 9.6 Regulatory
 
-| ID | 심각도 | 위치 | 문제 | 결정 |
+| ID | Severity | Location | Issue | Decision |
 |---|---|---|---|---|
-| F1 | 높음 | README, 07 §7.2 | Salus의 코딩 규칙(unsafe·패닉·할당 금지, MC/DC)을 IEC 62304의 요구처럼 썼다. 반대로 요구사항 수준의 추적성(5.1.1)은 Class A에도 필요한데, "권장"으로 읽힌다(D3와 관련) | "Salus 기본 프로파일"이라고 명시한다. 추적성은 모든 등급에서 필수라고 적는다 |
-| F2 | 중간 | 07 §7.1 | FDA 행이 부족하다. 524B(b)의 네 요구 가운데 일부만 적었다. cyber device라는 적용 범위, 520(o)(1)(D)에 따른 기기 제외 가능성, 2026-02 가이던스판, QMSR(2026-02-02 시행), 소프트웨어 제출 가이던스의 문서화 수준(Basic/Enhanced)도 빠졌다 | 네 요구와 Salus의 공백(CVD 절차, 패치 체계)을 표시한다. 기기 해당 여부를 판단하는 단계를 둔다 |
-| F3 | 중간 | 07 §7.4 | SOUP 메타데이터에 빠진 항목이 있다. 제조자(8.1.2), 기능·성능 요구(5.3.3), 필요한 HW·SW(5.3.4), FDA SBOM의 지원 수준과 지원 종료일이다. safety_class는 SOUP 자체의 속성이 아니다 | 필드를 추가한다. 등급은 의존성 그래프에서 계산한다 |
-| F4 | 중간 | 07 §7.1, 03 §3.7 | 개인정보보호법과 의료법의 요구가 빠졌다. 주민등록번호 암호화 보관(제24조의2), 의료법(제23조, 제23조의3), 접속기록의 항목과 보관 기간, 법률상 가명정보와 기술적 가명화의 구분이다 | 표에 의료법 행을 넣는다. `Secret`을 저장할 때 암호화를 강제한다. 감사 스키마에 접속지를 넣는다 |
-| F5 | 중간 | 07 §7.1 | 식약처 행이 모호하다. 디지털의료제품법(2025-01-24 시행)이 특별법으로 먼저 적용되는 구조, 고시와 가이드라인의 판이 빠졌다. 국내 SBOM 제출 의무는 근거를 찾지 못했다 | 판과 개정일은 제품별로 확인한다. SBOM은 "FDA는 필수, 국내는 확인 필요"로 적는다 |
-| F6 | 중간 | 07 §7.2 | IEC 62304 2판은 아직 발행되지 않았지만, A/B/C를 두 단계의 엄격성 수준으로 바꾸는 방향이다. 발행 시점은 자료마다 다르다 | 프로파일 규칙을 규격 등급과 분리하고 매핑 표로 연결한다. 기준 판을 명시한다 |
-| F7 | 낮음 | 07 §7.1 | 규격 표에 과장과 누락이 있다. 82304-1의 적용 범위(범용 플랫폼, 내장 SW 제외), TR 24971이 지침이라는 점, 62443은 4-1·4-2라는 점이 빠졌다. 80001-1, MDS2, TR 60601-4-5도 없다. 변경 영향은 6.2.3과 7.4가 다룬다 | 표를 판과 조항 기준으로 다시 쓴다 |
-| F8 | 낮음 | 07 §7.7 | 컴파일러를 SOUP로 분류했고, LLVM을 "검증된" 백엔드라고 불렀다 | 도구의 근거는 5.1.4, ISO 13485 4.1.6, CSA 가이던스로 세운다. LLVM은 "사용 이력이 긴" 백엔드로 고친다 |
-| F9 | 낮음 | 07 §7.5 | 재현 가능 빌드를 보장처럼 썼다 | 목표로 고쳐 쓴다. 서명은 분리하고, CI에서 이중 빌드로 확인한다 |
-| F10 | 낮음 | 07 §7.1 | `#[hazard]` 어트리뷰트가 표에만 있고 어디에도 정의되지 않았다 | `#[risk_control(…, hazard = …)]`로 바꾼다 |
-| F11 | 중간 | 07 §7.6, 02 §2.14 | 검증한 대상과 배포한 대상이 다르다. 계측 빌드는 인라이닝과 경계 검사 제거가 릴리스와 달라서, MC/DC가 측정하는 분기 자체가 다르다. 두 빌드의 결과가 같다고 해서 커버리지가 같다는 증명이 되지는 않는다 | 커버리지는 MIR 수준의 결정으로 측정한다. 계측 빌드와 릴리스가 같은 MIR에서 출발했음을 해시로 증명한다. 기계어 수준 커버리지는 요구받을 때 따로 잰다. 네이티브 테스트에서 `dev::`는 아무 일도 하지 않는다고 정한다 |
+| F1 | High | README, 07 §7.2 | Presented Salus coding rules (no `unsafe`/panic/allocation, MC/DC) as if required by IEC 62304. Conversely, requirements-level traceability (5.1.1) is needed even in Class A, yet read as "recommended" (related to D3) | Label explicitly as "Salus default profile." State that traceability is mandatory in all safety classes |
+| F2 | Medium | 07 §7.1 | FDA row was incomplete: listed only part of 524B(b)'s four requirements, and omitted cyber device scope, possible device exclusion under 520(o)(1)(D), the 2026-02 guidance edition, QMSR (effective 2026-02-02), and Basic/Enhanced documentation levels in the software submission guidance | List all four requirements and Salus's gaps (CVD process, patching regime). Add a step to determine device applicability |
+| F3 | Medium | 07 §7.4 | SOUP metadata omitted required items: manufacturer (8.1.2), functional/performance requirements (5.3.3), required HW/SW (5.3.4), and FDA SBOM support level and end-of-support date. `safety_class` is not an intrinsic property of SOUP | Add the missing fields. Compute safety class from the dependency graph |
+| F4 | Medium | 07 §7.1, 03 §3.7 | Omitted requirements of the Personal Information Protection Act and Medical Service Act: encrypted storage of resident registration numbers (Article 24-2), Medical Service Act (Articles 23, 23-3), access-log items and retention periods, and the distinction between legal pseudonymized data and technical pseudonymization | Add a Medical Service Act row to the table. Enforce encryption when storing `Secret`. Add access-origin fields to the audit schema |
+| F5 | Medium | 07 §7.1 | MFDS row was vague: omitted the lex specialis priority of the Digital Medical Products Act (effective 2025-01-24) and specific editions of notifications/guidelines. Found no statutory basis for a domestic SBOM submission mandate | Verify editions and revision dates per product. Mark SBOM as "mandatory for FDA; verify domestically" |
+| F6 | Medium | 07 §7.2 | IEC 62304 Edition 2 is not yet published, though it trends toward replacing A/B/C with two rigor levels; publication dates vary by source | Decouple profile rules from standard classes via a mapping table, and state the baseline edition |
+| F7 | Low | 07 §7.1 | Standards table had overstatements and omissions: 82304-1 scope (general-purpose platforms, excluding embedded SW), TR 24971 being guidance, 62443 specifically being 4-1/4-2; omitted 80001-1, MDS2, TR 60601-4-5. Change impact is covered by 6.2.3 and 7.4 | Rewrite the table grounded in specific editions and clauses |
+| F8 | Low | 07 §7.7 | Classified the compiler as SOUP and called LLVM a "verified" backend | Ground tool rationale in 5.1.4, ISO 13485 4.1.6, and CSA guidance. Revise LLVM to "backend with long operational history" |
+| F9 | Low | 07 §7.5 | Stated reproducible builds as a guarantee | Rewrite as a goal; separate signing and verify via dual builds in CI |
+| F10 | Low | 07 §7.1 | `#[hazard]` attribute appeared only in a table and was defined nowhere | Replace with `#[risk_control(…, hazard = …)]` |
+| F11 | Medium | 07 §7.6, 02 §2.14 | Verified artifact and deployed artifact differ: instrumented builds differ from release in inlining and bounds-check elimination, so branches measured by MC/DC differ. Equal results between the two builds do not prove equal coverage | Measure coverage at MIR-level decisions. Prove via hash that instrumented and release builds start from the same MIR. Measure machine-code coverage separately when required. Define `dev::` as a no-op in native tests |
 
-## 9.7 로드맵
+## 9.7 Roadmap
 
-| ID | 심각도 | 위치 | 문제 | 결정 |
+| ID | Severity | Location | Issue | Decision |
 |---|---|---|---|---|
-| G1 | 높음 | 08 §8.3 | MVP(P3)에 이르려면 컴파일러 전체가 먼저 있어야 한다. 인력과 기간도 추정하지 않았다 | P0에서 언어 독립 자산을 만든다(지금의 08에서는 트랙 M의 M1이 맡는다). P1은 P1a와 P1b로 나누고, 그 사이에 관문 G1을 둔다. MVP는 인터프리터로 먼저 시연한다(지금의 08에서는 P3 중에 시연한다). 일정은 관문 G1에서 실제 속도를 잰 뒤 정한다 |
-| G2 | 높음 | 08 §8.8 | 투자 판단 기준("분명히 낫다는 증거")을 측정할 수 없다 | 결함 묶음 실험과 MVP 이중 구현으로 비교한다. 중단 기준도 함께 둔다 |
-| G3 | 중간 | 08 §8.7 | 리스크 표에 비동기 대여의 건전성, 규제 수용성, 규격 개정이 없다 | 세 항목을 추가한다 |
-| G4 | 중간 | 08 §8.8 | 대안 비교에 Ferrocene(IEC 62304 Class C 자격 발표)과 C++26(계약, 표준 라이브러리 하드닝) 경로가 없다 | 비교표를 추가한다 |
-| G5 | 낮음 | 08 §8.9 | MVP 3번("디버거 부착 거부 확인")이 새 정책과 맞지 않는다 | "디버그 정보와 훅이 없고, 운영 기록은 세 채널만 남는다"를 확인하도록 바꾼다 |
-| G6 | 높음 | 08 §8.3·§8.5·§8.7 | MVP의 정의가 세 곳에서 서로 다르다. 대여 검사기 1차는 참조를 품는 구조체를 금지하는데, 대여를 캡처하는 클로저도 여기에 걸린다. 그래서 MVP 예제는 1차 검사기를 통과하지 못한다. 정밀 모드(Miri급 메모리 모델) 같은 다년 과제가 초기 단계에 들어 있다 | MVP는 8.9 하나로 통일하고, 미니 PACS 수신은 P3b로 옮긴다. MVP 코드는 `Arc`와 `move` 캡처로 쓰고, 2차 검사기는 P3b 전에 도입한다. 정밀 모드는 P6으로 옮긴다 |
+| G1 | High | 08 §8.3 | Reaching MVP (P3) required building the entire compiler first, with no staffing or schedule estimates | Build language-independent assets in P0 (now handled by Track M's M1 in 08). Split P1 into P1a and P1b with Gate G1 between them. Demonstrate the MVP first in the interpreter (now during P3 in 08). Set schedules after measuring actual velocity at Gate G1 |
+| G2 | High | 08 §8.8 | Investment decision criterion ("evidence of being clearly better") was unmeasurable | Compare via defect-suite experiments and dual implementation of the MVP, paired with explicit stop criteria |
+| G3 | Medium | 08 §8.7 | Risk table omitted async borrowing soundness, regulatory acceptance, and standards revisions | Add all three items |
+| G4 | Medium | 08 §8.8 | Alternatives comparison omitted Ferrocene (announced IEC 62304 Class C qualification) and C++26 (contracts, standard library hardening) | Add a comparison table |
+| G5 | Low | 08 §8.9 | MVP item 3 ("verify debugger attach refusal") conflicted with the new policy | Change to verify "no debug info or hooks present, and operational records emit only the three channels" |
+| G6 | High | 08 §8.3·§8.5·§8.7 | MVP was defined differently in three places. Stage-1 borrow checker prohibits structs containing references, which also blocks closures capturing borrows—so the MVP example fails Stage-1. Multi-year efforts like precision mode (Miri-grade memory model) were placed in early phases | Unify MVP definition in 8.9 and move mini-PACS ingest to P3b. Write MVP code using `Arc` and `move` captures, and introduce the Stage-2 checker before P3b. Move precision mode to P6 |
 
-## 9.8 출처와 인용
+## 9.8 Sources and Citations
 
-| ID | 심각도 | 위치 | 문제 | 결정 |
+| ID | Severity | Location | Issue | Decision |
 |---|---|---|---|---|
-| H1 | 중간 | README | 『마츠모토 유키히로의 프로그래밍 언어 만들기』가 『まつもとゆきひろ 言語のしくみ』의 한국어판이라는 대응을 확인하지 못했다 | 문서에 "미확인"이라고 적는다 |
-| H2 | 낮음 | README, 01, 04, 08 | 책에서 확인한 것은 1·2장의 절 제목까지다. 1장은 「さあ、どんな言語を作ろう」로, 自ら言語を作る価値, 言語処理系の仕組み, バーチャルマシン, 言語デザイン入門(前·後編) 절이 있다. 2장은 「新言語『Streem』の設計と実装」이다. 그런데 문서에는 책에서 확인하지 않은 내용도 책에 근거한 것처럼 적었다. "4단계 흐름", "lex/yacc → 트리 순회 인터프리터", "처리계의 세 형태"가 그렇다 | Streem 저장소와 공개 자료를 출처로 표기하고, 표현을 조정한다 |
-| H3 | 낮음 | 01 §1.1 | 메모리 안전성 70% 통계의 두 출처는 범위가 다르다. Microsoft(2019)는 CVE 전체를, Chromium(2020)은 심각도 높음 이상만 센다 | 두 출처를 나눠 적는다 |
-| H4 | 낮음 | 01 §1.4 | `insecure_plaintext` 표기가 05의 표기와 다르다 | `#[allow(plaintext, …)]`로 맞춘다 |
+| H1 | Medium | README | Could not confirm that *Yukihiro Matsumoto's Making a Programming Language* is the Korean translation of *まつもとゆきひろ 言語のしくみ* | Mark as "unverified" in the document |
+| H2 | Low | README, 01, 04, 08 | What was verified in the book is only up to section titles of Chapters 1–2: Chapter 1 is 「さあ、どんな言語を作ろう」 (sections: 自ら言語を作る価値, 言語処理系の仕組み, バーチャルマシン, 言語デザイン入門(前·後編)), and Chapter 2 is 「新言語『Streem』の設計と実装」. Yet unverified claims ("4-stage flow," "lex/yacc → tree-walking interpreter," "three forms of implementations") were attributed to the book | Cite the Streem repository and public materials instead and adjust wording |
+| H3 | Low | 01 §1.1 | The two sources for the 70% memory-safety statistic have different scopes: Microsoft (2019) counts all CVEs, while Chromium (2020) counts only high-severity and above | Separate the two sources |
+| H4 | Low | 01 §1.4 | `insecure_plaintext` notation differed from 05 | Align on `#[allow(plaintext, …)]` |
 
-## 9.9 이번에 반영한 수정
+## 9.9 Revisions Applied in This Pass
 
-| 파일 | 주요 변경 |
+| File | Key Changes |
 |---|---|
-| README | 보장 문장, 안전장치 설명, 의료 기능 표, 맛보기 코드(아웃박스), 책 서지 고지, 상태 |
-| 01 | 한 문장 컨셉, 원칙 2·3·5·6, `dev::` 원칙, 대상 시나리오(Class C는 v1 밖), 출처 범위 |
-| 02 | C++ 기반의 뜻, `as`와 환산 알고리즘, 정수 환산, `?`/`?.`, 기본 `Error`, 결과 버림 금지, 소멸 규칙, 클로저 컨셉, 비동기 대여·취소·누수·프레임, 스트림 순서, 매크로 샌드박스, 권한의 지위, C ABI 우선, `dev::`·`#[test_only]` |
-| 03 | 다섯째 겹(언어 밖), Copy 조건, UB 표(NaN과 min, 원자 연산, 스택, 메모리), 계약 규칙, 단위 표(약분, 배율, 종류, 몰 환산, 별칭, HU), 범위 타입의 근거, 코드 체계의 판, PHI(가명, 집계, 네이티브, 한계), Secret, 내부 가변성, 감독자의 한계 |
-| 04 | 실행 모드(기본/정밀), 혼합 실행의 한계, 결정적 네이티브 모듈, 시간 여행·핫 리로드·트레이스·기록 규칙, 다섯 겹의 지위와 타깃 표, 현장 대응 채널, 의미 일치 보장의 범위 |
-| 05 | TLS·타임아웃·중첩 한도, 평문 규칙, 이스케이프와 문자셋, PHI 필드, 엄격한 수신, ACK 선택, modifierExtension, SMART 흐름, 감사 로그(실제 ID, 접속기록, 외부 체크포인트) |
-| 06 | 사전의 예외(다중 VR, 사설 태그, CS, Type 2), 기준면, 문자셋, CT 매핑(Rescale Type, PixelSpacing, 저장값 타입), 보관 정책, AE 목록, C-FIND, 비식별화, 코덱, WebGPU로 통일, 웹 뷰어의 사용 목적 |
-| 07 | 규격 표(판과 조항, 80001-1, 의료법, FDA 524B), 기본 프로파일 표(HAL, 패닉 원천, 외부 입력, async), 분리와 신뢰 기반, 2판 대비, `check_rate` 예제, SOUP 필드, 커버리지 측정, 도구와 SOUP의 구분 |
-| 08 | P0의 언어 독립 자산, P1a/P1b, 관문 G1과 중단 기준, P3b·P6, 대여 검사기 단계, 리스크, 대안 비교표, MVP 단일화 |
-| grammar | 문장 어트리뷰트, 경로 터보피시, 지수 실수, 나머지 패턴, 매치 쉼표, 클로저 매개변수, `?.`의 의미, `??` 우선순위, 단위 하위 렉서(파서 주도, UCUM 보강), 기본 타입 예약어, static·union·고유 impl, cond_expr, cast_type, pipe_target, async move, 어휘 정의 |
-| examples | 게이트웨이(격리, 발급 기관, 영속 오더 대장과 ORC-1, 아웃박스, `#[test_only]`), 뷰어(등급 B, SMART App Launch, 환자 맥락 대조, 배너, 대여 시그니처, RescaledValue), 주입(`Dose` 범위 타입, 기계 한계 통제의 범위, RC-032, 체중 하드 범위) |
+| README | Guarantee statements, safety mechanism explanations, medical feature table, preview code (outbox), book bibliographic notice, status |
+| 01 | One-sentence concept, Principles 2·3·5·6, `dev::` principle, target scenarios (Class C outside v1), source scopes |
+| 02 | Meaning of C++-based, `as` and conversion algorithm, integer conversion, `?`/`?.`, default `Error`, no discarded results, drop rules, closure concepts, async borrowing/cancellation/leaks/frames, stream ordering, macro sandbox, permission status, C ABI first, `dev::`·`#[test_only]` |
+| 03 | Fifth layer (outside the language), `Copy` conditions, UB table (NaN and `min`, atomics, stack, memory), contract rules, units table (cancellation, scale factors, kinds, molar conversion, aliases, HU), range-type rationale, code-system editions, PHI (pseudonyms, aggregation, native, limits), `Secret`, interior mutability, supervisor limits |
+| 04 | Execution modes (default/precision), mixed-execution limits, deterministic native modules, time-travel/hot-reload/trace/recording rules, five-layer status and target table, field-response channels, scope of semantic-equivalence guarantee |
+| 05 | TLS/timeouts/nesting limits, plaintext rules, escapes and charsets, PHI fields, strict ingest, ACK selection, `modifierExtension`, SMART flows, audit logs (real IDs, access logs, external checkpoints) |
+| 06 | Dictionary exceptions (multi-VR, private tags, CS, Type 2), reference planes, charsets, CT mapping (Rescale Type, `PixelSpacing`, stored value type), archive policy, AE lists, C-FIND, de-identification, codecs, unified on WebGPU, intended use of web viewer |
+| 07 | Standards table (editions and clauses, 80001-1, Medical Service Act, FDA 524B), default profile table (HAL, panic sources, external inputs, `async`), segregation and TCB, Edition 2 readiness, `check_rate` example, SOUP fields, coverage measurement, distinction between tools and SOUP |
+| 08 | Language-independent assets in P0, P1a/P1b, Gate G1 and stop criteria, P3b·P6, borrow checker stages, risks, alternatives comparison table, unified MVP |
+| grammar | Statement attributes, path turbofish, exponent floats, rest patterns, match commas, closure parameters, `?.` semantics, `??` precedence, unit sub-lexer (parser-driven, extended UCUM), primitive type keywords, `static`·`union`·inherent `impl`, `cond_expr`, `cast_type`, `pipe_target`, `async move`, lexical definitions |
+| examples | Gateway (quarantine, assigning authority, persistent order ledger and ORC-1, outbox, `#[test_only]`), Viewer (Class B, SMART App Launch, patient context check, banners, borrow signatures, `RescaledValue`), Infusion (`Dose` range type, mechanical-limit control scope, RC-032, weight hard bounds) |
 
-## 9.10 남은 일
+## 9.10 Remaining Work
 
-2026-11-17에 계획을 다시 세우면서 아래 "시점" 열을 08에 맞춰 고쳤다. 이후의 일정은 08이 관리한다(9.12).
+During the 2026-11-17 replanning, the "Timing" column below was updated to match 08. Subsequent scheduling is managed in 08 (9.12).
 
-| 항목 | 내용 | 시점 |
+| Item | Description | Timing |
 |---|---|---|
-| 종류 꼬리표 | Gy/Sv, Bq/Hz, mg/kg 구분, `[iU]`의 물질 구분, HU·SUV·Z_EFF 구분 | P1b 끝까지. 실패하면 뉴타입(08 8.10) |
-| 병렬 대여 | 다른 스레드로 가는 태스크의 대여. 지금은 금지한다 | 장기 로드맵(08 8.13) |
-| 단위 다형 함수 | 결과 단위를 계산하는 제네릭 | P1a 끝까지. 실패하면 같은 단위 시그니처만(08 8.10) |
-| Class C 무할당 std | 무할당 환경에서 쓸 수 있는 표준 라이브러리 부분집합 정의 | Class C 착수 전(08 8.10, 장기 로드맵) |
-| 안전 매뉴얼·자격 키트 | core·std·med의 요구사항, 이상 목록, 검증 증거 | P5(확정본), 관문 G4에서 외부 검토(08 8.3) |
-| 규격 매핑 표 | IEC 62304 1판·2판, FDA 문서화 수준 | 2판 발행 후 갱신 |
-| 원문 대조 | IEC·ISO 규격 원문(유료), 국내 법령과 식약처 가이드라인 원문. 특히 국내 SBOM 제출 의무와 LOINC 이용 약관은 아직 확인하지 못했다 | 08 8.11 표의 시점(G0 또는 G3 전)을 따르고, 나머지는 인허가 계획을 세울 때 |
-| 관문 G1 실험 설계 | 결함 묶음, 참여자, 측정 방법 | 관문 G0에서 사전 등록(08 8.8) |
-| HL7 enhanced 모드, ADT A08·A40 | 예제와 라이브러리 설계 | P3 |
-| 이름 | "Salus" 상표 검토 | 공개 전 |
+| Kind tags | Distinguish Gy/Sv, Bq/Hz, mg/kg; substance distinction on `[iU]`; distinguish HU·SUV·Z_EFF | By end of P1b; fall back to newtypes if unsuccessful (08 8.10) |
+| Parallel borrowing | Borrowing in tasks sent to other threads (currently prohibited) | Long-term roadmap (08 8.13) |
+| Unit-polymorphic functions | Generics that compute result units | By end of P1a; fall back to same-unit signatures only if unsuccessful (08 8.10) |
+| Class C no-alloc std | Define standard library subset usable in no-allocation environments | Before starting Class C (08 8.10, long-term roadmap) |
+| Safety manual & qualification kit | Requirements, anomaly lists, verification evidence for `core`/`std`/`med` | P5 (finalized), external review at Gate G4 (08 8.3) |
+| Standards mapping table | IEC 62304 Edition 1 & 2, FDA documentation levels | Update after Edition 2 publication |
+| Primary-source verification | Full text of IEC/ISO standards (paid), domestic statutes and MFDS guidelines. Domestic SBOM mandate and LOINC terms of use remain unverified | Follow timing in 08 8.11 table (before G0 or G3); remainder when planning regulatory clearance |
+| Gate G1 experiment design | Defect suite, participants, measurement method | Preregister at Gate G0 (08 8.8) |
+| HL7 enhanced mode, ADT A08·A40 | Example and library design | P3 |
+| Name | "Salus" trademark review | Before public release |
 
-## 9.11 출처
+## 9.11 Sources
 
-**책과 Streem**
-- [日経BP: まつもとゆきひろ 言語のしくみ](https://bookplus.nikkei.com/atcl/catalog/16/258860/)
-- [honto 목차](https://honto.jp/ebook/pd_28257559.html)
-- [국립국회도서관 서치](https://ndlsearch.ndl.go.jp/en/books/R100000002-I027785768)
-- [丸善ジュンク堂 서지](https://www.maruzenjunkudo.co.jp/products/9784822239176)
+**Book and Streem**
+- [Nikkei BP: まつもとゆきひろ 言語のしくみ](https://bookplus.nikkei.com/atcl/catalog/16/258860/)
+- [honto Table of Contents](https://honto.jp/ebook/pd_28257559.html)
+- [National Diet Library Search](https://ndlsearch.ndl.go.jp/en/books/R100000002-I027785768)
+- [Maruzen Junkudo Bibliography](https://www.maruzenjunkudo.co.jp/products/9784822239176)
 
-**언어와 툴체인**
-- [The Register: C++26 승인](https://theregister.com/2026/03/31/cplusplus26_approved/)
+**Languages and Toolchains**
+- [The Register: C++26 approved](https://theregister.com/2026/03/31/cplusplus26_approved/)
 - [cppreference: contract_assert](https://cppreference.net/cpp/language/contract_assert.html)
 - [P3471R4 Standard library hardening](https://www.open-std.org/JTC1/sc22/wg21/docs/papers/2025/p3471r4.html)
-- [Ferrocene의 IEC 62304 자격 발표](https://ferrous-systems.com/blog/ferrocene-achieves-iec-62304-qualification/)
+- [Ferrocene IEC 62304 qualification announcement](https://ferrous-systems.com/blog/ferrocene-achieves-iec-62304-qualification/)
 - [The Scoped Task trilemma](https://without.boats/blog/the-scoped-task-trilemma/)
-- [Microsoft MSRC(2019)](https://www.microsoft.com/en-us/msrc/blog/2019/07/we-need-a-safer-systems-programming-language)
-- [Chromium 메모리 안전성](https://www.chromium.org/Home/chromium-security/memory-safety/)
+- [Microsoft MSRC (2019)](https://www.microsoft.com/en-us/msrc/blog/2019/07/we-need-a-safer-systems-programming-language)
+- [Chromium Memory Safety](https://www.chromium.org/Home/chromium-security/memory-safety/)
 - [RFC 9413](https://www.rfc-editor.org/rfc/rfc9413)
 
 **HL7·FHIR**
-- [HL7 v2.5.1 2장](https://www.hl7.eu/HL7v2x/v251/std251/ch02.html)
+- [HL7 v2.5.1 Chapter 2](https://www.hl7.eu/HL7v2x/v251/std251/ch02.html)
 - [Table 0119](https://terminology.hl7.org/CodeSystem-v2-0119.html)
 - [Table 0357](https://terminology.hl7.org/CodeSystem-v2-0357.html)
 - [FHIR R4 Extensibility](https://hl7.org/fhir/R4/extensibility.html)
 - [FHIR R4 ImagingStudy](https://hl7.org/fhir/R4/imagingstudy-definitions.html)
 - [FHIR R5 ImagingStudy](https://hl7.org/fhir/R5/imagingstudy.html)
-- [FHIR R4 조건부 갱신](https://hl7.org/fhir/R4/http.html#cond-update)
+- [FHIR R4 Conditional Update](https://hl7.org/fhir/R4/http.html#cond-update)
 - [SMART Backend Services](https://hl7.org/fhir/smart-app-launch/backend-services.html)
 
 **DICOM**
@@ -287,142 +289,142 @@
 - [PS3.3 10.7](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_10.7.html)
 - [PS3.4 C.6.2](https://dicom.nema.org/medical/dicom/current/output/chtml/part04/sect_C.6.2.html)
 - [PS3.5 6.2](https://dicom.nema.org/medical/dicom/current/output/chtml/part05/sect_6.2.html)
-- [PS3.5 8장](https://dicom.nema.org/medical/dicom/current/output/chtml/part05/chapter_8.html)
+- [PS3.5 Chapter 8](https://dicom.nema.org/medical/dicom/current/output/chtml/part05/chapter_8.html)
 - [PS3.7 D.3.3.7](https://dicom.nema.org/medical/dicom/current/output/chtml/part07/sect_D.3.3.7.html)
 - [PS3.15 E.3.6](https://dicom.nema.org/medical/dicom/current/output/chtml/part15/sect_E.3.6.html)
-- [MIDI 보고서](https://arxiv.org/pdf/2303.10473)
+- [MIDI Report](https://arxiv.org/pdf/2303.10473)
 - [UCUM essence](https://raw.githubusercontent.com/ucum-org/ucum/main/ucum-essence.xml)
 
-**규제**
-- [IEC 62304 2판(VDE)](https://www.vde.com/topics-en/health/expertise/iec-62304-edition-2-changes)
-- [IEC 62304 2판(Johner)](https://blog.johner-institute.com/iec-62304-medical-software/iec-62304-2nd-edition-all-areas-of-application-and-changes/)
-- [분리(Johner)](https://blog.johner-institute.com/iec-62304-medical-software/segregation-from-software-components/)
-- [FDA 사이버보안 가이던스](https://www.fda.gov/regulatory-information/search-fda-guidance-documents/cybersecurity-medical-devices-quality-management-system-considerations-and-content-premarket)
-- [21 U.S.C. 360n-2(524B)](https://www.law.cornell.edu/uscode/text/21/360n-2)
+**Regulatory**
+- [IEC 62304 Edition 2 (VDE)](https://www.vde.com/topics-en/health/expertise/iec-62304-edition-2-changes)
+- [IEC 62304 Edition 2 (Johner)](https://blog.johner-institute.com/iec-62304-medical-software/iec-62304-2nd-edition-all-areas-of-application-and-changes/)
+- [Segregation (Johner)](https://blog.johner-institute.com/iec-62304-medical-software/segregation-from-software-components/)
+- [FDA Cybersecurity Guidance](https://www.fda.gov/regulatory-information/search-fda-guidance-documents/cybersecurity-medical-devices-quality-management-system-considerations-and-content-premarket)
+- [21 U.S.C. 360n-2 (524B)](https://www.law.cornell.edu/uscode/text/21/360n-2)
 - [FDA 520(o)(1)(D)](https://www.fda.gov/medical-devices/digital-health-center-excellence/step-5-software-function-intended-transferring-storing-converting-formats-or-displaying-data-and)
 - [FDA Infusion Pumps TPLC](https://www.fda.gov/regulatory-information/search-fda-guidance-documents/infusion-pumps-total-product-life-cycle)
-- [FDA CSA 가이던스(NSF 요약)](https://www.nsf.org/life-science-regulatory-news/fda-final-guidance-computer-software-assurance-csa)
-- [의료법(국가법령정보센터)](https://www.law.go.kr/LSW/nwRvsLsInfoR.do?lsiSeq=210282)
-- [SNOMED International: 대한민국](https://www.snomed.org/member/republic-of-korea)
-- [KCD 제9차(메디게이트뉴스)](https://medigatenews.com/news/679541991)
-- [삼성서울병원: 260 g 출생아 퇴원](https://www.samsunghospital.com/en/about-smc/news/17/yerang-who-was-born-as-the-smallest-baby-in-korea-was-discharged-healthy.do)
+- [FDA CSA Guidance (NSF summary)](https://www.nsf.org/life-science-regulatory-news/fda-final-guidance-computer-software-assurance-csa)
+- [Medical Service Act (National Law Information Center)](https://www.law.go.kr/LSW/nwRvsLsInfoR.do?lsiSeq=210282)
+- [SNOMED International: Republic of Korea](https://www.snomed.org/member/republic-of-korea)
+- [KCD 9th Revision (MediGate News)](https://medigatenews.com/news/679541991)
+- [Samsung Medical Center: 260 g newborn discharged](https://www.samsunghospital.com/en/about-smc/news/17/yerang-who-was-born-as-the-smallest-baby-in-korea-was-discharged-healthy.do)
 
-IEC·ISO 규격 원문과 국내 법령 원문은 열람하지 못했다. 해당 항목은 2차 출처를 근거로 판단했다.
+Full texts of IEC/ISO standards and domestic statutes were not consulted directly; those items were assessed from secondary sources.
 
-## 9.12 후속 재검증: 다시 세운 계획(2026-11-17)
+## 9.12 Follow-up Re-verification: The Rebuilt Plan (2026-11-17)
 
-**배경**: 9.1~9.11의 재검토를 바탕으로 계획 개선안을 만들었고, 그 내용을 [08](08-roadmap.md)과 [spec/claims.md](../spec/claims.md)에 반영해 계획을 다시 세웠다. 개선안 문서는 반영을 확인한 뒤 파기했다(아래의 "개선안의 파기"). 다시 세우면서 결정권자의 지시로 두 가지를 바꿨다. 3D 렌더링은 장기 로드맵으로 옮겼고(08 8.13), GUI 지원 계획을 새로 세웠다(08 8.14).
+**Background**: Based on the review in 9.1~9.11, a plan improvement proposal was drafted and incorporated into [08](08-roadmap.md) and [spec/claims.md](../spec/claims.md) to rebuild the plan. The proposal document was discarded after verifying incorporation ("Disposal of the improvement proposal" below). During replanning, two changes were made at the decision-maker's direction: 3D rendering was moved to the long-term roadmap (08 8.13), and a new GUI support plan was established (08 8.14).
 
-**방법과 성격**
+**Method and Nature**
 
-- 검토는 AI 검토 에이전트 세 개가 했다. 작성자가 같은 작업 세션에서 띄운 것으로, 계획 레드팀(RT), 문서 일관성(CC), GUI 지원(GU)이다.
-- 검토자에게는 작성자의 결론도, 개선안 문서도 주지 않았다. 계획이 개선안 없이 스스로 성립하는지 보기 위해서다. 수정을 확인할 때는 고친 파일과 확인할 쟁점(많이 바뀐 절, 살펴볼 장치)을 알렸지만, 바꾼 문장 자체는 주지 않았다.
-- 심각도 기준은 이 문서의 것과 같다. 판정 방식은 08 8.3.3의 형식을 빌렸다. 치명·높음은 모두 고치고, 검토자가 수정본을 다시 확인하게 했다.
-- **이 재검증은 사전 검토다.** 세 검토자는 같은 계열의 모델이라 맹점을 공유할 수 있다. 또 08 8.11이 정한 사람인 독립 검토자가 아니다. 그래서 이 기록은 관문 판정이나 발견을 공식적으로 닫는 근거가 되지 않는다. 08 8.3.3에 따라 관문 G0 전에 사람인 독립 검토자가 다시 검토하고, 여기서 "해결"로 판정된 발견도 그때 다시 확인한다.
+- Reviews were performed by three AI review agents launched by the author in the same working session: Plan Red Team (RT), Document Consistency (CC), and GUI Support (GU).
+- Reviewers were given neither the author's conclusions nor the improvement proposal, to test whether the plan stands on its own. When verifying revisions, they were told which files changed and which issues to inspect (heavily modified sections, mechanisms to examine), but not the exact rewritten sentences.
+- Severity criteria match those of this document. The verdict format borrowed from 08 8.3.3: all Critical and High findings were fixed and re-checked by the reviewers.
+- **This re-verification is a pre-review.** The three reviewers are from the same model family and may share blind spots, and they are not the human independent reviewer specified in 08 8.11. Therefore, this record does not serve as grounds for gate verdicts or formally closing findings. Per 08 8.3.3, a human independent reviewer will review again before Gate G0, re-checking findings marked "resolved" here as well.
 
-**검토한 판**: 1·2차가 검토한 판의 파일 해시는 남기지 못했다. 판을 기록하는 규칙(08 8.3.3)을 이 재검증 도중에 세웠기 때문이다. 3차부터 기록한다(아래).
+**Revisions reviewed**: File hashes of the revisions reviewed in Rounds 1 and 2 were not recorded, because the revision-recording rule (08 8.3.3) was established mid-way through this re-verification. Recording starts from Round 3 (below).
 
-**차수별 판정**
+**Verdicts by Round**
 
-계획 레드팀(RT)
+Plan Red Team (RT)
 
-| 차수 | 대상 | 해결 | 일부 해결 | 미해결 | 새 발견 |
+| Round | Target | Resolved | Partially Resolved | Unresolved | New Findings |
 |---|---|---|---|---|---|
-| 1차 | 첫 판 | — | — | — | 치명 RT-01, 높음 RT-02~16, 중간 RT-17~25 |
-| 2차 | 1차 반영본 | RT-01·02·06·07·08·09·11·12·14·16·18·19·20·23·24 | RT-03·04·05·10·13·15·17·21·22·25 | 없음 | 높음 RT-N01~N04, 중간 RT-N05~N08, 낮음 RT-N09 |
-| 3차 | 2차 반영본 | RT-03·04·05·10·15·21·22, RT-N01~N09 | RT-13·17·25 | 없음 | 높음 RT-M01. 중간 5건·낮음 1건은 건수만 보고됨 |
+| Round 1 | Initial draft | — | — | — | Critical RT-01, High RT-02~16, Medium RT-17~25 |
+| Round 2 | Round 1 revision | RT-01·02·06·07·08·09·11·12·14·16·18·19·20·23·24 | RT-03·04·05·10·13·15·17·21·22·25 | None | High RT-N01~N04, Medium RT-N05~N08, Low RT-N09 |
+| Round 3 | Round 2 revision | RT-03·04·05·10·15·21·22, RT-N01~N09 | RT-13·17·25 | None | High RT-M01. 5 Medium, 1 Low reported by count only |
 
-문서 일관성(CC)
+Document Consistency (CC)
 
-| 차수 | 대상 | 해결 | 일부 해결 | 미해결 | 새 발견 |
+| Round | Target | Resolved | Partially Resolved | Unresolved | New Findings |
 |---|---|---|---|---|---|
-| 1차 | 첫 판 | — | — | — | 높음 CC-01~07, 중간 CC-08~25, 낮음 CC-26~30 |
-| 2차 | 1차 반영본 | CC-01~06·08·10~20·22~25·28~30 | CC-07·09·21·26·27 | 없음 | 높음 CC-N01~N03, 중간 CC-N04~N08, 낮음 CC-N09~N15 |
-| 3차 | 2차 반영본 | CC-07·09·21·26·27, CC-N01~N07·N09~N15 | CC-N08 | 없음 | 높음 CC-M01. 중간 3건·낮음 4건은 건수만 보고됨 |
+| Round 1 | Initial draft | — | — | — | High CC-01~07, Medium CC-08~25, Low CC-26~30 |
+| Round 2 | Round 1 revision | CC-01~06·08·10~20·22~25·28~30 | CC-07·09·21·26·27 | None | High CC-N01~N03, Medium CC-N04~N08, Low CC-N09~N15 |
+| Round 3 | Round 2 revision | CC-07·09·21·26·27, CC-N01~N07·N09~N15 | CC-N08 | None | High CC-M01. 3 Medium, 4 Low reported by count only |
 
-GUI 지원(GU)
+GUI Support (GU)
 
-| 차수 | 대상 | 해결 | 일부 해결 | 미해결 | 새 발견 |
+| Round | Target | Resolved | Partially Resolved | Unresolved | New Findings |
 |---|---|---|---|---|---|
-| 1차 | 첫 판 | — | — | — | 치명 GU-01, 높음 GU-02~12, 중간 GU-13~19, 낮음 GU-20 |
-| 2차 | 1차 반영본 | GU-04~08·10~20 | GU-01·02·03·09 | 없음 | 높음 GU-N01~N05, 중간 GU-N06~N08, 낮음 GU-N09 |
-| 3차 | 2차 반영본 | GU-01·02·03·09, GU-N01~N07 | GU-N08·N09 | 없음 | 높음 GU-M01~M03. 중간 6건·낮음 4건은 건수만 보고됨 |
+| Round 1 | Initial draft | — | — | — | Critical GU-01, High GU-02~12, Medium GU-13~19, Low GU-20 |
+| Round 2 | Round 1 revision | GU-04~08·10~20 | GU-01·02·03·09 | None | High GU-N01~N05, Medium GU-N06~N08, Low GU-N09 |
+| Round 3 | Round 2 revision | GU-01·02·03·09, GU-N01~N07 | GU-N08·N09 | None | High GU-M01~M03. 6 Medium, 4 Low reported by count only |
 
-**1차 반영의 요점**
+**Key Changes from Round 1**
 
-- **RT-01(치명)**: MVP 밖의 v1 의료 기능(영상 수신, ORM, A40 병합)에 의료 정확성 관문이 없었다. 관문 G3b를 새로 두었다(08 8.3.3).
-- **GU-01(치명)**: 격리된 영상을 사람이 조정할 수단이 없었다. 조정 API·CLI, 자동 재대조, 격리 체류 경보를 P3b에 넣었다(08 8.14).
-- **판정의 독립성(RT-02, RT-10)**: 면제에 독립 동의와 상한을 두었다. 발견의 종결은 독립 검토자가 확인하고, 시험 세트는 사전에 고정하게 했다.
-- **배정되지 않은 구성 요소(RT-11)**: 구성 요소 배정 표를 두었다(08 8.3.4).
-- **단계가 없는 기능(CC-24)**: "v1 밖(단계 미정)" 목록을 두었다(08 8.12). README의 HL7 행에도 v1의 경계를 적었다.
-- **정밀 모드에 기대던 대책(RT-05)**: v1 대체 수단을 정했다(08 8.6).
-- **G1 실험(RT-08, RT-09)**: 비열등 한계와 신뢰구간 판정을 두었다. 서로 다른 결함 묶음으로 이월 효과를 막았다. 가설 B는 G3으로 옮겼다.
-- **GUI**: 책임 분담을 정했다. v1 제품 화면은 Salus 밖에서 만들고, Salus는 경계를 맡는다. 사용적합성·경보 규격은 07 7.1에 넣었다.
-- **주장 대장(RT-15, RT-16, RT-21)**: 보장과 목표를 나누고, 빠진 보장을 등록했다.
-- **MVP 코드(CC-02, CC-03)**: 05 5.2의 예제를 `Arc`·`move` 캡처로 고쳤다. 08 8.5에서는 1차 대여 검사기에 비동기 프레임 규칙을 넣었다.
+- **RT-01 (Critical)**: Medical features in v1 outside the MVP (image ingest, ORM, A40 merge) had no medical-accuracy gate. Added Gate G3b (08 8.3.3).
+- **GU-01 (Critical)**: No mechanism existed for humans to reconcile quarantined images. Added reconciliation API/CLI, automatic re-matching, and quarantine dwell alerts to P3b (08 8.14).
+- **Independence of verdicts (RT-02, RT-10)**: Added independent agreement and upper limits for waivers; required an independent reviewer to confirm closure of findings and pre-freeze test sets.
+- **Unassigned components (RT-11)**: Added a component-assignment table (08 8.3.4).
+- **Unphased features (CC-24)**: Added an "outside v1 (phase TBD)" list (08 8.12), and noted the v1 boundary on the HL7 row in README.
+- **Mitigations relying on precision mode (RT-05)**: Defined v1 substitutes (08 8.6).
+- **G1 experiment (RT-08, RT-09)**: Added non-inferiority margins and confidence-interval verdicts, prevented carryover effects with distinct defect suites, and moved Hypothesis B to G3.
+- **GUI**: Defined division of responsibility—v1 product UIs are built outside Salus, while Salus owns the boundaries. Added usability and alarm standards to 07 7.1.
+- **Claims registry (RT-15, RT-16, RT-21)**: Separated guarantees from goals and registered missing guarantees.
+- **MVP code (CC-02, CC-03)**: Updated the example in 05 5.2 to use `Arc` and `move` captures; added async-frame rules to the Stage-1 borrow checker in 08 8.5.
 
-**2차 확인에서 드러난 원인**: 원인은 세 가지였고, 검토마다 비중이 달랐다.
+**Root Causes Revealed in Round 2**: Three causes emerged, with different weights per review track.
 
-- **RT**: 주로 규칙을 옮기거나 일반화할 때 관련 서술을 함께 고치지 않은 데서 나왔다. 경계 장치에서 나온 것도 있다(RT-N01, RT-N05). 가설 B를 G3로 옮기면서 판정 기준을 옮기지 않았다(RT-N03). 상한 규칙의 대상을 ID 목록으로 적었다(RT-N04). 마스킹 규칙을 넓히다가 재현 기능과 충돌했다(RT-N02).
-- **CC**: 관문 기준이 그 산출물을 만드는 단계보다 앞에 놓였다. 판정 시점이 역전된 것이다. HU 대조를 G2에 두었고(CC-N03), evidence의 검사를 G3에 두었다(CC-N02).
-- **GU**: v1에 새로 넣은 경계 장치(운영자 API, 조정 CLI, 검토용 내보내기, 경보)에 기존 규칙(PHI 싱크, 위협 모델, 채널 목록, 사용적합성)이 적용되지 않았다(GU-N01~N04).
-- 세 원인 모두 결함의 원인 CA-2(규칙을 함께 적용해 보지 않음)가 수정 과정에서 다시 나타난 것이다.
+- **RT**: Mainly from moving or generalizing rules without updating related prose, plus boundary mechanisms (RT-N01, RT-N05). Moved Hypothesis B to G3 without moving its verdict criteria (RT-N03); wrote cap-rule targets as an ID list (RT-N04); widened masking rules into conflict with reproduction (RT-N02).
+- **CC**: Gate criteria appeared earlier than the phase producing their artifact—an inverted verdict timeline. Placed HU comparison in G2 (CC-N03) and evidence checks in G3 (CC-N02).
+- **GU**: Existing rules (PHI sinks, threat model, channel list, usability) were not applied to boundary mechanisms newly added to v1 (operator API, reconciliation CLI, review export, alerts) (GU-N01~N04).
+- All three causes are recurrences during editing of defect root cause CA-2 (failing to apply rules jointly).
 
-**2차 반영의 요점**
+**Key Changes from Round 2**
 
-- **경계 장치에 기존 규칙 적용(RT-N01, GU-N01~N04)**
-  - 운영자 API·CLI를 위협 모델과 G3·G3b 보안 기준에 넣었다.
-  - 경보·운영자 API·검토용 내보내기를 04 4.5.3에 넣었다.
-  - 경보 싱크의 PHI 차단을 보장으로 등록했다(CL-26).
-  - CLI를 제품 구성 요소로 분류하고 화면 규칙을 적용했다.
-  - 검토용 내보내기를 선언된 PHI 싱크로 정의했다.
-- **운영자 경계 API와 경보의 서술(GU-N06)**: 05 5.7을 새로 썼다.
-- **기록과 표시의 분리(RT-N02, CC-N01, RT-05)**: `.salrec`의 저장(암호화, 형식 보존 가명화)과 표시(기본 마스킹)를 나눴다.
-- **가설 B의 기준(RT-N03, CC-N04, CC-N05)**: 지표, 임계값, 작성자, 재판단의 선택지를 정했다. M2의 마감은 P3 시작 전으로 옮겼다.
-- **상한 규칙(RT-N04, RT-15)**: 대상을 성질로 적었다. CL-05는 메모리 접근 오류(보장)와 Salus 고유 UB(목표, CL-25)로 나눴다.
-- **표시 규칙의 범위(GU-N05)**: 끝자리 0 금지는 투약 수량에만 적용하고, 측정값은 출처의 정밀도를 보존한다.
-- **판정 시점(RT-03, RT-04, CC-N02, CC-N03)**: HU 대조는 G3b로, evidence의 프로필 검사와 봉인 진단을 켠 연습은 G4로 옮겼다.
-- **IEC 62304 절차(RT-13, CC-N08)**: G1 ②로 당겼다. 8.7과 8.11에 남은 옛 참조는 3차에서 고쳤다.
-- **RT의 나머지**
-  - G2 테스트 세트에 커버리지 하한을 두었다(RT-10).
-  - M5의 최소 범위를 v1 동안 진행하게 했다(RT-17).
-  - CL-12에 unsafe 예외를 적었다(RT-21).
-  - roadmap 표지에 사유·검토자·사용 확인 규칙을 두었다(RT-22).
-  - 이 절을 새로 썼다(RT-25).
-  - 경보의 시험과 연습을 넣었다(RT-N05).
-  - G4에서는 높음을 면제할 수 없게 했다(RT-N06).
-  - 감사 버퍼 장애를 경보와 위해 분석에 넣었다(RT-N07).
-  - M1·M2에 A08·A40·OMI를 넣었다(RT-N08).
-  - 배정 표에 바이트코드 단계를 넣었다(RT-N09).
-- **CC의 나머지**
-  - 배정 표의 누락을 채웠다(CC-N07).
-  - C-MOVE/C-GET SCP를 P4에 두었다(CC-07).
-  - 04 머리말에 코덱의 단계를 적었다(CC-09).
-  - 09의 기록 칸에 주석을 달았다(CC-21, CC-26, CC-27).
-- **GU의 나머지**
-  - 경보의 묶음과 실패 처리를 정했다(GU-02, GU-N07).
-  - 감사 장애 시 조치를 막게 했다(GU-N08).
+- **Applied existing rules to boundary mechanisms (RT-N01, GU-N01~N04)**
+  - Added operator API/CLI to the threat model and G3/G3b security criteria.
+  - Added alerts, operator API, and review export to 04 4.5.3.
+  - Registered PHI blocking on the alert sink as a guarantee (CL-26).
+  - Classified the CLI as a product component and applied display rules.
+  - Defined review export as a declared PHI sink.
+- **Documented operator boundary API and alerts (GU-N06)**: Wrote 05 5.7.
+- **Separated recording from display (RT-N02, CC-N01, RT-05)**: Separated `.salrec` storage (encryption, format-preserving pseudonymization) from display (masked by default).
+- **Hypothesis B criteria (RT-N03, CC-N04, CC-N05)**: Defined metrics, thresholds, authors, and re-evaluation options; moved M2 deadline to before P3 starts.
+- **Cap rules (RT-N04, RT-15)**: Specified targets by property rather than ID list. Split CL-05 into memory-access errors (guarantee) and Salus-specific UB (goal, CL-25).
+- **Scope of display rules (GU-N05)**: Restricted trailing-zero prohibition to medication doses; measurements preserve source precision.
+- **Verdict timing (RT-03, RT-04, CC-N02, CC-N03)**: Moved HU comparison to G3b, and moved evidence profile checks and drills with sealed diagnostics enabled to G4.
+- **IEC 62304 procedures (RT-13, CC-N08)**: Pulled forward to G1 ②. Leftover old references in 8.7 and 8.11 were fixed in Round 3.
+- **Remaining RT items**
+  - Added a coverage floor to the G2 test suite (RT-10).
+  - Kept the minimal scope of M5 active during v1 (RT-17).
+  - Documented the `unsafe` exception in CL-12 (RT-21).
+  - Added rationale/reviewer/usage-check rules to the roadmap header (RT-22).
+  - Rewrote this section (RT-25).
+  - Added alert testing and drills (RT-N05).
+  - Disallowed waiving High findings at G4 (RT-N06).
+  - Added audit-buffer failure to alerts and hazard analysis (RT-N07).
+  - Added A08·A40·OMI to M1·M2 (RT-N08).
+  - Added the bytecode stage to the assignment table (RT-N09).
+- **Remaining CC items**
+  - Filled omissions in the assignment table (CC-N07).
+  - Placed C-MOVE/C-GET SCP in P4 (CC-07).
+  - Noted codec phase in the header of 04 (CC-09).
+  - Added notes to the record column of 09 (CC-21, CC-26, CC-27).
+- **Remaining GU items**
+  - Defined alert grouping and failure handling (GU-02, GU-N07).
+  - Blocked actions on audit failure (GU-N08).
 
-**3차 반영의 요점**
+**Key Changes from Round 3**
 
-- **경보의 상태 전이(GU-M01)**
-  - 확인은 그 시점까지의 발생에만 적용하고, 확인 뒤의 새 발생은 다시 알린다.
-  - 안전 관련 경보는 PHI가 없는 대리 키로 항목마다 추적하고, 원인 항목이 모두 해소되어야 닫는다.
-  - 반영한 곳: 08 8.14, 05 5.7, CL-24, G3b ⑧.
-- **응급 조치 경로와 감사 실패(GU-M02)**
-  - 05 5.7에 응급 조치 경로를 두었다.
-  - `audit::record`가 실패하면 사람의 조치와 자동 처리 모두 그 조치를 하지 않게 했다(03 3.7, CL-10, 게이트웨이 예제). 이 규칙이 영상 수신과 충돌한 것은 4차에서 고쳤다.
-- **이 기록의 성격(GU-M03)**: 사전 검토라고 바로잡았다. 08 8.3.3에 AI 검토의 지위를 적었다.
-- **조정 CLI의 사용적합성(RT-M01)**: Salus가 맡게 했다. G3b에 대표 사용자의 형성 평가를 넣었다(08 8.14, G3b ⑨).
-- **출력 허용 목록(CC-M01)**: 운영·진단 출력과, 제품이 선언한 업무 데이터 경로로 나눴다(04 4.5.3, 08 8.9의 기준 4).
-- **일부 해결로 남았던 것**
-  - RT-13·CC-N08: 8.7과 8.11의 옛 참조를 고치고, RA/QA를 G1에 넣었다.
-  - RT-17: 8.13의 M5 행을 고쳤다.
-  - GU-N08: 장기 로드맵의 표시 규칙을 고쳤다.
-  - RT-25·GU-N09: 이 절의 형식을 갖추고 판의 해시를 남겼다.
-- **3차의 새 중간·낮음(RT 6건, CC 7건, GU 10건)**: 건수만 받았다. 관문 규칙상 열기 조건에 들지 않으므로, G0 전의 사람 검토에서 다시 찾아 처리한다.
+- **Alert state transitions (GU-M01)**
+  - Acknowledgement applies only to occurrences up to that point; new occurrences after acknowledgement re-alert.
+  - Safety-related alerts track each item via a PHI-free surrogate key and close only when all underlying items are resolved.
+  - Applied in: 08 8.14, 05 5.7, CL-24, G3b ⑧.
+- **Emergency action path and audit failure (GU-M02)**
+  - Added an emergency action path in 05 5.7.
+  - Made `audit::record` failure block both human actions and automated processing (03 3.7, CL-10, gateway example). The conflict this rule created with image ingest was fixed in Round 4.
+- **Nature of this record (GU-M03)**: Corrected to state it is a pre-review; documented the status of AI reviews in 08 8.3.3.
+- **Usability of reconciliation CLI (RT-M01)**: Assigned ownership to Salus and added formative evaluation with representative users to G3b (08 8.14, G3b ⑨).
+- **Output allowlist (CC-M01)**: Split into operational/diagnostic outputs and product-declared business data paths (04 4.5.3, criterion 4 of 08 8.9).
+- **Previously partially resolved items**
+  - RT-13·CC-N08: Fixed old references in 8.7 and 8.11, and included RA/QA in G1.
+  - RT-17: Fixed the M5 row in 8.13.
+  - GU-N08: Fixed display rules on the long-term roadmap.
+  - RT-25·GU-N09: Formalized this section and recorded revision hashes.
+- **New Medium/Low findings from Round 3 (RT 6, CC 7, GU 10)**: Received by count only. Because gate rules do not make them blocking, they will be re-identified and addressed during the human review before G0.
 
-**3차가 검토한 판(SHA-256)**
+**Revision Reviewed in Round 3 (SHA-256)**
 
 ```text
 2c32f1f553d9b4dfa25e14a069012ce033c8b9923a73fc3c81b7ff147a42404c README.md
@@ -442,32 +444,32 @@ c9de86f09fd46fdafd0b472676f4e39790d1f8716fe1672c4867f293d714393d spec/claims.md
 76f8868d4d27345287d5591e6fe4bf98187e4856c86695accc85c101476878c4 examples/viewer_4panel.sal
 ```
 
-**4차 확인**(3차 반영본, AI 사전 검증의 마지막 차수)
+**Round 4 Check** (Round 3 revision; final round of AI pre-verification)
 
-| 검토 | 판정 대상 | 해결 | 일부 해결 | 미해결 | 새 치명·높음 | 이 절의 사실 오류 |
+| Review | Verdict Targets | Resolved | Partially Resolved | Unresolved | New Critical/High | Factual Errors in This Section |
 |---|---|---|---|---|---|---|
-| 계획 레드팀 | RT-M01·13·17·25 | 4 | 0 | 0 | 높음 RT-P01 | 2 |
-| 문서 일관성 | CC-M01·N08 | 2 | 0 | 0 | 높음 CC-L01·L02 | 1 |
-| GUI 지원 | GU-M01·M02·M03·N08·N09 | 5 | 0 | 0 | 높음 GU-L01~L03 | 1 |
+| Plan Red Team | RT-M01·13·17·25 | 4 | 0 | 0 | High RT-P01 | 2 |
+| Document Consistency | CC-M01·N08 | 2 | 0 | 0 | High CC-L01·L02 | 1 |
+| GUI Support | GU-M01·M02·M03·N08·N09 | 5 | 0 | 0 | High GU-L01~L03 | 1 |
 
-4차에서는 중간·낮음을 세지 않게 했다.
+In Round 4, Medium and Low findings were not counted.
 
-**4차 반영(사람 검토 전 미확인)**: 아래 수정은 AI 검토자의 확인을 거치지 않았다. G0 전의 사람 검토에서 확인한다.
+**Round 4 Revisions (unverified before human review)**: The edits below were not checked by the AI reviewers and will be verified during the human review before G0.
 
-- **수신 예외(RT-P01, GU-L02)**
-  - 문제: 3차에 넣은 "감사를 남기지 못하면 조치하지 않는다"가 영상 수신까지 막았다. 그래서 09 E1이 피하려던 영상 유실 경로가 다시 열렸다.
-  - 반영: 수신을 예외로 정했다. 감사 장애 중에 받은 영상은 본 보관소와 FHIR로 보내지 않고 격리에 보존하고, 감사는 보류 감사 기록에 남긴다. 복구한 뒤에는 다시 대조한다.
-  - 반영한 곳: 03 3.7, CL-10, 04 4.5.3의 10번, 게이트웨이 예제.
-- **감사를 먼저(CC-L01)**: 예제의 수신과 자동 재대조가 보관·FHIR 등록을 마친 뒤에 감사를 남겼다. 감사를 환자 연결을 바꾸는 조치 앞으로 옮겼다.
-- **응급 조치 경로(GU-L01)**
-  - 상세 조회를 함께 열고, 배정할 때 두 식별자 대조를 요구했다.
-  - 보류 감사 기록을 암호화된 출력으로 04 4.5.3에 적었다.
-  - 위협 모델, 사용적합성 범위, G3b의 시험에 넣었다(05 5.7, 08 8.3.3·8.6·8.11).
-- **검사 단위 대리 키(GU-L03)**: 경보와 체류 평가를 검사 단위로 바꿨다(05 5.7, 08 8.14, G3b ⑧, 예제).
-- **07의 사용적합성 책임(CC-L02)**: 07 7.1의 두 행과 7.6에 조정 CLI의 예외를 적었다.
-- **이 절의 사실 오류**: 검토자에게 알린 범위와 2차 원인의 서술을 바로잡았다.
+- **Ingest exception (RT-P01, GU-L02)**
+  - Issue: The Round 3 rule ("do not act if audit fails") blocked image ingest as well, reopening the image-loss path that 09 E1 was designed to close.
+  - Fix: Exempted ingest. Images received during an audit outage are preserved in quarantine (not sent to main archive or FHIR), with audit written to a pending-audit record; once recovered, re-matching runs.
+  - Applied in: 03 3.7, CL-10, item 10 of 04 4.5.3, gateway example.
+- **Audit first (CC-L01)**: Ingest and auto-re-matching in the example logged audit after archiving/FHIR registration; moved audit ahead of actions that alter patient linkage.
+- **Emergency action path (GU-L01)**
+  - Opened detail lookup alongside it and required two-identifier matching on assignment.
+  - Listed the pending-audit record as an encrypted output in 04 4.5.3.
+  - Added to threat model, usability scope, and G3b tests (05 5.7, 08 8.3.3·8.6·8.11).
+- **Study-level surrogate key (GU-L03)**: Changed alerts and dwell evaluation to study granularity (05 5.7, 08 8.14, G3b ⑧, example).
+- **Usability responsibility in 07 (CC-L02)**: Noted the reconciliation CLI exception in two rows of 07 7.1 and in 7.6.
+- **Factual errors in this section**: Corrected the description of what was disclosed to reviewers and the Round 2 root causes.
 
-**4차가 검토한 판(SHA-256)**
+**Revision Reviewed in Round 4 (SHA-256)**
 
 ```text
 3b2523d2d4ce55044cf8ac299d0ddc1eb4ad8fcf2602203da5a646554ff77651 README.md
@@ -487,35 +489,34 @@ c95d285d62fca82f6625ea2227936b8bb3782697e631775d7957aeb6a6c715a0 spec/claims.md
 76f8868d4d27345287d5591e6fe4bf98187e4856c86695accc85c101476878c4 examples/viewer_4panel.sal
 ```
 
-**사전 검증의 결론**
+**Pre-verification Conclusion**
 
-- AI 사전 검증은 4차에서 마친다.
-  - 1~3차에서 나온 치명·높음은 모두 고쳤고, AI 검토자가 이후 차수에서 해결로 판정했다.
-  - 4차에서 나온 높음 6건(같은 결함을 합치면 5건)은 고쳤지만, AI 확인을 거치지 않았다.
-- 차수마다 새 높음이 나왔고, 대부분 바로 앞 차수에 고친 자리에서 나왔다.
-  - 수정으로 새 장치나 새 규칙을 들이면, 그것이 기존 규칙과 부딪히는 자리에서 새 결함이 생겼다(CA-2).
-  - 그래서 AI 검토를 더 반복해도 0건으로 수렴한다는 보장이 없다.
-- 이 계획은 아직 G0을 열 수 있는 상태가 아니다.
-  - 08 8.3.3에 따라 G0 전에 사람인 독립 검토자가 전체를 다시 검토해야 한다.
-  - 그때 4차 반영과, 3차에 건수로만 받은 중간·낮음을 함께 확인한다.
+- AI pre-verification ends at Round 4.
+  - All Critical and High findings from Rounds 1–3 were fixed and verified as resolved by the AI reviewers in subsequent rounds.
+  - The 6 High findings from Round 4 (5 after merging duplicates) were fixed, but have not been re-checked by AI.
+- Every round uncovered new High findings, mostly right where the previous round made edits.
+  - Introducing new mechanisms or rules during fixes created new defects where they collided with existing rules (CA-2).
+  - Therefore, further AI review rounds offer no guarantee of converging to zero.
+- This plan is not yet ready to open G0.
+  - Per 08 8.3.3, a human independent reviewer must re-review the entire plan before G0, checking both Round 4 edits and the Medium/Low items reported only by count in Round 3.
 
-**개선안 내용의 행방**: 개선안의 내용은 다음과 같이 계획과 대장으로 옮겼다.
+**Disposition of the Improvement Proposal**: Contents of the improvement proposal were moved into the plan and registry as follows:
 
-| 개선안의 내용 | 옮긴 곳 |
+| Improvement Proposal Content | Moved To |
 |---|---|
-| 결함의 원인 8가지와 원칙 | 08 8.0 |
-| 두 트랙, 관문, 기간 상한 | 08 8.3 |
-| G1 사전 등록 | 08 8.8 |
-| 연구 과제의 기한과 폴백 | 08 8.10 |
-| 주장 대장, 실행되는 문서, 검증 보강 | spec/claims.md, 08 8.5·8.6 |
-| 역할, 개발 기록, 원문 확인 | 08 8.11 |
-| v1 정의와 범위 | 08 8.12 |
-| MVP 완료 기준 | 08 8.9 |
-| 정해야 할 것 | 08 8.15 |
+| 8 defect root causes and principles | 08 8.0 |
+| Two tracks, gates, duration caps | 08 8.3 |
+| G1 preregistration | 08 8.8 |
+| Research deadlines and fallbacks | 08 8.10 |
+| Claims registry, executable docs, verification hardening | spec/claims.md, 08 8.5·8.6 |
+| Roles, development logs, primary-source verification | 08 8.11 |
+| v1 definition and scope | 08 8.12 |
+| MVP completion criteria | 08 8.9 |
+| Open decisions | 08 8.15 |
 
-**개선안의 파기**: 2026-11-17, 개선안의 절마다 핵심 개념이 08에 있는지 대조했다. 대조 대상은 결함의 원인, 두 트랙, 관문, 사전 등록, 연구 기한, 주장 대장, 실행되는 문서, 위해 분석, 공통 모드, 현장 장애 연습, 역할, 원문 확인, v1 정의, MVP 기준, 한계, 결정이다. 대조를 마친 뒤 `docs/10-plan-improvement.md`를 삭제했다. 저장소가 아직 버전 관리 아래에 없으므로 이 문서는 남지 않는다. 그 내용은 위의 표가 가리키는 곳에 있다.
+**Disposal of the Improvement Proposal**: On 2026-11-17, every section of the improvement proposal was checked against 08 to verify all core concepts were present (defect root causes, two tracks, gates, preregistration, research deadlines, claims registry, executable docs, hazard analysis, common-mode failures, field-failure drills, roles, primary-source verification, v1 definition, MVP criteria, limitations, and decisions). After verification, `docs/10-plan-improvement.md` was deleted. Because the repository was not yet under version control, that file is not retained; its contents reside in the locations listed above.
 
-**최종 판(SHA-256)**: 4차 반영과 이 절의 수정을 마친 판이다. 이 목록을 담는 09는 뺐다. 이 판 뒤의 변경과 그 판의 해시는 9.13에 있다.
+**Final Revision (SHA-256)**: The revision after applying Round 4 edits and updating this section. Excludes 09 itself, which holds this list. Changes after this revision and their hashes are in 9.13.
 
 ```text
 3b2523d2d4ce55044cf8ac299d0ddc1eb4ad8fcf2602203da5a646554ff77651 README.md
@@ -534,89 +535,88 @@ f291ee81dfeb1ea84a658ccf3b8c96d3bea75d36e19c7753dd15614b5b698b26 examples/radiol
 76f8868d4d27345287d5591e6fe4bf98187e4856c86695accc85c101476878c4 examples/viewer_4panel.sal
 ```
 
-**표기에 관한 주의**: 9.1~9.10의 위치와 단계 표기(예: "P1 연구 과제", "P6")는 재검토 당시의 것이다. 지금의 대응은 08을 따른다. "P1 연구 과제"는 08 8.10의 기한(P1a 끝, P1b 끝)을 따르고, "P6"은 08 8.13의 정밀 모드(P6)를 가리킨다.
+**Note on notation**: Location and phase references in 9.1~9.10 (e.g., "P1 research topic," "P6") reflect the time of that review. Current mappings follow 08: "P1 research topic" follows the deadlines in 08 8.10 (end of P1a, end of P1b), and "P6" refers to precision mode (P6) in 08 8.13.
+## 9.13 External Review Incorporation (2026-11-17)
 
-## 9.13 외부 검토 반영(2026-11-17)
+**Background**: An external reviewer analyzed the final revision from 9.12. The reviewer did not modify any files, and since no implementation exists yet, no compilation or execution tests were performed. Neither whether the reviewer is human or AI nor the engagement procedure is recorded; therefore, this review does not count as a pre-gate re-review under 08 8.3.3. Every finding was verified against the actual files before incorporation. (Addendum 2026-11-18: This reviewer is an external AI, as is "the same external reviewer" referenced in 9.14~9.17. The engagement procedure remains unrecorded. Because AI reviews are used only as pre-reviews (08 8.3.3), neither this review nor subsequent ones count as pre-gate re-reviews regardless of engagement procedure.)
 
-**배경**: 9.12의 최종 판을 외부 검토자가 분석했다. 검토자는 파일을 고치지 않았고, 처리계가 없으므로 컴파일·실행 시험도 하지 않았다. 검토자가 사람인지 AI인지, 어떤 절차로 위촉했는지는 기록에 없다. 그래서 이 검토는 08 8.3.3의 관문 전 재검토로 세지 않는다. 지적은 모두 실제 파일과 대조한 뒤 반영했다. (2026-11-18의 보탬: 이 검토자는 외부 AI다. 9.14~9.17에서 "같은 외부 검토자"라고 적은 검토자도 같다. 위촉 절차는 여전히 기록에 없다. AI의 검토는 사전 검토로만 쓰므로(08 8.3.3), 이 검토와 그 뒤의 검토는 위촉 절차와 상관없이 관문 전 재검토로 세지 않는다.)
+**Revision reviewed**: Identical to the "Final Revision (SHA-256)" in 9.12.
 
-**검토한 판**: 9.12의 "최종 판(SHA-256)"과 같은 판이다.
+**Findings and Incorporation**
 
-**지적과 반영**
-
-| ID | 지적의 요지 | 검토자의 심각도 | 대조 결과 | 반영한 곳 |
+| ID | Summary of Finding | Reviewer's Severity | Verification Result | Where Incorporated |
 |---|---|---|---|---|
-| X1 | 대조 뒤의 오더 변경·취소·병합을 등록 직전에 다시 확인하지 않는다. 대기 작업의 무효화와, 이미 등록한 결과의 정정 정책이 없다 | 높음 | 맞다. 아웃박스가 대조할 때의 오더 사본으로 등록했고, 자동 재대조는 격리 영상에만 적용되었다 | 05 5.8(오더 판, 다시 결정, 외부 효과 직전 확인, 정정 필요), 예제, [CL-30], 08(P3b, M3·M4, G3b ③, 8.7, 8.14, 결정 13) |
-| X2 | 보관과 아웃박스 넣기가 따로여서, 그 사이에 멈추면 영상은 있는데 등록 작업이 없다 | 높음 | 맞다. README 맛보기와 자동 재대조 경로도 같은 구조였다. 06의 미니 PACS(보관과 색인)에도 같은 문제가 있다 | 05 5.8(워크플로 DB, 단계별 커밋, 재시작 복구), 예제와 README, 06 6.2, 04 4.5.3, [CL-29], 08(G3b ⑪, 현장 장애 연습의 결함 목록) |
-| X3 | 수신 때의 감사가 이후의 등록까지 허가하는지 불명확하다. 감사와 작업 ID, 실행 결과를 잇는 계약이 없다 | 표시 없음 | 맞다. 등록 작업자에는 감사가 없었다. [CL-10]의 적용 범위가 불명확하므로 이 계획의 기준으로는 높음이다 | 03 3.7, 05 5.8(`DecisionRef`와 결정의 허가 범위, 결정·반영·착수·결과 감사, 감사 아웃박스), [CL-10]·[CL-28], 08 G3b ⑧ |
-| X4 | 환산을 곱셈 한 번으로 정의했는데, 원점이 다른 단위에는 오프셋이 필요하다 | 중간 | 맞다. 03 3.5의 배율 행과 [CL-17]도 곱셈 한 번만 적었다. 독립 오라클과 비트 단위로 대조할 기준(정확한 값인지, 정한 계산 방법의 결과인지)도 정하지 않았다 | 02 2.3, 03 3.5, [CL-17]·[CL-27], 08 8.11(UCUM 원문 확인) |
-| X5 | 예제와 EBNF가 어긋난다(튜플 구조체). 블록 38개 가운데 표지는 2개다 | 중간 | 맞다. 표지는 G0 조건(08 8.6)이어서 아직 달지 않은 상태다 | 문법(튜플 구조체), 08 8.6(현재 상태의 기록, G0의 표지는 사람이 단 1차본) |
-| X6 | 대조하다 찾았다. 블록 38개 가운데 33개에 `module` 선언이 없고, 20개는 최상위에 문장이 있다. 9개에 쓴 생략 표시 `{ ... }`도 문법에 없다. 이대로면 대부분의 블록이 파싱되지 않아, fragment 상한(20%)과 G0 ⑧·P0 완료 기준을 함께 지킬 수 없다 | — | 높음(계획이 자기 관문을 통과할 수 없다) | 08 8.6(블록 감싸기, 생략 표시, 문서 서두), 08 8.3.4의 P0 |
+| X1 | Order changes, cancellations, or merges occurring after matching are not re-checked immediately before registration. There is no policy for invalidating pending jobs or correcting already-registered results | High | Confirmed. The outbox registered using the order snapshot from matching time, and automatic re-matching applied only to quarantined images | 05 5.8 (order version, re-decision, pre-external-effect check, needs-correction), example, [CL-30], 08 (P3b, M3·M4, G3b ③, 8.7, 8.14, Decision 13) |
+| X2 | Archiving and outbox insertion are separate; crashing between them leaves an archived image with no registration job | High | Confirmed. The README preview and auto-re-matching path shared this structure, as did the mini-PACS (archive and index) in 06 | 05 5.8 (workflow DB, staged commits, restart recovery), example and README, 06 6.2, 04 4.5.3, [CL-29], 08 (G3b ⑪, fault list for field-failure drills) |
+| X3 | Unclear whether audit at ingest authorizes subsequent registration. No contract links audit records, job IDs, and execution outcomes | Unspecified | Confirmed. The registration worker had no audit. Because [CL-10]'s scope was ambiguous, this is High under our criteria | 03 3.7, 05 5.8 (`DecisionRef` and decision authorization scope; decision/commit/start/result audits; audit outbox), [CL-10]·[CL-28], 08 G3b ⑧ |
+| X4 | Unit conversion was defined as a single multiplication, yet units with different origins require an offset | Medium | Confirmed. The scale row in 03 3.5 and [CL-17] also stated only a single multiplication. Nor was the bit-exact oracle criterion defined (exact value vs. result of the specified algorithm) | 02 2.3, 03 3.5, [CL-17]·[CL-27], 08 8.11 (UCUM primary-source check) |
+| X5 | Example and EBNF diverge (tuple structs). Only 2 of 38 code blocks have labels | Medium | Confirmed. Labels are a G0 condition (08 8.6) and had not yet been applied | Grammar (tuple structs), 08 8.6 (record of current state; G0 labels are a human-labeled first pass) |
+| X6 | Found during verification: 33 of 38 blocks lack a `module` declaration, 20 have top-level statements, and 9 use ellipsis `{ ... }` not in the grammar. As written, most blocks fail to parse, making it impossible to satisfy both the fragment cap (20%) and G0 ⑧ / P0 exit criteria | — | High (the plan cannot pass its own gate) | 08 8.6 (block wrapping, ellipsis notation, doc header), P0 in 08 8.3.4 |
 
-**검토자가 제안한 우선순위와 계획의 자리**
+**Priorities Suggested by the Reviewer and Their Place in the Plan**
 
-| 제안 | 계획에서의 자리 |
+| Suggestion | Place in the Plan |
 |---|---|
-| G0의 미정 항목 확정 | 08 8.15에서 G0에 정하거나 다시 확인할 결정(2, 4, 5, 6, 7, 9, 10, 12). 결정 13은 P3b 시작 전에 도메인 검토자가 확인한다 |
-| 문서 코드의 파싱 자동화 | P0의 첫 산출물(08 8.4의 2번, 8.6). 이번에 블록을 읽는 방법을 정했다(X6) |
-| 최소 의미론 검증(대여·취소·소멸, PHI 변환의 순수성, 단위 환산) | P1a 시작 전의 의미론 소형 모델(08 8.5). `Phi::map`의 순수성 판정을 모델에 넣었다. 단위 환산은 모델이 아니라 M1의 독립 오라클과 대조한다(G2) |
-| 의료 워크플로의 장애 시험(오더 변경, 중간 크래시, 감사 장애) | M3 시나리오, M4 참조 구현, G3b ③·⑧·⑪ |
+| Finalize open G0 decisions | Decisions to finalize or reconfirm at G0 in 08 8.15 (2, 4, 5, 6, 7, 9, 10, 12). Decision 13 is confirmed by the domain reviewer before P3b starts |
+| Automate parsing of documentation code | First deliverable of P0 (item 2 of 08 8.4, 8.6). Defined how blocks are read in this pass (X6) |
+| Minimal semantics verification (borrowing/cancellation/drop, purity of PHI transforms, unit conversion) | Small semantics model before P1a starts (08 8.5). Added purity check for `Phi::map` to the model. Unit conversion is checked against M1's independent oracle rather than the model (G2) |
+| Medical workflow fault testing (order changes, mid-crash, audit outage) | M3 scenarios, M4 reference implementation, G3b ③·⑧·⑪ |
 
-**반영 뒤의 AI 사전 검토**: 검토 에이전트 하나에게 외부 지적의 요지와 diff만 주고, 작성자의 판단은 주지 않았다. 08 8.3.3에 따라 이 검토는 사전 검토이며 발견을 닫지 않는다.
+**Post-incorporation AI Pre-review**: A single review agent was given only the summary of external findings and the diff, without the author's judgments. Per 08 8.3.3, this is a pre-review and does not close findings.
 
-- **1차**: 지적 5건을 모두 "일부 해결"로 판정했다. 새로 높음 5건, 중간 9건(V-14는 추정), 낮음 2건을 냈다. 대부분은 새 장치가 기존 규칙(수신 예외, 만료, 응급 경로, 경보 목록, 상태표)과 만나는 자리에서 생겼다. 9.12가 지적한 CA-2가 다시 나타난 것이다.
+- **Round 1**: Rated all 5 findings "partially resolved" and raised 5 new High, 9 Medium (V-14 estimated), and 2 Low findings. Most arose where new mechanisms met existing rules (ingest exception, expiration, emergency path, alert list, state table)—another recurrence of CA-2 from 9.12.
 
-| ID | 심각도 | 요지 | 반영 |
+| ID | Severity | Summary | Incorporation |
 |---|---|---|---|
-| V-01 | 높음 | 결정 참조가 소비된 뒤라 등록·재시도에 쓸 수 없고, 일반 감사도 같은 타입을 낸다 | 결정 전용 `audit::decide`와 `DecisionRef`를 두었다. 보관·등록은 작업에 적힌 결정 ID를 따르고, 외부 효과 직전 확인이 판을 대조한다 |
-| V-02 | 높음 | 보관 직전과 재시작 뒤의 재전송에 판 확인이 없다 | 보관 직전 확인(보관 중 상태)을 두었다. 작업자는 시작할 때 진행 중 상태를 되돌리므로 모든 외부 효과가 직전 확인을 다시 거친다. G3b ③의 시점을 여섯으로 늘리고 "보내는 중에 멈춘 뒤의 재시작"을 넣었다 |
-| V-03 | 높음 | `K`가 절대 온도와 차이를 함께 나타내 `as Cel`의 뜻이 정해지지 않는다 | `K`·`[degR]`는 비율 척도로 정했다. 비율 척도에서 원점이 다른 단위로는 `as`로 바꿀 수 없고, 절대 온도임을 밝히는 함수를 쓴다 |
-| V-04 | 높음 | 감사 장애 중에 다시 결정한 작업이 정정 필요로 가고, 복구 뒤에도 남는다 | 감사 대기 상태를 따로 두었다. 감사가 복구되면 다시 결정한다 |
-| V-05 | 높음 | 격리 저장소 원본의 수명이 정해지지 않았다 | 대조 키를 수신할 때 작업에 적어 다시 결정에 원본을 쓰지 않게 했다. 원본은 보관을 커밋한 뒤 지운다 |
-| V-06 | 중간 | 만료와 판 올림이 충돌한다 | 만료는 새 대조에만 적용하고, 다시 결정과 판 올림의 대상에서는 빼지 않는다. 보존 기간은 제품이 정한다 |
-| V-07 | 중간 | 응급 결정 뒤의 보관·등록이 정해지지 않았다 | 보류 결정 참조(`DeferredDecisionRef`)를 두었다. 보관·등록은 그 결정을 따른다 |
-| V-08 | 중간 | 연결의 결과 감사가 없고, 커밋 전에 남긴 감사가 사실과 달라질 수 있다 | 외부 효과마다 결과 감사를 남긴다. 결정 감사가 아닌 감사는 감사 아웃박스에 적어 커밋한 뒤 보낸다 |
-| V-09 | 중간 | 태스크 재시작 뒤의 복구, 작업자의 오류 처리, 장기 장애 경보, 사장 큐 전이가 없다 | 작업자가 시작할 때 복구하게 했다. 검사 단위로 오류를 처리하고, 등록 지연 경보와 사장 큐 상태를 넣었다 |
-| V-10 | 중간 | 정정 필요가 안전 관련 경보에서 빠졌다 | 05 5.7과 08 8.14에 넣었다. 04는 05 5.7의 목록을 가리키게 했다 |
-| V-11 | 중간 | 정정 경로에 외부 효과의 보호가 없다 | 정정은 결정 감사로 시작하고, 같은 단계(직전 확인, 재시작 복구, 결과 감사)를 거친다 |
-| V-12 | 중간 | 블록 감싸기 규칙에 빈틈이 있고 수치를 잘못 적었다 | `import`를 모듈 수준으로 올리고, 감싸는 함수를 `async fn`과 `Result<T>`로 정했다. 수치를 바로잡았다(최상위 문장 21개, 생략 표시 7개. 02의 let-else 예제를 함수로 고친 뒤로 최상위 문장은 20개다) |
-| V-13 | 중간 | A08로 다시 결정이 폭주하고, 동등성 기준과 상한 목록이 빠졌다 | 대조에 쓰는 값을 바꾸는 A08만 판을 올린다. 동등성 규칙에 감사의 중복 제거와 상태 경계를 넣었다. 상한 목록에 [CL-29]·[CL-30]을 넣었다 |
-| V-14 | 중간(추정) | 한 검사의 작업들이 서로 다른 환자로 등록될 수 있다 | 한 검사에는 결정 하나만 허용한다 |
-| V-15 | 낮음 | 9.13이 아직 없었다 | 이 절 |
-| V-16 | 낮음 | 표기와 참조가 어긋난다 | [CL-17], 04, 05 5.0, 용어, 예제의 주석과 시험 대상, 8.3.4의 하네스 배정을 고쳤다 |
+| V-01 | High | Decision reference is consumed and cannot be reused for registration/retry, and regular audit emits the same type | Introduced dedicated `audit::decide` and `DecisionRef`. Archiving/registration follow the decision ID recorded on the job, and pre-external-effect checks verify the version |
+| V-02 | High | No version check immediately before archiving or on post-restart retries | Added pre-archive check (archiving state). Workers roll back in-progress states on startup so every external effect re-runs the pre-check. Expanded G3b ③ to six points and added "restart after crashing mid-send" |
+| V-03 | High | `K` represents both absolute temperature and temperature difference, making `as Cel` ambiguous | Defined `K` and `[degR]` as ratio scales. Disallowed `as` from a ratio scale to a unit with a different origin; require an explicit function stating absolute temperature |
+| V-04 | High | Jobs re-decided during an audit outage moved to needs-correction and remained there after recovery | Added a dedicated awaiting-audit state; re-decide once audit recovers |
+| V-05 | High | Lifetime of quarantined originals was undefined | Record matching keys on the job at ingest so re-decision does not need the original; delete the original only after archiving commits |
+| V-06 | Medium | Expiration conflicts with version bumps | Apply expiration only to new matches, without excluding orders from re-decision or version bumps; retention period is set by the product |
+| V-07 | Medium | Archiving/registration after an emergency decision was undefined | Added deferred decision reference (`DeferredDecisionRef`); archiving and registration follow that decision |
+| V-08 | Medium | No result audit for linkage, and pre-commit audits could diverge from reality | Record result audit for each external effect; write non-decision audits to an audit outbox and dispatch after commit |
+| V-09 | Medium | Missing post-restart recovery, worker error handling, prolonged-outage alerts, and dead-letter transitions | Added worker startup recovery, per-study error handling, registration-delay alerts, and dead-letter state |
+| V-10 | Medium | Needs-correction was missing from safety-related alerts | Added to 05 5.7 and 08 8.14; pointed 04 to the list in 05 5.7 |
+| V-11 | Medium | Correction path lacked external-effect safeguards | Correction begins with a decision audit and goes through the same stages (pre-check, restart recovery, result audit) |
+| V-12 | Medium | Gaps in block-wrapping rules and inaccurate counts | Hoisted `import` to module level and defined wrapper function as `async fn` returning `Result<T>`. Fixed counts (21 top-level statements, 7 ellipses; after converting 02's `let-else` example into a function, 20 top-level statements) |
+| V-13 | Medium | A08 caused re-decision storms; equivalence criteria and cap list were incomplete | Bump version only on A08s that alter matching fields. Added audit deduplication and state boundaries to equivalence rules, and added [CL-29]·[CL-30] to the cap list |
+| V-14 | Medium (est.) | Jobs within one study could be registered to different patients | Allow only one decision per study |
+| V-15 | Low | 9.13 did not exist yet | This section |
+| V-16 | Low | Notation and cross-reference mismatches | Fixed [CL-17], 04, 05 5.0, terminology, example comments/test targets, and harness assignment in 8.3.4 |
 
-- **2차(확인)**: V-01~V-16 가운데 해결 11건, 일부 해결 4건(V-05, V-08, V-11, V-16), 미해결 1건(V-15. 이 절이 아직 없었다)으로 판정했다. 새 치명은 없고, 새 높음 4건과 중간 4건(N-06·N-08은 추정), 낮음 5건을 냈다. 새 높음은 모두 새 장치(원본 삭제, 한 검사 한 결정, 결과 감사, 대조 키)가 기존 경로와 만나는 자리에서 생겼다.
+- **Round 2 (verification)**: Rated V-01~V-16 as 11 resolved, 4 partially resolved (V-05, V-08, V-11, V-16), and 1 unresolved (V-15, as this section was not yet written). No new Critical; raised 4 new High, 4 Medium (N-06·N-08 estimated), and 5 Low. All new High findings arose where new mechanisms (original deletion, one-decision-per-study, result audit, matching keys) met existing paths.
 
-| ID | 심각도 | 요지 | 반영 |
+| ID | Severity | Summary | Incorporation |
 |---|---|---|---|
-| N-01 | 높음 | 보관 뒤 원본을 지우므로, 자동 정정이나 재배정으로 다시 보관하면 읽기에 실패한다 | 보관을 마친 작업은 본 보관소에 있는지만 확인하고 넘어간다. A40 자동 정정의 시험을 예제에 넣었다 |
-| N-02 | 높음 | "한 검사에는 결정 하나"에서 어느 작업을 비교에 넣는지 정하지 않았다 | 결정이 진행 중인 작업이 있으면 보류하고, 결정된 작업(등록된 것 포함)끼리 비교한다. 결정이 없는 작업은 넣지 않는다 |
-| N-03 | 높음 | 효과 뒤 커밋 전에 멈추면 그 효과의 결과 감사가 끝내 남지 않을 수 있고, [CL-28]에 상한이 없다 | 착수 감사와 반영 감사를 두고, 복구할 때 "결과 불확실"을 적는다. [CL-28]에 상한을 두고, G3b ③에 "멈춘 뒤 작업자가 복구하기 전의 오더 변경"을 넣었다 |
-| N-04 | 높음 | 대조 키를 원본 저장보다 먼저 뽑아, 키 오류가 수신 거부로 이어진다 | 원본을 먼저 쓴다. 키를 뽑는 일은 실패하지 않고, 형식이 틀린 키는 격리 사유가 된다 |
-| N-05 | 중간 | 외부 효과의 실패 처리와 진행 중 상태의 체류 경보가 없다 | 실패하면 앞 상태로 되돌리고 실패를 감사에 적는다. 진행 중 상태의 체류 경보를 5.7의 목록에 넣었다 |
-| N-06 | 중간(추정) | 복구가 수신과 동시에 돌면 내용 충돌 검사를 건너뛸 수 있다 | 고아 원본을 올릴 때도 수신과 같은 규칙을 쓰고, SOP Instance UID와 내용 해시로 직렬화한다 |
-| N-07 | 중간 | 워크플로 DB의 감사 아웃박스에 실제 식별자가 있는데 보호 요구가 없다 | 보류 감사 기록과 같은 보호(저장 암호화, 접근 통제, 무결성)를 요구한다(05 5.8, 04 4.5.3) |
-| N-08 | 중간(추정) | 한 검사가 여러 오더를 채우는 그룹 케이스가 늘 정정 필요로 간다 | 그룹 케이스는 v1의 자동 대조 대상에서 빼고 격리해 사람이 배정한다. 사람의 배정은 결정 하나(같은 환자, 여러 오더)로 적는다 |
-| N-09 | 낮음 | 03이 지금 쓰지 않는 `audit::record_or_defer`를 이름으로 든다 | 감사 아웃박스가 보류 감사 기록으로 보낸다고 고쳤다 |
-| N-10 | 낮음 | 02의 let-else 예제가 블록 감싸기 규칙으로는 타입이 맞지 않는다 | 예제를 함수로 고쳤다 |
-| N-11 | 낮음 | README 맛보기 주석이 원본 삭제 규칙과 다르다 | 주석을 고치고, 원본을 먼저 쓰게 했다 |
-| N-12 | 낮음 | "대조 결과와 상관없이"가 모호하다 | "맞지만 결정 감사를 남길 수 없음"으로 고치고, 맞지 않음에는 결정 감사가 필요 없다고 적었다 |
-| N-13 | 낮음 | 감사의 중복을 어디서 없애는지 정하지 않았다 | 감사 버퍼에 넣을 때 없애고, 병원 감사 저장소에도 기록 ID를 함께 보낸다 |
+| N-01 | High | Deleting originals after archiving caused re-archiving during auto-correction or reassignment to fail on read | Jobs that already completed archiving only verify presence in main archive and skip re-archiving. Added an A40 auto-correction test to the example |
+| N-02 | High | "One decision per study" did not specify which jobs participate in comparison | Hold if any job has a decision in progress; compare among decided jobs (including registered ones) and exclude undecided jobs |
+| N-03 | High | Crashing after an external effect but before commit could leave its result audit permanently missing, and [CL-28] lacked a cap | Added start audit and commit audit, recording "outcome uncertain" on recovery. Added a cap to [CL-28] and added "order change after crash before worker recovery" to G3b ③ |
+| N-04 | High | Extracting matching keys before saving the original turned key errors into ingest rejection | Write the original first. Key extraction never fails; malformed keys become a quarantine reason |
+| N-05 | Medium | Missing failure handling for external effects and dwell alerts for in-progress states | On failure, revert to the prior state and audit the failure. Added in-progress dwell alert to the list in 5.7 |
+| N-06 | Medium (est.) | Recovery running concurrently with ingest could skip content-conflict checks | Apply the same ingest rules when promoting orphaned originals, serialized by SOP Instance UID and content hash |
+| N-07 | Medium | Workflow DB's audit outbox contains real identifiers without protection requirements | Required the same protections as pending-audit records (encryption at rest, access control, integrity) (05 5.8, 04 4.5.3) |
+| N-08 | Medium (est.) | Grouped cases (one study fulfilling multiple orders) always went to needs-correction | Excluded grouped cases from v1 auto-matching; quarantine for human assignment recorded as a single decision (same patient, multiple orders) |
+| N-09 | Low | 03 named the unused `audit::record_or_defer` | Updated to state that the audit outbox routes to pending-audit records |
+| N-10 | Low | 02's `let-else` example failed type-checking under the block-wrapping rule | Rewrote the example as a function |
+| N-11 | Low | README preview comment conflicted with original-deletion rules | Fixed the comment and wrote the original first |
+| N-12 | Low | "Regardless of match result" was ambiguous | Changed to "matched, but unable to record decision audit," noting mismatches do not require a decision audit |
+| N-13 | Low | Did not specify where audit deduplication occurs | Deduplicate on insertion into the audit buffer and include the record ID when sending to the hospital audit repository |
 
-- **2차 반영은 확인하지 않았다**: N-01~N-13의 반영은 AI 검토자의 확인을 거치지 않았다. G0 전의 사람 검토에서 확인한다. 3차 확인을 하지 않은 이유는 9.12의 결론과 같다. 차수마다 새 높음이 직전 수정 자리에서 나왔으므로, AI 검토를 더 반복해도 0건으로 수렴한다는 보장이 없다.
+- **Round 2 revisions were not re-checked**: Incorporation of N-01~N-13 was not checked by the AI reviewer and will be verified during human review before G0. The reason for not running Round 3 is the same as in 9.12: each round surfaced new High findings right at the prior edit sites, so further AI rounds offer no guarantee of converging to zero.
 
-**사람 검토에서 먼저 볼 곳**: 이번에 들인 장치가 서로, 그리고 기존 규칙과 만나는 자리다.
+**Priority Areas for Human Review**: Where newly introduced mechanisms interact with each other and with existing rules.
 
-- 영상 게이트웨이의 상태표(05 5.8)와 전이: 다시 결정할 표시, 외부 효과를 시작한 표지, 보관 완료 표지, 작업자의 복구, 실패 시의 되돌림이 모든 상태에서 맞물리는가
-- 결정 감사·반영 감사·착수 감사·결과 감사(05 5.8)와 03 3.7의 수신 예외, 05 5.7의 응급 조치 경로
-- "한 검사에는 결정 하나"와 그룹 케이스, 사람의 검사 단위 정정, 경보의 검사 단위 묶음(05 5.7)
-- 만료·보존 기간과 다시 결정(05 5.8, [CL-30])
-- 온도 단위의 규칙(02 2.3, 03 3.5, [CL-27])과 `med.units` 표시·입력 정책([CL-23])
-- 문서 블록을 읽는 방법(08 8.6)으로 38개 블록을 실제로 감쌌을 때의 fragment 비율
+- Imaging gateway state table (05 5.8) and transitions: whether re-decide flags, external-effect-started markers, archive-complete markers, worker recovery, and failure rollbacks mesh across all states
+- Decision/commit/start/result audits (05 5.8) alongside the ingest exception (03 3.7) and emergency action path (05 5.7)
+- "One decision per study" alongside grouped cases, human study-level correction, and study-level alert grouping (05 5.7)
+- Expiration/retention periods and re-decision (05 5.8, [CL-30])
+- Temperature unit rules (02 2.3, 03 3.5, [CL-27]) and `med.units` display/input policy ([CL-23])
+- Actual fragment ratio when wrapping all 38 doc code blocks under the block-reading rules (08 8.6)
 
-**남은 일**: 08 8.6이 정한 G0 조건(기존 블록의 표지)은 아직 하지 않았다. 표지는 블록을 읽는 방법을 정한 이번 판을 기준으로 단다.
+**Remaining work**: The G0 condition in 08 8.6 (labeling existing blocks) has not yet been performed; labels will be applied against this revision now that block-reading rules are set.
 
-**이 판(SHA-256)**: 위의 반영과 이 절의 기록을 마친 판이다. 이 목록을 담는 09는 뺐다. 이 판 뒤의 변경과 그 판의 해시는 9.14에 있다.
+**This Revision (SHA-256)**: The revision after incorporating the above changes and recording this section. Excludes 09 itself. Subsequent changes and hashes are in 9.14.
 
 ```text
 8d8d91021a8d1d708fd4c699e1d4e568fb1f9040d39ab91430895d8312f1c621 README.md
@@ -635,135 +635,135 @@ f323667dec8c235282fdce98468b86e368c21061b0dc2d31362e7aabc3b5a355 spec/claims.md
 76f8868d4d27345287d5591e6fe4bf98187e4856c86695accc85c101476878c4 examples/viewer_4panel.sal
 ```
 
-## 9.14 외부 검토 2차 반영(2026-11-17)
+## 9.14 External Review Round 2 Incorporation (2026-11-17)
 
-**배경**: 9.13의 판(v0.1.2)을 같은 외부 검토자가 다시 분석했다. 검토자는 9.13에 적은 파일 14개의 SHA-256이 현재 파일과 모두 일치함을 확인했고, 파일과 Git 상태는 바꾸지 않았다. X4(환산식)와 X5(튜플 구조체)는 모순이 해소되었다고 보았다. X6은 읽는 규칙만 생겼고 검사기와 표지가 남았다고 보았다(표지는 여전히 38개 블록 가운데 2개다). 새 지적 네 건은 명세와 예제에서 도출한 반례이며, 구현에서 재현한 결함은 아니다. 9.13과 같은 이유로 이 검토는 관문 전 재검토로 세지 않는다. 지적은 모두 실제 파일과 대조한 뒤 반영했다.
+**Background**: The same external reviewer re-analyzed the 9.13 revision (v0.1.2). The reviewer confirmed all 14 SHA-256 hashes listed in 9.13 matched the current files and made no changes to files or Git state. X4 (conversion formula) and X5 (tuple structs) were considered resolved; for X6, reading rules were added while the checker and labels remained (still 2 of 38 blocks labeled). Four new findings are counterexamples derived from the specification and examples, not defects reproduced in an implementation. For the same reasons as in 9.13, this review does not count as a pre-gate re-review. All findings were verified against actual files before incorporation.
 
-**검토한 판**: 9.13의 "이 판(SHA-256)"과 같은 판이다. 작성자도 고치기 전에 같은 해시를 다시 확인했다. 결과는 14개 모두 일치였다.
+**Revision reviewed**: Identical to "This Revision (SHA-256)" in 9.13. The author also re-verified the same hashes before editing; all 14 matched.
 
-**지적과 반영**
+**Findings and Incorporation**
 
-| ID | 지적의 요지 | 검토자의 심각도 | 대조 결과 | 반영한 곳 |
+| ID | Summary of Finding | Reviewer's Severity | Verification Result | Where Incorporated |
 |---|---|---|---|---|
-| Y1 | 정정 필요로 간 작업이 검사 단위 비교에서 빠진다. 그래서 사람이 정정하기 전에 같은 검사의 다른 환자 영상이 등록되어 ImagingStudy의 대상이 바뀔 수 있다 | 높음 | 맞다. 비교가 결정된 작업(등록 대기, 보내는 중, 등록됨)만 보았으므로 사장 큐·격리로 간 작업이 바깥에 남긴 연결도 빠졌다. 보관 단계에는 검사 단위의 비교가 아예 없어서, 다른 환자의 영상이 같은 검사로 본 보관소에 먼저 들어갔다. 작성자의 소형 모델(아래)도 두 경로를 모두 재현했다 | 05 5.8(검사 반영 기록, 결정·보관·등록 세 트랜잭션의 검사 단위 비교, 정정 과업과 그 잠금, 철회된 검사), 05 5.7, 전이표, 예제(대조와 시험), [CL-30], 08 |
-| Y2 | 응답 유실을 실패로 기록하고, 불확실은 재시작 복구에만 배정했다 | 높음 | 맞다. 예제는 일시 오류를 재시도하고 그 밖의 오류를 실패로 적었다. 정정 항목의 "등록 여부"도 작업 상태에서 나왔으므로, 반영되었을 수 있는 등록을 "안 함"으로 보일 수 있었다 | 05 5.3(쓰기 결과의 세 갈래), 05 5.8(결과의 세 갈래, 불확실이 풀리는 방법과 조건 버전, 조건부 쓰기, 결정 ID), 예제(결과 API, 시험), 03 3.7, [CL-28], 08 8.11(FHIR R4 원문) |
-| Y3 | CL-30의 "착수" 시점이 불명확하다. claim 커밋, 오더 변경 커밋, 실제 요청이 이 순서로 일어날 수 있다 | 중간 | 맞다. "새로 시작하지 않는다"의 "시작"이 claim 커밋인지 요청인지 정하지 않았다 | 05 5.8(착수의 정의, 착수 기한, 착수 뒤의 오더 변경), [CL-30]의 주장과 한계, 전이표 R-03 |
-| Y4 | 감사 기록이 아직 도착하지 않은 것을 실행되지 않은 것으로 판단한다 | 중간 | 맞다 | 05 5.8(작업 판과 전이 기록, 실행 여부의 세 판단), 03 3.7, [CL-28], 전이표 R-04, 08 G3b ⑧ |
+| Y1 | Jobs moved to needs-correction are excluded from study-level comparison, so before a human corrects them, another patient's image for the same study can be registered and overwrite `ImagingStudy.subject` | High | Confirmed. Comparison inspected only decided jobs (awaiting-registration, sending, registered), missing external links left by jobs moved to dead-letter or quarantine. Archiving had no study-level comparison at all, allowing another patient's image to enter main archive first. The author's small model (below) reproduced both paths | 05 5.8 (study reflection record, study-level comparison in all three transactions: decision/archive/registration, correction task and its lock, retracted studies), 05 5.7, transition table, example (matching and tests), [CL-30], 08 |
+| Y2 | Lost responses were recorded as failures, assigning uncertainty only to restart recovery | High | Confirmed. The example retried transient errors and recorded other errors as failures. "Registered?" on correction items was derived from job state, potentially displaying a registration that may have succeeded as "not registered" | 05 5.3 (three-way write outcomes), 05 5.8 (three-way outcomes, uncertainty resolution and conditional versions, conditional writes, decision ID), example (result API, tests), 03 3.7, [CL-28], 08 8.11 (FHIR R4 primary source) |
+| Y3 | "Start" timing in [CL-30] is ambiguous: claim commit, order-change commit, and actual request can occur in that order | Medium | Confirmed. "Will not start anew" did not specify whether "start" meant claim commit or request dispatch | 05 5.8 (definition of start, start deadline, post-start order changes), claim and limits of [CL-30], transition table R-03 |
+| Y4 | Audit records that have not yet arrived are treated as not executed | Medium | Confirmed | 05 5.8 (job version and transition log, three-way execution judgment), 03 3.7, [CL-28], transition table R-04, 08 G3b ⑧ |
 
-**검토자의 G0 권고**: 검토자 스스로 파일에 확정한 결정이 아니라고 밝혔으므로, 8.15의 상태는 바꾸지 않았다. 권고와 8.15의 대응은 다음과 같다.
+**Reviewer's G0 Recommendations**: Because the reviewer explicitly noted these were not finalized decisions in files, statuses in 8.15 were left unchanged. Recommendations and 8.15 status map as follows:
 
-| 결정(8.15) | 검토자의 권고 | 8.15의 지금 상태 |
+| Decision (8.15) | Reviewer's Recommendation | Current Status in 8.15 |
 |---|---|---|
-| 2·4 | Rust 참조 구현과 Linux x86-64 단일 타깃을 유지한다 | 권장안과 같다. G0에서 다시 확인한다 |
-| 9 | Git을 도입하고 현재 판과 이전 백업을 계속 보관한다 | 미정. 작업용 임시 위치에 두었던 백업 두 벌(9.12의 최종 판, 9.13의 판)은 이번 작업 중에 지워졌다. 두 판은 9.12·9.13의 해시 목록으로만 남는다 |
-| 10·12 | 외부 화면과 Salus 경계 API의 분담, 조정 CLI를 제품 구성 요소로 다루는 것을 유지한다 | 권장안과 같다 |
-| 5 | 실제 투입 인력과 가용 예산을 근거로 기간·비용 상한을 정한다 | 형식만 확정 |
-| 6 | 파일럿과 분석 근거로 판정 수치를 확정한다 | 미정 |
-| 7 | 검토자의 실명·역할·독립성·참여 가능 시점을 확보한다 | 미정(G0 조건) |
+| 2·4 | Keep Rust reference implementation and single Linux x86-64 target | Matches recommendation; reconfirm at G0 |
+| 9 | Adopt Git and continuously retain current revision and prior backups | Open. Two backups kept in a temporary working location (9.12 final, 9.13 revision) were wiped during this session; those two revisions remain only as hash lists in 9.12·9.13 |
+| 10·12 | Keep split between external UI and Salus boundary API, and treat reconciliation CLI as a product component | Matches recommendation |
+| 5 | Set duration/cost caps based on actual staffing and available budget | Format finalized only |
+| 6 | Set verdict thresholds from pilot and analysis rationale | Open |
+| 7 | Secure reviewer real names, roles, independence, and availability | Open (G0 condition) |
 
-**전이표**: 검토자의 제안대로 반례를 상태 × 사건 전이표와 기대 결과로 고정했다([spec/gateway-transitions.md](../spec/gateway-transitions.md)). 표는 다음을 담는다.
+**Transition Table**: As suggested by the reviewer, counterexamples were pinned into a state × event transition table with expected outcomes ([spec/gateway-transitions.md](../spec/gateway-transitions.md)). The table covers:
 
-- 사건 10개와 상태 11개의 조합
-- 검사 반영 기록의 전이
-- 판정 순서
-- 고정한 반례 19개(R-01~R-19)
-- 소형 모델이 확인할 성질 8개(P-1~P-8)
+- Combinations of 10 events and 11 states
+- Transitions of the study reflection record
+- Evaluation order
+- 19 pinned counterexamples (R-01~R-19)
+- 8 properties for the small model to check (P-1~P-8)
 
-05 5.8과 이 표가 어긋나면 결함으로 본다. 이 표를 기준으로 하는 것은 G3b ③·⑧·⑪, M4와의 동등성 비교, 그리고 08 8.6에 새로 넣은 전이표의 소형 모델이다.
+Any divergence between 05 5.8 and this table is treated as a defect. This table serves as the baseline for G3b ③·⑧·⑪, equivalence comparison with M4, and the transition-table small model newly added in 08 8.6.
 
-**작성자의 소형 모델(사전 점검)**: 검토자가 비교 규칙을 작은 모델로 옮겨 반례를 확인했다고 밝혔으므로, 작성자도 고친 규칙을 같은 방식으로 점검했다.
+**Author's Small Model (Pre-check)**: Because the reviewer reported translating comparison rules into a small model to confirm counterexamples, the author checked the revised rules the same way.
 
-- 05 5.8의 규칙을 파이썬 모델로 옮기고, 작은 범위에서 상태 공간을 너비 우선으로 전수 탐색했다. 범위는 검사 하나, 작업 둘(헤더 환자 1·2), 오더 하나다. 외부 효과의 응답은 성공, 실패, 불확실(반영됨, 반영 안 됨, 늦게 도착)을 모두 고른다.
-- 작성자가 문서를 옮긴 것이므로 문서와 같은 오해를 공유할 수 있다. 실제로 아래 AI 사전 검토의 높음 다섯 건 가운데 네 건은 모델이 옮기지 않았거나 문서와 다르게 옮긴 규칙에서 나왔다. 그래서 08 8.6은 P3b 전에 M4 담당이 아닌 사람이 모델을 다시 만들고, 05 5.8의 규칙을 빠짐없이 옮기게 한다. 이 점검은 시험이 아니며, 발견을 닫거나 주장의 상태를 올리지 않는다.
-- **모델 파일의 보관**: 모델과 실행 기록은 저장소에 넣지 않고 작업용 임시 위치에 두었다. 그런데 이번 작업 중에 그 위치가 실제로 한 번 지워졌다. 그래서 작업 대화에 남은 원본과 수정분을 합쳐 최종판을 다시 만들었다. 다시 만든 모델이 지워지기 전에 낸 결과 세 개(옛 규칙 6,563개 상태와 17걸음 위반, 작은 범위 659,683개 상태와 위반 없음, 조회 규칙을 뺀 변형 836,891개 상태와 9걸음 위반)를 그대로 재현하는지 확인했다. 다시 만든 모델 파일의 SHA-256은 `c223dfcb803a4ad24ec6b7be013c534b7a61909120d84a1e216bbe3f047641a3`이다. 중간 판의 모델은 남지 않았으므로, 아래에는 최종 모델로 다시 돌린 결과만 적는다.
-- **옛 규칙(v0.1.2)**: 검토자의 Y1 반례를 재현했다. 등록 단계에서는 17걸음, 보관 단계에서는 9걸음 만에 다른 환자의 영상이 같은 검사로 들어갔다.
-- **고친 규칙의 첫 판에서 찾아 반영한 결함**: 두 건이다.
-  - M-1: 사장 큐에 있는 동안 오더가 바뀌면, 재처리가 이전 판의 결정을 든 채 연결로 돌아갔다. 다음 착수 확인이 판을 대조하므로 이전 판으로 착수하지는 않지만, 불변식(P-5)이 깨지고 전이표에 빈칸이 생겼다. 그래서 재처리 트랜잭션이 판을 확인해, 판이 바뀌었으면 수신 대기로 돌리게 했다(R-05).
-  - M-2: "같은 내용이면 쓰지 않는다"는 규칙과 서버가 같은 내용의 갱신을 건너뛰는 동작이 겹치면 버전이 오르지 않는다. 그러면 늦게 도착한 이전 결정의 요청이 버전 조건을 통과한다. 사람의 정정을 두 번 하는 사이에 오더가 바뀌면, 첫 번째 정정(철회)이 두 번째 정정을 덮어쓴다. 그래서 FHIR 쓰기에 결정 ID를 담아, 다른 결정의 쓰기가 언제나 새 버전을 만들게 했다(R-06). 처음에는 A40 자동 정정을 낀 경로로 찾았는데, 그 경로는 같은 사람끼리여서 해가 없었다.
-- **모델 쪽을 고친 것**: 세 건이다. 설계는 바꾸지 않았다.
-  - 정정 과업이 열리기 전에 착수한 요청이 과업 중에 늦게 도착하는 경우를 P-1의 예외로 두었다. 정정 항목이 그 요청을 "반영되었을 수 있음"으로 보여 주고, 사람이 그것을 보고 결정하기 때문이다. 과업 중에 착수한 요청은 예외가 아니다. 그래서 옛 규칙의 반례는 그대로 잡힌다.
-  - P-2를 결정 ID 단위가 아니라 연결(상태와 생존 환자) 단위로 판정했다.
-  - 철회 결정에서도 과업을 닫을 때 인스턴스를 받아들이게 했다. 문서에는 이미 그렇게 적혀 있었는데, 모델이 빠뜨렸다.
-- **AI 사전 검토를 반영한 뒤의 두 번째 점검**: 아래 Z 지적을 반영한 규칙을 모델에 넣었다. 속성 강제, 사람이 정한 연결의 유지, 과업의 닫힘 조건, 본 보관소 조회, 조건 버전을 쓰는 FHIR 조회, 표시가 있는 작업을 사장 큐로 보내지 않는 규칙이다. 이때 결함 하나를 더 찾았다.
-  - M-3: 같은 결정을 같은 조건 버전으로 두 번 보내면 두 시도의 기록이 내용만으로는 구분되지 않는다. 둘째 시도가 실패로 확인될 때 첫 시도(늦게 도착할 수 있음)의 기록까지 지우면, 조회 뒤 FHIR 기록이 잘못 확정된다. 그래서 시도마다 기록을 따로 두고, 실패로 확인된 시도의 기록만 지우게 했다(05 5.8, R-17). 이 결함을 되살리는 변형은 최종 모델에 남기지 않았다.
-  - 시도 기록을 넣자 모델이 유한하지 않게 되었다. 그래서 FHIR 불확실 응답의 횟수를 묶었다(실제 시스템의 재시도 한도에 해당한다). 큰 범위는 1회, 작은 범위는 2회로 돌렸다. 위반을 찾았던 경로(M-2, M-3, Z-08)는 모두 불확실 응답이 한 번뿐이다.
-- **결정 ID의 역할을 다시 확인한 것(P-8)**: 최종 모델에서 결정 ID를 빼도 P-1~P-5의 위반은 나오지 않았다. 그 뒤에 넣은 시도와 조건 버전의 기록(Z-08 반영)이 늦게 도착할 이전 정정을 "반영되었을 수 있음"으로 붙잡기 때문이다.
-  - 그런데 그 이전 정정(철회)이 나중에 반영된 뒤 조회하면, 기록이 철회로 확정되면서 정정 과업이 닫혔다. 사람의 마지막 결정(P1로 유지)과 다른 결과인데도 그렇다(24걸음).
-  - P-1~P-5로는 이 결함을 잡을 수 없다. 그래서 P-8(정정 과업이 닫힐 때 FHIR 기록은 정정 결정의 결과와 같다)을 전이표에 넣고, 같은 확인을 05 5.8의 닫힘 조건에도 넣었다. 결정 ID가 있으면 이 조건은 늘 채워진다(아래 표).
-  - P-8은 모델 파일을 고치지 않고, 모델을 불러 검사만 덧붙이는 파일로 확인했다. 그 파일의 SHA-256은 `965b1e07ac100f78a2f281459417c00ade8dd435787c3a3c4640019a97eabce4`이다.
-  - 처음 정한 P-8은 바깥에 아무것도 없을 때의 철회(작업이 그냥 끝나고 FHIR는 확정된 없음)를 위반으로 잘못 보았다. 그 경우를 받아들이도록 고쳤다. 모델은 원래 그렇게 동작했지만 문서에는 그 규칙이 없었으므로, 05 5.8과 전이표 ⑪에 적었다.
-- **최종 결과**
+- Translated 05 5.8 rules into a Python model and exhaustively explored the state space via BFS over a small scope: one study, two jobs (header patients 1 and 2), and one order. External effect responses branch over success, failure, and uncertain (applied, not applied, delayed arrival).
+- Because the author translated the document, the model can share the document's blind spots. Indeed, 4 of the 5 High findings in the AI pre-review below stemmed from rules omitted or translated differently from the document. Accordingly, 08 8.6 requires someone other than the M4 implementer to rebuild the model before P3b, translating every rule of 05 5.8 without omission. This check is not a formal test and neither closes findings nor upgrades claim statuses.
+- **Retention of model files**: The model and run logs were kept in a temporary working location outside the repository, which was actually wiped once during this session. The final version was reconstructed by combining the original and edits preserved in the session transcript, verifying that it reproduces three prior results (old rules: 6,563 states and 17-step violation; small scope: 659,683 states, no violations; variant without lookup rule: 836,891 states and 9-step violation). The reconstructed model file's SHA-256 is `c223dfcb803a4ad24ec6b7be013c534b7a61909120d84a1e216bbe3f047641a3`. Intermediate revisions do not survive, so only results re-run on the final model are reported below.
+- **Old rules (v0.1.2)**: Reproduced the reviewer's Y1 counterexample—another patient's image entered the same study in 17 steps at registration and 9 steps at archiving.
+- **Defects found and fixed in the first revision of the new rules**: Two defects.
+  - M-1: If an order changed while a job was in the dead-letter queue, reprocessing returned to linkage carrying the old-version decision. Although the next start check verified versions so it would not start with the old version, invariant P-5 broke and left a hole in the transition table. Fixed by having the reprocess transaction check the version and return to awaiting-ingest if changed (R-05).
+  - M-2: Combining "skip write if content is identical" with a server skipping no-op updates left the version unchanged, allowing a delayed request from an earlier decision to pass the version condition. If an order changed between two human corrections, the first correction (retraction) overwrote the second. Fixed by embedding the decision ID in FHIR writes so writes from different decisions always create a new version (R-06). Initially found via an A40 auto-correction path, which was harmless because both referred to the same person.
+- **Fixes on the model side**: Three fixes without changing the design.
+  - Exempted delayed arrival during a correction task of a request started before the task opened from P-1, since the correction item displays that request as "may have been applied" for the human to decide. Requests started during the task are not exempt, so the old-rule counterexample is still caught.
+  - Evaluated P-2 at linkage (state and surviving patient) granularity rather than decision ID.
+  - Allowed accepting instances on task close for retraction decisions as well; the document already stated this, but the model had omitted it.
+- **Second check after incorporating AI pre-review**: Added rules incorporating the Z findings below—attribute coercion, preserving human-assigned linkage, task close conditions, main-archive lookup, FHIR lookup using conditional versions, and not sending flagged jobs to dead-letter. This uncovered one more defect:
+  - M-3: Sending the same decision twice with the same conditional version made the two attempts indistinguishable by content alone. If the second attempt was confirmed failed and cleared the record of the first attempt (which could still arrive late), subsequent lookup wrongly finalized the FHIR record. Fixed by tracking each attempt separately and clearing only the attempt confirmed failed (05 5.8, R-17). No variant reproducing this defect was kept in the final model.
+  - Adding attempt records made the model unbounded, so the count of uncertain FHIR responses was bounded (corresponding to the real system's retry limit): 1 for large scopes, 2 for small scopes. All paths that caught violations (M-2, M-3, Z-08) required only a single uncertain response.
+- **Re-verifying the role of decision ID (P-8)**: Removing decision ID from the final model produced no P-1~P-5 violations, because the attempt and conditional-version records added later (Z-08) caught the delayed prior correction as "may have been applied."
+  - However, once that prior correction (retraction) landed late and was queried, the record finalized as retracted and closed the correction task—contradicting the human's final decision (keep as P1) in 24 steps.
+  - P-1~P-5 cannot catch this defect. Added P-8 (when a correction task closes, the FHIR record matches the correction decision's outcome) to the transition table and to the close condition in 05 5.8. With decision IDs present, this holds unconditionally (table below).
+  - P-8 was checked without altering the model file, via a separate wrapper script adding only the check (SHA-256: `965b1e07ac100f78a2f281459417c00ade8dd435787c3a3c4640019a97eabce4`).
+  - The initial P-8 wrongly flagged retraction when nothing existed externally (job simply ends, FHIR confirmed absent). Fixed to accept that case; the model already behaved this way, and the missing rule was added to 05 5.8 and transition table ⑪.
+- **Final Results**
 
-모든 범위에 작업 둘(헤더 환자 1·2)과 검사 하나가 들어 있다. "사람의 정정"은 정정 과업에서 사람이 내리는 결정(대상 변경, 철회)이다. P-1~P-5는 모델 파일로, P-8은 덧붙인 검사 파일로 같은 범위를 따로 돌린 결과다. 상한에서 멈춘 범위는 그 상태 수까지만 본 것이다. 시간은 이 기계에서 한 번 돌린 값이다.
+Every scope includes two jobs (header patients 1 and 2) and one study. "Human correction" means a decision made by a human in a correction task (change target, retract). P-1~P-5 were run via the model file and P-8 via the separate check script over the same scopes. Capped scopes explored only up to that state count. Durations are single-run timings on this machine.
 
-| 범위 | 상태 수 | P-1~P-5 | P-8 | 시간 |
+| Scope | States | P-1~P-5 | P-8 | Time |
 |---|---|---|---|---|
-| 옛 규칙(v0.1.2), 오더 변경 1 | 6,143 | P-1 위반(보관 9걸음, 등록 17걸음) | 해당 없음 | 재지 않음 |
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 2 | 659,683 | 위반 없음 | 위반 없음 | 재지 않음 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,001(상한에서 멈춤) | 위반 없음 | 위반 없음 | 262초 |
-| 오더 변경 2, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 5,868,183 | 위반 없음 | 위반 없음 | 164초 |
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 2, FHIR 불확실 2 | 1,444,924 | 위반 없음 | 위반 없음 | 41초 |
-| 오더 변경 1, A40 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,000(상한에서 멈춤) | 위반 없음 | 위반 없음 | 258초 |
-| 오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1 | 6,358,606 | 위반 없음 | 위반 없음 | 172초 |
+| Old rules (v0.1.2), 1 order change | 6,143 | P-1 violation (archive 9 steps, register 17 steps) | N/A | Not timed |
+| 1 order change, 1 human correction, 1 delayed request, 2 uncertain FHIR | 659,683 | No violations | No violations | Not timed |
+| 1 order change, 1 restart, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,001 (hit cap) | No violations | No violations | 262 s |
+| 2 order changes, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 5,868,183 | No violations | No violations | 164 s |
+| 1 order change, 1 human correction, 2 delayed requests, 2 uncertain FHIR | 1,444,924 | No violations | No violations | 41 s |
+| 1 order change, 1 A40, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 9,000,000 (hit cap) | No violations | No violations | 258 s |
+| 2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR | 6,358,606 | No violations | No violations | 172 s |
 
-- **상한에서 멈춘 범위**: 위 표의 두 범위(재시작과 사장 큐를 함께 넣은 범위, A40을 넣은 범위)는 상태 수 상한(900만)에서 멈췄으므로 전수가 아니다. 너비 우선이므로 그 상태 수까지의 짧은 경로는 모두 보았지만, 더 긴 경로에 위반이 없다고는 말할 수 없다. 모델을 다시 만드는 사람(08 8.6)은 이 두 범위를 상한 없이 돌린다.
-- **규칙을 하나씩 뺀 변형**: 모델이 헛돌지 않는지 보려고, 규칙을 하나씩 빼고 다시 돌렸다.
+- **Capped scopes**: Two scopes in the table (combining restart + dead-letter, and including A40) stopped at the 9,000,000-state cap and are not exhaustive. Because BFS explores shortest paths first, all shorter paths up to that state count were checked, but longer paths cannot be guaranteed violation-free. The person rebuilding the model (08 8.6) will run these two scopes uncapped.
+- **Ablation variants (removing one rule at a time)**: Re-ran with each rule removed to verify the model was not vacuous.
 
-| 뺀 규칙 | 범위 | 상태 수 | 결과 | 해당하는 반례 |
+| Removed Rule | Scope | States | Result | Matching Counterexample |
 |---|---|---|---|---|
-| 정정 과업의 잠금 | 오더 변경 1, 재시작 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 5,729,903 | P-4(10걸음) | — |
-| 검사 반영 기록과의 비교 | 오더 변경 1, 재시작 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,000(상한에서 멈춤) | P-1(10걸음) | Y1, R-01 |
-| 불확실과 실패의 구분 | 오더 변경 1, 재시작 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 1,983,589 | P-2(5걸음); P-2(5걸음); P-2(8걸음); P-2(8걸음) | Y2, R-02 |
-| FHIR 쓰기의 버전 조건 | 오더 변경 1, 재시작 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,000(상한에서 멈춤) | P-1(15걸음); P-2(15걸음); P-1(18걸음) | — |
-| 재처리의 판 확인 | 오더 변경 1, 재시작 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,001(상한에서 멈춤) | P-5(7걸음) | M-1, R-05 |
-| 조회의 조건 버전 | 오더 변경 1, 재시작 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,000(상한에서 멈춤) | P-2(9걸음) | Z-08, R-16 |
-| FHIR 쓰기의 결정 ID | 오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1 | 6,014,831 | P-1~P-5는 위반 없음. P-8 위반(24걸음) | M-2, R-06 |
+| Correction task lock | 1 order change, 1 restart, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 5,729,903 | P-4 (10 steps) | — |
+| Comparison with study reflection record | 1 order change, 1 restart, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,000 (hit cap) | P-1 (10 steps) | Y1, R-01 |
+| Distinction between uncertain and failure | 1 order change, 1 restart, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 1,983,589 | P-2 (5 steps); P-2 (5 steps); P-2 (8 steps); P-2 (8 steps) | Y2, R-02 |
+| Version condition on FHIR writes | 1 order change, 1 restart, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,000 (hit cap) | P-1 (15 steps); P-2 (15 steps); P-1 (18 steps) | — |
+| Version check on reprocessing | 1 order change, 1 restart, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,001 (hit cap) | P-5 (7 steps) | M-1, R-05 |
+| Conditional version on lookup | 1 order change, 1 restart, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,000 (hit cap) | P-2 (9 steps) | Z-08, R-16 |
+| Decision ID on FHIR writes | 2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR | 6,014,831 | P-1~P-5: no violations. P-8 violation (24 steps) | M-2, R-06 |
 
-**반영 뒤의 AI 사전 검토**: 검토 에이전트 하나에게 외부 지적의 요지, 바뀐 파일, 고치기 전 판의 사본만 주었다. 작성자의 판단과 모델 결과는 주지 않았다. 08 8.3.3에 따라 이 검토는 사전 검토이며 발견을 닫지 않는다.
+**Post-incorporation AI Pre-review**: A single review agent was given only the summary of external findings, modified files, and a copy of the pre-edit revision, without the author's judgments or model results. Per 08 8.3.3, this is a pre-review and does not close findings.
 
-- **외부 지적의 판정**: Y1·Y3·Y4는 해결, Y2는 일부 해결이었다. Y2에서는 두 곳이 문제였다. 조회로 불확실을 풀 때 가능한 상태를 너무 많이 지웠고(Z-08), 과업을 닫을 때의 "받아들임"이 불확실의 해소 방법에 없었다(Z-03). Y4에 대해서는 정정의 조건부 쓰기로 풀린 불확실은 한때 반영되었는지를 감사로 알 수 없다는 지적이 있었다. 그래서 05 5.8의 "실행 여부"를 결정의 반영 여부로 좁히고 그 한계를 적었다.
-- **새 지적**: 15건이다(높음 5, 중간 9, 낮음 1). 대부분은 이번에 들인 장치가 기존 규칙과 만나는 자리에서 생겼다. 정정 과업이 비교 규칙·원본의 수명·FHIR 기록과 만나는 자리, 버전 충돌 뒤의 재시도, 응급 경로가 그런 예다. 9.12가 지적한 CA-2가 세 번째로 나타났다. Z-13을 뺀 14건을 반영했다.
+- **Verdict on external findings**: Y1·Y3·Y4 resolved; Y2 partially resolved. Y2 had two issues: resolving uncertainty via lookup pruned too many possible states (Z-08), and "accept" on task close was omitted from uncertainty-resolution methods (Z-03). For Y4, the reviewer noted that uncertainty resolved by a correction's conditional write cannot tell from audit whether it had once been applied; accordingly, "whether executed" in 05 5.8 was narrowed to whether the decision was reflected, with that limitation stated.
+- **New findings**: 15 findings (5 High, 9 Medium, 1 Low). Most arose where newly introduced mechanisms met existing rules (correction tasks vs. comparison rules/original lifetime/FHIR records, retry after version conflict, emergency path)—the third recurrence of CA-2 from 9.12. Incorporated 14 of 15 (all except Z-13).
 
-| ID | 심각도 | 요지 | 반영 |
+| ID | Severity | Summary | Incorporation |
 |---|---|---|---|
-| Z-01 | 높음 | 정정 결정을 따르는 작업도 비교의 2단계(검사 반영 기록)를 거치면, 대상 변경이 옛 연결에 걸려 정정이 교착한다. 모델은 안전 성질만 보므로 이를 잡지 못한다 | 정정 결정을 따르는 작업은 2단계를 거치지 않는다고 적었다(05 5.8, 전이표 4절). 활성 성질 P-6을 전이표와 08 8.6에 넣었다(R-11) |
-| Z-02 | 높음 | 본 보관소의 연결을 헤더의 환자로 정했으므로, 사람이 헤더와 다른 환자에게 배정한 영상이 PACS에 헤더의 환자로 들어간다 | 보관할 때의 속성 강제(Original Attributes Sequence)를 두었다. 방법을 정하지 못하면 v1에서는 보관하지 않고 검토용 내보내기로 넘긴다. 도메인 검토자가 확인한다(05 5.8, 08 8.11, 결정 13, R-19) |
-| Z-03 | 높음 | 과업을 닫을 때 "반영되었을 수 있음" 인스턴스를 확인 없이 받아들이고 원본을 지울 수 있어, 응답한 영상을 잃는다 | 원본은 본 보관소 반영이 확정되었거나 사람이 폐기한 뒤에만 지운다. 과업을 닫기 전에 본 보관소의 불확실을 다시 보관, 조회, 사람의 PACS 확인 가운데 하나로 확정한다(05 5.8, [CL-29], 전이표 P-7, R-12) |
-| Z-04 | 높음(일부 추정) | 버전 충돌 뒤에 클라이언트가 다시 읽어 합치면 늦은 요청의 차단이 무너진다. 여러 프로세스를 막는 전제도 없다 | 버전 충돌이면 다시 쓰지 않고 실패로 끝내며 착수 확인부터 다시 한다. 결과 API는 착수할 때의 작업 판이 그대로일 때만 반영한다. 워크플로 DB 하나에 프로세스 하나라는 전제를 적었다(05 5.8, [CL-29]·[CL-30], R-13) |
-| Z-05 | 높음 | 닫힘 조건의 "끝"이 정의되지 않았고, 닫을 때 FHIR 기록을 정정 결정의 값으로 바꾸게 적었다(모델과 달랐다) | "끝"은 성공과 폐기뿐이다. 닫는 트랜잭션은 FHIR 기록을 바꾸지 않는다. 폐기는 바깥의 연결 기록을 지우지 않는다(05 5.8, R-14) |
-| Z-06 | 중간 | 첫 등록이 불확실일 때 철회와 유지가 무엇을 쓰는지 없다. 조건부 생성이 기존 리소스를 돌려주는 경우도 정하지 않았다 | 철회는 `entered-in-error` 리소스를 조건부로 만들어 자리를 차지한다. 조건부 생성이 기존 리소스를 돌려주면 버전 충돌로 본다(05 5.8, 08 8.11, R-15) |
-| Z-07 | 중간 | 유지 결정 뒤의 상태가 없다 | 유지는 지금의 연결로 다시 잇는 정정이다(새 결정 ID, 같은 단계, 등록됨으로 끝남. 05 5.8, 전이표 ⑪) |
-| Z-08 | 중간 | 조회로 불확실을 풀 때 가능한 상태를 "보낸 것만"으로 접어, 같은 버전을 조건으로 보낸 다른 시도를 놓친다 | 시도마다 조건 버전을 적고, 조회 뒤에는 조건 버전이 지금 버전과 같은 시도를 남긴다(05 5.8, 전이표 3절, R-16). 모델에서 이 규칙을 빼면 위반이 나온다(위 표) |
-| Z-09 | 중간 | 다시 결정이 언제나 헤더로 대조하므로, 사람이 정정한 검사가 판이 오를 때마다 다시 과업에 들어간다 | 사람이 정한 연결을 작업에 두고 다시 결정의 기준으로 쓴다(05 5.8, 예제, R-18). 정정 필요로 보낼지를 착수 표지 대신 검사 반영 기록으로 정하자는 제안과, 2차 식별자를 바꾸는 A08의 정책은 결정 13에서 도메인 검토자가 정한다 |
-| Z-10 | 중간 | 감사 장애 중에는 정정 과업이 열린 검사의 응급 영상을 다룰 수 없다 | 응급 조치 경로가 보류 결정 참조로 검사 단위의 정정을 할 수 있게 했다(제품이 켤 때). 켜지 않으면 바로 보이고 경보를 높인다. 응급 배정도 검사 단위의 비교를 거친다(05 5.7·5.8, 전이표) |
-| Z-11 | 중간 | 철회한 뒤 같은 Study Instance UID로 다시 온 영상을 처리할 길이 없고, 원본이 기한 없이 남는다 | 사람이 검사 단위의 정정으로 다루고, 되살리기와 새 리소스 가운데 무엇으로 할지는 P3b 전에 FHIR R4·IHE 원문으로 정한다(05 5.8, 08 8.11, 결정 13). 원본은 체류 경보로 드러난다 |
-| Z-12 | 중간 | 전이표의 빈칸과 어긋남(정정 필요 × 과업 닫힘, 철회 배치의 성공, 등록 직전 확인의 기다림, 표시가 있는 작업과 사장 큐, 정정 열기, 유지의 경로) | 모두 채우고 05와 맞췄다. 표시가 있는 작업은 사장 큐로 보내지 않는다(전이표 ⑩·⑪·⑭·⑮, 05 5.8) |
-| Z-13 | 중간 | 08 8.6이 가리키는 9.14가 없다 | 이 절이다 |
-| Z-14 | 중간 | 연결의 정의가 자리마다 다르다(본 보관소의 연결, 그룹 배정의 판, 해제의 오더, 배치의 결정 ID, 기록의 보존 기간) | 본 보관소의 연결은 보관한 결정의 연결로, 그룹 배정은 오더마다 판을 적게, 해제는 (오더 없음, 환자)로, 배치의 결정 ID는 가장 나중 것으로 정했다. 검사 반영 기록은 오더 대장과 같은 보존 기간을 따르고, 과업에 묶인 작업이 기다리는 동안에는 그 검사의 오더를 만료로 보지 않는다(05 5.8) |
-| Z-15 | 낮음 | 실패 목록을 정하는 시점, 03의 허가 범위, R-02의 표현, 경보 단위, 쓰기 뒤의 읽기 오류가 문서마다 다르다 | 시점을 FHIR는 P3, 본 보관소는 P3b로 맞췄다. 03에 작업 판을 넣고 R-02를 고쳤다. 확인 뒤 같은 검사에 더 온 영상은 다시 알린다. 쓰기를 보낸 뒤의 오류는 읽기 오류여도 불확실이다(05 5.3·5.7, 03 3.7, 08 8.11) |
+| Z-01 | High | If jobs following a correction decision also pass through comparison Stage 2 (study reflection record), target reassignment deadlocks against the old link. The model checks only safety properties and misses this | Specified that jobs following a correction decision skip Stage 2 (05 5.8, transition table §4). Added liveness property P-6 to the transition table and 08 8.6 (R-11) |
+| Z-02 | High | Because main-archive linkage used header patient, images reassigned by a human to a different patient entered PACS under the header patient | Added attribute coercion on archive (`Original Attributes Sequence`). If a method cannot be settled, v1 does not archive and routes to review export instead; confirmed by domain reviewer (05 5.8, 08 8.11, Decision 13, R-19) |
+| Z-03 | High | Closing a task could accept "may have been applied" instances without verification and delete originals, losing acknowledged images | Delete originals only after main-archive reflection is confirmed or a human discards them. Resolve main-archive uncertainty before closing via re-archive, lookup, or human PACS check (05 5.8, [CL-29], transition table P-7, R-12) |
+| Z-04 | High (partly est.) | If a client re-reads and merges after a version conflict, blocking delayed requests breaks down. Also lacked a single-process precondition | On version conflict, do not rewrite; end in failure and restart from the start check. Result API applies only if the job version from start time is unchanged. Documented the single-process-per-workflow-DB precondition (05 5.8, [CL-29]·[CL-30], R-13) |
+| Z-05 | High | "Done" in close conditions was undefined, and closing was specified to overwrite the FHIR record with the correction decision's value (differing from the model) | Defined "done" strictly as success or discard. The closing transaction does not alter the FHIR record, and discard does not erase external linkage records (05 5.8, R-14) |
+| Z-06 | Medium | Unspecified what retraction and keep write when the initial registration is uncertain, or when conditional create returns an existing resource | Retraction conditionally creates an `entered-in-error` resource to claim the slot. Conditional create returning an existing resource is treated as a version conflict (05 5.8, 08 8.11, R-15) |
+| Z-07 | Medium | No post-decision state defined for "keep" | Keep is a correction re-linking to the current linkage (new decision ID, same stages, ends in registered; 05 5.8, transition table ⑪) |
+| Z-08 | Medium | Resolving uncertainty via lookup collapsed possible states to "only what was sent," missing another attempt sent with the same conditional version | Record conditional version per attempt, and after lookup retain attempts whose conditional version matches the current version (05 5.8, transition table §3, R-16). Removing this rule in the model produces a violation (table above) |
+| Z-09 | Medium | Re-decision always matched by header, so human-corrected studies re-entered correction tasks on every version bump | Store human-assigned linkage on the job and use it as the basis for re-decision (05 5.8, example, R-18). The proposal to use study reflection records instead of start markers to trigger needs-correction, and A08 policy for secondary-identifier changes, are left to the domain reviewer in Decision 13 |
+| Z-10 | Medium | During an audit outage, emergency images for a study with an open correction task could not be handled | Allowed the emergency action path to perform study-level correction via deferred decision references (when enabled by product); if disabled, surface immediately and escalate alert. Emergency assignment also passes study-level comparison (05 5.7·5.8, transition table) |
+| Z-11 | Medium | No way to handle images arriving again with the same Study Instance UID after retraction, leaving originals indefinitely | Handled via human study-level correction; whether to revive or create a new resource will be decided from FHIR R4/IHE primary sources before P3b (05 5.8, 08 8.11, Decision 13). Originals are surfaced by dwell alerts |
+| Z-12 | Medium | Blank cells and mismatches in the transition table (needs-correction × task close, retraction batch success, pre-registration wait, flagged jobs vs. dead-letter, opening correction, keep path) | Filled all cells and aligned with 05. Flagged jobs are not sent to dead-letter (transition table ⑩·⑪·⑭·⑮, 05 5.8) |
+| Z-13 | Medium | 08 8.6 points to 9.14, which did not exist yet | This section |
+| Z-14 | Medium | Definition of linkage varied by location (main-archive linkage, grouped assignment version, unlinking order, batch decision ID, record retention) | Defined main-archive linkage as the archiving decision's linkage, grouped assignment as recording version per order, unlinking as `(no order, patient)`, and batch decision ID as the latest. Study reflection records share the order ledger's retention period, and orders are not expired while jobs tied to a task are waiting (05 5.8) |
+| Z-15 | Low | Timing for finalizing failure lists, authorization scope in 03, wording of R-02, alert granularity, and post-write read errors varied across docs | Aligned timing to P3 for FHIR and P3b for main archive. Added job version to 03 and fixed R-02. Additional images for the same study after acknowledgement re-alert. Any error after sending a write—even a read error—is uncertain (05 5.3·5.7, 03 3.7, 08 8.11) |
 
-**확인하지 않은 것**
+**Unverified Items**
 
-- 위 Z 지적의 반영은 AI 검토자가 다시 확인하지 않았다. 3차를 하지 않은 이유는 9.12·9.13과 같다. 차수마다 새 높음이 직전 수정 자리에서 나왔으므로, AI 검토를 더 반복해도 0건으로 수렴한다는 보장이 없다. 이번에도 모델을 고친 뒤 결함 하나(M-3)가 더 나왔다.
-- 소형 모델이 다루지 않은 것: 활성 성질(P-6), 원본의 수명(P-7), 여러 프로세스, 감사 저장소의 판단(R-04), 착수 기한의 시간, 감사 장애와 응급 경로, 그룹 배정, 만료, 실제 FHIR 서버의 조건부 쓰기 동작. 모델은 조건부 쓰기와 결정 ID의 동작을 가정했다. 그 동작은 FHIR R4 원문과 서버로 확인해야 한다(08 8.11).
-- 속성 강제, 사람이 정한 연결의 유지, 응급 경로의 정정은 이번에 새로 들인 규칙이다. 의료 현장의 절차에 맞는지는 도메인 검토자가 확인해야 한다(결정 13).
+- Incorporation of the Z findings above was not re-checked by the AI reviewer. The reason for skipping Round 3 is the same as in 9.12·9.13: each round surfaced new High findings at the prior edit sites, offering no guarantee of converging to zero—indeed, editing the model itself turned up one more defect (M-3).
+- Not covered by the small model: liveness (P-6), original lifetime (P-7), multiple processes, audit repository judgment (R-04), start-deadline timing, audit outages and emergency paths, grouped assignment, expiration, and real FHIR server conditional-write behavior. The model assumed conditional-write and decision-ID semantics, which must be verified against the FHIR R4 primary source and a real server (08 8.11).
+- Attribute coercion, preserving human-assigned linkage, and emergency-path correction are newly introduced rules whose fit with clinical workflows must be confirmed by the domain reviewer (Decision 13).
 
-**사람 검토에서 먼저 볼 곳**
+**Priority Areas for Human Review**
 
-- 정정 과업(05 5.8): 비교의 1단계, 닫힘 조건(P-8의 확인 포함), 받아들이는 인스턴스, 효력을 잃는 경우, 철회된 검사, 아무것도 남기지 않은 작업의 철회, 응급 경로의 정정
-- 결과의 세 갈래와 불확실이 풀리는 방법(05 5.3·5.8): 어떤 응답을 실패로 볼지, 시도와 조건 버전의 기록, 조회, 결정 ID를 담는 자리
-- 보관할 때의 속성 강제와 원본의 수명(05 5.8, [CL-29])
-- 착수 기한과 프로세스 하나의 전제(05 5.8, [CL-30])
-- 실행 여부의 판단(05 5.8): 작업 판과 전이 기록으로 "반영 안 됨"을 확정하는 논증과 그 한계
-- 전이표의 칸마다 05 5.8의 문장과 맞는지, 빈칸이 없는지
+- Correction tasks (05 5.8): Stage 1 comparison, close conditions (including P-8 check), accepted instances, invalidation cases, retracted studies, retracting jobs that left nothing externally, emergency-path correction
+- Three-way outcomes and uncertainty resolution (05 5.3·5.8): which responses count as failures, recording attempts and conditional versions, lookup, placement of decision ID
+- Attribute coercion on archive and original lifetime (05 5.8, [CL-29])
+- Start deadline and single-process precondition (05 5.8, [CL-30])
+- Execution-status judgment (05 5.8): argument for confirming "not applied" via job versions and transition logs, and its limits
+- Cell-by-cell alignment of the transition table with 05 5.8 prose and absence of blank cells
 
-**남은 일**
+**Remaining Work**
 
-- 9.13의 남은 일(기존 블록의 표지)은 그대로다.
-- 결정 13의 확인 항목에 다음을 더했다. 속성 강제, 사람이 정한 연결의 유지, 2차 식별자를 바꾸는 A08 뒤의 다시 결정, 철회한 검사의 재등록, 정정 필요의 기준이다(08 8.15).
-- 이전 판의 백업이 지워졌으므로, 지금부터 고치기 전의 판은 버전 관리로만 되살릴 수 있다. 버전 관리 도입(결정 9, G0 조건 ⑥)을 다음 수정보다 먼저 한다.
+- The remaining item from 9.13 (labeling existing blocks) stays open.
+- Added to Decision 13 verification items: attribute coercion, preserving human-assigned linkage, re-decision after A08 altering secondary identifiers, re-registration of retracted studies, and needs-correction criteria (08 8.15).
+- Because prior revision backups were wiped, from now on pre-edit revisions can only be recovered via version control. Introduce version control (Decision 9, G0 condition ⑥) before the next edit.
 
-**이 판(SHA-256)**: 위의 반영과 이 절의 기록을 마친 판이다. 이 목록을 담는 09는 뺐다. 이 판은 Git의 첫 커밋(`0a49604`)이다. 이 판 뒤의 변경은 9.15에 있다. 이 절의 모델 결과는 9.15가 찾은 검사 누락 아래의 것이다.
+**This Revision (SHA-256)**: The revision after incorporating the above changes and recording this section. Excludes 09 itself. This revision is the initial Git commit (`0a49604`). Subsequent changes are in 9.15. Model results in this section were obtained under the check omission discovered in 9.15.
 
 ```text
 143cf8752d2449f05b80283d14b395fae197d10b31d01eaf57c210cb5551a912 README.md
@@ -783,117 +783,117 @@ e13a91091829122b5c843c5520976f70754d932ab5b366fb6ec81ffa9c66ba93 examples/radiol
 76f8868d4d27345287d5591e6fe4bf98187e4856c86695accc85c101476878c4 examples/viewer_4panel.sal
 ```
 
-## 9.15 외부 검토 3차 반영(2026-11-17)
+## 9.15 External Review Round 3 Incorporation (2026-11-17)
 
-**배경**: 같은 외부 검토자가 9.14의 판과, 그때 돌고 있던 사전 점검 모델을 다시 분석했다. 검토자가 확인한 시점에는 9.14가 아직 파일에 없었고 Git도 없었다. 검토자는 저장소 파일과 실행 중인 작업을 바꾸지 않았다. 지적 셋은 모두 검증 모델과 예제의 누락이며, 구현에서 재현한 결함은 아니다. 9.13과 같은 이유로 이 검토는 관문 전 재검토로 세지 않는다. 지적은 모두 실제 파일과 모델에 대조한 뒤 반영했다.
+**Background**: The same external reviewer re-analyzed the 9.14 revision and the pre-check model running at that time. When the reviewer inspected it, 9.14 was not yet written to disk and Git was not yet initialized. The reviewer modified neither repository files nor running jobs. All three findings are omissions in the verification model and examples, not defects reproduced in an implementation. For the same reasons as in 9.13, this review does not count as a pre-gate re-review. All findings were verified against actual files and the model before incorporation.
 
-**검토한 판**: 9.14의 "이 판(SHA-256)"과 같은 판이다. 고치기 전에 해시 15개가 모두 현재 파일과 같음을 다시 확인했다. 그 판을 모델과 원시 출력과 함께 Git의 첫 커밋(`0a49604`)으로 남긴 뒤 고쳤다(아래).
+**Revision reviewed**: Identical to "This Revision (SHA-256)" in 9.14. Before editing, all 15 hashes were re-verified against the current files. That revision, together with the model and raw outputs, was recorded as the initial Git commit (`0a49604`) before making edits (below).
 
-**버전 관리를 먼저 들였다**: 검토자는 다음 수정 전에 모델, 실행 스크립트, 원시 출력까지 지속 보관하라고 했다. 9.14의 "남은 일"도 같은 것을 적었다. 그래서 저장소를 로컬 Git 저장소로 만들고, 9.14의 판과 그때의 모델·원시 출력을 `review/gateway-model/`에 담아 첫 커밋으로 남겼다. 원격 저장소는 만들지 않았다. 원격 저장소, 보호 규칙, 커밋 서명은 G0에서 정한다(08 8.11, 8.15의 결정 9). 이 절의 모델, 실행 스크립트, 원시 출력도 같은 디렉터리에 있다.
+**Introduced version control first**: The reviewer advised persistently archiving the model, run scripts, and raw outputs before the next edit—matching "Remaining Work" in 9.14. Accordingly, the repository was initialized as a local Git repository, committing the 9.14 revision along with its model and raw outputs in `review/gateway-model/` as the first commit. No remote repository was created; remote hosting, protection rules, and commit signing will be decided at G0 (08 8.11, Decision 9 in 8.15). The model, run scripts, and raw outputs for this section live in the same directory.
 
-**지적과 반영**
+**Findings and Incorporation**
 
-| ID | 지적의 요지 | 검토자의 심각도 | 대조 결과 | 반영한 곳 |
+| ID | Summary of Finding | Reviewer's Severity | Verification Result | Where Incorporated |
 |---|---|---|---|---|
-| W1 | 모델이 본 보관소의 환자 연결 불일치를 놓친다. 12걸음(`arrive0-h1 → decide-link → claimA → sendA-U-inflight → resA-U → order->2 → decide-mismatch → human-Y2 → claimA → landA → sendA-S → resA-S`) 뒤에 기록은 "P2로 보관 확정", 실제 보관소는 P1인데 검사는 위반 없음을 돌려준다. 원인은 셋이다. 새 착수가 기록의 환자를 덮어쓴다. 보관은 같은 인스턴스가 있으면 내용 차이를 보지 않는다. P-2 검사는 있는지만 비교한다 | 높음 | 맞다. 9.14 판 모델(커밋 `0a49604`)로 같은 12걸음을 재현했다(`replay.py`). 검토자가 든 세 원인도 모두 맞다. 원인이 하나 더 있었다. **문서에도 빈칸이 있었다.** 9.14에서 들인 속성 강제 때문에, 같은 인스턴스라도 사람이 정한 환자로 보관하는 내용은 앞선 자동 보관의 내용과 바이트가 다르다. 그런데 05 5.8은 같은 SOP Instance UID가 다른 내용으로 본 보관소에 이미 있을 때를 정하지 않았다(수신 쪽 규칙만 있었다). 모델의 누락이 이 빈칸을 가렸다 | 05 5.8(덮어쓰지 않는 본 보관소 쓰기와 보관 내용 충돌, 내용 단위의 검사 반영 기록, 있음이 확정된 작업은 있는지만 확인, "없음"을 확정하는 조건, 원본의 수명), 전이표(E3, ⑤, ⑯, 3절, R-20, P-2), [CL-29]·[CL-30]의 조건, 예제(보관), 모델 |
-| W2 | 사람이 배정한 그룹 케이스가 다시 결정될 때 원래 헤더에 걸린다. 예제의 `reconcile()`은 사람이 정한 연결을 보기 전에 `multiple_requests()`로 거절하고, 뒤에서 되살리는 것도 환자뿐이다 | 중간 | 맞다. 9.14에서 Z-09를 반영할 때 환자만 되살렸다. 같은 이유로 잘못된 대조 키, 검사 번호 없음, 환자 식별자 없음 때문에 사람이 다룬 영상도 판 올림 뒤에 같은 사유로 다시 걸린다 | 05 5.8(사람이 정한 연결은 오더 묶음과 환자로 남고, 다시 결정은 헤더의 대조 키를 보지 않는다), 전이표 4절, 예제(`reconcile_human`, 오더 묶음, 시험 `group_assignment_survives_order_change`), R-21 |
-| W3 | 실행 결과는 전수 완료와 상한 중단을 구분해야 한다. 앞의 네 결과는 W1의 검사 누락 아래에 있다. P-6과 P-7은 모델이 검사하지 않는다. 다시 만든 모델이 이전 결과를 재현했다는 것만으로 같은 모델이라고 증명되지는 않는다 | 표시 없음 | 맞다. 9.14의 표는 상한에서 멈춘 두 범위를 표시했지만, 표의 "위반 없음"은 모두 W1의 검사 아래의 결과였다. 다시 만든 모델에 관한 지적도 맞다 | 이 절의 결과 표(전수와 상한의 구분, 남은 큐, 상한 범위를 나눈 하위 범위의 전수 탐색), 08 8.6(결과 표기, 검사를 약하게 만든 변형, 자료의 보관), 모델(P-7, P-6의 막다른 상태 검사), `review/gateway-model/README.md` |
+| W1 | The model misses main-archive patient-linkage mismatches. After 12 steps (`arrive0-h1 → decide-link → claimA → sendA-U-inflight → resA-U → order->2 → decide-mismatch → human-Y2 → claimA → landA → sendA-S → resA-S`), the record says "confirmed archived as P2" while the actual archive holds P1, yet the check reports no violation. Three causes: a new start overwrites the recorded patient; archiving ignores content differences when the same instance exists; P-2 checks only presence | High | Confirmed. Reproduced the exact 12 steps on the 9.14 model (commit `0a49604`) via `replay.py`. All three causes are valid, plus a fourth: **a gap in the document itself.** Because of attribute coercion introduced in 9.14, archiving the same instance under a human-assigned patient differs byte-for-byte from earlier auto-archiving, yet 05 5.8 did not specify what happens when the same SOP Instance UID already exists in main archive with different content (only ingest had a rule). The model's omission masked this gap | 05 5.8 (non-overwriting main-archive writes and archive content conflict, content-level study reflection record, confirmed-present jobs check presence only, conditions for confirming "absent," original lifetime), transition table (E3, ⑤, ⑯, §3, R-20, P-2), conditions of [CL-29]·[CL-30], example (archiving), model |
+| W2 | Human-assigned grouped cases trip over the original header upon re-decision: `reconcile()` in the example rejects via `multiple_requests()` before checking human-assigned linkage, and later restores only the patient | Medium | Confirmed. Incorporating Z-09 in 9.14 restored only the patient. For the same reason, images handled by a human due to malformed matching keys, missing accession numbers, or missing patient IDs would re-trigger the same quarantine reason after a version bump | 05 5.8 (human-assigned linkage records both order set and patient; re-decision ignores header matching keys), transition table §4, example (`reconcile_human`, order set, test `group_assignment_survives_order_change`), R-21 |
+| W3 | Run results must distinguish exhaustive completion from cap termination. The prior four results were under W1's check omission; P-6 and P-7 are not checked by the model; reproducing prior numbers on a reconstructed model does not prove it is the same model | Unspecified | Confirmed. Although 9.14's table marked the two capped scopes, all "no violations" entries were under W1's check. The point about the reconstructed model is also valid | Result table in this section (distinguishing exhaustive vs. capped, remaining queue, exhaustive search of sub-scopes split from capped scopes), 08 8.6 (result reporting, check-weakening variants, artifact retention), model (P-7, P-6 deadlock check), `review/gateway-model/README.md` |
 
-**작성자가 대조하다 더 찾은 것**
+**Additional Findings Discovered by the Author During Verification**
 
-| ID | 내용 | 반영 |
+| ID | Description | Incorporation |
 |---|---|---|
-| A-1 | 9.14에서 Z-03을 반영하며 넣은 "사람이 기관의 PACS에서 확인해 없음을 확정한다"는 경로는, 늦게 도착하는 보관 쓰기를 막지 못한다. DICOM C-STORE에는 FHIR의 버전 조건 같은 조건부 쓰기가 없다. 확인한 뒤에 늦은 쓰기가 비어 있는 자리에 들어가면, 기록은 "없음"인데 본 보관소에는 영상이 있다. 그 영상은 정정 전의 환자로 보관된 것일 수 있다. 심각도는 높음으로 본다 | "없음"은 늦게 반영될 수 있는 쓰기가 없을 때만 확정한다. 게이트웨이 프로세스 안의 로컬 쓰기는 호출이 돌아오면 그렇다. 원격 보관소에서는 조회로도 사람의 확인으로도 확정하지 않으며, 그러면 과업은 닫히지 않고 체류 경보로 드러난다. v1의 본 보관소가 어느 쪽인지는 결정 13에서 정한다(05 5.8, 전이표 3절, 08 8.15). 모델에서는 늦게 도착할 요청이 남아 있지 않을 때만 "없음"을 확정한다 |
-| A-2 | 바깥에 아무것도 남기지 않은 작업을 철회하면 작업이 끝나는데(9.14), 그 원본을 어떻게 하는지 문서에 없었다. 9.14의 모델은 원본을 다루지 않았다 | 그 인스턴스를 철회 결정의 기록에 폐기로 함께 적고 원본을 지운다. 정정 화면은 결정하기 전에 그런 작업을 "폐기됨"으로 보인다(05 5.8, 전이표 ⑪). 이 정책은 결정 13에서 도메인 검토자가 확인한다 |
-| A-3 | Study Instance UID의 형식이 틀린 영상은 검사 단위로 묶을 수 없다. 그런데 사람이 배정할 수 있는지 정하지 않았다 | v1에서는 배정할 수 없고, 검토용 내보내기와 폐기만 할 수 있다(05 5.8) |
-| A-5 | 고친 모델의 첫 실행(아래)이 막다른 상태를 찾았다. 사람의 정정 2 범위의 15걸음이다. 흐름은 다음과 같다. 철회의 FHIR 쓰기가 불확실이 된 뒤 오더가 바뀌어 그 결정이 효력을 잃는다. 사람이 다시 철회하면, 작업은 본 보관소에 아무것도 없으므로 "바깥에 아무것도 남기지 않은 작업"으로 끝난다. 그러면 FHIR의 불확실을 풀 쓰기가 다시는 없어 정정 과업이 닫히지 않는다. 9.14의 "바깥에 아무것도 남기지 않은"이 본 보관소만 보고 FHIR를 보지 않은 빈칸이다. 9.14의 모델에도 같은 규칙이 있었지만 막다른 상태를 검사하지 않아 드러나지 않았다. 안전 성질을 깨지는 않으나 정정이 끝나지 않으므로 중간으로 본다 | "바깥에 아무것도 남기지 않은"에 "그 검사의 FHIR 기록도 확정된 없음"을 더했다. FHIR 기록이 확정된 없음이 아니면, 본 보관소에 아무것도 없는 작업도 철회 배치에 묶여 FHIR 철회를 나르고, 성공하면 폐기로 끝난다(05 5.8, 전이표 ⑪·보내는 중, R-22). 모델에 같은 규칙을 넣고, 그 규칙을 뺀 변형(`noa5`)이 같은 막다른 상태를 내는지 확인했다 |
-| A-4 | 9.14 동작을 되살리려고 만든 변형(`overwrite`)의 첫 판이 기록의 "없음"까지 지웠다. 그래서 9.14 판과 다르게 동작했다 | 9.14 판처럼 "없을 수 있음"은 남기고 환자만 바꿔 적게 고쳤다. 모델 쪽 결함이며 설계는 바꾸지 않았다 |
+| A-1 | The path added for Z-03 in 9.14 ("human checks institutional PACS to confirm absence") does not stop a delayed archive write from arriving later. DICOM C-STORE has no conditional write like FHIR's version condition. If a delayed write fills the empty slot after confirmation, the record says "absent" while main archive holds an image—possibly under the pre-correction patient. Treated as High severity | Confirm "absent" only when no write can still land late. In-process local writes satisfy this once the call returns; for remote archives, neither lookup nor human confirmation confirms absence, so the task stays open and surfaces via dwell alerts. Whether v1's main archive is local or remote is decided in Decision 13 (05 5.8, transition table §3, 08 8.15). In the model, "absent" is confirmed only when no delayed requests remain in flight |
+| A-2 | Retracting a job that left nothing externally ends the job (9.14), but the document did not state what happens to its original; the 9.14 model did not model originals | Record that instance as discarded in the retraction decision record and delete the original. Before decision, the correction UI displays such jobs as "discarded" (05 5.8, transition table ⑪). Policy confirmed by domain reviewer in Decision 13 |
+| A-3 | Images with malformed Study Instance UIDs cannot be grouped by study, yet it was unspecified whether humans may assign them | Disallowed for assignment in v1; only review export and discard are permitted (05 5.8) |
+| A-5 | The first run of the fixed model (below) found a deadlock at 15 steps in the 2-human-corrections scope: a retraction FHIR write becomes uncertain, an order change invalidates that decision, and the human retracts again; because the job has nothing in main archive, it terminates as "left nothing externally," leaving no job to carry a FHIR write to resolve the uncertainty and preventing the task from closing. 9.14's "left nothing externally" checked only main archive and ignored FHIR. The 9.14 model had the same rule, hidden because it did not check deadlocks. Does not violate safety properties, but prevents correction from finishing; rated Medium | Added "and the study's FHIR record is confirmed absent" to "left nothing externally." Otherwise, even jobs with nothing in main archive join the retraction batch to carry the FHIR retraction and end in discard on success (05 5.8, transition table ⑪·sending, R-22). Added the rule to the model and verified that removing it (`noa5`) reproduces the deadlock |
+| A-4 | The first version of the `overwrite` variant (meant to reproduce 9.14 behavior) also erased "absent" from the record, differing from the 9.14 revision | Fixed to preserve "may be absent" and overwrite only the patient, matching 9.14. Model-side bug only; design unchanged |
 
-**모델에서 바꾼 것**: 9.14 판(커밋 `0a49604`)에서 바꾼 것만 적는다. FHIR 쪽 규칙은 그대로다.
+**Changes Made to the Model**: Only changes relative to the 9.14 revision (commit `0a49604`) are listed. FHIR rules are unchanged.
 
-- 본 보관소의 검사 반영 기록을 FHIR처럼 가능한 상태의 집합으로 바꾸고, 상태는 내용(헤더에 담기는 환자)으로 구분했다. 문서는 이미 "가능한 상태를 모두 적는다"고 했는데, 9.14의 모델이 하나의 값으로 줄여 옮겼다. 착수는 집합에 더하기만 한다.
-- 본 보관소는 같은 인스턴스를 덮어쓰지 않는다. 다른 내용이 있으면 보관 내용 충돌을 돌려주고, 그 응답이 사라지는 경우도 고른다. 충돌을 받으면 기록을 있는 내용으로 확정하고 작업을 붙잡는다. 정정 결정을 따르던 작업이면 그 결정이 효력을 잃는다.
-- 본 보관소에 있음이 확정된 작업은 있는지만 확인한다.
-- 조회는 있으면 있는 내용으로 확정하고, 없으면 늦게 도착할 요청이 남아 있지 않을 때만 "없음"으로 확정한다(A-1).
-- P-2를 "바깥의 실제 상태와 늦게 반영될 수 있는 요청의 결과는 언제나 기록의 가능한 상태 가운데 하나다"로 넓혔다. 본 보관소는 있는지와 내용까지 본다. 9.14의 P-2는 이것의 특수한 경우(기록이 확정일 때, 있는지만)였다.
-- P-8을 본 모델에 합쳤다(9.14에서는 덧붙인 검사 파일이었다).
-- P-7(원본의 수명)과 P-6a(정정 결정이 효력을 가진 동안 시스템이 더 할 일이 없는데 과업이 닫히지 않는 막다른 상태)를 검사한다. P-6a는 P-6의 일부다. 끝없이 도는 경로는 찾지 못한다.
-- 철회 결정은 그 검사의 FHIR 기록이 확정된 없음이 아니면, 본 보관소에 아무것도 없는 작업도 철회 배치에 묶는다(A-5). 그런 작업은 철회가 성공하면 폐기로 끝난다.
-- 상한에서 멈추면 남은 큐의 크기를 적는다.
-- 외부 검토의 경로를 재현하는 `replay.py`를 두었다.
+- Changed main-archive study reflection records to a set of possible states (like FHIR), distinguished by content (patient embedded in header). The document already said "record all possible states," whereas the 9.14 model collapsed it to a single value. Starting an archive only adds to the set.
+- Main archive does not overwrite an existing instance: if different content exists, it returns an archive content conflict (whose response can also be lost). On receiving a conflict, the record is confirmed to the existing content and the job is held; if the job followed a correction decision, that decision is invalidated.
+- Jobs confirmed present in main archive only check presence.
+- Lookup confirms existing content if present, and confirms "absent" only when no delayed requests remain in flight (A-1).
+- Strengthened P-2 to "actual external state and outcomes of any requests that may still land late are always among the record's possible states," checking both presence and content for main archive (9.14's P-2 was the special case of confirmed-presence only).
+- Merged P-8 into the main model (it was a separate check script in 9.14).
+- Added checks for P-7 (original lifetime) and P-6a (deadlock where a correction decision remains valid, the system has no further actions, yet the task is not closed). P-6a is a subset of P-6 and does not detect infinite loops.
+- Unless the study's FHIR record is confirmed absent, retraction decisions include even jobs with nothing in main archive in the retraction batch (A-5); such jobs end in discard on retraction success.
+- Recorded remaining queue size whenever stopping at the state cap.
+- Added `replay.py` to reproduce the external review's trace.
 
-**W1 경로의 재현**
+**Reproduction of the W1 Trace**
 
-| 모델 | 결과 |
+| Model | Result |
 |---|---|
-| 9.14 판(커밋 `0a49604`) | 12걸음 모두 위반 없음. 끝 상태에서 기록은 P2 내용으로 보관 확정, 실제 보관소는 P1 내용 |
-| 이 절의 모델 | 11번째 걸음 `sendA-S`를 할 수 없다. 같은 인스턴스가 P1 내용으로 이미 있으므로 보관 내용 충돌(`sendA-conflict`)로 간다. 그 뒤 기록은 P1 내용으로 확정되고, 정정 결정은 효력을 잃으며, 과업은 다시 사람을 기다린다. 위반 없음 |
-| 이 절의 모델에 9.14의 동작을 되살린 변형(착수가 덮어씀, 충돌을 보지 않음, 확정된 있음을 쓰지 않음) | 9번째 걸음(정정 결정의 착수)에서 P-2 위반. 늦게 도착할 P1 내용이 기록에서 지워진 걸음이다 |
+| 9.14 revision (commit `0a49604`) | No violations across all 12 steps. Final state: record says confirmed archived with P2 content; actual archive holds P1 content |
+| This section's model | Step 11 (`sendA-S`) is not permitted: because the same instance already exists with P1 content, it transitions to archive content conflict (`sendA-conflict`). The record is confirmed to P1 content, the correction decision is invalidated, and the task waits for a human again. No violations |
+| Variant of this section's model restoring 9.14 behavior (start overwrites, ignores conflict, ignores confirmed-present) | P-2 violation at step 9 (start of correction decision), the exact step where the delayed P1 content is erased from the record |
 
-**실행은 두 번 했다**: 위의 변경 가운데 A-5를 뺀 모델로 먼저 돌렸다(커밋 `307f8f6`, 원시 출력은 `review/gateway-model/run-9.15-pre/`). 그 실행은 사람의 정정 2 범위에서 막다른 상태(A-5)를 냈다. 다른 범위와 변형의 결과는 아래와 같았다. A-5를 고친 모델로 모두 다시 돌렸고, 아래 표는 다시 돌린 결과(`run-9.15/`)다.
+**Two Runs Were Performed**: First ran the model without A-5 (commit `307f8f6`, raw outputs in `review/gateway-model/run-9.15-pre/`), which surfaced the A-5 deadlock in the 2-human-corrections scope; all other scopes and variants matched the results below. Re-ran everything with A-5 fixed; the tables below report the re-run (`run-9.15/`).
 
-**실행 결과**: 범위의 이름은 9.14와 같다. "상한"은 900만 상태에서 멈춘 범위다. 그 범위의 "위반 없음"은 너비 우선으로 그 상태 수까지 본 결과이고, 더 긴 경로는 보지 않았다. 그래서 상한에서 멈춘 두 범위(재시작과 사장 큐를 함께 넣은 범위, A40에 재시작을 넣은 범위)는 사건을 하나씩 뺀 하위 범위로 나눠 따로 돌렸다. (9.16의 정정: 하위 범위의 전수 탐색은 그 하위 범위만 덮는다. 상위 범위에서 빠진 사건 조합, 예를 들어 재시작과 사장 큐가 함께 일어나는 경로는 덮지 않는다.)
+**Run Results**: Scope names match 9.14. "Capped" means stopped at 9,000,000 states: "No violations" there reflects BFS up to that state count without checking longer paths. Therefore, the two capped scopes (restart + dead-letter, and A40 + restart) were split into sub-scopes dropping one event each and run exhaustively. (Correction in 9.16: exhaustive search of sub-scopes covers only those sub-scopes, not event combinations omitted from the parent scope—such as restart and dead-letter occurring together.)
 
-| 범위 | 상태 수 | 탐색 | 결과 | 시간 |
+| Scope | States | Search | Result | Time |
 |---|---|---|---|---|
-| 옛 규칙(v0.1.2), 오더 변경 1 | 6,143 | 전수 | P-1(9걸음); P-1(17걸음) | 1초 |
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 2 | 654,545 | 전수 | 위반 없음 | 18초 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,004 | 상한(큐에 393,983개 남음) | 위반 없음 | 398초 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 1,166,353 | 전수 | 위반 없음 | 39초 |
-| 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,921,089 | 전수 | 위반 없음 | 90초 |
-| 오더 변경 2, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 5,823,523 | 전수 | 위반 없음 | 208초 |
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 2, FHIR 불확실 2 | 1,383,297 | 전수 | 위반 없음 | 47초 |
-| 오더 변경 1, A40 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,002 | 상한(큐에 222,621개 남음) | 위반 없음 | 621초 |
-| 오더 변경 1, A40 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 3,098,844 | 전수 | 위반 없음 | 109초 |
-| 오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1 | 6,961,417 | 전수 | 위반 없음 | 243초 |
+| Old rules (v0.1.2), 1 order change | 6,143 | Exhaustive | P-1 (9 steps); P-1 (17 steps) | 1 s |
+| 1 order change, 1 human correction, 1 delayed request, 2 uncertain FHIR | 654,545 | Exhaustive | No violations | 18 s |
+| 1 order change, 1 restart, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,004 | Capped (393,983 left in queue) | No violations | 398 s |
+| 1 order change, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 1,166,353 | Exhaustive | No violations | 39 s |
+| 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,921,089 | Exhaustive | No violations | 90 s |
+| 2 order changes, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 5,823,523 | Exhaustive | No violations | 208 s |
+| 1 order change, 1 human correction, 2 delayed requests, 2 uncertain FHIR | 1,383,297 | Exhaustive | No violations | 47 s |
+| 1 order change, 1 A40, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 9,000,002 | Capped (222,621 left in queue) | No violations | 621 s |
+| 1 order change, 1 A40, 1 human correction, 1 delayed request, 1 uncertain FHIR | 3,098,844 | Exhaustive | No violations | 109 s |
+| 2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR | 6,961,417 | Exhaustive | No violations | 243 s |
 
-**규칙이나 검사를 하나씩 뺀 변형**: 모델과 검사가 헛돌지 않는지 보려고 돌렸다. 범위는 "오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1"이다. 결정 ID와 A-5의 규칙만 "오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1"에서 돌렸다.
+**Ablation Variants (Removing One Rule or Check at a Time)**: Run to verify the model and checks are not vacuous. Scope: "1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR," except for decision ID and A-5, which were run on "2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR."
 
-| 뺀 규칙 | 상태 수 | 탐색 | 결과 | 해당하는 반례 |
+| Removed Rule | States | Search | Result | Matching Counterexample |
 |---|---|---|---|---|
-| 정정 과업의 잠금 | 1,790,650 | 전수 | P-4(10걸음); P-6a(10걸음) | — |
-| 검사 반영 기록과의 비교 | 3,551,436 | 전수 | P-1(10걸음) | Y1, R-01 |
-| 불확실과 실패의 구분 | 96,926 | 전수 | P-2(5걸음); P-2(5걸음); P-2(8걸음); P-2(8걸음) | Y2, R-02 |
-| FHIR 쓰기의 버전 조건 | 2,945,591 | 전수 | P-1(15걸음); P-2(15걸음); P-1(18걸음) | — |
-| 재처리의 판 확인 | 2,905,141 | 전수 | P-5(7걸음) | M-1, R-05 |
-| 조회의 조건 버전 | 3,253,798 | 전수 | P-2(9걸음) | Z-08, R-16 |
-| 본 보관소의 내용 충돌(9.14처럼 내용을 보지 않음) | 2,892,701 | 전수 | P-2(11걸음) | W1, R-20 |
-| 착수가 기록을 덮어쓰지 않음(9.14처럼 덮어씀) | 2,328,317 | 전수 | P-2(9걸음); P-2(9걸음) | W1, R-20 |
-| 정정 결정의 비교 면제 | 1,790,191 | 전수 | P-6a(10걸음) | Z-01, R-11 |
-| FHIR 쓰기의 결정 ID | 6,613,704 | 전수 | P-6a(23걸음); P-8(24걸음) | M-2, R-06 |
-| 철회가 FHIR의 불확실을 나름 | 7,008,971 | 전수 | P-6a(15걸음) | A-5, R-22 |
+| Correction task lock | 1,790,650 | Exhaustive | P-4 (10 steps); P-6a (10 steps) | — |
+| Comparison with study reflection record | 3,551,436 | Exhaustive | P-1 (10 steps) | Y1, R-01 |
+| Distinction between uncertain and failure | 96,926 | Exhaustive | P-2 (5 steps); P-2 (5 steps); P-2 (8 steps); P-2 (8 steps) | Y2, R-02 |
+| Version condition on FHIR writes | 2,945,591 | Exhaustive | P-1 (15 steps); P-2 (15 steps); P-1 (18 steps) | — |
+| Version check on reprocessing | 2,905,141 | Exhaustive | P-5 (7 steps) | M-1, R-05 |
+| Conditional version on lookup | 3,253,798 | Exhaustive | P-2 (9 steps) | Z-08, R-16 |
+| Main-archive content conflict (ignoring content as in 9.14) | 2,892,701 | Exhaustive | P-2 (11 steps) | W1, R-20 |
+| Start does not overwrite record (overwriting as in 9.14) | 2,328,317 | Exhaustive | P-2 (9 steps); P-2 (9 steps) | W1, R-20 |
+| Comparison exemption for correction decisions | 1,790,191 | Exhaustive | P-6a (10 steps) | Z-01, R-11 |
+| Decision ID on FHIR writes | 6,613,704 | Exhaustive | P-6a (23 steps); P-8 (24 steps) | M-2, R-06 |
+| Retraction carries FHIR uncertainty | 7,008,971 | Exhaustive | P-6a (15 steps) | A-5, R-22 |
 
-**AI 사전 검토는 하지 않았다**: 9.12~9.14에서는 반영할 때마다 AI 검토 에이전트로 사전 검토를 했지만, 이번에는 하지 않았다.
+**No AI Pre-review Was Run**: Unlike 9.12~9.14, no AI review agent pre-review was run after incorporation.
 
-- 그 사전 검토는 차수마다 직전 수정 자리에서 새 높음을 냈고, 0건으로 수렴하지 않았다.
-- 같은 외부 검토자가 차수마다 그 역할을 하고 있다.
-- 남은 것은 사람의 검토다(08 8.3.3).
+- Those pre-reviews surfaced new High findings at prior edit sites every round and did not converge to zero.
+- The same external reviewer is already playing that role across rounds.
+- What remains is human review (08 8.3.3).
 
-그래서 이 절의 반영은 작성자와 모델 말고는 아무도 확인하지 않았다. 특히 W2의 반영(사람이 정한 연결의 다시 결정)은 모델이 오더 하나만 다루므로 모델로도 확인하지 않았다.
+Accordingly, no one other than the author and the model has verified this section's edits; in particular, W2's incorporation (re-decision of human-assigned linkage) was not checked by the model because the model has only a single order.
 
-**확인하지 않은 것**
+**Unverified Items**
 
-- P-6의 나머지: 끝없이 도는 경로가 없음. 예를 들어 보관 내용 충돌 뒤 사람이 다시 결정하고, 그 결정이 또 효력을 잃는 고리가 끝나는지다.
-- 그룹 배정, 해제, 여러 오더(W2). 모델에는 오더가 하나뿐이다.
-- 원격 보관소의 늦은 쓰기가 실제로 얼마나 늦을 수 있는지와, v1의 본 보관소가 로컬인지 원격인지(A-1, 결정 13)
-- 덮어쓰지 않는 쓰기를 본 보관소가 실제로 보장하는지(P3b에서 정한다)
-- 9.14의 "확인하지 않은 것"에 적은 것들(감사 저장소의 판단, 착수 기한의 시간, 감사 장애와 응급 경로, 만료, 실제 FHIR 서버의 동작)
+- Remainder of P-6: absence of infinite loops (e.g., whether a cycle of archive content conflict → human re-decision → decision invalidation terminates)
+- Grouped assignment, unlinking, and multiple orders (W2); the model has only one order
+- How late a delayed write to a remote archive can actually arrive, and whether v1's main archive is local or remote (A-1, Decision 13)
+- Whether the main archive actually guarantees non-overwriting writes (to be determined in P3b)
+- Items listed under "Unverified Items" in 9.14 (audit repository judgment, start-deadline timing, audit outages and emergency paths, expiration, real FHIR server behavior)
 
-**사람 검토에서 먼저 볼 곳**
+**Priority Areas for Human Review**
 
-- 보관 내용 충돌의 처리(05 5.8, 전이표 ⑯): 정정 결정이 효력을 잃고 다시 사람을 기다리는 것이 현장 절차에 맞는지, 그리고 그 고리가 끝나는지
-- "없음"을 확정하는 조건과 원격 보관소(A-1, 결정 13)
-- 사람이 정한 연결의 다시 결정(05 5.8, 전이표 4절, 예제 `reconcile_human`)
-- 바깥에 아무것도 남기지 않은 작업의 철회를 폐기로 다루는 것과, FHIR 철회를 나르기만 하는 작업(A-2, A-5)
-- 9.14의 "사람 검토에서 먼저 볼 곳"
+- Handling of archive content conflicts (05 5.8, transition table ⑯): whether invalidating the correction decision and waiting for a human again fits clinical workflows, and whether such loops terminate
+- Conditions for confirming "absent" and remote archives (A-1, Decision 13)
+- Re-decision of human-assigned linkage (05 5.8, transition table §4, example `reconcile_human`)
+- Treating retraction of jobs that left nothing externally as discard, and jobs that only carry FHIR retraction (A-2, A-5)
+- "Priority Areas for Human Review" from 9.14
 
-**남은 일**
+**Remaining Work**
 
-- 9.13의 남은 일(기존 블록의 표지)은 그대로다.
-- 결정 13의 확인 항목에 다음을 더했다. v1 본 보관소의 위치(로컬인지 원격인지)와, 아무것도 남기지 않은 작업의 철회를 폐기로 다루는 것이다(08 8.15).
-- 원격 저장소와 보호 규칙(결정 9)
+- The remaining item from 9.13 (labeling existing blocks) stays open.
+- Added to Decision 13 verification items: location of v1 main archive (local vs. remote) and treating retraction of jobs that left nothing externally as discard (08 8.15).
+- Remote repository and protection rules (Decision 9)
 
-**이 판(SHA-256)**: 위의 반영과 이 절의 기록을 마친 판이다. 이 목록을 담는 09는 뺐다. 이 판은 이 절을 담은 커밋(`ce023fc`)이며, Git 이력에서도 확인할 수 있다. 이 판 뒤의 변경은 9.16에 있다.
+**This Revision (SHA-256)**: The revision after incorporating the above changes and recording this section. Excludes 09 itself. This revision is the commit containing this section (`ce023fc`), also verifiable in Git history. Subsequent changes are in 9.16.
 
 ```text
 62be8767f48968d117942f412ba4097885a2d6ca309dfe28b94336f9cbe432ac README.md
@@ -916,135 +916,135 @@ cdfba55f916821e54567cf144d92718f7b73b43b3a89eebff01040b1471a74fd examples/radiol
 8bfa8a22ad6ef5fa15af8465ca067366f7f95c24f02baa7a5fa109ce80ce62c9 review/gateway-model/run-9.15.sh
 ```
 
-## 9.16 외부 검토 4차 반영(2026-11-17)
+## 9.16 External Review Round 4 Incorporation (2026-11-17)
 
-**배경**: 같은 외부 검토자가 9.15의 판(커밋 `ce023fc`)을 다시 분석했다. 검토자가 확인한 것은 다음과 같다.
+**Background**: The same external reviewer re-analyzed the 9.15 revision (commit `ce023fc`). The reviewer verified:
 
-- 커밋 셋, 9.15의 해시 18개, 깨끗한 작업 트리
-- W1이 11번째 걸음에서 내용 충돌로 처리됨
-- A-5 경로가 재시도 뒤 과업이 닫힘
-- 작은 범위 하나를 다시 전수 실행한 결과가 기록과 같음(654,545개 상태, 위반 없음)
+- Three commits, all 18 hashes from 9.15, and a clean working tree
+- W1 handled as a content conflict at step 11
+- A-5 path closing the task after retry
+- Re-running one small scope exhaustively matched the record (654,545 states, no violations)
 
-새 지적 둘은 명세와 예제에서 도출한 반례이며, 구현에서 재현한 결함은 아니다. 검토자는 집계 표현의 정정도 요구했다. 파일은 바꾸지 않았다. 9.13과 같은 이유로 이 검토는 관문 전 재검토로 세지 않는다. 지적은 모두 실제 파일과 모델에 대조한 뒤 반영했다.
+Two new findings are counterexamples derived from the specification and examples, not defects reproduced in an implementation. The reviewer also requested correcting the summary aggregation wording. No files were modified. For the same reasons as in 9.13, this review does not count as a pre-gate re-review. All findings were verified against actual files and the model before incorporation.
 
-**검토한 판**: 커밋 `ce023fc`이다. 9.15의 "이 판(SHA-256)"과 같다.
+**Revision reviewed**: Commit `ce023fc`, matching "This Revision (SHA-256)" in 9.15.
 
-**지적과 반영**
+**Findings and Incorporation**
 
-| ID | 지적의 요지 | 검토자의 심각도 | 대조 결과 | 반영한 곳 |
+| ID | Summary of Finding | Reviewer's Severity | Verification Result | Where Incorporated |
 |---|---|---|---|---|
-| V1 | 알 수 없는 보관본이 수신 원본을 대신할 수 있다. 본 보관소의 해시가 게이트웨이가 보낸 어떤 내용과도 맞지 않아도 "있음 확정"으로 표시한다. 그래서 같은 UID의 다른 영상이 있으면 내용 충돌 → 사람의 재배정 → 있는지 확인 성공 → 수신 원본 삭제로 간다. 연결을 정하는 결정이 수신 영상의 폐기까지 일으킨다. P-7은 보관소에 무엇이든 있는지만 본다 | 높음 | 맞다. 9.15의 모델에는 게이트웨이가 보낸 적 없는 내용이 본 보관소에 있는 경우가 아예 없었다. 그래서 다른 시스템이 같은 UID의 객체를 쓰는 사건과, 원본에서 나온 내용인지까지 보는 P-7을 먼저 넣었다. 규칙은 그대로 두고 돌리니 10걸음에서 P-7 위반이 나왔다(아래). 그 경로에서 작업은 등록 대기까지 갔다. 그래서 **다른 객체를 가리키는 FHIR 등록**도 일어날 수 있었다. 검토자가 든 피해 말고 이것도 있다 | 05 5.8(알 수 없는 보관 내용, 상태 "보관 불가", 원본의 수명, 해시까지 보는 있는지 확인, 조회), 전이표(⑤, ⑪, ⑯, 3절, 4절, 보관 불가 행, R-23, P-7·P-8), [CL-29], 예제(`ensure_same`, 시험 `unknown_archived_object_keeps_original`), 모델 |
-| V2 | 그룹 배정과 해제의 등록 경로가 단일 오더를 전제한다. `register()`가 `batch.order()`, 검사 번호 하나, 절차 코드 하나를 쓴다. 그룹 시험은 첫 검사 번호의 환자만 확인한다 | 중간 | 맞다. 9.15는 대조만 오더 묶음으로 바꾸고 등록은 그대로 두었다 | 05 5.8(등록 내용: 오더 0개·1개·여러 개), 예제(`register`의 오더 묶음과 철회 분기, 그룹 시험의 두 오더 확인, 해제 시험 `release_registers_without_accession`), 전이표(R-21 보강, R-24) |
-| V3 | 결과 집계를 정정해야 한다. 원시 출력에는 새 규칙 9개(전수 7개, 상한 중단 2개)와, 반례가 나온 옛 규칙 1개가 있다. 하위 범위의 전수 완료가 상위 범위에서 빠진 사건 조합까지 검증하지는 않는다 | 표시 없음 | 맞다. 작성자가 9.15 뒤의 보고에서 "기본 범위 10개는 모두 위반 없음, 8개 전수"라고 했다. 실제로는 옛 규칙 1개(반례 나옴)와 새 규칙 9개(전수 7개, 상한 2개)였다. "하위 범위로 나눠 전수로 돌렸다"는 말도, 상한 범위의 사건 조합까지 확인한 것처럼 읽혔다 | 9.15의 해당 문장 뒤에 정정 표시, 08 8.6(하위 범위는 그 범위만 덮는다, 옛 규칙과 새 규칙을 나눠 센다), 이 절의 집계(원시 출력에서 스크립트로 센다) |
+| V1 | An unknown archived object can stand in for a received original: even when the main archive's hash matches nothing the gateway ever sent, it is marked "confirmed present." Thus, if another image with the same UID exists, content conflict → human reassignment → presence check succeeds → received original is deleted, causing a linkage decision to discard the received image. P-7 only checks whether *something* is in the archive | High | Confirmed. The 9.15 model did not include the case where content the gateway never sent exists in main archive. Added an event for another system writing an object with the same UID, plus strengthened P-7 to require content derived from the original. Running with existing rules produced a P-7 violation at step 10 (below)—and on that path the job even reached awaiting-registration, risking **FHIR registration pointing to a different object** in addition to the harm noted by the reviewer | 05 5.8 (unknown archived content, "unarchivable" state, original lifetime, presence check comparing hash, lookup), transition table (⑤, ⑪, ⑯, §3, §4, unarchivable row, R-23, P-7·P-8), [CL-29], example (`ensure_same`, test `unknown_archived_object_keeps_original`), model |
+| V2 | Registration paths for grouped assignment and unlinking assume a single order: `register()` uses `batch.order()`, a single accession number, and a single procedure code. The grouped test checks only the first accession number's patient | Medium | Confirmed. 9.15 updated matching to an order set but left registration unchanged | 05 5.8 (registration payload: 0, 1, or multiple orders), example (order set and retraction branch in `register`, checking both orders in grouped test, unlink test `release_registers_without_accession`), transition table (strengthened R-21, R-24) |
+| V3 | Summary counts must be corrected: raw outputs contain 9 new-rule runs (7 exhaustive, 2 capped) and 1 old-rule run with counterexamples. Exhaustive completion of sub-scopes does not verify event combinations omitted from parent scopes | Unspecified | Confirmed. The author's report after 9.15 said "all 10 base scopes had no violations, 8 exhaustive," when actually it was 1 old-rule run (counterexample) and 9 new-rule runs (7 exhaustive, 2 capped). Saying "split into sub-scopes and ran exhaustively" also read as if parent combinations were verified | Added correction note to the sentence in 9.15, 08 8.6 (sub-scopes cover only themselves; count old and new rules separately), aggregation in this section (computed by script from raw outputs) |
 
-**작성자가 대조하다 더 찾은 것**
+**Additional Findings Discovered by the Author During Verification**
 
-| ID | 내용 | 반영 |
+| ID | Description | Incorporation |
 |---|---|---|
-| A-6 | 예제의 `register()`에는 철회 배치의 경로가 없었다. 아웃박스는 모든 배치를 `register()`로 보내는데, 철회 결정의 배치도 등록 내용으로 쓰게 되어 있었다 | `register()`에 철회 분기(`withdraw_versioned`)를 넣었다. 05 5.8의 등록 내용에 철회 배치를 적었다 |
-| A-7 | 9.14의 P-8은 "대상 변경·유지면 그 환자로 반영됨"만 맞다고 보았다. 그런데 결정을 따르는 작업이 모두 보관 불가로 끝나면, 등록할 것이 없으므로 FHIR가 확정된 없음인 것이 맞다. 새 규칙에서 이 경우가 처음 생겨 P-8이 걸렸다 | P-8에 "그 결정으로 등록된 작업이 없으면 확정된 없음"을 더했다(05 5.8, 전이표 P-8, 모델). FHIR에 앞선 등록이 남아 있는 경우까지 봐주지는 않는다 |
-| A-8 | 9.15의 "있는지만 확인"은 해시를 보지 않았다. 그래서 있음이 확정된 뒤 같은 자리에 무엇이 있든 성공으로 볼 수 있었다 | 있는지와 해시가 기록의 확정된 내용과 같은지를 함께 확인한다(05 5.8, 예제의 `ensure_same`) |
-| A-9 | 고친 모델의 첫 실행(아래)이, 외부 쓰기와 사장 큐를 넣은 범위에서 막다른 상태를 찾았다(15걸음). 정정 과업이 열려 사람이 재배정한다. 그 결정을 따르는 작업이 보관에 실패해 사장 큐로 간다. 그 뒤 오더가 바뀐다. 그러면 재처리는 판이 바뀐 것을 보고 그 작업을 다시 결정해 정정 필요로 붙잡지만, 정정 결정은 효력을 가진 채 남는다. 그래서 과업이 닫히지도 다시 사람을 기다리지도 않는다. 05 5.8은 "효과가 끝나기 전에 판이 바뀌면 정정 결정은 효력을 잃는다"고 했고 사장 큐는 끝이 아니라고 했는데, 모델의 판 올림이 사장 큐의 작업을 그 판단에서 빠뜨렸다. 문서도 사장 큐를 명시하지 않았다. 외부 쓰기와는 상관없다. 외부 충돌이 오더 변경 없이 과업을 열어 주어, 오더 변경 한 번으로 이 경로에 닿았을 뿐이다. 안전 성질을 깨지는 않으나 정정이 끝나지 않으므로 중간으로 본다 | 05 5.8과 전이표에 "그 결정을 따르는 작업이 사장 큐에 있을 때도 그렇다"를 적었다(R-25). 모델의 판 올림에 사장 큐를 넣었다. 외부 쓰기 없이 오더 변경 2와 사장 큐를 함께 넣은 범위를 더했고, 그 범위와 외부 쓰기 범위에서 이 수정을 뺀 변형(`nodlbump`)을 돌렸다 |
+| A-6 | `register()` in the example lacked a retraction-batch branch; the outbox routes all batches to `register()`, so retraction batches were written as registration payloads | Added a retraction branch (`withdraw_versioned`) to `register()`. Documented retraction batches under registration payloads in 05 5.8 |
+| A-7 | P-8 in 9.14 accepted only "reflected under that patient for target-change/keep." When all jobs following a decision end as unarchivable, there is nothing to register, so FHIR being confirmed absent is correct—triggering P-8 under the new rules | Added "or confirmed absent if no job was registered under that decision" to P-8 (05 5.8, transition table P-8, model). Does not excuse stale prior registrations remaining in FHIR |
+| A-8 | "Check presence only" in 9.15 did not check the hash, allowing anything in the same slot after confirmed presence to pass | Check both presence and that the hash matches the record's confirmed content (05 5.8, `ensure_same` in example) |
+| A-9 | The first run of the fixed model (below) found a deadlock at 15 steps in the scope combining foreign writes and dead-letter: a correction task opens and a human reassigns; a job fails archiving and enters dead-letter; an order changes; reprocessing sees the version bump and holds the job in needs-correction, yet the correction decision remains valid—so the task neither closes nor waits for a human. 05 5.8 stated "a version bump before effects finish invalidates the correction decision" and dead-letter is not finished, yet the model's version bump omitted dead-letter jobs and the doc did not mention dead-letter explicitly. Unrelated to foreign writes (foreign conflict merely opened the task without consuming the single order change). Does not violate safety properties, but prevents correction from finishing; rated Medium | Added "including when a job following that decision is in the dead-letter queue" to 05 5.8 and transition table (R-25). Included dead-letter in the model's version bump. Added a scope combining 2 order changes + dead-letter without foreign writes, and ran the ablation (`nodlbump`) in both that scope and the foreign-write scope |
 
-**모델에서 바꾼 것**: 9.15 판(커밋 `ce023fc`)에서 바꾼 것만 적는다. 두 단계로 바꿨다. 1단계 뒤에 규칙을 바꾸지 않은 채로 V1의 경로를 재현했다.
+**Changes Made to the Model**: Only changes relative to the 9.15 revision (commit `ce023fc`) are listed. Done in two stages; after Stage 1, V1's trace was reproduced before changing any rules.
 
-- 1단계(사건과 검사)
-  - 다른 시스템이 같은 UID의 객체(게이트웨이가 보낸 적 없는 내용)를 본 보관소의 빈 자리에 쓰는 사건(`--foreign`)을 넣었다.
-  - P-7을 "격리 저장소의 원본이 있거나, 본 보관소에 그 원본에서 나온 내용이 있다"로 강화했다.
-  - 외부 객체는 게이트웨이가 만든 연결이 아니므로 P-1의 판단에 넣지 않는다. P-2에서는 언제나 가능한 상태로 본다(기록은 게이트웨이의 쓰기만 추적한다).
-- 2단계(규칙)
-  - "있음 확정"은 그 원본에서 나온 내용일 때만이다.
-  - 알 수 없는 내용과 충돌한 작업은 착수하지 않고 붙잡는다. 사람의 결정은 그 작업을 보관 불가로 끝낸다. 철회가 FHIR 철회를 나를 작업이 필요하면 나르게 하되, 원본은 지우지 않는다.
-  - 원본은 사람의 명시적인 폐기 사건으로만 지운다.
-  - 알 수 없는 내용은 사람이 다루기 전까지 검사 단위의 비교에서 어느 결정과도 다른 연결로 본다.
-  - P-8에 A-7을 반영했다.
-  - 이 규칙을 되돌리는 변형(`noknown`)을 두었다.
-- 3단계(첫 실행 뒤): 판 올림에서 정정 결정이 효력을 잃는지 볼 때, 사장 큐에 있는 작업도 효과가 끝나지 않은 것으로 본다(A-9). 이 수정을 되돌리는 변형(`nodlbump`)을 두었다.
-- 9.15와 같은 범위(외부 쓰기 없음) 10개(옛 규칙 1개, 새 규칙 9개)의 상태 수는 9.15의 원시 출력과 모두 같았다. 1·2단계가 바꾼 경로는 외부 객체가 있어야 닿는다. 3단계가 바꾼 경로는 외부 쓰기가 없으면 오더 변경 2와 사장 큐가 함께 있어야 닿는데, 9.15의 범위에는 그런 범위가 없었다. 다만 상태 수가 같다는 것이 같은 모델이라는 증명은 아니다(W3).
+- Stage 1 (events and checks)
+  - Added an event (`--foreign`) for another system writing an object with the same UID (content never sent by the gateway) into an empty main-archive slot.
+  - Strengthened P-7 to "either the original exists in quarantine, or main archive holds content derived from that original."
+  - Foreign objects are not gateway-created linkages and are excluded from P-1; in P-2 they are always treated as a possible state (records track only gateway writes).
+- Stage 2 (rules)
+  - "Confirmed present" applies only when the content is derived from that original.
+  - Jobs colliding with unknown content do not start and are held. Human decisions end such jobs as unarchivable. If retraction needs a job to carry FHIR retraction, it may carry it without deleting the original.
+  - Originals are deleted only by an explicit human discard event.
+  - Until handled by a human, unknown content is treated in study-level comparison as a linkage distinct from every decision.
+  - Incorporated A-7 into P-8.
+  - Added a variant (`noknown`) reverting this rule.
+- Stage 3 (after first run): When checking whether a version bump invalidates a correction decision, treat jobs in the dead-letter queue as unfinished effects (A-9). Added a variant (`nodlbump`) reverting this fix.
+- All 10 scopes shared with 9.15 (no foreign writes: 1 old-rule, 9 new-rule) had state counts identical to 9.15 raw outputs. Paths altered by Stages 1–2 are reachable only with a foreign object; paths altered by Stage 3 without foreign writes require 2 order changes + dead-letter, which was not among 9.15's scopes. Still, identical state counts do not prove identical models (W3).
 
-**V1 경로의 재현**: 경로는 `arrive0-h1 → decide-link → claimA → foreign0 → sendA-conflict → resA-conflict → human-Y1 → claimA → sendA-ensure-S → resA-S`이다. 검토자의 순서와 같다(다른 객체가 있음 → 내용 충돌 → 사람의 재배정 → 있는지 확인 성공 → 원본 삭제).
+**Reproduction of the V1 Trace**: Trace is `arrive0-h1 → decide-link → claimA → foreign0 → sendA-conflict → resA-conflict → human-Y1 → claimA → sendA-ensure-S → resA-S`, matching the reviewer's sequence (foreign object present → content conflict → human reassignment → presence check succeeds → original deleted).
 
-| 모델 | 결과 |
+| Model | Result |
 |---|---|
-| 1단계만 한 모델(9.15의 규칙 그대로) | 10번째 걸음에서 P-7 위반. 원본이 지워졌고 본 보관소에는 다른 객체만 있다. 작업은 등록 대기로 갔다 |
-| 이 절의 모델 | 7번째 걸음(사람의 재배정)에서 작업이 보관 불가로 끝난다. 원본은 남고 FHIR 등록은 없으며, 과업이 닫힌다. 그 뒤 명시적인 폐기(`discard0`)로만 원본을 지운다. 위반 없음 |
-| 이 절의 모델에 9.15의 동작을 되살린 변형(`noknown`) | 10번째 걸음에서 P-7 위반 |
+| Stage 1 only (9.15 rules unchanged) | P-7 violation at step 10: original deleted while main archive holds only the foreign object; job moved to awaiting-registration |
+| This section's model | At step 7 (human reassignment), job ends as unarchivable; original remains, no FHIR registration occurs, task closes. Only an explicit discard (`discard0`) deletes the original. No violations |
+| Variant restoring 9.15 behavior (`noknown`) | P-7 violation at step 10 |
 
-**실행은 두 번 했다**: 2단계까지의 모델로 먼저 돌렸다(커밋 `aa546dd`, 원시 출력은 `review/gateway-model/run-9.16-pre/`). 그 실행에서 새 규칙의 실행 가운데 하나(외부 쓰기와 사장 큐를 넣은 범위)가 막다른 상태(A-9)를 냈다. A-9를 고친 모델로 모두 다시 돌렸고, 아래 표는 다시 돌린 결과(`run-9.16/`)다. 고친 모델에서 그 범위는 7,638,955개 상태로 끝났다. 수정만 되돌린 변형(`nodlbump`)은 같은 범위에서 첫 실행과 같은 7,674,399개 상태와 같은 막다른 상태를 냈다. 외부 쓰기가 없는 범위(오더 변경 2, 사장 큐 1)에서도 `nodlbump`는 15걸음의 막다른 상태를 냈다. 그러므로 A-9가 외부 쓰기와 상관없다는 판단은 모델로도 확인했다. 다만 그 범위는 상한에서 멈췄으므로, 고친 모델의 "위반 없음"은 900만 상태까지다.
+**Two Runs Were Performed**: First ran the Stage-2 model (commit `aa546dd`, raw outputs in `review/gateway-model/run-9.16-pre/`), where one new-rule run (foreign write + dead-letter) hit the A-9 deadlock. Re-ran everything after fixing A-9; the tables below report the re-run (`run-9.16/`). In the fixed model, that scope finished in 7,638,955 states. Reverting only that fix (`nodlbump`) produced the exact same 7,674,399 states and deadlock as the first run, and also hit a 15-step deadlock in the no-foreign-write scope (2 order changes, 1 dead-letter), confirming via the model that A-9 is independent of foreign writes. However, that scope hit the state cap, so the fixed model's "no violations" holds up to 9,000,000 states.
 
-**실행 결과**: 모델이 바뀌었으므로 9.15의 범위도 모두 다시 돌렸다. "상한"은 900만 상태에서 멈춘 범위다. 그 범위의 "위반 없음"은 너비 우선으로 그 상태 수까지 본 결과다. 상한 범위를 나눈 하위 범위의 전수 완료는 그 하위 범위만 덮고, 상위 범위에서 빠진 사건 조합은 덮지 않는다(V3).
+**Run Results**: Because the model changed, all 9.15 scopes were re-run. "Capped" means stopped at 9,000,000 states; "No violations" reflects BFS up to that state count. Exhaustive completion of sub-scopes covers only those sub-scopes, not omitted parent event combinations (V3).
 
-외부 쓰기 없음(9.15와 같은 범위에, A-9를 위해 오더 변경 2와 사장 큐를 함께 넣은 범위 하나를 더했다):
+Without foreign writes (9.15 scopes plus one scope combining 2 order changes and dead-letter for A-9):
 
-| 범위 | 상태 수 | 탐색 | 결과 | 시간 |
+| Scope | States | Search | Result | Time |
 |---|---|---|---|---|
-| 옛 규칙(v0.1.2), 오더 변경 1 | 6,143 | 전수 | P-1(9걸음); P-1(17걸음) | 1초 |
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 2 | 654,545 | 전수 | 위반 없음 | 18초 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,004 | 상한(큐에 393,983개 남음) | 위반 없음 | 413초 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 1,166,353 | 전수 | 위반 없음 | 36초 |
-| 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,921,089 | 전수 | 위반 없음 | 95초 |
-| 오더 변경 2, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 5,823,523 | 전수 | 위반 없음 | 217초 |
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 2, FHIR 불확실 2 | 1,383,297 | 전수 | 위반 없음 | 50초 |
-| 오더 변경 1, A40 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,002 | 상한(큐에 222,621개 남음) | 위반 없음 | 775초 |
-| 오더 변경 1, A40 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 3,098,844 | 전수 | 위반 없음 | 92초 |
-| 오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1 | 6,961,417 | 전수 | 위반 없음 | 253초 |
-| 오더 변경 2, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,000 | 상한(큐에 1,198,987개 남음) | 위반 없음 | 314초 |
+| Old rules (v0.1.2), 1 order change | 6,143 | Exhaustive | P-1 (9 steps); P-1 (17 steps) | 1 s |
+| 1 order change, 1 human correction, 1 delayed request, 2 uncertain FHIR | 654,545 | Exhaustive | No violations | 18 s |
+| 1 order change, 1 restart, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,004 | Capped (393,983 left in queue) | No violations | 413 s |
+| 1 order change, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 1,166,353 | Exhaustive | No violations | 36 s |
+| 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,921,089 | Exhaustive | No violations | 95 s |
+| 2 order changes, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 5,823,523 | Exhaustive | No violations | 217 s |
+| 1 order change, 1 human correction, 2 delayed requests, 2 uncertain FHIR | 1,383,297 | Exhaustive | No violations | 50 s |
+| 1 order change, 1 A40, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 9,000,002 | Capped (222,621 left in queue) | No violations | 775 s |
+| 1 order change, 1 A40, 1 human correction, 1 delayed request, 1 uncertain FHIR | 3,098,844 | Exhaustive | No violations | 92 s |
+| 2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR | 6,961,417 | Exhaustive | No violations | 253 s |
+| 2 order changes, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,000 | Capped (1,198,987 left in queue) | No violations | 314 s |
 
-외부 쓰기 있음:
+With foreign writes:
 
-| 범위 | 상태 수 | 탐색 | 결과 | 시간 |
+| Scope | States | Search | Result | Time |
 |---|---|---|---|---|
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 2 | 1,928,425 | 전수 | 위반 없음 | 55초 |
-| 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 7,638,955 | 전수 | 위반 없음 | 363초 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 3,510,109 | 전수 | 위반 없음 | 122초 |
-| 오더 변경 1, 사람의 정정 2, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 5,149,529 | 전수 | 위반 없음 | 181초 |
-| 오더 변경 1, A40 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 9,000,001 | 상한(큐에 297,142개 남음) | 위반 없음 | 828초 |
+| 1 order change, 1 human correction, 1 delayed request, 1 foreign write, 2 uncertain FHIR | 1,928,425 | Exhaustive | No violations | 55 s |
+| 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 7,638,955 | Exhaustive | No violations | 363 s |
+| 1 order change, 1 restart, 1 human correction, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 3,510,109 | Exhaustive | No violations | 122 s |
+| 1 order change, 2 human corrections, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 5,149,529 | Exhaustive | No violations | 181 s |
+| 1 order change, 1 A40, 1 human correction, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 9,000,001 | Capped (297,142 left in queue) | No violations | 828 s |
 
-집계: 새 규칙의 실행은 15개다(외부 쓰기 없음 10개, 있음 5개). 그 가운데 전수 완료가 11개, 상한 중단이 4개이고, 위반이 나온 실행은 0개다. 옛 규칙의 실행 1개는 기대대로 반례를 냈다. 규칙이나 검사를 뺀 변형은 14개이고, 그 가운데 14개가 위반을 냈다. (9.17의 보탬: 변형 14개는 전수 완료 13개, 상한 중단 1개다. 작성자가 이 절 뒤의 보고 표에 적은 "전수 12개, 상한 2개"는 틀렸다.)
+Summary: 15 new-rule runs (10 without foreign writes, 5 with), of which 11 completed exhaustively, 4 stopped at the cap, and 0 produced violations. The 1 old-rule run produced counterexamples as expected. All 14 ablation variants produced violations. (Addendum 9.17: of the 14 variants, 13 completed exhaustively and 1 stopped at the cap; the "12 exhaustive, 2 capped" reported in the author's follow-up summary table was wrong.)
 
-**규칙이나 검사를 하나씩 뺀 변형**: 모델과 검사가 헛돌지 않는지 보려고 돌렸다.
+**Ablation Variants (Removing One Rule or Check at a Time)**: Run to verify the model and checks are not vacuous.
 
-| 뺀 규칙 | 범위 | 상태 수 | 탐색 | 결과 | 해당하는 반례 |
+| Removed Rule | Scope | States | Search | Result | Matching Counterexample |
 |---|---|---|---|---|---|
-| 정정 과업의 잠금 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 1,790,650 | 전수 | P-4(10걸음); P-6a(10걸음) | — |
-| 검사 반영 기록과의 비교 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 3,551,436 | 전수 | P-1(10걸음) | Y1, R-01 |
-| 불확실과 실패의 구분 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 96,926 | 전수 | P-2(5걸음); P-2(5걸음); P-2(8걸음); P-2(8걸음) | Y2, R-02 |
-| FHIR 쓰기의 버전 조건 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,945,591 | 전수 | P-1(15걸음); P-2(15걸음); P-1(18걸음) | — |
-| 재처리의 판 확인 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,905,141 | 전수 | P-5(7걸음) | M-1, R-05 |
-| 조회의 조건 버전 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 3,253,798 | 전수 | P-2(9걸음) | Z-08, R-16 |
-| 본 보관소의 내용 충돌(9.14처럼 내용을 보지 않음) | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,892,701 | 전수 | P-2(11걸음) | W1, R-20 |
-| 착수가 기록을 덮어쓰지 않음(9.14처럼 덮어씀) | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,328,317 | 전수 | P-2(9걸음); P-2(9걸음) | W1, R-20 |
-| 정정 결정의 비교 면제 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 1,790,191 | 전수 | P-6a(10걸음) | Z-01, R-11 |
-| FHIR 쓰기의 결정 ID | 오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1 | 6,613,704 | 전수 | P-6a(23걸음); P-8(24걸음) | M-2, R-06 |
-| 철회가 FHIR의 불확실을 나름 | 오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1 | 7,008,971 | 전수 | P-6a(15걸음) | A-5, R-22 |
-| 알 수 없는 보관 내용을 보관본으로 보지 않음(9.15처럼 봄) | 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 2 | 1,452,997 | 전수 | P-7(10걸음) | V1, R-23 |
-| 판 올림에서 사장 큐의 작업도 효과가 끝나지 않은 것으로 봄 | 오더 변경 2, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,000 | 상한(큐에 1,211,596개 남음) | P-6a(15걸음) | A-9, R-25 |
-| 판 올림에서 사장 큐의 작업도 효과가 끝나지 않은 것으로 봄 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 7,674,399 | 전수 | P-6a(15걸음) | A-9, R-25 |
+| Correction task lock | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 1,790,650 | Exhaustive | P-4 (10 steps); P-6a (10 steps) | — |
+| Comparison with study reflection record | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 3,551,436 | Exhaustive | P-1 (10 steps) | Y1, R-01 |
+| Distinction between uncertain and failure | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 96,926 | Exhaustive | P-2 (5 steps); P-2 (5 steps); P-2 (8 steps); P-2 (8 steps) | Y2, R-02 |
+| Version condition on FHIR writes | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,945,591 | Exhaustive | P-1 (15 steps); P-2 (15 steps); P-1 (18 steps) | — |
+| Version check on reprocessing | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,905,141 | Exhaustive | P-5 (7 steps) | M-1, R-05 |
+| Conditional version on lookup | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 3,253,798 | Exhaustive | P-2 (9 steps) | Z-08, R-16 |
+| Main-archive content conflict (ignoring content as in 9.14) | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,892,701 | Exhaustive | P-2 (11 steps) | W1, R-20 |
+| Start does not overwrite record (overwriting as in 9.14) | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,328,317 | Exhaustive | P-2 (9 steps); P-2 (9 steps) | W1, R-20 |
+| Comparison exemption for correction decisions | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 1,790,191 | Exhaustive | P-6a (10 steps) | Z-01, R-11 |
+| Decision ID on FHIR writes | 2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR | 6,613,704 | Exhaustive | P-6a (23 steps); P-8 (24 steps) | M-2, R-06 |
+| Retraction carries FHIR uncertainty | 2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR | 7,008,971 | Exhaustive | P-6a (15 steps) | A-5, R-22 |
+| Do not treat unknown archived content as archived copy (treating it as archived as in 9.15) | 1 order change, 1 human correction, 1 delayed request, 1 foreign write, 2 uncertain FHIR | 1,452,997 | Exhaustive | P-7 (10 steps) | V1, R-23 |
+| Treat dead-letter jobs as unfinished effects on version bump | 2 order changes, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,000 | Capped (1,211,596 left in queue) | P-6a (15 steps) | A-9, R-25 |
+| Treat dead-letter jobs as unfinished effects on version bump | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 7,674,399 | Exhaustive | P-6a (15 steps) | A-9, R-25 |
 
-**AI 사전 검토는 하지 않았다**: 9.15와 같은 이유다. 이 절의 반영은 작성자와 모델 말고는 아무도 확인하지 않았다. V2(오더 0개·여러 개의 등록)는 모델에 오더가 하나뿐이므로 모델로도 확인하지 않았고, 예제의 시험으로만 기대값을 적었다.
+**No AI Pre-review Was Run**: Same reason as in 9.15. No one other than the author and the model has verified this section's edits. V2 (registration with 0 or multiple orders) was not checked by the model since the model has only one order; expected values are recorded only in example tests.
 
-**확인하지 않은 것**
+**Unverified Items**
 
-- 오더 0개·여러 개의 등록(V2)과 그룹 배정의 다시 결정(W2). 모델에는 오더가 하나뿐이다.
-- 여러 검사 번호를 ImagingStudy의 identifier로 담는 방식이 FHIR R4와 기관의 시스템에서 받아들여지는지(08 8.11의 FHIR R4 원문 확인에 넣는다).
-- 같은 UID의 다른 객체가 본 보관소에 들어오는 실제 경로와 빈도. 모델은 그 사건을 한 번까지만 넣었다.
-- P-6의 나머지(끝없이 도는 경로가 없음)와, 9.14·9.15의 "확인하지 않은 것"
+- Registration with 0 or multiple orders (V2) and re-decision of grouped assignment (W2); the model has only one order
+- Whether storing multiple accession numbers in `ImagingStudy.identifier` is accepted by FHIR R4 and institutional systems (added to FHIR R4 primary-source verification in 08 8.11)
+- Real-world paths and frequency of a different object with the same UID entering main archive; the model allows at most one such event
+- Remainder of P-6 (absence of infinite loops) and "Unverified Items" from 9.14·9.15
 
-**사람 검토에서 먼저 볼 곳**
+**Priority Areas for Human Review**
 
-- 보관 불가(05 5.8, 전이표 ⑪·⑯): 연결 결정과 원본 폐기를 나눈 것, 그 객체를 기관의 PACS 절차로 넘기는 것, 경보와 조정 화면의 표시
-- 등록 내용(05 5.8): 오더 0개·1개·여러 개, 갱신할 때 검사 번호와 절차 코드를 바꾸는 것, 철회 배치
-- P-8의 완화(A-7)가 다른 결함을 가리지 않는지
-- 정정 결정이 효력을 잃는 조건(A-9): "효과가 끝나지 않은 작업"의 범위가 사장 큐 말고도 빠진 상태가 없는지
-- 9.14·9.15의 "사람 검토에서 먼저 볼 곳"
+- Unarchivable state (05 5.8, transition table ⑪·⑯): separating linkage decision from original discard, handing off that object to institutional PACS procedures, and display in alerts/reconciliation UI
+- Registration payloads (05 5.8): 0, 1, or multiple orders; updating accession numbers and procedure codes on update; retraction batches
+- Whether relaxing P-8 (A-7) masks other defects
+- Conditions invalidating correction decisions (A-9): whether any other state besides dead-letter is missing from "jobs with unfinished effects"
+- "Priority Areas for Human Review" from 9.14·9.15
 
-**남은 일**
+**Remaining Work**
 
-- 9.13의 남은 일(기존 블록의 표지)은 그대로다.
-- 결정 13의 확인 항목에, 같은 UID의 알 수 없는 객체가 본 보관소에 있을 때의 보관 불가와 PACS 절차를 더했다(08 8.15).
-- 원격 저장소와 보호 규칙(결정 9)
+- The remaining item from 9.13 (labeling existing blocks) stays open.
+- Added to Decision 13 verification items: unarchivable handling and PACS procedures when an unknown object with the same UID exists in main archive (08 8.15).
+- Remote repository and protection rules (Decision 9)
 
-**이 판(SHA-256)**: 위의 반영과 이 절의 기록을 마친 판이다. 이 목록을 담는 09는 뺐다. 이 판은 이 절을 담은 커밋(`3571b15`)이며, Git 이력에서도 확인할 수 있다. 이 판 뒤의 변경은 9.17에 있다.
+**This Revision (SHA-256)**: The revision after incorporating the above changes and recording this section. Excludes 09 itself. This revision is the commit containing this section (`3571b15`), also verifiable in Git history. Subsequent changes are in 9.17.
 
 ```text
 43ff20da8612e93d03a449e6981b2a6feaf26fd8ebd062add7c810c55026223d README.md
@@ -1067,179 +1067,179 @@ fde6ee3634ed04c289ebd3ba814f6396584a27a5642f9b920a08b735494d651c review/gateway-
 8f653fec6e1da2b191a536d01ce31b84a61eb1eacebecfd88afdaf24e4d6274e review/gateway-model/run-9.16.sh
 ```
 
-## 9.17 외부 검토 5차 반영(2026-11-17)
+## 9.17 External Review Round 5 Incorporation (2026-11-17)
 
-**배경**: 같은 외부 검토자가 9.16의 판(커밋 `3571b15`)을 다시 분석했다. 검토자가 확인한 것은 다음과 같다.
+**Background**: The same external reviewer re-analyzed the 9.16 revision (commit `3571b15`). The reviewer verified:
 
-- 커밋 `3571b15`, 깨끗한 작업 트리, 9.16의 해시 18개
-- 외부 쓰기를 넣은 범위 하나를 다시 전수 실행한 결과가 기록과 같음(1,928,425개 상태, 위반 없음)
-- 9.16의 V1 경로가 막혔음, A-9의 결정 무효화
+- Commit `3571b15`, clean working tree, all 18 hashes from 9.16
+- Re-running one foreign-write scope exhaustively matched the record (1,928,425 states, no violations)
+- The 9.16 V1 path is blocked, and A-9 decision invalidation works
 
-새 지적은 셋이다. 둘(U1, U2)은 검토자가 9.16의 모델에서 재현한 경로다. 하나(U3)는 실행 결함이 아니라 명세와 시험 기대값 사이의 공백이다. 검토자는 작성자의 보고에 있던 변형 집계의 정정도 요구했다(U4). 파일은 바꾸지 않았다. 9.13과 같은 이유로 이 검토는 관문 전 재검토로 세지 않는다. 지적은 모두 실제 파일과 모델에 대조한 뒤 반영했다.
+Three new findings were raised: two (U1, U2) are traces reproduced by the reviewer on the 9.16 model; one (U3) is a gap between specification and test expectations rather than an execution defect. The reviewer also requested correcting the variant summary count in the author's report (U4). No files were modified. For the same reasons as in 9.13, this review does not count as a pre-gate re-review. All findings were verified against actual files and the model before incorporation.
 
-**검토한 판**: 커밋 `3571b15`이다. 9.16의 "이 판(SHA-256)"과 같다.
+**Revision reviewed**: Commit `3571b15`, matching "This Revision (SHA-256)" in 9.16.
 
-**지적과 반영**
+**Findings and Incorporation**
 
-| ID | 지적의 요지 | 검토자의 심각도 | 대조 결과 | 반영한 곳 |
+| ID | Summary of Finding | Reviewer's Severity | Verification Result | Where Incorporated |
 |---|---|---|---|---|
-| U1 | 조회로 발견한 외부 객체에는 충돌 표지가 붙지 않는다. 모델의 조회는 기록을 외부 객체로 확정하지만 표지를 붙이지 않는다. 그래서 "충돌 응답 유실 → 조회로 외부 객체 확인 → 정정 과업 → 사람의 철회"로 가면 철회됨으로 끝나고, 원본은 남지만 폐기할 수 없다. 재배정을 고르면 이미 확인한 충돌을 다시 겪고 사람의 결정을 또 요구한다. 조회도 충돌 응답과 같은 분류와 상태 전이를 따라야 한다 | 중간 | 맞다. 05 5.8은 조회에서도 알 수 없는 보관 내용으로 다룬다고 적었는데, 모델이 그 분류를 옮기지 않았다. 문서도 조회 뒤의 상태 전이를 적지 않았다. 언제 붙잡는지, 정정 결정이 효력을 잃는지가 빠져 있었다. 9.16의 모델에서 검토자의 순서대로 따라가니 12걸음 끝이 철회됨이었다. 원본은 있고 표지는 없으며 폐기 전이가 없었다. 재배정 쪽은 10걸음에서 그 작업의 보관을 다시 착수했다(아래) | 05 5.8(조회의 분류, 다음 보관 직전 확인에서 붙잡음, 그때 결정의 효력 상실), 전이표(⑤, ⑯, 3절, R-26, P-9), 예제(주석), 모델 |
-| U2 | 원본을 남긴 철회됨의 폐기를 모델과 전이표가 다르게 다룬다. 정상 등록된 영상과 보관 불가 영상이 같은 검사에 있으면, 철회 뒤 보관 불가 영상도 철회됨으로 끝나며 원본이 남는다(18걸음). 모델은 명시적인 폐기를 허용한다. 그런데 전이표의 철회됨 × 사람의 결정은 금지이고, 예제의 폐기 함수도 `archive_blocked_in()`만 고른다 | 중간 | 맞다. 9.16의 모델에서 18걸음 경로를 그대로 재현했다. 대조하다 같은 꼴을 더 찾았다(A-10) | 05 5.8(원본이 남은 철회됨, 상태 표, 정정의 철회), 05 5.7(조정 API), 전이표(E8, 철회됨 행, ⑪, ⑰, R-27, P-10), 예제(`discardable_in`, `withdraw_for_test`, 시험 `withdrawn_blocked_image_can_be_discarded`), 08(P3b, 결정 13), 모델 |
-| U3 | 오더 없는 해제에는 A40 재결정의 계기가 정의되지 않았다. 새 시험은 오더 없이 등록한 P1이 A40 뒤 P9로 갱신되기를 기대한다. 그런데 무효화 규칙은 오더의 판을 올리고 그 오더에 걸린 작업을 되돌리는 것이다. 오더가 없으면 이 경로를 타지 않는다. 다시 결정의 대조가 생존 환자를 다시 계산하더라도, 먼저 그 작업을 다시 결정으로 돌리는 규칙이 필요하다. 실행 결함의 재현이 아니라 명세와 시험 기대값의 공백이다 | 중간 | 맞다. 9.16은 다시 결정의 대조(`reconcile_human`)에서만 해제를 다루었다. 그 작업을 다시 결정으로 돌리는 계기는 두지 않았다. 대조하다 같은 공백을 하나 더 보았다. 자동 대조에서 헤더의 환자 식별자와 오더의 환자 식별자가 다르지만 병합 기록으로 같은 생존 환자에 이르는 경우다. 이때 어느 쪽 환자의 A08이 어느 오더의 판을 올리는지를 문서가 정하지 않았다 | 05 5.8(환자 판, 결정의 판, 판을 올리는 트랜잭션이 처리할 작업, 착수 확인), 전이표(E5, ⑫, P-5, R-24), [CL-30], 예제(`PatientRef`, 착수 확인과 ADT 주석, 해제 시험의 계기와 기대값), 08(P3b, 결정 13) |
-| U4 | 보고문의 변형 집계를 정정해야 한다. 원시 출력은 14개 가운데 전수 13개, 상한 중단 1개다. 14개 모두 위반을 냈다는 것은 맞다 | 표시 없음 | 맞다. 작성자가 9.16 뒤의 보고 표에 "변형 14개, 전수 12, 상한 2"라고 적었다. 09 §9.16의 변형 표는 원시 출력과 같았다. 상한은 `nodlbump`의 외부 쓰기 없는 범위 하나다. 다만 집계 문장이 변형의 전수·상한을 세지 않았고, 보고 표는 스크립트로 센 것이 아니라 작성자가 옮겨 적은 것이었다. 9.16의 V3와 같은 종류의 오류를 다시 냈다 | 9.16의 집계 문장 뒤에 보탬, 08 8.6(변형도 전수·상한을 나눠 센다, 보고의 숫자는 스크립트로 센 것만 쓴다), 이 절의 집계(변형 포함). 08 8.6의 탐색 범위 하한이 아직 9.15의 사전 점검을 가리키고 있어, 이 절의 사전 점검으로 옮겼다 |
+| U1 | Foreign objects discovered via lookup do not receive the conflict marker. Model lookup confirms the record as a foreign object without setting the marker, so "lost conflict response → lookup confirms foreign object → correction task → human retraction" ends in retracted with the original remaining but un-discardable; choosing reassignment hits the already-confirmed conflict again and demands another human decision. Lookup must follow the same classification and state transitions as conflict responses | Medium | Confirmed. 05 5.8 stated lookup also treats it as unknown archived content, but the model failed to carry over the classification, and the doc omitted post-lookup state transitions (when to hold, whether correction decisions are invalidated). Following the reviewer's trace in the 9.16 model ended at step 12 in retracted with original present, no marker, and no discard transition; reassignment re-started archiving at step 10 (below) | 05 5.8 (lookup classification, hold at next pre-archive check, invalidating decision at that point), transition table (⑤, ⑯, §3, R-26, P-9), example (comments), model |
+| U2 | Model and transition table differ on discarding originals remaining in retracted state. When a normally registered image and an unarchivable image share a study, retraction ends the unarchivable image in retracted with its original still present (18 steps). The model allows explicit discard, yet the transition table forbids retracted × human decision, and the example's discard function selects only `archive_blocked_in()` | Medium | Confirmed. Reproduced the 18-step trace in the 9.16 model and found two more instances of the same pattern during verification (A-10) | 05 5.8 (retracted with original remaining, state table, correction retraction), 05 5.7 (reconciliation API), transition table (E8, retracted row, ⑪, ⑰, R-27, P-10), example (`discardable_in`, `withdraw_for_test`, test `withdrawn_blocked_image_can_be_discarded`), 08 (P3b, Decision 13), model |
+| U3 | Unlinking without an order lacks a trigger for A40 re-decision. The new test expects P1 registered without an order to update to P9 after A40, yet invalidation bumps the order's version and reverts jobs tied to that order—which never fires without an order. Even if re-decision recomputes the surviving patient, a rule is needed to send that job back to re-decision first. This is a spec-vs.-test gap rather than an execution defect | Medium | Confirmed. 9.16 handled unlinking only inside re-decision matching (`reconcile_human`), with no trigger to send the job to re-decision. Found a parallel gap during verification: in auto-matching, when header patient ID and order patient ID differ yet resolve to the same surviving patient via merge records, the doc did not specify which patient's A08 bumps which order's version | 05 5.8 (patient version, decision version, jobs handled by version-bump transactions, start check), transition table (E5, ⑫, P-5, R-24), [CL-30], example (`PatientRef`, start-check and ADT comments, trigger and expectations in unlink test), 08 (P3b, Decision 13) |
+| U4 | Variant summary in the report must be corrected: raw outputs have 13 exhaustive and 1 capped among 14 variants (all 14 producing violations is correct) | Unspecified | Confirmed. The author's report table after 9.16 wrote "14 variants, 12 exhaustive, 2 capped," whereas the variant table in 09 §9.16 matched raw outputs (the single capped run is `nodlbump` without foreign writes). The summary sentence did not count exhaustive/capped for variants, and the report table was copied manually rather than computed by script—repeating the same error class as V3 in 9.16 | Addendum to 9.16 summary sentence, 08 8.6 (count exhaustive/capped for variants too; report only script-computed numbers), summary in this section (including variants). Also updated the search-scope lower bound in 08 8.6 from 9.15's pre-check to this section's |
 
-**작성자가 대조하다 더 찾은 것**
+**Additional Findings Discovered by the Author During Verification**
 
-| ID | 내용 | 반영 |
+| ID | Description | Incorporation |
 |---|---|---|
-| A-10 | U2를 대조하다 같은 꼴을 둘 더 찾았다. 9.16의 모델을 고치지 않고 조건을 만족하는 첫 상태를 찾는 스크립트(`tools-9.17/find.py`)를 붙여 찾았다. ① 보관이 불확실이 된다(실제로는 반영됨). 조회가 이 원본의 내용으로 확정한다. 오더가 바뀌어 정정 필요가 되고 사람이 철회한다(12걸음). ② 같은 경로에서 실제로는 반영되지 않았고, 철회가 끝난 뒤 조회가 없음으로 확정한다(12걸음). 둘 다 철회가 성공할 때 본 보관소 기록이 확정된 없음이 아니었다. 그래서 철회는 그 작업을 폐기로 끝내지 않고, 작업은 철회됨으로 끝나며 원본이 남는다. 폐기 전이가 없어 원본을 지울 길이 없다. 외부 객체와는 상관없다. 안전 성질은 깨지 않는다(원본이 남는 쪽이다). 그래서 P-1~P-8로는 드러나지 않았다 | 폐기의 대상을 "보관 불가와 원본이 남은 철회됨"으로 넓혔다(U2와 같은 수정, 05 5.8, 전이표 ⑰, R-28). 끝난 작업의 원본에 지울 길이 있는지 보는 성질 P-10을 더했다. 수정만 되돌린 변형(`nowddiscard`)을 두었다 |
-| A-11 | U1을 고치면(조회가 분류함) 새 경로가 열린다. 작성자가 U1의 수정을 설계하다 찾았다. 정정 결정(재배정)을 따르는 작업의 보관이 불확실이 된 뒤 조회가 외부 객체를 확인하는 경로다. 이때 그 작업은 다음 보관 직전 확인에서 붙잡히지만, 정정 결정은 효력을 가진 채 남는다. 보관 내용 충돌의 응답에서는 결정이 효력을 잃는데, 착수 확인에서 붙잡는 경로에는 그 규칙이 없었다. 이 규칙만 뺀 변형이 막다른 상태를 냈다(12걸음) | 05 5.8과 전이표 ⑤에 "알 수 없는 보관 내용 때문에 정정 결정을 따르던 작업을 붙잡으면 그 결정이 효력을 잃는다"를 적었다(R-29). 모델에 넣었고, 되돌리는 변형(`nofxlose`)을 두었다 |
+| A-10 | While verifying U2, found two more instances of the same pattern using a script (`tools-9.17/find.py`) attached to the unmodified 9.16 model to find the first matching state: ① archive becomes uncertain (actually applied) → lookup confirms original's content → order changes → needs-correction → human retracts (12 steps); ② same trace, actually not applied, and lookup confirms absent after retraction finishes (12 steps). In both cases main-archive record was not confirmed absent when retraction succeeded, so the job ended in retracted with original remaining and no discard transition. Independent of foreign objects; does not violate safety properties (original is kept), so P-1~P-8 missed it | Widened discard targets to "unarchivable and retracted with original remaining" (same fix as U2; 05 5.8, transition table ⑰, R-28). Added property P-10 checking that ended jobs retaining an original have a discard transition. Added variant (`nowddiscard`) reverting only this fix |
+| A-11 | Fixing U1 (lookup classifies) opens a new path discovered while designing the U1 fix: archiving for a job following a correction decision (reassignment) becomes uncertain, then lookup confirms a foreign object; the job is held at the next pre-archive check, yet the correction decision remains valid. Archive content conflict responses invalidated the decision, but holding at the start check lacked that rule. Removing only this rule produced a deadlock (12 steps) | Added "holding a job following a correction decision due to unknown archived content invalidates that decision" to 05 5.8 and transition table ⑤ (R-29). Added to model with reverting variant (`nofxlose`) |
 
-**모델에서 바꾼 것**: 9.16 판(커밋 `3571b15`)에서 바꾼 것만 적는다.
+**Changes Made to the Model**: Only changes relative to the 9.16 revision (commit `3571b15`) are listed.
 
-- 조회가 알 수 없는 내용을 확인하면 그 작업에 보관 불가 대상의 표지를 붙인다(U1). 되돌리는 변형은 `noqfx`다.
-- 알 수 없는 내용 때문에 정정 결정을 따르던 작업을 보관 직전 확인에서 붙잡으면, 그 결정이 효력을 잃는다(A-11). 되돌리는 변형은 `nofxlose`다.
-- 폐기의 대상을 보관 불가와 원본이 남은 철회됨으로 넓혔다(U2, A-10). 9.16의 조건으로 되돌리는 변형은 `nowddiscard`다.
-- 성질 둘을 더했다.
-  - P-9: 본 보관소 기록에 알 수 없는 내용이 든 작업은 보관을 착수하지 않는다. 상태마다 검사한다.
-  - P-10: 철회됨·보관 불가로 끝난 작업에 원본이 남았으면 폐기 전이가 있다. 다음 전이를 보고 검사한다.
-- `replay.py`가 끝 상태에서 작업마다 원본과 표지, 폐기 전이를 보인다.
-- U3은 모델에 넣지 않았다. 모델에는 오더 하나와 판 하나뿐이고, 그 판이 결정의 판 전체를 대신한다.
-- P-10은 철회됨과 보관 불가, 두 끝 상태에서 폐기 경로가 빠졌는지를 검사한다. 지금 모델에서 원본을 둔 채 끝나는 상태는 이 둘뿐이므로, 이 검사는 폐기 규칙과 거의 같은 말이다. 원본을 둔 채 끝나는 상태가 새로 생겨도 자동으로 검사되지 않는다. 그때는 P-10의 대상에 더해야 한다. 9.16의 폐기 조건으로 되돌린 변형이 P-10을 냈으므로, 두 상태에 대한 검사가 헛돌지 않음은 확인했다.
+- When lookup confirms unknown content, set the unarchivable-candidate marker on that job (U1). Reverting variant: `noqfx`.
+- When a job following a correction decision is held at the pre-archive check due to unknown content, invalidate that decision (A-11). Reverting variant: `nofxlose`.
+- Widened discard targets to unarchivable and retracted with original remaining (U2, A-10). Variant reverting to 9.16 conditions: `nowddiscard`.
+- Added two properties:
+  - P-9: No job whose main-archive record contains unknown content starts archiving (checked per state).
+  - P-10: Any job ended in retracted or unarchivable that still has an original has a discard transition (checked via outgoing transitions).
+- Updated `replay.py` to display each job's original, marker, and discard transition in the final state.
+- U3 was not added to the model: the model has a single order and single version standing in for the entire decision version.
+- P-10 checks whether a discard path is missing in the two terminal states retracted and unarchivable. Because those are currently the only terminal states that can retain an original, the check is nearly equivalent to the discard rule; if a new terminal state retaining an original is added later, it must be added to P-10 manually. Reverting to 9.16's discard condition triggered P-10, confirming the check is not vacuous for these two states.
 
-**9.16의 모델에서 재현한 경로**: 9.16의 모델로 찾은 최단 경로와 출력은 `review/gateway-model/find-9.17/`에 있다(모델 해시를 함께 적었다). 같은 경로를 이 절의 모델에서 다시 따라갔다(`replay.py`).
+**Traces Reproduced on the 9.16 Model**: Shortest traces found on the 9.16 model and their outputs are in `review/gateway-model/find-9.17/` (with model hash recorded). Replayed the same traces on this section's model via `replay.py`.
 
-| 경로 | 9.16의 모델 | 이 절의 모델 |
+| Trace | 9.16 Model | This Section's Model |
 |---|---|---|
-| U1 철회. 검토자의 순서다: `arrive0-h1 → foreign0 → decide-link → claimA → sendA-conflict-lost → resA-U → queryA → claimA-study-conf → human-W0 → claimF → sendF-S → resF-S` | 12걸음 끝: 철회됨, 원본 있음, 표지 없음, 폐기 전이 없음 | 9번째 걸음(사람의 철회)에서 보관 불가로 끝나고 과업이 닫힌다. FHIR에 아무것도 없으므로 철회를 나르지 않는다. 폐기 전이(`discard0`)가 있다 |
-| U1 재배정: `arrive0-h1 → decide-link → claimA → sendA-U-lost → resA-U → foreign0 → queryA → claimA-study-conf → human-Y1 → claimA` | 10번째 걸음에서 그 작업의 보관을 다시 착수한다. P-9를 넣으면 이 걸음이 위반이다 | 9번째 걸음(사람의 재배정)에서 보관 불가로 끝난다. 10번째 걸음의 착수는 일어날 수 없다 |
-| U2(18걸음): `arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → arrive1-h1 → decide-link → claimA → sendF-S → resF-S → foreign1 → sendA-conflict → resA-conflict → human-W0 → claimF → sendF-S → resF-S` | 두 작업이 철회됨이다. 충돌한 작업은 원본이 있고 표지가 있다. 모델은 폐기(`discard1`)를 허용했고, 전이표와 예제는 허용하지 않았다 | 같다. 이제 전이표와 예제도 폐기를 허용한다 |
-| A-10 ①: `arrive0-h1 → decide-link → claimA → sendA-U-applied → resA-U → queryA → order->2 → decide-mismatch → human-W0 → claimF → sendF-S → resF-S` | 12걸음 끝: 철회됨, 원본 있음, 폐기 전이 없음 | 같은 끝 상태에 폐기 전이(`discard0`)가 있다 |
-| A-10 ②: `arrive0-h1 → decide-link → claimA → sendA-U-lost → resA-U → order->2 → decide-mismatch → human-W0 → claimF → sendF-S → resF-S → queryA-none` | 12걸음 끝: 철회됨, 원본 있음, 본 보관소는 확정된 없음, 폐기 전이 없음 | 같은 끝 상태에 폐기 전이(`discard0`)가 있다 |
+| U1 retraction (reviewer's order): `arrive0-h1 → foreign0 → decide-link → claimA → sendA-conflict-lost → resA-U → queryA → claimA-study-conf → human-W0 → claimF → sendF-S → resF-S` | Ends at step 12: retracted, original present, no marker, no discard transition | Ends at step 9 (human retraction) as unarchivable and closes task. Nothing in FHIR, so no retraction carried. Discard transition (`discard0`) available |
+| U1 reassignment: `arrive0-h1 → decide-link → claimA → sendA-U-lost → resA-U → foreign0 → queryA → claimA-study-conf → human-Y1 → claimA` | Re-starts archiving for that job at step 10 (violates P-9 once added) | Ends at step 9 (human reassignment) as unarchivable; step 10 start cannot occur |
+| U2 (18 steps): `arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → arrive1-h1 → decide-link → claimA → sendF-S → resF-S → foreign1 → sendA-conflict → resA-conflict → human-W0 → claimF → sendF-S → resF-S` | Both jobs retracted; conflicting job has original and marker. Model allowed discard (`discard1`), while transition table and example did not | Same; transition table and example now allow discard as well |
+| A-10 ①: `arrive0-h1 → decide-link → claimA → sendA-U-applied → resA-U → queryA → order->2 → decide-mismatch → human-W0 → claimF → sendF-S → resF-S` | Ends at step 12: retracted, original present, no discard transition | Same final state, now with discard transition (`discard0`) |
+| A-10 ②: `arrive0-h1 → decide-link → claimA → sendA-U-lost → resA-U → order->2 → decide-mismatch → human-W0 → claimF → sendF-S → resF-S → queryA-none` | Ends at step 12: retracted, original present, main archive confirmed absent, no discard transition | Same final state, now with discard transition (`discard0`) |
 
-**실행 결과**: 모델이 바뀌었으므로 9.16의 범위와 변형을 모두 다시 돌렸고, 새 변형 셋을 더했다. "상한"은 900만 상태에서 멈춘 범위다. 그 범위의 "위반 없음"은 너비 우선으로 그 상태 수까지 본 결과다. 하위 범위의 전수 완료는 그 하위 범위만 덮는다(9.16의 V3). "9.16의 상태 수"는 같은 범위를 9.16의 모델로 돌린 원시 출력(`run-9.16/`)의 값이다.
+**Run Results**: Because the model changed, all 9.16 scopes and variants were re-run, plus three new variants. "Capped" means stopped at 9,000,000 states; "No violations" reflects BFS up to that state count. Exhaustive completion of sub-scopes covers only those sub-scopes (V3 in 9.16). "9.16 States" is taken from raw outputs (`run-9.16/`) of the 9.16 model on the same scopes.
 
-외부 쓰기 없음:
+Without foreign writes:
 
-| 범위 | 상태 수 | 탐색 | 9.16의 상태 수 | 결과 | 시간 |
+| Scope | States | Search | 9.16 States | Result | Time |
 |---|---|---|---|---|---|
-| 옛 규칙(v0.1.2), 오더 변경 1 | 6,143 | 전수 | 6,143 | P-1(9걸음); P-1(17걸음) | 0초 |
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 2 | 662,495 | 전수 | 654,545 | 위반 없음 | 20초 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,000 | 상한(큐에 416,437개 남음) | 9,000,004(상한) | 위반 없음 | 394초 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 1,176,253 | 전수 | 1,166,353 | 위반 없음 | 40초 |
-| 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,952,175 | 전수 | 2,921,089 | 위반 없음 | 95초 |
-| 오더 변경 2, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 5,864,363 | 전수 | 5,823,523 | 위반 없음 | 261초 |
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 2, FHIR 불확실 2 | 1,398,295 | 전수 | 1,383,297 | 위반 없음 | 52초 |
-| 오더 변경 1, A40 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,000 | 상한(큐에 247,496개 남음) | 9,000,002(상한) | 위반 없음 | 416초 |
-| 오더 변경 1, A40 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 3,125,072 | 전수 | 3,098,844 | 위반 없음 | 101초 |
-| 오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1 | 7,223,144 | 전수 | 6,961,417 | 위반 없음 | 275초 |
-| 오더 변경 2, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,001 | 상한(큐에 1,211,626개 남음) | 9,000,000(상한) | 위반 없음 | 420초 |
+| Old rules (v0.1.2), 1 order change | 6,143 | Exhaustive | 6,143 | P-1 (9 steps); P-1 (17 steps) | 0 s |
+| 1 order change, 1 human correction, 1 delayed request, 2 uncertain FHIR | 662,495 | Exhaustive | 654,545 | No violations | 20 s |
+| 1 order change, 1 restart, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,000 | Capped (416,437 left in queue) | 9,000,004 (capped) | No violations | 394 s |
+| 1 order change, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 1,176,253 | Exhaustive | 1,166,353 | No violations | 40 s |
+| 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,952,175 | Exhaustive | 2,921,089 | No violations | 95 s |
+| 2 order changes, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 5,864,363 | Exhaustive | 5,823,523 | No violations | 261 s |
+| 1 order change, 1 human correction, 2 delayed requests, 2 uncertain FHIR | 1,398,295 | Exhaustive | 1,383,297 | No violations | 52 s |
+| 1 order change, 1 A40, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 9,000,000 | Capped (247,496 left in queue) | 9,000,002 (capped) | No violations | 416 s |
+| 1 order change, 1 A40, 1 human correction, 1 delayed request, 1 uncertain FHIR | 3,125,072 | Exhaustive | 3,098,844 | No violations | 101 s |
+| 2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR | 7,223,144 | Exhaustive | 6,961,417 | No violations | 275 s |
+| 2 order changes, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,001 | Capped (1,211,626 left in queue) | 9,000,000 (capped) | No violations | 420 s |
 
-외부 쓰기 있음:
+With foreign writes:
 
-| 범위 | 상태 수 | 탐색 | 9.16의 상태 수 | 결과 | 시간 |
+| Scope | States | Search | 9.16 States | Result | Time |
 |---|---|---|---|---|---|
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 2 | 1,559,896 | 전수 | 1,928,425 | 위반 없음 | 48초 |
-| 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 5,828,305 | 전수 | 7,638,955 | 위반 없음 | 259초 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 2,799,563 | 전수 | 3,510,109 | 위반 없음 | 115초 |
-| 오더 변경 1, 사람의 정정 2, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 2,897,711 | 전수 | 5,149,529 | 위반 없음 | 90초 |
-| 오더 변경 1, A40 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 7,515,634 | 전수 | 9,000,001(상한) | 위반 없음 | 313초 |
+| 1 order change, 1 human correction, 1 delayed request, 1 foreign write, 2 uncertain FHIR | 1,559,896 | Exhaustive | 1,928,425 | No violations | 48 s |
+| 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 5,828,305 | Exhaustive | 7,638,955 | No violations | 259 s |
+| 1 order change, 1 restart, 1 human correction, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 2,799,563 | Exhaustive | 3,510,109 | No violations | 115 s |
+| 1 order change, 2 human corrections, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 2,897,711 | Exhaustive | 5,149,529 | No violations | 90 s |
+| 1 order change, 1 A40, 1 human correction, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 7,515,634 | Exhaustive | 9,000,001 (capped) | No violations | 313 s |
 
-집계: 새 규칙의 실행은 15개다(외부 쓰기 없음 10개, 있음 5개). 그 가운데 전수 완료가 12개, 상한 중단이 3개이고, 위반이 나온 실행은 0개다. 옛 규칙의 실행 1개는 기대대로 반례를 냈다. 규칙이나 검사를 뺀 변형의 실행은 17개(9.16까지의 변형 14개, 이 절에서 더한 변형 3개)이고, 그 가운데 전수 완료가 16개, 상한 중단이 1개다. 위반을 낸 변형은 17개다.
+Summary: 15 new-rule runs (10 without foreign writes, 5 with), of which 12 completed exhaustively, 3 stopped at the cap, and 0 produced violations. The 1 old-rule run produced counterexamples as expected. 17 ablation variant runs (14 from up to 9.16, 3 added here), of which 16 completed exhaustively, 1 stopped at the cap, and all 17 produced violations.
 
-A40과 외부 쓰기를 함께 넣은 범위는 9.16에서 상한에서 멈췄고, 이 절에서는 전수로 끝났다(위반 없음). 9.16의 그 결과는 900만 상태까지만 본 것이므로, 두 상태 수는 비교하지 않는다.
+The scope combining A40 and foreign writes stopped at the cap in 9.16 and finished exhaustively in this section (no violations). Because 9.16's result explored only up to 9,000,000 states, the two state counts are not compared.
 
-9.16과 같은 범위(변형 포함)는 30개다. 그 가운데 두 판 모두 전수로 끝난 25개에서, 상태 수가 9.16과 같은 것은 2개, 다른 것은 23개다. 한쪽이라도 상한에서 멈춘 5개는 상태 수를 비교하지 않았다. 원인은 아래에서 나눠 보였다.
+30 scopes (including variants) are shared with 9.16. Among the 25 that completed exhaustively in both revisions, 2 had identical state counts to 9.16 and 23 differed. The 5 that hit the cap in at least one revision were not compared on state count. The causes are broken down below.
 
-**상태 수가 달라진 원인**: 이 절의 수정을 묶음별로 되돌린 모델로 상태 수를 다시 셌다. 도구는 `tools-9.17/attrib.py`이고, 출력은 `review/gateway-model/attrib-9.17/`에 있다.
+**Attribution of State-Count Differences**: Re-counted states with models reverting this section's fixes by bundle using `tools-9.17/attrib.py`, with outputs in `review/gateway-model/attrib-9.17/`.
 
-- 묶음 ㄱ은 조회의 분류와 결정의 효력 상실이다(U1, A-11, 변형 `noqfx`와 `nofxlose`).
-- 묶음 ㄴ은 폐기의 확대다(U2, A-10, 변형 `nowddiscard`).
-- 이 셈은 모델을 고치지 않고 import하며, P-9 위반을 가지치기하지 않는다. 되돌린 모델이 9.16처럼 펼쳐지게 하려는 것이다. P-9는 상태 검사의 마지막이어서 다른 위반을 가리지 않는다.
-- 9.16에서 상한에서 멈춘 범위는 상태 수를 비교할 수 없으므로 셈에서 뺐다.
-- 묶음 ㄱ의 두 수정은 다른 시스템이 쓴 객체가 있어야 동작한다. 그래서 외부 쓰기 없는 범위에서는 ㄴ만 되돌렸다.
+- Bundle A: lookup classification and decision invalidation (U1, A-11; variants `noqfx` and `nofxlose`).
+- Bundle B: widening discard targets (U2, A-10; variant `nowddiscard`).
+- This attribution imports the model without modifying it and does not prune P-9 violations, letting the reverted model expand as in 9.16. Because P-9 runs last in state checking, it does not mask other violations.
+- Scopes that hit the cap in 9.16 were excluded since state counts cannot be compared.
+- Both fixes in Bundle A take effect only when a foreign object exists; hence only Bundle B was reverted for scopes without foreign writes.
 
-외부 쓰기 없음:
+Without foreign writes:
 
-| 범위 | 9.16 | 9.17 | ㄴ(폐기의 확대)만 되돌림 | 되돌린 값이 9.16과 같은가 |
+| Scope | 9.16 | 9.17 | Revert B (widened discard) only | Matches 9.16? |
 |---|---|---|---|---|
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 2 | 654,545 | 662,495 | 654,545 | 같다 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 1,166,353 | 1,176,253 | 1,166,353 | 같다 |
-| 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,921,089 | 2,952,175 | 2,921,089 | 같다 |
-| 오더 변경 2, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 5,823,523 | 5,864,363 | 5,823,523 | 같다 |
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 2, FHIR 불확실 2 | 1,383,297 | 1,398,295 | 1,383,297 | 같다 |
-| 오더 변경 1, A40 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 3,098,844 | 3,125,072 | 3,098,844 | 같다 |
-| 오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1 | 6,961,417 | 7,223,144 | 6,961,417 | 같다 |
+| 1 order change, 1 human correction, 1 delayed request, 2 uncertain FHIR | 654,545 | 662,495 | 654,545 | Yes |
+| 1 order change, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 1,166,353 | 1,176,253 | 1,166,353 | Yes |
+| 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,921,089 | 2,952,175 | 2,921,089 | Yes |
+| 2 order changes, 1 restart, 1 human correction, 1 delayed request, 1 uncertain FHIR | 5,823,523 | 5,864,363 | 5,823,523 | Yes |
+| 1 order change, 1 human correction, 2 delayed requests, 2 uncertain FHIR | 1,383,297 | 1,398,295 | 1,383,297 | Yes |
+| 1 order change, 1 A40, 1 human correction, 1 delayed request, 1 uncertain FHIR | 3,098,844 | 3,125,072 | 3,098,844 | Yes |
+| 2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR | 6,961,417 | 7,223,144 | 6,961,417 | Yes |
 
-외부 쓰기 있음:
+With foreign writes:
 
-| 범위 | 9.16 | 9.17 | ㄱ만 되돌림 | ㄴ만 되돌림 | 둘 다 되돌림 | 둘 다 되돌린 값이 9.16과 같은가 | 둘 다 되돌렸을 때 지나친 위반 |
+| Scope | 9.16 | 9.17 | Revert A only | Revert B only | Revert both | Revert both matches 9.16? | Violations passed when both reverted |
 |---|---|---|---|---|---|---|---|
-| 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 7,638,955 | 5,828,305 | 7,746,309 | 5,757,327 | 7,638,955 | 같다 | P-9 |
-| 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 2 | 1,928,425 | 1,559,896 | 1,957,935 | 1,539,106 | 1,928,425 | 같다 | P-9 |
-| 오더 변경 1, 재시작 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 3,510,109 | 2,799,563 | 3,547,041 | 2,773,527 | 3,510,109 | 같다 | P-9 |
-| 오더 변경 1, 사람의 정정 2, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 5,149,529 | 2,897,711 | 5,330,001 | 2,818,685 | 5,149,529 | 같다 | P-9 |
+| 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 7,638,955 | 5,828,305 | 7,746,309 | 5,757,327 | 7,638,955 | Yes | P-9 |
+| 1 order change, 1 human correction, 1 delayed request, 1 foreign write, 2 uncertain FHIR | 1,928,425 | 1,559,896 | 1,957,935 | 1,539,106 | 1,928,425 | Yes | P-9 |
+| 1 order change, 1 restart, 1 human correction, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 3,510,109 | 2,799,563 | 3,547,041 | 2,773,527 | 3,510,109 | Yes | P-9 |
+| 1 order change, 2 human corrections, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 5,149,529 | 2,897,711 | 5,330,001 | 2,818,685 | 5,149,529 | Yes | P-9 |
 
-되돌린 값이 9.16과 같은 범위: 외부 쓰기 없음 7개 가운데 7개, 외부 쓰기 있음 4개 가운데 4개. 읽은 것은 다음과 같다.
+Scopes matching 9.16 when reverted: 7 of 7 without foreign writes, 4 of 4 with foreign writes. Interpretation:
 
-- 외부 쓰기 없는 범위의 차이는 모두 폐기의 확대(ㄴ)에서 왔다. ㄴ만 되돌리면 7개 범위 모두 9.16의 상태 수와 같다. 원본이 남은 철회됨에서 폐기로 끝나는 상태가 더해져 상태 수가 늘었다.
-- 외부 쓰기 있는 범위에서는 두 묶음이 반대로 움직인다.
-  - ㄱ만 되돌린 값은 9.17보다 많다. 그러므로 ㄱ은 상태 수를 줄인다. 코드로 본 이유는 이렇다. 조회로 알 수 없는 내용을 확인한 작업은 그 뒤 사람의 결정이 바로 보관 불가로 끝낸다. 그래서 재배정 뒤 보관을 다시 착수하고 충돌을 다시 겪는 가지가 없어진다. 이 이유는 셈으로 따로 확인하지 않았다.
-  - ㄴ만 되돌린 값은 9.17보다 적다. 그러므로 ㄴ은 상태 수를 늘린다(위와 같은 이유).
-  - ㄱ의 감소가 ㄴ의 증가보다 커서, 9.17의 상태 수가 9.16보다 적다. 둘 다 되돌리면 4개 범위 모두 9.16과 같다.
-- 그러므로 비교한 범위에서 상태 수의 차이는 이 두 묶음 말고는 원인이 없다. 다만 상태 수가 같다는 것이 같은 모델이라는 증명은 아니다(9.15의 W3).
-- 둘 다 되돌린 셈이 P-9를 지나친 것은 9.16의 동작(U1의 재배정 경로)을 되살렸기 때문이며, 기대대로다.
-- A40과 외부 쓰기를 함께 넣은 범위가 이 절에서 전수로 끝난 것도 ㄱ의 감소 때문으로 보인다. 그 범위는 9.16에서 상한에서 멈췄으므로 셈으로 확인하지는 않았다.
-- 변형의 상태 수도 대부분 9.16과 다르다. 변형은 이 절의 수정을 그대로 둔 채 다른 규칙 하나를 빼므로, 같은 원인을 함께 받는다. 변형마다 원인을 나눠 세지는 않았다.
+- All differences in scopes without foreign writes come from widened discard (Bundle B): reverting B alone matches 9.16 on all 7 scopes. Adding discard transitions from retracted-with-original increases the state count.
+- In scopes with foreign writes, the two bundles move in opposite directions:
+  - Reverting A alone gives more states than 9.17, so A reduces the state count. By code inspection, jobs confirmed as unknown content via lookup immediately terminate as unarchivable upon human decision, eliminating branches that re-start archiving and hit conflicts again (not separately verified by counting).
+  - Reverting B alone gives fewer states than 9.17, so B increases the state count (same reason as above).
+  - Because A's reduction outweighs B's increase, 9.17 has fewer states than 9.16; reverting both matches 9.16 on all 4 scopes.
+- Therefore, no cause other than these two bundles explains the state-count differences across compared scopes. Still, equal state counts do not prove identical models (W3 in 9.15).
+- Passing P-9 when both are reverted is expected, as it restores 9.16's U1 reassignment trace.
+- The A40 + foreign-write scope completing exhaustively in this section also appears due to A's reduction (unverified by attribution since 9.16 hit the cap).
+- Most ablation variants also differ in state count from 9.16 because each keeps this section's fixes while removing another rule, inheriting the same causes (not attributed per variant).
 
-**규칙이나 검사를 하나씩 뺀 변형**: 모델과 검사가 헛돌지 않는지 보려고 돌렸다. 아래의 셋은 이 절에서 더했다.
+**Ablation Variants (Removing One Rule or Check at a Time)**: Run to verify the model and checks are not vacuous. The last three were added in this section.
 
-| 뺀 규칙 | 범위 | 상태 수 | 탐색 | 9.16의 상태 수 | 결과 | 해당하는 반례 |
+| Removed Rule | Scope | States | Search | 9.16 States | Result | Matching Counterexample |
 |---|---|---|---|---|---|---|
-| 정정 과업의 잠금 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 1,821,736 | 전수 | 1,790,650 | P-4(10걸음); P-6a(10걸음) | — |
-| 검사 반영 기록과의 비교 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 3,607,909 | 전수 | 3,551,436 | P-1(10걸음) | Y1, R-01 |
-| 불확실과 실패의 구분 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 96,926 | 전수 | 96,926 | P-2(5걸음); P-2(5걸음); P-2(8걸음); P-2(8걸음) | Y2, R-02 |
-| FHIR 쓰기의 버전 조건 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,976,677 | 전수 | 2,945,591 | P-1(15걸음); P-2(15걸음); P-1(18걸음) | — |
-| 재처리의 판 확인 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,936,227 | 전수 | 2,905,141 | P-5(7걸음) | M-1, R-05 |
-| 조회의 조건 버전 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 3,284,884 | 전수 | 3,253,798 | P-2(9걸음) | Z-08, R-16 |
-| 본 보관소의 내용 충돌(9.14처럼 내용을 보지 않음) | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,923,787 | 전수 | 2,892,701 | P-2(11걸음) | W1, R-20 |
-| 착수가 기록을 덮어쓰지 않음(9.14처럼 덮어씀) | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,359,403 | 전수 | 2,328,317 | P-2(9걸음); P-2(9걸음) | W1, R-20 |
-| 정정 결정의 비교 면제 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 1,821,277 | 전수 | 1,790,191 | P-6a(10걸음) | Z-01, R-11 |
-| FHIR 쓰기의 결정 ID | 오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1 | 6,868,549 | 전수 | 6,613,704 | P-6a(23걸음); P-8(24걸음) | M-2, R-06 |
-| 철회가 FHIR의 불확실을 나름 | 오더 변경 2, 사람의 정정 2, 늦게 도착하는 요청 1, FHIR 불확실 1 | 7,271,095 | 전수 | 7,008,971 | P-6a(15걸음) | A-5, R-22 |
-| 알 수 없는 보관 내용을 보관본으로 보지 않음(9.15처럼 봄) | 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 2 | 1,377,683 | 전수 | 1,452,997 | P-9(8걸음) | V1, R-23 |
-| 판 올림에서 사장 큐의 작업도 효과가 끝나지 않은 것으로 봄 | 오더 변경 2, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 9,000,000 | 상한(큐에 1,224,611개 남음) | 9,000,000(상한) | P-6a(15걸음) | A-9, R-25 |
-| 판 올림에서 사장 큐의 작업도 효과가 끝나지 않은 것으로 봄 | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 1 | 5,851,497 | 전수 | 7,674,399 | P-6a(15걸음) | A-9, R-25 |
-| 조회가 알 수 없는 내용을 분류함(9.16처럼 분류하지 않음) | 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 2 | 1,606,687 | 전수 | — | P-9(10걸음) | U1, R-26 |
-| 알 수 없는 내용으로 붙잡을 때 정정 결정이 효력을 잃음 | 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, 외부 쓰기 1, FHIR 불확실 2 | 1,676,832 | 전수 | — | P-6a(12걸음) | A-11, R-29 |
-| 원본이 남은 철회됨의 폐기(9.16의 조건으로 되돌림) | 오더 변경 1, 사람의 정정 1, 사장 큐 1, 늦게 도착하는 요청 1, FHIR 불확실 1 | 2,921,089 | 전수 | — | P-10(12걸음) | U2·A-10, R-27·R-28 |
+| Correction task lock | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 1,821,736 | Exhaustive | 1,790,650 | P-4 (10 steps); P-6a (10 steps) | — |
+| Comparison with study reflection record | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 3,607,909 | Exhaustive | 3,551,436 | P-1 (10 steps) | Y1, R-01 |
+| Distinction between uncertain and failure | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 96,926 | Exhaustive | 96,926 | P-2 (5 steps); P-2 (5 steps); P-2 (8 steps); P-2 (8 steps) | Y2, R-02 |
+| Version condition on FHIR writes | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,976,677 | Exhaustive | 2,945,591 | P-1 (15 steps); P-2 (15 steps); P-1 (18 steps) | — |
+| Version check on reprocessing | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,936,227 | Exhaustive | 2,905,141 | P-5 (7 steps) | M-1, R-05 |
+| Conditional version on lookup | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 3,284,884 | Exhaustive | 3,253,798 | P-2 (9 steps) | Z-08, R-16 |
+| Main-archive content conflict (ignoring content as in 9.14) | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,923,787 | Exhaustive | 2,892,701 | P-2 (11 steps) | W1, R-20 |
+| Start does not overwrite record (overwriting as in 9.14) | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,359,403 | Exhaustive | 2,328,317 | P-2 (9 steps); P-2 (9 steps) | W1, R-20 |
+| Comparison exemption for correction decisions | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 1,821,277 | Exhaustive | 1,790,191 | P-6a (10 steps) | Z-01, R-11 |
+| Decision ID on FHIR writes | 2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR | 6,868,549 | Exhaustive | 6,613,704 | P-6a (23 steps); P-8 (24 steps) | M-2, R-06 |
+| Retraction carries FHIR uncertainty | 2 order changes, 2 human corrections, 1 delayed request, 1 uncertain FHIR | 7,271,095 | Exhaustive | 7,008,971 | P-6a (15 steps) | A-5, R-22 |
+| Do not treat unknown archived content as archived copy (treating it as archived as in 9.15) | 1 order change, 1 human correction, 1 delayed request, 1 foreign write, 2 uncertain FHIR | 1,377,683 | Exhaustive | 1,452,997 | P-9 (8 steps) | V1, R-23 |
+| Treat dead-letter jobs as unfinished effects on version bump | 2 order changes, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 9,000,000 | Capped (1,224,611 left in queue) | 9,000,000 (capped) | P-6a (15 steps) | A-9, R-25 |
+| Treat dead-letter jobs as unfinished effects on version bump | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 foreign write, 1 uncertain FHIR | 5,851,497 | Exhaustive | 7,674,399 | P-6a (15 steps) | A-9, R-25 |
+| Lookup classifies unknown content (not classifying as in 9.16) | 1 order change, 1 human correction, 1 delayed request, 1 foreign write, 2 uncertain FHIR | 1,606,687 | Exhaustive | — | P-9 (10 steps) | U1, R-26 |
+| Holding for unknown content invalidates correction decision | 1 order change, 1 human correction, 1 delayed request, 1 foreign write, 2 uncertain FHIR | 1,676,832 | Exhaustive | — | P-6a (12 steps) | A-11, R-29 |
+| Discard of retracted-with-original (reverted to 9.16 conditions) | 1 order change, 1 human correction, 1 dead-letter, 1 delayed request, 1 uncertain FHIR | 2,921,089 | Exhaustive | — | P-10 (12 steps) | U2·A-10, R-27·R-28 |
 
-`noknown`은 9.16에서 P-7(10걸음)을 냈고, 이 절에서는 P-9(8걸음)를 냈다. 경로는 같은 V1 경로의 앞 8걸음이다(`… → resA-conflict → human-Y1 → claimA`). 알 수 없는 내용 위의 보관 착수가 P-9에 걸리면 그 상태는 더 펼쳐지지 않는다. 그래서 그 뒤의 원본 삭제(P-7)까지 가지 않는다. P-7이 이 경로를 잡는다는 것은 9.16의 실행으로 확인했다.
+`noknown` triggered P-7 (10 steps) in 9.16 and P-9 (8 steps) here—the first 8 steps of the same V1 trace (`… → resA-conflict → human-Y1 → claimA`). Because starting archive over unknown content hits P-9 and stops expanding that state, it never reaches the subsequent original deletion (P-7). That P-7 catches this trace was confirmed in 9.16.
 
-**AI 사전 검토는 하지 않았다**: 9.15와 같은 이유다. 이 절을 쓸 때까지 이 절의 반영은 작성자와 모델 말고는 아무도 확인하지 않았다. 그 뒤에 외부 AI가 다시 확인했다(이 절 끝의 후속 확인). 독립된 사람 검토는 아직 없다. U3(환자 판)은 모델에 오더 하나와 판 하나뿐이므로 모델로 확인하지 않았다. 기대값은 예제의 시험으로만 적었다.
+**No AI Pre-review Was Run**: Same reason as in 9.15. Up to the writing of this section, no one other than the author and the model had verified these edits. Subsequently an external AI re-checked them (follow-up check at the end of this section); independent human review has not yet occurred. U3 (patient version) was not checked by the model since the model has only one order and one version; expected values are recorded only in example tests.
 
-**확인하지 않은 것**
+**Unverified Items**
 
-- U3의 환자 판, 오더 묶음, 해제. 모델에는 오더 하나와 판 하나뿐이다.
-- A40이 판을 올리는 환자의 범위(병합되는 환자와, 이미 그 환자에게 병합된 환자)가 기관의 ADT 운영에 맞는지. 병합의 연쇄와 되돌림도 확인하지 않았다.
-- 정정 과업이 열린 동안에도 원본이 남은 철회됨과 보관 불가를 폐기할 수 있게 한 것이 조정 절차에 맞는지. 모델은 허용하며, 폐기는 과업이 닫힐 조건을 바꾸지 않는다.
-- 9.14~9.16의 "확인하지 않은 것"
+- Patient version (U3), order sets, and unlinking; the model has only one order and one version
+- Whether the scope of patients whose versions are bumped by A40 (merged patient and patients already merged into it) fits institutional ADT operations; chained merges and unmerges were also not checked
+- Whether allowing discard of retracted-with-original and unarchivable jobs while a correction task is still open fits reconciliation procedures (allowed by the model; discard does not alter task-close conditions)
+- "Unverified Items" from 9.14~9.16
 
-**사람 검토에서 먼저 볼 곳**
+**Priority Areas for Human Review**
 
-- 원본이 남은 철회됨(05 5.8, 전이표 ⑰): 어떤 작업이 여기에 드는지, 폐기를 사람에게 맡기고 자동 폐기로 하지 않은 것, 조정 화면의 표시
-- 환자 판(05 5.8): 결정이 기댄 환자 식별자의 범위, A40·A08이 판을 올리는 환자의 범위, 자동 대조에서 헤더와 오더의 환자 식별자가 다른 경우
-- 조회의 분류(05 5.8, 전이표 ⑯): 조회할 때 바로 붙잡지 않고 다음 보관 직전 확인에서 붙잡는 것, 철회를 나르는 중인 작업은 철회를 마치게 한 것
-- P-10은 철회됨과 보관 불가 두 상태만 검사하며, 지금 모델에서는 폐기 규칙과 거의 같은 말이라는 점
-- 9.14~9.16의 "사람 검토에서 먼저 볼 곳"
+- Retracted with original remaining (05 5.8, transition table ⑰): which jobs fall here, leaving discard to humans rather than auto-discarding, and reconciliation UI display
+- Patient version (05 5.8): scope of patient identifiers relied upon by a decision, scope of patients bumped by A40/A08, and auto-matching when header and order patient IDs differ
+- Lookup classification (05 5.8, transition table ⑯): holding at the next pre-archive check rather than immediately on lookup, and letting jobs carrying FHIR retraction finish retraction
+- That P-10 checks only retracted and unarchivable, making it nearly equivalent to the discard rule in the current model
+- "Priority Areas for Human Review" from 9.14~9.16
 
-**남은 일**
+**Remaining Work**
 
-- 9.13의 남은 일(기존 블록의 표지)은 그대로다.
-- 결정 13의 확인 항목에 원본이 남은 철회됨의 폐기 절차와 환자 판을 더했다(08 8.15).
-- 원격 저장소와 보호 규칙(결정 9)
+- The remaining item from 9.13 (labeling existing blocks) stays open.
+- Added to Decision 13 verification items: discard procedure for retracted-with-original and patient version (08 8.15).
+- Remote repository and protection rules (Decision 9)
 
-**이 판(SHA-256)**: 위의 반영과 이 절의 기록을 마친 판이다. 이 목록을 담는 09는 뺐다. 이 판은 이 절을 담은 커밋이며, Git 이력에서도 확인할 수 있다.
+**This Revision (SHA-256)**: The revision after incorporating the above changes and recording this section. Excludes 09 itself. This revision is the commit containing this section, also verifiable in Git history.
 
 ```text
 aa2ccebc9721d049374d6b7a6ac6ededd5bcaedaa335d29612f50e7e7c2d8095 README.md
@@ -1262,51 +1262,61 @@ ec204420ffd05dbca2df8d5d9725c851f3b95d12b92a0c9a3dcb89f0b95e1cf2 review/gateway-
 636caadf46c968d59c8fb0121679a8c488c930d39130c994bc3841e1f7a5071a review/gateway-model/run-9.17.sh
 ```
 
-**후속 확인(2026-11-18)**: 커밋 `3df2563`을 외부 AI가 다시 확인했다. 이 절이 반영한 5차 검토와 같은 대화에서 이어진 후속 확인이다. 확인한 범위에서 높음·중간 지적은 더 나오지 않았다. 확인한 것은 다음과 같다.
+**Follow-up Check (2026-11-18)**: An external AI re-checked commit `3df2563` in a continuation of the same conversation as the Round 5 review reflected here. No further High or Medium findings were raised within the checked scope. Verified items:
 
-- 위의 SHA-256 18개와 실행 집계가 일치함
-- 오더 변경 1, 사람의 정정 1, 늦게 도착하는 요청 1, FHIR 불확실 2 범위의 전수 실행(662,495개 상태)과, 같은 범위에서 폐기의 확대(ㄴ)를 되돌린 실행(654,545개 상태)을 재현함
-- 원시 출력에서 다시 만든 §9.17이 커밋본과 일치함
+- All 18 SHA-256 hashes above and run summary counts match
+- Reproduced exhaustive run for 1 order change, 1 human correction, 1 delayed request, 2 uncertain FHIR (662,495 states) and the same scope reverting widened discard (Bundle B) (654,545 states)
+- §9.17 regenerated from raw outputs matches the committed version
 
-다음은 이 확인에 들지 않으며, 별도 검증 대상으로 남는다.
+Not covered by this check (remaining as separate verification targets):
 
-- 이 절의 실행 33개(새 규칙 15개, 옛 규칙 1개, 변형 17개) 전체. 모두 다시 돌린 것은 아니다.
-- 모델 밖의 기능(환자 판, 오더 묶음, 해제)
-- 활성 성질 전체. 모델은 P-6 가운데 막다른 상태(P-6a)만 본다.
-- 실제 서버의 동작(FHIR 조건부 쓰기, 본 보관소의 덮어쓰지 않는 쓰기, 원격 보관소의 "없음" 확정)
+- All 33 runs of this section (15 new-rule, 1 old-rule, 17 variants)—not all were re-run
+- Features outside the model (patient version, order sets, unlinking)
+- Full liveness properties (the model checks only deadlock P-6a of P-6)
+- Real server behavior (FHIR conditional writes, non-overwriting main-archive writes, confirming "absent" on remote archives)
 
-AI의 검토는 사전 검토로만 쓰므로(08 8.3.3), 이 확인은 관문 전 재검토로 세지 않는다. 독립된 사람 검토와 발견의 공식 종결은 끝나지 않았다. 이 문단과 위의 "AI 사전 검토" 문단의 고침은 이 절의 초안(`review/gateway-model/tools-9.17/s917.md`)에도 넣었다. 그래서 원시 출력에서 다시 만든 §9.17은 지금의 09와도 같다.
+Because AI reviews serve only as pre-reviews (08 8.3.3), this check does not count as a pre-gate re-review; independent human review and formal closure of findings remain open. Updates to this paragraph and the "No AI Pre-review" paragraph above were also applied to this section's draft (`review/gateway-model/tools-9.17/s917.md`), so §9.17 regenerated from raw outputs matches the current 09 as well.
 
-## 9.18 G0 기준판의 발견 재대조(2026-11-24)
+## 9.18 Re-verification of Findings Against the G0 Baseline (2026-11-24)
 
-비교한 판은 로컬 `main`의 `eff3b340b835706e00c1c0d0000204eee88c216e`다. 과거 검토가 낸 심각도를 유지하고, 해당 지적의 **현재 계획 반영**을 아래와 같이 확인했다. 이 항목들은 문서·계획 수준의 재대조이며, 실제 제품·임상·규제 검증과 이후 관문의 성공 조건을 그대로 적용한다. [G0 결과와 검증 명령](prereg/g0-review.md)
+The compared revision is `eff3b340b835706e00c1c0d0000204eee88c216e` on local `main`. Retaining severities from past reviews, **current plan incorporation** of each finding was verified as below. These are document/plan-level cross-checks; actual product, clinical, and regulatory verification and exit criteria of later gates apply as written. [G0 results and verification commands](prereg/g0-review.md)
 
-| 과거 발견 | 기준판의 현재 근거와 남은 검증 |
+| Past Finding | Current Basis in Baseline and Remaining Verification |
 | --- | --- |
-| A1·A2, B11·B20 | 01 §1.2와 04 §4.5.2는 툴체인의 관찰 수단 제거, 선택적 보호, 관리자·웹 등 배포 환경의 한계를 각각 밝힌다. 08 §8.12에서 웹은 v1 밖이다. 제품별 보호 시험은 이후에 한다. |
-| A3·A4, B2, G1·G6 | 08 §8.3·§8.9·§8.12는 M 자산, P1a/1b, 단일 A01 MVP와 뷰어·Class C·정밀 모드의 연기를 구분한다. 05 §5.2의 A01 핸들러는 소유한 상태를 캡처한다. |
-| B1·B15·B16 | 04 §4.4.2·§4.6은 네이티브 경계, 결정적 측정의 동일 모듈, 환경·자원 예외를 밝힌다. 해당 제품 모듈과 플랫폼의 정식 비교는 별도다. |
-| B3·B4 | 04 §4.6에서 실제 시계와 결정적 비교의 경계를 잡았고 G2는 가상 시계 사례를 대조한다. MLLP 250 ms의 재현 실패 관측은 G3 근거에 계속 남는다. |
-| B6·B17·B18 | 04 §4.4.3–5에서 입력 재주입과 동일 실행 재생, 외부 효과 재생, 허용 목록 마스킹과 기록 보호를 나눈다. |
-| B7·B8·B9 | 04 §4.5.3에서 오프셋과 빌드 ID, 세 운영 기록 채널 및 선택적 봉인 입력·진단을 나눈다. 08 §8.6은 G3과 G3b의 장애 연습, §8.3.3은 G4에서 봉인 진단을 켠 제품 연습을 요구한다. |
-| C1·C2·C20·C21 | 02 §2.9–10은 캡처별 호출, 같은 스레드의 빌린 자식, 다른 스레드의 소유 캡처, 고정된 프레임을 설명한다. 뷰어는 장기 표지로 분리하고, P1a 전 차용 모델과 지정 반례는 남아 있다. |
-| C3·C4·C5·C6·C7·C24·C25, V-03·X4 | 02 §2.3·§2.8·§2.13과 03 §3.5에서 옵셔널 체인과 오류 전파, 캐스트와 단위 환산, 정수 손실, 무차원 양·금지 별칭, 원점 차이를 정한다. G2의 UCUM 398건과 정수 환산의 범위는 구분한다. |
-| C9, X5·X6 | 설계 EBNF로 문서와 파일 98개를 파싱했다. 0/47 조각과 원본 행의 기대 진단 21개를 확인했다. 제품 타입 검사는 P1a다. |
-| C22·C23, D4·D13 | 02 §2.5·§2.8과 03 §3.1·§3.10은 이동·정리, 버린 결과의 거부, 감독자 알림·언와인드·이중 패닉·워치독을 구분한다. 기본 검수의 정리 관측은 감독 시스템의 제품 시험 범위를 대신하지 않는다. |
-| D1·D2·D3·D5·D6·D8·D12·D14·D15, F1 | 03 §3.6과 05 §5.1은 물리 범위·평문 승인, 07 §7.2–3과 주입 예제는 Salus 프로파일·HAL·항목 분리 한계·외부 입력 검사·기기와 기관의 처방 경계·추적 책임을 구분한다. 주입은 장기 설계이며 임상 사용을 승인하지 않는다. |
-| E1·E2·E3·E4, X1·X2·X3 | 05 §5.8, 게이트웨이 예제와 CL-28~30에서 격리, 발급 기관, 병합·오더 대장, ImagingStudy, 내구성 저널·착수 확인·결정 및 결과 감사를 대조했다. P3b의 외부 시스템 및 장애 시험은 남아 있다. |
-| E5·E6·E7·E8 | 06 §6.1·§6.7–8의 저장값/Rescale Type/행·열, 05 §5.3의 modifierExtension, 장기 뷰어의 방향·판독·사용 승인 경계를 대조했다. HU 환산은 P3b, 실제 화면은 장기 범위다. |
-| G2, RT-08·RT-09·RT-N03, CC-N04·CC-N05 | 가설 A는 짝지은 참가자와 95% 구간, 가설 B는 공통 A01·작성 공수·결함 비교를 별개로 등록한다. 실제 참가자·시작판·측정의 관측은 준비되지 않았다. |
-| RT-01·GU-01, RT-03·RT-04·CC-N02·CC-N03·RT-11·CC-N07 | G3b와 조정 CLI를 두고 HU를 P3b→G3b, evidence와 봉인 진단 연습을 P5→G4에 배정했다. |
-| RT-02·RT-10·RT-13·RT-15·RT-16·RT-21·RT-22·RT-25·RT-N04·CC-N08·GU-M03 | 08 §8.3.3·§8.6·§8.11의 별도 사전 검토, 판과 심각도, 면제, IEC 절차의 G1 조건, 주장 상한, 표지와 동결을 대조했다. 이 G0은 사용자의 위임을 기록한다. |
-| RT-05·RT-N02·CC-N01, RT-N01·GU-N01~N04, GU-N05·GU-N06·GU-N08 | 04 §4.4.4–5의 표시와 저장 분리, 05 §5.7 및 08 §8.6·§8.14의 운영자·내보내기·경보 통제와 투약/측정 표시의 차이를 대조했다. 제품별 적격성은 남아 있다. |
-| RT-M01·CC-L02 | G3b ⑨, 07 §7.1과 §7.6, 08 §8.14에서 조정 CLI의 사용적합성, 형성 평가와 제품 자료 인계를 확인했다. |
-| CC-M01·CC-L01, RT-P01·GU-L02 | 04 §4.5.3과 08 §8.9의 출력 경계, 03 §3.7과 05 §5.7–8의 수신 예외·결정 전 감사·응급 절차를 대조했다. |
-| GU-M01·GU-M02·GU-L01·GU-L03 | 05 §5.7과 08 §8.14에서 경보의 확인·재알림·상향, 승인된 경계·재인증·응급 조치 및 남는 관찰 경로를 대조했다. 실제 통제 시험은 G3·G3b다. |
-| V-01·V-02·V-04·V-05, N-01·N-02·N-03·N-04 | 결정권한과 판 확인, 감사 대기의 복구, 원본 수명·수신 순서, 결과 불확실, 검사 단위 비교와 보관본 해시 대조를 05 §5.8·CL-28~30·전이표 R-03~R-10에서 대조했다. |
-| Y1·Y2, Z-01·Z-02·Z-03·Z-04·Z-05 | 전이표 R-01·02·11~14·19와 05 §5.8의 불확실, 과업 닫힘, 속성 강제와 폴백, 조건 버전·하나의 워크플로 DB 프로세스 정책을 대조했다. 실제 FHIR/PACS 동작은 P3/P3b에서 확인한다. |
-| W1·W2, A-1~A-5 | 전이표 R-20~R-22와 05 §5.8의 가능한 내용·늦은 쓰기·사람이 정한 연결·폐기 및 확인 정책을 대조했다. W2는 오더 하나뿐인 기존 모델로 증명할 수 없으며 P3b 그룹 배정이 별도 근거다. |
-| V1·V2·V3, A-6~A-9 | 전이표 R-21·23·25와 05 §5.8에서 보관본 출처, 오더 0/1/여럿, 철회·조건부 재시도, 늦은 쓰기를 대조했다. 상한 중단은 전수로 세지 않는다. |
-| U1·U2·U3·U4, A-10·A-11 | 전이표 R-24·26~29와 05 §5.8에서 조회 분류·원본이 남은 철회됨·오더 없는 해제의 환자 판·정정 효력 무효화, §9.17 원시 집계를 대조했다. 현 모델의 저장 경로 27개를 다시 재생했고 환자 판·오더 묶음·해제, 활성 성질 전체와 실제 서버는 P3b에서 확인한다. |
+| A1·A2, B11·B20 | 01 §1.2 and 04 §4.5.2 specify removal of toolchain observation facilities, optional protections, and deployment-environment limits (admin, web, etc.). Web is outside v1 in 08 §8.12. Product-specific protection tests come later. |
+| A3·A4, B2, G1·G6 | 08 §8.3·§8.9·§8.12 separate Track M assets, P1a/1b, single A01 MVP, and deferral of viewer/Class C/precision mode. The A01 handler in 05 §5.2 captures owned state. |
+| B1·B15·B16 | 04 §4.4.2·§4.6 state native boundaries, identical modules for deterministic measurements, and environment/resource exceptions. Formal comparison of product modules and platforms is separate. |
+| B3·B4 | 04 §4.6 draws the boundary between wall-clock time and deterministic comparison, and G2 compares virtual-clock cases. Observed reproduction failure for MLLP 250 ms remains in G3 evidence. |
+| B6·B17·B18 | 04 §4.4.3–5 separate input re-injection from identical-execution replay, external-effect replay, allowlist masking, and record protection. |
+| B7·B8·B9 | 04 §4.5.3 separates offsets and build IDs, three operational record channels, and optional sealed input/diagnostics. 08 §8.6 requires fault drills at G3 and G3b, and §8.3.3 requires a product drill with sealed diagnostics enabled at G4. |
+| C1·C2·C20·C21 | 02 §2.9–10 specify per-capture callability, same-thread borrowed children, cross-thread owned captures, and immovable frames. Viewer is separated to long-term marker; pre-P1a borrow model and designated counterexamples remain. |
+| C3·C4·C5·C6·C7·C24·C25, V-03·X4 | 02 §2.3·§2.8·§2.13 and 03 §3.5 define optional chaining vs. error propagation, casts and unit conversion, integer loss, dimensionless quantities/prohibited aliases, and origin differences. G2's 398 UCUM cases and integer conversion scope are distinguished. |
+| C9, X5·X6 | Parsed 98 docs and files with the design EBNF; confirmed 0/47 fragments and 21 expected diagnostics on source lines. Product type checking is in P1a. |
+| C22·C23, D4·D13 | 02 §2.5·§2.8 and 03 §3.1·§3.10 separate move/cleanup, rejecting discarded results, and supervisor notification/unwind/double panic/watchdog. Basic inspection of cleanup does not substitute for product testing of supervisory systems. |
+| D1·D2·D3·D5·D6·D8·D12·D14·D15, F1 | 03 §3.6 and 05 §5.1 cover physical ranges and plaintext approval; 07 §7.2–3 and the infusion example separate Salus profiles, HAL, item-segregation limits, external input checks, device vs. institutional dosing boundaries, and traceability duties. Infusion is a long-term design and not approved for clinical use. |
+| E1·E2·E3·E4, X1·X2·X3 | Cross-checked quarantine, assigning authority, merge/order ledger, `ImagingStudy`, durable journal, start checks, and decision/result audits across 05 §5.8, gateway example, and CL-28~30. External-system and fault testing in P3b remain. |
+| E5·E6·E7·E8 | Cross-checked stored values / Rescale Type / row·col in 06 §6.1·§6.7–8, `modifierExtension` in 05 §5.3, and orientation/interpretation/intended-use boundaries of the long-term viewer. HU conversion is P3b; real UI is long-term. |
+| G2, RT-08·RT-09·RT-N03, CC-N04·CC-N05 | Hypothesis A registers paired participants and 95% CIs; Hypothesis B separately registers common A01, authoring effort, and defect comparison. Actual participants, starting baseline, and measurements are not yet prepared. |
+| RT-01·GU-01, RT-03·RT-04·CC-N02·CC-N03·RT-11·CC-N07 | Placed G3b and reconciliation CLI, assigned HU to P3b→G3b, and assigned evidence and sealed-diagnostics drills to P5→G4. |
+| RT-02·RT-10·RT-13·RT-15·RT-16·RT-21·RT-22·RT-25·RT-N04·CC-N08·GU-M03 | Cross-checked separate pre-reviews, revision/severity, waivers, G1 condition for IEC procedures, claim caps, and labeling/freezing in 08 §8.3.3·§8.6·§8.11. This G0 records user delegation. |
+| RT-05·RT-N02·CC-N01, RT-N01·GU-N01~N04, GU-N05·GU-N06·GU-N08 | Cross-checked display/storage separation in 04 §4.4.4–5, and operator/export/alert controls plus dosing vs. measurement display differences in 05 §5.7 and 08 §8.6·§8.14. Product-level qualification remains. |
+| RT-M01·CC-L02 | Confirmed reconciliation CLI usability, formative evaluation, and product-material handoff in G3b ⑨, 07 §7.1 and §7.6, and 08 §8.14. |
+| CC-M01·CC-L01, RT-P01·GU-L02 | Cross-checked output boundaries in 04 §4.5.3 and 08 §8.9, and ingest exception, pre-decision audit, and emergency procedures in 03 §3.7 and 05 §5.7–8. |
+| GU-M01·GU-M02·GU-L01·GU-L03 | Cross-checked alert acknowledgement/re-alert/escalation, authorized boundaries, re-authentication, emergency actions, and remaining observation paths in 05 §5.7 and 08 §8.14. Real control testing is at G3·G3b. |
+| V-01·V-02·V-04·V-05, N-01·N-02·N-03·N-04 | Cross-checked decision authority and version checks, awaiting-audit recovery, original lifetime/ingest order, uncertain outcomes, study-level comparison, and archived-copy hash checks in 05 §5.8, CL-28~30, and transition table R-03~R-10. |
+| Y1·Y2, Z-01·Z-02·Z-03·Z-04·Z-05 | Cross-checked uncertainty, task closing, attribute coercion and fallback, conditional versions, and single-workflow-DB-process policy in transition table R-01·02·11~14·19 and 05 §5.8. Real FHIR/PACS behavior is verified in P3/P3b. |
+| W1·W2, A-1~A-5 | Cross-checked possible content, delayed writes, human-assigned linkage, discard, and confirmation policies in transition table R-20~R-22 and 05 §5.8. W2 cannot be proven by the existing single-order model; P3b grouped assignment is separate evidence. |
+| V1·V2·V3, A-6~A-9 | Cross-checked archived-copy provenance, 0/1/multiple orders, retraction/conditional retry, and delayed writes in transition table R-21·23·25 and 05 §5.8. Capped stops are not counted as exhaustive. |
+| U1·U2·U3·U4, A-10·A-11 | Cross-checked lookup classification, retracted-with-original, patient version for unlinking without order, correction invalidation, and §9.17 raw summary in transition table R-24·26~29 and 05 §5.8. Replayed all 27 stored traces on the current model; patient version, order sets, unlinking, full liveness, and real servers are verified in P3b. |
 
-§9.12의 초기 차수에는 후속 차수에서 해결로 분류한 항목에서도 ID와 집계만 남은 경우가 있다. 해당 차수의 원문 재현을 주장하지 않는다. 현재 적용하는 범위·경계·커밋을 직접 대조하며, 본문과 표의 개별 확인 근거가 없는 과거 항목을 새 실행 시험으로 세지 않았다. 과거의 인간 독립 검토 요구는 당시 계획의 기록이다. 이후의 개인 프로젝트 판정과 이번 G0의 위임 범위는 현재 로드맵과 G0 기록을 따른다.
+For early rounds of §9.12, some items classified as resolved in later rounds retain only IDs and counts; we do not claim verbatim reproduction of those rounds. Current scope, boundaries, and commits were cross-checked directly, and past items without individual verification evidence in prose and tables were not counted as new execution tests. Past requirements for human independent review are records of the plan at that time; subsequent solo-project verdicts and this G0's delegation scope follow the current roadmap and G0 records.
+
+
+## 9.19 Post-v12 Prototype-Scope 5.0 Engineering Bar (v13, 2026-12-13)
+
+Following the v12 unconditional sign-off (`686a92d`, Critical 0 / High 0 / Medium 0 / Low 0), the prototype completed four engineering tracks (**Y1–Y4**, issues `#311`, `#314`, `#316`, `#319`) targeting the conservative **5.0 / 5.0** engineering bar within prototype scope:
+
+- **Explicit Axis Separation**: **Production medical device readiness (`1.5 / 5.0`)** is a strictly separate clinical and regulatory axis requiring Phase 2 borrow checking, certified `med.*` product libraries, full P5 regulatory lifecycle artifacts, and independent clinical/regulatory review. Prototype-scope quality scores never substitute for clinical or regulatory clearance; Salus remains unsuitable for real patient data or clinical deployment.
+- **Standalone C99 Backend + Compiler Prototype**: CMake presets (`default`/`asan`/`fuzz`/`tsan`/`msan`/`coverage`), 12 libFuzzer harnesses + seed corpora + nightly continuous fuzzing (`fuzz-nightly.yml`), ThreadSanitizer (`prototype-tsan.yml`) and MemorySanitizer (`prototype-msan.yml`) CI, 3 differential parity oracles (`tests/fuzz/differential/`), LLVM source coverage + `tools/quality.py --gate` (`prototype-quality.yml`), and formal closure of all 12 prototype anomalies (`ANO-001`–`ANO-012`).
+- **`kcenon` C++20 Live-Link Backend**: 6 adapter libFuzzer harnesses + nightly fuzzing (`kcenon-fuzz-nightly.yml`), `GenSlotTable` 1M concurrent ABA/wrap-around stress + `kcenon` TSan CI (`kcenon-tsan.yml`), ASan `detect_leaks=1` + Valgrind soak CI (`kcenon-soak.yml`), cross-backend C99 vs `kcenon` differential parity (`tests/backends/test_c99_vs_kcenon_parity.py`) wired into Linux & macOS CI, build stamp schema v2 (`salus.build_stamp.v2`) with unlink-on-failure, `inputs.ref` validation, 40-hex SHA action pinning (`tools/audit_action_pins.py`), and dual `commit_sha` + `tree_sha`/`tree_sha256` verification in `runtime/adapters/kcenon.lock.json`.
+- **Cross-Cutting Prototype-Scope Quality**: Byte-identical dual-build reproducibility CI (`reproducible-build.yml`), ECDSA P-256 release signing + CycloneDX 1.5 SBOM + provenance (`release-multiplatform.yml`), multi-compiler/Python CI matrix (`ci-matrix.yml`), lint/typecheck gate (`prototype-lint.yml`), and 23 claims promoted to `Evidenced` (`tests/claims/CL-XX/evidence.json`) within prototype scope.

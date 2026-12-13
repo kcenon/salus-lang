@@ -1,5 +1,7 @@
-# 비교 과제 안내
+# Comparison Task Guide
 
-브리프의 요구 동작을 수행하도록 `task.sal` 또는 `task.rs`의 대상 함수를 고칩니다. 주어진 함수 이름, 매개변수, 반환 타입을 유지합니다. `public-main` 파일은 진행자가 공개 검사를 할 때 붙이는 입력 예시입니다. 과제 파일에 이 진입점을 추가하거나 공개 입력만 처리하도록 수정하지 않습니다.
+> **Language**: **English** | [한국어](participant.ko.md)
 
-공개 검사는 반복할 수 있습니다. 진행자가 보여 주는 실제 컴파일러 진단과 공개 실행 출력을 확인할 수 있습니다. 최종 제출에서는 다른 입력도 채점에 쓰입니다. 편집 환경, 풀이 시간과 제출 방법은 진행자가 안내합니다.
+Edit the target function in `task.sal` or `task.rs` so that it performs the behavior specified in the brief. Keep the given function name, parameters, and return type unchanged. The `public-main` file is an example input attached by the facilitator during public checks. Do not add this entry point to the task file or modify the function to handle only the public input.
+
+Public checks may be repeated. You can inspect the actual compiler diagnostics and public execution output shown by the facilitator. Final grading also uses additional hidden inputs. The facilitator will provide instructions on the editing environment, time limit, and submission procedure.

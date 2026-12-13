@@ -46,7 +46,8 @@ def discover(root: Path) -> List[str]:
         if base.is_dir():
             found.extend(sorted(
                 p.relative_to(root).as_posix()
-                for pattern in patterns for p in base.rglob(pattern) if p.is_file()
+                for pattern in patterns for p in base.rglob(pattern)
+                if p.is_file() and not p.name.endswith(".ko.md")
             ))
     return found
 

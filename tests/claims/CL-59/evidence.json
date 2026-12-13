@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-59",
+  "status": "evidenced",
+  "scope": "prototype-verified",
+  "ci_workflows": [
+    "reproducible-build.yml",
+    "release-multiplatform.yml"
+  ],
+  "verification_tests": [
+    "tools/salus_sbom_provenance.py"
+  ],
+  "verified_at": "2026-12-13",
+  "approved_by": "kcenon"
+}

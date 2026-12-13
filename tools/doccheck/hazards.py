@@ -6,7 +6,10 @@ from pathlib import Path, PureWindowsPath
 import claims
 
 HAZARDS = "spec/p0-hazards.md"
-HEADER = ["ID", "기능", "오용·오해", "가능한 위해", "통제", "검증 ID"]
+HEADER_KO = ["ID", "기능", "오용·오해", "가능한 위해", "통제", "검증 ID"]
+HEADER_EN = ["ID", "Feature", "Misuse / Misunderstanding", "Potential Harm", "Control", "Verification ID"]
+HEADER = HEADER_EN
+HEADERS = (HEADER_EN, HEADER_KO)
 HEADER_TEXT = "| " + " | ".join(HEADER) + " |"
 KEYS = ("id", "feature", "misuse", "harm", "control")
 ID_RE = re.compile(r"^HZ-P0-[0-9]{2,}$")
@@ -116,51 +119,51 @@ def _refs(cell, root, registered, cases):
     return out
 
 
-def _row(no, line, seen, root, registered, cases):
+def _row(no, line, seen, root, registered, cases, hazards_rel=HAZARDS):
     cells = claims.split_row(line)
     if len(cells) != len(HEADER):
-        raise MatrixError(HAZARDS, no, "row must have %d columns, found %d"
+        raise MatrixError(hazards_rel, no, "row must have %d columns, found %d"
                           % (len(HEADER), len(cells)))
     empty = [HEADER[i] for i, c in enumerate(cells) if not c]
     if empty:
-        raise MatrixError(HAZARDS, no, "empty column(s): %s" % ", ".join(empty))
+        raise MatrixError(hazards_rel, no, "empty column(s): %s" % ", ".join(empty))
     hid = cells[0]
     if not ID_RE.match(hid):
-        raise MatrixError(HAZARDS, no, "malformed hazard ID %r (expected HZ-P0-NN)" % hid)
+        raise MatrixError(hazards_rel, no, "malformed hazard ID %r (expected HZ-P0-NN)" % hid)
     if hid in seen:
-        raise MatrixError(HAZARDS, no, "duplicate hazard ID %s (first at line %d)"
+        raise MatrixError(hazards_rel, no, "duplicate hazard ID %s (first at line %d)"
                           % (hid, seen[hid]))
     seen[hid] = no
     try:
         refs = _refs(cells[-1], root, registered, cases)
     except ValueError as exc:
-        raise MatrixError(HAZARDS, no, "%s: %s" % (hid, exc)) from None
+        raise MatrixError(hazards_rel, no, "%s: %s" % (hid, exc)) from None
     row = dict(zip(KEYS, cells))
     row.update(refs)
     return row
 
 
 # 위해와 통제, 주장 ID, 실행 사례의 참조를 한 번에 확인한 뒤 검증기가 사용할 행을 반환한다.
-def load(root, case_ids):
+def load(root, case_ids, hazards_rel=HAZARDS):
     """행렬 행을 파일 순서대로 JSON으로 변환 가능한 dict로 반환하거나, MatrixError를 발생시킨다."""
     root = Path(root)
-    lines = list(claims._active_lines(_read(root / HAZARDS, HAZARDS)))
+    lines = list(claims._active_lines(_read(root / hazards_rel, hazards_rel)))
     registered = _registered(root)
     cases = set(case_ids)
 
-    heads = [i for i, (_, line) in enumerate(lines) if _cells(line) == HEADER]
+    heads = [i for i, (_, line) in enumerate(lines) if _cells(line) in HEADERS]
     if not heads:
         near = next((no for no, line in lines if _cells(line)[:1] == ["ID"]), None)
-        raise MatrixError(HAZARDS, near, "expected one table with header %s" % HEADER_TEXT)
+        raise MatrixError(hazards_rel, near, "expected one table with header %s" % HEADER_TEXT)
     if len(heads) > 1:
-        raise MatrixError(HAZARDS, lines[heads[1]][0], "duplicate matrix header "
+        raise MatrixError(hazards_rel, lines[heads[1]][0], "duplicate matrix header "
                           "(first at line %d)" % lines[heads[0]][0])
     h = heads[0]
     head_no = lines[h][0]
     delim = lines[h + 1] if h + 1 < len(lines) else (None, "")
     if (delim[0] != head_no + 1 or not claims._is_separator(delim[1])
             or len(claims.split_row(delim[1])) != len(HEADER)):
-        raise MatrixError(HAZARDS, head_no + 1, "header must be followed by a "
+        raise MatrixError(hazards_rel, head_no + 1, "header must be followed by a "
                           "%d-column delimiter row" % len(HEADER))
 
     rows, seen, prev = [], {}, head_no + 1
@@ -168,10 +171,10 @@ def load(root, case_ids):
         if no != prev + 1 or not line.lstrip().startswith("|"):
             break
         prev = no
-        rows.append(_row(no, line, seen, root, registered, cases))
+        rows.append(_row(no, line, seen, root, registered, cases, hazards_rel=hazards_rel))
     for no, line in lines:
         if not head_no <= no <= prev and re.match(r"^\s*\|?\s*HZ-P0-[^|]*\|", line, re.IGNORECASE):
-            raise MatrixError(HAZARDS, no, "hazard row outside the matrix table")
+            raise MatrixError(hazards_rel, no, "hazard row outside the matrix table")
     if not rows:
-        raise MatrixError(HAZARDS, head_no, "hazard matrix has no rows")
+        raise MatrixError(hazards_rel, head_no, "hazard matrix has no rows")
     return rows

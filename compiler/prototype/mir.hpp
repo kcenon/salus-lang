@@ -33,14 +33,14 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, I64, PointSpace, F32 };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, U64, I64, PointSpace, F32 };
     Kind kind;
     Index shape; // 배열, 명목 구조체 또는 선언된 점 좌표계의 모듈 내 인덱스다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
     auto operator<=>(const Type&) const = default;
 };
 
-constexpr bool is_unsigned_integer(Type type) { return type == Type::U8 || type == Type::U16 || type == Type::U32; }
+constexpr bool is_unsigned_integer(Type type) { return type == Type::U8 || type == Type::U16 || type == Type::U32 || type == Type::U64; }
 constexpr bool is_point(Type type) {
     return type.kind == Type::PointLps || type.kind == Type::PointRas || type.kind == Type::PointSpace;
 }
@@ -82,6 +82,7 @@ enum class Op {
     Call, ExternCall, Print, Format, Audit, Guard, Branch, Jump, Return,
     LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
     TextTrim, TextContains, TextStartsWith, TextEndsWith, TextReplace,
+    TextByteAt, TextSlice, TextIndexOf,
     TextParseIntOk, TextParseIntValue, CodeValid,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
     VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
@@ -510,11 +511,26 @@ private:
     std::vector<Destroy> destructors_;
     void* handle_ = nullptr;
 };
+struct BuildBackendOptions {
+    std::string backend = "standalone"; // "standalone" or "kcenon"
+    std::vector<std::string> kcenon_adapters;
+    std::string kcenon_ref;
+    bool kcenon_release = false;
+};
+
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
                   const NativeRecording* recording = nullptr, bool release = false,
                   const std::string& target_triple = {}, const std::string& sysroot = {},
-                  const std::vector<std::string>& link_flags = {});
+                  const std::vector<std::string>& link_flags = {},
+                  const BuildBackendOptions& backend = {},
+                  const std::string& cache_dir_override = {});
+
+int run_native_exec(const Module& module, const std::string& source, const std::string& driver,
+                    bool hits, const RunOptions& options,
+                    const std::vector<std::string>& program_args,
+                    const std::optional<std::string>& input_file = std::nullopt,
+                    const BuildBackendOptions& backend = {});
 
 struct NativeTestOutput { int status; std::string out, err; };
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,

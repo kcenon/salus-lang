@@ -221,6 +221,23 @@ std::string text_replace(std::string_view value, std::string_view from, std::str
     return out;
 }
 
+std::int32_t text_byte_at(std::string_view value, std::int32_t index) {
+    if (index < 0 || static_cast<std::size_t>(index) >= value.size()) return -1;
+    return static_cast<std::int32_t>(static_cast<unsigned char>(value[static_cast<std::size_t>(index)]));
+}
+
+std::string text_slice(std::string_view value, std::int32_t start, std::int32_t end) {
+    const auto n = static_cast<std::int32_t>(value.size());
+    const std::int32_t s = start < 0 ? 0 : (start > n ? n : start);
+    const std::int32_t e = end < s ? s : (end > n ? n : end);
+    return std::string(value.substr(static_cast<std::size_t>(s), static_cast<std::size_t>(e - s)));
+}
+
+std::int32_t text_index_of(std::string_view value, std::string_view needle) {
+    const auto pos = value.find(needle);
+    return pos == std::string_view::npos ? -1 : static_cast<std::int32_t>(pos);
+}
+
 std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::int32_t scalar_kind) {
     if (value.empty()) return std::nullopt;
     bool allow_negative = false;

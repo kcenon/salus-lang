@@ -1,23 +1,25 @@
-# G2 후보 · i32 최솟값의 단항 부호 반전
+# G2 Candidate · Unary Negation of Minimum i32 Value
 
-기술 사전 검토 1건이다. 현재 계획의 16개 사례·24개 지점에 포함하지 않았다. [동결 절차](../../../docs/prereg/g2-coverage.md#정식-시험으로-옮기는-조건)에서 등록 여부와 하한을 결정한다.
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 입력, 스케줄과 기대값
+This is a single technical pre-review item. It is not included in the current plan's 16 cases / 24 points. Whether to register it and its lower bound are decided in the [freeze procedure](../../../docs/prereg/g2-coverage.md#conditions-for-moving-to-formal-testing).
 
-[Salus 소스](unary-min-negation.sal)에서 `main`이 `i32`의 최솟값인 −2³¹을 `negate`에 전달한다. 매개변수에 적용하는 11행 18열의 `-`가 대상 `Unary`다. 수학적 결과 2³¹은 `i32` 최댓값 2³¹−1보다 크므로, 결과를 바인딩하거나 반환하기 전에 넘침으로 중단해야 한다. 스케줄은 `serial`이다. 태스크·시계·외부 입력 없이 호출·패닉·정리가 같은 실행 흐름에 있다.
+## Input, Schedule, and Expected Values
 
-정리 순서는 패닉을 맞은 `negate`의 `inner`를 해제한 뒤 호출자 `main`의 `outer`를 해제하는 순서다. 모두 같은 감사 스트림에서 정확히 한 번 관측한다. `before-negation`은 남으며 `after-negation`과 `after-call`은 실행되지 않는다. 두 엔진의 표준 출력은 비고 종료 상태는 1이다. 말단 진단은 11:18의 `E_RUNTIME`과 ``i32 overflow in `-` ``이다.
+In [Salus source](unary-min-negation.sal), `main` passes the minimum `i32` value −2³¹ to `negate`. The `-` at line 11, column 18 applied to the parameter is the target `Unary` operation. Because the mathematical result 2³¹ exceeds the maximum `i32` value 2³¹−1, execution must abort with overflow before binding or returning the result. The schedule is `serial`. Call, panic, and cleanup occur within the same execution flow without tasks, clocks, or external input.
 
-| 관측 | 위치와 범위 |
+The cleanup order releases `inner` in the panicking `negate` first, then `outer` in the caller `main`. Both are observed exactly once on the same audit stream. `before-negation` is emitted, while `after-negation` and `after-call` are not executed. Standard output is empty on both engines and the exit status is 1. The terminal diagnostic is `E_RUNTIME` at 11:18 with ``i32 overflow in `-` ``.
+
+| Observation | Location and Scope |
 |---|---|
-| `panic.integer-overflow` | `negate`의 `-value` 11:18에서 한 번 적중한다. VM은 단항 i32 계산의 실패를 이 ID로 기록하고, LLVM 생성기는 입력이 `INT32_MIN`인지 검사하는 단항 가드의 실패에 찍는다. 등록 사례 `overflow-add`는 같은 ID를 이항 `+`의 다른 위치에서 적중한다. [VM](../../../compiler/prototype/mir_vm.cpp) · [LLVM 생성기](../../../compiler/prototype/mir_llvm.cpp) |
-| `mir.drop.unwind` 및 정리 감사 | 생성 위치 9:17에서 `drop-inner`, 이어 17:17에서 `drop-outer`가 각각 한 번이다. 정리 중 소멸자의 정상 반환은 관측될 수 있다. `negate`와 `main`의 정상 결과는 나오지 않는다. |
+| `panic.integer-overflow` | Hit once at 11:18 on `-value` in `negate`. The VM records failure of unary i32 arithmetic under this ID, and the LLVM generator emits it on failure of the unary guard checking whether the input is `INT32_MIN`. The registered case `overflow-add` hits the same ID at a different site for binary `+`. [VM](../../../compiler/prototype/mir_vm.cpp) · [LLVM generator](../../../compiler/prototype/mir_llvm.cpp) |
+| `mir.drop.unwind` and cleanup audit | `drop-inner` at creation site 9:17, followed by `drop-outer` at 17:17, once each. Normal return from destructors during unwinding may be observed. Normal results from `negate` and `main` do not appear. |
 
-기존 [두 엔진 산술 경계 시험](../../../tests/g2/test_engines.py)과 [정수 패리티 표](../../../tests/g2/test_engine_parity.py)는 부호 반전의 오류 위치와 진단을 확인한다. 이 후보는 해당 단항 검사 적중과 호출 경계를 넘는 두 소멸 효과를 하나의 기대 순서로 대조한다. 기존 측정기는 이항 사례의 위치와 진단으로 이 ID를 판정한다. 후보를 등록한다면 단항 위치와 진단에 대응할 수 있도록 판정 규칙을 대조해야 한다. [현재 측정 규칙](../measure.py) · [기존 계획](../plan.json)
+The existing [dual-engine arithmetic boundary tests](../../../tests/g2/test_engines.py) and [integer parity table](../../../tests/g2/test_engine_parity.py) verify the error site and diagnostic for negation. This candidate checks both the unary guard hit and the two drop effects across the call boundary against a single expected sequence. The existing measurer judges this ID by the binary case's site and diagnostic. If this candidate is registered, the judgment rules must be checked so they also cover the unary site and diagnostic. [Current measurement rules](../measure.py) · [Existing plan](../plan.json)
 
-## 재현
+## Reproduction
 
-저장소 루트에서 실행한다. 각 실행의 감사·적중·진단이 모두 같은 표준 오류 스트림에 있으므로 그 순서를 직접 대조한다. 예상하지 않은 감사, 초과 적중, 정상 결과도 실패로 처리한다.
+Run from the repository root. Because audits, hits, and diagnostics for each run all go to the same standard error stream, their order is checked directly. Unexpected audits, extra hits, or normal results are also treated as failures.
 
 ```sh
 make -C compiler/prototype
@@ -59,4 +61,4 @@ with tempfile.TemporaryDirectory() as directory:
 PY
 ```
 
-`3af9f8e`의 처리계로 macOS arm64에서 일반 빌드와 Apple Clang 21.0.0을 사용해 두 엔진에서 대조했다. 소스의 SHA-256은 `5459399a9dfbc1fbcf331c32c4dd45edbcc9c9f57d9fa9b62e165cbc5e966869`이다. 관측은 추적을 켠 일반 빌드의 이 단일 실행을 덮는다.
+Verified on both engines using the toolchain at `3af9f8e` on macOS arm64 with a standard build and Apple Clang 21.0.0. The SHA-256 of the source file is `5459399a9dfbc1fbcf331c32c4dd45edbcc9c9f57d9fa9b62e165cbc5e966869`. This observation covers only this single run of a standard build with tracing enabled.

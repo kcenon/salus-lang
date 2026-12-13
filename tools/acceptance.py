@@ -466,7 +466,15 @@ def load_registry(root=ROOT):
         spec = importlib.util.spec_from_file_location("salus_verify_for_acceptance", ROOT / "tools/verify.py")
         verify = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(verify)
-        rows = verify.hazards.load(root, {case.id for case in verify.CASES})
+        case_ids = {case.id for case in verify.CASES}
+        rows = verify.hazards.load(root, case_ids)
+        ko_rel = "spec/p0-hazards.ko.md"
+        if (Path(root) / ko_rel).is_file():
+            ko_rows = verify.hazards.load(root, case_ids, hazards_rel=ko_rel)
+            ko_by_id = {r["id"]: r["control"] for r in ko_rows}
+            for row in rows:
+                if row["id"] in ko_by_id:
+                    row["control_ko"] = ko_by_id[row["id"]]
     except Exception as exc:  # 행렬 형식 오류(MatrixError)와 읽기 오류를 모두 도구 문제로 올린다
         raise Infra(f"spec/p0-hazards.md를 읽을 수 없다: {exc}") from None
     return {"HZ": {row["id"]: row for row in rows}, "RC": None, "REQ": None,
@@ -538,7 +546,10 @@ def _control_record(feature, registry):
     if len(hazards) != 1:
         raise FeatureError(path, feature["line"], "통제 줄이 있는 기능에는 기능 머리에 위해 ID 태그가 하나만 있어야 한다")
     row = registry["HZ"][hazards[0]]
-    if control["text"] != row["control"]:
+    valid_controls = {row["control"]}
+    if "control_ko" in row:
+        valid_controls.add(row["control_ko"])
+    if control["text"] not in valid_controls:
         raise FeatureError(path, control["line"], f"통제 문장이 spec/p0-hazards.md의 {hazards[0]} 통제 열과 다르다. "
                            f"표의 문장: {row['control']!r}")
     if sorted(clauses) != list(range(1, len(clauses) + 1)):

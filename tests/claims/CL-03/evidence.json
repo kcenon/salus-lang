@@ -1,0 +1,15 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-03",
+  "status": "evidenced",
+  "scope": "prototype-verified",
+  "ci_workflows": [
+    "prototype-units.yml",
+    "prototype-regression.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-03"
+  ],
+  "verified_at": "2026-12-13",
+  "approved_by": "kcenon"
+}

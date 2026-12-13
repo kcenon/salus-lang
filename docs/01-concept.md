@@ -1,84 +1,87 @@
-# 01. 컨셉: 무엇을 위해 만드는가
+# 01. Concept: Why We Build Salus
 
-> 책 1장의 제목 「さあ、どんな言語を作ろう」(자, 어떤 언어를 만들까)가 던지는 질문에 대한 Salus의 답이다.
+> Salus's answer to the question posed by Chapter 1 of the book, "So, What Kind of Language Should We Build?" (「さあ、どんな言語を作ろう」).
 
-## 1.1 출발점: 의료 소프트웨어에서 반복되는 사고
+## 1.1 Starting Point: Recurring Incidents in Medical Software
 
-| 반복되는 문제 | 전형적 사례 | 지금까지의 대응 | Salus의 대응 |
+| Recurring Problem | Typical Examples | Conventional Approaches | Salus's Approach |
 |---|---|---|---|
-| 메모리 오류 | 버퍼 오버플로, use-after-free. Microsoft(2019)는 매년 부여하는 CVE의 약 70%, Chromium(2020)은 심각도 높음 이상 보안 버그의 약 70%가 메모리 안전성 문제라고 보고했다 | 코딩 규칙(MISRA 등)과 정적 분석에 의존 | 소유권·대여 규칙으로 컴파일할 때 막는다 |
-| 단위·척도 혼동 | mg와 mcg를 혼동한 1000배 투약, mL/h와 mL/min 혼동 | `dose_mg` 같은 변수명 관례 | 단위를 타입의 일부로 만든다. 화면 표시와 입력에서 생기는 혼동에는 타입 검사가 닿지 않는다. 그래서 `med.units`의 표시·입력 정책으로 줄인다([08](08-roadmap.md) 8.14) |
-| 좌표·방향 혼동 | 좌우 반전, LPS와 RAS 혼용, 슬라이스 순서 오류 | 코드 리뷰와 수동 테스트 | 좌표계를 타입의 일부로 만든다 |
-| PHI 유출 | 로그·크래시 덤프·디버그 출력에 환자 정보가 남음 | 사후 마스킹, 로그 검토 | `Phi<T>`를 출력할 수 없는 타입으로 만든다 |
-| 표준 구현의 반복 | 프로젝트마다 HL7·DICOM 파서를 다시 만들고 다시 틀림 | 대형 C++ 라이브러리 위에 얇은 래퍼 | 검증된 표준 라이브러리, 스키마에서 타입 생성 |
-| 관찰성과 보안의 충돌 | 디버그 로깅과 심볼이 배포본에 그대로 남음 | 빌드 옵션을 사람이 관리 | 인터프리터·컴파일 이중 모드로 구조적으로 분리 |
-| 규제 산출물 부담 | 추적성 매트릭스와 SOUP 목록을 수작업으로 유지 | 스프레드시트 | 코드 어트리뷰트와 빌드에서 자동 생성 |
+| Memory errors | Buffer overflows, use-after-free. Microsoft (2019) reported that roughly 70% of annual CVEs, and Chromium (2020) reported that roughly 70% of high-severity and above security bugs, stem from memory safety issues | Relying on coding guidelines (MISRA, etc.) and static analysis | Prevented at compile time through ownership and borrowing rules |
+| Unit and scale confusion | 1000x overdose from confusing mg and mcg; confusing mL/h and mL/min | Variable naming conventions such as `dose_mg` | Units are part of the type. Type checking cannot reach confusion in on-screen display and user input, so display and input policies in `med.units` mitigate those ([08](08-roadmap.md) 8.14) |
+| Coordinate and orientation confusion | Left-right flip, mixing LPS and RAS, slice ordering errors | Code review and manual testing | Coordinate systems are part of the type |
+| PHI leakage | Patient data left in logs, crash dumps, or debug output | Post-hoc masking and log review | Make `Phi<T>` a type that cannot be printed |
+| Repeated standards implementations | Rewriting HL7 and DICOM parsers per project and repeating the same bugs | Thin wrappers over large C++ libraries | Verified standard libraries; types generated from schemas |
+| Observability vs. security conflict | Debug logging and symbols left in release builds | Developers manually managing build flags | Structural separation via dual interpreter/compiled execution modes |
+| Regulatory artifact burden | Manually maintaining traceability matrices and SOUP lists | Spreadsheets | Automatically generated from code attributes and builds |
 
-## 1.2 한 문장 컨셉
+## 1.2 One-Sentence Concept
 
-> **의료 데이터의 흐름을 안전하게 기술하는 언어다. 개발할 때는 속속들이 들여다볼 수 있고, 배포본에는 들여다볼 창을 처음부터 만들지 않는다.**
+> **A language for safely describing the flow of medical data: completely inspectable during development, with no inspection window built into the release artifact in the first place.**
 
-배포본을 "아무도 들여다볼 수 없게" 만들 수는 없다. 관리자 권한과 분석 도구가 있으면 기계어도 관찰할 수 있다. Salus가 보장하는 범위는 언어와 툴체인이 관찰 수단을 싣지 않는다는 데까지다([04](04-dual-execution.md) 4.5.2). [CL-01]
+A release artifact cannot be made "impossible for anyone to inspect." With administrator privileges and analysis tools, even machine code can be observed. What Salus guarantees is that the language and toolchain do not embed observation facilities into the release binary ([04](04-dual-execution.md) 4.5.2). [CL-01]
 
-## 1.3 책에서 가져온 것
+## 1.3 What We Took from the Book
 
-| 책의 주제 | Salus에서의 적용 |
+| Book Topic | Application in Salus |
 |---|---|
-| 1장: 언어를 직접 만드는 가치 | 1.1의 문제 목록이 이후 모든 설계 결정의 근거가 된다 |
-| 1장: 언어 처리계의 구조, 가상 머신 | 인터프리터·컴파일러·VM을 한 처리계 안에 공존시킨다. 둘은 같은 프론트엔드와 같은 MIR을 공유한다([04](04-dual-execution.md)) |
-| 1장: 언어 디자인 입문 | 컨셉, 원칙, 원칙 사이의 우선순위를 먼저 고정한다. 문법은 그 결과로 정한다(1.4) |
-| 2장: Streem의 설계와 구현, 추상적 컨커런트 프로그래밍 | 의료 데이터(영상 수신, HL7 메시지, 생체 신호)를 **스트림**으로 다룬다. `\|>` 파이프라인과 단계별 태스크로 동시성을 추상화한다([02](02-syntax.md)) |
-| Streem: 셸 같은 모델과 Erlang 등 함수형 언어의 영향 | 공유 가변 상태 대신 메시지를 흘려보낸다. Salus에서는 이를 **소유권 이동**으로 컴파일러가 보장한다. 감독 트리 실패 모델도 같은 계보다([03](03-safety.md)) |
-| Streem 저장소의 구현 방식: lex/yacc 문법에서 구문 트리, 인터프리터로 | P0 단계에서 문법 생성기로 빠르게 실험하고, 트리 순회 인터프리터부터 키운다([08](08-roadmap.md)) |
+| Ch. 1: The value of building your own language | The problem list in 1.1 serves as the rationale for every subsequent design decision |
+| Ch. 1: Language processor architecture, virtual machines | An interpreter, compiler, and VM coexist in a single toolchain, sharing the same frontend and the same MIR ([04](04-dual-execution.md)) |
+| Ch. 1: Introduction to language design | Lock down the concept, principles, and priority order among principles first; derive syntax from them (1.4) |
+| Ch. 2: Design and implementation of Streem, abstract concurrent programming | Treat medical data (image ingestion, HL7 messages, vital signs) as **streams**. Abstract concurrency with `\|>` pipelines and per-stage tasks ([02](02-syntax.md)) |
+| Streem: shell-like model and influence from functional languages such as Erlang | Pass messages instead of sharing mutable state. In Salus, the compiler enforces this through **ownership transfer**. The supervision-tree failure model comes from the same lineage ([03](03-safety.md)) |
+| Streem repository implementation style: lex/yacc grammar to syntax tree to interpreter | Experiment rapidly in P0 with a parser generator and grow upward from a tree-walking interpreter ([08](08-roadmap.md)) |
 
-출처의 범위는 다음과 같다.
+The scope of these sources is as follows:
 
-- 책의 목차는 1·2장의 절 제목까지만 확인했다(日経BP·honto 서지).
-- 3장 이후의 내용과 한국어판의 서지는 확인하지 못했다.
-- 표의 Streem 관련 두 행은 책이 아니라 Streem 저장소와 공개 자료에서 가져왔다.
+- For the book's table of contents, only the section titles of Chapters 1 and 2 were verified (Nikkei BP and honto bibliographic records).
+- Contents from Chapter 3 onward and the Korean edition's bibliographic details were not verified.
+- The two Streem-related rows in the table were drawn from the Streem repository and public materials rather than the book itself.
 
-## 1.4 설계 원칙
+## 1.4 Design Principles
 
-1. **안전이 기본값이다.** 위험한 일도 할 수는 있다. 다만 `unsafe`, `reveal`, `#[allow(plaintext, …)]`처럼 반드시 눈에 보이게 써야 한다. 기본값을 바꾸려면 키워드와 사유가 모두 필요하다.
-2. **C++ 개발자가 짧은 Salus 코드를 읽고, AI가 작성한 코드도 검수할 수 있게 한다.** 중괄호, 모듈, RAII, 템플릿·컨셉, `constexpr`를 기반으로 삼는다. 개발자는 `fn`, `let`/`var`, `match`와 대여 규칙을 익히고, 타입 추론과 식의 반환값으로 반복을 줄인다. 같은 동작과 안전성을 표현할 때는 기본 서식으로 정리한 전체 소스가 짧고 소유권·단위·오류를 읽기 쉬운 표기를 선호한다. C 라이브러리와는 C ABI로 상호운용한다(C++ 헤더 상호운용은 장기 로드맵). [작성 기준과 검증 사례](02-syntax.md#c-개발자에게-익숙한-문법인가)
-3. **하나의 의미를 두 개의 엔진이 실행한다.** 인터프리터에서 통과한 프로그램은 컴파일한 뒤에도 같은 결과를 낸다. 단, UB가 없고 결정적인 프로그램을 실제로 실행해 본 경로에 한한다([04](04-dual-execution.md) 4.6) [CL-02]. 이 성질을 깨는 기능은 넣지 않는다.
-4. **도메인 개념은 타입으로 표현한다.** 의료 오류의 상당수는 "같은 숫자, 다른 의미"에서 생긴다. 그래서 단위·좌표계·PHI·코드 체계를 타입으로 구분한다. 단, 의료 전용 키워드는 코어 문법에 넣지 않는다. 도메인 지식은 라이브러리와 타입의 몫이다.
-5. **실패에 대비한다.** 감독자와 연결된 태스크의 처리 가능한 패닉은 먼저 감독자에게 알리고 해당 태스크를 언와인드한다 [CL-76]. 안전 조치는 제품이 정한다. 이중 패닉이나 스택 오버플로·메모리 부족으로 처리 경로가 끝날 수 있으므로 최종 수단은 언어 밖의 워치독에 둔다. [실패 모델](03-safety.md#310-실패-모델-패닉에서-안전-상태로)
-6. **규제 산출물의 일부를 부산물로 얻는다.** 추적성 매트릭스, SOUP/SBOM, 감사 로그는 코드와 빌드에서 자동으로 나온다. 하지만 위험 관리 파일, 아키텍처 문서, 요구사항 명세처럼 사람이 판단해야 하는 산출물은 대신하지 못한다.
-7. **짧게 쓰는 즐거움을 지킨다.** Ruby가 내세운 "프로그래머의 즐거움"을 의료 표준 작업에도 적용한다. HL7·DICOM·FHIR 작업은 몇 줄이면 되어야 하고, 보일러플레이트는 라이브러리와 파생(derive)이 맡는다.
+1. **Safe by default.** Dangerous operations remain possible, but they must be written visibly using `unsafe`, `reveal`, `#[allow(plaintext, …)]`, and similar markers. Changing a default requires both a keyword and a rationale.
+2. **Enable C++ developers to read concise Salus code and review AI-authored code.** Salus builds on braces, modules, RAII, templates/concepts, and `constexpr`. Developers learn `fn`, `let`/`var`, `match`, and borrowing rules, while reducing boilerplate through type inference and expression return values. When expressing the same behavior and safety guarantees, Salus favors notation whose default-formatted full source is short and makes ownership, units, and errors easy to read. C libraries interoperate through the C ABI (C++ header interop is on the long-term roadmap). [Authoring criteria and verification cases](02-syntax.md#is-the-syntax-familiar-to-c-developers)
+3. **One semantics executed by two engines.** A program that passes in the interpreter produces the same result after compilation, provided it is deterministic, free of UB, and evaluated along actually executed paths ([04](04-dual-execution.md) 4.6) [CL-02]. No feature that breaks this property is admitted.
+4. **Express domain concepts as types.** Many medical errors come from "same number, different meaning." Therefore units, coordinate systems, PHI, and code systems are distinguished by type. However, no medical-specific keywords are added to the core syntax; domain knowledge belongs to libraries and types.
+5. **Design for failure.** A recoverable panic in a task linked to a supervisor first notifies the supervisor and then unwinds that task [CL-76]. The product defines the safe-state action. Because double panics, stack overflow, or out-of-memory conditions can terminate the handler path, the last resort lives in a watchdog outside the language. [Failure model](03-safety.md#310-failure-model-from-panic-to-safe-state)
+6. **Obtain part of the regulatory deliverables as a byproduct.** Traceability matrices, SOUP/SBOM, and audit logs emerge automatically from code and builds. However, they do not replace artifacts that require human judgment, such as risk management files, architecture documents, and requirements specifications.
+7. **Preserve the joy of concise code.** Apply Ruby's "programmer happiness" to medical standards work as well. HL7, DICOM, and FHIR tasks should take only a few lines, with libraries and derives handling the boilerplate.
 
-### 원칙이 충돌할 때의 우선순위
+### Priority When Principles Conflict
 
 ```text
 안전(환자 위해 방지) > 의미 일치(두 엔진) > 명시성 > 성능 > 간결함
 ```
 
-- 오버플로 검사는 성능을 희생하더라도 릴리스 빌드에서 켜 둔다(안전 > 성능). [CL-06]
-- 단위 자동 환산은 편리하지만 Class C 모듈에서는 명시적 환산을 요구한다(명시성 > 간결함).
-- `dev::` 디버그 API는 제품 모듈에서 아예 쓸 수 없다. 릴리스 빌드에서 조용히 지우면 두 엔진의 의미가 갈라지고, 릴리스에서만 막으면 디버깅한 소스와 배포한 소스가 달라지기 때문이다(의미 일치 > 간결함, [02](02-syntax.md) 2.14). [CL-20]
+- Overflow checks remain enabled in release builds even at the cost of performance (Safety > Performance). [CL-06]
+- Automatic unit conversion is convenient, yet Class C modules require explicit conversion (Explicitness > Conciseness).
+- `dev::` debug APIs cannot be used in product modules at all. Silently stripping them in release builds would diverge the semantics of the two engines, and rejecting them only in release builds would make the debugged source differ from the deployed source (Semantic equivalence > Conciseness, [02](02-syntax.md) 2.14). [CL-20]
 
-Salus의 사용성은 같은 일을 하는 전체 소스로 비교한다. AI가 만든 초안에서 사람이 먼저 확인할 지점은 함수 경계의 타입과 단위, 자원을 넘기는 위치, 잡의 등급과 결과를 기다리는 위치다. 순회 인덱스와 중간 변수는 이 판단에 필요한 경우에 쓴다. 두 과제를 두 번씩 비교한 리허설에서는 `for` 네 편의 기본 서식 소스 합계가 대응하는 `while` 네 편보다 25.0% 짧았다. [조건과 원본](prereg/ai-authoring.md)
+Salus usability is compared across complete source files performing the same task. In an AI-generated draft, the first points a human reviewer checks are the types and units at function boundaries, where resources change ownership, and where job classes and results are awaited. Loop indices and intermediate variables are used only when needed for those judgments. In a rehearsal comparing two tasks twice each, the total default-formatted source across four `for` implementations was 25.0% shorter than the four corresponding `while` implementations. [Conditions and raw data](prereg/ai-authoring.md)
 
-## 1.5 이름
+## 1.5 Name
 
-- **Salus**는 로마 신화에서 건강과 안녕을 맡은 여신이고, 라틴어로는 건강·안전·구원을 뜻한다. 두 핵심 요구사항인 "의료"와 "안전"을 한 단어에 담았다.
-- 소스 확장자는 `.sal`, CLI는 `salus`다. 팀이 공유할 시작 파일과 검증 범위는 선택적인 `.salproj`에 선언한다. [프로젝트 예제](../examples/traceability.salproj)
+- **Salus** is the Roman goddess of health and well-being, and the Latin word for health, safety, and deliverance. The two core requirements—"medicine" and "safety"—are captured in one word.
+- The source file extension is `.sal` and the CLI is `salus`. Team-shared entry files and verification scopes are declared in an optional `.salproj` file. [Project example](../examples/traceability.salproj)
 
-## 1.6 대상 시나리오
+## 1.6 Target Scenarios
 
-| 시나리오 | 예 | 주로 쓰는 기능 |
+| Scenario | Example | Primary Features Used |
 |---|---|---|
-| 영상 뷰어(장기 로드맵) | 데스크톱·웹(wasm) 4-패널 MPR/3D 뷰어 | `med.render`, `med.image`, DICOMweb |
-| PACS 게이트웨이 | 모달리티에서 받아 보관하고 FHIR에 등록 | `med.pacs`, `med.fhir`, 파이프라인 |
-| 인터페이스 엔진 | HL7 v2와 FHIR 사이의 변환·라우팅 | `med.hl7`, `med.fhir`, 감독자 |
-| 의료기기 제어(장기 로드맵) | 주입 펌프·환자 모니터 제어 로직(IEC 62304 Class C). 툴체인이 자격을 갖추기 전까지는 설계 시연과 연구 대상으로만 둔다 | 단위·범위 타입, 계약, Class C 프로파일 |
+| Image viewer (long-term roadmap) | Desktop/web (wasm) 4-panel MPR/3D viewer | `med.render`, `med.image`, DICOMweb |
+| PACS gateway | Receive from modalities, archive, and register in FHIR | `med.pacs`, `med.fhir`, pipelines |
+| Interface engine | Transform and route between HL7 v2 and FHIR | `med.hl7`, `med.fhir`, supervisors |
+| Medical device control (long-term roadmap) | Infusion pump / patient monitor control logic (IEC 62304 Class C). Kept strictly as design demonstrations and research until the toolchain is qualified | Unit/range types, contracts, Class C profile |
 
-v1은 인터페이스 엔진과 PACS 게이트웨이(IEC 62304 Class A/B)를 처음 만들 수 있는 툴체인이다. 영상 뷰어와 의료기기 제어는 장기 로드맵의 과제다([08](08-roadmap.md) 8.12, 8.13).
+v1 is a toolchain targeting interface engines and PACS gateways (IEC 62304 Class A/B) first. Image viewers and medical device control are long-term roadmap items ([08](08-roadmap.md) 8.12, 8.13).
 
-## 1.7 하지 않는 것(비목표)
+## 1.7 Non-Goals
 
-- **GC 언어가 아니다.** RAII로 결정적으로 해제하므로 렌더링 프레임이나 기기 제어 주기에 GC 정지가 끼어들지 않는다. 다만 큰 자료 구조를 한꺼번에 해제하거나 할당자가 지연되는 일은 생길 수 있다. [CL-34]
-- **동적 타입 스크립트 언어가 아니다.** 인터프리터는 정적 검사를 모두 통과한 프로그램만 실행한다. [CL-62]
-- **C++ 소스 호환을 목표로 하지 않는다.** 상호운용은 C ABI부터 제공한다. C++ 헤더 수준의 상호운용은 Carbon·Swift의 노선이지만, 그 자체로 큰 난제여서 장기 로드맵의 과제로 둔다([08](08-roadmap.md) 8.13).
-- **런타임 `eval`과 동적 코드 로딩이 없다.** 컴파일 산출물의 공격면을 줄이기 위해서다. [CL-20]
-- **언어가 인허가를 대신하지는 않는다.** 산출물 작성을 자동화하고 일관되게 만들 뿐이다.
+- **Not a garbage-collected language.** Deterministic RAII deallocation prevents GC pauses from interrupting rendering frames or device control loops, though bulk deallocation of large data structures or allocator latency can still occur. [CL-34]
+- **Not a dynamically typed scripting language.** The interpreter executes only programs that have passed all static checks. [CL-62]
+- **Not aiming for C++ source compatibility.** Interoperability starts with the C ABI. C++ header-level interoperability follows the Carbon/Swift path, which is a major challenge in its own right and is deferred to the long-term roadmap ([08](08-roadmap.md) 8.13).
+- **No runtime `eval` or dynamic code loading.** This minimizes the attack surface of compiled artifacts. [CL-20]
+- **The language does not replace regulatory approval.** It only automates artifact generation and makes it consistent.
+
+---
+> **Language**: **English** | [한국어](01-concept.ko.md)

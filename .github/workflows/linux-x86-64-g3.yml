@@ -11,10 +11,10 @@ jobs:
   linux-x86-64-g3-a01:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Install Rust toolchain for M2 reference (#21)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Build Salus prototype
         run: make -C compiler/prototype -j$(nproc) CXX=clang++
@@ -52,7 +52,7 @@ jobs:
 
       - name: Upload G3 Linux x86-64 evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: g3-linux-x86-64-evidence
           path: artifacts/g3-linux-x86-64/

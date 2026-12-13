@@ -1576,7 +1576,7 @@ fn builtin() -> Result<void> { let _ = u8::try_from(256)?; }
             with self.subTest(args=args):
                 refused = invoke("run", *args, self.source)
                 self.assertEqual((refused.returncode, refused.stdout), (2, b""))
-                self.assertTrue(refused.stderr.startswith(f"salus: {problem}\nusage: salus check ".encode()), refused.stderr)
+                self.assertTrue(refused.stderr.startswith(f"salus: {problem}\nusage: salus ".encode()), refused.stderr)
         for command in ("debug", "build", "emit-llvm"):
             refused = invoke(command, "--debug-sources", "1", self.source)
             self.assertTrue(refused.stderr.startswith(b"salus: unknown, incomplete or repeated option '--debug-sources'\n"))
@@ -1587,7 +1587,7 @@ fn builtin() -> Result<void> { let _ = u8::try_from(256)?; }
                                   "--fingerprint", str(self.source)], capture_output=True, timeout=10)
             self.assertEqual((old.returncode, old.stdout), (2, b""))
             self.assertTrue(old.stderr.startswith(
-                b"salus: unknown, incomplete or repeated option '--debug-sources'\nusage: salus check "))
+                b"salus: unknown, incomplete or repeated option '--debug-sources'\nusage: salus "))
 
     # ----- 로컬 모듈을 연결한 프로그램의 디버거 -----------------------------------------------------
     # review/g2-coverage/linked의 ward/left.sal과 ward/right.sal은 5행 5열에 같은 지역 이름 n을 가진 같은 문장이 있다.
@@ -2289,7 +2289,7 @@ int main() {
                    "    let m: f64[mg] = 1.0[mg];\n    let b: bool = true;\n}\n")
         self.assertEqual(invoke("check", self.source).returncode, 0)
         for body, column, text in [
-            ("let x: u64 = 1;", 12, "unsupported type 'u64'"),
+            ("let x: u128 = 1;", 12, "unsupported type 'u128'"),
             ("let x: self::Data = 1;", 12, "unsupported type 'self'"),
             ("let x: Phi::Data = 1;", 15, "expected '<' after Phi"),
             ("let x: i32::Data::More = 1;", 21, "a type path is written Type or module::Type"),
@@ -8088,9 +8088,7 @@ fn boxed(input: i32) -> [i32; 1] { [input] }
             ("let _ = 1 |> boxed(0)[0];", "E_SYNTAX", "must end with a call"),
             ("let _ = 1 |> result()?;", "E_SYNTAX", "must end with a call"),
             ("let _ = 1 |> value() + 2;", "E_SYNTAX", "found '+'"),
-            ("let _ = 1 | > value();", "E_SYNTAX", "found '|'"),
-            ("let _ = 1 | 2;", "E_SYNTAX", "found '|'"),
-            ("var n: i32 = 0; n |= 1;", "E_SYNTAX", "found '|'"),
+            ("let _ = 1 | > value();", "E_SYNTAX", "found '>'"),
             ("let _ = 1 |> value(input: 2);", "E_TYPE", "more than once"),
             ("let _ = true |> value();", "E_TYPE", "expects i32"),
             ("let r = Receiver {}; let x = Item {}; x |> r.take(); x |> r.take();", "E_MOVE", "moved value"),
@@ -14708,7 +14706,7 @@ fn main() { io::println(f(7)); }''', "3\n")
             ("true || 7", "E_TYPE"), ("1 && false", "E_TYPE"), ("false && missing", "E_NAME"),
             ('true || Phi::new("PRIVATE-SENTINEL")', "E_PHI"), ("false && 1[mg] < 2[s]", "E_UNIT"),
             ("false && 1 < 2 < 3", "E_SYNTAX"), ("true | | false", "E_SYNTAX"),
-            ("false & & true", "E_SYNTAX"), ("true &&", "E_SYNTAX"),
+            ("false & & true", "E_TYPE"), ("true &&", "E_SYNTAX"),
         ]:
             with self.subTest(expression=expression):
                 self.reject(program('io::println("early");\n' + expression + ";"), code, 4)
@@ -15372,7 +15370,7 @@ fn main() {{
         for body, code, detail in (
                 ("let a = 7.5; io::println(a % 2.0);", "E_TYPE", "got f64 and f64"),
                 ("let a: f32 = 7.0; io::println(a % a);", "E_TYPE", "got f32 and f32"),
-                ("let a: i64 = 7; io::println(a % a);", "E_TYPE", "got i64 and i64"),
+                ("let a: u8 = 7; io::println(a % a);", "E_TYPE", "got u8 and u8"),
                 ("let a = 7.0[mg]; io::println(a % 2.0[mg]);", "E_TYPE", "got f64[mg] and f64[mg]"),
                 ("let a: i32[mg] = 7[mg]; io::println(a % 2[mg]);", "E_UNIT", "not `%`"),
                 ("var a = 7.5; a %= 2.0;", "E_TYPE", "remainder is defined only for i32")):
@@ -15431,7 +15429,6 @@ fn main() {{
                 ("var v = Vec::<Tok>::new(); let t = v[0];", "E_MOVE", "out of an indexed Vec"),
                 ("var v = Vec::<Tok>::new(); take(v[0]);", "E_MOVE", "out of an indexed Vec"),
                 ("var v = Vec::<String>::new(); let s = v[0];", "E_MOVE", "out of an indexed Vec"),
-                ("var v = Vec::<i32>::new(); v[0] = 3;", "E_TYPE", "named local"),
                 ("var v = Vec::<i32>::new(); let i = 0; io::println(v[i]);", "E_TYPE", "Vec index expects i32"),
                 ("var v = Vec::<Tok>::new(); io::println(v[{ v.push(Tok { v: 1 }); 0 }].v);", "E_MOVE",
                  "while evaluating an index"),

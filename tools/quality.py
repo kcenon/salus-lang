@@ -45,10 +45,45 @@ COMMAND_TIMEOUT = 600
 VERIFY_TIMEOUT = 4 * 3600
 
 ANOMALY_HEADER = ["ID", "대상과 확인된 영향", "심각도", "상태와 근거"]
+ANOMALY_HEADERS = (
+    ANOMALY_HEADER,
+    ["ID", "Target and Confirmed Impact", "Severity", "Status and Evidence"],
+)
 ANOMALY_STATES = ("수정 확인 대기", "열림", "종결", "환경 제한")  # 긴 것부터 맞춘다
+ANOMALY_STATE_ALIASES = {
+    "수정 확인 대기": "수정 확인 대기",
+    "열림": "열림",
+    "종결": "종결",
+    "환경 제한": "환경 제한",
+    "Pending fix verification": "수정 확인 대기",
+    "Open": "열림",
+    "Closed": "종결",
+    "Environment limit": "환경 제한",
+}
 UNRESOLVED = ("열림", "수정 확인 대기")
 SEVERITIES = ("치명", "높음", "중간", "낮음", "미분류")
+SEVERITY_ALIASES = {
+    "치명": "치명",
+    "높음": "높음",
+    "중간": "중간",
+    "낮음": "낮음",
+    "미분류": "미분류",
+    "Critical": "치명",
+    "High": "높음",
+    "Medium": "중간",
+    "Low": "낮음",
+    "Unclassified": "미분류",
+}
 CLAIM_STATES = ("설계만", "시험함", "증거 있음")
+CLAIM_STATE_ALIASES = {
+    "설계만": "설계만",
+    "시험함": "시험함",
+    "증거 있음": "증거 있음",
+    "Design only": "설계만",
+    "Tested": "시험함",
+    "Evidenced": "증거 있음",
+    "With evidence": "증거 있음",
+}
 SANITIZER_FINDING = re.compile(r"ERROR: (?:Address|Leak|Memory|Thread)Sanitizer|runtime error:")
 
 STATE_LABEL = {"measured": "측정", "stale": "낡음", "not_measured": "측정 없음"}
@@ -151,7 +186,7 @@ def parse_anomalies(text, path=ANOMALIES):
     """이상 목록 표의 행을 읽는다. 표가 없거나 형식이 어긋나면 일부만 세지 않고 QualityError다."""
     lines = text.split("\n")
     heads = [i for i, line in enumerate(lines)
-             if line.lstrip().startswith("|") and claim_registry.split_row(line) == ANOMALY_HEADER]
+             if line.lstrip().startswith("|") and claim_registry.split_row(line) in ANOMALY_HEADERS]
     if len(heads) != 1:
         raise QualityError(f"{path}: 머리 줄 `| {' | '.join(ANOMALY_HEADER)} |`인 표가 {len(heads)}개다(하나여야 한다)")
     start = heads[0]
@@ -169,8 +204,8 @@ def parse_anomalies(text, path=ANOMALIES):
         if ident in seen:
             raise QualityError(f"{path}:{no}: 이상 ID {ident}가 두 번 있다")
         seen.add(ident)
-        severity = next((word for word in SEVERITIES if severity_cell.startswith(word)), None)
-        state = next((word for word in ANOMALY_STATES
+        severity = next((canon for word, canon in SEVERITY_ALIASES.items() if severity_cell.startswith(word)), None)
+        state = next((canon for word, canon in ANOMALY_STATE_ALIASES.items()
                       if state_cell.startswith(word) and re.match(r"(?:$|[.,(\s])", state_cell[len(word):])), None)
         if severity is None:
             raise QualityError(f"{path}:{no}: {ident}의 심각도는 {'·'.join(SEVERITIES)} 가운데 하나로 시작해야 한다")
@@ -219,7 +254,7 @@ def parse_claims(text, path=CLAIMS):
     out = []
     for row in rows:
         cell = row["cells"][6]
-        state = next((word for word in CLAIM_STATES if cell.startswith(word)
+        state = next((canon for word, canon in CLAIM_STATE_ALIASES.items() if cell.startswith(word)
                       and re.match(r"(?:$|[(\s])", cell[len(word):])), None)
         if state is None:
             raise QualityError(f"{path}:{row['line']}: {row['id']}의 상태 {cell[:20]!r}는 {'·'.join(CLAIM_STATES)} 가운데 하나로 "
@@ -917,6 +952,10 @@ def main(argv=None):
     ap.add_argument("--no-commands", action="store_true",
                     help="doccheck, 수용 시나리오, 시험 파일 등록 검사를 실행하지 않는다(그 지표는 측정 없음)")
     ap.add_argument("--date", type=date.fromisoformat, help="측정일(기본 오늘). 이상 나이의 기준이다")
+    ap.add_argument("--gate", action="store_true",
+                    help="품질 게이트를 적용한다. 실패(fail/error) 상태 지표가 있으면 종료 코드 1을 반환한다")
+    ap.add_argument("--format", choices=["text", "json"], default="text",
+                    help="출력 형식 선택 (text 또는 json)")
     ap.add_argument("--save-baseline", action="store_true",
                     help=f"{BASELINE_DIR}/quality-<HEAD 7자리>.json·.md로 저장한다. 깨끗한 작업 트리이고 HEAD의 verify "
                          "결과에 실패·오류가 없고 단계 목록이 verify.py의 단계 정의와 맞으며 빠진 단계마다 사유가 "
@@ -943,7 +982,7 @@ def main(argv=None):
         if problems:
             print("오류: 기준선으로 저장하지 않았다: " + "; ".join(problems), file=sys.stderr)
             return 2
-    if args.json == "-":
+    if args.json == "-" or args.format == "json":
         sys.stdout.write(text)
     else:
         sys.stdout.write(markdown)
@@ -955,6 +994,15 @@ def main(argv=None):
         targets[0].write_text(text, encoding="utf-8")
         targets[1].write_text(markdown, encoding="utf-8")
         print(f"기준선을 저장했다: {', '.join(t.relative_to(ROOT).as_posix() for t in targets)}", file=sys.stderr)
+    if args.gate:
+        failing = []
+        for m in result.get("metrics", []):
+            st = str(m.get("status", "")).lower()
+            if st in ("fail", "error", "red"):
+                failing.append(f"{m.get('id', '?')}: {st}")
+        if failing:
+            print("QUALITY GATE FAILED: " + ", ".join(failing), file=sys.stderr)
+            return 1
     return 0
 
 

@@ -1,6 +1,7 @@
 #include "modules.hpp"
 
 #include "cli_file.hpp"
+#include "project.hpp"
 #include "recording.hpp"
 #include "replay_fingerprint.hpp"
 
@@ -14,10 +15,24 @@
 #include <string_view>
 #include <utility>
 
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <unistd.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace salus::modules {
 namespace {
 
 namespace fs = std::filesystem;
+
+fs::path& compiler_binary_dir() {
+    static fs::path dir;
+    return dir;
+}
 
 constexpr std::size_t kMaxModules = max_files;
 constexpr std::uint32_t pending_geometry = std::numeric_limits<std::uint32_t>::max();
@@ -159,22 +174,93 @@ private:
         if (!name.starts_with("salus.")) return std::nullopt;
         const fs::path rel = relative_file(name);
         if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
-            const fs::path candidate = fs::path(env_dir) / rel;
+            std::string raw(env_dir);
+            while (raw.size() > 1 && (raw.back() == '/' || raw.back() == '\\')) raw.pop_back();
+            const fs::path base = fs::path(raw).lexically_normal();
             std::error_code ec;
-            if (fs::is_regular_file(candidate, ec)) return candidate;
+            const fs::path direct = base / rel;
+            if (fs::is_regular_file(direct, ec)) return direct;
+            const fs::path nested = base / "stdlib" / rel;
+            if (fs::is_regular_file(nested, ec)) return nested;
         }
         std::vector<fs::path> starts;
-        if (root) starts.push_back(*root);
+        if (!compiler_binary_dir().empty()) starts.push_back(compiler_binary_dir());
         std::error_code ec;
+        if (root) starts.push_back(*root);
         starts.push_back(fs::current_path(ec));
         for (const fs::path& start : starts) {
             if (start.empty()) continue;
             fs::path cur = start;
             for (int depth = 0; depth < 8; ++depth) {
+                const fs::path installed = cur / "share" / "salus" / "stdlib" / rel;
+                if (fs::is_regular_file(installed, ec)) return installed;
                 const fs::path candidate = cur / "stdlib" / rel;
                 if (fs::is_regular_file(candidate, ec)) return candidate;
                 if (!cur.has_parent_path() || cur.parent_path() == cur) break;
                 cur = cur.parent_path();
+            }
+        }
+        return std::nullopt;
+    }
+
+    static std::optional<fs::path> resolve_locked_package(const std::string& name, const fs::path& root) {
+        std::error_code ec;
+        std::vector<fs::path> queue{root / "salus.lock"};
+        if (root.has_parent_path() && root.parent_path() != root) {
+            queue.push_back(root.parent_path() / "salus.lock");
+        }
+        std::set<std::string> visited;
+        for (std::size_t qidx = 0; qidx < queue.size(); ++qidx) {
+            const fs::path lock_path = queue[qidx];
+            if (!fs::is_regular_file(lock_path, ec) || ec) continue;
+            const fs::path canon = fs::weakly_canonical(lock_path, ec);
+            const std::string key = ec ? lock_path.string() : canon.string();
+            if (!visited.insert(key).second) continue;
+
+            const auto is_safe_pkg_path = [](const fs::path& base, const fs::path& raw_target) -> bool {
+                std::error_code lec;
+                if (fs::is_symlink(raw_target, lec) || lec) return false;
+                for (const auto& part : raw_target) {
+                    if (part == ".git") return false;
+                }
+                if (!base.empty()) {
+                    const fs::path rel = raw_target.lexically_relative(base);
+                    if (rel.empty() || rel.native().rfind("..", 0) == 0 || rel.is_absolute()) return false;
+                    fs::path walk = base;
+                    for (const auto& part : rel) {
+                        if (part == ".git") return false;
+                        walk /= part;
+                        if (fs::is_symlink(walk, lec) || lec) return false;
+                    }
+                }
+                return true;
+            };
+            const auto packages = project::verify_lockfile(lock_path.string());
+            for (const auto& pkg : packages) {
+                if (pkg.name == "salus" || pkg.name.starts_with("salus.")) continue;
+                if (pkg.name == name) {
+                    const fs::path target(pkg.resolved_path);
+                    if (is_safe_pkg_path({}, target) && fs::is_regular_file(target, ec) && !ec) return target;
+                }
+                if (name.size() > pkg.name.size() && name.starts_with(pkg.name) && name[pkg.name.size()] == '.') {
+                    const std::string sub = name.substr(pkg.name.size() + 1);
+                    const fs::path base = fs::weakly_canonical(fs::path(pkg.resolved_path).parent_path(), ec);
+                    const fs::path raw_candidate = base / relative_file(sub);
+                    const fs::path candidate = fs::weakly_canonical(raw_candidate, ec);
+                    const auto rel = candidate.lexically_relative(base);
+                    const bool confined = !ec && !rel.empty() && rel.native().rfind("..", 0) != 0 && !rel.is_absolute();
+                    if (confined && is_safe_pkg_path(base, raw_candidate) &&
+                        fs::is_regular_file(candidate, ec) && !ec) return candidate;
+                }
+                const fs::path dep_dir = fs::path(pkg.resolved_path).parent_path();
+                if (!dep_dir.empty()) {
+                    const fs::path child_lock = dep_dir / "salus.lock";
+                    if (fs::is_regular_file(child_lock, ec) && !ec) queue.push_back(child_lock);
+                    if (dep_dir.has_parent_path() && dep_dir.parent_path() != dep_dir) {
+                        const fs::path parent_lock = dep_dir.parent_path() / "salus.lock";
+                        if (fs::is_regular_file(parent_lock, ec) && !ec) queue.push_back(parent_lock);
+                    }
+                }
             }
         }
         return std::nullopt;
@@ -254,7 +340,7 @@ private:
 
     static bool reserved_selection(std::string_view name) {
         if (is_builtin_namespace(name) || is_live_handle_name(name)) return true;
-        for (const std::string_view reserved : {"void", "i32", "i64", "u8", "u16", "u32", "f64", "f32", "bool", "str",
+        for (const std::string_view reserved : {"void", "i32", "i64", "u8", "u16", "u32", "u64", "f64", "f32", "bool", "str",
                                                "String", "PatientId", "assert"})
             if (name == reserved) return true;
         return false;
@@ -309,7 +395,7 @@ private:
     bool has_module(const std::string& name) const {
         if (name.empty()) return false;
         if (name == standard_geometry_module || is_provided(name) || by_name_.contains(name)) return true;
-        return !is_library_import(name) && root_ && probe_(name, (*root_ / relative_file(name)).string(), false).present;
+        return !is_library_import(name) && root_ && probe_(name, source_path(name), false).present;
     }
 
     bool has_public_item(const std::string& parent, const std::string& name) const {
@@ -357,9 +443,15 @@ private:
         if (is_prelude(name)) return prelude_->path;
         if (const auto* fixture = doc_module(name)) return fixture->path;
         std::error_code ec;
+        if (!doc_omissions_ && (name == "salus" || name.starts_with("salus."))) {
+            if (const auto std_file = resolve_stdlib_file(name, root_)) return std_file->string();
+        }
         if (root_) {
             const fs::path local = *root_ / relative_file(name);
             if (fs::is_regular_file(local, ec)) return local.string();
+            if (!doc_omissions_) {
+                if (const auto locked = resolve_locked_package(name, *root_)) return locked->string();
+            }
         }
         if (!doc_omissions_) {
             if (const auto std_file = resolve_stdlib_file(name, root_)) return std_file->string();
@@ -600,6 +692,70 @@ std::string digest(const std::vector<File>& files) {
 
 const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, const std::string& fallback) {
     return d.pos.file < files.size() ? files[d.pos.file].path : fallback;
+}
+
+std::filesystem::path resolve_self_executable(const std::filesystem::path& compiler_binary) {
+    std::error_code ec;
+    fs::path self_path;
+#if defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            self_path = fs::path(buf.c_str());
+        }
+    }
+#elif defined(_WIN32)
+    std::wstring buf(32768, L'\0');
+    const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (len > 0 && len < buf.size()) {
+        buf.resize(len);
+        self_path = fs::path(buf);
+    }
+#else
+    const fs::path proc_exe = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec && !proc_exe.empty()) self_path = proc_exe;
+    ec.clear();
+#endif
+    if (self_path.empty()) {
+        self_path = compiler_binary;
+        if (!compiler_binary.has_parent_path()) {
+            if (const char* path_env = std::getenv("PATH"); path_env && *path_env) {
+                const std::string paths(path_env);
+#ifdef _WIN32
+                constexpr char sep = ';';
+#else
+                constexpr char sep = ':';
+#endif
+                for (std::size_t start = 0; start <= paths.size();) {
+                    const auto end = paths.find(sep, start);
+                    const fs::path cand = fs::path(paths.substr(start, end - start)) / compiler_binary;
+#ifdef _WIN32
+                    const bool executable = fs::is_regular_file(cand, ec) && !ec;
+#else
+                    const bool executable = fs::is_regular_file(cand, ec) && !ec && ::access(cand.c_str(), X_OK) == 0;
+#endif
+                    if (executable) {
+                        self_path = cand;
+                        break;
+                    }
+                    ec.clear();
+                    if (end == std::string::npos) break;
+                    start = end + 1;
+                }
+            }
+        }
+    }
+    const fs::path resolved = fs::weakly_canonical(self_path, ec);
+    return (!ec && !resolved.empty()) ? resolved : self_path;
+}
+
+void set_compiler_path(const std::filesystem::path& compiler_binary) {
+    const fs::path resolved = resolve_self_executable(compiler_binary);
+    if (resolved.has_parent_path()) {
+        compiler_binary_dir() = resolved.parent_path();
+    }
 }
 
 } // namespace salus::modules

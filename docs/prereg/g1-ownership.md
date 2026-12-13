@@ -1,25 +1,27 @@
-# 정식 G1 소유권 과제 후보
+# Formal G1 Ownership Task Candidates
 
-A4와 B4는 AI가 작성하고 실제 처리계로 검사한 정식 G1 검토용 초안이다. 이 후보를 수행한 실제 참가자는 0명이다. 2026-12-06 결정으로 참가자 실험은 G1의 조건이 아니다([결정 기록 #19](../08-roadmap.md#815-결정-기록)). [검토자용 사례 파일](../../review/g1-ownership/candidates.json)에 두 언어의 시작 코드, 예시 정답과 오수정, 공개·비공개 진입점과 기대 출력을 둔다. 기존 6개 파일럿 과제와 참가자 배정에는 포함되지 않는다. 참가자에게는 시작 코드와 공개 과제만 제공하고, 정답과 비공개 검사 입력이 담긴 검토자 파일은 배포하지 않는다.
+> **Language**: **English** | [한국어](g1-ownership.ko.md)
 
-| 후보 | 결함과 작업 | 공개 입력을 통과하는 오수정과 비공개 판별 |
+A4 and B4 are formal G1 review drafts authored by AI and verified against the actual compilers. Zero live participants have performed these candidates. By the 2026-12-06 decision, participant experiments are not a condition for G1 ([Decision Record #19](../08-roadmap.md#815-decision-log)). The [reviewer case file](../../review/g1-ownership/candidates.json) holds starter code, reference solutions, plausible-but-wrong fixes, public/private entry points, and expected outputs for both languages. These are not included in the existing 6 pilot tasks or participant assignments. Participants receive only the starter code and public task; the reviewer file containing reference solutions and private grading inputs is not distributed.
+
+| Candidate | Defect and Task | Wrong Fix Passing Public Input and Private Discrimination |
 |---|---|---|
-| A4 검체 대기열 | 검체를 `enqueue`의 인수로 이동한 뒤 옛 `pending`에서 번호를 읽는다. 등록 호출의 이벤트 뒤에 등록된 검체의 라벨과 실제 배정 레인 번호를 출력한다. | 배정 번호 대신 요청 번호를 출력한다. 공개 입력은 두 번호가 모두 2다. 비공개 입력은 2→5, 4→1, 3→3을 대조한다. |
-| B4 장비 상태 수집 경로 | 선택한 `selected`를 값을 반환하지 않는 `start`로 넘긴 뒤 포트 필드를 다시 읽는다. 경로 이름을 먼저, 실제 선택한 경로의 포트 번호를 다음에 출력한다. | 소비 전에 기본 포트를 저장해 항상 출력한다. 공개 입력은 기본 경로를 선택한다. 비공개 입력은 서로 다른 포트 번호로 예비·기본·예비 경로를 대조한다. |
+| A4 Specimen Queue | Moves the specimen as an argument to `enqueue`, then reads a number from the old `pending`. Print the registered specimen's label and actual assigned lane number after the registration call's event. | Prints the requested number instead of the assigned number. In the public input both numbers are 2. Private inputs cross-check 2→5, 4→1, and 3→3. |
+| B4 Device Telemetry Route | Passes `selected` into `start`, which returns nothing, then reads the port field again. Print the route name first, followed by the port number of the actually selected route. | Saves the primary port before consumption and always prints it. The public input selects the primary route. Private inputs cross-check backup, primary, and backup routes with distinct port numbers. |
 
-A4의 예시 정답은 함수가 반환한 새 소유자의 필드를 읽는다. B4는 소유자가 반환되지 않으므로 선택된 경로의 복사형 `i32` 포트만 소비 전에 읽어 두고 출력 순서를 지킨다. 두 과제 모두 Salus의 명목 구조체와 Rust의 `String` 필드를 가진 구조체를 사용한다. 예시 정답은 복제를 추가하지 않는다. A4에는 반환값과 등록 이벤트가 있고 B4에는 경로 선택 분기와 소비 전후의 실행 순서가 있어, 진단 단서와 수정 부담은 사람 예비 시험에서 판단한다.
+A4's reference solution reads the field from the new owner returned by the function. Because B4 does not return the owner, it reads only the `Copy` `i32` port of the selected route before consumption while preserving output order. Both tasks use nominal structs in Salus and structs with a `String` field in Rust; the reference solutions do not add cloning. A4 involves a return value and a registration event, while B4 involves route-selection branching and pre/post-consumption execution order; diagnostic clues and revision effort would be assessed in human pre-testing.
 
-macOS arm64에서 Salus 소스 기준 `28d97df`와 rustc 1.90.0으로 확인했다. 공개·비공개에서 시작 코드는 같은 이동 오류를 냈고, 예시 정답은 두 단계 모두 통과했다. 오수정은 모두 컴파일·실행에 성공했으며 공개 출력은 일치하고 비공개 출력은 어긋났다.
+Verified on macOS arm64 using Salus at source revision `28d97df` and `rustc 1.90.0`. Across both public and private cases, the starter code produced the same move errors and the reference solutions passed both stages. All wrong fixes compiled and ran cleanly, matching public outputs and diverging on private outputs.
 
-| 후보 | Salus 시작 진단 | Rust 시작 진단 |
+| Candidate | Salus Starter Diagnostic | Rust Starter Diagnostic |
 |---|---|---|
 | A4 | 14:17 `E_MOVE`, use of moved value 'pending' | 15:20 `E0382`, borrow of moved value: `pending` |
 | B4 | 14:17 `E_MOVE`, use of moved value 'selected' | 15:20 `E0382`, borrow of moved value: `selected` |
 
-저장소 루트에서 Python 3.9 이상, C++20 빌드 도구, Cargo와 rustc를 사용할 수 있게 한 뒤 실행한다. 검사기는 기존 평가기를 써서 실제 처리계를 호출하고 표준 오류가 빈 상태에서 줄바꿈까지 기대 출력과 대조한다. 참가자 세션이나 기록을 생성하지 않는다. 출력 대조로는 `enqueue`의 등록 이벤트와 `start`의 출력 순서를 확인한다. 호출을 우회해 같은 출력을 만드는 수정의 허용 범위는 사람 검토에서 다룬다. [검토자용 검사기](../../review/g1-ownership/check.py)
+Run from the repository root with Python 3.9+, a C++20 build toolchain, Cargo, and `rustc` available. The checker invokes the actual compilers via the existing evaluator and compares stdout (down to trailing newlines) against expected outputs with empty stderr. It creates no participant sessions or logs. Output comparison checks `enqueue`'s registration event and `start`'s output order; acceptability of edits that bypass the call to produce the same output is handled during human review. [Reviewer checker](../../review/g1-ownership/check.py)
 
 ```sh
 python3 -IB review/g1-ownership/check.py
 ```
 
-`kcenon`이 정식 두 묶음을 준비하고 준비 코드와 Rust 풀이의 관용성, 과제 난이도·진단 단서·배정 순서와 동일 작성자의 편향을 별도 Sol 사전 검토 및 실제 참가자 파일럿으로 확인한다. 과제 적절성 판단과 채택 결정은 아직 기록되지 않았다. [G0 결정 기록](g0-review.md#채택한-사전-등록-정책과-후속-동결) · [G1 사전 등록 규칙](../08-roadmap.md#88-대안-검토-꼭-새-언어여야-하나)
+`kcenon` will prepare the two formal sets and verify the idiomaticity of the starter code and Rust solutions, task difficulty, diagnostic clues, assignment order, and single-author bias via a separate Sol pre-review and a live participant pilot. Task suitability judgment and adoption decision have not yet been recorded. [G0 Decision Record](g0-review.md#adopted-preregistration-policies-and-subsequent-freezes) · [G1 Pre-Registration Rules](../08-roadmap.md#88-alternative-review-must-it-be-a-new-language)

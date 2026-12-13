@@ -1,0 +1,16 @@
+{
+  "schema": "salus.claim.evidence.v1",
+  "claim_id": "CL-07",
+  "status": "evidenced",
+  "scope": "prototype-verified",
+  "ci_workflows": [
+    "prototype-tsan.yml",
+    "kcenon-tsan.yml"
+  ],
+  "verification_tests": [
+    "tests/claims/CL-07",
+    "tests/stress/cpu_job_pool_stress.cpp"
+  ],
+  "verified_at": "2026-12-13",
+  "approved_by": "kcenon"
+}

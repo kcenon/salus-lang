@@ -1,4 +1,5 @@
 #include "../../runtime/abi/salus_rt_pool.h"
+#include "../../runtime/adapters/kcenon_handle_registry.hpp"
 #include "cpu_job_pool.hpp"
 
 #include <atomic>
@@ -25,7 +26,7 @@ struct PoolSlot {
 
 struct PoolRegistry {
     std::mutex mu;
-    std::vector<std::shared_ptr<PoolSlot>> slots{kMaxPools};
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<PoolSlot>, kMaxPools> table;
 };
 
 PoolRegistry& registry() noexcept {
@@ -34,10 +35,9 @@ PoolRegistry& registry() noexcept {
 }
 
 std::shared_ptr<PoolSlot> lookup_slot(int32_t handle) noexcept {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxPools) return nullptr;
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.slots[static_cast<std::size_t>(handle - 1)];
+    return reg.table.get_locked(handle);
 }
 
 bool valid_priority(int32_t priority) noexcept {
@@ -77,13 +77,19 @@ int32_t compute_mix_i32(int32_t payload, int32_t work_iters) noexcept {
 
 } // namespace
 
+#if defined(__clang__) || defined(__GNUC__)
+#define SALUS_RT_WEAK __attribute__((weak))
+#else
+#define SALUS_RT_WEAK
+#endif
+
 extern "C" {
 
-const char* salus_rt_pool_backend_name(void) {
+SALUS_RT_WEAK const char* salus_rt_pool_backend_name(void) {
     return "standalone";
 }
 
-int32_t salus_rt_pool_create(int32_t workers) {
+SALUS_RT_WEAK int32_t salus_rt_pool_create(int32_t workers) {
     if (workers < 1 || workers > static_cast<int32_t>(salus::coop::CpuJobPool::max_workers)) {
         return SALUS_RT_ERR_INVALID;
     }
@@ -93,13 +99,7 @@ int32_t salus_rt_pool_create(int32_t workers) {
         slot->pool = std::make_unique<salus::coop::CpuJobPool>(count, make_default_priorities(count));
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        for (std::size_t i = 0; i < reg.slots.size(); ++i) {
-            if (!reg.slots[i]) {
-                reg.slots[i] = std::move(slot);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_RT_ERR_FULL;
+        return reg.table.alloc_locked(std::move(slot), SALUS_RT_ERR_FULL);
     } catch (const std::invalid_argument&) {
         return SALUS_RT_ERR_INVALID;
     } catch (const std::length_error&) {
@@ -109,7 +109,7 @@ int32_t salus_rt_pool_create(int32_t workers) {
     }
 }
 
-int32_t salus_rt_pool_submit(
+SALUS_RT_WEAK int32_t salus_rt_pool_submit(
     int32_t handle,
     int32_t priority,
     salus_rt_pool_fn fn,
@@ -152,7 +152,7 @@ int32_t salus_rt_pool_submit(
     }
 }
 
-int32_t salus_rt_pool_wait(int32_t handle, int64_t job_id, int32_t* out_result) {
+SALUS_RT_WEAK int32_t salus_rt_pool_wait(int32_t handle, int64_t job_id, int32_t* out_result) {
     if (!out_result || job_id <= 0) return SALUS_RT_ERR_INVALID;
     auto slot = lookup_slot(handle);
     if (!slot) return SALUS_RT_ERR_NOT_FOUND;
@@ -173,7 +173,7 @@ int32_t salus_rt_pool_wait(int32_t handle, int64_t job_id, int32_t* out_result) 
     }
 }
 
-int32_t salus_rt_pool_run_i32(
+SALUS_RT_WEAK int32_t salus_rt_pool_run_i32(
     int32_t handle,
     int32_t priority,
     int32_t payload,
@@ -185,54 +185,52 @@ int32_t salus_rt_pool_run_i32(
         int32_t payload;
         int32_t work_iters;
     };
-    ComputeArgs args{payload, work_iters};
+    auto* args = new ComputeArgs{payload, work_iters};
     int64_t job_id = 0;
     const int32_t submit_rc = salus_rt_pool_submit(
         handle,
         priority,
         [](void* raw) -> int32_t {
-            const auto* a = static_cast<const ComputeArgs*>(raw);
+            std::unique_ptr<ComputeArgs> a(static_cast<ComputeArgs*>(raw));
             return compute_mix_i32(a->payload, a->work_iters);
         },
-        &args,
+        args,
         &job_id);
-    if (submit_rc != SALUS_RT_OK) return submit_rc;
+    if (submit_rc != SALUS_RT_OK) {
+        delete args;
+        return submit_rc;
+    }
     int32_t result = 0;
     const int32_t wait_rc = salus_rt_pool_wait(handle, job_id, &result);
     if (wait_rc != SALUS_RT_OK) return wait_rc;
     return result;
 }
 
-int32_t salus_rt_pool_cancel_pending(int32_t handle) {
+SALUS_RT_WEAK int32_t salus_rt_pool_cancel_pending(int32_t handle) {
     auto slot = lookup_slot(handle);
     if (!slot || !slot->pool) return SALUS_RT_ERR_NOT_FOUND;
     slot->pool->cancel_pending();
     return SALUS_RT_OK;
 }
 
-int32_t salus_rt_pool_peak_active(int32_t handle) {
+SALUS_RT_WEAK int32_t salus_rt_pool_peak_active(int32_t handle) {
     auto slot = lookup_slot(handle);
     if (!slot || !slot->pool) return SALUS_RT_ERR_NOT_FOUND;
     return static_cast<int32_t>(slot->pool->peak_active());
 }
 
-int64_t salus_rt_pool_claims(int32_t handle) {
+SALUS_RT_WEAK int64_t salus_rt_pool_claims(int32_t handle) {
     auto slot = lookup_slot(handle);
     if (!slot || !slot->pool) return static_cast<int64_t>(SALUS_RT_ERR_NOT_FOUND);
     return static_cast<int64_t>(slot->pool->claims());
 }
 
-int32_t salus_rt_pool_destroy(int32_t handle) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxPools) {
-        return SALUS_RT_ERR_NOT_FOUND;
-    }
+SALUS_RT_WEAK int32_t salus_rt_pool_destroy(int32_t handle) {
     std::shared_ptr<PoolSlot> removed;
     {
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        const auto idx = static_cast<std::size_t>(handle - 1);
-        if (!reg.slots[idx]) return SALUS_RT_ERR_NOT_FOUND;
-        removed = std::move(reg.slots[idx]);
+        if (!reg.table.take_locked(handle, removed)) return SALUS_RT_ERR_NOT_FOUND;
     }
     if (removed && removed->pool) removed->pool->cancel_pending();
     return SALUS_RT_OK;

@@ -46,8 +46,9 @@ export fn main() -> i32 {
     let ah: i32 = audit::open(audit_path);
     if ah < 1 { return 11; }
 
-    // Channel separation (CL-10): opening operational log on active audit path must fail closed (-3).
+    // Channel separation (CL-10): opening operational log or duplicate audit handle on active audit path must fail closed (-3).
     if opslog::open(audit_path) != -3 { return 12; }
+    if audit::open(audit_path) != -3 { return 36; }
 
     let lh: i32 = opslog::open(log_path);
     if lh < 1 { return 13; }
@@ -56,10 +57,17 @@ export fn main() -> i32 {
     if audit::append(ah, "gateway-svc", "DICOM_STORE", "SOP/1.2.3", 1005) != 0 { return 15; }
     if audit::close(ah) != 0 { return 16; }
 
+    // H3 regression (#241): reopen existing audit log, append, and verify full chain across restart.
+    let ah2: i32 = audit::open(audit_path);
+    if ah2 < 1 { return 32; }
+    if audit::append(ah2, "gateway-svc", "DICOM_QUERY", "SOP/1.2.4", 1010) != 0 { return 33; }
+    if audit::close(ah2) != 0 { return 34; }
+
     if audit::verify_chain(audit_path) != 0 { return 17; }
 
-    // Operational logs: clean message + 3 sensitive patterns (PHI:, SSN, Bearer token) must be redacted.
+    // Operational logs: clean message + JSON-injection attempt + 3 sensitive patterns must be safely handled.
     if opslog::write(lh, opslog::level_info(), "gateway", "accepted request id=req-1") != 0 { return 18; }
+    if opslog::write(lh, opslog::level_info(), "gw\\"comp", "line1\\n\\"injected\\":true") != 0 { return 35; }
     if opslog::write(lh, opslog::level_warn(), "gateway", "PHI:HongGilDong") != 0 { return 19; }
     if opslog::write(lh, opslog::level_warn(), "gateway", "patient ssn=123-45-6789") != 0 { return 20; }
     if opslog::write(lh, opslog::level_error(), "auth", "header Bearer secret-jwt-xyz") != 0 { return 21; }
@@ -78,6 +86,7 @@ export fn main() -> i32 {
     if opslog::hist_count("mllp.ack.latency") != 3 { return 30; }
     if opslog::hist_max_ms("mllp.ack.latency") != 47 { return 31; }
 
+    io::println("SALUS_TEST_OK");
     return 0;
 }
 """
@@ -91,6 +100,7 @@ export fn main() -> i32 {
     let audit_path: str = env::arg(0);
     let rc: i32 = audit::verify_chain(audit_path);
     if rc == -4 {
+        io::println("SALUS_TEST_OK");
         return 0;
     }
     return 50;
@@ -130,9 +140,15 @@ class TestRtObservabilityAbi(unittest.TestCase):
             log_file = tmpdir / "ops.jsonl"
             run = subprocess.run([str(obs_bin), str(audit_file), str(log_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"obs run failed rc={run.returncode}: {run.stderr}")
+            self.assertIn("SALUS_TEST_OK", run.stdout, f"obs assertions failed:\n{run.stdout}\n{run.stderr}")
 
-            # Verify zero plaintext PHI/credentials in operational log file (CL-04).
+            # Verify zero plaintext PHI/credentials and valid JSON per line in operational log file (CL-04 / Q4).
+            import json as _json
             log_text = log_file.read_text(encoding="utf-8")
+            parsed_lines = [_json.loads(line) for line in log_text.splitlines() if line.strip()]
+            self.assertEqual(len(parsed_lines), 5)
+            self.assertEqual(parsed_lines[1]["component"], 'gw"comp')
+            self.assertIn('"injected":true', parsed_lines[1]["msg"])
             self.assertIn("accepted request id=req-1", log_text)
             self.assertNotIn("HongGilDong", log_text)
             self.assertNotIn("123-45-6789", log_text)
@@ -144,6 +160,7 @@ class TestRtObservabilityAbi(unittest.TestCase):
             audit_file.write_text(tampered, encoding="utf-8")
             ver = subprocess.run([str(ver_bin), str(audit_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(ver.returncode, 0, f"tamper detection failed rc={ver.returncode}: {ver.stderr}")
+            self.assertIn("SALUS_TEST_OK", ver.stdout, f"tamper assertions failed:\n{ver.stdout}\n{ver.stderr}")
 
     def test_kcenon_logger_monitoring_adapter_guarded_syntax(self):
         cxx = find_cxx()

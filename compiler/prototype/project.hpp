@@ -18,6 +18,8 @@ struct Manifest {
     std::string entry;
     std::string checks;
     std::optional<std::string> requirements;
+    std::optional<std::string> runtime_backend;
+    std::optional<std::string> kcenon_adapters;
 };
 
 struct LockedPackage {
@@ -25,7 +27,10 @@ struct LockedPackage {
     std::string path;
     std::string resolved_path;
     std::string digest;
+    std::string tree_digest;
     std::string signature;
+    std::string git_url;
+    std::string git_rev;
     std::set<std::string> capabilities;
     std::set<std::string> granted;
     int line = 1;
@@ -50,9 +55,21 @@ bool is_manifest(const std::string& path);
 // 프로젝트의 모든 소스(entry와 checks)가 로컬 import를 찾는 디렉터리다. entry 소스가 있는 디렉터리다.
 std::string module_root(const Manifest& manifest);
 
+struct LockedKcenonRepo {
+    std::string name;
+    std::string repo;
+    std::string ref;
+    std::string commit_sha;
+};
+
 // salus.lock의 해시·서명·권한(unsafe, ffi 등)을 검증하고 결정적 순서의 패키지 목록을 반환한다.
+std::string default_lock_key();
+std::string package_tree_digest(const std::string& pkg_name, const std::string& resolved_entry_path, const std::string& lock_dir);
 std::string package_signature(std::string_view key, std::string_view name, std::string_view digest);
+std::string package_entry_signature(std::string_view key, const LockedPackage& pkg);
 std::vector<LockedPackage> verify_lockfile(const std::string& lock_path,
-                                           std::string_view signing_key = "salus-default-lock-key");
+                                           std::string_view signing_key = "salus-default-lock-key",
+                                           bool verify_digests = true);
+std::vector<LockedKcenonRepo> read_kcenon_lock(const std::string& lock_path);
 
 } // namespace salus::project

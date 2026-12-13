@@ -1,27 +1,29 @@
-# 임상 용어 코드 검증 및 컨셉 다형성 평가기 (`med_coding`)
+# Clinical Terminology Code Validation and Concept-Polymorphic Evaluator (`med_coding`)
 
-외부 EMR/FHIR 메시지에서 유입된 LOINC·SNOMED CT·KCD-8·KCD-9 임상 용어 코드를 런타임에 검증하고, Salus의 `concept`·`impl` 제네릭 제약과 `#[derive(Clone)]`을 이용해 검사·진단·시술 항목을 동일한 인터페이스로 평가하는 다중 모듈 예제 프로젝트입니다.
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 시연하는 Salus 언어 기능
+A multi-module example project that validates LOINC, SNOMED CT, KCD-8, and KCD-9 clinical terminology codes received from external EMR/FHIR messages at runtime, and evaluates laboratory, diagnosis, and procedure records through a unified interface using Salus `concept`/`impl` generic constraints and `#[derive(Clone)]`.
 
-- **런타임 임상 용어 코드 검증 (`loinc::parse`, `snomed::parse`, `kcd8::parse`, `kcd9::parse`)**: 컴파일 타임 리터럴(`loinc!`)과 달리 외부 문자열을 체크섬·형식 규칙으로 검증해 `Result<Code<...>, ...>`로 반환합니다.
-- **문자 집합 검증 (`text::contains_only`)**: 원내 처방 식별자(Order ID)가 허용된 문자 집합(`0-9`, `A-Z`, `-`)으로만 이루어졌는지 검사합니다.
-- **컨셉 기반 다형성 (`concept`, `impl`, `<T: ClinicalRecord>`)**: 서로 다른 임상 항목 구조체(`LabOrder`, `DiagnosisClaim`, `ProcedureClaim`)가 동일한 `ClinicalRecord` 컨셉을 구현하고, 제네릭 제약 함수가 컴파일 타임 단형화로 안전하게 호출됩니다.
-- **결정적 복제 (`#[derive(Clone)]`)**: 원본 임상 항목을 훼손하지 않고 감사 스냅샷으로 복제합니다.
-- **감사 기록 & 추적성 (`trace::audit`, `#[req]`, `#[risk_control]`, `#[verifies]`)**: 검증 거부·승인 결과를 감사 스트림에 기록합니다.
+## Salus Language Features Demonstrated
 
-## 파일 구성
+- **Runtime clinical terminology code validation (`loinc::parse`, `snomed::parse`, `kcd8::parse`, `kcd9::parse`)**: Unlike compile-time literals (`loinc!`), validates external strings against checksum and format rules and returns `Result<Code<...>, ...>`.
+- **Character-set validation (`text::contains_only`)**: Verifies that hospital Order IDs contain only allowed characters (`0-9`, `A-Z`, `-`).
+- **Concept-based polymorphism (`concept`, `impl`, `<T: ClinicalRecord>`)**: Distinct clinical record structs (`LabOrder`, `DiagnosisClaim`, `ProcedureClaim`) implement the same `ClinicalRecord` concept and are safely invoked through generic constrained functions via compile-time monomorphization.
+- **Deterministic cloning (`#[derive(Clone)]`)**: Clones audit snapshots without mutating the original clinical records.
+- **Audit logging & traceability (`trace::audit`, `#[req]`, `#[risk_control]`, `#[verifies]`)**: Records validation approvals and rejections to the audit stream.
 
-| 파일 | 역할 |
+## File Structure
+
+| File | Role |
 | --- | --- |
-| `med_coding.salproj` | 프로젝트 진입점, 검사 디렉터리, 요구사항 목록 정의 |
-| `med_coding.requirements.txt` | 요구사항 ID 4건 (`REQ-COD-PARSE`, `REQ-COD-CONCEPT`, `REQ-COD-CLONE`, `REQ-COD-AUDIT`) |
-| `coding/validator.sal` | LOINC·SNOMED·KCD-8·KCD-9 런타임 파싱 및 Order ID 문자 집합 검사 |
-| `coding/protocol.sal` | `ClinicalRecord` 컨셉, 3종 구조체(`#[derive(Clone)]`), `impl`, 제네릭 평가 함수 |
-| `coding/registry.sal` | 임상 항목 일괄 평가, 복제 스냅샷 비교, `trace::audit` 감사 기록 |
-| `main.sal` | 정상·오류 코드 검증, 컨셉 다형성 출력, `#[verifies]` 단위 테스트 |
+| `med_coding.salproj` | Defines the project entry point, check directories, and requirement list |
+| `med_coding.requirements.txt` | 4 requirement IDs (`REQ-COD-PARSE`, `REQ-COD-CONCEPT`, `REQ-COD-CLONE`, `REQ-COD-AUDIT`) |
+| `coding/validator.sal` | Runtime LOINC/SNOMED/KCD-8/KCD-9 parsing and Order ID character-set checks |
+| `coding/protocol.sal` | `ClinicalRecord` concept, 3 structs (`#[derive(Clone)]`), `impl` blocks, and generic evaluator functions |
+| `coding/registry.sal` | Batch evaluation of clinical records, cloned snapshot comparison, and `trace::audit` logging |
+| `main.sal` | Valid/invalid code verification, concept polymorphism output, and `#[verifies]` unit tests |
 
-## 실행과 검증
+## Running and Verification
 
 ```sh
 # 1. 프로그램 실행 (AST / MIR / LLVM 네이티브)

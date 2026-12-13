@@ -1,25 +1,27 @@
-# 병렬 CPU 워커 풀 생체신호 배치 엔진 (`signal_batch`)
+# Parallel CPU Worker-Pool Biosignal Batch Engine (`signal_batch`)
 
-협력 비동기 태스크(`s.spawn`)와 **우선순위 기반 병렬 CPU 잡 워커 풀(`s.spawn_parallel` + `task::Priority::High|Normal|Low`)** 을 결합하고, **결정적 스케줄 탐색(`--explore-schedules`)** 까지 검증할 수 있는 배치 처리 엔진 예제 프로젝트입니다.
+> **Language**: **English** | [한국어](README.ko.md)
 
-## 프로젝트 형태
+A batch-processing engine example project that combines cooperative async tasks (`s.spawn`) with a **priority-based parallel CPU job worker pool (`s.spawn_parallel` + `task::Priority::High|Normal|Low`)** and supports **deterministic schedule exploration (`--explore-schedules`)**.
 
-- **형태**: 병렬 CPU 워커 풀 + 결정적 스케줄 탐색 배치 엔진
-- **특징**:
-  - `s.spawn_parallel(..., task::Priority::High|Normal|Low)` 로 우선순위 배정을 지정하면서도, `s.join_next().await` 로 항상 제출 순서대로 결과를 회수해 결정성을 유지합니다.
-  - `salus build` 로 만든 네이티브 바이너리에서 `--job-workers auto` / `--job-workers 2` 옵션을 바꿔도 동일한 출력을 보장합니다.
-  - `salus run --explore-schedules` 로 가능한 태스크 인터리빙 전체를 모델 체킹할 수 있습니다.
+## Project Structure
 
-## 구성 파일
+- **Type**: Parallel CPU worker pool + deterministic schedule-exploration batch engine
+- **Highlights**:
+  - Assigns execution priorities via `s.spawn_parallel(..., task::Priority::High|Normal|Low)` while always collecting results in submission order via `s.join_next().await` to preserve determinism.
+  - Guarantees identical output for native binaries built with `salus build` regardless of `--job-workers auto` or `--job-workers 2`.
+  - Supports model-checking all possible task interleavings with `salus run --explore-schedules`.
 
-- `signal_batch.salproj` — 프로젝트 정의 및 요구사항 연결
-- `signal_batch.requirements.txt` — 요구사항 목록 (`REQ-SIG-001`~`003`)
-- `dsp/window.sal` — 순수 CPU 4-샘플 피크-투-피크 진폭 및 총변동량 계산
-- `dsp/detector.sal` — 기준선 보정 후 정상/주의/위험 등급 판정
-- `dsp/summary.sal` — 다중 채널 배치 요약 포맷
-- `main.sal` — 비동기 기준선 보정 태스크 + 3단계 우선순위 병렬 잡 실행 진입점 및 3개 단위 테스트
+## Files
 
-## 실행 및 검증
+- `signal_batch.salproj` — Project definition and requirement linkage
+- `signal_batch.requirements.txt` — Requirement list (`REQ-SIG-001`–`003`)
+- `dsp/window.sal` — Pure-CPU 4-sample peak-to-peak amplitude and total variation calculation
+- `dsp/detector.sal` — Normal/caution/critical classification after baseline correction
+- `dsp/summary.sal` — Multi-channel batch summary formatting
+- `main.sal` — Entry point combining an async baseline-correction task with 3-tier priority parallel jobs, plus 3 unit tests
+
+## Running and Verification
 
 ```sh
 # 1. 프로젝트 전체 검증 (정적 검사 + 요구사항 추적 + AST/MIR/네이티브 테스트 대조)
