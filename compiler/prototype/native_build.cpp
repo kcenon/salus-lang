@@ -599,13 +599,24 @@ void build_native(const Module& module, const std::string& source, const std::st
     const bool cache_trusted = ensure_trusted_cache_dir(obj_cache_dir);
     const char* custom_cxx = std::getenv("SALUS_CLANGXX");
     const std::string effective_cxx = (custom_cxx && *custom_cxx) ? std::string(custom_cxx) : std::string("clang++");
+    // Preserve direct .ll -> link() invocation for custom SALUS_CLANGXX test wrappers
+    // (which inspect/mutate the .ll argument), while keeping IR caching enabled for
+    // standard clang++ paths such as /usr/bin/clang++ in Docker.
+    const bool use_ir_cache = !(custom_cxx && *custom_cxx) ||
+        fs::path(custom_cxx).filename() == "clang++";
     const std::string mod_key_material =
         ir_text + "|" + effective_cxx + "|" + target_triple + "|" + sysroot + "|" +
         (release ? "R" : "D") + "|" + (sanitize_native ? "S" : "N");
     const std::string mod_key = replay::source_digest(mod_key_material).substr(0, 16);
     const fs::path cached_mod_obj = obj_cache_dir / ("mod-" + mod_key + ".o");
     fs::path mod_input = ll;
-    if (cache_trusted && is_trusted_cache_file(cached_mod_obj)) {
+    if (!use_ir_cache) {
+        std::ofstream ir;
+        ir.exceptions(std::ios::badbit | std::ios::failbit);
+        ir.open(ll);
+        ir << ir_text;
+        ir.close();
+    } else if (cache_trusted && is_trusted_cache_file(cached_mod_obj)) {
         mod_input = cached_mod_obj;
     } else {
         mod_input = tmp.path / "program.o";
