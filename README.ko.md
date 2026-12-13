@@ -105,7 +105,7 @@ Salus는 **언어 설계 초안(v0.1.6)**과 **실행 가능한 3-엔진 시제�
 | **독립 런타임 심(Standalone)** | 평탄한 C ABI(`runtime/abi/salus_rt_*.h`) 아래 C99 심(`stdlib/salus/*_shim.c`)으로 OpenSSL 3 TLS/HTTPS, SQLite3 WAL 및 내구 트랜잭션, DICOM Part 10 코덱·화이트리스트 PS3.15 비식별화, HL7 v2/MLLP 검증, 프레이밍, 분리 감사·로그를 제공하며 ASan/UBSan으로 검증한다. |
 | **kcenon 생태계 어댑터** | 동일한 C ABI 뒤에서 `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, `pacs_bridge`를 정적 링크하는 선택형 C++20 어댑터(`runtime/adapters/kcenon_*.cpp`, `tools/kcenon_deps.py`)를 제공하며 Linux x86-64·macOS arm64 실링크 CI로 검증한다. |
 | **편집기와 자동 검증** | VS Code 확장(`editors/vscode/`, 소스 0.39.0 / 설치본 검수 0.33.0)이 진단·DAP 디버깅·테스트 탐색기·스케줄 탐색·실행 기록 재생을 지원한다. CI에서 멀티 플랫폼 빌드, 문서 문법/주장 검사, G2/G3/G3b 동치, kcenon 실링크를 검증한다. |
-| **보수적 교차 감사 점수** | 외부 읽기 전용 교차 감사(`b804b18`, v9 기준): 독립 C99 + 컴파일러 **4.3/5.0**, `kcenon` C++20 실링크 **3.2/5.0**, 시제품 범위 종합 **3.8/5.0**, 실제 의료기기 출시 준비도 **1.5/5.0** (Critical 0 / High 1 / Medium 1 / Low 3; `kcenon` 어댑터의 High/Medium은 즉시 수정 추적 중). [세부 점수 판단](docs/guide/status.ko.md#보수적-품질-평가) |
+| **보수적 교차 감사 점수** | 외부 읽기 전용 교차 감사(`292e549`, v10 승인 기준): 독립 C99 + 컴파일러 **4.3/5.0**, `kcenon` C++20 실링크 **3.8/5.0**, 시제품 범위 종합 **4.0/5.0**, 실제 의료기기 출시 준비도 **1.5/5.0** (**Critical 0 / High 0 / Medium 0** / Low 6). [세부 점수 판단](docs/guide/status.ko.md#보수적-품질-평가) |
 
 ## 5. 툴체인
 

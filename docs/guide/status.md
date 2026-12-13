@@ -80,13 +80,13 @@ Detailed open/pending-verification anomalies are tracked in the [Anomaly List](.
 
 ## Conservative Quality Assessment
 
-To avoid overstating prototype maturity, Salus is periodically evaluated with conservative, read-only external cross-audits (baseline `b804b18`, v9):
+To avoid overstating prototype maturity, Salus is periodically evaluated with conservative, read-only external cross-audits (baseline `292e549`, v10 sign-off):
 
 | Dimension | Score (out of 5.0) | Basis & Remaining Gaps |
 |---|---|---|
 | **Standalone C99 backend + compiler prototype** | **4.3 / 5.0** | 3-engine parity (AST/MIR/LLVM), hardened `--release`, ASan/UBSan-verified C99 shims (OpenSSL 3 TLS/HTTPS, SQLite WAL, DICOM Part 10 / allow-list PS3.15 de-id, HL7 v2/MLLP), and `SALUS_TEST_OK` test sentinels. |
-| **`kcenon` C++20 live-link backend** | **3.2 / 5.0** | Live-linked on Linux x86-64 and macOS arm64 CI, but held back by an open High defect (`std::vector<uint32_t>{kMax, 0}` brace-init OOB in PACS/DB generation tables) and remaining non-generational handle registries across other `kcenon` adapters, plus lack of an ASan/UBSan CI lane for `kcenon` adapters. |
-| **Overall prototype-scope quality** | **3.8 / 5.0** | Reflects strong standalone prototype hygiene offset by the open `kcenon` adapter defects above (Severity tally: **Critical 0 / High 1 / Medium 1 / Low 3**). |
+| **`kcenon` C++20 live-link backend** | **3.8 / 5.0** | Live-linked on Linux x86-64 and macOS arm64 CI with uniform `std::array`-backed generational handles (`GenSlotTable`) across all 9 adapter registries; capped below 4.0 by absence of a dedicated `kcenon` ASan/UBSan CI lane and broader stale-handle negative tests. |
+| **Overall prototype-scope quality** | **4.0 / 5.0** | Zero open Critical, High, or Medium findings across both backends (Severity tally: **Critical 0 / High 0 / Medium 0 / Low 6**). |
 | **Production medical device readiness** | **1.5 / 5.0** | Officially still in Track L **P1a** (`G0` passed only); missing Phase 2 borrow checker, certified `med.*` product libraries, P5 regulatory tooling (SBOM/signing/evidence), and external clinical/regulatory review. **Not for clinical or real-patient use.** |
 
 ## Recommendations When Trying Salus
