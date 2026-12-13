@@ -149,6 +149,7 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "mid_b.sal",
                 "#![safety_class(B)]\n"
                 "module mid_b;\n"
+                "#[req(\"REQ-B-01\")]\n"
                 "export fn val() -> i32 { 3 }\n",
             )
             self.write_case(
@@ -156,6 +157,7 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                 "high_c.sal",
                 "#![safety_class(C)]\n"
                 "module high_c;\n"
+                "#[req(\"REQ-C-01\")]\n"
                 "export fn val() -> i32 { 4 }\n",
             )
 
@@ -317,6 +319,95 @@ class SafetyClassAndPhiMapTests(unittest.TestCase):
                     src = self.write_case(tmp, f"{name}.sal", code)
                     res = self.run_salus("check", str(src))
                     self.assertNotEqual(res.returncode, 0, f"{name} should fail")
+                    self.assertIn(needle, res.stderr)
+
+    def test_class_bc_full_profile_compliant_three_engines(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = self.write_case(
+                Path(td),
+                "class_c_ok.sal",
+                "#![safety_class(C)]\n"
+                "module pump.safe;\n"
+                "type Rate = f32 in 0.0..=500.0;\n"
+                "#[init]\n"
+                "fn startup() -> i32 {\n"
+                "    var buf = Vec::<i32>::new();\n"
+                "    buf.push(10);\n"
+                "    buf.len()\n"
+                "}\n"
+                "#[req(\"REQ-PUMP-01\")]\n"
+                "export fn sum_steps(n: i32) -> i32 {\n"
+                "    var i: i32 = 0;\n"
+                "    var acc: i32 = 0;\n"
+                "    #[bounded(100)]\n"
+                "    while i < n {\n"
+                "        acc = acc + i;\n"
+                "        i = i + 1;\n"
+                "    }\n"
+                "    acc\n"
+                "}\n"
+                "fn main() {\n"
+                "    let init_len = startup();\n"
+                "    io::println(init_len + sum_steps(5));\n"
+                "}\n",
+            )
+            # init_len=1, sum_steps(5)=0+1+2+3+4=10 => 11
+            self.assert_three_engines(src, "11\n")
+
+    def test_class_bc_profile_violations_rejected(self):
+        cases = [
+            (
+                "class_b_missing_req_on_export",
+                "#![safety_class(B)]\nmodule m;\nexport fn api(x: i32) -> i32 { x }\nfn main() {}\n",
+                "requires #[req(",
+            ),
+            (
+                "class_c_unbounded_while",
+                "#![safety_class(C)]\nmodule m;\nfn main() { var i = 0; while i < 3 { i = i + 1; } }\n",
+                "#[bounded(N)]",
+            ),
+            (
+                "class_c_unbounded_loop",
+                "#![safety_class(C)]\nmodule m;\nfn main() { loop { break; } }\n",
+                "#[bounded(N)]",
+            ),
+            (
+                "class_c_async_fn",
+                "#![safety_class(C)]\nmodule m;\nasync fn worker() {}\nfn main() {}\n",
+                "async fn is forbidden",
+            ),
+            (
+                "class_c_direct_recursion",
+                "#![safety_class(C)]\nmodule m;\nfn rec(n: i32) -> i32 { if n <= 0 { 0 } else { rec(n - 1) } }\n"
+                "fn main() { io::println(rec(2)); }\n",
+                "recursion",
+            ),
+            (
+                "class_c_mutual_recursion",
+                "#![safety_class(C)]\nmodule m;\n"
+                "fn a(n: i32) -> i32 { if n <= 0 { 0 } else { b(n - 1) } }\n"
+                "fn b(n: i32) -> i32 { if n <= 0 { 0 } else { a(n - 1) } }\n"
+                "fn main() { io::println(a(2)); }\n",
+                "recursion",
+            ),
+            (
+                "class_c_alloc_outside_init",
+                "#![safety_class(C)]\nmodule m;\nfn main() { let _v = Vec::<i32>::new(); }\n",
+                "dynamic allocation",
+            ),
+            (
+                "class_c_bare_float_export",
+                "#![safety_class(C)]\nmodule m;\n#[req(\"REQ-1\")]\nexport fn calc(x: f64) -> f64 { x }\nfn main() {}\n",
+                "bare `f64`",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for name, code, needle in cases:
+                with self.subTest(case=name):
+                    src = self.write_case(Path(td), f"{name}.sal", code)
+                    res = self.run_salus("check", str(src))
+                    self.assertNotEqual(res.returncode, 0, f"{name} should fail")
+                    self.assertIn("E_PROFILE", res.stderr)
                     self.assertIn(needle, res.stderr)
 
 

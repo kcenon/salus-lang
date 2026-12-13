@@ -388,9 +388,13 @@ private:
             if (fn.is_test) syntax_error(pos, "duplicate #[test]");
             fn.is_test = true;
             advance();
+        } else if (is_word("init")) {
+            if (fn.is_init) syntax_error(pos, "duplicate #[init]");
+            fn.is_init = true;
+            advance();
         } else {
             if (!is_word("req") && !is_word("risk_control") && !is_word("verifies"))
-                unexpected("a function attribute: test, req, risk_control or verifies");
+                unexpected("a function attribute: test, init, req, risk_control or verifies");
             const std::string kind = cur_.text;
             advance();
             expect_punct("(", "after the trace attribute");
@@ -1675,6 +1679,27 @@ private:
         return {};
     }
 
+    std::int64_t parse_bounded_loop_attr() {
+        advance(); // '#['
+        if (!is_word("bounded")) unexpected("'bounded' attribute");
+        advance();
+        expect_punct("(", "after 'bounded'");
+        if (cur_.kind != Tok::Number || cur_.text.find('.') != std::string::npos)
+            unexpected("a positive integer iteration bound in #[bounded(N)]");
+        std::int64_t bound = 0;
+        try {
+            bound = std::stoll(cur_.text);
+        } catch (...) {
+            syntax_error(cur_.pos, "invalid integer bound in #[bounded(N)]");
+        }
+        if (bound <= 0) syntax_error(cur_.pos, "#[bounded(N)] requires a positive integer bound (> 0)");
+        advance();
+        expect_punct(")", "to close #[bounded(N)]");
+        expect_punct("]", "to close the bounded attribute");
+        start_line(formatting::Before::Line);
+        return bound;
+    }
+
     // 구문 분석한 문장이 꼬리 식이었으면 true를 반환한다.
     bool parse_statement(std::vector<Statement>& body, bool cell = false) {
         Statement stmt;
@@ -1682,6 +1707,21 @@ private:
         if (is_punct("#[") && peek_attribute_name() == "allow") {
             stmt.plaintext_allow = parse_plaintext_allow();
             stmt.pos = cur_.pos;
+        }
+        if (is_punct("#[") && peek_attribute_name() == "bounded") {
+            const Position attr_pos = cur_.pos;
+            const std::int64_t bound = parse_bounded_loop_attr();
+            if (!is_word("while") && !is_word("loop")) {
+                syntax_error(cur_.pos, "#[bounded(N)] may only be applied to a 'while' or 'loop' statement");
+            }
+            Expr loop_expr = parse_expression();
+            loop_expr.loop_bound = bound;
+            stmt.kind = Statement::Kind::Expression;
+            stmt.pos = attr_pos;
+            stmt.values.push_back(std::move(loop_expr));
+            if (is_punct(";")) advance();
+            body.push_back(std::move(stmt));
+            return false;
         }
 
         if (!cell && (is_word("fn") || is_word("constexpr") || local_async_function())) {

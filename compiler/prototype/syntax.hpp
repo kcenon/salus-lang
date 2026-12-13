@@ -173,6 +173,7 @@ struct Expr {
     std::vector<TypeRef> extra_method_type_arguments{};
     bool is_unsafe = false;                // unsafe { ... } 블록 식이다.
     std::string safety_rationale{};        // #[safety("...")] 근거 문자열이다.
+    std::optional<std::int64_t> loop_bound{}; // #[bounded(N)] 반복 상한이다.
 };
 
 struct PlaintextAllow {
@@ -225,6 +226,7 @@ struct Function {
     bool is_async = false;           // 'async fn'으로 선언되었다.
     bool exported = false;
     bool is_test = false;            // 최상위 #[test] 진입점이다.
+    bool is_init = false;            // #[init] 초기화 단계 함수 (Class C 동적 할당 허용)
     TraceLinks trace;
     // 기본식은 독립된 검사 문맥을 갖고 소스에서 함수처럼 부를 수 있는 이름은 없다.
     std::vector<std::shared_ptr<const Function>> defaults{};

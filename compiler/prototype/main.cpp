@@ -459,42 +459,7 @@ struct Command {
 };
 
 void enforce_safety_class(const salus::Program& program, std::optional<char> cli_cls) {
-    auto rank = [](std::optional<char> c) { return c == 'C' ? 3 : c == 'B' ? 2 : c == 'A' ? 1 : 0; };
-    for (const auto& fn : program.functions) {
-        const std::optional<char> mod_cls =
-            fn.pos.file < program.modules.size() ? program.modules[fn.pos.file].safety_class : program.safety_class;
-        const int r = std::max(rank(mod_cls), rank(cli_cls));
-        const char cls = r == 3 ? 'C' : r == 2 ? 'B' : 0;
-        if (cls != 'B' && cls != 'C') continue;
-        std::function<void(const salus::Expr&)> walk_expr;
-        std::function<void(const std::vector<salus::Statement>&)> walk_stmts;
-        walk_expr = [&](const salus::Expr& e) {
-            if (cls == 'C' && e.is_unsafe) {
-                throw salus::Diagnostic{e.pos, "E_TYPE", "unsafe block is forbidden in IEC 62304 Class C"};
-            }
-            for (const auto& arg : e.args) walk_expr(arg);
-            walk_stmts(e.body);
-        };
-        walk_stmts = [&](const std::vector<salus::Statement>& stmts) {
-            for (const auto& st : stmts) {
-                if (st.plaintext_allow) {
-                    const auto& a = *st.plaintext_allow;
-                    if (cls == 'C') {
-                        throw salus::Diagnostic{a.pos, "E_PHI",
-                                                "plaintext network allowance is forbidden in IEC 62304 Class C [CL-49]"};
-                    }
-                    if (cls == 'B' && (!a.has_reason || a.reason.find_first_not_of(" \t\r\n") == std::string::npos)) {
-                        throw salus::Diagnostic{
-                            a.pos, "E_TYPE",
-                            "IEC 62304 Class B requires a non-empty reason = \"...\" on #[allow(plaintext)]"};
-                    }
-                }
-                for (const auto& v : st.values) walk_expr(v);
-                if (st.function) walk_stmts(st.function->body);
-            }
-        };
-        walk_stmts(fn.body);
-    }
+    salus::cli_sub::enforce_safety_class(program, cli_cls);
 }
 
 // 추측 실행은 사용자 터미널에 프로그램 출력이나 감사 텍스트를 반복하면 안 된다.
