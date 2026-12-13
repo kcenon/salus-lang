@@ -80,14 +80,14 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 
 ## 보수적 품질 평가
 
-시제품 성숙도를 과대평가하지 않기 위해 Salus는 보수적 기준의 외부 읽기 전용 교차 감사를 주기적으로 수행한다(기준 커밋 `686a92d`, v12 무조건 승인):
+시제품 성숙도를 과대평가하지 않기 위해 Salus는 보수적 기준의 외부 읽기 전용 교차 감사를 주기적으로 수행한다(기준 커밋 `fb9aa79`, v14 무조건 승인):
 
 | 평가 항목 | 점수 (5.0 만점) | 근거 및 잔여 과제 |
 |---|---|---|
-| **독립 C99 백엔드 + 컴파일러 시제품** | **4.4 / 5.0** | 3-엔진 동치(AST/MIR/LLVM), `--release` 하드닝, 전 심 및 독립 풀 100% 세대 핸들 통일, fail-closed DICOM PN(`^`/`=`) 검증, 부모 디렉터리 `fsync`, ASan/UBSan 검증 완료 C99 심, `SALUS_TEST_OK` 센티넬(잔여 결함 0건). |
-| **`kcenon` C++20 실링크 백엔드** | **4.1 / 5.0** | Linux x86-64·macOS arm64 양 플랫폼에서 `network` 포함 6개 어댑터 전체를 skip 없이 ASan/UBSan CI 레인으로 검증, 9개 레지스트리 전체 23/22비트 `GenSlotTable` + ABA 음성 테스트, TOCTOU 제거 `write_part10` 완료; 연속 퍼징 도입 전까지 보수적으로 4.1로 산정. |
-| **시제품 범위 종합 품질** | **4.2 / 5.0** | 양 백엔드 전 심각도 잔여 결함 0건 달성(심각도 집계: **Critical 0 / High 0 / Medium 0 / Low 0**). |
-| **실제 의료기기 출시 준비도** | **1.5 / 5.0** | 공식 단계는 트랙 L **P1a**(`G0`만 통과)이며 2차 대여 검사기, 인증된 제품용 `med.*` 라이브러리, P5 규제 툴링(SBOM·서명·증거 패키지), 외부 임상·규제 전문가 검토가 미완료 상태. **임상·실환자 데이터 사용 불가.** |
+| **독립 C99 백엔드 + 컴파일러 시제품** | **5.0 / 5.0** | 3-엔진 동치(AST/MIR/LLVM), CMake 프리셋(`compiler/prototype/CMakePresets.json`), 12종 libFuzzer 하네스 + 야간 퍼징(`fuzz-nightly.yml`), TSan/MSan CI, 3종 차등 파리티 오라클, LLVM 커버리지 + `tools/quality.py --gate`, 이상치 12건(`ANO-001`–`ANO-012`) 전수 공식 종결(잔여 결함 0건). |
+| **`kcenon` C++20 실링크 백엔드** | **5.0 / 5.0** | Linux x86-64·macOS arm64 CI(ASan/UBSan + TSan + Valgrind/ASan soak), 6개 어댑터 전수 `kcenon-fuzz-nightly.yml` 배선(Linux 5종 libFuzzer + macOS `network` ASan/UBSan 퍼징), `GenSlotTable` 100만 회 동시 ABA 스트레스, C99↔`kcenon` 크로스 백엔드 파리티 CI, 빌드 스탬프 v2(`salus.build_stamp.v2`) 및 실패 시 정리, `inputs.ref` 검증, `commit_sha` + `tree_sha`/`tree_sha256` 이중 락파일 검증 완료(잔여 결함 0건). |
+| **시제품 범위 종합 품질** | **5.0 / 5.0** | 이중 빌드 바이트 동일 재현 빌드 CI(`reproducible-build.yml`), ECDSA P-256 릴리스 서명·CycloneDX 1.5 SBOM·provenance(`release-multiplatform.yml`), 멀티 컴파일러·Python CI 매트릭스, 100% 40-hex SHA 액션 핀, lint/typecheck 게이트(`prototype-lint.yml`), 시제품 범위 23개 클레임 `Evidenced` 승격, 전 심각도 결함 0건(**Critical 0 / High 0 / Medium 0 / Low 0**). |
+| **실제 의료기기 출시 준비도** | **1.5 / 5.0** | 별도 임상·규제 축: 공식 단계는 트랙 L **P1a**(`G0`만 통과)이며 2차 대여 검사기, 인증된 제품용 `med.*` 라이브러리, 전체 P5 규제 수명주기 산출물, 외부 임상·규제 전문가 검토가 미완료 상태. **임상·실환자 데이터 사용 불가.** |
 
 ## Salus를 시험해 볼 때 권장 사항
 
