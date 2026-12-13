@@ -952,6 +952,10 @@ def main(argv=None):
     ap.add_argument("--no-commands", action="store_true",
                     help="doccheck, 수용 시나리오, 시험 파일 등록 검사를 실행하지 않는다(그 지표는 측정 없음)")
     ap.add_argument("--date", type=date.fromisoformat, help="측정일(기본 오늘). 이상 나이의 기준이다")
+    ap.add_argument("--gate", action="store_true",
+                    help="품질 게이트를 적용한다. 실패(fail/error) 상태 지표가 있으면 종료 코드 1을 반환한다")
+    ap.add_argument("--format", choices=["text", "json"], default="text",
+                    help="출력 형식 선택 (text 또는 json)")
     ap.add_argument("--save-baseline", action="store_true",
                     help=f"{BASELINE_DIR}/quality-<HEAD 7자리>.json·.md로 저장한다. 깨끗한 작업 트리이고 HEAD의 verify "
                          "결과에 실패·오류가 없고 단계 목록이 verify.py의 단계 정의와 맞으며 빠진 단계마다 사유가 "
@@ -978,7 +982,7 @@ def main(argv=None):
         if problems:
             print("오류: 기준선으로 저장하지 않았다: " + "; ".join(problems), file=sys.stderr)
             return 2
-    if args.json == "-":
+    if args.json == "-" or args.format == "json":
         sys.stdout.write(text)
     else:
         sys.stdout.write(markdown)
@@ -990,6 +994,15 @@ def main(argv=None):
         targets[0].write_text(text, encoding="utf-8")
         targets[1].write_text(markdown, encoding="utf-8")
         print(f"기준선을 저장했다: {', '.join(t.relative_to(ROOT).as_posix() for t in targets)}", file=sys.stderr)
+    if args.gate:
+        failing = []
+        for m in result.get("metrics", []):
+            st = str(m.get("status", "")).lower()
+            if st in ("fail", "error", "red"):
+                failing.append(f"{m.get('id', '?')}: {st}")
+        if failing:
+            print("QUALITY GATE FAILED: " + ", ".join(failing), file=sys.stderr)
+            return 1
     return 0
 
 
