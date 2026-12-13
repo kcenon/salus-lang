@@ -9,6 +9,7 @@
  */
 
 #include "../abi/salus_rt_bytes.h"
+#include "kcenon_handle_registry.hpp"
 
 #if defined(SALUS_USE_KCENON_CONTAINER) && SALUS_USE_KCENON_CONTAINER
 
@@ -38,7 +39,7 @@ struct ContainerFrameSlot {
 
 struct ContainerRegistry {
     std::mutex mu;
-    std::vector<std::shared_ptr<ContainerFrameSlot>> slots{kMaxSlots};
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<ContainerFrameSlot>, kMaxSlots> table;
 };
 
 ContainerRegistry& registry() noexcept {
@@ -47,10 +48,9 @@ ContainerRegistry& registry() noexcept {
 }
 
 std::shared_ptr<ContainerFrameSlot> lookup_slot(int32_t handle) noexcept {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSlots) return nullptr;
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.slots[static_cast<std::size_t>(handle - 1)];
+    return reg.table.get_locked(handle);
 }
 
 bool read_bytes_locked(const ContainerFrameSlot& slot, std::vector<uint8_t>& out) {
@@ -100,13 +100,7 @@ int32_t salus_rt_bytes_new(int32_t max_bytes) {
 
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        for (std::size_t i = 0; i < reg.slots.size(); ++i) {
-            if (!reg.slots[i]) {
-                reg.slots[i] = std::move(slot);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_BYTES_ERR_FULL;
+        return reg.table.alloc_locked(std::move(slot), SALUS_BYTES_ERR_FULL);
     } catch (...) {
         return SALUS_BYTES_ERR_TOO_LARGE;
     }
@@ -120,15 +114,9 @@ int32_t salus_rt_bytes_len(int32_t handle) {
 }
 
 int32_t salus_rt_bytes_free(int32_t handle) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSlots) {
-        return SALUS_BYTES_ERR_NOT_FOUND;
-    }
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    const auto idx = static_cast<std::size_t>(handle - 1);
-    if (!reg.slots[idx]) return SALUS_BYTES_ERR_NOT_FOUND;
-    reg.slots[idx].reset();
-    return SALUS_BYTES_OK;
+    return reg.table.erase_locked(handle) ? SALUS_BYTES_OK : SALUS_BYTES_ERR_NOT_FOUND;
 }
 
 int32_t salus_rt_bytes_mllp_encode(int32_t handle, const char* hl7_payload) {

@@ -10,6 +10,7 @@
  */
 
 #include "../abi/salus_rt_net.h"
+#include "kcenon_handle_registry.hpp"
 
 #if defined(SALUS_USE_KCENON_NETWORK) && SALUS_USE_KCENON_NETWORK
 
@@ -94,8 +95,8 @@ struct HttpRespSlot {
 
 struct NetRegistry {
     std::mutex mu;
-    std::vector<std::shared_ptr<TlsSlot>> tls_slots{kMaxSlots};
-    std::vector<std::shared_ptr<HttpRespSlot>> resp_slots{kMaxSlots};
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<TlsSlot>, kMaxSlots> tls_slots;
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<HttpRespSlot>, kMaxSlots> resp_slots;
 };
 
 NetRegistry& registry() noexcept {
@@ -104,17 +105,15 @@ NetRegistry& registry() noexcept {
 }
 
 std::shared_ptr<TlsSlot> lookup_tls(int32_t handle) noexcept {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSlots) return nullptr;
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.tls_slots[static_cast<std::size_t>(handle - 1)];
+    return reg.tls_slots.get_locked(handle);
 }
 
 std::shared_ptr<HttpRespSlot> lookup_resp(int32_t handle) noexcept {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSlots) return nullptr;
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.resp_slots[static_cast<std::size_t>(handle - 1)];
+    return reg.resp_slots.get_locked(handle);
 }
 
 int32_t alloc_resp(int32_t status, std::string body) {
@@ -123,13 +122,7 @@ int32_t alloc_resp(int32_t status, std::string body) {
     slot->body = std::move(body);
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    for (std::size_t i = 0; i < reg.resp_slots.size(); ++i) {
-        if (!reg.resp_slots[i]) {
-            reg.resp_slots[i] = std::move(slot);
-            return static_cast<int32_t>(i + 1);
-        }
-    }
-    return SALUS_NET_ERR_FULL;
+    return reg.resp_slots.alloc_locked(std::move(slot), SALUS_NET_ERR_FULL);
 }
 
 kcenon::network::transport_security make_security(
@@ -256,13 +249,7 @@ int32_t salus_rt_tls_listen(
 
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        for (std::size_t i = 0; i < reg.tls_slots.size(); ++i) {
-            if (!reg.tls_slots[i]) {
-                reg.tls_slots[i] = std::move(slot);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_NET_ERR_FULL;
+        return reg.tls_slots.alloc_locked(std::move(slot), SALUS_NET_ERR_FULL);
     } catch (...) {
         return SALUS_NET_ERR_IO;
     }
@@ -308,13 +295,7 @@ int32_t salus_rt_tls_accept(int32_t listener_handle, int32_t timeout_ms) {
 
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        for (std::size_t i = 0; i < reg.tls_slots.size(); ++i) {
-            if (!reg.tls_slots[i]) {
-                reg.tls_slots[i] = std::move(slot);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_NET_ERR_FULL;
+        return reg.tls_slots.alloc_locked(std::move(slot), SALUS_NET_ERR_FULL);
     } catch (...) {
         return SALUS_NET_ERR_IO;
     }
@@ -419,13 +400,7 @@ int32_t salus_rt_tls_connect(
 
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
-        for (std::size_t i = 0; i < reg.tls_slots.size(); ++i) {
-            if (!reg.tls_slots[i]) {
-                reg.tls_slots[i] = std::move(slot);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_NET_ERR_FULL;
+        return reg.tls_slots.alloc_locked(std::move(slot), SALUS_NET_ERR_FULL);
     } catch (...) {
         return SALUS_NET_ERR_CONNECT;
     }
@@ -483,13 +458,9 @@ const char* salus_rt_tls_protocol_version(int32_t stream_handle) {
 }
 
 int32_t salus_rt_tls_close(int32_t handle) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSlots) return SALUS_NET_ERR_NOT_FOUND;
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    const auto idx = static_cast<std::size_t>(handle - 1);
-    if (!reg.tls_slots[idx]) return SALUS_NET_ERR_NOT_FOUND;
-    reg.tls_slots[idx].reset();
-    return SALUS_NET_OK;
+    return reg.tls_slots.erase_locked(handle) ? SALUS_NET_OK : SALUS_NET_ERR_NOT_FOUND;
 }
 
 int32_t salus_rt_http_request(
@@ -607,15 +578,9 @@ const char* salus_rt_http_response_body(int32_t resp_handle) {
 }
 
 int32_t salus_rt_http_response_close(int32_t resp_handle) {
-    if (resp_handle < 1 || static_cast<std::size_t>(resp_handle) > kMaxSlots) {
-        return SALUS_NET_ERR_NOT_FOUND;
-    }
     auto& reg = registry();
     std::lock_guard<std::mutex> lock(reg.mu);
-    const auto idx = static_cast<std::size_t>(resp_handle - 1);
-    if (!reg.resp_slots[idx]) return SALUS_NET_ERR_NOT_FOUND;
-    reg.resp_slots[idx].reset();
-    return SALUS_NET_OK;
+    return reg.resp_slots.erase_locked(resp_handle) ? SALUS_NET_OK : SALUS_NET_ERR_NOT_FOUND;
 }
 
 int32_t salus_rt_http_send_response(

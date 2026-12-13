@@ -9,6 +9,7 @@
  */
 
 #include "../abi/salus_rt_observability.h"
+#include "kcenon_handle_registry.hpp"
 
 #if defined(SALUS_USE_KCENON_LOGGER) && SALUS_USE_KCENON_LOGGER
 
@@ -222,8 +223,8 @@ struct OpLogSink {
 
 struct ObsState {
     std::mutex mu;
-    std::vector<std::shared_ptr<AuditSink>> audits{kMaxSinks};
-    std::vector<std::shared_ptr<OpLogSink>> logs{kMaxSinks};
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<AuditSink>, kMaxSinks> audits;
+    salus::kcenon_rt::GenSlotTable<std::shared_ptr<OpLogSink>, kMaxSinks> logs;
     std::unordered_map<std::string, int64_t> counters;
     kcenon::monitoring::performance_profiler profiler;
 };
@@ -234,14 +235,14 @@ ObsState& state() noexcept {
 }
 
 bool path_used_by_logs_locked(const ObsState& s, const std::string& path) {
-    for (const auto& l : s.logs) {
+    for (const auto& l : s.logs.slots) {
         if (l && l->path == path) return true;
     }
     return false;
 }
 
 bool path_used_by_audits_locked(const ObsState& s, const std::string& path) {
-    for (const auto& a : s.audits) {
+    for (const auto& a : s.audits.slots) {
         if (a && a->path == path) return true;
     }
     return false;
@@ -318,13 +319,7 @@ int32_t salus_rt_audit_open(const char* path) {
         sink->seq = expected_seq - 1;
         sink->last_hash = expected_prev;
 
-        for (std::size_t i = 0; i < st.audits.size(); ++i) {
-            if (!st.audits[i]) {
-                st.audits[i] = std::move(sink);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_OBS_ERR_FULL;
+        return st.audits.alloc_locked(std::move(sink), SALUS_OBS_ERR_FULL);
     } catch (...) {
         return SALUS_OBS_ERR_IO;
     }
@@ -336,7 +331,6 @@ int32_t salus_rt_audit_append(
     const char* action,
     const char* resource_id,
     int64_t ts_ms) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSinks) return SALUS_OBS_ERR_NOT_FOUND;
     if (has_ctrl_or_pipe(actor) || has_ctrl_or_pipe(action) || has_ctrl_or_pipe(resource_id)) {
         return SALUS_OBS_ERR_INVALID;
     }
@@ -348,7 +342,7 @@ int32_t salus_rt_audit_append(
         {
             auto& st = state();
             std::lock_guard<std::mutex> lock(st.mu);
-            sink = st.audits[static_cast<std::size_t>(handle - 1)];
+            sink = st.audits.get_locked(handle);
         }
         if (!sink || !sink->fp) return SALUS_OBS_ERR_NOT_FOUND;
 
@@ -436,13 +430,9 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
 }
 
 int32_t salus_rt_audit_close(int32_t handle) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSinks) return SALUS_OBS_ERR_NOT_FOUND;
     auto& st = state();
     std::lock_guard<std::mutex> lock(st.mu);
-    const auto idx = static_cast<std::size_t>(handle - 1);
-    if (!st.audits[idx]) return SALUS_OBS_ERR_NOT_FOUND;
-    st.audits[idx].reset();
-    return SALUS_OBS_OK;
+    return st.audits.erase_locked(handle) ? SALUS_OBS_OK : SALUS_OBS_ERR_NOT_FOUND;
 }
 
 int32_t salus_rt_log_open(const char* path) {
@@ -457,20 +447,13 @@ int32_t salus_rt_log_open(const char* path) {
         sink->path = p;
         sink->writer = std::make_unique<kcenon::logger::file_writer>(std::string(path), true);
 
-        for (std::size_t i = 0; i < st.logs.size(); ++i) {
-            if (!st.logs[i]) {
-                st.logs[i] = std::move(sink);
-                return static_cast<int32_t>(i + 1);
-            }
-        }
-        return SALUS_OBS_ERR_FULL;
+        return st.logs.alloc_locked(std::move(sink), SALUS_OBS_ERR_FULL);
     } catch (...) {
         return SALUS_OBS_ERR_IO;
     }
 }
 
 int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component, const char* message) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSinks) return SALUS_OBS_ERR_NOT_FOUND;
     if (!component || !message || level < SALUS_LOG_INFO || level > SALUS_LOG_ERROR) {
         return SALUS_OBS_ERR_INVALID;
     }
@@ -479,7 +462,7 @@ int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component,
         {
             auto& st = state();
             std::lock_guard<std::mutex> lock(st.mu);
-            sink = st.logs[static_cast<std::size_t>(handle - 1)];
+            sink = st.logs.get_locked(handle);
         }
         if (!sink || !sink->writer) return SALUS_OBS_ERR_NOT_FOUND;
 
@@ -504,24 +487,17 @@ int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component,
 }
 
 int64_t salus_rt_log_redaction_count(int32_t handle) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSinks) {
-        return static_cast<int64_t>(SALUS_OBS_ERR_NOT_FOUND);
-    }
     auto& st = state();
     std::lock_guard<std::mutex> lock(st.mu);
-    const auto& sink = st.logs[static_cast<std::size_t>(handle - 1)];
+    const auto sink = st.logs.get_locked(handle);
     if (!sink) return static_cast<int64_t>(SALUS_OBS_ERR_NOT_FOUND);
     return sink->redactions.load(std::memory_order_relaxed);
 }
 
 int32_t salus_rt_log_close(int32_t handle) {
-    if (handle < 1 || static_cast<std::size_t>(handle) > kMaxSinks) return SALUS_OBS_ERR_NOT_FOUND;
     auto& st = state();
     std::lock_guard<std::mutex> lock(st.mu);
-    const auto idx = static_cast<std::size_t>(handle - 1);
-    if (!st.logs[idx]) return SALUS_OBS_ERR_NOT_FOUND;
-    st.logs[idx].reset();
-    return SALUS_OBS_OK;
+    return st.logs.erase_locked(handle) ? SALUS_OBS_OK : SALUS_OBS_ERR_NOT_FOUND;
 }
 
 int32_t salus_rt_metric_counter_inc(const char* name, int64_t delta) {
