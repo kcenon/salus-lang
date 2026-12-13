@@ -756,6 +756,10 @@ int compile(const std::string& path, const std::string& source, const Command& c
     } catch (const salus::coop::ScheduleMismatch& mismatch) {
         std::cerr << "salus: " << mismatch.what() << '\n';
         return exit_usage;
+    } catch (const salus::project::LoadError& error) {
+        std::cout.flush();
+        report(error.file, error.diagnostic);
+        return error.status;
     } catch (const salus::Diagnostic& diagnostic) {
         std::cout.flush(); // 런타임 오류 전에 출력된 내용은 오류보다 앞에 남는다.
         report(salus::modules::path_of(files, diagnostic, path), diagnostic);
