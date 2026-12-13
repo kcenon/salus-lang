@@ -51,6 +51,7 @@ void NativeReplLibrary::destroy(Index, std::int32_t, native::Object*) const {
 #include <memory>
 #include <optional>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <system_error>
 #include <utility>
 #include <sys/wait.h>
@@ -64,6 +65,100 @@ namespace fs = std::filesystem;
 
 fs::path compiler_path(const fs::path& driver) {
     return salus::modules::resolve_self_executable(driver);
+}
+
+fs::path resolve_obj_cache_dir(const std::string& cache_dir_override) {
+    if (!cache_dir_override.empty()) return fs::path(cache_dir_override);
+    if (const char* env_cache = std::getenv("SALUS_CACHE_DIR"); env_cache && *env_cache) {
+        return fs::path(env_cache) / "obj-cache";
+    }
+    if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg) {
+        return fs::path(xdg) / "salus" / "obj-cache";
+    }
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        return fs::path(home) / ".cache" / "salus" / "obj-cache";
+    }
+    std::error_code ec;
+    const fs::path tmp = fs::temp_directory_path(ec);
+    return (ec ? fs::path("/tmp") : tmp) / ("salus-obj-cache-" + std::to_string(getuid()));
+}
+
+bool ensure_trusted_cache_dir(const fs::path& dir) {
+    std::error_code ec;
+    struct stat st{};
+    if (::lstat(dir.c_str(), &st) != 0) {
+        if (errno != ENOENT) return false;
+        fs::create_directories(dir, ec);
+        if (ec) return false;
+        (void)::chmod(dir.c_str(), 0700);
+        if (::lstat(dir.c_str(), &st) != 0) return false;
+    }
+    if (!S_ISDIR(st.st_mode)) return false;
+    if (st.st_uid != getuid()) return false;
+    if ((st.st_mode & 0022) != 0) return false;
+    return true;
+}
+
+bool is_trusted_cache_file(const fs::path& file) {
+    struct stat st{};
+    if (::lstat(file.c_str(), &st) != 0) return false;
+    if (!S_ISREG(st.st_mode)) return false;
+    if (st.st_uid != getuid()) return false;
+    if ((st.st_mode & 0022) != 0) return false;
+    return true;
+}
+
+bool store_cache_obj_atomic(const fs::path& cache_dir, const fs::path& src_obj, const fs::path& dst_obj) {
+    if (!ensure_trusted_cache_dir(cache_dir)) return false;
+    const auto bytes = cli::read_file(src_obj.string());
+    if (!bytes) return false;
+    std::string tmpl = (cache_dir / ".salus-stage-XXXXXX").string();
+    const int fd = ::mkstemp(tmpl.data());
+    if (fd < 0) return false;
+    (void)::fchmod(fd, 0600);
+    bool ok = true;
+    const char* ptr = bytes->data();
+    std::size_t rem = bytes->size();
+    while (rem > 0) {
+        const ssize_t n = ::write(fd, ptr, rem);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        ptr += n;
+        rem -= static_cast<std::size_t>(n);
+    }
+    if (::close(fd) != 0) ok = false;
+    if (!ok || ::rename(tmpl.c_str(), dst_obj.c_str()) != 0) {
+        (void)::unlink(tmpl.c_str());
+        return false;
+    }
+    return true;
+}
+
+std::string abi_headers_digest(const fs::path& stdlib_root) {
+    const fs::path abi_dir = stdlib_root / "runtime" / "abi";
+    std::error_code ec;
+    if (!fs::is_directory(abi_dir, ec) || ec) return {};
+    std::vector<fs::path> headers;
+    for (const auto& entry : fs::directory_iterator(abi_dir, ec)) {
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".h") {
+            headers.push_back(entry.path());
+        }
+        ec.clear();
+    }
+    std::sort(headers.begin(), headers.end());
+    std::string manifest;
+    for (const auto& h : headers) {
+        if (const auto content = cli::read_file(h.string())) {
+            manifest += h.filename().string();
+            manifest.push_back('\0');
+            manifest += replay::source_digest(*content);
+            manifest.push_back('\n');
+        }
+    }
+    return manifest.empty() ? std::string{} : replay::source_digest(manifest);
 }
 
 class BuildDirectory {
@@ -500,26 +595,17 @@ void build_native(const Module& module, const std::string& source, const std::st
     emit_llvm(module, source, ir_buf, release ? false : hits, options, sanitize_native,
               release ? nullptr : recording, target_triple);
     const std::string ir_text = ir_buf.str();
-    std::error_code cache_ec;
-    const fs::path obj_cache_dir = !cache_dir_override.empty()
-        ? fs::path(cache_dir_override)
-        : (dest.has_parent_path() ? dest.parent_path() : fs::current_path(cache_ec)) / ".salus-build" / "obj-cache";
-    const fs::path& mod_cache_dir = obj_cache_dir;
-    const std::string mod_key_material =
-        ir_text + "|" + target_triple + "|" + sysroot + "|" + (release ? "R" : "D") + "|" +
-        (sanitize_native ? "S" : "N");
-    const std::string mod_key = replay::source_digest(mod_key_material).substr(0, 16);
-    const fs::path cached_mod_obj = mod_cache_dir / ("mod-" + mod_key + ".o");
+    const fs::path obj_cache_dir = resolve_obj_cache_dir(cache_dir_override);
+    const bool cache_trusted = ensure_trusted_cache_dir(obj_cache_dir);
     const char* custom_cxx = std::getenv("SALUS_CLANGXX");
-    const bool use_ir_cache = !(custom_cxx && *custom_cxx);
+    const std::string effective_cxx = (custom_cxx && *custom_cxx) ? std::string(custom_cxx) : std::string("clang++");
+    const std::string mod_key_material =
+        ir_text + "|" + effective_cxx + "|" + target_triple + "|" + sysroot + "|" +
+        (release ? "R" : "D") + "|" + (sanitize_native ? "S" : "N");
+    const std::string mod_key = replay::source_digest(mod_key_material).substr(0, 16);
+    const fs::path cached_mod_obj = obj_cache_dir / ("mod-" + mod_key + ".o");
     fs::path mod_input = ll;
-    if (!use_ir_cache) {
-        std::ofstream ir;
-        ir.exceptions(std::ios::badbit | std::ios::failbit);
-        ir.open(ll);
-        ir << ir_text;
-        ir.close();
-    } else if (fs::is_regular_file(cached_mod_obj, cache_ec) && !cache_ec) {
+    if (cache_trusted && is_trusted_cache_file(cached_mod_obj)) {
         mod_input = cached_mod_obj;
     } else {
         mod_input = tmp.path / "program.o";
@@ -531,14 +617,8 @@ void build_native(const Module& module, const std::string& source, const std::st
             ir.close();
         }
         compile_ll_to_obj(ll, mod_input, sanitize_native, release, target_triple, sysroot);
-        fs::create_directories(mod_cache_dir, cache_ec);
-        if (!cache_ec) {
-            const fs::path stage = mod_cache_dir / ("mod-" + mod_key + ".tmp.o");
-            fs::copy_file(mod_input, stage, fs::copy_options::overwrite_existing, cache_ec);
-            if (!cache_ec) {
-                fs::rename(stage, cached_mod_obj, cache_ec);
-                if (!cache_ec) mod_input = cached_mod_obj;
-            }
+        if (cache_trusted && store_cache_obj_atomic(obj_cache_dir, mod_input, cached_mod_obj)) {
+            mod_input = cached_mod_obj;
         }
     }
     std::vector<std::string> effective_link_flags = link_flags;
@@ -553,6 +633,7 @@ void build_native(const Module& module, const std::string& source, const std::st
         effective_link_flags.insert(effective_link_flags.end(), kcenon_flags.begin(), kcenon_flags.end());
     } else if (stdlib_root && !detected_domains.empty()) {
         const fs::path stdlib_dir = *stdlib_root / "stdlib" / "salus";
+        const std::string abi_digest = abi_headers_digest(*stdlib_root);
         auto maybe_add_shim = [&](const char* domain, const char* shim_name, const char* alt_name,
                                   const char* kcenon_archive, const char* obj_name,
                                   bool needs_sqlite, bool needs_openssl) {
@@ -565,28 +646,22 @@ void build_native(const Module& module, const std::string& source, const std::st
             if (!fs::is_regular_file(shim_path, ec)) return;
             std::string openssl_prefix;
             if (needs_openssl) openssl_prefix = find_openssl_prefix();
-            const fs::path& cache_dir = obj_cache_dir;
-            std::string key_material = std::string(shim_name) + "|" + target_triple + "|" + sysroot + "|" +
-                                       (sanitize_native ? "1" : "0") + "|" + openssl_prefix;
+            std::string key_material = std::string(shim_name) + "|" + effective_cxx + "|" + target_triple + "|" +
+                                       sysroot + "|" + (sanitize_native ? "1" : "0") + "|" + openssl_prefix + "|" +
+                                       abi_digest;
             if (const auto src_bytes = cli::read_file(shim_path.string())) {
                 key_material += "|" + replay::source_digest(*src_bytes);
             }
             const std::string key = replay::source_digest(key_material).substr(0, 16);
-            const fs::path cached_obj = cache_dir / (std::string(shim_name) + "-" + key + ".o");
+            const fs::path cached_obj = obj_cache_dir / (std::string(shim_name) + "-" + key + ".o");
             fs::path obj_path = tmp.path / obj_name;
-            if (fs::is_regular_file(cached_obj, ec) && !ec) {
+            if (cache_trusted && is_trusted_cache_file(cached_obj)) {
                 obj_path = cached_obj;
             } else {
                 compile_c_shim(shim_path, obj_path, *stdlib_root, target_triple, sysroot, sanitize_native,
                                openssl_prefix.empty() ? "" : (fs::path(openssl_prefix) / "include").string());
-                fs::create_directories(cache_dir, ec);
-                if (!ec) {
-                    const fs::path stage = cache_dir / (std::string(shim_name) + "-" + key + ".tmp.o");
-                    fs::copy_file(obj_path, stage, fs::copy_options::overwrite_existing, ec);
-                    if (!ec) {
-                        fs::rename(stage, cached_obj, ec);
-                        if (!ec) obj_path = cached_obj;
-                    }
+                if (cache_trusted && store_cache_obj_atomic(obj_cache_dir, obj_path, cached_obj)) {
+                    obj_path = cached_obj;
                 }
             }
             effective_link_flags.push_back(obj_path.string());
@@ -632,11 +707,8 @@ int run_native_exec(const Module& module, const std::string& source, const std::
                     const BuildBackendOptions& backend) {
     BuildDirectory tmp(fs::temp_directory_path());
     const fs::path program = tmp.path / "program";
-    std::error_code ec;
-    const fs::path cwd = fs::current_path(ec);
-    const std::string cache_dir = ec ? std::string{} : (cwd / ".salus-build" / "obj-cache").string();
     build_native(module, source, program.string(), driver, hits, options, false,
-                 nullptr, false, {}, {}, {}, backend, cache_dir);
+                 nullptr, false, {}, {}, {}, backend);
 
     std::vector<std::string> words;
     words.push_back(program.string());

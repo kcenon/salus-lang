@@ -128,44 +128,6 @@ bool ct_equal_str(std::string_view a, std::string_view b) {
 
 } // namespace
 
-std::string declared_module_name(std::string_view src) {
-    std::size_t i = 0;
-    const std::size_t n = src.size();
-    auto skip_ws_and_comments = [&] {
-        while (i < n) {
-            const unsigned char c = static_cast<unsigned char>(src[i]);
-            if (std::isspace(c)) {
-                ++i;
-            } else if (i + 1 < n && src[i] == '/' && src[i + 1] == '/') {
-                i += 2;
-                while (i < n && src[i] != '\n') ++i;
-            } else if (i + 1 < n && src[i] == '/' && src[i + 1] == '*') {
-                i += 2;
-                while (i + 1 < n && !(src[i] == '*' && src[i + 1] == '/')) ++i;
-                if (i + 1 < n) i += 2;
-                else i = n;
-            } else {
-                break;
-            }
-        }
-    };
-    skip_ws_and_comments();
-    if (i + 6 > n || src.substr(i, 6) != "module") return {};
-    i += 6;
-    if (i < n && (std::isalnum(static_cast<unsigned char>(src[i])) || src[i] == '_')) return {};
-    skip_ws_and_comments();
-    std::string name;
-    while (i < n) {
-        const unsigned char c = static_cast<unsigned char>(src[i]);
-        if (std::isalnum(c) || c == '_' || c == '.') {
-            name.push_back(src[i++]);
-        } else {
-            break;
-        }
-    }
-    return name;
-}
-
 std::string package_tree_digest(const std::string& pkg_name, const std::string& resolved_entry_path, const std::string& lock_dir) {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -175,6 +137,9 @@ std::string package_tree_digest(const std::string& pkg_name, const std::string& 
     const fs::path base_dir = fs::weakly_canonical(fs::path(lock_dir), ec);
     if (ec || entry_dir.empty() || entry_dir == base_dir) return {};
 
+    // Use the real Salus parser to read each file's declared module name so no
+    // lexer/parser differential (UTF-8 BOM, nested block comments, spaced dotted
+    // names) can hide a submodule from tree_digest verification.
     const std::string sub_prefix = pkg_name + ".";
     std::vector<std::pair<std::string, std::string>> files;
     std::size_t submodule_count = 0;
@@ -195,7 +160,14 @@ std::string package_tree_digest(const std::string& pkg_name, const std::string& 
                 const auto bytes = cli::read_file(canon.string());
                 if (bytes) {
                     const bool is_entry = (canon == entry_canon);
-                    const std::string mod = is_entry ? std::string{} : declared_module_name(*bytes);
+                    std::string mod;
+                    if (!is_entry) {
+                        try {
+                            mod = salus::parse(*bytes).module_name;
+                        } catch (const salus::Diagnostic&) {
+                            mod.clear();
+                        }
+                    }
                     const bool is_sub = !is_entry && mod.starts_with(sub_prefix);
                     if (is_entry || is_sub) {
                         const fs::path rel = fs::relative(canon, entry_dir, ec);
