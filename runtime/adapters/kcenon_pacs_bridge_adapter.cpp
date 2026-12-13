@@ -299,6 +299,44 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         auto parsed = pacs::bridge::hl7::hl7_message::parse(normalized);
         if (!parsed) return SALUS_PACS_ERR_INVALID;
 
+        // Enforce MSH-9 (ORM/OMG) and reject cancelled/discontinued/held orders across all ORC segments.
+        const auto msh9 = std::string(parsed.value().get_value("MSH.9.1"));
+        if (msh9 != "ORM" && msh9 != "OMG") return SALUS_PACS_ERR_INVALID;
+        {
+            std::size_t pos = 0;
+            while (pos < normalized.size()) {
+                std::size_t end = normalized.find('\r', pos);
+                if (end == std::string::npos) end = normalized.size();
+                if (end - pos >= 4 && normalized.compare(pos, 4, "ORC|") == 0) {
+                    const std::string seg = normalized.substr(pos, end - pos);
+                    std::size_t p1 = seg.find('|', 4);
+                    const std::string ctrl = seg.substr(4, (p1 == std::string::npos ? seg.size() : p1) - 4);
+                    if (ctrl == "CA" || ctrl == "OC" || ctrl == "CR" || ctrl == "DC" ||
+                        ctrl == "OD" || ctrl == "DR" || ctrl == "OH" || ctrl == "HD") {
+                        return SALUS_PACS_ERR_INVALID;
+                    }
+                    if (ctrl == "SC") {
+                        // Inspect ORC-5 order status
+                        int field = 0;
+                        std::size_t cur = 0;
+                        std::string orc5;
+                        while (cur < seg.size()) {
+                            std::size_t nxt = seg.find('|', cur);
+                            if (nxt == std::string::npos) nxt = seg.size();
+                            if (field == 5) {
+                                orc5 = seg.substr(cur, nxt - cur);
+                                break;
+                            }
+                            field++;
+                            cur = nxt + 1;
+                        }
+                        if (orc5 == "CA" || orc5 == "DC") return SALUS_PACS_ERR_INVALID;
+                    }
+                }
+                pos = end + 1;
+            }
+        }
+
         pacs::bridge::mapping::hl7_dicom_mapper mapper;
         auto mapped = mapper.to_mwl(parsed.value());
 
@@ -317,12 +355,11 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
             }
         }
 
-        // Fall back to direct pacs_bridge parsed segments for optional fields
+        // Fall back to direct pacs_bridge parsed segments for optional fields (never fabricate modality from OBR-4).
         if (pid_id.empty()) pid_id = std::string(parsed.value().get_value("PID.3.1"));
         if (pid_name.empty()) pid_name = std::string(parsed.value().get_value("PID.5"));
         if (accession.empty()) accession = std::string(parsed.value().get_value("OBR.3.1"));
         if (modality.empty()) modality = std::string(parsed.value().get_value("OBR.24.1"));
-        if (modality.empty()) modality = std::string(parsed.value().get_value("OBR.4.1"));
 
         if (pid_id.empty() || pid_name.empty()) return SALUS_PACS_ERR_INVALID;
 
