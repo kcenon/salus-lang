@@ -119,9 +119,11 @@ export fn main() -> i32 {
     if dicom::bridge_hl7_orm_to_mwl(euckr_orm, ds4) != 0 { return 59; }
     if dicom::get_tag(ds4, "00080005") != "ISO 2022 IR 149" { return 60; }
     if dicom::get_tag(ds4, "00100010") != "DOE^JOHN^Q^DR^JR" { return 73; }
-    // L-1 fail-closed check: escaped component separator (\S\) inside XPN must be rejected.
+    // L-1 fail-closed checks: escaped component separator (\S\) and PN group separator '=' must be rejected.
     let esc_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M5|P|2.5\\rPID|1||P3||DOE\\\\S\\\\X^JOHN^Q^JR^DR\\rOBR|1||ACC-5|CT";
     if dicom::bridge_hl7_orm_to_mwl(esc_xpn_orm, ds4) == 0 { return 74; }
+    let eq_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M6|P|2.5\\rPID|1||P4||DOE=X^JOHN\\rOBR|1||ACC-6|CT";
+    if dicom::bridge_hl7_orm_to_mwl(eq_xpn_orm, ds4) == 0 { return 75; }
     if dicom::free_dataset(ds4) != 0 { return 53; }
 
     // 3b. C5 regression (#241) & Q4 HL7 component extraction + no fabricated modality:

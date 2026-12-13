@@ -144,3 +144,39 @@ jobs:
         run: |
           python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v
           python3 -B -m unittest tests/prototype/test_build_autolink.py -v
+
+  macos-arm64-sanitizers:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Homebrew dependencies (cmake, ninja, openssl@3, icu4c)
+        run: |
+          brew install cmake ninja openssl@3 icu4c
+
+      - name: Build Salus prototype compiler and runtime
+        run: make -C compiler/prototype -j"$(sysctl -n hw.ncpu)"
+
+      - name: Fetch kcenon ecosystem repositories
+        run: |
+          if [ "${{ github.event_name != 'workflow_dispatch' || inputs.use_lock }}" = "true" ]; then
+            python3 -B tools/kcenon_deps.py --fetch --use-lock runtime/adapters/kcenon.lock.json
+            python3 -B tools/kcenon_deps.py --verify-lock runtime/adapters/kcenon.lock.json
+          else
+            python3 -B tools/kcenon_deps.py --fetch --ref "${{ inputs.ref || 'develop' }}"
+          fi
+
+      - name: Build all 6 kcenon static-library adapters with ASan and UBSan
+        run: |
+          python3 -B tools/kcenon_deps.py --build --sanitizers \
+            --build-dir .salus-build/kcenon-build-asan --adapter all
+
+      - name: Run all 6 kcenon live-link tests under ASan and UBSan on macOS arm64
+        env:
+          SALUS_TEST_KCENON_LIVE: "1"
+          SALUS_TEST_SANITIZERS: "1"
+        run: |
+          python3 -B -m unittest tests/prototype/test_kcenon_live_link.py -v

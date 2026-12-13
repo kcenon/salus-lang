@@ -120,6 +120,12 @@ static int test_pacs_bridge(const char* dir) {
         "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
     CHECK(salus_rt_bridge_hl7_orm_to_mwl(esc_xpn_hl7, ds) == SALUS_PACS_ERR_INVALID);
 
+    const char* eq_xpn_hl7 =
+        "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|1c|P|2.5\r"
+        "PID|1||PAT-99^^^HOSP||Doe=X^Jane||19850101|F\r"
+        "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
+    CHECK(salus_rt_bridge_hl7_orm_to_mwl(eq_xpn_hl7, ds) == SALUS_PACS_ERR_INVALID);
+
     const char* cancelled_hl7 =
         "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|2|P|2.5\r"
         "PID|1||PAT-99^^^HOSP||Doe^Jane||19850101|F\r"

@@ -6,6 +6,7 @@ To switch to 'main' (or a pinned release tag/SHA), pass --ref main, --release, o
 SALUS_KCENON_REF=main in the environment.
 """
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -325,6 +326,20 @@ def _collect_link_args(adapters, build_dir):
     return built_archives, link_args
 
 
+def _adapter_sources_digest():
+    h = hashlib.sha256()
+    for base in (ROOT / "runtime/adapters", ROOT / "runtime/abi"):
+        if not base.is_dir():
+            continue
+        for p in sorted(base.iterdir()):
+            if p.is_file() and p.suffix in (".c", ".cpp", ".h", ".hpp", ".txt"):
+                h.update(str(p.relative_to(ROOT)).encode("utf-8"))
+                h.update(b"\0")
+                h.update(p.read_bytes())
+                h.update(b"\0")
+    return h.hexdigest()
+
+
 def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=False, cached=False, sanitizers=False):
     adapters = expand_adapters(adapters)
     needed_repos = []
@@ -336,16 +351,28 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
                 needed_repos.append(repo_name)
 
     build_dir = Path(build_dir)
-    if cached and not do_fetch and build_dir.is_dir():
-        all_present = True
-        for adapter_name in adapters:
-            spec = ADAPTER_SPECS[adapter_name]
-            if _try_find_archive(build_dir, spec["adapter_archive"]) is None:
-                all_present = False
-                break
-            if any(_try_find_archive(build_dir, d) is None for d in spec["dep_archives"]):
-                all_present = False
-                break
+    stamp_path = build_dir / ".salus_build_stamp.json"
+    current_digest = _adapter_sources_digest()
+    if cached and not do_fetch and build_dir.is_dir() and stamp_path.is_file():
+        stamp_ok = False
+        try:
+            stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+            stamp_ok = (
+                stamp.get("sanitizers") is bool(sanitizers)
+                and stamp.get("sources_sha256") == current_digest
+            )
+        except Exception:
+            stamp_ok = False
+        all_present = stamp_ok
+        if all_present:
+            for adapter_name in adapters:
+                spec = ADAPTER_SPECS[adapter_name]
+                if _try_find_archive(build_dir, spec["adapter_archive"]) is None:
+                    all_present = False
+                    break
+                if any(_try_find_archive(build_dir, d) is None for d in spec["dep_archives"]):
+                    all_present = False
+                    break
         if all_present:
             built_archives, link_args = _collect_link_args(adapters, build_dir)
             if sanitizers:
@@ -401,6 +428,10 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
     if bld.returncode != 0:
         raise RuntimeError(f"cmake build failed:\n{bld.stdout}\n{bld.stderr}")
 
+    stamp_path.write_text(
+        json.dumps({"sanitizers": bool(sanitizers), "sources_sha256": current_digest}, indent=2) + "\n",
+        encoding="utf-8",
+    )
     built_archives, link_args = _collect_link_args(adapters, build_dir)
     if sanitizers:
         link_args.append("-fsanitize=address,undefined")
