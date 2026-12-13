@@ -174,9 +174,14 @@ private:
         if (!name.starts_with("salus.")) return std::nullopt;
         const fs::path rel = relative_file(name);
         if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
-            const fs::path candidate = fs::path(env_dir) / rel;
+            std::string raw(env_dir);
+            while (raw.size() > 1 && (raw.back() == '/' || raw.back() == '\\')) raw.pop_back();
+            const fs::path base = fs::path(raw).lexically_normal();
             std::error_code ec;
-            if (fs::is_regular_file(candidate, ec)) return candidate;
+            const fs::path direct = base / rel;
+            if (fs::is_regular_file(direct, ec)) return direct;
+            const fs::path nested = base / "stdlib" / rel;
+            if (fs::is_regular_file(nested, ec)) return nested;
         }
         std::vector<fs::path> starts;
         if (!compiler_binary_dir().empty()) starts.push_back(compiler_binary_dir());

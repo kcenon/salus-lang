@@ -277,21 +277,7 @@ int format_source(int argc, char** argv) {
         const auto result = salus::formatting::format(*source, indent);
         if (check_only) return *source == result ? exit_ok : exit_diagnosed;
         if (write_in_place) {
-            const std::filesystem::path target(path);
-            const std::filesystem::path tmp = target.string() + ".salus.fmt.tmp";
-            {
-                std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-                if (!out || !(out << result) || !out.flush()) {
-                    std::error_code rm_ec;
-                    std::filesystem::remove(tmp, rm_ec);
-                    return usage_error("cannot write formatted source");
-                }
-            }
-            std::error_code ren_ec;
-            std::filesystem::rename(tmp, target, ren_ec);
-            if (ren_ec) {
-                std::error_code rm_ec;
-                std::filesystem::remove(tmp, rm_ec);
+            if (!salus::cli::write_file_atomic(path, result)) {
                 return usage_error("cannot write formatted source");
             }
             return exit_ok;
@@ -1852,21 +1838,32 @@ int main(int argc, char** argv) try {
         if (settings.backend.kcenon_adapters.empty() && manifest.kcenon_adapters)
             settings.backend.kcenon_adapters.push_back(*manifest.kcenon_adapters);
     }
-    if (command == "build" && settings.output.empty()) {
-        std::string stem = std::filesystem::path(target_arg).stem().string();
-        if (stem.empty() || stem == "." || stem == "..") stem = "a.out";
-        const std::filesystem::path entry = entry_file(target_arg);
+    if (command == "build") {
         std::error_code ec;
-        const std::filesystem::path cand(stem);
-        if (std::filesystem::is_directory(cand, ec) && !ec) {
-            return usage_error("default build output path '" + stem +
-                               "' is an existing directory; specify -o OUTPUT");
+        if (!settings.output.empty()) {
+            if (std::filesystem::is_directory(settings.output, ec) && !ec) {
+                return usage_error("build output path '" + settings.output +
+                                   "' is an existing directory; specify a file path with -o OUTPUT");
+            }
+        } else {
+            std::string stem = std::filesystem::path(target_arg).stem().string();
+            if (stem.empty() || stem == "." || stem == "..") stem = "a.out";
+            const std::filesystem::path entry = entry_file(target_arg);
+            const std::filesystem::path cand(stem);
+            if (std::filesystem::is_directory(cand, ec) && !ec) {
+                return usage_error("default build output path '" + stem +
+                                   "' is an existing directory; specify -o OUTPUT");
+            }
+            if (cand == entry || (std::filesystem::exists(cand, ec) && std::filesystem::exists(entry, ec) &&
+                                  std::filesystem::equivalent(cand, entry, ec))) {
+                stem += ".out";
+            }
+            if (std::filesystem::is_directory(stem, ec) && !ec) {
+                return usage_error("default build output path '" + stem +
+                                   "' is an existing directory; specify -o OUTPUT");
+            }
+            settings.output = std::move(stem);
         }
-        if (cand == entry || (std::filesystem::exists(cand, ec) && std::filesystem::exists(entry, ec) &&
-                              std::filesystem::equivalent(cand, entry, ec))) {
-            stem += ".out";
-        }
-        settings.output = std::move(stem);
     }
     return compile_file(entry_file(target_arg), settings, argv[0]);
 } catch (const salus::project::LoadError& error) {

@@ -561,6 +561,37 @@ class BuildAutolinkTests(unittest.TestCase):
             self.assertEqual(dir_clash.returncode, 2, f"expected usage error on dir clash:\n{dir_clash.stderr}")
             self.assertIn("existing directory", dir_clash.stderr)
 
+            # H1 regression: SIGTERM to `salus run --engine native` must terminate child (rc 143).
+            if os.name == "posix":
+                import signal
+                import time
+                wait_src = tmp_path / "wait_sig.sal"
+                wait_src.write_text(
+                    'module wait_sig;\nfn main() {\n    io::println("READY");\n    let _ = io::read_line();\n}\n',
+                    encoding="utf-8",
+                )
+                proc = subprocess.Popen(
+                    [str(SALUS), "run", "--engine", "native", str(wait_src)],
+                    cwd=tmp_path,
+                    env=cache_env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                try:
+                    ready_line = proc.stdout.readline().strip() if proc.stdout else ""
+                    self.assertEqual(ready_line, "READY", "native child did not start")
+                    proc.send_signal(signal.SIGTERM)
+                    rc = proc.wait(timeout=5)
+                    self.assertEqual(rc, 128 + signal.SIGTERM, f"expected 143 on SIGTERM, got {rc}")
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    for stream in (proc.stdin, proc.stdout, proc.stderr):
+                        if stream:
+                            stream.close()
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

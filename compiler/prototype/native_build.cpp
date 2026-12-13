@@ -485,7 +485,9 @@ std::optional<fs::path> find_repo_root(const fs::path& compiler) {
 std::optional<fs::path> find_stdlib_root(const fs::path& compiler) {
     if (const char* env_dir = std::getenv("SALUS_STDLIB_DIR"); env_dir && *env_dir) {
         std::error_code ec;
-        const fs::path p(env_dir);
+        std::string raw(env_dir);
+        while (raw.size() > 1 && (raw.back() == '/' || raw.back() == '\\')) raw.pop_back();
+        const fs::path p = fs::path(raw).lexically_normal();
         if (fs::is_directory(p / "stdlib" / "salus", ec) && fs::is_directory(p / "runtime" / "abi", ec)) {
             return p;
         }
@@ -848,8 +850,22 @@ int run_native_exec(const Module& module, const std::string& source, const std::
     }
 
     NativeExecSignalGuard sig_guard;
+    posix_spawnattr_t attr;
+    check_spawn(posix_spawnattr_init(&attr), "initializing native exec spawn attributes");
+    struct SpawnAttrGuard {
+        posix_spawnattr_t* a;
+        ~SpawnAttrGuard() { posix_spawnattr_destroy(a); }
+    } attr_guard{&attr};
+    sigset_t def_sigs;
+    sigemptyset(&def_sigs);
+    sigaddset(&def_sigs, SIGINT);
+    sigaddset(&def_sigs, SIGTERM);
+    check_spawn(posix_spawnattr_setsigdefault(&attr, &def_sigs), "setting child default signals");
+    check_spawn(posix_spawnattr_setsigmask(&attr, &sig_guard.prev_mask), "restoring child signal mask");
+    check_spawn(posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK),
+                "configuring child signal flags");
     pid_t pid = 0;
-    check_spawn(posix_spawn(&pid, words[0].c_str(), actions_ptr, nullptr, argv.data(), environ),
+    check_spawn(posix_spawn(&pid, words[0].c_str(), actions_ptr, &attr, argv.data(), environ),
                 "starting native executable");
     sig_guard.arm(pid);
     int status = 0;

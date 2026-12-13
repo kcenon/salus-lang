@@ -169,6 +169,7 @@ class StdlibPathCliTests(unittest.TestCase):
         import re
         main_src = (ROOT / "compiler" / "prototype" / "main.cpp").read_text(encoding="utf-8")
         dispatched = set(re.findall(r'string_view\(argv\[1\]\)\s*==\s*"([a-z][a-z0-9-]*)"', main_src))
+        dispatched |= set(re.findall(r'\bcommand\s*==\s*"([a-z][a-z0-9-]*)"', main_src))
         for cmd in sorted(dispatched):
             self.assertIn(cmd, advertised, f"dispatched command `{cmd}` missing from --help")
         pkg_src = (ROOT / "compiler" / "prototype" / "cli_pkg.cpp").read_text(encoding="utf-8")
