@@ -26,6 +26,48 @@ export struct FhirObservation {
     export subject_ref: str;
 }
 
+/// Validates FHIR R4 `id` datatype: `[A-Za-z0-9\-\.]{1,64}`.
+export fn validate_fhir_id(id: str) -> bool {
+    let n = text::byte_len(id);
+    if n < 1 || n > 64 {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(id, i);
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+                 (b >= 48 && b <= 57) || b == 45 || b == 46;
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Validates FHIR R4 `date` (`YYYY-MM-DD`, or empty if omitted).
+export fn validate_fhir_date(d: str) -> bool {
+    let n = text::byte_len(d);
+    if n == 0 {
+        return true;
+    }
+    if n != 10 {
+        return false;
+    }
+    if text::byte_at(d, 4) != 45 || text::byte_at(d, 7) != 45 {
+        return false;
+    }
+    let ys = text::slice(d, 0, 4);
+    let ms = text::slice(d, 5, 7);
+    let ds = text::slice(d, 8, 10);
+    if !strings::is_ascii_digit(ys) || !strings::is_ascii_digit(ms) || !strings::is_ascii_digit(ds) {
+        return false;
+    }
+    let m = text::parse_i32(ms);
+    let day = text::parse_i32(ds);
+    return m >= 1 && m <= 12 && day >= 1 && day <= 31;
+}
+
 /// Validates FHIR R4 Observation.status ValueSet.
 export fn validate_observation_status(status: str) -> bool {
     status == "registered" || status == "preliminary" || status == "final" ||
@@ -44,28 +86,48 @@ export fn validate_bundle_type(bundle_type: str) -> bool {
     bundle_type == "batch" || bundle_type == "searchset" || bundle_type == "collection"
 }
 
-/// Serializes a validated `FhirPatient` to FHIR R4 JSON.
+/// Serializes a validated `FhirPatient` to FHIR R4 JSON, omitting empty optional fields.
 export fn build_patient_json(p: &FhirPatient) -> Result<str, FhirError> {
-    if strings::is_empty(p.id) {
-        return Err(FhirError { code: "E_FHIR_ID", detail: "Patient.id must not be empty" });
+    if !validate_fhir_id(p.id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "Patient.id must match [A-Za-z0-9-.]{1,64}" });
     }
-    if !validate_gender(p.gender) {
+    if !strings::is_empty(p.gender) && !validate_gender(p.gender) {
         return Err(FhirError { code: "E_FHIR_GENDER", detail: "invalid FHIR AdministrativeGender" });
+    }
+    if !validate_fhir_date(p.birth_date) {
+        return Err(FhirError { code: "E_FHIR_DATE", detail: "Patient.birthDate must match YYYY-MM-DD" });
     }
     let rt = json::kv_str("resourceType", "Patient");
     let id_kv = json::kv_str("id", p.id);
-    let fam_kv = json::kv_str("family", p.family);
-    let giv_q = json::quote(p.given);
-    let name_arr = f"\"name\":[{{{fam_kv},\"given\":[{giv_q}]}}]";
-    let gender_kv = json::kv_str("gender", p.gender);
-    let bd_kv = json::kv_str("birthDate", p.birth_date);
-    return Ok(f"{{{rt},{id_kv},{name_arr},{gender_kv},{bd_kv}}}");
+    var out = f"{{{rt},{id_kv}";
+    if !strings::is_empty(p.family) || !strings::is_empty(p.given) {
+        var name_inner = "";
+        if !strings::is_empty(p.family) {
+            let fam_kv = json::kv_str("family", p.family);
+            name_inner = fam_kv;
+        }
+        if !strings::is_empty(p.given) {
+            let giv_q = json::quote(p.given);
+            let giv_part = f"\"given\":[{giv_q}]";
+            name_inner = if strings::is_empty(name_inner) { giv_part } else { f"{name_inner},{giv_part}" };
+        }
+        out = f"{out},\"name\":[{{{name_inner}}}]";
+    }
+    if !strings::is_empty(p.gender) {
+        let gender_kv = json::kv_str("gender", p.gender);
+        out = f"{out},{gender_kv}";
+    }
+    if !strings::is_empty(p.birth_date) {
+        let bd_kv = json::kv_str("birthDate", p.birth_date);
+        out = f"{out},{bd_kv}";
+    }
+    return Ok(f"{out}}}");
 }
 
 /// Serializes a validated `FhirObservation` to FHIR R4 JSON.
 export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> {
-    if strings::is_empty(o.id) {
-        return Err(FhirError { code: "E_FHIR_ID", detail: "Observation.id must not be empty" });
+    if !validate_fhir_id(o.id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "Observation.id must match [A-Za-z0-9-.]{1,64}" });
     }
     if !validate_observation_status(o.status) {
         return Err(FhirError { code: "E_FHIR_STATUS", detail: "invalid FHIR Observation.status" });
@@ -131,22 +193,26 @@ export fn parse_resource_type(doc: str) -> Result<str, FhirError> {
 }
 
 /// Parses a FHIR R4 Patient JSON document into `FhirPatient`.
+/// Preserves absent `gender` as `""` rather than fabricating `"unknown"`.
 export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
     let rt = parse_resource_type(doc)?;
     if rt != "Patient" {
         return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType Patient" });
     }
     let id = json::try_get_str(doc, "id").unwrap_or("");
-    if strings::is_empty(id) {
-        return Err(FhirError { code: "E_FHIR_ID", detail: "missing Patient.id" });
+    if !validate_fhir_id(id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "missing or invalid Patient.id" });
     }
-    let gender = json::try_get_str(doc, "gender").unwrap_or("unknown");
-    if !validate_gender(gender) {
+    let gender = json::try_get_str(doc, "gender").unwrap_or("");
+    if !strings::is_empty(gender) && !validate_gender(gender) {
         return Err(FhirError { code: "E_FHIR_GENDER", detail: "invalid Patient.gender" });
     }
     let family = json::try_get_str(doc, "name.0.family").unwrap_or("");
     let given = json::try_get_str(doc, "name.0.given.0").unwrap_or("");
     let birth_date = json::try_get_str(doc, "birthDate").unwrap_or("");
+    if !validate_fhir_date(birth_date) {
+        return Err(FhirError { code: "E_FHIR_DATE", detail: "invalid Patient.birthDate" });
+    }
     return Ok(FhirPatient {
         id: id,
         family: family,
