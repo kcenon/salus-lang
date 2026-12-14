@@ -1077,6 +1077,28 @@ private:
             co_return co_await eval_binary(e, env, e.text, meta.type.kind);
         case Expr::Kind::Assign: {
             const Expr& target = e.args.front();
+            if (target.kind == Expr::Kind::Index) {
+                const Value receiver = co_await borrow(target.args.front(), env);
+                const Value index = co_await eval(target.args[1], env);
+                auto& parent = *receiver.object;
+                parent.retain_gap.finish(parent.slots);
+                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
+                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
+                const std::size_t slot_idx = static_cast<std::size_t>(index.integer);
+                Value next;
+                if (e.text == "=") {
+                    next = co_await eval(e.args[1], env);
+                } else {
+                    const Value lhs_val = parent.slots[slot_idx];
+                    const Value rhs_val = co_await eval(e.args[1], env);
+                    next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                               info(target).type.kind, lhs_val, rhs_val);
+                }
+                if (next.object) next.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots[slot_idx], std::move(next));
+                if (old.object) release(Owned{old.object, parent.children});
+                co_return Value{};
+            }
             Value next;
             if (e.text == "=") next = co_await eval(e.args[1], env);
             else next = co_await eval_binary(e, env, e.text.substr(0, e.text.size() - 1), info(target).type.kind);
@@ -1085,18 +1107,6 @@ private:
                 auto& parent = *receiver.object;
                 if (next.object) next.object->owner = parent.children;
                 const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
-                if (old.object) release(Owned{old.object, parent.children});
-                co_return Value{};
-            }
-            if (target.kind == Expr::Kind::Index) {
-                const Value receiver = co_await borrow(target.args.front(), env);
-                const Value index = co_await eval(target.args[1], env);
-                auto& parent = *receiver.object;
-                parent.retain_gap.finish(parent.slots);
-                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
-                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
-                if (next.object) next.object->owner = parent.children;
-                const Value old = std::exchange(parent.slots[static_cast<std::size_t>(index.integer)], std::move(next));
                 if (old.object) release(Owned{old.object, parent.children});
                 co_return Value{};
             }
@@ -2075,6 +2085,45 @@ private:
         co_return v;
     }
 
+    Value apply_binary_scalar(Position pos, std::string_view op, Kind result, const Value& left, const Value& right) {
+        Value v;
+        if (result == Kind::Int32) {
+            v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, pos)
+                                          : eval_i32(op.front(), left.integer, right.integer, pos);
+            return v;
+        }
+        if (result == Kind::Int64) {
+            v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, pos)
+                                      : eval_i64(op.front(), left.i64, right.i64, pos);
+            return v;
+        }
+        if (result == Kind::UInt32) {
+            v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, pos)
+                                      : eval_u32(op.front(), left.u32, right.u32, pos);
+            return v;
+        }
+        if (result == Kind::UInt64) {
+            v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, pos)
+                                      : eval_u64(op.front(), left.u64, right.u64, pos);
+            return v;
+        }
+        if (result == Kind::Float32) {
+            if (op == "/" && right.number32 == 0.0f) fail(pos, "E_RUNTIME", "division by zero");
+            v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), pos,
+                                "the result of `" + std::string(op) + "`");
+            return v;
+        }
+        if (op == "+") v.number = left.number + right.number;
+        else if (op == "-") v.number = left.number - right.number;
+        else if (op == "*") v.number = left.number * right.number;
+        else {
+            if (right.number == 0.0) fail(pos, "E_RUNTIME", "division by zero");
+            v.number = left.number / right.number;
+        }
+        v.number = finite(v.number, pos, "the result of `" + std::string(op) + "`");
+        return v;
+    }
+
     static bool compare_scalar(std::string_view op, Kind kind, const Value& left, const Value& right) {
         if (kind == Kind::Int32 || kind == Kind::JobPriority) return compare_numbers(op, left.integer, right.integer);
         if (kind == Kind::Int64) return compare_numbers(op, left.i64, right.i64);
@@ -2710,6 +2759,28 @@ private:
             return eval_binary_sync(e, env, e.text, meta.type.kind);
         case Expr::Kind::Assign: {
             const Expr& target = e.args.front();
+            if (target.kind == Expr::Kind::Index) {
+                const Value receiver = borrow_sync(target.args.front(), env);
+                const Value index = eval_sync(target.args[1], env);
+                auto& parent = *receiver.object;
+                parent.retain_gap.finish(parent.slots);
+                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
+                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
+                const std::size_t slot_idx = static_cast<std::size_t>(index.integer);
+                Value next;
+                if (e.text == "=") {
+                    next = eval_sync(e.args[1], env);
+                } else {
+                    const Value lhs_val = parent.slots[slot_idx];
+                    const Value rhs_val = eval_sync(e.args[1], env);
+                    next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                               info(target).type.kind, lhs_val, rhs_val);
+                }
+                if (next.object) next.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots[slot_idx], std::move(next));
+                if (old.object) release(Owned{old.object, parent.children});
+                return Value{};
+            }
             Value next;
             if (e.text == "=") next = eval_sync(e.args[1], env);
             else next = eval_binary_sync(e, env, std::string_view(e.text).substr(0, e.text.size() - 1), info(target).type.kind);
@@ -2718,18 +2789,6 @@ private:
                 auto& parent = *receiver.object;
                 if (next.object) next.object->owner = parent.children;
                 const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
-                if (old.object) release(Owned{old.object, parent.children});
-                return Value{};
-            }
-            if (target.kind == Expr::Kind::Index) {
-                const Value receiver = borrow_sync(target.args.front(), env);
-                const Value index = eval_sync(target.args[1], env);
-                auto& parent = *receiver.object;
-                parent.retain_gap.finish(parent.slots);
-                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
-                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
-                if (next.object) next.object->owner = parent.children;
-                const Value old = std::exchange(parent.slots[static_cast<std::size_t>(index.integer)], std::move(next));
                 if (old.object) release(Owned{old.object, parent.children});
                 return Value{};
             }

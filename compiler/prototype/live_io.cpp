@@ -803,23 +803,45 @@ private:
             case 'r': out.push_back('\r'); break;
             case 't': out.push_back('\t'); break;
             case 'u': {
-                if (pos_ + 4 > src_.size()) return false;
+                auto parse_hex4 = [&](std::uint32_t& code_unit) -> bool {
+                    if (pos_ + 4 > src_.size()) return false;
+                    code_unit = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        const char h = src_[pos_++];
+                        code_unit <<= 4;
+                        if (h >= '0' && h <= '9') code_unit |= static_cast<std::uint32_t>(h - '0');
+                        else if (h >= 'a' && h <= 'f') code_unit |= static_cast<std::uint32_t>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') code_unit |= static_cast<std::uint32_t>(h - 'A' + 10);
+                        else return false;
+                    }
+                    return true;
+                };
                 std::uint32_t cp = 0;
-                for (int i = 0; i < 4; ++i) {
-                    const char h = src_[pos_++];
-                    cp <<= 4;
-                    if (h >= '0' && h <= '9') cp |= static_cast<std::uint32_t>(h - '0');
-                    else if (h >= 'a' && h <= 'f') cp |= static_cast<std::uint32_t>(h - 'a' + 10);
-                    else if (h >= 'A' && h <= 'F') cp |= static_cast<std::uint32_t>(h - 'A' + 10);
-                    else return false;
+                if (!parse_hex4(cp)) return false;
+                // Reject embedded NUL (\u0000) to preserve C-ABI string integrity.
+                if (cp == 0) return false;
+                // Reject unpaired low surrogate.
+                if (cp >= 0xDC00 && cp <= 0xDFFF) return false;
+                // Combine UTF-16 surrogate pair into a valid Unicode scalar value.
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    if (pos_ + 6 > src_.size() || src_[pos_] != '\\' || src_[pos_ + 1] != 'u') return false;
+                    pos_ += 2;
+                    std::uint32_t lo = 0;
+                    if (!parse_hex4(lo) || lo < 0xDC00 || lo > 0xDFFF) return false;
+                    cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
                 }
                 if (cp < 0x80) {
                     out.push_back(static_cast<char>(cp));
                 } else if (cp < 0x800) {
                     out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
                     out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                } else {
+                } else if (cp < 0x10000) {
                     out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                } else {
+                    out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
                     out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
                     out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
                 }
