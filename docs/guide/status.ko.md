@@ -80,10 +80,11 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 
 ## 보수적 품질 평가
 
-시제품 성숙도를 과대평가하지 않기 위해 Salus는 보수적 기준의 외부 읽기 전용 교차 감사를 주기적으로 수행한다(기준 커밋 `fb9aa79`, v14 무조건 승인):
+시제품 성숙도를 과대평가하지 않기 위해 Salus는 보수적 기준의 외부 읽기 전용 교차 감사를 주기적으로 수행한다(런타임·툴체인 기준 `fb9aa79` v14 무조건 승인; 언어 코어 감사 `e31b125` 무조건 승인):
 
 | 평가 항목 | 점수 (5.0 만점) | 근거 및 잔여 과제 |
 |---|---|---|
+| **언어 코어 성숙도** | **5.0 / 5.0** | `e31b125` 기준 외부 읽기 전용 감사 통과(Critical 0 / High 0 / Medium 0 / Low 0): 다중 파라미터 제네릭(`struct`/`enum`/`fn`), 제네릭 소멸자 및 `impl<T>`, 순환 가드·정의부 검사를 갖춘 `concept` 연관 타입, NLL 기반 2차 대여 검사기·분리 필드 대여·일반 `&mut T`·가변 대여 읽기 차단·댕글링 방지 `&T` 반환, IEC 62304 Class A/B/C 정적 프로파일, 순수 `Phi::map`, `Option::map`/`Result::map`/`Vec::map`/`Vec::filter`, 엄격한 명목 불변성(variance) 정책 명문화, 20-seed 3-엔진 차등 퍼징(AST/MIR/Native LLVM 동치) 완료. |
 | **독립 C99 백엔드 + 컴파일러 시제품** | **5.0 / 5.0** | 3-엔진 동치(AST/MIR/LLVM), CMake 프리셋(`compiler/prototype/CMakePresets.json`), 12종 libFuzzer 하네스 + 야간 퍼징(`fuzz-nightly.yml`), TSan/MSan CI, 3종 차등 파리티 오라클, LLVM 커버리지 + `tools/quality.py --gate`, 이상치 12건(`ANO-001`–`ANO-012`) 전수 공식 종결(잔여 결함 0건). |
 | **`kcenon` C++20 실링크 백엔드** | **5.0 / 5.0** | Linux x86-64·macOS arm64 CI(ASan/UBSan + TSan + Valgrind/ASan soak), 6개 어댑터 전수 `kcenon-fuzz-nightly.yml` 배선(Linux 5종 libFuzzer + macOS `network` ASan/UBSan 퍼징), `GenSlotTable` 100만 회 동시 ABA 스트레스, C99↔`kcenon` 크로스 백엔드 파리티 CI, 빌드 스탬프 v2(`salus.build_stamp.v2`) 및 실패 시 정리, `inputs.ref` 검증, `commit_sha` + `tree_sha`/`tree_sha256` 이중 락파일 검증 완료(잔여 결함 0건). |
 | **시제품 범위 종합 품질** | **5.0 / 5.0** | 이중 빌드 바이트 동일 재현 빌드 CI(`reproducible-build.yml`), ECDSA P-256 릴리스 서명·CycloneDX 1.5 SBOM·provenance(`release-multiplatform.yml`), 멀티 컴파일러·Python CI 매트릭스, 100% 40-hex SHA 액션 핀, lint/typecheck 게이트(`prototype-lint.yml`), 시제품 범위 23개 클레임 `Evidenced` 승격, 전 심각도 결함 0건(**Critical 0 / High 0 / Medium 0 / Low 0**). |
