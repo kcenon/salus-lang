@@ -83,6 +83,12 @@ static int test_observability(const char* dir) {
 
     CHECK(salus_rt_metric_counter_inc("req_total", 3) == SALUS_OBS_OK);
     CHECK(salus_rt_metric_counter_get("req_total") == 3);
+    CHECK(salus_rt_metric_counter_inc("ovf_pos", INT64_MAX) == SALUS_OBS_OK);
+    CHECK(salus_rt_metric_counter_inc("ovf_pos", 1) == SALUS_OBS_ERR_INVALID);
+    CHECK(salus_rt_metric_counter_get("ovf_pos") == INT64_MAX);
+    CHECK(salus_rt_metric_counter_inc("ovf_neg", INT64_MIN) == SALUS_OBS_OK);
+    CHECK(salus_rt_metric_counter_inc("ovf_neg", -1) == SALUS_OBS_ERR_INVALID);
+    CHECK(salus_rt_metric_counter_get("ovf_neg") == INT64_MIN);
     CHECK(salus_rt_metric_hist_observe_ms("lat_ms", 42) == SALUS_OBS_OK);
     CHECK(salus_rt_metric_hist_count("lat_ms") == 1);
     CHECK(salus_rt_metric_hist_max_ms("lat_ms") == 42);

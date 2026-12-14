@@ -1,13 +1,14 @@
 """Track O1 tests: C-1 borrow provenance, H-3 JSON surrogates, M-1 single index eval, M-2 cross-module concepts, M-3 scope-aware bound checks, L-1 UTF-8 slice."""
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SALUS = ROOT / "compiler/prototype/build/salus"
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 ENGINES = ("ast", "mir", "native")
 
 
@@ -520,7 +521,7 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             self.assertNotEqual(r2b.returncode, 0)
             self.assertIn("E_BORROW", r2b.stderr)
 
-            # R3-L2: concept definition-site check propagates through if/else
+            # R3-L2: concept definition-site check propagates through if/else, clone(), and compound receivers (N4-L1)
             l2_bad = d / "r3_l2_concept_if.sal"
             l2_bad.write_text(
                 "module m;\n"
@@ -535,6 +536,35 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             rl2 = self.run_salus("check", str(l2_bad))
             self.assertNotEqual(rl2.returncode, 0)
             self.assertIn("E_TYPE", rl2.stderr)
+
+            l1_clone = d / "n4_l1_clone.sal"
+            l1_clone.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "fn bad<T: Scoreable>(x: T) -> i32 {\n"
+                "    let y = x.clone();\n"
+                "    y.missing()\n"
+                "}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_clone = self.run_salus("check", str(l1_clone))
+            self.assertNotEqual(r_clone.returncode, 0)
+            self.assertIn("E_TYPE", r_clone.stderr)
+
+            l1_compound = d / "n4_l1_compound.sal"
+            l1_compound.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "fn bad<T: Scoreable>(x: &T) -> i32 {\n"
+                "    (if true { x } else { x }).missing()\n"
+                "}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_comp = self.run_salus("check", str(l1_compound))
+            self.assertNotEqual(r_comp.returncode, 0)
+            self.assertIn("E_TYPE", r_comp.stderr)
 
 
 if __name__ == "__main__":

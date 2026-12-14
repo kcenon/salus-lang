@@ -135,25 +135,30 @@ export fn join(parts: &Vec<str>, sep: str) -> str {
     return out;
 }
 
-/// Repeats `s` `count` times (capped at 65536 repetitions and 131072 output bytes for deterministic bounds).
+/// Repeats `s` `count` times in O(log n) concatenations (capped at 65536 repetitions and 262144 output bytes).
 export fn repeat(s: str, count: i32) -> str {
     let slen = text::byte_len(s);
     if count <= 0 || slen == 0 {
         return "";
     }
-    let max_by_bytes: i32 = 131072 / slen;
+    let max_by_bytes: i32 = 262144 / slen;
     let cap_n: i32 = if max_by_bytes < 65536 { max_by_bytes } else { 65536 };
-    let n: i32 = if count > cap_n { cap_n } else { count };
+    var rem: i32 = if count > cap_n { cap_n } else { count };
     var out = "";
-    var i: i32 = 0;
-    while i < n {
-        out = f"{out}{s}";
-        i += 1;
+    var chunk = s;
+    while rem > 0 {
+        if rem % 2 == 1 {
+            out = f"{out}{chunk}";
+        }
+        rem = rem / 2;
+        if rem > 0 {
+            chunk = f"{chunk}{chunk}";
+        }
     }
     return out;
 }
 
-/// Left-pads `s` to at least `width` Unicode codepoints (capped at 65536) using `pad_char`.
+/// Left-pads `s` to at least `width` Unicode codepoints (width capped at 65536 codepoints, prefix capped at 262144 bytes).
 export fn pad_left(s: str, width: i32, pad_char: str) -> str {
     let safe_w: i32 = if width > 65536 { 65536 } else { width };
     let cur = char_len(s);
@@ -170,7 +175,7 @@ export fn pad_left(s: str, width: i32, pad_char: str) -> str {
     return f"{prefix}{s}";
 }
 
-/// Right-pads `s` to at least `width` Unicode codepoints (capped at 65536) using `pad_char`.
+/// Right-pads `s` to at least `width` Unicode codepoints (width capped at 65536 codepoints, suffix capped at 262144 bytes).
 export fn pad_right(s: str, width: i32, pad_char: str) -> str {
     let safe_w: i32 = if width > 65536 { 65536 } else { width };
     let cur = char_len(s);
