@@ -75,6 +75,30 @@ static int test_observability(const char* dir) {
     CHECK(salus_rt_audit_close(ah2) == SALUS_OBS_OK);
     CHECK(salus_rt_audit_verify_chain(audit_path) == SALUS_OBS_OK);
 
+    // N5-L3: non-canonical numeric tampering ("01", "+1", "1 junk") must be rejected as TAMPERED.
+    {
+        char tamper_path[512];
+        snprintf(tamper_path, sizeof(tamper_path), "%s/audit_tamper.log", dir);
+        FILE* src = fopen(audit_path, "r");
+        CHECK(src != NULL);
+        char first_line[1024] = {0};
+        CHECK(fgets(first_line, sizeof(first_line), src) != NULL);
+        fclose(src);
+        const char* prefixes[3] = {"0", "+", "1 junk"};
+        for (int k = 0; k < 3; ++k) {
+            FILE* dst = fopen(tamper_path, "w");
+            CHECK(dst != NULL);
+            if (k < 2) {
+                fprintf(dst, "%s%s", prefixes[k], first_line);
+            } else {
+                fprintf(dst, "1 junk%s", first_line + 1);
+            }
+            fclose(dst);
+            CHECK(salus_rt_audit_verify_chain(tamper_path) == SALUS_OBS_ERR_TAMPERED);
+            CHECK(salus_rt_audit_open(tamper_path) == SALUS_OBS_ERR_TAMPERED);
+        }
+    }
+
     int32_t lh = salus_rt_log_open(log_path);
     CHECK(lh > 0);
     CHECK(salus_rt_log_write(lh, SALUS_LOG_INFO, "comp\"x", "line1\nPHI:Secret") == SALUS_OBS_OK);

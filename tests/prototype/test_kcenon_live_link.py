@@ -272,6 +272,19 @@ export fn main() -> i32 {
     if opslog::counter_get("fhir_requests_total") != 5 {
         return 21;
     }
+    if opslog::counter_inc("ovf_pos", 9223372036854775807) != 0 {
+        return 30;
+    }
+    if opslog::counter_inc("ovf_pos", 1) != -1 {
+        return 31;
+    }
+    let min64: i64 = -9223372036854775807 - 1;
+    if opslog::counter_inc("ovf_neg", min64) != 0 {
+        return 32;
+    }
+    if opslog::counter_inc("ovf_neg", -1) != -1 {
+        return 33;
+    }
 
     if opslog::hist_observe_ms("dicom_store_ms", 12) != 0 {
         return 22;

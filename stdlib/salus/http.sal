@@ -56,7 +56,7 @@ export fn request(
     timeout_ms: i32
 ) -> i32 {
     if has_nul(method) || has_nul(host) || has_nul(path) || has_nul(content_type) || has_nul(body) {
-        return -2;
+        return -7;
     }
     #[safety("salus_rt_http_request enforces CL-09 timeout and returns opaque response handle")]
     unsafe {
@@ -78,7 +78,7 @@ export fn https_request(
 ) -> i32 {
     if has_nul(method) || has_nul(host) || has_nul(path) || has_nul(content_type) || has_nul(body) ||
        has_nul(ca_pem) || has_nul(client_cert_pem) || has_nul(client_key_pem) {
-        return -2;
+        return -7;
     }
     #[safety("salus_rt_https_request enforces TLS 1.3 peer verification and CL-09 timeout")]
     unsafe {
@@ -118,7 +118,7 @@ export fn send_tls_response(
     timeout_ms: i32
 ) -> i32 {
     if has_nul(content_type) || has_nul(body) {
-        return -2;
+        return -7;
     }
     #[safety("salus_rt_http_send_response formats HTTP/1.1 response with CL-09 timeout")]
     unsafe {

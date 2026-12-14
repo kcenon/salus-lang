@@ -29,13 +29,13 @@ fn log_has_nul(s: str) -> bool {
 }
 
 export fn open(path: str) -> i32 {
-    if log_has_nul(path) { return -2; }
+    if log_has_nul(path) { return -7; }
     #[safety("salus_rt_log_open enforces channel separation from active audit sinks")]
     unsafe { salus_rt_log_open(path) }
 }
 
 export fn write(handle: i32, level: i32, component: str, message: str) -> i32 {
-    if log_has_nul(component) || log_has_nul(message) { return -2; }
+    if log_has_nul(component) || log_has_nul(message) { return -7; }
     #[safety("salus_rt_log_write redacts PHI/token patterns before writing JSONL operational log")]
     unsafe { salus_rt_log_write(handle, level, component, message) }
 }
@@ -51,31 +51,38 @@ export fn close(handle: i32) -> i32 {
 }
 
 export fn counter_inc(name: str, delta: i64) -> i32 {
-    if log_has_nul(name) { return -2; }
-    #[safety("salus_rt_metric_counter_inc updates bounded counter table")]
+    if log_has_nul(name) { return -7; }
+    #[safety("salus_rt_metric_counter_inc updates bounded counter table (max 128 entries, name < 128 bytes)")]
     unsafe { salus_rt_metric_counter_inc(name, delta) }
 }
 
+/// Checked counter lookup returning `None` if `name` contains an embedded NUL byte.
+export fn try_counter_get(name: str) -> i64? {
+    if log_has_nul(name) { return None; }
+    return Some(counter_get(name));
+}
+
+/// Legacy counter lookup (prefer `try_counter_get` to distinguish invalid NUL names from negative counters).
 export fn counter_get(name: str) -> i64 {
-    if log_has_nul(name) { return -2; }
+    if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_counter_get reads named counter value")]
     unsafe { salus_rt_metric_counter_get(name) }
 }
 
 export fn hist_observe_ms(name: str, value_ms: i64) -> i32 {
-    if log_has_nul(name) { return -2; }
+    if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_hist_observe_ms validates non-negative latency sample")]
     unsafe { salus_rt_metric_hist_observe_ms(name, value_ms) }
 }
 
 export fn hist_count(name: str) -> i64 {
-    if log_has_nul(name) { return -2; }
+    if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_hist_count reads sample count for named histogram")]
     unsafe { salus_rt_metric_hist_count(name) }
 }
 
 export fn hist_max_ms(name: str) -> i64 {
-    if log_has_nul(name) { return -2; }
+    if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_hist_max_ms reads max latency for named histogram")]
     unsafe { salus_rt_metric_hist_max_ms(name) }
 }

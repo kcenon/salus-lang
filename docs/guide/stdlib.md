@@ -42,8 +42,8 @@ The Salus prototype ships 23 standard library modules under `stdlib/salus/`, imp
 | `salus.framing` | Pure-Salus `mllp_wrap_str`/`mllp_unwrap_str`, RAII `FrameBuf` (`new_buf_raii`, `FramingError`, NUL-guarded), plus low-level thread-safe MLLP/DICOM PDU C ABI | `framing_shim.c` / `kcenon` |
 | `salus.db` | RAII `DbHandle` (`open_wal_raii`, `DbError`, NUL-guarded), plus SQLite3 WAL transactions & durable idempotency journal (`journal_*`) | `sqlite_shim.c` / `kcenon` |
 | `salus.pool` | RAII `WorkerPool` (`create_raii`, `PoolError`), plus prioritized native CPU worker pool handle API | Runtime / `kcenon` |
-| `salus.audit` | RAII `AuditLog` (`open_raii`, `AuditError`, NUL-guarded), plus hash-chained tamper-evident audit log handle API | `observability_shim.c` / `kcenon` |
-| `salus.log` | RAII `OpLog` (`open_raii`, `LogError`, NUL-guarded), plus separated operational logging & bounded metrics (`counter_*`, `hist_*`) | `observability_shim.c` / `kcenon` |
+| `salus.audit` | RAII `AuditLog` (`open_raii`, `AuditError`, NUL-guarded `-7`), plus unkeyed 64-bit FNV-1a hash-chained audit log handle API (accidental corruption / casual tamper detection; not a keyed cryptographic MAC) | `observability_shim.c` / `kcenon` |
+| `salus.log` | RAII `OpLog` (`open_raii`, `LogError`, NUL-guarded `-7`), plus separated operational logging & bounded metrics (`counter_*`, `try_counter_get`, `hist_*`) | `observability_shim.c` / `kcenon` |
 
 ## Further Reading
 

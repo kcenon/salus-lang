@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -295,11 +296,49 @@ int32_t salus_rt_audit_open(const char* path) {
                 std::fclose(fp);
                 return SALUS_OBS_ERR_TAMPERED;
             }
-            const int64_t lseq = std::strtoll(fields[0], nullptr, 10);
-            const int64_t lts = std::strtoll(fields[1], nullptr, 10);
-            const uint64_t lprev = std::strtoull(fields[5], nullptr, 16);
-            const uint64_t lhash = std::strtoull(fields[6], nullptr, 16);
-            if (lseq != expected_seq || lprev != expected_prev) {
+            auto parse_canon_i64 = [](const char* s, int64_t& out) -> bool {
+                if (!s || s[0] == '\0') return false;
+                const char* q = s;
+                if (*q == '-') {
+                    ++q;
+                    if (*q < '1' || *q > '9') return false;
+                } else {
+                    if (*q < '0' || *q > '9') return false;
+                    if (*q == '0' && q[1] != '\0') return false;
+                }
+                while (*q) {
+                    if (*q < '0' || *q > '9') return false;
+                    ++q;
+                }
+                errno = 0;
+                char* endp = nullptr;
+                long long v = std::strtoll(s, &endp, 10);
+                if (errno != 0 || !endp || *endp != '\0') return false;
+                out = static_cast<int64_t>(v);
+                return true;
+            };
+            auto parse_canon_hex64 = [](const char* s, uint64_t& out) -> bool {
+                if (!s || std::strlen(s) != 16) return false;
+                for (int i = 0; i < 16; ++i) {
+                    char c = s[i];
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+                }
+                errno = 0;
+                char* endp = nullptr;
+                unsigned long long v = std::strtoull(s, &endp, 16);
+                if (errno != 0 || !endp || *endp != '\0') return false;
+                out = static_cast<uint64_t>(v);
+                return true;
+            };
+            int64_t lseq = 0;
+            int64_t lts = 0;
+            uint64_t lprev = 0;
+            uint64_t lhash = 0;
+            if (!parse_canon_i64(fields[0], lseq) ||
+                !parse_canon_i64(fields[1], lts) ||
+                !parse_canon_hex64(fields[5], lprev) ||
+                !parse_canon_hex64(fields[6], lhash) ||
+                lseq != expected_seq || lprev != expected_prev) {
                 std::fclose(fp);
                 return SALUS_OBS_ERR_TAMPERED;
             }
@@ -501,10 +540,14 @@ int32_t salus_rt_log_close(int32_t handle) {
 }
 
 int32_t salus_rt_metric_counter_inc(const char* name, int64_t delta) {
-    if (!name || !*name) return SALUS_OBS_ERR_INVALID;
+    if (!name || !*name || std::strlen(name) >= 128) return SALUS_OBS_ERR_INVALID;
     try {
         auto& st = state();
         std::lock_guard<std::mutex> lock(st.mu);
+        auto it = st.counters.find(name);
+        if (it == st.counters.end() && st.counters.size() >= 128) {
+            return SALUS_OBS_ERR_FULL;
+        }
         auto& cur = st.counters[name];
         if ((delta > 0 && cur > INT64_MAX - delta) ||
             (delta < 0 && cur < INT64_MIN - delta)) {

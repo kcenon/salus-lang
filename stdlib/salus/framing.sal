@@ -51,7 +51,7 @@ fn framing_has_nul(s: str) -> bool {
 }
 
 export fn mllp_encode(handle: i32, hl7_payload: str) -> i32 {
-    if framing_has_nul(hl7_payload) { return -2; }
+    if framing_has_nul(hl7_payload) { return -7; }
     #[safety("salus_rt_bytes_mllp_encode validates control bytes and buffer capacity")]
     unsafe { salus_rt_bytes_mllp_encode(handle, hl7_payload) }
 }
@@ -67,7 +67,7 @@ export fn mllp_decode(handle: i32) -> str {
 }
 
 export fn dicom_pdu_encode(handle: i32, pdu_type: i32, payload: str) -> i32 {
-    if framing_has_nul(payload) { return -2; }
+    if framing_has_nul(payload) { return -7; }
     #[safety("salus_rt_bytes_dicom_pdu_encode validates PDU type 1..7 and capacity")]
     unsafe { salus_rt_bytes_dicom_pdu_encode(handle, pdu_type, payload) }
 }
@@ -121,7 +121,8 @@ export fn mllp_wrap_str(payload: str) -> Result<str, FramingError> {
     return Ok(f"\u{000B}{payload}\u{001C}\r");
 }
 
-/// Pure-Salus MLLP envelope unwrapper validating leading `0x0B` and trailing `0x1C 0x0D`.
+/// Pure-Salus MLLP envelope unwrapper validating leading `0x0B`, trailing `0x1C 0x0D`,
+/// and rejecting embedded `0x0B` (VT) or `0x1C` (FS) bytes inside the payload.
 export fn mllp_unwrap_str(frame: str) -> Result<str, FramingError> {
     let n = text::byte_len(frame);
     if n < 3 {
@@ -129,6 +130,14 @@ export fn mllp_unwrap_str(frame: str) -> Result<str, FramingError> {
     }
     if text::byte_at(frame, 0) != 11 || text::byte_at(frame, n - 2) != 28 || text::byte_at(frame, n - 1) != 13 {
         return Err(FramingError { code: -4, op: "mllp_unwrap_envelope" });
+    }
+    var i: i32 = 1;
+    while i < n - 2 {
+        let b = text::byte_at(frame, i);
+        if b == 11 || b == 28 {
+            return Err(FramingError { code: -4, op: "mllp_unwrap_embedded_ctrl" });
+        }
+        i += 1;
     }
     return Ok(text::slice(frame, 1, n - 2));
 }
@@ -148,10 +157,10 @@ export struct FrameBuf {
     export fn len(&self) -> i32 { len(self.handle) }
 
     export fn encode_mllp(&mut self, payload: str) -> Result<i32, FramingError> {
-        if has_nul(payload) { return Err(FramingError { code: -2, op: "mllp_encode_nul" }); }
+        if has_nul(payload) { return Err(FramingError { code: -7, op: "mllp_encode_nul" }); }
         let rc = mllp_encode(self.handle, payload);
-        if rc != 0 { return Err(FramingError { code: rc, op: "mllp_encode" }); }
-        return Ok(0);
+        if rc < 0 { return Err(FramingError { code: rc, op: "mllp_encode" }); }
+        return Ok(rc);
     }
 
     export fn decode_mllp(&self) -> Result<str, FramingError> {
@@ -162,10 +171,10 @@ export struct FrameBuf {
     }
 
     export fn encode_dicom_pdu(&mut self, pdu_type: i32, payload: str) -> Result<i32, FramingError> {
-        if has_nul(payload) { return Err(FramingError { code: -2, op: "dicom_pdu_encode_nul" }); }
+        if has_nul(payload) { return Err(FramingError { code: -7, op: "dicom_pdu_encode_nul" }); }
         let rc = dicom_pdu_encode(self.handle, pdu_type, payload);
-        if rc != 0 { return Err(FramingError { code: rc, op: "dicom_pdu_encode" }); }
-        return Ok(0);
+        if rc < 0 { return Err(FramingError { code: rc, op: "dicom_pdu_encode" }); }
+        return Ok(rc);
     }
 }
 
