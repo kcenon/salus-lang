@@ -926,6 +926,8 @@ std::optional<Type> Checker::check_live_call(const Expr& e, const std::string& p
         {"json::escape", L::JsonEscape, Text, {Text}},
         {"json::is_str", L::JsonIsStr, Int32, {Text, Text}},
         {"json::is_i64", L::JsonIsI64, Int32, {Text, Text}},
+        {"json::array_len", L::JsonArrayLen, Int32, {Text, Text}},
+        {"json::get_num_str", L::JsonGetNumStr, Text, {Text, Text}},
     };
     const auto call = std::find_if(std::begin(calls), std::end(calls),
                                    [&](const LiveCall& candidate) { return path == candidate.name; });

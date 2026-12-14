@@ -503,6 +503,7 @@ const char* salus_rt_crypto_random_hex(std::int32_t num_bytes) {
         hex[i * 2] = kHex[(buf[i] >> 4) & 0x0F];
         hex[i * 2 + 1] = kHex[buf[i] & 0x0F];
     }
+    crypto_wipe(buf, sizeof(buf));
     hex[n * 2] = '\0';
     return hex;
 }
@@ -520,6 +521,7 @@ const char* salus_rt_crypto_uuid_v4() {
         out[pos++] = kHex[(b[i] >> 4) & 0x0F];
         out[pos++] = kHex[b[i] & 0x0F];
     }
+    crypto_wipe(b, sizeof(b));
     out[36] = '\0';
     return out;
 }

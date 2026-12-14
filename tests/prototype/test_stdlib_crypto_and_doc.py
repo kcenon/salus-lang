@@ -85,6 +85,7 @@ fn main() -> i32 {
             names,
             [
                 "blake2b_hex",
+                "keyed_blake2b_hex",
                 "hmac_blake2b_hex",
                 "constant_time_eq",
                 "sha256_hex",

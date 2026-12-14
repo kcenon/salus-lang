@@ -21,7 +21,7 @@ enum class Op : std::int32_t {
     MapNew, MapSet, MapGet, MapHas, MapRemove, MapLen, MapKeys,
     JsonValid, JsonHas, JsonGetStr, JsonGetI64, JsonEscape,
     ListenAddr, ConnectAddr, TryConnectAddr,
-    JsonIsStr, JsonIsI64,
+    JsonIsStr, JsonIsI64, JsonArrayLen, JsonGetNumStr,
 };
 
 // Pin all Op discriminants so recording / native runtime ABI cannot silently shift.
@@ -79,6 +79,8 @@ static_assert(static_cast<std::int32_t>(Op::ConnectAddr) == 50);
 static_assert(static_cast<std::int32_t>(Op::TryConnectAddr) == 51);
 static_assert(static_cast<std::int32_t>(Op::JsonIsStr) == 52);
 static_assert(static_cast<std::int32_t>(Op::JsonIsI64) == 53);
+static_assert(static_cast<std::int32_t>(Op::JsonArrayLen) == 54);
+static_assert(static_cast<std::int32_t>(Op::JsonGetNumStr) == 55);
 
 void set_program_args(std::vector<std::string> args);
 

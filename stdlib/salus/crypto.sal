@@ -17,12 +17,18 @@ export fn blake2b_hex(data: str) -> str {
     unsafe { salus_rt_crypto_blake2b_hex_n(data, n) }
 }
 
-/// Computes a 256-bit keyed BLAKE2b MAC (64 lowercase hex chars) for `data` under `key` (binary/NUL-safe).
-export fn hmac_blake2b_hex(key: str, data: str) -> str {
+/// Computes a 256-bit keyed BLAKE2b MAC (64 lowercase hex chars, binary/NUL-safe).
+/// Keys longer than 64 bytes are pre-hashed with BLAKE2b-512 before keying.
+export fn keyed_blake2b_hex(key: str, data: str) -> str {
     let kl: i64 = text::byte_len(key) as i64;
     let dl: i64 = text::byte_len(data) as i64;
     #[safety("salus_rt_crypto_hmac_blake2b_hex_n computes keyed BLAKE2b over exact byte lengths")]
     unsafe { salus_rt_crypto_hmac_blake2b_hex_n(key, kl, data, dl) }
+}
+
+/// Backward-compatible alias for `keyed_blake2b_hex` (uses native keyed BLAKE2b, not RFC 2104 HMAC).
+export fn hmac_blake2b_hex(key: str, data: str) -> str {
+    keyed_blake2b_hex(key, data)
 }
 
 /// Compares two strings in constant time over their exact byte lengths (binary/NUL-safe).

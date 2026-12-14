@@ -491,7 +491,7 @@ std::int32_t write_file_atomic(std::string_view path, const Buffer& bytes) {
         const auto temporary = ".salus-write-" + std::to_string(::getpid()) + "-" +
                                std::to_string(sequence.fetch_add(1));
         if (temporary == name) continue;
-        Fd file(::openat(directory.get(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644));
+        Fd file(::openat(directory.get(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
         if (file.get() < 0) {
             if (errno == EEXIST) continue;
             return io_error;
@@ -880,6 +880,7 @@ private:
         }
         if (is_float) {
             out.type = Value::Type::Float;
+            out.str = std::string(src_.substr(start, pos_ - start));
             return true;
         }
         std::int64_t val = 0;
@@ -923,7 +924,8 @@ private:
             skip_ws();
             Value val;
             if (!parse_value(val, depth)) return false;
-            out.obj.insert_or_assign(std::move(key), std::move(val));
+            // Reject duplicate JSON object keys to eliminate cross-parser divergence (L-7).
+            if (!out.obj.emplace(std::move(key), std::move(val)).second) return false;
             skip_ws();
             if (pos_ >= src_.size()) return false;
             if (src_[pos_] == '}') { ++pos_; return true; }
@@ -1165,6 +1167,24 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
         if (!parser.parse(root)) return {0, {}};
         const auto* node = json_impl::lookup_path(root, extra);
         return {(node && node->type == json_impl::Value::Type::Int) ? 1 : 0, {}};
+    }
+    case Op::JsonArrayLen: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) return {0, {}};
+        const auto* node = extra.empty() ? &root : json_impl::lookup_path(root, extra);
+        if (!node || node->type != json_impl::Value::Type::Array) return {0, {}};
+        return {static_cast<std::int32_t>(node->arr.size()), {}};
+    }
+    case Op::JsonGetNumStr: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) return {0, {}, std::string()};
+        const auto* node = json_impl::lookup_path(root, extra);
+        if (!node) return {0, {}, std::string()};
+        if (node->type == json_impl::Value::Type::Int) return {0, {}, std::to_string(node->integer)};
+        if (node->type == json_impl::Value::Type::Float) return {0, {}, node->str};
+        return {0, {}, std::string()};
     }
 #ifndef _WIN32
     case Op::Listen: return {0, listen(ints[0])};

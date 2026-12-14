@@ -119,7 +119,7 @@ export fn stem(path: str) -> str {
         }
         i += 1;
     }
-    if last_dot <= 0 {
+    if last_dot <= 0 || last_dot == bn - 1 {
         return base;
     }
     return text::slice(base, 0, last_dot);

@@ -140,6 +140,8 @@ int32_t salus_rt_bytes_mllp_validate(int32_t handle) {
     return rc;
 }
 
+static _Thread_local char g_tls_decoded_buf[65536];
+
 const char* salus_rt_bytes_mllp_decode(int32_t handle) {
     pthread_mutex_lock(&g_frames_mu);
     FrameSlot* s = get_slot_locked(handle);
@@ -148,6 +150,12 @@ const char* salus_rt_bytes_mllp_decode(int32_t handle) {
         return "";
     }
     size_t plen = s->len - 3;
+    if (plen < sizeof(g_tls_decoded_buf)) {
+        memcpy(g_tls_decoded_buf, s->data + 1, plen);
+        g_tls_decoded_buf[plen] = '\0';
+        pthread_mutex_unlock(&g_frames_mu);
+        return g_tls_decoded_buf;
+    }
     char* copy = (char*)malloc(plen + 1);
     if (!copy) {
         pthread_mutex_unlock(&g_frames_mu);
@@ -239,6 +247,12 @@ const char* salus_rt_bytes_dicom_pdu_payload_str(int32_t handle) {
     if (validate_pdu(s, &plen) < 0) {
         pthread_mutex_unlock(&g_frames_mu);
         return "";
+    }
+    if ((size_t)plen < sizeof(g_tls_decoded_buf)) {
+        memcpy(g_tls_decoded_buf, s->data + 6, (size_t)plen);
+        g_tls_decoded_buf[plen] = '\0';
+        pthread_mutex_unlock(&g_frames_mu);
+        return g_tls_decoded_buf;
     }
     char* copy = (char*)malloc((size_t)plen + 1);
     if (!copy) {
