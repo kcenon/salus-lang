@@ -11,6 +11,54 @@ export fn is_valid_ack_code(code: str) -> bool {
     code == "AA" || code == "AE" || code == "AR" || code == "CA" || code == "CE" || code == "CR"
 }
 
+fn contains_hl7_control_or_sep(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        // Reject CR (13), LF (10), NUL (0), and HL7 delimiters: | (124), ^ (94), ~ (126), \ (92), & (38)
+        if b == 0 || b == 10 || b == 13 || b == 124 || b == 94 || b == 126 || b == 92 || b == 38 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Escapes HL7 v2 special characters (`\`, `|`, `^`, `~`, `&`) and rejects CR/LF/NUL.
+export fn escape_text(s: str) -> Result<str, Hl7Error> {
+    let n = text::byte_len(s);
+    var out = "";
+    var run_start: i32 = 0;
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b == 0 || b == 10 || b == 13 {
+            return Err(Hl7Error { code: "E_HL7_INJECTION", detail: "control character (CR/LF/NUL) disallowed in HL7 text" });
+        }
+        var esc = "";
+        if b == 92 { esc = "\\E\\"; }
+        if b == 124 { esc = "\\F\\"; }
+        if b == 94 { esc = "\\S\\"; }
+        if b == 126 { esc = "\\R\\"; }
+        if b == 38 { esc = "\\T\\"; }
+        if !strings::is_empty(esc) {
+            if i > run_start {
+                let chunk = text::slice(s, run_start, i);
+                out = f"{out}{chunk}";
+            }
+            out = f"{out}{esc}";
+            run_start = i + 1;
+        }
+        i += 1;
+    }
+    if run_start < n {
+        let tail = text::slice(s, run_start, n);
+        out = f"{out}{tail}";
+    }
+    return Ok(out);
+}
+
 fn split_segments(raw: str) -> Vec<str> {
     let normalized = strings::replace(strings::replace(raw, "\r\n", "\r"), "\n", "\r");
     let parts = strings::split(normalized, "\r");
@@ -31,6 +79,9 @@ export struct Hl7Message {
     raw: str;
     field_sep: str;
     comp_sep: str;
+    rep_sep: str;
+    esc_char: str;
+    subcomp_sep: str;
     segments: Vec<str>;
 
     export fn segment_count(&self) -> i32 {
@@ -74,6 +125,15 @@ export struct Hl7Message {
         }
     }
 
+    /// Splits a field by the MSH-2 repetition separator (default `~`).
+    export fn repetitions(&self, seg_name: str, field_index: i32) -> Vec<str> {
+        let f_opt = self.field(seg_name, field_index);
+        match f_opt {
+            None => return Vec::<str>::new(),
+            Some(fval) => return strings::split(fval, self.rep_sep),
+        }
+    }
+
     /// Extracts 1-based component `comp_index` from `seg_name`-`field_index`.
     export fn component(&self, seg_name: str, field_index: i32, comp_index: i32) -> str? {
         if comp_index <= 0 {
@@ -89,6 +149,25 @@ export struct Hl7Message {
                     return None;
                 }
                 return Some(comps[cidx]);
+            },
+        }
+    }
+
+    /// Extracts 1-based subcomponent `sub_index` from `seg_name`-`field_index`.`comp_index`.
+    export fn subcomponent(&self, seg_name: str, field_index: i32, comp_index: i32, sub_index: i32) -> str? {
+        if sub_index <= 0 {
+            return None;
+        }
+        let c_opt = self.component(seg_name, field_index, comp_index);
+        match c_opt {
+            None => return None,
+            Some(cval) => {
+                let subs = strings::split(cval, self.subcomp_sep);
+                let sidx: i32 = sub_index - 1;
+                if sidx < 0 || sidx >= subs.len() {
+                    return None;
+                }
+                return Some(subs[sidx]);
             },
         }
     }
@@ -110,7 +189,7 @@ export struct Hl7Message {
     }
 }
 
-/// Parses and validates an HL7 v2 message starting with an `MSH` segment.
+/// Parses and validates an HL7 v2 message starting with an `MSH` segment and 4-char MSH-2 encoding.
 export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
     if strings::len(raw) < 9 {
         return Err(Hl7Error { code: "E_HL7_SHORT", detail: "message shorter than minimum MSH header" });
@@ -119,22 +198,34 @@ export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
         return Err(Hl7Error { code: "E_HL7_NO_MSH", detail: "message must start with MSH segment" });
     }
     let fsep = text::slice(raw, 3, 4);
-    let csep = text::slice(raw, 4, 5);
     if fsep != "|" {
         return Err(Hl7Error { code: "E_HL7_SEP", detail: "unsupported MSH-1 field separator (expected '|')" });
     }
+    let csep = text::slice(raw, 4, 5);
+    let rsep = text::slice(raw, 5, 6);
+    let echar = text::slice(raw, 6, 7);
+    let subsep = text::slice(raw, 7, 8);
     let segs = split_segments(raw);
     if segs.is_empty() {
         return Err(Hl7Error { code: "E_HL7_EMPTY", detail: "no segments found" });
     }
-    let msg = Hl7Message { raw: raw, field_sep: fsep, comp_sep: csep, segments: segs };
+    let msg = Hl7Message {
+        raw: raw,
+        field_sep: fsep,
+        comp_sep: csep,
+        rep_sep: rsep,
+        esc_char: echar,
+        subcomp_sep: subsep,
+        segments: segs,
+    };
     if strings::is_empty(msg.control_id()) {
         return Err(Hl7Error { code: "E_HL7_NO_CTRL", detail: "missing MSH-10 message control ID" });
     }
     return Ok(msg);
 }
 
-/// Builds a compliant HL7 v2 ACK response for `msg`.
+/// Builds a compliant, injection-safe HL7 v2 ACK response for `msg`.
+/// Rejects HL7 delimiters or CR/LF in identifier fields and escapes HL7 special chars in `text_msg`.
 export fn build_ack(
     msg: &Hl7Message,
     ack_code: str,
@@ -150,12 +241,21 @@ export fn build_ack(
     let ctrl_id = msg.control_id();
     let ver = msg.version();
     let effective_ver = if strings::is_empty(ver) { "2.5.1" } else { ver };
+    if contains_hl7_control_or_sep(sending_app) || contains_hl7_control_or_sep(sending_fac) ||
+       contains_hl7_control_or_sep(recv_app) || contains_hl7_control_or_sep(recv_fac) ||
+       contains_hl7_control_or_sep(ctrl_id) || contains_hl7_control_or_sep(effective_ver) {
+        return Err(Hl7Error {
+            code: "E_HL7_INJECTION",
+            detail: "HL7 delimiter or control character disallowed in ACK header/control fields",
+        });
+    }
+    let safe_text = escape_text(text_msg)?;
     let ack_ctrl = f"ACK-{ctrl_id}";
     let msh = f"MSH|^~\\&|{sending_app}|{sending_fac}|{recv_app}|{recv_fac}||ACK|{ack_ctrl}|P|{effective_ver}";
-    let msa = if strings::is_empty(text_msg) {
+    let msa = if strings::is_empty(safe_text) {
         f"MSA|{ack_code}|{ctrl_id}"
     } else {
-        f"MSA|{ack_code}|{ctrl_id}|{text_msg}"
+        f"MSA|{ack_code}|{ctrl_id}|{safe_text}"
     };
     return Ok(f"{msh}\r{msa}\r");
 }

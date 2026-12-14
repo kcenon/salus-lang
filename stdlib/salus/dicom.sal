@@ -113,6 +113,19 @@ export struct DicomDataset {
         return Ok(0);
     }
 
+    /// Returns the raw string value from `salus_rt_dicom_get_tag` (`""` when absent or empty).
+    export fn get_raw(&self, tag_hex: str) -> str {
+        get_tag(self.handle, tag_hex)
+    }
+
+    /// Returns true if the tag has a non-empty string value.
+    /// Note: the underlying C ABI (`salus_rt_dicom_get_tag`) returns `""` for both absent and empty tags.
+    export fn has_nonempty_tag(&self, tag_hex: str) -> bool {
+        text::byte_len(get_tag(self.handle, tag_hex)) > 0
+    }
+
+    /// Returns `Some(value)` when the tag has a non-empty value, or `None` when empty/absent
+    /// (the underlying C ABI `salus_rt_dicom_get_tag` does not distinguish empty from absent; use `get_raw` for raw access).
     export fn get(&self, tag_hex: str) -> str? {
         let val = get_tag(self.handle, tag_hex);
         if text::byte_len(val) == 0 {

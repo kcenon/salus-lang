@@ -104,7 +104,11 @@ export fn retry_backoff_ms(attempt: i32, base_ms: i32, max_ms: i32) -> i32 {
     return delay;
 }
 
-/// Constructs a canonical idempotency key for gateway deduplication journals.
+/// Constructs a canonical, collision-free idempotency key using explicit byte-length prefixes
+/// so embedded delimiters in `source`, `event_type`, or `msg_control_id` can never collide.
 export fn idempotency_key(source: str, msg_control_id: str, event_type: str) -> str {
-    f"{source}:{event_type}:{msg_control_id}"
+    let slen = text::byte_len(source);
+    let elen = text::byte_len(event_type);
+    let clen = text::byte_len(msg_control_id);
+    f"{slen}:{source}|{elen}:{event_type}|{clen}:{msg_control_id}"
 }
