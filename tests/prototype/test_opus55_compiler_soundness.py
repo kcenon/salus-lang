@@ -51,15 +51,15 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             self.assertNotEqual(ra.returncode, 0)
             self.assertIn("E_BORROW", ra.stderr)
 
-            # (B) if-wrapped alias: reassigning c while r2 is live must fail with E_BORROW
+            # (B) if-wrapped returned ref: passes type-checker, ownership rejects mutation while r2 is live
             case_b = d / "uaf_if.sal"
             case_b.write_text(
                 "module m;\n"
                 "struct Counter { count: i32; }\n"
+                "fn pick(a: &Counter, b: &Counter) -> &Counter { a }\n"
                 "fn main() {\n"
                 "    var c = Counter { count: 1 };\n"
-                "    let r = &c;\n"
-                "    let r2 = if true { r } else { r };\n"
+                "    let r2 = if true { pick(&c, &c) } else { pick(&c, &c) };\n"
                 "    c = Counter { count: 9 };\n"
                 "    io::println(r2.count);\n"
                 "}\n",
@@ -68,15 +68,17 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             rb = self.run_salus("check", str(case_b))
             self.assertNotEqual(rb.returncode, 0)
             self.assertIn("E_BORROW", rb.stderr)
+            self.assertNotIn("a shared structure parameter can only", rb.stderr)
 
-            # (C) block-wrapped alias: reassigning c while r2 is live must fail with E_BORROW
+            # (C) block-wrapped returned ref: passes type-checker, ownership rejects mutation while r2 is live
             case_c = d / "uaf_block.sal"
             case_c.write_text(
                 "module m;\n"
                 "struct Counter { count: i32; }\n"
+                "fn pick(a: &Counter, b: &Counter) -> &Counter { a }\n"
                 "fn main() {\n"
                 "    var c = Counter { count: 1 };\n"
-                "    let r2 = { let tmp = &c; tmp };\n"
+                "    let r2 = { let tmp = pick(&c, &c); pick(tmp, tmp) };\n"
                 "    c = Counter { count: 9 };\n"
                 "    io::println(r2.count);\n"
                 "}\n",
@@ -85,6 +87,45 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             rc = self.run_salus("check", str(case_c))
             self.assertNotEqual(rc.returncode, 0)
             self.assertIn("E_BORROW", rc.stderr)
+            self.assertNotIn("a shared structure parameter can only", rc.stderr)
+
+            # (D) match-wrapped returned ref: passes type-checker, ownership rejects mutation while r2 is live
+            case_d = d / "uaf_match.sal"
+            case_d.write_text(
+                "module m;\n"
+                "struct Counter { count: i32; }\n"
+                "fn pick(a: &Counter, b: &Counter) -> &Counter { a }\n"
+                "fn main() {\n"
+                "    var c = Counter { count: 1 };\n"
+                "    let r2 = match 1 { 1 => pick(&c, &c), _ => pick(&c, &c) };\n"
+                "    c = Counter { count: 9 };\n"
+                "    io::println(r2.count);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rd = self.run_salus("check", str(case_d))
+            self.assertNotEqual(rd.returncode, 0)
+            self.assertIn("E_BORROW", rd.stderr)
+            self.assertNotIn("a shared structure parameter can only", rd.stderr)
+
+            # Positive NLL for If/Block/Match + nested shadowed block alias (N-M1)
+            ok_nm1 = d / "ok_nm1_shadow.sal"
+            ok_nm1.write_text(
+                "module m;\n"
+                "struct Counter { count: i32; }\n"
+                "fn pick(a: &Counter, b: &Counter) -> &Counter { a }\n"
+                "fn main() {\n"
+                "    var c = Counter { count: 7 };\n"
+                "    let r = pick(&c, &c);\n"
+                "    let r2 = { let r = pick(r, r); pick(r, r) };\n"
+                "    let r3 = if true { pick(r2, r2) } else { pick(r2, r2) };\n"
+                "    io::println(r3.count);\n"
+                "    c = Counter { count: 42 };\n"
+                "    io::println(c.count);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assert_three_engines(ok_nm1, "7\n42\n")
 
             # Positive NLL: consuming after p's last use still works across all 3 engines
             ok_case = d / "ok_nll.sal"
@@ -214,6 +255,166 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             rf = self.run_salus("check", str(bad_field), cwd=d)
             self.assertNotEqual(rf.returncode, 0)
             self.assertIn("E_TYPE", rf.stderr)
+
+            # N-L1: pattern, closure, and local fn parameter shadowing of concept param x
+            shadow_nl1 = d / "shadow_nl1.sal"
+            shadow_nl1.write_text(
+                "module shadow_nl1;\n"
+                "import mod_c;\n"
+                "struct Metric { v: i32; }\n"
+                "impl mod_c::Scoreable for Metric { fn score(&self) -> i32 { self.v } }\n"
+                "struct Other { fn extra(&self) -> i32 { 10 } }\n"
+                "fn run<T: mod_c::Scoreable>(x: &T) -> i32 {\n"
+                "    let a = x.score();\n"
+                "    let opt: Option<Other> = Some(Other {});\n"
+                "    let b = match opt { Some(x) => x.extra(), None => 0 };\n"
+                "    fn local_f(x: Other) -> i32 { x.extra() }\n"
+                "    let c = local_f(Other {});\n"
+                "    a + b + c\n"
+                "}\n"
+                "fn main() {\n"
+                "    let m = Metric { v: 5 };\n"
+                "    io::println(run(&m));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assert_three_engines(shadow_nl1, "25\n")
+
+            # N-L3: selective import of concept gives clear diagnostic
+            bad_sel = d / "bad_sel.sal"
+            bad_sel.write_text(
+                "module bad_sel;\n"
+                "import mod_c.{Scoreable};\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            rsel = self.run_salus("check", str(bad_sel), cwd=d)
+            self.assertNotEqual(rsel.returncode, 0)
+            self.assertIn("cannot be selectively imported", rsel.stderr)
+
+    def test_nc1_borrowed_receiver_method_ref_provenance_five_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            header = (
+                "module m;\n"
+                "struct Tag { name: String; }\n"
+                "struct Rec {\n"
+                "    tag: Tag;\n"
+                "    fn view(&self) -> &Tag { &self.tag }\n"
+                "    fn reset(&mut self) { self.tag = Tag { name: String::from(\"z\") }; }\n"
+                "}\n"
+                "fn consume(r: Rec) { io::println(r.tag.name); }\n"
+            )
+            cases = {
+                "consume.sal": (
+                    header
+                    + "fn main() {\n"
+                    + "    let rec = Rec { tag: Tag { name: String::from(\"alpha\") } };\n"
+                    + "    let p = rec.view();\n"
+                    + "    consume(rec);\n"
+                    + "    io::println(p.name);\n"
+                    + "}\n"
+                ),
+                "reassign.sal": (
+                    header
+                    + "fn main() {\n"
+                    + "    var rec = Rec { tag: Tag { name: String::from(\"alpha\") } };\n"
+                    + "    let p = rec.view();\n"
+                    + "    rec = Rec { tag: Tag { name: String::from(\"beta\") } };\n"
+                    + "    io::println(p.name);\n"
+                    + "}\n"
+                ),
+                "field_assign.sal": (
+                    header
+                    + "fn main() {\n"
+                    + "    var rec = Rec { tag: Tag { name: String::from(\"alpha\") } };\n"
+                    + "    let p = rec.view();\n"
+                    + "    rec.tag = Tag { name: String::from(\"beta\") };\n"
+                    + "    io::println(p.name);\n"
+                    + "}\n"
+                ),
+                "mut_method.sal": (
+                    header
+                    + "fn main() {\n"
+                    + "    var rec = Rec { tag: Tag { name: String::from(\"alpha\") } };\n"
+                    + "    let p = rec.view();\n"
+                    + "    rec.reset();\n"
+                    + "    io::println(p.name);\n"
+                    + "}\n"
+                ),
+                "return_local.sal": (
+                    header
+                    + "fn leak(dummy: &Tag) -> &Tag {\n"
+                    + "    let rec = Rec { tag: Tag { name: String::from(\"alpha\") } };\n"
+                    + "    rec.view()\n"
+                    + "}\n"
+                    + "fn main() {\n"
+                    + "    let t = Tag { name: String::from(\"ok\") };\n"
+                    + "    let p = leak(&t);\n"
+                    + "    io::println(p.name);\n"
+                    + "}\n"
+                ),
+            }
+            for fname, code in cases.items():
+                with self.subTest(case=fname):
+                    f = d / fname
+                    f.write_text(code, encoding="utf-8")
+                    r = self.run_salus("check", str(f))
+                    self.assertNotEqual(r.returncode, 0, f"{fname} should fail")
+                    self.assertIn("E_BORROW", r.stderr, f"{fname}: {r.stderr}")
+
+            # Positive NLL: after p's last use, rec can be mutated/consumed across all 3 engines
+            ok = d / "ok_method_nll.sal"
+            ok.write_text(
+                header
+                + "fn main() {\n"
+                + "    var rec = Rec { tag: Tag { name: String::from(\"alpha\") } };\n"
+                + "    let p = rec.view();\n"
+                + "    io::println(p.name);\n"
+                + "    rec.reset();\n"
+                + "    consume(rec);\n"
+                + "}\n",
+                encoding="utf-8",
+            )
+            self.assert_three_engines(ok, "alpha\nz\n")
+
+    def test_nm2_oob_index_assign_rhs_parity_and_nl8_big_json_int(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # N-M2: v[5] = noisy() must evaluate RHS before OOB panic across all 3 engines
+            oob = d / "oob_rhs.sal"
+            oob.write_text(
+                "module m;\n"
+                "fn noisy() -> i32 {\n"
+                "    io::println(\"rhs\");\n"
+                "    7\n"
+                "}\n"
+                "fn main() {\n"
+                "    var v: Vec<i32> = Vec::<i32>::new();\n"
+                "    v.push(1);\n"
+                "    v[5] = noisy();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            for engine in ENGINES:
+                with self.subTest(engine=engine):
+                    res = self.run_salus("run", "--engine", engine, str(oob), cwd=d)
+                    self.assertNotEqual(res.returncode, 0, f"{engine} should panic OOB")
+                    self.assertEqual(res.stdout, "rhs\n", f"{engine} stdout mismatch")
+
+            # N-L8: JSON integer exceeding i64 stays valid JSON and is readable via get_num_str
+            big = d / "big_int.sal"
+            big.write_text(
+                "module m;\n"
+                "import salus.json;\n"
+                "fn main() {\n"
+                "    let doc = \"{\\\"big\\\":99999999999999999999999999}\";\n"
+                "    io::println(json::is_valid(doc));\n"
+                "    io::println(json::try_get_num_str(doc, \"big\").unwrap_or(\"bad\"));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assert_three_engines(big, "true\n99999999999999999999999999\n")
 
 
 if __name__ == "__main__":

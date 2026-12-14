@@ -67,7 +67,18 @@ jobs:
             tests/prototype/test_rt_tls_http_abi.py \
             tests/prototype/test_rt_db_crash_recovery.py \
             tests/prototype/test_validate_ref.py \
-            tests/prototype/test_build_stamp_schema.py; do
+            tests/prototype/test_build_stamp_schema.py \
+            tests/prototype/test_lang_core_completeness.py \
+            tests/prototype/test_lang_ergonomics_and_combinators.py \
+            tests/prototype/test_combinators_and_assoc_types.py \
+            tests/prototype/test_nll_and_cross_feature.py \
+            tests/prototype/test_ref_returns_and_concept_check.py \
+            tests/prototype/test_three_engine_fuzz.py \
+            tests/prototype/test_stdlib_core_modules.py \
+            tests/prototype/test_stdlib_medical_modules.py \
+            tests/prototype/test_opus55_compiler_soundness.py \
+            tests/prototype/test_opus55_stdlib_pure.py \
+            tests/prototype/test_opus55_runtime_systems.py; do
             echo "=== Running $suite ==="
             python3 -IB "$suite" -v
           done

@@ -1,6 +1,7 @@
 """Track O3 tests: M-9..M-13, L-7, L-10, L-12..L-13 runtime and systems stdlib hardening."""
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -85,6 +86,40 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
             if os.name == "posix":
                 self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
+            # N-M6: file::append must also create files with 0600, and bytes::is_valid_utf8 works
+            app_target = Path(td) / "appended.log"
+            app_src = Path(td) / "app_test.sal"
+            app_src.write_text(
+                "module demo.app_perm;\n"
+                "fn main() {\n"
+                f"    let p = \"{app_target.as_posix()}\";\n"
+                "    let b = bytes::from_text(\"line1\\n\", 16);\n"
+                "    io::println(file::append(p, b) == 6);\n"
+                "    io::println(bytes::is_valid_utf8(b));\n"
+                "    bytes::drop(b);\n"
+                "    let bad = bytes::new(4);\n"
+                "    bytes::push(bad, 255);\n"
+                "    io::println(bytes::is_valid_utf8(bad));\n"
+                "    bytes::drop(bad);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            for engine in ENGINES:
+                if app_target.exists():
+                    app_target.unlink()
+                with self.subTest(engine=engine, case="append_0600"):
+                    res = subprocess.run(
+                        [str(SALUS), "run", "--engine", engine, str(app_src)],
+                        cwd=td,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    self.assertEqual(res.returncode, 0, f"{engine}: {res.stderr}")
+                    self.assertEqual(res.stdout, "true\n1\n0\n")
+                    if os.name == "posix":
+                        self.assertEqual(app_target.stat().st_mode & 0o777, 0o600)
+
     def test_m11_m12_l12_framing_mllp_and_crypto_keyed_blake2b(self) -> None:
         mllp_src = (
             "module demo.framing_mllp;\n"
@@ -105,11 +140,12 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 "fn main() {\n"
                 "    let k1 = crypto::keyed_blake2b_hex(\"secret-key\", \"payload\");\n"
                 "    let k2 = crypto::hmac_blake2b_hex(\"secret-key\", \"payload\");\n"
+                "    io::println(k1);\n"
                 "    io::println(k1 == k2);\n"
-                "    io::println(text::byte_len(k1));\n"
                 "}\n",
                 encoding="utf-8",
             )
+            expected_mac = hashlib.blake2b(b"payload", key=b"secret-key", digest_size=32).hexdigest()
             res = subprocess.run(
                 [str(SALUS), "run", "--engine", "native", str(csrc)],
                 cwd=td,
@@ -118,7 +154,7 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(res.stdout, "true\n64\n")
+            self.assertEqual(res.stdout, f"{expected_mac}\ntrue\n")
 
 
 if __name__ == "__main__":
