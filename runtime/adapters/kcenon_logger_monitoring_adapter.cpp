@@ -359,8 +359,19 @@ int32_t salus_rt_audit_open(const char* path) {
         }
 #endif
 
+#if defined(__unix__) || defined(__APPLE__)
+        const int fd = ::open(path, O_RDWR | O_CREAT | O_APPEND, 0600);
+        if (fd < 0) return SALUS_OBS_ERR_IO;
+        (void)::fchmod(fd, 0600);
+        std::FILE* fp = ::fdopen(fd, "a+");
+        if (!fp) {
+            ::close(fd);
+            return SALUS_OBS_ERR_IO;
+        }
+#else
         std::FILE* fp = std::fopen(path, "a+");
         if (!fp) return SALUS_OBS_ERR_IO;
+#endif
 
 #if defined(__unix__) || defined(__APPLE__)
         struct stat fd_st;
@@ -603,6 +614,7 @@ int32_t salus_rt_log_open(const char* path) {
 #if defined(__unix__) || defined(__APPLE__)
         const int pre_fd = ::open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
         if (pre_fd < 0) return SALUS_OBS_ERR_IO;
+        (void)::fchmod(pre_fd, 0600);
         struct stat fd_st;
         if (fstat(pre_fd, &fd_st) != 0) {
             ::close(pre_fd);

@@ -450,6 +450,10 @@ export fn main() -> i32 {
     if db::journal_mark_done(h, "evt-commit-1") != 0 {
         return 25;
     }
+    // N10-L6: missing key journal_mark_done must return SALUS_DB_ERR_NOT_FOUND (-5) matching standalone
+    if db::journal_mark_done(h, "evt-does-not-exist") != -5 {
+        return 35;
+    }
     if db::journal_state(h, "evt-commit-1") != db::journal_done() {
         return 26;
     }
@@ -887,6 +891,9 @@ class KcenonLiveLinkTests(unittest.TestCase):
             self.assertNotIn("900101-1234567", ops_text)
             self.assertNotIn("secret-jwt-xyz", ops_text)
             self.assertNotIn("CompLeak", ops_text)
+            if os.name == "posix":
+                self.assertEqual(audit_file.stat().st_mode & 0o777, 0o600, "kcenon audit log must be 0600")
+                self.assertEqual(ops_file.stat().st_mode & 0o777, 0o600, "kcenon ops log must be 0600")
 
     def test_kcenon_database_wal_and_journal_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_db.a"):
@@ -920,6 +927,8 @@ class KcenonLiveLinkTests(unittest.TestCase):
             run = subprocess.run([str(exe), str(db_file)], capture_output=True, text=True, timeout=15, env=_run_env())
             self.assertEqual(run.returncode, 0, f"kcenon::database binary failed (rc={run.returncode}):\n{run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::database assertions did not complete:\n{run.stdout}\n{run.stderr}")
+            if os.name == "posix":
+                self.assertEqual(db_file.stat().st_mode & 0o777, 0o600, "kcenon DB file must be 0600")
 
     def test_kcenon_network_http_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_net.a"):

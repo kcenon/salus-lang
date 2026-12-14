@@ -131,6 +131,93 @@ class C99VsKcenonParityTests(unittest.TestCase):
                 self.assertEqual(c99_res.stdout, kcenon_res.stdout)
                 self.assertEqual(c99_res.stderr, kcenon_res.stderr)
 
+    def test_sqlite_cross_backend_on_disk_schema_interop(self) -> None:
+        """N10-L6: standalone sqlite_shim.c and kcenon::database share identical on-disk schema."""
+        if not SALUS.is_file():
+            self.skipTest(f"salus binary not built at {SALUS}")
+        if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1":
+            self.skipTest("SALUS_TEST_KCENON_LIVE != 1")
+
+        writer_sal = r'''
+module db.interop.writer;
+import salus.db;
+import salus.env;
+
+export fn main() -> i32 {
+    let db_path: str = env::arg(0);
+    let h: i32 = db::open_wal(db_path);
+    if h < 1 { return 10; }
+    if db::put(h, "patient:1", "Kim", 1700000001) != 0 { return 11; }
+    if db::begin(h) != 0 { return 12; }
+    if db::journal_append(h, "job-done", "ADT^A01", 1700000002) != 1 { return 13; }
+    if db::journal_mark_done(h, "job-done") != 0 { return 14; }
+    if db::journal_append(h, "job-pend", "ADT^A08", 1700000003) != 1 { return 15; }
+    if db::journal_mark_done(h, "job-missing") != -5 { return 16; }
+    if db::commit(h) != 0 { return 17; }
+    if db::close(h) != 0 { return 18; }
+    io::println("WRITER_OK");
+    return 0;
+}
+'''
+        reader_sal = r'''
+module db.interop.reader;
+import salus.db;
+import salus.env;
+
+export fn main() -> i32 {
+    let db_path: str = env::arg(0);
+    let h: i32 = db::open_wal(db_path);
+    if h < 1 { return 20; }
+    if db::get(h, "patient:1") != "Kim" { return 21; }
+    if db::count(h) != 1 { return 22; }
+    if db::journal_state(h, "job-done") != db::journal_done() { return 23; }
+    if db::journal_state(h, "job-pend") != db::journal_pending() { return 24; }
+    if db::journal_pending_count(h) != 1 { return 25; }
+    if db::journal_done_count(h) != 1 { return 26; }
+    if db::journal_mark_done(h, "job-missing") != -5 { return 27; }
+    if db::close(h) != 0 { return 28; }
+    io::println("READER_OK");
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            db_path = tdir / "interop.db"
+            w_sal = tdir / "writer.sal"
+            r_sal = tdir / "reader.sal"
+            w_bin = tdir / "writer_c99"
+            r_bin = tdir / "reader_kcenon"
+            w_sal.write_text(writer_sal, encoding="utf-8")
+            r_sal.write_text(reader_sal, encoding="utf-8")
+
+            shim_obj = tdir / "sqlite_shim.o"
+            subprocess.run(
+                ["cc", "-std=c99", "-O2", "-I", str(ROOT / "runtime/abi"), "-c",
+                 str(ROOT / "stdlib/salus/sqlite_shim.c"), "-o", str(shim_obj)],
+                check=True,
+            )
+            subprocess.run(
+                [str(SALUS), "build", "-o", str(w_bin), "--link-arg", str(shim_obj),
+                 "--link-lib", "sqlite3", str(w_sal)],
+                check=True, capture_output=True, text=True,
+            )
+            deps = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "tools/kcenon_deps.py"),
+                 "--build", "--cached", "--adapter", "database", "--emit-link-args"],
+                capture_output=True, text=True, check=True,
+            )
+            flags = [ln.strip() for ln in deps.stdout.splitlines() if ln.strip()]
+            cmd = [str(SALUS), "build", "-o", str(r_bin)]
+            for f in flags:
+                cmd.extend(["--link-arg", f])
+            cmd.append(str(r_sal))
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
+
+            w_res = subprocess.run([str(w_bin), str(db_path)], capture_output=True, text=True, check=True)
+            self.assertIn("WRITER_OK", w_res.stdout)
+            r_res = subprocess.run([str(r_bin), str(db_path)], capture_output=True, text=True, check=True)
+            self.assertIn("READER_OK", r_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

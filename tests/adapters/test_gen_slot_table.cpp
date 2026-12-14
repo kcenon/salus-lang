@@ -37,9 +37,13 @@ void test_aba_and_full_table() {
 
     // Free slot 0 and reallocate -> must produce a distinct handle (generation incremented).
     int32_t old_h = handles[0];
-    assert(tbl.erase_locked(old_h));
+    std::shared_ptr<int> taken;
+    assert(tbl.take_locked(old_h, taken));
+    assert(taken && *taken == 100);
+    taken.reset();
     // Double free must fail.
-    assert(!tbl.erase_locked(old_h));
+    assert(!tbl.take_locked(old_h, taken));
+    assert(!taken);
 
     int32_t new_h = tbl.alloc_locked(std::make_shared<int>(200), -99);
     assert(new_h >= 1);
@@ -47,9 +51,8 @@ void test_aba_and_full_table() {
 
     // ABA attack: stale handle must not resolve to the newly allocated object.
     assert(!tbl.get_locked(old_h));
-    std::shared_ptr<int> taken;
     assert(!tbl.take_locked(old_h, taken));
-    assert(!tbl.erase_locked(old_h));
+    assert(!taken);
 
     // New handle resolves cleanly.
     auto cur = tbl.get_locked(new_h);
@@ -74,7 +77,10 @@ void test_generation_wraparound() {
     assert(gen == 1u);
     auto v = tbl.get_locked(h);
     assert(v && *v == 42);
-    assert(tbl.erase_locked(h));
+    std::shared_ptr<int> taken;
+    assert(tbl.take_locked(h, taken));
+    assert(taken && *taken == 42);
+    assert(!tbl.get_locked(h));
 }
 
 void test_concurrent_one_million_ops() {

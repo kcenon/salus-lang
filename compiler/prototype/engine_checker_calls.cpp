@@ -1197,17 +1197,18 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             if (!decl.exported || !selected->exported)
                 fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
         }
-        if (selected->type_bound && e.method_type_argument)
+        const bool fn_callback = is_fn_callback_bound(*selected);
+        if (fn_callback && e.method_type_argument)
             fail(e.method_type_argument->pos, "E_TYPE", "a Fn method infers the callback type from its argument");
         if (selected->uses_receiver_type_parameter && e.method_type_argument)
             fail(e.method_type_argument->pos, "E_TYPE", "this method uses the receiver's type argument");
-        if (selected->type_parameter && !selected->type_bound && !selected->uses_receiver_type_parameter && !e.method_type_argument)
+        if (selected->type_parameter && !fn_callback && !selected->uses_receiver_type_parameter && !e.method_type_argument)
             fail(e.pos, "E_TYPE", "generic method `." + name + "` requires an explicit type argument");
         if (!selected->type_parameter && e.method_type_argument)
             fail(e.method_type_argument->pos, "E_TYPE", "method `." + name + "()` does not take a type argument");
         if (selected->type_parameter && in_cell_)
             fail(e.pos, "E_TYPE", "call a generic method from a function in the loaded module");
-        const Function& method = selected->type_bound ? specialize_callback_method(*selected, e, scope) :
+        const Function& method = fn_callback ? specialize_callback_method(*selected, e, scope) :
             selected->uses_receiver_type_parameter ? specialize_method(*selected, target_type.structure->all_type_arguments(), e.pos) :
             e.method_type_argument ? specialize_explicit_method(*selected, *e.method_type_argument, e.extra_method_type_arguments, e.pos) : *selected;
         if (decl.pos.file != e.pos.file)

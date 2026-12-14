@@ -17,11 +17,19 @@
 #include <kcenon/database/backends/sqlite_backend.h>
 
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -30,7 +38,8 @@ constexpr std::size_t kMaxDbSlots = 64;
 struct DbSlot {
     std::mutex mu;
     std::unique_ptr<kcenon::database::backends::sqlite_backend> backend;
-    std::string last_val;
+    bool in_tx = false;
+    std::thread::id tx_owner{};
 
     ~DbSlot() {
         if (backend) {
@@ -38,6 +47,22 @@ struct DbSlot {
         }
     }
 };
+
+bool tx_allowed_locked(const DbSlot& slot) noexcept {
+    return !slot.in_tx || slot.tx_owner == std::this_thread::get_id();
+}
+
+void tighten_db_permissions(const char* path) noexcept {
+#if defined(__unix__) || defined(__APPLE__)
+    if (!path || std::strcmp(path, ":memory:") == 0) return;
+    (void)::chmod(path, 0600);
+    const std::string base(path);
+    (void)::chmod((base + "-wal").c_str(), 0600);
+    (void)::chmod((base + "-shm").c_str(), 0600);
+#else
+    (void)path;
+#endif
+}
 
 struct DbRegistry {
     std::mutex mu;
@@ -114,6 +139,15 @@ const char* salus_sqlite_version(void) {
 int32_t salus_sqlite_open_wal(const char* path) {
     if (!path || !*path) return SALUS_DB_ERR_INVALID;
     try {
+#if defined(__unix__) || defined(__APPLE__)
+        if (std::strcmp(path, ":memory:") != 0) {
+            const int pfd = ::open(path, O_RDWR | O_CREAT, 0600);
+            if (pfd >= 0) {
+                (void)::fchmod(pfd, 0600);
+                ::close(pfd);
+            }
+        }
+#endif
         auto slot = std::make_shared<DbSlot>();
         slot->backend = std::make_unique<kcenon::database::backends::sqlite_backend>();
 
@@ -126,10 +160,10 @@ int32_t salus_sqlite_open_wal(const char* path) {
             "PRAGMA journal_mode=WAL;",
             "PRAGMA synchronous=FULL;",
             "PRAGMA busy_timeout=5000;",
-            "CREATE TABLE IF NOT EXISTS gateway_kv ("
+            "CREATE TABLE IF NOT EXISTS kv_journal ("
             "  k TEXT PRIMARY KEY NOT NULL,"
             "  v TEXT NOT NULL,"
-            "  updated_ts INTEGER NOT NULL"
+            "  ts INTEGER NOT NULL"
             ");",
             "CREATE TABLE IF NOT EXISTS workflow_journal ("
             "  idempotency_key TEXT PRIMARY KEY NOT NULL,"
@@ -145,6 +179,7 @@ int32_t salus_sqlite_open_wal(const char* path) {
                 return SALUS_DB_ERR_SQL;
             }
         }
+        tighten_db_permissions(path);
 
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
@@ -160,13 +195,14 @@ int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
         std::vector<kcenon::database::core::database_value> params;
         params.emplace_back(std::string(key));
         params.emplace_back(std::string(val));
         params.emplace_back(ts);
         auto res = slot->backend->execute_prepared(
-            "INSERT INTO gateway_kv (k, v, updated_ts) VALUES (?, ?, ?) "
-            "ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_ts = excluded.updated_ts;",
+            "INSERT INTO kv_journal (k, v, ts) VALUES (?, ?, ?) "
+            "ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts;",
             params);
         return res.is_err() ? SALUS_DB_ERR_SQL : SALUS_DB_OK;
     } catch (...) {
@@ -180,17 +216,16 @@ const char* salus_sqlite_get(int32_t handle, const char* key) {
     if (!slot || !slot->backend) return "";
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        if (!tx_allowed_locked(*slot)) return "";
         std::vector<kcenon::database::core::database_value> params;
         params.emplace_back(std::string(key));
-        auto res = slot->backend->select_prepared("SELECT v FROM gateway_kv WHERE k = ?;", params);
+        auto res = slot->backend->select_prepared("SELECT v FROM kv_journal WHERE k = ?;", params);
         if (res.is_err() || res.value().empty()) {
-            slot->last_val.clear();
             return "";
         }
         const auto& row = res.value().front();
         auto it = row.find("v");
         if (it == row.end()) {
-            slot->last_val.clear();
             return "";
         }
         std::string val = extract_str(it->second);
@@ -210,7 +245,8 @@ int32_t salus_sqlite_count(int32_t handle) {
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
-        auto res = slot->backend->select_query("SELECT COUNT(*) AS cnt FROM gateway_kv;");
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
+        auto res = slot->backend->select_query("SELECT COUNT(*) AS cnt FROM kv_journal;");
         if (res.is_err() || res.value().empty()) return SALUS_DB_ERR_SQL;
         const auto& row = res.value().front();
         auto it = row.find("cnt");
@@ -240,8 +276,12 @@ int32_t salus_rt_db_begin(int32_t handle) {
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        if (slot->in_tx) return SALUS_DB_ERR_SQL;
         auto res = slot->backend->begin_transaction();
-        return res.is_err() ? SALUS_DB_ERR_SQL : SALUS_DB_OK;
+        if (res.is_err()) return SALUS_DB_ERR_SQL;
+        slot->in_tx = true;
+        slot->tx_owner = std::this_thread::get_id();
+        return SALUS_DB_OK;
     } catch (...) {
         return SALUS_DB_ERR_SQL;
     }
@@ -252,7 +292,9 @@ int32_t salus_rt_db_commit(int32_t handle) {
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
         auto res = slot->backend->commit_transaction();
+        if (!res.is_err()) slot->in_tx = false;
         return res.is_err() ? SALUS_DB_ERR_SQL : SALUS_DB_OK;
     } catch (...) {
         return SALUS_DB_ERR_SQL;
@@ -264,7 +306,9 @@ int32_t salus_rt_db_rollback(int32_t handle) {
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
         auto res = slot->backend->rollback_transaction();
+        if (!res.is_err()) slot->in_tx = false;
         return res.is_err() ? SALUS_DB_ERR_SQL : SALUS_DB_OK;
     } catch (...) {
         return SALUS_DB_ERR_SQL;
@@ -281,6 +325,7 @@ int32_t salus_rt_db_journal_append(
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
         std::vector<kcenon::database::core::database_value> check_params;
         check_params.emplace_back(std::string(idempotency_key));
         auto existing = slot->backend->select_prepared(
@@ -311,6 +356,15 @@ int32_t salus_rt_db_journal_mark_done(int32_t handle, const char* idempotency_ke
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
+        std::vector<kcenon::database::core::database_value> check_params;
+        check_params.emplace_back(std::string(idempotency_key));
+        auto existing = slot->backend->select_prepared(
+            "SELECT state FROM workflow_journal WHERE idempotency_key = ?;",
+            check_params);
+        if (existing.is_err()) return SALUS_DB_ERR_SQL;
+        if (existing.value().empty()) return SALUS_DB_ERR_NOT_FOUND;
+
         std::vector<kcenon::database::core::database_value> params;
         params.emplace_back(static_cast<int64_t>(SALUS_JOURNAL_DONE));
         params.emplace_back(std::string(idempotency_key));
@@ -329,6 +383,7 @@ int32_t salus_rt_db_journal_state(int32_t handle, const char* idempotency_key) {
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
         std::vector<kcenon::database::core::database_value> params;
         params.emplace_back(std::string(idempotency_key));
         auto res = slot->backend->select_prepared(
@@ -349,6 +404,7 @@ int32_t salus_rt_db_journal_pending_count(int32_t handle) {
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
         auto res = slot->backend->select_query(
             "SELECT COUNT(*) AS cnt FROM workflow_journal WHERE state = 1;");
         if (res.is_err() || res.value().empty()) return SALUS_DB_ERR_SQL;
@@ -365,6 +421,7 @@ int32_t salus_rt_db_journal_done_count(int32_t handle) {
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
         auto res = slot->backend->select_query(
             "SELECT COUNT(*) AS cnt FROM workflow_journal WHERE state = 2;");
         if (res.is_err() || res.value().empty()) return SALUS_DB_ERR_SQL;

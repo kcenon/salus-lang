@@ -72,6 +72,12 @@ static int test_observability(const char* dir) {
     CHECK(ah > 0);
     CHECK(salus_rt_audit_open(audit_path) == SALUS_OBS_ERR_CHANNEL_COLLISION);
     CHECK(salus_rt_log_open(audit_path) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+    /* N10-M1: audit sink created with 0600 permissions. */
+    {
+        struct stat ast;
+        CHECK(stat(audit_path, &ast) == 0);
+        CHECK((ast.st_mode & 0777) == 0600);
+    }
     /* N8-L4 & N9-L6: path-alias collision via ./, sub/../, symlink, and hardlink caught by (st_dev, st_ino). */
     {
         char dot_alias[512];
@@ -202,6 +208,12 @@ static int test_observability(const char* dir) {
 
     int32_t lh = salus_rt_log_open(log_path);
     CHECK(lh > 0);
+    /* N10-M1: operational log created with 0600 permissions. */
+    {
+        struct stat lst;
+        CHECK(stat(log_path, &lst) == 0);
+        CHECK((lst.st_mode & 0777) == 0600);
+    }
     CHECK(salus_rt_log_write(lh, SALUS_LOG_INFO, "comp\"x", "line1\nPHI:Secret") == SALUS_OBS_OK);
     CHECK(salus_rt_log_redaction_count(lh) == 1);
     /* N8-L5(b): multi-pattern message counts all 4 sensitive patterns identically to kcenon backend. */
@@ -303,11 +315,68 @@ static int test_pacs_bridge(const char* dir) {
         "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
     CHECK(salus_rt_bridge_hl7_orm_to_mwl(euckr_utf8_hl7, ds) == SALUS_PACS_ERR_CHARSET);
 
-    /* N9-L3: binary VR tags and non-UTF-8 string tags must return "" fail-closed from get_tag. */
-    CHECK(salus_rt_dicom_set_tag(ds, "00280010", "US", "AB") == SALUS_PACS_OK);
-    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00280010"), "") == 0);
-    CHECK(salus_rt_dicom_set_tag(ds, "00100010", "PN", "M\xFCller") == SALUS_PACS_OK);
-    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00100010"), "") == 0);
+    /* N10-L7: set_tag must reject non-string VRs ("US", "OB", "SQ") and unknown VRs ("ZZ"). */
+    CHECK(salus_rt_dicom_set_tag(ds, "00280010", "US", "512") == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_dicom_set_tag(ds, "00100010", "ZZ", "bad") == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_dicom_set_tag(ds, "7FE00010", "OB", "raw") == SALUS_PACS_ERR_INVALID);
+    /* N9-L3: reading external Part 10 DICOM with binary US tag and ISO_IR 100 Latin-1 PN tag
+     * must return "" fail-closed from salus_rt_dicom_get_tag. */
+    {
+        char ext_dcm[512];
+        snprintf(ext_dcm, sizeof(ext_dcm), "%s/ext_latin1_us.dcm", dir);
+        FILE* ef = fopen(ext_dcm, "wb");
+        CHECK(ef != NULL);
+        unsigned char pre[132];
+        memset(pre, 0, sizeof(pre));
+        memcpy(pre + 128, "DICM", 4);
+        CHECK(fwrite(pre, 1, sizeof(pre), ef) == sizeof(pre));
+        /* (0002,0010) UI "1.2.840.10008.1.2.1\0" (20B Explicit VR Little Endian) */
+        const unsigned char t_ts[] = {0x02,0x00, 0x10,0x00, 'U','I', 0x14,0x00,
+                                      '1','.','2','.','8','4','0','.','1','0','0','0','8','.','1','.','2','.','1',0x00};
+        /* (0008,0005) CS "ISO_IR 100" (10B) */
+        const unsigned char t_cs[] = {0x08,0x00, 0x05,0x00, 'C','S', 0x0A,0x00,
+                                      'I','S','O','_','I','R',' ','1','0','0'};
+        /* (0010,0010) PN "M\xFCller" (6B, Latin-1 invalid UTF-8) */
+        const unsigned char t_pn[] = {0x10,0x00, 0x10,0x00, 'P','N', 0x06,0x00,
+                                      'M',0xFC,'l','l','e','r'};
+        /* (0028,0010) US 512 (2B binary little-endian) */
+        const unsigned char t_us[] = {0x28,0x00, 0x10,0x00, 'U','S', 0x02,0x00, 0x00,0x02};
+        /* (5000,3000) OB 4B curve data and (6000,3000) OB 4B overlay data (4-byte length VR) */
+        const unsigned char t_curve[] = {0x00,0x50, 0x00,0x30, 'O','B', 0x00,0x00, 0x04,0x00,0x00,0x00,
+                                         'C','R','V','!'};
+        const unsigned char t_ovl[] = {0x00,0x60, 0x00,0x30, 'O','B', 0x00,0x00, 0x04,0x00,0x00,0x00,
+                                       'O','V','L','!'};
+        CHECK(fwrite(t_ts, 1, sizeof(t_ts), ef) == sizeof(t_ts));
+        CHECK(fwrite(t_cs, 1, sizeof(t_cs), ef) == sizeof(t_cs));
+        CHECK(fwrite(t_pn, 1, sizeof(t_pn), ef) == sizeof(t_pn));
+        CHECK(fwrite(t_us, 1, sizeof(t_us), ef) == sizeof(t_us));
+        CHECK(fwrite(t_curve, 1, sizeof(t_curve), ef) == sizeof(t_curve));
+        CHECK(fwrite(t_ovl, 1, sizeof(t_ovl), ef) == sizeof(t_ovl));
+        fclose(ef);
+        int32_t ds_ext = salus_rt_dicom_read_part10(ext_dcm);
+        CHECK(ds_ext > 0);
+        CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "00080005"), "ISO_IR 100") == 0);
+        CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "00100010"), "") == 0);
+        CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "00280010"), "") == 0);
+        CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "50003000"), "") == 0);
+        CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "60003000"), "") == 0);
+        /* De-identify must strip binary 50xx curve and 60xx overlay elements too. */
+        CHECK(salus_rt_dicom_deidentify_ps315(ds_ext) == SALUS_PACS_OK);
+        char deid_dcm[512];
+        snprintf(deid_dcm, sizeof(deid_dcm), "%s/ext_deid.dcm", dir);
+        CHECK(salus_rt_dicom_write_part10(ds_ext, deid_dcm) == SALUS_PACS_OK);
+        FILE* df = fopen(deid_dcm, "rb");
+        CHECK(df != NULL);
+        unsigned char dbuf[4096];
+        size_t dn = fread(dbuf, 1, sizeof(dbuf), df);
+        fclose(df);
+        CHECK(dn > 132);
+        for (size_t k = 0; k + 4 <= dn; ++k) {
+            CHECK(!(dbuf[k] == 'C' && dbuf[k + 1] == 'R' && dbuf[k + 2] == 'V' && dbuf[k + 3] == '!'));
+            CHECK(!(dbuf[k] == 'O' && dbuf[k + 1] == 'V' && dbuf[k + 2] == 'L' && dbuf[k + 3] == '!'));
+        }
+        CHECK(salus_rt_dicom_free(ds_ext) == SALUS_PACS_OK);
+    }
 
     CHECK(salus_rt_dicom_free(ds) == SALUS_PACS_OK);
 
@@ -335,8 +404,18 @@ static int test_sqlite(const char* dir) {
     CHECK(salus_rt_db_journal_append(h1, "idem-1", "payload", 101) == 1);
     CHECK(salus_rt_db_journal_append(h1, "idem-1", "payload", 101) == 0);
     CHECK(salus_rt_db_journal_mark_done(h1, "idem-1") == SALUS_DB_OK);
+    /* N10-L6: missing key mark_done and invalid-handle errors match SALUS_DB_ERR_NOT_FOUND. */
+    CHECK(salus_rt_db_journal_mark_done(h1, "no-such-key") == SALUS_DB_ERR_NOT_FOUND);
+    CHECK(salus_sqlite_put(999, "k", "v", 1) == SALUS_DB_ERR_NOT_FOUND);
+    CHECK(salus_sqlite_count(999) == SALUS_DB_ERR_NOT_FOUND);
+    CHECK(salus_sqlite_close(999) == SALUS_DB_ERR_NOT_FOUND);
     CHECK(salus_rt_db_commit(h1) == SALUS_DB_OK);
     CHECK(salus_rt_db_journal_state(h1, "idem-1") == SALUS_JOURNAL_DONE);
+    {
+        struct stat dst;
+        CHECK(stat(db_path, &dst) == 0);
+        CHECK((dst.st_mode & 0777) == 0600);
+    }
     CHECK(salus_sqlite_close(h1) == 0);
 
     int32_t h2 = salus_sqlite_open_wal(db_path);

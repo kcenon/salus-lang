@@ -218,17 +218,14 @@ static void free_dataset_tags_locked(DicomDataset* ds) {
     ds->cap = 0;
 }
 
-static int is_valid_vr(const char* vr) {
-    return vr && vr[0] >= 'A' && vr[0] <= 'Z' && vr[1] >= 'A' && vr[1] <= 'Z' && vr[2] == '\0';
-}
-
-static int is_long_vr(const char* vr) {
+static int is_string_vr(const char* vr) {
     if (!vr || strlen(vr) != 2) return 0;
-    static const char* const long_vrs[] = {
-        "OB", "OD", "OF", "OL", "OV", "OW", "SQ", "SV", "UC", "UN", "UR", "UT", "UV"
+    static const char* const str_vrs[] = {
+        "AE", "AS", "CS", "DA", "DS", "DT", "IS", "LO", "LT",
+        "PN", "SH", "ST", "TM", "UC", "UI", "UR", "UT"
     };
-    for (size_t i = 0; i < sizeof(long_vrs) / sizeof(long_vrs[0]); ++i) {
-        if (vr[0] == long_vrs[i][0] && vr[1] == long_vrs[i][1]) return 1;
+    for (size_t i = 0; i < sizeof(str_vrs) / sizeof(str_vrs[0]); ++i) {
+        if (vr[0] == str_vrs[i][0] && vr[1] == str_vrs[i][1]) return 1;
     }
     return 0;
 }
@@ -240,6 +237,21 @@ static int is_binary_vr(const char* vr) {
     };
     for (size_t i = 0; i < sizeof(bin_vrs) / sizeof(bin_vrs[0]); ++i) {
         if (vr[0] == bin_vrs[i][0] && vr[1] == bin_vrs[i][1]) return 1;
+    }
+    return 0;
+}
+
+static int is_valid_vr(const char* vr) {
+    return is_string_vr(vr) || is_binary_vr(vr);
+}
+
+static int is_long_vr(const char* vr) {
+    if (!vr || strlen(vr) != 2) return 0;
+    static const char* const long_vrs[] = {
+        "OB", "OD", "OF", "OL", "OV", "OW", "SQ", "SV", "UC", "UN", "UR", "UT", "UV"
+    };
+    for (size_t i = 0; i < sizeof(long_vrs) / sizeof(long_vrs[0]); ++i) {
+        if (vr[0] == long_vrs[i][0] && vr[1] == long_vrs[i][1]) return 1;
     }
     return 0;
 }
@@ -311,7 +323,7 @@ static int32_t set_tag_bytes_locked(DicomDataset* ds, const char* tag_hex, const
 }
 
 static int32_t set_tag_locked(DicomDataset* ds, const char* tag_hex, const char* vr, const char* value) {
-    if (!value) return SALUS_PACS_ERR_INVALID;
+    if (!value || !is_string_vr(vr)) return SALUS_PACS_ERR_INVALID;
     return set_tag_bytes_locked(ds, tag_hex, vr, value, strlen(value));
 }
 

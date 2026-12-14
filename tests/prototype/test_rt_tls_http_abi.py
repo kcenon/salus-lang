@@ -660,9 +660,15 @@ int main(int argc, char** argv) {
         utf8_big[i * 3 + 2] = 0x80;
     }
 
-    for (int conn_idx = 0; conn_idx < 4; ++conn_idx) {
+    for (int conn_idx = 0; conn_idx < 7; ++conn_idx) {
         int cfd = accept(lfd, NULL, NULL);
         if (cfd < 0) { free(utf8_big); close(lfd); SSL_CTX_free(ctx); return 10 + conn_idx; }
+        if (conn_idx == 6) {
+            /* N10-L5: silent TCP peer that never completes TLS handshake -> client must hit deadline (-2). */
+            usleep(250000);
+            close(cfd);
+            continue;
+        }
         SSL* ssl = SSL_new(ctx);
         SSL_set_fd(ssl, cfd);
         if (SSL_accept(ssl) == 1) {
@@ -675,9 +681,19 @@ int main(int argc, char** argv) {
                     (void)write_all_ssl(ssl, &ga[b], 1);
                     usleep(10000);
                 }
-            } else {
+            } else if (conn_idx == 3) {
                 const unsigned char bad[2] = {0xB0, 'C'};
                 (void)write_all_ssl(ssl, bad, 2);
+            } else if (conn_idx == 4) {
+                /* N10-L4(a): send first byte of "가", stall past client timeout, then send remaining 2 bytes */
+                const unsigned char ga[3] = {0xEA, 0xB0, 0x80};
+                (void)write_all_ssl(ssl, &ga[0], 1);
+                usleep(220000);
+                (void)write_all_ssl(ssl, &ga[1], 2);
+            } else if (conn_idx == 5) {
+                /* N10-L4(b): send 3-byte "가" for small max_bytes=2 -> max_bytes=1 -> max_bytes=64 */
+                const unsigned char ga[3] = {0xEA, 0xB0, 0x80};
+                (void)write_all_ssl(ssl, ga, 3);
             }
             SSL_shutdown(ssl);
         }
@@ -738,6 +754,28 @@ export fn main() -> i32 {
     if text::byte_len(rbad) != 0 {
         return 13;
     }
+    // N10-L4(a): timeout with 1-byte UTF-8 carry must preserve carry for subsequent read
+    let st_to: i32 = tls::connect("127.0.0.1", port, ca, cert, key, tls::profile_tls13(), 5000);
+    if st_to < 1 { return 15; }
+    let first_to: str = tls::read_str(st_to, 64, 80);
+    if text::byte_len(first_to) != 0 { let _c: i32 = tls::close(st_to); return 16; }
+    let recovered: str = tls::read_str(st_to, 64, 5000);
+    let _c_to: i32 = tls::close(st_to);
+    if recovered != "가" { return 17; }
+
+    // N10-L4(b): small max_bytes (< 4) must preserve buffered prefix until caller passes >= 4
+    let st_sm: i32 = tls::connect("127.0.0.1", port, ca, cert, key, tls::profile_tls13(), 5000);
+    if st_sm < 1 { return 18; }
+    if text::byte_len(tls::read_str(st_sm, 2, 5000)) != 0 { let _c: i32 = tls::close(st_sm); return 19; }
+    if text::byte_len(tls::read_str(st_sm, 1, 5000)) != 0 { let _c: i32 = tls::close(st_sm); return 20; }
+    let sm_ok: str = tls::read_str(st_sm, 64, 5000);
+    let _c_sm: i32 = tls::close(st_sm);
+    if sm_ok != "가" { return 21; }
+
+    // N10-L5: TLS handshake total monotonic deadline must return SALUS_NET_ERR_TIMEOUT (-2)
+    let hs_to: i32 = tls::connect("127.0.0.1", port, ca, cert, key, tls::profile_tls13(), 80);
+    if hs_to != -2 { return 22; }
+
     io::println("SALUS_TEST_OK");
     return 0;
 }
