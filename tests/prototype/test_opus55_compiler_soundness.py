@@ -566,6 +566,47 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             self.assertNotEqual(r_comp.returncode, 0)
             self.assertIn("E_TYPE", r_comp.stderr)
 
+            # N5-L1: Call-result receiver, &mut self violation on &T, and instantiated boundary leak
+            n5_call = d / "n5_l1_call.sal"
+            n5_call.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "fn ident<T: Scoreable>(x: &T) -> &T { x }\n"
+                "fn bad<T: Scoreable>(x: &T) -> i32 { ident(x).missing() }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_n5_call = self.run_salus("check", str(n5_call))
+            self.assertNotEqual(r_n5_call.returncode, 0)
+            self.assertIn("E_TYPE", r_n5_call.stderr)
+
+            n5_mut = d / "n5_l1_mut_recv.sal"
+            n5_mut.write_text(
+                "module m;\n"
+                "concept MutScore { fn bump(&mut self) -> i32; }\n"
+                "fn bad<T: MutScore>(x: &T) -> i32 { x.bump() }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_n5_mut = self.run_salus("check", str(n5_mut))
+            self.assertNotEqual(r_n5_mut.returncode, 0)
+            self.assertIn("E_TYPE", r_n5_mut.stderr)
+
+            n5_leak = d / "n5_l1_concrete_leak.sal"
+            n5_leak.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "struct Metric { v: i32; fn extra(&self) -> i32 { self.v } }\n"
+                "impl Scoreable for Metric { fn score(&self) -> i32 { self.v } }\n"
+                "fn ident<T: Scoreable>(x: &T) -> &T { x }\n"
+                "fn leak<T: Scoreable>(x: &T) -> i32 { ident(x).extra() }\n"
+                "fn main() { let m = Metric { v: 1 }; io::println(leak(&m)); }\n",
+                encoding="utf-8",
+            )
+            r_n5_leak = self.run_salus("check", str(n5_leak))
+            self.assertNotEqual(r_n5_leak.returncode, 0)
+            self.assertIn("E_TYPE", r_n5_leak.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

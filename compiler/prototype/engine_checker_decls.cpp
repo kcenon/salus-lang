@@ -1371,13 +1371,23 @@ void Checker::collect_signatures() {
         if (!fn.type_parameter || fn.omitted_body) continue;
         const auto tps = fn.all_type_parameters();
         const auto bounds = fn.all_type_bounds();
-        using ParamConcept = std::optional<std::pair<std::string, const ConceptDecl*>>;
+        struct BoundVar {
+            std::string tp;
+            const ConceptDecl* cdecl;
+            bool is_mut;
+        };
+        using ParamConcept = std::optional<BoundVar>;
         std::vector<std::map<std::string, ParamConcept>> env_stack;
         env_stack.emplace_back();
         for (const auto& p : fn.params) {
             std::string raw = p.type.name;
-            if (raw.starts_with("&mut ")) raw.erase(0, 5);
-            else if (raw.starts_with('&')) raw.erase(0, 1);
+            bool is_mut = false;
+            if (raw.starts_with("&mut ")) {
+                raw.erase(0, 5);
+                is_mut = true;
+            } else if (raw.starts_with('&')) {
+                raw.erase(0, 1);
+            }
             for (std::size_t idx = 0; idx < tps.size(); ++idx) {
                 if (raw == tps[idx].name && idx < bounds.size() && bounds[idx]) {
                     const std::string& bname = bounds[idx]->name;
@@ -1385,7 +1395,7 @@ void Checker::collect_signatures() {
                     const std::string ckey = resolve_concept_key(fn.pos.file, bname, bounds[idx]->pos);
                     const auto cit = analysis_.concepts.find(ckey);
                     if (cit != analysis_.concepts.end()) {
-                        env_stack.back().emplace(p.name, std::pair{tps[idx].name, cit->second});
+                        env_stack.back().emplace(p.name, BoundVar{tps[idx].name, cit->second, is_mut});
                     }
                 }
             }
@@ -1408,10 +1418,48 @@ void Checker::collect_signatures() {
         infer_concept_expr = [&](const Expr& init) -> ParamConcept {
             if (init.kind == Expr::Kind::Name) return lookup_concept(init.text);
             if (init.kind == Expr::Kind::Unary && (init.text == "&" || init.text == "&mut") && !init.args.empty()) {
-                return infer_concept_expr(init.args[0]);
+                if (auto c = infer_concept_expr(init.args[0])) {
+                    c->is_mut = (init.text == "&mut");
+                    return c;
+                }
+                return std::nullopt;
             }
             if (init.kind == Expr::Kind::Method && init.text == "clone" && !init.args.empty()) {
-                return infer_concept_expr(init.args[0]);
+                if (auto c = infer_concept_expr(init.args[0])) {
+                    c->is_mut = false;
+                    return c;
+                }
+                return std::nullopt;
+            }
+            if (init.kind == Expr::Kind::Call && !init.args.empty()) {
+                for (const Function& callee : program_.functions) {
+                    if (callee.name != init.text || !callee.type_parameter) continue;
+                    std::string ret_raw = callee.result.name;
+                    bool ret_mut = false;
+                    if (ret_raw.starts_with("&mut ")) {
+                        ret_raw.erase(0, 5);
+                        ret_mut = true;
+                    } else if (ret_raw.starts_with('&')) {
+                        ret_raw.erase(0, 1);
+                    }
+                    const auto callee_tps = callee.all_type_parameters();
+                    bool returns_tp = false;
+                    for (const auto& ctp : callee_tps) {
+                        if (ret_raw == ctp.name) { returns_tp = true; break; }
+                    }
+                    if (!returns_tp) continue;
+                    for (std::size_t pi = 0; pi < callee.params.size() && pi < init.args.size(); ++pi) {
+                        std::string praw = callee.params[pi].type.name;
+                        if (praw.starts_with("&mut ")) praw.erase(0, 5);
+                        else if (praw.starts_with('&')) praw.erase(0, 1);
+                        if (praw == ret_raw) {
+                            if (auto c = infer_concept_expr(init.args[pi])) {
+                                c->is_mut = ret_mut;
+                                return c;
+                            }
+                        }
+                    }
+                }
             }
             if (init.kind == Expr::Kind::If) {
                 if (init.args.size() >= 2) {
@@ -1437,8 +1485,8 @@ void Checker::collect_signatures() {
         walk_e = [&](const Expr& e) {
             if (e.kind == Expr::Kind::Method && !e.args.empty()) {
                 if (const auto pit = infer_concept_expr(e.args[0])) {
-                    const std::string& tp_name = pit->first;
-                    const ConceptDecl& cdecl = *pit->second;
+                    const std::string& tp_name = pit->tp;
+                    const ConceptDecl& cdecl = *pit->cdecl;
                     if (e.text != "clone") {
                         const auto mit = std::ranges::find_if(cdecl.methods,
                                                               [&](const ConceptMethod& m) { return m.name == e.text; });
@@ -1446,6 +1494,16 @@ void Checker::collect_signatures() {
                             fail(e.pos, "E_TYPE",
                                  "method `." + e.text + "()` is not declared on concept `" + cdecl.name +
                                      "` for type parameter `" + tp_name + "`");
+                        }
+                        if (mit->receiver.empty()) {
+                            fail(e.pos, "E_TYPE",
+                                 "static concept method `" + cdecl.name + "::" + e.text +
+                                     "` cannot be called with receiver syntax");
+                        }
+                        if (mit->receiver == "&mut self" && !pit->is_mut) {
+                            fail(e.pos, "E_TYPE",
+                                 "concept method `" + cdecl.name + "::" + e.text +
+                                     "` requires `&mut self`, but receiver is not mutably borrowed");
                         }
                         if (e.args.size() - 1 != mit->params.size()) {
                             fail(e.pos, "E_TYPE",
@@ -1459,7 +1517,7 @@ void Checker::collect_signatures() {
                 if (const auto pit = infer_concept_expr(e.args[0])) {
                     fail(e.pos, "E_TYPE",
                          "cannot access field `." + e.text + "` on concept-bounded type parameter `" +
-                             pit->first + "` (use methods declared on concept `" + pit->second->name + "`)");
+                             pit->tp + "` (use methods declared on concept `" + pit->cdecl->name + "`)");
                 }
             }
             if ((e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet ||

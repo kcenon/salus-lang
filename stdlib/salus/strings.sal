@@ -119,20 +119,59 @@ export fn split(s: str, sep: str) -> Vec<str> {
     return out;
 }
 
-/// Joins elements of `parts` with `sep`.
-export fn join(parts: &Vec<str>, sep: str) -> str {
-    let n = parts.len();
-    var out = "";
+/// Pairwise bottom-up concatenation of `chunks` in O(total_bytes * log(k)) instead of O(n^2).
+fn concat_chunks(chunks: &Vec<str>) -> str {
+    let n = chunks.len();
+    if n == 0 {
+        return "";
+    }
+    if n == 1 {
+        return chunks[0];
+    }
+    var cur: Vec<str> = Vec::<str>::new();
     var i: i32 = 0;
     while i < n {
-        if i > 0 {
-            out = f"{out}{sep}";
-        }
-        let item = parts[i];
-        out = f"{out}{item}";
+        cur.push(chunks[i]);
         i += 1;
     }
-    return out;
+    while cur.len() > 1 {
+        var next: Vec<str> = Vec::<str>::new();
+        var j: i32 = 0;
+        let m = cur.len();
+        while j < m {
+            if j + 1 < m {
+                let a = cur[j];
+                let b = cur[j + 1];
+                next.push(f"{a}{b}");
+            } else {
+                next.push(cur[j]);
+            }
+            j += 2;
+        }
+        cur = next;
+    }
+    return cur[0];
+}
+
+/// Joins elements of `parts` with `sep` using pairwise concatenation (no O(n^2) string copying).
+export fn join(parts: &Vec<str>, sep: str) -> str {
+    let n = parts.len();
+    if n == 0 {
+        return "";
+    }
+    if n == 1 {
+        return parts[0];
+    }
+    var chunks: Vec<str> = Vec::<str>::new();
+    var i: i32 = 0;
+    while i < n {
+        if i > 0 && text::byte_len(sep) > 0 {
+            chunks.push(sep);
+        }
+        chunks.push(parts[i]);
+        i += 1;
+    }
+    return concat_chunks(&chunks);
 }
 
 /// Repeats `s` `count` times in O(log n) concatenations (capped at 65536 repetitions and 262144 output bytes).
@@ -203,7 +242,8 @@ fn ascii_char_from_code(b: i32) -> str {
 /// Converts ASCII lowercase letters to uppercase while preserving all multi-byte UTF-8 sequences intact.
 export fn to_upper(s: str) -> str {
     let n = text::byte_len(s);
-    var out = "";
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch = "";
     var run_start: i32 = 0;
     var i: i32 = 0;
     while i < n {
@@ -211,25 +251,33 @@ export fn to_upper(s: str) -> str {
         if b >= 97 && b <= 122 {
             if i > run_start {
                 let chunk = text::slice(s, run_start, i);
-                out = f"{out}{chunk}";
+                batch = f"{batch}{chunk}";
             }
             let ch = ascii_char_from_code(b - 32);
-            out = f"{out}{ch}";
+            batch = f"{batch}{ch}";
+            if text::byte_len(batch) >= 256 {
+                chunks.push(batch);
+                batch = "";
+            }
             run_start = i + 1;
         }
         i += 1;
     }
     if run_start < n {
         let tail = text::slice(s, run_start, n);
-        out = f"{out}{tail}";
+        batch = f"{batch}{tail}";
     }
-    return out;
+    if text::byte_len(batch) > 0 {
+        chunks.push(batch);
+    }
+    return concat_chunks(&chunks);
 }
 
 /// Converts ASCII uppercase letters to lowercase while preserving all multi-byte UTF-8 sequences intact.
 export fn to_lower(s: str) -> str {
     let n = text::byte_len(s);
-    var out = "";
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch = "";
     var run_start: i32 = 0;
     var i: i32 = 0;
     while i < n {
@@ -237,19 +285,26 @@ export fn to_lower(s: str) -> str {
         if b >= 65 && b <= 90 {
             if i > run_start {
                 let chunk = text::slice(s, run_start, i);
-                out = f"{out}{chunk}";
+                batch = f"{batch}{chunk}";
             }
             let ch = ascii_char_from_code(b + 32);
-            out = f"{out}{ch}";
+            batch = f"{batch}{ch}";
+            if text::byte_len(batch) >= 256 {
+                chunks.push(batch);
+                batch = "";
+            }
             run_start = i + 1;
         }
         i += 1;
     }
     if run_start < n {
         let tail = text::slice(s, run_start, n);
-        out = f"{out}{tail}";
+        batch = f"{batch}{tail}";
     }
-    return out;
+    if text::byte_len(batch) > 0 {
+        chunks.push(batch);
+    }
+    return concat_chunks(&chunks);
 }
 
 export fn is_ascii_digit(s: str) -> bool {

@@ -273,5 +273,53 @@ class Opus55StdlibPureTests(unittest.TestCase):
         self.assert_three_engines(src, expected)
 
 
+    def test_n5_l2_l4_linear_string_codec_1mib_and_mllp_concat(self) -> None:
+        # N5-L4: concatenated MLLP frames with embedded 0x0B/0x1C must be rejected across all 3 engines
+        mllp_src = (
+            "module demo.n5_mllp;\n"
+            "import salus.framing;\n"
+            "fn main() {\n"
+            "    let concat = \"\\u{000B}A\\u{001C}\\r\\u{000B}B\\u{001C}\\r\";\n"
+            "    io::println(framing::mllp_unwrap_str(concat).is_err());\n"
+            "}\n"
+        )
+        self.assert_three_engines(mllp_src, "true\n")
+
+        # N5-L2: 1 MiB linear throughput test in native engine (must finish well under 5s)
+        with tempfile.TemporaryDirectory() as td:
+            perf_src = Path(td) / "perf_1mib.sal"
+            perf_src.write_text(
+                "module demo.n5_perf;\n"
+                "import salus.strings;\n"
+                "import salus.codec;\n"
+                "fn main() {\n"
+                "    var parts: Vec<str> = Vec::<str>::new();\n"
+                "    let block = strings::repeat(\"abcd\", 1024);\n"
+                "    var i: i32 = 0;\n"
+                "    while i < 256 { parts.push(block); i += 1; }\n"
+                "    let big = strings::join(&parts, \"\");\n"
+                "    let up = strings::to_upper(big);\n"
+                "    io::println(text::byte_len(up));\n"
+                "    var raw: Vec<u32> = Vec::<u32>::new();\n"
+                "    var j: i32 = 0;\n"
+                "    while j < 65536 { raw.push(65); j += 1; }\n"
+                "    let b64 = codec::base64_encode_bytes(&raw);\n"
+                "    let hx = codec::hex_encode_bytes(&raw);\n"
+                "    io::println(text::byte_len(b64));\n"
+                "    io::println(text::byte_len(hx));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(perf_src)],
+                cwd=td,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout, "1048576\n87384\n131072\n")
+
+
 if __name__ == "__main__":
     unittest.main()

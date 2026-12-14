@@ -24,19 +24,19 @@ fn has_nul(s: str) -> bool {
 }
 
 export fn open(path: str) -> i32 {
-    if has_nul(path) { return -2; }
+    if has_nul(path) { return -7; }
     #[safety("salus_rt_audit_open validates path and prevents collision with operational logs")]
     unsafe { salus_rt_audit_open(path) }
 }
 
 export fn append(handle: i32, actor: str, action: str, resource_id: str, ts_ms: i64) -> i32 {
-    if has_nul(actor) || has_nul(action) || has_nul(resource_id) { return -2; }
+    if has_nul(actor) || has_nul(action) || has_nul(resource_id) { return -7; }
     #[safety("salus_rt_audit_append writes fsynced hash-chained audit record")]
     unsafe { salus_rt_audit_append(handle, actor, action, resource_id, ts_ms) }
 }
 
 export fn verify_chain(path: str) -> i32 {
-    if has_nul(path) { return -2; }
+    if has_nul(path) { return -7; }
     #[safety("salus_rt_audit_verify_chain recomputes rolling hash chain across audit log")]
     unsafe { salus_rt_audit_verify_chain(path) }
 }

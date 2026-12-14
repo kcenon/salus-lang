@@ -204,9 +204,27 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 "    io::println(framing::mllp_encode(fb, bad));\n"
                 "    io::println(framing::dicom_pdu_encode(fb, 1, bad));\n"
                 "    let _ = framing::free_buf(fb);\n"
-                "    // N4-M2: counter_inc overflow must return SALUS_OBS_ERR_INVALID (-1) without UB\n"
+                "    // N4-M2 & N5-L6: bidirectional counter_inc overflow must return SALUS_OBS_ERR_INVALID (-1)\n"
                 "    io::println(slog::counter_inc(\"ovf_test\", 9223372036854775807));\n"
                 "    io::println(slog::counter_inc(\"ovf_test\", 1));\n"
+                "    let min64: i64 = -9223372036854775807 - 1;\n"
+                "    io::println(slog::counter_inc(\"ovf_neg\", min64));\n"
+                "    io::println(slog::counter_inc(\"ovf_neg\", -1));\n"
+                "    // N5-L5: try_counter_get distinguishes NUL name (None) from valid value\n"
+                "    io::println(slog::try_counter_get(bad).is_none());\n"
+                "    // N5-M1: FrameBuf RAII encode_mllp / encode_dicom_pdu return Ok(frame_len) and round-trip\n"
+                "    match framing::new_buf_raii(64) {\n"
+                "        Ok(rfb_in) => {\n"
+                "            var rfb = rfb_in;\n"
+                "            io::println(rfb.encode_mllp(\"MSH|A\").unwrap_or(-1));\n"
+                "            io::println(rfb.decode_mllp().unwrap_or(\"bad\"));\n"
+                "            io::println(rfb.encode_mllp(bad).is_err());\n"
+                "            io::println(rfb.encode_dicom_pdu(1, \"ABCD\").unwrap_or(-1));\n"
+                "            io::println(rfb.encode_dicom_pdu(99, \"ABCD\").is_err());\n"
+                "            io::println(rfb.encode_dicom_pdu(1, bad).is_err());\n"
+                "        },\n"
+                "        Err(_) => io::println(\"fb-err\"),\n"
+                "    }\n"
                 "}\n",
                 encoding="utf-8",
             )
@@ -218,7 +236,55 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(res.stdout, "-2\n-2\n-2\n-2\n-2\n-2\n-2\n-2\n0\n-1\n")
+            self.assertEqual(
+                res.stdout,
+                "-7\n-7\n-7\n-7\n-7\n-7\n-7\n-7\n0\n-1\n0\n-1\ntrue\n8\nMSH|A\ntrue\n10\ntrue\ntrue\n",
+            )
+
+            # N5-L3: non-canonical audit numeric field ("01|...") must fail verify_chain
+            audit_log = d / "audit_n5.log"
+            audit_src = d / "audit_n5.sal"
+            audit_src.write_text(
+                "module demo.n5_audit;\n"
+                "import salus.audit;\n"
+                "fn main() {\n"
+                f"    let p = \"{audit_log.as_posix()}\";\n"
+                "    let h = audit::open(p);\n"
+                "    let _ = audit::append(h, \"svc\", \"READ\", \"P1\", 1000);\n"
+                "    let _ = audit::close(h);\n"
+                "    io::println(audit::verify_chain(p));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ra = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(audit_src)],
+                cwd=d,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(ra.returncode, 0, ra.stderr)
+            self.assertEqual(ra.stdout, "0\n")
+            orig = audit_log.read_text(encoding="utf-8")
+            audit_log.write_text("0" + orig, encoding="utf-8")
+            verify_src = d / "audit_n5_verify.sal"
+            verify_src.write_text(
+                "module demo.n5_audit_v;\n"
+                "import salus.audit;\n"
+                "fn main() {\n"
+                f"    io::println(audit::verify_chain(\"{audit_log.as_posix()}\"));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rv = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(verify_src)],
+                cwd=d,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(rv.returncode, 0, rv.stderr)
+            self.assertNotEqual(rv.stdout.strip(), "0")
 
 
 if __name__ == "__main__":

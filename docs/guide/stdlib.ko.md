@@ -42,8 +42,8 @@ Salus 시제품은 `stdlib/salus/` 아래 23개 표준 라이브러리 모듈을
 | `salus.framing` | 순수 Salus `mllp_wrap_str`/`mllp_unwrap_str`, RAII `FrameBuf`(`new_buf_raii`, `FramingError`, NUL 차단), 스레드 안전 MLLP/DICOM PDU C ABI | `framing_shim.c` / `kcenon` |
 | `salus.db` | RAII `DbHandle`(`open_wal_raii`, `DbError`, NUL 차단), SQLite3 WAL 트랜잭션·내구 멱등 저널(`journal_*`) | `sqlite_shim.c` / `kcenon` |
 | `salus.pool` | RAII `WorkerPool`(`create_raii`, `PoolError`), 우선순위 네이티브 CPU 워커 풀 핸들 API | 런타임 / `kcenon` |
-| `salus.audit` | RAII `AuditLog`(`open_raii`, `AuditError`, NUL 차단), 해시 체인 위변조 탐지 감사 로그 핸들 API | `observability_shim.c` / `kcenon` |
-| `salus.log` | RAII `OpLog`(`open_raii`, `LogError`, NUL 차단), 분리된 운영 로그 및 유계 메트릭(`counter_*`, `hist_*`) | `observability_shim.c` / `kcenon` |
+| `salus.audit` | RAII `AuditLog`(`open_raii`, `AuditError`, NUL 차단 `-7`), 키 없는 비암호 64비트 FNV-1a 해시 체인 감사 로그 핸들 API(우발적 손상·단순 변조 검출용, 키 기반 암호 MAC 아님) | `observability_shim.c` / `kcenon` |
+| `salus.log` | RAII `OpLog`(`open_raii`, `LogError`, NUL 차단 `-7`), 분리된 운영 로그 및 유계 메트릭(`counter_*`, `try_counter_get`, `hist_*`) | `observability_shim.c` / `kcenon` |
 
 ## 더 읽을거리
 

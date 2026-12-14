@@ -14,6 +14,7 @@
 #include "../../runtime/abi/salus_rt_observability.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,12 +28,50 @@
 
 typedef struct {
     int in_use;
+    int poisoned;
     uint32_t gen;
     FILE* fp;
     char path[MAX_PATH_LEN];
     uint64_t last_hash;
     int64_t seq;
 } AuditSink;
+
+static int parse_canonical_i64(const char* s, int64_t* out) {
+    if (!s || s[0] == '\0') return 0;
+    const char* p = s;
+    if (*p == '-') {
+        ++p;
+        if (*p < '1' || *p > '9') return 0;
+    } else {
+        if (*p < '0' || *p > '9') return 0;
+        if (*p == '0' && p[1] != '\0') return 0;
+    }
+    while (*p) {
+        if (*p < '0' || *p > '9') return 0;
+        ++p;
+    }
+    errno = 0;
+    char* endp = NULL;
+    long long v = strtoll(s, &endp, 10);
+    if (errno != 0 || !endp || *endp != '\0') return 0;
+    *out = (int64_t)v;
+    return 1;
+}
+
+static int parse_canonical_hex64(const char* s, uint64_t* out) {
+    if (!s || strlen(s) != 16) return 0;
+    for (int i = 0; i < 16; ++i) {
+        char c = s[i];
+        int ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        if (!ok) return 0;
+    }
+    errno = 0;
+    char* endp = NULL;
+    unsigned long long v = strtoull(s, &endp, 16);
+    if (errno != 0 || !endp || *endp != '\0') return 0;
+    *out = (uint64_t)v;
+    return 1;
+}
 
 typedef struct {
     int in_use;
@@ -188,11 +227,15 @@ int32_t salus_rt_audit_open(const char* path) {
                     pthread_mutex_unlock(&g_obs_mu);
                     return SALUS_OBS_ERR_TAMPERED;
                 }
-                int64_t seq = strtoll(fields[0], NULL, 10);
-                int64_t ts_ms = strtoll(fields[1], NULL, 10);
-                uint64_t prev = strtoull(fields[5], NULL, 16);
-                uint64_t stored_hash = strtoull(fields[6], NULL, 16);
-                if (seq != expected_seq || prev != expected_prev ||
+                int64_t seq = 0;
+                int64_t ts_ms = 0;
+                uint64_t prev = 0;
+                uint64_t stored_hash = 0;
+                if (!parse_canonical_i64(fields[0], &seq) ||
+                    !parse_canonical_i64(fields[1], &ts_ms) ||
+                    !parse_canonical_hex64(fields[5], &prev) ||
+                    !parse_canonical_hex64(fields[6], &stored_hash) ||
+                    seq != expected_seq || prev != expected_prev ||
                     compute_audit_hash(prev, seq, fields[2], fields[3], fields[4], ts_ms) != stored_hash) {
                     fclose(fp);
                     pthread_mutex_unlock(&g_obs_mu);
@@ -211,6 +254,7 @@ int32_t salus_rt_audit_open(const char* path) {
             uint32_t next_gen = (g_audits[i].gen & 0x7FFFFFu) + 1u;
             if (next_gen == 0 || next_gen > 0x7FFFFFu) next_gen = 1u;
             g_audits[i].in_use = 1;
+            g_audits[i].poisoned = 0;
             g_audits[i].gen = next_gen;
             g_audits[i].fp = fp;
             snprintf(g_audits[i].path, sizeof(g_audits[i].path), "%s", norm);
@@ -246,6 +290,10 @@ int32_t salus_rt_audit_append(
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_NOT_FOUND;
     }
+    if (s->poisoned) {
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_IO;
+    }
     int64_t seq = s->seq + 1;
     uint64_t prev = s->last_hash;
     uint64_t hash = compute_audit_hash(prev, seq, actor, action, resource_id, ts_ms);
@@ -253,10 +301,12 @@ int32_t salus_rt_audit_append(
     if (fprintf(s->fp, "%lld|%lld|%s|%s|%s|%016llx|%016llx\n",
                 (long long)seq, (long long)ts_ms, actor, action, resource_id,
                 (unsigned long long)prev, (unsigned long long)hash) < 0) {
+        s->poisoned = 1;
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_IO;
     }
     if (fflush(s->fp) != 0 || fsync(fileno(s->fp)) != 0) {
+        s->poisoned = 1;
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_IO;
     }
@@ -296,11 +346,15 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
             fclose(fp);
             return SALUS_OBS_ERR_TAMPERED;
         }
-        int64_t seq = strtoll(fields[0], NULL, 10);
-        int64_t ts_ms = strtoll(fields[1], NULL, 10);
-        uint64_t prev = strtoull(fields[5], NULL, 16);
-        uint64_t stored_hash = strtoull(fields[6], NULL, 16);
-        if (seq != expected_seq || prev != expected_prev) {
+        int64_t seq = 0;
+        int64_t ts_ms = 0;
+        uint64_t prev = 0;
+        uint64_t stored_hash = 0;
+        if (!parse_canonical_i64(fields[0], &seq) ||
+            !parse_canonical_i64(fields[1], &ts_ms) ||
+            !parse_canonical_hex64(fields[5], &prev) ||
+            !parse_canonical_hex64(fields[6], &stored_hash) ||
+            seq != expected_seq || prev != expected_prev) {
             fclose(fp);
             return SALUS_OBS_ERR_TAMPERED;
         }
