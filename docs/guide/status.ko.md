@@ -81,15 +81,15 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 
 ## 보수적 품질 평가
 
-시제품 성숙도를 과대평가하지 않기 위해 Salus는 보수적 기준의 외부 읽기 전용 교차 감사를 주기적으로 수행한다(런타임·툴체인 기준 `fb9aa79` v14 무조건 승인; 언어 코어 + 표준 라이브러리 `claude-opus-5-5` 7차 재감사 `3b51f16`, 이후 트랙 O11 반영 후 8차 재감사 대기):
+시제품 성숙도를 과대평가하지 않기 위해 Salus는 보수적 기준의 외부 읽기 전용 교차 감사를 주기적으로 수행한다(런타임·툴체인 기준 `fb9aa79` v14 무조건 승인; 언어 코어 + 표준 라이브러리 `claude-opus-5-5` 8차 재감사 `cb4e22d`):
 
 | 평가 항목 | 점수 (5.0 만점) | 근거 및 잔여 과제 |
 |---|---|---|
-| **언어 코어 성숙도** | **8차 재감사 대기** | `3b51f16` 기준 `claude-opus-5-5` 7차 재감사에서 **4.9 / 5.0**(**Critical 0 / High 0 / Medium 0**, 소유권·NLL fail-closed 경로 결함 0건) 획득. 이후 트랙 O11에서 마지막 Low 항목(N7-L1)인 `var` 승격 조건을 비참조 초기화자(`!propagated->is_ref`)로 좁히고 음성 테스트 추가 완료. |
-| **표준 라이브러리 성숙도** | **8차 재감사 대기** | `3b51f16` 기준 `claude-opus-5-5` 7차 재감사에서 **4.6 / 5.0**(**Critical 0 / High 0**) 획득. 이후 트랙 O11에서 잔여 항목 전수 해결: `http.sal` O(k²) `text::field` 헤더 루프를 `strings::split` 단일 패스로 교체 및 1 MiB(`"a:\r\n"` × 262,144) `< 10s` 처리량 테스트(N7-M1, N7-L5), chunk-ext CTL 차단 및 청크 트레일러 엄격 CRLF·obs-fold 검증(N7-L4), 양 백엔드 open·verify 공통 NUL 인식·과장 줄 거부·`ferror`/`fseek`·`256/256/1024` 필드 상한 통일(N7-L2), `hist_*("") == 0` 및 128개 히스토그램 상한 통일(N7-L3), `path::normalize`·`fhir::build_bundle_json` 선형화(N7-L6) 완료. |
+| **언어 코어 성숙도** | **4.9 / 5.0** | `cb4e22d` 기준 `claude-opus-5-5` 8차 재감사에서 **Critical 0 / High 0 / Medium 0**(N7-L1 PASS, 소유권·NLL 건전성 결함 0건) 확인. 잔여 Low 2건: `concept` 정의부 검사기의 블록/매치 가림(shadowing) 스코프 누수(N8-L1, 거짓 양성) 및 FFI `str` 반환 경로의 UTF-8 불변식 검증과 `text::slice` 경계 보정 상호작용(N8-L2). |
+| **표준 라이브러리 성숙도** | **4.5 / 5.0** | `cb4e22d` 기준 `claude-opus-5-5` 8차 재감사에서 **Critical 0 / High 0**(N7-M1, N7-L2, N7-L3, N7-L4, N7-L6 PASS) 확인. 잔여 과제: Medium 1건(`kcenon_network_adapter.cpp` / `http.sal` 래퍼 요청 라인·헤더 CR/LF/CTL 검증 누락, N8-M1), Low 9건(HTTP 헤더 bare CR·NUL·CTL 거부 N8-L3, 독립 관측성 백엔드 `(st_dev, st_ino)` 기반 CL-10 경로 별칭 차단 N8-L4, 관측성·네트워크 백엔드 간 계약 통일 N8-L5·N8-L8, `salus_rt_https_request` `SSL*` 고정 N8-L6, NUL 거부 코드와 `SALUS_NET_ERR_FULL(-7)` 충돌 해소 N8-L7, `hl7::build_ack_at` 사용자 정의 MSH-2 인코딩 처리 N8-L9, `collections::RingBuffer` `Vec::remove(0)` O(cap) 개선 N8-L10, 테스트 위생 N8-L11: PACS 종료 코드 `28` 중복·과장/필드 길이 감사 테스트·엔진 설명 정합). |
 | **독립 C99 백엔드 + 컴파일러 시제품** | **5.0 / 5.0** | 3-엔진 동치(AST/MIR/LLVM), CMake 프리셋(`compiler/prototype/CMakePresets.json`), 12종 libFuzzer 하네스 + 야간 퍼징(`fuzz-nightly.yml`), TSan/MSan CI, 3종 차등 파리티 오라클, LLVM 커버리지 + `tools/quality.py --gate`, 이상치 12건(`ANO-001`–`ANO-012`) 전수 공식 종결(잔여 결함 0건). |
 | **`kcenon` C++20 실링크 백엔드** | **5.0 / 5.0** | Linux x86-64·macOS arm64 CI(ASan/UBSan + TSan + Valgrind/ASan soak), 6개 어댑터 전수 `kcenon-fuzz-nightly.yml` 배선(Linux 5종 libFuzzer + macOS `network` ASan/UBSan 퍼징), `GenSlotTable` 100만 회 동시 ABA 스트레스, C99↔`kcenon` 크로스 백엔드 파리티 CI, 빌드 스탬프 v2(`salus.build_stamp.v2`) 및 실패 시 정리, `inputs.ref` 검증, `commit_sha` + `tree_sha`/`tree_sha256` 이중 락파일 검증 완료(잔여 결함 0건). |
-| **시제품 범위 종합 품질** | **8차 재감사 대기** | 인프라·런타임 기준(`fb9aa79`) 5.0/5.0 검증 완료(이중 빌드 바이트 동일 재현 빌드 CI, ECDSA P-256 릴리스 서명·CycloneDX 1.5 SBOM·provenance, 멀티 컴파일러·Python CI 매트릭스, 100% 40-hex SHA 액션 핀, lint/typecheck 게이트). 종합 시제품 점수는 언어 코어·표준 라이브러리 8차 재감사 승인 결과에 연동. |
+| **시제품 범위 종합 품질** | **4.8 / 5.0** | 인프라·런타임 기준(`fb9aa79`) 5.0/5.0 검증 완료(이중 빌드 바이트 동일 재현 빌드 CI, ECDSA P-256 릴리스 서명·CycloneDX 1.5 SBOM·provenance, 멀티 컴파일러·Python CI 매트릭스, 100% 40-hex SHA 액션 핀, lint/typecheck 게이트); `claude-opus-5-5` 8차 재감사(`cb4e22d`) 기준 언어 코어 4.9/5.0, 표준 라이브러리 4.5/5.0. |
 | **실제 의료기기 출시 준비도** | **1.5 / 5.0** | 별도 임상·규제 축: 공식 단계는 트랙 L **P1a**(`G0`만 통과)이며 인증된 제품용 `med.*` 라이브러리, 전체 P5 규제 수명주기 산출물, 컴파일러 툴 적격성 평가, 외부 임상·규제 전문가 검토가 미완료 상태. **임상·실환자 데이터 사용 불가.** |
 
 ## Salus를 시험해 볼 때 권장 사항
