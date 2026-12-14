@@ -165,6 +165,31 @@ static const char* copy_to_tls_decoded(const uint8_t* src, size_t plen) {
     return copy;
 }
 
+static int is_valid_utf8_no_nul(const unsigned char* s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = s[i];
+        if (c == 0x00) return 0;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return 0;
+        size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > len) return 0;
+        for (size_t k = 1; k < w; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return 0;
+        }
+        unsigned char second = s[i + 1];
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return 0;
+        }
+        i += w;
+    }
+    return 1;
+}
+
 const char* salus_rt_bytes_mllp_decode(int32_t handle) {
     pthread_mutex_lock(&g_frames_mu);
     FrameSlot* s = get_slot_locked(handle);
@@ -173,6 +198,10 @@ const char* salus_rt_bytes_mllp_decode(int32_t handle) {
         return "";
     }
     size_t plen = s->len - 3;
+    if (!is_valid_utf8_no_nul(s->data + 1, plen)) {
+        pthread_mutex_unlock(&g_frames_mu);
+        return "";
+    }
     const char* out = copy_to_tls_decoded(s->data + 1, plen);
     pthread_mutex_unlock(&g_frames_mu);
     return out;
@@ -253,7 +282,7 @@ const char* salus_rt_bytes_dicom_pdu_payload_str(int32_t handle) {
         return "";
     }
     uint32_t plen = 0;
-    if (validate_pdu(s, &plen) < 0) {
+    if (validate_pdu(s, &plen) < 0 || !is_valid_utf8_no_nul(s->data + 6, (size_t)plen)) {
         pthread_mutex_unlock(&g_frames_mu);
         return "";
     }

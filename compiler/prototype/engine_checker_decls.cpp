@@ -70,9 +70,14 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
     }
     // 모든 본문을 검사한 뒤에야 어떤 제네릭 메서드가 한 번도 특수화되지 않았는지 안다.
     if (mode != ModuleCheck::Editor) {
-        for (const Function& fn : program_.functions) {
+        for (std::size_t fn_idx = 0; fn_idx < program_.functions.size(); ++fn_idx) {
             if (full()) return;
-            if (unspecialized_generic_method(fn)) independent([&] { check_generic_definition(fn); });
+            const Function& fn = program_.functions[fn_idx];
+            if (has_bounded_free_generic(fn)) {
+                independent([&] { check_bounded_generic_definition(fn_idx); });
+            } else if (unspecialized_generic_method(fn)) {
+                independent([&] { check_generic_definition(fn); });
+            }
         }
     }
     if (!analysis_.live_io && !live_io_effects_.empty()) {
@@ -849,6 +854,10 @@ const StructInfo* Checker::nominal(const std::string& path, Position pos, TypeLo
             if (const auto* local = local_types_->find(path)) return *local;
         const auto it = analysis_.structures.find(scoped_name(pos.file, path));
         if (it != analysis_.structures.end()) return &it->second;
+        if (concept_probe_ && path.starts_with("__salus_c")) {
+            const auto wit = analysis_.structures.find(scoped_name(concept_probe_file_, path));
+            if (wit != analysis_.structures.end()) return &wit->second;
+        }
         if (const auto* selected = selected_type(path, pos)) return selected;
         if (path == "Error") return checked_error_type().structure;
         if (path == "ParseError") return parse_error_type().structure;
@@ -1367,7 +1376,7 @@ void Checker::collect_signatures() {
     // Definition-site concept-bound checking for generic functions (even if never called).
     // Scope-aware: tracks local shadowing and local aliases (`let y = x;`), and rejects
     // undeclared method calls or field accesses on type-parameter values.
-    for (const Function& fn : program_.functions) {
+    if (!concept_probe_) for (const Function& fn : program_.functions) {
         if (!fn.type_parameter || fn.omitted_body) continue;
         const auto tps = fn.all_type_parameters();
         const auto bounds = fn.all_type_bounds();
@@ -2352,7 +2361,7 @@ const Function& Checker::specialize_method(const Function& declaration, std::vec
     }
     fn.name += "::<" + suffix + ">";
     fn.local = true; // 특수화는 MIR 호출자의 소스 판에 함께 고정한다.
-    if (!definition_probe) {
+    if (!definition_probe || concept_probe_) {
         const auto bounds = declaration.all_type_bounds();
         std::vector<std::pair<std::string, std::string>> assoc_subs;
         for (std::size_t i = 0; i < tps.size() && i < bounds.size(); ++i) {
@@ -2556,6 +2565,183 @@ std::optional<Diagnostic> Checker::probe_generic_definition(const Function& fn, 
             return std::nullopt;
         }
         return std::nullopt;
+    }
+}
+
+std::optional<Diagnostic> Checker::probe_bounded_generic_definition(std::size_t fn_index) const {
+    const Function& orig_fn = program_.functions[fn_index];
+    const auto tps = orig_fn.all_type_parameters();
+    const auto bounds = orig_fn.all_type_bounds();
+    if (tps.empty()) return std::nullopt;
+
+    const auto replace_ident = [](std::string text, std::string_view needle, std::string_view repl) {
+        if (needle.empty()) return text;
+        std::size_t pos = 0;
+        while ((pos = text.find(needle, pos)) != std::string::npos) {
+            const bool left_ok = pos == 0 ||
+                (!std::isalnum(static_cast<unsigned char>(text[pos - 1])) && text[pos - 1] != '_');
+            const std::size_t after = pos + needle.size();
+            const bool right_ok = after == text.size() ||
+                (!std::isalnum(static_cast<unsigned char>(text[after])) && text[after] != '_');
+            if (left_ok && right_ok) {
+                text.replace(pos, needle.size(), repl);
+                pos += repl.size();
+            } else {
+                pos += needle.size();
+            }
+        }
+        return text;
+    };
+
+    Program probe_program = program_;
+    std::vector<std::string> witness_names(tps.size());
+    std::vector<bool> is_quantity(tps.size(), false);
+    std::vector<std::string> unbounded_tps;
+    std::vector<std::pair<std::string, std::string>> display_subs;
+
+    for (std::size_t k = 0; k < tps.size(); ++k) {
+        const auto& bound = k < bounds.size() ? bounds[k] : std::nullopt;
+        if (!bound) {
+            unbounded_tps.push_back(tps[k].name);
+            continue;
+        }
+        if (bound->name == "Quantity") {
+            is_quantity[k] = true;
+            continue;
+        }
+        const std::string ckey = resolve_concept_key(orig_fn.pos.file, bound->name, bound->pos);
+        const auto cit = analysis_.concepts.find(ckey);
+        if (cit == analysis_.concepts.end()) return std::nullopt;
+        const ConceptDecl& cdecl = *cit->second;
+
+        const std::string wname = "__salus_cw_" + std::to_string(k);
+        witness_names[k] = wname;
+
+        Structure ws;
+        ws.pos = orig_fn.pos;
+        ws.name = wname;
+        ws.exported = true;
+        probe_program.structures.push_back(std::move(ws));
+
+        ImplDecl wimpl;
+        wimpl.pos = orig_fn.pos;
+        wimpl.concept_name = bound->name;
+        wimpl.concept_pos = bound->pos;
+        wimpl.target_type = wname;
+        wimpl.target_pos = orig_fn.pos;
+
+        std::vector<std::pair<std::string, std::string>> assoc_map;
+        for (const FieldName& assoc : cdecl.associated_types) {
+            const std::string aname = "__salus_ca_" + std::to_string(k) + "_" + assoc.name;
+            Structure as;
+            as.pos = orig_fn.pos;
+            as.name = aname;
+            as.exported = true;
+            probe_program.structures.push_back(std::move(as));
+            wimpl.associated_types.emplace_back(FieldName{orig_fn.pos, assoc.name}, TypeRef{orig_fn.pos, aname});
+            assoc_map.emplace_back("Self::" + assoc.name, aname);
+            display_subs.emplace_back(aname, tps[k].name + "::" + assoc.name);
+        }
+        display_subs.emplace_back(wname, tps[k].name);
+
+        const auto sub_concept_type = [&](TypeRef ref) -> TypeRef {
+            for (const auto& [needle, repl] : assoc_map) {
+                ref.name = replace_ident(std::move(ref.name), needle, repl);
+            }
+            ref.name = replace_ident(std::move(ref.name), "Self", wname);
+            return ref;
+        };
+
+        for (const ConceptMethod& req : cdecl.methods) {
+            Function wm;
+            wm.pos = orig_fn.pos;
+            wm.name = wname + "::" + req.name;
+            wm.associated_type = wname;
+            wm.exported = true;
+            wm.omitted_body = orig_fn.pos;
+            if (!req.receiver.empty()) {
+                std::string recv_type = wname;
+                if (req.receiver == "&self") recv_type = "&" + wname;
+                else if (req.receiver == "&mut self") recv_type = "&mut " + wname;
+                wm.params.push_back(Parameter{orig_fn.pos, "self", TypeRef{orig_fn.pos, std::move(recv_type)}});
+            }
+            for (const Parameter& p : req.params) {
+                Parameter wp = p;
+                wp.type = sub_concept_type(wp.type);
+                wm.params.push_back(std::move(wp));
+            }
+            wm.result = sub_concept_type(req.result);
+            probe_program.functions.push_back(std::move(wm));
+            wimpl.method_names.push_back(req.name);
+            wimpl.method_positions.push_back(orig_fn.pos);
+        }
+        probe_program.impls.push_back(std::move(wimpl));
+    }
+
+    const Function& probe_fn = probe_program.functions[fn_index];
+    Analysis scratch;
+    Checker checker(probe_program, scratch, marker_identities_, compiled_cell_);
+    checker.doc_omissions_ = doc_omissions_;
+    checker.concept_probe_ = true;
+    checker.concept_probe_file_ = probe_fn.pos.file;
+    checker.probe_root_ = &probe_fn;
+
+    try {
+        checker.collect_declarations();
+        static constexpr std::array<const char*, 6> kProbeUnits = {"mg", "s", "m", "K", "mol", "A"};
+        std::vector<Type> probe_args;
+        probe_args.reserve(tps.size());
+        for (std::size_t k = 0; k < tps.size(); ++k) {
+            if (!witness_names[k].empty()) {
+                probe_args.push_back(checker.resolve_type(TypeRef{probe_fn.pos, witness_names[k]}));
+            } else if (is_quantity[k]) {
+                probe_args.push_back(number_type(parse_unit(kProbeUnits[k % kProbeUnits.size()], probe_fn.pos), true));
+            } else {
+                probe_args.push_back(simple_type(Kind::Int32));
+            }
+        }
+        checker.specialize_method(probe_fn, std::move(probe_args), probe_fn.pos, true);
+        return std::nullopt;
+    } catch (Diagnostic diagnostic) {
+        if (checker.probe_foreign_failure_ || checker.top_level_origin()) return std::nullopt;
+        if (!unbounded_tps.empty()) {
+            DefinitionTaint utaint;
+            for (const auto& name : unbounded_tps) utaint.names.insert(name);
+            for (const auto& parameter : orig_fn.params) {
+                Mentions type;
+                mention_text(parameter.type.name, type);
+                if (touches(type, utaint.names)) utaint.names.insert(parameter.name);
+            }
+            Mentions res;
+            mention_text(orig_fn.result.name, res);
+            utaint.result = touches(res, utaint.names) || res.names.contains("_");
+            for (const auto& statement : orig_fn.body) {
+                Mentions m;
+                mention_statement(statement, m);
+                const bool tainted = m.type_argument || (utaint.result && m.returns) || touches(m, utaint.names);
+                utaint.statements.push_back(tainted);
+                if (tainted) utaint.names.insert(m.names.begin(), m.names.end());
+            }
+            if (checker.probe_phase_ == ProbePhase::Statements &&
+                checker.probe_statement_ < orig_fn.body.size() &&
+                utaint.statements[checker.probe_statement_]) {
+                return std::nullopt;
+            }
+            if (checker.probe_phase_ == ProbePhase::Before || checker.probe_phase_ == ProbePhase::Moves) {
+                return std::nullopt;
+            }
+            if (checker.probe_phase_ == ProbePhase::AfterStatements &&
+                (utaint.result || std::ranges::any_of(utaint.statements, std::identity{}))) {
+                return std::nullopt;
+            }
+        }
+        std::ranges::sort(display_subs, [](const auto& a, const auto& b) {
+            return a.first.size() > b.first.size();
+        });
+        for (const auto& [internal_name, user_name] : display_subs) {
+            diagnostic.message = replace_ident(std::move(diagnostic.message), internal_name, user_name);
+        }
+        return diagnostic;
     }
 }
 

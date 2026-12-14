@@ -628,6 +628,12 @@ int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component,
         return SALUS_OBS_ERR_NOT_FOUND;
     }
     const char* lvl = (level == SALUS_LOG_ERROR) ? "ERROR" : (level == SALUS_LOG_WARN ? "WARN" : "INFO");
+    const char* out_comp = component;
+    int64_t comp_matched = count_sensitive_patterns(component);
+    if (comp_matched > 0) {
+        out_comp = "[REDACTED]";
+        s->redactions += comp_matched;
+    }
     const char* out_msg = message;
     int64_t matched = count_sensitive_patterns(message);
     if (matched > 0) {
@@ -635,7 +641,7 @@ int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component,
         s->redactions += matched;
     }
     if (fprintf(s->fp, "{\"level\":\"%s\",\"component\":\"", lvl) < 0 ||
-        write_json_escaped(s->fp, component) < 0 ||
+        write_json_escaped(s->fp, out_comp) < 0 ||
         fputs("\",\"msg\":\"", s->fp) == EOF ||
         write_json_escaped(s->fp, out_msg) < 0 ||
         fputs("\"}\n", s->fp) == EOF) {

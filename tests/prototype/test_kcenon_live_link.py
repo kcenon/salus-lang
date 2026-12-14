@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -232,6 +233,9 @@ export fn main() -> i32 {
 
     let audit_path: str = env::arg(0);
     let log_path: str = env::arg(1);
+    let audit_symlink: str = env::arg(2);
+    let audit_hardlink: str = env::arg(3);
+    let audit_dot_alias: str = env::arg(4);
 
     let ah: i32 = audit::open(audit_path);
     if ah < 1 {
@@ -242,6 +246,11 @@ export fn main() -> i32 {
     if collide != -3 {
         return 12;
     }
+    // N9-L6: symlink, hardlink, and ./ path aliases must trigger CL-10 channel collision
+    if opslog::open(audit_symlink) != -3 { return 58; }
+    if opslog::open(audit_hardlink) != -3 { return 59; }
+    if opslog::open(audit_dot_alias) != -3 { return 60; }
+    if audit::open(audit_symlink) != -3 { return 61; }
 
     let lh: i32 = opslog::open(log_path);
     if lh < 1 {
@@ -263,6 +272,13 @@ export fn main() -> i32 {
     }
     if opslog::redaction_count(lh) != 4 {
         return 18;
+    }
+    // N9-L5: CL-04 redaction also applies to component field and accumulates redaction count
+    if opslog::write(lh, opslog::level_info(), "gw PHI:CompLeak 900101-1234567", "clean") != 0 {
+        return 62;
+    }
+    if opslog::redaction_count(lh) != 6 {
+        return 63;
     }
     // N8-L5(a,c,d) & N8-L11: empty fields, over-limit fields, hist overflow, and >=1024B paths rejected
     if audit::append(ah, "", "ACT", "RES", 1700000003) != -1 { return 46; }
@@ -510,6 +526,13 @@ export fn main() -> i32 {
     if http::request("GET", "127.0.0.1", port, "/a\\u{0000}b", "", "", 5000) != -10 {
         return 24;
     }
+    // N9-L7(a,b): map timeout to SALUS_NET_ERR_TIMEOUT (-2) and >=4 MiB response to SALUS_NET_ERR_HTTP_PARSE (-9)
+    if http::request("GET", "127.0.0.1", port, "/slow", "", "", 50) != -2 {
+        return 25;
+    }
+    if http::request("GET", "127.0.0.1", port, "/huge", "", "", 5000) != -9 {
+        return 26;
+    }
 
     let rh: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "application/fhir+json", "", 5000);
     if rh < 1 {
@@ -651,6 +674,15 @@ export fn main() -> i32 {
     let custom_sep_caret_orm: str = "MSH|!~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM!O01|M12|P|2.5\\rPID|1||P12||DOE^X!JOHN\\rOBR|1||ACC-12|CT";
     if dicom::bridge_hl7_orm_to_mwl(custom_sep_caret_orm, aba_ds) == 0 {
         return 46;
+    }
+    // N9-L4: non-ASCII payload under non-UTF-8 MSH-18 fails closed with SALUS_PACS_ERR_CHARSET (-4)
+    let latin1_utf8_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M13|P|2.5||||||8859/1\\rPID|1||P13||M\u00fcller^Hans\\rOBR|1||ACC-13|CT";
+    if dicom::bridge_hl7_orm_to_mwl(latin1_utf8_orm, aba_ds) != -4 {
+        return 48;
+    }
+    let euckr_utf8_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M14|P|2.5||||||EUC-KR\\rPID|1||P14||\ud64d\uae38\ub3d9^Hong\\rOBR|1||ACC-14|MR";
+    if dicom::bridge_hl7_orm_to_mwl(euckr_utf8_orm, aba_ds) != -4 {
+        return 49;
     }
     if dicom::free_dataset(aba_ds) != 0 {
         return 36;
@@ -824,6 +856,12 @@ class KcenonLiveLinkTests(unittest.TestCase):
             exe = Path(tmp) / "kcenon_obs_bin"
             audit_file = Path(tmp) / "audit.log"
             ops_file = Path(tmp) / "ops.log"
+            audit_file.touch()
+            audit_symlink = Path(tmp) / "audit_symlink.log"
+            audit_hardlink = Path(tmp) / "audit_hardlink.log"
+            os.symlink(audit_file, audit_symlink)
+            os.link(audit_file, audit_hardlink)
+            audit_dot_alias = f"{tmp}/./audit.log"
             src.write_text(SALUS_KCENON_OBS_PROGRAM, encoding="utf-8")
 
             cmd = [str(BINARY), "build", "-o", str(exe)]
@@ -833,7 +871,10 @@ class KcenonLiveLinkTests(unittest.TestCase):
             built = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
 
-            run = subprocess.run([str(exe), str(audit_file), str(ops_file)], capture_output=True, text=True, timeout=15, env=_run_env())
+            run = subprocess.run(
+                [str(exe), str(audit_file), str(ops_file), str(audit_symlink), str(audit_hardlink), audit_dot_alias],
+                capture_output=True, text=True, timeout=15, env=_run_env(),
+            )
             self.assertEqual(run.returncode, 0, f"kcenon::logger+monitoring binary failed (rc={run.returncode}):\n{run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::observability assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
@@ -845,6 +886,7 @@ class KcenonLiveLinkTests(unittest.TestCase):
             self.assertNotIn("123-45-6789", ops_text)
             self.assertNotIn("900101-1234567", ops_text)
             self.assertNotIn("secret-jwt-xyz", ops_text)
+            self.assertNotIn("CompLeak", ops_text)
 
     def test_kcenon_database_wal_and_journal_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_db.a"):
@@ -899,13 +941,21 @@ class KcenonLiveLinkTests(unittest.TestCase):
             protocol_version = "HTTP/1.1"
 
             def do_GET(self):
-                payload = b'{"resourceType":"Patient","id":"1"}'
+                if self.path == "/slow":
+                    time.sleep(0.35)
+                if self.path == "/huge":
+                    payload = b"A" * (4 * 1024 * 1024)
+                else:
+                    payload = b'{"resourceType":"Patient","id":"1"}'
                 self.send_response(200)
                 self.send_header("Content-Type", "application/fhir+json")
                 self.send_header("Content-Length", str(len(payload)))
                 self.send_header("Connection", "close")
                 self.end_headers()
-                self.wfile.write(payload)
+                try:
+                    self.wfile.write(payload)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
             def log_message(self, format, *args):
                 pass

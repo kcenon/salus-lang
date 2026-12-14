@@ -119,11 +119,16 @@ export fn main() -> i32 {
     if dicom::bridge_hl7_orm_to_mwl(euckr_orm, ds4) != 0 { return 59; }
     if dicom::get_tag(ds4, "00080005") != "ISO 2022 IR 149" { return 60; }
     if dicom::get_tag(ds4, "00100010") != "DOE^JOHN^Q^DR^JR" { return 73; }
-    // L-1 fail-closed checks: escaped component separator (\\S\\) and PN group separator '=' must be rejected.
+    // L-1 fail-closed checks: escaped separator (\\S\\), PN group separator '=',
+    // and N9-L4 non-ASCII under non-UTF-8 MSH-18 must all fail closed.
     let esc_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M5|P|2.5\\rPID|1||P3||DOE\\\\S\\\\X^JOHN^Q^JR^DR\\rOBR|1||ACC-5|CT";
     if dicom::bridge_hl7_orm_to_mwl(esc_xpn_orm, ds4) == 0 { return 74; }
     let eq_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M6|P|2.5\\rPID|1||P4||DOE=X^JOHN\\rOBR|1||ACC-6|CT";
     if dicom::bridge_hl7_orm_to_mwl(eq_xpn_orm, ds4) == 0 { return 75; }
+    let latin1_utf8_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M7|P|2.5||||||8859/1\\rPID|1||P5||M\u00fcller^Hans\\rOBR|1||ACC-7|CT";
+    if dicom::bridge_hl7_orm_to_mwl(latin1_utf8_orm, ds4) != -4 { return 76; }
+    let euckr_utf8_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M8|P|2.5||||||EUC-KR\\rPID|1||P6||\ud64d\uae38\ub3d9^Hong\\rOBR|1||ACC-8|MR";
+    if dicom::bridge_hl7_orm_to_mwl(euckr_utf8_orm, ds4) != -4 { return 77; }
     if dicom::free_dataset(ds4) != 0 { return 53; }
 
     // 3b. C5 regression (#241) & Q4 HL7 component extraction + no fabricated modality:

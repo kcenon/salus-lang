@@ -591,6 +591,205 @@ async fn main() {
             self.assertNotEqual(res.returncode, 0, "spawn_parallel must reject transitive extern C FFI calls")
             self.assertIn('extern "C" FFI', res.stderr)
 
+    def test_tls13_streaming_utf8_split_and_invalid_utf8(self):
+        """N9-M1: 3-byte Korean UTF-8 split across 4096B, 16384B TLS 1.3 records, and 1-byte
+        fragmented writes reassembles losslessly; invalid Latin-1 bytes fail closed returning ""."""
+        server_c = r"""
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <openssl/ssl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static int write_all_ssl(SSL* ssl, const unsigned char* buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        int n = SSL_write(ssl, buf + off, (int)(len - off));
+        if (n <= 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc < 5) return 2;
+    const char* cert = argv[1];
+    const char* key = argv[2];
+    const char* ca = argv[3];
+    const char* port_path = argv[4];
+
+    SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
+    if (!ctx) return 3;
+    SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+    if (SSL_CTX_use_certificate_file(ctx, cert, SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_load_verify_locations(ctx, ca, NULL) != 1) {
+        SSL_CTX_free(ctx);
+        return 4;
+    }
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (lfd < 0) return 5;
+    int one = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(lfd, (struct sockaddr*)&addr, sizeof(addr)) != 0 || listen(lfd, 8) != 0) {
+        close(lfd);
+        return 6;
+    }
+    socklen_t alen = sizeof(addr);
+    if (getsockname(lfd, (struct sockaddr*)&addr, &alen) != 0) return 7;
+    FILE* pf = fopen(port_path, "w");
+    if (!pf) return 8;
+    fprintf(pf, "%d\n", (int)ntohs(addr.sin_port));
+    fclose(pf);
+
+    unsigned char* utf8_big = (unsigned char*)malloc(18000);
+    if (!utf8_big) return 9;
+    for (size_t i = 0; i < 6000; ++i) {
+        utf8_big[i * 3 + 0] = 0xEA;
+        utf8_big[i * 3 + 1] = 0xB0;
+        utf8_big[i * 3 + 2] = 0x80;
+    }
+
+    for (int conn_idx = 0; conn_idx < 4; ++conn_idx) {
+        int cfd = accept(lfd, NULL, NULL);
+        if (cfd < 0) { free(utf8_big); close(lfd); SSL_CTX_free(ctx); return 10 + conn_idx; }
+        SSL* ssl = SSL_new(ctx);
+        SSL_set_fd(ssl, cfd);
+        if (SSL_accept(ssl) == 1) {
+            if (conn_idx == 0 || conn_idx == 1) {
+                (void)write_all_ssl(ssl, utf8_big, 18000);
+            } else if (conn_idx == 2) {
+                /* 1-byte-at-a-time fragmented UTF-8 codepoint across 3 TLS records */
+                const unsigned char ga[3] = {0xEA, 0xB0, 0x80};
+                for (int b = 0; b < 3; ++b) {
+                    (void)write_all_ssl(ssl, &ga[b], 1);
+                    usleep(10000);
+                }
+            } else {
+                const unsigned char bad[2] = {0xB0, 'C'};
+                (void)write_all_ssl(ssl, bad, 2);
+            }
+            SSL_shutdown(ssl);
+        }
+        SSL_free(ssl);
+        close(cfd);
+    }
+    free(utf8_big);
+    close(lfd);
+    SSL_CTX_free(ctx);
+    return 0;
+}
+"""
+        client_sal = """module utf8_stream_client;
+import salus.tls;
+import salus.env;
+import salus.strings;
+
+fn read_all(port: i32, ca: str, cert: str, key: str, chunk: i32) -> str {
+    let st: i32 = tls::connect("127.0.0.1", port, ca, cert, key, tls::profile_tls13(), 5000);
+    if st < 1 {
+        return "ERR_CONNECT";
+    }
+    var parts: Vec<str> = Vec::<str>::new();
+    while true {
+        let piece: str = tls::read_str(st, chunk, 5000);
+        if text::byte_len(piece) == 0 {
+            break;
+        }
+        parts.push(piece);
+    }
+    let _c: i32 = tls::close(st);
+    return strings::concat_chunks(&parts);
+}
+
+export fn main() -> i32 {
+    let port: i32 = text::parse_i32(env::arg(0));
+    let ca: str = env::arg(1);
+    let cert: str = env::arg(2);
+    let key: str = env::arg(3);
+    let expected: str = strings::repeat("가", 6000);
+    if text::byte_len(expected) != 18000 {
+        return 10;
+    }
+
+    let r4k: str = read_all(port, ca, cert, key, 4096);
+    if text::byte_len(r4k) != 18000 || r4k != expected {
+        return 11;
+    }
+    let r32k: str = read_all(port, ca, cert, key, 32768);
+    if text::byte_len(r32k) != 18000 || r32k != expected {
+        return 12;
+    }
+    let rfrag: str = read_all(port, ca, cert, key, 64);
+    if rfrag != "가" {
+        return 14;
+    }
+    let rbad: str = read_all(port, ca, cert, key, 64);
+    if text::byte_len(rbad) != 0 {
+        return 13;
+    }
+    io::println("SALUS_TEST_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            cc = find_cc()
+            flags = find_openssl_flags()
+            if not cc or not flags:
+                self.skipTest("OpenSSL 3 development headers or C compiler not found")
+            cflags, ldflags = flags
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            srv_c = tmpdir / "utf8_srv.c"
+            srv_bin = tmpdir / "utf8_srv"
+            srv_c.write_text(server_c, encoding="utf-8")
+            sc = subprocess.run(
+                [cc, "-O2", *cflags, str(srv_c), "-o", str(srv_bin), *ldflags],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(sc.returncode, 0, f"utf8 test server compile failed:\n{sc.stderr}")
+
+            src = tmpdir / "utf8_client.sal"
+            exe = tmpdir / "utf8_client"
+            src.write_text(client_sal, encoding="utf-8")
+            self._build_salus(src, exe, shim_obj, ldflags)
+
+            port_file = tmpdir / "port.txt"
+            srv = subprocess.Popen(
+                [str(srv_bin), certs["server_cert"], certs["server_key"], certs["ca"], str(port_file)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                deadline = time.time() + 5.0
+                while not port_file.is_file() and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(port_file.is_file(), "TLS utf8 test server did not write bound port")
+                port = port_file.read_text(encoding="utf-8").strip()
+
+                res = subprocess.run(
+                    [str(exe), port, certs["ca"], certs["client_cert"], certs["client_key"]],
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(res.returncode, 0, f"utf8 stream client failed rc={res.returncode}: {res.stderr}")
+                self.assertIn("SALUS_TEST_OK", res.stdout, f"stdout={res.stdout!r}\nstderr={res.stderr!r}")
+            finally:
+                srv.communicate(timeout=5)
+                self.assertEqual(srv.returncode, 0, f"utf8 test server failed rc={srv.returncode}")
+
     def test_kcenon_network_adapter_guarded_syntax(self):
         cxx = find_cxx()
         if not cxx:

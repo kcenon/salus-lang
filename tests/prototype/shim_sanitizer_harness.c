@@ -5,6 +5,10 @@
  *   - tls_http_shim.c
  *   - sqlite_shim.c
  */
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "salus_rt_bytes.h"
 #include "salus_rt_db.h"
 #include "salus_rt_net.h"
@@ -15,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 extern int32_t salus_sqlite_open_wal(const char* path);
 extern int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64_t ts);
@@ -42,6 +47,11 @@ static int test_framing(void) {
     CHECK(salus_rt_bytes_dicom_pdu_type(h1) == SALUS_PDU_P_DATA_TF);
     CHECK(salus_rt_bytes_dicom_pdu_payload_len(h1) == 5);
     CHECK(strcmp(salus_rt_bytes_dicom_pdu_payload_str(h1), "hello") == 0);
+    /* N9-L3: invalid UTF-8 bytes in MLLP / DICOM PDU getters must return "" fail-closed. */
+    CHECK(salus_rt_bytes_mllp_encode(h1, "\xB0" "C") > 0);
+    CHECK(strcmp(salus_rt_bytes_mllp_decode(h1), "") == 0);
+    CHECK(salus_rt_bytes_dicom_pdu_encode(h1, SALUS_PDU_P_DATA_TF, "\xB0" "C") > 0);
+    CHECK(strcmp(salus_rt_bytes_dicom_pdu_payload_str(h1), "") == 0);
     CHECK(salus_rt_bytes_free(h1) == SALUS_BYTES_OK);
     /* Stale generational handle must not alias reopened slot. */
     int32_t h2 = salus_rt_bytes_new(256);
@@ -62,18 +72,30 @@ static int test_observability(const char* dir) {
     CHECK(ah > 0);
     CHECK(salus_rt_audit_open(audit_path) == SALUS_OBS_ERR_CHANNEL_COLLISION);
     CHECK(salus_rt_log_open(audit_path) == SALUS_OBS_ERR_CHANNEL_COLLISION);
-    /* N8-L4: path-alias collision via ./ and sub/../ must be caught by (st_dev, st_ino). */
+    /* N8-L4 & N9-L6: path-alias collision via ./, sub/../, symlink, and hardlink caught by (st_dev, st_ino). */
     {
         char dot_alias[512];
         char sub_dir[512];
         char dotdot_alias[512];
+        char sym_alias[512];
+        char hard_alias[512];
         snprintf(dot_alias, sizeof(dot_alias), "%s/./audit.log", dir);
         snprintf(sub_dir, sizeof(sub_dir), "%s/sub", dir);
         (void)mkdir(sub_dir, 0700);
         snprintf(dotdot_alias, sizeof(dotdot_alias), "%s/sub/../audit.log", dir);
+        snprintf(sym_alias, sizeof(sym_alias), "%s/audit_symlink.log", dir);
+        snprintf(hard_alias, sizeof(hard_alias), "%s/audit_hardlink.log", dir);
+        (void)unlink(sym_alias);
+        (void)unlink(hard_alias);
+        CHECK(symlink(audit_path, sym_alias) == 0);
+        CHECK(link(audit_path, hard_alias) == 0);
         CHECK(salus_rt_log_open(dot_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
         CHECK(salus_rt_log_open(dotdot_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_log_open(sym_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_log_open(hard_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
         CHECK(salus_rt_audit_open(dot_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_audit_open(sym_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_audit_open(hard_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
     }
     /* N8-L5(a) & N8-L11: empty fields and over-limit fields (257B actor/action, 1025B resource) rejected. */
     CHECK(salus_rt_audit_append(ah, "", "WRITE", "res", 1000) == SALUS_OBS_ERR_INVALID);
@@ -186,7 +208,20 @@ static int test_observability(const char* dir) {
     CHECK(salus_rt_log_write(lh, SALUS_LOG_INFO, "gw",
                              "req PHI:Kim ssn=123-45-6789 rrn=900101-1234567 Bearer secret-jwt-xyz") == SALUS_OBS_OK);
     CHECK(salus_rt_log_redaction_count(lh) == 5);
+    /* N9-L5: CL-04 redaction also applies to component field and accumulates count. */
+    CHECK(salus_rt_log_write(lh, SALUS_LOG_INFO, "gw PHI:CompLeak 900101-1234567", "clean") == SALUS_OBS_OK);
+    CHECK(salus_rt_log_redaction_count(lh) == 7);
     CHECK(salus_rt_log_close(lh) == SALUS_OBS_OK);
+    {
+        FILE* lf = fopen(log_path, "r");
+        CHECK(lf != NULL);
+        char lbuf[4096];
+        size_t lread = fread(lbuf, 1, sizeof(lbuf) - 1, lf);
+        lbuf[lread] = '\0';
+        fclose(lf);
+        CHECK(strstr(lbuf, "CompLeak") == NULL);
+        CHECK(strstr(lbuf, "900101-1234567") == NULL);
+    }
 
     CHECK(salus_rt_metric_counter_inc("req_total", 3) == SALUS_OBS_OK);
     CHECK(salus_rt_metric_counter_get("req_total") == 3);
@@ -256,6 +291,24 @@ static int test_pacs_bridge(const char* dir) {
         "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
     CHECK(salus_rt_bridge_hl7_orm_to_mwl(adt_hl7, ds) == SALUS_PACS_ERR_INVALID);
 
+    /* N9-L4: non-ASCII payload under non-UTF-8 MSH-18 must fail closed with SALUS_PACS_ERR_CHARSET. */
+    const char* latin1_utf8_hl7 =
+        "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|4|P|2.5||||||8859/1\r"
+        "PID|1||PAT-99^^^HOSP||M\xC3\xBCller^Hans||19850101|M\r"
+        "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
+    CHECK(salus_rt_bridge_hl7_orm_to_mwl(latin1_utf8_hl7, ds) == SALUS_PACS_ERR_CHARSET);
+    const char* euckr_utf8_hl7 =
+        "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|5|P|2.5||||||EUC-KR\r"
+        "PID|1||PAT-99^^^HOSP||\xED\x99\x8D\xEA\xB8\xB8\xEB\x8F\x99^Hong||19850101|M\r"
+        "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
+    CHECK(salus_rt_bridge_hl7_orm_to_mwl(euckr_utf8_hl7, ds) == SALUS_PACS_ERR_CHARSET);
+
+    /* N9-L3: binary VR tags and non-UTF-8 string tags must return "" fail-closed from get_tag. */
+    CHECK(salus_rt_dicom_set_tag(ds, "00280010", "US", "AB") == SALUS_PACS_OK);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00280010"), "") == 0);
+    CHECK(salus_rt_dicom_set_tag(ds, "00100010", "PN", "M\xFCller") == SALUS_PACS_OK);
+    CHECK(strcmp(salus_rt_dicom_get_tag(ds, "00100010"), "") == 0);
+
     CHECK(salus_rt_dicom_free(ds) == SALUS_PACS_OK);
 
     int32_t ds2 = salus_rt_dicom_read_part10(dcm_path);
@@ -274,7 +327,10 @@ static int test_sqlite(const char* dir) {
     CHECK(h1 > 0);
     CHECK(salus_sqlite_put(h1, "k1", "v1", 100) == 0);
     CHECK(strcmp(salus_sqlite_get(h1, "k1"), "v1") == 0);
-    CHECK(salus_sqlite_count(h1) == 1);
+    /* N9-L3: non-UTF-8 values stored in SQLite must return "" fail-closed from salus_sqlite_get. */
+    CHECK(salus_sqlite_put(h1, "bad_utf8", "\xB0" "C", 100) == 0);
+    CHECK(strcmp(salus_sqlite_get(h1, "bad_utf8"), "") == 0);
+    CHECK(salus_sqlite_count(h1) == 2);
     CHECK(salus_rt_db_begin(h1) == SALUS_DB_OK);
     CHECK(salus_rt_db_journal_append(h1, "idem-1", "payload", 101) == 1);
     CHECK(salus_rt_db_journal_append(h1, "idem-1", "payload", 101) == 0);

@@ -162,22 +162,70 @@ export fn send_tls_response(
     }
 }
 
+/// Extracts and validates the HTTP/1.1 request line (`METHOD SP TARGET SP HTTP/...`),
+/// enforcing `header_block_valid` across any present header lines and rejecting bare LF,
+/// bare CR, NUL, CTL, HTAB, obs-fold, and malformed token/version framing.
+fn valid_request_line(raw_request: str) -> str {
+    let nl = text::index_of(raw_request, "\n");
+    var line = raw_request;
+    if nl >= 0 {
+        if nl < 1 || text::byte_at(raw_request, nl - 1) != 13 {
+            return "";
+        }
+        let sep = text::index_of(raw_request, "\r\n\r\n");
+        let head = if sep >= 0 { text::slice(raw_request, 0, sep) } else { raw_request };
+        let lines = strings::split(head, "\n");
+        if !header_block_valid(&lines) {
+            return "";
+        }
+        line = text::slice(raw_request, 0, nl - 1);
+    }
+    let line_len = text::byte_len(line);
+    if line_len == 0 || has_header_line_ctl(line, line_len, false) {
+        return "";
+    }
+    let sp1 = text::index_of(line, " ");
+    if sp1 <= 0 {
+        return "";
+    }
+    let rest = text::slice(line, sp1 + 1, line_len);
+    let sp2 = text::index_of(rest, " ");
+    if sp2 <= 0 {
+        return "";
+    }
+    let ver = text::slice(rest, sp2 + 1, text::byte_len(rest));
+    if !text::starts_with(ver, "HTTP/") || text::byte_len(ver) < 8 || text::index_of(ver, " ") >= 0 {
+        return "";
+    }
+    return line;
+}
+
 /// Extracts the HTTP method (e.g. `"GET"`, `"POST"`) from a raw HTTP/1.1 request.
+/// Returns `""` if the request line is malformed or contains CR, LF, NUL, or CTL bytes.
 export fn parse_method(raw_request: str) -> str {
-    let sp = text::index_of(raw_request, " ");
+    let line = valid_request_line(raw_request);
+    if text::byte_len(line) == 0 {
+        return "";
+    }
+    let sp = text::index_of(line, " ");
     if sp <= 0 {
         return "";
     }
-    return text::slice(raw_request, 0, sp);
+    return text::slice(line, 0, sp);
 }
 
 /// Extracts the request target path (e.g. `"/fhir/Patient/1"`) from a raw HTTP/1.1 request.
+/// Returns `""` if the request line is malformed or contains CR, LF, NUL, or CTL bytes.
 export fn parse_path(raw_request: str) -> str {
-    let sp1 = text::index_of(raw_request, " ");
-    if sp1 < 0 {
+    let line = valid_request_line(raw_request);
+    if text::byte_len(line) == 0 {
         return "";
     }
-    let rest = text::slice(raw_request, sp1 + 1, text::byte_len(raw_request));
+    let sp1 = text::index_of(line, " ");
+    if sp1 <= 0 {
+        return "";
+    }
+    let rest = text::slice(line, sp1 + 1, text::byte_len(line));
     let sp2 = text::index_of(rest, " ");
     if sp2 <= 0 {
         return "";
