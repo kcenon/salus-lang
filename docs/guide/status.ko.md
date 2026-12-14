@@ -10,7 +10,7 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 
 - **공식 단계**: 트랙 L(언어) **P1a(타입과 단순 대여)**. P0(문법 실험)는 완료했다.
 - **통과한 관문**: **G0(착수)** 하나다. P1a 종료 근거를 정리해 소유자 승인을 대기 중이며 G1 이후 관문은 아직 통과 기록이 없다.
-- **주장 대장**: 78개 항목(`spec/claims.ko.md`) 중 11건 이상이 시제품 범위에서 시험 완료(단위 차원, 미사용 `Result`/퓨처, 좌표계, 전수 `match`, 이동·대여, 수치 변환, 계약, 모듈 경계, `Send`/`Sync`, 범위 역직렬화 등)이며 나머지는 설계만이고 "증거 완료" 항목은 아직 없다. [시험한 주장](../prereg/claims-p1a-tested.ko.md)
+- **주장 대장**: 78개 항목(`spec/claims.ko.md`) 중 **23건이 시제품 범위에서 `Evidenced`로 승격**(단위 차원, 미사용 `Result`/퓨처, 좌표계, 전수 `match`, 이동·대여, 수치 변환, 계약, 모듈 경계, `Send`/`Sync`, 범위 역직렬화, 재현 빌드 등)되었으며 나머지 55건은 제품·임상 단계 대기 설계 항목이다. [시험한 주장](../prereg/claims-p1a-tested.ko.md)
 - **외부/임상 검토**: 실제 참가자 실험과 의료·규제 전문가 검토는 0건이다. 현재 근거는 모두 자동 검증과 기술 리허설이다.
 
 ## 최근에 달라진 것
@@ -19,7 +19,8 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 
 | 영역 | 시제품 구현 내용 | 안내 문서 |
 |---|---|---|
-| **언어와 타입** | 다중 파라미터 제네릭(`struct`/`enum`/`fn`), 제네릭 소멸자 및 `impl<T>`, 연관 타입(`type Item;`, `Self::Item`, `T::Item`)과 정의부 제약 검사를 갖춘 `concept`, 2차 대여 검사기(일반 `&mut T` 매개변수, NLL 기반 지역 `&T`/`&mut T`, 분리 필드 대여, 댕글링 방지 `&T` 참조 반환), `#![safety_class(A\|B\|C)]` 정적 프로파일(`#[init]`, `#[bounded(N)]`, `#[req]`), 순수 `Phi::map`, `Option::map`/`Result::map`/`Vec::map`/`Vec::filter`, `Quantity` 단위 다형성, 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), `T::from_str`, `Send`/`Sync` 검사 | [언어 둘러보기](language.ko.md) · [안전 타입](safety.ko.md) |
+| **언어와 타입** | 다중 파라미터 제네릭(`struct`/`enum`/`fn`, 교차 모듈 제네릭 호출), 제네릭 소멸자 및 `impl<T>`, 연관 타입(`type Item;`, `Self::Item`, `T::Item`)과 정의부 제약 검사를 갖춘 `concept`, 2차 대여 검사기(일반 `&mut T` 매개변수, NLL 기반 지역 `&T`/`&mut T`, 분리 필드 대여, 지역 `var` 구조체 필드 대입 및 `&mut` Vec 첨자 대입, 댕글링 방지 `&T` 참조 반환), `#![safety_class(A\|B\|C)]` 정적 프로파일(`#[init]`, `#[bounded(N)]`, `#[req]`), 순수 `Phi::map`, `Option`/`Result`/`Vec` 콤비네이터(`map`, `filter`, `and_then`, `map_err`, `unwrap_or`, `is_some`/`is_ok`, `is_empty`, `pop`, `clear`, `fold`, `any`, `all`), `Quantity` 단위 다형성, 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), `T::from_str`, `Send`/`Sync` 검사 | [언어 둘러보기](language.ko.md) · [안전 타입](safety.ko.md) |
+| **표준 라이브러리** | `stdlib/salus/` 23개 모듈: 순수 Salus 3-엔진 코어(`collections`, `strings`, `math`, `datetime`, `codec`, `json`, `path`, `cli`), 의료 도메인 시제품(`hl7`, `fhir`, `workflow`, RAII `dicom`), 런타임 연동 시스템(`env`, `fs`, `net`, `crypto`, `tls`, `http`, `framing`, `db`, `pool`, `audit`, `log`) | [표준 라이브러리](stdlib.ko.md) |
 | **동시성과 복구** | `for await`, `async move`, `Arc<T>`, 3-엔진 `task::supervise` 재시작 예산, 우선순위 네이티브 CPU 워커 풀(`--job-worker-order`), 결정론적 스케줄 탐색 | [동시성](concurrency.ko.md) |
 | **툴체인과 패키징** | `salus build --release`(PIE, stack-protector, 심볼 제거, 트레이스 훅 차단, C 심 하드닝), `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거, 라이브 핫 리로드, 암호화 실행 기록/재생 | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
 | **독립 런타임 심** | 평탄한 C ABI(`runtime/abi/salus_rt_*.h`) 아래 C99 심(`stdlib/salus/*_shim.c`): OpenSSL 3 TLS/HTTPS, SQLite3 WAL·내구 트랜잭션, DICOM Part 10 코덱·화이트리스트 PS3.15 비식별화, HL7 v2/MLLP 검증, 프레이밍, 분리 감사·로그 — ASan/UBSan 검증 완료 | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
@@ -51,7 +52,7 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 
 ## 아직 없는 것
 
-- **언어**: 구조체 내부 참조 저장, 비동기 `&mut self` 및 보관 가능한 대여 퓨처, 첨자 대입(`v[i] = x`), 일반 컴파일 타임 매크로.
+- **언어**: 구조체 내부 참조 저장, 비동기 `&mut self` 및 보관 가능한 대여 퓨처, 고정 배열(`[T; N]`) 첨자 대입(`Vec<T>` 첨자 대입과 지역 `var` 구조체 필드 대입은 지원됨), 일반 컴파일 타임 매크로.
 - **제품용 의료 라이브러리**: 인증된 제품 수준 `med.hl7`, `med.fhir`, `med.pacs`, `med.workflow` API. 현재의 독립 심과 `kcenon` 어댑터는 합성 데이터와 통합 검증을 위한 시제품 런타임 계층이다.
 - **규제 도구**: `salus new`, `lint`, `doc`, `sbom`, `audit`, `evidence`, 릴리스 암호화 서명, 외부 침투 시험 및 규제 전문가 검토.
 - **플랫폼**: 공식 v1 목표는 Linux x86-64이며 macOS arm64는 검증된 개발 환경, Windows는 미검증 상태다.
@@ -88,7 +89,7 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 | **독립 C99 백엔드 + 컴파일러 시제품** | **5.0 / 5.0** | 3-엔진 동치(AST/MIR/LLVM), CMake 프리셋(`compiler/prototype/CMakePresets.json`), 12종 libFuzzer 하네스 + 야간 퍼징(`fuzz-nightly.yml`), TSan/MSan CI, 3종 차등 파리티 오라클, LLVM 커버리지 + `tools/quality.py --gate`, 이상치 12건(`ANO-001`–`ANO-012`) 전수 공식 종결(잔여 결함 0건). |
 | **`kcenon` C++20 실링크 백엔드** | **5.0 / 5.0** | Linux x86-64·macOS arm64 CI(ASan/UBSan + TSan + Valgrind/ASan soak), 6개 어댑터 전수 `kcenon-fuzz-nightly.yml` 배선(Linux 5종 libFuzzer + macOS `network` ASan/UBSan 퍼징), `GenSlotTable` 100만 회 동시 ABA 스트레스, C99↔`kcenon` 크로스 백엔드 파리티 CI, 빌드 스탬프 v2(`salus.build_stamp.v2`) 및 실패 시 정리, `inputs.ref` 검증, `commit_sha` + `tree_sha`/`tree_sha256` 이중 락파일 검증 완료(잔여 결함 0건). |
 | **시제품 범위 종합 품질** | **5.0 / 5.0** | 이중 빌드 바이트 동일 재현 빌드 CI(`reproducible-build.yml`), ECDSA P-256 릴리스 서명·CycloneDX 1.5 SBOM·provenance(`release-multiplatform.yml`), 멀티 컴파일러·Python CI 매트릭스, 100% 40-hex SHA 액션 핀, lint/typecheck 게이트(`prototype-lint.yml`), 시제품 범위 23개 클레임 `Evidenced` 승격, 전 심각도 결함 0건(**Critical 0 / High 0 / Medium 0 / Low 0**). |
-| **실제 의료기기 출시 준비도** | **1.5 / 5.0** | 별도 임상·규제 축: 공식 단계는 트랙 L **P1a**(`G0`만 통과)이며 2차 대여 검사기, 인증된 제품용 `med.*` 라이브러리, 전체 P5 규제 수명주기 산출물, 외부 임상·규제 전문가 검토가 미완료 상태. **임상·실환자 데이터 사용 불가.** |
+| **실제 의료기기 출시 준비도** | **1.5 / 5.0** | 별도 임상·규제 축: 공식 단계는 트랙 L **P1a**(`G0`만 통과)이며 인증된 제품용 `med.*` 라이브러리, 전체 P5 규제 수명주기 산출물, 컴파일러 툴 적격성 평가, 외부 임상·규제 전문가 검토가 미완료 상태. **임상·실환자 데이터 사용 불가.** |
 
 ## Salus를 시험해 볼 때 권장 사항
 
@@ -104,4 +105,5 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 | 보장 조건, 한계, 검증 상태 | [spec/claims.ko.md](../../spec/claims.ko.md) |
 | 보수적 재검토 및 의사결정 | [09-conservative-review.ko.md](../09-conservative-review.ko.md) |
 | 독립 심 대 kcenon 런타임 아키텍처 | [kcenon-runtime-abi.ko.md](../runtime/kcenon-runtime-abi.ko.md) |
+| 표준 라이브러리 목록 (`stdlib/salus/`) | [stdlib.ko.md](stdlib.ko.md) |
 | 자주 묻는 질문과 용어 정의 | [자주 묻는 질문](faq.ko.md) · [용어집](glossary.ko.md) |
