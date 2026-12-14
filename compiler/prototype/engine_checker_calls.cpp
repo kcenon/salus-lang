@@ -565,8 +565,6 @@ Type Checker::check_bounded_range_constructor(const Expr& e, const std::string& 
     if (path.ends_with("::from_str")) {
         if (checking_constant_value_ || (current_function_ && current_function_->is_constexpr))
             fail(e.pos, "E_TYPE", "constant range values must use `of`");
-        if (!std::holds_alternative<RangeBounds<std::int64_t>>(range.bounded_range->bounds))
-            fail(e.pos, "E_TYPE", "`from_str` is only supported for integer range types");
         const auto actual = check_expected(arg, scope, simple_type(Kind::Text));
         require_signature_type(simple_type(Kind::Text), actual, arg.pos, "argument of `" + path + "`");
         ExprInfo info;

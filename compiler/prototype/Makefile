@@ -127,6 +127,7 @@ test: all
 	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_opus55_compiler_soundness.py
 	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_opus55_stdlib_pure.py
 	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_opus55_runtime_systems.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_array_assign_and_float_range.py
 
 # 이 Makefile이 만드는 파일만 제거한다. BUILD_DIR 자체는 그 결과 비어 있을 때만
 # 제거한다. 재귀적으로 삭제하지 않는다.

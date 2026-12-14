@@ -1728,7 +1728,8 @@ private:
         case detail::Kind::UInt32: scalar_kind = 2; break;
         case detail::Kind::Int32: scalar_kind = 3; break;
         case detail::Kind::Int64: scalar_kind = 4; break;
-        default: unsupported(e.pos, "integer range deserialization");
+        case detail::Kind::Float32: scalar_kind = 5; break;
+        default: unsupported(e.pos, "range deserialization");
         }
         const Index result = slot(type);
         const Index ok = slot(Type::Bool);
@@ -1739,12 +1740,21 @@ private:
         const Type base = types_.lower(range.base, e.pos);
         const Index raw = slot(base);
         fn_.code[append(Op::TextParseIntValue, e.pos, raw, {text})].integer = scalar_kind;
-        const auto& bounds = std::get<detail::RangeBounds<std::int64_t>>(range.bounds);
-        const Index minimum = integer(base, bounds.lower, e.pos);
-        const Index maximum = integer(base, bounds.upper, e.pos);
+        Index minimum, maximum;
+        bool inclusive = true;
+        if (const auto* floating = std::get_if<detail::RangeBounds<float>>(&range.bounds)) {
+            minimum = float32(floating->lower, e.pos);
+            maximum = float32(floating->upper, e.pos);
+            inclusive = floating->inclusive;
+        } else {
+            const auto& bounds = std::get<detail::RangeBounds<std::int64_t>>(range.bounds);
+            minimum = integer(base, bounds.lower, e.pos);
+            maximum = integer(base, bounds.upper, e.pos);
+            inclusive = bounds.inclusive;
+        }
         const Index low = compare_branch(raw, minimum, e.pos, ">=");
         fn_.code[low].target = fn_.code.size();
-        const Index high = compare_branch(raw, maximum, e.pos, bounds.inclusive ? "<=" : "<");
+        const Index high = compare_branch(raw, maximum, e.pos, inclusive ? "<=" : "<");
         fn_.code[high].target = fn_.code.size();
         const Index mark = active_.size();
         copy(result, make_variant(type, 0, {raw}, e.pos), e.pos);
@@ -2082,13 +2092,44 @@ private:
             const Index local = (field || indexed) ? none : *scope.find(target.text);
             const Type bound = (field || indexed) ? types_.lower(checked.type, target.pos) : fn_.slots.at(local);
             if (indexed) {
-                const Index receiver = expression(target.args.front(), scope, true);
-                const Index index = expression(target.args[1], scope);
+                std::vector<const Expr*> steps;
+                const Expr* root_expr = &target;
+                while (root_expr->kind == K::Field || root_expr->kind == K::Index) {
+                    steps.push_back(root_expr);
+                    root_expr = &root_expr->args.front();
+                }
+                std::reverse(steps.begin(), steps.end());
+                const Index root_slot = *scope.find(root_expr->text);
+                std::vector<Index> containers(steps.size(), none);
+                std::vector<Index> indices(steps.size(), none);
+                containers[0] = root_slot;
+                for (std::size_t k = 0; k + 1 < steps.size(); ++k) {
+                    const Expr& step = *steps[k];
+                    const auto& step_info = analysis_.exprs.at(&step);
+                    const Type step_type = types_.lower(step_info.type, step.pos);
+                    const Index next_slot = slot(step_type, true);
+                    if (step.kind == K::Field) {
+                        fn_.code[append(Op::Field, step.pos, next_slot, {containers[k]})].target = step_info.field_index;
+                    } else {
+                        indices[k] = expression(step.args[1], scope);
+                        if (!live_) return none;
+                        const auto& seq = analysis_.exprs.at(&step.args.front()).type;
+                        const Op get_op = (seq.kind == detail::Kind::Struct && seq.structure->vector_element)
+                            ? Op::VecIndex : Op::IndexArray;
+                        append(get_op, step.pos, next_slot, {containers[k], indices[k]});
+                    }
+                    containers[k + 1] = next_slot;
+                }
+                const std::size_t leaf = steps.size() - 1;
+                indices[leaf] = expression(target.args[1], scope);
                 if (!live_) return none;
                 Index left = none;
                 if (e.text != "=") {
                     left = slot(bound, true);
-                    append(Op::VecIndex, target.pos, left, {receiver, index});
+                    const auto& seq = analysis_.exprs.at(&target.args.front()).type;
+                    const Op get_op = (seq.kind == detail::Kind::Struct && seq.structure->vector_element)
+                        ? Op::VecIndex : Op::IndexArray;
+                    append(get_op, target.pos, left, {containers[leaf], indices[leaf]});
                 }
                 Index value = expression(e.args[1], scope);
                 if (!live_) return none;
@@ -2097,7 +2138,29 @@ private:
                     fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, e.text.size() - 1);
                     value = result;
                 }
-                append(Op::VecSet, e.pos, none, {receiver, index, value});
+                Index written = value;
+                for (std::size_t k = steps.size(); k-- > 0; ) {
+                    const Expr& step = *steps[k];
+                    if (step.kind == K::Field) {
+                        const auto& step_info = analysis_.exprs.at(&step);
+                        fn_.code[append(Op::StoreField, e.pos, none, {containers[k], written})].target = step_info.field_index;
+                        break;
+                    }
+                    const auto& seq = analysis_.exprs.at(&step.args.front()).type;
+                    if (seq.kind == detail::Kind::Struct && seq.structure->vector_element) {
+                        append(Op::VecSet, step.pos, none, {containers[k], indices[k], written});
+                        break;
+                    }
+                    const Type arr_type = fn_.slots.at(containers[k]);
+                    if (types_.owns(arr_type)) {
+                        append(Op::ArraySet, step.pos, none, {containers[k], indices[k], written});
+                        break;
+                    }
+                    const Index dst = (k == 0) ? root_slot : slot(arr_type);
+                    append(Op::ArraySet, step.pos, dst, {containers[k], indices[k], written});
+                    if (k == 0) break;
+                    written = dst;
+                }
                 return none;
             }
             const Index left = e.text == "=" ? none : expression(target, scope);

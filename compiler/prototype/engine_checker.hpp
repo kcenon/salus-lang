@@ -860,6 +860,13 @@ private:
         return *root;
     }
 
+    static const Expr& place_root(const Expr& e) {
+        const Expr* root = &e;
+        while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
+            root = &root->args.front();
+        return *root;
+    }
+
     static const BindingType* place_binding(const Expr& e, const Scope& scope) {
         const Expr* root = &e;
         while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
