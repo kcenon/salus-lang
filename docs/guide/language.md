@@ -131,7 +131,7 @@ Integer literals support decimal, `0x` hexadecimal, and `0b` binary forms, and m
 
 - Out-of-range literals such as `let n: i32 = 2147483648;` are rejected by `check` with `E_TYPE`.
 - Runtime arithmetic overflow (`2147483647 + 1`) halts at that operator with `E_RUNTIME`. Values never wrap silently.
-- The remainder operator `%` operates on two unitless `i32` values and has the same precedence as `*` and `/`. Because `/` truncates toward zero, the sign of the remainder matches the left operand (`-7 % 3` is `-1`, `7 % -3` is `1`). Dividing by zero or evaluating `-2147483648 % -1` halts at that operator with `E_RUNTIME`, just like `/`. `%=` is also supported. `%` on `f64`, `f32`, or `i64` is `E_TYPE`, and `%` on integer unit quantities is `E_UNIT`.
+- The remainder operator `%` operates on two matching unitless integer values (`i32`, `i64`, `u32`, `u64`) and has the same precedence as `*` and `/`. Because `/` truncates toward zero, the sign of the remainder matches the left operand (`-7 % 3` is `-1`, `7 % -3` is `1`). Dividing by zero or evaluating `MIN % -1` on signed integers halts at that operator with `E_RUNTIME`, just like `/`. `%=` is also supported. `%` on `f64` or `f32` is `E_TYPE`, and `%` on integer unit quantities is `E_UNIT`.
 
 Special `f64` values are written by name only. Unitless `f64` provides `f64::NAN` and `f64::INFINITY`; to attach a unit, write an explicit cast such as `f64::NAN as f64[mg]`.
 
@@ -242,7 +242,7 @@ fn main() {
 0
 ```
 
-For dynamically sized collections, use `Vec<T>`. Create one with `Vec::<T>::new()`, append with `push`, and check its length with `len()`. Read elements through shared iteration or indexing `values[i]`, overwrite elements with `values[i] = x` (on `var` or `&mut` `Vec<T>`), remove an element with `remove(index)` or `pop()`, clear with `clear()`, or transform with `retain`, `map`, `filter`, `fold`, `any`, and `all`. Indexing borrows the element just like arrays: copyable elements (`i32`, etc.) are read by value, while move-only elements such as structs and `String` are used in place (`values[i].field`, `values[i].read()`, `io::println(values[i])`). Use `remove(i)` to take an element out. Out-of-bounds indexing halts with `E_RUNTIME` (`Vec index out of bounds`). Index assignment (`arr[i] = x`) is not yet supported for fixed-size arrays `[T; N]`. See [Types for Safety](safety.md#owned-collection-vec) for an example.
+For dynamically sized collections, use `Vec<T>`. Create one with `Vec::<T>::new()`, append with `push`, and check its length with `len()`. Read elements through shared iteration or indexing `values[i]`, overwrite elements with `values[i] = x` (on `var` or `&mut` `Vec<T>`), remove an element with `remove(index)` or `pop()`, clear with `clear()`, or transform with `retain`, `map`, `filter`, `fold`, `any`, and `all` (`map`/`filter`/`fold`/`any`/`all` currently require Copy element types). Indexing borrows the element just like arrays: copyable elements (`i32`, etc.) are read by value, while move-only elements such as structs and `String` are used in place (`values[i].field`, `values[i].read()`, `io::println(values[i])`). Use `remove(i)` to take an element out. Out-of-bounds indexing halts with `E_RUNTIME` (`Vec index out of bounds`). Index assignment (`arr[i] = x`) is not yet supported for fixed-size arrays `[T; N]`. See [Types for Safety](safety.md#owned-collection-vec) for an example.
 
 ## Tuples
 
@@ -375,7 +375,7 @@ true from sensor
 - If a copied-over field is an owned value, it is moved out of the base. Owned fields cannot be taken from a borrowed value or from a struct with a destructor.
 - Updating a struct from another module requires every field—including those taken from the base—to be public. [Behavior and source checks](../prereg/p1a-doc-typecheck.md#struct-update-literals)
 
-A struct may declare one **type parameter**.
+Structs, enums, and functions may declare one or more **type parameters** (with optional `Quantity` or `concept` bounds, including cross-module `concept` declarations and associated types).
 
 - Construct instances with an explicit type argument such as `Tagged::<i32> { ... }`. `Tagged<i32>` and `Tagged<bool>` are distinct types. Even a fieldless `struct State<T>;` produces distinct types for different arguments, which can be used to encode state in the type system.
 - Inside methods, `T` is bound to the receiver's type argument, and the body is checked for each concrete instantiation. Even for a method that is never called, `check` can report errors on statements completely unrelated to `T` (such as `let x = undeclared_name;`) at that line. However, this definition-site check is narrow: it skips statements mentioning `T`, values of type `T`, or any token (including type, variant, or method names) shared with an earlier statement that touches `T`, and reports at most one error per method. Everything else is checked when called with a concrete type.
