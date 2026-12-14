@@ -1202,7 +1202,8 @@ void Checker::collect_signatures() {
                     const auto& bound = idx < bounds.size() ? bounds[idx] : std::nullopt;
                     if (bound) {
                         const bool is_quantity = bound->name == "Quantity";
-                        const bool is_concept = analysis_.concepts.contains(scoped_name(fn.pos.file, bound->name));
+                        const std::string ckey = resolve_concept_key(fn.pos.file, bound->name, bound->pos);
+                        const bool is_concept = analysis_.concepts.contains(ckey);
                         if (!is_quantity && !is_concept)
                             fail(bound->pos, "E_TYPE",
                                  "unknown type bound `" + bound->name + "`; expected `Quantity` or a declared concept");
@@ -1225,9 +1226,13 @@ void Checker::collect_signatures() {
     }
 
     for (const ImplDecl& impl_decl : program_.impls) {
-        const auto concept_it = analysis_.concepts.find(scoped_name(impl_decl.pos.file, impl_decl.concept_name));
+        const std::string concept_key = resolve_concept_key(impl_decl.pos.file, impl_decl.concept_name, impl_decl.concept_pos);
+        const auto concept_it = analysis_.concepts.find(concept_key);
         if (concept_it == analysis_.concepts.end())
             fail(impl_decl.concept_pos, "E_NAME", "unknown concept `" + impl_decl.concept_name + "`");
+        if (concept_it->second->pos.file != impl_decl.pos.file && !concept_it->second->exported)
+            fail(impl_decl.concept_pos, "E_MODULE_PRIVATE",
+                 "concept `" + impl_decl.concept_name + "` is private to its module; declare it `export concept`");
         const auto target_it = analysis_.structures.find(scoped_name(impl_decl.pos.file, impl_decl.target_type));
         if (target_it == analysis_.structures.end())
             fail(impl_decl.target_pos, "E_NAME", "unknown type `" + impl_decl.target_type + "` in impl");
@@ -1345,7 +1350,7 @@ void Checker::collect_signatures() {
                          " but got " + type_text(impl_sig.result));
             }
         }
-        const auto key = std::pair{scoped_name(impl_decl.pos.file, impl_decl.concept_name), &target_info};
+        const auto key = std::pair{concept_key, &target_info};
         if (!analysis_.concept_impls.emplace(key, &impl_decl).second)
             fail(impl_decl.pos, "E_TYPE",
                  "duplicate impl of `" + impl_decl.concept_name + "` for `" + impl_decl.target_type + "`");
@@ -1360,11 +1365,15 @@ void Checker::collect_signatures() {
     }
 
     // Definition-site concept-bound checking for generic functions (even if never called).
+    // Scope-aware: tracks local shadowing and local aliases (`let y = x;`), and rejects
+    // undeclared method calls or field accesses on type-parameter values.
     for (const Function& fn : program_.functions) {
         if (!fn.type_parameter || fn.omitted_body) continue;
         const auto tps = fn.all_type_parameters();
         const auto bounds = fn.all_type_bounds();
-        std::map<std::string, std::pair<std::string, const ConceptDecl*>> param_concepts;
+        using ParamConcept = std::optional<std::pair<std::string, const ConceptDecl*>>;
+        std::vector<std::map<std::string, ParamConcept>> env_stack;
+        env_stack.emplace_back();
         for (const auto& p : fn.params) {
             std::string raw = p.type.name;
             if (raw.starts_with("&mut ")) raw.erase(0, 5);
@@ -1373,21 +1382,28 @@ void Checker::collect_signatures() {
                 if (raw == tps[idx].name && idx < bounds.size() && bounds[idx]) {
                     const std::string& bname = bounds[idx]->name;
                     if (bname == "Quantity" || bname == "Fn") continue;
-                    const auto cit = analysis_.concepts.find(scoped_name(fn.pos.file, bname));
+                    const std::string ckey = resolve_concept_key(fn.pos.file, bname, bounds[idx]->pos);
+                    const auto cit = analysis_.concepts.find(ckey);
                     if (cit != analysis_.concepts.end()) {
-                        param_concepts.emplace(p.name, std::pair{tps[idx].name, cit->second});
+                        env_stack.back().emplace(p.name, std::pair{tps[idx].name, cit->second});
                     }
                 }
             }
         }
-        if (param_concepts.empty()) continue;
+        if (env_stack.back().empty()) continue;
+        auto lookup_concept = [&](const std::string& name) -> ParamConcept {
+            for (auto it = env_stack.rbegin(); it != env_stack.rend(); ++it) {
+                if (const auto found = it->find(name); found != it->end()) return found->second;
+            }
+            return std::nullopt;
+        };
         std::function<void(const Expr&)> walk_e;
         std::function<void(const std::vector<Statement>&)> walk_s;
         walk_e = [&](const Expr& e) {
             if (e.kind == Expr::Kind::Method && !e.args.empty() && e.args[0].kind == Expr::Kind::Name) {
-                if (const auto pit = param_concepts.find(e.args[0].text); pit != param_concepts.end()) {
-                    const std::string& tp_name = pit->second.first;
-                    const ConceptDecl& cdecl = *pit->second.second;
+                if (const auto pit = lookup_concept(e.args[0].text)) {
+                    const std::string& tp_name = pit->first;
+                    const ConceptDecl& cdecl = *pit->second;
                     if (e.text != "clone") {
                         const auto mit = std::ranges::find_if(cdecl.methods,
                                                               [&](const ConceptMethod& m) { return m.name == e.text; });
@@ -1404,14 +1420,41 @@ void Checker::collect_signatures() {
                         }
                     }
                 }
+            } else if (e.kind == Expr::Kind::Field && !e.args.empty() && e.args[0].kind == Expr::Kind::Name) {
+                if (const auto pit = lookup_concept(e.args[0].text)) {
+                    fail(e.pos, "E_TYPE",
+                         "cannot access field `." + e.text + "` on concept-bounded type parameter `" +
+                             pit->first + "` (use methods declared on concept `" + pit->second->name + "`)");
+                }
             }
             for (const auto& arg : e.args) walk_e(arg);
-            walk_s(e.body);
+            if (!e.body.empty()) {
+                env_stack.emplace_back();
+                walk_s(e.body);
+                env_stack.pop_back();
+            }
         };
         walk_s = [&](const std::vector<Statement>& stmts) {
             for (const auto& st : stmts) {
                 for (const auto& v : st.values) walk_e(v);
-                if (st.function) walk_s(st.function->body);
+                if (st.kind == Statement::Kind::Let && !st.name.empty()) {
+                    ParamConcept propagated = std::nullopt;
+                    if (!st.values.empty()) {
+                        const Expr& init = st.values.front();
+                        if (init.kind == Expr::Kind::Name) {
+                            propagated = lookup_concept(init.text);
+                        } else if (init.kind == Expr::Kind::Unary && (init.text == "&" || init.text == "&mut") &&
+                                   !init.args.empty() && init.args[0].kind == Expr::Kind::Name) {
+                            propagated = lookup_concept(init.args[0].text);
+                        }
+                    }
+                    env_stack.back()[st.name] = propagated;
+                }
+                if (st.function) {
+                    env_stack.emplace_back();
+                    walk_s(st.function->body);
+                    env_stack.pop_back();
+                }
             }
         };
         walk_s(fn.body);
@@ -2090,7 +2133,7 @@ const Function& Checker::specialize_method(const Function& declaration, std::vec
         std::vector<std::pair<std::string, std::string>> assoc_subs;
         for (std::size_t i = 0; i < tps.size() && i < bounds.size(); ++i) {
             if (!bounds[i] || arguments[i].kind != Kind::Struct || !arguments[i].structure) continue;
-            const auto key = std::pair{scoped_name(declaration.pos.file, bounds[i]->name), arguments[i].structure};
+            const auto key = std::pair{resolve_concept_key(declaration.pos.file, bounds[i]->name, bounds[i]->pos), arguments[i].structure};
             if (const auto it = analysis_.concept_impls.find(key); it != analysis_.concept_impls.end()) {
                 for (const auto& [assoc, target_ref] : it->second->associated_types) {
                     assoc_subs.emplace_back(tps[i].name + "::" + assoc.name, target_ref.name);
@@ -2816,7 +2859,7 @@ const Function& Checker::specialize_explicit_free(const Function& declaration,
                     fail(call, "E_TYPE",
                          "type `" + type_text(t) + "` does not satisfy `Quantity` bound for `" + tps[i].name + "`");
             } else {
-                const std::string concept_key = scoped_name(declaration.pos.file, bound->name);
+                const std::string concept_key = resolve_concept_key(declaration.pos.file, bound->name, bound->pos);
                 const StructInfo* target = t.kind == Kind::Struct ? t.structure : nullptr;
                 bool satisfied = target && analysis_.concept_impls.contains(std::pair{concept_key, target});
                 if (!satisfied && target && target->type_argument) {
@@ -2876,7 +2919,7 @@ const Function& Checker::specialize_quantity_function(const Function& declaratio
                     fail(sample_arg->pos, "E_TYPE",
                          "type `" + type_text(inferred) + "` does not satisfy `Quantity` bound for `" + tp + "`");
             } else {
-                const std::string concept_key = scoped_name(declaration.pos.file, bound->name);
+                const std::string concept_key = resolve_concept_key(declaration.pos.file, bound->name, bound->pos);
                 const StructInfo* target = inferred.kind == Kind::Struct ? inferred.structure : nullptr;
                 bool satisfied = target && analysis_.concept_impls.contains(std::pair{concept_key, target});
                 if (!satisfied && target && target->type_argument) {

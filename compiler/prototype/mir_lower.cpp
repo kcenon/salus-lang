@@ -2081,6 +2081,25 @@ private:
             const auto& checked = analysis_.exprs.at(&target);
             const Index local = (field || indexed) ? none : *scope.find(target.text);
             const Type bound = (field || indexed) ? types_.lower(checked.type, target.pos) : fn_.slots.at(local);
+            if (indexed) {
+                const Index receiver = expression(target.args.front(), scope, true);
+                const Index index = expression(target.args[1], scope);
+                if (!live_) return none;
+                Index left = none;
+                if (e.text != "=") {
+                    left = slot(bound, true);
+                    append(Op::VecIndex, target.pos, left, {receiver, index});
+                }
+                Index value = expression(e.args[1], scope);
+                if (!live_) return none;
+                if (left != none) {
+                    const Index result = slot(bound);
+                    fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, e.text.size() - 1);
+                    value = result;
+                }
+                append(Op::VecSet, e.pos, none, {receiver, index, value});
+                return none;
+            }
             const Index left = e.text == "=" ? none : expression(target, scope);
             Index value = expression(e.args[1], scope);
             if (!live_) return none;
@@ -2092,11 +2111,6 @@ private:
             if (field) {
                 const Index receiver = expression(target.args.front(), scope, true);
                 fn_.code[append(Op::StoreField, e.pos, none, {receiver, value})].target = checked.field_index;
-            } else if (indexed) {
-                const Index receiver = expression(target.args.front(), scope, true);
-                const Index index = expression(target.args[1], scope);
-                if (!live_) return none;
-                append(Op::VecSet, e.pos, none, {receiver, index, value});
             } else {
                 if (types_.owns(bound)) append(Op::Drop, e.pos, none, {local});
                 append(Op::Bind, e.pos, local, {value});

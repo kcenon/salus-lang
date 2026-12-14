@@ -280,6 +280,17 @@ private:
         return std::nullopt;
     }
 
+    std::string resolve_concept_key(std::uint32_t file, const std::string& name, Position pos) const {
+        if (const auto sep = name.find("::"); sep != std::string::npos) {
+            const std::string qualifier = name.substr(0, sep);
+            const std::string member = name.substr(sep + 2);
+            if (const auto target = imported_module(qualifier, name, pos)) {
+                return scoped_name(*target, member);
+            }
+        }
+        return scoped_name(file, name);
+    }
+
     std::string direct_import_hint(const std::string& qualifier, Position pos) const;
 
     std::string member_key(std::uint32_t target, const std::string& name, LinkedExport::Kind kind) const {

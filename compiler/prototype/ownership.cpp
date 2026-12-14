@@ -332,6 +332,74 @@ private:
         if (state_.live && var >= 0) state_.unread.erase(var);
     }
 
+    void collect_ref_borrows(const Expr& e, int ref_id, std::vector<Scope::LocalBorrow>& out,
+                             const std::unordered_map<std::string, const Expr*>& block_aliases) const {
+        using K = Expr::Kind;
+        if (e.kind == K::Unary && (e.text == "&" || e.text == "&mut") && !facts_(e).shared_cell_reference) {
+            if (const auto place = place_of(e.args.front()); place && place->var >= 0) {
+                out.push_back({place->var, place->path, e.text == "&mut", ref_id});
+            }
+            return;
+        }
+        if (e.kind == K::Name) {
+            if (const auto ait = block_aliases.find(e.text); ait != block_aliases.end()) {
+                collect_ref_borrows(*ait->second, ref_id, out, block_aliases);
+                return;
+            }
+            if (const int src_id = lookup(e.text); src_id >= 0) {
+                bool found = false;
+                for (const auto& scope : scopes_) {
+                    for (const auto& b : scope.local_borrows) {
+                        if (b.ref_var == src_id) {
+                            out.push_back({b.var, b.path, b.exclusive, ref_id});
+                            found = true;
+                        }
+                    }
+                }
+                if (!found && bindings_[src_id].borrowed) {
+                    out.push_back({src_id, {}, bindings_[src_id].exclusive, ref_id});
+                }
+            }
+            return;
+        }
+        if (e.kind == K::Call || e.kind == K::Method) {
+            for (const Expr& arg : e.args) {
+                if ((arg.kind == K::Unary && (arg.text == "&" || arg.text == "&mut")) ||
+                    facts_(arg).shared_structure) {
+                    collect_ref_borrows(arg, ref_id, out, block_aliases);
+                }
+            }
+            return;
+        }
+        if (e.kind == K::If) {
+            if (e.args.size() >= 2) collect_ref_borrows(e.args[1], ref_id, out, block_aliases);
+            if (e.args.size() >= 3) collect_ref_borrows(e.args[2], ref_id, out, block_aliases);
+            return;
+        }
+        if (e.kind == K::Match || e.kind == K::IfLet) {
+            for (const MatchArm& arm : e.arms) {
+                if (arm.value < e.args.size())
+                    collect_ref_borrows(e.args[arm.value], ref_id, out, block_aliases);
+            }
+            return;
+        }
+        if (e.kind == K::Block) {
+            auto local_aliases = block_aliases;
+            for (const Statement& st : e.body) {
+                if (st.kind == Statement::Kind::Let && !st.values.empty()) {
+                    local_aliases[st.name] = &st.values.front();
+                } else if (st.kind == Statement::Kind::Tail && !st.values.empty()) {
+                    collect_ref_borrows(st.values.front(), ref_id, out, local_aliases);
+                }
+            }
+            return;
+        }
+        if (e.kind == K::Field && !e.args.empty()) {
+            collect_ref_borrows(e.args.front(), ref_id, out, block_aliases);
+            return;
+        }
+    }
+
     void visit_statement(const Statement& s) {
         if (!s.values.empty()) {
             const bool borrow_return = returns_ref_ &&
@@ -343,23 +411,16 @@ private:
             const bool local_struct_ref = value.kind == Expr::Kind::Unary &&
                                           (value.text == "&" || value.text == "&mut") &&
                                           !facts_(value).shared_cell_reference;
+            const bool any_struct_ref = local_struct_ref ||
+                                        (facts_(value).shared_structure && !facts_(value).shared_cell_reference);
             const int owner = facts_(value).shared_cell_reference ? cell_loan_owner(value) : -1;
-            const int id = declare(s.name, local_struct_ref, s.pos, local_struct_ref && value.text == "&mut");
+            const int id = declare(s.name, any_struct_ref, s.pos, local_struct_ref && value.text == "&mut");
             bindings_[id].loan_owner = owner;
-            if (local_struct_ref) {
-                if (const auto place = place_of(value.args.front()); place && place->var >= 0) {
-                    scopes_.back().local_borrows.push_back({place->var, place->path, value.text == "&mut", id});
-                }
-            } else if (value.kind == Expr::Kind::Name) {
-                if (const int src_id = lookup(value.text); src_id >= 0) {
-                    std::vector<Scope::LocalBorrow> propagated;
-                    for (const auto& scope : scopes_) {
-                        for (const auto& b : scope.local_borrows) {
-                            if (b.ref_var == src_id) propagated.push_back({b.var, b.path, b.exclusive, id});
-                        }
-                    }
-                    for (auto& p : propagated) scopes_.back().local_borrows.push_back(std::move(p));
-                }
+            if (any_struct_ref) {
+                std::vector<Scope::LocalBorrow> propagated;
+                std::unordered_map<std::string, const Expr*> empty_aliases;
+                collect_ref_borrows(value, id, propagated, empty_aliases);
+                for (auto& p : propagated) scopes_.back().local_borrows.push_back(std::move(p));
             }
             if (s.is_mutable && check_unread_ && queries_.checked_binding) {
                 bindings_[id].checked = queries_.checked_binding(s);

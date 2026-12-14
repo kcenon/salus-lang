@@ -228,8 +228,15 @@ std::int32_t text_byte_at(std::string_view value, std::int32_t index) {
 
 std::string text_slice(std::string_view value, std::int32_t start, std::int32_t end) {
     const auto n = static_cast<std::int32_t>(value.size());
-    const std::int32_t s = start < 0 ? 0 : (start > n ? n : start);
-    const std::int32_t e = end < s ? s : (end > n ? n : end);
+    std::int32_t s = start < 0 ? 0 : (start > n ? n : start);
+    std::int32_t e = end < s ? s : (end > n ? n : end);
+    // Align start and end to UTF-8 codepoint boundaries so invalid UTF-8 is never produced.
+    while (s > 0 && s < n && (static_cast<unsigned char>(value[static_cast<std::size_t>(s)]) & 0xC0u) == 0x80u) {
+        --s;
+    }
+    while (e > s && e < n && (static_cast<unsigned char>(value[static_cast<std::size_t>(e)]) & 0xC0u) == 0x80u) {
+        --e;
+    }
     return std::string(value.substr(static_cast<std::size_t>(s), static_cast<std::size_t>(e - s)));
 }
 
