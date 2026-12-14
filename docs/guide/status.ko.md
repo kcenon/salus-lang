@@ -19,7 +19,7 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 
 | 영역 | 시제품 구현 내용 | 안내 문서 |
 |---|---|---|
-| **언어와 타입** | `concept`/`impl` 제네릭 제약, `#[derive(Clone)]`, `Quantity` 단위 다형성, 동차원 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), `T::from_str` 범위 역직렬화, `Option<T>`/`T?`/`??`/`?.`, `Result` 덮어쓰기 검사, 네이티브 워커 `Send`/`Sync` 검사, `dev::` 모듈 경계 | [언어 둘러보기](language.ko.md) · [안전 타입](safety.ko.md) |
+| **언어와 타입** | 다중 파라미터 제네릭(`struct`/`enum`/`fn`), 제네릭 소멸자 및 `impl<T>`, 연관 타입(`type Item;`, `Self::Item`, `T::Item`)과 정의부 제약 검사를 갖춘 `concept`, 2차 대여 검사기(일반 `&mut T` 매개변수, NLL 기반 지역 `&T`/`&mut T`, 분리 필드 대여, 댕글링 방지 `&T` 참조 반환), `#![safety_class(A\|B\|C)]` 정적 프로파일(`#[init]`, `#[bounded(N)]`, `#[req]`), 순수 `Phi::map`, `Option::map`/`Result::map`/`Vec::map`/`Vec::filter`, `Quantity` 단위 다형성, 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), `T::from_str`, `Send`/`Sync` 검사 | [언어 둘러보기](language.ko.md) · [안전 타입](safety.ko.md) |
 | **동시성과 복구** | `for await`, `async move`, `Arc<T>`, 3-엔진 `task::supervise` 재시작 예산, 우선순위 네이티브 CPU 워커 풀(`--job-worker-order`), 결정론적 스케줄 탐색 | [동시성](concurrency.ko.md) |
 | **툴체인과 패키징** | `salus build --release`(PIE, stack-protector, 심볼 제거, 트레이스 훅 차단, C 심 하드닝), `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거, 라이브 핫 리로드, 암호화 실행 기록/재생 | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
 | **독립 런타임 심** | 평탄한 C ABI(`runtime/abi/salus_rt_*.h`) 아래 C99 심(`stdlib/salus/*_shim.c`): OpenSSL 3 TLS/HTTPS, SQLite3 WAL·내구 트랜잭션, DICOM Part 10 코덱·화이트리스트 PS3.15 비식별화, HL7 v2/MLLP 검증, 프레이밍, 분리 감사·로그 — ASan/UBSan 검증 완료 | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
@@ -33,10 +33,10 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 | 영역 | 구현 범위 |
 |---|---|
 | **기초** | 모듈, 함수, `let`/`var`, `i32`/`i64`/`u8`/`u16`/`u32`/`f32`/`f64`/`bool`/`str`/`String`, `if`/`return` 식, `while`/`for`/`loop`, `const`·`constexpr fn`, 정수 오버플로 검사 및 단위 수량 유한성 검사 |
-| **데이터와 제네릭** | 구조체(`&self`, `&mut self`, `self`, `~T()` 소멸자), 단일 타입 매개변수 제네릭 구조체, `concept`/`impl`과 자유 함수 제약, `#[derive(Clone)]`, 열거형, 배열, 튜플, `Vec<T>`, `Bytes` |
-| **패턴** | 전수 `match`(리터럴, 범위, 문자열, 열거형, `\|`, 가드, 대여 스칼라 역참조), `if let`, `while let`, `let ... else` |
-| **안전 타입** | UCUM 단위 수량(표준 단위 20종, 지수, `mcg` 별칭, `cc` 금지, `Quantity` 다형성, 의미 단위 `Gy`/`Sv`/`Bq`/`Hz`/`HU`), `Duration`, 명목 범위 타입 + `T::from_str`, `Code<Loinc\|Snomed\|Kcd<8\|9>>`, `Point3<Lps\|Ras>`, `Phi<T>` |
-| **소유권과 오류** | 이동 검사, 결정론적 해제 순서(정상 반환·패닉), 공유 대여, `&mut self`, `Result<T, E>` + `?`(미사용 덮어쓰기 진단 포함), `Option<T>` / `T?`, `pre`/`post`/`assert` 계약 |
+| **데이터와 제네릭** | 구조체(`&self`, `&mut self`, `self`, `~T()` 소멸자), 다중 파라미터 제네릭 구조체·열거형·함수, 제네릭 구조체 소멸자, 제네릭 `impl<T>`, 연관 타입과 정의부 검사를 갖춘 `concept`, `#[derive(Clone)]`, 배열, 튜플, `Vec<T>`(`map`/`filter`/`retain`), `Bytes` |
+| **패턴** | 전수 `match`(리터럴, 범위, 문자열, 제네릭·일반 열거형, `\|`, 가드, 대여 스칼라 역참조), `if let`, `while let`, `let ... else` |
+| **안전 타입** | UCUM 단위 수량(표준 단위 20종, 지수, `mcg` 별칭, `cc` 금지, `Quantity` 다형성, 의미 단위 `Gy`/`Sv`/`Bq`/`Hz`/`HU`), `Duration`, 명목 범위 타입 + `T::from_str`, `Code<Loinc\|Snomed\|Kcd<8\|9>>`, `Point3<Lps\|Ras>`, `Phi<T>`(순수 `Phi::map` + 감사 `reveal`), `#![safety_class(A\|B\|C)]` 정적 프로파일 |
+| **소유권과 오류** | 이동 검사, 결정론적 해제 순서(정상 반환·패닉), NLL 기반 지역 `&T`/`&mut T`, 호출 지점 별칭 검사를 포함한 일반 `&mut T` 매개변수, 분리 필드 대여, 댕글링 차단 `&T` 참조 반환, `Result<T, E>` + `?` + `.map()`, `Option<T>` / `T?` + `.map()`, `pre`/`post`/`assert` 계약 |
 | **동시성** | `async`/`.await`, `for await`, `async move`, `Arc<T>`, `AtomicI32`, 태스크 스코프, `Channel<i32>`, 우선순위 CPU 잡, 가상 시계·타임아웃, `task::supervise`, `Send`/`Sync` 검사 |
 
 ### 도구와 런타임
@@ -51,7 +51,7 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 
 ## 아직 없는 것
 
-- **언어**: 2차 대여 검사기(일반 `&mut` 참조, 태스크 간 대여 전달, 참조 저장), 다중 타입 매개변수 제네릭, 안전 등급 프로파일(`#![safety_class(A|B)]`), 타입 검사기 수준의 `Phi::reveal` 감사 강제.
+- **언어**: 구조체 내부 참조 저장, 비동기 `&mut self` 및 보관 가능한 대여 퓨처, 첨자 대입(`v[i] = x`), 일반 컴파일 타임 매크로.
 - **제품용 의료 라이브러리**: 인증된 제품 수준 `med.hl7`, `med.fhir`, `med.pacs`, `med.workflow` API. 현재의 독립 심과 `kcenon` 어댑터는 합성 데이터와 통합 검증을 위한 시제품 런타임 계층이다.
 - **규제 도구**: `salus new`, `lint`, `doc`, `sbom`, `audit`, `evidence`, 릴리스 암호화 서명, 외부 침투 시험 및 규제 전문가 검토.
 - **플랫폼**: 공식 v1 목표는 Linux x86-64이며 macOS arm64는 검증된 개발 환경, Windows는 미검증 상태다.

@@ -7160,7 +7160,7 @@ export fn private_input(s: &Hidden) {}
             ("fn main() { let s = make(); let _ = read(&s, consume(s)); }", "E_MOVE", "s));", "shared structure reference is live"),
             ("fn main() { let s = make(); let _ = read(second: consume(s), first: &s); }", "E_MOVE", "s);", "use of moved value"),
             ("fn main() { var s = make(); let _ = read(&s, { s = make(); 0 }); }", "E_MOVE", "s = make(); 0", "shared structure reference is live"),
-            ("fn main() { let s = make(); let r = &s; let _ = consume(s); }", "E_BORROW", "s);", "while it is borrowed"),
+            ("fn main() { let s = make(); let r = &s; let _ = consume(s); let _ = r.id; }", "E_BORROW", "s);", "while it is borrowed"),
             ("fn invalid(s: &Series) -> Series { s } fn main() {}", "E_BORROW", "s }", "can only be read"),
             ("fn invalid(s: &Series) -> String { s.label } fn main() {}", "E_MOVE", "label }", "only borrowed here"),
             ("fn invalid(s: &Series) { s.id = 9; } fn main() {}", "E_BORROW", "id =", "cannot change"),

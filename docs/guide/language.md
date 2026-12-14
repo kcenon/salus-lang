@@ -681,16 +681,23 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 
 A larger example is in [`examples/modules/`](../../examples/modules/), and the complete rules are in [Modules in Usage](../usage.md#splitting-code-across-multiple-files-into-modules).
 
+## Variance and Subtyping Policy
+
+Salus uses **strict nominal invariance** across its entire type system:
+
+- **No implicit subtyping**: Distinct nominal types (including structs, enums, range types, and unit quantities with distinct symbols) never implicitly coerce to one another. Conversions are always explicit via `.into()`, `as`, or explicit constructors.
+- **Invariant generic type parameters**: All generic containers and nominal types (`struct S<A, B>`, `enum E<L, R>`, `Vec<T>`, `Option<T>`, `Result<T, E>`, `Arc<T>`, `Phi<T>`) are **invariant** in every type parameter.
+- **Invariant mutable references (`&mut T`) and sound shared borrows (`&T`)**: Mutable references (`&mut T`) are strictly invariant in `T` and subject to call-site and per-scope non-lexical lifetime (NLL) exclusivity checks, preventing aliasing-induced soundness defects. Shared references (`&T`) enforce borrow-origin lifetime provenance on returned references and prohibit escaping references to local stack bindings.
+
 ## Syntax Not Yet Available
 
 These features appear in the design documents but are not yet accepted by the prototype. Using them typically produces `E_SYNTAX`, `E_NAME`, or `E_TYPE`.
 
-- Generic free functions, generic enums, generic async methods, multiple type parameters / associated functions / destructors on generic structs, `concept`, and compile-time array evaluation
-- General struct `&mut` references, async `&mut self`, async struct borrows not awaited directly at the call site (storing, returning, or passing futures to tasks), and storing references inside structs
+- Generic async methods and compile-time array evaluation
+- Async `&mut self`, async struct borrows not awaited directly at the call site (storing, returning, or passing futures to tasks), and storing references inside structs
 - Index assignment on arrays and `Vec` (`v[i] = x`), remainder on floats and unit quantities, and stream-processing APIs
 - Closure parameters on free functions, generic `FnMut` and `FnOnce` bounds, and `async move |...|` closures
 - `f64`-based range types, code systems outside LOINC, SNOMED CT, and KCD, and general macros
-- Standard and medical libraries such as `std.net`, `med.hl7`, and `med.pacs` (only limited experimental modules exist)
-- Safety class profiles (`#![safety_class(B)]`), `unsafe`, and FFI
+- Production-certified medical libraries (`med.hl7`, `med.fhir`, `med.pacs`) beyond the prototype runtime shims and `kcenon` adapters
 
 See [Current Status](status.md) for which phase each feature is planned for.

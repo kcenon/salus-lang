@@ -438,6 +438,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
                 }
             }
+            const bool borrowed_result = analysis_.signatures.at(&fn).result.shared_structure;
             Value result;
             try {
                 Env body{&env, {}};
@@ -445,11 +446,11 @@ private:
                 const Type& result_type = analysis_.signatures.at(&fn).result;
                 if (!result.object && is_unit_result(result_type))
                     result = make_variant(result_type.structure, 0, {});
-                adopt_at(frame, result);
+                if (!borrowed_result) adopt_at(frame, result);
             } catch (FunctionReturn& returned) {
                 result = std::move(returned.value);
                 const Owned pending = std::exchange(returns_.back(), Owned{});
-                if (result.object) {
+                if (!borrowed_result && result.object) {
                     owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(frame), pending);
                 }
             }
@@ -462,7 +463,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
                 }
             }
-            drain(frame + (result.object ? 1 : 0));
+            drain(frame + (!borrowed_result && result.object ? 1 : 0));
             co_return result;
         } catch (const coop::Cancelled&) {
             drain(frame); // 취소는 패닉을 시작하지 않고 매개변수를 해제한다.
@@ -571,15 +572,17 @@ private:
         }
     }
 
-    [[noreturn]] void return_value(Value value) {
-        if (value.object) returns_.back() = Owned{value.object, claim(*value.object)};
+    [[noreturn]] void return_value(Value value, bool borrowed = false) {
+        if (!borrowed && value.object) returns_.back() = Owned{value.object, claim(*value.object)};
         throw FunctionReturn{std::move(value)};
     }
 
     coop::Routine<Value> eval_return(const std::vector<Expr>& values, Env& env) {
         Value value;
+        const bool borrowed = !values.empty() && analysis_.exprs.contains(&values.front()) &&
+            analysis_.exprs.at(&values.front()).type.shared_structure;
         if (!values.empty()) value = co_await eval(values.front(), env);
-        return_value(std::move(value));
+        return_value(std::move(value), borrowed);
     }
 
     Value make_variant(const StructInfo* structure, std::int32_t tag, std::vector<Value> payload) {
@@ -2072,6 +2075,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
                 }
             }
+            const bool borrowed_result = analysis_.signatures.at(&fn).result.shared_structure;
             Value result;
             try {
                 Env body{&env, {}};
@@ -2079,11 +2083,11 @@ private:
                 const Type& result_type = analysis_.signatures.at(&fn).result;
                 if (!result.object && is_unit_result(result_type))
                     result = make_variant(result_type.structure, 0, {});
-                adopt_at(frame, result);
+                if (!borrowed_result) adopt_at(frame, result);
             } catch (FunctionReturn& returned) {
                 result = std::move(returned.value);
                 const Owned pending = std::exchange(returns_.back(), Owned{});
-                if (result.object) {
+                if (!borrowed_result && result.object) {
                     owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(frame), pending);
                 }
             }
@@ -2095,7 +2099,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
                 }
             }
-            drain(frame + (result.object ? 1 : 0));
+            drain(frame + (!borrowed_result && result.object ? 1 : 0));
             return result;
         } catch (const coop::Cancelled&) {
             drain(frame);
@@ -2141,8 +2145,10 @@ private:
                 }
                 case Statement::Kind::Return: {
                     Value value;
+                    const bool borrowed = !st.values.empty() && analysis_.exprs.contains(&st.values.front()) &&
+                        analysis_.exprs.at(&st.values.front()).type.shared_structure;
                     if (!st.values.empty()) value = eval_sync(st.values.front(), env);
-                    return_value(std::move(value));
+                    return_value(std::move(value), borrowed);
                 }
                 case Statement::Kind::Tail:
                     result = eval_sync(st.values.front(), env);
@@ -2513,8 +2519,10 @@ private:
             throw LoopJump::Continue;
         case Expr::Kind::Return: {
             Value value;
+            const bool borrowed = !e.args.empty() && analysis_.exprs.contains(&e.args.front()) &&
+                analysis_.exprs.at(&e.args.front()).type.shared_structure;
             if (!e.args.empty()) value = eval_sync(e.args.front(), env);
-            return_value(std::move(value));
+            return_value(std::move(value), borrowed);
         }
         case Expr::Kind::Block: {
             bool needs_scope = false;

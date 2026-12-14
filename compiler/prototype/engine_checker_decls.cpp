@@ -1252,25 +1252,38 @@ void Checker::collect_signatures() {
             }
         }
         const auto substitute_self_assoc = [&](TypeRef ref) -> TypeRef {
-            for (const auto& [aname, target_ref] : assoc_map) {
-                const std::string needle = "Self::" + aname;
-                std::size_t pos = 0;
-                while ((pos = ref.name.find(needle, pos)) != std::string::npos) {
-                    const bool left_ok = pos == 0 ||
-                        (!std::isalnum(static_cast<unsigned char>(ref.name[pos - 1])) && ref.name[pos - 1] != '_');
-                    const std::size_t after = pos + needle.size();
-                    const bool right_ok = after == ref.name.size() ||
-                        (!std::isalnum(static_cast<unsigned char>(ref.name[after])) && ref.name[after] != '_');
-                    if (left_ok && right_ok) {
-                        ref.name.replace(pos, needle.size(), target_ref.name);
-                        pos += target_ref.name.size();
-                    } else {
-                        pos += needle.size();
+            for (int round = 0; round < 16; ++round) {
+                bool changed = false;
+                for (const auto& [aname, target_ref] : assoc_map) {
+                    const std::string needle = "Self::" + aname;
+                    std::size_t pos = 0;
+                    while ((pos = ref.name.find(needle, pos)) != std::string::npos) {
+                        const bool left_ok = pos == 0 ||
+                            (!std::isalnum(static_cast<unsigned char>(ref.name[pos - 1])) && ref.name[pos - 1] != '_');
+                        const std::size_t after = pos + needle.size();
+                        const bool right_ok = after == ref.name.size() ||
+                            (!std::isalnum(static_cast<unsigned char>(ref.name[after])) && ref.name[after] != '_');
+                        if (left_ok && right_ok) {
+                            if (round == 15) {
+                                fail(ref.pos, "E_TYPE",
+                                     "cyclic associated type reference `" + needle + "` in `impl " +
+                                         impl_decl.concept_name + " for " + impl_decl.target_type + "`");
+                            }
+                            ref.name.replace(pos, needle.size(), target_ref.name);
+                            pos += target_ref.name.size();
+                            changed = true;
+                        } else {
+                            pos += needle.size();
+                        }
                     }
                 }
+                if (!changed) break;
             }
             return ref;
         };
+        for (const auto& [assoc, target_ref] : impl_decl.associated_types) {
+            (void)substitute_self_assoc(target_ref);
+        }
         for (const ConceptMethod& req : concept_decl.methods) {
             const auto fn_it = analysis_.functions.find(
                 scoped_name(impl_decl.pos.file, impl_decl.target_type + "::" + req.name));
@@ -2082,21 +2095,27 @@ const Function& Checker::specialize_method(const Function& declaration, std::vec
         }
         if (!assoc_subs.empty()) {
             const auto rewrite_type_name = [&](std::string& type_name) {
-                for (const auto& [needle, repl] : assoc_subs) {
-                    std::size_t pos = 0;
-                    while ((pos = type_name.find(needle, pos)) != std::string::npos) {
-                        const bool left_ok = pos == 0 ||
-                            (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
-                        const std::size_t after = pos + needle.size();
-                        const bool right_ok = after == type_name.size() ||
-                            (!std::isalnum(static_cast<unsigned char>(type_name[after])) && type_name[after] != '_');
-                        if (left_ok && right_ok) {
-                            type_name.replace(pos, needle.size(), repl);
-                            pos += repl.size();
-                        } else {
-                            pos += needle.size();
+                for (int round = 0; round < 16; ++round) {
+                    bool changed = false;
+                    for (const auto& [needle, repl] : assoc_subs) {
+                        if (repl.find(needle) != std::string::npos) continue;
+                        std::size_t pos = 0;
+                        while ((pos = type_name.find(needle, pos)) != std::string::npos) {
+                            const bool left_ok = pos == 0 ||
+                                (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
+                            const std::size_t after = pos + needle.size();
+                            const bool right_ok = after == type_name.size() ||
+                                (!std::isalnum(static_cast<unsigned char>(type_name[after])) && type_name[after] != '_');
+                            if (left_ok && right_ok) {
+                                type_name.replace(pos, needle.size(), repl);
+                                pos += repl.size();
+                                changed = true;
+                            } else {
+                                pos += needle.size();
+                            }
                         }
                     }
+                    if (!changed) break;
                 }
             };
             for (auto& p : fn.params) rewrite_type_name(p.type.name);
