@@ -126,12 +126,18 @@ class StdlibCoreModulesTests(unittest.TestCase):
             "    io::println(strings::parse_i32(\" -42 \").unwrap_or(0));\n"
             "    io::println(strings::parse_i32(\"nope\").is_none());\n"
             "    io::println(strings::parse_i64(\" 10000000000 \").unwrap_or(0));\n"
+            "    // UTF-8 preservation in to_upper/to_lower and codepoint width in char_len/pad_left\n"
+            "    io::println(strings::to_upper(\"환자-ab\"));\n"
+            "    io::println(strings::to_lower(\"환자-AB\"));\n"
+            "    io::println(strings::char_len(\"환자ab\"));\n"
+            "    io::println(strings::char_len(strings::pad_left(\"ab\", 5, \"가\")));\n"
             "}\n"
         )
         expected = (
             "true\n5\nhi \n hi\n1\n3\ntrue\n3\nPID\nMSH,PID,OBX\n"
             "ababab\n00042\nhi__\nSALUS-1A\nsalus-1a\n"
             "true\nfalse\ntrue\n-42\ntrue\n10000000000\n"
+            "환자-AB\n환자-ab\n4\n5\n"
         )
         self.assert_three_engines(src, expected)
 
@@ -139,12 +145,18 @@ class StdlibCoreModulesTests(unittest.TestCase):
         src = (
             "module demo.test_math;\n"
             "import salus.math;\n"
+            "import salus.collections;\n"
+            "import salus.codec;\n"
+            "import salus.datetime;\n"
             "fn main() {\n"
             "    io::println(math::abs_i32(-17));\n"
+            "    io::println(math::abs_i32(-2147483647 - 1));\n"
             "    io::println(math::clamp_i32(150, 0, 100));\n"
             "    io::println(math::gcd(48, 18));\n"
-            "    io::println(math::lcm(12, 18));\n"
-            "    io::println(math::pow_i64(2, 10));\n"
+            "    io::println(math::lcm(12, 18).unwrap_or(-1));\n"
+            "    io::println(math::lcm(9223372036854775807, 2).is_none());\n"
+            "    io::println(math::pow_i64(2, 10).unwrap_or(-1));\n"
+            "    io::println(math::pow_i64(2, 63).is_none());\n"
             "    io::println(math::sqrt_f64(-1.0).is_none());\n"
             "    let s = math::sqrt_f64(9.0).unwrap_or(0.0);\n"
             "    io::println(math::abs_f64(s - 3.0) < 1.0e-12);\n"
@@ -157,9 +169,29 @@ class StdlibCoreModulesTests(unittest.TestCase):
             "    io::println(math::mean_f64(&vals).unwrap_or(0.0));\n"
             "    io::println(math::variance_f64(&vals).unwrap_or(0.0));\n"
             "    io::println(math::median_f64(&vals).unwrap_or(0.0));\n"
+            "    let nan: f64 = f64::NAN;\n"
+            "    io::println(math::clamp_f64(nan, 1.0, 10.0));\n"
+            "    vals.push(nan);\n"
+            "    io::println(math::mean_f64(&vals).is_none());\n"
+            "    io::println(math::variance_f64(&vals).is_none());\n"
+            "    io::println(math::median_f64(&vals).is_none());\n"
+            "    collections::sort_f64(&mut vals);\n"
+            "    io::println(collections::is_sorted_f64(&vals));\n"
+            "    io::println(vals[0]);\n"
+            "    io::println(vals[4].is_nan());\n"
+            "    io::println(codec::hex_decode_bytes_strict(\"abc\").is_none());\n"
+            "    io::println(codec::hex_decode_bytes_strict(\"4142\").is_some());\n"
+            "    io::println(codec::base64_decode_bytes_strict(\"abc\").is_none());\n"
+            "    io::println(codec::base64_decode_bytes_strict(\"QUI=\").is_some());\n"
+            "    io::println(datetime::format_iso8601(2024, 13, 45, 99, 99, 99));\n"
+            "    io::println(datetime::format_iso8601(2026, 12, 14, 9, 5, 3));\n"
             "}\n"
         )
-        expected = "17\n100\n6\n36\n1024\ntrue\ntrue\n12.5\n5\n5\n5\n"
+        expected = (
+            "17\n2147483647\n100\n6\n36\ntrue\n1024\ntrue\ntrue\ntrue\n12.5\n"
+            "5\n5\n5\n1\ntrue\ntrue\ntrue\ntrue\n2\ntrue\n"
+            "true\ntrue\ntrue\ntrue\n\n2026-12-14T09:05:03Z\n"
+        )
         self.assert_three_engines(src, expected)
 
 

@@ -72,6 +72,23 @@ class StdlibMedicalModulesTests(unittest.TestCase):
             "            }\n"
             "            let bad_ack = hl7::build_ack(&msg, \"ZZ\", \"BAD\", \"RIS\", \"PACS\");\n"
             "            io::println(bad_ack.is_err());\n"
+            "            // Injection prevention (SL-1): delimiters in sending_app or CR in text_msg rejected\n"
+            "            let inj_app = hl7::build_ack(&msg, \"AA\", \"ok\", \"RIS|EVIL\", \"PACS\");\n"
+            "            io::println(inj_app.is_err());\n"
+            "            let inj_cr = hl7::build_ack(&msg, \"AA\", \"ok\\rEVN|A01\", \"RIS\", \"PACS\");\n"
+            "            io::println(inj_cr.is_err());\n"
+            "            let esc_ok = hl7::build_ack(&msg, \"AA\", \"a|b^c\", \"RIS\", \"PACS\");\n"
+            "            io::println(esc_ok.is_ok());\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    // MSH-2 repetition & subcomponent extraction (SL-14)\n"
+            "    let rep_raw = \"MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261214||ORU^R01|CTRL-2|P|2.5.1\\rPID|1||ID1~ID2||KIM^MIN&JR\\r\";\n"
+            "    match hl7::parse(rep_raw) {\n"
+            "        Ok(rm) => {\n"
+            "            let reps = rm.repetitions(\"PID\", 3);\n"
+            "            io::println(reps.len());\n"
+            "            io::println(rm.subcomponent(\"PID\", 5, 2, 2).unwrap_or(\"\"));\n"
             "        },\n"
             "        Err(e) => io::println(e.code),\n"
             "    }\n"
@@ -79,7 +96,7 @@ class StdlibMedicalModulesTests(unittest.TestCase):
             "    io::println(bad.is_err());\n"
             "}\n"
         )
-        expected = "2\n|\n^~\\&\nADT^A01\nCTRL-9001\n2.5.1\nPAT-0042\nKIM\nAA\nCTRL-9001\ntrue\ntrue\n"
+        expected = "2\n|\n^~\\&\nADT^A01\nCTRL-9001\n2.5.1\nPAT-0042\nKIM\nAA\nCTRL-9001\ntrue\ntrue\ntrue\ntrue\n2\nJR\ntrue\n"
         self.assert_three_engines(src, expected)
 
     def test_salus_fhir_three_engines(self) -> None:
@@ -129,9 +146,12 @@ class StdlibMedicalModulesTests(unittest.TestCase):
             "        gender: \"invalid\",\n"
             "    };\n"
             "    io::println(fhir::build_patient_json(&bad_p).is_err());\n"
+            "    var bad_entries: Vec<str> = Vec::<str>::new();\n"
+            "    bad_entries.push(\"not json\");\n"
+            "    io::println(fhir::build_bundle_json(\"collection\", &bad_entries).is_err());\n"
             "}\n"
         )
-        expected = "pat-101\nKim\nJisoo\nfemale\nfinal\nBundle\ntrue\n"
+        expected = "pat-101\nKim\nJisoo\nfemale\nfinal\nBundle\ntrue\ntrue\n"
         self.assert_three_engines(src, expected)
 
     def test_salus_workflow_three_engines(self) -> None:
@@ -156,9 +176,12 @@ class StdlibMedicalModulesTests(unittest.TestCase):
             "    io::println(workflow::retry_backoff_ms(1, 100, 1000));\n"
             "    io::println(workflow::retry_backoff_ms(4, 100, 1000));\n"
             "    io::println(workflow::idempotency_key(\"HIS\", \"M-99\", \"ADT_A01\"));\n"
+            "    let k1 = workflow::idempotency_key(\"sys:a\", \"c\", \"b\");\n"
+            "    let k2 = workflow::idempotency_key(\"sys\", \"c\", \"a:b\");\n"
+            "    io::println(k1 != k2);\n"
             "}\n"
         )
-        expected = "true\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\n100\n200\n1000\nHIS:ADT_A01:M-99\n"
+        expected = "true\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\n100\n200\n1000\n3:HIS|7:ADT_A01|4:M-99\ntrue\n"
         self.assert_three_engines(src, expected)
 
     def test_salus_dicom_raii_native(self) -> None:

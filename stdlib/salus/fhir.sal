@@ -91,6 +91,7 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
 }
 
 /// Builds a FHIR R4 Bundle JSON wrapping pre-serialized resource JSON entries.
+/// Validates that every entry is a non-empty JSON object containing a non-empty `resourceType`.
 export fn build_bundle_json(bundle_type: str, entries: &Vec<str>) -> Result<str, FhirError> {
     if !validate_bundle_type(bundle_type) {
         return Err(FhirError { code: "E_FHIR_BUNDLE", detail: "invalid FHIR Bundle.type" });
@@ -101,10 +102,14 @@ export fn build_bundle_json(bundle_type: str, entries: &Vec<str>) -> Result<str,
     var i: i32 = 0;
     let n = entries.len();
     while i < n {
+        let res = strings::trim(entries[i]);
+        if !strings::starts_with(res, "{") || !strings::ends_with(res, "}") {
+            return Err(FhirError { code: "E_FHIR_ENTRY", detail: "Bundle entry must be a valid JSON object" });
+        }
+        let _ = parse_resource_type(res)?;
         if i > 0 {
             body = f"{body},";
         }
-        let res = entries[i];
         body = f"{body}{{\"resource\":{res}}}";
         i += 1;
     }

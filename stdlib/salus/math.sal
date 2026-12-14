@@ -1,10 +1,18 @@
 module salus.math;
 
+/// Saturating absolute value for `i32` (`abs_i32(i32::MIN)` saturates to `2147483647` without overflow).
 export fn abs_i32(x: i32) -> i32 {
+    if x == -2147483647 - 1 {
+        return 2147483647;
+    }
     if x < 0 { -x } else { x }
 }
 
+/// Saturating absolute value for `i64` (`abs_i64(i64::MIN)` saturates to `9223372036854775807` without overflow).
 export fn abs_i64(x: i64) -> i64 {
+    if x == -9223372036854775807 - 1 {
+        return 9223372036854775807;
+    }
     if x < 0 { -x } else { x }
 }
 
@@ -48,51 +56,105 @@ export fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 {
     return x;
 }
 
+/// Clamps `x` to `[lo, hi]`. NaN inputs clamp deterministically to `lo` so the postcondition
+/// `lo <= result <= hi` always holds for finite bounds.
 export fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x.is_nan() {
+        return lo;
+    }
     if x < lo { return lo; }
     if x > hi { return hi; }
     return x;
 }
 
-/// Iterative Euclidean greatest common divisor (non-negative).
+fn checked_mul_i64(a: i64, b: i64) -> i64? {
+    let max_i64: i64 = 9223372036854775807;
+    let min_i64: i64 = -9223372036854775807 - 1;
+    if a == 0 || b == 0 {
+        return Some(0);
+    }
+    if (a == -1 && b == min_i64) || (b == -1 && a == min_i64) {
+        return None;
+    }
+    if a > 0 {
+        if b > 0 {
+            if a > max_i64 / b { return None; }
+        } else {
+            if b < min_i64 / a { return None; }
+        }
+    } else {
+        if b > 0 {
+            if a < min_i64 / b { return None; }
+        } else {
+            if a < max_i64 / b { return None; }
+        }
+    }
+    return Some(a * b);
+}
+
+/// Iterative Euclidean greatest common divisor (non-negative, overflow-safe including `i64::MIN`).
 export fn gcd(a: i64, b: i64) -> i64 {
-    var x: i64 = abs_i64(a);
-    var y: i64 = abs_i64(b);
+    let min_i64: i64 = -9223372036854775807 - 1;
+    if a == min_i64 && b == min_i64 {
+        return 9223372036854775807;
+    }
+    // Fold using negative arithmetic when an operand is i64::MIN to avoid negation overflow.
+    var x: i64 = if a > 0 { -a } else { a };
+    var y: i64 = if b > 0 { -b } else { b };
     while y != 0 {
         let r: i64 = x % y;
         x = y;
         y = r;
     }
-    return x;
+    return abs_i64(x);
 }
 
-/// Least common multiple (returns 0 if either operand is 0).
-export fn lcm(a: i64, b: i64) -> i64 {
+/// Overflow-checked least common multiple. Returns `Some(0)` if either operand is 0,
+/// or `None` if the result exceeds `i64::MAX`.
+export fn lcm(a: i64, b: i64) -> i64? {
+    let min_i64: i64 = -9223372036854775807 - 1;
     if a == 0 || b == 0 {
-        return 0;
+        return Some(0);
+    }
+    if a == min_i64 || b == min_i64 {
+        return None;
     }
     let g = gcd(a, b);
-    return abs_i64(a / g) * abs_i64(b);
+    let q: i64 = abs_i64(a / g);
+    let rhs: i64 = abs_i64(b);
+    return checked_mul_i64(q, rhs);
 }
 
-/// Iterative integer exponentiation (`exp >= 0`). Returns 1 for `exp <= 0`.
-export fn pow_i64(base: i64, exp: i32) -> i64 {
-    if exp <= 0 {
-        return 1;
+/// Overflow-checked integer exponentiation (`exp >= 0`).
+/// Returns `None` if `exp < 0` or if multiplication overflows `i64`.
+export fn pow_i64(base: i64, exp: i32) -> i64? {
+    if exp < 0 {
+        return None;
+    }
+    if exp == 0 {
+        return Some(1);
     }
     var result: i64 = 1;
     var b: i64 = base;
     var e: i32 = exp;
     while e > 0 {
         if e % 2 == 1 {
-            result = result * b;
+            let next_r = checked_mul_i64(result, b);
+            match next_r {
+                Some(v) => result = v,
+                None => return None,
+            }
         }
         e = e / 2;
         if e > 0 {
-            b = b * b;
+            let next_b = checked_mul_i64(b, b);
+            match next_b {
+                Some(v) => b = v,
+                None => return None,
+            }
         }
     }
-    return result;
+    return Some(result);
 }
 
 /// Deterministic Newton-Raphson square root. Returns `None` for negative or non-finite inputs.
@@ -121,7 +183,7 @@ export fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-/// Arithmetic mean of a non-empty `Vec<f64>`. Returns `None` if empty.
+/// Arithmetic mean of a non-empty finite `Vec<f64>`. Returns `None` if empty or any value/result is non-finite.
 export fn mean_f64(values: &Vec<f64>) -> f64? {
     let n = values.len();
     if n == 0 {
@@ -130,19 +192,31 @@ export fn mean_f64(values: &Vec<f64>) -> f64? {
     var sum: f64 = 0.0;
     var i: i32 = 0;
     while i < n {
-        sum += values[i];
+        let v = values[i];
+        if !v.is_finite() {
+            return None;
+        }
+        sum += v;
         i += 1;
     }
-    return Some(sum / (n as f64));
+    let res: f64 = sum / (n as f64);
+    if !res.is_finite() {
+        return None;
+    }
+    return Some(res);
 }
 
-/// Population variance of a non-empty `Vec<f64>`. Returns `None` if empty.
+/// Population variance of a non-empty finite `Vec<f64>`. Returns `None` if empty or any value/result is non-finite.
 export fn variance_f64(values: &Vec<f64>) -> f64? {
     let n = values.len();
     if n == 0 {
         return None;
     }
-    let m = mean_f64(values) ?? 0.0;
+    let m_opt = mean_f64(values);
+    let m: f64 = match m_opt {
+        Some(v) => v,
+        None => return None,
+    };
     var acc: f64 = 0.0;
     var i: i32 = 0;
     while i < n {
@@ -150,10 +224,15 @@ export fn variance_f64(values: &Vec<f64>) -> f64? {
         acc += diff * diff;
         i += 1;
     }
-    return Some(acc / (n as f64));
+    let res: f64 = acc / (n as f64);
+    if !res.is_finite() {
+        return None;
+    }
+    return Some(res);
 }
 
-/// Median of a non-empty `Vec<f64>` (copies and sorts iteratively without mutating input).
+/// Median of a non-empty finite `Vec<f64>` (copies and sorts iteratively without mutating input).
+/// Returns `None` if empty or any element is non-finite.
 export fn median_f64(values: &Vec<f64>) -> f64? {
     let n = values.len();
     if n == 0 {
@@ -162,7 +241,11 @@ export fn median_f64(values: &Vec<f64>) -> f64? {
     var copy: Vec<f64> = Vec::<f64>::new();
     var i: i32 = 0;
     while i < n {
-        copy.push(values[i]);
+        let v = values[i];
+        if !v.is_finite() {
+            return None;
+        }
+        copy.push(v);
         i += 1;
     }
     var k: i32 = 1;
@@ -180,5 +263,9 @@ export fn median_f64(values: &Vec<f64>) -> f64? {
     if n % 2 == 1 {
         return Some(copy[mid]);
     }
-    return Some(0.5 * (copy[mid - 1] + copy[mid]));
+    let res: f64 = 0.5 * (copy[mid - 1] + copy[mid]);
+    if !res.is_finite() {
+        return None;
+    }
+    return Some(res);
 }

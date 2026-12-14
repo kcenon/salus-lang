@@ -242,7 +242,7 @@ fn main() {
 0
 ```
 
-For dynamically sized collections, use `Vec<T>`. Create one with `Vec::<T>::new()`, append with `push`, and check its length with `len()`. Read elements through shared iteration or indexing `values[i]`, remove an element with `remove(index)`, or keep matching elements with `retain(|value| ...)`. Indexing borrows the element just like arrays: copyable elements (`i32`, etc.) are read by value, while move-only elements such as structs and `String` are used in place (`values[i].field`, `values[i].read()`, `io::println(values[i])`). Use `remove(i)` to take an element out. Out-of-bounds indexing halts with `E_RUNTIME` (`Vec index out of bounds`). Index assignment (`values[i] = x`) is not yet supported for either arrays or `Vec`. See [Types for Safety](safety.md#owned-collection-vec) for an example.
+For dynamically sized collections, use `Vec<T>`. Create one with `Vec::<T>::new()`, append with `push`, and check its length with `len()`. Read elements through shared iteration or indexing `values[i]`, overwrite elements with `values[i] = x` (on `var` or `&mut` `Vec<T>`), remove an element with `remove(index)` or `pop()`, clear with `clear()`, or transform with `retain`, `map`, `filter`, `fold`, `any`, and `all`. Indexing borrows the element just like arrays: copyable elements (`i32`, etc.) are read by value, while move-only elements such as structs and `String` are used in place (`values[i].field`, `values[i].read()`, `io::println(values[i])`). Use `remove(i)` to take an element out. Out-of-bounds indexing halts with `E_RUNTIME` (`Vec index out of bounds`). Index assignment (`arr[i] = x`) is not yet supported for fixed-size arrays `[T; N]`. See [Types for Safety](safety.md#owned-collection-vec) for an example.
 
 ## Tuples
 
@@ -695,7 +695,7 @@ These features appear in the design documents but are not yet accepted by the pr
 
 - Generic async methods and compile-time array evaluation
 - Async `&mut self`, async struct borrows not awaited directly at the call site (storing, returning, or passing futures to tasks), and storing references inside structs
-- Index assignment on arrays and `Vec` (`v[i] = x`), remainder on floats and unit quantities, and stream-processing APIs
+- Index assignment on fixed-size arrays `[T; N]` (`arr[i] = x`; `Vec<T>` indexed assignment is supported), remainder on floats and unit quantities, and stream-processing APIs
 - Closure parameters on free functions, generic `FnMut` and `FnOnce` bounds, and `async move |...|` closures
 - `f64`-based range types, code systems outside LOINC, SNOMED CT, and KCD, and general macros
 - Production-certified medical libraries (`med.hl7`, `med.fhir`, `med.pacs`) beyond the prototype runtime shims and `kcenon` adapters

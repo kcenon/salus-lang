@@ -6,6 +6,11 @@ fn pad2(v: i32) -> str {
 }
 
 fn pad4(v: i32) -> str {
+    if v < 0 {
+        let pos: i32 = if v == -2147483647 - 1 { 2147483647 } else { -v };
+        let body = pad4(pos);
+        return f"-{body}";
+    }
     if v < 10 { return f"000{v}"; }
     if v < 100 { return f"00{v}"; }
     if v < 1000 { return f"0{v}"; }
@@ -46,6 +51,9 @@ export fn unix_ms(year: i32, month: i32, day: i32, hour: i32, min: i32, sec: i32
 }
 
 export fn format_iso8601(year: i32, month: i32, day: i32, hour: i32, min: i32, sec: i32) -> str {
+    if !valid_date(year, month, day) || !valid_time(hour, min, sec) {
+        return "";
+    }
     let y: str = pad4(year);
     let mo: str = pad2(month);
     let d: str = pad2(day);
