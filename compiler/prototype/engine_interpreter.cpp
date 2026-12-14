@@ -1082,13 +1082,17 @@ private:
                 const Value index = co_await eval(target.args[1], env);
                 auto& parent = *receiver.object;
                 parent.retain_gap.finish(parent.slots);
-                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
-                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
-                const std::size_t slot_idx = static_cast<std::size_t>(index.integer);
                 Value next;
+                std::size_t slot_idx = 0;
                 if (e.text == "=") {
                     next = co_await eval(e.args[1], env);
+                    if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
+                        fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
+                    slot_idx = static_cast<std::size_t>(index.integer);
                 } else {
+                    if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
+                        fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
+                    slot_idx = static_cast<std::size_t>(index.integer);
                     const Value lhs_val = parent.slots[slot_idx];
                     const Value rhs_val = co_await eval(e.args[1], env);
                     next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
@@ -2764,13 +2768,17 @@ private:
                 const Value index = eval_sync(target.args[1], env);
                 auto& parent = *receiver.object;
                 parent.retain_gap.finish(parent.slots);
-                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
-                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
-                const std::size_t slot_idx = static_cast<std::size_t>(index.integer);
                 Value next;
+                std::size_t slot_idx = 0;
                 if (e.text == "=") {
                     next = eval_sync(e.args[1], env);
+                    if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
+                        fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
+                    slot_idx = static_cast<std::size_t>(index.integer);
                 } else {
+                    if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
+                        fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
+                    slot_idx = static_cast<std::size_t>(index.integer);
                     const Value lhs_val = parent.slots[slot_idx];
                     const Value rhs_val = eval_sync(e.args[1], env);
                     next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),

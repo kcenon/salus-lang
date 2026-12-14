@@ -870,6 +870,7 @@ std::optional<Type> Checker::check_live_call(const Expr& e, const std::string& p
         {"bytes::new", L::BytesNew, Bytes, {Int32}},
         {"bytes::from_text", L::BytesFromText, Bytes, {Text, Int32}},
         {"bytes::to_text", L::BytesToText, Text, {Bytes}},
+        {"bytes::is_valid_utf8", L::BytesIsValidUtf8, Int32, {Bytes}},
         {"file::read", L::FileRead, Int32, {Text, Bytes}},
         {"file::publish_new", L::FilePublishNew, Int32, {Text, Bytes}},
         {"file::write", L::FileWrite, Int32, {Text, Bytes}},

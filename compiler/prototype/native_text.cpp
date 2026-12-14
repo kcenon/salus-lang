@@ -364,6 +364,7 @@ void sha256_raw(const std::uint8_t* data, std::size_t len, std::uint8_t out[32])
         }
         h[0] += a; h[1] += b; h[2] += c; h[3] += d;
         h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+        crypto_wipe(w, sizeof(w));
     };
     std::size_t off = 0;
     while (off + 64 <= len) {
@@ -387,6 +388,8 @@ void sha256_raw(const std::uint8_t* data, std::size_t len, std::uint8_t out[32])
         out[i * 4 + 2] = static_cast<std::uint8_t>((h[i] >> 8) & 0xFFu);
         out[i * 4 + 3] = static_cast<std::uint8_t>(h[i] & 0xFFu);
     }
+    crypto_wipe(tail, sizeof(tail));
+    crypto_wipe(h, sizeof(h));
 }
 
 void os_random_bytes(std::uint8_t* dst, std::size_t n) {

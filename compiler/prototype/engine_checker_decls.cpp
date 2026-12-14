@@ -1397,6 +1397,13 @@ void Checker::collect_signatures() {
             }
             return std::nullopt;
         };
+        std::function<void(const Pattern&)> bind_pattern;
+        bind_pattern = [&](const Pattern& pat) {
+            if (pat.kind == Pattern::Kind::Binding && !pat.path.empty()) {
+                env_stack.back()[pat.path] = std::nullopt;
+            }
+            for (const auto& f : pat.fields) bind_pattern(f.pattern);
+        };
         std::function<void(const Expr&)> walk_e;
         std::function<void(const std::vector<Statement>&)> walk_s;
         walk_e = [&](const Expr& e) {
@@ -1427,9 +1434,23 @@ void Checker::collect_signatures() {
                              pit->first + "` (use methods declared on concept `" + pit->second->name + "`)");
                 }
             }
+            if ((e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet ||
+                 e.kind == Expr::Kind::WhileLet || e.kind == Expr::Kind::For) &&
+                !e.arms.empty()) {
+                if (!e.args.empty()) walk_e(e.args[0]);
+                for (const auto& arm : e.arms) {
+                    env_stack.emplace_back();
+                    for (const auto& p : arm.patterns) bind_pattern(p);
+                    if (arm.guard && *arm.guard < e.args.size()) walk_e(e.args[*arm.guard]);
+                    if (arm.value < e.args.size()) walk_e(e.args[arm.value]);
+                    env_stack.pop_back();
+                }
+                return;
+            }
             for (const auto& arg : e.args) walk_e(arg);
             if (!e.body.empty()) {
                 env_stack.emplace_back();
+                for (const auto& p : e.params) env_stack.back()[p.name] = std::nullopt;
                 walk_s(e.body);
                 env_stack.pop_back();
             }
@@ -1449,9 +1470,12 @@ void Checker::collect_signatures() {
                         }
                     }
                     env_stack.back()[st.name] = propagated;
+                } else if (st.kind == Statement::Kind::LetElse) {
+                    for (const auto& p : st.patterns) bind_pattern(p);
                 }
                 if (st.function) {
                     env_stack.emplace_back();
+                    for (const auto& p : st.function->params) env_stack.back()[p.name] = std::nullopt;
                     walk_s(st.function->body);
                     env_stack.pop_back();
                 }

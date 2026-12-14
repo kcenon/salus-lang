@@ -520,7 +520,7 @@ std::int32_t write_file_atomic(std::string_view path, const Buffer& bytes) {
 
 std::int32_t append_file(std::string_view path, const Buffer& bytes) {
     if (!valid_file_path(path)) return io_error;
-    Fd file(::open(std::string(path).c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0644));
+    Fd file(::open(std::string(path).c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600));
     if (file.get() < 0) return io_error;
     std::size_t written = 0;
     while (written < bytes.data.size()) {
@@ -886,6 +886,11 @@ private:
         std::int64_t val = 0;
         const auto token = src_.substr(start, pos_ - start);
         const auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), val);
+        if (ec == std::errc::result_out_of_range && end == token.data() + token.size()) {
+            out.type = Value::Type::Float;
+            out.str = std::string(token);
+            return true;
+        }
         if (ec != std::errc{} || end != token.data() + token.size()) return false;
         out.type = Value::Type::Int;
         out.integer = val;
@@ -1042,6 +1047,11 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
         std::string value(data.begin(), data.end());
         if (!valid_utf8(value)) throw Error("binary buffer is not valid UTF-8");
         return {0, {}, std::move(value)};
+    }
+    case Op::BytesIsValidUtf8: {
+        const auto& data = resource<Buffer>(objects[0], Kind::Bytes).data;
+        std::string_view view(reinterpret_cast<const char*>(data.data()), data.size());
+        return {valid_utf8(view) ? 1 : 0, {}};
     }
     case Op::BytesClear:
         resource<Buffer>(objects[0], Kind::Bytes).data.clear();
