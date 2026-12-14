@@ -646,6 +646,31 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             self.assertNotEqual(r_static.returncode, 0)
             self.assertIn("cannot be called with receiver syntax", r_static.stderr)
 
+            # N7-L1: var binding initialized from &T must NOT promote to &mut self or by-value self
+            n7_var_ref = d / "n7_l1_var_ref.sal"
+            n7_var_ref.write_text(
+                "module m;\n"
+                "concept Counter { fn bump(&mut self) -> i32; }\n"
+                "fn bad<T: Counter>(x: &T) -> i32 { var y = x; y.bump() }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_n7_1 = self.run_salus("check", str(n7_var_ref))
+            self.assertNotEqual(r_n7_1.returncode, 0)
+            self.assertIn("E_TYPE", r_n7_1.stderr)
+
+            n7_var_addr = d / "n7_l1_var_addr.sal"
+            n7_var_addr.write_text(
+                "module m;\n"
+                "concept Consumable { fn take(self) -> i32; }\n"
+                "fn bad<T: Consumable>(x: T) -> i32 { var y = &x; y.take() }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_n7_2 = self.run_salus("check", str(n7_var_addr))
+            self.assertNotEqual(r_n7_2.returncode, 0)
+            self.assertIn("takes `self` by value", r_n7_2.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

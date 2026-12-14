@@ -1562,7 +1562,7 @@ void Checker::collect_signatures() {
                 if (st.kind == Statement::Kind::Let && !st.name.empty()) {
                     ParamConcept propagated = std::nullopt;
                     if (!st.values.empty()) propagated = infer_concept_expr(st.values.front());
-                    if (propagated && st.is_mutable) {
+                    if (propagated && st.is_mutable && !propagated->is_ref) {
                         propagated->is_mut = true;
                         propagated->is_ref = false;
                     }

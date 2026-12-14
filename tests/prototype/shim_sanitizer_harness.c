@@ -132,6 +132,8 @@ static int test_observability(const char* dir) {
     CHECK(salus_rt_metric_hist_observe_ms("lat_ms", 42) == SALUS_OBS_OK);
     CHECK(salus_rt_metric_hist_count("lat_ms") == 1);
     CHECK(salus_rt_metric_hist_max_ms("lat_ms") == 42);
+    CHECK(salus_rt_metric_hist_count("") == 0);
+    CHECK(salus_rt_metric_hist_max_ms("") == 0);
     return 0;
 }
 

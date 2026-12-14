@@ -286,7 +286,7 @@ class Opus55StdlibPureTests(unittest.TestCase):
         )
         self.assert_three_engines(mllp_src, "true\n")
 
-        # N5-L2, N6-M1, N6-L6: 1 MiB adversarial throughput test in native engine with explicit time bound
+        # N5-L2, N6-M1, N7-M1, N7-L4, N7-L5, N7-L6: adversarial throughput & strict chunked framing
         with tempfile.TemporaryDirectory() as td:
             perf_src = Path(td) / "perf_1mib.sal"
             perf_src.write_text(
@@ -295,8 +295,14 @@ class Opus55StdlibPureTests(unittest.TestCase):
                 "import salus.codec;\n"
                 "import salus.http;\n"
                 "import salus.hl7;\n"
+                "import salus.path;\n"
+                "import salus.fhir;\n"
                 "fn main() {\n"
-                "    // 100k-part strings::join + 1 MiB to_upper & to_lower\n"
+                "    // N7-L4: reject CTL in chunk-ext and bare LF / obs-fold in chunked trailers\n"
+                "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n1;x\\ny\\r\\nA\\r\\n0\\r\\n\\r\\n\").is_err());\n"
+                "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\nX-T: 1\\nX-2: 2\\r\\n\\r\\n\").is_err());\n"
+                "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n X-Fold: 1\\r\\n\\r\\n\").is_err());\n"
+                "    // 100k-part strings::join (~1 MB) + to_upper & to_lower\n"
                 "    var parts: Vec<str> = Vec::<str>::new();\n"
                 "    var i: i32 = 0;\n"
                 "    while i < 100000 { parts.push(\"abcdefghij\"); i += 1; }\n"
@@ -305,7 +311,7 @@ class Opus55StdlibPureTests(unittest.TestCase):
                 "    let lo = strings::to_lower(up);\n"
                 "    io::println(text::byte_len(up));\n"
                 "    io::println(text::byte_len(lo));\n"
-                "    // 1 MiB codec::base64_encode_bytes & hex_encode_bytes\n"
+                "    // 512 KiB codec::base64_encode_bytes & hex_encode_bytes (1 MiB hex output)\n"
                 "    var raw: Vec<u32> = Vec::<u32>::new();\n"
                 "    var j: i32 = 0;\n"
                 "    while j < 524288 { raw.push(65); j += 1; }\n"
@@ -313,7 +319,16 @@ class Opus55StdlibPureTests(unittest.TestCase):
                 "    let hx = codec::hex_encode_bytes(&raw);\n"
                 "    io::println(text::byte_len(b64));\n"
                 "    io::println(text::byte_len(hx));\n"
-                "    // N6-M1: adversarial 1-byte HTTP chunks (~65k chunks -> 65536B body)\n"
+                "    // N7-M1: 1 MiB HTTP header block (\"a:\\r\\n\" x 262144 = 1,048,576 bytes)\n"
+                "    var hdrs: Vec<str> = Vec::<str>::new();\n"
+                "    hdrs.push(\"GET / HTTP/1.1\\r\\n\");\n"
+                "    var hi: i32 = 0;\n"
+                "    while hi < 262144 { hdrs.push(\"a:\\r\\n\"); hi += 1; }\n"
+                "    hdrs.push(\"Host: ok\\r\\n\\r\\n\");\n"
+                "    let hbig = strings::join(&hdrs, \"\");\n"
+                "    io::println(http::parse_header(hbig, \"Host\"));\n"
+                "    io::println(http::parse_body_framed(hbig).is_ok());\n"
+                "    // N6-M1: 65,536 1-byte HTTP chunks (~384 KiB wire -> 64 KiB body)\n"
                 "    var hchunks: Vec<str> = Vec::<str>::new();\n"
                 "    hchunks.push(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n\");\n"
                 "    var c: i32 = 0;\n"
@@ -321,7 +336,7 @@ class Opus55StdlibPureTests(unittest.TestCase):
                 "    hchunks.push(\"0\\r\\n\\r\\n\");\n"
                 "    let hreq = strings::join(&hchunks, \"\");\n"
                 "    io::println(text::byte_len(http::parse_body_framed(hreq).unwrap_or(\"\")));\n"
-                "    // N6-M1: adversarial HL7 MSH with 100k '|' fields + 256 KiB \\F\\ escape/unescape\n"
+                "    // N6-M1: HL7 MSH with 100k '|' fields + 64 KiB escape/unescape\n"
                 "    var pchunks: Vec<str> = Vec::<str>::new();\n"
                 "    pchunks.push(\"MSH|^~\\\\&|A|B|C|D|20261214120000||ADT^A01|CTL|P|2.5\");\n"
                 "    var p: i32 = 0;\n"
@@ -332,6 +347,16 @@ class Opus55StdlibPureTests(unittest.TestCase):
                 "    let esc_out = hl7::escape_text(esc_in).unwrap_or(\"\");\n"
                 "    let unesc_out = hl7::unescape_text(esc_out);\n"
                 "    io::println(text::byte_len(unesc_out));\n"
+                "    // N7-L6: linear path::normalize (10k segments) & fhir::build_bundle_json (2k entries)\n"
+                "    var pseg: Vec<str> = Vec::<str>::new();\n"
+                "    var pi: i32 = 0;\n"
+                "    while pi < 5000 { pseg.push(\"a/b/..\"); pi += 1; }\n"
+                "    let norm = path::normalize(strings::join(&pseg, \"/\"));\n"
+                "    io::println(text::byte_len(norm));\n"
+                "    var bents: Vec<str> = Vec::<str>::new();\n"
+                "    var bi: i32 = 0;\n"
+                "    while bi < 2000 { bents.push(\"{\\\"resourceType\\\":\\\"Patient\\\"}\"); bi += 1; }\n"
+                "    io::println(fhir::build_bundle_json(\"collection\", &bents).is_ok());\n"
                 "}\n",
                 encoding="utf-8",
             )
@@ -342,7 +367,10 @@ class Opus55StdlibPureTests(unittest.TestCase):
             res = subprocess.run([str(exe)], cwd=td, capture_output=True, text=True, timeout=15)
             elapsed = time.monotonic() - t0
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(res.stdout, "1000000\n1000000\n699052\n1048576\n65536\ntrue\n65536\n")
+            self.assertEqual(
+                res.stdout,
+                "true\ntrue\ntrue\n1000000\n1000000\n699052\n1048576\nok\ntrue\n65536\ntrue\n65536\n9999\ntrue\n",
+            )
             self.assertLess(elapsed, 10.0, f"adversarial throughput exceeded 10s: {elapsed:.2f}s")
 
 

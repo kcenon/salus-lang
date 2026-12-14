@@ -183,11 +183,12 @@ export fn parse_header(raw_request: str, header_name: str) -> str {
         return "";
     }
     let head = text::slice(raw_request, 0, sep);
-    let count = text::field_count(head, "\n");
+    let lines = strings::split(head, "\n");
+    let count = lines.len();
     // Reject bare LF on request line or any header line.
     var check_i: i32 = 0;
     while check_i < count - 1 {
-        let ln = text::field(head, "\n", check_i);
+        let ln = lines[check_i];
         let ln_len = text::byte_len(ln);
         if ln_len == 0 || text::byte_at(ln, ln_len - 1) != 13 {
             return "";
@@ -196,7 +197,7 @@ export fn parse_header(raw_request: str, header_name: str) -> str {
     }
     var i: i32 = 1;
     while i < count {
-        let raw_line = text::field(head, "\n", i);
+        let raw_line = lines[i];
         let rlen = text::byte_len(raw_line);
         if rlen > 0 {
             let first_ch = text::byte_at(raw_line, 0);
@@ -223,10 +224,11 @@ export fn parse_body(raw_request: str) -> str {
         return "";
     }
     let head = text::slice(raw_request, 0, crlf);
-    let count = text::field_count(head, "\n");
+    let lines = strings::split(head, "\n");
+    let count = lines.len();
     var check_i: i32 = 0;
     while check_i < count - 1 {
-        let ln = text::field(head, "\n", check_i);
+        let ln = lines[check_i];
         let ln_len = text::byte_len(ln);
         if ln_len == 0 || text::byte_at(ln, ln_len - 1) != 13 {
             return "";
@@ -315,6 +317,16 @@ fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
             return Err(HttpFrameError::InvalidChunk);
         }
         let size_line_raw = text::slice(raw_body, pos, crlf_pos);
+        // Reject CTL bytes (CR, LF, NUL) anywhere in chunk-size or chunk-ext (RFC 9112 §7.1.1).
+        let sllen = text::byte_len(size_line_raw);
+        var si: i32 = 0;
+        while si < sllen {
+            let sb = text::byte_at(size_line_raw, si);
+            if sb == 0 || sb == 10 || sb == 13 {
+                return Err(HttpFrameError::Smuggling);
+            }
+            si += 1;
+        }
         let semi = text::index_of(size_line_raw, ";");
         // RFC 9112: strict hex chunk-size token without leading/trailing whitespace
         let size_tok = if semi >= 0 { text::slice(size_line_raw, 0, semi) } else { size_line_raw };
@@ -332,8 +344,28 @@ fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
                 return Ok(strings::concat_chunks(&chunks));
             }
             let trailer = text::slice(raw_body, pos, total);
-            if text::index_of(trailer, "\r\n\r\n") < 0 {
+            let tsep = text::index_of(trailer, "\r\n\r\n");
+            if tsep < 0 {
                 return Err(HttpFrameError::TruncatedBody);
+            }
+            // Validate trailer lines with the same strict CRLF & no-obs-fold policy as header lines.
+            let tblock = text::slice(trailer, 0, tsep);
+            let tlines = strings::split(tblock, "\n");
+            let tcount = tlines.len();
+            var ti: i32 = 0;
+            while ti < tcount {
+                let tl = tlines[ti];
+                let tllen = text::byte_len(tl);
+                if ti < tcount - 1 && (tllen == 0 || text::byte_at(tl, tllen - 1) != 13) {
+                    return Err(HttpFrameError::Smuggling);
+                }
+                if tllen > 0 {
+                    let fc = text::byte_at(tl, 0);
+                    if fc == 32 || fc == 9 {
+                        return Err(HttpFrameError::Smuggling);
+                    }
+                }
+                ti += 1;
             }
             if text::byte_len(batch) > 0 { chunks.push(batch); }
             return Ok(strings::concat_chunks(&chunks));
@@ -365,11 +397,12 @@ export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
         return Err(HttpFrameError::Smuggling);
     }
     let head = text::slice(raw_request, 0, sep);
-    let count = text::field_count(head, "\n");
+    let lines = strings::split(head, "\n");
+    let count = lines.len();
     // Reject bare LF on request line or any header line (RFC 9112 §2.2).
     var check_i: i32 = 0;
     while check_i < count - 1 {
-        let ln = text::field(head, "\n", check_i);
+        let ln = lines[check_i];
         let ln_len = text::byte_len(ln);
         if ln_len == 0 || text::byte_at(ln, ln_len - 1) != 13 {
             return Err(HttpFrameError::Smuggling);
@@ -382,7 +415,7 @@ export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
     var te_val = "";
     var i: i32 = 1;
     while i < count {
-        let raw_line = text::field(head, "\n", i);
+        let raw_line = lines[i];
         let rlen = text::byte_len(raw_line);
         if rlen > 0 {
             let first_ch = text::byte_at(raw_line, 0);
