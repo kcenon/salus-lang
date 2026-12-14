@@ -1,0 +1,161 @@
+module salus.hl7;
+
+import salus.strings;
+
+export struct Hl7Error {
+    export code: str;
+    export detail: str;
+}
+
+export fn is_valid_ack_code(code: str) -> bool {
+    code == "AA" || code == "AE" || code == "AR" || code == "CA" || code == "CE" || code == "CR"
+}
+
+fn split_segments(raw: str) -> Vec<str> {
+    let normalized = strings::replace(strings::replace(raw, "\r\n", "\r"), "\n", "\r");
+    let parts = strings::split(normalized, "\r");
+    var out: Vec<str> = Vec::<str>::new();
+    var i: i32 = 0;
+    let n = parts.len();
+    while i < n {
+        let seg = parts[i];
+        if !strings::is_empty(seg) {
+            out.push(seg);
+        }
+        i += 1;
+    }
+    return out;
+}
+
+export struct Hl7Message {
+    raw: str;
+    field_sep: str;
+    comp_sep: str;
+    segments: Vec<str>;
+
+    export fn segment_count(&self) -> i32 {
+        self.segments.len()
+    }
+
+    export fn find_segment(&self, seg_name: str) -> str? {
+        let prefix = f"{seg_name}{self.field_sep}";
+        var i: i32 = 0;
+        let n = self.segments.len();
+        while i < n {
+            let seg = self.segments[i];
+            if seg == seg_name || strings::starts_with(seg, prefix) {
+                return Some(seg);
+            }
+            i += 1;
+        }
+        return None;
+    }
+
+    /// Extracts HL7 field `field_index` (1-based) from the first matching segment.
+    /// Correctly accounts for MSH-1 (field separator) and MSH-2 (encoding characters).
+    export fn field(&self, seg_name: str, field_index: i32) -> str? {
+        if field_index <= 0 {
+            return None;
+        }
+        let seg_opt = self.find_segment(seg_name);
+        match seg_opt {
+            None => return None,
+            Some(seg) => {
+                if seg_name == "MSH" && field_index == 1 {
+                    return Some(self.field_sep);
+                }
+                let parts = strings::split(seg, self.field_sep);
+                let idx: i32 = if seg_name == "MSH" { field_index - 1 } else { field_index };
+                if idx < 0 || idx >= parts.len() {
+                    return None;
+                }
+                return Some(parts[idx]);
+            },
+        }
+    }
+
+    /// Extracts 1-based component `comp_index` from `seg_name`-`field_index`.
+    export fn component(&self, seg_name: str, field_index: i32, comp_index: i32) -> str? {
+        if comp_index <= 0 {
+            return None;
+        }
+        let f_opt = self.field(seg_name, field_index);
+        match f_opt {
+            None => return None,
+            Some(fval) => {
+                let comps = strings::split(fval, self.comp_sep);
+                let cidx: i32 = comp_index - 1;
+                if cidx < 0 || cidx >= comps.len() {
+                    return None;
+                }
+                return Some(comps[cidx]);
+            },
+        }
+    }
+
+    export fn message_type(&self) -> str {
+        self.field("MSH", 9).unwrap_or("")
+    }
+
+    export fn control_id(&self) -> str {
+        self.field("MSH", 10).unwrap_or("")
+    }
+
+    export fn version(&self) -> str {
+        self.field("MSH", 12).unwrap_or("")
+    }
+
+    export fn patient_id(&self) -> str? {
+        self.component("PID", 3, 1)
+    }
+}
+
+/// Parses and validates an HL7 v2 message starting with an `MSH` segment.
+export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
+    if strings::len(raw) < 9 {
+        return Err(Hl7Error { code: "E_HL7_SHORT", detail: "message shorter than minimum MSH header" });
+    }
+    if !strings::starts_with(raw, "MSH") {
+        return Err(Hl7Error { code: "E_HL7_NO_MSH", detail: "message must start with MSH segment" });
+    }
+    let fsep = text::slice(raw, 3, 4);
+    let csep = text::slice(raw, 4, 5);
+    if fsep != "|" {
+        return Err(Hl7Error { code: "E_HL7_SEP", detail: "unsupported MSH-1 field separator (expected '|')" });
+    }
+    let segs = split_segments(raw);
+    if segs.is_empty() {
+        return Err(Hl7Error { code: "E_HL7_EMPTY", detail: "no segments found" });
+    }
+    let msg = Hl7Message { raw: raw, field_sep: fsep, comp_sep: csep, segments: segs };
+    if strings::is_empty(msg.control_id()) {
+        return Err(Hl7Error { code: "E_HL7_NO_CTRL", detail: "missing MSH-10 message control ID" });
+    }
+    return Ok(msg);
+}
+
+/// Builds a compliant HL7 v2 ACK response for `msg`.
+export fn build_ack(
+    msg: &Hl7Message,
+    ack_code: str,
+    text_msg: str,
+    sending_app: str,
+    sending_fac: str
+) -> Result<str, Hl7Error> {
+    if !is_valid_ack_code(ack_code) {
+        return Err(Hl7Error { code: "E_HL7_ACK_CODE", detail: "invalid HL7 ACK code" });
+    }
+    let recv_app = msg.field("MSH", 3).unwrap_or("");
+    let recv_fac = msg.field("MSH", 4).unwrap_or("");
+    let ctrl_id = msg.control_id();
+    let ver = msg.version();
+    let effective_ver = if strings::is_empty(ver) { "2.5.1" } else { ver };
+    let ack_ctrl = f"ACK-{ctrl_id}";
+    let msh = f"MSH|^~\\&|{sending_app}|{sending_fac}|{recv_app}|{recv_fac}||ACK|{ack_ctrl}|P|{effective_ver}";
+    let msa = if strings::is_empty(text_msg) {
+        f"MSA|{ack_code}|{ctrl_id}"
+    } else {
+        f"MSA|{ack_code}|{ctrl_id}|{text_msg}"
+    };
+    return Ok(f"{msh}\r{msa}\r");
+}
