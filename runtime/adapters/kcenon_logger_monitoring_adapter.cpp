@@ -264,6 +264,7 @@ struct ObsState {
     salus::kcenon_rt::GenSlotTable<std::shared_ptr<AuditSink>, kMaxSinks> audits;
     salus::kcenon_rt::GenSlotTable<std::shared_ptr<OpLogSink>, kMaxSinks> logs;
     std::unordered_map<std::string, int64_t> counters;
+    std::unordered_map<std::string, bool> hist_names;
     kcenon::monitoring::performance_profiler profiler;
 };
 
@@ -311,7 +312,28 @@ int32_t salus_rt_audit_open(const char* path) {
         uint64_t expected_prev = 0;
         std::rewind(fp);
         char line[4096];
-        while (std::fgets(line, sizeof(line), fp)) {
+        auto read_line_strict = [](std::FILE* f, char* buf, std::size_t cap, bool& bad_line, bool& io_err) -> bool {
+            bad_line = false;
+            io_err = false;
+            std::size_t len = 0;
+            int ch = 0;
+            while ((ch = std::fgetc(f)) != EOF) {
+                if (ch == '\0') { bad_line = true; return true; }
+                if (ch == '\n') { buf[len] = '\0'; return true; }
+                if (len + 1 >= cap) { bad_line = true; return true; }
+                buf[len++] = static_cast<char>(ch);
+            }
+            if (std::ferror(f)) { io_err = true; return false; }
+            if (len > 0) { buf[len] = '\0'; return true; }
+            return false;
+        };
+        bool bad_line = false;
+        bool io_err = false;
+        while (read_line_strict(fp, line, sizeof(line), bad_line, io_err)) {
+            if (bad_line) {
+                std::fclose(fp);
+                return SALUS_OBS_ERR_TAMPERED;
+            }
             std::size_t len = std::strlen(line);
             while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
                 line[--len] = '\0';
@@ -329,7 +351,8 @@ int32_t salus_rt_audit_open(const char* path) {
                 }
                 ++cur;
             }
-            if (count != 7) {
+            if (count != 7 ||
+                std::strlen(fields[2]) > 256 || std::strlen(fields[3]) > 256 || std::strlen(fields[4]) > 1024) {
                 std::fclose(fp);
                 return SALUS_OBS_ERR_TAMPERED;
             }
@@ -353,7 +376,14 @@ int32_t salus_rt_audit_open(const char* path) {
             expected_prev = lhash;
             expected_seq++;
         }
-        std::fseek(fp, 0, SEEK_END);
+        if (io_err || std::ferror(fp)) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_IO;
+        }
+        if (std::fseek(fp, 0, SEEK_END) != 0) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_IO;
+        }
 
         auto sink = std::make_shared<AuditSink>();
         sink->path = p;
@@ -434,7 +464,7 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
         int64_t expected_seq = 1;
         uint64_t expected_prev = 0;
         while (std::getline(in, line)) {
-            if (line.find('\0') != std::string::npos) return SALUS_OBS_ERR_TAMPERED;
+            if (line.size() >= 4096 || line.find('\0') != std::string::npos) return SALUS_OBS_ERR_TAMPERED;
             while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
                 line.pop_back();
             }
@@ -585,9 +615,16 @@ int64_t salus_rt_metric_counter_get(const char* name) {
 }
 
 int32_t salus_rt_metric_hist_observe_ms(const char* name, int64_t value_ms) {
-    if (!name || !*name || value_ms < 0) return SALUS_OBS_ERR_INVALID;
+    if (!name || !*name || std::strlen(name) >= 128 || value_ms < 0) return SALUS_OBS_ERR_INVALID;
     try {
         auto& st = state();
+        {
+            std::lock_guard<std::mutex> lock(st.mu);
+            if (st.hist_names.find(name) == st.hist_names.end()) {
+                if (st.hist_names.size() >= 128) return SALUS_OBS_ERR_FULL;
+                st.hist_names.emplace(name, true);
+            }
+        }
         auto res = st.profiler.record_sample(
             std::string(name),
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::milliseconds(value_ms)),
@@ -599,7 +636,7 @@ int32_t salus_rt_metric_hist_observe_ms(const char* name, int64_t value_ms) {
 }
 
 int64_t salus_rt_metric_hist_count(const char* name) {
-    if (!name || !*name) return static_cast<int64_t>(SALUS_OBS_ERR_INVALID);
+    if (!name || !*name) return 0;
     try {
         auto& st = state();
         auto res = st.profiler.get_metrics(std::string(name));
@@ -611,7 +648,7 @@ int64_t salus_rt_metric_hist_count(const char* name) {
 }
 
 int64_t salus_rt_metric_hist_max_ms(const char* name) {
-    if (!name || !*name) return static_cast<int64_t>(SALUS_OBS_ERR_INVALID);
+    if (!name || !*name) return 0;
     try {
         auto& st = state();
         auto res = st.profiler.get_metrics(std::string(name));

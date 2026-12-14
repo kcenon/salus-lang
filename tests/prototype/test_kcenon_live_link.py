@@ -289,6 +289,9 @@ export fn main() -> i32 {
     if opslog::counter_get("") != 0 {
         return 38;
     }
+    if opslog::hist_count("") != 0 || opslog::hist_max_ms("") != 0 {
+        return 42;
+    }
 
     if opslog::hist_observe_ms("dicom_store_ms", 12) != 0 {
         return 22;
@@ -334,6 +337,12 @@ export fn main() -> i32 {
     if audit::verify_chain(t_path) == 0 { return 40; }
     let _ = fs::write_text(t_path, f"1 junk{text::slice(raw_audit, 1, text::byte_len(raw_audit))}");
     if audit::verify_chain(t_path) == 0 { return 41; }
+    // N7-L2: directory path must fail verify_chain; embedded NUL must fail both verify_chain and open
+    if audit::verify_chain(fs::dirname(audit_path)) == 0 { return 43; }
+    let n_path: str = f"{audit_path}.nul";
+    let _ = fs::write_text(n_path, f"{text::trim(raw_audit)}\\u{0000}junk\\n");
+    if audit::verify_chain(n_path) == 0 { return 44; }
+    if audit::open(n_path) > 0 { return 45; }
     io::println("SALUS_TEST_OK");
     return 0;
 }
@@ -642,7 +651,7 @@ export fn main() -> i32 {
         return 26;
     }
     if stop_rc != 0 {
-        return 27;
+        return 28;
     }
     // L-b generational ABA check for DIMSE SCP server registry
     let srv2: i32 = dicom::echo_scp_start("SALUS_SCP", 11183);

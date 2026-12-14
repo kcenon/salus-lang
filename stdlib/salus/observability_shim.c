@@ -73,9 +73,11 @@ static int read_audit_line(FILE* fp, char* buf, size_t cap, int* had_nul, int* i
             buf[len] = '\0';
             return 1;
         }
-        if (len + 1 < cap) {
-            buf[len++] = (char)ch;
+        if (len + 1 >= cap) {
+            *had_nul = 1;
+            return 1;
         }
+        buf[len++] = (char)ch;
     }
     if (ferror(fp)) {
         *io_err = 1;
@@ -259,7 +261,8 @@ int32_t salus_rt_audit_open(const char* path) {
                     if (*p == '|') { *p = '\0'; fields[count++] = p + 1; }
                     ++p;
                 }
-                if (count != 7) {
+                if (count != 7 ||
+                    strlen(fields[2]) > 256 || strlen(fields[3]) > 256 || strlen(fields[4]) > 1024) {
                     fclose(fp);
                     pthread_mutex_unlock(&g_obs_mu);
                     return SALUS_OBS_ERR_TAMPERED;
@@ -392,7 +395,8 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
             }
             ++p;
         }
-        if (count != 7) {
+        if (count != 7 ||
+            strlen(fields[2]) > 256 || strlen(fields[3]) > 256 || strlen(fields[4]) > 1024) {
             fclose(fp);
             return SALUS_OBS_ERR_TAMPERED;
         }

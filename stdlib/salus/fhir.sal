@@ -208,7 +208,7 @@ export fn build_bundle_json(bundle_type: str, entries: &Vec<str>) -> Result<str,
     }
     let rt = json::kv_str("resourceType", "Bundle");
     let bt = json::kv_str("type", bundle_type);
-    var body = "";
+    var parts: Vec<str> = Vec::<str>::new();
     var i: i32 = 0;
     let n = entries.len();
     while i < n {
@@ -217,12 +217,10 @@ export fn build_bundle_json(bundle_type: str, entries: &Vec<str>) -> Result<str,
             return Err(FhirError { code: "E_FHIR_ENTRY", detail: "Bundle entry must be a valid JSON object" });
         }
         let _ = parse_resource_type(res)?;
-        if i > 0 {
-            body = f"{body},";
-        }
-        body = f"{body}{{\"resource\":{res}}}";
+        parts.push(f"{{\"resource\":{res}}}");
         i += 1;
     }
+    let body = strings::join(&parts, ",");
     return Ok(f"{{{rt},{bt},\"entry\":[{body}]}}");
 }
 
