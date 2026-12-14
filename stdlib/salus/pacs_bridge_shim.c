@@ -32,7 +32,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define MAX_DATASETS 32
+#define MAX_DATASETS SALUS_PACS_MAX_DATASETS
 #define MAX_TAGS_PER_DS 4096
 #define MAX_TAG_VAL_BYTES (1024u * 1024u)
 

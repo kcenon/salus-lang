@@ -18,6 +18,9 @@ enum salus_db_status {
     SALUS_DB_ERR_NUL = -7
 };
 
+/* Cross-backend contract limit enforced identically by standalone C99 and kcenon::database. */
+#define SALUS_DB_MAX_HANDLES 64
+
 /* GatewayJournal entry states. */
 enum salus_journal_state {
     SALUS_JOURNAL_MISSING = 0,

@@ -20,7 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define SALUS_MAX_DB_HANDLES 32
+#define SALUS_MAX_DB_HANDLES SALUS_DB_MAX_HANDLES
 
 typedef struct {
     sqlite3* db;

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -175,6 +179,8 @@ export fn main() -> i32 {
     if db::journal_pending_count(h) != 1 { return 25; }
     if db::journal_done_count(h) != 1 { return 26; }
     if db::journal_mark_done(h, "job-missing") != -5 { return 27; }
+    if db::journal_state(h, "job-bogus-state") != 0 { return 29; }
+    if db::rollback(h) != -4 { return 30; }
     if db::close(h) != 0 { return 28; }
     io::println("READER_OK");
     return 0;
@@ -215,8 +221,220 @@ export fn main() -> i32 {
 
             w_res = subprocess.run([str(w_bin), str(db_path)], capture_output=True, text=True, check=True)
             self.assertIn("WRITER_OK", w_res.stdout)
+            # Inject an out-of-range workflow_journal.state (99) and verify WAL mode on disk.
+            conn = sqlite3.connect(str(db_path))
+            try:
+                mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+                self.assertEqual(str(mode).lower(), "wal")
+                conn.execute(
+                    "INSERT INTO workflow_journal (idempotency_key, payload, state, ts) VALUES (?, ?, ?, ?);",
+                    ("job-bogus-state", "x", 99, 1700000004),
+                )
+                conn.commit()
+            finally:
+                conn.close()
             r_res = subprocess.run([str(r_bin), str(db_path)], capture_output=True, text=True, check=True)
             self.assertIn("READER_OK", r_res.stdout)
+            if os.name == "posix":
+                self.assertEqual(db_path.stat().st_mode & 0o777, 0o600)
+
+    def test_tls_listen_and_slow_drip_deadline_parity(self) -> None:
+        """N11-L1 + N11-L3: slow-drip mid-record TLS deadline & tls_listen parity across standalone and kcenon."""
+        if not SALUS.is_file():
+            self.skipTest(f"salus binary not built at {SALUS}")
+        if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1":
+            self.skipTest("SALUS_TEST_KCENON_LIVE != 1")
+
+        spec = importlib.util.spec_from_file_location(
+            "salus_tls_test_helpers",
+            str(ROOT / "tests/prototype/test_rt_tls_http_abi.py"),
+        )
+        assert spec and spec.loader
+        helpers = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helpers)
+        cc = helpers.find_cc()
+        ssl_flags = helpers.find_openssl_flags()
+        if not cc or not ssl_flags:
+            self.skipTest("OpenSSL 3 development headers or C compiler not found")
+        cflags, ldflags = ssl_flags
+
+        drip_server_c = r"""
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <openssl/ssl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int main(int argc, char** argv) {
+    if (argc < 5) return 2;
+    signal(SIGPIPE, SIG_IGN);
+    SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
+    if (!ctx) return 3;
+    SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+    if (SSL_CTX_use_certificate_chain_file(ctx, argv[1]) != 1 ||
+        SSL_CTX_use_PrivateKey_file(ctx, argv[2], SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_load_verify_locations(ctx, argv[3], NULL) != 1) return 4;
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (lfd < 0) return 5;
+    int yes = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(lfd, (struct sockaddr*)&addr, sizeof(addr)) != 0 || listen(lfd, 8) != 0) return 6;
+    socklen_t alen = sizeof(addr);
+    if (getsockname(lfd, (struct sockaddr*)&addr, &alen) != 0) return 7;
+    FILE* pf = fopen(argv[4], "w");
+    if (!pf) return 8;
+    fprintf(pf, "%d\n", (int)ntohs(addr.sin_port));
+    fclose(pf);
+
+    for (int c = 0; c < 2; ++c) {
+        int cfd = accept(lfd, NULL, NULL);
+        if (cfd < 0) return 9 + c;
+        SSL* ssl = SSL_new(ctx);
+        SSL_set_fd(ssl, cfd);
+        if (SSL_accept(ssl) == 1) {
+            const unsigned char hdr[5] = {0x17, 0x03, 0x03, 0x02, 0x00};
+            if (send(cfd, hdr, sizeof(hdr), 0) == (ssize_t)sizeof(hdr)) {
+                const unsigned char b = 0xAA;
+                for (int i = 0; i < 35; ++i) {
+                    usleep(35000);
+                    if (send(cfd, &b, 1, 0) <= 0) break;
+                }
+            }
+        }
+        SSL_free(ssl);
+        close(cfd);
+    }
+    close(lfd);
+    SSL_CTX_free(ctx);
+    return 0;
+}
+"""
+        client_sal = r"""module tls.parity.drip;
+import salus.tls;
+import salus.env;
+
+export fn main() -> i32 {
+    let port: i32 = text::parse_i32(env::arg(0));
+    let ca: str = env::arg(1);
+    let cert: str = env::arg(2);
+    let key: str = env::arg(3);
+    let srv_cert: str = env::arg(4);
+    let srv_key: str = env::arg(5);
+    let check_ipv6: i32 = text::parse_i32(env::arg(6));
+
+    let st: i32 = tls::connect("127.0.0.1", port, ca, cert, key, tls::profile_tls13(), 5000);
+    if st < 1 { return 10; }
+    let chunk: str = tls::read_str(st, 4096, 180);
+    let _c: i32 = tls::close(st);
+    if text::byte_len(chunk) != 0 { return 11; }
+
+    let l1: i32 = tls::listen("127.0.0.1", 0, srv_cert, srv_key, "", tls::profile_tls13());
+    if l1 < 1 { return 12; }
+    let lport: i32 = tls::listener_port(l1);
+    let dup: i32 = tls::listen("127.0.0.1", lport, srv_cert, srv_key, "", tls::profile_tls13());
+    let _c1: i32 = tls::close(l1);
+    if dup != -3 { return 13; }
+
+    if check_ipv6 == 1 {
+        let l6: i32 = tls::listen("::1", 0, srv_cert, srv_key, "", tls::profile_tls13());
+        if l6 < 1 { return 14; }
+        let p6: i32 = tls::listener_port(l6);
+        let _c6: i32 = tls::close(l6);
+        if p6 < 1 { return 15; }
+    }
+
+    io::println("TLS_PARITY_OK");
+    return 0;
+}
+"""
+        has_ipv6 = False
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s6:
+                s6.bind(("::1", 0))
+                has_ipv6 = True
+        except OSError:
+            has_ipv6 = False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            certs = helpers.generate_mtls_certs(tdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            srv_c = tdir / "drip_srv.c"
+            srv_bin = tdir / "drip_srv"
+            srv_c.write_text(drip_server_c, encoding="utf-8")
+            subprocess.run(
+                [cc, "-O2", *cflags, str(srv_c), "-o", str(srv_bin), *ldflags],
+                check=True, capture_output=True, text=True,
+            )
+
+            cli_sal = tdir / "cli.sal"
+            cli_c99 = tdir / "cli_c99"
+            cli_kc = tdir / "cli_kc"
+            cli_sal.write_text(client_sal, encoding="utf-8")
+
+            shim_obj = tdir / "tls_http_shim.o"
+            subprocess.run(
+                [cc, "-std=c99", "-O2", "-I", str(ROOT / "runtime/abi"), *cflags,
+                 "-c", str(ROOT / "stdlib/salus/tls_http_shim.c"), "-o", str(shim_obj)],
+                check=True, capture_output=True, text=True,
+            )
+            cmd_c99 = [str(SALUS), "build", "-o", str(cli_c99), "--link-arg", str(shim_obj)]
+            for flag in ldflags:
+                cmd_c99.extend(["--link-arg", flag])
+            cmd_c99.append(str(cli_sal))
+            subprocess.run(cmd_c99, check=True, capture_output=True, text=True)
+
+            deps = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "tools/kcenon_deps.py"),
+                 "--build", "--cached", "--adapter", "network", "--emit-link-args"],
+                capture_output=True, text=True, check=True,
+            )
+            kc_flags = [ln.strip() for ln in deps.stdout.splitlines() if ln.strip()]
+            cmd_kc = [str(SALUS), "build", "-o", str(cli_kc)]
+            for flag in kc_flags:
+                cmd_kc.extend(["--link-arg", flag])
+            cmd_kc.append(str(cli_sal))
+            subprocess.run(cmd_kc, check=True, capture_output=True, text=True)
+
+            port_file = tdir / "port.txt"
+            srv = subprocess.Popen(
+                [str(srv_bin), certs["server_cert"], certs["server_key"], certs["ca"], str(port_file)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                deadline = time.time() + 5.0
+                while not port_file.is_file() and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(port_file.is_file())
+                port = port_file.read_text(encoding="utf-8").strip()
+                args = [port, certs["ca"], certs["client_cert"], certs["client_key"],
+                        certs["server_cert"], certs["server_key"], "1" if has_ipv6 else "0"]
+
+                for label, exe in (("standalone", cli_c99), ("kcenon", cli_kc)):
+                    t0 = time.monotonic()
+                    res = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=15)
+                    elapsed = time.monotonic() - t0
+                    self.assertEqual(res.returncode, 0, f"{label} failed rc={res.returncode}: {res.stderr}")
+                    self.assertIn("TLS_PARITY_OK", res.stdout)
+                    self.assertLess(
+                        elapsed, 0.85,
+                        f"{label} mid-record slow drip stretched past deadline: {elapsed:.3f}s",
+                    )
+            finally:
+                srv.communicate(timeout=5)
+                self.assertEqual(srv.returncode, 0)
 
 
 if __name__ == "__main__":

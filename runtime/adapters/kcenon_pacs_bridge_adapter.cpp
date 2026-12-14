@@ -206,7 +206,7 @@ bool is_yes_ci(std::string_view raw) {
            (t[2] == 'S' || t[2] == 's');
 }
 
-constexpr std::size_t kMaxDatasets = 128;
+constexpr std::size_t kMaxDatasets = SALUS_PACS_MAX_DATASETS;
 constexpr std::size_t kMaxServers = 16;
 
 struct ServerRegistry {

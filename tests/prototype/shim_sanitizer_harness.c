@@ -415,6 +415,17 @@ static int test_sqlite(const char* dir) {
         struct stat dst;
         CHECK(stat(db_path, &dst) == 0);
         CHECK((dst.st_mode & 0777) == 0600);
+        char wal_path[528];
+        char shm_path[528];
+        snprintf(wal_path, sizeof(wal_path), "%s-wal", db_path);
+        snprintf(shm_path, sizeof(shm_path), "%s-shm", db_path);
+        struct stat wst;
+        CHECK(stat(wal_path, &wst) == 0);
+        CHECK((wst.st_mode & 0777) == 0600);
+        struct stat sst;
+        if (stat(shm_path, &sst) == 0) {
+            CHECK((sst.st_mode & 0777) == 0600);
+        }
     }
     CHECK(salus_sqlite_close(h1) == 0);
 

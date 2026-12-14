@@ -18,6 +18,9 @@ enum salus_bytes_status {
     SALUS_BYTES_ERR_NOT_FOUND = -6
 };
 
+/* Cross-backend contract limit enforced identically by standalone C99 and kcenon::container. */
+#define SALUS_BYTES_MAX_HANDLES 256
+
 /* DICOM Upper Layer PDU types (PS3.8 Section 9.3). */
 enum salus_dicom_pdu_type {
     SALUS_PDU_A_ASSOCIATE_RQ = 0x01,

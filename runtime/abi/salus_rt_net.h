@@ -35,7 +35,9 @@ enum salus_tls_profile {
 /* Returns active network backend name ("standalone-openssl" or "kcenon::network"). */
 const char* salus_rt_net_backend_name(void);
 
-/* TLS 1.3 / mTLS listener & stream C ABI (enforces CL-09 mandatory timeouts). */
+/* TLS 1.3 / mTLS listener & stream C ABI (enforces CL-09 monotonic total deadlines).
+ * salus_rt_tls_listen resolves host via getaddrinfo (IPv4/IPv6/hostname) and returns
+ * SALUS_NET_ERR_CONNECT (-3) on resolve/socket/bind/listen failure. */
 int32_t salus_rt_tls_listen(
     const char* host,
     int32_t port,
@@ -56,6 +58,8 @@ int32_t salus_rt_tls_connect(
     int32_t tls_profile,
     int32_t timeout_ms);
 
+/* Writes up to SALUS_NET_MAX_IO_BYTES within a single monotonic timeout_ms deadline.
+ * Returns bytes written (>= 0) or a negative salus_net_status error code. */
 int32_t salus_rt_tls_write_str(int32_t stream_handle, const char* data, int32_t timeout_ms);
 /* Reads up to max_bytes (1..SALUS_NET_MAX_IO_BYTES) of valid UTF-8 without NUL, buffering
  * 0..3 incomplete trailing UTF-8 bytes per stream across record boundaries, timeouts, and
