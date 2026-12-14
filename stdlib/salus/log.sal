@@ -60,3 +60,47 @@ export fn hist_max_ms(name: str) -> i64 {
     #[safety("salus_rt_metric_hist_max_ms reads max latency for named histogram")]
     unsafe { salus_rt_metric_hist_max_ms(name) }
 }
+
+fn has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+export struct LogError {
+    export code: i32;
+    export op: str;
+}
+
+/// RAII-managed operational log handle that automatically closes on drop.
+export struct OpLog {
+    handle: i32;
+
+    ~OpLog() {
+        if self.handle > 0 {
+            let _ = close(self.handle);
+        }
+    }
+
+    export fn raw_handle(&self) -> i32 { self.handle }
+
+    export fn write(&mut self, level: i32, component: str, message: str) -> Result<i32, LogError> {
+        if has_nul(component) || has_nul(message) {
+            return Err(LogError { code: -2, op: "write_nul" });
+        }
+        let rc = write(self.handle, level, component, message);
+        if rc != 0 { return Err(LogError { code: rc, op: "write" }); }
+        return Ok(0);
+    }
+}
+
+export fn open_raii(path: str) -> Result<OpLog, LogError> {
+    if has_nul(path) { return Err(LogError { code: -2, op: "open_nul" }); }
+    let h = open(path);
+    if h <= 0 { return Err(LogError { code: h, op: "open" }); }
+    return Ok(OpLog { handle: h });
+}
