@@ -1681,6 +1681,130 @@ private:
             input.push_back(receiver);
             co_return co_await call(meta.closure->body, std::move(input), e.pos);
         }
+        if (meta.method == Method::OptionIsSome || meta.method == Method::ResultIsOk) {
+            Value out;
+            out.boolean = receiver.object->slots.front().integer == 0;
+            co_return out;
+        }
+        if (meta.method == Method::OptionIsNone || meta.method == Method::ResultIsErr) {
+            Value out;
+            out.boolean = receiver.object->slots.front().integer != 0;
+            co_return out;
+        }
+        if (meta.method == Method::OptionUnwrapOr || meta.method == Method::ResultUnwrapOr) {
+            Value fallback = co_await eval(e.args[1], env);
+            if (receiver.object->slots.front().integer == 0)
+                co_return take_first_payload(receiver);
+            co_return fallback;
+        }
+        if (meta.method == Method::OptionAndThen) {
+            if (receiver.object->slots.front().integer != 0) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures)
+                input.push_back(env.find(capture.name)->value);
+            input.push_back(take_first_payload(receiver));
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
+        if (meta.method == Method::ResultAndThen) {
+            if (receiver.object->slots.front().integer != 0) {
+                Value err_tag;
+                err_tag.integer = 1;
+                co_return own(meta.type.structure, {err_tag, take_first_payload(receiver)});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures)
+                input.push_back(env.find(capture.name)->value);
+            input.push_back(take_first_payload(receiver));
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
+        if (meta.method == Method::ResultMapErr) {
+            if (receiver.object->slots.front().integer == 0) {
+                Value ok_tag;
+                ok_tag.integer = 0;
+                if (receiver.object->slots.size() < 2)
+                    co_return own(meta.type.structure, {ok_tag});
+                co_return own(meta.type.structure, {ok_tag, take_first_payload(receiver)});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures)
+                input.push_back(env.find(capture.name)->value);
+            input.push_back(take_first_payload(receiver));
+            Value mapped = co_await call(meta.closure->body, std::move(input), e.pos);
+            Value err_tag;
+            err_tag.integer = 1;
+            co_return own(meta.type.structure, {err_tag, std::move(mapped)});
+        }
+        if (meta.method == Method::VecIsEmpty) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            Value out;
+            out.boolean = object.slots.empty();
+            co_return out;
+        }
+        if (meta.method == Method::VecPop) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            if (object.slots.empty()) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            Value removed = std::move(object.slots.back());
+            object.slots.pop_back();
+            Value some_tag;
+            some_tag.integer = 0;
+            co_return own(meta.type.structure, {some_tag, std::move(removed)});
+        }
+        if (meta.method == Method::VecClear) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            while (!object.slots.empty()) {
+                Value removed = std::move(object.slots.back());
+                object.slots.pop_back();
+                if (removed.object) release(Owned{removed.object, object.children});
+            }
+            co_return Value{};
+        }
+        if (meta.method == Method::VecFold) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            Value acc = co_await eval(e.args[1], env);
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 2);
+                for (const auto& capture : meta.closure->captures)
+                    input.push_back(env.find(capture.name)->value);
+                input.push_back(std::move(acc));
+                input.push_back(object.slots[i]);
+                acc = co_await call(meta.closure->body, std::move(input), e.pos);
+            }
+            co_return acc;
+        }
+        if (meta.method == Method::VecAny || meta.method == Method::VecAll) {
+            const bool is_any = meta.method == Method::VecAny;
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            Value out;
+            out.boolean = !is_any;
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 1);
+                for (const auto& capture : meta.closure->captures)
+                    input.push_back(env.find(capture.name)->value);
+                input.push_back(object.slots[i]);
+                const Value matched = co_await call(meta.closure->body, std::move(input), e.pos);
+                if (is_any && matched.boolean) { out.boolean = true; break; }
+                if (!is_any && !matched.boolean) { out.boolean = false; break; }
+            }
+            co_return out;
+        }
         if (meta.method == Method::OptionMap) {
             const auto tag = receiver.object->slots.front().integer;
             if (tag != 0) {
@@ -1868,7 +1992,13 @@ private:
         case Method::None: case Method::ArcClone:
             break;
         case Method::Spawn: case Method::SpawnJob: case Method::VecRetain: case Method::PhiMap:
-        case Method::OptionMap: case Method::ResultMap: case Method::VecMap: case Method::VecFilter:
+        case Method::OptionMap: case Method::OptionIsSome: case Method::OptionIsNone:
+        case Method::OptionUnwrapOr: case Method::OptionAndThen:
+        case Method::ResultMap: case Method::ResultIsOk: case Method::ResultIsErr:
+        case Method::ResultUnwrapOr: case Method::ResultAndThen: case Method::ResultMapErr:
+        case Method::VecMap: case Method::VecFilter: case Method::VecIsEmpty:
+        case Method::VecPop: case Method::VecClear: case Method::VecFold:
+        case Method::VecAny: case Method::VecAll:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
         }
@@ -2000,9 +2130,24 @@ private:
             case Method::VecRetain:
             case Method::PhiMap:
             case Method::OptionMap:
+            case Method::OptionIsSome:
+            case Method::OptionIsNone:
+            case Method::OptionUnwrapOr:
+            case Method::OptionAndThen:
             case Method::ResultMap:
+            case Method::ResultIsOk:
+            case Method::ResultIsErr:
+            case Method::ResultUnwrapOr:
+            case Method::ResultAndThen:
+            case Method::ResultMapErr:
             case Method::VecMap:
             case Method::VecFilter:
+            case Method::VecIsEmpty:
+            case Method::VecPop:
+            case Method::VecClear:
+            case Method::VecFold:
+            case Method::VecAny:
+            case Method::VecAll:
                 return false;
             default:
                 break;

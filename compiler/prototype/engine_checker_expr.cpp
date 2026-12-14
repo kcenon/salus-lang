@@ -1455,7 +1455,7 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
     const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
     if (!binding && root.kind == Expr::Kind::Name && named_constant(root))
         fail(root.pos, "E_TYPE", "cannot assign to constant `" + root.text + "`");
-    if (shared_structure_place(target, scope) && !(field && binding && binding->exclusive_structure))
+    if (shared_structure_place(target, scope) && !((field || indexed) && binding && binding->exclusive_structure))
         fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
     // 가변 참조를 통한 대입은 아직 범위 밖이다. `*`는 대여한 패턴의 스칼라를 읽기만 한다.
     if (target.kind == Expr::Kind::Unary && target.text == "*")
@@ -1465,12 +1465,12 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
         fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
     if (!field && !indexed && binding && binding->closure_capture)
         fail(target.pos, "E_TYPE", "reassignment of a captured binding is not supported");
-    if (field && !(binding && (binding->exclusive_structure ||
-                             (binding->closure_capture && binding->is_mutable))))
-        fail(target.pos, "E_TYPE", "field assignment requires a field of the &mut self receiver");
+    if (field && !(binding && (binding->exclusive_structure || binding->is_mutable)))
+        fail(target.pos, "E_TYPE", "field assignment requires a mutable `var` binding or `&mut` receiver");
     if (indexed) {
         const Expr& seq_expr = target.args.front();
-        const Type seq_type = check_expr(seq_expr, scope);
+        const Type seq_type = seq_expr.kind == Expr::Kind::Name && shared_structure_place(seq_expr, scope)
+            ? check_name(seq_expr, scope, true) : check_expr(seq_expr, scope);
         if (!(seq_type.kind == Kind::Struct && seq_type.structure && seq_type.structure->vector_element))
             fail(target.pos, "E_TYPE", "indexed assignment requires a mutable Vec<T>");
         if (!binding || (!binding->is_mutable && !binding->exclusive_structure))

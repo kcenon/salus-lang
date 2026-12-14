@@ -1101,7 +1101,8 @@ private:
 
     const ClosureInfo& check_closure(const Expr& e, const Scope& outer,
                                      const Type* retain_element = nullptr,
-                                     const Type* phi_map_input = nullptr, bool phi_pure = true);
+                                     const Type* phi_map_input = nullptr, bool phi_pure = true,
+                                     const Type* second_input = nullptr);
 
     Type record_closure(const Expr& e, const ClosureInfo& closure) {
         ExprInfo info;

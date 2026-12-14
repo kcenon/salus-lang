@@ -1173,7 +1173,9 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
     if (receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite"))
         return check_float_method(e, scope, receiver);
     if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
-        (name == "len" || name == "push" || name == "remove" || name == "retain" || name == "map" || name == "filter"))
+        (name == "len" || name == "is_empty" || name == "push" || name == "pop" || name == "clear" ||
+         name == "remove" || name == "retain" || name == "map" || name == "filter" ||
+         name == "fold" || name == "any" || name == "all"))
         return check_vector_method(e, scope, receiver);
     if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
         return check_channel_method(e, scope);
@@ -1244,6 +1246,118 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             const auto* fn = module_callee(e, name, nullptr);
             return check_user_call(e, *fn, "." + name, scope, nullptr, &receiver);
         }
+    }
+    if (is_option(receiver) && (name == "is_some" || name == "is_none")) {
+        require_arity(e, "." + name, 0, e.args.size() - 1);
+        ExprInfo info;
+        info.method = name == "is_some" ? Method::OptionIsSome : Method::OptionIsNone;
+        info.type = simple_type(Kind::Bool);
+        return record(e, std::move(info));
+    }
+    if (is_option(receiver) && name == "unwrap_or") {
+        require_arity(e, ".unwrap_or", 1, e.args.size() - 1);
+        const Type& inner = receiver.structure->variants.front().fields.front();
+        const Type fallback = check_expected(e.args[1], scope, inner);
+        require_signature_type(inner, fallback, e.args[1].pos, "Option.unwrap_or fallback");
+        ExprInfo info;
+        info.method = Method::OptionUnwrapOr;
+        info.type = inner;
+        return record(e, std::move(info));
+    }
+    if (is_option(receiver) && name == "and_then") {
+        require_arity(e, ".and_then", 1, e.args.size() - 1);
+        const auto& argument = e.args[1];
+        if ((argument.kind != Expr::Kind::Closure && argument.kind != Expr::Kind::MoveClosure) ||
+            argument.closure_async || argument.params.size() != 1)
+            fail(argument.pos, "E_TYPE", "Option.and_then requires a synchronous closure with one parameter");
+        const Type& inner = receiver.structure->variants.front().fields.front();
+        const ClosureInfo& mapper = check_closure(argument, scope, nullptr, &inner, false);
+        const Type& out_type = analysis_.signatures.at(&mapper.body).result;
+        if (!is_option(out_type))
+            fail(argument.pos, "E_TYPE", "Option.and_then closure must return an Option, got " + type_text(out_type));
+        ExprInfo closure_info;
+        closure_info.type = simple_type(Kind::Closure);
+        closure_info.type.closure = &mapper;
+        closure_info.closure = &mapper;
+        record(argument, std::move(closure_info));
+        note_call(mapper.body, e.pos);
+        ExprInfo info;
+        info.method = Method::OptionAndThen;
+        info.closure = &mapper;
+        info.type = out_type;
+        return record(e, std::move(info));
+    }
+    if (is_checked_result(receiver) && (name == "is_ok" || name == "is_err")) {
+        require_arity(e, "." + name, 0, e.args.size() - 1);
+        ExprInfo info;
+        info.method = name == "is_ok" ? Method::ResultIsOk : Method::ResultIsErr;
+        info.type = simple_type(Kind::Bool);
+        return record(e, std::move(info));
+    }
+    if (is_checked_result(receiver) && name == "unwrap_or") {
+        require_arity(e, ".unwrap_or", 1, e.args.size() - 1);
+        if (receiver.structure->variants.front().fields.empty())
+            fail(e.pos, "E_TYPE", "Result<void, E>.unwrap_or is not supported");
+        const Type& inner = receiver.structure->variants.front().fields.front();
+        const Type fallback = check_expected(e.args[1], scope, inner);
+        require_signature_type(inner, fallback, e.args[1].pos, "Result.unwrap_or fallback");
+        ExprInfo info;
+        info.method = Method::ResultUnwrapOr;
+        info.type = inner;
+        return record(e, std::move(info));
+    }
+    if (is_checked_result(receiver) && name == "and_then") {
+        require_arity(e, ".and_then", 1, e.args.size() - 1);
+        const auto& argument = e.args[1];
+        if ((argument.kind != Expr::Kind::Closure && argument.kind != Expr::Kind::MoveClosure) ||
+            argument.closure_async || argument.params.size() != 1)
+            fail(argument.pos, "E_TYPE", "Result.and_then requires a synchronous closure with one parameter");
+        if (receiver.structure->variants.front().fields.empty())
+            fail(e.pos, "E_TYPE", "Result<void, E>.and_then is not supported; use match instead");
+        const Type& inner = receiver.structure->variants.front().fields.front();
+        const Type& err_type = receiver.structure->variants.at(1).fields.front();
+        const ClosureInfo& mapper = check_closure(argument, scope, nullptr, &inner, false);
+        const Type& out_type = analysis_.signatures.at(&mapper.body).result;
+        if (!is_checked_result(out_type))
+            fail(argument.pos, "E_TYPE", "Result.and_then closure must return a Result, got " + type_text(out_type));
+        require_signature_type(err_type, result_error_type(*out_type.structure), argument.pos,
+                               "Result.and_then error type");
+        ExprInfo closure_info;
+        closure_info.type = simple_type(Kind::Closure);
+        closure_info.type.closure = &mapper;
+        closure_info.closure = &mapper;
+        record(argument, std::move(closure_info));
+        note_call(mapper.body, e.pos);
+        ExprInfo info;
+        info.method = Method::ResultAndThen;
+        info.closure = &mapper;
+        info.type = out_type;
+        return record(e, std::move(info));
+    }
+    if (is_checked_result(receiver) && name == "map_err") {
+        require_arity(e, ".map_err", 1, e.args.size() - 1);
+        const auto& argument = e.args[1];
+        if ((argument.kind != Expr::Kind::Closure && argument.kind != Expr::Kind::MoveClosure) ||
+            argument.closure_async || argument.params.size() != 1)
+            fail(argument.pos, "E_TYPE", "Result.map_err requires a synchronous closure with one parameter");
+        const Type ok_type = receiver.structure->variants.front().fields.empty()
+            ? void_type() : receiver.structure->variants.front().fields.front();
+        const Type& err_type = receiver.structure->variants.at(1).fields.front();
+        const ClosureInfo& mapper = check_closure(argument, scope, nullptr, &err_type, false);
+        const Type& out_err = analysis_.signatures.at(&mapper.body).result;
+        if (out_err.kind == Kind::Void || out_err.kind == Kind::Never)
+            fail(argument.pos, "E_TYPE", "Result.map_err closure must return a value");
+        ExprInfo closure_info;
+        closure_info.type = simple_type(Kind::Closure);
+        closure_info.type.closure = &mapper;
+        closure_info.closure = &mapper;
+        record(argument, std::move(closure_info));
+        note_call(mapper.body, e.pos);
+        ExprInfo info;
+        info.method = Method::ResultMapErr;
+        info.closure = &mapper;
+        info.type = struct_type(*explicit_result(ok_type, out_err, e.pos));
+        return record(e, std::move(info));
     }
     if (is_option(receiver) && name == "map") {
         require_arity(e, ".map", 1, e.args.size() - 1);
@@ -1397,6 +1511,61 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
         info.type = simple_type(Kind::Int32);
         return record(e, std::move(info));
     }
+    if (e.text == "is_empty") {
+        require_arity(e, ".is_empty", 0, e.args.size() - 1);
+        info.method = Method::VecIsEmpty;
+        info.type = simple_type(Kind::Bool);
+        return record(e, std::move(info));
+    }
+    if (e.text == "any" || e.text == "all") {
+        require_arity(e, "." + e.text, 1, e.args.size() - 1);
+        const Type& element = *vector.structure->vector_element;
+        if (is_owned(element))
+            fail(e.pos, "E_MOVE", "Vec." + e.text + " currently requires a Copy element type");
+        const auto& argument = e.args[1];
+        if ((argument.kind != Expr::Kind::Closure && argument.kind != Expr::Kind::MoveClosure) ||
+            argument.closure_async || argument.params.size() != 1)
+            fail(argument.pos, "E_TYPE", "Vec." + e.text + " requires a synchronous closure with one parameter");
+        const ClosureInfo& cb = check_closure(argument, scope, &element);
+        ExprInfo closure_info;
+        closure_info.type = simple_type(Kind::Closure);
+        closure_info.type.closure = &cb;
+        closure_info.closure = &cb;
+        record(argument, std::move(closure_info));
+        note_call(cb.body, e.pos);
+        info.method = e.text == "any" ? Method::VecAny : Method::VecAll;
+        info.closure = &cb;
+        info.type = simple_type(Kind::Bool);
+        return record(e, std::move(info));
+    }
+    if (e.text == "fold") {
+        require_arity(e, ".fold", 2, e.args.size() - 1);
+        const Type& element = *vector.structure->vector_element;
+        if (is_owned(element))
+            fail(e.pos, "E_MOVE", "Vec.fold currently requires a Copy element type");
+        const Type init_type = check_expr(e.args[1], scope, element.kind == Kind::Int32);
+        if (init_type.kind == Kind::Void || init_type.kind == Kind::Never)
+            fail(e.args[1].pos, "E_TYPE", "Vec.fold initial accumulator must be a value");
+        if (is_owned(init_type))
+            fail(e.args[1].pos, "E_MOVE", "Vec.fold accumulator currently requires a Copy type");
+        const auto& argument = e.args[2];
+        if ((argument.kind != Expr::Kind::Closure && argument.kind != Expr::Kind::MoveClosure) ||
+            argument.closure_async || argument.params.size() != 2)
+            fail(argument.pos, "E_TYPE", "Vec.fold requires a synchronous closure with two parameters (acc, elem)");
+        const ClosureInfo& cb = check_closure(argument, scope, nullptr, &init_type, false, &element);
+        const Type& out_type = analysis_.signatures.at(&cb.body).result;
+        require_signature_type(init_type, out_type, argument.pos, "Vec.fold accumulator");
+        ExprInfo closure_info;
+        closure_info.type = simple_type(Kind::Closure);
+        closure_info.type.closure = &cb;
+        closure_info.closure = &cb;
+        record(argument, std::move(closure_info));
+        note_call(cb.body, e.pos);
+        info.method = Method::VecFold;
+        info.closure = &cb;
+        info.type = init_type;
+        return record(e, std::move(info));
+    }
     if (e.text == "map" || e.text == "filter") {
         const bool is_filter = e.text == "filter";
         require_arity(e, "." + e.text, 1, e.args.size() - 1);
@@ -1429,7 +1598,9 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
         return record(e, std::move(info));
     }
     const bool remove = e.text == "remove";
-    require_arity(e, "." + e.text, 1, e.args.size() - 1);
+    const bool pop = e.text == "pop";
+    const bool clear = e.text == "clear";
+    require_arity(e, "." + e.text, (pop || clear) ? 0 : 1, e.args.size() - 1);
     const Expr& target = e.args.front();
     const Expr& root = field_root(target);
     const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
@@ -1443,16 +1614,31 @@ Type Checker::check_vector_method(const Expr& e, const Scope& scope, const Type&
     if (binding && binding->shared_structure && !binding->exclusive_structure) {
         if (e.text == "retain")
             fail(target.pos, "E_BORROW", "cannot retain Vec elements through a shared structure reference");
-        fail(target.pos, "E_BORROW", remove ? "cannot remove from a Vec through a shared structure reference" :
-             "cannot push into a Vec through a shared structure parameter");
+        if (remove)
+            fail(target.pos, "E_BORROW", "cannot remove from a Vec through a shared structure reference");
+        if (e.text == "push")
+            fail(target.pos, "E_BORROW", "cannot push into a Vec through a shared structure parameter");
+        fail(target.pos, "E_BORROW", "cannot mutate a Vec through a shared structure reference");
     }
     if (!binding || !(binding->is_mutable || binding->exclusive_structure))
         fail(target.pos, "E_TYPE", "Vec." + e.text + " requires a named var or a field of a named var");
     if (in_contract_ && predicate_outer_->find(root.text) == binding)
         fail(target.pos, "E_TYPE", "a contract or assert predicate cannot change an enclosing Vec");
     const Type& element = *vector.structure->vector_element;
-    const auto& argument = e.args[1];
     note_drops(element, e.pos);
+    if (pop) {
+        if (!storable_option_payload(element))
+            fail(e.pos, "E_TYPE", "Vec.pop requires an Option-storable element type");
+        info.method = Method::VecPop;
+        info.type = struct_type(option_type(element, e.pos));
+        return record(e, std::move(info));
+    }
+    if (clear) {
+        info.method = Method::VecClear;
+        info.type = void_type();
+        return record(e, std::move(info));
+    }
+    const auto& argument = e.args[1];
     if (e.text == "retain") {
         if (argument.kind != Expr::Kind::Closure || argument.closure_async || argument.params.size() != 1)
             fail(argument.pos, "E_TYPE", "Vec.retain requires a non-capturing closure with one parameter");
