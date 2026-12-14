@@ -469,6 +469,11 @@ int32_t salus_rt_metric_counter_inc(const char* name, int64_t delta) {
     pthread_mutex_lock(&g_obs_mu);
     for (int i = 0; i < MAX_METRICS; ++i) {
         if (g_counters[i].in_use && strcmp(g_counters[i].name, name) == 0) {
+            if ((delta > 0 && g_counters[i].value > INT64_MAX - delta) ||
+                (delta < 0 && g_counters[i].value < INT64_MIN - delta)) {
+                pthread_mutex_unlock(&g_obs_mu);
+                return SALUS_OBS_ERR_INVALID;
+            }
             g_counters[i].value += delta;
             pthread_mutex_unlock(&g_obs_mu);
             return SALUS_OBS_OK;

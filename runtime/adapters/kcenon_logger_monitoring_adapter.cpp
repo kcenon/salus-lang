@@ -505,7 +505,12 @@ int32_t salus_rt_metric_counter_inc(const char* name, int64_t delta) {
     try {
         auto& st = state();
         std::lock_guard<std::mutex> lock(st.mu);
-        st.counters[name] += delta;
+        auto& cur = st.counters[name];
+        if ((delta > 0 && cur > INT64_MAX - delta) ||
+            (delta < 0 && cur < INT64_MIN - delta)) {
+            return SALUS_OBS_ERR_INVALID;
+        }
+        cur += delta;
         return SALUS_OBS_OK;
     } catch (...) {
         return SALUS_OBS_ERR_FULL;

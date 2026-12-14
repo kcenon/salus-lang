@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SALUS = ROOT / "compiler/prototype/build/salus"
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 SHIM_C = ROOT / "stdlib/salus/pacs_bridge_shim.c"
 ABI_DIR = ROOT / "runtime/abi"
 ENGINES = ("ast", "mir", "native")

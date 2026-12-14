@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SALUS = ROOT / "compiler/prototype/build/salus"
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 ENGINES = ("ast", "mir", "native")
 
 
@@ -204,6 +204,9 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 "    io::println(framing::mllp_encode(fb, bad));\n"
                 "    io::println(framing::dicom_pdu_encode(fb, 1, bad));\n"
                 "    let _ = framing::free_buf(fb);\n"
+                "    // N4-M2: counter_inc overflow must return SALUS_OBS_ERR_INVALID (-1) without UB\n"
+                "    io::println(slog::counter_inc(\"ovf_test\", 9223372036854775807));\n"
+                "    io::println(slog::counter_inc(\"ovf_test\", 1));\n"
                 "}\n",
                 encoding="utf-8",
             )
@@ -215,7 +218,7 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(res.stdout, "-2\n-2\n-2\n-2\n-2\n-2\n-2\n-2\n")
+            self.assertEqual(res.stdout, "-2\n-2\n-2\n-2\n-2\n-2\n-2\n-2\n0\n-1\n")
 
 
 if __name__ == "__main__":

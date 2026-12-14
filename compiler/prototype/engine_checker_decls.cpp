@@ -1404,11 +1404,39 @@ void Checker::collect_signatures() {
             }
             for (const auto& f : pat.fields) bind_pattern(f.pattern);
         };
+        std::function<ParamConcept(const Expr&)> infer_concept_expr;
+        infer_concept_expr = [&](const Expr& init) -> ParamConcept {
+            if (init.kind == Expr::Kind::Name) return lookup_concept(init.text);
+            if (init.kind == Expr::Kind::Unary && (init.text == "&" || init.text == "&mut") && !init.args.empty()) {
+                return infer_concept_expr(init.args[0]);
+            }
+            if (init.kind == Expr::Kind::Method && init.text == "clone" && !init.args.empty()) {
+                return infer_concept_expr(init.args[0]);
+            }
+            if (init.kind == Expr::Kind::If) {
+                if (init.args.size() >= 2) {
+                    if (auto c = infer_concept_expr(init.args[1])) return c;
+                }
+                if (init.args.size() >= 3) {
+                    if (auto c = infer_concept_expr(init.args[2])) return c;
+                }
+            } else if (init.kind == Expr::Kind::Match || init.kind == Expr::Kind::IfLet) {
+                for (const auto& arm : init.arms) {
+                    if (arm.value < init.args.size()) {
+                        if (auto c = infer_concept_expr(init.args[arm.value])) return c;
+                    }
+                }
+            } else if (init.kind == Expr::Kind::Block && !init.body.empty() &&
+                       init.body.back().kind == Statement::Kind::Tail && !init.body.back().values.empty()) {
+                return infer_concept_expr(init.body.back().values.front());
+            }
+            return std::nullopt;
+        };
         std::function<void(const Expr&)> walk_e;
         std::function<void(const std::vector<Statement>&)> walk_s;
         walk_e = [&](const Expr& e) {
-            if (e.kind == Expr::Kind::Method && !e.args.empty() && e.args[0].kind == Expr::Kind::Name) {
-                if (const auto pit = lookup_concept(e.args[0].text)) {
+            if (e.kind == Expr::Kind::Method && !e.args.empty()) {
+                if (const auto pit = infer_concept_expr(e.args[0])) {
                     const std::string& tp_name = pit->first;
                     const ConceptDecl& cdecl = *pit->second;
                     if (e.text != "clone") {
@@ -1427,8 +1455,8 @@ void Checker::collect_signatures() {
                         }
                     }
                 }
-            } else if (e.kind == Expr::Kind::Field && !e.args.empty() && e.args[0].kind == Expr::Kind::Name) {
-                if (const auto pit = lookup_concept(e.args[0].text)) {
+            } else if (e.kind == Expr::Kind::Field && !e.args.empty()) {
+                if (const auto pit = infer_concept_expr(e.args[0])) {
                     fail(e.pos, "E_TYPE",
                          "cannot access field `." + e.text + "` on concept-bounded type parameter `" +
                              pit->first + "` (use methods declared on concept `" + pit->second->name + "`)");
@@ -1454,31 +1482,6 @@ void Checker::collect_signatures() {
                 walk_s(e.body);
                 env_stack.pop_back();
             }
-        };
-        std::function<ParamConcept(const Expr&)> infer_concept_expr;
-        infer_concept_expr = [&](const Expr& init) -> ParamConcept {
-            if (init.kind == Expr::Kind::Name) return lookup_concept(init.text);
-            if (init.kind == Expr::Kind::Unary && (init.text == "&" || init.text == "&mut") && !init.args.empty()) {
-                return infer_concept_expr(init.args[0]);
-            }
-            if (init.kind == Expr::Kind::If) {
-                if (init.args.size() >= 2) {
-                    if (auto c = infer_concept_expr(init.args[1])) return c;
-                }
-                if (init.args.size() >= 3) {
-                    if (auto c = infer_concept_expr(init.args[2])) return c;
-                }
-            } else if (init.kind == Expr::Kind::Match || init.kind == Expr::Kind::IfLet) {
-                for (const auto& arm : init.arms) {
-                    if (arm.value < init.args.size()) {
-                        if (auto c = infer_concept_expr(init.args[arm.value])) return c;
-                    }
-                }
-            } else if (init.kind == Expr::Kind::Block && !init.body.empty() &&
-                       init.body.back().kind == Statement::Kind::Tail && !init.body.back().values.empty()) {
-                return infer_concept_expr(init.body.back().values.front());
-            }
-            return std::nullopt;
         };
         walk_s = [&](const std::vector<Statement>& stmts) {
             for (const auto& st : stmts) {

@@ -1,13 +1,14 @@
 """Track O2 tests: H-1, H-2, M-5..M-8, L-2..L-6, L-8..L-9, L-11 across all 3 engines."""
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SALUS = ROOT / "compiler/prototype/build/salus"
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 ENGINES = ("ast", "mir", "native")
 
 
@@ -254,8 +255,9 @@ class Opus55StdlibPureTests(unittest.TestCase):
             "    // R3-L4: Content-Length splitting multi-byte UTF-8 rejected; parse_body requires CRLF\n"
             "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nContent-Length: 1\\r\\n\\r\\n환\").is_err());\n"
             "    io::println(text::byte_len(http::parse_body(\"GET / HTTP/1.1\\n\\nbody\")));\n"
-            "    // R3-L6: strings::repeat bounded and RingBuffer drops evicted item immediately\n"
-            "    io::println(text::byte_len(strings::repeat(\"ab\", 1000000)) <= 131072);\n"
+            "    // R3-L6 & N4-L2: strings::repeat bounded O(log n) and pad_left honors 60000 multi-byte codepoints\n"
+            "    io::println(text::byte_len(strings::repeat(\"ab\", 1000000)) <= 262144);\n"
+            "    io::println(strings::char_len(strings::pad_left(\"\", 60000, \"€\")));\n"
             "    var rb = collections::ring_buffer_new::<EvictItem>(2);\n"
             "    rb.push_overwrite(EvictItem { id: 1 });\n"
             "    rb.push_overwrite(EvictItem { id: 2 });\n"
@@ -265,7 +267,7 @@ class Opus55StdlibPureTests(unittest.TestCase):
             "}\n"
         )
         expected = (
-            "true\ntrue\n0\n-1\ntrue\n0\ntrue\n"
+            "true\ntrue\n0\n-1\ntrue\n0\ntrue\n60000\n"
             "before-evict\ndrop:1\nafter-evict\ndrop:3\ndrop:2\n"
         )
         self.assert_three_engines(src, expected)
