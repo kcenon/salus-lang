@@ -25,7 +25,9 @@ enum salus_journal_state {
     SALUS_JOURNAL_DONE = 2
 };
 
-/* Returns active database backend name ("standalone-sqlite3" or "kcenon::database"). */
+/* Returns active database backend name ("standalone-sqlite3" or "kcenon::database").
+ * Note: string-returning getters such as salus_sqlite_get validate UTF-8 without embedded
+ * NUL bytes and return "" fail-closed on missing, binary, or non-UTF-8 rows. */
 const char* salus_rt_db_backend_name(void);
 
 /* Explicit transaction control on an open WAL handle. */

@@ -7,6 +7,28 @@
 #include <string>
 
 // Differential oracle: compares C99 framing_shim against an independent MLLP & DICOM UL PDU reference oracle.
+static bool is_valid_utf8_ref(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c == 0x00) return false;
+        if (c < 0x80) { ++i; continue; }
+        if (c < 0xC2 || c > 0xF4) return false;
+        std::size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > s.size()) return false;
+        for (std::size_t k = 1; k < w; ++k) {
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0u) != 0x80u) return false;
+        }
+        unsigned char second = static_cast<unsigned char>(s[i + 1]);
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return false;
+        }
+        i += w;
+    }
+    return true;
+}
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size < 2) return 0;
 
@@ -32,7 +54,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         assert(salus_rt_bytes_mllp_validate(fh) == SALUS_BYTES_OK);
         const char* decoded = salus_rt_bytes_mllp_decode(fh);
         assert(decoded != nullptr);
-        assert(std::strcmp(decoded, payload.c_str()) == 0);
+        if (is_valid_utf8_ref(payload)) {
+            assert(std::strcmp(decoded, payload.c_str()) == 0);
+        } else {
+            assert(std::strcmp(decoded, "") == 0);
+        }
     }
 
     // DICOM UL PDU differential check.
@@ -46,7 +72,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         assert(salus_rt_bytes_dicom_pdu_type(fh) == pdu_type);
         assert(salus_rt_bytes_dicom_pdu_payload_len(fh) == static_cast<int32_t>(payload.size()));
         const char* pstr = salus_rt_bytes_dicom_pdu_payload_str(fh);
-        assert(pstr != nullptr && std::strcmp(pstr, payload.c_str()) == 0);
+        assert(pstr != nullptr);
+        if (is_valid_utf8_ref(payload)) {
+            assert(std::strcmp(pstr, payload.c_str()) == 0);
+        } else {
+            assert(std::strcmp(pstr, "") == 0);
+        }
     }
 
     assert(salus_rt_bytes_free(fh) == SALUS_BYTES_OK);

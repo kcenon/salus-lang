@@ -283,6 +283,52 @@ bool parse_vr(const char* vr, kcenon::pacs::encoding::vr_type& out_vr) noexcept 
     return false;
 }
 
+bool is_valid_utf8_no_nul(const unsigned char* s, std::size_t len) noexcept {
+    std::size_t i = 0;
+    while (i < len) {
+        const unsigned char c = s[i];
+        if (c == 0x00) return false;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return false;
+        const std::size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > len) return false;
+        for (std::size_t k = 1; k < w; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return false;
+        }
+        const unsigned char second = s[i + 1];
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return false;
+        }
+        i += w;
+    }
+    return true;
+}
+
+bool has_non_ascii_bytes(const std::string& s) noexcept {
+    for (unsigned char c : s) {
+        if (c >= 0x80u) return true;
+    }
+    return false;
+}
+
+bool salus_is_string_vr(kcenon::pacs::encoding::vr_type vr) noexcept {
+    using kcenon::pacs::encoding::vr_type;
+    switch (vr) {
+        case vr_type::AE: case vr_type::AS: case vr_type::CS: case vr_type::DA:
+        case vr_type::DS: case vr_type::DT: case vr_type::IS: case vr_type::LO:
+        case vr_type::LT: case vr_type::PN: case vr_type::SH: case vr_type::ST:
+        case vr_type::TM: case vr_type::UC: case vr_type::UI: case vr_type::UR:
+        case vr_type::UT:
+            return true;
+        default:
+            return false;
+    }
+}
+
 } // namespace
 
 extern "C" {
@@ -337,8 +383,14 @@ const char* salus_rt_dicom_get_tag(int32_t handle, const char* tag_hex) {
     if (!parse_tag_hex(tag_hex, tag)) return "";
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        const auto* elem = slot->ds.get(tag);
+        if (!elem || !salus_is_string_vr(elem->vr())) return "";
+        std::string val = slot->ds.get_string(tag, "");
+        if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(val.data()), val.size())) {
+            return "";
+        }
         static thread_local std::string tls_val;
-        tls_val = slot->ds.get_string(tag, "");
+        tls_val = std::move(val);
         return tls_val.c_str();
     } catch (...) {
         return "";
@@ -538,9 +590,13 @@ int32_t salus_rt_dicom_deidentify_ps315(int32_t handle) {
 }
 
 int32_t salus_rt_dicom_free(int32_t handle) {
-    auto& reg = registry();
-    std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.table.erase_locked(handle) ? SALUS_PACS_OK : SALUS_PACS_ERR_NOT_FOUND;
+    std::shared_ptr<PacsSlot> removed;
+    {
+        auto& reg = registry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        if (!reg.table.take_locked(handle, removed)) return SALUS_PACS_ERR_NOT_FOUND;
+    }
+    return SALUS_PACS_OK;
 }
 
 int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_handle) {
@@ -572,15 +628,21 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         if (msh9 != "ORM" && msh9 != "OMG") return SALUS_PACS_ERR_INVALID;
         const auto msh18 = std::string(parsed.value().get_value("MSH.18.1"));
         std::string dicom_charset = "ISO_IR 192";
+        bool require_ascii = false;
         if (!msh18.empty()) {
-            if (msh18 == "UNICODE UTF-8" || msh18 == "UTF-8" || msh18 == "ISO_IR 192" || msh18 == "ASCII") {
+            if (msh18 == "UNICODE UTF-8" || msh18 == "UTF-8" || msh18 == "ISO_IR 192") {
                 dicom_charset = "ISO_IR 192";
+            } else if (msh18 == "ASCII") {
+                dicom_charset = "ISO_IR 192";
+                require_ascii = true;
             } else if (msh18 == "ISO 2022 IR 149" || msh18 == "EUC-KR" || msh18 == "KS X 1001") {
                 dicom_charset = "ISO 2022 IR 149";
+                require_ascii = true;
             } else if (msh18 == "8859/1" || msh18 == "ISO-8859-1") {
                 dicom_charset = "ISO_IR 100";
+                require_ascii = true;
             } else {
-                return SALUS_PACS_ERR_INVALID;
+                return SALUS_PACS_ERR_CHARSET;
             }
         }
         {
@@ -665,6 +727,19 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         if (has_bad_chars(pid_id) || has_bad_chars(pid_name) ||
             has_bad_chars(accession) || has_bad_chars(proc_desc)) {
             return SALUS_PACS_ERR_INVALID;
+        }
+        if (require_ascii) {
+            if (has_non_ascii_bytes(pid_id) || has_non_ascii_bytes(pid_name) ||
+                has_non_ascii_bytes(accession) || has_non_ascii_bytes(proc_desc)) {
+                return SALUS_PACS_ERR_CHARSET;
+            }
+        } else {
+            if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(pid_id.data()), pid_id.size()) ||
+                !is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(pid_name.data()), pid_name.size()) ||
+                !is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(accession.data()), accession.size()) ||
+                !is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(proc_desc.data()), proc_desc.size())) {
+                return SALUS_PACS_ERR_CHARSET;
+            }
         }
         for (unsigned char c : modality) {
             const bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '_';

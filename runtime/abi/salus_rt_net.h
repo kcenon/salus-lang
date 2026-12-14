@@ -57,7 +57,8 @@ int32_t salus_rt_tls_connect(
     int32_t timeout_ms);
 
 int32_t salus_rt_tls_write_str(int32_t stream_handle, const char* data, int32_t timeout_ms);
-/* Reads up to max_bytes (1..SALUS_NET_MAX_IO_BYTES) of valid UTF-8 without NUL; returns "" on error/EOF. */
+/* Reads up to max_bytes (1..SALUS_NET_MAX_IO_BYTES) of valid UTF-8 without NUL, buffering
+ * 0..3 incomplete trailing UTF-8 bytes per stream across record boundaries; returns "" on error/EOF. */
 const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms);
 const char* salus_rt_tls_protocol_version(int32_t stream_handle);
 int32_t salus_rt_tls_close(int32_t handle);

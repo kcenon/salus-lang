@@ -34,6 +34,7 @@
 #include <vector>
 
 #if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -583,9 +584,13 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
 }
 
 int32_t salus_rt_audit_close(int32_t handle) {
-    auto& st = state();
-    std::lock_guard<std::mutex> lock(st.mu);
-    return st.audits.erase_locked(handle) ? SALUS_OBS_OK : SALUS_OBS_ERR_NOT_FOUND;
+    std::shared_ptr<AuditSink> removed;
+    {
+        auto& st = state();
+        std::lock_guard<std::mutex> lock(st.mu);
+        if (!st.audits.take_locked(handle, removed)) return SALUS_OBS_ERR_NOT_FOUND;
+    }
+    return SALUS_OBS_OK;
 }
 
 int32_t salus_rt_log_open(const char* path) {
@@ -596,8 +601,15 @@ int32_t salus_rt_log_open(const char* path) {
         const std::string p = normalize_path_key(path);
         if (path_used_by_audits_locked(st, p)) return SALUS_OBS_ERR_CHANNEL_COLLISION;
 #if defined(__unix__) || defined(__APPLE__)
-        struct stat pre_st;
-        if (stat(path, &pre_st) == 0 && dev_ino_used_by_audits_locked(st, pre_st.st_dev, pre_st.st_ino)) {
+        const int pre_fd = ::open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (pre_fd < 0) return SALUS_OBS_ERR_IO;
+        struct stat fd_st;
+        if (fstat(pre_fd, &fd_st) != 0) {
+            ::close(pre_fd);
+            return SALUS_OBS_ERR_IO;
+        }
+        ::close(pre_fd);
+        if (dev_ino_used_by_audits_locked(st, fd_st.st_dev, fd_st.st_ino)) {
             return SALUS_OBS_ERR_CHANNEL_COLLISION;
         }
 #endif
@@ -607,14 +619,18 @@ int32_t salus_rt_log_open(const char* path) {
         sink->writer = std::make_unique<kcenon::logger::file_writer>(std::string(path), true);
 #if defined(__unix__) || defined(__APPLE__)
         struct stat post_st;
-        if (stat(path, &post_st) == 0) {
-            if (dev_ino_used_by_audits_locked(st, post_st.st_dev, post_st.st_ino)) {
-                return SALUS_OBS_ERR_CHANNEL_COLLISION;
-            }
-            sink->has_dev_ino = true;
-            sink->dev = post_st.st_dev;
-            sink->ino = post_st.st_ino;
+        if (stat(path, &post_st) != 0) {
+            return SALUS_OBS_ERR_IO;
         }
+        if (dev_ino_used_by_audits_locked(st, post_st.st_dev, post_st.st_ino)) {
+            return SALUS_OBS_ERR_CHANNEL_COLLISION;
+        }
+        if (post_st.st_dev != fd_st.st_dev || post_st.st_ino != fd_st.st_ino) {
+            return SALUS_OBS_ERR_IO;
+        }
+        sink->has_dev_ino = true;
+        sink->dev = post_st.st_dev;
+        sink->ino = post_st.st_ino;
 #endif
 
         return st.logs.alloc_locked(std::move(sink), SALUS_OBS_ERR_FULL);
@@ -636,14 +652,17 @@ int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component,
         }
         if (!sink || !sink->writer) return SALUS_OBS_ERR_NOT_FOUND;
 
-        int64_t redacted_now = 0;
-        const std::string clean_msg = redact_message(message, redacted_now);
+        int64_t comp_redacted = 0;
+        int64_t msg_redacted = 0;
+        const std::string clean_comp = redact_message(component, comp_redacted);
+        const std::string clean_msg = redact_message(message, msg_redacted);
+        const int64_t redacted_now = comp_redacted + msg_redacted;
         if (redacted_now > 0) {
             sink->redactions.fetch_add(redacted_now, std::memory_order_relaxed);
         }
 
         const std::string formatted =
-            std::string("[") + escape_log_field(component) + "] " + escape_log_field(clean_msg);
+            std::string("[") + escape_log_field(clean_comp.c_str()) + "] " + escape_log_field(clean_msg);
         kcenon::logger::log_entry entry(to_kcenon_level(level), formatted);
 
         std::lock_guard<std::mutex> slock(sink->mu);
@@ -665,9 +684,13 @@ int64_t salus_rt_log_redaction_count(int32_t handle) {
 }
 
 int32_t salus_rt_log_close(int32_t handle) {
-    auto& st = state();
-    std::lock_guard<std::mutex> lock(st.mu);
-    return st.logs.erase_locked(handle) ? SALUS_OBS_OK : SALUS_OBS_ERR_NOT_FOUND;
+    std::shared_ptr<OpLogSink> removed;
+    {
+        auto& st = state();
+        std::lock_guard<std::mutex> lock(st.mu);
+        if (!st.logs.take_locked(handle, removed)) return SALUS_OBS_ERR_NOT_FOUND;
+    }
+    return SALUS_OBS_OK;
 }
 
 int32_t salus_rt_metric_counter_inc(const char* name, int64_t delta) {

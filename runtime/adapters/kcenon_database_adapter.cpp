@@ -68,6 +68,31 @@ int64_t extract_i64(const kcenon::database::core::database_value& v, int64_t fal
     return fallback;
 }
 
+bool is_valid_utf8_no_nul(const unsigned char* s, std::size_t len) noexcept {
+    std::size_t i = 0;
+    while (i < len) {
+        const unsigned char c = s[i];
+        if (c == 0x00) return false;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return false;
+        const std::size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > len) return false;
+        for (std::size_t k = 1; k < w; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return false;
+        }
+        const unsigned char second = s[i + 1];
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return false;
+        }
+        i += w;
+    }
+    return true;
+}
+
 std::string extract_str(const kcenon::database::core::database_value& v) {
     if (const auto* sv = std::get_if<std::string>(&v)) return *sv;
     if (const auto* iv = std::get_if<int64_t>(&v)) return std::to_string(*iv);
@@ -168,8 +193,12 @@ const char* salus_sqlite_get(int32_t handle, const char* key) {
             slot->last_val.clear();
             return "";
         }
+        std::string val = extract_str(it->second);
+        if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(val.data()), val.size())) {
+            return "";
+        }
         static thread_local std::string tls_val;
-        tls_val = extract_str(it->second);
+        tls_val = std::move(val);
         return tls_val.c_str();
     } catch (...) {
         return "";

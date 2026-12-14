@@ -950,6 +950,12 @@ private:
                                     [&](const auto& instance) { return instance->origin == &fn; });
     }
 
+    bool has_bounded_free_generic(const Function& fn) const {
+        if (!fn.associated_type.empty() || !fn.type_parameter || fn.omitted_body) return false;
+        const auto bounds = fn.all_type_bounds();
+        return std::ranges::any_of(bounds, [](const auto& b) { return b.has_value(); });
+    }
+
     // 문장이 적은 식별자 낱말을 모두 모은다. 타입 표기·경로·필드·패턴·지역 함수와 클로저 안까지 본다.
     // 더 많이 모으면 덜 보고할 뿐이므로 문자열 리터럴의 낱말도 그대로 넣는다.
     struct Mentions {
@@ -1005,6 +1011,8 @@ private:
     std::optional<Diagnostic> probe_generic_definition(const Function& fn, Type argument,
                                                        const DefinitionTaint& taint) const;
 
+    std::optional<Diagnostic> probe_bounded_generic_definition(std::size_t fn_index) const;
+
     void check_generic_definition(const Function& fn) {
         const DefinitionTaint taint = definition_taint(fn);
         // 복사 가능한 두 스칼라와 이동 전용 소유 문자열이다. 시험 타입이 닿는 문장을 통과해야 그 뒤 문장에
@@ -1012,6 +1020,10 @@ private:
         const Type probes[] = {simple_type(Kind::Int32), simple_type(Kind::Bool), owned_string_type()};
         for (const Type& argument : probes)
             if (auto diagnostic = probe_generic_definition(fn, argument, taint)) throw *diagnostic;
+    }
+
+    void check_bounded_generic_definition(std::size_t fn_index) {
+        if (auto diagnostic = probe_bounded_generic_definition(fn_index)) throw *diagnostic;
     }
 
     struct CaptureUse {
@@ -1830,6 +1842,8 @@ private:
     const Function* probe_root_ = nullptr;
     const Function* probe_body_ = nullptr; // 시험 특수화의 본문이다.
     bool probe_foreign_failure_ = false;
+    bool concept_probe_ = false;
+    std::uint32_t concept_probe_file_ = 0;
     enum class ProbePhase { Before, Statements, AfterStatements, Moves };
     ProbePhase probe_phase_ = ProbePhase::Before; // 시험 특수화 본문의 검사 단계다.
     std::size_t probe_statement_ = 0;             // 검사하다 실패한 최상위 문장의 번호다.

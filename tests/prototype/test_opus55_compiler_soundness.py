@@ -778,6 +778,87 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
                 self.assertNotEqual(rb.returncode, 0, "invalid UTF-8 from extern C must fail closed")
                 self.assertIn("invalid UTF-8", rb.stderr)
 
+            # N9-L1: opaque concept-witness probe rejects container/struct-wrapped generic values
+            # calling undeclared concrete methods even when called with a concrete struct having that method
+            for label, body in (
+                ("some", "let o = Some(x); match o { Some(v) => v.get(), None => 0 }"),
+                ("tuple", "let t = (x, 1); t.0.get()"),
+                ("vec", "var v: Vec<T> = Vec::<T>::new(); v.push(x); v[0].get()"),
+                ("box", "let b = Wrap::<T> { item: x }; b.item.get()"),
+            ):
+                p_bad = d / f"n9_l1_{label}_bad.sal"
+                p_bad.write_text(
+                    "module m;\n"
+                    "concept Scoreable { fn score(&self) -> i32; }\n"
+                    "struct Wrap<A> { item: A; }\n"
+                    "struct P { v: i32; fn get(&self) -> i32 { self.v } }\n"
+                    "impl Scoreable for P { fn score(&self) -> i32 { self.v } }\n"
+                    f"fn f<T: Scoreable>(x: T) -> i32 {{ {body} }}\n"
+                    "fn main() { let p = P { v: 1 }; io::println(f(p)); }\n",
+                    encoding="utf-8",
+                )
+                r_bad = self.run_salus("check", str(p_bad))
+                self.assertNotEqual(r_bad.returncode, 0, f"N9-L1 {label} bypass must fail check")
+                self.assertIn("E_NAME", r_bad.stderr)
+                self.assertIn("has no method `.get()`", r_bad.stderr)
+
+            n9_l1_ok = d / "n9_l1_some_ok.sal"
+            n9_l1_ok.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "struct P { v: i32; fn get(&self) -> i32 { self.v } }\n"
+                "impl Scoreable for P { fn score(&self) -> i32 { self.v } }\n"
+                "fn f<T: Scoreable>(x: T) -> i32 {\n"
+                "    let o = Some(x);\n"
+                "    match o { Some(v) => v.score(), None => 0 }\n"
+                "}\n"
+                "fn main() { let p = P { v: 42 }; io::println(f(p)); }\n",
+                encoding="utf-8",
+            )
+            self.assert_three_engines(n9_l1_ok, "42\n")
+
+            # N9-L2: uncalled concept-bounded and Quantity-bounded generic functions must typecheck bodies
+            n9_l2_concept = d / "n9_l2_uncalled_concept.sal"
+            n9_l2_concept.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "fn uncalled<T: Scoreable>(x: &T) -> i32 {\n"
+                "    let q: i32 = missing;\n"
+                "    x.score() + q\n"
+                "}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_l2c = self.run_salus("check", str(n9_l2_concept))
+            self.assertNotEqual(r_l2c.returncode, 0)
+            self.assertIn("E_NAME", r_l2c.stderr)
+
+            n9_l2_qty = d / "n9_l2_uncalled_quantity.sal"
+            n9_l2_qty.write_text(
+                "module m;\n"
+                "fn uncalled_q<Q: Quantity>(a: Q) -> Q {\n"
+                "    let q: i32 = missing;\n"
+                "    a\n"
+                "}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_l2q = self.run_salus("check", str(n9_l2_qty))
+            self.assertNotEqual(r_l2q.returncode, 0)
+            self.assertIn("E_NAME", r_l2q.stderr)
+
+            n9_l2_ret = d / "n9_l2_uncalled_ret.sal"
+            n9_l2_ret.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "fn uncalled<T: Scoreable>(x: &T) -> str { x.score() }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_l2r = self.run_salus("check", str(n9_l2_ret))
+            self.assertNotEqual(r_l2r.returncode, 0)
+            self.assertIn("E_TYPE", r_l2r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

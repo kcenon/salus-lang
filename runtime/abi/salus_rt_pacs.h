@@ -24,6 +24,7 @@ const char* salus_rt_pacs_backend_name(void);
 /* DICOM Part 10 dataset lifecycle & Explicit VR Little Endian I/O. */
 int32_t salus_rt_dicom_new(void);
 int32_t salus_rt_dicom_set_tag(int32_t handle, const char* tag_hex, const char* vr, const char* value);
+/* Returns tag text as valid UTF-8 without NUL; returns "" for absent, binary/numeric VR, or non-UTF-8 values. */
 const char* salus_rt_dicom_get_tag(int32_t handle, const char* tag_hex);
 int32_t salus_rt_dicom_write_part10(int32_t handle, const char* path);
 int32_t salus_rt_dicom_read_part10(const char* path);

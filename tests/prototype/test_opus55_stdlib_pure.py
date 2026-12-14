@@ -335,6 +335,19 @@ class Opus55StdlibPureTests(unittest.TestCase):
             "    io::println(rb.pop_front().unwrap_or(-1));\n"
             "    io::println(rb.pop_front().unwrap_or(-1));\n"
             "    io::println(rb.pop_front().is_none());\n"
+            "    // N9-L8: parse_method / parse_path enforce strict request-line & header-block framing\n"
+            "    let good_req = \"POST /fhir/Patient HTTP/1.1\\r\\nHost: clinic.local\\r\\n\\r\\n\";\n"
+            "    io::println(http::parse_method(good_req));\n"
+            "    io::println(http::parse_path(good_req));\n"
+            "    io::println(text::byte_len(http::parse_method(\"GET\\r\\nEvil: 1 /path HTTP/1.1\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_path(\"GET\\r\\nEvil: 1 /path HTTP/1.1\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_path(\"GET /a\\r\\nEvil: 1 HTTP/1.1\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_path(\"GET /a\\rX HTTP/1.1\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_path(\"GET /a\\u{0000}b HTTP/1.1\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_method(\"GET /a HTTP/1.1\\nHost: x\\n\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_path(\"GET\\t/a HTTP/1.1\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_path(\"GET /a /b HTTP/1.1\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_method(\"GET /a HTTP/1.1\\r\\nHost: ok\\r\\n obs-fold\\r\\n\\r\\n\")));\n"
             "}\n"
         )
         expected = (
@@ -342,6 +355,7 @@ class Opus55StdlibPureTests(unittest.TestCase):
             "true\n0\n0\ntrue\n0\ntrue\n0\ntrue\n0\n0\n0\n"
             "true\ntrue\ntrue\n"
             "true\n10\n30\n40\n50\ntrue\n"
+            "POST\n/fhir/Patient\n0\n0\n0\n0\n0\n0\n0\n0\n0\n"
         )
         self.assert_three_engines(src, expected)
 

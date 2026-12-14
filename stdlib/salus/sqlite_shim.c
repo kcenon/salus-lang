@@ -33,14 +33,39 @@ static void db_tls_key_init(void) {
     (void)pthread_key_create(&g_db_tls_key, free);
 }
 
-static const char* db_copy_thread_local(const char* src) {
-    if (!src || src[0] == '\0') return "";
+static int is_valid_utf8_no_nul(const unsigned char* s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = s[i];
+        if (c == 0x00) return 0;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return 0;
+        size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > len) return 0;
+        for (size_t k = 1; k < w; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return 0;
+        }
+        unsigned char second = s[i + 1];
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return 0;
+        }
+        i += w;
+    }
+    return 1;
+}
+
+static const char* db_copy_thread_local_n(const char* src, size_t len) {
+    if (!src || len == 0) return "";
     (void)pthread_once(&g_db_tls_once, db_tls_key_init);
-    size_t len = strlen(src);
     char* prev = (char*)pthread_getspecific(g_db_tls_key);
     char* copy = (char*)malloc(len + 1u);
     if (!copy) return "";
-    memcpy(copy, src, len + 1u);
+    memcpy(copy, src, len);
+    copy[len] = '\0';
     (void)pthread_setspecific(g_db_tls_key, copy);
     free(prev);
     return copy;
@@ -210,9 +235,13 @@ const char* salus_sqlite_get(int32_t handle, const char* key) {
     sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT);
     const char* out = "";
     if (sqlite3_step(stmt) == SQLITE_ROW) {
-        const unsigned char* text = sqlite3_column_text(stmt, 0);
-        if (text) {
-            out = db_copy_thread_local((const char*)text);
+        int col_type = sqlite3_column_type(stmt, 0);
+        const unsigned char* raw = (col_type == SQLITE_BLOB)
+            ? (const unsigned char*)sqlite3_column_blob(stmt, 0)
+            : sqlite3_column_text(stmt, 0);
+        int raw_len = sqlite3_column_bytes(stmt, 0);
+        if (raw && raw_len > 0 && is_valid_utf8_no_nul(raw, (size_t)raw_len)) {
+            out = db_copy_thread_local_n((const char*)raw, (size_t)raw_len);
         }
     }
     sqlite3_finalize(stmt);

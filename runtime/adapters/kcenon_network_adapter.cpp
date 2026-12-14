@@ -16,6 +16,7 @@
 
 #include <kcenon/network/facade/http_facade.h>
 #include <kcenon/network/http/http_types.h>
+#include <kcenon/network/result.h>
 #include <kcenon/network/transport_security.h>
 
 #include <arpa/inet.h>
@@ -63,7 +64,11 @@ bool has_crlf_or_ctl(const char* s, bool forbid_space) noexcept {
     return false;
 }
 
-bool is_valid_utf8_no_nul(const unsigned char* s, std::size_t len) noexcept {
+bool validate_utf8_stream_prefix(
+    const unsigned char* s,
+    std::size_t len,
+    std::size_t& out_valid_len,
+    std::size_t& out_pending_len) noexcept {
     std::size_t i = 0;
     while (i < len) {
         const unsigned char c = s[i];
@@ -74,18 +79,59 @@ bool is_valid_utf8_no_nul(const unsigned char* s, std::size_t len) noexcept {
         }
         if (c < 0xC2 || c > 0xF4) return false;
         const std::size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
-        if (i + w > len) return false;
-        for (std::size_t k = 1; k < w; ++k) {
+        const std::size_t avail = len - i;
+        const std::size_t check = (avail < w) ? avail : w;
+        for (std::size_t k = 1; k < check; ++k) {
             if ((s[i + k] & 0xC0u) != 0x80u) return false;
         }
-        const unsigned char second = s[i + 1];
-        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
-            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
-            return false;
+        if (check >= 2u) {
+            const unsigned char second = s[i + 1];
+            if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+                (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+                return false;
+            }
+        }
+        if (avail < w) {
+            out_valid_len = i;
+            out_pending_len = avail;
+            return true;
         }
         i += w;
     }
+    out_valid_len = len;
+    out_pending_len = 0;
     return true;
+}
+
+bool is_valid_utf8_no_nul(const unsigned char* s, std::size_t len) noexcept {
+    std::size_t valid_len = 0;
+    std::size_t pending_len = 0;
+    return validate_utf8_stream_prefix(s, len, valid_len, pending_len) && pending_len == 0;
+}
+
+int32_t map_http_facade_error(int err_code, bool is_tls) noexcept {
+    switch (err_code) {
+        case kcenon::network::error_code::timed_out:
+            return SALUS_NET_ERR_TIMEOUT;
+        case kcenon::network::error_code::invalid_argument:
+            return SALUS_NET_ERR_INVALID;
+        case kcenon::network::error_code::tls_policy_rejected:
+            return SALUS_NET_ERR_TLS_VERIFY;
+        case kcenon::network::error_code::tls_handshake_failed:
+            return SALUS_NET_ERR_TLS_HANDSHAKE;
+        case kcenon::network::error_code::protocol_violation:
+        case kcenon::network::error_code::message_too_large:
+            return SALUS_NET_ERR_HTTP_PARSE;
+        case kcenon::network::error_code::io_error:
+            return SALUS_NET_ERR_IO;
+        case kcenon::network::error_code::connection_closed:
+        case kcenon::network::error_code::connection_refused:
+        case kcenon::network::error_code::name_resolution_failed:
+        case kcenon::network::error_code::not_connected:
+            return SALUS_NET_ERR_CONNECT;
+        default:
+            return is_tls ? SALUS_NET_ERR_TLS_HANDSHAKE : SALUS_NET_ERR_CONNECT;
+    }
 }
 
 const char* http_reason_phrase(int32_t code) noexcept {
@@ -121,7 +167,7 @@ struct TlsSlot {
     int32_t port = 0;
     SSL_CTX* ctx = nullptr;
     SSL* ssl = nullptr;
-    std::string read_buf;
+    std::string utf8_carry;
     std::string version_buf;
 
     ~TlsSlot() {
@@ -486,18 +532,51 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
     if (!slot || slot->is_listener || !slot->ssl) return "";
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
-        (void)set_fd_timeout(slot->fd, timeout_ms);
-        std::string buf(static_cast<std::size_t>(max_bytes), '\0');
-        const int n = SSL_read(slot->ssl, buf.data(), max_bytes);
-        if (n <= 0) {
-            slot->read_buf.clear();
+        const std::size_t cap = static_cast<std::size_t>(max_bytes);
+        if (slot->utf8_carry.size() >= cap) {
+            slot->utf8_carry.clear();
             return "";
         }
-        buf.resize(static_cast<std::size_t>(n));
-        if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(buf.data()), buf.size())) {
-            slot->read_buf.clear();
+        std::string buf(cap, '\0');
+        std::size_t total = slot->utf8_carry.size();
+        if (total > 0) {
+            std::memcpy(buf.data(), slot->utf8_carry.data(), total);
+            slot->utf8_carry.clear();
+        }
+        std::size_t valid_len = 0;
+        std::size_t pending_len = 0;
+        bool invalid_utf8 = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+
+        while (total < cap) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) break;
+            const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            const int32_t step_ms = (rem < 1) ? 1 : ((rem > timeout_ms) ? timeout_ms : static_cast<int32_t>(rem));
+            (void)set_fd_timeout(slot->fd, step_ms);
+            const int n = SSL_read(slot->ssl, buf.data() + total, static_cast<int>(cap - total));
+            if (n <= 0) break;
+            total += static_cast<std::size_t>(n);
+            if (!validate_utf8_stream_prefix(
+                    reinterpret_cast<const unsigned char*>(buf.data()), total, valid_len, pending_len)) {
+                invalid_utf8 = true;
+                valid_len = 0;
+                pending_len = 0;
+                break;
+            }
+            if (valid_len > 0) break;
+        }
+
+        if (invalid_utf8 || valid_len == 0) {
+            slot->utf8_carry.clear();
             return "";
         }
+        if (pending_len > 0 && pending_len <= 3u) {
+            slot->utf8_carry.assign(buf.data() + valid_len, pending_len);
+        } else {
+            slot->utf8_carry.clear();
+        }
+        buf.resize(valid_len);
         static thread_local std::string tls_read_buf;
         tls_read_buf = std::move(buf);
         return tls_read_buf.c_str();
@@ -516,9 +595,13 @@ const char* salus_rt_tls_protocol_version(int32_t stream_handle) {
 }
 
 int32_t salus_rt_tls_close(int32_t handle) {
-    auto& reg = registry();
-    std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.tls_slots.erase_locked(handle) ? SALUS_NET_OK : SALUS_NET_ERR_NOT_FOUND;
+    std::shared_ptr<TlsSlot> removed;
+    {
+        auto& reg = registry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        if (!reg.tls_slots.take_locked(handle, removed)) return SALUS_NET_ERR_NOT_FOUND;
+    }
+    return SALUS_NET_OK;
 }
 
 int32_t salus_rt_http_request(
@@ -546,6 +629,7 @@ int32_t salus_rt_http_request(
         cfg.use_ssl = false;
         cfg.path = path;
         cfg.timeout = std::chrono::milliseconds(timeout_ms);
+        cfg.max_body_bytes = static_cast<std::size_t>(kMaxIoBytes);
         cfg.transport_sec = kcenon::network::transport_security::plaintext();
         cfg.explicit_security = true;
 
@@ -564,7 +648,10 @@ int32_t salus_rt_http_request(
 
         auto res = kcenon::network::facade::http_facade::send_request(cfg, req);
         if (res.is_err()) {
-            return SALUS_NET_ERR_CONNECT;
+            return map_http_facade_error(res.error().code, false);
+        }
+        if (res.value().body.size() >= static_cast<std::size_t>(kMaxIoBytes)) {
+            return SALUS_NET_ERR_HTTP_PARSE;
         }
         std::string resp_body(res.value().body.begin(), res.value().body.end());
         if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(resp_body.data()), resp_body.size())) {
@@ -604,6 +691,7 @@ int32_t salus_rt_https_request(
         cfg.use_ssl = true;
         cfg.path = path;
         cfg.timeout = std::chrono::milliseconds(timeout_ms);
+        cfg.max_body_bytes = static_cast<std::size_t>(kMaxIoBytes);
         cfg.security = kcenon::network::tls_profile::messaging_tls13;
         cfg.transport_sec = make_security(host, ca_pem, client_cert_pem, client_key_pem, SALUS_TLS_PROFILE_TLS13);
         cfg.explicit_security = true;
@@ -623,7 +711,10 @@ int32_t salus_rt_https_request(
 
         auto res = kcenon::network::facade::http_facade::send_request(cfg, req);
         if (res.is_err()) {
-            return SALUS_NET_ERR_TLS_VERIFY;
+            return map_http_facade_error(res.error().code, true);
+        }
+        if (res.value().body.size() >= static_cast<std::size_t>(kMaxIoBytes)) {
+            return SALUS_NET_ERR_HTTP_PARSE;
         }
         std::string resp_body(res.value().body.begin(), res.value().body.end());
         if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(resp_body.data()), resp_body.size())) {
@@ -650,9 +741,13 @@ const char* salus_rt_http_response_body(int32_t resp_handle) {
 }
 
 int32_t salus_rt_http_response_close(int32_t resp_handle) {
-    auto& reg = registry();
-    std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.resp_slots.erase_locked(resp_handle) ? SALUS_NET_OK : SALUS_NET_ERR_NOT_FOUND;
+    std::shared_ptr<HttpRespSlot> removed;
+    {
+        auto& reg = registry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        if (!reg.resp_slots.take_locked(resp_handle, removed)) return SALUS_NET_ERR_NOT_FOUND;
+    }
+    return SALUS_NET_OK;
 }
 
 int32_t salus_rt_http_send_response(
