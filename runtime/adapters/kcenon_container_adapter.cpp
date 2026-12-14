@@ -25,7 +25,7 @@
 
 namespace {
 
-constexpr std::size_t kMaxSlots = 256;
+constexpr std::size_t kMaxSlots = SALUS_BYTES_MAX_HANDLES;
 constexpr int32_t kMaxFrameCap = 16 * 1024 * 1024;
 constexpr const char* kFrameKey = "salus.frame";
 

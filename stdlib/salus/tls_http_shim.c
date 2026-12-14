@@ -148,6 +148,7 @@ typedef struct {
 } HttpRespSlot;
 
 static TlsSlot g_tls[MAX_TLS_SLOTS];
+static pthread_mutex_t g_tls_io_mu[MAX_TLS_SLOTS];
 static HttpRespSlot g_resp[MAX_RESP_SLOTS];
 static pthread_mutex_t g_net_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_key_t g_net_tls_key;
@@ -155,11 +156,18 @@ static pthread_once_t g_net_tls_once = PTHREAD_ONCE_INIT;
 
 static void net_tls_key_init(void) {
     (void)pthread_key_create(&g_net_tls_key, free);
+    for (int i = 0; i < MAX_TLS_SLOTS; ++i) {
+        (void)pthread_mutex_init(&g_tls_io_mu[i], NULL);
+    }
+}
+
+static void ensure_net_init(void) {
+    (void)pthread_once(&g_net_tls_once, net_tls_key_init);
 }
 
 static const char* net_copy_thread_local(const char* src) {
     if (!src || src[0] == '\0') return "";
-    (void)pthread_once(&g_net_tls_once, net_tls_key_init);
+    ensure_net_init();
     size_t len = strlen(src);
     char* prev = (char*)pthread_getspecific(g_net_tls_key);
     char* copy = (char*)malloc(len + 1u);
@@ -241,18 +249,7 @@ static int valid_timeout(int32_t timeout_ms) {
     return timeout_ms >= 1 && timeout_ms <= MAX_TIMEOUT_MS;
 }
 
-static int wait_fd(int fd, short events, int32_t timeout_ms) {
-    struct pollfd pfd;
-    pfd.fd = fd;
-    pfd.events = events;
-    pfd.revents = 0;
-    int rc = poll(&pfd, 1, timeout_ms);
-    if (rc == 0) return SALUS_NET_ERR_TIMEOUT;
-    if (rc < 0) return SALUS_NET_ERR_IO;
-    return SALUS_NET_OK;
-}
-
-static int set_socket_timeouts(int fd, int32_t timeout_ms) {
+static void configure_nonblocking_socket(int fd) {
 #if defined(SIGPIPE)
     (void)signal(SIGPIPE, SIG_IGN);
 #endif
@@ -260,12 +257,29 @@ static int set_socket_timeouts(int fd, int32_t timeout_ms) {
     int one = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
-    struct timeval tv;
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
-    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) return -1;
-    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) return -1;
-    return 0;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+        (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+}
+
+static int poll_fd_deadline(int fd, short events, int64_t deadline_ms) {
+    for (;;) {
+        int64_t rem = deadline_ms - monotonic_now_ms();
+        if (rem <= 0) return SALUS_NET_ERR_TIMEOUT;
+        if (rem > (int64_t)MAX_TIMEOUT_MS) rem = (int64_t)MAX_TIMEOUT_MS;
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = events;
+        pfd.revents = 0;
+        int rc = poll(&pfd, 1, (int)rem);
+        if (rc == 0) return SALUS_NET_ERR_TIMEOUT;
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            return SALUS_NET_ERR_IO;
+        }
+        return SALUS_NET_OK;
+    }
 }
 
 static int has_crlf_or_ctl(const char* s, int forbid_space) {
@@ -278,80 +292,132 @@ static int has_crlf_or_ctl(const char* s, int forbid_space) {
 }
 
 static int drive_ssl_handshake_deadline(SSL* ssl, int fd, int is_accept, int64_t deadline_ms) {
-    int orig_flags = fcntl(fd, F_GETFL, 0);
-    if (orig_flags >= 0) {
-        (void)fcntl(fd, F_SETFL, orig_flags | O_NONBLOCK);
-    }
-    int hs_rc = SALUS_NET_OK;
+    configure_nonblocking_socket(fd);
     for (;;) {
+        if (deadline_ms - monotonic_now_ms() <= 0) {
+            return SALUS_NET_ERR_TIMEOUT;
+        }
         ERR_clear_error();
         errno = 0;
         int r = is_accept ? SSL_accept(ssl) : SSL_connect(ssl);
-        if (r == 1) break;
+        if (r == 1) return SALUS_NET_OK;
         int err = SSL_get_error(ssl, r);
-        if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) {
-            if (!is_accept && SSL_get_verify_result(ssl) != X509_V_OK) {
-                hs_rc = SALUS_NET_ERR_TLS_VERIFY;
-            } else {
-                hs_rc = SALUS_NET_ERR_TLS_HANDSHAKE;
-            }
-            break;
+        if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+            short ev = (err == SSL_ERROR_WANT_READ) ? POLLIN : POLLOUT;
+            int prc = poll_fd_deadline(fd, ev, deadline_ms);
+            if (prc == SALUS_NET_ERR_TIMEOUT) return SALUS_NET_ERR_TIMEOUT;
+            if (prc != SALUS_NET_OK) return SALUS_NET_ERR_TLS_HANDSHAKE;
+            continue;
         }
-        int64_t rem = deadline_ms - monotonic_now_ms();
-        if (rem <= 0) {
-            hs_rc = SALUS_NET_ERR_TIMEOUT;
-            break;
+        if (err == SSL_ERROR_SYSCALL && r < 0 && errno == EINTR) {
+            continue;
         }
-        struct pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = (err == SSL_ERROR_WANT_READ) ? POLLIN : POLLOUT;
-        pfd.revents = 0;
-        int pr = poll(&pfd, 1, (int)rem);
-        if (pr == 0) {
-            hs_rc = SALUS_NET_ERR_TIMEOUT;
-            break;
+        if (!is_accept && SSL_get_verify_result(ssl) != X509_V_OK) {
+            return SALUS_NET_ERR_TLS_VERIFY;
         }
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            hs_rc = SALUS_NET_ERR_TLS_HANDSHAKE;
-            break;
-        }
+        return SALUS_NET_ERR_TLS_HANDSHAKE;
     }
-    if (orig_flags >= 0) {
-        (void)fcntl(fd, F_SETFL, orig_flags);
-    }
-    return hs_rc;
 }
 
 static int32_t ssl_write_all_deadline(SSL* ssl, int fd, const char* data, size_t total, int64_t deadline_ms) {
+    if (total > (size_t)MAX_IO_BYTES) return SALUS_NET_ERR_INVALID;
     size_t sent = 0;
     while (sent < total) {
-        int64_t rem = deadline_ms - monotonic_now_ms();
-        if (rem <= 0) return SALUS_NET_ERR_TIMEOUT;
-        int wrc = wait_fd(fd, POLLOUT, (int32_t)rem);
-        if (wrc != SALUS_NET_OK) return wrc;
-        rem = deadline_ms - monotonic_now_ms();
-        if (rem <= 0) return SALUS_NET_ERR_TIMEOUT;
-        set_socket_timeouts(fd, (int32_t)rem);
-        ERR_clear_error();
-        errno = 0;
-        int n = SSL_write(ssl, data + sent, (int)(total - sent));
-        if (n <= 0) {
+        size_t rem_bytes = total - sent;
+        int chunk = (int)(rem_bytes > 65536u ? 65536u : rem_bytes);
+        for (;;) {
+            if (deadline_ms - monotonic_now_ms() <= 0) return SALUS_NET_ERR_TIMEOUT;
+            ERR_clear_error();
+            errno = 0;
+            int n = SSL_write(ssl, data + sent, chunk);
+            if (n > 0) {
+                sent += (size_t)n;
+                break;
+            }
             int ssl_err = SSL_get_error(ssl, n);
-            if (ssl_err == SSL_ERROR_WANT_WRITE || ssl_err == SSL_ERROR_WANT_READ ||
-                (ssl_err == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK))) {
-                if (monotonic_now_ms() >= deadline_ms) return SALUS_NET_ERR_TIMEOUT;
+            if (ssl_err == SSL_ERROR_WANT_WRITE || ssl_err == SSL_ERROR_WANT_READ) {
+                short ev = (ssl_err == SSL_ERROR_WANT_WRITE) ? POLLOUT : POLLIN;
+                int prc = poll_fd_deadline(fd, ev, deadline_ms);
+                if (prc != SALUS_NET_OK) return prc;
                 continue;
+            }
+            if (ssl_err == SSL_ERROR_SYSCALL && n < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT) {
+                    int prc = poll_fd_deadline(fd, POLLOUT, deadline_ms);
+                    if (prc != SALUS_NET_OK) return prc;
+                    continue;
+                }
             }
             return SALUS_NET_ERR_IO;
         }
-        sent += (size_t)n;
     }
     return (int32_t)sent;
 }
 
-static int tcp_connect_timeout(const char* host, int32_t port, int32_t timeout_ms) {
-    if (!host || host[0] == '\0' || port < 1 || port > 65535 || !valid_timeout(timeout_ms)) {
+static int drive_ssl_read_once_deadline(
+    SSL* ssl,
+    int fd,
+    char* buf,
+    int max_len,
+    int64_t deadline_ms,
+    int* out_timed_out,
+    int* out_clean_eof) {
+    if (out_timed_out) *out_timed_out = 0;
+    if (out_clean_eof) *out_clean_eof = 0;
+    for (;;) {
+        if (deadline_ms - monotonic_now_ms() <= 0) {
+            if (out_timed_out) *out_timed_out = 1;
+            return -1;
+        }
+        ERR_clear_error();
+        errno = 0;
+        int n = SSL_read(ssl, buf, max_len);
+        if (n > 0) return n;
+        int ssl_err = SSL_get_error(ssl, n);
+        if (ssl_err == SSL_ERROR_ZERO_RETURN) {
+            if (out_clean_eof) *out_clean_eof = 1;
+            return 0;
+        }
+        if (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE) {
+            short ev = (ssl_err == SSL_ERROR_WANT_READ) ? POLLIN : POLLOUT;
+            int prc = poll_fd_deadline(fd, ev, deadline_ms);
+            if (prc == SALUS_NET_ERR_TIMEOUT) {
+                if (out_timed_out) *out_timed_out = 1;
+                return -1;
+            }
+            if (prc != SALUS_NET_OK) return -1;
+            continue;
+        }
+        if (ssl_err == SSL_ERROR_SYSCALL) {
+            if (n == 0 && errno == 0) {
+                return 0;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT)) {
+                int prc = poll_fd_deadline(fd, POLLIN, deadline_ms);
+                if (prc == SALUS_NET_ERR_TIMEOUT) {
+                    if (out_timed_out) *out_timed_out = 1;
+                    return -1;
+                }
+                if (prc != SALUS_NET_OK) return -1;
+                continue;
+            }
+            return -1;
+        }
+#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
+        if (ssl_err == SSL_ERROR_SSL &&
+            ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING) {
+            ERR_clear_error();
+            return 0;
+        }
+#endif
+        return -1;
+    }
+}
+
+static int tcp_connect_deadline(const char* host, int32_t port, int64_t deadline_ms) {
+    if (!host || host[0] == '\0' || port < 1 || port > 65535) {
         return SALUS_NET_ERR_INVALID;
     }
     char port_str[16];
@@ -368,22 +434,26 @@ static int tcp_connect_timeout(const char* host, int32_t port, int32_t timeout_m
     }
 
     int fd = -1;
+    int timed_out = 0;
     for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
+        if (deadline_ms - monotonic_now_ms() <= 0) {
+            timed_out = 1;
+            break;
+        }
         fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
         if (fd < 0) continue;
 
-        int flags = fcntl(fd, F_GETFL, 0);
-        if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        configure_nonblocking_socket(fd);
 
         int rc = connect(fd, p->ai_addr, p->ai_addrlen);
         if (rc < 0 && errno == EINPROGRESS) {
-            int wrc = wait_fd(fd, POLLOUT, timeout_ms);
+            int wrc = poll_fd_deadline(fd, POLLOUT, deadline_ms);
             if (wrc != SALUS_NET_OK) {
                 close(fd);
                 fd = -1;
                 if (wrc == SALUS_NET_ERR_TIMEOUT) {
-                    freeaddrinfo(res);
-                    return SALUS_NET_ERR_TIMEOUT;
+                    timed_out = 1;
+                    break;
                 }
                 continue;
             }
@@ -397,20 +467,20 @@ static int tcp_connect_timeout(const char* host, int32_t port, int32_t timeout_m
             rc = 0;
         }
         if (rc == 0) {
-            if (flags >= 0) fcntl(fd, F_SETFL, flags);
-            set_socket_timeouts(fd, timeout_ms);
             break;
         }
         close(fd);
         fd = -1;
     }
     freeaddrinfo(res);
-    return (fd >= 0) ? fd : SALUS_NET_ERR_CONNECT;
+    if (fd >= 0) return fd;
+    return timed_out ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_CONNECT;
 }
 
 static int apply_tls_profile(SSL_CTX* ctx, int32_t tls_profile) {
     int min_ver = (tls_profile == SALUS_TLS_PROFILE_TLS12_MIN) ? TLS1_2_VERSION : TLS1_3_VERSION;
     if (!SSL_CTX_set_min_proto_version(ctx, min_ver)) return -1;
+    (void)SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE);
     return 0;
 }
 
@@ -513,18 +583,23 @@ int32_t salus_rt_tls_listen(
         SSL_CTX_free(ctx);
         return SALUS_NET_ERR_CONNECT;
     }
+    configure_nonblocking_socket(fd);
 
     struct sockaddr_storage bound;
     socklen_t bound_len = sizeof(bound);
     int actual_port = port;
-    if (getsockname(fd, (struct sockaddr*)&bound, &bound_len) == 0) {
-        if (bound.ss_family == AF_INET) {
-            actual_port = ntohs(((struct sockaddr_in*)&bound)->sin_port);
-        } else if (bound.ss_family == AF_INET6) {
-            actual_port = ntohs(((struct sockaddr_in6*)&bound)->sin6_port);
-        }
+    if (getsockname(fd, (struct sockaddr*)&bound, &bound_len) != 0) {
+        close(fd);
+        SSL_CTX_free(ctx);
+        return SALUS_NET_ERR_CONNECT;
+    }
+    if (bound.ss_family == AF_INET) {
+        actual_port = ntohs(((struct sockaddr_in*)&bound)->sin_port);
+    } else if (bound.ss_family == AF_INET6) {
+        actual_port = ntohs(((struct sockaddr_in6*)&bound)->sin6_port);
     }
 
+    ensure_net_init();
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* slot = NULL;
     int handle = alloc_tls_slot_locked(&slot);
@@ -552,6 +627,8 @@ int32_t salus_rt_tls_listener_port(int32_t listener_handle) {
 
 int32_t salus_rt_tls_accept(int32_t listener_handle, int32_t timeout_ms) {
     if (!valid_timeout(timeout_ms)) return SALUS_NET_ERR_INVALID;
+    ensure_net_init();
+    int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* lslot = get_tls_slot_locked(listener_handle);
     if (!lslot || !lslot->is_listener) {
@@ -563,22 +640,27 @@ int32_t salus_rt_tls_accept(int32_t listener_handle, int32_t timeout_ms) {
     lslot->active_ops += 1;
     pthread_mutex_unlock(&g_net_mu);
 
-    int wrc = wait_fd(lfd, POLLIN, timeout_ms);
-    if (wrc != SALUS_NET_OK) {
-        release_tls_op_and_maybe_free(listener_handle);
-        return wrc;
-    }
-
-    int cfd = accept(lfd, NULL, NULL);
-    if (cfd < 0) {
+    int cfd = -1;
+    for (;;) {
+        int wrc = poll_fd_deadline(lfd, POLLIN, deadline_ms);
+        if (wrc != SALUS_NET_OK) {
+            release_tls_op_and_maybe_free(listener_handle);
+            return wrc;
+        }
+        cfd = accept(lfd, NULL, NULL);
+        if (cfd >= 0) break;
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) {
+            if (deadline_ms - monotonic_now_ms() <= 0) {
+                release_tls_op_and_maybe_free(listener_handle);
+                return SALUS_NET_ERR_TIMEOUT;
+            }
+            continue;
+        }
         release_tls_op_and_maybe_free(listener_handle);
         return SALUS_NET_ERR_IO;
     }
 
-    int orig_flags = fcntl(cfd, F_GETFL, 0);
-    if (orig_flags >= 0) {
-        (void)fcntl(cfd, F_SETFL, orig_flags | O_NONBLOCK);
-    }
+    configure_nonblocking_socket(cfd);
 
     SSL* ssl = SSL_new(lctx);
     if (!ssl) {
@@ -587,18 +669,13 @@ int32_t salus_rt_tls_accept(int32_t listener_handle, int32_t timeout_ms) {
         return SALUS_NET_ERR_TLS_HANDSHAKE;
     }
     SSL_set_fd(ssl, cfd);
-    int64_t hs_deadline = monotonic_now_ms() + (int64_t)timeout_ms;
-    int hs_rc = drive_ssl_handshake_deadline(ssl, cfd, 1, hs_deadline);
+    int hs_rc = drive_ssl_handshake_deadline(ssl, cfd, 1, deadline_ms);
     if (hs_rc != SALUS_NET_OK) {
         SSL_free(ssl);
         close(cfd);
         release_tls_op_and_maybe_free(listener_handle);
         return hs_rc;
     }
-    if (orig_flags >= 0) {
-        (void)fcntl(cfd, F_SETFL, orig_flags);
-    }
-    set_socket_timeouts(cfd, timeout_ms);
     release_tls_op_and_maybe_free(listener_handle);
 
     pthread_mutex_lock(&g_net_mu);
@@ -620,18 +697,15 @@ int32_t salus_rt_tls_accept(int32_t listener_handle, int32_t timeout_ms) {
     return handle;
 }
 
-int32_t salus_rt_tls_connect(
+static int32_t tls_connect_deadline(
     const char* host,
     int32_t port,
     const char* ca_pem,
     const char* client_cert_pem,
     const char* client_key_pem,
     int32_t tls_profile,
-    int32_t timeout_ms) {
-    if (!host || host[0] == '\0' || !ca_pem || ca_pem[0] == '\0' || !valid_timeout(timeout_ms)) {
-        return SALUS_NET_ERR_INVALID;
-    }
-
+    int64_t deadline_ms) {
+    ensure_net_init();
     SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
     if (!ctx) return SALUS_NET_ERR_TLS_HANDSHAKE;
     if (apply_tls_profile(ctx, tls_profile) != 0) {
@@ -653,8 +727,7 @@ int32_t salus_rt_tls_connect(
         }
     }
 
-    int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
-    int fd = tcp_connect_timeout(host, port, timeout_ms);
+    int fd = tcp_connect_deadline(host, port, deadline_ms);
     if (fd < 0) {
         SSL_CTX_free(ctx);
         return fd;
@@ -713,47 +786,86 @@ int32_t salus_rt_tls_connect(
     return handle;
 }
 
+int32_t salus_rt_tls_connect(
+    const char* host,
+    int32_t port,
+    const char* ca_pem,
+    const char* client_cert_pem,
+    const char* client_key_pem,
+    int32_t tls_profile,
+    int32_t timeout_ms) {
+    if (!host || host[0] == '\0' || !ca_pem || ca_pem[0] == '\0' ||
+        port < 1 || port > 65535 || !valid_timeout(timeout_ms)) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
+    return tls_connect_deadline(host, port, ca_pem, client_cert_pem, client_key_pem, tls_profile, deadline_ms);
+}
+
 int32_t salus_rt_tls_write_str(int32_t stream_handle, const char* data, int32_t timeout_ms) {
     if (!data || !valid_timeout(timeout_ms)) return SALUS_NET_ERR_INVALID;
+    size_t total = strlen(data);
+    if (total > (size_t)MAX_IO_BYTES) return SALUS_NET_ERR_INVALID;
+    ensure_net_init();
+    int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* slot = get_tls_slot_locked(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) {
         pthread_mutex_unlock(&g_net_mu);
         return SALUS_NET_ERR_NOT_FOUND;
     }
+    int idx = (stream_handle & 0xFF) - 1;
     int fd = slot->fd;
     SSL* ssl = slot->ssl;
     slot->active_ops += 1;
     pthread_mutex_unlock(&g_net_mu);
 
-    int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
-    int32_t rc = ssl_write_all_deadline(ssl, fd, data, strlen(data), deadline_ms);
+    pthread_mutex_lock(&g_tls_io_mu[idx]);
+    int32_t rc = ssl_write_all_deadline(ssl, fd, data, total, deadline_ms);
+    pthread_mutex_unlock(&g_tls_io_mu[idx]);
     release_tls_op_and_maybe_free(stream_handle);
     return rc;
 }
 
 const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms) {
     if (!valid_timeout(timeout_ms) || max_bytes < 1 || max_bytes > MAX_IO_BYTES) return "";
-    unsigned char carry[4] = {0, 0, 0, 0};
-    size_t carry_len = 0;
+    ensure_net_init();
+    int64_t deadline = monotonic_now_ms() + (int64_t)timeout_ms;
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* slot = get_tls_slot_locked(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) {
         pthread_mutex_unlock(&g_net_mu);
         return "";
     }
+    int idx = (stream_handle & 0xFF) - 1;
     int fd = slot->fd;
     SSL* ssl = slot->ssl;
+    slot->active_ops += 1;
+    pthread_mutex_unlock(&g_net_mu);
+
+    pthread_mutex_lock(&g_tls_io_mu[idx]);
+
+    unsigned char carry[4] = {0, 0, 0, 0};
+    size_t carry_len = 0;
+    pthread_mutex_lock(&g_net_mu);
+    slot = get_tls_slot_raw_locked(stream_handle);
+    if (!slot || slot->closing) {
+        pthread_mutex_unlock(&g_net_mu);
+        pthread_mutex_unlock(&g_tls_io_mu[idx]);
+        release_tls_op_and_maybe_free(stream_handle);
+        return "";
+    }
     carry_len = slot->utf8_carry_len;
     if (carry_len > 3u) carry_len = 0;
     if (carry_len > 0) memcpy(carry, slot->utf8_carry, carry_len);
     if (carry_len >= (size_t)max_bytes) {
         /* Preserve buffered UTF-8 prefix for a subsequent call with max_bytes >= 4. */
         pthread_mutex_unlock(&g_net_mu);
+        pthread_mutex_unlock(&g_tls_io_mu[idx]);
+        release_tls_op_and_maybe_free(stream_handle);
         return "";
     }
     slot->utf8_carry_len = 0;
-    slot->active_ops += 1;
     pthread_mutex_unlock(&g_net_mu);
 
     char* buf = (char*)malloc((size_t)max_bytes + 1);
@@ -766,6 +878,7 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
             slot->utf8_carry_len = carry_len;
         }
         pthread_mutex_unlock(&g_net_mu);
+        pthread_mutex_unlock(&g_tls_io_mu[idx]);
         release_tls_op_and_maybe_free(stream_handle);
         return "";
     }
@@ -775,24 +888,15 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
     size_t pending_len = 0;
     int invalid_utf8 = 0;
     int preserve_pending_on_empty = 0;
-    int64_t deadline = monotonic_now_ms() + (int64_t)timeout_ms;
 
     while (total < (size_t)max_bytes) {
-        int64_t rem = deadline - monotonic_now_ms();
-        if (rem <= 0) {
-            preserve_pending_on_empty = 1;
-            break;
-        }
-        if (rem > (int64_t)timeout_ms) rem = (int64_t)timeout_ms;
-        set_socket_timeouts(fd, (int32_t)rem);
-        ERR_clear_error();
-        errno = 0;
-        int n = SSL_read(ssl, buf + total, (int)((size_t)max_bytes - total));
+        int timed_out = 0;
+        int clean_eof = 0;
+        int n = drive_ssl_read_once_deadline(
+            ssl, fd, buf + total, (int)((size_t)max_bytes - total), deadline, &timed_out, &clean_eof);
+        (void)clean_eof;
         if (n <= 0) {
-            int ssl_err = SSL_get_error(ssl, n);
-            if (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE ||
-                (ssl_err == SSL_ERROR_SYSCALL &&
-                 (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT || errno == EINTR))) {
+            if (timed_out) {
                 preserve_pending_on_empty = 1;
             }
             break;
@@ -852,6 +956,7 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
         free(buf);
     }
     pthread_mutex_unlock(&g_net_mu);
+    pthread_mutex_unlock(&g_tls_io_mu[idx]);
     if (should_free) {
         free_detached_tls_resources(d_ssl, d_fd, d_ctx);
     }
@@ -1181,6 +1286,7 @@ static char* build_http_request(
     }
     const char* b = body ? body : "";
     size_t blen = strlen(b);
+    if (blen > (size_t)MAX_IO_BYTES) return NULL;
     size_t cap = blen + 512 + strlen(host) + strlen(path) + strlen(ct);
     char* req = (char*)malloc(cap);
     if (!req) return NULL;
@@ -1213,44 +1319,39 @@ int32_t salus_rt_http_request(
     if (!req) return SALUS_NET_ERR_INVALID;
 
     int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
-    int fd = tcp_connect_timeout(host, port, timeout_ms);
+    int fd = tcp_connect_deadline(host, port, deadline_ms);
     if (fd < 0) {
         free(req);
         return fd;
     }
     size_t sent = 0;
     while (sent < req_len) {
-        int64_t rem = deadline_ms - monotonic_now_ms();
-        if (rem <= 0) {
-            free(req);
-            close(fd);
-            return SALUS_NET_ERR_TIMEOUT;
-        }
-        int wrc = wait_fd(fd, POLLOUT, (int32_t)rem);
+        int wrc = poll_fd_deadline(fd, POLLOUT, deadline_ms);
         if (wrc != SALUS_NET_OK) {
             free(req);
             close(fd);
             return wrc;
         }
-        rem = deadline_ms - monotonic_now_ms();
-        if (rem <= 0) {
-            free(req);
-            close(fd);
-            return SALUS_NET_ERR_TIMEOUT;
-        }
-        set_socket_timeouts(fd, (int32_t)rem);
+        size_t rem_bytes = req_len - sent;
+        size_t chunk = rem_bytes > 65536u ? 65536u : rem_bytes;
         errno = 0;
 #ifdef MSG_NOSIGNAL
-        ssize_t n = send(fd, req + sent, req_len - sent, MSG_NOSIGNAL);
+        ssize_t n = send(fd, req + sent, chunk, MSG_NOSIGNAL);
 #else
-        ssize_t n = send(fd, req + sent, req_len - sent, 0);
+        ssize_t n = send(fd, req + sent, chunk, 0);
 #endif
         if (n <= 0) {
-            if (n < 0 && errno == EINTR) continue;
-            int err = errno;
+            if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT)) {
+                if (deadline_ms - monotonic_now_ms() <= 0) {
+                    free(req);
+                    close(fd);
+                    return SALUS_NET_ERR_TIMEOUT;
+                }
+                continue;
+            }
             free(req);
             close(fd);
-            return (err == EAGAIN || err == EWOULDBLOCK) ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_IO;
+            return SALUS_NET_ERR_IO;
         }
         sent += (size_t)n;
     }
@@ -1265,27 +1366,11 @@ int32_t salus_rt_http_request(
     }
     int got_eof = 0;
     while (len + 1 < MAX_IO_BYTES) {
-        int64_t rem = deadline_ms - monotonic_now_ms();
-        if (rem <= 0) {
+        int prc = poll_fd_deadline(fd, POLLIN, deadline_ms);
+        if (prc != SALUS_NET_OK) {
             free(resp);
             close(fd);
-            return SALUS_NET_ERR_TIMEOUT;
-        }
-        struct pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int pr = poll(&pfd, 1, (int)rem);
-        if (pr == 0) {
-            free(resp);
-            close(fd);
-            return SALUS_NET_ERR_TIMEOUT;
-        }
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            free(resp);
-            close(fd);
-            return SALUS_NET_ERR_IO;
+            return prc;
         }
         if (len + 4096 >= cap) {
             size_t ncap = cap * 2;
@@ -1299,17 +1384,24 @@ int32_t salus_rt_http_request(
             resp = tmp;
             cap = ncap;
         }
+        errno = 0;
         ssize_t n = recv(fd, resp + len, cap - len - 1, 0);
         if (n == 0) {
             got_eof = 1;
             break;
         }
         if (n < 0) {
-            if (errno == EINTR) continue;
-            int err = errno;
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT) {
+                if (deadline_ms - monotonic_now_ms() <= 0) {
+                    free(resp);
+                    close(fd);
+                    return SALUS_NET_ERR_TIMEOUT;
+                }
+                continue;
+            }
             free(resp);
             close(fd);
-            return (err == EAGAIN || err == EWOULDBLOCK) ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_IO;
+            return SALUS_NET_ERR_IO;
         }
         len += (size_t)n;
     }
@@ -1348,61 +1440,58 @@ int32_t salus_rt_https_request(
     if (!req) return SALUS_NET_ERR_INVALID;
 
     int64_t deadline_ms = monotonic_now_ms() + (int64_t)timeout_ms;
-    int32_t stream = salus_rt_tls_connect(
-        host, port, ca_pem, client_cert_pem, client_key_pem, SALUS_TLS_PROFILE_TLS13, timeout_ms);
+    int32_t stream = tls_connect_deadline(
+        host, port, ca_pem, client_cert_pem, client_key_pem, SALUS_TLS_PROFILE_TLS13, deadline_ms);
     if (stream < 1) {
         free(req);
         return stream;
-    }
-    int64_t rem_write = deadline_ms - monotonic_now_ms();
-    if (rem_write <= 0) {
-        free(req);
-        salus_rt_tls_close(stream);
-        return SALUS_NET_ERR_TIMEOUT;
-    }
-    int32_t wrc = salus_rt_tls_write_str(stream, req, (int32_t)rem_write);
-    free(req);
-    if (wrc < 0) {
-        salus_rt_tls_close(stream);
-        return wrc;
     }
 
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* slot = get_tls_slot_locked(stream);
     SSL* ssl = (slot && !slot->is_listener && slot->ssl) ? slot->ssl : NULL;
+    int idx = (stream & 0xFF) - 1;
     int sfd = ssl ? slot->fd : -1;
     if (ssl) {
         slot->active_ops += 1;
     }
     pthread_mutex_unlock(&g_net_mu);
     if (!ssl) {
+        free(req);
         salus_rt_tls_close(stream);
         return SALUS_NET_ERR_NOT_FOUND;
     }
+
+    pthread_mutex_lock(&g_tls_io_mu[idx]);
+    int32_t wrc = ssl_write_all_deadline(ssl, sfd, req, req_len, deadline_ms);
+    free(req);
+    if (wrc < 0) {
+        pthread_mutex_unlock(&g_tls_io_mu[idx]);
+        release_tls_op_and_maybe_free(stream);
+        salus_rt_tls_close(stream);
+        return wrc;
+    }
+
     size_t cap = 65536;
     size_t len = 0;
     char* resp = (char*)malloc(cap);
     if (!resp) {
+        pthread_mutex_unlock(&g_tls_io_mu[idx]);
         release_tls_op_and_maybe_free(stream);
         salus_rt_tls_close(stream);
         return SALUS_NET_ERR_IO;
     }
     int got_eof = 0;
     int clean_eof = 0;
+    int timed_out = 0;
     while (len + 1 < MAX_IO_BYTES) {
-        int64_t rem = deadline_ms - monotonic_now_ms();
-        if (rem <= 0) {
-            free(resp);
-            release_tls_op_and_maybe_free(stream);
-            salus_rt_tls_close(stream);
-            return SALUS_NET_ERR_TIMEOUT;
-        }
         if (len + 4096 >= cap) {
             size_t ncap = cap * 2;
             if (ncap > MAX_IO_BYTES) ncap = MAX_IO_BYTES;
             char* tmp = (char*)realloc(resp, ncap);
             if (!tmp) {
                 free(resp);
+                pthread_mutex_unlock(&g_tls_io_mu[idx]);
                 release_tls_op_and_maybe_free(stream);
                 salus_rt_tls_close(stream);
                 return SALUS_NET_ERR_IO;
@@ -1410,42 +1499,29 @@ int32_t salus_rt_https_request(
             resp = tmp;
             cap = ncap;
         }
-        set_socket_timeouts(sfd, (int32_t)rem);
-        ERR_clear_error();
-        errno = 0;
-        int n = SSL_read(ssl, resp + len, (int)(cap - len - 1));
+        int step_timed_out = 0;
+        int step_clean_eof = 0;
+        int n = drive_ssl_read_once_deadline(
+            ssl, sfd, resp + len, (int)(cap - len - 1), deadline_ms, &step_timed_out, &step_clean_eof);
         if (n > 0) {
             len += (size_t)n;
             continue;
         }
-        int ssl_err = SSL_get_error(ssl, n);
-        if (ssl_err == SSL_ERROR_ZERO_RETURN) {
+        if (n == 0) {
             got_eof = 1;
-            clean_eof = 1;
+            clean_eof = step_clean_eof;
             break;
         }
-        if (ssl_err == SSL_ERROR_SYSCALL && n == 0 && errno == 0) {
-            got_eof = 1;
-            break;
-        }
-#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
-        if (ssl_err == SSL_ERROR_SSL && ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING) {
-            ERR_clear_error();
-            got_eof = 1;
-            break;
-        }
-#endif
-        int err = errno;
-        free(resp);
-        release_tls_op_and_maybe_free(stream);
-        salus_rt_tls_close(stream);
-        return (err == EAGAIN || err == EWOULDBLOCK) ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_IO;
+        timed_out = step_timed_out;
+        break;
     }
+    pthread_mutex_unlock(&g_tls_io_mu[idx]);
     release_tls_op_and_maybe_free(stream);
     salus_rt_tls_close(stream);
     if (!got_eof) {
         free(resp);
-        return SALUS_NET_ERR_HTTP_PARSE;
+        if (timed_out) return SALUS_NET_ERR_TIMEOUT;
+        return (len + 1 >= MAX_IO_BYTES) ? SALUS_NET_ERR_HTTP_PARSE : SALUS_NET_ERR_IO;
     }
     resp[len] = '\0';
 
@@ -1501,6 +1577,7 @@ int32_t salus_rt_http_send_response(
     if (has_crlf_or_ctl(ct, 0)) return SALUS_NET_ERR_INVALID;
     const char* b = body ? body : "";
     size_t blen = strlen(b);
+    if (blen > (size_t)MAX_IO_BYTES) return SALUS_NET_ERR_INVALID;
     int bodyless = (status_code >= 100 && status_code <= 199) || status_code == 204 || status_code == 304;
     if (bodyless && blen > 0) return SALUS_NET_ERR_INVALID;
     size_t cap = blen + 256 + strlen(ct);

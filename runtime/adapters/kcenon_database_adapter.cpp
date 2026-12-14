@@ -33,7 +33,7 @@
 
 namespace {
 
-constexpr std::size_t kMaxDbSlots = 64;
+constexpr std::size_t kMaxDbSlots = SALUS_DB_MAX_HANDLES;
 
 struct DbSlot {
     std::mutex mu;
@@ -48,8 +48,29 @@ struct DbSlot {
     }
 };
 
-bool tx_allowed_locked(const DbSlot& slot) noexcept {
+void sync_tx_state_locked(DbSlot& slot) noexcept {
+    if (slot.in_tx && slot.backend && !slot.backend->in_transaction()) {
+        slot.in_tx = false;
+    }
+}
+
+bool tx_allowed_locked(DbSlot& slot) noexcept {
+    sync_tx_state_locked(slot);
     return !slot.in_tx || slot.tx_owner == std::this_thread::get_id();
+}
+
+bool ascii_ieq(const std::string& a, const char* b) noexcept {
+    if (!b) return false;
+    const std::size_t blen = std::strlen(b);
+    if (a.size() != blen) return false;
+    for (std::size_t i = 0; i < blen; ++i) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca + 32);
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb + 32);
+        if (ca != cb) return false;
+    }
+    return true;
 }
 
 void tighten_db_permissions(const char* path) noexcept {
@@ -156,10 +177,27 @@ int32_t salus_sqlite_open_wal(const char* path) {
         auto init_res = slot->backend->initialize(cfg);
         if (init_res.is_err()) return SALUS_DB_ERR_OPEN;
 
+        const bool is_memory = (std::strcmp(path, ":memory:") == 0);
+        if (auto r = slot->backend->execute_query("PRAGMA busy_timeout=5000;"); r.is_err()) {
+            (void)slot->backend->shutdown();
+            return SALUS_DB_ERR_SQL;
+        }
+        {
+            auto wal_res = slot->backend->select_query("PRAGMA journal_mode=WAL;");
+            bool wal_ok = false;
+            if (!wal_res.is_err() && !wal_res.value().empty() && !wal_res.value().front().empty()) {
+                const std::string mode = extract_str(wal_res.value().front().begin()->second);
+                if (is_memory || ascii_ieq(mode, "wal")) {
+                    wal_ok = true;
+                }
+            }
+            if (!wal_ok) {
+                (void)slot->backend->shutdown();
+                return SALUS_DB_ERR_SQL;
+            }
+        }
         static const char* kInitStatements[] = {
-            "PRAGMA journal_mode=WAL;",
             "PRAGMA synchronous=FULL;",
-            "PRAGMA busy_timeout=5000;",
             "CREATE TABLE IF NOT EXISTS kv_journal ("
             "  k TEXT PRIMARY KEY NOT NULL,"
             "  v TEXT NOT NULL,"
@@ -180,6 +218,19 @@ int32_t salus_sqlite_open_wal(const char* path) {
             }
         }
         tighten_db_permissions(path);
+        {
+            auto sync_res = slot->backend->select_query("PRAGMA synchronous;");
+            bool sync_ok = false;
+            if (!sync_res.is_err() && !sync_res.value().empty() && !sync_res.value().front().empty()) {
+                if (extract_i64(sync_res.value().front().begin()->second, -1) >= 2) {
+                    sync_ok = true;
+                }
+            }
+            if (!sync_ok) {
+                (void)slot->backend->shutdown();
+                return SALUS_DB_ERR_SQL;
+            }
+        }
 
         auto& reg = registry();
         std::lock_guard<std::mutex> lock(reg.mu);
@@ -276,6 +327,7 @@ int32_t salus_rt_db_begin(int32_t handle) {
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
+        sync_tx_state_locked(*slot);
         if (slot->in_tx) return SALUS_DB_ERR_SQL;
         auto res = slot->backend->begin_transaction();
         if (res.is_err()) return SALUS_DB_ERR_SQL;
@@ -292,10 +344,19 @@ int32_t salus_rt_db_commit(int32_t handle) {
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
-        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
+        if (!tx_allowed_locked(*slot) || !slot->in_tx) return SALUS_DB_ERR_SQL;
         auto res = slot->backend->commit_transaction();
-        if (!res.is_err()) slot->in_tx = false;
-        return res.is_err() ? SALUS_DB_ERR_SQL : SALUS_DB_OK;
+        if (!res.is_err()) {
+            slot->in_tx = false;
+            return SALUS_DB_OK;
+        }
+        const std::string err = slot->backend->last_error();
+        if (err.find("no transaction is active") != std::string::npos ||
+            err.find("No active transaction") != std::string::npos) {
+            (void)slot->backend->rollback_transaction();
+            slot->in_tx = false;
+        }
+        return SALUS_DB_ERR_SQL;
     } catch (...) {
         return SALUS_DB_ERR_SQL;
     }
@@ -306,9 +367,10 @@ int32_t salus_rt_db_rollback(int32_t handle) {
     if (!slot || !slot->backend) return SALUS_DB_ERR_NOT_FOUND;
     try {
         std::lock_guard<std::mutex> lock(slot->mu);
-        if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
+        if (!tx_allowed_locked(*slot) || !slot->in_tx) return SALUS_DB_ERR_SQL;
         auto res = slot->backend->rollback_transaction();
-        if (!res.is_err()) slot->in_tx = false;
+        /* sqlite_backend::rollback_transaction unconditionally clears in_transaction_. */
+        slot->in_tx = false;
         return res.is_err() ? SALUS_DB_ERR_SQL : SALUS_DB_OK;
     } catch (...) {
         return SALUS_DB_ERR_SQL;
@@ -393,7 +455,10 @@ int32_t salus_rt_db_journal_state(int32_t handle, const char* idempotency_key) {
         if (res.value().empty()) return SALUS_JOURNAL_MISSING;
         auto it = res.value().front().find("state");
         if (it == res.value().front().end()) return SALUS_JOURNAL_MISSING;
-        return static_cast<int32_t>(extract_i64(it->second, SALUS_JOURNAL_MISSING));
+        const int64_t st_val = extract_i64(it->second, SALUS_JOURNAL_MISSING);
+        if (st_val == SALUS_JOURNAL_DONE) return SALUS_JOURNAL_DONE;
+        if (st_val == SALUS_JOURNAL_PENDING) return SALUS_JOURNAL_PENDING;
+        return SALUS_JOURNAL_MISSING;
     } catch (...) {
         return SALUS_DB_ERR_SQL;
     }

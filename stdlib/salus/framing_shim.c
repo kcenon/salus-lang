@@ -13,8 +13,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_FRAME_SLOTS 64
+#define MAX_FRAME_SLOTS SALUS_BYTES_MAX_HANDLES
 #define MAX_FRAME_CAP (16 * 1024 * 1024)
+#define FRAME_IDX_BITS 9u
+#define FRAME_IDX_MASK ((1u << FRAME_IDX_BITS) - 1u)
+#define FRAME_GEN_MASK ((1u << (31u - FRAME_IDX_BITS)) - 1u)
 
 typedef struct {
     int in_use;
@@ -29,13 +32,13 @@ static FrameSlot g_frames[MAX_FRAME_SLOTS];
 static pthread_mutex_t g_frames_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static int32_t encode_frame_handle(int slot_idx, uint32_t gen) {
-    return (int32_t)(((gen & 0x7FFFFFu) << 8) | (uint32_t)(slot_idx + 1));
+    return (int32_t)(((gen & FRAME_GEN_MASK) << FRAME_IDX_BITS) | (uint32_t)(slot_idx + 1));
 }
 
 static FrameSlot* get_slot_locked(int32_t handle) {
     if (handle < 1) return NULL;
-    int idx = (handle & 0xFF) - 1;
-    uint32_t gen = ((uint32_t)handle) >> 8;
+    int idx = (int)(((uint32_t)handle) & FRAME_IDX_MASK) - 1;
+    uint32_t gen = ((uint32_t)handle) >> FRAME_IDX_BITS;
     if (idx < 0 || idx >= MAX_FRAME_SLOTS || gen == 0) return NULL;
     FrameSlot* s = &g_frames[idx];
     return (s->in_use && s->gen == gen) ? s : NULL;
@@ -55,8 +58,8 @@ int32_t salus_rt_bytes_new(int32_t max_bytes) {
                 pthread_mutex_unlock(&g_frames_mu);
                 return SALUS_BYTES_ERR_TOO_LARGE;
             }
-            uint32_t next_gen = (g_frames[i].gen & 0x7FFFFFu) + 1u;
-            if (next_gen == 0 || next_gen > 0x7FFFFFu) next_gen = 1u;
+            uint32_t next_gen = (g_frames[i].gen & FRAME_GEN_MASK) + 1u;
+            if (next_gen == 0 || next_gen > FRAME_GEN_MASK) next_gen = 1u;
             g_frames[i].in_use = 1;
             g_frames[i].gen = next_gen;
             g_frames[i].data = buf;

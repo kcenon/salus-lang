@@ -5,6 +5,7 @@ stdlib/salus/{tls,http}.sal, and guarded kcenon::network adapter syntax.
 import http.server
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -827,6 +828,181 @@ export fn main() -> i32 {
             finally:
                 srv.communicate(timeout=5)
                 self.assertEqual(srv.returncode, 0, f"utf8 test server failed rc={srv.returncode}")
+
+    def test_tls_slow_drip_record_deadline_and_listen_parity(self):
+        """N11-L1 + N11-L3: mid-record 1-byte slow drip must honor total deadline, and tls_listen handles ::1 / EADDRINUSE (-3)."""
+        if not BINARY.exists():
+            self.skipTest("salus compiler binary not built")
+        drip_server_c = r"""
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <openssl/ssl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int main(int argc, char** argv) {
+    if (argc < 5) return 2;
+    signal(SIGPIPE, SIG_IGN);
+    const char* cert = argv[1];
+    const char* key = argv[2];
+    const char* ca = argv[3];
+    const char* port_path = argv[4];
+
+    SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
+    if (!ctx) return 3;
+    SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+    if (SSL_CTX_use_certificate_chain_file(ctx, cert) != 1 ||
+        SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_load_verify_locations(ctx, ca, NULL) != 1) return 4;
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (lfd < 0) return 5;
+    int yes = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(lfd, (struct sockaddr*)&addr, sizeof(addr)) != 0 || listen(lfd, 8) != 0) return 6;
+    socklen_t alen = sizeof(addr);
+    if (getsockname(lfd, (struct sockaddr*)&addr, &alen) != 0) return 7;
+    FILE* pf = fopen(port_path, "w");
+    if (!pf) return 8;
+    fprintf(pf, "%d\n", (int)ntohs(addr.sin_port));
+    fclose(pf);
+
+    int cfd = accept(lfd, NULL, NULL);
+    if (cfd < 0) return 9;
+    SSL* ssl = SSL_new(ctx);
+    SSL_set_fd(ssl, cfd);
+    if (SSL_accept(ssl) == 1) {
+        /* Emit a 5-byte TLS 1.3 record header promising 512 bytes, then drip 1 byte every 35 ms. */
+        const unsigned char hdr[5] = {0x17, 0x03, 0x03, 0x02, 0x00};
+        if (send(cfd, hdr, sizeof(hdr), 0) == (ssize_t)sizeof(hdr)) {
+            const unsigned char b = 0xAA;
+            for (int i = 0; i < 35; ++i) {
+                usleep(35000);
+                if (send(cfd, &b, 1, 0) <= 0) break;
+            }
+        }
+    }
+    SSL_free(ssl);
+    close(cfd);
+    close(lfd);
+    SSL_CTX_free(ctx);
+    return 0;
+}
+"""
+        client_sal = r"""module slow_drip_client;
+import salus.tls;
+import salus.env;
+
+export fn main() -> i32 {
+    let port: i32 = text::parse_i32(env::arg(0));
+    let ca: str = env::arg(1);
+    let cert: str = env::arg(2);
+    let key: str = env::arg(3);
+    let srv_cert: str = env::arg(4);
+    let srv_key: str = env::arg(5);
+    let check_ipv6: i32 = text::parse_i32(env::arg(6));
+
+    // N11-L1: mid-record 1-byte slow drip must return "" at monotonic deadline (~180 ms), not stretch.
+    let st: i32 = tls::connect("127.0.0.1", port, ca, cert, key, tls::profile_tls13(), 5000);
+    if st < 1 { return 10; }
+    let chunk: str = tls::read_str(st, 4096, 180);
+    let _c: i32 = tls::close(st);
+    if text::byte_len(chunk) != 0 { return 11; }
+
+    // N11-L3: duplicate bind on active 127.0.0.1 listener port returns SALUS_NET_ERR_CONNECT (-3).
+    let l1: i32 = tls::listen("127.0.0.1", 0, srv_cert, srv_key, "", tls::profile_tls13());
+    if l1 < 1 { return 12; }
+    let lport: i32 = tls::listener_port(l1);
+    if lport < 1 { let _x: i32 = tls::close(l1); return 13; }
+    let dup: i32 = tls::listen("127.0.0.1", lport, srv_cert, srv_key, "", tls::profile_tls13());
+    let _c1: i32 = tls::close(l1);
+    if dup != -3 { return 14; }
+
+    // N11-L3: IPv6 loopback listener (::1) succeeds on both backends.
+    if check_ipv6 == 1 {
+        let l6: i32 = tls::listen("::1", 0, srv_cert, srv_key, "", tls::profile_tls13());
+        if l6 < 1 { return 15; }
+        let p6: i32 = tls::listener_port(l6);
+        let _c6: i32 = tls::close(l6);
+        if p6 < 1 { return 16; }
+    }
+
+    io::println("SALUS_DRIP_AND_LISTEN_OK");
+    return 0;
+}
+"""
+        has_ipv6 = False
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s6:
+                s6.bind(("::1", 0))
+                has_ipv6 = True
+        except OSError:
+            has_ipv6 = False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            cc = find_cc()
+            flags = find_openssl_flags()
+            if not cc or not flags:
+                self.skipTest("OpenSSL 3 development headers or C compiler not found")
+            cflags, ldflags = flags
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            srv_c = tmpdir / "drip_srv.c"
+            srv_bin = tmpdir / "drip_srv"
+            srv_c.write_text(drip_server_c, encoding="utf-8")
+            sc = subprocess.run(
+                [cc, "-O2", *cflags, str(srv_c), "-o", str(srv_bin), *ldflags],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(sc.returncode, 0, f"drip test server compile failed:\n{sc.stderr}")
+
+            src = tmpdir / "drip_client.sal"
+            exe = tmpdir / "drip_client"
+            src.write_text(client_sal, encoding="utf-8")
+            self._build_salus(src, exe, shim_obj, ldflags)
+
+            port_file = tmpdir / "port.txt"
+            srv = subprocess.Popen(
+                [str(srv_bin), certs["server_cert"], certs["server_key"], certs["ca"], str(port_file)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                deadline = time.time() + 5.0
+                while not port_file.is_file() and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(port_file.is_file(), "TLS drip test server did not write bound port")
+                port = port_file.read_text(encoding="utf-8").strip()
+
+                t0 = time.monotonic()
+                res = subprocess.run(
+                    [str(exe), port, certs["ca"], certs["client_cert"], certs["client_key"],
+                     certs["server_cert"], certs["server_key"], "1" if has_ipv6 else "0"],
+                    capture_output=True, text=True, timeout=15,
+                )
+                elapsed = time.monotonic() - t0
+                self.assertEqual(res.returncode, 0, f"drip client failed rc={res.returncode}: {res.stderr}")
+                self.assertIn("SALUS_DRIP_AND_LISTEN_OK", res.stdout)
+                self.assertLess(
+                    elapsed, 0.85,
+                    f"mid-record slow drip stretched SSL_read past total deadline: elapsed={elapsed:.3f}s",
+                )
+            finally:
+                srv.communicate(timeout=5)
+                self.assertEqual(srv.returncode, 0, f"drip test server failed rc={srv.returncode}")
 
     def test_kcenon_network_adapter_guarded_syntax(self):
         cxx = find_cxx()

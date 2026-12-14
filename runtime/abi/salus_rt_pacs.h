@@ -18,6 +18,9 @@ enum salus_pacs_status {
     SALUS_PACS_ERR_NOT_FOUND = -6
 };
 
+/* Cross-backend contract limit enforced identically by standalone C99 and kcenon::pacs. */
+#define SALUS_PACS_MAX_DATASETS 128
+
 /* Returns active PACS/DICOM backend name ("standalone-dicom" or "kcenon::pacs+pacs_bridge"). */
 const char* salus_rt_pacs_backend_name(void);
 
