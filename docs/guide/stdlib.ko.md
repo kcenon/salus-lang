@@ -11,39 +11,39 @@ Salus 시제품은 `stdlib/salus/` 아래 23개 표준 라이브러리 모듈을
 
 | 모듈 | 주요 제공 항목 | 비고 |
 |---|---|---|
-| `salus.collections` | `RingBuffer<T>`, `StringMap<V>`, `IntMap<V>`, `StrSet`, `IntSet`, `sort_i32`/`sort_i64`/`sort_f64`, `is_sorted_i32`, `binary_search_i32`/`binary_search_i64` | 결정론적 비재귀 알고리즘(IEC 62304 Class B/C 친화). |
-| `salus.strings` | `is_empty`, `len`, `trim`/`trim_start`/`trim_end`, `contains`, `starts_with`, `ends_with`, `index_of`/`last_index_of`, `replace`, `split`, `join`, `repeat`, `pad_left`/`pad_right`, `to_upper`/`to_lower`, `is_ascii_digit`/`is_ascii_alpha`, `parse_i32`/`parse_i64` | 실패 가능한 탐색·파싱은 `Option<T>`(`T?`) 반환. |
-| `salus.math` | `abs_*`, `min_*`, `max_*`, `clamp_*`, `gcd`, `lcm`, `pow_i64`, `sqrt_f64`, `lerp_f64`, `mean_f64`, `variance_f64`, `median_f64` | 음수·비유한 값 가드를 갖춘 결정론적 Newton-Raphson `sqrt_f64`. |
-| `salus.datetime` | `is_leap_year`, `days_in_month`, `days_from_civil`, `unix_ms`, `format_iso8601`, `format_dicom_da`/`tm`, `iso_date_to_dicom_da`, `iso_time_to_dicom_tm`, `iso_datetime_to_unix_ms` | 달력 계산 및 DICOM DA/TM 변환. |
-| `salus.codec` | `hex_encode_*`/`hex_decode_bytes`, `base64_encode_bytes`/`base64_decode_bytes`, `pack_be32`, `crc32_bytes` | 순수 Salus 바이너리/텍스트 인코딩. |
-| `salus.json` | `get_str`/`get_i64`, `try_get_str`/`try_get_i64`, `is_str`/`is_i64`, `array_len`, `get_str_at`/`get_i64_at`, `escape`, `quote`, `kv_*`, `object1`/`object2`/`object3` | 유계 JSON 추출 및 직렬화 보조 함수. |
-| `salus.path` | `is_absolute`, `join`, `basename`, `dirname`, `extension`, `stem`, `normalize` | POSIX 경로 조작. |
+| `salus.collections` | `RingBuffer<T>`(분할 상환 O(1) 헤드 인덱스), `StringMap<V>`/`IntMap<V>`(Copy `V`, O(n) 삽입 순서 보존), `StrSet`, `IntSet`, `sort_i32`/`sort_i64`/`sort_f64`(NaN 안전 전순서), `is_sorted_i32`/`is_sorted_i64`/`is_sorted_f64`, `binary_search_i32`/`binary_search_i64` | 결정론적 비재귀 알고리즘(IEC 62304 Class B/C 친화). |
+| `salus.strings` | `is_empty`, `len`, `char_len`(UTF-8 코드포인트), `trim`/`trim_start`/`trim_end`, `contains`, `starts_with`, `ends_with`, `index_of`/`last_index_of`, `replace`, `split`, `join`, `repeat`, `pad_left`/`pad_right`(코드포인트 폭), `to_upper`/`to_lower`(UTF-8 보존), `is_ascii_digit`/`is_ascii_alpha`, `parse_i32`/`parse_i64` | 실패 가능한 탐색·파싱은 `Option<T>`(`T?`) 반환. |
+| `salus.math` | `abs_i32`/`abs_i64`(포화), `abs_f64`(`-0.0 -> +0.0`), `min_*`/`max_*`/`clamp_*`, `gcd`(`i64::MIN` 안전), `lcm`(`i64?`), `pow_i64`(`i64?`), `sqrt_f64`(정확한 `2^(±2k)` 범위 축소), `lerp_f64`, `mean_f64`/`variance_f64`/`median_f64`(오버플로·NaN 안전) | 전체 `f64` 동적 범위 정밀도; 비유한·오버플로 시 `None` 반환. |
+| `salus.datetime` | `is_leap_year`, `days_in_month`, `days_from_civil`, `unix_ms`, `try_unix_ms`, `format_iso8601`(검증), `format_dicom_da`/`tm`, `iso_date_to_dicom_da`, `iso_time_to_dicom_tm`, `iso_datetime_to_unix_ms`(고정 폭 엄격 파싱) | 달력 유효성 검증 및 DICOM DA/TM 변환. |
+| `salus.codec` | `hex_encode_*`, `hex_decode_bytes`, `hex_decode_bytes_strict`(`Vec<i32>?`), `base64_encode_bytes`, `base64_decode_bytes`, `base64_decode_bytes_strict`(RFC 4648 패딩 비트 검증), `pack_be32`, `crc32_bytes` | 엄격·관용 디코더를 함께 제공하는 순수 Salus 인코딩. |
+| `salus.json` | `is_valid`(중복 키·짝 없는 서로게이트·`\u0000` 거부), `get_str`/`get_i64`, `try_get_str`/`try_get_i64`/`try_get_num_str`, `is_str`/`is_i64`, `array_len`(단일 패스 네이티브), `get_str_at`/`get_i64_at`, `escape`, `quote`, `kv_*`, `object1`/`object2`/`object3` | 단일 패스 네이티브 JSON 추출 및 직렬화 보조 함수. |
+| `salus.path` | `is_absolute`, `join`, `basename`, `dirname`, `extension`, `stem`, `normalize` | POSIX 경로 조작(끝점 `.`에 대해 `stem`/`extension` 일관). |
 | `salus.cli` | `has_flag`, `get_option`, `positional_count`, `positional_at`, `*_with_opts` | CLI 플래그 및 옵션 파싱. |
 
 ## 의료 도메인 · 임상 게이트웨이 (시제품 — 합성 데이터 전용)
 
 | 모듈 | 주요 제공 항목 | 비고 |
 |---|---|---|
-| `salus.hl7` | `Hl7Message`, `Hl7Error`, `parse`, `field`(MSH-1/MSH-2 처리), `component`, `message_type`, `control_id`, `version`, `patient_id`, `build_ack`, `is_valid_ack_code` | 순수 Salus, 3-엔진 검증. |
-| `salus.fhir` | `FhirPatient`, `FhirObservation`, `FhirError`, `validate_observation_status`, `validate_gender`, `validate_bundle_type`, `build_patient_json`, `build_observation_json`, `build_bundle_json`, `parse_resource_type`, `parse_patient`, `parse_observation_status` | `salus.json` 기반 순수 Salus, 3-엔진 검증. |
-| `salus.workflow` | `DeliveryState`(`Pending`, `InFlight`, `Delivered`, `Uncertain`, `Failed`, `Quarantined`), `TransitionError`, `transition`, `is_terminal`, `state_name`, `retry_backoff_ms`, `idempotency_key` | 결정론적 게이트웨이 전송 상태 머신, 3-엔진 검증. |
-| `salus.dicom` | RAII `DicomDataset`(`~DicomDataset()`, `open_new`, `open_part10`, `set`, `get`, `write`, `deidentify`), 표준 태그 상수(`tag_patient_id`, `tag_modality` 등), 저수준 Part 10 / PS3.15 / HL7-to-MWL / DIMSE C-ECHO C ABI 래퍼 | 네이티브 런타임 연동(`pacs_bridge_shim.c` 또는 `kcenon` 어댑터). |
+| `salus.hl7` | `Hl7Message`, `Hl7Error`, `parse`(MSH-1/MSH-2 검증), `field`, `repetitions`, `component`, `subcomponent`, `message_type`, `control_id`, `version`, `patient_id`, `escape_text`, `unescape_text`, `build_ack`, `build_ack_at`, `is_valid_ack_code` | 순수 Salus 3-엔진 검증; MSH-7..12 정렬, HD 안전·인젝션 차단. |
+| `salus.fhir` | `FhirPatient`, `FhirObservation`, `FhirError`, `validate_fhir_id`, `validate_fhir_date`, `validate_observation_status`, `validate_gender`, `validate_bundle_type`, `build_patient_json`, `build_observation_json`, `build_bundle_json`(엔트리 검증), `parse_resource_type`, `parse_patient`, `parse_observation_status` | `salus.json` 기반 순수 Salus 3-엔진 검증. |
+| `salus.workflow` | `DeliveryState`(`Pending`, `InFlight`, `Delivered`, `Uncertain`, `Failed`, `Quarantined`), `TransitionError`, `transition`, `is_terminal`, `state_name`, `state_code`, `state_from_code`, `retry_backoff_ms`, `idempotency_key`(길이 접두, 충돌 방지) | 결정론적 게이트웨이 전송 상태 머신, 3-엔진 검증. |
+| `salus.dicom` | RAII `DicomDataset`(`~DicomDataset()`, `open_new`, `open_part10`, `set`, `get`, `get_raw`, `has_nonempty_tag`, `write`, `deidentify`), 표준 태그 상수(`tag_patient_id`, `tag_modality` 등), 저수준 Part 10 / PS3.15 / HL7-to-MWL / DIMSE C-ECHO C ABI 래퍼 | 네이티브 런타임 연동(`pacs_bridge_shim.c` 또는 `kcenon` 어댑터). |
 
 ## 시스템 · 네트워크 · 저장소 · 관측성
 
 | 모듈 | 주요 제공 항목 | 백엔드 |
 |---|---|---|
 | `salus.env` | 프로세스 인자 및 환경 접근 | 내장 런타임 |
-| `salus.fs` | 파일 읽기/쓰기 및 원자적 발행 | 내장 런타임 |
+| `salus.fs` | `FsError`, `try_read_text`/`try_read_text_auto`, `write_text`(`0600` 소유자 전용 원자 쓰기), `append_text`, `exists`/`size`/`mkdir_all`/`remove`/`list_dir`, 통합 `path_join`/`basename`/`dirname` | 내장 런타임 |
 | `salus.net` | `listen`, `port`, `accept`, `connect`, `try_connect`, `read`, `write` | 내장 TCP 런타임 |
-| `salus.crypto` | `blake2b_hex`, `hmac_blake2b_hex`, `sha256_hex`, `hmac_sha256_hex`, `constant_time_eq`, `random_bytes_hex`, `uuid_v4` | 내장 / Monocypher |
-| `salus.tls` | `listen`, `accept`, `connect`, `read_str`, `write_str`, `protocol_version`, `close`, TLS 1.3/1.2 프로파일 | `tls_http_shim.c` / `kcenon` |
-| `salus.http` | HTTP/1.1 클라이언트/서버 프레이밍 및 TLS 연동 | `tls_http_shim.c` / `kcenon` |
-| `salus.framing` | MLLP 및 길이 접두 프레이밍 인코딩/디코딩 | `framing_shim.c` / `kcenon` |
-| `salus.db` | SQLite3 WAL `open_wal`, `put`/`get`/`count`, `begin`/`commit`/`rollback`, 내구 멱등 저널(`journal_*`) | `sqlite_shim.c` / `kcenon` |
-| `salus.pool` | 우선순위 네이티브 CPU 워커 풀(`create`, `run_i32`, `cancel_pending`, `destroy`) | 런타임 / `kcenon` |
-| `salus.audit` | 해시 체인 위변조 탐지 감사 로그(`open`, `append`, `verify_chain`, `close`) | `observability_shim.c` / `kcenon` |
-| `salus.log` | 분리된 운영 로그 및 유계 메트릭(`open`, `write`, `counter_*`, `hist_*`) | `observability_shim.c` / `kcenon` |
+| `salus.crypto` | `blake2b_hex`, `keyed_blake2b_hex`(별칭 `hmac_blake2b_hex`), `sha256_hex`, `hmac_sha256_hex`, `constant_time_eq`, `random_bytes_hex`(CSPRNG 버퍼 소거), `uuid_v4` | 내장 / Monocypher |
+| `salus.tls` | RAII `TlsListener`/`TlsStream`(`listen_raii`, `connect_raii`, `TlsError`) 및 저수준 TLS 1.3/1.2 핸들 API | `tls_http_shim.c` / `kcenon` |
+| `salus.http` | RFC 9112 §6.3 `parse_body_framed`(엄격 CRLF, O(n) 청크 디코딩, 스머글링 차단), `parse_header`(obs-fold 차단), `format_response`(상태코드 `100..599` 검증), TLS 클라이언트/서버 보조 함수 | `tls_http_shim.c` / `kcenon` |
+| `salus.framing` | 순수 Salus `mllp_wrap_str`/`mllp_unwrap_str`, RAII `FrameBuf`(`new_buf_raii`, `FramingError`, NUL 차단), 스레드 안전 MLLP/DICOM PDU C ABI | `framing_shim.c` / `kcenon` |
+| `salus.db` | RAII `DbHandle`(`open_wal_raii`, `DbError`, NUL 차단), SQLite3 WAL 트랜잭션·내구 멱등 저널(`journal_*`) | `sqlite_shim.c` / `kcenon` |
+| `salus.pool` | RAII `WorkerPool`(`create_raii`, `PoolError`), 우선순위 네이티브 CPU 워커 풀 핸들 API | 런타임 / `kcenon` |
+| `salus.audit` | RAII `AuditLog`(`open_raii`, `AuditError`, NUL 차단), 해시 체인 위변조 탐지 감사 로그 핸들 API | `observability_shim.c` / `kcenon` |
+| `salus.log` | RAII `OpLog`(`open_raii`, `LogError`, NUL 차단), 분리된 운영 로그 및 유계 메트릭(`counter_*`, `hist_*`) | `observability_shim.c` / `kcenon` |
 
 ## 더 읽을거리
 

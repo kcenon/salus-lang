@@ -103,8 +103,8 @@ Habits that trip you up at first:
 | Naming conventions like `double dose_mg` | `f64[mg]`. Mismatched units produce `E_UNIT` |
 | Declaring a name once per block | Same — redeclaring in the same scope is `E_NAME` |
 | Defaulted struct `==` (`= default`) | Struct equality is not implemented yet; compare fields |
-| Templates, concepts, overloading | Only single-type-parameter structs and sync methods so far; `concept` is not implemented |
-| Raw pointers, `reinterpret_cast`, inline assembly | Not available; `unsafe` and FFI are not implemented |
+| Templates, concepts, overloading | Multi-parameter generics (`struct`/`enum`/`fn`), `concept` with associated types and cross-module `impl`, and `Quantity` bounds are supported; ad-hoc overloading is intentionally omitted |
+| Raw pointers, `reinterpret_cast`, inline assembly | No raw pointers or inline assembly; `extern "C"` FFI requires explicit `#[safety("...")] unsafe { ... }` blocks |
 
 Integer overflow is undefined behavior in C++, whereas Salus halts at the operator. Saving the snippet below as `example.sal` and running it exits with code 1, and all three executors report the exact same location.
 
@@ -141,17 +141,17 @@ Ownership and moves, shared borrows, `Result`/`Option`/`?`, exhaustive `match`, 
 | Struct fields `a: i32,` | Fields end with semicolons: `a: i32;`. Enum variants use commas |
 | `let n = 8;` is `i32` | Untyped numbers are `f64`; annotate integer types |
 | `?` converts errors via `From` | `?` requires matching error types; use `match` to convert between different error types |
-| `&mut T` parameters | Mutable borrows are currently limited to `&mut self` receivers. General `&mut` references, structs holding references, and lifetime parameters belong to Phase-2 borrow checking |
+| `&mut T` parameters | General `&mut T` parameters, local `&T`/`&mut T` bindings with NLL, disjoint field borrows, and `&T` reference returns are supported; storing references inside structs and explicit lifetime parameters are not yet supported |
 | Closures borrow from the environment | `\|x\| …` cannot capture outer variables (`E_BORROW`). Transfer ownership with `move \|x\| …` |
-| Traits and generic functions | Not yet implemented. Currently limited to single-type-parameter structs, type parameters on sync methods, and `F: Fn` callbacks |
-| `#[derive(PartialEq, Clone, Debug)]` | No `derive`. Struct `==` and printing do not exist yet; only `String` and `Arc` have `.clone()` |
-| `loop`, `break value`, `values[i]` (`Vec`) | Same meaning. `values[i]` is read-only and cannot move out non-copy elements (use `remove(i)`). `%` is `i32`-only; no `%` on `f64` |
+| Traits and generic functions | Multi-parameter generic functions/structs/enums, `concept` with associated types (including cross-module `impl`), and `F: Fn` method callbacks are supported |
+| `#[derive(PartialEq, Clone, Debug)]` | `#[derive(Clone)]` is supported on structs (`String`, `Arc`, and derived structs have `.clone()`); struct `==` and `Debug` printing do not exist yet |
+| `loop`, `break value`, `values[i]` (`Vec`) | Same meaning. `values[i] = x` works on `var` / `&mut` `Vec<T>` (not yet on fixed-size `[T; N]`); moving non-copy elements out still requires `remove(i)` or `pop()`. `%` works on `i32`/`i64`/`u32`/`u64`, not `f64`/`f32` |
 | Wrapping overflow in release builds | Always panics across every executor |
 | Discarding `Result` is a warning | It is an error — even when bound to a name and never read |
 | Detached tasks via `tokio::spawn` | Tasks can only be spawned inside `task::scope` and cannot outlive it. Scheduling is deterministic and time uses virtual ticks |
 | Positional arguments only `f(a, b)` | Named arguments and default values are supported: `scale(3, offset: 1)` |
-| `unsafe`, `extern "C"` | Not implemented |
-| `cargo` and crates | No package manager or external crates; only local modules are imported |
+| `unsafe`, `extern "C"` | Supported for FFI with mandatory `#[safety("...")]` justification |
+| `cargo` and crates | `salus pkg` supports lockfiles (`salus.lock`) and vendoring for local/git dependencies; no public central registry yet |
 
 The biggest practical difference is that borrow checking is at Phase 1. Problems solved with references in Rust are solved in today's Salus by moving values in and returning them, or reading needed fields into local variables first. [Borrowing](safety.md#borrowing)
 
