@@ -6,7 +6,7 @@
 
 ## 다음 세션에서 이어갈 위치
 
-2026-11-25 계획 갱신의 기준판은 로컬 `main`의 `0ba4244`다. 2026-11-24 위임 자동 판정으로 G0 8개 기준 충족, P0 완료와 P1a 착수를 기록했다. **트랙 L의 공식 진행 단계는 P1a**다. AST·MIR·네이티브 실행, REPL, DAP와 기록·재생은 시제품에서 동작한다. G1 이후의 관문은 통과 기록이 없으며 제품 검증은 아래 순서를 따른다. [G0 판정](prereg/g0-review.md) · [P0 완료](prereg/p0-completion.md) · [P1a 착수](prereg/p1a-entry.md)
+2026-11-25 계획 갱신의 기준판은 로컬 `main`의 `0ba4244`다(이후 Track O16까지의 진척 — 23개 `Evidenced` 주장, 이상 12건 전수 종결, `stdlib/salus/` 23개 모듈, C99/`kcenon` 런타임 어댑터 — 은 [현재 상태](guide/status.ko.md)와 [P1a 종료 판정 근거](prereg/p1a-exit-evidence.ko.md)를 참고한다). 2026-11-24 위임 자동 판정으로 G0 8개 기준 충족, P0 완료와 P1a 착수를 기록했다. **트랙 L의 공식 진행 단계는 P1a**다. AST·MIR·네이티브 실행, REPL, DAP와 기록·재생은 시제품에서 동작한다. G1 이후의 관문은 통과 기록이 없으며 제품 검증은 아래 순서를 따른다. [G0 판정](prereg/g0-review.md) · [P0 완료](prereg/p0-completion.md) · [P1a 착수](prereg/p1a-entry.md)
 
 ### 다음 작업의 순서
 

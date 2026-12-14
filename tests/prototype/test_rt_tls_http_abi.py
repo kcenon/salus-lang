@@ -60,7 +60,7 @@ def generate_mtls_certs(tmpdir: Path):
     ext_cfg = tmpdir / "server_ext.cnf"
     ext_cfg.write_text(
         "[v3_req]\n"
-        "subjectAltName = IP:127.0.0.1,DNS:localhost\n"
+        "subjectAltName = IP:127.0.0.1,IP:::1,DNS:localhost\n"
         "extendedKeyUsage = serverAuth\n",
         encoding="utf-8",
     )
@@ -1003,6 +1003,222 @@ export fn main() -> i32 {
             finally:
                 srv.communicate(timeout=5)
                 self.assertEqual(srv.returncode, 0, f"drip test server failed rc={srv.returncode}")
+
+    def test_ipv6_host_bracketing_and_ip_sni_omission(self):
+        """N12-L1: IPv6 Host: [::1]:port bracketing (RFC 9110) and IP-literal SNI omission (RFC 6066)."""
+        if not BINARY.is_file():
+            self.skipTest(f"salus binary not built at {BINARY}")
+        cc = find_cc()
+        flags = find_openssl_flags()
+        if not cc or not flags:
+            self.skipTest("OpenSSL 3 development headers or C compiler not found")
+        cflags, ldflags = flags
+
+        has_ipv6 = False
+        try:
+            s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            s6.bind(("::1", 0))
+            s6.close()
+            has_ipv6 = True
+        except OSError:
+            has_ipv6 = False
+
+        sni_probe_c = r"""
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <openssl/ssl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int main(int argc, char** argv) {
+    if (argc < 5) return 2;
+    const int use_v6 = atoi(argv[4]);
+    SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
+    if (!ctx) return 3;
+    if (SSL_CTX_use_certificate_chain_file(ctx, argv[1]) != 1 ||
+        SSL_CTX_use_PrivateKey_file(ctx, argv[2], SSL_FILETYPE_PEM) != 1) return 4;
+
+    int lfd = -1;
+    int port = 0;
+    if (use_v6) {
+        lfd = socket(AF_INET6, SOCK_STREAM, 0);
+        if (lfd < 0) return 5;
+        int one = 1;
+        setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        struct sockaddr_in6 addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin6_family = AF_INET6;
+        inet_pton(AF_INET6, "::1", &addr.sin6_addr);
+        if (bind(lfd, (struct sockaddr*)&addr, sizeof(addr)) != 0 || listen(lfd, 8) != 0) return 6;
+        socklen_t alen = sizeof(addr);
+        if (getsockname(lfd, (struct sockaddr*)&addr, &alen) != 0) return 7;
+        port = ntohs(addr.sin6_port);
+    } else {
+        lfd = socket(AF_INET, SOCK_STREAM, 0);
+        if (lfd < 0) return 5;
+        int one = 1;
+        setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(lfd, (struct sockaddr*)&addr, sizeof(addr)) != 0 || listen(lfd, 8) != 0) return 6;
+        socklen_t alen = sizeof(addr);
+        if (getsockname(lfd, (struct sockaddr*)&addr, &alen) != 0) return 7;
+        port = ntohs(addr.sin_port);
+    }
+
+    FILE* pf = fopen(argv[3], "w");
+    if (!pf) return 8;
+    fprintf(pf, "%d", port);
+    fclose(pf);
+
+    for (int i = 0; i < 2; ++i) {
+        int cfd = accept(lfd, NULL, NULL);
+        if (cfd < 0) return 9;
+        SSL* ssl = SSL_new(ctx);
+        SSL_set_fd(ssl, cfd);
+        if (SSL_accept(ssl) != 1) return 10;
+        const char* sni = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+        char req_buf[2048];
+        memset(req_buf, 0, sizeof(req_buf));
+        int rn = SSL_read(ssl, req_buf, (int)sizeof(req_buf) - 1);
+        const char* sni_tag = sni ? sni : "<none>";
+        char body[512];
+        const char* host_line = strstr(req_buf, "\r\nHost: ");
+        char host_val[256];
+        memset(host_val, 0, sizeof(host_val));
+        if (host_line && rn > 0) {
+            host_line += 8;
+            const char* eol = strstr(host_line, "\r\n");
+            size_t hlen = eol ? (size_t)(eol - host_line) : 0;
+            if (hlen >= sizeof(host_val)) hlen = sizeof(host_val) - 1;
+            memcpy(host_val, host_line, hlen);
+        }
+        int blen = snprintf(body, sizeof(body), "sni=%s;host=%s", sni_tag, host_val);
+        char resp[1024];
+        int rlen = snprintf(
+            resp, sizeof(resp),
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+            blen, body);
+        SSL_write(ssl, resp, rlen);
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+        close(cfd);
+    }
+    close(lfd);
+    SSL_CTX_free(ctx);
+    return 0;
+}
+"""
+        probe_sal = """
+module n12_l1_probe;
+import salus.http;
+import salus.env;
+import salus.strings;
+
+fn parse_port(s: str) -> i32 {
+    match strings::parse_i32(s) {
+        Some(v) => v,
+        None => 0,
+    }
+}
+
+export fn main() -> i32 {
+    let v4_port: i32 = parse_port(env::arg(0));
+    let v6_port: i32 = parse_port(env::arg(1));
+    let ca: str = env::arg(2);
+
+    let r_ip4: i32 = http::https_request("GET", "127.0.0.1", v4_port, "/p", "text/plain", "", ca, "", "", 3000);
+    if r_ip4 < 1 { return 11; }
+    let b_ip4: str = http::response_body(r_ip4);
+    let _ = http::response_close(r_ip4);
+    if !strings::contains(b_ip4, "sni=<none>;host=127.0.0.1:") { return 12; }
+
+    let r_dns: i32 = http::https_request("GET", "localhost", v4_port, "/p", "text/plain", "", ca, "", "", 3000);
+    if r_dns < 1 { return 13; }
+    let b_dns: str = http::response_body(r_dns);
+    let _ = http::response_close(r_dns);
+    if !strings::contains(b_dns, "sni=localhost;host=localhost:") { return 14; }
+
+    if v6_port > 0 {
+        let r_v6_raw: i32 = http::https_request("GET", "::1", v6_port, "/p", "text/plain", "", ca, "", "", 3000);
+        if r_v6_raw < 1 { return 21; }
+        let b_v6_raw: str = http::response_body(r_v6_raw);
+        let _ = http::response_close(r_v6_raw);
+        if !strings::contains(b_v6_raw, "sni=<none>;host=[::1]:") { return 22; }
+
+        let r_v6_brk: i32 = http::https_request("GET", "[::1]", v6_port, "/p", "text/plain", "", ca, "", "", 3000);
+        if r_v6_brk < 1 { return 23; }
+        let b_v6_brk: str = http::response_body(r_v6_brk);
+        let _ = http::response_close(r_v6_brk);
+        if !strings::contains(b_v6_brk, "sni=<none>;host=[::1]:") { return 24; }
+    }
+    io::println("SALUS_N12_L1_OK");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            shim_obj, ldflags = self._compile_shim(tmpdir)
+            certs = generate_mtls_certs(tmpdir)
+            if certs is None:
+                self.skipTest("openssl CLI not available")
+
+            srv_c = tmpdir / "sni_srv.c"
+            srv_bin = tmpdir / "sni_srv"
+            srv_c.write_text(sni_probe_c, encoding="utf-8")
+            sc = subprocess.run(
+                [cc, "-O2", *cflags, str(srv_c), "-o", str(srv_bin), *ldflags],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(sc.returncode, 0, f"sni probe server compile failed:\n{sc.stderr}")
+
+            src = tmpdir / "n12_l1_probe.sal"
+            exe = tmpdir / "n12_l1_probe"
+            src.write_text(probe_sal, encoding="utf-8")
+            self._build_salus(src, exe, shim_obj, ldflags)
+
+            pf4 = tmpdir / "port4.txt"
+            srv4 = subprocess.Popen(
+                [str(srv_bin), certs["server_cert"], certs["server_key"], str(pf4), "0"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            srv6 = None
+            pf6 = tmpdir / "port6.txt"
+            if has_ipv6:
+                srv6 = subprocess.Popen(
+                    [str(srv_bin), certs["server_cert"], certs["server_key"], str(pf6), "1"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+            try:
+                deadline = time.time() + 5.0
+                while not pf4.is_file() and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(pf4.is_file(), "IPv4 SNI probe server did not bind")
+                port4 = pf4.read_text(encoding="utf-8").strip()
+                port6 = "0"
+                if srv6 is not None:
+                    while not pf6.is_file() and time.time() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(pf6.is_file(), "IPv6 SNI probe server did not bind")
+                    port6 = pf6.read_text(encoding="utf-8").strip()
+
+                res = subprocess.run(
+                    [str(exe), port4, port6, certs["ca"]],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(res.returncode, 0, f"N12-L1 probe failed rc={res.returncode}: {res.stderr}")
+                self.assertIn("SALUS_N12_L1_OK", res.stdout)
+            finally:
+                srv4.communicate(timeout=5)
+                if srv6 is not None:
+                    srv6.communicate(timeout=5)
+                    self.assertEqual(srv6.returncode, 0)
+                self.assertEqual(srv4.returncode, 0)
 
     def test_kcenon_network_adapter_guarded_syntax(self):
         cxx = find_cxx()

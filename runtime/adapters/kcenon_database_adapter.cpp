@@ -455,9 +455,10 @@ int32_t salus_rt_db_journal_state(int32_t handle, const char* idempotency_key) {
         if (res.value().empty()) return SALUS_JOURNAL_MISSING;
         auto it = res.value().front().find("state");
         if (it == res.value().front().end()) return SALUS_JOURNAL_MISSING;
-        const int64_t st_val = extract_i64(it->second, SALUS_JOURNAL_MISSING);
-        if (st_val == SALUS_JOURNAL_DONE) return SALUS_JOURNAL_DONE;
-        if (st_val == SALUS_JOURNAL_PENDING) return SALUS_JOURNAL_PENDING;
+        const auto* st_ptr = std::get_if<int64_t>(&it->second);
+        if (!st_ptr) return SALUS_JOURNAL_MISSING;
+        if (*st_ptr == SALUS_JOURNAL_DONE) return SALUS_JOURNAL_DONE;
+        if (*st_ptr == SALUS_JOURNAL_PENDING) return SALUS_JOURNAL_PENDING;
         return SALUS_JOURNAL_MISSING;
     } catch (...) {
         return SALUS_DB_ERR_SQL;
@@ -471,7 +472,7 @@ int32_t salus_rt_db_journal_pending_count(int32_t handle) {
         std::lock_guard<std::mutex> lock(slot->mu);
         if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
         auto res = slot->backend->select_query(
-            "SELECT COUNT(*) AS cnt FROM workflow_journal WHERE state = 1;");
+            "SELECT COUNT(*) AS cnt FROM workflow_journal WHERE typeof(state) = 'integer' AND state = 1;");
         if (res.is_err() || res.value().empty()) return SALUS_DB_ERR_SQL;
         auto it = res.value().front().find("cnt");
         if (it == res.value().front().end()) return SALUS_DB_ERR_SQL;
@@ -488,7 +489,7 @@ int32_t salus_rt_db_journal_done_count(int32_t handle) {
         std::lock_guard<std::mutex> lock(slot->mu);
         if (!tx_allowed_locked(*slot)) return SALUS_DB_ERR_SQL;
         auto res = slot->backend->select_query(
-            "SELECT COUNT(*) AS cnt FROM workflow_journal WHERE state = 2;");
+            "SELECT COUNT(*) AS cnt FROM workflow_journal WHERE typeof(state) = 'integer' AND state = 2;");
         if (res.is_err() || res.value().empty()) return SALUS_DB_ERR_SQL;
         auto it = res.value().front().find("cnt");
         if (it == res.value().front().end()) return SALUS_DB_ERR_SQL;

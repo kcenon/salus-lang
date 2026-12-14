@@ -54,7 +54,7 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 
 - **언어**: 구조체 내부 참조 저장, 비동기 `&mut self` 및 보관 가능한 대여 퓨처, 고정 배열(`[T; N]`) 첨자 대입(`Vec<T>` 첨자 대입과 지역 `var` 구조체 필드 대입은 지원됨), 일반 컴파일 타임 매크로.
 - **제품용 의료 라이브러리**: 인증된 제품 수준 `med.hl7`, `med.fhir`, `med.pacs`, `med.workflow` API. 현재의 독립 심과 `kcenon` 어댑터는 합성 데이터와 통합 검증을 위한 시제품 런타임 계층이다.
-- **규제 도구**: `salus new`, 공식 P5 규제 `audit`/`evidence` 패키지, 컴파일러 툴 적격성 평가, 외부 침투 시험 및 규제 전문가 검토(시제품 `salus lint`, `doc`, `sbom`, ECDSA P-256 릴리스 서명은 구현됨).
+- **규제 도구**: 공식 P5 규제 등급 `audit`/`evidence` 패키지 밸리데이션, 컴파일러 툴 적격성 평가, 외부 침투 시험 및 규제 전문가 검토(시제품 `salus new`, `lsp`, `bindgen`, `lint`, `doc`, `sbom`, `provenance`, `verify-binary`, `seal`/`unseal`, `coverage-matrix`, `audit`/`evidence`, ECDSA P-256 릴리스 서명은 구현됨).
 - **플랫폼**: 공식 v1 목표는 Linux x86-64이며 macOS arm64는 검증된 개발 환경, Windows는 미검증 상태다.
 
 ## 로드맵
@@ -86,10 +86,10 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 | 평가 항목 | 점수 (5.0 만점) | 근거 및 잔여 과제 |
 |---|---|---|
 | **언어 코어 성숙도** | **4.9 / 5.0** | `f9d14a0` 기준 `claude-opus-5-5` 12차 재감사에서 2회 연속(#11 `3cc0651`, #12 `f9d14a0`) **Critical 0 / High 0 / Medium 0 / Low 0** 확인. Track O12–O14에서 `concept` 정의부 스코프 처리, 제네릭 함수·메서드 불투명 concept-witness 검증, 제네릭 `impl<T>` 시그니처 검증, 독립 불투명 `Quantity` 차원, FFI `str` UTF-8 경계 불변식을 모두 해소했으며, 0.1점 보류는 읽기 전용 정적 감사 범위 한계에만 기인함. |
-| **표준 라이브러리 성숙도** | **4.8 / 5.0** | `f9d14a0` 기준 `claude-opus-5-5` 12차 재감사에서 **Critical 0 / High 0 / Medium 0** 확인(8~11차 재감사 지적 전수 PASS: TLS/HTTP 논블로킹 CL-09 단일 단조 데드라인, 스트림별 직렬화, 감사·로그·DB/WAL/SHM 파일 `0600` 권한, UTF-8 스트리밍 carry 보존, 양 백엔드 SQLite WAL/`synchronous` 검증 및 스키마 통일, `tls_listen` IPv6·`-3` 오류 코드 파리티, 공유 핸들 용량 매크로 통일). 잔여 과제: 좁은 범위의 Low 2건 — IPv6 리터럴 `Host: [::1]:port` 대괄호 및 IP 리터럴 SNI 생략(N12-L1), SQLite `journal_state` 엄격 정수 저장 클래스 정규화(N12-L2). |
+| **표준 라이브러리 성숙도** | **4.9 / 5.0** | `f9d14a0` 기준 `claude-opus-5-5` 12차 재감사에서 **Critical 0 / High 0 / Medium 0** 확인(8~11차 재감사 지적 전수 PASS: TLS/HTTP 논블로킹 CL-09 단일 단조 데드라인, 스트림별 직렬화, 감사·로그·DB/WAL/SHM 파일 `0600` 권한, UTF-8 스트리밍 carry 보존, 양 백엔드 SQLite WAL/`synchronous` 검증 및 스키마 통일, `tls_listen` IPv6·`-3` 오류 코드 파리티, 공유 핸들 용량 매크로 통일) 후, Track O16에서 남은 Low 2건 — IPv6 리터럴 `Host: [::1]:port` 대괄호 및 IP 리터럴 SNI 생략(N12-L1), SQLite `journal_state` 엄격 정수 저장 클래스 정규화(N12-L2) — 을 독립 C99 심과 `kcenon` C++20 어댑터 양쪽에서 전수 해소함(잔여 결함 0건; 0.1점 보류는 정적 감사 범위 한계에만 기인함). |
 | **독립 C99 백엔드 + 컴파일러 시제품** | **5.0 / 5.0** | 3-엔진 동치(AST/MIR/LLVM), CMake 프리셋(`compiler/prototype/CMakePresets.json`), 12종 libFuzzer 하네스 + 야간 퍼징(`fuzz-nightly.yml`), TSan/MSan CI, 3종 차등 파리티 오라클, LLVM 커버리지 + `tools/quality.py --gate`, 이상치 12건(`ANO-001`–`ANO-012`) 전수 공식 종결(잔여 결함 0건). |
 | **`kcenon` C++20 실링크 백엔드** | **5.0 / 5.0** | Linux x86-64·macOS arm64 CI(ASan/UBSan + TSan + Valgrind/ASan soak), 6개 어댑터 전수 `kcenon-fuzz-nightly.yml` 배선(Linux 5종 libFuzzer + macOS `network` ASan/UBSan 퍼징), `GenSlotTable` 100만 회 동시 ABA 스트레스, C99↔`kcenon` 크로스 백엔드 파리티 CI, 빌드 스탬프 v2(`salus.build_stamp.v2`) 및 실패 시 정리, `inputs.ref` 검증, `commit_sha` + `tree_sha`/`tree_sha256` 이중 락파일 검증 완료(잔여 결함 0건). |
-| **시제품 범위 종합 품질** | **4.9 / 5.0** | 인프라·런타임 기준(`fb9aa79`) 5.0/5.0 검증 완료(이중 빌드 바이트 동일 재현 빌드 CI, ECDSA P-256 릴리스 서명·CycloneDX 1.5 SBOM·provenance, 멀티 컴파일러·Python CI 매트릭스, 100% 40-hex SHA 액션 핀, lint/typecheck 게이트); `claude-opus-5-5` 12차 재감사(`f9d14a0`) 기준 언어 코어 4.9/5.0(결함 0건), 표준 라이브러리 4.8/5.0(0C/0H/0M/2L). |
+| **시제품 범위 종합 품질** | **4.9 / 5.0** | 인프라·런타임 기준(`fb9aa79`) 5.0/5.0 검증 완료(이중 빌드 바이트 동일 재현 빌드 CI, ECDSA P-256 릴리스 서명·CycloneDX 1.5 SBOM·provenance, 멀티 컴파일러·Python CI 매트릭스, 100% 40-hex SHA 액션 핀, lint/typecheck 게이트); `claude-opus-5-5` 12차 재감사(`f9d14a0`) 및 Track O16 반영 기준 언어 코어 4.9/5.0(결함 0건), 표준 라이브러리 4.9/5.0(0C/0H/0M/0L). |
 | **실제 의료기기 출시 준비도** | **1.5 / 5.0** | 별도 임상·규제 축: 공식 단계는 트랙 L **P1a**(`G0`만 통과)이며 인증된 제품용 `med.*` 라이브러리, 전체 P5 규제 수명주기 산출물, 컴파일러 툴 적격성 평가, 외부 임상·규제 전문가 검토가 미완료 상태. **임상·실환자 데이터 사용 불가.** |
 
 ## Salus를 시험해 볼 때 권장 사항

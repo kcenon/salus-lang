@@ -180,6 +180,13 @@ export fn main() -> i32 {
     if db::journal_done_count(h) != 1 { return 26; }
     if db::journal_mark_done(h, "job-missing") != -5 { return 27; }
     if db::journal_state(h, "job-bogus-state") != 0 { return 29; }
+    if db::journal_state(h, "job-text-hex") != 0 { return 31; }
+    if db::journal_state(h, "job-text-pfx") != 0 { return 32; }
+    if db::journal_state(h, "job-float") != 0 { return 33; }
+    if db::journal_state(h, "job-blob") != 0 { return 34; }
+    if db::journal_state(h, "job-i64-trunc") != 0 { return 35; }
+    if db::journal_pending_count(h) != 1 { return 36; }
+    if db::journal_done_count(h) != 1 { return 37; }
     if db::rollback(h) != -4 { return 30; }
     if db::close(h) != 0 { return 28; }
     io::println("READER_OK");
@@ -229,6 +236,14 @@ export fn main() -> i32 {
                 conn.execute(
                     "INSERT INTO workflow_journal (idempotency_key, payload, state, ts) VALUES (?, ?, ?, ?);",
                     ("job-bogus-state", "x", 99, 1700000004),
+                )
+                conn.execute(
+                    "INSERT INTO workflow_journal (idempotency_key, payload, state, ts) VALUES "
+                    "('job-text-hex', 'x', '0x1', 1700000005),"
+                    "('job-text-pfx', 'x', '1abc', 1700000005),"
+                    "('job-float', 'x', 1.9, 1700000005),"
+                    "('job-blob', 'x', X'31', 1700000005),"
+                    "('job-i64-trunc', 'x', 4294967297, 1700000005);"
                 )
                 conn.commit()
             finally:

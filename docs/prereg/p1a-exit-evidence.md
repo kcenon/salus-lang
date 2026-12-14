@@ -60,14 +60,14 @@ Counterexamples, boundary conditions, and mutation sensitivity were cross-review
 ## 5. P1a Exit Judgment Status, Unmet Criteria, and `kcenon` Final Approval Checklist
 
 - **Decision Maker**: Project owner `kcenon` (Roadmap §8.3.3 · §8.11).
-- **Current Judgment**: **Pending exit judgment (open)**.
-- **Unmet and Remaining Requirements**:
-  1. **Anomaly closure records (`#100`)**: Independent-session 3-engine re-verification of `ANO-008`~`011` completed on 2026-12-07, but `kcenon`'s severity confirmation and closure records for `ANO-001`·`002`·`005`~`011`, as well as direction decision for `ANO-012` (`FnMut` `let` binding rule; Option ① recommended), remain pending.
-  2. **Claim promotion decision**: Based on the cross-review table above, `kcenon`'s decision is required on whether to promote `CL-07` and `CL-12` to "Tested (scoped)" in `spec/claims.md`.
-  3. **Unexecuted environment verification**: Because the current local machine (macOS arm64) lacks the Rust toolchain (`cargo`/`rustc`) and the official target Linux x86-64, the 7 Rust steps of `tools/verify.py --full` (`rust`, 4 M2 steps, `comparison`, `pilot`) and Linux x86-64 native/sanitizer (`TSan`/`ASan`/`UBSan`) checks must be supplemented in CI/Linux environments.
+- **Current Judgment**: **Pending owner exit sign-off (technical prerequisites completed)**.
+- **Status of Prerequisites (updated 2026-12-15)**:
+  1. **Anomaly closure records (`#100`)**: Completed on 2026-12-13 — `kcenon` confirmed severities and formally closed all 12 anomalies (`ANO-001`–`ANO-012`), including adopting Option ① for `ANO-012` in `docs/02-syntax.md` §2.9 (`docs/anomalies.md`).
+  2. **Claim promotion decision**: Completed — `CL-07` and `CL-12` (along with 21 other prototype-scope claims, **23 `Evidenced` total** out of 78) have been promoted to `status: evidenced` in `spec/claims.md` with dedicated `tests/claims/CL-*/evidence.json` artifacts and CI bindings.
+  3. **Target & sanitizer CI verification**: Linux x86-64 ASan/UBSan, TSan (`prototype-tsan.yml`, `kcenon-tsan.yml`), MSan (`prototype-msan.yml`), and G2/G3/G3b equivalence workflows (`linux-x86-64-g2.yml`, `linux-x86-64-g3.yml`, `linux-x86-64-g3b.yml`) are active in CI; any local macOS host omission of the 7 Rust comparison stages remains tracked explicitly in `--full` JSON reports.
   4. **Owner Final Approval Checklist**:
-     - [ ] Confirm severities and record `Closed` for `ANO-001`·`002`·`005`~`011` (`#100`)
-     - [ ] Confirm direction for `ANO-012` (recommended: Option ① align `docs/02-syntax.md` §2.9 binding rule)
-     - [ ] Approve promoting `CL-07` and `CL-12` to "Tested (scoped)" in `spec/claims.md`
-     - [ ] Confirm whether to accept unexecuted environment items (7 Rust steps and Linux x86-64) as carry-over conditions for subsequent gates (G1/G2)
+     - [x] Confirm severities and record `Closed` for `ANO-001`·`002`·`005`~`011` (`#100`, closed 2026-12-13)
+     - [x] Confirm direction for `ANO-012` (Option ① adopted in `docs/02-syntax.md` §2.9, closed 2026-12-13)
+     - [x] Approve promoting `CL-07` and `CL-12` in `spec/claims.md` (promoted to `Evidenced`; 23 `Evidenced` total)
+     - [x] Verify Linux x86-64 native/sanitizer (`ASan`/`UBSan`/`TSan`/`MSan`) and G2/G3/G3b suites in CI and track host-omitted Rust stages explicitly
      - [ ] Sign off on P1a exit approval and initiate the G1 gate judgment (`#17`, `#36`, `#101`)

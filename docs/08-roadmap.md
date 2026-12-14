@@ -6,7 +6,7 @@
 
 ## Where to Resume in the Next Session
 
-The baseline for the 2026-11-25 plan update is `0ba4244` on local `main`. On 2026-11-24, delegated automated adjudication recorded satisfaction of all 8 G0 criteria, P0 completion, and P1a entry. **The official progress phase of Track L is P1a.** AST, MIR, and native execution, REPL, DAP, and record/replay work in the prototype. No gate beyond G1 has a passing record, and product verification follows the sequence below. [G0 Review](prereg/g0-review.md) · [P0 Completion](prereg/p0-completion.md) · [P1a Entry](prereg/p1a-entry.md)
+The baseline for the 2026-11-25 plan update is `0ba4244` on local `main` (for subsequent progress through Track O16 — 23 `Evidenced` claims, 12/12 closed anomalies, 23 `stdlib/salus/` modules, and C99/`kcenon` runtime adapters — see [Current Status](guide/status.md) and [P1a Exit Evidence](prereg/p1a-exit-evidence.md)). On 2026-11-24, delegated automated adjudication recorded satisfaction of all 8 G0 criteria, P0 completion, and P1a entry. **The official progress phase of Track L is P1a.** AST, MIR, and native execution, REPL, DAP, and record/replay work in the prototype. No gate beyond G1 has a passing record, and product verification follows the sequence below. [G0 Review](prereg/g0-review.md) · [P0 Completion](prereg/p0-completion.md) · [P1a Entry](prereg/p1a-entry.md)
 
 ### Sequence of Next Tasks
 

@@ -15,6 +15,7 @@
 #include "salus_rt_observability.h"
 #include "salus_rt_pacs.h"
 
+#include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -429,9 +430,34 @@ static int test_sqlite(const char* dir) {
     }
     CHECK(salus_sqlite_close(h1) == 0);
 
+    /* N12-L2: non-integer storage classes and 64-bit truncated integers must normalize to MISSING (0). */
+    {
+        sqlite3* raw = NULL;
+        CHECK(sqlite3_open(db_path, &raw) == SQLITE_OK);
+        const char* corrupt_sql =
+            "INSERT INTO workflow_journal (idempotency_key, payload, state, ts) VALUES "
+            "('bad-text-hex', 'p', '0x1', 200),"
+            "('bad-text-pfx', 'p', '1abc', 200),"
+            "('bad-float', 'p', 1.9, 200),"
+            "('bad-blob', 'p', X'31', 200),"
+            "('bad-i64-trunc1', 'p', 4294967297, 200),"
+            "('bad-i64-trunc2', 'p', 4294967298, 200);";
+        CHECK(sqlite3_exec(raw, corrupt_sql, NULL, NULL, NULL) == SQLITE_OK);
+        CHECK(sqlite3_close(raw) == SQLITE_OK);
+    }
+
     int32_t h2 = salus_sqlite_open_wal(db_path);
     CHECK(h2 > 0 && h2 != h1);
     CHECK(salus_sqlite_count(h1) < 0);
+    CHECK(salus_rt_db_journal_state(h2, "idem-1") == SALUS_JOURNAL_DONE);
+    CHECK(salus_rt_db_journal_state(h2, "bad-text-hex") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_state(h2, "bad-text-pfx") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_state(h2, "bad-float") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_state(h2, "bad-blob") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_state(h2, "bad-i64-trunc1") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_state(h2, "bad-i64-trunc2") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_pending_count(h2) == 0);
+    CHECK(salus_rt_db_journal_done_count(h2) == 1);
     CHECK(salus_sqlite_close(h2) == 0);
     return 0;
 }
@@ -448,6 +474,11 @@ static int test_tls_http_guards(void) {
           SALUS_NET_ERR_INVALID);
     CHECK(strcmp(salus_rt_tls_read_str(999, SALUS_NET_MAX_IO_BYTES + 1, 1000), "") == 0);
     CHECK(salus_rt_http_send_response(999, 204, "", "nonempty", 1000) == SALUS_NET_ERR_INVALID);
+    /* N12-L1: malformed IPv6 brackets or colons in non-IPv6 hosts must fail closed with INVALID. */
+    CHECK(salus_rt_http_request("GET", "[127.0.0.1]", 80, "/", "text/plain", "", 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_http_request("GET", "[::1", 80, "/", "text/plain", "", 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_http_request("GET", "bad:host", 80, "/", "text/plain", "", 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_tls_connect("[127.0.0.1]", 443, "/nonexistent", "", "", 1, 1000) == SALUS_NET_ERR_INVALID);
     return 0;
 }
 
