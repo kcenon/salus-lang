@@ -98,29 +98,44 @@ export fn replace(s: str, from: str, to: str) -> str {
     text::replace(s, from, to)
 }
 
-/// Splits `s` by `sep` into a `Vec<str>`.
+/// Splits `s` by `sep` into a `Vec<str>` in O(n) time without suffix copying.
 export fn split(s: str, sep: str) -> Vec<str> {
     var out: Vec<str> = Vec::<str>::new();
     let slen = text::byte_len(sep);
+    let total = text::byte_len(s);
     if slen == 0 {
         out.push(s);
         return out;
     }
-    var rest = s;
-    while true {
-        let pos = text::index_of(rest, sep);
-        if pos < 0 {
-            out.push(rest);
-            return out;
+    let first = text::byte_at(sep, 0);
+    var start: i32 = 0;
+    var i: i32 = 0;
+    while i + slen <= total {
+        if text::byte_at(s, i) == first {
+            var matched: bool = true;
+            var k: i32 = 1;
+            while k < slen {
+                if text::byte_at(s, i + k) != text::byte_at(sep, k) {
+                    matched = false;
+                    break;
+                }
+                k += 1;
+            }
+            if matched {
+                out.push(text::slice(s, start, i));
+                i = i + slen;
+                start = i;
+                continue;
+            }
         }
-        out.push(text::slice(rest, 0, pos));
-        rest = text::slice(rest, pos + slen, text::byte_len(rest));
+        i += 1;
     }
+    out.push(text::slice(s, start, total));
     return out;
 }
 
 /// Pairwise bottom-up concatenation of `chunks` in O(total_bytes * log(k)) instead of O(n^2).
-fn concat_chunks(chunks: &Vec<str>) -> str {
+export fn concat_chunks(chunks: &Vec<str>) -> str {
     let n = chunks.len();
     if n == 0 {
         return "";

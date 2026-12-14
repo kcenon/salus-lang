@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -285,40 +286,64 @@ class Opus55StdlibPureTests(unittest.TestCase):
         )
         self.assert_three_engines(mllp_src, "true\n")
 
-        # N5-L2: 1 MiB linear throughput test in native engine (must finish well under 5s)
+        # N5-L2, N6-M1, N6-L6: 1 MiB adversarial throughput test in native engine with explicit time bound
         with tempfile.TemporaryDirectory() as td:
             perf_src = Path(td) / "perf_1mib.sal"
             perf_src.write_text(
                 "module demo.n5_perf;\n"
                 "import salus.strings;\n"
                 "import salus.codec;\n"
+                "import salus.http;\n"
+                "import salus.hl7;\n"
                 "fn main() {\n"
+                "    // 100k-part strings::join + 1 MiB to_upper & to_lower\n"
                 "    var parts: Vec<str> = Vec::<str>::new();\n"
-                "    let block = strings::repeat(\"abcd\", 1024);\n"
                 "    var i: i32 = 0;\n"
-                "    while i < 256 { parts.push(block); i += 1; }\n"
+                "    while i < 100000 { parts.push(\"abcdefghij\"); i += 1; }\n"
                 "    let big = strings::join(&parts, \"\");\n"
                 "    let up = strings::to_upper(big);\n"
+                "    let lo = strings::to_lower(up);\n"
                 "    io::println(text::byte_len(up));\n"
+                "    io::println(text::byte_len(lo));\n"
+                "    // 1 MiB codec::base64_encode_bytes & hex_encode_bytes\n"
                 "    var raw: Vec<u32> = Vec::<u32>::new();\n"
                 "    var j: i32 = 0;\n"
-                "    while j < 65536 { raw.push(65); j += 1; }\n"
+                "    while j < 524288 { raw.push(65); j += 1; }\n"
                 "    let b64 = codec::base64_encode_bytes(&raw);\n"
                 "    let hx = codec::hex_encode_bytes(&raw);\n"
                 "    io::println(text::byte_len(b64));\n"
                 "    io::println(text::byte_len(hx));\n"
+                "    // N6-M1: adversarial 1-byte HTTP chunks (~65k chunks -> 65536B body)\n"
+                "    var hchunks: Vec<str> = Vec::<str>::new();\n"
+                "    hchunks.push(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n\");\n"
+                "    var c: i32 = 0;\n"
+                "    while c < 65536 { hchunks.push(\"1\\r\\nX\\r\\n\"); c += 1; }\n"
+                "    hchunks.push(\"0\\r\\n\\r\\n\");\n"
+                "    let hreq = strings::join(&hchunks, \"\");\n"
+                "    io::println(text::byte_len(http::parse_body_framed(hreq).unwrap_or(\"\")));\n"
+                "    // N6-M1: adversarial HL7 MSH with 100k '|' fields + 256 KiB \\F\\ escape/unescape\n"
+                "    var pchunks: Vec<str> = Vec::<str>::new();\n"
+                "    pchunks.push(\"MSH|^~\\\\&|A|B|C|D|20261214120000||ADT^A01|CTL|P|2.5\");\n"
+                "    var p: i32 = 0;\n"
+                "    while p < 100000 { pchunks.push(\"|\"); p += 1; }\n"
+                "    let hl7_adv = strings::join(&pchunks, \"\");\n"
+                "    io::println(hl7::parse(hl7_adv).is_ok());\n"
+                "    let esc_in = strings::repeat(\"|\", 65536);\n"
+                "    let esc_out = hl7::escape_text(esc_in).unwrap_or(\"\");\n"
+                "    let unesc_out = hl7::unescape_text(esc_out);\n"
+                "    io::println(text::byte_len(unesc_out));\n"
                 "}\n",
                 encoding="utf-8",
             )
-            res = subprocess.run(
-                [str(SALUS), "run", "--engine", "native", str(perf_src)],
-                cwd=td,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
+            exe = Path(td) / "perf_1mib"
+            bld = subprocess.run([str(SALUS), "build", "-o", str(exe), str(perf_src)], cwd=td, capture_output=True, text=True, timeout=60)
+            self.assertEqual(bld.returncode, 0, bld.stderr)
+            t0 = time.monotonic()
+            res = subprocess.run([str(exe)], cwd=td, capture_output=True, text=True, timeout=15)
+            elapsed = time.monotonic() - t0
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(res.stdout, "1048576\n87384\n131072\n")
+            self.assertEqual(res.stdout, "1000000\n1000000\n699052\n1048576\n65536\ntrue\n65536\n")
+            self.assertLess(elapsed, 10.0, f"adversarial throughput exceeded 10s: {elapsed:.2f}s")
 
 
 if __name__ == "__main__":

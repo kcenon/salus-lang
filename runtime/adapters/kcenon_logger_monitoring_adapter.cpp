@@ -192,12 +192,49 @@ kcenon::common::interfaces::log_level to_kcenon_level(int32_t level) noexcept {
     }
 }
 
+static bool parse_canon_i64(const char* s, int64_t& out) noexcept {
+    if (!s || s[0] == '\0') return false;
+    const char* q = s;
+    if (*q == '-') {
+        ++q;
+        if (*q < '1' || *q > '9') return false;
+    } else {
+        if (*q < '0' || *q > '9') return false;
+        if (*q == '0' && q[1] != '\0') return false;
+    }
+    while (*q) {
+        if (*q < '0' || *q > '9') return false;
+        ++q;
+    }
+    errno = 0;
+    char* endp = nullptr;
+    long long v = std::strtoll(s, &endp, 10);
+    if (errno != 0 || !endp || *endp != '\0') return false;
+    out = static_cast<int64_t>(v);
+    return true;
+}
+
+static bool parse_canon_hex64(const char* s, uint64_t& out) noexcept {
+    if (!s || std::strlen(s) != 16) return false;
+    for (int i = 0; i < 16; ++i) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    errno = 0;
+    char* endp = nullptr;
+    unsigned long long v = std::strtoull(s, &endp, 16);
+    if (errno != 0 || !endp || *endp != '\0') return false;
+    out = static_cast<uint64_t>(v);
+    return true;
+}
+
 struct AuditSink {
     std::mutex mu;
     std::string path;
     std::FILE* fp = nullptr;
     int64_t seq = 0;
     uint64_t last_hash = 0;
+    bool poisoned = false;
 
     ~AuditSink() {
         if (fp) {
@@ -296,40 +333,6 @@ int32_t salus_rt_audit_open(const char* path) {
                 std::fclose(fp);
                 return SALUS_OBS_ERR_TAMPERED;
             }
-            auto parse_canon_i64 = [](const char* s, int64_t& out) -> bool {
-                if (!s || s[0] == '\0') return false;
-                const char* q = s;
-                if (*q == '-') {
-                    ++q;
-                    if (*q < '1' || *q > '9') return false;
-                } else {
-                    if (*q < '0' || *q > '9') return false;
-                    if (*q == '0' && q[1] != '\0') return false;
-                }
-                while (*q) {
-                    if (*q < '0' || *q > '9') return false;
-                    ++q;
-                }
-                errno = 0;
-                char* endp = nullptr;
-                long long v = std::strtoll(s, &endp, 10);
-                if (errno != 0 || !endp || *endp != '\0') return false;
-                out = static_cast<int64_t>(v);
-                return true;
-            };
-            auto parse_canon_hex64 = [](const char* s, uint64_t& out) -> bool {
-                if (!s || std::strlen(s) != 16) return false;
-                for (int i = 0; i < 16; ++i) {
-                    char c = s[i];
-                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-                }
-                errno = 0;
-                char* endp = nullptr;
-                unsigned long long v = std::strtoull(s, &endp, 16);
-                if (errno != 0 || !endp || *endp != '\0') return false;
-                out = static_cast<uint64_t>(v);
-                return true;
-            };
             int64_t lseq = 0;
             int64_t lts = 0;
             uint64_t lprev = 0;
@@ -386,6 +389,7 @@ int32_t salus_rt_audit_append(
         if (!sink || !sink->fp) return SALUS_OBS_ERR_NOT_FOUND;
 
         std::lock_guard<std::mutex> slock(sink->mu);
+        if (sink->poisoned) return SALUS_OBS_ERR_IO;
         const int64_t next_seq = sink->seq + 1;
         const uint64_t prev = sink->last_hash;
         const uint64_t next_hash = compute_record_hash(prev, next_seq, ts_ms, actor, action, resource_id);
@@ -397,13 +401,16 @@ int32_t salus_rt_audit_append(
                          resource_id,
                          static_cast<unsigned long long>(prev),
                          static_cast<unsigned long long>(next_hash)) < 0) {
+            sink->poisoned = true;
             return SALUS_OBS_ERR_IO;
         }
         if (std::fflush(sink->fp) != 0) {
+            sink->poisoned = true;
             return SALUS_OBS_ERR_IO;
         }
 #if defined(__unix__) || defined(__APPLE__)
         if (fsync(fileno(sink->fp)) != 0) {
+            sink->poisoned = true;
             return SALUS_OBS_ERR_IO;
         }
 #endif
@@ -418,13 +425,16 @@ int32_t salus_rt_audit_append(
 int32_t salus_rt_audit_verify_chain(const char* path) {
     if (!path || !*path) return SALUS_OBS_ERR_INVALID;
     try {
-        std::ifstream in(path);
+        std::error_code ec;
+        if (std::filesystem::is_directory(path, ec)) return SALUS_OBS_ERR_IO;
+        std::ifstream in(path, std::ios::binary);
         if (!in.is_open()) return SALUS_OBS_ERR_IO;
 
         std::string line;
         int64_t expected_seq = 1;
         uint64_t expected_prev = 0;
         while (std::getline(in, line)) {
+            if (line.find('\0') != std::string::npos) return SALUS_OBS_ERR_TAMPERED;
             while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
                 line.pop_back();
             }
@@ -442,15 +452,16 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
             if (fields[2].size() > 256 || fields[3].size() > 256 || fields[4].size() > 1024) {
                 return SALUS_OBS_ERR_TAMPERED;
             }
-            char* endp = nullptr;
-            const int64_t lseq = std::strtoll(fields[0].c_str(), &endp, 10);
-            if (!endp || *endp != '\0') return SALUS_OBS_ERR_TAMPERED;
-            const int64_t lts = std::strtoll(fields[1].c_str(), &endp, 10);
-            if (!endp || *endp != '\0') return SALUS_OBS_ERR_TAMPERED;
-            const uint64_t lprev = std::strtoull(fields[5].c_str(), &endp, 16);
-            if (!endp || *endp != '\0') return SALUS_OBS_ERR_TAMPERED;
-            const uint64_t lhash = std::strtoull(fields[6].c_str(), &endp, 16);
-            if (!endp || *endp != '\0') return SALUS_OBS_ERR_TAMPERED;
+            int64_t lseq = 0;
+            int64_t lts = 0;
+            uint64_t lprev = 0;
+            uint64_t lhash = 0;
+            if (!parse_canon_i64(fields[0].c_str(), lseq) ||
+                !parse_canon_i64(fields[1].c_str(), lts) ||
+                !parse_canon_hex64(fields[5].c_str(), lprev) ||
+                !parse_canon_hex64(fields[6].c_str(), lhash)) {
+                return SALUS_OBS_ERR_TAMPERED;
+            }
             if (lseq != expected_seq || lprev != expected_prev) {
                 return SALUS_OBS_ERR_TAMPERED;
             }
@@ -462,6 +473,7 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
             expected_prev = recomputed;
             ++expected_seq;
         }
+        if (in.bad()) return SALUS_OBS_ERR_IO;
         return SALUS_OBS_OK;
     } catch (...) {
         return SALUS_OBS_ERR_IO;
@@ -561,7 +573,7 @@ int32_t salus_rt_metric_counter_inc(const char* name, int64_t delta) {
 }
 
 int64_t salus_rt_metric_counter_get(const char* name) {
-    if (!name || !*name) return static_cast<int64_t>(SALUS_OBS_ERR_INVALID);
+    if (!name || !*name) return 0;
     try {
         auto& st = state();
         std::lock_guard<std::mutex> lock(st.mu);

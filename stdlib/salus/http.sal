@@ -1,4 +1,5 @@
 module salus.http;
+import salus.strings;
 
 extern "C" {
     fn salus_rt_http_request(
@@ -306,7 +307,8 @@ fn find_crlf_from(s: str, start: i32, total: i32) -> i32 {
 fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
     let total = text::byte_len(raw_body);
     var pos: i32 = 0;
-    var out = "";
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch = "";
     while pos < total {
         let crlf_pos = find_crlf_from(raw_body, pos, total);
         if crlf_pos < 0 {
@@ -326,13 +328,15 @@ fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
                 return Err(HttpFrameError::TruncatedBody);
             }
             if text::byte_at(raw_body, pos) == 13 && text::byte_at(raw_body, pos + 1) == 10 {
-                return Ok(out);
+                if text::byte_len(batch) > 0 { chunks.push(batch); }
+                return Ok(strings::concat_chunks(&chunks));
             }
             let trailer = text::slice(raw_body, pos, total);
             if text::index_of(trailer, "\r\n\r\n") < 0 {
                 return Err(HttpFrameError::TruncatedBody);
             }
-            return Ok(out);
+            if text::byte_len(batch) > 0 { chunks.push(batch); }
+            return Ok(strings::concat_chunks(&chunks));
         }
         if pos + chunk_sz + 2 > total {
             return Err(HttpFrameError::TruncatedBody);
@@ -341,7 +345,11 @@ fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
         if text::byte_at(raw_body, pos + chunk_sz) != 13 || text::byte_at(raw_body, pos + chunk_sz + 1) != 10 {
             return Err(HttpFrameError::InvalidChunk);
         }
-        out = f"{out}{chunk_data}";
+        batch = f"{batch}{chunk_data}";
+        if text::byte_len(batch) >= 256 {
+            chunks.push(batch);
+            batch = "";
+        }
         pos = pos + chunk_sz + 2;
     }
     return Err(HttpFrameError::TruncatedBody);

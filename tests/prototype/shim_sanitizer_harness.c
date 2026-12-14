@@ -97,6 +97,22 @@ static int test_observability(const char* dir) {
             CHECK(salus_rt_audit_verify_chain(tamper_path) == SALUS_OBS_ERR_TAMPERED);
             CHECK(salus_rt_audit_open(tamper_path) == SALUS_OBS_ERR_TAMPERED);
         }
+        // N6-L4: directory path must fail closed with SALUS_OBS_ERR_IO; embedded NUL must fail with TAMPERED.
+        CHECK(salus_rt_audit_verify_chain(dir) == SALUS_OBS_ERR_IO);
+        {
+            char nul_path[512];
+            snprintf(nul_path, sizeof(nul_path), "%s/audit_nul.log", dir);
+            FILE* nf = fopen(nul_path, "wb");
+            CHECK(nf != NULL);
+            size_t flen = strlen(first_line);
+            while (flen > 0 && (first_line[flen - 1] == '\n' || first_line[flen - 1] == '\r')) --flen;
+            CHECK(fwrite(first_line, 1, flen, nf) == flen);
+            const char tail_nul[5] = {'\0', 'X', 'Y', 'Z', '\n'};
+            CHECK(fwrite(tail_nul, 1, sizeof(tail_nul), nf) == sizeof(tail_nul));
+            fclose(nf);
+            CHECK(salus_rt_audit_verify_chain(nul_path) == SALUS_OBS_ERR_TAMPERED);
+            CHECK(salus_rt_audit_open(nul_path) == SALUS_OBS_ERR_TAMPERED);
+        }
     }
 
     int32_t lh = salus_rt_log_open(log_path);

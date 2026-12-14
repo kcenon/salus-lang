@@ -128,7 +128,8 @@ fn is_valid_hl7_timestamp(ts: str) -> bool {
 /// Escapes HL7 v2 special characters (`\`, `|`, `^`, `~`, `&`) and rejects CR/LF/NUL.
 export fn escape_text(s: str) -> Result<str, Hl7Error> {
     let n = text::byte_len(s);
-    var out = "";
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch = "";
     var run_start: i32 = 0;
     var i: i32 = 0;
     while i < n {
@@ -145,24 +146,32 @@ export fn escape_text(s: str) -> Result<str, Hl7Error> {
         if !strings::is_empty(esc) {
             if i > run_start {
                 let chunk = text::slice(s, run_start, i);
-                out = f"{out}{chunk}";
+                batch = f"{batch}{chunk}";
             }
-            out = f"{out}{esc}";
+            batch = f"{batch}{esc}";
+            if text::byte_len(batch) >= 256 {
+                chunks.push(batch);
+                batch = "";
+            }
             run_start = i + 1;
         }
         i += 1;
     }
     if run_start < n {
         let tail = text::slice(s, run_start, n);
-        out = f"{out}{tail}";
+        batch = f"{batch}{tail}";
     }
-    return Ok(out);
+    if text::byte_len(batch) > 0 {
+        chunks.push(batch);
+    }
+    return Ok(strings::concat_chunks(&chunks));
 }
 
 /// Unescapes standard HL7 v2 escape sequences (`\F\`, `\S\`, `\T\`, `\R\`, `\E\`) in a single left-to-right pass.
 export fn unescape_text(s: str) -> str {
     let n = text::byte_len(s);
-    var out = "";
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch = "";
     var run_start: i32 = 0;
     var i: i32 = 0;
     while i < n {
@@ -177,9 +186,13 @@ export fn unescape_text(s: str) -> str {
             if !strings::is_empty(repl) {
                 if i > run_start {
                     let chunk = text::slice(s, run_start, i);
-                    out = f"{out}{chunk}";
+                    batch = f"{batch}{chunk}";
                 }
-                out = f"{out}{repl}";
+                batch = f"{batch}{repl}";
+                if text::byte_len(batch) >= 256 {
+                    chunks.push(batch);
+                    batch = "";
+                }
                 i += 3;
                 run_start = i;
                 continue;
@@ -189,9 +202,12 @@ export fn unescape_text(s: str) -> str {
     }
     if run_start < n {
         let tail = text::slice(s, run_start, n);
-        out = f"{out}{tail}";
+        batch = f"{batch}{tail}";
     }
-    return out;
+    if text::byte_len(batch) > 0 {
+        chunks.push(batch);
+    }
+    return strings::concat_chunks(&chunks);
 }
 
 fn split_segments(raw: str) -> Vec<str> {

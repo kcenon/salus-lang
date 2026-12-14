@@ -221,6 +221,7 @@ module kcenon_obs_live;
 import salus.audit;
 import salus.log as opslog;
 import salus.env;
+import salus.fs;
 
 export fn main() -> i32 {
     let backend: str = audit::backend_name();
@@ -273,17 +274,20 @@ export fn main() -> i32 {
         return 21;
     }
     if opslog::counter_inc("ovf_pos", 9223372036854775807) != 0 {
-        return 30;
+        return 34;
     }
     if opslog::counter_inc("ovf_pos", 1) != -1 {
-        return 31;
+        return 35;
     }
     let min64: i64 = -9223372036854775807 - 1;
     if opslog::counter_inc("ovf_neg", min64) != 0 {
-        return 32;
+        return 36;
     }
     if opslog::counter_inc("ovf_neg", -1) != -1 {
-        return 33;
+        return 37;
+    }
+    if opslog::counter_get("") != 0 {
+        return 38;
     }
 
     if opslog::hist_observe_ms("dicom_store_ms", 12) != 0 {
@@ -321,6 +325,15 @@ export fn main() -> i32 {
     if audit::close(ah2) != 0 || opslog::close(lh2) != 0 {
         return 31;
     }
+    // N6-L2: non-canonical numeric tampering ("0", "+", "1 junk") must fail verify_chain on kcenon backend
+    let raw_audit: str = fs::read_text(audit_path, 65536);
+    let t_path: str = f"{audit_path}.tamper";
+    let _ = fs::write_text(t_path, f"0{raw_audit}");
+    if audit::verify_chain(t_path) == 0 { return 39; }
+    let _ = fs::write_text(t_path, f"+{raw_audit}");
+    if audit::verify_chain(t_path) == 0 { return 40; }
+    let _ = fs::write_text(t_path, f"1 junk{text::slice(raw_audit, 1, text::byte_len(raw_audit))}");
+    if audit::verify_chain(t_path) == 0 { return 41; }
     io::println("SALUS_TEST_OK");
     return 0;
 }

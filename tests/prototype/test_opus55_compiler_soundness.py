@@ -607,6 +607,45 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             self.assertNotEqual(r_n5_leak.returncode, 0)
             self.assertIn("E_TYPE", r_n5_leak.stderr)
 
+            # N6-L1(a): var local binding of generic param T allows &mut self concept method across all 3 engines
+            n6_var_ok = d / "n6_l1_var_ok.sal"
+            n6_var_ok.write_text(
+                "module m;\n"
+                "concept Counter { fn bump(&mut self) -> i32; }\n"
+                "struct Cnt { v: i32; }\n"
+                "impl Counter for Cnt { fn bump(&mut self) -> i32 { self.v += 1; self.v } }\n"
+                "fn run<T: Counter>(x: T) -> i32 { var y = x; y.bump() }\n"
+                "fn main() { let c = Cnt { v: 41 }; io::println(run(c)); }\n",
+                encoding="utf-8",
+            )
+            self.assert_three_engines(n6_var_ok, "42\n")
+
+            # N6-L1(b): calling by-value `self` concept method on `&T` must fail with E_TYPE
+            n6_byval = d / "n6_l1_byval.sal"
+            n6_byval.write_text(
+                "module m;\n"
+                "concept Consumable { fn take(self) -> i32; }\n"
+                "fn bad<T: Consumable>(x: &T) -> i32 { x.take() }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_byval = self.run_salus("check", str(n6_byval))
+            self.assertNotEqual(r_byval.returncode, 0)
+            self.assertIn("takes `self` by value", r_byval.stderr)
+
+            # N6-L1(c): calling static concept method with receiver syntax must fail with E_TYPE
+            n6_static = d / "n6_l1_static.sal"
+            n6_static.write_text(
+                "module m;\n"
+                "concept Zeroable { fn zero() -> i32; }\n"
+                "fn bad<T: Zeroable>(x: &T) -> i32 { x.zero() }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_static = self.run_salus("check", str(n6_static))
+            self.assertNotEqual(r_static.returncode, 0)
+            self.assertIn("cannot be called with receiver syntax", r_static.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -116,7 +116,7 @@ export struct OpLog {
 
     export fn write(&mut self, level: i32, component: str, message: str) -> Result<i32, LogError> {
         if has_nul(component) || has_nul(message) {
-            return Err(LogError { code: -2, op: "write_nul" });
+            return Err(LogError { code: -7, op: "write_nul" });
         }
         let rc = write(self.handle, level, component, message);
         if rc != 0 { return Err(LogError { code: rc, op: "write" }); }
@@ -125,7 +125,7 @@ export struct OpLog {
 }
 
 export fn open_raii(path: str) -> Result<OpLog, LogError> {
-    if has_nul(path) { return Err(LogError { code: -2, op: "open_nul" }); }
+    if has_nul(path) { return Err(LogError { code: -7, op: "open_nul" }); }
     let h = open(path);
     if h <= 0 { return Err(LogError { code: h, op: "open" }); }
     return Ok(OpLog { handle: h });

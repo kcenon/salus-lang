@@ -71,7 +71,7 @@ export struct AuditLog {
 }
 
 export fn open_raii(path: str) -> Result<AuditLog, AuditError> {
-    if has_nul(path) { return Err(AuditError { code: -2, op: "open_nul" }); }
+    if has_nul(path) { return Err(AuditError { code: -7, op: "open_nul" }); }
     let h = open(path);
     if h <= 0 { return Err(AuditError { code: h, op: "open" }); }
     return Ok(AuditLog { handle: h });

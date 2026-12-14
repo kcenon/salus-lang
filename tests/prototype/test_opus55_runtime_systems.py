@@ -286,6 +286,56 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
             self.assertEqual(rv.returncode, 0, rv.stderr)
             self.assertNotEqual(rv.stdout.strip(), "0")
 
+            # N6-L3: AuditLog / OpLog RAII open_raii + NUL -7 consistency + counter_get("") == 0
+            raii_audit = d / "raii_audit.log"
+            raii_ops = d / "raii_ops.log"
+            raii_src = d / "raii_obs.sal"
+            raii_src.write_text(
+                "module demo.n6_raii;\n"
+                "import salus.audit;\n"
+                "import salus.log as slog;\n"
+                "fn main() {\n"
+                "    let bad = \"x\\u{0000}y\";\n"
+                "    match audit::open_raii(bad) {\n"
+                "        Ok(_) => io::println(0),\n"
+                "        Err(e) => io::println(e.code),\n"
+                "    }\n"
+                "    match slog::open_raii(bad) {\n"
+                "        Ok(_) => io::println(0),\n"
+                "        Err(e) => io::println(e.code),\n"
+                "    }\n"
+                f"    match audit::open_raii(\"{raii_audit.as_posix()}\") {{\n"
+                "        Ok(al_in) => {\n"
+                "            var al = al_in;\n"
+                "            io::println(al.append(\"svc\", \"READ\", \"P1\", 1000).is_ok());\n"
+                "        },\n"
+                "        Err(_) => io::println(false),\n"
+                "    }\n"
+                f"    match slog::open_raii(\"{raii_ops.as_posix()}\") {{\n"
+                "        Ok(ol_in) => {\n"
+                "            var ol = ol_in;\n"
+                "            io::println(ol.write(slog::level_info(), \"gw\", \"ok\").is_ok());\n"
+                "            match ol.write(slog::level_info(), \"gw\", bad) {\n"
+                "                Ok(_) => io::println(0),\n"
+                "                Err(e) => io::println(e.code),\n"
+                "            }\n"
+                "        },\n"
+                "        Err(_) => io::println(false),\n"
+                "    }\n"
+                "    io::println(slog::counter_get(\"\"));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rr = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(raii_src)],
+                cwd=d,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(rr.returncode, 0, rr.stderr)
+            self.assertEqual(rr.stdout, "-7\n-7\ntrue\ntrue\n-7\n0\n")
+
 
 if __name__ == "__main__":
     unittest.main()

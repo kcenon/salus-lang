@@ -141,6 +141,29 @@ int32_t salus_rt_bytes_mllp_validate(int32_t handle) {
 }
 
 static _Thread_local char g_tls_decoded_buf[65536];
+static pthread_key_t g_tls_large_key;
+static pthread_once_t g_tls_large_once = PTHREAD_ONCE_INIT;
+
+static void init_tls_large_key(void) {
+    (void)pthread_key_create(&g_tls_large_key, free);
+}
+
+static const char* copy_to_tls_decoded(const uint8_t* src, size_t plen) {
+    if (plen < sizeof(g_tls_decoded_buf)) {
+        memcpy(g_tls_decoded_buf, src, plen);
+        g_tls_decoded_buf[plen] = '\0';
+        return g_tls_decoded_buf;
+    }
+    (void)pthread_once(&g_tls_large_once, init_tls_large_key);
+    char* prev = (char*)pthread_getspecific(g_tls_large_key);
+    char* copy = (char*)malloc(plen + 1);
+    if (!copy) return "";
+    memcpy(copy, src, plen);
+    copy[plen] = '\0';
+    (void)pthread_setspecific(g_tls_large_key, copy);
+    free(prev);
+    return copy;
+}
 
 const char* salus_rt_bytes_mllp_decode(int32_t handle) {
     pthread_mutex_lock(&g_frames_mu);
@@ -150,23 +173,9 @@ const char* salus_rt_bytes_mllp_decode(int32_t handle) {
         return "";
     }
     size_t plen = s->len - 3;
-    if (plen < sizeof(g_tls_decoded_buf)) {
-        memcpy(g_tls_decoded_buf, s->data + 1, plen);
-        g_tls_decoded_buf[plen] = '\0';
-        pthread_mutex_unlock(&g_frames_mu);
-        return g_tls_decoded_buf;
-    }
-    char* copy = (char*)malloc(plen + 1);
-    if (!copy) {
-        pthread_mutex_unlock(&g_frames_mu);
-        return "";
-    }
-    memcpy(copy, s->data + 1, plen);
-    copy[plen] = '\0';
-    free(s->decoded);
-    s->decoded = copy;
+    const char* out = copy_to_tls_decoded(s->data + 1, plen);
     pthread_mutex_unlock(&g_frames_mu);
-    return copy;
+    return out;
 }
 
 int32_t salus_rt_bytes_dicom_pdu_encode(int32_t handle, int32_t pdu_type, const char* payload) {
@@ -248,23 +257,9 @@ const char* salus_rt_bytes_dicom_pdu_payload_str(int32_t handle) {
         pthread_mutex_unlock(&g_frames_mu);
         return "";
     }
-    if ((size_t)plen < sizeof(g_tls_decoded_buf)) {
-        memcpy(g_tls_decoded_buf, s->data + 6, (size_t)plen);
-        g_tls_decoded_buf[plen] = '\0';
-        pthread_mutex_unlock(&g_frames_mu);
-        return g_tls_decoded_buf;
-    }
-    char* copy = (char*)malloc((size_t)plen + 1);
-    if (!copy) {
-        pthread_mutex_unlock(&g_frames_mu);
-        return "";
-    }
-    memcpy(copy, s->data + 6, (size_t)plen);
-    copy[plen] = '\0';
-    free(s->decoded);
-    s->decoded = copy;
+    const char* out = copy_to_tls_decoded(s->data + 6, (size_t)plen);
     pthread_mutex_unlock(&g_frames_mu);
-    return copy;
+    return out;
 }
 
 int32_t salus_rt_bytes_truncate(int32_t handle, int32_t new_len) {
