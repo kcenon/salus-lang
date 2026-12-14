@@ -72,22 +72,26 @@ export fn main() -> i32 {
     if dicom::get_tag(ds2, "0040A160") != long_note { return 46; }
 
     // 3. Allow-list PS3.15 Basic Profile de-identification must scrub PHI, strip unlisted PHI/curves/overlays/private tags, and remap UIDs.
+    //    Also verify N10-L7: set_tag rejects binary/non-string VRs ("OB", "US") and unknown VRs ("ZZ") with -1 (SALUS_PACS_ERR_INVALID).
+    if dicom::set_tag(ds2, "50003000", "OB", "CURVE-DATA") != -1 { return 78; }
+    if dicom::set_tag(ds2, "00280010", "US", "512") != -1 { return 79; }
+    if dicom::set_tag(ds2, "00100010", "ZZ", "BAD") != -1 { return 80; }
     if dicom::set_tag(ds2, "00101000", "LO", "ALT-PAT-999") != 0 { return 29; }
     if dicom::set_tag(ds2, "001021B0", "LT", "UNLISTED-PHI-HISTORY") != 0 { return 61; }
     if dicom::set_tag(ds2, "00380010", "LO", "ADMISSION-99") != 0 { return 62; }
-    if dicom::set_tag(ds2, "50003000", "OB", "CURVE-DATA") != 0 { return 63; }
+    if dicom::set_tag(ds2, "50002500", "LO", "CURVE-LABEL") != 0 { return 63; }
     if dicom::set_tag(ds2, "00200052", "UI", "1.2.840.10008.99.52") != 0 { return 54; }
-    if dicom::set_tag(ds2, "60003000", "OB", "OVERLAY") != 0 { return 55; }
+    if dicom::set_tag(ds2, "60000022", "LO", "OVERLAY-DESC") != 0 { return 55; }
     if dicom::deidentify_ps315(ds2) != 0 { return 23; }
     if dicom::get_tag(ds2, "00100010") != "ANONYMIZED" { return 24; }
     if dicom::get_tag(ds2, "00100020") != "ANON-ID" { return 25; }
     if dicom::get_tag(ds2, "00101000") != "" { return 30; }
     if dicom::get_tag(ds2, "001021B0") != "" { return 64; }
     if dicom::get_tag(ds2, "00380010") != "" { return 65; }
-    if dicom::get_tag(ds2, "50003000") != "" { return 66; }
+    if dicom::get_tag(ds2, "50002500") != "" { return 66; }
     if dicom::get_tag(ds2, "00080020") != "" { return 47; }
     if dicom::get_tag(ds2, "00090010") != "" { return 48; }
-    if dicom::get_tag(ds2, "60003000") != "" { return 56; }
+    if dicom::get_tag(ds2, "60000022") != "" { return 56; }
     let remapped_uid: str = dicom::get_tag(ds2, "0020000D");
     if remapped_uid == "" || remapped_uid == "1.2.840.10008.99.1" { return 49; }
     let remapped_for: str = dicom::get_tag(ds2, "00200052");

@@ -348,6 +348,12 @@ class Opus55StdlibPureTests(unittest.TestCase):
             "    io::println(text::byte_len(http::parse_path(\"GET\\t/a HTTP/1.1\\r\\n\\r\\n\")));\n"
             "    io::println(text::byte_len(http::parse_path(\"GET /a /b HTTP/1.1\\r\\n\\r\\n\")));\n"
             "    io::println(text::byte_len(http::parse_method(\"GET /a HTTP/1.1\\r\\nHost: ok\\r\\n obs-fold\\r\\n\\r\\n\")));\n"
+            "    // N10-L8: strict RFC 9110 tchar method and HTTP/DIGIT.DIGIT version\n"
+            "    io::println(text::byte_len(http::parse_method(\"GET / HTTP/1.1xyz\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_method(\"G\\\"T / HTTP/1.1\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_method(\"GET / HTTP/ABCDEFG\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_method(\"가 / HTTP/1.1\\r\\n\\r\\n\")));\n"
+            "    io::println(text::byte_len(http::parse_path(\"GET / HTTP/1.a\\r\\n\\r\\n\")));\n"
             "}\n"
         )
         expected = (
@@ -356,6 +362,7 @@ class Opus55StdlibPureTests(unittest.TestCase):
             "true\ntrue\ntrue\n"
             "true\n10\n30\n40\n50\ntrue\n"
             "POST\n/fhir/Patient\n0\n0\n0\n0\n0\n0\n0\n0\n0\n"
+            "0\n0\n0\n0\n0\n"
         )
         self.assert_three_engines(src, expected)
 

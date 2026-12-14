@@ -15,6 +15,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -263,8 +264,15 @@ int32_t salus_rt_audit_open(const char* path) {
     }
     for (int i = 0; i < MAX_SINKS; ++i) {
         if (!g_audits[i].in_use) {
-            FILE* fp = fopen(path, "a+");
+            int fd = open(path, O_RDWR | O_CREAT | O_APPEND, 0600);
+            if (fd < 0) {
+                pthread_mutex_unlock(&g_obs_mu);
+                return SALUS_OBS_ERR_IO;
+            }
+            (void)fchmod(fd, 0600);
+            FILE* fp = fdopen(fd, "a+");
             if (!fp) {
+                close(fd);
                 pthread_mutex_unlock(&g_obs_mu);
                 return SALUS_OBS_ERR_IO;
             }
@@ -560,8 +568,15 @@ int32_t salus_rt_log_open(const char* path) {
     }
     for (int i = 0; i < MAX_SINKS; ++i) {
         if (!g_logs[i].in_use) {
-            FILE* fp = fopen(path, "a");
+            int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+            if (fd < 0) {
+                pthread_mutex_unlock(&g_obs_mu);
+                return SALUS_OBS_ERR_IO;
+            }
+            (void)fchmod(fd, 0600);
+            FILE* fp = fdopen(fd, "a");
             if (!fp) {
+                close(fd);
                 pthread_mutex_unlock(&g_obs_mu);
                 return SALUS_OBS_ERR_IO;
             }

@@ -859,6 +859,106 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             self.assertNotEqual(r_l2r.returncode, 0)
             self.assertIn("E_TYPE", r_l2r.stderr)
 
+            # N10-L1: method 2nd+ type param concept bounds validated at declaration, call, and probe sites
+            n10_l1_unimpl = d / "n10_l1_unimpl.sal"
+            n10_l1_unimpl.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "struct P { v: i32; fn score(&self) -> i32 { self.v } }\n"
+                "struct S { k: i32; fn m<T, U: Scoreable>(&self, t: T, x: U) -> i32 { x.score() } }\n"
+                "fn main() { let s = S { k: 0 }; io::println(s.m::<i32, P>(1, P { v: 7 })); }\n",
+                encoding="utf-8",
+            )
+            r_10_1a = self.run_salus("check", str(n10_l1_unimpl))
+            self.assertNotEqual(r_10_1a.returncode, 0)
+            self.assertIn("E_TYPE", r_10_1a.stderr)
+            self.assertIn("does not implement concept `Scoreable`", r_10_1a.stderr)
+
+            n10_l1_unknown = d / "n10_l1_unknown.sal"
+            n10_l1_unknown.write_text(
+                "module m;\n"
+                "struct S { k: i32; fn m<T, U: NoSuchConcept>(&self, t: T, x: U) -> i32 { 1 } }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_10_1b = self.run_salus("check", str(n10_l1_unknown))
+            self.assertNotEqual(r_10_1b.returncode, 0)
+            self.assertIn("E_TYPE", r_10_1b.stderr)
+
+            n10_l1_wrap = d / "n10_l1_wrap.sal"
+            n10_l1_wrap.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "struct P { v: i32; fn get(&self) -> i32 { self.v } }\n"
+                "impl Scoreable for P { fn score(&self) -> i32 { self.v } }\n"
+                "struct S {\n"
+                "    k: i32;\n"
+                "    fn m<T, U: Scoreable>(&self, t: T, x: U) -> i32 {\n"
+                "        let o = Some(x); match o { Some(v) => v.get(), None => 0 }\n"
+                "    }\n"
+                "}\n"
+                "fn main() { let s = S { k: 0 }; io::println(s.m::<i32, P>(1, P { v: 7 })); }\n",
+                encoding="utf-8",
+            )
+            r_10_1c = self.run_salus("check", str(n10_l1_wrap))
+            self.assertNotEqual(r_10_1c.returncode, 0)
+            self.assertIn("E_NAME", r_10_1c.stderr)
+
+            n10_l1_ok = d / "n10_l1_ok.sal"
+            n10_l1_ok.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "struct P { v: i32; }\n"
+                "impl Scoreable for P { fn score(&self) -> i32 { self.v } }\n"
+                "struct S { k: i32; fn m<T, U: Scoreable>(&self, t: T, x: U) -> i32 { x.score() } }\n"
+                "fn main() { let s = S { k: 0 }; io::println(s.m::<i32, P>(1, P { v: 7 })); }\n",
+                encoding="utf-8",
+            )
+            self.assert_three_engines(n10_l1_ok, "7\n")
+
+            # N10-L2: generic impl<T> Concept for Struct<T> must validate parameter and return types
+            n10_l2_ret = d / "n10_l2_ret.sal"
+            n10_l2_ret.write_text(
+                "module m;\n"
+                "concept Tagable { fn tag(&self) -> str; }\n"
+                "struct Envelope<T> { label: str; payload: T; }\n"
+                "impl<T> Tagable for Envelope<T> { fn tag(&self) -> i32 { 1 } }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_10_2a = self.run_salus("check", str(n10_l2_ret))
+            self.assertNotEqual(r_10_2a.returncode, 0)
+            self.assertIn("E_TYPE", r_10_2a.stderr)
+            self.assertIn("expects return type str but got i32", r_10_2a.stderr)
+
+            n10_l2_param = d / "n10_l2_param.sal"
+            n10_l2_param.write_text(
+                "module m;\n"
+                "concept Adder { fn add(&self, x: i32) -> i32; }\n"
+                "struct Envelope<T> { payload: T; }\n"
+                "impl<T> Adder for Envelope<T> { fn add(&self, x: str) -> i32 { 1 } }\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_10_2b = self.run_salus("check", str(n10_l2_param))
+            self.assertNotEqual(r_10_2b.returncode, 0)
+            self.assertIn("E_TYPE", r_10_2b.stderr)
+            self.assertIn("expects i32 but got str", r_10_2b.stderr)
+
+            # N10-L3: Quantity bound probe uses opaque orthogonal units (never equals mg, never wraps at 6)
+            for label, src_txt in (
+                ("only_mg", "module m;\nfn only_mg<Q: Quantity>(a: Q) -> f64[mg] { a }\nfn main() {}\n"),
+                ("cast_mg", "module m;\nfn cast_mg<Q: Quantity>(a: Q) -> f64[mg] { a as f64[mg] }\nfn main() {}\n"),
+                ("mix7", "module m;\nfn mix7<Q0: Quantity, Q1: Quantity, Q2: Quantity, Q3: Quantity, "
+                         "Q4: Quantity, Q5: Quantity, Q6: Quantity>(a0: Q0, a1: Q1, a2: Q2, a3: Q3, "
+                         "a4: Q4, a5: Q5, a6: Q6) -> Q0 { a0 + a6 }\nfn main() {}\n"),
+            ):
+                pq = d / f"n10_l3_{label}.sal"
+                pq.write_text(src_txt, encoding="utf-8")
+                rq = self.run_salus("check", str(pq))
+                self.assertNotEqual(rq.returncode, 0, f"N10-L3 {label} must fail check")
+                self.assertIn("E_UNIT", rq.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

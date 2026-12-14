@@ -162,9 +162,20 @@ export fn send_tls_response(
     }
 }
 
-/// Extracts and validates the HTTP/1.1 request line (`METHOD SP TARGET SP HTTP/...`),
-/// enforcing `header_block_valid` across any present header lines and rejecting bare LF,
-/// bare CR, NUL, CTL, HTAB, obs-fold, and malformed token/version framing.
+/// RFC 9110 §5.6.2 token character (`tchar`).
+fn is_http_tchar(b: i32) -> bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+        return true;
+    }
+    return b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 ||
+           b == 42 || b == 43 || b == 45 || b == 46 || b == 94 || b == 95 ||
+           b == 96 || b == 124 || b == 126;
+}
+
+/// Extracts and validates the HTTP/1.1 request line (`METHOD SP TARGET SP HTTP/DIGIT.DIGIT`),
+/// enforcing `header_block_valid` across any present header lines, RFC 9110 §5.6.2 `tchar`
+/// rules for `METHOD`, strict `HTTP/DIGIT.DIGIT` version syntax, and rejecting bare LF,
+/// bare CR, NUL, CTL, HTAB, obs-fold, and malformed separators.
 fn valid_request_line(raw_request: str) -> str {
     let nl = text::index_of(raw_request, "\n");
     var line = raw_request;
@@ -188,13 +199,26 @@ fn valid_request_line(raw_request: str) -> str {
     if sp1 <= 0 {
         return "";
     }
+    var mi: i32 = 0;
+    while mi < sp1 {
+        if !is_http_tchar(text::byte_at(line, mi)) {
+            return "";
+        }
+        mi += 1;
+    }
     let rest = text::slice(line, sp1 + 1, line_len);
     let sp2 = text::index_of(rest, " ");
     if sp2 <= 0 {
         return "";
     }
     let ver = text::slice(rest, sp2 + 1, text::byte_len(rest));
-    if !text::starts_with(ver, "HTTP/") || text::byte_len(ver) < 8 || text::index_of(ver, " ") >= 0 {
+    if text::byte_len(ver) != 8 || !text::starts_with(ver, "HTTP/") {
+        return "";
+    }
+    let maj = text::byte_at(ver, 5);
+    let dot = text::byte_at(ver, 6);
+    let min = text::byte_at(ver, 7);
+    if maj < 48 || maj > 57 || dot != 46 || min < 48 || min > 57 {
         return "";
     }
     return line;

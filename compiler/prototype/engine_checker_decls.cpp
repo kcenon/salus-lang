@@ -73,7 +73,7 @@ void Checker::check_module(ModuleCheck mode, Callers* callers,
         for (std::size_t fn_idx = 0; fn_idx < program_.functions.size(); ++fn_idx) {
             if (full()) return;
             const Function& fn = program_.functions[fn_idx];
-            if (has_bounded_free_generic(fn)) {
+            if (has_bounded_generic_for_probe(fn)) {
                 independent([&] { check_bounded_generic_definition(fn_idx); });
             } else if (unspecialized_generic_method(fn)) {
                 independent([&] { check_generic_definition(fn); });
@@ -1218,17 +1218,30 @@ void Checker::collect_signatures() {
                                  "unknown type bound `" + bound->name + "`; expected `Quantity` or a declared concept");
                     }
                 }
-            } else if (fn.type_bound) {
-                if (fn.type_bound->name != "Fn")
-                    fail(fn.type_bound->pos, "E_TYPE", "only the reusable Fn callback bound is supported");
-                if (std::ranges::count_if(fn.params, [&](const Parameter& parameter) {
-                        return parameter.type.name == fn.type_parameter->name;
-                    }) != 1)
-                    fail(fn.type_bound->pos, "E_TYPE", "a Fn method requires exactly one callback parameter of type `" +
-                         fn.type_parameter->name + "`");
-                for (std::size_t i = 0; i < fn.defaults.size(); ++i)
-                    if (fn.defaults[i] && fn.params[i].type.name == fn.type_parameter->name)
-                        fail(fn.defaults[i]->pos, "E_TYPE", "a Fn callback parameter cannot have a default argument");
+            } else {
+                for (std::size_t idx = 0; idx < tps.size(); ++idx) {
+                    const auto& bound = idx < bounds.size() ? bounds[idx] : std::nullopt;
+                    if (!bound) continue;
+                    if (bound->name == "Fn") {
+                        if (idx != 0 || tps.size() != 1)
+                            fail(bound->pos, "E_TYPE", "a Fn callback method takes a single callback type parameter");
+                        if (std::ranges::count_if(fn.params, [&](const Parameter& parameter) {
+                                return parameter.type.name == fn.type_parameter->name;
+                            }) != 1)
+                            fail(bound->pos, "E_TYPE", "a Fn method requires exactly one callback parameter of type `" +
+                                 fn.type_parameter->name + "`");
+                        for (std::size_t i = 0; i < fn.defaults.size(); ++i)
+                            if (fn.defaults[i] && fn.params[i].type.name == fn.type_parameter->name)
+                                fail(fn.defaults[i]->pos, "E_TYPE", "a Fn callback parameter cannot have a default argument");
+                    } else {
+                        const bool is_quantity = bound->name == "Quantity";
+                        const std::string ckey = resolve_concept_key(fn.pos.file, bound->name, bound->pos);
+                        const bool is_concept = analysis_.concepts.contains(ckey);
+                        if (!is_quantity && !is_concept)
+                            fail(bound->pos, "E_TYPE",
+                                 "only the reusable Fn callback bound, `Quantity`, or a declared concept is supported");
+                    }
+                }
             }
         }
         analysis_.functions.emplace(scoped_name(fn.pos.file, fn.name), &fn);
@@ -1329,6 +1342,56 @@ void Checker::collect_signatures() {
                          "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
                              impl_decl.target_type + "` expects " + std::to_string(req.params.size()) +
                              " parameter(s)");
+                }
+                const auto impl_tps = impl_fn.all_type_parameters();
+                std::vector<std::unique_ptr<Structure>> dummy_decls;
+                std::vector<std::unique_ptr<StructInfo>> dummy_infos;
+                std::vector<Type> dummy_args;
+                dummy_decls.reserve(impl_tps.size());
+                dummy_infos.reserve(impl_tps.size());
+                dummy_args.reserve(impl_tps.size());
+                for (const FieldName& tp : impl_tps) {
+                    auto decl_ptr = std::make_unique<Structure>();
+                    decl_ptr->pos = impl_fn.pos;
+                    decl_ptr->name = tp.name;
+                    auto info_ptr = std::make_unique<StructInfo>();
+                    info_ptr->decl = decl_ptr.get();
+                    dummy_args.push_back(struct_type(*info_ptr));
+                    dummy_decls.push_back(std::move(decl_ptr));
+                    dummy_infos.push_back(std::move(info_ptr));
+                }
+                const MethodTypeBinding binding = make_type_binding(impl_tps, dummy_args);
+                const StructureFieldContext bind_ctx(*this, binding);
+                const auto resolve_sig_type = [&](TypeRef ref) -> Type {
+                    if (is_shared_structure_parameter(ref.name)) {
+                        const bool exclusive = ref.name.starts_with("&mut ");
+                        ref.name.erase(0, exclusive ? 5 : 1);
+                        Type t = resolve_type(ref);
+                        t.shared_structure = true;
+                        t.exclusive_structure = exclusive;
+                        return t;
+                    }
+                    return resolve_type(ref);
+                };
+                const std::size_t offset = req.receiver.empty() ? 0 : 1;
+                for (std::size_t i = 0; i < req.params.size(); ++i) {
+                    const Type expected_param = resolve_sig_type(substitute_self_assoc(req.params[i].type));
+                    const Type actual_param = resolve_sig_type(impl_fn.params[offset + i].type);
+                    if (!same_type(expected_param, actual_param)) {
+                        fail(impl_fn.params[offset + i].type.pos, "E_TYPE",
+                             "parameter `" + impl_fn.params[offset + i].name + "` of method `" + req.name +
+                                 "` in `impl " + impl_decl.concept_name + " for " + impl_decl.target_type +
+                                 "` expects " + type_text(expected_param) + " but got " +
+                                 type_text(actual_param));
+                    }
+                }
+                const Type expected_result = resolve_sig_type(substitute_self_assoc(req.result));
+                const Type actual_result = resolve_sig_type(impl_fn.result);
+                if (!same_type(expected_result, actual_result)) {
+                    fail(impl_fn.result.pos, "E_TYPE",
+                         "method `" + req.name + "` in `impl " + impl_decl.concept_name + " for " +
+                             impl_decl.target_type + "` expects return type " + type_text(expected_result) +
+                             " but got " + type_text(actual_result));
                 }
                 continue;
             }
@@ -2688,14 +2751,17 @@ std::optional<Diagnostic> Checker::probe_bounded_generic_definition(std::size_t 
 
     try {
         checker.collect_declarations();
-        static constexpr std::array<const char*, 6> kProbeUnits = {"mg", "s", "m", "K", "mol", "A"};
         std::vector<Type> probe_args;
         probe_args.reserve(tps.size());
         for (std::size_t k = 0; k < tps.size(); ++k) {
             if (!witness_names[k].empty()) {
                 probe_args.push_back(checker.resolve_type(TypeRef{probe_fn.pos, witness_names[k]}));
             } else if (is_quantity[k]) {
-                probe_args.push_back(number_type(parse_unit(kProbeUnits[k % kProbeUnits.size()], probe_fn.pos), true));
+                Unit q_unit;
+                const std::string qsym = "__salus_q_" + std::to_string(k);
+                q_unit.symbols.emplace(qsym, 1);
+                display_subs.emplace_back(qsym, tps[k].name);
+                probe_args.push_back(number_type(std::move(q_unit), true));
             } else {
                 probe_args.push_back(simple_type(Kind::Int32));
             }
@@ -3247,10 +3313,35 @@ Type Checker::check_callback_argument(const Expr& e, const Scope& scope) {
     fail(e.pos, "E_TYPE", "a Fn argument must be a reusable synchronous closure by name or literal");
 }
 
+void Checker::require_type_bound(const Function& declaration, std::size_t idx, const Type& arg, Position pos) const {
+    const auto tps = declaration.all_type_parameters();
+    const auto bounds = declaration.all_type_bounds();
+    if (idx >= tps.size() || idx >= bounds.size() || !bounds[idx]) return;
+    const FieldName& bound = *bounds[idx];
+    if (bound.name == "Fn") return;
+    if (bound.name == "Quantity") {
+        if (!arg.quantity)
+            fail(pos, "E_TYPE",
+                 "type `" + type_text(arg) + "` does not satisfy `Quantity` bound for `" + tps[idx].name + "`");
+        return;
+    }
+    const std::string concept_key = resolve_concept_key(declaration.pos.file, bound.name, bound.pos);
+    const StructInfo* target = arg.kind == Kind::Struct ? arg.structure : nullptr;
+    bool satisfied = target && analysis_.concept_impls.contains(std::pair{concept_key, target});
+    if (!satisfied && target && target->type_argument) {
+        const auto base_it =
+            analysis_.structures.find(scoped_name(target->decl->pos.file, target->decl->name));
+        satisfied = base_it != analysis_.structures.end() &&
+                    analysis_.concept_impls.contains(std::pair{concept_key, &base_it->second});
+    }
+    if (!satisfied)
+        fail(pos, "E_TYPE",
+             "type `" + type_text(arg) + "` does not implement concept `" + bound.name + "`");
+}
+
 const Function& Checker::specialize_explicit_free(const Function& declaration,
                                                   const std::vector<std::string>& raw_args, Position call) {
     const auto tps = declaration.all_type_parameters();
-    const auto bounds = declaration.all_type_bounds();
     if (raw_args.size() != tps.size()) {
         fail(call, "E_TYPE",
              "generic function `" + declaration.name + "` expects " + std::to_string(tps.size()) +
@@ -3262,27 +3353,7 @@ const Function& Checker::specialize_explicit_free(const Function& declaration,
         Type t = resolve_type({call, raw_args[i]});
         if (t.kind != Kind::Void && !storable_option_payload(t))
             fail(call, "E_TYPE", "a generic type argument must be a storable value type or void");
-        const auto& bound = i < bounds.size() ? bounds[i] : std::nullopt;
-        if (bound) {
-            if (bound->name == "Quantity") {
-                if (!t.quantity)
-                    fail(call, "E_TYPE",
-                         "type `" + type_text(t) + "` does not satisfy `Quantity` bound for `" + tps[i].name + "`");
-            } else {
-                const std::string concept_key = resolve_concept_key(declaration.pos.file, bound->name, bound->pos);
-                const StructInfo* target = t.kind == Kind::Struct ? t.structure : nullptr;
-                bool satisfied = target && analysis_.concept_impls.contains(std::pair{concept_key, target});
-                if (!satisfied && target && target->type_argument) {
-                    const auto base_it =
-                        analysis_.structures.find(scoped_name(target->decl->pos.file, target->decl->name));
-                    satisfied = base_it != analysis_.structures.end() &&
-                                analysis_.concept_impls.contains(std::pair{concept_key, &base_it->second});
-                }
-                if (!satisfied)
-                    fail(call, "E_TYPE",
-                         "type `" + type_text(t) + "` does not implement concept `" + bound->name + "`");
-            }
-        }
+        require_type_bound(declaration, i, t, call);
         resolved.push_back(std::move(t));
     }
     return specialize_method(declaration, std::move(resolved), call);
@@ -3291,7 +3362,6 @@ const Function& Checker::specialize_explicit_free(const Function& declaration,
 const Function& Checker::specialize_quantity_function(const Function& declaration, const Expr& call,
                                                  const Scope& scope) {
     const auto tps = declaration.all_type_parameters();
-    const auto bounds = declaration.all_type_bounds();
     std::vector<Type> inferred_args;
     inferred_args.reserve(tps.size());
     for (std::size_t k = 0; k < tps.size(); ++k) {
@@ -3322,27 +3392,7 @@ const Function& Checker::specialize_quantity_function(const Function& declaratio
             fail(call.pos, "E_TYPE", "missing argument for `" + param_it->name + "` to infer `" + tp + "`");
         Type inferred = borrowed_param ? check_shared_structure_argument(*sample_arg, scope) : check_expr(*sample_arg, scope);
         if (borrowed_param) inferred.shared_structure = false;
-        const auto& bound = k < bounds.size() ? bounds[k] : std::nullopt;
-        if (bound) {
-            if (bound->name == "Quantity") {
-                if (!inferred.quantity)
-                    fail(sample_arg->pos, "E_TYPE",
-                         "type `" + type_text(inferred) + "` does not satisfy `Quantity` bound for `" + tp + "`");
-            } else {
-                const std::string concept_key = resolve_concept_key(declaration.pos.file, bound->name, bound->pos);
-                const StructInfo* target = inferred.kind == Kind::Struct ? inferred.structure : nullptr;
-                bool satisfied = target && analysis_.concept_impls.contains(std::pair{concept_key, target});
-                if (!satisfied && target && target->type_argument) {
-                    const auto base_it =
-                        analysis_.structures.find(scoped_name(target->decl->pos.file, target->decl->name));
-                    satisfied = base_it != analysis_.structures.end() &&
-                                analysis_.concept_impls.contains(std::pair{concept_key, &base_it->second});
-                }
-                if (!satisfied)
-                    fail(sample_arg->pos, "E_TYPE",
-                         "type `" + type_text(inferred) + "` does not implement concept `" + bound->name + "`");
-            }
-        }
+        require_type_bound(declaration, k, inferred, sample_arg->pos);
         inferred_args.push_back(std::move(inferred));
     }
     return specialize_method(declaration, std::move(inferred_args), call.pos);
