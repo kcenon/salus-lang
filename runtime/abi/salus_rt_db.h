@@ -14,7 +14,8 @@ enum salus_db_status {
     SALUS_DB_ERR_FULL = -2,
     SALUS_DB_ERR_OPEN = -3,
     SALUS_DB_ERR_SQL = -4,
-    SALUS_DB_ERR_NOT_FOUND = -5
+    SALUS_DB_ERR_NOT_FOUND = -5,
+    SALUS_DB_ERR_NUL = -7
 };
 
 /* GatewayJournal entry states. */

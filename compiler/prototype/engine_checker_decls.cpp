@@ -1411,6 +1411,15 @@ void Checker::collect_signatures() {
             }
             return std::nullopt;
         };
+        auto merge_concept = [](ParamConcept a, ParamConcept b) -> ParamConcept {
+            if (!a) return b;
+            if (!b) return a;
+            if (a->tp == b->tp && a->cdecl == b->cdecl) {
+                a->is_mut = a->is_mut && b->is_mut;
+                a->is_ref = a->is_ref || b->is_ref;
+            }
+            return a;
+        };
         std::function<void(const Pattern&)> bind_pattern;
         bind_pattern = [&](const Pattern& pat) {
             if (pat.kind == Pattern::Kind::Binding && !pat.path.empty()) {
@@ -1418,167 +1427,261 @@ void Checker::collect_signatures() {
             }
             for (const auto& f : pat.fields) bind_pattern(f.pattern);
         };
-        std::function<ParamConcept(const Expr&)> infer_concept_expr;
-        infer_concept_expr = [&](const Expr& init) -> ParamConcept {
-            if (init.kind == Expr::Kind::Name) return lookup_concept(init.text);
-            if (init.kind == Expr::Kind::Unary && (init.text == "&" || init.text == "&mut") && !init.args.empty()) {
-                if (auto c = infer_concept_expr(init.args[0])) {
-                    c->is_mut = (init.text == "&mut");
-                    c->is_ref = true;
-                    return c;
+        auto bind_top_pattern = [&](const Pattern& pat, ParamConcept scrut, bool is_mut_binding) {
+            if (pat.kind == Pattern::Kind::Binding && !pat.path.empty()) {
+                if (scrut && is_mut_binding && !scrut->is_ref) {
+                    scrut->is_mut = true;
+                    scrut->is_ref = false;
                 }
-                return std::nullopt;
+                env_stack.back()[pat.path] = scrut;
+                return;
             }
-            if (init.kind == Expr::Kind::Method && init.text == "clone" && !init.args.empty()) {
-                if (auto c = infer_concept_expr(init.args[0])) {
-                    c->is_mut = false;
-                    c->is_ref = false;
-                    return c;
-                }
-                return std::nullopt;
-            }
-            if (init.kind == Expr::Kind::Call && !init.args.empty()) {
-                for (const Function& callee : program_.functions) {
-                    if (callee.name != init.text || !callee.type_parameter) continue;
-                    std::string ret_raw = callee.result.name;
-                    bool ret_mut = false;
-                    bool ret_ref = false;
-                    if (ret_raw.starts_with("&mut ")) {
-                        ret_raw.erase(0, 5);
-                        ret_mut = true;
-                        ret_ref = true;
-                    } else if (ret_raw.starts_with('&')) {
-                        ret_raw.erase(0, 1);
-                        ret_ref = true;
-                    }
-                    const auto callee_tps = callee.all_type_parameters();
-                    bool returns_tp = false;
-                    for (const auto& ctp : callee_tps) {
-                        if (ret_raw == ctp.name) { returns_tp = true; break; }
-                    }
-                    if (!returns_tp) continue;
-                    for (std::size_t pi = 0; pi < callee.params.size() && pi < init.args.size(); ++pi) {
-                        std::string praw = callee.params[pi].type.name;
-                        if (praw.starts_with("&mut ")) praw.erase(0, 5);
-                        else if (praw.starts_with('&')) praw.erase(0, 1);
-                        if (praw == ret_raw) {
-                            if (auto c = infer_concept_expr(init.args[pi])) {
-                                c->is_mut = ret_mut;
-                                c->is_ref = ret_ref;
-                                return c;
-                            }
-                        }
-                    }
-                }
-            }
-            if (init.kind == Expr::Kind::If) {
-                if (init.args.size() >= 2) {
-                    if (auto c = infer_concept_expr(init.args[1])) return c;
-                }
-                if (init.args.size() >= 3) {
-                    if (auto c = infer_concept_expr(init.args[2])) return c;
-                }
-            } else if (init.kind == Expr::Kind::Match || init.kind == Expr::Kind::IfLet) {
-                for (const auto& arm : init.arms) {
-                    if (arm.value < init.args.size()) {
-                        if (auto c = infer_concept_expr(init.args[arm.value])) return c;
-                    }
-                }
-            } else if (init.kind == Expr::Kind::Block && !init.body.empty() &&
-                       init.body.back().kind == Statement::Kind::Tail && !init.body.back().values.empty()) {
-                return infer_concept_expr(init.body.back().values.front());
-            }
-            return std::nullopt;
+            bind_pattern(pat);
         };
-        std::function<void(const Expr&)> walk_e;
-        std::function<void(const std::vector<Statement>&)> walk_s;
-        walk_e = [&](const Expr& e) {
+        std::vector<ParamConcept> loop_results;
+        std::function<ParamConcept(const Expr&)> walk_e;
+        std::function<ParamConcept(const std::vector<Statement>&)> walk_s;
+        walk_e = [&](const Expr& e) -> ParamConcept {
+            if (e.kind == Expr::Kind::Name) return lookup_concept(e.text);
+            if (e.kind == Expr::Kind::Unary) {
+                ParamConcept operand_c = std::nullopt;
+                for (std::size_t i = 0; i < e.args.size(); ++i) {
+                    ParamConcept ac = walk_e(e.args[i]);
+                    if (i == 0) operand_c = ac;
+                }
+                if ((e.text == "&" || e.text == "&mut") && operand_c) {
+                    operand_c->is_mut = (e.text == "&mut");
+                    operand_c->is_ref = true;
+                    return operand_c;
+                }
+                return std::nullopt;
+            }
             if (e.kind == Expr::Kind::Method && !e.args.empty()) {
-                if (const auto pit = infer_concept_expr(e.args[0])) {
+                ParamConcept pit = walk_e(e.args[0]);
+                for (std::size_t i = 1; i < e.args.size(); ++i) (void)walk_e(e.args[i]);
+                if (pit) {
                     const std::string& tp_name = pit->tp;
                     const ConceptDecl& cdecl = *pit->cdecl;
-                    if (e.text != "clone") {
-                        const auto mit = std::ranges::find_if(cdecl.methods,
-                                                              [&](const ConceptMethod& m) { return m.name == e.text; });
-                        if (mit == cdecl.methods.end()) {
-                            fail(e.pos, "E_TYPE",
-                                 "method `." + e.text + "()` is not declared on concept `" + cdecl.name +
-                                     "` for type parameter `" + tp_name + "`");
-                        }
-                        if (mit->receiver.empty()) {
-                            fail(e.pos, "E_TYPE",
-                                 "static concept method `" + cdecl.name + "::" + e.text +
-                                     "` cannot be called with receiver syntax");
-                        }
-                        if (mit->receiver == "&mut self" && !pit->is_mut) {
-                            fail(e.pos, "E_TYPE",
-                                 "concept method `" + cdecl.name + "::" + e.text +
-                                     "` requires `&mut self`, but receiver is not mutably borrowed");
-                        }
-                        if (mit->receiver == "self" && pit->is_ref) {
-                            fail(e.pos, "E_TYPE",
-                                 "concept method `" + cdecl.name + "::" + e.text +
-                                     "` takes `self` by value and cannot be called on a borrowed reference");
-                        }
-                        if (e.args.size() - 1 != mit->params.size()) {
-                            fail(e.pos, "E_TYPE",
-                                 "concept method `" + cdecl.name + "::" + e.text + "` expects " +
-                                     std::to_string(mit->params.size()) + " argument(s), got " +
-                                     std::to_string(e.args.size() - 1));
-                        }
+                    if (e.text == "clone") {
+                        pit->is_mut = false;
+                        pit->is_ref = false;
+                        return pit;
+                    }
+                    const auto mit = std::ranges::find_if(cdecl.methods,
+                                                          [&](const ConceptMethod& m) { return m.name == e.text; });
+                    if (mit == cdecl.methods.end()) {
+                        fail(e.pos, "E_TYPE",
+                             "method `." + e.text + "()` is not declared on concept `" + cdecl.name +
+                                 "` for type parameter `" + tp_name + "`");
+                    }
+                    if (mit->receiver.empty()) {
+                        fail(e.pos, "E_TYPE",
+                             "static concept method `" + cdecl.name + "::" + e.text +
+                                 "` cannot be called with receiver syntax");
+                    }
+                    if (mit->receiver == "&mut self" && !pit->is_mut) {
+                        fail(e.pos, "E_TYPE",
+                             "concept method `" + cdecl.name + "::" + e.text +
+                                 "` requires `&mut self`, but receiver is not mutably borrowed");
+                    }
+                    if (mit->receiver == "self" && pit->is_ref) {
+                        fail(e.pos, "E_TYPE",
+                             "concept method `" + cdecl.name + "::" + e.text +
+                                 "` takes `self` by value and cannot be called on a borrowed reference");
+                    }
+                    if (e.args.size() - 1 != mit->params.size()) {
+                        fail(e.pos, "E_TYPE",
+                             "concept method `" + cdecl.name + "::" + e.text + "` expects " +
+                                 std::to_string(mit->params.size()) + " argument(s), got " +
+                                 std::to_string(e.args.size() - 1));
                     }
                 }
-            } else if (e.kind == Expr::Kind::Field && !e.args.empty()) {
-                if (const auto pit = infer_concept_expr(e.args[0])) {
+                return std::nullopt;
+            }
+            if (e.kind == Expr::Kind::Field && !e.args.empty()) {
+                const ParamConcept pit = walk_e(e.args[0]);
+                for (std::size_t i = 1; i < e.args.size(); ++i) (void)walk_e(e.args[i]);
+                if (pit) {
                     fail(e.pos, "E_TYPE",
                          "cannot access field `." + e.text + "` on concept-bounded type parameter `" +
                              pit->tp + "` (use methods declared on concept `" + pit->cdecl->name + "`)");
                 }
+                return std::nullopt;
+            }
+            if (e.kind == Expr::Kind::Call) {
+                std::vector<ParamConcept> arg_cs;
+                arg_cs.reserve(e.args.size());
+                for (const auto& arg : e.args) arg_cs.push_back(walk_e(arg));
+                if (!e.body.empty()) {
+                    env_stack.emplace_back();
+                    for (const auto& p : e.params) env_stack.back()[p.name] = std::nullopt;
+                    (void)walk_s(e.body);
+                    env_stack.pop_back();
+                }
+                if (!arg_cs.empty()) {
+                    for (const Function& callee : program_.functions) {
+                        if (callee.name != e.text || !callee.type_parameter) continue;
+                        std::string ret_raw = callee.result.name;
+                        bool ret_mut = false;
+                        bool ret_ref = false;
+                        if (ret_raw.starts_with("&mut ")) {
+                            ret_raw.erase(0, 5);
+                            ret_mut = true;
+                            ret_ref = true;
+                        } else if (ret_raw.starts_with('&')) {
+                            ret_raw.erase(0, 1);
+                            ret_ref = true;
+                        }
+                        const auto callee_tps = callee.all_type_parameters();
+                        bool returns_tp = false;
+                        for (const auto& ctp : callee_tps) {
+                            if (ret_raw == ctp.name) { returns_tp = true; break; }
+                        }
+                        if (!returns_tp) continue;
+                        for (std::size_t pi = 0; pi < callee.params.size() && pi < arg_cs.size(); ++pi) {
+                            std::string praw = callee.params[pi].type.name;
+                            if (praw.starts_with("&mut ")) praw.erase(0, 5);
+                            else if (praw.starts_with('&')) praw.erase(0, 1);
+                            if (praw == ret_raw && arg_cs[pi]) {
+                                ParamConcept out = arg_cs[pi];
+                                out->is_mut = ret_mut;
+                                out->is_ref = ret_ref;
+                                return out;
+                            }
+                        }
+                    }
+                }
+                return std::nullopt;
+            }
+            if (e.kind == Expr::Kind::If) {
+                if (!e.args.empty()) (void)walk_e(e.args[0]);
+                ParamConcept then_c = (e.args.size() >= 2) ? walk_e(e.args[1]) : std::nullopt;
+                ParamConcept else_c = (e.args.size() >= 3) ? walk_e(e.args[2]) : std::nullopt;
+                for (std::size_t i = 3; i < e.args.size(); ++i) (void)walk_e(e.args[i]);
+                return merge_concept(then_c, else_c);
             }
             if ((e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet ||
                  e.kind == Expr::Kind::WhileLet || e.kind == Expr::Kind::For) &&
                 !e.arms.empty()) {
-                if (!e.args.empty()) walk_e(e.args[0]);
+                const bool is_loop_expr = (e.kind == Expr::Kind::WhileLet || e.kind == Expr::Kind::For);
+                const ParamConcept scrut_c = !e.args.empty() ? walk_e(e.args[0]) : std::nullopt;
+                if (is_loop_expr) loop_results.push_back(std::nullopt);
+                ParamConcept result_c = std::nullopt;
                 for (const auto& arm : e.arms) {
                     env_stack.emplace_back();
-                    for (const auto& p : arm.patterns) bind_pattern(p);
-                    if (arm.guard && *arm.guard < e.args.size()) walk_e(e.args[*arm.guard]);
-                    if (arm.value < e.args.size()) walk_e(e.args[arm.value]);
+                    for (const auto& p : arm.patterns) {
+                        if (e.kind == Expr::Kind::For) bind_pattern(p);
+                        else bind_top_pattern(p, scrut_c, false);
+                    }
+                    if (arm.guard && *arm.guard < e.args.size()) (void)walk_e(e.args[*arm.guard]);
+                    if (arm.value < e.args.size()) {
+                        ParamConcept arm_c = walk_e(e.args[arm.value]);
+                        if (!is_loop_expr) result_c = merge_concept(result_c, arm_c);
+                    }
                     env_stack.pop_back();
                 }
-                return;
+                if (is_loop_expr) {
+                    loop_results.pop_back();
+                    return std::nullopt;
+                }
+                return result_c;
             }
-            for (const auto& arg : e.args) walk_e(arg);
+            if (e.kind == Expr::Kind::Block) {
+                env_stack.emplace_back();
+                for (const auto& p : e.params) env_stack.back()[p.name] = std::nullopt;
+                ParamConcept res = walk_s(e.body);
+                env_stack.pop_back();
+                return res;
+            }
+            if (e.kind == Expr::Kind::Loop) {
+                loop_results.push_back(std::nullopt);
+                for (const auto& arg : e.args) (void)walk_e(arg);
+                ParamConcept out = loop_results.back();
+                loop_results.pop_back();
+                return out;
+            }
+            if (e.kind == Expr::Kind::While) {
+                loop_results.push_back(std::nullopt);
+                for (const auto& arg : e.args) (void)walk_e(arg);
+                loop_results.pop_back();
+                return std::nullopt;
+            }
+            if (e.kind == Expr::Kind::Break) {
+                if (!e.args.empty()) {
+                    ParamConcept bv = walk_e(e.args[0]);
+                    if (!loop_results.empty()) loop_results.back() = merge_concept(loop_results.back(), bv);
+                    for (std::size_t i = 1; i < e.args.size(); ++i) (void)walk_e(e.args[i]);
+                }
+                return std::nullopt;
+            }
+            if (e.kind == Expr::Kind::Scope) {
+                env_stack.emplace_back();
+                if (!e.text.empty()) env_stack.back()[e.text] = std::nullopt;
+                for (const auto& arg : e.args) (void)walk_e(arg);
+                env_stack.pop_back();
+                return std::nullopt;
+            }
+            if (e.kind == Expr::Kind::Timeout) {
+                if (!e.args.empty()) (void)walk_e(e.args[0]);
+                env_stack.emplace_back();
+                if (!e.text.empty()) env_stack.back()[e.text] = std::nullopt;
+                for (std::size_t i = 1; i < e.args.size(); ++i) (void)walk_e(e.args[i]);
+                env_stack.pop_back();
+                return std::nullopt;
+            }
+            if (e.kind == Expr::Kind::Coalesce) {
+                if (!e.args.empty()) (void)walk_e(e.args[0]);
+                return (e.args.size() >= 2) ? walk_e(e.args[1]) : std::nullopt;
+            }
+            for (const auto& arg : e.args) (void)walk_e(arg);
             if (!e.body.empty()) {
                 env_stack.emplace_back();
                 for (const auto& p : e.params) env_stack.back()[p.name] = std::nullopt;
-                walk_s(e.body);
+                (void)walk_s(e.body);
                 env_stack.pop_back();
             }
+            return std::nullopt;
         };
-        walk_s = [&](const std::vector<Statement>& stmts) {
+        walk_s = [&](const std::vector<Statement>& stmts) -> ParamConcept {
+            ParamConcept tail_c = std::nullopt;
             for (const auto& st : stmts) {
-                for (const auto& v : st.values) walk_e(v);
+                tail_c = std::nullopt;
                 if (st.kind == Statement::Kind::Let && !st.name.empty()) {
                     ParamConcept propagated = std::nullopt;
-                    if (!st.values.empty()) propagated = infer_concept_expr(st.values.front());
+                    for (std::size_t vi = 0; vi < st.values.size(); ++vi) {
+                        ParamConcept vc = walk_e(st.values[vi]);
+                        if (vi == 0) propagated = vc;
+                    }
                     if (propagated && st.is_mutable && !propagated->is_ref) {
                         propagated->is_mut = true;
                         propagated->is_ref = false;
                     }
                     env_stack.back()[st.name] = propagated;
                 } else if (st.kind == Statement::Kind::LetElse) {
-                    for (const auto& p : st.patterns) bind_pattern(p);
+                    ParamConcept scrut = std::nullopt;
+                    for (std::size_t vi = 0; vi < st.values.size(); ++vi) {
+                        ParamConcept vc = walk_e(st.values[vi]);
+                        if (vi == 0) scrut = vc;
+                    }
+                    for (const auto& p : st.patterns) bind_top_pattern(p, scrut, st.is_mutable);
+                } else if (st.kind == Statement::Kind::Tail) {
+                    for (std::size_t vi = 0; vi < st.values.size(); ++vi) {
+                        ParamConcept vc = walk_e(st.values[vi]);
+                        if (vi == 0) tail_c = vc;
+                    }
+                } else {
+                    for (const auto& v : st.values) (void)walk_e(v);
                 }
                 if (st.function) {
                     env_stack.emplace_back();
                     for (const auto& p : st.function->params) env_stack.back()[p.name] = std::nullopt;
-                    walk_s(st.function->body);
+                    (void)walk_s(st.function->body);
                     env_stack.pop_back();
                 }
             }
+            return tail_c;
         };
-        walk_s(fn.body);
+        (void)walk_s(fn.body);
     }
 }
 

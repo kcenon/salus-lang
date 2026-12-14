@@ -230,13 +230,29 @@ std::string text_slice(std::string_view value, std::int32_t start, std::int32_t 
     const auto n = static_cast<std::int32_t>(value.size());
     std::int32_t s = start < 0 ? 0 : (start > n ? n : start);
     std::int32_t e = end < s ? s : (end > n ? n : end);
-    // Align start and end to UTF-8 codepoint boundaries so invalid UTF-8 is never produced.
-    while (s > 0 && s < n && (static_cast<unsigned char>(value[static_cast<std::size_t>(s)]) & 0xC0u) == 0x80u) {
-        --s;
-    }
-    while (e > s && e < n && (static_cast<unsigned char>(value[static_cast<std::size_t>(e)]) & 0xC0u) == 0x80u) {
-        --e;
-    }
+    // Align start and end to UTF-8 codepoint boundaries in O(1) without ever pulling back
+    // across ASCII or invalid bytes if non-UTF-8 data were ever encountered.
+    auto align_utf8_boundary = [&](std::int32_t idx, std::int32_t floor_idx) -> std::int32_t {
+        if (idx <= floor_idx || idx >= n) return idx;
+        if ((static_cast<unsigned char>(value[static_cast<std::size_t>(idx)]) & 0xC0u) != 0x80u) return idx;
+        std::int32_t p = idx;
+        int steps = 0;
+        while (p > floor_idx && steps < 3 &&
+               (static_cast<unsigned char>(value[static_cast<std::size_t>(p)]) & 0xC0u) == 0x80u) {
+            --p;
+            ++steps;
+        }
+        const auto lead = static_cast<unsigned char>(value[static_cast<std::size_t>(p)]);
+        if (lead >= 0xC2u && lead <= 0xF4u) {
+            const std::size_t w = scalar_width(value.substr(static_cast<std::size_t>(p)));
+            if (w > 0 && p + static_cast<std::int32_t>(w) > idx) {
+                return p;
+            }
+        }
+        return idx;
+    };
+    s = align_utf8_boundary(s, 0);
+    e = align_utf8_boundary(e, s);
     return std::string(value.substr(static_cast<std::size_t>(s), static_cast<std::size_t>(e - s)));
 }
 

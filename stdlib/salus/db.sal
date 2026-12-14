@@ -87,30 +87,20 @@ export fn rollback(handle: i32) -> i32 {
     unsafe { salus_rt_db_rollback(handle) }
 }
 
-fn has_nul(s: str) -> bool {
-    let n = text::byte_len(s);
-    var i: i32 = 0;
-    while i < n {
-        if text::byte_at(s, i) == 0 { return true; }
-        i += 1;
-    }
-    return false;
-}
-
 export fn journal_append(handle: i32, idempotency_key: str, payload: str, ts: i64) -> i32 {
-    if has_nul(idempotency_key) || has_nul(payload) { return -2; }
+    if db_has_nul(idempotency_key) || db_has_nul(payload) { return -7; }
     #[safety("salus_rt_db_journal_append uses parameterized INSERT OR IGNORE for CL-29 idempotency")]
     unsafe { salus_rt_db_journal_append(handle, idempotency_key, payload, ts) }
 }
 
 export fn journal_mark_done(handle: i32, idempotency_key: str) -> i32 {
-    if has_nul(idempotency_key) { return -2; }
+    if db_has_nul(idempotency_key) { return -7; }
     #[safety("salus_rt_db_journal_mark_done transitions journal entry state to DONE")]
     unsafe { salus_rt_db_journal_mark_done(handle, idempotency_key) }
 }
 
 export fn journal_state(handle: i32, idempotency_key: str) -> i32 {
-    if has_nul(idempotency_key) { return -2; }
+    if db_has_nul(idempotency_key) { return -7; }
     #[safety("salus_rt_db_journal_state queries parameterized workflow_journal state")]
     unsafe { salus_rt_db_journal_state(handle, idempotency_key) }
 }
@@ -143,8 +133,8 @@ export struct DbHandle {
     export fn raw_handle(&self) -> i32 { self.handle }
 
     export fn put(&mut self, key: str, val: str, ts: i64) -> Result<i32, DbError> {
-        if has_nul(key) || has_nul(val) {
-            return Err(DbError { code: -2, op: "put_nul" });
+        if db_has_nul(key) || db_has_nul(val) {
+            return Err(DbError { code: -7, op: "put_nul" });
         }
         let rc = put(self.handle, key, val, ts);
         if rc != 0 { return Err(DbError { code: rc, op: "put" }); }
@@ -152,7 +142,7 @@ export struct DbHandle {
     }
 
     export fn get(&self, key: str) -> str? {
-        if has_nul(key) { return None; }
+        if db_has_nul(key) { return None; }
         let val = get(self.handle, key);
         if text::byte_len(val) == 0 { return None; }
         return Some(val);
@@ -172,7 +162,7 @@ export struct DbHandle {
 }
 
 export fn open_wal_raii(path: str) -> Result<DbHandle, DbError> {
-    if has_nul(path) { return Err(DbError { code: -2, op: "open_wal_nul" }); }
+    if db_has_nul(path) { return Err(DbError { code: -7, op: "open_wal_nul" }); }
     let h = open_wal(path);
     if h <= 0 { return Err(DbError { code: h, op: "open_wal" }); }
     return Ok(DbHandle { handle: h });

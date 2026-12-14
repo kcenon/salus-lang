@@ -34,12 +34,31 @@
 #include <vector>
 
 #if defined(__unix__) || defined(__APPLE__)
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 namespace {
 
 constexpr std::size_t kMaxSinks = 64;
+constexpr std::size_t kMaxPathLen = SALUS_OBS_MAX_PATH_LEN;
+constexpr int64_t kMaxHistMs = SALUS_OBS_MAX_HIST_MS;
+
+bool read_audit_line_strict(std::FILE* f, char* buf, std::size_t cap, bool& bad_line, bool& io_err) noexcept {
+    bad_line = false;
+    io_err = false;
+    std::size_t len = 0;
+    int ch = 0;
+    while ((ch = std::fgetc(f)) != EOF) {
+        if (ch == '\0') { bad_line = true; return true; }
+        if (ch == '\n') { buf[len] = '\0'; return true; }
+        if (len + 1 >= cap) { bad_line = true; return true; }
+        buf[len++] = static_cast<char>(ch);
+    }
+    if (std::ferror(f)) { io_err = true; return false; }
+    if (len > 0) { buf[len] = '\0'; return true; }
+    return false;
+}
 
 uint64_t fnv1a_update(uint64_t h, const char* data, std::size_t len) noexcept {
     for (std::size_t i = 0; i < len; ++i) {
@@ -231,6 +250,11 @@ static bool parse_canon_hex64(const char* s, uint64_t& out) noexcept {
 struct AuditSink {
     std::mutex mu;
     std::string path;
+#if defined(__unix__) || defined(__APPLE__)
+    bool has_dev_ino = false;
+    dev_t dev = 0;
+    ino_t ino = 0;
+#endif
     std::FILE* fp = nullptr;
     int64_t seq = 0;
     uint64_t last_hash = 0;
@@ -248,6 +272,11 @@ struct AuditSink {
 struct OpLogSink {
     std::mutex mu;
     std::string path;
+#if defined(__unix__) || defined(__APPLE__)
+    bool has_dev_ino = false;
+    dev_t dev = 0;
+    ino_t ino = 0;
+#endif
     std::unique_ptr<kcenon::logger::file_writer> writer;
     std::atomic<int64_t> redactions{0};
 
@@ -287,6 +316,22 @@ bool path_used_by_audits_locked(const ObsState& s, const std::string& path) {
     return false;
 }
 
+#if defined(__unix__) || defined(__APPLE__)
+bool dev_ino_used_by_logs_locked(const ObsState& s, dev_t dev, ino_t ino) noexcept {
+    for (const auto& l : s.logs.slots) {
+        if (l && l->has_dev_ino && l->dev == dev && l->ino == ino) return true;
+    }
+    return false;
+}
+
+bool dev_ino_used_by_audits_locked(const ObsState& s, dev_t dev, ino_t ino) noexcept {
+    for (const auto& a : s.audits.slots) {
+        if (a && a->has_dev_ino && a->dev == dev && a->ino == ino) return true;
+    }
+    return false;
+}
+#endif
+
 } // namespace
 
 extern "C" {
@@ -296,7 +341,7 @@ const char* salus_rt_obs_backend_name(void) {
 }
 
 int32_t salus_rt_audit_open(const char* path) {
-    if (!path || !*path) return SALUS_OBS_ERR_INVALID;
+    if (!path || !*path || std::strlen(path) >= kMaxPathLen) return SALUS_OBS_ERR_INVALID;
     try {
         auto& st = state();
         std::lock_guard<std::mutex> lock(st.mu);
@@ -304,32 +349,38 @@ int32_t salus_rt_audit_open(const char* path) {
         if (path_used_by_logs_locked(st, p) || path_used_by_audits_locked(st, p)) {
             return SALUS_OBS_ERR_CHANNEL_COLLISION;
         }
+#if defined(__unix__) || defined(__APPLE__)
+        struct stat pre_st;
+        if (stat(path, &pre_st) == 0 &&
+            (dev_ino_used_by_logs_locked(st, pre_st.st_dev, pre_st.st_ino) ||
+             dev_ino_used_by_audits_locked(st, pre_st.st_dev, pre_st.st_ino))) {
+            return SALUS_OBS_ERR_CHANNEL_COLLISION;
+        }
+#endif
 
         std::FILE* fp = std::fopen(path, "a+");
         if (!fp) return SALUS_OBS_ERR_IO;
+
+#if defined(__unix__) || defined(__APPLE__)
+        struct stat fd_st;
+        if (fstat(fileno(fp), &fd_st) != 0) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_IO;
+        }
+        if (dev_ino_used_by_logs_locked(st, fd_st.st_dev, fd_st.st_ino) ||
+            dev_ino_used_by_audits_locked(st, fd_st.st_dev, fd_st.st_ino)) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_CHANNEL_COLLISION;
+        }
+#endif
 
         int64_t expected_seq = 1;
         uint64_t expected_prev = 0;
         std::rewind(fp);
         char line[4096];
-        auto read_line_strict = [](std::FILE* f, char* buf, std::size_t cap, bool& bad_line, bool& io_err) -> bool {
-            bad_line = false;
-            io_err = false;
-            std::size_t len = 0;
-            int ch = 0;
-            while ((ch = std::fgetc(f)) != EOF) {
-                if (ch == '\0') { bad_line = true; return true; }
-                if (ch == '\n') { buf[len] = '\0'; return true; }
-                if (len + 1 >= cap) { bad_line = true; return true; }
-                buf[len++] = static_cast<char>(ch);
-            }
-            if (std::ferror(f)) { io_err = true; return false; }
-            if (len > 0) { buf[len] = '\0'; return true; }
-            return false;
-        };
         bool bad_line = false;
         bool io_err = false;
-        while (read_line_strict(fp, line, sizeof(line), bad_line, io_err)) {
+        while (read_audit_line_strict(fp, line, sizeof(line), bad_line, io_err)) {
             if (bad_line) {
                 std::fclose(fp);
                 return SALUS_OBS_ERR_TAMPERED;
@@ -352,6 +403,7 @@ int32_t salus_rt_audit_open(const char* path) {
                 ++cur;
             }
             if (count != 7 ||
+                fields[2][0] == '\0' || fields[3][0] == '\0' || fields[4][0] == '\0' ||
                 std::strlen(fields[2]) > 256 || std::strlen(fields[3]) > 256 || std::strlen(fields[4]) > 1024) {
                 std::fclose(fp);
                 return SALUS_OBS_ERR_TAMPERED;
@@ -387,6 +439,11 @@ int32_t salus_rt_audit_open(const char* path) {
 
         auto sink = std::make_shared<AuditSink>();
         sink->path = p;
+#if defined(__unix__) || defined(__APPLE__)
+        sink->has_dev_ino = true;
+        sink->dev = fd_st.st_dev;
+        sink->ino = fd_st.st_ino;
+#endif
         sink->fp = fp;
         sink->seq = expected_seq - 1;
         sink->last_hash = expected_prev;
@@ -453,57 +510,72 @@ int32_t salus_rt_audit_append(
 }
 
 int32_t salus_rt_audit_verify_chain(const char* path) {
-    if (!path || !*path) return SALUS_OBS_ERR_INVALID;
+    if (!path || !*path || std::strlen(path) >= kMaxPathLen) return SALUS_OBS_ERR_INVALID;
     try {
         std::error_code ec;
         if (std::filesystem::is_directory(path, ec)) return SALUS_OBS_ERR_IO;
-        std::ifstream in(path, std::ios::binary);
-        if (!in.is_open()) return SALUS_OBS_ERR_IO;
+        std::FILE* fp = std::fopen(path, "rb");
+        if (!fp) return SALUS_OBS_ERR_IO;
 
-        std::string line;
+        char line[4096];
         int64_t expected_seq = 1;
         uint64_t expected_prev = 0;
-        while (std::getline(in, line)) {
-            if (line.size() >= 4096 || line.find('\0') != std::string::npos) return SALUS_OBS_ERR_TAMPERED;
-            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
-                line.pop_back();
+        bool bad_line = false;
+        bool io_err = false;
+        while (read_audit_line_strict(fp, line, sizeof(line), bad_line, io_err)) {
+            if (bad_line) {
+                std::fclose(fp);
+                return SALUS_OBS_ERR_TAMPERED;
             }
-            if (line.empty()) continue;
-            std::vector<std::string> fields;
-            std::size_t start = 0;
-            for (int f = 0; f < 6; ++f) {
-                const std::size_t sep = line.find('|', start);
-                if (sep == std::string::npos) return SALUS_OBS_ERR_TAMPERED;
-                fields.push_back(line.substr(start, sep - start));
-                start = sep + 1;
+            std::size_t len = std::strlen(line);
+            while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) {
+                line[--len] = '\0';
             }
-            if (line.find('|', start) != std::string::npos) return SALUS_OBS_ERR_TAMPERED;
-            fields.push_back(line.substr(start));
-            if (fields[2].size() > 256 || fields[3].size() > 256 || fields[4].size() > 1024) {
+            if (len == 0) continue;
+
+            char* fields[7];
+            int count = 0;
+            char* cur = line;
+            fields[count++] = cur;
+            while (*cur && count < 7) {
+                if (*cur == '|') {
+                    *cur = '\0';
+                    fields[count++] = cur + 1;
+                }
+                ++cur;
+            }
+            if (count != 7 ||
+                fields[2][0] == '\0' || fields[3][0] == '\0' || fields[4][0] == '\0' ||
+                std::strlen(fields[2]) > 256 || std::strlen(fields[3]) > 256 || std::strlen(fields[4]) > 1024) {
+                std::fclose(fp);
                 return SALUS_OBS_ERR_TAMPERED;
             }
             int64_t lseq = 0;
             int64_t lts = 0;
             uint64_t lprev = 0;
             uint64_t lhash = 0;
-            if (!parse_canon_i64(fields[0].c_str(), lseq) ||
-                !parse_canon_i64(fields[1].c_str(), lts) ||
-                !parse_canon_hex64(fields[5].c_str(), lprev) ||
-                !parse_canon_hex64(fields[6].c_str(), lhash)) {
-                return SALUS_OBS_ERR_TAMPERED;
-            }
-            if (lseq != expected_seq || lprev != expected_prev) {
+            if (!parse_canon_i64(fields[0], lseq) ||
+                !parse_canon_i64(fields[1], lts) ||
+                !parse_canon_hex64(fields[5], lprev) ||
+                !parse_canon_hex64(fields[6], lhash) ||
+                lseq != expected_seq || lprev != expected_prev) {
+                std::fclose(fp);
                 return SALUS_OBS_ERR_TAMPERED;
             }
             const uint64_t recomputed = compute_record_hash(
-                expected_prev, lseq, lts, fields[2].c_str(), fields[3].c_str(), fields[4].c_str());
+                expected_prev, lseq, lts, fields[2], fields[3], fields[4]);
             if (recomputed != lhash) {
+                std::fclose(fp);
                 return SALUS_OBS_ERR_TAMPERED;
             }
             expected_prev = recomputed;
             ++expected_seq;
         }
-        if (in.bad()) return SALUS_OBS_ERR_IO;
+        if (io_err || std::ferror(fp)) {
+            std::fclose(fp);
+            return SALUS_OBS_ERR_IO;
+        }
+        std::fclose(fp);
         return SALUS_OBS_OK;
     } catch (...) {
         return SALUS_OBS_ERR_IO;
@@ -517,16 +589,33 @@ int32_t salus_rt_audit_close(int32_t handle) {
 }
 
 int32_t salus_rt_log_open(const char* path) {
-    if (!path || !*path) return SALUS_OBS_ERR_INVALID;
+    if (!path || !*path || std::strlen(path) >= kMaxPathLen) return SALUS_OBS_ERR_INVALID;
     try {
         auto& st = state();
         std::lock_guard<std::mutex> lock(st.mu);
         const std::string p = normalize_path_key(path);
         if (path_used_by_audits_locked(st, p)) return SALUS_OBS_ERR_CHANNEL_COLLISION;
+#if defined(__unix__) || defined(__APPLE__)
+        struct stat pre_st;
+        if (stat(path, &pre_st) == 0 && dev_ino_used_by_audits_locked(st, pre_st.st_dev, pre_st.st_ino)) {
+            return SALUS_OBS_ERR_CHANNEL_COLLISION;
+        }
+#endif
 
         auto sink = std::make_shared<OpLogSink>();
         sink->path = p;
         sink->writer = std::make_unique<kcenon::logger::file_writer>(std::string(path), true);
+#if defined(__unix__) || defined(__APPLE__)
+        struct stat post_st;
+        if (stat(path, &post_st) == 0) {
+            if (dev_ino_used_by_audits_locked(st, post_st.st_dev, post_st.st_ino)) {
+                return SALUS_OBS_ERR_CHANNEL_COLLISION;
+            }
+            sink->has_dev_ino = true;
+            sink->dev = post_st.st_dev;
+            sink->ino = post_st.st_ino;
+        }
+#endif
 
         return st.logs.alloc_locked(std::move(sink), SALUS_OBS_ERR_FULL);
     } catch (...) {
@@ -610,12 +699,15 @@ int64_t salus_rt_metric_counter_get(const char* name) {
         auto it = st.counters.find(name);
         return (it == st.counters.end()) ? 0 : it->second;
     } catch (...) {
-        return static_cast<int64_t>(SALUS_OBS_ERR_INVALID);
+        return 0;
     }
 }
 
 int32_t salus_rt_metric_hist_observe_ms(const char* name, int64_t value_ms) {
-    if (!name || !*name || std::strlen(name) >= 128 || value_ms < 0) return SALUS_OBS_ERR_INVALID;
+    if (!name || !*name || std::strlen(name) >= 128 ||
+        value_ms < 0 || value_ms > kMaxHistMs) {
+        return SALUS_OBS_ERR_INVALID;
+    }
     try {
         auto& st = state();
         {
@@ -627,7 +719,7 @@ int32_t salus_rt_metric_hist_observe_ms(const char* name, int64_t value_ms) {
         }
         auto res = st.profiler.record_sample(
             std::string(name),
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::milliseconds(value_ms)),
+            std::chrono::nanoseconds(value_ms * 1000000LL),
             true);
         return res.is_err() ? SALUS_OBS_ERR_FULL : SALUS_OBS_OK;
     } catch (...) {

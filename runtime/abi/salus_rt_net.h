@@ -18,8 +18,13 @@ enum salus_net_status {
     SALUS_NET_ERR_IO = -6,
     SALUS_NET_ERR_FULL = -7,
     SALUS_NET_ERR_NOT_FOUND = -8,
-    SALUS_NET_ERR_HTTP_PARSE = -9
+    SALUS_NET_ERR_HTTP_PARSE = -9,
+    SALUS_NET_ERR_NUL = -10
 };
+
+/* Cross-backend contract limits enforced identically by standalone C99 and kcenon::network. */
+#define SALUS_NET_MAX_TIMEOUT_MS 300000
+#define SALUS_NET_MAX_IO_BYTES (4 * 1024 * 1024)
 
 /* TLS minimum protocol profiles matching kcenon::network::tls_profile. */
 enum salus_tls_profile {
@@ -52,6 +57,7 @@ int32_t salus_rt_tls_connect(
     int32_t timeout_ms);
 
 int32_t salus_rt_tls_write_str(int32_t stream_handle, const char* data, int32_t timeout_ms);
+/* Reads up to max_bytes (1..SALUS_NET_MAX_IO_BYTES) of valid UTF-8 without NUL; returns "" on error/EOF. */
 const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms);
 const char* salus_rt_tls_protocol_version(int32_t stream_handle);
 int32_t salus_rt_tls_close(int32_t handle);
@@ -82,6 +88,8 @@ int32_t salus_rt_http_response_status(int32_t resp_handle);
 const char* salus_rt_http_response_body(int32_t resp_handle);
 int32_t salus_rt_http_response_close(int32_t resp_handle);
 
+/* Sends an HTTP/1.1 response on tls_stream_handle. Empty/NULL content_type defaults to
+ * "application/json"; NULL body defaults to "". Returns bytes written (> 0) or negative status. */
 int32_t salus_rt_http_send_response(
     int32_t tls_stream_handle,
     int32_t status_code,

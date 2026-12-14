@@ -671,6 +671,113 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             self.assertNotEqual(r_n7_2.returncode, 0)
             self.assertIn("takes `self` by value", r_n7_2.stderr)
 
+            # N8-L1: shadowed bindings inside Block / Match / IfLet must NOT leak concept bounds
+            n8_shadow_ok = d / "n8_l1_shadow_ok.sal"
+            n8_shadow_ok.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "struct P { v: i32; fn get(&self) -> i32 { self.v } }\n"
+                "impl Scoreable for P { fn score(&self) -> i32 { self.v } }\n"
+                "fn f<T: Scoreable>(x: &T) -> i32 {\n"
+                "    let y = { let x = P { v: 11 }; x };\n"
+                "    y.get()\n"
+                "}\n"
+                "fn g<T: Scoreable>(x: &T, o: P?) -> i32 {\n"
+                "    let y = match o { Some(x) => x, None => P { v: 22 } };\n"
+                "    y.get()\n"
+                "}\n"
+                "fn h<T: Scoreable>(x: &T, o: P?) -> i32 {\n"
+                "    let y = if let Some(x) = o { x } else { P { v: 33 } };\n"
+                "    y.get()\n"
+                "}\n"
+                "fn main() {\n"
+                "    let p = P { v: 1 };\n"
+                "    io::println(f(&p));\n"
+                "    io::println(g(&p, Some(P { v: 7 })));\n"
+                "    io::println(h(&p, None));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assert_three_engines(n8_shadow_ok, "11\n7\n33\n")
+
+            # N8-L1 soundness: unshadowed alias inside block / loop break must STILL be rejected
+            n8_block_alias_bad = d / "n8_l1_block_alias_bad.sal"
+            n8_block_alias_bad.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "fn bad<T: Scoreable>(x: &T) -> i32 {\n"
+                "    let y = { let z = x; z };\n"
+                "    y.missing()\n"
+                "}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_n8_blk = self.run_salus("check", str(n8_block_alias_bad))
+            self.assertNotEqual(r_n8_blk.returncode, 0)
+            self.assertIn("E_TYPE", r_n8_blk.stderr)
+
+            n8_loop_bad = d / "n8_l1_loop_bad.sal"
+            n8_loop_bad.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "fn bad<T: Scoreable>(x: &T) -> i32 {\n"
+                "    let y = loop { break x; };\n"
+                "    y.missing()\n"
+                "}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r_n8_loop = self.run_salus("check", str(n8_loop_bad))
+            self.assertNotEqual(r_n8_loop.returncode, 0)
+            self.assertIn("E_TYPE", r_n8_loop.stderr)
+
+            # N8-L2: extern "C" returning invalid UTF-8 (Latin-1 "\xB0C") must fail closed at FFI boundary
+            import shutil as _shutil
+            cc = _shutil.which("cc") or _shutil.which("clang")
+            if cc:
+                c_src = d / "n8_l2_ffi.c"
+                c_obj = d / "n8_l2_ffi.o"
+                c_src.write_text(
+                    "const char* salus_test_bad_utf8(void) { return \"\\xB0\" \"C\"; }\n"
+                    "const char* salus_test_good_utf8(void) { return \"\\xC2\\xB0\" \"C\"; }\n",
+                    encoding="utf-8",
+                )
+                comp = subprocess.run([cc, "-O2", "-c", str(c_src), "-o", str(c_obj)], capture_output=True, text=True, timeout=30)
+                self.assertEqual(comp.returncode, 0, comp.stderr)
+                good_sal = d / "n8_l2_good.sal"
+                good_exe = d / "n8_l2_good"
+                good_sal.write_text(
+                    "module m;\n"
+                    "extern \"C\" { fn salus_test_good_utf8() -> str; }\n"
+                    "fn main() {\n"
+                    "    #[safety(\"test valid UTF-8 C string\")]\n"
+                    "    unsafe { io::println(salus_test_good_utf8()); }\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                bg = subprocess.run([str(SALUS), "build", "--link-arg", str(c_obj), "-o", str(good_exe), str(good_sal)], capture_output=True, text=True, timeout=60)
+                self.assertEqual(bg.returncode, 0, bg.stderr)
+                rg = subprocess.run([str(good_exe)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(rg.returncode, 0, rg.stderr)
+                self.assertEqual(rg.stdout, "°C\n")
+
+                bad_sal = d / "n8_l2_bad.sal"
+                bad_exe = d / "n8_l2_bad"
+                bad_sal.write_text(
+                    "module m;\n"
+                    "extern \"C\" { fn salus_test_bad_utf8() -> str; }\n"
+                    "fn main() {\n"
+                    "    #[safety(\"test invalid UTF-8 C string fails closed\")]\n"
+                    "    unsafe { io::println(salus_test_bad_utf8()); }\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                bb = subprocess.run([str(SALUS), "build", "--link-arg", str(c_obj), "-o", str(bad_exe), str(bad_sal)], capture_output=True, text=True, timeout=60)
+                self.assertEqual(bb.returncode, 0, bb.stderr)
+                rb = subprocess.run([str(bad_exe)], capture_output=True, text=True, timeout=15)
+                self.assertNotEqual(rb.returncode, 0, "invalid UTF-8 from extern C must fail closed")
+                self.assertIn("invalid UTF-8", rb.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

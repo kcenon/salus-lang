@@ -231,7 +231,10 @@ void salus_text_cstr_free(char* ptr) {
 }
 
 Text* salus_text_from_cstr(const char* value) {
-    return new Builder(value ? std::string(value) : std::string{});
+    if (!value) return new Builder(std::string{});
+    const std::string_view sv(value);
+    if (!salus::valid_utf8(sv)) return nullptr;
+    return new Builder(std::string(sv));
 }
 
 const char* salus_rt_crypto_blake2b_hex_n(const char* data, std::int64_t len) {

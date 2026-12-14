@@ -29,6 +29,7 @@ extern "C" {
 
 export fn profile_tls13() -> i32 { 0 }
 export fn profile_tls12_min() -> i32 { 1 }
+export fn err_nul() -> i32 { -10 }
 
 export fn backend_name() -> str {
     #[safety("salus_rt_net_backend_name returns static immutable C string")]
@@ -58,7 +59,7 @@ export fn listen(
     tls_profile: i32
 ) -> i32 {
     if has_nul(host) || has_nul(cert_pem) || has_nul(key_pem) || has_nul(client_ca_pem) {
-        return -7;
+        return -10;
     }
     #[safety("salus_rt_tls_listen validates PEM paths, enforces TLS 1.3/1.2 profile, and manages opaque handles")]
     unsafe {
@@ -90,7 +91,7 @@ export fn connect(
     timeout_ms: i32
 ) -> i32 {
     if has_nul(host) || has_nul(ca_pem) || has_nul(client_cert_pem) || has_nul(client_key_pem) {
-        return -7;
+        return -10;
     }
     #[safety("salus_rt_tls_connect verifies peer cert against ca_pem and enforces CL-09 timeout")]
     unsafe {
@@ -100,7 +101,7 @@ export fn connect(
 
 export fn write_str(stream_handle: i32, data: str, timeout_ms: i32) -> i32 {
     if has_nul(data) {
-        return -7;
+        return -10;
     }
     #[safety("salus_rt_tls_write_str validates handle and CL-09 timeout before writing")]
     unsafe {

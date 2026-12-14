@@ -41,7 +41,8 @@
 namespace {
 
 constexpr std::size_t kMaxSlots = 64;
-constexpr int32_t kMaxTimeoutMs = 300000;
+constexpr int32_t kMaxTimeoutMs = SALUS_NET_MAX_TIMEOUT_MS;
+constexpr int32_t kMaxIoBytes = SALUS_NET_MAX_IO_BYTES;
 
 void ensure_sigpipe_ignored() noexcept {
 #if defined(SIGPIPE)
@@ -53,12 +54,64 @@ void ensure_sigpipe_ignored() noexcept {
 #endif
 }
 
-bool has_crlf(const char* s) noexcept {
+bool has_crlf_or_ctl(const char* s, bool forbid_space) noexcept {
     if (!s) return false;
-    for (; *s; ++s) {
-        if (*s == '\r' || *s == '\n') return true;
+    for (const auto* p = reinterpret_cast<const unsigned char*>(s); *p; ++p) {
+        if (*p == '\r' || *p == '\n' || *p < 0x20 || *p == 0x7F) return true;
+        if (forbid_space && (*p == ' ' || *p == '\t')) return true;
     }
     return false;
+}
+
+bool is_valid_utf8_no_nul(const unsigned char* s, std::size_t len) noexcept {
+    std::size_t i = 0;
+    while (i < len) {
+        const unsigned char c = s[i];
+        if (c == 0x00) return false;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return false;
+        const std::size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > len) return false;
+        for (std::size_t k = 1; k < w; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return false;
+        }
+        const unsigned char second = s[i + 1];
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return false;
+        }
+        i += w;
+    }
+    return true;
+}
+
+const char* http_reason_phrase(int32_t code) noexcept {
+    switch (code) {
+        case 200: return "OK";
+        case 201: return "Created";
+        case 202: return "Accepted";
+        case 204: return "No Content";
+        case 301: return "Moved Permanently";
+        case 302: return "Found";
+        case 304: return "Not Modified";
+        case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 403: return "Forbidden";
+        case 404: return "Not Found";
+        case 405: return "Method Not Allowed";
+        case 409: return "Conflict";
+        case 413: return "Payload Too Large";
+        case 422: return "Unprocessable Entity";
+        case 429: return "Too Many Requests";
+        case 500: return "Internal Server Error";
+        case 502: return "Bad Gateway";
+        case 503: return "Service Unavailable";
+        case 504: return "Gateway Timeout";
+        default:  return "Status";
+    }
 }
 
 struct TlsSlot {
@@ -309,7 +362,8 @@ int32_t salus_rt_tls_connect(
     const char* client_key_pem,
     int32_t tls_profile,
     int32_t timeout_ms) {
-    if (!host || !*host || port <= 0 || port > 65535 || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
+    if (!host || !*host || !ca_pem || !*ca_pem || port <= 0 || port > 65535 ||
+        timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
         return SALUS_NET_ERR_INVALID;
     }
     try {
@@ -427,7 +481,7 @@ int32_t salus_rt_tls_write_str(int32_t stream_handle, const char* data, int32_t 
 }
 
 const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms) {
-    if (max_bytes <= 0 || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) return "";
+    if (max_bytes <= 0 || max_bytes > kMaxIoBytes || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) return "";
     auto slot = lookup_tls(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) return "";
     try {
@@ -440,6 +494,10 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
             return "";
         }
         buf.resize(static_cast<std::size_t>(n));
+        if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(buf.data()), buf.size())) {
+            slot->read_buf.clear();
+            return "";
+        }
         static thread_local std::string tls_read_buf;
         tls_read_buf = std::move(buf);
         return tls_read_buf.c_str();
@@ -475,6 +533,11 @@ int32_t salus_rt_http_request(
         !path || !*path || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
         return SALUS_NET_ERR_INVALID;
     }
+    const char* ct = (content_type && *content_type) ? content_type : "application/json";
+    if (has_crlf_or_ctl(method, true) || has_crlf_or_ctl(host, true) ||
+        has_crlf_or_ctl(path, true) || has_crlf_or_ctl(ct, false)) {
+        return SALUS_NET_ERR_INVALID;
+    }
     try {
         kcenon::network::facade::http_facade::client_config cfg{};
         cfg.host = host;
@@ -490,22 +553,24 @@ int32_t salus_rt_http_request(
         req.method = method;
         req.target = path;
         req.set_header("Host", std::string(host) + ":" + std::to_string(port));
+        req.set_header("Content-Type", ct);
         req.set_header("Connection", "close");
-        if (content_type && *content_type) {
-            req.set_header("Content-Type", content_type);
-        }
         if (body && *body) {
             req.set_body(body);
             req.set_header("Content-Length", std::to_string(req.body.size()));
+        } else {
+            req.set_header("Content-Length", "0");
         }
 
         auto res = kcenon::network::facade::http_facade::send_request(cfg, req);
         if (res.is_err()) {
             return SALUS_NET_ERR_CONNECT;
         }
-        return alloc_resp(
-            static_cast<int32_t>(res.value().status_code),
-            std::string(res.value().body.begin(), res.value().body.end()));
+        std::string resp_body(res.value().body.begin(), res.value().body.end());
+        if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(resp_body.data()), resp_body.size())) {
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        return alloc_resp(static_cast<int32_t>(res.value().status_code), std::move(resp_body));
     } catch (...) {
         return SALUS_NET_ERR_IO;
     }
@@ -523,7 +588,12 @@ int32_t salus_rt_https_request(
     const char* client_key_pem,
     int32_t timeout_ms) {
     if (!method || !*method || !host || !*host || port <= 0 || port > 65535 ||
-        !path || !*path || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
+        !path || !*path || !ca_pem || !*ca_pem || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    const char* ct = (content_type && *content_type) ? content_type : "application/json";
+    if (has_crlf_or_ctl(method, true) || has_crlf_or_ctl(host, true) ||
+        has_crlf_or_ctl(path, true) || has_crlf_or_ctl(ct, false)) {
         return SALUS_NET_ERR_INVALID;
     }
     try {
@@ -542,22 +612,24 @@ int32_t salus_rt_https_request(
         req.method = method;
         req.target = path;
         req.set_header("Host", std::string(host) + ":" + std::to_string(port));
+        req.set_header("Content-Type", ct);
         req.set_header("Connection", "close");
-        if (content_type && *content_type) {
-            req.set_header("Content-Type", content_type);
-        }
         if (body && *body) {
             req.set_body(body);
             req.set_header("Content-Length", std::to_string(req.body.size()));
+        } else {
+            req.set_header("Content-Length", "0");
         }
 
         auto res = kcenon::network::facade::http_facade::send_request(cfg, req);
         if (res.is_err()) {
             return SALUS_NET_ERR_TLS_VERIFY;
         }
-        return alloc_resp(
-            static_cast<int32_t>(res.value().status_code),
-            std::string(res.value().body.begin(), res.value().body.end()));
+        std::string resp_body(res.value().body.begin(), res.value().body.end());
+        if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(resp_body.data()), resp_body.size())) {
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        return alloc_resp(static_cast<int32_t>(res.value().status_code), std::move(resp_body));
     } catch (...) {
         return SALUS_NET_ERR_TLS_HANDSHAKE;
     }
@@ -589,20 +661,30 @@ int32_t salus_rt_http_send_response(
     const char* content_type,
     const char* body,
     int32_t timeout_ms) {
-    if (status_code < 100 || status_code > 599 || !content_type || !body ||
-        has_crlf(content_type) ||
-        timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
+    if (status_code < 100 || status_code > 599 || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    const char* ct = (content_type && *content_type) ? content_type : "application/json";
+    if (has_crlf_or_ctl(ct, false)) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    const char* b = body ? body : "";
+    const std::size_t blen = std::strlen(b);
+    const bool bodyless = (status_code >= 100 && status_code <= 199) || status_code == 204 || status_code == 304;
+    if (bodyless && blen > 0) {
         return SALUS_NET_ERR_INVALID;
     }
     ensure_sigpipe_ignored();
     try {
-        const std::size_t blen = std::strlen(body);
-        std::string resp = "HTTP/1.1 " + std::to_string(status_code) + " OK\r\n"
-                           "Content-Type: " + std::string(content_type) + "\r\n"
-                           "Content-Length: " + std::to_string(blen) + "\r\n"
-                           "Connection: close\r\n\r\n" + std::string(body);
-        const int32_t rc = salus_rt_tls_write_str(tls_stream_handle, resp.c_str(), timeout_ms);
-        return (rc >= 0) ? SALUS_NET_OK : rc;
+        const char* reason = http_reason_phrase(status_code);
+        std::string resp = bodyless
+            ? ("HTTP/1.1 " + std::to_string(status_code) + " " + reason + "\r\n"
+               "Connection: close\r\n\r\n")
+            : ("HTTP/1.1 " + std::to_string(status_code) + " " + reason + "\r\n"
+               "Content-Type: " + std::string(ct) + "\r\n"
+               "Content-Length: " + std::to_string(blen) + "\r\n"
+               "Connection: close\r\n\r\n" + std::string(b));
+        return salus_rt_tls_write_str(tls_stream_handle, resp.c_str(), timeout_ms);
     } catch (...) {
         return SALUS_NET_ERR_IO;
     }

@@ -1,4 +1,9 @@
-"""Track O2 tests: H-1, H-2, M-5..M-8, L-2..L-6, L-8..L-9, L-11 across all 3 engines."""
+"""Track O2/O6/O7/O11/O12 pure stdlib tests.
+
+Functional assertions (HL7, math, HTTP framing/hygiene, strings, datetime, codec, FHIR,
+RingBuffer RAII/FIFO, and MLLP) run across all 3 engines (ast, mir, native).
+Large 1 MiB / 50k-op linear-throughput stress checks run on the native AOT engine.
+"""
 from __future__ import annotations
 
 import os
@@ -274,6 +279,72 @@ class Opus55StdlibPureTests(unittest.TestCase):
         self.assert_three_engines(src, expected)
 
 
+    def test_n7_l4_n8_l3_l9_l10_http_hygiene_hl7_custom_msh2_and_ring_buffer(self) -> None:
+        src = (
+            "module demo.n8_pure;\n"
+            "import salus.http;\n"
+            "import salus.hl7;\n"
+            "import salus.collections;\n"
+            "fn main() {\n"
+            "    // N7-L4 across all 3 engines: reject CTL in chunk-ext and bare LF / obs-fold in chunked trailers\n"
+            "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n1;x\\ny\\r\\nA\\r\\n0\\r\\n\\r\\n\").is_err());\n"
+            "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\nX-T: 1\\nX-2: 2\\r\\n\\r\\n\").is_err());\n"
+            "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n X-Fold: 1\\r\\n\\r\\n\").is_err());\n"
+            "    // N8-L3: reject bare CR, NUL, and CTL in HTTP header lines, chunked trailers, and format_response\n"
+            "    let bare_cr_req = \"POST / HTTP/1.1\\r\\nX: a\\rTransfer-Encoding: chunked\\r\\nContent-Length: 4\\r\\n\\r\\nbody\";\n"
+            "    io::println(http::parse_body_framed(bare_cr_req).is_err());\n"
+            "    io::println(text::byte_len(http::parse_header(bare_cr_req, \"X\")));\n"
+            "    io::println(text::byte_len(http::parse_body(bare_cr_req)));\n"
+            "    let nul_hdr_req = \"GET / HTTP/1.1\\r\\nHost: a\\u{0000}b\\r\\n\\r\\n\";\n"
+            "    io::println(http::parse_body_framed(nul_hdr_req).is_err());\n"
+            "    io::println(text::byte_len(http::parse_header(nul_hdr_req, \"Host\")));\n"
+            "    let ctl_hdr_req = \"GET / HTTP/1.1\\r\\nX-Ctl: a\\u{0007}b\\r\\n\\r\\n\";\n"
+            "    io::println(http::parse_body_framed(ctl_hdr_req).is_err());\n"
+            "    let later_fold = \"GET / HTTP/1.1\\r\\nHost: ok\\r\\n obs-fold\\r\\n\\r\\n\";\n"
+            "    io::println(text::byte_len(http::parse_header(later_fold, \"Host\")));\n"
+            "    let bare_cr_tr = \"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\nX-T: a\\rY: b\\r\\n\\r\\n\";\n"
+            "    io::println(http::parse_body_framed(bare_cr_tr).is_err());\n"
+            "    io::println(text::byte_len(http::format_response(200, \"OK\\u{0000}X\", \"text/plain\", \"hi\")));\n"
+            "    io::println(text::byte_len(http::format_response(200, \"OK\\u{0007}\", \"text/plain\", \"hi\")));\n"
+            "    io::println(text::byte_len(http::format_response(200, \"OK\", \"text/plain\\u{0000}\", \"hi\")));\n"
+            "    // N8-L9: fail closed in hl7::build_ack_at when custom MSH-2 message has ^ or custom sep in routing fields\n"
+            "    match hl7::parse(\"MSH|!~\\\\&|LAB^X|HOSP|RIS|PACS|20261214120000||ORU!R01|CTRL1|P|2.5\\r\") {\n"
+            "        Ok(m1) => io::println(hl7::build_ack_at(&m1, \"AA\", \"ok\", \"RIS\", \"PACS\", \"20261214120000\").is_err()),\n"
+            "        Err(_) => io::println(false),\n"
+            "    }\n"
+            "    match hl7::parse(\"MSH|!~\\\\&|LAB!1|HOSP|RIS|PACS|20261214120000||ORU!R01|CTRL2|P|2.5\\r\") {\n"
+            "        Ok(m2) => io::println(hl7::build_ack_at(&m2, \"AA\", \"ok\", \"RIS\", \"PACS\", \"20261214120000\").is_err()),\n"
+            "        Err(_) => io::println(false),\n"
+            "    }\n"
+            "    match hl7::parse(\"MSH|!~\\\\&|LAB|HOSP|RIS|PACS|20261214120000||ORU!R01|CTRL3|P|2.5\\r\") {\n"
+            "        Ok(m3) => io::println(hl7::build_ack_at(&m3, \"AA\", \"ok\", \"RIS\", \"PACS\", \"20261214120000\").is_ok()),\n"
+            "        Err(_) => io::println(false),\n"
+            "    }\n"
+            "    // N8-L10: two-stack RingBuffer FIFO & zero-capacity edge cases across all 3 engines\n"
+            "    var rb0 = collections::ring_buffer_new::<i32>(0);\n"
+            "    rb0.push_overwrite(99);\n"
+            "    io::println(rb0.is_empty());\n"
+            "    var rb = collections::ring_buffer_new::<i32>(3);\n"
+            "    let _ = rb.try_push(10);\n"
+            "    let _ = rb.try_push(20);\n"
+            "    io::println(rb.pop_front().unwrap_or(-1));\n"
+            "    let _ = rb.try_push(30);\n"
+            "    let _ = rb.try_push(40);\n"
+            "    rb.push_overwrite(50);\n"
+            "    io::println(rb.pop_front().unwrap_or(-1));\n"
+            "    io::println(rb.pop_front().unwrap_or(-1));\n"
+            "    io::println(rb.pop_front().unwrap_or(-1));\n"
+            "    io::println(rb.pop_front().is_none());\n"
+            "}\n"
+        )
+        expected = (
+            "true\ntrue\ntrue\n"
+            "true\n0\n0\ntrue\n0\ntrue\n0\ntrue\n0\n0\n0\n"
+            "true\ntrue\ntrue\n"
+            "true\n10\n30\n40\n50\ntrue\n"
+        )
+        self.assert_three_engines(src, expected)
+
     def test_n5_l2_l4_linear_string_codec_1mib_and_mllp_concat(self) -> None:
         # N5-L4: concatenated MLLP frames with embedded 0x0B/0x1C must be rejected across all 3 engines
         mllp_src = (
@@ -286,7 +357,7 @@ class Opus55StdlibPureTests(unittest.TestCase):
         )
         self.assert_three_engines(mllp_src, "true\n")
 
-        # N5-L2, N6-M1, N7-M1, N7-L4, N7-L5, N7-L6: adversarial throughput & strict chunked framing
+        # Native-only linear-throughput stress suite (1 MiB strings/codec/HTTP/HL7/path/FHIR/RingBuffer)
         with tempfile.TemporaryDirectory() as td:
             perf_src = Path(td) / "perf_1mib.sal"
             perf_src.write_text(
@@ -297,11 +368,8 @@ class Opus55StdlibPureTests(unittest.TestCase):
                 "import salus.hl7;\n"
                 "import salus.path;\n"
                 "import salus.fhir;\n"
+                "import salus.collections;\n"
                 "fn main() {\n"
-                "    // N7-L4: reject CTL in chunk-ext and bare LF / obs-fold in chunked trailers\n"
-                "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n1;x\\ny\\r\\nA\\r\\n0\\r\\n\\r\\n\").is_err());\n"
-                "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\nX-T: 1\\nX-2: 2\\r\\n\\r\\n\").is_err());\n"
-                "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n X-Fold: 1\\r\\n\\r\\n\").is_err());\n"
                 "    // 100k-part strings::join (~1 MB) + to_upper & to_lower\n"
                 "    var parts: Vec<str> = Vec::<str>::new();\n"
                 "    var i: i32 = 0;\n"
@@ -357,6 +425,14 @@ class Opus55StdlibPureTests(unittest.TestCase):
                 "    var bi: i32 = 0;\n"
                 "    while bi < 2000 { bents.push(\"{\\\"resourceType\\\":\\\"Patient\\\"}\"); bi += 1; }\n"
                 "    io::println(fhir::build_bundle_json(\"collection\", &bents).is_ok());\n"
+                "    // N8-L10: amortized O(1) RingBuffer (cap=4096, 50k push_overwrite + full drain)\n"
+                "    var rbig = collections::ring_buffer_new::<i32>(4096);\n"
+                "    var ri: i32 = 0;\n"
+                "    while ri < 50000 { rbig.push_overwrite(ri); ri += 1; }\n"
+                "    io::println(rbig.pop_front().unwrap_or(-1));\n"
+                "    var drained: i32 = 1;\n"
+                "    while rbig.pop_front().is_some() { drained += 1; }\n"
+                "    io::println(drained);\n"
                 "}\n",
                 encoding="utf-8",
             )
@@ -369,7 +445,7 @@ class Opus55StdlibPureTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(
                 res.stdout,
-                "true\ntrue\ntrue\n1000000\n1000000\n699052\n1048576\nok\ntrue\n65536\ntrue\n65536\n9999\ntrue\n",
+                "1000000\n1000000\n699052\n1048576\nok\ntrue\n65536\ntrue\n65536\n9999\ntrue\n45904\n4096\n",
             )
             self.assertLess(elapsed, 10.0, f"adversarial throughput exceeded 10s: {elapsed:.2f}s")
 

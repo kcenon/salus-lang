@@ -16,8 +16,8 @@ fn contains_hl7_strict_sep(s: str) -> bool {
     var i: i32 = 0;
     while i < n {
         let b = text::byte_at(s, i);
-        // Reject CR (13), LF (10), NUL (0), and all HL7 delimiters: | (124), ^ (94), ~ (126), \ (92), & (38)
-        if b == 0 || b == 10 || b == 13 || b == 124 || b == 94 || b == 126 || b == 92 || b == 38 {
+        // Reject all CTL/DEL bytes and all standard HL7 delimiters: | (124), ^ (94), ~ (126), \ (92), & (38)
+        if b < 32 || b == 127 || b == 124 || b == 94 || b == 126 || b == 92 || b == 38 {
             return true;
         }
         i += 1;
@@ -26,18 +26,23 @@ fn contains_hl7_strict_sep(s: str) -> bool {
 }
 
 /// Validates HL7 HD (Hierarchic Designator) fields such as MSH-3/4/5/6 where `^` and `&` are valid
-/// component/subcomponent separators (e.g. `LAB^1.2.3^ISO`), while rejecting CR/LF/NUL/`|`/`~`/`\`.
+/// component/subcomponent separators under standard MSH-2 (`^~\&`), while rejecting CTL/DEL/`|`/`~`/`\`.
 fn contains_hl7_hd_forbidden(s: str) -> bool {
     let n = text::byte_len(s);
     var i: i32 = 0;
     while i < n {
         let b = text::byte_at(s, i);
-        if b == 0 || b == 10 || b == 13 || b == 124 || b == 126 || b == 92 {
+        if b < 32 || b == 127 || b == 124 || b == 126 || b == 92 {
             return true;
         }
         i += 1;
     }
     return false;
+}
+
+fn contains_custom_msh2_sep(s: str, msg: &Hl7Message) -> bool {
+    text::contains(s, msg.comp_sep) || text::contains(s, msg.rep_sep) ||
+    text::contains(s, msg.esc_char) || text::contains(s, msg.subcomp_sep)
 }
 
 fn hl7_days_in_month(yr: i32, mo: i32) -> i32 {
@@ -406,8 +411,19 @@ export fn build_ack_at(
     let ctrl_id = msg.control_id();
     let ver = msg.version();
     let effective_ver = if strings::is_empty(ver) { "2.5.1" } else { ver };
+    // Under non-default MSH-2 encoding, fail closed if echoed fields contain either standard
+    // ACK delimiters (^ ~ \ &) or custom inbound delimiters so literal data is never reinterpreted.
+    let default_msh2 = msg.comp_sep == "^" && msg.rep_sep == "~" &&
+                       msg.esc_char == "\\" && msg.subcomp_sep == "&";
+    let bad_inbound_fields = if default_msh2 {
+        contains_hl7_hd_forbidden(recv_app) || contains_hl7_hd_forbidden(recv_fac)
+    } else {
+        contains_hl7_strict_sep(recv_app) || contains_hl7_strict_sep(recv_fac) ||
+        contains_custom_msh2_sep(recv_app, msg) || contains_custom_msh2_sep(recv_fac, msg) ||
+        contains_custom_msh2_sep(ctrl_id, msg) || contains_custom_msh2_sep(effective_ver, msg)
+    };
     if contains_hl7_hd_forbidden(sending_app) || contains_hl7_hd_forbidden(sending_fac) ||
-       contains_hl7_hd_forbidden(recv_app) || contains_hl7_hd_forbidden(recv_fac) ||
+       bad_inbound_fields ||
        contains_hl7_strict_sep(ctrl_id) || contains_hl7_strict_sep(effective_ver) {
         return Err(Hl7Error {
             code: "E_HL7_INJECTION",

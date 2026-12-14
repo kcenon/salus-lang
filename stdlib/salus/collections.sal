@@ -1,14 +1,17 @@
 module salus.collections;
 
 /// Bounded FIFO buffer with explicit capacity for deterministic workloads.
+/// Backed by a two-stack queue (`front` + `back`): `try_push` is strict O(1),
+/// and `pop_front`/`push_overwrite` are amortized O(1) (O(N) to push/drain N items;
+/// worst-case single transfer when `front` empties is O(cap)).
 /// Evicted elements on `push_overwrite` are dropped immediately (no delayed RAII/PHI retention).
 export struct RingBuffer<T> {
-    items: Vec<T>;
-    head: i32;
+    front: Vec<T>;
+    back: Vec<T>;
     cap: i32;
 
     export fn len(&self) -> i32 {
-        self.items.len()
+        self.front.len() + self.back.len()
     }
 
     export fn capacity(&self) -> i32 {
@@ -16,51 +19,64 @@ export struct RingBuffer<T> {
     }
 
     export fn is_empty(&self) -> bool {
-        self.items.len() == 0
+        self.front.is_empty() && self.back.is_empty()
     }
 
     export fn is_full(&self) -> bool {
-        self.items.len() >= self.cap
+        self.front.len() + self.back.len() >= self.cap
     }
 
-    /// Pushes `value` if below capacity. Returns `false` if full.
+    /// Pushes `value` if below capacity (strict O(1)). Returns `false` if full.
     export fn try_push(&mut self, value: T) -> bool {
-        if self.items.len() >= self.cap {
+        if self.front.len() + self.back.len() >= self.cap {
             return false;
         }
-        self.items.push(value);
+        self.back.push(value);
         return true;
     }
 
-    /// Pushes `value`, immediately evicting and dropping the oldest element when at capacity.
+    /// Removes and returns the oldest element, or `None` if empty (amortized O(1)).
+    export fn pop_front(&mut self) -> T? {
+        if self.front.is_empty() {
+            while !self.back.is_empty() {
+                match self.back.pop() {
+                    Some(v) => self.front.push(v),
+                    None => {},
+                }
+            }
+        }
+        return self.front.pop();
+    }
+
+    /// Pushes `value`, immediately evicting and dropping the oldest element when at capacity (amortized O(1)).
     export fn push_overwrite(&mut self, value: T) {
         if self.cap <= 0 {
             return;
         }
-        if self.items.len() >= self.cap {
-            let _ = self.items.remove(0);
+        if self.front.len() + self.back.len() >= self.cap {
+            if self.front.is_empty() {
+                while !self.back.is_empty() {
+                    match self.back.pop() {
+                        Some(v) => self.front.push(v),
+                        None => {},
+                    }
+                }
+            }
+            let _ = self.front.pop();
         }
-        self.items.push(value);
-    }
-
-    /// Removes and returns the oldest element, or `None` if empty.
-    export fn pop_front(&mut self) -> T? {
-        if self.items.len() == 0 {
-            return None;
-        }
-        return Some(self.items.remove(0));
+        self.back.push(value);
     }
 
     /// Clears all buffered elements.
     export fn clear(&mut self) {
-        self.items.clear();
-        self.head = 0;
+        self.front.clear();
+        self.back.clear();
     }
 }
 
 export fn ring_buffer_new<T>(cap: i32) -> RingBuffer<T> {
     let safe_cap: i32 = if cap < 0 { 0 } else { cap };
-    RingBuffer::<T> { items: Vec::<T>::new(), head: 0, cap: safe_cap }
+    RingBuffer::<T> { front: Vec::<T>::new(), back: Vec::<T>::new(), cap: safe_cap }
 }
 
 /// Associative map keyed by `str` with deterministic insertion order.
