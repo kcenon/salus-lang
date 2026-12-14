@@ -244,6 +244,8 @@ export fn main() -> i32 {
             self.skipTest(f"salus binary not built at {SALUS}")
         if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1":
             self.skipTest("SALUS_TEST_KCENON_LIVE != 1")
+        if os.environ.get("SALUS_TEST_KCENON_SKIP_NETWORK", "").strip() == "1":
+            self.skipTest("SALUS_TEST_KCENON_SKIP_NETWORK == 1")
 
         spec = importlib.util.spec_from_file_location(
             "salus_tls_test_helpers",
