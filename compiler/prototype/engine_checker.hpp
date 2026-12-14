@@ -1600,6 +1600,7 @@ private:
     const Function* module_callee(const Expr& e, const std::string& path, const StructInfo* owner) const;
 
     void require_imported_signature(const Function& fn, Position pos, const std::string& path) const {
+        if (fn.type_parameter) return;
         const Signature& sig = analysis_.signatures.at(&fn);
         require_visible(sig.result, pos, "the result of `" + path + "`");
         for (std::size_t i = 0; i < sig.params.size(); ++i)

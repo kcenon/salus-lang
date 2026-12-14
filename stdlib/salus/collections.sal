@@ -1,0 +1,419 @@
+module salus.collections;
+
+/// Bounded FIFO circular buffer with explicit capacity for deterministic workloads.
+export struct RingBuffer<T> {
+    items: Vec<T>;
+    cap: i32;
+
+    export fn len(&self) -> i32 {
+        self.items.len()
+    }
+
+    export fn capacity(&self) -> i32 {
+        self.cap
+    }
+
+    export fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    export fn is_full(&self) -> bool {
+        self.items.len() >= self.cap
+    }
+
+    /// Pushes `value` if below capacity. Returns `false` if full.
+    export fn try_push(&mut self, value: T) -> bool {
+        if self.items.len() >= self.cap {
+            return false;
+        }
+        self.items.push(value);
+        return true;
+    }
+
+    /// Pushes `value`, evicting the oldest element when at capacity.
+    export fn push_overwrite(&mut self, value: T) {
+        if self.cap <= 0 {
+            return;
+        }
+        if self.items.len() >= self.cap {
+            let _ = self.items.remove(0);
+        }
+        self.items.push(value);
+    }
+
+    /// Removes and returns the oldest element, or `None` if empty.
+    export fn pop_front(&mut self) -> T? {
+        if self.items.is_empty() {
+            return None;
+        }
+        return Some(self.items.remove(0));
+    }
+
+    /// Clears all buffered elements.
+    export fn clear(&mut self) {
+        self.items.clear();
+    }
+}
+
+export fn ring_buffer_new<T>(cap: i32) -> RingBuffer<T> {
+    let safe_cap: i32 = if cap < 0 { 0 } else { cap };
+    RingBuffer::<T> { items: Vec::<T>::new(), cap: safe_cap }
+}
+
+/// Associative map keyed by `str` with deterministic insertion order.
+export struct StringMap<V> {
+    keys: Vec<str>;
+    values: Vec<V>;
+
+    export fn len(&self) -> i32 {
+        self.keys.len()
+    }
+
+    export fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    export fn contains(&self, key: str) -> bool {
+        var i: i32 = 0;
+        let n = self.keys.len();
+        while i < n {
+            if self.keys[i] == key {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+
+    export fn get(&self, key: str) -> V? {
+        var i: i32 = 0;
+        let n = self.keys.len();
+        while i < n {
+            if self.keys[i] == key {
+                return Some(self.values[i]);
+            }
+            i += 1;
+        }
+        return None;
+    }
+
+    /// Inserts or updates `key`. Returns `true` if a new entry was inserted, `false` if updated.
+    export fn insert(&mut self, key: str, value: V) -> bool {
+        var i: i32 = 0;
+        let n = self.keys.len();
+        while i < n {
+            if self.keys[i] == key {
+                self.values[i] = value;
+                return false;
+            }
+            i += 1;
+        }
+        self.keys.push(key);
+        self.values.push(value);
+        return true;
+    }
+
+    /// Removes `key` and returns its previous value, or `None` if absent.
+    export fn remove(&mut self, key: str) -> V? {
+        var i: i32 = 0;
+        let n = self.keys.len();
+        while i < n {
+            if self.keys[i] == key {
+                let _ = self.keys.remove(i);
+                return Some(self.values.remove(i));
+            }
+            i += 1;
+        }
+        return None;
+    }
+
+    export fn clear(&mut self) {
+        self.keys.clear();
+        self.values.clear();
+    }
+}
+
+export fn string_map_new<V>() -> StringMap<V> {
+    StringMap::<V> { keys: Vec::<str>::new(), values: Vec::<V>::new() }
+}
+
+/// Associative map keyed by `i32` with deterministic insertion order.
+export struct IntMap<V> {
+    keys: Vec<i32>;
+    values: Vec<V>;
+
+    export fn len(&self) -> i32 {
+        self.keys.len()
+    }
+
+    export fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    export fn contains(&self, key: i32) -> bool {
+        var i: i32 = 0;
+        let n = self.keys.len();
+        while i < n {
+            if self.keys[i] == key {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+
+    export fn get(&self, key: i32) -> V? {
+        var i: i32 = 0;
+        let n = self.keys.len();
+        while i < n {
+            if self.keys[i] == key {
+                return Some(self.values[i]);
+            }
+            i += 1;
+        }
+        return None;
+    }
+
+    export fn insert(&mut self, key: i32, value: V) -> bool {
+        var i: i32 = 0;
+        let n = self.keys.len();
+        while i < n {
+            if self.keys[i] == key {
+                self.values[i] = value;
+                return false;
+            }
+            i += 1;
+        }
+        self.keys.push(key);
+        self.values.push(value);
+        return true;
+    }
+
+    export fn remove(&mut self, key: i32) -> V? {
+        var i: i32 = 0;
+        let n = self.keys.len();
+        while i < n {
+            if self.keys[i] == key {
+                let _ = self.keys.remove(i);
+                return Some(self.values.remove(i));
+            }
+            i += 1;
+        }
+        return None;
+    }
+
+    export fn clear(&mut self) {
+        self.keys.clear();
+        self.values.clear();
+    }
+}
+
+export fn int_map_new<V>() -> IntMap<V> {
+    IntMap::<V> { keys: Vec::<i32>::new(), values: Vec::<V>::new() }
+}
+
+/// String set preserving deterministic insertion order.
+export struct StrSet {
+    items: Vec<str>;
+
+    export fn len(&self) -> i32 {
+        self.items.len()
+    }
+
+    export fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    export fn contains(&self, value: str) -> bool {
+        var i: i32 = 0;
+        let n = self.items.len();
+        while i < n {
+            if self.items[i] == value {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+
+    export fn insert(&mut self, value: str) -> bool {
+        if self.contains(value) {
+            return false;
+        }
+        self.items.push(value);
+        return true;
+    }
+
+    export fn remove(&mut self, value: str) -> bool {
+        var i: i32 = 0;
+        let n = self.items.len();
+        while i < n {
+            if self.items[i] == value {
+                let _ = self.items.remove(i);
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+
+    export fn clear(&mut self) {
+        self.items.clear();
+    }
+}
+
+export fn str_set_new() -> StrSet {
+    StrSet { items: Vec::<str>::new() }
+}
+
+/// Integer (`i32`) set preserving deterministic insertion order.
+export struct IntSet {
+    items: Vec<i32>;
+
+    export fn len(&self) -> i32 {
+        self.items.len()
+    }
+
+    export fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    export fn contains(&self, value: i32) -> bool {
+        var i: i32 = 0;
+        let n = self.items.len();
+        while i < n {
+            if self.items[i] == value {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+
+    export fn insert(&mut self, value: i32) -> bool {
+        if self.contains(value) {
+            return false;
+        }
+        self.items.push(value);
+        return true;
+    }
+
+    export fn remove(&mut self, value: i32) -> bool {
+        var i: i32 = 0;
+        let n = self.items.len();
+        while i < n {
+            if self.items[i] == value {
+                let _ = self.items.remove(i);
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+
+    export fn clear(&mut self) {
+        self.items.clear();
+    }
+}
+
+export fn int_set_new() -> IntSet {
+    IntSet { items: Vec::<i32>::new() }
+}
+
+/// Stable, iterative insertion sort for `Vec<i32>` (no recursion, Class B/C friendly).
+export fn sort_i32(v: &mut Vec<i32>) {
+    let n = v.len();
+    var i: i32 = 1;
+    while i < n {
+        let key = v[i];
+        var j: i32 = i - 1;
+        while j >= 0 && v[j] > key {
+            v[j + 1] = v[j];
+            j -= 1;
+        }
+        v[j + 1] = key;
+        i += 1;
+    }
+}
+
+/// Stable, iterative insertion sort for `Vec<i64>`.
+export fn sort_i64(v: &mut Vec<i64>) {
+    let n = v.len();
+    var i: i32 = 1;
+    while i < n {
+        let key = v[i];
+        var j: i32 = i - 1;
+        while j >= 0 && v[j] > key {
+            v[j + 1] = v[j];
+            j -= 1;
+        }
+        v[j + 1] = key;
+        i += 1;
+    }
+}
+
+/// Stable, iterative insertion sort for `Vec<f64>`.
+export fn sort_f64(v: &mut Vec<f64>) {
+    let n = v.len();
+    var i: i32 = 1;
+    while i < n {
+        let key = v[i];
+        var j: i32 = i - 1;
+        while j >= 0 && v[j] > key {
+            v[j + 1] = v[j];
+            j -= 1;
+        }
+        v[j + 1] = key;
+        i += 1;
+    }
+}
+
+export fn is_sorted_i32(v: &Vec<i32>) -> bool {
+    let n = v.len();
+    var i: i32 = 1;
+    while i < n {
+        if v[i - 1] > v[i] {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Binary search on a sorted `Vec<i32>`. Returns the index if found, or `None`.
+export fn binary_search_i32(v: &Vec<i32>, target: i32) -> i32? {
+    var lo: i32 = 0;
+    var hi: i32 = v.len() - 1;
+    while lo <= hi {
+        let mid: i32 = lo + (hi - lo) / 2;
+        let cur = v[mid];
+        if cur == target {
+            return Some(mid);
+        }
+        if cur < target {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return None;
+}
+
+/// Binary search on a sorted `Vec<i64>`. Returns the index if found, or `None`.
+export fn binary_search_i64(v: &Vec<i64>, target: i64) -> i32? {
+    var lo: i32 = 0;
+    var hi: i32 = v.len() - 1;
+    while lo <= hi {
+        let mid: i32 = lo + (hi - lo) / 2;
+        let cur = v[mid];
+        if cur == target {
+            return Some(mid);
+        }
+        if cur < target {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return None;
+}
