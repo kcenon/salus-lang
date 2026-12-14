@@ -122,7 +122,21 @@ struct StructInfo : FieldLayout {
     bool arc = false; // 감춘 fields[0]은 공유 상자의 페이로드다.
     const ClosureInfo* owned_future = nullptr;
     std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
-    std::optional<Type> type_argument; // 사용자 제네릭 구조체의 구체 타입 인자다.
+    std::optional<Type> type_argument; // 사용자 제네릭 구조체의 첫 번째 구체 타입 인자다.
+    std::vector<Type> extra_type_arguments{};
+    const Function* specialized_destructor = nullptr; // 제네릭 구조체 인스턴스의 특수화된 소멸자다.
+
+    const Function* effective_destructor() const {
+        if (specialized_destructor) return specialized_destructor;
+        return decl && decl->destructor ? &*decl->destructor : nullptr;
+    }
+
+    std::vector<Type> all_type_arguments() const {
+        std::vector<Type> out;
+        if (type_argument) out.push_back(*type_argument);
+        out.insert(out.end(), extra_type_arguments.begin(), extra_type_arguments.end());
+        return out;
+    }
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
@@ -187,7 +201,10 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
                     AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove, VecRetain, ArcClone,
-                    FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal };
+                    FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal, PhiMap,
+                    OptionMap, OptionIsSome, OptionIsNone, OptionUnwrapOr, OptionAndThen,
+                    ResultMap, ResultIsOk, ResultIsErr, ResultUnwrapOr, ResultAndThen, ResultMapErr,
+                    VecMap, VecFilter, VecIsEmpty, VecPop, VecClear, VecFold, VecAny, VecAll };
 
 struct ExprInfo {
     Type type;
@@ -290,11 +307,20 @@ struct GenericEnumHash {
 struct MethodTypeBinding {
     std::string parameter;
     Type argument;
+    std::vector<std::pair<std::string, Type>> extra{};
+
+    const Type* find(std::string_view name) const {
+        if (name == parameter) return &argument;
+        for (const auto& [k, v] : extra) {
+            if (k == name) return &v;
+        }
+        return nullptr;
+    }
 };
 
 struct MethodInstance {
     const Function* origin;
-    GenericEnumKey key;
+    std::vector<GenericEnumKey> key;
     MethodTypeBinding binding;
     Function body;
     bool checking = true;
@@ -311,7 +337,7 @@ struct Analysis {
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> explicit_results;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> options;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> arcs;
-    std::unordered_map<const Structure*, std::unordered_map<GenericEnumKey, StructInfo, GenericEnumHash>>
+    std::unordered_map<const Structure*, std::unordered_map<std::vector<GenericEnumKey>, StructInfo, TupleHash>>
         structure_instances;
     std::unordered_map<std::vector<GenericEnumKey>, SyntheticStructure, TupleHash> tuples;
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;
@@ -377,6 +403,7 @@ struct BindingType : Type {
     bool borrowed_copy = false;
     bool borrowed_pattern = false; // 대여한 대상의 패턴이 묶은 바인딩이다(타입과 무관하다).
     bool borrowed_string = false;  // 그 바인딩이 빌린 String 페이로드다. 진단에 원래 타입을 적는다.
+    bool param_borrow = false;     // 함수의 대여 매개변수(또는 그로부터 파생된 참조)다.
     const Statement* checked_use = nullptr; // 읽어야 하는 지역 선언이다.
     std::optional<std::int32_t> constant_i32{};
     std::optional<std::uint64_t> constant_unsigned{};

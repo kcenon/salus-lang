@@ -166,6 +166,8 @@ fn hex_val(b: i32) -> i32 {
     return -1;
 }
 
+/// Lenient hex decoder (stops at first invalid character or odd trailing nibble).
+/// Prefer `hex_decode_bytes_strict` when strict input validation is required.
 export fn hex_decode_bytes(hex: str) -> Vec<i32> {
     var out = Vec::<i32>::new();
     let n: i32 = text::byte_len(hex);
@@ -181,6 +183,26 @@ export fn hex_decode_bytes(hex: str) -> Vec<i32> {
     return out;
 }
 
+/// Strict hex decoder: returns `None` on odd-length input or any non-hex character.
+export fn hex_decode_bytes_strict(hex: str) -> Vec<i32>? {
+    let n: i32 = text::byte_len(hex);
+    if n % 2 != 0 {
+        return None;
+    }
+    var out = Vec::<i32>::new();
+    var i: i32 = 0;
+    while i < n {
+        let hi: i32 = hex_val(text::byte_at(hex, i));
+        let lo: i32 = hex_val(text::byte_at(hex, i + 1));
+        if hi < 0 || lo < 0 {
+            return None;
+        }
+        out.push((hi << 4) | lo);
+        i += 2;
+    }
+    return Some(out);
+}
+
 fn b64_val(b: i32) -> i32 {
     if b >= 65 && b <= 90 { return b - 65; }
     if b >= 97 && b <= 122 { return b - 97 + 26; }
@@ -190,6 +212,8 @@ fn b64_val(b: i32) -> i32 {
     return -1;
 }
 
+/// Lenient Base64 decoder (processes complete 4-char blocks and stops at invalid characters).
+/// Prefer `base64_decode_bytes_strict` when strict RFC 4648 length/padding validation is required.
 export fn base64_decode_bytes(b64: str) -> Vec<i32> {
     var out = Vec::<i32>::new();
     let n: i32 = text::byte_len(b64);
@@ -214,4 +238,37 @@ export fn base64_decode_bytes(b64: str) -> Vec<i32> {
         i += 4;
     }
     return out;
+}
+
+/// Strict Base64 decoder: returns `None` if length is not a multiple of 4, if padding appears
+/// outside the final block, or if any character is invalid.
+export fn base64_decode_bytes_strict(b64: str) -> Vec<i32>? {
+    let n: i32 = text::byte_len(b64);
+    if n % 4 != 0 {
+        return None;
+    }
+    var out = Vec::<i32>::new();
+    var i: i32 = 0;
+    while i < n {
+        let c0: i32 = text::byte_at(b64, i);
+        let c1: i32 = text::byte_at(b64, i + 1);
+        let c2: i32 = text::byte_at(b64, i + 2);
+        let c3: i32 = text::byte_at(b64, i + 3);
+        let v0: i32 = b64_val(c0);
+        let v1: i32 = b64_val(c1);
+        if v0 < 0 || v1 < 0 { return None; }
+        let has2: bool = c2 != 61;
+        let has3: bool = c3 != 61;
+        if !has2 && has3 { return None; }
+        if (!has2 || !has3) && i + 4 < n { return None; }
+        let v2: i32 = if has2 { b64_val(c2) } else { 0 };
+        let v3: i32 = if has3 { b64_val(c3) } else { 0 };
+        if v2 < 0 || v3 < 0 { return None; }
+        let triple: i32 = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+        out.push((triple >> 16) & 255);
+        if has2 { out.push((triple >> 8) & 255); }
+        if has3 { out.push(triple & 255); }
+        i += 4;
+    }
+    return Some(out);
 }

@@ -103,6 +103,16 @@ The current prototype's [`mir::Op`](../../compiler/prototype/mir.hpp) was cross-
 | `VecRetainKeep` | None | — | Moves a kept element ahead of the gap in `retain`. Order preservation is checked by `test_vector_retain_borrows_each_element_and_keeps_encounter_order`. |
 | `VecRetainReject` | None | — | Extracts ownership of a discarded element and hands it to the drop path. Unwinding remaining elements when the predicate panics is checked by `test_vector_retain_panic_preserves_the_remaining_elements_for_unwind`. |
 | `VecRetainFinish` | None | — | Closes any remaining gap when `retain` ends. `VecLen`, `VecPush`, and `VecRemove` also perform this cleanup first. Outside the registered set. |
+| `VecSet` | None | — | Bounds-checked indexed vector element update. Outside the registered set; verified in separate three-engine regressions. |
+| `ExternCall` | None | — | Native `extern "C"` FFI call inside an audited `#[safety("...")] unsafe` block. Outside the registered set; verified by `test_native_extern_c.py`, `test_rt_*_abi.py`, and `test_kcenon_live_link.py`. |
+| `TextTrim` | None | — | Extended `text::trim` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
+| `TextStartsWith` | None | — | Extended `text::starts_with` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
+| `TextEndsWith` | None | — | Extended `text::ends_with` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
+| `TextContains` | None | — | Extended `text::contains` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
+| `TextIndexOf` | None | — | Extended `text::index_of` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
+| `TextByteAt` | None | — | Extended `text::byte_at` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
+| `TextSlice` | None | — | Extended `text::slice` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
+| `TextReplace` | None | — | Extended `text::replace` helper. Outside the registered set; verified in `test_ergonomics_text_dx.py` and `test_diagnostics_catalog.py`. |
 
 ## Panic Kinds and Guard Variants
 

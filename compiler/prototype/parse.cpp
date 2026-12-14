@@ -259,7 +259,32 @@ private:
         if (items_) items_->push_back({kind, begin, last_item_token_end_, std::nullopt});
     }
 
+    void parse_module_attribute(Program& program) {
+        const Position attr_pos = cur_.pos;
+        advance(); // '#!['
+        if (!is_word("safety_class")) {
+            syntax_error(cur_.pos, "unknown module attribute; supported: #![safety_class(A|B|C)]");
+        }
+        advance();
+        expect_punct("(", "after safety_class");
+        if (!is_word("A") && !is_word("B") && !is_word("C")) {
+            syntax_error(cur_.pos, "safety_class must be A, B, or C");
+        }
+        const char cls = cur_.text[0];
+        advance();
+        expect_punct(")", "after safety_class level");
+        expect_punct("]", "to close module attribute");
+        if (program.safety_class) {
+            syntax_error(attr_pos, "duplicate #![safety_class(...)] attribute");
+        }
+        program.safety_class = cls;
+        program.safety_class_pos = attr_pos;
+    }
+
     void parse_module(Program& program) {
+        while (is_punct("#![")) {
+            parse_module_attribute(program);
+        }
         if (!is_word("module")) {
             syntax_error(cur_.pos, "a Salus source file must begin with 'module <name>;', "
                                    "e.g. module clinic.dosing;");
@@ -363,9 +388,13 @@ private:
             if (fn.is_test) syntax_error(pos, "duplicate #[test]");
             fn.is_test = true;
             advance();
+        } else if (is_word("init")) {
+            if (fn.is_init) syntax_error(pos, "duplicate #[init]");
+            fn.is_init = true;
+            advance();
         } else {
             if (!is_word("req") && !is_word("risk_control") && !is_word("verifies"))
-                unexpected("a function attribute: test, req, risk_control or verifies");
+                unexpected("a function attribute: test, init, req, risk_control or verifies");
             const std::string kind = cur_.text;
             advance();
             expect_punct("(", "after the trace attribute");
@@ -591,7 +620,14 @@ private:
         decl.exported = exported;
         expect_punct("{", "to open the concept body");
         while (!is_punct("}") && cur_.kind != Tok::End) {
-            if (!is_word("fn")) unexpected("'fn' to declare a concept method");
+            if (is_word("type")) {
+                advance();
+                FieldName assoc{cur_.pos, expect_name("an associated type name")};
+                expect_punct(";", "after the associated type declaration");
+                decl.associated_types.push_back(std::move(assoc));
+                continue;
+            }
+            if (!is_word("fn")) unexpected("'fn' or 'type' in concept body");
             advance();
             ConceptMethod method;
             method.pos = cur_.pos;
@@ -647,18 +683,63 @@ private:
         advance(); // impl
         ImplDecl decl;
         decl.pos = start;
+        std::vector<FieldName> impl_type_params;
+        if (is_punct("<")) {
+            advance();
+            impl_type_params.push_back(FieldName{cur_.pos, expect_name("an impl type parameter")});
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                const Position next_pos = cur_.pos;
+                FieldName extra{next_pos, expect_name("an impl type parameter")};
+                if (std::ranges::any_of(impl_type_params,
+                                        [&](const FieldName& p) { return p.name == extra.name; })) {
+                    syntax_error(next_pos, "duplicate impl type parameter '" + extra.name + "'");
+                }
+                impl_type_params.push_back(std::move(extra));
+            }
+            expect_close_angle("to close impl type parameters");
+        }
         decl.concept_pos = cur_.pos;
         decl.concept_name = expect_name("a concept name");
         if (!is_word("for")) unexpected("'for' after the concept name in impl");
         advance();
         decl.target_pos = cur_.pos;
         decl.target_type = expect_name("a target type name");
+        if (is_punct("<")) {
+            advance();
+            (void)expect_name("a target type parameter");
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                (void)expect_name("a target type parameter");
+            }
+            expect_close_angle("to close target type arguments in impl");
+        }
         expect_punct("{", "to open the impl body");
+        const std::size_t methods_start = methods.size();
         while (!is_punct("}") && cur_.kind != Tok::End) {
+            if (is_word("type")) {
+                advance();
+                FieldName assoc{cur_.pos, expect_name("an associated type name")};
+                expect_punct("=", "to bind the associated type");
+                TypeRef target = parse_type();
+                expect_punct(";", "after the associated type binding");
+                decl.associated_types.emplace_back(std::move(assoc), std::move(target));
+                continue;
+            }
             const Position method_start = cur_.pos;
             Function fn;
             fn.associated_type = decl.target_type;
-            if (!is_word("fn")) unexpected("'fn' to implement a concept method");
+            if (!impl_type_params.empty()) {
+                fn.type_parameter = impl_type_params[0];
+                for (std::size_t i = 1; i < impl_type_params.size(); ++i) {
+                    fn.extra_type_parameters.push_back(impl_type_params[i]);
+                    fn.extra_type_bounds.push_back(std::nullopt);
+                }
+                fn.uses_receiver_type_parameter = true;
+            }
+            if (!is_word("fn")) unexpected("'fn' or 'type' in impl body");
             parse_function(method_start, fn);
             const auto sep = fn.name.rfind("::");
             const std::string short_name = sep == std::string::npos ? fn.name : fn.name.substr(sep + 2);
@@ -668,6 +749,37 @@ private:
         }
         const Position end = cur_.pos;
         expect_punct("}", "to close the impl body");
+        if (!decl.associated_types.empty()) {
+            const auto rewrite_self_assoc = [&](std::string& type_name) {
+                for (int round = 0; round < 16; ++round) {
+                    bool changed = false;
+                    for (const auto& [assoc, target] : decl.associated_types) {
+                        const std::string needle = "Self::" + assoc.name;
+                        if (target.name.find(needle) != std::string::npos) continue;
+                        std::size_t pos = 0;
+                        while ((pos = type_name.find(needle, pos)) != std::string::npos) {
+                            const bool left_ok = pos == 0 ||
+                                (!std::isalnum(static_cast<unsigned char>(type_name[pos - 1])) && type_name[pos - 1] != '_');
+                            const std::size_t after = pos + needle.size();
+                            const bool right_ok = after == type_name.size() ||
+                                (!std::isalnum(static_cast<unsigned char>(type_name[after])) && type_name[after] != '_');
+                            if (left_ok && right_ok) {
+                                type_name.replace(pos, needle.size(), target.name);
+                                pos += target.name.size();
+                                changed = true;
+                            } else {
+                                pos += needle.size();
+                            }
+                        }
+                    }
+                    if (!changed) break;
+                }
+            };
+            for (std::size_t i = methods_start; i < methods.size(); ++i) {
+                for (auto& p : methods[i].params) rewrite_self_assoc(p.type.name);
+                rewrite_self_assoc(methods[i].result.name);
+            }
+        }
         extent(decl.pos, start, end);
         return decl;
     }
@@ -739,7 +851,7 @@ private:
     void track_group() {
         if (cur_.kind != Tok::Punct) return;
         const std::string& p = cur_.text;
-        if (p == "(" || p == "[" || p == "#[" || p == "{") {
+        if (p == "(" || p == "[" || p == "#[" || p == "#![" || p == "{") {
             groups_ += p.back();
             if (p == "{") ++braces_;
         } else if (p == "}") {  // 중괄호 안에서 열린 채 남은 그룹도 닫는다
@@ -1125,10 +1237,21 @@ private:
             if (!associated) syntax_error(cur_.pos, "a generic struct must be declared at module scope");
             mark(formatting::Role::GenericOpen);
             advance();
-            const Position parameter = cur_.pos;
-            structure.type_parameter = FieldName{parameter, expect_name("a struct type parameter")};
-            skip_trailing_comma();
-            expect_close_angle("to close the single struct type parameter");
+            const Position first_pos = cur_.pos;
+            structure.type_parameter = FieldName{first_pos, expect_name("a struct type parameter")};
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                const Position next_pos = cur_.pos;
+                FieldName extra{next_pos, expect_name("a struct type parameter")};
+                if (extra.name == structure.type_parameter->name ||
+                    std::ranges::any_of(structure.extra_type_parameters,
+                                        [&](const FieldName& p) { return p.name == extra.name; })) {
+                    syntax_error(next_pos, "duplicate struct type parameter '" + extra.name + "'");
+                }
+                structure.extra_type_parameters.push_back(std::move(extra));
+            }
+            expect_close_angle("to close the struct type parameter list");
         }
         if (is_punct(";")) {  // 표지 구조체
             structure.marker = true;
@@ -1157,9 +1280,21 @@ private:
             const bool exported = is_word("export");
             if (exported) advance();
             if (is_punct("~")) {
-                if (structure.type_parameter)
-                    syntax_error(cur_.pos, "a generic struct cannot declare a destructor in this prototype");
                 parse_destructor(structure);
+                if (structure.type_parameter) {
+                    structure.destructor->type_parameter = structure.type_parameter;
+                    structure.destructor->extra_type_parameters = structure.extra_type_parameters;
+                    structure.destructor->extra_type_bounds.assign(structure.extra_type_parameters.size(), std::nullopt);
+                    structure.destructor->uses_receiver_type_parameter = true;
+                    std::string self_type = structure.name + "<";
+                    const auto tps = structure.all_type_parameters();
+                    for (std::size_t idx = 0; idx < tps.size(); ++idx) {
+                        if (idx) self_type += ", ";
+                        self_type += tps[idx].name;
+                    }
+                    self_type += ">";
+                    structure.destructor->params.front().type.name = std::move(self_type);
+                }
                 structure.destructor->exported = exported;
                 continue;
             }
@@ -1172,6 +1307,8 @@ private:
                     if (function.is_async)
                         syntax_error(cur_.pos, "a generic struct method must be synchronous in this prototype");
                     function.type_parameter = structure.type_parameter;
+                    function.extra_type_parameters = structure.extra_type_parameters;
+                    function.extra_type_bounds.assign(structure.extra_type_parameters.size(), std::nullopt);
                     function.uses_receiver_type_parameter = true;
                 }
                 if (function.is_async) advance();
@@ -1213,8 +1350,23 @@ private:
         }
         enumeration.name = expect_name("an enum name");
         if (is_punct("<")) {
-            syntax_error(cur_.pos, "generic enums are not supported in this prototype; "
-                                   "declare the payload types concretely");
+            mark(formatting::Role::GenericOpen);
+            advance();
+            const Position first_pos = cur_.pos;
+            enumeration.type_parameter = FieldName{first_pos, expect_name("an enum type parameter")};
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                const Position next_pos = cur_.pos;
+                FieldName extra{next_pos, expect_name("an enum type parameter")};
+                if (extra.name == enumeration.type_parameter->name ||
+                    std::ranges::any_of(enumeration.extra_type_parameters,
+                                        [&](const FieldName& p) { return p.name == extra.name; })) {
+                    syntax_error(next_pos, "duplicate enum type parameter '" + extra.name + "'");
+                }
+                enumeration.extra_type_parameters.push_back(std::move(extra));
+            }
+            expect_close_angle("to close the enum type parameter list");
         }
         mark(formatting::Role::BlockOpen);
         expect_punct("{", "to open the enum body");
@@ -1346,10 +1498,30 @@ private:
                 const Position bound = cur_.pos;
                 function.type_bound = FieldName{bound, expect_name("a function type bound")};
             }
-            skip_trailing_comma();
-            expect_close_angle("after the single function type parameter");
-            if (!function.associated_type.empty() && function.type_parameter->name == function.associated_type)
-                syntax_error(opening, "the type parameter cannot shadow the receiver type");
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                const Position next_pos = cur_.pos;
+                FieldName extra{next_pos, expect_name("a function type parameter")};
+                if (extra.name == function.type_parameter->name ||
+                    std::ranges::any_of(function.extra_type_parameters,
+                                        [&](const FieldName& p) { return p.name == extra.name; })) {
+                    syntax_error(next_pos, "duplicate function type parameter '" + extra.name + "'");
+                }
+                std::optional<FieldName> extra_bound;
+                if (is_punct(":")) {
+                    advance();
+                    const Position bpos = cur_.pos;
+                    extra_bound = FieldName{bpos, expect_name("a function type bound")};
+                }
+                function.extra_type_parameters.push_back(std::move(extra));
+                function.extra_type_bounds.push_back(std::move(extra_bound));
+            }
+            expect_close_angle("after the function type parameter list");
+            for (const auto& tp : function.all_type_parameters()) {
+                if (!function.associated_type.empty() && tp.name == function.associated_type)
+                    syntax_error(opening, "the type parameter cannot shadow the receiver type");
+            }
         }
 
         expect_punct("(", "to open the parameter list");
@@ -1373,8 +1545,15 @@ private:
                     name_at(param.pos);
                     param.name = "self";
                     param.type = {param.pos, prefix + function.associated_type};
-                    if (function.uses_receiver_type_parameter)
-                        param.type.name += "<" + function.type_parameter->name + ">";
+                    if (function.uses_receiver_type_parameter) {
+                        param.type.name += "<";
+                        const auto tps = function.all_type_parameters();
+                        for (std::size_t idx = 0; idx < tps.size(); ++idx) {
+                            if (idx) param.type.name += ", ";
+                            param.type.name += tps[idx].name;
+                        }
+                        param.type.name += ">";
+                    }
                     advance();
                     if (is_punct("=")) syntax_error(cur_.pos, "a method receiver cannot have a default value");
                 } else {
@@ -1610,6 +1789,27 @@ private:
         return {};
     }
 
+    std::int64_t parse_bounded_loop_attr() {
+        advance(); // '#['
+        if (!is_word("bounded")) unexpected("'bounded' attribute");
+        advance();
+        expect_punct("(", "after 'bounded'");
+        if (cur_.kind != Tok::Number || cur_.text.find('.') != std::string::npos)
+            unexpected("a positive integer iteration bound in #[bounded(N)]");
+        std::int64_t bound = 0;
+        try {
+            bound = std::stoll(cur_.text);
+        } catch (...) {
+            syntax_error(cur_.pos, "invalid integer bound in #[bounded(N)]");
+        }
+        if (bound <= 0) syntax_error(cur_.pos, "#[bounded(N)] requires a positive integer bound (> 0)");
+        advance();
+        expect_punct(")", "to close #[bounded(N)]");
+        expect_punct("]", "to close the bounded attribute");
+        start_line(formatting::Before::Line);
+        return bound;
+    }
+
     // 구문 분석한 문장이 꼬리 식이었으면 true를 반환한다.
     bool parse_statement(std::vector<Statement>& body, bool cell = false) {
         Statement stmt;
@@ -1617,6 +1817,21 @@ private:
         if (is_punct("#[") && peek_attribute_name() == "allow") {
             stmt.plaintext_allow = parse_plaintext_allow();
             stmt.pos = cur_.pos;
+        }
+        if (is_punct("#[") && peek_attribute_name() == "bounded") {
+            const Position attr_pos = cur_.pos;
+            const std::int64_t bound = parse_bounded_loop_attr();
+            if (!is_word("while") && !is_word("loop")) {
+                syntax_error(cur_.pos, "#[bounded(N)] may only be applied to a 'while' or 'loop' statement");
+            }
+            Expr loop_expr = parse_expression();
+            loop_expr.loop_bound = bound;
+            stmt.kind = Statement::Kind::Expression;
+            stmt.pos = attr_pos;
+            stmt.values.push_back(std::move(loop_expr));
+            if (is_punct(";")) advance();
+            body.push_back(std::move(stmt));
+            return false;
         }
 
         if (!cell && (is_word("fn") || is_word("constexpr") || local_async_function())) {
@@ -1870,9 +2085,13 @@ private:
             Lexer after_name = lexer_;
             if (is_word("mut")) {
                 advance();
-                if (cur_.kind != Tok::Ident || !is_live_handle_name(cur_.text))
-                    unexpected("Bytes, TcpListener, TcpStream, Terminal or StrMap after '&mut'");
-                type.name = "&mut " + cur_.text;
+                if (cur_.kind == Tok::Ident && is_live_handle_name(cur_.text)) {
+                    type.name = "&mut " + cur_.text;
+                } else {
+                    parse_named_type(type, in_cast, "a structure name after '&mut'");
+                    type.name = "&mut " + type.name;
+                    return type;
+                }
             } else if (is_word("Cell") || (is_word("Arc") && after_name.next().text == "<")) {
                 const std::string name = cur_.text;
                 DepthGuard guard(*this, type.pos);
@@ -1992,6 +2211,10 @@ private:
                 advance();
                 type.name += "::" + expect_name("a type name after 'task::'");
             }
+        } else if (name == "Self" && next_is_path_separator()) {
+            advance();
+            advance();
+            type.name = "Self::" + expect_name("an associated type name after 'Self::'");
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
             syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i32[unit], i64, u8, u16, u32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
@@ -2040,8 +2263,12 @@ private:
             const auto argument = type.name == "Kcd" && cur_.kind == Tok::Number
                 ? expect_kcd_edition() : parse_type().name;
             type.name += "<" + argument;
-            skip_trailing_comma();
-            expect_close_angle("to close the single struct type argument");
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                type.name += "," + parse_type().name;
+            }
+            expect_close_angle("to close the generic type arguments");
             type.name += ">";
         }
     }
@@ -2832,6 +3059,10 @@ private:
             const Position pos = cur_.pos;
             std::string op = cur_.text;
             advance();
+            if (op == "&" && is_word("mut")) {
+                op = "&mut";
+                advance();
+            }
             Expr operand = parse_unary();
             Expr unary = make_node(Expr::Kind::Unary, pos, std::move(op));
             unary.args.push_back(std::move(operand));
@@ -2936,18 +3167,24 @@ private:
         }
         std::string member = expect_name("a field or method name after '.'");
         std::optional<TypeRef> type_argument;
+        std::vector<TypeRef> extra_type_arguments;
         if (is_punct("::")) {
             advance();
             const DepthGuard generic(*this, cur_.pos);
             expect_punct("<", "after '::' in an explicit method type argument");
             type_argument = parse_type();
-            skip_trailing_comma();
-            expect_close_angle("after the single method type argument");
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(">") || is_punct(">>")) break;
+                extra_type_arguments.push_back(parse_type());
+            }
+            expect_close_angle("after the method type argument list");
         }
         const bool call = type_argument || is_punct("(");
         Expr access = make_node(call ? Expr::Kind::Method : Expr::Kind::Field, pos, std::move(member));
         access.args.push_back(std::move(receiver));
         access.method_type_argument = std::move(type_argument);
+        access.extra_method_type_arguments = std::move(extra_type_arguments);
         if (call) parse_arguments(access);
         seal(access);
         return access;
@@ -3248,13 +3485,21 @@ private:
                 if (spatial && last_segment == "Affine") {
                     expect_punct(",", "between the Affine frame arguments");
                     generics += "," + expect_frame();
+                } else if (!spatial) {
+                    while (is_punct(",")) {
+                        advance();
+                        if (is_punct(">") || is_punct(">>")) break;
+                        generics += "," + parse_type().name;
+                    }
                 }
                 skip_trailing_comma();
                 expect_close_angle("to close the generic arguments");
                 path += "::<" + generics + ">";
                 if (structure_literal) {
-                    if (!is_punct("{")) invalid();
-                    break;
+                    if (is_punct("{") || is_punct("(")) break;
+                    if (!is_punct("::")) invalid();
+                    generic_pending = true;
+                    continue;
                 }
                 generic = true;
                 generic_pending = true;
@@ -3633,8 +3878,8 @@ formatting::ConcreteSyntax formatting::parse_concrete(std::string_view source) {
         };
         if (raw == "(")
             enter(piece.role == Role::GroupOpen ? SyntaxKind::Grouping : SyntaxKind::Parentheses, ")");
-        else if (raw == "[" || raw == "#[")
-            enter(raw == "#[" ? SyntaxKind::Attribute :
+        else if (raw == "[" || raw == "#[" || raw == "#![")
+            enter((raw == "#[" || raw == "#![") ? SyntaxKind::Attribute :
                   piece.role == Role::IndexOpen ? SyntaxKind::Index : SyntaxKind::Brackets, "]");
         else if (raw == "{")
             enter(piece.role == Role::BlockOpen ? SyntaxKind::Block : SyntaxKind::Braces, "}");

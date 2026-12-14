@@ -58,9 +58,10 @@ export fn has_at(doc: str, path: str, index: i32) -> bool {
 }
 
 /// Returns the number of elements in the JSON array at `path` (0 if missing or empty).
+/// Complexity: O(n) sequential `has_at` probing (bounded to 65536 elements for safety).
 export fn array_len(doc: str, path: str) -> i32 {
     var count: i32 = 0;
-    while has_at(doc, path, count) {
+    while count < 65536 && has_at(doc, path, count) {
         count += 1;
     }
     return count;

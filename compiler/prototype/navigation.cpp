@@ -49,8 +49,14 @@ std::string signature(const Function& fn) {
     if (fn.name.starts_with('~')) return fn.name + "()";
     std::string s = std::string(fn.is_constexpr ? "constexpr fn " : fn.is_async ? "async fn " : "fn ") + fn.name;
     if (fn.type_parameter && !fn.uses_receiver_type_parameter) {
-        s += "<" + fn.type_parameter->name;
-        if (fn.type_bound) s += ": " + fn.type_bound->name;
+        s += "<";
+        const auto tps = fn.all_type_parameters();
+        const auto bounds = fn.all_type_bounds();
+        for (std::size_t i = 0; i < tps.size(); ++i) {
+            if (i) s += ", ";
+            s += tps[i].name;
+            if (i < bounds.size() && bounds[i]) s += ": " + bounds[i]->name;
+        }
         s += ">";
     }
     s += "(";
@@ -89,14 +95,22 @@ public:
         }
         for (const Structure& s : program.structures) {
             if (s.pos.file != 0) continue;
-            const auto parameter = s.type_parameter ? "<" + s.type_parameter->name + ">" : "";
+            std::string parameter;
+            if (s.type_parameter) {
+                parameter = "<";
+                const auto tps = s.all_type_parameters();
+                for (std::size_t i = 0; i < tps.size(); ++i) {
+                    if (i) parameter += ", ";
+                    parameter += tps[i].name;
+                }
+                parameter += ">";
+            }
             const auto description = s.range_type ? "type " + s.name + " = " + s.range_type->base.name :
                 (s.variants ? "enum " : "struct ") + s.name + parameter;
             const int id = add(s.name, description,
                                s.variants ? Enum : Struct, s.pos);
             declare(structures_, s.name, id);
-            if (s.type_parameter) {
-                const auto& binder = *s.type_parameter;
+            for (const auto& binder : s.all_type_parameters()) {
                 const int symbol = add(binder.name, "type parameter " + binder.name, TypeParameter, binder.pos, id);
                 marker_symbols_[binder.name].emplace_back(Span{symbols[symbol].selection.end, symbols[id].range.end}, symbol);
             }

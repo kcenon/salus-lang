@@ -70,13 +70,15 @@ public:
     explicit MoveChecker(const MoveQueries& queries) : queries_(queries), facts_(queries.expression) {}
 
     void run(const Function& fn, std::optional<std::size_t> checked_prefix) {
+        returns_ref_ = is_shared_structure_parameter(fn.result.name);
         scopes_.push_back({});
         std::vector<int> params;
         for (const Parameter& p : fn.params)
             params.push_back(declare(p.name, (p.name == "self" && fn.name.starts_with('~')) ||
                                             is_live_handle_borrow(p.type.name) ||
                                             is_shared_structure_parameter(p.type.name), p.pos,
-                                            p.name == "self" && fn.mutable_receiver()));
+                                            (p.name == "self" && fn.mutable_receiver()) ||
+                                            p.type.name.starts_with("&mut ")));
         parameter_count_ = static_cast<int>(bindings_.size());
 
         const State initial = state_;
@@ -100,7 +102,8 @@ public:
                 state_ = State{};
                 state_.live = false; // 정상 반환이 없다: 사후 조건은 결코 평가되지 않는다.
             }
-            scopes_.push_back({});
+            returns_ref_ = is_shared_structure_parameter(fn.result.name);
+        scopes_.push_back({});
             if (!c.binding.empty()) declare(c.binding, true);
             expr(c.predicate, Mode::Borrow);
             scopes_.pop_back();
@@ -136,7 +139,14 @@ private:
     struct Scope {
         std::unordered_map<std::string, int> names;
         std::vector<int> loan_owners;
+        struct LocalBorrow {
+            int var;
+            Path path;
+            bool exclusive;
+            int ref_var = -1;
+        };
         std::vector<int> text_loan_owners;
+        std::vector<LocalBorrow> local_borrows;
     };
     std::vector<Scope> scopes_;
     // 타임아웃은 본문을 건너뛰거나, 캡처된 값이 이동된 상태로 중단 지점에서 취소할 수 있다.
@@ -165,6 +175,7 @@ private:
     State state_;
     std::optional<State> returned_; // 모든 정상 반환에 대한 합집합이다.
     bool in_contract_ = false;
+    bool returns_ref_ = false;
     bool check_unread_ = true; // 읽지 않은 Result·소유 퓨처의 재대입을 검사한다.
     int parameter_count_ = 0;
     int borrowed_until_ = 0; // assert 술어 시작 시점에 이미 스코프에 있는 바인딩들이다.
@@ -210,11 +221,32 @@ private:
         }
     }
 
+    static void collect_expr_uses(const Expr& e, std::size_t idx,
+                                  std::unordered_map<std::string_view, std::size_t>& last_use) {
+        if (e.kind == Expr::Kind::Name) last_use[e.text] = idx;
+        for (const Expr& arg : e.args) collect_expr_uses(arg, idx, last_use);
+        for (const Statement& st : e.body) collect_stmt_uses(st, idx, last_use);
+    }
+
+    static void collect_stmt_uses(const Statement& s, std::size_t idx,
+                                  std::unordered_map<std::string_view, std::size_t>& last_use) {
+        for (const Expr& v : s.values) collect_expr_uses(v, idx, last_use);
+    }
+
     void block(std::span<const Statement> body) {
+        std::unordered_map<std::string_view, std::size_t> last_use;
+        for (std::size_t i = 0; i < body.size(); ++i) collect_stmt_uses(body[i], i, last_use);
         scopes_.push_back({});
-        for (const Statement& s : body) {
+        for (std::size_t i = 0; i < body.size(); ++i) {
             if (!state_.live) break; // 나머지는 도달할 수 없다.
-            visit_statement(s);
+            visit_statement(body[i]);
+            // NLL: release local borrows whose reference binding has no further uses in this block.
+            auto& borrows = scopes_.back().local_borrows;
+            std::erase_if(borrows, [&](const Scope::LocalBorrow& b) {
+                if (b.ref_var < 0 || static_cast<std::size_t>(b.ref_var) >= bindings_.size()) return false;
+                const auto it = last_use.find(bindings_[b.ref_var].name);
+                return it == last_use.end() || it->second <= i;
+            });
         }
         require_last_read();
         for (const auto& entry : scopes_.back().names) {
@@ -301,12 +333,34 @@ private:
     }
 
     void visit_statement(const Statement& s) {
-        if (!s.values.empty()) expr(s.values[0], Mode::Move);
+        if (!s.values.empty()) {
+            const bool borrow_return = returns_ref_ &&
+                (s.kind == Statement::Kind::Return || s.kind == Statement::Kind::Tail);
+            expr(s.values[0], borrow_return ? Mode::Borrow : Mode::Move);
+        }
         if (s.kind == Statement::Kind::Let) {
             const Expr& value = s.values.front();
+            const bool local_struct_ref = value.kind == Expr::Kind::Unary &&
+                                          (value.text == "&" || value.text == "&mut") &&
+                                          !facts_(value).shared_cell_reference;
             const int owner = facts_(value).shared_cell_reference ? cell_loan_owner(value) : -1;
-            const int id = declare(s.name, false, s.pos);
+            const int id = declare(s.name, local_struct_ref, s.pos, local_struct_ref && value.text == "&mut");
             bindings_[id].loan_owner = owner;
+            if (local_struct_ref) {
+                if (const auto place = place_of(value.args.front()); place && place->var >= 0) {
+                    scopes_.back().local_borrows.push_back({place->var, place->path, value.text == "&mut", id});
+                }
+            } else if (value.kind == Expr::Kind::Name) {
+                if (const int src_id = lookup(value.text); src_id >= 0) {
+                    std::vector<Scope::LocalBorrow> propagated;
+                    for (const auto& scope : scopes_) {
+                        for (const auto& b : scope.local_borrows) {
+                            if (b.ref_var == src_id) propagated.push_back({b.var, b.path, b.exclusive, id});
+                        }
+                    }
+                    for (auto& p : propagated) scopes_.back().local_borrows.push_back(std::move(p));
+                }
+            }
             if (s.is_mutable && check_unread_ && queries_.checked_binding) {
                 bindings_[id].checked = queries_.checked_binding(s);
                 if (bindings_[id].checked != MoveQueries::CheckedValue::None) state_.unread[id] = {nullptr};
@@ -389,7 +443,7 @@ private:
                 call(e);
                 break;
             }
-            expr(e.args[0], Mode::Borrow);
+            expr(e.args[0], facts_(e).consumes_receiver ? Mode::Move : Mode::Borrow);
             const auto base = call_borrows_.size();
             if (facts_(e).holds_receiver) {
                 const Place receiver = *place_of(e.args[0]);
@@ -520,11 +574,25 @@ private:
             call(e);
             break;
         case K::Unary:
-            if (e.text == "&") {
+            if (e.text == "&" || e.text == "&mut") {
                 const Expr& owner = e.args.front();
                 expr(owner, Mode::Borrow);
                 if (facts_(e).shared_cell_reference && bindings_.at(lookup(owner.text)).borrowed)
                     fail(owner.pos, "cannot take a shared Cell reference to '" + owner.text + "': it is only borrowed here");
+                if (!facts_(e).shared_cell_reference) {
+                    if (const auto place = place_of(owner); place && place->var >= 0) {
+                        for (const Scope& scope : scopes_) {
+                            for (const auto& b : scope.local_borrows) {
+                                if (b.var == place->var && overlaps(b.path, place->path) &&
+                                    (b.exclusive || e.text == "&mut")) {
+                                    throw Diagnostic{e.pos, "E_BORROW",
+                                                     "cannot borrow '" + describe(place->root, place->path) +
+                                                         "' while it is already borrowed"};
+                                }
+                            }
+                        }
+                    }
+                }
                 break;
             }
             [[fallthrough]];
@@ -817,6 +885,15 @@ private:
             })) {
             throw Diagnostic{pos, "E_BORROW", "cannot change '" + place.root + "' while a shared string reference is live"};
         }
+        for (const Scope& scope : scopes_) {
+            for (const auto& b : scope.local_borrows) {
+                if (b.var == place.var && overlaps(b.path, place.path)) {
+                    throw Diagnostic{pos, "E_BORROW",
+                                     "cannot move or change '" + describe(place.root, place.path) +
+                                         "' while it is borrowed"};
+                }
+            }
+        }
         const auto loan_error = [&] {
             conflict("cannot change '" + place.root + "' while a shared Cell reference is live");
         };
@@ -903,6 +980,13 @@ private:
             if (held.var == place.var && overlaps(held.path, place.path))
                 throw Diagnostic{pos, "E_BORROW", "cannot access '" + describe(place.root, place.path) +
                                     "' while it is borrowed as a mutable method receiver"};
+        for (const auto& scope : scopes_) {
+            for (const auto& b : scope.local_borrows) {
+                if (b.exclusive && b.var == place.var && overlaps(b.path, place.path))
+                    throw Diagnostic{pos, "E_BORROW", "cannot access '" + describe(place.root, place.path) +
+                                        "' while it is mutably borrowed"};
+            }
+        }
     }
 
     void observe_parameter(const Place& place, CaptureAccess access) const {

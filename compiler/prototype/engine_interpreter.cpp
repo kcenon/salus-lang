@@ -319,10 +319,7 @@ private:
         object.resource.reset();
         if (auto arc = std::exchange(object.arc, {}); arc && arc->release())
             release(Owned{arc->box, object.children});
-        const Function* destructor = nullptr;
-        if (object.structure && object.structure->decl->destructor) {
-            destructor = &*object.structure->decl->destructor;
-        }
+        const Function* destructor = object.structure ? object.structure->effective_destructor() : nullptr;
         const std::size_t n = object.slots.size();
         cleanup(n + 1, [&](std::size_t i) {
             if (i == 0) {
@@ -441,6 +438,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
                 }
             }
+            const bool borrowed_result = analysis_.signatures.at(&fn).result.shared_structure;
             Value result;
             try {
                 Env body{&env, {}};
@@ -448,11 +446,11 @@ private:
                 const Type& result_type = analysis_.signatures.at(&fn).result;
                 if (!result.object && is_unit_result(result_type))
                     result = make_variant(result_type.structure, 0, {});
-                adopt_at(frame, result);
+                if (!borrowed_result) adopt_at(frame, result);
             } catch (FunctionReturn& returned) {
                 result = std::move(returned.value);
                 const Owned pending = std::exchange(returns_.back(), Owned{});
-                if (result.object) {
+                if (!borrowed_result && result.object) {
                     owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(frame), pending);
                 }
             }
@@ -465,7 +463,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
                 }
             }
-            drain(frame + (result.object ? 1 : 0));
+            drain(frame + (!borrowed_result && result.object ? 1 : 0));
             co_return result;
         } catch (const coop::Cancelled&) {
             drain(frame); // 취소는 패닉을 시작하지 않고 매개변수를 해제한다.
@@ -488,8 +486,10 @@ private:
     }
 
     void bind(const Statement& st, Env& env, std::size_t mark, Value v) {
-        adopt_at(mark, v);
-        drain(mark + (v.object ? 1 : 0));
+        const auto local_it = analysis_.locals.find(&st);
+        const bool borrowed_local = local_it != analysis_.locals.end() && local_it->second.shared_structure;
+        if (!borrowed_local) adopt_at(mark, v);
+        drain(mark + (!borrowed_local && v.object ? 1 : 0));
         env.locals.emplace(st.name, Local(std::move(v), mark));
     }
 
@@ -526,8 +526,11 @@ private:
                     break;
                 }
             }
-            adopt_at(mark, result);
-            drain(mark + (result.object ? 1 : 0));
+            const bool borrowed_tail = !statements.empty() && statements.back().kind == Statement::Kind::Tail &&
+                analysis_.exprs.contains(&statements.back().values.front()) &&
+                analysis_.exprs.at(&statements.back().values.front()).type.shared_structure;
+            if (!borrowed_tail) adopt_at(mark, result);
+            drain(mark + (!borrowed_tail && result.object ? 1 : 0));
             co_return result;
         } catch (FunctionReturn&) {
             drain(mark);
@@ -569,15 +572,17 @@ private:
         }
     }
 
-    [[noreturn]] void return_value(Value value) {
-        if (value.object) returns_.back() = Owned{value.object, claim(*value.object)};
+    [[noreturn]] void return_value(Value value, bool borrowed = false) {
+        if (!borrowed && value.object) returns_.back() = Owned{value.object, claim(*value.object)};
         throw FunctionReturn{std::move(value)};
     }
 
     coop::Routine<Value> eval_return(const std::vector<Expr>& values, Env& env) {
         Value value;
+        const bool borrowed = !values.empty() && analysis_.exprs.contains(&values.front()) &&
+            analysis_.exprs.at(&values.front()).type.shared_structure;
         if (!values.empty()) value = co_await eval(values.front(), env);
-        return_value(std::move(value));
+        return_value(std::move(value), borrowed);
     }
 
     Value make_variant(const StructInfo* structure, std::int32_t tag, std::vector<Value> payload) {
@@ -1032,7 +1037,7 @@ private:
             co_return co_await eval(e.args.back(), env);
         }
         case Expr::Kind::Unary: {
-            if (e.text == "&") {
+            if (e.text == "&" || e.text == "&mut") {
                 if (meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
                 if (meta.type.shared_structure) co_return co_await borrow(e.args.front(), env);
                 Value reference;
@@ -1667,6 +1672,205 @@ private:
             co_return clone;
         }
         if (meta.builtin == Builtin::StringFrom) co_return receiver;
+        if (meta.method == Method::PhiMap) {
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(receiver);
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
+        if (meta.method == Method::OptionIsSome || meta.method == Method::ResultIsOk) {
+            Value out;
+            out.boolean = receiver.object->slots.front().integer == 0;
+            co_return out;
+        }
+        if (meta.method == Method::OptionIsNone || meta.method == Method::ResultIsErr) {
+            Value out;
+            out.boolean = receiver.object->slots.front().integer != 0;
+            co_return out;
+        }
+        if (meta.method == Method::OptionUnwrapOr || meta.method == Method::ResultUnwrapOr) {
+            Value fallback = co_await eval(e.args[1], env);
+            if (receiver.object->slots.front().integer == 0)
+                co_return take_first_payload(receiver);
+            co_return fallback;
+        }
+        if (meta.method == Method::OptionAndThen) {
+            if (receiver.object->slots.front().integer != 0) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures)
+                input.push_back(env.find(capture.name)->value);
+            input.push_back(take_first_payload(receiver));
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
+        if (meta.method == Method::ResultAndThen) {
+            if (receiver.object->slots.front().integer != 0) {
+                Value err_tag;
+                err_tag.integer = 1;
+                co_return own(meta.type.structure, {err_tag, take_first_payload(receiver)});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures)
+                input.push_back(env.find(capture.name)->value);
+            input.push_back(take_first_payload(receiver));
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
+        if (meta.method == Method::ResultMapErr) {
+            if (receiver.object->slots.front().integer == 0) {
+                Value ok_tag;
+                ok_tag.integer = 0;
+                if (receiver.object->slots.size() < 2)
+                    co_return own(meta.type.structure, {ok_tag});
+                co_return own(meta.type.structure, {ok_tag, take_first_payload(receiver)});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures)
+                input.push_back(env.find(capture.name)->value);
+            input.push_back(take_first_payload(receiver));
+            Value mapped = co_await call(meta.closure->body, std::move(input), e.pos);
+            Value err_tag;
+            err_tag.integer = 1;
+            co_return own(meta.type.structure, {err_tag, std::move(mapped)});
+        }
+        if (meta.method == Method::VecIsEmpty) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            Value out;
+            out.boolean = object.slots.empty();
+            co_return out;
+        }
+        if (meta.method == Method::VecPop) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            if (object.slots.empty()) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            Value removed = std::move(object.slots.back());
+            object.slots.pop_back();
+            Value some_tag;
+            some_tag.integer = 0;
+            co_return own(meta.type.structure, {some_tag, std::move(removed)});
+        }
+        if (meta.method == Method::VecClear) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            while (!object.slots.empty()) {
+                Value removed = std::move(object.slots.back());
+                object.slots.pop_back();
+                if (removed.object) release(Owned{removed.object, object.children});
+            }
+            co_return Value{};
+        }
+        if (meta.method == Method::VecFold) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            Value acc = co_await eval(e.args[1], env);
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 2);
+                for (const auto& capture : meta.closure->captures)
+                    input.push_back(env.find(capture.name)->value);
+                input.push_back(std::move(acc));
+                input.push_back(object.slots[i]);
+                acc = co_await call(meta.closure->body, std::move(input), e.pos);
+            }
+            co_return acc;
+        }
+        if (meta.method == Method::VecAny || meta.method == Method::VecAll) {
+            const bool is_any = meta.method == Method::VecAny;
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            Value out;
+            out.boolean = !is_any;
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 1);
+                for (const auto& capture : meta.closure->captures)
+                    input.push_back(env.find(capture.name)->value);
+                input.push_back(object.slots[i]);
+                const Value matched = co_await call(meta.closure->body, std::move(input), e.pos);
+                if (is_any && matched.boolean) { out.boolean = true; break; }
+                if (!is_any && !matched.boolean) { out.boolean = false; break; }
+            }
+            co_return out;
+        }
+        if (meta.method == Method::OptionMap) {
+            const auto tag = receiver.object->slots.front().integer;
+            if (tag != 0) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(take_first_payload(receiver));
+            Value mapped = co_await call(meta.closure->body, std::move(input), e.pos);
+            Value some_tag;
+            some_tag.integer = 0;
+            co_return own(meta.type.structure, {some_tag, std::move(mapped)});
+        }
+        if (meta.method == Method::ResultMap) {
+            const auto tag = receiver.object->slots.front().integer;
+            if (tag != 0) {
+                Value err_tag;
+                err_tag.integer = 1;
+                co_return own(meta.type.structure, {err_tag, take_first_payload(receiver)});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(take_first_payload(receiver));
+            Value mapped = co_await call(meta.closure->body, std::move(input), e.pos);
+            Value ok_tag;
+            ok_tag.integer = 0;
+            co_return own(meta.type.structure, {ok_tag, std::move(mapped)});
+        }
+        if (meta.method == Method::VecMap) {
+            auto& object = *receiver.object;
+            std::vector<Value> out_slots;
+            out_slots.reserve(object.slots.size());
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 1);
+                for (const auto& capture : meta.closure->captures) {
+                    input.push_back(env.find(capture.name)->value);
+                }
+                input.push_back(object.slots[i]);
+                out_slots.push_back(co_await call(meta.closure->body, std::move(input), e.pos));
+            }
+            co_return own(meta.type.structure, std::move(out_slots));
+        }
+        if (meta.method == Method::VecFilter) {
+            auto& object = *receiver.object;
+            std::vector<Value> out_slots;
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 1);
+                for (const auto& capture : meta.closure->captures) {
+                    input.push_back(env.find(capture.name)->value);
+                }
+                input.push_back(object.slots[i]);
+                const Value kept = co_await call(meta.closure->body, std::move(input), e.pos);
+                if (kept.boolean) out_slots.push_back(object.slots[i]);
+            }
+            co_return own(meta.type.structure, std::move(out_slots));
+        }
         if (meta.method == Method::VecRetain) {
             auto& object = *receiver.object;
             object.retain_gap.finish(object.slots);
@@ -1787,7 +1991,14 @@ private:
         case Method::Clone:
         case Method::None: case Method::ArcClone:
             break;
-        case Method::Spawn: case Method::SpawnJob: case Method::VecRetain:
+        case Method::Spawn: case Method::SpawnJob: case Method::VecRetain: case Method::PhiMap:
+        case Method::OptionMap: case Method::OptionIsSome: case Method::OptionIsNone:
+        case Method::OptionUnwrapOr: case Method::OptionAndThen:
+        case Method::ResultMap: case Method::ResultIsOk: case Method::ResultIsErr:
+        case Method::ResultUnwrapOr: case Method::ResultAndThen: case Method::ResultMapErr:
+        case Method::VecMap: case Method::VecFilter: case Method::VecIsEmpty:
+        case Method::VecPop: case Method::VecClear: case Method::VecFold:
+        case Method::VecAny: case Method::VecAll:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
         }
@@ -1917,6 +2128,26 @@ private:
             case Method::AtomicLoad:
             case Method::AtomicStore:
             case Method::VecRetain:
+            case Method::PhiMap:
+            case Method::OptionMap:
+            case Method::OptionIsSome:
+            case Method::OptionIsNone:
+            case Method::OptionUnwrapOr:
+            case Method::OptionAndThen:
+            case Method::ResultMap:
+            case Method::ResultIsOk:
+            case Method::ResultIsErr:
+            case Method::ResultUnwrapOr:
+            case Method::ResultAndThen:
+            case Method::ResultMapErr:
+            case Method::VecMap:
+            case Method::VecFilter:
+            case Method::VecIsEmpty:
+            case Method::VecPop:
+            case Method::VecClear:
+            case Method::VecFold:
+            case Method::VecAny:
+            case Method::VecAll:
                 return false;
             default:
                 break;
@@ -1989,6 +2220,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
                 }
             }
+            const bool borrowed_result = analysis_.signatures.at(&fn).result.shared_structure;
             Value result;
             try {
                 Env body{&env, {}};
@@ -1996,11 +2228,11 @@ private:
                 const Type& result_type = analysis_.signatures.at(&fn).result;
                 if (!result.object && is_unit_result(result_type))
                     result = make_variant(result_type.structure, 0, {});
-                adopt_at(frame, result);
+                if (!borrowed_result) adopt_at(frame, result);
             } catch (FunctionReturn& returned) {
                 result = std::move(returned.value);
                 const Owned pending = std::exchange(returns_.back(), Owned{});
-                if (result.object) {
+                if (!borrowed_result && result.object) {
                     owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(frame), pending);
                 }
             }
@@ -2012,7 +2244,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
                 }
             }
-            drain(frame + (result.object ? 1 : 0));
+            drain(frame + (!borrowed_result && result.object ? 1 : 0));
             return result;
         } catch (const coop::Cancelled&) {
             drain(frame);
@@ -2058,16 +2290,21 @@ private:
                 }
                 case Statement::Kind::Return: {
                     Value value;
+                    const bool borrowed = !st.values.empty() && analysis_.exprs.contains(&st.values.front()) &&
+                        analysis_.exprs.at(&st.values.front()).type.shared_structure;
                     if (!st.values.empty()) value = eval_sync(st.values.front(), env);
-                    return_value(std::move(value));
+                    return_value(std::move(value), borrowed);
                 }
                 case Statement::Kind::Tail:
                     result = eval_sync(st.values.front(), env);
                     break;
                 }
             }
-            adopt_at(mark, result);
-            drain(mark + (result.object ? 1 : 0));
+            const bool borrowed_tail = !statements.empty() && statements.back().kind == Statement::Kind::Tail &&
+                analysis_.exprs.contains(&statements.back().values.front()) &&
+                analysis_.exprs.at(&statements.back().values.front()).type.shared_structure;
+            if (!borrowed_tail) adopt_at(mark, result);
+            drain(mark + (!borrowed_tail && result.object ? 1 : 0));
             return result;
         } catch (FunctionReturn&) {
             drain(mark);
@@ -2427,8 +2664,10 @@ private:
             throw LoopJump::Continue;
         case Expr::Kind::Return: {
             Value value;
+            const bool borrowed = !e.args.empty() && analysis_.exprs.contains(&e.args.front()) &&
+                analysis_.exprs.at(&e.args.front()).type.shared_structure;
             if (!e.args.empty()) value = eval_sync(e.args.front(), env);
-            return_value(std::move(value));
+            return_value(std::move(value), borrowed);
         }
         case Expr::Kind::Block: {
             bool needs_scope = false;
@@ -2443,7 +2682,7 @@ private:
             return eval_block_sync(e.body, local);
         }
         case Expr::Kind::Unary: {
-            if (e.text == "&") {
+            if (e.text == "&" || e.text == "&mut") {
                 if (meta.type.kind == Kind::Text) return eval_sync(e.args.front(), env);
                 if (meta.type.shared_structure) return borrow_sync(e.args.front(), env);
                 Value reference;

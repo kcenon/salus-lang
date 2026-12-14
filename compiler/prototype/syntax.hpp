@@ -170,8 +170,10 @@ struct Expr {
     std::optional<Position> for_await{}; // For의 암묵적 중단 지점이다.
     std::optional<Position> update_base{}; // Construct의 '..' 위치이며, 기반 식은 args의 마지막이다.
     std::optional<TypeRef> method_type_argument{};
+    std::vector<TypeRef> extra_method_type_arguments{};
     bool is_unsafe = false;                // unsafe { ... } 블록 식이다.
     std::string safety_rationale{};        // #[safety("...")] 근거 문자열이다.
+    std::optional<std::int64_t> loop_bound{}; // #[bounded(N)] 반복 상한이다.
 };
 
 struct PlaintextAllow {
@@ -224,6 +226,7 @@ struct Function {
     bool is_async = false;           // 'async fn'으로 선언되었다.
     bool exported = false;
     bool is_test = false;            // 최상위 #[test] 진입점이다.
+    bool is_init = false;            // #[init] 초기화 단계 함수 (Class C 동적 할당 허용)
     TraceLinks trace;
     // 기본식은 독립된 검사 문맥을 갖고 소스에서 함수처럼 부를 수 있는 이름은 없다.
     std::vector<std::shared_ptr<const Function>> defaults{};
@@ -235,8 +238,24 @@ struct Function {
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
     std::optional<FieldName> type_parameter{};
     std::optional<FieldName> type_bound{};
+    std::vector<FieldName> extra_type_parameters{};
+    std::vector<std::optional<FieldName>> extra_type_bounds{};
     bool uses_receiver_type_parameter = false;
     bool is_constexpr = false;
+
+    std::vector<FieldName> all_type_parameters() const {
+        std::vector<FieldName> out;
+        if (type_parameter) out.push_back(*type_parameter);
+        out.insert(out.end(), extra_type_parameters.begin(), extra_type_parameters.end());
+        return out;
+    }
+
+    std::vector<std::optional<FieldName>> all_type_bounds() const {
+        std::vector<std::optional<FieldName>> out;
+        if (type_parameter) out.push_back(type_bound);
+        out.insert(out.end(), extra_type_bounds.begin(), extra_type_bounds.end());
+        return out;
+    }
 
     bool has_receiver() const {
         return !associated_type.empty() && !params.empty() && params.front().name == "self";
@@ -265,8 +284,16 @@ struct Structure {
     bool marker = false; // `struct Name;`는 선언으로 식별하는 좌표계 마커다.
     std::optional<Position> omitted_body{};
     std::optional<FieldName> type_parameter{};
+    std::vector<FieldName> extra_type_parameters{};
     std::optional<RangeTypeDeclaration> range_type{};
     std::vector<FieldName> derives{};
+
+    std::vector<FieldName> all_type_parameters() const {
+        std::vector<FieldName> out;
+        if (type_parameter) out.push_back(*type_parameter);
+        out.insert(out.end(), extra_type_parameters.begin(), extra_type_parameters.end());
+        return out;
+    }
 };
 
 struct ReloadPoint {
@@ -359,6 +386,7 @@ struct LinkedModule {
     std::map<std::string, LinkedExport> reexports{};
     std::map<std::string, LinkedExport> selections{};
     bool document_fixture = false;
+    std::optional<char> safety_class = std::nullopt;
 };
 
 struct Constant {
@@ -380,6 +408,7 @@ struct ConceptMethod {
 struct ConceptDecl {
     std::string name;
     Position pos{};
+    std::vector<FieldName> associated_types;
     std::vector<ConceptMethod> methods;
     bool exported = false;
 };
@@ -390,6 +419,7 @@ struct ImplDecl {
     std::string target_type;
     Position target_pos{};
     Position pos{};
+    std::vector<std::pair<FieldName, TypeRef>> associated_types;
     std::vector<std::string> method_names; // program.functions에 target::name으로 등록된 메서드 이름들
     std::vector<Position> method_positions;
 };
@@ -413,6 +443,8 @@ struct Program {
     std::string module_name;
     std::vector<Import> imports;
     Position module_pos{};                // 모듈 이름의 첫 성분 위치다.
+    std::optional<char> safety_class = std::nullopt;     // #![safety_class(A|B|C)]
+    Position safety_class_pos{};
     // 모듈 로더가 채운다. 비어 있으면 로컬 import를 따라가지 않은 단일 소스다. 채워져 있으면
     // functions와 structures에 시작 소스(0번)의 선언이 먼저 오고, 가져온 모듈의 선언이 번호 순서로 뒤따른다.
     std::vector<LinkedModule> modules;

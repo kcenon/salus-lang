@@ -1,0 +1,170 @@
+module salus.fhir;
+
+import salus.json;
+import salus.strings;
+
+export struct FhirError {
+    export code: str;
+    export detail: str;
+}
+
+export struct FhirPatient {
+    export id: str;
+    export family: str;
+    export given: str;
+    export birth_date: str;
+    export gender: str;
+}
+
+export struct FhirObservation {
+    export id: str;
+    export status: str;
+    export loinc_code: str;
+    export display: str;
+    export value_num: f64;
+    export unit: str;
+    export subject_ref: str;
+}
+
+/// Validates FHIR R4 Observation.status ValueSet.
+export fn validate_observation_status(status: str) -> bool {
+    status == "registered" || status == "preliminary" || status == "final" ||
+    status == "amended" || status == "corrected" || status == "cancelled" ||
+    status == "entered-in-error" || status == "unknown"
+}
+
+/// Validates FHIR R4 AdministrativeGender ValueSet.
+export fn validate_gender(gender: str) -> bool {
+    gender == "male" || gender == "female" || gender == "other" || gender == "unknown"
+}
+
+/// Validates FHIR R4 Bundle.type ValueSet (common clinical subset).
+export fn validate_bundle_type(bundle_type: str) -> bool {
+    bundle_type == "document" || bundle_type == "message" || bundle_type == "transaction" ||
+    bundle_type == "batch" || bundle_type == "searchset" || bundle_type == "collection"
+}
+
+/// Serializes a validated `FhirPatient` to FHIR R4 JSON.
+export fn build_patient_json(p: &FhirPatient) -> Result<str, FhirError> {
+    if strings::is_empty(p.id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "Patient.id must not be empty" });
+    }
+    if !validate_gender(p.gender) {
+        return Err(FhirError { code: "E_FHIR_GENDER", detail: "invalid FHIR AdministrativeGender" });
+    }
+    let rt = json::kv_str("resourceType", "Patient");
+    let id_kv = json::kv_str("id", p.id);
+    let fam_kv = json::kv_str("family", p.family);
+    let giv_q = json::quote(p.given);
+    let name_arr = f"\"name\":[{{{fam_kv},\"given\":[{giv_q}]}}]";
+    let gender_kv = json::kv_str("gender", p.gender);
+    let bd_kv = json::kv_str("birthDate", p.birth_date);
+    return Ok(f"{{{rt},{id_kv},{name_arr},{gender_kv},{bd_kv}}}");
+}
+
+/// Serializes a validated `FhirObservation` to FHIR R4 JSON.
+export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> {
+    if strings::is_empty(o.id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "Observation.id must not be empty" });
+    }
+    if !validate_observation_status(o.status) {
+        return Err(FhirError { code: "E_FHIR_STATUS", detail: "invalid FHIR Observation.status" });
+    }
+    if strings::is_empty(o.loinc_code) {
+        return Err(FhirError { code: "E_FHIR_CODE", detail: "Observation LOINC code must not be empty" });
+    }
+    if !o.value_num.is_finite() {
+        return Err(FhirError { code: "E_FHIR_VALUE", detail: "Observation valueQuantity must be finite" });
+    }
+    let rt = json::kv_str("resourceType", "Observation");
+    let id_kv = json::kv_str("id", o.id);
+    let st_kv = json::kv_str("status", o.status);
+    let sys_kv = json::kv_str("system", "http://loinc.org");
+    let code_kv = json::kv_str("code", o.loinc_code);
+    let disp_kv = json::kv_str("display", o.display);
+    let code_obj = f"\"code\":{{\"coding\":[{{{sys_kv},{code_kv},{disp_kv}}}]}}";
+    let subj_kv = json::kv_str("reference", o.subject_ref);
+    let subj_obj = f"\"subject\":{{{subj_kv}}}";
+    let unit_kv = json::kv_str("unit", o.unit);
+    let vq_obj = f"\"valueQuantity\":{{\"value\":{o.value_num},{unit_kv}}}";
+    return Ok(f"{{{rt},{id_kv},{st_kv},{code_obj},{subj_obj},{vq_obj}}}");
+}
+
+/// Builds a FHIR R4 Bundle JSON wrapping pre-serialized resource JSON entries.
+/// Validates that every entry is a non-empty JSON object containing a non-empty `resourceType`.
+export fn build_bundle_json(bundle_type: str, entries: &Vec<str>) -> Result<str, FhirError> {
+    if !validate_bundle_type(bundle_type) {
+        return Err(FhirError { code: "E_FHIR_BUNDLE", detail: "invalid FHIR Bundle.type" });
+    }
+    let rt = json::kv_str("resourceType", "Bundle");
+    let bt = json::kv_str("type", bundle_type);
+    var body = "";
+    var i: i32 = 0;
+    let n = entries.len();
+    while i < n {
+        let res = strings::trim(entries[i]);
+        if !strings::starts_with(res, "{") || !strings::ends_with(res, "}") {
+            return Err(FhirError { code: "E_FHIR_ENTRY", detail: "Bundle entry must be a valid JSON object" });
+        }
+        let _ = parse_resource_type(res)?;
+        if i > 0 {
+            body = f"{body},";
+        }
+        body = f"{body}{{\"resource\":{res}}}";
+        i += 1;
+    }
+    return Ok(f"{{{rt},{bt},\"entry\":[{body}]}}");
+}
+
+/// Extracts `resourceType` from a FHIR JSON document.
+export fn parse_resource_type(doc: str) -> Result<str, FhirError> {
+    let rt = json::try_get_str(doc, "resourceType");
+    match rt {
+        Some(v) => {
+            if strings::is_empty(v) {
+                return Err(FhirError { code: "E_FHIR_RT", detail: "empty resourceType" });
+            }
+            return Ok(v);
+        },
+        None => return Err(FhirError { code: "E_FHIR_RT", detail: "missing resourceType" }),
+    }
+}
+
+/// Parses a FHIR R4 Patient JSON document into `FhirPatient`.
+export fn parse_patient(doc: str) -> Result<FhirPatient, FhirError> {
+    let rt = parse_resource_type(doc)?;
+    if rt != "Patient" {
+        return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType Patient" });
+    }
+    let id = json::try_get_str(doc, "id").unwrap_or("");
+    if strings::is_empty(id) {
+        return Err(FhirError { code: "E_FHIR_ID", detail: "missing Patient.id" });
+    }
+    let gender = json::try_get_str(doc, "gender").unwrap_or("unknown");
+    if !validate_gender(gender) {
+        return Err(FhirError { code: "E_FHIR_GENDER", detail: "invalid Patient.gender" });
+    }
+    let family = json::try_get_str(doc, "name.0.family").unwrap_or("");
+    let given = json::try_get_str(doc, "name.0.given.0").unwrap_or("");
+    let birth_date = json::try_get_str(doc, "birthDate").unwrap_or("");
+    return Ok(FhirPatient {
+        id: id,
+        family: family,
+        given: given,
+        birth_date: birth_date,
+        gender: gender,
+    });
+}
+
+/// Parses and validates `status` from a FHIR R4 Observation JSON document.
+export fn parse_observation_status(doc: str) -> Result<str, FhirError> {
+    let rt = parse_resource_type(doc)?;
+    if rt != "Observation" {
+        return Err(FhirError { code: "E_FHIR_TYPE", detail: "expected resourceType Observation" });
+    }
+    let st = json::try_get_str(doc, "status").unwrap_or("");
+    if !validate_observation_status(st) {
+        return Err(FhirError { code: "E_FHIR_STATUS", detail: "missing or invalid Observation.status" });
+    }
+    return Ok(st);
+}

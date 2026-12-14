@@ -475,6 +475,9 @@ PatternInfo Checker::resolve_variant_pattern(const Pattern& p, const StructInfo&
     const bool option_pattern = is_option(owner_type) &&
         (bare_option_variant(p.path) || p.path == "Option::Some" || p.path == "Option::None");
     const auto* written = builtin_pattern || option_pattern ? &owner : enum_owner(p.path, p.pos);
+    if (written && written != &owner && owner.type_argument && written->decl == owner.decl && !written->type_argument) {
+        written = &owner;
+    }
     if (written != &owner) {
         // 경로를 이 파일에서 열거형으로 해석하지 못했고 고칠 import·한정이 있으면 식의 변형 경로와 같은 이름
         // 진단이다. 기대한 타입은 이 파일에서 보이지 않는 모듈일 수 있으므로 메시지에 넣지 않는다.
@@ -961,6 +964,13 @@ const StructInfo* Checker::enum_owner(const std::string& path, Position pos) con
     const auto sep = path.find("::");
     if (sep == std::string::npos) return nullptr;
     const auto last = path.rfind("::");
+    if (last != sep) {
+        const std::string type_part = path.substr(0, last);
+        if (type_part.find('<') != std::string::npos && type_part.ends_with('>')) {
+            const StructInfo* info = nominal(type_part, pos, TypeLookup::Ordinary);
+            return info && info->decl->variants ? info : nullptr;
+        }
+    }
     if (sep == last) {
         const std::string name = path.substr(0, sep);
         if (local_types_ && local_types_->find(name)) return nullptr;
@@ -1445,7 +1455,7 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
     const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
     if (!binding && root.kind == Expr::Kind::Name && named_constant(root))
         fail(root.pos, "E_TYPE", "cannot assign to constant `" + root.text + "`");
-    if (shared_structure_place(target, scope) && !(field && binding && binding->exclusive_structure))
+    if (shared_structure_place(target, scope) && !((field || indexed) && binding && binding->exclusive_structure))
         fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
     // 가변 참조를 통한 대입은 아직 범위 밖이다. `*`는 대여한 패턴의 스칼라를 읽기만 한다.
     if (target.kind == Expr::Kind::Unary && target.text == "*")
@@ -1455,12 +1465,12 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
         fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
     if (!field && !indexed && binding && binding->closure_capture)
         fail(target.pos, "E_TYPE", "reassignment of a captured binding is not supported");
-    if (field && !(binding && (binding->exclusive_structure ||
-                             (binding->closure_capture && binding->is_mutable))))
-        fail(target.pos, "E_TYPE", "field assignment requires a field of the &mut self receiver");
+    if (field && !(binding && (binding->exclusive_structure || binding->is_mutable)))
+        fail(target.pos, "E_TYPE", "field assignment requires a mutable `var` binding or `&mut` receiver");
     if (indexed) {
         const Expr& seq_expr = target.args.front();
-        const Type seq_type = check_expr(seq_expr, scope);
+        const Type seq_type = seq_expr.kind == Expr::Kind::Name && shared_structure_place(seq_expr, scope)
+            ? check_name(seq_expr, scope, true) : check_expr(seq_expr, scope);
         if (!(seq_type.kind == Kind::Struct && seq_type.structure && seq_type.structure->vector_element))
             fail(target.pos, "E_TYPE", "indexed assignment requires a mutable Vec<T>");
         if (!binding || (!binding->is_mutable && !binding->exclusive_structure))
