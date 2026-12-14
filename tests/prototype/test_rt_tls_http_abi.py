@@ -414,6 +414,11 @@ export fn main() -> i32 {
                     b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
                     b"a\r\ntrunc",
                 ),
+                (
+                    "reject",
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n"
+                    b"\xb0C",
+                ),
             ]
             for mode, raw_resp in cases:
                 srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

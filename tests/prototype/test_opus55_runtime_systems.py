@@ -197,7 +197,16 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 "    io::println(dicom::write_part10(1, bad));\n"
                 "    io::println(tls::write_str(1, bad, 100));\n"
                 "    io::println(http::request(\"GET\", bad, 80, \"/\", \"\", \"\", 100));\n"
+                "    io::println(http::err_nul() != -7 && tls::err_nul() == -10);\n"
+                "    // N8-M1: HTTP request-splitting / CTL / whitespace / >300000ms rejected in http.sal wrapper\n"
+                "    io::println(http::request(\"GET\", \"127.0.0.1\", 80, \"/a HTTP/1.1\\r\\nX-Inj: 1\", \"\", \"\", 1000));\n"
+                "    io::println(http::request(\"GET\\r\\nX\", \"127.0.0.1\", 80, \"/\", \"\", \"\", 1000));\n"
+                "    io::println(http::request(\"GET\", \"127.0.0.1\", 80, \"/\", \"text/plain\\r\\nX: 1\", \"\", 1000));\n"
+                "    io::println(http::request(\"GET\", \"127.0.0.1\", 80, \"/\", \"\", \"\", 300001));\n"
+                "    io::println(http::https_request(\"GET\", \"127.0.0.1\", 443, \"/a HTTP/1.1\\r\\nX: 1\", \"\", \"\", \"ca.pem\", \"\", \"\", 1000));\n"
+                "    io::println(http::send_tls_response(1, 200, \"text/plain\\r\\nX: 1\", \"ok\", 1000));\n"
                 "    io::println(db::open_wal(bad));\n"
+                "    io::println(db::journal_append(1, bad, \"p\", 1));\n"
                 "    io::println(slog::open(bad));\n"
                 "    io::println(audit::open(bad));\n"
                 "    let fb = framing::new_buf(64);\n"
@@ -238,7 +247,7 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(
                 res.stdout,
-                "-7\n-7\n-7\n-7\n-7\n-7\n-7\n-7\n0\n-1\n0\n-1\ntrue\n8\nMSH|A\ntrue\n10\ntrue\ntrue\n",
+                "-7\n-10\n-10\ntrue\n-1\n-1\n-1\n-1\n-1\n-1\n-7\n-7\n-7\n-7\n-7\n-7\n0\n-1\n0\n-1\ntrue\n8\nMSH|A\ntrue\n10\ntrue\ntrue\n",
             )
 
             # N5-L3: non-canonical audit numeric field ("01|...") must fail verify_chain

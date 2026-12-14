@@ -23,9 +23,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define MAX_SINKS 32
+#define MAX_SINKS 64
 #define MAX_METRICS 128
-#define MAX_PATH_LEN 1024
+#define MAX_PATH_LEN SALUS_OBS_MAX_PATH_LEN
 
 typedef struct {
     int in_use;
@@ -33,6 +33,9 @@ typedef struct {
     uint32_t gen;
     FILE* fp;
     char path[MAX_PATH_LEN];
+    int has_dev_ino;
+    dev_t dev;
+    ino_t ino;
     uint64_t last_hash;
     int64_t seq;
 } AuditSink;
@@ -110,6 +113,9 @@ typedef struct {
     uint32_t gen;
     FILE* fp;
     char path[MAX_PATH_LEN];
+    int has_dev_ino;
+    dev_t dev;
+    ino_t ino;
     int64_t redactions;
 } LogSink;
 
@@ -215,6 +221,26 @@ static int path_in_log_sinks(const char* norm_path) {
     return 0;
 }
 
+static int dev_ino_in_audit_sinks(dev_t dev, ino_t ino) {
+    for (int i = 0; i < MAX_SINKS; ++i) {
+        if (g_audits[i].in_use && g_audits[i].has_dev_ino &&
+            g_audits[i].dev == dev && g_audits[i].ino == ino) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int dev_ino_in_log_sinks(dev_t dev, ino_t ino) {
+    for (int i = 0; i < MAX_SINKS; ++i) {
+        if (g_logs[i].in_use && g_logs[i].has_dev_ino &&
+            g_logs[i].dev == dev && g_logs[i].ino == ino) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 const char* salus_rt_obs_backend_name(void) {
     return "standalone-obs";
 }
@@ -228,12 +254,31 @@ int32_t salus_rt_audit_open(const char* path) {
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_CHANNEL_COLLISION;
     }
+    struct stat pre_st;
+    if (stat(path, &pre_st) == 0 &&
+        (dev_ino_in_log_sinks(pre_st.st_dev, pre_st.st_ino) ||
+         dev_ino_in_audit_sinks(pre_st.st_dev, pre_st.st_ino))) {
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_CHANNEL_COLLISION;
+    }
     for (int i = 0; i < MAX_SINKS; ++i) {
         if (!g_audits[i].in_use) {
             FILE* fp = fopen(path, "a+");
             if (!fp) {
                 pthread_mutex_unlock(&g_obs_mu);
                 return SALUS_OBS_ERR_IO;
+            }
+            struct stat fd_st;
+            if (fstat(fileno(fp), &fd_st) != 0) {
+                fclose(fp);
+                pthread_mutex_unlock(&g_obs_mu);
+                return SALUS_OBS_ERR_IO;
+            }
+            if (dev_ino_in_log_sinks(fd_st.st_dev, fd_st.st_ino) ||
+                dev_ino_in_audit_sinks(fd_st.st_dev, fd_st.st_ino)) {
+                fclose(fp);
+                pthread_mutex_unlock(&g_obs_mu);
+                return SALUS_OBS_ERR_CHANNEL_COLLISION;
             }
             /* Recover existing chain state (seq, last_hash) on reopen so restarts preserve chain continuity. */
             rewind(fp);
@@ -262,6 +307,7 @@ int32_t salus_rt_audit_open(const char* path) {
                     ++p;
                 }
                 if (count != 7 ||
+                    fields[2][0] == '\0' || fields[3][0] == '\0' || fields[4][0] == '\0' ||
                     strlen(fields[2]) > 256 || strlen(fields[3]) > 256 || strlen(fields[4]) > 1024) {
                     fclose(fp);
                     pthread_mutex_unlock(&g_obs_mu);
@@ -303,6 +349,9 @@ int32_t salus_rt_audit_open(const char* path) {
             g_audits[i].gen = next_gen;
             g_audits[i].fp = fp;
             snprintf(g_audits[i].path, sizeof(g_audits[i].path), "%s", norm);
+            g_audits[i].has_dev_ino = 1;
+            g_audits[i].dev = fd_st.st_dev;
+            g_audits[i].ino = fd_st.st_ino;
             g_audits[i].last_hash = recovered_hash;
             g_audits[i].seq = recovered_seq;
             int32_t h = encode_obs_handle(i, next_gen);
@@ -320,7 +369,9 @@ int32_t salus_rt_audit_append(
     const char* action,
     const char* resource_id,
     int64_t ts_ms) {
-    if (!actor || !action || !resource_id) return SALUS_OBS_ERR_INVALID;
+    if (!actor || !actor[0] || !action || !action[0] || !resource_id || !resource_id[0]) {
+        return SALUS_OBS_ERR_INVALID;
+    }
     if (strchr(actor, '\n') || strchr(action, '\n') || strchr(resource_id, '\n') ||
         strchr(actor, '\r') || strchr(action, '\r') || strchr(resource_id, '\r') ||
         strchr(actor, '|') || strchr(action, '|') || strchr(resource_id, '|')) {
@@ -362,7 +413,7 @@ int32_t salus_rt_audit_append(
 }
 
 int32_t salus_rt_audit_verify_chain(const char* path) {
-    if (!path || path[0] == '\0') return SALUS_OBS_ERR_INVALID;
+    if (!path || path[0] == '\0' || strlen(path) >= MAX_PATH_LEN) return SALUS_OBS_ERR_INVALID;
     struct stat st;
     if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) return SALUS_OBS_ERR_IO;
     FILE* fp = fopen(path, "r");
@@ -396,6 +447,7 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
             ++p;
         }
         if (count != 7 ||
+            fields[2][0] == '\0' || fields[3][0] == '\0' || fields[4][0] == '\0' ||
             strlen(fields[2]) > 256 || strlen(fields[3]) > 256 || strlen(fields[4]) > 1024) {
             fclose(fp);
             return SALUS_OBS_ERR_TAMPERED;
@@ -443,11 +495,29 @@ int32_t salus_rt_audit_close(int32_t handle) {
     return SALUS_OBS_OK;
 }
 
-static int contains_sensitive_pattern(const char* msg) {
-    if (strstr(msg, "PHI:") != NULL || strstr(msg, "Bearer ") != NULL) return 1;
-    /* Check SSN (###-##-####) or Korean RRN (######-#######). */
+/* Counts every sensitive pattern occurrence using the same left-to-right scan as kcenon::logger. */
+static int64_t count_sensitive_patterns(const char* msg) {
+    if (!msg) return 0;
     size_t n = strlen(msg);
-    for (size_t i = 0; i < n; ++i) {
+    int64_t count = 0;
+    size_t i = 0;
+    while (i < n) {
+        if (i + 4 <= n && memcmp(msg + i, "PHI:", 4) == 0) {
+            count++;
+            i += 4;
+            while (i < n && !isspace((unsigned char)msg[i]) && msg[i] != ',' && msg[i] != ';') {
+                ++i;
+            }
+            continue;
+        }
+        if (i + 7 <= n && memcmp(msg + i, "Bearer ", 7) == 0) {
+            count++;
+            i += 7;
+            while (i < n && !isspace((unsigned char)msg[i])) {
+                ++i;
+            }
+            continue;
+        }
         if (i + 11 <= n &&
             isdigit((unsigned char)msg[i]) && isdigit((unsigned char)msg[i + 1]) && isdigit((unsigned char)msg[i + 2]) &&
             msg[i + 3] == '-' &&
@@ -455,16 +525,23 @@ static int contains_sensitive_pattern(const char* msg) {
             msg[i + 6] == '-' &&
             isdigit((unsigned char)msg[i + 7]) && isdigit((unsigned char)msg[i + 8]) &&
             isdigit((unsigned char)msg[i + 9]) && isdigit((unsigned char)msg[i + 10])) {
-            return 1;
+            count++;
+            i += 11;
+            continue;
         }
         if (i + 14 <= n && msg[i + 6] == '-') {
             int ok = 1;
             for (size_t k = 0; k < 6; ++k) if (!isdigit((unsigned char)msg[i + k])) ok = 0;
             for (size_t k = 7; k < 14; ++k) if (!isdigit((unsigned char)msg[i + k])) ok = 0;
-            if (ok) return 1;
+            if (ok) {
+                count++;
+                i += 14;
+                continue;
+            }
         }
+        ++i;
     }
-    return 0;
+    return count;
 }
 
 int32_t salus_rt_log_open(const char* path) {
@@ -476,6 +553,11 @@ int32_t salus_rt_log_open(const char* path) {
         pthread_mutex_unlock(&g_obs_mu);
         return SALUS_OBS_ERR_CHANNEL_COLLISION;
     }
+    struct stat pre_st;
+    if (stat(path, &pre_st) == 0 && dev_ino_in_audit_sinks(pre_st.st_dev, pre_st.st_ino)) {
+        pthread_mutex_unlock(&g_obs_mu);
+        return SALUS_OBS_ERR_CHANNEL_COLLISION;
+    }
     for (int i = 0; i < MAX_SINKS; ++i) {
         if (!g_logs[i].in_use) {
             FILE* fp = fopen(path, "a");
@@ -483,12 +565,26 @@ int32_t salus_rt_log_open(const char* path) {
                 pthread_mutex_unlock(&g_obs_mu);
                 return SALUS_OBS_ERR_IO;
             }
+            struct stat fd_st;
+            if (fstat(fileno(fp), &fd_st) != 0) {
+                fclose(fp);
+                pthread_mutex_unlock(&g_obs_mu);
+                return SALUS_OBS_ERR_IO;
+            }
+            if (dev_ino_in_audit_sinks(fd_st.st_dev, fd_st.st_ino)) {
+                fclose(fp);
+                pthread_mutex_unlock(&g_obs_mu);
+                return SALUS_OBS_ERR_CHANNEL_COLLISION;
+            }
             uint32_t next_gen = (g_logs[i].gen & 0x7FFFFFu) + 1u;
             if (next_gen == 0 || next_gen > 0x7FFFFFu) next_gen = 1u;
             g_logs[i].in_use = 1;
             g_logs[i].gen = next_gen;
             g_logs[i].fp = fp;
             snprintf(g_logs[i].path, sizeof(g_logs[i].path), "%s", norm);
+            g_logs[i].has_dev_ino = 1;
+            g_logs[i].dev = fd_st.st_dev;
+            g_logs[i].ino = fd_st.st_ino;
             g_logs[i].redactions = 0;
             int32_t h = encode_obs_handle(i, next_gen);
             pthread_mutex_unlock(&g_obs_mu);
@@ -533,9 +629,10 @@ int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component,
     }
     const char* lvl = (level == SALUS_LOG_ERROR) ? "ERROR" : (level == SALUS_LOG_WARN ? "WARN" : "INFO");
     const char* out_msg = message;
-    if (contains_sensitive_pattern(message)) {
+    int64_t matched = count_sensitive_patterns(message);
+    if (matched > 0) {
         out_msg = "[REDACTED]";
-        s->redactions++;
+        s->redactions += matched;
     }
     if (fprintf(s->fp, "{\"level\":\"%s\",\"component\":\"", lvl) < 0 ||
         write_json_escaped(s->fp, component) < 0 ||
@@ -619,7 +716,10 @@ int64_t salus_rt_metric_counter_get(const char* name) {
 }
 
 int32_t salus_rt_metric_hist_observe_ms(const char* name, int64_t value_ms) {
-    if (!name || name[0] == '\0' || strlen(name) >= 128 || value_ms < 0) return SALUS_OBS_ERR_INVALID;
+    if (!name || name[0] == '\0' || strlen(name) >= 128 ||
+        value_ms < 0 || value_ms > SALUS_OBS_MAX_HIST_MS) {
+        return SALUS_OBS_ERR_INVALID;
+    }
     pthread_mutex_lock(&g_obs_mu);
     for (int i = 0; i < MAX_METRICS; ++i) {
         if (g_hists[i].in_use && strcmp(g_hists[i].name, name) == 0) {

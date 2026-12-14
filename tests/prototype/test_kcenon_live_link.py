@@ -222,6 +222,7 @@ import salus.audit;
 import salus.log as opslog;
 import salus.env;
 import salus.fs;
+import salus.strings;
 
 export fn main() -> i32 {
     let backend: str = audit::backend_name();
@@ -260,9 +261,22 @@ export fn main() -> i32 {
     if opslog::write(lh, opslog::level_info(), "gw", "req PHI:Kim ssn=123-45-6789 rrn=900101-1234567 Bearer secret-jwt-xyz") != 0 {
         return 17;
     }
-    if opslog::redaction_count(lh) < 4 {
+    if opslog::redaction_count(lh) != 4 {
         return 18;
     }
+    // N8-L5(a,c,d) & N8-L11: empty fields, over-limit fields, hist overflow, and >=1024B paths rejected
+    if audit::append(ah, "", "ACT", "RES", 1700000003) != -1 { return 46; }
+    if audit::append(ah, "dr", "", "RES", 1700000003) != -1 { return 47; }
+    if audit::append(ah, "dr", "ACT", "", 1700000003) != -1 { return 48; }
+    let s257: str = strings::repeat("A", 257);
+    let s1025: str = strings::repeat("R", 1025);
+    if audit::append(ah, s257, "ACT", "RES", 1700000003) != -1 { return 49; }
+    if audit::append(ah, "dr", s257, "RES", 1700000003) != -1 { return 50; }
+    if audit::append(ah, "dr", "ACT", s1025, 1700000003) != -1 { return 51; }
+    if opslog::hist_observe_ms("ovf_lat", 9223372036855) != -1 { return 52; }
+    let p_body: str = strings::repeat("p", 1024);
+    let p1024: str = f"/{p_body}";
+    if audit::open(p1024) != -1 || opslog::open(p1024) != -1 || audit::verify_chain(p1024) != -1 { return 53; }
 
     if opslog::counter_inc("fhir_requests_total", 3) != 0 {
         return 19;
@@ -343,6 +357,16 @@ export fn main() -> i32 {
     let _ = fs::write_text(n_path, f"{text::trim(raw_audit)}\\u{0000}junk\\n");
     if audit::verify_chain(n_path) == 0 { return 44; }
     if audit::open(n_path) > 0 { return 45; }
+    // N8-L11 / N7-L2: overlong (>=4096B) line & 257B actor on disk rejected by both verify_chain and open
+    let over_path: str = f"{audit_path}.over";
+    let over_body: str = strings::repeat("A", 4100);
+    let _ = fs::write_text(over_path, f"{over_body}\\n");
+    if audit::verify_chain(over_path) != -4 { return 54; }
+    if audit::open(over_path) != -4 { return 55; }
+    let big_act_path: str = f"{audit_path}.bigact";
+    let _ = fs::write_text(big_act_path, f"1|1000|{s257}|ACT|RES|0000000000000000|0000000000000000\\n");
+    if audit::verify_chain(big_act_path) != -4 { return 56; }
+    if audit::open(big_act_path) != -4 { return 57; }
     io::println("SALUS_TEST_OK");
     return 0;
 }
@@ -469,6 +493,22 @@ export fn main() -> i32 {
     let bad_to: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "", "", 0);
     if bad_to != -1 {
         return 11;
+    }
+    // N8-M1 / N8-L7 / N8-L8: request splitting, timeout cap (>300000ms), and distinct NUL sentinel (-10)
+    if http::request("GET", "127.0.0.1", port, "/a HTTP/1.1\\r\\nX-Inj: 1", "", "", 5000) != -1 {
+        return 20;
+    }
+    if http::request("GET\\r\\nX", "127.0.0.1", port, "/fhir/Patient/1", "", "", 5000) != -1 {
+        return 21;
+    }
+    if http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "text/plain\\r\\nX: 1", "", 5000) != -1 {
+        return 22;
+    }
+    if http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "", "", 300001) != -1 {
+        return 23;
+    }
+    if http::request("GET", "127.0.0.1", port, "/a\\u{0000}b", "", "", 5000) != -10 {
+        return 24;
     }
 
     let rh: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "application/fhir+json", "", 5000);
@@ -651,7 +691,7 @@ export fn main() -> i32 {
         return 26;
     }
     if stop_rc != 0 {
-        return 28;
+        return 47;
     }
     // L-b generational ABA check for DIMSE SCP server registry
     let srv2: i32 = dicom::echo_scp_start("SALUS_SCP", 11183);

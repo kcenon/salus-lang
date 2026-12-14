@@ -570,6 +570,7 @@ std::string list_dir(std::string_view path) {
     while (struct dirent* entry = ::readdir(dir)) {
         const std::string_view name(entry->d_name);
         if (name == "." || name == "..") continue;
+        if (!valid_utf8(name)) throw Error("directory entry name is not valid UTF-8");
         entries.emplace_back(name);
     }
     std::sort(entries.begin(), entries.end());
@@ -1066,7 +1067,9 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
         std::lock_guard<std::mutex> lock(state.mutex);
         if (ints[0] < 0 || static_cast<std::size_t>(ints[0]) >= state.args.size())
             throw Error("program argument index out of bounds");
-        return {0, {}, state.args[static_cast<std::size_t>(ints[0])]};
+        const std::string& arg = state.args[static_cast<std::size_t>(ints[0])];
+        if (!valid_utf8(arg)) throw Error("program argument is not valid UTF-8");
+        return {0, {}, arg};
     }
     case Op::EnvHas: {
         if (text.empty()) throw Error("environment variable name must not be empty");
@@ -1077,6 +1080,7 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
         if (text.empty()) throw Error("environment variable name must not be empty");
         const std::string key(text);
         const char* value = std::getenv(key.c_str());
+        if (value && !valid_utf8(value)) throw Error("environment variable value is not valid UTF-8");
         return {0, {}, value ? std::string(value) : std::string{}};
     }
     case Op::IoEprintln: {

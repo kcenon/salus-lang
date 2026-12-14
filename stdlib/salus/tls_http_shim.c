@@ -51,8 +51,59 @@ static int is_method_head(const char* method) {
 
 #define MAX_TLS_SLOTS 64
 #define MAX_RESP_SLOTS 64
-#define MAX_TIMEOUT_MS 600000
-#define MAX_IO_BYTES (4 * 1024 * 1024)
+#define MAX_TIMEOUT_MS SALUS_NET_MAX_TIMEOUT_MS
+#define MAX_IO_BYTES SALUS_NET_MAX_IO_BYTES
+
+static int is_valid_utf8_no_nul(const unsigned char* s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = s[i];
+        if (c == 0x00) return 0;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return 0;
+        size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > len) return 0;
+        for (size_t k = 1; k < w; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return 0;
+        }
+        unsigned char second = s[i + 1];
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return 0;
+        }
+        i += w;
+    }
+    return 1;
+}
+
+static const char* http_reason_phrase(int32_t code) {
+    switch (code) {
+        case 200: return "OK";
+        case 201: return "Created";
+        case 202: return "Accepted";
+        case 204: return "No Content";
+        case 301: return "Moved Permanently";
+        case 302: return "Found";
+        case 304: return "Not Modified";
+        case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 403: return "Forbidden";
+        case 404: return "Not Found";
+        case 405: return "Method Not Allowed";
+        case 409: return "Conflict";
+        case 413: return "Payload Too Large";
+        case 422: return "Unprocessable Entity";
+        case 429: return "Too Many Requests";
+        case 500: return "Internal Server Error";
+        case 502: return "Bad Gateway";
+        case 503: return "Service Unavailable";
+        case 504: return "Gateway Timeout";
+        default:  return "Status";
+    }
+}
 
 typedef struct {
     int in_use;
@@ -652,6 +703,11 @@ const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int3
         release_tls_op_and_maybe_free(stream_handle);
         return "";
     }
+    if (!is_valid_utf8_no_nul((const unsigned char*)buf, (size_t)n)) {
+        free(buf);
+        release_tls_op_and_maybe_free(stream_handle);
+        return "";
+    }
     buf[n] = '\0';
     SSL* d_ssl = NULL;
     int d_fd = -1;
@@ -882,6 +938,10 @@ static int decode_chunked_body(const char* src, size_t src_len, char** out_body)
             free(buf);
             return SALUS_NET_ERR_HTTP_PARSE;
         }
+        if (memchr(src + pos, '\0', chunk_size) != NULL) {
+            free(buf);
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
         if (out_len + chunk_size + 1 > cap) {
             size_t new_cap = cap;
             while (new_cap < out_len + chunk_size + 1) {
@@ -962,6 +1022,10 @@ static int parse_http_response(const char* raw, size_t raw_len, int is_head, int
         char* decoded = NULL;
         int rc = decode_chunked_body(body_start, body_len, &decoded);
         if (rc != SALUS_NET_OK) return rc;
+        if (!is_valid_utf8_no_nul((const unsigned char*)decoded, strlen(decoded))) {
+            free(decoded);
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
         *out_status = status;
         *out_body = decoded;
         return SALUS_NET_OK;
@@ -971,6 +1035,9 @@ static int parse_http_response(const char* raw, size_t raw_len, int is_head, int
         body_len = expected_cl;
     } else if (require_explicit_framing) {
         return SALUS_NET_ERR_IO;
+    }
+    if (!is_valid_utf8_no_nul((const unsigned char*)body_start, body_len)) {
+        return SALUS_NET_ERR_HTTP_PARSE;
     }
     char* copy = (char*)malloc(body_len + 1);
     if (!copy) return SALUS_NET_ERR_IO;
@@ -1019,7 +1086,10 @@ int32_t salus_rt_http_request(
     const char* content_type,
     const char* body,
     int32_t timeout_ms) {
-    if (!method || !host || !path || !valid_timeout(timeout_ms)) return SALUS_NET_ERR_INVALID;
+    if (!method || method[0] == '\0' || !host || host[0] == '\0' || !path || path[0] == '\0' ||
+        port < 1 || port > 65535 || !valid_timeout(timeout_ms)) {
+        return SALUS_NET_ERR_INVALID;
+    }
     size_t req_len = 0;
     char* req = build_http_request(method, host, port, path, content_type, body, &req_len);
     if (!req) return SALUS_NET_ERR_INVALID;
@@ -1129,7 +1199,10 @@ int32_t salus_rt_https_request(
     const char* client_cert_pem,
     const char* client_key_pem,
     int32_t timeout_ms) {
-    if (!method || !host || !path || !ca_pem || !valid_timeout(timeout_ms)) return SALUS_NET_ERR_INVALID;
+    if (!method || method[0] == '\0' || !host || host[0] == '\0' || !path || path[0] == '\0' ||
+        !ca_pem || ca_pem[0] == '\0' || port < 1 || port > 65535 || !valid_timeout(timeout_ms)) {
+        return SALUS_NET_ERR_INVALID;
+    }
     size_t req_len = 0;
     char* req = build_http_request(method, host, port, path, content_type, body, &req_len);
     if (!req) return SALUS_NET_ERR_INVALID;
@@ -1149,7 +1222,11 @@ int32_t salus_rt_https_request(
 
     pthread_mutex_lock(&g_net_mu);
     TlsSlot* slot = get_tls_slot_locked(stream);
-    SSL* ssl = slot ? slot->ssl : NULL;
+    SSL* ssl = (slot && !slot->is_listener && slot->ssl) ? slot->ssl : NULL;
+    int sfd = ssl ? slot->fd : -1;
+    if (ssl) {
+        slot->active_ops += 1;
+    }
     pthread_mutex_unlock(&g_net_mu);
     if (!ssl) {
         salus_rt_tls_close(stream);
@@ -1159,6 +1236,7 @@ int32_t salus_rt_https_request(
     size_t len = 0;
     char* resp = (char*)malloc(cap);
     if (!resp) {
+        release_tls_op_and_maybe_free(stream);
         salus_rt_tls_close(stream);
         return SALUS_NET_ERR_IO;
     }
@@ -1169,6 +1247,7 @@ int32_t salus_rt_https_request(
         int64_t rem = deadline_ms - monotonic_now_ms();
         if (rem <= 0) {
             free(resp);
+            release_tls_op_and_maybe_free(stream);
             salus_rt_tls_close(stream);
             return SALUS_NET_ERR_TIMEOUT;
         }
@@ -1178,12 +1257,14 @@ int32_t salus_rt_https_request(
             char* tmp = (char*)realloc(resp, ncap);
             if (!tmp) {
                 free(resp);
+                release_tls_op_and_maybe_free(stream);
                 salus_rt_tls_close(stream);
                 return SALUS_NET_ERR_IO;
             }
             resp = tmp;
             cap = ncap;
         }
+        set_socket_timeouts(sfd, (int32_t)rem);
         ERR_clear_error();
         errno = 0;
         int n = SSL_read(ssl, resp + len, (int)(cap - len - 1));
@@ -1210,9 +1291,11 @@ int32_t salus_rt_https_request(
 #endif
         int err = errno;
         free(resp);
+        release_tls_op_and_maybe_free(stream);
         salus_rt_tls_close(stream);
         return (err == EAGAIN || err == EWOULDBLOCK) ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_IO;
     }
+    release_tls_op_and_maybe_free(stream);
     salus_rt_tls_close(stream);
     if (!got_eof) {
         free(resp);
@@ -1272,14 +1355,18 @@ int32_t salus_rt_http_send_response(
     if (has_crlf_or_ctl(ct, 0)) return SALUS_NET_ERR_INVALID;
     const char* b = body ? body : "";
     size_t blen = strlen(b);
+    int bodyless = (status_code >= 100 && status_code <= 199) || status_code == 204 || status_code == 304;
+    if (bodyless && blen > 0) return SALUS_NET_ERR_INVALID;
     size_t cap = blen + 256 + strlen(ct);
     char* wire = (char*)malloc(cap);
     if (!wire) return SALUS_NET_ERR_IO;
-    const char* reason = (status_code == 201) ? "Created" : (status_code == 200 ? "OK" : "Status");
-    int n = snprintf(
-        wire, cap,
-        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
-        status_code, reason, ct, blen, b);
+    const char* reason = http_reason_phrase(status_code);
+    int n = bodyless
+        ? snprintf(wire, cap, "HTTP/1.1 %d %s\r\nConnection: close\r\n\r\n", status_code, reason)
+        : snprintf(
+            wire, cap,
+            "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+            status_code, reason, ct, blen, b);
     if (n < 0 || (size_t)n >= cap) {
         free(wire);
         return SALUS_NET_ERR_IO;

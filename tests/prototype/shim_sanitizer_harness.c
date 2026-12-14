@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 extern int32_t salus_sqlite_open_wal(const char* path);
 extern int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64_t ts);
@@ -61,6 +62,44 @@ static int test_observability(const char* dir) {
     CHECK(ah > 0);
     CHECK(salus_rt_audit_open(audit_path) == SALUS_OBS_ERR_CHANNEL_COLLISION);
     CHECK(salus_rt_log_open(audit_path) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+    /* N8-L4: path-alias collision via ./ and sub/../ must be caught by (st_dev, st_ino). */
+    {
+        char dot_alias[512];
+        char sub_dir[512];
+        char dotdot_alias[512];
+        snprintf(dot_alias, sizeof(dot_alias), "%s/./audit.log", dir);
+        snprintf(sub_dir, sizeof(sub_dir), "%s/sub", dir);
+        (void)mkdir(sub_dir, 0700);
+        snprintf(dotdot_alias, sizeof(dotdot_alias), "%s/sub/../audit.log", dir);
+        CHECK(salus_rt_log_open(dot_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_log_open(dotdot_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_audit_open(dot_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+    }
+    /* N8-L5(a) & N8-L11: empty fields and over-limit fields (257B actor/action, 1025B resource) rejected. */
+    CHECK(salus_rt_audit_append(ah, "", "WRITE", "res", 1000) == SALUS_OBS_ERR_INVALID);
+    CHECK(salus_rt_audit_append(ah, "svc", "", "res", 1000) == SALUS_OBS_ERR_INVALID);
+    CHECK(salus_rt_audit_append(ah, "svc", "WRITE", "", 1000) == SALUS_OBS_ERR_INVALID);
+    {
+        char bad_257[258];
+        char bad_1025[1026];
+        memset(bad_257, 'A', 257);
+        bad_257[257] = '\0';
+        memset(bad_1025, 'R', 1025);
+        bad_1025[1025] = '\0';
+        CHECK(salus_rt_audit_append(ah, bad_257, "WRITE", "res", 1000) == SALUS_OBS_ERR_INVALID);
+        CHECK(salus_rt_audit_append(ah, "svc", bad_257, "res", 1000) == SALUS_OBS_ERR_INVALID);
+        CHECK(salus_rt_audit_append(ah, "svc", "WRITE", bad_1025, 1000) == SALUS_OBS_ERR_INVALID);
+    }
+    /* N8-L5(d): paths >= 1024 bytes rejected by open & verify_chain. */
+    {
+        char huge_path[1026];
+        memset(huge_path, 'x', 1024);
+        huge_path[0] = '/';
+        huge_path[1024] = '\0';
+        CHECK(salus_rt_audit_open(huge_path) == SALUS_OBS_ERR_INVALID);
+        CHECK(salus_rt_log_open(huge_path) == SALUS_OBS_ERR_INVALID);
+        CHECK(salus_rt_audit_verify_chain(huge_path) == SALUS_OBS_ERR_INVALID);
+    }
 
     char long_res[601];
     memset(long_res, 'R', 600);
@@ -113,12 +152,40 @@ static int test_observability(const char* dir) {
             CHECK(salus_rt_audit_verify_chain(nul_path) == SALUS_OBS_ERR_TAMPERED);
             CHECK(salus_rt_audit_open(nul_path) == SALUS_OBS_ERR_TAMPERED);
         }
+        /* N8-L11 / N7-L2: overlong (>=4096B) line & 257B actor on disk rejected as TAMPERED. */
+        {
+            char over_path[512];
+            snprintf(over_path, sizeof(over_path), "%s/audit_overlong.log", dir);
+            FILE* of = fopen(over_path, "wb");
+            CHECK(of != NULL);
+            for (int k = 0; k < 4100; ++k) fputc('A', of);
+            fputc('\n', of);
+            fclose(of);
+            CHECK(salus_rt_audit_verify_chain(over_path) == SALUS_OBS_ERR_TAMPERED);
+            CHECK(salus_rt_audit_open(over_path) == SALUS_OBS_ERR_TAMPERED);
+
+            char big_actor_path[512];
+            snprintf(big_actor_path, sizeof(big_actor_path), "%s/audit_big_actor.log", dir);
+            FILE* bf = fopen(big_actor_path, "wb");
+            CHECK(bf != NULL);
+            char actor257[258];
+            memset(actor257, 'X', 257);
+            actor257[257] = '\0';
+            fprintf(bf, "1|1000|%s|ACT|RES|0000000000000000|0000000000000000\n", actor257);
+            fclose(bf);
+            CHECK(salus_rt_audit_verify_chain(big_actor_path) == SALUS_OBS_ERR_TAMPERED);
+            CHECK(salus_rt_audit_open(big_actor_path) == SALUS_OBS_ERR_TAMPERED);
+        }
     }
 
     int32_t lh = salus_rt_log_open(log_path);
     CHECK(lh > 0);
     CHECK(salus_rt_log_write(lh, SALUS_LOG_INFO, "comp\"x", "line1\nPHI:Secret") == SALUS_OBS_OK);
     CHECK(salus_rt_log_redaction_count(lh) == 1);
+    /* N8-L5(b): multi-pattern message counts all 4 sensitive patterns identically to kcenon backend. */
+    CHECK(salus_rt_log_write(lh, SALUS_LOG_INFO, "gw",
+                             "req PHI:Kim ssn=123-45-6789 rrn=900101-1234567 Bearer secret-jwt-xyz") == SALUS_OBS_OK);
+    CHECK(salus_rt_log_redaction_count(lh) == 5);
     CHECK(salus_rt_log_close(lh) == SALUS_OBS_OK);
 
     CHECK(salus_rt_metric_counter_inc("req_total", 3) == SALUS_OBS_OK);
@@ -134,6 +201,8 @@ static int test_observability(const char* dir) {
     CHECK(salus_rt_metric_hist_max_ms("lat_ms") == 42);
     CHECK(salus_rt_metric_hist_count("") == 0);
     CHECK(salus_rt_metric_hist_max_ms("") == 0);
+    /* N8-L5(c): value_ms exceeding SALUS_OBS_MAX_HIST_MS rejected without signed overflow UB. */
+    CHECK(salus_rt_metric_hist_observe_ms("lat_ms", SALUS_OBS_MAX_HIST_MS + 1LL) == SALUS_OBS_ERR_INVALID);
     return 0;
 }
 
@@ -227,6 +296,12 @@ static int test_tls_http_guards(void) {
     CHECK(salus_rt_tls_write_str(999, "hi", 1000) == SALUS_NET_ERR_NOT_FOUND);
     CHECK(salus_rt_http_request("GET\r\nBad", "127.0.0.1", 80, "/", "text/plain", "", 1000) ==
           SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_http_request("GET", "127.0.0.1", 80, "/a HTTP/1.1\r\nX-Inj: 1", "", "", 1000) ==
+          SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_http_request("GET", "127.0.0.1", 80, "/", "text/plain", "", SALUS_NET_MAX_TIMEOUT_MS + 1) ==
+          SALUS_NET_ERR_INVALID);
+    CHECK(strcmp(salus_rt_tls_read_str(999, SALUS_NET_MAX_IO_BYTES + 1, 1000), "") == 0);
+    CHECK(salus_rt_http_send_response(999, 204, "", "nonempty", 1000) == SALUS_NET_ERR_INVALID);
     return 0;
 }
 

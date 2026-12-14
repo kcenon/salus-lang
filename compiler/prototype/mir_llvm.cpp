@@ -1062,6 +1062,9 @@ private:
                 line(raw + " = call ptr @" + ext.name + "(" + args + ")");
                 free_cstrs();
                 const std::string wrapped = throwing_call("ptr", "@salus_text_from_cstr", "ptr " + raw);
+                const std::string ok = temp();
+                line(ok + " = icmp ne ptr " + wrapped + ", null");
+                check(ok, ins.pos, "", "extern \"C\" call returned invalid UTF-8");
                 assign(ins.dst, Type::Text, wrapped, true);
             } else {
                 const std::string res = temp();
