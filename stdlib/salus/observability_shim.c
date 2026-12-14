@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define MAX_SINKS 32
@@ -56,6 +57,35 @@ static int parse_canonical_i64(const char* s, int64_t* out) {
     if (errno != 0 || !endp || *endp != '\0') return 0;
     *out = (int64_t)v;
     return 1;
+}
+
+static int read_audit_line(FILE* fp, char* buf, size_t cap, int* had_nul, int* io_err) {
+    *had_nul = 0;
+    *io_err = 0;
+    size_t len = 0;
+    int ch = 0;
+    while ((ch = fgetc(fp)) != EOF) {
+        if (ch == '\0') {
+            *had_nul = 1;
+            return 1;
+        }
+        if (ch == '\n') {
+            buf[len] = '\0';
+            return 1;
+        }
+        if (len + 1 < cap) {
+            buf[len++] = (char)ch;
+        }
+    }
+    if (ferror(fp)) {
+        *io_err = 1;
+        return 0;
+    }
+    if (len > 0) {
+        buf[len] = '\0';
+        return 1;
+    }
+    return 0;
 }
 
 static int parse_canonical_hex64(const char* s, uint64_t* out) {
@@ -210,7 +240,14 @@ int32_t salus_rt_audit_open(const char* path) {
             int64_t expected_seq = 1;
             uint64_t recovered_hash = 0ULL;
             int64_t recovered_seq = 0;
-            while (fgets(line, sizeof(line), fp) != NULL) {
+            int had_nul = 0;
+            int io_err = 0;
+            while (read_audit_line(fp, line, sizeof(line), &had_nul, &io_err)) {
+                if (had_nul) {
+                    fclose(fp);
+                    pthread_mutex_unlock(&g_obs_mu);
+                    return SALUS_OBS_ERR_TAMPERED;
+                }
                 size_t len = strlen(line);
                 while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
                 if (len == 0) continue;
@@ -245,6 +282,11 @@ int32_t salus_rt_audit_open(const char* path) {
                 recovered_seq = seq;
                 expected_prev = stored_hash;
                 expected_seq++;
+            }
+            if (io_err) {
+                fclose(fp);
+                pthread_mutex_unlock(&g_obs_mu);
+                return SALUS_OBS_ERR_IO;
             }
             if (fseek(fp, 0, SEEK_END) != 0) {
                 fclose(fp);
@@ -318,13 +360,21 @@ int32_t salus_rt_audit_append(
 
 int32_t salus_rt_audit_verify_chain(const char* path) {
     if (!path || path[0] == '\0') return SALUS_OBS_ERR_INVALID;
+    struct stat st;
+    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) return SALUS_OBS_ERR_IO;
     FILE* fp = fopen(path, "r");
     if (!fp) return SALUS_OBS_ERR_IO;
 
     char line[4096];
     uint64_t expected_prev = 0ULL;
     int64_t expected_seq = 1;
-    while (fgets(line, sizeof(line), fp) != NULL) {
+    int had_nul = 0;
+    int io_err = 0;
+    while (read_audit_line(fp, line, sizeof(line), &had_nul, &io_err)) {
+        if (had_nul) {
+            fclose(fp);
+            return SALUS_OBS_ERR_TAMPERED;
+        }
         size_t len = strlen(line);
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
             line[--len] = '\0';
@@ -365,6 +415,10 @@ int32_t salus_rt_audit_verify_chain(const char* path) {
         }
         expected_prev = stored_hash;
         expected_seq++;
+    }
+    if (io_err || ferror(fp)) {
+        fclose(fp);
+        return SALUS_OBS_ERR_IO;
     }
     fclose(fp);
     return SALUS_OBS_OK;
