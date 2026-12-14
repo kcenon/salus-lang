@@ -4,6 +4,9 @@
 
 2026-12-06, `develop`의 `eb01755` 기준의 시점 기록이다. 앞선 판은 2026-11-25 `main`의 `5003b86` 기준이었고, 그 뒤 주장 11개를 "시험함"으로 올린 것과 처리계 품질 도구(커버리지, 변이, 수용 시나리오, 지표 수집)를 더한 것이 가장 큰 변화다. 시험은 macOS arm64에서 돌렸다. 이 기계에는 Rust 도구 체인이 없어 Rust가 필요한 단계는 실행하지 않았다. 수치의 원자료는 [품질 지표 기준선 `eb01755`](quality/quality-eb01755.md)에 있다.
 
+> [!NOTE]
+> **시점 스냅샷 안내**: 이 문서는 2026-12-06(`eb01755`) 시점의 측정 기록을 보존한다. 이후 트랙에서 `engine.cpp`가 `engine_checker*.{hpp,cpp}` 및 `engine_interpreter.cpp`로 모듈화(~5.4만 줄)되었고, `stdlib/salus/` 23개 모듈과 `runtime/abi/` C99 심 및 `kcenon` C++20 어댑터가 추가되었으며, 주장 **23건의 `Evidenced` 승격**과 이상 **12건(`ANO-001`–`ANO-012`) 전수 공식 종결**이 완료되었다. 최신 상태는 [현재 상태](../docs/guide/status.ko.md)와 [P1a 종료 판정 근거](../docs/prereg/p1a-exit-evidence.ko.md)를 참고하며, 아래 구조 표의 소스 링크는 분할된 최신 파일 경로로 갱신했다.
+
 ## 현재 단계
 
 Salus는 의료 시스템을 첫 대상으로 삼는 안전 우선 시스템 언어다. 설계 초안 v0.1.6과 동작하는 시제품이 있다. 공식 진행 단계는 타입과 단순 대여를 다루는 P1a다. G0 통과와 P0 완료가 기록되어 있으며, 다음 관문인 G1의 통과 기록은 없다. 주장 대장에 등록된 78개 항목 가운데 11개가 범위를 적은 "시험함"이고 67개는 "설계만"이며 "증거 있음"은 없다. 열린 이슈는 99건(#8~#106)이고 그중 P1a 마일스톤이 16건이다. [현재 상태](../docs/guide/status.ko.md#한-줄-요약) · [로드맵](../docs/08-roadmap.ko.md#다음-세션에서-이어갈-위치) · [주장 대장](../spec/claims.md) · [단계별 이슈 #32](https://github.com/kcenon/salus-lang/issues/32)
@@ -12,8 +15,8 @@ Salus는 의료 시스템을 첫 대상으로 삼는 안전 우선 시스템 언
 
 | 계층 | 구현 |
 |---|---|
-| 프런트엔드 | C++20 파서와 모듈 연결기가 `.sal` 소스를 AST로 만든다. `Checker`가 이름·타입·효과를 해석하고 이동 검사를 호출한다. 분석 결과는 AST 실행과 MIR 생성 양쪽에서 쓰인다. [CLI 진입](../compiler/prototype/main.cpp#L390) · [타입 검사](../compiler/prototype/engine.cpp#L850) · [이동 검사](../compiler/prototype/ownership.cpp#L806) |
-| 실행 | AST 인터프리터가 검사된 트리를 직접 실행한다. MIR 인터프리터는 낮춘 명령을 해석한다. 네이티브 빌드는 같은 MIR을 LLVM IR 텍스트로 내리고 `clang++`로 정적 런타임을 링크한다. [AST 실행](../compiler/prototype/engine.cpp#L7952) · [MIR 변환](../compiler/prototype/mir_lower.cpp#L1812) · [MIR 실행](../compiler/prototype/mir_vm.cpp) · [네이티브 빌드](../compiler/prototype/native_build.cpp#L220) |
+| 프런트엔드 | C++20 파서와 모듈 연결기가 `.sal` 소스를 AST로 만든다. `Checker`가 이름·타입·효과를 해석하고 이동 검사를 호출한다. 분석 결과는 AST 실행과 MIR 생성 양쪽에서 쓰인다. [CLI 진입](../compiler/prototype/main.cpp) · [타입 검사](../compiler/prototype/engine_checker.hpp) · [이동 검사](../compiler/prototype/ownership.cpp) |
+| 실행 | AST 인터프리터가 검사된 트리를 직접 실행한다. MIR 인터프리터는 낮춘 명령을 해석한다. 네이티브 빌드는 같은 MIR을 LLVM IR 텍스트로 내리고 `clang++`로 정적 런타임을 링크한다. [AST 실행](../compiler/prototype/engine_interpreter.cpp) · [MIR 변환](../compiler/prototype/mir_lower.cpp) · [MIR 실행](../compiler/prototype/mir_vm.cpp) · [네이티브 빌드](../compiler/prototype/native_build.cpp) |
 | 개발 도구 | `.salproj`로 진입점과 검증 범위를 지정한다. CLI와 VS Code 확장은 진단, 테스트, 정의 이동, MIR 디버깅, 실행 기록·재생을 연결한다. 요구사항 ID에서 구현과 검증 테스트를 찾아 변경 영향도 볼 수 있다. [도구 안내](../docs/guide/tools.md) · [VS Code](../editors/vscode/README.md) |
 | 검증 자산 | `spec/`에 설계 문법, 진단, 위해와 보장을 관리한다. `review/`에는 독립 단위 오라클, 소유권 의미론 모형, Rust 비교 구현과 의료 프로토콜 리허설이 있다. `tests/claims`는 "시험함" 주장의 거부·허용 사례를, `tests/acceptance`는 위해 통제의 수용 시나리오를 둔다. [검증 전략](../docs/08-roadmap.ko.md#86-검증-전략) · [시제품 CI](../.github/workflows/prototype-units.yml#L24) |
 | 처리계 품질 도구 | `tools/verify.py`가 사례와 회귀 단계를 돌리고(`--fast`, `--changed`, `--full`), `tools/coverage.py`·`tools/mutate.py`·`tools/acceptance.py`가 줄·분기 커버리지, 소스 변이, 수용 시나리오를 잰다. `tools/quality.py`가 이 결과를 출처와 함께 한 표로 모은다. [처리계 품질 지표](../docs/prereg/toolchain-quality.md) |

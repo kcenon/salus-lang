@@ -38,7 +38,9 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -226,6 +228,65 @@ int32_t alloc_resp(int32_t status, std::string body) {
     return reg.resp_slots.alloc_locked(std::move(slot), SALUS_NET_ERR_FULL);
 }
 
+struct ParsedHost {
+    std::string bare_host;
+    std::string ip_only;
+    bool is_ip = false;
+    bool is_ipv6 = false;
+};
+
+std::optional<ParsedHost> parse_host_target(const char* raw_host) {
+    if (!raw_host || *raw_host == '\0') return std::nullopt;
+    std::string_view sv(raw_host);
+    bool bracketed = false;
+    if (sv.front() == '[') {
+        if (sv.size() <= 2 || sv.back() != ']') return std::nullopt;
+        sv.remove_prefix(1);
+        sv.remove_suffix(1);
+        bracketed = true;
+    } else if (sv.find('[') != std::string_view::npos || sv.find(']') != std::string_view::npos) {
+        return std::nullopt;
+    }
+    if (sv.empty() || sv.size() >= 512 ||
+        sv.find('[') != std::string_view::npos || sv.find(']') != std::string_view::npos) {
+        return std::nullopt;
+    }
+
+    ParsedHost out{};
+    out.bare_host.assign(sv.data(), sv.size());
+    const auto pct = sv.find('%');
+    if (pct != std::string_view::npos) {
+        if (pct == 0 || pct + 1 == sv.size()) return std::nullopt;
+        out.ip_only.assign(sv.data(), pct);
+    } else {
+        out.ip_only = out.bare_host;
+    }
+
+    struct in_addr ip4{};
+    struct in6_addr ip6{};
+    if (!bracketed && pct == std::string_view::npos && ::inet_pton(AF_INET, out.ip_only.c_str(), &ip4) == 1) {
+        out.is_ip = true;
+        out.is_ipv6 = false;
+        return out;
+    }
+    if (::inet_pton(AF_INET6, out.ip_only.c_str(), &ip6) == 1) {
+        out.is_ip = true;
+        out.is_ipv6 = true;
+        return out;
+    }
+    if (bracketed || pct != std::string_view::npos || sv.find(':') != std::string_view::npos) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::string format_http_host_header(const ParsedHost& parsed, int32_t port) {
+    if (parsed.is_ipv6) {
+        return "[" + parsed.ip_only + "]:" + std::to_string(port);
+    }
+    return parsed.bare_host + ":" + std::to_string(port);
+}
+
 kcenon::network::transport_security make_security(
     const char* host,
     const char* ca_pem,
@@ -238,7 +299,9 @@ kcenon::network::transport_security make_security(
         : kcenon::network::tls_profile::messaging_tls13;
     cfg.verify_peer = true;
     cfg.reject_keylog_env = true;
-    if (host && *host) cfg.server_name = host;
+    if (const auto parsed = parse_host_target(host); parsed && !parsed->is_ip) {
+        cfg.server_name = parsed->bare_host;
+    }
     if (ca_pem && *ca_pem) cfg.ca_bundle_path = ca_pem;
     if (client_cert_pem && *client_cert_pem) cfg.cert_chain_path = client_cert_pem;
     if (client_key_pem && *client_key_pem) cfg.private_key_path = client_key_pem;
@@ -439,7 +502,9 @@ int32_t salus_rt_tls_listen(
         return SALUS_NET_ERR_INVALID;
     }
     try {
-        (void)make_security(host, client_ca_pem, cert_pem, key_pem, tls_profile);
+        const auto parsed = parse_host_target(host);
+        if (!parsed) return SALUS_NET_ERR_INVALID;
+        (void)make_security(parsed->bare_host.c_str(), client_ca_pem, cert_pem, key_pem, tls_profile);
 
         SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
         if (!ctx) return SALUS_NET_ERR_TLS_HANDSHAKE;
@@ -467,7 +532,7 @@ int32_t salus_rt_tls_listen(
         hints.ai_family = AF_UNSPEC;
         hints.ai_flags = AI_PASSIVE;
         struct addrinfo* res = nullptr;
-        if (::getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+        if (::getaddrinfo(parsed->bare_host.c_str(), port_str, &hints, &res) != 0 || !res) {
             SSL_CTX_free(ctx);
             return SALUS_NET_ERR_CONNECT;
         }
@@ -588,6 +653,8 @@ int32_t salus_rt_tls_connect(
         return SALUS_NET_ERR_INVALID;
     }
     try {
+        const auto parsed = parse_host_target(host);
+        if (!parsed) return SALUS_NET_ERR_INVALID;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         (void)make_security(host, ca_pem, client_cert_pem, client_key_pem, tls_profile);
 
@@ -622,7 +689,7 @@ int32_t salus_rt_tls_connect(
         struct addrinfo* res = nullptr;
         char port_str[16];
         std::snprintf(port_str, sizeof(port_str), "%d", port);
-        if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+        if (getaddrinfo(parsed->bare_host.c_str(), port_str, &hints, &res) != 0 || !res) {
             SSL_CTX_free(ctx);
             return SALUS_NET_ERR_CONNECT;
         }
@@ -672,14 +739,13 @@ int32_t salus_rt_tls_connect(
             SSL_CTX_free(ctx);
             return SALUS_NET_ERR_TLS_HANDSHAKE;
         }
-        (void)SSL_set_tlsext_host_name(ssl, host);
         X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
-        struct in_addr ip4;
-        struct in6_addr ip6;
-        if (inet_pton(AF_INET, host, &ip4) == 1 || inet_pton(AF_INET6, host, &ip6) == 1) {
-            (void)X509_VERIFY_PARAM_set1_ip_asc(param, host);
+        if (parsed->is_ip) {
+            /* RFC 6066 section 3 forbids literal IPv4/IPv6 addresses in TLS SNI HostName. */
+            (void)X509_VERIFY_PARAM_set1_ip_asc(param, parsed->ip_only.c_str());
         } else {
-            (void)X509_VERIFY_PARAM_set1_host(param, host, 0);
+            (void)SSL_set_tlsext_host_name(ssl, parsed->bare_host.c_str());
+            (void)X509_VERIFY_PARAM_set1_host(param, parsed->bare_host.c_str(), 0);
         }
         SSL_set_fd(ssl, fd);
         const int32_t hs_rc = drive_ssl_handshake_deadline(ssl, fd, false, deadline);
@@ -838,8 +904,10 @@ int32_t salus_rt_http_request(
         return SALUS_NET_ERR_INVALID;
     }
     try {
+        const auto parsed = parse_host_target(host);
+        if (!parsed) return SALUS_NET_ERR_INVALID;
         kcenon::network::facade::http_facade::client_config cfg{};
-        cfg.host = host;
+        cfg.host = parsed->bare_host;
         cfg.port = static_cast<std::uint16_t>(port);
         cfg.use_tls = false;
         cfg.use_ssl = false;
@@ -852,7 +920,7 @@ int32_t salus_rt_http_request(
         kcenon::network::http::http_request req{};
         req.method = method;
         req.target = path;
-        req.set_header("Host", std::string(host) + ":" + std::to_string(port));
+        req.set_header("Host", format_http_host_header(*parsed, port));
         req.set_header("Content-Type", ct);
         req.set_header("Connection", "close");
         if (body && *body) {
@@ -903,8 +971,10 @@ int32_t salus_rt_https_request(
         return SALUS_NET_ERR_INVALID;
     }
     try {
+        const auto parsed = parse_host_target(host);
+        if (!parsed) return SALUS_NET_ERR_INVALID;
         kcenon::network::facade::http_facade::client_config cfg{};
-        cfg.host = host;
+        cfg.host = parsed->bare_host;
         cfg.port = static_cast<std::uint16_t>(port);
         cfg.use_tls = true;
         cfg.use_ssl = true;
@@ -918,7 +988,7 @@ int32_t salus_rt_https_request(
         kcenon::network::http::http_request req{};
         req.method = method;
         req.target = path;
-        req.set_header("Host", std::string(host) + ":" + std::to_string(port));
+        req.set_header("Host", format_http_host_header(*parsed, port));
         req.set_header("Content-Type", ct);
         req.set_header("Connection", "close");
         if (body && *body) {

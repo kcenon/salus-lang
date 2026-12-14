@@ -416,8 +416,68 @@ static int drive_ssl_read_once_deadline(
     }
 }
 
+static int parse_host_target(
+    const char* raw_host,
+    char* bare_buf,
+    size_t bare_cap,
+    char* ip_buf,
+    size_t ip_cap,
+    int* out_is_ip,
+    int* out_is_ipv6) {
+    if (!raw_host || raw_host[0] == '\0' || !bare_buf || bare_cap < 4 || !ip_buf || ip_cap < 4) {
+        return 0;
+    }
+    size_t n = strlen(raw_host);
+    const char* start = raw_host;
+    size_t len = n;
+    int bracketed = 0;
+    if (raw_host[0] == '[') {
+        if (n <= 2 || raw_host[n - 1] != ']') return 0;
+        start = raw_host + 1;
+        len = n - 2;
+        bracketed = 1;
+    } else if (strchr(raw_host, '[') != NULL || strchr(raw_host, ']') != NULL) {
+        return 0;
+    }
+    if (len == 0 || len >= bare_cap) return 0;
+    memcpy(bare_buf, start, len);
+    bare_buf[len] = '\0';
+    if (strchr(bare_buf, '[') != NULL || strchr(bare_buf, ']') != NULL) return 0;
+
+    const char* pct = strchr(bare_buf, '%');
+    size_t ip_len = pct ? (size_t)(pct - bare_buf) : len;
+    if (pct && pct[1] == '\0') return 0;
+    if (ip_len == 0 || ip_len >= ip_cap) return 0;
+    memcpy(ip_buf, bare_buf, ip_len);
+    ip_buf[ip_len] = '\0';
+
+    struct in_addr ipv4;
+    struct in6_addr ipv6;
+    if (!bracketed && !pct && inet_pton(AF_INET, ip_buf, &ipv4) == 1) {
+        if (out_is_ip) *out_is_ip = 1;
+        if (out_is_ipv6) *out_is_ipv6 = 0;
+        return 1;
+    }
+    if (inet_pton(AF_INET6, ip_buf, &ipv6) == 1) {
+        if (out_is_ip) *out_is_ip = 1;
+        if (out_is_ipv6) *out_is_ipv6 = 1;
+        return 1;
+    }
+    if (bracketed || pct || strchr(bare_buf, ':') != NULL) {
+        return 0;
+    }
+    if (out_is_ip) *out_is_ip = 0;
+    if (out_is_ipv6) *out_is_ipv6 = 0;
+    return 1;
+}
+
 static int tcp_connect_deadline(const char* host, int32_t port, int64_t deadline_ms) {
     if (!host || host[0] == '\0' || port < 1 || port > 65535) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    char bare_host[512];
+    char ip_only[512];
+    if (!parse_host_target(host, bare_host, sizeof(bare_host), ip_only, sizeof(ip_only), NULL, NULL)) {
         return SALUS_NET_ERR_INVALID;
     }
     char port_str[16];
@@ -429,7 +489,7 @@ static int tcp_connect_deadline(const char* host, int32_t port, int64_t deadline
     hints.ai_family = AF_UNSPEC;
 
     struct addrinfo* res = NULL;
-    if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+    if (getaddrinfo(bare_host, port_str, &hints, &res) != 0 || !res) {
         return SALUS_NET_ERR_CONNECT;
     }
 
@@ -535,6 +595,11 @@ int32_t salus_rt_tls_listen(
         port < 0 || port > 65535) {
         return SALUS_NET_ERR_INVALID;
     }
+    char bare_host[512];
+    char ip_only[512];
+    if (!parse_host_target(host, bare_host, sizeof(bare_host), ip_only, sizeof(ip_only), NULL, NULL)) {
+        return SALUS_NET_ERR_INVALID;
+    }
 
     SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
     if (!ctx) return SALUS_NET_ERR_TLS_HANDSHAKE;
@@ -561,7 +626,7 @@ int32_t salus_rt_tls_listen(
     hints.ai_family = AF_UNSPEC;
     hints.ai_flags = AI_PASSIVE;
     struct addrinfo* res = NULL;
-    if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+    if (getaddrinfo(bare_host, port_str, &hints, &res) != 0 || !res) {
         SSL_CTX_free(ctx);
         return SALUS_NET_ERR_CONNECT;
     }
@@ -705,6 +770,12 @@ static int32_t tls_connect_deadline(
     const char* client_key_pem,
     int32_t tls_profile,
     int64_t deadline_ms) {
+    char bare_host[512];
+    char ip_only[512];
+    int is_ip = 0;
+    if (!parse_host_target(host, bare_host, sizeof(bare_host), ip_only, sizeof(ip_only), &is_ip, NULL)) {
+        return SALUS_NET_ERR_INVALID;
+    }
     ensure_net_init();
     SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
     if (!ctx) return SALUS_NET_ERR_TLS_HANDSHAKE;
@@ -727,7 +798,7 @@ static int32_t tls_connect_deadline(
         }
     }
 
-    int fd = tcp_connect_deadline(host, port, deadline_ms);
+    int fd = tcp_connect_deadline(bare_host, port, deadline_ms);
     if (fd < 0) {
         SSL_CTX_free(ctx);
         return fd;
@@ -740,14 +811,13 @@ static int32_t tls_connect_deadline(
         return SALUS_NET_ERR_TLS_HANDSHAKE;
     }
     SSL_set_fd(ssl, fd);
-    SSL_set_tlsext_host_name(ssl, host);
     X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
-    struct in_addr ipv4;
-    struct in6_addr ipv6;
-    if (inet_pton(AF_INET, host, &ipv4) == 1 || inet_pton(AF_INET6, host, &ipv6) == 1) {
-        X509_VERIFY_PARAM_set1_ip_asc(param, host);
+    if (is_ip) {
+        /* RFC 6066 section 3 forbids literal IPv4/IPv6 addresses in TLS SNI HostName. */
+        X509_VERIFY_PARAM_set1_ip_asc(param, ip_only);
     } else {
-        X509_VERIFY_PARAM_set1_host(param, host, 0);
+        SSL_set_tlsext_host_name(ssl, bare_host);
+        X509_VERIFY_PARAM_set1_host(param, bare_host, 0);
     }
 
     int hs_rc = drive_ssl_handshake_deadline(ssl, fd, 0, deadline_ms);
@@ -1284,16 +1354,25 @@ static char* build_http_request(
         has_crlf_or_ctl(path, 1) || has_crlf_or_ctl(ct, 0)) {
         return NULL;
     }
+    char bare_host[512];
+    char ip_only[512];
+    int is_ipv6 = 0;
+    if (!parse_host_target(host, bare_host, sizeof(bare_host), ip_only, sizeof(ip_only), NULL, &is_ipv6)) {
+        return NULL;
+    }
+    const char* host_hdr = is_ipv6 ? ip_only : bare_host;
     const char* b = body ? body : "";
     size_t blen = strlen(b);
     if (blen > (size_t)MAX_IO_BYTES) return NULL;
-    size_t cap = blen + 512 + strlen(host) + strlen(path) + strlen(ct);
+    size_t cap = blen + 516 + strlen(host_hdr) + strlen(path) + strlen(ct);
     char* req = (char*)malloc(cap);
     if (!req) return NULL;
     int n = snprintf(
         req, cap,
-        "%s %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
-        method, path, host, port, ct, blen, b);
+        is_ipv6
+            ? "%s %s HTTP/1.1\r\nHost: [%s]:%d\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s"
+            : "%s %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+        method, path, host_hdr, port, ct, blen, b);
     if (n < 0 || (size_t)n >= cap) {
         free(req);
         return NULL;

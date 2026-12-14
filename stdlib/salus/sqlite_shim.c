@@ -467,11 +467,11 @@ int32_t salus_rt_db_journal_state(int32_t handle, const char* idempotency_key) {
     }
     sqlite3_bind_text(stmt, 1, idempotency_key, -1, SQLITE_TRANSIENT);
     int32_t result = SALUS_JOURNAL_MISSING;
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
-        int st_val = sqlite3_column_int(stmt, 0);
-        if (st_val == SALUS_JOURNAL_DONE) {
+    if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_type(stmt, 0) == SQLITE_INTEGER) {
+        sqlite3_int64 st_val = sqlite3_column_int64(stmt, 0);
+        if (st_val == (sqlite3_int64)SALUS_JOURNAL_DONE) {
             result = SALUS_JOURNAL_DONE;
-        } else if (st_val == SALUS_JOURNAL_PENDING) {
+        } else if (st_val == (sqlite3_int64)SALUS_JOURNAL_PENDING) {
             result = SALUS_JOURNAL_PENDING;
         }
     }
@@ -492,7 +492,7 @@ static int32_t count_journal_by_state(int32_t handle, int32_t state) {
         return SALUS_DB_ERR_SQL;
     }
     sqlite3_stmt* stmt = NULL;
-    const char* sql = "SELECT COUNT(*) FROM workflow_journal WHERE state = ?1;";
+    const char* sql = "SELECT COUNT(*) FROM workflow_journal WHERE typeof(state) = 'integer' AND state = ?1;";
     if (sqlite3_prepare_v2(slot->db, sql, -1, &stmt, NULL) != SQLITE_OK) {
         pthread_mutex_unlock(&g_db_mu);
         return SALUS_DB_ERR_SQL;
