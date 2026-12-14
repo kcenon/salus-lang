@@ -54,7 +54,7 @@ Key additions beyond the initial P1a prototype baseline:
 
 - **Language**: Storing references inside structs, async `&mut self` / storable borrowed futures, fixed-size array (`[T; N]`) indexed assignment (`Vec<T>` indexed assignment and local `var` struct field assignment are supported), and general compile-time macros.
 - **Medical Product Libraries**: Production-certified `med.hl7`, `med.fhir`, `med.pacs`, and `med.workflow` APIs. Current standalone shims and `kcenon` adapters are prototype runtime layers for synthetic data and integration testing only.
-- **Regulatory Tooling**: `salus new`, `lint`, `doc`, `sbom`, `audit`, `evidence`, cryptographic release signing, and external penetration/regulatory review.
+- **Regulatory Tooling**: `salus new`, formal P5 regulatory `audit`/`evidence` packages, compiler tool qualification, and external penetration/regulatory review (prototype `salus lint`, `doc`, `sbom`, and ECDSA P-256 release signing already exist).
 - **Platforms**: Linux x86-64 is the planned official v1 target; macOS arm64 is a tested development environment; Windows is untested.
 
 ## Roadmap

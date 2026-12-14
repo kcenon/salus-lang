@@ -105,6 +105,18 @@ export fn format_dicom_tm(hour: i32, min: i32, sec: i32) -> str {
     return f"{h}{mi}{s}";
 }
 
+fn all_ascii_digits(s: str) -> bool {
+    let n = text::byte_len(s);
+    if n == 0 { return false; }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b < 48 || b > 57 { return false; }
+        i += 1;
+    }
+    return true;
+}
+
 export fn iso_date_to_dicom_da(iso_date: str) -> str {
     if text::byte_len(iso_date) != 10 || text::field_count(iso_date, "-") != 3 {
         return "";
@@ -115,7 +127,7 @@ export fn iso_date_to_dicom_da(iso_date: str) -> str {
     if text::byte_len(y) != 4 || text::byte_len(m) != 2 || text::byte_len(d) != 2 {
         return "";
     }
-    if !text::parse_i32_ok(y) || !text::parse_i32_ok(m) || !text::parse_i32_ok(d) {
+    if !all_ascii_digits(y) || !all_ascii_digits(m) || !all_ascii_digits(d) {
         return "";
     }
     return format_dicom_da(text::parse_i32(y), text::parse_i32(m), text::parse_i32(d));
@@ -136,7 +148,7 @@ export fn iso_time_to_dicom_tm(iso_time: str) -> str {
     if text::byte_len(h) != 2 || text::byte_len(m) != 2 || text::byte_len(s) != 2 {
         return "";
     }
-    if !text::parse_i32_ok(h) || !text::parse_i32_ok(m) || !text::parse_i32_ok(s) {
+    if !all_ascii_digits(h) || !all_ascii_digits(m) || !all_ascii_digits(s) {
         return "";
     }
     return format_dicom_tm(text::parse_i32(h), text::parse_i32(m), text::parse_i32(s));
@@ -168,8 +180,8 @@ export fn iso_datetime_to_unix_ms(iso: str) -> i64 {
        text::byte_len(hs) != 2 || text::byte_len(mins) != 2 || text::byte_len(ss) != 2 {
         return -1;
     }
-    if !text::parse_i32_ok(ys) || !text::parse_i32_ok(ms) || !text::parse_i32_ok(ds) ||
-       !text::parse_i32_ok(hs) || !text::parse_i32_ok(mins) || !text::parse_i32_ok(ss) {
+    if !all_ascii_digits(ys) || !all_ascii_digits(ms) || !all_ascii_digits(ds) ||
+       !all_ascii_digits(hs) || !all_ascii_digits(mins) || !all_ascii_digits(ss) {
         return -1;
     }
     let year: i32 = text::parse_i32(ys);

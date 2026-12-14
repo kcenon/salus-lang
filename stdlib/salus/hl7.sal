@@ -40,6 +40,17 @@ fn contains_hl7_hd_forbidden(s: str) -> bool {
     return false;
 }
 
+fn hl7_days_in_month(yr: i32, mo: i32) -> i32 {
+    if mo == 2 {
+        let leap = (yr % 4 == 0 && yr % 100 != 0) || (yr % 400 == 0);
+        return if leap { 29 } else { 28 };
+    }
+    if mo == 4 || mo == 6 || mo == 9 || mo == 11 {
+        return 30;
+    }
+    return 31;
+}
+
 fn is_valid_hl7_timestamp(ts: str) -> bool {
     let n = text::byte_len(ts);
     if n < 8 || n > 24 {
@@ -57,9 +68,10 @@ fn is_valid_hl7_timestamp(ts: str) -> bool {
     if dlen != 8 && dlen != 10 && dlen != 12 && dlen != 14 {
         return false;
     }
+    let yr = text::parse_i32(text::slice(ts, 0, 4));
     let mo = text::parse_i32(text::slice(ts, 4, 6));
     let dy = text::parse_i32(text::slice(ts, 6, 8));
-    if mo < 1 || mo > 12 || dy < 1 || dy > 31 {
+    if yr < 1 || mo < 1 || mo > 12 || dy < 1 || dy > hl7_days_in_month(yr, mo) {
         return false;
     }
     if dlen >= 10 {
@@ -75,8 +87,11 @@ fn is_valid_hl7_timestamp(ts: str) -> bool {
         if sc < 0 || sc > 59 { return false; }
     }
     var pos: i32 = dlen;
-    // Optional fractional seconds: `.` followed by 1..4 digits.
+    // Optional fractional seconds: `.` followed by 1..4 digits, valid only when SS is present (dlen == 14).
     if pos < n && text::byte_at(ts, pos) == 46 {
+        if dlen != 14 {
+            return false;
+        }
         pos += 1;
         var flen: i32 = 0;
         while pos < n {

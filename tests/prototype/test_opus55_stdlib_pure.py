@@ -229,6 +229,47 @@ class Opus55StdlibPureTests(unittest.TestCase):
         )
         self.assert_three_engines(src, expected)
 
+    def test_r3_nl9_rl3_rl4_rl6_calendar_http_and_ring_drop(self) -> None:
+        src = (
+            "module demo.o7_pure;\n"
+            "import salus.hl7;\n"
+            "import salus.datetime;\n"
+            "import salus.http;\n"
+            "import salus.strings;\n"
+            "import salus.collections;\n"
+            "struct EvictItem { id: i32; ~EvictItem() { io::println(f\"drop:{self.id}\"); } }\n"
+            "fn main() {\n"
+            "    // N-L9 residual: Feb 31 and fractional seconds without SS rejected\n"
+            "    let msg_raw = \"MSH|^~\\\\&|A|B|C|D|20261214120000||ADT^A01|MSG1|P|2.5\\rPID|1||P1\";\n"
+            "    match hl7::parse(msg_raw) {\n"
+            "        Ok(m) => {\n"
+            "            io::println(hl7::build_ack_at(&m, \"AA\", \"\", \"APP\", \"FAC\", \"20260231\").is_err());\n"
+            "            io::println(hl7::build_ack_at(&m, \"AA\", \"\", \"APP\", \"FAC\", \"202601011230.5\").is_err());\n"
+            "        },\n"
+            "        Err(_) => io::println(\"err\"),\n"
+            "    }\n"
+            "    // R3-L3: reject signed \"-0\" in fixed-width datetime parsers\n"
+            "    io::println(text::byte_len(datetime::iso_time_to_dicom_tm(\"-0:00:00\")));\n"
+            "    io::println(datetime::iso_datetime_to_unix_ms(\"2026-01-01T-0:-0:-0Z\"));\n"
+            "    // R3-L4: Content-Length splitting multi-byte UTF-8 rejected; parse_body requires CRLF\n"
+            "    io::println(http::parse_body_framed(\"POST / HTTP/1.1\\r\\nContent-Length: 1\\r\\n\\r\\n환\").is_err());\n"
+            "    io::println(text::byte_len(http::parse_body(\"GET / HTTP/1.1\\n\\nbody\")));\n"
+            "    // R3-L6: strings::repeat bounded and RingBuffer drops evicted item immediately\n"
+            "    io::println(text::byte_len(strings::repeat(\"ab\", 1000000)) <= 131072);\n"
+            "    var rb = collections::ring_buffer_new::<EvictItem>(2);\n"
+            "    rb.push_overwrite(EvictItem { id: 1 });\n"
+            "    rb.push_overwrite(EvictItem { id: 2 });\n"
+            "    io::println(\"before-evict\");\n"
+            "    rb.push_overwrite(EvictItem { id: 3 });\n"
+            "    io::println(\"after-evict\");\n"
+            "}\n"
+        )
+        expected = (
+            "true\ntrue\n0\n-1\ntrue\n0\ntrue\n"
+            "before-evict\ndrop:1\nafter-evict\ndrop:3\ndrop:2\n"
+        )
+        self.assert_three_engines(src, expected)
+
 
 if __name__ == "__main__":
     unittest.main()

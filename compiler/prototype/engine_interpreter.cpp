@@ -937,7 +937,8 @@ private:
             if (!e.args.empty()) {
                 // return과 같이 값의 소유권을 따로 보관해, 빠져나가는 블록의 정리가 값을 해제하지 않게 한다.
                 Value value = co_await eval(e.args.front(), env);
-                if (value.object) break_owner_ = Owned{value.object, claim(*value.object)};
+                if (value.object && !info(e.args.front()).type.shared_structure)
+                    break_owner_ = Owned{value.object, claim(*value.object)};
                 break_value_ = std::move(value);
             }
             throw LoopJump::Break;
@@ -2709,7 +2710,8 @@ private:
         case Expr::Kind::Break:
             if (!e.args.empty()) {
                 Value value = eval_sync(e.args.front(), env);
-                if (value.object) break_owner_ = Owned{value.object, claim(*value.object)};
+                if (value.object && !info(e.args.front()).type.shared_structure)
+                    break_owner_ = Owned{value.object, claim(*value.object)};
                 break_value_ = std::move(value);
             }
             throw LoopJump::Break;

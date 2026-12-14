@@ -213,18 +213,26 @@ export fn parse_header(raw_request: str, header_name: str) -> str {
     return "";
 }
 
-/// Extracts the body payload after the earliest `\r\n\r\n` or `\n\n` boundary from a raw HTTP/1.1 message.
+/// Extracts the body payload after a strict CRLF-delimited `\r\n\r\n` header block.
+/// Returns `""` if the header block is incomplete or contains bare LF (consistent with `parse_header`).
 export fn parse_body(raw_request: str) -> str {
     let n = text::byte_len(raw_request);
     let crlf = text::index_of(raw_request, "\r\n\r\n");
-    let lf = text::index_of(raw_request, "\n\n");
-    if crlf >= 0 && (lf < 0 || crlf < lf) {
-        return text::slice(raw_request, crlf + 4, n);
+    if crlf < 0 {
+        return "";
     }
-    if lf >= 0 {
-        return text::slice(raw_request, lf + 2, n);
+    let head = text::slice(raw_request, 0, crlf);
+    let count = text::field_count(head, "\n");
+    var check_i: i32 = 0;
+    while check_i < count - 1 {
+        let ln = text::field(head, "\n", check_i);
+        let ln_len = text::byte_len(ln);
+        if ln_len == 0 || text::byte_at(ln, ln_len - 1) != 13 {
+            return "";
+        }
+        check_i += 1;
     }
-    return "";
+    return text::slice(raw_request, crlf + 4, n);
 }
 
 fn parse_dec_nonneg(s: str) -> i32 {
@@ -413,7 +421,11 @@ export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
         if text::byte_len(raw_body) < expected {
             return Err(HttpFrameError::TruncatedBody);
         }
-        return Ok(text::slice(raw_body, 0, expected));
+        let body_slice = text::slice(raw_body, 0, expected);
+        if text::byte_len(body_slice) != expected {
+            return Err(HttpFrameError::InvalidContentLength);
+        }
+        return Ok(body_slice);
     }
     // RFC 9112 §6.3: without Content-Length or Transfer-Encoding, request message body length is 0.
     return Ok("");

@@ -11,7 +11,7 @@ Salus 시제품은 `stdlib/salus/` 아래 23개 표준 라이브러리 모듈을
 
 | 모듈 | 주요 제공 항목 | 비고 |
 |---|---|---|
-| `salus.collections` | `RingBuffer<T>`(유계 FIFO; O(1) push, O(cap) 압축, O(n) `pop_front`), `StringMap<V>`/`IntMap<V>`(Copy `V`, O(n) 삽입 순서 보존), `StrSet`, `IntSet`, `sort_i32`/`sort_i64`/`sort_f64`(NaN 안전 전순서), `is_sorted_i32`/`is_sorted_i64`/`is_sorted_f64`, `binary_search_i32`/`binary_search_i64` | 결정론적 비재귀 알고리즘(IEC 62304 Class B/C 친화). |
+| `salus.collections` | `RingBuffer<T>`(유계 FIFO; 축출 시 즉시 소멸, `push_overwrite`/`pop_front` O(n) 시프트), `StringMap<V>`/`IntMap<V>`(Copy `V`, O(n) 삽입 순서 보존), `StrSet`, `IntSet`, `sort_i32`/`sort_i64`/`sort_f64`(NaN 안전 전순서), `is_sorted_i32`/`is_sorted_i64`/`is_sorted_f64`, `binary_search_i32`/`binary_search_i64` | 결정론적 비재귀 알고리즘(IEC 62304 Class B/C 친화). |
 | `salus.strings` | `is_empty`, `len`, `char_len`(UTF-8 코드포인트), `trim`/`trim_start`/`trim_end`, `contains`, `starts_with`, `ends_with`, `index_of`/`last_index_of`, `replace`, `split`, `join`, `repeat`, `pad_left`/`pad_right`(코드포인트 폭), `to_upper`/`to_lower`(UTF-8 보존), `is_ascii_digit`/`is_ascii_alpha`, `parse_i32`/`parse_i64` | 실패 가능한 탐색·파싱은 `Option<T>`(`T?`) 반환. |
 | `salus.math` | `abs_i32`/`abs_i64`(포화), `abs_f64`(`-0.0 -> +0.0`), `min_*`/`max_*`/`clamp_*`, `gcd`(`i64::MIN` 안전), `lcm`(`i64?`), `pow_i64`(`i64?`), `sqrt_f64`(정확한 `2^(±2k)` 범위 축소), `lerp_f64`, `mean_f64`/`variance_f64`/`median_f64`(오버플로·NaN 안전) | 전체 `f64` 동적 범위 정밀도; 비유한·오버플로 시 `None` 반환. |
 | `salus.datetime` | `is_leap_year`, `days_in_month`, `days_from_civil`, `unix_ms`, `try_unix_ms`, `format_iso8601`(검증), `format_dicom_da`/`tm`, `iso_date_to_dicom_da`, `iso_time_to_dicom_tm`, `iso_datetime_to_unix_ms`(고정 폭 엄격 파싱) | 달력 유효성 검증 및 DICOM DA/TM 변환. |

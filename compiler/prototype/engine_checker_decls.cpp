@@ -1455,20 +1455,37 @@ void Checker::collect_signatures() {
                 env_stack.pop_back();
             }
         };
+        std::function<ParamConcept(const Expr&)> infer_concept_expr;
+        infer_concept_expr = [&](const Expr& init) -> ParamConcept {
+            if (init.kind == Expr::Kind::Name) return lookup_concept(init.text);
+            if (init.kind == Expr::Kind::Unary && (init.text == "&" || init.text == "&mut") && !init.args.empty()) {
+                return infer_concept_expr(init.args[0]);
+            }
+            if (init.kind == Expr::Kind::If) {
+                if (init.args.size() >= 2) {
+                    if (auto c = infer_concept_expr(init.args[1])) return c;
+                }
+                if (init.args.size() >= 3) {
+                    if (auto c = infer_concept_expr(init.args[2])) return c;
+                }
+            } else if (init.kind == Expr::Kind::Match || init.kind == Expr::Kind::IfLet) {
+                for (const auto& arm : init.arms) {
+                    if (arm.value < init.args.size()) {
+                        if (auto c = infer_concept_expr(init.args[arm.value])) return c;
+                    }
+                }
+            } else if (init.kind == Expr::Kind::Block && !init.body.empty() &&
+                       init.body.back().kind == Statement::Kind::Tail && !init.body.back().values.empty()) {
+                return infer_concept_expr(init.body.back().values.front());
+            }
+            return std::nullopt;
+        };
         walk_s = [&](const std::vector<Statement>& stmts) {
             for (const auto& st : stmts) {
                 for (const auto& v : st.values) walk_e(v);
                 if (st.kind == Statement::Kind::Let && !st.name.empty()) {
                     ParamConcept propagated = std::nullopt;
-                    if (!st.values.empty()) {
-                        const Expr& init = st.values.front();
-                        if (init.kind == Expr::Kind::Name) {
-                            propagated = lookup_concept(init.text);
-                        } else if (init.kind == Expr::Kind::Unary && (init.text == "&" || init.text == "&mut") &&
-                                   !init.args.empty() && init.args[0].kind == Expr::Kind::Name) {
-                            propagated = lookup_concept(init.args[0].text);
-                        }
-                    }
+                    if (!st.values.empty()) propagated = infer_concept_expr(st.values.front());
                     env_stack.back()[st.name] = propagated;
                 } else if (st.kind == Statement::Kind::LetElse) {
                     for (const auto& p : st.patterns) bind_pattern(p);

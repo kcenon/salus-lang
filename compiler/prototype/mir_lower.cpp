@@ -548,8 +548,8 @@ private:
     }
 
     // `loop`은 조건 분기가 없다. break 간선만 다음 명령으로 이어지며, 값 있는 break는 결과 슬롯을 채운다.
-    Index loop_expression(const Expr& e, Scope& scope, Type type) {
-        const Index result = slot(type);
+    Index loop_expression(const Expr& e, Scope& scope, Type type, bool borrowed_result = false) {
+        const Index result = slot(type, borrowed_result);
         const Index base = active_.size();
         const Index head = loop_site(e.pos);
         LoopTargets targets{base, head, {}, result};
@@ -2120,7 +2120,7 @@ private:
         case K::If: return branch(e, scope, type, meta.type.shared_structure);
         case K::While: case K::WhileLet: return while_loop(e, scope);
         case K::For: return for_loop(e, scope);
-        case K::Loop: return loop_expression(e, scope, type);
+        case K::Loop: return loop_expression(e, scope, type, meta.type.shared_structure);
         case K::Break: case K::Continue: return loop_jump(e, scope);
         case K::Return: {
             const Index value = e.args.empty() ? none : expression(e.args.front(), scope);

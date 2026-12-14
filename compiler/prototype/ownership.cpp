@@ -170,8 +170,10 @@ private:
         State exits{false, {}, {}};
         State repeats{false, {}, {}};
         int first_local = 0; // 이 반복문 본문에서 선언한 바인딩은 이 ID부터다.
+        std::vector<Scope::LocalBorrow> break_borrows;
     };
     LoopFlow* loop_ = nullptr;
+    std::unordered_map<const Expr*, std::vector<Scope::LocalBorrow>> expr_borrows_;
     State state_;
     std::optional<State> returned_; // 모든 정상 반환에 대한 합집합이다.
     bool in_contract_ = false;
@@ -233,9 +235,10 @@ private:
         for (const Expr& v : s.values) collect_expr_uses(v, idx, last_use);
     }
 
-    void block(std::span<const Statement> body) {
+    void block(std::span<const Statement> body, const Expr* block_expr = nullptr) {
         std::unordered_map<std::string_view, std::size_t> last_use;
         for (std::size_t i = 0; i < body.size(); ++i) collect_stmt_uses(body[i], i, last_use);
+        const int block_first_local = static_cast<int>(bindings_.size());
         scopes_.push_back({});
         for (std::size_t i = 0; i < body.size(); ++i) {
             if (!state_.live) break; // 나머지는 도달할 수 없다.
@@ -247,6 +250,17 @@ private:
                 const auto it = last_use.find(bindings_[b.ref_var].name);
                 return it == last_use.end() || it->second <= i;
             });
+        }
+        if (state_.live && block_expr && !body.empty() &&
+            body.back().kind == Statement::Kind::Tail && !body.back().values.empty()) {
+            const Expr& tail = body.back().values.front();
+            if (is_tracked_ref(tail)) {
+                const auto* tb = borrows_of(tail);
+                if (!tb || tb->empty())
+                    throw Diagnostic{tail.pos, "E_BORROW", "cannot determine borrow origin of reference returned from block"};
+                reject_escaping_borrows(*tb, block_first_local, tail.pos, "block");
+                expr_borrows_[block_expr] = *tb;
+            }
         }
         require_last_read();
         for (const auto& entry : scopes_.back().names) {
@@ -332,101 +346,52 @@ private:
         if (state_.live && var >= 0) state_.unread.erase(var);
     }
 
-    void collect_ref_borrows(
-        const Expr& e, int ref_id, std::vector<Scope::LocalBorrow>& out,
-        const std::unordered_map<std::string, std::vector<Scope::LocalBorrow>>& block_aliases,
-        int depth = 0) const {
-        if (depth > 64) return;
-        using K = Expr::Kind;
-        if (e.kind == K::Unary && (e.text == "&" || e.text == "&mut") && !facts_(e).shared_cell_reference) {
-            if (const auto place = place_of(e.args.front()); place && place->var >= 0) {
-                out.push_back({place->var, place->path, e.text == "&mut", ref_id});
-            }
-            return;
-        }
-        if (e.kind == K::Name) {
-            if (const auto ait = block_aliases.find(e.text); ait != block_aliases.end()) {
-                for (const auto& b : ait->second) {
-                    out.push_back({b.var, b.path, b.exclusive, ref_id});
-                }
-                return;
-            }
-            if (const int src_id = lookup(e.text); src_id >= 0) {
-                bool found = false;
-                for (const auto& scope : scopes_) {
-                    for (const auto& b : scope.local_borrows) {
-                        if (b.ref_var == src_id) {
-                            out.push_back({b.var, b.path, b.exclusive, ref_id});
-                            found = true;
-                        }
-                    }
-                }
-                if (!found && bindings_[src_id].borrowed) {
-                    out.push_back({src_id, {}, bindings_[src_id].exclusive, ref_id});
+    bool is_tracked_ref(const Expr& e) const {
+        return facts_(e).shared_structure && !facts_(e).shared_cell_reference;
+    }
+
+    const std::vector<Scope::LocalBorrow>* borrows_of(const Expr& e) const {
+        const auto it = expr_borrows_.find(&e);
+        return it == expr_borrows_.end() ? nullptr : &it->second;
+    }
+
+    void resolve_place_borrows(const Place& place, bool exclusive,
+                               std::vector<Scope::LocalBorrow>& out) const {
+        bool found = false;
+        for (const auto& scope : scopes_) {
+            for (const auto& b : scope.local_borrows) {
+                if (b.ref_var == place.var) {
+                    out.push_back({b.var, b.path, b.exclusive || exclusive, -1});
+                    found = true;
                 }
             }
-            return;
         }
-        if (e.kind == K::Call || e.kind == K::Method) {
-            for (std::size_t i = 0; i < e.args.size(); ++i) {
-                const Expr& arg = e.args[i];
-                if (e.kind == K::Method && i == 0 && facts_(e).borrowed_receiver) {
-                    if (facts_(arg).shared_structure) {
-                        collect_ref_borrows(arg, ref_id, out, block_aliases, depth + 1);
-                    } else {
-                        const Expr* projection = &arg;
-                        if (projection->kind == K::Unary &&
-                            (projection->text == "&" || projection->text == "&mut")) {
-                            projection = &projection->args.front();
-                        }
-                        std::optional<Place> place;
-                        while (!(place = place_of(*projection)) &&
-                               (projection->kind == K::Field || projection->kind == K::Index)) {
-                            projection = &projection->args.front();
-                        }
-                        if (place && place->var >= 0) {
-                            out.push_back({place->var, place->path, facts_(e).exclusive_receiver, ref_id});
-                        } else {
-                            collect_ref_borrows(*projection, ref_id, out, block_aliases, depth + 1);
-                        }
-                    }
-                    continue;
-                }
-                if ((arg.kind == K::Unary && (arg.text == "&" || arg.text == "&mut")) ||
-                    facts_(arg).shared_structure) {
-                    collect_ref_borrows(arg, ref_id, out, block_aliases, depth + 1);
-                }
+        if (!found) out.push_back({place.var, place.path, exclusive, -1});
+    }
+
+    void reject_escaping_borrows(const std::vector<Scope::LocalBorrow>& borrows, int min_local,
+                                 Position pos, const char* context) const {
+        for (const auto& b : borrows) {
+            if (b.var >= min_local) {
+                throw Diagnostic{pos, "E_BORROW",
+                    std::string("cannot return reference borrowing local value '") +
+                    std::string(bindings_.at(b.var).name) + "' from " + context};
             }
-            return;
         }
-        if (e.kind == K::If) {
-            if (e.args.size() >= 2) collect_ref_borrows(e.args[1], ref_id, out, block_aliases, depth + 1);
-            if (e.args.size() >= 3) collect_ref_borrows(e.args[2], ref_id, out, block_aliases, depth + 1);
-            return;
+    }
+
+    void check_function_return_ref(const Expr& value) const {
+        const auto* rb = borrows_of(value);
+        if (!rb || rb->empty()) {
+            throw Diagnostic{value.pos, "E_BORROW",
+                "cannot determine borrow origin of returned reference"};
         }
-        if (e.kind == K::Match || e.kind == K::IfLet) {
-            for (const MatchArm& arm : e.arms) {
-                if (arm.value < e.args.size())
-                    collect_ref_borrows(e.args[arm.value], ref_id, out, block_aliases, depth + 1);
+        for (const auto& b : *rb) {
+            if (b.var >= parameter_count_ || !bindings_.at(b.var).borrowed) {
+                throw Diagnostic{value.pos, "E_BORROW",
+                    "cannot return reference borrowing local value '" +
+                    std::string(bindings_.at(b.var).name) + "'"};
             }
-            return;
-        }
-        if (e.kind == K::Block) {
-            auto local_aliases = block_aliases;
-            for (const Statement& st : e.body) {
-                if (st.kind == Statement::Kind::Let && !st.values.empty()) {
-                    std::vector<Scope::LocalBorrow> resolved;
-                    collect_ref_borrows(st.values.front(), ref_id, resolved, local_aliases, depth + 1);
-                    local_aliases[st.name] = std::move(resolved);
-                } else if (st.kind == Statement::Kind::Tail && !st.values.empty()) {
-                    collect_ref_borrows(st.values.front(), ref_id, out, local_aliases, depth + 1);
-                }
-            }
-            return;
-        }
-        if (e.kind == K::Field && !e.args.empty()) {
-            collect_ref_borrows(e.args.front(), ref_id, out, block_aliases, depth + 1);
-            return;
         }
     }
 
@@ -435,20 +400,11 @@ private:
             const bool borrow_return = returns_ref_ &&
                 (s.kind == Statement::Kind::Return || s.kind == Statement::Kind::Tail);
             expr(s.values[0], borrow_return ? Mode::Borrow : Mode::Move);
-            const bool function_exit_ref = returns_ref_ &&
+            const bool function_exit_ref = returns_ref_ && state_.live &&
                 (s.kind == Statement::Kind::Return ||
                  (s.kind == Statement::Kind::Tail && scopes_.size() == 2));
             if (function_exit_ref) {
-                std::vector<Scope::LocalBorrow> ret_borrows;
-                std::unordered_map<std::string, std::vector<Scope::LocalBorrow>> empty_aliases;
-                collect_ref_borrows(s.values[0], -1, ret_borrows, empty_aliases);
-                for (const auto& b : ret_borrows) {
-                    if (b.var >= parameter_count_ || !bindings_[b.var].borrowed) {
-                        throw Diagnostic{s.values[0].pos, "E_BORROW",
-                            "cannot return reference borrowing local value '" +
-                            std::string(bindings_[b.var].name) + "'"};
-                    }
-                }
+                check_function_return_ref(s.values[0]);
             }
         }
         if (s.kind == Statement::Kind::Let) {
@@ -456,13 +412,16 @@ private:
             const bool local_struct_ref = value.kind == Expr::Kind::Unary &&
                                           (value.text == "&" || value.text == "&mut") &&
                                           !facts_(value).shared_cell_reference;
-            const bool any_struct_ref = local_struct_ref ||
-                                        (facts_(value).shared_structure && !facts_(value).shared_cell_reference);
+            const bool any_struct_ref = local_struct_ref || is_tracked_ref(value);
             const int owner = facts_(value).shared_cell_reference ? cell_loan_owner(value) : -1;
             std::vector<Scope::LocalBorrow> propagated;
-            if (any_struct_ref) {
-                std::unordered_map<std::string, std::vector<Scope::LocalBorrow>> empty_aliases;
-                collect_ref_borrows(value, -1, propagated, empty_aliases);
+            if (any_struct_ref && state_.live) {
+                const auto* vb = borrows_of(value);
+                if (!vb || vb->empty()) {
+                    throw Diagnostic{value.pos, "E_BORROW",
+                        "cannot determine borrow origin of reference binding '" + s.name + "'"};
+                }
+                propagated = *vb;
             }
             const int id = declare(s.name, any_struct_ref, s.pos, local_struct_ref && value.text == "&mut");
             bindings_[id].loan_owner = owner;
@@ -505,9 +464,20 @@ private:
         case K::Name:
             if (e.text.find("::") != std::string::npos || facts_(e).constant_value ||
                 (e.text == "None" && facts_(e).constructs_variant)) break;
-            [[fallthrough]];
+            projection(e, mode);
+            if (is_tracked_ref(e)) {
+                if (const int src_id = lookup(e.text); src_id >= 0) {
+                    std::vector<Scope::LocalBorrow> out;
+                    resolve_place_borrows(Place{src_id, e.text, {}, {}}, bindings_.at(src_id).exclusive, out);
+                    expr_borrows_[&e] = std::move(out);
+                }
+            }
+            break;
         case K::Field:
             projection(e, mode);
+            if (is_tracked_ref(e)) {
+                if (const auto* fb = borrows_of(e.args.front())) expr_borrows_[&e] = *fb;
+            }
             break;
         case K::Index:
             if (mode == Mode::Move && facts_(e).owned)
@@ -594,6 +564,18 @@ private:
             break;
         case K::If: case K::Coalesce:
             conditional(e);
+            if (e.kind == K::If && state_.live && is_tracked_ref(e)) {
+                std::vector<Scope::LocalBorrow> merged;
+                if (e.args.size() >= 2) {
+                    if (const auto* tb = borrows_of(e.args[1]))
+                        merged.insert(merged.end(), tb->begin(), tb->end());
+                }
+                if (e.args.size() >= 3) {
+                    if (const auto* eb = borrows_of(e.args[2]))
+                        merged.insert(merged.end(), eb->begin(), eb->end());
+                }
+                expr_borrows_[&e] = std::move(merged);
+            }
             break;
         case K::While: case K::WhileLet:
             while_loop(e);
@@ -613,6 +595,14 @@ private:
             if (!e.args.empty()) {
                 expr(e.args.front(), Mode::Move);
                 if (!state_.live) return;
+                if (e.kind == K::Break && is_tracked_ref(e.args.front())) {
+                    const auto* bb = borrows_of(e.args.front());
+                    if (!bb || bb->empty())
+                        throw Diagnostic{e.args.front().pos, "E_BORROW",
+                            "cannot determine borrow origin of reference yielded by `break`"};
+                    reject_escaping_borrows(*bb, loop_->first_local, e.args.front().pos, "loop");
+                    loop_->break_borrows.insert(loop_->break_borrows.end(), bb->begin(), bb->end());
+                }
             }
             require_read_on_exit(loop_->first_local);
             State& edge = e.kind == K::Break ? loop_->exits : loop_->repeats;
@@ -621,7 +611,10 @@ private:
             return;
         }
         case K::Return:
-            if (!e.args.empty()) expr(e.args.front(), Mode::Move);
+            if (!e.args.empty()) {
+                expr(e.args.front(), returns_ref_ ? Mode::Borrow : Mode::Move);
+                if (returns_ref_ && state_.live) check_function_return_ref(e.args.front());
+            }
             require_read_on_exit(0);
             record_return();
             state_.live = false;
@@ -630,6 +623,7 @@ private:
             const bool shared = facts_(e.args.front()).shared_structure;
             expr(e.args.front(), shared ? Mode::Borrow : Mode::Move);
             State completed{false, {}, {}};
+            std::vector<Scope::LocalBorrow> match_borrows;
             for (const MatchArm& arm : e.arms) {
                 if (e.kind == K::IfLet && &arm == &e.arms.back() && facts_(e.args.front()).pattern_exhaustive) break;
                 State next = state_; // 패턴이 일치하지 않으면 가드와 본문을 모두 건너뛴다.
@@ -638,14 +632,19 @@ private:
                     next = merge(std::move(next), state_); // 거짓인 가드는 그 이동을 유지한다.
                 }
                 arm_expression(arm, e.args[arm.value], shared, &e.args.front());
+                if (state_.live && is_tracked_ref(e)) {
+                    if (const auto* ab = borrows_of(e.args[arm.value]))
+                        match_borrows.insert(match_borrows.end(), ab->begin(), ab->end());
+                }
                 completed = merge(std::move(completed), state_);
                 state_ = std::move(next);
             }
             state_ = std::move(completed);
+            if (state_.live && is_tracked_ref(e)) expr_borrows_[&e] = std::move(match_borrows);
             break;
         }
         case K::Block:
-            block(e.body);
+            block(e.body, &e);
             break;
         case K::Await:
             expr(e.args[0], Mode::Move);
@@ -700,6 +699,9 @@ private:
                                 }
                             }
                         }
+                        std::vector<Scope::LocalBorrow> out;
+                        resolve_place_borrows(*place, e.text == "&mut", out);
+                        expr_borrows_[&e] = std::move(out);
                     }
                 }
                 break;
@@ -718,6 +720,14 @@ private:
             break;
         }
         if (state_.live && facts_(e).diverges) state_.live = false;
+        if (state_.live && is_tracked_ref(e) &&
+            e.kind != K::Closure && e.kind != K::MoveClosure && e.kind != K::AsyncMove) {
+            const auto* eb = borrows_of(e);
+            if (!eb || eb->empty()) {
+                throw Diagnostic{e.pos, "E_BORROW",
+                    "cannot determine borrow origin of shared reference expression"};
+            }
+        }
     }
 
     int cell_loan_owner(const Expr& reference) const {
@@ -785,6 +795,52 @@ private:
         text_call_loans_.resize(text_base);
         if (closure && state_.live && checked.closure_call == CaptureAccess::Consume)
             move_place(*closure, e);
+        if (state_.live && is_tracked_ref(e)) {
+            std::vector<Scope::LocalBorrow> result_borrows;
+            for (std::size_t i = 0; i < e.args.size(); ++i) {
+                const Expr& arg = e.args[i];
+                if (e.kind == Expr::Kind::Method && i == 0 && checked.borrowed_receiver) {
+                    if (is_tracked_ref(arg)) {
+                        const auto* ab = borrows_of(arg);
+                        if (!ab || ab->empty())
+                            throw Diagnostic{arg.pos, "E_BORROW",
+                                "cannot determine borrow origin of method receiver"};
+                        result_borrows.insert(result_borrows.end(), ab->begin(), ab->end());
+                    } else {
+                        const Expr* projection = &arg;
+                        if (projection->kind == Expr::Kind::Unary &&
+                            (projection->text == "&" || projection->text == "&mut")) {
+                            projection = &projection->args.front();
+                        }
+                        std::optional<Place> place;
+                        while (!(place = place_of(*projection)) &&
+                               (projection->kind == Expr::Kind::Field || projection->kind == Expr::Kind::Index)) {
+                            projection = &projection->args.front();
+                        }
+                        if (!place || place->var < 0) {
+                            throw Diagnostic{arg.pos, "E_BORROW",
+                                "cannot borrow temporary value to produce a returned reference; bind it to a local variable first"};
+                        }
+                        resolve_place_borrows(*place, checked.exclusive_receiver, result_borrows);
+                    }
+                    continue;
+                }
+                if ((arg.kind == Expr::Kind::Unary && (arg.text == "&" || arg.text == "&mut") &&
+                     !facts_(arg).shared_cell_reference) ||
+                    is_tracked_ref(arg)) {
+                    const auto* ab = borrows_of(arg);
+                    if (!ab || ab->empty())
+                        throw Diagnostic{arg.pos, "E_BORROW",
+                            "cannot determine borrow origin of reference argument"};
+                    result_borrows.insert(result_borrows.end(), ab->begin(), ab->end());
+                }
+            }
+            if (result_borrows.empty()) {
+                throw Diagnostic{e.pos, "E_BORROW",
+                    "cannot determine borrow origin of returned reference"};
+            }
+            expr_borrows_[&e] = std::move(result_borrows);
+        }
     }
 
     // 먼저 평가한 피연산자의 참조는 연산이 소비할 때까지 살아 있다. 뒤 피연산자를
@@ -872,6 +928,9 @@ private:
             State next = merge(header, flow.repeats);
             if (!can_repeat || (next.moved == header.moved && next.unread == header.unread)) {
                 state_ = std::move(flow.exits);
+                if (e.kind == Expr::Kind::Loop && state_.live && is_tracked_ref(e)) {
+                    expr_borrows_[&e] = std::move(flow.break_borrows);
+                }
                 return;
             }
             // 건드리지 않은 바인딩은 다음 읽기 전에 복구될 수 없다.
@@ -931,10 +990,33 @@ private:
     // 머리 식이 운반하는 대여는 패턴의 분기 스코프까지 유지한다. 예를 들어
     // 패턴으로 꺼낸 문자열을 쓰는 몸체에서 그 원래 소유자를 이동할 수 없다.
     void arm_expression(const MatchArm& arm, const Expr& value, bool borrowed, const Expr* subject = nullptr) {
+        const int arm_first_local = static_cast<int>(bindings_.size());
         scopes_.emplace_back();
         if (subject) text_loan_owners(facts_(*subject), scopes_.back().text_loan_owners);
         declare_pattern(arm.patterns.front(), borrowed);
         expr(value, Mode::Move);
+        if (state_.live && is_tracked_ref(value)) {
+            const auto* vb = borrows_of(value);
+            if (!vb || vb->empty())
+                throw Diagnostic{value.pos, "E_BORROW",
+                    "cannot determine borrow origin of reference returned from match arm"};
+            std::vector<Scope::LocalBorrow> resolved;
+            for (const auto& b : *vb) {
+                if (b.var >= arm_first_local) {
+                    if (borrowed && subject) {
+                        if (const auto* sb = borrows_of(*subject); sb && !sb->empty()) {
+                            resolved.insert(resolved.end(), sb->begin(), sb->end());
+                            continue;
+                        }
+                    }
+                    throw Diagnostic{value.pos, "E_BORROW",
+                        "cannot return reference borrowing local value '" +
+                        std::string(bindings_.at(b.var).name) + "' from match arm"};
+                }
+                resolved.push_back(b);
+            }
+            expr_borrows_[&value] = std::move(resolved);
+        }
         for (const auto& [name, id] : scopes_.back().names) state_.moved.erase(id);
         scopes_.pop_back();
     }
