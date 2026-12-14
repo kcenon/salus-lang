@@ -482,11 +482,10 @@ async fn load_reports(ris: &RisClient, pid: &PatientId) { ... }""".splitlines()
             self.assertIn(old, declarations)
             return {source: declarations.replace(old, new)}
 
-        # 전체 원문: values는 해석되고 같은 행의 인라인 클로저 인자에서 멈춘다. 한 함수의 첫 진단 뒤는 보고되지 않으므로
-        # 246행과 파이프라인은 이 검사에서 대조되지 않는다.
+        # 전체 원문: values는 해석되고 인라인 클로저를 포함해 파이프라인이 stream 모듈 미지원 API에서 멈춘다.
         full = self.registered_block(path, 245)
-        self.assertEqual((full["status"], self.observed(full)), ("blocked", [(245, 26, "E_TYPE", "source")]), full)
-        self.assertIn("call a closure directly", full["diagnostics"][0]["message"])
+        self.assertEqual((full["status"], self.observed(full)), ("blocked", [(258, 8, "E_NAME", "source")]), full)
+        self.assertIn("unknown function `stream::sink`", full["diagnostics"][0]["message"])
 
         # 245행만 비운 사본: 246행과 249–252행을 등록 선언으로 통과하고 미지원 스트림 API에서 멈춘다.
         rest = self.registered_block(path, 245, blank=(245,))
@@ -566,11 +565,11 @@ async fn load_reports(ris: &RisClient, pid: &PatientId) { ... }""".splitlines()
         # 118–127행 본문, 133행, 140–141행은 이 검사에서 대조되지 않는다.
         full = self.registered_block(path, 114)
         self.assertEqual((full["status"], self.observed(full), full["doc_imports"]),
-                         ("blocked", [(117, 32, "E_TYPE", "source"), (132, 40, "E_TYPE", "source"),
-                                      (139, 46, "E_NAME", "source")], {"med.doc_rate": ["RateError", "MAX_RATE"]}), full)
+                         ("blocked", [(117, 32, "E_TYPE", "source"), (132, 40, "E_TYPE", "source")],
+                          {"med.doc_rate": ["RateError", "MAX_RATE"]}), full)
         # 117행만 비운 사본에서 본문이 등록 선언과 대조된다.
         body = self.registered_block(path, 114, blank=(117,))
-        self.assertEqual([row[:3] for row in self.observed(body)], [(132, 40, "E_TYPE"), (139, 46, "E_NAME")], body)
+        self.assertEqual([row[:3] for row in self.observed(body)], [(132, 40, "E_TYPE")], body)
         for label, old, new, expected in (
                 ("상한의 단위", "MAX_RATE: f64[mL/h]", "MAX_RATE: f64[mg]", (123, 10, "E_UNIT")),
                 ("상한 초과 변형", "AboveLimit }", "Above }", (124, 20, "E_NAME"))):
@@ -1200,7 +1199,7 @@ fn main() {
         self.assertEqual((restored.returncode, restored.stdout), (1, ""))
         self.assertIn(f"{rate.path}:117:32: [E_TYPE] call a closure", restored.stderr)
         self.assertIn(f"{rate.path}:132:40: [E_TYPE] Result construction needs an expected Result type", restored.stderr)
-        self.assertIn(f"{rate.path}:139:46: [E_NAME] Result<f64[mL/h], RateError> has no method `.is_err()`", restored.stderr)
+        self.assertNotIn(f"{rate.path}:139:", restored.stderr)
 
         def line(number):
             return rate.lines[number - rate.line]
@@ -1427,9 +1426,9 @@ export struct Search {
                   "detail": "normal", "expectations": []}
         original = audit.check_snippet(ROOT, SALUS, pattern, marker, self.grammar, [], {})
         self.assertEqual(original["status"], "blocked", original)
-        # 185행의 역참조는 읽힌다. 남은 첫 진단은 192행의 두 인자 `Map` 제네릭 대여다.
+        # 다중 인자 `Map` 제네릭 대여는 파싱되며, 첫 진단은 179행의 미정의 타입 `Percent`다.
         self.assertEqual([(d["line"], d["column"], d["code"]) for d in original["diagnostics"]],
-                         [(192, 39, "E_SYNTAX")])
+                         [(179, 16, "E_TYPE")])
 
         command = [SALUS, "check", "--library", "--stdin", path]
 
@@ -1598,7 +1597,8 @@ export struct Search {
         original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
         self.assertEqual(original["status"], "blocked", original)
         diagnostics = {(item["line"], item["column"], item["code"]) for item in original["diagnostics"]}
-        self.assertIn((29, 1, "E_SYNTAX"), diagnostics)
+        self.assertNotIn((29, 1, "E_SYNTAX"), diagnostics)
+        self.assertIn((45, 27, "E_MODULE_UNSUPPORTED"), diagnostics)
         for line in (180, 366, 425):
             self.assertNotIn((line, 9, "E_SYNTAX"), diagnostics)
         self.assertFalse({197, 216, 254, 383, 436} & {line for line, _, _ in diagnostics}, original)

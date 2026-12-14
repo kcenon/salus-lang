@@ -47,3 +47,4 @@ extern "C" salus::native::Array* salus_array_new(std::int32_t physical_count, st
 extern "C" void* salus_array_at(salus::native::Array* array, std::int32_t index);
 extern "C" void salus_array_retain(salus::native::Array* array);
 extern "C" void salus_array_release(salus::native::Array* array);
+extern "C" salus::native::Array* salus_array_clone(salus::native::Array* array, std::int32_t logical_length);

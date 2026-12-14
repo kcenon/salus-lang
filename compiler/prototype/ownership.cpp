@@ -489,9 +489,12 @@ private:
         case K::Assign: {
             const Expr& target = e.args.front();
             if (target.kind == K::Index) {
-                expr(target.args[0], Mode::Borrow);
-                const auto place = place_of(target.args[0]);
+                const Expr* base = &target.args[0];
+                std::optional<Place> place;
+                while (!(place = place_of(*base)) && (base->kind == K::Field || base->kind == K::Index))
+                    base = &base->args.front();
                 if (place) indexed_.push_back(*place);
+                expr(target.args[0], Mode::Borrow);
                 expr(target.args[1], Mode::Borrow);
                 expr(e.args[1], Mode::Move);
                 if (place) indexed_.pop_back();

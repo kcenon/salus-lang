@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -1079,29 +1080,35 @@ private:
         case Expr::Kind::Assign: {
             const Expr& target = e.args.front();
             if (target.kind == Expr::Kind::Index) {
-                const Value receiver = co_await borrow(target.args.front(), env);
-                const Value index = co_await eval(target.args[1], env);
-                auto& parent = *receiver.object;
-                parent.retain_gap.finish(parent.slots);
+                const Expr* root_expr = nullptr;
+                const auto steps = index_assign_steps(target, root_expr);
+                const Local* root_local = root_expr->kind == Expr::Kind::Name ? env.find(root_expr->text) : nullptr;
+                if (!root_local) fail(root_expr->pos, "E_RUNTIME", "no value for checked binding `" + root_expr->text + "`");
+                std::vector<Value> containers(steps.size());
+                std::vector<std::int32_t> indices(steps.size(), 0);
+                containers[0] = root_local->value;
+                for (std::size_t k = 0; k + 1 < steps.size(); ++k) {
+                    const Expr& step = *steps[k];
+                    if (step.kind == Expr::Kind::Field) {
+                        containers[k + 1] = containers[k].object->slots.at(info(step).field_index);
+                    } else {
+                        const Value idx_val = co_await eval(step.args[1], env);
+                        indices[k] = idx_val.integer;
+                        containers[k + 1] = read_indexed_element(step, containers[k], indices[k]);
+                    }
+                }
+                const std::size_t leaf = steps.size() - 1;
+                indices[leaf] = (co_await eval(target.args[1], env)).integer;
                 Value next;
-                std::size_t slot_idx = 0;
                 if (e.text == "=") {
                     next = co_await eval(e.args[1], env);
-                    if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
-                        fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
-                    slot_idx = static_cast<std::size_t>(index.integer);
                 } else {
-                    if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
-                        fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
-                    slot_idx = static_cast<std::size_t>(index.integer);
-                    const Value lhs_val = parent.slots[slot_idx];
+                    const Value lhs_val = read_indexed_element(target, containers[leaf], indices[leaf]);
                     const Value rhs_val = co_await eval(e.args[1], env);
                     next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
                                                info(target).type.kind, lhs_val, rhs_val);
                 }
-                if (next.object) next.object->owner = parent.children;
-                const Value old = std::exchange(parent.slots[slot_idx], std::move(next));
-                if (old.object) release(Owned{old.object, parent.children});
+                writeback_indexed_assign(env, *root_expr, steps, containers, indices, std::move(next));
                 co_return Value{};
             }
             Value next;
@@ -1246,31 +1253,96 @@ private:
         co_return Value{};
     }
 
-    coop::Routine<Value> eval_index(const Expr& e, Env& env) {
-        const Value receiver = co_await borrow(e.args[0], env);
-        const Value index = co_await eval(e.args[1], env);
+    Value read_indexed_element(const Expr& e, const Value& receiver, std::int32_t index) {
         const Type& sequence = info(e.args[0]).type;
         if (sequence.kind == Kind::Struct) {
             // Vec: retain이 남긴 빈 구간을 먼저 정리하고, 원소를 옮기지 않고 빌린다.
             auto& entries = receiver.object->slots;
             receiver.object->retain_gap.finish(entries);
-            if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= entries.size())
+            if (index < 0 || static_cast<std::size_t>(index) >= entries.size())
                 fail(e.pos, "E_RUNTIME", std::string(vector_index_error));
-            Value element = entries[static_cast<std::size_t>(index.integer)];
-            co_return element;
+            return entries[static_cast<std::size_t>(index)];
         }
         const std::int32_t length = sequence.length;
-        if (index.integer < 0 || index.integer >= length) {
+        if (index < 0 || index >= length) {
             fail(e.pos, "E_RUNTIME", "array index out of bounds");
         }
         if (receiver.object) {
-            Value element = receiver.object->slots.at(static_cast<std::size_t>(index.integer));
-            co_return element;
+            return receiver.object->slots.at(static_cast<std::size_t>(index));
         }
         const std::vector<Value>& items = *receiver.items;
-        const std::size_t slot = items.size() == 1 ? 0 : static_cast<std::size_t>(index.integer);
-        Value element = items.at(slot);
-        co_return element;
+        const std::size_t slot = items.size() == 1 ? 0 : static_cast<std::size_t>(index);
+        return items.at(slot);
+    }
+
+    static std::vector<const Expr*> index_assign_steps(const Expr& target, const Expr*& root_out) {
+        std::vector<const Expr*> steps;
+        const Expr* cur = &target;
+        while (cur->kind == Expr::Kind::Field || cur->kind == Expr::Kind::Index) {
+            steps.push_back(cur);
+            cur = &cur->args.front();
+        }
+        std::reverse(steps.begin(), steps.end());
+        root_out = cur;
+        return steps;
+    }
+
+    void writeback_indexed_assign(Env& env, const Expr& root_expr, const std::vector<const Expr*>& steps,
+                                  std::vector<Value>& containers, const std::vector<std::int32_t>& indices,
+                                  Value written) {
+        for (std::size_t k = steps.size(); k-- > 0; ) {
+            const Expr& step = *steps[k];
+            if (step.kind == Expr::Kind::Field) {
+                auto& parent = *containers[k].object;
+                if (written.object) written.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots.at(info(step).field_index), std::move(written));
+                if (old.object) release(Owned{old.object, parent.children});
+                return;
+            }
+            const std::int32_t idx = indices[k];
+            const Type& seq_type = info(step.args.front()).type;
+            if (seq_type.kind == Kind::Struct) {
+                auto& parent = *containers[k].object;
+                parent.retain_gap.finish(parent.slots);
+                if (idx < 0 || static_cast<std::size_t>(idx) >= parent.slots.size())
+                    fail(step.pos, "E_RUNTIME", std::string(vector_index_error));
+                if (written.object) written.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots[static_cast<std::size_t>(idx)], std::move(written));
+                if (old.object) release(Owned{old.object, parent.children});
+                return;
+            }
+            if (idx < 0 || idx >= seq_type.length) {
+                fail(step.pos, "E_RUNTIME", "array index out of bounds");
+            }
+            if (containers[k].object) {
+                auto& parent = *containers[k].object;
+                if (written.object) written.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots.at(static_cast<std::size_t>(idx)), std::move(written));
+                if (old.object) release(Owned{old.object, parent.children});
+                return;
+            }
+            const auto& old_items = *containers[k].items;
+            std::vector<Value> expanded;
+            expanded.reserve(static_cast<std::size_t>(seq_type.length));
+            for (std::int32_t i = 0; i < seq_type.length; ++i) {
+                const std::size_t src_idx = old_items.size() == 1 ? 0 : static_cast<std::size_t>(i);
+                expanded.push_back(old_items.at(src_idx));
+            }
+            expanded.at(static_cast<std::size_t>(idx)) = std::move(written);
+            Value updated;
+            updated.items = std::make_shared<const std::vector<Value>>(std::move(expanded));
+            if (k == 0) {
+                env.find(root_expr.text)->value = std::move(updated);
+                return;
+            }
+            written = std::move(updated);
+        }
+    }
+
+    coop::Routine<Value> eval_index(const Expr& e, Env& env) {
+        const Value receiver = co_await borrow(e.args[0], env);
+        const Value index = co_await eval(e.args[1], env);
+        co_return read_indexed_element(e, receiver, index.integer);
     }
 
     coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
@@ -1317,35 +1389,7 @@ private:
         }
         case Builtin::BoundedRangeFromStr: {
             const Value input = co_await eval(e.args.front(), env);
-            const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
-            std::int32_t scalar_kind = -1;
-            switch (range.base.kind) {
-            case Kind::UInt8: scalar_kind = 0; break;
-            case Kind::UInt16: scalar_kind = 1; break;
-            case Kind::UInt32: scalar_kind = 2; break;
-            case Kind::Int32: scalar_kind = 3; break;
-            case Kind::Int64: scalar_kind = 4; break;
-            default: break;
-            }
-            const auto parsed = parse_decimal_scalar(input.text, scalar_kind);
-            if (!parsed) {
-                co_return make_variant(meta.type.structure, 1,
-                                       {make_variant(parse_error_type().structure, 0, {})});
-            }
-            if (!std::get<RangeBounds<std::int64_t>>(range.bounds).contains(*parsed)) {
-                co_return make_variant(meta.type.structure, 1,
-                                       {make_variant(parse_error_type().structure, 1, {})});
-            }
-            Value scalar;
-            switch (range.base.kind) {
-            case Kind::UInt8: scalar.u8 = static_cast<std::uint8_t>(*parsed); break;
-            case Kind::UInt16: scalar.u16 = static_cast<std::uint16_t>(*parsed); break;
-            case Kind::UInt32: scalar.u32 = static_cast<std::uint32_t>(*parsed); break;
-            case Kind::Int32: scalar.integer = static_cast<std::int32_t>(*parsed); break;
-            case Kind::Int64: scalar.i64 = *parsed; break;
-            default: break;
-            }
-            co_return make_variant(meta.type.structure, 0, {scalar});
+            co_return eval_bounded_range_from_str(meta, input.text);
         }
         case Builtin::TryFromU8: {
             const Value input = co_await eval(e.args.front(), env);
@@ -2581,6 +2625,48 @@ private:
         return v;
     }
 
+    Value eval_bounded_range_from_str(const ExprInfo& meta, std::string_view input_text) {
+        const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
+        std::int32_t scalar_kind = -1;
+        switch (range.base.kind) {
+        case Kind::UInt8: scalar_kind = 0; break;
+        case Kind::UInt16: scalar_kind = 1; break;
+        case Kind::UInt32: scalar_kind = 2; break;
+        case Kind::Int32: scalar_kind = 3; break;
+        case Kind::Int64: scalar_kind = 4; break;
+        case Kind::Float32: scalar_kind = 5; break;
+        default: break;
+        }
+        const auto parsed = parse_decimal_scalar(input_text, scalar_kind);
+        if (!parsed) {
+            return make_variant(meta.type.structure, 1,
+                                {make_variant(parse_error_type().structure, 0, {})});
+        }
+        Value scalar;
+        if (const auto* floating = std::get_if<RangeBounds<float>>(&range.bounds)) {
+            const float value = std::bit_cast<float>(static_cast<std::uint32_t>(*parsed));
+            if (!floating->contains(value)) {
+                return make_variant(meta.type.structure, 1,
+                                    {make_variant(parse_error_type().structure, 1, {})});
+            }
+            scalar.number32 = value;
+        } else {
+            if (!std::get<RangeBounds<std::int64_t>>(range.bounds).contains(*parsed)) {
+                return make_variant(meta.type.structure, 1,
+                                    {make_variant(parse_error_type().structure, 1, {})});
+            }
+            switch (range.base.kind) {
+            case Kind::UInt8: scalar.u8 = static_cast<std::uint8_t>(*parsed); break;
+            case Kind::UInt16: scalar.u16 = static_cast<std::uint16_t>(*parsed); break;
+            case Kind::UInt32: scalar.u32 = static_cast<std::uint32_t>(*parsed); break;
+            case Kind::Int32: scalar.integer = static_cast<std::int32_t>(*parsed); break;
+            case Kind::Int64: scalar.i64 = *parsed; break;
+            default: break;
+            }
+        }
+        return make_variant(meta.type.structure, 0, {scalar});
+    }
+
     Value eval_call_sync(const Expr& e, const ExprInfo& meta, Env& env) {
         if (meta.builtin == Builtin::CodeParse) {
             const Value input = eval_sync(e.args.front(), env);
@@ -2593,35 +2679,7 @@ private:
         }
         if (meta.builtin == Builtin::BoundedRangeFromStr) {
             const Value input = eval_sync(e.args.front(), env);
-            const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
-            int scalar_kind = 3;
-            switch (range.base.kind) {
-            case Kind::UInt8: scalar_kind = 0; break;
-            case Kind::UInt16: scalar_kind = 1; break;
-            case Kind::UInt32: scalar_kind = 2; break;
-            case Kind::Int32: scalar_kind = 3; break;
-            case Kind::Int64: scalar_kind = 4; break;
-            default: break;
-            }
-            const auto parsed = parse_decimal_scalar(input.text, scalar_kind);
-            if (!parsed) {
-                return make_variant(meta.type.structure, 1,
-                                    {make_variant(parse_error_type().structure, 0, {})});
-            }
-            if (!std::get<RangeBounds<std::int64_t>>(range.bounds).contains(*parsed)) {
-                return make_variant(meta.type.structure, 1,
-                                    {make_variant(parse_error_type().structure, 1, {})});
-            }
-            Value scalar;
-            switch (range.base.kind) {
-            case Kind::UInt8: scalar.u8 = static_cast<std::uint8_t>(*parsed); break;
-            case Kind::UInt16: scalar.u16 = static_cast<std::uint16_t>(*parsed); break;
-            case Kind::UInt32: scalar.u32 = static_cast<std::uint32_t>(*parsed); break;
-            case Kind::Int32: scalar.integer = static_cast<std::int32_t>(*parsed); break;
-            case Kind::Int64: scalar.i64 = *parsed; break;
-            default: break;
-            }
-            return make_variant(meta.type.structure, 0, {scalar});
+            return eval_bounded_range_from_str(meta, input.text);
         }
         if (meta.builtin == Builtin::None && meta.callee != nullptr && !meta.closure &&
             meta.default_arguments.empty() && !meta.arc_receiver && !meta.discarded_async_call) {
@@ -2766,29 +2824,34 @@ private:
         case Expr::Kind::Assign: {
             const Expr& target = e.args.front();
             if (target.kind == Expr::Kind::Index) {
-                const Value receiver = borrow_sync(target.args.front(), env);
-                const Value index = eval_sync(target.args[1], env);
-                auto& parent = *receiver.object;
-                parent.retain_gap.finish(parent.slots);
+                const Expr* root_expr = nullptr;
+                const auto steps = index_assign_steps(target, root_expr);
+                const Local* root_local = root_expr->kind == Expr::Kind::Name ? env.find(root_expr->text) : nullptr;
+                if (!root_local) fail(root_expr->pos, "E_RUNTIME", "no value for checked binding `" + root_expr->text + "`");
+                std::vector<Value> containers(steps.size());
+                std::vector<std::int32_t> indices(steps.size(), 0);
+                containers[0] = root_local->value;
+                for (std::size_t k = 0; k + 1 < steps.size(); ++k) {
+                    const Expr& step = *steps[k];
+                    if (step.kind == Expr::Kind::Field) {
+                        containers[k + 1] = containers[k].object->slots.at(info(step).field_index);
+                    } else {
+                        indices[k] = eval_sync(step.args[1], env).integer;
+                        containers[k + 1] = read_indexed_element(step, containers[k], indices[k]);
+                    }
+                }
+                const std::size_t leaf = steps.size() - 1;
+                indices[leaf] = eval_sync(target.args[1], env).integer;
                 Value next;
-                std::size_t slot_idx = 0;
                 if (e.text == "=") {
                     next = eval_sync(e.args[1], env);
-                    if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
-                        fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
-                    slot_idx = static_cast<std::size_t>(index.integer);
                 } else {
-                    if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
-                        fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
-                    slot_idx = static_cast<std::size_t>(index.integer);
-                    const Value lhs_val = parent.slots[slot_idx];
+                    const Value lhs_val = read_indexed_element(target, containers[leaf], indices[leaf]);
                     const Value rhs_val = eval_sync(e.args[1], env);
                     next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
                                                info(target).type.kind, lhs_val, rhs_val);
                 }
-                if (next.object) next.object->owner = parent.children;
-                const Value old = std::exchange(parent.slots[slot_idx], std::move(next));
-                if (old.object) release(Owned{old.object, parent.children});
+                writeback_indexed_assign(env, *root_expr, steps, containers, indices, std::move(next));
                 return Value{};
             }
             Value next;

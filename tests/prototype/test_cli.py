@@ -9827,6 +9827,7 @@ var numbers: [i32; 3] = [7; 3];
 let alias = numbers;
 numbers = [1, 2, 3];
 numbers[0] = 88;
+alias[0] = 99;
 total(alias)
 total(numbers)
 overwritten()
@@ -9863,7 +9864,7 @@ text::byte_len(io::read_line())
         args = ("--input", fixture, self.source)
         ast = self.repl(commands, *args)
         native = self.repl(commands, "--engine", "native", *args)
-        expected = ("numbers : [i32; 3]\nalias : [i32; 3]\n21\n6\n14\nempty : [str; 0]\n0\n"
+        expected = ("numbers : [i32; 3]\nalias : [i32; 3]\n21\n93\n14\nempty : [str; 0]\n0\n"
                     "zero : [str; 0]\n0\n[str; 9]\nmatrix : [[str; 2]; 3]\n<[[str; 2]; 3]>\n"
                     "<[[str; 2]; 3]>\n<[[[str; 2]; 3]; 4]>\n5\n"
                     "<[bool; 2]>\nflags : [bool; 2]\nfalse\n"
@@ -15038,7 +15039,7 @@ fn main() {
             ("var n = 0.0; n = 0.5[1];", "E_UNIT"),
             ("var n = [0.0]; n = [0.5[1]];", "E_UNIT"),
             ('var p = "open"; p = Phi::new("private");', "E_PHI"),
-            ("var a = [1]; a[0] = 2;", "E_TYPE"),
+            ("let a = [1]; a[0] = 2;", "E_TYPE"),
             ("var n = 0; (n + 1) = 2;", "E_TYPE"),
             ("var x = true; assert({ x = false; true });", "E_TYPE"),
             ("var a = 0; var a = 1;", "E_NAME"),

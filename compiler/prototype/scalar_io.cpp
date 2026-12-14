@@ -2,7 +2,10 @@
 #include "syntax.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <clocale>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <istream>
 #include <limits>
@@ -263,6 +266,36 @@ std::int32_t text_index_of(std::string_view value, std::string_view needle) {
 
 std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::int32_t scalar_kind) {
     if (value.empty()) return std::nullopt;
+    if (scalar_kind == 5) {
+        std::size_t pos = 0;
+        if (value[pos] == '-') ++pos;
+        if (pos >= value.size() || value[pos] < '0' || value[pos] > '9') return std::nullopt;
+        while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') ++pos;
+        if (pos < value.size() && value[pos] == '.') {
+            ++pos;
+            if (pos >= value.size() || value[pos] < '0' || value[pos] > '9') return std::nullopt;
+            while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') ++pos;
+        }
+        if (pos < value.size() && (value[pos] == 'e' || value[pos] == 'E')) {
+            ++pos;
+            if (pos < value.size() && (value[pos] == '+' || value[pos] == '-')) ++pos;
+            if (pos >= value.size() || value[pos] < '0' || value[pos] > '9') return std::nullopt;
+            while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') ++pos;
+        }
+        if (pos != value.size()) return std::nullopt;
+        std::string digits(value);
+        const std::lconv* conv = std::localeconv();
+        if (conv != nullptr && conv->decimal_point != nullptr && conv->decimal_point[0] != '\0' &&
+            conv->decimal_point[0] != '.') {
+            for (char& c : digits) {
+                if (c == '.') c = conv->decimal_point[0];
+            }
+        }
+        char* end = nullptr;
+        const float parsed = std::strtof(digits.c_str(), &end);
+        if (end != digits.c_str() + digits.size() || !std::isfinite(parsed)) return std::nullopt;
+        return static_cast<std::int64_t>(std::bit_cast<std::uint32_t>(parsed));
+    }
     bool allow_negative = false;
     std::int64_t min_val = 0;
     std::int64_t max_val = 0;

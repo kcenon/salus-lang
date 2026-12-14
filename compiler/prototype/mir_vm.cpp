@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -326,7 +327,7 @@ private:
                 }
                 break;
             case Op::TextParseIntValue:
-                if (ins.args.size() == 1 && ins.dst < fn.slots.size() && ins.integer >= 0 && ins.integer <= 4) {
+                if (ins.args.size() == 1 && ins.dst < fn.slots.size() && ins.integer >= 0 && ins.integer <= 5) {
                     fi.op = FastOp::TextParseIntValue;
                     fi.dst = ins.dst;
                     fi.a = ins.args[0];
@@ -980,6 +981,7 @@ private:
                     case 2: slots[fi.dst].emplace<std::uint32_t>(static_cast<std::uint32_t>(val)); break;
                     case 3: set_i32(slots[fi.dst], static_cast<std::int32_t>(val)); break;
                     case 4: slots[fi.dst].emplace<std::int64_t>(val); break;
+                    case 5: slots[fi.dst].emplace<float>(std::bit_cast<float>(static_cast<std::uint32_t>(val))); break;
                     default: break;
                     }
                     ++pc; continue;
@@ -1427,6 +1429,34 @@ private:
         store(frame, inst.dst, std::move(element));
     }
 
+    void array_set(Frame& frame, const Instruction& inst) {
+        const Value& receiver = arg(frame, inst, 0);
+        const std::int32_t index = as<std::int32_t>(arg(frame, inst, 1));
+        const auto& shape = array_shape(frame, inst.args[0]);
+        if (index < 0 || index >= shape.length) {
+            hit("panic.index", inst.pos);
+            fail("bounds", inst.pos, "array index out of bounds");
+        }
+        if (const auto* object = std::get_if<ObjectHandle>(&receiver)) {
+            Value value = transfer(frame, inst.args.at(2));
+            hit("mir.bind", inst.pos);
+            drop_value(std::exchange((*object)->children.at(static_cast<std::size_t>(index)), std::move(value)));
+            return;
+        }
+        const auto& src = as<ArrayHandle>(receiver);
+        auto cloned = std::make_shared<ArrayValue>();
+        cloned->elements.reserve(static_cast<std::size_t>(shape.length));
+        const std::size_t src_size = src->elements.size();
+        for (std::int32_t i = 0; i < shape.length; ++i) {
+            const std::size_t phys = src_size == 1 ? 0 : static_cast<std::size_t>(i);
+            cloned->elements.push_back(src->elements.at(phys));
+        }
+        Value value = transfer(frame, inst.args.at(2));
+        hit("mir.bind", inst.pos);
+        cloned->elements.at(static_cast<std::size_t>(index)) = std::move(value);
+        store(frame, inst.dst, ArrayHandle(std::move(cloned)));
+    }
+
     void make_struct(Frame& frame, const Instruction& inst) {
         const Type type = frame.function->slots.at(inst.dst);
         if (type.kind != Type::Struct) {
@@ -1673,6 +1703,9 @@ void Machine::step() {
         break;
     case Op::IndexArray: case Op::TakeElement:
         index_array(frame, inst);
+        break;
+    case Op::ArraySet:
+        array_set(frame, inst);
         break;
     case Op::MakeStruct:
         make_struct(frame, inst);
@@ -2158,7 +2191,8 @@ void Machine::step() {
         case 2: store(frame, inst.dst, static_cast<std::uint32_t>(val)); break;
         case 3: store(frame, inst.dst, static_cast<std::int32_t>(val)); break;
         case 4: store(frame, inst.dst, val); break;
-        default: throw std::logic_error("invalid integer scalar kind in MIR VM");
+        case 5: store(frame, inst.dst, std::bit_cast<float>(static_cast<std::uint32_t>(val))); break;
+        default: throw std::logic_error("invalid scalar kind in MIR VM");
         }
         break;
     }

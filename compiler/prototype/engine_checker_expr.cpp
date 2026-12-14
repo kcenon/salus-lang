@@ -1450,7 +1450,7 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
     const Expr& target = e.args.front();
     const bool field = target.kind == Expr::Kind::Field;
     const bool indexed = target.kind == Expr::Kind::Index;
-    const Expr& root = field_root(indexed ? target.args.front() : target);
+    const Expr& root = indexed ? place_root(target.args.front()) : field_root(target);
     if (root.kind == Expr::Kind::Name) capture_contextual_none(root, scope);
     const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
     if (!binding && root.kind == Expr::Kind::Name && named_constant(root))
@@ -1471,12 +1471,17 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
         const Expr& seq_expr = target.args.front();
         const Type seq_type = seq_expr.kind == Expr::Kind::Name && shared_structure_place(seq_expr, scope)
             ? check_name(seq_expr, scope, true) : check_expr(seq_expr, scope);
-        if (!(seq_type.kind == Kind::Struct && seq_type.structure && seq_type.structure->vector_element))
-            fail(target.pos, "E_TYPE", "indexed assignment requires a mutable Vec<T>");
+        const bool is_vec = seq_type.kind == Kind::Struct && seq_type.structure && seq_type.structure->vector_element;
+        const bool is_array = seq_type.kind == Kind::Array;
+        if (!is_vec && !is_array)
+            fail(target.pos, "E_TYPE", "indexed assignment requires a mutable array `[T; N]` or `Vec<T>`");
         if (!binding || (!binding->is_mutable && !binding->exclusive_structure))
-            fail(target.pos, "E_TYPE", "cannot assign to element of immutable Vec; declare it with `var`");
+            fail(target.pos, "E_TYPE",
+                 is_array ? "cannot assign to element of immutable array; declare it with `var`"
+                          : "cannot assign to element of immutable Vec; declare it with `var`");
         if (in_contract_ && predicate_outer_->find(root.text) == binding)
             fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
+        uses_owned_ = true;
     }
     const Type expected = !field && !indexed && e.text == "=" ? check_name(target, scope, false, nullptr, false) :
                                                                 check_expr(target, scope);

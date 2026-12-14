@@ -758,6 +758,12 @@ private:
             const Type target = slot_type(ins.dst);
             if (target == Type::I64) {
                 store(ins.dst, target, raw);
+            } else if (target == Type::F32) {
+                const std::string bits = temp();
+                line(bits + " = trunc i64 " + raw + " to i32");
+                const std::string fp = temp();
+                line(fp + " = bitcast i32 " + bits + " to float");
+                store(ins.dst, target, fp);
             } else {
                 const std::string narrowed = temp();
                 line(narrowed + " = trunc i64 " + raw + " to " + llvm_type(target));
@@ -894,6 +900,9 @@ private:
             return;
         case Op::IndexArray: case Op::TakeElement:
             index_array(ins);
+            return;
+        case Op::ArraySet:
+            array_set(ins);
             return;
         case Op::MakeStruct:
             make_struct(ins);
@@ -1702,6 +1711,69 @@ private:
         const std::string value = temp();
         line(value + " = load " + llvm_type(shape.element) + ", ptr " + cell);
         assign(ins.dst, shape.element, value, false);
+    }
+
+    void array_set(const Instruction& ins) {
+        if (ins.args.size() != 3) {
+            invalid("array set takes exactly three operands");
+        }
+        const Index array = arg(ins, 0);
+        const Index index = arg(ins, 1);
+        const Index val_slot = arg(ins, 2);
+        const Type array_type = slot_type(array);
+        const ArrayShape& shape = shape_of(ctx_.module, array_type);
+        if (slot_type(index) != Type::I32 || slot_type(val_slot) != shape.element) {
+            invalid("array set operand type mismatch");
+        }
+        const std::string handle = load(array);
+        const std::string position = load(index);
+        const std::string in_bounds = temp();
+        line(in_bounds + " = icmp ult i32 " + position + ", " + std::to_string(shape.length));
+        check(in_bounds, ins.pos, "panic.index", "array index out of bounds");
+        const std::string next = load(val_slot);
+        if (owns_type(array_type)) {
+            const std::string cell = owned_cell(handle, position);
+            std::string old;
+            if (owns_type(shape.element) || is_counted(shape.element)) {
+                old = temp();
+                line(old + " = load ptr, ptr " + cell);
+            }
+            if (is_counted(shape.element)) retain(next, shape.element);
+            hit("mir.bind", ins.pos);
+            line("store " + llvm_type(shape.element) + ' ' + next + ", ptr " + cell);
+            if (owns_type(shape.element)) {
+                clear(val_slot);
+                drop_owned(old);
+            } else if (is_counted(shape.element)) {
+                release(old, shape.element);
+            }
+            return;
+        }
+        if (ins.dst == none || slot_type(ins.dst) != array_type) {
+            invalid("copy array set requires matching destination slot");
+        }
+        ctx_.runtime.array_clone = true;
+        const std::string args = "ptr " + handle + ", i32 " + std::to_string(shape.length);
+        std::string cloned;
+        if (ctx_.repl) {
+            cloned = throwing_call("ptr", "@salus_array_clone", args);
+        } else {
+            cloned = temp();
+            line(cloned + " = call ptr @salus_array_clone(" + args + ")");
+        }
+        const std::string cell = array_at(cloned, position);
+        std::string old;
+        if (is_counted(shape.element)) {
+            old = temp();
+            line(old + " = load ptr, ptr " + cell);
+            retain(next, shape.element);
+        }
+        hit("mir.bind", ins.pos);
+        line("store " + llvm_type(shape.element) + ' ' + next + ", ptr " + cell);
+        if (is_counted(shape.element)) {
+            release(old, shape.element);
+        }
+        assign(ins.dst, array_type, cloned, true);
     }
 
     void make_struct(const Instruction& ins) {
@@ -3168,6 +3240,7 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_array_at", "ptr", "ptr %array, i32 %index"},
         {"salus_array_retain", "void", "ptr %array"},
         {"salus_array_release", "void", "ptr %array"},
+        {"salus_array_clone", "ptr", "ptr %array, i32 %length"},
         {"salus_repl_owned_new", "ptr", "i32 %count, i32 %file, ptr %name, i32 %line, i32 %column"},
         {"salus_owned_cell", "ptr", "ptr %object, i32 %field"},
         {"salus_owned_tag", "void", "ptr %object, i32 %field, i32 %kind"},
@@ -3220,6 +3293,10 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         return type == Type::I32 || type == Type::Bool || is_text_like(type) || type == Type::F64 ||
                is_point(type) || is_affine(type) || type.kind == Type::Struct;
     };
+    const auto local_slot_type = [&](Type type) {
+        while (is_array(type)) type = shape_of(module, type).element;
+        return value_type(type) || type == Type::Unit || type == Type::Range || type == Type::F32;
+    };
     const Index count = cell ? 1 : module.functions.size();
     for (Index index = 0; index < count; ++index) {
         const auto& fn = module.functions[index];
@@ -3227,9 +3304,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         if ((fn.result != Type::Unit && !value_type(fn.result)) ||
             !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, value_type))
             throw std::runtime_error("unsupported native REPL parameter or result type");
-        if (!std::all_of(fn.slots.begin(), fn.slots.end(), [&](Type type) {
-                return value_type(type) || type == Type::Unit || type == Type::Range;
-            })) throw std::runtime_error("unsupported native REPL function value type");
+        if (!std::all_of(fn.slots.begin(), fn.slots.end(), local_slot_type))
+            throw std::runtime_error("unsupported native REPL function value type");
         for (const auto& ins : fn.code) {
             if (ins.op != Op::Print) continue;
             const auto type = fn.slots.at(ins.args.at(0));
@@ -3287,7 +3363,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_equal = runtime.read_line = false;
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
     runtime.text_parse_int_ok = runtime.text_parse_int_value = runtime.text_valid_code = false;
-    runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = false;
+    runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = runtime.array_clone = false;
     runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
     runtime.arc = false;
     runtime.vector_len = runtime.vector_append = runtime.vector_erase = runtime.vector_retain = false;
