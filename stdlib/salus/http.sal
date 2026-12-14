@@ -34,6 +34,18 @@ extern "C" {
     ) -> i32;
 }
 
+fn has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 export fn request(
     method: str,
     host: str,
@@ -43,6 +55,9 @@ export fn request(
     body: str,
     timeout_ms: i32
 ) -> i32 {
+    if has_nul(method) || has_nul(host) || has_nul(path) || has_nul(content_type) || has_nul(body) {
+        return -2;
+    }
     #[safety("salus_rt_http_request enforces CL-09 timeout and returns opaque response handle")]
     unsafe {
         salus_rt_http_request(method, host, port, path, content_type, body, timeout_ms)
@@ -61,6 +76,10 @@ export fn https_request(
     client_key_pem: str,
     timeout_ms: i32
 ) -> i32 {
+    if has_nul(method) || has_nul(host) || has_nul(path) || has_nul(content_type) || has_nul(body) ||
+       has_nul(ca_pem) || has_nul(client_cert_pem) || has_nul(client_key_pem) {
+        return -2;
+    }
     #[safety("salus_rt_https_request enforces TLS 1.3 peer verification and CL-09 timeout")]
     unsafe {
         salus_rt_https_request(
@@ -98,6 +117,9 @@ export fn send_tls_response(
     body: str,
     timeout_ms: i32
 ) -> i32 {
+    if has_nul(content_type) || has_nul(body) {
+        return -2;
+    }
     #[safety("salus_rt_http_send_response formats HTTP/1.1 response with CL-09 timeout")]
     unsafe {
         salus_rt_http_send_response(tls_stream_handle, status_code, content_type, body, timeout_ms)
@@ -151,24 +173,26 @@ fn starts_with_ignore_ascii_case(s: str, prefix: str) -> bool {
 }
 
 /// Extracts the trimmed value of `header_name` (case-insensitive per RFC 9110) from a raw HTTP/1.1 request.
-/// Requires a complete header block terminated by `\r\n\r\n` (or `\n\n`); returns `""` if missing.
+/// Requires a strict CRLF-delimited header block terminated by `\r\n\r\n`; returns `""` if missing or malformed.
 export fn parse_header(raw_request: str, header_name: str) -> str {
     let prefix = f"{header_name}:";
     let plen = text::byte_len(prefix);
-    let crlf = text::index_of(raw_request, "\r\n\r\n");
-    let lf = text::index_of(raw_request, "\n\n");
-    let sep = if crlf >= 0 && lf >= 0 {
-        if crlf < lf { crlf } else { lf }
-    } else if crlf >= 0 {
-        crlf
-    } else {
-        lf
-    };
+    let sep = text::index_of(raw_request, "\r\n\r\n");
     if sep < 0 {
         return "";
     }
     let head = text::slice(raw_request, 0, sep);
     let count = text::field_count(head, "\n");
+    // Reject bare LF on request line or any header line.
+    var check_i: i32 = 0;
+    while check_i < count - 1 {
+        let ln = text::field(head, "\n", check_i);
+        let ln_len = text::byte_len(ln);
+        if ln_len == 0 || text::byte_at(ln, ln_len - 1) != 13 {
+            return "";
+        }
+        check_i += 1;
+    }
     var i: i32 = 1;
     while i < count {
         let raw_line = text::field(head, "\n", i);
@@ -326,6 +350,16 @@ export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
     }
     let head = text::slice(raw_request, 0, sep);
     let count = text::field_count(head, "\n");
+    // Reject bare LF on request line or any header line (RFC 9112 §2.2).
+    var check_i: i32 = 0;
+    while check_i < count - 1 {
+        let ln = text::field(head, "\n", check_i);
+        let ln_len = text::byte_len(ln);
+        if ln_len == 0 || text::byte_at(ln, ln_len - 1) != 13 {
+            return Err(HttpFrameError::Smuggling);
+        }
+        check_i += 1;
+    }
     var cl_count: i32 = 0;
     var te_count: i32 = 0;
     var cl_val = "";
@@ -386,7 +420,8 @@ export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
 }
 
 /// Formats a complete HTTP/1.1 response with `Content-Type`, `Content-Length`, and `Connection: close`.
-/// Returns `""` if `status_code` is outside `100..599` or if `reason`/`content_type` contains CR/LF.
+/// Returns `""` if `status_code` is outside `100..599`, if a `1xx`/`204`/`304` response has a non-empty body
+/// (RFC 9110 §15), or if `reason`/`content_type` contains CR/LF.
 export fn format_response(status_code: i32, reason: str, content_type: str, body: str) -> str {
     if status_code < 100 || status_code > 599 ||
        text::contains(reason, "\r") || text::contains(reason, "\n") ||
@@ -394,5 +429,12 @@ export fn format_response(status_code: i32, reason: str, content_type: str, body
         return "";
     }
     let clen = text::byte_len(body);
+    let bodyless = (status_code >= 100 && status_code <= 199) || status_code == 204 || status_code == 304;
+    if bodyless {
+        if clen > 0 {
+            return "";
+        }
+        return f"HTTP/1.1 {status_code} {reason}\r\nConnection: close\r\n\r\n";
+    }
     return f"HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {clen}\r\nConnection: close\r\n\r\n{body}";
 }

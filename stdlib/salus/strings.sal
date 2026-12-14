@@ -81,6 +81,11 @@ export fn last_index_of(haystack: str, needle: str) -> i32? {
     }
     var i: i32 = hlen - nlen;
     while i >= 0 {
+        let b = text::byte_at(haystack, i);
+        if b >= 128 && b < 192 {
+            i -= 1;
+            continue;
+        }
         if text::slice(haystack, i, i + nlen) == needle {
             return Some(i);
         }
@@ -140,14 +145,16 @@ export fn repeat(s: str, count: i32) -> str {
     return out;
 }
 
-/// Left-pads `s` to at least `width` Unicode codepoints using `pad_char`.
+/// Left-pads `s` to at least `width` Unicode codepoints (capped at 65536) using `pad_char`.
 export fn pad_left(s: str, width: i32, pad_char: str) -> str {
+    let safe_w: i32 = if width > 65536 { 65536 } else { width };
     let cur = char_len(s);
     let step = char_len(pad_char);
-    if cur >= width || step <= 0 {
+    if cur >= safe_w || step <= 0 {
         return s;
     }
-    let needed: i32 = (width - cur + step - 1) / step;
+    let diff: i32 = safe_w - cur;
+    let needed: i32 = if step >= diff { 1 } else { (diff + step - 1) / step };
     if needed <= 0 {
         return s;
     }
@@ -155,14 +162,16 @@ export fn pad_left(s: str, width: i32, pad_char: str) -> str {
     return f"{prefix}{s}";
 }
 
-/// Right-pads `s` to at least `width` Unicode codepoints using `pad_char`.
+/// Right-pads `s` to at least `width` Unicode codepoints (capped at 65536) using `pad_char`.
 export fn pad_right(s: str, width: i32, pad_char: str) -> str {
+    let safe_w: i32 = if width > 65536 { 65536 } else { width };
     let cur = char_len(s);
     let step = char_len(pad_char);
-    if cur >= width || step <= 0 {
+    if cur >= safe_w || step <= 0 {
         return s;
     }
-    let needed: i32 = (width - cur + step - 1) / step;
+    let diff: i32 = safe_w - cur;
+    let needed: i32 = if step >= diff { 1 } else { (diff + step - 1) / step };
     if needed <= 0 {
         return s;
     }

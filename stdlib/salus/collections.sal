@@ -1,7 +1,7 @@
 module salus.collections;
 
-/// Bounded FIFO circular buffer with explicit capacity for deterministic workloads.
-/// Uses amortized O(1) head-index tracking (compacts only when consumed prefix exceeds capacity).
+/// Bounded FIFO buffer with explicit capacity for deterministic workloads.
+/// Uses O(1) push with O(cap) compaction on overwrite and O(n) shift on `pop_front`.
 export struct RingBuffer<T> {
     items: Vec<T>;
     head: i32;
@@ -42,15 +42,19 @@ export struct RingBuffer<T> {
         }
         self.items.push(value);
         if self.head > 0 && self.head >= self.cap && self.head * 2 >= self.items.len() {
-            var compacted: Vec<T> = Vec::<T>::new();
-            var i: i32 = self.head;
-            let n = self.items.len();
-            while i < n {
-                let item = self.items.remove(self.head);
-                compacted.push(item);
-                i += 1;
+            var rev: Vec<T> = Vec::<T>::new();
+            let live: i32 = self.items.len() - self.head;
+            var k: i32 = 0;
+            while k < live {
+                if let Some(item) = self.items.pop() {
+                    rev.push(item);
+                }
+                k += 1;
             }
-            self.items = compacted;
+            self.items.clear();
+            while let Some(item) = rev.pop() {
+                self.items.push(item);
+            }
             self.head = 0;
         }
     }

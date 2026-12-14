@@ -45,17 +45,69 @@ fn is_valid_hl7_timestamp(ts: str) -> bool {
     if n < 8 || n > 24 {
         return false;
     }
-    var i: i32 = 0;
-    while i < n {
-        let b = text::byte_at(ts, i);
-        let digit = b >= 48 && b <= 57;
-        let tz_or_dot = b == 43 || b == 45 || b == 46;
-        if !digit && !tz_or_dot {
+    // Count leading digits: HL7 DTM requires YYYYMMDD[HH[MM[SS]]] (8, 10, 12, or 14 digits).
+    var dlen: i32 = 0;
+    while dlen < n {
+        let b = text::byte_at(ts, dlen);
+        if b < 48 || b > 57 {
+            break;
+        }
+        dlen += 1;
+    }
+    if dlen != 8 && dlen != 10 && dlen != 12 && dlen != 14 {
+        return false;
+    }
+    let mo = text::parse_i32(text::slice(ts, 4, 6));
+    let dy = text::parse_i32(text::slice(ts, 6, 8));
+    if mo < 1 || mo > 12 || dy < 1 || dy > 31 {
+        return false;
+    }
+    if dlen >= 10 {
+        let hr = text::parse_i32(text::slice(ts, 8, 10));
+        if hr < 0 || hr > 23 { return false; }
+    }
+    if dlen >= 12 {
+        let mi = text::parse_i32(text::slice(ts, 10, 12));
+        if mi < 0 || mi > 59 { return false; }
+    }
+    if dlen >= 14 {
+        let sc = text::parse_i32(text::slice(ts, 12, 14));
+        if sc < 0 || sc > 59 { return false; }
+    }
+    var pos: i32 = dlen;
+    // Optional fractional seconds: `.` followed by 1..4 digits.
+    if pos < n && text::byte_at(ts, pos) == 46 {
+        pos += 1;
+        var flen: i32 = 0;
+        while pos < n {
+            let b = text::byte_at(ts, pos);
+            if b < 48 || b > 57 { break; }
+            flen += 1;
+            pos += 1;
+        }
+        if flen < 1 || flen > 4 {
             return false;
         }
-        i += 1;
     }
-    return true;
+    // Optional timezone offset: `(+|-)HHMM`.
+    if pos < n {
+        let sign = text::byte_at(ts, pos);
+        if (sign != 43 && sign != 45) || (n - pos) != 5 {
+            return false;
+        }
+        let tzh_s = text::slice(ts, pos + 1, pos + 3);
+        let tzm_s = text::slice(ts, pos + 3, pos + 5);
+        if !strings::is_ascii_digit(tzh_s) || !strings::is_ascii_digit(tzm_s) {
+            return false;
+        }
+        let tzh = text::parse_i32(tzh_s);
+        let tzm = text::parse_i32(tzm_s);
+        if tzh < 0 || tzh > 23 || tzm < 0 || tzm > 59 {
+            return false;
+        }
+        pos += 5;
+    }
+    return pos == n;
 }
 
 /// Escapes HL7 v2 special characters (`\`, `|`, `^`, `~`, `&`) and rejects CR/LF/NUL.
@@ -92,13 +144,39 @@ export fn escape_text(s: str) -> Result<str, Hl7Error> {
     return Ok(out);
 }
 
-/// Unescapes standard HL7 v2 escape sequences (`\F\`, `\S\`, `\T\`, `\R\`, `\E\`).
+/// Unescapes standard HL7 v2 escape sequences (`\F\`, `\S\`, `\T\`, `\R\`, `\E\`) in a single left-to-right pass.
 export fn unescape_text(s: str) -> str {
-    let s1 = strings::replace(s, "\\F\\", "|");
-    let s2 = strings::replace(s1, "\\S\\", "^");
-    let s3 = strings::replace(s2, "\\T\\", "&");
-    let s4 = strings::replace(s3, "\\R\\", "~");
-    return strings::replace(s4, "\\E\\", "\\");
+    let n = text::byte_len(s);
+    var out = "";
+    var run_start: i32 = 0;
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 92 && i + 2 < n && text::byte_at(s, i + 2) == 92 {
+            let code = text::byte_at(s, i + 1);
+            var repl = "";
+            if code == 70 { repl = "|"; }
+            if code == 83 { repl = "^"; }
+            if code == 84 { repl = "&"; }
+            if code == 82 { repl = "~"; }
+            if code == 69 { repl = "\\"; }
+            if !strings::is_empty(repl) {
+                if i > run_start {
+                    let chunk = text::slice(s, run_start, i);
+                    out = f"{out}{chunk}";
+                }
+                out = f"{out}{repl}";
+                i += 3;
+                run_start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if run_start < n {
+        let tail = text::slice(s, run_start, n);
+        out = f"{out}{tail}";
+    }
+    return out;
 }
 
 fn split_segments(raw: str) -> Vec<str> {

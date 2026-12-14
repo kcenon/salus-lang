@@ -237,12 +237,35 @@ export fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
 
 /// Overflow-safe arithmetic mean of a non-empty finite `Vec<f64>`.
 /// Scales by `max(|v|)` before summing so extreme finite values (e.g. `[1e308, 1e308]`) never overflow.
+/// Returns an exact power-of-two scale factor in the same magnitude range as `max_abs`
+/// so dividing/multiplying by `scale` adjusts only the IEEE-754 exponent (zero rounding error).
+fn pow2_scale(max_abs: f64) -> f64 {
+    var s: f64 = 1.0;
+    if max_abs >= 2.0 {
+        while max_abs / s >= 18446744073709551616.0 {
+            s = s * 18446744073709551616.0;
+        }
+        while max_abs / s >= 2.0 {
+            s = s * 2.0;
+        }
+    } else if max_abs > 0.0 && max_abs < 0.5 {
+        while max_abs / s < 5.421010862427522e-20 {
+            s = s * 5.421010862427522e-20;
+        }
+        while max_abs / s < 0.5 {
+            s = s * 0.5;
+        }
+    }
+    return s;
+}
+
+/// Arithmetic mean of a non-empty finite `Vec<f64>`, scaled by an exact power of two to avoid overflow and extra rounding.
 export fn mean_f64(values: &Vec<f64>) -> f64? {
     let n = values.len();
     if n == 0 {
         return None;
     }
-    var scale: f64 = 0.0;
+    var max_abs: f64 = 0.0;
     var i: i32 = 0;
     while i < n {
         let v = values[i];
@@ -250,14 +273,15 @@ export fn mean_f64(values: &Vec<f64>) -> f64? {
             return None;
         }
         let av = abs_f64(v);
-        if av > scale {
-            scale = av;
+        if av > max_abs {
+            max_abs = av;
         }
         i += 1;
     }
-    if scale == 0.0 {
+    if max_abs == 0.0 {
         return Some(0.0);
     }
+    let scale: f64 = pow2_scale(max_abs);
     var sum: f64 = 0.0;
     i = 0;
     while i < n {
@@ -267,14 +291,14 @@ export fn mean_f64(values: &Vec<f64>) -> f64? {
     return Some((sum / (n as f64)) * scale);
 }
 
-/// Overflow-safe population variance of a non-empty finite `Vec<f64>`.
+/// Overflow-safe population variance of a non-empty finite `Vec<f64>`, using exact power-of-two scaling.
 /// Returns `None` if empty, any element is non-finite, or the mathematical variance exceeds `f64::MAX`.
 export fn variance_f64(values: &Vec<f64>) -> f64? {
     let n = values.len();
     if n == 0 {
         return None;
     }
-    var scale: f64 = 0.0;
+    var max_abs: f64 = 0.0;
     var i: i32 = 0;
     while i < n {
         let v = values[i];
@@ -282,14 +306,15 @@ export fn variance_f64(values: &Vec<f64>) -> f64? {
             return None;
         }
         let av = abs_f64(v);
-        if av > scale {
-            scale = av;
+        if av > max_abs {
+            max_abs = av;
         }
         i += 1;
     }
-    if scale == 0.0 {
+    if max_abs == 0.0 {
         return Some(0.0);
     }
+    let scale: f64 = pow2_scale(max_abs);
     var scaled_sum: f64 = 0.0;
     i = 0;
     while i < n {
@@ -316,8 +341,8 @@ export fn variance_f64(values: &Vec<f64>) -> f64? {
     return Some((scaled_var * scale) * scale);
 }
 
-/// Median of a non-empty finite `Vec<f64>` (copies and sorts iteratively without mutating input).
-/// Uses overflow-safe midpoint `a + 0.5 * (b - a)` for even lengths. Returns `None` if empty or non-finite.
+/// Median of a non-empty finite `Vec<f64>` (O(n^2) insertion sort on a local copy; does not mutate input).
+/// Overflow- and underflow-safe midpoint for even lengths. Returns `None` if empty or non-finite.
 export fn median_f64(values: &Vec<f64>) -> f64? {
     let n = values.len();
     if n == 0 {
@@ -350,5 +375,8 @@ export fn median_f64(values: &Vec<f64>) -> f64? {
     }
     let lo_v: f64 = copy[mid - 1];
     let hi_v: f64 = copy[mid];
-    return Some((lo_v * 0.5) + (hi_v * 0.5));
+    if (lo_v >= 0.0 && hi_v >= 0.0) || (lo_v <= 0.0 && hi_v <= 0.0) {
+        return Some(lo_v + 0.5 * (hi_v - lo_v));
+    }
+    return Some((lo_v + hi_v) * 0.5);
 }

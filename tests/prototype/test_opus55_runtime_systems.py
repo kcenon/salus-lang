@@ -156,6 +156,57 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(res.stdout, f"{expected_mac}\ntrue\n")
 
+    def test_o6_nm5_nul_guards_and_nm6_fs_try_read_no_panic(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            latin1_path = d / "latin1.hl7"
+            latin1_path.write_bytes(b"MSH|\xff\xfe|bad-utf8")
+            small_path = d / "small.txt"
+            small_path.write_text("ok-text", encoding="utf-8")
+
+            fs_src = (
+                "module demo.o6_fs;\n"
+                "import salus.fs;\n"
+                "fn main() {\n"
+                f"    let r_bad = fs::try_read_text(\"{latin1_path.as_posix()}\", 64);\n"
+                "    match r_bad {\n"
+                "        Ok(_) => io::println(\"unexpected-ok\"),\n"
+                "        Err(e) => io::println(e.code),\n"
+                "    }\n"
+                f"    let r_big_limit = fs::try_read_text(\"{small_path.as_posix()}\", 20000000);\n"
+                "    io::println(r_big_limit.unwrap_or(\"err\"));\n"
+                "}\n"
+            )
+            self.assert_three_engines(fs_src, "E_FS_UTF8\nok-text\n")
+
+            nul_src = d / "nul_guards.sal"
+            nul_src.write_text(
+                "module demo.o6_nul;\n"
+                "import salus.dicom;\n"
+                "import salus.tls;\n"
+                "import salus.http;\n"
+                "import salus.db;\n"
+                "import salus.log as slog;\n"
+                "fn main() {\n"
+                "    let bad = \"abc\\u{0000}def\";\n"
+                "    io::println(dicom::write_part10(1, bad));\n"
+                "    io::println(tls::write_str(1, bad, 100));\n"
+                "    io::println(http::request(\"GET\", bad, 80, \"/\", \"\", \"\", 100));\n"
+                "    io::println(db::open_wal(bad));\n"
+                "    io::println(slog::open(bad));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [str(SALUS), "run", "--engine", "native", str(nul_src)],
+                cwd=d,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout, "-2\n-2\n-2\n-2\n-2\n")
+
 
 if __name__ == "__main__":
     unittest.main()
