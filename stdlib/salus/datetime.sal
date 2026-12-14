@@ -106,12 +106,15 @@ export fn format_dicom_tm(hour: i32, min: i32, sec: i32) -> str {
 }
 
 export fn iso_date_to_dicom_da(iso_date: str) -> str {
-    if text::field_count(iso_date, "-") != 3 {
+    if text::byte_len(iso_date) != 10 || text::field_count(iso_date, "-") != 3 {
         return "";
     }
     let y: str = text::field(iso_date, "-", 0);
     let m: str = text::field(iso_date, "-", 1);
     let d: str = text::field(iso_date, "-", 2);
+    if text::byte_len(y) != 4 || text::byte_len(m) != 2 || text::byte_len(d) != 2 {
+        return "";
+    }
     if !text::parse_i32_ok(y) || !text::parse_i32_ok(m) || !text::parse_i32_ok(d) {
         return "";
     }
@@ -124,12 +127,15 @@ export fn iso_time_to_dicom_tm(iso_time: str) -> str {
     } else {
         iso_time
     };
-    if text::field_count(clean, ":") != 3 {
+    if text::byte_len(clean) != 8 || text::field_count(clean, ":") != 3 {
         return "";
     }
     let h: str = text::field(clean, ":", 0);
     let m: str = text::field(clean, ":", 1);
     let s: str = text::field(clean, ":", 2);
+    if text::byte_len(h) != 2 || text::byte_len(m) != 2 || text::byte_len(s) != 2 {
+        return "";
+    }
     if !text::parse_i32_ok(h) || !text::parse_i32_ok(m) || !text::parse_i32_ok(s) {
         return "";
     }

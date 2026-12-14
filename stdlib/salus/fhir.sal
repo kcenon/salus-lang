@@ -45,27 +45,63 @@ export fn validate_fhir_id(id: str) -> bool {
     return true;
 }
 
-/// Validates FHIR R4 `date` (`YYYY-MM-DD`, or empty if omitted).
+fn is_leap_year(y: i32) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+fn days_in_month(y: i32, m: i32) -> i32 {
+    if m == 2 {
+        return if is_leap_year(y) { 29 } else { 28 };
+    }
+    if m == 4 || m == 6 || m == 9 || m == 11 {
+        return 30;
+    }
+    return 31;
+}
+
+/// Validates FHIR R4 `date` (`YYYY`, `YYYY-MM`, `YYYY-MM-DD` with calendar bounds, or empty if omitted).
 export fn validate_fhir_date(d: str) -> bool {
     let n = text::byte_len(d);
     if n == 0 {
         return true;
     }
-    if n != 10 {
-        return false;
-    }
-    if text::byte_at(d, 4) != 45 || text::byte_at(d, 7) != 45 {
+    if n != 4 && n != 7 && n != 10 {
         return false;
     }
     let ys = text::slice(d, 0, 4);
+    if !strings::is_ascii_digit(ys) {
+        return false;
+    }
+    let y = text::parse_i32(ys);
+    if y < 1 {
+        return false;
+    }
+    if n == 4 {
+        return true;
+    }
+    if text::byte_at(d, 4) != 45 {
+        return false;
+    }
     let ms = text::slice(d, 5, 7);
-    let ds = text::slice(d, 8, 10);
-    if !strings::is_ascii_digit(ys) || !strings::is_ascii_digit(ms) || !strings::is_ascii_digit(ds) {
+    if !strings::is_ascii_digit(ms) {
         return false;
     }
     let m = text::parse_i32(ms);
+    if m < 1 || m > 12 {
+        return false;
+    }
+    if n == 7 {
+        return true;
+    }
+    if text::byte_at(d, 7) != 45 {
+        return false;
+    }
+    let ds = text::slice(d, 8, 10);
+    if !strings::is_ascii_digit(ds) {
+        return false;
+    }
     let day = text::parse_i32(ds);
-    return m >= 1 && m <= 12 && day >= 1 && day <= 31;
+    return day >= 1 && day <= days_in_month(y, m);
 }
 
 /// Validates FHIR R4 Observation.status ValueSet.
@@ -143,13 +179,25 @@ export fn build_observation_json(o: &FhirObservation) -> Result<str, FhirError> 
     let st_kv = json::kv_str("status", o.status);
     let sys_kv = json::kv_str("system", "http://loinc.org");
     let code_kv = json::kv_str("code", o.loinc_code);
-    let disp_kv = json::kv_str("display", o.display);
-    let code_obj = f"\"code\":{{\"coding\":[{{{sys_kv},{code_kv},{disp_kv}}}]}}";
-    let subj_kv = json::kv_str("reference", o.subject_ref);
-    let subj_obj = f"\"subject\":{{{subj_kv}}}";
-    let unit_kv = json::kv_str("unit", o.unit);
-    let vq_obj = f"\"valueQuantity\":{{\"value\":{o.value_num},{unit_kv}}}";
-    return Ok(f"{{{rt},{id_kv},{st_kv},{code_obj},{subj_obj},{vq_obj}}}");
+    let coding_inner = if strings::is_empty(o.display) {
+        f"{sys_kv},{code_kv}"
+    } else {
+        let disp_kv = json::kv_str("display", o.display);
+        f"{sys_kv},{code_kv},{disp_kv}"
+    };
+    let code_obj = f"\"code\":{{\"coding\":[{{{coding_inner}}}]}}";
+    var out = f"{{{rt},{id_kv},{st_kv},{code_obj}";
+    if !strings::is_empty(o.subject_ref) {
+        let subj_kv = json::kv_str("reference", o.subject_ref);
+        out = f"{out},\"subject\":{{{subj_kv}}}";
+    }
+    let vq_inner = if strings::is_empty(o.unit) {
+        f"\"value\":{o.value_num}"
+    } else {
+        let unit_kv = json::kv_str("unit", o.unit);
+        f"\"value\":{o.value_num},{unit_kv}"
+    };
+    return Ok(f"{out},\"valueQuantity\":{{{vq_inner}}}}}");
 }
 
 /// Builds a FHIR R4 Bundle JSON wrapping pre-serialized resource JSON entries.

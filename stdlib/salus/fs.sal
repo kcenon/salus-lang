@@ -40,7 +40,7 @@ export fn write_text(path_str: str, content: str) -> i32 {
 }
 
 /// Reads a file up to `max_bytes` as UTF-8 text, returning an explicit `FsError` if missing,
-/// unreadable, or larger than `max_bytes`.
+/// unreadable, non-UTF-8, or larger than `max_bytes` (or the 16 MiB buffer limit).
 export fn try_read_text(path_str: str, max_bytes: i32) -> Result<str, FsError> {
     if max_bytes <= 0 {
         return Err(FsError { code: "E_FS_LIMIT", detail: "max_bytes must be positive" });
@@ -55,12 +55,39 @@ export fn try_read_text(path_str: str, max_bytes: i32) -> Result<str, FsError> {
     if sz > (max_bytes as i64) {
         return Err(FsError { code: "E_FS_TOO_LARGE", detail: "file exceeds max_bytes limit" });
     }
-    let buf = bytes::new(max_bytes);
+    if sz > 16777216 {
+        return Err(FsError { code: "E_FS_TOO_LARGE", detail: "file exceeds 16 MiB buffer limit" });
+    }
+    if sz == 0 {
+        return Ok("");
+    }
+    var cap: i32 = 0;
+    var rem: i64 = sz;
+    while rem >= 65536 {
+        cap += 65536;
+        rem -= 65536;
+    }
+    while rem >= 256 {
+        cap += 256;
+        rem -= 256;
+    }
+    while rem > 0 {
+        cap += 1;
+        rem -= 1;
+    }
+    let buf = bytes::new(cap);
     let rc = file::read(path_str, buf);
     if rc < 0 {
+        bytes::drop(buf);
         return Err(FsError { code: "E_FS_READ", detail: "file read failed" });
     }
-    return Ok(bytes::to_text(buf));
+    if bytes::is_valid_utf8(buf) == 0 {
+        bytes::drop(buf);
+        return Err(FsError { code: "E_FS_UTF8", detail: "file is not valid UTF-8" });
+    }
+    let out = bytes::to_text(buf);
+    bytes::drop(buf);
+    return Ok(out);
 }
 
 /// Legacy convenience wrapper returning `""` on error or size overflow. Prefer `try_read_text`.

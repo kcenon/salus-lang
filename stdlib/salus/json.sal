@@ -51,10 +51,16 @@ export fn escape(value: str) -> str {
     json::escape(value)
 }
 
-/// Returns true if element `index` exists in the JSON array at `path`.
+fn array_elem_path(path: str, index: i32) -> str {
+    if text::byte_len(path) == 0 {
+        return f"{index}";
+    }
+    return f"{path}.{index}";
+}
+
+/// Returns true if element `index` exists in the JSON array at `path` (use `""` for a root array).
 export fn has_at(doc: str, path: str, index: i32) -> bool {
-    let elem_path = f"{path}.{index}";
-    json::has(doc, elem_path) == 1
+    json::has(doc, array_elem_path(path, index)) == 1
 }
 
 /// Returns the number of elements in the JSON array at `path` (0 if missing or empty) in a single pass.
@@ -72,16 +78,14 @@ export fn try_get_num_str(doc: str, path: str) -> str? {
     return Some(s);
 }
 
-/// Reads the string element at `index` in the JSON array at `path`.
+/// Reads the string element at `index` in the JSON array at `path` (use `""` for a root array).
 export fn get_str_at(doc: str, path: str, index: i32) -> str {
-    let elem_path = f"{path}.{index}";
-    json::get_str(doc, elem_path)
+    json::get_str(doc, array_elem_path(path, index))
 }
 
-/// Reads the 64-bit integer element at `index` in the JSON array at `path`.
+/// Reads the 64-bit integer element at `index` in the JSON array at `path` (use `""` for a root array).
 export fn get_i64_at(doc: str, path: str, index: i32) -> i64 {
-    let elem_path = f"{path}.{index}";
-    json::get_i64(doc, elem_path)
+    json::get_i64(doc, array_elem_path(path, index))
 }
 
 /// Wraps and escapes `value` as a JSON string literal (`"..."`).

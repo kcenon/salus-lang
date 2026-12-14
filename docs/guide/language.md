@@ -687,7 +687,8 @@ Salus uses **strict nominal invariance** across its entire type system:
 
 - **No implicit subtyping**: Distinct nominal types (including structs, enums, range types, and unit quantities with distinct symbols) never implicitly coerce to one another. Conversions are always explicit via `.into()`, `as`, or explicit constructors.
 - **Invariant generic type parameters**: All generic containers and nominal types (`struct S<A, B>`, `enum E<L, R>`, `Vec<T>`, `Option<T>`, `Result<T, E>`, `Arc<T>`, `Phi<T>`) are **invariant** in every type parameter.
-- **Invariant mutable references (`&mut T`) and sound shared borrows (`&T`)**: Mutable references (`&mut T`) are strictly invariant in `T` and subject to call-site and per-scope non-lexical lifetime (NLL) exclusivity checks, preventing aliasing-induced soundness defects. Shared references (`&T`) enforce borrow-origin lifetime provenance on returned references and prohibit escaping references to local stack bindings.
+- **Invariant mutable references (`&mut T`) and sound shared borrows (`&T`)**: Mutable references (`&mut T`) are strictly invariant in `T` and subject to call-site and per-scope non-lexical lifetime (NLL) exclusivity checks, preventing aliasing-induced soundness defects. Shared references (`&T`) enforce borrow-origin lifetime provenance on returned references (both free functions and borrowed-receiver methods) and prohibit escaping references to local stack bindings or owned parameters.
+- **Canonical evaluation & UTF-8 slicing semantics**: On `Vec` index assignment `v[i] = rhs`, `i` and `rhs` are evaluated before the bounds check across all three engines (AST, MIR, Native); compound assignment `v[i] += rhs` evaluates `i` exactly once and checks bounds before reading the element. `text::slice(s, start, end)` clamps byte offsets and floor-aligns both endpoints to valid UTF-8 codepoint boundaries so slices never split a multi-byte character.
 
 ## Syntax Not Yet Available
 
