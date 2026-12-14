@@ -288,7 +288,8 @@ fn main() -> i32 {
     if http::parse_header("GET / HTTP/1.1\\r\\nHost: example.com", "Host") != "" { return 3; }
     if http::parse_header("GET / HTTP/1.1\\r\\nHost: example.com\\r\\n\\r\\n", "host") != "example.com" { return 4; }
     if http::parse_header("GET / HTTP/1.1\\nHost: legit\\n\\nX-Admin: true\\r\\n\\r\\n", "X-Admin") != "" { return 7; }
-    if http::parse_body("GET / HTTP/1.1\\nHost: legit\\n\\nX-Admin: true\\r\\n\\r\\n") != "X-Admin: true\\r\\n\\r\\n" { return 8; }
+    if http::parse_body("GET / HTTP/1.1\\nHost: legit\\n\\nX-Admin: true\\r\\n\\r\\n") != "" { return 8; }
+    if http::parse_body("POST / HTTP/1.1\\r\\nHost: legit\\r\\n\\r\\nhello") != "hello" { return 9; }
 
     // 3. json::try_get_str / try_get_i64 return None without panicking on missing keys, invalid JSON, or type mismatch
     let doc: str = "{\\"name\\":\\"salus\\",\\"count\\":42}";

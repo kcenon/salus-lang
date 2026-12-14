@@ -1,14 +1,14 @@
 module salus.collections;
 
 /// Bounded FIFO buffer with explicit capacity for deterministic workloads.
-/// Uses O(1) push with O(cap) compaction on overwrite and O(n) shift on `pop_front`.
+/// Evicted elements on `push_overwrite` are dropped immediately (no delayed RAII/PHI retention).
 export struct RingBuffer<T> {
     items: Vec<T>;
     head: i32;
     cap: i32;
 
     export fn len(&self) -> i32 {
-        self.items.len() - self.head
+        self.items.len()
     }
 
     export fn capacity(&self) -> i32 {
@@ -16,60 +16,39 @@ export struct RingBuffer<T> {
     }
 
     export fn is_empty(&self) -> bool {
-        self.head >= self.items.len()
+        self.items.len() == 0
     }
 
     export fn is_full(&self) -> bool {
-        (self.items.len() - self.head) >= self.cap
+        self.items.len() >= self.cap
     }
 
     /// Pushes `value` if below capacity. Returns `false` if full.
     export fn try_push(&mut self, value: T) -> bool {
-        if (self.items.len() - self.head) >= self.cap {
+        if self.items.len() >= self.cap {
             return false;
         }
         self.items.push(value);
         return true;
     }
 
-    /// Pushes `value`, evicting the oldest element when at capacity.
+    /// Pushes `value`, immediately evicting and dropping the oldest element when at capacity.
     export fn push_overwrite(&mut self, value: T) {
         if self.cap <= 0 {
             return;
         }
-        if (self.items.len() - self.head) >= self.cap {
-            self.head += 1;
+        if self.items.len() >= self.cap {
+            let _ = self.items.remove(0);
         }
         self.items.push(value);
-        if self.head > 0 && self.head >= self.cap && self.head * 2 >= self.items.len() {
-            var rev: Vec<T> = Vec::<T>::new();
-            let live: i32 = self.items.len() - self.head;
-            var k: i32 = 0;
-            while k < live {
-                if let Some(item) = self.items.pop() {
-                    rev.push(item);
-                }
-                k += 1;
-            }
-            self.items.clear();
-            while let Some(item) = rev.pop() {
-                self.items.push(item);
-            }
-            self.head = 0;
-        }
     }
 
     /// Removes and returns the oldest element, or `None` if empty.
     export fn pop_front(&mut self) -> T? {
-        if self.head >= self.items.len() {
+        if self.items.len() == 0 {
             return None;
         }
-        let val = self.items.remove(self.head);
-        if self.head >= self.items.len() {
-            self.items.clear();
-            self.head = 0;
-        }
-        return Some(val);
+        return Some(self.items.remove(0));
     }
 
     /// Clears all buffered elements.

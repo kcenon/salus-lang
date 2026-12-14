@@ -40,7 +40,18 @@ export fn free_buf(handle: i32) -> i32 {
     unsafe { salus_rt_bytes_free(handle) }
 }
 
+fn framing_has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 { return true; }
+        i += 1;
+    }
+    return false;
+}
+
 export fn mllp_encode(handle: i32, hl7_payload: str) -> i32 {
+    if framing_has_nul(hl7_payload) { return -2; }
     #[safety("salus_rt_bytes_mllp_encode validates control bytes and buffer capacity")]
     unsafe { salus_rt_bytes_mllp_encode(handle, hl7_payload) }
 }
@@ -56,6 +67,7 @@ export fn mllp_decode(handle: i32) -> str {
 }
 
 export fn dicom_pdu_encode(handle: i32, pdu_type: i32, payload: str) -> i32 {
+    if framing_has_nul(payload) { return -2; }
     #[safety("salus_rt_bytes_dicom_pdu_encode validates PDU type 1..7 and capacity")]
     unsafe { salus_rt_bytes_dicom_pdu_encode(handle, pdu_type, payload) }
 }

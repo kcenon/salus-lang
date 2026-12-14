@@ -175,9 +175,12 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 "    }\n"
                 f"    let r_big_limit = fs::try_read_text(\"{small_path.as_posix()}\", 20000000);\n"
                 "    io::println(r_big_limit.unwrap_or(\"err\"));\n"
+                "    // R3-L5: legacy fs::read_text never panics on non-UTF-8 or >16MiB max_bytes\n"
+                f"    io::println(text::byte_len(fs::read_text(\"{latin1_path.as_posix()}\", 64)));\n"
+                f"    io::println(fs::read_text(\"{small_path.as_posix()}\", 20000000));\n"
                 "}\n"
             )
-            self.assert_three_engines(fs_src, "E_FS_UTF8\nok-text\n")
+            self.assert_three_engines(fs_src, "E_FS_UTF8\nok-text\n0\nok-text\n")
 
             nul_src = d / "nul_guards.sal"
             nul_src.write_text(
@@ -187,6 +190,8 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 "import salus.http;\n"
                 "import salus.db;\n"
                 "import salus.log as slog;\n"
+                "import salus.audit;\n"
+                "import salus.framing;\n"
                 "fn main() {\n"
                 "    let bad = \"abc\\u{0000}def\";\n"
                 "    io::println(dicom::write_part10(1, bad));\n"
@@ -194,6 +199,11 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 "    io::println(http::request(\"GET\", bad, 80, \"/\", \"\", \"\", 100));\n"
                 "    io::println(db::open_wal(bad));\n"
                 "    io::println(slog::open(bad));\n"
+                "    io::println(audit::open(bad));\n"
+                "    let fb = framing::new_buf(64);\n"
+                "    io::println(framing::mllp_encode(fb, bad));\n"
+                "    io::println(framing::dicom_pdu_encode(fb, 1, bad));\n"
+                "    let _ = framing::free_buf(fb);\n"
                 "}\n",
                 encoding="utf-8",
             )
@@ -205,7 +215,7 @@ class Opus55RuntimeSystemsTests(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(res.stdout, "-2\n-2\n-2\n-2\n-2\n")
+            self.assertEqual(res.stdout, "-2\n-2\n-2\n-2\n-2\n-2\n-2\n-2\n")
 
 
 if __name__ == "__main__":

@@ -135,10 +135,18 @@ export fn join(parts: &Vec<str>, sep: str) -> str {
     return out;
 }
 
+/// Repeats `s` `count` times (capped at 65536 repetitions and 131072 output bytes for deterministic bounds).
 export fn repeat(s: str, count: i32) -> str {
+    let slen = text::byte_len(s);
+    if count <= 0 || slen == 0 {
+        return "";
+    }
+    let max_by_bytes: i32 = 131072 / slen;
+    let cap_n: i32 = if max_by_bytes < 65536 { max_by_bytes } else { 65536 };
+    let n: i32 = if count > cap_n { cap_n } else { count };
     var out = "";
     var i: i32 = 0;
-    while i < count {
+    while i < n {
         out = f"{out}{s}";
         i += 1;
     }

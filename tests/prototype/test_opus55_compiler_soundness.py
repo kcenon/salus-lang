@@ -416,6 +416,126 @@ class Opus55CompilerSoundnessTests(unittest.TestCase):
             )
             self.assert_three_engines(big, "true\n99999999999999999999999999\n")
 
+    def test_r3_c1_c2_l2_inflow_ref_provenance_and_loop_borrows(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # R3-C1(a): block-local owner escape must fail with E_BORROW
+            c1a = d / "r3_c1_block.sal"
+            c1a.write_text(
+                "module m;\n"
+                "struct Rec { tag: String; }\n"
+                "fn pick(a: &Rec, b: &Rec) -> &Rec { a }\n"
+                "fn main() {\n"
+                "    let p = { let x = Rec { tag: String::from(\"alpha\") }; pick(&x, &x) };\n"
+                "    io::println(p.tag);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r1a = self.run_salus("check", str(c1a))
+            self.assertNotEqual(r1a.returncode, 0)
+            self.assertIn("E_BORROW", r1a.stderr)
+
+            # R3-C1(b): temporary receiver method returning &T must fail with E_BORROW
+            c1b = d / "r3_c1_temp_recv.sal"
+            c1b.write_text(
+                "module m;\n"
+                "struct Tag { name: String; }\n"
+                "struct Rec { tag: Tag; fn view(&self) -> &Tag { &self.tag } }\n"
+                "fn make() -> Rec { Rec { tag: Tag { name: String::from(\"alpha\") } } }\n"
+                "fn main() {\n"
+                "    let p = make().view();\n"
+                "    io::println(p.name);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r1b = self.run_salus("check", str(c1b))
+            self.assertNotEqual(r1b.returncode, 0)
+            self.assertIn("E_BORROW", r1b.stderr)
+
+            # R3-C1(c): shadowed parameter escape must fail with E_BORROW
+            c1c = d / "r3_c1_shadow.sal"
+            c1c.write_text(
+                "module m;\n"
+                "struct Tag { name: String; }\n"
+                "struct Rec { tag: Tag; fn view(&self) -> &Tag { &self.tag } }\n"
+                "fn leak(rec: &Rec) -> &Tag {\n"
+                "    { let rec = Rec { tag: Tag { name: String::from(\"x\") } }; rec.view() }\n"
+                "}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            r1c = self.run_salus("check", str(c1c))
+            self.assertNotEqual(r1c.returncode, 0)
+            self.assertIn("E_BORROW", r1c.stderr)
+
+            # R3-C1(d): match-arm local binding escape must fail with E_BORROW
+            c1d = d / "r3_c1_match.sal"
+            c1d.write_text(
+                "module m;\n"
+                "struct Tag { name: String; }\n"
+                "struct Rec { tag: Tag; fn view(&self) -> &Tag { &self.tag } }\n"
+                "fn main() {\n"
+                "    let outer = Rec { tag: Tag { name: String::from(\"o\") } };\n"
+                "    let opt: Option<Rec> = Some(Rec { tag: Tag { name: String::from(\"in\") } });\n"
+                "    let p = match opt { Some(r) => r.view(), None => outer.view() };\n"
+                "    io::println(p.name);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r1d = self.run_salus("check", str(c1d))
+            self.assertNotEqual(r1d.returncode, 0)
+            self.assertIn("E_BORROW", r1d.stderr)
+
+            # R3-C2: loop yielding &T runs destructor exactly once across all 3 engines
+            c2_ok = d / "r3_c2_loop_ok.sal"
+            c2_ok.write_text(
+                "module m;\n"
+                "struct Noisy { tag: String; ~Noisy() { io::println(\"drop\"); } }\n"
+                "fn pick(a: &Noisy, b: &Noisy) -> &Noisy { a }\n"
+                "fn main() {\n"
+                "    let c = Noisy { tag: String::from(\"alpha\") };\n"
+                "    let r = loop { break pick(&c, &c); };\n"
+                "    io::println(r.tag);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assert_three_engines(c2_ok, "alpha\ndrop\n")
+
+            # R3-C2 negative: consuming c while loop-returned ref r is live must fail with E_BORROW
+            c2_bad = d / "r3_c2_loop_bad.sal"
+            c2_bad.write_text(
+                "module m;\n"
+                "struct Noisy { tag: String; }\n"
+                "fn pick(a: &Noisy, b: &Noisy) -> &Noisy { a }\n"
+                "fn consume(n: Noisy) { io::println(n.tag); }\n"
+                "fn main() {\n"
+                "    let c = Noisy { tag: String::from(\"alpha\") };\n"
+                "    let r = loop { break pick(&c, &c); };\n"
+                "    consume(c);\n"
+                "    io::println(r.tag);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r2b = self.run_salus("check", str(c2_bad))
+            self.assertNotEqual(r2b.returncode, 0)
+            self.assertIn("E_BORROW", r2b.stderr)
+
+            # R3-L2: concept definition-site check propagates through if/else
+            l2_bad = d / "r3_l2_concept_if.sal"
+            l2_bad.write_text(
+                "module m;\n"
+                "concept Scoreable { fn score(&self) -> i32; }\n"
+                "fn bad<T: Scoreable>(x: &T) -> i32 {\n"
+                "    let y = if true { x } else { x };\n"
+                "    y.missing()\n"
+                "}\n"
+                "fn main() {}\n",
+                encoding="utf-8",
+            )
+            rl2 = self.run_salus("check", str(l2_bad))
+            self.assertNotEqual(rl2.returncode, 0)
+            self.assertIn("E_TYPE", rl2.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

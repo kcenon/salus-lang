@@ -33,10 +33,16 @@ export fn list_dir(path_str: str) -> str {
 }
 
 /// Writes UTF-8 `content` to `path_str` atomically with owner-only (`0600`) permissions.
+/// Returns `-1` if `content` exceeds the 16 MiB buffer limit or I/O fails.
 export fn write_text(path_str: str, content: str) -> i32 {
-    let cap = text::byte_len(content) + 1;
-    let buf = bytes::from_text(content, cap);
-    file::write(path_str, buf)
+    let n = text::byte_len(content);
+    if n >= 16777216 {
+        return -1;
+    }
+    let buf = bytes::from_text(content, n + 1);
+    let rc = file::write(path_str, buf);
+    bytes::drop(buf);
+    return rc;
 }
 
 /// Reads a file up to `max_bytes` as UTF-8 text, returning an explicit `FsError` if missing,
@@ -90,14 +96,9 @@ export fn try_read_text(path_str: str, max_bytes: i32) -> Result<str, FsError> {
     return Ok(out);
 }
 
-/// Legacy convenience wrapper returning `""` on error or size overflow. Prefer `try_read_text`.
+/// Legacy convenience wrapper returning `""` on error, non-UTF-8, or size overflow. Prefer `try_read_text`.
 export fn read_text(path_str: str, max_bytes: i32) -> str {
-    let buf = bytes::new(max_bytes);
-    let rc = file::read(path_str, buf);
-    if rc < 0 {
-        return "";
-    }
-    bytes::to_text(buf)
+    try_read_text(path_str, max_bytes).unwrap_or("")
 }
 
 /// Reads an entire UTF-8 file (up to 4 MiB) returning explicit `FsError` on failure or > 4 MiB.
@@ -137,11 +138,17 @@ export fn read_text_auto(path_str: str) -> str {
     try_read_text_auto(path_str).unwrap_or("")
 }
 
-/// Appends UTF-8 `content` atomically via `O_APPEND` + `fsync` (creating the file if needed).
+/// Appends UTF-8 `content` atomically via `O_APPEND` + `fsync` (creating with `0600` if needed).
+/// Returns `-1` if `content` exceeds the 16 MiB buffer limit or I/O fails.
 export fn append_text(path_str: str, content: str) -> i32 {
-    let cap = text::byte_len(content) + 1;
-    let buf = bytes::from_text(content, cap);
-    file::append(path_str, buf)
+    let n = text::byte_len(content);
+    if n >= 16777216 {
+        return -1;
+    }
+    let buf = bytes::from_text(content, n + 1);
+    let rc = file::append(path_str, buf);
+    bytes::drop(buf);
+    return rc;
 }
 
 /// Joins a directory path and child segment via `salus.path::join`.
