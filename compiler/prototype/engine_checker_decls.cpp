@@ -157,7 +157,8 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
         if (first && end) iterations = I32Range::bounded(*first, *end, is_inclusive_range(expr.text)).count();
     }
     const bool writes_vector = info.method == Method::VecPush || info.method == Method::VecRemove ||
-                               info.method == Method::VecRetain;
+                               info.method == Method::VecRetain || info.method == Method::VecPop ||
+                               info.method == Method::VecClear;
     return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
                      t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
                      expr.kind == Expr::Kind::MoveClosure || expr.kind == Expr::Kind::AsyncMove
@@ -185,7 +186,10 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                      expr.kind == Expr::Kind::Binary && is_comparison(expr.text) &&
                          is_option(analysis_.exprs.at(&expr.args.front()).type), info.constant != nullptr,
                      expr.kind == Expr::Kind::Call && info.closure ? info.closure->access : CaptureAccess::Read,
-                     info.method == Method::OptionMap || info.method == Method::ResultMap};
+                     info.method == Method::OptionMap || info.method == Method::OptionUnwrapOr ||
+                     info.method == Method::OptionAndThen || info.method == Method::ResultMap ||
+                     info.method == Method::ResultUnwrapOr || info.method == Method::ResultAndThen ||
+                     info.method == Method::ResultMapErr};
 }
 
 std::string Checker::direct_import_hint(const std::string& qualifier, Position pos) const {
@@ -2618,7 +2622,8 @@ Type Checker::check_async_move(const Expr& e, const Scope& outer) {
 }
 
 const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
-                                          const Type* retain_element, const Type* phi_map_input, bool phi_pure) {
+                                          const Type* retain_element, const Type* phi_map_input, bool phi_pure,
+                                          const Type* second_input) {
     reject_omitted_closure(e);
     const bool moving = e.kind == Expr::Kind::MoveClosure;
     if (current_function_->parameter_default)
@@ -2668,10 +2673,10 @@ const ClosureInfo& Checker::check_closure(const Expr& e, const Scope& outer,
             }
             p.type = {p.pos, type_text(param)};
         } else if (phi_map_input) {
-            param = *phi_map_input;
+            param = (i == 1 && second_input) ? *second_input : *phi_map_input;
             if (!p.type.name.empty()) {
                 Type annotated = resolve_type(p.type);
-                require_signature_type(param, annotated, p.type.pos, "Phi.map closure parameter");
+                require_signature_type(param, annotated, p.type.pos, "closure parameter");
             }
             p.type = {p.pos, type_text(param)};
         } else if (p.type.name.empty()) {

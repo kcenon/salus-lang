@@ -202,7 +202,9 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
                     AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove, VecRetain, ArcClone,
                     FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal, PhiMap,
-                    OptionMap, ResultMap, VecMap, VecFilter };
+                    OptionMap, OptionIsSome, OptionIsNone, OptionUnwrapOr, OptionAndThen,
+                    ResultMap, ResultIsOk, ResultIsErr, ResultUnwrapOr, ResultAndThen, ResultMapErr,
+                    VecMap, VecFilter, VecIsEmpty, VecPop, VecClear, VecFold, VecAny, VecAll };
 
 struct ExprInfo {
     Type type;
