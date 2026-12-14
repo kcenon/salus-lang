@@ -11,18 +11,51 @@ export fn is_valid_ack_code(code: str) -> bool {
     code == "AA" || code == "AE" || code == "AR" || code == "CA" || code == "CE" || code == "CR"
 }
 
-fn contains_hl7_control_or_sep(s: str) -> bool {
+fn contains_hl7_strict_sep(s: str) -> bool {
     let n = text::byte_len(s);
     var i: i32 = 0;
     while i < n {
         let b = text::byte_at(s, i);
-        // Reject CR (13), LF (10), NUL (0), and HL7 delimiters: | (124), ^ (94), ~ (126), \ (92), & (38)
+        // Reject CR (13), LF (10), NUL (0), and all HL7 delimiters: | (124), ^ (94), ~ (126), \ (92), & (38)
         if b == 0 || b == 10 || b == 13 || b == 124 || b == 94 || b == 126 || b == 92 || b == 38 {
             return true;
         }
         i += 1;
     }
     return false;
+}
+
+/// Validates HL7 HD (Hierarchic Designator) fields such as MSH-3/4/5/6 where `^` and `&` are valid
+/// component/subcomponent separators (e.g. `LAB^1.2.3^ISO`), while rejecting CR/LF/NUL/`|`/`~`/`\`.
+fn contains_hl7_hd_forbidden(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b == 0 || b == 10 || b == 13 || b == 124 || b == 126 || b == 92 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn is_valid_hl7_timestamp(ts: str) -> bool {
+    let n = text::byte_len(ts);
+    if n < 8 || n > 24 {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(ts, i);
+        let digit = b >= 48 && b <= 57;
+        let tz_or_dot = b == 43 || b == 45 || b == 46;
+        if !digit && !tz_or_dot {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
 }
 
 /// Escapes HL7 v2 special characters (`\`, `|`, `^`, `~`, `&`) and rejects CR/LF/NUL.
@@ -57,6 +90,15 @@ export fn escape_text(s: str) -> Result<str, Hl7Error> {
         out = f"{out}{tail}";
     }
     return Ok(out);
+}
+
+/// Unescapes standard HL7 v2 escape sequences (`\F\`, `\S\`, `\T\`, `\R\`, `\E\`).
+export fn unescape_text(s: str) -> str {
+    let s1 = strings::replace(s, "\\F\\", "|");
+    let s2 = strings::replace(s1, "\\S\\", "^");
+    let s3 = strings::replace(s2, "\\T\\", "&");
+    let s4 = strings::replace(s3, "\\R\\", "~");
+    return strings::replace(s4, "\\E\\", "\\");
 }
 
 fn split_segments(raw: str) -> Vec<str> {
@@ -189,7 +231,7 @@ export struct Hl7Message {
     }
 }
 
-/// Parses and validates an HL7 v2 message starting with an `MSH` segment and 4-char MSH-2 encoding.
+/// Parses and validates an HL7 v2 message starting with an `MSH` segment and 4 distinct printable MSH-2 chars.
 export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
     if strings::len(raw) < 9 {
         return Err(Hl7Error { code: "E_HL7_SHORT", detail: "message shorter than minimum MSH header" });
@@ -200,6 +242,16 @@ export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
     let fsep = text::slice(raw, 3, 4);
     if fsep != "|" {
         return Err(Hl7Error { code: "E_HL7_SEP", detail: "unsupported MSH-1 field separator (expected '|')" });
+    }
+    let b4 = text::byte_at(raw, 4);
+    let b5 = text::byte_at(raw, 5);
+    let b6 = text::byte_at(raw, 6);
+    let b7 = text::byte_at(raw, 7);
+    let b8 = text::byte_at(raw, 8);
+    if b4 < 33 || b4 > 126 || b5 < 33 || b5 > 126 || b6 < 33 || b6 > 126 || b7 < 33 || b7 > 126 ||
+       b4 == 124 || b5 == 124 || b6 == 124 || b7 == 124 || b8 != 124 ||
+       b4 == b5 || b4 == b6 || b4 == b7 || b5 == b6 || b5 == b7 || b6 == b7 {
+        return Err(Hl7Error { code: "E_HL7_ENC", detail: "MSH-2 must contain 4 distinct printable encoding characters followed by '|'" });
     }
     let csep = text::slice(raw, 4, 5);
     let rsep = text::slice(raw, 5, 6);
@@ -224,26 +276,30 @@ export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
     return Ok(msg);
 }
 
-/// Builds a compliant, injection-safe HL7 v2 ACK response for `msg`.
-/// Rejects HL7 delimiters or CR/LF in identifier fields and escapes HL7 special chars in `text_msg`.
-export fn build_ack(
+/// Builds a compliant, injection-safe HL7 v2 ACK response for `msg` with explicit MSH-7 `timestamp`.
+/// Preserves valid HD separators (`^`/`&`) in MSH-3/4/5/6, aligns MSH-7..MSH-12 properly, and escapes `text_msg`.
+export fn build_ack_at(
     msg: &Hl7Message,
     ack_code: str,
     text_msg: str,
     sending_app: str,
-    sending_fac: str
+    sending_fac: str,
+    timestamp: str
 ) -> Result<str, Hl7Error> {
     if !is_valid_ack_code(ack_code) {
         return Err(Hl7Error { code: "E_HL7_ACK_CODE", detail: "invalid HL7 ACK code" });
+    }
+    if !is_valid_hl7_timestamp(timestamp) {
+        return Err(Hl7Error { code: "E_HL7_TS", detail: "invalid MSH-7 timestamp format" });
     }
     let recv_app = msg.field("MSH", 3).unwrap_or("");
     let recv_fac = msg.field("MSH", 4).unwrap_or("");
     let ctrl_id = msg.control_id();
     let ver = msg.version();
     let effective_ver = if strings::is_empty(ver) { "2.5.1" } else { ver };
-    if contains_hl7_control_or_sep(sending_app) || contains_hl7_control_or_sep(sending_fac) ||
-       contains_hl7_control_or_sep(recv_app) || contains_hl7_control_or_sep(recv_fac) ||
-       contains_hl7_control_or_sep(ctrl_id) || contains_hl7_control_or_sep(effective_ver) {
+    if contains_hl7_hd_forbidden(sending_app) || contains_hl7_hd_forbidden(sending_fac) ||
+       contains_hl7_hd_forbidden(recv_app) || contains_hl7_hd_forbidden(recv_fac) ||
+       contains_hl7_strict_sep(ctrl_id) || contains_hl7_strict_sep(effective_ver) {
         return Err(Hl7Error {
             code: "E_HL7_INJECTION",
             detail: "HL7 delimiter or control character disallowed in ACK header/control fields",
@@ -251,11 +307,25 @@ export fn build_ack(
     }
     let safe_text = escape_text(text_msg)?;
     let ack_ctrl = f"ACK-{ctrl_id}";
-    let msh = f"MSH|^~\\&|{sending_app}|{sending_fac}|{recv_app}|{recv_fac}||ACK|{ack_ctrl}|P|{effective_ver}";
+    // MSH-1:| 2:^~\& 3:send_app 4:send_fac 5:recv_app 6:recv_fac 7:ts 8:(sec empty) 9:ACK 10:ack_ctrl 11:P 12:ver
+    let msh = f"MSH|^~\\&|{sending_app}|{sending_fac}|{recv_app}|{recv_fac}|{timestamp}||ACK|{ack_ctrl}|P|{effective_ver}";
     let msa = if strings::is_empty(safe_text) {
         f"MSA|{ack_code}|{ctrl_id}"
     } else {
         f"MSA|{ack_code}|{ctrl_id}|{safe_text}"
     };
     return Ok(f"{msh}\r{msa}\r");
+}
+
+/// Builds a compliant HL7 v2 ACK response using the inbound MSH-7 timestamp (or `"20260101000000"` if absent).
+export fn build_ack(
+    msg: &Hl7Message,
+    ack_code: str,
+    text_msg: str,
+    sending_app: str,
+    sending_fac: str
+) -> Result<str, Hl7Error> {
+    let inbound_ts = msg.field("MSH", 7).unwrap_or("");
+    let ts = if is_valid_hl7_timestamp(inbound_ts) { inbound_ts } else { "20260101000000" };
+    return build_ack_at(msg, ack_code, text_msg, sending_app, sending_fac, ts);
 }

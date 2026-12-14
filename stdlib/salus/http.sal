@@ -171,7 +171,16 @@ export fn parse_header(raw_request: str, header_name: str) -> str {
     let count = text::field_count(head, "\n");
     var i: i32 = 1;
     while i < count {
-        let line = text::trim(text::field(head, "\n", i));
+        let raw_line = text::field(head, "\n", i);
+        let rlen = text::byte_len(raw_line);
+        if rlen > 0 {
+            let first_ch = text::byte_at(raw_line, 0);
+            // Reject obs-fold continuation lines consistently with parse_body_framed.
+            if first_ch == 32 || first_ch == 9 {
+                return "";
+            }
+        }
+        let line = text::trim(raw_line);
         if starts_with_ignore_ascii_case(line, prefix) {
             return text::trim(text::slice(line, plen, text::byte_len(line)));
         }
@@ -251,24 +260,35 @@ export enum HttpFrameError {
     InvalidChunk,
 }
 
+fn find_crlf_from(s: str, start: i32, total: i32) -> i32 {
+    var i: i32 = start;
+    while i + 1 < total {
+        if text::byte_at(s, i) == 13 && text::byte_at(s, i + 1) == 10 {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
 fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
     let total = text::byte_len(raw_body);
     var pos: i32 = 0;
     var out = "";
     while pos < total {
-        let rest = text::slice(raw_body, pos, total);
-        let eol = text::index_of(rest, "\r\n");
-        if eol < 0 {
+        let crlf_pos = find_crlf_from(raw_body, pos, total);
+        if crlf_pos < 0 {
             return Err(HttpFrameError::InvalidChunk);
         }
-        let size_line_raw = text::slice(rest, 0, eol);
+        let size_line_raw = text::slice(raw_body, pos, crlf_pos);
         let semi = text::index_of(size_line_raw, ";");
-        let size_tok = text::trim(if semi >= 0 { text::slice(size_line_raw, 0, semi) } else { size_line_raw });
+        // RFC 9112: strict hex chunk-size token without leading/trailing whitespace
+        let size_tok = if semi >= 0 { text::slice(size_line_raw, 0, semi) } else { size_line_raw };
         let chunk_sz = parse_hex_nonneg(size_tok);
         if chunk_sz < 0 {
             return Err(HttpFrameError::InvalidChunk);
         }
-        pos = pos + eol + 2;
+        pos = crlf_pos + 2;
         if chunk_sz == 0 {
             if pos + 2 > total {
                 return Err(HttpFrameError::TruncatedBody);
@@ -297,17 +317,10 @@ fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
 
 /// Parses and validates an HTTP/1.1 request body honoring `Content-Length` and
 /// `Transfer-Encoding: chunked`, while rejecting CL+TE, duplicate CL/TE,
-/// whitespace before header colon, and obs-fold request smuggling.
+/// whitespace before header colon, bare LF header terminators, and obs-fold smuggling.
+/// Per RFC 9112 §6.3, requests with neither `Content-Length` nor `Transfer-Encoding` have empty body `Ok("")`.
 export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
-    let crlf = text::index_of(raw_request, "\r\n\r\n");
-    let lf = text::index_of(raw_request, "\n\n");
-    let sep = if crlf >= 0 && lf >= 0 {
-        if crlf < lf { crlf } else { lf }
-    } else if crlf >= 0 {
-        crlf
-    } else {
-        lf
-    };
+    let sep = text::index_of(raw_request, "\r\n\r\n");
     if sep < 0 {
         return Err(HttpFrameError::Smuggling);
     }
@@ -351,7 +364,7 @@ export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
     if cl_count > 1 || te_count > 1 || (cl_count > 0 && te_count > 0) {
         return Err(HttpFrameError::Smuggling);
     }
-    let raw_body = parse_body(raw_request);
+    let raw_body = text::slice(raw_request, sep + 4, text::byte_len(raw_request));
     if te_count == 1 {
         if !starts_with_ignore_ascii_case(te_val, "chunked") || text::byte_len(te_val) != 7 {
             return Err(HttpFrameError::UnsupportedEncoding);
@@ -368,13 +381,15 @@ export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
         }
         return Ok(text::slice(raw_body, 0, expected));
     }
-    return Ok(raw_body);
+    // RFC 9112 §6.3: without Content-Length or Transfer-Encoding, request message body length is 0.
+    return Ok("");
 }
 
 /// Formats a complete HTTP/1.1 response with `Content-Type`, `Content-Length`, and `Connection: close`.
-/// Returns `""` if `reason` or `content_type` contains CR/LF (prevents HTTP response splitting).
+/// Returns `""` if `status_code` is outside `100..599` or if `reason`/`content_type` contains CR/LF.
 export fn format_response(status_code: i32, reason: str, content_type: str, body: str) -> str {
-    if text::contains(reason, "\r") || text::contains(reason, "\n") ||
+    if status_code < 100 || status_code > 599 ||
+       text::contains(reason, "\r") || text::contains(reason, "\n") ||
        text::contains(content_type, "\r") || text::contains(content_type, "\n") {
         return "";
     }

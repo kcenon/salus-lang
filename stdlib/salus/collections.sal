@@ -1,12 +1,14 @@
 module salus.collections;
 
 /// Bounded FIFO circular buffer with explicit capacity for deterministic workloads.
+/// Uses amortized O(1) head-index tracking (compacts only when consumed prefix exceeds capacity).
 export struct RingBuffer<T> {
     items: Vec<T>;
+    head: i32;
     cap: i32;
 
     export fn len(&self) -> i32 {
-        self.items.len()
+        self.items.len() - self.head
     }
 
     export fn capacity(&self) -> i32 {
@@ -14,16 +16,16 @@ export struct RingBuffer<T> {
     }
 
     export fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.head >= self.items.len()
     }
 
     export fn is_full(&self) -> bool {
-        self.items.len() >= self.cap
+        (self.items.len() - self.head) >= self.cap
     }
 
     /// Pushes `value` if below capacity. Returns `false` if full.
     export fn try_push(&mut self, value: T) -> bool {
-        if self.items.len() >= self.cap {
+        if (self.items.len() - self.head) >= self.cap {
             return false;
         }
         self.items.push(value);
@@ -35,33 +37,52 @@ export struct RingBuffer<T> {
         if self.cap <= 0 {
             return;
         }
-        if self.items.len() >= self.cap {
-            let _ = self.items.remove(0);
+        if (self.items.len() - self.head) >= self.cap {
+            self.head += 1;
         }
         self.items.push(value);
+        if self.head > 0 && self.head >= self.cap && self.head * 2 >= self.items.len() {
+            var compacted: Vec<T> = Vec::<T>::new();
+            var i: i32 = self.head;
+            let n = self.items.len();
+            while i < n {
+                let item = self.items.remove(self.head);
+                compacted.push(item);
+                i += 1;
+            }
+            self.items = compacted;
+            self.head = 0;
+        }
     }
 
     /// Removes and returns the oldest element, or `None` if empty.
     export fn pop_front(&mut self) -> T? {
-        if self.items.is_empty() {
+        if self.head >= self.items.len() {
             return None;
         }
-        return Some(self.items.remove(0));
+        let val = self.items.remove(self.head);
+        if self.head >= self.items.len() {
+            self.items.clear();
+            self.head = 0;
+        }
+        return Some(val);
     }
 
     /// Clears all buffered elements.
     export fn clear(&mut self) {
         self.items.clear();
+        self.head = 0;
     }
 }
 
 export fn ring_buffer_new<T>(cap: i32) -> RingBuffer<T> {
     let safe_cap: i32 = if cap < 0 { 0 } else { cap };
-    RingBuffer::<T> { items: Vec::<T>::new(), cap: safe_cap }
+    RingBuffer::<T> { items: Vec::<T>::new(), head: 0, cap: safe_cap }
 }
 
 /// Associative map keyed by `str` with deterministic insertion order.
 /// Complexity: O(n) lookup/insert/remove (linear scan; designed for deterministic bounded tables).
+/// Note: `get()` returns `V?` by value and therefore requires a Copy value type `V`.
 export struct StringMap<V> {
     keys: Vec<str>;
     values: Vec<V>;
@@ -140,6 +161,7 @@ export fn string_map_new<V>() -> StringMap<V> {
 
 /// Associative map keyed by `i32` with deterministic insertion order.
 /// Complexity: O(n) lookup/insert/remove (linear scan; designed for deterministic bounded tables).
+/// Note: `get()` returns `V?` by value and therefore requires a Copy value type `V`.
 export struct IntMap<V> {
     keys: Vec<i32>;
     values: Vec<V>;

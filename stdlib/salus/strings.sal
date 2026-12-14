@@ -147,7 +147,7 @@ export fn pad_left(s: str, width: i32, pad_char: str) -> str {
     if cur >= width || step <= 0 {
         return s;
     }
-    let needed: i32 = (width - cur) / step;
+    let needed: i32 = (width - cur + step - 1) / step;
     if needed <= 0 {
         return s;
     }
@@ -162,7 +162,7 @@ export fn pad_right(s: str, width: i32, pad_char: str) -> str {
     if cur >= width || step <= 0 {
         return s;
     }
-    let needed: i32 = (width - cur) / step;
+    let needed: i32 = (width - cur + step - 1) / step;
     if needed <= 0 {
         return s;
     }

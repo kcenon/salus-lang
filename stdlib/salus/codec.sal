@@ -228,6 +228,7 @@ export fn base64_decode_bytes(b64: str) -> Vec<i32> {
         if v0 < 0 || v1 < 0 { break; }
         let has2: bool = c2 != 61;
         let has3: bool = c3 != 61;
+        if !has2 && has3 { break; }
         let v2: i32 = if has2 { b64_val(c2) } else { 0 };
         let v3: i32 = if has3 { b64_val(c3) } else { 0 };
         if v2 < 0 || v3 < 0 { break; }
@@ -264,6 +265,9 @@ export fn base64_decode_bytes_strict(b64: str) -> Vec<i32>? {
         let v2: i32 = if has2 { b64_val(c2) } else { 0 };
         let v3: i32 = if has3 { b64_val(c3) } else { 0 };
         if v2 < 0 || v3 < 0 { return None; }
+        // RFC 4648 §3.5: reject non-zero canonical padding bits.
+        if !has2 && (v1 & 15) != 0 { return None; }
+        if has2 && !has3 && (v2 & 3) != 0 { return None; }
         let triple: i32 = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
         out.push((triple >> 16) & 255);
         if has2 { out.push((triple >> 8) & 255); }
