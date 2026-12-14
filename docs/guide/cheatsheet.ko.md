@@ -152,4 +152,4 @@
 
 ## 아직 없는 것
 
-배열·`Vec`의 첨자 대입, 실수의 `%`, 제네릭 함수와 `concept`, 일반 `&mut` 참조, 문자열에서 숫자 읽기, 파일·네트워크·실제 시계, `unsafe`와 FFI, 표준·의료 라이브러리(`std.net`, `med.hl7`, `med.pacs`). [현재 상태](status.ko.md#아직-없는-것)
+구조체 내부 참조 저장, 고정 배열(`[T; N]`) 첨자 대입(`Vec<T>` 첨자 대입은 지원됨), 실수의 `%`, 비동기 `&mut self`, 일반 컴파일 타임 매크로, 임상 인증 제품용 의료 라이브러리(`med.hl7`, `med.fhir`, `med.pacs`; 합성 데이터용 시제품 `salus.hl7`/`salus.fhir`/`salus.dicom`/`salus.workflow` 모듈은 제공됨). [현재 상태](status.ko.md#아직-없는-것)

@@ -10,7 +10,7 @@ Salus is at the **language design draft (v0.1.6) and working multi-engine protot
 
 - **Official phase**: Track L (language) **P1a (types and simple borrows)**. P0 (syntax experiment) is complete.
 - **Gates passed**: **G0 (kickoff)** only. P1a exit evidence is assembled and pending owner approval; no gate from G1 onward has a recorded pass.
-- **Claims Register**: 78 tracked claims (`spec/claims.md`) — 11+ tested within defined prototype scopes (including unit dimensions, unused `Result`/futures, coordinate frames, exhaustive `match`, moves/borrows, numeric conversions, contracts, module boundaries, `Send`/`Sync`, and range deserialization), with the remainder design-only and none yet "Evidenced". [Tested claims](../prereg/claims-p1a-tested.md)
+- **Claims Register**: 78 tracked claims (`spec/claims.md`) — **23 promoted to `Evidenced` within prototype scope** (unit dimensions, unused `Result`/futures, coordinate frames, exhaustive `match`, moves/borrows, numeric conversions, contracts, module boundaries, `Send`/`Sync`, range deserialization, release reproducibility, etc.), with 55 remaining design-only pending product/clinical phases. [Tested claims](../prereg/claims-p1a-tested.md)
 - **Human/clinical review**: External participant studies and medical/regulatory expert reviews stand at 0. All current evidence is automated verification and technical rehearsals.
 
 ## Recent Changes
@@ -19,7 +19,8 @@ Key additions beyond the initial P1a prototype baseline:
 
 | Area | Implemented in Prototype | Reference |
 |---|---|---|
-| **Language & Types** | Multi-parameter generics (`struct`/`enum`/`fn`), generic destructors & `impl<T>`, `concept` with associated types (`type Item;`, `Self::Item`, `T::Item`) and definition-site bound checks, Phase 2 borrow checker (general `&mut T` params, local `&T`/`&mut T` bindings with NLL, disjoint field borrows, `&T` reference returns with dangling-ref rejection), `#![safety_class(A\|B\|C)]` static profile rules (`#[init]`, `#[bounded(N)]`, `#[req]`), pure `Phi::map`, `Option::map`/`Result::map`/`Vec::map`/`Vec::filter`, `Quantity` unit polymorphism, semantic same-dimension units (`Gy`/`Sv`, `Bq`/`Hz`, `HU`), `T::from_str`, `Send`/`Sync` checks | [Language Tour](language.md) · [Types for Safety](safety.md) |
+| **Language & Types** | Multi-parameter generics (`struct`/`enum`/`fn`, cross-module generic calls), generic destructors & `impl<T>`, `concept` with associated types (`type Item;`, `Self::Item`, `T::Item`) and definition-site bound checks, Phase 2 borrow checker (general `&mut T` params, local `&T`/`&mut T` bindings with NLL, disjoint field borrows, local `var` struct field assign & `&mut` Vec indexing, `&T` reference returns with dangling-ref rejection), `#![safety_class(A\|B\|C)]` static profile rules (`#[init]`, `#[bounded(N)]`, `#[req]`), pure `Phi::map`, `Option`/`Result`/`Vec` combinators (`map`, `filter`, `and_then`, `map_err`, `unwrap_or`, `is_some`/`is_ok`, `is_empty`, `pop`, `clear`, `fold`, `any`, `all`), `Quantity` unit polymorphism, semantic units (`Gy`/`Sv`, `Bq`/`Hz`, `HU`), `T::from_str`, `Send`/`Sync` checks | [Language Tour](language.md) · [Types for Safety](safety.md) |
+| **Standard Library** | 23 modules under `stdlib/salus/`: pure-Salus 3-engine core (`collections`, `strings`, `math`, `datetime`, `codec`, `json`, `path`, `cli`), medical domain prototype (`hl7`, `fhir`, `workflow`, RAII `dicom`), and runtime-backed systems (`env`, `fs`, `net`, `crypto`, `tls`, `http`, `framing`, `db`, `pool`, `audit`, `log`) | [Standard Library](stdlib.md) |
 | **Concurrency & Reliability** | `for await`, `async move`, `Arc<T>`, `task::supervise` restart budgets across all 3 engines, prioritized native CPU worker pools (`--job-worker-order`), deterministic schedule exploration | [Concurrency](concurrency.md) |
 | **Toolchain & Packaging** | `salus build --release` (PIE, stack-protector, symbol stripping, trace-hook blocking, hardened C shims), `salus pkg` (`salus.lock`, vendoring), multi-file MIR debugger, live hot reload, encrypted execution record/replay | [Using the Tools](tools.md) · [CLI Usage](../usage.md) |
 | **Standalone Runtime Shims** | Flat C ABI (`runtime/abi/salus_rt_*.h`) backed by C99 shims (`stdlib/salus/*_shim.c`): OpenSSL 3 TLS/HTTPS, SQLite3 WAL + durable transactions, DICOM Part 10 codec & allow-list PS3.15 de-identification, HL7 v2/MLLP validation, framing, separated audit/log observability — verified under ASan/UBSan | [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md) |
@@ -51,7 +52,7 @@ Key additions beyond the initial P1a prototype baseline:
 
 ## What Is Still Missing
 
-- **Language**: Storing references inside structs, async `&mut self` / storable borrowed futures, index assignment (`v[i] = x`), and general compile-time macros.
+- **Language**: Storing references inside structs, async `&mut self` / storable borrowed futures, fixed-size array (`[T; N]`) indexed assignment (`Vec<T>` indexed assignment and local `var` struct field assignment are supported), and general compile-time macros.
 - **Medical Product Libraries**: Production-certified `med.hl7`, `med.fhir`, `med.pacs`, and `med.workflow` APIs. Current standalone shims and `kcenon` adapters are prototype runtime layers for synthetic data and integration testing only.
 - **Regulatory Tooling**: `salus new`, `lint`, `doc`, `sbom`, `audit`, `evidence`, cryptographic release signing, and external penetration/regulatory review.
 - **Platforms**: Linux x86-64 is the planned official v1 target; macOS arm64 is a tested development environment; Windows is untested.
@@ -88,7 +89,7 @@ To avoid overstating prototype maturity, Salus is periodically evaluated with co
 | **Standalone C99 backend + compiler prototype** | **5.0 / 5.0** | 3-engine parity (AST/MIR/LLVM), CMake presets (`compiler/prototype/CMakePresets.json`), 12 libFuzzer harnesses + nightly fuzzing (`fuzz-nightly.yml`), TSan/MSan CI, 3 differential parity oracles, LLVM coverage + `tools/quality.py --gate`, and all 12 anomalies (`ANO-001`–`ANO-012`) formally closed (0 open findings). |
 | **`kcenon` C++20 live-link backend** | **5.0 / 5.0** | Live-linked on Linux x86-64 and macOS arm64 CI (ASan/UBSan + TSan + Valgrind/ASan soak), all 6 adapters wired in `kcenon-fuzz-nightly.yml` (5 Linux libFuzzer + macOS `network` ASan/UBSan fuzz), `GenSlotTable` 1M concurrent ABA stress, C99 vs `kcenon` cross-backend parity CI, build stamp v2 (`salus.build_stamp.v2`) with unlink-on-failure, `inputs.ref` validation, and dual `commit_sha` + `tree_sha`/`tree_sha256` lockfile verification (0 open findings). |
 | **Overall prototype-scope quality** | **5.0 / 5.0** | Byte-identical dual-build reproducibility CI (`reproducible-build.yml`), ECDSA P-256 release signing + CycloneDX 1.5 SBOM + provenance (`release-multiplatform.yml`), multi-compiler/Python CI matrix, 100% 40-hex SHA action pinning, lint/typecheck gate (`prototype-lint.yml`), 23 claims promoted to `Evidenced` within prototype scope, and zero defects (**Critical 0 / High 0 / Medium 0 / Low 0**). |
-| **Production medical device readiness** | **1.5 / 5.0** | Explicitly separate clinical/regulatory axis: officially still in Track L **P1a** (`G0` passed only); missing Phase 2 borrow checker, certified `med.*` product libraries, full P5 regulatory lifecycle artifacts, and external clinical/regulatory review. **Not for clinical or real-patient use.** |
+| **Production medical device readiness** | **1.5 / 5.0** | Explicitly separate clinical/regulatory axis: officially still in Track L **P1a** (`G0` passed only); missing certified `med.*` product libraries, full P5 regulatory lifecycle artifacts, compiler tool qualification, and external clinical/regulatory review. **Not for clinical or real-patient use.** |
 
 ## Recommendations When Trying Salus
 
@@ -104,4 +105,5 @@ To avoid overstating prototype maturity, Salus is periodically evaluated with co
 | Guarantee conditions, limits, and statuses | [spec/claims.md](../../spec/claims.md) |
 | Conservative design review & decisions | [09-conservative-review.md](../09-conservative-review.md) |
 | Standalone vs. kcenon runtime architecture | [kcenon-runtime-abi.md](../runtime/kcenon-runtime-abi.md) |
+| Standard library catalog (`stdlib/salus/`) | [stdlib.md](stdlib.md) |
 | Common questions & terminology | [FAQ](faq.md) · [Glossary](glossary.md) |

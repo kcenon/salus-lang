@@ -152,4 +152,4 @@ Exit codes: 0 success, 1 source diagnostic / failed test / panic, 2 tool or envi
 
 ## Not Yet Implemented
 
-Indexed assignment on arrays and `Vec`, `%` on floating-point numbers, generic functions and `concept`, general `&mut` references, parsing numbers from strings, files / networking / wall-clock time, `unsafe` and FFI, standard and medical libraries (`std.net`, `med.hl7`, `med.pacs`). [Current Status](status.md#what-is-still-missing)
+Storing references inside structs, fixed-size array (`[T; N]`) indexed assignment (`Vec<T>` indexed assignment is supported), `%` on floating-point numbers, async `&mut self`, general compile-time macros, and clinically certified product medical libraries (`med.hl7`, `med.fhir`, `med.pacs`; prototype `salus.hl7`/`salus.fhir`/`salus.dicom`/`salus.workflow` modules exist for synthetic data). [Current Status](status.md#what-is-still-missing)
