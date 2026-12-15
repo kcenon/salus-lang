@@ -9,10 +9,24 @@ on:
       - "runtime/**"
       - "tests/prototype/**"
       - "tests/claims/**"
+      - "tests/g2/test_coverage.py"
+      - "tests/perf/test_perf_guarantees.py"
       - "tests/verify/**"
+      - "docs/prereg/g2-mir-inventory*.md"
+      - "docs/safety-manual.md"
+      - "docs/usage*.md"
+      - "README*.md"
+      - "examples/**"
+      - "review/g2-coverage/**"
       - "spec/grammar.ebnf"
+      - "spec/diagnostics.md"
+      - "tests/ui/**"
       - "tools/lint.py"
       - "tools/verify.py"
+      - "tools/qualification_kit.py"
+      - "tools/salus_evidence.py"
+      - "tools/salus_regulatory.py"
+      - "tools/salus_sbom_provenance.py"
       - "tools/audit_action_pins.py"
       - "tools/validate_ref.py"
       - "tools/kcenon_deps.py"
@@ -50,11 +64,19 @@ jobs:
       - name: Audit GitHub Actions 40-hex SHA pins
         run: python3 -IB tools/audit_action_pins.py --check-sha
 
+      - name: Check structural performance guarantees in emitted IR and native code
+        run: python3 -IB tests/perf/test_perf_guarantees.py compiler/prototype/build/salus -v
+
       - name: Run compiler, stdlib, LSP, pkg, and runtime ABI regression suites
         run: |
           set -euo pipefail
           for suite in \
             tests/claims/test_claims.py \
+            tests/g2/test_coverage.py \
+            tests/prototype/test_diagnostics_catalog.py \
+            tests/prototype/test_examples.py \
+            tests/prototype/test_qualification_kit.py \
+            tests/prototype/test_sqlite_and_gateway_live.py \
             tests/prototype/test_release_security.py \
             tests/prototype/test_supervisor_and_dev.py \
             tests/prototype/test_multi_param_generics.py \
