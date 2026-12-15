@@ -199,6 +199,7 @@ rejected
 ```
 
 - `HeartRate::new(값)`은 `Result<HeartRate>`를 돌려준다. 범위 밖이면 `Err`다.
+- `SpO2::from_str("98.5")`는 선언한 단위의 십진수를 읽는다. `f32`에서는 형식 오류, 오버플로, 0이 아닌 값이 반올림으로 0이 되는 경우(`-1e-50` 등)에 `ParseError::InvalidScalar`를 돌려준다. 부호가 있는 0과 표현 가능한 비정규 수는 허용한다. 반올림한 값이 범위를 벗어나면 `ParseError::OutOfRange`다.
 - `HeartRate::of(값)`은 상수 자리에서 쓰고, 범위 밖이면 컴파일되지 않는다(`E_TYPE`, ``constant is outside `HeartRate` range 0..=350``).
 - `0..=350`은 350을 포함하고 `0..350`은 제외한다.
 - 바탕 타입은 정수(`u8`·`u16`·`u32`·`i32`·`i64`)와 `f32`, `f32[단위]`다. 단위가 있으면 `SpO2::new(99.0[%])`처럼 단위를 붙인 값을 준다. NaN은 거부한다.

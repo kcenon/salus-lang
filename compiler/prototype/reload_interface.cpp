@@ -75,6 +75,7 @@ bool same_expr(const ast::Expr& a, const ast::Expr& b) {
         && a.update_base.has_value() == b.update_base.has_value()
         && a.method_type_argument.has_value() == b.method_type_argument.has_value()
         && (!a.method_type_argument || same_type(*a.method_type_argument, *b.method_type_argument))
+        && std::ranges::equal(a.extra_method_type_arguments, b.extra_method_type_arguments, same_type)
         && same_type(a.closure_result, b.closure_result)
         && a.implicit_else == b.implicit_else
         && std::ranges::equal(a.arms, b.arms, [](const ast::MatchArm& x, const ast::MatchArm& y) {

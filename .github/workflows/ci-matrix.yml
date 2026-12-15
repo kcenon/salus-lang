@@ -57,10 +57,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify Python tooling on system Python and check compatibility
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Verify Python tooling on the selected interpreter
+        env:
+          EXPECTED_PYTHON: ${{ matrix.python-version }}
         run: |
           python3 --version
+          test "$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')" = "$EXPECTED_PYTHON"
           python3 -IB tools/audit_action_pins.py --check-sha
           python3 -IB tests/prototype/test_validate_ref.py -v
           python3 -IB tests/prototype/test_build_stamp_schema.py -v
+          python3 -IB tests/verify/test_suite_registry.py -v
+          python3 -IB tests/verify/test_coverage_tool.py -v
           python3 -B tools/doccheck/check.py --syntax

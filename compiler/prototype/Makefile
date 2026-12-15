@@ -114,6 +114,20 @@ test: all
 	python3 ../../tests/prototype/test_cli_contract.py "$(abspath $(BINARY))"
 	python3 ../../tests/prototype/test_examples.py "$(abspath $(BINARY))"
 	python3 ../../tests/unit/test_frontend.py "$(abspath $(BINARY))"
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_generic_enums_and_impls.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_local_and_disjoint_borrows.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_lang_core_completeness.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_lang_ergonomics_and_combinators.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_combinators_and_assoc_types.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_nll_and_cross_feature.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_ref_returns_and_concept_check.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_three_engine_fuzz.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_stdlib_core_modules.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_stdlib_medical_modules.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_opus55_compiler_soundness.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_opus55_stdlib_pure.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_opus55_runtime_systems.py
+	SALUS_BIN="$(abspath $(BINARY))" python3 -IB ../../tests/prototype/test_array_assign_and_float_range.py
 
 # 이 Makefile이 만드는 파일만 제거한다. BUILD_DIR 자체는 그 결과 비어 있을 때만
 # 제거한다. 재귀적으로 삭제하지 않는다.

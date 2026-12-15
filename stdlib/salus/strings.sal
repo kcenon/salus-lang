@@ -1,0 +1,373 @@
+module salus.strings;
+
+export fn is_empty(s: str) -> bool {
+    text::byte_len(s) == 0
+}
+
+/// Returns the byte length of `s`.
+export fn len(s: str) -> i32 {
+    text::byte_len(s)
+}
+
+/// Returns the number of UTF-8 Unicode scalar values (codepoints) in `s`.
+export fn char_len(s: str) -> i32 {
+    let n = text::byte_len(s);
+    var count: i32 = 0;
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        // UTF-8 continuation bytes have top two bits 10xxxxxx (128..191).
+        if b < 128 || b >= 192 {
+            count += 1;
+        }
+        i += 1;
+    }
+    return count;
+}
+
+export fn trim(s: str) -> str {
+    text::trim(s)
+}
+
+fn is_space_byte(b: i32) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+export fn trim_start(s: str) -> str {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n && is_space_byte(text::byte_at(s, i)) {
+        i += 1;
+    }
+    return text::slice(s, i, n);
+}
+
+export fn trim_end(s: str) -> str {
+    var end: i32 = text::byte_len(s);
+    while end > 0 && is_space_byte(text::byte_at(s, end - 1)) {
+        end -= 1;
+    }
+    return text::slice(s, 0, end);
+}
+
+export fn contains(haystack: str, needle: str) -> bool {
+    text::contains(haystack, needle)
+}
+
+export fn starts_with(s: str, prefix: str) -> bool {
+    text::starts_with(s, prefix)
+}
+
+export fn ends_with(s: str, suffix: str) -> bool {
+    text::ends_with(s, suffix)
+}
+
+export fn index_of(haystack: str, needle: str) -> i32? {
+    let idx = text::index_of(haystack, needle);
+    if idx < 0 {
+        return None;
+    }
+    return Some(idx);
+}
+
+export fn last_index_of(haystack: str, needle: str) -> i32? {
+    let hlen = text::byte_len(haystack);
+    let nlen = text::byte_len(needle);
+    if nlen == 0 {
+        return Some(hlen);
+    }
+    if nlen > hlen {
+        return None;
+    }
+    var i: i32 = hlen - nlen;
+    while i >= 0 {
+        let b = text::byte_at(haystack, i);
+        if b >= 128 && b < 192 {
+            i -= 1;
+            continue;
+        }
+        if text::slice(haystack, i, i + nlen) == needle {
+            return Some(i);
+        }
+        i -= 1;
+    }
+    return None;
+}
+
+export fn replace(s: str, from: str, to: str) -> str {
+    text::replace(s, from, to)
+}
+
+/// Splits `s` by `sep` into a `Vec<str>` in O(n) time without suffix copying.
+export fn split(s: str, sep: str) -> Vec<str> {
+    var out: Vec<str> = Vec::<str>::new();
+    let slen = text::byte_len(sep);
+    let total = text::byte_len(s);
+    if slen == 0 {
+        out.push(s);
+        return out;
+    }
+    let first = text::byte_at(sep, 0);
+    var start: i32 = 0;
+    var i: i32 = 0;
+    while i + slen <= total {
+        if text::byte_at(s, i) == first {
+            var matched: bool = true;
+            var k: i32 = 1;
+            while k < slen {
+                if text::byte_at(s, i + k) != text::byte_at(sep, k) {
+                    matched = false;
+                    break;
+                }
+                k += 1;
+            }
+            if matched {
+                out.push(text::slice(s, start, i));
+                i = i + slen;
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push(text::slice(s, start, total));
+    return out;
+}
+
+/// Pairwise bottom-up concatenation of `chunks` in O(total_bytes * log(k)) instead of O(n^2).
+export fn concat_chunks(chunks: &Vec<str>) -> str {
+    let n = chunks.len();
+    if n == 0 {
+        return "";
+    }
+    if n == 1 {
+        return chunks[0];
+    }
+    var cur: Vec<str> = Vec::<str>::new();
+    var i: i32 = 0;
+    while i < n {
+        cur.push(chunks[i]);
+        i += 1;
+    }
+    while cur.len() > 1 {
+        var next: Vec<str> = Vec::<str>::new();
+        var j: i32 = 0;
+        let m = cur.len();
+        while j < m {
+            if j + 1 < m {
+                let a = cur[j];
+                let b = cur[j + 1];
+                next.push(f"{a}{b}");
+            } else {
+                next.push(cur[j]);
+            }
+            j += 2;
+        }
+        cur = next;
+    }
+    return cur[0];
+}
+
+/// Joins elements of `parts` with `sep` using pairwise concatenation (no O(n^2) string copying).
+export fn join(parts: &Vec<str>, sep: str) -> str {
+    let n = parts.len();
+    if n == 0 {
+        return "";
+    }
+    if n == 1 {
+        return parts[0];
+    }
+    var chunks: Vec<str> = Vec::<str>::new();
+    var i: i32 = 0;
+    while i < n {
+        if i > 0 && text::byte_len(sep) > 0 {
+            chunks.push(sep);
+        }
+        chunks.push(parts[i]);
+        i += 1;
+    }
+    return concat_chunks(&chunks);
+}
+
+/// Repeats `s` `count` times in O(log n) concatenations (capped at 65536 repetitions and 262144 output bytes).
+export fn repeat(s: str, count: i32) -> str {
+    let slen = text::byte_len(s);
+    if count <= 0 || slen == 0 {
+        return "";
+    }
+    let max_by_bytes: i32 = 262144 / slen;
+    let cap_n: i32 = if max_by_bytes < 65536 { max_by_bytes } else { 65536 };
+    var rem: i32 = if count > cap_n { cap_n } else { count };
+    var out = "";
+    var chunk = s;
+    while rem > 0 {
+        if rem % 2 == 1 {
+            out = f"{out}{chunk}";
+        }
+        rem = rem / 2;
+        if rem > 0 {
+            chunk = f"{chunk}{chunk}";
+        }
+    }
+    return out;
+}
+
+/// Left-pads `s` to at least `width` Unicode codepoints (width capped at 65536 codepoints, prefix capped at 262144 bytes).
+export fn pad_left(s: str, width: i32, pad_char: str) -> str {
+    let safe_w: i32 = if width > 65536 { 65536 } else { width };
+    let cur = char_len(s);
+    let step = char_len(pad_char);
+    if cur >= safe_w || step <= 0 {
+        return s;
+    }
+    let diff: i32 = safe_w - cur;
+    let needed: i32 = if step >= diff { 1 } else { (diff + step - 1) / step };
+    if needed <= 0 {
+        return s;
+    }
+    let prefix = repeat(pad_char, needed);
+    return f"{prefix}{s}";
+}
+
+/// Right-pads `s` to at least `width` Unicode codepoints (width capped at 65536 codepoints, suffix capped at 262144 bytes).
+export fn pad_right(s: str, width: i32, pad_char: str) -> str {
+    let safe_w: i32 = if width > 65536 { 65536 } else { width };
+    let cur = char_len(s);
+    let step = char_len(pad_char);
+    if cur >= safe_w || step <= 0 {
+        return s;
+    }
+    let diff: i32 = safe_w - cur;
+    let needed: i32 = if step >= diff { 1 } else { (diff + step - 1) / step };
+    if needed <= 0 {
+        return s;
+    }
+    let suffix = repeat(pad_char, needed);
+    return f"{s}{suffix}";
+}
+
+fn ascii_char_from_code(b: i32) -> str {
+    let table = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+    if b >= 32 && b <= 126 {
+        return text::slice(table, b - 32, b - 31);
+    }
+    return "";
+}
+
+/// Converts ASCII lowercase letters to uppercase while preserving all multi-byte UTF-8 sequences intact.
+export fn to_upper(s: str) -> str {
+    let n = text::byte_len(s);
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch = "";
+    var run_start: i32 = 0;
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b >= 97 && b <= 122 {
+            if i > run_start {
+                let chunk = text::slice(s, run_start, i);
+                batch = f"{batch}{chunk}";
+            }
+            let ch = ascii_char_from_code(b - 32);
+            batch = f"{batch}{ch}";
+            if text::byte_len(batch) >= 256 {
+                chunks.push(batch);
+                batch = "";
+            }
+            run_start = i + 1;
+        }
+        i += 1;
+    }
+    if run_start < n {
+        let tail = text::slice(s, run_start, n);
+        batch = f"{batch}{tail}";
+    }
+    if text::byte_len(batch) > 0 {
+        chunks.push(batch);
+    }
+    return concat_chunks(&chunks);
+}
+
+/// Converts ASCII uppercase letters to lowercase while preserving all multi-byte UTF-8 sequences intact.
+export fn to_lower(s: str) -> str {
+    let n = text::byte_len(s);
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch = "";
+    var run_start: i32 = 0;
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b >= 65 && b <= 90 {
+            if i > run_start {
+                let chunk = text::slice(s, run_start, i);
+                batch = f"{batch}{chunk}";
+            }
+            let ch = ascii_char_from_code(b + 32);
+            batch = f"{batch}{ch}";
+            if text::byte_len(batch) >= 256 {
+                chunks.push(batch);
+                batch = "";
+            }
+            run_start = i + 1;
+        }
+        i += 1;
+    }
+    if run_start < n {
+        let tail = text::slice(s, run_start, n);
+        batch = f"{batch}{tail}";
+    }
+    if text::byte_len(batch) > 0 {
+        chunks.push(batch);
+    }
+    return concat_chunks(&chunks);
+}
+
+export fn is_ascii_digit(s: str) -> bool {
+    let n = text::byte_len(s);
+    if n == 0 {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b < 48 || b > 57 {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+export fn is_ascii_alpha(s: str) -> bool {
+    let n = text::byte_len(s);
+    if n == 0 {
+        return false;
+    }
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        let upper = b >= 65 && b <= 90;
+        let lower = b >= 97 && b <= 122;
+        if !upper && !lower {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+export fn parse_i32(s: str) -> i32? {
+    let trimmed = text::trim(s);
+    if !text::parse_i32_ok(trimmed) {
+        return None;
+    }
+    return Some(text::parse_i32(trimmed));
+}
+
+export fn parse_i64(s: str) -> i64? {
+    let trimmed = text::trim(s);
+    if !text::parse_i64_ok(trimmed) {
+        return None;
+    }
+    return Some(text::parse_i64(trimmed));
+}

@@ -231,7 +231,10 @@ void salus_text_cstr_free(char* ptr) {
 }
 
 Text* salus_text_from_cstr(const char* value) {
-    return new Builder(value ? std::string(value) : std::string{});
+    if (!value) return new Builder(std::string{});
+    const std::string_view sv(value);
+    if (!salus::valid_utf8(sv)) return nullptr;
+    return new Builder(std::string(sv));
 }
 
 const char* salus_rt_crypto_blake2b_hex_n(const char* data, std::int64_t len) {
@@ -364,6 +367,7 @@ void sha256_raw(const std::uint8_t* data, std::size_t len, std::uint8_t out[32])
         }
         h[0] += a; h[1] += b; h[2] += c; h[3] += d;
         h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+        crypto_wipe(w, sizeof(w));
     };
     std::size_t off = 0;
     while (off + 64 <= len) {
@@ -387,6 +391,8 @@ void sha256_raw(const std::uint8_t* data, std::size_t len, std::uint8_t out[32])
         out[i * 4 + 2] = static_cast<std::uint8_t>((h[i] >> 8) & 0xFFu);
         out[i * 4 + 3] = static_cast<std::uint8_t>(h[i] & 0xFFu);
     }
+    crypto_wipe(tail, sizeof(tail));
+    crypto_wipe(h, sizeof(h));
 }
 
 void os_random_bytes(std::uint8_t* dst, std::size_t n) {
@@ -503,6 +509,7 @@ const char* salus_rt_crypto_random_hex(std::int32_t num_bytes) {
         hex[i * 2] = kHex[(buf[i] >> 4) & 0x0F];
         hex[i * 2 + 1] = kHex[buf[i] & 0x0F];
     }
+    crypto_wipe(buf, sizeof(buf));
     hex[n * 2] = '\0';
     return hex;
 }
@@ -520,6 +527,7 @@ const char* salus_rt_crypto_uuid_v4() {
         out[pos++] = kHex[(b[i] >> 4) & 0x0F];
         out[pos++] = kHex[b[i] & 0x0F];
     }
+    crypto_wipe(b, sizeof(b));
     out[36] = '\0';
     return out;
 }

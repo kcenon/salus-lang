@@ -481,10 +481,16 @@ private:
 
 struct Analysis {
     Dimension dim;
+    std::map<std::string, int> opaque{}; // Opaque Quantity probe dimensions (__salus_q_<k>)
     PrimeScale scale{};
 };
 
-std::string dimension_text(const Dimension& d) {
+bool same_dimension(const Analysis& a, const Analysis& b) {
+    return a.dim == b.dim && a.opaque == b.opaque;
+}
+
+std::string dimension_text(const Analysis& a) {
+    const Dimension& d = a.dim;
     std::string out;
     auto part = [&out](const char* name, int e) {
         if (e == 0) return;
@@ -501,13 +507,19 @@ std::string dimension_text(const Dimension& d) {
     part("activity", d.activity);
     part("frequency", d.frequency);
     part("hounsfield", d.hounsfield);
+    for (const auto& [sym, exp] : a.opaque) part(sym.c_str(), exp);
     return out.empty() ? "dimensionless" : out;
 }
 
 Analysis analyse(const Unit& unit) {
     Analysis r;
     for (const auto& [symbol, exponent] : unit.symbols) {
-        const Atom& atom = *find_atom(symbol);
+        const Atom* atom_ptr = find_atom(symbol);
+        if (!atom_ptr) {
+            if (exponent != 0) r.opaque[symbol] += exponent;
+            continue;
+        }
+        const Atom& atom = *atom_ptr;
         r.dim.mass += atom.dim.mass * exponent;
         r.dim.time += atom.dim.time * exponent;
         r.dim.length += atom.dim.length * exponent;
@@ -576,9 +588,9 @@ UnitConversion unit_conversion(const Unit& from, const Unit& to, Position pos,
 
     const Analysis a = analyse(from);
     const Analysis b = analyse(to);
-    if (!(a.dim == b.dim)) {
-        fail(pos, "cannot convert " + typed(from) + " (" + dimension_text(a.dim) +
-                      ") to " + typed(to) + " (" + dimension_text(b.dim) +
+    if (!same_dimension(a, b)) {
+        fail(pos, "cannot convert " + typed(from) + " (" + dimension_text(a) +
+                      ") to " + typed(to) + " (" + dimension_text(b) +
                       "): the units measure different quantities; convert only "
                       "between compatible units (e.g. mg to g, mL/h to L/h) or "
                       "multiply/divide by a quantity carrying the missing units");
@@ -620,7 +632,7 @@ static std::uint64_t integer_unit_scale(const Unit& from, const Unit& to, Positi
     const auto prefix = "cannot convert " + typed(from) + " to " + typed(to) +
         (context == IntegerUnitContext::Cast ? " with `as`: " : " in a duration literal: ");
     const Analysis source = analyse(from), target = analyse(to);
-    if (!(source.dim == target.dim)) fail(pos, prefix + "the units measure different quantities");
+    if (!same_dimension(source, target)) fail(pos, prefix + "the units measure different quantities");
     const Atom* from_point = point_atom(from);
     const Atom* to_point = point_atom(to);
     const Rational from_origin = from_point ? from_point->origin : Rational{};
@@ -671,6 +683,18 @@ static std::pair<std::string, std::size_t> render_unit(const Unit& unit, bool co
             if (it->second < 0) side += '/';
             else if (!side.empty()) side += '.';
             side += atom.symbol;
+            ++factors;
+        }
+        if (compact && power > 1) side += std::to_string(power);
+    }
+    for (const auto& [symbol, exp_val] : unit.symbols) {
+        if (find_atom(symbol) != nullptr) continue;
+        const int power = std::abs(exp_val);
+        std::string& side = exp_val > 0 ? numerator : denominator;
+        for (int i = 0; i < (compact ? 1 : power); ++i) {
+            if (exp_val < 0) side += '/';
+            else if (!side.empty()) side += '.';
+            side += symbol;
             ++factors;
         }
         if (compact && power > 1) side += std::to_string(power);

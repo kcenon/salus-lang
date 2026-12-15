@@ -18,6 +18,9 @@ enum salus_bytes_status {
     SALUS_BYTES_ERR_NOT_FOUND = -6
 };
 
+/* Cross-backend contract limit enforced identically by standalone C99 and kcenon::container. */
+#define SALUS_BYTES_MAX_HANDLES 256
+
 /* DICOM Upper Layer PDU types (PS3.8 Section 9.3). */
 enum salus_dicom_pdu_type {
     SALUS_PDU_A_ASSOCIATE_RQ = 0x01,
@@ -37,12 +40,14 @@ int32_t salus_rt_bytes_new(int32_t max_bytes);
 int32_t salus_rt_bytes_len(int32_t handle);
 int32_t salus_rt_bytes_free(int32_t handle);
 
-/* MLLP framing: 0x0B <payload> 0x1C 0x0D. */
+/* MLLP framing: 0x0B <payload> 0x1C 0x0D.
+ * salus_rt_bytes_mllp_decode validates UTF-8 without embedded NUL and returns "" fail-closed otherwise. */
 int32_t salus_rt_bytes_mllp_encode(int32_t handle, const char* hl7_payload);
 int32_t salus_rt_bytes_mllp_validate(int32_t handle);
 const char* salus_rt_bytes_mllp_decode(int32_t handle);
 
-/* DICOM UL PDU framing: u8 type, u8 reserved(0), u32_be length, payload[length]. */
+/* DICOM UL PDU framing: u8 type, u8 reserved(0), u32_be length, payload[length].
+ * salus_rt_bytes_dicom_pdu_payload_str validates UTF-8 without embedded NUL and returns "" fail-closed otherwise. */
 int32_t salus_rt_bytes_dicom_pdu_encode(int32_t handle, int32_t pdu_type, const char* payload);
 int32_t salus_rt_bytes_dicom_pdu_type(int32_t handle);
 int32_t salus_rt_bytes_dicom_pdu_payload_len(int32_t handle);

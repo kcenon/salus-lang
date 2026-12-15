@@ -14,7 +14,7 @@
     python3 -B tools/quality.py --run-verify                       # verify.py --full --json을 지금 돌린다(오래 걸린다)
     python3 -B tools/quality.py --compare 이전.json                # 이전 결과와 비교(오른 것, 내린 것)
 
-종료 코드: 0 수집 완료("측정 없음"·"낡음"이 있어도 0), 2 도구·입력 문제(문서 표나 결과 JSON의 형식 오류, git 없음 등).
+종료 코드: 0 수집 완료, 1 --gate에서 실행한 검사 또는 지정한 전체 회귀 실패, 2 도구·입력 문제.
 tools/verify.py의 단계가 아닌 별도 명령이다. 결과에는 저장소 기준 상대 경로만 남기고 절대 경로·사용자 이름은 넣지 않는다.
 """
 import argparse
@@ -27,6 +27,7 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -277,9 +278,12 @@ def claims_metric(rows, today, head, dirty):
 
 def read_json(path, rel):
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise QualityError(f"{rel}: JSON으로 읽을 수 없다: {exc}") from None
+    if not isinstance(data, dict):
+        raise QualityError(f"{rel}: JSON 객체가 아니다")
+    return data
 
 
 def require(data, keys, rel):
@@ -451,7 +455,18 @@ def mutation_metrics(root, git, head, mutate):
 
 # ---------------------------------------------------------------- verify 결과
 
-def verify_metrics(report, rel, git, head, expected_stages):
+def verification_plan():
+    """전체 명령을 실행하지 않고 독립 모듈에서 단계 순서와 집계 방식을 읽는다."""
+    verify = load_module("salus_verify_for_quality", ROOT / "tools/verify.py")
+    with tempfile.TemporaryDirectory() as tmp:
+        verify.PROTO = Path(tmp)  # full_stages가 임시 빌드 경로를 예약하는 곳
+        stages = [(sid, kind) for sid, kind, _, _ in verify.full_stages(Path("salus"))]
+    if any(kind == "error" for _, kind in stages):
+        raise QualityError("verify.py의 단계 정의를 읽지 못했다")
+    return [case.id for case in verify.CASES], stages
+
+
+def verify_metrics(report, rel, git, head, expected_stages, expected_cases=None, kinds=None):
     """verify.py --full --json의 결과에서 묶음별 실패·오류, 단계별 건너뜀, 실행기 대조, 새니타이저를 읽는다."""
     ids = ("stages", "skips_by_stage", "engine_mismatch_verify", "sanitizer")
     titles = {"stages": "묶음별 실패·오류(verify.py --full)", "skips_by_stage": "단계별 건너뜀(verify.py --full)",
@@ -461,8 +476,22 @@ def verify_metrics(report, rel, git, head, expected_stages):
         return [not_measured(mid, titles[mid], reason) for mid in ids]
     require(report, ("mode", "status", "stages", "git_head"), rel)
     stages = report["stages"]
-    if not isinstance(stages, list) or not all(isinstance(s, dict) and "id" in s and "status" in s for s in stages):
-        raise QualityError(f"{rel}: stages가 id·status를 가진 목록이 아니다")
+    cases = report.get("cases", [])
+    for label, rows in (("stages", stages), ("cases", cases)):
+        if not isinstance(rows, list) or not all(
+                isinstance(s, dict) and all(isinstance(s.get(k), str) and s[k] for k in ("id", "status"))
+                for s in rows):
+            raise QualityError(f"{rel}: {label}가 id·status를 가진 목록이 아니다")
+    if not all(isinstance(report[k], str) for k in ("mode", "status")) or not isinstance(
+            report["git_head"], (str, type(None))):
+        raise QualityError(f"{rel}: mode·status·git_head 형식이 틀렸다")
+    for stage in stages:
+        if (any(type(stage[k]) is not int or stage[k] < 0 for k in ("tests", "skipped") if k in stage)
+                or any(not isinstance(stage[k], str) for k in ("detail", "reason") if k in stage)):
+            raise QualityError(f"{rel}: {stage['id']} 단계의 시험 수 또는 설명 형식이 틀렸다")
+    for name in ("unavailable_stages", "skipped_stages"):
+        if not isinstance(report.get(name, []), list):
+            raise QualityError(f"{rel}: {name} 목록 형식이 틀렸다")
     source = {"kind": "file" if rel != "--run-verify" else "command", "path": rel, "commit": report["git_head"],
               "date": report.get("date")}
     state, detail = source_state(report["git_head"], head, git)
@@ -481,7 +510,21 @@ def verify_metrics(report, rel, git, head, expected_stages):
     # 빈 목록(0개)으로 내면 "모두 도달했다"로 읽히므로 None(측정 없음)으로 둔다.
     not_reached = None if expected_stages is None else [
         sid for sid in expected_stages if sid not in seen and sid != "build"]
+    # unittest의 tests에는 건너뜀이 들어간다. Node와 Cargo의 tests는 통과 건수다.
+    invalid_counts = []
+    for stage in stages:
+        kind = (kinds or {}).get(stage["id"])
+        if stage["status"] == "passed" and kind in ("unittest", "cargo", "node"):
+            tests = stage.get("tests", 0)
+            if not tests or (kind == "unittest" and stage.get("skipped", 0) >= tests):
+                invalid_counts.append(stage["id"])
     stage_value = {"status": report["status"], "counts": counts, "first_non_passed": first,
+                   "invalid_counts": invalid_counts,
+                   "reported_omissions": bool(report.get("unavailable_stages") or report.get("skipped_stages")),
+                   "first_failed_case": next((c["id"] for c in cases if c["status"] != "passed"), None),
+                   "case_count": len(cases),
+                   "cases_match": None if expected_cases is None else [c["id"] for c in cases] == expected_cases,
+                   "plan_matches": None if expected_stages is None else seen == ["build", *expected_stages],
                    "stages": [{key: s[key] for key in ("id", "status", "tests", "skipped", "reason") if key in s}
                               for s in stages],
                    "not_reached": not_reached, "unavailable": unavailable,
@@ -615,6 +658,8 @@ def doc_examples_metric(head, today, dirty, current):
     if done is None or not done.stdout.strip().startswith("{"):
         return not_measured("doc_examples", title, f"doccheck가 JSON을 내지 않았다: {error or done.stderr[-300:]}")
     data = parse_command_json(done.stdout, "doccheck --json")
+    if done.returncode not in (0, 1):
+        raise QualityError(f"doccheck --json 종료 코드 {done.returncode}")
     compiler = data.get("compiler")
     if not isinstance(compiler, dict) or not isinstance(compiler.get("statuses"), dict):
         raise QualityError("doccheck --json에 compiler.statuses가 없다")
@@ -628,7 +673,13 @@ def doc_examples_metric(head, today, dirty, current):
         group = populations[doc_population(item["path"])]
         group["total"] += 1
         group["statuses"][item["status"]] = group["statuses"].get(item["status"], 0) + 1
-    value = {"total": compiler.get("total"), "accepted": statuses.get("accepted"),
+    # 설계 초안의 시제품 미지원 항목은 별도로 센다. 문서 자체의 오류(태그·앵커 등)는 따로 남긴다.
+    issues = data.get("errors")
+    if (not isinstance(issues, list) or bool(issues) != (done.returncode == 1)
+            or not all(isinstance(i, dict) and isinstance(i.get("code"), str) for i in issues)):
+        raise QualityError("doccheck --json의 오류 목록 형식이나 종료 코드가 잘못됐다")
+    other_errors = sum(issue["code"] not in ("compiler-blocked", "compiler-diagnostic-mismatch") for issue in issues)
+    value = {"total": compiler.get("total"), "accepted": statuses.get("accepted"), "other_errors": other_errors,
              "expected_errors": statuses.get("expected-errors"), "blocked": statuses.get("blocked"),
              "diagnostic_mismatch": statuses.get("diagnostic-mismatch"), "deferred": statuses.get("deferred"), "statuses": statuses, "populations": populations,
              "expectations": compiler.get("expectations"),
@@ -655,7 +706,7 @@ def acceptance_metric(head, today, dirty, current):
                        for r in report["clauses"] for c in r["clauses"] if c["status"] == "no_evidence"]
         clauses = [c for r in report["clauses"] for c in r["clauses"]]
         missing = report["controls_without_scenarios"]
-        value = {"status": report["status"], "counts": report["counts"],
+        value = {"status": report["status"], "counts": report["counts"], "exit_code": done.returncode,
                  "controls_with_scenarios": sorted(report["ids"]),
                  "controls_without_scenarios": None if missing is None else len(missing),
                  "controls_without_scenarios_ids": missing,
@@ -663,6 +714,10 @@ def acceptance_metric(head, today, dirty, current):
                  "clauses_no_evidence": len(no_evidence), "no_evidence": no_evidence}
     except (KeyError, TypeError) as exc:
         raise QualityError(f"tools/acceptance.py의 보고서 형식이 다르다: {exc!r}") from None
+    counts = value["counts"]
+    if not isinstance(counts, dict) or any(type(counts.get(k)) is not int or counts[k] < 0
+                                          for k in ("executed", "passed", "failed", "undefined", "error", "not_run")):
+        raise QualityError("tools/acceptance.py의 시험 수 형식이 틀렸다")
     state, extra = ("measured", {}) if current[0] else ("stale", {"reason": current[1] or "빌드 최신 여부를 알 수 없다"})
     return metric("acceptance", title, state, value,
                   {"kind": "command", "command": command, "commit": head, "date": today.isoformat(),
@@ -673,7 +728,10 @@ def run_verify():
     done, error = run_command([sys.executable, "-IB", "tools/verify.py", "--full", "--json"], timeout=VERIFY_TIMEOUT)
     if done is None or not done.stdout.strip().startswith("{"):
         raise QualityError(f"verify.py --full --json이 JSON을 내지 않았다: {error or done.stderr[-500:]}")
-    return parse_command_json(done.stdout, "verify.py --full --json")
+    report = parse_command_json(done.stdout, "verify.py --full --json")
+    if done.returncode and report.get("status") == "passed":
+        raise QualityError(f"verify.py 종료 코드 {done.returncode}와 passed 결과가 다르다")
+    return report
 
 
 # ---------------------------------------------------------------- 모으기, 비교, 출력
@@ -698,7 +756,13 @@ def collect(args, git=None, today=None):
         path = Path(args.verify_json)
         rel = path.name if path.is_absolute() or ".." in path.parts else path.as_posix()
         report = read_json(path, rel)
-    metrics.extend(verify_metrics(report, rel, git, head, expected_stages))
+    expected_cases = kinds = None
+    if report is not None and (args.gate or args.save_baseline):
+        expected_cases, plan = verification_plan()
+        kinds = dict(plan)
+        if args.no_commands and args.gate and not args.save_baseline:
+            expected_stages = [sid for sid, _ in plan]
+    metrics.extend(verify_metrics(report, rel, git, head, expected_stages, expected_cases, kinds))
     coverage, reports = coverage_metrics(ROOT, git, head)
     metrics.append(skip_reason_metric(reports, git, head))
     metrics.append(engine_mismatch_from_coverage(reports, git, head))
@@ -924,7 +988,7 @@ def baseline_problems(result):
         # not_reached는 verify.py의 단계 정의(full_stages)와 대조해 잘라 낸 단계 목록을 잡는다.
         not_reached = value.get("not_reached")
         if (value["status"] not in ("passed", "incomplete") or counts.get("failed") or counts.get("error")
-                or value.get("first_non_passed")):
+                or value.get("first_non_passed") or value.get("first_failed_case")):
             problems.append(f"verify 결과가 통과가 아니다(첫 실패 {value['first_non_passed']}). 환경 제한으로 실패한 "
                             "verify 실행은 기준선 측정으로 세지 않는다. 처리계 결함으로 실패했다면 --json으로 따로 남기고 "
                             "사유를 적는다. 도구가 없어 돌 수 없는 단계는 verify.py --allow-missing-tool 도구=사유로 뺀다")
@@ -933,6 +997,12 @@ def baseline_problems(result):
                             "(--no-commands로 실행했거나 단계 정의를 읽는 데 실패했다. 앞의 경우 기준선을 저장하지 않는다)")
         elif not_reached:
             problems.append("verify 결과에 verify.py의 단계 정의에 있는 단계가 빠져 있다: " + ", ".join(not_reached))
+        elif value.get("plan_matches") is False:
+            problems.append("verify 결과의 빌드 및 시험 단계 순서가 단계 정의와 다르다")
+        elif value.get("cases_match") is False:
+            problems.append("verify 결과의 검수 사례 목록이 정의와 다르다")
+        elif value.get("invalid_counts") or (value.get("reported_omissions") and not unavailable):
+            problems.append("verify 결과의 실행 건수 또는 빠진 단계 요약이 통과 상태와 맞지 않는다")
         elif [u for u in unavailable if not (u.get("reason") or "").strip()]:
             problems.append("빠진 단계 가운데 사유가 기록되지 않은 것이 있다: "
                             + ", ".join(u["id"] for u in unavailable if not (u.get("reason") or "").strip()))
@@ -941,8 +1011,62 @@ def baseline_problems(result):
     return problems
 
 
+def gate_problems(result, *, commands, verify_requested):
+    """이번에 시킨 검사만 판정한다. 과거 측정치에 임계값을 적용하지 않는다."""
+    problems = []
+    metrics = {m["id"]: m for m in result["metrics"]}
+
+    def current(mid):
+        metric = metrics[mid]
+        if metric["state"] != "measured":
+            problems.append(f"{mid}: {metric['state']}")
+            return None
+        return metric["value"]
+
+    if commands:
+        registry = current("unregistered_suites")
+        if registry is not None:
+            for key in ("unregistered_files", "staged_and_excluded", "stale_entries", "blank_reasons"):
+                if registry[key]:
+                    problems.append(f"{key}: " + ", ".join(registry[key]))
+        docs = current("doc_examples")
+        if docs is not None:
+            guide = docs["populations"]["guide"]
+            if (docs["other_errors"] or not guide["total"]
+                    or set(guide["statuses"]) - {"accepted", "expected-errors"}):
+                problems.append("doc_examples: 문서 검사 또는 안내서 예제 실패")
+        acceptance = current("acceptance")
+        if acceptance is not None:
+            counts = acceptance["counts"]
+            if (acceptance["status"] != "passed" or acceptance["exit_code"] != 0
+                    or not counts["executed"] or counts["executed"] != counts["passed"]
+                    or counts["failed"] or counts["undefined"] or counts["error"]):
+                problems.append(f"acceptance: {acceptance['status']}, {counts}")
+
+    if verify_requested:
+        stages = current("stages")
+        if stages is not None:
+            if (stages["status"] != "passed" or stages["first_non_passed"] or stages["unavailable"]
+                    or stages["reported_omissions"] or stages["invalid_counts"]
+                    or stages["first_failed_case"] or not stages["cases_match"] or not stages["plan_matches"]):
+                failure = (stages["first_non_passed"] or stages["first_failed_case"]
+                           or ", ".join(stages["invalid_counts"]) or "단계·사례 목록 확인 필요")
+                problems.append(f"verify: {stages['status']}, {failure}")
+            sanitizer = metrics["sanitizer"]["value"]
+            if sanitizer and any(sanitizer["findings"].values()):
+                problems.append("sanitizer: 지적 있음")
+    return problems
+
+
+def check_output_paths(inputs, outputs):
+    for i, path in enumerate(outputs):
+        for other in inputs + outputs[:i]:
+            if path.resolve() == other.resolve() or (path.exists() and other.exists() and path.samefile(other)):
+                raise QualityError(f"입출력 파일 경로가 겹친다: {path}")
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="처리계 품질 지표를 모은다. 종료 코드: 0 수집 완료, 2 도구·입력 문제.")
+    ap = argparse.ArgumentParser(description="처리계 품질 지표를 모은다. 종료 코드: 0 완료, 1 검사 실패, 2 도구·입력 문제.")
     ap.add_argument("--json", metavar="경로", help="JSON 결과를 쓴다. -면 표준 출력에 JSON만 쓴다")
     ap.add_argument("--markdown", metavar="경로", help="Markdown 표를 파일로도 쓴다")
     group = ap.add_mutually_exclusive_group()
@@ -953,7 +1077,7 @@ def main(argv=None):
                     help="doccheck, 수용 시나리오, 시험 파일 등록 검사를 실행하지 않는다(그 지표는 측정 없음)")
     ap.add_argument("--date", type=date.fromisoformat, help="측정일(기본 오늘). 이상 나이의 기준이다")
     ap.add_argument("--gate", action="store_true",
-                    help="품질 게이트를 적용한다. 실패(fail/error) 상태 지표가 있으면 종료 코드 1을 반환한다")
+                    help="등록·문서·수용 검사와 명시한 전체 회귀를 판정한다. 실패하면 종료 코드 1을 반환한다")
     ap.add_argument("--format", choices=["text", "json"], default="text",
                     help="출력 형식 선택 (text 또는 json)")
     ap.add_argument("--save-baseline", action="store_true",
@@ -962,47 +1086,51 @@ def main(argv=None):
                          "있을 때만 받는다(아니면 종료 코드 2). "
                          "빠진 단계가 있으면 부분 기준선으로 표 머리와 JSON에 남긴다")
     args = ap.parse_args(argv)
+    outputs = [Path(p) for p in (None if args.json == "-" else args.json, args.markdown) if p]
+    inputs = [Path(p) for p in (args.verify_json, args.compare) if p]
     try:
+        check_output_paths(inputs, outputs)
         result = collect(args, today=args.date)
+        if args.save_baseline:
+            stem = ROOT / BASELINE_DIR / f"quality-{short(result['head'])}"
+            targets = [stem.with_suffix(".json"), stem.with_suffix(".md")]
+            check_output_paths(inputs + outputs, targets)
         comparison = None
         if args.compare:
             comparison = compare(result, read_json(args.compare, Path(args.compare).name))
             result["comparison"] = comparison
-    except QualityError as exc:
+    except (OSError, QualityError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 2
     text = json.dumps(result, ensure_ascii=False, indent=1) + "\n"
     markdown = render(result, comparison)
-    if args.save_baseline:
+    failing = []
+    if args.gate:
+        failing = gate_problems(result, commands=not args.no_commands,
+                                verify_requested=args.run_verify or args.verify_json is not None)
+    if args.save_baseline and not failing:
         problems = baseline_problems(result)
-        stem = ROOT / BASELINE_DIR / f"quality-{short(result['head'])}"
-        targets = [stem.with_suffix(".json"), stem.with_suffix(".md")]
         problems += [f"{target.relative_to(ROOT).as_posix()}가 이미 있다(기준선 기록은 덮어쓰지 않는다)"
                      for target in targets if target.exists()]
         if problems:
             print("오류: 기준선으로 저장하지 않았다: " + "; ".join(problems), file=sys.stderr)
             return 2
-    if args.json == "-" or args.format == "json":
-        sys.stdout.write(text)
-    else:
-        sys.stdout.write(markdown)
-        if args.json:
+    sys.stdout.write(text if args.json == "-" or args.format == "json" else markdown)
+    try:
+        if args.json and args.json != "-":
             Path(args.json).write_text(text, encoding="utf-8")
-    if args.markdown:
-        Path(args.markdown).write_text(markdown, encoding="utf-8")
-    if args.save_baseline:
-        targets[0].write_text(text, encoding="utf-8")
-        targets[1].write_text(markdown, encoding="utf-8")
-        print(f"기준선을 저장했다: {', '.join(t.relative_to(ROOT).as_posix() for t in targets)}", file=sys.stderr)
-    if args.gate:
-        failing = []
-        for m in result.get("metrics", []):
-            st = str(m.get("status", "")).lower()
-            if st in ("fail", "error", "red"):
-                failing.append(f"{m.get('id', '?')}: {st}")
-        if failing:
-            print("QUALITY GATE FAILED: " + ", ".join(failing), file=sys.stderr)
-            return 1
+        if args.markdown:
+            Path(args.markdown).write_text(markdown, encoding="utf-8")
+        if args.save_baseline and not failing:
+            targets[0].write_text(text, encoding="utf-8")
+            targets[1].write_text(markdown, encoding="utf-8")
+            print(f"기준선을 저장했다: {', '.join(t.relative_to(ROOT).as_posix() for t in targets)}", file=sys.stderr)
+    except OSError as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 2
+    if failing:
+        print("QUALITY GATE FAILED: " + ", ".join(failing), file=sys.stderr)
+        return 1
     return 0
 
 

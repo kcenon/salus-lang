@@ -15,6 +15,7 @@
 #include "float_bounds.hpp"
 #include "i32.hpp"
 #include "modules.hpp"
+#include "native_cell.hpp"
 #include "pattern_coverage.hpp"
 #include "project.hpp"
 #include "reload_interface.hpp"
@@ -32,6 +33,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cfenv>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -1544,6 +1546,176 @@ struct OwnershipRow {
 };
 
 constexpr OwnershipRow kOwnership[] = {
+    {"inferred-ref-immutable",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair) { var q = view(p); let r = &mut q.left; r.id = 77; }\n",
+     "5:18: [E_BORROW] a local reference binding must be declared with `let`",
+     "반환한 공유 참조도 var에 묶어 하위 필드를 변경할 수 없다"},
+    {"inferred-ref-branch",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair, b: bool) -> i32 { var q = if b { view(p) } else { view(p) }; q.left.id }\n",
+     "5:34: [E_BORROW] a local reference binding must be declared with `let`",
+     "분기에서 추론한 참조도 let에만 묶는다"},
+    {"pattern-whole-ref",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair) -> i32 { let q = view(p) else { return 0; }; q.left.id }\n",
+     "5:29: [E_BORROW] bind a returned reference with a plain `let` instead of a pattern",
+     "소유 패턴이 참조를 소유 값으로 인수하지 않는다"},
+    {"inferred-ref-array",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair) { let q = [view(p)]; }\n",
+     "5:27: [E_BORROW] an array cannot store a structure reference",
+     "공유 참조를 추론한 배열에 저장할 수 없다"},
+    {"returned-ref-move",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair) { let q = view(p).left; }\n",
+     "5:34: [E_MOVE] cannot move field 'left' out of a borrowed structure",
+     "호출 결과가 빌린 필드를 옮길 수 없다"},
+    {"returned-ref-update",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair) { let q = Pair { ..view(p) }; }\n",
+     "5:35: [E_MOVE] cannot move field 'left' out of a borrowed structure",
+     "구조체 갱신도 반환 참조에서 소유 필드를 꺼낼 수 없다"},
+    {"returned-ref-read",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &mut Pair) -> i32 { let q = view(&p); let n = q.left.id; p.left.id += 1; n }\n",
+     "accepted",
+     "추론한 공유 참조를 마지막으로 읽은 뒤에는 소유자를 바꿀 수 있다"},
+    {"returned-ref-reborrow",
+     "struct Box { id: i32; fn read(&self, n: i32) -> i32 { self.id + n } }\n"
+     "struct Row { q: Box; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.q.id += 1; 0 }\n"
+     "fn f(r: &mut Row) -> i32 { let q = &mut r; view(&q).q.read(step(q)) }\n",
+     "8:65: [E_BORROW] cannot move or change 'q' while a shared structure reference is live",
+     "재대여 경로의 중간 이름으로도 수신자를 변경할 수 없다"},
+    {"named-ref-receiver",
+     "struct Box { id: i32; fn read(&self, n: i32) -> i32 { self.id + n } }\n"
+     "struct Row { q: Box; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.q.id += 1; 0 }\n"
+     "fn f(r: &mut Row) -> i32 { r.q.read(step(r)) }\n",
+     "8:42: [E_BORROW] cannot move or change 'r' while a shared structure reference is live",
+     "이름이 있는 수신자도 뒤 인자를 계산하는 동안 보호한다"},
+    {"named-ref-option",
+     "struct Row { item: Option<i32>; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> Option<i32> { r.item = Some(2); Some(1) }\n"
+     "fn f(r: &mut Row) -> bool { r.item == step(r) }\n",
+     "7:44: [E_BORROW] cannot move or change 'r' while a shared structure reference is live",
+     "이름이 있는 Option의 공유 대여도 오른쪽을 계산하는 동안 유지한다"},
+    {"returned-ref-index-done",
+     "struct Row { a: [Token; 1]; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.a[0] = Token { id: 2 }; 0 }\n"
+     "fn f(r: &mut Row) -> i32 { let id = view(&r).a[0].id; let _ = step(r); id }\n",
+     "accepted",
+     "첨자 계산을 마치고 스칼라를 읽은 뒤까지 대여를 연장하지 않는다"},
+    {"returned-ref-receiver",
+     "struct Box { id: i32; fn read(&self, n: i32) -> i32 { self.id + n } }\n"
+     "struct Row { q: Box; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.q.id += 1; 0 }\n"
+     "fn f(r: &mut Row) -> i32 { view(&r).q.read(step(r)) }\n",
+     "8:49: [E_BORROW] cannot move or change 'r' while a shared structure reference is live",
+     "임시 수신자의 공유 대여는 뒤 인자를 계산할 때도 살아 있다"},
+    {"returned-ref-disjoint",
+     "struct Box { id: i32; fn read(&self, n: i32) -> i32 { self.id + n } }\n"
+     "struct Row { q: Box; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.q.id += 1; 0 }\n"
+     "fn f(r: &mut Row, other: &mut Row) -> i32 { view(&r).q.read(step(other)) }\n",
+     "accepted",
+     "임시 수신자와 무관한 인자는 변경할 수 있다"},
+    {"returned-ref-index",
+     "struct Row { a: [Token; 1]; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.a[0] = Token { id: 2 }; 0 }\n"
+     "fn f(r: &mut Row) -> i32 { view(&r).a[step(r)].id }\n",
+     "7:44: [E_BORROW] cannot move or change 'r' while a shared structure reference is live",
+     "반환 참조로 얻은 배열에서 첨자를 계산하는 동안 소유자를 보호한다"},
+    {"returned-ref-option",
+     "struct Row { item: Option<i32>; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> Option<i32> { r.item = Some(2); Some(1) }\n"
+     "fn f(r: &mut Row) -> bool { view(&r).item == step(r) }\n",
+     "7:51: [E_BORROW] cannot move or change 'r' while a shared structure reference is live",
+     "Option 비교가 끝날 때까지 왼쪽 반환 참조의 대여를 보존한다"},
+    {"returned-ref-handle",
+     "struct Gate { handle: AtomicI32; }\n"
+     "struct Row { slot: Gate; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn f(r: &Row) { view(r).slot.handle.store(7); }\n",
+     "7:30: [E_BORROW] a shared structure parameter cannot expose a mutable shared handle",
+     "중첩 필드도 반환 참조에서 가변 핸들을 노출할 수 없다"},
+    {"returned-ref-inherited-handle",
+     "struct Gate { handle: AtomicI32; }\n"
+     "struct Row { slot: Gate; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn f(r: &Row) { let g = Gate { ..view(r).slot }; }\n",
+     "7:42: [E_BORROW] a shared structure parameter cannot expose a mutable shared handle",
+     "구조체 갱신을 통해서도 공유 핸들을 가져올 수 없다"},
+    {"shared-reborrow-blocks-parent-write",
+     "fn f(p: &mut Pair) { let q = &mut p; let r = &q.left; q.left.id = r.id; }\n",
+     "4:62: [E_BORROW] cannot move or change 'q.left.id' while it is borrowed",
+     "공유로 다시 빌린 필드를 중간 가변 참조로 바꿀 수 없다"},
+    {"shared-reborrow-allows-parent-read",
+     "fn f(p: &mut Pair) -> i32 { let q = &mut p; let r = &q.left; q.left.id + r.id }\n",
+     "accepted", "같은 필드를 두 공유 경로에서 함께 읽을 수 있다"},
+    {"exclusive-reborrow-blocks-parent-read",
+     "fn f(p: &mut Pair) -> i32 { let q = &mut p; let r = &mut q.left; q.left.id + r.id }\n",
+     "4:73: [E_BORROW] cannot access 'q.left.id' while it is mutably borrowed",
+     "가변으로 다시 빌린 동안은 중간 참조로 같은 필드를 읽을 수도 없다"},
+    {"exclusive-reborrow-disjoint-field",
+     "fn f(p: &mut Pair) { let q = &mut p; let r = &mut q.left; q.right.id = r.id; }\n",
+     "accepted", "다시 빌린 필드와 겹치지 않는 필드는 바꿀 수 있다"},
+    {"shared-reborrow-retains-original-exclusivity",
+     "fn f(p: &mut Pair) -> i32 { let q = &mut p; let r = &q.left; p.left.id + r.id }\n",
+     "4:69: [E_BORROW] cannot access 'p.left.id' while it is mutably borrowed",
+     "중간 참조의 마지막 사용 뒤에도 파생된 대여가 끝날 때까지 원래 가변 대여를 지킨다"},
+    {"deep-reborrow-projects-each-parent",
+     "struct Root { pair: Pair; }\n"
+     "fn f(p: &mut Root) { let q = &mut p; let mid = &mut q.pair; let r = &mid.left; q.pair.right.id = r.id; }\n",
+     "accepted", "다시 빌릴 때마다 모든 중간 참조의 경로를 연장해 같은 부모의 다른 필드까지 막지 않는다"},
+    {"deep-reborrow-parent-still-live",
+     "struct Root { pair: Pair; }\n"
+     "fn f(p: &mut Root) { let q = &mut p; let mid = &mut q.pair; let r = &mid.left; q.pair.right.id = r.id; let last = mid.right.id; }\n",
+     "5:93: [E_BORROW] cannot access 'q.pair.right.id' while it is mutably borrowed",
+     "대입 뒤에도 중간 참조를 쓰면 그 참조가 빌린 필드 전체가 아직 보호된다"},
+    {"shared-reborrow-ended-before-write",
+     "fn f(p: &mut Pair) { let q = &mut p; let r = &q.left; let n = r.id; q.left.id = n + 3; }\n",
+     "accepted", "공유 참조를 마지막으로 쓴 뒤에는 같은 필드를 다시 바꿀 수 있다"},
+    {"shared-argument-alongside-shared-loan",
+     "fn read(t: &Token) -> i32 { t.id }\n"
+     "fn f(p: &mut Pair) -> i32 { let a = &p.left; read(&p.left) + a.id }\n",
+     "accepted", "공유로 빌린 필드를 다른 함수에도 공유 참조로 넘길 수 있다"},
+    {"move-closure-mutates-own-capture",
+     "fn step(p: &mut Token) -> i32 { p.id += 1; p.id }\n"
+     "fn f() { var y = Token { id: 0 }; var bump = move || { step(&mut y) }; io::println(bump()); io::println(bump()); }\n",
+     "accepted", "가변 클로저가 소유한 캡처를 여러 번 가변 인자로 넘길 수 있다"},
+    {"second-reborrow-requires-exclusive-access",
+     "fn f(p: &mut Pair) { let q = &mut p; let r = &q.left; let s = &mut q.left; s.id = r.id; }\n",
+     "4:63: [E_BORROW] cannot borrow 'q.left' while it is already borrowed",
+     "공유로 다시 빌린 참조가 살아 있는 동안 같은 필드를 가변으로 다시 빌릴 수 없다"},
+    {"array-write-explicit-mutable-argument",
+     "struct Row { a: [i32; 2]; }\nfn change(r: &mut Row) -> i32 { r.a[1] = 77; 0 }\n"
+     "fn f() { var p = Row { a: [0; 2] }; p.a[0] = change(&mut p); }\n",
+     "6:53: [E_BORROW] cannot change 'p' while evaluating an index into its owned value",
+     "첨자 대입의 오른쪽에서 대상 배열의 소유자를 가변 인자로 빌릴 수 없다"},
+    {"array-write-forwarded-mutable-argument",
+     "struct Row { a: [i32; 2]; }\nfn change(r: &mut Row) -> i32 { r.a[1] = 77; 0 }\n"
+     "fn f(p: &mut Row) { p.a[0] = change(p); }\n",
+     "6:37: [E_BORROW] cannot change 'p' while evaluating an index into its owned value",
+     "가변 참조를 그대로 넘겨도 같은 첨자 대입 충돌을 잡는다"},
+    {"array-write-other-mutable-argument",
+     "struct Row { a: [i32; 2]; }\nfn change(r: &mut Row) -> i32 { r.a[1] = 77; 0 }\n"
+     "fn f(p: &mut Row, other: &mut Row) { p.a[0] = change(other); }\n",
+     "accepted", "첨자 대입과 독립된 가변 매개변수는 그대로 넘길 수 있다"},
+    {"mutable-borrow-of-capture-requires-fnmut",
+     "struct Row { a: [i32; 2]; }\nfn change(r: &mut Row) -> i32 { r.a[1] = 77; 0 }\n"
+     "fn f() { var p = Row { a: [0; 2] }; let bump = move || { change(&mut p) }; }\n",
+     "6:37: [E_TYPE] a FnMut closure must be bound with var",
+     "캡처한 구조체를 가변으로 빌려주는 클로저는 FnMut으로 분류한다"},
     {"move-before-live-join", "fn inspect(flag: bool, g: Token) {\n"
      "    if flag { let moved = g; }\n    let again = g;\n}\n",
      "6:17: [E_MOVE] use of moved value 'g'", "살아 있는 두 경로 중 하나에서 소비하면 합류 뒤 재사용할 수 없다"},
@@ -2430,6 +2602,51 @@ void test_mir_projections() {
     }
 }
 
+void test_array_write() {
+    using namespace salus::native;
+    Table table("array_write", "compiler/prototype/native_arrays.cpp");
+    auto* a = salus_array_new(1, static_cast<int>(ArrayElement::SharedText));
+    auto* cell = static_cast<Cell*>(salus_array_at(a, 0));
+    cell->text = make_text("x");
+    const auto before = capture_bytes(a);
+    auto* updated = salus_array_for_write(a, 1, 1);
+    table.check("unique", "같은 슬롯의 단독 소유 배열을 재사용한다", "true", yes(updated == a));
+    salus_array_release(a);
+    cell = static_cast<Cell*>(salus_array_at(updated, 0));
+    salus_text_release(cell->text);
+    cell->text = make_text("abcd");
+    table.check("capture", "텍스트 교체 후 캡처 크기를 다시 계산한다", "true",
+                yes(capture_bytes(updated) == before + 3));
+    auto* other = salus_array_for_write(updated, 1, 0);
+    table.check("other-slot", "목적지가 다르면 원본을 보존한다", "true", yes(other != updated));
+    salus_array_release(other);
+    salus_array_retain(updated);
+    auto* detached = salus_array_for_write(updated, 1, 1);
+    table.check("shared", "공유 중인 배열은 복제한다", "true", yes(detached != updated));
+    salus_array_release(detached);
+    salus_array_release(updated);
+    auto* expanded = salus_array_for_write(updated, 3, 1);
+    table.check("repeat", "반복 배열은 원소별 저장소로 펼친다", "true",
+                yes(salus_array_at(expanded, 0) != salus_array_at(expanded, 2)));
+    salus_array_release(expanded);
+    salus_array_release(updated);
+}
+
+void test_decimal_f32() {
+    Table table("decimal_f32", "compiler/prototype/scalar_io.cpp");
+    const int saved = std::fegetround();
+    const bool changed = saved >= 0 && std::fesetround(FE_DOWNWARD) == 0;
+    const auto overflow = salus::parse_decimal_scalar("1e50", 5);
+    const auto midpoint = salus::parse_decimal_scalar("0.9999999701976776123046875", 5);
+    const auto tiny = salus::parse_decimal_scalar("8e-46", 5);
+    const bool preserved = changed && std::fegetround() == FE_DOWNWARD;
+    if (changed) std::fesetround(saved);
+    table.check("overflow", "아래로 반올림해도 오버플로를 거부한다", "true", yes(!overflow));
+    table.check("midpoint", "정확히 중간인 수를 짝수 가수로 반올림한다", "true", yes(midpoint == 0x3f800000));
+    table.check("subnormal", "최소 비정규 수를 보존한다", "true", yes(tiny == 1));
+    table.check("restore", "호출자의 반올림 방향을 복원한다", "true", yes(preserved));
+}
+
 void test_derive_clone() {
     Table table("derive_clone", "P1a derive(Clone) 최소 확장과 격리");
     const std::string valid_source =
@@ -2503,6 +2720,8 @@ int main() {
     test_mir_guards();
     test_mir_input();
     test_mir_projections();
+    test_array_write();
+    test_decimal_f32();
     test_derive_clone();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;

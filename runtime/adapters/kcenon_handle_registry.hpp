@@ -69,15 +69,6 @@ struct GenSlotTable {
         slots[idx] = SlotT{};
         return true;
     }
-
-    bool erase_locked(int32_t handle) noexcept {
-        std::size_t idx = 0;
-        uint32_t gen = 0;
-        if (!decode(handle, idx, gen)) return false;
-        if (!slots[idx] || gens[idx] != gen) return false;
-        slots[idx] = SlotT{};
-        return true;
-    }
 };
 
 } // namespace salus::kcenon_rt

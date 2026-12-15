@@ -16,12 +16,26 @@ export fn level_info() -> i32 { 0 }
 export fn level_warn() -> i32 { 1 }
 export fn level_error() -> i32 { 2 }
 
+fn log_has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 export fn open(path: str) -> i32 {
+    if log_has_nul(path) { return -7; }
     #[safety("salus_rt_log_open enforces channel separation from active audit sinks")]
     unsafe { salus_rt_log_open(path) }
 }
 
 export fn write(handle: i32, level: i32, component: str, message: str) -> i32 {
+    if log_has_nul(component) || log_has_nul(message) { return -7; }
     #[safety("salus_rt_log_write redacts PHI/token patterns before writing JSONL operational log")]
     unsafe { salus_rt_log_write(handle, level, component, message) }
 }
@@ -37,26 +51,82 @@ export fn close(handle: i32) -> i32 {
 }
 
 export fn counter_inc(name: str, delta: i64) -> i32 {
-    #[safety("salus_rt_metric_counter_inc updates bounded counter table")]
+    if log_has_nul(name) { return -7; }
+    #[safety("salus_rt_metric_counter_inc updates bounded counter table (max 128 entries, name < 128 bytes)")]
     unsafe { salus_rt_metric_counter_inc(name, delta) }
 }
 
+/// Checked counter lookup returning `None` if `name` contains an embedded NUL byte.
+export fn try_counter_get(name: str) -> i64? {
+    if log_has_nul(name) { return None; }
+    return Some(counter_get(name));
+}
+
+/// Legacy counter lookup (prefer `try_counter_get` to distinguish invalid NUL names from negative counters).
 export fn counter_get(name: str) -> i64 {
+    if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_counter_get reads named counter value")]
     unsafe { salus_rt_metric_counter_get(name) }
 }
 
 export fn hist_observe_ms(name: str, value_ms: i64) -> i32 {
+    if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_hist_observe_ms validates non-negative latency sample")]
     unsafe { salus_rt_metric_hist_observe_ms(name, value_ms) }
 }
 
 export fn hist_count(name: str) -> i64 {
+    if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_hist_count reads sample count for named histogram")]
     unsafe { salus_rt_metric_hist_count(name) }
 }
 
 export fn hist_max_ms(name: str) -> i64 {
+    if log_has_nul(name) { return -7; }
     #[safety("salus_rt_metric_hist_max_ms reads max latency for named histogram")]
     unsafe { salus_rt_metric_hist_max_ms(name) }
+}
+
+fn has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+export struct LogError {
+    export code: i32;
+    export op: str;
+}
+
+/// RAII-managed operational log handle that automatically closes on drop.
+export struct OpLog {
+    handle: i32;
+
+    ~OpLog() {
+        if self.handle > 0 {
+            let _ = close(self.handle);
+        }
+    }
+
+    export fn raw_handle(&self) -> i32 { self.handle }
+
+    export fn write(&mut self, level: i32, component: str, message: str) -> Result<i32, LogError> {
+        if has_nul(component) || has_nul(message) {
+            return Err(LogError { code: -7, op: "write_nul" });
+        }
+        let rc = write(self.handle, level, component, message);
+        if rc != 0 { return Err(LogError { code: rc, op: "write" }); }
+        return Ok(0);
+    }
+}
+
+export fn open_raii(path: str) -> Result<OpLog, LogError> {
+    if has_nul(path) { return Err(LogError { code: -7, op: "open_nul" }); }
+    let h = open(path);
+    if h <= 0 { return Err(LogError { code: h, op: "open" }); }
+    return Ok(OpLog { handle: h });
 }

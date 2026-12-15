@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Executable Tool Qualification Kit runner on a sample Class B medical product (#71, #27)."""
+"""Exercise a selected Salus toolchain on a synthetic Class B fixture (#71, #27)."""
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,119 +20,176 @@ sys.path.insert(0, str(HERE))
 
 import salus_evidence  # noqa: E402
 import salus_regulatory  # noqa: E402
-import salus_sbom_provenance as sp  # noqa: E402
 
+DEFAULT_COMPILER = Path(os.environ.get("SALUS_BIN", ROOT / "compiler/prototype/build/salus"))
 SAMPLE_CLASS_B_SOURCE = """#![safety_class(B)]
 module sample_infusion_guard;
 
 #[req("REQ-INF-01")]
-#[risk_control("RC-DOSE-LIMIT")]
+#[risk_control("RC-DOSE-LIMIT", hazard = "H-SAMPLE-01")]
 fn check_rate(rate_ml_h: i32) -> bool {
-    return rate_ml_h > 0 && rate_ml_h <= 500;
+    if rate_ml_h <= 0 { false } else { rate_ml_h <= 500 }
 }
 
+#[test]
 #[verifies("REQ-INF-01", "RC-DOSE-LIMIT")]
-fn test_check_rate() -> bool {
-    return check_rate(125) && !check_rate(1000);
+fn test_check_rate() {
+    assert(!check_rate(0));
+    assert(check_rate(1));
+    assert(check_rate(500));
+    assert(!check_rate(501));
+}
+
+fn main() {
+    test_check_rate();
+    io::println("sample passed");
 }
 """
+EXPECTED_IDS = {"REQ-INF-01", "RC-DOSE-LIMIT"}
 
 
 def _git_head() -> str:
     try:
-        out = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-        return out
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True,
+                                       stderr=subprocess.DEVNULL, timeout=10).strip()
     except (OSError, subprocess.SubprocessError):
         return "unknown"
 
 
-def _compiler_sha256() -> str:
-    salus_bin = ROOT / "compiler" / "prototype" / "build" / "salus"
-    if salus_bin.is_file():
-        return hashlib.sha256(salus_bin.read_bytes()).hexdigest()
-    return "unbuilt"
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run_qualification_kit() -> dict:
-    with tempfile.TemporaryDirectory(prefix="salus-qual-kit-") as tmp:
-        tmp_dir = Path(tmp)
-        src_path = tmp_dir / "sample_infusion_guard.sal"
-        src_path.write_text(SAMPLE_CLASS_B_SOURCE, encoding="utf-8")
+def _require(ok: bool, reason: str) -> None:
+    if not ok:
+        raise ValueError(reason)
 
-        profile_errors = salus_regulatory.check_safety_profiles([src_path])
-        unsafe_inv, unsafe_violations = salus_regulatory.audit_unsafe_inventory([src_path])
-        mir_hits = {
-            "check_rate": {"branches_total": 2, "branches_covered": 2},
-            "test_check_rate": {"branches_total": 1, "branches_covered": 1},
-        }
-        trace_matrix = salus_regulatory.build_coverage_traceability_matrix([src_path], mir_hits)
 
-        artifact = tmp_dir / "sample_infusion_guard.bin"
-        artifact.write_bytes(b"SALUS_CLASS_B_SAMPLE_RELEASE_BINARY")
-        commit = _git_head()
-        prov = sp.generate_provenance(artifact, commit, "salus-v1-qual", 1796860800, profile="release")
-        sbom = sp.generate_sbom(
-            "sample-infusion-guard",
-            "1.0.0",
-            [
-                sp.SoupComponent("rustls", "0.23.2", "Apache-2.0", "supported", "2029-12-31", "a" * 64),
-                sp.SoupComponent("monocypher", "4.0.2", "BSD-2-Clause", "supported", "2029-12-31", "b" * 64),
-            ],
-        )
+def _exercise(compiler: Path, work: Path) -> dict:
+    def run(*args: str, expected: int = 0) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(args, cwd=work, capture_output=True, text=True, timeout=90)
+        detail = result.stderr or result.stdout
+        _require(result.returncode == expected,
+                 f"{Path(args[0]).name} {' '.join(args[1:])} exited {result.returncode}: {detail[:1000]}")
+        return result
 
-        # Verify non-release profile is strictly refused (G4 criterion 6)
-        non_release_refused = False
-        try:
-            salus_evidence.build_evidence_package(
-                tmp_dir / "bad-evidence",
-                "sample-infusion-guard",
-                "B",
-                "debug",
-                prov,
-                sbom,
-                trace_matrix,
-                unsafe_inv,
-                {"formative_usability": "not measured"},
-            )
-        except ValueError as exc:
-            non_release_refused = "E_EVIDENCE_PROFILE" in str(exc)
+    def salus(*args: str, expected: int = 0) -> subprocess.CompletedProcess[str]:
+        return run(str(compiler), *args, expected=expected)
 
-        manifest_path = salus_evidence.build_evidence_package(
-            tmp_dir / "evidence",
-            "sample-infusion-guard",
-            "B",
-            "release",
-            prov,
-            sbom,
-            trace_matrix,
-            unsafe_inv,
-            {"formative_usability": "not measured", "safety_manual": "docs/safety-manual.md"},
-        )
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    runtime = compiler.parent / "libsalus_rt.a"
+    compiler_hash, runtime_hash = _sha256(compiler), _sha256(runtime)
+    source = work / "sample_infusion_guard.sal"
+    source.write_text(SAMPLE_CLASS_B_SOURCE, encoding="utf-8")
+    source_hash = _sha256(source)
+    salus("check", source.name)
+    invalid = work / "missing_req.sal"
+    invalid.write_text("#![safety_class(B)]\nmodule negative;\nexport fn api() {}\nfn main() {}\n", encoding="utf-8")
+    diagnostic = salus("check", invalid.name, expected=1).stderr
+    _require("[E_PROFILE]" in diagnostic and "#[req(" in diagnostic, "Class B negative control failed")
 
-    passed = (
-        not profile_errors
-        and not unsafe_violations
-        and len(trace_matrix) == 2
-        and non_release_refused
-        and manifest["profile"] == "release"
-        and manifest["safety_class"] == "B"
+    profile_errors = salus_regulatory.check_safety_profiles([source])
+    unsafe_inv, unsafe_violations = salus_regulatory.audit_unsafe_inventory([source])
+    _require(not profile_errors and not unsafe_violations, f"sample audit failed: {profile_errors + unsafe_violations}")
+
+    tests = json.loads(salus("test", "--engines=both", "--json", source.name).stdout)
+    case, = tests["cases"]
+    _require(tests["engines"] == "both" and not tests["errors"] and case["status"] == "passed"
+             and case["name"] == "test_check_rate" and set(case["verifies"]) == EXPECTED_IDS,
+             "expected the three-engine boundary test to pass")
+
+    matrix = json.loads(salus("coverage-matrix", "--json", source.name).stdout)
+    guard, = (fn for fn in matrix["functions"] if fn["name"] == "check_rate")
+    links = guard["requirements"] + guard["risk_controls"]
+    _require(guard["mir_decision_points"] == matrix["total_decision_points"] == 1
+             and {row["id"] for row in links if row["verified"] is True} == EXPECTED_IDS,
+             "unexpected MIR decisions or requirement links")
+    traced = salus("run", "--engine", "mir", "--trace-mir", source.name)
+    # The sample has a single conditional. Require both edges at that source location.
+    line, = (i for i, text in enumerate(SAMPLE_CLASS_B_SOURCE.splitlines(), 1) if text.startswith("    if "))
+    hits = re.findall(r"^hit mir\.branch\.(true|false) (\d+:\d+)$", traced.stderr, re.MULTILINE)
+    _require(set(hits) == {("true", f"{line}:5"), ("false", f"{line}:5")}, "missing MIR branch outcome")
+    trace = salus_regulatory.build_coverage_traceability_matrix(
+        [source], {"check_rate": {"covered": len({site for _, site in hits}), "total": guard["mir_decision_points"]}}
     )
+    _require(len(trace) == 2 and {row["id"] for row in trace if row["complete"]} == EXPECTED_IDS,
+             "incomplete requirement traceability")
+
+    artifact = work / "sample_infusion_guard.bin"
+    salus("build", "--release", "-o", artifact.name, source.name)
+    artifact_hash = _sha256(artifact)
+    _require(run(str(artifact)).stdout == traced.stdout == "sample passed\n", "unexpected sample output")
+    prov = json.loads(salus("provenance", "-b", artifact.name, "--json", source.name).stdout)
+    _require(prov["profile"] == "release" and prov["reproducible"] is True and prov["host_release_comparison"] == "match"
+             and prov["source_digest"] == source_hash and prov["binary_digest"] == artifact_hash,
+             "release rebuild or digest mismatch")
+    commit = _git_head()
+    prov.update(artifact=artifact.name, kit_repository_head=commit,
+                compiler_sha256=compiler_hash, runtime_sha256=runtime_hash)
+    sbom = json.loads(salus("sbom", "--json", source.name).stdout)
+    component, = sbom["components"]
+    _require(sbom["bomFormat"] == "CycloneDX" and component["name"] == source.name
+             and component["hashes"] == [{"alg": "SHA-256", "content": source_hash}], "sample SBOM mismatch")
+
+    def evidence(binary: str, output: str, expected: int):
+        return salus("evidence", "--binary", binary, "--safety-class", "B", "-o", output, source.name, expected=expected)
+
+    salus("build", "-o", "debug.bin", source.name)
+    refused = evidence("debug.bin", "rejected", 2)
+    _require("does not match" in refused.stderr and not (work / "rejected/manifest.json").exists(),
+             "non-release binary was not rejected")
+    evidence(artifact.name, "cli", 0)
+    cli_manifest = json.loads((work / "cli/manifest.json").read_text(encoding="utf-8"))
+    _require(cli_manifest["release_only"] is True and cli_manifest["safety_class"] == "B"
+             and cli_manifest["source_digest"] == source_hash and cli_manifest["binary_digest"] == artifact_hash
+             and cli_manifest["mir_decision_points"] == matrix["total_decision_points"], "CLI evidence mismatch")
+    _require((_sha256(compiler), _sha256(runtime), _sha256(source), _sha256(artifact)) ==
+             (compiler_hash, runtime_hash, source_hash, artifact_hash), "toolchain or sample changed during execution")
+
+    package = work / "evidence"
+    manifest_path = salus_evidence.build_evidence_package(
+        package, "sample-infusion-guard", "B", "release", prov, sbom, trace, unsafe_inv,
+        {"formative_usability": "not measured", "safety_manual": "docs/safety-manual.md", "scope": "synthetic sample"},
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    _require(manifest["profile"] == "release" and manifest["safety_class"] == "B"
+             and all((package / path).is_file() for path in manifest["files"]), "incomplete sample package")
+    integrity = json.loads(salus("verify-binary", "--provenance", "evidence/provenance.json", artifact.name).stdout)
+    _require(integrity["status"] == "verified" and integrity["binary_digest"] == artifact_hash,
+             "packaged provenance does not verify the sample")
+    for name, data in (("tests.json", tests), ("coverage-matrix.json", matrix)):
+        (work / name).write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    (work / "mir-trace.log").write_text(traced.stderr, encoding="utf-8")
+    (work / "debug.bin").unlink()
     return {
-        "status": "pass" if passed else "fail",
-        "source_commit": commit,
-        "compiler_sha256": _compiler_sha256(),
-        "safety_manual": "docs/safety-manual.md",
-        "profile_errors": profile_errors,
-        "unsafe_violations": unsafe_violations,
-        "traceability_rows": len(trace_matrix),
-        "non_release_refused": non_release_refused,
-        "evidence_files": manifest["files"],
+        "status": "pass", "scope": "synthetic sample", "kit_repository_head": commit,
+        "compiler_sha256": compiler_hash, "runtime_sha256": runtime_hash, "binary_sha256": artifact_hash,
+        "safety_manual": "docs/safety-manual.md", "profile_errors": profile_errors,
+        "unsafe_violations": unsafe_violations, "traceability_rows": len(trace),
+        "non_release_refused": True, "evidence_files": manifest["files"],
     }
 
 
+def run_qualification_kit(compiler: Path = DEFAULT_COMPILER, output_dir: Path | None = None) -> dict:
+    try:
+        if output_dir is not None and (output_dir.exists() or output_dir.is_symlink()):
+            raise ValueError(f"choose a new output directory: {output_dir}")
+        with tempfile.TemporaryDirectory(prefix="salus-qual-kit-") as tmp:
+            work = Path(tmp)
+            report = _exercise(compiler.resolve(), work)
+            if output_dir is not None:
+                shutil.copytree(work, output_dir)
+                (output_dir / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+            return report
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as exc:
+        return {"status": "fail", "scope": "synthetic sample", "error": str(exc)}
+
+
 def main() -> int:
-    report = run_qualification_kit()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=Path, default=DEFAULT_COMPILER)
+    parser.add_argument("--output", type=Path, help="keep sample, binary, traces and report in a new directory")
+    args = parser.parse_args()
+    report = run_qualification_kit(args.compiler, args.output)
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if report["status"] == "pass" else 1
 

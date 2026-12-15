@@ -65,7 +65,8 @@ jobs:
           ./compiler/prototype/build/salus run --engine ast "$RUNNER_TEMP/smoke/hello.sal"
           ./compiler/prototype/build/salus run --engine mir "$RUNNER_TEMP/smoke/hello.sal"
           ./compiler/prototype/build/salus emit-llvm --target "${{ matrix.target }}" "$RUNNER_TEMP/smoke/hello.sal" \
-            | grep -q 'target triple = "${{ matrix.target }}"'
+            > "$RUNNER_TEMP/smoke/hello.ll"
+          grep -Fq 'target triple = "${{ matrix.target }}"' "$RUNNER_TEMP/smoke/hello.ll"
           ./compiler/prototype/build/salus build --release --target "${{ matrix.target }}" \
             -o "$RUNNER_TEMP/smoke/hello_bin" "$RUNNER_TEMP/smoke/hello.sal"
           "$RUNNER_TEMP/smoke/hello_bin"
@@ -167,9 +168,12 @@ jobs:
           EOF
           (
             cd "$WORK_DIR"
-            PATH="$EXTRACT_DIR/${{ matrix.artifact }}/bin:$PATH" salus run --engine mir cli_smoke.sal | grep -qx "release-stdlib-ok"
+            printf 'release-stdlib-ok\n' > expected.txt
+            PATH="$EXTRACT_DIR/${{ matrix.artifact }}/bin:$PATH" salus run --engine mir cli_smoke.sal > mir.txt
+            cmp expected.txt mir.txt
             PATH="$EXTRACT_DIR/${{ matrix.artifact }}/bin:$PATH" salus build --release -o cli_smoke_bin cli_smoke.sal
-            ./cli_smoke_bin | grep -qx "release-stdlib-ok"
+            ./cli_smoke_bin > native.txt
+            cmp expected.txt native.txt
           )
 
       - name: Upload platform archive artifact
@@ -198,8 +202,12 @@ jobs:
 
       - name: Combine SHA256SUMS
         run: |
+          set -euo pipefail
           cd dist
-          cat salus-*.sha256 | sort > SHA256SUMS
+          LC_ALL=C sort salus-*.tar.gz.sha256 > SHA256SUMS
+          test -s SHA256SUMS
+          sha256sum salus-*.tar.gz | LC_ALL=C sort > "$RUNNER_TEMP/actual-sums"
+          cmp SHA256SUMS "$RUNNER_TEMP/actual-sums"
           cat SHA256SUMS
 
       - name: Create or update GitHub Release

@@ -26,12 +26,13 @@ inline std::optional<std::string> read_file(const std::string& path) {
     return open_binary(in, path) ? read_bytes(in) : std::nullopt;
 }
 
-inline bool write_file_atomic(const std::string& path, std::string_view content) {
+inline bool write_file_atomic(const std::string& path, std::string_view content, bool follow_symlink = true) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::path target(path);
     // Preserve symlink target rather than replacing symlink with a regular file.
     if (fs::is_symlink(target, ec) && !ec) {
+        if (!follow_symlink) return false;
         const fs::path canon = fs::canonical(target, ec);
         if (!ec && !canon.empty()) target = canon;
     }

@@ -15,8 +15,13 @@ enum salus_obs_status {
     SALUS_OBS_ERR_CHANNEL_COLLISION = -3,
     SALUS_OBS_ERR_TAMPERED = -4,
     SALUS_OBS_ERR_FULL = -5,
-    SALUS_OBS_ERR_NOT_FOUND = -6
+    SALUS_OBS_ERR_NOT_FOUND = -6,
+    SALUS_OBS_ERR_NUL = -7
 };
+
+/* Cross-backend observability limits enforced by both standalone C99 and kcenon adapters. */
+#define SALUS_OBS_MAX_PATH_LEN 1024
+#define SALUS_OBS_MAX_HIST_MS 9223372036854LL
 
 /* Log severity levels. */
 enum salus_log_level {
@@ -28,7 +33,8 @@ enum salus_log_level {
 /* Returns active observability backend name ("standalone-obs" or "kcenon::logger+monitoring"). */
 const char* salus_rt_obs_backend_name(void);
 
-/* Tamper-evident hash-chained audit channel (separate from operational logs). */
+/* Tamper-evident hash-chained audit channel (separate from operational logs by path & (st_dev, st_ino)).
+ * actor, action, and resource_id must be non-empty, free of CR/LF/'|', and within 256/256/1024 bytes. */
 int32_t salus_rt_audit_open(const char* path);
 int32_t salus_rt_audit_append(
     int32_t handle,
@@ -42,6 +48,7 @@ int32_t salus_rt_audit_close(int32_t handle);
 /* Structured operational log channel with automatic PHI/token redaction (CL-04, CL-10). */
 int32_t salus_rt_log_open(const char* path);
 int32_t salus_rt_log_write(int32_t handle, int32_t level, const char* component, const char* message);
+/* Returns total redacted sensitive pattern occurrences (PHI:, Bearer, SSN, RRN) for handle. */
 int64_t salus_rt_log_redaction_count(int32_t handle);
 int32_t salus_rt_log_close(int32_t handle);
 

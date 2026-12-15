@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-SALUS = ROOT / "compiler/prototype/build/salus"
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 
 
 class DifferentialParityTests(unittest.TestCase):
@@ -58,7 +58,9 @@ class DifferentialParityTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_ast_vs_mir_vs_llvm_differential_parity(self) -> None:
-        if not SALUS.is_file():
+        if "SALUS_BIN" in os.environ:
+            self.assertTrue(SALUS.is_file() and os.access(SALUS, os.X_OK), f"invalid SALUS_BIN: {SALUS}")
+        elif not SALUS.is_file():
             self.skipTest(f"salus binary not built at {SALUS}")
         rng = random.Random(20261213)
         with tempfile.TemporaryDirectory() as tmp:
@@ -67,6 +69,9 @@ class DifferentialParityTests(unittest.TestCase):
                 b = rng.randint(1, 25)
                 n = rng.randint(1, 15)
                 sel = rng.randint(0, 2)
+                offset = n // 2
+                acc = a + sum(b - x if x < 0 else (3 * x) // b for x in range(-offset, n - offset))
+                expected = (f"{(acc + 1, acc - 1, acc * 2)[sel]}\n", "")
                 src = (
                     f"module diff_p_{idx};\n"
                     "fn step(x: i32, y: i32) -> i32 {\n"
@@ -75,7 +80,7 @@ class DifferentialParityTests(unittest.TestCase):
                     "fn main() {\n"
                     f"    var acc: i32 = {a};\n"
                     f"    for i in 0..{n} {{\n"
-                    f"        acc = acc + step(i, {b});\n"
+                    f"        acc = acc + step(i - {offset}, {b});\n"
                     "    }\n"
                     f"    let out: i32 = match {sel} {{\n"
                     "        0 => acc + 1,\n"
@@ -95,8 +100,8 @@ class DifferentialParityTests(unittest.TestCase):
                     [str(SALUS), "run", "--engine", "mir", str(sal_file)],
                     capture_output=True, text=True, check=True,
                 )
-                self.assertEqual(ast.stdout, mir.stdout)
-                self.assertEqual(ast.stderr, mir.stderr)
+                self.assertEqual((ast.stdout, ast.stderr), expected, f"case {idx} AST")
+                self.assertEqual((mir.stdout, mir.stderr), expected, f"case {idx} MIR")
                 if idx < 4:
                     native_bin = Path(tmp) / f"case_{idx}.bin"
                     subprocess.run(
@@ -104,7 +109,7 @@ class DifferentialParityTests(unittest.TestCase):
                         capture_output=True, text=True, check=True,
                     )
                     nat = subprocess.run([str(native_bin)], capture_output=True, text=True, check=True)
-                    self.assertEqual(mir.stdout, nat.stdout)
+                    self.assertEqual((nat.stdout, nat.stderr), expected, f"case {idx} native")
 
 
 if __name__ == "__main__":

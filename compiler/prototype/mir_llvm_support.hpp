@@ -83,6 +83,7 @@ struct RuntimeUse {
     bool array_at = false;
     bool array_retain = false;
     bool array_release = false;
+    bool array_for_write = false;
     bool owned_new = false;
     bool owned_cell = false;
     bool owned_tag = false;

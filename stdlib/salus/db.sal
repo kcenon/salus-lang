@@ -27,17 +27,32 @@ export fn backend_name() -> str {
     unsafe { salus_rt_db_backend_name() }
 }
 
+fn db_has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 export fn open_wal(path: str) -> i32 {
+    if db_has_nul(path) { return -7; }
     #[safety("sqlite_shim validates path and manages opaque integer DB handle table")]
     unsafe { salus_sqlite_open_wal(path) }
 }
 
 export fn put(handle: i32, key: str, val: str, ts: i64) -> i32 {
+    if db_has_nul(key) || db_has_nul(val) { return -7; }
     #[safety("sqlite_shim uses parameterized sqlite3_bind_text statements")]
     unsafe { salus_sqlite_put(handle, key, val, ts) }
 }
 
 export fn get(handle: i32, key: str) -> str {
+    if db_has_nul(key) { return ""; }
     #[safety("sqlite_shim returns a null-terminated copy owned by the handle slot")]
     unsafe { salus_sqlite_get(handle, key) }
 }
@@ -73,16 +88,19 @@ export fn rollback(handle: i32) -> i32 {
 }
 
 export fn journal_append(handle: i32, idempotency_key: str, payload: str, ts: i64) -> i32 {
+    if db_has_nul(idempotency_key) || db_has_nul(payload) { return -7; }
     #[safety("salus_rt_db_journal_append uses parameterized INSERT OR IGNORE for CL-29 idempotency")]
     unsafe { salus_rt_db_journal_append(handle, idempotency_key, payload, ts) }
 }
 
 export fn journal_mark_done(handle: i32, idempotency_key: str) -> i32 {
+    if db_has_nul(idempotency_key) { return -7; }
     #[safety("salus_rt_db_journal_mark_done transitions journal entry state to DONE")]
     unsafe { salus_rt_db_journal_mark_done(handle, idempotency_key) }
 }
 
 export fn journal_state(handle: i32, idempotency_key: str) -> i32 {
+    if db_has_nul(idempotency_key) { return -7; }
     #[safety("salus_rt_db_journal_state queries parameterized workflow_journal state")]
     unsafe { salus_rt_db_journal_state(handle, idempotency_key) }
 }
@@ -95,4 +113,57 @@ export fn journal_pending_count(handle: i32) -> i32 {
 export fn journal_done_count(handle: i32) -> i32 {
     #[safety("salus_rt_db_journal_done_count counts DONE entries on validated handle")]
     unsafe { salus_rt_db_journal_done_count(handle) }
+}
+
+export struct DbError {
+    export code: i32;
+    export op: str;
+}
+
+/// RAII-managed SQLite WAL database handle that automatically closes on drop.
+export struct DbHandle {
+    handle: i32;
+
+    ~DbHandle() {
+        if self.handle > 0 {
+            let _ = close(self.handle);
+        }
+    }
+
+    export fn raw_handle(&self) -> i32 { self.handle }
+
+    export fn put(&mut self, key: str, val: str, ts: i64) -> Result<i32, DbError> {
+        if db_has_nul(key) || db_has_nul(val) {
+            return Err(DbError { code: -7, op: "put_nul" });
+        }
+        let rc = put(self.handle, key, val, ts);
+        if rc != 0 { return Err(DbError { code: rc, op: "put" }); }
+        return Ok(0);
+    }
+
+    export fn get(&self, key: str) -> str? {
+        if db_has_nul(key) { return None; }
+        let val = get(self.handle, key);
+        if text::byte_len(val) == 0 { return None; }
+        return Some(val);
+    }
+
+    export fn journal_append(&mut self, key: str, payload: str, ts: i64) -> Result<i32, DbError> {
+        let rc = journal_append(self.handle, key, payload, ts);
+        if rc < 0 { return Err(DbError { code: rc, op: "journal_append" }); }
+        return Ok(rc);
+    }
+
+    export fn journal_mark_done(&mut self, key: str) -> Result<i32, DbError> {
+        let rc = journal_mark_done(self.handle, key);
+        if rc != 0 { return Err(DbError { code: rc, op: "journal_mark_done" }); }
+        return Ok(0);
+    }
+}
+
+export fn open_wal_raii(path: str) -> Result<DbHandle, DbError> {
+    if db_has_nul(path) { return Err(DbError { code: -7, op: "open_wal_nul" }); }
+    let h = open_wal(path);
+    if h <= 0 { return Err(DbError { code: h, op: "open_wal" }); }
+    return Ok(DbHandle { handle: h });
 }

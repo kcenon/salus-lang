@@ -8,9 +8,12 @@ const { checkSource, diagnosticOffsets, findProject, localImports } = require(".
 
 const root = path.resolve(__dirname, "../../..");
 const prototype = path.join(root, "compiler/prototype");
-const compiler = path.join(prototype, "build", process.platform === "win32" ? "salus.exe" : "salus");
+const compiler = process.env.SALUS_TEST_COMPILER ||
+  path.join(prototype, "build", process.platform === "win32" ? "salus.exe" : "salus");
 
-before(() => execFileSync("make", ["-C", prototype]));
+before(() => {
+  if (!process.env.SALUS_TEST_COMPILER) execFileSync("make", ["-C", prototype]);
+});
 
 test("reads the unsaved source, checks without running main and accepts a correction", async () => {
   const source = fs.readFileSync(path.join(root, "tests/prototype/cases/unit.sal"), "utf8");

@@ -5,15 +5,22 @@
  *   - tls_http_shim.c
  *   - sqlite_shim.c
  */
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "salus_rt_bytes.h"
 #include "salus_rt_db.h"
 #include "salus_rt_net.h"
 #include "salus_rt_observability.h"
 #include "salus_rt_pacs.h"
 
+#include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 extern int32_t salus_sqlite_open_wal(const char* path);
 extern int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64_t ts);
@@ -41,6 +48,11 @@ static int test_framing(void) {
     CHECK(salus_rt_bytes_dicom_pdu_type(h1) == SALUS_PDU_P_DATA_TF);
     CHECK(salus_rt_bytes_dicom_pdu_payload_len(h1) == 5);
     CHECK(strcmp(salus_rt_bytes_dicom_pdu_payload_str(h1), "hello") == 0);
+    /* N9-L3: invalid UTF-8 bytes in MLLP / DICOM PDU getters must return "" fail-closed. */
+    CHECK(salus_rt_bytes_mllp_encode(h1, "\xB0" "C") > 0);
+    CHECK(strcmp(salus_rt_bytes_mllp_decode(h1), "") == 0);
+    CHECK(salus_rt_bytes_dicom_pdu_encode(h1, SALUS_PDU_P_DATA_TF, "\xB0" "C") > 0);
+    CHECK(strcmp(salus_rt_bytes_dicom_pdu_payload_str(h1), "") == 0);
     CHECK(salus_rt_bytes_free(h1) == SALUS_BYTES_OK);
     /* Stale generational handle must not alias reopened slot. */
     int32_t h2 = salus_rt_bytes_new(256);
@@ -61,6 +73,62 @@ static int test_observability(const char* dir) {
     CHECK(ah > 0);
     CHECK(salus_rt_audit_open(audit_path) == SALUS_OBS_ERR_CHANNEL_COLLISION);
     CHECK(salus_rt_log_open(audit_path) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+    /* N10-M1: audit sink created with 0600 permissions. */
+    {
+        struct stat ast;
+        CHECK(stat(audit_path, &ast) == 0);
+        CHECK((ast.st_mode & 0777) == 0600);
+    }
+    /* N8-L4 & N9-L6: path-alias collision via ./, sub/../, symlink, and hardlink caught by (st_dev, st_ino). */
+    {
+        char dot_alias[512];
+        char sub_dir[512];
+        char dotdot_alias[512];
+        char sym_alias[512];
+        char hard_alias[512];
+        snprintf(dot_alias, sizeof(dot_alias), "%s/./audit.log", dir);
+        snprintf(sub_dir, sizeof(sub_dir), "%s/sub", dir);
+        (void)mkdir(sub_dir, 0700);
+        snprintf(dotdot_alias, sizeof(dotdot_alias), "%s/sub/../audit.log", dir);
+        snprintf(sym_alias, sizeof(sym_alias), "%s/audit_symlink.log", dir);
+        snprintf(hard_alias, sizeof(hard_alias), "%s/audit_hardlink.log", dir);
+        (void)unlink(sym_alias);
+        (void)unlink(hard_alias);
+        CHECK(symlink(audit_path, sym_alias) == 0);
+        CHECK(link(audit_path, hard_alias) == 0);
+        CHECK(salus_rt_log_open(dot_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_log_open(dotdot_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_log_open(sym_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_log_open(hard_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_audit_open(dot_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_audit_open(sym_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+        CHECK(salus_rt_audit_open(hard_alias) == SALUS_OBS_ERR_CHANNEL_COLLISION);
+    }
+    /* N8-L5(a) & N8-L11: empty fields and over-limit fields (257B actor/action, 1025B resource) rejected. */
+    CHECK(salus_rt_audit_append(ah, "", "WRITE", "res", 1000) == SALUS_OBS_ERR_INVALID);
+    CHECK(salus_rt_audit_append(ah, "svc", "", "res", 1000) == SALUS_OBS_ERR_INVALID);
+    CHECK(salus_rt_audit_append(ah, "svc", "WRITE", "", 1000) == SALUS_OBS_ERR_INVALID);
+    {
+        char bad_257[258];
+        char bad_1025[1026];
+        memset(bad_257, 'A', 257);
+        bad_257[257] = '\0';
+        memset(bad_1025, 'R', 1025);
+        bad_1025[1025] = '\0';
+        CHECK(salus_rt_audit_append(ah, bad_257, "WRITE", "res", 1000) == SALUS_OBS_ERR_INVALID);
+        CHECK(salus_rt_audit_append(ah, "svc", bad_257, "res", 1000) == SALUS_OBS_ERR_INVALID);
+        CHECK(salus_rt_audit_append(ah, "svc", "WRITE", bad_1025, 1000) == SALUS_OBS_ERR_INVALID);
+    }
+    /* N8-L5(d): paths >= 1024 bytes rejected by open & verify_chain. */
+    {
+        char huge_path[1026];
+        memset(huge_path, 'x', 1024);
+        huge_path[0] = '/';
+        huge_path[1024] = '\0';
+        CHECK(salus_rt_audit_open(huge_path) == SALUS_OBS_ERR_INVALID);
+        CHECK(salus_rt_log_open(huge_path) == SALUS_OBS_ERR_INVALID);
+        CHECK(salus_rt_audit_verify_chain(huge_path) == SALUS_OBS_ERR_INVALID);
+    }
 
     char long_res[601];
     memset(long_res, 'R', 600);
@@ -75,17 +143,114 @@ static int test_observability(const char* dir) {
     CHECK(salus_rt_audit_close(ah2) == SALUS_OBS_OK);
     CHECK(salus_rt_audit_verify_chain(audit_path) == SALUS_OBS_OK);
 
+    // N5-L3: non-canonical numeric tampering ("01", "+1", "1 junk") must be rejected as TAMPERED.
+    {
+        char tamper_path[512];
+        snprintf(tamper_path, sizeof(tamper_path), "%s/audit_tamper.log", dir);
+        FILE* src = fopen(audit_path, "r");
+        CHECK(src != NULL);
+        char first_line[1024] = {0};
+        CHECK(fgets(first_line, sizeof(first_line), src) != NULL);
+        fclose(src);
+        const char* prefixes[3] = {"0", "+", "1 junk"};
+        for (int k = 0; k < 3; ++k) {
+            FILE* dst = fopen(tamper_path, "w");
+            CHECK(dst != NULL);
+            if (k < 2) {
+                fprintf(dst, "%s%s", prefixes[k], first_line);
+            } else {
+                fprintf(dst, "1 junk%s", first_line + 1);
+            }
+            fclose(dst);
+            CHECK(salus_rt_audit_verify_chain(tamper_path) == SALUS_OBS_ERR_TAMPERED);
+            CHECK(salus_rt_audit_open(tamper_path) == SALUS_OBS_ERR_TAMPERED);
+        }
+        // N6-L4: directory path must fail closed with SALUS_OBS_ERR_IO; embedded NUL must fail with TAMPERED.
+        CHECK(salus_rt_audit_verify_chain(dir) == SALUS_OBS_ERR_IO);
+        {
+            char nul_path[512];
+            snprintf(nul_path, sizeof(nul_path), "%s/audit_nul.log", dir);
+            FILE* nf = fopen(nul_path, "wb");
+            CHECK(nf != NULL);
+            size_t flen = strlen(first_line);
+            while (flen > 0 && (first_line[flen - 1] == '\n' || first_line[flen - 1] == '\r')) --flen;
+            CHECK(fwrite(first_line, 1, flen, nf) == flen);
+            const char tail_nul[5] = {'\0', 'X', 'Y', 'Z', '\n'};
+            CHECK(fwrite(tail_nul, 1, sizeof(tail_nul), nf) == sizeof(tail_nul));
+            fclose(nf);
+            CHECK(salus_rt_audit_verify_chain(nul_path) == SALUS_OBS_ERR_TAMPERED);
+            CHECK(salus_rt_audit_open(nul_path) == SALUS_OBS_ERR_TAMPERED);
+        }
+        /* N8-L11 / N7-L2: overlong (>=4096B) line & 257B actor on disk rejected as TAMPERED. */
+        {
+            char over_path[512];
+            snprintf(over_path, sizeof(over_path), "%s/audit_overlong.log", dir);
+            FILE* of = fopen(over_path, "wb");
+            CHECK(of != NULL);
+            for (int k = 0; k < 4100; ++k) fputc('A', of);
+            fputc('\n', of);
+            fclose(of);
+            CHECK(salus_rt_audit_verify_chain(over_path) == SALUS_OBS_ERR_TAMPERED);
+            CHECK(salus_rt_audit_open(over_path) == SALUS_OBS_ERR_TAMPERED);
+
+            char big_actor_path[512];
+            snprintf(big_actor_path, sizeof(big_actor_path), "%s/audit_big_actor.log", dir);
+            FILE* bf = fopen(big_actor_path, "wb");
+            CHECK(bf != NULL);
+            char actor257[258];
+            memset(actor257, 'X', 257);
+            actor257[257] = '\0';
+            fprintf(bf, "1|1000|%s|ACT|RES|0000000000000000|0000000000000000\n", actor257);
+            fclose(bf);
+            CHECK(salus_rt_audit_verify_chain(big_actor_path) == SALUS_OBS_ERR_TAMPERED);
+            CHECK(salus_rt_audit_open(big_actor_path) == SALUS_OBS_ERR_TAMPERED);
+        }
+    }
+
     int32_t lh = salus_rt_log_open(log_path);
     CHECK(lh > 0);
+    /* N10-M1: operational log created with 0600 permissions. */
+    {
+        struct stat lst;
+        CHECK(stat(log_path, &lst) == 0);
+        CHECK((lst.st_mode & 0777) == 0600);
+    }
     CHECK(salus_rt_log_write(lh, SALUS_LOG_INFO, "comp\"x", "line1\nPHI:Secret") == SALUS_OBS_OK);
     CHECK(salus_rt_log_redaction_count(lh) == 1);
+    /* N8-L5(b): multi-pattern message counts all 4 sensitive patterns identically to kcenon backend. */
+    CHECK(salus_rt_log_write(lh, SALUS_LOG_INFO, "gw",
+                             "req PHI:Kim ssn=123-45-6789 rrn=900101-1234567 Bearer secret-jwt-xyz") == SALUS_OBS_OK);
+    CHECK(salus_rt_log_redaction_count(lh) == 5);
+    /* N9-L5: CL-04 redaction also applies to component field and accumulates count. */
+    CHECK(salus_rt_log_write(lh, SALUS_LOG_INFO, "gw PHI:CompLeak 900101-1234567", "clean") == SALUS_OBS_OK);
+    CHECK(salus_rt_log_redaction_count(lh) == 7);
     CHECK(salus_rt_log_close(lh) == SALUS_OBS_OK);
+    {
+        FILE* lf = fopen(log_path, "r");
+        CHECK(lf != NULL);
+        char lbuf[4096];
+        size_t lread = fread(lbuf, 1, sizeof(lbuf) - 1, lf);
+        lbuf[lread] = '\0';
+        fclose(lf);
+        CHECK(strstr(lbuf, "CompLeak") == NULL);
+        CHECK(strstr(lbuf, "900101-1234567") == NULL);
+    }
 
     CHECK(salus_rt_metric_counter_inc("req_total", 3) == SALUS_OBS_OK);
     CHECK(salus_rt_metric_counter_get("req_total") == 3);
+    CHECK(salus_rt_metric_counter_inc("ovf_pos", INT64_MAX) == SALUS_OBS_OK);
+    CHECK(salus_rt_metric_counter_inc("ovf_pos", 1) == SALUS_OBS_ERR_INVALID);
+    CHECK(salus_rt_metric_counter_get("ovf_pos") == INT64_MAX);
+    CHECK(salus_rt_metric_counter_inc("ovf_neg", INT64_MIN) == SALUS_OBS_OK);
+    CHECK(salus_rt_metric_counter_inc("ovf_neg", -1) == SALUS_OBS_ERR_INVALID);
+    CHECK(salus_rt_metric_counter_get("ovf_neg") == INT64_MIN);
     CHECK(salus_rt_metric_hist_observe_ms("lat_ms", 42) == SALUS_OBS_OK);
     CHECK(salus_rt_metric_hist_count("lat_ms") == 1);
     CHECK(salus_rt_metric_hist_max_ms("lat_ms") == 42);
+    CHECK(salus_rt_metric_hist_count("") == 0);
+    CHECK(salus_rt_metric_hist_max_ms("") == 0);
+    /* N8-L5(c): value_ms exceeding SALUS_OBS_MAX_HIST_MS rejected without signed overflow UB. */
+    CHECK(salus_rt_metric_hist_observe_ms("lat_ms", SALUS_OBS_MAX_HIST_MS + 1LL) == SALUS_OBS_ERR_INVALID);
     return 0;
 }
 
@@ -139,6 +304,81 @@ static int test_pacs_bridge(const char* dir) {
         "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
     CHECK(salus_rt_bridge_hl7_orm_to_mwl(adt_hl7, ds) == SALUS_PACS_ERR_INVALID);
 
+    /* N9-L4: non-ASCII payload under non-UTF-8 MSH-18 must fail closed with SALUS_PACS_ERR_CHARSET. */
+    const char* latin1_utf8_hl7 =
+        "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|4|P|2.5||||||8859/1\r"
+        "PID|1||PAT-99^^^HOSP||M\xC3\xBCller^Hans||19850101|M\r"
+        "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
+    CHECK(salus_rt_bridge_hl7_orm_to_mwl(latin1_utf8_hl7, ds) == SALUS_PACS_ERR_CHARSET);
+    const char* euckr_utf8_hl7 =
+        "MSH|^~\\&|HIS|HOSP|RIS|RAD|20260417||ORM^O01|5|P|2.5||||||EUC-KR\r"
+        "PID|1||PAT-99^^^HOSP||\xED\x99\x8D\xEA\xB8\xB8\xEB\x8F\x99^Hong||19850101|M\r"
+        "OBR|1||ACC-77^HIS|CTCHEST||||||||||||||||||||MR^MRI\r";
+    CHECK(salus_rt_bridge_hl7_orm_to_mwl(euckr_utf8_hl7, ds) == SALUS_PACS_ERR_CHARSET);
+
+    /* N10-L7: set_tag must reject non-string VRs ("US", "OB", "SQ") and unknown VRs ("ZZ"). */
+    CHECK(salus_rt_dicom_set_tag(ds, "00280010", "US", "512") == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_dicom_set_tag(ds, "00100010", "ZZ", "bad") == SALUS_PACS_ERR_INVALID);
+    CHECK(salus_rt_dicom_set_tag(ds, "7FE00010", "OB", "raw") == SALUS_PACS_ERR_INVALID);
+    /* N9-L3: reading external Part 10 DICOM with binary US tag and ISO_IR 100 Latin-1 PN tag
+     * must return "" fail-closed from salus_rt_dicom_get_tag. */
+    {
+        char ext_dcm[512];
+        snprintf(ext_dcm, sizeof(ext_dcm), "%s/ext_latin1_us.dcm", dir);
+        FILE* ef = fopen(ext_dcm, "wb");
+        CHECK(ef != NULL);
+        unsigned char pre[132];
+        memset(pre, 0, sizeof(pre));
+        memcpy(pre + 128, "DICM", 4);
+        CHECK(fwrite(pre, 1, sizeof(pre), ef) == sizeof(pre));
+        /* (0002,0010) UI "1.2.840.10008.1.2.1\0" (20B Explicit VR Little Endian) */
+        const unsigned char t_ts[] = {0x02,0x00, 0x10,0x00, 'U','I', 0x14,0x00,
+                                      '1','.','2','.','8','4','0','.','1','0','0','0','8','.','1','.','2','.','1',0x00};
+        /* (0008,0005) CS "ISO_IR 100" (10B) */
+        const unsigned char t_cs[] = {0x08,0x00, 0x05,0x00, 'C','S', 0x0A,0x00,
+                                      'I','S','O','_','I','R',' ','1','0','0'};
+        /* (0010,0010) PN "M\xFCller" (6B, Latin-1 invalid UTF-8) */
+        const unsigned char t_pn[] = {0x10,0x00, 0x10,0x00, 'P','N', 0x06,0x00,
+                                      'M',0xFC,'l','l','e','r'};
+        /* (0028,0010) US 512 (2B binary little-endian) */
+        const unsigned char t_us[] = {0x28,0x00, 0x10,0x00, 'U','S', 0x02,0x00, 0x00,0x02};
+        /* (5000,3000) OB 4B curve data and (6000,3000) OB 4B overlay data (4-byte length VR) */
+        const unsigned char t_curve[] = {0x00,0x50, 0x00,0x30, 'O','B', 0x00,0x00, 0x04,0x00,0x00,0x00,
+                                         'C','R','V','!'};
+        const unsigned char t_ovl[] = {0x00,0x60, 0x00,0x30, 'O','B', 0x00,0x00, 0x04,0x00,0x00,0x00,
+                                       'O','V','L','!'};
+        CHECK(fwrite(t_ts, 1, sizeof(t_ts), ef) == sizeof(t_ts));
+        CHECK(fwrite(t_cs, 1, sizeof(t_cs), ef) == sizeof(t_cs));
+        CHECK(fwrite(t_pn, 1, sizeof(t_pn), ef) == sizeof(t_pn));
+        CHECK(fwrite(t_us, 1, sizeof(t_us), ef) == sizeof(t_us));
+        CHECK(fwrite(t_curve, 1, sizeof(t_curve), ef) == sizeof(t_curve));
+        CHECK(fwrite(t_ovl, 1, sizeof(t_ovl), ef) == sizeof(t_ovl));
+        fclose(ef);
+        int32_t ds_ext = salus_rt_dicom_read_part10(ext_dcm);
+        CHECK(ds_ext > 0);
+        CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "00080005"), "ISO_IR 100") == 0);
+        CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "00100010"), "") == 0);
+        CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "00280010"), "") == 0);
+        CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "50003000"), "") == 0);
+        CHECK(strcmp(salus_rt_dicom_get_tag(ds_ext, "60003000"), "") == 0);
+        /* De-identify must strip binary 50xx curve and 60xx overlay elements too. */
+        CHECK(salus_rt_dicom_deidentify_ps315(ds_ext) == SALUS_PACS_OK);
+        char deid_dcm[512];
+        snprintf(deid_dcm, sizeof(deid_dcm), "%s/ext_deid.dcm", dir);
+        CHECK(salus_rt_dicom_write_part10(ds_ext, deid_dcm) == SALUS_PACS_OK);
+        FILE* df = fopen(deid_dcm, "rb");
+        CHECK(df != NULL);
+        unsigned char dbuf[4096];
+        size_t dn = fread(dbuf, 1, sizeof(dbuf), df);
+        fclose(df);
+        CHECK(dn > 132);
+        for (size_t k = 0; k + 4 <= dn; ++k) {
+            CHECK(!(dbuf[k] == 'C' && dbuf[k + 1] == 'R' && dbuf[k + 2] == 'V' && dbuf[k + 3] == '!'));
+            CHECK(!(dbuf[k] == 'O' && dbuf[k + 1] == 'V' && dbuf[k + 2] == 'L' && dbuf[k + 3] == '!'));
+        }
+        CHECK(salus_rt_dicom_free(ds_ext) == SALUS_PACS_OK);
+    }
+
     CHECK(salus_rt_dicom_free(ds) == SALUS_PACS_OK);
 
     int32_t ds2 = salus_rt_dicom_read_part10(dcm_path);
@@ -157,18 +397,67 @@ static int test_sqlite(const char* dir) {
     CHECK(h1 > 0);
     CHECK(salus_sqlite_put(h1, "k1", "v1", 100) == 0);
     CHECK(strcmp(salus_sqlite_get(h1, "k1"), "v1") == 0);
-    CHECK(salus_sqlite_count(h1) == 1);
+    /* N9-L3: non-UTF-8 values stored in SQLite must return "" fail-closed from salus_sqlite_get. */
+    CHECK(salus_sqlite_put(h1, "bad_utf8", "\xB0" "C", 100) == 0);
+    CHECK(strcmp(salus_sqlite_get(h1, "bad_utf8"), "") == 0);
+    CHECK(salus_sqlite_count(h1) == 2);
     CHECK(salus_rt_db_begin(h1) == SALUS_DB_OK);
     CHECK(salus_rt_db_journal_append(h1, "idem-1", "payload", 101) == 1);
     CHECK(salus_rt_db_journal_append(h1, "idem-1", "payload", 101) == 0);
     CHECK(salus_rt_db_journal_mark_done(h1, "idem-1") == SALUS_DB_OK);
+    /* N10-L6: missing key mark_done and invalid-handle errors match SALUS_DB_ERR_NOT_FOUND. */
+    CHECK(salus_rt_db_journal_mark_done(h1, "no-such-key") == SALUS_DB_ERR_NOT_FOUND);
+    CHECK(salus_sqlite_put(999, "k", "v", 1) == SALUS_DB_ERR_NOT_FOUND);
+    CHECK(salus_sqlite_count(999) == SALUS_DB_ERR_NOT_FOUND);
+    CHECK(salus_sqlite_close(999) == SALUS_DB_ERR_NOT_FOUND);
     CHECK(salus_rt_db_commit(h1) == SALUS_DB_OK);
     CHECK(salus_rt_db_journal_state(h1, "idem-1") == SALUS_JOURNAL_DONE);
+    {
+        struct stat dst;
+        CHECK(stat(db_path, &dst) == 0);
+        CHECK((dst.st_mode & 0777) == 0600);
+        char wal_path[528];
+        char shm_path[528];
+        snprintf(wal_path, sizeof(wal_path), "%s-wal", db_path);
+        snprintf(shm_path, sizeof(shm_path), "%s-shm", db_path);
+        struct stat wst;
+        CHECK(stat(wal_path, &wst) == 0);
+        CHECK((wst.st_mode & 0777) == 0600);
+        struct stat sst;
+        if (stat(shm_path, &sst) == 0) {
+            CHECK((sst.st_mode & 0777) == 0600);
+        }
+    }
     CHECK(salus_sqlite_close(h1) == 0);
+
+    /* N12-L2: non-integer storage classes and 64-bit truncated integers must normalize to MISSING (0). */
+    {
+        sqlite3* raw = NULL;
+        CHECK(sqlite3_open(db_path, &raw) == SQLITE_OK);
+        const char* corrupt_sql =
+            "INSERT INTO workflow_journal (idempotency_key, payload, state, ts) VALUES "
+            "('bad-text-hex', 'p', '0x1', 200),"
+            "('bad-text-pfx', 'p', '1abc', 200),"
+            "('bad-float', 'p', 1.9, 200),"
+            "('bad-blob', 'p', X'31', 200),"
+            "('bad-i64-trunc1', 'p', 4294967297, 200),"
+            "('bad-i64-trunc2', 'p', 4294967298, 200);";
+        CHECK(sqlite3_exec(raw, corrupt_sql, NULL, NULL, NULL) == SQLITE_OK);
+        CHECK(sqlite3_close(raw) == SQLITE_OK);
+    }
 
     int32_t h2 = salus_sqlite_open_wal(db_path);
     CHECK(h2 > 0 && h2 != h1);
     CHECK(salus_sqlite_count(h1) < 0);
+    CHECK(salus_rt_db_journal_state(h2, "idem-1") == SALUS_JOURNAL_DONE);
+    CHECK(salus_rt_db_journal_state(h2, "bad-text-hex") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_state(h2, "bad-text-pfx") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_state(h2, "bad-float") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_state(h2, "bad-blob") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_state(h2, "bad-i64-trunc1") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_state(h2, "bad-i64-trunc2") == SALUS_JOURNAL_MISSING);
+    CHECK(salus_rt_db_journal_pending_count(h2) == 0);
+    CHECK(salus_rt_db_journal_done_count(h2) == 1);
     CHECK(salus_sqlite_close(h2) == 0);
     return 0;
 }
@@ -179,6 +468,17 @@ static int test_tls_http_guards(void) {
     CHECK(salus_rt_tls_write_str(999, "hi", 1000) == SALUS_NET_ERR_NOT_FOUND);
     CHECK(salus_rt_http_request("GET\r\nBad", "127.0.0.1", 80, "/", "text/plain", "", 1000) ==
           SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_http_request("GET", "127.0.0.1", 80, "/a HTTP/1.1\r\nX-Inj: 1", "", "", 1000) ==
+          SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_http_request("GET", "127.0.0.1", 80, "/", "text/plain", "", SALUS_NET_MAX_TIMEOUT_MS + 1) ==
+          SALUS_NET_ERR_INVALID);
+    CHECK(strcmp(salus_rt_tls_read_str(999, SALUS_NET_MAX_IO_BYTES + 1, 1000), "") == 0);
+    CHECK(salus_rt_http_send_response(999, 204, "", "nonempty", 1000) == SALUS_NET_ERR_INVALID);
+    /* N12-L1: malformed IPv6 brackets or colons in non-IPv6 hosts must fail closed with INVALID. */
+    CHECK(salus_rt_http_request("GET", "[127.0.0.1]", 80, "/", "text/plain", "", 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_http_request("GET", "[::1", 80, "/", "text/plain", "", 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_http_request("GET", "bad:host", 80, "/", "text/plain", "", 1000) == SALUS_NET_ERR_INVALID);
+    CHECK(salus_rt_tls_connect("[127.0.0.1]", 443, "/nonexistent", "", "", 1, 1000) == SALUS_NET_ERR_INVALID);
     return 0;
 }
 

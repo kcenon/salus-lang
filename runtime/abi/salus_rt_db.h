@@ -14,8 +14,12 @@ enum salus_db_status {
     SALUS_DB_ERR_FULL = -2,
     SALUS_DB_ERR_OPEN = -3,
     SALUS_DB_ERR_SQL = -4,
-    SALUS_DB_ERR_NOT_FOUND = -5
+    SALUS_DB_ERR_NOT_FOUND = -5,
+    SALUS_DB_ERR_NUL = -7
 };
+
+/* Cross-backend contract limit enforced identically by standalone C99 and kcenon::database. */
+#define SALUS_DB_MAX_HANDLES 64
 
 /* GatewayJournal entry states. */
 enum salus_journal_state {
@@ -24,7 +28,9 @@ enum salus_journal_state {
     SALUS_JOURNAL_DONE = 2
 };
 
-/* Returns active database backend name ("standalone-sqlite3" or "kcenon::database"). */
+/* Returns active database backend name ("standalone-sqlite3" or "kcenon::database").
+ * Note: string-returning getters such as salus_sqlite_get validate UTF-8 without embedded
+ * NUL bytes and return "" fail-closed on missing, binary, or non-UTF-8 rows. */
 const char* salus_rt_db_backend_name(void);
 
 /* Explicit transaction control on an open WAL handle. */

@@ -1,0 +1,539 @@
+{
+  "baseline": "1372c2a460a5f019a1e83504da611e4cbd88a691",
+  "commit": "d41e7d12716d520e7320fcd8b58762640a990cb6",
+  "command": "python3 -IB tools/doccheck/check.py --compiler compiler/prototype/build/salus --json",
+  "status_counts": {
+    "accepted": 215,
+    "expected-errors": 15,
+    "body-only": 0,
+    "blocked": 18,
+    "diagnostic-mismatch": 2,
+    "deferred": 7,
+    "design-invalid": 0,
+    "tool-error": 0
+  },
+  "identical_errors": 20,
+  "gap_items": [
+    {
+      "path": "docs/02-syntax.md",
+      "line": 176,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_TYPE",
+          "line": 179,
+          "column": 16,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/02-syntax.md",
+      "line": 201,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_SYNTAX",
+          "line": 209,
+          "column": 33,
+          "origin": "source"
+        },
+        {
+          "code": "E_SYNTAX",
+          "line": 210,
+          "column": 22,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/02-syntax.md",
+      "line": 245,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_NAME",
+          "line": 258,
+          "column": 8,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/02-syntax.md",
+      "line": 281,
+      "status": "diagnostic-mismatch",
+      "mode": "requires",
+      "kind": "block",
+      "expectations": [
+        {
+          "line": 288,
+          "code": "E_BORROW",
+          "status": "wrong-code"
+        },
+        {
+          "line": 289,
+          "code": "E_BORROW",
+          "status": "missing"
+        }
+      ],
+      "diagnostics": [
+        {
+          "code": "E_NAME",
+          "line": 284,
+          "column": 16,
+          "origin": "source"
+        },
+        {
+          "code": "E_TYPE",
+          "line": 288,
+          "column": 13,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/02-syntax.md",
+      "line": 312,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_SYNTAX",
+          "line": 312,
+          "column": 1,
+          "origin": "source"
+        },
+        {
+          "code": "E_SYNTAX",
+          "line": 314,
+          "column": 1,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/02-syntax.md",
+      "line": 411,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_SYNTAX",
+          "line": 414,
+          "column": 41,
+          "origin": "source"
+        },
+        {
+          "code": "E_SYNTAX",
+          "line": 418,
+          "column": 10,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/02-syntax.md",
+      "line": 444,
+      "status": "deferred",
+      "mode": "roadmap",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [],
+      "roadmap": "import cpp"
+    },
+    {
+      "path": "docs/03-safety.md",
+      "line": 159,
+      "status": "diagnostic-mismatch",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [
+        {
+          "line": 166,
+          "code": "E_PHI",
+          "status": "wrong-code"
+        }
+      ],
+      "diagnostics": [
+        {
+          "code": "E_SYNTAX",
+          "line": 159,
+          "column": 1,
+          "origin": "source"
+        },
+        {
+          "code": "E_SYNTAX",
+          "line": 166,
+          "column": 1,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/03-safety.md",
+      "line": 221,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_NAME",
+          "line": 221,
+          "column": 1,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/05-network-hl7.md",
+      "line": 55,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_NAME",
+          "line": 57,
+          "column": 14,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/05-network-hl7.md",
+      "line": 88,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_SYNTAX",
+          "line": 97,
+          "column": 1,
+          "origin": "source"
+        },
+        {
+          "code": "E_SYNTAX",
+          "line": 98,
+          "column": 3,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/05-network-hl7.md",
+      "line": 121,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_MATCH",
+          "line": 144,
+          "column": 21,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/05-network-hl7.md",
+      "line": 165,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_NAME",
+          "line": 167,
+          "column": 42,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/05-network-hl7.md",
+      "line": 197,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_NAME",
+          "line": 197,
+          "column": 12,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/06-pacs-3d.md",
+      "line": 14,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_SYNTAX",
+          "line": 18,
+          "column": 23,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/06-pacs-3d.md",
+      "line": 45,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_SYNTAX",
+          "line": 46,
+          "column": 3,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/06-pacs-3d.md",
+      "line": 77,
+      "status": "blocked",
+      "mode": "requires",
+      "kind": "block",
+      "expectations": [
+        {
+          "line": 92,
+          "code": "E_BORROW",
+          "status": "missing"
+        },
+        {
+          "line": 97,
+          "code": "E_BORROW",
+          "status": "missing"
+        }
+      ],
+      "diagnostics": [
+        {
+          "code": "E_NAME",
+          "line": 90,
+          "column": 10,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/06-pacs-3d.md",
+      "line": 110,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_NAME",
+          "line": 110,
+          "column": 13,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/06-pacs-3d.md",
+      "line": 129,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_NAME",
+          "line": 130,
+          "column": 11,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "docs/06-pacs-3d.md",
+      "line": 192,
+      "status": "deferred",
+      "mode": "roadmap",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [],
+      "roadmap": "3D 렌더링"
+    },
+    {
+      "path": "docs/06-pacs-3d.md",
+      "line": 233,
+      "status": "deferred",
+      "mode": "roadmap",
+      "kind": "block",
+      "expectations": [
+        {
+          "line": 236,
+          "code": "E_TYPE",
+          "status": "deferred"
+        }
+      ],
+      "diagnostics": [],
+      "roadmap": "3D 렌더링"
+    },
+    {
+      "path": "docs/07-regulatory.md",
+      "line": 38,
+      "status": "deferred",
+      "mode": "roadmap",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [],
+      "roadmap": "Class C 제품 적용"
+    },
+    {
+      "path": "docs/07-regulatory.md",
+      "line": 87,
+      "status": "deferred",
+      "mode": "roadmap",
+      "kind": "block",
+      "expectations": [
+        {
+          "line": 93,
+          "code": "E_TYPE",
+          "status": "deferred"
+        },
+        {
+          "line": 96,
+          "code": "E_UNIT",
+          "status": "deferred"
+        },
+        {
+          "line": 99,
+          "code": "E_PROFILE",
+          "status": "deferred"
+        },
+        {
+          "line": 102,
+          "code": "E_PROFILE",
+          "status": "deferred"
+        },
+        {
+          "line": 104,
+          "code": "E_PROFILE",
+          "status": "deferred"
+        }
+      ],
+      "diagnostics": [],
+      "roadmap": "Class C 제품 적용"
+    },
+    {
+      "path": "docs/07-regulatory.md",
+      "line": 114,
+      "status": "blocked",
+      "mode": "normal",
+      "kind": "block",
+      "expectations": [],
+      "diagnostics": [
+        {
+          "code": "E_TYPE",
+          "line": 117,
+          "column": 32,
+          "origin": "source"
+        },
+        {
+          "code": "E_TYPE",
+          "line": 132,
+          "column": 40,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "examples/infusion_rate.sal",
+      "line": 1,
+      "status": "deferred",
+      "mode": "roadmap",
+      "kind": "file",
+      "expectations": [],
+      "diagnostics": [],
+      "roadmap": "Class C 제품 적용"
+    },
+    {
+      "path": "examples/radiology_gateway.sal",
+      "line": 1,
+      "status": "blocked",
+      "mode": "requires",
+      "kind": "file",
+      "expectations": [
+        {
+          "line": 106,
+          "code": "E_BORROW",
+          "status": "missing"
+        },
+        {
+          "line": 151,
+          "code": "E_BORROW",
+          "status": "missing"
+        }
+      ],
+      "diagnostics": [
+        {
+          "code": "E_MODULE_UNSUPPORTED",
+          "line": 45,
+          "column": 27,
+          "origin": "source"
+        },
+        {
+          "code": "E_SYNTAX",
+          "line": 65,
+          "column": 10,
+          "origin": "source"
+        },
+        {
+          "code": "E_SYNTAX",
+          "line": 230,
+          "column": 15,
+          "origin": "source"
+        },
+        {
+          "code": "E_SYNTAX",
+          "line": 441,
+          "column": 3,
+          "origin": "source"
+        }
+      ]
+    },
+    {
+      "path": "examples/viewer_4panel.sal",
+      "line": 1,
+      "status": "deferred",
+      "mode": "roadmap",
+      "kind": "file",
+      "expectations": [],
+      "diagnostics": [],
+      "roadmap": "3D 렌더링"
+    }
+  ]
+}

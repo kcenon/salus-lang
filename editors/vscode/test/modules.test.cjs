@@ -9,7 +9,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 
 const SRC = path.resolve(__dirname, "../src");
 const REPO = path.resolve(__dirname, "../../..");
@@ -67,6 +67,22 @@ function scratch(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test("the verification preflight rejects a resolvable module with a missing dependency", t => {
+  const holder = scratch(t);
+  fs.symlinkSync(path.resolve(__dirname, "../node_modules"), path.join(holder, "node_modules"));
+  const probe = path.join(holder, "scripts/check-test-deps.cjs");
+  fs.mkdirSync(path.dirname(probe));
+  fs.copyFileSync(path.resolve(__dirname, "../scripts/check-test-deps.cjs"), probe);
+  execFileSync(process.execPath, [probe], { stdio: "pipe" });
+  const broken = path.join(holder, "scripts/node_modules/jsonc-parser");
+  fs.mkdirSync(broken, { recursive: true });
+  fs.writeFileSync(path.join(broken, "index.js"), 'require("./missing.cjs");\n');
+  const result = spawnSync(process.execPath, [probe], { encoding: "utf8" });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /jsonc-parser/);
+  assert.match(result.stderr, /npm --prefix editors\/vscode ci/);
+});
 
 // 셸 작은따옴표 문자열이다. 안의 작은따옴표는 '\\''로 끊어 넣는다.
 const shellQuote = text => "'" + text.replaceAll("'", "'\\''") + "'";

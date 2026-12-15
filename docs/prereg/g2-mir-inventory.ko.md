@@ -19,7 +19,7 @@
 | `FloatIsFinite` | 없음 | — | 유한 판정. 명시 특수값·단위·폭 경계는 `test_f64_is_finite_preserves_width_unit_and_qualifier_boundaries`가 대조한다. 등록 세트 밖이다. |
 | `Boolean` | 간접 | — | `unwind-assert`의 리터럴 false에서 단언 실패. 비교 결과는 `Binary`가 낸다. |
 | `String` | 간접 | — | `argument-order`의 left·right 출력과 `drop-normal` 감사의 문자열 리터럴. 동적 문자열은 별도다. |
-| `Copy` | 없음 | — | 대입·피연산자 스냅숏·이동 경로의 복사를 따로 확인하지 않는다. `mir.bind`는 Bind에서만 난다. |
+| `Copy` | 없음 | — | 대입·피연산자 스냅숏·이동 경로의 복사를 따로 확인하지 않는다. `Copy`는 `mir.bind`를 내지 않는다. |
 | `Bind` | 직접 | `mir.bind` | `argument-order`의 결과 바인딩. 소유값·빌린 슬롯·재바인딩의 변형은 구별하지 않는다. 클로저 캡처용 슬롯 초기화는 별도 회귀다. |
 | `Unary` | 간접 | — | `timeout-cancel`의 `!completed`와 timeout 출력. 정수 부호 반전 오버플로는 등록 사례에 없다. |
 | `Binary` | 직접 | `mir.arithmetic`, `panic.integer-div-zero`, `panic.integer-overflow` | f64 덧셈·곱셈, i32 0 나눗셈·덧셈 오버플로. 비교는 산술 적중을 내지 않는다. `ApplyAffine`·`Distance`도 산술 ID를 쓰며, 정수 오버플로 ID는 `Unary`와 공유한다. i32 `%`도 같은 0 나눗셈·넘침 ID를 내지만 등록 사례에는 없고, `test_remainder_truncates_toward_zero_and_panics_like_division_in_every_engine`이 따로 대조한다. |
@@ -38,6 +38,7 @@
 | `RepeatArray` | 없음 | — | 반복 생성의 초기화·복제 경로는 등록 세트 밖이다. |
 | `IndexArray` | 직접 | `panic.index` | `out-of-bounds`의 i32 읽기 실패만 등록했다. 정상 읽기, 음수·빈 배열, `TakeElement`의 같은 검사 ID는 별도다. |
 | `TakeElement` | 없음 | — | 소유 원소 이동 성공은 등록되지 않았다. 경계 검사 ID를 `IndexArray`와 공유한다. |
+| `ArraySet` | 없음 | — | 등록된 `panic.index`와 `mir.bind`는 배열 읽기와 지역 바인딩에서 나온다. 같은 ID를 쓰는 Copy 배열과 소유 배열의 첨자 쓰기는 [배열 대입 테스트](../../tests/prototype/test_array_assign_and_float_range.py)에서 별도로 검사한다. |
 | `MakeStruct` | 간접 | — | `drop-normal`에서 생성한 Guard의 필드값이 소멸 감사에 남는다. 부분 생성과 열거형 레이아웃은 별도다. |
 | `Field` | 간접 | — | `drop-normal`·`unwind-assert`의 소멸자가 `self.label`을 읽어 감사한다. |
 | `TakeField` | 없음 | — | 소유 필드 이동과 부분 이동은 등록 세트 밖이다. |

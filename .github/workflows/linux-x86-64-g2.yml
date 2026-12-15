@@ -15,6 +15,7 @@ jobs:
 
       - name: Record host and toolchain metadata (#13)
         run: |
+          set -euo pipefail
           mkdir -p artifacts/g2-linux-x86-64
           {
             echo "commit=$(git rev-parse HEAD)"
@@ -32,12 +33,14 @@ jobs:
 
       - name: Run G2 16-case MIR vs native equivalence (normal ELF, #19)
         run: |
+          set -euo pipefail
           python3 -IB review/g2-coverage/measure.py \
             --salus compiler/prototype/build/salus \
             | tee artifacts/g2-linux-x86-64/measure-normal.txt
 
       - name: Run ANO-004 16-case ASan/UBSan sanitized native (#13)
         run: |
+          set -euo pipefail
           python3 -IB review/g2-coverage/measure.py \
             --salus compiler/prototype/build/salus \
             --sanitize-native \
@@ -45,6 +48,7 @@ jobs:
 
       - name: Run 398-case independent UCUM unit oracle on MIR and native (#19)
         run: |
+          set -euo pipefail
           python3 -IB review/m1-units/rehearse.py --engines both \
             | tee artifacts/g2-linux-x86-64/unit-oracle-398.txt
 

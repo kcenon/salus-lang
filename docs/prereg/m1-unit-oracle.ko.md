@@ -43,7 +43,16 @@ python3 -IB -m unittest discover -s tests/m1 -p test_ucum_dictionary.py
 
 ## 실행과 판독
 
-저장소 루트에서 Python 3.9 이상과 C++20 컴파일러, GNU Make를 사용한다. 첫 명령은 오라클만 실행해 `5/18`을 돌려준다. 이후 명령은 실제 시제품을 빌드해 전체 사례를 대조한다.
+다음 명령으로 Salus를 빌드하지 않고 저장된 기대값을 유리수 참조 계산 및 캐스트 규칙과 대조한다.
+
+```sh
+python3 -IB review/m1-units/rehearse.py --oracle-only
+python3 -IB review/m1-units/rehearse.py --oracle-only --pressure-pairs
+```
+
+JSON 결과의 `scope`는 `oracle-only`다. 말뭉치 398건 또는 추가 압력 쌍 39건을 보고한다. 기대값이 모순되거나 사례 ID가 없으면 종료 코드 2를 반환한다. `--case`로 해당 집합의 한 사례를 선택할 수 있다. `--engines`나 `--salus`와 함께 쓸 수 없다. 엔진 간 동치 확인에는 별도 실행이 필요하다.
+
+저장소 루트에서 Python 3.9 이상을 사용한다. 아래 첫 명령은 오라클만 실행해 `5/18`을 돌려준다. 이후 명령은 C++20 컴파일러와 GNU Make로 시제품을 빌드해 전체 사례를 대조한다.
 
 ```sh
 python3 -B review/m1-units/oracle.py 1 g/h mg/s

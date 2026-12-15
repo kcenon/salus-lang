@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -53,10 +54,10 @@ struct Value {
     bool boolean = false;
     std::string text; // 일반 텍스트 또는 보호된 데이터의 (절대 표시되지 않는) 내용이다.
     std::array<double, 3> xyz{};
-    // 소유 원소가 없는 배열의 원소로, 공유되고 불변이므로
+    // 소유 원소가 없는 배열은 공유 중에 불변이다.
     // 복사는 얕다. 반복 `[v; N]`은 단일 값 v를 저장하며,
     // 논리적 길이는 타입에 있다.
-    std::shared_ptr<const std::vector<Value>> items;
+    std::shared_ptr<std::vector<Value>> items;
     // 구조체 또는 소유 원소의 배열이다. 정확히 소유된 값만 객체를
     // 가진다. 소유권은 명시적이며(Object::owner), 공유 포인터는 대여와 낡은 등록을 위해
     // 저장소를 살려 둘 뿐 절대 해제하지 않는다.
@@ -319,10 +320,7 @@ private:
         object.resource.reset();
         if (auto arc = std::exchange(object.arc, {}); arc && arc->release())
             release(Owned{arc->box, object.children});
-        const Function* destructor = nullptr;
-        if (object.structure && object.structure->decl->destructor) {
-            destructor = &*object.structure->decl->destructor;
-        }
+        const Function* destructor = object.structure ? object.structure->effective_destructor() : nullptr;
         const std::size_t n = object.slots.size();
         cleanup(n + 1, [&](std::size_t i) {
             if (i == 0) {
@@ -441,6 +439,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
                 }
             }
+            const bool borrowed_result = analysis_.signatures.at(&fn).result.shared_structure;
             Value result;
             try {
                 Env body{&env, {}};
@@ -448,11 +447,11 @@ private:
                 const Type& result_type = analysis_.signatures.at(&fn).result;
                 if (!result.object && is_unit_result(result_type))
                     result = make_variant(result_type.structure, 0, {});
-                adopt_at(frame, result);
+                if (!borrowed_result) adopt_at(frame, result);
             } catch (FunctionReturn& returned) {
                 result = std::move(returned.value);
                 const Owned pending = std::exchange(returns_.back(), Owned{});
-                if (result.object) {
+                if (!borrowed_result && result.object) {
                     owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(frame), pending);
                 }
             }
@@ -465,7 +464,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
                 }
             }
-            drain(frame + (result.object ? 1 : 0));
+            drain(frame + (!borrowed_result && result.object ? 1 : 0));
             co_return result;
         } catch (const coop::Cancelled&) {
             drain(frame); // 취소는 패닉을 시작하지 않고 매개변수를 해제한다.
@@ -488,8 +487,10 @@ private:
     }
 
     void bind(const Statement& st, Env& env, std::size_t mark, Value v) {
-        adopt_at(mark, v);
-        drain(mark + (v.object ? 1 : 0));
+        const auto local_it = analysis_.locals.find(&st);
+        const bool borrowed_local = local_it != analysis_.locals.end() && local_it->second.shared_structure;
+        if (!borrowed_local) adopt_at(mark, v);
+        drain(mark + (!borrowed_local && v.object ? 1 : 0));
         env.locals.emplace(st.name, Local(std::move(v), mark));
     }
 
@@ -526,8 +527,11 @@ private:
                     break;
                 }
             }
-            adopt_at(mark, result);
-            drain(mark + (result.object ? 1 : 0));
+            const bool borrowed_tail = !statements.empty() && statements.back().kind == Statement::Kind::Tail &&
+                analysis_.exprs.contains(&statements.back().values.front()) &&
+                analysis_.exprs.at(&statements.back().values.front()).type.shared_structure;
+            if (!borrowed_tail) adopt_at(mark, result);
+            drain(mark + (!borrowed_tail && result.object ? 1 : 0));
             co_return result;
         } catch (FunctionReturn&) {
             drain(mark);
@@ -569,15 +573,17 @@ private:
         }
     }
 
-    [[noreturn]] void return_value(Value value) {
-        if (value.object) returns_.back() = Owned{value.object, claim(*value.object)};
+    [[noreturn]] void return_value(Value value, bool borrowed = false) {
+        if (!borrowed && value.object) returns_.back() = Owned{value.object, claim(*value.object)};
         throw FunctionReturn{std::move(value)};
     }
 
     coop::Routine<Value> eval_return(const std::vector<Expr>& values, Env& env) {
         Value value;
+        const bool borrowed = !values.empty() && analysis_.exprs.contains(&values.front()) &&
+            analysis_.exprs.at(&values.front()).type.shared_structure;
         if (!values.empty()) value = co_await eval(values.front(), env);
-        return_value(std::move(value));
+        return_value(std::move(value), borrowed);
     }
 
     Value make_variant(const StructInfo* structure, std::int32_t tag, std::vector<Value> payload) {
@@ -932,7 +938,8 @@ private:
             if (!e.args.empty()) {
                 // return과 같이 값의 소유권을 따로 보관해, 빠져나가는 블록의 정리가 값을 해제하지 않게 한다.
                 Value value = co_await eval(e.args.front(), env);
-                if (value.object) break_owner_ = Owned{value.object, claim(*value.object)};
+                if (value.object && !info(e.args.front()).type.shared_structure)
+                    break_owner_ = Owned{value.object, claim(*value.object)};
                 break_value_ = std::move(value);
             }
             throw LoopJump::Break;
@@ -1032,7 +1039,7 @@ private:
             co_return co_await eval(e.args.back(), env);
         }
         case Expr::Kind::Unary: {
-            if (e.text == "&") {
+            if (e.text == "&" || e.text == "&mut") {
                 if (meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
                 if (meta.type.shared_structure) co_return co_await borrow(e.args.front(), env);
                 Value reference;
@@ -1072,6 +1079,38 @@ private:
             co_return co_await eval_binary(e, env, e.text, meta.type.kind);
         case Expr::Kind::Assign: {
             const Expr& target = e.args.front();
+            if (target.kind == Expr::Kind::Index) {
+                const Expr* root_expr = nullptr;
+                const auto steps = index_assign_steps(target, root_expr);
+                const Local* root_local = root_expr->kind == Expr::Kind::Name ? env.find(root_expr->text) : nullptr;
+                if (!root_local) fail(root_expr->pos, "E_RUNTIME", "no value for checked binding `" + root_expr->text + "`");
+                std::vector<Value> containers(steps.size());
+                std::vector<std::int32_t> indices(steps.size(), 0);
+                containers[0] = root_local->value;
+                for (std::size_t k = 0; k + 1 < steps.size(); ++k) {
+                    const Expr& step = *steps[k];
+                    if (step.kind == Expr::Kind::Field) {
+                        containers[k + 1] = containers[k].object->slots.at(info(step).field_index);
+                    } else {
+                        const Value idx_val = co_await eval(step.args[1], env);
+                        indices[k] = idx_val.integer;
+                        containers[k + 1] = read_indexed_element(step, containers[k], indices[k]);
+                    }
+                }
+                const std::size_t leaf = steps.size() - 1;
+                indices[leaf] = (co_await eval(target.args[1], env)).integer;
+                Value next;
+                if (e.text == "=") {
+                    next = co_await eval(e.args[1], env);
+                } else {
+                    const Value lhs_val = read_indexed_element(target, containers[leaf], indices[leaf]);
+                    const Value rhs_val = co_await eval(e.args[1], env);
+                    next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                               info(target).type.kind, lhs_val, rhs_val);
+                }
+                writeback_indexed_assign(env, *root_expr, steps, containers, indices, std::move(next));
+                co_return Value{};
+            }
             Value next;
             if (e.text == "=") next = co_await eval(e.args[1], env);
             else next = co_await eval_binary(e, env, e.text.substr(0, e.text.size() - 1), info(target).type.kind);
@@ -1080,18 +1119,6 @@ private:
                 auto& parent = *receiver.object;
                 if (next.object) next.object->owner = parent.children;
                 const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
-                if (old.object) release(Owned{old.object, parent.children});
-                co_return Value{};
-            }
-            if (target.kind == Expr::Kind::Index) {
-                const Value receiver = co_await borrow(target.args.front(), env);
-                const Value index = co_await eval(target.args[1], env);
-                auto& parent = *receiver.object;
-                parent.retain_gap.finish(parent.slots);
-                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
-                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
-                if (next.object) next.object->owner = parent.children;
-                const Value old = std::exchange(parent.slots[static_cast<std::size_t>(index.integer)], std::move(next));
                 if (old.object) release(Owned{old.object, parent.children});
                 co_return Value{};
             }
@@ -1156,7 +1183,7 @@ private:
                 co_return own(nullptr, std::move(elements));
             }
             Value v;
-            v.items = std::make_shared<const std::vector<Value>>(std::move(elements));
+            v.items = std::make_shared<std::vector<Value>>(std::move(elements));
             co_return v;
         }
         case Expr::Kind::Index: {
@@ -1226,31 +1253,101 @@ private:
         co_return Value{};
     }
 
-    coop::Routine<Value> eval_index(const Expr& e, Env& env) {
-        const Value receiver = co_await borrow(e.args[0], env);
-        const Value index = co_await eval(e.args[1], env);
+    Value read_indexed_element(const Expr& e, const Value& receiver, std::int32_t index) {
         const Type& sequence = info(e.args[0]).type;
         if (sequence.kind == Kind::Struct) {
             // Vec: retain이 남긴 빈 구간을 먼저 정리하고, 원소를 옮기지 않고 빌린다.
             auto& entries = receiver.object->slots;
             receiver.object->retain_gap.finish(entries);
-            if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= entries.size())
+            if (index < 0 || static_cast<std::size_t>(index) >= entries.size())
                 fail(e.pos, "E_RUNTIME", std::string(vector_index_error));
-            Value element = entries[static_cast<std::size_t>(index.integer)];
-            co_return element;
+            return entries[static_cast<std::size_t>(index)];
         }
         const std::int32_t length = sequence.length;
-        if (index.integer < 0 || index.integer >= length) {
+        if (index < 0 || index >= length) {
             fail(e.pos, "E_RUNTIME", "array index out of bounds");
         }
         if (receiver.object) {
-            Value element = receiver.object->slots.at(static_cast<std::size_t>(index.integer));
-            co_return element;
+            return receiver.object->slots.at(static_cast<std::size_t>(index));
         }
         const std::vector<Value>& items = *receiver.items;
-        const std::size_t slot = items.size() == 1 ? 0 : static_cast<std::size_t>(index.integer);
-        Value element = items.at(slot);
-        co_return element;
+        const std::size_t slot = items.size() == 1 ? 0 : static_cast<std::size_t>(index);
+        return items.at(slot);
+    }
+
+    static std::vector<const Expr*> index_assign_steps(const Expr& target, const Expr*& root_out) {
+        std::vector<const Expr*> steps;
+        const Expr* cur = &target;
+        while (cur->kind == Expr::Kind::Field || cur->kind == Expr::Kind::Index) {
+            steps.push_back(cur);
+            cur = &cur->args.front();
+        }
+        std::reverse(steps.begin(), steps.end());
+        root_out = cur;
+        return steps;
+    }
+
+    void writeback_indexed_assign(Env& env, const Expr& root_expr, const std::vector<const Expr*>& steps,
+                                  std::vector<Value>& containers, const std::vector<std::int32_t>& indices,
+                                  Value written) {
+        for (std::size_t k = steps.size(); k-- > 0; ) {
+            const Expr& step = *steps[k];
+            if (step.kind == Expr::Kind::Field) {
+                auto& parent = *containers[k].object;
+                if (written.object) written.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots.at(info(step).field_index), std::move(written));
+                if (old.object) release(Owned{old.object, parent.children});
+                return;
+            }
+            const std::int32_t idx = indices[k];
+            const Type& seq_type = info(step.args.front()).type;
+            if (seq_type.kind == Kind::Struct) {
+                auto& parent = *containers[k].object;
+                parent.retain_gap.finish(parent.slots);
+                if (idx < 0 || static_cast<std::size_t>(idx) >= parent.slots.size())
+                    fail(step.pos, "E_RUNTIME", std::string(vector_index_error));
+                if (written.object) written.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots[static_cast<std::size_t>(idx)], std::move(written));
+                if (old.object) release(Owned{old.object, parent.children});
+                return;
+            }
+            if (idx < 0 || idx >= seq_type.length) {
+                fail(step.pos, "E_RUNTIME", "array index out of bounds");
+            }
+            if (containers[k].object) {
+                auto& parent = *containers[k].object;
+                if (written.object) written.object->owner = parent.children;
+                const Value old = std::exchange(parent.slots.at(static_cast<std::size_t>(idx)), std::move(written));
+                if (old.object) release(Owned{old.object, parent.children});
+                return;
+            }
+            const auto length = static_cast<std::size_t>(seq_type.length);
+            auto& source = containers[k].items;
+            if (k == 0) {
+                auto& root = env.find(root_expr.text)->value.items;
+                // 루트 슬롯과 이번 대입의 임시 복사본만 참조할 때만 제자리에서 쓴다.
+                if (root == source && source.use_count() == 2 && source->size() == length) {
+                    source->at(static_cast<std::size_t>(idx)) = std::move(written);
+                    return;
+                }
+            }
+            Value updated;
+            updated.items = source->size() == 1
+                ? std::make_shared<std::vector<Value>>(length, source->front())
+                : std::make_shared<std::vector<Value>>(*source);
+            updated.items->at(static_cast<std::size_t>(idx)) = std::move(written);
+            if (k == 0) {
+                env.find(root_expr.text)->value = std::move(updated);
+                return;
+            }
+            written = std::move(updated);
+        }
+    }
+
+    coop::Routine<Value> eval_index(const Expr& e, Env& env) {
+        const Value receiver = co_await borrow(e.args[0], env);
+        const Value index = co_await eval(e.args[1], env);
+        co_return read_indexed_element(e, receiver, index.integer);
     }
 
     coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
@@ -1297,35 +1394,7 @@ private:
         }
         case Builtin::BoundedRangeFromStr: {
             const Value input = co_await eval(e.args.front(), env);
-            const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
-            std::int32_t scalar_kind = -1;
-            switch (range.base.kind) {
-            case Kind::UInt8: scalar_kind = 0; break;
-            case Kind::UInt16: scalar_kind = 1; break;
-            case Kind::UInt32: scalar_kind = 2; break;
-            case Kind::Int32: scalar_kind = 3; break;
-            case Kind::Int64: scalar_kind = 4; break;
-            default: break;
-            }
-            const auto parsed = parse_decimal_scalar(input.text, scalar_kind);
-            if (!parsed) {
-                co_return make_variant(meta.type.structure, 1,
-                                       {make_variant(parse_error_type().structure, 0, {})});
-            }
-            if (!std::get<RangeBounds<std::int64_t>>(range.bounds).contains(*parsed)) {
-                co_return make_variant(meta.type.structure, 1,
-                                       {make_variant(parse_error_type().structure, 1, {})});
-            }
-            Value scalar;
-            switch (range.base.kind) {
-            case Kind::UInt8: scalar.u8 = static_cast<std::uint8_t>(*parsed); break;
-            case Kind::UInt16: scalar.u16 = static_cast<std::uint16_t>(*parsed); break;
-            case Kind::UInt32: scalar.u32 = static_cast<std::uint32_t>(*parsed); break;
-            case Kind::Int32: scalar.integer = static_cast<std::int32_t>(*parsed); break;
-            case Kind::Int64: scalar.i64 = *parsed; break;
-            default: break;
-            }
-            co_return make_variant(meta.type.structure, 0, {scalar});
+            co_return eval_bounded_range_from_str(meta, input.text);
         }
         case Builtin::TryFromU8: {
             const Value input = co_await eval(e.args.front(), env);
@@ -1667,6 +1736,205 @@ private:
             co_return clone;
         }
         if (meta.builtin == Builtin::StringFrom) co_return receiver;
+        if (meta.method == Method::PhiMap) {
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(receiver);
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
+        if (meta.method == Method::OptionIsSome || meta.method == Method::ResultIsOk) {
+            Value out;
+            out.boolean = receiver.object->slots.front().integer == 0;
+            co_return out;
+        }
+        if (meta.method == Method::OptionIsNone || meta.method == Method::ResultIsErr) {
+            Value out;
+            out.boolean = receiver.object->slots.front().integer != 0;
+            co_return out;
+        }
+        if (meta.method == Method::OptionUnwrapOr || meta.method == Method::ResultUnwrapOr) {
+            Value fallback = co_await eval(e.args[1], env);
+            if (receiver.object->slots.front().integer == 0)
+                co_return take_first_payload(receiver);
+            co_return fallback;
+        }
+        if (meta.method == Method::OptionAndThen) {
+            if (receiver.object->slots.front().integer != 0) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures)
+                input.push_back(env.find(capture.name)->value);
+            input.push_back(take_first_payload(receiver));
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
+        if (meta.method == Method::ResultAndThen) {
+            if (receiver.object->slots.front().integer != 0) {
+                Value err_tag;
+                err_tag.integer = 1;
+                co_return own(meta.type.structure, {err_tag, take_first_payload(receiver)});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures)
+                input.push_back(env.find(capture.name)->value);
+            input.push_back(take_first_payload(receiver));
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
+        if (meta.method == Method::ResultMapErr) {
+            if (receiver.object->slots.front().integer == 0) {
+                Value ok_tag;
+                ok_tag.integer = 0;
+                if (receiver.object->slots.size() < 2)
+                    co_return own(meta.type.structure, {ok_tag});
+                co_return own(meta.type.structure, {ok_tag, take_first_payload(receiver)});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures)
+                input.push_back(env.find(capture.name)->value);
+            input.push_back(take_first_payload(receiver));
+            Value mapped = co_await call(meta.closure->body, std::move(input), e.pos);
+            Value err_tag;
+            err_tag.integer = 1;
+            co_return own(meta.type.structure, {err_tag, std::move(mapped)});
+        }
+        if (meta.method == Method::VecIsEmpty) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            Value out;
+            out.boolean = object.slots.empty();
+            co_return out;
+        }
+        if (meta.method == Method::VecPop) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            if (object.slots.empty()) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            Value removed = std::move(object.slots.back());
+            object.slots.pop_back();
+            Value some_tag;
+            some_tag.integer = 0;
+            co_return own(meta.type.structure, {some_tag, std::move(removed)});
+        }
+        if (meta.method == Method::VecClear) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            while (!object.slots.empty()) {
+                Value removed = std::move(object.slots.back());
+                object.slots.pop_back();
+                if (removed.object) release(Owned{removed.object, object.children});
+            }
+            co_return Value{};
+        }
+        if (meta.method == Method::VecFold) {
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            Value acc = co_await eval(e.args[1], env);
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 2);
+                for (const auto& capture : meta.closure->captures)
+                    input.push_back(env.find(capture.name)->value);
+                input.push_back(std::move(acc));
+                input.push_back(object.slots[i]);
+                acc = co_await call(meta.closure->body, std::move(input), e.pos);
+            }
+            co_return acc;
+        }
+        if (meta.method == Method::VecAny || meta.method == Method::VecAll) {
+            const bool is_any = meta.method == Method::VecAny;
+            auto& object = *receiver.object;
+            object.retain_gap.finish(object.slots);
+            Value out;
+            out.boolean = !is_any;
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 1);
+                for (const auto& capture : meta.closure->captures)
+                    input.push_back(env.find(capture.name)->value);
+                input.push_back(object.slots[i]);
+                const Value matched = co_await call(meta.closure->body, std::move(input), e.pos);
+                if (is_any && matched.boolean) { out.boolean = true; break; }
+                if (!is_any && !matched.boolean) { out.boolean = false; break; }
+            }
+            co_return out;
+        }
+        if (meta.method == Method::OptionMap) {
+            const auto tag = receiver.object->slots.front().integer;
+            if (tag != 0) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(take_first_payload(receiver));
+            Value mapped = co_await call(meta.closure->body, std::move(input), e.pos);
+            Value some_tag;
+            some_tag.integer = 0;
+            co_return own(meta.type.structure, {some_tag, std::move(mapped)});
+        }
+        if (meta.method == Method::ResultMap) {
+            const auto tag = receiver.object->slots.front().integer;
+            if (tag != 0) {
+                Value err_tag;
+                err_tag.integer = 1;
+                co_return own(meta.type.structure, {err_tag, take_first_payload(receiver)});
+            }
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(take_first_payload(receiver));
+            Value mapped = co_await call(meta.closure->body, std::move(input), e.pos);
+            Value ok_tag;
+            ok_tag.integer = 0;
+            co_return own(meta.type.structure, {ok_tag, std::move(mapped)});
+        }
+        if (meta.method == Method::VecMap) {
+            auto& object = *receiver.object;
+            std::vector<Value> out_slots;
+            out_slots.reserve(object.slots.size());
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 1);
+                for (const auto& capture : meta.closure->captures) {
+                    input.push_back(env.find(capture.name)->value);
+                }
+                input.push_back(object.slots[i]);
+                out_slots.push_back(co_await call(meta.closure->body, std::move(input), e.pos));
+            }
+            co_return own(meta.type.structure, std::move(out_slots));
+        }
+        if (meta.method == Method::VecFilter) {
+            auto& object = *receiver.object;
+            std::vector<Value> out_slots;
+            for (std::size_t i = 0; i < object.slots.size(); ++i) {
+                std::vector<Value> input;
+                input.reserve(meta.closure->captures.size() + 1);
+                for (const auto& capture : meta.closure->captures) {
+                    input.push_back(env.find(capture.name)->value);
+                }
+                input.push_back(object.slots[i]);
+                const Value kept = co_await call(meta.closure->body, std::move(input), e.pos);
+                if (kept.boolean) out_slots.push_back(object.slots[i]);
+            }
+            co_return own(meta.type.structure, std::move(out_slots));
+        }
         if (meta.method == Method::VecRetain) {
             auto& object = *receiver.object;
             object.retain_gap.finish(object.slots);
@@ -1787,7 +2055,14 @@ private:
         case Method::Clone:
         case Method::None: case Method::ArcClone:
             break;
-        case Method::Spawn: case Method::SpawnJob: case Method::VecRetain:
+        case Method::Spawn: case Method::SpawnJob: case Method::VecRetain: case Method::PhiMap:
+        case Method::OptionMap: case Method::OptionIsSome: case Method::OptionIsNone:
+        case Method::OptionUnwrapOr: case Method::OptionAndThen:
+        case Method::ResultMap: case Method::ResultIsOk: case Method::ResultIsErr:
+        case Method::ResultUnwrapOr: case Method::ResultAndThen: case Method::ResultMapErr:
+        case Method::VecMap: case Method::VecFilter: case Method::VecIsEmpty:
+        case Method::VecPop: case Method::VecClear: case Method::VecFold:
+        case Method::VecAny: case Method::VecAll:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
         }
@@ -1864,6 +2139,45 @@ private:
         co_return v;
     }
 
+    Value apply_binary_scalar(Position pos, std::string_view op, Kind result, const Value& left, const Value& right) {
+        Value v;
+        if (result == Kind::Int32) {
+            v.integer = is_bitwise_op(op) ? eval_i32_bit(op, left.integer, right.integer, pos)
+                                          : eval_i32(op.front(), left.integer, right.integer, pos);
+            return v;
+        }
+        if (result == Kind::Int64) {
+            v.i64 = is_bitwise_op(op) ? eval_i64_bit(op, left.i64, right.i64, pos)
+                                      : eval_i64(op.front(), left.i64, right.i64, pos);
+            return v;
+        }
+        if (result == Kind::UInt32) {
+            v.u32 = is_bitwise_op(op) ? eval_u32_bit(op, left.u32, right.u32, pos)
+                                      : eval_u32(op.front(), left.u32, right.u32, pos);
+            return v;
+        }
+        if (result == Kind::UInt64) {
+            v.u64 = is_bitwise_op(op) ? eval_u64_bit(op, left.u64, right.u64, pos)
+                                      : eval_u64(op.front(), left.u64, right.u64, pos);
+            return v;
+        }
+        if (result == Kind::Float32) {
+            if (op == "/" && right.number32 == 0.0f) fail(pos, "E_RUNTIME", "division by zero");
+            v.number32 = finite(float32_arithmetic(op.front(), left.number32, right.number32), pos,
+                                "the result of `" + std::string(op) + "`");
+            return v;
+        }
+        if (op == "+") v.number = left.number + right.number;
+        else if (op == "-") v.number = left.number - right.number;
+        else if (op == "*") v.number = left.number * right.number;
+        else {
+            if (right.number == 0.0) fail(pos, "E_RUNTIME", "division by zero");
+            v.number = left.number / right.number;
+        }
+        v.number = finite(v.number, pos, "the result of `" + std::string(op) + "`");
+        return v;
+    }
+
     static bool compare_scalar(std::string_view op, Kind kind, const Value& left, const Value& right) {
         if (kind == Kind::Int32 || kind == Kind::JobPriority) return compare_numbers(op, left.integer, right.integer);
         if (kind == Kind::Int64) return compare_numbers(op, left.i64, right.i64);
@@ -1917,6 +2231,26 @@ private:
             case Method::AtomicLoad:
             case Method::AtomicStore:
             case Method::VecRetain:
+            case Method::PhiMap:
+            case Method::OptionMap:
+            case Method::OptionIsSome:
+            case Method::OptionIsNone:
+            case Method::OptionUnwrapOr:
+            case Method::OptionAndThen:
+            case Method::ResultMap:
+            case Method::ResultIsOk:
+            case Method::ResultIsErr:
+            case Method::ResultUnwrapOr:
+            case Method::ResultAndThen:
+            case Method::ResultMapErr:
+            case Method::VecMap:
+            case Method::VecFilter:
+            case Method::VecIsEmpty:
+            case Method::VecPop:
+            case Method::VecClear:
+            case Method::VecFold:
+            case Method::VecAny:
+            case Method::VecAll:
                 return false;
             default:
                 break;
@@ -1989,6 +2323,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
                 }
             }
+            const bool borrowed_result = analysis_.signatures.at(&fn).result.shared_structure;
             Value result;
             try {
                 Env body{&env, {}};
@@ -1996,11 +2331,11 @@ private:
                 const Type& result_type = analysis_.signatures.at(&fn).result;
                 if (!result.object && is_unit_result(result_type))
                     result = make_variant(result_type.structure, 0, {});
-                adopt_at(frame, result);
+                if (!borrowed_result) adopt_at(frame, result);
             } catch (FunctionReturn& returned) {
                 result = std::move(returned.value);
                 const Owned pending = std::exchange(returns_.back(), Owned{});
-                if (result.object) {
+                if (!borrowed_result && result.object) {
                     owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(frame), pending);
                 }
             }
@@ -2012,7 +2347,7 @@ private:
                     fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
                 }
             }
-            drain(frame + (result.object ? 1 : 0));
+            drain(frame + (!borrowed_result && result.object ? 1 : 0));
             return result;
         } catch (const coop::Cancelled&) {
             drain(frame);
@@ -2058,16 +2393,21 @@ private:
                 }
                 case Statement::Kind::Return: {
                     Value value;
+                    const bool borrowed = !st.values.empty() && analysis_.exprs.contains(&st.values.front()) &&
+                        analysis_.exprs.at(&st.values.front()).type.shared_structure;
                     if (!st.values.empty()) value = eval_sync(st.values.front(), env);
-                    return_value(std::move(value));
+                    return_value(std::move(value), borrowed);
                 }
                 case Statement::Kind::Tail:
                     result = eval_sync(st.values.front(), env);
                     break;
                 }
             }
-            adopt_at(mark, result);
-            drain(mark + (result.object ? 1 : 0));
+            const bool borrowed_tail = !statements.empty() && statements.back().kind == Statement::Kind::Tail &&
+                analysis_.exprs.contains(&statements.back().values.front()) &&
+                analysis_.exprs.at(&statements.back().values.front()).type.shared_structure;
+            if (!borrowed_tail) adopt_at(mark, result);
+            drain(mark + (!borrowed_tail && result.object ? 1 : 0));
             return result;
         } catch (FunctionReturn&) {
             drain(mark);
@@ -2290,6 +2630,48 @@ private:
         return v;
     }
 
+    Value eval_bounded_range_from_str(const ExprInfo& meta, std::string_view input_text) {
+        const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
+        std::int32_t scalar_kind = -1;
+        switch (range.base.kind) {
+        case Kind::UInt8: scalar_kind = 0; break;
+        case Kind::UInt16: scalar_kind = 1; break;
+        case Kind::UInt32: scalar_kind = 2; break;
+        case Kind::Int32: scalar_kind = 3; break;
+        case Kind::Int64: scalar_kind = 4; break;
+        case Kind::Float32: scalar_kind = 5; break;
+        default: break;
+        }
+        const auto parsed = parse_decimal_scalar(input_text, scalar_kind);
+        if (!parsed) {
+            return make_variant(meta.type.structure, 1,
+                                {make_variant(parse_error_type().structure, 0, {})});
+        }
+        Value scalar;
+        if (const auto* floating = std::get_if<RangeBounds<float>>(&range.bounds)) {
+            const float value = std::bit_cast<float>(static_cast<std::uint32_t>(*parsed));
+            if (!floating->contains(value)) {
+                return make_variant(meta.type.structure, 1,
+                                    {make_variant(parse_error_type().structure, 1, {})});
+            }
+            scalar.number32 = value;
+        } else {
+            if (!std::get<RangeBounds<std::int64_t>>(range.bounds).contains(*parsed)) {
+                return make_variant(meta.type.structure, 1,
+                                    {make_variant(parse_error_type().structure, 1, {})});
+            }
+            switch (range.base.kind) {
+            case Kind::UInt8: scalar.u8 = static_cast<std::uint8_t>(*parsed); break;
+            case Kind::UInt16: scalar.u16 = static_cast<std::uint16_t>(*parsed); break;
+            case Kind::UInt32: scalar.u32 = static_cast<std::uint32_t>(*parsed); break;
+            case Kind::Int32: scalar.integer = static_cast<std::int32_t>(*parsed); break;
+            case Kind::Int64: scalar.i64 = *parsed; break;
+            default: break;
+            }
+        }
+        return make_variant(meta.type.structure, 0, {scalar});
+    }
+
     Value eval_call_sync(const Expr& e, const ExprInfo& meta, Env& env) {
         if (meta.builtin == Builtin::CodeParse) {
             const Value input = eval_sync(e.args.front(), env);
@@ -2302,35 +2684,7 @@ private:
         }
         if (meta.builtin == Builtin::BoundedRangeFromStr) {
             const Value input = eval_sync(e.args.front(), env);
-            const auto& range = *result_success_type(*meta.type.structure).structure->bounded_range;
-            int scalar_kind = 3;
-            switch (range.base.kind) {
-            case Kind::UInt8: scalar_kind = 0; break;
-            case Kind::UInt16: scalar_kind = 1; break;
-            case Kind::UInt32: scalar_kind = 2; break;
-            case Kind::Int32: scalar_kind = 3; break;
-            case Kind::Int64: scalar_kind = 4; break;
-            default: break;
-            }
-            const auto parsed = parse_decimal_scalar(input.text, scalar_kind);
-            if (!parsed) {
-                return make_variant(meta.type.structure, 1,
-                                    {make_variant(parse_error_type().structure, 0, {})});
-            }
-            if (!std::get<RangeBounds<std::int64_t>>(range.bounds).contains(*parsed)) {
-                return make_variant(meta.type.structure, 1,
-                                    {make_variant(parse_error_type().structure, 1, {})});
-            }
-            Value scalar;
-            switch (range.base.kind) {
-            case Kind::UInt8: scalar.u8 = static_cast<std::uint8_t>(*parsed); break;
-            case Kind::UInt16: scalar.u16 = static_cast<std::uint16_t>(*parsed); break;
-            case Kind::UInt32: scalar.u32 = static_cast<std::uint32_t>(*parsed); break;
-            case Kind::Int32: scalar.integer = static_cast<std::int32_t>(*parsed); break;
-            case Kind::Int64: scalar.i64 = *parsed; break;
-            default: break;
-            }
-            return make_variant(meta.type.structure, 0, {scalar});
+            return eval_bounded_range_from_str(meta, input.text);
         }
         if (meta.builtin == Builtin::None && meta.callee != nullptr && !meta.closure &&
             meta.default_arguments.empty() && !meta.arc_receiver && !meta.discarded_async_call) {
@@ -2351,6 +2705,11 @@ private:
     }
 
     Value eval_sync(const Expr& e, Env& env) {
+        // 동기 평가 한 번에 여러 C++ 스택 프레임을 쓴다. 깊은 식이나 재귀 호출은
+        // 코루틴으로 이어서 평가한다. Salus 호출 한도와 소멸자 예비는 Depth가 그대로 센다.
+        constexpr int sync_expression_limit = 128;
+        if (sync_eval_depth_ >= sync_expression_limit) return eval(e, env).sync();
+        const ScopedCount nesting(sync_eval_depth_);
         const ExprInfo& meta = info(e);
         if (meta.variant) return eval(e, env).sync();
         if (meta.unit_result_argument) return eval_sync(e.args.front(), env);
@@ -2419,7 +2778,8 @@ private:
         case Expr::Kind::Break:
             if (!e.args.empty()) {
                 Value value = eval_sync(e.args.front(), env);
-                if (value.object) break_owner_ = Owned{value.object, claim(*value.object)};
+                if (value.object && !info(e.args.front()).type.shared_structure)
+                    break_owner_ = Owned{value.object, claim(*value.object)};
                 break_value_ = std::move(value);
             }
             throw LoopJump::Break;
@@ -2427,8 +2787,10 @@ private:
             throw LoopJump::Continue;
         case Expr::Kind::Return: {
             Value value;
+            const bool borrowed = !e.args.empty() && analysis_.exprs.contains(&e.args.front()) &&
+                analysis_.exprs.at(&e.args.front()).type.shared_structure;
             if (!e.args.empty()) value = eval_sync(e.args.front(), env);
-            return_value(std::move(value));
+            return_value(std::move(value), borrowed);
         }
         case Expr::Kind::Block: {
             bool needs_scope = false;
@@ -2443,7 +2805,7 @@ private:
             return eval_block_sync(e.body, local);
         }
         case Expr::Kind::Unary: {
-            if (e.text == "&") {
+            if (e.text == "&" || e.text == "&mut") {
                 if (meta.type.kind == Kind::Text) return eval_sync(e.args.front(), env);
                 if (meta.type.shared_structure) return borrow_sync(e.args.front(), env);
                 Value reference;
@@ -2471,6 +2833,37 @@ private:
             return eval_binary_sync(e, env, e.text, meta.type.kind);
         case Expr::Kind::Assign: {
             const Expr& target = e.args.front();
+            if (target.kind == Expr::Kind::Index) {
+                const Expr* root_expr = nullptr;
+                const auto steps = index_assign_steps(target, root_expr);
+                const Local* root_local = root_expr->kind == Expr::Kind::Name ? env.find(root_expr->text) : nullptr;
+                if (!root_local) fail(root_expr->pos, "E_RUNTIME", "no value for checked binding `" + root_expr->text + "`");
+                std::vector<Value> containers(steps.size());
+                std::vector<std::int32_t> indices(steps.size(), 0);
+                containers[0] = root_local->value;
+                for (std::size_t k = 0; k + 1 < steps.size(); ++k) {
+                    const Expr& step = *steps[k];
+                    if (step.kind == Expr::Kind::Field) {
+                        containers[k + 1] = containers[k].object->slots.at(info(step).field_index);
+                    } else {
+                        indices[k] = eval_sync(step.args[1], env).integer;
+                        containers[k + 1] = read_indexed_element(step, containers[k], indices[k]);
+                    }
+                }
+                const std::size_t leaf = steps.size() - 1;
+                indices[leaf] = eval_sync(target.args[1], env).integer;
+                Value next;
+                if (e.text == "=") {
+                    next = eval_sync(e.args[1], env);
+                } else {
+                    const Value lhs_val = read_indexed_element(target, containers[leaf], indices[leaf]);
+                    const Value rhs_val = eval_sync(e.args[1], env);
+                    next = apply_binary_scalar(e.pos, std::string_view(e.text).substr(0, e.text.size() - 1),
+                                               info(target).type.kind, lhs_val, rhs_val);
+                }
+                writeback_indexed_assign(env, *root_expr, steps, containers, indices, std::move(next));
+                return Value{};
+            }
             Value next;
             if (e.text == "=") next = eval_sync(e.args[1], env);
             else next = eval_binary_sync(e, env, std::string_view(e.text).substr(0, e.text.size() - 1), info(target).type.kind);
@@ -2479,18 +2872,6 @@ private:
                 auto& parent = *receiver.object;
                 if (next.object) next.object->owner = parent.children;
                 const Value old = std::exchange(parent.slots.at(info(target).field_index), std::move(next));
-                if (old.object) release(Owned{old.object, parent.children});
-                return Value{};
-            }
-            if (target.kind == Expr::Kind::Index) {
-                const Value receiver = borrow_sync(target.args.front(), env);
-                const Value index = eval_sync(target.args[1], env);
-                auto& parent = *receiver.object;
-                parent.retain_gap.finish(parent.slots);
-                if (index.integer < 0 || static_cast<std::size_t>(index.integer) >= parent.slots.size())
-                    fail(target.pos, "E_RUNTIME", "Vec index out of bounds");
-                if (next.object) next.object->owner = parent.children;
-                const Value old = std::exchange(parent.slots[static_cast<std::size_t>(index.integer)], std::move(next));
                 if (old.object) release(Owned{old.object, parent.children});
                 return Value{};
             }
@@ -2550,6 +2931,7 @@ private:
     bool mask_output_;
     std::uint64_t next_token_ = 1;
     int depth_ = 0;
+    int sync_eval_depth_ = 0;
     std::vector<Owned> owned_;   // 모든 활성 영역의 소유권 등록이며, 오래된 것부터 나열한다.
     std::vector<Owned> returns_; // 활성 호출마다: 반환 중인 소유 값이다.
     Value break_value_{};        // 가장 가까운 `loop`로 전파 중인 break 값이다.

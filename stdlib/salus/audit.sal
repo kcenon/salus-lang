@@ -13,17 +13,30 @@ export fn backend_name() -> str {
     unsafe { salus_rt_obs_backend_name() }
 }
 
+fn has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 { return true; }
+        i += 1;
+    }
+    return false;
+}
+
 export fn open(path: str) -> i32 {
+    if has_nul(path) { return -7; }
     #[safety("salus_rt_audit_open validates path and prevents collision with operational logs")]
     unsafe { salus_rt_audit_open(path) }
 }
 
 export fn append(handle: i32, actor: str, action: str, resource_id: str, ts_ms: i64) -> i32 {
+    if has_nul(actor) || has_nul(action) || has_nul(resource_id) { return -7; }
     #[safety("salus_rt_audit_append writes fsynced hash-chained audit record")]
     unsafe { salus_rt_audit_append(handle, actor, action, resource_id, ts_ms) }
 }
 
 export fn verify_chain(path: str) -> i32 {
+    if has_nul(path) { return -7; }
     #[safety("salus_rt_audit_verify_chain recomputes rolling hash chain across audit log")]
     unsafe { salus_rt_audit_verify_chain(path) }
 }
@@ -31,4 +44,35 @@ export fn verify_chain(path: str) -> i32 {
 export fn close(handle: i32) -> i32 {
     #[safety("salus_rt_audit_close closes file descriptor and releases audit handle slot")]
     unsafe { salus_rt_audit_close(handle) }
+}
+
+export struct AuditError {
+    export code: i32;
+    export op: str;
+}
+
+/// RAII-managed tamper-evident audit log handle that automatically closes on drop.
+export struct AuditLog {
+    handle: i32;
+
+    ~AuditLog() {
+        if self.handle > 0 {
+            let _ = close(self.handle);
+        }
+    }
+
+    export fn raw_handle(&self) -> i32 { self.handle }
+
+    export fn append(&mut self, actor: str, action: str, resource_id: str, ts_ms: i64) -> Result<i32, AuditError> {
+        let rc = append(self.handle, actor, action, resource_id, ts_ms);
+        if rc != 0 { return Err(AuditError { code: rc, op: "append" }); }
+        return Ok(0);
+    }
+}
+
+export fn open_raii(path: str) -> Result<AuditLog, AuditError> {
+    if has_nul(path) { return Err(AuditError { code: -7, op: "open_nul" }); }
+    let h = open(path);
+    if h <= 0 { return Err(AuditError { code: h, op: "open" }); }
+    return Ok(AuditLog { handle: h });
 }

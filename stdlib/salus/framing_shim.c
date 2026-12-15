@@ -13,8 +13,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_FRAME_SLOTS 64
+#define MAX_FRAME_SLOTS SALUS_BYTES_MAX_HANDLES
 #define MAX_FRAME_CAP (16 * 1024 * 1024)
+#define FRAME_IDX_BITS 9u
+#define FRAME_IDX_MASK ((1u << FRAME_IDX_BITS) - 1u)
+#define FRAME_GEN_MASK ((1u << (31u - FRAME_IDX_BITS)) - 1u)
 
 typedef struct {
     int in_use;
@@ -29,13 +32,13 @@ static FrameSlot g_frames[MAX_FRAME_SLOTS];
 static pthread_mutex_t g_frames_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static int32_t encode_frame_handle(int slot_idx, uint32_t gen) {
-    return (int32_t)(((gen & 0x7FFFFFu) << 8) | (uint32_t)(slot_idx + 1));
+    return (int32_t)(((gen & FRAME_GEN_MASK) << FRAME_IDX_BITS) | (uint32_t)(slot_idx + 1));
 }
 
 static FrameSlot* get_slot_locked(int32_t handle) {
     if (handle < 1) return NULL;
-    int idx = (handle & 0xFF) - 1;
-    uint32_t gen = ((uint32_t)handle) >> 8;
+    int idx = (int)(((uint32_t)handle) & FRAME_IDX_MASK) - 1;
+    uint32_t gen = ((uint32_t)handle) >> FRAME_IDX_BITS;
     if (idx < 0 || idx >= MAX_FRAME_SLOTS || gen == 0) return NULL;
     FrameSlot* s = &g_frames[idx];
     return (s->in_use && s->gen == gen) ? s : NULL;
@@ -55,8 +58,8 @@ int32_t salus_rt_bytes_new(int32_t max_bytes) {
                 pthread_mutex_unlock(&g_frames_mu);
                 return SALUS_BYTES_ERR_TOO_LARGE;
             }
-            uint32_t next_gen = (g_frames[i].gen & 0x7FFFFFu) + 1u;
-            if (next_gen == 0 || next_gen > 0x7FFFFFu) next_gen = 1u;
+            uint32_t next_gen = (g_frames[i].gen & FRAME_GEN_MASK) + 1u;
+            if (next_gen == 0 || next_gen > FRAME_GEN_MASK) next_gen = 1u;
             g_frames[i].in_use = 1;
             g_frames[i].gen = next_gen;
             g_frames[i].data = buf;
@@ -140,6 +143,56 @@ int32_t salus_rt_bytes_mllp_validate(int32_t handle) {
     return rc;
 }
 
+static _Thread_local char g_tls_decoded_buf[65536];
+static pthread_key_t g_tls_large_key;
+static pthread_once_t g_tls_large_once = PTHREAD_ONCE_INIT;
+
+static void init_tls_large_key(void) {
+    (void)pthread_key_create(&g_tls_large_key, free);
+}
+
+static const char* copy_to_tls_decoded(const uint8_t* src, size_t plen) {
+    if (plen < sizeof(g_tls_decoded_buf)) {
+        memcpy(g_tls_decoded_buf, src, plen);
+        g_tls_decoded_buf[plen] = '\0';
+        return g_tls_decoded_buf;
+    }
+    (void)pthread_once(&g_tls_large_once, init_tls_large_key);
+    char* prev = (char*)pthread_getspecific(g_tls_large_key);
+    char* copy = (char*)malloc(plen + 1);
+    if (!copy) return "";
+    memcpy(copy, src, plen);
+    copy[plen] = '\0';
+    (void)pthread_setspecific(g_tls_large_key, copy);
+    free(prev);
+    return copy;
+}
+
+static int is_valid_utf8_no_nul(const unsigned char* s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = s[i];
+        if (c == 0x00) return 0;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return 0;
+        size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > len) return 0;
+        for (size_t k = 1; k < w; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return 0;
+        }
+        unsigned char second = s[i + 1];
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return 0;
+        }
+        i += w;
+    }
+    return 1;
+}
+
 const char* salus_rt_bytes_mllp_decode(int32_t handle) {
     pthread_mutex_lock(&g_frames_mu);
     FrameSlot* s = get_slot_locked(handle);
@@ -148,17 +201,13 @@ const char* salus_rt_bytes_mllp_decode(int32_t handle) {
         return "";
     }
     size_t plen = s->len - 3;
-    char* copy = (char*)malloc(plen + 1);
-    if (!copy) {
+    if (!is_valid_utf8_no_nul(s->data + 1, plen)) {
         pthread_mutex_unlock(&g_frames_mu);
         return "";
     }
-    memcpy(copy, s->data + 1, plen);
-    copy[plen] = '\0';
-    free(s->decoded);
-    s->decoded = copy;
+    const char* out = copy_to_tls_decoded(s->data + 1, plen);
     pthread_mutex_unlock(&g_frames_mu);
-    return copy;
+    return out;
 }
 
 int32_t salus_rt_bytes_dicom_pdu_encode(int32_t handle, int32_t pdu_type, const char* payload) {
@@ -236,21 +285,13 @@ const char* salus_rt_bytes_dicom_pdu_payload_str(int32_t handle) {
         return "";
     }
     uint32_t plen = 0;
-    if (validate_pdu(s, &plen) < 0) {
+    if (validate_pdu(s, &plen) < 0 || !is_valid_utf8_no_nul(s->data + 6, (size_t)plen)) {
         pthread_mutex_unlock(&g_frames_mu);
         return "";
     }
-    char* copy = (char*)malloc((size_t)plen + 1);
-    if (!copy) {
-        pthread_mutex_unlock(&g_frames_mu);
-        return "";
-    }
-    memcpy(copy, s->data + 6, (size_t)plen);
-    copy[plen] = '\0';
-    free(s->decoded);
-    s->decoded = copy;
+    const char* out = copy_to_tls_decoded(s->data + 6, (size_t)plen);
     pthread_mutex_unlock(&g_frames_mu);
-    return copy;
+    return out;
 }
 
 int32_t salus_rt_bytes_truncate(int32_t handle, int32_t new_len) {

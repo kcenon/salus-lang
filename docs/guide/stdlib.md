@@ -1,0 +1,50 @@
+# Standard Library Reference (`stdlib/salus`)
+
+> **Language**: **English** | [한국어](stdlib.ko.md)
+
+The Salus prototype ships 23 standard library modules under `stdlib/salus/`, importable with `import salus.<module>;`. Pure-Salus modules run identically across all three execution engines (AST, MIR, Native LLVM AOT); runtime-backed modules link against either the standalone C99 shims (`stdlib/salus/*_shim.c`) or optional `kcenon` C++20 adapters (`runtime/adapters/kcenon_*.cpp`).
+
+> [!IMPORTANT]
+> Medical domain modules (`salus.hl7`, `salus.fhir`, `salus.dicom`, `salus.workflow`) are **prototype libraries for synthetic data and integration testing only**. They are not clinically certified product libraries.
+
+## Core Data, Text & Math (Pure Salus — 3-Engine Verified)
+
+| Module | Key Exports | Notes |
+|---|---|---|
+| `salus.collections` | `RingBuffer<T>` (bounded FIFO; immediate drop on eviction, O(n) shift on `push_overwrite`/`pop_front`), `StringMap<V>` / `IntMap<V>` (Copy `V`, O(n) insertion-ordered), `StrSet`, `IntSet`, `sort_i32`/`sort_i64`/`sort_f64` (NaN-safe total order), `is_sorted_i32`/`is_sorted_i64`/`is_sorted_f64`, `binary_search_i32`/`binary_search_i64` | Deterministic, non-recursive algorithms (IEC 62304 Class B/C friendly). |
+| `salus.strings` | `is_empty`, `len`, `char_len` (UTF-8 codepoints), `trim`/`trim_start`/`trim_end`, `contains`, `starts_with`, `ends_with`, `index_of`/`last_index_of`, `replace`, `split`, `join`, `repeat`, `pad_left`/`pad_right` (codepoint width), `to_upper`/`to_lower` (UTF-8 preserving), `is_ascii_digit`/`is_ascii_alpha`, `parse_i32`/`parse_i64` | Returns `Option<T>` (`T?`) on fallible lookups and parses. |
+| `salus.math` | `abs_i32`/`abs_i64` (saturating), `abs_f64` (`-0.0 -> +0.0`), `min_*`/`max_*`/`clamp_*`, `gcd` (`i64::MIN`-safe), `lcm` (`i64?`), `pow_i64` (`i64?`), `sqrt_f64` (exact `2^(±2k)` range reduction), `lerp_f64`, `mean_f64`/`variance_f64`/`median_f64` (overflow- & NaN-safe) | Full `f64` dynamic range precision; non-finite/overflow cases return `None`. |
+| `salus.datetime` | `is_leap_year`, `days_in_month`, `days_from_civil`, `unix_ms`, `try_unix_ms`, `format_iso8601` (validated), `format_dicom_da`/`tm`, `iso_date_to_dicom_da`, `iso_time_to_dicom_tm`, `iso_datetime_to_unix_ms` (strict fixed-width) | Calendar validation and DICOM DA/TM conversion helpers. |
+| `salus.codec` | `hex_encode_*`, `hex_decode_bytes`, `hex_decode_bytes_strict` (`Vec<i32>?`), `base64_encode_bytes`, `base64_decode_bytes`, `base64_decode_bytes_strict` (RFC 4648 canonical padding), `pack_be32`, `crc32_bytes` | Pure-Salus binary/text encoding with strict and lenient decoders. |
+| `salus.json` | `is_valid` (rejects duplicate keys, unpaired UTF-16 surrogates, `\u0000`), `get_str`/`get_i64`, `try_get_str`/`try_get_i64`/`try_get_num_str`, `is_str`/`is_i64`, `array_len` (single-pass native), `get_str_at`/`get_i64_at`, `escape`, `quote`, `kv_*`, `object1`/`object2`/`object3` | Single-pass native JSON extraction and serialization helpers. |
+| `salus.path` | `is_absolute`, `join`, `basename`, `dirname`, `extension`, `stem`, `normalize` | POSIX path manipulation (`stem`/`extension` consistent on trailing dots). |
+| `salus.cli` | `has_flag`, `get_option`, `positional_count`, `positional_at`, `*_with_opts` | Command-line flag and option parsing. |
+
+## Medical Domain & Clinical Gateway (Prototype — Synthetic Data Only)
+
+| Module | Key Exports | Notes |
+|---|---|---|
+| `salus.hl7` | `Hl7Message`, `Hl7Error`, `parse` (validates MSH-1/MSH-2), `field`, `repetitions`, `component`, `subcomponent`, `message_type`, `control_id`, `version`, `patient_id`, `escape_text`, `unescape_text`, `build_ack`, `build_ack_at`, `is_valid_ack_code` | Pure Salus, 3-engine verified; MSH-7..12 aligned, HD-safe & injection-safe. |
+| `salus.fhir` | `FhirPatient`, `FhirObservation`, `FhirError`, `validate_fhir_id`, `validate_fhir_date`, `validate_observation_status`, `validate_gender`, `validate_bundle_type`, `build_patient_json`, `build_observation_json`, `build_bundle_json` (validates entries), `parse_resource_type`, `parse_patient`, `parse_observation_status` | Pure Salus built on `salus.json`, 3-engine verified. |
+| `salus.workflow` | `DeliveryState` (`Pending`, `InFlight`, `Delivered`, `Uncertain`, `Failed`, `Quarantined`), `TransitionError`, `transition`, `is_terminal`, `state_name`, `state_code`, `state_from_code`, `retry_backoff_ms`, `idempotency_key` (length-prefixed, collision-free) | Deterministic gateway delivery state machine, 3-engine verified. |
+| `salus.dicom` | RAII `DicomDataset` (`~DicomDataset()`, `open_new`, `open_part10`, `set`, `get`, `get_raw`, `has_nonempty_tag`, `write`, `deidentify`, NUL-guarded), standard tag constants (`tag_patient_id`, `tag_modality`, ...), plus low-level Part 10 / PS3.15 / HL7-to-MWL / DIMSE C-ECHO C ABI wrappers | Native runtime backed (`pacs_bridge_shim.c` or `kcenon` adapter). |
+
+## Systems, Networking, Storage & Observability
+
+| Module | Key Exports | Backend |
+|---|---|---|
+| `salus.env` | Process argument and environment access | Built-in runtime |
+| `salus.fs` | `FsError`, `try_read_text`/`try_read_text_auto`, `write_text` (`0600` owner-only atomic), `append_text`, `exists`/`size`/`mkdir_all`/`remove`/`list_dir`, unified `path_join`/`basename`/`dirname` | Built-in runtime |
+| `salus.net` | `listen`, `port`, `accept`, `connect`, `try_connect`, `read`, `write` | Built-in TCP runtime |
+| `salus.crypto` | `blake2b_hex`, `keyed_blake2b_hex` (alias `hmac_blake2b_hex`), `sha256_hex`, `hmac_sha256_hex`, `constant_time_eq`, `random_bytes_hex` (wiped CSPRNG), `uuid_v4` | Built-in / Monocypher |
+| `salus.tls` | RAII `TlsListener`/`TlsStream` (`listen_raii`, `connect_raii`, `TlsError`, NUL-guarded), plus low-level TLS 1.3/1.2 handle API | `tls_http_shim.c` / `kcenon` |
+| `salus.http` | RFC 9112 §6.3 `parse_body_framed` (strict CRLF, chunked decode, smuggling rejection), `parse_header` (strict CRLF, obs-fold safe), `format_response` (status `100..599` & RFC 9110 §15 bodyless rules), NUL-guarded client/server TLS helpers | `tls_http_shim.c` / `kcenon` |
+| `salus.framing` | Pure-Salus `mllp_wrap_str`/`mllp_unwrap_str`, RAII `FrameBuf` (`new_buf_raii`, `FramingError`, NUL-guarded), plus low-level thread-safe MLLP/DICOM PDU C ABI | `framing_shim.c` / `kcenon` |
+| `salus.db` | RAII `DbHandle` (`open_wal_raii`, `DbError`, NUL-guarded), plus SQLite3 WAL transactions & durable idempotency journal (`journal_*`) | `sqlite_shim.c` / `kcenon` |
+| `salus.pool` | RAII `WorkerPool` (`create_raii`, `PoolError`), plus prioritized native CPU worker pool handle API | Runtime / `kcenon` |
+| `salus.audit` | RAII `AuditLog` (`open_raii`, `AuditError`, NUL-guarded `-7`), plus unkeyed 64-bit FNV-1a hash-chained audit log handle API (accidental corruption / casual tamper detection; not a keyed cryptographic MAC) | `observability_shim.c` / `kcenon` |
+| `salus.log` | RAII `OpLog` (`open_raii`, `LogError`, NUL-guarded `-7`), plus separated operational logging & bounded metrics (`counter_*`, `try_counter_get`, `hist_*`) | `observability_shim.c` / `kcenon` |
+
+## Further Reading
+
+- [Language Tour](language.md) · [Current Status](status.md) · [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md)

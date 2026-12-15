@@ -52,7 +52,7 @@ EXPECTED_STDOUT = (
     "generated_programs: 73 passed\n"
     "editor_and_hits: 15 passed\n"
     "syntax_helpers: 9 passed\n"
-    "ownership: 65 passed\n"
+    "ownership: 97 passed\n"
     "owned_cell: 10 passed\n"
     "shared_cell: 12 passed\n"
     "move_closure: 12 passed\n"
@@ -63,6 +63,8 @@ EXPECTED_STDOUT = (
     "mir_guards: 7 passed\n"
     "mir_input: 5 passed\n"
     "mir_projections: 10 passed\n"
+    "array_write: 5 passed\n"
+    "decimal_f32: 4 passed\n"
     "derive_clone: 3 passed\n"
     "OK\n"
 )

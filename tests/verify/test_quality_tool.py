@@ -14,6 +14,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -499,6 +500,126 @@ class Reporting(unittest.TestCase):
         self.assertIn("빠진 단계 집합이 다르다(이전: 없음, 지금: rust)",
                       quality.render({**after, "dirty": []}, result))
         self.assertTrue(quality.compare(after, {**after, "head": OLD})["unavailable_stages"]["same"])
+
+
+class QualityGate(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / "verify.json"
+        self.output = self.root / "metrics.json"
+        self.markdown = self.root / "report.md"
+        self.cases, self.plan = quality.verification_plan()
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(quality, "Git", FakeGit), redirect_stdout(out), redirect_stderr(err):
+            code = quality.main(["--no-commands", *map(str, args)])
+        return code, out.getvalue(), err.getvalue()
+
+    def report(self):
+        stages = [{"id": "build", "status": "passed"}]
+        for sid, kind in self.plan:
+            counts = {"tests": 1, "skipped": 0} if kind in ("unittest", "cargo", "node") else {}
+            stages.append({"id": sid, "status": "passed", **counts})
+        return {"mode": "full", "status": "passed", "git_head": HEAD, "stages": stages,
+                "cases": [{"id": case, "status": "passed"} for case in self.cases]}
+
+    def test_gate_accepts_complete_verification_and_does_not_require_omitted_measurements(self):
+        self.assertEqual(self.run_cli("--gate")[0], 0)
+        report = self.report()
+        report["stages"][2].update(tests=10, skipped=1)
+        for s in report["stages"]:
+            if s["id"] in ("rust", "editor-modules"):
+                s.update(tests=1, skipped=2)
+        self.source.write_text(json.dumps(report))
+        code, out, err = self.run_cli("--gate", "--verify-json", self.source, "--format", "json",
+                                      "--json", self.output, "--markdown", self.markdown)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), json.loads(self.output.read_text()))
+        self.assertIn("verify.py", self.markdown.read_text())
+
+    def test_gate_catches_failed_stale_and_incomplete_explicit_input_and_still_writes_reports(self):
+        for label, change in (
+            ("top-level", lambda r: r.update(status="failed")),
+            ("case", lambda r: r["cases"][0].update(status="failed")),
+            ("missing case", lambda r: r["cases"].pop()),
+            ("stage", lambda r: r["stages"][-1].update(status="error")),
+            ("missing build", lambda r: r["stages"].pop(0)),
+            ("zero tests", lambda r: r["stages"][2].update(tests=0)),
+            ("all skipped", lambda r: r["stages"][2].update(tests=2, skipped=2)),
+            ("summary skips", lambda r: r.update(skipped_stages=[{"id": "cli"}])),
+            ("summary unavailable", lambda r: r.update(unavailable_stages=[{"id": "rust"}])),
+            ("duplicate", lambda r: r["stages"].append(r["stages"][1])),
+            ("empty", lambda r: r.update(stages=[])),
+            ("incomplete", lambda r: r.update(status="incomplete")),
+            ("unavailable", lambda r: r["stages"][1].update(status="unavailable", reason="missing")),
+            ("selective", lambda r: r.update(mode="quick")),
+            ("stale", lambda r: r.update(git_head=OLD)),
+            ("finding", lambda r: next(s for s in r["stages"] if s["id"] == "sanitizer-cli").update(
+                detail="runtime error: signed integer overflow")),
+        ):
+            with self.subTest(label):
+                report = self.report()
+                change(report)
+                self.source.write_text(json.dumps(report))
+                code, out, err = self.run_cli("--gate", "--verify-json", self.source, "--json", self.output)
+                self.assertEqual(code, 1, err)
+                self.assertIn("QUALITY GATE FAILED", err)
+                self.assertIn("verify.py", out)
+                self.assertEqual(json.loads(self.output.read_text())["head"], HEAD)
+        self.assertEqual(self.run_cli("--verify-json", self.source)[0], 0)
+
+    def test_gate_rejects_malformed_input_and_overlapping_output_paths(self):
+        for data in (None, [], {**self.report(), "stages": [{"id": 0, "status": "passed"}]},
+                     {**self.report(), "stages": [{"id": "build", "status": "passed", "tests": "1"}]}):
+            with self.subTest(kind=type(data)):
+                self.source.write_text(json.dumps(data))
+                self.assertEqual(self.run_cli("--gate", "--verify-json", self.source)[0], 2)
+        self.source.write_text("unchanged")
+        self.assertEqual(self.run_cli("--json", self.source, "--markdown", self.source)[0], 2)
+        self.assertEqual(self.run_cli("--verify-json", self.source, "--json", self.source)[0], 2)
+        self.assertEqual(self.source.read_text(), "unchanged")
+        self.assertEqual(self.run_cli("--json", self.root / "missing" / "quality.json")[0], 2)
+
+    def test_failed_gate_never_overwrites_a_baseline_via_an_output_alias(self):
+        baseline = self.root / f"quality-{HEAD[:7]}.json"
+        baseline.write_text("original")
+        alias = self.root / "alias"
+        os.link(baseline, alias)
+        self.source.write_text(json.dumps({**self.report(), "status": "failed"}))
+        with patch.object(quality, "BASELINE_DIR", self.root):
+            for target in (baseline, alias):
+                code, _, _ = self.run_cli("--gate", "--save-baseline", "--verify-json", self.source,
+                                           "--json", target)
+                self.assertEqual(code, 2)
+                self.assertEqual(baseline.read_text(), "original")
+
+    def test_gate_uses_command_results_without_grading_design_only_examples_or_past_coverage(self):
+        registry = dict.fromkeys(("unregistered_files", "staged_and_excluded", "stale_entries", "blank_reasons"), [])
+        acceptance = {"status": "passed", "exit_code": 0, "counts": {"passed": 2, "not_run": 1, "executed": 2,
+                      "failed": 0, "undefined": 0, "error": 0}}
+        docs = {"other_errors": 0, "blocked": 3, "diagnostic_mismatch": 1,
+                "populations": {"guide": {"total": 3, "statuses": {"accepted": 2, "expected-errors": 1}}}}
+
+        def problems(r=registry, a=acceptance, d=docs, state="measured"):
+            metrics = [quality.metric(k, k, state, v, {}) for k, v in
+                       (("unregistered_suites", r), ("doc_examples", d), ("acceptance", a))]
+            metrics.append(quality.metric("engine_mismatch", "", "stale", {"failed_tests": 2}, {}))
+            return quality.gate_problems({"metrics": metrics}, commands=True, verify_requested=False)
+
+        self.assertEqual(problems(), [])
+        for key in registry:
+            self.assertTrue(problems(r={**registry, key: ["untracked.py"]}), key)
+        for update in ({"exit_code": 1}, {"status": "error"}, {"status": "failed"},
+                       {"counts": {**acceptance["counts"], "executed": 0, "passed": 0}},
+                       {"counts": {**acceptance["counts"], "undefined": 1}}):
+            self.assertTrue(problems(a={**acceptance, **update}), update)
+        self.assertTrue(problems(d={**docs, "other_errors": 1}))
+        self.assertTrue(problems(d={**docs, "populations": {"guide": {"total": 1, "statuses": {"blocked": 1}}}}))
+        self.assertTrue(problems(state="not_measured"))
+        self.assertTrue(problems(state="stale"))
 
 
 class EndToEnd(unittest.TestCase):

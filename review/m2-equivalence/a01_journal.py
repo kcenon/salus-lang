@@ -96,6 +96,7 @@ def _json_object(data, what):
 class Journal:
     def __init__(self, path: Path, binding: str):
         self._lock = self._fd = self.db = None
+        self.trace_transaction = None
         path = Path(path)
         try:
             self._open(path, binding)
@@ -211,7 +212,7 @@ class Journal:
         self.close()
 
     @contextmanager
-    def _tx(self, *, finishing=False):
+    def _tx(self, phase=None, *, finishing=False):
         if self.db is None:
             raise JournalError("journal_invalid")
         was_idle = not self.db.in_transaction
@@ -219,7 +220,11 @@ class Journal:
         try:
             self.db.execute("BEGIN IMMEDIATE")
             begun = True
+            if phase and self.trace_transaction:
+                self.trace_transaction(phase + "_locked")
             yield self.db
+            if phase and self.trace_transaction:
+                self.trace_transaction(phase + "_commit")
             self.db.execute("COMMIT")
         except BaseException as exc:
             active = self.db.in_transaction
@@ -251,7 +256,7 @@ class Journal:
                                (hashlib.sha256(request).digest(), request + b"\t" + ack)))
 
     def next_ordinal(self) -> int:
-        with self._tx() as db:
+        with self._tx("ordinal") as db:
             value = self._ordinal(db.execute("SELECT v FROM meta WHERE k = 'ordinal'").fetchone()[0]) + 1
             if value > ORDINAL_MAX:
                 raise JournalError("journal_invalid")
@@ -304,7 +309,7 @@ class Journal:
             if key != msgkey and not (key.startswith(b"patient:") and value == rid.encode("utf-8")):
                 raise ValueError("unexpected store write")
 
-        with self._tx() as db:
+        with self._tx("stage") as db:
             row = db.execute("SELECT id, request, ack, rid, patient FROM intents WHERE request = ?",
                              (request,)).fetchone()
             if row:
@@ -334,7 +339,7 @@ class Journal:
         """외부 쓰기를 시도하기 전에 보류 중인 쓰기를 영속적으로 기록한다."""
         if not isinstance(rid, str) or not rid:
             raise ValueError("invalid resource id")
-        with self._tx() as db:
+        with self._tx("mark_attempt") as db:
             if not db.execute("SELECT 1 FROM intents WHERE rid = ?", (rid,)).fetchone():
                 raise JournalError("journal_invalid")
             db.execute("INSERT OR IGNORE INTO resources (rid, state) VALUES (?, 'attempted')", (rid,))
@@ -348,7 +353,7 @@ class Journal:
 
     # 외부 처리가 확인된 작업의 로컬 결과를 한 트랜잭션에서 확정한다. 재전송으로 환자와 감사 기록이 중복되지 않게 한다.
     def finish(self, intent: Intent):
-        with self._tx(finishing=True) as db:
+        with self._tx("finish", finishing=True) as db:
             row = db.execute("SELECT request, ack, rid, patient FROM intents WHERE id = ?", (intent.id,)).fetchone()
             if row is None:
                 if self.confirmed(intent.request, intent.ack):

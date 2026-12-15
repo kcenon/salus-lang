@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -49,7 +50,7 @@ using Point = std::array<double, 3>;
 struct Affine {};
 
 struct ArrayValue;
-using ArrayHandle = std::shared_ptr<const ArrayValue>;
+using ArrayHandle = std::shared_ptr<ArrayValue>;
 
 // 변경 가능한 소유 집합체로, 구조체이거나 구조체에 도달하는 배열이다. 소유
 // 슬롯은 유일한 소유 핸들을 가진다. 빌린 투영(필드, 인덱스로 접근한
@@ -60,7 +61,7 @@ using ObjectHandle = std::shared_ptr<Object>;
 using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
                            ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
 
-// 불변 복사 배열이다. 반복 배열은 논리적 길이와 관계없이 물리적 요소를
+// 공유 중에는 불변인 복사 배열이다. 반복 배열은 첫 쓰기 전까지 물리적 요소를
 // 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
 struct ArrayValue {
     std::vector<Value> elements;
@@ -326,7 +327,7 @@ private:
                 }
                 break;
             case Op::TextParseIntValue:
-                if (ins.args.size() == 1 && ins.dst < fn.slots.size() && ins.integer >= 0 && ins.integer <= 4) {
+                if (ins.args.size() == 1 && ins.dst < fn.slots.size() && ins.integer >= 0 && ins.integer <= 5) {
                     fi.op = FastOp::TextParseIntValue;
                     fi.dst = ins.dst;
                     fi.a = ins.args[0];
@@ -980,6 +981,7 @@ private:
                     case 2: slots[fi.dst].emplace<std::uint32_t>(static_cast<std::uint32_t>(val)); break;
                     case 3: set_i32(slots[fi.dst], static_cast<std::int32_t>(val)); break;
                     case 4: slots[fi.dst].emplace<std::int64_t>(val); break;
+                    case 5: slots[fi.dst].emplace<float>(std::bit_cast<float>(static_cast<std::uint32_t>(val))); break;
                     default: break;
                     }
                     ++pc; continue;
@@ -1427,6 +1429,35 @@ private:
         store(frame, inst.dst, std::move(element));
     }
 
+    void array_set(Frame& frame, const Instruction& inst) {
+        const Value& receiver = arg(frame, inst, 0);
+        const std::int32_t index = as<std::int32_t>(arg(frame, inst, 1));
+        const auto& shape = array_shape(frame, inst.args[0]);
+        if (index < 0 || index >= shape.length) {
+            hit("panic.index", inst.pos);
+            fail("bounds", inst.pos, "array index out of bounds");
+        }
+        if (const auto* object = std::get_if<ObjectHandle>(&receiver)) {
+            Value value = transfer(frame, inst.args.at(2));
+            hit("mir.bind", inst.pos);
+            drop_value(std::exchange((*object)->children.at(static_cast<std::size_t>(index)), std::move(value)));
+            return;
+        }
+        const auto& src = as<ArrayHandle>(receiver);
+        const auto length = static_cast<std::size_t>(shape.length);
+        Value value = transfer(frame, inst.args.at(2));
+        hit("mir.bind", inst.pos);
+        if (inst.dst == inst.args[0] && src.use_count() == 1 && src->elements.size() == length) {
+            src->elements.at(static_cast<std::size_t>(index)) = std::move(value);
+            return;
+        }
+        auto cloned = std::make_shared<ArrayValue>();
+        if (src->elements.size() == 1) cloned->elements.assign(length, src->elements.front());
+        else cloned->elements = src->elements;
+        cloned->elements.at(static_cast<std::size_t>(index)) = std::move(value);
+        store(frame, inst.dst, ArrayHandle(std::move(cloned)));
+    }
+
     void make_struct(Frame& frame, const Instruction& inst) {
         const Type type = frame.function->slots.at(inst.dst);
         if (type.kind != Type::Struct) {
@@ -1673,6 +1704,9 @@ void Machine::step() {
         break;
     case Op::IndexArray: case Op::TakeElement:
         index_array(frame, inst);
+        break;
+    case Op::ArraySet:
+        array_set(frame, inst);
         break;
     case Op::MakeStruct:
         make_struct(frame, inst);
@@ -2158,7 +2192,8 @@ void Machine::step() {
         case 2: store(frame, inst.dst, static_cast<std::uint32_t>(val)); break;
         case 3: store(frame, inst.dst, static_cast<std::int32_t>(val)); break;
         case 4: store(frame, inst.dst, val); break;
-        default: throw std::logic_error("invalid integer scalar kind in MIR VM");
+        case 5: store(frame, inst.dst, std::bit_cast<float>(static_cast<std::uint32_t>(val))); break;
+        default: throw std::logic_error("invalid scalar kind in MIR VM");
         }
         break;
     }

@@ -4050,7 +4050,7 @@ struct Echo {
         for fragment, code, message in (
             ("let n = echo.echo(9);", "E_TYPE", "requires an explicit type argument"),
             ("let n = echo.plain::<i32>();", "E_TYPE", "does not take a type argument"),
-            ("let n = echo.echo::<i32, bool>(9);", "E_SYNTAX", "single method type argument"),
+            ("let n = echo.echo::<i32, bool>(9);", "E_TYPE", "expects 1 type argument(s), got 2"),
             ("let n = echo.echo::<i32>(true);", "E_TYPE", "expects i32"),
             ("struct Echo; let other = Echo {}; let n = other.echo::<i32>(9);", "E_NAME", "has no generic method"),
             ("let n = echo.fixed::<String>(1);", "E_TYPE", "must reuse the same type argument"),
@@ -7160,7 +7160,7 @@ export fn private_input(s: &Hidden) {}
             ("fn main() { let s = make(); let _ = read(&s, consume(s)); }", "E_MOVE", "s));", "shared structure reference is live"),
             ("fn main() { let s = make(); let _ = read(second: consume(s), first: &s); }", "E_MOVE", "s);", "use of moved value"),
             ("fn main() { var s = make(); let _ = read(&s, { s = make(); 0 }); }", "E_MOVE", "s = make(); 0", "shared structure reference is live"),
-            ("fn main() { let s = make(); let r = &s; }", "E_BORROW", "&s;", "only allowed as an argument for a shared parameter"),
+            ("fn main() { let s = make(); let r = &s; let _ = consume(s); let _ = r.id; }", "E_BORROW", "s);", "while it is borrowed"),
             ("fn invalid(s: &Series) -> Series { s } fn main() {}", "E_BORROW", "s }", "can only be read"),
             ("fn invalid(s: &Series) -> String { s.label } fn main() {}", "E_MOVE", "label }", "only borrowed here"),
             ("fn invalid(s: &Series) { s.id = 9; } fn main() {}", "E_BORROW", "id =", "cannot change"),
@@ -9827,6 +9827,7 @@ var numbers: [i32; 3] = [7; 3];
 let alias = numbers;
 numbers = [1, 2, 3];
 numbers[0] = 88;
+alias[0] = 99;
 total(alias)
 total(numbers)
 overwritten()
@@ -9863,7 +9864,7 @@ text::byte_len(io::read_line())
         args = ("--input", fixture, self.source)
         ast = self.repl(commands, *args)
         native = self.repl(commands, "--engine", "native", *args)
-        expected = ("numbers : [i32; 3]\nalias : [i32; 3]\n21\n6\n14\nempty : [str; 0]\n0\n"
+        expected = ("numbers : [i32; 3]\nalias : [i32; 3]\n21\n93\n14\nempty : [str; 0]\n0\n"
                     "zero : [str; 0]\n0\n[str; 9]\nmatrix : [[str; 2]; 3]\n<[[str; 2]; 3]>\n"
                     "<[[str; 2]; 3]>\n<[[[str; 2]; 3]; 4]>\n5\n"
                     "<[bool; 2]>\nflags : [bool; 2]\nfalse\n"
@@ -12910,7 +12911,7 @@ async fn main() {
 
     @classmethod
     def end_outcome(cls, kind="start", sequence=0, task=0, revision=0, file=0, line=0, column=0, events=0):
-        """이 판의 v2 중단 기록이 결과 바이트 자리에 담는 끝난 자리다(결과 3 뒤에 종류·순번·태스크·프레임 리비전·파일·행·열·
+        """이 판의 v1·v2 중단 기록이 결과 바이트 자리에 담는 끝난 자리다(결과 3 뒤에 종류·순번·태스크·프레임 리비전·파일·행·열·
         끝난 때까지 관찰한 사건 수). 첫 go 전(start)은 모두 0이다."""
         return struct.pack("<BBQQIIIII", 3, cls.END_KINDS[kind], sequence, task, revision, file, line, column, events)
 
@@ -13867,9 +13868,9 @@ async fn main() {
                          b"waiting\nhalf\nafter\n")
 
     @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
-    def test_v2_interrupted_flag_accepts_only_an_outcome_free_mir_session_and_v1_debug_records_are_unchanged(self):
+    def test_v2_interrupted_flag_accepts_only_an_outcome_free_mir_session(self):
         state = self.key_state()
-        seal, unseal = self.aead()
+        seal, _ = self.aead()
         app = self.linked_tree(self.source.parent / "linked")
         texts, sources = linked_sources(app.parent)
         record = self.source.with_name("crafted.salrec")
@@ -13913,18 +13914,36 @@ async fn main() {
                 for query in (["--info"], ["--info", "--debug-sources", "1"], ["--info", "--debug-sources", "1", "--summary"], []):
                     bad = self.recorded("replay", record, *query, state=state)
                     self.assertEqual((bad.returncode, bad.stdout, bad.stderr), (2, b"", self.UNSUPPORTED))
-        # 단일 소스 디버그 세션의 v1 기록(중단·완주·핫 리로드 없는 단계 실행)은 이전 CLI와 평문이 같다.
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_v1_debug_records_add_an_end_only_when_interrupted(self):
+        state = self.key_state()
+        _, unseal = self.aead()
         self.write(program('let s = io::read_line(); io::println(text::byte_len(s));'))
-        for i, commands in enumerate((b"q\n", b"s\nq\n", b"c\nabc\n", b"")):
-            for name, tool, _ in self.baselines():
-                with self.subTest(v1=commands, baseline=name):
-                    new, old = self.source.with_name(f"new-{i}-{name}.salrec"), self.source.with_name(f"old-{i}-{name}.salrec")
-                    after = self.recorded("debug", "--record", new, self.source, stdin=commands, state=state)
-                    before = self.old(tool, "debug", "--record", old, self.source, stdin=commands, state=state)
-                    self.assertEqual((after.returncode, after.stdout, after.stderr),
-                                     (before.returncode, before.stdout, before.stderr))
-                    self.assertEqual(unseal(new), unseal(old))
-                    self.assertEqual(unseal(new)[0], b"SALREC01")
+        texts = [self.source.read_bytes()]
+        # 단일 소스 재생을 지원하기 전의 CLI는 중단 때 결과 0을 썼다. 이제는 결과 3과 끝난 자리를 쓴다.
+        # 완주한 기록은 그대로다. 이전 CLI가 없어도 네 세션의 평문 전체를 독립 작성기와 대조한다.
+        cases = ((b"q\n", self.end_outcome()),
+                 (b"s\nq\n", self.end_outcome("site", 1, 1, 1, 0, 3, 1)),
+                 (b"c\nabc\n", None),
+                 (b"", self.end_outcome()))
+        for i, (commands, end) in enumerate(cases):
+            with self.subTest(v1=commands):
+                new = self.source.with_name(f"new-{i}.salrec")
+                after = self.recorded("debug", "--record", new, self.source, stdin=commands, state=state)
+                self.assertEqual((after.returncode, after.stdout), (0, b"4\n" if end is None else b""), after.stderr)
+                consumed, flags = (b"abc\n", 4) if end is None else (b"", 4 | 32)
+                expected = record_payload(self.source.absolute(), texts, consumed, flags=flags,
+                                          outcome=self.NO_OUTCOME if end is None else end)
+                self.assertEqual(unseal(new), (b"SALREC01", expected))
+                previous = expected if end is None else self.without_end(expected, end)
+                for name, tool, _ in self.baselines():
+                    with self.subTest(baseline=name):
+                        old = self.source.with_name(f"old-{i}-{name}.salrec")
+                        before = self.old(tool, "debug", "--record", old, self.source, stdin=commands, state=state)
+                        self.assertEqual((before.returncode, before.stdout, before.stderr),
+                                         (after.returncode, after.stdout, after.stderr))
+                        self.assertEqual(unseal(old), (b"SALREC01", previous))
 
     @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
     def test_v2_reload_markers_carry_each_revision_and_malformed_revisions_are_refused(self):
@@ -15038,7 +15057,7 @@ fn main() {
             ("var n = 0.0; n = 0.5[1];", "E_UNIT"),
             ("var n = [0.0]; n = [0.5[1]];", "E_UNIT"),
             ('var p = "open"; p = Phi::new("private");', "E_PHI"),
-            ("var a = [1]; a[0] = 2;", "E_TYPE"),
+            ("let a = [1]; a[0] = 2;", "E_TYPE"),
             ("var n = 0; (n + 1) = 2;", "E_TYPE"),
             ("var x = true; assert({ x = false; true });", "E_TYPE"),
             ("var a = 0; var a = 1;", "E_NAME"),

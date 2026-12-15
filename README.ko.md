@@ -99,13 +99,13 @@ Salus는 **언어 설계 초안(v0.1.6)**과 **실행 가능한 3-엔진 시제�
 
 | 영역 | 현재 상태 |
 |---|---|
-| **공식 트랙과 관문** | 트랙 L 공식 단계는 **P1a(타입과 단순 대여)**이며 **G0** 통과 후 P1a 종료 근거를 정리해 소유자 승인을 대기 중이다. 주장 대장은 78개 항목(시제품 범위 시험 11건 이상, 나머지 설계만)을 추적한다. |
-| **컴파일러와 3개 실행기** | 외부 의존성 없는 C++20 컴파일러(`compiler/prototype`)로 **AST 인터프리터**, **MIR 인터프리터/디버거**, **LLVM 네이티브 AOT 컴파일러**를 제공한다(`salus build`, `--release` 하드닝, `.salproj`, `salus pkg`, `salus fmt`, `salus trace`, `salus repl`, `salus replay`, `salus verify`). |
-| **구현된 언어 기능** | 모듈, 소유권·이동·해제 검사, 공유 대여, `Result`/`Option`, 전수 `match`, `concept`/`impl`, `#[derive(Clone)]`, `Quantity` 단위 다형성, 동차원 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), 좌표계(`Lps`/`Ras`), `Phi<T>`, 범위 타입(`T::from_str`), LOINC/SNOMED/KCD 코드, `pre`/`post` 계약, 비동기 태스크·채널·가상 시계, CPU 잡 워커 풀, `task::supervise`. |
+| **공식 트랙과 관문** | 트랙 L은 **P0**와 **P1a**를 완료했으며(2026-12-15 `kcenon` P1a 종료 승인), **G0** 통과 후 **G1** 관문 판정(`#17`, `#36`, `#101`)을 앞두고 있다. 주장 대장은 78개 항목(시제품 범위 **23건 `Evidenced`**, 나머지 55건 설계만)을 추적한다. |
+| **컴파일러와 3개 실행기** | 외부 의존성 없는 C++20 컴파일러(`compiler/prototype`)로 **AST 인터프리터**, **MIR 인터프리터/디버거**, **LLVM 네이티브 AOT 컴파일러**를 제공한다(`salus new`, `salus build`, `--release` 하드닝, `.salproj`, `salus pkg`, `salus fmt`, `salus lsp`, `salus trace`, `salus repl`, `salus replay`, `salus verify`, `salus sbom`). |
+| **구현된 언어 기능** | 모듈, 소유권·이동·해제 검사, NLL 기반 `&T`/`&mut T` 및 분리 필드 대여, 다중 파라미터 제네릭, `Result`/`Option`, 전수 `match`, 연관 타입을 갖춘 `concept`/`impl`, `#[derive(Clone)]`, `#![safety_class(A\|B\|C)]`, `Quantity` 단위 다형성, 동차원 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), 좌표계(`Lps`/`Ras`), `Phi<T>`, 범위 타입(`T::from_str`), LOINC/SNOMED/KCD 코드, `pre`/`post` 계약, 비동기 태스크·채널·가상 시계, CPU 잡 워커 풀, `task::supervise`, `stdlib/salus/` 23개 모듈. |
 | **독립 런타임 심(Standalone)** | 평탄한 C ABI(`runtime/abi/salus_rt_*.h`) 아래 C99 심(`stdlib/salus/*_shim.c`)으로 OpenSSL 3 TLS/HTTPS, SQLite3 WAL 및 내구 트랜잭션, DICOM Part 10 코덱·화이트리스트 PS3.15 비식별화, HL7 v2/MLLP 검증, 프레이밍, 분리 감사·로그를 제공하며 ASan/UBSan으로 검증한다. |
 | **kcenon 생태계 어댑터** | 동일한 C ABI 뒤에서 `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, `pacs_bridge`를 정적 링크하는 선택형 C++20 어댑터(`runtime/adapters/kcenon_*.cpp`, `tools/kcenon_deps.py`)를 제공하며 Linux x86-64·macOS arm64 실링크 CI로 검증한다. |
 | **편집기와 자동 검증** | VS Code 확장(`editors/vscode/`, 소스 0.39.0 / 설치본 검수 0.33.0)이 진단·DAP 디버깅·테스트 탐색기·스케줄 탐색·실행 기록 재생을 지원한다. CI에서 멀티 플랫폼 빌드, 문서 문법/주장 검사, G2/G3/G3b 동치, kcenon 실링크를 검증한다. |
-| **보수적 교차 감사 점수** | 외부 읽기 전용 교차 감사(`fb9aa79`, v14 무조건 승인): 독립 C99 + 컴파일러 **5.0/5.0**, `kcenon` C++20 실링크 **5.0/5.0**, 시제품 범위 종합 **5.0/5.0**, 실제 의료기기 출시 준비도 **1.5/5.0** (**Critical 0 / High 0 / Medium 0 / Low 0**). [세부 점수 판단](docs/guide/status.ko.md#보수적-품질-평가) |
+| **보수적 교차 감사 점수** | 외부 읽기 전용 교차 감사(`fb9aa79` 런타임·툴체인 v14 무조건 승인; `claude-opus-5-5` 12차 재감사 `f9d14a0` + Track O16 반영): 언어 코어 **4.9/5.0**, 표준 라이브러리 **4.9/5.0**(O16 반영 후 잔여 결함 0건), 독립 C99 + 컴파일러 **5.0/5.0**, `kcenon` C++20 실링크 **5.0/5.0**, 시제품 범위 종합 **4.9/5.0**, 실제 의료기기 출시 준비도 **1.5/5.0** (**Critical 0 / High 0 / Medium 0 / Low 0**). [세부 점수 판단](docs/guide/status.ko.md#보수적-품질-평가) |
 
 ## 5. 툴체인
 
