@@ -76,6 +76,9 @@ jobs:
             tests/prototype/test_diagnostics_catalog.py \
             tests/prototype/test_examples.py \
             tests/prototype/test_qualification_kit.py \
+            tests/prototype/test_m5_and_evidence.py \
+            tests/prototype/test_cli_sbom_provenance.py \
+            tests/prototype/test_cli_evidence_coverage.py \
             tests/prototype/test_sqlite_and_gateway_live.py \
             tests/prototype/test_release_security.py \
             tests/prototype/test_supervisor_and_dev.py \

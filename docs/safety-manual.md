@@ -24,14 +24,17 @@
 
 ## 4. Tool Qualification Kit Execution (`#71`, `#27`)
 
-Product teams qualifying a specific Salus compiler release MUST execute the Tool Qualification Kit against their exact compiler binary and archive the resulting report and release evidence package:
+Run the kit against the exact compiler and its adjacent `libsalus_rt.a`. Choose a new output directory to retain the synthetic sample, binary, test results, MIR trace, package and report. Without `--output` the kit prints a report and removes temporary artifacts.
 
 ```sh
-python3 -IB tools/qualification_kit.py
+make -C compiler/prototype all
+python3 -IB tools/qualification_kit.py --compiler compiler/prototype/build/salus --output sample-evidence
 python3 -IB tests/prototype/test_qualification_kit.py -v
 ```
 
-The kit verifies Class B profile enforcement, `unsafe` inventory auditing, requirement-to-MIR coverage traceability, CycloneDX SBOM generation, reproducible build provenance, and release-only evidence packaging (`salus_evidence.py`, refusing non-release profiles).
+The kit checks a Class B rejection, audits the sample, runs its test on AST, MIR and native, and executes its release binary. The two traceability rows share one decision. The kit requires both MIR branch outcomes at that location. Its SBOM covers the sample source. A passing report applies only to this fixture. The product team must separately assess the actual product, dependencies, target and tool qualification.
+
+`salus evidence` accepts a binary only when its bytes match a fresh default standalone host `--release` build. The command never runs the supplied binary. `salus provenance` reports the comparison in `host_release_comparison`. Only `match` sets `reproducible` to true and `profile` to `release`. A different toolchain, custom link options, signing or a different backend may prevent a match. Rebuild older macOS releases to exclude temporary debug-map data. Matching bytes establish local reproducibility. Source history and signer identity require separate verification.
 
 ## 5. Product-Manufacturer Responsibilities
 

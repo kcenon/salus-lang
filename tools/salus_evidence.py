@@ -24,6 +24,12 @@ def build_evidence_package(
         raise ValueError(
             f"E_EVIDENCE_PROFILE: salus evidence refuses non-release profile '{profile}' (G4 criterion 6)"
         )
+    if provenance.get("profile") != profile:
+        raise ValueError("E_EVIDENCE_PROFILE: missing or conflicting release profile in provenance")
+    # The earlier salus-provenance-v1 format has no rebuild result.
+    needs_rebuild = "reproducible" in provenance or provenance.get("schema") == "salus.provenance.v1"
+    if needs_rebuild and provenance.get("reproducible") is not True:
+        raise ValueError("E_EVIDENCE_PROFILE: provenance does not confirm a release rebuild")
     if safety_class not in ("A", "B"):
         raise ValueError(f"E_EVIDENCE_CLASS: v1 evidence supports Class A/B only, got '{safety_class}'")
 
