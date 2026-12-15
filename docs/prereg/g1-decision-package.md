@@ -122,12 +122,12 @@ If a decision is made to halt Track L at G1, complete the checklist below and cl
 
 | G1 Pass Criterion (§8.3.3) | Readiness Status (`75098fd`) | Remaining Owner Input / Determination |
 |---|---|---|
-| Prerequisite: P1a exit approval (`#16`, `#100`) | Technical evidence, 3-engine re-verification, `CL-07`/`12` cross-review complete | `kcenon` closes anomalies, promotes claims, signs off P1a exit |
+| Prerequisite: P1a exit approval (`#16`, `#100`) | **Approved (`2026-12-15`, `develop` @ `fbf59ad`)** — technical evidence, 12/12 anomaly closures, 23 `Evidenced` claims, and Phase 1–3 pre-G1 verification (`PR #394`–`#396`) confirmed | Complete (`kcenon` P1a exit sign-off recorded; `#16` and `#100` closed) |
 | G1 ① Investment, schedule & alternative comparison (`#17`) | 2026-12-06 revision applied, draft conservative schedule 9.9 mos (<12-mo ceiling), boundary checks passed, Hypothesis A "not measured" | `kcenon` records initial data cutoff (UTC), confirms actual weekly hours (fill in KRW & person-hours in comparison table if >12 mos) |
 | G1 ② IEC 62304 development procedure (`#36`) | Per-component P1b–P5 procedures, 4 gap checkpoints, sample trace (`#10`) complete | `kcenon` approves procedure and confirms P1b application |
 | Track M independence & handoff readiness (`#101`) | M1 offline 50+ cases, HU 42 cases, M2 offline 17 cases verified; handoff checklist drafted | Optional M2 live reproduction in Rust environment; execute handoff checklist if halting |
 
-- **Recommended Determination**: After completing P1a owner sign-off and recording the initial data cutoff timestamp (UTC), if the conservative schedule based on confirmed available hours remains within the 12-month ceiling, **G1 Pass (Continue Track L, enter P1b)** is recommended. If the conservative schedule exceeds 12 months, fill in the TBD cells in §1.3 and re-evaluate under the `g1-investment.md` weighting rules.
+- **Recommended Determination**: P1a owner sign-off is complete (`2026-12-15`). Once `kcenon` records the initial data cutoff timestamp (UTC), confirms weekly available hours, and approves the `#36` IEC 62304 procedure, if the conservative schedule remains within the 12-month ceiling, **G1 Pass (Continue Track L, enter P1b)** is recommended. If the conservative schedule exceeds 12 months, fill in the TBD cells in §1.3 and re-evaluate under the `g1-investment.md` weighting rules.
 - **Final Sign-Off (`kcenon`)**:
   - Initial Data Cutoff Timestamp (UTC): `____________________`
   - G1 Determination: `[ ] Continue (Enter P1b)` / `[ ] Defer` / `[ ] Halt (Handoff Track M)`
