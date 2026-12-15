@@ -590,10 +590,10 @@ fn main() {
 
 
 # ===== 재귀 깊이 ===========================================================================================
-# 근거: compiler/prototype/syntax.hpp:35-36(call_limit = 256, 진입 프레임 포함 / cleanup_call_reserve = 32).
+# 근거: compiler/prototype/syntax.hpp(call_limit = 256, 진입 프레임 포함 / cleanup_call_reserve = 32).
 # 사용자 문서에는 이 한계가 없다. 진단 문구는 `recursion limit of N nested calls exceeded in `함수``다.
-DEPTH_BASIS = "compiler/prototype/syntax.hpp:35"
-RESERVE_BASIS = "compiler/prototype/syntax.hpp:36"
+DEPTH_BASIS = "compiler/prototype/syntax.hpp (call_limit)"
+RESERVE_BASIS = "compiler/prototype/syntax.hpp (cleanup_call_reserve)"
 
 
 def frames(n):
@@ -626,6 +626,15 @@ def job_depth(n):
     return f'''module depth;
 fn count(n: i32) -> i32 {{ if n == 0 {{ 0 }} else {{ 1 + count(n - 1) }} }}
 async fn main() {{ task::scope(async |s| {{ s.spawn_parallel(count({n})); io::println(s.join_next().await); }}).await; }}
+'''
+
+
+def nested_depth(n):
+    # 출력 내장 함수를 거치지 않고 동기 평가를 시작하며, 재귀마다 여러 피연산자가 쌓인다.
+    nested = "0 + (" * 12 + "deep(n - 1)" + ")" * 12
+    return f'''module depth;
+fn deep(n: i32) -> i32 {{ if n == 0 {{ 0 }} else {{ 1 + ({nested}) }} }}
+fn main() {{ let answer = deep({n}); io::println(answer); }}
 '''
 
 
@@ -680,6 +689,10 @@ DEPTH_RUNS = (
         job_depth(255), 0, lines("255"), ORDERS),
     Run("depth-job-root-257", "CPU 잡 안의 257번째 호출(2:54)에서 멈춘다", DEPTH_BASIS, job_depth(256), 1,
         lines(limit("2:54", 256, "count")), ORDERS),
+    Run("depth-nested-256", "중첩된 산술식 안에서 main과 deep 255프레임이 끝까지 실행된다",
+        DEPTH_BASIS, nested_depth(254), 0, lines("254")),
+    Run("depth-nested-257", "산술식 중첩 깊이와 무관하게 257번째 호출 위치에서 멈춘다",
+        DEPTH_BASIS, nested_depth(255), 1, lines(limit("2:114", 256, "deep"))),
     Run("depth-contract-call-256", "pre의 함수 호출도 중첩 호출이다: main + count 254 + ok = 256은 성공한다",
         DEPTH_BASIS, contract_depth(253), 0, lines("253")),
     Run("depth-contract-call-257", "가장 깊은 count의 pre 호출 ok가 257번째(3:29)다", DEPTH_BASIS, contract_depth(254),

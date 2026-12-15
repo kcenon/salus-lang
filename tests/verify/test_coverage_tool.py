@@ -220,9 +220,12 @@ class Runner(unittest.TestCase):
 
     def test_failure_is_reported_by_test_id(self):
         result = self.run_fake()
-        self.assertEqual((result["status"], result["tests_run"], result["failures"]),
-                         ("failed", 3, ["test_broken (__main__.Fake)"]))
-        self.assertEqual(result["skipped"], [["test_skipped (__main__.Fake)", "no peer"]])
+        self.assertEqual((result["status"], result["tests_run"]), ("failed", 3))
+        # unittest의 str(case)는 Python 버전에 따라 괄호 안에 메서드 이름까지 쓴다.
+        self.assertIn((result["failures"], result["skipped"]), (
+            (["test_broken (__main__.Fake)"], [["test_skipped (__main__.Fake)", "no peer"]]),
+            (["test_broken (__main__.Fake.test_broken)"], [["test_skipped (__main__.Fake.test_skipped)", "no peer"]]),
+        ))
 
     def test_excluded_test_does_not_run_and_is_recorded(self):
         # 제외한 시험을 실행한 뒤 실패만 무시하면 그 시험의 커버리지가 섞인다. 실행 수에서 빠지고 이름이 남아야 한다.
