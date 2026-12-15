@@ -1546,6 +1546,67 @@ struct OwnershipRow {
 };
 
 constexpr OwnershipRow kOwnership[] = {
+    {"shared-reborrow-blocks-parent-write",
+     "fn f(p: &mut Pair) { let q = &mut p; let r = &q.left; q.left.id = r.id; }\n",
+     "4:62: [E_BORROW] cannot move or change 'q.left.id' while it is borrowed",
+     "공유로 다시 빌린 필드를 중간 가변 참조로 바꿀 수 없다"},
+    {"shared-reborrow-allows-parent-read",
+     "fn f(p: &mut Pair) -> i32 { let q = &mut p; let r = &q.left; q.left.id + r.id }\n",
+     "accepted", "같은 필드를 두 공유 경로에서 함께 읽을 수 있다"},
+    {"exclusive-reborrow-blocks-parent-read",
+     "fn f(p: &mut Pair) -> i32 { let q = &mut p; let r = &mut q.left; q.left.id + r.id }\n",
+     "4:73: [E_BORROW] cannot access 'q.left.id' while it is mutably borrowed",
+     "가변으로 다시 빌린 동안은 중간 참조로 같은 필드를 읽을 수도 없다"},
+    {"exclusive-reborrow-disjoint-field",
+     "fn f(p: &mut Pair) { let q = &mut p; let r = &mut q.left; q.right.id = r.id; }\n",
+     "accepted", "다시 빌린 필드와 겹치지 않는 필드는 바꿀 수 있다"},
+    {"shared-reborrow-retains-original-exclusivity",
+     "fn f(p: &mut Pair) -> i32 { let q = &mut p; let r = &q.left; p.left.id + r.id }\n",
+     "4:69: [E_BORROW] cannot access 'p.left.id' while it is mutably borrowed",
+     "중간 참조의 마지막 사용 뒤에도 파생된 대여가 끝날 때까지 원래 가변 대여를 지킨다"},
+    {"deep-reborrow-projects-each-parent",
+     "struct Root { pair: Pair; }\n"
+     "fn f(p: &mut Root) { let q = &mut p; let mid = &mut q.pair; let r = &mid.left; q.pair.right.id = r.id; }\n",
+     "accepted", "다시 빌릴 때마다 모든 중간 참조의 경로를 연장해 같은 부모의 다른 필드까지 막지 않는다"},
+    {"deep-reborrow-parent-still-live",
+     "struct Root { pair: Pair; }\n"
+     "fn f(p: &mut Root) { let q = &mut p; let mid = &mut q.pair; let r = &mid.left; q.pair.right.id = r.id; let last = mid.right.id; }\n",
+     "5:93: [E_BORROW] cannot access 'q.pair.right.id' while it is mutably borrowed",
+     "대입 뒤에도 중간 참조를 쓰면 그 참조가 빌린 필드 전체가 아직 보호된다"},
+    {"shared-reborrow-ended-before-write",
+     "fn f(p: &mut Pair) { let q = &mut p; let r = &q.left; let n = r.id; q.left.id = n + 3; }\n",
+     "accepted", "공유 참조를 마지막으로 쓴 뒤에는 같은 필드를 다시 바꿀 수 있다"},
+    {"shared-argument-alongside-shared-loan",
+     "fn read(t: &Token) -> i32 { t.id }\n"
+     "fn f(p: &mut Pair) -> i32 { let a = &p.left; read(&p.left) + a.id }\n",
+     "accepted", "공유로 빌린 필드를 다른 함수에도 공유 참조로 넘길 수 있다"},
+    {"move-closure-mutates-own-capture",
+     "fn step(p: &mut Token) -> i32 { p.id += 1; p.id }\n"
+     "fn f() { var y = Token { id: 0 }; var bump = move || { step(&mut y) }; io::println(bump()); io::println(bump()); }\n",
+     "accepted", "가변 클로저가 소유한 캡처를 여러 번 가변 인자로 넘길 수 있다"},
+    {"second-reborrow-requires-exclusive-access",
+     "fn f(p: &mut Pair) { let q = &mut p; let r = &q.left; let s = &mut q.left; s.id = r.id; }\n",
+     "4:63: [E_BORROW] cannot borrow 'q.left' while it is already borrowed",
+     "공유로 다시 빌린 참조가 살아 있는 동안 같은 필드를 가변으로 다시 빌릴 수 없다"},
+    {"array-write-explicit-mutable-argument",
+     "struct Row { a: [i32; 2]; }\nfn change(r: &mut Row) -> i32 { r.a[1] = 77; 0 }\n"
+     "fn f() { var p = Row { a: [0; 2] }; p.a[0] = change(&mut p); }\n",
+     "6:53: [E_BORROW] cannot change 'p' while evaluating an index into its owned value",
+     "첨자 대입의 오른쪽에서 대상 배열의 소유자를 가변 인자로 빌릴 수 없다"},
+    {"array-write-forwarded-mutable-argument",
+     "struct Row { a: [i32; 2]; }\nfn change(r: &mut Row) -> i32 { r.a[1] = 77; 0 }\n"
+     "fn f(p: &mut Row) { p.a[0] = change(p); }\n",
+     "6:37: [E_BORROW] cannot change 'p' while evaluating an index into its owned value",
+     "가변 참조를 그대로 넘겨도 같은 첨자 대입 충돌을 잡는다"},
+    {"array-write-other-mutable-argument",
+     "struct Row { a: [i32; 2]; }\nfn change(r: &mut Row) -> i32 { r.a[1] = 77; 0 }\n"
+     "fn f(p: &mut Row, other: &mut Row) { p.a[0] = change(other); }\n",
+     "accepted", "첨자 대입과 독립된 가변 매개변수는 그대로 넘길 수 있다"},
+    {"mutable-borrow-of-capture-requires-fnmut",
+     "struct Row { a: [i32; 2]; }\nfn change(r: &mut Row) -> i32 { r.a[1] = 77; 0 }\n"
+     "fn f() { var p = Row { a: [0; 2] }; let bump = move || { change(&mut p) }; }\n",
+     "6:37: [E_TYPE] a FnMut closure must be bound with var",
+     "캡처한 구조체를 가변으로 빌려주는 클로저는 FnMut으로 분류한다"},
     {"move-before-live-join", "fn inspect(flag: bool, g: Token) {\n"
      "    if flag { let moved = g; }\n    let again = g;\n}\n",
      "6:17: [E_MOVE] use of moved value 'g'", "살아 있는 두 경로 중 하나에서 소비하면 합류 뒤 재사용할 수 없다"},

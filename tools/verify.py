@@ -802,13 +802,13 @@ TEST_SUMMARIES = {
     "cargo": re.compile(r"^test result: ok\. (\d+) passed;", re.MULTILINE),
     "node": re.compile(r"^# pass (\d+)$", re.MULTILINE),
 }
-# 건너뛴 시험 수다. unittest는 마지막 줄의 `OK (skipped=N)`·`FAILED (…, skipped=N)`, Node는 TAP의 `# skip N`, Cargo는
+# 건너뛴 시험 수다. unittest는 마지막 줄의 `OK (skipped=N)`·`FAILED (…, skipped=N)`, Node는 TAP의 `# skipped N`, Cargo는
 # `N ignored`를 센다. 기본 출력에는 사유가 없어 사유별 집계는 tools/suite_runner.py로 돈 묶음의 보고서에서만 얻는다
 # (docs/prereg/toolchain-quality.md의 "사유별 건너뜀").
 SKIP_SUMMARIES = {
     "unittest": re.compile(r"^(?:OK|FAILED) \((?:[^)]*, )?skipped=(\d+)(?:, [^)]*)?\)$", re.MULTILINE),
     "cargo": re.compile(r"^test result: \w+\. \d+ passed; \d+ failed; (\d+) ignored;", re.MULTILINE),
-    "node": re.compile(r"^# skip (\d+)$", re.MULTILINE),
+    "node": re.compile(r"^# skip(?:ped)? (\d+)$", re.MULTILINE),
 }
 
 
@@ -903,11 +903,17 @@ def run_stage(sid, kind, argv, binary=None):
         return res("error", f"Cargo 패키지를 찾을 수 없습니다. {argv[-1]}")
     building = kind in ("build", "archive")
     overrides = dict(STAGE_ENV.get(sid, {}))
-    if kind == "unittest" and binary is not None:
-        # 단독 실행용 SALUS_BIN이 검증 대상 빌드를 바꾸지 않게 한다.
+    if kind in ("unittest", "node") and binary is not None:
+        # 단독 실행용 환경 변수가 검증 대상 빌드와 확장 소스를 바꾸지 않게 한다.
         if not (binary.is_file() and os.access(binary, os.X_OK)):
             return res("error", f"검증 대상 컴파일러를 실행할 수 없습니다: {binary}")
-        overrides["SALUS_BIN"] = str(binary.resolve())
+        if kind == "node":
+            src = ROOT / "editors/vscode/src"
+            overrides.update(SALUS_TEST_COMPILER=str(binary.resolve()),
+                             SALUS_TEST_LAUNCH_CONFIG=str(src / "launch-config.cjs"),
+                             SALUS_TEST_LANGUAGE_SERVER=str(src / "language-server.cjs"))
+        else:
+            overrides["SALUS_BIN"] = str(binary.resolve())
     if building and "sanitized-runtime" in argv and not os.environ.get("SALUS_RT_CXX"):
         overrides["SALUS_RT_CXX"] = os.environ.get("SALUS_CLANGXX") or "clang++"
     try:
@@ -1097,11 +1103,10 @@ def full_stages(binary):
     yield "comparison", "unittest", py + ["tests/prototype/test_comparison.py"], None
     yield "pilot", "unittest", py + ["tests/prototype/test_pilot.py"], None
     yield "ai-authoring", "unittest", py + ["tests/prototype/test_ai_authoring.py"], None
-    yield "editor-lint", "node", ["node", "--test", "--test-reporter=tap", "editors/vscode/test/lint.test.cjs"], None
-    yield "debug-adapter", "node", ["node", "--test", "--test-reporter=tap",
-                                    "editors/vscode/test/debug.test.cjs", "editors/vscode/test/replay.test.cjs"], None
-    yield "test-explorer", "node", ["node", "--test", "--test-reporter=tap", "editors/vscode/test/testing.test.cjs"], None
-    yield "editor-modules", "node", ["node", "--test", "--test-reporter=tap", "editors/vscode/test/modules.test.cjs"], None
+    node = ["node", "--test", "--test-reporter=tap"]
+    for sid, suites in (("editor-lint", ("lint",)), ("debug-adapter", ("debug", "replay")),
+                        ("test-explorer", ("testing",)), ("editor-modules", ("grammar", "launch", "modules", "navigation"))):
+        yield sid, "node", node + [f"editors/vscode/test/{name}.test.cjs" for name in suites], binary
     yield "verify-tests", "unittest", py + ["tests/verify/test_verify.py"], None
 
 
@@ -1301,6 +1306,15 @@ def main(argv=None):
             if not paths:
                 rep["selection"]["warning"] = (f"{base}와 비교해 바뀐 경로가 없다. 늘 도는 단계만 돈다. "
                                                "비교 기준(--base)이 맞는지 확인한다")
+    if runs_stages and not rep["stages"] and "editor-modules" not in skip and "node" not in declared:
+        try:
+            if not tool_present("node"):
+                raise Infra(NODE_GUIDANCE)
+            rc, log, _ = execute(["node", "editors/vscode/scripts/check-test-deps.cjs"], PROBE_TIMEOUT, merge=True)
+            if rc:
+                raise Infra(log.strip() or f"VS Code 시험 환경 검사 종료 코드 {rc}")
+        except Infra as exc:
+            rep["stages"].append({"id": "editor-dependencies", "status": "error", "detail": str(exc)})
     if not problems and not any(s["status"] == "error" for s in rep["stages"]):
         try:
             cases = hazard_cases(rep, args.hazard)

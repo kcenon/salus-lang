@@ -23,7 +23,7 @@
 | 지표 | 정의 | 출처(`tools/quality.py`가 읽거나 실행하는 것) | 결과의 `id` |
 |---|---|---|---|
 | 묶음별 실패·오류 | `verify.py --full`의 단계마다 `passed`·`failed`·`error`·`unavailable`과 첫 실패 단계를 기록한다. 첫 실패에서 멈추므로 도달하지 않은 단계를 따로 적는다. `unavailable`(빠짐)은 도구 부재를 선언한 단계, 선행 단계가 빠진 단계, Python 시험의 건너뜀 수가 전체 시험 수 이상인 단계다. 통과·실패 집계에서 제외하고 사유와 함께 따로 적는다 | `python3 -IB tools/verify.py --full --json`의 결과(`--verify-json 파일`) 또는 `--run-verify`로 지금 실행 | `stages` |
-| 단계별 건너뜀 | 단계 안에서 건너뛴 시험 수 | 같은 결과의 단계별 `skipped`(unittest의 `skipped=N`, Node의 `# skip`, Cargo의 `ignored`) | `skips_by_stage` |
+| 단계별 건너뜀 | 단계 안에서 건너뛴 시험 수 | 같은 결과의 단계별 `skipped`(unittest의 `skipped=N`, Node의 `# skipped`, Cargo의 `ignored`) | `skips_by_stage` |
 | 사유별 건너뜀 | 건너뛴 시험 수를 사유 문자열별로 센 것(예: 기준 처리계 환경 변수 미설정) | `tools/suite_runner.py`로 돈 묶음의 보고서. 지금은 `review/quality/coverage-*.json`의 `suites[].skipped`이며, `verify.py`의 단계 출력에는 사유가 없어 이 묶음들(기본 8개와 `cli`)의 사유만 센다 | `skip_reasons` |
 | 등록되지 않은 시험 파일 | `tests/`·`review/` 아래 `test_*.py` 가운데 단계에도 제외 목록에도 없는 파일 수와 제외 목록·사유. 기대값 0 | `tests/verify/test_suite_registry.py`의 검사를 지금 실행 | `unregistered_suites` |
 | 실행기 대조 불일치 | AST·MIR·네이티브 대조 시험(`g2-engines`·`g2-parity` 묶음)에서 실패한 시험 수. 시험 하나가 여러 사례를 대조하므로 사례 수가 아니라 시험 수다. 비교 범위는 04 4.6을 따른다 | 그 두 묶음을 돌린 커버리지 보고서의 실패 시험 ID(`engine_mismatch`), verify 결과에 두 단계가 있으면 그 상태(`engine_mismatch_verify`. 실패하면 수를 셀 수 없어 측정 없음) | `engine_mismatch`, `engine_mismatch_verify` |
