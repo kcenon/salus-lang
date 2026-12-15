@@ -9,7 +9,7 @@ namespace salus::native {
 
 struct Array {
     std::atomic<std::size_t> references{1};
-    std::atomic<std::size_t> capture_size{0}; // 게시 후에는 불변이며, 헤더는 여러 작업이 공유할 수 있다.
+    std::atomic<std::size_t> capture_size{0}; // 공유 중에는 불변이다. 제자리 쓰기 전에 무효화한다.
     ArrayElement element;
     std::vector<Cell> cells;
     Array(std::int32_t count, ArrayElement kind) : element(kind), cells(static_cast<std::size_t>(count)) {}
@@ -84,6 +84,17 @@ Array* salus_array_clone(Array* array, std::int32_t logical_length) {
         }
     }
     return copy;
+}
+
+Array* salus_array_for_write(Array* array, std::int32_t logical_length, std::int32_t reuse) {
+    if (reuse && array && array->references.load(std::memory_order_acquire) == 1 &&
+        array->cells.size() == static_cast<std::size_t>(logical_length)) {
+        // 텍스트나 내부 배열 교체로 다음 작업의 캡처 크기가 달라질 수 있다.
+        array->capture_size.store(0, std::memory_order_relaxed);
+        salus_array_retain(array); // 호출자는 반환값을 설치한 뒤 이전 슬롯의 참조를 놓는다.
+        return array;
+    }
+    return salus_array_clone(array, logical_length);
 }
 
 } // extern "C"

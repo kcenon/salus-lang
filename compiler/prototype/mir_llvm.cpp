@@ -1752,16 +1752,17 @@ private:
         if (ins.dst == none || slot_type(ins.dst) != array_type) {
             invalid("copy array set requires matching destination slot");
         }
-        ctx_.runtime.array_clone = true;
-        const std::string args = "ptr " + handle + ", i32 " + std::to_string(shape.length);
-        std::string cloned;
+        ctx_.runtime.array_for_write = true;
+        const std::string args = "ptr " + handle + ", i32 " + std::to_string(shape.length) +
+                                 ", i32 " + (ins.dst == array ? "1" : "0");
+        std::string writable;
         if (ctx_.repl) {
-            cloned = throwing_call("ptr", "@salus_array_clone", args);
+            writable = throwing_call("ptr", "@salus_array_for_write", args);
         } else {
-            cloned = temp();
-            line(cloned + " = call ptr @salus_array_clone(" + args + ")");
+            writable = temp();
+            line(writable + " = call ptr @salus_array_for_write(" + args + ")");
         }
-        const std::string cell = array_at(cloned, position);
+        const std::string cell = array_at(writable, position);
         std::string old;
         if (is_counted(shape.element)) {
             old = temp();
@@ -1773,7 +1774,7 @@ private:
         if (is_counted(shape.element)) {
             release(old, shape.element);
         }
-        assign(ins.dst, array_type, cloned, true);
+        assign(ins.dst, array_type, writable, true);
     }
 
     void make_struct(const Instruction& ins) {
@@ -3240,7 +3241,7 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_array_at", "ptr", "ptr %array, i32 %index"},
         {"salus_array_retain", "void", "ptr %array"},
         {"salus_array_release", "void", "ptr %array"},
-        {"salus_array_clone", "ptr", "ptr %array, i32 %length"},
+        {"salus_array_for_write", "ptr", "ptr %array, i32 %length, i32 %reuse"},
         {"salus_repl_owned_new", "ptr", "i32 %count, i32 %file, ptr %name, i32 %line, i32 %column"},
         {"salus_owned_cell", "ptr", "ptr %object, i32 %field"},
         {"salus_owned_tag", "void", "ptr %object, i32 %field, i32 %kind"},
@@ -3363,7 +3364,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_equal = runtime.read_line = false;
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
     runtime.text_parse_int_ok = runtime.text_parse_int_value = runtime.text_valid_code = false;
-    runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = runtime.array_clone = false;
+    runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = runtime.array_for_write = false;
     runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
     runtime.arc = false;
     runtime.vector_len = runtime.vector_append = runtime.vector_erase = runtime.vector_retain = false;

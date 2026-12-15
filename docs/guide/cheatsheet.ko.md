@@ -24,7 +24,7 @@
 | 실수 | `f64`(문맥 없는 숫자의 기본), `f32` |
 | 그 밖의 기본 타입 | `bool`, `str`, `String`(`String::from("…")`, `.clone()`) |
 | 변환 | 값을 잃지 않을 때 `n as i64`, 잃을 수 있으면 `u8::try_from(n)`(`Result`) |
-| 배열 | `let a: [i32; 3] = [5, 9, 12];` · `[0; 3]` · `a[i]` · `a.len()` |
+| 배열 | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
 | 나머지 | `a % b`·`n %= 10`(단위 없는 `i32`만, 부호는 왼쪽을 따른다: `-7 % 3`은 `-1`) |
 | 튜플 | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
 | 가변 길이 컬렉션 | `Vec::<T>::new()`, `push`, `len`, `v[i]`(읽기만), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
@@ -152,4 +152,4 @@
 
 ## 아직 없는 것
 
-구조체 내부 참조 저장, 고정 배열(`[T; N]`) 첨자 대입(`Vec<T>` 첨자 대입은 지원됨), 실수의 `%`, 비동기 `&mut self`, 일반 컴파일 타임 매크로, 임상 인증 제품용 의료 라이브러리(`med.hl7`, `med.fhir`, `med.pacs`; 합성 데이터용 시제품 `salus.hl7`/`salus.fhir`/`salus.dicom`/`salus.workflow` 모듈은 제공됨). [현재 상태](status.ko.md#아직-없는-것)
+구조체 내부 참조 저장, 실수의 `%`, 비동기 `&mut self`, 일반 컴파일 타임 매크로, 임상 인증 제품용 의료 라이브러리(`med.hl7`, `med.fhir`, `med.pacs`; 합성 데이터용 시제품 `salus.hl7`/`salus.fhir`/`salus.dicom`/`salus.workflow` 모듈은 제공됨). [현재 상태](status.ko.md#아직-없는-것)

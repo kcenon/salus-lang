@@ -54,10 +54,10 @@ struct Value {
     bool boolean = false;
     std::string text; // 일반 텍스트 또는 보호된 데이터의 (절대 표시되지 않는) 내용이다.
     std::array<double, 3> xyz{};
-    // 소유 원소가 없는 배열의 원소로, 공유되고 불변이므로
+    // 소유 원소가 없는 배열은 공유 중에 불변이다.
     // 복사는 얕다. 반복 `[v; N]`은 단일 값 v를 저장하며,
     // 논리적 길이는 타입에 있다.
-    std::shared_ptr<const std::vector<Value>> items;
+    std::shared_ptr<std::vector<Value>> items;
     // 구조체 또는 소유 원소의 배열이다. 정확히 소유된 값만 객체를
     // 가진다. 소유권은 명시적이며(Object::owner), 공유 포인터는 대여와 낡은 등록을 위해
     // 저장소를 살려 둘 뿐 절대 해제하지 않는다.
@@ -1183,7 +1183,7 @@ private:
                 co_return own(nullptr, std::move(elements));
             }
             Value v;
-            v.items = std::make_shared<const std::vector<Value>>(std::move(elements));
+            v.items = std::make_shared<std::vector<Value>>(std::move(elements));
             co_return v;
         }
         case Expr::Kind::Index: {
@@ -1321,16 +1321,21 @@ private:
                 if (old.object) release(Owned{old.object, parent.children});
                 return;
             }
-            const auto& old_items = *containers[k].items;
-            std::vector<Value> expanded;
-            expanded.reserve(static_cast<std::size_t>(seq_type.length));
-            for (std::int32_t i = 0; i < seq_type.length; ++i) {
-                const std::size_t src_idx = old_items.size() == 1 ? 0 : static_cast<std::size_t>(i);
-                expanded.push_back(old_items.at(src_idx));
+            const auto length = static_cast<std::size_t>(seq_type.length);
+            auto& source = containers[k].items;
+            if (k == 0) {
+                auto& root = env.find(root_expr.text)->value.items;
+                // 루트 슬롯과 이번 대입의 임시 복사본만 참조할 때만 제자리에서 쓴다.
+                if (root == source && source.use_count() == 2 && source->size() == length) {
+                    source->at(static_cast<std::size_t>(idx)) = std::move(written);
+                    return;
+                }
             }
-            expanded.at(static_cast<std::size_t>(idx)) = std::move(written);
             Value updated;
-            updated.items = std::make_shared<const std::vector<Value>>(std::move(expanded));
+            updated.items = source->size() == 1
+                ? std::make_shared<std::vector<Value>>(length, source->front())
+                : std::make_shared<std::vector<Value>>(*source);
+            updated.items->at(static_cast<std::size_t>(idx)) = std::move(written);
             if (k == 0) {
                 env.find(root_expr.text)->value = std::move(updated);
                 return;
