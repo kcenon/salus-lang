@@ -233,7 +233,7 @@ STAGE_INPUTS = {
     "g3-defensive-fuzz": ("tools/med_hl7_fhir.py", "tools/net_audit_policy.py", "tools/med_core.py", "tests/prototype/test_g3_defensive_fuzz.py"),
     "m2-a08-a40": ("tools/m2_adt_a08_a40.py", "tests/prototype/test_m2_a08_a40.py"),
     "m2-ack-measure": _M2,
-    "g3-linux-evidence-contract": ("review/m2-equivalence/evidence/4b3ec05-linux-x86-64/",
+    "g3-linux-evidence-contract": ("review/m2-equivalence/evidence/",
                                    "review/m2-equivalence/measure_ack.py", "tests/m2/test_g3_evidence_contract.py"),
     "dicom-gateway": ("tools/med_dicom.py", "tools/gateway_journal.py", "tests/prototype/test_dicom_gateway.py"),
     "g3b-reconcile-hu": ("tools/quarantine_cli.py", "review/m1-hu/", "tests/prototype/test_g3b_reconcile_and_hu.py"),
