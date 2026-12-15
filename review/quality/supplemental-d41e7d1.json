@@ -1,0 +1,366 @@
+{
+  "commit": "d41e7d12716d520e7320fcd8b58762640a990cb6",
+  "compiler_sha256": "8427072da374dd768237f1168dcb5c6b84c4bf5259ed3e7a8d90ef5ce5ee4778",
+  "baseline": "coverage-d41e7d1-with-cli.json",
+  "method": [
+    "Run tools/coverage.py --with-cli --keep-profiles DIR on a clean checkout.",
+    "Build sanitized-runtime in build-coverage. Run the listed tests with that same compiler, separate LLVM_PROFILE_FILE=p-%4m.profraw directories and SALUS_BIN pointing to the compiler. Also pass its path as argv[1] for the cli_* and units_display_entry suites.",
+    "Merge the baseline raw profiles again to confirm the counts, then include all 12 extra suites in a single llvm-profdata merge. Use tools/coverage.py exclusions and llvm-cov export -summary-only."
+  ],
+  "additional_suites": {
+    "tests/prototype/test_array_assign_and_float_range.py": 9,
+    "tests/prototype/test_cli_evidence_coverage.py": 4,
+    "tests/prototype/test_cli_extern_bindgen.py": 3,
+    "tests/prototype/test_cli_lsp.py": 8,
+    "tests/prototype/test_cli_pkg_lock.py": 5,
+    "tests/prototype/test_cli_sbom_provenance.py": 2,
+    "tests/prototype/test_cli_seal_diagnostics.py": 2,
+    "tests/prototype/test_local_and_disjoint_borrows.py": 3,
+    "tests/prototype/test_mut_borrow_params.py": 4,
+    "tests/prototype/test_nll_and_cross_feature.py": 5,
+    "tests/prototype/test_ref_returns_and_concept_check.py": 7,
+    "tests/prototype/test_units_display_entry.py": 10
+  },
+  "totals": {
+    "lines": {
+      "count": 43896,
+      "covered": 37529,
+      "percent": 85.5
+    },
+    "branches": {
+      "count": 34863,
+      "covered": 26004,
+      "percent": 74.59
+    }
+  },
+  "changed_files": [
+    {
+      "file": "analysis.hpp",
+      "lines": {
+        "before": 57,
+        "after": 59,
+        "count": 59
+      },
+      "branches": {
+        "before": 55,
+        "after": 57,
+        "count": 62
+      }
+    },
+    {
+      "file": "cli_file.hpp",
+      "lines": {
+        "before": 30,
+        "after": 68,
+        "count": 85
+      },
+      "branches": {
+        "before": 28,
+        "after": 44,
+        "count": 64
+      }
+    },
+    {
+      "file": "cli_lsp.cpp",
+      "lines": {
+        "before": 0,
+        "after": 1187,
+        "count": 1370
+      },
+      "branches": {
+        "before": 0,
+        "after": 753,
+        "count": 1320
+      }
+    },
+    {
+      "file": "cli_pkg.cpp",
+      "lines": {
+        "before": 45,
+        "after": 672,
+        "count": 1343
+      },
+      "branches": {
+        "before": 25,
+        "after": 259,
+        "count": 854
+      }
+    },
+    {
+      "file": "cli_sbom.cpp",
+      "lines": {
+        "before": 138,
+        "after": 615,
+        "count": 826
+      },
+      "branches": {
+        "before": 75,
+        "after": 317,
+        "count": 566
+      }
+    },
+    {
+      "file": "cli_test.cpp",
+      "lines": {
+        "before": 308,
+        "after": 367,
+        "count": 380
+      },
+      "branches": {
+        "before": 236,
+        "after": 276,
+        "count": 336
+      }
+    },
+    {
+      "file": "engine_checker_calls.cpp",
+      "lines": {
+        "before": 1774,
+        "after": 1797,
+        "count": 1930
+      },
+      "branches": {
+        "before": 1210,
+        "after": 1223,
+        "count": 1506
+      }
+    },
+    {
+      "file": "engine_checker_decls.cpp",
+      "lines": {
+        "before": 3402,
+        "after": 3559,
+        "count": 4212
+      },
+      "branches": {
+        "before": 2407,
+        "after": 2493,
+        "count": 3516
+      }
+    },
+    {
+      "file": "engine_checker_expr.cpp",
+      "lines": {
+        "before": 1789,
+        "after": 1796,
+        "count": 1983
+      },
+      "branches": {
+        "before": 1760,
+        "after": 1781,
+        "count": 2158
+      }
+    },
+    {
+      "file": "engine_interpreter.cpp",
+      "lines": {
+        "before": 2181,
+        "after": 2340,
+        "count": 2688
+      },
+      "branches": {
+        "before": 1466,
+        "after": 1547,
+        "count": 1852
+      }
+    },
+    {
+      "file": "engine_types.cpp",
+      "lines": {
+        "before": 637,
+        "after": 641,
+        "count": 671
+      },
+      "branches": {
+        "before": 608,
+        "after": 612,
+        "count": 699
+      }
+    },
+    {
+      "file": "i32.cpp",
+      "lines": {
+        "before": 113,
+        "after": 117,
+        "count": 270
+      },
+      "branches": {
+        "before": 101,
+        "after": 108,
+        "count": 274
+      }
+    },
+    {
+      "file": "live_io.cpp",
+      "lines": {
+        "before": 306,
+        "after": 419,
+        "count": 1065
+      },
+      "branches": {
+        "before": 200,
+        "after": 280,
+        "count": 993
+      }
+    },
+    {
+      "file": "main.cpp",
+      "lines": {
+        "before": 960,
+        "after": 1096,
+        "count": 1603
+      },
+      "branches": {
+        "before": 1088,
+        "after": 1150,
+        "count": 1674
+      }
+    },
+    {
+      "file": "mir_llvm.cpp",
+      "lines": {
+        "before": 2578,
+        "after": 2643,
+        "count": 3086
+      },
+      "branches": {
+        "before": 1502,
+        "after": 1541,
+        "count": 1984
+      }
+    },
+    {
+      "file": "mir_lower.cpp",
+      "lines": {
+        "before": 2434,
+        "after": 2476,
+        "count": 2541
+      },
+      "branches": {
+        "before": 1454,
+        "after": 1484,
+        "count": 1650
+      }
+    },
+    {
+      "file": "mir_vm.cpp",
+      "lines": {
+        "before": 1820,
+        "after": 1871,
+        "count": 2060
+      },
+      "branches": {
+        "before": 1121,
+        "after": 1143,
+        "count": 1357
+      }
+    },
+    {
+      "file": "native_arrays.cpp",
+      "lines": {
+        "before": 60,
+        "after": 61,
+        "count": 63
+      },
+      "branches": {
+        "before": 38,
+        "after": 39,
+        "count": 50
+      }
+    },
+    {
+      "file": "native_build.cpp",
+      "lines": {
+        "before": 427,
+        "after": 533,
+        "count": 883
+      },
+      "branches": {
+        "before": 187,
+        "after": 227,
+        "count": 611
+      }
+    },
+    {
+      "file": "native_text.cpp",
+      "lines": {
+        "before": 148,
+        "after": 158,
+        "count": 505
+      },
+      "branches": {
+        "before": 88,
+        "after": 92,
+        "count": 262
+      }
+    },
+    {
+      "file": "ownership.cpp",
+      "lines": {
+        "before": 986,
+        "after": 1021,
+        "count": 1091
+      },
+      "branches": {
+        "before": 820,
+        "after": 853,
+        "count": 989
+      }
+    },
+    {
+      "file": "parse.cpp",
+      "lines": {
+        "before": 2905,
+        "after": 3113,
+        "count": 3395
+      },
+      "branches": {
+        "before": 1826,
+        "after": 1913,
+        "count": 2396
+      }
+    },
+    {
+      "file": "project.cpp",
+      "lines": {
+        "before": 30,
+        "after": 233,
+        "count": 444
+      },
+      "branches": {
+        "before": 5,
+        "after": 102,
+        "count": 304
+      }
+    },
+    {
+      "file": "repl.cpp",
+      "branches": {
+        "before": 706,
+        "after": 707,
+        "count": 832
+      }
+    },
+    {
+      "file": "scalar_io.cpp",
+      "lines": {
+        "before": 312,
+        "after": 313,
+        "count": 340
+      },
+      "branches": {
+        "before": 218,
+        "after": 239,
+        "count": 296
+      }
+    },
+    {
+      "file": "units.cpp",
+      "branches": {
+        "before": 317,
+        "after": 319,
+        "count": 338
+      }
+    }
+  ]
+}

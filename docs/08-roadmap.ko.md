@@ -482,6 +482,8 @@ P2에서는 공개 JPEG-LS 무손실 프레임으로 Salus와 원본 typed 풀�
 
 ### 처리계 자체의 시험
 
+[2026-12-15 점검 보고서](../review/quality/quality-d41e7d1.ko.md)에 전체 검증 세 건, 커버리지, 선별한 소유권 변이, 성능 비교 표본을 기록했다. 아래의 과거 기준선 수치는 각 측정 당시 버전을 기준으로 한다.
+
 이 소절은 Salus 처리계와 도구(시제품 컴파일러, 세 실행기, `tools/`, VS Code 확장)를 만드는 프로젝트 쪽의 시험이다. Salus가 사용자에게 주는 시험 기능(`#[test]`, `salus test`·`verify`, 07 7.6의 커버리지)과는 따로 적는다. 2026-11-27 현재 도구가 있는 것은 단위 시험, `verify.py --full`의 시험 파일 등록 검사, 층 1 커버리지(`tools/coverage.py`), 소스 변이 시험(`tools/mutate.py`), 위해 통제의 수용 시나리오(`tools/acceptance.py`), 품질 지표 수집(`tools/quality.py`)이다. 묶음의 범위, 측정 정의, 기준선 칸은 [처리계 품질 지표 사전 등록](prereg/toolchain-quality.md)에 두고, 묶음을 마칠 때 이 소절의 해당 문단을 실측으로 고친다.
 
 - **단위 시험**: 여기서 단위는 CLI나 파일 입출력 없이 부를 수 있는 처리계 함수와 자료 구조다. 지금은 `tests/unit/frontend.cpp`의 표(`tests/unit/test_frontend.py`가 같은 빌드의 목적 파일로 링크해 실행한다)와 `tests/g2/*.cpp`의 런타임 조각이 여기에 든다. 단위로 꼭 시험할 것은 세 가지다. ① 주장·위해에 연결된 규칙의 구현: 차원 검사(CL-03, `units.cpp`), 이동·대여 검사(CL-31, `ownership.cpp`), 수치 변환(CL-32, `i32.cpp`·`scalar_io.cpp`) ② 상한·경계 상수 ③ CLI로 만들기 어려운 내부 상태(갈래가 합쳐질 때의 이동 상태, 오류 뒤의 복구). 진단 문구와 종료 코드, 세 실행기의 일치, 문서 예제, REPL·DAP 상호작용은 CLI·대조 시험(`tests/prototype`, `tests/g2`, `tests/doc`, `tests/claims`, `editors/vscode/test`)에 맡긴다. 건수 목표는 두지 않는다. 빈 곳은 커버리지의 미도달 분기와 살아남은 변이에서 고르고, 사례마다 그 사례가 없으면 놓칠 결함을 적는다(`tests/claims`의 `// rule:` 규약과 같은 기준).
