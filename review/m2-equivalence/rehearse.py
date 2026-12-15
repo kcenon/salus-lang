@@ -217,6 +217,11 @@ def processor_command(engine, args, work, sinks):
         if args.fhir_base is None:
             return [processor, sinks]
         worker = [processor, "--worker"]
+    elif engine == "native" and args.native_processor:
+        processor = args.native_processor.absolute()
+        if not processor.is_file() or not os.access(processor, os.X_OK):
+            raise compare.Incomparable("processor_unavailable")
+        worker = [processor]
     else:
         worker = salus_worker(engine, args.salus.absolute(), work)
     if args.fhir_base is not None:
@@ -396,6 +401,8 @@ def main():
     parser.add_argument("--salus", type=Path, default=HERE.parents[1] / "compiler/prototype/build/salus",
                         help="path to the Salus compiler for the AST, MIR and native engines")
     parser.add_argument("--processor", type=Path, help="use this Rust executable (TCP mode invokes it with --worker)")
+    parser.add_argument("--native-processor", type=Path,
+                        help="use this prebuilt native admission.sal worker")
     parser.add_argument("--fhir-base", metavar="LOOPBACK_URL",
                         help="use a TCP MLLP listener and a dedicated local FHIR R4 test server")
     parser.add_argument("--trace-receiver", action="store_true",
@@ -411,6 +418,8 @@ def main():
     args = parser.parse_args()
     if args.processor and args.engine not in ("rust", "all"):
         parser.error("--processor selects the Rust/reference executable for --engine rust or all")
+    if args.native_processor and args.engine not in ("native", "all"):
+        parser.error("--native-processor requires --engine native or all")
     if (args.state_dir is not None or args.restart_after is not None or args.trace_receiver) and args.fhir_base is None:
         parser.error("--state-dir, --restart-after and --trace-receiver use TCP and require --fhir-base")
     if not (math.isfinite(args.timeout) and args.timeout > 0):

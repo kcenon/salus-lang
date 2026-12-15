@@ -149,7 +149,9 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-reje
 
 G3 Linux 작업은 현재 체크아웃의 결과에 `tests/m2/test_g3_evidence_contract.py --check-dir artifacts/g3-linux-x86-64`를 실행한다. 커밋과 두 사례의 비교 결과, 사례·반복 번호 조합 20개, 원본으로 다시 계산한 요약을 확인한다. 옵션을 생략하면 보관한 실행 기록을 검사한다.
 
-측정 직전에 빌드 파일시스템에 남은 쓰기를 동기화하고 `measure_ack.py`에 `--trace-receiver`를 넘긴다. SQLite는 디스크 저장과 `synchronous=FULL`을 유지한다. 원본 JSONL의 `receiver_phases_ns`에 실행기별로 프레임 순서에 따라 단조 시각을 기록한다. 인접한 시각의 차이로 순번 저장, 워커 실행, 저널 준비, FHIR 확인, 시도 저장, HTTP PUT, 저널 확정, ACK 송신 구간을 나눌 수 있다. 재전송과 거부에서는 일부 단계를 건너뛴다. 강제 종료 시에는 앞부분만 남을 수 있다. 마지막 기록은 관찰이 끊긴 위치를 보여 주며 지연 원인까지 확정할 수는 없다. 송신 측의 250ms 기한에는 여전히 ACK 전체 검증 시간이 포함된다.
+Linux 작업은 측정용 `processor.rs`와 `admission.sal`을 각각 한 번 빌드한다. 실행 전과 성공 직후 SHA-256을 대조하고 측정 직전 빌드·임시 파일시스템에 남은 쓰기를 동기화한다. `measure_ack.py`에서 `rehearse.py`로 `--processor`와 `--native-processor`를 넘긴다. 옵션을 생략한 실행기는 회차마다 빌드한다. 매회 새 모의 서버를 띄우고 실행기마다 새 저널을 사용하며 요청마다 워커 프로세스를 시작한다. 첫 실행도 측정에 포함하며 같은 실행 파일을 다시 사용할 때보다 오래 걸릴 수 있다.
+
+Linux 작업은 저널 파일시스템과 운영체제가 제공하는 CPU·입출력 대기 지표를 기록하고 `--trace-receiver`를 켠다. SQLite는 디스크 저장과 `synchronous=FULL`을 유지한다. 원본 JSONL의 `receiver_phases_ns`에 실행기별로 프레임 순서에 따라 단조 시각을 기록한다. 인접한 시각의 차이로 순번 저장, 워커 실행, 저널 준비, FHIR 확인, 시도 저장, HTTP PUT, 저널 확정, ACK 송신 구간을 나눌 수 있다. 재전송과 거부에서는 일부 단계를 건너뛴다. 강제 종료 시에는 앞부분만 남을 수 있다. 마지막 기록은 관찰이 끊긴 위치를 보여 주며 지연 원인까지 확정할 수는 없다. 송신 측의 250ms 기한에는 여전히 ACK 전체 검증 시간이 포함된다.
 
 ### ACK 기한 초과 진단
 

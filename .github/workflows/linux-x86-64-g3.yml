@@ -40,15 +40,37 @@ jobs:
             | tee artifacts/g3-linux-x86-64/a01-training-admission.json
           python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-rejection \
             | tee artifacts/g3-linux-x86-64/a01-retry-and-rejection.json
-          # Flush preceding builds before sampling. Keep the disk-backed journal and its FULL commits.
-          sync -f compiler/prototype/build
-          python3 -IB review/m2-equivalence/measure_ack.py \
+          # Build twice per series instead of twice per trial. Every trial still has a fresh
+          # receiver, fixture and disk-backed SQLite journal with FULL commits.
+          work=$(mktemp -d "$RUNNER_TEMP/salus-a01.XXXXXX")
+          evidence="$PWD/artifacts/g3-linux-x86-64"
+          rustc --edition=2021 review/m2-equivalence/processor.rs -o "$work/rust-a01"
+          compiler/prototype/build/salus build -o "$work/native-a01" review/m2-equivalence/admission.sal
+          (cd "$work" && sha256sum rust-a01 native-a01) > "$evidence/workers.sha256"
+          stat -f -c 'journal_fs=%T' "$work" >> "$evidence/env.txt"
+          stat -c 'journal_device=%d' "$work" >> "$evidence/env.txt"
+          sync -f compiler/prototype/build "$work"
+          record_pressure() {
+            for resource in io cpu; do
+              if test -r "/proc/pressure/$resource"; then
+                cat "/proc/pressure/$resource" > "$evidence/$resource-$1.txt"
+              fi
+            done
+          }
+          record_pressure before
+          trap 'record_pressure after' EXIT
+          TMPDIR="$work" python3 -IB review/m2-equivalence/measure_ack.py \
+            --processor "$work/rust-a01" \
+            --native-processor "$work/native-a01" \
             --repeats 10 \
             --ack-deadline-ms 250 \
             --trace-receiver \
             --raw-jsonl artifacts/g3-linux-x86-64/ack-measure.jsonl \
             --summary-out artifacts/g3-linux-x86-64/ack-summary.json \
             --fail-on-error
+          trap - EXIT
+          record_pressure after
+          (cd "$work" && sha256sum --check "$evidence/workers.sha256")
           python3 -IB tests/m2/test_g3_evidence_contract.py --check-dir artifacts/g3-linux-x86-64
           python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py' -v 2>&1 \
             | tee artifacts/g3-linux-x86-64/m2-suite.txt
