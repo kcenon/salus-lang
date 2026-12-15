@@ -275,6 +275,7 @@ class NetworkRehearsal(unittest.TestCase):
             report = self.cli("--case", case, "--engine", "all", "--fhir-base", self.http.base,
                               "--ack-deadline-ms", "5000", "--output", path)
             self.assertEqual(report["status"], "equivalent")
+            self.assertNotIn("receiver_phases_ns", report)
             self.assertEqual(len(report["expected"]), 4)
             self.assertEqual(len(report["against_rust"]), 3)
             timing = report["ack_timing"]
@@ -293,6 +294,38 @@ class NetworkRehearsal(unittest.TestCase):
                     self.assertEqual(p["meta"]["lastUpdated"], "2026-11-19T01:00:00Z")
             self.assertEqual(set(self.http.reads), read_ids)
         self.assertEqual(self.http.rows["earlier"], existing)
+
+    def test_receiver_trace_keeps_frame_order_across_processes(self):
+        report = self.cli("--case", "retry-and-rejection", "--fhir-base", self.http.base,
+                          "--trace-receiver", "--restart-after", "4", "--ack-deadline-ms", "5000")
+        self.assertEqual(report["status"], "equivalent")
+        frames = report["receiver_phases_ns"]["rust"]
+        self.assertEqual(len(frames), 8)
+        self.assertEqual([i for i, frame in enumerate(frames, 1) if "stage" in frame], [1, 3, 4])
+        for before, after in zip(frames, frames[1:]):
+            self.assertLessEqual(before["send"], after["ordinal"])
+
+    def test_receiver_trace_preserves_completed_and_interrupted_phases(self):
+        self.http.pause_put_number = 2
+        try:
+            report = self.cli("--case", "retry-and-rejection", "--fhir-base", self.http.base,
+                              "--trace-receiver", "--restart-after", "1", "--ack-deadline-ms", "1500",
+                              "--timeout", "30", code=2)
+        finally:
+            self.http.release.set()
+        self.assertTrue(self.http.entered.is_set())
+        self.assertEqual(report["reason"], "ack_timeout")
+        self.assertEqual(report["ack_timeout"]["request_ordinal"], 3)
+        self.assertNotIn("ack_timing", report)
+        first, replay, interrupted = report["receiver_phases_ns"]["rust"]
+        admission = ["ordinal", "dispatch", "stage", "fhir_check", "mark_attempt", "fhir_put"]
+        # The first receiver is killed as soon as the client receives the ACK.
+        self.assertIn(list(first), [admission + ["finish", "send"], admission + ["finish", "send", "sent"]])
+        self.assertEqual(list(replay), ["ordinal", "dispatch", "send", "sent"])
+        self.assertEqual(list(interrupted), admission)
+        times = [t for request in (first, replay, interrupted) for t in request.values()]
+        self.assertTrue(all(type(t) is int for t in times))
+        self.assertEqual(times, sorted(times))
 
     def test_timed_ack_reports_scenario_ordinal_after_tcp_restart(self):
         self.http.pause_put_number = 2

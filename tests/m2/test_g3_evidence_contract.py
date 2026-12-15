@@ -3,12 +3,19 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import pathlib
+import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "review" / "m2-equivalence"))
+import measure_ack  # noqa: E402
+
 EVIDENCE_DIR = ROOT / "review" / "m2-equivalence" / "evidence" / "4b3ec05-linux-x86-64"
+EXPECTED_COMMIT = None
 
 
 class G3LinuxEvidenceContractTests(unittest.TestCase):
@@ -21,6 +28,9 @@ class G3LinuxEvidenceContractTests(unittest.TestCase):
         for key in ("commit", "arch", "kernel", "mem_kb", "clang", "rustc", "python"):
             self.assertTrue(env_map.get(key), f"missing {key} in env.txt")
         self.assertEqual(env_map["arch"], "x86_64")
+        self.assertRegex(env_map["commit"], r"^[0-9a-f]{40}$")
+        if EXPECTED_COMMIT is not None:
+            self.assertEqual(env_map["commit"], EXPECTED_COMMIT)
 
     def test_both_a01_cases_equivalent_against_expected_and_rust(self) -> None:
         for fname in ("a01-training-admission.json", "a01-retry-and-rejection.json"):
@@ -52,12 +62,27 @@ class G3LinuxEvidenceContractTests(unittest.TestCase):
                 self.assertEqual(bucket["completed"], 10)
                 self.assertEqual(bucket["ack_timeouts"], 0)
                 self.assertEqual(bucket["total_acks"], expected_acks)
-                self.assertLess(bucket["max_ack_ms"], 250.0)
-        raw_lines = [
-            line for line in (EVIDENCE_DIR / "ack-measure.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()
-        ]
-        self.assertEqual(len(raw_lines), 20)
+                self.assertLessEqual(bucket["max_ack_ms"], 250.0)
+        rows = [json.loads(line) for line in
+                (EVIDENCE_DIR / "ack-measure.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertCountEqual([(row["case"], row["repeat"]) for row in rows],
+                              [(case, repeat) for case in measure_ack.CASES for repeat in range(1, 11)])
+        for row in rows:
+            self.assertIs(type(row["repeat"]), int)
+            self.assertIs(type(row["exit_code"]), int)
+            self.assertEqual(row["exit_code"], 0)
+            self.assertEqual(row["engines"], summary["engines"])
+        rebuilt = measure_ack.summarize_rows(rows)
+        # Archived Linux evidence is also checked from other hosts.
+        rebuilt["host"] = "Linux-x86_64"
+        self.assertEqual(json.dumps(summary, sort_keys=True), json.dumps(rebuilt, sort_keys=True))
 
 
 if __name__ == "__main__":
-    unittest.main()
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--check-dir", type=pathlib.Path)
+    args, remaining = parser.parse_known_args()
+    if args.check_dir is not None:
+        EVIDENCE_DIR = args.check_dir
+        EXPECTED_COMMIT = os.environ.get("GITHUB_SHA")
+    unittest.main(argv=[sys.argv[0], *remaining])

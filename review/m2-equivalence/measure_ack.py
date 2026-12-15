@@ -14,7 +14,8 @@ from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-CASES = ("training-admission", "retry-and-rejection")
+ACKS_PER_CASE = {"training-admission": 1, "retry-and-rejection": 8}
+CASES = tuple(ACKS_PER_CASE)
 ALL_ENGINES = ("rust", "ast", "mir", "native")
 BUILD_FAILURE_REASONS = frozenset({"build_failed", "rustc_unavailable", "salus_unavailable"})
 
@@ -25,6 +26,32 @@ def _percentile(values: list[float], pct: float) -> float | None:
     ordered = sorted(values)
     idx = min(len(ordered) - 1, max(0, math.ceil((pct / 100.0) * len(ordered)) - 1))
     return round(ordered[idx], 3)
+
+
+def success_problem(report: dict[str, Any], case: str, engines: tuple[str, ...], deadline_ms: int) -> str | None:
+    """A successful rehearsal must cover every requested engine and every ACK."""
+    def equivalent(results: Any, names: tuple[str, ...]) -> bool:
+        return (isinstance(results, dict) and set(results) == set(names)
+                and all(isinstance(item, dict) and item.get("status") == "equivalent"
+                        and item.get("differences") == [] for item in results.values()))
+
+    if report.get("status") != "equivalent" or not equivalent(report.get("expected"), engines):
+        return "incomplete_comparison"
+    if engines == ALL_ENGINES and not equivalent(report.get("against_rust"), ALL_ENGINES[1:]):
+        return "incomplete_rust_comparison"
+    timing = report.get("ack_timing")
+    if (not isinstance(timing, dict) or timing.get("transport") != "tcp"
+            or timing.get("deadline_ms") != deadline_ms):
+        return "invalid_ack_timing"
+    elapsed = timing.get("elapsed_ns")
+    if not isinstance(elapsed, dict) or set(elapsed) != set(engines):
+        return "incomplete_ack_timing"
+    for samples in elapsed.values():
+        if not isinstance(samples, list) or len(samples) != ACKS_PER_CASE[case]:
+            return "invalid_ack_count"
+        if any(type(ns) is not int or not 0 <= ns <= deadline_ms * 1_000_000 for ns in samples):
+            return "invalid_ack_duration"
+    return None
 
 
 def summarize_rows(
@@ -58,9 +85,20 @@ def summarize_rows(
         if case not in summary_cases:
             continue
         repeat = row.get("repeat")
-        row_engines = tuple(row.get("engines") or engines)
+        row_engines = tuple(row.get("engines") or ())
         harness_error = row.get("harness_error")
         report = row.get("report")
+        if isinstance(row.get("exit_code"), bool):
+            harness_error = "invalid_exit_code"
+        if row_engines != engines:
+            harness_error = "unexpected_engines"
+            row_engines = engines
+        elif not harness_error and isinstance(report, dict) and row.get("exit_code") == 0:
+            # A malformed successful row cannot supply a partial pass. Failed
+            # trials below still retain per-engine timeout and failure details.
+            harness_error = success_problem(report, case, engines, deadline_ms)
+        elif isinstance(report, dict) and report.get("status") == "equivalent":
+            harness_error = harness_error or "unexpected_exit_code"
 
         if harness_error or not isinstance(report, dict):
             reason = harness_error or "malformed_report"
@@ -74,7 +112,8 @@ def summarize_rows(
             continue
 
         expected_map = report.get("expected")
-        ack_timing = (report.get("ack_timing") or {}).get("elapsed_ns") or {}
+        timing = report.get("ack_timing")
+        ack_timing = timing.get("elapsed_ns") if isinstance(timing, dict) else None
 
         for eng in row_engines:
             if eng not in summary_cases[case]:
@@ -82,16 +121,15 @@ def summarize_rows(
             bucket = summary_cases[case][eng]
             bucket["attempts"] += 1
 
-            if isinstance(expected_map, dict) and eng in expected_map:
-                eng_report = expected_map[eng]
-            else:
-                eng_report = report
+            eng_report = expected_map.get(eng) if isinstance(expected_map, dict) else report
+            if not isinstance(eng_report, dict):
+                eng_report = {"reason": "malformed_report"}
 
             status = eng_report.get("status")
             reason = eng_report.get("reason")
             if status == "equivalent":
                 bucket["completed"] += 1
-                ns_list = ack_timing.get(eng) or []
+                ns_list = ack_timing.get(eng, []) if isinstance(ack_timing, dict) else []
                 for ns in ns_list:
                     ms = ns / 1_000_000.0
                     bucket["_latencies_ms"].append(ms)
@@ -140,12 +178,14 @@ def run_trial(
     deadline_ms: int,
     timeout_s: float,
     salus: pathlib.Path | None,
+    trace_receiver: bool = False,
 ) -> dict[str, Any]:
     sys.path.insert(0, str(ROOT / "tests" / "m2"))
     from test_network import Fixture  # noqa: PLC0415
 
     fixture = Fixture()
     row: dict[str, Any] = {"repeat": repeat, "case": case, "engines": list(engines)}
+    trace_options = ["--trace-receiver"] if trace_receiver else []
     try:
         if engines == ALL_ENGINES:
             cmd = [
@@ -162,6 +202,7 @@ def run_trial(
                 str(timeout_s),
                 "--ack-deadline-ms",
                 str(deadline_ms),
+                *trace_options,
             ]
             if salus is not None:
                 cmd += ["--salus", str(salus)]
@@ -176,6 +217,7 @@ def run_trial(
         else:
             expected_map: dict[str, Any] = {}
             elapsed_ns: dict[str, list[int]] = {}
+            phases: dict[str, Any] = {}
             exit_code = 0
             for eng in engines:
                 cmd = [
@@ -192,21 +234,32 @@ def run_trial(
                     str(timeout_s),
                     "--ack-deadline-ms",
                     str(deadline_ms),
+                    *trace_options,
                 ]
                 if salus is not None:
                     cmd += ["--salus", str(salus)]
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(60.0, timeout_s * 4), cwd=ROOT)
-                exit_code = max(exit_code, proc.returncode)
+                exit_code = max(exit_code, proc.returncode if proc.returncode >= 0 else 2)
                 parsed = json.loads(proc.stdout)
+                if not isinstance(parsed, dict):
+                    row.update({"exit_code": None, "harness_error": "malformed_report"})
+                    return row
                 expected_map[eng] = parsed
-                eng_ns = ((parsed.get("ack_timing") or {}).get("elapsed_ns") or {}).get(eng) or []
-                elapsed_ns[eng] = eng_ns
+                if trace_receiver:
+                    phases[eng] = parsed.pop("receiver_phases_ns", {}).get(eng, [])
+                timing = parsed.get("ack_timing")
+                elapsed = timing.get("elapsed_ns") if isinstance(timing, dict) else None
+                if (isinstance(elapsed, dict) and timing.get("deadline_ms") == deadline_ms
+                        and timing.get("transport") == "tcp"):
+                    elapsed_ns[eng] = elapsed.get(eng, [])
             row["exit_code"] = exit_code
             row["report"] = {
                 "status": "equivalent" if exit_code == 0 else "incomparable",
                 "expected": expected_map,
                 "ack_timing": {"deadline_ms": deadline_ms, "transport": "tcp", "elapsed_ns": elapsed_ns},
             }
+            if trace_receiver:
+                row["report"]["receiver_phases_ns"] = phases
     except subprocess.TimeoutExpired as exc:
         row.update(
             {
@@ -235,16 +288,24 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--salus", type=pathlib.Path, help="Optional path to salus compiler binary")
     parser.add_argument("--raw-jsonl", type=pathlib.Path, help="Write per-trial raw JSONL rows to this path")
+    parser.add_argument("--trace-receiver", action="store_true",
+                        help="Include monotonic receiver phase timestamps in the raw reports")
     parser.add_argument("--summary-out", type=pathlib.Path, help="Write summary JSON to this path")
     parser.add_argument("--fail-on-error", action="store_true", help="Exit non-zero if any timeout, build failure, or abort occurs")
     args = parser.parse_args(argv)
 
     if args.repeats < 1:
         parser.error("--repeats must be >= 1")
-    engines = ALL_ENGINES if args.engines == "all" else tuple(e.strip() for e in args.engines.split(",") if e.strip())
+    if args.ack_deadline_ms <= 0 or not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--ack-deadline-ms and --timeout must be positive and finite")
+    engines = ALL_ENGINES if args.engines == "all" else tuple(e.strip() for e in args.engines.split(","))
+    if not all(engines) or len(set(engines)) != len(engines):
+        parser.error("--engines must contain distinct, non-empty engine names")
     for eng in engines:
         if eng not in ALL_ENGINES:
             parser.error(f"unknown engine: {eng}")
+    if set(engines) == set(ALL_ENGINES):
+        engines = ALL_ENGINES  # Use the paired Rust comparison regardless of input order.
 
     rows: list[dict[str, Any]] = []
     if args.raw_jsonl is not None:
@@ -260,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
                 deadline_ms=args.ack_deadline_ms,
                 timeout_s=args.timeout,
                 salus=args.salus,
+                trace_receiver=args.trace_receiver,
             )
             rows.append(row)
             if args.raw_jsonl is not None:
@@ -275,7 +337,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.fail_on_error:
         t = summary["totals"]
-        if t["ack_timeouts"] > 0 or t["build_failures"] > 0 or t["aborted"] > 0:
+        expected = args.repeats * len(CASES) * len(engines)
+        if (t["attempts"] != expected or t["completed"] != expected
+                or t["total_acks"] != args.repeats * sum(ACKS_PER_CASE.values()) * len(engines)
+                or any(row.get("exit_code") != 0 for row in rows)):
             return 1
     return 0
 

@@ -21,6 +21,7 @@ jobs:
 
       - name: Record host and toolchain metadata (#12, #21)
         run: |
+          set -euo pipefail
           mkdir -p artifacts/g3-linux-x86-64
           {
             echo "commit=$(git rev-parse HEAD)"
@@ -34,16 +35,21 @@ jobs:
 
       - name: Run M2 Rust vs Salus A01 equivalence and per-stage 250ms ACK latency (#12, #21)
         run: |
+          set -euo pipefail
           python3 -IB review/m2-equivalence/rehearse.py --engine all --case training-admission \
             | tee artifacts/g3-linux-x86-64/a01-training-admission.json
           python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-rejection \
             | tee artifacts/g3-linux-x86-64/a01-retry-and-rejection.json
+          # Flush preceding builds before sampling. Keep the disk-backed journal and its FULL commits.
+          sync -f compiler/prototype/build
           python3 -IB review/m2-equivalence/measure_ack.py \
             --repeats 10 \
             --ack-deadline-ms 250 \
+            --trace-receiver \
             --raw-jsonl artifacts/g3-linux-x86-64/ack-measure.jsonl \
             --summary-out artifacts/g3-linux-x86-64/ack-summary.json \
             --fail-on-error
+          python3 -IB tests/m2/test_g3_evidence_contract.py --check-dir artifacts/g3-linux-x86-64
           python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py' -v 2>&1 \
             | tee artifacts/g3-linux-x86-64/m2-suite.txt
           python3 -IB tests/prototype/test_hl7_fhir_g3.py -v

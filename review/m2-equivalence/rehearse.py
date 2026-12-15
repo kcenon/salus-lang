@@ -232,8 +232,9 @@ def processor_command(engine, args, work, sinks):
                 raise compare.Incomparable("journal_invalid") from None
             journal = directory / (engine + ".sqlite3")
         scope = worker_identity([engine, HERE / "examples" / CASES[args.case]])
+        trace = ["--trace-receiver"] if args.trace_receiver else []
         return [sys.executable, "-IB", HERE / "tcp_transport.py", "--journal", journal, "--scope", scope,
-                sinks, args.fhir_base, str(args.timeout), *worker]
+                *trace, sinks, args.fhir_base, str(args.timeout), *worker]
     return [sys.executable, "-IB", HERE / "salus_transport.py", sinks, *worker]
 
 
@@ -318,6 +319,27 @@ def publish(output, root, engines):
         raise
 
 
+def receiver_phases(work):
+    """Group monotonic phase starts by frame, retaining the last partial frame after a timeout."""
+    requests = []
+    for path in work.glob("receiver-*.events"):
+        current = None
+        with path.open("rb") as events:
+            for line in events:
+                # A forced stop may truncate the final line.
+                match = re.fullmatch(rb"(\d+) (ordinal|dispatch|stage|fhir_check|mark_attempt|fhir_put|finish|send|sent)\n",
+                                     line)
+                if not match:
+                    continue
+                name = match[2].decode("ascii")
+                if name == "ordinal":
+                    current = {}
+                    requests.append(current)
+                if current is not None:
+                    current[name] = int(match[1])
+    return sorted(requests, key=lambda item: item["ordinal"])
+
+
 def rehearse(args):
     expected_path = HERE / "examples" / CASES[args.case]
     expected = compare.load_capture(expected_path)
@@ -359,6 +381,8 @@ def rehearse(args):
             report["ack_timing"] = {"deadline_ms": args.ack_deadline_ms,
                                     "transport": "tcp" if args.fhir_base is not None else "pipe",
                                     "elapsed_ns": {engine: results[engine][2] for engine in engines}}
+        if args.trace_receiver:
+            report["receiver_phases_ns"] = {engine: receiver_phases(root / engine) for engine in engines}
         if args.output and code != 2:
             publish(args.output, root, engines)
         return code, report
@@ -374,6 +398,8 @@ def main():
     parser.add_argument("--processor", type=Path, help="use this Rust executable (TCP mode invokes it with --worker)")
     parser.add_argument("--fhir-base", metavar="LOOPBACK_URL",
                         help="use a TCP MLLP listener and a dedicated local FHIR R4 test server")
+    parser.add_argument("--trace-receiver", action="store_true",
+                        help="include monotonic receiver phase timestamps for TCP diagnosis")
     parser.add_argument("--state-dir", type=Path,
                         help="keep separate SQLite journals for each TCP scenario and engine across invocations")
     parser.add_argument("--restart-after", type=int, metavar="N",
@@ -385,8 +411,8 @@ def main():
     args = parser.parse_args()
     if args.processor and args.engine not in ("rust", "all"):
         parser.error("--processor selects the Rust/reference executable for --engine rust or all")
-    if (args.state_dir is not None or args.restart_after is not None) and args.fhir_base is None:
-        parser.error("--state-dir and --restart-after use TCP and require --fhir-base")
+    if (args.state_dir is not None or args.restart_after is not None or args.trace_receiver) and args.fhir_base is None:
+        parser.error("--state-dir, --restart-after and --trace-receiver use TCP and require --fhir-base")
     if not (math.isfinite(args.timeout) and args.timeout > 0):
         parser.error("--timeout must be a finite positive number")
     if args.ack_deadline_ms is not None:
