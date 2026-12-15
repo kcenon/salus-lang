@@ -6,12 +6,14 @@ import io
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -87,6 +89,9 @@ class VerificationCLI(unittest.TestCase):
         (self.compiler / "Makefile").write_text("all:\n\t@:\n", encoding="utf-8")
 
     def report(self, *args, code=0, env=None, status=None):
+        # 격리된 대역의 사전 검사에는 실제 Clang이 필요 없다. 도구 탐지 시험은 환경을 직접 준다.
+        if env is None:
+            env = dict(os.environ, SALUS_CLANGXX=sys.executable)
         run = subprocess.run([sys.executable, "-IB", str(self.script), "--json", *args],
                              cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
         report = json.loads(run.stdout)
@@ -542,7 +547,7 @@ class VerificationCLI(unittest.TestCase):
         self.stub_lint()
         (self.compiler / "Makefile").write_text(
             'all:\n\t@test -x "$(BUILD_DIR)/salus" || ln -s "$(CURDIR)/build/salus" "$(BUILD_DIR)/salus"\n'
-            'sanitized-runtime:\n\t@:\n',
+            'sanitized-runtime:\n\t@: > "$(BUILD_DIR)/libsalus_rt_sanitized.a"\n',
             encoding="utf-8",
         )
         commands = self.caller / "commands"
@@ -577,7 +582,7 @@ class VerificationCLI(unittest.TestCase):
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
             "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow",
             "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract",
-            "cli-cross-target", "semantic-units", "release-security", "native-lifecycle-asan",
+            "cli-cross-target", "semantic-units", "release-security", "native-runtime", "native-lifecycle-asan",
             "g2-linux-evidence-contract", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3",
             "g3-defensive-fuzz", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway",
             "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "regulatory-audit",
@@ -648,6 +653,26 @@ class VerificationCLI(unittest.TestCase):
         self.assertIn("rustc", half["stages"][-1]["detail"])
         self.assertEqual(half["unavailable_stages"], [])
 
+    def test_declared_missing_clang_skips_native_stages_and_their_prerequisites(self):
+        commands = self.stub_full_mode(self.SAMPLE)
+        self.stub_remaining_stages(self.SAMPLE)
+        env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=str(commands / "absent"))
+        report = self.report("--full", "--allow-missing-tool", "clang++=없음", "--allow-missing-tool", "cargo=없음",
+                             "--allow-missing-tool", "rustc=없음", "--allow-missing-tool", "node=없음",
+                             code=0, env=env, status="incomplete")
+        stages = {s["id"]: s for s in report["stages"]}
+        native = set(load_verify().REGRESSION_SUITES) - {"build-stamp-schema", "validate-ref"}
+        for sid in native | {"native-runtime", "native-lifecycle-asan", "qualification-kit", "perf-guarantees",
+                             "frontend-unit", "sanitizer-build", "sanitizer-frontend", "sanitizer-engines"}:
+            self.assertEqual(stages[sid]["status"], "unavailable", sid)
+        self.assertEqual(stages["native-lifecycle-asan"]["requires"], ["native-runtime"])
+        self.assertEqual(stages["array-assign-and-float-range"]["requires"], ["native-runtime"])
+        self.assertEqual(stages["sanitizer-cli"]["requires"], ["sanitizer-build"])
+        self.assertEqual(stages["m2-network"]["missing_tools"], ["rustc", "clang++"])
+        self.assertEqual(stages["test-explorer"]["missing_tools"], ["node", "clang++"])
+        for sid in ("build-stamp-schema", "validate-ref", "verify-tests"):
+            self.assertEqual(stages[sid]["status"], "passed")
+
     def test_missing_tool_declarations_need_a_reason_an_absent_tool_and_full_mode(self):
         # 사유 없는 선언, 단계가 요구하지 않는 도구, 두 번 선언, 이 환경에 실제로 있는 도구(가짜 cargo를 PATH에 둔다),
         # --full 없는 선언은 아무것도 빌드·실행하지 않고 종료 코드 2다. 있는 도구를 빼는 요청을 받는 구현은 도구가 있는
@@ -715,7 +740,7 @@ class VerificationCLI(unittest.TestCase):
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
             "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow",
             "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract",
-            "cli-cross-target", "semantic-units", "release-security", "native-lifecycle-asan",
+            "cli-cross-target", "semantic-units", "release-security", "native-runtime", "native-lifecycle-asan",
             "g2-linux-evidence-contract", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3",
             "g3-defensive-fuzz", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway",
             "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "regulatory-audit",
@@ -770,6 +795,9 @@ class VerificationCLI(unittest.TestCase):
 
     def test_changed_skips_stages_the_change_cannot_affect_and_runs_everything_otherwise(self):
         env = self.staged_environment()
+        # 실제 저장소처럼 빌드가 만든 런타임 아카이브를 변경 경로에서 제외한다.
+        ignore = Path("compiler/prototype/.gitignore")
+        shutil.copyfile(ROOT / ignore, self.project / ignore)
         (self.project / "docs").mkdir()
         (self.project / "docs/note.md").write_text("# 메모\n", encoding="utf-8")
         self.git("init", "-q", "-b", "develop", env=env)
@@ -832,9 +860,74 @@ def load_verify():
     return module
 
 
+class StageExecution(unittest.TestCase):
+    def setUp(self):
+        self.verify = load_verify()
+        self.verify.tool_present = lambda tool: True
+
+    def test_regressions_use_the_selected_build_even_with_an_external_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "another build" / "salus"
+            binary.parent.mkdir()
+            binary.symlink_to(sys.executable)
+            target = (set(self.verify.REGRESSION_SUITES) - {"build-stamp-schema", "validate-ref"}) | {"qualification-kit"}
+            with mock.patch.dict(os.environ, SALUS_BIN="external"), mock.patch.object(
+                    self.verify, "execute", return_value=(0, "Ran 1 test in 0.001s\nOK\n", "")) as execute:
+                for stage in self.verify.full_stages(binary):
+                    if stage[0] in target:
+                        target.remove(stage[0])
+                        with self.subTest(stage=stage[0]):
+                            self.assertEqual(self.verify.run_stage(*stage)["status"], "passed")
+                            env = execute.call_args.kwargs["env"]
+                            self.assertEqual(env["SALUS_BIN"], str(binary.resolve()))
+                            self.assertEqual(os.environ["SALUS_BIN"], "external")
+                self.assertFalse(target)
+
+    def test_missing_or_non_executable_compiler_stops_a_mixed_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "salus"
+            stage = next(stage for stage in self.verify.full_stages(binary) if stage[0] == "differential-parity")
+            with mock.patch.object(self.verify, "execute") as execute:
+                for state in ("missing", "not executable"):
+                    if state == "not executable":
+                        binary.write_bytes(b"")
+                        binary.chmod(0o644)
+                    result = self.verify.run_stage(*stage)
+                    self.assertEqual(result["status"], "error", state)
+                    self.assertIn(str(binary), result["detail"])
+                execute.assert_not_called()
+
+    def test_empty_success_and_all_skipped_suites_are_not_passes(self):
+        for count, skipped, status in ((0, 0, "error"), (3, 3, "unavailable"), (3, 2, "passed")):
+            with self.subTest(count=count, skipped=skipped):
+                log = f"Ran {count} tests in 0.04s\n\nOK (skipped={skipped})\n"
+                with mock.patch.object(self.verify, "execute", return_value=(0, log, "")):
+                    result = self.verify.run_stage("suite", "unittest", [sys.executable, "-IB", __file__])
+                self.assertEqual(result["status"], status)
+                if status == "unavailable":
+                    self.assertTrue(result["reason"])
+                    self.assertEqual((result["tests"], result["skipped"]), (3, 3))
+
+    def test_native_regression_modules_bind_the_requested_executable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            selected = Path(tmp) / "selected" / "salus"
+            with mock.patch.dict(os.environ, SALUS_BIN=str(selected)):
+                for sid, (path, *_) in self.verify.REGRESSION_SUITES.items():
+                    if "clang++" in self.verify.STAGE_TOOLS.get(sid, ()):
+                        with self.subTest(stage=sid):
+                            self.assertEqual(runpy.run_path(str(ROOT / path))["SALUS"], selected)
+
+    def test_successful_make_without_a_sanitized_archive_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "libsalus_rt_sanitized.a"
+            with mock.patch.object(self.verify, "execute", return_value=(0, "", "")):
+                result = self.verify.run_stage("native-runtime", "archive", ["make", "sanitized-runtime"], archive)
+            self.assertEqual(result["status"], "error")
+            self.assertIn(str(archive), result["detail"])
+
+
 class StageSelection(unittest.TestCase):
-    """가짜 단계와 가짜 도구 탐지로 run_stages의 빠짐·선행 단계·멈춤 규칙을 본다. 실제 단계 목록에서 선행 단계를 가진
-    것은 새니타이저 빌드뿐이고 그 빌드에는 선언으로 뺄 도구가 없어서, 빠짐의 전파는 이렇게만 실행된다."""
+    """가짜 단계와 가짜 도구 탐지로 run_stages의 빠짐·선행 단계·멈춤 규칙을 본다."""
 
     def setUp(self):
         self.verify = load_verify()
@@ -931,6 +1024,14 @@ class ChangeSelection(unittest.TestCase):
     def select(self, *paths):
         return self.verify.select_for_changes(self.stages, list(paths))
 
+    def test_regular_sanitized_archive_is_selected_for_both_consumers(self):
+        for sid, path in (("native-lifecycle-asan", "tests/g2/test_native_lifecycle_asan.py"),
+                          ("array-assign-and-float-range", "tests/prototype/test_array_assign_and_float_range.py")):
+            chosen, reason, _ = self.select(path)
+            self.assertIsNone(reason)
+            self.assertLessEqual({sid, "native-runtime"}, chosen)
+            self.assertLess(self.stages.index("native-runtime"), self.stages.index(sid))
+
     def test_documentation_change_skips_processor_stages_but_runs_its_readers(self):
         chosen, reason, matched = self.select("docs/usage.md")
         self.assertIsNone(reason)
@@ -967,8 +1068,15 @@ class ChangeSelection(unittest.TestCase):
         self.assertNotIn("g2-engines", chosen)
 
     def test_paths_the_review_found_missing_now_select_their_stages(self):
-        # 2026-11-30 교차 검증에서 경로 하나만 바꾼 사본으로, 건너뛴 단계가 실제로 실패함을 재현한 쌍이다.
+        # 교차 검증에서 확인한 경로와 실행 단계의 연결이다.
         for path, stage in (("tests/fuzz/valid_programs.hpp", "frontend-unit"),
+                            ("tests/m2/test_network.py", "m2-ack-measure"),
+                            ("review/m2-equivalence/rehearse.py", "m2-ack-measure"),
+                            ("compiler/prototype/main.cpp", "m2-ack-measure"),
+                            ("stdlib/salus/datetime.sal", "pkg-lock-imports"),
+                            ("stdlib/salus/codec.sal", "stdlib-codec-datetime"),
+                            ("stdlib/salus/json.sal", "opus55-compiler-soundness"),
+                            ("stdlib/salus/pool.sal", "kcenon-live-link"),
                             ("tests/fuzz/valid_programs.hpp", "sanitizer-frontend"),
                             ("review/g1-ownership/candidates.json", "g1-comparison"),
                             ("review/prototype-pilot/pilot.py", "g1-comparison"),

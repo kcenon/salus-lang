@@ -73,6 +73,8 @@ class ArrayAssignAndFloatRangeTests(unittest.TestCase):
 
     def assert_native_asan(self, tmp: Path, path: Path, expected_out: str, expected_err: str = "", rc: int = 0):
         if not self.has_sanitized_runtime():
+            with self.subTest(runtime="ASan/UBSan"):
+                self.skipTest("run make sanitized-runtime in the selected compiler build")
             return
         exe = tmp / f"{path.stem}_asan"
         bld = self.run_salus("build", "--sanitize-native", "-o", str(exe), str(path))

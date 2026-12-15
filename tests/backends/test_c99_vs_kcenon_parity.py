@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SALUS = ROOT / "compiler/prototype/build/salus"
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 
 PARITY_PROGRAM = r'''
 module backend.parity;
@@ -86,6 +86,12 @@ fn main() {
 
 
 class C99VsKcenonParityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        if "SALUS_BIN" in os.environ:
+            self.assertTrue(SALUS.is_file() and os.access(SALUS, os.X_OK), f"invalid SALUS_BIN: {SALUS}")
+        elif not SALUS.is_file():
+            self.skipTest(f"salus binary not built at {SALUS}")
+
     def _build_and_run_standalone(self, sal_path: Path, out_bin: Path) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as obj_dir:
             objs = []
@@ -119,8 +125,6 @@ class C99VsKcenonParityTests(unittest.TestCase):
         return subprocess.run([str(out_bin)], capture_output=True, text=True, check=True)
 
     def test_standalone_c99_vs_kcenon_parity(self) -> None:
-        if not SALUS.is_file():
-            self.skipTest(f"salus binary not built at {SALUS}")
         with tempfile.TemporaryDirectory() as tmp:
             sal_path = Path(tmp) / "parity.sal"
             sal_path.write_text(PARITY_PROGRAM, encoding="utf-8")
@@ -137,8 +141,6 @@ class C99VsKcenonParityTests(unittest.TestCase):
 
     def test_sqlite_cross_backend_on_disk_schema_interop(self) -> None:
         """N10-L6: standalone sqlite_shim.c and kcenon::database share identical on-disk schema."""
-        if not SALUS.is_file():
-            self.skipTest(f"salus binary not built at {SALUS}")
         if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1":
             self.skipTest("SALUS_TEST_KCENON_LIVE != 1")
 
@@ -255,8 +257,6 @@ export fn main() -> i32 {
 
     def test_tls_listen_and_slow_drip_deadline_parity(self) -> None:
         """N11-L1 + N11-L3: slow-drip mid-record TLS deadline & tls_listen parity across standalone and kcenon."""
-        if not SALUS.is_file():
-            self.skipTest(f"salus binary not built at {SALUS}")
         if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1":
             self.skipTest("SALUS_TEST_KCENON_LIVE != 1")
         if os.environ.get("SALUS_TEST_KCENON_SKIP_NETWORK", "").strip() == "1":

@@ -55,7 +55,7 @@ By default, a stage that cannot run because a tool is missing on the machine is 
 | `cargo` | `rust`, `comparison`, `pilot` |
 | `rustc` | `rust`, `m2-live`, `m2-salus`, `m2-network`, `m2-restart`, `comparison`, `pilot` |
 | `node` | `editor-lint`, `debug-adapter`, `test-explorer`, `editor-modules` |
-| `clang++`(`SALUS_CLANGXX`) | `lint`, `diagnostics`, `cli-contract`, `examples`, `guide-examples`, `compiler-examples`, `m1`, `g2-engines`, `g2-parity`, `claims`, `acceptance`, `sanitizer-diagnostics`, `sanitizer-engines`, `m2-salus`, `m2-restart` |
+| `clang++` (`SALUS_CLANGXX`) | Compiler lint and header checks, suites that build native programs, both sanitizer builds and their consumers. See `CLANG_STAGES`, `REGRESSION_SUITES` and the combined requirements in `STAGE_TOOLS` in `tools/verify.py` for the exact list. |
 
 ```sh
 python3 -IB tools/verify.py --full --json \
@@ -63,8 +63,9 @@ python3 -IB tools/verify.py --full --json \
   --allow-missing-tool "rustc=이 기계에 Rust 도구 체인이 없다" > /tmp/salus-verify.json
 ```
 
-- Stages that require a declared missing tool are not executed and are recorded with status `unavailable` ("missing") and the reason. They are not counted as passed, nor as failed, so execution continues to the next stage. Any stage that consumes artifacts from an unavailable stage is also marked unavailable as "missing prerequisite" (`STAGE_PREREQUISITES`). Currently the only such link is `sanitizer-build` and the four `sanitizer-*` stages that take its build as an argument, and since `sanitizer-build` has no declarable tool, this does not arise in practice. The M2, `comparison`, and `pilot` stages after `rust` do not consume `rust`'s build artifacts—they invoke `rustc`/`cargo` directly—so they become unavailable due to their own tool requirement rather than a prerequisite.
-- If a stage requires two or more tools, all of them must be declared for the stage to be marked unavailable. `rust` requires both `cargo` and `rustc`, so declaring only one stops with an error reporting the undeclared tool.
+- The runner records a declared missing tool and its reason as `unavailable`, then continues. A dependent stage also records its missing prerequisite. `native-runtime` prepares the sanitized archive beside the regular compiler for `native-lifecycle-asan` and `array-assign-and-float-range`. `sanitizer-build` builds the instrumented compiler and its runtime in a separate directory for four `sanitizer-*` suites. The Python regressions and qualification kit use the selected compiler even if the caller sets `SALUS_BIN`.
+- Declare each **missing** tool required by a stage. For example, `m2-network` needs `rustc` and `clang++`. When only `rustc` is missing, declare only `rustc`. An undeclared missing tool stops the run.
+- If a successful Python suite reports as many or more skips than tests, the summary cannot confirm an executed test. The runner records the stage as `unavailable` with its counts. A smaller number of skips remains visible on a passing stage.
 - If the reason is empty, the tool is not required by any stage, the same tool is declared twice, the tool is actually present on this machine, or the flag is used without a stage-running mode (`--full`, `--fast`, `--changed`), the script builds and runs nothing and exits with a `missing-tools` error in `stages` (exit code 2). This prevents using the option to skip stages in an environment where the tool is installed.
 - When all executed stages pass and some stages are unavailable, the exit code is 0, but `status` is `incomplete` rather than `passed`. The top-level JSON records unavailable stages and reasons in `unavailable_stages` and declarations in `declared_missing_tools`, and the last line of human-readable output reads `부분 실행 · 빠진 단계 N개(…)`.
 - Runs with unavailable stages are only for routine checks and partial quality baselines. Gate evaluations and stage-exit checklist `--full` passes must have no unavailable stages (`status` must be `passed`). [Defect and change handling](08-roadmap.md#handling-defects-and-changes)
