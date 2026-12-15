@@ -143,6 +143,12 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-reje
   --fhir-base "$m2_base" --timeout 15 --ack-deadline-ms 250
 ```
 
+### Checking the loopback measurements
+
+`review/m2-equivalence/measure_ack.py --fail-on-error` requires a nonempty list of distinct engines. Selecting all four engines in any order also checks the three Salus results against Rust. Each successful trial must include one TCP ACK for `training-admission` or eight for `retry-and-rejection` per engine. The harness checks integer nanoseconds against the requested deadline before rounding. Missing or inconsistent timing data invalidates the trial.
+
+The G3 Linux job runs `tests/m2/test_g3_evidence_contract.py --check-dir artifacts/g3-linux-x86-64` against the current checkout's output. It checks the revision, both comparisons, the twenty case and repeat pairs, and the summary recalculated from the raw measurements. Without that option the test reads the archived run.
+
 ### ACK Deadline-Exceeded Diagnostics
 
 When a per-request deadline is exceeded, exit code 2, `incomparable`, and `ack_timeout` are preserved while appending an `ack_timeout` object with exactly four fields. `request_ordinal` is the 1-based request index across the entire case, continuing seamlessly across receiver restarts. `deadline_ms` is the configured limit, and `elapsed_ns` is the monotonic-clock measurement from right after send `drain` to that boundary. Raw messages, ACKs, patient identifiers, and control IDs are excluded from this object. Under `--engine all`, the object appears inside the timed-out engine's `expected` entry. Whenever this error makes the overall result `incomparable`, no success timing samples or observation files are published.

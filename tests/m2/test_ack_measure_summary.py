@@ -3,10 +3,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import copy
+import io
+import json
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "review" / "m2-equivalence"))
@@ -14,7 +19,8 @@ import measure_ack  # noqa: E402
 
 
 class AckMeasureSummaryTests(unittest.TestCase):
-    def test_summarize_all_equivalent_trials_and_percentiles(self) -> None:
+    @staticmethod
+    def completed_rows():
         rows = [
             {
                 "repeat": 1,
@@ -33,10 +39,10 @@ class AckMeasureSummaryTests(unittest.TestCase):
                         "deadline_ms": 250,
                         "transport": "tcp",
                         "elapsed_ns": {
-                            "rust": [10_000_000, 20_000_000],
-                            "ast": [15_000_000, 25_000_000],
-                            "mir": [12_000_000, 18_000_000],
-                            "native": [5_000_000, 8_000_000],
+                            "rust": [10_000_000],
+                            "ast": [15_000_000],
+                            "mir": [12_000_000],
+                            "native": [5_000_000],
                         },
                     },
                 },
@@ -58,23 +64,75 @@ class AckMeasureSummaryTests(unittest.TestCase):
                         "deadline_ms": 250,
                         "transport": "tcp",
                         "elapsed_ns": {
-                            "rust": [11_000_000, 22_000_000, 33_000_000],
-                            "ast": [14_000_000, 24_000_000, 34_000_000],
-                            "mir": [13_000_000, 23_000_000, 31_000_000],
-                            "native": [6_000_000, 9_000_000, 12_000_000],
+                            "rust": [11_000_000, 22_000_000, 33_000_000, 11_000_000] * 2,
+                            "ast": [14_000_000, 24_000_000, 34_000_000, 14_000_000] * 2,
+                            "mir": [13_000_000, 23_000_000, 31_000_000, 13_000_000] * 2,
+                            "native": [6_000_000, 9_000_000, 12_000_000, 6_000_000] * 2,
                         },
                     },
                 },
             },
         ]
-        summary = measure_ack.summarize_rows(rows, deadline_ms=250)
+        for row in rows:
+            row["report"]["against_rust"] = {
+                eng: {"status": "equivalent", "differences": []} for eng in ("ast", "mir", "native")
+            }
+        return rows
+
+    def test_summarize_all_equivalent_trials_and_percentiles(self) -> None:
+        summary = measure_ack.summarize_rows(self.completed_rows(), deadline_ms=250)
         self.assertEqual(summary["totals"]["attempts"], 8)
         self.assertEqual(summary["totals"]["completed"], 8)
         self.assertEqual(summary["totals"]["ack_timeouts"], 0)
         self.assertEqual(summary["totals"]["build_failures"], 0)
         self.assertEqual(summary["totals"]["aborted"], 0)
-        self.assertEqual(summary["totals"]["total_acks"], 20)
+        self.assertEqual(summary["totals"]["total_acks"], 36)
         self.assertEqual(summary["cases"]["retry-and-rejection"]["native"]["max_ack_ms"], 12.0)
+        self.assertEqual(summary["cases"]["retry-and-rejection"]["native"]["p95_ack_ms"], 12.0)
+
+    def test_invalid_engine_selection_cannot_generate_an_empty_or_duplicate_pass(self) -> None:
+        for selection in ("", " ", ",", "mir,", "rust,rust", "ast, mir,ast"):
+            with self.subTest(selection=selection), mock.patch.object(measure_ack, "run_trial") as launch:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    measure_ack.main(["--engines", selection, "--fail-on-error"])
+                self.assertEqual(error.exception.code, 2)
+                launch.assert_not_called()
+
+    def test_exact_deadline_is_inclusive_and_failed_launches_never_pass(self) -> None:
+        row = self.completed_rows()[0]
+        row["report"]["ack_timing"]["elapsed_ns"]["mir"] = [250_000_000]
+        self.assertEqual(measure_ack.summarize_rows([row])["totals"]["completed"], 4)
+        for change in ({"exit_code": -9}, {"exit_code": False}, {"engines": []}, {"engines": ["mir", "mir"]}):
+            with self.subTest(change=change):
+                totals = measure_ack.summarize_rows([{**row, **change}])["totals"]
+                self.assertEqual((totals["completed"], totals["aborted"]), (0, 4))
+
+    def test_full_engine_set_always_requests_rust_comparison(self) -> None:
+        with mock.patch.object(measure_ack, "run_trial", side_effect=self.completed_rows()) as launch:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = measure_ack.main(["--engines", "native,rust,mir,ast", "--repeats", "1", "--fail-on-error"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(launch.call_args.kwargs["engines"], measure_ack.ALL_ENGINES)
+
+    def test_missing_or_inconsistent_evidence_fails_the_gate(self) -> None:
+        baseline = self.completed_rows()
+        for label, change in (
+            ("empty samples", lambda r: r["ack_timing"]["elapsed_ns"].update(ast=[])),
+            ("missing sample", lambda r: r["ack_timing"]["elapsed_ns"]["native"].pop()),
+            ("over deadline", lambda r: r["ack_timing"]["elapsed_ns"].update(ast=[250_000_001] * 8)),
+            ("boolean", lambda r: r["ack_timing"]["elapsed_ns"].update(mir=[False] * 8)),
+            ("missing engine", lambda r: r["expected"].pop("rust")),
+            ("rust mismatch", lambda r: r["against_rust"]["ast"].update(differences=["acks"])),
+            ("transport", lambda r: r["ack_timing"].update(transport="pipe")),
+            ("deadline", lambda r: r["ack_timing"].update(deadline_ms=300)),
+        ):
+            rows = copy.deepcopy(baseline)
+            change(rows[1]["report"])
+            with self.subTest(label=label), mock.patch.object(measure_ack, "run_trial", side_effect=rows):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(measure_ack.main(["--repeats", "1", "--fail-on-error"]), 1)
+                totals = json.loads(out.getvalue())["totals"]
+                self.assertEqual((totals["completed"], totals["aborted"]), (4, 4))
 
     def test_distinguishes_ack_timeout_build_failure_and_aborted(self) -> None:
         rows = [
@@ -154,8 +212,6 @@ class AckMeasureSummaryTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(raw.is_file())
             self.assertTrue(out.is_file())
-            import json
-
             summary = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(summary["totals"]["attempts"], 4)
             self.assertEqual(summary["totals"]["completed"], 4)

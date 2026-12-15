@@ -143,6 +143,12 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-reje
   --fhir-base "$m2_base" --timeout 15 --ack-deadline-ms 250
 ```
 
+### 루프백 측정 검증
+
+`review/m2-equivalence/measure_ack.py --fail-on-error`는 중복 없는 실행기 목록을 하나 이상 요구한다. 네 실행기를 모두 지정하면 순서와 관계없이 Salus 세 실행기의 결과를 Rust와 대조한다. 성공한 시행은 실행기마다 `training-admission`에서 TCP ACK 1건, `retry-and-rejection`에서 8건을 기록해야 한다. 반올림하기 전 나노초 정숫값을 지정한 기한과 비교한다. 시간이 누락되거나 기록끼리 일치하지 않으면 해당 시행을 무효로 처리한다.
+
+G3 Linux 작업은 현재 체크아웃의 결과에 `tests/m2/test_g3_evidence_contract.py --check-dir artifacts/g3-linux-x86-64`를 실행한다. 커밋과 두 사례의 비교 결과, 사례·반복 번호 조합 20개, 원본으로 다시 계산한 요약을 확인한다. 옵션을 생략하면 보관한 실행 기록을 검사한다.
+
 ### ACK 기한 초과 진단
 
 요청별 기한을 넘기면 종료 코드 2, `incomparable`, `ack_timeout`을 유지하고 `ack_timeout` 객체에 네 필드만 덧붙인다. `request_ordinal`은 사례 전체에서 1부터 세는 요청 순서다. 수신기를 재시작해도 이어서 센다. `deadline_ms`는 지정한 한도이며 `elapsed_ns`는 송신 `drain` 직후부터 해당 경계까지의 단조 시계 관측이다. 메시지·ACK 원문, 환자 식별자, 제어 ID는 이 객체에 포함하지 않는다. `--engine all`에서는 기한을 넘긴 실행기의 `expected` 항목에 객체가 들어간다. 이 오류로 전체 결과가 비교 불가이면 성공 시간 표본과 관측 파일은 발행하지 않는다.
