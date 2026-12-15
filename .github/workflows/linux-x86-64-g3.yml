@@ -63,7 +63,7 @@ jobs:
           echo "name=g3-build-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum build.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.bundle.outputs.name }}
           path: ${{ runner.temp }}/g3-build/
@@ -72,7 +72,7 @@ jobs:
 
       - name: Preserve available diagnostics on build or regression failure
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: g3-build-diagnostics
           path: |
@@ -174,7 +174,7 @@ jobs:
 
       - name: Upload G3 Linux x86-64 evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: g3-linux-x86-64-evidence
           path: artifacts/g3-linux-x86-64/
