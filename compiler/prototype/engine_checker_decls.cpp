@@ -3415,6 +3415,12 @@ const Function& Checker::specialize_callback_method(const Function& declaration,
 Type Checker::check_let(const Statement& st, Scope& scope) {
     require_new_binding(st.name, scope, st.pos);
     const Expr& value = st.values.front();
+    const auto require_reference_binding = [&] {
+        if (st.is_mutable)
+            fail(st.pos, "E_BORROW", "a local reference binding must be declared with `let`");
+        if (in_cell_)
+            fail(st.pos, "E_BORROW", "local references are not supported at the prompt");
+    };
     Type bound;
     ExprInfo constant;
     if (st.is_const) {
@@ -3450,10 +3456,7 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
                 scope.find(field_root(value.args.front()).text) &&
                 scope.find(field_root(value.args.front()).text)->kind == Kind::Struct &&
                 !is_enum(*scope.find(field_root(value.args.front()).text)))) {
-        if (st.is_mutable)
-            fail(st.pos, "E_BORROW", "a local reference binding must be declared with `let`");
-        if (in_cell_)
-            fail(st.pos, "E_BORROW", "local references are not supported at the prompt");
+        require_reference_binding();
         const bool expect_mut = is_mut_borrow(value) || st.annotation.name.starts_with("&mut ");
         if (!is_mut_borrow(value) && !cell_address(value) && value.kind != Expr::Kind::Name) {
             bound = check_expr(value, scope);
@@ -3473,6 +3476,8 @@ Type Checker::check_let(const Statement& st, Scope& scope) {
         }
     } else {
         bound = binding_type(st, scope, false);
+        // 호출이나 분기에서 추론된 &T도 명시한 참조와 같은 규칙을 따른다.
+        if (bound.shared_structure) require_reference_binding();
     }
     if (!bound.text_loans.empty() && (st.is_mutable || in_cell_))
         fail(value.pos, "E_BORROW", "a borrowed string requires an immutable local binding in a function");

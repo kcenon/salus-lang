@@ -1546,6 +1546,115 @@ struct OwnershipRow {
 };
 
 constexpr OwnershipRow kOwnership[] = {
+    {"inferred-ref-immutable",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair) { var q = view(p); let r = &mut q.left; r.id = 77; }\n",
+     "5:18: [E_BORROW] a local reference binding must be declared with `let`",
+     "반환한 공유 참조도 var에 묶어 하위 필드를 변경할 수 없다"},
+    {"inferred-ref-branch",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair, b: bool) -> i32 { var q = if b { view(p) } else { view(p) }; q.left.id }\n",
+     "5:34: [E_BORROW] a local reference binding must be declared with `let`",
+     "분기에서 추론한 참조도 let에만 묶는다"},
+    {"pattern-whole-ref",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair) -> i32 { let q = view(p) else { return 0; }; q.left.id }\n",
+     "5:29: [E_BORROW] bind a returned reference with a plain `let` instead of a pattern",
+     "소유 패턴이 참조를 소유 값으로 인수하지 않는다"},
+    {"inferred-ref-array",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair) { let q = [view(p)]; }\n",
+     "5:27: [E_BORROW] an array cannot store a structure reference",
+     "공유 참조를 추론한 배열에 저장할 수 없다"},
+    {"returned-ref-move",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair) { let q = view(p).left; }\n",
+     "5:34: [E_MOVE] cannot move field 'left' out of a borrowed structure",
+     "호출 결과가 빌린 필드를 옮길 수 없다"},
+    {"returned-ref-update",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &Pair) { let q = Pair { ..view(p) }; }\n",
+     "5:35: [E_MOVE] cannot move field 'left' out of a borrowed structure",
+     "구조체 갱신도 반환 참조에서 소유 필드를 꺼낼 수 없다"},
+    {"returned-ref-read",
+     "fn view(p: &Pair) -> &Pair { p }\n"
+     "fn f(p: &mut Pair) -> i32 { let q = view(&p); let n = q.left.id; p.left.id += 1; n }\n",
+     "accepted",
+     "추론한 공유 참조를 마지막으로 읽은 뒤에는 소유자를 바꿀 수 있다"},
+    {"returned-ref-reborrow",
+     "struct Box { id: i32; fn read(&self, n: i32) -> i32 { self.id + n } }\n"
+     "struct Row { q: Box; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.q.id += 1; 0 }\n"
+     "fn f(r: &mut Row) -> i32 { let q = &mut r; view(&q).q.read(step(q)) }\n",
+     "8:65: [E_BORROW] cannot move or change 'q' while a shared structure reference is live",
+     "재대여 경로의 중간 이름으로도 수신자를 변경할 수 없다"},
+    {"named-ref-receiver",
+     "struct Box { id: i32; fn read(&self, n: i32) -> i32 { self.id + n } }\n"
+     "struct Row { q: Box; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.q.id += 1; 0 }\n"
+     "fn f(r: &mut Row) -> i32 { r.q.read(step(r)) }\n",
+     "8:42: [E_BORROW] cannot move or change 'r' while a shared structure reference is live",
+     "이름이 있는 수신자도 뒤 인자를 계산하는 동안 보호한다"},
+    {"named-ref-option",
+     "struct Row { item: Option<i32>; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> Option<i32> { r.item = Some(2); Some(1) }\n"
+     "fn f(r: &mut Row) -> bool { r.item == step(r) }\n",
+     "7:44: [E_BORROW] cannot move or change 'r' while a shared structure reference is live",
+     "이름이 있는 Option의 공유 대여도 오른쪽을 계산하는 동안 유지한다"},
+    {"returned-ref-index-done",
+     "struct Row { a: [Token; 1]; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.a[0] = Token { id: 2 }; 0 }\n"
+     "fn f(r: &mut Row) -> i32 { let id = view(&r).a[0].id; let _ = step(r); id }\n",
+     "accepted",
+     "첨자 계산을 마치고 스칼라를 읽은 뒤까지 대여를 연장하지 않는다"},
+    {"returned-ref-receiver",
+     "struct Box { id: i32; fn read(&self, n: i32) -> i32 { self.id + n } }\n"
+     "struct Row { q: Box; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.q.id += 1; 0 }\n"
+     "fn f(r: &mut Row) -> i32 { view(&r).q.read(step(r)) }\n",
+     "8:49: [E_BORROW] cannot move or change 'r' while a shared structure reference is live",
+     "임시 수신자의 공유 대여는 뒤 인자를 계산할 때도 살아 있다"},
+    {"returned-ref-disjoint",
+     "struct Box { id: i32; fn read(&self, n: i32) -> i32 { self.id + n } }\n"
+     "struct Row { q: Box; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.q.id += 1; 0 }\n"
+     "fn f(r: &mut Row, other: &mut Row) -> i32 { view(&r).q.read(step(other)) }\n",
+     "accepted",
+     "임시 수신자와 무관한 인자는 변경할 수 있다"},
+    {"returned-ref-index",
+     "struct Row { a: [Token; 1]; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> i32 { r.a[0] = Token { id: 2 }; 0 }\n"
+     "fn f(r: &mut Row) -> i32 { view(&r).a[step(r)].id }\n",
+     "7:44: [E_BORROW] cannot move or change 'r' while a shared structure reference is live",
+     "반환 참조로 얻은 배열에서 첨자를 계산하는 동안 소유자를 보호한다"},
+    {"returned-ref-option",
+     "struct Row { item: Option<i32>; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn step(r: &mut Row) -> Option<i32> { r.item = Some(2); Some(1) }\n"
+     "fn f(r: &mut Row) -> bool { view(&r).item == step(r) }\n",
+     "7:51: [E_BORROW] cannot move or change 'r' while a shared structure reference is live",
+     "Option 비교가 끝날 때까지 왼쪽 반환 참조의 대여를 보존한다"},
+    {"returned-ref-handle",
+     "struct Gate { handle: AtomicI32; }\n"
+     "struct Row { slot: Gate; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn f(r: &Row) { view(r).slot.handle.store(7); }\n",
+     "7:30: [E_BORROW] a shared structure parameter cannot expose a mutable shared handle",
+     "중첩 필드도 반환 참조에서 가변 핸들을 노출할 수 없다"},
+    {"returned-ref-inherited-handle",
+     "struct Gate { handle: AtomicI32; }\n"
+     "struct Row { slot: Gate; }\n"
+     "fn view(r: &Row) -> &Row { r }\n"
+     "fn f(r: &Row) { let g = Gate { ..view(r).slot }; }\n",
+     "7:42: [E_BORROW] a shared structure parameter cannot expose a mutable shared handle",
+     "구조체 갱신을 통해서도 공유 핸들을 가져올 수 없다"},
     {"shared-reborrow-blocks-parent-write",
      "fn f(p: &mut Pair) { let q = &mut p; let r = &q.left; q.left.id = r.id; }\n",
      "4:62: [E_BORROW] cannot move or change 'q.left.id' while it is borrowed",

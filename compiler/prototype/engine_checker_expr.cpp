@@ -617,6 +617,9 @@ Checker::Scope Checker::check_alternatives(const std::vector<Pattern>& patterns,
         const Type& t = domain.type;
         const bool none_variant = p.contextual_none && is_option(t);
         if (p.kind == Pattern::Kind::Binding && !none_variant) {
+            // 일반 패턴 바인딩은 값을 소유한다. 빌린 Vec 원소의 패턴은 아래에서 따로 처리한다.
+            if (t.shared_structure && !borrowed_subject)
+                fail(p.pos, "E_BORROW", "bind a returned reference with a plain `let` instead of a pattern");
             names.locals.emplace(p.path, BindingType(domain.type, false, p.pos));
             analysis_.patterns[&p] = {nullptr, {{p.path, {}, domain.type}}, {}};
         } else if (p.kind == Pattern::Kind::Tuple) {
@@ -1172,7 +1175,7 @@ Type Checker::check_construct(const Expr& e, const Scope& scope) {
             ? check_name(base, scope, true) : check_expected(base, scope, info.type);
         base_type.shared_structure = base_type.exclusive_structure = false;
         require_signature_type(info.type, base_type, base.pos, "struct update base");
-        if (shared) {
+        if (analysis_.exprs.at(&place_root(base)).type.shared_structure) {
             for (const auto index : info.inherited_fields) {
                 const Kind kind = leaf_type(structure.fields.at(index)).kind;
                 if (kind == Kind::Atomic || kind == Kind::Channel)
@@ -1306,7 +1309,9 @@ Type Checker::check_field(const Expr& e, const Scope& scope) {
         require_visible(info.type, e.pos, what);
     }
     const Kind leaf = leaf_type(info.type).kind;
-    if (shared && (leaf == Kind::Atomic || leaf == Kind::Channel))
+    // 이름으로 빌린 값과 호출 결과로 빌린 값 모두 중첩 필드의 뿌리 타입을 본다.
+    if ((leaf == Kind::Atomic || leaf == Kind::Channel) &&
+        analysis_.exprs.at(&place_root(target)).type.shared_structure)
         fail(e.pos, "E_BORROW", "a shared structure parameter cannot expose a mutable shared handle");
     return record(e, std::move(info));
 }
@@ -1812,6 +1817,8 @@ Type Checker::check_array(const Expr& e, const Scope& scope, const Type* expect)
         const Expr& arg = e.args[i];
         const Type* peer = element.kind == Kind::Never ? nullptr : &element;
         const Type t = check_element(arg, scope, peer);
+        if (t.shared_structure)
+            fail(arg.pos, "E_BORROW", "an array cannot store a structure reference");
         if (t.kind == Kind::Never) {
             exits = true;
             continue;
