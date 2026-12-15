@@ -11,6 +11,8 @@ on:
       - "tests/claims/**"
       - "tests/g2/test_coverage.py"
       - "tests/perf/test_perf_guarantees.py"
+      - "tests/bench/**"
+      - "tools/bench.py"
       - "tests/verify/**"
       - "docs/prereg/g2-mir-inventory*.md"
       - "docs/safety-manual.md"

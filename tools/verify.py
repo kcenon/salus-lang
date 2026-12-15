@@ -201,7 +201,7 @@ STAGE_INPUTS = {
     "g2-engines": _ENGINES,
     "g2-parity": (PROCESSOR, "tests/g2/", "review/p1a-semantics/"),
     "claims": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
-    "perf-guarantees": (PROCESSOR, "tests/perf/"),
+    "perf-guarantees": (PROCESSOR, "tests/perf/", "tools/bench.py", "tests/bench/"),
     "p1b-acceptance": (PROCESSOR, "tests/prototype/test_p1b_acceptance.py"),
     "supervisor-dev": (PROCESSOR, "tests/prototype/test_supervisor_and_dev.py"),
     "compiler-audit-allow": (PROCESSOR, "tests/prototype/test_compiler_audit_and_allow.py"),

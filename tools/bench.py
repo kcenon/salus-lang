@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -36,20 +38,41 @@ ENGINE_WORKLOADS: tuple[tuple[str, str, str], ...] = (
 )
 
 PARALLEL_WORKLOAD = ("parallel_cpu_jobs", "parallel_cpu_jobs.sal")
+# 15,000,000 iterations contain complete groups of 0..6 followed by a partial group.
+# The four independent accumulators start at 1..4. Do not use a warmup as the oracle.
+_GROUPS, _TAIL = divmod(15_000_000, 7)
+_SUM = _GROUPS * sum(range(7)) + sum(range(_TAIL))
+PARALLEL_EXPECTED = str(sum((_SUM + seed) % 1_000_003 for seed in range(1, 5)))
 JOB_STATS_RE = re.compile(
     r"job-pool workers=(\d+) dispatched=(\d+) peak-active=(\d+) peak-pending=(\d+) peak-capture-bytes=(\d+)"
 )
 
 
 def git_head() -> str:
-    proc = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True)
+    if not (ROOT / ".git").exists():
+        return "unknown"
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True,
+                              text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
     return proc.stdout.strip() if proc.returncode == 0 else "unknown"
 
 
-def summarize(samples_ms: list[float]) -> dict[str, float]:
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def summarize(samples_ms: list[float]) -> dict[str, Any]:
     ordered = sorted(samples_ms)
-    p95_idx = min(len(ordered) - 1, max(0, int(round(0.95 * (len(ordered) - 1)))))
+    # Nearest rank, matching the M2 measurement harness.
+    p95_idx = math.ceil(0.95 * len(ordered)) - 1
     return {
+        "samples_ms": samples_ms,
         "min_ms": round(ordered[0], 2),
         "median_ms": round(statistics.median(ordered), 2),
         "p95_ms": round(ordered[p95_idx], 2),
@@ -72,7 +95,7 @@ def bench_engines(compiler: Path, runs: int, td: Path) -> dict[str, Any]:
     results: dict[str, Any] = {}
     for name, filename, expected in ENGINE_WORKLOADS:
         src = BENCH_DIR / filename
-        entry: dict[str, Any] = {}
+        entry: dict[str, Any] = {"source_sha256": file_digest(src)}
         for eng in ("ast", "mir"):
             # 1회 warmup
             timed_run([str(compiler), "run", "--engine", eng, str(src)], expected_stdout=expected)
@@ -97,12 +120,24 @@ def bench_engines(compiler: Path, runs: int, td: Path) -> dict[str, Any]:
     return results
 
 
+def job_stats(stderr: str, workers: int) -> dict[str, int]:
+    lines = [line for line in stderr.splitlines() if line.startswith("job-pool")]
+    match = JOB_STATS_RE.fullmatch(lines[0]) if len(lines) == 1 else None
+    if not match:
+        raise RuntimeError(f"expected one job-pool summary, got {lines!r}")
+    actual, dispatched, active, pending, captured = map(int, match.groups())
+    if (actual != workers or dispatched != 4 or not 1 <= active <= workers or not 1 <= pending <= 4
+            or not 1 <= captured <= 64 * 1024 * 1024):
+        raise RuntimeError(f"invalid job statistics for {workers} workers: {lines[0]}")
+    return {"workers": actual, "dispatched": dispatched, "peak_active": active,
+            "peak_pending": pending, "peak_capture_bytes": captured}
+
+
 def bench_parallel(compiler: Path, runs: int, td: Path) -> dict[str, Any]:
     name, filename = PARALLEL_WORKLOAD
     src = BENCH_DIR / filename
     exe = td / f"{name}_bin"
     build_ms, _, _ = timed_run([str(compiler), "build", "-o", str(exe), str(src)])
-    _, expected, _ = timed_run([str(exe), "--job-workers", "1"])
 
     worker_counts = [1, 2]
     if (os.cpu_count() or 1) >= 4:
@@ -111,54 +146,63 @@ def bench_parallel(compiler: Path, runs: int, td: Path) -> dict[str, Any]:
     by_workers: dict[str, Any] = {}
     base_median: float | None = None
     for w in worker_counts:
+        command = [str(exe), "--job-workers", str(w), "--job-stats"]
+        _, _, warmup = timed_run(command, expected_stdout=PARALLEL_EXPECTED)
+        job_stats(warmup, w)
         samples: list[float] = []
-        last_stats: dict[str, int] = {}
+        stats: list[dict[str, int]] = []
         for _ in range(runs):
-            ms, _, err = timed_run(
-                [str(exe), "--job-workers", str(w), "--job-stats"],
-                expected_stdout=expected,
-            )
+            ms, _, err = timed_run(command, expected_stdout=PARALLEL_EXPECTED)
+            stats.append(job_stats(err, w))
             samples.append(ms)
-            m = JOB_STATS_RE.search(err)
-            if m:
-                last_stats = {
-                    "workers": int(m.group(1)),
-                    "dispatched": int(m.group(2)),
-                    "peak_active": int(m.group(3)),
-                    "peak_pending": int(m.group(4)),
-                    "peak_capture_bytes": int(m.group(5)),
-                }
         summary = summarize(samples)
         if base_median is None:
             base_median = summary["median_ms"]
         summary["speedup_vs_1w"] = round(base_median / summary["median_ms"], 2) if summary["median_ms"] > 0 else 0.0
-        summary["stats"] = last_stats
+        summary["stats"] = {key: max(row[key] for row in stats) for key in stats[0]}
+        summary["sample_stats"] = stats
         by_workers[str(w)] = summary
-    return {"build_ms": round(build_ms, 2), "by_workers": by_workers}
+    return {"source_sha256": file_digest(src), "build_ms": round(build_ms, 2), "by_workers": by_workers}
 
 
 def bench_compiler(compiler: Path, runs: int, td: Path) -> dict[str, Any]:
-    # 500함수 합성 모듈로 check / emit-llvm / build 처리량을 측정한다.
+    # 500함수 합성 모듈로 check / emit-llvm 처리량을 측정한다.
     src_path = td / "synth_500.sal"
     lines = ["module bench.synth;"]
     lines.extend(f"fn f{i}(x: i32) -> i32 {{ x + {i} }}" for i in range(500))
     lines.append("fn main() { let _ = f499(1); }")
     src_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    out: dict[str, Any] = {"functions": 500, "source_lines": len(lines)}
+    # A successful check has no output. Confirm rejection of a known type error outside the timer.
+    invalid = td / "invalid.sal"
+    invalid.write_text("module bench.invalid;\nfn bad() -> i32 { true }\nfn main() {}\n", encoding="utf-8")
+    rejected = subprocess.run([str(compiler), "check", str(invalid)], capture_output=True, text=True, timeout=60)
+    if rejected.returncode != 1 or "[E_TYPE]" not in rejected.stderr:
+        raise RuntimeError("check did not reject the benchmark's invalid input")
+
+    out: dict[str, Any] = {"functions": 500, "source_lines": len(lines), "source_sha256": file_digest(src_path)}
+    expected = {"entry", *(f"fn.{i}" for i in range(501))}
     for cmd_name, argv in (
         ("check", [str(compiler), "check", str(src_path)]),
         ("emit_llvm", [str(compiler), "emit-llvm", str(src_path)]),
     ):
-        timed_run(argv)
-        samples = [timed_run(argv)[0] for _ in range(runs)]
+        samples = []
+        for i in range(runs + 1):
+            ms, stdout, _ = timed_run(argv)
+            if cmd_name == "emit_llvm":
+                names = re.findall(r"^define [^\n]*?@salus\.(entry|fn\.\d+)\(", stdout, re.MULTILINE)
+                if len(names) != len(expected) or set(names) != expected:
+                    raise RuntimeError("incomplete LLVM output for the 500-function benchmark")
+            if i:
+                samples.append(ms)
         out[cmd_name] = summarize(samples)
     return out
 
 
 def print_report(report: dict[str, Any], baseline: dict[str, Any] | None = None) -> None:
     meta = report["meta"]
-    print(f"Salus Benchmark Report (commit={meta['git_head']}, {meta['platform']}, cpus={meta['cpu_count']}, runs={meta['runs']})")
+    print(f"Salus Benchmark Report (checkout={meta['git_head']}, {meta['platform']}, cpus={meta['cpu_count']}, runs={meta['runs']})")
+    print(f"Compiler SHA-256 {meta['compiler_sha256']}")
     print()
     print("1. 3-Engine Execution (median ms, warmup excluded)")
     print(f"   {'workload':20s} | {'AST':>9s} | {'MIR':>9s} | {'Native':>9s} | {'MIR/Nat':>7s} | {'AST/Nat':>7s}")
@@ -194,6 +238,9 @@ def print_report(report: dict[str, Any], baseline: dict[str, Any] | None = None)
             base_w = baseline.get("engines", {}).get(name)
             if not base_w:
                 continue
+            if "source_sha256" in base_w and base_w["source_sha256"] != data["source_sha256"]:
+                print(f"   {name:20s}: omitted (different workload source)")
+                continue
             deltas = []
             for eng in ("ast", "mir", "native"):
                 cur = data[eng]["median_ms"]
@@ -212,16 +259,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--compare", type=Path, default=None, help="Compare against a previous JSON report")
     args = parser.parse_args(argv)
 
-    runs = 3 if args.quick else max(1, args.runs)
+    if args.runs < 1:
+        parser.error("--runs must be positive")
+    runs = 3 if args.quick else args.runs
     compiler = args.compiler.resolve()
     if not compiler.is_file():
         raise SystemExit(f"salus binary not found: {compiler} (run `make -C compiler/prototype`)")
 
+    runtime = compiler.with_name("libsalus_rt.a")
     with tempfile.TemporaryDirectory(prefix="salus-bench-") as tmp:
         td = Path(tmp)
         report: dict[str, Any] = {
             "meta": {
                 "git_head": git_head(),
+                "harness_sha256": file_digest(Path(__file__)),
+                "compiler_sha256": file_digest(compiler),
+                "runtime_sha256": file_digest(runtime) if runtime.is_file() else None,
                 "platform": f"{platform.system()} {platform.machine()}",
                 "cpu_count": os.cpu_count() or 1,
                 "runs": runs,
