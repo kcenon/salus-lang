@@ -26,6 +26,9 @@ jobs:
             echo "python=$(python3 --version)"
           } | tee artifacts/g3b-linux-x86-64/env.txt
 
+      - name: Check the portable Track M inputs before building Salus (#101)
+        run: python3 -IB tests/m1/test_track_m_reproducibility.py -v
+
       - name: Build Salus prototype (#25)
         run: make -C compiler/prototype -j$(nproc) CXX=clang++
 

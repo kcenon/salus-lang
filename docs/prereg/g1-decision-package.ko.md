@@ -93,16 +93,28 @@ G1 ② 통과 기준("제품에 들어가는 구성 요소를 IEC 62304 프로�
 
 ### 3.1 `75098fd` 기준 트랙 M 자산 재현 검증 (macOS arm64)
 
-트랙 L(Salus 컴파일러) 없이도 독립 실행·재사용할 수 있는 M1·M2 자산의 현재 실행 결과와 의존성을 대조했다.
+표는 `75098fd`의 당시 결과를 보존한다. 의존성은 2026-12-15 컴파일러 디렉터리를 제외한 사본에서 별도로 확인했다.
 
-| 자산 | 경로 | 독립 실행 명령 | `75098fd` 실행 결과 (macOS arm64) | Salus 컴파일러 의존성 | 비고 / 미실행 환경 한계 |
+| 자산 | 경로 | 명령 | `75098fd` 실행 결과 (macOS arm64) | Salus 컴파일러 의존성 | 적용 범위 |
 |---|---|---|---|---|---|
 | M1 퍼징 시드 목록·해시 | `review/m1-seeds.tsv`, `tests/m1/test_seed_catalog.py` | `python3 -IB -m unittest discover -s tests/m1 -p 'test_seed_catalog.py'` | 통과 (17개 파일 경로·SHA-256 일치) | **없음** | 완전 독립 재사용 가능 |
-| M1 HL7/FHIR/DICOM/UCUM 말뭉치·사전 | `review/m1-hl7/`, `review/m1-fhir/`, `review/m1-dicom/`, `review/m1-units/` | `python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py'` | 통과 (`60/65` 통과, `5`건 공식 외부 XML/JSON 환경변수 미설정으로 skip, 54.0초) | **없음** | 공식 원본 재현 시 `SALUS_*` 환경변수 + `pydicom`/`jsonschema` 필요 |
+| M1 HL7/FHIR/DICOM/UCUM 말뭉치·사전 | `review/m1-hl7/`, `review/m1-fhir/`, `review/m1-dicom/`, `review/m1-units/` | `python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py'` | 54.0초에 60/65건 통과, 외부 원본 검사 5건 건너뜀 | **전체 시험에 필요** | DICOM 원본 재생성과 엔진 대조에는 Salus가 필요하다. 공식 자료 대조에는 고정 원본과 외부 판독기도 사용한다. |
 | M1 독립 CT HU 오라클 | `review/m1-hu/oracle.py`, `tests/m1/test_hu_oracle.py` | `python3 -IB review/m1-hu/oracle.py` | 통과 (`42/42 matched: cell=10, affine=6, padding=3, invalid=17, outside-scope=6`) | **없음** | 완전 독립 재사용 가능 |
-| M1 독립 UCUM 단위 오라클 | `review/m1-units/rehearse.py` | `python3 -IB review/m1-units/rehearse.py --engines ast` | 오라클 분수 계산 자체는 독립; 엔진 대조만 Salus CLI 호출 | 오라클 **없음** / 대조기만 선택 의존 | Rust 등 대안 구현 어댑터로 교체 가능 |
+| M1 UCUM 참조 | `review/m1-units/oracle.py` | `python3 -IB review/m1-units/oracle.py 1 g mg` | 유리수 계산은 독립적이다 | **없음** | `rehearse.py --engines ast`는 Salus를 실행한다. 말뭉치 검사는 아래에 적었다. |
 | M2 A01 동등성 오프라인 시험 | `review/m2-equivalence/`, `tests/m2/test_equivalence.py` | `python3 -IB -m unittest discover -s tests/m2 -p 'test_equivalence.py'` | 통과 (17/17, 2.58초) | **없음** | 완전 독립 재사용 가능 |
-| M2 Rust 참조 구현 (`m2-live`, `m2-network`, `m2-restart`) | `review/m2-equivalence/rust/` | `python3 -IB review/m2-equivalence/rehearse.py --engine rust --case training-admission` | **미실행** (로컬 macOS에 `cargo`/`rustc` 없음) | **없음** (Rust 툴체인만 필요) | Rust 설치 환경 또는 Linux CI에서 재현 필요 |
+| M2 Rust 참조 구현 | `review/m2-equivalence/processor.rs` | `python3 -IB review/m2-equivalence/rehearse.py --engine rust --case training-admission` | 당시 Rust 도구 체인이 없어 미실행 | 이 명령은 **없음** | `rustc`로 참조 구현을 빌드한다. 여러 엔진을 대조하는 네트워크와 재시작 시험은 Salus도 빌드한다. |
+
+**2026-12-15 격리 검사.** 저장소 루트에서 `python3 -IB tests/m1/test_track_m_reproducibility.py -v`를 실행한다. [시험 코드](../../tests/m1/test_track_m_reproducibility.py)는 명시한 자료만 임시 디렉터리에 복사하고 외부 도구 검색 경로를 비운다. 시드 해시 17개를 포함한 M1 시험 40건, M2 오프라인 시험 17건, HU 오라클 42건과 M4 게이트웨이 대조 8건을 실행한다. [UCUM 검사](m1-unit-oracle.ko.md#실행과-판독)는 엔진을 실행하지 않고 말뭉치 398건과 추가 압력 쌍 39건을 확인한다. 이 합성 검사의 범위에서 선택 사항인 공식 원본 대조와 외부 프로토콜 상대 시스템은 제외한다.
+
+Salus 컴파일러가 없는 macOS arm64 별도 사본에서 `rustc 1.100.1`로 참조 구현을 실행한 시험 16건이 통과했다. 고정 사례 두 건 모두 차이 없이 `equivalent`였다. 저장소 루트에서 다음 명령으로 재현한다.
+
+```sh
+python3 -IB tests/m2/test_rehearsal.py
+python3 -IB review/m2-equivalence/rehearse.py --engine rust --case training-admission
+python3 -IB review/m2-equivalence/rehearse.py --engine rust --case retry-and-rejection
+```
+
+시드 목록의 SHA-256은 `cb134d21ad61a95c3621de331bba6bd23eea5909fd7ca0fb0d594d876e5291ff`였다. G1 판정과 인계 여부는 프로젝트 소유자가 결정한다.
 
 ### 3.2 트랙 L 중단 시 대안 경로(Rust 등) 인계 체크리스트
 
@@ -110,7 +122,7 @@ G1 ② 통과 기준("제품에 들어가는 구성 요소를 IEC 62304 프로�
 
 - [ ] **입력·시드 동결**: `review/m1-seeds.tsv`(SHA-256 `cb134d21...`)와 `review/m1-hl7/`, `review/m1-fhir/`, `review/m1-dicom/` 원본 보존 확인
 - [ ] **오라클 어댑터 분리**: `review/m1-units/rehearse.py`와 `review/m1-hu/oracle.py`의 출력 기대값(JSON/CSV)을 Salus CLI 없이 호출 가능한 독립 인터페이스로 문서화
-- [ ] **M2 Rust 참조 구현 검증**: `rustc`/`cargo` 환경에서 `tests/m2/test_network.py`, `tests/m2/test_restart.py`, `rehearse.py --engine rust` 전수 통과 기록
+- [ ] 인계 시 3.1절 명령으로 Rust 참조 구현을 다시 확인한다. 양쪽 도구 체인을 함께 쓴 마지막 빌드의 네트워크·재시작 대조 결과를 따로 보존한다.
 - [ ] **지원 범위 및 후속 책임 명시**:
   - 유지 범위: M1 적합성 말뭉치·시드·사전 생성기·독립 오라클(UCUM/HU), M2 A01 Rust 참조 구현, M3 위해 목록(`docs/prereg/m3-mvp-hazards.md`), 전이표(`spec/gateway-transitions.md`)
   - 중단·보관 범위: `compiler/prototype/` 시제품, Salus 전용 `tests/claims/`·`editors/vscode/`는 아카이브 태그로 보존
@@ -125,7 +137,7 @@ G1 ② 통과 기준("제품에 들어가는 구성 요소를 IEC 62304 프로�
 | 선행: P1a 종료 승인 (`#16`, `#100`) | **승인 완료 (`2026-12-15`, `develop` @ `fbf59ad`)** — 기술 근거, 이상 12건 전수 종결, `Evidenced` 주장 23건 및 Phase 1~3 사전 G1 검증(`PR #394`~`#396`) 확인 완료 | 완료 (`kcenon` P1a 종료 서명 기록; `#16`·`#100` 종결) |
 | G1 ① 투자·일정·대안 비교 (`#17`) | 2026-12-06 개정 반영, 보수 일정 초안 9.9개월(<12개월 상한), 경계 검산 통과, 가설 A "측정하지 않음" | `kcenon` 최초 자료 마감 시각(UTC) 기록, 실측 주별 투입 시간 확정 (12개월 초과 시 대안 비교표 KRW·인·시 기입) |
 | G1 ② IEC 62304 개발 절차 (`#36`) | P1b~P5 구성 요소별 절차·누락 체크포인트 4건·샘플 추적(`#10`) 완료 | `kcenon` 절차 승인 및 P1b 적용 확정 |
-| 트랙 M 독립성·인계 준비 (`#101`) | M1 오프라인 50+건·HU 42건·M2 오프라인 17건 통과 확인, 인계 체크리스트 작성 | Rust 환경에서 M2 라이브 재현 보완(선택); 중단 선택 시 인계 체크리스트 실행 |
+| 트랙 M 독립성·인계 준비 (`#101`) | 2026-12-15 독립 Python 검사와 Rust 두 사례를 재현했다. 인계 체크리스트를 작성했다. | 중단 시 지원 범위를 확정하고 인계 체크리스트 실행 |
 
 - **권고 판정**: P1a 소유자 서명(`2026-12-15`)은 완료되었다. `kcenon`이 최초 자료 마감 시각(UTC) 기록, 실측 가용 시간 확정 및 `#36` IEC 62304 절차 승인을 마쳤을 때 보수 일정이 12개월 상한 이내임을 확인하면 **G1 통과(트랙 L 계속, P1b 착수)**를 권고한다. 보수 일정이 12개월을 초과하면 §1.3 대안 비교표의 미확정 칸을 채워 `g1-investment.md` 가중치 규칙으로 재판정한다.
 - **최종 서명란 (`kcenon`)**:
