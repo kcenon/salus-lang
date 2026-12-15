@@ -1,7 +1,9 @@
 """Tests for #68 (`salus coverage-matrix` MIR decision coverage) and #27 (`salus evidence` release-only packager)."""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -87,6 +89,7 @@ fn main() -> i32 {
             self.assertEqual(r_ev.returncode, 0, r_ev.stderr)
             manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertTrue(manifest["release_only"])
+            self.assertEqual(manifest["binary_digest"], hashlib.sha256(bin_path.read_bytes()).hexdigest())
             self.assertEqual(manifest["safety_class"], "B")
             self.assertEqual(manifest["plaintext_allows"], 1)
             self.assertGreaterEqual(manifest["mir_decision_points"], 1)
@@ -99,6 +102,73 @@ fn main() -> i32 {
             r_bad = run_salus("evidence", "--binary", str(bin_path), "--safety-class", "B", "-o", str(bad_dir), str(f_bad))
             self.assertEqual(r_bad.returncode, 1)
             self.assertFalse((bad_dir / "manifest.json").exists())
+
+    def test_evidence_matches_only_a_fresh_host_release(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "main.sal"
+            src.write_text('module app;\nfn main() { io::println("one"); }\n', encoding="utf-8")
+            artifact = root / "app"
+            out = root / "evidence"
+            manifest = out / "manifest.json"
+
+            def build(*flags):
+                r = subprocess.run([str(SALUS), "build", *flags, "-o", str(artifact), str(src)],
+                                   env={**os.environ, "SALUS_CACHE_DIR": str(root / "separate-cache")},
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+            def refuse():
+                r = run_salus("evidence", "--binary", str(artifact), "--safety-class", "B", "-o", str(out), str(src))
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("does not match", r.stderr)
+                self.assertFalse(manifest.exists())
+
+            artifact.write_bytes(b"fixture")
+            refuse()
+            for flags in ((), ("--trace-mir",)):
+                build(*flags)
+                refuse()
+            build("--release")
+            release = artifact.read_bytes()
+            artifact.write_bytes(release[:-1] + bytes([release[-1] ^ 1]))
+            refuse()
+            artifact.write_bytes(release)
+            src.write_text('module app;\nfn main() { io::println("two"); }\n', encoding="utf-8")
+            refuse()
+
+    def test_evidence_refuses_aliases_and_unavailable_rebuilds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "main.sal"
+            src.write_text("module app;\nfn main() {}\n", encoding="utf-8")
+            artifact = root / "app"
+            built = run_salus("build", "--release", "-o", str(artifact), str(src))
+            self.assertEqual(built.returncode, 0, built.stderr)
+            release = artifact.read_bytes()
+            manifest = root / "manifest.json"
+            args = ["evidence", "--binary", str(artifact), "--safety-class", "B", "-o", str(root), str(src)]
+            failure_env = {**os.environ, "SALUS_CLANGXX": str(root / "missing-compiler")}
+            failed = subprocess.run([str(SALUS), *args], env=failure_env, capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 2, failed.stderr)
+            self.assertIn("cannot verify", failed.stderr)
+            self.assertFalse(manifest.exists())
+            project = root / "other.salproj"
+            project.write_text('entry "main.sal";\nruntime_backend "kcenon";\n', encoding="utf-8")
+            unsupported = run_salus(*args[:-1], str(project))
+            self.assertEqual(unsupported.returncode, 2, unsupported.stderr)
+            self.assertIn("standalone host release", unsupported.stderr)
+            self.assertFalse(manifest.exists())
+            other = root / "untouched"
+            other.write_text("original", encoding="utf-8")
+            manifest.symlink_to(other)
+            self.assertEqual(run_salus(*args).returncode, 2)
+            self.assertEqual(other.read_text(encoding="utf-8"), "original")
+            manifest.unlink()
+            os.link(artifact, manifest)
+            self.assertEqual(run_salus(*args).returncode, 2)
+            self.assertEqual(manifest.read_bytes(), release)
+            self.assertEqual(artifact.read_bytes(), release)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 #include "analysis.hpp"
 #include "cli_file.hpp"
 #include "cli_recording.hpp"
+#include "live_io.hpp"
 #include "mir.hpp"
 #include "modules.hpp"
 #include "project.hpp"
@@ -26,6 +27,14 @@
 #include <vector>
 
 namespace salus::cli_sub {
+namespace {
+bool uses_host_backend(const std::string& input) {
+    if (!salus::project::is_manifest(input)) return true;
+    const auto manifest = salus::project::load(input);
+    return manifest.runtime_backend.value_or("standalone") == "standalone";
+}
+} // namespace
+
 std::optional<std::string> resolve_kcenon_lock_path(const std::string& raw_arg,
                                                     const std::string& explicit_lock,
                                                     const char* driver) {
@@ -89,14 +98,14 @@ int sbom_command(int argc, char** argv) {
             if (!first) std::cout << ',';
             first = false;
             std::cout << "{\"type\":\"library\",\"name\":" << json_escape(std::filesystem::path(f.path).filename().string())
-                      << ",\"scope\":\"required\",\"hashes\":[{\"alg\":\"BLAKE2b-256\",\"content\":"
+                      << ",\"scope\":\"required\",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":"
                       << json_escape(salus::replay::source_digest(f.text)) << "}]}";
         }
         for (const auto& p : locked) {
             if (!first) std::cout << ',';
             first = false;
             std::cout << "{\"type\":\"library\",\"name\":" << json_escape(p.name)
-                      << ",\"scope\":\"soup\",\"hashes\":[{\"alg\":\"BLAKE2b-256\",\"content\":"
+                      << ",\"scope\":\"soup\",\"hashes\":[{\"alg\":\"SHA-256\",\"content\":"
                       << json_escape(p.digest) << "}]}";
         }
         for (const auto& k : kcenon_soup) {
@@ -160,7 +169,22 @@ int provenance_command(int argc, char** argv) {
                 kcenon_lock_digest = salus::replay::source_digest(*klb);
         }
 
-        std::cout << "{\"schema\":\"salus.provenance.v1\",\"reproducible\":true"
+        // 다른 백엔드의 출처도 읽을 수 있지만 재빌드 성공으로 표시하지 않는다.
+        std::string comparison = "unsupported-backend";
+        if (kcenon_lock_arg.empty() && uses_host_backend(raw_arg)) {
+            salus::check(program, true);
+            const auto module = salus::cli::lower_linked(program, files, false);
+            try {
+                comparison = salus::mir::matches_host_release(module, target, argv[0], *bin_bytes)
+                                 ? "match" : "mismatch";
+            } catch (const std::exception&) {
+                comparison = "unavailable";
+            }
+        }
+        std::cout << "{\"schema\":\"salus.provenance.v1\",\"reproducible\":"
+                  << (comparison == "match" ? "true" : "false")
+                  << ",\"profile\":" << (comparison == "match" ? "\"release\"" : "null")
+                  << ",\"host_release_comparison\":" << json_escape(comparison)
                   << ",\"entry\":" << json_escape(target)
                   << ",\"source_digest\":" << json_escape(src_digest)
                   << ",\"lockfile_digest\":" << (lock_digest ? json_escape(*lock_digest) : "null");
@@ -196,13 +220,16 @@ int verify_binary_command(int argc, char** argv) {
     const auto bin_bytes = salus::cli::read_file(bin_path);
     if (!bin_bytes) return usage_error("cannot read binary '" + bin_path + "'");
 
-    const std::string key = "\"binary_digest\":\"";
-    const auto pos = prov_text->find(key);
-    if (pos == std::string::npos) return usage_error("provenance is missing binary_digest");
-    const auto start = pos + key.size();
-    const auto end = prov_text->find('"', start);
-    if (end == std::string::npos) return usage_error("malformed binary_digest in provenance");
-    const std::string expected = prov_text->substr(start, end - start);
+    // 들여쓴 증거 파일도 읽되, 중복 키나 중첩된 다른 객체의 해시는 받지 않는다.
+    std::string expected;
+    try {
+        auto field = salus::live_io::call(salus::live_io::Op::JsonGetStr, {}, {}, *prov_text, "binary_digest");
+        if (!field.text || !salus::replay::is_digest(*field.text))
+            return usage_error("malformed binary_digest in provenance");
+        expected = std::move(*field.text);
+    } catch (const salus::live_io::Error&) {
+        return usage_error("expected a valid provenance object with one top-level binary_digest string");
+    }
     const std::string actual = salus::replay::source_digest(*bin_bytes);
 
     if (actual == expected) {
@@ -469,6 +496,14 @@ int evidence_command(int argc, char** argv) {
         enforce_safety_class(program, safety_class);
 
         const auto mod = salus::cli::lower_linked(program, files, false);
+        if (!uses_host_backend(argv[i]))
+            return usage_error("evidence requires a standalone host release build");
+        try {
+            if (!salus::mir::matches_host_release(mod, target, argv[0], *bin_bytes))
+                return usage_error("binary does not match a fresh standalone host --release build");
+        } catch (const std::exception& e) {
+            return usage_error("cannot verify standalone host --release build: " + std::string(e.what()));
+        }
         std::size_t total_decisions = 0;
         for (const auto& mfn : mod.functions) {
             for (const auto& ins : mfn.code) {
@@ -511,10 +546,14 @@ int evidence_command(int argc, char** argv) {
         std::filesystem::create_directories(out_dir, ec);
         if (ec) return usage_error("cannot create evidence directory '" + out_dir + "'");
         const auto manifest_path = std::filesystem::path(out_dir) / "manifest.json";
-        std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
-        if (!out) return usage_error("cannot write evidence manifest");
-        out << manifest;
-        if (!out) return usage_error("failed writing evidence manifest");
+        const auto aliases_manifest = [&](const std::string& path) {
+            return std::filesystem::equivalent(manifest_path, path, ec);
+        };
+        if (aliases_manifest(binary_path) || aliases_manifest(argv[i]) ||
+            std::ranges::any_of(files, [&](const auto& file) { return aliases_manifest(file.path); }))
+            return usage_error("evidence manifest would overwrite an input");
+        if (!salus::cli::write_file_atomic(manifest_path.string(), manifest, false))
+            return usage_error("cannot write evidence manifest");
         std::cout << manifest;
         return exit_ok;
     } catch (const salus::Diagnostic& d) {

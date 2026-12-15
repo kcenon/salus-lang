@@ -243,6 +243,8 @@ class BuildAutolinkTests(unittest.TestCase):
             )
             self.assertEqual(prov.returncode, 0, f"stderr:\n{prov.stderr}")
             prov_doc = json.loads(prov.stdout)
+            self.assertFalse(prov_doc["reproducible"])
+            self.assertEqual(prov_doc["host_release_comparison"], "unsupported-backend")
             self.assertIn("kcenon_lock_digest", prov_doc)
             self.assertEqual(len(prov_doc["kcenon_lock_digest"]), 64)
 

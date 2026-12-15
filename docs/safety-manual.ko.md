@@ -24,14 +24,17 @@
 
 ## 4. 도구 적격성 평가 키트 실행(`#71`, `#27`)
 
-특정 Salus 컴파일러 릴리스의 적격성을 평가하는 제품 팀은 정확한 컴파일러 바이너리를 대상으로 도구 적격성 평가 키트(Tool Qualification Kit)를 실행하고(MUST) 결과 보고서와 릴리스 증거 패키지를 보관해야 한다:
+평가할 컴파일러와 같은 디렉터리에 있는 `libsalus_rt.a`를 사용해 키트를 실행한다. 합성 예제와 바이너리, 시험 결과, MIR 추적, 증거 패키지와 보고서를 보관하려면 새 출력 디렉터리를 지정한다. `--output`을 생략하면 보고서를 출력한 뒤 임시 산출물을 지운다.
 
 ```sh
-python3 -IB tools/qualification_kit.py
+make -C compiler/prototype all
+python3 -IB tools/qualification_kit.py --compiler compiler/prototype/build/salus --output sample-evidence
 python3 -IB tests/prototype/test_qualification_kit.py -v
 ```
 
-이 키트는 Class B 프로파일 강제, `unsafe` 목록 감사, 요구사항-MIR 커버리지 추적성, CycloneDX SBOM 생성, 재현 가능한 빌드 프로비넌스 및 릴리스 전용 증거 패키징(`salus_evidence.py`, 비릴리스 프로파일 거부)을 검증한다.
+키트는 Class B 위반 거부와 합성 예제의 감사 결과를 확인하고 AST·MIR·네이티브에서 시험을 실행한 뒤 릴리스 바이너리도 실행한다. 추적성 표의 두 행은 하나의 판단 지점을 공유한다. 키트는 해당 위치에서 MIR 분기 양쪽이 실행됐는지 검사한다. SBOM은 예제 소스만 다룬다. 통과 판정은 이 합성 예제에만 적용된다. 실제 제품과 의존성, 대상 환경, 도구 적격성은 제품 팀이 별도로 평가해야 한다.
+
+`salus evidence`는 기본 설정으로 호스트에서 독립 실행형 `--release` 빌드를 새로 만들어 제출 바이너리와 바이트가 일치할 때만 받아들인다. 제출된 바이너리는 실행하지 않는다. `salus provenance`는 비교 결과를 `host_release_comparison`에 기록한다. `match`일 때만 `reproducible`이 참이고 `profile`이 `release`가 된다. 도구 체인, 사용자 지정 링크 옵션, 서명이나 백엔드가 달라지면 일치하지 않을 수 있다. 이전 macOS 릴리스는 임시 디버그 맵 정보를 제외하도록 다시 빌드한다. 바이트 일치는 로컬 재현성을 보여 준다. 소스 이력과 서명자 신원은 별도로 검증해야 한다.
 
 ## 5. 제품 제조사 책임
 
