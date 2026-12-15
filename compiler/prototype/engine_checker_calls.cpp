@@ -1168,6 +1168,9 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         return record(e, std::move(info));
     }
     const Type& target_type = arc_receiver_type(receiver);
+    if ((receiver.kind == Kind::Int32 || receiver.kind == Kind::Int64) &&
+        (name == "checked_convert" || name == "round_convert"))
+        return check_integer_unit_convert(e, scope, receiver);
     const Function* selected = receiver_method(target_type, name);
     if (e.method_type_argument && !selected)
         fail(e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`");
@@ -1930,6 +1933,57 @@ bool Checker::is_send_type(const Type& t, std::unordered_set<const StructInfo*>&
                 if (!is_send_type(field, seen)) return false;
     }
     return true;
+}
+
+Type Checker::check_integer_unit_convert(const Expr& e, const Scope& scope, const Type& receiver) {
+    const bool round = e.text == "round_convert";
+    const std::string path = "." + e.text;
+    require_arity(e, path, round ? 1 : 0, e.args.size() - 1);
+    if (!e.method_type_argument) {
+        fail(e.pos, "E_TYPE",
+             "generic method `" + path + "` requires an explicit target unit type argument, e.g. `." +
+                 e.text + "::<i32[s]>" + (round ? "(RoundingMode::HalfEven)`" : "()`"));
+    }
+    if (!e.extra_method_type_arguments.empty()) {
+        fail(e.extra_method_type_arguments.front().pos, "E_TYPE",
+             "method `" + path + "` takes a single target type argument");
+    }
+    if (!receiver.quantity) {
+        fail(e.args.front().pos, "E_UNIT",
+             "method `" + path + "` requires an integer quantity with a unit (i32[unit] or i64[unit])");
+    }
+    const Type target = scoped_type(e.method_type_argument->name, e.method_type_argument->pos);
+    const std::string_view expected_shape = receiver.kind == Kind::Int64 ? "i64[unit]" : "i32[unit]";
+    if (target.kind == Kind::Int32 || target.kind == Kind::Int64) {
+        if (!target.quantity) {
+            fail(e.method_type_argument->pos, "E_UNIT",
+                 "target of `" + path + "` must have a unit (" + std::string(expected_shape) + ")");
+        }
+        if (target.kind != receiver.kind) {
+            fail(e.method_type_argument->pos, "E_TYPE",
+                 "cannot use `" + path + "` between " + type_text(receiver) + " and " + type_text(target) +
+                     "; receiver and target integer widths must match");
+        }
+    } else {
+        fail(e.method_type_argument->pos, "E_TYPE",
+             "target of `" + path + "` must be " + std::string(expected_shape) + ", got " + type_text(target));
+    }
+    if (round) {
+        const Expr& mode_expr = e.args[1];
+        const Type mode_type = check_expected(mode_expr, scope, simple_type(Kind::RoundingMode));
+        require_signature_type(simple_type(Kind::RoundingMode), mode_type, mode_expr.pos,
+                               "rounding mode argument of `.round_convert()`");
+    }
+    const IntegerUnitRatio ratio = receiver.kind == Kind::Int64
+        ? i64_unit_ratio(receiver.unit, target.unit, e.pos)
+        : i32_unit_ratio(receiver.unit, target.unit, e.pos);
+    ExprInfo info;
+    info.type = struct_type(option_type(target, e.pos));
+    info.method = round ? Method::RoundConvert : Method::CheckedConvert;
+    info.unit_ratio_num = ratio.num;
+    info.unit_ratio_den = ratio.den;
+    info.unit_ratio_overflow = ratio.overflow;
+    return record(e, std::move(info));
 }
 
 } // namespace salus::engine_detail

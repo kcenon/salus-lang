@@ -1,5 +1,6 @@
 #pragma once
 
+#include "integer_unit_convert.hpp"
 #include "ownership.hpp"
 #include "live_io.hpp"
 #include "syntax.hpp"
@@ -50,7 +51,7 @@ struct Frame {
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, Int64, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code };
+                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, RoundingMode, Range, Bytes, TcpListener, TcpStream, Terminal, StrMap, UInt8, UInt16, UInt32, UInt64, Int64, RangeValue, Float32, LoincCode, SnomedCode, Kcd8Code, Kcd9Code };
 
 inline bool is_terminology_code(Kind kind) {
     return kind == Kind::LoincCode || kind == Kind::SnomedCode ||
@@ -204,7 +205,8 @@ enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn,
                     FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal, PhiMap,
                     OptionMap, OptionIsSome, OptionIsNone, OptionUnwrapOr, OptionAndThen,
                     ResultMap, ResultIsOk, ResultIsErr, ResultUnwrapOr, ResultAndThen, ResultMapErr,
-                    VecMap, VecFilter, VecIsEmpty, VecPop, VecClear, VecFold, VecAny, VecAll };
+                    VecMap, VecFilter, VecIsEmpty, VecPop, VecClear, VecFold, VecAny, VecAll,
+                    CheckedConvert, RoundConvert };
 
 struct ExprInfo {
     Type type;
@@ -217,8 +219,11 @@ struct ExprInfo {
     float number32 = 0.0f;           // 원문에서 binary32로 직접 읽은 값이다.
     double number = 1.0;              // 리터럴 값, 또는 숫자 캐스트 / FromAbsolute의 척도 계수다.
     double offset = 0.0;              // 숫자 캐스트 / FromAbsolute의 덧셈 오프셋이다(아핀 단위).
-    std::uint64_t i64_scale = 1;       // i64 수량의 정확한 척도 계수 또는 범위 상한이다.
+    std::uint64_t i64_scale = 1;        // i64 수량의 정확한 척도 계수 또는 범위 상한이다.
     std::int64_t i32_scale = 1;        // 정수 수량 캐스트의 정확한 척도 계수 또는 범위 상한이다.
+    std::uint64_t unit_ratio_num = 1;  // 정수 단위 변환(checked_convert / round_convert) 분자다.
+    std::uint64_t unit_ratio_den = 1;  // 정수 단위 변환 분모다.
+    std::int32_t unit_ratio_overflow = 0; // RatioOverflow 값이다.
     Builtin builtin = Builtin::None;  // Call의 해석된 내장 함수다.
     live_io::Op live_op = live_io::Op::BytesNew;
     std::vector<bool> borrowed_args;

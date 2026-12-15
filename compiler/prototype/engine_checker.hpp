@@ -568,7 +568,7 @@ private:
     static void require_user_structure_name(const std::string& name, Position pos) {
         static const std::unordered_set<std::string> builtin_names = {
             "void", "f64", "f32", "i32", "i64", "u8", "u16", "u32", "u64", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
-            atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap"
+            atomic_name, "Bytes", "TcpListener", "TcpStream", "Terminal", "StrMap", "RoundingMode"
         };
         if (builtin_names.contains(name))
             fail(pos, "E_NAME", "type `" + name + "` conflicts with a built-in type");
@@ -1322,6 +1322,7 @@ private:
         static std::pair<std::int32_t, std::int32_t> scalar_bounds(Kind kind) {
             if (kind == Kind::Bool) return {0, 1};
             if (kind == Kind::JobPriority) return {0, static_cast<std::int32_t>(JobPriority::High)};
+            if (kind == Kind::RoundingMode) return {0, static_cast<std::int32_t>(RoundingMode::HalfEven)};
             if (kind == Kind::Int32) return {std::numeric_limits<std::int32_t>::min(),
                                             std::numeric_limits<std::int32_t>::max()};
             return {0, 0};
@@ -1478,6 +1479,8 @@ private:
             if (type.kind == Kind::Bool) return value ? "true" : "false";
             if (type.kind == Kind::JobPriority)
                 return "task::Priority::" + std::string(job_priority_names.at(value));
+            if (type.kind == Kind::RoundingMode)
+                return "RoundingMode::" + std::string(rounding_mode_names.at(value));
             if (type.kind == Kind::Text) return "other strings";
             return std::to_string(value);
         }
@@ -1498,6 +1501,7 @@ private:
         for (const Pattern& p : patterns) {
             if (p.kind == Pattern::Kind::Boolean) type = simple_type(Kind::Bool);
             if (p.kind == Pattern::Kind::JobPriority) type = simple_type(Kind::JobPriority);
+            if (p.kind == Pattern::Kind::RoundingMode) type = simple_type(Kind::RoundingMode);
             if (p.kind == Pattern::Kind::String) type = simple_type(Kind::Text);
             if (p.kind == Pattern::Kind::Variant)
                 if (const auto* owner = enum_owner(p.path, p.pos)) type = struct_type(*owner);
@@ -1741,6 +1745,8 @@ private:
     Type check_channel_method(const Expr& e, const Scope& scope);
 
     Type check_scope_method(const Expr& e, const Scope& scope, const Type& binder);
+
+    Type check_integer_unit_convert(const Expr& e, const Scope& scope, const Type& receiver);
 
     // CL-07: 네이티브 워커 스레드 경계에서의 Sync/Send 정적 판정이다.
     // Sync: 여러 스레드에서 공유 참조(&T)로 안전하게 읽을 수 있는 타입. Cell<i32>와 이를 포함한 복합 타입은 !Sync다.

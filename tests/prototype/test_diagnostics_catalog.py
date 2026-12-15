@@ -1855,6 +1855,22 @@ MIR_CASES = (
          "    io::println(text::parse_i64_ok(\"99\"));\n    io::println(text::parse_i64(\"99\"));\n}\n",
          (0, "true\ntrue\ntrue\n5\n104\nhello\nhi,42\ntrue\n42\ntrue\n99\n", ""), MIR,
          mir=(("meta.builtin", "TextTrim TextStartsWith TextEndsWith TextContains TextIndexOf TextByteAt TextSlice TextReplace TextParseI32Ok TextParseI32 TextParseI64Ok TextParseI64"),)),
+    Case("OK-mir-integer-unit-convert", "RoundingMode와 checked_convert/round_convert를 MIR이 낮춘다",
+         f"{MIR_BASIS}; tests/prototype/test_integer_unit_convert.py",
+         "module m;\nfn main() {\n"
+         "    let elapsed: i32[ms] = 1500[ms];\n"
+         "    let mode: RoundingMode = RoundingMode::HalfUp;\n"
+         "    match elapsed.checked_convert::<i32[s]>() {\n"
+         "        Option::Some(v) => io::println(v),\n"
+         "        Option::None => io::println(\"none\"),\n"
+         "    }\n"
+         "    match elapsed.round_convert::<i32[s]>(mode) {\n"
+         "        Option::Some(v) => io::println(v),\n"
+         "        Option::None => io::println(\"none\"),\n"
+         "    }\n"
+         "}\n",
+         (0, "none\n2 s\n", ""), MIR,
+         mir=(("type.kind", "RoundingMode"), ("meta.method", "CheckedConvert RoundConvert"))),
 )
 
 DOCUMENTATION_CASES = (

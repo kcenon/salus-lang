@@ -453,6 +453,7 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
 void Checker::check_scalar_pattern(const Pattern& p, const Type& t) {
     if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
         (t.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
+        (t.kind == Kind::RoundingMode && p.kind == Pattern::Kind::RoundingMode) ||
         (t.kind == Kind::Int32 && !t.quantity && p.kind == Pattern::Kind::Integer) ||
         (t.kind == Kind::Text && p.kind == Pattern::Kind::String)) return;
     if (is_protected(t) && !is_enum(t))
@@ -865,7 +866,8 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     if (!conditional && is_protected(subject) && !is_enum(subject) && !tuple)
         fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
     if (!conditional && subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Text &&
-        subject.kind != Kind::Never && subject.kind != Kind::JobPriority && !is_enum(subject) && !tuple)
+        subject.kind != Kind::Never && subject.kind != Kind::JobPriority &&
+        subject.kind != Kind::RoundingMode && !is_enum(subject) && !tuple)
         fail(e.args.front().pos, "E_TYPE", "match subject must be bool, i32, str or an enum, got " + type_text(subject));
     if (subject.kind == Kind::Void) fail(e.args.front().pos, "E_TYPE", "a pattern requires a value");
     Type type = subject;
@@ -1076,6 +1078,18 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
         ExprInfo info;
         info.type = simple_type(Kind::JobPriority);
         info.i32_literal = static_cast<std::int32_t>(*level);
+        return record(e, std::move(info));
+    }
+    constexpr std::string_view rounding_prefix = "RoundingMode::";
+    if (e.text.starts_with(rounding_prefix)) {
+        const auto mode = rounding_mode_named(std::string_view(e.text).substr(rounding_prefix.size()));
+        if (!mode) {
+            fail(e.pos, "E_NAME",
+                 "unknown rounding mode; use RoundingMode::Trunc, Floor, Ceil, HalfUp or HalfEven");
+        }
+        ExprInfo info;
+        info.type = simple_type(Kind::RoundingMode);
+        info.i32_literal = static_cast<std::int32_t>(*mode);
         return record(e, std::move(info));
     }
     if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Unit);
@@ -1977,6 +1991,10 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
     }
     if (source.kind == Kind::JobPriority || target.kind == Kind::JobPriority) {
         require_assignable(target, source, e.pos, "job priority cast");
+        return record(e, std::move(info));
+    }
+    if (source.kind == Kind::RoundingMode || target.kind == Kind::RoundingMode) {
+        require_assignable(target, source, e.pos, "rounding mode cast");
         return record(e, std::move(info));
     }
     if ((source.kind == Kind::Atomic) != (target.kind == Kind::Atomic)) {

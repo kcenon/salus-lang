@@ -1,4 +1,5 @@
 #include "duration.hpp"
+#include "integer_unit_convert.hpp"
 #include "native_record.hpp"
 #include "scalar_io.hpp"
 
@@ -13,6 +14,38 @@ extern "C" {
 
 std::int32_t salus_duration_from_secs(double seconds, std::int64_t* nanos) {
     return static_cast<std::int32_t>(salus::round_duration_seconds(seconds, *nanos));
+}
+
+std::int32_t salus_i32_checked_convert(std::int32_t value, std::uint64_t num, std::uint64_t den,
+                                       std::int32_t overflow, std::int32_t* out) {
+    std::int32_t converted = 0;
+    const bool ok = salus::eval_int_checked_convert(value, num, den, overflow, converted);
+    if (ok && out) *out = converted;
+    return ok ? 1 : 0;
+}
+
+std::int32_t salus_i64_checked_convert(std::int64_t value, std::uint64_t num, std::uint64_t den,
+                                       std::int32_t overflow, std::int64_t* out) {
+    std::int64_t converted = 0;
+    const bool ok = salus::eval_int_checked_convert(value, num, den, overflow, converted);
+    if (ok && out) *out = converted;
+    return ok ? 1 : 0;
+}
+
+std::int32_t salus_i32_round_convert(std::int32_t value, std::uint64_t num, std::uint64_t den,
+                                     std::int32_t overflow, std::int32_t mode, std::int32_t* out) {
+    std::int32_t converted = 0;
+    const bool ok = salus::eval_int_round_convert(value, num, den, overflow, mode, converted);
+    if (ok && out) *out = converted;
+    return ok ? 1 : 0;
+}
+
+std::int32_t salus_i64_round_convert(std::int64_t value, std::uint64_t num, std::uint64_t den,
+                                     std::int32_t overflow, std::int32_t mode, std::int64_t* out) {
+    std::int64_t converted = 0;
+    const bool ok = salus::eval_int_round_convert(value, num, den, overflow, mode, converted);
+    if (ok && out) *out = converted;
+    return ok ? 1 : 0;
 }
 
 void salus_write_i32(std::int32_t n) { std::cout << std::to_string(n) << '\n'; }
