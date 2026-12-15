@@ -7,6 +7,7 @@ Live static-link tests run whenever built kcenon archives are present under
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -774,6 +775,52 @@ class KcenonLiveLinkTests(unittest.TestCase):
         rel_data = json.loads(rel.stdout)
         for name, info in rel_data["repositories"].items():
             self.assertEqual(info["effective_ref"], "main", f"{name} should switch to main on --release")
+
+    def test_soup_lockfile_integrity_and_release_resolution(self):
+        lock_path = ROOT / "runtime/adapters/kcenon.lock.json"
+        eco_path = ROOT / "runtime/adapters/kcenon_ecosystem.json"
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        eco = json.loads(eco_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(lock.get("schema"), "salus.kcenon.lock.v1")
+        self.assertEqual(lock.get("default_ref"), "develop")
+        self.assertEqual(lock.get("release_ref"), "main")
+        self.assertEqual(lock.get("default_ref"), eco.get("default_ref"))
+        self.assertEqual(lock.get("release_ref"), eco.get("release_ref"))
+
+        lock_repos = lock.get("repositories", {})
+        eco_repos = eco.get("repositories", {})
+        self.assertEqual(len(eco_repos), 9)
+        self.assertEqual(set(lock_repos.keys()), set(eco_repos.keys()))
+
+        hex40 = re.compile(r"[0-9a-f]{40}")
+        hex64 = re.compile(r"[0-9a-f]{64}")
+        url_re = re.compile(r"https://github\.com/kcenon/[A-Za-z0-9_.-]+\.git")
+
+        for name, eco_entry in eco_repos.items():
+            lock_entry = lock_repos[name]
+            self.assertEqual(lock_entry.get("repo"), eco_entry.get("repo"), f"{name} URL mismatch")
+            self.assertRegex(lock_entry.get("repo", ""), url_re, f"{name} invalid repo URL")
+            self.assertIn(lock_entry.get("ref"), {"develop", "main"}, f"{name} unexpected ref")
+            self.assertRegex(lock_entry.get("commit_sha", ""), hex40, f"{name} invalid commit_sha")
+            self.assertRegex(lock_entry.get("tree_sha", ""), hex40, f"{name} invalid tree_sha")
+            self.assertRegex(lock_entry.get("tree_sha256", ""), hex64, f"{name} invalid tree_sha256")
+
+        clean_env = os.environ.copy()
+        clean_env.pop("SALUS_KCENON_REF", None)
+        rel = subprocess.run(
+            [sys.executable, "-B", str(DEPS_TOOL), "--release"],
+            capture_output=True,
+            text=True,
+            env=clean_env,
+            check=True,
+        )
+        rel_data = json.loads(rel.stdout)
+        rel_repos = rel_data.get("repositories", {})
+        self.assertEqual(len(rel_repos), 9)
+        self.assertEqual(set(rel_repos.keys()), set(eco_repos.keys()))
+        for name, info in rel_repos.items():
+            self.assertEqual(info.get("effective_ref"), "main", f"{name} did not resolve to main on --release")
 
     def test_kcenon_thread_pool_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_pool.a"):
