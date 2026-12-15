@@ -11,7 +11,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(SALUS_ENABLE_ASAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(SALUS_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
 option(SALUS_ENABLE_MSAN "Enable MemorySanitizer (Linux Clang)" OFF)
-option(SALUS_ENABLE_COVERAGE "Enable LLVM source-based code coverage" OFF)
+option(SALUS_ENABLE_COVERAGE "Enable LLVM source-based coverage of the compiler" OFF)
 option(SALUS_ENABLE_FUZZER "Enable libFuzzer instrumentation (fuzzer-no-link)" OFF)
 option(SALUS_REPRODUCIBLE "Enable deterministic reproducible build flags" OFF)
 
@@ -41,11 +41,6 @@ endif()
 if(SALUS_ENABLE_MSAN)
   list(APPEND SALUS_INST_COMPILE_FLAGS -O1 -g -fsanitize=memory -fsanitize-memory-track-origins -fno-omit-frame-pointer)
   list(APPEND SALUS_INST_LINK_FLAGS -fsanitize=memory)
-endif()
-
-if(SALUS_ENABLE_COVERAGE)
-  list(APPEND SALUS_INST_COMPILE_FLAGS -O1 -g -fprofile-instr-generate -fcoverage-mapping)
-  list(APPEND SALUS_INST_LINK_FLAGS -fprofile-instr-generate -fcoverage-mapping)
 endif()
 
 if(SALUS_ENABLE_FUZZER)
@@ -116,6 +111,15 @@ add_executable(salus main.cpp)
 target_compile_options(salus PRIVATE ${SALUS_WARN_FLAGS} ${SALUS_INST_COMPILE_FLAGS})
 target_link_libraries(salus PRIVATE salus_compiler_lib)
 target_link_options(salus PRIVATE ${SALUS_INST_LINK_FLAGS})
+
+if(SALUS_ENABLE_COVERAGE)
+  # Match tools/coverage.py. The native driver links salus_rt into user programs
+  # without the LLVM profiling runtime, so only instrument the compiler itself.
+  foreach(target salus_compiler_lib salus)
+    target_compile_options(${target} PRIVATE -O0 -g -fprofile-instr-generate -fcoverage-mapping)
+  endforeach()
+  target_link_options(salus_compiler_lib PUBLIC -fprofile-instr-generate -fcoverage-mapping)
+endif()
 
 set(SALUS_RT_SOURCES
   native_runtime.cpp

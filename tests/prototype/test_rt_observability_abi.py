@@ -141,6 +141,9 @@ class TestRtObservabilityAbi(unittest.TestCase):
             run = subprocess.run([str(obs_bin), str(audit_file), str(log_file)], capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, f"obs run failed rc={run.returncode}: {run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"obs assertions failed:\n{run.stdout}\n{run.stderr}")
+            if os.name == "posix":
+                self.assertEqual(audit_file.stat().st_mode & 0o777, 0o600, "audit log must be 0600")
+                self.assertEqual(log_file.stat().st_mode & 0o777, 0o600, "operational log must be 0600")
 
             # Verify zero plaintext PHI/credentials and valid JSON per line in operational log file (CL-04 / Q4).
             import json as _json

@@ -1,0 +1,120 @@
+{
+  "cases": {
+    "retry-and-rejection": {
+      "ast": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 7.756,
+        "p95_ack_ms": 7.442,
+        "timeout_events": [],
+        "total_acks": 80
+      },
+      "mir": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 7.644,
+        "p95_ack_ms": 7.286,
+        "timeout_events": [],
+        "total_acks": 80
+      },
+      "native": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 5.58,
+        "p95_ack_ms": 5.122,
+        "timeout_events": [],
+        "total_acks": 80
+      },
+      "rust": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 7.097,
+        "p95_ack_ms": 6.636,
+        "timeout_events": [],
+        "total_acks": 80
+      }
+    },
+    "training-admission": {
+      "ast": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 7.696,
+        "p95_ack_ms": 7.696,
+        "timeout_events": [],
+        "total_acks": 10
+      },
+      "mir": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 7.671,
+        "p95_ack_ms": 7.671,
+        "timeout_events": [],
+        "total_acks": 10
+      },
+      "native": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 5.76,
+        "p95_ack_ms": 5.76,
+        "timeout_events": [],
+        "total_acks": 10
+      },
+      "rust": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 8.837,
+        "p95_ack_ms": 8.837,
+        "timeout_events": [],
+        "total_acks": 10
+      }
+    }
+  },
+  "deadline_ms": 250,
+  "engines": [
+    "rust",
+    "ast",
+    "mir",
+    "native"
+  ],
+  "host": "Linux-x86_64",
+  "totals": {
+    "aborted": 0,
+    "ack_timeouts": 0,
+    "attempts": 80,
+    "build_failures": 0,
+    "completed": 80,
+    "total_acks": 360
+  }
+}

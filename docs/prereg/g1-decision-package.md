@@ -32,6 +32,12 @@ Actuals baseline: Between 2026-11-18 and 2026-12-07 (~3 weeks), P0 and P1a core 
 - **Note**: The figures above are a **draft** assuming a solo developer's (`kcenon`) weekly available hours (e.g., 20–30 hours/week) and AI-assisted implementation pace. `kcenon` must fill in verified weekly available hours and measured P0/P1a person-hours to finalize.
 - If the conservative scenario (9.9 months) stays within the 12-month ceiling, continuing Track L is eligible under `g1-investment.md`. If reduced actual available hours push the conservative scenario past 12 months, the alternative comparison table below must be formally completed.
 
+#### Issue status on 2026-12-15
+
+The **43 weeks** above describe the December 7 draft. The [issue and PR snapshot](../../review/quality/g1-issues-2026-12-15.json) shows that 31 of those 32 issues had closed by December 10. Of those listed, only [#105](https://github.com/kcenon/salus-lang/issues/105) remained open. Its comparison baselines and authoring-cost rules need evidence that they were fixed before the work. A later rehearsal cannot supply that history.
+
+The repository had 71 open issues. For 45 of them, a PR merged into `develop` before this review explicitly named the issue for closure. Check the acceptance evidence before assigning time to an open item or treating a closed one as complete. Account for remaining implementation, independent checks, corrections, external review and waiting time by phase. Apply the existing 12-month rule to the updated estimate. The observation date leaves the owner's cutoff and decision below unset.
+
 ### 1.3 Draft Alternative Comparison Table if Ceiling Exceeded (Continue Track L vs. Migrate Diagnostics to Rust)
 
 Pre-filled draft for applying the `g1-investment.md` weights (Cost 25 · Risk 35 · Schedule 25 · Effort 15) and conversion formula `weight × (L − Rust) / max(L, Rust)`. Actual cash outlay (KRW) and confirmed 12-month available person-hours must be finalized by `kcenon` before the initial data cutoff.
@@ -93,16 +99,28 @@ Example tracing an actually completed change — **Issue #10 (`CL-12` integer ra
 
 ### 3.1 Track M Asset Reproduction Verification at `75098fd` (macOS arm64)
 
-Cross-checked current execution results and dependencies of M1 and M2 assets that can be run and reused independently without Track L (the Salus compiler).
+The table preserves the historical results at `75098fd`. The dependency column reflects a separate check on 2026-12-15 with the compiler tree removed.
 
-| Asset | Path | Independent Run Command | Execution Result at `75098fd` (macOS arm64) | Salus Compiler Dependency | Notes / Unexecuted Environment Limits |
+| Asset | Path | Command | Execution Result at `75098fd` (macOS arm64) | Salus Compiler Dependency | Scope |
 |---|---|---|---|---|---|
 | M1 fuzzing seed catalog & hashes | `review/m1-seeds.tsv`, `tests/m1/test_seed_catalog.py` | `python3 -IB -m unittest discover -s tests/m1 -p 'test_seed_catalog.py'` | Passed (17 file paths & SHA-256 matched) | **None** | Fully independent and reusable |
-| M1 HL7/FHIR/DICOM/UCUM corpora & dictionaries | `review/m1-hl7/`, `review/m1-fhir/`, `review/m1-dicom/`, `review/m1-units/` | `python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py'` | Passed (`60/65` passed, `5` skipped due to unset official external XML/JSON env vars, 54.0s) | **None** | Official source reproduction requires `SALUS_*` env vars + `pydicom`/`jsonschema` |
+| M1 HL7/FHIR/DICOM/UCUM corpora and dictionaries | `review/m1-hl7/`, `review/m1-fhir/`, `review/m1-dicom/`, `review/m1-units/` | `python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py'` | 60/65 passed in 54.0 s, five external input checks skipped | **Required for the full suite** | DICOM regeneration and engine comparisons need Salus. Reproduction against official sources also uses pinned inputs and third-party readers. |
 | M1 independent CT HU oracle | `review/m1-hu/oracle.py`, `tests/m1/test_hu_oracle.py` | `python3 -IB review/m1-hu/oracle.py` | Passed (`42/42 matched: cell=10, affine=6, padding=3, invalid=17, outside-scope=6`) | **None** | Fully independent and reusable |
-| M1 independent UCUM unit oracle | `review/m1-units/rehearse.py` | `python3 -IB review/m1-units/rehearse.py --engines ast` | Rational oracle calculation itself is independent; only engine comparison invokes Salus CLI | **None** for oracle / optional for comparator | Replaceable with alternative implementation adapter (e.g., Rust) |
+| M1 UCUM reference | `review/m1-units/oracle.py` | `python3 -IB review/m1-units/oracle.py 1 g mg` | The rational calculation is independent | **None** | `rehearse.py --engines ast` invokes Salus. See the corpus check below. |
 | M2 A01 equivalence offline tests | `review/m2-equivalence/`, `tests/m2/test_equivalence.py` | `python3 -IB -m unittest discover -s tests/m2 -p 'test_equivalence.py'` | Passed (17/17, 2.58s) | **None** | Fully independent and reusable |
-| M2 Rust reference implementation (`m2-live`, `m2-network`, `m2-restart`) | `review/m2-equivalence/rust/` | `python3 -IB review/m2-equivalence/rehearse.py --engine rust --case training-admission` | **Not executed** (no `cargo`/`rustc` on local macOS) | **None** (Rust toolchain only) | Requires reproduction on a Rust-equipped host or Linux CI |
+| M2 Rust reference | `review/m2-equivalence/processor.rs` | `python3 -IB review/m2-equivalence/rehearse.py --engine rust --case training-admission` | Not executed at that time because the Rust toolchain was unavailable | **None** for this command | Compiles the reference with `rustc`. The cross-engine network and restart suites also build Salus. |
+
+**Isolation check on 2026-12-15.** Run `python3 -IB tests/m1/test_track_m_reproducibility.py -v` from the repository. The [test](../../tests/m1/test_track_m_reproducibility.py) copies its declared portable inputs into a temporary directory and clears tool search paths. It runs 40 M1 tests including all 17 seed hashes, 17 offline M2 tests, the 42-case HU oracle, and eight M4 gateway comparisons. The [UCUM check](m1-unit-oracle.md#execution-and-interpretation) validates 398 corpus cases and 39 supplemental pressure pairs independently of engine execution. These synthetic checks exclude optional official data and external protocol peers.
+
+In a separate macOS arm64 tree without the Salus compiler, `rustc 1.100.1` passed 16 live reference tests. Both fixed cases produced `equivalent` with no differences. Reproduce from the repository root with the following commands.
+
+```sh
+python3 -IB tests/m2/test_rehearsal.py
+python3 -IB review/m2-equivalence/rehearse.py --engine rust --case training-admission
+python3 -IB review/m2-equivalence/rehearse.py --engine rust --case retry-and-rejection
+```
+
+The seed catalog SHA-256 was `cb134d21ad61a95c3621de331bba6bd23eea5909fd7ca0fb0d594d876e5291ff`. These observations leave the G1 decision and any transfer of ownership with the project owner.
 
 ### 3.2 Handoff Checklist for Alternative Path (Rust, etc.) if Track L Is Halted
 
@@ -110,7 +128,7 @@ If a decision is made to halt Track L at G1, complete the checklist below and cl
 
 - [ ] **Freeze inputs and seeds**: Verify intact preservation of `review/m1-seeds.tsv` (SHA-256 `cb134d21...`) and originals in `review/m1-hl7/`, `review/m1-fhir/`, `review/m1-dicom/`
 - [ ] **Decouple oracle adapters**: Document standalone interfaces for expected outputs (JSON/CSV) of `review/m1-units/rehearse.py` and `review/m1-hu/oracle.py` callable without the Salus CLI
-- [ ] **Verify M2 Rust reference implementation**: Record full pass of `tests/m2/test_network.py`, `tests/m2/test_restart.py`, and `rehearse.py --engine rust` in a `rustc`/`cargo` environment
+- [ ] Recheck the Rust reference with the commands in section 3.1 at handoff. Preserve separate cross-engine network and restart results from the last build with both toolchains.
 - [ ] **Specify support scope and follow-up ownership**:
   - Retained scope: M1 conformance corpora, seeds, dictionary generators, independent oracles (UCUM/HU), M2 A01 Rust reference implementation, M3 hazard register (`docs/prereg/m3-mvp-hazards.md`), transition table (`spec/gateway-transitions.md`)
   - Halted/archived scope: `compiler/prototype/` prototype and Salus-specific `tests/claims/`, `editors/vscode/` preserved under an archive tag
@@ -122,12 +140,12 @@ If a decision is made to halt Track L at G1, complete the checklist below and cl
 
 | G1 Pass Criterion (§8.3.3) | Readiness Status (`75098fd`) | Remaining Owner Input / Determination |
 |---|---|---|
-| Prerequisite: P1a exit approval (`#16`, `#100`) | Technical evidence, 3-engine re-verification, `CL-07`/`12` cross-review complete | `kcenon` closes anomalies, promotes claims, signs off P1a exit |
-| G1 ① Investment, schedule & alternative comparison (`#17`) | 2026-12-06 revision applied, draft conservative schedule 9.9 mos (<12-mo ceiling), boundary checks passed, Hypothesis A "not measured" | `kcenon` records initial data cutoff (UTC), confirms actual weekly hours (fill in KRW & person-hours in comparison table if >12 mos) |
+| Prerequisite: P1a exit approval (`#16`, `#100`) | **Approved (`2026-12-15`, `develop` @ `fbf59ad`)** — technical evidence, 12/12 anomaly closures, 23 `Evidenced` claims, and Phase 1–3 pre-G1 verification (`PR #394`–`#396`) confirmed | Complete (`kcenon` P1a exit sign-off recorded; `#16` and `#100` closed) |
+| G1 ① Investment, schedule & alternative comparison (`#17`) | The 9.9-month draft used the December 7 issue list. The boundary checks passed. Hypothesis A remains unmeasured. | `kcenon` records the initial cutoff (UTC), reconciles outstanding evidence against the current implementation and recalculates using actual effort and available hours. Complete the KRW and person-hour comparison if the estimate exceeds 12 months. |
 | G1 ② IEC 62304 development procedure (`#36`) | Per-component P1b–P5 procedures, 4 gap checkpoints, sample trace (`#10`) complete | `kcenon` approves procedure and confirms P1b application |
-| Track M independence & handoff readiness (`#101`) | M1 offline 50+ cases, HU 42 cases, M2 offline 17 cases verified; handoff checklist drafted | Optional M2 live reproduction in Rust environment; execute handoff checklist if halting |
+| Track M independence and handoff readiness (`#101`) | Independent Python checks and both Rust cases reproduced on 2026-12-15. The handoff checklist is available. | Confirm the support scope and execute the checklist if halting. |
 
-- **Recommended Determination**: After completing P1a owner sign-off and recording the initial data cutoff timestamp (UTC), if the conservative schedule based on confirmed available hours remains within the 12-month ceiling, **G1 Pass (Continue Track L, enter P1b)** is recommended. If the conservative schedule exceeds 12 months, fill in the TBD cells in §1.3 and re-evaluate under the `g1-investment.md` weighting rules.
+- **Recommended Determination**: P1a owner sign-off is complete (`2026-12-15`). Once `kcenon` records the initial data cutoff timestamp (UTC), confirms weekly available hours, and approves the `#36` IEC 62304 procedure, if the conservative schedule remains within the 12-month ceiling, **G1 Pass (Continue Track L, enter P1b)** is recommended. If the conservative schedule exceeds 12 months, fill in the TBD cells in §1.3 and re-evaluate under the `g1-investment.md` weighting rules.
 - **Final Sign-Off (`kcenon`)**:
   - Initial Data Cutoff Timestamp (UTC): `____________________`
   - G1 Determination: `[ ] Continue (Enter P1b)` / `[ ] Defer` / `[ ] Halt (Handoff Track M)`

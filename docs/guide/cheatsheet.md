@@ -24,7 +24,7 @@ Syntax and commands that work in the current prototype, collected on one page. E
 | Floating-point | `f64` (default for untyped numbers), `f32` |
 | Other primitive types | `bool`, `str`, `String` (`String::from("…")`, `.clone()`) |
 | Conversions | `n as i64` when lossless; `u8::try_from(n)` (`Result`) when lossy |
-| Arrays | `let a: [i32; 3] = [5, 9, 12];` · `[0; 3]` · `a[i]` · `a.len()` |
+| Arrays | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
 | Remainder | `a % b` · `n %= 10` (unitless `i32` only; sign follows the left operand: `-7 % 3` is `-1`) |
 | Tuples | `(i32, bool)` · `pair.0` · `let (a, b) = pair;` |
 | Growable collection | `Vec::<T>::new()`, `push`, `len`, `v[i]` (read-only), `remove(i)`, `retain(\|x\| …)`, `for x in &v` |
@@ -152,4 +152,4 @@ Exit codes: 0 success, 1 source diagnostic / failed test / panic, 2 tool or envi
 
 ## Not Yet Implemented
 
-Indexed assignment on arrays and `Vec`, `%` on floating-point numbers, generic functions and `concept`, general `&mut` references, parsing numbers from strings, files / networking / wall-clock time, `unsafe` and FFI, standard and medical libraries (`std.net`, `med.hl7`, `med.pacs`). [Current Status](status.md#what-is-still-missing)
+Storing references inside structs, `%` on floating-point numbers, async `&mut self`, general compile-time macros, and clinically certified product medical libraries (`med.hl7`, `med.fhir`, `med.pacs`; prototype `salus.hl7`/`salus.fhir`/`salus.dicom`/`salus.workflow` modules exist for synthetic data). [Current Status](status.md#what-is-still-missing)

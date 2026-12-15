@@ -7,48 +7,170 @@ on:
     branches: [develop, main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  linux-x86-64-g3-a01:
+  build-a01:
     runs-on: ubuntu-latest
+    outputs:
+      bundle: ${{ steps.bundle.outputs.name }}
+      digest: ${{ steps.bundle.outputs.digest }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain for M2 reference (#21)
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
+      # Do not transfer the compiler's debug sections to the measurement disk.
       - name: Build Salus prototype
-        run: make -C compiler/prototype -j$(nproc) CXX=clang++
+        run: make -C compiler/prototype -j$(nproc) CXX=clang++ CXXFLAGS=-O2
 
-      - name: Record host and toolchain metadata (#12, #21)
+      # The network and restart tests call make. Keep them with the original object files.
+      - name: Run M2 and G3 regression suites
         run: |
-          mkdir -p artifacts/g3-linux-x86-64
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/g3-build"
+          python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py' -v 2>&1 \
+            | tee "$RUNNER_TEMP/g3-build/m2-suite.txt"
+          python3 -IB tests/prototype/test_hl7_fhir_g3.py -v
+          python3 -IB tests/prototype/test_g3_defensive_fuzz.py -v \
+            --report-json "$RUNNER_TEMP/g3-build/g3-defensive-fuzz.json"
+
+      - name: Compare both cases and package the exact binaries for measurement
+        id: bundle
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/g3-build"
+          rustc --edition=2021 review/m2-equivalence/processor.rs -o "$bundle/rust-a01"
+          compiler/prototype/build/salus build -o "$bundle/native-a01" review/m2-equivalence/admission.sal
+          cp compiler/prototype/build/{salus,libsalus_rt.a} "$bundle/"
+          for scenario in training-admission retry-and-rejection; do
+            python3 -IB review/m2-equivalence/rehearse.py --engine all --case "$scenario" \
+              --salus "$bundle/salus" --processor "$bundle/rust-a01" --native-processor "$bundle/native-a01" \
+              | tee "$bundle/a01-$scenario.json"
+          done
           {
             echo "commit=$(git rev-parse HEAD)"
+            echo "clang=$(clang++ --version | head -n 1)"
+            echo "rustc=$(rustc --version)"
+          } > "$bundle/build.txt"
+          cd "$bundle"
+          sha256sum rust-a01 native-a01 salus libsalus_rt.a build.txt a01-*.json \
+            m2-suite.txt g3-defensive-fuzz.json > build.sha256
+          echo "name=g3-build-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "digest=$(sha256sum build.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: ${{ runner.temp }}/g3-build/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Preserve available diagnostics on build or regression failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: g3-build-diagnostics
+          path: |
+            ${{ runner.temp }}/g3-build/*.txt
+            ${{ runner.temp }}/g3-build/*.json
+
+  linux-x86-64-g3-a01:
+    needs: build-a01
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.build-a01.outputs.bundle }}
+          path: compiler/prototype/build
+
+      - name: Measure all ACKs on a fresh runner before building or installing tools (#12, #21)
+        env:
+          EXPECTED_DIGEST: ${{ needs.build-a01.outputs.digest }}
+        run: |
+          set -euo pipefail
+          build="$PWD/compiler/prototype/build"
+          evidence="$PWD/artifacts/g3-linux-x86-64"
+          mkdir -p "$evidence"
+          verify_build() (
+            cd "$build"
+            [[ "$EXPECTED_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  build.sha256\n' "$EXPECTED_DIGEST" | sha256sum --strict --check
+            sha256sum --strict --check build.sha256
+            grep -Fxq "commit=$GITHUB_SHA" build.txt
+          )
+          verify_build
+          chmod u+x "$build"/{salus,rust-a01,native-a01}
+          cp "$build"/{build.sha256,build.txt,a01-*.json,m2-suite.txt,g3-defensive-fuzz.json} "$evidence/"
+          head -n 2 "$build/build.sha256" > "$evidence/workers.sha256"
+          work=$(mktemp -d "$RUNNER_TEMP/salus-a01.XXXXXX")
+          # A separate block device, when available, isolates journal commits from
+          # checkout, artifact extraction and receiver traces. Never use a RAM disk.
+          disk() {
+            local id node
+            id=$(findmnt -n -o MAJ:MIN -T "$1") || return 1
+            node=$(realpath -e "/sys/dev/block/${id// /}") || return 1
+            if test -f "$node/partition"; then node=$(dirname "$node"); fi
+            test -d "$node/device" || return 1
+            printf '%s\n' "$node"
+          }
+          journal="$work"
+          if [[ -d /mnt && -w /mnt && ! -L /mnt ]] &&
+             [[ $(findmnt -n -o FSTYPE -T /mnt) =~ ^(ext4|xfs)$ ]] &&
+             data_disk=$(disk /mnt) && work_disk=$(disk "$work") && build_disk=$(disk "$build") &&
+             [[ "$data_disk" != "$work_disk" && "$data_disk" != "$build_disk" ]]; then
+            journal=$(mktemp -d /mnt/salus-a01.XXXXXX)
+          fi
+          [[ $(findmnt -n -o FSTYPE -T "$journal") =~ ^(ext4|xfs)$ ]]
+          disk "$journal" >/dev/null
+          {
+            cat "$build/build.txt"
             echo "arch=$(uname -m)"
             echo "kernel=$(uname -r)"
             echo "mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
-            echo "clang=$(clang++ --version | head -n 1)"
-            echo "rustc=$(rustc --version)"
             echo "python=$(python3 --version)"
-          } | tee artifacts/g3-linux-x86-64/env.txt
-
-      - name: Run M2 Rust vs Salus A01 equivalence and per-stage 250ms ACK latency (#12, #21)
-        run: |
-          python3 -IB review/m2-equivalence/rehearse.py --engine all --case training-admission \
-            | tee artifacts/g3-linux-x86-64/a01-training-admission.json
-          python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-rejection \
-            | tee artifacts/g3-linux-x86-64/a01-retry-and-rejection.json
-          python3 -IB review/m2-equivalence/measure_ack.py \
+            echo "build_manifest_sha256=$EXPECTED_DIGEST"
+            stat -c 'compiler_bytes=%s' "$build/salus"
+            stat -c 'scratch_device=%d' "$work"
+            stat -c 'build_device=%d' "$build"
+            stat -f -c 'journal_fs=%T' "$journal"
+            stat -c 'journal_device=%d' "$journal"
+            findmnt -n -o MAJ:MIN,FSTYPE -T "$journal" | sed 's/^/journal_mount=/'
+          } | tee "$evidence/env.txt"
+          sync -f "$build" "$work" "$journal"
+          record_pressure() {
+            for resource in io cpu; do
+              if test -r "/proc/pressure/$resource"; then
+                cat "/proc/pressure/$resource" > "$evidence/$resource-$1.txt"
+              fi
+            done
+          }
+          record_pressure before
+          trap 'record_pressure after' EXIT
+          result=0
+          TMPDIR="$work" python3 -IB review/m2-equivalence/measure_ack.py \
+            --journal-root "$journal" \
+            --processor "$build/rust-a01" \
+            --native-processor "$build/native-a01" \
             --repeats 10 \
             --ack-deadline-ms 250 \
+            --trace-receiver \
             --raw-jsonl artifacts/g3-linux-x86-64/ack-measure.jsonl \
             --summary-out artifacts/g3-linux-x86-64/ack-summary.json \
-            --fail-on-error
-          python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py' -v 2>&1 \
-            | tee artifacts/g3-linux-x86-64/m2-suite.txt
-          python3 -IB tests/prototype/test_hl7_fhir_g3.py -v
-          python3 -IB tests/prototype/test_g3_defensive_fuzz.py -v \
-            --report-json artifacts/g3-linux-x86-64/g3-defensive-fuzz.json
+            --fail-on-error || result=$?
+          trap - EXIT
+          record_pressure after
+          verify_build
+          if (( result != 0 )); then exit "$result"; fi
+          python3 -IB tests/m2/test_g3_evidence_contract.py --check-dir artifacts/g3-linux-x86-64
 
       - name: Upload G3 Linux x86-64 evidence
         if: always()

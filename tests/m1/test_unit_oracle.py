@@ -22,6 +22,29 @@ def invoke(script, *args, cwd=None, timeout=90):
 
 
 class OracleCLI(unittest.TestCase):
+    def test_oracle_only_distinguishes_corpus_validation_from_engine_comparison(self):
+        code, report = invoke(TOOLS / "rehearse.py", "--oracle-only")
+        self.assertEqual((code, report), (0, {
+            "status": "pass", "scope": "oracle-only", "total": 398,
+            "counts": {"convert": 88, "dimension": 302, "precision": 3, "absolute-required": 5},
+        }))
+        for option in (("--engines", "ast"), ("--engines", "both"), ("--salus", str(BINARY))):
+            run = subprocess.run([sys.executable, "-IB", TOOLS / "rehearse.py", "--oracle-only", *option],
+                                 capture_output=True, text=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout), (2, ""))
+            self.assertIn("--oracle-only", run.stderr)
+
+    def test_oracle_only_rejects_an_inconsistent_corpus_without_a_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("oracle.py", "rehearse.py"):
+                shutil.copyfile(TOOLS / name, Path(tmp) / name)
+            data = json.loads((TOOLS / "corpus.json").read_text())
+            row = next(item for item in data["extra"] if item["id"] == "mass-rate")
+            row["exact"] = "5/19"
+            (Path(tmp) / "corpus.json").write_text(json.dumps(data))
+            code, report = invoke(Path(tmp) / "rehearse.py", "--oracle-only")
+            self.assertEqual((code, report["status"], report["case"]), (2, "error", "mass-rate"))
+
     def value(self, amount, source, target, expected):
         self.assertEqual(invoke(TOOLS / "oracle.py", amount, source, target),
                          (0, {"value": expected, "unit": target}))
@@ -35,6 +58,7 @@ class OracleCLI(unittest.TestCase):
 
     def test_volume_and_compound_conversions(self):
         for case in (("45", "mm.mm.mm", "cm.cm.cm", "9/200"),
+                     ("1", "mm[Hg]", "g/m/s/s", "133322"), ("133322", "g/m/s/s", "mm[Hg]", "1"),
                      ("7/4", "mL", "cm.cm.cm", "7/4"), ("2", "L", "cm.cm.cm", "2000"),
                      ("1", "mg/mL", "g/L", "1"), ("1", "/h", "1/s", "1/3600"),
                      ("1", " m / s . s ", "cm", "100"), ("4", "cm\t. cm . cm", "mL", "4")):

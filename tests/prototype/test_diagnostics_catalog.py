@@ -166,9 +166,9 @@ PARSER_CASES = (
          "compiler/prototype/parse.cpp:1186", "module m;\nstruct i64 { x: i32; }\nfn main() {}\n",
          (1, "", "$SRC:2:8: [E_SYNTAX] 'i64' names a primitive type and cannot be used as a struct name; "
                  "choose another name\n")),
-    Case("E_SYNTAX-generic-struct", "제네릭 구조체는 타입 매개변수 하나를 받는다",
-         "compiler/prototype/parse.cpp:1351", "module m;\nstruct Box<T,U> { x: T; }\nfn main() {}\n",
-         (1, "", "$SRC:2:14: [E_SYNTAX] expected '>' to close the single struct type parameter, found identifier 'U'\n")),
+    Case("E_SYNTAX-generic-struct", "제네릭 구조체의 타입 매개변수 목록은 쉼표로 구분하고 '>'로 닫는다",
+         "compiler/prototype/parse.cpp:1150", "module m;\nstruct Box<T U> { x: T; }\nfn main() {}\n",
+         (1, "", "$SRC:2:14: [E_SYNTAX] expected '>' to close the struct type parameter list, found identifier 'U'\n")),
     Case("E_SYNTAX-tuple-struct", "튜플 구조체는 문법 초안에 있지만 시제품은 이름 있는 필드를 요구한다",
          "spec/grammar.ebnf (struct_decl 튜플 구조체); compiler/prototype/parse.cpp:1199",
          "module m;\nstruct Dose(f64);\nfn main() {}\n",
@@ -280,8 +280,8 @@ PARSER_CASES = (
          "compiler/prototype/parse.cpp:2590",
          "module m;\nasync fn main() { task::scope(async |s| -> i32 { 1 }).await; }\n",
          (1, "", "$SRC:2:41: [E_SYNTAX] the task::scope body must return void\n")),
-    Case("E_SYNTAX-generic-call", "제네릭 인자는 Vec, Arc, Point3, Affine에 쓴다",
-         "compiler/prototype/parse.cpp:2516", in_main("let x = f::<i32>(1);"),
+    Case("E_SYNTAX-generic-call", "제네릭 인자 경로는 호출이나 구조체 리터럴이 뒤따라야 한다",
+         "compiler/prototype/parse.cpp:3327", in_main("let x = f::<i32>;"),
          (1, "", "$SRC:3:12: [E_SYNTAX] generic arguments are only supported as Vec::<T>, Arc::<T>, Point3::<Frame> and "
                  "Affine::<Ras,Lps>\n")),
     Case("E_SYNTAX-missing-semicolon", "let 뒤 ';' 누락은 다음 줄의 토큰을 가리킨다",
@@ -1587,13 +1587,14 @@ MAX_ERRORS_CASES = (
 # MIR_SWITCHES의 네 열거형 값마다 그 값을 담은 프로그램을 `run --engine mir`로 실행해 E_MIR 없이 정해진 출력이 나오는지
 # 고정한다. mir는 (switch 대상, "열거값 …")이며 열거값마다 맡은 행이 정확히 하나다(test_mir_cases_cover_each_value_once).
 # 한 행이 여러 값을 맡는 것은 같은 프로그램을 되풀이하지 않기 위해서다. 각 행의 값이 실제로 해당 switch에 닿는다는 것은
-# 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct·Tuple은 e.kind switch(mir_lower.cpp:776)
-# 앞의 구조체 분기(:753)가, Method::Spawn·SpawnJob은 메서드 switch(:894) 앞의 전용 분기(:835, :857에서 반환)가 맡아 각
+# 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct·Tuple은 e.kind switch
+# 앞의 구조체 분기가, Method::Spawn·SpawnJob은 메서드 switch 앞의 전용 분기가 맡아 각
 # switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다. Cell 생성·읽기·쓰기는 스칼라 슬롯용
-# 전용 경로에서 낮춘다. 클로저 식과 Closure 타입은 지역 let에서 처리한다).
+# 전용 경로에서 낮춘다. Option·Result·Vec의 조합 메서드도 switch 전에 각각의 전용 경로에서 낮춘다.
+# 클로저 식과 Closure 타입은 지역 let에서 처리한다).
 # 이 표는 그 도달 여부를 다시 확인하지 않는다.
 MIR = ("run --engine mir",)
-MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:834·:967·:982 (네 switch)"
+MIR_BASIS = "compiler/prototype/mir_lower.cpp (unsupported → E_MIR, type.kind·e.kind·meta.method·meta.builtin 분기)"
 
 MIR_CASES = (
     Case("OK-mir-float-bounds", "명시 NaN, min/max와 is_nan/is_finite를 MIR이 낮춘다", MIR_BASIS,
@@ -1652,6 +1653,33 @@ MIR_CASES = (
          "values.retain(|value| value > 0); io::println(values.remove(0)); }\n",
          (0, "1\n7\n", ""), MIR,
          mir=(("meta.builtin", "VecNew"), ("meta.method", "VecPush VecLen VecRemove VecRetain"))),
+    Case("OK-mir-option-methods", "Some의 변환과 연결, None의 기본값 선택을 확인한다", MIR_BASIS,
+         "module m;\nfn half(x: i32) -> i32? { Some(x / 2) }\n"
+         "fn main() { let a: i32? = Some(6); let b: i32? = None; "
+         "io::println(a.is_some()); io::println(b.is_none()); "
+         "io::println(a.map(|x| x + 4).and_then(|x| half(x)).unwrap_or(-1)); "
+         "io::println(b.unwrap_or(17)); }\n",
+         (0, "true\ntrue\n5\n17\n", ""), MIR,
+         mir=(("meta.method", "OptionMap OptionIsSome OptionIsNone OptionUnwrapOr OptionAndThen"),)),
+    Case("OK-mir-result-methods", "성공값과 오류값을 구별하고 각각 변환한다", MIR_BASIS,
+         "module m;\nstruct Fault { code: i32; }\n"
+         "fn twice(x: i32) -> Result<i32, Fault> { Ok(x * 2) }\n"
+         "fn main() { let a: Result<i32, Fault> = Ok(5); "
+         "let b: Result<i32, Fault> = Err(Fault { code: 9 }); "
+         "io::println(a.is_ok()); io::println(b.is_err()); "
+         "io::println(a.map(|x| x + 1).and_then(|x| twice(x)).unwrap_or(-1)); "
+         "match b.map_err(|e| Fault { code: e.code + 2 }) { "
+         "Ok(_) => io::println(-1), Err(e) => io::println(e.code), } }\n",
+         (0, "true\ntrue\n12\n11\n", ""), MIR,
+         mir=(("meta.method", "ResultMap ResultIsOk ResultIsErr ResultUnwrapOr ResultAndThen ResultMapErr"),)),
+    Case("OK-mir-vector-methods", "Vec의 변환·집계·조건 판정과 삭제 후 상태를 확인한다", MIR_BASIS,
+         in_main("var v = Vec::<i32>::new(); v.push(2); v.push(3); v.push(4); "
+                 "let w = v.filter(|x| x > 2).map(|x| x * 2); "
+                 "io::println(w.fold(1, |acc, x| acc + x)); "
+                 "io::println(w.any(|x| x == 6)); io::println(w.all(|x| x < 8)); "
+                 "io::println(v.pop().unwrap_or(-1)); v.clear(); io::println(v.is_empty());"),
+         (0, "15\ntrue\nfalse\n4\ntrue\n", ""), MIR,
+         mir=(("meta.method", "VecMap VecFilter VecIsEmpty VecPop VecClear VecFold VecAny VecAll"),)),
     Case("OK-mir-arc", "Arc 생성·복제와 공유 수신자 전달을 MIR이 낮춘다", MIR_BASIS,
          "module m;\nstruct Held { fn code(&self) -> i32 { 7 } }\n"
          "fn main() { let first = Arc::new(Held {}); let second = first.clone(); io::println(second.code()); }\n",
@@ -1755,14 +1783,14 @@ MIR_CASES = (
          mir=(("type.kind", "Point Affine"), ("meta.method", "Distance"), ("meta.builtin", "PointNew AffineFlip"))),
     Case("OK-mir-protected", "Phi::new, Phi::reveal, 원소 타입이 PatientId인 빈 배열, log::info를 MIR이 낮춘다(PatientId 값을 만드는 생성자는 "
          "없어 배열 원소 타입으로 낮춘다)", f"{MIR_BASIS}; docs/usage.md:499; tests/g2/test_engines.py:1841",
-         "module m;\nfn main() {\n    let wrapped = Phi::new(\"sample\");\n    let _shown = wrapped.reveal(\"audit-tag\");\n    let none: [PatientId; 0] = [];\n"
+         "module m;\nfn main() {\n    let wrapped = Phi::new(\"sample\");\n    let mapped = wrapped.map(|s| text::byte_len(s) > 0);\n    let _shown = wrapped.reveal(\"audit-tag\");\n    let _flag = mapped.reveal(\"map-tag\");\n    let none: [PatientId; 0] = [];\n"
          "    log::info(f\"accepted {none.len()}\");\n}\n",
-         (0, "accepted 0\n", "audit:audit-tag\n"), MIR,
+         (0, "accepted 0\n", "audit:audit-tag\naudit:map-tag\n"), MIR,
          mir=(
              ("type.kind", "Phi"),
              ("type.kind", "PatientId"),
              ("meta.builtin", "PhiNew LogInfo"),
-             ("meta.method", "PhiReveal"),
+             ("meta.method", "PhiReveal PhiMap"),
          )),
     Case("OK-mir-audit-assert", "trace::audit(stderr)와 성립하는 assert를 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md:143 (audit: 줄은 표준 오류)",

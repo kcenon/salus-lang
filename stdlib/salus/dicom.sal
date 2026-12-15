@@ -25,22 +25,38 @@ export fn new_dataset() -> i32 {
     unsafe { salus_rt_dicom_new() }
 }
 
+fn has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 export fn set_tag(handle: i32, tag_hex: str, vr: str, value: str) -> i32 {
+    if has_nul(tag_hex) || has_nul(vr) || has_nul(value) { return -7; }
     #[safety("salus_rt_dicom_set_tag validates 8-char hex tag, 2-char VR, and bounded value")]
     unsafe { salus_rt_dicom_set_tag(handle, tag_hex, vr, value) }
 }
 
 export fn get_tag(handle: i32, tag_hex: str) -> str {
+    if has_nul(tag_hex) { return ""; }
     #[safety("salus_rt_dicom_get_tag reads null-terminated value from validated dataset handle")]
     unsafe { salus_rt_dicom_get_tag(handle, tag_hex) }
 }
 
 export fn write_part10(handle: i32, path: str) -> i32 {
+    if has_nul(path) { return -7; }
     #[safety("salus_rt_dicom_write_part10 writes 128-byte preamble, DICM magic, and Explicit VR LE tags")]
     unsafe { salus_rt_dicom_write_part10(handle, path) }
 }
 
 export fn read_part10(path: str) -> i32 {
+    if has_nul(path) { return -7; }
     #[safety("salus_rt_dicom_read_part10 verifies DICM magic and bounded element lengths")]
     unsafe { salus_rt_dicom_read_part10(path) }
 }
@@ -56,11 +72,13 @@ export fn free_dataset(handle: i32) -> i32 {
 }
 
 export fn bridge_hl7_orm_to_mwl(hl7_orm: str, dst_dicom_handle: i32) -> i32 {
+    if has_nul(hl7_orm) { return -7; }
     #[safety("salus_rt_bridge_hl7_orm_to_mwl validates MSH/PID/OBR segments and populates MWL tags")]
     unsafe { salus_rt_bridge_hl7_orm_to_mwl(hl7_orm, dst_dicom_handle) }
 }
 
 export fn echo_scp_start(ae_title: str, port: i32) -> i32 {
+    if has_nul(ae_title) { return -7; }
     #[safety("salus_rt_dimse_echo_scp_start validates AE title/port and returns bounded server handle")]
     unsafe { salus_rt_dimse_echo_scp_start(ae_title, port) }
 }
@@ -71,6 +89,99 @@ export fn echo_scp_stop(server_handle: i32) -> i32 {
 }
 
 export fn c_echo(host: str, port: i32, calling_ae: str, called_ae: str, timeout_ms: i32) -> i32 {
+    if has_nul(host) || has_nul(calling_ae) || has_nul(called_ae) { return -7; }
     #[safety("salus_rt_dimse_c_echo performs bounded-timeout DICOM Verification (C-ECHO) association")]
     unsafe { salus_rt_dimse_c_echo(host, port, calling_ae, called_ae, timeout_ms) }
+}
+
+// --- Standard DICOM Tag Hex Constants ---
+
+export fn tag_patient_name() -> str { "00100010" }
+export fn tag_patient_id() -> str { "00100020" }
+export fn tag_study_date() -> str { "00080020" }
+export fn tag_accession_number() -> str { "00080050" }
+export fn tag_modality() -> str { "00080060" }
+export fn tag_study_instance_uid() -> str { "0020000D" }
+export fn tag_series_instance_uid() -> str { "0020000E" }
+export fn tag_sop_instance_uid() -> str { "00080018" }
+
+export struct DicomError {
+    export code: i32;
+    export op: str;
+}
+
+/// RAII-managed DICOM dataset handle that automatically frees native resources on drop.
+export struct DicomDataset {
+    handle: i32;
+
+    ~DicomDataset() {
+        if self.handle > 0 {
+            let _ = free_dataset(self.handle);
+        }
+    }
+
+    export fn raw_handle(&self) -> i32 {
+        self.handle
+    }
+
+    export fn set(&mut self, tag_hex: str, vr: str, value: str) -> Result<i32, DicomError> {
+        let rc = set_tag(self.handle, tag_hex, vr, value);
+        if rc != 0 {
+            return Err(DicomError { code: rc, op: "set_tag" });
+        }
+        return Ok(0);
+    }
+
+    /// Returns the raw string value from `salus_rt_dicom_get_tag` (`""` when absent or empty).
+    export fn get_raw(&self, tag_hex: str) -> str {
+        get_tag(self.handle, tag_hex)
+    }
+
+    /// Returns true if the tag has a non-empty string value.
+    /// Note: the underlying C ABI (`salus_rt_dicom_get_tag`) returns `""` for both absent and empty tags.
+    export fn has_nonempty_tag(&self, tag_hex: str) -> bool {
+        text::byte_len(get_tag(self.handle, tag_hex)) > 0
+    }
+
+    /// Returns `Some(value)` when the tag has a non-empty value, or `None` when empty/absent
+    /// (the underlying C ABI `salus_rt_dicom_get_tag` does not distinguish empty from absent; use `get_raw` for raw access).
+    export fn get(&self, tag_hex: str) -> str? {
+        let val = get_tag(self.handle, tag_hex);
+        if text::byte_len(val) == 0 {
+            return None;
+        }
+        return Some(val);
+    }
+
+    export fn write(&self, path: str) -> Result<i32, DicomError> {
+        let rc = write_part10(self.handle, path);
+        if rc != 0 {
+            return Err(DicomError { code: rc, op: "write_part10" });
+        }
+        return Ok(0);
+    }
+
+    export fn deidentify(&mut self) -> Result<i32, DicomError> {
+        let rc = deidentify_ps315(self.handle);
+        if rc != 0 {
+            return Err(DicomError { code: rc, op: "deidentify_ps315" });
+        }
+        return Ok(0);
+    }
+}
+
+export fn open_new() -> Result<DicomDataset, DicomError> {
+    let h = new_dataset();
+    if h <= 0 {
+        return Err(DicomError { code: h, op: "new_dataset" });
+    }
+    return Ok(DicomDataset { handle: h });
+}
+
+export fn open_part10(path: str) -> Result<DicomDataset, DicomError> {
+    let h = read_part10(path);
+    if h <= 0 {
+        return Err(DicomError { code: h, op: "read_part10" });
+    }
+    return Ok(DicomDataset { handle: h });
 }

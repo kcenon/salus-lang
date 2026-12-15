@@ -16,6 +16,7 @@ A single `salus` command handles checking, running, testing, traceability, forma
 | `salus trace [FILE\|DIR]` | Checks links between requirement IDs, implementations, and tests |
 | `salus verify FILE.salproj` | Runs check + trace + three-engine tests in one step |
 | `salus fmt FILE` | Prints formatted source code |
+| `salus units --help` | Lists the supported unit display and input options |
 | `salus repl [FILE]` | Evaluates expressions interactively |
 | `salus debug FILE` | Launches the MIR source debugger |
 | `salus replay REC.salrec` | Replays a recorded execution |
@@ -45,6 +46,16 @@ salus check --library units.sal         # main이 없는 모듈을 검사한다
 ```
 
 `run`, `build`, `test`, and `debug` all run the same static checks first. A program that fails checking does not execute.
+
+## Formatting and reading quantities
+
+`salus units format 30.0400 mg` prints `30.04 mg`. Use `--kind measurement` before the value to retain the fractional digits, including trailing zeros. The default is `dose`. Specify the kind at most once.
+
+`salus units parse-entry '30.0400 mg'` returns JSON with `dose_display`, `measurement_display` and `unit`. Supply one line with a value and an explicit unit. Spaces around operators are allowed. Attach an exponent to its symbol, as in `kg/m2`. Empty units and detached exponents such as `mg 5` produce `E_UNIT` and exit 1.
+
+`--allow-alias` selects whole-unit spellings before parsing. For example, `salus units parse-entry --allow-alias 'ml=mL,mmHg=mm[Hg]' '10.0 ml'` uses `mL`. The only supported pairs are `ml=mL`, `mmHg=mm[Hg]` and `mcg=ug`. The parser already recognizes `mcg`. Selecting the last pair also changes its output spelling to `ug`.
+
+**Compatibility change.** Earlier versions allowed arbitrary replacements, including changing a recognized unit without converting the value. Unsupported, repeated or malformed pairs now exit 2, even if the entry uses another unit. For scale changes use an explicit conversion in [Salus source](safety.md).
 
 ## Choosing an Execution Mode
 

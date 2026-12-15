@@ -25,7 +25,7 @@
 
 namespace {
 
-constexpr std::size_t kMaxSlots = 256;
+constexpr std::size_t kMaxSlots = SALUS_BYTES_MAX_HANDLES;
 constexpr int32_t kMaxFrameCap = 16 * 1024 * 1024;
 constexpr const char* kFrameKey = "salus.frame";
 
@@ -62,6 +62,31 @@ bool read_bytes_locked(const ContainerFrameSlot& slot, std::vector<uint8_t>& out
     }
     out = std::move(res.value());
     if (out.size() > slot.len) out.resize(slot.len);
+    return true;
+}
+
+bool is_valid_utf8_no_nul(const unsigned char* s, std::size_t len) noexcept {
+    std::size_t i = 0;
+    while (i < len) {
+        const unsigned char c = s[i];
+        if (c == 0x00) return false;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return false;
+        const std::size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > len) return false;
+        for (std::size_t k = 1; k < w; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return false;
+        }
+        const unsigned char second = s[i + 1];
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return false;
+        }
+        i += w;
+    }
     return true;
 }
 
@@ -114,9 +139,13 @@ int32_t salus_rt_bytes_len(int32_t handle) {
 }
 
 int32_t salus_rt_bytes_free(int32_t handle) {
-    auto& reg = registry();
-    std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.table.erase_locked(handle) ? SALUS_BYTES_OK : SALUS_BYTES_ERR_NOT_FOUND;
+    std::shared_ptr<ContainerFrameSlot> removed;
+    {
+        auto& reg = registry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        if (!reg.table.take_locked(handle, removed)) return SALUS_BYTES_ERR_NOT_FOUND;
+    }
+    return SALUS_BYTES_OK;
 }
 
 int32_t salus_rt_bytes_mllp_encode(int32_t handle, const char* hl7_payload) {
@@ -174,6 +203,9 @@ const char* salus_rt_bytes_mllp_decode(int32_t handle) {
         std::vector<uint8_t> data;
         if (!read_bytes_locked(*slot, data) || data.size() < 3) return "";
         if (data[0] != 0x0B || data[data.size() - 2] != 0x1C || data[data.size() - 1] != 0x0D) {
+            return "";
+        }
+        if (!is_valid_utf8_no_nul(data.data() + 1, data.size() - 3)) {
             return "";
         }
         static thread_local std::string tls_mllp;
@@ -251,7 +283,10 @@ const char* salus_rt_bytes_dicom_pdu_payload_str(int32_t handle) {
         std::vector<uint8_t> data;
         if (!read_bytes_locked(*slot, data)) return "";
         uint32_t plen = 0;
-        if (validate_pdu_bytes(data, &plen) < 0) return "";
+        if (validate_pdu_bytes(data, &plen) < 0 ||
+            !is_valid_utf8_no_nul(data.data() + 6, static_cast<std::size_t>(plen))) {
+            return "";
+        }
         static thread_local std::string tls_pdu;
         tls_pdu.assign(reinterpret_cast<const char*>(data.data() + 6), static_cast<std::size_t>(plen));
         return tls_pdu.c_str();

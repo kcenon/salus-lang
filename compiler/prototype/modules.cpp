@@ -85,6 +85,7 @@ struct MemberDeclarations {
     const Function* function;
     const Structure* type;
     const Constant* constant;
+    const ConceptDecl* concept_decl;
 
     bool exists() const { return function || type || constant; }
     bool public_function() const { return function && function->exported; }
@@ -97,8 +98,10 @@ MemberDeclarations member_declarations(const Program& source, const std::string&
     const auto fn = std::ranges::find(source.functions, name, &Function::name);
     const auto type = std::ranges::find(source.structures, name, &Structure::name);
     const auto constant = std::ranges::find(source.constants, name, &Constant::name);
+    const auto cdecl = std::ranges::find(source.concepts, name, &ConceptDecl::name);
     return {fn == source.functions.end() ? nullptr : &*fn, type == source.structures.end() ? nullptr : &*type,
-            constant == source.constants.end() ? nullptr : &*constant};
+            constant == source.constants.end() ? nullptr : &*constant,
+            cdecl == source.concepts.end() ? nullptr : &*cdecl};
 }
 
 class Linker {
@@ -125,6 +128,8 @@ public:
             std::ranges::move(library->structures, std::back_inserter(entry_.structures));
             std::ranges::move(library->constants, std::back_inserter(entry_.constants));
             std::ranges::move(library->extern_functions, std::back_inserter(entry_.extern_functions));
+            std::ranges::move(library->concepts, std::back_inserter(entry_.concepts));
+            std::ranges::move(library->impls, std::back_inserter(entry_.impls));
         }
         if (uses_geometry_) append_geometry();
         entry_.modules = std::move(modules_);
@@ -323,6 +328,10 @@ private:
         if (declarations.public_constant() && (exported_fn || exported_type))
             fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` exports conflicting declarations named `" + name + "`");
         if (!declarations.public_count()) {
+            if (declarations.concept_decl)
+                fail(item.member.pos, "E_TYPE", "concept `" + name + "` in module `" + linked_target.name +
+                     "` cannot be selectively " + (publish ? "re-exported" : "imported") +
+                     "; import the module and qualify as `" + linked_target.name + "::" + name + "`");
             if (child || declarations.exists())
                 fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + linked_target.name +
                      (publish ? "` and cannot be re-exported" : "` and cannot be imported"));
@@ -459,11 +468,34 @@ private:
         return root_ ? (*root_ / relative_file(name)).string() : relative_file(name).string();
     }
 
+    static int safety_rank(std::optional<char> cls) {
+        if (!cls) return 1; // Unannotated local modules default to Class A.
+        if (*cls == 'C') return 3;
+        if (*cls == 'B') return 2;
+        return 1;
+    }
+
+    void check_safety_class_import(const Program& source, std::uint32_t target, Position pos) {
+        if (!source.safety_class || target == pending_unlinked) return;
+        const Program& dep = program(target);
+        if (dep.module_name == standard_geometry_module) return;
+        if (target != 0 && doc_omissions_ && doc_module(dep.module_name)) return;
+        if (safety_rank(source.safety_class) > safety_rank(dep.safety_class)) {
+            const char src_cls = *source.safety_class;
+            const char tgt_cls = dep.safety_class.value_or('A');
+            fail(pos, "E_PROFILE",
+                 "IEC 62304 Class " + std::string(1, src_cls) + " module `" + source.module_name +
+                     "` cannot import Class " + std::string(1, tgt_cls) + " module `" + dep.module_name +
+                     "` [CL-13]");
+        }
+    }
+
     void visit(std::uint32_t index) {
         states_[index] = State::Visiting;
         stack_.push_back(index);
         LinkedModule link{program(index).module_name, {}};
         link.document_fixture = index != 0 && doc_omissions_ && doc_module(link.name);
+        link.safety_class = program(index).safety_class;
         std::map<std::string, std::size_t> seen; // 한정자 → 이 파일의 import 순번
         const std::size_t count = program(index).imports.size();
         for (std::size_t i = 0; i < count; ++i) {
@@ -482,6 +514,7 @@ private:
                 }
                 if (!skipped && !is_provided(name) && name != standard_geometry_module) require_root(imported);
                 const auto target = skipped ? pending_unlinked : resolve(name, imported.pos);
+                check_safety_class_import(source, target, imported.pos);
                 for (const auto& item : imported.reexports) bind_member(source, link, target, item, true);
                 for (const auto& item : imported.selections) bind_member(source, link, target, item, false);
                 if (imported.wildcard && !skipped) select_public(source, link, target, imported.pos);
@@ -491,6 +524,7 @@ private:
             const std::string member(name.substr(parent.size() + (parent.empty() ? 0 : 1)));
             if (parent_exists && !has_module(name)) {
                 const auto target = resolve(parent, imported.pos);
+                check_safety_class_import(source, target, imported.pos);
                 bind_member(source, link, target, {{imported.member_pos, member}, {imported.alias_pos, imported.alias}}, false);
                 continue;
             }
@@ -531,6 +565,7 @@ private:
                      "the module qualifier `" + qualifier + "` is also a constant declared in this file");
             if (!is_provided(name) && name != standard_geometry_module) require_root(imported);
             const auto target = resolve(name, imported.pos);
+            check_safety_class_import(source, target, imported.pos);
             if (parent_exists) check_child_ambiguity(parent, {imported.member_pos, member});
             link.imports.emplace(qualifier, target);
         }

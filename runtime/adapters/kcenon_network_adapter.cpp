@@ -16,9 +16,12 @@
 
 #include <kcenon/network/facade/http_facade.h>
 #include <kcenon/network/http/http_types.h>
+#include <kcenon/network/result.h>
 #include <kcenon/network/transport_security.h>
 
 #include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <openssl/err.h>
@@ -35,13 +38,16 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
 
 constexpr std::size_t kMaxSlots = 64;
-constexpr int32_t kMaxTimeoutMs = 300000;
+constexpr int32_t kMaxTimeoutMs = SALUS_NET_MAX_TIMEOUT_MS;
+constexpr int32_t kMaxIoBytes = SALUS_NET_MAX_IO_BYTES;
 
 void ensure_sigpipe_ignored() noexcept {
 #if defined(SIGPIPE)
@@ -53,12 +59,109 @@ void ensure_sigpipe_ignored() noexcept {
 #endif
 }
 
-bool has_crlf(const char* s) noexcept {
+bool has_crlf_or_ctl(const char* s, bool forbid_space) noexcept {
     if (!s) return false;
-    for (; *s; ++s) {
-        if (*s == '\r' || *s == '\n') return true;
+    for (const auto* p = reinterpret_cast<const unsigned char*>(s); *p; ++p) {
+        if (*p == '\r' || *p == '\n' || *p < 0x20 || *p == 0x7F) return true;
+        if (forbid_space && (*p == ' ' || *p == '\t')) return true;
     }
     return false;
+}
+
+bool validate_utf8_stream_prefix(
+    const unsigned char* s,
+    std::size_t len,
+    std::size_t& out_valid_len,
+    std::size_t& out_pending_len) noexcept {
+    std::size_t i = 0;
+    while (i < len) {
+        const unsigned char c = s[i];
+        if (c == 0x00) return false;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return false;
+        const std::size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        const std::size_t avail = len - i;
+        const std::size_t check = (avail < w) ? avail : w;
+        for (std::size_t k = 1; k < check; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return false;
+        }
+        if (check >= 2u) {
+            const unsigned char second = s[i + 1];
+            if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+                (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+                return false;
+            }
+        }
+        if (avail < w) {
+            out_valid_len = i;
+            out_pending_len = avail;
+            return true;
+        }
+        i += w;
+    }
+    out_valid_len = len;
+    out_pending_len = 0;
+    return true;
+}
+
+bool is_valid_utf8_no_nul(const unsigned char* s, std::size_t len) noexcept {
+    std::size_t valid_len = 0;
+    std::size_t pending_len = 0;
+    return validate_utf8_stream_prefix(s, len, valid_len, pending_len) && pending_len == 0;
+}
+
+int32_t map_http_facade_error(int err_code, bool is_tls) noexcept {
+    switch (err_code) {
+        case kcenon::network::error_code::timed_out:
+            return SALUS_NET_ERR_TIMEOUT;
+        case kcenon::network::error_code::invalid_argument:
+            return SALUS_NET_ERR_INVALID;
+        case kcenon::network::error_code::tls_policy_rejected:
+            return SALUS_NET_ERR_TLS_VERIFY;
+        case kcenon::network::error_code::tls_handshake_failed:
+            return SALUS_NET_ERR_TLS_HANDSHAKE;
+        case kcenon::network::error_code::protocol_violation:
+        case kcenon::network::error_code::message_too_large:
+            return SALUS_NET_ERR_HTTP_PARSE;
+        case kcenon::network::error_code::io_error:
+            return SALUS_NET_ERR_IO;
+        case kcenon::network::error_code::connection_closed:
+        case kcenon::network::error_code::connection_refused:
+        case kcenon::network::error_code::name_resolution_failed:
+        case kcenon::network::error_code::not_connected:
+            return SALUS_NET_ERR_CONNECT;
+        default:
+            return is_tls ? SALUS_NET_ERR_TLS_HANDSHAKE : SALUS_NET_ERR_CONNECT;
+    }
+}
+
+const char* http_reason_phrase(int32_t code) noexcept {
+    switch (code) {
+        case 200: return "OK";
+        case 201: return "Created";
+        case 202: return "Accepted";
+        case 204: return "No Content";
+        case 301: return "Moved Permanently";
+        case 302: return "Found";
+        case 304: return "Not Modified";
+        case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 403: return "Forbidden";
+        case 404: return "Not Found";
+        case 405: return "Method Not Allowed";
+        case 409: return "Conflict";
+        case 413: return "Payload Too Large";
+        case 422: return "Unprocessable Entity";
+        case 429: return "Too Many Requests";
+        case 500: return "Internal Server Error";
+        case 502: return "Bad Gateway";
+        case 503: return "Service Unavailable";
+        case 504: return "Gateway Timeout";
+        default:  return "Status";
+    }
 }
 
 struct TlsSlot {
@@ -68,7 +171,7 @@ struct TlsSlot {
     int32_t port = 0;
     SSL_CTX* ctx = nullptr;
     SSL* ssl = nullptr;
-    std::string read_buf;
+    std::string utf8_carry;
     std::string version_buf;
 
     ~TlsSlot() {
@@ -125,6 +228,65 @@ int32_t alloc_resp(int32_t status, std::string body) {
     return reg.resp_slots.alloc_locked(std::move(slot), SALUS_NET_ERR_FULL);
 }
 
+struct ParsedHost {
+    std::string bare_host;
+    std::string ip_only;
+    bool is_ip = false;
+    bool is_ipv6 = false;
+};
+
+std::optional<ParsedHost> parse_host_target(const char* raw_host) {
+    if (!raw_host || *raw_host == '\0') return std::nullopt;
+    std::string_view sv(raw_host);
+    bool bracketed = false;
+    if (sv.front() == '[') {
+        if (sv.size() <= 2 || sv.back() != ']') return std::nullopt;
+        sv.remove_prefix(1);
+        sv.remove_suffix(1);
+        bracketed = true;
+    } else if (sv.find('[') != std::string_view::npos || sv.find(']') != std::string_view::npos) {
+        return std::nullopt;
+    }
+    if (sv.empty() || sv.size() >= 512 ||
+        sv.find('[') != std::string_view::npos || sv.find(']') != std::string_view::npos) {
+        return std::nullopt;
+    }
+
+    ParsedHost out{};
+    out.bare_host.assign(sv.data(), sv.size());
+    const auto pct = sv.find('%');
+    if (pct != std::string_view::npos) {
+        if (pct == 0 || pct + 1 == sv.size()) return std::nullopt;
+        out.ip_only.assign(sv.data(), pct);
+    } else {
+        out.ip_only = out.bare_host;
+    }
+
+    struct in_addr ip4{};
+    struct in6_addr ip6{};
+    if (!bracketed && pct == std::string_view::npos && ::inet_pton(AF_INET, out.ip_only.c_str(), &ip4) == 1) {
+        out.is_ip = true;
+        out.is_ipv6 = false;
+        return out;
+    }
+    if (::inet_pton(AF_INET6, out.ip_only.c_str(), &ip6) == 1) {
+        out.is_ip = true;
+        out.is_ipv6 = true;
+        return out;
+    }
+    if (bracketed || pct != std::string_view::npos || sv.find(':') != std::string_view::npos) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::string format_http_host_header(const ParsedHost& parsed, int32_t port) {
+    if (parsed.is_ipv6) {
+        return "[" + parsed.ip_only + "]:" + std::to_string(port);
+    }
+    return parsed.bare_host + ":" + std::to_string(port);
+}
+
 kcenon::network::transport_security make_security(
     const char* host,
     const char* ca_pem,
@@ -137,37 +299,188 @@ kcenon::network::transport_security make_security(
         : kcenon::network::tls_profile::messaging_tls13;
     cfg.verify_peer = true;
     cfg.reject_keylog_env = true;
-    if (host && *host) cfg.server_name = host;
+    if (const auto parsed = parse_host_target(host); parsed && !parsed->is_ip) {
+        cfg.server_name = parsed->bare_host;
+    }
     if (ca_pem && *ca_pem) cfg.ca_bundle_path = ca_pem;
     if (client_cert_pem && *client_cert_pem) cfg.cert_chain_path = client_cert_pem;
     if (client_key_pem && *client_key_pem) cfg.private_key_path = client_key_pem;
     return kcenon::network::transport_security::tls_strict(std::move(cfg));
 }
 
-bool set_fd_timeout(int fd, int32_t timeout_ms) noexcept {
-    struct timeval tv;
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
-    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) return false;
-    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) return false;
-    return true;
-}
-
-int wait_fd(int fd, short events, int32_t timeout_ms) noexcept {
-    struct pollfd pfd;
-    pfd.fd = fd;
-    pfd.events = events;
-    pfd.revents = 0;
-    return poll(&pfd, 1, timeout_ms);
+void configure_nonblocking_socket(int fd) noexcept {
+    ensure_sigpipe_ignored();
+#if defined(SO_NOSIGPIPE)
+    int one = 1;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+        (void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
 }
 
 int32_t apply_min_tls_version(SSL_CTX* ctx, int32_t tls_profile) noexcept {
     const long min_ver = (tls_profile == SALUS_TLS_PROFILE_TLS12_MIN)
         ? TLS1_2_VERSION
         : TLS1_3_VERSION;
-    return SSL_CTX_set_min_proto_version(ctx, min_ver) == 1
-        ? SALUS_NET_OK
-        : SALUS_NET_ERR_TLS_HANDSHAKE;
+    if (SSL_CTX_set_min_proto_version(ctx, min_ver) != 1) {
+        return SALUS_NET_ERR_TLS_HANDSHAKE;
+    }
+    (void)SSL_CTX_set_mode(ctx, SSL_MODE_ENABLE_PARTIAL_WRITE);
+    return SALUS_NET_OK;
+}
+
+int32_t remaining_ms(std::chrono::steady_clock::time_point deadline) noexcept {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) return 0;
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+    return (ms < 1) ? 1 : ((ms > kMaxTimeoutMs) ? kMaxTimeoutMs : static_cast<int32_t>(ms));
+}
+
+int32_t poll_fd_deadline(int fd, short events, std::chrono::steady_clock::time_point deadline) noexcept {
+    for (;;) {
+        const int32_t rem = remaining_ms(deadline);
+        if (rem <= 0) return SALUS_NET_ERR_TIMEOUT;
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = events;
+        pfd.revents = 0;
+        const int pr = ::poll(&pfd, 1, rem);
+        if (pr == 0) return SALUS_NET_ERR_TIMEOUT;
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return SALUS_NET_ERR_IO;
+        }
+        return SALUS_NET_OK;
+    }
+}
+
+int32_t drive_ssl_handshake_deadline(
+    SSL* ssl,
+    int fd,
+    bool is_accept,
+    std::chrono::steady_clock::time_point deadline) noexcept {
+    configure_nonblocking_socket(fd);
+    for (;;) {
+        if (remaining_ms(deadline) <= 0) return SALUS_NET_ERR_TIMEOUT;
+        ERR_clear_error();
+        errno = 0;
+        const int r = is_accept ? SSL_accept(ssl) : SSL_connect(ssl);
+        if (r == 1) return SALUS_NET_OK;
+        const int err = SSL_get_error(ssl, r);
+        if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+            const short ev = (err == SSL_ERROR_WANT_READ) ? POLLIN : POLLOUT;
+            const int32_t prc = poll_fd_deadline(fd, ev, deadline);
+            if (prc == SALUS_NET_ERR_TIMEOUT) return SALUS_NET_ERR_TIMEOUT;
+            if (prc != SALUS_NET_OK) return SALUS_NET_ERR_TLS_HANDSHAKE;
+            continue;
+        }
+        if (err == SSL_ERROR_SYSCALL && r < 0 && errno == EINTR) {
+            continue;
+        }
+        if (!is_accept && SSL_get_verify_result(ssl) != X509_V_OK) {
+            return SALUS_NET_ERR_TLS_VERIFY;
+        }
+        return SALUS_NET_ERR_TLS_HANDSHAKE;
+    }
+}
+
+int32_t drive_ssl_write_all_deadline(
+    SSL* ssl,
+    int fd,
+    const char* data,
+    std::size_t total,
+    std::chrono::steady_clock::time_point deadline) noexcept {
+    if (total > static_cast<std::size_t>(kMaxIoBytes)) return SALUS_NET_ERR_INVALID;
+    std::size_t sent = 0;
+    while (sent < total) {
+        const std::size_t rem_bytes = total - sent;
+        const int chunk = static_cast<int>(rem_bytes > 65536u ? 65536u : rem_bytes);
+        for (;;) {
+            if (remaining_ms(deadline) <= 0) return SALUS_NET_ERR_TIMEOUT;
+            ERR_clear_error();
+            errno = 0;
+            const int n = SSL_write(ssl, data + sent, chunk);
+            if (n > 0) {
+                sent += static_cast<std::size_t>(n);
+                break;
+            }
+            const int ssl_err = SSL_get_error(ssl, n);
+            if (ssl_err == SSL_ERROR_WANT_WRITE || ssl_err == SSL_ERROR_WANT_READ) {
+                const short ev = (ssl_err == SSL_ERROR_WANT_WRITE) ? POLLOUT : POLLIN;
+                const int32_t prc = poll_fd_deadline(fd, ev, deadline);
+                if (prc != SALUS_NET_OK) return prc;
+                continue;
+            }
+            if (ssl_err == SSL_ERROR_SYSCALL && n < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT) {
+                    const int32_t prc = poll_fd_deadline(fd, POLLOUT, deadline);
+                    if (prc != SALUS_NET_OK) return prc;
+                    continue;
+                }
+            }
+            return SALUS_NET_ERR_IO;
+        }
+    }
+    return static_cast<int32_t>(sent);
+}
+
+int drive_ssl_read_once_deadline(
+    SSL* ssl,
+    int fd,
+    char* buf,
+    int max_len,
+    std::chrono::steady_clock::time_point deadline,
+    bool& out_timed_out) noexcept {
+    out_timed_out = false;
+    for (;;) {
+        if (remaining_ms(deadline) <= 0) {
+            out_timed_out = true;
+            return -1;
+        }
+        ERR_clear_error();
+        errno = 0;
+        const int n = SSL_read(ssl, buf, max_len);
+        if (n > 0) return n;
+        const int ssl_err = SSL_get_error(ssl, n);
+        if (ssl_err == SSL_ERROR_ZERO_RETURN) {
+            return 0;
+        }
+        if (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE) {
+            const short ev = (ssl_err == SSL_ERROR_WANT_READ) ? POLLIN : POLLOUT;
+            const int32_t prc = poll_fd_deadline(fd, ev, deadline);
+            if (prc == SALUS_NET_ERR_TIMEOUT) {
+                out_timed_out = true;
+                return -1;
+            }
+            if (prc != SALUS_NET_OK) return -1;
+            continue;
+        }
+        if (ssl_err == SSL_ERROR_SYSCALL) {
+            if (n == 0 && errno == 0) return 0;
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT)) {
+                const int32_t prc = poll_fd_deadline(fd, POLLIN, deadline);
+                if (prc == SALUS_NET_ERR_TIMEOUT) {
+                    out_timed_out = true;
+                    return -1;
+                }
+                if (prc != SALUS_NET_OK) return -1;
+                continue;
+            }
+            return -1;
+        }
+#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
+        if (ssl_err == SSL_ERROR_SSL &&
+            ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING) {
+            ERR_clear_error();
+            return 0;
+        }
+#endif
+        return -1;
+    }
 }
 
 } // namespace
@@ -189,7 +502,9 @@ int32_t salus_rt_tls_listen(
         return SALUS_NET_ERR_INVALID;
     }
     try {
-        (void)make_security(host, client_ca_pem, cert_pem, key_pem, tls_profile);
+        const auto parsed = parse_host_target(host);
+        if (!parsed) return SALUS_NET_ERR_INVALID;
+        (void)make_security(parsed->bare_host.c_str(), client_ca_pem, cert_pem, key_pem, tls_profile);
 
         SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());
         if (!ctx) return SALUS_NET_ERR_TLS_HANDSHAKE;
@@ -209,42 +524,58 @@ int32_t salus_rt_tls_listen(
         }
 
         ensure_sigpipe_ignored();
-        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        char port_str[16];
+        std::snprintf(port_str, sizeof(port_str), "%d", port);
+        struct addrinfo hints;
+        std::memset(&hints, 0, sizeof(hints));
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_flags = AI_PASSIVE;
+        struct addrinfo* res = nullptr;
+        if (::getaddrinfo(parsed->bare_host.c_str(), port_str, &hints, &res) != 0 || !res) {
+            SSL_CTX_free(ctx);
+            return SALUS_NET_ERR_CONNECT;
+        }
+
+        int fd = -1;
+        for (struct addrinfo* p = res; p != nullptr; p = p->ai_next) {
+            fd = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+            if (fd < 0) continue;
+            int opt = 1;
+            (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+            if (::bind(fd, p->ai_addr, p->ai_addrlen) == 0 && ::listen(fd, 16) == 0) {
+                break;
+            }
+            ::close(fd);
+            fd = -1;
+        }
+        freeaddrinfo(res);
         if (fd < 0) {
             SSL_CTX_free(ctx);
-            return SALUS_NET_ERR_IO;
+            return SALUS_NET_ERR_CONNECT;
         }
-        int opt = 1;
-        (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+        configure_nonblocking_socket(fd);
 
-        struct sockaddr_in addr;
-        std::memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<uint16_t>(port));
-        if (std::strcmp(host, "localhost") == 0) {
-            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        } else if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+        struct sockaddr_storage bound;
+        socklen_t bound_len = sizeof(bound);
+        if (::getsockname(fd, reinterpret_cast<struct sockaddr*>(&bound), &bound_len) != 0) {
             ::close(fd);
             SSL_CTX_free(ctx);
-            return SALUS_NET_ERR_INVALID;
+            return SALUS_NET_ERR_CONNECT;
         }
-        if (::bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0 ||
-            ::listen(fd, 16) != 0) {
-            ::close(fd);
-            SSL_CTX_free(ctx);
-            return SALUS_NET_ERR_IO;
-        }
-        socklen_t alen = sizeof(addr);
-        if (::getsockname(fd, reinterpret_cast<struct sockaddr*>(&addr), &alen) != 0) {
-            ::close(fd);
-            SSL_CTX_free(ctx);
-            return SALUS_NET_ERR_IO;
+        int32_t actual_port = port;
+        if (bound.ss_family == AF_INET) {
+            actual_port = static_cast<int32_t>(
+                ntohs(reinterpret_cast<const struct sockaddr_in*>(&bound)->sin_port));
+        } else if (bound.ss_family == AF_INET6) {
+            actual_port = static_cast<int32_t>(
+                ntohs(reinterpret_cast<const struct sockaddr_in6*>(&bound)->sin6_port));
         }
 
         auto slot = std::make_shared<TlsSlot>();
         slot->is_listener = true;
         slot->fd = fd;
-        slot->port = static_cast<int32_t>(ntohs(addr.sin_port));
+        slot->port = actual_port;
         slot->ctx = ctx;
 
         auto& reg = registry();
@@ -266,13 +597,20 @@ int32_t salus_rt_tls_accept(int32_t listener_handle, int32_t timeout_ms) {
     auto listener = lookup_tls(listener_handle);
     if (!listener || !listener->is_listener) return SALUS_NET_ERR_NOT_FOUND;
     try {
-        int prc = wait_fd(listener->fd, POLLIN, timeout_ms);
-        if (prc == 0) return SALUS_NET_ERR_TIMEOUT;
-        if (prc < 0) return SALUS_NET_ERR_IO;
-
-        int cfd = ::accept(listener->fd, nullptr, nullptr);
-        if (cfd < 0) return SALUS_NET_ERR_IO;
-        (void)set_fd_timeout(cfd, timeout_ms);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        int cfd = -1;
+        for (;;) {
+            const int32_t prc = poll_fd_deadline(listener->fd, POLLIN, deadline);
+            if (prc != SALUS_NET_OK) return prc;
+            cfd = ::accept(listener->fd, nullptr, nullptr);
+            if (cfd >= 0) break;
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) {
+                if (remaining_ms(deadline) <= 0) return SALUS_NET_ERR_TIMEOUT;
+                continue;
+            }
+            return SALUS_NET_ERR_IO;
+        }
+        configure_nonblocking_socket(cfd);
 
         SSL* ssl = SSL_new(listener->ctx);
         if (!ssl) {
@@ -280,10 +618,11 @@ int32_t salus_rt_tls_accept(int32_t listener_handle, int32_t timeout_ms) {
             return SALUS_NET_ERR_TLS_HANDSHAKE;
         }
         SSL_set_fd(ssl, cfd);
-        if (SSL_accept(ssl) != 1) {
+        const int32_t hs_rc = drive_ssl_handshake_deadline(ssl, cfd, true, deadline);
+        if (hs_rc != SALUS_NET_OK) {
             SSL_free(ssl);
             ::close(cfd);
-            return SALUS_NET_ERR_TLS_HANDSHAKE;
+            return hs_rc;
         }
 
         auto slot = std::make_shared<TlsSlot>();
@@ -309,10 +648,14 @@ int32_t salus_rt_tls_connect(
     const char* client_key_pem,
     int32_t tls_profile,
     int32_t timeout_ms) {
-    if (!host || !*host || port <= 0 || port > 65535 || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
+    if (!host || !*host || !ca_pem || !*ca_pem || port <= 0 || port > 65535 ||
+        timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
         return SALUS_NET_ERR_INVALID;
     }
     try {
+        const auto parsed = parse_host_target(host);
+        if (!parsed) return SALUS_NET_ERR_INVALID;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         (void)make_security(host, ca_pem, client_cert_pem, client_key_pem, tls_profile);
 
         SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
@@ -346,24 +689,48 @@ int32_t salus_rt_tls_connect(
         struct addrinfo* res = nullptr;
         char port_str[16];
         std::snprintf(port_str, sizeof(port_str), "%d", port);
-        if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+        if (getaddrinfo(parsed->bare_host.c_str(), port_str, &hints, &res) != 0 || !res) {
             SSL_CTX_free(ctx);
             return SALUS_NET_ERR_CONNECT;
         }
 
         int fd = -1;
+        bool timed_out = false;
         for (struct addrinfo* p = res; p; p = p->ai_next) {
+            if (remaining_ms(deadline) <= 0) {
+                timed_out = true;
+                break;
+            }
             fd = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
             if (fd < 0) continue;
-            (void)set_fd_timeout(fd, timeout_ms);
-            if (::connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+            configure_nonblocking_socket(fd);
+            int crc = ::connect(fd, p->ai_addr, p->ai_addrlen);
+            if (crc < 0 && errno == EINPROGRESS) {
+                const int32_t wrc = poll_fd_deadline(fd, POLLOUT, deadline);
+                if (wrc == SALUS_NET_ERR_TIMEOUT) {
+                    ::close(fd);
+                    fd = -1;
+                    timed_out = true;
+                    break;
+                }
+                if (wrc == SALUS_NET_OK) {
+                    int so_err = 0;
+                    socklen_t slen = sizeof(so_err);
+                    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+                        crc = 0;
+                    }
+                }
+            }
+            if (crc == 0) {
+                break;
+            }
             ::close(fd);
             fd = -1;
         }
         freeaddrinfo(res);
         if (fd < 0) {
             SSL_CTX_free(ctx);
-            return SALUS_NET_ERR_CONNECT;
+            return timed_out ? SALUS_NET_ERR_TIMEOUT : SALUS_NET_ERR_CONNECT;
         }
 
         SSL* ssl = SSL_new(ctx);
@@ -372,22 +739,28 @@ int32_t salus_rt_tls_connect(
             SSL_CTX_free(ctx);
             return SALUS_NET_ERR_TLS_HANDSHAKE;
         }
-        (void)SSL_set_tlsext_host_name(ssl, host);
         X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
-        struct in_addr ip4;
-        struct in6_addr ip6;
-        if (inet_pton(AF_INET, host, &ip4) == 1 || inet_pton(AF_INET6, host, &ip6) == 1) {
-            (void)X509_VERIFY_PARAM_set1_ip_asc(param, host);
+        if (parsed->is_ip) {
+            /* RFC 6066 section 3 forbids literal IPv4/IPv6 addresses in TLS SNI HostName. */
+            (void)X509_VERIFY_PARAM_set1_ip_asc(param, parsed->ip_only.c_str());
         } else {
-            (void)X509_VERIFY_PARAM_set1_host(param, host, 0);
+            (void)SSL_set_tlsext_host_name(ssl, parsed->bare_host.c_str());
+            (void)X509_VERIFY_PARAM_set1_host(param, parsed->bare_host.c_str(), 0);
         }
         SSL_set_fd(ssl, fd);
-        if (SSL_connect(ssl) != 1) {
-            const long vr = SSL_get_verify_result(ssl);
+        const int32_t hs_rc = drive_ssl_handshake_deadline(ssl, fd, false, deadline);
+        if (hs_rc != SALUS_NET_OK) {
             SSL_free(ssl);
             ::close(fd);
             SSL_CTX_free(ctx);
-            return (vr != X509_V_OK) ? SALUS_NET_ERR_TLS_VERIFY : SALUS_NET_ERR_TLS_HANDSHAKE;
+            return hs_rc;
+        }
+        if (SSL_get_verify_result(ssl) != X509_V_OK) {
+            SSL_shutdown(ssl);
+            SSL_free(ssl);
+            ::close(fd);
+            SSL_CTX_free(ctx);
+            return SALUS_NET_ERR_TLS_VERIFY;
         }
 
         auto slot = std::make_shared<TlsSlot>();
@@ -408,38 +781,81 @@ int32_t salus_rt_tls_connect(
 
 int32_t salus_rt_tls_write_str(int32_t stream_handle, const char* data, int32_t timeout_ms) {
     if (!data || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) return SALUS_NET_ERR_INVALID;
+    const std::size_t total = std::strlen(data);
+    if (total > static_cast<std::size_t>(kMaxIoBytes)) return SALUS_NET_ERR_INVALID;
     auto slot = lookup_tls(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) return SALUS_NET_ERR_NOT_FOUND;
     try {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         std::lock_guard<std::mutex> lock(slot->mu);
-        (void)set_fd_timeout(slot->fd, timeout_ms);
-        const std::size_t total = std::strlen(data);
-        std::size_t sent = 0;
-        while (sent < total) {
-            const int n = SSL_write(slot->ssl, data + sent, static_cast<int>(total - sent));
-            if (n <= 0) return SALUS_NET_ERR_IO;
-            sent += static_cast<std::size_t>(n);
-        }
-        return static_cast<int32_t>(sent);
+        return drive_ssl_write_all_deadline(slot->ssl, slot->fd, data, total, deadline);
     } catch (...) {
         return SALUS_NET_ERR_IO;
     }
 }
 
 const char* salus_rt_tls_read_str(int32_t stream_handle, int32_t max_bytes, int32_t timeout_ms) {
-    if (max_bytes <= 0 || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) return "";
+    if (max_bytes <= 0 || max_bytes > kMaxIoBytes || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) return "";
     auto slot = lookup_tls(stream_handle);
     if (!slot || slot->is_listener || !slot->ssl) return "";
     try {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         std::lock_guard<std::mutex> lock(slot->mu);
-        (void)set_fd_timeout(slot->fd, timeout_ms);
-        std::string buf(static_cast<std::size_t>(max_bytes), '\0');
-        const int n = SSL_read(slot->ssl, buf.data(), max_bytes);
-        if (n <= 0) {
-            slot->read_buf.clear();
+        const std::size_t cap = static_cast<std::size_t>(max_bytes);
+        if (slot->utf8_carry.size() >= cap) {
+            /* Preserve buffered UTF-8 prefix for a subsequent call with max_bytes >= 4. */
             return "";
         }
-        buf.resize(static_cast<std::size_t>(n));
+        std::string buf(cap, '\0');
+        std::size_t total = slot->utf8_carry.size();
+        if (total > 0) {
+            std::memcpy(buf.data(), slot->utf8_carry.data(), total);
+        }
+        std::size_t valid_len = 0;
+        std::size_t pending_len = 0;
+        bool invalid_utf8 = false;
+        bool preserve_pending_on_empty = false;
+
+        while (total < cap) {
+            bool timed_out = false;
+            const int n = drive_ssl_read_once_deadline(
+                slot->ssl, slot->fd, buf.data() + total, static_cast<int>(cap - total), deadline, timed_out);
+            if (n <= 0) {
+                if (timed_out) {
+                    preserve_pending_on_empty = true;
+                }
+                break;
+            }
+            total += static_cast<std::size_t>(n);
+            if (!validate_utf8_stream_prefix(
+                    reinterpret_cast<const unsigned char*>(buf.data()), total, valid_len, pending_len)) {
+                invalid_utf8 = true;
+                valid_len = 0;
+                pending_len = 0;
+                preserve_pending_on_empty = false;
+                break;
+            }
+            if (valid_len > 0) break;
+            if (total >= cap && pending_len > 0) {
+                preserve_pending_on_empty = true;
+                break;
+            }
+        }
+
+        if (invalid_utf8 || valid_len == 0) {
+            if (!invalid_utf8 && preserve_pending_on_empty && total > 0 && total <= 3u) {
+                slot->utf8_carry.assign(buf.data(), total);
+            } else {
+                slot->utf8_carry.clear();
+            }
+            return "";
+        }
+        if (pending_len > 0 && pending_len <= 3u) {
+            slot->utf8_carry.assign(buf.data() + valid_len, pending_len);
+        } else {
+            slot->utf8_carry.clear();
+        }
+        buf.resize(valid_len);
         static thread_local std::string tls_read_buf;
         tls_read_buf = std::move(buf);
         return tls_read_buf.c_str();
@@ -458,9 +874,13 @@ const char* salus_rt_tls_protocol_version(int32_t stream_handle) {
 }
 
 int32_t salus_rt_tls_close(int32_t handle) {
-    auto& reg = registry();
-    std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.tls_slots.erase_locked(handle) ? SALUS_NET_OK : SALUS_NET_ERR_NOT_FOUND;
+    std::shared_ptr<TlsSlot> removed;
+    {
+        auto& reg = registry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        if (!reg.tls_slots.take_locked(handle, removed)) return SALUS_NET_ERR_NOT_FOUND;
+    }
+    return SALUS_NET_OK;
 }
 
 int32_t salus_rt_http_request(
@@ -475,37 +895,53 @@ int32_t salus_rt_http_request(
         !path || !*path || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
         return SALUS_NET_ERR_INVALID;
     }
+    const char* ct = (content_type && *content_type) ? content_type : "application/json";
+    if (has_crlf_or_ctl(method, true) || has_crlf_or_ctl(host, true) ||
+        has_crlf_or_ctl(path, true) || has_crlf_or_ctl(ct, false)) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    if (body && std::strlen(body) > static_cast<std::size_t>(kMaxIoBytes)) {
+        return SALUS_NET_ERR_INVALID;
+    }
     try {
+        const auto parsed = parse_host_target(host);
+        if (!parsed) return SALUS_NET_ERR_INVALID;
         kcenon::network::facade::http_facade::client_config cfg{};
-        cfg.host = host;
+        cfg.host = parsed->bare_host;
         cfg.port = static_cast<std::uint16_t>(port);
         cfg.use_tls = false;
         cfg.use_ssl = false;
         cfg.path = path;
         cfg.timeout = std::chrono::milliseconds(timeout_ms);
+        cfg.max_body_bytes = static_cast<std::size_t>(kMaxIoBytes);
         cfg.transport_sec = kcenon::network::transport_security::plaintext();
         cfg.explicit_security = true;
 
         kcenon::network::http::http_request req{};
         req.method = method;
         req.target = path;
-        req.set_header("Host", std::string(host) + ":" + std::to_string(port));
+        req.set_header("Host", format_http_host_header(*parsed, port));
+        req.set_header("Content-Type", ct);
         req.set_header("Connection", "close");
-        if (content_type && *content_type) {
-            req.set_header("Content-Type", content_type);
-        }
         if (body && *body) {
             req.set_body(body);
             req.set_header("Content-Length", std::to_string(req.body.size()));
+        } else {
+            req.set_header("Content-Length", "0");
         }
 
         auto res = kcenon::network::facade::http_facade::send_request(cfg, req);
         if (res.is_err()) {
-            return SALUS_NET_ERR_CONNECT;
+            return map_http_facade_error(res.error().code, false);
         }
-        return alloc_resp(
-            static_cast<int32_t>(res.value().status_code),
-            std::string(res.value().body.begin(), res.value().body.end()));
+        if (res.value().body.size() >= static_cast<std::size_t>(kMaxIoBytes)) {
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        std::string resp_body(res.value().body.begin(), res.value().body.end());
+        if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(resp_body.data()), resp_body.size())) {
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        return alloc_resp(static_cast<int32_t>(res.value().status_code), std::move(resp_body));
     } catch (...) {
         return SALUS_NET_ERR_IO;
     }
@@ -523,17 +959,28 @@ int32_t salus_rt_https_request(
     const char* client_key_pem,
     int32_t timeout_ms) {
     if (!method || !*method || !host || !*host || port <= 0 || port > 65535 ||
-        !path || !*path || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
+        !path || !*path || !ca_pem || !*ca_pem || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    const char* ct = (content_type && *content_type) ? content_type : "application/json";
+    if (has_crlf_or_ctl(method, true) || has_crlf_or_ctl(host, true) ||
+        has_crlf_or_ctl(path, true) || has_crlf_or_ctl(ct, false)) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    if (body && std::strlen(body) > static_cast<std::size_t>(kMaxIoBytes)) {
         return SALUS_NET_ERR_INVALID;
     }
     try {
+        const auto parsed = parse_host_target(host);
+        if (!parsed) return SALUS_NET_ERR_INVALID;
         kcenon::network::facade::http_facade::client_config cfg{};
-        cfg.host = host;
+        cfg.host = parsed->bare_host;
         cfg.port = static_cast<std::uint16_t>(port);
         cfg.use_tls = true;
         cfg.use_ssl = true;
         cfg.path = path;
         cfg.timeout = std::chrono::milliseconds(timeout_ms);
+        cfg.max_body_bytes = static_cast<std::size_t>(kMaxIoBytes);
         cfg.security = kcenon::network::tls_profile::messaging_tls13;
         cfg.transport_sec = make_security(host, ca_pem, client_cert_pem, client_key_pem, SALUS_TLS_PROFILE_TLS13);
         cfg.explicit_security = true;
@@ -541,23 +988,28 @@ int32_t salus_rt_https_request(
         kcenon::network::http::http_request req{};
         req.method = method;
         req.target = path;
-        req.set_header("Host", std::string(host) + ":" + std::to_string(port));
+        req.set_header("Host", format_http_host_header(*parsed, port));
+        req.set_header("Content-Type", ct);
         req.set_header("Connection", "close");
-        if (content_type && *content_type) {
-            req.set_header("Content-Type", content_type);
-        }
         if (body && *body) {
             req.set_body(body);
             req.set_header("Content-Length", std::to_string(req.body.size()));
+        } else {
+            req.set_header("Content-Length", "0");
         }
 
         auto res = kcenon::network::facade::http_facade::send_request(cfg, req);
         if (res.is_err()) {
-            return SALUS_NET_ERR_TLS_VERIFY;
+            return map_http_facade_error(res.error().code, true);
         }
-        return alloc_resp(
-            static_cast<int32_t>(res.value().status_code),
-            std::string(res.value().body.begin(), res.value().body.end()));
+        if (res.value().body.size() >= static_cast<std::size_t>(kMaxIoBytes)) {
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        std::string resp_body(res.value().body.begin(), res.value().body.end());
+        if (!is_valid_utf8_no_nul(reinterpret_cast<const unsigned char*>(resp_body.data()), resp_body.size())) {
+            return SALUS_NET_ERR_HTTP_PARSE;
+        }
+        return alloc_resp(static_cast<int32_t>(res.value().status_code), std::move(resp_body));
     } catch (...) {
         return SALUS_NET_ERR_TLS_HANDSHAKE;
     }
@@ -578,9 +1030,13 @@ const char* salus_rt_http_response_body(int32_t resp_handle) {
 }
 
 int32_t salus_rt_http_response_close(int32_t resp_handle) {
-    auto& reg = registry();
-    std::lock_guard<std::mutex> lock(reg.mu);
-    return reg.resp_slots.erase_locked(resp_handle) ? SALUS_NET_OK : SALUS_NET_ERR_NOT_FOUND;
+    std::shared_ptr<HttpRespSlot> removed;
+    {
+        auto& reg = registry();
+        std::lock_guard<std::mutex> lock(reg.mu);
+        if (!reg.resp_slots.take_locked(resp_handle, removed)) return SALUS_NET_ERR_NOT_FOUND;
+    }
+    return SALUS_NET_OK;
 }
 
 int32_t salus_rt_http_send_response(
@@ -589,20 +1045,33 @@ int32_t salus_rt_http_send_response(
     const char* content_type,
     const char* body,
     int32_t timeout_ms) {
-    if (status_code < 100 || status_code > 599 || !content_type || !body ||
-        has_crlf(content_type) ||
-        timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
+    if (status_code < 100 || status_code > 599 || timeout_ms <= 0 || timeout_ms > kMaxTimeoutMs) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    const char* ct = (content_type && *content_type) ? content_type : "application/json";
+    if (has_crlf_or_ctl(ct, false)) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    const char* b = body ? body : "";
+    const std::size_t blen = std::strlen(b);
+    if (blen > static_cast<std::size_t>(kMaxIoBytes)) {
+        return SALUS_NET_ERR_INVALID;
+    }
+    const bool bodyless = (status_code >= 100 && status_code <= 199) || status_code == 204 || status_code == 304;
+    if (bodyless && blen > 0) {
         return SALUS_NET_ERR_INVALID;
     }
     ensure_sigpipe_ignored();
     try {
-        const std::size_t blen = std::strlen(body);
-        std::string resp = "HTTP/1.1 " + std::to_string(status_code) + " OK\r\n"
-                           "Content-Type: " + std::string(content_type) + "\r\n"
-                           "Content-Length: " + std::to_string(blen) + "\r\n"
-                           "Connection: close\r\n\r\n" + std::string(body);
-        const int32_t rc = salus_rt_tls_write_str(tls_stream_handle, resp.c_str(), timeout_ms);
-        return (rc >= 0) ? SALUS_NET_OK : rc;
+        const char* reason = http_reason_phrase(status_code);
+        std::string resp = bodyless
+            ? ("HTTP/1.1 " + std::to_string(status_code) + " " + reason + "\r\n"
+               "Connection: close\r\n\r\n")
+            : ("HTTP/1.1 " + std::to_string(status_code) + " " + reason + "\r\n"
+               "Content-Type: " + std::string(ct) + "\r\n"
+               "Content-Length: " + std::to_string(blen) + "\r\n"
+               "Connection: close\r\n\r\n" + std::string(b));
+        return salus_rt_tls_write_str(tls_stream_handle, resp.c_str(), timeout_ms);
     } catch (...) {
         return SALUS_NET_ERR_IO;
     }

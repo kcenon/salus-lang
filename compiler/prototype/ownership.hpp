@@ -52,6 +52,8 @@ struct MoveFacts {
     bool compares_option = false;
     bool constant_value = false;
     CaptureAccess closure_call = CaptureAccess::Read;
+    bool consumes_receiver = false;
+    bool forwards_mutable_borrow = false;
 };
 
 struct MoveQueries {

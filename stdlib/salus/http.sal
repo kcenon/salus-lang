@@ -1,4 +1,5 @@
 module salus.http;
+import salus.strings;
 
 extern "C" {
     fn salus_rt_http_request(
@@ -34,6 +35,36 @@ extern "C" {
     ) -> i32;
 }
 
+export fn err_nul() -> i32 { -10 }
+
+fn has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn has_ctl_or_ws(s: str, forbid_space: bool) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b < 32 || b == 127 {
+            return true;
+        }
+        if forbid_space && b == 32 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 export fn request(
     method: str,
     host: str,
@@ -43,6 +74,15 @@ export fn request(
     body: str,
     timeout_ms: i32
 ) -> i32 {
+    if has_nul(method) || has_nul(host) || has_nul(path) || has_nul(content_type) || has_nul(body) {
+        return -10;
+    }
+    if text::byte_len(method) == 0 || text::byte_len(host) == 0 || text::byte_len(path) == 0 ||
+       port < 1 || port > 65535 || timeout_ms < 1 || timeout_ms > 300000 ||
+       has_ctl_or_ws(method, true) || has_ctl_or_ws(host, true) ||
+       has_ctl_or_ws(path, true) || has_ctl_or_ws(content_type, false) {
+        return -1;
+    }
     #[safety("salus_rt_http_request enforces CL-09 timeout and returns opaque response handle")]
     unsafe {
         salus_rt_http_request(method, host, port, path, content_type, body, timeout_ms)
@@ -61,6 +101,17 @@ export fn https_request(
     client_key_pem: str,
     timeout_ms: i32
 ) -> i32 {
+    if has_nul(method) || has_nul(host) || has_nul(path) || has_nul(content_type) || has_nul(body) ||
+       has_nul(ca_pem) || has_nul(client_cert_pem) || has_nul(client_key_pem) {
+        return -10;
+    }
+    if text::byte_len(method) == 0 || text::byte_len(host) == 0 || text::byte_len(path) == 0 ||
+       text::byte_len(ca_pem) == 0 ||
+       port < 1 || port > 65535 || timeout_ms < 1 || timeout_ms > 300000 ||
+       has_ctl_or_ws(method, true) || has_ctl_or_ws(host, true) ||
+       has_ctl_or_ws(path, true) || has_ctl_or_ws(content_type, false) {
+        return -1;
+    }
     #[safety("salus_rt_https_request enforces TLS 1.3 peer verification and CL-09 timeout")]
     unsafe {
         salus_rt_https_request(
@@ -98,28 +149,107 @@ export fn send_tls_response(
     body: str,
     timeout_ms: i32
 ) -> i32 {
+    if has_nul(content_type) || has_nul(body) {
+        return -10;
+    }
+    if status_code < 100 || status_code > 599 || timeout_ms < 1 || timeout_ms > 300000 ||
+       has_ctl_or_ws(content_type, false) {
+        return -1;
+    }
     #[safety("salus_rt_http_send_response formats HTTP/1.1 response with CL-09 timeout")]
     unsafe {
         salus_rt_http_send_response(tls_stream_handle, status_code, content_type, body, timeout_ms)
     }
 }
 
+/// RFC 9110 §5.6.2 token character (`tchar`).
+fn is_http_tchar(b: i32) -> bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+        return true;
+    }
+    return b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 39 ||
+           b == 42 || b == 43 || b == 45 || b == 46 || b == 94 || b == 95 ||
+           b == 96 || b == 124 || b == 126;
+}
+
+/// Extracts and validates the HTTP/1.1 request line (`METHOD SP TARGET SP HTTP/DIGIT.DIGIT`),
+/// enforcing `header_block_valid` across any present header lines, RFC 9110 §5.6.2 `tchar`
+/// rules for `METHOD`, strict `HTTP/DIGIT.DIGIT` version syntax, and rejecting bare LF,
+/// bare CR, NUL, CTL, HTAB, obs-fold, and malformed separators.
+fn valid_request_line(raw_request: str) -> str {
+    let nl = text::index_of(raw_request, "\n");
+    var line = raw_request;
+    if nl >= 0 {
+        if nl < 1 || text::byte_at(raw_request, nl - 1) != 13 {
+            return "";
+        }
+        let sep = text::index_of(raw_request, "\r\n\r\n");
+        let head = if sep >= 0 { text::slice(raw_request, 0, sep) } else { raw_request };
+        let lines = strings::split(head, "\n");
+        if !header_block_valid(&lines) {
+            return "";
+        }
+        line = text::slice(raw_request, 0, nl - 1);
+    }
+    let line_len = text::byte_len(line);
+    if line_len == 0 || has_header_line_ctl(line, line_len, false) {
+        return "";
+    }
+    let sp1 = text::index_of(line, " ");
+    if sp1 <= 0 {
+        return "";
+    }
+    var mi: i32 = 0;
+    while mi < sp1 {
+        if !is_http_tchar(text::byte_at(line, mi)) {
+            return "";
+        }
+        mi += 1;
+    }
+    let rest = text::slice(line, sp1 + 1, line_len);
+    let sp2 = text::index_of(rest, " ");
+    if sp2 <= 0 {
+        return "";
+    }
+    let ver = text::slice(rest, sp2 + 1, text::byte_len(rest));
+    if text::byte_len(ver) != 8 || !text::starts_with(ver, "HTTP/") {
+        return "";
+    }
+    let maj = text::byte_at(ver, 5);
+    let dot = text::byte_at(ver, 6);
+    let min = text::byte_at(ver, 7);
+    if maj < 48 || maj > 57 || dot != 46 || min < 48 || min > 57 {
+        return "";
+    }
+    return line;
+}
+
 /// Extracts the HTTP method (e.g. `"GET"`, `"POST"`) from a raw HTTP/1.1 request.
+/// Returns `""` if the request line is malformed or contains CR, LF, NUL, or CTL bytes.
 export fn parse_method(raw_request: str) -> str {
-    let sp = text::index_of(raw_request, " ");
+    let line = valid_request_line(raw_request);
+    if text::byte_len(line) == 0 {
+        return "";
+    }
+    let sp = text::index_of(line, " ");
     if sp <= 0 {
         return "";
     }
-    return text::slice(raw_request, 0, sp);
+    return text::slice(line, 0, sp);
 }
 
 /// Extracts the request target path (e.g. `"/fhir/Patient/1"`) from a raw HTTP/1.1 request.
+/// Returns `""` if the request line is malformed or contains CR, LF, NUL, or CTL bytes.
 export fn parse_path(raw_request: str) -> str {
-    let sp1 = text::index_of(raw_request, " ");
-    if sp1 < 0 {
+    let line = valid_request_line(raw_request);
+    if text::byte_len(line) == 0 {
         return "";
     }
-    let rest = text::slice(raw_request, sp1 + 1, text::byte_len(raw_request));
+    let sp1 = text::index_of(line, " ");
+    if sp1 <= 0 {
+        return "";
+    }
+    let rest = text::slice(line, sp1 + 1, text::byte_len(line));
     let sp2 = text::index_of(rest, " ");
     if sp2 <= 0 {
         return "";
@@ -150,28 +280,82 @@ fn starts_with_ignore_ascii_case(s: str, prefix: str) -> bool {
     return true;
 }
 
+fn has_header_line_ctl(ln: str, content_len: i32, allow_htab: bool) -> bool {
+    var j: i32 = 0;
+    while j < content_len {
+        let b = text::byte_at(ln, j);
+        if b == 9 && allow_htab {
+            j += 1;
+            continue;
+        }
+        if b < 32 || b == 127 {
+            return true;
+        }
+        j += 1;
+    }
+    return false;
+}
+
+/// Validates strict CRLF line endings, rejects bare CR / NUL / CTL (RFC 9112 §2.2 & RFC 9110 §5.5),
+/// and rejects obs-fold continuation lines across the entire header block.
+fn header_block_valid(lines: &Vec<str>) -> bool {
+    let count = lines.len();
+    if count <= 0 {
+        return false;
+    }
+    var ci: i32 = 0;
+    while ci < count {
+        let ln = lines[ci];
+        let ln_len = text::byte_len(ln);
+        var content_len: i32 = ln_len;
+        if ci < count - 1 {
+            if ln_len == 0 || text::byte_at(ln, ln_len - 1) != 13 {
+                return false;
+            }
+            content_len = ln_len - 1;
+        }
+        if ci == 0 {
+            if content_len == 0 || has_header_line_ctl(ln, content_len, false) {
+                return false;
+            }
+        } else {
+            if content_len > 0 {
+                let first_ch = text::byte_at(ln, 0);
+                if first_ch == 32 || first_ch == 9 {
+                    return false;
+                }
+            }
+            if has_header_line_ctl(ln, content_len, true) {
+                return false;
+            }
+        }
+        ci += 1;
+    }
+    return true;
+}
+
 /// Extracts the trimmed value of `header_name` (case-insensitive per RFC 9110) from a raw HTTP/1.1 request.
-/// Requires a complete header block terminated by `\r\n\r\n` (or `\n\n`); returns `""` if missing.
+/// Requires a strict CRLF-delimited header block terminated by `\r\n\r\n` with no bare CR/NUL/CTL/obs-fold;
+/// returns `""` if missing or malformed.
 export fn parse_header(raw_request: str, header_name: str) -> str {
+    if text::byte_len(header_name) == 0 {
+        return "";
+    }
     let prefix = f"{header_name}:";
     let plen = text::byte_len(prefix);
-    let crlf = text::index_of(raw_request, "\r\n\r\n");
-    let lf = text::index_of(raw_request, "\n\n");
-    let sep = if crlf >= 0 && lf >= 0 {
-        if crlf < lf { crlf } else { lf }
-    } else if crlf >= 0 {
-        crlf
-    } else {
-        lf
-    };
+    let sep = text::index_of(raw_request, "\r\n\r\n");
     if sep < 0 {
         return "";
     }
     let head = text::slice(raw_request, 0, sep);
-    let count = text::field_count(head, "\n");
+    let lines = strings::split(head, "\n");
+    if !header_block_valid(&lines) {
+        return "";
+    }
+    let count = lines.len();
     var i: i32 = 1;
     while i < count {
-        let line = text::trim(text::field(head, "\n", i));
+        let line = text::trim(lines[i]);
         if starts_with_ignore_ascii_case(line, prefix) {
             return text::trim(text::slice(line, plen, text::byte_len(line)));
         }
@@ -180,18 +364,20 @@ export fn parse_header(raw_request: str, header_name: str) -> str {
     return "";
 }
 
-/// Extracts the body payload after the earliest `\r\n\r\n` or `\n\n` boundary from a raw HTTP/1.1 message.
+/// Extracts the body payload after a strict CRLF-delimited `\r\n\r\n` header block.
+/// Returns `""` if the header block is incomplete or contains bare LF/CR/NUL/CTL/obs-fold (consistent with `parse_header`).
 export fn parse_body(raw_request: str) -> str {
     let n = text::byte_len(raw_request);
     let crlf = text::index_of(raw_request, "\r\n\r\n");
-    let lf = text::index_of(raw_request, "\n\n");
-    if crlf >= 0 && (lf < 0 || crlf < lf) {
-        return text::slice(raw_request, crlf + 4, n);
+    if crlf < 0 {
+        return "";
     }
-    if lf >= 0 {
-        return text::slice(raw_request, lf + 2, n);
+    let head = text::slice(raw_request, 0, crlf);
+    let lines = strings::split(head, "\n");
+    if !header_block_valid(&lines) {
+        return "";
     }
-    return "";
+    return text::slice(raw_request, crlf + 4, n);
 }
 
 fn parse_dec_nonneg(s: str) -> i32 {
@@ -251,45 +437,97 @@ export enum HttpFrameError {
     InvalidChunk,
 }
 
+fn find_crlf_from(s: str, start: i32, total: i32) -> i32 {
+    var i: i32 = start;
+    while i + 1 < total {
+        if text::byte_at(s, i) == 13 && text::byte_at(s, i + 1) == 10 {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
 fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
     let total = text::byte_len(raw_body);
     var pos: i32 = 0;
-    var out = "";
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch = "";
     while pos < total {
-        let rest = text::slice(raw_body, pos, total);
-        let eol = text::index_of(rest, "\r\n");
-        if eol < 0 {
+        let crlf_pos = find_crlf_from(raw_body, pos, total);
+        if crlf_pos < 0 {
             return Err(HttpFrameError::InvalidChunk);
         }
-        let size_line_raw = text::slice(rest, 0, eol);
+        let size_line_raw = text::slice(raw_body, pos, crlf_pos);
+        // Reject CTL bytes (CR, LF, NUL, DEL, and CTL except HTAB) anywhere in chunk-size or chunk-ext (RFC 9112 §7.1.1).
+        if has_header_line_ctl(size_line_raw, text::byte_len(size_line_raw), true) {
+            return Err(HttpFrameError::Smuggling);
+        }
         let semi = text::index_of(size_line_raw, ";");
-        let size_tok = text::trim(if semi >= 0 { text::slice(size_line_raw, 0, semi) } else { size_line_raw });
+        // RFC 9112: strict hex chunk-size token without leading/trailing whitespace
+        let size_tok = if semi >= 0 { text::slice(size_line_raw, 0, semi) } else { size_line_raw };
         let chunk_sz = parse_hex_nonneg(size_tok);
         if chunk_sz < 0 {
             return Err(HttpFrameError::InvalidChunk);
         }
-        pos = pos + eol + 2;
+        pos = crlf_pos + 2;
         if chunk_sz == 0 {
             if pos + 2 > total {
                 return Err(HttpFrameError::TruncatedBody);
             }
             if text::byte_at(raw_body, pos) == 13 && text::byte_at(raw_body, pos + 1) == 10 {
-                return Ok(out);
+                if text::byte_len(batch) > 0 { chunks.push(batch); }
+                return Ok(strings::concat_chunks(&chunks));
             }
             let trailer = text::slice(raw_body, pos, total);
-            if text::index_of(trailer, "\r\n\r\n") < 0 {
+            let tsep = text::index_of(trailer, "\r\n\r\n");
+            if tsep < 0 {
                 return Err(HttpFrameError::TruncatedBody);
             }
-            return Ok(out);
+            // Validate trailer lines with strict CRLF, no bare CR/NUL/CTL, and no obs-fold.
+            let tblock = text::slice(trailer, 0, tsep);
+            let tlines = strings::split(tblock, "\n");
+            let tcount = tlines.len();
+            var ti: i32 = 0;
+            while ti < tcount {
+                let tl = tlines[ti];
+                let tllen = text::byte_len(tl);
+                var tcontent: i32 = tllen;
+                if ti < tcount - 1 {
+                    if tllen == 0 || text::byte_at(tl, tllen - 1) != 13 {
+                        return Err(HttpFrameError::Smuggling);
+                    }
+                    tcontent = tllen - 1;
+                }
+                if tcontent > 0 {
+                    let fc = text::byte_at(tl, 0);
+                    if fc == 32 || fc == 9 {
+                        return Err(HttpFrameError::Smuggling);
+                    }
+                }
+                if has_header_line_ctl(tl, tcontent, true) {
+                    return Err(HttpFrameError::Smuggling);
+                }
+                ti += 1;
+            }
+            if text::byte_len(batch) > 0 { chunks.push(batch); }
+            return Ok(strings::concat_chunks(&chunks));
         }
         if pos + chunk_sz + 2 > total {
             return Err(HttpFrameError::TruncatedBody);
         }
         let chunk_data = text::slice(raw_body, pos, pos + chunk_sz);
+        if text::byte_len(chunk_data) != chunk_sz {
+            return Err(HttpFrameError::InvalidChunk);
+        }
         if text::byte_at(raw_body, pos + chunk_sz) != 13 || text::byte_at(raw_body, pos + chunk_sz + 1) != 10 {
             return Err(HttpFrameError::InvalidChunk);
         }
-        out = f"{out}{chunk_data}";
+        batch = f"{batch}{chunk_data}";
+        if text::byte_len(batch) >= 256 {
+            chunks.push(batch);
+            batch = "";
+        }
         pos = pos + chunk_sz + 2;
     }
     return Err(HttpFrameError::TruncatedBody);
@@ -297,37 +535,26 @@ fn decode_chunked_str(raw_body: str) -> Result<str, HttpFrameError> {
 
 /// Parses and validates an HTTP/1.1 request body honoring `Content-Length` and
 /// `Transfer-Encoding: chunked`, while rejecting CL+TE, duplicate CL/TE,
-/// whitespace before header colon, and obs-fold request smuggling.
+/// whitespace before header colon, bare LF header terminators, and obs-fold smuggling.
+/// Per RFC 9112 §6.3, requests with neither `Content-Length` nor `Transfer-Encoding` have empty body `Ok("")`.
 export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
-    let crlf = text::index_of(raw_request, "\r\n\r\n");
-    let lf = text::index_of(raw_request, "\n\n");
-    let sep = if crlf >= 0 && lf >= 0 {
-        if crlf < lf { crlf } else { lf }
-    } else if crlf >= 0 {
-        crlf
-    } else {
-        lf
-    };
+    let sep = text::index_of(raw_request, "\r\n\r\n");
     if sep < 0 {
         return Err(HttpFrameError::Smuggling);
     }
     let head = text::slice(raw_request, 0, sep);
-    let count = text::field_count(head, "\n");
+    let lines = strings::split(head, "\n");
+    if !header_block_valid(&lines) {
+        return Err(HttpFrameError::Smuggling);
+    }
+    let count = lines.len();
     var cl_count: i32 = 0;
     var te_count: i32 = 0;
     var cl_val = "";
     var te_val = "";
     var i: i32 = 1;
     while i < count {
-        let raw_line = text::field(head, "\n", i);
-        let rlen = text::byte_len(raw_line);
-        if rlen > 0 {
-            let first_ch = text::byte_at(raw_line, 0);
-            if first_ch == 32 || first_ch == 9 {
-                return Err(HttpFrameError::Smuggling);
-            }
-        }
-        let line = text::trim(raw_line);
+        let line = text::trim(lines[i]);
         if text::byte_len(line) > 0 {
             let colon = text::index_of(line, ":");
             if colon <= 0 {
@@ -351,7 +578,7 @@ export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
     if cl_count > 1 || te_count > 1 || (cl_count > 0 && te_count > 0) {
         return Err(HttpFrameError::Smuggling);
     }
-    let raw_body = parse_body(raw_request);
+    let raw_body = text::slice(raw_request, sep + 4, text::byte_len(raw_request));
     if te_count == 1 {
         if !starts_with_ignore_ascii_case(te_val, "chunked") || text::byte_len(te_val) != 7 {
             return Err(HttpFrameError::UnsupportedEncoding);
@@ -366,18 +593,31 @@ export fn parse_body_framed(raw_request: str) -> Result<str, HttpFrameError> {
         if text::byte_len(raw_body) < expected {
             return Err(HttpFrameError::TruncatedBody);
         }
-        return Ok(text::slice(raw_body, 0, expected));
+        let body_slice = text::slice(raw_body, 0, expected);
+        if text::byte_len(body_slice) != expected {
+            return Err(HttpFrameError::InvalidContentLength);
+        }
+        return Ok(body_slice);
     }
-    return Ok(raw_body);
+    // RFC 9112 §6.3: without Content-Length or Transfer-Encoding, request message body length is 0.
+    return Ok("");
 }
 
 /// Formats a complete HTTP/1.1 response with `Content-Type`, `Content-Length`, and `Connection: close`.
-/// Returns `""` if `reason` or `content_type` contains CR/LF (prevents HTTP response splitting).
+/// Returns `""` if `status_code` is outside `100..599`, if a `1xx`/`204`/`304` response has a non-empty body
+/// (RFC 9110 §15), or if `reason`/`content_type` contains NUL, CR, LF, or CTL bytes.
 export fn format_response(status_code: i32, reason: str, content_type: str, body: str) -> str {
-    if text::contains(reason, "\r") || text::contains(reason, "\n") ||
-       text::contains(content_type, "\r") || text::contains(content_type, "\n") {
+    if status_code < 100 || status_code > 599 ||
+       has_ctl_or_ws(reason, false) || has_ctl_or_ws(content_type, false) {
         return "";
     }
     let clen = text::byte_len(body);
+    let bodyless = (status_code >= 100 && status_code <= 199) || status_code == 204 || status_code == 304;
+    if bodyless {
+        if clen > 0 {
+            return "";
+        }
+        return f"HTTP/1.1 {status_code} {reason}\r\nConnection: close\r\n\r\n";
+    }
     return f"HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {clen}\r\nConnection: close\r\n\r\n{body}";
 }

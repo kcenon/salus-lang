@@ -19,7 +19,7 @@ The current prototype's [`mir::Op`](../../compiler/prototype/mir.hpp) was cross-
 | `FloatIsFinite` | None | — | Finiteness predicate. Explicit special values, units, and width boundaries are checked by `test_f64_is_finite_preserves_width_unit_and_qualifier_boundaries`. Outside the registered set. |
 | `Boolean` | Indirect | — | Assertion failure on literal `false` in `unwind-assert`. Comparison results are produced by `Binary`. |
 | `String` | Indirect | — | `left`/`right` outputs in `argument-order` and string literals in `drop-normal` audits. Dynamic strings are separate. |
-| `Copy` | None | — | Copies in assignment, operand snapshots, and move paths are not checked separately. `mir.bind` is emitted only by `Bind`. |
+| `Copy` | None | — | Copies in assignment, operand snapshots, and move paths are not checked separately. `Copy` emits no `mir.bind` hit. |
 | `Bind` | Direct | `mir.bind` | Result binding in `argument-order`. Variants for owned values, borrowed slots, and rebinding are not distinguished. Slot initialization for closure captures is in a separate regression. |
 | `Unary` | Indirect | — | `!completed` and `timeout` output in `timeout-cancel`. Integer negation overflow is not in the registered cases. |
 | `Binary` | Direct | `mir.arithmetic`, `panic.integer-div-zero`, `panic.integer-overflow` | `f64` addition/multiplication, `i32` division by zero and addition overflow. Comparisons do not emit arithmetic hits. `ApplyAffine` and `Distance` also use the arithmetic ID, and the integer overflow ID is shared with `Unary`. `i32` `%` also emits the same div-zero and overflow IDs but is not in the registered cases; `test_remainder_truncates_toward_zero_and_panics_like_division_in_every_engine` checks it separately. |
@@ -38,6 +38,7 @@ The current prototype's [`mir::Op`](../../compiler/prototype/mir.hpp) was cross-
 | `RepeatArray` | None | — | Initialization and cloning paths for repeat arrays are outside the registered set. |
 | `IndexArray` | Direct | `panic.index` | Only the failing `i32` read in `out-of-bounds` is registered. Valid reads, negative/empty arrays, and the shared check ID in `TakeElement` are separate. |
 | `TakeElement` | None | — | Successful owned-element move is not registered. Shares its bounds-check ID with `IndexArray`. |
+| `ArraySet` | None | — | The registered `panic.index` and `mir.bind` hits come from an array read and a local binding. Writes to Copy and owned arrays use the same IDs and are exercised separately in [array assignment tests](../../tests/prototype/test_array_assign_and_float_range.py). |
 | `MakeStruct` | Indirect | — | Field values of `Guard` constructed in `drop-normal` appear in the destructor audit. Partial construction and enum layouts are separate. |
 | `Field` | Indirect | — | Destructors in `drop-normal` and `unwind-assert` read `self.label` for auditing. |
 | `TakeField` | None | — | Owned field moves and partial moves are outside the registered set. |

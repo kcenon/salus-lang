@@ -7,10 +7,12 @@ Live static-link tests run whenever built kcenon archives are present under
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -221,6 +223,8 @@ module kcenon_obs_live;
 import salus.audit;
 import salus.log as opslog;
 import salus.env;
+import salus.fs;
+import salus.strings;
 
 export fn main() -> i32 {
     let backend: str = audit::backend_name();
@@ -230,6 +234,9 @@ export fn main() -> i32 {
 
     let audit_path: str = env::arg(0);
     let log_path: str = env::arg(1);
+    let audit_symlink: str = env::arg(2);
+    let audit_hardlink: str = env::arg(3);
+    let audit_dot_alias: str = env::arg(4);
 
     let ah: i32 = audit::open(audit_path);
     if ah < 1 {
@@ -240,6 +247,11 @@ export fn main() -> i32 {
     if collide != -3 {
         return 12;
     }
+    // N9-L6: symlink, hardlink, and ./ path aliases must trigger CL-10 channel collision
+    if opslog::open(audit_symlink) != -3 { return 58; }
+    if opslog::open(audit_hardlink) != -3 { return 59; }
+    if opslog::open(audit_dot_alias) != -3 { return 60; }
+    if audit::open(audit_symlink) != -3 { return 61; }
 
     let lh: i32 = opslog::open(log_path);
     if lh < 1 {
@@ -259,9 +271,29 @@ export fn main() -> i32 {
     if opslog::write(lh, opslog::level_info(), "gw", "req PHI:Kim ssn=123-45-6789 rrn=900101-1234567 Bearer secret-jwt-xyz") != 0 {
         return 17;
     }
-    if opslog::redaction_count(lh) < 4 {
+    if opslog::redaction_count(lh) != 4 {
         return 18;
     }
+    // N9-L5: CL-04 redaction also applies to component field and accumulates redaction count
+    if opslog::write(lh, opslog::level_info(), "gw PHI:CompLeak 900101-1234567", "clean") != 0 {
+        return 62;
+    }
+    if opslog::redaction_count(lh) != 6 {
+        return 63;
+    }
+    // N8-L5(a,c,d) & N8-L11: empty fields, over-limit fields, hist overflow, and >=1024B paths rejected
+    if audit::append(ah, "", "ACT", "RES", 1700000003) != -1 { return 46; }
+    if audit::append(ah, "dr", "", "RES", 1700000003) != -1 { return 47; }
+    if audit::append(ah, "dr", "ACT", "", 1700000003) != -1 { return 48; }
+    let s257: str = strings::repeat("A", 257);
+    let s1025: str = strings::repeat("R", 1025);
+    if audit::append(ah, s257, "ACT", "RES", 1700000003) != -1 { return 49; }
+    if audit::append(ah, "dr", s257, "RES", 1700000003) != -1 { return 50; }
+    if audit::append(ah, "dr", "ACT", s1025, 1700000003) != -1 { return 51; }
+    if opslog::hist_observe_ms("ovf_lat", 9223372036855) != -1 { return 52; }
+    let p_body: str = strings::repeat("p", 1024);
+    let p1024: str = f"/{p_body}";
+    if audit::open(p1024) != -1 || opslog::open(p1024) != -1 || audit::verify_chain(p1024) != -1 { return 53; }
 
     if opslog::counter_inc("fhir_requests_total", 3) != 0 {
         return 19;
@@ -271,6 +303,25 @@ export fn main() -> i32 {
     }
     if opslog::counter_get("fhir_requests_total") != 5 {
         return 21;
+    }
+    if opslog::counter_inc("ovf_pos", 9223372036854775807) != 0 {
+        return 34;
+    }
+    if opslog::counter_inc("ovf_pos", 1) != -1 {
+        return 35;
+    }
+    let min64: i64 = -9223372036854775807 - 1;
+    if opslog::counter_inc("ovf_neg", min64) != 0 {
+        return 36;
+    }
+    if opslog::counter_inc("ovf_neg", -1) != -1 {
+        return 37;
+    }
+    if opslog::counter_get("") != 0 {
+        return 38;
+    }
+    if opslog::hist_count("") != 0 || opslog::hist_max_ms("") != 0 {
+        return 42;
     }
 
     if opslog::hist_observe_ms("dicom_store_ms", 12) != 0 {
@@ -308,6 +359,31 @@ export fn main() -> i32 {
     if audit::close(ah2) != 0 || opslog::close(lh2) != 0 {
         return 31;
     }
+    // N6-L2: non-canonical numeric tampering ("0", "+", "1 junk") must fail verify_chain on kcenon backend
+    let raw_audit: str = fs::read_text(audit_path, 65536);
+    let t_path: str = f"{audit_path}.tamper";
+    let _ = fs::write_text(t_path, f"0{raw_audit}");
+    if audit::verify_chain(t_path) == 0 { return 39; }
+    let _ = fs::write_text(t_path, f"+{raw_audit}");
+    if audit::verify_chain(t_path) == 0 { return 40; }
+    let _ = fs::write_text(t_path, f"1 junk{text::slice(raw_audit, 1, text::byte_len(raw_audit))}");
+    if audit::verify_chain(t_path) == 0 { return 41; }
+    // N7-L2: directory path must fail verify_chain; embedded NUL must fail both verify_chain and open
+    if audit::verify_chain(fs::dirname(audit_path)) == 0 { return 43; }
+    let n_path: str = f"{audit_path}.nul";
+    let _ = fs::write_text(n_path, f"{text::trim(raw_audit)}\\u{0000}junk\\n");
+    if audit::verify_chain(n_path) == 0 { return 44; }
+    if audit::open(n_path) > 0 { return 45; }
+    // N8-L11 / N7-L2: overlong (>=4096B) line & 257B actor on disk rejected by both verify_chain and open
+    let over_path: str = f"{audit_path}.over";
+    let over_body: str = strings::repeat("A", 4100);
+    let _ = fs::write_text(over_path, f"{over_body}\\n");
+    if audit::verify_chain(over_path) != -4 { return 54; }
+    if audit::open(over_path) != -4 { return 55; }
+    let big_act_path: str = f"{audit_path}.bigact";
+    let _ = fs::write_text(big_act_path, f"1|1000|{s257}|ACT|RES|0000000000000000|0000000000000000\\n");
+    if audit::verify_chain(big_act_path) != -4 { return 56; }
+    if audit::open(big_act_path) != -4 { return 57; }
     io::println("SALUS_TEST_OK");
     return 0;
 }
@@ -375,6 +451,10 @@ export fn main() -> i32 {
     if db::journal_mark_done(h, "evt-commit-1") != 0 {
         return 25;
     }
+    // N10-L6: missing key journal_mark_done must return SALUS_DB_ERR_NOT_FOUND (-5) matching standalone
+    if db::journal_mark_done(h, "evt-does-not-exist") != -5 {
+        return 35;
+    }
     if db::journal_state(h, "evt-commit-1") != db::journal_done() {
         return 26;
     }
@@ -434,6 +514,29 @@ export fn main() -> i32 {
     let bad_to: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "", "", 0);
     if bad_to != -1 {
         return 11;
+    }
+    // N8-M1 / N8-L7 / N8-L8: request splitting, timeout cap (>300000ms), and distinct NUL sentinel (-10)
+    if http::request("GET", "127.0.0.1", port, "/a HTTP/1.1\\r\\nX-Inj: 1", "", "", 5000) != -1 {
+        return 20;
+    }
+    if http::request("GET\\r\\nX", "127.0.0.1", port, "/fhir/Patient/1", "", "", 5000) != -1 {
+        return 21;
+    }
+    if http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "text/plain\\r\\nX: 1", "", 5000) != -1 {
+        return 22;
+    }
+    if http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "", "", 300001) != -1 {
+        return 23;
+    }
+    if http::request("GET", "127.0.0.1", port, "/a\\u{0000}b", "", "", 5000) != -10 {
+        return 24;
+    }
+    // N9-L7(a,b): map timeout to SALUS_NET_ERR_TIMEOUT (-2) and >=4 MiB response to SALUS_NET_ERR_HTTP_PARSE (-9)
+    if http::request("GET", "127.0.0.1", port, "/slow", "", "", 50) != -2 {
+        return 25;
+    }
+    if http::request("GET", "127.0.0.1", port, "/huge", "", "", 5000) != -9 {
+        return 26;
     }
 
     let rh: i32 = http::request("GET", "127.0.0.1", port, "/fhir/Patient/1", "application/fhir+json", "", 5000);
@@ -577,6 +680,15 @@ export fn main() -> i32 {
     if dicom::bridge_hl7_orm_to_mwl(custom_sep_caret_orm, aba_ds) == 0 {
         return 46;
     }
+    // N9-L4: non-ASCII payload under non-UTF-8 MSH-18 fails closed with SALUS_PACS_ERR_CHARSET (-4)
+    let latin1_utf8_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M13|P|2.5||||||8859/1\\rPID|1||P13||M\u00fcller^Hans\\rOBR|1||ACC-13|CT";
+    if dicom::bridge_hl7_orm_to_mwl(latin1_utf8_orm, aba_ds) != -4 {
+        return 48;
+    }
+    let euckr_utf8_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M14|P|2.5||||||EUC-KR\\rPID|1||P14||\ud64d\uae38\ub3d9^Hong\\rOBR|1||ACC-14|MR";
+    if dicom::bridge_hl7_orm_to_mwl(euckr_utf8_orm, aba_ds) != -4 {
+        return 49;
+    }
     if dicom::free_dataset(aba_ds) != 0 {
         return 36;
     }
@@ -616,7 +728,7 @@ export fn main() -> i32 {
         return 26;
     }
     if stop_rc != 0 {
-        return 27;
+        return 47;
     }
     // L-b generational ABA check for DIMSE SCP server registry
     let srv2: i32 = dicom::echo_scp_start("SALUS_SCP", 11183);
@@ -663,6 +775,52 @@ class KcenonLiveLinkTests(unittest.TestCase):
         rel_data = json.loads(rel.stdout)
         for name, info in rel_data["repositories"].items():
             self.assertEqual(info["effective_ref"], "main", f"{name} should switch to main on --release")
+
+    def test_soup_lockfile_integrity_and_release_resolution(self):
+        lock_path = ROOT / "runtime/adapters/kcenon.lock.json"
+        eco_path = ROOT / "runtime/adapters/kcenon_ecosystem.json"
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        eco = json.loads(eco_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(lock.get("schema"), "salus.kcenon.lock.v1")
+        self.assertEqual(lock.get("default_ref"), "develop")
+        self.assertEqual(lock.get("release_ref"), "main")
+        self.assertEqual(lock.get("default_ref"), eco.get("default_ref"))
+        self.assertEqual(lock.get("release_ref"), eco.get("release_ref"))
+
+        lock_repos = lock.get("repositories", {})
+        eco_repos = eco.get("repositories", {})
+        self.assertEqual(len(eco_repos), 9)
+        self.assertEqual(set(lock_repos.keys()), set(eco_repos.keys()))
+
+        hex40 = re.compile(r"[0-9a-f]{40}")
+        hex64 = re.compile(r"[0-9a-f]{64}")
+        url_re = re.compile(r"https://github\.com/kcenon/[A-Za-z0-9_.-]+\.git")
+
+        for name, eco_entry in eco_repos.items():
+            lock_entry = lock_repos[name]
+            self.assertEqual(lock_entry.get("repo"), eco_entry.get("repo"), f"{name} URL mismatch")
+            self.assertRegex(lock_entry.get("repo", ""), url_re, f"{name} invalid repo URL")
+            self.assertIn(lock_entry.get("ref"), {"develop", "main"}, f"{name} unexpected ref")
+            self.assertRegex(lock_entry.get("commit_sha", ""), hex40, f"{name} invalid commit_sha")
+            self.assertRegex(lock_entry.get("tree_sha", ""), hex40, f"{name} invalid tree_sha")
+            self.assertRegex(lock_entry.get("tree_sha256", ""), hex64, f"{name} invalid tree_sha256")
+
+        clean_env = os.environ.copy()
+        clean_env.pop("SALUS_KCENON_REF", None)
+        rel = subprocess.run(
+            [sys.executable, "-B", str(DEPS_TOOL), "--release"],
+            capture_output=True,
+            text=True,
+            env=clean_env,
+            check=True,
+        )
+        rel_data = json.loads(rel.stdout)
+        rel_repos = rel_data.get("repositories", {})
+        self.assertEqual(len(rel_repos), 9)
+        self.assertEqual(set(rel_repos.keys()), set(eco_repos.keys()))
+        for name, info in rel_repos.items():
+            self.assertEqual(info.get("effective_ref"), "main", f"{name} did not resolve to main on --release")
 
     def test_kcenon_thread_pool_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_pool.a"):
@@ -749,6 +907,12 @@ class KcenonLiveLinkTests(unittest.TestCase):
             exe = Path(tmp) / "kcenon_obs_bin"
             audit_file = Path(tmp) / "audit.log"
             ops_file = Path(tmp) / "ops.log"
+            audit_file.touch()
+            audit_symlink = Path(tmp) / "audit_symlink.log"
+            audit_hardlink = Path(tmp) / "audit_hardlink.log"
+            os.symlink(audit_file, audit_symlink)
+            os.link(audit_file, audit_hardlink)
+            audit_dot_alias = f"{tmp}/./audit.log"
             src.write_text(SALUS_KCENON_OBS_PROGRAM, encoding="utf-8")
 
             cmd = [str(BINARY), "build", "-o", str(exe)]
@@ -758,7 +922,10 @@ class KcenonLiveLinkTests(unittest.TestCase):
             built = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, f"salus build failed:\n{built.stdout}\n{built.stderr}")
 
-            run = subprocess.run([str(exe), str(audit_file), str(ops_file)], capture_output=True, text=True, timeout=15, env=_run_env())
+            run = subprocess.run(
+                [str(exe), str(audit_file), str(ops_file), str(audit_symlink), str(audit_hardlink), audit_dot_alias],
+                capture_output=True, text=True, timeout=15, env=_run_env(),
+            )
             self.assertEqual(run.returncode, 0, f"kcenon::logger+monitoring binary failed (rc={run.returncode}):\n{run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::observability assertions did not complete:\n{run.stdout}\n{run.stderr}")
 
@@ -770,6 +937,10 @@ class KcenonLiveLinkTests(unittest.TestCase):
             self.assertNotIn("123-45-6789", ops_text)
             self.assertNotIn("900101-1234567", ops_text)
             self.assertNotIn("secret-jwt-xyz", ops_text)
+            self.assertNotIn("CompLeak", ops_text)
+            if os.name == "posix":
+                self.assertEqual(audit_file.stat().st_mode & 0o777, 0o600, "kcenon audit log must be 0600")
+                self.assertEqual(ops_file.stat().st_mode & 0o777, 0o600, "kcenon ops log must be 0600")
 
     def test_kcenon_database_wal_and_journal_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_db.a"):
@@ -803,6 +974,8 @@ class KcenonLiveLinkTests(unittest.TestCase):
             run = subprocess.run([str(exe), str(db_file)], capture_output=True, text=True, timeout=15, env=_run_env())
             self.assertEqual(run.returncode, 0, f"kcenon::database binary failed (rc={run.returncode}):\n{run.stderr}")
             self.assertIn("SALUS_TEST_OK", run.stdout, f"kcenon::database assertions did not complete:\n{run.stdout}\n{run.stderr}")
+            if os.name == "posix":
+                self.assertEqual(db_file.stat().st_mode & 0o777, 0o600, "kcenon DB file must be 0600")
 
     def test_kcenon_network_http_live_static_link(self):
         if not live_link_enabled("libsalus_rt_kcenon_net.a"):
@@ -824,13 +997,21 @@ class KcenonLiveLinkTests(unittest.TestCase):
             protocol_version = "HTTP/1.1"
 
             def do_GET(self):
-                payload = b'{"resourceType":"Patient","id":"1"}'
+                if self.path == "/slow":
+                    time.sleep(0.35)
+                if self.path == "/huge":
+                    payload = b"A" * (4 * 1024 * 1024)
+                else:
+                    payload = b'{"resourceType":"Patient","id":"1"}'
                 self.send_response(200)
                 self.send_header("Content-Type", "application/fhir+json")
                 self.send_header("Content-Length", str(len(payload)))
                 self.send_header("Connection", "close")
                 self.end_headers()
-                self.wfile.write(payload)
+                try:
+                    self.wfile.write(payload)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
             def log_message(self, format, *args):
                 pass

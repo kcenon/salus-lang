@@ -1,0 +1,114 @@
+module salus.workflow;
+
+/// Deterministic delivery lifecycle states for clinical integration gateways.
+export enum DeliveryState {
+    Pending,
+    InFlight,
+    Delivered,
+    Uncertain,
+    Failed,
+    Quarantined,
+}
+
+export struct TransitionError {
+    export from_name: str;
+    export to_name: str;
+    export reason: str;
+}
+
+export fn state_code(s: DeliveryState) -> i32 {
+    match s {
+        DeliveryState::Pending => 0,
+        DeliveryState::InFlight => 1,
+        DeliveryState::Delivered => 2,
+        DeliveryState::Uncertain => 3,
+        DeliveryState::Failed => 4,
+        DeliveryState::Quarantined => 5,
+    }
+}
+
+export fn state_name_by_code(code: i32) -> str {
+    if code == 0 { return "Pending"; }
+    if code == 1 { return "InFlight"; }
+    if code == 2 { return "Delivered"; }
+    if code == 3 { return "Uncertain"; }
+    if code == 4 { return "Failed"; }
+    if code == 5 { return "Quarantined"; }
+    return "Unknown";
+}
+
+export fn state_from_code(code: i32) -> DeliveryState? {
+    if code == 0 { return Some(DeliveryState::Pending); }
+    if code == 1 { return Some(DeliveryState::InFlight); }
+    if code == 2 { return Some(DeliveryState::Delivered); }
+    if code == 3 { return Some(DeliveryState::Uncertain); }
+    if code == 4 { return Some(DeliveryState::Failed); }
+    if code == 5 { return Some(DeliveryState::Quarantined); }
+    return None;
+}
+
+export fn state_name(s: DeliveryState) -> str {
+    state_name_by_code(state_code(s))
+}
+
+export fn is_terminal(s: DeliveryState) -> bool {
+    let c = state_code(s);
+    c == 2 || c == 5
+}
+
+/// Validates and applies a gateway state transition according to the clinical delivery table.
+export fn transition(from: DeliveryState, to: DeliveryState) -> Result<DeliveryState, TransitionError> {
+    let fc = state_code(from);
+    let tc = state_code(to);
+    var allowed: bool = false;
+    if fc == 0 && (tc == 1 || tc == 5) { allowed = true; }
+    if fc == 1 && (tc == 2 || tc == 3 || tc == 4 || tc == 5) { allowed = true; }
+    if fc == 3 && (tc == 2 || tc == 4 || tc == 5) { allowed = true; }
+    if fc == 4 && (tc == 0 || tc == 5) { allowed = true; }
+    if !allowed {
+        return Err(TransitionError {
+            from_name: state_name_by_code(fc),
+            to_name: state_name_by_code(tc),
+            reason: "disallowed gateway delivery state transition",
+        });
+    }
+    match state_from_code(tc) {
+        Some(next) => return Ok(next),
+        None => return Err(TransitionError {
+            from_name: state_name_by_code(fc),
+            to_name: state_name_by_code(tc),
+            reason: "unknown target state",
+        }),
+    }
+}
+
+/// Bounded exponential retry backoff in milliseconds (overflow-safe).
+export fn retry_backoff_ms(attempt: i32, base_ms: i32, max_ms: i32) -> i32 {
+    if base_ms <= 0 || max_ms <= 0 {
+        return 0;
+    }
+    let capped_base: i32 = if base_ms > max_ms { max_ms } else { base_ms };
+    if attempt <= 0 {
+        return capped_base;
+    }
+    var delay: i32 = capped_base;
+    var step: i32 = 0;
+    let limit: i32 = if attempt > 30 { 30 } else { attempt };
+    while step < limit {
+        if delay >= max_ms / 2 {
+            return max_ms;
+        }
+        delay = delay * 2;
+        step += 1;
+    }
+    return delay;
+}
+
+/// Constructs a canonical, collision-free idempotency key using explicit byte-length prefixes
+/// so embedded delimiters in `source`, `event_type`, or `msg_control_id` can never collide.
+export fn idempotency_key(source: str, msg_control_id: str, event_type: str) -> str {
+    let slen = text::byte_len(source);
+    let elen = text::byte_len(event_type);
+    let clen = text::byte_len(msg_control_id);
+    f"{slen}:{source}|{elen}:{event_type}|{clen}:{msg_control_id}"
+}

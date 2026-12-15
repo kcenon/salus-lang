@@ -43,7 +43,16 @@ In total there are 63 numeric conversions, 182 dimension mismatches, and 2 proto
 
 ## Execution and Interpretation
 
-Run from the repository root with Python 3.9+, a C++20 compiler, and GNU Make. The first command runs only the oracle and prints `5/18`. The subsequent commands build the prototype and compare all cases.
+Use the following commands to check the stored expectations against the rational reference and cast rules without building Salus.
+
+```sh
+python3 -IB review/m1-units/rehearse.py --oracle-only
+python3 -IB review/m1-units/rehearse.py --oracle-only --pressure-pairs
+```
+
+The JSON result labels this scope `oracle-only`. It reports 398 corpus cases or 39 supplemental pressure pairs. An inconsistent expectation or unknown case returns 2. Use `--case` to select a case in the chosen set. The option is incompatible with `--engines` and `--salus`. Engine parity requires a separate run.
+
+Run from the repository root with Python 3.9+. The first command below runs only the oracle and prints `5/18`. The subsequent commands use a C++20 compiler and GNU Make to build the prototype and compare all cases.
 
 ```sh
 python3 -B review/m1-units/oracle.py 1 g/h mg/s

@@ -39,23 +39,26 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 처리계 C++의 clang++ 경고 검사(`lint`), CLI·CLI 계약·진단 카탈로그·예제·프런트엔드(골든 출력과 C++ 단위)·문서(안내서 예제와 설계 문서 예제의 실제 실행 포함)·M1(단위 오라클, HL7·FHIR·DICOM 말뭉치와 사전, HU 오라클, 시드 목록)·M2·G2 시험, 주장 대장 시험과 그 변이 하네스, 위해 통제의 수용 시나리오, G1 리허설 내보내기 경계, 시험 파일 등록 검사, 새니타이저를 적용한 Salus 컴파일러의 CLI·진단 카탈로그·프런트엔드 단위·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 테스트 탐색기의 실행기, 확장 모듈 단위 시험, 검증 스크립트 자체 시험을 실행한다. M1에서는 시제품의 단위 환산·정적 거부 398건을 MIR과 네이티브 경로에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. `tests/`·`review/` 아래의 `test_*.py`는 모두 이 단계 가운데 하나이거나 `tools/verify.py`의 `UNSTAGED_SUITES`에 사유와 함께 있어야 하며, `suite-registry` 단계가 이를 확인한다. 이 검사는 `tests/`와 `review/` 아래의 `test_*.py`만 본다. `.sh`·`.cpp`·`.sal` 시험과 `editors/vscode/test/`의 `.cjs` 시험은 대상이 아니다. `tests/dicom/test_dcmtk.sh`, 그리고 VS Code 확장의 `grammar`·`launch`·`navigation` 시험은 `--full`에 없고 `npm test`로만 돈다. 별도 가상 환경이 필요한 DICOM 피어 시험(`tests/dicom/`)과 `review/` 아래 검토 기록의 모델 시험 두 개가 그 목록에 있다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.ko.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.ko.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.ko.md#수신기-재시작과-재전송)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 처리계 C++의 clang++ 경고 검사(`lint`), CLI·CLI 계약·진단 카탈로그·예제·프런트엔드(골든 출력과 C++ 단위)·문서(안내서 예제와 설계 문서 예제의 실제 실행 포함)·M1(단위 오라클, HL7·FHIR·DICOM 말뭉치와 사전, HU 오라클, 시드 목록)·M2·G2 시험, 주장 대장 시험과 그 변이 하네스, 위해 통제의 수용 시나리오, G1 리허설 내보내기 경계, 시험 파일 등록 검사, 새니타이저를 적용한 Salus 컴파일러의 CLI·진단 카탈로그·프런트엔드 단위·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 테스트 탐색기의 실행기, 확장 모듈 단위 시험, 검증 스크립트 자체 시험을 실행한다. M1에서는 시제품의 단위 환산·정적 거부 398건을 MIR과 네이티브 경로에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. `tests/`·`review/` 아래의 `test_*.py`는 모두 이 단계 가운데 하나이거나 `tools/verify.py`의 `UNSTAGED_SUITES`에 사유와 함께 있어야 하며, `suite-registry` 단계가 이를 확인한다. 이 검사는 `tests/`와 `review/` 아래의 `test_*.py`만 본다. `.sh`·`.cpp`·`.sal` 시험과 `editors/vscode/test/`의 `.cjs` 시험은 대상이 아니다. `tests/dicom/test_dcmtk.sh`는 별도로 실행한다. 별도 가상 환경이 필요한 DICOM 피어 시험(`tests/dicom/`)과 `review/` 아래 검토 기록의 모델 시험 두 개가 그 목록에 있다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.ko.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.ko.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.ko.md#수신기-재시작과-재전송)
+
+`--full`은 VS Code 확장의 `*.test.cjs` 파일 8개를 각각 한 번씩 실행한다. 문법, 실행 설정, 탐색 시험도 포함한다. 처음 사용하거나 잠금 파일이 바뀌면 저장소 루트에서 아래 npm 명령으로 시험 의존성을 설치한다. 검증기는 편집기 단계를 선택했을 때 빌드 전에 설치 여부를 확인한다.
 
 ```sh
+npm --prefix editors/vscode ci --ignore-scripts
 python3 tools/verify.py --full
 python3 tools/verify.py --json > /tmp/salus-verify.json
 ```
 
 `--json`은 `--full`과 함께 쓸 수 있다. 종료 코드 0은 요청한 자동 검증 통과, 1은 기대값 불일치 또는 회귀 명령 실패, 2는 인수·도구·빌드·입력 등 실행기가 확인한 검증 환경 오류다.
 
-기계에 없는 도구 때문에 돌 수 없는 단계는 기본으로 오류(종료 코드 2)이고, 그 단계에서 `--full`이 멈춘다. 그 도구를 설치하지 않고 나머지 단계를 끝까지 돌려야 할 때(일상 확인, 품질 지표의 부분 기준선)는 `--allow-missing-tool 도구=사유`로 그 도구가 없다고 선언한다. 선언할 수 있는 도구와 그 도구가 필요한 단계는 다음과 같다(`tools/verify.py`의 `STAGE_TOOLS`).
+`--full`은 기본적으로 필요한 도구가 없으면 오류(종료 코드 2)로 멈춘다. 편집기 시험을 선택했으면 빌드 전에 Node.js와 설치된 시험 의존성을 확인한다. Node.js 부재를 선언하면 이 검사를 건너뛴다. Node.js가 설치된 환경에서는 누락된 npm 패키지를 설치해야 한다. 그 도구를 설치하지 않고 나머지 단계를 끝까지 돌려야 할 때(일상 확인, 품질 지표의 부분 기준선)는 `--allow-missing-tool 도구=사유`로 그 도구가 없다고 선언한다. 선언할 수 있는 도구와 그 도구가 필요한 단계는 다음과 같다(`tools/verify.py`의 `STAGE_TOOLS`).
 
 | 도구 | 필요한 단계 |
 |---|---|
 | `cargo` | `rust`, `comparison`, `pilot` |
 | `rustc` | `rust`, `m2-live`, `m2-salus`, `m2-network`, `m2-restart`, `comparison`, `pilot` |
 | `node` | `editor-lint`, `debug-adapter`, `test-explorer`, `editor-modules` |
-| `clang++`(`SALUS_CLANGXX`) | `lint`, `diagnostics`, `cli-contract`, `examples`, `guide-examples`, `compiler-examples`, `m1`, `g2-engines`, `g2-parity`, `claims`, `acceptance`, `sanitizer-diagnostics`, `sanitizer-engines`, `m2-salus`, `m2-restart` |
+| `clang++`(`SALUS_CLANGXX`) | 컴파일러 린트·헤더 검사, 네이티브 프로그램을 빌드하는 시험, 두 새니타이저 빌드와 그 산출물을 쓰는 단계. 정확한 목록은 `tools/verify.py`의 `CLANG_STAGES`·`REGRESSION_SUITES`와 `STAGE_TOOLS`의 복수 도구 항목에 있다. |
 
 ```sh
 python3 -IB tools/verify.py --full --json \
@@ -63,8 +66,9 @@ python3 -IB tools/verify.py --full --json \
   --allow-missing-tool "rustc=이 기계에 Rust 도구 체인이 없다" > /tmp/salus-verify.json
 ```
 
-- 선언한 도구가 필요한 단계는 실행하지 않고 상태 `unavailable`("빠짐")과 사유로 남는다. 통과로 세지 않으며, 실패도 아니어서 다음 단계로 간다. 빠진 단계의 산출물을 쓰는 단계는 "선행 단계 없음"으로 함께 빠진다(`STAGE_PREREQUISITES`). 지금 그런 연결은 `sanitizer-build`와 그 빌드를 인수로 받는 `sanitizer-*` 네 단계뿐이고, `sanitizer-build`에는 선언할 도구가 없어 실제 실행에서는 생기지 않는다. `rust` 뒤의 M2·`comparison`·`pilot` 단계는 `rust`의 산출물을 쓰지 않고 rustc·cargo로 직접 빌드하므로, 선행 단계가 아니라 자기 도구 때문에 빠진다.
-- 단계가 요구하는 도구가 둘 이상이면 모두 선언해야 빠진다. `rust`는 `cargo`와 `rustc`가 모두 필요해, 하나만 선언하면 선언하지 않은 도구를 알리는 오류로 멈춘다.
+- 도구 부재를 선언하면 해당 단계는 사유와 함께 `unavailable`(빠짐)로 기록하고 다음 단계로 넘어간다. 그 산출물이 필요한 단계에는 빠진 선행 단계를 기록한다. `native-runtime`은 `native-lifecycle-asan`과 `array-assign-and-float-range`가 쓸 새니타이저 런타임을 일반 컴파일러 옆에 만든다. `sanitizer-build`는 `sanitizer-*` 시험 네 단계에서 쓸 새니타이저 컴파일러와 런타임을 별도 디렉터리에 만든다. 호출자가 `SALUS_BIN`을 지정해도 검증기에 등록된 Python 회귀 시험과 자격 검증 키트는 검증 대상 빌드를 쓴다.
+- 한 단계에 필요한 도구 중 **없는 도구만 모두** 선언한다. 가령 `m2-network`에는 `rustc`와 `clang++`가 필요하다. `rustc`만 없으면 `rustc`만 선언한다. 누락된 도구를 선언하지 않으면 오류로 멈춘다.
+- 성공한 Python 시험의 건너뜀 수가 총 시험 수 이상이면 실제로 실행한 시험이 있는지 요약만으로 확인할 수 없다. 이 단계는 건수와 함께 `unavailable`로 기록한다. 건너뜀이 총 시험 수보다 적으면 통과 단계에 그 건수를 남긴다.
 - 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, 단계를 도는 `--full`·`--fast`·`--changed` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝난다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것이다.
 - 실행한 단계가 모두 통과하고 빠진 단계가 있으면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `incomplete`다. JSON 최상위의 `unavailable_stages`에 빠진 단계와 사유가, `declared_missing_tools`에 선언이 남고, 사람용 출력의 마지막 줄은 `부분 실행 · 빠진 단계 N개(…)`다.
 - 빠진 단계가 있는 실행은 일상 확인과 품질 지표의 부분 기준선에만 쓴다. 관문 판정과 단계 종료 점검표의 `--full` 통과는 빠진 단계가 없는 실행(`status`가 `passed`)이어야 한다. [결함과 변경의 처리](08-roadmap.ko.md#결함과-변경의-처리)
@@ -155,9 +159,12 @@ python3 -B tools/acceptance.py --list
 python3 -B tools/quality.py
 python3 -IB tools/verify.py --full --json > /tmp/verify.json
 python3 -B tools/quality.py --verify-json /tmp/verify.json --json /tmp/quality.json
+python3 -IB tools/quality.py --gate --verify-json /tmp/verify.json
 python3 -B tools/quality.py --compare review/quality/quality-<이전 커밋>.json
 python3 -B tools/quality.py --verify-json /tmp/verify.json --save-baseline
 ```
+
+`--gate`는 시험 파일 등록, 문서 자체의 오류, 안내서 예제와 실행한 수용 시나리오를 검사한다. 먼저 `make -C compiler/prototype`으로 최신 빌드를 준비한다. `--verify-json` 또는 `--run-verify`를 함께 쓰면 HEAD의 전체 회귀 결과도 모든 단계와 사례가 빠짐없이 통과해야 한다. 판정에 실패해도 요청한 보고서를 쓰고 종료 코드 1을 반환한다. 잘못된 입력이나 출력 경로는 종료 코드 2로 처리한다. 입력과 JSON·Markdown 출력에는 각각 다른 파일을 지정한다. [품질 게이트 범위](prereg/toolchain-quality.ko.md#품질-게이트)를 참고한다.
 
 표의 상태 칸은 출처 커밋이 HEAD면 "측정", 오래된 결과 파일이면 "낡음", 출처가 없으면 "측정 없음"이다. 이상 목록과 주장 대장의 표 형식이 어긋나면 일부만 세지 않고 종료 코드 2로 끝난다. `--run-verify`는 전체 회귀를 지금 돌려 그 결과를 쓰고(오래 걸린다), `--no-commands`는 문서 예제 검사·수용 시나리오·시험 파일 등록 검사도 돌리지 않는다. `--compare 이전.json`은 오르고 내린 값과 상태 변화를 보여 주며 판정은 하지 않는다. 커밋 전 변경이 있으면 결과의 `dirty`와 표 머리에 적는다. `--save-baseline`은 기준선을 `review/quality/quality-<커밋>.json`·`.md`로 저장하며, 작업 트리가 깨끗하고 HEAD의 verify 결과에 실패·오류가 없으며 그 단계 목록이 `tools/verify.py`의 단계 정의와 맞을 때만 받는다(환경 제한으로 실패한 실행은 기준선으로 세지 않는다). verify를 `--allow-missing-tool`로 돌려 빠진 단계가 있으면, 빠진 단계마다 사유가 있을 때 "부분 기준선"으로 받고 표 머리의 `부분 측정: 빠진 단계 N개(…)`와 JSON의 `partial`·`unavailable_stages`에 남긴다. 빠진 단계에서 오는 지표(실행기 대조, 새니타이저 등)는 측정 없음이다. `--compare`는 두 결과의 빠진 단계 집합이 다르면 그렇게 적는다. 기준선 1회차는 `8a85a6e`의 부분 기준선(`review/quality/quality-8a85a6e.md`)이다. `tools/verify.py`의 단계가 아니다.
 
@@ -1080,7 +1087,7 @@ compiler/prototype/build/salus test --engines=both examples/batch_latency.sal
 
 각 실행에서 `total 600 ms, slow 2`가 출력된다. VS Code에서 `var slow`를 `let slow`로 바꾸면 `slow += 1`에 불변 바인딩 오류 `E_TYPE`이 표시된다. 선언을 복구한 뒤 `total += elapsed`를 `total += 1[kg]`로 바꾸면 시간과 질량을 더하는 줄에 `E_UNIT`이 표시된다. `slow += 1`에 중단점을 걸고 **F5**로 실행하면 두 번째로 멈췄을 때 지역 변수 `slow`의 값은 `1`이다.
 
-시제품은 초기값이 있는 지역 이름에 `=`, `+=`, `-=`, `*=`, `/=`를 지원한다. 산술 복합 대입은 왼쪽 값을 먼저 읽고 오른쪽을 한 번 계산한 뒤 결과를 저장한다. 일반 대입은 오른쪽 계산을 마친 뒤 이전 값을 해제한다. 소유한 구조체를 이미 이동했어도 이름 전체에 새 값을 대입하면 다시 사용할 수 있다. `var Entry::Row(item) = entry else { return; };`처럼 패턴으로 선언하면 성공했을 때 꺼낸 이름도 갱신할 수 있다. 대입식의 결과 타입은 `void`다. 필드와 배열 원소의 직접 대입은 후속 단계다.
+시제품은 초기값이 있는 지역 이름에 `=`, `+=`, `-=`, `*=`, `/=`를 지원한다. 산술 복합 대입은 왼쪽 값을 먼저 읽고 오른쪽을 한 번 계산한 뒤 결과를 저장한다. 일반 대입은 오른쪽 계산을 마친 뒤 이전 값을 해제한다. 소유한 구조체를 이미 이동했어도 이름 전체에 새 값을 대입하면 다시 사용할 수 있다. `var Entry::Row(item) = entry else { return; };`처럼 패턴으로 선언하면 성공했을 때 꺼낸 이름도 갱신할 수 있다. 대입식의 결과 타입은 `void`다. 변경 가능한 구조체 필드와 고정 배열 원소에 직접 대입할 수 있다. 첨자는 한 번만 계산하며, 대입 중에 같은 위치를 가변 대여하면 거부한다.
 
 ### for로 고정 길이 배열 순회하기
 

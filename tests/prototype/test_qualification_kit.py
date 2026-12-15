@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import pathlib
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -20,17 +25,47 @@ class QualificationKitTests(unittest.TestCase):
         text = manual.read_text(encoding="utf-8")
         for needle in (
             "IEC 62304 Class A and Class B",
-            "Out of Scope (v1)",
+            "pre-qualification prototype toolchain",
+            "no claim of regulatory compliance",
             "Trusted Computing Base",
             "not measured",
             "tools/qualification_kit.py",
             "SECURITY.md",
         ):
             self.assertIn(needle, text)
+        self.assertRegex(text, r"Out of Scope[^\n]*IEC 62304 Class C[^\n]*hard real-time")
 
     def test_qualification_kit_executes_on_sample_class_b_product(self) -> None:
-        report = qualification_kit.run_qualification_kit()
-        self.assertEqual(report["status"], "pass", report)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = pathlib.Path(tmp) / "output"
+            report = qualification_kit.run_qualification_kit(output_dir=output)
+            self.assertEqual(report["status"], "pass", report)
+            self.assertEqual(json.loads((output / "report.json").read_bytes()), report)
+            artifact = output / "sample_infusion_guard.bin"
+            digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            self.assertEqual(report["binary_sha256"], digest)
+            self.assertEqual(json.loads((output / "cli/manifest.json").read_bytes())["binary_digest"], digest)
+            provenance = json.loads((output / "evidence/provenance.json").read_bytes())
+            self.assertEqual(provenance["binary_digest"], digest)
+            self.assertEqual(provenance["kit_repository_head"], report["kit_repository_head"])
+            compiler = qualification_kit.DEFAULT_COMPILER.resolve()
+            verified = subprocess.run([str(compiler), "verify-binary", "--provenance",
+                                       str(output / "evidence/provenance.json"), str(artifact)],
+                                      capture_output=True, text=True, timeout=15)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            self.assertEqual(json.loads(verified.stdout)["binary_digest"], digest)
+            self.assertEqual(provenance["compiler_sha256"], hashlib.sha256(compiler.read_bytes()).hexdigest())
+            self.assertEqual(provenance["runtime_sha256"],
+                             hashlib.sha256((compiler.parent / "libsalus_rt.a").read_bytes()).hexdigest())
+            rows = json.loads((output / "evidence/traceability.json").read_bytes())
+            self.assertEqual({r["id"] for r in rows}, {"REQ-INF-01", "RC-DOSE-LIMIT"})
+            for row in rows:
+                self.assertTrue(row["complete"])
+                self.assertEqual((row["mir_decision_covered"], row["mir_decision_total"]), (1, 1))
+            self.assertFalse((output / "rejected").exists())
+            self.assertEqual(qualification_kit.run_qualification_kit(output_dir=output)["status"], "fail")
+            self.assertEqual(json.loads((output / "report.json").read_bytes()), report)
+        self.assertEqual(report["scope"], "synthetic sample")
         self.assertEqual(report["profile_errors"], [])
         self.assertEqual(report["unsafe_violations"], [])
         self.assertEqual(report["traceability_rows"], 2)
@@ -40,6 +75,28 @@ class QualificationKitTests(unittest.TestCase):
         self.assertIn("traceability.json", report["evidence_files"])
         self.assertIn("unsafe-audit.json", report["evidence_files"])
         self.assertIn("usability/handoff.json", report["evidence_files"])
+
+    def test_missing_compiler_returns_failure_without_package(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            command = [sys.executable, "-IB", str(ROOT / "tools/qualification_kit.py"),
+                       "--compiler", str(root / "absent"), "--output", str(root / "out")]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "fail")
+            self.assertFalse((root / "out").exists())
+
+    def test_malformed_sample_or_unobserved_branch_cannot_pass(self) -> None:
+        sample = qualification_kit.SAMPLE_CLASS_B_SOURCE
+        for changed, reason in (
+            (sample.replace(', hazard = "H-SAMPLE-01"', ''), "E_SYNTAX"),
+            (sample.replace("assert(!check_rate(0));", ""), "missing MIR branch outcome"),
+            (sample.replace("assert(check_rate(1));", "assert(!check_rate(1));"), "test"),
+        ):
+            with self.subTest(reason=reason), mock.patch.object(qualification_kit, "SAMPLE_CLASS_B_SOURCE", changed):
+                report = qualification_kit.run_qualification_kit()
+                self.assertEqual(report["status"], "fail", report)
+                self.assertIn(reason, report["error"])
 
 
 if __name__ == "__main__":

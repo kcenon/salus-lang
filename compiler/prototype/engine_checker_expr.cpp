@@ -475,6 +475,9 @@ PatternInfo Checker::resolve_variant_pattern(const Pattern& p, const StructInfo&
     const bool option_pattern = is_option(owner_type) &&
         (bare_option_variant(p.path) || p.path == "Option::Some" || p.path == "Option::None");
     const auto* written = builtin_pattern || option_pattern ? &owner : enum_owner(p.path, p.pos);
+    if (written && written != &owner && owner.type_argument && written->decl == owner.decl && !written->type_argument) {
+        written = &owner;
+    }
     if (written != &owner) {
         // 경로를 이 파일에서 열거형으로 해석하지 못했고 고칠 import·한정이 있으면 식의 변형 경로와 같은 이름
         // 진단이다. 기대한 타입은 이 파일에서 보이지 않는 모듈일 수 있으므로 메시지에 넣지 않는다.
@@ -614,6 +617,9 @@ Checker::Scope Checker::check_alternatives(const std::vector<Pattern>& patterns,
         const Type& t = domain.type;
         const bool none_variant = p.contextual_none && is_option(t);
         if (p.kind == Pattern::Kind::Binding && !none_variant) {
+            // 일반 패턴 바인딩은 값을 소유한다. 빌린 Vec 원소의 패턴은 아래에서 따로 처리한다.
+            if (t.shared_structure && !borrowed_subject)
+                fail(p.pos, "E_BORROW", "bind a returned reference with a plain `let` instead of a pattern");
             names.locals.emplace(p.path, BindingType(domain.type, false, p.pos));
             analysis_.patterns[&p] = {nullptr, {{p.path, {}, domain.type}}, {}};
         } else if (p.kind == Pattern::Kind::Tuple) {
@@ -961,6 +967,13 @@ const StructInfo* Checker::enum_owner(const std::string& path, Position pos) con
     const auto sep = path.find("::");
     if (sep == std::string::npos) return nullptr;
     const auto last = path.rfind("::");
+    if (last != sep) {
+        const std::string type_part = path.substr(0, last);
+        if (type_part.find('<') != std::string::npos && type_part.ends_with('>')) {
+            const StructInfo* info = nominal(type_part, pos, TypeLookup::Ordinary);
+            return info && info->decl->variants ? info : nullptr;
+        }
+    }
     if (sep == last) {
         const std::string name = path.substr(0, sep);
         if (local_types_ && local_types_->find(name)) return nullptr;
@@ -1162,7 +1175,7 @@ Type Checker::check_construct(const Expr& e, const Scope& scope) {
             ? check_name(base, scope, true) : check_expected(base, scope, info.type);
         base_type.shared_structure = base_type.exclusive_structure = false;
         require_signature_type(info.type, base_type, base.pos, "struct update base");
-        if (shared) {
+        if (analysis_.exprs.at(&place_root(base)).type.shared_structure) {
             for (const auto index : info.inherited_fields) {
                 const Kind kind = leaf_type(structure.fields.at(index)).kind;
                 if (kind == Kind::Atomic || kind == Kind::Channel)
@@ -1296,7 +1309,9 @@ Type Checker::check_field(const Expr& e, const Scope& scope) {
         require_visible(info.type, e.pos, what);
     }
     const Kind leaf = leaf_type(info.type).kind;
-    if (shared && (leaf == Kind::Atomic || leaf == Kind::Channel))
+    // 이름으로 빌린 값과 호출 결과로 빌린 값 모두 중첩 필드의 뿌리 타입을 본다.
+    if ((leaf == Kind::Atomic || leaf == Kind::Channel) &&
+        analysis_.exprs.at(&place_root(target)).type.shared_structure)
         fail(e.pos, "E_BORROW", "a shared structure parameter cannot expose a mutable shared handle");
     return record(e, std::move(info));
 }
@@ -1440,12 +1455,12 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
     const Expr& target = e.args.front();
     const bool field = target.kind == Expr::Kind::Field;
     const bool indexed = target.kind == Expr::Kind::Index;
-    const Expr& root = field_root(indexed ? target.args.front() : target);
+    const Expr& root = indexed ? place_root(target.args.front()) : field_root(target);
     if (root.kind == Expr::Kind::Name) capture_contextual_none(root, scope);
     const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
     if (!binding && root.kind == Expr::Kind::Name && named_constant(root))
         fail(root.pos, "E_TYPE", "cannot assign to constant `" + root.text + "`");
-    if (shared_structure_place(target, scope) && !(field && binding && binding->exclusive_structure))
+    if (shared_structure_place(target, scope) && !((field || indexed) && binding && binding->exclusive_structure))
         fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
     // 가변 참조를 통한 대입은 아직 범위 밖이다. `*`는 대여한 패턴의 스칼라를 읽기만 한다.
     if (target.kind == Expr::Kind::Unary && target.text == "*")
@@ -1455,18 +1470,23 @@ Type Checker::check_assign(const Expr& e, const Scope& scope) {
         fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
     if (!field && !indexed && binding && binding->closure_capture)
         fail(target.pos, "E_TYPE", "reassignment of a captured binding is not supported");
-    if (field && !(binding && (binding->exclusive_structure ||
-                             (binding->closure_capture && binding->is_mutable))))
-        fail(target.pos, "E_TYPE", "field assignment requires a field of the &mut self receiver");
+    if (field && !(binding && (binding->exclusive_structure || binding->is_mutable)))
+        fail(target.pos, "E_TYPE", "field assignment requires a mutable `var` binding or `&mut` receiver");
     if (indexed) {
         const Expr& seq_expr = target.args.front();
-        const Type seq_type = check_expr(seq_expr, scope);
-        if (!(seq_type.kind == Kind::Struct && seq_type.structure && seq_type.structure->vector_element))
-            fail(target.pos, "E_TYPE", "indexed assignment requires a mutable Vec<T>");
+        const Type seq_type = seq_expr.kind == Expr::Kind::Name && shared_structure_place(seq_expr, scope)
+            ? check_name(seq_expr, scope, true) : check_expr(seq_expr, scope);
+        const bool is_vec = seq_type.kind == Kind::Struct && seq_type.structure && seq_type.structure->vector_element;
+        const bool is_array = seq_type.kind == Kind::Array;
+        if (!is_vec && !is_array)
+            fail(target.pos, "E_TYPE", "indexed assignment requires a mutable array `[T; N]` or `Vec<T>`");
         if (!binding || (!binding->is_mutable && !binding->exclusive_structure))
-            fail(target.pos, "E_TYPE", "cannot assign to element of immutable Vec; declare it with `var`");
+            fail(target.pos, "E_TYPE",
+                 is_array ? "cannot assign to element of immutable array; declare it with `var`"
+                          : "cannot assign to element of immutable Vec; declare it with `var`");
         if (in_contract_ && predicate_outer_->find(root.text) == binding)
             fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
+        uses_owned_ = true;
     }
     const Type expected = !field && !indexed && e.text == "=" ? check_name(target, scope, false, nullptr, false) :
                                                                 check_expr(target, scope);
@@ -1797,6 +1817,8 @@ Type Checker::check_array(const Expr& e, const Scope& scope, const Type* expect)
         const Expr& arg = e.args[i];
         const Type* peer = element.kind == Kind::Never ? nullptr : &element;
         const Type t = check_element(arg, scope, peer);
+        if (t.shared_structure)
+            fail(arg.pos, "E_BORROW", "an array cannot store a structure reference");
         if (t.kind == Kind::Never) {
             exits = true;
             continue;
@@ -1865,8 +1887,8 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
     // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
     const Type target = scoped_type(e.text, e.pos);
     const Expr& operand = e.args.front();
-    const auto special = target.kind == Kind::Number && target.quantity
-        ? explicit_f64_nonfinite(operand) : std::nullopt;
+    std::optional<double> special;
+    if (target.kind == Kind::Number && target.quantity) special = explicit_f64_nonfinite(operand);
     if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
         !is_i32_quantity(target) && !is_i64_quantity(target) && target.kind != Kind::Float32 &&
         e.text != "f64" && !special)

@@ -1,0 +1,246 @@
+"""Track S3 tests: salus.hl7, salus.fhir, salus.workflow (3 engines), and RAII salus.dicom (native)."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
+SHIM_C = ROOT / "stdlib/salus/pacs_bridge_shim.c"
+ABI_DIR = ROOT / "runtime/abi"
+ENGINES = ("ast", "mir", "native")
+
+
+def find_cc() -> str | None:
+    for name in (os.environ.get("CC"), "clang", "cc", "gcc"):
+        if name and shutil.which(name):
+            return shutil.which(name)
+    return None
+
+
+class StdlibMedicalModulesTests(unittest.TestCase):
+    def assert_three_engines(self, src_text: str, expected_out: str) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "app.sal"
+            src.write_text(src_text, encoding="utf-8")
+            for engine in ENGINES:
+                with self.subTest(engine=engine):
+                    res = subprocess.run(
+                        [str(SALUS), "run", "--engine", engine, str(src)],
+                        cwd=td,
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                    )
+                    self.assertEqual(res.returncode, 0, f"{engine}: {res.stderr}")
+                    self.assertEqual(res.stdout, expected_out)
+
+    def test_salus_hl7_three_engines(self) -> None:
+        src = (
+            "module demo.test_hl7;\n"
+            "import salus.hl7;\n"
+            "fn main() {\n"
+            "    let raw = \"MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261214||ADT^A01|CTRL-9001|P|2.5.1\\rPID|1||PAT-0042^^^HOSP||KIM^MINJUN||19900101|M\\r\";\n"
+            "    let parsed = hl7::parse(raw);\n"
+            "    match parsed {\n"
+            "        Ok(msg) => {\n"
+            "            io::println(msg.segment_count());\n"
+            "            io::println(msg.field(\"MSH\", 1).unwrap_or(\"\"));\n"
+            "            io::println(msg.field(\"MSH\", 2).unwrap_or(\"\"));\n"
+            "            io::println(msg.message_type());\n"
+            "            io::println(msg.control_id());\n"
+            "            io::println(msg.version());\n"
+            "            io::println(msg.patient_id().unwrap_or(\"\"));\n"
+            "            io::println(msg.component(\"PID\", 5, 1).unwrap_or(\"\"));\n"
+            "            let ack = hl7::build_ack(&msg, \"AA\", \"ACCEPTED\", \"RIS\", \"PACS\");\n"
+            "            match ack {\n"
+            "                Ok(a) => {\n"
+            "                    let ack_msg = hl7::parse(a);\n"
+            "                    match ack_msg {\n"
+            "                        Ok(am) => {\n"
+            "                            io::println(am.field(\"MSA\", 1).unwrap_or(\"\"));\n"
+            "                            io::println(am.field(\"MSA\", 2).unwrap_or(\"\"));\n"
+            "                        },\n"
+            "                        Err(e) => io::println(e.code),\n"
+            "                    }\n"
+            "                },\n"
+            "                Err(e) => io::println(e.code),\n"
+            "            }\n"
+            "            let bad_ack = hl7::build_ack(&msg, \"ZZ\", \"BAD\", \"RIS\", \"PACS\");\n"
+            "            io::println(bad_ack.is_err());\n"
+            "            // Injection prevention (SL-1): delimiters in sending_app or CR in text_msg rejected\n"
+            "            let inj_app = hl7::build_ack(&msg, \"AA\", \"ok\", \"RIS|EVIL\", \"PACS\");\n"
+            "            io::println(inj_app.is_err());\n"
+            "            let inj_cr = hl7::build_ack(&msg, \"AA\", \"ok\\rEVN|A01\", \"RIS\", \"PACS\");\n"
+            "            io::println(inj_cr.is_err());\n"
+            "            let esc_ok = hl7::build_ack(&msg, \"AA\", \"a|b^c\", \"RIS\", \"PACS\");\n"
+            "            io::println(esc_ok.is_ok());\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    // MSH-2 repetition & subcomponent extraction (SL-14)\n"
+            "    let rep_raw = \"MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261214||ORU^R01|CTRL-2|P|2.5.1\\rPID|1||ID1~ID2||KIM^MIN&JR\\r\";\n"
+            "    match hl7::parse(rep_raw) {\n"
+            "        Ok(rm) => {\n"
+            "            let reps = rm.repetitions(\"PID\", 3);\n"
+            "            io::println(reps.len());\n"
+            "            io::println(rm.subcomponent(\"PID\", 5, 2, 2).unwrap_or(\"\"));\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    let bad = hl7::parse(\"PID|1||PAT-1\");\n"
+            "    io::println(bad.is_err());\n"
+            "}\n"
+        )
+        expected = "2\n|\n^~\\&\nADT^A01\nCTRL-9001\n2.5.1\nPAT-0042\nKIM\nAA\nCTRL-9001\ntrue\ntrue\ntrue\ntrue\n2\nJR\ntrue\n"
+        self.assert_three_engines(src, expected)
+
+    def test_salus_fhir_three_engines(self) -> None:
+        src = (
+            "module demo.test_fhir;\n"
+            "import salus.fhir;\n"
+            "fn main() {\n"
+            "    let p = fhir::FhirPatient {\n"
+            "        id: \"pat-101\",\n"
+            "        family: \"Kim\",\n"
+            "        given: \"Jisoo\",\n"
+            "        birth_date: \"1992-05-10\",\n"
+            "        gender: \"female\",\n"
+            "    };\n"
+            "    let p_json = fhir::build_patient_json(&p).unwrap_or(\"\");\n"
+            "    let parsed = fhir::parse_patient(p_json);\n"
+            "    match parsed {\n"
+            "        Ok(pp) => {\n"
+            "            io::println(pp.id);\n"
+            "            io::println(pp.family);\n"
+            "            io::println(pp.given);\n"
+            "            io::println(pp.gender);\n"
+            "        },\n"
+            "        Err(e) => io::println(e.code),\n"
+            "    }\n"
+            "    let obs = fhir::FhirObservation {\n"
+            "        id: \"obs-55\",\n"
+            "        status: \"final\",\n"
+            "        loinc_code: \"8867-4\",\n"
+            "        display: \"Heart rate\",\n"
+            "        value_num: 72.0,\n"
+            "        unit: \"/min\",\n"
+            "        subject_ref: \"Patient/pat-101\",\n"
+            "    };\n"
+            "    let o_json = fhir::build_observation_json(&obs).unwrap_or(\"\");\n"
+            "    io::println(fhir::parse_observation_status(o_json).unwrap_or(\"bad\"));\n"
+            "    var entries: Vec<str> = Vec::<str>::new();\n"
+            "    entries.push(p_json);\n"
+            "    entries.push(o_json);\n"
+            "    let bundle = fhir::build_bundle_json(\"collection\", &entries).unwrap_or(\"\");\n"
+            "    io::println(fhir::parse_resource_type(bundle).unwrap_or(\"bad\"));\n"
+            "    let bad_p = fhir::FhirPatient {\n"
+            "        id: \"pat-102\",\n"
+            "        family: \"Lee\",\n"
+            "        given: \"Min\",\n"
+            "        birth_date: \"1980-01-01\",\n"
+            "        gender: \"invalid\",\n"
+            "    };\n"
+            "    io::println(fhir::build_patient_json(&bad_p).is_err());\n"
+            "    var bad_entries: Vec<str> = Vec::<str>::new();\n"
+            "    bad_entries.push(\"not json\");\n"
+            "    io::println(fhir::build_bundle_json(\"collection\", &bad_entries).is_err());\n"
+            "}\n"
+        )
+        expected = "pat-101\nKim\nJisoo\nfemale\nfinal\nBundle\ntrue\ntrue\n"
+        self.assert_three_engines(src, expected)
+
+    def test_salus_workflow_three_engines(self) -> None:
+        src = (
+            "module demo.test_workflow;\n"
+            "import salus.workflow;\n"
+            "fn main() {\n"
+            "    let s0 = workflow::DeliveryState::Pending;\n"
+            "    let s1 = workflow::transition(s0, workflow::DeliveryState::InFlight);\n"
+            "    io::println(s1.is_ok());\n"
+            "    let bad_jump = workflow::transition(workflow::DeliveryState::Pending, workflow::DeliveryState::Delivered);\n"
+            "    io::println(bad_jump.is_err());\n"
+            "    let s2 = workflow::transition(workflow::DeliveryState::InFlight, workflow::DeliveryState::Uncertain);\n"
+            "    io::println(s2.is_ok());\n"
+            "    let s3 = workflow::transition(workflow::DeliveryState::Uncertain, workflow::DeliveryState::Delivered);\n"
+            "    io::println(s3.is_ok());\n"
+            "    io::println(workflow::is_terminal(workflow::DeliveryState::Delivered));\n"
+            "    io::println(workflow::is_terminal(workflow::DeliveryState::Uncertain));\n"
+            "    let after_term = workflow::transition(workflow::DeliveryState::Delivered, workflow::DeliveryState::Pending);\n"
+            "    io::println(after_term.is_err());\n"
+            "    io::println(workflow::retry_backoff_ms(0, 100, 1000));\n"
+            "    io::println(workflow::retry_backoff_ms(1, 100, 1000));\n"
+            "    io::println(workflow::retry_backoff_ms(4, 100, 1000));\n"
+            "    io::println(workflow::idempotency_key(\"HIS\", \"M-99\", \"ADT_A01\"));\n"
+            "    let k1 = workflow::idempotency_key(\"sys:a\", \"c\", \"b\");\n"
+            "    let k2 = workflow::idempotency_key(\"sys\", \"c\", \"a:b\");\n"
+            "    io::println(k1 != k2);\n"
+            "}\n"
+        )
+        expected = "true\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\n100\n200\n1000\n3:HIS|7:ADT_A01|4:M-99\ntrue\n"
+        self.assert_three_engines(src, expected)
+
+    def test_salus_dicom_raii_native(self) -> None:
+        cc = find_cc()
+        if not cc:
+            self.skipTest("no C compiler available")
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            shim_obj = td_path / "pacs_bridge_shim.o"
+            compile_shim = subprocess.run(
+                [cc, "-std=c99", "-O2", f"-I{ABI_DIR}", "-c", str(SHIM_C), "-o", str(shim_obj)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(compile_shim.returncode, 0, compile_shim.stderr)
+
+            dcm_path = td_path / "raii_out.dcm"
+            src = td_path / "dicom_raii.sal"
+            src.write_text(
+                "module demo.dicom_raii;\n"
+                "import salus.dicom;\n"
+                "import salus.env;\n"
+                "export fn main() -> i32 {\n"
+                "    let out_path = env::arg(0);\n"
+                "    match dicom::open_new() {\n"
+                "        Ok(ds) => {\n"
+                "            var d = ds;\n"
+                "            if d.set(dicom::tag_patient_id(), \"LO\", \"SYN-PAT-99\").is_err() { return 10; }\n"
+                "            if d.set(dicom::tag_modality(), \"CS\", \"CT\").is_err() { return 11; }\n"
+                "            if d.get(dicom::tag_patient_id()).unwrap_or(\"\") != \"SYN-PAT-99\" { return 12; }\n"
+                "            if d.write(out_path).is_err() { return 13; }\n"
+                "        },\n"
+                "        Err(_) => return 14,\n"
+                "    }\n"
+                "    match dicom::open_part10(out_path) {\n"
+                "        Ok(ds2) => {\n"
+                "            var d2 = ds2;\n"
+                "            if d2.get(dicom::tag_modality()).unwrap_or(\"\") != \"CT\" { return 15; }\n"
+                "            if d2.deidentify().is_err() { return 16; }\n"
+                "            if d2.get(dicom::tag_patient_id()).unwrap_or(\"\") == \"SYN-PAT-99\" { return 17; }\n"
+                "        },\n"
+                "        Err(_) => return 18,\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            exe = td_path / "dicom_raii"
+            build = subprocess.run(
+                [str(SALUS), "build", "--link-arg", str(shim_obj), "-o", str(exe), str(src)],
+                cwd=td_path,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(build.returncode, 0, build.stderr)
+            run = subprocess.run([str(exe), str(dcm_path)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, f"exit={run.returncode} stderr={run.stderr}")
+
+
+if __name__ == "__main__":
+    unittest.main()

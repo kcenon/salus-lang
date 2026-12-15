@@ -160,6 +160,7 @@ private:
         LoopBreaks* loop;
         int depth;
         bool contract;
+        bool phi_map;
         bool owns;
         bool closure;
         bool cell;
@@ -171,7 +172,8 @@ private:
               type_binding(std::exchange(c.type_binding_, c.body_type_binding(fn, is_closure || local_default))),
               captures(std::exchange(c.closure_captures_, nullptr)),
               loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
-              contract(std::exchange(c.in_contract_, false)), owns(std::exchange(c.uses_owned_, false)),
+              contract(std::exchange(c.in_contract_, false)), phi_map(std::exchange(c.in_phi_map_, false)),
+              owns(std::exchange(c.uses_owned_, false)),
               closure(std::exchange(c.in_closure_, is_closure)), cell(std::exchange(c.in_cell_, false)) {
             if (!is_closure && (!fn.local || fn.type_parameter) && !local_default) {
                 c.local_types_ = nullptr;
@@ -190,6 +192,7 @@ private:
             checker.loop_break_ = loop;
             checker.scope_depth_ = depth;
             checker.in_contract_ = contract;
+            checker.in_phi_map_ = phi_map;
             checker.uses_owned_ = owns;
             checker.in_closure_ = closure;
             checker.in_cell_ = cell;
@@ -275,6 +278,17 @@ private:
                  "`" + path + "` uses local module `" + imported->name +
                      "`, which this command does not load; check, run, build or test the source file by its path");
         return std::nullopt;
+    }
+
+    std::string resolve_concept_key(std::uint32_t file, const std::string& name, Position pos) const {
+        if (const auto sep = name.find("::"); sep != std::string::npos) {
+            const std::string qualifier = name.substr(0, sep);
+            const std::string member = name.substr(sep + 2);
+            if (const auto target = imported_module(qualifier, name, pos)) {
+                return scoped_name(*target, member);
+            }
+        }
+        return scoped_name(file, name);
     }
 
     std::string direct_import_hint(const std::string& qualifier, Position pos) const;
@@ -477,10 +491,23 @@ private:
     const StructInfo& option_type(const Type& payload, Position pos) const;
 
     const StructInfo* vector_type(std::string_view spelling, Position pos) const;
+    const StructInfo* vector_type_of(const Type& element, Position pos) const;
 
     const StructInfo& arc_type(const Type& payload, Position pos) const;
 
-    const StructInfo& structure_instance(const StructInfo& origin, Type argument, Position pos) const;
+    std::vector<GenericEnumKey> generic_args_key(const std::vector<Type>& arguments) const {
+        std::vector<GenericEnumKey> out;
+        out.reserve(arguments.size());
+        for (const auto& arg : arguments) out.push_back(generic_enum_key(arg));
+        return out;
+    }
+
+    const StructInfo& structure_instance(const StructInfo& origin, std::vector<Type> arguments, Position pos) const;
+    const StructInfo& structure_instance(const StructInfo& origin, Type argument, Position pos) const {
+        std::vector<Type> one;
+        one.push_back(std::move(argument));
+        return structure_instance(origin, std::move(one), pos);
+    }
 
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const;
@@ -670,7 +697,8 @@ private:
         if (in_cell_) restricted_calls_.push_back({at, &callee, "REPL call", display_name});
         // 콘솔 셀에는 호출자가 없다. 검사된 모듈의 효과 그래프를 셀 간에 유지한다.
         if (!in_cell_ && current_function_) callers_[&callee].push_back(current_function_);
-        if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate", std::move(display_name)});
+        if (in_phi_map_) restricted_calls_.push_back({at, &callee, "Phi.map closure", std::move(display_name)});
+        else if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate", std::move(display_name)});
     }
 
     void note_drops(const Type& type, Position at) {
@@ -767,6 +795,10 @@ private:
         return e.kind == Expr::Kind::Unary && e.text == "&";
     }
 
+    static bool is_mut_borrow(const Expr& e) {
+        return e.kind == Expr::Kind::Unary && e.text == "&mut";
+    }
+
     static bool cell_alias(const Expr& e, const Scope& scope) {
         if (e.kind != Expr::Kind::Name) return false;
         const auto* binding = scope.find(e.text);
@@ -820,10 +852,18 @@ private:
     Type check_cell_reference(const Expr& e, const Scope& scope);
 
     Type check_shared_structure_argument(const Expr& e, const Scope& scope);
+    Type check_exclusive_structure_argument(const Expr& e, const Scope& scope);
 
     static const Expr& field_root(const Expr& e) {
         const Expr* root = &e;
         while (root->kind == Expr::Kind::Field) root = &root->args.front();
+        return *root;
+    }
+
+    static const Expr& place_root(const Expr& e) {
+        const Expr* root = &e;
+        while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
+            root = &root->args.front();
         return *root;
     }
 
@@ -870,27 +910,62 @@ private:
         }
     }
 
-    const Function& specialize_method(const Function& declaration, Type argument, Position call,
+    const Function& specialize_method(const Function& declaration, std::vector<Type> arguments, Position call,
                                       bool definition_probe = false);
-
-    const Function& specialize_explicit_method(const Function& declaration, const TypeRef& syntax, Position call) {
-        Type argument = resolve_type(syntax); // 호출 모듈에서 해석한 타입으로 특수화한다.
-        if (argument.kind != Kind::Void && !storable_option_payload(argument))
-            fail(syntax.pos, "E_TYPE", "a method type argument must be a storable value type or void");
-        return specialize_method(declaration, std::move(argument), call);
+    const Function& specialize_method(const Function& declaration, Type argument, Position call,
+                                      bool definition_probe = false) {
+        std::vector<Type> one;
+        one.push_back(std::move(argument));
+        return specialize_method(declaration, std::move(one), call, definition_probe);
     }
 
-    // 02 §2.7은 제네릭 본문을 정의하는 지점에서 검사한다. 시제품의 타입 매개변수에는 컨셉 제약이 없어서
-    // `T`에 닿는 연산의 허용 여부는 정의만으로 정할 수 없다. 그래서 한 번도 특수화하지 않은 메서드만 시험
-    // 타입으로 특수화해 보고, 실패한 곳이 타입 매개변수에 닿지 않는 최상위 문장일 때만 그 진단을 보고한다.
-    // 그 진단이 어떤 `T`로 특수화해도 같은 자리에서 난다는 것은 두 전제에 기댄다. 검사기는 문장을 앞에서부터
-    // 한 번 검사하고, 문장이 `T`에 기대는 길은 낱말·명시 타입 인자·결과 자리(추론 결과 포함)와 시험 대상 자신의
-    // 재특수화(아래 specialize_method에서 따로 막는다)뿐이다. 코드 읽기와 대조로 확인했고 증명하지는 않았다.
-    // 특수화한 메서드는 특수화 검사가 이미 본문을 보았으므로 다시 보지 않는다(같은 진단을 두 번 내지 않는다).
+    const Function& specialize_explicit_method(const Function& declaration, const TypeRef& first,
+                                               const std::vector<TypeRef>& extras, Position call) {
+        const auto tps = declaration.all_type_parameters();
+        const std::size_t got = 1 + extras.size();
+        if (got != tps.size()) {
+            fail(first.pos, "E_TYPE",
+                 "method `" + declaration.name + "` expects " + std::to_string(tps.size()) +
+                     " type argument(s), got " + std::to_string(got));
+        }
+        std::vector<Type> args;
+        args.reserve(got);
+        auto check_one = [&](const TypeRef& ref, std::size_t idx) {
+            Type argument = resolve_type(ref);
+            if (argument.kind != Kind::Void && !storable_option_payload(argument))
+                fail(ref.pos, "E_TYPE", "a method type argument must be a storable value type or void");
+            require_type_bound(declaration, idx, argument, ref.pos);
+            args.push_back(std::move(argument));
+        };
+        check_one(first, 0);
+        for (std::size_t i = 0; i < extras.size(); ++i) check_one(extras[i], i + 1);
+        return specialize_method(declaration, std::move(args), call);
+    }
+
+    static bool is_fn_callback_bound(const Function& fn) {
+        return !fn.associated_type.empty() && fn.type_bound && fn.type_bound->name == "Fn";
+    }
+
+    void require_type_bound(const Function& declaration, std::size_t idx, const Type& arg, Position pos) const;
+
+    const Function& specialize_explicit_free(const Function& declaration, const std::vector<std::string>& raw_args,
+                                             Position call);
+
+    // 02 §2.7 definition-site generic checking: concept-bounded and Quantity-bounded generics are
+    // checked via opaque witness specialization (probe_bounded_generic_definition). Unbounded generic
+    // functions/methods that are never specialized in a module are probed here for T-independent errors;
+    // Fn callback methods require a concrete closure argument and remain deferred until call sites.
     bool unspecialized_generic_method(const Function& fn) const {
-        if (!fn.type_parameter || fn.type_bound) return false; // Fn 콜백은 클로저 타입이 있어야 특수화한다.
+        if (!fn.type_parameter || is_fn_callback_bound(fn)) return false;
         return std::ranges::none_of(analysis_.method_instances,
                                     [&](const auto& instance) { return instance->origin == &fn; });
+    }
+
+    bool has_bounded_generic_for_probe(const Function& fn) const {
+        if (!fn.type_parameter || fn.omitted_body || fn.uses_receiver_type_parameter || is_fn_callback_bound(fn))
+            return false;
+        const auto bounds = fn.all_type_bounds();
+        return std::ranges::any_of(bounds, [](const auto& b) { return b.has_value() && b->name != "Fn"; });
     }
 
     // 문장이 적은 식별자 낱말을 모두 모은다. 타입 표기·경로·필드·패턴·지역 함수와 클로저 안까지 본다.
@@ -948,6 +1023,8 @@ private:
     std::optional<Diagnostic> probe_generic_definition(const Function& fn, Type argument,
                                                        const DefinitionTaint& taint) const;
 
+    std::optional<Diagnostic> probe_bounded_generic_definition(std::size_t fn_index) const;
+
     void check_generic_definition(const Function& fn) {
         const DefinitionTaint taint = definition_taint(fn);
         // 복사 가능한 두 스칼라와 이동 전용 소유 문자열이다. 시험 타입이 닿는 문장을 통과해야 그 뒤 문장에
@@ -955,6 +1032,10 @@ private:
         const Type probes[] = {simple_type(Kind::Int32), simple_type(Kind::Bool), owned_string_type()};
         for (const Type& argument : probes)
             if (auto diagnostic = probe_generic_definition(fn, argument, taint)) throw *diagnostic;
+    }
+
+    void check_bounded_generic_definition(std::size_t fn_index) {
+        if (auto diagnostic = probe_bounded_generic_definition(fn_index)) throw *diagnostic;
     }
 
     struct CaptureUse {
@@ -1053,7 +1134,10 @@ private:
             fail(*e.omitted_block, "E_SYNTAX", "an omitted closure body is only allowed as a task scope body");
     }
 
-    const ClosureInfo& check_closure(const Expr& e, const Scope& outer, const Type* retain_element = nullptr);
+    const ClosureInfo& check_closure(const Expr& e, const Scope& outer,
+                                     const Type* retain_element = nullptr,
+                                     const Type* phi_map_input = nullptr, bool phi_pure = true,
+                                     const Type* second_input = nullptr);
 
     Type record_closure(const Expr& e, const ClosureInfo& closure) {
         ExprInfo info;
@@ -1551,6 +1635,7 @@ private:
     const Function* module_callee(const Expr& e, const std::string& path, const StructInfo* owner) const;
 
     void require_imported_signature(const Function& fn, Position pos, const std::string& path) const {
+        if (fn.type_parameter) return;
         const Signature& sig = analysis_.signatures.at(&fn);
         require_visible(sig.result, pos, "the result of `" + path + "`");
         for (std::size_t i = 0; i < sig.params.size(); ++i)
@@ -1738,6 +1823,7 @@ private:
     const Function* current_function_ = nullptr;
     ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
+    bool in_phi_map_ = false;
     int unsafe_depth_ = 0;
     std::unordered_map<std::string, Signature> extern_functions_;
     const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.
@@ -1768,6 +1854,8 @@ private:
     const Function* probe_root_ = nullptr;
     const Function* probe_body_ = nullptr; // 시험 특수화의 본문이다.
     bool probe_foreign_failure_ = false;
+    bool concept_probe_ = false;
+    std::uint32_t concept_probe_file_ = 0;
     enum class ProbePhase { Before, Statements, AfterStatements, Moves };
     ProbePhase probe_phase_ = ProbePhase::Before; // 시험 특수화 본문의 검사 단계다.
     std::size_t probe_statement_ = 0;             // 검사하다 실패한 최상위 문장의 번호다.

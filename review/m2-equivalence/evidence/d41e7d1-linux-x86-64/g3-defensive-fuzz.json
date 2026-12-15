@@ -1,0 +1,16 @@
+{
+  "elapsed_ms": 6.94,
+  "errors": 0,
+  "failures": 0,
+  "fuzz_iterations_per_parser": 300,
+  "seed": 20261210,
+  "tests_run": 5,
+  "tls_soup": {
+    "declared_soup": "rustls-0.23",
+    "host_ssl_version": "OpenSSL 3.5.5 27 Jan 2026",
+    "min_tls_version": "TLSv1.3",
+    "require_mtls": true,
+    "review_cadence_days": 90,
+    "security_advisory_sla_hours": 72
+  }
+}
