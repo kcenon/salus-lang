@@ -126,6 +126,7 @@ class AckMeasureSummaryTests(unittest.TestCase):
         baseline = self.completed_rows()
         for label, change in (
             ("empty samples", lambda r: r["ack_timing"]["elapsed_ns"].update(ast=[])),
+            ("failure diagnostics", lambda r: r.update(validated_ack_ns={"ast": [1]})),
             ("missing sample", lambda r: r["ack_timing"]["elapsed_ns"]["native"].pop()),
             ("over deadline", lambda r: r["ack_timing"]["elapsed_ns"].update(ast=[250_000_001] * 8)),
             ("boolean", lambda r: r["ack_timing"]["elapsed_ns"].update(mir=[False] * 8)),
@@ -193,6 +194,55 @@ class AckMeasureSummaryTests(unittest.TestCase):
             self.assertEqual(ta[eng]["aborted"], 1)
             self.assertEqual(ta[eng]["abort_reasons"]["launcher_timeout"], 1)
 
+    def test_each_launch_uses_a_fresh_journal_and_keeps_failure_samples_out_of_totals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            marker = root / "existing"
+            marker.write_text("keep")
+            seen = set()
+
+            def launch(cmd, **kwargs):
+                location = pathlib.Path(cmd[cmd.index("--state-dir") + 1])
+                self.assertEqual(location.parent, root)
+                self.assertTrue(location.is_dir())
+                self.assertEqual(list(location.iterdir()), [])
+                self.assertNotIn(location, seen)
+                seen.add(location)
+                (location / "data").write_text("trial")
+                engine = cmd[cmd.index("--engine") + 1]
+                if engine == "mir":
+                    result = {"status": "equivalent", "differences": [],
+                              "ack_timing": {"deadline_ms": 250, "transport": "tcp",
+                                             "elapsed_ns": {"mir": [20] * 8}}}
+                    return mock.Mock(returncode=0, stdout=json.dumps(result))
+                result = {"status": "incomparable", "reason": "ack_timeout",
+                          "ack_timeout": {"request_ordinal": 3}, "validated_ack_ns": {"native": [10, 11]}}
+                return mock.Mock(returncode=2, stdout=json.dumps(result))
+
+            engines = ("mir", "native")
+            with mock.patch.object(measure_ack.subprocess, "run", side_effect=launch):
+                rows = [measure_ack.run_trial("retry-and-rejection", repeat, engines=engines, deadline_ms=250,
+                                              timeout_s=5, salus=None, trace_receiver=True, journal_root=root)
+                        for repeat in (1, 2)]
+            self.assertEqual(len(seen), 4)
+            self.assertEqual(list(root.iterdir()), [marker])
+            for row in rows:
+                self.assertEqual(row["exit_code"], 2)
+                self.assertEqual(row["report"]["validated_ack_ns"], {"mir": [20] * 8, "native": [10, 11]})
+            totals = measure_ack.summarize_rows(rows, engines=engines)["totals"]
+            self.assertEqual((totals["completed"], totals["ack_timeouts"], totals["total_acks"]), (2, 2, 16))
+            for key, value, code in (("validated_ack_ns", None, 0), ("validated_ack_ns", [], 2),
+                                     ("receiver_phases_ns", 1, 0)):
+                proc = mock.Mock(returncode=code, stdout=json.dumps({key: value}))
+                with self.subTest(key=key, code=code), mock.patch.object(measure_ack.subprocess, "run", return_value=proc):
+                    bad = measure_ack.run_trial("training-admission", 1, engines=("mir",), deadline_ms=250,
+                                                timeout_s=5, salus=None, trace_receiver=True, journal_root=root)
+                    self.assertIsNone(bad["exit_code"])
+                    self.assertIn("harness_error", bad)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                measure_ack.main(["--journal-root", str(marker)])
+            self.assertEqual(error.exception.code, 2)
+
     def test_live_single_repeat_salus_native_and_mir_pipeline(self) -> None:
         salus_bin = ROOT / "compiler" / "prototype" / "build" / "salus"
         if not salus_bin.is_file():
@@ -200,6 +250,8 @@ class AckMeasureSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             raw = pathlib.Path(tmp) / "raw.jsonl"
             out = pathlib.Path(tmp) / "summary.json"
+            journals = pathlib.Path(tmp) / "journal root"
+            journals.mkdir()
             rc = measure_ack.main(
                 [
                     "--repeats",
@@ -207,6 +259,8 @@ class AckMeasureSummaryTests(unittest.TestCase):
                     "--engines",
                     "mir,native",
                     "--trace-receiver",
+                    "--journal-root",
+                    str(journals),
                     "--ack-deadline-ms",
                     "2000",
                     "--salus",
@@ -219,6 +273,7 @@ class AckMeasureSummaryTests(unittest.TestCase):
                 ]
             )
             self.assertEqual(rc, 0)
+            self.assertEqual(list(journals.iterdir()), [])
             self.assertTrue(raw.is_file())
             self.assertTrue(out.is_file())
             rows = [json.loads(line) for line in raw.read_text(encoding="utf-8").splitlines()]

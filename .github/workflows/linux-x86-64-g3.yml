@@ -24,8 +24,9 @@ jobs:
       - name: Install Rust toolchain for M2 reference (#21)
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
+      # Do not transfer the compiler's debug sections to the measurement disk.
       - name: Build Salus prototype
-        run: make -C compiler/prototype -j$(nproc) CXX=clang++
+        run: make -C compiler/prototype -j$(nproc) CXX=clang++ CXXFLAGS=-O2
 
       # The network and restart tests call make. Keep them with the original object files.
       - name: Run M2 and G3 regression suites
@@ -111,6 +112,25 @@ jobs:
           cp "$build"/{build.sha256,build.txt,a01-*.json,m2-suite.txt,g3-defensive-fuzz.json} "$evidence/"
           head -n 2 "$build/build.sha256" > "$evidence/workers.sha256"
           work=$(mktemp -d "$RUNNER_TEMP/salus-a01.XXXXXX")
+          # A separate block device, when available, isolates journal commits from
+          # checkout, artifact extraction and receiver traces. Never use a RAM disk.
+          disk() {
+            local id node
+            id=$(findmnt -n -o MAJ:MIN -T "$1") || return 1
+            node=$(realpath -e "/sys/dev/block/${id// /}") || return 1
+            if test -f "$node/partition"; then node=$(dirname "$node"); fi
+            test -d "$node/device" || return 1
+            printf '%s\n' "$node"
+          }
+          journal="$work"
+          if [[ -d /mnt && -w /mnt && ! -L /mnt ]] &&
+             [[ $(findmnt -n -o FSTYPE -T /mnt) =~ ^(ext4|xfs)$ ]] &&
+             data_disk=$(disk /mnt) && work_disk=$(disk "$work") && build_disk=$(disk "$build") &&
+             [[ "$data_disk" != "$work_disk" && "$data_disk" != "$build_disk" ]]; then
+            journal=$(mktemp -d /mnt/salus-a01.XXXXXX)
+          fi
+          [[ $(findmnt -n -o FSTYPE -T "$journal") =~ ^(ext4|xfs)$ ]]
+          disk "$journal" >/dev/null
           {
             cat "$build/build.txt"
             echo "arch=$(uname -m)"
@@ -118,11 +138,14 @@ jobs:
             echo "mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
             echo "python=$(python3 --version)"
             echo "build_manifest_sha256=$EXPECTED_DIGEST"
-            stat -f -c 'journal_fs=%T' "$work"
-            stat -c 'journal_device=%d' "$work"
-            findmnt -n -o MAJ:MIN,FSTYPE -T "$work" | sed 's/^/journal_mount=/'
+            stat -c 'compiler_bytes=%s' "$build/salus"
+            stat -c 'scratch_device=%d' "$work"
+            stat -c 'build_device=%d' "$build"
+            stat -f -c 'journal_fs=%T' "$journal"
+            stat -c 'journal_device=%d' "$journal"
+            findmnt -n -o MAJ:MIN,FSTYPE -T "$journal" | sed 's/^/journal_mount=/'
           } | tee "$evidence/env.txt"
-          sync -f "$build" "$work"
+          sync -f "$build" "$work" "$journal"
           record_pressure() {
             for resource in io cpu; do
               if test -r "/proc/pressure/$resource"; then
@@ -132,7 +155,9 @@ jobs:
           }
           record_pressure before
           trap 'record_pressure after' EXIT
+          result=0
           TMPDIR="$work" python3 -IB review/m2-equivalence/measure_ack.py \
+            --journal-root "$journal" \
             --processor "$build/rust-a01" \
             --native-processor "$build/native-a01" \
             --repeats 10 \
@@ -140,10 +165,11 @@ jobs:
             --trace-receiver \
             --raw-jsonl artifacts/g3-linux-x86-64/ack-measure.jsonl \
             --summary-out artifacts/g3-linux-x86-64/ack-summary.json \
-            --fail-on-error
+            --fail-on-error || result=$?
           trap - EXIT
           record_pressure after
           verify_build
+          if (( result != 0 )); then exit "$result"; fi
           python3 -IB tests/m2/test_g3_evidence_contract.py --check-dir artifacts/g3-linux-x86-64
 
       - name: Upload G3 Linux x86-64 evidence

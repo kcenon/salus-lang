@@ -10,6 +10,7 @@ import pathlib
 import platform
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -37,6 +38,8 @@ def success_problem(report: dict[str, Any], case: str, engines: tuple[str, ...],
 
     if report.get("status") != "equivalent" or not equivalent(report.get("expected"), engines):
         return "incomplete_comparison"
+    if "validated_ack_ns" in report:
+        return "unexpected_failure_diagnostics"
     if engines == ALL_ENGINES and not equivalent(report.get("against_rust"), ALL_ENGINES[1:]):
         return "incomplete_rust_comparison"
     timing = report.get("ack_timing")
@@ -181,6 +184,7 @@ def run_trial(
     trace_receiver: bool = False,
     processor: pathlib.Path | None = None,
     native_processor: pathlib.Path | None = None,
+    journal_root: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     sys.path.insert(0, str(ROOT / "tests" / "m2"))
     from test_network import Fixture  # noqa: PLC0415
@@ -200,6 +204,11 @@ def run_trial(
         if engine in ("all", "native") and native_processor is not None:
             cmd += ["--native-processor", str(native_processor.absolute())]
         limit = max(60.0, timeout_s * (10 if engine == "all" else 4))
+        if journal_root is not None:
+            # Never reuse state between repetitions, even when a disk is dedicated to journals.
+            with tempfile.TemporaryDirectory(prefix="a01-", dir=journal_root.absolute()) as state:
+                return subprocess.run([*cmd, "--state-dir", state], capture_output=True, text=True,
+                                      timeout=limit, cwd=ROOT)
         return subprocess.run(cmd, capture_output=True, text=True, timeout=limit, cwd=ROOT)
 
     try:
@@ -216,6 +225,7 @@ def run_trial(
             expected_map: dict[str, Any] = {}
             elapsed_ns: dict[str, list[int]] = {}
             phases: dict[str, Any] = {}
+            validated: dict[str, list[int]] = {}
             exit_code = 0
             for eng in engines:
                 proc = launch(eng)
@@ -225,8 +235,17 @@ def run_trial(
                     row.update({"exit_code": None, "harness_error": "malformed_report"})
                     return row
                 expected_map[eng] = parsed
+                if proc.returncode == 0 and "validated_ack_ns" in parsed:
+                    row.update({"exit_code": None, "harness_error": "unexpected_failure_diagnostics"})
+                    return row
                 if trace_receiver:
-                    phases[eng] = parsed.pop("receiver_phases_ns", {}).get(eng, [])
+                    trace = parsed.pop("receiver_phases_ns", {})
+                    prefix = parsed.pop("validated_ack_ns", {})
+                    if not isinstance(trace, dict) or not isinstance(prefix, dict):
+                        row.update({"exit_code": None, "harness_error": "malformed_report"})
+                        return row
+                    phases[eng] = trace.get(eng, [])
+                    validated[eng] = prefix.get(eng, [])
                 timing = parsed.get("ack_timing")
                 elapsed = timing.get("elapsed_ns") if isinstance(timing, dict) else None
                 if (isinstance(elapsed, dict) and timing.get("deadline_ms") == deadline_ms
@@ -240,6 +259,8 @@ def run_trial(
             }
             if trace_receiver:
                 row["report"]["receiver_phases_ns"] = phases
+                if exit_code != 0:
+                    row["report"]["validated_ack_ns"] = {**validated, **elapsed_ns}
     except subprocess.TimeoutExpired as exc:
         row.update(
             {
@@ -271,7 +292,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--native-processor", type=pathlib.Path, help="Prebuilt native admission.sal worker")
     parser.add_argument("--raw-jsonl", type=pathlib.Path, help="Write per-trial raw JSONL rows to this path")
     parser.add_argument("--trace-receiver", action="store_true",
-                        help="Include monotonic receiver phase timestamps in the raw reports")
+                        help="Include TCP receiver phases and validated ACK durations on a timed failure")
+    parser.add_argument("--journal-root", type=pathlib.Path,
+                        help="Existing directory for fresh temporary SQLite journals, separate from other scratch files")
     parser.add_argument("--summary-out", type=pathlib.Path, help="Write summary JSON to this path")
     parser.add_argument("--fail-on-error", action="store_true", help="Exit non-zero if any timeout, build failure, or abort occurs")
     args = parser.parse_args(argv)
@@ -292,6 +315,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--processor requires the rust engine")
     if args.native_processor and "native" not in engines:
         parser.error("--native-processor requires the native engine")
+    if args.journal_root is not None and not args.journal_root.is_dir():
+        parser.error("--journal-root must be an existing directory")
 
     rows: list[dict[str, Any]] = []
     if args.raw_jsonl is not None:
@@ -310,6 +335,7 @@ def main(argv: list[str] | None = None) -> int:
                 trace_receiver=args.trace_receiver,
                 processor=args.processor,
                 native_processor=args.native_processor,
+                journal_root=args.journal_root,
             )
             rows.append(row)
             if args.raw_jsonl is not None:
