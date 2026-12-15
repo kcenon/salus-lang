@@ -19,6 +19,7 @@ import measure_ack  # noqa: E402
 
 EVIDENCE_DIR = ROOT / "review" / "m2-equivalence" / "evidence" / "4b3ec05-linux-x86-64"
 EXPECTED_COMMIT = None
+LINUX_HOST = "Linux-x86_64"
 WORKERS = ("rust-a01", "native-a01")
 BINARIES = (*WORKERS, "salus", "libsalus_rt.a")
 RECORDS = ("build.txt", "a01-retry-and-rejection.json", "a01-training-admission.json",
@@ -49,6 +50,34 @@ def check_build_records(directory: pathlib.Path, env: dict[str, str]) -> None:
         raise ValueError("recorded build does not match measurement environment")
 
 
+def check_receiver_trace(row: dict) -> None:
+    """Check successful CI traces against the fixed cases, independently of ACK timing."""
+    traces = row["report"].get("receiver_phases_ns")
+    if not isinstance(traces, dict) or set(traces) != set(measure_ack.ALL_ENGINES):
+        raise ValueError("missing receiver traces")
+    case = row["case"]
+    for frames in traces.values():
+        if not isinstance(frames, list) or len(frames) != measure_ack.ACKS_PER_CASE[case]:
+            raise ValueError("missing receiver frame")
+        last = 0
+        for ordinal, frame in enumerate(frames, 1):
+            names = ["ordinal", "ordinal_locked", "ordinal_commit", "dispatch"]
+            if ordinal in (1, 3, 4):  # New admissions. Replays and rejections only persist the ordinal.
+                names += ["stage", "stage_locked", "stage_commit", "fhir_check",
+                          "mark_attempt", "mark_attempt_locked", "mark_attempt_commit", "fhir_put",
+                          "finish", "finish_locked", "finish_commit"]
+            names += ["send", "sent"]
+            if not isinstance(frame, dict) or set(frame) != set(names):
+                raise ValueError("unexpected receiver phases")
+            for name in names:
+                value = frame[name]
+                if type(value) is not int or value < last:
+                    raise ValueError("invalid receiver phase timestamp")
+                last = value
+            if frame["sent"] <= frame["ordinal"]:
+                raise ValueError("missing receiver frame duration")
+
+
 class G3LinuxEvidenceContractTests(unittest.TestCase):
     def test_env_records_linux_x86_64_and_rust_toolchain(self) -> None:
         env_map: dict[str, str] = {}
@@ -63,6 +92,9 @@ class G3LinuxEvidenceContractTests(unittest.TestCase):
         self.assertRegex(env_map["commit"], r"^[0-9a-f]{40}$")
         if EXPECTED_COMMIT is not None:
             self.assertEqual(env_map["commit"], EXPECTED_COMMIT)
+            self.assertIn(env_map["journal_mount"].split()[-1], ("ext4", "xfs"))
+            for key in ("scratch_device", "build_device", "journal_device", "compiler_bytes"):
+                self.assertGreater(int(env_map[key]), 0)
         # Pre-split archives have no build manifest. Always require one for the live CI check.
         if EXPECTED_COMMIT or "build_manifest_sha256" in env_map or (EVIDENCE_DIR / "build.sha256").exists():
             check_build_records(EVIDENCE_DIR, env_map)
@@ -80,7 +112,7 @@ class G3LinuxEvidenceContractTests(unittest.TestCase):
 
     def test_ano_003_250ms_ack_summary_and_raw_jsonl(self) -> None:
         summary = json.loads((EVIDENCE_DIR / "ack-summary.json").read_text(encoding="utf-8"))
-        self.assertEqual(summary["host"], "Linux-x86_64")
+        self.assertEqual(summary["host"], LINUX_HOST)
         self.assertEqual(summary["deadline_ms"], 250)
         self.assertEqual(summary["engines"], ["rust", "ast", "mir", "native"])
         totals = summary["totals"]
@@ -107,13 +139,46 @@ class G3LinuxEvidenceContractTests(unittest.TestCase):
             self.assertIs(type(row["exit_code"]), int)
             self.assertEqual(row["exit_code"], 0)
             self.assertEqual(row["engines"], summary["engines"])
+            if EXPECTED_COMMIT:
+                check_receiver_trace(row)
+                self.assertNotIn("validated_ack_ns", row["report"])
         rebuilt = measure_ack.summarize_rows(rows)
         # Archived Linux evidence is also checked from other hosts.
-        rebuilt["host"] = "Linux-x86_64"
+        rebuilt["host"] = LINUX_HOST
         self.assertEqual(json.dumps(summary, sort_keys=True), json.dumps(rebuilt, sort_keys=True))
 
 
 class BuildRecordTests(unittest.TestCase):
+    def test_receiver_trace_requires_all_four_transactions_and_ordered_timestamps(self) -> None:
+        names = ("ordinal ordinal_locked ordinal_commit dispatch stage stage_locked stage_commit fhir_check "
+                 "mark_attempt mark_attempt_locked mark_attempt_commit fhir_put finish finish_locked finish_commit "
+                 "send sent").split()
+        frame = dict(zip(names, range(1, len(names) + 1)))
+        traces = {engine: [frame] for engine in measure_ack.ALL_ENGINES}
+        row = {"case": "training-admission", "report": {"receiver_phases_ns": traces}}
+        check_receiver_trace(row)
+        for broken in ([], [frame, frame], [dict.fromkeys(frame, 0)], [{**frame, "stage_locked": False}],
+                       [{**frame, "finish_commit": 1}], [{k: t for k, t in frame.items() if k != "mark_attempt_commit"}]):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                traces["rust"] = broken
+                check_receiver_trace(row)
+
+    def test_first_admission_timeout_on_a_separate_runner_stays_incomparable(self) -> None:
+        directory = ROOT / "review/m2-equivalence/evidence/d41e7d1-linux-x86-64"
+        env = dict(line.split("=", 1) for line in (directory / "env.txt").read_text().splitlines())
+        check_build_records(directory, env)
+        rows = [json.loads(line) for line in (directory / "ack-measure.jsonl").read_text().splitlines()]
+        failed, = (r for r in rows if r["exit_code"])
+        self.assertEqual((failed["case"], failed["repeat"], failed["exit_code"]), ("training-admission", 1, 2))
+        self.assertEqual(failed["report"]["expected"]["ast"]["ack_timeout"],
+                         {"request_ordinal": 1, "phase": "frame_wait", "elapsed_ns": 250426532, "deadline_ms": 250})
+        self.assertNotIn("ack_timing", failed["report"])
+        rebuilt = measure_ack.summarize_rows(rows)
+        rebuilt["host"] = LINUX_HOST
+        self.assertEqual(rebuilt, json.loads((directory / "ack-summary.json").read_text()))
+        self.assertEqual(rebuilt["totals"], {"attempts": 80, "completed": 79, "ack_timeouts": 1,
+                                             "build_failures": 0, "aborted": 0, "total_acks": 356})
+
     def test_recorded_deadline_miss_stays_incomparable(self) -> None:
         directory = ROOT / "review/m2-equivalence/evidence/37a3415-linux-x86-64"
         rows = [json.loads(line) for line in (directory / "ack-measure.jsonl").read_text().splitlines()]
@@ -124,7 +189,7 @@ class BuildRecordTests(unittest.TestCase):
                           "ack_timeout": {"request_ordinal": 4, "phase": "frame_wait",
                                           "elapsed_ns": 250441492, "deadline_ms": 250}})
         rebuilt = measure_ack.summarize_rows(rows)
-        rebuilt["host"] = "Linux-x86_64"
+        rebuilt["host"] = LINUX_HOST
         self.assertEqual(rebuilt, json.loads((directory / "ack-summary.json").read_text()))
         self.assertEqual(rebuilt["totals"], {"attempts": 80, "completed": 79, "ack_timeouts": 1,
                                              "build_failures": 0, "aborted": 0, "total_acks": 328})

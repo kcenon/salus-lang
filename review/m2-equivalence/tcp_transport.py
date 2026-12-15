@@ -140,6 +140,8 @@ def serve(directory, base, timeout, command, journal, trace=None):
     for intent in journal.pending():
         stores.deliver(intent)
     stores.trace = trace
+    if trace is not None:
+        journal.trace_transaction = stores.phase
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server, selectors.DefaultSelector() as poll:
         server.bind(("127.0.0.1", 0))
         server.listen()

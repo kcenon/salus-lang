@@ -100,7 +100,7 @@ async def read_timed_ack(reader, message, expected_ack, limit_ms, *, request_ord
     return ack, elapsed_ns
 
 
-async def exchange(command, directory, messages, expected_acks, *, tcp=False, crash=False,
+async def exchange(command, directory, messages, expected_acks, *, elapsed, tcp=False, crash=False,
                    ack_deadline_ms=None, request_offset=0):
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -111,7 +111,7 @@ async def exchange(command, directory, messages, expected_acks, *, tcp=False, cr
     finished = False
     tcp_writer = None
     try:
-        acks, elapsed = [], []
+        acks = []
         reader, writer = proc.stdout, proc.stdin
         if tcp:
             ready = await proc.stdout.readline()
@@ -142,7 +142,7 @@ async def exchange(command, directory, messages, expected_acks, *, tcp=False, cr
             if proc.returncode != -signal.SIGKILL:
                 raise compare.Incomparable("processor_failed")
             finished = True
-            return acks, elapsed
+            return acks
         writer.write_eof()
         if await reader.read(1):
             raise compare.Incomparable("extra_ack")
@@ -154,7 +154,7 @@ async def exchange(command, directory, messages, expected_acks, *, tcp=False, cr
         if status:
             raise compare.Incomparable(TCP_FAILURE.get(status, "processor_failed") if tcp else "processor_failed")
         finished = True
-        return acks, elapsed
+        return acks
     except asyncio.IncompleteReadError as exc:
         raise compare.Incomparable("invalid_ack" if exc.partial else "missing_ack") from None
     except asyncio.LimitOverrunError:
@@ -262,29 +262,29 @@ def salus_worker(engine, compiler, work):
     return [compiler, "run", "--engine", engine, source]
 
 
-async def exchange_scenario(command, sinks, messages, expected_acks, args):
+async def exchange_scenario(command, sinks, messages, expected_acks, args, elapsed):
     deadline_ms = args.ack_deadline_ms
     if args.restart_after is None:
         return await exchange(command, sinks, messages, expected_acks, tcp=args.fhir_base is not None,
-                              ack_deadline_ms=deadline_ms)
+                              ack_deadline_ms=deadline_ms, elapsed=elapsed)
     split = args.restart_after
-    first, first_elapsed = await exchange(command, sinks, messages[:split], expected_acks[:split], tcp=True,
-                                          crash=True, ack_deadline_ms=deadline_ms)
-    last, last_elapsed = await exchange(command, sinks, messages[split:], expected_acks[split:], tcp=True,
-                                        ack_deadline_ms=deadline_ms, request_offset=split)
-    return first + last, first_elapsed + last_elapsed
+    first = await exchange(command, sinks, messages[:split], expected_acks[:split], tcp=True,
+                           crash=True, ack_deadline_ms=deadline_ms, elapsed=elapsed)
+    last = await exchange(command, sinks, messages[split:], expected_acks[split:], tcp=True,
+                          ack_deadline_ms=deadline_ms, request_offset=split, elapsed=elapsed)
+    return first + last
 
 
 # 합성 입력을 처리기에 보내고 즉시 보이는 ACK와 마지막 환자 상태·감사를 같은 실행의 관측 묶음으로 모은다.
-def observe(engine, args, root, expected, expected_path):
+def observe(engine, args, root, expected, expected_path, elapsed):
     work = root / engine
     sinks = work / "observations"
     sinks.mkdir(parents=True)
     command = processor_command(engine, args, work, sinks)
     messages = expected["inputs"]
     try:
-        scenario = exchange_scenario(command, sinks, messages, expected["acks"], args)
-        acks, elapsed = asyncio.run(asyncio.wait_for(scenario, args.timeout))
+        scenario = exchange_scenario(command, sinks, messages, expected["acks"], args, elapsed)
+        acks = asyncio.run(asyncio.wait_for(scenario, args.timeout))
     except asyncio.TimeoutError:
         raise compare.Incomparable("processor_timeout") from None
     if not all((sinks / name).is_file() for name in ("patients.json", "audit.json")):
@@ -298,8 +298,7 @@ def observe(engine, args, root, expected, expected_path):
                "acks": acks, "patients": patients, "audit": audit}
     actual = root / (engine + ".json")
     actual.write_text(compare.exact_json(capture) + "\n", encoding="utf-8")
-    code, report = compare.compare(expected_path, actual)
-    return code, report, elapsed
+    return compare.compare(expected_path, actual)
 
 
 # 비교에 필요한 자료를 완성한 뒤 결과로 공개해 중간에 실패한 호출의 일부 출력이 다음 실행에 섞이지 않게 한다.
@@ -332,7 +331,8 @@ def receiver_phases(work):
         with path.open("rb") as events:
             for line in events:
                 # A forced stop may truncate the final line.
-                match = re.fullmatch(rb"(\d+) (ordinal|dispatch|stage|fhir_check|mark_attempt|fhir_put|finish|send|sent)\n",
+                match = re.fullmatch(rb"(\d+) ((?:ordinal|stage|mark_attempt|finish)(?:_locked|_commit)?|"
+                                     rb"dispatch|fhir_check|fhir_put|send|sent)\n",
                                      line)
                 if not match:
                     continue
@@ -359,17 +359,19 @@ def rehearse(args):
     with tempfile.TemporaryDirectory(dir=args.output.parent if args.output else None) as scratch:
         root = Path(scratch).resolve()
         results = {}
+        # Keep one list per engine across restarts. Only a fully validated ACK enters the list.
+        elapsed = {engine: [] for engine in engines}
         for engine in engines:
             try:
-                results[engine] = observe(engine, args, root, expected, expected_path)
+                results[engine] = observe(engine, args, root, expected, expected_path, elapsed[engine])
             except compare.Incomparable as exc:
                 error = {"status": "incomparable", "reason": exc.reason}
                 if isinstance(exc, AckDeadlineExceeded):
                     error["ack_timeout"] = exc.details
-                results[engine] = 2, error, []
+                results[engine] = 2, error
             except (OSError, RecursionError):
-                results[engine] = 2, {"status": "incomparable", "reason": "invalid_input"}, []
-        code, report, _ = results[engines[0]]
+                results[engine] = 2, {"status": "incomparable", "reason": "invalid_input"}
+        code, report = results[engines[0]]
         if args.engine == "all":
             code = max(result[0] for result in results.values())
             pairs = {}
@@ -385,9 +387,12 @@ def rehearse(args):
         if args.ack_deadline_ms is not None and code == 0:
             report["ack_timing"] = {"deadline_ms": args.ack_deadline_ms,
                                     "transport": "tcp" if args.fhir_base is not None else "pipe",
-                                    "elapsed_ns": {engine: results[engine][2] for engine in engines}}
+                                    "elapsed_ns": elapsed}
         if args.trace_receiver:
             report["receiver_phases_ns"] = {engine: receiver_phases(root / engine) for engine in engines}
+            if code != 0 and args.ack_deadline_ms is not None:
+                # Diagnostics only. A failed scenario must never publish success timing.
+                report["validated_ack_ns"] = elapsed
         if args.output and code != 2:
             publish(args.output, root, engines)
         return code, report
@@ -406,7 +411,7 @@ def main():
     parser.add_argument("--fhir-base", metavar="LOOPBACK_URL",
                         help="use a TCP MLLP listener and a dedicated local FHIR R4 test server")
     parser.add_argument("--trace-receiver", action="store_true",
-                        help="include monotonic receiver phase timestamps for TCP diagnosis")
+                        help="include TCP receiver phases and validated ACK durations on a timed failure")
     parser.add_argument("--state-dir", type=Path,
                         help="keep separate SQLite journals for each TCP scenario and engine across invocations")
     parser.add_argument("--restart-after", type=int, metavar="N",
