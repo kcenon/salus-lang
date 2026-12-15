@@ -60,7 +60,8 @@
 ## 5. P1a 종료 판정 현황, 미달 기준 및 `kcenon` 최종 승인 체크리스트
 
 - **판정자**: 프로젝트 소유자 `kcenon` (로드맵 §8.3.3·§8.11).
-- **현재 판정**: **소유자 최종 종료 서명 대기 (기술 선결 요건 완료)**.
+- **현재 판정**: **승인 완료 — 프로젝트 소유자 `kcenon`이 2026-12-15(`develop` @ `fbf59ad`) P1a 종료를 승인했다; G1 관문 판정(`#17`, `#36`, `#101`)은 별도 진행한다.**
+- **P1a 종료 승인 기록**: 승인자 `kcenon`, 승인일 `2026-12-15`, 기준 커밋 `develop` @ `fbf59ad`, 범위 `P1a 종료 완료; 이슈 #16·#100 종결; G1 관문 판정(#17·#36·#101) 및 P1b 착수는 별도.`
 - **선결 요건 이행 현황 (2026-12-15 갱신)**:
   1. **이상 항목 종결 기록(`#100`)**: 2026-12-13 완료 — `kcenon`이 `ANO-012` 선택지 ①(`docs/02-syntax.ko.md` §2.9 바인딩 규칙 정합화)을 포함해 12개 전 항목(`ANO-001`~`ANO-012`)의 회귀 재확인과 공식 종결을 기록했다(`docs/anomalies.ko.md`).
   2. **주장 승격 결정**: 완료 — `CL-07`·`CL-12`를 포함해 시제품 범위 23개 주장이 `spec/claims.ko.md`에서 `status: evidenced`로 승격되었으며 `tests/claims/CL-*/evidence.json` 및 CI 워크플로에 연결되었다.
@@ -68,10 +69,10 @@
   4. **사전 G1 기술 검증 요약 (Phase 1~3, 2026-12-15 갱신)**:
      - **Phase 1 (PR #394)**: 추적 중이던 `default.profraw` 제거 및 `*.profraw`/`*.profdata` 무시 규칙 추가, Re-Audit #12 잔여 Low 2건(`N12-L1` IPv6 대괄호 `Host` 및 IP 리터럴 SNI 생략, `N12-L2` SQLite `journal_state` 엄격 정수 저장 클래스·백엔드 파리티) 해소, 핵심 한·영 문서(`README`, `docs/guide/status`, `docs/prereg/p1a-exit-evidence`, `docs/08-roadmap`, `review/repository-analysis`) 동기화, `kcenon-live-link` macOS 러너 경합 완화 및 로컬 macOS arm64 ASan/UBSan 실링크(7/7) 검증 완료.
      - **Phase 2 (PR #395)**: AST·MIR VM·LLVM 네이티브·Native REPL 4경로에서 고정 배열 `[T; N]` 첨자 대입(`arr[i] = v`, 복합 대입 `op=`, `s.arr[i] = v`, 중첩 `mat[i][j] = v`) 및 COW/`RepeatArray` 확장·결정론적 `Owned` 소멸자·경계 패닉·ASan/UBSan 검증 구현, `f32` 범위 타입 `T::from_str` 지원, 동결 설계 문서 수정 없이 `tests/doc/test_compiler_examples.py` 노후 단언 5건 복구(`tests/doc` 119/119 통과), `docs/guide/status.{md,ko.md}` 동기화 완료.
-     - **Phase 3 (SOUP 및 G1 준비 검증)**: `tests/prototype/test_kcenon_live_link.py`에 오프라인 9개 저장소 `runtime/adapters/kcenon.lock.json` (`salus.kcenon.lock.v1`) 무결성 및 `--release` `main` 해석 검증 추가(`.github/workflows/prototype-regression.yml` 상시 회귀 편입) 및 `python3 -IB review/g1-hypothesis-a/investment_boundaries.py` 통과 확인 — 소유자(`kcenon`) P1a 종료 승인 및 G1 전환 서명만 대기 중.
+     - **Phase 3 (PR #396, SOUP 및 G1 준비 검증)**: `tests/prototype/test_kcenon_live_link.py`에 오프라인 9개 저장소 `runtime/adapters/kcenon.lock.json` (`salus.kcenon.lock.v1`) 무결성 및 `--release` `main` 해석 검증 추가(`.github/workflows/prototype-regression.yml` 상시 회귀 편입) 및 `python3 -IB review/g1-hypothesis-a/investment_boundaries.py` 통과 확인 — 2026-12-15 `kcenon`이 P1a 종료를 승인했으며 G1 관문 판정(`#17`·`#36`·`#101`)을 앞두고 있다.
   5. **소유자 최종 승인 체크리스트**:
      - [x] `ANO-001`·`002`·`005`~`011` 심각도 확정 및 `종결` 기록 (`#100`, 2026-12-13 종결 완료)
      - [x] `ANO-012` 방향 확정 (선택지 ① `docs/02-syntax.ko.md` §2.9 바인딩 규칙 채택, 2026-12-13 종결 완료)
      - [x] `CL-07`·`CL-12`의 `spec/claims.ko.md` 승격 승인 (`Evidenced` 승격 완료; 총 23건 `Evidenced`)
      - [x] Linux x86-64 네이티브·새니타이저(`ASan`/`UBSan`/`TSan`/`MSan`) 및 G2/G3/G3b CI 검증 연결 및 로컬 Rust 미실행 단계 추적 확인
-     - [ ] P1a 종료 승인 및 G1 관문 판정(`#17`, `#36`, `#101`) 개시 서명
+     - [x] P1a 종료 승인 및 G1 관문 판정(`#17`, `#36`, `#101`) 개시 서명 (2026-12-15 `fbf59ad` 기준 `kcenon` P1a 종료 승인 완료; G1 관문 판정 대기)

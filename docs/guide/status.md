@@ -8,8 +8,8 @@ This page summarizes **what works today in the prototype and what remains planne
 
 Salus is at the **language design draft (v0.1.6) and working multi-engine prototype** stage. You can write, check, run, debug, test, and build native binaries with the prototype, but it is **not** a v1 product and **must not be used for medical device software or real patient data.**
 
-- **Official phase**: Track L (language) **P1a (types and simple borrows)**. P0 (syntax experiment) is complete.
-- **Gates passed**: **G0 (kickoff)** only. P1a exit evidence is assembled and pending owner approval; no gate from G1 onward has a recorded pass.
+- **Official phase**: Track L (language) has completed **P0** and **P1a (types and simple borrows)** (`kcenon` approved P1a exit on 2026-12-15, Decision #20); Track L now awaits G1 gate judgment before entering P1b.
+- **Gates passed**: **G0 (kickoff)** only. P1a exit is approved and **G1** gate judgment (`#17`, `#36`, `#101`) is next; no gate from G1 onward has a recorded pass.
 - **Claims Register**: 78 tracked claims (`spec/claims.md`) — **23 promoted to `Evidenced` within prototype scope** (unit dimensions, unused `Result`/futures, coordinate frames, exhaustive `match`, moves/borrows, numeric conversions, contracts, module boundaries, `Send`/`Sync`, range deserialization, release reproducibility, etc.), with 55 remaining design-only pending product/clinical phases. [Tested claims](../prereg/claims-p1a-tested.md)
 - **Human/clinical review**: External participant studies and medical/regulatory expert reviews stand at 0. All current evidence is automated verification and technical rehearsals.
 
@@ -60,15 +60,15 @@ Key additions beyond the initial P1a prototype baseline:
 ## Roadmap
 
 ```text
-[G0 Passed] ─┬─ Track L: P0 (done) → P1a (in progress) → [G1] → P1b → P2 → [G2] → P3 (MVP) → [G3] → P3b → [G3b] → P5 → [G4] → v1
+[G0 Passed] ─┬─ Track L: P0 (done) → P1a (done) → [G1 (next)] → P1b → P2 → [G2] → P3 (MVP) → [G3] → P3b → [G3b] → P5 → [G4] → v1
              └─ Track M: M1 → M2·M3 → M4 …   (language-agnostic medical verification assets)
 ```
 
 | Phase | Goal | Status |
 |---|---|---|
 | **P0** Syntax experiment | Finalize syntax, parse doc examples, AST interpreter | Complete |
-| **P1a** Types & simple borrows | Types, units, Phase 1 borrow checking, MIR interpreter | **In progress** (exit evidence compiled, pending owner approval) |
-| **G1** Investment decision | Evaluate remaining schedule, alternatives, and development process | In preparation (participant study removed as gate condition on 2026-12-06) |
+| **P1a** Types & simple borrows | Types, units, Phase 1 borrow checking, MIR interpreter | **Complete** (exit approved by `kcenon` on 2026-12-15, `develop` @ `fbf59ad`) |
+| **G1** Investment decision | Evaluate remaining schedule, alternatives, and development process | **Next gate — ready for owner judgment** (P1a exit approved; participant study removed as gate condition on 2026-12-06) |
 | **P1b / P2** Debugger & Native | REPL, DAP, record/replay, LLVM backend, hardening | Prototype implementations exist; formal phase gates follow G1 |
 | **P3 / P3b** Medical MVP & Gateway | `std.net`, HL7 v2/MLLP, FHIR R4, DICOM SCP, imaging gateway, Borrowck Phase 2 | Prototype shims & kcenon adapters exist; formal product phase follows G2 |
 | **P5** Regulatory tooling | Safety class profiles (A/B), traceability, SBOM, evidence package | Planned |
