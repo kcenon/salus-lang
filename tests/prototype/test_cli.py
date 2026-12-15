@@ -12911,7 +12911,7 @@ async fn main() {
 
     @classmethod
     def end_outcome(cls, kind="start", sequence=0, task=0, revision=0, file=0, line=0, column=0, events=0):
-        """이 판의 v2 중단 기록이 결과 바이트 자리에 담는 끝난 자리다(결과 3 뒤에 종류·순번·태스크·프레임 리비전·파일·행·열·
+        """이 판의 v1·v2 중단 기록이 결과 바이트 자리에 담는 끝난 자리다(결과 3 뒤에 종류·순번·태스크·프레임 리비전·파일·행·열·
         끝난 때까지 관찰한 사건 수). 첫 go 전(start)은 모두 0이다."""
         return struct.pack("<BBQQIIIII", 3, cls.END_KINDS[kind], sequence, task, revision, file, line, column, events)
 
@@ -13868,9 +13868,9 @@ async fn main() {
                          b"waiting\nhalf\nafter\n")
 
     @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
-    def test_v2_interrupted_flag_accepts_only_an_outcome_free_mir_session_and_v1_debug_records_are_unchanged(self):
+    def test_v2_interrupted_flag_accepts_only_an_outcome_free_mir_session(self):
         state = self.key_state()
-        seal, unseal = self.aead()
+        seal, _ = self.aead()
         app = self.linked_tree(self.source.parent / "linked")
         texts, sources = linked_sources(app.parent)
         record = self.source.with_name("crafted.salrec")
@@ -13914,18 +13914,36 @@ async fn main() {
                 for query in (["--info"], ["--info", "--debug-sources", "1"], ["--info", "--debug-sources", "1", "--summary"], []):
                     bad = self.recorded("replay", record, *query, state=state)
                     self.assertEqual((bad.returncode, bad.stdout, bad.stderr), (2, b"", self.UNSUPPORTED))
-        # 단일 소스 디버그 세션의 v1 기록(중단·완주·핫 리로드 없는 단계 실행)은 이전 CLI와 평문이 같다.
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_v1_debug_records_add_an_end_only_when_interrupted(self):
+        state = self.key_state()
+        _, unseal = self.aead()
         self.write(program('let s = io::read_line(); io::println(text::byte_len(s));'))
-        for i, commands in enumerate((b"q\n", b"s\nq\n", b"c\nabc\n", b"")):
-            for name, tool, _ in self.baselines():
-                with self.subTest(v1=commands, baseline=name):
-                    new, old = self.source.with_name(f"new-{i}-{name}.salrec"), self.source.with_name(f"old-{i}-{name}.salrec")
-                    after = self.recorded("debug", "--record", new, self.source, stdin=commands, state=state)
-                    before = self.old(tool, "debug", "--record", old, self.source, stdin=commands, state=state)
-                    self.assertEqual((after.returncode, after.stdout, after.stderr),
-                                     (before.returncode, before.stdout, before.stderr))
-                    self.assertEqual(unseal(new), unseal(old))
-                    self.assertEqual(unseal(new)[0], b"SALREC01")
+        texts = [self.source.read_bytes()]
+        # 단일 소스 재생을 지원하기 전의 CLI는 중단 때 결과 0을 썼다. 이제는 결과 3과 끝난 자리를 쓴다.
+        # 완주한 기록은 그대로다. 이전 CLI가 없어도 네 세션의 평문 전체를 독립 작성기와 대조한다.
+        cases = ((b"q\n", self.end_outcome()),
+                 (b"s\nq\n", self.end_outcome("site", 1, 1, 1, 0, 3, 1)),
+                 (b"c\nabc\n", None),
+                 (b"", self.end_outcome()))
+        for i, (commands, end) in enumerate(cases):
+            with self.subTest(v1=commands):
+                new = self.source.with_name(f"new-{i}.salrec")
+                after = self.recorded("debug", "--record", new, self.source, stdin=commands, state=state)
+                self.assertEqual((after.returncode, after.stdout), (0, b"4\n" if end is None else b""), after.stderr)
+                consumed, flags = (b"abc\n", 4) if end is None else (b"", 4 | 32)
+                expected = record_payload(self.source.absolute(), texts, consumed, flags=flags,
+                                          outcome=self.NO_OUTCOME if end is None else end)
+                self.assertEqual(unseal(new), (b"SALREC01", expected))
+                previous = expected if end is None else self.without_end(expected, end)
+                for name, tool, _ in self.baselines():
+                    with self.subTest(baseline=name):
+                        old = self.source.with_name(f"old-{i}-{name}.salrec")
+                        before = self.old(tool, "debug", "--record", old, self.source, stdin=commands, state=state)
+                        self.assertEqual((before.returncode, before.stdout, before.stderr),
+                                         (after.returncode, after.stdout, after.stderr))
+                        self.assertEqual(unseal(old), (b"SALREC01", previous))
 
     @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
     def test_v2_reload_markers_carry_each_revision_and_malformed_revisions_are_refused(self):
