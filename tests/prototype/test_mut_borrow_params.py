@@ -32,6 +32,23 @@ class MutBorrowParamsTests(unittest.TestCase):
                 self.assertEqual(res.stdout, expected_out)
                 self.assertEqual(res.stderr, "")
 
+    def test_mut_borrow_of_move_capture_persists_across_calls(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = self.write_case(
+                Path(td),
+                "move_capture.sal",
+                "module demo.move_capture;\n"
+                "struct Token { id: i32; }\n"
+                "fn step(p: &mut Token) -> i32 { p.id += 1; p.id }\n"
+                "fn main() {\n"
+                "    var y = Token { id: 0 };\n"
+                "    var bump = move || { step(&mut y) };\n"
+                "    io::println(bump());\n"
+                "    io::println(bump());\n"
+                "}\n",
+            )
+            self.assert_three_engines(src, "1\n2\n")
+
     def test_mut_struct_param_in_place_mutation_three_engines(self):
         with tempfile.TemporaryDirectory() as td:
             src = self.write_case(

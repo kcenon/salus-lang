@@ -1568,6 +1568,22 @@ constexpr OwnershipRow kOwnership[] = {
      "struct Root { pair: Pair; }\n"
      "fn f(p: &mut Root) { let q = &mut p; let mid = &mut q.pair; let r = &mid.left; q.pair.right.id = r.id; }\n",
      "accepted", "다시 빌릴 때마다 모든 중간 참조의 경로를 연장해 같은 부모의 다른 필드까지 막지 않는다"},
+    {"deep-reborrow-parent-still-live",
+     "struct Root { pair: Pair; }\n"
+     "fn f(p: &mut Root) { let q = &mut p; let mid = &mut q.pair; let r = &mid.left; q.pair.right.id = r.id; let last = mid.right.id; }\n",
+     "5:93: [E_BORROW] cannot access 'q.pair.right.id' while it is mutably borrowed",
+     "대입 뒤에도 중간 참조를 쓰면 그 참조가 빌린 필드 전체가 아직 보호된다"},
+    {"shared-reborrow-ended-before-write",
+     "fn f(p: &mut Pair) { let q = &mut p; let r = &q.left; let n = r.id; q.left.id = n + 3; }\n",
+     "accepted", "공유 참조를 마지막으로 쓴 뒤에는 같은 필드를 다시 바꿀 수 있다"},
+    {"shared-argument-alongside-shared-loan",
+     "fn read(t: &Token) -> i32 { t.id }\n"
+     "fn f(p: &mut Pair) -> i32 { let a = &p.left; read(&p.left) + a.id }\n",
+     "accepted", "공유로 빌린 필드를 다른 함수에도 공유 참조로 넘길 수 있다"},
+    {"move-closure-mutates-own-capture",
+     "fn step(p: &mut Token) -> i32 { p.id += 1; p.id }\n"
+     "fn f() { var y = Token { id: 0 }; var bump = move || { step(&mut y) }; io::println(bump()); io::println(bump()); }\n",
+     "accepted", "가변 클로저가 소유한 캡처를 여러 번 가변 인자로 넘길 수 있다"},
     {"second-reborrow-requires-exclusive-access",
      "fn f(p: &mut Pair) { let q = &mut p; let r = &q.left; let s = &mut q.left; s.id = r.id; }\n",
      "4:63: [E_BORROW] cannot borrow 'q.left' while it is already borrowed",
