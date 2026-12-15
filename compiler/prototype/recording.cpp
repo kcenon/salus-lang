@@ -245,7 +245,7 @@ std::string encode_recording(const Recording& r) {
     number(out, flags, 1);
     number(out, r.input_size);
     if (r.embedded_input) out.append(*r.embedded_input);
-    // 끝난 자리를 담은 중단 기록(v2)의 결과 바이트는 3이다. 종류(1)·순번(8)·태스크(8)·프레임 리비전(4)·파일 번호(4)·행(4)·열(4)·
+    // 끝난 자리를 담은 중단 기록(v1·v2)의 결과 바이트는 3이다. 종류(1)·순번(8)·태스크(8)·프레임 리비전(4)·파일 번호(4)·행(4)·열(4)·
     // 끝난 때까지 관찰한 사건 수(4)가 뒤따른다.
     number(out, r.end ? 3 : r.failure ? 2 : r.result ? 1 : r.main_result ? (*r.main_result ? 4 : 5) : 0, 1);
     if (r.end) {
@@ -326,9 +326,9 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     const auto flags = in.number(1);
     // v2의 리로드 표지(16)와 중단 표지(32)는 MIR 기록(4)에만 받는다. 이 판 이전의 v2 판독기는 리로드 표지를 받지 않으므로
     // 여러 판 기록을 다른 종류로 오인하지 않고 거부한다. v1의 조합은 이전 판과 같다.
-    // 네이티브 표지(64)는 MIR·리로드·중단 표지와 함께 오지 않는다. 순번 표지(128)는 리로드 표지가 있는 v2 MIR 기록에만
-    // 온다. 이 판 이전의 판독기는 128 이상을 모르는 표지로 거부하므로 순번을 담은 여러 판 기록을 열지 않는다.
-    // 단일 소스(v1)의 순번 표지도 리로드 표지가 있는 MIR 기록에만 온다. 직전 판까지의 판독기는 v1의 128을 거부한다.
+    // 네이티브 표지(64)는 MIR·리로드·중단 표지와 함께 오지 않는다.
+    // 순번 표지(128)는 v1·v2 모두 리로드 표지가 있는 MIR 기록에만 온다. 각 형식에서 순번을 지원하기 전의 판독기는
+    // 이 표지를 거부하므로 순번을 담은 여러 판 기록을 열지 않는다.
     if ((flags & 3) == 3 || (linked && (flags & (16 | 32)) && !(flags & 4)) ||
         ((flags & 64) && (flags & (4 | 16 | 32))) || ((flags & 128) && (!(flags & 16) || !(flags & 4))))
         invalid();
