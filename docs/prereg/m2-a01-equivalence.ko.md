@@ -149,7 +149,11 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-reje
 
 G3 Linux 작업은 현재 체크아웃의 결과에 `tests/m2/test_g3_evidence_contract.py --check-dir artifacts/g3-linux-x86-64`를 실행한다. 커밋과 두 사례의 비교 결과, 사례·반복 번호 조합 20개, 원본으로 다시 계산한 요약을 확인한다. 옵션을 생략하면 보관한 실행 기록을 검사한다.
 
-Linux 작업은 측정용 `processor.rs`와 `admission.sal`을 각각 한 번 빌드한다. 실행 전과 성공 직후 SHA-256을 대조하고 측정 직전 빌드·임시 파일시스템에 남은 쓰기를 동기화한다. `measure_ack.py`에서 `rehearse.py`로 `--processor`와 `--native-processor`를 넘긴다. 옵션을 생략한 실행기는 회차마다 빌드한다. 매회 새 모의 서버를 띄우고 실행기마다 새 저널을 사용하며 요청마다 워커 프로세스를 시작한다. 첫 실행도 측정에 포함하며 같은 실행 파일을 다시 사용할 때보다 오래 걸릴 수 있다.
+Linux 워크플로는 빌드 실행기에서 회귀 시험을 수행하고 `processor.rs`와 `admission.sal`을 빌드한다. 두 오프라인 비교에 사용한 컴파일러와 워커를 다음 작업의 새 실행기로 전송한다. 측정 작업은 실행 전과 성공 직후 커밋과 빌드 작업의 SHA-256 목록을 대조하며, 측정 직전 파일시스템의 쓰기를 동기화한다. 보관한 해시 목록으로 워커 해시, 빌드 정보, 비교 보고서가 서로 일치하는지 확인한다. 보관 자료만으로 실행 파일의 진위를 입증할 수는 없다.
+
+`measure_ack.py`에서 `rehearse.py`로 `--processor`와 `--native-processor`를 넘긴다. 옵션을 생략한 실행기는 회차마다 빌드한다. 매회 새 모의 서버를 띄우고 실행기마다 새 저널을 사용하며 요청마다 워커 프로세스를 시작한다. 측정 호스트의 첫 실행도 포함한다. 예열이나 자동 재시도 없이 요청별 250 ms 기준을 적용한다.
+
+2026-12-15 [단일 호스트 검사 `37a3415`](https://github.com/kcenon/salus-lang/actions/runs/49449100840)에서는 80회 중 79회가 완료됐고 ACK 328건을 집계했다. `retry-and-rejection` 9회차 Rust의 4번째 요청이 `frame_wait`에서 250.441492 ms로 기한을 넘겼다. 수신기가 `ordinal` 진입 67.797 ms 뒤 `finish`에 도달했으며 그 다음 전송 기록은 없다. 이 기록만으로 정체 원인을 확정할 수 없다. [원자료](../../review/m2-equivalence/evidence/37a3415-linux-x86-64/ack-measure.jsonl), [요약](../../review/m2-equivalence/evidence/37a3415-linux-x86-64/ack-summary.json), [호스트 자료](../../review/m2-equivalence/evidence/37a3415-linux-x86-64/)를 실패 표본으로 보존한다. 작업을 분리해 측정 호스트의 빌드 부하는 없앴으나 공유 호스트에서 지연은 다시 발생할 수 있다.
 
 Linux 작업은 저널 파일시스템과 운영체제가 제공하는 CPU·입출력 대기 지표를 기록하고 `--trace-receiver`를 켠다. SQLite는 디스크 저장과 `synchronous=FULL`을 유지한다. 원본 JSONL의 `receiver_phases_ns`에 실행기별로 프레임 순서에 따라 단조 시각을 기록한다. 인접한 시각의 차이로 순번 저장, 워커 실행, 저널 준비, FHIR 확인, 시도 저장, HTTP PUT, 저널 확정, ACK 송신 구간을 나눌 수 있다. 재전송과 거부에서는 일부 단계를 건너뛴다. 강제 종료 시에는 앞부분만 남을 수 있다. 마지막 기록은 관찰이 끊긴 위치를 보여 주며 지연 원인까지 확정할 수는 없다. 송신 측의 250ms 기한에는 여전히 ACK 전체 검증 시간이 포함된다.
 
