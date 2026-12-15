@@ -1880,8 +1880,8 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
     // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
     const Type target = scoped_type(e.text, e.pos);
     const Expr& operand = e.args.front();
-    const auto special = target.kind == Kind::Number && target.quantity
-        ? explicit_f64_nonfinite(operand) : std::nullopt;
+    std::optional<double> special;
+    if (target.kind == Kind::Number && target.quantity) special = explicit_f64_nonfinite(operand);
     if ((checking_constant_value_ || (current_function_ && current_function_->is_constexpr)) &&
         !is_i32_quantity(target) && !is_i64_quantity(target) && target.kind != Kind::Float32 &&
         e.text != "f64" && !special)
