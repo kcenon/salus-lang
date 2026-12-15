@@ -8,6 +8,7 @@ on:
       - "tools/quality.py"
       - "tools/coverage.py"
       - "tools/mutate.py"
+      - "tests/g2/test_engine_parity.py"
       - "tests/fuzz/differential/**"
       - "tests/backends/**"
       - ".github/workflows/prototype-quality.yml"
@@ -55,6 +56,8 @@ jobs:
             compiler/prototype/build-cmake-coverage/salus test --engines=both examples/logic.sal
           LLVM_PROFILE_FILE="/tmp/salus-cov/salus-%p.profraw" \
             compiler/prototype/build-cmake-coverage/salus check examples/prototype.sal
+          LLVM_PROFILE_FILE="/tmp/salus-cov/recursion-%m.profraw" \
+            python3 -IB tests/g2/test_engine_parity.py compiler/prototype/build-cmake-coverage/salus -k recursion_depth
           llvm-profdata merge -sparse /tmp/salus-cov/*.profraw -o /tmp/salus-cov/salus.profdata
           llvm-cov export --summary-only compiler/prototype/build-cmake-coverage/salus \
             -instr-profile=/tmp/salus-cov/salus.profdata > /tmp/salus-cov/coverage-summary.json

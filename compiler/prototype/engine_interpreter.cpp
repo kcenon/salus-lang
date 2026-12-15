@@ -2705,6 +2705,11 @@ private:
     }
 
     Value eval_sync(const Expr& e, Env& env) {
+        // 동기 평가 한 번에 여러 C++ 스택 프레임을 쓴다. 깊은 식이나 재귀 호출은
+        // 코루틴으로 이어서 평가한다. Salus 호출 한도와 소멸자 예비는 Depth가 그대로 센다.
+        constexpr int sync_expression_limit = 128;
+        if (sync_eval_depth_ >= sync_expression_limit) return eval(e, env).sync();
+        const ScopedCount nesting(sync_eval_depth_);
         const ExprInfo& meta = info(e);
         if (meta.variant) return eval(e, env).sync();
         if (meta.unit_result_argument) return eval_sync(e.args.front(), env);
@@ -2926,6 +2931,7 @@ private:
     bool mask_output_;
     std::uint64_t next_token_ = 1;
     int depth_ = 0;
+    int sync_eval_depth_ = 0;
     std::vector<Owned> owned_;   // 모든 활성 영역의 소유권 등록이며, 오래된 것부터 나열한다.
     std::vector<Owned> returns_; // 활성 호출마다: 반환 중인 소유 값이다.
     Value break_value_{};        // 가장 가까운 `loop`로 전파 중인 break 값이다.

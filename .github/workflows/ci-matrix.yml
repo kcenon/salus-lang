@@ -71,4 +71,5 @@ jobs:
           python3 -IB tests/prototype/test_validate_ref.py -v
           python3 -IB tests/prototype/test_build_stamp_schema.py -v
           python3 -IB tests/verify/test_suite_registry.py -v
+          python3 -IB tests/verify/test_coverage_tool.py -v
           python3 -B tools/doccheck/check.py --syntax
