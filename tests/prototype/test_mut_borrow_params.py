@@ -1,11 +1,12 @@
 """Track Z3 tests: Phase 2 borrow checker foundations (general &mut parameters and aliasing checks)."""
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SALUS = ROOT / "compiler/prototype/build/salus"
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 ENGINES = ("ast", "mir", "native")
 
 

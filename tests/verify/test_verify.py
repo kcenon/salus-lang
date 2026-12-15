@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -867,7 +868,9 @@ class StageExecution(unittest.TestCase):
     def test_regressions_use_the_selected_build_even_with_an_external_binary(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "another build" / "salus"
-            target = set(self.verify.REGRESSION_SUITES) | {"qualification-kit"}
+            binary.parent.mkdir()
+            binary.symlink_to(sys.executable)
+            target = (set(self.verify.REGRESSION_SUITES) - {"build-stamp-schema", "validate-ref"}) | {"qualification-kit"}
             with mock.patch.dict(os.environ, SALUS_BIN="external"), mock.patch.object(
                     self.verify, "execute", return_value=(0, "Ran 1 test in 0.001s\nOK\n", "")) as execute:
                 for stage in self.verify.full_stages(binary):
@@ -880,6 +883,20 @@ class StageExecution(unittest.TestCase):
                             self.assertEqual(os.environ["SALUS_BIN"], "external")
                 self.assertFalse(target)
 
+    def test_missing_or_non_executable_compiler_stops_a_mixed_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "salus"
+            stage = next(stage for stage in self.verify.full_stages(binary) if stage[0] == "differential-parity")
+            with mock.patch.object(self.verify, "execute") as execute:
+                for state in ("missing", "not executable"):
+                    if state == "not executable":
+                        binary.write_bytes(b"")
+                        binary.chmod(0o644)
+                    result = self.verify.run_stage(*stage)
+                    self.assertEqual(result["status"], "error", state)
+                    self.assertIn(str(binary), result["detail"])
+                execute.assert_not_called()
+
     def test_empty_success_and_all_skipped_suites_are_not_passes(self):
         for count, skipped, status in ((0, 0, "error"), (3, 3, "unavailable"), (3, 2, "passed")):
             with self.subTest(count=count, skipped=skipped):
@@ -890,6 +907,15 @@ class StageExecution(unittest.TestCase):
                 if status == "unavailable":
                     self.assertTrue(result["reason"])
                     self.assertEqual((result["tests"], result["skipped"]), (3, 3))
+
+    def test_native_regression_modules_bind_the_requested_executable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            selected = Path(tmp) / "selected" / "salus"
+            with mock.patch.dict(os.environ, SALUS_BIN=str(selected)):
+                for sid, (path, *_) in self.verify.REGRESSION_SUITES.items():
+                    if "clang++" in self.verify.STAGE_TOOLS.get(sid, ()):
+                        with self.subTest(stage=sid):
+                            self.assertEqual(runpy.run_path(str(ROOT / path))["SALUS"], selected)
 
     def test_successful_make_without_a_sanitized_archive_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:

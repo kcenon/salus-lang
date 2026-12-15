@@ -904,6 +904,8 @@ def run_stage(sid, kind, argv, binary=None):
     overrides = dict(STAGE_ENV.get(sid, {}))
     if kind == "unittest" and binary is not None:
         # 단독 실행용 SALUS_BIN이 검증 대상 빌드를 바꾸지 않게 한다.
+        if not (binary.is_file() and os.access(binary, os.X_OK)):
+            return res("error", f"검증 대상 컴파일러를 실행할 수 없습니다: {binary}")
         overrides["SALUS_BIN"] = str(binary.resolve())
     if building and "sanitized-runtime" in argv and not os.environ.get("SALUS_RT_CXX"):
         overrides["SALUS_RT_CXX"] = os.environ.get("SALUS_CLANGXX") or "clang++"
@@ -1058,7 +1060,7 @@ def full_stages(binary):
     yield "stdlib-crypto-and-doc", "unittest", py + ["tests/prototype/test_stdlib_crypto_and_doc.py", str(binary)], None
     yield "stdlib-path-cli", "unittest", py + ["tests/prototype/test_stdlib_path_cli.py", str(binary)], None
     for sid, inputs in REGRESSION_SUITES.items():
-        yield sid, "unittest", py + [inputs[0]], binary
+        yield sid, "unittest", py + [inputs[0]], binary if PROCESSOR in inputs else None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
     yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),

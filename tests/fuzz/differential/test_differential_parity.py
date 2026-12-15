@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-SALUS = ROOT / "compiler/prototype/build/salus"
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 
 
 class DifferentialParityTests(unittest.TestCase):
@@ -58,7 +58,9 @@ class DifferentialParityTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_ast_vs_mir_vs_llvm_differential_parity(self) -> None:
-        if not SALUS.is_file():
+        if "SALUS_BIN" in os.environ:
+            self.assertTrue(SALUS.is_file() and os.access(SALUS, os.X_OK), f"invalid SALUS_BIN: {SALUS}")
+        elif not SALUS.is_file():
             self.skipTest(f"salus binary not built at {SALUS}")
         rng = random.Random(20261213)
         with tempfile.TemporaryDirectory() as tmp:
