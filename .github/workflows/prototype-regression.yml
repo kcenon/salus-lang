@@ -142,5 +142,8 @@ jobs:
       - name: Run full PrototypeCLI regression suite (test_cli.py)
         run: python3 -IB tests/prototype/test_cli.py
 
-      - name: Verify stage input coverage contract
-        run: python3 -IB tests/verify/test_verify.py StageInputsCoverReads -v
+      - name: Verify stage selection, prerequisites and compiler binding
+        run: |
+          python3 -IB tests/verify/test_verify.py -v StageInputsCoverReads ChangeSelection StageExecution \
+            VerificationCLI.test_declared_missing_clang_skips_native_stages_and_their_prerequisites \
+            VerificationCLI.test_full_mode_registers_every_stage_in_order

@@ -35,30 +35,44 @@ SANITIZER_FLAGS = ("CXXFLAGS=-O1 -g -fno-omit-frame-pointer "
 RUST_GUIDANCE = "Rust 비교 시험을 실행하려면 cargo와 rustc를 PATH에 추가하세요."
 DIAGNOSTICS_SUITE = "tests/prototype/test_diagnostics_catalog.py"
 FRONTEND_UNIT_SUITE = "tests/unit/test_frontend.py"
-# salus build로 네이티브 실행 파일을 링크해 clang++(또는 SALUS_CLANGXX)가 필요한 단계다. 프런트엔드 단위 시험은
-# Makefile의 $(CXX)로 컴파일·링크하므로 make만 있으면 된다(기본 빌드 단계가 이미 요구한다).
-CLANG_STAGES = ("lint", "diagnostics", "cli-contract", "examples", "guide-examples", "compiler-examples", "m1",
-                "g2-engines", "g2-parity", "claims", "acceptance", "sanitizer-diagnostics", "sanitizer-engines")
+# 네이티브 프로그램을 링크하거나 Clang으로 헤더·런타임을 검사하는 단계다. 복수 도구와 독립 회귀는 아래에 둔다.
+CLANG_STAGES = (
+    "lint", "cli", "diagnostics", "cli-contract", "examples", "frontend-unit", "guide-examples", "compiler-examples",
+    "m1", "m1-hu-two-paths", "g2-engines", "g2-parity", "claims", "perf-guarantees", "supervisor-dev",
+    "compiler-audit-allow", "phi-generic", "editor-formatter-contract", "coding-parse", "cli-sbom-provenance",
+    "cli-evidence-coverage", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
+    "native-runtime", "native-lifecycle-asan", "m2-ack-measure", "qualification-kit",
+    "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance",
+    "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance",
+    "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c",
+    "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi",
+    "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink",
+    "i64-arithmetic", "pkg-lock-imports", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc",
+    "stdlib-path-cli", "acceptance", "claims-harness", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics",
+    "sanitizer-frontend", "sanitizer-engines", "ai-authoring",
+)
 CLANG_GUIDANCE = "네이티브 비교에는 clang++가 필요합니다. SALUS_CLANGXX로 경로를 지정할 수 있습니다."
 NODE_GUIDANCE = "VS Code 확장 검증에 필요한 Node.js 22 이상을 PATH에 추가하세요."
 TOOL_GUIDANCE = {"clang++": CLANG_GUIDANCE, "cargo": RUST_GUIDANCE, "rustc": RUST_GUIDANCE, "node": NODE_GUIDANCE}
 # 단계마다 실행 전에 PATH에서 확인하는 외부 도구다(make·Python·C++ 컴파일러는 첫 build 단계가 이미 요구한다). rust 뒤의
 # M2 단계는 rustc로 Rust 비교 처리기를 직접 빌드하고, comparison·pilot은 cargo로 비교 크레이트를 직접 빌드한다(rust
-# 단계의 산출물을 읽지 않는다). m2-salus·m2-restart는 salus build로 네이티브 처리기도 만든다. 도구가 없으면 그 단계는
+# 단계의 산출물을 읽지 않는다). m2-salus·m2-network·m2-restart는 네이티브 처리기도 만든다. 도구가 없으면 그 단계는
 # 오류(종료 코드 2)로 멈춘다. `--allow-missing-tool 도구=사유`로 없음을 선언한 도구만 그 단계를 "빠짐"으로 남긴다.
 STAGE_TOOLS = {
     **{sid: ("clang++",) for sid in CLANG_STAGES},
     "rust": ("cargo", "rustc"),
-    "m2-live": ("rustc",), "m2-salus": ("rustc", "clang++"), "m2-network": ("rustc",),
+    "m2-live": ("rustc",), "m2-salus": ("rustc", "clang++"), "m2-network": ("rustc", "clang++"),
     "m2-restart": ("rustc", "clang++"),
     "comparison": ("cargo", "rustc"), "pilot": ("cargo", "rustc"),
-    "editor-lint": ("node",), "debug-adapter": ("node",), "test-explorer": ("node",), "editor-modules": ("node",),
+    "editor-lint": ("node",), "debug-adapter": ("node",), "test-explorer": ("node", "clang++"), "editor-modules": ("node",),
 }
-KNOWN_TOOLS = tuple(sorted({tool for tools in STAGE_TOOLS.values() for tool in tools}))
-# 앞 단계의 산출물을 쓰는 단계다. 앞 단계가 빠지면 이 단계도 "빠짐(선행 단계 없음)"이다. 지금은 새니타이저 빌드를
-# 인수로 받는 네 단계뿐이다. 새니타이저 빌드 자체는 선언으로 뺄 도구가 없어, 이 연결은 시험의 가짜 단계로만 실행된다.
-STAGE_PREREQUISITES = {sid: ("sanitizer-build",) for sid in
-                       ("sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend", "sanitizer-engines")}
+# 두 빌드 디렉터리는 런타임을 공유하지 않는다. 앞 단계가 빠지면 이 단계도 "빠짐(선행 단계 없음)"이다.
+STAGE_PREREQUISITES = {
+    "native-lifecycle-asan": ("native-runtime",),
+    "array-assign-and-float-range": ("native-runtime",),
+    **{sid: ("sanitizer-build",) for sid in
+       ("sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend", "sanitizer-engines")},
+}
 # tests/·review/ 아래의 test_*.py 가운데 --full 단계로 돌리지 않는 것과 그 사유다. 나머지는 모두 full_stages()의
 # 단계에 있어야 하며, tests/verify/test_suite_registry.py가 새 시험 파일의 등록 누락과 낡은 항목을 잡는다.
 DICOM_PEER = ("pynetdicom·pydicom을 설치한 별도 가상 환경(tests/dicom/requirements.txt)이 필요하다. "
@@ -130,7 +144,7 @@ REGRESSION_SUITES = {
     "multi-param-generics": ("tests/prototype/test_multi_param_generics.py", PROCESSOR),
     "mut-borrow-params": ("tests/prototype/test_mut_borrow_params.py", PROCESSOR),
     "nll-and-cross-feature": ("tests/prototype/test_nll_and_cross_feature.py", PROCESSOR),
-    "opus55-compiler-soundness": ("tests/prototype/test_opus55_compiler_soundness.py", PROCESSOR),
+    "opus55-compiler-soundness": ("tests/prototype/test_opus55_compiler_soundness.py", PROCESSOR, "stdlib/"),
     "opus55-runtime-systems": ("tests/prototype/test_opus55_runtime_systems.py", PROCESSOR, "stdlib/", "runtime/"),
     "opus55-stdlib-pure": ("tests/prototype/test_opus55_stdlib_pure.py", PROCESSOR, "stdlib/", "runtime/"),
     "ref-returns-and-concept-check": ("tests/prototype/test_ref_returns_and_concept_check.py", PROCESSOR),
@@ -140,6 +154,10 @@ REGRESSION_SUITES = {
     "three-engine-fuzz": ("tests/prototype/test_three_engine_fuzz.py", PROCESSOR),
     "validate-ref": ("tests/prototype/test_validate_ref.py", "tools/validate_ref.py"),
 }
+# 독립 회귀 가운데 이 두 도구 시험을 제외한 단계는 네이티브 프로그램을 링크한다.
+STAGE_TOOLS.update({sid: ("clang++",) for sid in REGRESSION_SUITES
+                    if sid not in ("build-stamp-schema", "validate-ref")})
+KNOWN_TOOLS = tuple(sorted({tool for tools in STAGE_TOOLS.values() for tool in tools}))
 STAGE_INPUTS = {
     "lint": (PROCESSOR, "tools/lint.py"),
     "cli": _CLI,
@@ -205,6 +223,7 @@ STAGE_INPUTS = {
     "cli-cross-target": (PROCESSOR, ".github/workflows/release-multiplatform.yml", "tests/prototype/test_cli_cross_target.py"),
     "semantic-units": (PROCESSOR, "tests/prototype/test_semantic_units.py"),
     "release-security": (PROCESSOR, "tools/release_symbols.py", "tools/release_sign.py", "tests/prototype/test_release_security.py"),
+    "native-runtime": (PROCESSOR,),
     "native-lifecycle-asan": (PROCESSOR, "tests/g2/test_native_lifecycle_asan.py"),
     "g2-linux-evidence-contract": ("review/g2-coverage/plan.json", "review/g2-coverage/evidence/e6a359b-linux-x86-64/", "tests/g2/test_g2_evidence_contract.py"),
     "p3-core-tools": ("tools/salus_pkg.py", "tools/salus_bindgen.py", "tools/salus_lint.py", "tests/prototype/test_p3_core_tools.py"),
@@ -213,7 +232,7 @@ STAGE_INPUTS = {
     "hl7-fhir-g3": ("tools/med_hl7_fhir.py", "tests/prototype/test_hl7_fhir_g3.py"),
     "g3-defensive-fuzz": ("tools/med_hl7_fhir.py", "tools/net_audit_policy.py", "tools/med_core.py", "tests/prototype/test_g3_defensive_fuzz.py"),
     "m2-a08-a40": ("tools/m2_adt_a08_a40.py", "tests/prototype/test_m2_a08_a40.py"),
-    "m2-ack-measure": ("review/m2-equivalence/measure_ack.py", "tests/m2/test_ack_measure_summary.py"),
+    "m2-ack-measure": _M2,
     "g3-linux-evidence-contract": ("review/m2-equivalence/evidence/4b3ec05-linux-x86-64/", "tests/m2/test_g3_evidence_contract.py"),
     "dicom-gateway": ("tools/med_dicom.py", "tools/gateway_journal.py", "tests/prototype/test_dicom_gateway.py"),
     "g3b-reconcile-hu": ("tools/quarantine_cli.py", "review/m1-hu/", "tests/prototype/test_g3b_reconcile_and_hu.py"),
@@ -250,13 +269,13 @@ STAGE_INPUTS = {
     "rt-db-crash-recovery": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_db_crash_recovery.py"),
     "rt-observability-abi": (PROCESSOR, "runtime/", "stdlib/", "tests/prototype/test_rt_observability_abi.py"),
     "rt-pacs-bridge-abi": (PROCESSOR, "runtime/", "stdlib/", "docs/runtime/", "tests/prototype/test_rt_pacs_bridge_abi.py"),
-    "kcenon-live-link": (PROCESSOR, "runtime/", "tools/kcenon_deps.py", "tests/prototype/test_kcenon_live_link.py"),
+    "kcenon-live-link": (PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "tests/prototype/test_kcenon_live_link.py"),
     "build-autolink": (PROCESSOR, "stdlib/", "runtime/", "tools/kcenon_deps.py", "tests/prototype/test_build_autolink.py"),
     "i64-arithmetic": (PROCESSOR, "tests/prototype/test_i64_arithmetic.py"),
-    "pkg-lock-imports": (PROCESSOR, "tests/prototype/test_pkg_lock_imports.py"),
+    "pkg-lock-imports": (PROCESSOR, "stdlib/salus/", "tests/prototype/test_pkg_lock_imports.py"),
     "cli-lsp": (PROCESSOR, "tests/prototype/test_cli_lsp.py"),
     "u32-and-bitwise": (PROCESSOR, "tests/prototype/test_u32_and_bitwise.py"),
-    "stdlib-codec-datetime": (PROCESSOR, "tests/prototype/test_stdlib_codec_datetime_worker.py"),
+    "stdlib-codec-datetime": (PROCESSOR, "stdlib/", "tests/prototype/test_stdlib_codec_datetime_worker.py"),
     "stdlib-crypto-and-doc": (PROCESSOR, "tests/prototype/test_stdlib_crypto_and_doc.py", "stdlib/salus/"),
     "stdlib-path-cli": (PROCESSOR, "tests/prototype/test_stdlib_path_cli.py", "stdlib/salus/"),
     **REGRESSION_SUITES,
@@ -299,7 +318,7 @@ STAGE_INPUTS = {
     "verify-tests": (PROCESSOR, "tests/verify/", *_VERIFY_IMPORT, "tools/lint.py", "spec/grammar.ebnf", "tests/ui/",
                      "tests/run/", _EXAMPLES, "tests/prototype/cases/", "review/g2-coverage/sources/",
                      "review/prototype-pilot/technical-review-3ed62fa.json", Broad("tests/"), Broad("review/"),
-                     Broad("editors/vscode/"), Broad("tools/")),
+                     Broad("editors/vscode/"), Broad("tools/"), Broad("stdlib/")),
 }
 # 수정할 때마다 돌리는 빠른 검증(--fast)의 단계다. 기본 검수(빌드와 검수 사례)에 더해 린트와, 2026-11-30 같은 기계의
 # 실측에서 한 단계가 약 20초 안에 끝난 처리계·문서·도구 시험을 넣었다(합계 약 1분 반. docs/prereg/toolchain-quality.md의
@@ -881,19 +900,28 @@ def run_stage(sid, kind, argv, binary=None):
         return res("error", f"검증 파일을 찾을 수 없습니다. {argv[2]}")
     if kind == "cargo" and not (ROOT / argv[-1]).is_file():
         return res("error", f"Cargo 패키지를 찾을 수 없습니다. {argv[-1]}")
+    building = kind in ("build", "archive")
+    overrides = dict(STAGE_ENV.get(sid, {}))
+    if kind == "unittest" and binary is not None:
+        # 단독 실행용 SALUS_BIN이 검증 대상 빌드를 바꾸지 않게 한다.
+        overrides["SALUS_BIN"] = str(binary.resolve())
+    if building and "sanitized-runtime" in argv and not os.environ.get("SALUS_RT_CXX"):
+        overrides["SALUS_RT_CXX"] = os.environ.get("SALUS_CLANGXX") or "clang++"
     try:
-        rc, log, _ = execute(argv, BUILD_TIMEOUT if kind == "build" else SUITE_TIMEOUT,
-                             merge=True, env={**os.environ, **STAGE_ENV[sid]} if sid in STAGE_ENV else None)
+        rc, log, _ = execute(argv, BUILD_TIMEOUT if building else SUITE_TIMEOUT,
+                             merge=True, env={**os.environ, **overrides} if overrides else None)
     except Infra as exc:
         return res("error", str(exc))
     tail = log if len(log) <= LOG_TAIL else "[앞부분 생략]\n" + log[-LOG_TAIL:]
     info = f"$ {shlex.join(argv)}\n종료 코드 {rc}\n{tail.rstrip()}"
     skipped = ({"skipped": sum(map(int, SKIP_SUMMARIES[kind].findall(log)))} if kind in SKIP_SUMMARIES else {})
     if rc != 0:
-        setup_error = kind == "build" or (kind in ("doccheck", "lint") and rc == 2)
+        setup_error = building or (kind in ("doccheck", "lint") and rc == 2)
         return {**res("error" if setup_error else "failed", info), **({} if setup_error else skipped)}
     if kind == "build" and not (binary.is_file() and os.access(binary, os.X_OK)):
         return res("error", f"빌드는 성공했으나 실행 파일 없음: {binary}\n{info}")
+    if kind == "archive" and not binary.is_file():
+        return res("error", f"빌드는 성공했으나 런타임 없음: {binary}\n{info}")
     if kind == "lint":
         # 컴파일러가 모르는 경고 이름은 빼고 검사한다(tools/lint.py). 통과한 단계에도 뺀 이름을 남긴다.
         names = [name for line in LINT_UNSUPPORTED.findall(log) for name in line.split(", ")]
@@ -904,6 +932,10 @@ def run_stage(sid, kind, argv, binary=None):
         count = sum(map(int, TEST_SUMMARIES[kind].findall(log)))
         if not count:
             return res("error", f"시험 실행 건수를 확인할 수 없습니다.\n{info}")
+        # unittest의 Ran은 건너뜀을 포함한다. 하위 시험까지 합치면 건너뜀이 더 많을 수도 있다.
+        if kind == "unittest" and skipped["skipped"] >= count:
+            return {**res("unavailable"), "tests": count, **skipped,
+                    "reason": f"시험 {count}건 중 실행한 시험 확인 불가(건너뜀 {skipped['skipped']}건)"}
         return {"id": sid, "status": "passed", "tests": count, **skipped}
     return res("passed")
 
@@ -973,6 +1005,8 @@ def full_stages(binary):
     yield "cli-cross-target", "unittest", py + ["tests/prototype/test_cli_cross_target.py"], None
     yield "semantic-units", "unittest", py + ["tests/prototype/test_semantic_units.py"], None
     yield "release-security", "unittest", py + ["tests/prototype/test_release_security.py"], None
+    argv, compiler = make("build", "sanitized-runtime")
+    yield "native-runtime", "archive", argv, compiler.with_name("libsalus_rt_sanitized.a")
     yield "native-lifecycle-asan", "unittest", py + ["tests/g2/test_native_lifecycle_asan.py"], None
     yield "g2-linux-evidence-contract", "unittest", py + ["tests/g2/test_g2_evidence_contract.py"], None
     yield "p3-core-tools", "unittest", py + ["tests/prototype/test_p3_core_tools.py"], None
@@ -991,7 +1025,7 @@ def full_stages(binary):
     yield "sbom-sealed-integrity", "unittest", py + ["tests/prototype/test_sbom_sealed_integrity.py"], None
     yield "m5-evidence", "unittest", py + ["tests/prototype/test_m5_and_evidence.py"], None
     yield "cvd-drill", "unittest", py + ["tests/prototype/test_cvd_drill.py"], None
-    yield "qualification-kit", "unittest", py + ["tests/prototype/test_qualification_kit.py"], None
+    yield "qualification-kit", "unittest", py + ["tests/prototype/test_qualification_kit.py"], binary
     yield "p4-pacs", "unittest", py + ["tests/prototype/test_p4_pacs.py"], None
     yield "dicom-mwl-acceptance", "unittest", py + ["tests/dicom/test_mwl_acceptance.py", str(binary)], None
     yield "dicom-stgcmt-acceptance", "unittest", py + ["tests/dicom/test_stgcmt_acceptance.py", str(binary)], None
@@ -1024,7 +1058,7 @@ def full_stages(binary):
     yield "stdlib-crypto-and-doc", "unittest", py + ["tests/prototype/test_stdlib_crypto_and_doc.py", str(binary)], None
     yield "stdlib-path-cli", "unittest", py + ["tests/prototype/test_stdlib_path_cli.py", str(binary)], None
     for sid, inputs in REGRESSION_SUITES.items():
-        yield sid, "unittest", py + [inputs[0]], None
+        yield sid, "unittest", py + [inputs[0]], binary
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
     yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),
@@ -1072,7 +1106,7 @@ LABEL = {"passed": "통과", "failed": "실패", "error": "오류",
          "partial": "일부 시험 대기", "design_only": "설계 연결만 확인", "not_run": "미실행",
          "unavailable": "빠짐", "incomplete": "통과(빠진 단계 있음)",
          "skipped": "건너뜀", "selective": "통과(건너뛴 단계 있음)"}
-# incomplete는 실행한 단계가 모두 통과했으나 도구 부재로 뺀 단계가 있는 --full 실행이다. 종료 코드는 0이지만 status와
+# incomplete는 실행한 시험이 통과했으나 도구 부재나 전체 건너뜀 등으로 빠진 단계가 있는 --full 실행이다. status와
 # 최상위 unavailable_stages로 전체 통과(passed)와 구별한다. selective는 --fast·--changed가 고르지 않아 건너뛴 단계가 있는
 # 실행이다. 실행한 단계가 모두 통과하면 종료 코드는 0이고, 빠진 단계가 함께 있어도 selective다(unavailable_stages에 남는다).
 # 둘 다 전체 검증의 통과(passed)가 아니다.
@@ -1205,7 +1239,7 @@ def main(argv=None):
     anchor_caller_tools()
     ap = argparse.ArgumentParser(add_help=False, description=(
         "Salus 시제품을 빌드하고 검수 사례를 실행합니다. 종료 코드는 통과 0, "
-        "기대값 불일치나 회귀 실패 1, 검증 환경 오류 2입니다. --allow-missing-tool로 뺀 단계가 있는 통과도 0이며, "
+        "기대값 불일치나 회귀 실패 1, 검증 환경 오류 2입니다. 도구 부재나 전체 건너뜀으로 빠진 단계가 있는 통과도 0이며, "
         "그때 status는 incomplete이고 빠진 단계는 unavailable_stages에 사유와 함께 남습니다. --fast·--changed로 "
         "건너뛴 단계가 있는 통과도 0이며, 그때 status는 selective이고 건너뛴 단계는 skipped_stages에 남습니다."))
     ap.add_argument("-h", "--help", action="help", help="이 도움말을 보여 주고 종료")

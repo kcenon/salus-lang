@@ -55,7 +55,7 @@ python3 tools/verify.py --json > /tmp/salus-verify.json
 | `cargo` | `rust`, `comparison`, `pilot` |
 | `rustc` | `rust`, `m2-live`, `m2-salus`, `m2-network`, `m2-restart`, `comparison`, `pilot` |
 | `node` | `editor-lint`, `debug-adapter`, `test-explorer`, `editor-modules` |
-| `clang++`(`SALUS_CLANGXX`) | `lint`, `diagnostics`, `cli-contract`, `examples`, `guide-examples`, `compiler-examples`, `m1`, `g2-engines`, `g2-parity`, `claims`, `acceptance`, `sanitizer-diagnostics`, `sanitizer-engines`, `m2-salus`, `m2-restart` |
+| `clang++`(`SALUS_CLANGXX`) | 컴파일러 린트·헤더 검사, 네이티브 프로그램을 빌드하는 시험, 두 새니타이저 빌드와 그 산출물을 쓰는 단계. 정확한 목록은 `tools/verify.py`의 `CLANG_STAGES`·`REGRESSION_SUITES`와 `STAGE_TOOLS`의 복수 도구 항목에 있다. |
 
 ```sh
 python3 -IB tools/verify.py --full --json \
@@ -63,8 +63,9 @@ python3 -IB tools/verify.py --full --json \
   --allow-missing-tool "rustc=이 기계에 Rust 도구 체인이 없다" > /tmp/salus-verify.json
 ```
 
-- 선언한 도구가 필요한 단계는 실행하지 않고 상태 `unavailable`("빠짐")과 사유로 남는다. 통과로 세지 않으며, 실패도 아니어서 다음 단계로 간다. 빠진 단계의 산출물을 쓰는 단계는 "선행 단계 없음"으로 함께 빠진다(`STAGE_PREREQUISITES`). 지금 그런 연결은 `sanitizer-build`와 그 빌드를 인수로 받는 `sanitizer-*` 네 단계뿐이고, `sanitizer-build`에는 선언할 도구가 없어 실제 실행에서는 생기지 않는다. `rust` 뒤의 M2·`comparison`·`pilot` 단계는 `rust`의 산출물을 쓰지 않고 rustc·cargo로 직접 빌드하므로, 선행 단계가 아니라 자기 도구 때문에 빠진다.
-- 단계가 요구하는 도구가 둘 이상이면 모두 선언해야 빠진다. `rust`는 `cargo`와 `rustc`가 모두 필요해, 하나만 선언하면 선언하지 않은 도구를 알리는 오류로 멈춘다.
+- 도구 부재를 선언하면 해당 단계는 사유와 함께 `unavailable`(빠짐)로 기록하고 다음 단계로 넘어간다. 그 산출물이 필요한 단계에는 빠진 선행 단계를 기록한다. `native-runtime`은 `native-lifecycle-asan`과 `array-assign-and-float-range`가 쓸 새니타이저 런타임을 일반 컴파일러 옆에 만든다. `sanitizer-build`는 `sanitizer-*` 시험 네 단계에서 쓸 새니타이저 컴파일러와 런타임을 별도 디렉터리에 만든다. 호출자가 `SALUS_BIN`을 지정해도 검증기에 등록된 Python 회귀 시험과 자격 검증 키트는 검증 대상 빌드를 쓴다.
+- 한 단계에 필요한 도구 중 **없는 도구만 모두** 선언한다. 가령 `m2-network`에는 `rustc`와 `clang++`가 필요하다. `rustc`만 없으면 `rustc`만 선언한다. 누락된 도구를 선언하지 않으면 오류로 멈춘다.
+- 성공한 Python 시험의 건너뜀 수가 총 시험 수 이상이면 실제로 실행한 시험이 있는지 요약만으로 확인할 수 없다. 이 단계는 건수와 함께 `unavailable`로 기록한다. 건너뜀이 총 시험 수보다 적으면 통과 단계에 그 건수를 남긴다.
 - 사유가 비었거나, 어느 단계도 요구하지 않는 도구이거나, 같은 도구를 두 번 선언했거나, 그 도구가 이 기계에 실제로 있거나, 단계를 도는 `--full`·`--fast`·`--changed` 없이 쓰면 아무것도 빌드·실행하지 않고 `stages`의 `missing-tools` 오류(종료 코드 2)로 끝난다. 도구가 있는 환경에서 단계를 피하는 데 이 옵션을 쓸 수 없게 하려는 것이다.
 - 실행한 단계가 모두 통과하고 빠진 단계가 있으면 종료 코드는 0이지만 `status`는 `passed`가 아니라 `incomplete`다. JSON 최상위의 `unavailable_stages`에 빠진 단계와 사유가, `declared_missing_tools`에 선언이 남고, 사람용 출력의 마지막 줄은 `부분 실행 · 빠진 단계 N개(…)`다.
 - 빠진 단계가 있는 실행은 일상 확인과 품질 지표의 부분 기준선에만 쓴다. 관문 판정과 단계 종료 점검표의 `--full` 통과는 빠진 단계가 없는 실행(`status`가 `passed`)이어야 한다. [결함과 변경의 처리](08-roadmap.ko.md#결함과-변경의-처리)
