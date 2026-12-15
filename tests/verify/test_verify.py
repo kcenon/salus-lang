@@ -1111,6 +1111,8 @@ class ChangeSelection(unittest.TestCase):
         # 교차 검증에서 확인한 경로와 실행 단계의 연결이다.
         for path, stage in (("tests/fuzz/valid_programs.hpp", "frontend-unit"),
                             ("tests/m2/test_network.py", "m2-ack-measure"),
+                            ("review/m2-equivalence/evidence/37a3415-linux-x86-64/ack-measure.jsonl",
+                             "g3-linux-evidence-contract"),
                             ("review/m2-equivalence/rehearse.py", "m2-ack-measure"),
                             ("compiler/prototype/main.cpp", "m2-ack-measure"),
                             ("stdlib/salus/datetime.sal", "pkg-lock-imports"),
