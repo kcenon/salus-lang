@@ -1590,7 +1590,8 @@ MAX_ERRORS_CASES = (
 # 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct·Tuple은 e.kind switch(mir_lower.cpp:776)
 # 앞의 구조체 분기(:753)가, Method::Spawn·SpawnJob은 메서드 switch(:894) 앞의 전용 분기(:835, :857에서 반환)가 맡아 각
 # switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다. Cell 생성·읽기·쓰기는 스칼라 슬롯용
-# 전용 경로에서 낮춘다. 클로저 식과 Closure 타입은 지역 let에서 처리한다).
+# 전용 경로에서 낮춘다. Option·Result·Vec의 조합 메서드도 switch 전에 각각의 전용 경로에서 낮춘다.
+# 클로저 식과 Closure 타입은 지역 let에서 처리한다).
 # 이 표는 그 도달 여부를 다시 확인하지 않는다.
 MIR = ("run --engine mir",)
 MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:834·:967·:982 (네 switch)"
@@ -1652,6 +1653,33 @@ MIR_CASES = (
          "values.retain(|value| value > 0); io::println(values.remove(0)); }\n",
          (0, "1\n7\n", ""), MIR,
          mir=(("meta.builtin", "VecNew"), ("meta.method", "VecPush VecLen VecRemove VecRetain"))),
+    Case("OK-mir-option-methods", "Some의 변환과 연결, None의 기본값 선택을 확인한다", MIR_BASIS,
+         "module m;\nfn half(x: i32) -> i32? { Some(x / 2) }\n"
+         "fn main() { let a: i32? = Some(6); let b: i32? = None; "
+         "io::println(a.is_some()); io::println(b.is_none()); "
+         "io::println(a.map(|x| x + 4).and_then(|x| half(x)).unwrap_or(-1)); "
+         "io::println(b.unwrap_or(17)); }\n",
+         (0, "true\ntrue\n5\n17\n", ""), MIR,
+         mir=(("meta.method", "OptionMap OptionIsSome OptionIsNone OptionUnwrapOr OptionAndThen"),)),
+    Case("OK-mir-result-methods", "성공값과 오류값을 구별하고 각각 변환한다", MIR_BASIS,
+         "module m;\nstruct Fault { code: i32; }\n"
+         "fn twice(x: i32) -> Result<i32, Fault> { Ok(x * 2) }\n"
+         "fn main() { let a: Result<i32, Fault> = Ok(5); "
+         "let b: Result<i32, Fault> = Err(Fault { code: 9 }); "
+         "io::println(a.is_ok()); io::println(b.is_err()); "
+         "io::println(a.map(|x| x + 1).and_then(|x| twice(x)).unwrap_or(-1)); "
+         "match b.map_err(|e| Fault { code: e.code + 2 }) { "
+         "Ok(_) => io::println(-1), Err(e) => io::println(e.code), } }\n",
+         (0, "true\ntrue\n12\n11\n", ""), MIR,
+         mir=(("meta.method", "ResultMap ResultIsOk ResultIsErr ResultUnwrapOr ResultAndThen ResultMapErr"),)),
+    Case("OK-mir-vector-methods", "Vec의 변환·집계·조건 판정과 삭제 후 상태를 확인한다", MIR_BASIS,
+         in_main("var v = Vec::<i32>::new(); v.push(2); v.push(3); v.push(4); "
+                 "let w = v.filter(|x| x > 2).map(|x| x * 2); "
+                 "io::println(w.fold(1, |acc, x| acc + x)); "
+                 "io::println(w.any(|x| x == 6)); io::println(w.all(|x| x < 8)); "
+                 "io::println(v.pop().unwrap_or(-1)); v.clear(); io::println(v.is_empty());"),
+         (0, "15\ntrue\nfalse\n4\ntrue\n", ""), MIR,
+         mir=(("meta.method", "VecMap VecFilter VecIsEmpty VecPop VecClear VecFold VecAny VecAll"),)),
     Case("OK-mir-arc", "Arc 생성·복제와 공유 수신자 전달을 MIR이 낮춘다", MIR_BASIS,
          "module m;\nstruct Held { fn code(&self) -> i32 { 7 } }\n"
          "fn main() { let first = Arc::new(Held {}); let second = first.clone(); io::println(second.code()); }\n",
