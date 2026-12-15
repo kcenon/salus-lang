@@ -173,7 +173,8 @@ private:
     std::vector<Place> call_borrows_;
     std::vector<int> shared_call_loans_;
     struct StructureCallLoan {
-        Place place;
+        int var;
+        Path path;
         bool may_suspend;
     };
     std::vector<StructureCallLoan> structure_call_loans_;
@@ -763,6 +764,18 @@ private:
         return bindings_.at(lookup(reference.text)).loan_owner;
     }
 
+    // 이름이 없는 수신자에도 반환 참조의 원래 소유자와 재대여 경로가 남아 있다.
+    // 뒤 인자나 첨자를 평가할 때 그 경로로 쓰거나 이동할 수 없다.
+    void hold_returned_borrows(const Expr& root, bool may_suspend) {
+        if (const auto* loans = borrows_of(root)) {
+            for (const auto& loan : *loans) {
+                structure_call_loans_.push_back({loan.var, loan.path, may_suspend});
+                for (const auto& parent : loan.parents)
+                    structure_call_loans_.push_back({parent.var, parent.path, may_suspend});
+            }
+        }
+    }
+
     void call(const Expr& e) {
         const auto exclusive_base = call_borrows_.size();
         const auto shared_base = shared_call_loans_.size();
@@ -804,7 +817,9 @@ private:
                     observe_parameter(*place, CaptureAccess::Mutate);
                 }
                 if (place)
-                    structure_call_loans_.push_back({std::move(*place), checked.awaited_async_call});
+                    structure_call_loans_.push_back({place->var, std::move(place->path), checked.awaited_async_call});
+                else
+                    hold_returned_borrows(*projection, checked.awaited_async_call);
             }
             if (exclusive) {
                 const Place place = *place_of(argument);
@@ -899,7 +914,8 @@ private:
             projection = &projection->args.front();
             place = place_of(*projection);
         }
-        if (place) structure_call_loans_.push_back({std::move(*place), true});
+        if (place) structure_call_loans_.push_back({place->var, std::move(place->path), true});
+        else hold_returned_borrows(*projection, true);
         expr(e.args.back(), Mode::Borrow);
         structure_call_loans_.resize(base);
     }
@@ -1077,6 +1093,7 @@ private:
     void index(const Expr& e) {
         const Expr* receiver = &e.args.front();
         expr(*receiver, Mode::Borrow);
+        const auto base = structure_call_loans_.size();
         std::optional<Place> held;
         if (facts_(*receiver).owned) {
             while (!(held = place_of(*receiver)) &&
@@ -1084,8 +1101,10 @@ private:
                 receiver = &receiver->args.front();
         }
         if (held) indexed_.push_back(*held);
+        else hold_returned_borrows(*receiver, true);
         expr(e.args[1], Mode::Move);
         if (held) indexed_.pop_back();
+        structure_call_loans_.resize(base);
     }
 
     void require_writable(const Place& place, Position pos, bool exclusive_borrow = false) const {
@@ -1097,7 +1116,7 @@ private:
             if (held.var == place.var && overlaps(held.path, place.path))
                 throw Diagnostic{pos, "E_BORROW", "cannot move or change '" + describe(place.root, place.path) +
                                     "' while its Vec is borrowed for iteration"};
-        for (const auto& [held, may_suspend] : structure_call_loans_)
+        for (const auto& held : structure_call_loans_)
             if (held.var == place.var && overlaps(held.path, place.path))
                 conflict("cannot move or change '" + describe(place.root, place.path) + "' while a shared structure reference is live");
         const auto holds_text = [&](const auto& owners) {
@@ -1148,6 +1167,8 @@ private:
     void require_movable_projection(const Expr& receiver, std::string_view field, Position pos) const {
         const Expr* cur = &receiver;
         while (true) {
+            if (is_tracked_ref(*cur))
+                fail(pos, "cannot move field '" + std::string(field) + "' out of a borrowed structure");
             if (cur->kind == Expr::Kind::Index)
                 fail(pos, "cannot move field '" + std::string(field) + "' out of an indexed " +
                               (facts_(cur->args.front()).iterations ? "array" : "Vec") + " element");

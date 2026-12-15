@@ -692,6 +692,12 @@ Salus uses **strict nominal invariance** across its entire type system:
 - **Invariant mutable references (`&mut T`) and sound shared borrows (`&T`)**: Mutable references (`&mut T`) are strictly invariant in `T` and subject to call-site and per-scope non-lexical lifetime (NLL) exclusivity checks, preventing aliasing-induced soundness defects. Shared references (`&T`) enforce borrow-origin lifetime provenance on returned references (both free functions and borrowed-receiver methods) and prohibit escaping references to local stack bindings or owned parameters.
 - **Canonical evaluation & UTF-8 slicing semantics**: On `Vec` index assignment `v[i] = rhs`, `i` and `rhs` are evaluated before the bounds check across all three engines (AST, MIR, Native); compound assignment `v[i] += rhs` evaluates `i` exactly once and checks bounds before reading the element. `text::slice(s, start, end)` clamps byte offsets and floor-aligns both endpoints to valid UTF-8 codepoint boundaries so slices never split a multi-byte character.
 
+### Using a returned structure reference
+
+Use a plain `let` inside a function for a returned `&T`, as in `let item = view(&record);`. The same rule applies if a branch selects the reference or a method returns it. You can read `item.id`, copy a scalar into a `var`, or call a shared method. You can change a mutable owner again after the reference's last use.
+
+The prototype rejects a reference in a `var`, a pattern that takes ownership, an array or a persistent REPL binding. You cannot move an owned field out of a returned reference. While a call evaluates later arguments, the borrowed receiver's source remains borrowed. A shared method returning a reference can keep the whole receiver borrowed, even if its body selects one field. For disjoint access, pass just the required field to a function, as in `view(&pair.left)`.
+
 ## Syntax Not Yet Available
 
 These features appear in the design documents but are not yet accepted by the prototype. Using them typically produces `E_SYNTAX`, `E_NAME`, or `E_TYPE`.
