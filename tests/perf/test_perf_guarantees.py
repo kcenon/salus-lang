@@ -33,20 +33,22 @@ def run_salus(*args: str, timeout: float = 30.0) -> subprocess.CompletedProcess[
 
 
 def extract_function_bodies(ir_text: str) -> dict[str, list[str]]:
-    """LLVM IR에서 사용자 함수(@salus.fn.*) 본문을 추출하고 소스 열 번호와 문자열 상수 번호만 정규화한다."""
+    """사용자 함수 본문에서 소스 열, 진단 문자열 상수와 디버그 메타데이터의 식별 번호를 정규화한다."""
     bodies: dict[str, list[str]] = {}
     current: str | None = None
+    # 단형화 순서에 따라 같은 명령에 붙은 소스 위치의 메타데이터 번호가 달라진다.
+    debug_id = re.compile(r"(!dbg !)\d+\b")
     col_re = re.compile(r"(call void @salus_(?:fail|raise)\(ptr )@\.str\.\d+(, i32 \d+, i32 )\d+(, ptr )@\.str\.\d+(\))")
     for line in ir_text.splitlines():
         if line.startswith("define ") and "@salus.fn." in line:
             m = re.search(r"@(salus\.fn\.\d+)", line)
             assert m is not None
             current = m.group(1)
-            bodies[current] = [line]
+            bodies[current] = [debug_id.sub(r"\g<1>LOC", line)]
             continue
         if current is not None:
             normalized = col_re.sub(r"\g<1>@.str.SRC\g<2>COL\g<3>@.str.MSG\g<4>", line)
-            bodies[current].append(normalized)
+            bodies[current].append(debug_id.sub(r"\g<1>LOC", normalized))
             if line == "}":
                 current = None
     return bodies
@@ -68,6 +70,14 @@ def build_with_opt(ir_text: str, td: Path, name: str, opt_flag: str) -> Path:
 
 
 class ZeroCostUnitsIRTests(unittest.TestCase):
+    def test_debug_ids_do_not_mask_instruction_differences(self) -> None:
+        ir = "define internal double @salus.fn.0() !dbg !2 {\n  %t0 = fadd double %x, %x, !dbg !6\n}"
+        body = extract_function_bodies(ir)
+        self.assertEqual(body, extract_function_bodies(ir.replace("!6", "!10")))
+        for old, new in (("fadd", "fmul"), ("%x,", "%y,"), (", !dbg !6", "")):
+            with self.subTest(old=old):
+                self.assertNotEqual(body, extract_function_bodies(ir.replace(old, new)))
+
     def emit_ir(self, source: str, filename: str = "case.sal") -> str:
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / filename

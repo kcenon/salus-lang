@@ -1,14 +1,48 @@
 """3-engine, Native REPL, and ASan/UBSan tests for [T; N] indexed assignment and f32 range T::from_str."""
 import os
+import random
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 ENGINES = ("ast", "mir", "native")
+
+
+def decimal_cases():
+    """Generate (decimal text, expected f32 bits or error) without parsing the input as a host float."""
+    def exact(bits):
+        # The next spacing step after FLT_MAX is the overflow endpoint.
+        if bits == 0x7f800000:
+            return Decimal(2**128)
+        return Decimal.from_float(struct.unpack(">f", struct.pack(">I", bits))[0])
+
+    rng = random.Random(43431)
+    lower = [0, 1, 2, 0x007ffffe, 0x007fffff, 0x00800000, 0x3f7fffff, 0x3f800000, 0x7f7ffffe, 0x7f7fffff]
+    lower.extend(rng.randrange(0x7f800000) for _ in range(2000))
+    with localcontext() as ctx:
+        ctx.prec = 250
+        for lo in lower:
+            a, b = exact(lo), exact(lo + 1)
+            mid = (a + b) / 2
+            epsilon = (b - a) / Decimal(10**120)
+            # Just below, at (ties to even), and just above each rounding boundary.
+            for value, bits in ((a, lo), (mid - epsilon, lo), (mid, lo + lo % 2), (mid + epsilon, lo + 1)):
+                for sign in ("", "-"):
+                    if bits == 0x7f800000 or (bits == 0 and value != 0):
+                        expected = "invalid"
+                    elif (sign and bits != 0) or bits >= 0x3f800000:
+                        expected = "range"
+                    else:
+                        expected = bits
+                    yield sign + str(value), expected
+    for text in ("+0", "-", "e", "0.", "1e-", " .0", "nan", "inf", "0x2", "1\x00", "1,0", "1_123", ""):
+        yield text, "invalid"
 
 
 class ArrayAssignAndFloatRangeTests(unittest.TestCase):
@@ -363,6 +397,40 @@ fn main() {
                     chk = self.run_salus("check", str(src))
                     self.assertEqual(chk.returncode, 1, f"{name} unexpectedly passed")
                     self.assertIn(code_id, chk.stderr, f"{name}: {chk.stderr}")
+
+    def test_decimal_rounding_against_exact_midpoints(self):
+        program = """module demo.midpoints;
+type Fraction = f32 in 0.0..1.0;
+fn main() {
+    loop {
+        let line = io::read_line();
+        if line == "" { break; }
+        let s = text::slice(line, 0, text::byte_len(line) - 1);
+        match Fraction::from_str(s) {
+            Ok(x) => io::println(f"ok {x}"),
+            Err(ParseError::InvalidScalar) => io::println("invalid"),
+            Err(ParseError::OutOfRange) => io::println("range"),
+        }
+    }
+}
+"""
+        cases = list(decimal_cases())
+        data = "".join(text + "\n" for text, _ in cases)
+        with tempfile.TemporaryDirectory() as td:
+            src = self.write_case(Path(td), "midpoints.sal", program)
+            for engine in ENGINES:
+                with self.subTest(engine=engine):
+                    run = self.run_salus("run", "--engine", engine, str(src), input_text=data)
+                    self.assertEqual((run.returncode, run.stderr), (0, ""))
+                    lines = run.stdout.splitlines()
+                    self.assertEqual(len(lines), len(cases))
+                    for (text, expected), line in zip(cases, lines):
+                        if line.startswith("ok "):
+                            # Only decode the short round-trip output. Salus prints both signed zeros as 0.
+                            actual = struct.unpack(">I", struct.pack(">f", float(line[3:])))[0]
+                        else:
+                            actual = line
+                        self.assertEqual(actual, expected, repr(text))
 
     def test_float_range_from_str_three_engines_and_asan(self):
         code = """module demo.float_range_from_str;

@@ -1587,14 +1587,14 @@ MAX_ERRORS_CASES = (
 # MIR_SWITCHES의 네 열거형 값마다 그 값을 담은 프로그램을 `run --engine mir`로 실행해 E_MIR 없이 정해진 출력이 나오는지
 # 고정한다. mir는 (switch 대상, "열거값 …")이며 열거값마다 맡은 행이 정확히 하나다(test_mir_cases_cover_each_value_once).
 # 한 행이 여러 값을 맡는 것은 같은 프로그램을 되풀이하지 않기 위해서다. 각 행의 값이 실제로 해당 switch에 닿는다는 것은
-# 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct·Tuple은 e.kind switch(mir_lower.cpp:776)
-# 앞의 구조체 분기(:753)가, Method::Spawn·SpawnJob은 메서드 switch(:894) 앞의 전용 분기(:835, :857에서 반환)가 맡아 각
+# 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct·Tuple은 e.kind switch
+# 앞의 구조체 분기가, Method::Spawn·SpawnJob은 메서드 switch 앞의 전용 분기가 맡아 각
 # switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다. Cell 생성·읽기·쓰기는 스칼라 슬롯용
 # 전용 경로에서 낮춘다. Option·Result·Vec의 조합 메서드도 switch 전에 각각의 전용 경로에서 낮춘다.
 # 클로저 식과 Closure 타입은 지역 let에서 처리한다).
 # 이 표는 그 도달 여부를 다시 확인하지 않는다.
 MIR = ("run --engine mir",)
-MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:834·:967·:982 (네 switch)"
+MIR_BASIS = "compiler/prototype/mir_lower.cpp (unsupported → E_MIR, type.kind·e.kind·meta.method·meta.builtin 분기)"
 
 MIR_CASES = (
     Case("OK-mir-float-bounds", "명시 NaN, min/max와 is_nan/is_finite를 MIR이 낮춘다", MIR_BASIS,

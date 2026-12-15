@@ -837,10 +837,6 @@ class Reject(NamedTuple):
     commands: Tuple[str, ...] = STATIC  # build는 산출물을 남기지 않아야 한다.
 
 
-def syntax_hash(path, line):
-    return (1, "", f"{path}:{line}:1: [E_SYNTAX] unexpected character '#'; it is not part of the supported Salus syntax\n")
-
-
 REJECTS = (
     Reject("p0-unused-result", "동기 Result를 쓰지 않고 버리면 정적으로 거부한다",
            "spec/p0-hazards.md (HZ-P0-09)", "tests/ui/p0-unused-result.sal",
@@ -852,15 +848,18 @@ REJECTS = (
            "spec/p0-hazards.md (HZ-P0-09)", "tests/ui/p0-unused-async-call.sal",
            (1, "", "tests/ui/p0-unused-async-call.sal:6:5: [E_TYPE] `pending` is an async function; await the call directly "
                    "(`pending(...).await`) or spawn it in a task scope, this call does not produce a storable future\n")),
-    Reject("design-infusion-rate", "설계 전용: 시제품은 첫 속성 `#[...]`(9:1)에서 구문 오류로 거부한다. 구현되면 실패해 검토 신호가 된다",
-           "docs/usage.md:1579 (설계를 살펴볼 때 사용한다)", "examples/infusion_rate.sal",
-           syntax_hash("examples/infusion_rate.sal", 9), STATIC + ("fmt --check",)),
-    Reject("design-radiology-gateway", "설계 전용: 첫 속성(29:1)에서 거부한다. 구현되면 실패해 검토 신호가 된다",
-           "docs/usage.md:1579", "examples/radiology_gateway.sal",
-           syntax_hash("examples/radiology_gateway.sal", 29), STATIC + ("fmt --check",)),
-    Reject("design-viewer-4panel", "설계 전용: 첫 속성(15:1)에서 거부한다. 구현되면 실패해 검토 신호가 된다",
-           "docs/usage.md:1579", "examples/viewer_4panel.sal",
-           syntax_hash("examples/viewer_4panel.sal", 15), STATIC + ("fmt --check",)),
+    Reject("design-infusion-rate", "설계 전용 예제의 DoseError 열거형에 붙은 derive를 거부한다",
+           "docs/usage.ko.md (주입 속도 예제)", "examples/infusion_rate.sal",
+           (1, "", "examples/infusion_rate.sal:31:10: [E_SYNTAX] #[derive(...)] is only allowed on struct declarations\n"),
+           STATIC + ("fmt --check",)),
+    Reject("design-radiology-gateway", "설계 전용 예제에서 로컬 모듈이 아닌 med.hl7.v2.v251의 별칭을 거부한다",
+           "docs/usage.ko.md (영상 게이트웨이 예제)", "examples/radiology_gateway.sal",
+           (1, "", "examples/radiology_gateway.sal:45:27: [E_MODULE_UNSUPPORTED] import aliases are only supported "
+                   "for local modules\n"), STATIC + ("fmt --check",)),
+    Reject("design-viewer-4panel", "설계 전용 예제의 ViewerError 열거형에 붙은 derive를 거부한다",
+           "docs/usage.ko.md (4패널 뷰어 예제)", "examples/viewer_4panel.sal",
+           (1, "", "examples/viewer_4panel.sal:26:10: [E_SYNTAX] #[derive(...)] is only allowed on struct declarations\n"),
+           STATIC + ("fmt --check",)),
     Reject("p0-forbidden-unit", "cc를 원래 위치에서 E_UNIT으로 거부하고 mL을 제시한다",
            "spec/p0-hazards.md (HZ-P0-10); tools/verify.py (forbidden-unit)", "tests/ui/p0-forbidden-unit.sal",
            (1, "", "tests/ui/p0-forbidden-unit.sal:5:18: [E_UNIT] forbidden unit abbreviation 'cc' "

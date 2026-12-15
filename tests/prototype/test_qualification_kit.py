@@ -20,13 +20,15 @@ class QualificationKitTests(unittest.TestCase):
         text = manual.read_text(encoding="utf-8")
         for needle in (
             "IEC 62304 Class A and Class B",
-            "Out of Scope (v1)",
+            "pre-qualification prototype toolchain",
+            "no claim of regulatory compliance",
             "Trusted Computing Base",
             "not measured",
             "tools/qualification_kit.py",
             "SECURITY.md",
         ):
             self.assertIn(needle, text)
+        self.assertRegex(text, r"Out of Scope[^\n]*IEC 62304 Class C[^\n]*hard real-time")
 
     def test_qualification_kit_executes_on_sample_class_b_product(self) -> None:
         report = qualification_kit.run_qualification_kit()
