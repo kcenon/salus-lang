@@ -82,6 +82,9 @@ class VerificationCLI(unittest.TestCase):
             shutil.copyfile(ROOT / name, dest)
         for directory in ("tests/ui", "tests/run"):
             shutil.copytree(ROOT / directory, self.project / directory)
+        # These fixtures stop before the editor stages and have no installed npm packages.
+        (self.caller / "node").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (self.caller / "node").chmod(0o755)
         self.compiler = self.project / "compiler/prototype"
         self.binary = self.compiler / "build/salus"
         self.binary.parent.mkdir(parents=True)
@@ -91,7 +94,8 @@ class VerificationCLI(unittest.TestCase):
     def report(self, *args, code=0, env=None, status=None):
         # 격리된 대역의 사전 검사에는 실제 Clang이 필요 없다. 도구 탐지 시험은 환경을 직접 준다.
         if env is None:
-            env = dict(os.environ, SALUS_CLANGXX=sys.executable)
+            env = dict(os.environ, SALUS_CLANGXX=sys.executable,
+                       PATH=str(self.caller) + os.pathsep + os.environ["PATH"])
         run = subprocess.run([sys.executable, "-IB", str(self.script), "--json", *args],
                              cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
         report = json.loads(run.stdout)
@@ -106,6 +110,18 @@ class VerificationCLI(unittest.TestCase):
         source = path.read_text(encoding="utf-8")
         self.assertEqual(source.count(old), 1)
         path.write_text(source.replace(old, new), encoding="utf-8")
+
+    def test_missing_editor_dependencies_stop_full_verification_before_the_build(self):
+        node = self.caller / "node"
+        node.write_text("#!/bin/sh\necho 'npm --prefix editors/vscode ci --ignore-scripts' >&2\nexit 2\n",
+                        encoding="utf-8")
+        node.chmod(0o755)
+        env = dict(os.environ, PATH=str(self.caller) + os.pathsep + os.environ["PATH"], SALUS_CLANGXX=sys.executable)
+        report = self.report("--full", code=2, env=env)
+        self.assertEqual(report["cases"], [])
+        self.assertEqual([s["id"] for s in report["stages"]], ["editor-dependencies"])
+        self.assertIn("npm --prefix editors/vscode ci", report["stages"][0]["detail"])
+        self.assertEqual(self.report(env=env)["status"], "passed")
 
     def test_quick_evidence_includes_diagnostics_repairs_and_order(self):
         result = self.report()
@@ -562,11 +578,11 @@ class VerificationCLI(unittest.TestCase):
                                        "    def test_one(self): self.assertTrue(True)\n"
                                        "unittest.main(argv=[sys.argv[0]])\n")
         env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=str(commands / "clang++"))
-        missing = self.report("--full", code=2, env=env)["stages"][-1]
+        missing = self.report("--full", "--allow-missing-tool", "node=없음", code=2, env=env)["stages"][-1]
         self.assertEqual((missing["id"], missing["status"]), ("lint", "error"))
         self.assertIn("clang++", missing["detail"])
         (commands / "clang++").symlink_to(shutil.which("true"))
-        result = self.report("--full", code=2, env=env)
+        result = self.report("--full", "--allow-missing-tool", "node=없음", code=2, env=env)
         stages = result["stages"]
         self.assertEqual((stages[-1]["id"], stages[-1]["status"]), ("rust", "error"))
         self.assertIn("cargo", stages[-1]["detail"])
@@ -618,7 +634,7 @@ class VerificationCLI(unittest.TestCase):
                    "editor-lint", "debug-adapter", "test-explorer", "editor-modules"]
 
     def test_declared_missing_tools_mark_stages_unavailable_and_the_run_continues(self):
-        # 선언 없이는 rust에서 오류(2)로 멈추는 같은 환경(위 시험)에서, cargo·rustc·node의 없음을 사유와 함께 선언하면
+        # 같은 환경(위 시험)에서 cargo·rustc·node의 없음을 사유와 함께 선언하면
         # 그 도구가 필요한 단계만 빠지고 뒤의 ai-authoring·verify-tests까지 돈다. 빠진 단계를 통과로 세는 구현(상태
         # passed, 목록 없음)이나 빠짐 뒤에 멈추는 구현을 구별한다.
         commands = self.stub_full_mode(self.SAMPLE)
@@ -643,12 +659,14 @@ class VerificationCLI(unittest.TestCase):
             {"tool": "cargo", "reason": "이 기계에 Rust 도구 체인이 없다"},
             {"tool": "rustc", "reason": "이 기계에 Rust 도구 체인이 없다"},
             {"tool": "node", "reason": "대역 PATH에 Node.js가 없다"}])
-        # node를 선언하지 않으면 Rust 단계는 빠지고, 선언하지 않은 도구가 없는 첫 단계(editor-lint)에서 지금처럼 멈춘다.
+        # 편집기 시험을 골랐지만 Node 부재를 선언하지 않으면 빌드 전에 멈춘다.
         partial = self.report(*declare[:-2], code=2, env=env)
-        self.assertEqual((partial["stages"][-1]["id"], partial["stages"][-1]["status"]), ("editor-lint", "error"))
+        self.assertEqual(partial["cases"], [])
+        self.assertEqual([(s["id"], s["status"]) for s in partial["stages"]], [("editor-dependencies", "error")])
         self.assertIn("Node.js", partial["stages"][-1]["detail"])
         # cargo만 선언하고 rustc를 빠뜨리면 rust 단계는 빠지지 않고 오류다(선언하지 않은 도구를 함께 빼지 않는다).
-        half = self.report("--full", "--allow-missing-tool", "cargo=없음", code=2, env=env)
+        half = self.report("--full", "--allow-missing-tool", "cargo=없음", "--allow-missing-tool", "node=없음",
+                           code=2, env=env)
         self.assertEqual((half["stages"][-1]["id"], half["stages"][-1]["status"]), ("rust", "error"))
         self.assertIn("rustc", half["stages"][-1]["detail"])
         self.assertEqual(half["unavailable_stages"], [])
@@ -706,7 +724,7 @@ class VerificationCLI(unittest.TestCase):
         for given, seen in (("commands/clang++", anchored), ("clang++", "clang++")):
             with self.subTest(given):
                 env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=given, EXPECT_CLANGXX=seen)
-                stages = self.report("--full", code=2, env=env)["stages"]
+                stages = self.report("--full", "--allow-missing-tool", "node=없음", code=2, env=env)["stages"]
                 self.assertEqual([(s["id"], s["status"]) for s in stages if s["status"] != "passed"], [("rust", "error")])
                 self.assertIn(("sanitizer-engines", "passed"), [(s["id"], s["status"]) for s in stages])
 
@@ -864,6 +882,28 @@ class StageExecution(unittest.TestCase):
     def setUp(self):
         self.verify = load_verify()
         self.verify.tool_present = lambda tool: True
+
+    def test_editor_stages_cover_every_node_suite_once_and_pin_the_checkout(self):
+        binary = Path(sys.executable)
+        scripts = []
+        external = dict(SALUS_TEST_COMPILER="external", SALUS_TEST_LAUNCH_CONFIG="external",
+                        SALUS_TEST_LANGUAGE_SERVER="external")
+        with mock.patch.dict(os.environ, external), mock.patch.object(
+                self.verify, "execute", return_value=(0, "# pass 3\n# skipped 2\n", "")) as execute:
+            for stage in self.verify.full_stages(binary):
+                if stage[1] != "node":
+                    continue
+                scripts.extend(arg for arg in stage[2] if arg.endswith(".test.cjs"))
+                with self.subTest(stage=stage[0]):
+                    result = self.verify.run_stage(*stage)
+                    self.assertEqual((result["status"], result["tests"], result["skipped"]), ("passed", 3, 2))
+                    env = execute.call_args.kwargs["env"]
+                    self.assertEqual(env["SALUS_TEST_COMPILER"], str(binary.resolve()))
+                    src = ROOT / "editors/vscode/src"
+                    self.assertEqual(env["SALUS_TEST_LAUNCH_CONFIG"], str(src / "launch-config.cjs"))
+                    self.assertEqual(env["SALUS_TEST_LANGUAGE_SERVER"], str(src / "language-server.cjs"))
+        expected = [p.relative_to(ROOT).as_posix() for p in (ROOT / "editors/vscode/test").glob("*.test.cjs")]
+        self.assertCountEqual(scripts, expected)
 
     def test_regressions_use_the_selected_build_even_with_an_external_binary(self):
         with tempfile.TemporaryDirectory() as tmp:
