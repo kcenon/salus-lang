@@ -76,6 +76,7 @@ jobs:
             tests/prototype/test_diagnostics_catalog.py \
             tests/prototype/test_examples.py \
             tests/prototype/test_qualification_kit.py \
+            tests/prototype/test_sqlite_and_gateway_live.py \
             tests/prototype/test_release_security.py \
             tests/prototype/test_supervisor_and_dev.py \
             tests/prototype/test_multi_param_generics.py \

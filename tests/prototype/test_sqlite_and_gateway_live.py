@@ -82,8 +82,10 @@ export fn main() {
     assert(h > 0);
     if mode == "write" {
         let ts = time::now_unix_ms();
-        assert(db::put(h, "MSG-9001", "STORED_AND_REGISTERED", ts) == 0);
-        assert(db::put(h, "MSG-9002", "QUARANTINED_ORDER_MISSING", ts) == 0);
+        let stored = db::put(h, "MSG-9001", "STORED_AND_REGISTERED", ts);
+        assert(stored == 0);
+        let quarantined = db::put(h, "MSG-9002", "QUARANTINED_ORDER_MISSING", ts);
+        assert(quarantined == 0);
         io::println(f"written count={db::count(h)}");
     } else {
         let v1 = db::get(h, "MSG-9001");
@@ -91,7 +93,8 @@ export fn main() {
         let v3 = db::get(h, "MISSING");
         io::println(f"reopened count={db::count(h)} v1={v1} v2={v2} v3={v3}");
     }
-    assert(db::close(h) == 0);
+    let closed = db::close(h);
+    assert(closed == 0);
 }
 """
 
@@ -135,6 +138,15 @@ class SqliteAndLiveGatewayTest(unittest.TestCase):
             self.assertEqual(nat.returncode, 0, nat.stderr)
             self.assertEqual(nat.stdout, self.EXPECTED_GW)
 
+    def test_contract_cannot_call_sqlite_ffi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "effect.sal"
+            src.write_text('module effect;\nimport salus.db;\nfn main() { assert(db::close(0) == 0); }\n',
+                           encoding="utf-8")
+            result = subprocess.run([str(BINARY), "check", str(src)], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('[E_TYPE] contract predicate calls `close`, which can call extern "C" FFI', result.stderr)
+
     def test_native_sqlite_wal_persistence_across_restarts(self):
         cc = shutil.which("cc") or shutil.which("clang")
         ar = shutil.which("ar")
@@ -145,12 +157,15 @@ class SqliteAndLiveGatewayTest(unittest.TestCase):
             tmp_path = Path(tmp)
             o_file = tmp_path / "sqlite_shim.o"
             a_file = tmp_path / "libsqlite_shim.a"
+            header = subprocess.run([cc, "-E", "-x", "c", "-"], input="#include <sqlite3.h>\n",
+                                    capture_output=True, text=True)
+            if header.returncode != 0:
+                self.skipTest("sqlite3 development headers unavailable: " + header.stderr.strip())
             comp = subprocess.run(
                 [cc, "-c", "-O2", str(SQLITE_SHIM), "-o", str(o_file)],
                 capture_output=True, text=True, check=False,
             )
-            if comp.returncode != 0:
-                self.skipTest("sqlite3 development headers unavailable: " + comp.stderr.strip())
+            self.assertEqual(comp.returncode, 0, comp.stderr)
             arch = subprocess.run(
                 [ar, "rcs", str(a_file), str(o_file)],
                 capture_output=True, text=True, check=False,
