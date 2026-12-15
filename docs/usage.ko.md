@@ -159,9 +159,12 @@ python3 -B tools/acceptance.py --list
 python3 -B tools/quality.py
 python3 -IB tools/verify.py --full --json > /tmp/verify.json
 python3 -B tools/quality.py --verify-json /tmp/verify.json --json /tmp/quality.json
+python3 -IB tools/quality.py --gate --verify-json /tmp/verify.json
 python3 -B tools/quality.py --compare review/quality/quality-<이전 커밋>.json
 python3 -B tools/quality.py --verify-json /tmp/verify.json --save-baseline
 ```
+
+`--gate`는 시험 파일 등록, 문서 자체의 오류, 안내서 예제와 실행한 수용 시나리오를 검사한다. 먼저 `make -C compiler/prototype`으로 최신 빌드를 준비한다. `--verify-json` 또는 `--run-verify`를 함께 쓰면 HEAD의 전체 회귀 결과도 모든 단계와 사례가 빠짐없이 통과해야 한다. 판정에 실패해도 요청한 보고서를 쓰고 종료 코드 1을 반환한다. 잘못된 입력이나 출력 경로는 종료 코드 2로 처리한다. 입력과 JSON·Markdown 출력에는 각각 다른 파일을 지정한다. [품질 게이트 범위](prereg/toolchain-quality.ko.md#품질-게이트)를 참고한다.
 
 표의 상태 칸은 출처 커밋이 HEAD면 "측정", 오래된 결과 파일이면 "낡음", 출처가 없으면 "측정 없음"이다. 이상 목록과 주장 대장의 표 형식이 어긋나면 일부만 세지 않고 종료 코드 2로 끝난다. `--run-verify`는 전체 회귀를 지금 돌려 그 결과를 쓰고(오래 걸린다), `--no-commands`는 문서 예제 검사·수용 시나리오·시험 파일 등록 검사도 돌리지 않는다. `--compare 이전.json`은 오르고 내린 값과 상태 변화를 보여 주며 판정은 하지 않는다. 커밋 전 변경이 있으면 결과의 `dirty`와 표 머리에 적는다. `--save-baseline`은 기준선을 `review/quality/quality-<커밋>.json`·`.md`로 저장하며, 작업 트리가 깨끗하고 HEAD의 verify 결과에 실패·오류가 없으며 그 단계 목록이 `tools/verify.py`의 단계 정의와 맞을 때만 받는다(환경 제한으로 실패한 실행은 기준선으로 세지 않는다). verify를 `--allow-missing-tool`로 돌려 빠진 단계가 있으면, 빠진 단계마다 사유가 있을 때 "부분 기준선"으로 받고 표 머리의 `부분 측정: 빠진 단계 N개(…)`와 JSON의 `partial`·`unavailable_stages`에 남긴다. 빠진 단계에서 오는 지표(실행기 대조, 새니타이저 등)는 측정 없음이다. `--compare`는 두 결과의 빠진 단계 집합이 다르면 그렇게 적는다. 기준선 1회차는 `8a85a6e`의 부분 기준선(`review/quality/quality-8a85a6e.md`)이다. `tools/verify.py`의 단계가 아니다.
 
