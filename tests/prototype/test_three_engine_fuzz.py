@@ -1,16 +1,17 @@
 """Track L6 tests: seeded 3-engine differential fuzzing across AST, MIR, and Native LLVM."""
 import random
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SALUS = ROOT / "compiler/prototype/build/salus"
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 ENGINES = ("ast", "mir", "native")
 
 
-def generate_program(seed: int) -> str:
+def generate_case(seed: int) -> tuple[str, int]:
     rng = random.Random(seed)
     a = rng.randint(1, 30)
     b = rng.randint(1, 30)
@@ -25,7 +26,7 @@ def generate_program(seed: int) -> str:
     opt_init = f"Some({a})" if use_some else "None"
     res_init = f"Ok({b})" if use_ok else f"Err(FuzzErr {{ code: {c} }})"
 
-    return (
+    source = (
         f"module demo.fuzz_{seed};\n"
         "struct FuzzErr { code: i32; }\n"
         "struct Boxed<T> {\n"
@@ -72,6 +73,15 @@ def generate_program(seed: int) -> str:
         f"    io::println(boxed.val);\n"
         "}\n"
     )
+    # Compare every engine with a Python oracle. Identical empty or incorrect
+    # output from all three engines must fail the test.
+    snap, bumped = max(a, b), a + c
+    acc = {"+": snap + bumped, "-": snap - bumped, "*": snap * bumped}[branch_op]
+    acc += sum(i if i % 2 == 0 else -1 for i in range(loop_bound))
+    vsum = mult * sum(x for x in (a, b, c, a + b) if x >= thresh)
+    oval = a + mult if use_some else c
+    rval = 2 * b if use_ok else c
+    return source, acc + vsum + oval + rval + 1
 
 
 class ThreeEngineDifferentialFuzzTests(unittest.TestCase):
@@ -81,8 +91,9 @@ class ThreeEngineDifferentialFuzzTests(unittest.TestCase):
             for seed in range(1, 21):
                 with self.subTest(seed=seed):
                     src = tmp / f"fuzz_{seed}.sal"
-                    src.write_text(generate_program(seed), encoding="utf-8")
-                    results = {}
+                    source, value = generate_case(seed)
+                    src.write_text(source, encoding="utf-8")
+                    expected = (f"{value}\n", "audit:fuzz-out\naudit:drop-box\n")
                     for engine in ENGINES:
                         res = subprocess.run(
                             [str(SALUS), "run", "--engine", engine, str(src)],
@@ -91,9 +102,7 @@ class ThreeEngineDifferentialFuzzTests(unittest.TestCase):
                             timeout=60,
                         )
                         self.assertEqual(res.returncode, 0, f"seed={seed} {engine}: {res.stderr}")
-                        results[engine] = (res.stdout, res.stderr)
-                    self.assertEqual(results["ast"], results["mir"], f"seed={seed} ast vs mir mismatch")
-                    self.assertEqual(results["ast"], results["native"], f"seed={seed} ast vs native mismatch")
+                        self.assertEqual((res.stdout, res.stderr), expected, f"seed={seed} {engine}")
 
 
 if __name__ == "__main__":

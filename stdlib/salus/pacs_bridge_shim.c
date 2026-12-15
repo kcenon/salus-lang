@@ -32,7 +32,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define MAX_DATASETS 32
+#define MAX_DATASETS SALUS_PACS_MAX_DATASETS
 #define MAX_TAGS_PER_DS 4096
 #define MAX_TAG_VAL_BYTES (1024u * 1024u)
 
@@ -218,17 +218,14 @@ static void free_dataset_tags_locked(DicomDataset* ds) {
     ds->cap = 0;
 }
 
-static int is_valid_vr(const char* vr) {
-    return vr && vr[0] >= 'A' && vr[0] <= 'Z' && vr[1] >= 'A' && vr[1] <= 'Z' && vr[2] == '\0';
-}
-
-static int is_long_vr(const char* vr) {
+static int is_string_vr(const char* vr) {
     if (!vr || strlen(vr) != 2) return 0;
-    static const char* const long_vrs[] = {
-        "OB", "OD", "OF", "OL", "OV", "OW", "SQ", "SV", "UC", "UN", "UR", "UT", "UV"
+    static const char* const str_vrs[] = {
+        "AE", "AS", "CS", "DA", "DS", "DT", "IS", "LO", "LT",
+        "PN", "SH", "ST", "TM", "UC", "UI", "UR", "UT"
     };
-    for (size_t i = 0; i < sizeof(long_vrs) / sizeof(long_vrs[0]); ++i) {
-        if (vr[0] == long_vrs[i][0] && vr[1] == long_vrs[i][1]) return 1;
+    for (size_t i = 0; i < sizeof(str_vrs) / sizeof(str_vrs[0]); ++i) {
+        if (vr[0] == str_vrs[i][0] && vr[1] == str_vrs[i][1]) return 1;
     }
     return 0;
 }
@@ -240,6 +237,21 @@ static int is_binary_vr(const char* vr) {
     };
     for (size_t i = 0; i < sizeof(bin_vrs) / sizeof(bin_vrs[0]); ++i) {
         if (vr[0] == bin_vrs[i][0] && vr[1] == bin_vrs[i][1]) return 1;
+    }
+    return 0;
+}
+
+static int is_valid_vr(const char* vr) {
+    return is_string_vr(vr) || is_binary_vr(vr);
+}
+
+static int is_long_vr(const char* vr) {
+    if (!vr || strlen(vr) != 2) return 0;
+    static const char* const long_vrs[] = {
+        "OB", "OD", "OF", "OL", "OV", "OW", "SQ", "SV", "UC", "UN", "UR", "UT", "UV"
+    };
+    for (size_t i = 0; i < sizeof(long_vrs) / sizeof(long_vrs[0]); ++i) {
+        if (vr[0] == long_vrs[i][0] && vr[1] == long_vrs[i][1]) return 1;
     }
     return 0;
 }
@@ -311,17 +323,55 @@ static int32_t set_tag_bytes_locked(DicomDataset* ds, const char* tag_hex, const
 }
 
 static int32_t set_tag_locked(DicomDataset* ds, const char* tag_hex, const char* vr, const char* value) {
-    if (!value) return SALUS_PACS_ERR_INVALID;
+    if (!value || !is_string_vr(vr)) return SALUS_PACS_ERR_INVALID;
     return set_tag_bytes_locked(ds, tag_hex, vr, value, strlen(value));
 }
 
-static const char* find_tag_value_locked(const DicomDataset* ds, uint16_t g, uint16_t e) {
+static int is_valid_utf8_no_nul(const unsigned char* s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = s[i];
+        if (c == 0x00) return 0;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return 0;
+        size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > len) return 0;
+        for (size_t k = 1; k < w; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return 0;
+        }
+        unsigned char second = s[i + 1];
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return 0;
+        }
+        i += w;
+    }
+    return 1;
+}
+
+static int has_non_ascii_bytes(const char* s) {
+    if (!s) return 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; ++p) {
+        if (*p >= 0x80u) return 1;
+    }
+    return 0;
+}
+
+static const DicomTag* find_tag_locked(const DicomDataset* ds, uint16_t g, uint16_t e) {
     for (size_t i = 0; i < ds->count; ++i) {
         if (ds->tags[i].group == g && ds->tags[i].elem == e) {
-            return ds->tags[i].value ? ds->tags[i].value : "";
+            return &ds->tags[i];
         }
     }
     return NULL;
+}
+
+static const char* find_tag_value_locked(const DicomDataset* ds, uint16_t g, uint16_t e) {
+    const DicomTag* t = find_tag_locked(ds, g, e);
+    return t ? (t->value ? t->value : "") : NULL;
 }
 
 int32_t salus_rt_dicom_new(void) {
@@ -365,8 +415,11 @@ const char* salus_rt_dicom_get_tag(int32_t handle, const char* tag_hex) {
     DicomDataset* ds = get_ds_locked(handle);
     const char* result = "";
     if (ds) {
-        const char* found = find_tag_value_locked(ds, g, e);
-        if (found) result = pacs_copy_thread_local(found);
+        const DicomTag* t = find_tag_locked(ds, g, e);
+        if (t && t->value && !is_binary_vr(t->vr) &&
+            is_valid_utf8_no_nul((const unsigned char*)t->value, t->len)) {
+            result = pacs_copy_thread_local(t->value);
+        }
     }
     pthread_mutex_unlock(&g_pacs_mu);
     return result;
@@ -1052,24 +1105,31 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
         return SALUS_PACS_ERR_INVALID;
     }
 
-    /* Inspect MSH-18 (Character Set): map known charsets, reject unknown ones. */
+    /* Inspect MSH-18 (Character Set): map known charsets, reject unknown ones, and
+     * fail closed on non-ASCII bytes under non-UTF-8 charsets to prevent mojibake (N9-L4). */
     char msh18[64];
     const char* dicom_charset = "ISO_IR 192";
+    int require_ascii = 0;
     if (extract_hl7_field(msh, 17, 1, 1, field_sep, comp_sep, rep_sep, esc_char, sub_sep,
                           msh18, sizeof(msh18)) != 0) {
         return SALUS_PACS_ERR_INVALID;
     }
     if (msh18[0] != '\0') {
         if (strcmp(msh18, "UNICODE UTF-8") == 0 || strcmp(msh18, "UTF-8") == 0 ||
-            strcmp(msh18, "ISO_IR 192") == 0 || strcmp(msh18, "ASCII") == 0) {
+            strcmp(msh18, "ISO_IR 192") == 0) {
             dicom_charset = "ISO_IR 192";
+        } else if (strcmp(msh18, "ASCII") == 0) {
+            dicom_charset = "ISO_IR 192";
+            require_ascii = 1;
         } else if (strcmp(msh18, "ISO 2022 IR 149") == 0 || strcmp(msh18, "EUC-KR") == 0 ||
                    strcmp(msh18, "KS X 1001") == 0) {
             dicom_charset = "ISO 2022 IR 149";
+            require_ascii = 1;
         } else if (strcmp(msh18, "8859/1") == 0 || strcmp(msh18, "ISO-8859-1") == 0) {
             dicom_charset = "ISO_IR 100";
+            require_ascii = 1;
         } else {
-            return SALUS_PACS_ERR_INVALID;
+            return SALUS_PACS_ERR_CHARSET;
         }
     }
 
@@ -1128,6 +1188,19 @@ int32_t salus_rt_bridge_hl7_orm_to_mwl(const char* hl7_orm, int32_t dst_dicom_ha
     if (has_invalid_dicom_str_chars(pat_id) || has_invalid_dicom_str_chars(pat_name) ||
         has_invalid_dicom_str_chars(accession) || has_invalid_dicom_str_chars(proc_desc)) {
         return SALUS_PACS_ERR_INVALID;
+    }
+    if (require_ascii) {
+        if (has_non_ascii_bytes(pat_id) || has_non_ascii_bytes(pat_name) ||
+            has_non_ascii_bytes(accession) || has_non_ascii_bytes(proc_desc)) {
+            return SALUS_PACS_ERR_CHARSET;
+        }
+    } else {
+        if (!is_valid_utf8_no_nul((const unsigned char*)pat_id, strlen(pat_id)) ||
+            !is_valid_utf8_no_nul((const unsigned char*)pat_name, strlen(pat_name)) ||
+            !is_valid_utf8_no_nul((const unsigned char*)accession, strlen(accession)) ||
+            !is_valid_utf8_no_nul((const unsigned char*)proc_desc, strlen(proc_desc))) {
+            return SALUS_PACS_ERR_CHARSET;
+        }
     }
     if (modality[0] != '\0' && !is_valid_cs_str(modality)) {
         return SALUS_PACS_ERR_INVALID;

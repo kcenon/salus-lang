@@ -6,12 +6,14 @@ import io
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -80,6 +82,9 @@ class VerificationCLI(unittest.TestCase):
             shutil.copyfile(ROOT / name, dest)
         for directory in ("tests/ui", "tests/run"):
             shutil.copytree(ROOT / directory, self.project / directory)
+        # These fixtures stop before the editor stages and have no installed npm packages.
+        (self.caller / "node").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (self.caller / "node").chmod(0o755)
         self.compiler = self.project / "compiler/prototype"
         self.binary = self.compiler / "build/salus"
         self.binary.parent.mkdir(parents=True)
@@ -87,6 +92,10 @@ class VerificationCLI(unittest.TestCase):
         (self.compiler / "Makefile").write_text("all:\n\t@:\n", encoding="utf-8")
 
     def report(self, *args, code=0, env=None, status=None):
+        # 격리된 대역의 사전 검사에는 실제 Clang이 필요 없다. 도구 탐지 시험은 환경을 직접 준다.
+        if env is None:
+            env = dict(os.environ, SALUS_CLANGXX=sys.executable,
+                       PATH=str(self.caller) + os.pathsep + os.environ["PATH"])
         run = subprocess.run([sys.executable, "-IB", str(self.script), "--json", *args],
                              cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
         report = json.loads(run.stdout)
@@ -101,6 +110,18 @@ class VerificationCLI(unittest.TestCase):
         source = path.read_text(encoding="utf-8")
         self.assertEqual(source.count(old), 1)
         path.write_text(source.replace(old, new), encoding="utf-8")
+
+    def test_missing_editor_dependencies_stop_full_verification_before_the_build(self):
+        node = self.caller / "node"
+        node.write_text("#!/bin/sh\necho 'npm --prefix editors/vscode ci --ignore-scripts' >&2\nexit 2\n",
+                        encoding="utf-8")
+        node.chmod(0o755)
+        env = dict(os.environ, PATH=str(self.caller) + os.pathsep + os.environ["PATH"], SALUS_CLANGXX=sys.executable)
+        report = self.report("--full", code=2, env=env)
+        self.assertEqual(report["cases"], [])
+        self.assertEqual([s["id"] for s in report["stages"]], ["editor-dependencies"])
+        self.assertIn("npm --prefix editors/vscode ci", report["stages"][0]["detail"])
+        self.assertEqual(self.report(env=env)["status"], "passed")
 
     def test_quick_evidence_includes_diagnostics_repairs_and_order(self):
         result = self.report()
@@ -506,7 +527,29 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_g3b_dicom_defensive_fuzz.py", "tests/prototype/test_regulatory_audit.py",
                      "tests/prototype/test_sbom_sealed_integrity.py", "tests/prototype/test_m5_and_evidence.py",
                      "tests/prototype/test_cvd_drill.py", "tests/prototype/test_qualification_kit.py",
-                     "tests/prototype/test_p4_pacs.py", "tests/dicom/test_mwl_acceptance.py", "tests/dicom/test_stgcmt_acceptance.py", "tests/prototype/test_fhir_ig_acceptance.py", "tests/prototype/test_volume_3d_acceptance.py", "tests/g2/test_target_approval_contract.py", "tests/dicom/test_mpps_acceptance.py", "tests/prototype/test_fhirpath_acceptance.py", "tests/prototype/test_fhir_r5_acceptance.py", "tests/prototype/test_process_env_time_io.py", "tests/prototype/test_filesystem_io.py", "tests/prototype/test_ergonomics_text_dx.py", "tests/prototype/test_map_and_json.py", "tests/prototype/test_native_extern_c.py", "tests/prototype/test_general_net_and_stdlib.py", "tests/prototype/test_sqlite_and_gateway_live.py", "tests/prototype/test_rt_pool_abi.py", "tests/prototype/test_rt_tls_http_abi.py", "tests/prototype/test_rt_framing_abi.py", "tests/prototype/test_rt_db_crash_recovery.py", "tests/prototype/test_rt_observability_abi.py", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py", "tests/prototype/test_build_autolink.py", "tests/prototype/test_i64_arithmetic.py", "tests/prototype/test_pkg_lock_imports.py", "tests/prototype/test_cli_lsp.py", "tests/prototype/test_u32_and_bitwise.py", "tests/prototype/test_stdlib_codec_datetime_worker.py", "tests/prototype/test_stdlib_crypto_and_doc.py", "tests/prototype/test_stdlib_path_cli.py", "tests/acceptance/test_acceptance.py",
+                     "tests/prototype/test_p4_pacs.py", "tests/dicom/test_mwl_acceptance.py", "tests/dicom/test_stgcmt_acceptance.py", "tests/prototype/test_fhir_ig_acceptance.py", "tests/prototype/test_volume_3d_acceptance.py", "tests/g2/test_target_approval_contract.py", "tests/dicom/test_mpps_acceptance.py", "tests/prototype/test_fhirpath_acceptance.py", "tests/prototype/test_fhir_r5_acceptance.py", "tests/prototype/test_process_env_time_io.py", "tests/prototype/test_filesystem_io.py", "tests/prototype/test_ergonomics_text_dx.py", "tests/prototype/test_map_and_json.py", "tests/prototype/test_native_extern_c.py", "tests/prototype/test_general_net_and_stdlib.py", "tests/prototype/test_sqlite_and_gateway_live.py", "tests/prototype/test_rt_pool_abi.py", "tests/prototype/test_rt_tls_http_abi.py", "tests/prototype/test_rt_framing_abi.py", "tests/prototype/test_rt_db_crash_recovery.py", "tests/prototype/test_rt_observability_abi.py", "tests/prototype/test_rt_pacs_bridge_abi.py", "tests/prototype/test_kcenon_live_link.py", "tests/prototype/test_build_autolink.py", "tests/prototype/test_i64_arithmetic.py", "tests/prototype/test_pkg_lock_imports.py", "tests/prototype/test_cli_lsp.py", "tests/prototype/test_u32_and_bitwise.py", "tests/prototype/test_stdlib_codec_datetime_worker.py", "tests/prototype/test_stdlib_crypto_and_doc.py", "tests/prototype/test_stdlib_path_cli.py",
+                     "tests/backends/test_c99_vs_kcenon_parity.py",
+                     "tests/fuzz/differential/test_differential_parity.py",
+                     "tests/prototype/test_array_assign_and_float_range.py",
+                     "tests/prototype/test_build_stamp_schema.py",
+                     "tests/prototype/test_combinators_and_assoc_types.py",
+                     "tests/prototype/test_generic_enums_and_impls.py",
+                     "tests/prototype/test_lang_core_completeness.py",
+                     "tests/prototype/test_lang_ergonomics_and_combinators.py",
+                     "tests/prototype/test_local_and_disjoint_borrows.py",
+                     "tests/prototype/test_multi_param_generics.py",
+                     "tests/prototype/test_mut_borrow_params.py",
+                     "tests/prototype/test_nll_and_cross_feature.py",
+                     "tests/prototype/test_opus55_compiler_soundness.py",
+                     "tests/prototype/test_opus55_runtime_systems.py",
+                     "tests/prototype/test_opus55_stdlib_pure.py",
+                     "tests/prototype/test_ref_returns_and_concept_check.py",
+                     "tests/prototype/test_safety_class_and_phi_map.py",
+                     "tests/prototype/test_stdlib_core_modules.py",
+                     "tests/prototype/test_stdlib_medical_modules.py",
+                     "tests/prototype/test_three_engine_fuzz.py",
+                     "tests/prototype/test_validate_ref.py",
+                     "tests/acceptance/test_acceptance.py",
                      "tests/claims/test_claims_harness.py", "tests/prototype/test_g1_comparison.py",
                      "tests/verify/test_suite_registry.py", "tests/verify/test_coverage_tool.py",
                      "tests/verify/test_mutate_tool.py", "tests/verify/test_acceptance_tool.py",
@@ -520,7 +563,7 @@ class VerificationCLI(unittest.TestCase):
         self.stub_lint()
         (self.compiler / "Makefile").write_text(
             'all:\n\t@test -x "$(BUILD_DIR)/salus" || ln -s "$(CURDIR)/build/salus" "$(BUILD_DIR)/salus"\n'
-            'sanitized-runtime:\n\t@:\n',
+            'sanitized-runtime:\n\t@: > "$(BUILD_DIR)/libsalus_rt_sanitized.a"\n',
             encoding="utf-8",
         )
         commands = self.caller / "commands"
@@ -535,11 +578,11 @@ class VerificationCLI(unittest.TestCase):
                                        "    def test_one(self): self.assertTrue(True)\n"
                                        "unittest.main(argv=[sys.argv[0]])\n")
         env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=str(commands / "clang++"))
-        missing = self.report("--full", code=2, env=env)["stages"][-1]
+        missing = self.report("--full", "--allow-missing-tool", "node=없음", code=2, env=env)["stages"][-1]
         self.assertEqual((missing["id"], missing["status"]), ("lint", "error"))
         self.assertIn("clang++", missing["detail"])
         (commands / "clang++").symlink_to(shutil.which("true"))
-        result = self.report("--full", code=2, env=env)
+        result = self.report("--full", "--allow-missing-tool", "node=없음", code=2, env=env)
         stages = result["stages"]
         self.assertEqual((stages[-1]["id"], stages[-1]["status"]), ("rust", "error"))
         self.assertIn("cargo", stages[-1]["detail"])
@@ -555,11 +598,18 @@ class VerificationCLI(unittest.TestCase):
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
             "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow",
             "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract",
-            "cli-cross-target", "semantic-units", "release-security", "native-lifecycle-asan",
+            "cli-cross-target", "semantic-units", "release-security", "native-runtime", "native-lifecycle-asan",
             "g2-linux-evidence-contract", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3",
             "g3-defensive-fuzz", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway",
             "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "regulatory-audit",
             "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
+            "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
+            "build-stamp-schema", "combinators-and-assoc-types", "generic-enums-and-impls",
+            "lang-core-completeness", "lang-ergonomics-and-combinators", "local-and-disjoint-borrows",
+            "multi-param-generics", "mut-borrow-params", "nll-and-cross-feature",
+            "opus55-compiler-soundness", "opus55-runtime-systems", "opus55-stdlib-pure",
+            "ref-returns-and-concept-check", "safety-class-and-phi-map", "stdlib-core-modules",
+            "stdlib-medical-modules", "three-engine-fuzz", "validate-ref",
             "acceptance", "claims-harness", "g1-comparison", "suite-registry",
             "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool",
             "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
@@ -584,7 +634,7 @@ class VerificationCLI(unittest.TestCase):
                    "editor-lint", "debug-adapter", "test-explorer", "editor-modules"]
 
     def test_declared_missing_tools_mark_stages_unavailable_and_the_run_continues(self):
-        # 선언 없이는 rust에서 오류(2)로 멈추는 같은 환경(위 시험)에서, cargo·rustc·node의 없음을 사유와 함께 선언하면
+        # 같은 환경(위 시험)에서 cargo·rustc·node의 없음을 사유와 함께 선언하면
         # 그 도구가 필요한 단계만 빠지고 뒤의 ai-authoring·verify-tests까지 돈다. 빠진 단계를 통과로 세는 구현(상태
         # passed, 목록 없음)이나 빠짐 뒤에 멈추는 구현을 구별한다.
         commands = self.stub_full_mode(self.SAMPLE)
@@ -609,15 +659,37 @@ class VerificationCLI(unittest.TestCase):
             {"tool": "cargo", "reason": "이 기계에 Rust 도구 체인이 없다"},
             {"tool": "rustc", "reason": "이 기계에 Rust 도구 체인이 없다"},
             {"tool": "node", "reason": "대역 PATH에 Node.js가 없다"}])
-        # node를 선언하지 않으면 Rust 단계는 빠지고, 선언하지 않은 도구가 없는 첫 단계(editor-lint)에서 지금처럼 멈춘다.
+        # 편집기 시험을 골랐지만 Node 부재를 선언하지 않으면 빌드 전에 멈춘다.
         partial = self.report(*declare[:-2], code=2, env=env)
-        self.assertEqual((partial["stages"][-1]["id"], partial["stages"][-1]["status"]), ("editor-lint", "error"))
+        self.assertEqual(partial["cases"], [])
+        self.assertEqual([(s["id"], s["status"]) for s in partial["stages"]], [("editor-dependencies", "error")])
         self.assertIn("Node.js", partial["stages"][-1]["detail"])
         # cargo만 선언하고 rustc를 빠뜨리면 rust 단계는 빠지지 않고 오류다(선언하지 않은 도구를 함께 빼지 않는다).
-        half = self.report("--full", "--allow-missing-tool", "cargo=없음", code=2, env=env)
+        half = self.report("--full", "--allow-missing-tool", "cargo=없음", "--allow-missing-tool", "node=없음",
+                           code=2, env=env)
         self.assertEqual((half["stages"][-1]["id"], half["stages"][-1]["status"]), ("rust", "error"))
         self.assertIn("rustc", half["stages"][-1]["detail"])
         self.assertEqual(half["unavailable_stages"], [])
+
+    def test_declared_missing_clang_skips_native_stages_and_their_prerequisites(self):
+        commands = self.stub_full_mode(self.SAMPLE)
+        self.stub_remaining_stages(self.SAMPLE)
+        env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=str(commands / "absent"))
+        report = self.report("--full", "--allow-missing-tool", "clang++=없음", "--allow-missing-tool", "cargo=없음",
+                             "--allow-missing-tool", "rustc=없음", "--allow-missing-tool", "node=없음",
+                             code=0, env=env, status="incomplete")
+        stages = {s["id"]: s for s in report["stages"]}
+        native = set(load_verify().REGRESSION_SUITES) - {"build-stamp-schema", "validate-ref"}
+        for sid in native | {"native-runtime", "native-lifecycle-asan", "qualification-kit", "perf-guarantees",
+                             "frontend-unit", "sanitizer-build", "sanitizer-frontend", "sanitizer-engines"}:
+            self.assertEqual(stages[sid]["status"], "unavailable", sid)
+        self.assertEqual(stages["native-lifecycle-asan"]["requires"], ["native-runtime"])
+        self.assertEqual(stages["array-assign-and-float-range"]["requires"], ["native-runtime"])
+        self.assertEqual(stages["sanitizer-cli"]["requires"], ["sanitizer-build"])
+        self.assertEqual(stages["m2-network"]["missing_tools"], ["rustc", "clang++"])
+        self.assertEqual(stages["test-explorer"]["missing_tools"], ["node", "clang++"])
+        for sid in ("build-stamp-schema", "validate-ref", "verify-tests"):
+            self.assertEqual(stages[sid]["status"], "passed")
 
     def test_missing_tool_declarations_need_a_reason_an_absent_tool_and_full_mode(self):
         # 사유 없는 선언, 단계가 요구하지 않는 도구, 두 번 선언, 이 환경에 실제로 있는 도구(가짜 cargo를 PATH에 둔다),
@@ -652,7 +724,7 @@ class VerificationCLI(unittest.TestCase):
         for given, seen in (("commands/clang++", anchored), ("clang++", "clang++")):
             with self.subTest(given):
                 env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=given, EXPECT_CLANGXX=seen)
-                stages = self.report("--full", code=2, env=env)["stages"]
+                stages = self.report("--full", "--allow-missing-tool", "node=없음", code=2, env=env)["stages"]
                 self.assertEqual([(s["id"], s["status"]) for s in stages if s["status"] != "passed"], [("rust", "error")])
                 self.assertIn(("sanitizer-engines", "passed"), [(s["id"], s["status"]) for s in stages])
 
@@ -686,11 +758,18 @@ class VerificationCLI(unittest.TestCase):
             "cli-pkg-lock", "editor-formatter-contract", "cli-extern-bindgen", "coding-parse", "cli-sbom-provenance",
             "cli-seal-diagnostics", "cli-evidence-coverage", "units-display-entry", "scoped-async-borrow",
             "p3-runtime-hardening", "p3b-p4-e2e-hardening", "multiplatform-docker", "devcontainer-contract",
-            "cli-cross-target", "semantic-units", "release-security", "native-lifecycle-asan",
+            "cli-cross-target", "semantic-units", "release-security", "native-runtime", "native-lifecycle-asan",
             "g2-linux-evidence-contract", "p3-core-tools", "net-audit-plaintext", "med-core", "hl7-fhir-g3",
             "g3-defensive-fuzz", "m2-a08-a40", "m2-ack-measure", "g3-linux-evidence-contract", "dicom-gateway",
             "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz", "regulatory-audit",
             "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
+            "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
+            "build-stamp-schema", "combinators-and-assoc-types", "generic-enums-and-impls",
+            "lang-core-completeness", "lang-ergonomics-and-combinators", "local-and-disjoint-borrows",
+            "multi-param-generics", "mut-borrow-params", "nll-and-cross-feature",
+            "opus55-compiler-soundness", "opus55-runtime-systems", "opus55-stdlib-pure",
+            "ref-returns-and-concept-check", "safety-class-and-phi-map", "stdlib-core-modules",
+            "stdlib-medical-modules", "three-engine-fuzz", "validate-ref",
             "acceptance", "claims-harness", "g1-comparison", "suite-registry",
             "coverage-tool", "mutate-tool", "acceptance-tool", "quality-tool",
             "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
@@ -734,6 +813,9 @@ class VerificationCLI(unittest.TestCase):
 
     def test_changed_skips_stages_the_change_cannot_affect_and_runs_everything_otherwise(self):
         env = self.staged_environment()
+        # 실제 저장소처럼 빌드가 만든 런타임 아카이브를 변경 경로에서 제외한다.
+        ignore = Path("compiler/prototype/.gitignore")
+        shutil.copyfile(ROOT / ignore, self.project / ignore)
         (self.project / "docs").mkdir()
         (self.project / "docs/note.md").write_text("# 메모\n", encoding="utf-8")
         self.git("init", "-q", "-b", "develop", env=env)
@@ -796,9 +878,96 @@ def load_verify():
     return module
 
 
+class StageExecution(unittest.TestCase):
+    def setUp(self):
+        self.verify = load_verify()
+        self.verify.tool_present = lambda tool: True
+
+    def test_editor_stages_cover_every_node_suite_once_and_pin_the_checkout(self):
+        binary = Path(sys.executable)
+        scripts = []
+        external = dict(SALUS_TEST_COMPILER="external", SALUS_TEST_LAUNCH_CONFIG="external",
+                        SALUS_TEST_LANGUAGE_SERVER="external")
+        with mock.patch.dict(os.environ, external), mock.patch.object(
+                self.verify, "execute", return_value=(0, "# pass 3\n# skipped 2\n", "")) as execute:
+            for stage in self.verify.full_stages(binary):
+                if stage[1] != "node":
+                    continue
+                scripts.extend(arg for arg in stage[2] if arg.endswith(".test.cjs"))
+                with self.subTest(stage=stage[0]):
+                    result = self.verify.run_stage(*stage)
+                    self.assertEqual((result["status"], result["tests"], result["skipped"]), ("passed", 3, 2))
+                    env = execute.call_args.kwargs["env"]
+                    self.assertEqual(env["SALUS_TEST_COMPILER"], str(binary.resolve()))
+                    src = ROOT / "editors/vscode/src"
+                    self.assertEqual(env["SALUS_TEST_LAUNCH_CONFIG"], str(src / "launch-config.cjs"))
+                    self.assertEqual(env["SALUS_TEST_LANGUAGE_SERVER"], str(src / "language-server.cjs"))
+        expected = [p.relative_to(ROOT).as_posix() for p in (ROOT / "editors/vscode/test").glob("*.test.cjs")]
+        self.assertCountEqual(scripts, expected)
+
+    def test_regressions_use_the_selected_build_even_with_an_external_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "another build" / "salus"
+            binary.parent.mkdir()
+            binary.symlink_to(sys.executable)
+            target = (set(self.verify.REGRESSION_SUITES) - {"build-stamp-schema", "validate-ref"}) | {"qualification-kit"}
+            with mock.patch.dict(os.environ, SALUS_BIN="external"), mock.patch.object(
+                    self.verify, "execute", return_value=(0, "Ran 1 test in 0.001s\nOK\n", "")) as execute:
+                for stage in self.verify.full_stages(binary):
+                    if stage[0] in target:
+                        target.remove(stage[0])
+                        with self.subTest(stage=stage[0]):
+                            self.assertEqual(self.verify.run_stage(*stage)["status"], "passed")
+                            env = execute.call_args.kwargs["env"]
+                            self.assertEqual(env["SALUS_BIN"], str(binary.resolve()))
+                            self.assertEqual(os.environ["SALUS_BIN"], "external")
+                self.assertFalse(target)
+
+    def test_missing_or_non_executable_compiler_stops_a_mixed_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "salus"
+            stage = next(stage for stage in self.verify.full_stages(binary) if stage[0] == "differential-parity")
+            with mock.patch.object(self.verify, "execute") as execute:
+                for state in ("missing", "not executable"):
+                    if state == "not executable":
+                        binary.write_bytes(b"")
+                        binary.chmod(0o644)
+                    result = self.verify.run_stage(*stage)
+                    self.assertEqual(result["status"], "error", state)
+                    self.assertIn(str(binary), result["detail"])
+                execute.assert_not_called()
+
+    def test_empty_success_and_all_skipped_suites_are_not_passes(self):
+        for count, skipped, status in ((0, 0, "error"), (3, 3, "unavailable"), (3, 2, "passed")):
+            with self.subTest(count=count, skipped=skipped):
+                log = f"Ran {count} tests in 0.04s\n\nOK (skipped={skipped})\n"
+                with mock.patch.object(self.verify, "execute", return_value=(0, log, "")):
+                    result = self.verify.run_stage("suite", "unittest", [sys.executable, "-IB", __file__])
+                self.assertEqual(result["status"], status)
+                if status == "unavailable":
+                    self.assertTrue(result["reason"])
+                    self.assertEqual((result["tests"], result["skipped"]), (3, 3))
+
+    def test_native_regression_modules_bind_the_requested_executable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            selected = Path(tmp) / "selected" / "salus"
+            with mock.patch.dict(os.environ, SALUS_BIN=str(selected)):
+                for sid, (path, *_) in self.verify.REGRESSION_SUITES.items():
+                    if "clang++" in self.verify.STAGE_TOOLS.get(sid, ()):
+                        with self.subTest(stage=sid):
+                            self.assertEqual(runpy.run_path(str(ROOT / path))["SALUS"], selected)
+
+    def test_successful_make_without_a_sanitized_archive_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "libsalus_rt_sanitized.a"
+            with mock.patch.object(self.verify, "execute", return_value=(0, "", "")):
+                result = self.verify.run_stage("native-runtime", "archive", ["make", "sanitized-runtime"], archive)
+            self.assertEqual(result["status"], "error")
+            self.assertIn(str(archive), result["detail"])
+
+
 class StageSelection(unittest.TestCase):
-    """가짜 단계와 가짜 도구 탐지로 run_stages의 빠짐·선행 단계·멈춤 규칙을 본다. 실제 단계 목록에서 선행 단계를 가진
-    것은 새니타이저 빌드뿐이고 그 빌드에는 선언으로 뺄 도구가 없어서, 빠짐의 전파는 이렇게만 실행된다."""
+    """가짜 단계와 가짜 도구 탐지로 run_stages의 빠짐·선행 단계·멈춤 규칙을 본다."""
 
     def setUp(self):
         self.verify = load_verify()
@@ -895,6 +1064,14 @@ class ChangeSelection(unittest.TestCase):
     def select(self, *paths):
         return self.verify.select_for_changes(self.stages, list(paths))
 
+    def test_regular_sanitized_archive_is_selected_for_both_consumers(self):
+        for sid, path in (("native-lifecycle-asan", "tests/g2/test_native_lifecycle_asan.py"),
+                          ("array-assign-and-float-range", "tests/prototype/test_array_assign_and_float_range.py")):
+            chosen, reason, _ = self.select(path)
+            self.assertIsNone(reason)
+            self.assertLessEqual({sid, "native-runtime"}, chosen)
+            self.assertLess(self.stages.index("native-runtime"), self.stages.index(sid))
+
     def test_documentation_change_skips_processor_stages_but_runs_its_readers(self):
         chosen, reason, matched = self.select("docs/usage.md")
         self.assertIsNone(reason)
@@ -931,8 +1108,17 @@ class ChangeSelection(unittest.TestCase):
         self.assertNotIn("g2-engines", chosen)
 
     def test_paths_the_review_found_missing_now_select_their_stages(self):
-        # 2026-11-30 교차 검증에서 경로 하나만 바꾼 사본으로, 건너뛴 단계가 실제로 실패함을 재현한 쌍이다.
+        # 교차 검증에서 확인한 경로와 실행 단계의 연결이다.
         for path, stage in (("tests/fuzz/valid_programs.hpp", "frontend-unit"),
+                            ("tests/m2/test_network.py", "m2-ack-measure"),
+                            ("review/m2-equivalence/evidence/37a3415-linux-x86-64/ack-measure.jsonl",
+                             "g3-linux-evidence-contract"),
+                            ("review/m2-equivalence/rehearse.py", "m2-ack-measure"),
+                            ("compiler/prototype/main.cpp", "m2-ack-measure"),
+                            ("stdlib/salus/datetime.sal", "pkg-lock-imports"),
+                            ("stdlib/salus/codec.sal", "stdlib-codec-datetime"),
+                            ("stdlib/salus/json.sal", "opus55-compiler-soundness"),
+                            ("stdlib/salus/pool.sal", "kcenon-live-link"),
                             ("tests/fuzz/valid_programs.hpp", "sanitizer-frontend"),
                             ("review/g1-ownership/candidates.json", "g1-comparison"),
                             ("review/prototype-pilot/pilot.py", "g1-comparison"),
@@ -940,6 +1126,11 @@ class ChangeSelection(unittest.TestCase):
                             ("review/m1-hl7/corpus/a01-original.hl7", "m1-seed-catalog"),
                             ("review/m1-fhir/corpus/patient.json", "m1-seed-catalog"),
                             ("review/m1-dicom/corpus/ct.dcm", "m1-seed-catalog"),
+                            ("review/m1-seeds.tsv", "track-m-reproducibility"),
+                            ("review/m1-fhir/corpus/patient-primitive-extension.json", "track-m-reproducibility"),
+                            ("tests/m2/test_equivalence.py", "track-m-reproducibility"),
+                            ("tools/gateway_journal.py", "track-m-reproducibility"),
+                            ("tools/quarantine_cli.py", "track-m-reproducibility"),
                             ("examples/dicom/ct_fixture.sal", "m1-dicom-corpus"),
                             ("docs/07-regulatory.md", "doc-tests"), ("README.md", "doc-tests"),
                             ("examples/fibonacci.sal", "doc-tests"), ("spec/claims.md", "doc-tests"),
@@ -1015,6 +1206,7 @@ class StageInputsCoverReads(unittest.TestCase):
     CODE = (".py", ".cjs", ".js", ".cpp", ".hpp", ".h", ".c", ".sh")
     # (단계, 경로): 사유. 단계가 "*"이면 모든 단계다.
     EXCEPTIONS = {
+        ("array-assign-and-float-range", "tests/prototype/test_cli.py"): "네이티브 REPL 환경 변수의 관례를 설명하는 주석이다",
         ("doccheck", "tests/doc/prelude/projects.json"): "compiler_examples.py의 읽기다. check.py --syntax는 그 모듈을 부르지 않는다",
         ("doccheck", "tests/doc/prelude/sections.json"): "위와 같다",
         ("design-syntax", "README.md"): "CommandTests가 임시 디렉터리에 쓰는 가짜 문서의 이름이다",

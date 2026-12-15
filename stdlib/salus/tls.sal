@@ -29,12 +29,25 @@ extern "C" {
 
 export fn profile_tls13() -> i32 { 0 }
 export fn profile_tls12_min() -> i32 { 1 }
+export fn err_nul() -> i32 { -10 }
 
 export fn backend_name() -> str {
     #[safety("salus_rt_net_backend_name returns static immutable C string")]
     unsafe {
         salus_rt_net_backend_name()
     }
+}
+
+fn has_nul(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 0 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
 }
 
 export fn listen(
@@ -45,6 +58,9 @@ export fn listen(
     client_ca_pem: str,
     tls_profile: i32
 ) -> i32 {
+    if has_nul(host) || has_nul(cert_pem) || has_nul(key_pem) || has_nul(client_ca_pem) {
+        return -10;
+    }
     #[safety("salus_rt_tls_listen validates PEM paths, enforces TLS 1.3/1.2 profile, and manages opaque handles")]
     unsafe {
         salus_rt_tls_listen(host, port, cert_pem, key_pem, client_ca_pem, tls_profile)
@@ -74,6 +90,9 @@ export fn connect(
     tls_profile: i32,
     timeout_ms: i32
 ) -> i32 {
+    if has_nul(host) || has_nul(ca_pem) || has_nul(client_cert_pem) || has_nul(client_key_pem) {
+        return -10;
+    }
     #[safety("salus_rt_tls_connect verifies peer cert against ca_pem and enforces CL-09 timeout")]
     unsafe {
         salus_rt_tls_connect(host, port, ca_pem, client_cert_pem, client_key_pem, tls_profile, timeout_ms)
@@ -81,6 +100,9 @@ export fn connect(
 }
 
 export fn write_str(stream_handle: i32, data: str, timeout_ms: i32) -> i32 {
+    if has_nul(data) {
+        return -10;
+    }
     #[safety("salus_rt_tls_write_str validates handle and CL-09 timeout before writing")]
     unsafe {
         salus_rt_tls_write_str(stream_handle, data, timeout_ms)
@@ -106,4 +128,84 @@ export fn close(handle: i32) -> i32 {
     unsafe {
         salus_rt_tls_close(handle)
     }
+}
+
+export struct TlsError {
+    export code: i32;
+    export op: str;
+}
+
+/// RAII-managed TLS stream handle that automatically closes on drop.
+export struct TlsStream {
+    handle: i32;
+
+    ~TlsStream() {
+        if self.handle > 0 {
+            let _ = close(self.handle);
+        }
+    }
+
+    export fn raw_handle(&self) -> i32 { self.handle }
+
+    export fn write(&mut self, data: str, timeout_ms: i32) -> Result<i32, TlsError> {
+        let rc = write_str(self.handle, data, timeout_ms);
+        if rc < 0 { return Err(TlsError { code: rc, op: "write_str" }); }
+        return Ok(rc);
+    }
+
+    export fn read(&mut self, max_bytes: i32, timeout_ms: i32) -> str {
+        read_str(self.handle, max_bytes, timeout_ms)
+    }
+
+    export fn protocol(&self) -> str {
+        protocol_version(self.handle)
+    }
+}
+
+/// RAII-managed TLS listener handle that automatically closes on drop.
+export struct TlsListener {
+    handle: i32;
+
+    ~TlsListener() {
+        if self.handle > 0 {
+            let _ = close(self.handle);
+        }
+    }
+
+    export fn raw_handle(&self) -> i32 { self.handle }
+
+    export fn port(&self) -> i32 { listener_port(self.handle) }
+
+    export fn accept(&mut self, timeout_ms: i32) -> Result<TlsStream, TlsError> {
+        let sh = accept(self.handle, timeout_ms);
+        if sh <= 0 { return Err(TlsError { code: sh, op: "accept" }); }
+        return Ok(TlsStream { handle: sh });
+    }
+}
+
+export fn listen_raii(
+    host: str,
+    port: i32,
+    cert_pem: str,
+    key_pem: str,
+    client_ca_pem: str,
+    tls_profile: i32
+) -> Result<TlsListener, TlsError> {
+    let h = listen(host, port, cert_pem, key_pem, client_ca_pem, tls_profile);
+    if h <= 0 { return Err(TlsError { code: h, op: "listen" }); }
+    return Ok(TlsListener { handle: h });
+}
+
+export fn connect_raii(
+    host: str,
+    port: i32,
+    ca_pem: str,
+    client_cert_pem: str,
+    client_key_pem: str,
+    tls_profile: i32,
+    timeout_ms: i32
+) -> Result<TlsStream, TlsError> {
+    let h = connect(host, port, ca_pem, client_cert_pem, client_key_pem, tls_profile, timeout_ms);
+    if h <= 0 { return Err(TlsError { code: h, op: "connect" }); }
+    return Ok(TlsStream { handle: h });
 }

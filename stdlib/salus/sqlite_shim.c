@@ -5,16 +5,22 @@
  * sqlite3* pointers directly and stale handles cannot alias reused slots.
  * Enforces PRAGMA journal_mode=WAL and PRAGMA synchronous=FULL for CL-29 durability.
  */
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "../../runtime/abi/salus_rt_db.h"
 
+#include <fcntl.h>
 #include <pthread.h>
 #include <sqlite3.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
-#define SALUS_MAX_DB_HANDLES 32
+#define SALUS_MAX_DB_HANDLES SALUS_DB_MAX_HANDLES
 
 typedef struct {
     sqlite3* db;
@@ -33,14 +39,39 @@ static void db_tls_key_init(void) {
     (void)pthread_key_create(&g_db_tls_key, free);
 }
 
-static const char* db_copy_thread_local(const char* src) {
-    if (!src || src[0] == '\0') return "";
+static int is_valid_utf8_no_nul(const unsigned char* s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = s[i];
+        if (c == 0x00) return 0;
+        if (c < 0x80) {
+            i += 1;
+            continue;
+        }
+        if (c < 0xC2 || c > 0xF4) return 0;
+        size_t w = (c < 0xE0) ? 2u : ((c < 0xF0) ? 3u : 4u);
+        if (i + w > len) return 0;
+        for (size_t k = 1; k < w; ++k) {
+            if ((s[i + k] & 0xC0u) != 0x80u) return 0;
+        }
+        unsigned char second = s[i + 1];
+        if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second >= 0xA0) ||
+            (c == 0xF0 && second < 0x90) || (c == 0xF4 && second >= 0x90)) {
+            return 0;
+        }
+        i += w;
+    }
+    return 1;
+}
+
+static const char* db_copy_thread_local_n(const char* src, size_t len) {
+    if (!src || len == 0) return "";
     (void)pthread_once(&g_db_tls_once, db_tls_key_init);
-    size_t len = strlen(src);
     char* prev = (char*)pthread_getspecific(g_db_tls_key);
     char* copy = (char*)malloc(len + 1u);
     if (!copy) return "";
-    memcpy(copy, src, len + 1u);
+    memcpy(copy, src, len);
+    copy[len] = '\0';
     (void)pthread_setspecific(g_db_tls_key, copy);
     free(prev);
     return copy;
@@ -94,16 +125,33 @@ const char* salus_rt_db_backend_name(void) {
     return "standalone-sqlite3";
 }
 
+static void tighten_db_permissions(const char* path) {
+    if (!path || strcmp(path, ":memory:") == 0) return;
+    (void)chmod(path, 0600);
+    size_t plen = strlen(path);
+    char* aux = (char*)malloc(plen + 8u);
+    if (!aux) return;
+    snprintf(aux, plen + 8u, "%s-wal", path);
+    (void)chmod(aux, 0600);
+    snprintf(aux, plen + 8u, "%s-shm", path);
+    (void)chmod(aux, 0600);
+    free(aux);
+}
+
 int32_t salus_sqlite_open_wal(const char* path) {
-    if (!path || path[0] == '\0') return -1;
+    if (!path || path[0] == '\0') return SALUS_DB_ERR_INVALID;
+    int is_memory = (strcmp(path, ":memory:") == 0);
+    if (!is_memory) {
+        int pfd = open(path, O_RDWR | O_CREAT, 0600);
+        if (pfd >= 0) {
+            (void)fchmod(pfd, 0600);
+            close(pfd);
+        }
+    }
     sqlite3* db = NULL;
     if (sqlite3_open(path, &db) != SQLITE_OK) {
         if (db) sqlite3_close(db);
-        return -3;
-    }
-    int is_memory = (strcmp(path, ":memory:") == 0);
-    if (!is_memory) {
-        (void)chmod(path, 0600);
+        return SALUS_DB_ERR_OPEN;
     }
     sqlite3_busy_timeout(db, 5000);
     sqlite3_stmt* wal_stmt = NULL;
@@ -119,25 +167,26 @@ int32_t salus_sqlite_open_wal(const char* path) {
     }
     if (!wal_ok) {
         sqlite3_close(db);
-        return -4;
+        return SALUS_DB_ERR_SQL;
     }
     const char* setup_sql =
         "PRAGMA synchronous=FULL;"
         "CREATE TABLE IF NOT EXISTS kv_journal ("
-        "  k TEXT PRIMARY KEY,"
+        "  k TEXT PRIMARY KEY NOT NULL,"
         "  v TEXT NOT NULL,"
         "  ts INTEGER NOT NULL"
         ");"
         "CREATE TABLE IF NOT EXISTS workflow_journal ("
-        "  idempotency_key TEXT PRIMARY KEY,"
+        "  idempotency_key TEXT PRIMARY KEY NOT NULL,"
         "  payload TEXT NOT NULL,"
-        "  state TEXT NOT NULL,"
+        "  state INTEGER NOT NULL,"
         "  ts INTEGER NOT NULL"
         ");";
     if (sqlite3_exec(db, setup_sql, NULL, NULL, NULL) != SQLITE_OK) {
         sqlite3_close(db);
-        return -4;
+        return SALUS_DB_ERR_SQL;
     }
+    tighten_db_permissions(path);
     sqlite3_stmt* sync_stmt = NULL;
     int sync_ok = 0;
     if (sqlite3_prepare_v2(db, "PRAGMA synchronous;", -1, &sync_stmt, NULL) == SQLITE_OK) {
@@ -148,14 +197,14 @@ int32_t salus_sqlite_open_wal(const char* path) {
     }
     if (!sync_ok) {
         sqlite3_close(db);
-        return -4;
+        return SALUS_DB_ERR_SQL;
     }
     pthread_mutex_lock(&g_db_mu);
     int idx = find_free_slot_locked();
     if (idx < 0) {
         pthread_mutex_unlock(&g_db_mu);
         sqlite3_close(db);
-        return -2;
+        return SALUS_DB_ERR_FULL;
     }
     uint32_t next_gen = (g_slots[idx].gen + 1u) & 0x7FFFFFu;
     if (next_gen == 0) next_gen = 1u;
@@ -169,18 +218,22 @@ int32_t salus_sqlite_open_wal(const char* path) {
 }
 
 int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64_t ts) {
-    if (!key || !val) return -1;
+    if (!key || !val) return SALUS_DB_ERR_INVALID;
     pthread_mutex_lock(&g_db_mu);
     SalusDbSlot* slot = get_slot_locked(handle);
-    if (!slot || !tx_allowed_locked(slot)) {
+    if (!slot) {
         pthread_mutex_unlock(&g_db_mu);
-        return -1;
+        return SALUS_DB_ERR_NOT_FOUND;
+    }
+    if (!tx_allowed_locked(slot)) {
+        pthread_mutex_unlock(&g_db_mu);
+        return SALUS_DB_ERR_SQL;
     }
     sqlite3_stmt* stmt = NULL;
     const char* sql = "INSERT OR REPLACE INTO kv_journal (k, v, ts) VALUES (?1, ?2, ?3);";
     if (sqlite3_prepare_v2(slot->db, sql, -1, &stmt, NULL) != SQLITE_OK) {
         pthread_mutex_unlock(&g_db_mu);
-        return -2;
+        return SALUS_DB_ERR_SQL;
     }
     sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, val, -1, SQLITE_TRANSIENT);
@@ -188,7 +241,7 @@ int32_t salus_sqlite_put(int32_t handle, const char* key, const char* val, int64
     int rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
     pthread_mutex_unlock(&g_db_mu);
-    return rc == SQLITE_DONE ? 0 : -3;
+    return rc == SQLITE_DONE ? SALUS_DB_OK : SALUS_DB_ERR_SQL;
 }
 
 const char* salus_sqlite_get(int32_t handle, const char* key) {
@@ -210,9 +263,13 @@ const char* salus_sqlite_get(int32_t handle, const char* key) {
     sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT);
     const char* out = "";
     if (sqlite3_step(stmt) == SQLITE_ROW) {
-        const unsigned char* text = sqlite3_column_text(stmt, 0);
-        if (text) {
-            out = db_copy_thread_local((const char*)text);
+        int col_type = sqlite3_column_type(stmt, 0);
+        const unsigned char* raw = (col_type == SQLITE_BLOB)
+            ? (const unsigned char*)sqlite3_column_blob(stmt, 0)
+            : sqlite3_column_text(stmt, 0);
+        int raw_len = sqlite3_column_bytes(stmt, 0);
+        if (raw && raw_len > 0 && is_valid_utf8_no_nul(raw, (size_t)raw_len)) {
+            out = db_copy_thread_local_n((const char*)raw, (size_t)raw_len);
         }
     }
     sqlite3_finalize(stmt);
@@ -223,17 +280,21 @@ const char* salus_sqlite_get(int32_t handle, const char* key) {
 int32_t salus_sqlite_count(int32_t handle) {
     pthread_mutex_lock(&g_db_mu);
     SalusDbSlot* slot = get_slot_locked(handle);
-    if (!slot || !tx_allowed_locked(slot)) {
+    if (!slot) {
         pthread_mutex_unlock(&g_db_mu);
-        return -1;
+        return SALUS_DB_ERR_NOT_FOUND;
+    }
+    if (!tx_allowed_locked(slot)) {
+        pthread_mutex_unlock(&g_db_mu);
+        return SALUS_DB_ERR_SQL;
     }
     sqlite3_stmt* stmt = NULL;
     const char* sql = "SELECT COUNT(*) FROM kv_journal;";
     if (sqlite3_prepare_v2(slot->db, sql, -1, &stmt, NULL) != SQLITE_OK) {
         pthread_mutex_unlock(&g_db_mu);
-        return -2;
+        return SALUS_DB_ERR_SQL;
     }
-    int32_t count = -3;
+    int32_t count = SALUS_DB_ERR_SQL;
     if (sqlite3_step(stmt) == SQLITE_ROW) {
         count = (int32_t)sqlite3_column_int(stmt, 0);
     }
@@ -247,7 +308,7 @@ int32_t salus_sqlite_close(int32_t handle) {
     SalusDbSlot* slot = get_slot_locked(handle);
     if (!slot) {
         pthread_mutex_unlock(&g_db_mu);
-        return -1;
+        return SALUS_DB_ERR_NOT_FOUND;
     }
     sqlite3* db = slot->db;
     char* last_val = slot->last_value;
@@ -256,7 +317,7 @@ int32_t salus_sqlite_close(int32_t handle) {
     pthread_mutex_unlock(&g_db_mu);
     free(last_val);
     int rc = sqlite3_close(db);
-    return rc == SQLITE_OK ? 0 : -2;
+    return rc == SQLITE_OK ? SALUS_DB_OK : SALUS_DB_ERR_SQL;
 }
 
 const char* salus_sqlite_version(void) {
@@ -341,14 +402,15 @@ int32_t salus_rt_db_journal_append(
     sqlite3_stmt* stmt = NULL;
     const char* sql =
         "INSERT OR IGNORE INTO workflow_journal (idempotency_key, payload, state, ts) "
-        "VALUES (?1, ?2, 'PENDING', ?3);";
+        "VALUES (?1, ?2, ?3, ?4);";
     if (sqlite3_prepare_v2(slot->db, sql, -1, &stmt, NULL) != SQLITE_OK) {
         pthread_mutex_unlock(&g_db_mu);
         return SALUS_DB_ERR_SQL;
     }
     sqlite3_bind_text(stmt, 1, idempotency_key, -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, payload, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 3, ts);
+    sqlite3_bind_int(stmt, 3, SALUS_JOURNAL_PENDING);
+    sqlite3_bind_int64(stmt, 4, ts);
     int rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
     int32_t out = (rc != SQLITE_DONE) ? SALUS_DB_ERR_SQL : (sqlite3_changes(slot->db) > 0 ? 1 : 0);
@@ -370,12 +432,13 @@ int32_t salus_rt_db_journal_mark_done(int32_t handle, const char* idempotency_ke
     }
 
     sqlite3_stmt* stmt = NULL;
-    const char* sql = "UPDATE workflow_journal SET state = 'DONE' WHERE idempotency_key = ?1;";
+    const char* sql = "UPDATE workflow_journal SET state = ?1 WHERE idempotency_key = ?2;";
     if (sqlite3_prepare_v2(slot->db, sql, -1, &stmt, NULL) != SQLITE_OK) {
         pthread_mutex_unlock(&g_db_mu);
         return SALUS_DB_ERR_SQL;
     }
-    sqlite3_bind_text(stmt, 1, idempotency_key, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 1, SALUS_JOURNAL_DONE);
+    sqlite3_bind_text(stmt, 2, idempotency_key, -1, SQLITE_TRANSIENT);
     int rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
     int32_t out = (rc != SQLITE_DONE) ? SALUS_DB_ERR_SQL : (sqlite3_changes(slot->db) > 0 ? SALUS_DB_OK : SALUS_DB_ERR_NOT_FOUND);
@@ -404,11 +467,11 @@ int32_t salus_rt_db_journal_state(int32_t handle, const char* idempotency_key) {
     }
     sqlite3_bind_text(stmt, 1, idempotency_key, -1, SQLITE_TRANSIENT);
     int32_t result = SALUS_JOURNAL_MISSING;
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
-        const unsigned char* st = sqlite3_column_text(stmt, 0);
-        if (st && strcmp((const char*)st, "DONE") == 0) {
+    if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_type(stmt, 0) == SQLITE_INTEGER) {
+        sqlite3_int64 st_val = sqlite3_column_int64(stmt, 0);
+        if (st_val == (sqlite3_int64)SALUS_JOURNAL_DONE) {
             result = SALUS_JOURNAL_DONE;
-        } else {
+        } else if (st_val == (sqlite3_int64)SALUS_JOURNAL_PENDING) {
             result = SALUS_JOURNAL_PENDING;
         }
     }
@@ -417,7 +480,7 @@ int32_t salus_rt_db_journal_state(int32_t handle, const char* idempotency_key) {
     return result;
 }
 
-static int32_t count_journal_by_state(int32_t handle, const char* state) {
+static int32_t count_journal_by_state(int32_t handle, int32_t state) {
     pthread_mutex_lock(&g_db_mu);
     SalusDbSlot* slot = get_slot_locked(handle);
     if (!slot) {
@@ -429,12 +492,12 @@ static int32_t count_journal_by_state(int32_t handle, const char* state) {
         return SALUS_DB_ERR_SQL;
     }
     sqlite3_stmt* stmt = NULL;
-    const char* sql = "SELECT COUNT(*) FROM workflow_journal WHERE state = ?1;";
+    const char* sql = "SELECT COUNT(*) FROM workflow_journal WHERE typeof(state) = 'integer' AND state = ?1;";
     if (sqlite3_prepare_v2(slot->db, sql, -1, &stmt, NULL) != SQLITE_OK) {
         pthread_mutex_unlock(&g_db_mu);
         return SALUS_DB_ERR_SQL;
     }
-    sqlite3_bind_text(stmt, 1, state, -1, SQLITE_STATIC);
+    sqlite3_bind_int(stmt, 1, state);
     int32_t count = SALUS_DB_ERR_SQL;
     if (sqlite3_step(stmt) == SQLITE_ROW) {
         count = (int32_t)sqlite3_column_int(stmt, 0);
@@ -445,9 +508,9 @@ static int32_t count_journal_by_state(int32_t handle, const char* state) {
 }
 
 int32_t salus_rt_db_journal_pending_count(int32_t handle) {
-    return count_journal_by_state(handle, "PENDING");
+    return count_journal_by_state(handle, SALUS_JOURNAL_PENDING);
 }
 
 int32_t salus_rt_db_journal_done_count(int32_t handle) {
-    return count_journal_by_state(handle, "DONE");
+    return count_journal_by_state(handle, SALUS_JOURNAL_DONE);
 }

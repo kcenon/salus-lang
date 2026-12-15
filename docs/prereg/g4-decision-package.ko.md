@@ -25,9 +25,9 @@
 
 ## 3. P1a ~ v1 전 단계 완료 근거 추적표 (`#32`)
 
-| 단계 / 관문 | 핵심 이슈 | 완료 근거 문서 / 구현 위치 | 상태 (2026-12-10 `develop` 기준) |
+| 단계 / 관문 | 핵심 이슈 | 완료 근거 문서 / 구현 위치 | 상태 (2026-12-15 `develop` 기준) |
 |---|---|---|---|
-| P1a | `#16`, `#100` | `docs/anomalies.md`, `docs/prereg/p1a-exit-evidence.md`, `linux-x86-64-g2.yml` (`ANO-001` Linux Clang 포함) | 기술 근거 완료 · `kcenon` 종결·승인 대기 |
+| P1a | `#16`(닫힘), `#100`(닫힘) | `docs/anomalies.md`, `docs/prereg/p1a-exit-evidence.md`, `linux-x86-64-g2.yml` (`ANO-001` Linux Clang 포함) | **완료 — `kcenon` P1a 종료 승인 (`2026-12-15`, `develop` @ `fbf59ad`)** |
 | G1 | `#17`, `#36`, `#101` | `docs/prereg/g1-decision-package.md`, `tests/m1/test_track_m_reproducibility.py` | 판정·트랙 M 재현 검증 완료 · `kcenon` 판정 대기 |
 | P1b | `#18`, `#37`, `#38`, `#39`, `#103` | 3-엔진 감독자·`dev::` 경계·P1b 인수 묶음·`Gy`/`Sv`/`HU` 종류 꼬리표 | 구현 및 검증 완료 |
 | P2·G2 | `#13`(닫힘), `#19`(닫힘), `#40`~`#43` | `review/g2-coverage/evidence/e6a359b-linux-x86-64/`, `tests/g2/test_g2_evidence_contract.py`, `g2-native-freeze.md` | **Linux x86-64 CI 16/16·24/24·398/398 완료** (`#13`, `#19` 닫힘) |

@@ -1,11 +1,12 @@
 """Track Z3 tests: Phase 2 borrow checker foundations (general &mut parameters and aliasing checks)."""
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SALUS = ROOT / "compiler/prototype/build/salus"
+SALUS = Path(os.environ.get("SALUS_BIN", str(ROOT / "compiler/prototype/build/salus")))
 ENGINES = ("ast", "mir", "native")
 
 
@@ -30,6 +31,23 @@ class MutBorrowParamsTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, f"{engine}: {res.stderr}")
                 self.assertEqual(res.stdout, expected_out)
                 self.assertEqual(res.stderr, "")
+
+    def test_mut_borrow_of_move_capture_persists_across_calls(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = self.write_case(
+                Path(td),
+                "move_capture.sal",
+                "module demo.move_capture;\n"
+                "struct Token { id: i32; }\n"
+                "fn step(p: &mut Token) -> i32 { p.id += 1; p.id }\n"
+                "fn main() {\n"
+                "    var y = Token { id: 0 };\n"
+                "    var bump = move || { step(&mut y) };\n"
+                "    io::println(bump());\n"
+                "    io::println(bump());\n"
+                "}\n",
+            )
+            self.assert_three_engines(src, "1\n2\n")
 
     def test_mut_struct_param_in_place_mutation_three_engines(self):
         with tempfile.TemporaryDirectory() as td:

@@ -34,16 +34,53 @@ export fn hex_encode_u32(v: u32) -> str {
     return f"{b0}{b1}{b2}{b3}";
 }
 
+fn codec_concat_chunks(chunks: &Vec<str>) -> str {
+    let n = chunks.len();
+    if n == 0 { return ""; }
+    if n == 1 { return chunks[0]; }
+    var cur: Vec<str> = Vec::<str>::new();
+    var i: i32 = 0;
+    while i < n {
+        cur.push(chunks[i]);
+        i += 1;
+    }
+    while cur.len() > 1 {
+        var next: Vec<str> = Vec::<str>::new();
+        var j: i32 = 0;
+        let m = cur.len();
+        while j < m {
+            if j + 1 < m {
+                let a = cur[j];
+                let b = cur[j + 1];
+                next.push(f"{a}{b}");
+            } else {
+                next.push(cur[j]);
+            }
+            j += 2;
+        }
+        cur = next;
+    }
+    return cur[0];
+}
+
 export fn hex_encode_bytes(bytes: &Vec<u32>) -> str {
-    var out: str = "";
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch: str = "";
     var i: i32 = 0;
     let n: i32 = bytes.len();
     while i < n {
         let pair: str = hex_encode_byte(bytes[i]);
-        out = f"{out}{pair}";
+        batch = f"{batch}{pair}";
+        if text::byte_len(batch) >= 256 {
+            chunks.push(batch);
+            batch = "";
+        }
         i += 1;
     }
-    return out;
+    if text::byte_len(batch) > 0 {
+        chunks.push(batch);
+    }
+    return codec_concat_chunks(&chunks);
 }
 
 export fn base64_char(idx: u32) -> str {
@@ -115,7 +152,8 @@ export fn base64_char(idx: u32) -> str {
 }
 
 export fn base64_encode_bytes(bytes: &Vec<u32>) -> str {
-    var out: str = "";
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch: str = "";
     var i: i32 = 0;
     let n: i32 = bytes.len();
     while i < n {
@@ -129,10 +167,17 @@ export fn base64_encode_bytes(bytes: &Vec<u32>) -> str {
         let c1: str = base64_char((triple >> 12) & 63);
         let c2: str = if has1 { base64_char((triple >> 6) & 63) } else { "=" };
         let c3: str = if has2 { base64_char(triple & 63) } else { "=" };
-        out = f"{out}{c0}{c1}{c2}{c3}";
+        batch = f"{batch}{c0}{c1}{c2}{c3}";
+        if text::byte_len(batch) >= 256 {
+            chunks.push(batch);
+            batch = "";
+        }
         i += 3;
     }
-    return out;
+    if text::byte_len(batch) > 0 {
+        chunks.push(batch);
+    }
+    return codec_concat_chunks(&chunks);
 }
 
 export fn pack_be32(b0: u32, b1: u32, b2: u32, b3: u32) -> u32 {
@@ -228,6 +273,7 @@ export fn base64_decode_bytes(b64: str) -> Vec<i32> {
         if v0 < 0 || v1 < 0 { break; }
         let has2: bool = c2 != 61;
         let has3: bool = c3 != 61;
+        if !has2 && has3 { break; }
         let v2: i32 = if has2 { b64_val(c2) } else { 0 };
         let v3: i32 = if has3 { b64_val(c3) } else { 0 };
         if v2 < 0 || v3 < 0 { break; }
@@ -264,6 +310,9 @@ export fn base64_decode_bytes_strict(b64: str) -> Vec<i32>? {
         let v2: i32 = if has2 { b64_val(c2) } else { 0 };
         let v3: i32 = if has3 { b64_val(c3) } else { 0 };
         if v2 < 0 || v3 < 0 { return None; }
+        // RFC 4648 §3.5: reject non-zero canonical padding bits.
+        if !has2 && (v1 & 15) != 0 { return None; }
+        if has2 && !has3 && (v2 & 3) != 0 { return None; }
         let triple: i32 = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
         out.push((triple >> 16) & 255);
         if has2 { out.push((triple >> 8) & 255); }

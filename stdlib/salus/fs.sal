@@ -1,58 +1,74 @@
 module salus.fs;
 
+import salus.path;
+
+export struct FsError {
+    export code: str;
+    export detail: str;
+}
+
 /// Returns true if a file or directory exists at `path`.
-export fn exists(path: str) -> bool {
-    file::exists(path) == 1
+export fn exists(path_str: str) -> bool {
+    file::exists(path_str) == 1
 }
 
-/// Returns the byte size of the file at `path`.
-export fn size(path: str) -> i64 {
-    file::size(path)
+/// Returns the byte size of the file at `path_str`.
+export fn size(path_str: str) -> i64 {
+    file::size(path_str)
 }
 
-/// Recursively creates directories for `path`.
-export fn mkdir_all(path: str) -> i32 {
-    fs::mkdir_all(path)
+/// Recursively creates directories for `path_str`.
+export fn mkdir_all(path_str: str) -> i32 {
+    fs::mkdir_all(path_str)
 }
 
-/// Removes the file at `path`.
-export fn remove(path: str) -> i32 {
-    file::remove(path)
+/// Removes the file at `path_str`.
+export fn remove(path_str: str) -> i32 {
+    file::remove(path_str)
 }
 
-/// Lists directory entries at `path` separated by newlines.
-export fn list_dir(path: str) -> str {
-    fs::list_dir(path)
+/// Lists directory entries at `path_str` separated by newlines.
+export fn list_dir(path_str: str) -> str {
+    fs::list_dir(path_str)
 }
 
-/// Writes UTF-8 `content` to `path`, replacing any existing file.
-export fn write_text(path: str, content: str) -> i32 {
-    let cap = text::byte_len(content) + 1;
-    let buf = bytes::from_text(content, cap);
-    file::write(path, buf)
-}
-
-/// Reads up to `max_bytes` from `path` as UTF-8 text.
-export fn read_text(path: str, max_bytes: i32) -> str {
-    let buf = bytes::new(max_bytes);
-    let _ = file::read(path, buf);
-    bytes::to_text(buf)
-}
-
-/// Reads the entire file at `path` (up to 4 MiB) without requiring a manual size hint.
-export fn read_text_auto(path: str) -> str {
-    if !exists(path) {
-        return "";
+/// Writes UTF-8 `content` to `path_str` atomically with owner-only (`0600`) permissions.
+/// Returns `-1` if `content` exceeds the 16 MiB buffer limit or I/O fails.
+export fn write_text(path_str: str, content: str) -> i32 {
+    let n = text::byte_len(content);
+    if n >= 16777216 {
+        return -1;
     }
-    let sz: i64 = file::size(path);
-    if sz <= 0 {
-        return "";
+    let buf = bytes::from_text(content, n + 1);
+    let rc = file::write(path_str, buf);
+    bytes::drop(buf);
+    return rc;
+}
+
+/// Reads a file up to `max_bytes` as UTF-8 text, returning an explicit `FsError` if missing,
+/// unreadable, non-UTF-8, or larger than `max_bytes` (or the 16 MiB buffer limit).
+export fn try_read_text(path_str: str, max_bytes: i32) -> Result<str, FsError> {
+    if max_bytes <= 0 {
+        return Err(FsError { code: "E_FS_LIMIT", detail: "max_bytes must be positive" });
     }
-    let capped: i64 = if sz > 4194304 { 4194304 } else { sz };
-    // Convert bounded non-negative size into i32 via iterative doubling-free loop-less helper:
-    // Use chunked accumulation up to 4 MiB safely without lossy casts.
-    var cap: i32 = 1;
-    var rem: i64 = capped;
+    if !exists(path_str) {
+        return Err(FsError { code: "E_FS_NOT_FOUND", detail: "file does not exist" });
+    }
+    let sz: i64 = file::size(path_str);
+    if sz < 0 {
+        return Err(FsError { code: "E_FS_STAT", detail: "unable to stat file size" });
+    }
+    if sz > (max_bytes as i64) {
+        return Err(FsError { code: "E_FS_TOO_LARGE", detail: "file exceeds max_bytes limit" });
+    }
+    if sz > 16777216 {
+        return Err(FsError { code: "E_FS_TOO_LARGE", detail: "file exceeds 16 MiB buffer limit" });
+    }
+    if sz == 0 {
+        return Ok("");
+    }
+    var cap: i32 = 0;
+    var rem: i64 = sz;
     while rem >= 65536 {
         cap += 65536;
         rem -= 65536;
@@ -65,67 +81,87 @@ export fn read_text_auto(path: str) -> str {
         cap += 1;
         rem -= 1;
     }
-    return read_text(path, cap);
+    let buf = bytes::new(cap);
+    let rc = file::read(path_str, buf);
+    if rc < 0 {
+        bytes::drop(buf);
+        return Err(FsError { code: "E_FS_READ", detail: "file read failed" });
+    }
+    if bytes::is_valid_utf8(buf) == 0 {
+        bytes::drop(buf);
+        return Err(FsError { code: "E_FS_UTF8", detail: "file is not valid UTF-8" });
+    }
+    let out = bytes::to_text(buf);
+    bytes::drop(buf);
+    return Ok(out);
 }
 
-/// Appends UTF-8 `content` atomically via `O_APPEND` + `fsync` (creating the file if needed).
-export fn append_text(path: str, content: str) -> i32 {
-    let cap = text::byte_len(content) + 1;
-    let buf = bytes::from_text(content, cap);
-    file::append(path, buf)
+/// Legacy convenience wrapper returning `""` on error, non-UTF-8, or size overflow. Prefer `try_read_text`.
+export fn read_text(path_str: str, max_bytes: i32) -> str {
+    try_read_text(path_str, max_bytes).unwrap_or("")
 }
 
-/// Joins a directory path and child segment with a single `/`.
+/// Reads an entire UTF-8 file (up to 4 MiB) returning explicit `FsError` on failure or > 4 MiB.
+export fn try_read_text_auto(path_str: str) -> Result<str, FsError> {
+    if !exists(path_str) {
+        return Err(FsError { code: "E_FS_NOT_FOUND", detail: "file does not exist" });
+    }
+    let sz: i64 = file::size(path_str);
+    if sz < 0 {
+        return Err(FsError { code: "E_FS_STAT", detail: "unable to stat file size" });
+    }
+    if sz == 0 {
+        return Ok("");
+    }
+    if sz > 4194304 {
+        return Err(FsError { code: "E_FS_TOO_LARGE", detail: "file exceeds 4 MiB auto-read limit" });
+    }
+    var cap: i32 = 1;
+    var rem: i64 = sz;
+    while rem >= 65536 {
+        cap += 65536;
+        rem -= 65536;
+    }
+    while rem >= 256 {
+        cap += 256;
+        rem -= 256;
+    }
+    while rem > 0 {
+        cap += 1;
+        rem -= 1;
+    }
+    return try_read_text(path_str, cap);
+}
+
+/// Legacy convenience wrapper returning `""` on error or > 4 MiB. Prefer `try_read_text_auto`.
+export fn read_text_auto(path_str: str) -> str {
+    try_read_text_auto(path_str).unwrap_or("")
+}
+
+/// Appends UTF-8 `content` atomically via `O_APPEND` + `fsync` (creating with `0600` if needed).
+/// Returns `-1` if `content` exceeds the 16 MiB buffer limit or I/O fails.
+export fn append_text(path_str: str, content: str) -> i32 {
+    let n = text::byte_len(content);
+    if n >= 16777216 {
+        return -1;
+    }
+    let buf = bytes::from_text(content, n + 1);
+    let rc = file::append(path_str, buf);
+    bytes::drop(buf);
+    return rc;
+}
+
+/// Joins a directory path and child segment via `salus.path::join`.
 export fn path_join(dir: str, child: str) -> str {
-    let dlen = text::byte_len(dir);
-    if dlen == 0 {
-        return child;
-    }
-    if text::byte_len(child) == 0 {
-        return dir;
-    }
-    if text::ends_with(dir, "/") {
-        return f"{dir}{child}";
-    }
-    return f"{dir}/{child}";
+    path::join(dir, child)
 }
 
-/// Returns the final path component of `path` after the last `/`.
-export fn basename(path: str) -> str {
-    let n = text::byte_len(path);
-    if n == 0 {
-        return "";
-    }
-    var last_slash: i32 = -1;
-    var i: i32 = 0;
-    while i < n {
-        if text::byte_at(path, i) == 47 {
-            last_slash = i;
-        }
-        i += 1;
-    }
-    if last_slash < 0 {
-        return path;
-    }
-    return text::slice(path, last_slash + 1, n);
+/// Returns the final path component via `salus.path::basename`.
+export fn basename(path_str: str) -> str {
+    path::basename(path_str)
 }
 
-/// Returns the directory portion of `path` before the last `/` (or `"."` if none).
-export fn dirname(path: str) -> str {
-    let n = text::byte_len(path);
-    var last_slash: i32 = -1;
-    var i: i32 = 0;
-    while i < n {
-        if text::byte_at(path, i) == 47 {
-            last_slash = i;
-        }
-        i += 1;
-    }
-    if last_slash < 0 {
-        return ".";
-    }
-    if last_slash == 0 {
-        return "/";
-    }
-    return text::slice(path, 0, last_slash);
+/// Returns the directory portion via `salus.path::dirname`.
+export fn dirname(path_str: str) -> str {
+    path::dirname(path_str)
 }

@@ -1,0 +1,422 @@
+{
+  "tool": "tools/mutate.py",
+  "tool_sha256": "4c68aa6241c0f7c29b69532e349543b10f541fb52492bfccdba3b08675472d0d",
+  "operators": "toolchain-quality.md 2026-11-27: lt-le, le-lt, gt-ge, ge-gt, eq-ne, ne-eq, and-or, or-and, stmt-del",
+  "file": "compiler/prototype/ownership.cpp",
+  "source_sha256": "ad460c0264cf76d3f1372287e35fdc8db8f65e0ac37344025058392c95ccf723",
+  "sites_total": 572,
+  "selected": 21,
+  "selection": "Use --only once for each listed ID on the lines changed in #399. No equivalence exclusions.",
+  "plan": [
+    "unit",
+    "claims",
+    "cli (E_MOVE or E_BORROW)"
+  ],
+  "before": {
+    "commit": "fcf42e2f5cabf4b79387f13929ff17813de1f2b0",
+    "git_tree": "e0927c9a89d11501dab83824d0c37e9b21ba5378",
+    "tests_dirty": [],
+    "baseline": {
+      "unit": 3,
+      "claims": 4,
+      "cli": 63
+    },
+    "outcomes": {
+      "killed": 5,
+      "survived": 16
+    }
+  },
+  "before_squash_equivalent": "33b2a1101d65e52a4ecdc9052aa01862ba50c9a1",
+  "after": {
+    "commit": "c81d6345e5205f540e2526ccf324678607a5b716",
+    "git_tree": "2c2e001d51daea52401f1b6cf8d06d0ebaedf1da",
+    "tests_dirty": [],
+    "baseline": {
+      "unit": 3,
+      "claims": 4,
+      "cli": 63
+    },
+    "outcomes": {
+      "killed": 18,
+      "survived": 3
+    }
+  },
+  "extension": "Use --suites cli with the full CLI suite on the remaining three sites.",
+  "full_cli": {
+    "commit": "c81d6345e5205f540e2526ccf324678607a5b716",
+    "git_tree": "2c2e001d51daea52401f1b6cf8d06d0ebaedf1da",
+    "tests_dirty": [],
+    "baseline": {
+      "cli": 693
+    },
+    "outcomes": {
+      "survived": 3
+    }
+  },
+  "mutants": [
+    {
+      "id": "ownership.cpp:156:30:or-and",
+      "original": "if ((writing || exclusive) && var == place.var && overlaps(path, place.path)) return true;",
+      "before": {
+        "status": "killed",
+        "killed_by": "cli",
+        "failed_tests": [
+          "test_shared_structure_parameters_reject_escape_and_movement_while_borrowed (__main__.PrototypeCLI.test_shared_structure_parameters_reject_escape_and_movement_while_borrowed) (body='fn main() { let s = make(); let r = &s; let _ = consume(s); let _ = r.id; }')"
+        ]
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:156:44:and-or",
+      "original": "if ((writing || exclusive) && var == place.var && overlaps(path, place.path)) return true;",
+      "before": {
+        "status": "killed",
+        "killed_by": "cli",
+        "failed_tests": [
+          "test_shared_structure_parameters_reject_escape_and_movement_while_borrowed (__main__.PrototypeCLI.test_shared_structure_parameters_reject_escape_and_movement_while_borrowed) (body='fn main() { let s = make(); let r = &s; let _ = consume(s); let _ = r.id; }')",
+          "test_string_clone_and_into_preserve_move_and_borrow_diagnostics (__main__.PrototypeCLI.test_string_clone_and_into_preserve_move_and_borrow_diagnostics) (body='var owner = String::from(\"before\"); let view = &owner; let snapshot = owner.clone(); owner = String::from(\"after\"); io::println(view);')"
+        ]
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:156:51:eq-ne",
+      "original": "if ((writing || exclusive) && var == place.var && overlaps(path, place.path)) return true;",
+      "before": {
+        "status": "killed",
+        "killed_by": "cli",
+        "failed_tests": [
+          "test_shared_structure_parameters_reject_escape_and_movement_while_borrowed (__main__.PrototypeCLI.test_shared_structure_parameters_reject_escape_and_movement_while_borrowed) (body='fn main() { let s = make(); let r = &s; let _ = consume(s); let _ = r.id; }')"
+        ]
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:156:64:and-or",
+      "original": "if ((writing || exclusive) && var == place.var && overlaps(path, place.path)) return true;",
+      "before": {
+        "status": "killed",
+        "killed_by": "claims",
+        "failed_tests": [
+          "test_accepted_programs_print_the_derived_output (__main__.ClaimCases.test_accepted_programs_print_the_derived_output) (case='CL-31/accept-copy-and-disjoint.sal')",
+          "test_accepted_programs_print_the_derived_output (__main__.ClaimCases.test_accepted_programs_print_the_derived_output) (case='CL-31/accept-copy-and-disjoint.sal', engine='native')"
+        ]
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:158:34:or-and",
+      "original": "if ((writing || parent.exclusive) && parent.var == place.var &&",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:158:55:and-or",
+      "original": "if ((writing || parent.exclusive) && parent.var == place.var &&",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:158:69:eq-ne",
+      "original": "if ((writing || parent.exclusive) && parent.var == place.var &&",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:158:82:and-or",
+      "original": "if ((writing || parent.exclusive) && parent.var == place.var &&",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:380:21:stmt-del",
+      "original": "loan.ref_var = -1;",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "full_cli": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      }
+    },
+    {
+      "id": "ownership.cpp:381:21:stmt-del",
+      "original": "loan.exclusive = b.exclusive || exclusive;",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "full_cli": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      }
+    },
+    {
+      "id": "ownership.cpp:381:50:or-and",
+      "original": "loan.exclusive = b.exclusive || exclusive;",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:383:25:stmt-del",
+      "original": "parent.path.insert(parent.path.end(), place.path.begin(), place.path.end());",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:385:38:stmt-del",
+      "original": "loan.parents.push_back({place.var, place.path, exclusive});",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:386:21:stmt-del",
+      "original": "out.push_back(std::move(loan));",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:719:64:eq-ne",
+      "original": "if (b.conflicts(*place, e.text == \"&mut\")) {",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:726:36:eq-ne",
+      "original": "if (e.text == \"&mut\") {",
+      "before": {
+        "status": "killed",
+        "killed_by": "cli",
+        "failed_tests": [
+          "test_async_closures_reject_real_borrows_at_the_async_token (__main__.PrototypeCLI.test_async_closures_reject_real_borrows_at_the_async_token) (statement='let f = async || String::from(label);')",
+          "test_async_closures_reject_real_borrows_at_the_async_token (__main__.PrototypeCLI.test_async_closures_reject_real_borrows_at_the_async_token) (statement='let f = async || io::println(label);')",
+          "test_async_closures_reject_real_borrows_at_the_async_token (__main__.PrototypeCLI.test_async_closures_reject_real_borrows_at_the_async_token) (statement='let f = async || label.clone();')",
+          "test_async_closures_reject_real_borrows_at_the_async_token (__main__.PrototypeCLI.test_async_closures_reject_real_borrows_at_the_async_token) (statement='let f = async || text::byte_len(label);')",
+          "test_async_closures_reject_real_borrows_at_the_async_token (__main__.PrototypeCLI.test_async_closures_reject_real_borrows_at_the_async_token) (statement='let f = async || view;')",
+          "test_async_closures_reject_real_borrows_at_the_async_token (__main__.PrototypeCLI.test_async_closures_reject_real_borrows_at_the_async_token) (statement='let f = async || { if let None = (Option::None as Option<i32>) { io::println(None); } };')",
+          "test_async_closures_reject_real_borrows_at_the_async_token (__main__.PrototypeCLI.test_async_closures_reject_real_borrows_at_the_async_token) (statement='let f = async || { let store = store.value; store };')",
+          "test_async_closures_reject_real_borrows_at_the_async_token (__main__.PrototypeCLI.test_async_closures_reject_real_borrows_at_the_async_token) (statement='server.on_store(async |request| store.read(request));')"
+        ]
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:727:29:stmt-del",
+      "original": "require_writable(*place, e.pos, true);",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:728:29:stmt-del",
+      "original": "observe_parameter(*place, CaptureAccess::Mutate);",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:802:27:and-or",
+      "original": "if (place && facts_(argument).forwards_mutable_borrow) {",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:803:21:stmt-del",
+      "original": "require_writable(*place, argument.pos, true);",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "killed",
+        "killed_by": "unit",
+        "failed_tests": [
+          "test_frontend_tables (__main__.FrontendUnit.test_frontend_tables)"
+        ]
+      }
+    },
+    {
+      "id": "ownership.cpp:804:21:stmt-del",
+      "original": "observe_parameter(*place, CaptureAccess::Mutate);",
+      "before": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "after": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      },
+      "full_cli": {
+        "status": "survived",
+        "killed_by": null,
+        "failed_tests": []
+      }
+    }
+  ]
+}

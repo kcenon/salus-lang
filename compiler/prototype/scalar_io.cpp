@@ -2,12 +2,19 @@
 #include "syntax.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <cfenv>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <istream>
 #include <limits>
 #include <locale>
+#include <locale.h>
 #include <sstream>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 
 namespace salus {
 
@@ -228,8 +235,31 @@ std::int32_t text_byte_at(std::string_view value, std::int32_t index) {
 
 std::string text_slice(std::string_view value, std::int32_t start, std::int32_t end) {
     const auto n = static_cast<std::int32_t>(value.size());
-    const std::int32_t s = start < 0 ? 0 : (start > n ? n : start);
-    const std::int32_t e = end < s ? s : (end > n ? n : end);
+    std::int32_t s = start < 0 ? 0 : (start > n ? n : start);
+    std::int32_t e = end < s ? s : (end > n ? n : end);
+    // Align start and end to UTF-8 codepoint boundaries in O(1) without ever pulling back
+    // across ASCII or invalid bytes if non-UTF-8 data were ever encountered.
+    auto align_utf8_boundary = [&](std::int32_t idx, std::int32_t floor_idx) -> std::int32_t {
+        if (idx <= floor_idx || idx >= n) return idx;
+        if ((static_cast<unsigned char>(value[static_cast<std::size_t>(idx)]) & 0xC0u) != 0x80u) return idx;
+        std::int32_t p = idx;
+        int steps = 0;
+        while (p > floor_idx && steps < 3 &&
+               (static_cast<unsigned char>(value[static_cast<std::size_t>(p)]) & 0xC0u) == 0x80u) {
+            --p;
+            ++steps;
+        }
+        const auto lead = static_cast<unsigned char>(value[static_cast<std::size_t>(p)]);
+        if (lead >= 0xC2u && lead <= 0xF4u) {
+            const std::size_t w = scalar_width(value.substr(static_cast<std::size_t>(p)));
+            if (w > 0 && p + static_cast<std::int32_t>(w) > idx) {
+                return p;
+            }
+        }
+        return idx;
+    };
+    s = align_utf8_boundary(s, 0);
+    e = align_utf8_boundary(e, s);
     return std::string(value.substr(static_cast<std::size_t>(s), static_cast<std::size_t>(e - s)));
 }
 
@@ -238,8 +268,62 @@ std::int32_t text_index_of(std::string_view value, std::string_view needle) {
     return pos == std::string_view::npos ? -1 : static_cast<std::int32_t>(pos);
 }
 
+namespace {
+
+// 외부 입력은 호스트의 소수점 표기나 FFI가 남긴 반올림 방향에 의존하지 않는다.
+struct DecimalLocale {
+#ifdef _WIN32
+    _locale_t handle = _create_locale(LC_NUMERIC, "C");
+    ~DecimalLocale() { if (handle) _free_locale(handle); }
+    float parse(const char* text, char** end) const { return _strtof_l(text, end, handle); }
+#else
+    locale_t handle = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+    ~DecimalLocale() { if (handle) freelocale(handle); }
+    float parse(const char* text, char** end) const { return strtof_l(text, end, handle); }
+#endif
+};
+
+} // namespace
+
 std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::int32_t scalar_kind) {
     if (value.empty()) return std::nullopt;
+    if (scalar_kind == 5) {
+#if defined(__clang__)
+        // FFI가 비정규 수를 0으로 처리하도록 설정해도 비트 검사가 실수 비교로 바뀌지 않게 한다.
+#pragma STDC FENV_ACCESS ON
+#endif
+        std::size_t pos = 0;
+        if (value[pos] == '-') ++pos;
+        if (pos >= value.size() || value[pos] < '0' || value[pos] > '9') return std::nullopt;
+        while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') ++pos;
+        if (pos < value.size() && value[pos] == '.') {
+            ++pos;
+            if (pos >= value.size() || value[pos] < '0' || value[pos] > '9') return std::nullopt;
+            while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') ++pos;
+        }
+        const auto significand = value.substr(0, pos);
+        if (pos < value.size() && (value[pos] == 'e' || value[pos] == 'E')) {
+            ++pos;
+            if (pos < value.size() && (value[pos] == '+' || value[pos] == '-')) ++pos;
+            if (pos >= value.size() || value[pos] < '0' || value[pos] > '9') return std::nullopt;
+            while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') ++pos;
+        }
+        if (pos != value.size()) return std::nullopt;
+        static const DecimalLocale decimal;
+        if (!decimal.handle) return std::nullopt;
+        const std::string digits(value);
+        char* end = nullptr;
+        const int mode = std::fegetround();
+        if (mode < 0 || (mode != FE_TONEAREST && std::fesetround(FE_TONEAREST))) return std::nullopt;
+        const float parsed = decimal.parse(digits.c_str(), &end);
+        if (mode != FE_TONEAREST && std::fesetround(mode)) return std::nullopt;
+        if (end != digits.c_str() + digits.size() || !std::isfinite(parsed)) return std::nullopt;
+        // ERANGE는 유효한 비정규 수에도 설정된다. 가수가 0이 아닌데 0으로 사라진 경우만 거부한다.
+        const auto bits = std::bit_cast<std::uint32_t>(parsed);
+        if ((bits & 0x7fffffffu) == 0 && significand.find_first_of("123456789") != std::string_view::npos)
+            return std::nullopt;
+        return static_cast<std::int64_t>(bits);
+    }
     bool allow_negative = false;
     std::int64_t min_val = 0;
     std::int64_t max_val = 0;

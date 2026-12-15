@@ -44,6 +44,15 @@ class M5AndEvidenceTests(unittest.TestCase):
                         provenance={}, sbom={}, traceability_matrix=[], unsafe_inventory=[], usability_notes={},
                     )
 
+            current = {"profile": "release", "schema": "salus.provenance.v1"}
+            for provenance in ({}, {"profile": "debug"}, {"profile": "release"}, current,
+                               {**current, "schema": "unknown"}, {**current, "reproducible": False},
+                               {**current, "reproducible": True, "host_release_comparison": "mismatch"},
+                               {**current, "schema": "salus-provenance-v1", "host_release_comparison": "mismatch"}):
+                with self.assertRaisesRegex(ValueError, "E_EVIDENCE_PROFILE"):
+                    se.build_evidence_package(out, "sample", "B", "release", provenance, {}, [], [], {})
+                self.assertFalse(out.exists())
+
             manifest = se.build_evidence_package(
                 out,
                 product_name="salus-a01-gateway",

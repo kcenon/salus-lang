@@ -72,22 +72,26 @@ export fn main() -> i32 {
     if dicom::get_tag(ds2, "0040A160") != long_note { return 46; }
 
     // 3. Allow-list PS3.15 Basic Profile de-identification must scrub PHI, strip unlisted PHI/curves/overlays/private tags, and remap UIDs.
+    //    Also verify N10-L7: set_tag rejects binary/non-string VRs ("OB", "US") and unknown VRs ("ZZ") with -1 (SALUS_PACS_ERR_INVALID).
+    if dicom::set_tag(ds2, "50003000", "OB", "CURVE-DATA") != -1 { return 78; }
+    if dicom::set_tag(ds2, "00280010", "US", "512") != -1 { return 79; }
+    if dicom::set_tag(ds2, "00100010", "ZZ", "BAD") != -1 { return 80; }
     if dicom::set_tag(ds2, "00101000", "LO", "ALT-PAT-999") != 0 { return 29; }
     if dicom::set_tag(ds2, "001021B0", "LT", "UNLISTED-PHI-HISTORY") != 0 { return 61; }
     if dicom::set_tag(ds2, "00380010", "LO", "ADMISSION-99") != 0 { return 62; }
-    if dicom::set_tag(ds2, "50003000", "OB", "CURVE-DATA") != 0 { return 63; }
+    if dicom::set_tag(ds2, "50002500", "LO", "CURVE-LABEL") != 0 { return 63; }
     if dicom::set_tag(ds2, "00200052", "UI", "1.2.840.10008.99.52") != 0 { return 54; }
-    if dicom::set_tag(ds2, "60003000", "OB", "OVERLAY") != 0 { return 55; }
+    if dicom::set_tag(ds2, "60000022", "LO", "OVERLAY-DESC") != 0 { return 55; }
     if dicom::deidentify_ps315(ds2) != 0 { return 23; }
     if dicom::get_tag(ds2, "00100010") != "ANONYMIZED" { return 24; }
     if dicom::get_tag(ds2, "00100020") != "ANON-ID" { return 25; }
     if dicom::get_tag(ds2, "00101000") != "" { return 30; }
     if dicom::get_tag(ds2, "001021B0") != "" { return 64; }
     if dicom::get_tag(ds2, "00380010") != "" { return 65; }
-    if dicom::get_tag(ds2, "50003000") != "" { return 66; }
+    if dicom::get_tag(ds2, "50002500") != "" { return 66; }
     if dicom::get_tag(ds2, "00080020") != "" { return 47; }
     if dicom::get_tag(ds2, "00090010") != "" { return 48; }
-    if dicom::get_tag(ds2, "60003000") != "" { return 56; }
+    if dicom::get_tag(ds2, "60000022") != "" { return 56; }
     let remapped_uid: str = dicom::get_tag(ds2, "0020000D");
     if remapped_uid == "" || remapped_uid == "1.2.840.10008.99.1" { return 49; }
     let remapped_for: str = dicom::get_tag(ds2, "00200052");
@@ -119,11 +123,16 @@ export fn main() -> i32 {
     if dicom::bridge_hl7_orm_to_mwl(euckr_orm, ds4) != 0 { return 59; }
     if dicom::get_tag(ds4, "00080005") != "ISO 2022 IR 149" { return 60; }
     if dicom::get_tag(ds4, "00100010") != "DOE^JOHN^Q^DR^JR" { return 73; }
-    // L-1 fail-closed checks: escaped component separator (\\S\\) and PN group separator '=' must be rejected.
+    // L-1 fail-closed checks: escaped separator (\\S\\), PN group separator '=',
+    // and N9-L4 non-ASCII under non-UTF-8 MSH-18 must all fail closed.
     let esc_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M5|P|2.5\\rPID|1||P3||DOE\\\\S\\\\X^JOHN^Q^JR^DR\\rOBR|1||ACC-5|CT";
     if dicom::bridge_hl7_orm_to_mwl(esc_xpn_orm, ds4) == 0 { return 74; }
     let eq_xpn_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M6|P|2.5\\rPID|1||P4||DOE=X^JOHN\\rOBR|1||ACC-6|CT";
     if dicom::bridge_hl7_orm_to_mwl(eq_xpn_orm, ds4) == 0 { return 75; }
+    let latin1_utf8_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M7|P|2.5||||||8859/1\\rPID|1||P5||M\u00fcller^Hans\\rOBR|1||ACC-7|CT";
+    if dicom::bridge_hl7_orm_to_mwl(latin1_utf8_orm, ds4) != -4 { return 76; }
+    let euckr_utf8_orm: str = "MSH|^~\\\\&|HIS|HOSP|RIS|PACS|20261211||ORM^O01|M8|P|2.5||||||EUC-KR\\rPID|1||P6||\ud64d\uae38\ub3d9^Hong\\rOBR|1||ACC-8|MR";
+    if dicom::bridge_hl7_orm_to_mwl(euckr_utf8_orm, ds4) != -4 { return 77; }
     if dicom::free_dataset(ds4) != 0 { return 53; }
 
     // 3b. C5 regression (#241) & Q4 HL7 component extraction + no fabricated modality:

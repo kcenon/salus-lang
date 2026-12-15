@@ -16,7 +16,9 @@ export fn abs_i64(x: i64) -> i64 {
     if x < 0 { -x } else { x }
 }
 
+/// Absolute value for `f64`, normalizing `-0.0` to `+0.0`.
 export fn abs_f64(x: f64) -> f64 {
+    if x == 0.0 { return 0.0; }
     if x < 0.0 { -x } else { x }
 }
 
@@ -44,26 +46,33 @@ export fn max_f64(a: f64, b: f64) -> f64 {
     a.max(b)
 }
 
+/// Clamps `x` to `[min(lo, hi), max(lo, hi)]`.
 export fn clamp_i32(x: i32, lo: i32, hi: i32) -> i32 {
-    if x < lo { return lo; }
-    if x > hi { return hi; }
+    let low = if lo <= hi { lo } else { hi };
+    let high = if lo <= hi { hi } else { lo };
+    if x < low { return low; }
+    if x > high { return high; }
     return x;
 }
 
+/// Clamps `x` to `[min(lo, hi), max(lo, hi)]`.
 export fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 {
-    if x < lo { return lo; }
-    if x > hi { return hi; }
+    let low = if lo <= hi { lo } else { hi };
+    let high = if lo <= hi { hi } else { lo };
+    if x < low { return low; }
+    if x > high { return high; }
     return x;
 }
 
-/// Clamps `x` to `[lo, hi]`. NaN inputs clamp deterministically to `lo` so the postcondition
-/// `lo <= result <= hi` always holds for finite bounds.
+/// Clamps `x` to `[min(lo, hi), max(lo, hi)]`. NaN inputs clamp deterministically to `low`.
 export fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    let low = if lo <= hi { lo } else { hi };
+    let high = if lo <= hi { hi } else { lo };
     if x.is_nan() {
-        return lo;
+        return low;
     }
-    if x < lo { return lo; }
-    if x > hi { return hi; }
+    if x < low { return low; }
+    if x > high { return high; }
     return x;
 }
 
@@ -92,16 +101,18 @@ fn checked_mul_i64(a: i64, b: i64) -> i64? {
     return Some(a * b);
 }
 
-/// Iterative Euclidean greatest common divisor (non-negative, overflow-safe including `i64::MIN`).
+/// Iterative Euclidean greatest common divisor (non-negative, overflow-safe including `i64::MIN` and `±1`).
+/// Note: when the mathematical GCD is `2^63` (i.e. `gcd(i64::MIN, 0)` or `gcd(i64::MIN, i64::MIN)`),
+/// which exceeds `i64::MAX`, this saturates to `i64::MAX` (`9223372036854775807`).
 export fn gcd(a: i64, b: i64) -> i64 {
-    let min_i64: i64 = -9223372036854775807 - 1;
-    if a == min_i64 && b == min_i64 {
-        return 9223372036854775807;
-    }
-    // Fold using negative arithmetic when an operand is i64::MIN to avoid negation overflow.
+    // Fold using negative arithmetic so i64::MIN never overflows on negation.
     var x: i64 = if a > 0 { -a } else { a };
     var y: i64 = if b > 0 { -b } else { b };
     while y != 0 {
+        // Avoid signed overflow in `i64::MIN % -1`.
+        if y == -1 {
+            return 1;
+        }
         let r: i64 = x % y;
         x = y;
         y = r;
@@ -157,7 +168,9 @@ export fn pow_i64(base: i64, exp: i32) -> i64? {
     return Some(result);
 }
 
-/// Deterministic Newton-Raphson square root. Returns `None` for negative or non-finite inputs.
+/// Deterministic square root with exact `2^(±2k)` range reduction into `[0.5, 2.0)` followed by
+/// Newton-Raphson iteration. Converges to machine precision across the full positive `f64` range
+/// (including subnormals `5e-324` through `DBL_MAX`). Returns `None` for negative or non-finite inputs.
 export fn sqrt_f64(x: f64) -> f64? {
     if !x.is_finite() || x < 0.0 {
         return None;
@@ -165,15 +178,54 @@ export fn sqrt_f64(x: f64) -> f64? {
     if x == 0.0 {
         return Some(0.0);
     }
-    var g: f64 = if x >= 1.0 { x } else { 1.0 };
+    var m: f64 = x;
+    var scale_exp: i32 = 0;
+    // Fast coarse reduction by 2^±64 (exact power-of-two scaling, zero rounding error)
+    let p64: f64 = 18446744073709551616.0;
+    let p32: f64 = 4294967296.0;
+    while m >= p64 {
+        m = m / p64;
+        scale_exp += 32;
+    }
+    while m < 1.0 / p64 {
+        m = m * p64;
+        scale_exp -= 32;
+    }
+    while m >= 4.0 {
+        m = m * 0.25;
+        scale_exp += 1;
+    }
+    while m < 0.25 {
+        m = m * 4.0;
+        scale_exp -= 1;
+    }
+    // Now m is in [0.25, 4.0); Newton-Raphson converges in <= 8 iterations to full f64 precision.
+    var g: f64 = 0.5 * (m + 1.0);
     var i: i32 = 0;
-    while i < 64 {
-        let next: f64 = 0.5 * (g + x / g);
+    while i < 16 {
+        let next: f64 = 0.5 * (g + m / g);
         if abs_f64(next - g) <= 1.0e-15 * max_f64(1.0, abs_f64(next)) {
-            return Some(next);
+            g = next;
+            break;
         }
         g = next;
         i += 1;
+    }
+    while scale_exp >= 32 {
+        g = g * p32;
+        scale_exp -= 32;
+    }
+    while scale_exp <= -32 {
+        g = g / p32;
+        scale_exp += 32;
+    }
+    while scale_exp > 0 {
+        g = g * 2.0;
+        scale_exp -= 1;
+    }
+    while scale_exp < 0 {
+        g = g * 0.5;
+        scale_exp += 1;
     }
     return Some(g);
 }
@@ -183,56 +235,114 @@ export fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-/// Arithmetic mean of a non-empty finite `Vec<f64>`. Returns `None` if empty or any value/result is non-finite.
+/// Overflow-safe arithmetic mean of a non-empty finite `Vec<f64>`.
+/// Scales by `max(|v|)` before summing so extreme finite values (e.g. `[1e308, 1e308]`) never overflow.
+/// Returns an exact power-of-two scale factor in the same magnitude range as `max_abs`
+/// so dividing/multiplying by `scale` adjusts only the IEEE-754 exponent (zero rounding error).
+fn pow2_scale(max_abs: f64) -> f64 {
+    var s: f64 = 1.0;
+    if max_abs >= 2.0 {
+        while max_abs / s >= 18446744073709551616.0 {
+            s = s * 18446744073709551616.0;
+        }
+        while max_abs / s >= 2.0 {
+            s = s * 2.0;
+        }
+    } else if max_abs > 0.0 && max_abs < 0.5 {
+        while max_abs / s < 5.421010862427522e-20 {
+            s = s * 5.421010862427522e-20;
+        }
+        while max_abs / s < 0.5 {
+            s = s * 0.5;
+        }
+    }
+    return s;
+}
+
+/// Arithmetic mean of a non-empty finite `Vec<f64>`, scaled by an exact power of two to avoid overflow and extra rounding.
 export fn mean_f64(values: &Vec<f64>) -> f64? {
     let n = values.len();
     if n == 0 {
         return None;
     }
-    var sum: f64 = 0.0;
+    var max_abs: f64 = 0.0;
     var i: i32 = 0;
     while i < n {
         let v = values[i];
         if !v.is_finite() {
             return None;
         }
-        sum += v;
+        let av = abs_f64(v);
+        if av > max_abs {
+            max_abs = av;
+        }
         i += 1;
     }
-    let res: f64 = sum / (n as f64);
-    if !res.is_finite() {
-        return None;
+    if max_abs == 0.0 {
+        return Some(0.0);
     }
-    return Some(res);
+    let scale: f64 = pow2_scale(max_abs);
+    var sum: f64 = 0.0;
+    i = 0;
+    while i < n {
+        sum += values[i] / scale;
+        i += 1;
+    }
+    return Some((sum / (n as f64)) * scale);
 }
 
-/// Population variance of a non-empty finite `Vec<f64>`. Returns `None` if empty or any value/result is non-finite.
+/// Overflow-safe population variance of a non-empty finite `Vec<f64>`, using exact power-of-two scaling.
+/// Returns `None` if empty, any element is non-finite, or the mathematical variance exceeds `f64::MAX`.
 export fn variance_f64(values: &Vec<f64>) -> f64? {
     let n = values.len();
     if n == 0 {
         return None;
     }
-    let m_opt = mean_f64(values);
-    let m: f64 = match m_opt {
-        Some(v) => v,
-        None => return None,
-    };
-    var acc: f64 = 0.0;
+    var max_abs: f64 = 0.0;
     var i: i32 = 0;
     while i < n {
-        let diff: f64 = values[i] - m;
-        acc += diff * diff;
+        let v = values[i];
+        if !v.is_finite() {
+            return None;
+        }
+        let av = abs_f64(v);
+        if av > max_abs {
+            max_abs = av;
+        }
         i += 1;
     }
-    let res: f64 = acc / (n as f64);
-    if !res.is_finite() {
+    if max_abs == 0.0 {
+        return Some(0.0);
+    }
+    let scale: f64 = pow2_scale(max_abs);
+    var scaled_sum: f64 = 0.0;
+    i = 0;
+    while i < n {
+        scaled_sum += values[i] / scale;
+        i += 1;
+    }
+    let scaled_mean: f64 = scaled_sum / (n as f64);
+    var scaled_acc: f64 = 0.0;
+    i = 0;
+    while i < n {
+        let diff: f64 = (values[i] / scale) - scaled_mean;
+        scaled_acc += diff * diff;
+        i += 1;
+    }
+    let scaled_var: f64 = scaled_acc / (n as f64);
+    if scaled_var == 0.0 {
+        return Some(0.0);
+    }
+    let max_f64_val: f64 = 1.7976931348623157e308;
+    // Guard against overflow in `scaled_var * scale * scale` before multiplying.
+    if scale > 1.0 && scaled_var > (max_f64_val / scale) / scale {
         return None;
     }
-    return Some(res);
+    return Some((scaled_var * scale) * scale);
 }
 
-/// Median of a non-empty finite `Vec<f64>` (copies and sorts iteratively without mutating input).
-/// Returns `None` if empty or any element is non-finite.
+/// Median of a non-empty finite `Vec<f64>` (O(n^2) insertion sort on a local copy; does not mutate input).
+/// Overflow- and underflow-safe midpoint for even lengths. Returns `None` if empty or non-finite.
 export fn median_f64(values: &Vec<f64>) -> f64? {
     let n = values.len();
     if n == 0 {
@@ -263,9 +373,10 @@ export fn median_f64(values: &Vec<f64>) -> f64? {
     if n % 2 == 1 {
         return Some(copy[mid]);
     }
-    let res: f64 = 0.5 * (copy[mid - 1] + copy[mid]);
-    if !res.is_finite() {
-        return None;
+    let lo_v: f64 = copy[mid - 1];
+    let hi_v: f64 = copy[mid];
+    if (lo_v >= 0.0 && hi_v >= 0.0) || (lo_v <= 0.0 && hi_v <= 0.0) {
+        return Some(lo_v + 0.5 * (hi_v - lo_v));
     }
-    return Some(res);
+    return Some((lo_v + hi_v) * 0.5);
 }

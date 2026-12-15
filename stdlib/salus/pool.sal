@@ -62,3 +62,31 @@ export fn destroy(handle: i32) -> i32 {
         salus_rt_pool_destroy(handle)
     }
 }
+
+export struct PoolError {
+    export code: i32;
+    export op: str;
+}
+
+/// RAII-managed native CPU worker pool that automatically destroys on drop.
+export struct WorkerPool {
+    handle: i32;
+
+    ~WorkerPool() {
+        if self.handle > 0 {
+            let _ = destroy(self.handle);
+        }
+    }
+
+    export fn raw_handle(&self) -> i32 { self.handle }
+
+    export fn run_i32(&mut self, priority: i32, payload: i32, work_iters: i32) -> i32 {
+        run_i32(self.handle, priority, payload, work_iters)
+    }
+}
+
+export fn create_raii(workers: i32) -> Result<WorkerPool, PoolError> {
+    let h = create(workers);
+    if h <= 0 { return Err(PoolError { code: h, op: "create" }); }
+    return Ok(WorkerPool { handle: h });
+}

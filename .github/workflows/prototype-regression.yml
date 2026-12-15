@@ -8,8 +8,27 @@ on:
       - "stdlib/salus/**"
       - "runtime/**"
       - "tests/prototype/**"
+      - "tests/claims/**"
+      - "tests/g2/test_coverage.py"
+      - "tests/perf/test_perf_guarantees.py"
+      - "tests/bench/**"
+      - "tools/bench.py"
+      - "tests/verify/**"
+      - "docs/prereg/g2-mir-inventory*.md"
+      - "docs/safety-manual.md"
+      - "docs/usage*.md"
+      - "README*.md"
+      - "examples/**"
+      - "review/g2-coverage/**"
+      - "spec/grammar.ebnf"
+      - "spec/diagnostics.md"
+      - "tests/ui/**"
       - "tools/lint.py"
       - "tools/verify.py"
+      - "tools/qualification_kit.py"
+      - "tools/salus_evidence.py"
+      - "tools/salus_regulatory.py"
+      - "tools/salus_sbom_provenance.py"
       - "tools/audit_action_pins.py"
       - "tools/validate_ref.py"
       - "tools/kcenon_deps.py"
@@ -39,7 +58,7 @@ jobs:
             clang g++ make python3 openssl libssl-dev libsqlite3-dev
 
       - name: Build Salus compiler and runtime
-        run: make -C compiler/prototype -j"$(nproc)"
+        run: make -C compiler/prototype all sanitized-runtime -j"$(nproc)"
 
       - name: Run C++ static lint (-Werror)
         run: python3 -IB tools/lint.py
@@ -47,10 +66,28 @@ jobs:
       - name: Audit GitHub Actions 40-hex SHA pins
         run: python3 -IB tools/audit_action_pins.py --check-sha
 
+      - name: Check structural performance guarantees in emitted IR and native code
+        run: python3 -IB tests/perf/test_perf_guarantees.py compiler/prototype/build/salus -v
+
       - name: Run compiler, stdlib, LSP, pkg, and runtime ABI regression suites
         run: |
           set -euo pipefail
           for suite in \
+            tests/claims/test_claims.py \
+            tests/g2/test_coverage.py \
+            tests/prototype/test_diagnostics_catalog.py \
+            tests/prototype/test_examples.py \
+            tests/prototype/test_qualification_kit.py \
+            tests/prototype/test_m5_and_evidence.py \
+            tests/prototype/test_cli_sbom_provenance.py \
+            tests/prototype/test_cli_evidence_coverage.py \
+            tests/prototype/test_sqlite_and_gateway_live.py \
+            tests/prototype/test_units_display_entry.py \
+            tests/prototype/test_release_security.py \
+            tests/prototype/test_supervisor_and_dev.py \
+            tests/prototype/test_multi_param_generics.py \
+            tests/prototype/test_mut_borrow_params.py \
+            tests/prototype/test_safety_class_and_phi_map.py \
             tests/prototype/test_i64_arithmetic.py \
             tests/prototype/test_u32_and_bitwise.py \
             tests/prototype/test_pkg_lock_imports.py \
@@ -67,7 +104,22 @@ jobs:
             tests/prototype/test_rt_tls_http_abi.py \
             tests/prototype/test_rt_db_crash_recovery.py \
             tests/prototype/test_validate_ref.py \
-            tests/prototype/test_build_stamp_schema.py; do
+            tests/prototype/test_build_stamp_schema.py \
+            tests/prototype/test_generic_enums_and_impls.py \
+            tests/prototype/test_local_and_disjoint_borrows.py \
+            tests/prototype/test_lang_core_completeness.py \
+            tests/prototype/test_lang_ergonomics_and_combinators.py \
+            tests/prototype/test_combinators_and_assoc_types.py \
+            tests/prototype/test_nll_and_cross_feature.py \
+            tests/prototype/test_ref_returns_and_concept_check.py \
+            tests/prototype/test_three_engine_fuzz.py \
+            tests/prototype/test_stdlib_core_modules.py \
+            tests/prototype/test_stdlib_medical_modules.py \
+            tests/prototype/test_opus55_compiler_soundness.py \
+            tests/prototype/test_opus55_stdlib_pure.py \
+            tests/prototype/test_opus55_runtime_systems.py \
+            tests/prototype/test_array_assign_and_float_range.py \
+            tests/prototype/test_kcenon_live_link.py; do
             echo "=== Running $suite ==="
             python3 -IB "$suite" -v
           done
@@ -93,5 +145,8 @@ jobs:
       - name: Run full PrototypeCLI regression suite (test_cli.py)
         run: python3 -IB tests/prototype/test_cli.py
 
-      - name: Verify stage input coverage contract
-        run: python3 -IB tests/verify/test_verify.py StageInputsCoverReads -v
+      - name: Verify stage selection, prerequisites and compiler binding
+        run: |
+          python3 -IB tests/verify/test_verify.py -v StageInputsCoverReads ChangeSelection StageExecution \
+            VerificationCLI.test_declared_missing_clang_skips_native_stages_and_their_prerequisites \
+            VerificationCLI.test_full_mode_registers_every_stage_in_order

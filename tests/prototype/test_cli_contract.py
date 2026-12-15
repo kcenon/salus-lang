@@ -8,7 +8,7 @@
   $DIR    사례 작업 디렉터리의 실제 경로(심볼릭 링크를 푼 경로). 프로젝트 파일은 경로를 절대 경로로 바꾼다.
           텍스트 진단·인수·환경 변수에서는 경로 원문 그대로 쓴다.
   $JSON_DIR  JSON 문자열 값 안의 $DIR. salus의 JSON 규칙(json_text)대로 큰따옴표·역슬래시·제어 문자를 이스케이프한다.
-  $USAGE  tests/prototype/golden/usage.txt의 사용법 본문. 사용법 오류는 "salus: 문제\n" 다음에 이 본문을 쓴다.
+  $USAGE  tests/prototype/golden/usage.txt의 사용법 본문. main.cpp의 사용법 오류는 "salus: 문제\n" 다음에 이 본문을 쓴다.
   $C1 $C2 $C3  영향 분석 사례에서 만든 Git 커밋 ID(실행마다 시각이 달라 ID가 바뀐다).
 
 단독 실행: python3 -IB tests/prototype/test_cli_contract.py [컴파일러 경로]
@@ -53,6 +53,11 @@ class Cli(NamedTuple):
 def usage(problem):
     """사용법 오류의 표준 오류 전체다."""
     return "salus: " + problem + "\n$USAGE"
+
+
+def subcommand_usage(problem):
+    """cli_sub::usage_error는 전체 사용법 대신 도움말 명령을 안내한다."""
+    return "salus: " + problem + "\nuse 'salus --help' for usage\n"
 
 
 # ----- 작업 디렉터리에 두는 입력 파일 ------------------------------------------------------------
@@ -268,6 +273,28 @@ HELP_CASES = (
         ("frobnicate", "app.sal"), 2, "", usage("unknown command 'frobnicate'"), A),
     Cli("check-control", "대조군: 사용법 오류 사례가 쓰는 app.sal은 검사를 통과한다", "docs/usage.md#빌드하고-예제-실행하기",
         ("check", "app.sal"), 0, "", "", A),
+)
+
+# ----- 단위 표시·입력 ----------------------------------------------------------------------------
+
+UNIT_GUIDE = "docs/guide/tools.md#formatting-and-reading-quantities"
+UNITS_CASES = (
+    Cli("units-measurement", "앞자리 0과 출처의 소수 자릿수를 보존한다", UNIT_GUIDE,
+        ("units", "format", "--kind", "measurement", ".0500", " mg "), 0, "0.0500 mg\n", ""),
+    Cli("units-no-symbol", "공백만으로는 단위를 명시할 수 없다", UNIT_GUIDE,
+        ("units", "format", "1", " \t"), 1, "", "<units>:1:1: [E_UNIT] missing explicit unit\n"),
+    Cli("units-extra-field", "수량 뒤의 숫자를 지수로 해석하지 않는다", UNIT_GUIDE,
+        ("units", "parse-entry", "1 mg 5"), 1, "",
+        "<units>:1:1: [E_UNIT] unit exponents must be attached to the unit symbol\n"),
+    Cli("units-explicit-alias", "허용한 단위 전체만 치환하고 두 형식을 함께 출력한다", UNIT_GUIDE,
+        ("units", "parse-entry", "--allow-alias", "ml=mL,mmHg=mm[Hg]", "10.0 ml"), 0,
+        '{"dose_display":"10 mL","measurement_display":"10.0 mL","unit":"mL"}\n', ""),
+    Cli("units-relabel", "값을 환산하지 않고 단위를 바꾸는 옵션은 사용법 오류다", UNIT_GUIDE,
+        ("units", "parse-entry", "--allow-alias", "mg=g", "2 mg"), 2, "",
+        subcommand_usage("invalid --allow-alias pair (see 'salus units --help')")),
+    Cli("units-duplicate-alias", "옵션을 나누어 주더라도 중복 별칭은 거부한다", UNIT_GUIDE,
+        ("units", "parse-entry", "--allow-alias", "ml=mL", "--allow-alias", "ml=mL", "1 ml"), 2, "",
+        subcommand_usage("duplicate --allow-alias entry")),
 )
 
 # ----- fmt와 inspect의 인수 ----------------------------------------------------------------------
@@ -1024,6 +1051,7 @@ IMPACT_CASES = (
 #                                    건너뛰면 그 메서드가 실패한다.
 SUITES = {
     "test_help_and_command_selection": (HELP_CASES,),
+    "test_units_arguments": (UNITS_CASES,),
     "test_fmt_and_inspect_arguments": (FMT_CASES,),
     "test_check_arguments": (CHECK_CASES,),
     "test_run_build_debug_options": (RUN_CASES,),
@@ -1116,6 +1144,9 @@ class CliContract(unittest.TestCase):
 
     # 사례 표는 SUITES에 적고, 각 메서드는 check_cases로 자기 이름에 등록된 표만 실행한다.
     def test_help_and_command_selection(self):
+        self.check_cases()
+
+    def test_units_arguments(self):
         self.check_cases()
 
     def test_fmt_and_inspect_arguments(self):

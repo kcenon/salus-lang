@@ -1,4 +1,5 @@
 module salus.path;
+import salus.strings;
 
 /// Returns true if `path` starts with `/`.
 export fn is_absolute(path: str) -> bool {
@@ -119,52 +120,20 @@ export fn stem(path: str) -> str {
         }
         i += 1;
     }
-    if last_dot <= 0 {
+    if last_dot <= 0 || last_dot == bn - 1 {
         return base;
     }
     return text::slice(base, 0, last_dot);
 }
 
-fn last_segment(acc: str) -> str {
-    let n = text::byte_len(acc);
-    var last_slash: i32 = -1;
-    var i: i32 = 0;
-    while i < n {
-        if text::byte_at(acc, i) == 47 {
-            last_slash = i;
-        }
-        i += 1;
-    }
-    if last_slash < 0 {
-        return acc;
-    }
-    return text::slice(acc, last_slash + 1, n);
-}
-
-fn pop_segment(acc: str) -> str {
-    let n = text::byte_len(acc);
-    var last_slash: i32 = -1;
-    var i: i32 = 0;
-    while i < n {
-        if text::byte_at(acc, i) == 47 {
-            last_slash = i;
-        }
-        i += 1;
-    }
-    if last_slash < 0 {
-        return "";
-    }
-    return text::slice(acc, 0, last_slash);
-}
-
-/// Normalizes a POSIX path by collapsing duplicate `/`, resolving `.` and `..` segments.
+/// Normalizes a POSIX path in linear time by collapsing duplicate `/`, resolving `.` and `..` segments.
 export fn normalize(path: str) -> str {
     let n = text::byte_len(path);
     if n == 0 {
         return ".";
     }
     let abs = is_absolute(path);
-    var acc: str = "";
+    var stack: Vec<str> = Vec::<str>::new();
     var i: i32 = 0;
     while i < n {
         while i < n && text::byte_at(path, i) == 47 {
@@ -179,25 +148,18 @@ export fn normalize(path: str) -> str {
             if seg == "." {
                 // skip current-directory segment
             } else if seg == ".." {
-                let acc_len = text::byte_len(acc);
-                if acc_len > 0 && last_segment(acc) != ".." {
-                    acc = pop_segment(acc);
+                let slen = stack.len();
+                if slen > 0 && stack[slen - 1] != ".." {
+                    let _ = stack.pop();
                 } else if !abs {
-                    if acc_len == 0 {
-                        acc = "..";
-                    } else {
-                        acc = f"{acc}/..";
-                    }
+                    stack.push("..");
                 }
             } else {
-                if text::byte_len(acc) == 0 {
-                    acc = seg;
-                } else {
-                    acc = f"{acc}/{seg}";
-                }
+                stack.push(seg);
             }
         }
     }
+    let acc = strings::join(&stack, "/");
     if abs {
         if text::byte_len(acc) == 0 {
             return "/";

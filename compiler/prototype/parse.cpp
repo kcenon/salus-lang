@@ -702,6 +702,10 @@ private:
         }
         decl.concept_pos = cur_.pos;
         decl.concept_name = expect_name("a concept name");
+        if (is_punct("::")) {
+            advance();
+            decl.concept_name += "::" + expect_name("a concept name after '::'");
+        }
         if (!is_word("for")) unexpected("'for' after the concept name in impl");
         advance();
         decl.target_pos = cur_.pos;
@@ -1496,7 +1500,12 @@ private:
             if (is_punct(":")) {
                 advance();
                 const Position bound = cur_.pos;
-                function.type_bound = FieldName{bound, expect_name("a function type bound")};
+                std::string bname = expect_name("a function type bound");
+                if (is_punct("::")) {
+                    advance();
+                    bname += "::" + expect_name("a concept name after '::'");
+                }
+                function.type_bound = FieldName{bound, std::move(bname)};
             }
             while (is_punct(",")) {
                 advance();
@@ -1512,7 +1521,12 @@ private:
                 if (is_punct(":")) {
                     advance();
                     const Position bpos = cur_.pos;
-                    extra_bound = FieldName{bpos, expect_name("a function type bound")};
+                    std::string bname = expect_name("a function type bound");
+                    if (is_punct("::")) {
+                        advance();
+                        bname += "::" + expect_name("a concept name after '::'");
+                    }
+                    extra_bound = FieldName{bpos, std::move(bname)};
                 }
                 function.extra_type_parameters.push_back(std::move(extra));
                 function.extra_type_bounds.push_back(std::move(extra_bound));

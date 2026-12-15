@@ -11,13 +11,13 @@ export fn is_valid_ack_code(code: str) -> bool {
     code == "AA" || code == "AE" || code == "AR" || code == "CA" || code == "CE" || code == "CR"
 }
 
-fn contains_hl7_control_or_sep(s: str) -> bool {
+fn contains_hl7_strict_sep(s: str) -> bool {
     let n = text::byte_len(s);
     var i: i32 = 0;
     while i < n {
         let b = text::byte_at(s, i);
-        // Reject CR (13), LF (10), NUL (0), and HL7 delimiters: | (124), ^ (94), ~ (126), \ (92), & (38)
-        if b == 0 || b == 10 || b == 13 || b == 124 || b == 94 || b == 126 || b == 92 || b == 38 {
+        // Reject all CTL/DEL bytes and all standard HL7 delimiters: | (124), ^ (94), ~ (126), \ (92), & (38)
+        if b < 32 || b == 127 || b == 124 || b == 94 || b == 126 || b == 92 || b == 38 {
             return true;
         }
         i += 1;
@@ -25,10 +25,116 @@ fn contains_hl7_control_or_sep(s: str) -> bool {
     return false;
 }
 
+/// Validates HL7 HD (Hierarchic Designator) fields such as MSH-3/4/5/6 where `^` and `&` are valid
+/// component/subcomponent separators under standard MSH-2 (`^~\&`), while rejecting CTL/DEL/`|`/`~`/`\`.
+fn contains_hl7_hd_forbidden(s: str) -> bool {
+    let n = text::byte_len(s);
+    var i: i32 = 0;
+    while i < n {
+        let b = text::byte_at(s, i);
+        if b < 32 || b == 127 || b == 124 || b == 126 || b == 92 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn contains_custom_msh2_sep(s: str, msg: &Hl7Message) -> bool {
+    text::contains(s, msg.comp_sep) || text::contains(s, msg.rep_sep) ||
+    text::contains(s, msg.esc_char) || text::contains(s, msg.subcomp_sep)
+}
+
+fn hl7_days_in_month(yr: i32, mo: i32) -> i32 {
+    if mo == 2 {
+        let leap = (yr % 4 == 0 && yr % 100 != 0) || (yr % 400 == 0);
+        return if leap { 29 } else { 28 };
+    }
+    if mo == 4 || mo == 6 || mo == 9 || mo == 11 {
+        return 30;
+    }
+    return 31;
+}
+
+fn is_valid_hl7_timestamp(ts: str) -> bool {
+    let n = text::byte_len(ts);
+    if n < 8 || n > 24 {
+        return false;
+    }
+    // Count leading digits: HL7 DTM requires YYYYMMDD[HH[MM[SS]]] (8, 10, 12, or 14 digits).
+    var dlen: i32 = 0;
+    while dlen < n {
+        let b = text::byte_at(ts, dlen);
+        if b < 48 || b > 57 {
+            break;
+        }
+        dlen += 1;
+    }
+    if dlen != 8 && dlen != 10 && dlen != 12 && dlen != 14 {
+        return false;
+    }
+    let yr = text::parse_i32(text::slice(ts, 0, 4));
+    let mo = text::parse_i32(text::slice(ts, 4, 6));
+    let dy = text::parse_i32(text::slice(ts, 6, 8));
+    if yr < 1 || mo < 1 || mo > 12 || dy < 1 || dy > hl7_days_in_month(yr, mo) {
+        return false;
+    }
+    if dlen >= 10 {
+        let hr = text::parse_i32(text::slice(ts, 8, 10));
+        if hr < 0 || hr > 23 { return false; }
+    }
+    if dlen >= 12 {
+        let mi = text::parse_i32(text::slice(ts, 10, 12));
+        if mi < 0 || mi > 59 { return false; }
+    }
+    if dlen >= 14 {
+        let sc = text::parse_i32(text::slice(ts, 12, 14));
+        if sc < 0 || sc > 59 { return false; }
+    }
+    var pos: i32 = dlen;
+    // Optional fractional seconds: `.` followed by 1..4 digits, valid only when SS is present (dlen == 14).
+    if pos < n && text::byte_at(ts, pos) == 46 {
+        if dlen != 14 {
+            return false;
+        }
+        pos += 1;
+        var flen: i32 = 0;
+        while pos < n {
+            let b = text::byte_at(ts, pos);
+            if b < 48 || b > 57 { break; }
+            flen += 1;
+            pos += 1;
+        }
+        if flen < 1 || flen > 4 {
+            return false;
+        }
+    }
+    // Optional timezone offset: `(+|-)HHMM`.
+    if pos < n {
+        let sign = text::byte_at(ts, pos);
+        if (sign != 43 && sign != 45) || (n - pos) != 5 {
+            return false;
+        }
+        let tzh_s = text::slice(ts, pos + 1, pos + 3);
+        let tzm_s = text::slice(ts, pos + 3, pos + 5);
+        if !strings::is_ascii_digit(tzh_s) || !strings::is_ascii_digit(tzm_s) {
+            return false;
+        }
+        let tzh = text::parse_i32(tzh_s);
+        let tzm = text::parse_i32(tzm_s);
+        if tzh < 0 || tzh > 23 || tzm < 0 || tzm > 59 {
+            return false;
+        }
+        pos += 5;
+    }
+    return pos == n;
+}
+
 /// Escapes HL7 v2 special characters (`\`, `|`, `^`, `~`, `&`) and rejects CR/LF/NUL.
 export fn escape_text(s: str) -> Result<str, Hl7Error> {
     let n = text::byte_len(s);
-    var out = "";
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch = "";
     var run_start: i32 = 0;
     var i: i32 = 0;
     while i < n {
@@ -45,18 +151,68 @@ export fn escape_text(s: str) -> Result<str, Hl7Error> {
         if !strings::is_empty(esc) {
             if i > run_start {
                 let chunk = text::slice(s, run_start, i);
-                out = f"{out}{chunk}";
+                batch = f"{batch}{chunk}";
             }
-            out = f"{out}{esc}";
+            batch = f"{batch}{esc}";
+            if text::byte_len(batch) >= 256 {
+                chunks.push(batch);
+                batch = "";
+            }
             run_start = i + 1;
         }
         i += 1;
     }
     if run_start < n {
         let tail = text::slice(s, run_start, n);
-        out = f"{out}{tail}";
+        batch = f"{batch}{tail}";
     }
-    return Ok(out);
+    if text::byte_len(batch) > 0 {
+        chunks.push(batch);
+    }
+    return Ok(strings::concat_chunks(&chunks));
+}
+
+/// Unescapes standard HL7 v2 escape sequences (`\F\`, `\S\`, `\T\`, `\R\`, `\E\`) in a single left-to-right pass.
+export fn unescape_text(s: str) -> str {
+    let n = text::byte_len(s);
+    var chunks: Vec<str> = Vec::<str>::new();
+    var batch = "";
+    var run_start: i32 = 0;
+    var i: i32 = 0;
+    while i < n {
+        if text::byte_at(s, i) == 92 && i + 2 < n && text::byte_at(s, i + 2) == 92 {
+            let code = text::byte_at(s, i + 1);
+            var repl = "";
+            if code == 70 { repl = "|"; }
+            if code == 83 { repl = "^"; }
+            if code == 84 { repl = "&"; }
+            if code == 82 { repl = "~"; }
+            if code == 69 { repl = "\\"; }
+            if !strings::is_empty(repl) {
+                if i > run_start {
+                    let chunk = text::slice(s, run_start, i);
+                    batch = f"{batch}{chunk}";
+                }
+                batch = f"{batch}{repl}";
+                if text::byte_len(batch) >= 256 {
+                    chunks.push(batch);
+                    batch = "";
+                }
+                i += 3;
+                run_start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if run_start < n {
+        let tail = text::slice(s, run_start, n);
+        batch = f"{batch}{tail}";
+    }
+    if text::byte_len(batch) > 0 {
+        chunks.push(batch);
+    }
+    return strings::concat_chunks(&chunks);
 }
 
 fn split_segments(raw: str) -> Vec<str> {
@@ -189,7 +345,7 @@ export struct Hl7Message {
     }
 }
 
-/// Parses and validates an HL7 v2 message starting with an `MSH` segment and 4-char MSH-2 encoding.
+/// Parses and validates an HL7 v2 message starting with an `MSH` segment and 4 distinct printable MSH-2 chars.
 export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
     if strings::len(raw) < 9 {
         return Err(Hl7Error { code: "E_HL7_SHORT", detail: "message shorter than minimum MSH header" });
@@ -200,6 +356,16 @@ export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
     let fsep = text::slice(raw, 3, 4);
     if fsep != "|" {
         return Err(Hl7Error { code: "E_HL7_SEP", detail: "unsupported MSH-1 field separator (expected '|')" });
+    }
+    let b4 = text::byte_at(raw, 4);
+    let b5 = text::byte_at(raw, 5);
+    let b6 = text::byte_at(raw, 6);
+    let b7 = text::byte_at(raw, 7);
+    let b8 = text::byte_at(raw, 8);
+    if b4 < 33 || b4 > 126 || b5 < 33 || b5 > 126 || b6 < 33 || b6 > 126 || b7 < 33 || b7 > 126 ||
+       b4 == 124 || b5 == 124 || b6 == 124 || b7 == 124 || b8 != 124 ||
+       b4 == b5 || b4 == b6 || b4 == b7 || b5 == b6 || b5 == b7 || b6 == b7 {
+        return Err(Hl7Error { code: "E_HL7_ENC", detail: "MSH-2 must contain 4 distinct printable encoding characters followed by '|'" });
     }
     let csep = text::slice(raw, 4, 5);
     let rsep = text::slice(raw, 5, 6);
@@ -224,26 +390,41 @@ export fn parse(raw: str) -> Result<Hl7Message, Hl7Error> {
     return Ok(msg);
 }
 
-/// Builds a compliant, injection-safe HL7 v2 ACK response for `msg`.
-/// Rejects HL7 delimiters or CR/LF in identifier fields and escapes HL7 special chars in `text_msg`.
-export fn build_ack(
+/// Builds a compliant, injection-safe HL7 v2 ACK response for `msg` with explicit MSH-7 `timestamp`.
+/// Preserves valid HD separators (`^`/`&`) in MSH-3/4/5/6, aligns MSH-7..MSH-12 properly, and escapes `text_msg`.
+export fn build_ack_at(
     msg: &Hl7Message,
     ack_code: str,
     text_msg: str,
     sending_app: str,
-    sending_fac: str
+    sending_fac: str,
+    timestamp: str
 ) -> Result<str, Hl7Error> {
     if !is_valid_ack_code(ack_code) {
         return Err(Hl7Error { code: "E_HL7_ACK_CODE", detail: "invalid HL7 ACK code" });
+    }
+    if !is_valid_hl7_timestamp(timestamp) {
+        return Err(Hl7Error { code: "E_HL7_TS", detail: "invalid MSH-7 timestamp format" });
     }
     let recv_app = msg.field("MSH", 3).unwrap_or("");
     let recv_fac = msg.field("MSH", 4).unwrap_or("");
     let ctrl_id = msg.control_id();
     let ver = msg.version();
     let effective_ver = if strings::is_empty(ver) { "2.5.1" } else { ver };
-    if contains_hl7_control_or_sep(sending_app) || contains_hl7_control_or_sep(sending_fac) ||
-       contains_hl7_control_or_sep(recv_app) || contains_hl7_control_or_sep(recv_fac) ||
-       contains_hl7_control_or_sep(ctrl_id) || contains_hl7_control_or_sep(effective_ver) {
+    // Under non-default MSH-2 encoding, fail closed if echoed fields contain either standard
+    // ACK delimiters (^ ~ \ &) or custom inbound delimiters so literal data is never reinterpreted.
+    let default_msh2 = msg.comp_sep == "^" && msg.rep_sep == "~" &&
+                       msg.esc_char == "\\" && msg.subcomp_sep == "&";
+    let bad_inbound_fields = if default_msh2 {
+        contains_hl7_hd_forbidden(recv_app) || contains_hl7_hd_forbidden(recv_fac)
+    } else {
+        contains_hl7_strict_sep(recv_app) || contains_hl7_strict_sep(recv_fac) ||
+        contains_custom_msh2_sep(recv_app, msg) || contains_custom_msh2_sep(recv_fac, msg) ||
+        contains_custom_msh2_sep(ctrl_id, msg) || contains_custom_msh2_sep(effective_ver, msg)
+    };
+    if contains_hl7_hd_forbidden(sending_app) || contains_hl7_hd_forbidden(sending_fac) ||
+       bad_inbound_fields ||
+       contains_hl7_strict_sep(ctrl_id) || contains_hl7_strict_sep(effective_ver) {
         return Err(Hl7Error {
             code: "E_HL7_INJECTION",
             detail: "HL7 delimiter or control character disallowed in ACK header/control fields",
@@ -251,11 +432,25 @@ export fn build_ack(
     }
     let safe_text = escape_text(text_msg)?;
     let ack_ctrl = f"ACK-{ctrl_id}";
-    let msh = f"MSH|^~\\&|{sending_app}|{sending_fac}|{recv_app}|{recv_fac}||ACK|{ack_ctrl}|P|{effective_ver}";
+    // MSH-1:| 2:^~\& 3:send_app 4:send_fac 5:recv_app 6:recv_fac 7:ts 8:(sec empty) 9:ACK 10:ack_ctrl 11:P 12:ver
+    let msh = f"MSH|^~\\&|{sending_app}|{sending_fac}|{recv_app}|{recv_fac}|{timestamp}||ACK|{ack_ctrl}|P|{effective_ver}";
     let msa = if strings::is_empty(safe_text) {
         f"MSA|{ack_code}|{ctrl_id}"
     } else {
         f"MSA|{ack_code}|{ctrl_id}|{safe_text}"
     };
     return Ok(f"{msh}\r{msa}\r");
+}
+
+/// Builds a compliant HL7 v2 ACK response using the inbound MSH-7 timestamp (or `"20260101000000"` if absent).
+export fn build_ack(
+    msg: &Hl7Message,
+    ack_code: str,
+    text_msg: str,
+    sending_app: str,
+    sending_fac: str
+) -> Result<str, Hl7Error> {
+    let inbound_ts = msg.field("MSH", 7).unwrap_or("");
+    let ts = if is_valid_hl7_timestamp(inbound_ts) { inbound_ts } else { "20260101000000" };
+    return build_ack_at(msg, ack_code, text_msg, sending_app, sending_fac, ts);
 }

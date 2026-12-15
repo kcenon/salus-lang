@@ -1,5 +1,6 @@
 """공개 리허설, 전송과 컴파일러 CLI를 통한 실시간 A01 비교이다."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -58,6 +59,35 @@ class SalusAdmission(unittest.TestCase):
     @staticmethod
     def wire(*messages):
         return b"".join(b"\x0b" + m.encode() + b"\x1c\r" for m in messages)
+
+    def test_prebuilt_ack_workers_run_without_build_tools(self):
+        env = dict(os.environ, PATH=str(self.work), SALUS_CLANGXX=str(self.work / "missing"))
+        for engines, count in (("all", 8), ("native,rust", 4)):
+            with self.subTest(engines=engines):
+                raw = self.work / "measure.jsonl"
+                run = subprocess.run(
+                    [sys.executable, "-IB", M2 / "measure_ack.py", "--engines", engines, "--repeats", "1",
+                     "--processor", self.rust, "--native-processor", self.native, "--salus", SALUS,
+                     "--ack-deadline-ms", "5000", "--fail-on-error", "--raw-jsonl", raw],
+                    cwd=self.work, env=env, capture_output=True, timeout=60)
+                self.assertEqual(run.returncode, 0, (run.stdout, run.stderr))
+                summary = json.loads(run.stdout)
+                self.assertEqual(summary["totals"]["completed"], count)
+                self.assertEqual(summary["totals"]["total_acks"], count // 2 * 9)
+                if engines == "all":
+                    for line in raw.read_text(encoding="utf-8").splitlines():
+                        self.assertEqual(set(json.loads(line)["report"]["against_rust"]), set(ENGINES[1:]))
+
+    def test_explicit_native_worker_never_falls_back_to_a_build(self):
+        worker = self.work / "not an executable"
+        for state in ("missing", "non-executable"):
+            if state == "non-executable":
+                worker.write_bytes(b"")
+                worker.chmod(0o600)
+            with self.subTest(state=state):
+                report = self.report("--native-processor", worker, "--case", "training-admission", code=2)
+                self.assertEqual(report["expected"]["native"]["reason"], "processor_unavailable")
+                self.assertEqual(report["against_rust"]["native"]["status"], "incomparable")
 
     # 독립 기대값과 각 처리기의 실제 출력을 먼저 대조해 두 언어가 같은 오류를 낼 때도 검출한다.
     def test_registered_cases_verify_four_live_outputs_and_three_rust_comparisons(self):

@@ -85,6 +85,7 @@ struct MemberDeclarations {
     const Function* function;
     const Structure* type;
     const Constant* constant;
+    const ConceptDecl* concept_decl;
 
     bool exists() const { return function || type || constant; }
     bool public_function() const { return function && function->exported; }
@@ -97,8 +98,10 @@ MemberDeclarations member_declarations(const Program& source, const std::string&
     const auto fn = std::ranges::find(source.functions, name, &Function::name);
     const auto type = std::ranges::find(source.structures, name, &Structure::name);
     const auto constant = std::ranges::find(source.constants, name, &Constant::name);
+    const auto cdecl = std::ranges::find(source.concepts, name, &ConceptDecl::name);
     return {fn == source.functions.end() ? nullptr : &*fn, type == source.structures.end() ? nullptr : &*type,
-            constant == source.constants.end() ? nullptr : &*constant};
+            constant == source.constants.end() ? nullptr : &*constant,
+            cdecl == source.concepts.end() ? nullptr : &*cdecl};
 }
 
 class Linker {
@@ -125,6 +128,8 @@ public:
             std::ranges::move(library->structures, std::back_inserter(entry_.structures));
             std::ranges::move(library->constants, std::back_inserter(entry_.constants));
             std::ranges::move(library->extern_functions, std::back_inserter(entry_.extern_functions));
+            std::ranges::move(library->concepts, std::back_inserter(entry_.concepts));
+            std::ranges::move(library->impls, std::back_inserter(entry_.impls));
         }
         if (uses_geometry_) append_geometry();
         entry_.modules = std::move(modules_);
@@ -323,6 +328,10 @@ private:
         if (declarations.public_constant() && (exported_fn || exported_type))
             fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` exports conflicting declarations named `" + name + "`");
         if (!declarations.public_count()) {
+            if (declarations.concept_decl)
+                fail(item.member.pos, "E_TYPE", "concept `" + name + "` in module `" + linked_target.name +
+                     "` cannot be selectively " + (publish ? "re-exported" : "imported") +
+                     "; import the module and qualify as `" + linked_target.name + "::" + name + "`");
             if (child || declarations.exists())
                 fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + linked_target.name +
                      (publish ? "` and cannot be re-exported" : "` and cannot be imported"));

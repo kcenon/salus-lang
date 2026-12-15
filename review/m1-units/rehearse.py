@@ -358,14 +358,17 @@ def main(argv=None):
     parser.add_argument("--case", help="run only the case with this ID")
     parser.add_argument("--pressure-pairs", action="store_true",
                         help="run only the supplemental mm[Hg] ordered atom pairs")
-    parser.add_argument("--engines", choices=("ast", "both"), default="ast",
+    parser.add_argument("--engines", choices=("ast", "both"),
                         help="use the AST interpreter (default) or compare MIR and native execution")
+    parser.add_argument("--oracle-only", action="store_true",
+                        help="check corpus expectations against oracle.py without invoking Salus")
     args = parser.parse_args(argv)
+    if args.oracle_only and (args.engines is not None or args.salus is not None):
+        parser.error("--oracle-only cannot be used with --engines or --salus")
     both = args.engines == "both"
     engine_passed = {"mir": 0, "native": 0}
     failed_cases = 0
 
-    salus = os.path.abspath(args.salus if args.salus is not None else DEFAULT_SALUS)
     try:
         cases = load_cases(CORPUS)
         if args.pressure_pairs:
@@ -375,6 +378,12 @@ def main(argv=None):
             if not cases:
                 raise Infra("unknown case id", args.case)
         check_oracle(cases)
+        counts = {k: sum(1 for c in cases if c["outcome"] == k) for k in OUTCOMES}
+        if args.oracle_only:
+            print(json.dumps({"status": "pass", "scope": "oracle-only",
+                              "total": len(cases), "counts": counts}, indent=2))
+            return 0
+        salus = os.path.abspath(args.salus if args.salus is not None else DEFAULT_SALUS)
         if not os.path.isfile(salus) or not os.access(salus, os.X_OK):
             raise Infra("salus executable not found or not executable: %s" % salus)
         failures = []
@@ -397,7 +406,6 @@ def main(argv=None):
         print(json.dumps(report, indent=2))
         return 2
 
-    counts = {k: sum(1 for c in cases if c["outcome"] == k) for k in OUTCOMES}
     report = {"status": "fail" if failures else "pass", "total": len(cases),
               "passed": len(cases) - failed_cases, "counts": counts,
               "failures": failures}

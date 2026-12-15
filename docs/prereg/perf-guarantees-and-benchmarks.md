@@ -86,6 +86,14 @@ python3 -IB tools/bench.py --runs 5 --json /tmp/salus-bench.json
 python3 -IB tools/bench.py --runs 5 --compare /tmp/salus-bench.json
 ```
 
+### Reading new benchmark reports
+
+The report separates the checkout revision from the compiler identity. The JSON records SHA-256 digests of the harness, compiler, adjacent native runtime when available, and each workload. A comparison skips a workload when the recorded source digests differ. Older baselines without digests still require a manual check.
+
+Before measuring compiler throughput, the harness checks that the compiler rejects a type error. It checks the emitted IR for the 500 helper definitions, main and the entry point after each timed invocation.
+
+Discard one warmup for each engine or worker count. The JSON retains measured samples in order and uses nearest rank for p95. The four jobs must sum to `3999470` and each run must report one pool summary for the selected worker count and four dispatched jobs. The peak columns take the maximum over measured runs. These measurements describe the host and workload used for the run.
+
 ## 4. Remaining Boundaries
 
 - **Formal MLLP loopback 250 ms ACK determination (`#12`, `#55`)**: Reference environment is Linux x86-64 and requires a `rustc` comparison group, so it is measured under separate issues.

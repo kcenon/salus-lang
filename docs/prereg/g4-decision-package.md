@@ -25,9 +25,9 @@ As of 2026-12-07 at commit `75098fd`, this document compiles all evidence and ex
 
 ## 3. P1a ~ v1 End-to-End Completion Evidence Traceability Table (`#32`)
 
-| Phase / Gate | Key Issues | Completion Evidence Docs / Implementation Locations | Status (as of 2026-12-10 `develop`) |
+| Phase / Gate | Key Issues | Completion Evidence Docs / Implementation Locations | Status (as of 2026-12-15 `develop`) |
 |---|---|---|---|
-| P1a | `#16`, `#100` | `docs/anomalies.md`, `docs/prereg/p1a-exit-evidence.md`, `linux-x86-64-g2.yml` (including `ANO-001` Linux Clang) | Technical evidence complete · awaiting `kcenon` closure & approval |
+| P1a | `#16` (closed), `#100` (closed) | `docs/anomalies.md`, `docs/prereg/p1a-exit-evidence.md`, `linux-x86-64-g2.yml` (including `ANO-001` Linux Clang) | **Complete — P1a exit approved by `kcenon` (`2026-12-15`, `develop` @ `fbf59ad`)** |
 | G1 | `#17`, `#36`, `#101` | `docs/prereg/g1-decision-package.md`, `tests/m1/test_track_m_reproducibility.py` | Decision & Track M reproducibility verified · awaiting `kcenon` judgment |
 | P1b | `#18`, `#37`, `#38`, `#39`, `#103` | 3-engine supervisor, `dev::` boundary, P1b acceptance bundle, `Gy`/`Sv`/`HU` kind tags | Implemented and verified |
 | P2·G2 | `#13` (closed), `#19` (closed), `#40`~`#43` | `review/g2-coverage/evidence/e6a359b-linux-x86-64/`, `tests/g2/test_g2_evidence_contract.py`, `g2-native-freeze.md` | **Linux x86-64 CI 16/16 · 24/24 · 398/398 complete** (`#13`, `#19` closed) |

@@ -565,8 +565,6 @@ Type Checker::check_bounded_range_constructor(const Expr& e, const std::string& 
     if (path.ends_with("::from_str")) {
         if (checking_constant_value_ || (current_function_ && current_function_->is_constexpr))
             fail(e.pos, "E_TYPE", "constant range values must use `of`");
-        if (!std::holds_alternative<RangeBounds<std::int64_t>>(range.bounded_range->bounds))
-            fail(e.pos, "E_TYPE", "`from_str` is only supported for integer range types");
         const auto actual = check_expected(arg, scope, simple_type(Kind::Text));
         require_signature_type(simple_type(Kind::Text), actual, arg.pos, "argument of `" + path + "`");
         ExprInfo info;
@@ -870,6 +868,7 @@ std::optional<Type> Checker::check_live_call(const Expr& e, const std::string& p
         {"bytes::new", L::BytesNew, Bytes, {Int32}},
         {"bytes::from_text", L::BytesFromText, Bytes, {Text, Int32}},
         {"bytes::to_text", L::BytesToText, Text, {Bytes}},
+        {"bytes::is_valid_utf8", L::BytesIsValidUtf8, Int32, {Bytes}},
         {"file::read", L::FileRead, Int32, {Text, Bytes}},
         {"file::publish_new", L::FilePublishNew, Int32, {Text, Bytes}},
         {"file::write", L::FileWrite, Int32, {Text, Bytes}},
@@ -926,6 +925,8 @@ std::optional<Type> Checker::check_live_call(const Expr& e, const std::string& p
         {"json::escape", L::JsonEscape, Text, {Text}},
         {"json::is_str", L::JsonIsStr, Int32, {Text, Text}},
         {"json::is_i64", L::JsonIsI64, Int32, {Text, Text}},
+        {"json::array_len", L::JsonArrayLen, Int32, {Text, Text}},
+        {"json::get_num_str", L::JsonGetNumStr, Text, {Text, Text}},
     };
     const auto call = std::find_if(std::begin(calls), std::end(calls),
                                    [&](const LiveCall& candidate) { return path == candidate.name; });
@@ -1194,17 +1195,18 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
             if (!decl.exported || !selected->exported)
                 fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
         }
-        if (selected->type_bound && e.method_type_argument)
+        const bool fn_callback = is_fn_callback_bound(*selected);
+        if (fn_callback && e.method_type_argument)
             fail(e.method_type_argument->pos, "E_TYPE", "a Fn method infers the callback type from its argument");
         if (selected->uses_receiver_type_parameter && e.method_type_argument)
             fail(e.method_type_argument->pos, "E_TYPE", "this method uses the receiver's type argument");
-        if (selected->type_parameter && !selected->type_bound && !selected->uses_receiver_type_parameter && !e.method_type_argument)
+        if (selected->type_parameter && !fn_callback && !selected->uses_receiver_type_parameter && !e.method_type_argument)
             fail(e.pos, "E_TYPE", "generic method `." + name + "` requires an explicit type argument");
         if (!selected->type_parameter && e.method_type_argument)
             fail(e.method_type_argument->pos, "E_TYPE", "method `." + name + "()` does not take a type argument");
         if (selected->type_parameter && in_cell_)
             fail(e.pos, "E_TYPE", "call a generic method from a function in the loaded module");
-        const Function& method = selected->type_bound ? specialize_callback_method(*selected, e, scope) :
+        const Function& method = fn_callback ? specialize_callback_method(*selected, e, scope) :
             selected->uses_receiver_type_parameter ? specialize_method(*selected, target_type.structure->all_type_arguments(), e.pos) :
             e.method_type_argument ? specialize_explicit_method(*selected, *e.method_type_argument, e.extra_method_type_arguments, e.pos) : *selected;
         if (decl.pos.file != e.pos.file)

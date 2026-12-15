@@ -491,7 +491,7 @@ std::int32_t write_file_atomic(std::string_view path, const Buffer& bytes) {
         const auto temporary = ".salus-write-" + std::to_string(::getpid()) + "-" +
                                std::to_string(sequence.fetch_add(1));
         if (temporary == name) continue;
-        Fd file(::openat(directory.get(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644));
+        Fd file(::openat(directory.get(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
         if (file.get() < 0) {
             if (errno == EEXIST) continue;
             return io_error;
@@ -520,7 +520,7 @@ std::int32_t write_file_atomic(std::string_view path, const Buffer& bytes) {
 
 std::int32_t append_file(std::string_view path, const Buffer& bytes) {
     if (!valid_file_path(path)) return io_error;
-    Fd file(::open(std::string(path).c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0644));
+    Fd file(::open(std::string(path).c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600));
     if (file.get() < 0) return io_error;
     std::size_t written = 0;
     while (written < bytes.data.size()) {
@@ -570,6 +570,7 @@ std::string list_dir(std::string_view path) {
     while (struct dirent* entry = ::readdir(dir)) {
         const std::string_view name(entry->d_name);
         if (name == "." || name == "..") continue;
+        if (!valid_utf8(name)) throw Error("directory entry name is not valid UTF-8");
         entries.emplace_back(name);
     }
     std::sort(entries.begin(), entries.end());
@@ -803,23 +804,45 @@ private:
             case 'r': out.push_back('\r'); break;
             case 't': out.push_back('\t'); break;
             case 'u': {
-                if (pos_ + 4 > src_.size()) return false;
+                auto parse_hex4 = [&](std::uint32_t& code_unit) -> bool {
+                    if (pos_ + 4 > src_.size()) return false;
+                    code_unit = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        const char h = src_[pos_++];
+                        code_unit <<= 4;
+                        if (h >= '0' && h <= '9') code_unit |= static_cast<std::uint32_t>(h - '0');
+                        else if (h >= 'a' && h <= 'f') code_unit |= static_cast<std::uint32_t>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') code_unit |= static_cast<std::uint32_t>(h - 'A' + 10);
+                        else return false;
+                    }
+                    return true;
+                };
                 std::uint32_t cp = 0;
-                for (int i = 0; i < 4; ++i) {
-                    const char h = src_[pos_++];
-                    cp <<= 4;
-                    if (h >= '0' && h <= '9') cp |= static_cast<std::uint32_t>(h - '0');
-                    else if (h >= 'a' && h <= 'f') cp |= static_cast<std::uint32_t>(h - 'a' + 10);
-                    else if (h >= 'A' && h <= 'F') cp |= static_cast<std::uint32_t>(h - 'A' + 10);
-                    else return false;
+                if (!parse_hex4(cp)) return false;
+                // Reject embedded NUL (\u0000) to preserve C-ABI string integrity.
+                if (cp == 0) return false;
+                // Reject unpaired low surrogate.
+                if (cp >= 0xDC00 && cp <= 0xDFFF) return false;
+                // Combine UTF-16 surrogate pair into a valid Unicode scalar value.
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    if (pos_ + 6 > src_.size() || src_[pos_] != '\\' || src_[pos_ + 1] != 'u') return false;
+                    pos_ += 2;
+                    std::uint32_t lo = 0;
+                    if (!parse_hex4(lo) || lo < 0xDC00 || lo > 0xDFFF) return false;
+                    cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
                 }
                 if (cp < 0x80) {
                     out.push_back(static_cast<char>(cp));
                 } else if (cp < 0x800) {
                     out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
                     out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                } else {
+                } else if (cp < 0x10000) {
                     out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                } else {
+                    out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
                     out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
                     out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
                 }
@@ -858,11 +881,17 @@ private:
         }
         if (is_float) {
             out.type = Value::Type::Float;
+            out.str = std::string(src_.substr(start, pos_ - start));
             return true;
         }
         std::int64_t val = 0;
         const auto token = src_.substr(start, pos_ - start);
         const auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), val);
+        if (ec == std::errc::result_out_of_range && end == token.data() + token.size()) {
+            out.type = Value::Type::Float;
+            out.str = std::string(token);
+            return true;
+        }
         if (ec != std::errc{} || end != token.data() + token.size()) return false;
         out.type = Value::Type::Int;
         out.integer = val;
@@ -901,7 +930,8 @@ private:
             skip_ws();
             Value val;
             if (!parse_value(val, depth)) return false;
-            out.obj.insert_or_assign(std::move(key), std::move(val));
+            // Reject duplicate JSON object keys to eliminate cross-parser divergence (L-7).
+            if (!out.obj.emplace(std::move(key), std::move(val)).second) return false;
             skip_ws();
             if (pos_ >= src_.size()) return false;
             if (src_[pos_] == '}') { ++pos_; return true; }
@@ -1019,6 +1049,11 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
         if (!valid_utf8(value)) throw Error("binary buffer is not valid UTF-8");
         return {0, {}, std::move(value)};
     }
+    case Op::BytesIsValidUtf8: {
+        const auto& data = resource<Buffer>(objects[0], Kind::Bytes).data;
+        std::string_view view(reinterpret_cast<const char*>(data.data()), data.size());
+        return {valid_utf8(view) ? 1 : 0, {}};
+    }
     case Op::BytesClear:
         resource<Buffer>(objects[0], Kind::Bytes).data.clear();
         return {};
@@ -1032,7 +1067,9 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
         std::lock_guard<std::mutex> lock(state.mutex);
         if (ints[0] < 0 || static_cast<std::size_t>(ints[0]) >= state.args.size())
             throw Error("program argument index out of bounds");
-        return {0, {}, state.args[static_cast<std::size_t>(ints[0])]};
+        const std::string& arg = state.args[static_cast<std::size_t>(ints[0])];
+        if (!valid_utf8(arg)) throw Error("program argument is not valid UTF-8");
+        return {0, {}, arg};
     }
     case Op::EnvHas: {
         if (text.empty()) throw Error("environment variable name must not be empty");
@@ -1043,6 +1080,7 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
         if (text.empty()) throw Error("environment variable name must not be empty");
         const std::string key(text);
         const char* value = std::getenv(key.c_str());
+        if (value && !valid_utf8(value)) throw Error("environment variable value is not valid UTF-8");
         return {0, {}, value ? std::string(value) : std::string{}};
     }
     case Op::IoEprintln: {
@@ -1143,6 +1181,24 @@ Result call(Op op, const Scalars& ints, const Resources& objects, std::string_vi
         if (!parser.parse(root)) return {0, {}};
         const auto* node = json_impl::lookup_path(root, extra);
         return {(node && node->type == json_impl::Value::Type::Int) ? 1 : 0, {}};
+    }
+    case Op::JsonArrayLen: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) return {0, {}};
+        const auto* node = extra.empty() ? &root : json_impl::lookup_path(root, extra);
+        if (!node || node->type != json_impl::Value::Type::Array) return {0, {}};
+        return {static_cast<std::int32_t>(node->arr.size()), {}};
+    }
+    case Op::JsonGetNumStr: {
+        json_impl::Value root;
+        json_impl::Parser parser(text);
+        if (!parser.parse(root)) return {0, {}, std::string()};
+        const auto* node = json_impl::lookup_path(root, extra);
+        if (!node) return {0, {}, std::string()};
+        if (node->type == json_impl::Value::Type::Int) return {0, {}, std::to_string(node->integer)};
+        if (node->type == json_impl::Value::Type::Float) return {0, {}, node->str};
+        return {0, {}, std::string()};
     }
 #ifndef _WIN32
     case Op::Listen: return {0, listen(ints[0])};

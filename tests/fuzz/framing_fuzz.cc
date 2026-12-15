@@ -17,7 +17,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
 
     // Exercise MLLP encode/validate/decode/truncate paths.
-    if (salus_rt_bytes_mllp_encode(h, payload.c_str()) == SALUS_BYTES_OK) {
+    if (salus_rt_bytes_mllp_encode(h, payload.c_str()) > 0) {
         (void)salus_rt_bytes_len(h);
         (void)salus_rt_bytes_mllp_validate(h);
         (void)salus_rt_bytes_mllp_decode(h);
@@ -31,7 +31,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
     // Exercise DICOM UL PDU encode/parse/truncate paths.
     int32_t pdu_type = static_cast<int32_t>(data[0] % 10);
-    if (salus_rt_bytes_dicom_pdu_encode(h, pdu_type, payload.c_str()) == SALUS_BYTES_OK) {
+    if (salus_rt_bytes_dicom_pdu_encode(h, pdu_type, payload.c_str()) > 0) {
         (void)salus_rt_bytes_dicom_pdu_type(h);
         (void)salus_rt_bytes_dicom_pdu_payload_len(h);
         (void)salus_rt_bytes_dicom_pdu_payload_str(h);

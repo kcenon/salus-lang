@@ -60,14 +60,19 @@ Counterexamples, boundary conditions, and mutation sensitivity were cross-review
 ## 5. P1a Exit Judgment Status, Unmet Criteria, and `kcenon` Final Approval Checklist
 
 - **Decision Maker**: Project owner `kcenon` (Roadmap §8.3.3 · §8.11).
-- **Current Judgment**: **Pending exit judgment (open)**.
-- **Unmet and Remaining Requirements**:
-  1. **Anomaly closure records (`#100`)**: Independent-session 3-engine re-verification of `ANO-008`~`011` completed on 2026-12-07, but `kcenon`'s severity confirmation and closure records for `ANO-001`·`002`·`005`~`011`, as well as direction decision for `ANO-012` (`FnMut` `let` binding rule; Option ① recommended), remain pending.
-  2. **Claim promotion decision**: Based on the cross-review table above, `kcenon`'s decision is required on whether to promote `CL-07` and `CL-12` to "Tested (scoped)" in `spec/claims.md`.
-  3. **Unexecuted environment verification**: Because the current local machine (macOS arm64) lacks the Rust toolchain (`cargo`/`rustc`) and the official target Linux x86-64, the 7 Rust steps of `tools/verify.py --full` (`rust`, 4 M2 steps, `comparison`, `pilot`) and Linux x86-64 native/sanitizer (`TSan`/`ASan`/`UBSan`) checks must be supplemented in CI/Linux environments.
-  4. **Owner Final Approval Checklist**:
-     - [ ] Confirm severities and record `Closed` for `ANO-001`·`002`·`005`~`011` (`#100`)
-     - [ ] Confirm direction for `ANO-012` (recommended: Option ① align `docs/02-syntax.md` §2.9 binding rule)
-     - [ ] Approve promoting `CL-07` and `CL-12` to "Tested (scoped)" in `spec/claims.md`
-     - [ ] Confirm whether to accept unexecuted environment items (7 Rust steps and Linux x86-64) as carry-over conditions for subsequent gates (G1/G2)
-     - [ ] Sign off on P1a exit approval and initiate the G1 gate judgment (`#17`, `#36`, `#101`)
+- **Current Judgment**: **Approved — P1a exit approved by project owner `kcenon` on 2026-12-15 (baseline `develop` @ `fbf59ad`); G1 gate judgment (`#17`, `#36`, `#101`) remains separate.**
+- **P1a Exit Approval Record**: Approver `kcenon`, Date `2026-12-15`, Baseline `develop` @ `fbf59ad`, Scope `P1a exit complete; issues #16 and #100 closed; G1 gate adjudication (#17, #36, #101) and P1b entry remain separate.`
+- **Status of Prerequisites (updated 2026-12-15)**:
+  1. **Anomaly closure records (`#100`)**: Completed on 2026-12-13 — `kcenon` confirmed severities and formally closed all 12 anomalies (`ANO-001`–`ANO-012`), including adopting Option ① for `ANO-012` in `docs/02-syntax.md` §2.9 (`docs/anomalies.md`).
+  2. **Claim promotion decision**: Completed — `CL-07` and `CL-12` (along with 21 other prototype-scope claims, **23 `Evidenced` total** out of 78) have been promoted to `status: evidenced` in `spec/claims.md` with dedicated `tests/claims/CL-*/evidence.json` artifacts and CI bindings.
+  3. **Target & sanitizer CI verification**: Linux x86-64 ASan/UBSan, TSan (`prototype-tsan.yml`, `kcenon-tsan.yml`), MSan (`prototype-msan.yml`), and G2/G3/G3b equivalence workflows (`linux-x86-64-g2.yml`, `linux-x86-64-g3.yml`, `linux-x86-64-g3b.yml`) are active in CI; any local macOS host omission of the 7 Rust comparison stages remains tracked explicitly in `--full` JSON reports.
+  4. **Pre-G1 Technical Verification Summary (Phases 1–3, updated 2026-12-15)**:
+     - **Phase 1 (PR #394)**: Removed tracked `default.profraw` coverage output and ignored `*.profraw`/`*.profdata`; resolved remaining Re-Audit #12 Low findings (`N12-L1` IPv6 bracketed `Host` header & IP-literal SNI omission, `N12-L2` SQLite `journal_state` strict integer class enforcement and cross-backend parity); synchronized core EN/KO status documents (`README`, `docs/guide/status`, `docs/prereg/p1a-exit-evidence`, `docs/08-roadmap`, `review/repository-analysis`); mitigated `kcenon-live-link` macOS runner contention and verified local macOS arm64 ASan/UBSan live-linking (7/7 pass).
+     - **Phase 2 (PR #395)**: Implemented fixed-size array `[T; N]` indexed assignment (`arr[i] = v`, compound `op=`, `s.arr[i] = v`, nested `mat[i][j] = v`) across AST, MIR VM, LLVM native, and Native REPL with COW/`RepeatArray` expansion, deterministic `Owned` destructors, bounds panics, and ASan/UBSan tests; added `f32` range `T::from_str` support; recovered 5 stale assertions in `tests/doc/test_compiler_examples.py` (`tests/doc` 119/119 pass without editing frozen design documents); updated `docs/guide/status.{md,ko.md}`.
+     - **Phase 3 (PR #396, SOUP & G1 readiness)**: Added offline 9-repo `runtime/adapters/kcenon.lock.json` (`salus.kcenon.lock.v1`) SOUP integrity and `--release` `main` resolution tests to `tests/prototype/test_kcenon_live_link.py` (wired into `.github/workflows/prototype-regression.yml`) and confirmed `python3 -IB review/g1-hypothesis-a/investment_boundaries.py` passes; P1a exit approved by `kcenon` on 2026-12-15 and G1 gate judgment (`#17`, `#36`, `#101`) is next.
+  5. **Owner Final Approval Checklist**:
+     - [x] Confirm severities and record `Closed` for `ANO-001`·`002`·`005`~`011` (`#100`, closed 2026-12-13)
+     - [x] Confirm direction for `ANO-012` (Option ① adopted in `docs/02-syntax.md` §2.9, closed 2026-12-13)
+     - [x] Approve promoting `CL-07` and `CL-12` in `spec/claims.md` (promoted to `Evidenced`; 23 `Evidenced` total)
+     - [x] Verify Linux x86-64 native/sanitizer (`ASan`/`UBSan`/`TSan`/`MSan`) and G2/G3/G3b suites in CI and track host-omitted Rust stages explicitly
+     - [x] Sign off on P1a exit approval and initiate the G1 gate judgment (`#17`, `#36`, `#101`) (P1a exit approved by `kcenon` on 2026-12-15 at `fbf59ad`; ready for G1 gate judgment)

@@ -51,32 +51,41 @@ export fn escape(value: str) -> str {
     json::escape(value)
 }
 
-/// Returns true if element `index` exists in the JSON array at `path`.
-export fn has_at(doc: str, path: str, index: i32) -> bool {
-    let elem_path = f"{path}.{index}";
-    json::has(doc, elem_path) == 1
-}
-
-/// Returns the number of elements in the JSON array at `path` (0 if missing or empty).
-/// Complexity: O(n) sequential `has_at` probing (bounded to 65536 elements for safety).
-export fn array_len(doc: str, path: str) -> i32 {
-    var count: i32 = 0;
-    while count < 65536 && has_at(doc, path, count) {
-        count += 1;
+fn array_elem_path(path: str, index: i32) -> str {
+    if text::byte_len(path) == 0 {
+        return f"{index}";
     }
-    return count;
+    return f"{path}.{index}";
 }
 
-/// Reads the string element at `index` in the JSON array at `path`.
+/// Returns true if element `index` exists in the JSON array at `path` (use `""` for a root array).
+export fn has_at(doc: str, path: str, index: i32) -> bool {
+    json::has(doc, array_elem_path(path, index)) == 1
+}
+
+/// Returns the number of elements in the JSON array at `path` (0 if missing or empty) in a single pass.
+/// Pass `""` as `path` to measure a root-level JSON array.
+export fn array_len(doc: str, path: str) -> i32 {
+    json::array_len(doc, path)
+}
+
+/// Returns the decimal string representation of a JSON number (int or float) at `path`, or `None`.
+export fn try_get_num_str(doc: str, path: str) -> str? {
+    let s = json::get_num_str(doc, path);
+    if text::byte_len(s) == 0 {
+        return None;
+    }
+    return Some(s);
+}
+
+/// Reads the string element at `index` in the JSON array at `path` (use `""` for a root array).
 export fn get_str_at(doc: str, path: str, index: i32) -> str {
-    let elem_path = f"{path}.{index}";
-    json::get_str(doc, elem_path)
+    json::get_str(doc, array_elem_path(path, index))
 }
 
-/// Reads the 64-bit integer element at `index` in the JSON array at `path`.
+/// Reads the 64-bit integer element at `index` in the JSON array at `path` (use `""` for a root array).
 export fn get_i64_at(doc: str, path: str, index: i32) -> i64 {
-    let elem_path = f"{path}.{index}";
-    json::get_i64(doc, elem_path)
+    json::get_i64(doc, array_elem_path(path, index))
 }
 
 /// Wraps and escapes `value` as a JSON string literal (`"..."`).

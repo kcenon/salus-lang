@@ -1,6 +1,7 @@
 """Tests for #66 (provenance), #67 (CycloneDX SBOM/SOUP), and #70 (deployment integrity verification)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -17,6 +18,23 @@ def run_salus(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 class TestCliSbomProvenance(unittest.TestCase):
+    def test_verify_binary_requires_one_top_level_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary, prov = Path(tmp) / "sample", Path(tmp) / "record.json"
+            binary.write_bytes(b"synthetic sample")
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            field = f'"binary_digest":"{digest}"'
+            for text in ('{"other":{' + field + '}}', '{' + field + ',' + field + '}',
+                         '{' + field + '} trailing', '{"binary_digest":"abc"}', '{"binary_digest":1}'):
+                with self.subTest(text=text):
+                    prov.write_text(text, encoding="utf-8")
+                    result = run_salus("verify-binary", "--provenance", str(prov), str(binary))
+                    self.assertEqual((result.returncode, result.stdout), (2, ""))
+            prov.write_text(json.dumps({"binary_digest": digest}, indent=2), encoding="utf-8")
+            result = run_salus("verify-binary", "--provenance", str(prov), str(binary))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "verified")
+
     def test_sbom_provenance_and_verify_binary_policies(self) -> None:
         with tempfile.TemporaryDirectory() as td_str:
             td = Path(td_str)
@@ -44,6 +62,10 @@ class TestCliSbomProvenance(unittest.TestCase):
             scopes = {c["scope"] for c in sbom["components"]}
             self.assertIn("required", scopes)
             self.assertIn("soup", scopes)
+            sources = {"main.sal": main_f, "helper.sal": helper, "helper": helper}
+            for component in sbom["components"]:
+                digest = hashlib.sha256(sources[component["name"]].read_bytes()).hexdigest()
+                self.assertEqual(component["hashes"], [{"alg": "SHA-256", "content": digest}])
 
             # #66: Deterministic build provenance linking source, lockfile, and binary
             r_prov1 = run_salus("provenance", "-b", str(bin_path), "--json", str(proj))
@@ -52,6 +74,9 @@ class TestCliSbomProvenance(unittest.TestCase):
             self.assertEqual(r_prov1.stdout, r_prov2.stdout)
             prov = json.loads(r_prov1.stdout)
             self.assertTrue(prov["reproducible"])
+            self.assertEqual(prov["profile"], "release")
+            self.assertEqual(prov["host_release_comparison"], "match")
+            self.assertEqual(prov["binary_digest"], hashlib.sha256(bin_path.read_bytes()).hexdigest())
             self.assertIsNotNone(prov["lockfile_digest"])
             self.assertGreater(prov["binary_size"], 0)
             prov_file = td / "provenance.json"
@@ -65,6 +90,12 @@ class TestCliSbomProvenance(unittest.TestCase):
             # Tamper binary
             with bin_path.open("ab") as fh:
                 fh.write(b"\x00tamper")
+
+            changed = run_salus("provenance", "-b", str(bin_path), "--json", str(proj))
+            self.assertEqual(changed.returncode, 0, changed.stderr)
+            self.assertFalse(json.loads(changed.stdout)["reproducible"])
+            self.assertIsNone(json.loads(changed.stdout)["profile"])
+            self.assertEqual(json.loads(changed.stdout)["host_release_comparison"], "mismatch")
 
             r_fc = run_salus("verify-binary", "--provenance", str(prov_file), "--policy", "fail-closed", str(bin_path))
             self.assertEqual(r_fc.returncode, 1)

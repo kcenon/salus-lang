@@ -173,6 +173,7 @@ void RuntimeUse::emit(std::ostream& out) const {
         {array_at, "declare ptr @salus_array_at(ptr, i32)"},
         {array_retain, "declare void @salus_array_retain(ptr)"},
         {array_release, "declare void @salus_array_release(ptr)"},
+        {array_for_write, "declare ptr @salus_array_for_write(ptr, i32, i32)"},
         {owned_new, "declare ptr @salus_owned_new(i32, ptr, ptr, i32, i32)"},
         {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
         {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
