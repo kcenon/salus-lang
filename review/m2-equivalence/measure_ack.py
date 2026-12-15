@@ -178,12 +178,14 @@ def run_trial(
     deadline_ms: int,
     timeout_s: float,
     salus: pathlib.Path | None,
+    trace_receiver: bool = False,
 ) -> dict[str, Any]:
     sys.path.insert(0, str(ROOT / "tests" / "m2"))
     from test_network import Fixture  # noqa: PLC0415
 
     fixture = Fixture()
     row: dict[str, Any] = {"repeat": repeat, "case": case, "engines": list(engines)}
+    trace_options = ["--trace-receiver"] if trace_receiver else []
     try:
         if engines == ALL_ENGINES:
             cmd = [
@@ -200,6 +202,7 @@ def run_trial(
                 str(timeout_s),
                 "--ack-deadline-ms",
                 str(deadline_ms),
+                *trace_options,
             ]
             if salus is not None:
                 cmd += ["--salus", str(salus)]
@@ -214,6 +217,7 @@ def run_trial(
         else:
             expected_map: dict[str, Any] = {}
             elapsed_ns: dict[str, list[int]] = {}
+            phases: dict[str, Any] = {}
             exit_code = 0
             for eng in engines:
                 cmd = [
@@ -230,6 +234,7 @@ def run_trial(
                     str(timeout_s),
                     "--ack-deadline-ms",
                     str(deadline_ms),
+                    *trace_options,
                 ]
                 if salus is not None:
                     cmd += ["--salus", str(salus)]
@@ -240,6 +245,8 @@ def run_trial(
                     row.update({"exit_code": None, "harness_error": "malformed_report"})
                     return row
                 expected_map[eng] = parsed
+                if trace_receiver:
+                    phases[eng] = parsed.pop("receiver_phases_ns", {}).get(eng, [])
                 timing = parsed.get("ack_timing")
                 elapsed = timing.get("elapsed_ns") if isinstance(timing, dict) else None
                 if (isinstance(elapsed, dict) and timing.get("deadline_ms") == deadline_ms
@@ -251,6 +258,8 @@ def run_trial(
                 "expected": expected_map,
                 "ack_timing": {"deadline_ms": deadline_ms, "transport": "tcp", "elapsed_ns": elapsed_ns},
             }
+            if trace_receiver:
+                row["report"]["receiver_phases_ns"] = phases
     except subprocess.TimeoutExpired as exc:
         row.update(
             {
@@ -279,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--salus", type=pathlib.Path, help="Optional path to salus compiler binary")
     parser.add_argument("--raw-jsonl", type=pathlib.Path, help="Write per-trial raw JSONL rows to this path")
+    parser.add_argument("--trace-receiver", action="store_true",
+                        help="Include monotonic receiver phase timestamps in the raw reports")
     parser.add_argument("--summary-out", type=pathlib.Path, help="Write summary JSON to this path")
     parser.add_argument("--fail-on-error", action="store_true", help="Exit non-zero if any timeout, build failure, or abort occurs")
     args = parser.parse_args(argv)
@@ -310,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
                 deadline_ms=args.ack_deadline_ms,
                 timeout_s=args.timeout,
                 salus=args.salus,
+                trace_receiver=args.trace_receiver,
             )
             rows.append(row)
             if args.raw_jsonl is not None:

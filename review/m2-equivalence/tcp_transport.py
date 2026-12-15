@@ -14,6 +14,7 @@ import socket
 import sqlite3
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compare
@@ -58,6 +59,12 @@ class NetworkStores(Stores):
     def __init__(self, fhir, journal):
         self.fhir = fhir
         self.journal = journal
+        self.trace = None
+
+    def phase(self, name):
+        if self.trace is not None:
+            # SIGKILL can end a timed-out trial before the next phase. Never write request data.
+            print(time.monotonic_ns(), name, file=self.trace, flush=True)
 
     def lookup(self, key):
         return self.journal.lookup(key)
@@ -73,14 +80,22 @@ class NetworkStores(Stores):
             if b"\rMSA|AA|" in ack and not self.journal.confirmed(request, ack):
                 raise ValueError("uncommitted acceptance")
             return ack  # 거부 또는 워커가 이전에 커밋한 영수증
+        self.phase("stage")
         intent = self.journal.stage(request, writes, patients, audit, ack)
         return self.deliver(intent)
+
+    def mark_attempt(self, rid):
+        self.phase("mark_attempt")
+        self.journal.mark_attempt(rid)
+        self.phase("fhir_put")
 
     # 저널의 쓰기 의도를 먼저 읽어 FHIR에 반영하고 로컬 상태를 마무리한다. 도중에 종료되면 다음 시작에서 남은 의도를 확인할 수 있다.
     def deliver(self, intent):
         try:
+            self.phase("fhir_check")
             self.fhir.put_patient(intent.rid, intent.patient, self.journal.ownership(intent.rid),
-                                  self.journal.mark_attempt)
+                                  self.mark_attempt)
+            self.phase("finish")
             self.journal.finish(intent)
         except (FhirError, FinishWriteBusy) as exc:
             if isinstance(exc, PreexistingPatient):
@@ -112,7 +127,7 @@ def capture_patient(observer, rid):
 
 
 # 수신 포트를 열고 합성 MLLP 연결을 처리한다. 재시작 리허설에서는 같은 저널 바인딩을 사용해야 이전 작업을 복구할 수 있다.
-def serve(directory, base, timeout, command, journal):
+def serve(directory, base, timeout, command, journal, trace=None):
     if any(directory.iterdir()):
         raise ValueError("observation directory is in use")
     observer = Patients(base, timeout)
@@ -123,6 +138,7 @@ def serve(directory, base, timeout, command, journal):
     stores = NetworkStores(Patients(base, timeout), journal)
     for intent in journal.pending():
         stores.deliver(intent)
+    stores.trace = trace
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server, selectors.DefaultSelector() as poll:
         server.bind(("127.0.0.1", 0))
         server.listen()
@@ -142,8 +158,13 @@ def serve(directory, base, timeout, command, journal):
                     conn.settimeout(timeout)
                     try:
                         for request in frames(source):
-                            ack = stores.dispatch(command, request, journal.next_ordinal())
+                            stores.phase("ordinal")
+                            ordinal = journal.next_ordinal()
+                            stores.phase("dispatch")
+                            ack = stores.dispatch(command, request, ordinal)
+                            stores.phase("send")
                             conn.sendall(START + ack + END)
+                            stores.phase("sent")
                     except (ConnectionError, TimeoutError, socket.timeout, ValueError):
                         # 부분 프레임은 이 연결에만 속한다.
                         continue
@@ -162,6 +183,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--journal", type=Path, help="SQLite file to resume across receiver starts")
     parser.add_argument("--scope", help=argparse.SUPPRESS)
+    parser.add_argument("--trace-receiver", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("directory", type=Path)
     parser.add_argument("base")
     parser.add_argument("timeout", type=float)
@@ -173,7 +195,12 @@ if __name__ == "__main__":
         binding = json.dumps([args.base.rstrip("/"), args.scope, command_identity(args.worker)])
         scratch = nullcontext() if args.journal else tempfile.TemporaryDirectory()
         with scratch as tmp, Journal(args.journal or Path(tmp) / "receiver.sqlite3", binding) as journal:
-            serve(args.directory, args.base, args.timeout, args.worker, journal)
+            # Each restart writes its own trace in the rehearsal's private scratch directory.
+            events = (tempfile.NamedTemporaryFile(mode="w", encoding="ascii", delete=False,
+                                                  dir=args.directory.parent, prefix="receiver-", suffix=".events")
+                      if args.trace_receiver else nullcontext())
+            with events as stream:
+                serve(args.directory, args.base, args.timeout, args.worker, journal, stream)
     except FhirError:
         sys.exit(3)
     except compare.Incomparable:

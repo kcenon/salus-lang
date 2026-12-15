@@ -198,6 +198,7 @@ class AckMeasureSummaryTests(unittest.TestCase):
                     "1",
                     "--engines",
                     "mir,native",
+                    "--trace-receiver",
                     "--ack-deadline-ms",
                     "2000",
                     "--salus",
@@ -212,6 +213,16 @@ class AckMeasureSummaryTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(raw.is_file())
             self.assertTrue(out.is_file())
+            rows = [json.loads(line) for line in raw.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                phases = row["report"]["receiver_phases_ns"]
+                self.assertEqual(set(phases), {"mir", "native"})
+                for requests in phases.values():
+                    self.assertEqual(len(requests), measure_ack.ACKS_PER_CASE[row["case"]])
+                    for request in requests:
+                        self.assertLessEqual(request["ordinal"], request["send"])
+                        self.assertLessEqual(request["send"], request["sent"])
             summary = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(summary["totals"]["attempts"], 4)
             self.assertEqual(summary["totals"]["completed"], 4)
