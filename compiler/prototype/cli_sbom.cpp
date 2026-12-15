@@ -11,6 +11,7 @@
 #include "third_party/monocypher/monocypher.h"
 #include "units.hpp"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cstdint>
@@ -562,15 +563,58 @@ int evidence_command(int argc, char** argv) {
     }
 }
 
+namespace {
+std::string_view trim_entry(std::string_view text, std::string_view blanks = " \t\r\n") {
+    const auto first = text.find_first_not_of(blanks);
+    if (first == std::string_view::npos) return {};
+    return text.substr(first, text.find_last_not_of(blanks) - first + 1);
+}
+
+bool check_display_unit(std::string_view unit) {
+    // 언어의 단독 스칼라는 빈 단위를 허용하지만 표시·입력 명령은 단위 표기가 필수다.
+    if (unit.empty()) {
+        report("<units>", {{1, 1}, "E_UNIT", "missing explicit unit"});
+        return false;
+    }
+    try {
+        (void)salus::parse_unit(unit, {1, 1});
+    } catch (const salus::Diagnostic& d) {
+        report("<units>", d);
+        return false;
+    }
+    // 연산자 주변의 공백은 허용하되 별도 숫자 필드를 앞 기호의 지수로 읽지 않는다.
+    const auto is_operator = [](char c) { return c == '.' || c == '/'; };
+    for (auto i = unit.find_first_of(" \t"); i != unit.npos;) {
+        const auto next = unit.find_first_not_of(" \t", i);
+        if (next == unit.npos) break;
+        if (i > 0 && !is_operator(unit[i - 1]) && !is_operator(unit[next])) {
+            report("<units>", {{1, 1}, "E_UNIT", "unit exponents must be attached to the unit symbol"});
+            return false;
+        }
+        i = unit.find_first_of(" \t", next);
+    }
+    return true;
+}
+} // namespace
+
 int units_command(int argc, char** argv) {
     if (argc < 3) return usage_error("expected units format|parse-entry ...");
     const std::string_view sub = argv[2];
+    static constexpr std::array<std::string_view, 3> input_aliases{"ml=mL", "mmHg=mm[Hg]", "mcg=ug"};
+    if (argc == 3 && (sub == "--help" || sub == "-h")) {
+        std::cout << "salus units format [--kind dose|measurement] VALUE UNIT\n"
+                     "salus units parse-entry [--allow-alias LIST] 'VALUE UNIT'\n"
+                     "Use an explicit unit. Attach exponents to their symbols, as in kg/m2.\n"
+                     "The default dose format removes trailing fractional zeros. Measurement preserves them.\n"
+                     "LIST selects comma-separated whole-unit spellings. Each pair may appear once.\n"
+                     "Supported pairs are";
+        for (auto pair : input_aliases) std::cout << ' ' << pair;
+        std::cout << "\nExit codes\n  0 success\n  1 invalid input (E_UNIT)\n  2 invalid options\n";
+        return exit_ok;
+    }
 
     auto normalize_number = [](std::string_view raw, bool strip_trailing_zeros) -> std::optional<std::string> {
-        const auto a = raw.find_first_not_of(" \t\r\n");
-        if (a == std::string_view::npos) return std::nullopt;
-        const auto b = raw.find_last_not_of(" \t\r\n");
-        std::string s(raw.substr(a, b - a + 1));
+        std::string s(trim_entry(raw));
         bool neg = false;
         if (!s.empty() && (s.front() == '-' || s.front() == '+')) {
             neg = (s.front() == '-');
@@ -600,22 +644,18 @@ int units_command(int argc, char** argv) {
     };
 
     if (sub == "format") {
-        std::string kind = "dose";
+        std::string_view kind = "dose";
         int i = 3;
-        while (i + 2 < argc && std::string_view(argv[i]) == "--kind") {
+        if (i + 1 < argc && std::string_view(argv[i]) == "--kind") {
             kind = argv[i + 1];
             i += 2;
         }
-        if (i + 2 != argc || (kind != "dose" && kind != "measurement"))
+        if (i + 2 != argc || std::string_view(argv[i]) == "--kind" ||
+            (kind != "dose" && kind != "measurement"))
             return usage_error("expected units format [--kind dose|measurement] VALUE UNIT");
         const std::string_view val_str = argv[i];
-        const std::string_view unit_str = argv[i + 1];
-        try {
-            (void)salus::parse_unit(unit_str, {1, 1});
-        } catch (const salus::Diagnostic& d) {
-            report("<units>", d);
-            return exit_diagnosed;
-        }
+        const auto unit_str = trim_entry(argv[i + 1], " \t");
+        if (!check_display_unit(unit_str)) return exit_diagnosed;
         const auto formatted = normalize_number(val_str, kind == "dose");
         if (!formatted) {
             report("<units>", {{1, 1}, "E_UNIT", "invalid numeric value '" + std::string(val_str) + "'"});
@@ -626,47 +666,45 @@ int units_command(int argc, char** argv) {
     }
 
     if (sub == "parse-entry") {
-        std::unordered_map<std::string, std::string> aliases;
+        // 숫자를 환산하지 않는 입력 별칭이다. 기존 단위나 금지 약어의 재정의는 허용하지 않는다.
+        std::map<std::string_view, std::string_view> aliases;
         int i = 3;
-        while (i + 1 < argc && std::string_view(argv[i]) == "--allow-alias") {
-            const std::string_view spec = argv[i + 1];
-            std::size_t pos = 0;
-            while (pos <= spec.size()) {
-                const auto comma = spec.find(',', pos);
-                const auto pair = comma == std::string_view::npos ? spec.substr(pos) : spec.substr(pos, comma - pos);
+        while (i < argc && std::string_view(argv[i]) == "--allow-alias") {
+            if (i + 2 >= argc) return usage_error("--allow-alias requires a list and an entry");
+            std::string_view spec = argv[i + 1];
+            for (;;) {
+                const auto comma = spec.find(',');
+                const auto pair = spec.substr(0, comma);
+                if (std::find(input_aliases.begin(), input_aliases.end(), pair) == input_aliases.end())
+                    return usage_error("invalid --allow-alias pair (see 'salus units --help')");
                 const auto eq = pair.find('=');
-                if (eq != std::string_view::npos && eq > 0 && eq + 1 < pair.size()) {
-                    aliases[std::string(pair.substr(0, eq))] = std::string(pair.substr(eq + 1));
-                }
+                if (!aliases.emplace(pair.substr(0, eq), pair.substr(eq + 1)).second)
+                    return usage_error("duplicate --allow-alias entry");
                 if (comma == std::string_view::npos) break;
-                pos = comma + 1;
+                spec.remove_prefix(comma + 1);
             }
             i += 2;
         }
         if (i != argc - 1) return usage_error("expected units parse-entry [--allow-alias a=b,...] ENTRY");
-        const std::string_view entry = argv[i];
-        const auto a = entry.find_first_not_of(" \t\r\n");
-        if (a == std::string_view::npos) {
+        const auto trimmed = trim_entry(argv[i]);
+        if (trimmed.empty()) {
             report("<units>", {{1, 1}, "E_UNIT", "empty clinical unit entry"});
             return exit_diagnosed;
         }
-        const auto b = entry.find_last_not_of(" \t\r\n");
-        const std::string_view trimmed = entry.substr(a, b - a + 1);
+        if (trimmed.find_first_of("\r\n") != trimmed.npos) {
+            report("<units>", {{1, 1}, "E_UNIT", "unit entry must be on one line"});
+            return exit_diagnosed;
+        }
         const auto sep = trimmed.find_first_of(" \t");
         if (sep == std::string_view::npos) {
             report("<units>", {{1, 1}, "E_UNIT", "missing explicit unit in clinical entry '" + std::string(trimmed) + "'"});
             return exit_diagnosed;
         }
         const std::string_view num_part = trimmed.substr(0, sep);
-        const auto ustart = trimmed.find_first_not_of(" \t", sep);
-        std::string unit_part(trimmed.substr(ustart));
-        if (const auto it = aliases.find(unit_part); it != aliases.end()) unit_part = it->second;
-        try {
-            (void)salus::parse_unit(unit_part, {1, 1});
-        } catch (const salus::Diagnostic& d) {
-            report("<units>", d);
-            return exit_diagnosed;
-        }
+        const auto entered = trim_entry(trimmed.substr(sep), " \t");
+        const auto it = aliases.find(entered);
+        const std::string unit_part(it == aliases.end() ? entered : it->second);
+        if (!check_display_unit(unit_part)) return exit_diagnosed;
         const auto canonical = normalize_number(num_part, true);
         const auto preserved = normalize_number(num_part, false);
         if (!canonical || !preserved) {

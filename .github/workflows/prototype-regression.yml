@@ -82,6 +82,7 @@ jobs:
             tests/prototype/test_cli_sbom_provenance.py \
             tests/prototype/test_cli_evidence_coverage.py \
             tests/prototype/test_sqlite_and_gateway_live.py \
+            tests/prototype/test_units_display_entry.py \
             tests/prototype/test_release_security.py \
             tests/prototype/test_supervisor_and_dev.py \
             tests/prototype/test_multi_param_generics.py \

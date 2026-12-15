@@ -16,6 +16,7 @@
 | `salus trace [FILE\|DIR]` | 요구사항 ID와 구현·테스트의 연결을 검사한다 |
 | `salus verify FILE.salproj` | 검사 + 추적 + 세 실행기 테스트를 한 번에 한다 |
 | `salus fmt FILE` | 서식을 맞춘 소스를 출력한다 |
+| `salus units --help` | 단위 표시와 입력에 쓸 수 있는 옵션을 안내한다 |
 | `salus repl [FILE]` | 대화형으로 식을 평가한다 |
 | `salus debug FILE` | MIR 소스 디버거를 연다 |
 | `salus replay REC.salrec` | 기록한 실행을 재생한다 |
@@ -45,6 +46,16 @@ salus check --library units.sal         # main이 없는 모듈을 검사한다
 ```
 
 `run`, `build`, `test`, `debug`는 모두 같은 검사를 먼저 거친다. 검사를 통과하지 못한 프로그램은 실행되지 않는다.
+
+## 수량 표시와 입력
+
+`salus units format 30.0400 mg`는 `30.04 mg`를 출력한다. 값 앞에 `--kind measurement`를 주면 끝자리 0을 포함한 소수 자릿수를 보존한다. 기본값은 `dose`이며 종류는 한 번만 지정한다.
+
+`salus units parse-entry '30.0400 mg'`는 `dose_display`, `measurement_display`, `unit`을 JSON으로 돌려준다. 한 줄에 값과 단위를 명시한다. 연산자 주위에는 공백을 쓸 수 있다. 지수는 `kg/m2`처럼 기호에 붙인다. 빈 단위나 `mg 5`처럼 분리한 지수는 `E_UNIT`으로 거부하며 종료 코드는 1이다.
+
+`--allow-alias`는 단위 전체가 일치할 때 쓸 표기를 선택한다. 예를 들어 `salus units parse-entry --allow-alias 'ml=mL,mmHg=mm[Hg]' '10.0 ml'`는 `mL`를 사용한다. 허용하는 쌍은 `ml=mL`, `mmHg=mm[Hg]`, `mcg=ug` 세 가지다. 파서는 이미 `mcg`를 인식한다. 마지막 쌍을 지정하면 출력 표기도 `ug`로 바뀐다.
+
+**호환성 변경.** 이전 버전에서는 임의 치환으로 값을 환산하지 않고 기존 단위를 바꿀 수 있었다. 이제 지원하지 않거나 중복되거나 잘못 작성한 쌍은 입력에서 사용하지 않더라도 종료 코드 2로 거부한다. 배율을 바꾸려면 [Salus 소스](safety.ko.md)에서 명시적으로 환산한다.
 
 ## 실행 방식 고르기
 
