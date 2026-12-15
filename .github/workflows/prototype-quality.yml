@@ -6,6 +6,11 @@ on:
     paths:
       - "compiler/prototype/**"
       - "tools/quality.py"
+      - "tools/verify.py"
+      - "tools/acceptance.py"
+      - "tests/acceptance/**"
+      - "tests/verify/test_quality_tool.py"
+      - "tests/verify/test_suite_registry.py"
       - "tools/coverage.py"
       - "tools/mutate.py"
       - "tests/g2/test_engine_parity.py"
@@ -40,6 +45,8 @@ jobs:
         run: make -C compiler/prototype -j"$(nproc)"
 
       - name: Run differential parity suites (C99 framing, AST vs MIR vs LLVM, standalone backend)
+        env:
+          SALUS_BIN: ${{ github.workspace }}/compiler/prototype/build/salus
         run: |
           python3 -B -m unittest tests/fuzz/differential/test_differential_parity.py -v
           python3 -B -m unittest tests/backends/test_c99_vs_kcenon_parity.py -v
@@ -64,15 +71,28 @@ jobs:
           llvm-cov report compiler/prototype/build-cmake-coverage/salus \
             -instr-profile=/tmp/salus-cov/salus.profdata > /tmp/salus-cov/coverage-report.txt
           tail -n 5 /tmp/salus-cov/coverage-report.txt
+          python3 -IB - <<'PY'
+          import json
+          from pathlib import Path
+
+          export = json.loads(Path("/tmp/salus-cov/coverage-summary.json").read_text())
+          lines = export["data"][0]["totals"]["lines"]
+          if (type(lines["covered"]) is not int or type(lines["count"]) is not int
+                  or not 0 < lines["covered"] <= lines["count"]):
+              raise SystemExit("LLVM reported no covered lines or invalid line counts")
+          PY
 
       - name: Run Salus quality gate (tools/quality.py --gate)
         run: |
+          set -euo pipefail
+          python3 -IB tests/verify/test_quality_tool.py
           mkdir -p /tmp/salus-quality
-          python3 -B tools/quality.py --gate --format text --no-commands \
+          python3 -IB tools/quality.py --gate --format text \
             --json /tmp/salus-quality/quality.json \
             --markdown /tmp/salus-quality/quality.md
 
       - name: Upload coverage and quality report artifacts
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: prototype-quality-and-coverage

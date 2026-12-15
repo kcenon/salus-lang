@@ -159,9 +159,12 @@ Gathers results of toolchain testing activities (per-suite failures, coverage, m
 python3 -B tools/quality.py
 python3 -IB tools/verify.py --full --json > /tmp/verify.json
 python3 -B tools/quality.py --verify-json /tmp/verify.json --json /tmp/quality.json
+python3 -IB tools/quality.py --gate --verify-json /tmp/verify.json
 python3 -B tools/quality.py --compare review/quality/quality-<이전 커밋>.json
 python3 -B tools/quality.py --verify-json /tmp/verify.json --save-baseline
 ```
+
+`--gate` checks the test registry, documentation integrity, guide examples and executed acceptance scenarios against a current build. Run `make -C compiler/prototype` first. If you also supply `--verify-json` or `--run-verify`, the gate requires a complete, passing full run for HEAD. A gate failure returns 1 and still writes the requested reports. Invalid input or output paths return 2. Use distinct files for inputs, JSON and Markdown. See the [gate scope](prereg/toolchain-quality.md#quality-gate).
 
 The status column in the table shows "measured" when the source commit is HEAD, "stale" for older result files, and "not measured" when no source exists. If the table format of the anomaly list or claim ledger is malformed, it exits with code 2 rather than counting partially. `--run-verify` runs full regression right now and uses its result (slow), while `--no-commands` skips even the doc-example check, acceptance scenarios, and suite-registry check. `--compare prev.json` displays increases, decreases, and status transitions without issuing a pass/fail verdict. If there are uncommitted changes, they are noted in `dirty` and the table header. `--save-baseline` saves a baseline to `review/quality/quality-<commit>.json` and `.md`, and only accepts it when the working tree is clean, the HEAD verify result has no failures or errors, and its stage list matches `tools/verify.py`'s stage definitions (runs that failed due to environment limits do not count as baselines). If `verify` was run with `--allow-missing-tool` and has unavailable stages, it is accepted as a "partial baseline" provided every unavailable stage has a reason, recorded in `부분 측정: 빠진 단계 N개(…)` in the table header and in `partial` and `unavailable_stages` in JSON. Metrics derived from unavailable stages (executor parity, sanitizers, etc.) are marked not measured. `--compare` notes when the two results have different sets of unavailable stages. Baseline round 1 is the partial baseline at `8a85a6e` (`review/quality/quality-8a85a6e.md`). This is not a stage of `tools/verify.py`.
 
