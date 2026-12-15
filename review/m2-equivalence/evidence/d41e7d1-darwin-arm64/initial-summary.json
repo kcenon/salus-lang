@@ -1,0 +1,144 @@
+{
+  "cases": {
+    "retry-and-rejection": {
+      "ast": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 11.562,
+        "p95_ack_ms": 10.81,
+        "timeout_events": [],
+        "total_acks": 80
+      },
+      "mir": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 11.519,
+        "p95_ack_ms": 9.867,
+        "timeout_events": [],
+        "total_acks": 80
+      },
+      "native": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 10.716,
+        "p95_ack_ms": 8.14,
+        "timeout_events": [],
+        "total_acks": 80
+      },
+      "rust": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 13.835,
+        "p95_ack_ms": 12.854,
+        "timeout_events": [],
+        "total_acks": 80
+      }
+    },
+    "training-admission": {
+      "ast": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 1,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 9,
+        "max_ack_ms": 12.424,
+        "p95_ack_ms": 12.424,
+        "timeout_events": [
+          {
+            "case": "training-admission",
+            "details": {
+              "deadline_ms": 250,
+              "elapsed_ns": 252187584,
+              "phase": "frame_wait",
+              "request_ordinal": 1
+            },
+            "engine": "ast",
+            "repeat": 1
+          }
+        ],
+        "total_acks": 9
+      },
+      "mir": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 10.186,
+        "p95_ack_ms": 10.186,
+        "timeout_events": [],
+        "total_acks": 9
+      },
+      "native": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 10,
+        "max_ack_ms": 8.181,
+        "p95_ack_ms": 8.181,
+        "timeout_events": [],
+        "total_acks": 9
+      },
+      "rust": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 1,
+        "attempts": 10,
+        "build_failures": 0,
+        "completed": 9,
+        "max_ack_ms": 13.461,
+        "p95_ack_ms": 13.461,
+        "timeout_events": [
+          {
+            "case": "training-admission",
+            "details": {
+              "deadline_ms": 250,
+              "elapsed_ns": 252154833,
+              "phase": "frame_wait",
+              "request_ordinal": 1
+            },
+            "engine": "rust",
+            "repeat": 1
+          }
+        ],
+        "total_acks": 9
+      }
+    }
+  },
+  "deadline_ms": 250,
+  "engines": [
+    "rust",
+    "ast",
+    "mir",
+    "native"
+  ],
+  "host": "Darwin-arm64",
+  "totals": {
+    "aborted": 0,
+    "ack_timeouts": 2,
+    "attempts": 80,
+    "build_failures": 0,
+    "completed": 78,
+    "total_acks": 356
+  }
+}

@@ -149,13 +149,21 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-reje
 
 G3 Linux 작업은 현재 체크아웃의 결과에 `tests/m2/test_g3_evidence_contract.py --check-dir artifacts/g3-linux-x86-64`를 실행한다. 커밋과 두 사례의 비교 결과, 사례·반복 번호 조합 20개, 원본으로 다시 계산한 요약을 확인한다. 옵션을 생략하면 보관한 실행 기록을 검사한다.
 
-Linux 워크플로는 빌드 실행기에서 회귀 시험을 수행하고 `processor.rs`와 `admission.sal`을 빌드한다. 두 오프라인 비교에 사용한 컴파일러와 워커를 다음 작업의 새 실행기로 전송한다. 측정 작업은 실행 전과 성공 직후 커밋과 빌드 작업의 SHA-256 목록을 대조하며, 측정 직전 파일시스템의 쓰기를 동기화한다. 보관한 해시 목록으로 워커 해시, 빌드 정보, 비교 보고서가 서로 일치하는지 확인한다. 보관 자료만으로 실행 파일의 진위를 입증할 수는 없다.
+Linux 워크플로는 빌드 실행기에서 회귀 시험을 수행하고 `processor.rs`와 `admission.sal`을 빌드한다. 두 오프라인 비교에 사용한 컴파일러와 워커를 다음 작업의 새 실행기로 전송한다. 측정 작업은 성공 여부와 관계없이 계측 전후에 커밋과 빌드 작업의 SHA-256 목록을 대조하며, 측정 직전 파일시스템의 쓰기를 동기화한다. 보관한 해시 목록으로 워커 해시, 빌드 정보, 비교 보고서가 서로 일치하는지 확인한다. 보관 자료만으로 실행 파일의 진위를 입증할 수는 없다.
 
 `measure_ack.py`에서 `rehearse.py`로 `--processor`와 `--native-processor`를 넘긴다. 옵션을 생략한 실행기는 회차마다 빌드한다. 매회 새 모의 서버를 띄우고 실행기마다 새 저널을 사용하며 요청마다 워커 프로세스를 시작한다. 측정 호스트의 첫 실행도 포함한다. 예열이나 자동 재시도 없이 요청별 250 ms 기준을 적용한다.
 
 2026-12-15 [단일 호스트 검사 `37a3415`](https://github.com/kcenon/salus-lang/actions/runs/49449100840)에서는 80회 중 79회가 완료됐고 ACK 328건을 집계했다. `retry-and-rejection` 9회차 Rust의 4번째 요청이 `frame_wait`에서 250.441492 ms로 기한을 넘겼다. 수신기가 `ordinal` 진입 67.797 ms 뒤 `finish`에 도달했으며 그 다음 전송 기록은 없다. 이 기록만으로 정체 원인을 확정할 수 없다. [원자료](../../review/m2-equivalence/evidence/37a3415-linux-x86-64/ack-measure.jsonl), [요약](../../review/m2-equivalence/evidence/37a3415-linux-x86-64/ack-summary.json), [호스트 자료](../../review/m2-equivalence/evidence/37a3415-linux-x86-64/)를 실패 표본으로 보존한다. 작업을 분리해 측정 호스트의 빌드 부하는 없앴으나 공유 호스트에서 지연은 다시 발생할 수 있다.
 
 Linux 작업은 저널 파일시스템과 운영체제가 제공하는 CPU·입출력 대기 지표를 기록하고 `--trace-receiver`를 켠다. SQLite는 디스크 저장과 `synchronous=FULL`을 유지한다. 원본 JSONL의 `receiver_phases_ns`에 실행기별로 프레임 순서에 따라 단조 시각을 기록한다. 인접한 시각의 차이로 순번 저장, 워커 실행, 저널 준비, FHIR 확인, 시도 저장, HTTP PUT, 저널 확정, ACK 송신 구간을 나눌 수 있다. 재전송과 거부에서는 일부 단계를 건너뛴다. 강제 종료 시에는 앞부분만 남을 수 있다. 마지막 기록은 관찰이 끊긴 위치를 보여 주며 지연 원인까지 확정할 수는 없다. 송신 측의 250ms 기한에는 여전히 ACK 전체 검증 시간이 포함된다.
+
+[`2b11b69`에서 실행기를 분리한 검사](https://github.com/kcenon/salus-lang/actions/runs/49461584595)는 Linux x86-64에서 80회 모두 완료됐고 ACK 360건을 검증했다. 최댓값은 8.837 ms였다. [보관한 측정 결과와 빌드 자료](../../review/m2-equivalence/evidence/2b11b69-linux-x86-64/)는 이 합성 시험에 한정한다. 별도 macOS arm64 시험에서는 워커 두 개가 첫 실행 때 기한을 넘겼다. 측정의 한계는 [점검 결과](../../review/quality/quality-d41e7d1.ko.md)에 기록했다.
+
+이후 [실행기를 분리한 `d41e7d1` 검사](https://github.com/kcenon/salus-lang/actions/runs/49465420045)에서 AST의 첫 훈련 입원 요청이 250.426532 ms에 시간 초과됐다. [실패한 실행](../../review/m2-equivalence/evidence/d41e7d1-linux-x86-64/)에는 완료한 79회와 ACK 시간 356건을 보존했다. 이 프레임의 마지막 단계는 `mark_attempt`였다. 실행기를 분리해도 기한을 보장할 수는 없다.
+
+계측 작업은 `measure_ack.py --journal-root DIR`로 실행할 때마다 새 전용 상태 디렉터리를 만든다. 게스트에서 별도 블록 장치에 쓰기 가능한 ext4 또는 XFS를 찾으면 우선 사용한다. 찾지 못하면 임시 작업 디렉터리가 ext4 또는 XFS 블록 장치에 있는지 확인한 뒤 사용한다. 계측용 컴파일러 빌드에서 디버그 섹션을 뺐다. 장치 식별자로는 게스트에서 보이는 구성만 확인할 수 있다.
+
+`--trace-receiver`를 지정하면 `_locked`는 BEGIN 성공 직후, `_commit`은 COMMIT **직전**을 나타낸다. 잠금을 보유한 동안 추적 기록을 쓰는 시간도 지연에 영향을 줄 수 있다. 기한을 지정한 시험이 실패하면 수신기 재시작 전후로 검증한 ACK 시간을 진단용 `validated_ack_ns`에 따로 남긴다. 네 실행기의 전체 비교가 실패하면 `ack_timing`을 내보내지 않는다. CI가 성공하려면 요청별로 모든 단계의 시각이 순서대로 기록돼야 한다.
 
 ### ACK 기한 초과 진단
 

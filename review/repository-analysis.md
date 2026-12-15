@@ -2,6 +2,8 @@
 
 > **Language**: **English** | [한국어](repository-analysis.ko.md)
 
+For the later review, see [the 2026-12-15 findings, implementation plan and measurements through `d41e7d1`](quality/quality-d41e7d1.md).
+
 Point-in-time record as of 2026-12-06 at `eb01755` on `develop`. The previous edition was based on `5003b86` on `main` (2026-11-25); the largest changes since then are promoting 11 claims to "tested" and adding toolchain quality tools (coverage, mutation, acceptance scenarios, metric collection). Tests were run on macOS arm64. Because this machine has no Rust toolchain, stages requiring Rust were not executed. Raw figures are in [Quality Metrics Baseline `eb01755`](quality/quality-eb01755.md).
 
 > [!NOTE]

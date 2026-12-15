@@ -1,0 +1,3 @@
+commit=2b11b6998651033bc95b90187b039dbf03363260
+clang=Ubuntu clang version 21.1.8 (6ubuntu1)
+rustc=rustc 1.100.1 (20ddd0171 2026-11-25)

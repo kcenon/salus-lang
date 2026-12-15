@@ -32,6 +32,12 @@ Actuals baseline: Between 2026-11-18 and 2026-12-07 (~3 weeks), P0 and P1a core 
 - **Note**: The figures above are a **draft** assuming a solo developer's (`kcenon`) weekly available hours (e.g., 20–30 hours/week) and AI-assisted implementation pace. `kcenon` must fill in verified weekly available hours and measured P0/P1a person-hours to finalize.
 - If the conservative scenario (9.9 months) stays within the 12-month ceiling, continuing Track L is eligible under `g1-investment.md`. If reduced actual available hours push the conservative scenario past 12 months, the alternative comparison table below must be formally completed.
 
+#### Issue status on 2026-12-15
+
+The **43 weeks** above describe the December 7 draft. The [issue and PR snapshot](../../review/quality/g1-issues-2026-12-15.json) shows that 31 of those 32 issues had closed by December 10. Of those listed, only [#105](https://github.com/kcenon/salus-lang/issues/105) remained open. Its comparison baselines and authoring-cost rules need evidence that they were fixed before the work. A later rehearsal cannot supply that history.
+
+The repository had 71 open issues. For 45 of them, a PR merged into `develop` before this review explicitly named the issue for closure. Check the acceptance evidence before assigning time to an open item or treating a closed one as complete. Account for remaining implementation, independent checks, corrections, external review and waiting time by phase. Apply the existing 12-month rule to the updated estimate. The observation date leaves the owner's cutoff and decision below unset.
+
 ### 1.3 Draft Alternative Comparison Table if Ceiling Exceeded (Continue Track L vs. Migrate Diagnostics to Rust)
 
 Pre-filled draft for applying the `g1-investment.md` weights (Cost 25 · Risk 35 · Schedule 25 · Effort 15) and conversion formula `weight × (L − Rust) / max(L, Rust)`. Actual cash outlay (KRW) and confirmed 12-month available person-hours must be finalized by `kcenon` before the initial data cutoff.
@@ -135,7 +141,7 @@ If a decision is made to halt Track L at G1, complete the checklist below and cl
 | G1 Pass Criterion (§8.3.3) | Readiness Status (`75098fd`) | Remaining Owner Input / Determination |
 |---|---|---|
 | Prerequisite: P1a exit approval (`#16`, `#100`) | **Approved (`2026-12-15`, `develop` @ `fbf59ad`)** — technical evidence, 12/12 anomaly closures, 23 `Evidenced` claims, and Phase 1–3 pre-G1 verification (`PR #394`–`#396`) confirmed | Complete (`kcenon` P1a exit sign-off recorded; `#16` and `#100` closed) |
-| G1 ① Investment, schedule & alternative comparison (`#17`) | 2026-12-06 revision applied, draft conservative schedule 9.9 mos (<12-mo ceiling), boundary checks passed, Hypothesis A "not measured" | `kcenon` records initial data cutoff (UTC), confirms actual weekly hours (fill in KRW & person-hours in comparison table if >12 mos) |
+| G1 ① Investment, schedule & alternative comparison (`#17`) | The 9.9-month draft used the December 7 issue list. The boundary checks passed. Hypothesis A remains unmeasured. | `kcenon` records the initial cutoff (UTC), reconciles outstanding evidence against the current implementation and recalculates using actual effort and available hours. Complete the KRW and person-hour comparison if the estimate exceeds 12 months. |
 | G1 ② IEC 62304 development procedure (`#36`) | Per-component P1b–P5 procedures, 4 gap checkpoints, sample trace (`#10`) complete | `kcenon` approves procedure and confirms P1b application |
 | Track M independence and handoff readiness (`#101`) | Independent Python checks and both Rust cases reproduced on 2026-12-15. The handoff checklist is available. | Confirm the support scope and execute the checklist if halting. |
 

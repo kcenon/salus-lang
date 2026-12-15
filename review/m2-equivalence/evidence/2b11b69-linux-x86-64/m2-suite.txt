@@ -1,0 +1,167 @@
+test_distinguishes_ack_timeout_build_failure_and_aborted (test_ack_measure_summary.AckMeasureSummaryTests.test_distinguishes_ack_timeout_build_failure_and_aborted) ... ok
+test_exact_deadline_is_inclusive_and_failed_launches_never_pass (test_ack_measure_summary.AckMeasureSummaryTests.test_exact_deadline_is_inclusive_and_failed_launches_never_pass) ... ok
+test_full_engine_set_always_requests_rust_comparison (test_ack_measure_summary.AckMeasureSummaryTests.test_full_engine_set_always_requests_rust_comparison) ... ok
+test_invalid_engine_selection_cannot_generate_an_empty_or_duplicate_pass (test_ack_measure_summary.AckMeasureSummaryTests.test_invalid_engine_selection_cannot_generate_an_empty_or_duplicate_pass) ... ok
+test_live_single_repeat_salus_native_and_mir_pipeline (test_ack_measure_summary.AckMeasureSummaryTests.test_live_single_repeat_salus_native_and_mir_pipeline) ... ok
+test_missing_or_inconsistent_evidence_fails_the_gate (test_ack_measure_summary.AckMeasureSummaryTests.test_missing_or_inconsistent_evidence_fails_the_gate) ... ok
+test_prebuilt_workers_must_match_selected_engines (test_ack_measure_summary.AckMeasureSummaryTests.test_prebuilt_workers_must_match_selected_engines) ... ok
+test_summarize_all_equivalent_trials_and_percentiles (test_ack_measure_summary.AckMeasureSummaryTests.test_summarize_all_equivalent_trials_and_percentiles) ... ok
+test_ack_echo_extra_fields_and_message_order (test_equivalence.A01Equivalence.test_ack_echo_extra_fields_and_message_order) ... ok
+test_ack_generated_id_reuse_is_observable (test_equivalence.A01Equivalence.test_ack_generated_id_reuse_is_observable) ... ok
+test_all_changed_sections_in_fixed_order (test_equivalence.A01Equivalence.test_all_changed_sections_in_fixed_order) ... ok
+test_completion_queues_and_in_flight_counts_are_required (test_equivalence.A01Equivalence.test_completion_queues_and_in_flight_counts_are_required) ... ok
+test_conflicting_retries_are_incomparable_even_to_themselves (test_equivalence.A01Equivalence.test_conflicting_retries_are_incomparable_even_to_themselves) ... ok
+test_generated_fields_and_capture_shape_are_validated (test_equivalence.A01Equivalence.test_generated_fields_and_capture_shape_are_validated) ... ok
+test_invalid_json_and_missing_files_have_stable_exit_codes (test_equivalence.A01Equivalence.test_invalid_json_and_missing_files_have_stable_exit_codes) ... ok
+test_invalid_local_references_or_duplicate_resource_ids (test_equivalence.A01Equivalence.test_invalid_local_references_or_duplicate_resource_ids) ... ok
+test_json_numbers_are_exact_and_boolean_is_distinct (test_equivalence.A01Equivalence.test_json_numbers_are_exact_and_boolean_is_distinct) ... ok
+test_only_listed_patient_fields_are_normalized (test_equivalence.A01Equivalence.test_only_listed_patient_fields_are_normalized) ... ok
+test_plain_strings_and_other_references_stay_literal (test_equivalence.A01Equivalence.test_plain_strings_and_other_references_stay_literal) ... ok
+test_published_captures_match_in_both_directions (test_equivalence.A01Equivalence.test_published_captures_match_in_both_directions) ... ok
+test_references_resolve_to_the_same_fixture_patient (test_equivalence.A01Equivalence.test_references_resolve_to_the_same_fixture_patient) ... ok
+test_retries_keep_unique_record_count_and_first_delivery_order (test_equivalence.A01Equivalence.test_retries_keep_unique_record_count_and_first_delivery_order) ... ok
+test_reused_raw_ids_still_identify_the_correct_fixture_patient (test_equivalence.A01Equivalence.test_reused_raw_ids_still_identify_the_correct_fixture_patient) ... ok
+test_root_and_nested_payload_extensions_share_reference_rules (test_equivalence.A01Equivalence.test_root_and_nested_payload_extensions_share_reference_rules) ... ok
+test_scenario_and_exact_ordered_inputs_must_match (test_equivalence.A01Equivalence.test_scenario_and_exact_ordered_inputs_must_match) ... ok
+test_manifest_binds_worker_list_build_identity_and_retained_files (test_g3_evidence_contract.BuildRecordTests.test_manifest_binds_worker_list_build_identity_and_retained_files) ... ok
+test_recorded_deadline_miss_stays_incomparable (test_g3_evidence_contract.BuildRecordTests.test_recorded_deadline_miss_stays_incomparable) ... ok
+test_ano_003_250ms_ack_summary_and_raw_jsonl (test_g3_evidence_contract.G3LinuxEvidenceContractTests.test_ano_003_250ms_ack_summary_and_raw_jsonl) ... ok
+test_both_a01_cases_equivalent_against_expected_and_rust (test_g3_evidence_contract.G3LinuxEvidenceContractTests.test_both_a01_cases_equivalent_against_expected_and_rust) ... ok
+test_env_records_linux_x86_64_and_rust_toolchain (test_g3_evidence_contract.G3LinuxEvidenceContractTests.test_env_records_linux_x86_64_and_rust_toolchain) ... ok
+test_ack_waits_for_put_and_reconnect_replays_after_lost_tcp_ack (test_network.NetworkRehearsal.test_ack_waits_for_put_and_reconnect_replays_after_lost_tcp_ack) ... ok
+test_distinct_admission_after_uncertain_put_uses_same_patient (test_network.NetworkRehearsal.test_distinct_admission_after_uncertain_put_uses_same_patient) ... ok
+test_fhir_version_and_incomplete_search_fail_before_processing (test_network.NetworkRehearsal.test_fhir_version_and_incomplete_search_fail_before_processing) ... ok
+test_final_get_changes_oracle_even_when_all_peers_agree (test_network.NetworkRehearsal.test_final_get_changes_oracle_even_when_all_peers_agree) ... ok
+test_held_version_update_uses_original_precondition_at_commit (test_network.NetworkRehearsal.test_held_version_update_uses_original_precondition_at_commit) ... ok
+test_late_admission_cannot_overwrite_competing_patient (test_network.NetworkRehearsal.test_late_admission_cannot_overwrite_competing_patient) ... ok
+test_minimal_write_response_and_refusal_to_overwrite_existing (test_network.NetworkRehearsal.test_minimal_write_response_and_refusal_to_overwrite_existing) ... ok
+test_partial_frame_disconnect_does_not_register (test_network.NetworkRehearsal.test_partial_frame_disconnect_does_not_register) ... ok
+test_receiver_trace_keeps_frame_order_across_processes (test_network.NetworkRehearsal.test_receiver_trace_keeps_frame_order_across_processes) ... ok
+test_receiver_trace_preserves_completed_and_interrupted_phases (test_network.NetworkRehearsal.test_receiver_trace_preserves_completed_and_interrupted_phases) ... ok
+test_registered_cases_four_engines_search_pages_and_readback (test_network.NetworkRehearsal.test_registered_cases_four_engines_search_pages_and_readback) ... ok
+test_timed_ack_reports_scenario_ordinal_after_tcp_restart (test_network.NetworkRehearsal.test_timed_ack_reports_scenario_ordinal_after_tcp_restart) ... ok
+test_transient_failure_retries_without_duplicate_patient_or_audit (test_network.NetworkRehearsal.test_transient_failure_retries_without_duplicate_patient_or_audit) ... ok
+test_unconfirmed_write_at_shutdown_does_not_publish (test_network.NetworkRehearsal.test_unconfirmed_write_at_shutdown_does_not_publish) ... ok
+test_unreachable_loopback_and_foreign_url_do_not_publish (test_network.NetworkRehearsal.test_unreachable_loopback_and_foreign_url_do_not_publish) ... ok
+test_ack_framing_routing_cardinality_and_utc_validation (test_rehearsal.A01Rehearsal.test_ack_framing_routing_cardinality_and_utc_validation) ... ok
+test_bundled_processor_matches_frozen_admission (test_rehearsal.A01Rehearsal.test_bundled_processor_matches_frozen_admission) ... ok
+test_conflicting_accepted_key_never_publishes_a_complete_run (test_rehearsal.A01Rehearsal.test_conflicting_accepted_key_never_publishes_a_complete_run) ... ok
+test_distinct_registration_for_same_identifier_reuses_actual_patient (test_rehearsal.A01Rehearsal.test_distinct_registration_for_same_identifier_reuses_actual_patient) ... ok
+test_incomplete_framing_and_uncorrelatable_requests (test_rehearsal.A01Rehearsal.test_incomplete_framing_and_uncorrelatable_requests) ... ok
+test_new_capture_preserves_existing_file_and_reports_missing_executable (test_rehearsal.A01Rehearsal.test_new_capture_preserves_existing_file_and_reports_missing_executable) ... ok
+test_processor_must_ack_before_eof_and_exit_after_it (test_rehearsal.A01Rehearsal.test_processor_must_ack_before_eof_and_exit_after_it) ... ok
+test_rejections_alone_publish_empty_final_sinks (test_rehearsal.A01Rehearsal.test_rejections_alone_publish_empty_final_sinks) ... ok
+test_retry_scoped_by_sender_application_and_facility_and_all_rejections (test_rehearsal.A01Rehearsal.test_retry_scoped_by_sender_application_and_facility_and_all_rejections) ... ok
+test_terminal_startup_notice_precedes_processing (test_rehearsal.A01Rehearsal.test_terminal_startup_notice_precedes_processing) ... ok
+test_terminal_stderr_notice_keeps_public_json_and_piped_run_quiet (test_rehearsal.A01Rehearsal.test_terminal_stderr_notice_keeps_public_json_and_piped_run_quiet) ... ok
+test_timed_ack_accepts_only_complete_valid_correlated_expected_responses (test_rehearsal.A01Rehearsal.test_timed_ack_accepts_only_complete_valid_correlated_expected_responses) ... ok
+test_timed_ack_distinguishes_late_frame_and_validation_at_exact_boundary (test_rehearsal.A01Rehearsal.test_timed_ack_distinguishes_late_frame_and_validation_at_exact_boundary) ... ok
+test_two_wrong_live_captures_match_each_other_but_both_fail_the_oracle (test_rehearsal.A01Rehearsal.test_two_wrong_live_captures_match_each_other_but_both_fail_the_oracle) ... ok
+test_unfinished_or_invalid_sinks_never_publish (test_rehearsal.A01Rehearsal.test_unfinished_or_invalid_sinks_never_publish) ... ok
+test_wrong_final_state_preserves_both_sections_and_exact_numeric_value (test_rehearsal.A01Rehearsal.test_wrong_final_state_preserves_both_sections_and_exact_numeric_value) ... ok
+test_assigning_authority_and_processing_mode_preserve_identity_and_audit (test_restart.CrashRestart.test_assigning_authority_and_processing_mode_preserve_identity_and_audit) ... ok
+test_audit_insert_failure_preserves_remote_version_and_recovers_once (test_restart.CrashRestart.test_audit_insert_failure_preserves_remote_version_and_recovers_once) ... ok
+test_charset_profile_rejects_undeclared_or_unsupported_names_without_effects (test_restart.CrashRestart.test_charset_profile_rejects_undeclared_or_unsupported_names_without_effects) ... ok
+test_conflicting_store_row_is_not_overwritten_on_recovery (test_restart.CrashRestart.test_conflicting_store_row_is_not_overwritten_on_recovery) ... ok
+test_finish_busy_requires_specific_sqlite_evidence (test_restart.CrashRestart.test_finish_busy_requires_specific_sqlite_evidence) ... ok
+test_finish_commit_contention_fails_closed_and_recovers_once (test_restart.CrashRestart.test_finish_commit_contention_fails_closed_and_recovers_once) ... ok
+test_finish_failure_rolls_back_receipt_audit_and_ownership_together (test_restart.CrashRestart.test_finish_failure_rolls_back_receipt_audit_and_ownership_together) ... ok
+test_finish_write_contention_returns_correlated_rejection_and_recovers_once (test_restart.CrashRestart.test_finish_write_contention_returns_correlated_rejection_and_recovers_once) ... ok
+test_journal_is_bound_to_fhir_endpoint_and_worker (test_restart.CrashRestart.test_journal_is_bound_to_fhir_endpoint_and_worker) ... ok
+test_kill_after_http_store_before_response (test_restart.CrashRestart.test_kill_after_http_store_before_response) ... ok
+test_kill_after_local_commit_before_tcp_ack (test_restart.CrashRestart.test_kill_after_local_commit_before_tcp_ack) ... ok
+test_kill_after_staging_before_first_put (test_restart.CrashRestart.test_kill_after_staging_before_first_put) ... ok
+test_kill_inside_local_receipt_and_audit_transaction (test_restart.CrashRestart.test_kill_inside_local_receipt_and_audit_transaction) ... ok
+test_lock_excludes_second_receiver_and_is_released_by_kill (test_restart.CrashRestart.test_lock_excludes_second_receiver_and_is_released_by_kill) ... ok
+test_missing_committed_patient_prevents_cached_acceptance (test_restart.CrashRestart.test_missing_committed_patient_prevents_cached_acceptance) ... ok
+test_pending_control_id_rejects_different_input (test_restart.CrashRestart.test_pending_control_id_rejects_different_input) ... ok
+test_pending_work_survives_another_failed_recovery_without_a_resend (test_restart.CrashRestart.test_pending_work_survives_another_failed_recovery_without_a_resend) ... ok
+test_public_cli_resumes_four_independent_receipts_across_runs (test_restart.CrashRestart.test_public_cli_resumes_four_independent_receipts_across_runs) ... ok
+test_unattempted_foreign_patient_is_preserved_and_retry_gets_new_id (test_restart.CrashRestart.test_unattempted_foreign_patient_is_preserved_and_retry_gets_new_id) ... ok
+test_unrelated_or_damaged_database_is_refused_without_modifying_it (test_restart.CrashRestart.test_unrelated_or_damaged_database_is_refused_without_modifying_it) ... ok
+test_worker_cannot_accept_without_a_committed_receipt_or_staged_audit (test_restart.CrashRestart.test_worker_cannot_accept_without_a_committed_receipt_or_staged_audit) ... ok
+test_classifier_project_verifies_the_actual_worker_controls (test_salus.SalusAdmission.test_classifier_project_verifies_the_actual_worker_controls) ... ok
+test_engine_unavailable_keeps_completed_checks_and_no_partial_bundle (test_salus.SalusAdmission.test_engine_unavailable_keeps_completed_checks_and_no_partial_bundle) ... ok
+test_explicit_native_worker_never_falls_back_to_a_build (test_salus.SalusAdmission.test_explicit_native_worker_never_falls_back_to_a_build) ... ok
+test_new_admissions_share_patient_and_conflicting_replay_aborts (test_salus.SalusAdmission.test_new_admissions_share_patient_and_conflicting_replay_aborts) ... ok
+test_pid_beyond_the_language_call_limit_is_still_seen (test_salus.SalusAdmission.test_pid_beyond_the_language_call_limit_is_still_seen) ... ok
+test_prebuilt_ack_workers_run_without_build_tools (test_salus.SalusAdmission.test_prebuilt_ack_workers_run_without_build_tools) ... ok
+test_registered_cases_verify_four_live_outputs_and_three_rust_comparisons (test_salus.SalusAdmission.test_registered_cases_verify_four_live_outputs_and_three_rust_comparisons) ... ok
+test_shared_wrong_handler_still_fails_every_oracle (test_salus.SalusAdmission.test_shared_wrong_handler_still_fails_every_oracle) ... ok
+test_unfinished_handler_and_bad_wire_do_not_publish_effects (test_salus.SalusAdmission.test_unfinished_handler_and_bad_wire_do_not_publish_effects) ... ok
+test_unregistered_messages_match_missing_pid_bad_structure_and_namespace (test_salus.SalusAdmission.test_unregistered_messages_match_missing_pid_bad_structure_and_namespace) ... ok
+
+----------------------------------------------------------------------
+Ran 92 tests in 48.642s
+
+OK
+{
+  "cases": {
+    "retry-and-rejection": {
+      "mir": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 1,
+        "build_failures": 0,
+        "completed": 1,
+        "max_ack_ms": 12.452,
+        "p95_ack_ms": 12.452,
+        "timeout_events": [],
+        "total_acks": 8
+      },
+      "native": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 1,
+        "build_failures": 0,
+        "completed": 1,
+        "max_ack_ms": 10.543,
+        "p95_ack_ms": 10.543,
+        "timeout_events": [],
+        "total_acks": 8
+      }
+    },
+    "training-admission": {
+      "mir": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 1,
+        "build_failures": 0,
+        "completed": 1,
+        "max_ack_ms": 14.118,
+        "p95_ack_ms": 14.118,
+        "timeout_events": [],
+        "total_acks": 1
+      },
+      "native": {
+        "abort_reasons": {},
+        "aborted": 0,
+        "ack_timeouts": 0,
+        "attempts": 1,
+        "build_failures": 0,
+        "completed": 1,
+        "max_ack_ms": 11.212,
+        "p95_ack_ms": 11.212,
+        "timeout_events": [],
+        "total_acks": 1
+      }
+    }
+  },
+  "deadline_ms": 2000,
+  "engines": [
+    "mir",
+    "native"
+  ],
+  "host": "Linux-x86_64",
+  "totals": {
+    "aborted": 0,
+    "ack_timeouts": 0,
+    "attempts": 4,
+    "build_failures": 0,
+    "completed": 4,
+    "total_acks": 18
+  }
+}
