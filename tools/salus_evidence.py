@@ -26,9 +26,12 @@ def build_evidence_package(
         )
     if provenance.get("profile") != profile:
         raise ValueError("E_EVIDENCE_PROFILE: missing or conflicting release profile in provenance")
-    # The earlier salus-provenance-v1 format has no rebuild result.
-    needs_rebuild = "reproducible" in provenance or provenance.get("schema") == "salus.provenance.v1"
-    if needs_rebuild and provenance.get("reproducible") is not True:
+    schema = provenance.get("schema")
+    if schema not in ("salus-provenance-v1", "salus.provenance.v1"):
+        raise ValueError("E_EVIDENCE_PROFILE: missing or unsupported provenance schema")
+    # Legacy Python records predate rebuild results. Never accept a contradictory result.
+    needs_rebuild = schema == "salus.provenance.v1" or "reproducible" in provenance or "host_release_comparison" in provenance
+    if needs_rebuild and (provenance.get("reproducible") is not True or provenance.get("host_release_comparison") != "match"):
         raise ValueError("E_EVIDENCE_PROFILE: provenance does not confirm a release rebuild")
     if safety_class not in ("A", "B"):
         raise ValueError(f"E_EVIDENCE_CLASS: v1 evidence supports Class A/B only, got '{safety_class}'")
