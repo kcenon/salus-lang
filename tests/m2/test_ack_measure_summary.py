@@ -98,6 +98,14 @@ class AckMeasureSummaryTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 launch.assert_not_called()
 
+    def test_prebuilt_workers_must_match_selected_engines(self) -> None:
+        for option in ("--processor", "--native-processor"):
+            with self.subTest(option=option), mock.patch.object(measure_ack, "run_trial") as launch:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    measure_ack.main(["--engines", "mir", option, "unused"])
+                self.assertEqual(error.exception.code, 2)
+                launch.assert_not_called()
+
     def test_exact_deadline_is_inclusive_and_failed_launches_never_pass(self) -> None:
         row = self.completed_rows()[0]
         row["report"]["ack_timing"]["elapsed_ns"]["mir"] = [250_000_000]

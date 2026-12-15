@@ -179,34 +179,32 @@ def run_trial(
     timeout_s: float,
     salus: pathlib.Path | None,
     trace_receiver: bool = False,
+    processor: pathlib.Path | None = None,
+    native_processor: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     sys.path.insert(0, str(ROOT / "tests" / "m2"))
     from test_network import Fixture  # noqa: PLC0415
 
     fixture = Fixture()
     row: dict[str, Any] = {"repeat": repeat, "case": case, "engines": list(engines)}
-    trace_options = ["--trace-receiver"] if trace_receiver else []
+
+    def launch(engine: str) -> subprocess.CompletedProcess[str]:
+        cmd = [sys.executable, "-IB", str(HERE / "rehearse.py"), "--engine", engine, "--case", case,
+               "--fhir-base", fixture.base, "--timeout", str(timeout_s), "--ack-deadline-ms", str(deadline_ms)]
+        if trace_receiver:
+            cmd.append("--trace-receiver")
+        if salus is not None:
+            cmd += ["--salus", str(salus.absolute())]
+        if engine in ("all", "rust") and processor is not None:
+            cmd += ["--processor", str(processor.absolute())]
+        if engine in ("all", "native") and native_processor is not None:
+            cmd += ["--native-processor", str(native_processor.absolute())]
+        limit = max(60.0, timeout_s * (10 if engine == "all" else 4))
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=limit, cwd=ROOT)
+
     try:
         if engines == ALL_ENGINES:
-            cmd = [
-                sys.executable,
-                "-IB",
-                str(HERE / "rehearse.py"),
-                "--engine",
-                "all",
-                "--case",
-                case,
-                "--fhir-base",
-                fixture.base,
-                "--timeout",
-                str(timeout_s),
-                "--ack-deadline-ms",
-                str(deadline_ms),
-                *trace_options,
-            ]
-            if salus is not None:
-                cmd += ["--salus", str(salus)]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(60.0, timeout_s * 10), cwd=ROOT)
+            proc = launch("all")
             row["exit_code"] = proc.returncode
             if proc.stderr:
                 row["stderr"] = proc.stderr
@@ -220,25 +218,7 @@ def run_trial(
             phases: dict[str, Any] = {}
             exit_code = 0
             for eng in engines:
-                cmd = [
-                    sys.executable,
-                    "-IB",
-                    str(HERE / "rehearse.py"),
-                    "--engine",
-                    eng,
-                    "--case",
-                    case,
-                    "--fhir-base",
-                    fixture.base,
-                    "--timeout",
-                    str(timeout_s),
-                    "--ack-deadline-ms",
-                    str(deadline_ms),
-                    *trace_options,
-                ]
-                if salus is not None:
-                    cmd += ["--salus", str(salus)]
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(60.0, timeout_s * 4), cwd=ROOT)
+                proc = launch(eng)
                 exit_code = max(exit_code, proc.returncode if proc.returncode >= 0 else 2)
                 parsed = json.loads(proc.stdout)
                 if not isinstance(parsed, dict):
@@ -287,6 +267,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Comma-separated engine list (rust,ast,mir,native) or 'all' (default: all)",
     )
     parser.add_argument("--salus", type=pathlib.Path, help="Optional path to salus compiler binary")
+    parser.add_argument("--processor", type=pathlib.Path, help="Prebuilt Rust processor to reuse across trials")
+    parser.add_argument("--native-processor", type=pathlib.Path, help="Prebuilt native admission.sal worker")
     parser.add_argument("--raw-jsonl", type=pathlib.Path, help="Write per-trial raw JSONL rows to this path")
     parser.add_argument("--trace-receiver", action="store_true",
                         help="Include monotonic receiver phase timestamps in the raw reports")
@@ -306,6 +288,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"unknown engine: {eng}")
     if set(engines) == set(ALL_ENGINES):
         engines = ALL_ENGINES  # Use the paired Rust comparison regardless of input order.
+    if args.processor and "rust" not in engines:
+        parser.error("--processor requires the rust engine")
+    if args.native_processor and "native" not in engines:
+        parser.error("--native-processor requires the native engine")
 
     rows: list[dict[str, Any]] = []
     if args.raw_jsonl is not None:
@@ -322,6 +308,8 @@ def main(argv: list[str] | None = None) -> int:
                 timeout_s=args.timeout,
                 salus=args.salus,
                 trace_receiver=args.trace_receiver,
+                processor=args.processor,
+                native_processor=args.native_processor,
             )
             rows.append(row)
             if args.raw_jsonl is not None:
