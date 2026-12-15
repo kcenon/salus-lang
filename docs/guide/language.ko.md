@@ -242,7 +242,9 @@ fn main() {
 0
 ```
 
-길이가 실행 중에 정해지는 컬렉션은 `Vec<T>`다. `Vec::<T>::new()`로 만들고 `push`로 추가하고 `len()`으로 길이를 읽는다. 원소는 공유 순회나 첨자 `values[i]`로 읽으며, `var` 또는 `&mut` `Vec<T>`에서는 `values[i] = x`로 덮어쓸 수 있다. `remove(index)`나 `pop()`으로 원소를 꺼내고 `clear()`로 비우며 `retain`, `map`, `filter`, `fold`, `any`, `all`로 변환·집계할 수 있다(`map`/`filter`/`fold`/`any`/`all`은 현재 Copy 원소 타입을 요구한다). 첨자는 배열처럼 원소를 빌려 읽는다. 복사되는 원소(`i32` 등)는 값으로 꺼내고, 구조체·`String` 같은 이동 전용 원소는 `values[i].field`, `values[i].read()`, `io::println(values[i])`처럼 그 자리에서만 쓴다. 꺼내려면 `remove(i)`를 쓴다. 범위 밖 첨자는 `E_RUNTIME`(`Vec index out of bounds`)이다. 고정 배열(`[T; N]`)의 첨자 대입(`arr[i] = x`)은 아직 지원하지 않는다. 예제는 [안전을 위한 타입](safety.ko.md#소유하는-컬렉션-vec)에 있다.
+`var`로 선언한 배열은 `a[i] = x`나 `a[i] += 1`처럼 고칠 수 있다. Copy 배열을 미리 복사해 두면 사본의 값은 그대로다. 첨자나 오른쪽 식에서 배열을 읽거나 별개 필드를 변경할 수 있다. 대입 도중 배열을 담은 구조체를 통해 같은 배열을 다시 가변 대여하면 `E_BORROW`로 거부한다.
+
+길이가 실행 중에 정해지는 컬렉션은 `Vec<T>`다. `Vec::<T>::new()`로 만들고 `push`로 추가하고 `len()`으로 길이를 읽는다. 원소는 공유 순회나 첨자 `values[i]`로 읽으며, `var` 또는 `&mut` `Vec<T>`에서는 `values[i] = x`로 덮어쓸 수 있다. `remove(index)`나 `pop()`으로 원소를 꺼내고 `clear()`로 비우며 `retain`, `map`, `filter`, `fold`, `any`, `all`로 변환·집계할 수 있다(`map`/`filter`/`fold`/`any`/`all`은 현재 Copy 원소 타입을 요구한다). 첨자는 배열처럼 원소를 빌려 읽는다. 복사되는 원소(`i32` 등)는 값으로 꺼내고, 구조체·`String` 같은 이동 전용 원소는 `values[i].field`, `values[i].read()`, `io::println(values[i])`처럼 그 자리에서만 쓴다. 꺼내려면 `remove(i)`를 쓴다. 범위 밖 첨자는 `E_RUNTIME`(`Vec index out of bounds`)이다. 예제는 [안전을 위한 타입](safety.ko.md#소유하는-컬렉션-vec)에 있다.
 
 ## 튜플
 
@@ -696,7 +698,7 @@ Salus는 타입 시스템 전반에서 **엄격한 명목 불변성(strict nomin
 
 - 제네릭 비동기 메서드, 배열의 컴파일 시 계산
 - 비동기 `&mut self`, 부른 자리에서 바로 기다리지 않는 비동기 구조체 대여(퓨처의 보관·반환·태스크 전달), 참조를 구조체에 보관하기
-- 고정 배열(`[T; N]`)의 첨자 대입(`arr[i] = x`; `Vec<T>` 첨자 대입은 지원됨), 실수와 단위 수량의 나머지, 스트림 처리 API
+- 실수와 단위 수량의 나머지, 스트림 처리 API
 - 독립 함수의 클로저 매개변수, 제네릭 `FnMut`·`FnOnce` 제약, 비동기 `async move |…|` 클로저
 - `f64` 기반 범위 타입, LOINC·SNOMED CT·KCD 밖의 코드 체계, 일반 매크로
 - 시제품 런타임 심과 `kcenon` 어댑터를 넘어서는 제품 인증 의료 라이브러리(`med.hl7`, `med.fhir`, `med.pacs`)

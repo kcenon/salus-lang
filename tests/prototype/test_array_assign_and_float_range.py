@@ -115,6 +115,72 @@ fn main() {
             self.assert_three_engines(src, expected)
             self.assert_native_asan(Path(td), src, expected)
 
+    def test_indexed_write_rejects_overlapping_mutable_borrows(self):
+        defs = """module demo.overlap;
+struct Row { a: [i32; 2]; }
+struct Pair { left: Row; right: Row; }
+fn change(r: &mut Row) -> i32 { r.a[1] = 77; 0 }
+"""
+        cases = {
+            "rhs": "p.left.a[0] = change(&mut p.left);",
+            "index": "p.left.a[change(&mut p.left)] += 1;",
+            "local": "p.left.a[0] = { let x = &mut p.left; x.a[1] = 77; 0 };",
+            "forwarded": "let r = &mut p.left; r.a[0] = change(r);",
+            "reborrow": "let q = &mut p; let r = &mut q.left; q.left.a[0] = change(r);",
+            "shared": "let q = &mut p; let r = &q.left; q.left.a[0] = r.a[1];",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            for name, body in cases.items():
+                with self.subTest(name=name):
+                    code = defs + "fn bad(p: &mut Pair) { " + body + " }\nfn main() {}\n"
+                    src = self.write_case(Path(td), name + ".sal", code)
+                    chk = self.run_salus("check", str(src))
+                    self.assertEqual(chk.returncode, 1, chk.stderr)
+                    self.assertIn("[E_BORROW]", chk.stderr)
+
+    def test_disjoint_writes_and_copy_snapshots(self):
+        code = """module demo.snapshots;
+struct Row { a: [i32; 2]; }
+struct Pair { left: Row; right: Row; }
+fn change(r: &mut Row) -> i32 { r.a[1] = 77; r.a[1] }
+fn read(r: &Row) -> i32 { r.a[1] }
+fn update(r: &mut Row) { r.a[0] += read(r); }
+fn main() {
+    var p = Pair { left: Row { a: [1, 2] }, right: Row { a: [3, 4] } };
+    let q = &mut p;
+    let r = &mut q.right;
+    q.left.a[0] = change(r);
+    let first = &q.left;
+    let second = &q.left;
+    io::println(first.a[0] + second.a[1]);
+    update(&mut p.left);
+    io::println(f"{p.left.a[0]},{p.right.a[1]}");
+    var a: [i32; 3] = [0; 3];
+    a[0] = 1;
+    a[1] = 2;
+    a[2] = 3;
+    for n in a {
+        a[1] += 10;
+        io::println(n);
+    }
+    let old = a;
+    a[1] = 99;
+    io::println(f"{a[1]},{old[1]}");
+    var words = ["a"; 3];
+    words[0] = "b";
+    words[1] = words[0];
+    words[2] = "c";
+    let before = words;
+    words[0] = "d";
+    io::println(f"{before[0]}{words[0]}{words[1]}{words[2]}");
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            src = self.write_case(Path(td), "snapshots.sal", code)
+            expected = "79\n79,77\n1\n2\n3\n99,32\nbdbc\n"
+            self.assert_three_engines(src, expected)
+            self.assert_native_asan(Path(td), src, expected)
+
     def test_text_string_vec_array_interplay_and_asan(self):
         code = """module demo.array_text_vec;
 
@@ -351,6 +417,13 @@ fn main() {
     io::println(check_frac("0.999"));
     io::println(check_frac("1.0"));
     io::println(check_frac("-0.01"));
+    io::println(check_frac("-1e-50"));
+    io::println(check_frac("1e-500"));
+    io::println(check_frac("0.000e-500"));
+    io::println(check_frac("-0e+500"));
+    io::println(check_frac("7e-46"));
+    io::println(check_frac("8e-46"));
+    io::println(check_frac("-8e-46"));
 }
 """
         expected = (
@@ -383,6 +456,7 @@ fn main() {
             "ok:0.999\n"
             "oob\n"
             "oob\n"
+            "invalid\ninvalid\nok:0\nok:0\ninvalid\nok:1e-45\noob\n"
         )
         with tempfile.TemporaryDirectory() as td:
             src = self.write_case(Path(td), "float_range.sal", code)

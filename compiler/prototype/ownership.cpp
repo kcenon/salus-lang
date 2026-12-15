@@ -144,6 +144,21 @@ private:
             Path path;
             bool exclusive;
             int ref_var = -1;
+            // 원래 소유자는 반환 수명 검사에, 중간 대여 경로는 지역 접근 충돌 검사에 쓴다.
+            struct Parent {
+                int var;
+                Path path;
+                bool exclusive;
+            };
+            std::vector<Parent> parents{};
+
+            bool conflicts(const Place& place, bool writing) const {
+                if ((writing || exclusive) && var == place.var && overlaps(path, place.path)) return true;
+                for (const auto& parent : parents)
+                    if ((writing || parent.exclusive) && parent.var == place.var &&
+                        overlaps(parent.path, place.path)) return true;
+                return false;
+            }
         };
         std::vector<int> text_loan_owners;
         std::vector<LocalBorrow> local_borrows;
@@ -361,7 +376,14 @@ private:
         for (const auto& scope : scopes_) {
             for (const auto& b : scope.local_borrows) {
                 if (b.ref_var == place.var) {
-                    out.push_back({b.var, b.path, b.exclusive || exclusive, -1});
+                    auto loan = b;
+                    loan.ref_var = -1;
+                    loan.exclusive = b.exclusive || exclusive;
+                    for (auto& parent : loan.parents)
+                        parent.path.insert(parent.path.end(), place.path.begin(), place.path.end());
+                    // &mut을 통해 잡은 공유 대여끼리는 같은 필드도 함께 읽을 수 있다.
+                    if (b.exclusive) loan.parents.push_back({place.var, place.path, exclusive});
+                    out.push_back(std::move(loan));
                     found = true;
                 }
             }
@@ -694,13 +716,16 @@ private:
                     if (const auto place = place_of(owner); place && place->var >= 0) {
                         for (const Scope& scope : scopes_) {
                             for (const auto& b : scope.local_borrows) {
-                                if (b.var == place->var && overlaps(b.path, place->path) &&
-                                    (b.exclusive || e.text == "&mut")) {
+                                if (b.conflicts(*place, e.text == "&mut")) {
                                     throw Diagnostic{e.pos, "E_BORROW",
                                                      "cannot borrow '" + describe(place->root, place->path) +
                                                          "' while it is already borrowed"};
                                 }
                             }
+                        }
+                        if (e.text == "&mut") {
+                            require_writable(*place, e.pos, true);
+                            observe_parameter(*place, CaptureAccess::Mutate);
                         }
                         std::vector<Scope::LocalBorrow> out;
                         resolve_place_borrows(*place, e.text == "&mut", out);
@@ -774,6 +799,10 @@ private:
                     projection = &projection->args.front();
                 // 직접 기다리는 비동기 호출(공유 수신자나 공유 구조체 인자)에서는 뒤 인자도
                 // 같은 태스크에서 잠시 멈출 수 있다. 그동안 이 장소의 이동과 변경은 계속 막는다.
+                if (place && facts_(argument).forwards_mutable_borrow) {
+                    require_writable(*place, argument.pos, true);
+                    observe_parameter(*place, CaptureAccess::Mutate);
+                }
                 if (place)
                     structure_call_loans_.push_back({std::move(*place), checked.awaited_async_call});
             }
@@ -1081,7 +1110,7 @@ private:
         }
         for (const Scope& scope : scopes_) {
             for (const auto& b : scope.local_borrows) {
-                if (b.var == place.var && overlaps(b.path, place.path)) {
+                if (b.conflicts(place, true)) {
                     throw Diagnostic{pos, "E_BORROW",
                                      "cannot move or change '" + describe(place.root, place.path) +
                                          "' while it is borrowed"};
@@ -1176,7 +1205,7 @@ private:
                                     "' while it is borrowed as a mutable method receiver"};
         for (const auto& scope : scopes_) {
             for (const auto& b : scope.local_borrows) {
-                if (b.exclusive && b.var == place.var && overlaps(b.path, place.path))
+                if (b.conflicts(place, false))
                     throw Diagnostic{pos, "E_BORROW", "cannot access '" + describe(place.root, place.path) +
                                         "' while it is mutably borrowed"};
             }

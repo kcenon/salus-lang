@@ -32,6 +32,7 @@ ENGINE_WORKLOADS: tuple[tuple[str, str, str], ...] = (
     ("int_arith", "int_arith.sal", "799980"),
     ("call_loop", "call_loop.sal", "20"),
     ("range_deserialize", "range_deserialize.sal", "ok=10000,err=10000"),
+    ("array_write", "array_write.sal", "total=8192,initial=0"),
 )
 
 PARALLEL_WORKLOAD = ("parallel_cpu_jobs", "parallel_cpu_jobs.sal")

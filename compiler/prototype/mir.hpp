@@ -94,7 +94,7 @@ enum class Op {
 // 필드 표현식이 실행된 뒤 선언 순서대로 필드를 받는다.
 // Field와 IndexArray는 소유된 자식을 빌리고, TakeField와 TakeElement는 그것을 밖으로 이동한다.
 // ArraySet은 소유 배열의 원소를 제자리 교체하고 이전 소유 원소를 정리하며,
-// 복사 배열은 논리 길이로 복제해 새 배열을 dst에 기록한다.
+// 복사 배열은 dst에 갱신한 값을 쓴다. 같은 슬롯의 단독 소유 물리 배열만 재사용할 수 있다.
 // StoreField는 새 값을 설치한 뒤 이전 소유 필드를 정리한다.
 // VecElement는 순회에서 검사한 인덱스의 원소를 빌리고, VecRemove는 범위를 검사하고 원소를 꺼낸다.
 // VecIndex는 소스의 `v[i]`다. 범위를 검사한 뒤 VecElement처럼 원소를 빌린다.

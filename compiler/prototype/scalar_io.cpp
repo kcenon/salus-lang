@@ -3,14 +3,18 @@
 
 #include <algorithm>
 #include <bit>
-#include <clocale>
+#include <cfenv>
 #include <cmath>
 #include <cstdlib>
 #include <iomanip>
 #include <istream>
 #include <limits>
 #include <locale>
+#include <locale.h>
 #include <sstream>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 
 namespace salus {
 
@@ -264,9 +268,30 @@ std::int32_t text_index_of(std::string_view value, std::string_view needle) {
     return pos == std::string_view::npos ? -1 : static_cast<std::int32_t>(pos);
 }
 
+namespace {
+
+// 외부 입력은 호스트의 소수점 표기나 FFI가 남긴 반올림 방향에 의존하지 않는다.
+struct DecimalLocale {
+#ifdef _WIN32
+    _locale_t handle = _create_locale(LC_NUMERIC, "C");
+    ~DecimalLocale() { if (handle) _free_locale(handle); }
+    float parse(const char* text, char** end) const { return _strtof_l(text, end, handle); }
+#else
+    locale_t handle = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+    ~DecimalLocale() { if (handle) freelocale(handle); }
+    float parse(const char* text, char** end) const { return strtof_l(text, end, handle); }
+#endif
+};
+
+} // namespace
+
 std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::int32_t scalar_kind) {
     if (value.empty()) return std::nullopt;
     if (scalar_kind == 5) {
+#if defined(__clang__)
+        // FFI가 비정규 수를 0으로 처리하도록 설정해도 비트 검사가 실수 비교로 바뀌지 않게 한다.
+#pragma STDC FENV_ACCESS ON
+#endif
         std::size_t pos = 0;
         if (value[pos] == '-') ++pos;
         if (pos >= value.size() || value[pos] < '0' || value[pos] > '9') return std::nullopt;
@@ -276,6 +301,7 @@ std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::in
             if (pos >= value.size() || value[pos] < '0' || value[pos] > '9') return std::nullopt;
             while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') ++pos;
         }
+        const auto significand = value.substr(0, pos);
         if (pos < value.size() && (value[pos] == 'e' || value[pos] == 'E')) {
             ++pos;
             if (pos < value.size() && (value[pos] == '+' || value[pos] == '-')) ++pos;
@@ -283,18 +309,20 @@ std::optional<std::int64_t> parse_decimal_scalar(std::string_view value, std::in
             while (pos < value.size() && value[pos] >= '0' && value[pos] <= '9') ++pos;
         }
         if (pos != value.size()) return std::nullopt;
-        std::string digits(value);
-        const std::lconv* conv = std::localeconv();
-        if (conv != nullptr && conv->decimal_point != nullptr && conv->decimal_point[0] != '\0' &&
-            conv->decimal_point[0] != '.') {
-            for (char& c : digits) {
-                if (c == '.') c = conv->decimal_point[0];
-            }
-        }
+        static const DecimalLocale decimal;
+        if (!decimal.handle) return std::nullopt;
+        const std::string digits(value);
         char* end = nullptr;
-        const float parsed = std::strtof(digits.c_str(), &end);
+        const int mode = std::fegetround();
+        if (mode < 0 || (mode != FE_TONEAREST && std::fesetround(FE_TONEAREST))) return std::nullopt;
+        const float parsed = decimal.parse(digits.c_str(), &end);
+        if (mode != FE_TONEAREST && std::fesetround(mode)) return std::nullopt;
         if (end != digits.c_str() + digits.size() || !std::isfinite(parsed)) return std::nullopt;
-        return static_cast<std::int64_t>(std::bit_cast<std::uint32_t>(parsed));
+        // ERANGE는 유효한 비정규 수에도 설정된다. 가수가 0이 아닌데 0으로 사라진 경우만 거부한다.
+        const auto bits = std::bit_cast<std::uint32_t>(parsed);
+        if ((bits & 0x7fffffffu) == 0 && significand.find_first_of("123456789") != std::string_view::npos)
+            return std::nullopt;
+        return static_cast<std::int64_t>(bits);
     }
     bool allow_negative = false;
     std::int64_t min_val = 0;

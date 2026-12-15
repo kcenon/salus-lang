@@ -50,7 +50,7 @@ using Point = std::array<double, 3>;
 struct Affine {};
 
 struct ArrayValue;
-using ArrayHandle = std::shared_ptr<const ArrayValue>;
+using ArrayHandle = std::shared_ptr<ArrayValue>;
 
 // 변경 가능한 소유 집합체로, 구조체이거나 구조체에 도달하는 배열이다. 소유
 // 슬롯은 유일한 소유 핸들을 가진다. 빌린 투영(필드, 인덱스로 접근한
@@ -61,7 +61,7 @@ using ObjectHandle = std::shared_ptr<Object>;
 using Value = std::variant<std::monostate, std::int32_t, double, float, bool, std::string, Protected,
                            ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t, std::uint32_t, std::uint64_t, std::int64_t>;
 
-// 불변 복사 배열이다. 반복 배열은 논리적 길이와 관계없이 물리적 요소를
+// 공유 중에는 불변인 복사 배열이다. 반복 배열은 첫 쓰기 전까지 물리적 요소를
 // 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
 struct ArrayValue {
     std::vector<Value> elements;
@@ -1444,15 +1444,16 @@ private:
             return;
         }
         const auto& src = as<ArrayHandle>(receiver);
-        auto cloned = std::make_shared<ArrayValue>();
-        cloned->elements.reserve(static_cast<std::size_t>(shape.length));
-        const std::size_t src_size = src->elements.size();
-        for (std::int32_t i = 0; i < shape.length; ++i) {
-            const std::size_t phys = src_size == 1 ? 0 : static_cast<std::size_t>(i);
-            cloned->elements.push_back(src->elements.at(phys));
-        }
+        const auto length = static_cast<std::size_t>(shape.length);
         Value value = transfer(frame, inst.args.at(2));
         hit("mir.bind", inst.pos);
+        if (inst.dst == inst.args[0] && src.use_count() == 1 && src->elements.size() == length) {
+            src->elements.at(static_cast<std::size_t>(index)) = std::move(value);
+            return;
+        }
+        auto cloned = std::make_shared<ArrayValue>();
+        if (src->elements.size() == 1) cloned->elements.assign(length, src->elements.front());
+        else cloned->elements = src->elements;
         cloned->elements.at(static_cast<std::size_t>(index)) = std::move(value);
         store(frame, inst.dst, ArrayHandle(std::move(cloned)));
     }

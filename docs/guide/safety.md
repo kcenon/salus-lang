@@ -199,6 +199,7 @@ rejected
 ```
 
 - `HeartRate::new(value)` returns `Result<HeartRate>`, yielding `Err` if `value` is out of range.
+- `SpO2::from_str("98.5")` parses a decimal in the declared unit. For `f32`, malformed input, overflow and a nonzero value rounding to zero (such as `-1e-50`) yield `ParseError::InvalidScalar`. Signed zeros and representable subnormals are valid scalars. The range check uses the rounded value and reports `ParseError::OutOfRange` if it falls outside the interval.
 - `HeartRate::of(value)` is used in constant positions and fails to compile if out of range (`E_TYPE`, ``constant is outside `HeartRate` range 0..=350``).
 - `0..=350` includes 350, whereas `0..350` excludes it.
 - Supported underlying types are integers (`u8`, `u16`, `u32`, `i32`, `i64`), `f32`, and `f32[unit]`. When a unit is present, pass a value carrying that unit such as `SpO2::new(99.0[%])`. NaN is rejected.

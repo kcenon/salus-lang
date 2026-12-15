@@ -1,0 +1,16 @@
+module bench.array_write;
+
+fn main() {
+    var counters: [i32; 4096] = [0; 4096];
+    let initial = counters;
+    var i: i32 = 0;
+    while i < 8192 {
+        counters[i % 4096] += 1;
+        i += 1;
+    }
+    var total: i32 = 0;
+    for n in counters {
+        total += n;
+    }
+    io::println(f"total={total},initial={initial[0]}");
+}

@@ -213,6 +213,7 @@ struct ExprInfo {
     bool i32_context = false;
     bool had_literal_context = false;
     bool parameter_default = false;
+    bool forwards_mutable_borrow = false; // 이름으로 전달하는 &mut 인자다. 공유 매개변수로 전달할 때는 거짓이다.
     float number32 = 0.0f;           // 원문에서 binary32로 직접 읽은 값이다.
     double number = 1.0;              // 리터럴 값, 또는 숫자 캐스트 / FromAbsolute의 척도 계수다.
     double offset = 0.0;              // 숫자 캐스트 / FromAbsolute의 덧셈 오프셋이다(아핀 단위).

@@ -194,7 +194,7 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                      info.method == Method::OptionMap || info.method == Method::OptionUnwrapOr ||
                      info.method == Method::OptionAndThen || info.method == Method::ResultMap ||
                      info.method == Method::ResultUnwrapOr || info.method == Method::ResultAndThen ||
-                     info.method == Method::ResultMapErr};
+                     info.method == Method::ResultMapErr, info.forwards_mutable_borrow};
 }
 
 std::string Checker::direct_import_hint(const std::string& qualifier, Position pos) const {
@@ -2354,6 +2354,7 @@ Type Checker::check_exclusive_structure_argument(const Expr& e, const Scope& sco
         Type type = check_name(e, scope, true);
         if (!type.exclusive_structure)
             fail(e.pos, "E_BORROW", "a mutable &mut argument needs `&mut owner` or an `&mut` parameter");
+        analysis_.exprs.at(&e).forwards_mutable_borrow = true;
         return type;
     }
     if (!is_mut_borrow(e))

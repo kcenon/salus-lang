@@ -15,6 +15,7 @@
 #include "float_bounds.hpp"
 #include "i32.hpp"
 #include "modules.hpp"
+#include "native_cell.hpp"
 #include "pattern_coverage.hpp"
 #include "project.hpp"
 #include "reload_interface.hpp"
@@ -32,6 +33,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cfenv>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -2430,6 +2432,51 @@ void test_mir_projections() {
     }
 }
 
+void test_array_write() {
+    using namespace salus::native;
+    Table table("array_write", "compiler/prototype/native_arrays.cpp");
+    auto* a = salus_array_new(1, static_cast<int>(ArrayElement::SharedText));
+    auto* cell = static_cast<Cell*>(salus_array_at(a, 0));
+    cell->text = make_text("x");
+    const auto before = capture_bytes(a);
+    auto* updated = salus_array_for_write(a, 1, 1);
+    table.check("unique", "같은 슬롯의 단독 소유 배열을 재사용한다", "true", yes(updated == a));
+    salus_array_release(a);
+    cell = static_cast<Cell*>(salus_array_at(updated, 0));
+    salus_text_release(cell->text);
+    cell->text = make_text("abcd");
+    table.check("capture", "텍스트 교체 후 캡처 크기를 다시 계산한다", "true",
+                yes(capture_bytes(updated) == before + 3));
+    auto* other = salus_array_for_write(updated, 1, 0);
+    table.check("other-slot", "목적지가 다르면 원본을 보존한다", "true", yes(other != updated));
+    salus_array_release(other);
+    salus_array_retain(updated);
+    auto* detached = salus_array_for_write(updated, 1, 1);
+    table.check("shared", "공유 중인 배열은 복제한다", "true", yes(detached != updated));
+    salus_array_release(detached);
+    salus_array_release(updated);
+    auto* expanded = salus_array_for_write(updated, 3, 1);
+    table.check("repeat", "반복 배열은 원소별 저장소로 펼친다", "true",
+                yes(salus_array_at(expanded, 0) != salus_array_at(expanded, 2)));
+    salus_array_release(expanded);
+    salus_array_release(updated);
+}
+
+void test_decimal_f32() {
+    Table table("decimal_f32", "compiler/prototype/scalar_io.cpp");
+    const int saved = std::fegetround();
+    const bool changed = saved >= 0 && std::fesetround(FE_DOWNWARD) == 0;
+    const auto overflow = salus::parse_decimal_scalar("1e50", 5);
+    const auto midpoint = salus::parse_decimal_scalar("0.9999999701976776123046875", 5);
+    const auto tiny = salus::parse_decimal_scalar("8e-46", 5);
+    const bool preserved = changed && std::fegetround() == FE_DOWNWARD;
+    if (changed) std::fesetround(saved);
+    table.check("overflow", "아래로 반올림해도 오버플로를 거부한다", "true", yes(!overflow));
+    table.check("midpoint", "정확히 중간인 수를 짝수 가수로 반올림한다", "true", yes(midpoint == 0x3f800000));
+    table.check("subnormal", "최소 비정규 수를 보존한다", "true", yes(tiny == 1));
+    table.check("restore", "호출자의 반올림 방향을 복원한다", "true", yes(preserved));
+}
+
 void test_derive_clone() {
     Table table("derive_clone", "P1a derive(Clone) 최소 확장과 격리");
     const std::string valid_source =
@@ -2503,6 +2550,8 @@ int main() {
     test_mir_guards();
     test_mir_input();
     test_mir_projections();
+    test_array_write();
+    test_decimal_f32();
     test_derive_clone();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
