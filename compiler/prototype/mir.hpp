@@ -84,6 +84,7 @@ enum class Op {
     TextTrim, TextContains, TextStartsWith, TextEndsWith, TextReplace,
     TextByteAt, TextSlice, TextIndexOf,
     TextParseIntOk, TextParseIntValue, CodeValid,
+    IntUnitConvertOk, IntUnitConvertValue,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
     VecLen, VecPush, VecSet, VecElement, VecIndex, VecRemove, VecRetainKeep, VecRetainReject, VecRetainFinish
 };
@@ -132,8 +133,10 @@ struct Instruction {
     Index dst = none;
     std::vector<Index> args;
     std::string text;      // 문자열 바이트, 연산자, 출력 단위 접미사 또는 Guard 종류이다.
-    std::int64_t integer = 0; // 정수/불리언 상수, ScaleI32 척도, 또는 열거형의 활성 레이아웃이다.
+    std::int64_t integer = 0; // 정수/불리언 상수, ScaleI32 척도, IntUnitConvert 오버플로 상태, 또는 열거형의 활성 레이아웃이다.
     std::uint64_t i64_scale = 1; // ScaleI64는 부호 있는 최솟값의 절댓값보다 큰 인수도 저장한다.
+    std::uint64_t unit_ratio_num = 1; // IntUnitConvertOk/IntUnitConvertValue 분자다.
+    std::uint64_t unit_ratio_den = 1; // IntUnitConvertOk/IntUnitConvertValue 분모다.
     float number32 = 0.0f; // Float 명령의 binary32 리터럴이다.
     double number = 0;     // f64 리터럴 또는 Scale 변환 계수이다.
     // Scale 전용: 아핀(온도 지점) 변환의 덧셈 오프셋이다.

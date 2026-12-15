@@ -43,7 +43,7 @@ public:
         switch (type.kind) {
         case Kind::Void:
         case Kind::Never: return Type::Unit;
-        case Kind::Int32: case Kind::JobPriority: case Kind::Cell: return Type::I32;
+        case Kind::Int32: case Kind::JobPriority: case Kind::RoundingMode: case Kind::Cell: return Type::I32;
         case Kind::CellRef: return Type::CellRef;
         case Kind::UInt8: return Type::U8;
         case Kind::UInt16: return Type::U16;
@@ -1718,6 +1718,43 @@ private:
         return result;
     }
 
+    Index integer_unit_convert(const Expr& e, Scope& scope, Type type, const detail::ExprInfo& meta) {
+        const Index value = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const bool round = meta.method == detail::Method::RoundConvert;
+        std::vector<Index> operands{value};
+        if (round) {
+            const Index mode = expression(e.args[1], scope);
+            if (!live_) return none;
+            operands.push_back(mode);
+        }
+        const Type target = fn_.slots.at(value);
+        const Index result = slot(type);
+        const Index ok = slot(Type::Bool);
+        auto& ok_inst = fn_.code[append(Op::IntUnitConvertOk, e.pos, ok, operands)];
+        ok_inst.unit_ratio_num = meta.unit_ratio_num;
+        ok_inst.unit_ratio_den = meta.unit_ratio_den;
+        ok_inst.integer = meta.unit_ratio_overflow;
+
+        const Index branch = append(Op::Branch, e.pos, none, {ok});
+        fn_.code[branch].target = fn_.code.size();
+        const Index mark = active_.size();
+        const Index converted = slot(target);
+        auto& val_inst = fn_.code[append(Op::IntUnitConvertValue, e.pos, converted, std::move(operands))];
+        val_inst.unit_ratio_num = meta.unit_ratio_num;
+        val_inst.unit_ratio_den = meta.unit_ratio_den;
+        val_inst.integer = meta.unit_ratio_overflow;
+        copy(result, make_variant(type, 0, {converted}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end_ok = append(Op::Jump, e.pos);
+
+        fn_.code[branch].otherwise = fn_.code.size();
+        copy(result, make_variant(type, 1, {}, e.pos), e.pos);
+        close(mark, e.pos);
+        fn_.code[end_ok].target = fn_.code.size();
+        return result;
+    }
+
     Index bounded_range_from_str(const Expr& e, Scope& scope, Type type, const detail::BoundedRange& range) {
         const Index text = expression(e.args.front(), scope);
         if (!live_) return none;
@@ -2290,6 +2327,8 @@ private:
         if (meta.method == detail::Method::VecFold) return vector_fold(e, scope, meta);
         if (meta.method == detail::Method::VecAny) return vector_quantifier(e, scope, meta, true);
         if (meta.method == detail::Method::VecAll) return vector_quantifier(e, scope, meta, false);
+        if (meta.method == detail::Method::CheckedConvert || meta.method == detail::Method::RoundConvert)
+            return integer_unit_convert(e, scope, type, meta);
 
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.
@@ -2469,7 +2508,9 @@ private:
             case detail::Method::VecClear:
             case detail::Method::VecFold:
             case detail::Method::VecAny:
-            case detail::Method::VecAll: return none; // Handled before operand lowering.
+            case detail::Method::VecAll:
+            case detail::Method::CheckedConvert:
+            case detail::Method::RoundConvert: return none; // Handled before operand lowering.
             case detail::Method::PhiReveal: {
                 append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)});
                 if (fn_.slots.at(args.front()) == Type::Phi) {

@@ -4,6 +4,7 @@
 #include "duration.hpp"
 #include "float_bounds.hpp"
 #include "i32.hpp"
+#include "integer_unit_convert.hpp"
 #include "live_io.hpp"
 #include "native_text.hpp"
 #include "scalar_io.hpp"
@@ -154,6 +155,7 @@ std::string console_value(const Value& value, const Type& type) {
         return display(value, type);
     case Kind::Void: return {};
     case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
+    case Kind::RoundingMode: return "RoundingMode::" + std::string(rounding_mode_names.at(value.integer));
     case Kind::Text: case Kind::Phi: case Kind::PatientId:
     case Kind::LoincCode: case Kind::SnomedCode: case Kind::Kcd8Code: case Kind::Kcd9Code:
         return "<masked>";
@@ -662,7 +664,8 @@ private:
                 if (!matches(p.fields[i].pattern, slots.at(1 + info.fields[i]))) return false;
             return true;
         }
-        case Pattern::Kind::Boolean: case Pattern::Kind::Integer: case Pattern::Kind::JobPriority: {
+        case Pattern::Kind::Boolean: case Pattern::Kind::Integer:
+        case Pattern::Kind::JobPriority: case Pattern::Kind::RoundingMode: {
             const auto tag = p.kind == Pattern::Kind::Boolean ? subject.boolean : subject.integer;
             return p.lo <= tag && tag <= p.hi;
         }
@@ -2065,6 +2068,34 @@ private:
         case Method::VecAny: case Method::VecAll:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
+        case Method::CheckedConvert:
+        case Method::RoundConvert: {
+            const bool round = meta.method == Method::RoundConvert;
+            const std::int32_t mode = round ? args.front().integer : 0;
+            bool ok = false;
+            Value out;
+            if (info(e.args[0]).type.kind == Kind::Int64) {
+                ok = round
+                    ? eval_int_round_convert(receiver.i64, meta.unit_ratio_num, meta.unit_ratio_den,
+                                             meta.unit_ratio_overflow, mode, out.i64)
+                    : eval_int_checked_convert(receiver.i64, meta.unit_ratio_num, meta.unit_ratio_den,
+                                               meta.unit_ratio_overflow, out.i64);
+            } else {
+                ok = round
+                    ? eval_int_round_convert(receiver.integer, meta.unit_ratio_num, meta.unit_ratio_den,
+                                             meta.unit_ratio_overflow, mode, out.integer)
+                    : eval_int_checked_convert(receiver.integer, meta.unit_ratio_num, meta.unit_ratio_den,
+                                               meta.unit_ratio_overflow, out.integer);
+            }
+            if (!ok) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            Value some_tag;
+            some_tag.integer = 0;
+            co_return own(meta.type.structure, {some_tag, std::move(out)});
+        }
         }
         co_return receiver;
     }
@@ -2179,7 +2210,8 @@ private:
     }
 
     static bool compare_scalar(std::string_view op, Kind kind, const Value& left, const Value& right) {
-        if (kind == Kind::Int32 || kind == Kind::JobPriority) return compare_numbers(op, left.integer, right.integer);
+        if (kind == Kind::Int32 || kind == Kind::JobPriority || kind == Kind::RoundingMode)
+            return compare_numbers(op, left.integer, right.integer);
         if (kind == Kind::Int64) return compare_numbers(op, left.i64, right.i64);
         if (is_unsigned_integer(kind)) return compare_numbers(op, unsigned_value(left, kind), unsigned_value(right, kind));
         if (kind == Kind::Number) return compare_numbers(op, left.number, right.number);

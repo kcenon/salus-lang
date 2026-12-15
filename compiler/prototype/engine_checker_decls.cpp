@@ -2833,6 +2833,9 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
     const std::string& name = e.text;
     if (is_arc(receiver) && name == "clone" && !e.method_type_argument) return std::nullopt;
     if (receiver_method(arc_receiver_type(receiver), name)) return std::nullopt;
+    if (e.method_type_argument && (receiver.kind == Kind::Int32 || receiver.kind == Kind::Int64) &&
+        receiver.quantity && (name == "checked_convert" || name == "round_convert"))
+        return std::nullopt;
     if (e.method_type_argument)
         return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`"};
     if ((receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite")) ||
@@ -3642,7 +3645,8 @@ void Checker::require_displayable(const Type& t, Position pos, const std::string
         fail(pos, "E_TYPE",
              what + " cannot display opaque " + type_text(t) + "; display its value with `.load()`");
     }
-    if (t.kind == Kind::Channel || t.kind == Kind::TaskScope || t.kind == Kind::JobPriority) {
+    if (t.kind == Kind::Channel || t.kind == Kind::TaskScope || t.kind == Kind::JobPriority ||
+        t.kind == Kind::RoundingMode) {
         fail(pos, "E_TYPE", what + " cannot display opaque " + type_text(t));
     }
     if (t.kind == Kind::Array) {
