@@ -119,6 +119,7 @@ jobs:
             tests/prototype/test_opus55_stdlib_pure.py \
             tests/prototype/test_opus55_runtime_systems.py \
             tests/prototype/test_array_assign_and_float_range.py \
+            tests/prototype/test_integer_unit_convert.py \
             tests/prototype/test_kcenon_live_link.py; do
             echo "=== Running $suite ==="
             python3 -IB "$suite" -v
