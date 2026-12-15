@@ -9,6 +9,10 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import hashlib
+import io
+import json
 import os
 import re
 import subprocess
@@ -16,8 +20,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import bench  # noqa: E402
+
 SALUS = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "compiler/prototype/build/salus"
 RUNTIME_ARCHIVE = SALUS.parent / "libsalus_rt.a"
 CLANGXX = os.environ.get("SALUS_CLANGXX") or "clang++"
@@ -67,6 +75,74 @@ def build_with_opt(ir_text: str, td: Path, name: str, opt_flag: str) -> Path:
     if proc.returncode != 0:
         raise AssertionError(f"clang++ {opt_flag} failed:\n{proc.stderr}")
     return exe_path
+
+
+class BenchmarkEvidenceTests(unittest.TestCase):
+    def test_live_report_validates_all_workloads_and_records_the_measured_build(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            path = Path(tmp) / "benchmark.json"
+            self.assertEqual(bench.main(["--compiler", str(SALUS), "--runs", "1", "--json", str(path)]), 0)
+            report = json.loads(path.read_bytes())
+        for name, source in (("compiler", SALUS), ("runtime", RUNTIME_ARCHIVE)):
+            self.assertEqual(report["meta"][name + "_sha256"], hashlib.sha256(source.read_bytes()).hexdigest())
+        self.assertEqual(set(report["engines"]), {name for name, _, _ in bench.ENGINE_WORKLOADS})
+        for workload in report["engines"].values():
+            for engine in ("ast", "mir", "native"):
+                self.assertEqual(len(workload[engine]["samples_ms"]), 1)
+        for workers, run in report["parallel"]["by_workers"].items():
+            self.assertEqual(len(run["samples_ms"]), 1)
+            self.assertEqual(run["sample_stats"], [run["stats"]])
+            self.assertEqual((run["stats"]["workers"], run["stats"]["dispatched"]), (int(workers), 4))
+        baseline = {"engines": {"array_write": {"source_sha256": "different"}}}
+        with redirect_stdout(io.StringIO()) as out:
+            bench.print_report(report, baseline)
+        self.assertIn("omitted (different workload source)", out.getvalue())
+
+    def test_percentile_uses_nearest_rank_and_exposes_measurement_order(self):
+        samples = list(range(12, 0, -1))
+        summary = bench.summarize(samples)
+        self.assertEqual(summary["p95_ms"], 12)
+        self.assertEqual(summary["median_ms"], 6.5)
+        self.assertEqual(summary["samples_ms"], samples)
+
+    def test_compiler_benchmark_needs_rejection_and_real_ir(self):
+        for code, error, message in ((0, "", "invalid input"), (1, "[E_TYPE]", "incomplete LLVM")):
+            result = subprocess.CompletedProcess([], code, "", error)
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(bench.subprocess, "run", return_value=result), \
+                    patch.object(bench, "timed_run", return_value=(1, "", "")):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    bench.bench_compiler(SALUS, 1, Path(tmp))
+
+    def test_missing_git_is_not_a_benchmark_failure(self):
+        with patch.object(bench.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(bench.git_head(), "unknown")
+
+    def test_parallel_warmup_is_checked_against_a_fixed_answer(self):
+        self.assertEqual(bench.PARALLEL_EXPECTED, "3999470")
+        build = subprocess.CompletedProcess([], 0, "", "")
+        wrong = subprocess.CompletedProcess([], 0, "0\n", "")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bench.subprocess, "run", side_effect=[build, wrong]):
+            with self.assertRaisesRegex(RuntimeError, "output mismatch"):
+                bench.bench_parallel(SALUS, 1, Path(tmp))
+
+    def test_parallel_samples_require_one_matching_pool_summary(self):
+        valid = "job-pool workers=2 dispatched=4 peak-active=2 peak-pending=4 peak-capture-bytes=224"
+        self.assertEqual(bench.job_stats("job-sample task=1\n" + valid + "\n", 2)["peak_active"], 2)
+        for bad in ("", valid + "\n" + valid, valid + "x", valid.replace("workers=2", "workers=1"),
+                    valid.replace("dispatched=4", "dispatched=3"), valid.replace("active=2", "active=0"),
+                    valid.replace("active=2", "active=3"), valid.replace("pending=4", "pending=0"),
+                    valid.replace("pending=4", "pending=5"), valid.replace("bytes=224", "bytes=0"),
+                    valid.replace("bytes=224", "bytes=67108865")):
+            with self.subTest(summary=bad), self.assertRaises(RuntimeError):
+                bench.job_stats(bad, 2)
+
+    def test_missing_stats_cannot_reuse_a_previous_sample(self):
+        valid = "job-pool workers=1 dispatched=4 peak-active=1 peak-pending=4 peak-capture-bytes=224"
+        responses = [(1, "", ""), (1, "3999470", valid), (2, "3999470", valid), (3, "3999470", "")]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bench, "timed_run", side_effect=responses):
+            with self.assertRaisesRegex(RuntimeError, "job-pool"):
+                bench.bench_parallel(SALUS, 2, Path(tmp))
 
 
 class ZeroCostUnitsIRTests(unittest.TestCase):
