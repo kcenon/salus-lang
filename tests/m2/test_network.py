@@ -295,6 +295,16 @@ class NetworkRehearsal(unittest.TestCase):
             self.assertEqual(set(self.http.reads), read_ids)
         self.assertEqual(self.http.rows["earlier"], existing)
 
+    def test_receiver_trace_keeps_frame_order_across_processes(self):
+        report = self.cli("--case", "retry-and-rejection", "--fhir-base", self.http.base,
+                          "--trace-receiver", "--restart-after", "4", "--ack-deadline-ms", "5000")
+        self.assertEqual(report["status"], "equivalent")
+        frames = report["receiver_phases_ns"]["rust"]
+        self.assertEqual(len(frames), 8)
+        self.assertEqual([i for i, frame in enumerate(frames, 1) if "stage" in frame], [1, 3, 4])
+        for before, after in zip(frames, frames[1:]):
+            self.assertLessEqual(before["send"], after["ordinal"])
+
     def test_receiver_trace_preserves_completed_and_interrupted_phases(self):
         self.http.pause_put_number = 2
         try:

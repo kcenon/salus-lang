@@ -64,7 +64,8 @@ class NetworkStores(Stores):
     def phase(self, name):
         if self.trace is not None:
             # SIGKILL can end a timed-out trial before the next phase. Never write request data.
-            print(time.monotonic_ns(), name, file=self.trace, flush=True)
+            # On macOS with Python 3.9 monotonic_ns() has a different origin after a restart.
+            print(time.clock_gettime_ns(time.CLOCK_MONOTONIC), name, file=self.trace, flush=True)
 
     def lookup(self, key):
         return self.journal.lookup(key)
