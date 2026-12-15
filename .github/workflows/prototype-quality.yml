@@ -57,7 +57,7 @@ jobs:
           LLVM_PROFILE_FILE="/tmp/salus-cov/salus-%p.profraw" \
             compiler/prototype/build-cmake-coverage/salus check examples/prototype.sal
           LLVM_PROFILE_FILE="/tmp/salus-cov/recursion-%m.profraw" \
-            python3 -IB tests/g2/test_engine_parity.py compiler/prototype/build-cmake-coverage/salus -k recursion_depth
+            python3 -IB tests/g2/test_engine_parity.py compiler/prototype/build-cmake-coverage/salus EngineParity.test_recursion_depth_boundaries
           llvm-profdata merge -sparse /tmp/salus-cov/*.profraw -o /tmp/salus-cov/salus.profdata
           llvm-cov export --summary-only compiler/prototype/build-cmake-coverage/salus \
             -instr-profile=/tmp/salus-cov/salus.profdata > /tmp/salus-cov/coverage-summary.json
