@@ -8,6 +8,9 @@ on:
       - "stdlib/salus/**"
       - "runtime/**"
       - "tests/prototype/**"
+      - "tests/claims/**"
+      - "tests/verify/**"
+      - "spec/grammar.ebnf"
       - "tools/lint.py"
       - "tools/verify.py"
       - "tools/audit_action_pins.py"
@@ -51,6 +54,12 @@ jobs:
         run: |
           set -euo pipefail
           for suite in \
+            tests/claims/test_claims.py \
+            tests/prototype/test_release_security.py \
+            tests/prototype/test_supervisor_and_dev.py \
+            tests/prototype/test_multi_param_generics.py \
+            tests/prototype/test_mut_borrow_params.py \
+            tests/prototype/test_safety_class_and_phi_map.py \
             tests/prototype/test_i64_arithmetic.py \
             tests/prototype/test_u32_and_bitwise.py \
             tests/prototype/test_pkg_lock_imports.py \
