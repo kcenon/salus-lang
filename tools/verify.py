@@ -114,6 +114,32 @@ _M2 = (PROCESSOR, "tests/m2/", "review/m2-equivalence/")
 # debug.test.cjs는 review/g2-coverage/linked의 연결 프로그램을, 시험 도우미 editor.cjs는 review 아래 두 파일을 쓴다.
 _EDITOR = (PROCESSOR, "editors/vscode/", _PROTO_TESTS, _EXAMPLES, "review/g2-coverage/linked/",
            "review/ai-authoring/observed/", "review/thread-pool/tile_jobs.sal")
+# 별도 명령줄 인자 없이 실행하는 회귀 시험이다. 첫 경로가 실행 파일이며 나머지는 단계 선택에 쓰는 입력이다.
+REGRESSION_SUITES = {
+    "c99-vs-kcenon-parity": ("tests/backends/test_c99_vs_kcenon_parity.py",
+        PROCESSOR, "runtime/", "stdlib/", "tools/kcenon_deps.py", "tests/prototype/test_rt_tls_http_abi.py"),
+    "differential-parity": ("tests/fuzz/differential/test_differential_parity.py",
+        PROCESSOR, "runtime/", "stdlib/", "tests/fuzz/differential/"),
+    "array-assign-and-float-range": ("tests/prototype/test_array_assign_and_float_range.py", PROCESSOR),
+    "build-stamp-schema": ("tests/prototype/test_build_stamp_schema.py", "tools/kcenon_deps.py", "runtime/"),
+    "combinators-and-assoc-types": ("tests/prototype/test_combinators_and_assoc_types.py", PROCESSOR),
+    "generic-enums-and-impls": ("tests/prototype/test_generic_enums_and_impls.py", PROCESSOR),
+    "lang-core-completeness": ("tests/prototype/test_lang_core_completeness.py", PROCESSOR),
+    "lang-ergonomics-and-combinators": ("tests/prototype/test_lang_ergonomics_and_combinators.py", PROCESSOR),
+    "local-and-disjoint-borrows": ("tests/prototype/test_local_and_disjoint_borrows.py", PROCESSOR),
+    "multi-param-generics": ("tests/prototype/test_multi_param_generics.py", PROCESSOR),
+    "mut-borrow-params": ("tests/prototype/test_mut_borrow_params.py", PROCESSOR),
+    "nll-and-cross-feature": ("tests/prototype/test_nll_and_cross_feature.py", PROCESSOR),
+    "opus55-compiler-soundness": ("tests/prototype/test_opus55_compiler_soundness.py", PROCESSOR),
+    "opus55-runtime-systems": ("tests/prototype/test_opus55_runtime_systems.py", PROCESSOR, "stdlib/", "runtime/"),
+    "opus55-stdlib-pure": ("tests/prototype/test_opus55_stdlib_pure.py", PROCESSOR, "stdlib/", "runtime/"),
+    "ref-returns-and-concept-check": ("tests/prototype/test_ref_returns_and_concept_check.py", PROCESSOR),
+    "safety-class-and-phi-map": ("tests/prototype/test_safety_class_and_phi_map.py", PROCESSOR),
+    "stdlib-core-modules": ("tests/prototype/test_stdlib_core_modules.py", PROCESSOR, "stdlib/", "runtime/"),
+    "stdlib-medical-modules": ("tests/prototype/test_stdlib_medical_modules.py", PROCESSOR, "stdlib/", "runtime/"),
+    "three-engine-fuzz": ("tests/prototype/test_three_engine_fuzz.py", PROCESSOR),
+    "validate-ref": ("tests/prototype/test_validate_ref.py", "tools/validate_ref.py"),
+}
 STAGE_INPUTS = {
     "lint": (PROCESSOR, "tools/lint.py"),
     "cli": _CLI,
@@ -233,6 +259,7 @@ STAGE_INPUTS = {
     "stdlib-codec-datetime": (PROCESSOR, "tests/prototype/test_stdlib_codec_datetime_worker.py"),
     "stdlib-crypto-and-doc": (PROCESSOR, "tests/prototype/test_stdlib_crypto_and_doc.py", "stdlib/salus/"),
     "stdlib-path-cli": (PROCESSOR, "tests/prototype/test_stdlib_path_cli.py", "stdlib/salus/"),
+    **REGRESSION_SUITES,
     "acceptance": (PROCESSOR, "tests/acceptance/", "tools/acceptance.py", *_VERIFY_IMPORT),
     "claims-harness": (PROCESSOR, "tests/claims/", "spec/grammar.ebnf"),
     # review/g1-comparison/prepare.py는 review/prototype-pilot의 사례·벤치(처리계와 Rust 비교 크레이트를 빌드한다)와
@@ -996,6 +1023,8 @@ def full_stages(binary):
     yield "stdlib-codec-datetime", "unittest", py + ["tests/prototype/test_stdlib_codec_datetime_worker.py", str(binary)], None
     yield "stdlib-crypto-and-doc", "unittest", py + ["tests/prototype/test_stdlib_crypto_and_doc.py", str(binary)], None
     yield "stdlib-path-cli", "unittest", py + ["tests/prototype/test_stdlib_path_cli.py", str(binary)], None
+    for sid, inputs in REGRESSION_SUITES.items():
+        yield sid, "unittest", py + [inputs[0]], None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
     yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),
