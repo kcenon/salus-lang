@@ -1,0 +1,36 @@
+// engines: both
+// expect-stdout: 1
+// expect-stdout: 1
+// expect-stdout: 4
+// expect-stdout: 5
+// expect-stdout: 6
+// expect-stdout: 6
+// expect-stdout: true
+// expect-stdout: 255
+// expect-stdout: 254
+// expect-stdout: 7
+// expect-stdout: boolean
+// expect-stdout: 8
+module decl.run.coalesce_precedence_and_lazy_eval;
+
+fn observe(id: i32, present: bool) -> i32? {
+    io::println(id);
+    if present { Some(id) } else { None }
+}
+fn fallback(id: i32) -> i32 { io::println(id); id }
+fn typed(flag: bool) -> u8 {
+    if flag { Some(255) ?? 1 } else { None ?? 254 }
+}
+fn main() {
+    io::println(observe(1, true) ?? observe(2, true) ?? fallback(3));
+    io::println(observe(4, false) ?? observe(5, false) ?? fallback(6));
+    let missing: i32? = None;
+    let present: i32? = Some(5);
+    io::println(3 == missing ?? 2 + 1 && present ?? 0 > 4);
+    io::println(typed(true));
+    io::println(typed(false));
+    io::println(Option::None ?? None ?? 7);
+    match Some(true) ?? false { true => io::println("boolean"), false => assert(false) };
+    let None: i32? = Some(8);
+    io::println(None ?? fallback(9));
+}
