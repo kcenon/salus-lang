@@ -81,7 +81,7 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
             tmp_path = Path(tmp)
             empty_bin = tmp_path / "empty-bin"
             empty_bin.mkdir()
-            env = {
+            empty_env = {
                 "HOME": os.environ.get("HOME", str(tmp_path)),
                 "PATH": str(empty_bin),
                 "SALUS_CC": clang_bin,
@@ -90,14 +90,35 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
             }
             for passthrough in ("DEVELOPER_DIR", "SDKROOT", "TMPDIR"):
                 if passthrough in os.environ:
-                    env[passthrough] = os.environ[passthrough]
-            self.assertIsNone(shutil.which("python3", path=env["PATH"]))
-            self.assertIsNone(shutil.which("python", path=env["PATH"]))
+                    empty_env[passthrough] = os.environ[passthrough]
+            self.assertIsNone(shutil.which("python3", path=empty_env["PATH"]))
+            self.assertIsNone(shutil.which("python", path=empty_env["PATH"]))
 
-            ui_res = self.run_salus("test", "--engines=both", "tests/ui/declarative", env=env)
+            ui_res = self.run_salus("test", "--engines=both", "tests/ui/declarative", env=empty_env)
             self.assertEqual(ui_res.returncode, 0, ui_res.stderr)
-            run_res = self.run_salus("test", "--engines=both", "tests/run/declarative", env=env)
+            ast_res = self.run_salus("test", "--engines=ast", "tests/run/declarative", env=empty_env)
+            self.assertEqual(ast_res.returncode, 0, ast_res.stderr)
+            mir_res = self.run_salus("test", "--engines=mir", "tests/run/declarative", env=empty_env)
+            self.assertEqual(mir_res.returncode, 0, mir_res.stderr)
+
+            # Preserve host linker PATH (e.g. ld on Ubuntu 26.04+) while blocking any python* lookup.
+            poison_bin = tmp_path / "poison-bin"
+            poison_bin.mkdir()
+            for py_name in ("python", "python3", *(f"python3.{minor}" for minor in range(8, 16))):
+                shim = poison_bin / py_name
+                shim.write_text('#!/bin/sh\necho "PYTHON_MUST_NOT_RUN" >&2\nexit 99\n', encoding="utf-8")
+                shim.chmod(0o755)
+            poison_env = dict(os.environ)
+            poison_env["PATH"] = f"{poison_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+            poison_env["SALUS_CC"] = clang_bin
+            poison_env["SALUS_CLANGXX"] = cxx_bin
+            poison_env["SALUS_CACHE_DIR"] = str(tmp_path / "cache")
+            self.assertEqual(shutil.which("python3", path=poison_env["PATH"]), str(poison_bin / "python3"))
+            self.assertEqual(shutil.which("python", path=poison_env["PATH"]), str(poison_bin / "python"))
+
+            run_res = self.run_salus("test", "--engines=both", "tests/run/declarative", env=poison_env)
             self.assertEqual(run_res.returncode, 0, run_res.stderr)
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", run_res.stderr)
 
     def test_ui_negative_cases(self) -> None:
         cases = (
