@@ -531,6 +531,7 @@ class VerificationCLI(unittest.TestCase):
                      "tests/backends/test_c99_vs_kcenon_parity.py",
                      "tests/fuzz/differential/test_differential_parity.py",
                      "tests/prototype/test_array_assign_and_float_range.py",
+                     "tests/prototype/test_boundary_guardrails.py",
                      "tests/prototype/test_build_stamp_schema.py",
                      "tests/prototype/test_combinators_and_assoc_types.py",
                      "tests/prototype/test_declarative_sal_runner.py",
@@ -606,7 +607,7 @@ class VerificationCLI(unittest.TestCase):
             "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz",
             "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
             "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
-            "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-enums-and-impls",
+            "boundary-guardrails", "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-enums-and-impls",
             "integer-unit-convert",
             "lang-core-completeness", "lang-ergonomics-and-combinators", "local-and-disjoint-borrows",
             "multi-param-generics", "mut-borrow-params", "nll-and-cross-feature",
@@ -682,7 +683,7 @@ class VerificationCLI(unittest.TestCase):
                              "--allow-missing-tool", "rustc=없음", "--allow-missing-tool", "node=없음",
                              code=0, env=env, status="incomplete")
         stages = {s["id"]: s for s in report["stages"]}
-        native = set(load_verify().REGRESSION_SUITES) - {"build-stamp-schema", "validate-ref"}
+        native = set(load_verify().REGRESSION_SUITES) - {"boundary-guardrails", "build-stamp-schema", "validate-ref"}
         for sid in native | {"native-runtime", "native-lifecycle-asan", "qualification-kit", "perf-guarantees",
                              "frontend-unit", "sanitizer-build", "sanitizer-frontend", "sanitizer-engines"}:
             self.assertEqual(stages[sid]["status"], "unavailable", sid)
@@ -691,7 +692,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(stages["sanitizer-cli"]["requires"], ["sanitizer-build"])
         self.assertEqual(stages["m2-network"]["missing_tools"], ["rustc", "clang++"])
         self.assertEqual(stages["test-explorer"]["missing_tools"], ["node", "clang++"])
-        for sid in ("build-stamp-schema", "validate-ref", "verify-tests"):
+        for sid in ("boundary-guardrails", "build-stamp-schema", "validate-ref", "verify-tests"):
             self.assertEqual(stages[sid]["status"], "passed")
 
     def test_missing_tool_declarations_need_a_reason_an_absent_tool_and_full_mode(self):
@@ -767,7 +768,7 @@ class VerificationCLI(unittest.TestCase):
             "g3b-reconcile-hu", "m4-gateway-differential", "g3b-dicom-defensive-fuzz",
             "sbom-sealed-integrity", "m5-evidence", "cvd-drill", "qualification-kit", "p4-pacs", "dicom-mwl-acceptance", "dicom-stgcmt-acceptance", "fhir-ig-acceptance", "volume-3d-acceptance", "target-approval-contract", "dicom-mpps-acceptance", "fhirpath-subset-acceptance", "fhir-r5-compat-acceptance", "process-env-time-io", "filesystem-io", "ergonomics-text-dx", "map-and-json", "native-extern-c", "general-net-and-stdlib", "sqlite-and-gateway-live", "rt-pool-abi", "rt-tls-http-abi", "rt-framing-abi", "rt-db-crash-recovery", "rt-observability-abi", "rt-pacs-bridge-abi", "kcenon-live-link", "build-autolink", "i64-arithmetic", "pkg-lock-imports", "cli-lsp", "u32-and-bitwise", "stdlib-codec-datetime", "stdlib-crypto-and-doc", "stdlib-path-cli",
             "c99-vs-kcenon-parity", "differential-parity", "array-assign-and-float-range",
-            "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-enums-and-impls",
+            "boundary-guardrails", "build-stamp-schema", "combinators-and-assoc-types", "declarative-sal-runner", "generic-enums-and-impls",
             "integer-unit-convert",
             "lang-core-completeness", "lang-ergonomics-and-combinators", "local-and-disjoint-borrows",
             "multi-param-generics", "mut-borrow-params", "nll-and-cross-feature",
@@ -914,7 +915,7 @@ class StageExecution(unittest.TestCase):
             binary = Path(tmp) / "another build" / "salus"
             binary.parent.mkdir()
             binary.symlink_to(sys.executable)
-            target = (set(self.verify.REGRESSION_SUITES) - {"build-stamp-schema", "validate-ref"}) | {"qualification-kit"}
+            target = (set(self.verify.REGRESSION_SUITES) - {"boundary-guardrails", "build-stamp-schema", "validate-ref"}) | {"qualification-kit"}
             with mock.patch.dict(os.environ, SALUS_BIN="external"), mock.patch.object(
                     self.verify, "execute", return_value=(0, "Ran 1 test in 0.001s\nOK\n", "")) as execute:
                 for stage in self.verify.full_stages(binary):
