@@ -138,6 +138,7 @@ REGRESSION_SUITES = {
     "build-stamp-schema": ("tests/prototype/test_build_stamp_schema.py", "tools/kcenon_deps.py", "runtime/"),
     "combinators-and-assoc-types": ("tests/prototype/test_combinators_and_assoc_types.py", PROCESSOR),
     "generic-enums-and-impls": ("tests/prototype/test_generic_enums_and_impls.py", PROCESSOR),
+    "integer-unit-convert": ("tests/prototype/test_integer_unit_convert.py", PROCESSOR),
     "lang-core-completeness": ("tests/prototype/test_lang_core_completeness.py", PROCESSOR),
     "lang-ergonomics-and-combinators": ("tests/prototype/test_lang_ergonomics_and_combinators.py", PROCESSOR),
     "local-and-disjoint-borrows": ("tests/prototype/test_local_and_disjoint_borrows.py", PROCESSOR),

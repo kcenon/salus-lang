@@ -2,7 +2,7 @@
 
 > **언어**: [English](diagnostics.md) | **한국어**
 
-진단은 `파일:행:열: [코드] 설명` 한 줄이다. 행과 열은 1부터 세고, 열은 유니코드 문자 단위다. 이 문서는 코드별로 흔한 원인과 고치는 방법을 정리한다. 코드의 공식 정의는 [spec/diagnostics.md](../../spec/diagnostics.md)에 있다.
+진단은 `파일:행:열: [코드] 설명` 한 줄이다. 행과 열은 1부터 세고, 열은 유니코드 문자 단위다. 이 문서는 코드별로 흔한 원인과 고치는 방법을 정리한다. 코드의 공식 정의는 [spec/diagnostics.md](../../spec/diagnostics.ko.md)에 있다.
 
 ```text
 dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dimension at a different scale and Salus never converts implicitly; convert explicitly with `as f64[mg]`
@@ -98,7 +98,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 
 ### E_MIR — MIR 변환기가 아직 지원하지 않는다
 
-`check`와 AST 실행은 되지만 `run --engine mir`, `build`, `debug`가 그 구문을 아직 내리지 못한다. AST 실행(`salus run`)을 쓰거나, 가리킨 위치의 구문을 지원하는 형태로 바꾼다.
+`check`와 AST 실행은 되지만 `run --engine mir`, `build`, `debug`가 그 구문을 아직 MIR로 변환하지 못한다. AST 실행(`salus run`)을 쓰거나, 가리킨 위치의 구문을 지원하는 형태로 바꾼다.
 
 ## 모듈과 프로젝트의 진단
 
@@ -116,7 +116,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 
 | 코드 | 원인 | 해결 |
 |---|---|---|
-| `E_TEST_DIFF` | 같은 테스트의 결과가 AST·MIR·네이티브에서 다르다 | 처리계의 결함일 가능성이 크다. 소스와 세 출력을 함께 보고한다 |
+| `E_TEST_DIFF` | 같은 테스트의 결과가 AST·MIR·네이티브에서 다르다 | 컴파일러의 결함일 가능성이 크다. 소스와 세 출력을 함께 보고한다 |
 | `E_TEST_NONE` | 선택한 범위에 `#[test]`가 없다 | 테스트를 더하거나 경로·`--filter`를 확인한다 |
 | `E_TRACE_IMPLEMENTATION` | 목록의 요구사항 ID에 `#[req]`·`#[risk_control]` 구현이 없다 | 구현 함수에 속성을 붙인다 |
 | `E_TRACE_TEST` | 그 ID를 `#[verifies]`하는 테스트가 없다 | 테스트에 속성을 붙인다 |
@@ -141,7 +141,7 @@ dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dim
 | `task deadlock: task 0 blocked on receive` | 모든 태스크가 서로를 기다린다 | 채널의 송신·수신 짝과 용량을 확인한다. `--trace-tasks`로 순서를 본다 |
 | `double panic while unwinding` | 패닉 정리 중에 소멸자가 다시 패닉을 냈다 | 소멸자에서 실패할 수 있는 연산을 뺀다 |
 
-패닉의 원인을 찾을 때는 `salus debug`에서 `panic on`, `c`를 입력하면 정리가 시작되기 전의 상태에서 멈춘다. [디버깅과 실행 기록](debugging.md)
+패닉의 원인을 찾을 때는 `salus debug`에서 `panic on`, `c`를 입력하면 정리가 시작되기 전의 상태에서 멈춘다. [디버깅과 실행 기록](debugging.ko.md)
 
 ## main이 Err를 돌려줬을 때
 

@@ -453,6 +453,7 @@ Type Checker::check_if(const Expr& e, const Scope& scope, bool want_i32, const T
 void Checker::check_scalar_pattern(const Pattern& p, const Type& t) {
     if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
         (t.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
+        (t.kind == Kind::RoundingMode && p.kind == Pattern::Kind::RoundingMode) ||
         (t.kind == Kind::Int32 && !t.quantity && p.kind == Pattern::Kind::Integer) ||
         (t.kind == Kind::Text && p.kind == Pattern::Kind::String)) return;
     if (is_protected(t) && !is_enum(t))
@@ -865,7 +866,8 @@ Type Checker::check_match(const Expr& e, const Scope& scope, bool want_i32, cons
     if (!conditional && is_protected(subject) && !is_enum(subject) && !tuple)
         fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
     if (!conditional && subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Text &&
-        subject.kind != Kind::Never && subject.kind != Kind::JobPriority && !is_enum(subject) && !tuple)
+        subject.kind != Kind::Never && subject.kind != Kind::JobPriority &&
+        subject.kind != Kind::RoundingMode && !is_enum(subject) && !tuple)
         fail(e.args.front().pos, "E_TYPE", "match subject must be bool, i32, str or an enum, got " + type_text(subject));
     if (subject.kind == Kind::Void) fail(e.args.front().pos, "E_TYPE", "a pattern requires a value");
     Type type = subject;
@@ -1063,7 +1065,19 @@ int Checker::option_literal_context(const Expr& e, const Scope& scope) {
     } else return 0;
     const Expr& payload = e.args.front();
     if (payload.kind == Expr::Kind::String || is_integer_literal_tree(payload) || integer_quantity_literal(payload)) return 1;
-    return option_literal_context(payload, scope);
+    return std::max(option_literal_context(payload, scope), result_literal_context(payload, scope));
+}
+
+int Checker::result_literal_context(const Expr& e, const Scope& scope) {
+    if (e.kind != Expr::Kind::Call || e.closure_invocation) return 0;
+    if (e.text == "Ok" || e.text == "Err") {
+        return scope.find(e.text) || function_name(e) ? 0 : 2;
+    }
+    if (e.text == "Result::Ok" || e.text == "Result::Err") {
+        return associated_callee(e.text, e.pos) || enum_owner(e.text, e.pos) || imported_module("Result", e.text, e.pos)
+            ? 0 : 2;
+    }
+    return 0;
 }
 
 Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observation,
@@ -1076,6 +1090,18 @@ Type Checker::check_name(const Expr& e, const Scope& scope, bool shared_observat
         ExprInfo info;
         info.type = simple_type(Kind::JobPriority);
         info.i32_literal = static_cast<std::int32_t>(*level);
+        return record(e, std::move(info));
+    }
+    constexpr std::string_view rounding_prefix = "RoundingMode::";
+    if (e.text.starts_with(rounding_prefix)) {
+        const auto mode = rounding_mode_named(std::string_view(e.text).substr(rounding_prefix.size()));
+        if (!mode) {
+            fail(e.pos, "E_NAME",
+                 "unknown rounding mode; use RoundingMode::Trunc, Floor, Ceil, HalfUp or HalfEven");
+        }
+        ExprInfo info;
+        info.type = simple_type(Kind::RoundingMode);
+        info.i32_literal = static_cast<std::int32_t>(*mode);
         return record(e, std::move(info));
     }
     if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Unit);
@@ -1531,19 +1557,29 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
                       (!expect || (expect->kind != Kind::Int64 && expect->kind != Kind::UInt32 &&
                                    expect->kind != Kind::UInt64)))) &&
         !comparison;
-    const bool right_first = equality && option_literal_context(lhs, scope) > option_literal_context(rhs, scope);
+    const auto eq_context = [&](const Expr& operand) {
+        return std::max(option_literal_context(operand, scope), result_literal_context(operand, scope));
+    };
+    const bool right_first = equality && eq_context(lhs) > eq_context(rhs);
     Type right;
     if (right_first) right = check_expr(rhs, scope);
     const Type* quantity_context = expect && (is_i32_quantity(*expect) || expect->kind == Kind::Float32 ||
                                               expect->kind == Kind::Int64 || expect->kind == Kind::UInt32 ||
                                               expect->kind == Kind::UInt64) ? expect : nullptr;
-    Type left = right_first && is_option(right) ? check_expected(lhs, scope, right) :
-        check_expr(lhs, scope, integer_context, quantity_context);
+    Type expected_carrier;
+    const auto strip_borrow = [&](const Type& value) -> const Type& {
+        expected_carrier = value;
+        expected_carrier.shared_structure = expected_carrier.exclusive_structure = false;
+        return expected_carrier;
+    };
+    Type left = right_first && (is_option(right) || is_checked_result(right))
+        ? check_expected(lhs, scope, strip_borrow(right))
+        : check_expr(lhs, scope, integer_context, quantity_context);
     if (!right_first)
         right = is_i32_quantity(left) || left.kind == Kind::Float32 || left.kind == Kind::Int64 ||
                 left.kind == Kind::UInt32 || left.kind == Kind::UInt64 || (comparison &&
-                (is_unsigned_integer(left.kind) || (equality && is_option(left))))
-            ? check_expected(rhs, scope, left)
+                (is_unsigned_integer(left.kind) || (equality && (is_option(left) || is_checked_result(left)))))
+            ? check_expected(rhs, scope, strip_borrow(left))
             : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32, quantity_context);
     if (right.kind == Kind::Float32 && left.kind == Kind::Number &&
         (lhs.kind == Expr::Kind::Number || (lhs.kind == Expr::Kind::Unary &&
@@ -1576,7 +1612,10 @@ Type Checker::check_binary(const Expr& e, const Scope& scope, bool want_i32, con
     if (left.kind == Kind::Never || right.kind == Kind::Never) return record(e, simple_type(Kind::Never));
 
     if (comparison) {
-        if (equality && is_option(left) && is_option(right)) {
+        if (equality &&
+            ((is_option(left) && is_option(right)) ||
+             (is_checked_result(left) && is_checked_result(right)) ||
+             (is_unit_enum(left) && is_unit_enum(right)))) {
             // 동등성은 값을 관찰한다. 바깥 대여 방식과 페이로드의 타입은 별개다.
             left.shared_structure = left.exclusive_structure = false;
             right.shared_structure = right.exclusive_structure = false;
@@ -1977,6 +2016,10 @@ Type Checker::check_cast(const Expr& e, const Scope& scope) {
     }
     if (source.kind == Kind::JobPriority || target.kind == Kind::JobPriority) {
         require_assignable(target, source, e.pos, "job priority cast");
+        return record(e, std::move(info));
+    }
+    if (source.kind == Kind::RoundingMode || target.kind == Kind::RoundingMode) {
+        require_assignable(target, source, e.pos, "rounding mode cast");
         return record(e, std::move(info));
     }
     if ((source.kind == Kind::Atomic) != (target.kind == Kind::Atomic)) {

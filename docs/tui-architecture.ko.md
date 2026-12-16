@@ -19,21 +19,12 @@ TUI(Terminal User Interface)는 이 둘 사이의 최소 선행 단계다.
 
 Salus TUI는 **결정적 UI 모델 계층**과 **얇은 터미널 백엔드 계층**을 엄격히 분리한다.
 
-```text
-+-------------------------------------------------------------------+
-| 1. 결정적 UI 모델 계층 (Pure Salus — AST / MIR / Native 3엔진 검증) |
-|    - AppState + UiEvent -> AppState   (순수 상태 전이)             |
-|    - render_frame(&AppState, cols, rows, &mut Bytes)              |
-|    - Phi<T> 마스킹/표시 정책, 경보 우선순위, 유휴 잠금 판정         |
-+-------------------------------+-----------------------------------+
-                                | 정규화된 UiEvent (i32) / 프레임 Bytes
-+-------------------------------v-----------------------------------+
-| 2. 얇은 터미널 백엔드 계층 (salus::live_io — term::* / 실 TTY 실행) |
-|    - Terminal 선형 리소스 (RAII raw mode + 대체 화면 + 커서 복원)   |
-|    - term::read_event (poll 기반 타임아웃 키/리사이즈 수신)         |
-|    - term::write (개행 없는 ANSI 프레임 버퍼 출력 및 flush)         |
-+-------------------------------------------------------------------+
-```
+![2계층 TUI 아키텍처 및 터미널 안전 규약](images/diagrams/tui-two-layer.svg)
+
+| 계층 | 담당 역할 및 상태 | 검증 방식 |
+|---|---|---|
+| **계층 1 (Tier 0): 결정적 UI 모델·프레임 버퍼** | 순수 Salus(`AppState + UiEvent -> AppState`), `render_frame`, `Phi<T>` 마스킹, 한글 폭 계산, `[CRIT]`/`[WARN]` 텍스트 표지 | `salus verify` 기반 AST·MIR·네이티브 바이트 단위 3-엔진 동등성 검증 |
+| **계층 2 (Tier 1): 런타임 `term::*` 드라이버** | `Terminal` 선형 RAII 리소스, 대체 화면(`\x1b[?1049h`), raw `termios`, `poll` 비차단 이벤트(`0`/`1099`/`2000`) | 정적 검사·린트 + 가상 PTY(`pty.openpty`) 통합 및 패닉 시 `restore()` 검증 |
 
 이 분리 구조에 따라:
 

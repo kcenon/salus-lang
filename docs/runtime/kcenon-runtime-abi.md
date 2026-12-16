@@ -13,18 +13,7 @@ replay) stays self-contained on standard C++20 with zero external dependencies.
 All external runtime backends sit behind flat, exception-free C ABI headers
 under `runtime/abi/`:
 
-```text
-[Salus Application / Hospital Gateway]
-        |  import salus.{pool, tls, http, framing, db, audit, log, dicom}
-        v
-[Layer 1: stdlib/salus/*.sal]       -- Salus ownership, Phi<T>, timeout safety boundary
-        |  extern "C" (opaque integer handles, flat status codes, no C++ unwind)
-        v
-[Layer 2: runtime/abi/salus_rt_*.h] -- Stable C99/C++20 runtime ABI
-        |
-        +--> Standalone default shims (libsalus_rt.a + stdlib/salus/*_shim.c)
-        +--> Opt-in kcenon C++20 adapters (runtime/adapters/kcenon_*.cpp)
-```
+![Runtime Bridge Architecture: Standalone Shims vs kcenon C++20 Adapters](../images/diagrams/runtime-abi-layers.svg)
 
 ## Runtime C ABI Surface
 

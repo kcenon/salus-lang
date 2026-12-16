@@ -8,9 +8,12 @@ import json
 import math
 import pathlib
 import platform
+import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -173,6 +176,75 @@ def summarize_rows(
     }
 
 
+def _cold_start_targets(
+    *,
+    engines: tuple[str, ...],
+    salus: pathlib.Path | None,
+    processor: pathlib.Path | None,
+    native_processor: pathlib.Path | None,
+) -> dict[str, tuple[pathlib.Path, list[str]]]:
+    targets: dict[str, tuple[pathlib.Path, list[str]]] = {}
+    if salus is not None:
+        targets["salus"] = (salus, ["--help"])
+    elif any(eng in ("ast", "mir") for eng in engines) or ("native" in engines and native_processor is None):
+        default_salus = ROOT / "compiler" / "prototype" / "build" / "salus"
+        if default_salus.is_file():
+            targets["salus"] = (default_salus, ["--help"])
+    if processor is not None:
+        targets["processor"] = (processor, [])
+    if native_processor is not None:
+        targets["native_processor"] = (native_processor, [])
+    return targets
+
+
+def probe_cold_start(
+    targets: dict[str, tuple[pathlib.Path, list[str]]],
+    *,
+    timeout_s: float = 15.0,
+) -> dict[str, dict[str, Any]]:
+    """Measure fresh-copy execve latency (cold run 1 vs warm runs 2-3) without modifying originals."""
+    report: dict[str, dict[str, Any]] = {}
+    if not targets:
+        return report
+    with tempfile.TemporaryDirectory(prefix="ack-cold-probe-") as tmp:
+        tmp_dir = pathlib.Path(tmp)
+        for label, (binary, extra_args) in targets.items():
+            if not binary.is_file():
+                report[label] = {"available": False, "path": str(binary), "error": "not_found"}
+                continue
+            probe_bin = tmp_dir / f"{label}-probe"
+            try:
+                shutil.copy2(binary, probe_bin)
+                samples: list[float] = []
+                for _ in range(3):
+                    started = time.perf_counter_ns()
+                    subprocess.run(
+                        [str(probe_bin), *extra_args],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=timeout_s,
+                        check=False,
+                    )
+                    samples.append((time.perf_counter_ns() - started) / 1_000_000.0)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                report[label] = {"available": False, "path": str(binary), "error": str(exc)}
+                continue
+            cold_ms = round(samples[0], 3)
+            warm_ms = round(statistics.median(samples[1:]), 3)
+            warm_min_ms = round(min(samples[1:]), 3)
+            report[label] = {
+                "available": True,
+                "path": str(binary),
+                "samples_ms": [round(sample, 3) for sample in samples],
+                "cold_ms": cold_ms,
+                "warm_ms": warm_ms,
+                "warm_min_ms": warm_min_ms,
+                "delta_ms": round(cold_ms - warm_ms, 3),
+            }
+    return report
+
+
 def run_trial(
     case: str,
     repeat: int,
@@ -296,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--journal-root", type=pathlib.Path,
                         help="Existing directory for fresh temporary SQLite journals, separate from other scratch files")
     parser.add_argument("--summary-out", type=pathlib.Path, help="Write summary JSON to this path")
+    parser.add_argument("--probe-cold-start", action="store_true",
+                        help="Probe fresh-inode cold vs warm execve latency on configured binaries")
     parser.add_argument("--fail-on-error", action="store_true", help="Exit non-zero if any timeout, build failure, or abort occurs")
     args = parser.parse_args(argv)
 
@@ -343,6 +417,14 @@ def main(argv: list[str] | None = None) -> int:
                     fh.write(json.dumps(row) + "\n")
 
     summary = summarize_rows(rows, deadline_ms=args.ack_deadline_ms, engines=engines)
+    if args.probe_cold_start:
+        targets = _cold_start_targets(
+            engines=engines,
+            salus=args.salus,
+            processor=args.processor,
+            native_processor=args.native_processor,
+        )
+        summary["cold_start_probe"] = probe_cold_start(targets, timeout_s=args.timeout)
     summary_text = json.dumps(summary, indent=2, sort_keys=True)
     if args.summary_out is not None:
         args.summary_out.parent.mkdir(parents=True, exist_ok=True)

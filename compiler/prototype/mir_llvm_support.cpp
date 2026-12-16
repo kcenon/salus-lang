@@ -249,6 +249,10 @@ void RuntimeUse::emit(std::ostream& out) const {
         {text_parse_int_ok, "declare i32 @salus_text_parse_int_ok(ptr, i32)"},
         {text_valid_code, "declare i32 @salus_text_valid_code(ptr, i32)"},
         {text_parse_int_value, "declare i64 @salus_text_parse_int_value(ptr, i32)"},
+        {i32_checked_convert, "declare i32 @salus_i32_checked_convert(i32, i64, i64, i32, ptr)"},
+        {i64_checked_convert, "declare i32 @salus_i64_checked_convert(i64, i64, i64, i32, ptr)"},
+        {i32_round_convert, "declare i32 @salus_i32_round_convert(i32, i64, i64, i32, i32, ptr)"},
+        {i64_round_convert, "declare i32 @salus_i64_round_convert(i64, i64, i64, i32, i32, ptr)"},
         {text_cstr, "declare ptr @salus_text_cstr_alloc(ptr)\ndeclare void @salus_text_cstr_free(ptr)"},
         {text_from_cstr, "declare ptr @salus_text_from_cstr(ptr)"},
     };

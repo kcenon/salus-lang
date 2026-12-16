@@ -282,9 +282,11 @@ fn main() -> Result<void> {
         self.assertIn(f"{entry}:16:{path_column}: [E_TYPE]", wrong_path.stderr)
         self.assertIn("expects str but receives bool", wrong_path.stderr)
 
-        namespace = check(source + "fn patient_name() { let n = tag::PatientName; }\n")
-        self.assertEqual((namespace.returncode, namespace.stdout), (1, ""))
-        self.assertIn("[E_SYNTAX] qualified function path `tag::PatientName` requires an argument list", namespace.stderr)
+        namespace = check(source + "fn patient_name() { let n: Tag = tag::PatientName; let _ = n; }\n")
+        self.assertEqual((namespace.returncode, namespace.stdout, namespace.stderr), (0, "", ""))
+        missing_tag = check(source + "fn missing_tag() { let n = tag::Missing; }\n")
+        self.assertEqual((missing_tag.returncode, missing_tag.stdout), (1, ""))
+        self.assertIn("[E_SYNTAX] qualified function path `tag::Missing` requires an argument list", missing_tag.stderr)
         hidden = check(source + "fn use_internal(value: tag::DocNamespace) {}\n")
         self.assertEqual((hidden.returncode, hidden.stdout), (1, ""))
         self.assertIn("[E_MODULE_PRIVATE]", hidden.stderr)
@@ -323,12 +325,9 @@ fn main() -> Result<void> {
         marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
                   "detail": "normal", "expectations": []}
         configured = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
-        self.assertEqual(configured["status"], "blocked", configured)
+        self.assertEqual(configured["status"], "accepted", configured)
         self.assertEqual(configured["doc_modules"], modules)
-        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in configured["diagnostics"]],
-                         [(18, 23, "E_SYNTAX", "source")])
-        self.assertIn("qualified function path `tag::PatientName` requires an argument list",
-                      configured["diagnostics"][0]["message"])
+        self.assertEqual(configured["diagnostics"], [])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_for_await_heads_in_separate_contexts(self):
@@ -561,29 +560,23 @@ async fn load_reports(ris: &RisClient, pid: &PatientId) { ... }""".splitlines()
         path, source = "docs/07-regulatory.md", "tests/doc/prelude/med/doc_rate.sal"
         declarations = (ROOT / source).read_text(encoding="utf-8")
 
-        # 전체 원문: 116행 서명을 지나 함수마다 첫 진단 하나가 난다. 117행 사후조건에서 check_rate가 멈추므로
-        # 118–127행 본문, 133행, 140–141행은 이 검사에서 대조되지 않는다.
+        # 전체 원문: 117행 사후조건(Result.map_or)과 132–133행 Result 동등 비교를 모두 통과한다.
         full = self.registered_block(path, 114)
         self.assertEqual((full["status"], self.observed(full), full["doc_imports"]),
-                         ("blocked", [(117, 32, "E_TYPE", "source"), (132, 40, "E_TYPE", "source")],
-                          {"med.doc_rate": ["RateError", "MAX_RATE"]}), full)
-        # 117행만 비운 사본에서 본문이 등록 선언과 대조된다.
-        body = self.registered_block(path, 114, blank=(117,))
-        self.assertEqual([row[:3] for row in self.observed(body)], [(132, 40, "E_TYPE")], body)
+                         ("accepted", [], {"med.doc_rate": ["RateError", "MAX_RATE"]}), full)
         for label, old, new, expected in (
-                ("상한의 단위", "MAX_RATE: f64[mL/h]", "MAX_RATE: f64[mg]", (123, 10, "E_UNIT")),
+                ("상한의 단위", "MAX_RATE: f64[mL/h]", "MAX_RATE: f64[mg]", (117, 56, "E_UNIT")),
                 ("상한 초과 변형", "AboveLimit }", "Above }", (124, 20, "E_NAME"))):
             with self.subTest(label):
                 self.assertIn(old, declarations)
-                item = self.registered_block(path, 114, blank=(117,), declarations={source: declarations.replace(old, new)})
+                item = self.registered_block(path, 114, declarations={source: declarations.replace(old, new)})
                 self.assertEqual(self.observed(item)[0], (*expected, "source"), item)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_section_7_3_rejects_instead_of_clamping_in_all_engines(self):
-        # 원문 114–116행과 118–127행을 바이트와 행 그대로 두고 실행한다. 117행 사후조건은 시제품에서 쓸 수 없어 비웠다
-        # (map_or의 클로저 인자, Result를 match로 읽으면 이동). 상한 999.9 mL/h는 이 실행의 합성 값이다.
+        # 원문 114–127행(117행 post(out: out.map_or(...)) 사후조건 포함)을 바이트와 행 그대로 두고 실행한다. 상한 999.9 mL/h는 합성 값이다.
         lines = (ROOT / "docs/07-regulatory.md").read_text(encoding="utf-8").splitlines()
-        original = {row: lines[row - 1] for row in (*range(114, 117), *range(118, 128))}
+        original = {row: lines[row - 1] for row in range(114, 128)}
         self.assertTrue(original[116].startswith("export fn check_rate(r: f64[mL/h])"), original[116])
         context = """module proof;
 enum RateError { Invalid, AboveLimit }
@@ -1197,8 +1190,8 @@ fn main() {
         source = "\n".join([*preamble, *rate.lines, ""])
         restored = subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
         self.assertEqual((restored.returncode, restored.stdout), (1, ""))
-        self.assertIn(f"{rate.path}:117:32: [E_TYPE] call a closure", restored.stderr)
-        self.assertIn(f"{rate.path}:132:40: [E_TYPE] Result construction needs an expected Result type", restored.stderr)
+        self.assertIn(f"{rate.path}:117:59: [E_NAME] unknown name `MAX_RATE`", restored.stderr)
+        self.assertIn(f"{rate.path}:133:23: [E_NAME] unknown name `MAX_RATE`", restored.stderr)
         self.assertNotIn(f"{rate.path}:139:", restored.stderr)
 
         def line(number):
@@ -1746,7 +1739,7 @@ export struct Search {
         snippets = scan(ROOT)[1]
         for path, line, before, after in (
             ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (65, 19, "E_BORROW")),
-            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (90, 10, "E_NAME")),
+            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (92, 19, "E_BORROW")),
             ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (144, 21, "E_MATCH")),
         ):
             with self.subTest(path=path):
@@ -1768,6 +1761,11 @@ export struct Search {
                     first = item["diagnostics"][0]
                     self.assertEqual((first["line"], first["column"], first["code"]), expected, first)
                     self.assertEqual(first["origin"], "source")
+                if path == "docs/06-pacs-3d.md":
+                    self.assertEqual(len(linked["diagnostics"]), 2, linked["diagnostics"])
+                    second = linked["diagnostics"][1]
+                    self.assertEqual((second["line"], second["column"], second["code"], second["origin"]),
+                                     (97, 18, "E_BORROW", "source"), second)
                 if path == "docs/05-network-hl7.md":
                     self.assertIn("unreachable match arm", linked["diagnostics"][0]["message"])
 
@@ -2584,32 +2582,36 @@ fn check(fhir: &Client) -> Result<void> {
         items = {(item["path"], item["line"]): item for item in markers.check(ROOT, snippets)[0]["items"]}
         # 문서용 Quarantine에서 공유 수신자 put만 뺀 사본이다. README 65행 표지의 일치가 이 선언에 기대는지 대조한다.
         store = (ROOT / "tests/doc/prelude/med/pacs/store.sal").read_text(encoding="utf-8")
-        rows = [row for row in store.splitlines(keepends=True) if "fn put(" in row]
+        rows = [row for row in store.splitlines(keepends=True) if "fn put(" in row and "Result<StoredInstance>" in row]
         self.assertEqual(len(rows), 1, "문서용 Quarantine.put 선언이 없다")
         unput = self.put("store.sal", store.replace(rows[0], "", 1))
         readme = sections[("README.md", 47)]
         without_put = dict(readme, doc_modules=[dict(module, source=str(unput)) if module["module"] == "med.pacs.store"
                                                 else module for module in readme["doc_modules"]])
-        for path, line, context, first, message, status, reached in (
+        for path, line, context, expected_diagnostics, status, reached in (
             # README: .accept를 지나 65행에서 지역 quarantine의 공유 대여 캡처가 표지대로 E_BORROW다.
-            ("README.md", 47, readme, (65, 19, "E_BORROW"), "an async closure cannot capture a borrow of `quarantine`",
+            ("README.md", 47, readme,
+             [((65, 19, "E_BORROW"), "an async closure cannot capture a borrow of `quarantine`")],
              "expected-errors", {65: "matched"}),
             # put이 없으면 67행 호출 위치에서 없는 메서드의 E_NAME으로 막히고 65행 표지에 닿지 않는다(ANO-011 수정).
-            ("README.md", 47, without_put, (67, 37, "E_NAME"), "med.pacs.store::Quarantine has no method `.put()`",
+            ("README.md", 47, without_put,
+             [((67, 37, "E_NAME"), "med.pacs.store::Quarantine has no method `.put()`")],
              "blocked", {65: "missing"}),
-            # §6.2: .accept의 결과 Scp에서 다음 구성 메서드를 찾지 못해 92·97행 표지에 닿지 않는다.
-            ("docs/06-pacs-3d.md", 77, sections[("docs/06-pacs-3d.md", 77)], (90, 10, "E_NAME"),
-             "med.pacs::Scp has no method `.accept_transfer_syntaxes()`", "blocked", {92: "missing", 97: "missing"}),
+            # §6.2: .accept_transfer_syntaxes·.allow_callers를 지나 92·97행 표지 두 개가 모두 E_BORROW로 일치한다.
+            ("docs/06-pacs-3d.md", 77, sections[("docs/06-pacs-3d.md", 77)],
+             [((92, 19, "E_BORROW"), "an async closure cannot capture a borrow of `archive`"),
+              ((97, 18, "E_BORROW"), "an async closure cannot capture a borrow of `index`")],
+             "expected-errors", {92: "matched", 97: "matched"}),
         ):
             with self.subTest(path=path, status=status):
                 snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
                 audit.section_for(snippet, sections)
                 result = audit.check_snippet(ROOT, SALUS, snippet, items[(path, line)], self.grammar, [], {}, context)
                 self.assertEqual(result["status"], status, result)
-                self.assertEqual(len(result["diagnostics"]), 1, result["diagnostics"])
-                head = result["diagnostics"][0]
-                self.assertEqual((head["line"], head["column"], head["code"], head["origin"]), (*first, "source"))
-                self.assertIn(message, head["message"])
+                self.assertEqual(len(result["diagnostics"]), len(expected_diagnostics), result["diagnostics"])
+                for head, (first, message) in zip(result["diagnostics"], expected_diagnostics):
+                    self.assertEqual((head["line"], head["column"], head["code"], head["origin"]), (*first, "source"))
+                    self.assertIn(message, head["message"])
                 self.assertEqual({e["line"]: e["status"] for e in result["expectations"]}, reached)
                 self.assertEqual({e["code"] for e in result["expectations"]}, {"E_BORROW"})
 
@@ -3097,6 +3099,38 @@ async fn main() {
         self.assertEqual([(d["path"], d["line"], d["column"], d["code"], d["origin"]) for d in unbound["diagnostics"]],
                          [(original.path, 180, 22, "E_NAME", "source")])
         self.assertIn("unknown name `slice`", unbound["diagnostics"][0]["message"])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_section_3_7_hoists_patient_struct_and_matches_phi_expectation(self):
+        original = next(s for s in scan(ROOT)[1] if s.path == "docs/03-safety.md" and s.line == 159)
+        sections = audit.documented_sections(ROOT)
+        section = audit.section_for(original, sections)
+        layout = snippet_layout(self.grammar, original)
+        self.assertEqual((layout.wrapper, layout.hoisted_imports, bool(layout.hoisted_items)),
+                         ("async-body", 0, True))
+        pieces = audit.compiler_pieces(layout, section["parameters"], doc_imports=section["doc_imports"])
+        source = "".join(text for text, _ in pieces)
+        self.assertLess(source.index("import med.doc_phi.{PersonName, Date, ResidentNo, Secret};"),
+                        source.index("struct Patient"))
+        self.assertLess(source.index("struct Patient"), source.index("async fn __doc_example"))
+
+        marker = {"path": original.path, "kind": original.kind, "line": original.line,
+                  "mode": "normal", "detail": "normal",
+                  "expectations": [{"line": 166, "code": "E_PHI"}]}
+        item = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {}, section)
+        self.assertEqual((item["status"], item["wrapper"], item["expectations"]),
+                         ("expected-errors", "async-result-void", [{"line": 166, "code": "E_PHI", "status": "matched"}]))
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in item["diagnostics"]],
+                         [(166, 18, "E_PHI", "source")])
+
+        broken_field = original._replace(lines=[
+            line.replace("Phi<Date>", "MissingType") for line in original.lines
+        ])
+        broken_item = audit.check_snippet(ROOT, SALUS, broken_field, dict(marker, expectations=[]),
+                                          self.grammar, [], {}, section)
+        self.assertEqual(broken_item["status"], "blocked")
+        self.assertEqual([(d["line"], d["code"], d["origin"]) for d in broken_item["diagnostics"][:1]],
+                         [(162, "E_TYPE", "source")])
 
 
 if __name__ == "__main__":
