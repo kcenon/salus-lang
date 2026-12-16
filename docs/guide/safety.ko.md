@@ -6,7 +6,7 @@ Salus가 다른 언어와 가장 다른 부분이다. 단위가 다른 값을 �
 
 이 문서에서 오류가 나는 예제는 해당 줄에 `// expect-error: 코드`를 달았다. 그 줄에서 그 진단이 나는 것을 시제품으로 확인했다.
 
-![Salus 안전성 모델 5중 방어 계층](../images/diagrams/safety-defense-layers.svg)
+![Salus 안전성 모델 5중 방어 계층](../images/diagrams/safety-defense-layers.ko.svg)
 
 ## 단위가 있는 수량
 
@@ -265,7 +265,7 @@ fn main() {
 
 `Phi::new(값)`으로 감싼 값은 출력·로그·문자열 보간에 넣을 수 없다.
 
-![PHI 정보 흐름 및 소유권 소멸 생명주기](../images/diagrams/phi-ownership-flow.svg)
+![PHI 정보 흐름 및 소유권 소멸 생명주기](../images/diagrams/phi-ownership-flow.ko.svg)
 
 ```salus
 module audit;

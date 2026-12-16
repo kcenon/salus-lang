@@ -7,6 +7,12 @@ Salus 시제품은 `stdlib/salus/` 아래 23개 표준 라이브러리 모듈을
 > [!IMPORTANT]
 > 의료 도메인 모듈(`salus.hl7`, `salus.fhir`, `salus.dicom`, `salus.workflow`)은 **합성 데이터와 통합 검증을 위한 시제품 라이브러리**이며, 임상 인허가를 받은 제품 라이브러리가 아니다.
 
+## 아키텍처 개요
+
+![Salus 표준 라이브러리 3계층 아키텍처 (23개 모듈)](../images/diagrams/stdlib-module-architecture.ko.svg)
+
+6개 `runtime/abi/salus_rt_*.h` 헤더 뒤에서 기본 독립 C99 심과 선택형 `kcenon` C++20 정적 어댑터가 어떻게 교체되는지는 [kcenon 런타임 ABI 가이드](../runtime/kcenon-runtime-abi.ko.md)를 참고한다.
+
 ## 핵심 자료구조 · 문자열 · 수학 (순수 Salus — 3-엔진 검증)
 
 | 모듈 | 주요 제공 항목 | 비고 |

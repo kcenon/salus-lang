@@ -154,7 +154,7 @@ RC-031         〃                                check_rate_rejects_above_max, 
 SRS-PUMP-013   (구현 없음)                       —                                   —                          ⚠ 누락
 ```
 
-![IEC 62304 추적성 및 릴리스 증거 파이프라인](images/diagrams/regulatory-traceability.svg)
+![IEC 62304 추적성 및 릴리스 증거 파이프라인](images/diagrams/regulatory-traceability.ko.svg)
 
 | 산출물 단계 | 소스 · 명령 | 검증되는 성질 |
 |---|---|---|

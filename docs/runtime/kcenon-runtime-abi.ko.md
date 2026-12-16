@@ -2,13 +2,20 @@
 
 > **언어**: [English](kcenon-runtime-abi.md) | **한국어**
 
-이 문서는 Salus 언어 툴체인(`compiler/prototype`)과 `kcenon` C++20 생태계 사이의 런타임 통합 경계(GitHub 이슈 `#196`)를 정의한다.
+이 문서는 Salus 언어 툴체인(`compiler/prototype`)과 `kcenon` C++20 생태계 사이의 런타임 통합 경계를 정의한다.
 
 ## 아키텍처 경계
 
 Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정적 재생)는 외부 의존성이 전혀 없는 표준 C++20 기반의 독립 구성을 유지한다. 모든 외부 런타임 백엔드는 `runtime/abi/` 아래의 단순한(flat) 무예외(exception-free) C ABI 헤더 뒤에 위치한다:
 
-![런타임 브리지 아키텍처: 독립 C99 심 vs 선택적 kcenon C++20 어댑터](../images/diagrams/runtime-abi-layers.svg)
+![런타임 브리지 아키텍처: 독립 C99 심 vs 선택적 kcenon C++20 어댑터](../images/diagrams/runtime-abi-layers.ko.svg)
+
+| 비교 기준 | 독립 C99 심 (`기본값`) | 선택형 `kcenon` C++20 어댑터 (`--backend kcenon`) |
+|---|---|---|
+| **정적 아카이브** | `libsalus_rt.a` (`stdlib/salus/*_shim.c`) | `libkcenon_salus.a` + 생태계 아카이브(`runtime/adapters/kcenon_*.cpp`) |
+| **외부 C++ 의존성** | 외부 C++ 의존성 0개 (OpenSSL 3 / SQLite3 C 라이브러리만 사용) | `kcenon` 8개 저장소 (`thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`) |
+| **빌드·링크 방식** | `make -C compiler/prototype` 시 자동 빌드 | Python 호출 없는 C++20 프리픽스 자동 해석(`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
+| **적합 용도** | 오프라인 CI 재현 빌드, 크로스 컴파일, 결정론적 `.salrec` 리플레이 | `kcenon` C++20 스레드 풀·로거·DB·PACS 브리지와의 정적 통합 배포 |
 
 ## 런타임 C ABI 표면
 

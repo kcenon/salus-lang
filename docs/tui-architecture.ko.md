@@ -19,7 +19,7 @@ TUI(Terminal User Interface)는 이 둘 사이의 최소 선행 단계다.
 
 Salus TUI는 **결정적 UI 모델 계층**과 **얇은 터미널 백엔드 계층**을 엄격히 분리한다.
 
-![2계층 TUI 아키텍처 및 터미널 안전 규약](images/diagrams/tui-two-layer.svg)
+![2계층 TUI 아키텍처 및 터미널 안전 규약](images/diagrams/tui-two-layer.ko.svg)
 
 | 계층 | 담당 역할 및 상태 | 검증 방식 |
 |---|---|---|

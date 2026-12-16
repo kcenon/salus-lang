@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 412" width="100%" role="img" aria-label="신뢰 컴퓨팅 기반(TCB) 및 제조사 공동 책임 모델">
+  <defs>
+    <linearGradient id="salus-brand-grad" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="52%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <clipPath id="frame-clip">
+      <rect x="2" y="2" width="956" height="408" rx="15"/>
+    </clipPath>
+    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-cobalt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#0D9488"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-crimson" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#DC2626"/>
+    </marker>
+  </defs>
+  <rect x="2" y="2" width="956" height="408" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <g clip-path="url(#frame-clip)"><rect x="2" y="2" width="956" height="5" fill="url(#salus-brand-grad)"/></g>
+  <g transform="translate(26 20)"><path d="M 5 0 L 17 0 L 21 4 L 21 13 C 21 18 16.5 21 11 24 C 5.5 21 1 18 1 13 L 1 4 Z" fill="url(#salus-brand-grad)"/><rect x="7" y="10.2" width="8" height="2.4" rx="0.6" fill="#FFFFFF"/><rect x="9.8" y="7.4" width="2.4" height="8" rx="0.6" fill="#FFFFFF"/></g>
+  <text x="56" y="29" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.2" fill="#0D9488">IEC 62304 CLASS A/B 사전 적격성 모델</text>
+  <text x="56" y="49" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">신뢰 컴퓨팅 기반(TCB) 및 제조사 공동 책임 모델</text>
+  <text x="56" y="67" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748B">Salus 툴체인 제공 범위와 의료기기 제조사 책임 소유권을 구분하는 사전 적격성 경계</text>
+  <line x1="24" y1="79" x2="936" y2="79" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="24" y="94" width="912" height="112" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 94 H 926 Q 936 94 936 104 V 122 H 24 V 104 Q 24 94 34 94 Z" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.3"/>
+  <text x="38" y="112.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#7F1D1D">Salus 신뢰 컴퓨팅 기반(TCB) 및 정적 프로파일 경계</text>
+  <rect x="816.225" y="98.5" width="109.775" height="19" rx="9.5" fill="#DC2626" stroke="#DC2626" stroke-width="1.0"/>
+  <text x="871.1125000000001" y="111.42" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">IEC 62304 A / B</text>
+  <rect x="36" y="130" width="286" height="46" rx="7" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3"/>
+  <text x="48" y="148" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#1E3A8A">컴파일러 · 하강 (compiler/prototype/)</text>
+  <text x="48" y="165" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#1E40AF">프론트엔드, NLL 소유권, MIR, LLVM IR</text>
+  <rect x="334" y="130" width="286" height="46" rx="7" fill="#ECFDF5" stroke="#059669" stroke-width="1.3"/>
+  <text x="346" y="148" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#064E3B">네이티브 런타임 (libsalus_rt.a)</text>
+  <text x="346" y="165" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#047857">C99 심 또는 kcenon C++20 ABI</text>
+  <rect x="632" y="130" width="286" height="46" rx="7" fill="#FFFBEB" stroke="#D97706" stroke-width="1.3"/>
+  <text x="644" y="148" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#78350F">선언된 SOUP 목록 (sbom.cdx.json)</text>
+  <text x="644" y="165" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#B45309">OpenSSL · SQLite3 · Monocypher</text>
+  <text x="480" y="196" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="600" fill="#7F1D1D">정적 보장: #![safety_class(A|B)] import 계층 (E_PROFILE)  •  모든 unsafe에 #[safety(&quot;...&quot;)] 필수  |  제외: Class C, 3D, GUI</text>
+  <line x1="250" y1="206" x2="250" y2="228" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrow-cobalt)"/>
+  <line x1="710" y1="206" x2="710" y2="228" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+  <rect x="24" y="230" width="444" height="130" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 230 H 458 Q 468 230 468 240 V 258 H 24 V 240 Q 24 230 34 230 Z" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.3"/>
+  <text x="38" y="248.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1E3A8A">툴체인 제공자 책임 (Salus)</text>
+  <circle cx="41.5" cy="272.5" r="2.6" fill="#2563EB"/>
+  <text x="50" y="276" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">컴파일러/런타임 공개 소스 및 qualification_kit.py 제공</text>
+  <circle cx="41.5" cy="293.5" r="2.6" fill="#2563EB"/>
+  <text x="50" y="297" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">3-엔진 동등성(AST/MIR/LLVM) 및 --release 결정론 검증</text>
+  <circle cx="41.5" cy="314.5" r="2.6" fill="#2563EB"/>
+  <text x="50" y="318" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">CycloneDX 1.5 SBOM, 이상 기록(ANO-*), 사용적합성 인계</text>
+  <circle cx="41.5" cy="335.5" r="2.6" fill="#2563EB"/>
+  <text x="50" y="339" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">90일 SOUP 검토 주기 및 72시간 보안 권고 SLA (SECURITY.md)</text>
+  <rect x="492" y="230" width="444" height="130" rx="10" fill="#FFFFFF" stroke="#059669" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 502 230 H 926 Q 936 230 936 240 V 258 H 492 V 240 Q 492 230 502 230 Z" fill="#D1FAE5" stroke="#059669" stroke-width="1.3"/>
+  <text x="506" y="248.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#064E3B">제품 제조사 책임 (도입 기관)</text>
+  <circle cx="509.5" cy="272.5" r="2.6" fill="#059669"/>
+  <text x="518" y="276" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">provenance.json에 salus 및 libsalus_rt.a SHA-256 고정</text>
+  <circle cx="509.5" cy="293.5" r="2.6" fill="#059669"/>
+  <text x="518" y="297" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">배포 호스트에서 적격성 키트 실행 → evidence-manifest.json</text>
+  <circle cx="509.5" cy="314.5" r="2.6" fill="#059669"/>
+  <text x="518" y="318" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">IEC 62366 사용적합성 파일 총괄 및 CLI 대사 위험 완화</text>
+  <circle cx="509.5" cy="335.5" r="2.6" fill="#059669"/>
+  <text x="518" y="339" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#1E293B">외부 RA 심사, 침투 테스트 및 최종 임상 인허가 완료</text>
+  <rect x="24" y="370" width="912" height="28" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.4"/>
+  <text x="480.0" y="388.0" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#78350F">사전 적격성 상태: 프로토타입 도구는 빌드 출처와 추적 증거를 자동화하지만 임상 규제 승인을 대체하지 않음</text>
+</svg>

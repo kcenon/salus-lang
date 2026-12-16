@@ -262,7 +262,7 @@ let bad = measure::roi_mean(&px);                              // ❌ 오류: Di
 
 ## 요약: 환자 좌표계 및 볼륨 일관성 불변식
 
-![타입 안전 환자 좌표계: Point3<Lps> vs Point3<Ras>](images/diagrams/pacs-lps-ras.svg)
+![타입 안전 환자 좌표계: Point3<Lps> vs Point3<Ras>](images/diagrams/pacs-lps-ras.ko.svg)
 
 | 도메인 기본 요소 | 타입 · 연산 | 안전성 불변식 |
 |---|---|---|

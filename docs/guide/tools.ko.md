@@ -4,6 +4,8 @@
 
 `salus` 명령 하나로 검사·실행·테스트·추적·서식·빌드를 한다. 이 문서는 일상적으로 쓰는 명령을 다룬다. 디버거와 실행 기록은 [디버깅과 실행 기록](debugging.ko.md)에 따로 있다. 모든 옵션은 `salus --help`와 [사용법](../usage.ko.md)에 있다.
 
+![Salus 개발 및 검증 워크플로](../images/diagrams/dev-workflow-lifecycle.ko.svg)
+
 ## 명령 한눈에 보기
 
 | 명령 | 하는 일 |
