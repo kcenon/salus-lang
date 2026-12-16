@@ -106,6 +106,17 @@ class TestCliPkgLock(unittest.TestCase):
             self.assertIn("missing permission 'ffi'", r_check.stderr)
             self.assertIn("helper", r_check.stderr)
 
+            # Revoke 'unsafe' from granted
+            lock.write_text(
+                lock.read_text(encoding="utf-8").replace('granted = "unsafe"', 'granted = "ffi"'),
+                encoding="utf-8",
+            )
+            r_unsafe = run_salus("check", str(proj))
+            self.assertEqual(r_unsafe.returncode, 1)
+            self.assertIn("[E_PROJECT]", r_unsafe.stderr)
+            self.assertIn("missing permission 'unsafe'", r_unsafe.stderr)
+            self.assertIn("helper", r_unsafe.stderr)
+
     def test_salproj_without_lockfile_still_works(self) -> None:
         with tempfile.TemporaryDirectory() as td_str:
             td = Path(td_str)

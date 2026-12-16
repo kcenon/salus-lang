@@ -1,6 +1,7 @@
 #include "cli_test.hpp"
 #include "analysis.hpp"
 #include "cli_file.hpp"
+#include "cli_subcommands.hpp"
 #include "editor_text.hpp"
 #include "mir.hpp"
 #include "modules.hpp"
@@ -535,6 +536,7 @@ void run_declarative_ui(const std::string& file, std::string source, const FileD
         try {
             const Program program = modules::load(file, std::move(source), opts.root, files);
             detail::collect_diagnostics(program, false, 64, actual);
+            if (actual.empty()) salus::cli_sub::enforce_safety_class(program, std::nullopt);
         } catch (const Diagnostic& d) {
             actual.push_back(d);
         }

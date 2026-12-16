@@ -15,6 +15,8 @@ GitHub 이슈 `#420`에 따라 저장소는 컴파일러와 런타임에 대해 
 | **3계층: 저장소 QA 및 독립 오라클** | `tools/`, `review/`, 프로토콜·CI 스위트 | Python 3 (98% 표준 라이브러리) | `doccheck`, `verify`/`mutate`/`coverage`, 독립 유리수/십진 오라클, 네트워크·DICOM 하네스 |
 | **4계층: 참조 구현 및 편집기** | `review/prototype-rust/`, `editors/vscode/` | Rust + Node.js | 미사용 |
 
+`#420` 3단계 감사에 따라 네이티브 C++20 CLI와 선언적 `.sal` 테스트로 대체된 Stage 5-8 Python 시제품 모듈 5종(`salus_pkg.py`, `salus_bindgen.py`, `salus_lint.py`, `salus_regulatory.py`, `m5_volume_corpus.py`)은 고유 검증을 네이티브 CLI 및 `.sal` 픽스처로 이관한 뒤 제거했으며, `tools/qualification_kit.py`는 네이티브 `salus audit --json` 및 `salus coverage-matrix --json` 출력을 직접 사용하도록 분리했다. 나머지 14개 활성 스크립트(`salus_sbom_provenance.py`, `release_sign.py`, `release_symbols.py`, `salus_evidence.py`, `qualification_kit.py`, `cvd_drill.py`, `gateway_journal.py`, `quarantine_cli.py`, `med_core.py`, `med_dicom.py`, `med_hl7_fhir.py`, `net_audit_policy.py`, `m2_adt_a08_a40.py`, `p4_pacs.py`)는 활성 CI·릴리스 워크플로, Track M 재현성(`#101`), 또는 네이티브 CLI 대응 기능이 없는 G3·G3b·G4 검증 모델로 3계층에 명시적으로 유지한다.
+
 ## 컴파일러와 런타임
 
 `make -C compiler/prototype`는 C++20 소스와 C로 작성된 Monocypher를 컴파일해 `salus` 바이너리와 정적 런타임 아카이브 `libsalus_rt.a`를 만든다. 네이티브 빌드에서 `salus build`는 LLVM IR을 생성하고 기본값 `clang++` 또는 `SALUS_CLANGXX`로 지정한 컴파일러를 호출해 이 아카이브를 링크한다. `--backend kcenon`을 지정한 경우에도 `salus build`는 `python3`를 호출하지 않고 `--kcenon-prefix DIR`, `SALUS_KCENON_PREFIX`, 또는 `.salus-build/kcenon-build` 아래의 사전 빌드 정적 아카이브와 선택적 `salus-kcenon-links.v1` 매니페스트를 C++20에서 직접 해석해 링크한다. `tools/kcenon_deps.py`는 오프라인·CI 사전 취득과 CMake 부트스트랩 보조 스크립트로만 사용된다. [컴파일과 링크 규칙](../compiler/prototype/Makefile) · [네이티브 빌드 구현](../compiler/prototype/native_build.cpp) · [kcenon 런타임 ABI](runtime/kcenon-runtime-abi.ko.md)

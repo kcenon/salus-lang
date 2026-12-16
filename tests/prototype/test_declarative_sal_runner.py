@@ -27,31 +27,35 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
         )
 
     def test_repo_ui_declarative_directory_passes(self) -> None:
+        expected_count = len(list((ROOT / "tests/ui/declarative").glob("*.sal")))
+        self.assertGreaterEqual(expected_count, 10)
         with tempfile.TemporaryDirectory() as tmp:
             junit_path = Path(tmp) / "ui-junit.xml"
             text_res = self.run_salus("test", "--junit", str(junit_path), "tests/ui/declarative")
             self.assertEqual(text_res.returncode, 0, f"stderr:\n{text_res.stderr}\nstdout:\n{text_res.stdout}")
-            self.assertIn("8 passed, 0 failed, 0 errors", text_res.stdout)
+            self.assertIn(f"{expected_count} passed, 0 failed, 0 errors", text_res.stdout)
             self.assertTrue(junit_path.is_file())
-            self.assertIn('tests="8" failures="0" errors="0"', junit_path.read_text(encoding="utf-8"))
+            self.assertIn(f'tests="{expected_count}" failures="0" errors="0"', junit_path.read_text(encoding="utf-8"))
 
             json_res = self.run_salus("test", "--json", "tests/ui/declarative")
             self.assertEqual(json_res.returncode, 0, json_res.stderr)
             report = json.loads(json_res.stdout)
-            self.assertEqual(len(report["cases"]), 8)
+            self.assertEqual(len(report["cases"]), expected_count)
             self.assertEqual(report["errors"], [])
             self.assertTrue(all(case["status"] == "passed" for case in report["cases"]))
 
     def test_repo_run_declarative_directory_all_three_engines(self) -> None:
+        expected_count = len(list((ROOT / "tests/run/declarative").glob("*.sal")))
+        self.assertGreaterEqual(expected_count, 7)
         text_res = self.run_salus("test", "--engines=both", "tests/run/declarative")
         self.assertEqual(text_res.returncode, 0, f"stderr:\n{text_res.stderr}\nstdout:\n{text_res.stdout}")
-        self.assertIn("6 passed, 0 failed, 0 errors", text_res.stdout)
+        self.assertIn(f"{expected_count} passed, 0 failed, 0 errors", text_res.stdout)
 
         json_res = self.run_salus("test", "--json", "--engines=both", "tests/run/declarative")
         self.assertEqual(json_res.returncode, 0, json_res.stderr)
         report = json.loads(json_res.stdout)
         self.assertEqual(report["engines"], "both")
-        self.assertEqual(len(report["cases"]), 6)
+        self.assertEqual(len(report["cases"]), expected_count)
         self.assertEqual(report["errors"], [])
         self.assertTrue(all(case["status"] == "passed" for case in report["cases"]))
 
