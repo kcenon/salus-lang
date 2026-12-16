@@ -1667,11 +1667,13 @@ MIR_CASES = (
          "fn main() { let a: Result<i32, Fault> = Ok(5); "
          "let b: Result<i32, Fault> = Err(Fault { code: 9 }); "
          "io::println(a.is_ok()); io::println(b.is_err()); "
+         "io::println(a.map_or(0, |x| x + 2)); "
+         "io::println(b.map_or(true, |x| x > 0)); "
          "io::println(a.map(|x| x + 1).and_then(|x| twice(x)).unwrap_or(-1)); "
          "match b.map_err(|e| Fault { code: e.code + 2 }) { "
          "Ok(_) => io::println(-1), Err(e) => io::println(e.code), } }\n",
-         (0, "true\ntrue\n12\n11\n", ""), MIR,
-         mir=(("meta.method", "ResultMap ResultIsOk ResultIsErr ResultUnwrapOr ResultAndThen ResultMapErr"),)),
+         (0, "true\ntrue\n7\ntrue\n12\n11\n", ""), MIR,
+         mir=(("meta.method", "ResultMap ResultMapOr ResultIsOk ResultIsErr ResultUnwrapOr ResultAndThen ResultMapErr"),)),
     Case("OK-mir-vector-methods", "Vec의 변환·집계·조건 판정과 삭제 후 상태를 확인한다", MIR_BASIS,
          in_main("var v = Vec::<i32>::new(); v.push(2); v.push(3); v.push(4); "
                  "let w = v.filter(|x| x > 2).map(|x| x * 2); "

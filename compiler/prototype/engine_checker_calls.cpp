@@ -1413,6 +1413,34 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         info.type = struct_type(*explicit_result(out_inner, err_type, e.pos));
         return record(e, std::move(info));
     }
+    if (is_checked_result(receiver) && name == "map_or") {
+        require_arity(e, ".map_or", 2, e.args.size() - 1);
+        if (receiver.structure->variants.front().fields.empty())
+            fail(e.pos, "E_TYPE", "Result<void, E>.map_or is not supported; use match instead");
+        const auto& argument = e.args[2];
+        if ((argument.kind != Expr::Kind::Closure && argument.kind != Expr::Kind::MoveClosure) ||
+            argument.closure_async || argument.params.size() != 1)
+            fail(argument.pos, "E_TYPE", "Result.map_or requires a synchronous closure with one parameter");
+        const Type& inner = receiver.structure->variants.front().fields.front();
+        const ClosureInfo& mapper = check_closure(argument, scope, nullptr, &inner, false);
+        const Type& out_type = analysis_.signatures.at(&mapper.body).result;
+        if (out_type.kind == Kind::Void || out_type.kind == Kind::Never)
+            fail(argument.pos, "E_TYPE", "Result.map_or closure must return a value");
+        const Type fallback = check_expected(e.args[1], scope, out_type);
+        require_signature_type(out_type, fallback, e.args[1].pos, "Result.map_or default");
+        ExprInfo closure_info;
+        closure_info.type = simple_type(Kind::Closure);
+        closure_info.type.closure = &mapper;
+        closure_info.closure = &mapper;
+        record(argument, std::move(closure_info));
+        note_call(mapper.body, e.pos);
+        ExprInfo info;
+        info.method = Method::ResultMapOr;
+        info.closure = &mapper;
+        info.type = out_type;
+        info.predicate_call = in_contract_;
+        return record(e, std::move(info));
+    }
     if (receiver.kind == Kind::Phi && name == "map") {
         require_arity(e, ".map", 1, e.args.size() - 1);
         const auto& argument = e.args[1];
@@ -1439,7 +1467,28 @@ Type Checker::check_method(const Expr& e, const Scope& scope, const Type* expect
         info.type = phi_type(out_inner);
         return record(e, std::move(info));
     }
-    const std::vector<Type> args = check_args(e, 1, scope);
+    std::vector<Type> args;
+    args.reserve(e.args.size() - 1);
+    bool recovered_async_borrow = false;
+    for (std::size_t i = 1; i < e.args.size(); ++i) {
+        const Expr& arg = e.args[i];
+        try {
+            args.push_back(check_expr(arg, scope));
+        } catch (const Diagnostic& d) {
+            if (arg.kind == Expr::Kind::Closure && arg.closure_async && d.code == "E_BORROW" &&
+                prefix_diagnostics_.size() < local_body_recovery_limit_) {
+                prefix_diagnostics_.push_back(d);
+                sort_body_diagnostics_ = true;
+                const Type never = simple_type(Kind::Never);
+                record(arg, never);
+                args.push_back(never);
+                recovered_async_borrow = true;
+                continue;
+            }
+            throw;
+        }
+    }
+    if (recovered_async_borrow) return record(e, simple_type(Kind::Never));
     ExprInfo info;
 
     if (receiver.kind == Kind::Never) return record(e, receiver);

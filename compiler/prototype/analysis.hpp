@@ -172,6 +172,7 @@ Type parse_error_type();
 Type checked_result_type(bool has_byte);
 bool is_checked_result(const Type& type);
 bool is_option(const Type& type);
+bool is_unit_enum(const Type& type);
 const Type& option_payload(const StructInfo& option);
 bool is_unit_result(const Type& type);
 bool is_main_result(const Type& type);
@@ -204,7 +205,7 @@ enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn,
                     AtomicLoad, AtomicStore, CellGet, CellSet, Into, VecLen, VecPush, VecRemove, VecRetain, ArcClone,
                     FloatMin, FloatMax, FloatIsNan, FloatIsFinite, PhiReveal, PhiMap,
                     OptionMap, OptionIsSome, OptionIsNone, OptionUnwrapOr, OptionAndThen,
-                    ResultMap, ResultIsOk, ResultIsErr, ResultUnwrapOr, ResultAndThen, ResultMapErr,
+                    ResultMap, ResultMapOr, ResultIsOk, ResultIsErr, ResultUnwrapOr, ResultAndThen, ResultMapErr,
                     VecMap, VecFilter, VecIsEmpty, VecPop, VecClear, VecFold, VecAny, VecAll,
                     CheckedConvert, RoundConvert };
 

@@ -1908,6 +1908,19 @@ private:
             ok_tag.integer = 0;
             co_return own(meta.type.structure, {ok_tag, std::move(mapped)});
         }
+        if (meta.method == Method::ResultMapOr) {
+            Value fallback = co_await eval(e.args[1], env);
+            const auto tag = receiver.object->slots.front().integer;
+            if (tag != 0) co_return fallback;
+            const Type& ok_type = result_success_type(*info(e.args[0]).type.structure);
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(is_owned(ok_type) ? take_first_payload(receiver) : receiver.object->slots.at(1));
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
         if (meta.method == Method::VecMap) {
             auto& object = *receiver.object;
             std::vector<Value> out_slots;
@@ -2061,7 +2074,7 @@ private:
         case Method::Spawn: case Method::SpawnJob: case Method::VecRetain: case Method::PhiMap:
         case Method::OptionMap: case Method::OptionIsSome: case Method::OptionIsNone:
         case Method::OptionUnwrapOr: case Method::OptionAndThen:
-        case Method::ResultMap: case Method::ResultIsOk: case Method::ResultIsErr:
+        case Method::ResultMap: case Method::ResultMapOr: case Method::ResultIsOk: case Method::ResultIsErr:
         case Method::ResultUnwrapOr: case Method::ResultAndThen: case Method::ResultMapErr:
         case Method::VecMap: case Method::VecFilter: case Method::VecIsEmpty:
         case Method::VecPop: case Method::VecClear: case Method::VecFold:
@@ -2102,11 +2115,11 @@ private:
 
     coop::Routine<Value> eval_binary(const Expr& e, Env& env, std::string op, Kind result) {
         const Type& operand_type = info(e.args[0]).type;
-        if (is_option(operand_type)) {
+        if (is_option(operand_type) || is_checked_result(operand_type) || is_unit_enum(operand_type)) {
             const Value left = co_await borrow(e.args[0], env);
             const Value right = co_await borrow(e.args[1], env);
             Value out;
-            out.boolean = equal_options(operand_type, left, right) == (op == "==");
+            out.boolean = equal_values(operand_type, left, right) == (op == "==");
             co_return out;
         }
         const Value left = co_await eval(e.args[0], env);
@@ -2220,19 +2233,29 @@ private:
         return equal == (op == "==");
     }
 
-    static bool equal_options(const Type& type, const Value& left, const Value& right) {
-        const Type* payload = &type;
-        const Value* a = &left;
-        const Value* b = &right;
-        while (is_option(*payload)) {
-            const auto tag = a->object->slots.front().integer;
-            if (tag != b->object->slots.front().integer) return false;
+    static bool equal_values(const Type& type, const Value& left, const Value& right) {
+        if (is_option(type)) {
+            const auto tag = left.object->slots.front().integer;
+            if (tag != right.object->slots.front().integer) return false;
             if (tag != 0) return true;
-            a = &a->object->slots.at(1);
-            b = &b->object->slots.at(1);
-            payload = &option_payload(*payload->structure);
+            return equal_values(option_payload(*type.structure),
+                                left.object->slots.at(1), right.object->slots.at(1));
         }
-        return compare_scalar("==", scalar_storage_kind(*payload), *a, *b);
+        if (is_checked_result(type)) {
+            const auto tag = left.object->slots.front().integer;
+            if (tag != right.object->slots.front().integer) return false;
+            if (tag == 0) {
+                const Type& ok = result_success_type(*type.structure);
+                if (ok.kind == Kind::Void) return true;
+                return equal_values(ok, left.object->slots.at(1), right.object->slots.at(1));
+            }
+            return equal_values(result_error_type(*type.structure),
+                                left.object->slots.at(1), right.object->slots.at(1));
+        }
+        if (is_unit_enum(type)) {
+            return left.object->slots.front().integer == right.object->slots.front().integer;
+        }
+        return compare_scalar("==", scalar_storage_kind(type), left, right);
     }
 
     // -- 동기 AST 고속 경로(코루틴 프레임 힙 할당 제거) -----------------------
@@ -2270,6 +2293,7 @@ private:
             case Method::OptionUnwrapOr:
             case Method::OptionAndThen:
             case Method::ResultMap:
+            case Method::ResultMapOr:
             case Method::ResultIsOk:
             case Method::ResultIsErr:
             case Method::ResultUnwrapOr:
@@ -2601,11 +2625,11 @@ private:
 
     Value eval_binary_sync(const Expr& e, Env& env, std::string_view op, Kind result) {
         const Type& operand_type = info(e.args[0]).type;
-        if (is_option(operand_type)) {
+        if (is_option(operand_type) || is_checked_result(operand_type) || is_unit_enum(operand_type)) {
             const Value left = borrow_sync(e.args[0], env);
             const Value right = borrow_sync(e.args[1], env);
             Value out;
-            out.boolean = equal_options(operand_type, left, right) == (op == "==");
+            out.boolean = equal_values(operand_type, left, right) == (op == "==");
             return out;
         }
         const Value left = eval_sync(e.args[0], env);

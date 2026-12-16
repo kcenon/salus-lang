@@ -1572,14 +1572,15 @@ private:
     }
 
     bool function_name(const Expr& e) const {
-        const bool option_variant = e.text == "None" || e.text == "Some";
-        const auto* selected = option_variant ? modules::selected_member(program_.modules, e.pos.file, e.text) : nullptr;
+        const bool variant = e.text == "None" || e.text == "Some" || e.text == "Ok" || e.text == "Err";
+        const auto* selected = variant ? modules::selected_member(program_.modules, e.pos.file, e.text) : nullptr;
         return (local_functions_ && local_functions_->find(e.text)) ||
             analysis_.functions.contains(scoped_name(e.pos.file, e.text)) ||
             (selected && selected->kind == LinkedExport::Kind::Function);
     }
 
     int option_literal_context(const Expr& e, const Scope& scope);
+    int result_literal_context(const Expr& e, const Scope& scope);
 
     Type check_name(const Expr& e, const Scope& scope, bool shared_observation = false,
                     const Type* expect = nullptr, bool read = true);

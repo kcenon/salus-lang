@@ -110,6 +110,18 @@
     "parameters": "raw: u16"
   },
   {
+    "path": "docs/03-safety.md",
+    "line": 159,
+    "snippet_sha256": "c66a92bcfaf8ec446826c70a8b1b6d9a0a1b117fe6291b54a140a44ff7de1d88",
+    "parameters": "p: Patient",
+    "doc_modules": [
+      {"module": "med.doc_phi", "source": "tests/doc/prelude/med/doc_phi.sal"}
+    ],
+    "doc_imports": {
+      "med.doc_phi": ["PersonName", "Date", "ResidentNo", "Secret"]
+    }
+  },
+  {
     "path": "docs/06-pacs-3d.md",
     "line": 14,
     "snippet_sha256": "ec89983e109d6f2fedfd3773eb9afc88647f3b6f65514a51f6fde3f68c4939be",
