@@ -176,45 +176,35 @@ class BuildAutolinkTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            empty_bin = tmp_path / "empty-bin"
-            empty_bin.mkdir()
+            # Poison PATH with failing python* shims (while preserving host linker discovery for clang++).
+            poison_bin = tmp_path / "poison-bin"
+            poison_bin.mkdir()
+            for py_name in ("python", "python3", *(f"python3.{minor}" for minor in range(8, 16))):
+                shim = poison_bin / py_name
+                shim.write_text('#!/bin/sh\necho "PYTHON_MUST_NOT_RUN" >&2\nexit 99\n', encoding="utf-8")
+                shim.chmod(0o755)
             cache_dir = tmp_path / "salus-cache"
-            no_python_env = {
-                "HOME": os.environ.get("HOME", str(tmp_path)),
-                "PATH": str(empty_bin),
-                "SALUS_CC": clang_bin,
-                "SALUS_CLANGXX": cxx_bin,
-                "SALUS_CACHE_DIR": str(cache_dir),
-            }
-            for passthrough in ("DEVELOPER_DIR", "SDKROOT", "TMPDIR"):
-                if passthrough in os.environ:
-                    no_python_env[passthrough] = os.environ[passthrough]
-            self.assertIsNone(shutil.which("python3", path=no_python_env["PATH"]))
-            self.assertIsNone(shutil.which("python", path=no_python_env["PATH"]))
+            poison_env = dict(os.environ)
+            poison_env["PATH"] = f"{poison_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+            poison_env["SALUS_CC"] = clang_bin
+            poison_env["SALUS_CLANGXX"] = cxx_bin
+            poison_env["SALUS_CACHE_DIR"] = str(cache_dir)
+            self.assertEqual(shutil.which("python3", path=poison_env["PATH"]), str(poison_bin / "python3"))
+            self.assertEqual(shutil.which("python", path=poison_env["PATH"]), str(poison_bin / "python"))
 
-            # 1) Pure CMake prefix without manifest file, and without python/python3 in PATH.
+            # 1) Pure CMake prefix without manifest file, and without runnable python* in PATH.
             exe_pure = tmp_path / "app_pure"
             build_pure = subprocess.run(
                 [str(SALUS), "build", "--backend=kcenon", "--kcenon-prefix", str(prefix), "-o", str(exe_pure), str(src)],
-                env=no_python_env,
+                env=poison_env,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(build_pure.returncode, 0, f"pure prefix stderr:\n{build_pure.stderr}")
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", build_pure.stderr)
             run_pure = subprocess.run([str(exe_pure)], capture_output=True, text=True)
             self.assertEqual(run_pure.returncode, 0, f"stderr:\n{run_pure.stderr}")
             self.assertEqual(run_pure.stdout.strip(), "mock-kcenon::thread")
-
-            # Poison PATH with failing python3/python shims to verify neither is ever invoked.
-            poison_bin = tmp_path / "poison-bin"
-            poison_bin.mkdir()
-            for py_name in ("python3", "python"):
-                shim = poison_bin / py_name
-                shim.write_text('#!/bin/sh\necho "PYTHON_MUST_NOT_RUN" >&2\nexit 99\n', encoding="utf-8")
-                shim.chmod(0o755)
-            poison_env = dict(os.environ)
-            poison_env["PATH"] = f"{poison_bin}{os.pathsep}{os.environ.get('PATH', '')}"
-            poison_env["SALUS_CACHE_DIR"] = str(cache_dir)
 
             # 2) Manifest mode via SALUS_KCENON_PREFIX and via --kcenon-prefix=DIR.
             manifest_path = kcenon_deps.write_link_manifest(prefix, sanitizers=False)
