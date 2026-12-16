@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Tests for Stage 7-C: #28 (M5 volume corpus) and #27 (release evidence packager G4 ⑥)."""
+"""Tests for #27 (release-only evidence packager G4 6).
+
+M5 volume geometry validation (#28) is verified across AST, MIR, and Native engines in
+tests/run/declarative/volume_series_validation.sal and tests/prototype/test_volume_3d_acceptance.py.
+"""
 
 import json
 import sys
@@ -9,31 +13,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-import m5_volume_corpus as m5  # noqa: E402
 import salus_evidence as se  # noqa: E402
 
 
 class M5AndEvidenceTests(unittest.TestCase):
-    def test_m5_volume_corpus_valid_and_geometry_defects(self):
-        # Out-of-order IPP slices sort cleanly and pass
-        valid = [m5.CtSlice(3, 2.0), m5.CtSlice(1, 0.0), m5.CtSlice(2, 1.0)]
-        self.assertEqual(m5.validate_volume_series(valid), [])
-
-        # Missing slice detected
-        missing = [m5.CtSlice(1, 0.0), m5.CtSlice(2, 1.0), m5.CtSlice(4, 3.0)]
-        errs_miss = m5.validate_volume_series(missing)
-        self.assertTrue(any("E_VOL_MISSING_SLICE" in e for e in errs_miss))
-
-        # Gantry tilt detected
-        tilted = [m5.CtSlice(1, 0.0, 5.0), m5.CtSlice(2, 1.0, 5.0), m5.CtSlice(3, 2.0, 5.0)]
-        errs_tilt = m5.validate_volume_series(tilted)
-        self.assertTrue(any("E_VOL_GANTRY_TILT" in e for e in errs_tilt))
-
-        # Spacing deviation detected
-        uneven = [m5.CtSlice(1, 0.0), m5.CtSlice(2, 1.25), m5.CtSlice(3, 2.25)]
-        errs_sp = m5.validate_volume_series(uneven)
-        self.assertTrue(any("E_VOL_SPACING" in e for e in errs_sp))
-
     def test_release_evidence_accepts_release_and_refuses_non_release_profiles(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "evidence"
