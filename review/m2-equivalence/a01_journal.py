@@ -93,9 +93,29 @@ def _json_object(data, what):
     return value
 
 
+def _chmod_wal_sidecars(path: Path) -> None:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    for suffix in ("-wal", "-shm"):
+        sidecar = path.with_name(path.name + suffix)
+        try:
+            fd = os.open(sidecar, flags)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise JournalError("journal_invalid") from exc
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise JournalError("journal_invalid")
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+
+
 class Journal:
     def __init__(self, path: Path, binding: str):
         self._lock = self._fd = self.db = None
+        self._verified = False
         self.trace_transaction = None
         path = Path(path)
         try:
@@ -139,11 +159,15 @@ class Journal:
                 if info.st_size:
                     raise JournalError("journal_invalid")  # 관련 없는 데이터베이스
                 os.fchmod(self._fd, 0o600)
-                self.db.execute("PRAGMA journal_mode = DELETE")
+                self.db.execute("PRAGMA journal_mode = WAL")
+                self.db.execute("PRAGMA wal_autocheckpoint = 1000")
                 self._initialize(binding)
             self._verify(binding)
-            if self.db.execute("PRAGMA journal_mode").fetchone()[0].lower() != "delete":
+            if self.db.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
                 raise JournalError("journal_invalid")
+            self.db.execute("PRAGMA wal_autocheckpoint = 1000")
+            _chmod_wal_sidecars(path)
+            self._verified = True
         except sqlite3.Error as exc:
             raise JournalError("journal_invalid") from exc
 
@@ -194,10 +218,16 @@ class Journal:
         return int(text)
 
     def close(self):
-        db, fd, lock = self.db, self._fd, self._lock
+        db, fd, lock, verified = self.db, self._fd, self._lock, self._verified
         self.db = self._fd = self._lock = None
+        self._verified = False
         try:
             if db is not None:
+                if verified:
+                    try:
+                        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    except sqlite3.Error:
+                        pass
                 db.close()
         finally:
             if fd is not None:

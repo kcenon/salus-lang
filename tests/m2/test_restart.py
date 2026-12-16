@@ -16,6 +16,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -864,6 +865,43 @@ class CrashRestart(unittest.TestCase):
                     self.assertEqual(db.execute("SELECT value FROM kv WHERE request_hash IS NOT NULL").fetchall(),
                                      [(original + b"\t" + response[len(START):-len(END)],)])
                     self.assertEqual(db.execute("SELECT count(*) FROM intents").fetchone(), (0,))
+
+    def test_wal_mode_permissions_checkpoint_and_foreign_delete_db_preservation(self):
+        path = self.state / "wal-mode.sqlite3"
+        ack = b"MSH|test\rMSA|AA|IN-A01-01\r"
+        writes = {b"msg:send:site:IN-A01-01": MESSAGE + b"\t" + ack}
+        patient = b'{"resourceType":"Patient","id":"pt-wal"}'
+        rows = [b'{"body":{"event":"patient-registered"}}']
+        with Journal(path, "test-wal") as journal:
+            self.assertEqual(journal.db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+            self.assertEqual(journal.db.execute("PRAGMA synchronous").fetchone()[0], 2)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            staged = journal.stage(MESSAGE, writes, {"pt-wal": patient}, rows, ack)
+            journal.mark_attempt("pt-wal")
+            journal.finish(staged)
+            for suffix in ("-wal", "-shm"):
+                sidecar = path.with_name(path.name + suffix)
+                if sidecar.exists():
+                    self.assertEqual(stat.S_IMODE(sidecar.stat().st_mode), 0o600)
+        # close() checkpoints WAL so read-only URI sees committed rows even cleanly uncheckpointed before close.
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+            self.assertEqual(db.execute("SELECT count(*) FROM kv").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM audit").fetchone(), (1,))
+
+        foreign_delete = self.state / "foreign-delete.sqlite3"
+        with closing(sqlite3.connect(foreign_delete)) as db:
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("CREATE TABLE other(x TEXT)")
+            db.execute("INSERT INTO other VALUES ('keep')")
+            db.commit()
+        before = foreign_delete.read_bytes()
+        with self.assertRaises(JournalError):
+            Journal(foreign_delete, "test-wal")
+        self.assertEqual(foreign_delete.read_bytes(), before)
+        with closing(sqlite3.connect(foreign_delete)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "delete")
+            self.assertEqual(db.execute("SELECT * FROM other").fetchall(), [("keep",)])
 
 
 if __name__ == "__main__":
