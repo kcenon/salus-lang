@@ -225,12 +225,12 @@
         "id": "salus",
         "aliases": ["Salus", "salus"],
         "extensions": [".sal"],
-        "icon": { "light": "./images/sal-file.svg", "dark": "./images/sal-file.svg" },
+        "icon": { "light": "./images/sal-file-light.svg", "dark": "./images/sal-file-dark.svg" },
         "configuration": "./language-configuration.json"
       },
       {
         "id": "salus-project", "aliases": ["Salus Project"], "extensions": [".salproj"],
-        "icon": { "light": "./images/sal-file.svg", "dark": "./images/sal-file.svg" },
+        "icon": { "light": "./images/salproj-file-light.svg", "dark": "./images/salproj-file-dark.svg" },
         "configuration": "./language-configuration.json"
       }
     ],
