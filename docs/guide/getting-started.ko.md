@@ -91,7 +91,7 @@ fn main() {
 dose.sal:4:27: [E_UNIT] cannot add f64[mg] and f64[g]; both measure the same dimension at a different scale and Salus never converts implicitly; convert explicitly with `as f64[mg]`
 ```
 
-메시지가 알려 주는 대로 오른쪽 값을 `0.75[g] as f64[mg]`로 바꾸면 `1000 mg`을 출력한다. 정적 진단이 하나라도 있으면 프로그램은 실행되지 않고 종료 코드는 1이다. 진단 코드별 원인과 고치는 방법은 [진단 해결하기](diagnostics.md)에 있다.
+메시지가 알려 주는 대로 오른쪽 값을 `0.75[g] as f64[mg]`로 바꾸면 `1000 mg`을 출력한다. 정적 진단이 하나라도 있으면 프로그램은 실행되지 않고 종료 코드는 1이다. 진단 코드별 원인과 고치는 방법은 [진단 해결하기](diagnostics.ko.md)에 있다.
 
 여러 오류를 한 번에 보려면 `salus check --max-errors 50 파일.sal`을 쓴다. 기본값은 첫 오류 하나다.
 
@@ -143,10 +143,10 @@ code --install-extension "$(ls -t salus-*.vsix | head -n 1)"    # 방금 만든 
 
 배포받은 VSIX가 따로 있으면 `code --install-extension 파일.vsix`로 바로 설치한다.
 
-`.sal` 파일을 열면 편집 중에 진단이 **문제** 패널에 나오고, 오른쪽 위 **▶ 현재 파일 실행**으로 실행한다. **F5**는 MIR 디버거를 연다. 자세한 기능은 [확장 설명서](../../editors/vscode/README.md)에 있다.
+`.sal` 파일을 열면 편집 중에 진단이 **문제** 패널에 나오고, 오른쪽 위 **▶ 현재 파일 실행**으로 실행한다. **F5**는 MIR 디버거를 연다. 자세한 기능은 [확장 설명서](../../editors/vscode/README.ko.md)에 있다.
 
 ## 다음에 읽을 것
 
-- 문법을 차례로 익히려면 [언어 둘러보기](language.md)
-- 단위·소유권·보호 값 같은 안전 기능은 [안전을 위한 타입](safety.md)
-- 저장소의 실행 예제 목록은 [`examples/`](../../examples/)와 [언어 실습](../../examples/language/README.md)
+- 문법을 차례로 익히려면 [언어 둘러보기](language.ko.md)
+- 단위·소유권·보호 값 같은 안전 기능은 [안전을 위한 타입](safety.ko.md)
+- 저장소의 실행 예제 목록은 [`examples/`](../../examples/)와 [언어 실습](../../examples/language/README.ko.md)

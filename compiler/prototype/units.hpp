@@ -52,6 +52,14 @@ enum class IntegerUnitContext { Cast, DurationLiteral };
 std::uint64_t i64_unit_scale(const Unit& from, const Unit& to, Position pos,
                              IntegerUnitContext context = IntegerUnitContext::Cast);
 
+struct IntegerUnitRatio {
+    std::uint64_t num = 1;
+    std::uint64_t den = 1;
+    std::int32_t overflow = 0; // 0 = exact, 1 = num overflow (den == 1), 2 = den overflow (num == 1)
+};
+IntegerUnitRatio i32_unit_ratio(const Unit& from, const Unit& to, Position pos);
+IntegerUnitRatio i64_unit_ratio(const Unit& from, const Unit& to, Position pos);
+
 double convert_unit_value(double value, double scale, double offset);
 std::string unit_text(const Unit& unit);
 

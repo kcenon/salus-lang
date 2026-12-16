@@ -50,6 +50,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <string>
@@ -626,31 +627,67 @@ UnitConversion unit_conversion(const Unit& from, const Unit& to, Position pos,
     return UnitConversion{*scale, *shift};
 }
 
-static std::uint64_t integer_unit_scale(const Unit& from, const Unit& to, Position pos,
-                                        std::uint64_t limit, std::string_view type, IntegerUnitContext context) {
-    const auto typed = [&](const Unit& unit) { return std::string(type) + "[" + unit_text(unit) + "]"; };
-    const auto prefix = "cannot convert " + typed(from) + " to " + typed(to) +
-        (context == IntegerUnitContext::Cast ? " with `as`: " : " in a duration literal: ");
+static PrimeScale integer_unit_prime_scale(const Unit& from, const Unit& to, Position pos,
+                                            std::string_view prefix) {
     const Analysis source = analyse(from), target = analyse(to);
-    if (!same_dimension(source, target)) fail(pos, prefix + "the units measure different quantities");
+    if (!same_dimension(source, target)) fail(pos, std::string(prefix) + "the units measure different quantities");
     const Atom* from_point = point_atom(from);
     const Atom* to_point = point_atom(to);
     const Rational from_origin = from_point ? from_point->origin : Rational{};
     const Rational to_origin = to_point ? to_point->origin : Rational{};
     if ((from_origin - to_origin).num != 0)
-        fail(pos, prefix + "integer unit conversion cannot change the origin");
-    const PrimeScale scale = source.scale - target.scale;
+        fail(pos, std::string(prefix) + "integer unit conversion cannot change the origin");
+    return source.scale - target.scale;
+}
+
+static bool accumulate_prime_power(std::uint64_t& value, std::uint64_t prime, int count, std::uint64_t limit) {
+    for (int remaining = count; remaining > 0; --remaining) {
+        if (value > limit / prime) return false;
+        value *= prime;
+    }
+    return true;
+}
+
+static std::uint64_t integer_unit_scale(const Unit& from, const Unit& to, Position pos,
+                                        std::uint64_t limit, std::string_view type, IntegerUnitContext context) {
+    const auto typed = [&](const Unit& unit) { return std::string(type) + "[" + unit_text(unit) + "]"; };
+    const auto prefix = "cannot convert " + typed(from) + " to " + typed(to) +
+        (context == IntegerUnitContext::Cast ? " with `as`: " : " in a duration literal: ");
+    const PrimeScale scale = integer_unit_prime_scale(from, to, pos, prefix);
     for (const auto exponent : scale)
         if (exponent < 0) fail(pos, prefix + "integer unit conversion would divide and could lose a remainder");
     std::uint64_t factor = 1;
     for (std::size_t i = 0; i < scale.size(); ++i) {
-        const auto prime = static_cast<std::uint64_t>(kScalePrimes[i]);
-        for (auto remaining = scale[i]; remaining > 0; --remaining) {
-            if (factor > limit / prime) return limit;
-            factor *= prime;
-        }
+        if (!accumulate_prime_power(factor, static_cast<std::uint64_t>(kScalePrimes[i]), scale[i], limit))
+            return limit;
     }
     return factor;
+}
+
+static IntegerUnitRatio integer_unit_ratio(const Unit& from, const Unit& to, Position pos, std::string_view type) {
+    const auto typed = [&](const Unit& unit) { return std::string(type) + "[" + unit_text(unit) + "]"; };
+    const auto prefix = "cannot convert " + typed(from) + " to " + typed(to) + ": ";
+    const PrimeScale scale = integer_unit_prime_scale(from, to, pos, prefix);
+    constexpr std::uint64_t max_u64 = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t num = 1;
+    std::uint64_t den = 1;
+    bool num_overflow = false;
+    bool den_overflow = false;
+    for (std::size_t i = 0; i < scale.size(); ++i) {
+        const auto prime = static_cast<std::uint64_t>(kScalePrimes[i]);
+        if (scale[i] > 0) {
+            if (!accumulate_prime_power(num, prime, scale[i], max_u64)) num_overflow = true;
+        } else if (scale[i] < 0) {
+            if (!accumulate_prime_power(den, prime, -scale[i], max_u64)) den_overflow = true;
+        }
+    }
+    if ((num_overflow && (den > 1 || den_overflow)) || (den_overflow && num > 1))
+        fail(pos, prefix + "integer unit conversion scale exceeds 64-bit range");
+    IntegerUnitRatio ratio;
+    ratio.num = num_overflow ? max_u64 : num;
+    ratio.den = den_overflow ? max_u64 : den;
+    ratio.overflow = num_overflow ? 1 : (den_overflow ? 2 : 0);
+    return ratio;
 }
 
 std::int64_t i32_unit_scale(const Unit& from, const Unit& to, Position pos) {
@@ -659,6 +696,14 @@ std::int64_t i32_unit_scale(const Unit& from, const Unit& to, Position pos) {
 
 std::uint64_t i64_unit_scale(const Unit& from, const Unit& to, Position pos, IntegerUnitContext context) {
     return integer_unit_scale(from, to, pos, i64_unit_scale_limit, "i64", context);
+}
+
+IntegerUnitRatio i32_unit_ratio(const Unit& from, const Unit& to, Position pos) {
+    return integer_unit_ratio(from, to, pos, "i32");
+}
+
+IntegerUnitRatio i64_unit_ratio(const Unit& from, const Unit& to, Position pos) {
+    return integer_unit_ratio(from, to, pos, "i64");
 }
 
 double convert_unit_value(double value, double scale, double offset) {

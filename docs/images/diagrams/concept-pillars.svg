@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 355" width="100%" role="img" aria-label="Salus Design Pillars for Clinical Software">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/></marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/></marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/></marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/></marker>
+  </defs>
+  <rect x="2" y="2" width="896" height="351" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="450.0" y="28" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a">Salus Design Pillars for Clinical Software</text>
+  <text x="450.0" y="47" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748b">Preventing unit confusion, coordinate flips, PHI leaks, and silent errors at compile time</text>
+  <rect x="28" y="66" width="268" height="265" rx="10" fill="#ffffff" stroke="#2563eb" stroke-width="1.6"/>
+  <path d="M 38 66 H 286 Q 296 66 296 76 V 96 H 28 V 76 Q 28 66 38 66 Z" fill="#eff6ff" stroke="#2563eb" stroke-width="1.2"/>
+  <text x="162.0" y="86" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1e3a8a">1. Units, Ranges &amp; Codes</text>
+  <text x="42" y="116" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#1d4ed8">- UCUM dimensions: 500[mL] / 4[h]</text>
+  <text x="42" y="138" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#1d4ed8">- No implicit mg &lt;-&gt; g coercion</text>
+  <text x="42" y="160" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#1d4ed8">- Forbidden &#x27;cc&#x27; rejected (E_UNIT)</text>
+  <text x="42" y="182" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#1d4ed8">- Temp: Point (Cel) vs Diff (K)</text>
+  <text x="42" y="204" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#1d4ed8">- Infallible range types (HeartRate)</text>
+  <text x="42" y="226" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#1d4ed8">- Code literals: loinc! / snomed!</text>
+  <rect x="316" y="66" width="268" height="265" rx="10" fill="#ffffff" stroke="#059669" stroke-width="1.6"/>
+  <path d="M 326 66 H 574 Q 584 66 584 76 V 96 H 316 V 76 Q 316 66 326 66 Z" fill="#ecfdf5" stroke="#059669" stroke-width="1.2"/>
+  <text x="450.0" y="86" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#064e3b">2. Memory, Space &amp; PHI</text>
+  <text x="330" y="116" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#047857">- Single ownership + deterministic ~T()</text>
+  <text x="330" y="138" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#047857">- Lexical &amp; NLL borrows (&amp;T / &amp;mut T)</text>
+  <text x="330" y="160" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#047857">- Point3&lt;Lps&gt; vs Point3&lt;Ras&gt; (E_SPACE)</text>
+  <text x="330" y="182" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#047857">- Phi&lt;T&gt; blocked from logs (E_PHI)</text>
+  <text x="330" y="204" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#047857">- Result&lt;T, E&gt; &amp; Option (no null/exn)</text>
+  <text x="330" y="226" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#047857">- Discarded Result rejected (E_TYPE)</text>
+  <rect x="604" y="66" width="268" height="265" rx="10" fill="#ffffff" stroke="#4f46e5" stroke-width="1.6"/>
+  <path d="M 614 66 H 862 Q 872 66 872 76 V 96 H 604 V 76 Q 604 66 614 66 Z" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="738.0" y="86" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#312e81">3. Dual Engines &amp; Proof</text>
+  <text x="618" y="116" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#4338ca">- AST / MIR / Native parity tests</text>
+  <text x="618" y="138" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#4338ca">- Unified runtime pre/post contracts</text>
+  <text x="618" y="160" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#4338ca">- Virtual-clock deterministic tasks</text>
+  <text x="618" y="182" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#4338ca">- Schedule explorer &amp; .salrec replay</text>
+  <text x="618" y="204" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#4338ca">- Built-in #[req] / #[risk_control]</text>
+  <text x="618" y="226" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#4338ca">- Claim ledger [CL-XX] in CI</text>
+</svg>

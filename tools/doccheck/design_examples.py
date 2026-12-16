@@ -39,6 +39,69 @@ def _top_level(source):
         imports.append((begin, source.previous[pos]))  # 세미콜론 뒤의 주석은 제자리에 둔다
 
 
+_HOISTED_ITEM_KEYWORDS = frozenset({
+    "struct", "enum", "static", "concept", "impl", "union", "extern",
+})
+
+
+def _item_keyword(source, pos):
+    cur = source.lexer.skip(pos)
+    while cur < len(source.text) and source.lexer.token(cur).text == "#[":
+        try:
+            cur = source.prefix_ends("outer_attr", cur)[-1]
+        except Problem:
+            return None
+    cur = source.lexer.skip(cur)
+    if cur < len(source.text) and source.lexer.token(cur).text == "export":
+        cur = source.lexer.skip(source.lexer.token(cur).end)
+    if cur >= len(source.text):
+        return None
+    tok = source.lexer.token(cur)
+    if tok.text not in _HOISTED_ITEM_KEYWORDS:
+        return None
+    if tok.text == "struct":
+        # Block statements already accept marker `struct Name;` and omitted `struct Name { ... }`.
+        name_pos = source.lexer.skip(tok.end)
+        if name_pos < len(source.text):
+            name_tok = source.lexer.token(name_pos)
+            after_pos = source.lexer.skip(name_tok.end)
+            if after_pos < len(source.text):
+                after_tok = source.lexer.token(after_pos)
+                if after_tok.text == ";":
+                    return None
+                if after_tok.text == "{":
+                    inside_pos = source.lexer.skip(after_tok.end)
+                    if inside_pos < len(source.text):
+                        inside_tok = source.lexer.token(inside_pos)
+                        if inside_tok.text == "...":
+                            close_pos = source.lexer.skip(inside_tok.end)
+                            if close_pos < len(source.text) and source.lexer.token(close_pos).text == "}":
+                                return None
+    return tok.text
+
+
+def _leading_items(grammar, text):
+    """문장 블록 맨 앞에 오는 fn 이외의 최상위 선언을 모듈 범위로 끌어올린다."""
+    source = Source(grammar, text, doc=True)
+    items = []
+    pos = 0
+    while True:
+        start = source.lexer.skip(pos)
+        if start >= len(text):
+            return []
+        if _item_keyword(source, start) is None:
+            break
+        try:
+            end = source.prefix_ends("item", start)[-1]
+        except Problem:
+            break
+        items.append((start, source.previous[end]))
+        pos = end
+    if items and source.lexer.skip(pos) < len(text):
+        return items
+    return []
+
+
 class Layout(NamedTuple):
     wrapper: str
     value_tail: bool
@@ -46,6 +109,7 @@ class Layout(NamedTuple):
     pieces: list  # (텍스트, 원문 오프셋). 합성 텍스트에는 음수로 기준 위치를 표시한다.
     module: Optional[str] = None
     tail_offset: Optional[int] = None
+    hoisted_items: tuple = ()
 
 
 # 완전한 모듈·선언 조각·함수 본문을 각각 맞는 문법 시작점에 넣는다. 문서에 생략된 바깥 구조만 보충한다.
@@ -99,7 +163,19 @@ def snippet_layout(grammar, snippet):
         except Problem as error:
             module_error = error
 
-    function = module + [("async fn __example() -> Result<_> {\n", ~0)]
+    items = _leading_items(grammar, body)
+    item_pieces = []
+    if items:
+        remaining_chars = list(body)
+        for begin, end_off in items:
+            item_pieces.extend([(body[begin:end_off], begin), ("\n", ~end_off)])
+            for i in range(begin, end_off):
+                if remaining_chars[i] != "\n":
+                    remaining_chars[i] = " "
+        body = "".join(remaining_chars)
+        tails = Source(grammar, body, doc=True).prefix_ends("doc#statements", 0)
+
+    function = module + item_pieces + [("async fn __example() -> Result<_> {\n", ~0)]
     end = len(text)
     try:
         _file(grammar, function + [(body, 0), ("\n}", ~end)])
@@ -117,11 +193,13 @@ def snippet_layout(grammar, snippet):
             remaining.parse("expr", start)
             _file(grammar, function + [(body[:start], 0), ("Ok(", ~start),
                                        (body[start:], start), ("\n)\n}", ~end)])
-            return Layout("async-body", True, len(imports), module + [(body, 0)], tail_offset=start)
+            return Layout("async-body", True, len(imports), module + [(body, 0)],
+                          tail_offset=start, hoisted_items=tuple(item_pieces))
         except Problem:
             continue
     _file(grammar, function + [(body, 0), ("\nOk(())\n}", ~end)])
-    return Layout("async-body", False, len(imports), module + [(body, 0)])
+    return Layout("async-body", False, len(imports), module + [(body, 0)],
+                  hoisted_items=tuple(item_pieces))
 
 
 def parse_snippet(grammar, snippet):

@@ -20,6 +20,8 @@
 
 A release artifact cannot be made "impossible for anyone to inspect." With administrator privileges and analysis tools, even machine code can be observed. What Salus guarantees is that the language and toolchain do not embed observation facilities into the release binary ([04](04-dual-execution.md) 4.5.2). [CL-01]
 
+![Salus Design Pillars for Clinical Software](images/diagrams/concept-pillars.svg)
+
 ## 1.3 What We Took from the Book
 
 | Book Topic | Application in Salus |
@@ -49,9 +51,13 @@ The scope of these sources is as follows:
 
 ### Priority When Principles Conflict
 
-```text
-안전(환자 위해 방지) > 의미 일치(두 엔진) > 명시성 > 성능 > 간결함
-```
+`Safety (preventing patient harm) > Semantic Equivalence (both engines) > Explicitness > Performance > Conciseness`
+
+| Conflict Scenario | Winning Principle | Concrete Rule |
+|---|---|---|
+| Integer overflow in release binaries | **Safety > Performance** | Overflow checks remain enabled in release builds even at runtime cost. [CL-06] |
+| Convenience vs. unit precision/safety | **Explicitness > Conciseness** | Class C modules forbid implicit unit-scale conversion; require explicit `as`. |
+| Stripping `dev::` APIs only in release | **Equivalence > Conciseness** | `dev::` APIs are forbidden in product modules across all build modes ([02](02-syntax.md) 2.14). [CL-20] |
 
 - Overflow checks remain enabled in release builds even at the cost of performance (Safety > Performance). [CL-06]
 - Automatic unit conversion is convenient, yet Class C modules require explicit conversion (Explicitness > Conciseness).

@@ -1,0 +1,7 @@
+module med.doc_phi;
+
+// docs/03-safety.md §3.7 블록이 참조하는 문서용 타입이다. 제품 API를 정하지 않는다.
+export struct PersonName;
+export struct Date;
+export struct ResidentNo;
+export struct Secret<T>;

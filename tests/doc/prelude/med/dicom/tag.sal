@@ -1,4 +1,10 @@
 module med.dicom.tag;
+import med.dicom.{Tag};
 
-// 빈 모듈을 거부하는 검사기를 위한 비공개 표지다.
+// 빈 모듈을 거부하는 검사기와 비공개 접근 대조를 위한 비공개 표지다.
 struct DocNamespace;
+
+// §6.1 원문(18–20행)이 참조하는 문서용 태그 상수다. 제품 사전 타입을 정하지 않는다.
+export const PatientName: Tag = ...;
+export const SliceThickness: Tag = ...;
+export const Modality: Tag = ...;
