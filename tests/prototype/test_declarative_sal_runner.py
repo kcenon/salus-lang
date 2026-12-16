@@ -46,7 +46,7 @@ class DeclarativeSalRunnerTests(unittest.TestCase):
 
     def test_repo_run_declarative_directory_all_three_engines(self) -> None:
         expected_count = len(list((ROOT / "tests/run/declarative").glob("*.sal")))
-        self.assertGreaterEqual(expected_count, 7)
+        self.assertGreaterEqual(expected_count, 15)
         text_res = self.run_salus("test", "--engines=both", "tests/run/declarative")
         self.assertEqual(text_res.returncode, 0, f"stderr:\n{text_res.stderr}\nstdout:\n{text_res.stdout}")
         self.assertIn(f"{expected_count} passed, 0 failed, 0 errors", text_res.stdout)

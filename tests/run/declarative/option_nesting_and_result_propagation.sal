@@ -1,0 +1,42 @@
+// engines: both
+// expect-stdout: absent
+// expect-stdout: missing
+// expect-stdout: ward
+// expect-stdout: 3
+// expect-stdout: 33
+// expect-stdout: 0
+// expect-stdout: 20
+// expect-stdout: 1
+// expect-stdout: 21
+// expect-stdout: 2
+// expect-stdout: ok
+module decl.run.option_nesting_and_result_propagation;
+
+struct Token { id: i32; ~Token() { io::println(self.id + 20); } }
+struct Fault { id: i32; ~Fault() { io::println(self.id + 30); } }
+fn lookup(id: i32) -> Result<String??, Fault> {
+    if id == 0 { Ok(None) }
+    else if id == 1 { Ok(Some(None)) }
+    else if id == 2 { Ok(Some(Some(String::from("ward")))) }
+    else { Err(Fault { id }) }
+}
+fn report(id: i32) -> Result<void, Fault> {
+    let Some(inner) = lookup(id)? else { io::println("absent"); return Ok(()); };
+    match inner {
+        Some(text) if text::byte_len(text) == 4 => io::println(text),
+        Some(_) => assert(false),
+        None => io::println("missing"),
+    };
+    Ok(())
+}
+fn token(id: i32) -> Token? { if id < 2 { Some(Token { id }) } else { None } }
+fn main() {
+    for id in 0..4 {
+        match report(id) { Ok(()) => {}, Err(fault) => io::println(fault.id) };
+    }
+    var i: i32 = 0;
+    while let Some(item) = token(i) { io::println(item.id); i += 1; }
+    if let None = token(i) { io::println(i); }
+    let inferred = Some(false);
+    match inferred { Some(true) => assert(false), Some(false) => io::println("ok"), None => assert(false) };
+}

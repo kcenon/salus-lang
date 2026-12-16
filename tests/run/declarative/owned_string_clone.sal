@@ -1,0 +1,33 @@
+// engines: both
+// expect-stdout: before
+// expect-stdout: after
+// expect-stdout: scope
+// expect-stdout: scope
+// expect-stdout: temporary
+// expect-stdout: temporary
+// expect-stdout: right
+// expect-stdout: right
+module decl.run.owned_string_clone;
+
+struct Record {
+    text: String;
+    ~Record() { io::println(self.text); }
+}
+fn copy_field(record: &Record) -> String { record.text.clone() }
+fn take(value: String) { io::println(value); }
+fn main() {
+    var source = String::from("before");
+    let copy = source.clone();
+    source = String::from("after");
+    take(copy);
+    take(source);
+    let released = {
+        let record = Record { text: String::from("scope") };
+        copy_field(&record)
+    };
+    take(released);
+    take(Record { text: String::from("temporary") }.text.clone());
+    let batch: [String; 2] = [String::from("left"), String::from("right")];
+    take(batch[1].clone());
+    io::println(batch[1]);
+}
