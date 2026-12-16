@@ -2,11 +2,22 @@
 
 > **언어**: [English](python-dependencies.md) | **한국어**
 
-Salus 시제품의 컴파일러 빌드, AST·MIR 인터프리터 실행, 네이티브 프로그램 빌드·실행에는 Python이 필요 없다. Python은 저장소의 테스트, 문서 검사, 연구 결과 재현에 쓰인다. M2의 HL7 A01 재현에서는 Python 어댑터가 실제 메시지 전송과 저장도 맡으므로 그 실험을 실행하려면 Python이 필요하다. [시제품 빌드 정의](../compiler/prototype/Makefile) · [M2 재현 절차](prereg/m2-a01-equivalence.ko.md)
+Salus 시제품의 컴파일러 빌드, AST·MIR 인터프리터 실행, 그리고 기본 `standalone` 백엔드와 사전 빌드된 어댑터 아카이브를 쓰는 `--backend kcenon` 네이티브 프로그램 빌드·실행 모두 Python 없이 동작한다. Python은 저장소의 테스트, 문서 검사, 선택적 오프라인/CI 의존성 사전 취득(`tools/kcenon_deps.py`), 연구 결과 재현에 쓰인다. M2의 HL7 A01 재현에서는 Python 어댑터가 실제 메시지 전송과 저장도 맡으므로 그 실험을 실행하려면 Python이 필요하다. [시제품 빌드 정의](../compiler/prototype/Makefile) · [M2 재현 절차](prereg/m2-a01-equivalence.ko.md)
+
+## 4계층 언어 경계
+
+GitHub 이슈 `#420`에 따라 저장소는 컴파일러와 런타임에 대해 엄격한 무(無) Python 경계를 적용한다:
+
+| 계층 | 범위 | 툴체인 / 언어 | Python 사용 |
+|---|---|---|---|
+| **1계층: 제품, 컴파일러, 런타임** | `compiler/prototype/`, `runtime/`, `stdlib/salus/` | C++20 + C99 + Salus | **Python 0%** (`standalone`·`--backend kcenon` 네이티브 빌드 모두 포함) |
+| **2계층: 언어 및 3엔진 테스트** | `tests/ui/`, `tests/run/`, `salus test` | `.sal` + C++20 실행기 | 실행 시 Python 미사용; 언어 테스트의 점진적 이관 대상 |
+| **3계층: 저장소 QA 및 독립 오라클** | `tools/`, `review/`, 프로토콜·CI 스위트 | Python 3 (98% 표준 라이브러리) | `doccheck`, `verify`/`mutate`/`coverage`, 독립 유리수/십진 오라클, 네트워크·DICOM 하네스 |
+| **4계층: 참조 구현 및 편집기** | `review/prototype-rust/`, `editors/vscode/` | Rust + Node.js | 미사용 |
 
 ## 컴파일러와 런타임
 
-`make -C compiler/prototype`는 C++20 소스와 C로 작성된 Monocypher를 컴파일해 `salus` 바이너리와 정적 런타임 아카이브 `libsalus_rt.a`를 만든다. 네이티브 빌드에서 `salus build`는 LLVM IR을 생성하고 기본값 `clang++` 또는 `SALUS_CLANGXX`로 지정한 컴파일러를 호출해 이 아카이브를 링크한다. [컴파일과 링크 규칙](../compiler/prototype/Makefile) · [네이티브 빌드 구현](../compiler/prototype/native_build.cpp)
+`make -C compiler/prototype`는 C++20 소스와 C로 작성된 Monocypher를 컴파일해 `salus` 바이너리와 정적 런타임 아카이브 `libsalus_rt.a`를 만든다. 네이티브 빌드에서 `salus build`는 LLVM IR을 생성하고 기본값 `clang++` 또는 `SALUS_CLANGXX`로 지정한 컴파일러를 호출해 이 아카이브를 링크한다. `--backend kcenon`을 지정한 경우에도 `salus build`는 `python3`를 호출하지 않고 `--kcenon-prefix DIR`, `SALUS_KCENON_PREFIX`, 또는 `.salus-build/kcenon-build` 아래의 사전 빌드 정적 아카이브와 선택적 `salus-kcenon-links.v1` 매니페스트를 C++20에서 직접 해석해 링크한다. `tools/kcenon_deps.py`는 오프라인·CI 사전 취득과 CMake 부트스트랩 보조 스크립트로만 사용된다. [컴파일과 링크 규칙](../compiler/prototype/Makefile) · [네이티브 빌드 구현](../compiler/prototype/native_build.cpp) · [kcenon 런타임 ABI](runtime/kcenon-runtime-abi.ko.md)
 
 `salus test`는 `.sal` 파일의 `#[test]` 함수를 Salus 실행기에서 실행한다. `PATH`에서 명령을 찾을 수 없는 상태로 `salus test --engines=mir examples/logic.sal`을 실행해 두 테스트가 모두 통과하는 것을 확인했다. 저장소의 `make -C compiler/prototype test`는 Python 3으로 시제품 CLI, 진단, 예제, 프런트엔드 회귀 테스트를 실행한다. [Salus 단위 테스트 사용법](usage.ko.md#salus-단위-테스트-실행하기) · [Make 테스트 대상](../compiler/prototype/Makefile)
 
