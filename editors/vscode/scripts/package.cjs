@@ -73,7 +73,10 @@ try {
   fs.chmodSync(path.join(stage, "bin", "salus"), 0o755);
   const output = path.join(root, [manifest.name, target, manifest.version].join("-") + ".vsix");
   execFileSync("npm", ["exec", "--yes", "--package=@vscode/vsce@4.1.1", "--", "vsce", "package",
-    "--target", target, "--no-dependencies", "--allow-missing-repository", "--skip-license", "--out", output],
+    "--target", target, "--no-dependencies", "--allow-missing-repository", "--skip-license",
+    "--baseContentUrl", "https://github.com/kcenon/salus-lang/blob/main/editors/vscode",
+    "--baseImagesUrl", "https://raw.githubusercontent.com/kcenon/salus-lang/main/editors/vscode",
+    "--out", output],
   { cwd: stage, stdio: "inherit" });
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });
