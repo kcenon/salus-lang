@@ -1713,11 +1713,23 @@ int main(int argc, char** argv) try {
                 settings.backend.backend = std::string(b);
                 settings.backend_cli_set = true;
             } else if (arg == "--kcenon-adapter" && command == "build" && i + 1 < option_end - 1) {
-                settings.backend.kcenon_adapters.emplace_back(argv[++i]);
-            } else if (arg == "--kcenon-ref" && command == "build" && settings.backend.kcenon_ref.empty() && i + 1 < option_end - 1) {
-                settings.backend.kcenon_ref = argv[++i];
-            } else if (arg == "--kcenon-release" && command == "build" && !settings.backend.kcenon_release) {
-                settings.backend.kcenon_release = true;
+                const std::string_view adapter = argv[++i];
+                if (adapter.empty()) return usage_error("--kcenon-adapter expects an adapter name");
+                settings.backend.kcenon_adapters.emplace_back(adapter);
+            } else if (arg.starts_with("--kcenon-adapter=") && command == "build") {
+                const std::string_view adapter = arg.substr(17);
+                if (adapter.empty()) return usage_error("--kcenon-adapter expects an adapter name");
+                settings.backend.kcenon_adapters.emplace_back(adapter);
+            } else if (arg == "--kcenon-prefix" && command == "build" && settings.backend.kcenon_prefix.empty() && i + 1 < option_end - 1) {
+                const std::string_view dir = argv[++i];
+                if (dir.empty()) return usage_error("--kcenon-prefix expects a directory path");
+                settings.backend.kcenon_prefix = std::string(dir);
+            } else if (arg.starts_with("--kcenon-prefix=") && command == "build" && settings.backend.kcenon_prefix.empty()) {
+                const std::string_view dir = arg.substr(16);
+                if (dir.empty()) return usage_error("--kcenon-prefix expects a directory path");
+                settings.backend.kcenon_prefix = std::string(dir);
+            } else if ((arg == "--kcenon-ref" || arg.starts_with("--kcenon-ref=") || arg == "--kcenon-release") && command == "build") {
+                return usage_error("--kcenon-ref/--kcenon-release are no longer accepted by salus build; pre-build adapters with tools/kcenon_deps.py or CMake and pass --kcenon-prefix DIR (or SALUS_KCENON_PREFIX)");
             } else if (arg == "--safety-class" && (command == "build" || command == "run") && !settings.safety_class && i + 1 < option_end - 1) {
                 const std::string_view cls = argv[++i];
                 if (cls != "A" && cls != "B" && cls != "C")

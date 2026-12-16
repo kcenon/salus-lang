@@ -22,6 +22,8 @@ DEFAULT_LOCK_PATH = ROOT / "runtime/adapters/kcenon.lock.json"
 DEFAULT_CACHE_DIR = ROOT / ".salus-build/kcenon"
 DEFAULT_BUILD_DIR = ROOT / ".salus-build/kcenon-build"
 BUILD_STAMP_SCHEMA = "salus.build_stamp.v2"
+LINK_MANIFEST_NAME = "salus-kcenon-links.v1"
+LINK_MANIFEST_HEADER = "# salus.kcenon.links.v1"
 
 ADAPTER_SPECS = {
     "pool": {
@@ -302,6 +304,26 @@ def _try_find_archive(build_dir, filename):
         return None
 
 
+def _adapter_system_link_args(spec):
+    args = list(spec.get("extra_link_args", []))
+    if spec.get("openssl_link") or spec.get("crypto_link"):
+        for candidate in ("/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"):
+            if Path(candidate).is_dir():
+                args.append(f"-L{candidate}")
+                break
+        if spec.get("openssl_link"):
+            args.extend(["-lssl", "-lcrypto"])
+        else:
+            args.append("-lcrypto")
+    if spec.get("icu_link"):
+        for candidate in ("/opt/homebrew/opt/icu4c/lib", "/usr/local/opt/icu4c/lib"):
+            if Path(candidate).is_dir():
+                args.append(f"-L{candidate}")
+                break
+        args.extend(["-licuuc", "-licudata"])
+    return args
+
+
 def _collect_link_args(adapters, build_dir):
     link_args = []
     built_archives = {}
@@ -317,29 +339,13 @@ def _collect_link_args(adapters, build_dir):
         link_args.extend(_archive_link_flags(adapter_a, force_load=spec.get("override_weak", False)))
         for dep_a in dep_as:
             link_args.append(str(dep_a))
-        for extra in spec.get("extra_link_args", []):
-            link_args.append(extra)
-        if spec.get("openssl_link") or spec.get("crypto_link"):
-            for candidate in ("/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"):
-                if Path(candidate).is_dir():
-                    flag = f"-L{candidate}"
-                    if flag not in seen_L:
-                        seen_L.add(flag)
-                        link_args.append(flag)
-                    break
-            if spec.get("openssl_link"):
-                link_args.extend(["-lssl", "-lcrypto"])
+        for flag in _adapter_system_link_args(spec):
+            if flag.startswith("-L"):
+                if flag not in seen_L:
+                    seen_L.add(flag)
+                    link_args.append(flag)
             else:
-                link_args.append("-lcrypto")
-        if spec.get("icu_link"):
-            for candidate in ("/opt/homebrew/opt/icu4c/lib", "/usr/local/opt/icu4c/lib"):
-                if Path(candidate).is_dir():
-                    flag = f"-L{candidate}"
-                    if flag not in seen_L:
-                        seen_L.add(flag)
-                        link_args.append(flag)
-                    break
-            link_args.extend(["-licuuc", "-licudata"])
+                link_args.append(flag)
     return built_archives, link_args
 
 
@@ -408,8 +414,43 @@ def build_stamp_payload(sanitizers, current_digest, upstream_shas, adapters):
     }
 
 
+def write_link_manifest(build_dir, sanitizers=False):
+    root = Path(build_dir).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+
+    def _rel_or_abs(path):
+        resolved = path.resolve()
+        try:
+            return resolved.relative_to(root).as_posix()
+        except ValueError:
+            return str(resolved)
+
+    lines = [LINK_MANIFEST_HEADER]
+    for adapter_name, spec in ADAPTER_SPECS.items():
+        adapter_a = _try_find_archive(root, spec["adapter_archive"])
+        dep_as = [_try_find_archive(root, d) for d in spec["dep_archives"]]
+        if adapter_a is None or any(d is None for d in dep_as):
+            continue
+        lines.append(f"[adapter:{adapter_name}]")
+        tag = "@force_load" if spec.get("override_weak", False) else "@archive"
+        lines.append(f"{tag}:{_rel_or_abs(adapter_a)}")
+        for dep_a in dep_as:
+            if dep_a is not None:
+                lines.append(f"@archive:{_rel_or_abs(dep_a)}")
+        lines.extend(_adapter_system_link_args(spec))
+        if sanitizers:
+            lines.append("-fsanitize=address,undefined")
+
+    manifest_path = root / LINK_MANIFEST_NAME
+    tmp_path = root / f".{LINK_MANIFEST_NAME}.tmp"
+    tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp_path, manifest_path)
+    return manifest_path
+
+
 def _cleanup_failed_build(build_dir, stamp_path, adapters):
     stamp_path.unlink(missing_ok=True)
+    (Path(build_dir) / LINK_MANIFEST_NAME).unlink(missing_ok=True)
     for adapter_name in adapters:
         spec = ADAPTER_SPECS[adapter_name]
         archive = _try_find_archive(build_dir, spec["adapter_archive"])
@@ -463,6 +504,8 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
                     all_present = False
                     break
         if all_present:
+            if not (build_dir / LINK_MANIFEST_NAME).is_file():
+                write_link_manifest(build_dir, sanitizers=sanitizers)
             built_archives, link_args = _collect_link_args(adapters, build_dir)
             if sanitizers:
                 link_args.append("-fsanitize=address,undefined")
@@ -526,6 +569,7 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
     upstream_shas = {name: info.get("commit_sha", "") for name, info in fetched.items()}
     stamp_doc = build_stamp_payload(sanitizers, current_digest, upstream_shas, adapters)
     stamp_path.write_text(json.dumps(stamp_doc, indent=2) + "\n", encoding="utf-8")
+    write_link_manifest(build_dir, sanitizers=sanitizers)
     built_archives, link_args = _collect_link_args(adapters, build_dir)
     if sanitizers:
         link_args.append("-fsanitize=address,undefined")

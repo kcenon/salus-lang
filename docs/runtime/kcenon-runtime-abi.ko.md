@@ -33,19 +33,31 @@ Salus 컴파일러 코어(`parse`, `engine`, `ownership`, `mir_*`, 결정적 재
 
 ## `kcenon` 런타임 어댑터 빌드 및 정적 링크
 
-`tools/kcenon_deps.py`를 사용하여 소스를 가져오고(기본값 `develop`, 릴리스용 `--release` / `--ref main` / `SALUS_KCENON_REF=main`) `runtime/adapters/CMakeLists.txt`로 정적 아카이브를 빌드한다:
+`salus build --backend kcenon`은 Python을 전혀 호출하지 않고 **C++20 네이티브로 사전 빌드된 `kcenon` 정적 아카이브를 해석·링크**한다(`compiler/prototype/native_build.cpp`). 어댑터 빌드 프리픽스는 다음 우선순위로 찾는다:
+
+1. `salus build` CLI의 `--kcenon-prefix DIR` 옵션
+2. `SALUS_KCENON_PREFIX` 환경 변수
+3. 저장소 내부 `.salus-build/kcenon-build` (`--sanitize-native` 지정 시 `.salus-build/kcenon-build-asan` 우선)
+4. 독립 설치 경로의 `<stdlib-root>/kcenon`
+
+프리픽스 안에 `salus-kcenon-links.v1` 매니페스트(`tools/kcenon_deps.py --build`가 자동 생성)가 있으면 사전 해석된 아카이브 경로와 링크 플래그를 그대로 사용하며, `tools/kcenon_deps.py` 없이 `runtime/adapters/CMakeLists.txt`로 직접 빌드한 순수 CMake 프리픽스에 대해서도 C++20에서 `.a` 아카이브를 직접 탐색해 링크한다.
+
+`tools/kcenon_deps.py`는 오프라인·CI 환경의 소스 취득(`develop` 기본값, 릴리스용 `--release` / `--ref main` / `SALUS_KCENON_REF=main`) 및 CMake 부트스트랩 보조 도구로만 사용된다:
 
 ```bash
-# Build any combination of kcenon runtime static adapters:
+# kcenon 런타임 정적 어댑터 조합 사전 빌드:
 python3 tools/kcenon_deps.py --fetch --build \
   --adapter pool --adapter container --adapter observability \
   --adapter database --adapter network --adapter pacs
 
-# Switch all adapters to main for release verification:
+# 릴리스 검증용으로 모든 어댑터를 main으로 전환해 빌드:
 python3 tools/kcenon_deps.py --release --fetch --build --adapter pool
+
+# 사전 빌드된 프리픽스를 지정해 Python 없이 네이티브 바이너리 링크:
+salus build --backend kcenon --kcenon-prefix /path/to/kcenon-build -o app main.sal
 ```
 
-이 명령은 각 저장소의 고정된 `commit_sha`와 `salus build -o <bin> --link-arg ... <main.sal>`에 전달할 정확한 `link_args` 목록을 담은 JSON을 출력한다. 6개 도메인 전체를 다루는 실링크 통합 테스트는 `tests/prototype/test_kcenon_live_link.py`에 있다.
+6개 도메인 전체를 다루는 실링크 통합 테스트는 `tests/prototype/test_kcenon_live_link.py`에, Python 없는 프리픽스 해석 테스트는 `tests/prototype/test_build_autolink.py`에 있다.
 
 ## 공통 불변식
 

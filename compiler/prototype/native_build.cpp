@@ -44,6 +44,7 @@ void NativeReplLibrary::destroy(Index, std::int32_t, native::Object*) const {
 #else
 
 #include <algorithm>
+#include <array>
 #include <sstream>
 #include <cerrno>
 #include <dlfcn.h>
@@ -52,8 +53,10 @@ void NativeReplLibrary::destroy(Index, std::int32_t, native::Object*) const {
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <system_error>
@@ -475,7 +478,7 @@ std::optional<fs::path> find_repo_root(const fs::path& compiler) {
     fs::path cur = compiler.parent_path();
     for (int depth = 0; depth < 8 && !cur.empty(); ++depth) {
         std::error_code ec;
-        if (fs::is_regular_file(cur / "tools" / "kcenon_deps.py", ec) &&
+        if (fs::is_directory(cur / "runtime" / "adapters", ec) &&
             fs::is_directory(cur / "stdlib" / "salus", ec)) {
             return cur;
         }
@@ -593,67 +596,330 @@ void compile_c_shim(const fs::path& src_c, const fs::path& obj_o, const fs::path
         throw std::runtime_error("failed to compile standalone stdlib shim: " + src_c.string());
 }
 
-std::vector<std::string> resolve_kcenon_link_flags(const fs::path& repo_root,
-                                                   const std::vector<std::string>& adapters,
-                                                   const BuildBackendOptions& backend) {
-    if (adapters.empty()) return {};
-    std::string csv;
-    for (std::size_t i = 0; i < adapters.size(); ++i) {
-        if (i) csv.push_back(',');
-        csv += adapters[i];
+struct KcenonAdapterSpec {
+    const char* name;
+    const char* adapter_archive;
+    std::array<const char*, 8> dep_archives;
+    std::size_t dep_count;
+    bool override_weak;
+    bool sqlite_link;
+    bool openssl_link;
+    bool crypto_link;
+    bool icu_link;
+};
+
+const KcenonAdapterSpec* find_kcenon_adapter_spec(std::string_view name) {
+    static constexpr std::array<KcenonAdapterSpec, 6> specs = {{
+        {
+            "pool",
+            "libsalus_rt_kcenon_pool.a",
+            {{"lib/libthread_system.a", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}},
+            1,
+            true, false, false, false, false,
+        },
+        {
+            "container",
+            "libsalus_rt_kcenon_container.a",
+            {{"libcontainer_system.a", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}},
+            1,
+            false, false, false, false, false,
+        },
+        {
+            "observability",
+            "libsalus_rt_kcenon_observability.a",
+            {{"liblogger_system.a", "libmonitoring_system.a", "libthread_system.a", nullptr, nullptr, nullptr, nullptr, nullptr}},
+            3,
+            false, false, false, true, false,
+        },
+        {
+            "database",
+            "libsalus_rt_kcenon_db.a",
+            {{"libdatabase.a", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}},
+            1,
+            false, true, false, false, false,
+        },
+        {
+            "network",
+            "libsalus_rt_kcenon_net.a",
+            {{"libkcenon_network_facade.a", "libkcenon_network_http.a", "libkcenon_network_ws.a",
+              "libkcenon_network_tls.a", "libkcenon_network.a", "libkcenon_network_core.a",
+              "libkcenon_network_integration.a", "libkcenon_network_backend_os.a"}},
+            8,
+            false, false, true, false, false,
+        },
+        {
+            "pacs",
+            "libsalus_rt_kcenon_pacs.a",
+            {{"libsalus_pacs_dimse.a", "libsalus_pacs_bridge_hl7.a", "libpacs_encoding.a",
+              "libpacs_core.a", "libcontainer_system.a", "libthread_system.a", nullptr, nullptr}},
+            6,
+            false, false, false, false, true,
+        },
+    }};
+    for (const auto& spec : specs) {
+        if (name == spec.name) return &spec;
     }
-    std::vector<std::string> words{
-        "python3", "-B", (repo_root / "tools" / "kcenon_deps.py").string(),
-        "--build", "--cached", "--emit-link-args", "--adapter", csv,
+    return nullptr;
+}
+
+std::string trim_ascii(std::string_view s) {
+    std::size_t begin = 0;
+    while (begin < s.size() && (s[begin] == ' ' || s[begin] == '\t' || s[begin] == '\r' || s[begin] == '\n')) ++begin;
+    std::size_t end = s.size();
+    while (end > begin && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n')) --end;
+    return std::string(s.substr(begin, end - begin));
+}
+
+std::vector<std::string> expand_kcenon_adapters(const std::vector<std::string>& raw) {
+    static constexpr std::array<const char*, 6> all_adapters = {
+        "pool", "container", "observability", "database", "network", "pacs",
     };
-    if (!backend.kcenon_ref.empty()) {
-        words.push_back("--ref");
-        words.push_back(backend.kcenon_ref);
+    std::vector<std::string> expanded;
+    std::set<std::string> seen;
+    auto push_one = [&](const std::string& token) {
+        if (!find_kcenon_adapter_spec(token)) {
+            throw std::runtime_error(
+                "unknown kcenon adapter '" + token +
+                "' (available: container, database, network, observability, pacs, pool)");
+        }
+        if (seen.insert(token).second) expanded.push_back(token);
+    };
+    for (const auto& item : raw) {
+        std::size_t pos = 0;
+        while (pos <= item.size()) {
+            const auto comma = item.find(',', pos);
+            const std::size_t next = comma == std::string::npos ? item.size() : comma;
+            const std::string token = trim_ascii(std::string_view(item).substr(pos, next - pos));
+            if (!token.empty()) {
+                if (token == "all") {
+                    for (const char* name : all_adapters) push_one(name);
+                } else {
+                    push_one(token);
+                }
+            }
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
     }
-    if (backend.kcenon_release) words.push_back("--release");
+    if (expanded.empty()) expanded.emplace_back("pool");
+    return expanded;
+}
 
-    int pipefd[2];
-    if (pipe(pipefd) != 0) throw std::system_error(errno, std::generic_category(), "kcenon_deps pipe");
-    FileDescriptor read_end(pipefd[0]);
-    FileDescriptor write_end(pipefd[1]);
-    FileActions files;
-    check_spawn(posix_spawn_file_actions_adddup2(&files.actions, write_end.fd, STDOUT_FILENO), "kcenon_deps stdout");
-    check_spawn(posix_spawn_file_actions_addclose(&files.actions, read_end.fd), "kcenon_deps close read");
-    check_spawn(posix_spawn_file_actions_addclose(&files.actions, write_end.fd), "kcenon_deps close write");
-
-    std::vector<char*> argv;
-    for (std::string& w : words) argv.push_back(w.data());
-    argv.push_back(nullptr);
-    pid_t pid;
-    const int err = posix_spawnp(&pid, argv[0], &files.actions, nullptr, argv.data(), environ);
-    if (err != 0) throw std::system_error(err, std::generic_category(), "starting python3 kcenon_deps.py");
-    close(write_end.fd);
-    write_end.fd = -1;
-
-    std::string output;
-    char buf[4096];
-    for (;;) {
-        const ssize_t n = read(read_end.fd, buf, sizeof buf);
-        if (n == 0) break;
-        if (n > 0) output.append(buf, static_cast<std::size_t>(n));
-        else if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "reading kcenon_deps output");
+fs::path resolve_kcenon_prefix(const std::optional<fs::path>& repo_root,
+                               const std::optional<fs::path>& stdlib_root,
+                               const BuildBackendOptions& backend,
+                               bool sanitize_native) {
+    if (!backend.kcenon_prefix.empty()) return fs::path(backend.kcenon_prefix);
+    if (const char* env_prefix = std::getenv("SALUS_KCENON_PREFIX"); env_prefix && *env_prefix) {
+        return fs::path(env_prefix);
     }
-    int status;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for kcenon_deps.py");
+    std::error_code ec;
+    if (repo_root) {
+        if (sanitize_native) {
+            const fs::path asan_build = *repo_root / ".salus-build" / "kcenon-build-asan";
+            if (fs::is_directory(asan_build, ec) && !ec) return asan_build;
+        }
+        return *repo_root / ".salus-build" / "kcenon-build";
     }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        throw std::runtime_error("kcenon runtime backend build failed (run tools/kcenon_deps.py --build --adapter " + csv + " for details)");
+    if (stdlib_root) {
+        const fs::path installed_kcenon = *stdlib_root / "kcenon";
+        if (fs::is_directory(installed_kcenon, ec) && !ec) return installed_kcenon;
+        if (sanitize_native) {
+            const fs::path asan_build = *stdlib_root / ".salus-build" / "kcenon-build-asan";
+            if (fs::is_directory(asan_build, ec) && !ec) return asan_build;
+        }
+        const fs::path local_build = *stdlib_root / ".salus-build" / "kcenon-build";
+        if (fs::is_directory(local_build, ec) && !ec) return local_build;
+    }
+    throw std::runtime_error(
+        "--backend kcenon requires a pre-built kcenon adapter prefix "
+        "(pass --kcenon-prefix DIR or set SALUS_KCENON_PREFIX)");
+}
+
+std::optional<fs::path> find_archive_in_prefix(const fs::path& prefix, std::string_view rel_or_name) {
+    std::error_code ec;
+    const fs::path direct = prefix / rel_or_name;
+    if (fs::is_regular_file(direct, ec) && !ec) return direct;
+
+    const fs::path filename = fs::path(rel_or_name).filename();
+    std::vector<fs::path> matches;
+    for (fs::recursive_directory_iterator it(prefix, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code file_ec;
+        if (it->is_regular_file(file_ec) && !file_ec && it->path().filename() == filename) {
+            matches.push_back(it->path());
+        }
+    }
+    if (matches.empty()) return std::nullopt;
+    std::sort(matches.begin(), matches.end());
+    return matches.front();
+}
+
+std::string find_icu_lib_dir() {
+    for (const char* cand : {"/opt/homebrew/opt/icu4c/lib", "/usr/local/opt/icu4c/lib"}) {
+        std::error_code ec;
+        if (fs::is_directory(fs::path(cand), ec) && !ec) return cand;
+    }
+    return {};
+}
+
+void append_archive_link_flags(std::vector<std::string>& out, const fs::path& archive,
+                               bool force_load, std::string_view target_triple) {
+    if (!force_load) {
+        out.push_back(archive.string());
+        return;
+    }
+    if (target_is_apple(target_triple)) {
+        out.push_back("-Wl,-force_load," + archive.string());
+    } else {
+        out.insert(out.end(), {"-Wl,--whole-archive", archive.string(), "-Wl,--no-whole-archive"});
+    }
+}
+
+std::map<std::string, std::vector<std::string>> read_kcenon_link_manifest(const fs::path& prefix) {
+    std::map<std::string, std::vector<std::string>> sections;
+    const fs::path manifest_path = prefix / "salus-kcenon-links.v1";
+    std::error_code ec;
+    if (!fs::is_regular_file(manifest_path, ec) || ec) return sections;
+
+    const auto text = cli::read_file(manifest_path.string());
+    if (!text) {
+        throw std::runtime_error("cannot read kcenon link manifest: " + manifest_path.string());
+    }
+
+    std::istringstream in(*text);
+    std::string raw_line;
+    bool header_checked = false;
+    std::string current_adapter;
+    while (std::getline(in, raw_line)) {
+        const std::string line = trim_ascii(raw_line);
+        if (line.empty()) continue;
+        if (!header_checked) {
+            if (line != "# salus.kcenon.links.v1") {
+                throw std::runtime_error("unsupported kcenon link manifest header in " + manifest_path.string());
+            }
+            header_checked = true;
+            continue;
+        }
+        if (line.front() == '#') continue;
+        if (line.front() == '[' && line.back() == ']') {
+            constexpr std::string_view prefix_tag = "[adapter:";
+            if (!line.starts_with(prefix_tag) || line.size() <= prefix_tag.size() + 1) {
+                throw std::runtime_error("invalid section header '" + line + "' in " + manifest_path.string());
+            }
+            current_adapter = line.substr(prefix_tag.size(), line.size() - prefix_tag.size() - 1);
+            sections.try_emplace(current_adapter);
+            continue;
+        }
+        if (current_adapter.empty()) {
+            throw std::runtime_error("manifest entry before [adapter:...] section in " + manifest_path.string());
+        }
+        sections[current_adapter].push_back(line);
+    }
+    if (!header_checked) {
+        throw std::runtime_error("unsupported kcenon link manifest header in " + manifest_path.string());
+    }
+    return sections;
+}
+
+fs::path resolve_manifest_path(const fs::path& base, std::string_view raw) {
+    if (raw.empty()) throw std::runtime_error("empty archive path in kcenon link manifest");
+    fs::path p(raw);
+    if (p.is_relative()) {
+        for (const auto& part : p) {
+            if (part == "..") {
+                throw std::runtime_error(
+                    "relative parent segment '..' is not allowed in kcenon link manifest: " + std::string(raw));
+            }
+        }
+        p = base / p;
+    }
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec) || ec) {
+        throw std::runtime_error("missing pre-built kcenon archive listed in manifest: " + p.string());
+    }
+    return p;
+}
+
+std::vector<std::string> resolve_kcenon_link_flags(const fs::path& prefix,
+                                                   const std::vector<std::string>& raw_adapters,
+                                                   std::string_view target_triple) {
+    std::error_code ec;
+    if (!fs::is_directory(prefix, ec) || ec) {
+        throw std::runtime_error(
+            "kcenon adapter prefix directory not found: " + prefix.string() +
+            " (pre-build adapters with CMake runtime/adapters or pass --kcenon-prefix DIR / SALUS_KCENON_PREFIX)");
+    }
+
+    const auto adapters = expand_kcenon_adapters(raw_adapters);
+    const auto manifest = read_kcenon_link_manifest(prefix);
 
     std::vector<std::string> flags;
-    std::size_t pos = 0;
-    while (pos < output.size()) {
-        const auto nl = output.find('\n', pos);
-        std::string line = (nl == std::string::npos) ? output.substr(pos) : output.substr(pos, nl - pos);
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (!line.empty()) flags.push_back(std::move(line));
-        if (nl == std::string::npos) break;
-        pos = nl + 1;
+    std::set<std::string> seen_L;
+    for (const auto& adapter_name : adapters) {
+        if (const auto it = manifest.find(adapter_name); it != manifest.end()) {
+            for (const auto& entry : it->second) {
+                if (entry.starts_with("@force_load:")) {
+                    const fs::path p = resolve_manifest_path(prefix, std::string_view(entry).substr(12));
+                    append_archive_link_flags(flags, p, true, target_triple);
+                } else if (entry.starts_with("@archive:")) {
+                    const fs::path p = resolve_manifest_path(prefix, std::string_view(entry).substr(9));
+                    append_archive_link_flags(flags, p, false, target_triple);
+                } else if (entry.starts_with("-L")) {
+                    if (seen_L.insert(entry).second) flags.push_back(entry);
+                } else if (entry.starts_with('-')) {
+                    flags.push_back(entry);
+                } else {
+                    const fs::path p = resolve_manifest_path(prefix, entry);
+                    append_archive_link_flags(flags, p, false, target_triple);
+                }
+            }
+            continue;
+        }
+
+        const auto* spec = find_kcenon_adapter_spec(adapter_name);
+        const auto adapter_a = find_archive_in_prefix(prefix, spec->adapter_archive);
+        if (!adapter_a) {
+            throw std::runtime_error(
+                "missing pre-built kcenon adapter archive '" + std::string(spec->adapter_archive) +
+                "' for adapter '" + adapter_name + "' under " + prefix.string());
+        }
+        append_archive_link_flags(flags, *adapter_a, spec->override_weak, target_triple);
+
+        for (std::size_t idx = 0; idx < spec->dep_count; ++idx) {
+            const char* dep_name = spec->dep_archives[idx];
+            const auto dep_a = find_archive_in_prefix(prefix, dep_name);
+            if (!dep_a) {
+                throw std::runtime_error(
+                    "missing pre-built dependency archive '" + std::string(dep_name) +
+                    "' for kcenon adapter '" + adapter_name + "' under " + prefix.string());
+            }
+            append_archive_link_flags(flags, *dep_a, false, target_triple);
+        }
+
+        if (spec->sqlite_link) flags.emplace_back("-lsqlite3");
+        if (spec->openssl_link || spec->crypto_link) {
+            const std::string ossl_prefix = find_openssl_prefix();
+            if (!ossl_prefix.empty()) {
+                const std::string flag = "-L" + (fs::path(ossl_prefix) / "lib").string();
+                if (seen_L.insert(flag).second) flags.push_back(flag);
+            }
+            if (spec->openssl_link) {
+                flags.emplace_back("-lssl");
+                flags.emplace_back("-lcrypto");
+            } else {
+                flags.emplace_back("-lcrypto");
+            }
+        }
+        if (spec->icu_link) {
+            const std::string icu_lib = find_icu_lib_dir();
+            if (!icu_lib.empty()) {
+                const std::string flag = "-L" + icu_lib;
+                if (seen_L.insert(flag).second) flags.push_back(flag);
+            }
+            flags.emplace_back("-licuuc");
+            flags.emplace_back("-licudata");
+        }
     }
     return flags;
 }
@@ -749,10 +1015,10 @@ void build_native(const Module& module, const std::string& source, const std::st
     const auto stdlib_root = find_stdlib_root(compiler);
     const auto detected_domains = detect_stdlib_domains(module);
     if (backend.backend == "kcenon") {
-        if (!repo_root) throw std::runtime_error("--backend kcenon requires tools/kcenon_deps.py in the Salus repository");
+        const fs::path kcenon_prefix = resolve_kcenon_prefix(repo_root, stdlib_root, backend, sanitize_native);
         std::vector<std::string> adapters = backend.kcenon_adapters.empty() ? detected_domains : backend.kcenon_adapters;
         if (adapters.empty()) adapters.emplace_back("pool");
-        const auto kcenon_flags = resolve_kcenon_link_flags(*repo_root, adapters, backend);
+        const auto kcenon_flags = resolve_kcenon_link_flags(kcenon_prefix, adapters, target_triple);
         effective_link_flags.insert(effective_link_flags.end(), kcenon_flags.begin(), kcenon_flags.end());
     } else if (stdlib_root && !detected_domains.empty()) {
         const fs::path stdlib_dir = *stdlib_root / "stdlib" / "salus";

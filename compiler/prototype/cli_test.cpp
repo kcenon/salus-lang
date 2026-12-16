@@ -1,14 +1,17 @@
 #include "cli_test.hpp"
 #include "analysis.hpp"
 #include "cli_file.hpp"
+#include "cli_subcommands.hpp"
 #include "editor_text.hpp"
 #include "mir.hpp"
 #include "modules.hpp"
 #include "project.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -28,7 +31,7 @@ struct Options {
     std::optional<std::string> root; // 프로젝트의 모듈 뿌리다. 없으면 범위로 받은 디렉터리나 파일의 디렉터리를 쓴다.
     std::optional<std::string> project; // --project로 받은 .salproj다. 범위는 넓히지 않고 모듈 뿌리만 정한다.
     std::optional<std::string> junit;
-    bool list = false, json = false;
+    bool list = false, json = false, engine_set = false;
 };
 
 bool glob_match(std::string_view pattern, std::string_view text) {
@@ -97,12 +100,271 @@ Options options(int argc, char** argv) {
             if (opts.engines != "ast" && opts.engines != "mir" && opts.engines != "native" && opts.engines != "both")
                 throw std::runtime_error("--engines expects ast, mir, native or both");
             engine_set = true;
+            opts.engine_set = true;
         } else if (!arg.starts_with('-') && !target_set) {
             opts.target = arg;
             target_set = true;
         } else throw std::runtime_error("invalid test option or extra path; see salus --help");
     }
     return opts;
+}
+
+struct EngineSelection {
+    bool ast = false;
+    bool mir = false;
+    bool native = false;
+    bool any() const { return ast || mir || native; }
+};
+
+struct ExpectedError {
+    int line = 1;
+    bool line_bound = false;
+    std::string code;
+    std::string message_substr;
+};
+
+struct FileDirectives {
+    std::vector<ExpectedError> expect_errors;
+    std::optional<std::string> expect_stdout;
+    std::optional<std::string> expect_panic;
+    std::optional<EngineSelection> engines;
+    int first_directive_line = 0;
+
+    bool is_ui() const { return !expect_errors.empty(); }
+    bool is_run() const { return expect_stdout.has_value() || expect_panic.has_value(); }
+};
+
+struct RunExpectation {
+    std::optional<std::string> expect_stdout;
+    std::optional<std::string> expect_panic;
+};
+
+std::string trim_ascii(std::string_view s) {
+    std::size_t begin = 0;
+    while (begin < s.size() && (s[begin] == ' ' || s[begin] == '\t' || s[begin] == '\r' || s[begin] == '\n')) ++begin;
+    std::size_t end = s.size();
+    while (end > begin && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n')) --end;
+    return std::string(s.substr(begin, end - begin));
+}
+
+std::string_view trim_left_horiz(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    return s;
+}
+
+EngineSelection parse_cli_engines(std::string_view value) {
+    if (value == "ast") return {true, false, false};
+    if (value == "mir") return {false, true, false};
+    if (value == "native") return {false, false, true};
+    if (value == "both") return {true, true, true};
+    return {};
+}
+
+EngineSelection parse_directive_engines(std::string_view value, int line_no) {
+    EngineSelection sel;
+    std::size_t pos = 0;
+    bool saw_any = false;
+    while (pos <= value.size()) {
+        const auto comma = value.find(',', pos);
+        const std::size_t next = comma == std::string_view::npos ? value.size() : comma;
+        const std::string token = trim_ascii(value.substr(pos, next - pos));
+        if (token.empty()) {
+            throw std::runtime_error("invalid engines directive on line " + std::to_string(line_no) +
+                                     ": expected ast, mir, native or both");
+        }
+        saw_any = true;
+        if (token == "ast") sel.ast = true;
+        else if (token == "mir") sel.mir = true;
+        else if (token == "native") sel.native = true;
+        else if (token == "both") {
+            sel.ast = true;
+            sel.mir = true;
+            sel.native = true;
+        } else {
+            throw std::runtime_error("invalid engines directive on line " + std::to_string(line_no) +
+                                     ": expected ast, mir, native or both");
+        }
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    if (!saw_any || !sel.any()) {
+        throw std::runtime_error("invalid engines directive on line " + std::to_string(line_no) +
+                                 ": expected ast, mir, native or both");
+    }
+    return sel;
+}
+
+EngineSelection effective_engines(const Options& opts, const std::optional<EngineSelection>& file_engines) {
+    const EngineSelection cli = parse_cli_engines(opts.engines);
+    if (!file_engines) return cli;
+    if (!opts.engine_set) return *file_engines;
+    return {cli.ast && file_engines->ast, cli.mir && file_engines->mir, cli.native && file_engines->native};
+}
+
+bool valid_error_code(std::string_view code) {
+    if (code.size() < 3 || !code.starts_with("E_")) return false;
+    for (std::size_t i = 2; i < code.size(); ++i) {
+        const char c = code[i];
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+struct LineScan {
+    bool has_code = false;
+    std::optional<std::string_view> comment;
+};
+
+LineScan scan_line_comment(std::string_view line, bool& in_block_comment) {
+    LineScan out;
+    bool in_string = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (in_block_comment) {
+            if (c == '*' && i + 1 < line.size() && line[i + 1] == '/') {
+                in_block_comment = false;
+                ++i;
+            }
+            continue;
+        }
+        if (in_string) {
+            if (c == '\\' && i + 1 < line.size()) {
+                ++i;
+                continue;
+            }
+            if (c == '"') in_string = false;
+            continue;
+        }
+        if (c == '"') {
+            out.has_code = true;
+            in_string = true;
+            continue;
+        }
+        if (c == '/' && i + 1 < line.size()) {
+            if (line[i + 1] == '/') {
+                out.comment = line.substr(i + 2);
+                return out;
+            }
+            if (line[i + 1] == '*') {
+                in_block_comment = true;
+                ++i;
+                continue;
+            }
+        }
+        if (c != ' ' && c != '\t') out.has_code = true;
+    }
+    return out;
+}
+
+FileDirectives parse_directives(std::string_view source) {
+    FileDirectives d;
+    bool in_block_comment = false;
+    std::size_t pos = 0;
+    int line_no = 0;
+    while (pos <= source.size()) {
+        const auto nl = source.find('\n', pos);
+        const std::size_t end = nl == std::string_view::npos ? source.size() : nl;
+        std::string_view line = source.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        ++line_no;
+        if (line_no == 1 && line.starts_with("\xEF\xBB\xBF")) line.remove_prefix(3);
+
+        const LineScan scan = scan_line_comment(line, in_block_comment);
+        if (scan.comment) {
+            const std::string_view tail = *scan.comment;
+            const std::string_view start = trim_left_horiz(tail);
+            if (start.starts_with("expect-stdout:")) {
+                if (scan.has_code) {
+                    throw std::runtime_error("expect-stdout directive on line " + std::to_string(line_no) +
+                                             " must be on its own comment line");
+                }
+                std::string payload(start.substr(14));
+                if (!payload.empty() && payload.front() == ' ') payload.erase(payload.begin());
+                if (!d.expect_stdout) d.expect_stdout.emplace();
+                *d.expect_stdout += payload;
+                *d.expect_stdout += '\n';
+                if (d.first_directive_line == 0) d.first_directive_line = line_no;
+            } else if (start.starts_with("expect-panic:")) {
+                if (scan.has_code) {
+                    throw std::runtime_error("expect-panic directive on line " + std::to_string(line_no) +
+                                             " must be on its own comment line");
+                }
+                if (d.expect_panic.has_value()) {
+                    throw std::runtime_error("duplicate expect-panic directive on line " + std::to_string(line_no));
+                }
+                d.expect_panic = trim_ascii(start.substr(13));
+                if (d.first_directive_line == 0) d.first_directive_line = line_no;
+            } else if (start.starts_with("engines:")) {
+                if (scan.has_code) {
+                    throw std::runtime_error("engines directive on line " + std::to_string(line_no) +
+                                             " must be on its own comment line");
+                }
+                if (d.engines.has_value()) {
+                    throw std::runtime_error("duplicate engines directive on line " + std::to_string(line_no));
+                }
+                d.engines = parse_directive_engines(start.substr(8), line_no);
+            } else {
+                std::size_t seg_pos = 0;
+                bool saw_expect_error = false;
+                while (seg_pos <= tail.size()) {
+                    const auto next_comment = tail.find("//", seg_pos);
+                    const std::size_t seg_end = next_comment == std::string_view::npos ? tail.size() : next_comment;
+                    const std::string_view seg = trim_left_horiz(tail.substr(seg_pos, seg_end - seg_pos));
+                    if (seg.starts_with("expect-error:")) {
+                        if (saw_expect_error) {
+                            throw std::runtime_error("only one expect-error directive is allowed per line (line " +
+                                                     std::to_string(line_no) + ")");
+                        }
+                        const std::string rest = trim_ascii(seg.substr(13));
+                        std::size_t sp = 0;
+                        while (sp < rest.size() && rest[sp] != ' ' && rest[sp] != '\t') ++sp;
+                        const std::string code = rest.substr(0, sp);
+                        if (!valid_error_code(code)) {
+                            throw std::runtime_error("invalid expect-error directive on line " +
+                                                     std::to_string(line_no));
+                        }
+                        std::string substr = trim_ascii(std::string_view(rest).substr(sp));
+                        d.expect_errors.push_back({line_no, scan.has_code, code, std::move(substr)});
+                        if (d.first_directive_line == 0) d.first_directive_line = line_no;
+                        saw_expect_error = true;
+                    } else if (seg.starts_with("expect-stdout:") || seg.starts_with("expect-panic:") ||
+                               seg.starts_with("engines:")) {
+                        throw std::runtime_error("directive must start its own comment line (line " +
+                                                 std::to_string(line_no) + ")");
+                    }
+                    if (next_comment == std::string_view::npos) break;
+                    seg_pos = next_comment + 2;
+                }
+            }
+        }
+
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1;
+    }
+
+    if (d.is_ui() && d.is_run()) {
+        throw std::runtime_error("cannot combine expect-error with expect-stdout/expect-panic directives");
+    }
+    if (d.is_ui() && d.engines.has_value()) {
+        throw std::runtime_error("engines directive cannot be combined with expect-error");
+    }
+    return d;
+}
+
+bool matches_filter(const Options& opts, std::string_view name, std::set<std::string>& matched) {
+    if (opts.filters.empty()) {
+        matched.insert(std::string(name));
+        return true;
+    }
+    bool filter_hit = false;
+    for (const auto& pat : opts.filters) {
+        if (glob_match(pat, name)) {
+            matched.insert(pat);
+            filter_hit = true;
+        }
+    }
+    return filter_hit;
 }
 
 struct Case {
@@ -183,47 +445,149 @@ std::optional<Diagnostic> compare(const mir::NativeTestOutput& a, const mir::Nat
     return Diagnostic{pos, "E_TEST_DIFF", std::move(engines) + " differ in " + part};
 }
 
-// 한 테스트에 같은 입력을 주고 AST→MIR→네이티브의 관측을 이웃한 두 엔진끼리 비교한다. 첫 차이를 보존해 실패 위치를 읽을 수 있게 한다.
-void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module, const std::string& engines,
-              const std::string& driver, const std::string& input, const std::vector<modules::File>& files) {
+// 한 테스트에 같은 입력을 주고 선택한 엔진들(AST·MIR·네이티브)의 관측을 이웃한 엔진끼리 비교한다. 첫 차이를 보존해 실패 위치를 읽을 수 있게 한다.
+void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module, const EngineSelection& sel,
+              const std::string& driver, const std::string& input, const std::vector<modules::File>& files,
+              const RunExpectation* expect = nullptr) {
     std::optional<Diagnostic> panic;
-    const bool both = engines == "both";
+    bool has_prev = false;
+    std::string prev_name;
     mir::NativeTestOutput observed{};
-    if (engines == "ast" || both) observed = interpret(analysis, nullptr, files, input, panic);
-    if (engines == "mir" || both) {
+    if (sel.ast) {
+        observed = interpret(analysis, nullptr, files, input, panic);
+        has_prev = true;
+        prev_name = "AST";
+    }
+    if (sel.mir) {
         std::optional<Diagnostic> vm_panic;
         auto vm = interpret(analysis, module, files, input, vm_panic);
-        if (both) test.failure = compare(observed, vm, test.pos, "AST and MIR");
+        if (has_prev) test.failure = compare(observed, vm, test.pos, prev_name + " and MIR");
         observed = std::move(vm);
         panic = std::move(vm_panic);
+        has_prev = true;
+        prev_name = "MIR";
     }
-    if (engines == "native" || both) {
+    if (sel.native) {
         RunOptions opts;
         opts.result_trace = &std::cerr; // 생성된 바이너리는 자신의 결과를 캡처된 stderr에 기록한다.
         auto native = mir::run_native_test(*module, test.file, driver, input, opts);
-        if (both && !test.failure) test.failure = compare(observed, native, test.pos, "MIR and native");
-        if (native.status == 1 && !panic) panic = native_panic(native.err, files, test.pos);
+        if (has_prev && !test.failure) test.failure = compare(observed, native, test.pos, prev_name + " and native");
+        if (native.status == 1 && !panic && !native.err.ends_with("result Result<void>:err\n")) {
+            panic = native_panic(native.err, files, test.pos);
+        }
         observed = std::move(native);
     }
     if (!test.failure) {
-        if (panic) test.failure = std::move(panic);
-        else if (analysis.main->result.name == "i32") {
-            const std::string_view prefix = "result i32:";
-            const auto at = observed.err.rfind(prefix);
-            int value{};
-            if (at == std::string::npos || !observed.err.ends_with('\n'))
-                throw std::runtime_error("test engine did not report an i32 result");
-            const char* end = observed.err.data() + observed.err.size() - 1;
-            const auto parsed = std::from_chars(observed.err.data() + at + prefix.size(), end, value);
-            if (parsed.ec != std::errc{} || parsed.ptr != end) throw std::runtime_error("invalid i32 test result");
-            if (value != 0) test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "test returned a nonzero i32"};
-        } else if (!observed.err.ends_with("result unit\n")) {
-            throw std::runtime_error("test engine did not report a void result");
+        if (expect && expect->expect_panic.has_value()) {
+            if (!panic) {
+                test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "expected runtime panic, but program exited normally"};
+            } else if (!expect->expect_panic->empty() && observed.err.find(*expect->expect_panic) == std::string::npos) {
+                test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                          "panic output missing expected text: " + *expect->expect_panic};
+            } else if (expect->expect_stdout.has_value() && observed.out != *expect->expect_stdout) {
+                test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                          "stdout mismatch: expected " + json_quoted(*expect->expect_stdout) +
+                                              ", got " + json_quoted(observed.out)};
+            }
+        } else {
+            if (panic) test.failure = std::move(panic);
+            else if (analysis.main->result.name == "i32") {
+                const std::string_view prefix = "result i32:";
+                const auto at = observed.err.rfind(prefix);
+                int value{};
+                if (at == std::string::npos || !observed.err.ends_with('\n'))
+                    throw std::runtime_error("test engine did not report an i32 result");
+                const char* end = observed.err.data() + observed.err.size() - 1;
+                const auto parsed = std::from_chars(observed.err.data() + at + prefix.size(), end, value);
+                if (parsed.ec != std::errc{} || parsed.ptr != end) throw std::runtime_error("invalid i32 test result");
+                if (value != 0) test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "test returned a nonzero i32"};
+            } else if (analysis.main->result.name.starts_with("Result")) {
+                if (observed.err.ends_with("result Result<void>:err\n")) {
+                    test.failure = Diagnostic{test.pos, "E_TEST_RESULT", "test returned an Err Result"};
+                } else if (!observed.err.ends_with("result Result<void>:ok\n")) {
+                    throw std::runtime_error("test engine did not report a Result outcome");
+                }
+            } else if (!observed.err.ends_with("result unit\n")) {
+                throw std::runtime_error("test engine did not report a void result");
+            }
+            if (!test.failure && expect && expect->expect_stdout.has_value() && observed.out != *expect->expect_stdout) {
+                test.failure = Diagnostic{test.pos, "E_TEST_RESULT",
+                                          "stdout mismatch: expected " + json_quoted(*expect->expect_stdout) +
+                                              ", got " + json_quoted(observed.out)};
+            }
         }
     }
     test.status = test.failure ? "failed" : "passed";
     if (test.failure && test.failure->pos.file != 0)
         test.failure_file = modules::path_of(files, *test.failure, test.file);
+}
+
+void run_declarative_ui(const std::string& file, std::string source, const FileDirectives& directives,
+                        const Options& opts, Report& report, std::set<std::string>& matched,
+                        std::vector<modules::File>& files) {
+    if (opts.verifies) return;
+    const std::string case_name = std::filesystem::path(file).stem().string();
+    if (!matches_filter(opts, case_name, matched)) return;
+
+    Case test{file, case_name, {directives.first_directive_line, 1, 0}, "listed", {}, {}, {}, 0.0};
+    if (!opts.list) {
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<Diagnostic> actual;
+        try {
+            const Program program = modules::load(file, std::move(source), opts.root, files);
+            detail::collect_diagnostics(program, false, 64, actual);
+            if (actual.empty()) salus::cli_sub::enforce_safety_class(program, std::nullopt);
+        } catch (const Diagnostic& d) {
+            actual.push_back(d);
+        }
+
+        std::vector<bool> used(actual.size(), false);
+        for (const auto& exp : directives.expect_errors) {
+            std::optional<std::size_t> hit;
+            for (std::size_t j = 0; j < actual.size(); ++j) {
+                if (used[j]) continue;
+                const Diagnostic& d = actual[j];
+                if (d.pos.file != 0 || d.code != exp.code) continue;
+                if (exp.line_bound && d.pos.line != exp.line) continue;
+                if (!exp.message_substr.empty() && d.message.find(exp.message_substr) == std::string::npos) continue;
+                hit = j;
+                break;
+            }
+            if (!hit) {
+                std::ostringstream msg;
+                msg << "expected diagnostic [" << exp.code << "]";
+                if (exp.line_bound) msg << " on line " << exp.line;
+                if (!exp.message_substr.empty()) msg << " containing " << json_quoted(exp.message_substr);
+                msg << ", but ";
+                if (actual.empty()) {
+                    msg << "compilation succeeded with no diagnostics";
+                } else {
+                    msg << "got [" << actual.front().code << "] on line " << actual.front().pos.line
+                        << ": " << actual.front().message;
+                }
+                test.failure = Diagnostic{{exp.line, 1, 0}, "E_TEST_RESULT", msg.str()};
+                break;
+            }
+            used[*hit] = true;
+        }
+        if (!test.failure) {
+            for (std::size_t j = 0; j < actual.size(); ++j) {
+                if (!used[j]) {
+                    test.failure = Diagnostic{actual[j].pos, "E_TEST_RESULT",
+                                              "unexpected diagnostic [" + actual[j].code + "] on line " +
+                                                  std::to_string(actual[j].pos.line) + ": " + actual[j].message};
+                    if (test.failure->pos.file != 0)
+                        test.failure_file = modules::path_of(files, *test.failure, file);
+                    break;
+                }
+            }
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        test.duration_sec = std::chrono::duration<double>(t1 - t0).count();
+        test.status = test.failure ? "failed" : "passed";
+        if (test.failure) report.exit_code = std::max(1, report.exit_code);
+    }
+    report.cases.push_back(std::move(test));
 }
 
 // 테스트 소스 하나를 시작 소스로 연결한다. 실행하는 #[test]는 이 소스의 함수뿐이며, 가져온 모듈의 테스트는
@@ -232,30 +596,57 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
               Report& report, std::set<std::string>& matched, std::vector<modules::File>& files) {
     auto source = read_file(file);
     if (!source) throw std::runtime_error("cannot read test source");
+    const FileDirectives directives = parse_directives(*source);
+    if (directives.is_ui()) {
+        run_declarative_ui(file, std::move(*source), directives, opts, report, matched, files);
+        return;
+    }
+
+    const EngineSelection sel = effective_engines(opts, directives.engines);
+    if (directives.is_run()) {
+        const Program program = modules::load(file, std::move(*source), opts.root, files);
+        auto analysis = detail::analyze(program, true);
+        if (!analysis.main || analysis.main->pos.file != 0)
+            throw std::runtime_error("declarative run test requires an entry function in " + file);
+        if (opts.verifies && !analysis.main->trace.verifies.contains(*opts.verifies)) return;
+        if (!opts.list && !sel.any()) return;
+        const std::string case_name = std::filesystem::path(file).stem().string();
+        if (!matches_filter(opts, case_name, matched)) return;
+
+        Case test{file, case_name, analysis.main->pos, "listed", {}, analysis.main->trace.verifies, {}, 0.0};
+        if (!opts.list) {
+            std::optional<mir::Module> module;
+            if (sel.mir || sel.native) {
+                module = mir::lower(program, analysis);
+                if (files.size() > 1) for (const auto& f : files) module->sources.push_back(f.path);
+            }
+            const RunExpectation expect{directives.expect_stdout, directives.expect_panic};
+            const auto t0 = std::chrono::steady_clock::now();
+            exercise(test, analysis, module ? &*module : nullptr, sel, driver, input, files, &expect);
+            const auto t1 = std::chrono::steady_clock::now();
+            test.duration_sec = std::chrono::duration<double>(t1 - t0).count();
+            if (test.failure) report.exit_code = std::max(1, report.exit_code);
+        }
+        report.cases.push_back(std::move(test));
+        return;
+    }
+
     const Program program = modules::load(file, std::move(*source), opts.root, files);
     auto analysis = detail::analyze(program, false);
     std::optional<mir::Module> module;
+    bool has_file0_test = false;
     for (std::size_t i = 0; i < program.functions.size(); ++i) {
         const auto& fn = program.functions[i];
         if (fn.pos.file != 0) break; // 시작 소스의 함수가 먼저 온다.
         if (!fn.is_test) continue;
+        has_file0_test = true;
         if (opts.verifies && !fn.trace.verifies.contains(*opts.verifies)) continue;
-        if (!opts.filters.empty()) {
-            bool filter_hit = false;
-            for (const auto& pat : opts.filters) {
-                if (glob_match(pat, fn.name)) {
-                    matched.insert(pat);
-                    filter_hit = true;
-                }
-            }
-            if (!filter_hit) continue;
-        } else {
-            matched.insert(fn.name);
-        }
+        if (!opts.list && !sel.any()) continue;
+        if (!matches_filter(opts, fn.name, matched)) continue;
         Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies, {}, 0.0};
         if (!opts.list) {
             analysis.main = &fn;
-            if (opts.engines != "ast") {
+            if (sel.mir || sel.native) {
                 if (!module) {
                     module = mir::lower(program, analysis);
                     if (files.size() > 1) for (const auto& f : files) module->sources.push_back(f.path);
@@ -263,12 +654,15 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
                 module->entry = i; // 최상위 함수는 MIR에서 소스 순서를 유지한다.
             }
             const auto t0 = std::chrono::steady_clock::now();
-            exercise(test, analysis, module ? &*module : nullptr, opts.engines, driver, input, files);
+            exercise(test, analysis, module ? &*module : nullptr, sel, driver, input, files);
             const auto t1 = std::chrono::steady_clock::now();
             test.duration_sec = std::chrono::duration<double>(t1 - t0).count();
             if (test.failure) report.exit_code = std::max(1, report.exit_code);
         }
         report.cases.push_back(std::move(test));
+    }
+    if (directives.engines.has_value() && !has_file0_test) {
+        throw std::runtime_error("engines directive requires expect-stdout, expect-panic, or #[test] functions");
     }
 }
 

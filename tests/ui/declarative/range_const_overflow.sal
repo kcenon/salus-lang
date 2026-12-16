@@ -1,0 +1,6 @@
+module decl.ui.range_const_overflow;
+
+type SpO2 = f32[%] in 0.0..=100.0;
+const BAD: SpO2 = SpO2::of(101.0[%]); // expect-error: E_TYPE
+
+fn main() {}
