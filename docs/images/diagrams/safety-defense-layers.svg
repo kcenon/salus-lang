@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 345" width="100%" role="img" aria-label="Five Defense Layers of the Salus Safety Model">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/></marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/></marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/></marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/></marker>
+  </defs>
+  <rect x="2" y="2" width="896" height="341" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="450.0" y="28" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a">Five Defense Layers of the Salus Safety Model</text>
+  <text x="450.0" y="47" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748b">Layers [1]-[4] operate inside the language and runtime; Layer [5] stands independently outside</text>
+  <rect x="28" y="64" width="844" height="46" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <rect x="36" y="72" width="34" height="30" rx="6" fill="#2563eb" stroke="#2563eb" stroke-width="1"/>
+  <text x="53" y="92" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff">[1]</text>
+  <text x="84" y="85" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#1e3a8a">Compile-Time Checks</text>
+  <text x="84" y="101" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#1d4ed8">Before execution starts</text>
+  <text x="305" y="92" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1e293b">Types, Ownership, NLL Borrows, UCUM Units, Lps/Ras, Phi&lt;T&gt;, Match, Class Rules</text>
+  <rect x="28" y="118" width="844" height="46" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <rect x="36" y="126" width="34" height="30" rx="6" fill="#059669" stroke="#059669" stroke-width="1"/>
+  <text x="53" y="146" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff">[2]</text>
+  <text x="84" y="139" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#064e3b">Uniform Runtime Guards</text>
+  <text x="84" y="155" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#047857">Same in AST, MIR &amp; Native</text>
+  <text x="305" y="146" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1e293b">Array/Vec bounds, Integer &amp; NaN/Inf overflow, Div-by-zero, pre / post / assert</text>
+  <rect x="28" y="172" width="844" height="46" rx="8" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
+  <rect x="36" y="180" width="34" height="30" rx="6" fill="#4f46e5" stroke="#4f46e5" stroke-width="1"/>
+  <text x="53" y="200" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff">[3]</text>
+  <text x="84" y="193" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#312e81">Interpreter Analysis</text>
+  <text x="84" y="209" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#4338ca">Observes (slower timing)</text>
+  <text x="305" y="200" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1e293b">Dynamic UB checks (long-term P6), Schedule Exploration (--explore-schedules)</text>
+  <rect x="28" y="226" width="844" height="46" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+  <rect x="36" y="234" width="34" height="30" rx="6" fill="#d97706" stroke="#d97706" stroke-width="1"/>
+  <text x="53" y="254" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff">[4]</text>
+  <text x="84" y="247" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#78350f">Fault Isolation &amp; Recovery</text>
+  <text x="84" y="263" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#b45309">No auto-restart therapy</text>
+  <text x="305" y="254" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1e293b">Panic -&gt; Notify Supervisor FIRST -&gt; Enter Safe State -&gt; Unwind Task (~T())</text>
+  <rect x="28" y="280" width="844" height="46" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+  <rect x="36" y="288" width="34" height="30" rx="6" fill="#dc2626" stroke="#dc2626" stroke-width="1"/>
+  <text x="53" y="308" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff">[5]</text>
+  <text x="84" y="301" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#7f1d1d">Independent External Layer</text>
+  <text x="84" y="317" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#b91c1c">Runs if [1]-[4] all fail</text>
+  <text x="305" y="308" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#1e293b">Hardware Watchdog, Monitor Process, Physical Motor / Relay Interlocks</text>
+</svg>

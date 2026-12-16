@@ -258,5 +258,15 @@ A complete example is in [examples/viewer_4panel.sal](../examples/viewer_4panel.
 - **Frame capture**: Integrates with RenderDoc. Event breakpoints such as "capture when frame time exceeds 33 ms" can be set. Captures can contain patient images and on-screen text verbatim; pseudonym substitution used for message logs cannot protect these pixels. Therefore, the same rules as raw byte dumps apply: off by default, enabled only with explicit approval, encrypted at rest with a retention period, and capture events are audited. GPU debugging defaults to synthetic or de-identified data. [CL-66]
 - **DIMSE trace**: Shows `A-ASSOCIATE` negotiation results (accepted presentation contexts and transfer syntaxes), DIMSE commands, and status codes.
 
+## Summary: Coordinate Frames & Volume Invariants
+
+![Type-Safe Patient Coordinate Systems: Point3<Lps> vs Point3<Ras>](images/diagrams/pacs-lps-ras.svg)
+
+| Domain Primitive | Type / Operation | Safety Invariant |
+|---|---|---|
+| Patient Coordinates | `Point3<Lps>` vs. `Point3<Ras>` | Mixing frames is a compile error (`E_SPACE`); requires explicit `Affine::<Ras, Lps>::flip_xy()` [CL-11] |
+| CT Stored Value & HU | Linear Modality LUT (`Rescale Slope/Intercept`) | Preserves units; deterministic CPU computation (`measure::*`) isolated from GPU `Displayed` pixels [CL-33][CL-68] |
+| Volume Construction | `Volume::from_series` (`IPP` projection sort) | Checks uniform spacing, IOP/UID consistency, and gantry tilt; never silently interpolates missing slices [CL-58] |
+
 ---
 > **Language**: **English** | [한국어](06-pacs-3d.ko.md)

@@ -736,6 +736,42 @@ private:
             store(ins.dst, Type::Bool, flag);
             return;
         }
+        case Op::IntUnitConvertOk:
+        case Op::IntUnitConvertValue: {
+            const bool value_op = ins.op == Op::IntUnitConvertValue;
+            if (ins.args.size() != 1 && ins.args.size() != 2)
+                invalid("invalid integer unit conversion operands");
+            const Index src = arg(ins, 0);
+            const Type src_type = slot_type(src);
+            if (src_type != Type::I32 && src_type != Type::I64)
+                invalid("invalid integer unit conversion source type");
+            if (value_op ? (slot_type(ins.dst) != src_type) : (slot_type(ins.dst) != Type::Bool))
+                invalid("invalid integer unit conversion destination type");
+            const bool round = ins.args.size() == 2;
+            if (round && slot_type(arg(ins, 1)) != Type::I32)
+                invalid("invalid rounding mode type");
+            const bool is_i64 = src_type == Type::I64;
+            if (is_i64) (round ? ctx_.runtime.i64_round_convert : ctx_.runtime.i64_checked_convert) = true;
+            else (round ? ctx_.runtime.i32_round_convert : ctx_.runtime.i32_checked_convert) = true;
+            const std::string callee = is_i64
+                ? (round ? "@salus_i64_round_convert" : "@salus_i64_checked_convert")
+                : (round ? "@salus_i32_round_convert" : "@salus_i32_checked_convert");
+            const std::string val_ty = is_i64 ? "i64" : "i32";
+            std::string call_args = val_ty + " " + load(src) +
+                ", i64 " + std::to_string(static_cast<std::int64_t>(ins.unit_ratio_num)) +
+                ", i64 " + std::to_string(static_cast<std::int64_t>(ins.unit_ratio_den)) +
+                ", i32 " + std::to_string(static_cast<std::int32_t>(ins.integer));
+            if (round) call_args += ", i32 " + load(arg(ins, 1));
+            call_args += ", ptr " + (value_op ? slot_name(ins.dst) : std::string("null"));
+            const std::string raw = temp();
+            line(raw + " = call i32 " + callee + "(" + call_args + ")");
+            if (!value_op) {
+                const std::string flag = temp();
+                line(flag + " = icmp ne i32 " + raw + ", 0");
+                store(ins.dst, Type::Bool, flag);
+            }
+            return;
+        }
         case Op::TextParseIntOk: {
             ctx_.runtime.text_parse_int_ok = true;
             const Index text_slot = arg(ins, 0);

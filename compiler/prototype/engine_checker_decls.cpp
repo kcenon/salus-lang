@@ -188,11 +188,15 @@ MoveFacts Checker::move_facts(const Expr& expr) const {
                      info.callee && info.callee->mutable_receiver(),
                      info.callee && info.callee->is_async && !info.callee->mutable_receiver(),
                      info.variant != nullptr, info.propagation_result != nullptr,
-                     expr.kind == Expr::Kind::Binary && is_comparison(expr.text) &&
-                         is_option(analysis_.exprs.at(&expr.args.front()).type), info.constant != nullptr,
+                     expr.kind == Expr::Kind::Binary && is_comparison(expr.text) && [&] {
+                         const Type& lhs_type = analysis_.exprs.at(&expr.args.front()).type;
+                         return is_option(lhs_type) || is_checked_result(lhs_type) || is_unit_enum(lhs_type);
+                     }(), info.constant != nullptr,
                      expr.kind == Expr::Kind::Call && info.closure ? info.closure->access : CaptureAccess::Read,
                      info.method == Method::OptionMap || info.method == Method::OptionUnwrapOr ||
                      info.method == Method::OptionAndThen || info.method == Method::ResultMap ||
+                     (info.method == Method::ResultMapOr &&
+                      is_owned(result_success_type(*analysis_.exprs.at(&expr.args.front()).type.structure))) ||
                      info.method == Method::ResultUnwrapOr || info.method == Method::ResultAndThen ||
                      info.method == Method::ResultMapErr, info.forwards_mutable_borrow};
 }
@@ -2833,12 +2837,19 @@ std::optional<Checker::AsyncMemberDiagnostic> Checker::async_missing_member(cons
     const std::string& name = e.text;
     if (is_arc(receiver) && name == "clone" && !e.method_type_argument) return std::nullopt;
     if (receiver_method(arc_receiver_type(receiver), name)) return std::nullopt;
+    if (e.method_type_argument && (receiver.kind == Kind::Int32 || receiver.kind == Kind::Int64) &&
+        receiver.quantity && (name == "checked_convert" || name == "round_convert"))
+        return std::nullopt;
     if (e.method_type_argument)
         return AsyncMemberDiagnostic{e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`"};
     if ((receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan" || name == "is_finite")) ||
         (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
          (name == "len" || name == "push" || name == "remove" || name == "retain" || name == "map" || name == "filter")) ||
-        ((is_option(receiver) || is_checked_result(receiver)) && name == "map") ||
+        (is_option(receiver) &&
+         (name == "map" || name == "and_then" || name == "unwrap_or" || name == "is_some" || name == "is_none")) ||
+        (is_checked_result(receiver) &&
+         (name == "map" || name == "map_or" || name == "map_err" || name == "and_then" || name == "unwrap_or" ||
+          name == "is_ok" || name == "is_err")) ||
         (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) ||
         (receiver.kind == Kind::Atomic && (name == "load" || name == "store")) ||
         ((receiver.kind == Kind::Cell || receiver.kind == Kind::CellRef) && (name == "get" || name == "set")) ||
@@ -2968,7 +2979,13 @@ std::vector<Checker::CaptureUse> Checker::closure_free_names(const Expr& closure
                             (receiver->kind == Kind::Struct && receiver->structure->vector_element &&
                              (e.text == "len" || e.text == "push" || e.text == "remove" || e.text == "retain" ||
                               e.text == "map" || e.text == "filter")) ||
-                            ((is_option(*receiver) || is_checked_result(*receiver)) && e.text == "map");
+                            (is_option(*receiver) &&
+                             (e.text == "map" || e.text == "is_some" || e.text == "is_none")) ||
+                            (is_checked_result(*receiver) &&
+                             (e.text == "map" ||
+                              (e.text == "map_or" &&
+                               !is_owned(result_success_type(*receiver->structure))) ||
+                              e.text == "is_ok" || e.text == "is_err"));
                     }
                 }
             }
@@ -3642,7 +3659,8 @@ void Checker::require_displayable(const Type& t, Position pos, const std::string
         fail(pos, "E_TYPE",
              what + " cannot display opaque " + type_text(t) + "; display its value with `.load()`");
     }
-    if (t.kind == Kind::Channel || t.kind == Kind::TaskScope || t.kind == Kind::JobPriority) {
+    if (t.kind == Kind::Channel || t.kind == Kind::TaskScope || t.kind == Kind::JobPriority ||
+        t.kind == Kind::RoundingMode) {
         fail(pos, "E_TYPE", what + " cannot display opaque " + type_text(t));
     }
     if (t.kind == Kind::Array) {

@@ -12,7 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 DOCCHECK = ROOT / "tools/doccheck"
 sys.path.insert(0, str(DOCCHECK))
-from design_examples import parse_snippet
+from design_examples import parse_snippet, snippet_layout
 from design_syntax import DesignGrammar, Problem
 from ebnf import compile_ebnf, GrammarError, Recognizer, ParseError
 from scan import Snippet
@@ -77,6 +77,23 @@ class SyntaxTests(unittest.TestCase):
         self.assertEqual(self.snippet("let x = 1; print(x);"), ("async-body", False, 0))
         self.assertEqual(self.snippet("let x = 1;\n#[cfg(test)] if x > 0 { 1 } else { 0 }"),
                          ("async-body", True, 0))
+
+    def test_hoists_leading_non_fn_items_without_changing_import_count_or_offsets(self):
+        text = "struct Patient { id: PatientId; }\nenum Kind { A }\nconst LIM: i32 = 1;\nlet x = LIM;\nx"
+        snip = Snippet("sample", 10, "block", text.splitlines())
+        layout = snippet_layout(self.grammar, snip)
+        self.assertEqual((layout.wrapper, layout.value_tail, layout.hoisted_imports), ("async-body", True, 0))
+        self.assertEqual([s for s, off in layout.hoisted_items if off >= 0],
+                         ["struct Patient { id: PatientId; }", "enum Kind { A }"])
+        self.assertEqual([off for s, off in layout.hoisted_items if off >= 0],
+                         [text.index("struct Patient"), text.index("enum Kind")])
+        self.assertEqual(layout.tail_offset, text.rindex("x"))
+
+        # Block-allowed items (fn, type, const, marker struct) stay inside async fn body.
+        for line in ("fn local() -> i32 { 1 }", "type Hr = u16 in 0..=300;", "const C: i32 = 1;", "struct Marker;"):
+            stay = Snippet("sample", 1, "block", [line, "let y = 1;"])
+            stay_layout = snippet_layout(self.grammar, stay)
+            self.assertEqual((stay_layout.wrapper, stay_layout.hoisted_items), ("async-body", ()), line)
 
     def test_imports_are_complete_and_never_stitch_a_statement(self):
         for text in ("module bad; let x = 1;", "fn f() { import a; }",

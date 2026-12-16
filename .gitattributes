@@ -1,0 +1,4 @@
+# Exclude Python test harnesses and historical review models from GitHub Linguist
+# language statistics while keeping diffs expanded in pull requests (#420).
+tests/** linguist-detectable=false
+review/** linguist-detectable=false

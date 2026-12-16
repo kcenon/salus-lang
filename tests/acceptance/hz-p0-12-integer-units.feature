@@ -8,7 +8,6 @@
   통제: 큰 단위로 나누는 정수 `as`를 거부한다. 호출자가 검사 환산이나 반올림 방식을 선택한다.
   구절 1: 큰 단위로 나누는 정수 as를 거부한다
   구절 2: 호출자가 검사 환산이나 반올림 방식을 선택한다
-  근거 없음 2: 시제품에 검사 환산과 반올림 환산(`checked_convert`, `round_convert`)이 없다. docs/prereg/p1a-doc-typecheck.md가 후속 범위로 적었다. 거부 뒤에 호출자가 고를 수단이 실행되는지는 이 시제품으로 확인할 수 없다
 
   @구절-1
   시나리오 개요: 정수 수량을 큰 단위로 as 환산하면(<값> <작은 단위> → <큰 단위>) 값과 상관없이 실행 전에 E_UNIT으로 거부한다
@@ -62,3 +61,114 @@
       | s       | ms        | 2  | 2000 ms |
       | min     | s         | 3  | 180 s   |
       | g       | mg        | 4  | 4000 mg |
+
+  @구절-2
+  시나리오 개요: 호출자가 checked_convert를 고르면(<값> <작은 단위> → <큰 단위>) 나누어떨어질 때만 Some을, 나머지와 넘침은 None을 돌려준다
+    조건 다음 Salus 소스가 있다
+      """
+      module t;
+      fn main() {
+          let amount: <타입>[<작은 단위>] = <값>[<작은 단위>];
+          match amount.checked_convert::<<타입>[<큰 단위>]>() {
+              Option::Some(converted) => io::println(converted),
+              Option::None => io::println("none"),
+          }
+      }
+      """
+    만일 세 실행기로 실행하면
+    그러면 종료 코드는 0이다
+    그리고 표준 출력은 다음과 같다
+      """
+      <결과>
+      """
+    그리고 세 실행기의 결과가 같다
+
+    예:
+      | 타입 | 작은 단위 | 큰 단위 | 값      | 결과 |
+      | i32  | ms        | s       | 2000    | 2 s  |
+      | i32  | ms        | s       | -2000   | -2 s |
+      | i32  | ms        | s       | 1500    | none |
+      | i32  | s         | min     | 120     | 2 min |
+      | i64  | mg        | g       | 3000    | 3 g  |
+      | i32  | s         | ms      | 3000000 | none |
+
+  @구절-2
+  시나리오 개요: 호출자가 round_convert에 RoundingMode::<방식>을 지정하면(<값> ms → s) 세 실행기에서 지정한 방식으로 반올림한다
+    조건 다음 Salus 소스가 있다
+      """
+      module t;
+      fn main() {
+          let amount: i32[ms] = <값>[ms];
+          match amount.round_convert::<<대상>>(RoundingMode::<방식>) {
+              Option::Some(converted) => io::println(converted),
+              Option::None => io::println("none"),
+          }
+      }
+      """
+    만일 세 실행기로 실행하면
+    그러면 종료 코드는 0이다
+    그리고 표준 출력은 다음과 같다
+      """
+      <결과>
+      """
+    그리고 세 실행기의 결과가 같다
+
+    예:
+      | 값    | 대상   | 방식     | 결과 |
+      | 1500  | i32[s] | Trunc    | 1 s  |
+      | 1500  | i32[s] | Floor    | 1 s  |
+      | 1500  | i32[s] | Ceil     | 2 s  |
+      | 1500  | i32[s] | HalfUp   | 2 s  |
+      | 1500  | i32[s] | HalfEven | 2 s  |
+      | 2500  | i32[s] | HalfEven | 2 s  |
+      | -1500 | i32[s] | Trunc    | -1 s |
+      | -1500 | i32[s] | Floor    | -2 s |
+      | -1500 | i32[s] | Ceil     | -1 s |
+      | -1500 | i32[s] | HalfUp   | -2 s |
+      | -1500 | i32[s] | HalfEven | -2 s |
+      | -2500 | i32[s] | HalfEven | -2 s |
+
+  @구절-2
+  시나리오: round_convert도 대상 범위를 넘치면 None을 돌려주고 호환되지 않거나 원점이 다른 단위는 E_UNIT으로 거부한다
+    조건 다음 Salus 소스가 있다
+      """
+      module t;
+      fn main() {
+          let large: i32[s] = 3000000[s];
+          match large.round_convert::<i32[ms]>(RoundingMode::HalfUp) {
+              Option::Some(v) => io::println(v),
+              Option::None => io::println("overflow-none"),
+          }
+      }
+      """
+    만일 세 실행기로 실행하면
+    그러면 종료 코드는 0이다
+    그리고 표준 출력은 다음과 같다
+      """
+      overflow-none
+      """
+    그리고 세 실행기의 결과가 같다
+
+  @구절-2
+  시나리오 개요: checked_convert와 round_convert는 차원이 다르거나 원점이 다른 단위 환산을 E_UNIT으로 실행 전에 거부한다
+    조건 다음 Salus 소스가 있다
+      """
+      module t;
+      fn main() {
+          let amount: i32[<원본>] = 25[<원본>];
+          let _ = <호출>;
+      }
+      """
+    만일 처리계로 검사하면
+    그러면 종료 코드는 1이다
+    그리고 진단은 4행 20열의 E_UNIT이다
+    만일 세 실행기로 실행하면
+    그러면 종료 코드는 1이다
+    그리고 표준 출력은 비어 있다
+    그리고 진단은 4행 20열의 E_UNIT이다
+    그리고 세 실행기의 결과가 같다
+
+    예:
+      | 원본 | 호출                                                      |
+      | mg   | amount.checked_convert::<i32[s]>()                        |
+      | Cel  | amount.round_convert::<i32[K]>(RoundingMode::HalfEven)    |

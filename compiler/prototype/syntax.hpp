@@ -74,7 +74,7 @@ enum class VariantForm { Unit, Tuple, Record };
 struct PatternField;
 
 struct Pattern {
-    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority, Tuple };
+    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority, RoundingMode, Tuple };
     Kind kind;
     Position pos;
     std::int32_t lo = 0, hi = 0; // 양 끝을 포함하는 범위이며, false와 true는 0과 1이다.
@@ -481,7 +481,7 @@ inline bool is_shared_structure_parameter(std::string_view name) {
 
 inline bool is_builtin_namespace(std::string_view qualifier) {
     if (qualifier == "bytes" || qualifier == "tcp" || qualifier == "file" || qualifier == "term") return true;
-    for (std::string_view name : {"io", "log", "trace", "dev", "channel", "time", "text", "task", "AtomicI32", "Cel",
+    for (std::string_view name : {"io", "log", "trace", "dev", "channel", "time", "text", "task", "RoundingMode", "AtomicI32", "Cel",
                                   "DegF", "Phi", "Point3", "Affine", "loinc", "snomed", "kcd8", "kcd9"})
         if (qualifier == name) return true;
     return false;

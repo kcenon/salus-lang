@@ -1,0 +1,40 @@
+// engines: both
+// expect-stdout: present
+// expect-stdout: default
+// expect-stdout: absent
+// expect-stdout: error
+// expect-stdout: 9
+// expect-stdout: 1
+// expect-stdout: 11
+// expect-stdout: 3
+// expect-stdout: 13
+module decl.run.coalesce_result_propagation_and_owned;
+
+struct Token { id: i32; ~Token() { io::println(self.id + 10); } }
+enum Fault { Down }
+fn find(id: i32) -> Result<String?, Fault> {
+    if id == 2 { Err(Fault::Down) }
+    else if id == 1 { Ok(None) }
+    else { Ok(Some(String::from("present"))) }
+}
+fn default_label() -> String { io::println("default"); String::from("absent") }
+fn name(id: i32) -> Result<String, Fault> { Ok(find(id)? ?? default_label()) }
+fn token(id: i32) -> Token? {
+    if id == 0 { None } else { Some(Token { id }) }
+}
+fn main() {
+    for n in 0..3 {
+        match name(n) { Ok(label) => io::println(label), Err(_) => io::println("error") };
+    }
+    let nested: i32?? = Some(None);
+    let inner: i32? = nested ?? Some(42);
+    io::println(inner ?? 9);
+    {
+        let selected = token(1) ?? Token { id: 2 };
+        io::println(selected.id);
+    }
+    {
+        let selected = token(0) ?? Token { id: 3 };
+        io::println(selected.id);
+    }
+}

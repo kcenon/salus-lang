@@ -16,6 +16,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -58,10 +59,10 @@ _original = a01_journal.Journal.finish
 
 def finish(self, intent):
     if boundary in ("finish_busy", "finish_commit_busy"):
-        path = self.db.execute("PRAGMA database_list").fetchone()[2]
-        blocker = sqlite3.connect(Path(path).as_uri() + "?mode=rw", uri=True,
-                                  isolation_level=None, timeout=0)
-        timeout = self.db.execute("PRAGMA busy_timeout").fetchone()[0]
+        real_db = self.db
+        path = real_db.execute("PRAGMA database_list").fetchone()[2]
+        blocker = None
+        timeout = real_db.execute("PRAGMA busy_timeout").fetchone()[0]
         phase = "begin"
 
         def track(sql):
@@ -69,14 +70,36 @@ def finish(self, intent):
             if sql == "COMMIT":
                 phase = "commit"
 
+        class _CommitBusyDB:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args, **kwargs):
+                if sql == "COMMIT":
+                    nonlocal phase
+                    phase = "commit"
+                    err = sqlite3.OperationalError("database is locked")
+                    if hasattr(sqlite3, "SQLITE_BUSY"):
+                        err.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                    raise err
+                return self._inner.execute(sql, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
         try:
             if boundary == "finish_busy":
+                blocker = sqlite3.connect(
+                    Path(path).as_uri() + "?mode=rw",
+                    uri=True,
+                    isolation_level=None,
+                    timeout=0,
+                )
                 blocker.execute("BEGIN IMMEDIATE")
             else:
-                blocker.execute("BEGIN")
-                blocker.execute("SELECT v FROM meta").fetchone()
-            self.db.execute("PRAGMA busy_timeout=0")
-            self.db.set_trace_callback(track)
+                self.db = _CommitBusyDB(real_db)
+            real_db.execute("PRAGMA busy_timeout=0")
+            real_db.set_trace_callback(track)
             try:
                 return _original(self, intent)
             except a01_journal.JournalError as exc:
@@ -84,9 +107,11 @@ def finish(self, intent):
                     Path(marker).write_text(f"{phase}: {exc.__cause__}", encoding="utf-8")
                 raise
         finally:
-            self.db.set_trace_callback(None)
-            blocker.close()
-            self.db.execute(f"PRAGMA busy_timeout={timeout}")
+            self.db = real_db
+            real_db.set_trace_callback(None)
+            if blocker is not None:
+                blocker.close()
+            real_db.execute(f"PRAGMA busy_timeout={timeout}")
 
     def pause():
         partial = marker + ".partial"
@@ -311,7 +336,7 @@ class CrashRestart(unittest.TestCase):
             self.assertEqual(len(http.rows), 1)
         if point == "during_commit":
             # 새 수신기가 SIGKILL 이후 첫 SQLite 연결이 되게 한다.
-            self.assertGreater(Path(str(journal) + "-journal").stat().st_size, 0)
+            self.assertGreater(Path(str(journal) + "-wal").stat().st_size, 0)
             planned_ack = marker.read_bytes()
         else:
             with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
@@ -864,6 +889,43 @@ class CrashRestart(unittest.TestCase):
                     self.assertEqual(db.execute("SELECT value FROM kv WHERE request_hash IS NOT NULL").fetchall(),
                                      [(original + b"\t" + response[len(START):-len(END)],)])
                     self.assertEqual(db.execute("SELECT count(*) FROM intents").fetchone(), (0,))
+
+    def test_wal_mode_permissions_checkpoint_and_foreign_delete_db_preservation(self):
+        path = self.state / "wal-mode.sqlite3"
+        ack = b"MSH|test\rMSA|AA|IN-A01-01\r"
+        writes = {b"msg:send:site:IN-A01-01": MESSAGE + b"\t" + ack}
+        patient = b'{"resourceType":"Patient","id":"pt-wal"}'
+        rows = [b'{"body":{"event":"patient-registered"}}']
+        with Journal(path, "test-wal") as journal:
+            self.assertEqual(journal.db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+            self.assertEqual(journal.db.execute("PRAGMA synchronous").fetchone()[0], 2)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            staged = journal.stage(MESSAGE, writes, {"pt-wal": patient}, rows, ack)
+            journal.mark_attempt("pt-wal")
+            journal.finish(staged)
+            for suffix in ("-wal", "-shm"):
+                sidecar = path.with_name(path.name + suffix)
+                if sidecar.exists():
+                    self.assertEqual(stat.S_IMODE(sidecar.stat().st_mode), 0o600)
+        # close() checkpoints WAL so read-only URI sees committed rows even cleanly uncheckpointed before close.
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+            self.assertEqual(db.execute("SELECT count(*) FROM kv").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM audit").fetchone(), (1,))
+
+        foreign_delete = self.state / "foreign-delete.sqlite3"
+        with closing(sqlite3.connect(foreign_delete)) as db:
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("CREATE TABLE other(x TEXT)")
+            db.execute("INSERT INTO other VALUES ('keep')")
+            db.commit()
+        before = foreign_delete.read_bytes()
+        with self.assertRaises(JournalError):
+            Journal(foreign_delete, "test-wal")
+        self.assertEqual(foreign_delete.read_bytes(), before)
+        with closing(sqlite3.connect(foreign_delete)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "delete")
+            self.assertEqual(db.execute("SELECT * FROM other").fetchall(), [("keep",)])
 
 
 if __name__ == "__main__":

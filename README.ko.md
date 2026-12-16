@@ -5,7 +5,7 @@
 
 Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상으로 삼는 **안전 우선 시스템 프로그래밍 언어**다.
 
-> **현재 상태**: 언어 설계 초안 v0.1.6 및 실험용 시제품(트랙 L **P1a**, 관문 **G0** 통과). 합성 데이터를 이용한 학습·평가·프로토타이핑 용도이며 **의료기기 소프트웨어와 실제 환자 데이터에는 사용할 수 없다**. [현재 상태](#4-현재-상태) · [로드맵](docs/08-roadmap.ko.md)
+> **현재 상태**: 언어 설계 초안 v0.1.6 및 실험용 시제품(트랙 L **P1a**, 검증 게이트 **G0** 통과). 합성 데이터를 이용한 학습·평가·프로토타이핑 용도이며 **의료기기 소프트웨어와 실제 환자 데이터에는 사용할 수 없다**. [현재 상태](#4-현재-상태) · [로드맵](docs/08-roadmap.ko.md)
 
 [사용자 안내서](docs/guide/README.ko.md) · [현재 상태](docs/guide/status.ko.md) · [빠른 시작](#언어-실험-시제품-실행) · [예제 모음](examples/README.ko.md) · [CLI 사용법](docs/usage.ko.md) · [VS Code 확장](editors/vscode/README.ko.md) · [kcenon 런타임 ABI](docs/runtime/kcenon-runtime-abi.ko.md)
 
@@ -14,34 +14,34 @@ Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상�
 - **AI 협업 작성**: 파일 첫 줄에 `module 이름;` 선언을 두어 모듈 경계를 명확히 하고, `salus check`와 `salus test --engines=both`로 생성된 함수를 즉시 검증한다. [AI 작성 안내](docs/usage.ko.md#ai에-salus-함수-작성을-맡기기)
 - **안전 모델**: 소유권·대여·`Result`와 격리된 `unsafe`·FFI를 기반으로 safe 코드에서 UB를 제거하는 것을 목표로 한다 [CL-05] [CL-25]. 시제품은 소유 값 이동/해제, 단위, 좌표계, 범위/코드 타입, 보호 문자열(`Phi`) 오용을 실행 사례로 검증한다.
 - **개발 워크플로**: AST 또는 MIR 인터프리터로 소스를 실행하고, MIR 디버거와 결정론적 리플레이에서 중단점·변수·태스크 스케줄을 확인한다.
-- **배포 설계**: 네이티브 릴리스 바이너리에서 언어 디버그·트레이스 훅을 제거하는 것을 목표로 한다 [CL-01]. 현재 `salus build -o`는 MIR을 LLVM으로 내려 호스트 실행 파일을 생성하며, `--release`(PIE·stack-protector·심볼 제거·트레이스 훅 차단), `task::supervise`, `dev::` 모듈 경계, 동차원 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`)를 지원한다.
+- **배포 설계**: 네이티브 릴리스 바이너리에서 언어 디버그·트레이스 훅을 제거하는 것을 목표로 한다 [CL-01]. 현재 `salus build -o`는 MIR을 LLVM IR로 변환(lowering)해 호스트 실행 파일을 생성하며, `--release`(PIE·stack-protector·심볼 제거·트레이스 훅 차단), `task::supervise`, `dev::` 모듈 경계, 동차원 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`)를 지원한다.
 
 Salus의 개발 절차는 마츠모토 유키히로의 『まつもとゆきひろ 言語のしくみ』(日経BP, 2016) 구성을 참고해 다음 네 단계로 진행한다.
 
 1. 컨셉과 안전 목표를 정한다.
 2. 문법과 타입 시스템을 설계한다.
-3. 처리계(AST, MIR 인터프리터/디버거, LLVM 네이티브 백엔드)를 구현한다.
+3. 컴파일러(AST, MIR 인터프리터/디버거, LLVM 네이티브 백엔드)를 구현한다.
 4. 표준·의료·생태계 런타임 라이브러리로 확장한다.
 
 ## 1. 요구사항과 설계 대응
 
-아래 표는 제품이 도달할 목표다. 현재 실행 가능한 명령과 검증 수준은 [현재 상태](#4-현재-상태), [툴체인](#5-툴체인), [주장 대장](spec/claims.ko.md)에서 확인할 수 있다.
+아래 표는 제품이 도달할 목표다. 현재 실행 가능한 명령과 검증 수준은 [현재 상태](#4-현재-상태), [툴체인](#5-툴체인), [보장 명세표(Claim Ledger)](spec/claims.ko.md)에서 확인할 수 있다.
 
 | 요구사항 | Salus의 답 | 문서 |
 |---|---|---|
 | 인터프리터 구동, 실시간 디버깅·트래킹 | 정적 검사를 통과한 **MIR(중간 표현)을 직접 실행**한다. 중단점·스텝 디버깅, 소유권·PHI 흐름 추적, HL7/DICOM 프로토콜 디코딩 트레이스, DAP 연동을 제공한다. 시간 여행 디버깅과 PHI 동적 추적은 정밀 모드의 기능이며, 정밀 모드는 장기 로드맵에 있다 | [04](docs/04-dual-execution.ko.md) |
-| 최종 컴파일 후 구동, 디버깅·트래킹 불가 | 같은 MIR을 LLVM으로 기계어까지 내린다. 디버그 정보와 트레이스 훅은 **꺼 두는 게 아니라 아예 생성하지 않는다**(언어가 보장) [CL-01]. 심볼 제거와 하드닝은 보안 기본값이다. 디버거 부착 차단과 자가 검증은 위험 분석을 거쳐 켜는 선택 사항이다. 관리자 권한과 분석 도구가 있으면 기계어도 관찰할 수 있다는 한계는 남는다 | [04](docs/04-dual-execution.ko.md) |
-| Modern C++ 기반 | `module`/`import`/`export`, 구조체 안 메서드, `~T()` 소멸자(RAII), `concept`, `constexpr`, C++26식 `pre`/`post` 계약, 단형화 제네릭, C ABI 상호운용(C++ 헤더 상호운용은 장기 로드맵). 선언 문법은 Carbon·Cpp2처럼 `이름: 타입`을 쓴다 | [02](docs/02-syntax.ko.md) |
-| Rust 형식으로 보안·안전성 강화 | 소유권·대여(`&`/`&mut`), null 없음(`T?`), 예외 없음(`Result` + `?`), 전수 `match` [CL-19], `unsafe` 격리, 데이터 경쟁 금지 [CL-07]. 오버플로 검사는 **릴리스에서도 켜 둔다** [CL-06] | [03](docs/03-safety.ko.md) |
+| 최종 컴파일 후 구동, 디버깅·트래킹 불가 | 같은 MIR을 LLVM을 거쳐 기계어로 변환(lowering)한다. 디버그 정보와 트레이스 훅은 **꺼 두는 게 아니라 아예 생성하지 않는다**(언어가 보장) [CL-01]. 심볼 제거와 하드닝은 보안 기본값이다. 디버거 부착 차단과 자가 검증은 위험 분석을 거쳐 켜는 선택 사항이다. 관리자 권한과 분석 도구가 있으면 기계어도 관찰할 수 있다는 한계는 남는다 | [04](docs/04-dual-execution.ko.md) |
+| Modern C++ 기반 | `module`/`import`/`export`, 구조체 안 메서드, `~T()` 소멸자(RAII), `concept`, `constexpr`, C++26식 `pre`/`post` 계약, 컴파일 타임 특수화(단형화) 제네릭, C ABI 상호운용(C++ 헤더 상호운용은 장기 로드맵). 선언 문법은 Carbon·Cpp2처럼 `이름: 타입`을 쓴다 | [02](docs/02-syntax.ko.md) |
+| Rust 형식으로 보안·안전성 강화 | 소유권·대여(`&`/`&mut`), null 없음(`T?`), 예외 없음(`Result` + `?`), 완전 매칭(`match`) [CL-19], `unsafe` 격리, 데이터 경쟁 금지 [CL-07]. 오버플로 검사는 **릴리스에서도 켜 둔다** [CL-06] | [03](docs/03-safety.ko.md) |
 | 의료: Network | TLS 1.3 우선(1.2 허용, TLS는 검증된 구현 사용), 연결·쓰기·읽기에 타임아웃 의무(유휴 연결은 별도 규칙) [CL-09], mTLS 노드 인증, MLLP·DICOM UL·HTTP 프레이밍 내장 | [05](docs/05-network-hl7.ko.md) |
 | 의료: HL7 | v2.x 파서(식별·오더 필드는 엄격하게 검사 [CL-21])·버전별 타입 세그먼트·MLLP·ACK(AE와 AR 구분), FHIR R4/R5 타입 리소스(modifierExtension 확인 [CL-22])·REST·SMART on FHIR. v1은 HL7 v2(ADT·ORM)와 FHIR R4 클라이언트까지이고, FHIR R5와 CDA는 v1 밖이다 | [05](docs/05-network-hl7.ko.md) |
-| 의료: PACS | 컴파일 타임 DICOM 사전(대부분 태그가 반환 타입을 결정하고, 다중 VR·사설 태그는 따로 다룬다), DIMSE SCU/SCP, DICOMweb, PS3.15 비식별화(가명·익명 구분), 한글 문자셋(`ISO 2022 IR 149`, `ISO_IR 192`). v1은 영상 게이트웨이의 수신(C-ECHO·C-STORE SCP)까지이고, 조회·전송(SCU), 미니 PACS(색인과 C-FIND SCP), DICOMweb, 비식별화는 v1 다음 단계(P4)다 | [06](docs/06-pacs-3d.ko.md) |
+| 의료: PACS | 컴파일 타임 DICOM 사전(대부분의 태그가 반환 타입을 결정하며, 다중 VR·사설 태그는 따로 다룬다), DIMSE SCU/SCP, DICOMweb, PS3.15 비식별화(가명·익명 구분), 한글 문자셋(`ISO 2022 IR 149`, `ISO_IR 192`). v1은 영상 게이트웨이의 수신(C-ECHO·C-STORE SCP)까지이고, 조회·전송(SCU), 미니 PACS(색인과 C-FIND SCP), DICOMweb, 비식별화는 v1 다음 단계(P4)다 | [06](docs/06-pacs-3d.ko.md) |
 | 의료: 3D View Rendering | **장기 로드맵**([08](docs/08-roadmap.ko.md) 8.13). 설계: 좌표계 타입(Voxel/LPS/RAS), 볼륨 구성 검증, MPR·MIP·볼륨 레이캐스팅, WebGPU API 하나로 통일(데스크톱은 검증된 WebGPU 구현 위, 웹은 wasm). 좌표계 타입은 DICOM 코어와 함께 v1에 들어간다 | [06](docs/06-pacs-3d.ko.md) |
 | (요구사항 밖) GUI | v1 제품의 화면은 Salus 밖(웹 UI나 기존 툴킷)에서 만든다. Salus는 화면과 맞닿는 경계를 맡는다. 운영자 API(PHI 표시 정책, 인증·세션, 자동 잠금), 단위 표시·입력 정책, 기술 경보가 여기에 해당한다. GUI 기반(창, 입력, 접근성)은 장기 로드맵이다 | [08](docs/08-roadmap.ko.md) 8.14 |
 
 ## 2. 맛보기
 
-아래 영상 게이트웨이와 `--trace`·`build --release` 명령은 제품용 처리계의 설계 예시다. 현재 시제품으로 실행할 수 있는 예제와 출력은 [5절](#언어-실험-시제품-실행)에 있다.
+아래 영상 게이트웨이와 `--trace`·`build --release` 명령은 제품용 컴파일러의 설계 예시다. 현재 시제품으로 실행할 수 있는 예제와 출력은 [5절](#언어-실험-시제품-실행)에 있다.
 
 ```salus
 // doc: requires borrowck-2
@@ -83,7 +83,15 @@ $ salus test  --engines=both                   # AST·MIR·네이티브 실행 �
 $ salus build --release
 ```
 
-릴리스 설계에서는 네이티브 바이너리에 서명하고 언어의 디버깅·추적 수단을 제거한다. 제품이 켠 봉인 진단과 입력 캡처에는 대장의 예외 조건을 적용한다 [CL-01].
+릴리스 설계에서는 네이티브 바이너리에 서명하고 언어의 디버깅·추적 수단을 제거한다. 제품이 켠 봉인 진단과 입력 캡처에는 보장 명세표(Claim Ledger)의 예외 조건을 적용한다 [CL-01].
+
+![Salus 언어 및 툴체인 아키텍처](docs/images/diagrams/salus-architecture.svg)
+
+| 툴체인 계층 | 주요 명령 · 구성 요소 | 역할 |
+|---|---|---|
+| 정적 검증 계층 | `salus check`, `salus fmt`, `salus lsp`, `salus trace` | 소유권·NLL 대여, UCUM 단위, `Point3<Lps/Ras>`, `Phi<T>`, 요구사항·`[CL-*]` 추적 검증 |
+| 3중 실행 엔진 | `salus run` (AST), `--engine mir` (MIR VM), `salus build` (LLVM) | 빠른 편집·디버깅/재생·AOT 빌드 전역에서 동일한 런타임 계약 및 경계·오버플로 동작 보장 |
+| 런타임 경계 | `stdlib/salus/` (23개 모듈), `libsalus_rt.a` (`*_shim.c` / `kcenon`) | 예외 없는 단순한 C ABI를 통한 TLS/HTTPS, SQLite WAL, DICOM Part 10, HL7 v2/MLLP, 감사 로그 제공 |
 
 ## 3. 언어 차원의 의료 안전장치 다섯 가지
 
@@ -95,13 +103,13 @@ $ salus build --release
 
 ## 4. 현재 상태
 
-Salus는 **언어 설계 초안(v0.1.6)**과 **실행 가능한 3-엔진 시제품** 단계에서 개발 중이다. 세부 마일스톤, 주장 대장 상태, 이상 항목은 [현재 상태](docs/guide/status.ko.md), [로드맵](docs/08-roadmap.ko.md), [주장 대장](spec/claims.ko.md)에서 관리한다.
+Salus는 **언어 설계 초안(v0.1.6)**과 **실행 가능한 3-엔진 시제품** 단계에서 개발 중이다. 세부 마일스톤, 보장 명세표(Claim Ledger) 상태, 이상 항목은 [현재 상태](docs/guide/status.ko.md), [로드맵](docs/08-roadmap.ko.md), [보장 명세표(Claim Ledger)](spec/claims.ko.md)에서 관리한다.
 
 | 영역 | 현재 상태 |
 |---|---|
-| **공식 트랙과 관문** | 트랙 L은 **P0**와 **P1a**를 완료했으며(2026-12-15 `kcenon` P1a 종료 승인), **G0** 통과 후 **G1** 관문 판정(`#17`, `#36`, `#101`)을 앞두고 있다. 주장 대장은 78개 항목(시제품 범위 **23건 `Evidenced`**, 나머지 55건 설계만)을 추적한다. |
+| **공식 트랙과 관문** | 트랙 L은 **P0**와 **P1a**를 완료했으며(2026-12-15 `kcenon` P1a 종료 승인), **G0** 통과 후 **G1** 검증 게이트 판정(`#17`, `#36`, `#101`)을 앞두고 있다. 보장 명세표(Claim Ledger)는 78개 항목(시제품 범위 **23건 `Evidenced`**, 나머지 55건 설계만)을 추적한다. |
 | **컴파일러와 3개 실행기** | 외부 의존성 없는 C++20 컴파일러(`compiler/prototype`)로 **AST 인터프리터**, **MIR 인터프리터/디버거**, **LLVM 네이티브 AOT 컴파일러**를 제공한다(`salus new`, `salus build`, `--release` 하드닝, `.salproj`, `salus pkg`, `salus fmt`, `salus lsp`, `salus trace`, `salus repl`, `salus replay`, `salus verify`, `salus sbom`). |
-| **구현된 언어 기능** | 모듈, 소유권·이동·해제 검사, NLL 기반 `&T`/`&mut T` 및 분리 필드 대여, 다중 파라미터 제네릭, `Result`/`Option`, 전수 `match`, 연관 타입을 갖춘 `concept`/`impl`, `#[derive(Clone)]`, `#![safety_class(A\|B\|C)]`, `Quantity` 단위 다형성, 동차원 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), 좌표계(`Lps`/`Ras`), `Phi<T>`, 범위 타입(`T::from_str`), LOINC/SNOMED/KCD 코드, `pre`/`post` 계약, 비동기 태스크·채널·가상 시계, CPU 잡 워커 풀, `task::supervise`, `stdlib/salus/` 23개 모듈. |
+| **구현된 언어 기능** | 모듈, 소유권·이동·해제 검사, NLL 기반 `&T`/`&mut T` 및 분리 필드 대여, 다중 파라미터 제네릭, `Result`/`Option`, 완전 매칭(`match`), 연관 타입을 갖춘 `concept`/`impl`, `#[derive(Clone)]`, `#![safety_class(A\|B\|C)]`, `Quantity` 단위 다형성, 동차원 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), 좌표계(`Lps`/`Ras`), `Phi<T>`, 범위 타입(`T::from_str`), LOINC/SNOMED/KCD 코드, `pre`/`post` 계약, 비동기 태스크·채널·가상 시계, CPU 잡 워커 풀, `task::supervise`, `stdlib/salus/` 23개 모듈. |
 | **독립 런타임 심(Standalone)** | 평탄한 C ABI(`runtime/abi/salus_rt_*.h`) 아래 C99 심(`stdlib/salus/*_shim.c`)으로 OpenSSL 3 TLS/HTTPS, SQLite3 WAL 및 내구 트랜잭션, DICOM Part 10 코덱·화이트리스트 PS3.15 비식별화, HL7 v2/MLLP 검증, 프레이밍, 분리 감사·로그를 제공하며 ASan/UBSan으로 검증한다. |
 | **kcenon 생태계 어댑터** | 동일한 C ABI 뒤에서 `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, `pacs_bridge`를 정적 링크하는 선택형 C++20 어댑터(`runtime/adapters/kcenon_*.cpp`, `tools/kcenon_deps.py`)를 제공하며 Linux x86-64·macOS arm64 실링크 CI로 검증한다. |
 | **편집기와 자동 검증** | VS Code 확장(`editors/vscode/`, 소스 0.39.0 / 설치본 검수 0.33.0)이 진단·DAP 디버깅·테스트 탐색기·스케줄 탐색·실행 기록 재생을 지원한다. CI에서 멀티 플랫폼 빌드, 문서 문법/주장 검사, G2/G3/G3b 동치, kcenon 실링크를 검증한다. |
@@ -152,5 +160,5 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 | **런타임과 생태계** | [kcenon 런타임 ABI](docs/runtime/kcenon-runtime-abi.ko.md) · [TUI 아키텍처](docs/tui-architecture.ko.md) | 네이티브 C ABI 경계, 독립 C99 심 대 선택형 `kcenon` C++20 정적 링크 어댑터, Tier-0 결정론적 TUI 설계 |
 | **언어 설계** | [01-concept](docs/01-concept.ko.md) · [02-syntax](docs/02-syntax.ko.md) · [03-safety](docs/03-safety.ko.md) · [04-dual-execution](docs/04-dual-execution.ko.md) | 설계 원칙, 문법, 소유권·안전 타입, MIR 이중 실행 모델, 네이티브 하드닝 |
 | **의료와 규제** | [05-network-hl7](docs/05-network-hl7.ko.md) · [06-pacs-3d](docs/06-pacs-3d.ko.md) · [07-regulatory](docs/07-regulatory.ko.md) | `std.net`, HL7 v2/FHIR, DICOM/PACS/3D 렌더링, IEC 62304 안전 등급 프로파일, 추적성, SBOM/증거 |
-| **계획과 검토** | [08-roadmap](docs/08-roadmap.ko.md) · [09-conservative-review](docs/09-conservative-review.ko.md) · [이상 목록](docs/anomalies.ko.md) | 2트랙 로드맵(트랙 L / 트랙 M), 관문 G0~G4, 보수적 재검토 결정, 이상 대장 |
-| **형식 명세와 검사** | [spec/grammar.ebnf](spec/grammar.ebnf) · [spec/claims.md](spec/claims.ko.md) · [spec/diagnostics.md](spec/diagnostics.ko.md) · [doccheck](tools/doccheck/README.ko.md) | 핵심 EBNF 문법, 주장 대장, 진단 ID 목록, 게이트웨이 전이표, 문서·주장 검사기 |
+| **계획과 검토** | [08-roadmap](docs/08-roadmap.ko.md) · [09-conservative-review](docs/09-conservative-review.ko.md) · [이상 목록](docs/anomalies.ko.md) | 2트랙 로드맵(트랙 L / 트랙 M), 검증 게이트 G0~G4, 보수적 재검토 결정, 이상 대장 |
+| **형식 명세와 검사** | [spec/grammar.ebnf](spec/grammar.ebnf) · [spec/claims.md](spec/claims.ko.md) · [spec/diagnostics.md](spec/diagnostics.ko.md) · [doccheck](tools/doccheck/README.ko.md) | 핵심 EBNF 문법, 보장 명세표(Claim Ledger), 진단 ID 목록, 게이트웨이 전이표, 문서·주장 검사기 |

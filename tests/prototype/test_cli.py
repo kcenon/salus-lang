@@ -7573,46 +7573,10 @@ fn main() {
                 ("fn main() { let unit = (); }", "E_TYPE", "cannot bind a void value"),
                 ("fn Ok() {} fn make() -> Result<void, Issue> { Ok(()) } fn main() {}",
                  "E_TYPE", "`Ok` expects 0 arguments"),
-                ("fn make() -> Result<void, Issue> { Ok() } fn main() { let _ = make() == make(); }",
+                ("struct Opaque { n: i32; } fn make() -> Result<void, Opaque> { Ok() } fn main() { let _ = make() == make(); }",
                  "E_TYPE", "comparison `==` is not defined")):
             with self.subTest(body=body):
                 self.assertIn(message, self.reject(prefix + body + "\n", code, 2))
-
-    def test_result_patterns_and_unit_success_in_all_engines(self):
-        self.write('''module sample;
-struct Trouble { n: i32; ~Trouble() { io::println(self.n + 10); } }
-enum Other { Ok(i32), Err }
-fn Ok(n: i32) -> i32 { n + 1 }
-fn Err(n: i32) -> i32 { n + 2 }
-fn nested() -> Result<Result<void, Trouble>, Trouble> { Result::Ok(Result::Ok(())) }
-fn inferred() -> Result<_> { Result::Ok(()) }
-fn no_value() { () }
-fn failed() -> Result<void, Trouble> { Result::Err(Trouble { n: 6 }) }
-fn numbers(n: i32) -> Result<i32, Trouble> {
-    if n < 2 { Result::Ok(n) } else { Result::Err(Trouble { n }) }
-}
-async fn unit_done() -> Result<void, Trouble> { Result::Ok(()) }
-async fn main() {
-    if let Ok = 3 { io::println(Ok); }
-    io::println(Err(2));
-    match Other::Ok(4) { Other::Ok(n) => io::println(Ok(n)), Other::Err => assert(false) };
-    if let Err(t) = failed() { io::println(t.n); }
-    match nested() {
-        Ok(Ok(())) => io::println(7),
-        Ok(Err(_)) | Err(_) => assert(false),
-    };
-    var index: i32 = 0;
-    while let Ok(n) = numbers(index) { io::println(n + 8); index = index + 1; }
-    let Ok(()) = unit_done().await else { assert(false); };
-    match inferred() {
-        Result::Ok(()) if false => assert(false),
-        Ok() => io::println(12),
-        Err(_) => assert(false),
-    };
-    no_value();
-}
-''')
-        self.assert_engines((0, "3\n4\n5\n6\n16\n7\n8\n9\n12\n12\n", ""))
 
     def test_result_patterns_check_the_subject_and_payload(self):
         prefix = "module sample; enum Other { Ok(i32), Err } enum Issue { Broken }\n"
@@ -7733,39 +7697,6 @@ fn code(result: Result<i32, Issue>) -> i32 {
         self.assertTrue(output[-2].startswith("[Result<"), output)
         self.assertEqual(output[-1], "1", output)
 
-    def test_option_nesting_and_result_propagation_in_all_engines(self):
-        self.write('''module sample;
-struct Token { id: i32; ~Token() { io::println(self.id + 20); } }
-struct Fault { id: i32; ~Fault() { io::println(self.id + 30); } }
-fn lookup(id: i32) -> Result<String??, Fault> {
-    if id == 0 { Ok(None) }
-    else if id == 1 { Ok(Some(None)) }
-    else if id == 2 { Ok(Some(Some(String::from("ward")))) }
-    else { Err(Fault { id }) }
-}
-fn report(id: i32) -> Result<void, Fault> {
-    let Some(inner) = lookup(id)? else { io::println("absent"); return Ok(()); };
-    match inner {
-        Some(text) if text::byte_len(text) == 4 => io::println(text),
-        Some(_) => assert(false),
-        None => io::println("missing"),
-    };
-    Ok(())
-}
-fn token(id: i32) -> Token? { if id < 2 { Some(Token { id }) } else { None } }
-fn main() {
-    for id in 0..4 {
-        match report(id) { Ok(()) => {}, Err(fault) => io::println(fault.id) };
-    }
-    var i: i32 = 0;
-    while let Some(item) = token(i) { io::println(item.id); i += 1; }
-    if let None = token(i) { io::println(i); }
-    let inferred = Some(false);
-    match inferred { Some(true) => assert(false), Some(false) => io::println("ok"), None => assert(false) };
-}
-''')
-        self.assert_engines((0, "absent\nmissing\nward\n3\n33\n0\n20\n1\n21\n2\nok\n", ""))
-
     def test_option_patterns_and_values_preserve_their_distinct_name_lookup(self):
         self.modules({"helpers.sal": '''module helpers;
 export fn Some(n: i32) -> i32 { n + 3 }
@@ -7866,88 +7797,6 @@ fn code(x: i32?) -> i32 { match x { Some(n) => n, None => 0 } }
         if sys.platform in ("darwin", "linux"):
             native = self.repl("code(Some(8))\ncode(None)\n", "--engine", "native", self.source)
             self.assertEqual((native.returncode, native.stdout, native.stderr), (0, "8\n0\n", ""))
-
-    def test_coalesce_precedence_context_and_lazy_evaluation_in_all_engines(self):
-        self.write('''module sample;
-fn observe(id: i32, present: bool) -> i32? {
-    io::println(id);
-    if present { Some(id) } else { None }
-}
-fn fallback(id: i32) -> i32 { io::println(id); id }
-fn typed(flag: bool) -> u8 {
-    if flag { Some(255) ?? 1 } else { None ?? 254 }
-}
-fn main() {
-    io::println(observe(1, true) ?? observe(2, true) ?? fallback(3));
-    io::println(observe(4, false) ?? observe(5, false) ?? fallback(6));
-    let missing: i32? = None;
-    let present: i32? = Some(5);
-    io::println(3 == missing ?? 2 + 1 && present ?? 0 > 4);
-    io::println(typed(true));
-    io::println(typed(false));
-    io::println(Option::None ?? None ?? 7);
-    match Some(true) ?? false { true => io::println("boolean"), false => assert(false) };
-    let None: i32? = Some(8);
-    io::println(None ?? fallback(9));
-}
-''')
-        self.assert_engines((0, "1\n1\n4\n5\n6\n6\ntrue\n255\n254\n7\nboolean\n8\n", ""))
-
-    def test_coalesce_result_propagation_nested_options_and_owned_values(self):
-        self.write('''module sample;
-struct Token { id: i32; ~Token() { io::println(self.id + 10); } }
-enum Fault { Down }
-fn find(id: i32) -> Result<String?, Fault> {
-    if id == 2 { Err(Fault::Down) }
-    else if id == 1 { Ok(None) }
-    else { Ok(Some(String::from("present"))) }
-}
-fn default_label() -> String { io::println("default"); String::from("absent") }
-fn name(id: i32) -> Result<String, Fault> { Ok(find(id)? ?? default_label()) }
-fn token(id: i32) -> Token? {
-    if id == 0 { None } else { Some(Token { id }) }
-}
-fn main() {
-    for n in 0..3 {
-        match name(n) { Ok(label) => io::println(label), Err(_) => io::println("error") };
-    }
-    let nested: i32?? = Some(None);
-    let inner: i32? = nested ?? Some(42);
-    io::println(inner ?? 9);
-    {
-        let selected = token(1) ?? Token { id: 2 };
-        io::println(selected.id);
-    }
-    {
-        let selected = token(0) ?? Token { id: 3 };
-        io::println(selected.id);
-    }
-}
-''')
-        self.assert_engines((0, "present\ndefault\nabsent\nerror\n9\n1\n11\n3\n13\n", ""))
-
-    def test_coalesce_cleanup_on_panic_and_conditional_return(self):
-        source = '''module sample;
-struct Token { id: i32; ~Token() { io::println(self.id); } }
-fn choose(present: bool) -> Token {
-    let item: Token? = if present { Some(Token { id: 1 }) } else { None };
-    item ?? { let temporary = Token { id: 2 }; assert(false); temporary }
-}
-fn answer(value: i32?) -> i32 {
-    let n = value ?? { return 6; };
-    n + 1
-}
-fn main() {
-    let guard = Token { id: 3 };
-    { let first = choose(true); }
-    io::println(answer(Some(4)));
-    io::println(answer(None));
-    let second = choose(false);
-}
-'''
-        self.write(source)
-        col = source.splitlines()[4].index("assert") + 1
-        self.assert_engines((1, "1\n5\n6\n2\n3\n", f"{self.source}:5:{col}: [E_RUNTIME] assertion failed\n"))
 
     def test_pipe_reuses_call_order_named_arguments_defaults_and_optional_suppression(self):
         self.modules({
@@ -8152,48 +8001,6 @@ fn main() {
         self.assert_engines((0, "10\n20\nfirst\n\n7\nsecond\n\n8\nnested\nuntouched\n\n", ""),
                             stdin="first\nsecond\nuntouched\n")
 
-    def test_optional_chain_propagates_result_before_later_option_gates(self):
-        self.write('''module demo;
-struct Issue { n: i32; ~Issue() { io::println(self.n + 10); } }
-struct Item { n: i32; }
-struct Container { item: Item?; }
-fn lookup(n: i32) -> Result<Container, Issue> {
-    if n == 0 { Err(Issue { n }) }
-    else if n == 1 { Ok(Container { item: None }) }
-    else { Ok(Container { item: Some(Item { n }) }) }
-}
-fn read(n: i32) -> Result<i32, Issue> {
-    let value = lookup(n)?.item?.n ?? 7;
-    Ok(value)
-}
-fn raw(n: i32) -> Result<Item> { Ok(Item { n }) }
-fn cast_chain() -> Result<i32> { Ok(raw(11) as Result<Item>?.n) }
-fn main() {
-    for i in 0..3 { match read(i) { Err(e) => io::println(e.n), Ok(n) => io::println(n) }; }
-    match cast_chain() { Ok(n) => io::println(n), Err(_) => assert(false) };
-}
-''')
-        self.assert_engines((0, "0\n10\n7\n2\n11\n", ""))
-
-    def test_optional_chain_keeps_payloads_alive_through_wait_and_unwind(self):
-        source = '''module demo;
-struct Entry {
-    n: i32;
-    ~Entry() { io::println(self.n); }
-    async fn read(&self, flag: bool) -> i32 { time::sleep_until(1).await; assert(flag); self.n }
-}
-async fn get(value: Entry?, flag: bool) -> i32? { value?.read(flag).await }
-async fn main() {
-    let outer = Entry { n: 3 };
-    io::println(get(None, false).await ?? 4);
-    io::println(get(Some(Entry { n: 5 }), true).await ?? 6);
-    let _ = get(Some(Entry { n: 7 }), false).await;
-}
-'''
-        self.write(source)
-        col = source.splitlines()[4].index("assert") + 1
-        self.assert_engines((1, "4\n5\n5\n7\n3\n", f"{self.source}:5:{col}: [E_RUNTIME] assertion failed\n"))
-
     def test_optional_chain_preserves_grouping_and_unrelated_type_rules(self):
         for body, code, message in (
                 ("let x = 1; let _ = x?.n;", "E_TYPE", "expects an Option or Result receiver"),
@@ -8262,33 +8069,6 @@ fn main() {
         ):
             with self.subTest(body=body):
                 self.assertIn(message, self.reject("module demo;\nfn main() { " + body + " }\n", code, 2))
-
-    def test_owned_string_clone_reads_fields_and_keeps_an_independent_value(self):
-        self.write('''module demo;
-struct Record {
-    text: String;
-    ~Record() { io::println(self.text); }
-}
-fn copy_field(record: &Record) -> String { record.text.clone() }
-fn take(value: String) { io::println(value); }
-fn main() {
-    var source = String::from("before");
-    let copy = source.clone();
-    source = String::from("after");
-    take(copy);
-    take(source);
-    let released = {
-        let record = Record { text: String::from("scope") };
-        copy_field(&record)
-    };
-    take(released);
-    take(Record { text: String::from("temporary") }.text.clone());
-    let batch: [String; 2] = [String::from("left"), String::from("right")];
-    take(batch[1].clone());
-    io::println(batch[1]);
-}
-''')
-        self.assert_engines((0, "before\nafter\nscope\nscope\ntemporary\ntemporary\nright\nright\n", ""))
 
     def test_str_into_owned_string_uses_expected_type_without_extending_the_borrow(self):
         self.write('''module demo;

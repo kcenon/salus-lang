@@ -1,0 +1,5 @@
+module ui.unsafe_requires_safety_rationale;
+
+fn main() {
+    let _x: i32 = unsafe { 42 }; // expect-error: E_TYPE #[safety
+}

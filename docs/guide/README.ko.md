@@ -4,40 +4,40 @@
 
 Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위한 안내서다. **지금 실제로 동작하는 것**만 다루며, 여기 실린 Salus 예제 50건은 모두 시제품으로 검사했다(2026-11-27, 커밋 `b387792` 이후 작업본의 시제품). 실행 예제 41건은 AST·MIR·네이티브 세 실행기의 결과가 같음을 확인했고, 오류 예제 9건은 표시한 줄에서 그 진단이 나는 것을 확인했다.
 
-> Salus는 설계 초안과 시제품 단계다. 의료기기 소프트웨어나 실제 환자 데이터에 쓸 수 없다. 무엇이 구현되었고 무엇이 계획인지는 [현재 상태](status.md)에 있다.
+> Salus는 설계 초안과 시제품 단계다. 의료기기 소프트웨어나 실제 환자 데이터에 쓸 수 없다. 무엇이 구현되었고 무엇이 계획인지는 [현재 상태](status.ko.md)에 있다.
 
 ## 읽는 순서
 
 | 순서 | 문서 | 내용 |
 |---|---|---|
-| 1 | [시작하기](getting-started.md) | 빌드, 첫 프로그램, 검사·실행·테스트·빌드, 오류 읽기 |
-| 2 | [언어 둘러보기](language.md) | 변수·상수와 타입, 제어 흐름, 배열·튜플·구조체·열거형·`match`, 함수·클로저·파이프·계약, 입출력, 모듈 |
-| 3 | [안전을 위한 타입](safety.md) | 단위, 좌표계, 범위 타입, 코드 체계, 보호 값, 소유권과 대여, `Result`와 선택 값, 패닉 |
-| 4 | [동시성](concurrency.md) | 태스크와 채널, 비동기 순회, 소유 퓨처와 `Arc`, CPU 잡, 가상 시계, 실행 순서 탐색 |
-| 5 | [도구 사용하기](tools.md) | 명령 요약, 테스트, 요구사항 추적, 프로젝트 파일, 서식, REPL |
-| 6 | [디버깅과 실행 기록](debugging.md) | 디버거, 실행 기록과 재생 |
-| 7 | [실습: 수액 주입 점검기 만들기](tutorial.md) | 프로그램 하나를 처음부터 만들며 단위·범위 타입·`Result`·테스트·추적·디버거를 한 번씩 쓴다 |
-| — | [진단 해결하기](diagnostics.md) | 오류 코드별 원인과 고치는 법(찾아보기용) |
-| — | [빠른 참조](cheatsheet.md) | 문법·명령·진단 코드를 한 장에(찾아보기용) |
-| — | [C++·Rust 개발자를 위한 안내](from-cpp-rust.md) | 두 언어와 같은 점, 다른 점, 처음에 걸리는 습관 |
-| — | [자주 묻는 질문](faq.md) | 쓸 수 있는 범위, 설치, 언어·의료 기능·도구에 관한 질문 |
-| — | [용어집](glossary.md) | 언어, 도구, 프로젝트 진행, 의료 정보 용어 |
-| — | [현재 상태](status.md) | 구현된 것, 없는 것, 로드맵 |
+| 1 | [시작하기](getting-started.ko.md) | 빌드, 첫 프로그램, 검사·실행·테스트·빌드, 오류 읽기 |
+| 2 | [언어 둘러보기](language.ko.md) | 변수·상수와 타입, 제어 흐름, 배열·튜플·구조체·열거형·`match`, 함수·클로저·파이프·계약, 입출력, 모듈 |
+| 3 | [안전을 위한 타입](safety.ko.md) | 단위, 좌표계, 범위 타입, 코드 체계, 보호 값, 소유권과 대여, `Result`와 선택 값, 패닉 |
+| 4 | [동시성](concurrency.ko.md) | 태스크와 채널, 비동기 순회, 소유 퓨처와 `Arc`, CPU 잡, 가상 시계, 실행 순서 탐색 |
+| 5 | [도구 사용하기](tools.ko.md) | 명령 요약, 테스트, 요구사항 추적, 프로젝트 파일, 서식, REPL |
+| 6 | [디버깅과 실행 기록](debugging.ko.md) | 디버거, 실행 기록과 재생 |
+| 7 | [실습: 수액 주입 점검기 만들기](tutorial.ko.md) | 프로그램 하나를 처음부터 만들며 단위·범위 타입·`Result`·테스트·추적·디버거를 한 번씩 쓴다 |
+| — | [진단 해결하기](diagnostics.ko.md) | 오류 코드별 원인과 고치는 법(찾아보기용) |
+| — | [빠른 참조](cheatsheet.ko.md) | 문법·명령·진단 코드를 한 장에(찾아보기용) |
+| — | [C++·Rust 개발자를 위한 안내](from-cpp-rust.ko.md) | 두 언어와 같은 점, 다른 점, 처음에 걸리는 습관 |
+| — | [자주 묻는 질문](faq.ko.md) | 쓸 수 있는 범위, 설치, 언어·의료 기능·도구에 관한 질문 |
+| — | [용어집](glossary.ko.md) | 언어, 도구, 프로젝트 진행, 의료 정보 용어 |
+| — | [현재 상태](status.ko.md) | 구현된 것, 없는 것, 로드맵 |
 
 ## 이런 분은 여기부터
 
 | 상황 | 시작할 곳 |
 |---|---|
-| 5분 안에 뭔가 실행해 보고 싶다 | [시작하기](getting-started.md) |
-| C++이나 Rust를 안다. 무엇이 다른지만 보고 싶다 | [C++·Rust 개발자를 위한 안내](from-cpp-rust.md), 그다음 [안전을 위한 타입](safety.md) |
-| 설명보다 직접 만들어 보며 익히고 싶다 | [실습: 수액 주입 점검기 만들기](tutorial.md) |
-| 문법이나 명령의 철자만 빨리 확인하고 싶다 | [빠른 참조](cheatsheet.md) |
-| 문서의 용어(관문, 주장 대장, MIR 등)가 낯설다 | [용어집](glossary.md) |
-| 오류 메시지를 만났다 | [진단 해결하기](diagnostics.md) |
-| 프로젝트를 믿고 써도 되는지 판단해야 한다 | [현재 상태](status.md), [자주 묻는 질문](faq.ko.md#프로젝트에-대하여) |
+| 5분 안에 뭔가 실행해 보고 싶다 | [시작하기](getting-started.ko.md) |
+| C++이나 Rust를 안다. 무엇이 다른지만 보고 싶다 | [C++·Rust 개발자를 위한 안내](from-cpp-rust.ko.md), 그다음 [안전을 위한 타입](safety.ko.md) |
+| 설명보다 직접 만들어 보며 익히고 싶다 | [실습: 수액 주입 점검기 만들기](tutorial.ko.md) |
+| 문법이나 명령의 철자만 빨리 확인하고 싶다 | [빠른 참조](cheatsheet.ko.md) |
+| 문서의 용어(검증 게이트, 보장 명세표(Claim Ledger), MIR 등)가 낯설다 | [용어집](glossary.ko.md) |
+| 오류 메시지를 만났다 | [진단 해결하기](diagnostics.ko.md) |
+| 프로젝트를 믿고 써도 되는지 판단해야 한다 | [현재 상태](status.ko.md), [자주 묻는 질문](faq.ko.md#프로젝트에-대하여) |
 | 전에 써 봤다. 무엇이 늘었는지만 보고 싶다 | [현재 상태: 최근에 달라진 것](status.ko.md#최근에-달라진-것) |
 | 검사 코드·진단 코드나 측정값 범위를 타입으로 다루고 싶다 | [코드 체계](safety.ko.md#코드-체계), [범위를 가진 타입](safety.ko.md#범위를-가진-타입) |
-| VS Code에서 쓰고 싶다 | [확장 설명서](../../editors/vscode/README.md) |
+| VS Code에서 쓰고 싶다 | [확장 설명서](../../editors/vscode/README.ko.md) |
 | AI에게 Salus 코드를 맡기려 한다 | [도구 사용하기](tools.ko.md#ai에게-코드를-맡길-때) |
 
 ## 다른 문서와의 관계
@@ -50,16 +50,16 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 | **상세 사용법과 예제** | [usage.ko.md](../usage.ko.md), [예제 모음](../../examples/README.ko.md), [확장 설명서](../../editors/vscode/README.ko.md) | 시제품의 전체 CLI 옵션, 분류별 실행 프로젝트, VS Code 확장 사용법 |
 | **런타임과 생태계** | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md), [TUI 아키텍처](../tui-architecture.ko.md) | 네이티브 C ABI 경계, 독립 C99 심 대 선택형 `kcenon` C++20 어댑터, Tier-0 TUI 설계 |
 | **설계 문서** | [01](../01-concept.ko.md)~[07](../07-regulatory.ko.md), [문법](../../spec/grammar.ebnf) | 제품이 도달할 목표. 구현되지 않은 내용이 많다 |
-| **계획과 근거** | [로드맵](../08-roadmap.ko.md), [재검토](../09-conservative-review.ko.md), [주장 대장](../../spec/claims.ko.md), [사전 등록](../prereg/) | 무엇을 언제 어떻게 검증하는지 |
+| **계획과 근거** | [로드맵](../08-roadmap.ko.md), [재검토](../09-conservative-review.ko.md), [보장 명세표(Claim Ledger)](../../spec/claims.ko.md), [사전 등록](../prereg/) | 무엇을 언제 어떻게 검증하는지 |
 
 ## 예제 찾기
 
 | 익히려는 것 | 예제 |
 |---|---|
 | 첫 프로그램 | [`examples/hello.sal`](../../examples/hello.sal) |
-| 작은 프로그램을 끝까지(입력, 실패 처리, 테스트, 추적) | [실습](tutorial.md)의 완성본 |
+| 작은 프로그램을 끝까지(입력, 실패 처리, 테스트, 추적) | [실습](tutorial.ko.md)의 완성본 |
 | 단위·좌표계·보호 값을 한 번에 | [`examples/prototype.sal`](../../examples/prototype.sal) |
-| 문법 실습 세 가지(포장 계획, 온도 기록, 입력 분류) | [`examples/language/`](../../examples/language/README.md) |
+| 문법 실습 세 가지(포장 계획, 온도 기록, 입력 분류) | [`examples/language/`](../../examples/language/README.ko.md) |
 | `match`, 열거형, 패턴 바인딩 | [`match.sal`](../../examples/match.sal), [`enum.sal`](../../examples/enum.sal), [`pattern_bindings.sal`](../../examples/pattern_bindings.sal) |
 | 소유권과 해제 순서 | [`examples/guards.sal`](../../examples/guards.sal) |
 | 계약, 배열 | [`contracts.sal`](../../examples/contracts.sal), [`arrays.sal`](../../examples/arrays.sal) |
@@ -67,7 +67,7 @@ Salus 시제품으로 프로그램을 쓰고 실행해 보려는 사람을 위�
 | 채널, CPU 잡, 타임아웃 | [`channel.sal`](../../examples/channel.sal), [`cpu_jobs.sal`](../../examples/cpu_jobs.sal), [`timeout.sal`](../../examples/timeout.sal) |
 | 여러 파일·의료 도메인 프로젝트 | [`examples/modules/`](../../examples/modules/), [`examples/bag_timer/`](../../examples/bag_timer/), [예제 모음](../../examples/README.ko.md)의 의료 `.salproj` 프로젝트 10종 |
 | Tier-0 TUI 앱과 아키텍처 원형 | [`examples/med_ops_tui/`](../../examples/med_ops_tui/README.ko.md), [`examples/icu_dashboard_tui/`](../../examples/icu_dashboard_tui/README.ko.md), [`examples/embedded_pid/`](../../examples/embedded_pid/README.ko.md) 등([예제 모음](../../examples/README.ko.md)) |
-| DICOM 통신(C-ECHO, C-STORE, 조회·전송) | [`examples/dicom/`](../../examples/dicom/README.md). 루프백과 합성 데이터 전용 실습이다 |
+| DICOM 통신(C-ECHO, C-STORE, 조회·전송) | [`examples/dicom/`](../../examples/dicom/README.ko.md). 루프백과 합성 데이터 전용 실습이다 |
 | 요구사항 추적 | [`traceability.sal`](../../examples/traceability.sal), [`traceability.salproj`](../../examples/traceability.salproj) |
 
 각 예제 파일의 끝 주석에 실행 명령과 기대 출력이 있다. `infusion_rate.sal`, `radiology_gateway.sal`, `viewer_4panel.sal` 세 파일은 제품 설계 예제이며 지금 실행되지 않는다.
@@ -87,7 +87,7 @@ make -C compiler/prototype
 python3 -IB tests/doc/test_guide_examples.py
 ```
 
-이 시험이 읽는 규칙은 다음과 같다. [검사 규칙](../../tools/doccheck/README.md) · [시험 소스](../../tests/doc/test_guide_examples.py)
+이 시험이 읽는 규칙은 다음과 같다. [검사 규칙](../../tools/doccheck/README.ko.md) · [시험 소스](../../tests/doc/test_guide_examples.py)
 
 | 예제에 쓰는 것 | 시험이 확인하는 것 |
 |---|---|

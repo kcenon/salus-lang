@@ -13,18 +13,7 @@ replay) stays self-contained on standard C++20 with zero external dependencies.
 All external runtime backends sit behind flat, exception-free C ABI headers
 under `runtime/abi/`:
 
-```text
-[Salus Application / Hospital Gateway]
-        |  import salus.{pool, tls, http, framing, db, audit, log, dicom}
-        v
-[Layer 1: stdlib/salus/*.sal]       -- Salus ownership, Phi<T>, timeout safety boundary
-        |  extern "C" (opaque integer handles, flat status codes, no C++ unwind)
-        v
-[Layer 2: runtime/abi/salus_rt_*.h] -- Stable C99/C++20 runtime ABI
-        |
-        +--> Standalone default shims (libsalus_rt.a + stdlib/salus/*_shim.c)
-        +--> Opt-in kcenon C++20 adapters (runtime/adapters/kcenon_*.cpp)
-```
+![Runtime Bridge Architecture: Standalone Shims vs kcenon C++20 Adapters](../images/diagrams/runtime-abi-layers.svg)
 
 ## Runtime C ABI Surface
 
@@ -53,23 +42,31 @@ All `kcenon` ecosystem repositories are declared centrally in
 
 ## Building and Static-Linking `kcenon` Runtime Adapters
 
-Use `tools/kcenon_deps.py` to fetch (`develop` by default, `--release` / `--ref main` /
-`SALUS_KCENON_REF=main` for release) and build static archives via `runtime/adapters/CMakeLists.txt`:
+`salus build --backend kcenon` links pre-built `kcenon` static archives **natively in C++20 with zero Python invocations** (`compiler/prototype/native_build.cpp`). It resolves the adapter build directory using the following precedence:
+
+1. `--kcenon-prefix DIR` passed on the `salus build` CLI
+2. `SALUS_KCENON_PREFIX` environment variable
+3. Repository-local `.salus-build/kcenon-build` (or `.salus-build/kcenon-build-asan` when `--sanitize-native` is set)
+4. `<stdlib-root>/kcenon` for standalone installations
+
+When the prefix contains a `salus-kcenon-links.v1` manifest (emitted automatically by `tools/kcenon_deps.py --build`), `salus build` consumes those pre-resolved archive paths and linker flags directly. When building pure CMake prefixes directly from `runtime/adapters/CMakeLists.txt` without `tools/kcenon_deps.py`, `salus build` discovers each adapter and upstream `.a` archive directly under `--kcenon-prefix`.
+
+Use `tools/kcenon_deps.py` as an offline/CI pre-fetch and CMake bootstrap helper (`develop` by default, `--release` / `--ref main` / `SALUS_KCENON_REF=main` for release):
 
 ```bash
-# Build any combination of kcenon runtime static adapters:
+# Bootstrap/build any combination of kcenon runtime static adapters:
 python3 tools/kcenon_deps.py --fetch --build \
   --adapter pool --adapter container --adapter observability \
   --adapter database --adapter network --adapter pacs
 
 # Switch all adapters to main for release verification:
 python3 tools/kcenon_deps.py --release --fetch --build --adapter pool
+
+# Build a Salus binary natively against any pre-built prefix (no Python required):
+salus build --backend kcenon --kcenon-prefix /path/to/kcenon-build -o app main.sal
 ```
 
-The command emits JSON containing each repository's pinned `commit_sha` and the exact
-`link_args` list to pass to `salus build -o <bin> --link-arg ... <main.sal>`.
-Live-linked integration tests covering all 6 domains live in
-`tests/prototype/test_kcenon_live_link.py`.
+Live-linked integration tests covering all 6 domains live in `tests/prototype/test_kcenon_live_link.py`, and zero-Python prefix resolution tests live in `tests/prototype/test_build_autolink.py`.
 
 ## Cross-Cutting Invariants
 

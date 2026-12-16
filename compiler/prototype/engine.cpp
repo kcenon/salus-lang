@@ -323,6 +323,12 @@ bool detail::is_option(const Type& type) {
     return type.kind == Kind::Struct && type.structure->optional;
 }
 
+bool detail::is_unit_enum(const Type& type) {
+    return type.kind == Kind::Struct && !type.structure->variants.empty() &&
+        !is_option(type) && !is_checked_result(type) &&
+        std::ranges::all_of(type.structure->variants, [](const VariantInfo& v) { return v.fields.empty(); });
+}
+
 const detail::Type& detail::option_payload(const StructInfo& option) {
     return option.variants.front().fields.front();
 }

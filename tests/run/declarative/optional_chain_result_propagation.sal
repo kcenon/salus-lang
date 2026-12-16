@@ -1,0 +1,26 @@
+// engines: both
+// expect-stdout: 0
+// expect-stdout: 10
+// expect-stdout: 7
+// expect-stdout: 2
+// expect-stdout: 11
+module decl.run.optional_chain_result_propagation;
+
+struct Issue { n: i32; ~Issue() { io::println(self.n + 10); } }
+struct Item { n: i32; }
+struct Container { item: Item?; }
+fn lookup(n: i32) -> Result<Container, Issue> {
+    if n == 0 { Err(Issue { n }) }
+    else if n == 1 { Ok(Container { item: None }) }
+    else { Ok(Container { item: Some(Item { n }) }) }
+}
+fn read(n: i32) -> Result<i32, Issue> {
+    let value = lookup(n)?.item?.n ?? 7;
+    Ok(value)
+}
+fn raw(n: i32) -> Result<Item> { Ok(Item { n }) }
+fn cast_chain() -> Result<i32> { Ok(raw(11) as Result<Item>?.n) }
+fn main() {
+    for i in 0..3 { match read(i) { Err(e) => io::println(e.n), Ok(n) => io::println(n) }; }
+    match cast_chain() { Ok(n) => io::println(n), Err(_) => assert(false) };
+}

@@ -1,0 +1,16 @@
+#![safety_class(B)]
+module ui.safety_class_b_forbids_unwrap;
+
+struct Boxed {
+    val: i32;
+    fn unwrap(&self) -> i32 { self.val }
+}
+
+fn bad(b: &Boxed) -> i32 {
+    b.unwrap() // expect-error: E_PROFILE .unwrap()
+}
+
+fn main() {
+    let b = Boxed { val: 1 };
+    let _ = bad(&b);
+}

@@ -85,6 +85,8 @@ The current prototype's [`mir::Op`](../../compiler/prototype/mir.hpp) was cross-
 | `TextParseIntOk` | None | — | Decimal scalar format and base-range validation for integer range-type deserialization (`from_str`) is outside the registered set. `tests/claims/CL-12/` compares all three engines. |
 | `TextParseIntValue` | None | — | Scalar extraction for integer range-type deserialization (`from_str`) is outside the registered set. `tests/claims/CL-12/` compares all three engines. |
 | `CodeValid` | None | — | External input validation for `loinc::parse`/`snomed::parse`/`kcd8::parse`/`kcd9::parse` is compared across all three engines in `tests/prototype/test_coding_parse.py` (#47). |
+| `IntUnitConvertOk` | None | — | Exact divisibility and signed range validity check for integer unit conversions (`checked_convert` / `round_convert`). Outside the registered set; verified in `test_integer_unit_convert.py`, `hz-p0-12-integer-units.feature`, and `test_diagnostics_catalog.py`. |
+| `IntUnitConvertValue` | None | — | 128-bit rational scaled integer unit conversion value computation on valid conversions (`checked_convert` / `round_convert`). Outside the registered set; verified in `test_integer_unit_convert.py`, `hz-p0-12-integer-units.feature`, and `test_diagnostics_catalog.py`. |
 | `Site` | None | — | Debug lowering only. Standard native lowering does not emit it, and codegen emits no separate behavior for this op. |
 | `Unreachable` | None | — | Emitted after `assert(false)`, but execution stops at the preceding panic. Not counted as execution evidence. |
 | `MakeRange` | None | — | Closed and half-open range construction is outside the registered set. |

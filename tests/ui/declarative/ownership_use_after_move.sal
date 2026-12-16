@@ -1,0 +1,14 @@
+module decl.ui.use_after_move;
+
+struct Resource {
+    label: str;
+    ~Resource() { trace::audit(self.label); }
+}
+
+fn consume(r: Resource) {}
+
+fn main() {
+    let item = Resource { label: "item" };
+    consume(item);
+    consume(item); // expect-error: E_MOVE
+}

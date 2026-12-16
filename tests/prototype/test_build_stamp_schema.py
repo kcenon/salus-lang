@@ -49,8 +49,10 @@ class BuildStampSchemaTests(unittest.TestCase):
             build_dir.mkdir(parents=True)
 
             stamp_path = build_dir / ".salus_build_stamp.json"
+            manifest_path = build_dir / kcenon_deps.LINK_MANIFEST_NAME
             stale_archive = build_dir / "libsalus_rt_kcenon_pool.a"
             stamp_path.write_text(json.dumps({"schema": "salus.build_stamp.v2"}) + "\n", encoding="utf-8")
+            manifest_path.write_text("# salus.kcenon.links.v1\n", encoding="utf-8")
             stale_archive.write_bytes(b"stale-archive")
 
             def fake_run(cmd, check=False):
@@ -75,7 +77,41 @@ class BuildStampSchemaTests(unittest.TestCase):
                     )
 
             self.assertFalse(stamp_path.exists(), "stale stamp must be removed on failed build")
+            self.assertFalse(manifest_path.exists(), "stale link manifest must be removed on failed build")
             self.assertFalse(stale_archive.exists(), "stale adapter archive must be removed on failed build")
+
+    def test_write_link_manifest_sections_and_sanitizers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            build_dir = Path(tmp) / "build"
+            (build_dir / "lib").mkdir(parents=True)
+            for rel in (
+                "libsalus_rt_kcenon_pool.a",
+                "lib/libthread_system.a",
+                "libsalus_rt_kcenon_db.a",
+                "libdatabase.a",
+            ):
+                p = build_dir / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"!<arch>\n")
+
+            manifest_path = kcenon_deps.write_link_manifest(build_dir, sanitizers=False)
+            self.assertEqual(manifest_path, build_dir.resolve() / "salus-kcenon-links.v1")
+            text = manifest_path.read_text(encoding="utf-8")
+            lines = text.splitlines()
+            self.assertEqual(lines[0], "# salus.kcenon.links.v1")
+            self.assertIn("[adapter:pool]", lines)
+            self.assertIn("@force_load:libsalus_rt_kcenon_pool.a", lines)
+            self.assertIn("@archive:lib/libthread_system.a", lines)
+            self.assertIn("[adapter:database]", lines)
+            self.assertIn("@archive:libsalus_rt_kcenon_db.a", lines)
+            self.assertIn("@archive:libdatabase.a", lines)
+            self.assertIn("-lsqlite3", lines)
+            self.assertNotIn("[adapter:network]", lines)
+            self.assertNotIn("-fsanitize=address,undefined", lines)
+
+            kcenon_deps.write_link_manifest(build_dir, sanitizers=True)
+            san_lines = manifest_path.read_text(encoding="utf-8").splitlines()
+            self.assertIn("-fsanitize=address,undefined", san_lines)
 
 
 if __name__ == "__main__":

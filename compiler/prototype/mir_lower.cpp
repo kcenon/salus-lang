@@ -43,7 +43,7 @@ public:
         switch (type.kind) {
         case Kind::Void:
         case Kind::Never: return Type::Unit;
-        case Kind::Int32: case Kind::JobPriority: case Kind::Cell: return Type::I32;
+        case Kind::Int32: case Kind::JobPriority: case Kind::RoundingMode: case Kind::Cell: return Type::I32;
         case Kind::CellRef: return Type::CellRef;
         case Kind::UInt8: return Type::U8;
         case Kind::UInt16: return Type::U16;
@@ -866,6 +866,48 @@ private:
         const Index wrapped_err = make_variant(result_type, 1, {err_val}, e.pos);
         copy(result, wrapped_err, e.pos);
         close(err_mark, e.pos);
+
+        fn_.code[skip].target = fn_.code.size();
+        live_ = true;
+        return result;
+    }
+
+    Index result_map_or(const Expr& e, Scope& scope, const detail::ExprInfo& info) {
+        const auto& src_struct = *analysis_.exprs.at(&e.args.front()).type.structure;
+        const Type in_type = types_.lower(src_struct.variants.front().fields.front(), e.pos);
+        const bool borrow_receiver = !types_.owns(in_type);
+        const Index receiver = expression(e.args.front(), scope, borrow_receiver);
+        if (!live_) return none;
+        const Index fallback = expression(e.args[1], scope);
+        if (!live_) return none;
+        const Type result_type = types_.lower(info.type, e.pos);
+        const Index result = slot(result_type);
+        const Index tag = pattern_tag(e.args.front(), receiver);
+        const Index ok = integer(Type::I32, 0, e.pos);
+        const Index test = compare_branch(tag, ok, e.pos, "==");
+
+        fn_.code[test].target = fn_.code.size();
+        const Index ok_mark = active_.size();
+        const Index payload = slot(in_type);
+        auto& ext = fn_.code[append(types_.owns(in_type) ? Op::TakeField : Op::Field, e.pos, payload, {receiver})];
+        ext.target = 1;
+        ext.integer = 0;
+        const auto& mapper = *info.closure;
+        std::vector<Index> args;
+        args.reserve(mapper.captures.size() + 1);
+        for (const auto& capture : mapper.captures) args.push_back(*scope.find(capture.name));
+        args.push_back(payload);
+        const Index mapped = slot(result_type);
+        auto& call = fn_.code[append(Op::Call, e.pos, mapped, std::move(args))];
+        call.target = ids_.at(&mapper.body);
+        call.local_closure_call = true;
+        call.predicate_call = info.predicate_call;
+        copy(result, mapped, e.pos);
+        close(ok_mark, e.pos);
+        const Index skip = append(Op::Jump, e.pos);
+
+        fn_.code[test].otherwise = fn_.code.size();
+        copy(result, fallback, e.pos);
 
         fn_.code[skip].target = fn_.code.size();
         live_ = true;
@@ -1718,6 +1760,43 @@ private:
         return result;
     }
 
+    Index integer_unit_convert(const Expr& e, Scope& scope, Type type, const detail::ExprInfo& meta) {
+        const Index value = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const bool round = meta.method == detail::Method::RoundConvert;
+        std::vector<Index> operands{value};
+        if (round) {
+            const Index mode = expression(e.args[1], scope);
+            if (!live_) return none;
+            operands.push_back(mode);
+        }
+        const Type target = fn_.slots.at(value);
+        const Index result = slot(type);
+        const Index ok = slot(Type::Bool);
+        auto& ok_inst = fn_.code[append(Op::IntUnitConvertOk, e.pos, ok, operands)];
+        ok_inst.unit_ratio_num = meta.unit_ratio_num;
+        ok_inst.unit_ratio_den = meta.unit_ratio_den;
+        ok_inst.integer = meta.unit_ratio_overflow;
+
+        const Index branch = append(Op::Branch, e.pos, none, {ok});
+        fn_.code[branch].target = fn_.code.size();
+        const Index mark = active_.size();
+        const Index converted = slot(target);
+        auto& val_inst = fn_.code[append(Op::IntUnitConvertValue, e.pos, converted, std::move(operands))];
+        val_inst.unit_ratio_num = meta.unit_ratio_num;
+        val_inst.unit_ratio_den = meta.unit_ratio_den;
+        val_inst.integer = meta.unit_ratio_overflow;
+        copy(result, make_variant(type, 0, {converted}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end_ok = append(Op::Jump, e.pos);
+
+        fn_.code[branch].otherwise = fn_.code.size();
+        copy(result, make_variant(type, 1, {}, e.pos), e.pos);
+        close(mark, e.pos);
+        fn_.code[end_ok].target = fn_.code.size();
+        return result;
+    }
+
     Index bounded_range_from_str(const Expr& e, Scope& scope, Type type, const detail::BoundedRange& range) {
         const Index text = expression(e.args.front(), scope);
         if (!live_) return none;
@@ -1914,35 +1993,73 @@ private:
         return result;
     }
 
-    Index option_comparison(const Expr& e, Scope& scope) {
+    void emit_value_equal(const detail::Type& type, Index a, Index b, Index result, Position pos, bool equal_op) {
+        if (detail::is_unit_enum(type)) {
+            const Index ta = pattern_tag(type, a, pos);
+            const Index tb = pattern_tag(type, b, pos);
+            fn_.code[append(Op::Binary, pos, result, {ta, tb})].text = equal_op ? "==" : "!=";
+            return;
+        }
+        if (detail::is_option(type)) {
+            const Index ta = pattern_tag(type, a, pos);
+            const Index tb = pattern_tag(type, b, pos);
+            const Index same_tag = compare_branch(ta, tb, pos, "==");
+            fn_.code[same_tag].target = fn_.code.size();
+            const Index some = integer(Type::I32, 0, pos);
+            const Index is_some = compare_branch(ta, some, pos, "==");
+            fn_.code[is_some].target = fn_.code.size();
+            const detail::PatternStep step{&type.structure->variants.front(), 0};
+            const Index pa = borrowed_payload(a, step, pos);
+            const Index pb = borrowed_payload(b, step, pos);
+            emit_value_equal(detail::option_payload(*type.structure), pa, pb, result, pos, equal_op);
+            const Index some_end = append(Op::Jump, pos);
+            fn_.code[is_some].otherwise = fn_.code.size();
+            fn_.code[append(Op::Boolean, pos, result)].integer = equal_op;
+            const Index none_end = append(Op::Jump, pos);
+            fn_.code[same_tag].otherwise = fn_.code.size();
+            fn_.code[append(Op::Boolean, pos, result)].integer = !equal_op;
+            fn_.code[some_end].target = fn_.code[none_end].target = fn_.code.size();
+            return;
+        }
+        if (detail::is_checked_result(type)) {
+            const Index ta = pattern_tag(type, a, pos);
+            const Index tb = pattern_tag(type, b, pos);
+            const Index same_tag = compare_branch(ta, tb, pos, "==");
+            fn_.code[same_tag].target = fn_.code.size();
+            const Index ok = integer(Type::I32, 0, pos);
+            const Index is_ok = compare_branch(ta, ok, pos, "==");
+            fn_.code[is_ok].target = fn_.code.size();
+            const detail::Type& ok_type = detail::result_success_type(*type.structure);
+            if (ok_type.kind == detail::Kind::Void) {
+                fn_.code[append(Op::Boolean, pos, result)].integer = equal_op;
+            } else {
+                const detail::PatternStep ok_step{&type.structure->variants.front(), 0};
+                const Index pa = borrowed_payload(a, ok_step, pos);
+                const Index pb = borrowed_payload(b, ok_step, pos);
+                emit_value_equal(ok_type, pa, pb, result, pos, equal_op);
+            }
+            const Index ok_end = append(Op::Jump, pos);
+            fn_.code[is_ok].otherwise = fn_.code.size();
+            const detail::PatternStep err_step{&type.structure->variants.at(1), 0};
+            const Index ea = borrowed_payload(a, err_step, pos);
+            const Index eb = borrowed_payload(b, err_step, pos);
+            emit_value_equal(detail::result_error_type(*type.structure), ea, eb, result, pos, equal_op);
+            const Index err_end = append(Op::Jump, pos);
+            fn_.code[same_tag].otherwise = fn_.code.size();
+            fn_.code[append(Op::Boolean, pos, result)].integer = !equal_op;
+            fn_.code[ok_end].target = fn_.code[err_end].target = fn_.code.size();
+            return;
+        }
+        fn_.code[append(Op::Binary, pos, result, {a, b})].text = equal_op ? "==" : "!=";
+    }
+
+    Index value_comparison(const Expr& e, Scope& scope) {
         Index left = expression(e.args.front(), scope, true);
         if (!live_) return none;
         Index right = expression(e.args.back(), scope, true);
         if (!live_) return none;
         const Index result = slot(Type::Bool);
-        const Index some = integer(Type::I32, 0, e.pos);
-        std::vector<Index> differing_tags, both_none;
-        const detail::Type* payload = &analysis_.exprs.at(&e.args.front()).type;
-        while (detail::is_option(*payload)) {
-            const Index a = pattern_tag(*payload, left, e.pos);
-            const Index b = pattern_tag(*payload, right, e.pos);
-            differing_tags.push_back(compare_branch(a, b, e.pos, "=="));
-            fn_.code[differing_tags.back()].target = fn_.code.size();
-            both_none.push_back(compare_branch(a, some, e.pos, "=="));
-            fn_.code[both_none.back()].target = fn_.code.size();
-            const detail::PatternStep step{&payload->structure->variants.front(), 0};
-            left = borrowed_payload(left, step, e.pos);
-            right = borrowed_payload(right, step, e.pos);
-            payload = &detail::option_payload(*payload->structure);
-        }
-        fn_.code[append(Op::Binary, e.pos, result, {left, right})].text = e.text;
-        const Index scalar_end = append(Op::Jump, e.pos);
-        for (const Index test : both_none) fn_.code[test].otherwise = fn_.code.size();
-        fn_.code[append(Op::Boolean, e.pos, result)].integer = e.text == "==";
-        const Index none_end = append(Op::Jump, e.pos);
-        for (const Index test : differing_tags) fn_.code[test].otherwise = fn_.code.size();
-        fn_.code[append(Op::Boolean, e.pos, result)].integer = e.text == "!=";
-        fn_.code[scalar_end].target = fn_.code[none_end].target = fn_.code.size();
+        emit_value_equal(analysis_.exprs.at(&e.args.front()).type, left, right, result, e.pos, e.text == "==");
         return result;
     }
 
@@ -1993,8 +2110,11 @@ private:
             return value;
         }
         if (e.kind == K::Await && meta.closure) return await_future(e, scope, type, *meta.closure);
-        if (e.kind == K::Binary && is_comparison(e.text) && detail::is_option(analysis_.exprs.at(&e.args.front()).type))
-            return option_comparison(e, scope);
+        if (e.kind == K::Binary && is_comparison(e.text)) {
+            const detail::Type& lhs_type = analysis_.exprs.at(&e.args.front()).type;
+            if (detail::is_option(lhs_type) || detail::is_checked_result(lhs_type) || detail::is_unit_enum(lhs_type))
+                return value_comparison(e, scope);
+        }
         if (meta.builtin == B::TryFromU8) return checked_range(e, scope, type, nullptr);
         if (meta.builtin == B::BoundedRangeNew) {
             // 함수 반환처럼 이탈하는 인자는 범위 검사보다 먼저 실행한다.
@@ -2277,6 +2397,7 @@ private:
         if (meta.method == detail::Method::OptionUnwrapOr) return variant_unwrap_or(e, scope, meta);
         if (meta.method == detail::Method::OptionAndThen) return option_and_then(e, scope, meta);
         if (meta.method == detail::Method::ResultMap) return result_map(e, scope, meta);
+        if (meta.method == detail::Method::ResultMapOr) return result_map_or(e, scope, meta);
         if (meta.method == detail::Method::ResultIsOk) return variant_tag_check(e, scope, true);
         if (meta.method == detail::Method::ResultIsErr) return variant_tag_check(e, scope, false);
         if (meta.method == detail::Method::ResultUnwrapOr) return variant_unwrap_or(e, scope, meta);
@@ -2290,6 +2411,8 @@ private:
         if (meta.method == detail::Method::VecFold) return vector_fold(e, scope, meta);
         if (meta.method == detail::Method::VecAny) return vector_quantifier(e, scope, meta, true);
         if (meta.method == detail::Method::VecAll) return vector_quantifier(e, scope, meta, false);
+        if (meta.method == detail::Method::CheckedConvert || meta.method == detail::Method::RoundConvert)
+            return integer_unit_convert(e, scope, type, meta);
 
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.
@@ -2457,6 +2580,7 @@ private:
             case detail::Method::OptionUnwrapOr:
             case detail::Method::OptionAndThen:
             case detail::Method::ResultMap:
+            case detail::Method::ResultMapOr:
             case detail::Method::ResultIsOk:
             case detail::Method::ResultIsErr:
             case detail::Method::ResultUnwrapOr:
@@ -2469,7 +2593,9 @@ private:
             case detail::Method::VecClear:
             case detail::Method::VecFold:
             case detail::Method::VecAny:
-            case detail::Method::VecAll: return none; // Handled before operand lowering.
+            case detail::Method::VecAll:
+            case detail::Method::CheckedConvert:
+            case detail::Method::RoundConvert: return none; // Handled before operand lowering.
             case detail::Method::PhiReveal: {
                 append(Op::Audit, e.pos, slot(Type::Unit), {args.at(1)});
                 if (fn_.slots.at(args.front()) == Type::Phi) {

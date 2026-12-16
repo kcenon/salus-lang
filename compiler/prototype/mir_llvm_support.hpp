@@ -157,6 +157,10 @@ struct RuntimeUse {
     bool text_parse_int_ok = false;
     bool text_valid_code = false;
     bool text_parse_int_value = false;
+    bool i32_checked_convert = false;
+    bool i64_checked_convert = false;
+    bool i32_round_convert = false;
+    bool i64_round_convert = false;
     bool text_cstr = false;
     bool text_from_cstr = false;
 

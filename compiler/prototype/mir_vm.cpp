@@ -4,6 +4,7 @@
 #include "mir_reload.hpp"
 
 #include "i32.hpp"
+#include "integer_unit_convert.hpp"
 #include "duration.hpp"
 #include "float_bounds.hpp"
 #include "mir_breakpoints.hpp"
@@ -2194,6 +2195,54 @@ void Machine::step() {
         case 4: store(frame, inst.dst, val); break;
         case 5: store(frame, inst.dst, std::bit_cast<float>(static_cast<std::uint32_t>(val))); break;
         default: throw std::logic_error("invalid scalar kind in MIR VM");
+        }
+        break;
+    }
+    case Op::IntUnitConvertOk: {
+        const bool round = inst.args.size() == 2;
+        const std::int32_t mode = round ? as<std::int32_t>(arg(frame, inst, 1)) : 0;
+        const std::int32_t overflow = static_cast<std::int32_t>(inst.integer);
+        const Value& raw = arg(frame, inst, 0);
+        bool ok = false;
+        if (std::holds_alternative<std::int64_t>(raw)) {
+            std::int64_t out = 0;
+            ok = round
+                ? eval_int_round_convert(std::get<std::int64_t>(raw), inst.unit_ratio_num, inst.unit_ratio_den,
+                                         overflow, mode, out)
+                : eval_int_checked_convert(std::get<std::int64_t>(raw), inst.unit_ratio_num, inst.unit_ratio_den,
+                                           overflow, out);
+        } else {
+            std::int32_t out = 0;
+            ok = round
+                ? eval_int_round_convert(as<std::int32_t>(raw), inst.unit_ratio_num, inst.unit_ratio_den,
+                                         overflow, mode, out)
+                : eval_int_checked_convert(as<std::int32_t>(raw), inst.unit_ratio_num, inst.unit_ratio_den,
+                                           overflow, out);
+        }
+        store(frame, inst.dst, ok);
+        break;
+    }
+    case Op::IntUnitConvertValue: {
+        const bool round = inst.args.size() == 2;
+        const std::int32_t mode = round ? as<std::int32_t>(arg(frame, inst, 1)) : 0;
+        const std::int32_t overflow = static_cast<std::int32_t>(inst.integer);
+        const Value& raw = arg(frame, inst, 0);
+        if (std::holds_alternative<std::int64_t>(raw)) {
+            std::int64_t out = 0;
+            (void)(round
+                ? eval_int_round_convert(std::get<std::int64_t>(raw), inst.unit_ratio_num, inst.unit_ratio_den,
+                                         overflow, mode, out)
+                : eval_int_checked_convert(std::get<std::int64_t>(raw), inst.unit_ratio_num, inst.unit_ratio_den,
+                                           overflow, out));
+            store(frame, inst.dst, out);
+        } else {
+            std::int32_t out = 0;
+            (void)(round
+                ? eval_int_round_convert(as<std::int32_t>(raw), inst.unit_ratio_num, inst.unit_ratio_den,
+                                         overflow, mode, out)
+                : eval_int_checked_convert(as<std::int32_t>(raw), inst.unit_ratio_num, inst.unit_ratio_den,
+                                           overflow, out));
+            store(frame, inst.dst, out);
         }
         break;
     }
