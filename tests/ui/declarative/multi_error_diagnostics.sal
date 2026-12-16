@@ -1,0 +1,14 @@
+module decl.ui.multi_error;
+
+fn bad_unit() {
+    let a = 1.0[mg];
+    let b = 2.0[s];
+    io::println(a + b); // expect-error: E_UNIT
+}
+
+fn bad_type() {
+    let flag: bool = 42; // expect-error: E_TYPE
+    io::println(flag);
+}
+
+fn main() {}

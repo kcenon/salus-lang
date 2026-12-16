@@ -1,0 +1,43 @@
+// engines: both
+// expect-stdout: ok:42
+// expect-stdout: err:ok
+// expect-stdout: some:42
+// expect-stdout: none
+module decl.run.generics_result;
+
+enum Fault {
+    Bad(str),
+}
+
+struct Pair<A, B> {
+    first: A;
+    second: B;
+    fn left(&self) -> A { self.first }
+    fn right(&self) -> B { self.second }
+}
+
+fn wrap(ok: bool, val: i32, msg: str) -> Result<i32, Fault> {
+    if ok { Ok(val) } else { Err(Fault::Bad(msg)) }
+}
+
+fn show_res(r: Result<i32, Fault>) {
+    match r {
+        Ok(v) => io::println(f"ok:{v}"),
+        Err(Fault::Bad(msg)) => io::println(f"err:{msg}"),
+    }
+}
+
+fn show_opt(o: Option<i32>) {
+    match o {
+        Option::Some(v) => io::println(f"some:{v}"),
+        Option::None => io::println("none"),
+    }
+}
+
+fn main() {
+    let pair = Pair::<i32, str> { first: 42, second: "ok" };
+    show_res(wrap(true, pair.left(), pair.right()));
+    show_res(wrap(false, pair.left(), pair.right()));
+    show_opt(Option::Some(pair.left()));
+    show_opt(Option::None);
+}

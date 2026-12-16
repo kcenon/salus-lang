@@ -137,6 +137,13 @@ REGRESSION_SUITES = {
     "array-assign-and-float-range": ("tests/prototype/test_array_assign_and_float_range.py", PROCESSOR),
     "build-stamp-schema": ("tests/prototype/test_build_stamp_schema.py", "tools/kcenon_deps.py", "runtime/"),
     "combinators-and-assoc-types": ("tests/prototype/test_combinators_and_assoc_types.py", PROCESSOR),
+    "declarative-sal-runner": (
+        "tests/prototype/test_declarative_sal_runner.py",
+        PROCESSOR,
+        "tests/ui/",
+        "tests/run/",
+        "stdlib/",
+    ),
     "generic-enums-and-impls": ("tests/prototype/test_generic_enums_and_impls.py", PROCESSOR),
     "integer-unit-convert": ("tests/prototype/test_integer_unit_convert.py", PROCESSOR),
     "lang-core-completeness": ("tests/prototype/test_lang_core_completeness.py", PROCESSOR),

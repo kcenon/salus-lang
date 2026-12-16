@@ -11,7 +11,7 @@ GitHub 이슈 `#420`에 따라 저장소는 컴파일러와 런타임에 대해 
 | 계층 | 범위 | 툴체인 / 언어 | Python 사용 |
 |---|---|---|---|
 | **1계층: 제품, 컴파일러, 런타임** | `compiler/prototype/`, `runtime/`, `stdlib/salus/` | C++20 + C99 + Salus | **Python 0%** (`standalone`·`--backend kcenon` 네이티브 빌드 모두 포함) |
-| **2계층: 언어 및 3엔진 테스트** | `tests/ui/`, `tests/run/`, `salus test` | `.sal` + C++20 실행기 | 실행 시 Python 미사용; 언어 테스트의 점진적 이관 대상 |
+| **2계층: 언어 및 3엔진 테스트** | `tests/ui/declarative/`, `tests/run/declarative/`, `salus test` | `.sal` + C++20 실행기 | 실행 시 Python 미사용(`// expect-error:`, `// expect-stdout:`, `// expect-panic:`, `// engines:`); 신규 언어 테스트의 단일 작성 대상 |
 | **3계층: 저장소 QA 및 독립 오라클** | `tools/`, `review/`, 프로토콜·CI 스위트 | Python 3 (98% 표준 라이브러리) | `doccheck`, `verify`/`mutate`/`coverage`, 독립 유리수/십진 오라클, 네트워크·DICOM 하네스 |
 | **4계층: 참조 구현 및 편집기** | `review/prototype-rust/`, `editors/vscode/` | Rust + Node.js | 미사용 |
 
@@ -19,7 +19,7 @@ GitHub 이슈 `#420`에 따라 저장소는 컴파일러와 런타임에 대해 
 
 `make -C compiler/prototype`는 C++20 소스와 C로 작성된 Monocypher를 컴파일해 `salus` 바이너리와 정적 런타임 아카이브 `libsalus_rt.a`를 만든다. 네이티브 빌드에서 `salus build`는 LLVM IR을 생성하고 기본값 `clang++` 또는 `SALUS_CLANGXX`로 지정한 컴파일러를 호출해 이 아카이브를 링크한다. `--backend kcenon`을 지정한 경우에도 `salus build`는 `python3`를 호출하지 않고 `--kcenon-prefix DIR`, `SALUS_KCENON_PREFIX`, 또는 `.salus-build/kcenon-build` 아래의 사전 빌드 정적 아카이브와 선택적 `salus-kcenon-links.v1` 매니페스트를 C++20에서 직접 해석해 링크한다. `tools/kcenon_deps.py`는 오프라인·CI 사전 취득과 CMake 부트스트랩 보조 스크립트로만 사용된다. [컴파일과 링크 규칙](../compiler/prototype/Makefile) · [네이티브 빌드 구현](../compiler/prototype/native_build.cpp) · [kcenon 런타임 ABI](runtime/kcenon-runtime-abi.ko.md)
 
-`salus test`는 `.sal` 파일의 `#[test]` 함수를 Salus 실행기에서 실행한다. `PATH`에서 명령을 찾을 수 없는 상태로 `salus test --engines=mir examples/logic.sal`을 실행해 두 테스트가 모두 통과하는 것을 확인했다. 저장소의 `make -C compiler/prototype test`는 Python 3으로 시제품 CLI, 진단, 예제, 프런트엔드 회귀 테스트를 실행한다. [Salus 단위 테스트 사용법](usage.ko.md#salus-단위-테스트-실행하기) · [Make 테스트 대상](../compiler/prototype/Makefile)
+`salus test`는 `#[test]` 함수뿐 아니라 `tests/ui/declarative/`의 선언적 UI 픽스처(`// expect-error: CODE [substring]`)와 `tests/run/declarative/`의 3엔진 실행 픽스처(`// expect-stdout:`, `// expect-panic:`, `// engines:`)도 네이티브 C++20 실행기에서 Python 없이 실행한다. `#420`의 Python 테스트 동결 정책에 따라 모든 신규 언어·타입·단위·소유권·진단·순수 표준 라이브러리 테스트는 선언적 `.sal` 픽스처로 작성하며, 기존 `tests/prototype/` Python 스위트는 변경이 필요한 부분부터 점진적으로 이관한다(보이스카우트 규칙). [Salus 단위 테스트 사용법](usage.ko.md#salus-단위-테스트-실행하기) · [선언적 테스트 안내 및 동결 정책](../tests/ui/declarative/README.md) · [Make 테스트 대상](../compiler/prototype/Makefile)
 
 로컬 macOS에서 `examples/prototype.sal`의 네이티브 실행 파일을 빌드한 뒤, AST·MIR과 생성한 실행 파일을 모두 `PATH`에서 명령을 찾을 수 없는 상태로 실행했다. 세 실행이 모두 `1 g`, `0 mm`, `accepted`를 출력했다. 같은 `PATH` 조건에서 기본 REPL과 네이티브 REPL은 `1 + 2`에 `3`을 반환했다. 네이티브 REPL에는 `SALUS_CLANGXX=/usr/bin/clang++`를 지정했다. `otool -L`로 확인한 `salus`와 네이티브 실행 파일의 동적 의존성은 `libc++`와 `libSystem`이었다. [실행 예제](../examples/prototype.sal)
 
