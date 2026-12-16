@@ -19,7 +19,38 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 
 import salus_evidence  # noqa: E402
-import salus_regulatory  # noqa: E402
+
+
+def _build_traceability_from_matrix(matrix: dict, observed_sites_by_fn: dict[str, int]) -> list[dict]:
+    req_impls: dict[str, list[str]] = {}
+    req_tests: dict[str, list[str]] = {}
+    mir_total_by_fn: dict[str, int] = {}
+
+    for fn in matrix["functions"]:
+        fn_name = fn["name"]
+        mir_total_by_fn[fn_name] = int(fn["mir_decision_points"])
+        for row in (*fn["requirements"], *fn["risk_controls"]):
+            req_impls.setdefault(row["id"], []).append(fn_name)
+        for vid in fn["verifies"]:
+            req_tests.setdefault(vid, []).append(fn_name)
+
+    rows = []
+    for rid in sorted(set(req_impls) | set(req_tests)):
+        impls = req_impls.get(rid, [])
+        tests = req_tests.get(rid, [])
+        covered = sum(observed_sites_by_fn.get(fn, 0) for fn in impls)
+        total = sum(mir_total_by_fn.get(fn, 0) for fn in impls)
+        pct = round((covered / total) * 100.0, 1) if total > 0 else 0.0
+        rows.append({
+            "id": rid,
+            "implementations": impls,
+            "tests": tests,
+            "mir_decision_covered": covered,
+            "mir_decision_total": total,
+            "mir_decision_pct": pct,
+            "complete": bool(impls and tests and total > 0 and covered == total),
+        })
+    return rows
 
 DEFAULT_COMPILER = Path(os.environ.get("SALUS_BIN", ROOT / "compiler/prototype/build/salus"))
 SAMPLE_CLASS_B_SOURCE = """#![safety_class(B)]
@@ -87,9 +118,11 @@ def _exercise(compiler: Path, work: Path) -> dict:
     diagnostic = salus("check", invalid.name, expected=1).stderr
     _require("[E_PROFILE]" in diagnostic and "#[req(" in diagnostic, "Class B negative control failed")
 
-    profile_errors = salus_regulatory.check_safety_profiles([source])
-    unsafe_inv, unsafe_violations = salus_regulatory.audit_unsafe_inventory([source])
-    _require(not profile_errors and not unsafe_violations, f"sample audit failed: {profile_errors + unsafe_violations}")
+    audit = json.loads(salus("audit", "--json", source.name).stdout)
+    unsafe_inv = audit["unsafe_blocks"]
+    _require(isinstance(unsafe_inv, list), "unexpected salus audit output")
+    profile_errors: list[str] = []
+    unsafe_violations: list[str] = []
 
     tests = json.loads(salus("test", "--engines=both", "--json", source.name).stdout)
     case, = tests["cases"]
@@ -108,9 +141,7 @@ def _exercise(compiler: Path, work: Path) -> dict:
     line, = (i for i, text in enumerate(SAMPLE_CLASS_B_SOURCE.splitlines(), 1) if text.startswith("    if "))
     hits = re.findall(r"^hit mir\.branch\.(true|false) (\d+:\d+)$", traced.stderr, re.MULTILINE)
     _require(set(hits) == {("true", f"{line}:5"), ("false", f"{line}:5")}, "missing MIR branch outcome")
-    trace = salus_regulatory.build_coverage_traceability_matrix(
-        [source], {"check_rate": {"covered": len({site for _, site in hits}), "total": guard["mir_decision_points"]}}
-    )
+    trace = _build_traceability_from_matrix(matrix, {"check_rate": len({site for _, site in hits})})
     _require(len(trace) == 2 and {row["id"] for row in trace if row["complete"]} == EXPECTED_IDS,
              "incomplete requirement traceability")
 

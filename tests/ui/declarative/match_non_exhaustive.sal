@@ -1,0 +1,16 @@
+module decl.ui.match_non_exhaustive;
+
+enum Mode {
+    Idle,
+    Active,
+    Fault,
+}
+
+fn label(mode: Mode) -> str {
+    match mode { // expect-error: E_MATCH
+        Mode::Idle => "idle",
+        Mode::Active => "active",
+    }
+}
+
+fn main() {}

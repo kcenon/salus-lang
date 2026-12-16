@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SALUS = ROOT / "compiler/prototype/build/salus"
 KCENON_BUILD_DIR = ROOT / ".salus-build/kcenon-build"
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+import kcenon_deps  # noqa: E402
 
 MULTI_DOMAIN_SRC = """\
 module app;
@@ -127,12 +132,169 @@ class BuildAutolinkTests(unittest.TestCase):
             self.assertEqual(res.returncode, 2)
             self.assertIn("--backend expects standalone or kcenon", res.stderr)
 
+    def test_kcenon_prefix_zero_python_build(self) -> None:
+        native_build_src = (ROOT / "compiler/prototype/native_build.cpp").read_text(encoding="utf-8")
+        self.assertNotIn("python3", native_build_src)
+        self.assertNotIn("kcenon_deps.py", native_build_src)
+
+        clang_bin = os.environ.get("SALUS_CC") or shutil.which("clang")
+        cxx_bin = os.environ.get("SALUS_CLANGXX") or shutil.which("clang++")
+        ar_bin = shutil.which("ar")
+        if not clang_bin or not cxx_bin or not ar_bin:
+            self.skipTest("clang, clang++, and ar are required for mock prefix archive build")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            prefix = tmp_path / "kcenon-prefix"
+            (prefix / "lib").mkdir(parents=True)
+
+            mock_pool_c = tmp_path / "mock_pool.c"
+            mock_pool_o = tmp_path / "mock_pool.o"
+            mock_pool_c.write_text(
+                'const char* salus_rt_pool_backend_name(void) { return "mock-kcenon::thread"; }\n',
+                encoding="utf-8",
+            )
+            subprocess.run([clang_bin, "-std=c99", "-c", str(mock_pool_c), "-o", str(mock_pool_o)], check=True)
+            subprocess.run(
+                [ar_bin, "rcs", str(prefix / "libsalus_rt_kcenon_pool.a"), str(mock_pool_o)],
+                check=True,
+            )
+
+            mock_thread_c = tmp_path / "mock_thread.c"
+            mock_thread_o = tmp_path / "mock_thread.o"
+            mock_thread_c.write_text("void salus_mock_thread_anchor(void) {}\n", encoding="utf-8")
+            subprocess.run([clang_bin, "-std=c99", "-c", str(mock_thread_c), "-o", str(mock_thread_o)], check=True)
+            subprocess.run(
+                [ar_bin, "rcs", str(prefix / "lib" / "libthread_system.a"), str(mock_thread_o)],
+                check=True,
+            )
+
+            src = tmp_path / "pool_app.sal"
+            src.write_text(
+                "module pool_app;\nimport salus.pool;\n\nfn main() -> i32 {\n"
+                "    io::println(pool::backend_name());\n    return 0;\n}\n",
+                encoding="utf-8",
+            )
+
+            # Poison PATH with failing python* shims (while preserving host linker discovery for clang++).
+            poison_bin = tmp_path / "poison-bin"
+            poison_bin.mkdir()
+            for py_name in ("python", "python3", *(f"python3.{minor}" for minor in range(8, 16))):
+                shim = poison_bin / py_name
+                shim.write_text('#!/bin/sh\necho "PYTHON_MUST_NOT_RUN" >&2\nexit 99\n', encoding="utf-8")
+                shim.chmod(0o755)
+            cache_dir = tmp_path / "salus-cache"
+            poison_env = dict(os.environ)
+            poison_env["PATH"] = f"{poison_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+            poison_env["SALUS_CC"] = clang_bin
+            poison_env["SALUS_CLANGXX"] = cxx_bin
+            poison_env["SALUS_CACHE_DIR"] = str(cache_dir)
+            self.assertEqual(shutil.which("python3", path=poison_env["PATH"]), str(poison_bin / "python3"))
+            self.assertEqual(shutil.which("python", path=poison_env["PATH"]), str(poison_bin / "python"))
+
+            # 1) Pure CMake prefix without manifest file, and without runnable python* in PATH.
+            exe_pure = tmp_path / "app_pure"
+            build_pure = subprocess.run(
+                [str(SALUS), "build", "--backend=kcenon", "--kcenon-prefix", str(prefix), "-o", str(exe_pure), str(src)],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(build_pure.returncode, 0, f"pure prefix stderr:\n{build_pure.stderr}")
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", build_pure.stderr)
+            run_pure = subprocess.run([str(exe_pure)], capture_output=True, text=True)
+            self.assertEqual(run_pure.returncode, 0, f"stderr:\n{run_pure.stderr}")
+            self.assertEqual(run_pure.stdout.strip(), "mock-kcenon::thread")
+
+            # 2) Manifest mode via SALUS_KCENON_PREFIX and via --kcenon-prefix=DIR.
+            manifest_path = kcenon_deps.write_link_manifest(prefix, sanitizers=False)
+            self.assertTrue(manifest_path.is_file())
+
+            exe_env = tmp_path / "app_env_manifest"
+            env_with_prefix = dict(poison_env, SALUS_KCENON_PREFIX=str(prefix))
+            build_env = subprocess.run(
+                [str(SALUS), "build", "--backend=kcenon", "-o", str(exe_env), str(src)],
+                env=env_with_prefix,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(build_env.returncode, 0, f"env manifest stderr:\n{build_env.stderr}")
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", build_env.stderr)
+            run_env = subprocess.run([str(exe_env)], capture_output=True, text=True)
+            self.assertEqual(run_env.returncode, 0, f"stderr:\n{run_env.stderr}")
+            self.assertEqual(run_env.stdout.strip(), "mock-kcenon::thread")
+
+            exe_eq = tmp_path / "app_eq_manifest"
+            build_eq = subprocess.run(
+                [str(SALUS), "build", "--backend=kcenon", f"--kcenon-prefix={prefix}", "-o", str(exe_eq), str(src)],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(build_eq.returncode, 0, f"--kcenon-prefix= stderr:\n{build_eq.stderr}")
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", build_eq.stderr)
+            run_eq = subprocess.run([str(exe_eq)], capture_output=True, text=True)
+            self.assertEqual(run_eq.returncode, 0, f"stderr:\n{run_eq.stderr}")
+            self.assertEqual(run_eq.stdout.strip(), "mock-kcenon::thread")
+
+            # 3) Explicit error handling without invoking Python.
+            missing_prefix = tmp_path / "does-not-exist"
+            err_missing_dir = subprocess.run(
+                [str(SALUS), "build", "--backend=kcenon", "--kcenon-prefix", str(missing_prefix), "-o", str(tmp_path / "fail1"), str(src)],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(err_missing_dir.returncode, 0)
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", err_missing_dir.stderr)
+            self.assertIn("--kcenon-prefix", err_missing_dir.stderr)
+            self.assertIn("SALUS_KCENON_PREFIX", err_missing_dir.stderr)
+
+            err_missing_arch = subprocess.run(
+                [str(SALUS), "build", "--backend=kcenon", "--kcenon-prefix", str(prefix), "--kcenon-adapter", "container", "-o", str(tmp_path / "fail2"), str(src)],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(err_missing_arch.returncode, 0)
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", err_missing_arch.stderr)
+            self.assertIn("libsalus_rt_kcenon_container.a", err_missing_arch.stderr)
+
+            err_unknown = subprocess.run(
+                [str(SALUS), "build", "--backend=kcenon", "--kcenon-prefix", str(prefix), "--kcenon-adapter", "bogus", "-o", str(tmp_path / "fail3"), str(src)],
+                env=poison_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(err_unknown.returncode, 0)
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", err_unknown.stderr)
+            self.assertIn("unknown kcenon adapter", err_unknown.stderr)
+
+            for deprecated_args in (["--kcenon-ref", "main"], ["--kcenon-release"]):
+                err_dep = subprocess.run(
+                    [str(SALUS), "build", "--backend=kcenon", *deprecated_args, "-o", str(tmp_path / "fail4"), str(src)],
+                    env=poison_env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(err_dep.returncode, 2)
+                self.assertIn("--kcenon-prefix", err_dep.stderr)
+
     def test_kcenon_autolink_cli_and_salproj_live(self) -> None:
         if os.environ.get("SALUS_TEST_KCENON_LIVE") != "1" and not KCENON_BUILD_DIR.is_dir():
             self.skipTest("kcenon live build cache not present (set SALUS_TEST_KCENON_LIVE=1 to run)")
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
+            poison_bin = tmp_path / "poison-bin"
+            poison_bin.mkdir()
+            for py_name in ("python3", "python"):
+                shim = poison_bin / py_name
+                shim.write_text('#!/bin/sh\necho "PYTHON_MUST_NOT_RUN" >&2\nexit 99\n', encoding="utf-8")
+                shim.chmod(0o755)
+            poison_env = dict(os.environ)
+            poison_env["PATH"] = f"{poison_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+
             src = tmp_path / "app.sal"
             exe_cli = tmp_path / "app_cli"
             exe_proj = tmp_path / "app_proj"
@@ -141,10 +303,12 @@ class BuildAutolinkTests(unittest.TestCase):
             # 1) Direct CLI: salus build --backend=kcenon (auto-detects pool, container, database, pacs)
             build_cli = subprocess.run(
                 [str(SALUS), "build", "--backend=kcenon", "-o", str(exe_cli), str(src)],
+                env=poison_env,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(build_cli.returncode, 0, f"stderr:\n{build_cli.stderr}")
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", build_cli.stderr)
             run_cli = subprocess.run([str(exe_cli)], capture_output=True, text=True)
             self.assertEqual(run_cli.returncode, 0, f"stderr:\n{run_cli.stderr}")
             self.assertEqual(
@@ -161,10 +325,12 @@ class BuildAutolinkTests(unittest.TestCase):
             )
             build_proj = subprocess.run(
                 [str(SALUS), "build", "-o", str(exe_proj), str(proj)],
+                env=poison_env,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(build_proj.returncode, 0, f"stderr:\n{build_proj.stderr}")
+            self.assertNotIn("PYTHON_MUST_NOT_RUN", build_proj.stderr)
             run_proj = subprocess.run([str(exe_proj)], capture_output=True, text=True)
             self.assertEqual(run_proj.returncode, 0, f"stderr:\n{run_proj.stderr}")
             self.assertEqual(

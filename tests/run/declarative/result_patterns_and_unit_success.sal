@@ -1,0 +1,44 @@
+// engines: both
+// expect-stdout: 3
+// expect-stdout: 4
+// expect-stdout: 5
+// expect-stdout: 6
+// expect-stdout: 16
+// expect-stdout: 7
+// expect-stdout: 8
+// expect-stdout: 9
+// expect-stdout: 12
+// expect-stdout: 12
+module decl.run.result_patterns_and_unit_success;
+
+struct Trouble { n: i32; ~Trouble() { io::println(self.n + 10); } }
+enum Other { Ok(i32), Err }
+fn Ok(n: i32) -> i32 { n + 1 }
+fn Err(n: i32) -> i32 { n + 2 }
+fn nested() -> Result<Result<void, Trouble>, Trouble> { Result::Ok(Result::Ok(())) }
+fn inferred() -> Result<_> { Result::Ok(()) }
+fn no_value() { () }
+fn failed() -> Result<void, Trouble> { Result::Err(Trouble { n: 6 }) }
+fn numbers(n: i32) -> Result<i32, Trouble> {
+    if n < 2 { Result::Ok(n) } else { Result::Err(Trouble { n }) }
+}
+async fn unit_done() -> Result<void, Trouble> { Result::Ok(()) }
+async fn main() {
+    if let Ok = 3 { io::println(Ok); }
+    io::println(Err(2));
+    match Other::Ok(4) { Other::Ok(n) => io::println(Ok(n)), Other::Err => assert(false) };
+    if let Err(t) = failed() { io::println(t.n); }
+    match nested() {
+        Ok(Ok(())) => io::println(7),
+        Ok(Err(_)) | Err(_) => assert(false),
+    };
+    var index: i32 = 0;
+    while let Ok(n) = numbers(index) { io::println(n + 8); index = index + 1; }
+    let Ok(()) = unit_done().await else { assert(false); };
+    match inferred() {
+        Result::Ok(()) if false => assert(false),
+        Ok() => io::println(12),
+        Err(_) => assert(false),
+    };
+    no_value();
+}
