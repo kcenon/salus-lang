@@ -7573,7 +7573,7 @@ fn main() {
                 ("fn main() { let unit = (); }", "E_TYPE", "cannot bind a void value"),
                 ("fn Ok() {} fn make() -> Result<void, Issue> { Ok(()) } fn main() {}",
                  "E_TYPE", "`Ok` expects 0 arguments"),
-                ("fn make() -> Result<void, Issue> { Ok() } fn main() { let _ = make() == make(); }",
+                ("struct Opaque { n: i32; } fn make() -> Result<void, Opaque> { Ok() } fn main() { let _ = make() == make(); }",
                  "E_TYPE", "comparison `==` is not defined")):
             with self.subTest(body=body):
                 self.assertIn(message, self.reject(prefix + body + "\n", code, 2))

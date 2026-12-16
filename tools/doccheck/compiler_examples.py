@@ -202,6 +202,7 @@ def compiler_pieces(layout, parameters="", prelude_import="", body_prelude="", r
         prefix.append((f"import {prelude_import};\n", -1))
     for module, members in (doc_imports or {}).items():
         prefix.append((f"import {module};\nimport {module}.{{{', '.join(members)}}};\n", -1))
+    prefix.extend(layout.hoisted_items)
     result = "_" if layout.value_tail else "void"
     prefix.append((f"async fn __doc_example({parameters}) -> Result<{result}> {{\n", -1))
     if body_prelude:
