@@ -2,11 +2,22 @@
 
 > **Language**: **English** | [한국어](python-dependencies.ko.md)
 
-Python is not required to build the Salus prototype compiler, run the AST/MIR interpreters, or build and run native programs. Python is used in the repository for testing, documentation checks, and reproducing research results. In the M2 HL7 A01 reproduction, Python adapters also handle actual message transport and storage, so running that experiment requires Python. [Prototype Build Definition](../compiler/prototype/Makefile) · [M2 Reproduction Procedure](prereg/m2-a01-equivalence.md)
+Python is not required to build the Salus prototype compiler, run the AST/MIR interpreters, or build and run native programs—across **both** the default standalone backend and `--backend kcenon` builds using pre-built adapter archives. Python is used in the repository for testing, documentation checks, offline/CI dependency pre-fetching (`tools/kcenon_deps.py`), and reproducing research results. In the M2 HL7 A01 reproduction, Python adapters also handle actual message transport and storage, so running that experiment requires Python. [Prototype Build Definition](../compiler/prototype/Makefile) · [M2 Reproduction Procedure](prereg/m2-a01-equivalence.md)
+
+## 4-Layer Language Boundary
+
+Per GitHub Issue `#420`, the repository enforces a strict zero-Python boundary around the compiler and runtime:
+
+| Layer | Scope | Toolchains / Languages | Python Usage |
+|---|---|---|---|
+| **Layer 1: Product, Compiler & Runtime** | `compiler/prototype/`, `runtime/`, `stdlib/salus/` | C++20 + C99 + Salus | **0% Python** (both `standalone` and `--backend kcenon` native builds) |
+| **Layer 2: Language & 3-Engine Tests** | `tests/ui/`, `tests/run/`, `salus test` | `.sal` + C++20 runner | Zero Python at runtime; incremental migration target for language tests |
+| **Layer 3: Repo QA & Independent Oracles** | `tools/`, `review/`, protocol/CI suites | Python 3 (98% stdlib) | `doccheck`, `verify`/`mutate`/`coverage`, independent exact-arithmetic oracles, network/DICOM harnesses |
+| **Layer 4: Reference & Editor** | `review/prototype-rust/`, `editors/vscode/` | Rust + Node.js | None (optional orchestration helpers only) |
 
 ## Compiler and Runtime
 
-`make -C compiler/prototype` compiles the C++20 sources and Monocypher (written in C) to produce the `salus` binary and the static runtime archive `libsalus_rt.a`. During native builds, `salus build` emits LLVM IR and invokes the default `clang++` (or the compiler specified by `SALUS_CLANGXX`) to link this archive. [Compile and Link Rules](../compiler/prototype/Makefile) · [Native Build Implementation](../compiler/prototype/native_build.cpp)
+`make -C compiler/prototype` compiles the C++20 sources and Monocypher (written in C) to produce the `salus` binary and the static runtime archive `libsalus_rt.a`. During native builds, `salus build` emits LLVM IR and invokes the default `clang++` (or the compiler specified by `SALUS_CLANGXX`) to link this archive. When `--backend kcenon` is selected, `salus build` resolves pre-built static adapter archives and optional `salus-kcenon-links.v1` link manifests directly in C++20 via `--kcenon-prefix DIR`, `SALUS_KCENON_PREFIX`, or `.salus-build/kcenon-build`, without spawning `python3`. `tools/kcenon_deps.py` serves strictly as an optional offline/CI pre-fetch and CMake bootstrap helper. [Compile and Link Rules](../compiler/prototype/Makefile) · [Native Build Implementation](../compiler/prototype/native_build.cpp) · [kcenon Runtime ABI](runtime/kcenon-runtime-abi.md)
 
 `salus test` executes `#[test]` functions in `.sal` files using the Salus runtime. Running `salus test --engines=mir examples/logic.sal` with an empty `PATH` (no commands findable) confirmed that both tests pass. The repository's `make -C compiler/prototype test` uses Python 3 to run regression tests for the prototype CLI, diagnostics, examples, and frontend. [Salus Unit Test Usage](usage.md#running-salus-unit-tests) · [Make Test Target](../compiler/prototype/Makefile)
 
