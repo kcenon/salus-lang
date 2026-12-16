@@ -5,6 +5,11 @@
   "version": "0.39.0",
   "publisher": "salus-lang",
   "icon": "images/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kcenon/salus-lang.git",
+    "directory": "editors/vscode"
+  },
   "private": true,
   "engines": {
     "vscode": "^1.74.0"
