@@ -534,6 +534,7 @@ class VerificationCLI(unittest.TestCase):
                      "tests/prototype/test_build_stamp_schema.py",
                      "tests/prototype/test_combinators_and_assoc_types.py",
                      "tests/prototype/test_generic_enums_and_impls.py",
+                     "tests/prototype/test_integer_unit_convert.py",
                      "tests/prototype/test_lang_core_completeness.py",
                      "tests/prototype/test_lang_ergonomics_and_combinators.py",
                      "tests/prototype/test_local_and_disjoint_borrows.py",
