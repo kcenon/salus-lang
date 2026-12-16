@@ -1,0 +1,79 @@
+// engines: both
+// expect-stdout: too_few:E_VOL_TOO_FEW
+// expect-stdout: sorted_ok:OK
+// expect-stdout: missing:E_VOL_MISSING_SLICE
+// expect-stdout: tilt:E_VOL_GANTRY_TILT
+// expect-stdout: spacing:E_VOL_SPACING
+// expect-stdout: dup:E_VOL_DUP_IPP
+module decl.run.volume_series_validation;
+
+fn abs_f64(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+fn abs_mm(x: f64[mm]) -> f64[mm] {
+    if x < 0.0[mm] { 0.0[mm] - x } else { x }
+}
+
+fn check_gap(dz: f64[mm], expected_mm: f64[mm], tol_mm: f64[mm]) -> str {
+    if dz <= 0.0[mm] {
+        return "E_VOL_DUP_IPP";
+    }
+    if abs_mm(dz - expected_mm) > tol_mm {
+        if dz > expected_mm * 1.5 {
+            return "E_VOL_MISSING_SLICE";
+        }
+        return "E_VOL_SPACING";
+    }
+    "OK"
+}
+
+fn validate_series_3(
+    count: i32,
+    z0: f64[mm],
+    z1: f64[mm],
+    z2: f64[mm],
+    tilt_deg: f64,
+    expected_mm: f64[mm],
+    tol_mm: f64[mm],
+    max_tilt_deg: f64,
+) -> str {
+    if count < 3 {
+        return "E_VOL_TOO_FEW";
+    }
+    if abs_f64(tilt_deg) > max_tilt_deg {
+        return "E_VOL_GANTRY_TILT";
+    }
+    var a: f64[mm] = z0;
+    var b: f64[mm] = z1;
+    var c: f64[mm] = z2;
+    if a > b {
+        let t = a;
+        a = b;
+        b = t;
+    }
+    if b > c {
+        let t = b;
+        b = c;
+        c = t;
+    }
+    if a > b {
+        let t = a;
+        a = b;
+        b = t;
+    }
+    let r1 = check_gap(b - a, expected_mm, tol_mm);
+    if r1 != "OK" {
+        return r1;
+    }
+    check_gap(c - b, expected_mm, tol_mm)
+}
+
+fn main() {
+    io::println(f"too_few:{validate_series_3(2, 0.0[mm], 1.0[mm], 2.0[mm], 0.0, 1.0[mm], 0.1[mm], 0.5)}");
+    io::println(f"sorted_ok:{validate_series_3(3, 2.0[mm], 0.0[mm], 1.0[mm], 0.0, 1.0[mm], 0.1[mm], 0.5)}");
+    io::println(f"missing:{validate_series_3(3, 0.0[mm], 1.0[mm], 3.0[mm], 0.0, 1.0[mm], 0.1[mm], 0.5)}");
+    io::println(f"tilt:{validate_series_3(3, 0.0[mm], 1.0[mm], 2.0[mm], 5.0, 1.0[mm], 0.1[mm], 0.5)}");
+    io::println(f"spacing:{validate_series_3(3, 0.0[mm], 1.25[mm], 2.25[mm], 0.0, 1.0[mm], 0.1[mm], 0.5)}");
+    io::println(f"dup:{validate_series_3(3, 0.0[mm], 1.0[mm], 1.0[mm], 0.0, 1.0[mm], 0.1[mm], 0.5)}");
+}

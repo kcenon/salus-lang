@@ -1,0 +1,21 @@
+// engines: both
+// expect-stdout: 1 g
+// expect-stdout: 2 s
+// expect-stdout: none
+module decl.run.unit_arith;
+
+fn show(opt: Option<i32[s]>) {
+    match opt {
+        Option::Some(v) => io::println(v),
+        Option::None => io::println("none"),
+    }
+}
+
+fn main() {
+    let total = (250.0[mg] + 750.0[mg]) as f64[g];
+    io::println(total);
+    let exact: i32[ms] = 2000[ms];
+    let lossy: i32[ms] = 1500[ms];
+    show(exact.checked_convert::<i32[s]>());
+    show(lossy.checked_convert::<i32[s]>());
+}

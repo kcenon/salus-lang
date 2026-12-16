@@ -1,0 +1,6 @@
+module decl.ui.phi_leak;
+
+fn main() {
+    let id = Phi::new("SYNTHETIC-ID");
+    io::println(id); // expect-error: E_PHI
+}

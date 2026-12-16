@@ -1,0 +1,21 @@
+// engines: both
+// expect-stdout: 4
+// expect-stdout: 5
+// expect-stdout: 5
+// expect-stdout: 7
+// expect-stdout: 3
+// expect-panic: [E_RUNTIME] assertion failed
+module decl.run.optional_chain_async_unwind;
+
+struct Entry {
+    n: i32;
+    ~Entry() { io::println(self.n); }
+    async fn read(&self, flag: bool) -> i32 { time::sleep_until(1).await; assert(flag); self.n }
+}
+async fn get(value: Entry?, flag: bool) -> i32? { value?.read(flag).await }
+async fn main() {
+    let outer = Entry { n: 3 };
+    io::println(get(None, false).await ?? 4);
+    io::println(get(Some(Entry { n: 5 }), true).await ?? 6);
+    let _ = get(Some(Entry { n: 7 }), false).await;
+}

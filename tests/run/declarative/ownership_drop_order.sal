@@ -1,0 +1,21 @@
+// engines: both
+// expect-stdout: moved:first
+// expect-stdout: done
+module decl.run.ownership_drop;
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn hand_off(g: Guard) -> Guard { g }
+
+fn main() {
+    let first = Guard { label: "first" };
+    {
+        let second = Guard { label: "second" };
+        let owner = hand_off(first);
+        io::println(f"moved:{owner.label}");
+    }
+    io::println("done");
+}

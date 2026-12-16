@@ -519,8 +519,7 @@ private:
 struct BuildBackendOptions {
     std::string backend = "standalone"; // "standalone" or "kcenon"
     std::vector<std::string> kcenon_adapters;
-    std::string kcenon_ref;
-    bool kcenon_release = false;
+    std::string kcenon_prefix;
 };
 
 void build_native(const Module& module, const std::string& source, const std::string& output,

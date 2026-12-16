@@ -1,0 +1,25 @@
+// engines: both
+// expect-stdout: 1
+// expect-stdout: 5
+// expect-stdout: 6
+// expect-stdout: 2
+// expect-stdout: 3
+// expect-panic: [E_RUNTIME] assertion failed
+module decl.run.coalesce_cleanup_on_panic;
+
+struct Token { id: i32; ~Token() { io::println(self.id); } }
+fn choose(present: bool) -> Token {
+    let item: Token? = if present { Some(Token { id: 1 }) } else { None };
+    item ?? { let temporary = Token { id: 2 }; assert(false); temporary }
+}
+fn answer(value: i32?) -> i32 {
+    let n = value ?? { return 6; };
+    n + 1
+}
+fn main() {
+    let guard = Token { id: 3 };
+    { let first = choose(true); }
+    io::println(answer(Some(4)));
+    io::println(answer(None));
+    let second = choose(false);
+}
