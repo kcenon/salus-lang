@@ -38,6 +38,15 @@ The kit checks a Class B rejection, audits the sample, runs its test on AST, MIR
 
 ## 5. Product-Manufacturer Responsibilities
 
+| Artifact / Activity | Toolchain Provider (Salus) | Product Manufacturer |
+|---|---|---|
+| Compiler & Runtime Provenance | Publishes source, qualification kit (`tools/qualification_kit.py`), and anomaly log | Pins `salus` + `libsalus_rt.a` SHA-256 hashes in `provenance.json` |
+| Target Build Verification | Cross-checks AST/MIR/Native parity & `--release` byte-reproducibility | Runs kit on deployment target host and archives `evidence-manifest.json` |
+| SOUP & Security Advisories | Tracks `OpenSSL`, `libsqlite3`, `monocypher`, and adapters in `sbom.cdx.json` | Evaluates clinical SOUP impact, applies advisories (`SECURITY.md`), and validates updates |
+| Usability & Clinical Approval | Ships reconciliation CLI use-risk handoff (`usability/handoff.json`) | Owns full IEC 62366 usability file, external RA review, pen-test, and clinical sign-off |
+
+Checklist for adopting organizations:
+
 1. Pin the Salus compiler binary SHA-256 and target runtime in `provenance.json`.
 2. Execute the qualification kit on the target build environment and retain the output with the product's release evidence package (`evidence-manifest.json`).
 3. Verify patched releases and security advisories per [SECURITY.md](../SECURITY.md).

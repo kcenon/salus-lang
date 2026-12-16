@@ -6,6 +6,8 @@ This is where Salus differs most from other languages. Mistakes such as mixing i
 
 Examples in this document that trigger errors carry `// expect-error: CODE` on the offending line. Each diagnostic has been verified on that line with the prototype.
 
+![Five Defense Layers of the Salus Safety Model](../images/diagrams/safety-defense-layers.svg)
+
 ## Quantities with Units
 
 Appending `[unit]` to a number creates a quantity. Its type is written `f64[mg]`.
@@ -262,6 +264,8 @@ fn main() {
 ## Protected Values (PHI)
 
 A value wrapped with `Phi::new(value)` cannot be printed, logged, or interpolated into strings.
+
+![PHI Information Flow & Ownership Destruction Lifecycle](../images/diagrams/phi-ownership-flow.svg)
 
 ```salus
 module audit;

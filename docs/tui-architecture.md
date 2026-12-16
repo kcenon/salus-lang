@@ -19,21 +19,12 @@ The TUI (Terminal User Interface) is the minimal precursor stage between these t
 
 The Salus TUI strictly separates the **deterministic UI model layer** from the **thin terminal backend layer**.
 
-```text
-+-------------------------------------------------------------------+
-| 1. 결정적 UI 모델 계층 (Pure Salus — AST / MIR / Native 3엔진 검증) |
-|    - AppState + UiEvent -> AppState   (순수 상태 전이)             |
-|    - render_frame(&AppState, cols, rows, &mut Bytes)              |
-|    - Phi<T> 마스킹/표시 정책, 경보 우선순위, 유휴 잠금 판정         |
-+-------------------------------+-----------------------------------+
-                                | 정규화된 UiEvent (i32) / 프레임 Bytes
-+-------------------------------v-----------------------------------+
-| 2. 얇은 터미널 백엔드 계층 (salus::live_io — term::* / 실 TTY 실행) |
-|    - Terminal 선형 리소스 (RAII raw mode + 대체 화면 + 커서 복원)   |
-|    - term::read_event (poll 기반 타임아웃 키/리사이즈 수신)         |
-|    - term::write (개행 없는 ANSI 프레임 버퍼 출력 및 flush)         |
-+-------------------------------------------------------------------+
-```
+![Two-Layer TUI Architecture & Terminal Safety Contract](images/diagrams/tui-two-layer.svg)
+
+| Layer | Responsibility & State | Verification Method |
+|---|---|---|
+| **Layer 1 (Tier 0): UI Model & Framebuffer** | Pure Salus (`AppState + UiEvent -> AppState`), `render_frame`, `Phi<T>` masking, Hangul width, non-color `[CRIT]`/`[WARN]` tags | Byte-identical 3-engine equivalence (`salus verify` across AST, MIR, Native) |
+| **Layer 2 (Tier 1): Runtime `term::*` Driver** | `Terminal` linear RAII resource, alternate screen (`\x1b[?1049h`), raw `termios`, non-blocking `poll` events (`0`/`1099`/`2000`) | Static check/lint + virtual PTY integration & panic `restore()` contract tests |
 
 Under this separation:
 

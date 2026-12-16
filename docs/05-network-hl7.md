@@ -4,23 +4,23 @@
 
 Current execution evidence consists of ACKs, final FHIR `Patient` resources, and audit records for 8 synthetic ADT A01 messages. The Salus handler computes the message processing result, while a Python receiver adapter handles TCP/FHIR communication and the SQLite journal. A Rust reference implementation and the three Salus engines are compared against fixed expectations, and tests using HAPI FHIR separately record the server version and restart points. The map below also includes APIs the language library will provide going forward. [A01 execution method and observed results](prereg/m2-a01-equivalence.md)
 
-```text
-std.net       tcp · udp · tls · dns · http(1.1/2) · 타임아웃 · 재시도 · 배압
-med.units     UCUM 단위, Quantity
-med.phi       Phi<T> · Secret<T> · 마스킹 · 가명화 · 열람 감사
-med.audit     감사 로그(해시 체인) · 결정 감사 · 보류 감사 기록 · IHE ATNA 내보내기
-med.alert     기술 경보 · 묶음 · 확인과 상향 · 알림 경로 감시             → 5.7
-med.ops       운영자 경계 API · 조정 CLI · 검토용 내보내기(제품 구성 요소) → 5.7
-med.workflow  오더 대장 · 작업 저널 · 격리 색인 · 검사 반영 기록 · 아웃박스 · 감사 아웃박스 · 정정 과업(영상 게이트웨이) → 5.8
-med.coding    LOINC · SNOMED CT · ICD-10 · KCD · 기관 코드 체계(판을 타입에 담고, 용어 내용은 사용자가 공급)
-med.hl7.v2    메시지 모델 · 버전별 타입 세그먼트 · MLLP · ACK
-med.fhir      R4/R5 리소스 · JSON/XML · REST · 검색 · SMART on FHIR · FHIRPath
-med.cda       CDA R2 문서(국내 진료정보교류 등)                    [선택]
-med.dicom     데이터 모델 · 사전 · 파일 · 코덱 · 비식별화        → 06 문서
-med.pacs      DIMSE SCU/SCP · 저장소 · DICOMweb                → 06 문서
-med.image     Volume · 좌표계 · 리샘플링 · 측정                 → 06 문서
-med.render    GPU 추상화 · MPR · 볼륨 렌더링 · 뷰 위젯(장기 로드맵) → 06 문서
-```
+![Salus Standard & Medical Library Architecture](images/diagrams/med-library-map.svg)
+
+| Module | Scope & Responsibilities | Spec |
+|---|---|---|
+| `std.net` | tcp · udp · tls · dns · http(1.1/2) · timeouts · retries · backpressure | §5.1 |
+| `med.units` | UCUM dimensions, Quantity, display & input formatting policies | §5.0 |
+| `med.phi` | `Phi<T>` · `Secret<T>` · masking · pseudonymization · read auditing | §5.6 |
+| `med.audit` | Hash-chained audit log · decision/deferred audits · IHE ATNA export | §5.6 |
+| `med.alert` | Technical alerts · study grouping · escalation · path heartbeat | §5.7 |
+| `med.ops` | Operator HTTP API · reconciliation CLI · review export | §5.7 |
+| `med.workflow` | Order/patient ledgers · work journal · quarantine · reflection log · outbox | §5.8 |
+| `med.coding` | LOINC · SNOMED CT · ICD-10 · KCD · institutional systems | §5.5 |
+| `med.hl7.v2` | Message model · versioned segments · MLLP · original/enhanced ACK | §5.2 |
+| `med.fhir` / `med.cda` | FHIR R4/R5 JSON/XML · REST · SMART · FHIRPath · CDA R2 [opt] | §5.3–5.4 |
+| `med.dicom` | Data model · PS3.6 dictionary · Part 10 files · codecs · de-id | [06](06-pacs-3d.md) |
+| `med.pacs` | DIMSE SCU/SCP · archive storage · DICOMweb | [06](06-pacs-3d.md) |
+| `med.image` / `med.render` | Volume · `Point3<Lps/Ras>` · measurement / WebGPU MPR & UI | [06](06-pacs-3d.md) |
 
 ## 5.1 Network: Secure by Default
 
@@ -493,6 +493,16 @@ Automatic processing reflects a single study (Study Instance UID) to at most one
   - If no transition record leaving revision `v` exists yet, the status is "pending verification"—the applying transaction has not committed, the record is in transit, or the job stopped after auditing and has not yet been reprocessed. Audit outbox delivery delays and job dwell times surface via alerts (5.7).
   - Each initiation record is followed by at least one outcome record (success, failure, uncertain); if none exists yet, it is pending verification. Crashing after the effect finishes but before commit leaves the outcome as uncertain.
   - Uncertainty is cleared by a resolution record. Note that when uncertainty is cleared by a correction conditional write, the audit log cannot tell whether the earlier request had briefly landed; what the audit answers is what can currently remain externally.
+
+### Summary: Transactional Pipeline & 3-Outcome Recovery
+
+![Imaging Gateway Transactional Pipeline & Correction Loop](images/diagrams/hl7-a01-pipeline.svg)
+
+| External Effect Outcome | Archive Storage (`med.pacs.store`) | FHIR R4 (`ImagingStudy`) | Study Reflection Record & Quarantine Lifecycle |
+|---|---|---|---|
+| **Success** | Content hash verified in primary archive | Conditional create / `If-Match` version committed | Quarantine original deleted only after confirmed archive commit |
+| **Failure / Conflict** | Connect/deadline failure or unknown object hash collision | Version conflict (`412`) or semantic mismatch (`entered-in-error`) | Retry backoff → Dead-Letter Queue, or **Unarchivable** (original retained) |
+| **Uncertain** | Post-write timeout / crash before commit | Request sent but ACK/version confirmation lost | Stays in Study Reflection Log; resolved via same-decision retry, query, or conditional correction |
 
 ---
 > **Language**: **English** | [한국어](05-network-hl7.ko.md)

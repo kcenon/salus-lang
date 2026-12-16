@@ -6,22 +6,14 @@
 
 In the current prototype, `salus run` selects the AST reference executor, `salus run --engine mir` selects the MIR interpreter, and `salus build -o` produces a native binary via LLVM. All three commands accept `.salproj`'s `entry`. `salus verify` cross-checks per-test output, audits, and return values or panics across all three engines over a specified scope. The diagram below depicts the product-stage debug and release modes. [Project usage](usage.md#sharing-programs-and-verification-materials-with-salproj) · [Observation points pinned by G2](prereg/g2-coverage.md)
 
-```text
-            ┌─────────────── 공통 프론트엔드(두 모드가 100% 공유) ───────────────┐
- .sal 소스 →│ 렉서 → 파서 → AST → 이름 해석 → 타입·컨셉·단위·PHI 검사 → HIR → MIR │
-            │                                        → 대여 검사 → 안전 등급 규칙 │
-            └──────────────────────────────┬─────────────────────────────────────┘
-                                           │ 검증을 마친 MIR
-                 ┌─────────────────────────┴──────────────────────────┐
-                 ▼                                                    ▼
-  [개발] MIR 인터프리터: salus run / debug          [배포] 네이티브 컴파일: salus build --release
-   · 디버거(DAP), REPL, 핫 리로드                    · MIR 최적화 → LLVM IR → 기계어
-   · 트레이서, 프로토콜 디코더                       · 디버그 정보·트레이스 훅을 생성하지 않음
-   · unsafe UB 검출, PHI 오염 추적(정밀 모드)        · 공격 완화(하드닝), 서명
-   · 기록/재생, 결정적 스케줄러                      · 운영 기록: 감사·보안 이벤트·진단 지표
-                 ▲                                                    │
-                 └────── constexpr 평가도 같은 인터프리터 엔진이 맡음 ──┘
-```
+![Dual-Execution Pipeline & Differential Equivalence](images/diagrams/dual-execution-pipeline.svg)
+
+| Stage / Mode | Components | Verification & Runtime Role |
+|---|---|---|
+| Shared Front-End | Lexer → Parser → Sema (ownership, NLL borrows, units, LPS/RAS, PHI) → HIR → Checked MIR | Guarantees both engines start from identical statically verified semantics [CL-62] |
+| Interpreter Mode | `salus run`, `salus run --engine mir`, `salus repl`, `salus debug`, `salus replay` | DAP breakpoints, hot body reload, `--explore-schedules`, `constexpr fn`, mixed-mode native FFI |
+| Native Compiled Mode | `salus build --release` (MIR opts → LLVM IR → ELF/Mach-O + `libsalus_rt.a`) | Zero DWARF/trace hooks [CL-01], PIE/ASLR/CFI hardening, priority CPU worker pool, signed release |
+| Differential Oracle Loop | `salus test --engines=both`, `--record` / `replay`, M1 UCUM & CT HU oracles | Confirms byte-identical stdout, audit logs, exit codes, and panic sites across AST, MIR, and Native |
 
 ## 4.2 Why Split at MIR
 
