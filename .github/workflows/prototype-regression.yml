@@ -30,8 +30,10 @@ on:
       - "tools/salus_evidence.py"
       - "tools/salus_sbom_provenance.py"
       - "tools/audit_action_pins.py"
+      - "tools/check_boundary.py"
       - "tools/validate_ref.py"
       - "tools/kcenon_deps.py"
+      - ".gitattributes"
       - ".github/workflows/**"
 
 concurrency:
@@ -65,6 +67,9 @@ jobs:
 
       - name: Audit GitHub Actions 40-hex SHA pins
         run: python3 -IB tools/audit_action_pins.py --check-sha
+
+      - name: Enforce zero-Python compiler boundary and test_cli.py line-count ratchet
+        run: python3 -IB tools/check_boundary.py
 
       - name: Run declarative .sal UI and 3-engine run fixtures
         run: |
@@ -124,6 +129,7 @@ jobs:
             tests/prototype/test_opus55_stdlib_pure.py \
             tests/prototype/test_opus55_runtime_systems.py \
             tests/prototype/test_array_assign_and_float_range.py \
+            tests/prototype/test_boundary_guardrails.py \
             tests/prototype/test_declarative_sal_runner.py \
             tests/prototype/test_integer_unit_convert.py \
             tests/prototype/test_kcenon_live_link.py; do

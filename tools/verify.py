@@ -135,6 +135,15 @@ REGRESSION_SUITES = {
     "differential-parity": ("tests/fuzz/differential/test_differential_parity.py",
         PROCESSOR, "runtime/", "stdlib/", "tests/fuzz/differential/"),
     "array-assign-and-float-range": ("tests/prototype/test_array_assign_and_float_range.py", PROCESSOR),
+    "boundary-guardrails": (
+        "tests/prototype/test_boundary_guardrails.py",
+        "tools/check_boundary.py",
+        ".gitattributes",
+        "compiler/",
+        "runtime/",
+        "stdlib/",
+        "tests/prototype/test_cli.py",
+    ),
     "build-stamp-schema": ("tests/prototype/test_build_stamp_schema.py", "tools/kcenon_deps.py", "runtime/"),
     "combinators-and-assoc-types": ("tests/prototype/test_combinators_and_assoc_types.py", PROCESSOR),
     "declarative-sal-runner": (
@@ -162,9 +171,9 @@ REGRESSION_SUITES = {
     "three-engine-fuzz": ("tests/prototype/test_three_engine_fuzz.py", PROCESSOR),
     "validate-ref": ("tests/prototype/test_validate_ref.py", "tools/validate_ref.py"),
 }
-# 독립 회귀 가운데 이 두 도구 시험을 제외한 단계는 네이티브 프로그램을 링크한다.
+# 독립 회귀 가운데 이 세 도구 시험을 제외한 단계는 네이티브 프로그램을 링크한다.
 STAGE_TOOLS.update({sid: ("clang++",) for sid in REGRESSION_SUITES
-                    if sid not in ("build-stamp-schema", "validate-ref")})
+                    if sid not in ("boundary-guardrails", "build-stamp-schema", "validate-ref")})
 KNOWN_TOOLS = tuple(sorted({tool for tools in STAGE_TOOLS.values() for tool in tools}))
 STAGE_INPUTS = {
     "lint": (PROCESSOR, "tools/lint.py"),
@@ -1074,7 +1083,7 @@ def full_stages(binary):
     yield "stdlib-crypto-and-doc", "unittest", py + ["tests/prototype/test_stdlib_crypto_and_doc.py", str(binary)], None
     yield "stdlib-path-cli", "unittest", py + ["tests/prototype/test_stdlib_path_cli.py", str(binary)], None
     for sid, inputs in REGRESSION_SUITES.items():
-        yield sid, "unittest", py + [inputs[0]], binary if PROCESSOR in inputs else None
+        yield sid, "unittest", py + [inputs[0]], binary if "clang++" in STAGE_TOOLS.get(sid, ()) else None
     # 위해 통제 문장의 구절별 수용 시나리오(tests/acceptance/*.feature)를 이 단계의 빌드로 세 실행기에서 실행한다.
     yield "acceptance", "unittest", py + ["tests/acceptance/test_acceptance.py", str(binary)], None
     for sid, path in (("claims-harness", "tests/claims/test_claims_harness.py"),
