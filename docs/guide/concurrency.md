@@ -4,6 +4,8 @@
 
 Concurrency in Salus is built around **scoped tasks**. A task cannot outlive the scope that created it, and a scope does not finish until all work started inside it has completed. The prototype makes this execution **deterministic**: given the same source, input, and schedule, it always runs in the exact same order, making order-dependent bugs findable and reproducibly debuggable.
 
+![Structured Concurrency, Virtual Clock & CPU Worker Pool](../images/diagrams/structured-concurrency.svg)
+
 | Goal | Construct |
 |---|---|
 | Run waiting work (channels, timers) concurrently | `s.spawn(async_fn_call)` |

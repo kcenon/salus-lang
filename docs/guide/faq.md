@@ -4,6 +4,16 @@
 
 Answers to common questions from people encountering Salus for the first time. Supporting details live in [Current Status](status.md) and the [Roadmap](../08-roadmap.md). Unfamiliar terms are defined in the [Glossary](glossary.md).
 
+## Quick Answer Summary
+
+| Question | Short Answer |
+|---|---|
+| **Production / Patient Data Ready?** | **No.** Prototype at P1a exit (awaiting Gate G1); synthetic data & experimentation only (`med.*` libs not yet certified). |
+| **Why `7 / 2 == 3.5`?** | Untyped numeric literals default to `f64`; annotate `i32` when integer division is intended. |
+| **Why no auto `mg <-> g` conversion?** | Explicit `as f64[mg]` prevents hidden scale mistakes; `cc` is rejected (`E_UNIT`). |
+| **Does `Phi<T>` provide security?** | Stops **accidental** explicit output/logging (`E_PHI`); not a guard against memory dumps or malicious exfiltration. |
+| **Which engine should I run?** | `salus run` (AST) for speed, `--engine mir` for debugging/replay, `test --engines=both` before commits. |
+
 ## About the Project
 
 ### What is Salus?

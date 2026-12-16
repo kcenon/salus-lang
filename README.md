@@ -85,6 +85,14 @@ $ salus build --release
 
 In the release design, native binaries are signed and language debugging/tracing facilities are removed. Sealed diagnostics and input capture enabled by products are governed by the exception conditions in the register [CL-01].
 
+![Salus Language & Toolchain Architecture](docs/images/diagrams/salus-architecture.svg)
+
+| Toolchain Layer | Primary Command / Component | Purpose |
+|---|---|---|
+| Static Verification | `salus check`, `salus fmt`, `salus lsp`, `salus trace` | Ownership, NLL borrows, UCUM units, `Point3<Lps/Ras>`, `Phi<T>`, `[CL-*]` & requirement links |
+| Execution Triad | `salus run` (AST), `--engine mir` (MIR VM), `salus build` (LLVM) | Identical runtime contracts and overflow/bounds behavior across fast edit, debug/replay, and AOT |
+| Runtime Boundary | `stdlib/salus/` (23 modules), `libsalus_rt.a` (`*_shim.c` / `kcenon`) | Zero-exception flat C ABI for TLS/HTTPS, SQLite WAL, DICOM Part 10, HL7 v2/MLLP, and audit logs |
+
 ## 3. Five Language-Level Medical Safety Guards
 
 1. **Unit types**: `5.0[mg]`, `f64[mL/h]`. Adding, comparing, or assigning quantities of incompatible dimensions is a compile-time error (UCUM-based) [CL-03]. Unit metadata is erased after compilation for zero runtime cost [CL-17].

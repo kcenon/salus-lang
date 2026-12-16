@@ -2,7 +2,7 @@
 
 > **언어**: [English](06-pacs-3d.md) | **한국어**
 
-> **일정**([08](08-roadmap.md) 8.3, 8.12, 8.13)
+> **일정**([08](08-roadmap.ko.md) 8.3, 8.12, 8.13)
 > - **v1(P3b)**: 6.1의 데이터 모델, 6.2의 C-ECHO·C-STORE SCP(영상 게이트웨이), 6.6의 좌표계 가운데 Voxel·Lps·Ras, 6.10의 DIMSE 트레이스
 > - **v1 다음 단계(P4)**: 6.2의 SCU(이전 검사 가져오기)와 미니 PACS(색인, C-FIND·C-MOVE·C-GET SCP), 6.3 DICOMweb, 6.4 비식별화, 6.5의 코덱 통합
 > - **v1 밖(단계 미정)**: MWL, MPPS, Storage Commitment
@@ -10,7 +10,7 @@
 
 ## 6.1 DICOM 데이터 모델
 
-시제품에서 재현할 수 있는 영상 관련 연산은 LPS·RAS 좌표 변환과 거리 계산, 정수 배열을 나눠 처리하는 타일 잡이다. JPEG-LS 프레임 복호화 실험은 C++ 비교 도구에서 잡 크기와 워커 배정을 바꿔 측정했다. Salus로 쓴 루프백 실습은 합성 데이터로 C-ECHO와 비압축 CT C-STORE를 주고받고 PS3.10 파일을 보관하며, Study Root의 C-FIND·C-MOVE·C-GET으로 조회하고 가져온다([DICOM 실습](../examples/dicom/README.md)). 컴파일 타임 사전을 쓰는 DICOM 파일 파서, 제품 PACS 서비스와 화면 렌더러는 아래 제품 단계에 속한다. [좌표 실습](usage.ko.md#ras와-lps를-맞춰-거리-계산하기) · [코덱 실험의 조건](prereg/thread-pool-jobs.ko.md#jpeg-ls-프레임-복호화-비교)
+시제품에서 재현할 수 있는 영상 관련 연산은 LPS·RAS 좌표 변환과 거리 계산, 정수 배열을 나눠 처리하는 타일 잡이다. JPEG-LS 프레임 복호화 실험은 C++ 비교 도구에서 잡 크기와 워커 배정을 바꿔 측정했다. Salus로 쓴 루프백 실습은 합성 데이터로 C-ECHO와 비압축 CT C-STORE를 주고받고 PS3.10 파일을 보관하며, Study Root의 C-FIND·C-MOVE·C-GET으로 조회하고 가져온다([DICOM 실습](../examples/dicom/README.ko.md)). 컴파일 타임 사전을 쓰는 DICOM 파일 파서, 제품 PACS 서비스와 화면 렌더러는 아래 제품 단계에 속한다. [좌표 실습](usage.ko.md#ras와-lps를-맞춰-거리-계산하기) · [코덱 실험의 조건](prereg/thread-pool-jobs.ko.md#jpeg-ls-프레임-복호화-비교)
 
 ```salus
 import med.dicom.{Dataset, Tag, tag};
@@ -59,7 +59,7 @@ struct CtSlice {
 - **이름 있는 필드**: Pixel Spacing은 이름 없는 배열이 아니라 `{ row, col }` 구조체로 받는다. 픽셀이 정사각형이 아닐 때 두 축을 바꿔 쓰는 실수를 막기 위해서다.
 - **출력 단위**: classic CT에서 Image Type 첫째 값이 `ORIGINAL`이고 셋째 값이 `LOCALIZER` 이외이며 Multi-energy CT Acquisition이 없거나 `NO`이면 출력은 HU다. 출력이 HU 외의 값이거나 다중 에너지 획득이 `YES`이면 Rescale Type(0028,1054)이 필요하다. `RescaledValue`의 단위는 각 IOD 조건과 선언을 함께 확인한다. P3b의 classic CT 선형 경로에서 Bits Stored 밖의 비트를 버리고 Pixel Representation으로 부호를 해석한다. 저장값에 Rescale Slope를 곱하고 Rescale Intercept를 더하며, HU 조건과 선언이 모순되는 결과는 HU로 내보내지 않는다. [CL-77] [DICOM PS3.3 C.8.2.1 표 C.8-3](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_C.8.2.html)
 - **저장값 타입**: CT Image 모듈은 Pixel Representation을 제한하지 않는다. 따라서 부호 없는 16비트 저장값을 `i16`으로 가정하면 넘친다.
-- **HU와 종류 꼬리표**: HU는 UCUM `[hnsf'U]`의 별칭이다. UCUM에서 `[hnsf'U]`는 값이 1인 무차원 단위여서, 차원만으로는 %나 다른 무차원 값과 구분되지 않는다. 그래서 HU, SUV, Z_EFF 같은 임상 무차원 양을 종류 꼬리표로 구분해 서로 섞이지 않게 하는 것이 목표다 [CL-14]. 종류 꼬리표는 연구 과제이고, 들어오기 전까지는 뉴타입(`Hu` 등)으로 감싼다([03](03-safety.md) 3.5).
+- **HU와 종류 태그(kind tag)**: HU는 UCUM `[hnsf'U]`의 별칭이다. UCUM에서 `[hnsf'U]`는 값이 1인 무차원 단위여서, 차원만으로는 %나 다른 무차원 값과 구분되지 않는다. 그래서 HU, SUV, Z_EFF 같은 임상 무차원 양을 종류 태그(kind tag)로 구분해 서로 섞이지 않게 하는 것이 목표다 [CL-14]. 종류 태그(kind tag)는 연구 과제이고, 들어오기 전까지는 뉴타입(`Hu` 등)으로 감싼다([03](03-safety.ko.md) 3.5).
 
 ## 6.2 PACS 네트워크 서비스(DIMSE)
 
@@ -104,7 +104,7 @@ export async fn main() -> Result<void> {
 
 - **보관할 때는 원본 보존이 우선이다.** 실제 장비가 보내는 영상에는 표준 위반이 흔하다. 보관 단계에서 거부하면 영상을 잃을 수 있다. 그래서 파싱할 수 없는 경우만 거부하고, 나머지는 받아서 표시해 둔다. 엄격한 검증은 뷰어와 측정처럼 영상을 사용하는 시점에 한다.
 - **AE 허용 목록은 인증이 아니다.** AE 제목은 호출자가 A-ASSOCIATE-RQ에 스스로 적는 값이라 위조할 수 있다. 인증은 mTLS가 맡고, 인증서 주체와 AE 제목을 묶어 확인한다. [CL-49]
-- **보관과 색인 사이에서 멈출 때**: 원본을 먼저 쓰고 색인을 나중에 넣는다. 둘 사이에서 프로세스가 멈추면 색인에 없는 원본이 남아 C-FIND로 찾을 수 없다. 그래서 시작할 때 색인에 없는 원본을 찾아 색인한다 [CL-74]. 영상 게이트웨이의 작업 저널([05](05-network-hl7.md) 5.8)과 같은 문제이며, 세부 규칙은 P4에서 정한다.
+- **보관과 색인 사이에서 멈출 때**: 원본을 먼저 쓰고 색인을 나중에 넣는다. 둘 사이에서 프로세스가 멈추면 색인에 없는 원본이 남아 C-FIND로 찾을 수 없다. 그래서 시작할 때 색인에 없는 원본을 찾아 색인한다 [CL-74]. 영상 게이트웨이의 작업 저널([05](05-network-hl7.ko.md) 5.8)과 같은 문제이며, 세부 규칙은 P4에서 정한다.
 
 ### SCU: 이전 검사 가져오기
 
@@ -208,7 +208,7 @@ let (vol, report) = Volume::from_series(&instances, VolumeOptions {
   - 갠트리 틸트(전단)
   - 다중 프레임(Enhanced CT/MR의 Functional Groups)
   - 4D(시간축) 시리즈 분리
-- **Modality LUT**: 선형 경로는 저장값 × Rescale Slope + Rescale Intercept를 계산한다. Modality LUT Sequence를 쓰는 경우에는 표를 적용한다. CT의 단위 판정은 6.1 조건을 적용한다. [DICOM PS3.3 C.11.1](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_C.11.html) · [G3b CT HU 대조 제안](prereg/g3b-ct-hu.md)
+- **Modality LUT**: 선형 경로는 저장값 × Rescale Slope + Rescale Intercept를 계산한다. Modality LUT Sequence를 쓰는 경우에는 표를 적용한다. CT의 단위 판정은 6.1 조건을 적용한다. [DICOM PS3.3 C.11.1](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_C.11.html) · [G3b CT HU 대조 제안](prereg/g3b-ct-hu.ko.md)
 - **보간 금지**: 누락된 슬라이스를 **조용히 보간하지 않는다.** 보간은 호출자가 명시적으로 요청할 때만 한다. [CL-58]
 
 ## 6.8 뷰와 렌더링 기능
@@ -239,7 +239,7 @@ let bad = measure::roi_mean(&px);                              // ❌ 오류: Di
 ```
 
 - 볼륨 구성 경고가 있으면 측정값에 표지를 붙이고 화면에도 띄운다. 로그에만 남은 경고는 판독자가 보지 못한다.
-- 모든 패널에 환자 식별 정보와 방향 표지(R/L, A/P, S/I)를 표시하는 것이 목표다. 오환자나 좌우 혼동을 화면에서 알아챌 수 있게 하기 위해서다. 지금의 API로는 표시 호출을 빠뜨려도 컴파일된다. 그래서 끌 수 없게 만드는 방법(환자 맥락 타입 상태 등)은 GUI 기반에 착수할 때 정한다([08](08-roadmap.md) 8.14).
+- 모든 패널에 환자 식별 정보와 방향 표지(R/L, A/P, S/I)를 표시하는 것이 목표다. 오환자나 좌우 혼동을 화면에서 알아챌 수 있게 하기 위해서다. 지금의 API로는 표시 호출을 빠뜨려도 컴파일된다. 그래서 끌 수 없게 만드는 방법(환자 맥락 타입 상태 등)은 GUI 기반에 착수할 때 정한다([08](08-roadmap.ko.md) 8.14).
 
 전체 예제는 [examples/viewer_4panel.sal](../examples/viewer_4panel.sal)에 있다. MPR 3면과 3D 뷰, 크로스헤어 연동을 보여 준다.
 
@@ -250,8 +250,8 @@ let bad = measure::roi_mean(&px);                              // ❌ 오류: Di
 - **셰이더**:
   - 1단계: WGSL을 소스에 임베드한다.
   - 2단계: `#[shader]`를 붙인 Salus 부분집합(재귀·동적 할당 없음)을 WGSL로 변환한다. 플랫폼별 셰이더(SPIR-V/MSL/HLSL)로의 변환은 WebGPU 구현이 맡는다.
-- **기존 자산**: VTK와 ITK는 C ABI 심으로 감싼다. `import cpp`는 장기 로드맵의 과제다([08](08-roadmap.md) 8.13). [03](03-safety.md)의 unsafe 격리 규칙이 적용된다.
-- **임베드**: 뷰를 Qt 위젯, 네이티브 창, 웹 캔버스에 넣는 것이 목표다. 셋은 이벤트 루프의 주인이 서로 다르다. 그래서 무엇을 지원할지는 GUI 기반의 기술 선택 비교표로 정한다([08](08-roadmap.md) 8.14).
+- **기존 자산**: VTK와 ITK는 C ABI 심으로 감싼다. `import cpp`는 장기 로드맵의 과제다([08](08-roadmap.ko.md) 8.13). [03](03-safety.ko.md)의 unsafe 격리 규칙이 적용된다.
+- **임베드**: 뷰를 Qt 위젯, 네이티브 창, 웹 캔버스에 넣는 것이 목표다. 셋은 이벤트 루프의 주인이 서로 다르다. 그래서 무엇을 지원할지는 GUI 기반의 기술 선택 비교표로 정한다([08](08-roadmap.ko.md) 8.14).
 
 ## 6.10 인터프리터에서 보이는 것
 
@@ -259,3 +259,13 @@ let bad = measure::roi_mean(&px);                              // ❌ 오류: Di
 - **GPU 트레이스**: `--trace=gpu`로 프레임 시간, 패스별 시간, 텍스처 업로드량, GPU 메모리 사용량을 본다.
 - **프레임 캡처**: RenderDoc과 연동한다. "프레임 시간이 33 ms를 넘으면 캡처"처럼 이벤트 중단점을 걸 수 있다. 캡처에는 환자 영상과 화면의 글자가 그대로 들어갈 수 있다. 메시지 기록에 쓰는 가명 값 치환만으로는 이 픽셀을 보호할 수 없다. 그래서 원시 바이트 덤프와 같은 규칙을 쓴다. 기본은 꺼짐이고, 명시적으로 승인해야 켜지며, 저장할 때 암호화하고 보존 기간을 둔다. 캡처한 사실은 감사에 남긴다. GPU 디버깅은 합성 데이터나 비식별 데이터로 하는 것을 기본으로 한다. [CL-66]
 - **DIMSE 트레이스**: A-ASSOCIATE 협상 결과(수락된 프레젠테이션 컨텍스트와 전송 구문), DIMSE 명령과 상태 코드를 보여 준다.
+
+## 요약: 환자 좌표계 및 볼륨 일관성 불변식
+
+![타입 안전 환자 좌표계: Point3<Lps> vs Point3<Ras>](images/diagrams/pacs-lps-ras.svg)
+
+| 도메인 기본 요소 | 타입 · 연산 | 안전성 불변식 |
+|---|---|---|
+| 환자 좌표계 | `Point3<Lps>` vs. `Point3<Ras>` | 좌표계 혼용 시 컴파일 오류(`E_SPACE`); 명시적 `Affine::<Ras, Lps>::flip_xy()` 변환 필요 [CL-11] |
+| CT 저장값 · HU | 선형 Modality LUT (`Rescale Slope/Intercept`) | 단위 보존; 결정적 CPU 계측(`measure::*`)과 GPU 표시 픽셀(`Displayed`) 분리 [CL-33][CL-68] |
+| 볼륨 구성 | `Volume::from_series` (`IPP` 법선 사영 정렬) | 균일 간격·IOP/UID 일관성·갠트리 틸트 검증; 누락 슬라이스 묵시적 보간 금지 [CL-58] |

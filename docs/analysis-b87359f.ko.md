@@ -2,11 +2,11 @@
 
 > **언어**: [English](analysis-b87359f.md) | **한국어**
 
-기준 리비전은 `b87359f5925db65cf95594d8beb66e9d5adc439a`이며 그 시점의 기록이다. 그 뒤의 구현 범위는 [현재 상태](guide/status.md)에 있다. `git archive`로 추출한 커밋을 macOS arm64에서 빌드하고 실행했다. 컴파일러는 Apple Clang 21.0.0, 시험 도구는 Python 3.9.6과 Node.js 26.13.1을 사용했다. 작업 트리의 미커밋 소스와 에디터 설정은 분석 범위에서 제외했다.
+기준 리비전은 `b87359f5925db65cf95594d8beb66e9d5adc439a`이며 그 시점의 기록이다. 그 뒤의 구현 범위는 [현재 상태](guide/status.ko.md)에 있다. `git archive`로 추출한 커밋을 macOS arm64에서 빌드하고 실행했다. 컴파일러는 Apple Clang 21.0.0, 시험 도구는 Python 3.9.6과 Node.js 26.13.1을 사용했다. 작업 트리의 미커밋 소스와 에디터 설정은 분석 범위에서 제외했다.
 
 ## 현재 구현
 
-Salus는 의료 시스템에서 생길 수 있는 단위·좌표계·보호 값의 혼용과 자원 수명 오류를 언어에서 줄이려는 C++20 기반 시제품이다. 한 저장소에 언어 설계, 처리계, VS Code 확장, 위해 통제 대장과 검증 도구가 들어 있다. 현재 가장 구체적인 실행 근거는 언어 기능의 정적 진단, 엔진별 실행 결과, 그리고 소스 위치나 효과 순서까지 대조하는 회귀 시험에서 나온다. [프로젝트 개요](../README.md) · [위해 통제 대장](../spec/p0-hazards.md)
+Salus는 의료 시스템에서 생길 수 있는 단위·좌표계·보호 값의 혼용과 자원 수명 오류를 언어에서 줄이려는 C++20 기반 시제품이다. 한 저장소에 언어 설계, 컴파일러, VS Code 확장, 위해 통제 대장과 검증 도구가 들어 있다. 현재 가장 구체적인 실행 근거는 언어 기능의 정적 진단, 엔진별 실행 결과, 그리고 소스 위치나 효과 순서까지 대조하는 회귀 시험에서 나온다. [프로젝트 개요](../README.ko.md) · [위해 통제 대장](../spec/p0-hazards.ko.md)
 
 | 경로 | 구현과 역할 |
 |---|---|
@@ -14,9 +14,9 @@ Salus는 의료 시스템에서 생길 수 있는 단위·좌표계·보호 값�
 | AST 실행 | `run --engine ast`는 검사한 구문 트리를 실행한다. 정적 검사의 주 진입점과 AST 실행기는 `engine.cpp`에 있고, 소유 값의 이동 검사는 `ownership.cpp`의 별도 검사기가 맡는다. [정적 검사와 AST 실행](../compiler/prototype/engine.cpp) · [이동 검사](../compiler/prototype/ownership.cpp#L62) |
 | MIR와 네이티브 | MIR 실행기는 타입을 부여한 중간 표현을 실행한다. 네이티브 빌드는 같은 MIR에서 LLVM IR을 만들어 Clang으로 런타임과 연결한다. `test --engines=both`는 AST·MIR·네이티브 세 경로를 대조한다. [MIR 변환](../compiler/prototype/mir_lower.cpp) · [MIR 실행](../compiler/prototype/mir_vm.cpp) · [LLVM 생성](../compiler/prototype/mir_llvm.cpp) · [네이티브 빌드](../compiler/prototype/native_build.cpp) · [테스트 명령](../compiler/prototype/cli_test.cpp) |
 | 동시성과 기록 | 협력 스케줄러는 제한된 스케줄 탐색과 선택 경로 재현을 지원한다. CPU 워커 풀은 효과가 제한된 별도 잡을 처리한다. 실행 기록은 관찰한 입력·사건과 실행 결과를 대조하는 데 쓰인다. 로컬 모듈의 v2 기록은 소스 파일 묶음도 확인한다. [스케줄러](../compiler/prototype/scheduler.cpp) · [CPU 워커 풀](../compiler/prototype/cpu_job_pool.cpp) · [기록 구조](../compiler/prototype/recording.hpp) · [기록 저장](../compiler/prototype/recording_file.cpp) |
-| 편집기와 추적성 | VS Code 확장은 처리계의 진단과 MIR 디버거를 연결한다. 이번에 시험한 확장 소스는 `0.39.0`이고 설치 안내는 `0.33.0` 패키지를 가리킨다. `salus verify`는 진입 소스를 검사하고 지정한 요구사항의 구현·테스트 연결을 대조한 뒤 선택된 테스트를 세 경로에서 실행한다. `trace --impact`는 Git 변경과 호출 관계로 다시 볼 함수·테스트를 찾는다. [확장 버전](../editors/vscode/package.json#L5) · [설치 안내](../editors/vscode/README.md#L12) · [프로젝트 검증](../compiler/prototype/main.cpp#L602) · [변경 영향 분석](../compiler/prototype/cli_impact.cpp) |
+| 편집기와 추적성 | VS Code 확장은 컴파일러의 진단과 MIR 디버거를 연결한다. 이번에 시험한 확장 소스는 `0.39.0`이고 설치 안내는 `0.33.0` 패키지를 가리킨다. `salus verify`는 진입 소스를 검사하고 지정한 요구사항의 구현·테스트 연결을 대조한 뒤 선택된 테스트를 세 경로에서 실행한다. `trace --impact`는 Git 변경과 호출 관계로 다시 볼 함수·테스트를 찾는다. [확장 버전](../editors/vscode/package.json#L5) · [설치 안내](../editors/vscode/README.ko.md#L12) · [프로젝트 검증](../compiler/prototype/main.cpp#L602) · [변경 영향 분석](../compiler/prototype/cli_impact.cpp) |
 
-MIR와 네이티브가 같은 표현을 쓰므로 MIR 변환이 의미를 바꾸면 두 경로가 같은 오답을 낼 수 있다. AST도 공통 프런트엔드의 결함을 공유한다. 저장소는 이 문제를 단위 환산의 독립 유리수 오라클과 G2의 사전 등록 기대값으로 일부 보완한다. G2는 표준 출력뿐 아니라 패닉 위치, 해제와 감사 순서, 스케줄과 같은 관측을 비교한다. 적용 범위는 등록한 입력, 도달 경로와 지원 플랫폼에 귀속된다. [M1 오라클](../review/m1-units/oracle.py) · [G2 관측 계획](prereg/g2-coverage.md) · [공통 모드 결함](08-roadmap.ko.md#공통-모드-결함)
+MIR와 네이티브가 같은 표현을 쓰므로 MIR 변환이 의미를 바꾸면 두 경로가 같은 오답을 낼 수 있다. AST도 공통 프런트엔드의 결함을 공유한다. 저장소는 이 문제를 단위 환산의 독립 유리수 오라클과 G2의 사전 등록 기대값으로 일부 보완한다. G2는 표준 출력뿐 아니라 패닉 위치, 해제와 감사 순서, 스케줄과 같은 관측을 비교한다. 적용 범위는 등록한 입력, 도달 경로와 지원 플랫폼에 귀속된다. [M1 오라클](../review/m1-units/oracle.py) · [G2 관측 계획](prereg/g2-coverage.ko.md) · [공통 모드 결함](08-roadmap.ko.md#공통-모드-결함)
 
 ## 최신 커밋의 네이티브 REPL
 
@@ -26,21 +26,21 @@ MIR와 네이티브가 같은 표현을 쓰므로 MIR 변환이 의미를 바꾸
 
 ## 보장과 검증 결과를 해석할 때의 경계
 
-1. **출시 프로필과 호스트 네이티브 빌드.** `salus build -o`는 실행 가능한 호스트 바이너리를 생성한다. 이 바이너리에는 실행 기록 기능이 있고 선택한 경우 MIR 추적 훅도 생성된다. 같은 예제를 `build -o … --release`로 실행하자 종료 코드 2와 `unknown, incomplete or repeated option '--release'`가 반환됐다. CL-01의 출시 프로필은 별도 목표이며, 대장은 계측 부재 검사와 출시 증거 패키지를 요구한다. [빌드 경로](../compiler/prototype/main.cpp#L516) · [현재와 설계 명령](../README.ko.md#2-맛보기) · [CL-01](../spec/claims.md#L19)
-2. **종료 코드와 위해 통제.** `python3 -IB tools/verify.py --hazard HZ-P0-15 --json`은 종료 코드 0, `status: "design_only"`, 빈 `cases`를 반환했다. 이 명령은 PHI 열람과 감사에 대한 설계 연결을 확인한다. 자동화에서 각 위해 통제의 시험 통과 여부를 판정할 때는 종료 코드와 JSON `status` 및 사례 목록을 함께 읽어야 한다. [종료 코드 매핑](../tools/verify.py#L464) · [위해 통제 대장](../spec/p0-hazards.md#L21)
-3. **합성 의료 리허설과 제품 기능.** M2의 범위는 합성 HL7 ADT A01 입력의 ACK·FHIR Patient·감사 결과 비교다. `review/`의 Rust 처리기, Salus 입력 처리기와 시험용 전송·서버가 이 리허설을 이루며, 실제 의료 라이브러리·영상 게이트웨이·PACS 동작은 각각의 구현 및 통합 관문에 귀속된다. 주장 대장의 `시험함`은 구현자와 독립된 시험 작성자를 요구한다. 기존 기술 검증 승인도 기록의 `3ed62fa`에 귀속되므로 이번 검증 결과를 별도로 읽어야 한다. [M2 검증 범위](prereg/m2-a01-equivalence.md) · [제품 관문](08-roadmap.ko.md#833-관문) · [주장 대장 등급](../spec/claims.md#L9) · [기존 승인 범위](prereg/prototype-diagnostics-pilot.ko.md#2026-11-18-시제품-기술-검증-승인)
+1. **출시 프로필과 호스트 네이티브 빌드.** `salus build -o`는 실행 가능한 호스트 바이너리를 생성한다. 이 바이너리에는 실행 기록 기능이 있고 선택한 경우 MIR 추적 훅도 생성된다. 같은 예제를 `build -o … --release`로 실행하자 종료 코드 2와 `unknown, incomplete or repeated option '--release'`가 반환됐다. CL-01의 출시 프로필은 별도 목표이며, 대장은 계측 부재 검사와 출시 증거 패키지를 요구한다. [빌드 경로](../compiler/prototype/main.cpp#L516) · [현재와 설계 명령](../README.ko.md#2-맛보기) · [CL-01](../spec/claims.ko.md#L19)
+2. **종료 코드와 위해 통제.** `python3 -IB tools/verify.py --hazard HZ-P0-15 --json`은 종료 코드 0, `status: "design_only"`, 빈 `cases`를 반환했다. 이 명령은 PHI 열람과 감사에 대한 설계 연결을 확인한다. 자동화에서 각 위해 통제의 시험 통과 여부를 판정할 때는 종료 코드와 JSON `status` 및 사례 목록을 함께 읽어야 한다. [종료 코드 매핑](../tools/verify.py#L464) · [위해 통제 대장](../spec/p0-hazards.ko.md#L21)
+3. **합성 의료 리허설과 제품 기능.** M2의 범위는 합성 HL7 ADT A01 입력의 ACK·FHIR Patient·감사 결과 비교다. `review/`의 Rust 처리기, Salus 입력 처리기와 시험용 전송·서버가 이 리허설을 이루며, 실제 의료 라이브러리·영상 게이트웨이·PACS 동작은 각각의 구현 및 통합 검증 게이트에 귀속된다. 보장 명세표(Claim Ledger)의 `시험함`은 구현자와 독립된 시험 작성자를 요구한다. 기존 기술 검증 승인도 기록의 `3ed62fa`에 귀속되므로 이번 검증 결과를 별도로 읽어야 한다. [M2 검증 범위](prereg/m2-a01-equivalence.ko.md) · [제품 관문](08-roadmap.ko.md#833-관문) · [보장 명세표(Claim Ledger) 등급](../spec/claims.ko.md#L9) · [기존 승인 범위](prereg/prototype-diagnostics-pilot.ko.md#2026-11-18-시제품-기술-검증-승인)
 
 ## 로컬 재현 결과
 
 | 명령 또는 확인 항목 | 결과 |
 |---|---|
-| `make -C compiler/prototype -j 8 test` | CLI·프런트엔드·진단 목록·명령 계약·예제의 여섯 시험 묶음에서 457개 중 446개 통과. 비교할 이전 처리계 바이너리를 지정해야 하는 11개는 건너뛰었다. |
+| `make -C compiler/prototype -j 8 test` | CLI·프런트엔드·진단 목록·명령 계약·예제의 여섯 시험 묶음에서 457개 중 446개 통과. 비교할 이전 컴파일러 바이너리를 지정해야 하는 11개는 건너뛰었다. |
 | `python3 -B tools/doccheck/check.py --syntax --json` | 오류 0건. 주장 33개와 인용 116건을 확인했고 문서 Salus 블록 47개와 예제 파일 37개가 설계 문법 검사에 통과했다. |
 | `python3 -m unittest discover -s tests/doc -v` | 34개 시험 통과. |
 | `python3 -IB tools/verify.py --json` | 빌드와 기본 사례 42개 통과. 아카이브에 Git 메타데이터가 없어 보고된 `git_head`는 `null`이다. |
 | `compiler/prototype/build/salus verify examples/traceability.salproj` | 요구사항 ID 2개, 정적 연결 문제 0건, 테스트 2개 통과. |
 | `python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py'` | 24개 시험 통과. AST·MIR·네이티브에서 각각 등록 사례 397개를 대조하는 시험을 포함한다. |
-| `python3 -IB -m unittest discover -s tests/g2 -p 'test_*.py'` | 144개 중 143개 통과. 이전 네이티브 기록 처리계 바이너리가 필요한 시험 1개는 건너뛰었다. |
+| `python3 -IB -m unittest discover -s tests/g2 -p 'test_*.py'` | 144개 중 143개 통과. 이전 네이티브 기록 컴파일러 바이너리가 필요한 시험 1개는 건너뛰었다. |
 | `SALUS_CLANGXX=/usr/bin/clang++ SALUS_TEST_NATIVE_REPL_SANITIZE=1 python3 -IB tests/prototype/test_cli.py compiler/prototype/build-repl-sanitize/salus -k repl_native` | 네이티브 REPL 시험 39개 통과. 호스트를 ASan·UBSan으로 빌드하고, REPL이 로드하는 라이브러리에도 새니타이저를 적용했다. [CI 빌드 플래그](../.github/workflows/prototype-units.yml) |
 | `npm --prefix editors/vscode ci --offline`, `npm --prefix editors/vscode test` | Node.js 확장 시험 261개 중 244개 통과, 17개 건너뜀. 이전 버전의 Git 이력과 바이너리, 파일 시스템과 Node.js의 런타임 조건에 따른 건너뜀을 포함한다. |
 | `python3 -IB tests/m2/test_equivalence.py` | 비교기 시험 17개 통과. |

@@ -4,6 +4,8 @@
 
 There are three tools for finding bugs: the **debugger** for stepping through a live run, **schedule exploration** ([Concurrency](concurrency.md#exploring-all-possible-schedules)) for finding order-dependent bugs, and **execution recording** for replaying a run that already happened. Both the debugger and replay run on the MIR interpreter.
 
+![Dual-Execution Pipeline & Differential Equivalence](../images/diagrams/dual-execution-pipeline.svg)
+
 ## Debugger
 
 ```sh
