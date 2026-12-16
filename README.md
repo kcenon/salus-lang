@@ -1,3 +1,5 @@
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/brand/salus-logo-dark.svg"><source media="(prefers-color-scheme: light)" srcset="docs/images/brand/salus-logo-light.svg"><img alt="Salus — Safety-First Systems Language" src="docs/images/brand/salus-logo-light.svg" width="380"></picture></p>
+
 # Salus Language Design and Prototype
 > **Language**: **English** | [한국어](README.ko.md)
 
@@ -24,7 +26,6 @@ Salus's development process draws from Yukihiro Matsumoto's *How Programming Lan
 4. Expand with standard, medical, and ecosystem runtime libraries.
 
 ## 1. Requirements and Design Mapping
-
 The table below describes the product target goals. Currently executable commands and verification levels are summarized in [Current Status](#4-current-status), [Toolchain](#5-toolchain), and the [Claims Register](spec/claims.md).
 
 | Requirement | Salus's Answer | Document |
@@ -40,7 +41,6 @@ The table below describes the product target goals. Currently executable command
 | (Out of scope) GUI | v1 product screens are built outside Salus (web UI or existing toolkits). Salus owns the boundary touching the screen: operator APIs (PHI display policy, auth/session, auto-lock), unit display/input policy, and technical alarms. GUI foundations (windows, input, accessibility) are on the long-term roadmap | [08](docs/08-roadmap.md) 8.14 |
 
 ## 2. Quick Taste
-
 The imaging gateway and `--trace`/`build --release` commands below are design examples for the production processor. Examples and outputs runnable with the current prototype are in [Section 5](#running-the-language-experiment-prototype).
 
 ```salus

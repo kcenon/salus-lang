@@ -1,3 +1,5 @@
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/brand/salus-logo-dark.svg"><source media="(prefers-color-scheme: light)" srcset="docs/images/brand/salus-logo-light.svg"><img alt="Salus — 안전 우선 시스템 프로그래밍 언어" src="docs/images/brand/salus-logo-light.svg" width="380"></picture></p>
+
 # Salus 언어 설계와 시제품
 > **언어**: [English](README.md) | **한국어**
 
@@ -24,7 +26,6 @@ Salus의 개발 절차는 마츠모토 유키히로의 『まつもとゆきひ�
 4. 표준·의료·생태계 런타임 라이브러리로 확장한다.
 
 ## 1. 요구사항과 설계 대응
-
 아래 표는 제품이 도달할 목표다. 현재 실행 가능한 명령과 검증 수준은 [현재 상태](#4-현재-상태), [툴체인](#5-툴체인), [보장 명세표(Claim Ledger)](spec/claims.ko.md)에서 확인할 수 있다.
 
 | 요구사항 | Salus의 답 | 문서 |
@@ -40,7 +41,6 @@ Salus의 개발 절차는 마츠모토 유키히로의 『まつもとゆきひ�
 | (요구사항 밖) GUI | v1 제품의 화면은 Salus 밖(웹 UI나 기존 툴킷)에서 만든다. Salus는 화면과 맞닿는 경계를 맡는다. 운영자 API(PHI 표시 정책, 인증·세션, 자동 잠금), 단위 표시·입력 정책, 기술 경보가 여기에 해당한다. GUI 기반(창, 입력, 접근성)은 장기 로드맵이다 | [08](docs/08-roadmap.ko.md) 8.14 |
 
 ## 2. 맛보기
-
 아래 영상 게이트웨이와 `--trace`·`build --release` 명령은 제품용 컴파일러의 설계 예시다. 현재 시제품으로 실행할 수 있는 예제와 출력은 [5절](#언어-실험-시제품-실행)에 있다.
 
 ```salus
