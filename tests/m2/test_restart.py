@@ -59,10 +59,10 @@ _original = a01_journal.Journal.finish
 
 def finish(self, intent):
     if boundary in ("finish_busy", "finish_commit_busy"):
-        path = self.db.execute("PRAGMA database_list").fetchone()[2]
-        blocker = sqlite3.connect(Path(path).as_uri() + "?mode=rw", uri=True,
-                                  isolation_level=None, timeout=0)
-        timeout = self.db.execute("PRAGMA busy_timeout").fetchone()[0]
+        real_db = self.db
+        path = real_db.execute("PRAGMA database_list").fetchone()[2]
+        blocker = None
+        timeout = real_db.execute("PRAGMA busy_timeout").fetchone()[0]
         phase = "begin"
 
         def track(sql):
@@ -70,14 +70,36 @@ def finish(self, intent):
             if sql == "COMMIT":
                 phase = "commit"
 
+        class _CommitBusyDB:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args, **kwargs):
+                if sql == "COMMIT":
+                    nonlocal phase
+                    phase = "commit"
+                    err = sqlite3.OperationalError("database is locked")
+                    if hasattr(sqlite3, "SQLITE_BUSY"):
+                        err.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                    raise err
+                return self._inner.execute(sql, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
         try:
             if boundary == "finish_busy":
+                blocker = sqlite3.connect(
+                    Path(path).as_uri() + "?mode=rw",
+                    uri=True,
+                    isolation_level=None,
+                    timeout=0,
+                )
                 blocker.execute("BEGIN IMMEDIATE")
             else:
-                blocker.execute("BEGIN")
-                blocker.execute("SELECT v FROM meta").fetchone()
-            self.db.execute("PRAGMA busy_timeout=0")
-            self.db.set_trace_callback(track)
+                self.db = _CommitBusyDB(real_db)
+            real_db.execute("PRAGMA busy_timeout=0")
+            real_db.set_trace_callback(track)
             try:
                 return _original(self, intent)
             except a01_journal.JournalError as exc:
@@ -85,9 +107,11 @@ def finish(self, intent):
                     Path(marker).write_text(f"{phase}: {exc.__cause__}", encoding="utf-8")
                 raise
         finally:
-            self.db.set_trace_callback(None)
-            blocker.close()
-            self.db.execute(f"PRAGMA busy_timeout={timeout}")
+            self.db = real_db
+            real_db.set_trace_callback(None)
+            if blocker is not None:
+                blocker.close()
+            real_db.execute(f"PRAGMA busy_timeout={timeout}")
 
     def pause():
         partial = marker + ".partial"
@@ -312,7 +336,7 @@ class CrashRestart(unittest.TestCase):
             self.assertEqual(len(http.rows), 1)
         if point == "during_commit":
             # 새 수신기가 SIGKILL 이후 첫 SQLite 연결이 되게 한다.
-            self.assertGreater(Path(str(journal) + "-journal").stat().st_size, 0)
+            self.assertGreater(Path(str(journal) + "-wal").stat().st_size, 0)
             planned_ack = marker.read_bytes()
         else:
             with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
