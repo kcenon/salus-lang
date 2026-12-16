@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 336" width="100%" role="img" aria-label="Dual-Track Roadmap &amp; Adjudication Gates (G0 -&gt; G4)">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/></marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/></marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/></marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/></marker>
+  </defs>
+  <rect x="2" y="2" width="896" height="332" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="450.0" y="28" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a">Dual-Track Roadmap &amp; Adjudication Gates (G0 -&gt; G4)</text>
+  <text x="450.0" y="47" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748b">Track M develops language-independent corpora and reference oracles alongside Track L compiler phases</text>
+  <text x="28" y="76" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1e3a8a">Track L (Language &amp; Toolchain)</text>
+  <rect x="28" y="86" width="46" height="40" rx="16" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="51.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e3a8a">G0</text>
+  <line x1="74" y1="106" x2="83" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="84.5" y="86" width="51" height="40" rx="7" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="110.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#064e3b">P0</text>
+  <line x1="135.5" y1="106" x2="144.5" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="146.0" y="86" width="51" height="40" rx="7" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="171.5" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#064e3b">P1a</text>
+  <line x1="197.0" y1="106" x2="206.0" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="207.5" y="86" width="46" height="40" rx="16" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+  <text x="230.5" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#78350f">G1</text>
+  <line x1="253.5" y1="106" x2="262.5" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="264.0" y="86" width="51" height="40" rx="7" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text x="289.5" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312e81">P1b</text>
+  <line x1="315.0" y1="106" x2="324.0" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="325.5" y="86" width="51" height="40" rx="7" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text x="351.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312e81">P2</text>
+  <line x1="376.5" y1="106" x2="385.5" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="387.0" y="86" width="46" height="40" rx="16" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="410.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e3a8a">G2</text>
+  <line x1="433.0" y1="106" x2="442.0" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="443.5" y="86" width="51" height="40" rx="7" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text x="469.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312e81">P3</text>
+  <line x1="494.5" y1="106" x2="503.5" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="505.0" y="86" width="46" height="40" rx="16" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="528.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e3a8a">G3</text>
+  <line x1="551.0" y1="106" x2="560.0" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="561.5" y="86" width="51" height="40" rx="7" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text x="587.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312e81">P3b</text>
+  <line x1="612.5" y1="106" x2="621.5" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="623.0" y="86" width="46" height="40" rx="16" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="646.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e3a8a">G3b</text>
+  <line x1="669.0" y1="106" x2="678.0" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="679.5" y="86" width="51" height="40" rx="7" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text x="705.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312e81">P5</text>
+  <line x1="730.5" y1="106" x2="739.5" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="741.0" y="86" width="46" height="40" rx="16" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+  <text x="764.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7f1d1d">G4</text>
+  <line x1="787.0" y1="106" x2="796.0" y2="106" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="797.5" y="86" width="51" height="40" rx="7" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6"/>
+  <text x="823.0" y="110.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0f172a">P4</text>
+  <rect x="122" y="134" width="185" height="24" rx="6" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+  <text x="214.5" y="150.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#78350f">P1a Exit Approved -&gt; At G1</text>
+  <rect x="692" y="134" width="180" height="24" rx="6" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+  <text x="782.0" y="150.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#7f1d1d">v1 Release = P0..P3b + P5</text>
+  <text x="28" y="192" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#065f46">Track M (Independent Medical Assets)</text>
+  <rect x="28" y="202" width="192" height="52" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="124.0" y="225.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#064e3b">M1: Corpora &amp; Oracles</text>
+  <text x="124.0" y="240.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#047857">398 UCUM + 42 HU + HL7/DICOM</text>
+  <line x1="220" y1="228" x2="236" y2="228" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+  <rect x="238" y="202" width="194" height="52" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="335.0" y="225.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#064e3b">M2 + M3 (MVP Ref)</text>
+  <text x="335.0" y="240.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#047857">Rust A01 Reference &amp; Hazards</text>
+  <line x1="432" y1="228" x2="448" y2="228" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+  <rect x="450" y="202" width="206" height="52" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="553.0" y="225.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#064e3b">M3 (GW) + M4 (PACS Ref)</text>
+  <text x="553.0" y="240.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#047857">Rust Gateway Oracle</text>
+  <line x1="656" y1="228" x2="672" y2="228" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+  <rect x="674" y="202" width="198" height="52" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="773.0" y="225.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#064e3b">M5: Volume Baseline</text>
+  <text x="773.0" y="240.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#047857">IPP / Spacing / Tilt (3D)</text>
+  <line x1="230.5" y1="202" x2="230.5" y2="160" stroke="#d97706" stroke-width="1.8" marker-end="url(#arrow-amber)" stroke-dasharray="4,3"/>
+  <line x1="380" y1="202" x2="528.0" y2="128" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)" stroke-dasharray="4,3"/>
+  <line x1="646.0" y1="202" x2="646.0" y2="128" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)" stroke-dasharray="4,3"/>
+  <line x1="764.0" y1="202" x2="764.0" y2="160" stroke="#dc2626" stroke-width="1.8" marker-end="url(#arrow-red)" stroke-dasharray="4,3"/>
+  <rect x="28" y="272" width="844" height="44" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6"/>
+  <text x="450.0" y="298.5" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#0f172a">Resilience: If Track L halts (2x fail), M1 + M2 survive as Rust medical assets | Long-Term: P6, 3D, GUI, Class C</text>
+</svg>

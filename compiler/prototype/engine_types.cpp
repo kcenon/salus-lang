@@ -334,10 +334,16 @@ bool ordered_scalar(Kind kind) {
 }
 
 bool equatable(const Type& type) {
-    const Type* payload = &type;
-    while (is_option(*payload)) payload = &option_payload(*payload->structure);
-    return ordered_scalar(payload->kind) || payload->kind == Kind::Bool ||
-        payload->kind == Kind::Text || is_terminology_code(payload->kind) || payload->kind == Kind::JobPriority || payload->kind == Kind::RangeValue;
+    if (is_option(type)) return equatable(option_payload(*type.structure));
+    if (is_checked_result(type)) {
+        const Type& ok = result_success_type(*type.structure);
+        const Type& err = result_error_type(*type.structure);
+        return (ok.kind == Kind::Void || equatable(ok)) && equatable(err);
+    }
+    if (is_unit_enum(type)) return true;
+    return ordered_scalar(type.kind) || type.kind == Kind::Bool ||
+        type.kind == Kind::Text || is_terminology_code(type.kind) || type.kind == Kind::JobPriority ||
+        type.kind == Kind::RoundingMode || type.kind == Kind::RangeValue;
 }
 
 bool widens_to_i64(Kind kind) {
@@ -488,6 +494,8 @@ std::string type_text(const Type& t) {
         return "Range<i32>";
     case Kind::JobPriority:
         return "task::Priority";
+    case Kind::RoundingMode:
+        return "RoundingMode";
     case Kind::Bool:
         return "bool";
     case Kind::Text:
@@ -673,6 +681,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     }
     if (const auto kind = live_handle_type(s)) return simple_type(*kind);
     if (s == "task::Priority") return simple_type(Kind::JobPriority);
+    if (s == "RoundingMode") return simple_type(Kind::RoundingMode);
     if (s == "Range<i32>") return simple_type(Kind::Range);
     if (s == "Range" || s.starts_with("Range<"))
         fail(pos, "E_TYPE", "unsupported range type `" + s + "`; write Range<i32>");

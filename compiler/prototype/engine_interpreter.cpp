@@ -4,6 +4,7 @@
 #include "duration.hpp"
 #include "float_bounds.hpp"
 #include "i32.hpp"
+#include "integer_unit_convert.hpp"
 #include "live_io.hpp"
 #include "native_text.hpp"
 #include "scalar_io.hpp"
@@ -154,6 +155,7 @@ std::string console_value(const Value& value, const Type& type) {
         return display(value, type);
     case Kind::Void: return {};
     case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
+    case Kind::RoundingMode: return "RoundingMode::" + std::string(rounding_mode_names.at(value.integer));
     case Kind::Text: case Kind::Phi: case Kind::PatientId:
     case Kind::LoincCode: case Kind::SnomedCode: case Kind::Kcd8Code: case Kind::Kcd9Code:
         return "<masked>";
@@ -662,7 +664,8 @@ private:
                 if (!matches(p.fields[i].pattern, slots.at(1 + info.fields[i]))) return false;
             return true;
         }
-        case Pattern::Kind::Boolean: case Pattern::Kind::Integer: case Pattern::Kind::JobPriority: {
+        case Pattern::Kind::Boolean: case Pattern::Kind::Integer:
+        case Pattern::Kind::JobPriority: case Pattern::Kind::RoundingMode: {
             const auto tag = p.kind == Pattern::Kind::Boolean ? subject.boolean : subject.integer;
             return p.lo <= tag && tag <= p.hi;
         }
@@ -1905,6 +1908,19 @@ private:
             ok_tag.integer = 0;
             co_return own(meta.type.structure, {ok_tag, std::move(mapped)});
         }
+        if (meta.method == Method::ResultMapOr) {
+            Value fallback = co_await eval(e.args[1], env);
+            const auto tag = receiver.object->slots.front().integer;
+            if (tag != 0) co_return fallback;
+            const Type& ok_type = result_success_type(*info(e.args[0]).type.structure);
+            std::vector<Value> input;
+            input.reserve(meta.closure->captures.size() + 1);
+            for (const auto& capture : meta.closure->captures) {
+                input.push_back(env.find(capture.name)->value);
+            }
+            input.push_back(is_owned(ok_type) ? take_first_payload(receiver) : receiver.object->slots.at(1));
+            co_return co_await call(meta.closure->body, std::move(input), e.pos);
+        }
         if (meta.method == Method::VecMap) {
             auto& object = *receiver.object;
             std::vector<Value> out_slots;
@@ -2058,24 +2074,52 @@ private:
         case Method::Spawn: case Method::SpawnJob: case Method::VecRetain: case Method::PhiMap:
         case Method::OptionMap: case Method::OptionIsSome: case Method::OptionIsNone:
         case Method::OptionUnwrapOr: case Method::OptionAndThen:
-        case Method::ResultMap: case Method::ResultIsOk: case Method::ResultIsErr:
+        case Method::ResultMap: case Method::ResultMapOr: case Method::ResultIsOk: case Method::ResultIsErr:
         case Method::ResultUnwrapOr: case Method::ResultAndThen: case Method::ResultMapErr:
         case Method::VecMap: case Method::VecFilter: case Method::VecIsEmpty:
         case Method::VecPop: case Method::VecClear: case Method::VecFold:
         case Method::VecAny: case Method::VecAll:
             // 별도 실행 경로에서 인수를 처리한다.
             break;
+        case Method::CheckedConvert:
+        case Method::RoundConvert: {
+            const bool round = meta.method == Method::RoundConvert;
+            const std::int32_t mode = round ? args.front().integer : 0;
+            bool ok = false;
+            Value out;
+            if (info(e.args[0]).type.kind == Kind::Int64) {
+                ok = round
+                    ? eval_int_round_convert(receiver.i64, meta.unit_ratio_num, meta.unit_ratio_den,
+                                             meta.unit_ratio_overflow, mode, out.i64)
+                    : eval_int_checked_convert(receiver.i64, meta.unit_ratio_num, meta.unit_ratio_den,
+                                               meta.unit_ratio_overflow, out.i64);
+            } else {
+                ok = round
+                    ? eval_int_round_convert(receiver.integer, meta.unit_ratio_num, meta.unit_ratio_den,
+                                             meta.unit_ratio_overflow, mode, out.integer)
+                    : eval_int_checked_convert(receiver.integer, meta.unit_ratio_num, meta.unit_ratio_den,
+                                               meta.unit_ratio_overflow, out.integer);
+            }
+            if (!ok) {
+                Value none_tag;
+                none_tag.integer = 1;
+                co_return own(meta.type.structure, {none_tag});
+            }
+            Value some_tag;
+            some_tag.integer = 0;
+            co_return own(meta.type.structure, {some_tag, std::move(out)});
+        }
         }
         co_return receiver;
     }
 
     coop::Routine<Value> eval_binary(const Expr& e, Env& env, std::string op, Kind result) {
         const Type& operand_type = info(e.args[0]).type;
-        if (is_option(operand_type)) {
+        if (is_option(operand_type) || is_checked_result(operand_type) || is_unit_enum(operand_type)) {
             const Value left = co_await borrow(e.args[0], env);
             const Value right = co_await borrow(e.args[1], env);
             Value out;
-            out.boolean = equal_options(operand_type, left, right) == (op == "==");
+            out.boolean = equal_values(operand_type, left, right) == (op == "==");
             co_return out;
         }
         const Value left = co_await eval(e.args[0], env);
@@ -2179,7 +2223,8 @@ private:
     }
 
     static bool compare_scalar(std::string_view op, Kind kind, const Value& left, const Value& right) {
-        if (kind == Kind::Int32 || kind == Kind::JobPriority) return compare_numbers(op, left.integer, right.integer);
+        if (kind == Kind::Int32 || kind == Kind::JobPriority || kind == Kind::RoundingMode)
+            return compare_numbers(op, left.integer, right.integer);
         if (kind == Kind::Int64) return compare_numbers(op, left.i64, right.i64);
         if (is_unsigned_integer(kind)) return compare_numbers(op, unsigned_value(left, kind), unsigned_value(right, kind));
         if (kind == Kind::Number) return compare_numbers(op, left.number, right.number);
@@ -2188,19 +2233,29 @@ private:
         return equal == (op == "==");
     }
 
-    static bool equal_options(const Type& type, const Value& left, const Value& right) {
-        const Type* payload = &type;
-        const Value* a = &left;
-        const Value* b = &right;
-        while (is_option(*payload)) {
-            const auto tag = a->object->slots.front().integer;
-            if (tag != b->object->slots.front().integer) return false;
+    static bool equal_values(const Type& type, const Value& left, const Value& right) {
+        if (is_option(type)) {
+            const auto tag = left.object->slots.front().integer;
+            if (tag != right.object->slots.front().integer) return false;
             if (tag != 0) return true;
-            a = &a->object->slots.at(1);
-            b = &b->object->slots.at(1);
-            payload = &option_payload(*payload->structure);
+            return equal_values(option_payload(*type.structure),
+                                left.object->slots.at(1), right.object->slots.at(1));
         }
-        return compare_scalar("==", scalar_storage_kind(*payload), *a, *b);
+        if (is_checked_result(type)) {
+            const auto tag = left.object->slots.front().integer;
+            if (tag != right.object->slots.front().integer) return false;
+            if (tag == 0) {
+                const Type& ok = result_success_type(*type.structure);
+                if (ok.kind == Kind::Void) return true;
+                return equal_values(ok, left.object->slots.at(1), right.object->slots.at(1));
+            }
+            return equal_values(result_error_type(*type.structure),
+                                left.object->slots.at(1), right.object->slots.at(1));
+        }
+        if (is_unit_enum(type)) {
+            return left.object->slots.front().integer == right.object->slots.front().integer;
+        }
+        return compare_scalar("==", scalar_storage_kind(type), left, right);
     }
 
     // -- 동기 AST 고속 경로(코루틴 프레임 힙 할당 제거) -----------------------
@@ -2238,6 +2293,7 @@ private:
             case Method::OptionUnwrapOr:
             case Method::OptionAndThen:
             case Method::ResultMap:
+            case Method::ResultMapOr:
             case Method::ResultIsOk:
             case Method::ResultIsErr:
             case Method::ResultUnwrapOr:
@@ -2569,11 +2625,11 @@ private:
 
     Value eval_binary_sync(const Expr& e, Env& env, std::string_view op, Kind result) {
         const Type& operand_type = info(e.args[0]).type;
-        if (is_option(operand_type)) {
+        if (is_option(operand_type) || is_checked_result(operand_type) || is_unit_enum(operand_type)) {
             const Value left = borrow_sync(e.args[0], env);
             const Value right = borrow_sync(e.args[1], env);
             Value out;
-            out.boolean = equal_options(operand_type, left, right) == (op == "==");
+            out.boolean = equal_values(operand_type, left, right) == (op == "==");
             return out;
         }
         const Value left = eval_sync(e.args[0], env);

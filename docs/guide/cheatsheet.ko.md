@@ -2,7 +2,7 @@
 
 > **언어**: [English](cheatsheet.md) | **한국어**
 
-지금의 시제품에서 동작하는 문법과 명령을 한 장에 모았다. 설명과 실행 예제는 각 절 끝에 연결한 문서에 있다. 처음 읽는다면 [시작하기](getting-started.md)와 [언어 둘러보기](language.md)가 먼저다.
+지금의 시제품에서 동작하는 문법과 명령을 한 장에 모았다. 설명과 실행 예제는 각 절 끝에 연결한 문서에 있다. 처음 읽는다면 [시작하기](getting-started.ko.md)와 [언어 둘러보기](language.ko.md)가 먼저다.
 
 ## 파일의 뼈대
 
@@ -21,7 +21,7 @@
 | 불변·가변 바인딩 | `let limit: i32 = 8;` · `var used: i32 = 0;` |
 | 상수 | `const BEDS: i32 = 8;` · `constexpr fn twice(n: i32) -> i32 { n * 2 }` |
 | 정수 | `i32`(기본), `i64`, `u8`, `u16`, `u32`. 철자 `1_000`, `0xFF`, `0b1010` |
-| 실수 | `f64`(문맥 없는 숫자의 기본), `f32` |
+| 실수 | `f64`(타입이 지정되지 않은 숫자의 기본), `f32` |
 | 그 밖의 기본 타입 | `bool`, `str`, `String`(`String::from("…")`, `.clone()`) |
 | 변환 | 값을 잃지 않을 때 `n as i64`, 잃을 수 있으면 `u8::try_from(n)`(`Result`) |
 | 배열 | `var a: [i32; 3] = [5, 9, 12];` · `a[i] += 1;` · `[0; 3]` · `a[i]` · `a.len()` |
@@ -77,7 +77,7 @@
 | 빌려주기 | `fn f(series: &Series)` → `f(&series)` |
 | 공유 소유 | `Arc::new(v)` · `handle.clone()` |
 
-지원 단위: `ug`(`mcg`), `mg`, `g`, `kg`, `mm`, `cm`, `m`, `mL`, `L`, `ns`, `ms`, `s`, `min`, `h`, `mm[Hg]`, `K`, `Cel`, `[degF]`, `[degR]`, `%`. [안전을 위한 타입](safety.md)
+지원 단위: `ug`(`mcg`), `mg`, `g`, `kg`, `mm`, `cm`, `m`, `mL`, `L`, `ns`, `ms`, `s`, `min`, `h`, `mm[Hg]`, `K`, `Cel`, `[degF]`, `[degR]`, `%`. [안전을 위한 타입](safety.ko.md)
 
 ## 동시성
 
@@ -91,7 +91,7 @@
 | 공유 정수 | `AtomicI32::new(0)` · `.load()` · `.store(v)` |
 | 비동기 순회 | `for await item in 생산자 { … }` |
 
-[동시성](concurrency.md)
+[동시성](concurrency.ko.md)
 
 ## 내장 함수
 
@@ -128,7 +128,7 @@
 | 스케줄 탐색 | `salus run --engine mir --explore-schedules app.sal` |
 | 기록과 재생 | `salus run --record r.salrec app.sal` · `salus replay r.salrec` · `--debug` |
 
-종료 코드: 0 성공, 1 소스의 진단·실패한 테스트·패닉, 2 도구·환경 문제, 3 스케줄 탐색 한도. [도구 사용하기](tools.md) · [디버깅과 실행 기록](debugging.md)
+종료 코드: 0 성공, 1 소스의 진단·실패한 테스트·패닉, 2 도구·환경 문제, 3 스케줄 탐색 한도. [도구 사용하기](tools.ko.md) · [디버깅과 실행 기록](debugging.ko.md)
 
 ## 진단 코드
 
@@ -136,7 +136,7 @@
 |---|---|---|
 | `E_SYNTAX` | 문법에 맞지 않는다 | 검사 |
 | `E_NAME` | 이름을 찾을 수 없거나 다시 선언했다 | 검사 |
-| `E_TYPE` | 타입 불일치, 버린 `Result`, 범위 밖 리터럴, 코드 체계 혼용 | 검사 |
+| `E_TYPE` | 타입 불일치, 무시된 `Result`, 범위 밖 리터럴, 코드 체계 혼용 | 검사 |
 | `E_UNIT` | 단위·차원 불일치, 암묵 환산 | 검사 |
 | `E_SPACE` | 좌표계 혼용 | 검사 |
 | `E_PHI` | 보호 값의 평문 출력 | 검사 |
@@ -148,7 +148,7 @@
 | `E_TEST_…` · `E_TRACE_…` | 테스트 대조와 요구사항 연결의 문제 | 테스트·추적 |
 | `E_RUNTIME` | 오버플로, 0 나눗셈, 범위 밖 첨자, 계약 위반, 교착 | 실행 중 |
 
-[진단 해결하기](diagnostics.md)
+[진단 해결하기](diagnostics.ko.md)
 
 ## 아직 없는 것
 

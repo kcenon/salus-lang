@@ -181,6 +181,63 @@ class CombinatorsAndAssocTypesTests(unittest.TestCase):
                     self.assertNotEqual(res.returncode, 0, f"{name} should fail")
                     self.assertIn(expected, res.stderr)
 
+    def test_result_map_or_and_recursive_equality_three_engines(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = self.write_case(
+                Path(td),
+                "result_map_or_eq.sal",
+                "module demo.result_eq;\n"
+                "enum RateErr { Invalid, AboveLimit }\n"
+                "fn check_rate(r: f64[mL/h]) -> Result<f64[mL/h], RateErr>\n"
+                "    post(out: out.map_or(true, |v| v >= 0.0[mL/h] && v <= 500.0[mL/h]))\n"
+                "{\n"
+                "    if !r.is_finite() || r < 0.0[mL/h] { return Err(RateErr::Invalid); }\n"
+                "    if r > 500.0[mL/h] { return Err(RateErr::AboveLimit); }\n"
+                "    Ok(r)\n"
+                "}\n"
+                "fn make_ok_str() -> Result<String, RateErr> { Ok(String::from(\"hi\")) }\n"
+                "fn make_err_str() -> Result<String, RateErr> { Err(RateErr::Invalid) }\n"
+                "fn make_void(ok: bool) -> Result<void, RateErr> { if ok { Ok(()) } else { Err(RateErr::Invalid) } }\n"
+                "fn make_nested(tag: i32) -> Option<Result<i32, RateErr>> {\n"
+                "    if tag == 0 { None } else if tag == 1 { Some(Ok(7)) } else { Some(Err(RateErr::AboveLimit)) }\n"
+                "}\n"
+                "fn probe_eval(label: str, v: i32) -> i32 { io::println(label); v }\n"
+                "fn main() {\n"
+                "    let ok_rate = check_rate(25.0[mL/h]);\n"
+                "    let err_rate = check_rate(999.0[mL/h]);\n"
+                "    io::println(ok_rate.map_or(probe_eval(\"eager-default\", 0), |v| -> i32 { 10 }));\n"
+                "    io::println(ok_rate.is_ok());\n"
+                "    io::println(err_rate.map_or(probe_eval(\"err-default\", 99), |v| -> i32 { 10 }));\n"
+                "    io::println(check_rate(999.0[mL/h]) == Err(RateErr::AboveLimit));\n"
+                "    io::println(Err(RateErr::AboveLimit) == check_rate(999.0[mL/h]));\n"
+                "    io::println(err_rate == Err(RateErr::Invalid));\n"
+                "    io::println(err_rate != Err(RateErr::Invalid));\n"
+                "    io::println(RateErr::Invalid == RateErr::Invalid);\n"
+                "    io::println(RateErr::Invalid != RateErr::AboveLimit);\n"
+                "    io::println(make_void(true) == Ok(()));\n"
+                "    io::println(make_void(true) == Ok());\n"
+                "    io::println(make_void(false) != Ok());\n"
+                "    io::println(make_void(false) == Err(RateErr::Invalid));\n"
+                "    io::println(make_nested(1) == Some(Ok(7)));\n"
+                "    io::println(Some(Ok(7)) == make_nested(1));\n"
+                "    io::println(make_nested(0) == None);\n"
+                "    io::println(make_nested(2) == Some(Err(RateErr::AboveLimit)));\n"
+                "    let nan_ok = check_rate(5.0[mL/h]);\n"
+                "    let nan_wrap: Result<f64, RateErr> = Ok(f64::NAN);\n"
+                "    io::println(nan_wrap == Ok(f64::NAN));\n"
+                "    io::println(nan_wrap != Ok(f64::NAN));\n"
+                "    io::println(nan_ok == Ok(5.0[mL/h]));\n"
+                "    let r_i32: Result<i32, RateErr> = Ok(4);\n"
+                "    io::println(r_i32.map_or(99, |x| x + 3));\n"
+                "    io::println(make_ok_str().map_or(String::from(\"fb\"), |s| s));\n"
+                "    io::println(make_err_str().map_or(String::from(\"fb\"), |s| s));\n"
+                "}\n",
+            )
+            self.assert_three_engines(
+                src,
+                "eager-default\n10\ntrue\nerr-default\n99\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\n7\nhi\nfb\n",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

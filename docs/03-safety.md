@@ -4,13 +4,13 @@
 
 Boundaries directly verifiable in the prototype include reuse of moved values, adding incompatible units, mixing LPS and RAS coordinates, printing protected strings to standard output, range type bounds, mixing code systems, and discarding a `Result`. [Currently checked scope and examples](guide/safety.md) Static checks run via `salus check`, while runtime contracts, array bounds, and resource cleanup are reproduced across AST, MIR, and native. The phases that enforce full borrowing rules and safety classes, along with per-control execution evidence, are recorded separately. [Static diagnostics](../spec/diagnostics.md) · [Per-hazard control verification](../spec/p0-hazards.md)
 
-```text
-[1] 컴파일 타임   타입·소유권·대여·단위·좌표계·PHI 흐름·전수 매칭·안전 등급 규칙
-[2] 런타임 검사   경계·오버플로·0으로 나누기·계약(pre/post/assert)        ← 두 모드가 동일
-[3] 인터프리터    UB 검출·PHI 오염 추적(정밀 모드, 장기 로드맵), 스케줄 탐색(기본 모드)   ← 개발 중, Salus 코드 안에서만
-[4] 실패 격리     패닉 → 감독자 알림과 안전 조치 시작 → 태스크 언와인드
-[5] 언어 밖       하드웨어 워치독·별도 감시 프로세스, 기기 쪽 독립 인터록    ← [1]~[4]가 모두 실패해도 동작해야 한다
-```
+![Five Defense Layers of the Salus Safety Model](images/diagrams/safety-defense-layers.svg)
+
+- **[1] Compile-time**: types, ownership, NLL borrows, UCUM units, coordinate frames, PHI flow, exhaustive matching, safety-class rules
+- **[2] Runtime checks**: bounds, integer & NaN/Inf overflow, division by zero, contracts (`pre`/`post`/`assert`) — identical in AST, MIR, and native
+- **[3] Interpreter analysis**: schedule exploration (default mode); dynamic UB detection & PHI taint tracking (precision mode, long-term roadmap)
+- **[4] Failure isolation**: panic → notify supervisor first → enter safe state → unwind task destructors
+- **[5] Outside the language**: hardware watchdog, separate monitor process, independent hardware interlock (must operate even if [1]–[4] all fail)
 
 - Layer [2] must behave identically in both engines; there are no "debug-build-only checks."
 - Layer [3] does not alter a program's logical semantics—it only observes and reports. Because execution is slower, however, time-dependent behavior can differ ([04](04-dual-execution.md) 4.6).
@@ -238,6 +238,16 @@ Supervisor::new(strategy: Strategy::OneForOne)
 - **Double panic**: a second panic during unwinding aborts the process, leaving recovery to the external watchdog (layer [5] in 3.1). [CL-34]
 - **Lock poisoning**: a `Mutex` held during unwinding becomes poisoned. Subsequent `lock()` calls return `Err(Poisoned)`, forcing the next caller to handle potentially broken invariants. [CL-44]
 - **Therapy tasks never auto-restart** (`Restart::Never`). Automatically restarting a therapy task risks carrying over stale therapy state; restart requires human verification.
+
+### Summary: PHI Isolation & Ownership Lifecycle
+
+![PHI Information Flow & Ownership Destruction Lifecycle](images/diagrams/phi-ownership-flow.svg)
+
+| Protection Target | Compile-Time Rule | Runtime / Unwind Guarantee |
+|---|---|---|
+| `Phi<T>` & `PatientId` | Blocks `println`, `log::info`, `f"..."`, and `med.alert` with `E_PHI`; derived transforms keep `Phi<U>` | `.pseudonym()` emits one-way token; `.reveal(Purpose)` records mandatory audit entry [CL-10] |
+| `Secret<T>` | Non-copyable; cannot be placed inside `Rc` to avoid destructor leaks | Zeroes backing memory on deterministic drop `~Secret()` (non-blocking) |
+| Task Panic & Hardware Handle | Supervisor notification registered before child failure | Notify supervisor first [CL-76], transition pump/hardware to safe state in `~T()`, external watchdog covers [5] |
 
 ---
 > **Language**: **English** | [한국어](03-safety.ko.md)

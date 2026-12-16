@@ -118,6 +118,7 @@
 
 #include "syntax.hpp"
 #include "i32.hpp"
+#include "integer_unit_convert.hpp"
 #include "navigation.hpp"
 #include "format.hpp"
 #include "project.hpp"
@@ -2152,10 +2153,11 @@ private:
             type.name = name;
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
         } else if (name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "str" || name == "String" ||
-                   name == "void" || name == "PatientId" || name == "bool") {
+                   name == "void" || name == "PatientId" || name == "bool" || name == "RoundingMode") {
             advance();
             type.name = name;
-            if ((name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "bool") && is_punct("[")) {
+            if ((name == "u8" || name == "u16" || name == "u32" || name == "u64" || name == "bool" ||
+                 name == "RoundingMode") && is_punct("[")) {
                 syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], f32[unit], i32[unit] or i64[unit]");
             }
         } else if (name == "Point3") {
@@ -2880,6 +2882,19 @@ private:
                 if (!level) syntax_error(pattern.variant_pos, "expected Low, Normal or High in a job priority pattern");
                 pattern.kind = Pattern::Kind::JobPriority;
                 pattern.lo = pattern.hi = static_cast<std::int32_t>(*level);
+                return pattern;
+            }
+            if (type == "RoundingMode") {
+                if (is_punct("::")) {
+                    syntax_error(cur_.pos, "expected Trunc, Floor, Ceil, HalfUp or HalfEven after RoundingMode::");
+                }
+                const auto mode = rounding_mode_named(variant);
+                if (!mode) {
+                    syntax_error(pattern.variant_pos,
+                                 "expected Trunc, Floor, Ceil, HalfUp or HalfEven in a rounding mode pattern");
+                }
+                pattern.kind = Pattern::Kind::RoundingMode;
+                pattern.lo = pattern.hi = static_cast<std::int32_t>(*mode);
                 return pattern;
             }
             pattern.path += "::" + variant;

@@ -11,24 +11,24 @@
 | 열림 | 원인 확인이나 수정 전이다 |
 | 수정 확인 대기 | 수정했으나 종결 기록(08 8.3.3)이 없다(재확인 여부는 항목에 적는다) |
 | 종결 | 재현 시험과 별도 사전 검토의 재확인을 기록한 뒤 `kcenon`이 닫았다 |
-| 환경 제한 | 처리계 결함으로 확인되지 않은 측정 환경의 한계다. 그 환경의 결과는 통과로 세지 않는다 |
+| 환경 제한 | 컴파일러 결함으로 확인되지 않은 측정 환경의 한계다. 그 환경의 결과는 통과로 세지 않는다 |
 
 2026-11-27에 기존 항목의 심각도와 상태를 이 규약으로 소급 분류했다. 2026-12-13에 12개 전 항목(`ANO-001`–`ANO-012`)의 고정 회귀 시험 재확인을 마치고 08 §8.3.3 절차에 따라 `kcenon`이 종결했다.
 
 | ID | 대상과 확인된 영향 | 심각도 | 상태와 근거 |
 | --- | --- | --- | --- |
-| ANO-001 | 기준판 `c864010`의 Ubuntu x86-64 QEMU 게스트에서 Clang 18.1.3으로 검사할 때 재귀 Pattern의 벡터 멤버 초기화가 불완전 타입을 사용해 기본 계측 런타임 빌드와 별도 헤더 검사가 실패했다. | 미분류(빌드 실패다. 09 기준표는 설계 지적용이라 맞는 칸이 없고 판정 기록도 없다) | 종결. `28d97df`에서 수정했으며 [필수 하네스](../tests/unit/test_frontend.py)와 [P0 완료 기록](prereg/p0-completion.md)의 회귀 검증을 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. [Linux 관측과 수정 범위](prereg/g2-coverage.ko.md#2026-11-24-qemu의-linux-x86-64-재현). |
-| ANO-002 | 기준판 `c5a1185`에서 단위 회귀를 먼저 실행했을 때 엄격 파서의 포맷 조각에는 BOM과 공백 구간이 없어서 조각만으로 원문을 되살릴 수 없었다. | 미분류(원문 복원 실패가 실제 파일 내용의 손실로 이어졌는지 기록이 없다) | 종결. `a510786`에서 유효 소스의 원문과 CST 잎을 보존하도록 수정했으며 [원문 보존 회귀](../tests/unit/frontend.cpp)와 [P0 완료 기록](prereg/p0-completion.md)을 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. 불완전한 편집 입력의 복구 CST는 별도 범위다. |
+| ANO-001 | 기준판 `c864010`의 Ubuntu x86-64 QEMU 게스트에서 Clang 18.1.3으로 검사할 때 재귀 Pattern의 벡터 멤버 초기화가 불완전 타입을 사용해 기본 계측 런타임 빌드와 별도 헤더 검사가 실패했다. | 미분류(빌드 실패다. 09 기준표는 설계 지적용이라 맞는 칸이 없고 판정 기록도 없다) | 종결. `28d97df`에서 수정했으며 [필수 하네스](../tests/unit/test_frontend.py)와 [P0 완료 기록](prereg/p0-completion.ko.md)의 회귀 검증을 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. [Linux 관측과 수정 범위](prereg/g2-coverage.ko.md#2026-11-24-qemu의-linux-x86-64-재현). |
+| ANO-002 | 기준판 `c5a1185`에서 단위 회귀를 먼저 실행했을 때 엄격 파서의 포맷 조각에는 BOM과 공백 구간이 없어서 조각만으로 원문을 되살릴 수 없었다. | 미분류(원문 복원 실패가 실제 파일 내용의 손실로 이어졌는지 기록이 없다) | 종결. `a510786`에서 유효 소스의 원문과 CST 잎을 보존하도록 수정했으며 [원문 보존 회귀](../tests/unit/frontend.cpp)와 [P0 완료 기록](prereg/p0-completion.ko.md)을 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. 불완전한 편집 입력의 복구 CST는 별도 범위다. |
 | ANO-003 | `bce65f1`에서 채택한 250 ms ACK 기준을 Linux x86-64 QEMU에서 독립 확인할 때 생성 네이티브가 한 번 기한을 넘겼다. `11aa8a4`에 관측을 기록했다. 기존 보고에는 요청 번호와 지연 단계가 없었다. | 미분류(최초 QEMU 단발 초과 원인은 미확인, 정식 Linux x86-64 재측정에서 미재현) | 종결. 정식 Linux x86-64 CI 재측정에서 미재현을 확인하고 2026-12-13에 `kcenon`이 종결했다. 2026-12-10 GitHub Actions `ubuntu-latest`(run `48524009900`)에서 4엔진 총 80시도·ACK 360건 기한 초과·빌드 실패·중단 각 `0`건(네이티브 최대 `7.645 ms`·`6.791 ms`). [Linux x86-64 재측정](prereg/m2-a01-equivalence.ko.md#2026-12-10-linux-x86-64-ci-재측정-이슈-12-21) · [원자료](../review/m2-equivalence/evidence/4b3ec05-linux-x86-64/ack-summary.json). |
-| ANO-004 | Linux x86-64 QEMU에서 기준판 `c864010`의 계측 네이티브 16건이 메모리 부족으로 종료됐다. `28d97df` 수정판에서도 계측 단독 실행이 같은 환경 제한으로 종료됐다. | 미분류(처리계 결함으로 확인되지 않았다) | 종결. 환경 제한 해소 재검증을 통과해 2026-12-13에 `kcenon`이 종결했다. 2026-12-10 GitHub Actions `ubuntu-latest`(run `48285360398`, `e6a359b`)에서 일반 ELF 16/16 및 `--sanitize-native` 16/16 모두 `scalar-match`와 새니타이저 오류 0건으로 통과. [재검증 기록](prereg/g2-coverage.ko.md#2026-12-10-linux-x86-64-ci-재검증-이슈-13-19) · [원자료](../review/g2-coverage/evidence/e6a359b-linux-x86-64/sanitized.json). |
-| ANO-005 | `f8a1582`의 처리계에서 `u8 as f32`와 `u16 as f32`를 `cannot cast … to f32 without losing values`로 거부했다. 두 타입의 모든 값은 binary32가 정확히 표현하므로 설계 규칙(02 §2.3의 값을 잃지 않는 수치 변환)으로는 허용이다. 상수 초기자에서는 `as f64`의 무손실 변환도 거부했다. 손실 가능 변환을 받아 준 것은 아니었다. | 미분류(설계 규칙보다 더 거부한 동작이며 주장은 깨지지 않았다. 교차 검토 등급은 "주요"이고 09 기준표의 칸 판정 기록은 없다) | 종결. `32f4230`에서 수정했고 [시험](../tests/claims/CL-32/accept-lossless.sal)과 교차 세션 재확인([경과](prereg/claims-p1a-tested.ko.md#드러난-차이))을 거쳐 2026-12-13에 `kcenon`이 종결했다. |
-| ANO-006 | 같은 처리계에서 실패한 `Result`나 소유 퓨처를 `let pending = store();`처럼 이름에 묶고 쓰지 않으면 검사를 통과했다. `Result<void>` 함수의 끝이 암묵적으로 `Ok(())`가 되므로 저장 실패가 성공으로 끝났다. | 치명(CL-08의 보장 문장이 성립하지 않았고 저장 실패가 성공으로 끝났다. 교차 검토 등급은 "차단". 2026-11-27의 소급 분류에서는 잠정이었고, 소유자가 2026-11-29에 관제의 권고대로 진행을 지시해 2026-11-30에 확정으로 적었다) | 종결. `32f4230`에서 수정했고 [시험](../tests/claims/CL-08)과 교차 세션 재확인([경과](prereg/claims-p1a-tested.ko.md#교차-검토))을 거쳐 2026-12-13에 `kcenon`이 종결했다. 분해·필드 안쪽의 값과 읽은 뒤의 처리 여부는 범위 밖이다. |
-| ANO-007 | `474b9a0`의 처리계에서 `f64`를 0으로 나누면 AST·MIR·네이티브가 모두 그 나눗셈 위치에서 `[E_RUNTIME] division by zero`로 멈추고 종료 코드 1을 낸다. 당시 [03 §3.3](03-safety.ko.md#33-c의-ub를-하나씩-없애기)의 "정수 0으로 나누기" 행은 "실수는 IEEE 754를 따른다"고 적었으므로 설계대로라면 `1.0 / 0.0`은 무한대를 돌려주고 실행이 이어진다. 세 실행기는 실수 제수 0을 따로 검사하고(`engine.cpp`·`mir_vm.cpp`의 이항 실수 산술과 `mir_llvm.cpp`의 나눗셈 방출), 이항 산술의 비유한 결과를 거부하는 시제품 정책이 [f64의 NaN과 경계 선택](prereg/p1a-doc-typecheck.ko.md#f64의-nan과-경계-선택)에 적혀 있다. 재현과 결과는 아래 "ANO-007 재현"에 있다. CL-70은 실수 나눗셈을 제외하므로 이 주장의 위반은 아니다. 2026-11-27에 CL-70 사례를 쓰다가 관측했다. | 미분류(심각도는 `kcenon` 판정 전. 설계보다 더 멈추는 동작이며, 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 종결. 2026-11-30에 설계 문서를 시제품의 fail-stop 동작에 맞추어 갱신했고, 3개 실행기 교차 재확인(`E_RUNTIME-f64-division-by-zero`, `E_RUNTIME-f64-zero-over-zero`)을 거쳐 2026-12-13에 `kcenon`이 종결했다. [03 §3.3](03-safety.ko.md#33-c의-ub를-하나씩-없애기) · [CL-70](../spec/claims.md) · [경과](prereg/claims-p1a-tested.ko.md#기대값과-실행-결과). |
-| ANO-008 | `f6b13fe`의 처리계는 명목 구조체의 제네릭 메서드(`fn echo<T>(&self, v: T) -> T`) 본문을 정의 지점이 아니라 특수화(호출) 시점에 검사했다. 한 번도 부르지 않은 제네릭 메서드의 본문에 미선언 이름이나 `T`와 무관한 타입 오류가 있어도 `salus check`가 종료 코드 0으로 통과하고 `run`도 실행됐다. 같은 본문을 `echo::<i32>(7)`로 한 번 부르거나 타입 매개변수를 지운 보통 메서드로 두면 그 행에서 `E_NAME`·`E_TYPE`이 났다. [02 §2.7](02-syntax.ko.md#27-컨셉과-제네릭)의 214행은 "제네릭 본문은 정의하는 지점에서 검사한다"고 적는다. 구현 쪽 서술은 [명시적 타입 인자를 받는 동기 메서드](prereg/p1a-doc-typecheck.ko.md#명시적-타입-인자를-받는-동기-메서드)(840행)의 "사용한 특수화의 서명·기본식·계약·지역 선언과 본문을 검사하고"이며, 그 문단은 이 동작을 적었으나 02 §2.7과의 차이나 알려진 한계로는 적지 않았다. 재현과 결과는 아래 "ANO-008 재현"에 있다. 2026-11-27에 관측했다. | 미분류(`kcenon` 판정 전)(설계보다 덜 검사하는 쪽의 차이다. 쓰지 않은 본문은 실행되지 않아 값을 잘못 내보내지는 않으나, 처음 부르는 변경에서야 오류가 드러난다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 종결. 2026-11-29/30에 정의 지점 시험 특수화 검사를 구현했고 [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 고정 사례를 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. `T` 의존 식의 완전한 정의 지점 검사는 Phase 2 컨셉 제약 범위로 남는다. |
-| ANO-009 | `4306fe4`의 처리계는 출발 좌표계가 점과 다른 변환(`Affine::<Ras, Lps>::flip_xy() * lps점`)을 `E_SPACE`로 거부하면서, 고치는 방법으로 ``use `Affine::<Lps,Lps>::flip_xy()` ``를 제시했다(RAS 점에 `Affine::<Lps, Ras>`를 쓰면 `Affine::<Ras,Ras>`). 제시한 변환은 같은 처리계가 `would map a frame onto itself`의 `E_SPACE`로 거부한다. [사용법](usage.ko.md#ras와-lps를-맞춰-거리-계산하기)과 [명목 좌표계의 구현 기록](prereg/p1a-doc-typecheck.ko.md#명목-좌표계의-선행-구현)은 `flip_xy()`를 LPS와 RAS 두 표준 좌표계 사이의 변환으로 적고, 좌표계가 둘뿐이라 이 안내는 언제나 자기 자신으로 가는 변환을 가리켰다. 거부 자체(코드·위치)는 HZ-P0-02의 통제대로이고 [수용 시나리오](../tests/acceptance/hz-p0-02-frames.feature)는 진단 설명을 단언하지 않는다. [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 `E_SPACE-transform-wrong-source` 사례가 이 문구를 "결함 의심"으로 적고 당시 문구를 고정해 두었으나 이 목록에는 없었다. 재현과 결과는 아래 "ANO-009 재현"에 있다. 2026-11-28에 HZ-P0-02의 수용 시나리오를 쓰다가 관측했다. | 미분류(`kcenon` 판정 전)(진단의 안내 문구가 처리계 스스로 거부하는 변환을 가리키는 차이다. 혼용은 거부되고 값을 잘못 내보내지는 않으나, 안내를 따른 사용자는 두 번째 `E_SPACE`를 만난다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 종결. 2026-11-29에 안내 문구를 수정했고 [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 `E_SPACE-transform-wrong-source`와 `OK-transform-wrong-source-hints` 통과를 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. |
-| ANO-010 | `6540fad`의 처리계에서 읽지 않은 `Result`를 담은 지역 `var`에 다시 대입하면 첫 값이 진단 없이 버려졌다. 선언 단위의 사용 검사(ANO-006의 수정)는 그 이름을 어디서든 한 번 읽으면 선언 전체를 읽음으로 보므로, `var pending = store(300); pending = store(7); pending?;`에서 마지막 `pending?`이 첫 값까지 읽은 것으로 쳤다. `check`가 통과하고 AST·MIR 모두 `7`, `success`를 출력해 저장 실패가 성공으로 끝났다. 한 갈래에서만 처리하고 덮어쓰는 것과 마지막으로 대입한 값을 읽지 않는 것도 같았고, 같은 클로저가 만든 소유 퓨처도 기다리지 않고 덮어쓸 수 있었다. [CL-08](../spec/claims.md)은 "`Result`와 퓨처를 쓰지 않고 버리면 컴파일되지 않는다"이고 막으려는 위해는 HZ-P0-09다. 이슈 #14로 관측했고 재현과 결과는 아래 "ANO-010 재현"에 있다. | 치명, 잠정(`kcenon` 확인 전)(CL-08의 보장 문장이 성립하지 않았고 저장 실패가 성공으로 끝났다. ANO-006과 같은 결과의 다른 경로다) | 종결. 2026-12-06에 흐름 민감 재대입·스코프 탈출 검사(`ownership.cpp`)를 수정했고 [시험](../tests/claims/CL-08)과 [진단 카탈로그](../tests/prototype/test_diagnostics_catalog.py)의 3개 고정 사례를 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. [경과](prereg/claims-p1a-tested.ko.md#드러난-차이). |
-| ANO-011 | `3f45ee8`의 처리계는 비동기 클로저(`async \|…\| { … }`) 안에서 캡처한 지역 값에 선언되지 않은 메서드를 부르거나 없는 필드를 읽으면 ``[E_NAME] … has no method `.put()` `` 같은 이름 진단이 아니라 클로저 머리에서 ``[E_TYPE] capturing owned value `store` in an async closure is not supported``를 낸다. 프로그램은 거부되지만 진단 코드와 위치가 실제 원인(멤버 없음)을 가리키지 않는다. 같은 메서드를 `async fn put(&self, …)`로 선언하면 같은 자리에서 ``[E_BORROW] an async closure cannot capture a borrow of `store` ``가 나고, 클로저 밖에서 부르면 호출 위치에서 `E_NAME`이 난다. 있는 필드(`store.id`)를 읽으면 `E_BORROW`가 나고, 캡처와 무관한 미선언 함수 호출은 그 위치의 `E_NAME`이다. 원인은 `compiler/prototype/engine.cpp`의 `closure_free_names`가 비동기 클로저 본문의 `Field`·`Method`를 훑을 때 없는 멤버의 `borrow_arg`를 `false`로 떨어뜨려 수신자를 소유 캡처로 분류하고, `place_type`이 클로저 매개변수·지역 가림을 확인하지 않았던 것이다. 커밋된 `3f45ee8`의 감사에서 README 영상 게이트웨이 블록은 64:10 `Scp.accept`에서 차단되어 이 동작이 드러나지 않았다. 이슈 #8 작업 중 문서용 `accept`만 선언한 상태(2026-12-06)에서 65행의 `E_BORROW` 표지가 이 `E_TYPE` 때문에 "진단 불일치"로 보였고, 문서와 언어의 어긋남처럼 읽혔다. 재현과 결과는 아래 "ANO-011 재현"에 있다. | 미분류(`kcenon` 판정 전)(진단의 코드와 위치가 원인을 잘못 가리키는 차이다. 프로그램은 거부되고 값을 잘못 내보내지는 않으나, 진단 코드가 달라 문서 표지 대조의 분류를 바꿀 수 있다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 종결. 2026-12-06에 `closure_free_names`·`check_async_captures`를 수정했고 [진단 카탈로그](../tests/prototype/test_diagnostics_catalog.py)와 [원문 위치 대조 시험](../tests/doc/test_compiler_examples.py)을 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. [문서 타입 검사 기록](prereg/p1a-doc-typecheck.ko.md#pacs-서버의-sop-수락과-fhir-변환-입력의-문서-문맥). |
-| ANO-012 | `4c66154`의 처리계는 캡처한 값을 바꾸는 `move` 클로저(`FnMut`)를 `let`으로 받으면 호출하지 않아도 바인딩 위치에서 ``[E_TYPE] a FnMut closure must be bound with var``로 거부한다. [02 §2.9](02-syntax.ko.md#29-클로저와-파이프라인)는 246행 주석("호출하려면 var로 받는다")과 270행 규칙("호출하려면 클로저를 `var`로 받아야 한다")에서 `var`를 호출의 조건으로 적는다. 그 서술대로라면 호출하지 않는 `let` 바인딩은 허용이다. 시제품이 설계 문서의 서술보다 더 거부하는 차이이며, 받아들이면 안 되는 것을 받아들인 것은 아니다. 거부 위치는 `compiler/prototype/engine.cpp`의 클로저 바인딩 검사(`closure.access == CaptureAccess::Mutate && !st.is_mutable`)다. 다른 문서는 이 규칙을 호출 조건 없이 바인딩의 규칙으로 적는다. [안내서의 클로저 표](guide/language.ko.md#값을-소유하는-클로저와-파이프)는 캡처한 값을 바꾸는 클로저의 바인딩을 `var`로 적고, [동기 소유 클로저 기록](prereg/p1a-doc-typecheck.ko.md#동기-소유-클로저의-식-본문과-호출-모드)은 "`FnMut`는 새 클로저를 `var`로 받고"라고 적는다. 처리계 시험 두 곳(`tests/unit/frontend.cpp`의 `move-closure-field-assignment-is-mutation`·`move-closure-vec-push-is-mutation`, `tests/prototype/test_cli.py`의 `test_owned_move_closure_rejects_move_reentrancy_and_unimplemented_rebinding`)은 호출 없는 `let` 바인딩의 거부를 현재 동작으로 고정한다. `spec/diagnostics.md`에는 이 진단의 서술이 없다. 문서끼리도 02 §2.9와 안내서·기록의 서술이 다르다. 이슈 #93 작업 중 §2.9 246행을 대조하며 드러났다. 재현과 결과는 아래 "ANO-012 재현"에 있다. | 미분류(`kcenon` 판정 전)(설계 서술보다 더 거부한 동작이고 주장이 깨지거나 값이 잘못 나가지는 않는다. ANO-005와 같은 방향이다. 09 기준표의 칸을 정한 판정 기록이 없다) | 종결. 2026-12-13에 `kcenon`이 선택지 1로 확정 종결: [02 §2.9](02-syntax.ko.md#29-클로저와-파이프라인)의 서술을 바인딩 규칙(`FnMut` 클로저는 `var`로 받는다)으로 고쳐 시제품·[언어 안내서](guide/language.ko.md#값을-소유하는-클로저와-파이프)·`tests/unit/frontend.cpp`·`tests/prototype/test_cli.py`·[원문 위치 대조 시험](../tests/doc/test_compiler_examples.py)과 일치시켰다. |
+| ANO-004 | Linux x86-64 QEMU에서 기준판 `c864010`의 계측 네이티브 16건이 메모리 부족으로 종료됐다. `28d97df` 수정판에서도 계측 단독 실행이 같은 환경 제한으로 종료됐다. | 미분류(컴파일러 결함으로 확인되지 않았다) | 종결. 환경 제한 해소 재검증을 통과해 2026-12-13에 `kcenon`이 종결했다. 2026-12-10 GitHub Actions `ubuntu-latest`(run `48285360398`, `e6a359b`)에서 일반 ELF 16/16 및 `--sanitize-native` 16/16 모두 `scalar-match`와 새니타이저 오류 0건으로 통과. [재검증 기록](prereg/g2-coverage.ko.md#2026-12-10-linux-x86-64-ci-재검증-이슈-13-19) · [원자료](../review/g2-coverage/evidence/e6a359b-linux-x86-64/sanitized.json). |
+| ANO-005 | `f8a1582`의 컴파일러에서 `u8 as f32`와 `u16 as f32`를 `cannot cast … to f32 without losing values`로 거부했다. 두 타입의 모든 값은 binary32가 정확히 표현하므로 설계 규칙(02 §2.3의 값을 잃지 않는 수치 변환)으로는 허용이다. 상수 초기자에서는 `as f64`의 무손실 변환도 거부했다. 손실 가능 변환을 받아 준 것은 아니었다. | 미분류(설계 규칙보다 더 거부한 동작이며 주장은 깨지지 않았다. 교차 검토 등급은 "주요"이고 09 기준표의 칸 판정 기록은 없다) | 종결. `32f4230`에서 수정했고 [시험](../tests/claims/CL-32/accept-lossless.sal)과 교차 세션 재확인([경과](prereg/claims-p1a-tested.ko.md#드러난-차이))을 거쳐 2026-12-13에 `kcenon`이 종결했다. |
+| ANO-006 | 같은 컴파일러에서 실패한 `Result`나 소유 퓨처를 `let pending = store();`처럼 이름에 묶고 쓰지 않으면 검사를 통과했다. `Result<void>` 함수의 끝이 암묵적으로 `Ok(())`가 되므로 저장 실패가 성공으로 끝났다. | 치명(CL-08의 보장 문장이 성립하지 않았고 저장 실패가 성공으로 끝났다. 교차 검토 등급은 "차단". 2026-11-27의 소급 분류에서는 잠정이었고, 소유자가 2026-11-29에 관제의 권고대로 진행을 지시해 2026-11-30에 확정으로 적었다) | 종결. `32f4230`에서 수정했고 [시험](../tests/claims/CL-08)과 교차 세션 재확인([경과](prereg/claims-p1a-tested.ko.md#교차-검토))을 거쳐 2026-12-13에 `kcenon`이 종결했다. 분해·필드 안쪽의 값과 읽은 뒤의 처리 여부는 범위 밖이다. |
+| ANO-007 | `474b9a0`의 컴파일러에서 `f64`를 0으로 나누면 AST·MIR·네이티브가 모두 그 나눗셈 위치에서 `[E_RUNTIME] division by zero`로 멈추고 종료 코드 1을 낸다. 당시 [03 §3.3](03-safety.ko.md#33-c의-ub를-하나씩-없애기)의 "정수 0으로 나누기" 행은 "실수는 IEEE 754를 따른다"고 적었으므로 설계대로라면 `1.0 / 0.0`은 무한대를 돌려주고 실행이 이어진다. 세 실행기는 실수 제수 0을 따로 검사하고(`engine.cpp`·`mir_vm.cpp`의 이항 실수 산술과 `mir_llvm.cpp`의 나눗셈 방출), 이항 산술의 비유한 결과를 거부하는 시제품 정책이 [f64의 NaN과 경계 선택](prereg/p1a-doc-typecheck.ko.md#f64의-nan과-경계-선택)에 적혀 있다. 재현과 결과는 아래 "ANO-007 재현"에 있다. CL-70은 실수 나눗셈을 제외하므로 이 주장의 위반은 아니다. 2026-11-27에 CL-70 사례를 쓰다가 관측했다. | 미분류(심각도는 `kcenon` 판정 전. 설계보다 더 멈추는 동작이며, 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 종결. 2026-11-30에 설계 문서를 시제품의 fail-stop 동작에 맞추어 갱신했고, 3개 실행기 교차 재확인(`E_RUNTIME-f64-division-by-zero`, `E_RUNTIME-f64-zero-over-zero`)을 거쳐 2026-12-13에 `kcenon`이 종결했다. [03 §3.3](03-safety.ko.md#33-c의-ub를-하나씩-없애기) · [CL-70](../spec/claims.ko.md) · [경과](prereg/claims-p1a-tested.ko.md#기대값과-실행-결과). |
+| ANO-008 | `f6b13fe`의 컴파일러는 명목 구조체의 제네릭 메서드(`fn echo<T>(&self, v: T) -> T`) 본문을 정의 지점이 아니라 특수화(호출) 시점에 검사했다. 한 번도 부르지 않은 제네릭 메서드의 본문에 미선언 이름이나 `T`와 무관한 타입 오류가 있어도 `salus check`가 종료 코드 0으로 통과하고 `run`도 실행됐다. 같은 본문을 `echo::<i32>(7)`로 한 번 부르거나 타입 매개변수를 지운 보통 메서드로 두면 그 행에서 `E_NAME`·`E_TYPE`이 났다. [02 §2.7](02-syntax.ko.md#27-컨셉과-제네릭)의 214행은 "제네릭 본문은 정의하는 지점에서 검사한다"고 적는다. 구현 쪽 서술은 [명시적 타입 인자를 받는 동기 메서드](prereg/p1a-doc-typecheck.ko.md#명시적-타입-인자를-받는-동기-메서드)(840행)의 "사용한 특수화의 서명·기본식·계약·지역 선언과 본문을 검사하고"이며, 그 문단은 이 동작을 적었으나 02 §2.7과의 차이나 알려진 한계로는 적지 않았다. 재현과 결과는 아래 "ANO-008 재현"에 있다. 2026-11-27에 관측했다. | 미분류(`kcenon` 판정 전)(설계보다 덜 검사하는 쪽의 차이다. 쓰지 않은 본문은 실행되지 않아 값을 잘못 내보내지는 않으나, 처음 부르는 변경에서야 오류가 드러난다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 종결. 2026-11-29/30에 정의 지점 시험 특수화 검사를 구현했고 [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 고정 사례를 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. `T` 의존 식의 완전한 정의 지점 검사는 Phase 2 컨셉 제약 범위로 남는다. |
+| ANO-009 | `4306fe4`의 컴파일러는 출발 좌표계가 점과 다른 변환(`Affine::<Ras, Lps>::flip_xy() * lps점`)을 `E_SPACE`로 거부하면서, 고치는 방법으로 ``use `Affine::<Lps,Lps>::flip_xy()` ``를 제시했다(RAS 점에 `Affine::<Lps, Ras>`를 쓰면 `Affine::<Ras,Ras>`). 제시한 변환은 같은 컴파일러가 `would map a frame onto itself`의 `E_SPACE`로 거부한다. [사용법](usage.ko.md#ras와-lps를-맞춰-거리-계산하기)과 [명목 좌표계의 구현 기록](prereg/p1a-doc-typecheck.ko.md#명목-좌표계의-선행-구현)은 `flip_xy()`를 LPS와 RAS 두 표준 좌표계 사이의 변환으로 적고, 좌표계가 둘뿐이라 이 안내는 언제나 자기 자신으로 가는 변환을 가리켰다. 거부 자체(코드·위치)는 HZ-P0-02의 통제대로이고 [수용 시나리오](../tests/acceptance/hz-p0-02-frames.feature)는 진단 설명을 단언하지 않는다. [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 `E_SPACE-transform-wrong-source` 사례가 이 문구를 "결함 의심"으로 적고 당시 문구를 고정해 두었으나 이 목록에는 없었다. 재현과 결과는 아래 "ANO-009 재현"에 있다. 2026-11-28에 HZ-P0-02의 수용 시나리오를 쓰다가 관측했다. | 미분류(`kcenon` 판정 전)(진단의 안내 문구가 컴파일러 스스로 거부하는 변환을 가리키는 차이다. 혼용은 거부되고 값을 잘못 내보내지는 않으나, 안내를 따른 사용자는 두 번째 `E_SPACE`를 만난다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 종결. 2026-11-29에 안내 문구를 수정했고 [진단 카탈로그 시험](../tests/prototype/test_diagnostics_catalog.py)의 `E_SPACE-transform-wrong-source`와 `OK-transform-wrong-source-hints` 통과를 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. |
+| ANO-010 | `6540fad`의 컴파일러에서 읽지 않은 `Result`를 담은 지역 `var`에 다시 대입하면 첫 값이 진단 없이 버려졌다. 선언 단위의 사용 검사(ANO-006의 수정)는 그 이름을 어디서든 한 번 읽으면 선언 전체를 읽음으로 보므로, `var pending = store(300); pending = store(7); pending?;`에서 마지막 `pending?`이 첫 값까지 읽은 것으로 쳤다. `check`가 통과하고 AST·MIR 모두 `7`, `success`를 출력해 저장 실패가 성공으로 끝났다. 한 갈래에서만 처리하고 덮어쓰는 것과 마지막으로 대입한 값을 읽지 않는 것도 같았고, 같은 클로저가 만든 소유 퓨처도 기다리지 않고 덮어쓸 수 있었다. [CL-08](../spec/claims.ko.md)은 "`Result`와 퓨처를 쓰지 않고 버리면 컴파일되지 않는다"이고 막으려는 위해는 HZ-P0-09다. 이슈 #14로 관측했고 재현과 결과는 아래 "ANO-010 재현"에 있다. | 치명, 잠정(`kcenon` 확인 전)(CL-08의 보장 문장이 성립하지 않았고 저장 실패가 성공으로 끝났다. ANO-006과 같은 결과의 다른 경로다) | 종결. 2026-12-06에 흐름 민감 재대입·스코프 탈출 검사(`ownership.cpp`)를 수정했고 [시험](../tests/claims/CL-08)과 [진단 카탈로그](../tests/prototype/test_diagnostics_catalog.py)의 3개 고정 사례를 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. [경과](prereg/claims-p1a-tested.ko.md#드러난-차이). |
+| ANO-011 | `3f45ee8`의 컴파일러는 비동기 클로저(`async \|…\| { … }`) 안에서 캡처한 지역 값에 선언되지 않은 메서드를 부르거나 없는 필드를 읽으면 ``[E_NAME] … has no method `.put()` `` 같은 이름 진단이 아니라 클로저 머리에서 ``[E_TYPE] capturing owned value `store` in an async closure is not supported``를 낸다. 프로그램은 거부되지만 진단 코드와 위치가 실제 원인(멤버 없음)을 가리키지 않는다. 같은 메서드를 `async fn put(&self, …)`로 선언하면 같은 자리에서 ``[E_BORROW] an async closure cannot capture a borrow of `store` ``가 나고, 클로저 밖에서 부르면 호출 위치에서 `E_NAME`이 난다. 있는 필드(`store.id`)를 읽으면 `E_BORROW`가 나고, 캡처와 무관한 미선언 함수 호출은 그 위치의 `E_NAME`이다. 원인은 `compiler/prototype/engine.cpp`의 `closure_free_names`가 비동기 클로저 본문의 `Field`·`Method`를 훑을 때 없는 멤버의 `borrow_arg`를 `false`로 떨어뜨려 수신자를 소유 캡처로 분류하고, `place_type`이 클로저 매개변수·지역 가림을 확인하지 않았던 것이다. 커밋된 `3f45ee8`의 감사에서 README 영상 게이트웨이 블록은 64:10 `Scp.accept`에서 차단되어 이 동작이 드러나지 않았다. 이슈 #8 작업 중 문서용 `accept`만 선언한 상태(2026-12-06)에서 65행의 `E_BORROW` 표지가 이 `E_TYPE` 때문에 "진단 불일치"로 보였고, 문서와 언어의 어긋남처럼 읽혔다. 재현과 결과는 아래 "ANO-011 재현"에 있다. | 미분류(`kcenon` 판정 전)(진단의 코드와 위치가 원인을 잘못 가리키는 차이다. 프로그램은 거부되고 값을 잘못 내보내지는 않으나, 진단 코드가 달라 문서 표지 대조의 분류를 바꿀 수 있다. 09 기준표의 칸을 정한 판정 기록이 아직 없다) | 종결. 2026-12-06에 `closure_free_names`·`check_async_captures`를 수정했고 [진단 카탈로그](../tests/prototype/test_diagnostics_catalog.py)와 [원문 위치 대조 시험](../tests/doc/test_compiler_examples.py)을 재확인한 뒤 2026-12-13에 `kcenon`이 종결했다. [문서 타입 검사 기록](prereg/p1a-doc-typecheck.ko.md#pacs-서버의-sop-수락과-fhir-변환-입력의-문서-문맥). |
+| ANO-012 | `4c66154`의 컴파일러는 캡처한 값을 바꾸는 `move` 클로저(`FnMut`)를 `let`으로 받으면 호출하지 않아도 바인딩 위치에서 ``[E_TYPE] a FnMut closure must be bound with var``로 거부한다. [02 §2.9](02-syntax.ko.md#29-클로저와-파이프라인)는 246행 주석("호출하려면 var로 받는다")과 270행 규칙("호출하려면 클로저를 `var`로 받아야 한다")에서 `var`를 호출의 조건으로 적는다. 그 서술대로라면 호출하지 않는 `let` 바인딩은 허용이다. 시제품이 설계 문서의 서술보다 더 거부하는 차이이며, 받아들이면 안 되는 것을 받아들인 것은 아니다. 거부 위치는 `compiler/prototype/engine.cpp`의 클로저 바인딩 검사(`closure.access == CaptureAccess::Mutate && !st.is_mutable`)다. 다른 문서는 이 규칙을 호출 조건 없이 바인딩의 규칙으로 적는다. [안내서의 클로저 표](guide/language.ko.md#값을-소유하는-클로저와-파이프)는 캡처한 값을 바꾸는 클로저의 바인딩을 `var`로 적고, [동기 소유 클로저 기록](prereg/p1a-doc-typecheck.ko.md#동기-소유-클로저의-식-본문과-호출-모드)은 "`FnMut`는 새 클로저를 `var`로 받고"라고 적는다. 컴파일러 시험 두 곳(`tests/unit/frontend.cpp`의 `move-closure-field-assignment-is-mutation`·`move-closure-vec-push-is-mutation`, `tests/prototype/test_cli.py`의 `test_owned_move_closure_rejects_move_reentrancy_and_unimplemented_rebinding`)은 호출 없는 `let` 바인딩의 거부를 현재 동작으로 고정한다. `spec/diagnostics.md`에는 이 진단의 서술이 없다. 문서끼리도 02 §2.9와 안내서·기록의 서술이 다르다. 이슈 #93 작업 중 §2.9 246행을 대조하며 드러났다. 재현과 결과는 아래 "ANO-012 재현"에 있다. | 미분류(`kcenon` 판정 전)(설계 서술보다 더 거부한 동작이고 주장이 깨지거나 값이 잘못 나가지는 않는다. ANO-005와 같은 방향이다. 09 기준표의 칸을 정한 판정 기록이 없다) | 종결. 2026-12-13에 `kcenon`이 선택지 1로 확정 종결: [02 §2.9](02-syntax.ko.md#29-클로저와-파이프라인)의 서술을 바인딩 규칙(`FnMut` 클로저는 `var`로 받는다)으로 고쳐 시제품·[언어 안내서](guide/language.ko.md#값을-소유하는-클로저와-파이프)·`tests/unit/frontend.cpp`·`tests/prototype/test_cli.py`·[원문 위치 대조 시험](../tests/doc/test_compiler_examples.py)과 일치시켰다. |
 
 ### ANO-007 재현
 
@@ -48,9 +48,9 @@ fn main() {
 }
 ```
 
-이 소스를 `float-divide.sal`로 저장하고 `salus check`, `salus run --engine ast`, `salus run --engine mir`, `salus build -o …` 뒤의 실행 파일로 돌렸다(macOS arm64, `474b9a0`의 처리계). `check`는 출력 없이 통과한다. 세 실행기는 모두 `true` 한 줄을 낸 뒤 표준 오류에 `float-divide.sal:4:11: [E_RUNTIME] division by zero`를 남기고 종료 코드 1로 끝난다. 당시의 03 §3.3대로라면 출력은 `true`, `true`, `after` 세 줄이다.
+이 소스를 `float-divide.sal`로 저장하고 `salus check`, `salus run --engine ast`, `salus run --engine mir`, `salus build -o …` 뒤의 실행 파일로 돌렸다(macOS arm64, `474b9a0`의 컴파일러). `check`는 출력 없이 통과한다. 세 실행기는 모두 `true` 한 줄을 낸 뒤 표준 오류에 `float-divide.sal:4:11: [E_RUNTIME] division by zero`를 남기고 종료 코드 1로 끝난다. 당시의 03 §3.3대로라면 출력은 `true`, `true`, `after` 세 줄이다.
 
-2026-11-30에 설계 문서를 고치면서 `a07a6d1`의 처리계(macOS arm64)로 다음 변형을 돌렸다. 실행 사례는 값을 함수 매개변수로 받아 계산하고, 계산 앞뒤에 `before`와 `after`를 출력한다. 세 실행기(`run --engine ast`, `run --engine mir`, `build` 뒤의 실행 파일)는 모든 변형에서 같은 표준 출력, 같은 진단(행·열 포함), 같은 종료 코드를 냈다. 멈춘 변형은 모두 `before`만 출력하고 `after`를 출력하지 않았다.
+2026-11-30에 설계 문서를 고치면서 `a07a6d1`의 컴파일러(macOS arm64)로 다음 변형을 돌렸다. 실행 사례는 값을 함수 매개변수로 받아 계산하고, 계산 앞뒤에 `before`와 `after`를 출력한다. 세 실행기(`run --engine ast`, `run --engine mir`, `build` 뒤의 실행 파일)는 모든 변형에서 같은 표준 출력, 같은 진단(행·열 포함), 같은 종료 코드를 냈다. 멈춘 변형은 모두 `before`만 출력하고 `after`를 출력하지 않았다.
 
 | 변형 | `check` | 세 실행기 |
 |---|---|---|
@@ -86,7 +86,7 @@ fn main() {
 }
 ```
 
-이 소스를 `unused.sal`로 저장하고 `f6b13fe`의 처리계(macOS arm64)로 돌렸다. 결과는 다음과 같다.
+이 소스를 `unused.sal`로 저장하고 `f6b13fe`의 컴파일러(macOS arm64)로 돌렸다. 결과는 다음과 같다.
 
 | 변형 | `salus check` | `salus run` |
 |---|---|---|
@@ -98,7 +98,7 @@ fn main() {
 
 02 §2.7대로라면 첫 행과 넷째 행도 정의 지점(5행)에서 진단이 나와야 한다.
 
-2026-11-29에 수정한 처리계(macOS arm64)로 같은 다섯 변형을 다시 돌렸다. `run --engine mir`와 `build`도 `check`와 같은 진단과 종료 코드 1이다.
+2026-11-29에 수정한 컴파일러(macOS arm64)로 같은 다섯 변형을 다시 돌렸다. `run --engine mir`와 `build`도 `check`와 같은 진단과 종료 코드 1이다.
 
 | 변형 | `salus check` | `salus run` |
 |---|---|---|
@@ -124,7 +124,7 @@ fn main() {
 }
 ```
 
-이 소스를 `ano.sal`로 저장하고 `4306fe4`의 처리계(macOS arm64)로 `salus check`를 돌렸다. `run --engine ast`·`run --engine mir`·`build`도 같은 진단과 종료 코드 1이다.
+이 소스를 `ano.sal`로 저장하고 `4306fe4`의 컴파일러(macOS arm64)로 `salus check`를 돌렸다. `run --engine ast`·`run --engine mir`·`build`도 같은 진단과 종료 코드 1이다.
 
 | 변형 | `salus check` |
 |---|---|
@@ -134,7 +134,7 @@ fn main() {
 
 셋째 행의 진단이 말하듯 `flip_xy`는 서로 다른 두 좌표계 사이의 변환이므로, 첫째·둘째 행의 안내는 쓸 수 있는 변환을 가리키지 않는다.
 
-2026-11-29에 수정한 처리계(macOS arm64)의 결과는 다음과 같다. 진단의 위치와 코드는 그대로다.
+2026-11-29에 수정한 컴파일러(macOS arm64)의 결과는 다음과 같다. 진단의 위치와 코드는 그대로다.
 
 | 변형 | 결과 |
 |---|---|
@@ -169,7 +169,7 @@ fn main() {
 }
 ```
 
-이 소스를 `ano.sal`로 저장하고 `6540fad`의 처리계(macOS arm64)로 `salus check`, `run --engine ast`, `run --engine mir`를 돌렸다.
+이 소스를 `ano.sal`로 저장하고 `6540fad`의 컴파일러(macOS arm64)로 `salus check`, `run --engine ast`, `run --engine mir`를 돌렸다.
 
 | 변형 | `6540fad`의 결과 |
 |---|---|
@@ -179,7 +179,7 @@ fn main() {
 | 셋째 행의 변형 끝에 `pending?;`을 더한다(대조) | `check` 통과, AST·MIR 모두 `7`, `failed`, 종료 코드 0 |
 | 셋째 행의 변형 끝에 `return Ok(());`를 더한다(명시적 탈출) | `check` 통과, AST·MIR 모두 `7`, `success`, 종료 코드 0 |
 
-2026-12-06에 수정한 처리계(macOS arm64)의 결과는 다음과 같다. `check`·`run --engine ast`·`run --engine mir`가 같은 진단과 종료 코드 1을 내고 출력은 없다.
+2026-12-06에 수정한 컴파일러(macOS arm64)의 결과는 다음과 같다. `check`·`run --engine ast`·`run --engine mir`가 같은 진단과 종료 코드 1을 내고 출력은 없다.
 
 | 변형 | 결과 |
 |---|---|
@@ -209,7 +209,7 @@ fn main() {
 }
 ```
 
-`3f45ee8`의 처리계(macOS arm64)로 `salus check`를 돌렸다. 모든 변형이 종료 코드 1이다.
+`3f45ee8`의 컴파일러(macOS arm64)로 `salus check`를 돌렸다. 모든 변형이 종료 코드 1이다.
 
 | 변형 | 결과 |
 |---|---|
@@ -243,7 +243,7 @@ fn main() {
 }
 ```
 
-`4c66154`의 처리계(macOS arm64)로 `salus check`와 `salus run --engine ast`를 돌렸다. 두 명령의 종료 코드와 진단이 같았다.
+`4c66154`의 컴파일러(macOS arm64)로 `salus check`와 `salus run --engine ast`를 돌렸다. 두 명령의 종료 코드와 진단이 같았다.
 
 | 10행(과 11행) | 결과 |
 |---|---|
@@ -294,7 +294,7 @@ fn main() {
 
 #### `ANO-012` 방향 선택지 비교 및 권장안 (`FnMut` `let` 바인딩 규칙)
 
-| 비교 항목 | 선택지 ① (권장): 문서를 바인딩 규칙으로 정합화 | 선택지 ②: 처리계를 호출 시점 거부로 변경 |
+| 비교 항목 | 선택지 ① (권장): 문서를 바인딩 규칙으로 정합화 | 선택지 ②: 컴파일러를 호출 시점 거부로 변경 |
 |---|---|---|
 | 변경 대상 | `docs/02-syntax.md` §2.9 (246행·270행) 문구를 "`FnMut` 클로저는 `var`로 받는다"로 수정, `spec/diagnostics.md` 진단 서술 보완 | `compiler/prototype/engine.cpp:4176` 바인딩 거부 완화 + 호출 지점 `FnMut` 불변 바인딩 거부 추가, `docs/guide/language.md`·`docs/prereg/p1a-doc-typecheck.md` 서술 수정 |
 | 시험 영향 | 기존 시험 3곳(`tests/unit/frontend.cpp:1641,1645`, `tests/prototype/test_cli.py:4799`, `tests/doc/test_compiler_examples.py:505-510`) 변경 불필요 (회귀 위험 0) | 기존 시험 3곳 기대값 수정 + 호출 시점 거부 회귀 시험 신규 작성 필요 |
@@ -317,4 +317,4 @@ fn main() {
 | `ANO-011` | 수정 확인 대기 | 2026-12-07 3-엔진 재확인 | 심각도 확정 후 `종결` | 없음 | [ ] 종결 / [ ] 보류 |
 | `ANO-012` | 열림 | 2026-12-07 영향 분석 완료 | 선택지 ① 채택(문서 바인딩 규칙 정합화) | 없음 | [ ] ① / [ ] ② |
 
-과거 설계 지적과 근거판은 [보수적 재검토](09-conservative-review.md)에 있다. 이 목록의 항목과 그 시점의 상태만으로 현재 제품 위험이나 관문 통과를 판정할 수 없다.
+과거 설계 지적과 근거판은 [보수적 재검토](09-conservative-review.ko.md)에 있다. 이 목록의 항목과 그 시점의 상태만으로 현재 제품 위험이나 검증 게이트 통과를 판정할 수 없다.

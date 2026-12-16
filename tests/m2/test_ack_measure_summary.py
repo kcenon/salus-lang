@@ -293,6 +293,69 @@ class AckMeasureSummaryTests(unittest.TestCase):
             self.assertEqual(summary["totals"]["build_failures"], 0)
             self.assertEqual(summary["totals"]["aborted"], 0)
             self.assertEqual(summary["totals"]["total_acks"], 18)
+            self.assertNotIn("cold_start_probe", summary)
+
+    def test_probe_cold_start_is_opt_in_and_preserves_default_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            script = root / "dummy-bin"
+            script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            script.chmod(0o755)
+            missing = root / "missing-bin"
+
+            probe = measure_ack.probe_cold_start(
+                {"salus": (script, ["--help"]), "processor": (missing, [])},
+                timeout_s=5.0,
+            )
+            self.assertTrue(probe["salus"]["available"])
+            self.assertEqual(len(probe["salus"]["samples_ms"]), 3)
+            self.assertGreaterEqual(probe["salus"]["cold_ms"], 0.0)
+            self.assertGreaterEqual(probe["salus"]["warm_ms"], 0.0)
+            self.assertEqual(
+                probe["salus"]["delta_ms"],
+                round(probe["salus"]["cold_ms"] - probe["salus"]["warm_ms"], 3),
+            )
+            self.assertFalse(probe["processor"]["available"])
+            self.assertEqual(probe["processor"]["error"], "not_found")
+
+            rows = self.completed_rows()
+            native_rows = [
+                {
+                    "repeat": 1,
+                    "case": row["case"],
+                    "engines": ["native"],
+                    "exit_code": 0,
+                    "report": {
+                        "status": "equivalent",
+                        "expected": {"native": {"status": "equivalent", "differences": []}},
+                        "ack_timing": {
+                            "deadline_ms": 250,
+                            "transport": "tcp",
+                            "elapsed_ns": {"native": row["report"]["ack_timing"]["elapsed_ns"]["native"]},
+                        },
+                    },
+                }
+                for row in rows
+            ]
+            with mock.patch.object(measure_ack, "run_trial", side_effect=native_rows):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    rc = measure_ack.main(["--engines", "native", "--repeats", "1", "--salus", str(script)])
+            self.assertEqual(rc, 0)
+            default_summary = json.loads(out.getvalue())
+            self.assertEqual(
+                set(default_summary),
+                {"deadline_ms", "host", "engines", "cases", "totals"},
+            )
+
+            with mock.patch.object(measure_ack, "run_trial", side_effect=copy.deepcopy(native_rows)):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    rc = measure_ack.main(
+                        ["--engines", "native", "--repeats", "1", "--salus", str(script), "--probe-cold-start"]
+                    )
+            self.assertEqual(rc, 0)
+            probed_summary = json.loads(out.getvalue())
+            self.assertIn("cold_start_probe", probed_summary)
+            self.assertTrue(probed_summary["cold_start_probe"]["salus"]["available"])
 
 
 if __name__ == "__main__":

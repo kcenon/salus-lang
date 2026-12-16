@@ -152,6 +152,14 @@ RC-031         〃                                check_rate_rejects_above_max, 
 SRS-PUMP-013   (구현 없음)                       —                                   —                          ⚠ 누락
 ```
 
+![IEC 62304 Traceability & Release Evidence Pipeline](images/diagrams/regulatory-traceability.svg)
+
+| Artifact Stage | Source / Command | Verified Property |
+|---|---|---|
+| Requirements & Hazard Tagging | `#[req("...")]`, `#[risk_control("...", hazard = "...")]` | Connects implementation functions and boundary tests directly in source |
+| Bidirectional Trace & Impact | `salus trace`, `salus trace --impact <rev>` | Detects unimplemented IDs, untested controls, and re-run targets per commit [CL-60] |
+| Evidence & Provenance Archive | `salus evidence --release`, `salus sbom`, `salus audit` | Bundles deterministic hashes, SLSA provenance, SBOM/SOUP metadata, and MIR coverage refs [CL-59][CL-64] |
+
 - **Verification of risk controls**: Functions annotated with `#[risk_control]` are linked to tests verifying boundary and abnormal values appropriate to the hazard. `salus trace` reports an omission if no verification test is linked [CL-60]. Reviewers inspect the value selection and assertions of the linked tests.
 - **Defects in the initial version**: The first version of this example was a one-liner named `clamp_rate` computing `r.min(MAX_RATE)`. It had two defects:
   - Passing `NaN` commanded the maximum rate. Because only normal-value tests existed, it passed both the postcondition and all tests ([09](09-conservative-review.md) D1).
