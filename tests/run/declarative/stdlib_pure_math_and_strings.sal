@@ -1,0 +1,16 @@
+// engines: both
+// expect-stdout: 42
+// expect-stdout: 3
+// expect-stdout: 5
+// expect-stdout: ok
+module decl.run.stdlib_math_strings;
+
+import salus.math;
+import salus.strings;
+
+fn main() {
+    io::println(math::abs_i32(-42));
+    io::println(math::min_i32(7, 3));
+    io::println(strings::char_len("salus"));
+    io::println(strings::trim("  ok  "));
+}

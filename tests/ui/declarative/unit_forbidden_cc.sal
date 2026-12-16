@@ -1,0 +1,5 @@
+module decl.ui.unit_forbidden_cc;
+
+fn main() {
+    let volume = 1.0[cc]; // expect-error: E_UNIT forbidden unit abbreviation
+}

@@ -1,0 +1,13 @@
+// engines: both
+// expect-stdout: before-panic
+// expect-panic: assertion failed
+module decl.run.panic_assert;
+
+fn worker() {
+    assert(false);
+}
+
+fn main() {
+    io::println("before-panic");
+    worker();
+}

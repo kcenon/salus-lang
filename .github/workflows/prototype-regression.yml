@@ -23,6 +23,7 @@ on:
       - "spec/grammar.ebnf"
       - "spec/diagnostics.md"
       - "tests/ui/**"
+      - "tests/run/**"
       - "tools/lint.py"
       - "tools/verify.py"
       - "tools/qualification_kit.py"
@@ -65,6 +66,11 @@ jobs:
 
       - name: Audit GitHub Actions 40-hex SHA pins
         run: python3 -IB tools/audit_action_pins.py --check-sha
+
+      - name: Run declarative .sal UI and 3-engine run fixtures
+        run: |
+          compiler/prototype/build/salus test --engines=both tests/ui/declarative
+          compiler/prototype/build/salus test --engines=both tests/run/declarative
 
       - name: Check structural performance guarantees in emitted IR and native code
         run: python3 -IB tests/perf/test_perf_guarantees.py compiler/prototype/build/salus -v
@@ -119,6 +125,7 @@ jobs:
             tests/prototype/test_opus55_stdlib_pure.py \
             tests/prototype/test_opus55_runtime_systems.py \
             tests/prototype/test_array_assign_and_float_range.py \
+            tests/prototype/test_declarative_sal_runner.py \
             tests/prototype/test_integer_unit_convert.py \
             tests/prototype/test_kcenon_live_link.py; do
             echo "=== Running $suite ==="

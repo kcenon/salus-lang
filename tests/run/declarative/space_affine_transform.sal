@@ -1,0 +1,10 @@
+// engines: both
+// expect-stdout: 0 mm
+module decl.run.space_affine;
+
+fn main() {
+    let origin = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    let other = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);
+    let aligned = Affine::<Ras, Lps>::flip_xy() * other;
+    io::println(origin.distance(aligned));
+}
