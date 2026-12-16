@@ -4,7 +4,7 @@
 
 문제를 찾는 도구는 세 가지다. 지금 실행을 멈춰 가며 보는 **디버거**, 실행 순서에 따라 달라지는 문제를 찾는 **스케줄 탐색**([동시성](concurrency.ko.md#가능한-순서를-모두-찾아보기)), 이미 일어난 실행을 그대로 다시 돌리는 **실행 기록**이다. 디버거와 재생은 MIR 인터프리터 위에서 동작한다.
 
-![이중 실행 파이프라인 및 차등 동등성](../images/diagrams/dual-execution-pipeline.svg)
+![이중 실행 파이프라인 및 차등 동등성](../images/diagrams/dual-execution-pipeline.ko.svg)
 
 ## 디버거
 

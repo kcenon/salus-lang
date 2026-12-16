@@ -1,34 +1,95 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 355" width="100%" role="img" aria-label="Runtime Bridge Architecture: Standalone Shims vs kcenon C++20 Adapters">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 444" width="100%" role="img" aria-label="Runtime Bridge Architecture: Standalone Shims vs kcenon C++20 Adapters">
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
-    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/></marker>
-    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/></marker>
-    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/></marker>
-    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/></marker>
-    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/></marker>
+    <linearGradient id="salus-brand-grad" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="52%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <clipPath id="frame-clip">
+      <rect x="2" y="2" width="956" height="440" rx="15"/>
+    </clipPath>
+    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-cobalt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#0D9488"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-crimson" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#DC2626"/>
+    </marker>
   </defs>
-  <rect x="2" y="2" width="896" height="351" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-  <text x="450.0" y="28" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a">Runtime Bridge Architecture: Standalone Shims vs kcenon C++20 Adapters</text>
-  <text x="450.0" y="47" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748b">Identical extern &quot;C&quot; flat error ABI supports zero-dependency default builds and production adapters</text>
-  <rect x="28" y="62" width="844" height="54" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
-  <text x="450.0" y="86.0" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1e3a8a">Salus Programs &amp; stdlib/salus/ Modules (salus.tls, salus.http, salus.db, salus.dicom, salus.audit, salus.pool)</text>
-  <text x="450.0" y="103.0" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#1d4ed8">RAII wrappers (~TlsListener, ~DbHandle, ~DicomDataset) enforce cleanup and Result propagation</text>
-  <line x1="450" y1="116" x2="450" y2="136" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
-  <rect x="28" y="138" width="844" height="54" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
-  <text x="450.0" y="162.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#78350f">Stable extern &quot;C&quot; Boundary (Zero Exceptions Cross FFI  |  Flat Negative Codes  |  NUL-Byte Rejection)</text>
-  <text x="450.0" y="178.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#b45309">Enforced invariants: CL-04 no PHI in logs | CL-09 TLS timeouts | CL-10 separated audit/log | CL-29 crash recovery</text>
-  <polyline points="260,192 260,212" fill="none" stroke="#059669" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-emerald)"/>
-  <polyline points="640,192 640,212" fill="none" stroke="#4f46e5" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-indigo)"/>
-  <rect x="28" y="214" width="412" height="120" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
-  <text x="234.0" y="248.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#064e3b">Default: Standalone C99 Runtime Shims</text>
-  <text x="234.0" y="264.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#047857">stdlib/salus/*_shim.c -&gt; libsalus_rt.a</text>
-  <text x="234.0" y="280.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#047857">Zero external dependencies (builds offline in CI)</text>
-  <text x="234.0" y="295.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#047857">POSIX sockets, SQLite3 WAL fallback, FNV-1a chain</text>
-  <text x="234.0" y="311.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#047857">Cross-compilation &amp; deterministic replay safe</text>
-  <rect x="460" y="214" width="412" height="120" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
-  <text x="666.0" y="248.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#312e81">Opt-in: kcenon C++20 Ecosystem Adapters</text>
-  <text x="666.0" y="264.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#4338ca">runtime/adapters/kcenon_*.cpp + libkcenon_salus.a</text>
-  <text x="666.0" y="280.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#4338ca">tools/kcenon_deps.py --fetch --build</text>
-  <text x="666.0" y="295.75" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#4338ca">thread_system, logger_system, network_system,</text>
-  <text x="666.0" y="311.25" text-anchor="middle" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#4338ca">database_system (WAL), container_system</text>
+  <rect x="2" y="2" width="956" height="440" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <g clip-path="url(#frame-clip)"><rect x="2" y="2" width="956" height="5" fill="url(#salus-brand-grad)"/></g>
+  <g transform="translate(26 20)"><path d="M 5 0 L 17 0 L 21 4 L 21 13 C 21 18 16.5 21 11 24 C 5.5 21 1 18 1 13 L 1 4 Z" fill="url(#salus-brand-grad)"/><rect x="7" y="10.2" width="8" height="2.4" rx="0.6" fill="#FFFFFF"/><rect x="9.8" y="7.4" width="2.4" height="8" rx="0.6" fill="#FFFFFF"/></g>
+  <text x="56" y="29" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.2" fill="#0D9488">NATIVE RUNTIME BRIDGE</text>
+  <text x="56" y="49" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">Runtime Bridge Architecture: Standalone C99 vs kcenon C++20</text>
+  <text x="56" y="67" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748B">One exception-free extern &quot;C&quot; ABI supports zero-dependency CI builds and all eight kcenon ecosystem systems</text>
+  <line x1="24" y1="79" x2="936" y2="79" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="24" y="94" width="912" height="58" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 94 H 926 Q 936 94 936 104 V 117 H 24 V 104 Q 24 94 34 94 Z" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.3"/>
+  <text x="480.0" y="109.568" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#1E3A8A">Salus Programs &amp; stdlib/salus/ Runtime Wrappers (tls, http, framing, db, pool, audit, log, dicom)</text>
+  <text x="480" y="137" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#1E40AF">Move-only RAII handles (~TlsStream, ~DbHandle, ~FrameBuf, ~DicomDataset) enforce cleanup and Result propagation</text>
+  <line x1="480" y1="152" x2="480" y2="172" stroke="#0D9488" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+  <rect x="24" y="174" width="912" height="68" rx="10" fill="#FFFFFF" stroke="#D97706" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 174 H 926 Q 936 174 936 184 V 197 H 24 V 184 Q 24 174 34 174 Z" fill="#FEF3C7" stroke="#D97706" stroke-width="1.3"/>
+  <text x="480.0" y="189.568" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#78350F">Stable extern &quot;C&quot; C ABI Boundary (Zero Exceptions Cross FFI  •  Flat Negative Codes  •  NUL-Byte Rejection)</text>
+  <rect x="38.0" y="202" width="118.0" height="19" rx="9.5" fill="#FFFFFF" stroke="#D97706" stroke-width="1.0"/>
+  <text x="97.0" y="215" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#78350F">salus_rt_pool.h</text>
+  <rect x="184.8" y="202" width="114.0" height="19" rx="9.5" fill="#FFFFFF" stroke="#D97706" stroke-width="1.0"/>
+  <text x="241.8" y="215" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#78350F">salus_rt_net.h</text>
+  <rect x="327.6" y="202" width="124.0" height="19" rx="9.5" fill="#FFFFFF" stroke="#D97706" stroke-width="1.0"/>
+  <text x="389.6" y="215" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#78350F">salus_rt_bytes.h</text>
+  <rect x="480.40000000000003" y="202" width="110.0" height="19" rx="9.5" fill="#FFFFFF" stroke="#D97706" stroke-width="1.0"/>
+  <text x="535.4000000000001" y="215" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#78350F">salus_rt_db.h</text>
+  <rect x="619.2" y="202" width="156.0" height="19" rx="9.5" fill="#FFFFFF" stroke="#D97706" stroke-width="1.0"/>
+  <text x="697.2" y="215" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#78350F">salus_rt_observability.h</text>
+  <rect x="804.0" y="202" width="118.0" height="19" rx="9.5" fill="#FFFFFF" stroke="#D97706" stroke-width="1.0"/>
+  <text x="863.0" y="215" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="8.8" font-weight="700" fill="#78350F">salus_rt_pacs.h</text>
+  <text x="480" y="234" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="600" fill="#B45309">Boundary Invariants:  CL-04 (no plaintext PHI)   •   CL-09 (TLS timeouts)   •   CL-10 (separated sinks)   •   CL-29 (crash recovery)</text>
+  <line x1="248" y1="242" x2="248" y2="264" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+  <line x1="712" y1="242" x2="712" y2="264" stroke="#4F46E5" stroke-width="1.8" marker-end="url(#arrow-indigo)"/>
+  <rect x="24" y="266" width="446" height="156" rx="10" fill="#FFFFFF" stroke="#059669" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 266 H 460 Q 470 266 470 276 V 294 H 24 V 276 Q 24 266 34 266 Z" fill="#D1FAE5" stroke="#059669" stroke-width="1.3"/>
+  <text x="38" y="284.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#064E3B">Default: Standalone C99 Runtime Shims</text>
+  <rect x="368.18" y="270.5" width="91.82000000000001" height="19" rx="9.5" fill="#059669" stroke="#059669" stroke-width="1.0"/>
+  <text x="414.09000000000003" y="283.42" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">DEFAULT / CI</text>
+  <circle cx="41.5" cy="310.5" r="2.6" fill="#059669"/>
+  <text x="50" y="314.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#064E3B">Source: stdlib/salus/*_shim.c  →  libsalus_rt.a</text>
+  <circle cx="41.5" cy="332.0" r="2.6" fill="#059669"/>
+  <text x="50" y="335.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#064E3B">Zero external C++ dependencies (builds offline in CI)</text>
+  <circle cx="41.5" cy="353.5" r="2.6" fill="#059669"/>
+  <text x="50" y="357.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#064E3B">OpenSSL 3 TLS/HTTP · SQLite3 WAL · DICOM Part 10 / PS3.15</text>
+  <circle cx="41.5" cy="375.0" r="2.6" fill="#059669"/>
+  <text x="50" y="378.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#064E3B">Safe for cross-compilation &amp; deterministic .salrec replay</text>
+  <circle cx="41.5" cy="396.5" r="2.6" fill="#059669"/>
+  <text x="50" y="400.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#064E3B">Verified under ASan / UBSan / TSan &amp; nightly libFuzzer</text>
+  <rect x="490" y="266" width="446" height="156" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 500 266 H 926 Q 936 266 936 276 V 294 H 490 V 276 Q 490 266 500 266 Z" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1.3"/>
+  <text x="504" y="284.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#312E81">Opt-In: kcenon C++20 Ecosystem Adapters</text>
+  <rect x="840.165" y="270.5" width="85.83500000000001" height="19" rx="9.5" fill="#4F46E5" stroke="#4F46E5" stroke-width="1.0"/>
+  <text x="883.0825" y="283.42" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">ZERO-PYTHON</text>
+  <circle cx="507.5" cy="310.5" r="2.6" fill="#4F46E5"/>
+  <text x="516" y="314.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#312E81">Source: runtime/adapters/kcenon_*.cpp + libkcenon_salus.a</text>
+  <circle cx="507.5" cy="332.0" r="2.6" fill="#4F46E5"/>
+  <text x="516" y="335.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#312E81">Native C++20 link resolution: salus build --backend kcenon</text>
+  <circle cx="507.5" cy="353.5" r="2.6" fill="#4F46E5"/>
+  <text x="516" y="357.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#312E81">Pre-fetch helper: tools/kcenon_deps.py (--fetch --build)</text>
+  <circle cx="507.5" cy="375.0" r="2.6" fill="#4F46E5"/>
+  <text x="516" y="378.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.3" font-weight="500" fill="#312E81">Bridges 8 repos: thread, container, database, network,</text>
+  <text x="516" y="398" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#312E81">logger, monitoring, pacs_system &amp; pacs_bridge (Linux &amp; macOS)</text>
 </svg>

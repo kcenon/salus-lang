@@ -8,24 +8,25 @@
 
 Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품** 단계다. 시제품으로 프로그램을 작성·검사·실행·디버깅·빌드할 수 있지만 v1 제품은 아니며 **의료기기 소프트웨어와 실제 환자 데이터에는 사용할 수 없다.**
 
-- **공식 단계**: 트랙 L(언어) **P0** 및 **P1a(타입과 단순 대여)** 완료(2026-12-15 `kcenon` P1a 종료 승인, 결정 #20); P1b 착수 전 G1 검증 게이트 판정 대기 중.
-- **통과한 관문**: **G0(착수)** 하나다. P1a 종료가 승인되어 **G1** 검증 게이트 판정(`#17`·`#36`·`#101`)을 앞두고 있으며 G1 이후 검증 게이트는 아직 통과 기록이 없다.
+- **공식 단계**: 트랙 L(언어) **P0** 및 **P1a(타입과 단순 대여)** 완료(2026-12-15 P1a 종료 승인); P1b 착수 전 **G1** 검증 게이트 판정 대기 중.
+- **통과한 관문**: **G0(착수)** 통과 완료. 다음 판정 관문은 **G1(투자 및 기준선 결정)**이며 G1 이후 관문은 아직 통과 기록이 없다.
 - **보장 명세표(Claim Ledger)**: 78개 항목(`spec/claims.ko.md`) 중 **23건이 시제품 범위에서 `Evidenced`로 승격**(단위 차원, 미사용 `Result`/퓨처, 좌표계, 완전 매칭(`match`), 이동·대여, 수치 변환, 계약, 모듈 경계, `Send`/`Sync`, 범위 역직렬화, 재현 빌드 등)되었으며 나머지 55건은 제품·임상 단계 대기 설계 항목이다. [시험한 주장](../prereg/claims-p1a-tested.ko.md)
 - **외부/임상 검토**: 실제 참가자 실험과 의료·규제 전문가 검토는 0건이다. 현재 근거는 모두 자동 검증과 기술 리허설이다.
 
 ## 최근에 달라진 것
 
-초기 P1a 시제품 기준선 이후 추가·강화된 주요 영역은 다음과 같다.
+초기 P1a 시제품 기준선 이후 강화된 아키텍처 역량은 다음과 같다.
 
-| 영역 | 시제품 구현 내용 | 안내 문서 |
+| 하위 시스템 | 아키텍처 역량 요약 | 안내 문서 |
 |---|---|---|
-| **언어와 타입** | 다중 파라미터 제네릭(`struct`/`enum`/`fn`, 교차 모듈 제네릭 호출), 제네릭 소멸자 및 `impl<T>`, 연관 타입(`type Item;`, `Self::Item`, `T::Item`)과 정의부 제약 검사를 갖춘 `concept`, 2차 대여 검사기(일반 `&mut T` 매개변수, NLL 기반 지역 `&T`/`&mut T`, 분리 필드 대여, 지역 `var` 구조체 필드 대입, 고정 배열 `[T; N]` 및 `&mut` Vec 첨자 대입, 댕글링 방지 `&T` 참조 반환), `#![safety_class(A\|B\|C)]` 정적 프로파일(`#[init]`, `#[bounded(N)]`, `#[req]`), 순수 `Phi::map`, `Option`/`Result`/`Vec` 콤비네이터(`map`, `filter`, `and_then`, `map_err`, `unwrap_or`, `is_some`/`is_ok`, `is_empty`, `pop`, `clear`, `fold`, `any`, `all`), `Quantity` 단위 다형성, 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), `T::from_str`(정수·`f32` 범위), `Send`/`Sync` 검사 | [언어 둘러보기](language.ko.md) · [안전 타입](safety.ko.md) |
-| **표준 라이브러리** | `stdlib/salus/` 23개 모듈: 순수 Salus 3-엔진 코어(`collections`, `strings`, `math`, `datetime`, `codec`, `json`, `path`, `cli`), 의료 도메인 시제품(`hl7`, `fhir`, `workflow`, RAII `dicom`), 런타임 연동 시스템(`env`, `fs`, `net`, `crypto`, `tls`, `http`, `framing`, `db`, `pool`, `audit`, `log`) | [표준 라이브러리](stdlib.ko.md) |
-| **동시성과 복구** | `for await`, `async move`, `Arc<T>`, 3-엔진 `task::supervise` 재시작 예산, 우선순위 네이티브 CPU 워커 풀(`--job-worker-order`), 결정론적 스케줄 탐색 | [동시성](concurrency.ko.md) |
-| **툴체인과 패키징** | `salus build --release`(PIE, stack-protector, 심볼 제거, 트레이스 훅 차단, C 심 하드닝), `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거, 라이브 핫 리로드, 암호화 실행 기록/재생 | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
-| **독립 런타임 심** | 평탄한 C ABI(`runtime/abi/salus_rt_*.h`) 아래 C99 심(`stdlib/salus/*_shim.c`): OpenSSL 3 TLS/HTTPS, SQLite3 WAL·내구 트랜잭션, DICOM Part 10 코덱·화이트리스트 PS3.15 비식별화, HL7 v2/MLLP 검증, 프레이밍, 분리 감사·로그 — ASan/UBSan 검증 완료 | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
-| **kcenon 생태계 어댑터** | `thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs`, `pacs_bridge`를 정적 링크하는 선택형 C++20 어댑터(`runtime/adapters/kcenon_*.cpp`, `tools/kcenon_deps.py`) — Linux x86-64·macOS arm64 실링크 CI 검증 완료 | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
-| **예제와 TUI** | 다중 모듈 의료 `.salproj` 프로젝트 10종, 아키텍처 원형 6종, Tier-0 결정론적 TUI 앱 3종(ADR-011), DICOM 루프백 Q/R, DICOM/FHIR/3D 수용 예제 7종 | [예제 모음](../../examples/README.ko.md) · [TUI 아키텍처](../tui-architecture.ko.md) |
+| **컴파일러와 3-엔진 코어** | 외부 C++ 의존성 없는 C++20 단일 프론트엔드 기반 AST·MIR VM·LLVM 네이티브 AOT 3중 동치(`--engines=both`), `#![safety_class(A\|B\|C)]` 프로파일 규칙(`#[init]`, `#[bounded(N)]`, `#[req]`), `Send`/`Sync` 검사 | [시스템 아키텍처](../architecture.ko.md) · [언어 둘러보기](language.ko.md) |
+| **제네릭·컨셉·NLL 대여** | 교차 모듈 다중 파라미터 제네릭, 제네릭 소멸자 `~T()` 및 `impl<T>`, 연관 타입(`Self::Item`)과 정의부 제약을 갖춘 `concept`, 2차 NLL 대여 검사(일반 `&mut T`, 분리 필드 분할, `[T; N]` 및 `&mut Vec` 첨자, 댕글링 차단 참조 반환) | [언어 둘러보기](language.ko.md) · [안전 타입](safety.ko.md) |
+| **의료·콤비네이터 타입** | `Quantity` 단위 다형성, 의미 단위(`Gy`/`Sv`, `Bq`/`Hz`, `HU`), 정수·`f32` `T::from_str` 범위 타입, 순수 `Phi::map` + 감사 `reveal`, `Option`/`Result`/`Vec` 함수형 콤비네이터 | [안전 타입](safety.ko.md) |
+| **표준 라이브러리 (23종)** | 3계층 `stdlib/salus/`: 순수 3-엔진 코어(8종), 합성 임상 프로토콜(`hl7`, `fhir`, `workflow`, RAII `dicom`), 런타임 연동 시스템(`env`, `fs`, `net`, `crypto`, `tls`, `http`, `framing`, `db`, `pool`, `audit`, `log`) | [표준 라이브러리](stdlib.ko.md) |
+| **동시성과 결정론** | `for await`, `async move`, `Arc<T>`, 3-엔진 `task::supervise` 재시작 예산, 우선순위 네이티브 CPU 워커 풀(`--job-worker-order`), 가상 시계 타임아웃, 스케줄 탐색 | [동시성](concurrency.ko.md) |
+| **툴체인·IDE·패키징** | `salus build --release` 하드닝, `salus pkg`(`salus.lock`, 벤더링), 다중 파일 MIR 디버거와 라이브 핫 리로드, XChaCha20 실행 기록·재생, LSP, VS Code / Antigravity 확장(`0.39.0`) | [도구 사용](tools.ko.md) · [CLI 사용법](../usage.ko.md) |
+| **이중 런타임 백엔드** | 무의존 독립 C99 심(`libsalus_rt.a`) 대 선택형 `kcenon` C++20 어댑터(8개 생태계 저장소) — 6종 `extern "C"` C ABI 헤더와 Python 없는 네이티브 C++20 링크 지원 | [kcenon 런타임 ABI](../runtime/kcenon-runtime-abi.ko.md) |
+| **임상 프로젝트와 TUI** | 다중 모듈 의료 `.salproj` 프로젝트 10종, 아키텍처 원형 6종, Tier-0 결정론적 TUI 앱 3종(ADR-011), DICOM 루프백 Q/R, DICOM/FHIR/3D 수용 예제 7종 | [예제 모음](../../examples/README.ko.md) · [TUI 아키텍처](../tui-architecture.ko.md) |
 
 ## 지금 동작하는 기능
 
@@ -59,38 +60,35 @@ Salus는 **언어 설계 초안(v0.1.6)과 실행 가능한 3-엔진 시제품**
 
 ## 로드맵
 
-```text
-[G0 통과] ─┬─ 트랙 L: P0(완료) → P1a(완료) → [G1(대기)] → P1b → P2 → [G2] → P3(MVP) → [G3] → P3b → [G3b] → P5 → [G4] → v1
-           └─ 트랙 M: M1 → M2·M3 → M4 …   (어느 언어에서나 쓸 의료 검증 자산)
-```
+![이중 트랙 로드맵 및 검증 게이트 (G0 → G4)](../images/diagrams/roadmap-tracks-gates.ko.svg)
 
 | 단계 | 목표 | 상태 |
 |---|---|---|
 | **P0** 문법 실험 | 문법 확정, 문서 예제 파싱, AST 인터프리터 | 완료 |
-| **P1a** 타입과 단순 대여 | 타입, 단위, 1차 대여 검사, MIR 인터프리터 | **완료** (2026-12-15 `kcenon` 종료 승인, `develop` @ `fbf59ad`) |
-| **G1** 투자 결정 | 잔여 일정, 대안 비교, 제품 개발 절차 평가 | **다음 검증 게이트 — 소유자 판정 대기** (P1a 종료 승인 완료; 2026-12-06 결정으로 참가자 실험은 검증 게이트 조건에서 제외) |
-| **P1b / P2** 디버거·네이티브 | REPL, DAP, 기록/재생, LLVM 백엔드, 하드닝 | 시제품 선행 구현 존재; 공식 단계 검증 게이트는 G1 이후 |
-| **P3 / P3b** 의료 MVP·게이트웨이 | `std.net`, HL7 v2/MLLP, FHIR R4, DICOM SCP, 영상 게이트웨이, 2차 대여 검사 | 시제품 심·kcenon 어댑터 존재; 공식 제품 단계는 G2 이후 |
-| **P5** 규제 도구 | 안전 등급 프로파일(A/B), 추적성, SBOM, 증거 패키지 | 예정 |
+| **P1a** 타입과 단순 대여 | 타입, 단위, 1차 대여 검사, MIR 인터프리터 | **완료** (2026-12-15 P1a 종료 승인) |
+| **G1** 투자 결정 | 잔여 일정, 대안 비교, 제품 개발 절차 평가 | **다음 검증 게이트 — 판정 대기** (P1a 종료 완료; 2026-12-06 결정으로 참가자 실험 조건 제외) |
+| **P1b / P2** 디버거·네이티브 | REPL, DAP, 기록/재생, LLVM 백엔드, 하드닝 | 시제품 선행 구현 존재; 공식 단계 관문은 G1 이후 |
+| **P3 / P3b** 의료 MVP·게이트웨이 | `std.net`, HL7 v2/MLLP, FHIR R4, DICOM SCP, 영상 게이트웨이, 2차 대여 검사 | 시제품 심·`kcenon` 어댑터 존재; 공식 제품 단계는 G2 이후 |
+| **P5** 규제 도구 | 안전 등급 프로파일(A/B), 추적성, SBOM, 증거 패키지 | 사전 자격 CLI·자격 키트 존재; 공식 밸리데이션은 P3b 이후 |
 | **v1** | Class A/B 의료 소프트웨어용 툴체인(연동 엔진, PACS 게이트웨이) | P0~P3b 및 P5 완료 필요 |
 | **v1 이후** | PACS 조회/전송·DICOMweb(P4), 3D 렌더링, GUI 기반, `import cpp`, Class C | 장기 로드맵(일정 미정) |
 
 ## 알려진 이상 항목과 품질 지표
 
-미결 및 수정 확인 대기 이상 항목은 [이상 목록](../anomalies.ko.md)(`ANO-001`~`ANO-012`)에서 관리하며, 컴파일러 커버리지·변이 시험·수용 시나리오 지표는 [컴파일러 품질 지표](../prereg/toolchain-quality.ko.md)와 [P1a 종료 근거](../prereg/p1a-exit-evidence.ko.md)에 기록되어 있다.
+이상 항목 대장은 [이상 목록](../anomalies.ko.md)(`ANO-001`~`ANO-012`, 전수 공식 종결)에서 관리하며, 컴파일러 커버리지·변이 시험·수용 시나리오 지표는 [컴파일러 품질 지표](../prereg/toolchain-quality.ko.md)와 [P1a 종료 근거](../prereg/p1a-exit-evidence.ko.md)에 기록되어 있다.
 
 ## 보수적 품질 평가
 
-시제품 성숙도를 과대평가하지 않기 위해 Salus는 보수적 기준의 외부 읽기 전용 교차 감사를 주기적으로 수행한다(런타임·툴체인 기준 `fb9aa79` v14 무조건 승인; Track O12–O15 반영 후 언어 코어 + 표준 라이브러리 `claude-opus-5-5` 12차 재감사 `f9d14a0`):
+시제품 성숙도를 과대평가하지 않기 위해 Salus는 정적 교차 감사와 지속적 자동 검증을 토대로 **시제품 공학 품질**과 **실제 의료기기 출시 준비도**를 엄격히 분리해 평가한다:
 
 | 평가 항목 | 점수 (5.0 만점) | 근거 및 잔여 과제 |
 |---|---|---|
-| **언어 코어 성숙도** | **4.9 / 5.0** | `f9d14a0` 기준 `claude-opus-5-5` 12차 재감사에서 2회 연속(#11 `3cc0651`, #12 `f9d14a0`) **Critical 0 / High 0 / Medium 0 / Low 0** 확인. Track O12–O14에서 `concept` 정의부 스코프 처리, 제네릭 함수·메서드 불투명 concept-witness 검증, 제네릭 `impl<T>` 시그니처 검증, 독립 불투명 `Quantity` 차원, FFI `str` UTF-8 경계 불변식을 모두 해소했으며, 0.1점 보류는 읽기 전용 정적 감사 범위 한계에만 기인함. |
-| **표준 라이브러리 성숙도** | **4.9 / 5.0** | `f9d14a0` 기준 `claude-opus-5-5` 12차 재감사에서 **Critical 0 / High 0 / Medium 0** 확인(8~11차 재감사 지적 전수 PASS: TLS/HTTP 논블로킹 CL-09 단일 단조 데드라인, 스트림별 직렬화, 감사·로그·DB/WAL/SHM 파일 `0600` 권한, UTF-8 스트리밍 carry 보존, 양 백엔드 SQLite WAL/`synchronous` 검증 및 스키마 통일, `tls_listen` IPv6·`-3` 오류 코드 파리티, 공유 핸들 용량 매크로 통일) 후, Track O16에서 남은 Low 2건 — IPv6 리터럴 `Host: [::1]:port` 대괄호 및 IP 리터럴 SNI 생략(N12-L1), SQLite `journal_state` 엄격 정수 저장 클래스 정규화(N12-L2) — 을 독립 C99 심과 `kcenon` C++20 어댑터 양쪽에서 전수 해소함(잔여 결함 0건; 0.1점 보류는 정적 감사 범위 한계에만 기인함). |
-| **독립 C99 백엔드 + 컴파일러 시제품** | **5.0 / 5.0** | 3-엔진 동치(AST/MIR/LLVM), CMake 프리셋(`compiler/prototype/CMakePresets.json`), 12종 libFuzzer 하네스 + 야간 퍼징(`fuzz-nightly.yml`), TSan/MSan CI, 3종 차등 파리티 오라클, LLVM 커버리지 + `tools/quality.py --gate`, 이상치 12건(`ANO-001`–`ANO-012`) 전수 공식 종결(잔여 결함 0건). |
-| **`kcenon` C++20 실링크 백엔드** | **5.0 / 5.0** | Linux x86-64·macOS arm64 CI(ASan/UBSan + TSan + Valgrind/ASan soak), 6개 어댑터 전수 `kcenon-fuzz-nightly.yml` 배선(Linux 5종 libFuzzer + macOS `network` ASan/UBSan 퍼징), `GenSlotTable` 100만 회 동시 ABA 스트레스, C99↔`kcenon` 크로스 백엔드 파리티 CI, 빌드 스탬프 v2(`salus.build_stamp.v2`) 및 실패 시 정리, `inputs.ref` 검증, `commit_sha` + `tree_sha`/`tree_sha256` 이중 락파일 검증 완료(잔여 결함 0건). |
-| **시제품 범위 종합 품질** | **4.9 / 5.0** | 인프라·런타임 기준(`fb9aa79`) 5.0/5.0 검증 완료(이중 빌드 바이트 동일 재현 빌드 CI, ECDSA P-256 릴리스 서명·CycloneDX 1.5 SBOM·provenance, 멀티 컴파일러·Python CI 매트릭스, 100% 40-hex SHA 액션 핀, lint/typecheck 게이트); `claude-opus-5-5` 12차 재감사(`f9d14a0`) 및 Track O16 반영 기준 언어 코어 4.9/5.0(결함 0건), 표준 라이브러리 4.9/5.0(0C/0H/0M/0L). |
-| **실제 의료기기 출시 준비도** | **1.5 / 5.0** | 별도 임상·규제 축: 공식 단계는 트랙 L **P1a**(`G0`만 통과)이며 인증된 제품용 `med.*` 라이브러리, 전체 P5 규제 수명주기 산출물, 컴파일러 툴 적격성 평가, 외부 임상·규제 전문가 검토가 미완료 상태. **임상·실환자 데이터 사용 불가.** |
+| **언어 코어 성숙도** | **4.9 / 5.0** | 2회 연속 독립 읽기 전용 교차 감사에서 **Critical 0 / High 0 / Medium 0 / Low 0** 확인(`concept` 정의부 스코프, 불투명 concept-witness 검증, 제네릭 `impl<T>`, 독립 불투명 `Quantity` 차원, FFI UTF-8 경계 완결). 0.1점 보류는 읽기 전용 정적 감사 범위 한계에만 기인함. |
+| **표준 라이브러리 성숙도** | **4.9 / 5.0** | 23개 모듈 전반에서 **0C / 0H / 0M / 0L** 확인(TLS/HTTP 단일 단조 데드라인, 스트림별 직렬화, 감사·로그·DB/WAL `0600` 권한, UTF-8 스트리밍 carry 보존, 양 백엔드 SQLite WAL·정수 저장 클래스 통일, IPv6 리터럴 `Host`/SNI 규약, 핸들 용량 상수 통일). 0.1점 보류는 정적 감사 범위 한계에만 기인함. |
+| **독립 C99 백엔드 + 컴파일러 시제품** | **5.0 / 5.0** | 3-엔진 동치(AST/MIR/LLVM), CMake 프리셋, 12종 libFuzzer 하네스 + 야간 퍼징, TSan/MSan/ASan/UBSan CI, M1/M2/HU 독립 차등 오라클 3종, LLVM 커버리지·품질 게이트, 이상치 `ANO-001`~`ANO-012` 전수 종결(**잔여 결함 0건**). |
+| **`kcenon` C++20 실링크 백엔드** | **5.0 / 5.0** | Linux x86-64·macOS arm64 실링크 CI(ASan/UBSan + TSan + soak 시험), 6종 C ABI 어댑터 야간 퍼징, 핸들 테이블 100만 회 동시 ABA 스트레스, C99 교차 파리티, 빌드 스탬프 및 이중 해시 락파일 검증 완료(**잔여 결함 0건**). |
+| **시제품 범위 종합 품질** | **4.9 / 5.0** | 인프라·런타임 CI(이중 빌드 바이트 동일 재현성, ECDSA P-256 릴리스 서명, CycloneDX 1.5 SBOM, 40-hex 액션 핀, 무파이썬 코어 경계) 5.0/5.0과 언어 코어(4.9)·표준 라이브러리(4.9)를 종합한 수치(**0C/0H/0M/0L**). |
+| **실제 의료기기 출시 준비도** | **1.5 / 5.0** | 별도 임상·규제 축: 공식 단계는 트랙 L **P1a**(`G0`만 통과)이며 인증된 제품용 `med.*` 라이브러리, 공식 P5 도구 적격성 평가, 외부 RA·침투 테스트가 미완료 상태. **임상·실환자 데이터 사용 불가.** |
 
 ## Salus를 시험해 볼 때 권장 사항
 

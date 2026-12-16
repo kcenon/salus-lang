@@ -6,7 +6,7 @@
 
 현재 실행 근거는 합성 ADT A01 메시지 8건의 ACK, 최종 FHIR Patient와 감사 기록이다. Salus 처리기는 메시지 처리 결과를 계산하고 Python 수신 어댑터가 TCP·FHIR 통신과 SQLite 저널을 맡는다. Rust 비교판과 세 Salus 실행기를 고정 기대값에 대조하며, HAPI FHIR를 사용한 시험은 서버 버전과 재시작 지점을 별도로 기록했다. 아래 지도는 앞으로 언어 라이브러리가 맡을 API까지 포함한다. [A01 실행 방법과 관측 결과](prereg/m2-a01-equivalence.ko.md)
 
-![Salus 표준·의료 라이브러리 계층 지도](images/diagrams/med-library-map.svg)
+![Salus 표준·의료 라이브러리 계층 지도](images/diagrams/med-library-map.ko.svg)
 
 | 모듈 | 범위 및 역할 | 명세 |
 |---|---|---|
@@ -498,7 +498,7 @@ v1 제품의 화면은 Salus 밖에서 만든다([08](08-roadmap.ko.md) 8.14). S
 
 ### 요약: 트랜잭션 파이프라인 및 3-갈래 결과 복구
 
-![영상 게이트웨이 트랜잭션 파이프라인 및 정정 루프](images/diagrams/hl7-a01-pipeline.svg)
+![영상 게이트웨이 트랜잭션 파이프라인 및 정정 루프](images/diagrams/hl7-a01-pipeline.ko.svg)
 
 | 외부 효과 결과 | 본 보관소 (`med.pacs.store`) | FHIR R4 (`ImagingStudy`) | 검사 반영 기록 및 격리 원본 수명주기 |
 |---|---|---|---|

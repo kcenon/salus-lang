@@ -2,13 +2,24 @@
 
 > **언어**: [English](README.md) | **한국어**
 
-이 디렉터리에는 실행 가능한 단일 파일 예제, 다중 모듈 의료 도메인 `.salproj` 프로젝트, 아키텍처 원형, Tier-0 결정론적 TUI 앱, DICOM/FHIR 수용 예제, 그리고 제품 설계 예시가 정리되어 있다.
+이 디렉터리에는 실행 가능한 단일 파일 예제, 다중 모듈 의료 도메인 `.salproj` 프로젝트, 아키텍처 원형, Tier-0 결정론적 TUI 앱, DICOM/FHIR 수용 예제, 그리고 제품 설계 예시가 정리되어 있다. 각 계층이 언어 코어·안전 타입·런타임 C ABI와 어떻게 연결되는지는 [시스템 아키텍처 가이드](../docs/architecture.ko.md)를 참고한다.
 
-먼저 저장소 루트에서 시제품을 빌드한다.
+저장소 루트에서 시제품을 빌드하고 검증한다:
 
 ```sh
 make -C compiler/prototype -j
+compiler/prototype/build/salus test --engines=both examples/prototype.sal   # 3-엔진 동등성 검증
+compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
 ```
+
+| 예제 계층 | 대표 검증 명령 | 다루는 아키텍처 범위 |
+|---|---|---|
+| **1. 단일 파일 실습** | `salus test --engines=both <파일.sal>` | 기본 문법, 계약, RAII 해제 순서, 비동기 채널, CPU 잡, 추적성 |
+| **2. 의료 `.salproj` 프로젝트 (10종)** | `salus verify <프로젝트.salproj>` | 다중 모듈 UCUM 단위, `Lps`/`Ras` 좌표, `Phi<T>`, 코드 검증, `task::supervise` |
+| **3. 아키텍처 원형 (6종)** | `salus verify` / `emit-llvm --no-salus-runtime` | 무런타임 임베디드, 순수 라이브러리, 리플레이 CLI, MLLP 브리지, 원자 보관소, 배치 엔진 |
+| **4. Tier-0 TUI 앱 (3종)** | `salus verify <tui.salproj>` | 터미널 드라이버와 분리된 결정론적 프레임버퍼 UI (`ADR-011`) |
+| **5. DICOM 및 v1.1/v1.2 스위트** | `salus verify` / `tests/dicom/` | 루프백 DIMSE C-ECHO/C-STORE/Q-R과 MWL·StgCmt·MPPS·FHIR IG/R5·3D 볼륨 |
+| **6. 제품 설계 예시 (3종)** | `python3 -B tools/doccheck/check.py --syntax` | 미래 제품 목표 문법 예시(실행 대상 아님) |
 
 ## 1. 단일 파일 언어 예제
 

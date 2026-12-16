@@ -8,7 +8,7 @@
 
 현재 시제품에서 `salus run`은 AST 참조 실행기를, `salus run --engine mir`는 MIR 인터프리터를 선택한다. `salus build -o`는 LLVM을 거쳐 네이티브 파일을 만든다. 세 명령 모두 `.salproj`의 `entry`를 사용할 수 있다. `salus verify`는 지정된 범위의 테스트별 출력·감사·반환 또는 패닉을 세 실행기에서 대조한다. 아래 구조도는 제품 단계의 디버그·배포 모드를 설명한다. [프로젝트 사용법](usage.ko.md#salproj로-프로그램과-검증-자료-공유하기) · [G2가 고정한 관측 지점](prereg/g2-coverage.ko.md)
 
-![이중 실행 파이프라인 및 차등 동등성](images/diagrams/dual-execution-pipeline.svg)
+![이중 실행 파이프라인 및 차등 동등성](images/diagrams/dual-execution-pipeline.ko.svg)
 
 | 단계 · 실행 모드 | 주요 구성 요소 | 검증 및 런타임 역할 |
 |---|---|---|

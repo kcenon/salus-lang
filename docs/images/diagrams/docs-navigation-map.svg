@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 456" width="100%" role="img" aria-label="Salus Documentation Architecture &amp; Reading Paths">
+  <defs>
+    <linearGradient id="salus-brand-grad" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="52%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <clipPath id="frame-clip">
+      <rect x="2" y="2" width="956" height="452" rx="15"/>
+    </clipPath>
+    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-cobalt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#0D9488"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-crimson" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#DC2626"/>
+    </marker>
+  </defs>
+  <rect x="2" y="2" width="956" height="452" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <g clip-path="url(#frame-clip)"><rect x="2" y="2" width="956" height="5" fill="url(#salus-brand-grad)"/></g>
+  <g transform="translate(26 20)"><path d="M 5 0 L 17 0 L 21 4 L 21 13 C 21 18 16.5 21 11 24 C 5.5 21 1 18 1 13 L 1 4 Z" fill="url(#salus-brand-grad)"/><rect x="7" y="10.2" width="8" height="2.4" rx="0.6" fill="#FFFFFF"/><rect x="9.8" y="7.4" width="2.4" height="8" rx="0.6" fill="#FFFFFF"/></g>
+  <text x="56" y="29" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.2" fill="#0D9488">DOCUMENTATION NAVIGATION MAP</text>
+  <text x="56" y="49" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">Salus Documentation Architecture &amp; Reading Paths</text>
+  <text x="56" y="67" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748B">Keep verified prototype documentation distinct from target product design specifications</text>
+  <line x1="24" y1="79" x2="936" y2="79" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="26" y="102" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#0D9488" letter-spacing="0.9">ROLE-BASED READING TRACKS</text>
+  <rect x="24" y="108" width="219" height="46" rx="8" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.4"/>
+  <text x="36" y="126" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#1E3A8A">First-Time Learner</text>
+  <text x="36" y="143" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.7" font-weight="600" fill="#1E40AF">getting-started → tutorial → examples</text>
+  <rect x="255" y="108" width="219" height="46" rx="8" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.4"/>
+  <text x="267" y="126" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#134E4A">C++ / Rust Engineer</text>
+  <text x="267" y="143" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.7" font-weight="600" fill="#0F766E">from-cpp-rust → safety → language</text>
+  <rect x="486" y="108" width="219" height="46" rx="8" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.4"/>
+  <text x="498" y="126" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#312E81">Systems Architect</text>
+  <text x="498" y="143" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.7" font-weight="600" fill="#4338CA">architecture → dual-exec → c-abi</text>
+  <rect x="717" y="108" width="219" height="46" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.4"/>
+  <text x="729" y="126" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#78350F">Safety &amp; QA Evaluator</text>
+  <text x="729" y="143" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.7" font-weight="600" fill="#B45309">status → safety-manual → claims</text>
+  <rect x="24" y="170" width="444" height="234" rx="10" fill="#FFFFFF" stroke="#059669" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 170 H 458 Q 468 170 468 180 V 200 H 24 V 180 Q 24 170 34 170 Z" fill="#D1FAE5" stroke="#059669" stroke-width="1.3"/>
+  <text x="38" y="189.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#064E3B">Zone A · Working Prototype (Runnable &amp; Tested Today)</text>
+  <rect x="384.135" y="175.5" width="73.86500000000001" height="19" rx="9.5" fill="#059669" stroke="#059669" stroke-width="1.0"/>
+  <text x="421.0675" y="188.42" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">WORKS NOW</text>
+  <text x="38" y="216" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#064E3B">Architecture &amp; ABI</text>
+  <text x="38" y="231" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#334155">docs/architecture.md  •  docs/runtime/kcenon-runtime-abi.md  •  docs/tui-architecture.md</text>
+  <text x="38" y="252" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#064E3B">User Guide (13)</text>
+  <text x="38" y="267" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#334155">docs/guide/: getting-started, language, safety, concurrency, stdlib, tools, debugging</text>
+  <text x="38" y="288" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#064E3B">Reference Guides</text>
+  <text x="38" y="303" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#334155">docs/guide/: tutorial, cheatsheet, from-cpp-rust, diagnostics, faq, glossary, status</text>
+  <text x="38" y="324" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#064E3B">CLI &amp; Repo Boundary</text>
+  <text x="38" y="339" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#334155">docs/usage.md  •  docs/python-dependencies.md  •  docs/cpp-dependencies.md</text>
+  <text x="38" y="360" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#064E3B">Hands-On &amp; IDE</text>
+  <text x="38" y="375" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#334155">examples/README.md (exercises, 10 .salproj, 3 TUIs)  •  editors/vscode/README.md</text>
+  <rect x="492" y="170" width="444" height="234" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.6" stroke-dasharray="5,3" filter="url(#card-shadow)"/>
+  <path d="M 502 170 H 926 Q 936 170 936 180 V 200 H 492 V 180 Q 492 170 502 170 Z" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1.3" stroke-dasharray="5,3"/>
+  <text x="506" y="189.32" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#312E81">Zone B · Target Product Design &amp; Evidence Specs</text>
+  <rect x="834.18" y="175.5" width="91.82000000000001" height="19" rx="9.5" fill="#4F46E5" stroke="#4F46E5" stroke-width="1.0"/>
+  <text x="880.0899999999999" y="188.42" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">DESIGN / P1a</text>
+  <text x="506" y="216" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#312E81">Core Design (01–04)</text>
+  <text x="506" y="231" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#334155">01-concept  •  02-syntax  •  03-safety  •  04-dual-execution (target MIR/release semantics)</text>
+  <text x="506" y="252" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#312E81">Clinical &amp; Reg (05–07)</text>
+  <text x="506" y="267" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#334155">05-network-hl7  •  06-pacs-3d (DICOM/WebGPU)  •  07-regulatory (IEC 62304 classes)</text>
+  <text x="506" y="288" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#312E81">Pre-Qual Manual</text>
+  <text x="506" y="303" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#334155">docs/safety-manual.md  •  SECURITY.md (TCB, SOUP 90-day cadence, qualification kit)</text>
+  <text x="506" y="324" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#312E81">Governance &amp; ADRs</text>
+  <text x="506" y="339" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#334155">08-roadmap (Tracks L/M, G0–G4)  •  09-conservative-review  •  docs/adr/  •  anomalies.md</text>
+  <text x="506" y="360" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#312E81">Formal Specs &amp; Prereg</text>
+  <text x="506" y="375" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#334155">spec/grammar.ebnf  •  spec/claims.md  •  spec/diagnostics.md  •  docs/prereg/</text>
+  <rect x="24" y="414" width="912" height="28" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.4"/>
+  <text x="480.0" y="432.0" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#134E4A">Automated Sync: Every guide snippet executes on AST/MIR/Native (tests/doc/)  •  Design blocks &amp; [CL-*] checked via doccheck --syntax</text>
+</svg>

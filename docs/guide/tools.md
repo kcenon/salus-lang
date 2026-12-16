@@ -4,6 +4,8 @@
 
 A single `salus` command handles checking, running, testing, traceability, formatting, and building. This document covers the commands used in everyday work. The debugger and execution recordings are covered separately in [Debugging and Execution Recording](debugging.md). All options are listed in `salus --help` and [Usage](../usage.md).
 
+![Salus Developer & Verification Workflow](../images/diagrams/dev-workflow-lifecycle.svg)
+
 ## Command Overview
 
 | Command | What it does |
@@ -40,9 +42,9 @@ Exit codes have consistent meanings across commands:
 ## Checking
 
 ```sh
-salus check app.sal                     # 첫 오류 하나를 보고한다
-salus check --max-errors 50 app.sal     # 서로 독립인 오류를 50개까지 보고한다
-salus check --library units.sal         # main이 없는 모듈을 검사한다
+salus check app.sal                     # Report only the first error
+salus check --max-errors 50 app.sal     # Report up to 50 independent errors
+salus check --library units.sal         # Check a library module without main()
 ```
 
 `run`, `build`, `test`, and `debug` all run the same static checks first. A program that fails checking does not execute.
@@ -60,11 +62,11 @@ salus check --library units.sal         # main이 없는 모듈을 검사한다
 ## Choosing an Execution Mode
 
 ```sh
-salus run app.sal                       # AST 인터프리터
-salus run --engine mir app.sal          # MIR 인터프리터
-salus run --input data.txt app.sal      # 표준 입력 대신 파일을 읽힌다
-salus run --trace-tasks app.sal         # 태스크 스케줄 이벤트를 표준 오류에 쓴다
-salus run --trace-result app.sal        # main의 반환값을 표준 오류에 쓴다
+salus run app.sal                       # AST interpreter
+salus run --engine mir app.sal          # MIR interpreter
+salus run --input data.txt app.sal      # Read from file instead of stdin
+salus run --trace-tasks app.sal         # Log task schedule events to stderr
+salus run --trace-result app.sal        # Log main() return value to stderr
 salus build -o app app.sal && ./app
 ```
 
@@ -75,11 +77,11 @@ You can override the compiler used for native builds with the `SALUS_CLANGXX` en
 Mark a zero-argument function with `#[test]` to define a test. Both synchronous and asynchronous functions are supported. Returning normally passes; panicking on an assertion or contract fails. A file containing only tests does not need a `main` function.
 
 ```sh
-salus test examples/logic.sal                                   # AST에서 실행
-salus test --engines=both examples/logic.sal                    # AST·MIR·네이티브 대조
-salus test --list examples/logic.sal                            # 이름과 위치만 본다
+salus test examples/logic.sal                                   # Run on AST
+salus test --engines=both examples/logic.sal                    # Cross-check AST, MIR, and native
+salus test --list examples/logic.sal                            # List test names and locations
 salus test --filter zero_groups_skip_division examples/logic.sal
-salus test --json examples                                      # 디렉터리 아래를 모두 실행하고 JSON으로 낸다
+salus test --json examples                                      # Run entire directory and emit JSON
 ```
 
 ```text
@@ -135,9 +137,9 @@ true
 | `#[verifies("ID", ...)]` | `#[test]` function | This test verifies the listed IDs |
 
 ```sh
-salus trace examples/traceability.sal                                   # ID별 구현과 테스트 위치
-salus trace --requirements ids.txt examples/traceability.sal            # 목록의 ID가 모두 구현·검증되었는지
-salus test --verifies RC-CAPACITY --engines=both examples/traceability.sal   # 그 ID의 테스트만 실행
+salus trace examples/traceability.sal                                   # Show impl and test locations per ID
+salus trace --requirements ids.txt examples/traceability.sal            # Verify all listed IDs are implemented and tested
+salus test --verifies RC-CAPACITY --engines=both examples/traceability.sal   # Run tests verifying a specific ID
 ```
 
 ```text
@@ -168,17 +170,17 @@ This reports functions modified between two Git commits, the IDs linked to them,
 Use a `.salproj` file to share the entry file and verification scope across your team, CI, and editor.
 
 ```salproj
-entry "app.sal";                        // 필수. 실행할 시작 소스
-checks ".";                             // 테스트와 추적에서 읽을 파일이나 폴더. 생략하면 entry
-requirements "requirements.txt";        // 구현·검증되어야 할 요구사항 ID 목록
+entry "app.sal";                        // Required: entry source file
+checks ".";                             // Files/dirs scanned by test and trace (defaults to entry)
+requirements "requirements.txt";        // List of requirement IDs to implement and verify
 ```
 
 Paths are resolved relative to the directory containing the `.salproj` file. The directory containing `entry` becomes the module root.
 
 ```sh
-salus run examples/traceability.salproj         # entry를 실행한다
-salus verify examples/traceability.salproj      # 검사 → 추적 → 세 실행기 테스트
-salus project examples/traceability.salproj     # 해석된 경로를 JSON으로 본다
+salus run examples/traceability.salproj         # Execute the project entry source
+salus verify examples/traceability.salproj      # Check + trace + three-engine tests
+salus project examples/traceability.salproj     # Emit resolved manifest paths as JSON
 ```
 
 `verify` is convenient as a single-line CI check. It checks the entry source, verifies traceability links when `requirements` is set, and compares test results across AST, MIR, and native engines. If no tests are found, it fails with `E_TEST_NONE`.
@@ -186,8 +188,8 @@ salus project examples/traceability.salproj     # 해석된 경로를 JSON으로
 ## Formatting
 
 ```sh
-salus fmt app.sal                       # 서식을 맞춘 소스를 표준 출력에 쓴다
-salus fmt --check app.sal               # 바꿀 것이 있으면 종료 코드 1(CI용)
+salus fmt app.sal                       # Print formatted source to stdout
+salus fmt --check app.sal               # Exit 1 if formatting differs (for CI)
 salus fmt --indent-width 2 --stdin < app.sal
 ```
 

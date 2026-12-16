@@ -316,7 +316,7 @@ salus-med-assets/      트랙 M(가칭). 언어와 무관하게 쓴다
 
 **v1의 정의**: Class A/B 의료 소프트웨어(인터페이스 엔진, PACS 게이트웨이)를 처음 만들 수 있는 툴체인이다. 트랙 L의 P0~P3b와 P5가 v1에 해당한다. 범위와 제약은 8.12에, v1 다음의 과제는 8.13에 있다.
 
-![이중 트랙 로드맵 및 검증 게이트 (G0 -> G4)](images/diagrams/roadmap-tracks-gates.svg)
+![이중 트랙 로드맵 및 검증 게이트 (G0 → G4)](images/diagrams/roadmap-tracks-gates.ko.svg)
 
 | 트랙 | 담당 범위 | 중단 시 폴백 보장 |
 |---|---|---|

@@ -4,6 +4,8 @@
 
 This guide covers building the prototype and checking, running, testing, and building your first program. Following it from start to finish takes about 10 minutes.
 
+![Salus Developer & Verification Workflow](../images/diagrams/dev-workflow-lifecycle.svg)
+
 ## Prerequisites
 
 | Tool | Purpose | If missing |
@@ -59,10 +61,10 @@ fn main() {
 The same source file can be executed in three ways. All three must produce the same output and exit code.
 
 ```sh
-salus check hello.sal                 # 정적 검사만 한다. 통과하면 출력 없이 종료 코드 0이다
-salus run hello.sal                   # 검사한 뒤 AST 인터프리터로 실행한다
-salus run --engine mir hello.sal      # 검사한 뒤 MIR 인터프리터로 실행한다
-salus build -o hello hello.sal        # MIR을 LLVM으로 내려 실행 파일을 만든다(clang++ 필요)
+salus check hello.sal                 # Static checks only; exits 0 silently on success
+salus run hello.sal                   # Check then run with the AST interpreter
+salus run --engine mir hello.sal      # Check then run on the MIR VM
+salus build -o hello hello.sal        # Lower MIR via LLVM into a native executable (requires clang++)
 ./hello
 ```
 
@@ -122,8 +124,8 @@ fn divides_volume_by_time() {
 ```
 
 ```sh
-salus test rate.sal                   # AST 인터프리터에서 실행한다
-salus test --engines=both rate.sal    # AST·MIR·네이티브에서 실행하고 결과를 대조한다
+salus test rate.sal                   # Run on the AST interpreter
+salus test --engines=both rate.sal    # Cross-check AST, MIR, and native outputs
 ```
 
 If the last line reads `1 passed, 0 failed, 0 errors`, the test passed. `--engines=both` reports `E_TEST_DIFF` if output, return value, or panic location differs across any of the three engines.
@@ -135,8 +137,8 @@ The extension package (VSIX) is not tracked in Git, so it is not present in a fr
 ```sh
 cd editors/vscode
 npm ci
-npm run package                                 # salus-<플랫폼>-<버전>.vsix를 만든다
-code --install-extension "$(ls -t salus-*.vsix | head -n 1)"    # 방금 만든 파일 하나를 설치한다
+npm run package                                 # Builds salus-<platform>-<version>.vsix
+code --install-extension "$(ls -t salus-*.vsix | head -n 1)"    # Installs the newest package built above
 ```
 
 Pass only a single file to `--install-extension`. If older VSIX files are present in the directory, a glob like `salus-*.vsix` can install the wrong version; pick the newest file as shown above or pass the exact filename printed by the package command.

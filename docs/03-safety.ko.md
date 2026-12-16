@@ -6,7 +6,7 @@
 
 시제품에서 직접 확인할 수 있는 경계에는 이동한 값의 재사용, 단위가 다른 덧셈, LPS·RAS 좌표의 혼합과 보호 문자열의 일반 출력, 범위 타입의 경계, 코드 체계의 혼용, 무시된 `Result`가 있다. [지금 검사하는 범위와 예제](guide/safety.ko.md) 정적 검사는 `salus check`, 실행 중 계약·배열 경계와 자원 해제는 AST·MIR·네이티브에서 재현한다. 전체 대여 규칙과 안전 등급을 적용하는 단계, 통제별 실행 근거는 따로 기록한다. [정적 진단](../spec/diagnostics.ko.md) · [위해 통제별 검증](../spec/p0-hazards.ko.md)
 
-![Salus 안전성 모델 5중 방어 계층](images/diagrams/safety-defense-layers.svg)
+![Salus 안전성 모델 5중 방어 계층](images/diagrams/safety-defense-layers.ko.svg)
 
 | 계층 | 담당 수단 | 실행·적용 범위 |
 |---|---|---|
@@ -245,7 +245,7 @@ Supervisor::new(strategy: Strategy::OneForOne)
 
 ### 요약: PHI 격리 흐름 및 소유권 해제 생명주기
 
-![PHI 정보 흐름 및 소유권 소멸 생명주기](images/diagrams/phi-ownership-flow.svg)
+![PHI 정보 흐름 및 소유권 소멸 생명주기](images/diagrams/phi-ownership-flow.ko.svg)
 
 | 보호 대상 | 컴파일 타임 규칙 | 런타임·언와인드 보장 |
 |---|---|---|

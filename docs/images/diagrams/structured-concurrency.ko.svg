@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 412" width="100%" role="img" aria-label="구조적 동시성, 가상 시계 및 CPU 워커 풀">
+  <defs>
+    <linearGradient id="salus-brand-grad" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="52%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <clipPath id="frame-clip">
+      <rect x="2" y="2" width="956" height="408" rx="15"/>
+    </clipPath>
+    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-cobalt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#0D9488"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-crimson" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#DC2626"/>
+    </marker>
+  </defs>
+  <rect x="2" y="2" width="956" height="408" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <g clip-path="url(#frame-clip)"><rect x="2" y="2" width="956" height="5" fill="url(#salus-brand-grad)"/></g>
+  <g transform="translate(26 20)"><path d="M 5 0 L 17 0 L 21 4 L 21 13 C 21 18 16.5 21 11 24 C 5.5 21 1 18 1 13 L 1 4 Z" fill="url(#salus-brand-grad)"/><rect x="7" y="10.2" width="8" height="2.4" rx="0.6" fill="#FFFFFF"/><rect x="9.8" y="7.4" width="2.4" height="8" rx="0.6" fill="#FFFFFF"/></g>
+  <text x="56" y="29" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.2" fill="#0D9488">구조적 동시성 모델</text>
+  <text x="56" y="49" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">구조적 동시성, 가상 시계 및 CPU 워커 풀</text>
+  <text x="56" y="67" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748B">고아 태스크 원천 차단: 대여 비동기 태스크는 부모 스레드에서 협력 실행되고 순수 CPU 작업만 안전 오프로드</text>
+  <line x1="24" y1="79" x2="936" y2="79" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="24" y="94" width="622" height="180" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 94 H 636 Q 646 94 646 104 V 122 H 24 V 104 Q 24 94 34 94 Z" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1.3"/>
+  <text x="335.0" y="112.248" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="700" fill="#312E81">task::scope / task::timeout_at  (자식 태스크는 스코프를 초과해 생존 불가)</text>
+  <rect x="38" y="134" width="288" height="126" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 48 134 H 316 Q 326 134 326 144 V 158 H 38 V 144 Q 38 134 48 134 Z" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.3"/>
+  <text x="182.0" y="149.888" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#1E3A8A">s.spawn(...) — 협력적 비동기 태스크</text>
+  <circle cx="51.5" cy="172.5" r="2.6" fill="#2563EB"/>
+  <text x="60" y="176" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#1E40AF">단일 스레드 결정론적 스케줄러</text>
+  <circle cx="51.5" cy="193.5" r="2.6" fill="#2563EB"/>
+  <text x="60" y="197" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#1E40AF">지역 &amp;T / &amp;mut T 대여 안전 캡처</text>
+  <circle cx="51.5" cy="214.5" r="2.6" fill="#2563EB"/>
+  <text x="60" y="218" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#1E40AF">Channel&lt;i32&gt;, AtomicI32 · 가상 시계</text>
+  <circle cx="51.5" cy="235.5" r="2.6" fill="#2563EB"/>
+  <text x="60" y="239" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#1E40AF">타임아웃 취소 시 결정론적 ~T() 호출</text>
+  <rect x="344" y="134" width="288" height="126" rx="10" fill="#FFFFFF" stroke="#059669" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 354 134 H 622 Q 632 134 632 144 V 158 H 344 V 144 Q 344 134 354 134 Z" fill="#D1FAE5" stroke="#059669" stroke-width="1.3"/>
+  <text x="488.0" y="149.888" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#064E3B">s.spawn_parallel(fn, Priority)</text>
+  <circle cx="357.5" cy="172.5" r="2.6" fill="#059669"/>
+  <text x="366" y="176" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#064E3B">우선순위: Low / Normal / High 등급</text>
+  <circle cx="357.5" cy="193.5" r="2.6" fill="#059669"/>
+  <text x="366" y="197" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#064E3B">소유 인자만 전달; I/O 호출 정적 금지</text>
+  <circle cx="357.5" cy="214.5" r="2.6" fill="#059669"/>
+  <text x="366" y="218" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#064E3B">네이티브 워커 풀 실행 (1–64 스레드)</text>
+  <circle cx="357.5" cy="235.5" r="2.6" fill="#059669"/>
+  <text x="366" y="239" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#064E3B">join_next().await · task::supervise 예산</text>
+  <line x1="646" y1="184" x2="678" y2="184" stroke="#D97706" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+  <rect x="680" y="94" width="256" height="180" rx="10" fill="#FFFFFF" stroke="#D97706" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 690 94 H 926 Q 936 94 936 104 V 122 H 680 V 104 Q 680 94 690 94 Z" fill="#FEF3C7" stroke="#D97706" stroke-width="1.3"/>
+  <text x="808.0" y="112.248" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="700" fill="#78350F">스케줄 탐색기 · 리플레이</text>
+  <text x="808" y="144" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="10.5" font-weight="700" fill="#78350F">--explore-schedules</text>
+  <text x="808" y="164" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="500" fill="#B45309">가상 시계 틱 전반에 걸친</text>
+  <text x="808" y="181" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="500" fill="#B45309">태스크 인터리빙 전수 탐색</text>
+  <line x1="698" y1="198" x2="918" y2="198" stroke="#FCD34D" stroke-width="1"/>
+  <text x="808" y="218" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="10" font-weight="700" fill="#78350F">schedulePath + fingerprint:</text>
+  <text x="808" y="237" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="500" fill="#B45309">CLI 및 VS Code DAP 디버거에서</text>
+  <text x="808" y="254" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="500" fill="#B45309">동일 경합 실행을 결정론적 재현</text>
+  <rect x="24" y="292" width="912" height="100" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 292 H 926 Q 936 292 936 302 V 316 H 24 V 302 Q 24 292 34 292 Z" fill="#E2E8F0" stroke="#64748B" stroke-width="1.3"/>
+  <text x="38" y="308.14" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0F172A">비동기 태스크 및 워커 스레드 전역 안전성 규칙  [CL-07] [CL-15]</text>
+  <circle cx="41.5" cy="332.5" r="2.6" fill="#2563EB"/>
+  <text x="50" y="336" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="500" fill="#1E293B">스코프 대여 경계: 대여 퓨처는 부모 스레드에서 co-poll 실행; 소유된 Send 값만 spawn_parallel 워커로 전달.</text>
+  <circle cx="41.5" cy="354.5" r="2.6" fill="#059669"/>
+  <text x="50" y="358" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="500" fill="#1E293B">결정론적 가상 시간: timeout_at 및 sleep_until은 AST 인터프리터, MIR VM, 네이티브 빌드 간 동일하게 진행.</text>
+  <circle cx="41.5" cy="376.5" r="2.6" fill="#D97706"/>
+  <text x="50" y="380" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="500" fill="#1E293B">감독자 장애 복구: task::supervise가 재시작 예산을 적용한 뒤 실패한 워커 스코프를 깨끗하게 언와인드.</text>
+</svg>

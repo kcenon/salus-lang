@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 444" width="100%" role="img" aria-label="PHI 정보 흐름 및 소유권 소멸 생명주기">
+  <defs>
+    <linearGradient id="salus-brand-grad" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="52%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <clipPath id="frame-clip">
+      <rect x="2" y="2" width="956" height="440" rx="15"/>
+    </clipPath>
+    <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-cobalt" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#0D9488"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-crimson" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#DC2626"/>
+    </marker>
+  </defs>
+  <rect x="2" y="2" width="956" height="440" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <g clip-path="url(#frame-clip)"><rect x="2" y="2" width="956" height="5" fill="url(#salus-brand-grad)"/></g>
+  <g transform="translate(26 20)"><path d="M 5 0 L 17 0 L 21 4 L 21 13 C 21 18 16.5 21 11 24 C 5.5 21 1 18 1 13 L 1 4 Z" fill="url(#salus-brand-grad)"/><rect x="7" y="10.2" width="8" height="2.4" rx="0.6" fill="#FFFFFF"/><rect x="9.8" y="7.4" width="2.4" height="8" rx="0.6" fill="#FFFFFF"/></g>
+  <text x="56" y="29" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" letter-spacing="1.2" fill="#0D9488">정보 흐름 격리 및 소유권 모델</text>
+  <text x="56" y="49" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#0F172A">PHI 정보 흐름 및 소유권 소멸 생명주기</text>
+  <text x="56" y="67" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#64748B">컴파일 타임 평문 싱크 격리와 NLL 대여·결정론적 RAII 메모리 소멸(Zeroization)의 결합</text>
+  <line x1="24" y1="79" x2="936" y2="79" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="26" y="102" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#0D9488" letter-spacing="0.9">1. PHI 정보 흐름 격리 가드 (E_PHI / [CL-04] [CL-10])</text>
+  <rect x="24" y="110" width="198" height="114" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 34 110 H 212 Q 222 110 222 120 V 134 H 24 V 120 Q 24 110 34 110 Z" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.3"/>
+  <text x="123.0" y="126.14" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1E3A8A">보호 대상 원천</text>
+  <text x="123" y="152" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="10.5" font-weight="700" fill="#1E3A8A">PatientId</text>
+  <text x="123" y="174" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="10.5" font-weight="600" fill="#1E40AF">Phi&lt;PersonName&gt;</text>
+  <text x="123" y="196" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="10.5" font-weight="600" fill="#1E40AF">Secret&lt;ResidentNo&gt;</text>
+  <line x1="222" y1="167" x2="252" y2="167" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrow-cobalt)"/>
+  <rect x="254" y="110" width="240" height="114" rx="10" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 264 110 H 484 Q 494 110 494 120 V 134 H 254 V 120 Q 254 110 264 110 Z" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1.3"/>
+  <text x="374.0" y="126.14" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312E81">순수 파생 (Phi::map)</text>
+  <text x="374" y="154" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="9.8" font-weight="700" fill="#312E81">p.birth.map(|d| d.is_adult())</text>
+  <text x="374" y="176" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="600" fill="#4338CA">결과도 Phi&lt;bool&gt;로 격리 유지</text>
+  <text x="374" y="196" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="500" fill="#4F46E5">부수효과 포함 클로저 정적 거부</text>
+  <polyline points="494,140 522,140 546,140" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-crimson)"/>
+  <polyline points="494,194 522,194 546,194" fill="none" stroke="#059669" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-emerald)"/>
+  <rect x="548" y="110" width="388" height="54" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <text x="562" y="131" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.0" font-weight="700" fill="#7F1D1D">금지된 평문 싱크 → E_PHI (컴파일 오류)</text>
+  <text x="562" y="150" text-anchor="start" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="9.4" font-weight="500" fill="#B91C1C">io::println(p.name) • log::info(f&quot;{p}&quot;) • net sink</text>
+  <rect x="548" y="170" width="388" height="54" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <text x="562" y="191" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.0" font-weight="700" fill="#064E3B">인가된 공개 탈출 경로 [CL-10]</text>
+  <text x="562" y="210" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#047857">p.id.pseudonym() • p.name.reveal(Purpose) → 감사 로그</text>
+  <rect x="24" y="244" width="912" height="182" rx="12" fill="#F8FAFC" stroke="#64748B" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <text x="38" y="265" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" fill="#0F172A" letter-spacing="0.9">2. 소유권 이전, NLL 대여 및 결정론적 메모리 소멸(ZEROIZATION)</text>
+  <rect x="38" y="276" width="186" height="138" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 48 276 H 214 Q 224 276 224 286 V 300 H 38 V 286 Q 38 276 48 276 Z" fill="#E2E8F0" stroke="#64748B" stroke-width="1.3"/>
+  <text x="131.0" y="292.14" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0F172A">단일 소유자</text>
+  <text x="131" y="321" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Apple SD Gothic Neo', 'Noto Sans KR', monospace" font-size="10" font-weight="700" fill="#0F172A">let s = Secret::new(...)</text>
+  <text x="131" y="343" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#334155">활성 소유자 항상 1개</text>
+  <text x="131" y="365" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#334155">Rc&lt;Secret&gt; 별칭 금지</text>
+  <text x="131" y="387" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.1" font-weight="500" fill="#334155">이동 시 원본 바인딩 무효화</text>
+  <line x1="224" y1="309" x2="268" y2="309" stroke="#0D9488" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+  <text x="246" y="302" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#0D9488">대여</text>
+  <rect x="270" y="276" width="210" height="65" rx="10" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 280 276 H 470 Q 480 276 480 286 V 298 H 270 V 286 Q 270 276 280 276 Z" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.3"/>
+  <text x="375.0" y="290.96" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#134E4A">NLL 대여 (&amp;T / &amp;mut T)</text>
+  <text x="375" y="314" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="600" fill="#134E4A">별칭 XOR 가변성 규칙</text>
+  <text x="375" y="330" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#0F766E">서로 다른 필드 분할 대여</text>
+  <line x1="224" y1="382" x2="268" y2="382" stroke="#D97706" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+  <text x="246" y="375" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#D97706">이동</text>
+  <rect x="270" y="350" width="210" height="64" rx="10" fill="#FFFFFF" stroke="#D97706" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 280 350 H 470 Q 480 350 480 360 V 372 H 270 V 360 Q 270 350 280 350 Z" fill="#FEF3C7" stroke="#D97706" stroke-width="1.3"/>
+  <text x="375.0" y="364.96" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#78350F">소유권 이전</text>
+  <text x="375" y="388" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="600" fill="#78350F">이전 바인딩 무효 (E_MOVE)</text>
+  <text x="375" y="404" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#B45309">이동된 위치 소멸자 생략</text>
+  <line x1="480" y1="345" x2="514" y2="345" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrow-cobalt)"/>
+  <rect x="516" y="278" width="212" height="134" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 526 278 H 718 Q 728 278 728 288 V 302 H 516 V 288 Q 516 278 526 278 Z" fill="#DBEAFE" stroke="#2563EB" stroke-width="1.3"/>
+  <text x="622.0" y="294.14" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1E3A8A">스코프 종료 · 언와인드</text>
+  <text x="622" y="322" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="600" fill="#1E3A8A">~T() 역순 결정론적 호출</text>
+  <text x="622" y="344" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="600" fill="#1E40AF">Secret 버퍼 소멸 시 0 덮어쓰기</text>
+  <text x="622" y="366" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#1E40AF">이중 해제 불가능 [CL-34]</text>
+  <text x="622" y="388" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="500" fill="#3B82F6">~T() 내 블로킹 I/O·await 금지</text>
+  <line x1="728" y1="345" x2="756" y2="345" stroke="#DC2626" stroke-width="1.8" marker-end="url(#arrow-crimson)"/>
+  <rect x="758" y="278" width="164" height="134" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.6" filter="url(#card-shadow)"/>
+  <path d="M 768 278 H 912 Q 922 278 922 288 V 302 H 758 V 288 Q 758 278 768 278 Z" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.3"/>
+  <text x="840.0" y="294.14" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7F1D1D">패닉 격리</text>
+  <text x="840" y="324" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#7F1D1D">1. 감독자 최우선 통지</text>
+  <text x="840" y="346" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="600" fill="#B91C1C">2. 안전 상태 전환 실행</text>
+  <text x="840" y="368" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.0" font-weight="600" fill="#B91C1C">3. 해당 태스크만 언와인드</text>
+  <text x="840" y="390" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#DC2626">외부 하드웨어 워치독 백업</text>
+</svg>
