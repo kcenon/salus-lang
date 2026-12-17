@@ -1,0 +1,54 @@
+# salus-lang
+
+## Overview
+
+Salus is a safety-first systems programming language targeting medical software (networking, HL7/FHIR, DICOM/PACS, and 3D spatial safety). The repository hosts the language design specification, bilingual documentation, and a self-contained C++20 compiler prototype with three execution engines:
+
+- **AST interpreter** (`salus run`)
+- **MIR VM & source debugger** (`salus run --engine mir`, `salus debug`, DAP, encrypted `.salrec` record/replay)
+- **LLVM native AOT compiler** (`salus build [--release]`, `salus emit-llvm`)
+
+Current ecosystem deliverables in the prototype:
+
+- `compiler/prototype/`: Zero-dependency C++20 compiler frontend, MIR VM, LLVM IR emitter, and C99 standalone runtime (`libsalus_rt.a`)
+- `stdlib/salus/`: 23 standard library modules across pure core, synthetic clinical protocols, and runtime-backed systems
+- `runtime/`: Standalone C99 ABI headers (`runtime/abi/salus_rt_*.h`) and opt-in C++20 live-link adapters for `kcenon/*` ecosystem libraries (`--backend kcenon`, pinned to upstream `main` SHAs in `runtime/adapters/kcenon.lock.json`)
+- `editors/vscode/`: VS Code / Antigravity extension (`0.39.0`)
+- `docs/`, `spec/`, `tools/`: Language specification, Track L/M pre-registration gates, claim ledger ([spec/claims.md](spec/claims.md)), and verification scripts
+
+## Quick Build & Test
+
+```bash
+# Build compiler prototype (outputs compiler/prototype/build/salus)
+make -C compiler/prototype all
+
+# Single-file check and 3-engine differential tests
+./compiler/prototype/build/salus check examples/prototype.sal
+./compiler/prototype/build/salus test --engines=both examples/logic.sal
+
+# Full local verification and guardrails
+python3 -IB tools/verify.py
+python3 -IB tools/check_boundary.py
+python3 -IB tools/kcenon_deps.py --verify-lock
+python3 -IB tools/doccheck/check.py --syntax
+python3 -IB tools/doccheck/terminology.py
+python3 -IB tools/audit_action_pins.py --check-sha
+```
+
+## Branching and Merge Policy
+
+Canonical rules live in [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md):
+
+- **Protected branches (`develop`, `main`)**: Never direct-push or force-push; always open a PR and require all CI checks to pass before merging.
+- **Topic PRs -> `develop`**: **Squash merge ONLY** (`gh pr merge <pr> --squash --delete-branch`) so `develop` keeps one commit per PR.
+- **Milestone promotion PRs (`develop` -> `main`)**: **Regular merge commit ONLY** (`gh pr merge <pr> --merge`; NEVER `--squash`, NEVER `--rebase`, NEVER `--delete-branch`).
+  - Use sequential milestone subjects continuing after `M13` (`7160158`):
+    `milestone(MXX): <Official Phase/Gate/Decision Name> - <Key Deliverable>`
+  - This preserves `merge-base(main, develop) == develop` and keeps `git log --first-parent main` clean without branch divergence.
+
+## Key Project Constraints
+
+- **Pure 7-bit ASCII English & no AI attribution**: All git commits, PR titles/bodies, and GitHub issue titles/comments must be 7-bit ASCII English with zero AI attribution or `Co-Authored-By` trailers.
+- **Zero-Python runtime core**: Compiler and runtime binaries in `compiler/prototype/`, `runtime/`, and `stdlib/` must never depend on Python at runtime (`tools/check_boundary.py`).
+- **Upstream `kcenon` pinning**: `runtime/adapters/kcenon.lock.json` tracks upstream `kcenon/*` `main` commits (`--verify-lock`).
+- **Regulatory separation**: Prototype verification is synthetic-data only; never self-approve or falsify external review gates (`#71`, `#73`) in [docs/guide/status.md](docs/guide/status.md) or [docs/08-roadmap.md](docs/08-roadmap.md).
