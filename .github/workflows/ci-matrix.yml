@@ -13,6 +13,31 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      compiler: ${{ steps.filter.outputs.compiler }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect compiler/stdlib/runtime changes
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "compiler=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/)'; then
+            echo "compiler=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "compiler=false" >> "$GITHUB_OUTPUT"
+          fi
+
   compiler-matrix:
     name: Compiler Matrix (${{ matrix.label }})
     runs-on: ${{ matrix.runner }}
@@ -26,9 +51,6 @@ jobs:
           - label: linux-x86-64-gcc
             runner: ubuntu-24.04
             cxx: g++
-          - label: macos-arm64-clang
-            runner: macos-15
-            cxx: clang++
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,6 +64,23 @@ jobs:
         run: |
           jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
           make -C compiler/prototype CXX="${{ matrix.cxx }}" -j"$jobs" all
+          ./compiler/prototype/build/salus check examples/prototype.sal
+          ./compiler/prototype/build/salus test --engines=both examples/logic.sal
+
+  compiler-matrix-macos:
+    name: Compiler Matrix (macos-arm64-clang)
+    needs: [changes]
+    if: needs.changes.outputs.compiler == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build Salus compiler and run 3-engine smoke test
+        run: |
+          jobs="$(sysctl -n hw.ncpu)"
+          make -C compiler/prototype CXX=clang++ -j"$jobs" all
           ./compiler/prototype/build/salus check examples/prototype.sal
           ./compiler/prototype/build/salus test --engines=both examples/logic.sal
 
