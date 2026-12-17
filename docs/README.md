@@ -59,5 +59,5 @@ Design specifications defining the target v1 (`Class A/B`) and long-term (`Class
 |---|---|
 | **Pre-Qualification & Security** | [Safety Manual (IEC 62304 Class A/B)](safety-manual.md) · [Security Policy & CVD](../SECURITY.md) |
 | **Roadmap & Decisions** | [Implementation Roadmap](08-roadmap.md) · [Conservative Review](09-conservative-review.md) · [Architecture Decisions (`adr/`)](adr/README.md) · [Anomaly List](anomalies.md) |
-| **Formal Specifications** | [EBNF Grammar](../spec/grammar.ebnf) · [Grammar Conformance](../spec/grammar-conformance.md) · [Claims Register](../spec/claims.md) · [Diagnostic Catalog](../spec/diagnostics.md) · [Gateway Transitions](../spec/gateway-transitions.md) · [P0 Hazard Analysis](../spec/p0-hazards.md) |
+| **Formal Specifications** | [EBNF Grammar](../spec/grammar.ebnf) · [Grammar Conformance](../spec/grammar-conformance.md) · [Claims Register](../spec/claims.md) · [Diagnostic Catalog](../spec/diagnostics.md) · [Gateway Transitions](../spec/gateway-transitions.md) · [P0 Hazard Analysis](../spec/p0-hazards.md) · [SOUP Inventory](../spec/soup-inventory.md) |
 | **Preregistration & Verification Tools** | [Preregistrations & Benchmarks (`prereg/`)](prereg/g1-comparison.md) · [Doccheck Guide](../tools/doccheck/README.md) · [Korean Terminology Guide](korean-terminology.md) · [Declarative Tests](../tests/ui/declarative/README.md) |

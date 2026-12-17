@@ -22,7 +22,7 @@
 ## 3. Known Limitations and Residual Usability Risks
 
 - **Formative usability evaluation**: Per the 2026-12-06 roadmap decision ([08-roadmap.md](08-roadmap.md) §8.15), representative-user formative evaluation of the quarantine reconciliation CLI is recorded as "not measured". Product manufacturers deploying the reconciliation CLI MUST review and mitigate residual use-error risks documented in `usability/handoff.json` within their own IEC 62366 usability engineering file.
-- **External SOUP**: TLS (`OpenSSL`), SQLite (`libsqlite3`), AEAD/hashing (`monocypher`), optional `kcenon` C++ runtime libraries, and host OS libraries are tracked as SOUP in `sbom.cdx.json` with 90-day review cadence and 72-hour advisory SLA (`SECURITY.md`).
+- **External SOUP**: TLS (`OpenSSL`), SQLite (`libsqlite3`), AEAD/digest (`Monocypher` / `PicoSHA2`), optional `kcenon` C++ runtime libraries, and host OS libraries are inventoried in [spec/soup-inventory.md](../spec/soup-inventory.md) and tracked in `sbom.cdx.json` with a 90-day review cadence and 72-hour advisory SLA (`SECURITY.md`).
 
 ## 4. Tool Qualification Kit Execution
 

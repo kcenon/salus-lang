@@ -59,5 +59,5 @@ v1(`Class A/B`) 및 장기(`Class C`, 3D 렌더링, GUI 기반) 목표 설계를
 |---|---|
 | **적격성 평가 전 가이드 및 보안 정책** | [안전 매뉴얼 (IEC 62304 Class A/B)](safety-manual.ko.md) · [보안 정책 및 CVD](../SECURITY.ko.md) |
 | **로드맵 및 의사결정** | [구현 로드맵](08-roadmap.ko.md) · [보수적 검토 기록](09-conservative-review.ko.md) · [아키텍처 결정 기록(`adr/`)](adr/README.ko.md) · [이상 목록](anomalies.ko.md) |
-| **형식 명세** | [EBNF 핵심 문법](../spec/grammar.ebnf) · [문법 적합성](../spec/grammar-conformance.ko.md) · [Claim Ledger](../spec/claims.ko.md) · [진단 카탈로그](../spec/diagnostics.ko.md) · [게이트웨이 전이표](../spec/gateway-transitions.ko.md) · [P0 위해 분석](../spec/p0-hazards.ko.md) |
+| **형식 명세** | [EBNF 핵심 문법](../spec/grammar.ebnf) · [문법 적합성](../spec/grammar-conformance.ko.md) · [Claim Ledger](../spec/claims.ko.md) · [진단 카탈로그](../spec/diagnostics.ko.md) · [게이트웨이 전이표](../spec/gateway-transitions.ko.md) · [P0 위해 분석](../spec/p0-hazards.ko.md) · [SOUP 목록](../spec/soup-inventory.ko.md) |
 | **사전 등록 및 검증 도구** | [사전 등록·벤치마크(`prereg/`)](prereg/g1-comparison.ko.md) · [문서·Claim 검사기](../tools/doccheck/README.ko.md) · [한국어 기술 용어집](korean-terminology.ko.md) · [선언적 테스트 정책](../tests/ui/declarative/README.md) |

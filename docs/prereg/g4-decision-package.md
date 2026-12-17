@@ -12,8 +12,10 @@ As of 2026-12-07 at commit `75098fd`, this document compiles all evidence and ex
   - Reconciliation CLI use specification, task inspection results, and residual use-risk handoff (`usability/handoff.json`) noting that representative-user formative evaluation has not been performed ("not measured")
 - **CVD, Patching, Defect Notification & Support Period (`#72`, FD&C Act §524B alignment)**:
   - Public policy and intake channel: [SECURITY.md](../../SECURITY.md) (48-hour initial acknowledgment, emergency patches for critical/high issues, regular quarterly patches, minimum 3-year security support for v1)
-  - All SOUP components in SBOM (`sbom.cdx.json`) include `support_status` and `eol_date` (`tools/salus_sbom_provenance.py`, `#67`)
+  - SOUP inventory and SBOM traceability (`#36`, `#67`): [spec/soup-inventory.md](../../spec/soup-inventory.md) records vendored, C99 system, and pinned `kcenon.lock.json` SOUP dependencies; SBOM (`sbom.cdx.json`) includes `support_status` and `eol_date` for every SOUP component (`tools/salus_sbom_provenance.py`, `#67`)
   - Mock defect intake, affected-version identification, notification, and patched-release verification drill completed: `python3 -IB tools/cvd_drill.py` (`CVD-DRILL-2026-001`, contract test `tests/prototype/test_cvd_drill.py`)
+- **Sealed Diagnostics Field Failure Drill (`#69`, G4 ⑤)**:
+  - Simulated field-failure drill completed against the native `salus` CLI (`salus seal` / `salus unseal`) and retention TTL policy: `python3 -IB tools/sealed_diag_drill.py` (`G4-SEALED-DRILL-2026-001`, contract test `tests/prototype/test_cli_seal_diagnostics.py`), verifying consent gating, `ops`/`diag` channel `[E_PHI]` rejection, Monocypher AEAD sealing, tamper/wrong-key rejection, TTL expiration (`1..=90` days), and SHA-256 hash-chained audit logging
 
 ## 2. External Review Package and Sign-Off Form (`#73`, G4 ①·③·④)
 
@@ -41,6 +43,6 @@ As of 2026-12-07 at commit `75098fd`, this document compiles all evidence and ex
 - [x] G4 ② Finalize CVD, patching, and defect-notification procedures and complete mock defect drill (`SECURITY.md`, `tools/cvd_drill.py`, `#72`)
 - [ ] G4 ③ Confirm 0 critical/high findings in external penetration test (`#73`)
 - [ ] G4 ④ Obtain full v1 approval from domain reviewer (`#73`)
-- [ ] G4 ⑤ Pass field failure drill for sealed diagnostics (`#69`)
+- [x] G4 ⑤ Pass field failure drill for sealed diagnostics (`#69`, `tools/sealed_diag_drill.py`, `G4-SEALED-DRILL-2026-001`)
 - [x] G4 ⑥ Confirm `salus_evidence.py` rejects non-release profiles (`tools/qualification_kit.py`)
 - [ ] G4 ⑦ Complete long-term roadmap re-evaluation (Stage 9) and sign off on v1 release
