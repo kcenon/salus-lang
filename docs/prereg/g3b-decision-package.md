@@ -18,5 +18,6 @@ As of 2026-12-07 at commit `75098fd`, this document compiles the evidence requir
 
 - [x] Obtained `.github/workflows/linux-x86-64-g3b.yml` raw execution evidence (`#25` MIR & native 42/42 with 0 mismatches, run `48532459621`; `#24`/`#60` M4 differential 8/8)
 - [x] Completed `kcenon` synthetic-environment reconciliation CLI task walkthrough and verified transfer of residual use risks to the safety manual (G3b ⑨ — `python3 -IB tools/g3b_reconcile_walkthrough.py`, `G3B-WALKTHROUGH-2026-001`, contract test `tests/prototype/test_g3b_reconcile_and_hu.py`; representative-user formative evaluation remains explicitly `"not measured"` per Decision `#19` with residual use risks transferred to [docs/safety-manual.md](../safety-manual.md) and `usability/handoff.json`)
-- [ ] Domain reviewer and usability reviewer sign-off (G3b ①) and two-implementation external DICOM interoperability confirmation (G3b ⑤)
+- [x] Two-implementation external DICOM interoperability confirmed in CI (G3b ⑤ — `pynetdicom` 3.0.4 via `tests/dicom/test_echo.py`, `tests/dicom/test_store.py`, `tests/dicom/test_query_retrieve.py` and `DCMTK` 3.6.9 via `tests/dicom/test_dcmtk.sh` in `.github/workflows/prototype-units.yml`)
+- [ ] Domain reviewer and usability reviewer sign-off (G3b ①)
 - [ ] G3b passage and P5 (regulatory tooling / v1 release evidence) kickoff sign-off
