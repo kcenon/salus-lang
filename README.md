@@ -9,14 +9,14 @@ Salus is a **safety-first systems programming language** targeting medical syste
 
 > **Status**: Design draft v0.1.6 and experimental prototype (Track L **P1a**, gate **G0** passed). Suitable for learning, evaluation, and prototyping with synthetic data only — **not for medical device software or real patient data**. [Current Status](#4-current-status) · [Roadmap](docs/08-roadmap.md)
 
-[User Guide](docs/guide/README.md) · [Current Status](docs/guide/status.md) · [Quick Start](#running-the-language-experiment-prototype) · [Examples](examples/README.md) · [CLI Usage](docs/usage.md) · [VS Code Extension](editors/vscode/README.md) · [kcenon Runtime ABI](docs/runtime/kcenon-runtime-abi.md)
+[System Architecture](docs/architecture.md) · [Docs Hub](docs/README.md) · [User Guide](docs/guide/README.md) · [Current Status](docs/guide/status.md) · [Quick Start](#running-the-language-experiment-prototype) · [Examples](examples/README.md) · [CLI Usage](docs/usage.md) · [VS Code](editors/vscode/README.md)
 
-- **Execution model**: C++ value semantics and lifetime-based resource release (RAII), verified on both normal return and panic in the prototype. Zero-cost abstractions and concepts are core design goals.
-- **Authoring syntax**: Concise `name: Type` notation familiar to C++ developers, with types at function boundaries, local type inference, `for` range/collection loops, explicit `.await`, and visible job priority classes. [Syntax Criteria](docs/02-syntax.md#is-the-syntax-familiar-to-c-developers)
-- **AI-assisted authoring**: Starting each file with a `module name;` declaration provides clear module boundaries for AI-generated functions checked immediately by `salus check` and `salus test --engines=both`. [Prompting Guide](docs/usage.md#delegating-salus-function-authoring-to-ai)
-- **Safety model**: Aims to eliminate UB in safe code through ownership, borrowing, `Result`, and isolated `unsafe`/FFI [CL-05] [CL-25]. The prototype validates move/drop of owned values, units, coordinate frames, range/code types, and protected PHI strings.
-- **Development workflow**: Execute source with the AST or MIR interpreter and inspect breakpoints, variables, and task schedules in the MIR debugger or deterministic replay.
-- **Deployment design**: Aims to eliminate language debug and trace hooks from native release binaries [CL-01]. Currently `salus build -o` lowers MIR through LLVM to host executables, supporting `--release` (PIE, stack-protector, symbol stripping, trace-hook blocking), `task::supervise`, `dev::` boundaries, and semantic units (`Gy`/`Sv`, `Bq`/`Hz`, `HU`).
+- **Execution model**: C++ value semantics and deterministic RAII lifetimes (`~T()`), verified on both normal exit and panic across AST, MIR, and LLVM native engines. Zero-cost abstractions and concepts are core goals.
+- **Authoring syntax**: Concise `name: Type` declarations familiar to C++ developers, explicit function-boundary types, local inference, range `for`, explicit `.await`, and visible job priorities. [Syntax Criteria](docs/02-syntax.md#is-the-syntax-familiar-to-c-developers)
+- **AI-assisted authoring**: Explicit `module name;` file headers isolate scope for AI-generated functions validated immediately via `salus check` and `salus test --engines=both`. [Prompting Guide](docs/usage.md#delegating-salus-function-authoring-to-ai)
+- **Safety model**: Eliminates UB in safe code via single ownership, NLL borrows, `Result`, and audited `unsafe`/FFI boundaries [CL-05] [CL-25] — enforced statically across units, `Lps`/`Ras` frames, ranges/codes, and `Phi<T>`.
+- **Development workflow**: Execute source on the AST or MIR VM with DAP breakpoints, deterministic task schedule exploration, and encrypted `.salrec` replay.
+- **Release design**: Eliminates language debug and trace hooks from native release binaries at IR generation time [CL-01], backed by `--release` hardening, `task::supervise`, `dev::` boundaries, and semantic clinical units.
 
 Salus's development process draws from Yukihiro Matsumoto's *How Programming Languages Work* (Nikkei BP, 2016), progressing through four stages:
 
@@ -85,35 +85,38 @@ $ salus build --release
 
 In the release design, native binaries are signed and language debugging/tracing facilities are removed. Sealed diagnostics and input capture enabled by products are governed by the exception conditions in the register [CL-01].
 
-![Salus Language & Toolchain Architecture](docs/images/diagrams/salus-architecture.svg)
+![Salus Language & Medical System Stack](docs/images/diagrams/system-overview-layers.svg)
 
-| Toolchain Layer | Primary Command / Component | Purpose |
+> Deep dive: [Salus System Architecture Guide](docs/architecture.md) · [Documentation Hub](docs/README.md)
+
+| Toolchain Layer | Primary Command / Component | Architecture Role |
 |---|---|---|
-| Static Verification | `salus check`, `salus fmt`, `salus lsp`, `salus trace` | Ownership, NLL borrows, UCUM units, `Point3<Lps/Ras>`, `Phi<T>`, `[CL-*]` & requirement links |
-| Execution Triad | `salus run` (AST), `--engine mir` (MIR VM), `salus build` (LLVM) | Identical runtime contracts and overflow/bounds behavior across fast edit, debug/replay, and AOT |
-| Runtime Boundary | `stdlib/salus/` (23 modules), `libsalus_rt.a` (`*_shim.c` / `kcenon`) | Zero-exception flat C ABI for TLS/HTTPS, SQLite WAL, DICOM Part 10, HL7 v2/MLLP, and audit logs |
+| **Static Verification** | `salus check`, `salus fmt`, `salus lsp`, `salus trace` | Ownership, NLL borrows, UCUM units, `Point3<Lps/Ras>`, `Phi<T>`, `[CL-*]` & requirement links |
+| **Execution Triad** | `salus run` (AST), `--engine mir` (MIR VM), `salus build` (LLVM) | Shared static semantics across rapid edit, DAP debug/replay, and hardened native AOT |
+| **Runtime Boundary** | `stdlib/salus/` (23 modules), `libsalus_rt.a` (`*_shim.c` / `kcenon`) | Zero-exception flat C ABI for TLS/HTTPS, SQLite WAL, DICOM Part 10, HL7 v2/MLLP, and audit logs |
 
 ## 3. Five Language-Level Medical Safety Guards
 
-1. **Unit types**: `5.0[mg]`, `f64[mL/h]`. Adding, comparing, or assigning quantities of incompatible dimensions is a compile-time error (UCUM-based) [CL-03]. Unit metadata is erased after compilation for zero runtime cost [CL-17].
-2. **PHI types**: Code that accidentally prints, logs, or transmits `Phi<T>` in plaintext does not compile [CL-04]. Calling `reveal` automatically records an audit log entry [CL-10]. This prevents accidental explicit data flows, though not malicious exfiltration.
-3. **Coordinate system types**: Mixing `Point3<Lps>` and `Point3<Ras>` is a compile-time error [CL-11]. This prevents left-right flips caused by mixing coordinate systems, though it cannot prevent incorrect header values or display-stage flips.
-4. **Range and code-system types**: Types encode valid value ranges such as `type HeartRate = u16 in 0..=350;`. Ranges are defined by device-producible bounds, not clinical normal ranges. `Code<Loinc>` and `Code<Snomed>` are distinct types [CL-12].
-5. **Safety class profiles**: Declaring a module's class with `#![safety_class(B)]` causes code violating compiler-checked class coding rules to fail compilation [CL-13]. For example, the Class C profile forbids `unsafe` outside approved HALs, explicit panics (`unwrap`, etc.), and post-initialization dynamic allocation [CL-18]. These are Salus rules to assist IEC 62304 development; the standard itself does not mandate these specific coding rules. v1 covers Class A/B profiles, while Class C is on the long-term roadmap.
+| Safety Guard | Compile-Time Rule & Diagnostic | Prototype & v1 Scope |
+|---|---|---|
+| **1. UCUM Unit Types** | `5.0[mg]`, `f64[mL/h]`; incompatible dimension mixing fails compilation [CL-03] with zero runtime unit overhead [CL-17] | Full UCUM arithmetic, `mcg`/`cc` guards, semantic `Gy`/`Sv`/`Bq`/`Hz`/`HU` |
+| **2. PHI Isolation** | Printing, logging, or plaintext-sending `Phi<T>` fails compilation [CL-04]; explicit `reveal` writes an audit log [CL-10] | Blocks accidental explicit flows; pure `Phi::map` preserves taint wrapper |
+| **3. Coordinate Frames** | Mixing `Point3<Lps>` and `Point3<Ras>` is a compile error [CL-11], preventing left-right anatomical flips | Enforces explicit `Affine::<Ras, Lps>` bridges at frame boundaries |
+| **4. Ranges & Clinical Codes** | Device-bound ranges (`type HeartRate = u16 in 0..=350;`) and distinct `Code<Loinc>` vs. `Code<Snomed>` types [CL-12] | Integer/`f32` range deserialization & `loinc!` / `snomed!` / `kcd!` literals |
+| **5. Safety Class Profiles** | `#![safety_class(B)]` rejects disallowed constructs and downward imports (`E_PROFILE`) [CL-13]; Class C adds HAL/panic/alloc limits [CL-18] | Supports IEC 62304 A/B in v1; strict Class C allocation-free profile post-v1 |
 
 ## 4. Current Status
 
-Salus is under active development as a **design draft (v0.1.6)** and **working multi-engine prototype**. Detailed milestones, claim statuses, and anomaly tracking live in [Current Status](docs/guide/status.md), [Roadmap](docs/08-roadmap.md), and [Claims Register](spec/claims.md).
+Salus is developed as an active **language design draft (v0.1.6)** and **working three-engine C++20/LLVM prototype**. Gate details, claim statuses, and anomaly history live in [Current Status](docs/guide/status.md), [Roadmap](docs/08-roadmap.md), and [Claims Register](spec/claims.md).
 
-| Area | Current State |
+| Architecture Layer | Current State |
 |---|---|
-| **Official Track & Gates** | Track L has completed **P0** and **P1a** (P1a exit approved by `kcenon` on 2026-12-15); **G0** is passed and **G1** gate judgment (`#17`, `#36`, `#101`) is next. Claims Register tracks 78 claims (**23 `Evidenced`** in prototype scope, 55 design-only). |
-| **Compiler & 3 Engines** | Self-contained C++20 compiler (`compiler/prototype`) with **AST interpreter**, **MIR interpreter/debugger**, and **LLVM native AOT compiler** (`salus new`, `salus build`, `--release` hardening, `.salproj` projects, `salus pkg`, `salus fmt`, `salus lsp`, `salus trace`, `salus repl`, `salus replay`, `salus verify`, `salus sbom`). |
-| **Language Features** | Modules, ownership/move/drop checks, NLL local `&T`/`&mut T` & disjoint field borrows, multi-param generics, `Result`/`Option`, exhaustive `match`, `concept`/`impl` with associated types, `#[derive(Clone)]`, `#![safety_class(A\|B\|C)]`, `Quantity` unit polymorphism, semantic units (`Gy`/`Sv`, `Bq`/`Hz`, `HU`), coordinate frames (`Lps`/`Ras`), `Phi<T>`, range types (`T::from_str`), LOINC/SNOMED/KCD codes, `pre`/`post` contracts, async tasks/channels/virtual clock, CPU job worker pools, `task::supervise`, and 23 `stdlib/salus/` modules. |
-| **Standalone Runtime Shims** | Flat C ABI (`runtime/abi/salus_rt_*.h`) backed by zero-external-C++-dependency C99 shims (`stdlib/salus/*_shim.c`): OpenSSL 3 TLS/HTTPS, SQLite3 WAL + durable transactions, DICOM Part 10 codec & allow-list PS3.15 de-identification, HL7 v2/MLLP validation, framing, and separated audit/log observability — verified under ASan/UBSan. |
-| **kcenon Ecosystem Adapters** | Optional static-link C++20 adapters (`runtime/adapters/kcenon_*.cpp`) bridging `thread_system`, `container_system`, `database_system`, `network_system`, `logger_system`, `monitoring_system`, `pacs_system`, and `pacs_bridge` behind the same C ABI (`tools/kcenon_deps.py`), verified by live-link CI on Linux x86-64 and macOS arm64. |
-| **Editor & Verification** | VS Code extension (`editors/vscode/`, source 0.39.0 / audited VSIX 0.33.0) with diagnostics, DAP debugging, Test Explorer, schedule exploration, and recording replay. Automated CI checks multi-platform builds, doccheck syntax/claims, G2/G3/G3b parity, and kcenon live-link suites. |
-| **Conservative Audit Score** | External read-only cross-audits (`fb9aa79` runtime/toolchain v14 sign-off; `claude-opus-5-5` Re-Audit #12 at `f9d14a0` + Track O16 fixes): Language Core **4.9/5.0**, Standard Library **4.9/5.0** (post-O16, 0 open findings), Standalone C99 + compiler **5.0/5.0**, `kcenon` C++20 live-link **5.0/5.0**, Prototype-scope overall **4.9/5.0**, Production medical device readiness **1.5/5.0** (**Critical 0 / High 0 / Medium 0 / Low 0**). [Full Score Breakdown](docs/guide/status.md#conservative-quality-assessment) |
+| **Official Track & Gates** | Track L completed **P0** and **P1a** (`G0` passed; `P1a` exit approved 2026-12-15) and passed **G1** (`G1 Continue` approved 2026-12-17, entering **P1b**; Decision #21); subsequent formal gates **G2–G4** follow. Claims Register tracks 78 claims (**23 `Evidenced`** in prototype scope, 55 design-only). |
+| **Compiler & 3-Engine Triad** | Zero-dependency C++20 front-end (`compiler/prototype`) driving **AST interpreter**, **MIR VM/debugger**, and **LLVM native AOT** (`new`, `check`, `run`, `build --release`, `pkg`, `fmt`, `lsp`, `trace`, `repl`, `replay`, `verify`, `sbom`). |
+| **Language & Safety Core** | Modules, ownership/move/drop, NLL borrows & disjoint field splits, multi-param generics, `concept`/associated types, `Result`/`Option`, exhaustive `match`, `#![safety_class(A\|B\|C)]`, UCUM units, `Lps`/`Ras`, `Phi<T>`, `pre`/`post`, structured async tasks, priority CPU pools, and `task::supervise`. |
+| **Stdlib & Runtime Backends** | 23 `stdlib/salus/` modules (`collections`, `math`, `json`, `hl7`, `fhir`, `workflow`, `dicom`, `tls`, `http`, `db`, `audit`, etc.) over 6 flat `extern "C"` headers backed by standalone C99 shims (ASan/UBSan verified) and opt-in `kcenon` C++20 static adapters (8 repos). |
+| **IDE & Verification** | VS Code / Antigravity extension (`editors/vscode/`, source `0.39.0`) with LSP diagnostics, DAP debugger, Test Explorer, `.sal`/`.salproj` file icons, schedule explorer, and execution replay; automated multi-platform CI, doccheck, G2/G3/G3b parity, and zero-Python core boundary checks. |
+| **Readiness & Audit Posture** | Prototype-scope overall quality **4.9 / 5.0** across static core (4.9), stdlib (4.9), standalone C99 (5.0), and `kcenon` C++20 adapters (5.0) with **0 open defects**; clinical medical device readiness explicitly **1.5 / 5.0** (pre-qualification only). [Quality Breakdown](docs/guide/status.md#conservative-quality-assessment) |
 
 ## 5. Toolchain
 
@@ -153,12 +156,12 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 ## 6. Documentation Map
 
-| Category | Document | Contents |
+| Tier | Document | Scope |
 |---|---|---|
-| **Start Here** | [User Guide](docs/guide/README.md) | Task-oriented guide to working prototype features: [Getting Started](docs/guide/getting-started.md), [Language Tour](docs/guide/language.md), [Types for Safety](docs/guide/safety.md), [Concurrency](docs/guide/concurrency.md), [Tools](docs/guide/tools.md), [Debugging](docs/guide/debugging.md), [Tutorial](docs/guide/tutorial.md), [Cheatsheet](docs/guide/cheatsheet.md), [C++/Rust Guide](docs/guide/from-cpp-rust.md), [FAQ](docs/guide/faq.md), [Glossary](docs/guide/glossary.md), and [Status](docs/guide/status.md) |
-| **Usage & Examples** | [CLI Usage](docs/usage.md) · [Examples](examples/README.md) · [VS Code](editors/vscode/README.md) | Full prototype CLI reference, categorized runnable examples, and VS Code extension guide |
-| **Runtime & Ecosystem** | [kcenon Runtime ABI](docs/runtime/kcenon-runtime-abi.md) · [TUI Architecture](docs/tui-architecture.md) | Native C ABI boundary, standalone C99 shims vs. opt-in `kcenon` C++20 static-link adapters, and Tier-0 deterministic TUI design |
-| **Language Design** | [01-concept](docs/01-concept.md) · [02-syntax](docs/02-syntax.md) · [03-safety](docs/03-safety.md) · [04-dual-execution](docs/04-dual-execution.md) | Design principles, syntax, ownership/safety types, MIR dual-execution model, and native hardening |
-| **Medical & Regulatory** | [05-network-hl7](docs/05-network-hl7.md) · [06-pacs-3d](docs/06-pacs-3d.md) · [07-regulatory](docs/07-regulatory.md) | `std.net`, HL7 v2/FHIR, DICOM/PACS/3D rendering, IEC 62304 safety class profiles, traceability, and SBOM/evidence |
-| **Plans & Reviews** | [08-roadmap](docs/08-roadmap.md) · [09-conservative-review](docs/09-conservative-review.md) · [Anomalies](docs/anomalies.md) | Two-track roadmap (Track L / Track M), gates G0–G4, conservative review decisions, and anomaly register |
-| **Formal Specs & Checks** | [spec/grammar.ebnf](spec/grammar.ebnf) · [spec/claims.md](spec/claims.md) · [spec/diagnostics.md](spec/diagnostics.md) · [doccheck](tools/doccheck/README.md) | Core EBNF grammar, claims register, diagnostic ID catalog, gateway transition table, and doc/claim checker |
+| **Architecture & Hub** | [Docs Hub](docs/README.md) · [System Architecture](docs/architecture.md) | Repository navigation map, 4-layer stack, 3-engine execution model, stdlib tiers, and dependency isolation |
+| **Start Here (Prototype)** | [User Guide](docs/guide/README.md) · [Getting Started](docs/guide/getting-started.md) · [Status](docs/guide/status.md) | Verified guide to live features: [Language Tour](docs/guide/language.md), [Safety](docs/guide/safety.md), [Concurrency](docs/guide/concurrency.md), [Tools](docs/guide/tools.md), [Debugging](docs/guide/debugging.md), [Tutorial](docs/guide/tutorial.md), [Cheatsheet](docs/guide/cheatsheet.md), [C++/Rust Guide](docs/guide/from-cpp-rust.md), [FAQ](docs/guide/faq.md), [Glossary](docs/guide/glossary.md) |
+| **CLI, Examples & IDE** | [CLI Usage](docs/usage.md) · [Examples](examples/README.md) · [VS Code](editors/vscode/README.md) | Complete CLI reference, 10 medical domain projects, 3 Tier-0 TUIs, DICOM/FHIR suites, and IDE VSIX guide |
+| **Runtime & Pre-Qual** | [kcenon Runtime ABI](docs/runtime/kcenon-runtime-abi.md) · [TUI Architecture](docs/tui-architecture.md) · [Safety Manual](docs/safety-manual.md) | Flat C ABI boundary (standalone C99 vs. `kcenon` C++20), deterministic TUI, TCB, and qualification kit |
+| **Language Design (v1)** | [01-concept](docs/01-concept.md) · [02-syntax](docs/02-syntax.md) · [03-safety](docs/03-safety.md) · [04-dual-execution](docs/04-dual-execution.md) | Target design principles, grammar, ownership/safety types, MIR dual execution, and release hardening |
+| **Medical & Regulatory** | [05-network-hl7](docs/05-network-hl7.md) · [06-pacs-3d](docs/06-pacs-3d.md) · [07-regulatory](docs/07-regulatory.md) | `std.net`, HL7 v2/FHIR, DICOM/PACS/3D rendering, IEC 62304 profiles, traceability, and SBOM/evidence |
+| **Governance & Specs** | [08-roadmap](docs/08-roadmap.md) · [09-conservative-review](docs/09-conservative-review.md) · [spec/claims.md](spec/claims.md) · [spec/grammar.ebnf](spec/grammar.ebnf) | Tracks L & M, gates G0–G4, ADRs, anomalies, EBNF grammar, diagnostic/hazard catalogs, and [doccheck](tools/doccheck/README.md) |

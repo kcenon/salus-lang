@@ -304,17 +304,33 @@ def _try_find_archive(build_dir, filename):
         return None
 
 
+def _openssl_lib_dir():
+    env_root = os.environ.get("OPENSSL_ROOT_DIR", "").strip()
+    if env_root:
+        for sub in ("lib", "lib64"):
+            cand = Path(env_root) / sub
+            if cand.is_dir():
+                return str(cand)
+    for candidate in ("/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"):
+        if Path(candidate).is_dir():
+            return candidate
+    return None
+
+
 def _adapter_system_link_args(spec):
     args = list(spec.get("extra_link_args", []))
     if spec.get("openssl_link") or spec.get("crypto_link"):
-        for candidate in ("/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"):
-            if Path(candidate).is_dir():
-                args.append(f"-L{candidate}")
-                break
+        lib_dir = _openssl_lib_dir()
+        if lib_dir:
+            args.append(f"-L{lib_dir}")
+            if platform.system() != "Darwin" and (Path(lib_dir) / "libssl.so").exists():
+                args.append(f"-Wl,-rpath,{lib_dir}")
         if spec.get("openssl_link"):
             args.extend(["-lssl", "-lcrypto"])
         else:
             args.append("-lcrypto")
+        if platform.system() == "Linux":
+            args.append("-ldl")
     if spec.get("icu_link"):
         for candidate in ("/opt/homebrew/opt/icu4c/lib", "/usr/local/opt/icu4c/lib"):
             if Path(candidate).is_dir():
@@ -408,6 +424,7 @@ def build_stamp_payload(sanitizers, current_digest, upstream_shas, adapters):
             "os": platform.system(),
             "arch": platform.machine(),
             "openssl": _tool_version("openssl"),
+            "openssl_root_dir": os.environ.get("OPENSSL_ROOT_DIR", "").strip(),
             "sqlite3": _tool_version("sqlite3"),
         },
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -483,6 +500,10 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
                 stamp_upstream.get(r) == current_upstream.get(r) and bool(current_upstream.get(r))
                 for r in needed_repos
             )
+            stamp_platform = stamp.get("platform", {})
+            openssl_match = isinstance(stamp_platform, dict) and (
+                stamp_platform.get("openssl_root_dir", "") == os.environ.get("OPENSSL_ROOT_DIR", "").strip()
+            )
             stamp_ok = (
                 stamp.get("schema") == BUILD_STAMP_SCHEMA
                 and stamp.get("sanitizers") is bool(sanitizers)
@@ -490,6 +511,7 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
                 and stamp.get("lockfile_sha256") == current_lock_sha
                 and stamp.get("manifest_sha256") == current_manifest_sha
                 and upstream_match
+                and openssl_match
             )
         except Exception:
             stamp_ok = False
@@ -546,6 +568,9 @@ def build_adapters(adapters, cache_dir, build_dir, resolved_repos, do_fetch=Fals
     ]
     if shutil.which("ninja"):
         cmake_cmd.extend(["-G", "Ninja"])
+    env_openssl = os.environ.get("OPENSSL_ROOT_DIR", "").strip()
+    if env_openssl:
+        cmake_cmd.append(f"-DOPENSSL_ROOT_DIR={env_openssl}")
     for adapter_name in adapters:
         opt = ADAPTER_SPECS[adapter_name]["cmake_option"]
         cmake_cmd.append(f"-D{opt}=ON")

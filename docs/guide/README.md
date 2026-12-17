@@ -2,27 +2,37 @@
 
 > **Language**: **English** | [한국어](README.ko.md)
 
-A guide for anyone looking to write and run programs with the Salus prototype. It covers **only what actually works today**, and all 50 Salus examples included here were verified against the prototype (2026-11-27, working tree after commit `b387792`). All 41 runnable examples were confirmed to produce identical results across the AST, MIR, and native executors, and all 9 error examples were confirmed to emit the indicated diagnostic on the marked line.
+A guide for anyone looking to write and run programs with the Salus prototype. It covers **only what actually works today**, and all 50 Salus examples included here are automatically verified against the live prototype compiler. All 41 runnable examples produce byte-identical results across the AST, MIR, and LLVM native executors, and all 9 error examples emit the indicated diagnostic on the marked line.
 
-> Salus is at the design draft and prototype stage. It cannot be used for medical device software or real patient data. See [Current Status](status.md) for what is implemented and what is planned.
+> **Prototype Scope**: Salus is at the design draft and prototype stage and cannot be used for medical device software or real patient data. See [Current Status](status.md) for what works today and [System Architecture](../architecture.md) for the end-to-end design.
+
+![Salus Documentation Architecture & Reading Paths](../images/diagrams/docs-navigation-map.svg)
 
 ## Reading Order
 
+### Core Learning Track
+
 | Order | Document | Contents |
 |---|---|---|
-| 1 | [Getting Started](getting-started.md) | Building, first program, check/run/test/build, reading errors |
-| 2 | [Language Tour](language.md) | Variables, constants, and types; control flow; arrays, tuples, structs, enums, and `match`; functions, closures, pipes, and contracts; I/O; modules |
-| 3 | [Types for Safety](safety.md) | Units, coordinate frames, range types, code systems, protected values, ownership and borrowing, `Result` and optionals, panics |
-| 4 | [Concurrency](concurrency.md) | Tasks and channels, async iteration, owned futures and `Arc`, CPU jobs, virtual clock, schedule exploration |
-| 5 | [Using the Tools](tools.md) | Command summary, testing, requirements traceability, project files, formatting, REPL |
-| 6 | [Debugging and Execution Recording](debugging.md) | Debugger, execution recording and replay |
-| 7 | [Tutorial: Building an Infusion Rate Checker](tutorial.md) | Build one program from scratch using units, range types, `Result`, tests, traceability, and the debugger |
-| — | [Resolving Diagnostics](diagnostics.md) | Causes and fixes by error code (reference) |
-| — | [Quick Reference](cheatsheet.md) | Syntax, commands, and diagnostic codes on one page (reference) |
-| — | [Guide for C++ and Rust Developers](from-cpp-rust.md) | Similarities, differences, and habits that trip you up at first |
-| — | [Frequently Asked Questions](faq.md) | Usable scope, installation, and questions about the language, medical features, and tools |
-| — | [Glossary](glossary.md) | Language, tooling, project process, and medical informatics terms |
-| — | [Current Status](status.md) | What is implemented, what is missing, and the roadmap |
+| 1 | [Getting Started](getting-started.md) | Building the prototype, first program, `check`/`run`/`test`/`build`, reading errors |
+| 2 | [Language Tour](language.md) | Bindings, control flow, structs, enums, `match`, functions, pipelines, contracts, I/O, modules |
+| 3 | [Types for Safety](safety.md) | UCUM units, coordinate frames, range types, code systems, `Phi<T>`, ownership/NLL, `Result`, panics |
+| 4 | [Standard Library (`stdlib/salus`)](stdlib.md) | Reference to the 23 pure-Salus, medical domain, and C ABI runtime modules |
+| 5 | [Concurrency](concurrency.md) | Tasks, channels, `for await`, `Arc`, CPU worker pools, virtual clock, schedule exploration |
+| 6 | [Using the Tools](tools.md) | CLI workflows, `--engines=both`, traceability, `.salproj`, formatting, REPL |
+| 7 | [Debugging and Execution Recording](debugging.md) | Multi-file MIR source debugger, live hot reload, encrypted execution record & replay |
+| 8 | [Tutorial: Building an Infusion Rate Checker](tutorial.md) | End-to-end guided build using units, range types, `Result`, tests, traceability, and debugger |
+
+### Reference & Evaluation Guides
+
+| Guide | Contents |
+|---|---|
+| [Resolving Diagnostics](diagnostics.md) | Causes and fixes organized by `E_*` error code |
+| [Quick Reference](cheatsheet.md) | One-page summary of syntax, CLI commands, and diagnostic codes |
+| [Guide for C++ and Rust Developers](from-cpp-rust.md) | Shared foundations, key differences, and common transition pitfalls |
+| [Frequently Asked Questions](faq.md) | Usable scope, installation, and design vs. prototype distinctions |
+| [Glossary](glossary.md) | Language, verification gate, runtime, and medical informatics terminology |
+| [Current Status](status.md) | Live prototype capability matrix, gate position, quality scores, and roadmap |
 
 ## Where to Start
 
@@ -46,8 +56,9 @@ The documentation in this repository is split into three purposes. Reading them 
 
 | Category | Documents | Nature |
 |---|---|---|
+| **Architecture & Hub** | [Docs Hub](../README.md), [System Architecture](../architecture.md) | Unified 4-layer stack, 3-engine execution model, and repository navigation map |
 | **User Guide** | This folder | Task-oriented documentation of what works right now |
-| **Detailed Usage & Examples** | [usage.md](../usage.md), [Examples Index](../../examples/README.md), [Extension Guide](../../editors/vscode/README.md) | Full prototype CLI options, categorized runnable projects, and VS Code extension usage |
+| **Detailed Usage & Examples** | [usage.md](../usage.md), [Examples Index](../../examples/README.md), [Extension Guide](../../editors/vscode/README.md) | Full prototype CLI options, categorized runnable projects, and VS Code / Antigravity extension usage |
 | **Runtime & Ecosystem** | [kcenon Runtime ABI](../runtime/kcenon-runtime-abi.md), [TUI Architecture](../tui-architecture.md) | Native C ABI boundary, standalone C99 shims vs. opt-in `kcenon` C++20 adapters, and Tier-0 TUI design |
 | **Design Documents** | [01](../01-concept.md)–[07](../07-regulatory.md), [Grammar](../../spec/grammar.ebnf) | Target design for the product. Many parts are not yet implemented |
 | **Plans and Evidence** | [Roadmap](../08-roadmap.md), [Conservative Review](../09-conservative-review.md), [Claims Register](../../spec/claims.md), [Preregistrations](../prereg/) | What is verified, when, and how |

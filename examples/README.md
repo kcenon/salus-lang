@@ -2,13 +2,24 @@
 
 > **Language**: **English** | [한국어](README.ko.md)
 
-This directory contains runnable single-file exercises, multi-module `.salproj` domain projects, architecture archetypes, Tier-0 deterministic TUI apps, DICOM/FHIR acceptance examples, and target-product design illustrations.
+This directory contains runnable single-file exercises, multi-module `.salproj` domain projects, architecture archetypes, Tier-0 deterministic TUI apps, DICOM/FHIR acceptance examples, and target-product design illustrations. See the [System Architecture Guide](../docs/architecture.md) for how each tier exercises the language core, safety types, and runtime C ABI.
 
-Build the prototype from the repository root first:
+Build and verify the prototype from the repository root:
 
 ```sh
 make -C compiler/prototype -j
+compiler/prototype/build/salus test --engines=both examples/prototype.sal   # 3-engine parity check
+compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
 ```
+
+| Tier | Verification Command | What It Demonstrates |
+|---|---|---|
+| **1. Single-file exercises** | `salus test --engines=both <file.sal>` | Syntax, contracts, RAII drop ordering, async channels, CPU jobs, traceability |
+| **2. Medical `.salproj` projects (10)** | `salus verify <dir/proj.salproj>` | Multi-module UCUM units, `Lps`/`Ras` frames, `Phi<T>`, coding validators, `task::supervise` |
+| **3. Architecture archetypes (6)** | `salus verify` / `emit-llvm --no-salus-runtime` | Embedded kernel, pure library, replayable CLI, MLLP bridge, atomic vault, batch workers |
+| **4. Tier-0 TUI apps (3)** | `salus verify <tui.salproj>` | Deterministic framebuffer UI (`ADR-011`) decoupled from raw terminal drivers |
+| **5. DICOM & v1.1/v1.2 suites** | `salus verify` / `tests/dicom/` | Loopback DIMSE C-ECHO/C-STORE/Q-R plus MWL, StgCmt, MPPS, FHIR IG/R5 & 3D volume |
+| **6. Design illustrations (3)** | `python3 -B tools/doccheck/check.py --syntax` | Future target product syntax (non-runnable) |
 
 ## 1. Single-File Language Exercises
 

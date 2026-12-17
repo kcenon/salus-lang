@@ -2,7 +2,7 @@
 
 > **언어**: [English](container.md) | **한국어**
 
-Salus는 네이티브 GitHub Actions 러너(`ubuntu-latest` 및 `ubuntu-24.04-arm`)에서 빌드되어 통합 OCI Image Index로 배포되는 멀티 아키텍처 Docker 이미지(`linux/amd64` 및 `linux/arm64`)를 제공한다.
+Salus는 네이티브 GitHub Actions 러너(`ubuntu-latest` 및 `ubuntu-24.04-arm`)에서 빌드되어 통합 OCI Image Index로 배포되는 멀티 아키텍처 Docker 이미지(`linux/amd64` 및 `linux/arm64`)를 제공합니다.
 
 ## 이미지 타깃
 
@@ -40,12 +40,12 @@ docker run --rm --platform linux/amd64 -v "$PWD:/workspace" \
 
 ## Dev Container (VS Code / Codespaces)
 
-**Dev Containers** 확장이 설치된 VS Code에서 저장소를 열고 **Dev Containers: Reopen in Container**를 실행한다.
-`.devcontainer/devcontainer.json`은 호스트 CPU(`amd64` 또는 `arm64`)에 맞게 `Dockerfile`의 `dev` 타깃을 네이티브로 빌드하며, ASan/UBSan(`salus build --sanitize-native`)을 위한 `SYS_PTRACE`와 전체 `python3 -IB tools/verify.py --fast` 지원을 활성화한다.
+**Dev Containers** 확장이 설치된 VS Code에서 저장소를 열고 **Dev Containers: Reopen in Container**를 실행합니다.
+`.devcontainer/devcontainer.json`은 호스트 CPU(`amd64` 또는 `arm64`)에 맞게 `Dockerfile`의 `dev` 타깃을 네이티브로 빌드하며, ASan/UBSan(`salus build --sanitize-native`)을 위한 `SYS_PTRACE`와 전체 `python3 -IB tools/verify.py --fast` 지원을 활성화합니다.
 
 ## 크로스 타깃 컴파일(`--target`) 및 네이티브 릴리스
 
-멀티 아키텍처 컨테이너 외에도 `salus emit-llvm`과 `salus build`는 `--target <triple>`(및 `build`용 `--sysroot <dir>`) 옵션을 지원한다:
+멀티 아키텍처 컨테이너 외에도 `salus emit-llvm`과 `salus build`는 `--target <triple>`(및 `build`용 `--sysroot <dir>`) 옵션을 지원합니다:
 
 ```bash
 # Emit LLVM IR annotated with an explicit target triple
@@ -56,12 +56,12 @@ make -C compiler/prototype TARGET_TRIPLE=aarch64-unknown-linux-gnu SYSROOT=/path
 salus build --release --target aarch64-unknown-linux-gnu --sysroot /path/to/sysroot -o hello-arm64 examples/hello.sal
 ```
 
-릴리스 태그(`v*`)를 푸시하면 `.github/workflows/release-multiplatform.yml`이 실행되어 `ubuntu-latest`(`x86_64-unknown-linux-gnu`), `ubuntu-24.04-arm`(`aarch64-unknown-linux-gnu`), `macos-latest`(`aarch64-apple-darwin`)에서 네이티브 아카이브와 `SHA256SUMS`를 빌드한다.
+릴리스 태그(`v*`)를 푸시하면 `.github/workflows/release-multiplatform.yml`이 실행되어 `ubuntu-latest`(`x86_64-unknown-linux-gnu`), `ubuntu-24.04-arm`(`aarch64-unknown-linux-gnu`), `macos-latest`(`aarch64-apple-darwin`)에서 네이티브 아카이브와 `SHA256SUMS`를 빌드합니다.
 
 ## 플랫폼 지원 등급
 
 | 등급 | 플랫폼 | 검증 수준 |
 | --- | --- | --- |
-| Tier 1 (공식 CI) | `linux/amd64`, `linux/arm64` | 네이티브 러너 빌드, 3-엔진 스모크 테스트, ASan/UBSan, SBOM + SLSA 프로비넌스 |
+| Tier 1 (공식 CI) | `linux/amd64`, `linux/arm64` | 네이티브 러너 빌드, 3-엔진 smoke test, ASan/UBSan, SBOM + SLSA 출처 증명(provenance) |
 | Tier 2 (개발자 호스트) | `macos/arm64` | 네이티브 로컬 개발 및 `tools/verify.py` |
-| Tier 3 (실험적) | Windows (`emit-llvm` + 외부 `clang++`) | 이식 가능한 검사기, VM 및 LLVM IR 출력 |
+| Tier 3 (실험적) | Windows (`emit-llvm` + 외부 `clang++`) | 이식 가능한 정적 검사기, VM 및 LLVM IR 출력 |

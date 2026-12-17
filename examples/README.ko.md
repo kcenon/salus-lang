@@ -2,40 +2,51 @@
 
 > **언어**: [English](README.md) | **한국어**
 
-이 디렉터리에는 실행 가능한 단일 파일 예제, 다중 모듈 의료 도메인 `.salproj` 프로젝트, 아키텍처 원형, Tier-0 결정론적 TUI 앱, DICOM/FHIR 수용 예제, 그리고 제품 설계 예시가 정리되어 있다.
+이 디렉터리에는 실행 가능한 단일 파일 예제, 다중 모듈 의료 도메인 `.salproj` 프로젝트, 아키텍처 패턴 예제(archetype), Tier-0 결정론적 TUI 앱, DICOM/FHIR 수용 예제, 그리고 제품 설계 예시가 정리되어 있습니다. 각 계층이 언어 코어·안전 타입·런타임 C ABI와 어떻게 연결되는지는 [시스템 아키텍처 가이드](../docs/architecture.ko.md)를 참고하시기 바랍니다.
 
-먼저 저장소 루트에서 시제품을 빌드한다.
+저장소 루트에서 프로토타입을 빌드하고 검증합니다:
 
 ```sh
 make -C compiler/prototype -j
+compiler/prototype/build/salus test --engines=both examples/prototype.sal   # 3-엔진 실행 결과 일치 검증
+compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
 ```
+
+| 예제 계층 | 대표 검증 명령 | 다루는 아키텍처 범위 |
+|---|---|---|
+| **1. 단일 파일 실습** | `salus test --engines=both <파일.sal>` | 기본 문법, 계약, RAII 해제 순서, 비동기 채널, CPU job, 추적성 |
+| **2. 의료 `.salproj` 프로젝트 (10종)** | `salus verify <프로젝트.salproj>` | 다중 모듈 UCUM 단위, `Lps`/`Ras` 좌표, `Phi<T>`, 코드 검증, `task::supervise` |
+| **3. 아키텍처 패턴 예제 (6종)** | `salus verify` / `emit-llvm --no-salus-runtime` | 런타임 없는 임베디드, 순수 라이브러리, 리플레이 CLI, MLLP 브리지, 원자적 파일 보관소, 배치 엔진 |
+| **4. Tier-0 TUI 앱 (3종)** | `salus verify <tui.salproj>` | 터미널 드라이버와 분리된 결정론적 프레임버퍼 UI (`ADR-011`) |
+| **5. DICOM 및 v1.1/v1.2 스위트** | `salus verify` / `tests/dicom/` | 루프백 DIMSE C-ECHO/C-STORE/Q-R과 MWL·StgCmt·MPPS·FHIR IG/R5·3D 볼륨 |
+| **6. 제품 설계 예시 (3종)** | `python3 -B tools/doccheck/check.py --syntax` | 미래 제품 목표 문법 예시(실행 대상 아님) |
 
 ## 1. 단일 파일 언어 예제
 
-개별 파일은 `compiler/prototype/build/salus run <파일>`로 실행하거나 `salus test --engines=both <파일>`로 AST·MIR·네이티브 결과를 대조한다.
+개별 파일은 `compiler/prototype/build/salus run <파일>`로 실행하거나 `salus test --engines=both <파일>`로 AST·MIR·네이티브 결과를 대조합니다.
 
 | 예제 | 주제 |
 |---|---|
 | [hello.sal](hello.sal), [prototype.sal](prototype.sal) | 첫 프로그램; 단위 수량, RAS/LPS 좌표 변환, `Phi` 기초 |
-| [integers.sal](integers.sal), [branches.sal](branches.sal), [logic.sal](logic.sal), [fibonacci.sal](fibonacci.sal) | 정수 연산, 분기, 단락 논리, 재귀, 구조체 |
-| [match.sal](match.sal), [enum.sal](enum.sal), [pattern_bindings.sal](pattern_bindings.sal), [string_patterns.sal](string_patterns.sal) | 전수 `match`, 열거형 분해, `if let` / `let ... else`, 문자열 패턴 |
+| [integers.sal](integers.sal), [branches.sal](branches.sal), [logic.sal](logic.sal), [fibonacci.sal](fibonacci.sal) | 정수 연산, 분기, 단락 평가(short-circuit), 재귀, 구조체 |
+| [match.sal](match.sal), [enum.sal](enum.sal), [pattern_bindings.sal](pattern_bindings.sal), [string_patterns.sal](string_patterns.sal) | exhaustive `match`, 열거형 분해, `if let` / `let ... else`, 문자열 패턴 |
 | [loops.sal](loops.sal), [batch_latency.sal](batch_latency.sal), [arrays.sal](arrays.sal) | `while let`, `for` 범위/배열, `var` 누적 |
 | [contracts.sal](contracts.sal), [guards.sal](guards.sal), [cleanup_panic.sal](cleanup_panic.sal) | `pre`/`post` 계약, 정상 반환 및 패닉 시 RAII 해제 순서 |
-| [channel.sal](channel.sal), [cpu_jobs.sal](cpu_jobs.sal), [windowed_jobs.sal](windowed_jobs.sal), [timeout.sal](timeout.sal), [atomic.sal](atomic.sal), [lost_update.sal](lost_update.sal) | 비동기 태스크, 채널, 우선순위 CPU 잡, 가상 시계 타임아웃, 원자 연산, 스케줄 탐색 |
+| [channel.sal](channel.sal), [cpu_jobs.sal](cpu_jobs.sal), [windowed_jobs.sal](windowed_jobs.sal), [timeout.sal](timeout.sal), [atomic.sal](atomic.sal), [lost_update.sal](lost_update.sal) | 비동기 태스크, 채널, 우선순위 CPU job, 가상 시계 타임아웃, 원자 연산, 스케줄 탐색 |
 | [traceability.sal](traceability.sal) / [traceability.salproj](traceability.salproj) | 요구사항·위험 통제 추적성 (`salus trace`, `salus verify`) |
 | [language/](language/README.ko.md) | 입문용 문법·단위 실습 3종(포장 계획, 냉장 온도 기록, 검사 기록 분류) |
-| [modules/](modules/), [bag_timer/](bag_timer/) | 다중 파일 로컬 모듈 가져오기, 가시성, 프로젝트 검증 |
+| [modules/](modules/), [bag_timer/](bag_timer/) | 다중 파일 로컬 모듈 `import`, 가시성, 프로젝트 검증 |
 
 ## 2. 의료 도메인 프로젝트 (`.salproj`)
 
-10종의 다중 모듈 도메인 프로젝트 모두 `compiler/prototype/build/salus verify <프로젝트.salproj>`로 AST·MIR·네이티브 3개 실행기에서 검증한다.
+10종의 다중 모듈 도메인 프로젝트 모두 `compiler/prototype/build/salus verify <프로젝트.salproj>`로 AST·MIR·네이티브 3개 실행 엔진에서 검증합니다.
 
 | 프로젝트 | 주요 내용 |
 |---|---|
-| [vital_monitor/](vital_monitor/README.ko.md) | 범위 타입, 온도·혈압, LOINC/SNOMED/KCD-9 코드, `Phi` 감사 |
+| [vital_monitor/](vital_monitor/README.ko.md) | 범위 타입, 체온·혈압, LOINC/SNOMED/KCD-9 코드, `Phi` 감사 |
 | [lab_pipeline/](lab_pipeline/README.ko.md) | 제네릭 구조체, `Vec` 필터링, 파이프(`\|>`), 튜플, `Option<T>`, 희석 농도 단위 |
 | [ct_registration/](ct_registration/README.ko.md) | 명시적 `Point3<Lps>` / `Point3<Ras>` 변환, 슬라이스 범위, 랜드마크 QC |
-| [hl7_triage/](hl7_triage/README.ko.md) | HL7 파이프 구분 파싱, `Phi` 격리, 병렬 CPU 잡, `timeout_at` |
+| [hl7_triage/](hl7_triage/README.ko.md) | HL7 파이프 구분 파싱, `Phi` 격리, 병렬 CPU job, `timeout_at` |
 | [device_supervisor/](device_supervisor/README.ko.md) | `task::supervise` 재시작 예산, `Arc<T>`, `AtomicI32`, RAII 인터록 |
 | [med_coding/](med_coding/README.ko.md) | `loinc::parse` / `snomed::parse` / `kcd8::parse` / `kcd9::parse`, `concept`/`impl`, `#[derive(Clone)]` |
 | [telemetry_frame/](telemetry_frame/README.ko.md) | 소유 `Bytes` 버퍼, 빅엔디안 코덱, 체크섬 검증, 파형 통계 |
@@ -43,23 +54,23 @@ make -C compiler/prototype -j
 | [dicom_deid/](dicom_deid/README.ko.md) | PS3.15 `Phi` 비식별화, UID/SOP/전송구문 화이트리스트, Part 10 프리앰블 검사 |
 | [pacs_router/](pacs_router/README.ko.md) | AE Title 검증, `Phi` 격리 MWL 매칭, `task::supervise` C-STORE 재시도 및 팬아웃 |
 
-## 3. 아키텍처 원형 프로젝트
+## 3. 아키텍처 패턴 예제
 
-| 프로젝트 | 원형 |
+| 프로젝트 | 패턴 설명 |
 |---|---|
 | [embedded_pid/](embedded_pid/README.ko.md) | 런타임 없는 임베디드 PID 커널 (`salus emit-llvm --no-salus-runtime`) |
 | [clinical_math_lib/](clinical_math_lib/README.ko.md) | `main()` 없는 라이브러리 패키지 (`salus check --library`, `salus repl`) |
 | [audit_stream_cli/](audit_stream_cli/README.ko.md) | 표준 입력 파이프 CLI 및 결정론적 `--record --embed-input` / `salus replay` |
 | [mllp_bridge/](mllp_bridge/README.ko.md) | HL7 v2 MLLP 루프백 TCP 브리지 |
-| [report_vault/](report_vault/README.ko.md) | 원자적 비덮어쓰기 파일 보관소 (`file::publish_new`, `file::read`) |
+| [report_vault/](report_vault/README.ko.md) | 덮어쓰기 방지(non-overwriting) 원자적 파일 보관소 (`file::publish_new`, `file::read`) |
 | [signal_batch/](signal_batch/README.ko.md) | 병렬 CPU 워커 풀 생체신호 배치 엔진 (`--job-workers auto`, `--explore-schedules`) |
 
 ## 4. Tier-0 결정론적 TUI 앱 ([ADR-011](../docs/tui-architecture.ko.md))
 
 | 프로젝트 | 주요 내용 |
 |---|---|
-| [med_ops_tui/](med_ops_tui/README.ko.md) | `Phi<str>` 대체 식별자, 나란히 대조 게이트, 유휴 잠금을 갖춘 격리 조정 TUI |
-| [icu_dashboard_tui/](icu_dashboard_tui/README.ko.md) | 경보 우선순위, CJK 표시 너비 계산, ANSI/텍스트 배지를 갖춘 ICU 다병상 모니터 |
+| [med_ops_tui/](med_ops_tui/README.ko.md) | `Phi<str>` 대체 식별자, 좌우 대조 확인 단계, 유휴 잠금을 갖춘 격리 조정 TUI |
+| [icu_dashboard_tui/](icu_dashboard_tui/README.ko.md) | 경보 우선순위, CJK 표시 폭 계산, ANSI/텍스트 배지를 갖춘 ICU 다병상 모니터 |
 | [viewer_state_tui/](viewer_state_tui/README.ko.md) | `Lps`/`Ras` 변환, W/L 프리셋, 환자 전환 마스킹을 갖춘 4패널 뷰어 상태 모델 |
 
 ## 5. DICOM 루프백 및 v1.1/v1.2 수용 예제
@@ -69,7 +80,7 @@ make -C compiler/prototype -j
 
 ## 6. 제품 설계 예시 (실행 대상 아님)
 
-아래 세 파일은 v1 및 장기 제품 문법 설계 예시로, 시제품 실행 대신 `python3 -B tools/doccheck/check.py --syntax`로 문법을 검사한다.
+아래 세 파일은 v1 및 장기 제품 문법 설계 예시로, 프로토타입 실행 대신 `python3 -B tools/doccheck/check.py --syntax`로 문법을 검사합니다.
 
 - [infusion_rate.sal](infusion_rate.sal)
 - [radiology_gateway.sal](radiology_gateway.sal)

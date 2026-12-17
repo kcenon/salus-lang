@@ -323,7 +323,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 동기 `&str` 매개변수를 통해 대여를 사용할 수 있다. 생산 검사기는 반환식에서 도달할 수 있는 형식 매개변수의 출처를 모으고 호출 시 실제 인자로 치환한다. 한 입력을 돌려주는 함수, 입력을 읽고 정적 문자열을 돌려주는 함수, 두 입력 중 하나를 반환하는 함수를 가져온 모듈에서 대조했다. 검사의 진행 중인 재귀 호출과 생략한 함수 본문의 문자열 반환은 전달된 대여 입력을 보수적으로 포함한다. 리로드는 활성 이전 코드가 쓰는 반환 출처의 전제를 확인한다. 이전 코드가 의존하는 대여 입력을 새 함수가 반환에 추가하면 거부하고, 실행 전이나 호출이 끝난 뒤에는 새 소스로 검사한 후보를 적용할 수 있다. 실행 전에 적용한 새 판을 저장하는 MIR 기록과 재생은 같은 결과를 냈다. 이 단계의 증거는 문자열의 지역 공유 대여와 동기 호출에 한한다. [P1a 모형](../../review/p1a-semantics/README.md) · [로드맵 §8.5](../08-roadmap.ko.md#85-p1a의-핵심-난제-대여-검사기)
 
-§3.2 **40–43행**의 함수를 그대로 읽고 모듈 머리와 빈 줄로 원래 행을 보존했다. 이 입력은 앞선 판에서 41행 13열의 `String::from`에 `E_NAME`을 냈다. 현재 판은 **42행 5열** `&s`에서 `E_LIFETIME`을 낸다. 34행에서 시작하는 원문 전체 블록은 40행 1열의 지역 `fn`과 복구 중 46행 1열의 `for`에서 `E_SYNTAX`로 중단된다. 따라서 42행은 전체 원문 집계에서 여전히 미관측이다. `Volume`·`RenderJob`과 `series`의 외부 문맥 및 해당 대여·메서드 구문은 별도 범위다. [§3.2 원문](../03-safety.ko.md#32-소유권과-대여) · [원문 위치 회귀](../../tests/doc/test_compiler_examples.py)
+§3.2 **40–43행**의 함수를 그대로 읽고 모듈 머리와 빈 줄로 원래 행을 보존했다. 이 입력은 앞선 판에서 41행 13열의 `String::from`에 `E_NAME`을 냈다. 현재 판은 **42행 5열** `&s`에서 `E_LIFETIME`을 낸다. 34행에서 시작하는 원문 전체 블록은 40행 1열의 지역 `fn`과 복구 중 46행 1열의 `for`에서 `E_SYNTAX`로 중단된다. 따라서 42행은 전체 원문 집계에서 여전히 미관측이다. `Volume`·`RenderJob`과 `series`의 외부 문맥 및 해당 대여·메서드 구문은 별도 범위다. [§3.2 원문](../03-safety.ko.md#32-소유권과-borrow) · [원문 위치 회귀](../../tests/doc/test_compiler_examples.py)
 
 ```sh
 make -C compiler/prototype
@@ -338,7 +338,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 정상 코드에서 이름 가림, 재귀, 다른 모듈의 지역 함수·기본식, 지역 비동기 함수의 `await`와 스코프 제출, 지역 CPU 잡의 결과를 AST·MIR·네이티브에서 대조했다. `inspect`의 동명 함수 정의와 참조는 실제 해석된 선언에 대응한다. 이전 프레임이 지역 함수를 호출하면 그 프레임의 판을 사용한다. 이후 프레임에는 새 몸체가 적용된다. 활성 지역 술어의 이전 코드가 동적으로 부르는 모듈 함수 및 암시적 소멸자의 효과가 넓어지는 리로드는 거부한다. 이름만 같은 지역 함수와 모듈 함수의 효과는 구별한다. [탐색과 리로드 대조](../../tests/prototype/test_cli.py)
 
-§3.2의 **40–43행** 함수 원문을 호출하지 않는 지역 함수로 감싸 원래 행을 맞췄다. 일반 검사기가 **42행 5열** `&s`에서 `E_LIFETIME`을 보고했다. 지역 함수 구현 직후, 34행에서 시작하는 전체 블록의 처음 진단은 기존 **40행 1열** 지역 `fn`에서 **51행 25열** 일반 클로저 `|i|`로 바뀌었다. 46행 1열의 복구 진단도 사라졌다. 전체 블록에서 42행 기대 진단은 여전히 미관측이다. 해당 클로저, 외부 `Volume`·`RenderJob`·`series`와 기타 대여 문맥은 별도 범위다. [§3.2 원문](../03-safety.ko.md#32-소유권과-대여) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+§3.2의 **40–43행** 함수 원문을 호출하지 않는 지역 함수로 감싸 원래 행을 맞췄다. 일반 검사기가 **42행 5열** `&s`에서 `E_LIFETIME`을 보고했다. 지역 함수 구현 직후, 34행에서 시작하는 전체 블록의 처음 진단은 기존 **40행 1열** 지역 `fn`에서 **51행 25열** 일반 클로저 `|i|`로 바뀌었다. 46행 1열의 복구 진단도 사라졌다. 전체 블록에서 42행 기대 진단은 여전히 미관측이다. 해당 클로저, 외부 `Volume`·`RenderJob`·`series`와 기타 대여 문맥은 별도 범위다. [§3.2 원문](../03-safety.ko.md#32-소유권과-borrow) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
 
 설계 문법은 원문 98건을 모두 통과했다. 타입 검사 집계는 일반 통과 57건, 지정 진단 일치 3건, 중단 28건, 지정 진단 불일치 3건, 유보 7건이다. 원문별 진단이 바뀐 다른 세 블록은 §2.4의 `constexpr`, §2.7의 `&PatientId`와 문자열 토큰, §2.10의 `&PacsClient`와 `for await`에서 중단한다. [원문 §2.4·§2.7·§2.10](../02-syntax.md)
 
@@ -353,7 +353,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 일반 파서는 `|매개변수| 식`과 `|매개변수| { … }`, `||`와 블록 앞의 명시 결과 타입을 읽는다. 시제품은 매개변수 타입을 명시한 동기 클로저를 `let`에 바인딩하여 이름으로 호출한다. 즉시 호출하는 리터럴의 생략 타입은 해당 위치 인자의 실제 타입으로 정한다. 인자 식은 소스 순서대로 한 번씩 실행한다. 본문은 매개변수, 자신의 지역값, 선언 위치의 정적 함수와 타입을 참조한다. 매개변수·결과 타입과 술어의 효과를 검사하고 묵시 캡처는 `E_BORROW`로 보고한다. 호출 가능 값의 전달·중첩, 고차 API의 인자 문맥, 묵시 대여 캡처, 지역 `String`을 대여한 인자의 전달과 `async` 클로저는 후속 범위다. MIR 디버거와 네이티브 REPL의 리로드 대조에서는 활성 호출자가 기존 클로저 본문을, 새 호출자가 새 본문을 실행했다. 기존 `move` 클로저의 캡처·호출 규칙을 유지한다. [§2.9 설계](../02-syntax.ko.md#29-클로저와-파이프라인) · [세 실행기 및 타입·효과 회귀](../../tests/prototype/test_cli.py)
 
-§3.2의 **51행 25열** `|i|`에서 나던 `E_SYNTAX`가 사라졌다. 검사기는 34행에서 시작하는 원문 전체 블록에서 **35행 11열** `Volume::load`에 `E_NAME`을 보고한다. 외부 `Volume`, `RenderJob`과 `series` 선언 및 `retain`의 고차 인자 문맥이 남아 있다. 37행 `E_MOVE`, 42행 `E_LIFETIME`, 48행 `E_BORROW`는 전체 블록에서 여전히 미관측이다. 원문의 40–43행 함수만 제자리에 둔 독립 대조에서는 **42행 5열** `E_LIFETIME`을 계속 보고한다. [§3.2 원문](../03-safety.ko.md#32-소유권과-대여) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+§3.2의 **51행 25열** `|i|`에서 나던 `E_SYNTAX`가 사라졌다. 검사기는 34행에서 시작하는 원문 전체 블록에서 **35행 11열** `Volume::load`에 `E_NAME`을 보고한다. 외부 `Volume`, `RenderJob`과 `series` 선언 및 `retain`의 고차 인자 문맥이 남아 있다. 37행 `E_MOVE`, 42행 `E_LIFETIME`, 48행 `E_BORROW`는 전체 블록에서 여전히 미관측이다. 원문의 40–43행 함수만 제자리에 둔 독립 대조에서는 **42행 5열** `E_LIFETIME`을 계속 보고한다. [§3.2 원문](../03-safety.ko.md#32-소유권과-borrow) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
 
 `994a55c`와 비교한 동일 원문 98건의 설계 문법 및 타입 검사 결과 분류는 그대로다. 일반 통과 57건, 지정 진단 일치 3건, 중단 28건, 지정 진단 불일치 3건, 유보 7건이다. 중단·불일치 31건 중 첫 진단이 `E_SYNTAX`인 원문은 25건에서 21건으로 줄었다. §3.2 외에 §3.10의 `Supervisor::new`, §6.2의 `Association::connect`, §7.3의 `Result` 제약이 앞선 진단으로 드러났다. §2.9와 `examples/radiology_gateway.sal`에서 일반 클로저 위치의 진단이 사라졌으며 `move`의 식 본문과 파이프라인 같은 별도 구문은 여전히 막혀 있다. 원문 기대 진단은 일치 3개, 미관측 8개, 다른 코드 4개, 유보 6개다. 동결 UI의 단위·좌표계·PHI·소유권 실패와 수정 예제 네 쌍은 기존 기대와 일치했다. [동결 UI 표본](../../tests/ui/p1a-baseline.json)
 
@@ -371,7 +371,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 축소 실행 예제에서 명목 `Volume`의 소유권을 `RenderJob::new(Volume)`에 전달했다. AST·MIR·네이티브 실행에서 같은 ID를 읽고 원래 값의 소멸자가 한 번 실행됐다. 전달한 다음 원래 이름에서 필드를 읽는 반례는 `E_MOVE`다. 다른 명목 타입의 인자와 비공개 멤버·타입, 중복 선언, 미호출 함수의 잘못된 반환도 각 원본 위치에서 거부했다. `inspect`의 연관 함수 참조와 네이티브 REPL의 별칭 중단점은 실제 선언에 연결됐다. [CLI 대조](../../tests/prototype/test_cli.py)
 
-`ef7d8f6` 전후 원문 98건의 문법 결과, 컴파일러 진단 목록 및 기대 진단을 대조해 차이가 없음을 확인했다. §2.5 전체 블록은 **140행 14열**의 `Vec<PresentationContext>` 구문에서 중단된다. §3.2는 합성 API 선언과 명시 `Result<Volume>`, `&Series`의 공유 대여, `vol.dims()`의 관찰자 및 진단 순서가 남아 있다. 연관 함수 구현 직후의 검사기는 명시한 명목 성공 타입의 `Result<Volume>`를 거부했다. 전체 블록의 처음 진단은 여전히 **35행 11열** `Volume::load`의 `E_NAME`이다. 따라서 전체 블록의 37행 `E_MOVE`, 42행 `E_LIFETIME`, 48행 `E_BORROW`는 승격하지 않았다. [§3.2 원문](../03-safety.ko.md#32-소유권과-대여)
+`ef7d8f6` 전후 원문 98건의 문법 결과, 컴파일러 진단 목록 및 기대 진단을 대조해 차이가 없음을 확인했다. §2.5 전체 블록은 **140행 14열**의 `Vec<PresentationContext>` 구문에서 중단된다. §3.2는 합성 API 선언과 명시 `Result<Volume>`, `&Series`의 공유 대여, `vol.dims()`의 관찰자 및 진단 순서가 남아 있다. 연관 함수 구현 직후의 검사기는 명시한 명목 성공 타입의 `Result<Volume>`를 거부했다. 전체 블록의 처음 진단은 여전히 **35행 11열** `Volume::load`의 `E_NAME`이다. 따라서 전체 블록의 37행 `E_MOVE`, 42행 `E_LIFETIME`, 48행 `E_BORROW`는 승격하지 않았다. [§3.2 원문](../03-safety.ko.md#32-소유권과-borrow)
 
 ```sh
 make -C compiler/prototype
@@ -386,7 +386,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 축소 예제의 `Volume::load`는 실제 `Result<Volume>`을 반환한다. 명목 열거형 결과를 반환하는 호출자가 `?`로 실패를 전파할 때 세 실행기에서 공통 오류의 값을 확인했다. 정상 분기의 소유값은 이동해 소멸자가 한 번 실행된다. 비공개 성공 타입을 드러내는 호출, 잘못된 성공값, 이동 후 재사용, 직접·간접 레이아웃 순환, 보호값 출력과 술어에서의 숨은 소멸 효과를 거부한다. MIR·네이티브 리로드에서 동명 필드를 가진 다른 명목 성공 타입으로 바꾸는 후보를 거부했고, 본문만 고치면 진행 중인 호출은 보유한 기존 값을, 새 호출은 새 값을 사용했다. AST REPL에서 지역 타입을 담은 결과를 다음 셀에서 분해했으며, 연결 파일의 깊이 한도 진단은 실제 사용 위치를 가리켰다. [세 실행기 및 리로드 대조](../../tests/prototype/test_cli.py)
 
-§2.4의 `Result<Conn>`과 본문 생략은 명목 `Conn`을 제공한 축소 시그니처에서 검사했다. 원문 **119행** 선언 전체에 같은 `Conn`을 제공하면 **119행 50열**의 `Duration` 타입에서 중단된다. §2.4 전체 블록의 첫 진단은 여전히 `constexpr` 구문이다. 명목 Result 구현 직후에는 §3.2 전체가 **35행 11열** `Volume::load`에서 `E_NAME`이었으며, 실제 서명을 연결하려면 `&Series` 대여와 합성 API 문맥이 필요하다. 두 블록 모두 진단 일치로 승격하지 않았다. [§2.4 원문](../02-syntax.ko.md#24-함수) · [§3.2 원문](../03-safety.ko.md#32-소유권과-대여) · [원문 선언 위치 회귀](../../tests/doc/test_compiler_examples.py)
+§2.4의 `Result<Conn>`과 본문 생략은 명목 `Conn`을 제공한 축소 시그니처에서 검사했다. 원문 **119행** 선언 전체에 같은 `Conn`을 제공하면 **119행 50열**의 `Duration` 타입에서 중단된다. §2.4 전체 블록의 첫 진단은 여전히 `constexpr` 구문이다. 명목 Result 구현 직후에는 §3.2 전체가 **35행 11열** `Volume::load`에서 `E_NAME`이었으며, 실제 서명을 연결하려면 `&Series` 대여와 합성 API 문맥이 필요하다. 두 블록 모두 진단 일치로 승격하지 않았다. [§2.4 원문](../02-syntax.ko.md#24-함수) · [§3.2 원문](../03-safety.ko.md#32-소유권과-borrow) · [원문 선언 위치 회귀](../../tests/doc/test_compiler_examples.py)
 
 `c875997` 전후 98건 모두 같은 설계 문법 결과와 타입 검사 분류를 유지했다. 기대 진단도 같았다. §7.3 **116행 39열**의 사용자 오류 타입 진단 문구만 지원 범위에 맞게 바뀌었으며 `E_TYPE`은 유지된다. [§7.3 원문](../07-regulatory.ko.md#73-추적성) · [동결 UI 표본](../../tests/ui/p1a-baseline.json)
 
@@ -404,7 +404,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 다른 모듈의 재수출 별칭으로 가져온 `Series`에 같은 참조를 여러 슬롯으로 전달했다. 중첩 필드, 고정 배열 및 소유 문자열을 관찰하고 `Volume::load`의 명목 결과를 받아, AST·MIR·네이티브에서 같은 값을 출력하고 원래 소멸자를 한 번 실행했다. 다른 명목 타입과 비공개 필드, 살아 있는 대여 도중의 이동·변경, 비동기 매개변수, 자식 전달은 진단으로 대조했다. [실행 및 진단 대조](../../tests/prototype/test_cli.py)
 
-§8.6의 서두는 `series: Series`와 `Volume::load(series: &Series) -> Result<Volume>`, `RenderJob::new(volume: Volume) -> RenderJob`의 선언을 제공한다. 본문 생략은 문서 검사에 명시한 프렐류드 파일 하나에서 허용한다. 공유 매개변수 구현 직후에는 원문 **35·36행**을 검사한 뒤 **37행 5열** `vol.dims()`에 `E_NAME`이 발생한다. 37행의 `E_MOVE` 표지는 다른 코드, 42행의 `E_LIFETIME`과 48행의 `E_BORROW`는 미관측이다. 37행만 빈 줄로 바꾼 대조에서 **42행 5열** `E_LIFETIME`을 관측했다. `.dims()`의 공유 수신자, `series.instances`의 대여 순회·변경 및 `retain`은 후속 범위다. [합성 서명](../../tests/doc/prelude/med/doc_ownership.sal) · [§3.2 원문](../03-safety.ko.md#32-소유권과-대여) · [원문과 대조 시험](../../tests/doc/test_compiler_examples.py)
+§8.6의 서두는 `series: Series`와 `Volume::load(series: &Series) -> Result<Volume>`, `RenderJob::new(volume: Volume) -> RenderJob`의 선언을 제공한다. 본문 생략은 문서 검사에 명시한 프렐류드 파일 하나에서 허용한다. 공유 매개변수 구현 직후에는 원문 **35·36행**을 검사한 뒤 **37행 5열** `vol.dims()`에 `E_NAME`이 발생한다. 37행의 `E_MOVE` 표지는 다른 코드, 42행의 `E_LIFETIME`과 48행의 `E_BORROW`는 미관측이다. 37행만 빈 줄로 바꾼 대조에서 **42행 5열** `E_LIFETIME`을 관측했다. `.dims()`의 공유 수신자, `series.instances`의 대여 순회·변경 및 `retain`은 후속 범위다. [합성 서명](../../tests/doc/prelude/med/doc_ownership.sal) · [§3.2 원문](../03-safety.ko.md#32-소유권과-borrow) · [원문과 대조 시험](../../tests/doc/test_compiler_examples.py)
 
 `9322f43` 전후 설계 문법은 원문 98건 모두 통과했다. 컴파일러 분류는 일반 통과 57건, 지정 진단 일치 3건, 중단 27건, 지정 진단 불일치 4건, 유보 7건이다. 기대 진단은 일치 3개, 미관측 7개, 다른 코드 5개, 유보 6개다. §3.2 외 여섯 원문에서는 공유 명목 타입을 읽어 기존 `&` 진단을 지나갔거나 그 문구가 바뀌었다. 첫 구문 진단이 남은 원문에서는 역참조, 제네릭, 선택 타입, 구조체 갱신 같은 별도 문법에서 막힌다. 동결 UI 네 쌍의 실패와 수정 예제는 기존 기대대로였다. [동결 UI 표본](../../tests/ui/p1a-baseline.json)
 
@@ -422,7 +422,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 함수 본문을 검사하는 중 뒤 문장에서 진단이 나면, 그 전에 완전히 타입 검사한 문장까지만 기존 이동 분석에 전달한다. 앞 문장에 이동 오류가 있으면 먼저 보고하며, 진단 상한에 여유가 있으면 뒤 진단을 이어 보고한다. 부분 검사한 문장과 계약의 이동 판정에는 이 경로를 사용하지 않는다. [진단 순서와 상한 대조](../../tests/prototype/test_cli.py)
 
-§3.2 문서 프렐류드에 3축의 정수 크기를 돌려주는 `Volume.dims(&self)` 합성 서명을 더했다. **원문 전체**에서 **37행 1열** `vol`의 `E_MOVE`와 **42행 5열** `&s`의 `E_LIFETIME`을 관측했다. `series.instances`를 순회하며 변경하는 48행의 `E_BORROW`는 미관측이고, 해당 블록 전체의 분류는 중단이다. 37행만 비운 사본은 42행의 수명 진단을 별도로 재현한다. [§3.2 원문](../03-safety.ko.md#32-소유권과-대여) · [합성 서명](../../tests/doc/prelude/med/doc_ownership.sal) · [원문 대조 회귀](../../tests/doc/test_compiler_examples.py)
+§3.2 문서 프렐류드에 3축의 정수 크기를 돌려주는 `Volume.dims(&self)` 합성 서명을 더했다. **원문 전체**에서 **37행 1열** `vol`의 `E_MOVE`와 **42행 5열** `&s`의 `E_LIFETIME`을 관측했다. `series.instances`를 순회하며 변경하는 48행의 `E_BORROW`는 미관측이고, 해당 블록 전체의 분류는 중단이다. 37행만 비운 사본은 42행의 수명 진단을 별도로 재현한다. [§3.2 원문](../03-safety.ko.md#32-소유권과-borrow) · [합성 서명](../../tests/doc/prelude/med/doc_ownership.sal) · [원문 대조 회귀](../../tests/doc/test_compiler_examples.py)
 
 `1850196` 전후 설계 문법은 98건 모두 통과했다. 컴파일러 진단이 바뀐 원문은 §3.2 한 건이다. 현 분류는 일반 통과 57건, 지정 진단 일치 3건, 중단 28건, 불일치 3건, 유보 7건이다. 진단 표지는 일치 5개, 미관측 6개, 다른 코드 4개, 유보 6개다. 동결 UI 네 쌍을 대조했다. [동결 UI 표본](../../tests/ui/p1a-baseline.json)
 
@@ -440,7 +440,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 이번 시제품 범위는 지원 스칼라·소유 `String`과 모듈에 선언한 구조체·열거형 원소다. 공유 참조 원소, 중첩 `Vec` 및 `Vec`를 거치는 재귀 레이아웃은 아직 지원하지 않는다. 이 결과는 일반 프로그램의 소유·실행 근거다. 안전등급별 동적 할당 제한, 공유 순회, `remove`, `retain`은 후속 범위다. [할당 규칙](../07-regulatory.md)
 
-§3.2의 합성 `Series`가 `Vec<Instance>` 필드를 갖게 했다. **원문 전체**는 이전과 같은 37행 1열 `E_MOVE`, 42행 5열 `E_LIFETIME` 두 진단을 낸다. 앞의 두 결함만 비운 사본은 46행 13열 `&series.instances`에서 `E_BORROW`를 낸다. 현재 공유 구조체 참조는 동기 호출로만 전달할 수 있어 이 진단은 공유 순회가 시작되기 전에 발생한다. 48행의 목표 변경 충돌은 미관측이다. [§3.2 원문](../03-safety.ko.md#32-소유권과-대여) · [합성 컬렉션 선언](../../tests/doc/prelude/med/doc_ownership.sal) · [원문 대조](../../tests/doc/test_compiler_examples.py)
+§3.2의 합성 `Series`가 `Vec<Instance>` 필드를 갖게 했다. **원문 전체**는 이전과 같은 37행 1열 `E_MOVE`, 42행 5열 `E_LIFETIME` 두 진단을 낸다. 앞의 두 결함만 비운 사본은 46행 13열 `&series.instances`에서 `E_BORROW`를 낸다. 현재 공유 구조체 참조는 동기 호출로만 전달할 수 있어 이 진단은 공유 순회가 시작되기 전에 발생한다. 48행의 목표 변경 충돌은 미관측이다. [§3.2 원문](../03-safety.ko.md#32-소유권과-borrow) · [합성 컬렉션 선언](../../tests/doc/prelude/med/doc_ownership.sal) · [원문 대조](../../tests/doc/test_compiler_examples.py)
 
 `473938b` 전후의 원문 98건은 설계 문법을 모두 통과했다. §2.5는 `Vec` 타입 구문 대신 146행의 가변 수신자에서 멈추고, §2.10은 282행의 `Vec` 구문 진단 없이 292행의 `for await` 진단을 유지한다. `examples/radiology_gateway.sal`에서는 `Vec` 타입 구문 진단 두 개가 사라졌다. 다른 항목의 진단과 전체 분류·표지 집계는 동일하다. [동결 UI 표본](../../tests/ui/p1a-baseline.json)
 
@@ -461,13 +461,13 @@ python3 -IB tests/doc/test_guide_examples.py
 
 `remove(index)`는 가변 컬렉션의 0부터 시작하는 `i32` 첨자를 검사한다. 범위 안이면 원소를 호출자에게 옮기고 나머지 원소의 순서를 보존한다. 범위 밖이면 컬렉션을 변경하기 전에 패닉한다. AST·MIR·네이티브에서 중간 원소를 꺼낸 결과, 명목 원소와 `String`의 소유권, 범위 실패와 다음 인자에서 패닉한 경우의 정리 순서를 대조했다. [회귀 시험](../../tests/prototype/test_cli.py) · [안내서 예제](../guide/safety.ko.md#소유하는-컬렉션-vec)
 
-§3.2의 앞 두 결함만 비운 사본은 **48행 16열** `instances`에서 `E_BORROW`를 낸다. 수신 컬렉션을 바로 위 루프에서 빌렸다는 진단이다. 원문 전체에서는 지역 함수 `tag_label`의 검사 오류에서 멈춰 **37행 1열 `E_MOVE`와 42행 5열 `E_LIFETIME`**을 보고한다. 따라서 원문 전체의 분류와 집계는 이전과 같다. 51행의 `retain`은 후속 범위다. [원문](../03-safety.ko.md#32-소유권과-대여) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+§3.2의 앞 두 결함만 비운 사본은 **48행 16열** `instances`에서 `E_BORROW`를 낸다. 수신 컬렉션을 바로 위 루프에서 빌렸다는 진단이다. 원문 전체에서는 지역 함수 `tag_label`의 검사 오류에서 멈춰 **37행 1열 `E_MOVE`와 42행 5열 `E_LIFETIME`**을 보고한다. 따라서 원문 전체의 분류와 집계는 이전과 같다. 51행의 `retain`은 후속 범위다. [원문](../03-safety.ko.md#32-소유권과-borrow) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
 
 ## 지역 함수 본문의 진단 복구
 
 `check --max-errors N`은 진단 한도에 여유가 있으면 서명과 기본식 검사를 마친 지역 함수의 본문 오류를 보존하고 뒤 문장으로 진행한다. 지역 본문과 바깥 범위의 이동 오류는 원문 순으로 보고한다. 서명·기본식·결과 타입 추론의 진단에서는 계속하지 않으며, 실행·빌드에 필요한 분석은 첫 진단에서 끝난다. [상한·중첩·실행 회귀](../../tests/prototype/test_cli.py)
 
-문서 프렐류드를 연결한 §3.2 **원문 전체**에서 **37행 1열 `E_MOVE`**, **42행 5열 `E_LIFETIME`**, **48행 16열 `E_BORROW`**를 차례로 관측했다. 원문 위치와 세 기대 표지가 하나씩 일치해 블록이 지정 진단 일치로 분류된다. 세 결함만 비운 사본은 **51행 25열**의 클로저 인자에 `E_TYPE`을 낸다. 인자만 정수로 바꾼 대조는 **51행 18열**의 `retain` 이름에 `E_NAME`을 내므로 그 메서드와 콜백 인자 지원은 후속 범위다. [원문](../03-safety.ko.md#32-소유권과-대여) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+문서 프렐류드를 연결한 §3.2 **원문 전체**에서 **37행 1열 `E_MOVE`**, **42행 5열 `E_LIFETIME`**, **48행 16열 `E_BORROW`**를 차례로 관측했다. 원문 위치와 세 기대 표지가 하나씩 일치해 블록이 지정 진단 일치로 분류된다. 세 결함만 비운 사본은 **51행 25열**의 클로저 인자에 `E_TYPE`을 낸다. 인자만 정수로 바꾼 대조는 **51행 18열**의 `retain` 이름에 `E_NAME`을 내므로 그 메서드와 콜백 인자 지원은 후속 범위다. [원문](../03-safety.ko.md#32-소유권과-borrow) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
 
 설계 원문 98건의 타입 감사 결과는 일반 통과 57건, 지정 진단 일치 4건, 차단 27건, 지정 진단 불일치 3건, 유보 7건이다. 진단 표지 21개 중 일치 6개, 미관측 5개, 다른 코드 4개, 유보 6개다. 사용자 안내서를 더한 전체 129건은 설계 문법을 통과했고, 컴파일러 집계는 일반 통과 82건, 지정 진단 일치 10건, 차단 27건, 지정 진단 불일치 3건, 유보 7건이다.
 
@@ -481,7 +481,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 `retain(|value| …)`은 가변 컬렉션의 원소를 앞에서부터 동기 비캡처 클로저에 한 번씩 전달한다. 스칼라는 복사하고, 소유 값은 빌린다. `true`인 원소는 순서대로 남고 `false`인 원소는 즉시 소멸한다. 빈 구간에 남길 원소를 한 번씩 옮겨 컬렉션 정리에 원소 수에 비례한 시간이 든다. 클로저나 소멸자가 패닉해도 이미 제거한 원소는 다시 해제되지 않는다. 컬렉션을 가진 상위 구조체 소멸자는 검사하지 않은 원소까지 올바른 길이와 순서로 읽는다. AST·MIR·네이티브와 로드한 함수를 부르는 REPL에서 대조했다. [실행 회귀](../../tests/prototype/test_cli.py) · [사용자 예제](../guide/safety.ko.md#소유하는-컬렉션-vec)
 
-문서 검사의 §3.2 프렐류드는 `initial_series: Series`를 받아 합성 서두에서 `var series = initial_series;`를 선언한다. 원문 블록과 위치를 유지한 전체 검사에서는 **37행 1열 `E_MOVE`**, **42행 5열 `E_LIFETIME`**, **48행 16열 `E_BORROW`**가 그대로 일치했다. 앞의 세 결함을 비운 사본의 **51행 `series.instances.retain(|i| !i.is_duplicate());`**는 타입 검사를 통과했다. 같은 사본에 불변 매개변수 `series: Series`를 주면 **51행 8열**에서 가변 소유자가 필요하다는 `E_TYPE`을 낸다. 원문 98건과 안내서 31건의 감사 분류는 이전과 같다. [원문](../03-safety.ko.md#32-소유권과-대여) · [합성 서두](../../tests/doc/prelude/sections.json) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+문서 검사의 §3.2 프렐류드는 `initial_series: Series`를 받아 합성 서두에서 `var series = initial_series;`를 선언한다. 원문 블록과 위치를 유지한 전체 검사에서는 **37행 1열 `E_MOVE`**, **42행 5열 `E_LIFETIME`**, **48행 16열 `E_BORROW`**가 그대로 일치했다. 앞의 세 결함을 비운 사본의 **51행 `series.instances.retain(|i| !i.is_duplicate());`**는 타입 검사를 통과했다. 같은 사본에 불변 매개변수 `series: Series`를 주면 **51행 8열**에서 가변 소유자가 필요하다는 `E_TYPE`을 낸다. 원문 98건과 안내서 31건의 감사 분류는 이전과 같다. [원문](../03-safety.ko.md#32-소유권과-borrow) · [합성 서두](../../tests/doc/prelude/sections.json) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
 
 ## 동기 메서드의 배타 수신자
 
@@ -822,7 +822,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 ## 소유 `async move` 퓨처
 
-함수 본문에서 `async move { … }`는 사용한 바깥 바인딩을 한 번 옮기거나 복사하고, 본문 실행은 `.await`까지 미룬다. 내부 선언은 바깥 이름을 가릴 수 있으며, `let value = value + 1`의 초기식에는 기존 바인딩이 보인다. `.await`는 퓨처를 소비한다. `return`과 `?`는 블록의 결과를 반환하고, `?`는 블록에서 사용하는 `Result` 오류 타입을 검사한다. 미실행 퓨처를 `let _ = …`으로 버리는 경우에는 캡처를 해제한다. 완료·오류·패닉·기한 취소에서 값의 해제 순서를 세 실행기로 대조했다. [동시성 안내](../guide/concurrency.ko.md#소유-퓨처) · [CLI 회귀](../../tests/prototype/test_cli.py)
+함수 본문에서 `async move { … }`는 사용한 바깥 바인딩을 한 번 옮기거나 복사하고, 본문 실행은 `.await`까지 미룬다. 내부 선언은 바깥 이름을 가릴 수 있으며, `let value = value + 1`의 초기식에는 기존 바인딩이 보인다. `.await`는 퓨처를 소비한다. `return`과 `?`는 블록의 결과를 반환하고, `?`는 블록에서 사용하는 `Result` 오류 타입을 검사한다. 미실행 퓨처를 `let _ = …`으로 버리는 경우에는 캡처를 해제한다. 완료·오류·패닉·기한 취소에서 값의 해제 순서를 세 실행기로 대조했다. [동시성 안내](../guide/concurrency.ko.md#owned-future) · [CLI 회귀](../../tests/prototype/test_cli.py)
 
 퓨처는 블록마다 고유한 추론 타입이다. 지역 저장, 값 전달을 위한 즉시 호출 클로저의 인자 추론, 재사용하는 동기 `move` 클로저의 결과를 검사했다. 시제품에는 퓨처 공통 표기 타입과 퓨처 직접 `spawn`이 없다. 기존 `async fn` 호출과 대여를 가진 호출의 직접 대기 규칙은 유지한다. 작성한 모듈 함수는 AST 프롬프트에서 기다릴 수 있다. 프롬프트에서 직접 블록을 만드는 기능과 비동기 모듈의 네이티브 REPL은 이 단계의 지원 범위 밖이다. 퓨처 본문은 정의한 판의 코드에 고정하고, 추론 반환형을 통해 퓨처를 전달할 수 있는 생산자의 본문 변경은 디버거 리로드에서 거부한다.
 
@@ -1278,7 +1278,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 §2.6 **185행**의 가드 `*measured > *limit * 1.5`를 읽고 검사한다(이슈 #92). 전체 원문의 첫 진단은 **185:48** `E_SYNTAX`(단항 `*`)에서 **192:39** `E_SYNTAX`(두 인자 `Map<K, V>`)로 옮겨갔다. 원문은 바꾸지 않았다.
 
-**규정과 해석.** 설계 문서에는 역참조의 규칙을 직접 적은 곳이 없다. [문법](../../spec/grammar.ebnf)은 `unary_expr`에 `*`를 둔다. [03 §3.2](../03-safety.ko.md#32-소유권과-대여)의 1항은 대입과 인자 전달이 기본적으로 이동이고 복사는 `Copy` 타입이나 `.clone()`으로만 일어난다고, 2항은 공유 대여 `&T`를 적는다. 같은 절은 `Copy`를 정수·실수·`bool`·`char`, 기반 타입이 `Copy`인 단위·범위 타입으로 적는다. §2.6 예제는 대여한 `a: &Alarm`을 맞춘 패턴의 바인딩을 `*`로 읽으므로, 그 바인딩을 공유 참조로 본다. 여기서 가장 좁은 해석을 택했다.
+**규정과 해석.** 설계 문서에는 역참조의 규칙을 직접 적은 곳이 없다. [문법](../../spec/grammar.ebnf)은 `unary_expr`에 `*`를 둔다. [03 §3.2](../03-safety.ko.md#32-소유권과-borrow)의 1항은 대입과 인자 전달이 기본적으로 이동이고 복사는 `Copy` 타입이나 `.clone()`으로만 일어난다고, 2항은 공유 대여 `&T`를 적는다. 같은 절은 `Copy`를 정수·실수·`bool`·`char`, 기반 타입이 `Copy`인 단위·범위 타입으로 적는다. §2.6 예제는 대여한 `a: &Alarm`을 맞춘 패턴의 바인딩을 `*`로 읽으므로, 그 바인딩을 공유 참조로 본다. 여기서 가장 좁은 해석을 택했다.
 
 - 받는 것: 공유 대여한 `Vec`의 원소(`for a in &alarms`)와 그 원소인 열거형을 맞춘 패턴이 묶은 `bool`·`i32`·`i64`·`f32`·`f64`(단위 수량 포함)의 `*name`. 결과는 바인딩과 타입·단위가 같은 사본이다. 가드, 갈래 본문, 문장 첫머리에서 같다.
 - `*` 위치에서 거부하는 것: 참조가 아닌 값(지역 값, 소유한 대상을 맞춘 바인딩, 역참조의 결과, `*(n + 1)` 같은 식)은 `E_TYPE`이다. 대여한 바인딩이지만 받지 않는 타입(`u8`·`u16`·`u32` 같은 다른 정수, 범위 타입, `str`)도 `E_TYPE`이되, 참조가 아니라는 문구 대신 그 타입의 역참조를 아직 지원하지 않는다고 알린다. 복사 가능한 값이라 이동의 문제가 아니고 지원 범위의 문제이기 때문이다. 복사할 수 없는 대여 값(빌린 열거형·구조체 원소, 공유 구조체 매개변수, 빌린 `String`)은 대여에서 소유 값을 빼내는 이동이므로 `E_BORROW`다. `*r = v`는 `E_TYPE`이다.

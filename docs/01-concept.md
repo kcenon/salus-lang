@@ -57,11 +57,9 @@ The scope of these sources is as follows:
 |---|---|---|
 | Integer overflow in release binaries | **Safety > Performance** | Overflow checks remain enabled in release builds even at runtime cost. [CL-06] |
 | Convenience vs. unit precision/safety | **Explicitness > Conciseness** | Class C modules forbid implicit unit-scale conversion; require explicit `as`. |
-| Stripping `dev::` APIs only in release | **Equivalence > Conciseness** | `dev::` APIs are forbidden in product modules across all build modes ([02](02-syntax.md) 2.14). [CL-20] |
+| Stripping `dev::` APIs only in release | **Equivalence > Conciseness** | `dev::` APIs are forbidden in product modules across all build modes so debug and deployed sources never diverge ([02](02-syntax.md) 2.14). [CL-20] |
 
-- Overflow checks remain enabled in release builds even at the cost of performance (Safety > Performance). [CL-06]
-- Automatic unit conversion is convenient, yet Class C modules require explicit conversion (Explicitness > Conciseness).
-- `dev::` debug APIs cannot be used in product modules at all. Silently stripping them in release builds would diverge the semantics of the two engines, and rejecting them only in release builds would make the debugged source differ from the deployed source (Semantic equivalence > Conciseness, [02](02-syntax.md) 2.14). [CL-20]
+See the [System Architecture Guide](architecture.md) for how these priorities map onto the 4-layer stack and three execution engines.
 
 Salus usability is compared across complete source files performing the same task. In an AI-generated draft, the first points a human reviewer checks are the types and units at function boundaries, where resources change ownership, and where job classes and results are awaited. Loop indices and intermediate variables are used only when needed for those judgments. In a rehearsal comparing two tasks twice each, the total default-formatted source across four `for` implementations was 25.0% shorter than the four corresponding `while` implementations. [Conditions and raw data](prereg/ai-authoring.md)
 

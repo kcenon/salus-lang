@@ -116,7 +116,14 @@ _EXAMPLES = Broad("examples/")
 # tools/doccheck/scan.py가 내용을 훑는 문서·예제(README.md, docs/**/*.md, examples/**/*.{md,sal})와 doccheck가 읽는
 # 등록부(주장 대장, 진단 목록, 문법).
 _DOC_SCAN = ("README.md", "docs/**/*.md", "examples/**/*.md", "examples/**/*.sal")
-_DOC_REGISTRIES = ("spec/claims.md", "spec/diagnostics.md", "spec/grammar.ebnf")
+_DOC_REGISTRIES = ("spec/claims.md", "spec/diagnostics.md", "spec/grammar.ebnf", "spec/korean-terminology.json")
+_KO_TERMINOLOGY_SCAN = (
+    "README.ko.md",
+    "SECURITY.ko.md",
+    "docs/images/diagrams/*.ko.svg",
+    "editors/vscode/README.ko.md",
+    "tools/doccheck/README.ko.md",
+)
 # 검수 사례와 같은 규칙으로 위해 표를 읽는다(tools/verify.py를 가져오면 tools/doccheck의 hazards·scan 등이 함께 온다).
 _VERIFY_IMPORT = ("tools/verify.py", "tools/doccheck/", "spec/p0-hazards.md", "spec/p0-hazards.ko.md", "spec/claims.md")
 _CLI = (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "review/g2-coverage/linked/", "review/g2-coverage/sources/")
@@ -186,9 +193,9 @@ STAGE_INPUTS = {
     "examples": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
     "frontend-unit": _FRONTEND_UNIT,
     # check.py --syntax는 scan.py로 README.md·docs·examples의 문서와 예제를 훑고 주장 대장·진단 목록·문법을 읽는다.
-    "doccheck": ("tools/doccheck/", *_DOC_SCAN, *_DOC_REGISTRIES),
+    "doccheck": ("tools/doccheck/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN),
     # 대부분은 임시 디렉터리의 가짜 문서로 시험하지만 test_repository_public_inputs가 저장소 자체에 check.py를 돌린다.
-    "doc-tests": ("tools/doccheck/", "tests/doc/", *_DOC_SCAN, *_DOC_REGISTRIES),
+    "doc-tests": ("tools/doccheck/", "tests/doc/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN),
     "design-syntax": ("tools/doccheck/", "tests/doc/", "spec/grammar.ebnf", "examples/batch_latency.sal"),
     # scan(ROOT)으로 저장소 문서 전체를 훑고 markers.check가 진단 목록을 읽는다.
     "guide-examples": (PROCESSOR, "tools/doccheck/", "tests/doc/", "docs/guide/", *_DOC_SCAN, "spec/diagnostics.md"),
@@ -232,7 +239,16 @@ STAGE_INPUTS = {
     "cli-extern-bindgen": (PROCESSOR, "tests/prototype/test_cli_extern_bindgen.py"),
     "coding-parse": (PROCESSOR, "tests/prototype/test_coding_parse.py"),
     "cli-sbom-provenance": (PROCESSOR, "tests/prototype/test_cli_sbom_provenance.py"),
-    "cli-seal-diagnostics": (PROCESSOR, "tests/prototype/test_cli_seal_diagnostics.py"),
+    "cli-seal-diagnostics": (
+        PROCESSOR,
+        "docs/prereg/g4-decision-package.md",
+        "spec/soup-inventory.md",
+        "spec/soup-inventory.ko.md",
+        "tools/sealed_diag_drill.py",
+        "tools/net_audit_policy.py",
+        "tools/salus_sbom_provenance.py",
+        "tests/prototype/test_cli_seal_diagnostics.py",
+    ),
     "cli-evidence-coverage": (PROCESSOR, "tests/prototype/test_cli_evidence_coverage.py"),
     "units-display-entry": (PROCESSOR, "tests/prototype/test_units_display_entry.py"),
     "scoped-async-borrow": (PROCESSOR, "tests/prototype/test_scoped_async_borrow.py"),
@@ -271,7 +287,7 @@ STAGE_INPUTS = {
     "dicom-stgcmt-acceptance": (PROCESSOR, "examples/dicom_stgcmt/", "tests/dicom/test_stgcmt_acceptance.py"),
     "fhir-ig-acceptance": (PROCESSOR, "examples/fhir_ig_validator/", "tests/prototype/test_fhir_ig_acceptance.py"),
     "volume-3d-acceptance": (PROCESSOR, "examples/volume_3d_measure/", "tests/prototype/test_volume_3d_acceptance.py"),
-    "target-approval-contract": ("review/g2-coverage/plan.json", "review/target-approval/macos-arm64/", "tests/g2/test_target_approval_contract.py"),
+    "target-approval-contract": ("review/g2-coverage/plan.json", "review/target-approval/", "tests/g2/test_target_approval_contract.py"),
     "dicom-mpps-acceptance": (PROCESSOR, "examples/dicom_mpps/", "tests/dicom/test_mpps_acceptance.py"),
     "fhirpath-subset-acceptance": (PROCESSOR, "examples/fhirpath_subset/", "tests/prototype/test_fhirpath_acceptance.py"),
     "fhir-r5-compat-acceptance": (PROCESSOR, "examples/fhir_r5_compat/", "tests/prototype/test_fhir_r5_acceptance.py"),

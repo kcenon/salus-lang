@@ -3,8 +3,7 @@
 > **Language**: **English** | [한국어](kcenon-runtime-abi.ko.md)
 
 This document defines the runtime-only integration boundary between the Salus
-language toolchain (`compiler/prototype`) and the `kcenon` C++20 ecosystem
-(tracked in GitHub Issue `#196`).
+language toolchain (`compiler/prototype`) and the `kcenon` C++20 ecosystem.
 
 ## Architecture Boundary
 
@@ -13,7 +12,14 @@ replay) stays self-contained on standard C++20 with zero external dependencies.
 All external runtime backends sit behind flat, exception-free C ABI headers
 under `runtime/abi/`:
 
-![Runtime Bridge Architecture: Standalone Shims vs kcenon C++20 Adapters](../images/diagrams/runtime-abi-layers.svg)
+![Runtime Bridge Architecture: Standalone C99 vs kcenon C++20](../images/diagrams/runtime-abi-layers.svg)
+
+| Criterion | Standalone C99 Shims (`Default`) | Opt-In `kcenon` C++20 Adapters (`--backend kcenon`) |
+|---|---|---|
+| **Static Archive** | `libsalus_rt.a` (`stdlib/salus/*_shim.c`) | `libkcenon_salus.a` + ecosystem archives (`runtime/adapters/kcenon_*.cpp`) |
+| **External C++ Deps** | Zero external C++ dependencies (OpenSSL 3 / SQLite3 C libs only) | 8 `kcenon` repos (`thread`, `container`, `database`, `network`, `logger`, `monitoring`, `pacs_system`, `pacs_bridge`) |
+| **Build Invocation** | Built automatically by `make -C compiler/prototype` | Zero-Python C++20 prefix resolution (`--kcenon-prefix` / `SALUS_KCENON_PREFIX` / `.salus-build/kcenon-build`) |
+| **Primary Strength** | Offline CI reproducibility, cross-compilation, deterministic `.salrec` replay | Shared C++20 ecosystem threading, logging, database, and PACS bridge integration |
 
 ## Runtime C ABI Surface
 
@@ -66,7 +72,7 @@ python3 tools/kcenon_deps.py --release --fetch --build --adapter pool
 salus build --backend kcenon --kcenon-prefix /path/to/kcenon-build -o app main.sal
 ```
 
-Live-linked integration tests covering all 6 domains live in `tests/prototype/test_kcenon_live_link.py`, and zero-Python prefix resolution tests live in `tests/prototype/test_build_autolink.py`.
+Live-linked integration tests covering all 6 domains live in `tests/prototype/test_kcenon_live_link.py`, and zero-Python prefix resolution tests live in `tests/prototype/test_build_autolink.py`. Building the `network` adapter on Linux requires `OpenSSL >= 3.5` supplied via `OPENSSL_ROOT_DIR` (for example, static OpenSSL 3.5.5 LTS installed by `scripts/ci/install_openssl35.sh`).
 
 ## Cross-Cutting Invariants
 

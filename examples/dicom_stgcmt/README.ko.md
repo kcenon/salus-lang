@@ -1,4 +1,4 @@
-# DICOM Storage Commitment 인수 검증 예제
+# DICOM Storage Commitment 수용 검증 예제
 
 > **언어**: [English](README.md) | **한국어**
 
@@ -6,9 +6,9 @@ DICOM Storage Commitment Push Model(`SOP Class 1.2.840.10008.1.20.1`, Well-Known
 
 ## 모듈 구성
 
-- `stgcmt/protocol.sal`: 인스턴스별 영속성 평가(`file_present && fsync_completed && checksum_valid`), DICOM Part 4 실패 사유 매핑(`0x0110`, `0x0112`, `0x0122`), `N-EVENT-REPORT` Event Type ID(`1` vs `2`), 모달리티 로컬 삭제 안전 게이트.
-- `stgcmt/recovery.sal`: 지연된 `N-EVENT-REPORT` 도착, 만료 재시도, 프로세스 재시작 복구, 중복 보고서 멱등성을 처리하는 저널 기반 트랜잭션 조정.
-- `main.sal`: 6개 시나리오를 AST, MIR, LLVM 네이티브 엔진에서 동일하게 다루는 결정적 하니스.
+- `stgcmt/protocol.sal`: 인스턴스별 영속성 평가(`file_present && fsync_completed && checksum_valid`), DICOM Part 4 실패 사유 매핑(`0x0110`, `0x0112`, `0x0122`), `N-EVENT-REPORT` Event Type ID(`1` vs `2`), 모달리티 로컬 삭제 안전 게이트
+- `stgcmt/recovery.sal`: 지연된 `N-EVENT-REPORT` 도착, 만료 재시도, 프로세스 재시작 복구, 중복 보고서 멱등성을 처리하는 저널 기반 트랜잭션 조정(reconciliation)
+- `main.sal`: 6개 시나리오를 AST, MIR, LLVM 네이티브 3개 실행 엔진에서 동일하게 다루는 결정적 하니스
 
 ## 실행 명령
 

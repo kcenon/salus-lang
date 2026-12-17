@@ -7,6 +7,12 @@ The Salus prototype ships 23 standard library modules under `stdlib/salus/`, imp
 > [!IMPORTANT]
 > Medical domain modules (`salus.hl7`, `salus.fhir`, `salus.dicom`, `salus.workflow`) are **prototype libraries for synthetic data and integration testing only**. They are not clinically certified product libraries.
 
+## Architecture Overview
+
+![Standard Library Architecture (23 Modules Across 3 Tiers)](../images/diagrams/stdlib-module-architecture.svg)
+
+See the [kcenon Runtime ABI Guide](../runtime/kcenon-runtime-abi.md) for how the six `runtime/abi/salus_rt_*.h` headers swap cleanly between default standalone C99 shims and opt-in `kcenon` C++20 static adapters.
+
 ## Core Data, Text & Math (Pure Salus — 3-Engine Verified)
 
 | Module | Key Exports | Notes |
