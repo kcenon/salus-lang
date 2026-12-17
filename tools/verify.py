@@ -37,7 +37,7 @@ DIAGNOSTICS_SUITE = "tests/prototype/test_diagnostics_catalog.py"
 FRONTEND_UNIT_SUITE = "tests/unit/test_frontend.py"
 # 네이티브 프로그램을 링크하거나 Clang으로 헤더·런타임을 검사하는 단계다. 복수 도구와 독립 회귀는 아래에 둔다.
 CLANG_STAGES = (
-    "lint", "cli", "diagnostics", "cli-contract", "examples", "frontend-unit", "guide-examples", "compiler-examples",
+    "lint", "cli", "diagnostics", "cli-contract", "examples", "examples-e2e", "frontend-unit", "guide-examples", "compiler-examples",
     "m1", "m1-hu-two-paths", "g2-engines", "g2-parity", "claims", "perf-guarantees", "supervisor-dev",
     "compiler-audit-allow", "phi-generic", "editor-formatter-contract", "coding-parse", "cli-sbom-provenance",
     "cli-evidence-coverage", "scoped-async-borrow", "cli-cross-target", "semantic-units", "release-security",
@@ -191,6 +191,7 @@ STAGE_INPUTS = {
     # examples/ 아래 모든 파일의 목록을 대조하고, README.md의 링크, docs/usage.md의 문구와 줄·바이트 수치, 위해 시험
     # 픽스처(tests/run·tests/ui의 p0-*.sal)를 읽는다.
     "examples": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
+    "examples-e2e": (PROCESSOR, _PROTO_TESTS, _EXAMPLES, "README.md", "README.ko.md", "docs/usage.md", "docs/usage.ko.md", "tests/run/", "tests/ui/"),
     "frontend-unit": _FRONTEND_UNIT,
     # check.py --syntax는 scan.py로 README.md·docs·examples의 문서와 예제를 훑고 주장 대장·진단 목록·문법을 읽는다.
     "doccheck": ("tools/doccheck/", *_DOC_SCAN, *_DOC_REGISTRIES, *_KO_TERMINOLOGY_SCAN),
@@ -1008,6 +1009,7 @@ def full_stages(binary):
                       ("diagnostics", DIAGNOSTICS_SUITE),
                       ("cli-contract", "tests/prototype/test_cli_contract.py"),
                       ("examples", "tests/prototype/test_examples.py"),
+                      ("examples-e2e", "tests/prototype/test_examples_e2e.py"),
                       ("frontend-unit", FRONTEND_UNIT_SUITE)):
         yield sid, "unittest", py + [path, str(binary)], None
     yield "doccheck", "doccheck", [sys.executable, "-B", "tools/doccheck/check.py", "--syntax"], None

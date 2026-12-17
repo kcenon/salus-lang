@@ -642,12 +642,19 @@ RUNS = (
          "audit:pacs-cstore-retry attempt=1 tick=2\naudit:pacs-cstore-retry attempt=2 tick=4\n"
          "audit:pacs-fanout-done aet=AI_STROKE\naudit:pacs-fanout-done aet=PACS_MAIN\n"
          "audit:pacs-fanout-done aet=AI_STROKE\n")),
-    Run("embedded-pid", "순수 스칼라 임베디드 PID 온도 제어 커널 4틱 폐루프를 세 엔진에서 대조한다",
-        "examples/embedded_pid/README.md", "examples/embedded_pid/main.sal", QUIET),
-    Run("embedded-pid-cutoff", "libsalus_rt.a 없이 링크되는 무런타임 과온 차단 워치독 커널을 세 엔진에서 대조한다",
-        "examples/embedded_pid/README.md", "examples/embedded_pid/standalone_cutoff.sal", QUIET),
-    Run("clinical-math-lib", "임상 약동학·체표면적·신기능 라이브러리 패키지 진입점을 세 엔진에서 대조한다",
-        "examples/clinical_math_lib/README.md", "examples/clinical_math_lib/demo.sal", QUIET),
+    Run("embedded-pid", "순수 스칼라 임베디드 PID 온도 제어 커널 4틱 폐루프 요약 출력과 반환값 0을 세 엔진에서 대조한다",
+        "examples/embedded_pid/README.md", "examples/embedded_pid/main.sal",
+        (0, "pid-cycle ticks=4 overtemp-cutoff=true recovery=true status=0\n", "result i32:0\n"),
+        flags=("--trace-result",)),
+    Run("embedded-pid-output", "임베디드 PID 커널의 기본 실행 표준 출력 요약을 세 엔진에서 대조한다",
+        "examples/embedded_pid/README.md", "examples/embedded_pid/main.sal",
+        (0, "pid-cycle ticks=4 overtemp-cutoff=true recovery=true status=0\n", "")),
+    Run("embedded-pid-cutoff", "libsalus_rt.a 없이 링크되는 무런타임 과온 차단 워치독 커널의 반환값 0을 세 엔진에서 대조한다",
+        "examples/embedded_pid/README.md", "examples/embedded_pid/standalone_cutoff.sal",
+        (0, "", "result i32:0\n"), flags=("--trace-result",)),
+    Run("clinical-math-lib", "임상 약동학·체표면적·신기능 라이브러리 패키지 진입점의 반환값 0을 세 엔진에서 대조한다",
+        "examples/clinical_math_lib/README.md", "examples/clinical_math_lib/demo.sal",
+        (0, "", "result i32:0\n"), flags=("--trace-result",)),
     Run("audit-stream-cli", "표준입력 파이프 감사 스트림 필터·집계 CLI를 세 엔진에서 대조한다",
         "examples/audit_stream_cli/README.md", "examples/audit_stream_cli/main.sal",
         (0, "ESCALATE VENT-02 ALARM/CRIT apnea-15s\nARCHIVE PUMP-01 ACCESS/INFO ok\n"
@@ -1883,16 +1890,16 @@ PROJECT_COMMANDS = (
             "examples/embedded_pid/README.md", ("verify", PID),
             (0, "RC-PID-OVERTEMP [risk_control, hazard=HAZ-PID-THERMAL-BURN]\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:32:11 apply_overtemp_cutoff\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:65:4 overtemp_forces_zero_duty_and_clears_integral\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:68:4 overtemp_forces_zero_duty_and_clears_integral\n"
                 "RC-PID-SAFE-STEP [risk_control, hazard=HAZ-PID-CONTROL-LOSS]\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:75:4 invalid_timestep_fails_safe_to_zero\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:78:4 invalid_timestep_fails_safe_to_zero\n"
                 "REQ-PID-001 [requirement]\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:8:11 incubator_kp\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:14:11 incubator_ki\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:20:11 incubator_kd\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:46:4 warming_produces_positive_duty\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:49:4 warming_produces_positive_duty\n"
                 "REQ-PID-002 [requirement]\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:7:11 clamp_range\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:19:11 clamp_duty\n"
@@ -1901,19 +1908,19 @@ PROJECT_COMMANDS = (
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:32:11 incubator_max_duty\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:12:11 next_integral\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:54:4 saturation_and_anti_windup_hold\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:57:4 saturation_and_anti_windup_hold\n"
                 "REQ-PID-003 [requirement]\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/clamp.sal:32:11 apply_overtemp_cutoff\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/gains.sal:38:11 incubator_cutoff_temp\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:12:11 next_integral\n"
                 "  implementation $ROOT/examples/embedded_pid/pid/step.sal:34:11 compute_duty\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:65:4 overtemp_forces_zero_duty_and_clears_integral\n"
-                "  test $ROOT/examples/embedded_pid/main.sal:75:4 invalid_timestep_fails_safe_to_zero\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:68:4 overtemp_forces_zero_duty_and_clears_integral\n"
+                "  test $ROOT/examples/embedded_pid/main.sal:78:4 invalid_timestep_fails_safe_to_zero\n"
                 "5 IDs, 0 issues (static links)\n"
-                "passed warming_produces_positive_duty ($ROOT/examples/embedded_pid/main.sal:46)\n"
-                "passed saturation_and_anti_windup_hold ($ROOT/examples/embedded_pid/main.sal:54)\n"
-                "passed overtemp_forces_zero_duty_and_clears_integral ($ROOT/examples/embedded_pid/main.sal:65)\n"
-                "passed invalid_timestep_fails_safe_to_zero ($ROOT/examples/embedded_pid/main.sal:75)\n"
+                "passed warming_produces_positive_duty ($ROOT/examples/embedded_pid/main.sal:49)\n"
+                "passed saturation_and_anti_windup_hold ($ROOT/examples/embedded_pid/main.sal:57)\n"
+                "passed overtemp_forces_zero_duty_and_clears_integral ($ROOT/examples/embedded_pid/main.sal:68)\n"
+                "passed invalid_timestep_fails_safe_to_zero ($ROOT/examples/embedded_pid/main.sal:78)\n"
                 "4 passed, 0 failed, 0 errors\n", "")),
     Command("project-clinical-math-lib", "clinical_math_lib.salproj의 경로를 JSON으로 푼다",
             "examples/clinical_math_lib/clinical_math_lib.salproj", ("project", PKLIB),
@@ -1926,31 +1933,31 @@ PROJECT_COMMANDS = (
             "examples/clinical_math_lib/README.md", ("verify", PKLIB),
             (0, "RC-PK-MAX-LOAD [risk_control, hazard=HAZ-PK-OVERDOSE]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading_mg\n"
-                "  test $ROOT/examples/clinical_math_lib/demo.sal:68:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:70:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
                 "RC-PK-RENAL-BOUNDS [risk_control, hazard=HAZ-PK-NEPHROTOXICITY]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:10:11 cockcroft_gault_ml_min\n"
-                "  test $ROOT/examples/clinical_math_lib/demo.sal:50:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:52:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
                 "REQ-PK-001 [requirement]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:9:11 approx_sqrt\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:28:11 mosteller_bsa\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/bsa.sal:39:11 devine_ibw_kg\n"
-                "  test $ROOT/examples/clinical_math_lib/demo.sal:39:4 mosteller_bsa_and_ibw_match_clinical_reference\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:41:4 mosteller_bsa_and_ibw_match_clinical_reference\n"
                 "REQ-PK-002 [requirement]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:10:11 cockcroft_gault_ml_min\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/clearance.sal:32:11 renal_tier\n"
-                "  test $ROOT/examples/clinical_math_lib/demo.sal:50:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:52:4 cockcroft_gault_distinguishes_sex_and_renal_tiers\n"
                 "REQ-PK-003 [requirement]\n"
                 "  implementation $ROOT/examples/clinical_math_lib/demo.sal:15:11 evaluate_patient_tier\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:10:11 vancomycin_loading_mg\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:24:11 recommended_interval_h\n"
                 "  implementation $ROOT/examples/clinical_math_lib/pk/dosing.sal:40:11 maintenance_rate_mg_per_h\n"
-                "  test $ROOT/examples/clinical_math_lib/demo.sal:68:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
+                "  test $ROOT/examples/clinical_math_lib/demo.sal:70:4 vancomycin_loading_cap_and_interval_adjust_for_renal_function\n"
                 "5 IDs, 0 issues (static links)\n"
-                "passed mosteller_bsa_and_ibw_match_clinical_reference ($ROOT/examples/clinical_math_lib/demo.sal:39)\n"
-                "passed cockcroft_gault_distinguishes_sex_and_renal_tiers ($ROOT/examples/clinical_math_lib/demo.sal:50)\n"
-                "passed vancomycin_loading_cap_and_interval_adjust_for_renal_function ($ROOT/examples/clinical_math_lib/demo.sal:68)\n"
+                "passed mosteller_bsa_and_ibw_match_clinical_reference ($ROOT/examples/clinical_math_lib/demo.sal:41)\n"
+                "passed cockcroft_gault_distinguishes_sex_and_renal_tiers ($ROOT/examples/clinical_math_lib/demo.sal:52)\n"
+                "passed vancomycin_loading_cap_and_interval_adjust_for_renal_function ($ROOT/examples/clinical_math_lib/demo.sal:70)\n"
                 "3 passed, 0 failed, 0 errors\n", "")),
     Command("project-audit-stream-cli", "audit_stream_cli.salproj의 경로를 JSON으로 푼다",
             "examples/audit_stream_cli/audit_stream_cli.salproj", ("project", AUDCLI),

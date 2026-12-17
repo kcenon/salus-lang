@@ -1,6 +1,6 @@
-// 런타임 없는(freestanding) 임베디드 PID 온도 제어 커널 진입점이다.
-// 힙 객체(struct/str), io::println, trace::audit, 태스크, 패닉을 전혀 쓰지 않으므로
-// `salus emit-llvm --no-salus-runtime` 으로 libsalus_rt.a 없이 독립 링크되는 실행 파일을 만들 수 있다.
+// 다중 모듈 4틱 임베디드 PID 온도 제어 폐루프 시뮬레이션 진입점이다.
+// `salus build` 및 `salus verify`로 폐루프 안전 불변식과 가시적 상태 출력을 검증한다.
+// `libsalus_rt.a` 없이 단독 링크되는 무런타임(`--no-salus-runtime`) 커널은 standalone_cutoff.sal이다.
 module embedded_pid.main;
 
 import pid.gains;
@@ -36,9 +36,12 @@ fn run_cycle() -> i32 {
     0
 }
 
-// --no-salus-runtime 진입점이다. 런타임 아카이브 없이 순수 스칼라 계산만 수행하고 종료한다.
+// 4틱 폐루프 시뮬레이션을 검증하고 가시적 요약과 상태 코드 0을 반환한다.
 fn main() -> i32 {
-    run_cycle()
+    let status = run_cycle();
+    assert(status == 0);
+    io::println(f"pid-cycle ticks=4 overtemp-cutoff=true recovery=true status={status}");
+    status
 }
 
 #[test]

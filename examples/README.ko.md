@@ -4,13 +4,18 @@
 
 이 디렉터리에는 실행 가능한 단일 파일 예제, 다중 모듈 의료 도메인 `.salproj` 프로젝트, 아키텍처 패턴 예제(archetype), Tier-0 결정론적 TUI 앱, DICOM/FHIR 수용 예제, 그리고 제품 설계 예시가 정리되어 있습니다. 각 계층이 언어 코어·안전 타입·런타임 C ABI와 어떻게 연결되는지는 [시스템 아키텍처 가이드](../docs/architecture.ko.md)를 참고하시기 바랍니다.
 
-저장소 루트에서 프로토타입을 빌드하고 검증합니다:
+저장소 루트에서 프로토타입을 빌드하고 전체 예제를 실행·검증합니다:
 
 ```sh
 make -C compiler/prototype -j
 compiler/prototype/build/salus test --engines=both examples/prototype.sal   # 3-엔진 실행 결과 일치 검증
 compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
+python3 -IB tests/prototype/test_examples_e2e.py                             # 실행 가능 예제 73종 빌드·실행·결과 검증
+make -C compiler/prototype test                                              # 처리계·예제·E2E 통합 검증 타깃
+python3 -IB tools/verify.py --full                                           # 저장소 전체 검증(examples 및 examples-e2e 포함)
 ```
+
+`tests/prototype/test_examples.py`가 3-엔진 동등성·서식·라이브러리·`.salproj` 검증을 수행하며, `tests/prototype/test_examples_e2e.py`는 **실행 가능한 예제 73종 전부**(`run` `56`종 + 루프백 MLLP/DICOM·파일 보관소·PTY TUI·무런타임 `--no-salus-runtime` `17`종)를 디버그 및 `--release` 모드로 실제 빌드·실행해 출력과 동작 결과를 자동 검증합니다.
 
 | 예제 계층 | 대표 검증 명령 | 다루는 아키텍처 범위 |
 |---|---|---|

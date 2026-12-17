@@ -1,6 +1,6 @@
 // 신생아 인큐베이터/혈액가온기용 PID 제어 계수 상수 모듈이다.
-// 힙 할당(struct/str)과 런타임 호출을 전혀 쓰지 않는 순수 스칼라(f64) 함수로 구성해
-// `salus emit-llvm --no-salus-runtime` 에서 libsalus_rt.a 없이 독립 링크된다.
+// 힙 할당(struct/str)과 부수 효과를 전혀 쓰지 않는 순수 스칼라(f64) 함수로 구성해
+// 다중 모듈 폐루프 PID 시뮬레이션(`main.sal`)과 단위 테스트에서 공유한다.
 module pid.gains;
 
 // 인큐베이터 비례 계수 Kp (duty % / degC)
