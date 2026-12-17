@@ -5,6 +5,9 @@ name: prototype-units
 on:
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "30 4 * * *"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,6 +17,31 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      compiler: ${{ steps.filter.outputs.compiler }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect compiler/stdlib/runtime changes
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "compiler=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE_SHA...HEAD" | grep -Eq '^(compiler/prototype/|stdlib/|runtime/)'; then
+            echo "compiler=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "compiler=false" >> "$GITHUB_OUTPUT"
+          fi
+
   conversions:
     runs-on: ubuntu-latest
     steps:
@@ -103,7 +131,34 @@ jobs:
         run: bash tests/dicom/test_dcmtk.sh
 
   native-repl-sanitizers:
-    runs-on: macos-26
+    name: native-repl-sanitizers (linux-x86-64)
+    runs-on: ubuntu-24.04
+    env:
+      SALUS_CLANGXX: clang++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native Clang toolchain
+        run: bash scripts/ci/pin_apt.sh clang make
+
+      - name: Build the native REPL host with ASan and UBSan
+        run: |
+          "$SALUS_CLANGXX" --version
+          make -C compiler/prototype -j"$(nproc)" BUILD_DIR=build-repl-sanitize CXX="$SALUS_CLANGXX" \
+            CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' all
+
+      - name: Test native REPL reloads with ASan-instrumented libraries
+        env:
+          SALUS_TEST_NATIVE_REPL_SANITIZE: "1"
+        run: python3 -IB tests/prototype/test_cli.py compiler/prototype/build-repl-sanitize/salus -k repl_native
+
+  native-repl-sanitizers-macos:
+    name: native-repl-sanitizers (macos-arm64 dyld)
+    needs: [changes]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.compiler == 'true'
+    runs-on: macos-latest
     env:
       SALUS_CLANGXX: /usr/bin/clang++
     steps:
