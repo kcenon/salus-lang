@@ -50,9 +50,9 @@
   <circle cx="41.5" cy="189.5" r="2.6" fill="#2563EB"/>
   <text x="50" y="193.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#1E40AF">모호한 &apos;cc&apos; 단위 거부 (E_UNIT)</text>
   <circle cx="41.5" cy="213.0" r="2.6" fill="#2563EB"/>
-  <text x="50" y="216.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#1E40AF">지점(Cel) vs 차이(K) 온도 구분</text>
+  <text x="50" y="216.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#1E40AF">절대 온도(Cel) vs 온도 차(K)</text>
   <circle cx="41.5" cy="236.5" r="2.6" fill="#2563EB"/>
-  <text x="50" y="240.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#1E40AF">명목 범위 타입 (HeartRate)</text>
+  <text x="50" y="240.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#1E40AF">Nominal 범위 타입 (HeartRate)</text>
   <circle cx="41.5" cy="260.0" r="2.6" fill="#2563EB"/>
   <text x="50" y="263.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#1E40AF">검증된 loinc! / snomed! / kcd!</text>
   <rect x="338" y="94" width="284" height="192" rx="10" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.6" filter="url(#card-shadow)"/>
@@ -61,11 +61,11 @@
   <circle cx="355.5" cy="142.5" r="2.6" fill="#0D9488"/>
   <text x="364" y="146.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#0F766E">단일 소유권 + 결정론적 ~T()</text>
   <circle cx="355.5" cy="166.0" r="2.6" fill="#0D9488"/>
-  <text x="364" y="169.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#0F766E">어휘 · NLL 대여 (&amp;T / &amp;mut T)</text>
+  <text x="364" y="169.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#0F766E">NLL borrow (&amp;T / &amp;mut T)</text>
   <circle cx="355.5" cy="189.5" r="2.6" fill="#0D9488"/>
   <text x="364" y="193.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#0F766E">Point3&lt;Lps&gt; ≠ Point3&lt;Ras&gt; (E_SPACE)</text>
   <circle cx="355.5" cy="213.0" r="2.6" fill="#0D9488"/>
-  <text x="364" y="216.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#0F766E">Phi&lt;T&gt; 평문 싱크 차단 (E_PHI)</text>
+  <text x="364" y="216.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#0F766E">Phi&lt;T&gt; 평문 출력 차단 (E_PHI)</text>
   <circle cx="355.5" cy="236.5" r="2.6" fill="#0D9488"/>
   <text x="364" y="240.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#0F766E">Result&lt;T, E&gt; &amp; T? (null/예외 없음)</text>
   <circle cx="355.5" cy="260.0" r="2.6" fill="#0D9488"/>
@@ -74,7 +74,7 @@
   <path d="M 662 94 H 926 Q 936 94 936 104 V 124 H 652 V 104 Q 652 94 662 94 Z" fill="#E0E7FF" stroke="#4F46E5" stroke-width="1.3"/>
   <text x="794.0" y="113.5" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#312E81">3. 이중 실행 · 증명</text>
   <circle cx="669.5" cy="142.5" r="2.6" fill="#4F46E5"/>
-  <text x="678" y="146.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#4338CA">AST / MIR / 네이티브 동등성 [CL-02]</text>
+  <text x="678" y="146.0" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#4338CA">AST / MIR / 네이티브 결과 일치 [CL-02]</text>
   <circle cx="669.5" cy="166.0" r="2.6" fill="#4F46E5"/>
   <text x="678" y="169.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#4338CA">엔진 간 동일 사전 · 사후 조건 검사</text>
   <circle cx="669.5" cy="189.5" r="2.6" fill="#4F46E5"/>
@@ -86,5 +86,5 @@
   <circle cx="669.5" cy="260.0" r="2.6" fill="#4F46E5"/>
   <text x="678" y="263.5" text-anchor="start" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" font-weight="500" fill="#4338CA">--release 디버그 훅 금지 [CL-01]</text>
   <rect x="24" y="300" width="912" height="28" rx="10" fill="#F8FAFC" stroke="#64748B" stroke-width="1.4"/>
-  <text x="480.0" y="318.0" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#0F172A">충돌 해결 우선순위:   안전(환자 위해 방지)  ›  의미 동등성  ›  명시성  ›  성능  ›  간결성</text>
+  <text x="480.0" y="318.0" text-anchor="middle" font-family="'Inter', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#0F172A">충돌 해결 우선순위:   안전(환자 위해 방지)  ›  실행 결과 일치  ›  명시성  ›  성능  ›  간결함</text>
 </svg>

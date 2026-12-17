@@ -18,9 +18,9 @@
 
 ## 시연하는 Salus 언어 기능
 
-- **소유권 기반 바이트 버퍼 (`Bytes`, `bytes::new`, `bytes::push`, `bytes::get`, `bytes::len`, `bytes::drop`)**: 버퍼의 생성·가변 빌림(`&mut Bytes`)·명시적 해제를 컴파일 타임 소유권 검사로 안전하게 다룹니다.
+- **소유권 기반 바이트 버퍼 (`Bytes`, `bytes::new`, `bytes::push`, `bytes::get`, `bytes::len`, `bytes::drop`)**: 버퍼의 생성·가변 borrow(`&mut Bytes`)·명시적 해제를 컴파일 타임 소유권 검사로 안전하게 다룹니다.
 - **오류 값 모델링 (`Result<SensorFrame, FrameError>`)**: 길이 부족(`TooShort`), 매직 헤더 불일치(`BadMagic`), 버전 불일치(`UnsupportedVersion`), 체크섬 불일치(`BadChecksum`)를 열거형으로 명확히 구분합니다.
-- **고정 크기 배열 (`[i32; 4]`)**: 4개 파형 샘플의 최소·최대·진폭(peak-to-peak)·평균과 포화 여부를 계산합니다.
+- **고정 크기 배열 (`[i32; 4]`)**: 4개 파형 샘플의 최소·최대·진폭(peak-to-peak)·평균과 센서 포화(saturation) 여부를 계산합니다.
 - **계약 & 규제 추적성 (`pre`/`post`, `#[req]`, `#[risk_control]`, `#[verifies]`)**: 패킷 인코딩·디코딩·체크섬·파형 분석 요구사항 4건과 위험 통제를 검증합니다.
 
 ## 파일 구성
@@ -31,7 +31,7 @@
 | `telemetry_frame.requirements.txt` | 요구사항 ID 4건 (`REQ-TF-ENCODE`, `REQ-TF-DECODE`, `REQ-TF-CHECKSUM`, `REQ-TF-WAVEFORM`) |
 | `wire/codec.sal` | 빅엔디언 16비트 읽기/쓰기 및 8비트 가산 체크섬 계산 |
 | `wire/packet.sal` | `SensorFrame`, `FrameError`, `encode_frame`, `decode_frame`, 손상 주입 테스트 헬퍼 |
-| `wire/waveform.sal` | `[i32; 4]` 파형 창 진폭·평균·포화 판정 |
+| `wire/waveform.sal` | `[i32; 4]` 파형 창 진폭·평균·센서 포화(saturation) 판정 |
 | `main.sal` | 정상 왕복·체크섬 손상 거부·파형 통계 실행 및 `#[verifies]` 단위 테스트 |
 
 ## 실행과 검증
