@@ -29,9 +29,11 @@ export fn evaluate_patient_tier(
     clearance::renal_tier(crcl)
 }
 
-// 기본 실행 시 정상 신기능 환자(tier 0) 평가를 수행하고 0을 반환한다.
+// 기본 실행 시 정상 신기능 환자(tier 0) 평가를 검증하고 상태 코드 0을 반환한다.
 fn main() -> i32 {
-    evaluate_patient_tier(50.0, 172.0, 70.0, 0.9, 0)
+    let tier = evaluate_patient_tier(50.0, 172.0, 70.0, 0.9, 0);
+    assert(tier == 0);
+    tier
 }
 
 #[test]

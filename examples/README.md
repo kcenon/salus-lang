@@ -4,13 +4,18 @@
 
 This directory contains runnable single-file exercises, multi-module `.salproj` domain projects, architecture archetypes, Tier-0 deterministic TUI apps, DICOM/FHIR acceptance examples, and target-product design illustrations. See the [System Architecture Guide](../docs/architecture.md) for how each tier exercises the language core, safety types, and runtime C ABI.
 
-Build and verify the prototype from the repository root:
+Build, execute, and verify all examples from the repository root:
 
 ```sh
 make -C compiler/prototype -j
 compiler/prototype/build/salus test --engines=both examples/prototype.sal   # 3-engine parity check
 compiler/prototype/build/salus verify examples/vital_monitor/vital_monitor.salproj
+python3 -IB tests/prototype/test_examples_e2e.py                             # Build, execute & verify all 73 runnable examples
+make -C compiler/prototype test                                              # Full compiler, example & E2E verification target
+python3 -IB tools/verify.py --full                                           # Full repository verification (includes examples & examples-e2e)
 ```
+
+`tests/prototype/test_examples.py` checks 3-engine parity, formatting, library modules, and `.salproj` verification, and `tests/prototype/test_examples_e2e.py` automatically builds (Debug & `--release`), executes, and verifies outputs across all **73 runnable examples** (`56` `run` + `17` loopback MLLP/DICOM, filesystem vault, PTY TUI, and freestanding `--no-salus-runtime`).
 
 | Tier | Verification Command | What It Demonstrates |
 |---|---|---|

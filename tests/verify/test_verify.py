@@ -496,7 +496,7 @@ class VerificationCLI(unittest.TestCase):
         디렉터리를 돌려준다(cargo가 없어 rust 단계에서 멈춘다)."""
         for name in ("tests/prototype/test_cli.py", "tests/prototype/test_frontend_golden.py",
                      "tests/prototype/test_diagnostics_catalog.py", "tests/prototype/test_cli_contract.py",
-                     "tests/prototype/test_examples.py", "tests/unit/test_frontend.py",
+                     "tests/prototype/test_examples.py", "tests/prototype/test_examples_e2e.py", "tests/unit/test_frontend.py",
                      "tests/doc/test_doccheck.py", "tests/doc/test_design_syntax.py",
                      "tests/doc/test_guide_examples.py", "tests/doc/test_compiler_examples.py",
                      "tests/m1/test_unit_oracle.py", "tests/m1/test_hl7_corpus.py", "tests/m1/test_hl7_dictionary.py",
@@ -592,7 +592,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertTrue(all(s["status"] == "passed" for s in stages[:-1]))
         # 단계를 더하고 위 시험 대역을 빠뜨리거나, 등록을 빠뜨리면 이 목록이 달라진다.
         self.assertEqual([s["id"] for s in stages], [
-            "build", "lint", "cli", "frontend-golden", "diagnostics", "cli-contract", "examples", "frontend-unit",
+            "build", "lint", "cli", "frontend-golden", "diagnostics", "cli-contract", "examples", "examples-e2e", "frontend-unit",
             "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
             "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
             "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "track-m-reproducibility", "m1-seed-catalog",
@@ -753,7 +753,7 @@ class VerificationCLI(unittest.TestCase):
         # 조용히 사라진다.
         self.assertEqual([name for name in tool_keys + dependents + prerequisites if name not in stages], [])
         self.assertEqual(stages, [
-            "lint", "cli", "frontend-golden", "diagnostics", "cli-contract", "examples", "frontend-unit",
+            "lint", "cli", "frontend-golden", "diagnostics", "cli-contract", "examples", "examples-e2e", "frontend-unit",
             "doccheck", "doc-tests", "design-syntax", "guide-examples", "compiler-examples", "m1",
             "m1-hl7-corpus", "m1-hl7-dictionary", "m1-fhir-corpus", "m1-dicom-corpus", "m1-dicom-dictionary",
             "m1-ucum-dictionary", "m1-hu-oracle", "m1-hu-two-paths", "track-m-reproducibility", "m1-seed-catalog",
@@ -836,7 +836,7 @@ class VerificationCLI(unittest.TestCase):
         # 고른 단계 목록은 실제로 실행한 단계(첫 build 제외)와 같다. 첫 실패에서 멈춰도 계획은 이 목록으로 남는다.
         self.assertEqual(docs["selection"]["stages"], [s["id"] for s in docs["stages"][1:] if s["status"] != "skipped"])
         # examples는 docs/usage.md만 읽으므로 다른 문서의 변경에는 건너뛴다.
-        for sid in ("lint", "cli", "frontend-unit", "g2-engines", "sanitizer-build", "sanitizer-cli", "rust", "examples"):
+        for sid in ("lint", "cli", "frontend-unit", "g2-engines", "sanitizer-build", "sanitizer-cli", "rust", "examples", "examples-e2e"):
             self.assertEqual((by_id[sid]["status"], "seconds" in by_id[sid]), ("skipped", False), sid)
         for sid in ("doccheck", "doc-tests", "guide-examples", "compiler-examples"):
             self.assertEqual(by_id[sid]["status"], "passed", sid)
